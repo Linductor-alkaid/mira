@@ -168,6 +168,8 @@ class SqliteMemoryStore final : public IMemory,
     }
     [[nodiscard]] Result<MemoryRecordErasureReceipt>
     erase_record(const MemoryRecordErasureRequest &request) override;
+    [[nodiscard]] Result<MemoryScopeErasureReceipt>
+    erase_scope(const MemoryScopeErasureRequest &request) override;
 
     // DEC-187: submit only trusted Gateway receipts, after the call returns.
     // This waits on the store worker and may be retried with the same receipt.

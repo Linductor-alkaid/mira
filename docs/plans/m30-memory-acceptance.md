@@ -38,6 +38,7 @@
 | 实施细则、主体绑定、低权限候选准入 | M30-01 / M30-02 / M30-04 | [生命周期](#history-lifecycle)、[实施细则与 scoped Record](#history-record-cursors)，以及 [M36 机制验收](m36-memory-agent-context-integration.md) |
 | 偏好记住、审批与版本化纠正 | M30-05 已交付部分 | [结构化偏好意图](#history-preference-intents)、[偏好审批、恢复与擦除测试](#history-preference) |
 | 逐记录擦除、宿主遗忘与重启回执 | M30-05 已交付部分 | [精确范围和版本擦除](#history-scoped-record-erasure)、[宿主遗忘和派生失效](#history-host-record-forget) |
+| User/Session 整范围擦除与重启回执 | M30-05 存储所有者 | [整范围擦除回执](#history-durable-scope-erasure) |
 | 单条纠正与遗忘的目标解析及歧义 | M30-05 已交付部分 | [当前主张精确查找](#history-memory-intent-target) |
 | 显式偏好命令准备与当前输入复核 | M30-05 已交付部分 | [按已接纳原文准备意图](#history-evidenced-preference-input) |
 | 偏好召回的归属、参考语义与字节接纳 | M30-05 已交付部分 | [带归属的偏好参考](#history-advisory-preference-recall) |
@@ -419,6 +420,30 @@ ctest --test-dir build/asan -j 4 --output-on-failure \
 ```
 
 生产宿主需用其实际授权和输入接线补跑跨重启重放、撤权与联合擦除。目标平台补跑条件见第 3 节。
+
+<a id="history-durable-scope-erasure"></a>
+
+### 2026-11-30 整范围擦除回执
+
+以 `c25bd49` 加本增量验证 M30-05，依据
+[DEC-190](../decisions/DEC-190-durable-scope-erasure-receipts.md)。SQLite 记录擦除测试
+覆盖整范围排队超时、工件未确认、跨重开续办、与单条擦除互斥、错范围及错类型拒绝、
+保留期与向量写入屏障，并注入完成回执写失败，验证事务回滚后可恢复原计数。完成后重放
+原操作不会移除后续记录。存储打开测试验证 schema 1.14 的迁移失败与版本戳原子性。
+
+Linux Debug 全量 **218/218**，五项专项各连续复跑 **10/10**，ASan 专项 **3/3**。
+变更编译单元的 clang-tidy 及格式、文档、SBOM、平台边界和架构检查通过。
+
+```bash
+ctest --test-dir build/debug -j 10 --output-on-failure
+ctest --test-dir build/debug -j 5 --output-on-failure --repeat until-fail:10 \
+  -R '^mira_(m30_record_erasure|m4_(store_open|memory_lexical|memory_embedding|retention_sweep))_test$'
+ctest --test-dir build/asan -j 3 --output-on-failure \
+  -R '^mira_(m30_record_erasure|m4_(store_open|retention_sweep))_test$'
+```
+
+Mira Maintainers 与宿主集成者继续接通协调层的整范围意图、派生结果汇总和原输入授权，
+随后以生产授权及历史来源验证 M30-05/M30-09。目标平台补跑条件见第 3 节。
 
 ## 4. 历史验收记录
 

@@ -19,7 +19,7 @@ inline constexpr const char *schema =
     " ON memory_record_erasure_ops(scope_key) WHERE complete = 0;";
 
 inline constexpr const char *pending_scope_query =
-    "SELECT scope_key FROM memory_record_erasure_ops WHERE scope_key = ?1 AND complete = 0";
+    "SELECT scope_key FROM memory_pending_guarded_erasures WHERE scope_key = ?1";
 
 inline Error failure(const char *message) {
     return make_memory_error(MemoryDomainCode::StoreUnavailable, message);
@@ -141,9 +141,9 @@ inline Result<void> complete(sqlite3 *db, OperationId operation, const ErasureCo
 
 inline Result<bool> has_entry(sqlite3 *db, const char *sql, const std::string &key) {
     Statement read(db, sql);
-    if (!read.valid())
+    if (!read.valid() ||
+        sqlite3_bind_text(read.get(), 1, key.c_str(), -1, transient_copy()) != SQLITE_OK)
         return failure("record erasure status read failed");
-    sqlite3_bind_text(read.get(), 1, key.c_str(), -1, transient_copy());
     const auto step = sqlite3_step(read.get());
     if (step == SQLITE_ROW || step == SQLITE_DONE)
         return step == SQLITE_ROW;

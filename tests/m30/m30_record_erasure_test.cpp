@@ -53,6 +53,135 @@ MemoryUseReceipt use_receipt(const MemoryScope &scope, MemoryId record, std::uin
             Timestamp::now().wall,      {{memory_erasure_scope_digest(scope), record, version}}};
 }
 
+bool execute_sql(const std::filesystem::path &path, const char *sql) {
+    sqlite3 *raw = nullptr;
+    const int opened = sqlite3_open_v2(path.string().c_str(), &raw, SQLITE_OPEN_READWRITE, nullptr);
+    const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+    return opened == SQLITE_OK &&
+           sqlite3_exec(db.get(), sql, nullptr, nullptr, nullptr) == SQLITE_OK;
+}
+
+int resumes_scope_erasure_with_the_original_receipt() {
+    MemoryAgentFixture fixture;
+    InterruptedArtifacts artifacts(fixture.root / "scope-evidence");
+    SqliteMemoryStoreOptions options;
+    options.path = fixture.root / "scope-erasure.db";
+    options.operation_timeout = 200ms;
+    auto store = SqliteMemoryStore::open(fixture.executor, options, &artifacts);
+    MIRA_CHECK(store);
+    const auto reopen = [&] {
+        if (!store.value()->close())
+            return false;
+        store = SqliteMemoryStore::open(fixture.executor, options, &artifacts);
+        return static_cast<bool>(store);
+    };
+    const auto scope = memory_user_scope(fixture.principal);
+    const auto other = memory_session_scope(fixture.principal, SessionId::generate());
+    auto first = add(scope, "answer.style=brief");
+    auto second = add(scope, "timezone=UTC");
+    const auto foreign = add(other, "locale=en");
+    auto expired = add(scope, "units=metric");
+    expired.proposed.recorded_at = std::chrono::system_clock::now() - 2h;
+    expired.proposed.expires_at = expired.proposed.recorded_at + 1h;
+    auto writer = artifacts.begin(ArtifactWriteSpec{});
+    MIRA_CHECK(writer && writer.value().write("scope evidence", 14));
+    const auto evidence = artifacts.commit(writer.value());
+    MIRA_CHECK(evidence);
+    const auto &artifact = evidence.value();
+    first.proposed.evidence = ArtifactRef{artifact.id, artifact.digest, artifact.byte_size,
+                                          artifact.media_type, artifact.sensitivity};
+    second.proposed.evidence = first.proposed.evidence;
+    MIRA_CHECK(store.value()->apply(first) && store.value()->apply(second) &&
+               store.value()->apply(foreign) && store.value()->apply(expired));
+    const auto id = first.proposed.id;
+    auto update = first;
+    update.id = MutationId::generate();
+    update.type = MemoryMutationType::Update;
+    update.target = id;
+    update.expected_version = 1;
+    update.proposed.statement = "answer.style=concise";
+    MIRA_CHECK(store.value()->apply(update).value().new_version == 2);
+    const auto producer = EmbedderId::generate();
+    const std::vector<float> vector{1.0F, 0.0F};
+    MIRA_CHECK(store.value()->index_embedding(id, producer, vector));
+    MIRA_CHECK(store.value()->index_embedding(foreign.proposed.id, producer, vector));
+    const auto usage = use_receipt(scope, id, 2);
+    MIRA_CHECK(store.value()->record_memory_use(usage).value().recorded == 1);
+
+    const MemoryScopeErasureRequest request{OperationId::generate(), scope};
+    store.value()->set_worker_paused(true);
+    const auto timed_out = store.value()->erase_scope(request);
+    store.value()->set_worker_paused(false);
+    MIRA_CHECK(!timed_out && timed_out.error().code == ErrorCode::DeadlineExceeded);
+    MIRA_CHECK(store.value()->get(id, scope).value().has_value());
+    const auto pending = store.value()->erase_scope(request);
+    MIRA_CHECK(pending && !pending.value().idempotent_replay &&
+               pending.value().erasure.status == ErasureStatus::Pending &&
+               pending.value().erasure.held_scope == scope &&
+               pending.value().erasure.counts.records_removed == 0);
+    MIRA_CHECK(reopen());
+
+    MemoryQuery query;
+    query.scopes = {scope};
+    const auto blocked = store.value()->query(query);
+    MIRA_CHECK(!blocked &&
+               blocked.error().domain_code == static_cast<int>(MemoryDomainCode::ErasurePending));
+    MIRA_CHECK(!store.value()->get(id, scope) && !store.value()->compact(scope));
+    MIRA_CHECK(!store.value()->apply(add(scope, "language=zh")));
+    MIRA_CHECK(!store.value()->index_embedding(id, producer, vector));
+    MIRA_CHECK(store.value()->clear_embeddings(producer).value() == 1);
+    MIRA_CHECK(store.value()->sweep({}).value().expired_records_purged == 0);
+    MIRA_CHECK(!store.value()->erase({scope, {}, "legacy erase while pending"}));
+    MIRA_CHECK(!store.value()->erase_record({OperationId::generate(), scope, id, 2}));
+    const auto competing = store.value()->erase_scope({OperationId::generate(), scope});
+    MIRA_CHECK(!competing && competing.error().domain_code == blocked.error().domain_code);
+    const auto wrong = store.value()->erase_scope({request.operation, other});
+    MIRA_CHECK(!wrong && wrong.error().code == ErrorCode::PermissionDenied);
+    MIRA_CHECK(store.value()->get(foreign.proposed.id, other).value().has_value());
+
+    MIRA_CHECK(execute_sql(options.path, "CREATE TRIGGER reject_scope_receipt BEFORE UPDATE ON"
+                                         " memory_scope_erasure_ops WHEN NEW.complete = 1 BEGIN"
+                                         " SELECT RAISE(ABORT, 'injected receipt failure'); END"));
+    MIRA_CHECK(!store.value()->erase_scope(request));
+    MIRA_CHECK(!artifacts.open(artifact));
+    MIRA_CHECK(reopen());
+    MIRA_CHECK(!store.value()->get(id, scope));
+    MIRA_CHECK(execute_sql(options.path, "DROP TRIGGER reject_scope_receipt"));
+    const auto completed = store.value()->erase_scope(request);
+    MIRA_CHECK(completed && !completed.value().idempotent_replay &&
+               completed.value().erasure.status == ErasureStatus::Complete &&
+               !completed.value().erasure.held_scope);
+    const auto &counts = completed.value().erasure.counts;
+    MIRA_CHECK(counts.records_removed == 3 && counts.versions_removed == 4 &&
+               counts.fts_entries_removed == 3 && counts.embeddings_removed == 1 &&
+               counts.artifacts_erased == 1);
+    MIRA_CHECK(store.value()->query(query).value().records.empty());
+    MIRA_CHECK(!store.value()->memory_usage(scope, id, 2).value());
+    MIRA_CHECK(store.value()->record_memory_use(usage).value().skipped == 1);
+
+    const auto fresh = add(scope, "timezone=Asia/Shanghai");
+    MIRA_CHECK(store.value()->apply(fresh));
+    MIRA_CHECK(reopen());
+    const auto replay = store.value()->erase_scope(request);
+    MIRA_CHECK(replay && replay.value().idempotent_replay &&
+               replay.value().erasure.counts.versions_removed == counts.versions_removed &&
+               replay.value().erasure.counts.artifacts_erased == counts.artifacts_erased);
+    MIRA_CHECK(store.value()->get(fresh.proposed.id, scope).value().has_value());
+    MIRA_CHECK(!store.value()->erase_record({request.operation, scope, fresh.proposed.id, 1}));
+    const OperationId record_operation = OperationId::generate();
+    MIRA_CHECK(store.value()->erase_record({record_operation, other, foreign.proposed.id, 1}));
+    MIRA_CHECK(!store.value()->erase_scope({record_operation, scope}));
+    const auto session_record = add(other, "locale=fr");
+    MIRA_CHECK(store.value()->apply(session_record));
+    const auto session_erasure = store.value()->erase_scope({OperationId::generate(), other});
+    MIRA_CHECK(session_erasure &&
+               session_erasure.value().erasure.status == ErasureStatus::Complete &&
+               session_erasure.value().erasure.counts.records_removed == 1);
+    MIRA_CHECK(!store.value()->get(session_record.proposed.id, other).value());
+    MIRA_CHECK(store.value()->get(fresh.proposed.id, scope).value().has_value());
+    return 0;
+}
+
 int erases_only_the_bound_version_and_recovers_the_receipt() {
     MemoryAgentFixture fixture;
     InterruptedArtifacts artifacts(fixture.root / "evidence");
@@ -257,6 +386,9 @@ int durable_usage_is_deduplicated_and_follows_the_source() {
 } // namespace
 
 int main() try {
+    if (const int scope_erasure = resumes_scope_erasure_with_the_original_receipt();
+        scope_erasure != 0)
+        return scope_erasure;
     const int erasure = erases_only_the_bound_version_and_recovers_the_receipt();
     return erasure == 0 ? durable_usage_is_deduplicated_and_follows_the_source() : erasure;
 } catch (const std::exception &error) {

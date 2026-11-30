@@ -187,6 +187,9 @@ M36 补齐两个 Loop 共用的 Gateway 最终准入，以及宿主记忆服务�
   评估，数值 `0` 是有效确认。世界事实使用[验证事件入口](durable-memory-host.md#确认世界事实的重要性)
   的 `EventId`，schema 1.13 另支持[显式偏好意图](memory-agent.md#显式确认偏好重要性)的
   `ControlIngressId`。
+- **存储范围擦除**（SQLite schema 1.14）：`erase_scope()` 为已授权 User 或 Session 范围
+  持久登记操作、关闭待擦除范围并返回可重放的原计数。见
+  [整范围擦除回执](durable-memory-host.md#整范围擦除回执)。
 - **近重去重**（`near_dup_threshold`，store 默认关、接线器默认 0.85）：排序后
   top-64 内按查询身份嵌入余弦抑制过阈候选，`MemoryQueryQuality::dedup_suppressed`
   计数；无向量候选豁免，阈值按 embedder 实测标定。

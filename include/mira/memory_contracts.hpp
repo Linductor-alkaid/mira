@@ -514,6 +514,17 @@ struct MemoryRecordErasureReceipt final {
     bool idempotent_replay = false;
 };
 
+struct MemoryScopeErasureRequest final {
+    OperationId operation;
+    MemoryScope scope;
+};
+
+struct MemoryScopeErasureReceipt final {
+    MemoryScopeErasureRequest identity;
+    ErasureResult erasure;
+    bool idempotent_replay = false;
+};
+
 struct PreferenceImportanceWrite final {
     MemoryScope scope;
     MemoryId record;
@@ -615,6 +626,16 @@ class IMemory {
         error.code = ErrorCode::UnsupportedCapability;
         error.domain = "mira.memory";
         error.safe_message = "scoped record erasure is unavailable";
+        return error;
+    }
+    // DEC-190: the trusted host supplies the current authorized exact scope
+    // and retains the original operation identity across retries.
+    [[nodiscard]] virtual Result<MemoryScopeErasureReceipt>
+    erase_scope(const MemoryScopeErasureRequest &) {
+        Error error;
+        error.code = ErrorCode::UnsupportedCapability;
+        error.domain = "mira.memory";
+        error.safe_message = "durable scope erasure is unavailable";
         return error;
     }
     // The coordinator has verified the delivered input. The owner checks the

@@ -89,6 +89,25 @@ SQLite schema 1.10 持久保存操作身份及状态。`Pending` 封闭该范围
 擦除身份。该回执适用于 SQLite 和其已绑定工件，交互层的缓存、提案正文、会话索引和源
 事件分别由其所有者处理。见 [DEC-181](../decisions/DEC-181-scoped-record-erasure.md)。
 
+### 整范围擦除回执
+
+宿主确认 User 或 Session 范围的当前授权后，可在 Executor 作业中交给 SQLite 整范围擦除。
+保存原 `OperationId` 和精确范围，续办时提交同一请求。
+
+```cpp
+const MemoryScopeErasureRequest request{operation_id, authorized_scope};
+const auto receipt = executor.submit_auto([&] { return memory->erase_scope(request); }).get();
+```
+
+SQLite schema 1.14 持久登记 `Pending` 后执行擦除。待完成时，同一范围的读取、写入、
+索引修改和保留期清理暂停；单条擦除及兼容擦除路径也遵守该屏障。数据库删除与 `Complete`
+计数在同一事务发布。工件所有者须确认当前证据工件已清除。同一操作重投返回原回执，
+同 ID 失配范围或擦除类型时返回拒绝。`idempotent_replay` 表示返回已结算的结果。
+
+需要当前证据工件清理时，宿主负责绑定有相应权限的工件所有者，并按该所有者的契约处理
+共享引用。会话索引、摘要、偏好提案正文及原始事件按各自所有者的回执结算。见
+[DEC-190](../decisions/DEC-190-durable-scope-erasure-receipts.md)。
+
 ## 持久会话片段索引
 
 将 `SqliteConversationIndex` 接到宿主的授权会话和现有 Executor。使用独占 SQLite
