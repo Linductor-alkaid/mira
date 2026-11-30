@@ -14,40 +14,6 @@ Error target_changed() {
     return make_memory_error(MemoryDomainCode::VersionConflict, "memory forget target changed");
 }
 
-Result<void> check_operation(const OperationContext &operation) {
-    if (operation.cancelled())
-        return error(ErrorCode::Cancelled, "memory intent was cancelled");
-    if (operation.expired(Timestamp::now()))
-        return error(ErrorCode::DeadlineExceeded, "memory intent deadline expired");
-    return {};
-}
-
-MemoryScope intent_scope(MemoryScopeKind kind, const PrincipalContext &principal,
-                         SessionId session) {
-    return kind == MemoryScopeKind::User ? memory_user_scope(principal)
-                                         : memory_session_scope(principal, session);
-}
-
-Result<void> append_forget(IEventStore &events, RuntimeId runtime, OperationId operation,
-                           const char *type, JsonValue::Object body) {
-    body.emplace_back("operation", operation.to_string());
-    const AppendRequest append{
-        identity<EventId>(type, MutationId{operation.value}),
-        runtime,
-        memory_agent_support::control_partition(),
-        {},
-        {type, to_json_string(JsonValue{std::move(body)}), EventClass::Critical},
-        0,
-        Durability::ProcessCrash};
-    try {
-        const auto receipt = events.append(append);
-        if (receipt && receipt.value().achieved >= Durability::ProcessCrash &&
-            receipt.value().event_id == append.event_id && receipt.value().session_sequence != 0)
-            return {};
-    } catch (...) {
-    }
-    return error(ErrorCode::DataLoss, "memory forget receipt was not durably acknowledged");
-}
 } // namespace
 
 bool MemoryAgentService::State::record_forget_held(const MemoryWorkBinding &binding) const {
@@ -100,7 +66,8 @@ Result<bool> MemoryAgentService::State::restore_record_forget(const EventEnvelop
     const auto *preferences = json.value().find("preferences");
     if (!scope || !digest_from_hex(*scope) || !hash || !preferences || !preferences->is_array() ||
         preferences->as_array()->size() > config.max_preference_proposals ||
-        record_forgets.contains(*id) || record_forget_holds.contains(*scope))
+        record_forgets.contains(*id) || scope_forgets.contains(*id) ||
+        record_forget_holds.contains(*scope) || scope_forget_owns(*scope))
         return malformed();
     RecordForget entry{*scope, *hash, {}, true};
     for (const auto &value : *preferences->as_array()) {
@@ -241,6 +208,8 @@ MemoryAgentService::forget_record(const PrincipalContext &principal,
     const auto binding = s.record_intent_binding(principal, scope, operation);
     if (!binding)
         return binding.error();
+    if (s.scope_forgets.contains(request.operation))
+        return denied();
     const auto current = [&] {
         return manage(principal, scope, operation.session) &&
                memory_agent_support::request_current(binding.value());

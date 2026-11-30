@@ -27,6 +27,38 @@ template <typename Id> Id identity(std::string_view domain, MutationId request) 
     std::copy_n(digest.bytes.begin(), bytes.size(), bytes.begin());
     return Id{Id128{bytes}};
 }
+inline Result<void> check_operation(const OperationContext &operation) {
+    if (operation.cancelled())
+        return error(ErrorCode::Cancelled, "memory intent was cancelled");
+    if (operation.expired(Timestamp::now()))
+        return error(ErrorCode::DeadlineExceeded, "memory intent deadline expired");
+    return {};
+}
+inline MemoryScope intent_scope(MemoryScopeKind kind, const PrincipalContext &principal,
+                                SessionId session) {
+    return kind == MemoryScopeKind::User ? memory_user_scope(principal)
+                                         : memory_session_scope(principal, session);
+}
+inline Result<void> append_forget(IEventStore &events, RuntimeId runtime, OperationId operation,
+                                  const char *type, JsonValue::Object body) {
+    body.emplace_back("operation", operation.to_string());
+    const AppendRequest append{
+        identity<EventId>(type, MutationId{operation.value}),
+        runtime,
+        memory_agent_support::control_partition(),
+        {},
+        {type, to_json_string(JsonValue{std::move(body)}), EventClass::Critical},
+        0,
+        Durability::ProcessCrash};
+    try {
+        const auto receipt = events.append(append);
+        if (receipt && receipt.value().achieved >= Durability::ProcessCrash &&
+            receipt.value().event_id == append.event_id && receipt.value().session_sequence != 0)
+            return {};
+    } catch (...) {
+    }
+    return error(ErrorCode::DataLoss, "memory forget receipt was not durably acknowledged");
+}
 inline bool manage(const PrincipalContext &principal, const MemoryScope &scope,
                    std::optional<SessionId> authorized_session = std::nullopt) {
     if (principal.user_id.is_nil() || principal.tenant_id.is_nil() ||

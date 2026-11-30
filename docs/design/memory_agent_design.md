@@ -155,9 +155,11 @@ scope 接收新知识所需的世代/来源水位协议尚未交付，需由 M30
 范围清理。待处理范围保持隔离。服务重开补做派生清理，当前获准的宿主使用同一操作 ID
 续办，存储回执及控制结算均确认后恢复该范围的记忆工作。见
 [DEC-182](../decisions/DEC-182-host-record-forget-intent.md)。
-SQLite 为 User 与 Session 整范围擦除提供稳定操作身份与完成计数。待擦除范围与逐记录
-擦除共用存储侧屏障，宿主协调层的派生清理和删除后新世代继续由 M30 跟踪。见
-[DEC-190](../decisions/DEC-190-durable-scope-erasure-receipts.md)。
+SQLite 为 User 与 Session 整范围擦除提供稳定操作身份与完成计数。协调层按当前已接纳
+的明确输入冻结操作和范围，Memory Agent 在控制分区登记意图并停用依赖工作，再结算
+SQLite 和本地派生所有者。已完成的控制回执可独立返回原计数，来源和授权在续办时复核。
+见 [DEC-190](../decisions/DEC-190-durable-scope-erasure-receipts.md) 与
+[DEC-191](../decisions/DEC-191-host-scope-forget-intent.md)。
 
 `resolve_memory_target` 与遗忘入口共用工作绑定和当前授权检查。它使用记录主张键在准确的
 User 或 Session 范围和指定类型内检查当前 ID。SQLite 跳过失效、未来和已替换的记录，

@@ -296,7 +296,11 @@ MemoryAgentService::State::decide_preference(const PrincipalContext &principal, 
         !manage(principal, found->second.proposal.scope))
         return error(ErrorCode::PermissionDenied, "preference proposal is unavailable");
     auto &entry = found->second;
-    if (record_forget_holds.contains(memory_agent_support::scope_key(entry.proposal.scope)))
+    const auto scope_key = memory_agent_support::scope_key(entry.proposal.scope);
+    if (scope_forget_owns(scope_key) && !closed(entry.proposal.state))
+        return make_memory_error(MemoryDomainCode::ErasurePending,
+                                 "preference scope is awaiting scope forget");
+    if (record_forget_holds.contains(scope_key))
         return make_memory_error(MemoryDomainCode::ErasurePending,
                                  "preference scope has a pending record forget");
     if (digest != entry.proposal.digest)
@@ -431,8 +435,11 @@ MemoryAgentService::preference_proposal(const PrincipalContext &principal, Mutat
         if (found == state_->preference_entries.end() || !owner(found->second.owner, principal) ||
             !manage(principal, found->second.proposal.scope))
             return error(ErrorCode::PermissionDenied, "preference proposal is unavailable");
-        const auto hold = state_->record_forget_holds.find(
-            memory_agent_support::scope_key(found->second.proposal.scope));
+        const auto key = memory_agent_support::scope_key(found->second.proposal.scope);
+        if (state_->scope_forget_owns(key) && !closed(found->second.proposal.state))
+            return make_memory_error(MemoryDomainCode::ErasurePending,
+                                     "preference scope is awaiting scope forget");
+        const auto hold = state_->record_forget_holds.find(key);
         if (hold != state_->record_forget_holds.end() && !closed(found->second.proposal.state)) {
             const auto &forget = state_->record_forgets.at(hold->second);
             if (std::ranges::find(forget.preferences, id) != forget.preferences.end())

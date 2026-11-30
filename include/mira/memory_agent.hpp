@@ -62,6 +62,21 @@ struct MemoryForgetRequest final {
     std::uint64_t expected_version = 0;
     std::optional<ControlIngressId> input_source = std::nullopt;
 };
+
+struct MemoryScopeForgetRequest final {
+    OperationId operation;
+    MemoryScopeKind scope = MemoryScopeKind::User;
+    ControlIngressId input_source;
+    friend bool operator==(const MemoryScopeForgetRequest &,
+                           const MemoryScopeForgetRequest &) = default;
+};
+
+struct MemoryScopeForgetReceipt final {
+    MemoryScopeErasureReceipt storage;
+    // Returned receipts acknowledge both projection and preference artifact cleanup.
+    // True when a bound Session conversation index was also erased.
+    bool conversation_index_erased = false;
+};
 struct MemoryTargetSelector final {
     MemoryScopeKind scope = MemoryScopeKind::User;
     MemoryKind kind = MemoryKind::Preference;
@@ -340,6 +355,10 @@ class MemoryAgentService final {
 
   private:
     friend class InteractionCoordinator;
+    [[nodiscard]] Result<MemoryScopeForgetReceipt> forget_scope(const PrincipalContext &,
+                                                                const MemoryScopeForgetRequest &,
+                                                                const OperationContext &,
+                                                                bool prepared_input);
     [[nodiscard]] Result<PreferenceImportanceReceipt>
     confirm_preference_importance(const PrincipalContext &, const PreferenceImportanceIntent &,
                                   const OperationContext &);

@@ -369,7 +369,7 @@ scope erase 与重开会清理关联提案 Artifact，包括已批准回执的�
 的预览副本不能再次作为准入或审批凭据。scope 删除后仍不可重新绑定，M30-09 未开放。
 承诺调度和前端接入各自由 M30 的对应工作项验收。
 
-### 从当前用户输入准备偏好意图
+### 从当前用户输入准备记忆意图
 
 输入成功路由且已被当前工作的输入队列接纳后，宿主可调用
 `InteractionCoordinator::prepare_memory_intent(principal, ingress_id, input_text, operation)`。
@@ -382,6 +382,7 @@ scope erase 与重开会清理关联提案 Artifact，包括已批准回执的�
 | 纠正 | `Please correct preference answer.style=详细` | `PreferenceIntentRequest`，含准确记录 ID 和版本 |
 | 忘掉 | `忘掉偏好 answer.style` | `MemoryForgetRequest`，含准确记录 ID 和版本 |
 | 确认重要性 | `标记偏好重要性 answer.style=0.8` | `PreferenceImportanceIntent`，含输入 ID、记录版本和评估值 |
+| 整范围遗忘 | `忘掉当前会话记忆` | `MemoryScopeForgetRequest`，含操作 ID、范围类型与输入 ID |
 
 也支持 `remember preference`、`correct preference`、`forget preference`，中文前缀可带「请」。
 命令须独立成一行，偏好键使用字母、数字、点、下划线或连字符。普通文本与完整引用返回
@@ -389,10 +390,32 @@ scope erase 与重开会清理关联提案 Artifact，包括已批准回执的�
 返回 `NotFound`，多个匹配时返回 `VersionConflict`，宿主可以要求澄清。
 
 准备阶段解析目标并返回结构化请求。按类型交给 `submit_preference_intent`、
-`submit_forget_intent` 或 `submit_preference_importance_intent`。
+`submit_forget_intent`、`submit_preference_importance_intent` 或 `submit_scope_forget_intent`。
 首次提交要求来源仍是当前已接纳的输入。保存返回的结构化请求以便重试，尤其是逐记录遗忘
 所用的操作 ID 和版本。原文摘要只在当前工作保留，持久回执沿原有确认及授权契约。见
 [DEC-184](../decisions/DEC-184-evidenced-preference-input-intents.md)。
+
+### 显式忘掉一个范围
+
+`忘掉我的用户记忆` 或 `forget user memory` 选择当前主体的 User 范围。`忘掉当前会话记忆`
+或 `forget session memory` 选择当前会话的 Session 范围。宿主把已接纳原文交给
+`prepare_memory_intent`，并在 Executor 有限作业内提交同一 `MemoryScopeForgetRequest`。
+
+```cpp
+auto prepared = coordinator.prepare_memory_intent(principal, ingress_id, input_text, operation);
+if (prepared && prepared.value()) {
+    if (const auto *forget = std::get_if<MemoryScopeForgetRequest>(&*prepared.value())) {
+        auto receipt = coordinator.submit_scope_forget_intent(principal, *forget, operation);
+        // 保存原请求，消费回执或错误。
+    }
+}
+```
+
+首次提交复核原输入、当前工作和 `mira.memory.manage`。重启续办仍需要原请求和同一
+主体的当前授权，Session 续办保留原 `OperationContext::session`，操作须带截止时间。
+返回的 `storage` 指明 SQLite 状态和计数。回执同时确认摘要和偏好提案正文已结算，
+`conversation_index_erased` 表示已清理本次接入的会话索引。已完成的请求可查原回执。
+事件保留与删除后新世代按各自契约处理。见 [DEC-191](../decisions/DEC-191-host-scope-forget-intent.md)。
 
 ### 显式确认偏好重要性
 

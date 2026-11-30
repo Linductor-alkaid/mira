@@ -117,6 +117,19 @@ struct MemoryAgentService::State final : std::enable_shared_from_this<State> {
     // Receipts use commit_mutex; the temporary holds also use mutex for admission.
     std::map<OperationId, RecordForget> record_forgets;
     std::map<std::string, OperationId> record_forget_holds;
+    struct ScopeForget final {
+        std::string scope;
+        Sha256Digest identity;
+        bool session = false;
+        bool conversation_index = false;
+        bool durable = false;
+        std::optional<ErasureCounts> completed;
+    };
+    // Covered by commit_mutex. blocked_scopes is also used by admission under mutex.
+    std::map<OperationId, ScopeForget> scope_forgets;
+    [[nodiscard]] Result<bool> restore_scope_forget(const EventEnvelope &);
+    [[nodiscard]] Result<void> block_scope(const MemoryScope &);
+    [[nodiscard]] bool scope_forget_owns(std::string_view) const;
     [[nodiscard]] Result<MemoryWorkBinding> record_intent_binding(const PrincipalContext &,
                                                                   const MemoryScope &,
                                                                   const OperationContext &) const;

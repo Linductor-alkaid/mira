@@ -5,7 +5,7 @@
 
 namespace mira {
 namespace {
-enum class Intent { Remember, Correct, Forget, Importance };
+enum class Intent { Remember, Correct, Forget, Importance, ForgetUserScope, ForgetSessionScope };
 
 struct Command final {
     Intent intent;
@@ -24,11 +24,23 @@ constexpr std::array phrases{
     CommandPhrase{Intent::Correct, "纠正偏好"},
     CommandPhrase{Intent::Forget, "忘掉偏好"},
     CommandPhrase{Intent::Importance, "标记偏好重要性"},
+    CommandPhrase{Intent::ForgetUserScope, "忘掉我的用户记忆"},
+    CommandPhrase{Intent::ForgetSessionScope, "忘掉当前会话记忆"},
     CommandPhrase{Intent::Remember, "remember preference"},
     CommandPhrase{Intent::Correct, "correct preference"},
     CommandPhrase{Intent::Forget, "forget preference"},
     CommandPhrase{Intent::Importance, "mark preference importance"},
+    CommandPhrase{Intent::ForgetUserScope, "forget user memory"},
+    CommandPhrase{Intent::ForgetSessionScope, "forget session memory"},
 };
+
+std::optional<MemoryScopeKind> forget_scope_kind(Intent intent) {
+    if (intent == Intent::ForgetUserScope)
+        return MemoryScopeKind::User;
+    if (intent == Intent::ForgetSessionScope)
+        return MemoryScopeKind::Session;
+    return std::nullopt;
+}
 
 Error intent_error(ErrorCode code, const char *message) {
     return interaction_error(code, InteractionDomainCode::InputInvalid, message);
@@ -67,6 +79,12 @@ Result<std::optional<Command>> parse_command(std::string_view input) {
         else if (argument.starts_with("："))
             argument = trim_spaces(argument.substr(std::string_view{"："}.size()));
 
+        if (forget_scope_kind(phrase.intent)) {
+            if (!argument.empty())
+                return intent_error(ErrorCode::InvalidArgument,
+                                    "scope forget command requires a standalone scope name");
+            return std::optional{Command{phrase.intent, {}, {}}};
+        }
         const auto assignment = argument.find('=');
         const auto key = trim_spaces(argument.substr(0, assignment));
         if (key.empty() || !std::ranges::all_of(key, key_character) ||
@@ -98,8 +116,9 @@ Result<std::optional<Command>> parse_command(std::string_view input) {
     return std::optional<Command>{};
 }
 
-Id128 prepared_id(ControlIngressId source) {
-    const auto digest = digest_string("mira.interaction.memory-input.v1/" + source.to_string());
+Id128 prepared_id(ControlIngressId source,
+                  std::string_view domain = "mira.interaction.memory-input.v1/") {
+    const auto digest = digest_string(std::string(domain) + source.to_string());
     std::array<std::uint8_t, 16> bytes{};
     std::copy_n(digest.bytes.begin(), bytes.size(), bytes.begin());
     return Id128{bytes};
@@ -150,6 +169,8 @@ InteractionCoordinator::prepare_memory_intent(const PrincipalContext &principal,
             return intent_error(ErrorCode::PermissionDenied, "memory input is unavailable");
         if (work.value()->prepared_importance)
             return std::optional{PreparedMemoryIntent{*work.value()->prepared_importance}};
+        if (work.value()->prepared_scope_forget)
+            return std::optional{PreparedMemoryIntent{*work.value()->prepared_scope_forget}};
         revision = work.value()->revision;
         service = impl_->memory;
     }
@@ -160,6 +181,18 @@ InteractionCoordinator::prepare_memory_intent(const PrincipalContext &principal,
     if (!parsed.value())
         return std::optional<PreparedMemoryIntent>{};
     const auto &command = *parsed.value();
+    if (const auto scope = forget_scope_kind(command.intent)) {
+        const std::lock_guard lock(impl_->submit_mutex);
+        const auto work = impl_->current_memory_input(principal, ingress, operation);
+        if (!work)
+            return work.error();
+        if (work.value()->revision != revision || work.value()->input_digest != content)
+            return intent_error(ErrorCode::PermissionDenied, "memory input was replaced");
+        const OperationId id{prepared_id(ingress, "mira.interaction.memory-scope-input.v1/")};
+        const MemoryScopeForgetRequest request{id, *scope, ingress};
+        work.value()->prepared_scope_forget = request;
+        return std::optional{PreparedMemoryIntent{request}};
+    }
     const auto id = prepared_id(ingress);
     if (command.intent == Intent::Remember)
         return std::optional{PreparedMemoryIntent{
@@ -216,5 +249,26 @@ Result<PreferenceImportanceReceipt> InteractionCoordinator::submit_preference_im
     return service->confirm_preference_importance(principal, request, operation);
 } catch (...) {
     return intent_error(ErrorCode::Unavailable, "memory importance submission failed");
+}
+
+Result<MemoryScopeForgetReceipt>
+InteractionCoordinator::submit_scope_forget_intent(const PrincipalContext &principal,
+                                                   const MemoryScopeForgetRequest &request,
+                                                   const OperationContext &operation) try {
+    std::shared_ptr<MemoryAgentService> service;
+    bool prepared_input = false;
+    {
+        const std::lock_guard lock(impl_->submit_mutex);
+        if (!impl_->initialized || impl_->stopping.load() || !impl_->memory)
+            return intent_error(ErrorCode::InvalidState, "memory intent owner is unavailable");
+        if (!interaction_support::permitted(principal, impl_->config))
+            return intent_error(ErrorCode::PermissionDenied, "memory scope forget is unavailable");
+        const auto work = impl_->current_memory_input(principal, request.input_source, operation);
+        prepared_input = work && work.value()->prepared_scope_forget == request;
+        service = impl_->memory;
+    }
+    return service->forget_scope(principal, request, operation, prepared_input);
+} catch (...) {
+    return intent_error(ErrorCode::Unavailable, "memory scope forget submission failed");
 }
 } // namespace mira

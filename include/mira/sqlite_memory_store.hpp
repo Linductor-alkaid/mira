@@ -168,6 +168,9 @@ class SqliteMemoryStore final : public IMemory,
     }
     [[nodiscard]] Result<MemoryRecordErasureReceipt>
     erase_record(const MemoryRecordErasureRequest &request) override;
+    [[nodiscard]] bool supports_scope_erasure() const noexcept override {
+        return !diagnostics().read_only;
+    }
     [[nodiscard]] Result<MemoryScopeErasureReceipt>
     erase_scope(const MemoryScopeErasureRequest &request) override;
 

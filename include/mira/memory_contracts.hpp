@@ -630,6 +630,7 @@ class IMemory {
     }
     // DEC-190: the trusted host supplies the current authorized exact scope
     // and retains the original operation identity across retries.
+    [[nodiscard]] virtual bool supports_scope_erasure() const noexcept { return false; }
     [[nodiscard]] virtual Result<MemoryScopeErasureReceipt>
     erase_scope(const MemoryScopeErasureRequest &) {
         Error error;

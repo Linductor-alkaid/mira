@@ -105,8 +105,8 @@ SQLite schema 1.14 持久登记 `Pending` 后执行擦除。待完成时，同�
 同 ID 失配范围或擦除类型时返回拒绝。`idempotent_replay` 表示返回已结算的结果。
 
 需要当前证据工件清理时，宿主负责绑定有相应权限的工件所有者，并按该所有者的契约处理
-共享引用。会话索引、摘要、偏好提案正文及原始事件按各自所有者的回执结算。见
-[DEC-190](../decisions/DEC-190-durable-scope-erasure-receipts.md)。
+共享引用。会话索引、摘要和偏好提案正文可随[协调层整范围遗忘](memory-agent.md#显式忘掉一个范围)
+结算。原始事件的保留由事件所有者管理。见 [DEC-190](../decisions/DEC-190-durable-scope-erasure-receipts.md)。
 
 ## 持久会话片段索引
 

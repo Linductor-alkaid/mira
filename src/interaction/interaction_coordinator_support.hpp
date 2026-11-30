@@ -217,6 +217,7 @@ class InteractionCoordinator::Impl final {
         MemoryLifecycleStatus status;
         Sha256Digest input_digest;
         std::optional<PreferenceImportanceIntent> prepared_importance;
+        std::optional<MemoryScopeForgetRequest> prepared_scope_forget;
     };
     // Caller holds submit_mutex.
     [[nodiscard]] Result<MemoryWork *>

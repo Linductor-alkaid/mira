@@ -544,8 +544,8 @@ struct MemoryLifecycleStatus final {
     std::optional<Error> error;
 };
 
-using PreparedMemoryIntent =
-    std::variant<PreferenceIntentRequest, MemoryForgetRequest, PreferenceImportanceIntent>;
+using PreparedMemoryIntent = std::variant<PreferenceIntentRequest, MemoryForgetRequest,
+                                          PreferenceImportanceIntent, MemoryScopeForgetRequest>;
 
 inline constexpr std::string_view kVerifiedTaskCompletionEvent = "mira.task.verified-completion.v1";
 
@@ -623,6 +623,11 @@ class InteractionCoordinator final {
     [[nodiscard]] Result<MemoryRecordErasureReceipt>
     submit_forget_intent(const PrincipalContext &, const MemoryForgetRequest &,
                          const OperationContext &);
+    // First submission uses a prepared input; retry uses the original request
+    // under current authority. Session retries keep the original session ID.
+    [[nodiscard]] Result<MemoryScopeForgetReceipt>
+    submit_scope_forget_intent(const PrincipalContext &, const MemoryScopeForgetRequest &,
+                               const OperationContext &);
     [[nodiscard]] Result<PreferenceImportanceReceipt> submit_preference_importance_intent(
         const PrincipalContext &, const PreferenceImportanceIntent &, const OperationContext &);
     [[nodiscard]] Result<MemoryLifecycleStatus> memory_status(const PrincipalContext &,
