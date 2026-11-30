@@ -42,4 +42,12 @@ record_verified_world_fact(IMemory &memory, const IEventStore &events,
                            const OperationContext &context,
                            const WorldFactRecordingLeaseAcquirer &acquire);
 
+// DEC-188: The host chooses the value and pins the same verified source
+// authorization through confirmation of an already committed exact version.
+[[nodiscard]] Result<WorldImportanceReceipt> confirm_verified_world_importance(
+    IWorldImportanceStore &memory, const IEventStore &events,
+    const WorldFactRecordingBinding &binding, const WorldFactSource &source,
+    const WorldFactImportanceTarget &target, const OperationContext &context,
+    const WorldFactRecordingLeaseAcquirer &acquire);
+
 } // namespace mira

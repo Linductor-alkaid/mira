@@ -1,7 +1,7 @@
 # 持久记忆宿主接入
 
 > 状态：Active
-> 更新日期：2026-11-27
+> 更新日期：2026-11-30
 > 关联：[存储研究](../design/memory-storage-reference-study.md)、
 > [记忆代理 API](memory-agent.md)、[存储维护计划](../plans/maintenance-2026-11-memory-storage.md)
 
@@ -441,6 +441,25 @@ auto report = record_verified_world_fact(*memory_store, *events, binding, source
 验证事件，可沿事件继续追溯原始观察。复查或跨重启重试使用同一事件位置和映射。租约在
 读取前取得，在提交前复核，并持有至写入结束。宿主通过同一权限边界处理撤权、擦除和
 来源失效。见 [DEC-162](../decisions/DEC-162-verified-world-fact-recording.md)。
+
+### 确认世界事实的重要性
+
+宿主可以在已提交事实后用同一来源和授权租约确认其重要性。在原事实的授权范围内读取
+目标 ID 与存储版本，并由宿主策略明确给出 `[0,1]` 内的评估。
+
+```cpp
+const WorldFactImportanceTarget assessment{record.id, record.version, 0.8};
+auto confirmed = confirm_verified_world_importance(*memory_store, *events, binding, source,
+                                                  assessment, operation, acquire_world_write_lease);
+// 消费 confirmed 的错误或回执。读取使用与确认信号时重新验证当前范围授权。
+auto signals = memory_store->memory_value(binding.world_scope, record.id, record.version);
+```
+
+入口沿用已有 Executor 作业和 `TaskFactVerified` 校验。SQLite 核对精确范围、存活版本、
+结构化属性、事实内容和记录中的事件引用。同版本、同值和同证据的重试返回幂等回执。
+存储等待达到超时时会撤销尚未开始的写入。写作业一旦开始，调用会等待该事务结算以维持
+授权租约。宿主可以重新取得授权后重投。版本替换或擦除会清除确认值。见
+[DEC-188](../decisions/DEC-188-verified-world-memory-importance.md)。
 
 ## 导航重新观察
 

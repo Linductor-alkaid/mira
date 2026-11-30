@@ -40,7 +40,7 @@ using storage::Transaction;
     return error;
 }
 
-constexpr SchemaVersion kMemoryStoreSchema{1, 11};
+constexpr SchemaVersion kMemoryStoreSchema{1, 12};
 constexpr const char *kStoreKind = "memory";
 constexpr const char *kSocialFieldIndex =
     "CREATE INDEX IF NOT EXISTS memory_records_by_social_field"
@@ -501,25 +501,28 @@ class SqliteMemoryStore::Impl final {
           capacity_(std::move(capacity)), database_(std::move(database)),
           channel_(std::move(channel)), artifacts_(artifacts), weights_(options_.weights) {}
 
-    template <class T, class Op> Result<T> run(Op op) const {
-        return channel_->run<T>([this, op = std::move(op)](sqlite3 *db) -> Result<T> {
-            struct ResetCapacity {
-                storage::MemoryCapacityVfs *capacity;
-                ~ResetCapacity() {
-                    if (capacity) {
-                        capacity->reset_rejection();
+    template <class T, class Op>
+    Result<T> run(Op op, StoreChannel::Timeout timeout = StoreChannel::Timeout::Return) const {
+        return channel_->run<T>(
+            [this, op = std::move(op)](sqlite3 *db) -> Result<T> {
+                struct ResetCapacity {
+                    storage::MemoryCapacityVfs *capacity;
+                    ~ResetCapacity() {
+                        if (capacity) {
+                            capacity->reset_rejection();
+                        }
                     }
+                };
+                ResetCapacity reset{capacity_.get()};
+                if (capacity_) {
+                    capacity_->reset_rejection();
                 }
-            };
-            ResetCapacity reset{capacity_.get()};
-            if (capacity_) {
-                capacity_->reset_rejection();
-            }
-            auto result = op(db);
-            if (!result && capacity_ && capacity_->rejected())
-                return storage::memory_capacity_error();
-            return result;
-        });
+                auto result = op(db);
+                if (!result && capacity_ && capacity_->rejected())
+                    return storage::memory_capacity_error();
+                return result;
+            },
+            timeout);
     }
 
     [[nodiscard]] Result<void> check_writable() const {
@@ -2863,7 +2866,8 @@ Result<std::unique_ptr<SqliteMemoryStore>> SqliteMemoryStore::open(kairo::Execut
     const std::string schema_ddl = std::string(kSchemaDdl) + kSocialFieldIndex +
                                    kSocialRelationshipIndexes + kSocialEnvironmentIndex +
                                    kWorldPropertyIndex + storage::record_erasure::schema +
-                                   recovery_lesson_index_sql() + storage::memory_usage::schema;
+                                   recovery_lesson_index_sql() + storage::memory_usage::schema +
+                                   storage::memory_usage::importance_schema;
     auto opened = storage::open_reference_store(
         db_options,
         {kStoreKind, kMemoryStoreSchema, schema_ddl.c_str(), store_error,
@@ -2914,7 +2918,8 @@ Result<std::unique_ptr<SqliteMemoryStore>> SqliteMemoryStore::open(kairo::Execut
                  }
              }
              const auto sql = std::string(storage::record_erasure::schema) +
-                              recovery_lesson_index_sql() + storage::memory_usage::schema;
+                              recovery_lesson_index_sql() + storage::memory_usage::schema +
+                              storage::memory_usage::importance_schema;
              return storage::exec_sql(db, sql.c_str());
          }});
     if (!opened) {
@@ -3063,28 +3068,107 @@ Result<MemoryUseWriteResult> SqliteMemoryStore::record_memory_use(const MemoryUs
 Result<std::optional<MemoryUsage>> SqliteMemoryStore::memory_usage(const MemoryScope &scope,
                                                                    MemoryId record,
                                                                    std::uint64_t version) const {
+    auto signals = memory_value(scope, record, version);
+    if (!signals)
+        return signals.error();
+    if (!signals.value())
+        return std::optional<MemoryUsage>{};
+    return std::optional{signals.value()->usage};
+}
+
+Result<WorldImportanceReceipt>
+SqliteMemoryStore::record_world_importance(const VerifiedWorldImportanceWrite &request,
+                                           const OperationContext &operation) {
+    if (auto valid = WorldFactQuery{request.scope, request.property, {}, {}}.validate(); !valid)
+        return valid.error();
+    if (request.target.record.is_nil() ||
+        !storage::memory_usage::valid_version(request.target.version) ||
+        request.evidence.is_nil() || request.evidence_valid_until == WallTimePoint{} ||
+        !(request.target.importance >= 0.0 && request.target.importance <= 1.0))
+        return store_error(ErrorCode::InvalidArgument, "invalid world importance confirmation");
+
+    return impl_->run<WorldImportanceReceipt>(
+        [this, request, operation](sqlite3 *db) -> Result<WorldImportanceReceipt> {
+            if (auto writable = impl_->check_writable(); !writable)
+                return writable.error();
+            Transaction transaction(db);
+            if (!transaction.valid())
+                return store_error(ErrorCode::Unavailable,
+                                   "memory importance transaction unavailable");
+            const auto &target = request.target;
+            const auto record = Impl::read_record(db, target.record);
+            if (!record)
+                return record.error();
+            if (!record.value() || record.value()->scope != request.scope)
+                return make_memory_error(MemoryDomainCode::ScopeDenied,
+                                         "world importance target is unavailable");
+            if (auto held = Impl::check_scope_holds(db, request.scope, scope_key_of(request.scope));
+                !held)
+                return held.error();
+            const auto now = Timestamp::now();
+            const auto id = target.record.to_string();
+            const auto current =
+                storage::memory_usage::current_version(db, id, target.version, wall_nanos(now));
+            if (!current)
+                return current.error();
+            if (!current.value())
+                return make_memory_error(MemoryDomainCode::VersionConflict,
+                                         "world importance target version is no longer current");
+            const auto &fact = *record.value();
+            if (fact.world_property != request.property ||
+                fact.statement != request.verified_value || fact.source_namespace ||
+                memory_verification_rank(fact.verification) <
+                    memory_verification_rank(MemoryVerification::Observed) ||
+                std::ranges::find(fact.provenance, request.evidence) == fact.provenance.end())
+                return store_error(ErrorCode::InvalidArgument,
+                                   "world importance evidence does not match the current fact");
+            auto saved = storage::memory_usage::save_importance(db, id, target, request.evidence);
+            if (!saved)
+                return saved.error();
+            const auto finished = Timestamp::now();
+            if (operation.cancelled())
+                return store_error(ErrorCode::Cancelled,
+                                   "memory importance confirmation cancelled");
+            if (operation.expired(finished))
+                return store_error(ErrorCode::DeadlineExceeded,
+                                   "memory importance confirmation expired");
+            if (finished.wall >= request.evidence_valid_until)
+                return store_error(ErrorCode::InvalidState, "world importance evidence expired");
+            if (auto committed = transaction.commit(); !committed)
+                return committed.error();
+            return saved.value();
+        },
+        StoreChannel::Timeout::HoldStarted);
+}
+
+Result<std::optional<MemoryValueSignals>>
+SqliteMemoryStore::memory_value(const MemoryScope &scope, MemoryId record,
+                                std::uint64_t version) const {
     if (record.is_nil() || !storage::memory_usage::valid_version(version))
-        return store_error(ErrorCode::InvalidArgument, "invalid memory usage address");
-    return impl_->run<std::optional<MemoryUsage>>(
-        [scope, record, version](sqlite3 *db) -> Result<std::optional<MemoryUsage>> {
+        return store_error(ErrorCode::InvalidArgument, "invalid memory value address");
+    return impl_->run<std::optional<MemoryValueSignals>>(
+        [scope, record, version](sqlite3 *db) -> Result<std::optional<MemoryValueSignals>> {
             Transaction snapshot(db, Transaction::Mode::ReadSnapshot);
             if (!snapshot.valid())
-                return store_error(ErrorCode::Unavailable, "memory usage snapshot unavailable");
+                return store_error(ErrorCode::Unavailable, "memory value snapshot unavailable");
             const auto id = record.to_string();
             const auto current = storage::memory_usage::current_version(
                 db, id, version, wall_nanos(std::chrono::system_clock::now()));
             if (!current)
                 return current.error();
             if (!current.value() || current.value()->scope != scope)
-                return std::optional<MemoryUsage>{};
+                return std::optional<MemoryValueSignals>{};
             if (auto held = Impl::check_scope_holds(db, scope, scope_key_of(scope)); !held)
                 return held.error();
             auto usage = storage::memory_usage::read(db, id, version);
             if (!usage)
                 return usage.error();
+            auto importance = storage::memory_usage::read_importance(db, id, version);
+            if (!importance)
+                return importance.error();
             if (auto closed = snapshot.commit(); !closed)
                 return closed.error();
-            return std::optional<MemoryUsage>{usage.value()};
+            return std::optional{MemoryValueSignals{usage.value(), std::move(importance).value()}};
         });
 }
 

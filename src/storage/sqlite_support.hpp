@@ -8,6 +8,7 @@
 
 #include <sqlite3.h>
 
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -199,6 +200,7 @@ struct ChannelShared final {
 // on close or Executor shutdown).
 class StoreChannel final {
   public:
+    enum class Timeout : std::uint8_t { Return, HoldStarted };
     struct Config final {
         std::string worker_name;
         std::size_t max_pending = 256;
@@ -216,7 +218,10 @@ class StoreChannel final {
     // Runs `op` on the writer thread and waits for its result. Rejects with
     // Unavailable after close, ResourceExhausted when the bounded queue is
     // full, InvalidState on worker self-call, DeadlineExceeded on timeout.
-    template <typename T, typename Op> [[nodiscard]] Result<T> run(Op op);
+    // HoldStarted discards work that has not begun when the wait expires and
+    // joins a started operation so caller-owned authority stays pinned.
+    template <typename T, typename Op>
+    [[nodiscard]] Result<T> run(Op op, Timeout timeout = Timeout::Return);
 
     // Maintenance seam: the worker holds queued work until unpaused. Admission
     // keeps working, so pausing is how tests and maintenance observe the
@@ -263,9 +268,11 @@ template <typename T, typename Op>
 // The operation travels as a template parameter straight into ChannelWork:
 // no std::function hop on this path (avoids its heap-backed storage and the
 // analyzer false positives that come with opaque functor ownership).
-template <typename T, typename Op> Result<T> StoreChannel::run(Op op) {
+template <typename T, typename Op> Result<T> StoreChannel::run(Op op, Timeout timeout) {
     std::promise<Result<T>> promise;
     auto future = promise.get_future();
+    const auto claim =
+        timeout == Timeout::HoldStarted ? std::make_shared<std::atomic<bool>>(true) : nullptr;
     {
         std::lock_guard lock(shared_->mutex);
         if (std::this_thread::get_id() == shared_->worker_thread) {
@@ -284,12 +291,15 @@ template <typename T, typename Op> Result<T> StoreChannel::run(Op op) {
             // analyzer, which misreads it as a leak (same family as the
             // std::function suppression precedent in observation.hpp).
             // NOLINTNEXTLINE(clang-analyzer-cplusplus.NewDeleteLeaks)
-            ChannelWork([promise = std::move(promise), op = std::move(op)](sqlite3 *db) mutable {
-                promise.set_value(invoke_guarded<T>(op, db));
-            }));
+            ChannelWork(
+                [promise = std::move(promise), op = std::move(op), claim](sqlite3 *db) mutable {
+                    if (!claim || claim->exchange(false))
+                        promise.set_value(invoke_guarded<T>(op, db));
+                }));
     }
     shared_->work_cv.notify_one();
-    if (future.wait_for(config_.operation_timeout) != std::future_status::ready) {
+    if (future.wait_for(config_.operation_timeout) != std::future_status::ready &&
+        (!claim || claim->exchange(false))) {
         return channel_error("store operation timed out", ErrorCode::DeadlineExceeded);
     }
     return future.get();

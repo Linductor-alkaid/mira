@@ -114,6 +114,16 @@ struct MemoryUsage final {
     std::optional<WallTimePoint> last_used;
 };
 
+struct ConfirmedMemoryImportance final {
+    double value = 0.0;
+    EventId evidence;
+};
+
+struct MemoryValueSignals final {
+    MemoryUsage usage;
+    std::optional<ConfirmedMemoryImportance> importance;
+};
+
 // IMemory over SQLite/WAL. One Executor blocking-I/O worker owns the single
 // connection (single writer, bounded admission); FTS5 carries the lexical
 // leg — words and single characters are indexed, a query matches them with
@@ -128,7 +138,8 @@ struct MemoryUsage final {
 // pass over every scope (design Context/Memory §16.4).
 class SqliteMemoryStore final : public IMemory,
                                 public IMemoryEmbeddingIndex,
-                                public IMemoryRetentionSweep {
+                                public IMemoryRetentionSweep,
+                                public IWorldImportanceStore {
   public:
     [[nodiscard]] static Result<std::unique_ptr<SqliteMemoryStore>>
     open(kairo::Executor &executor, SqliteMemoryStoreOptions options,
@@ -163,6 +174,13 @@ class SqliteMemoryStore final : public IMemory,
     // current version has a usage snapshot, including a known zero count.
     [[nodiscard]] Result<std::optional<MemoryUsage>>
     memory_usage(const MemoryScope &scope, MemoryId record, std::uint64_t version) const;
+
+    [[nodiscard]] Result<WorldImportanceReceipt>
+    record_world_importance(const VerifiedWorldImportanceWrite &request,
+                            const OperationContext &operation) override;
+    // DEC-188: read both signals in one snapshot of a currently authorized version.
+    [[nodiscard]] Result<std::optional<MemoryValueSignals>>
+    memory_value(const MemoryScope &scope, MemoryId record, std::uint64_t version) const;
 
     // Exact address lookup with a freshness result. No record is supplied
     // when a current fact cannot be established.

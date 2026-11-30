@@ -2,7 +2,7 @@
 
 > 状态：Active
 > 版本：1.2
-> 更新日期：2026-11-10
+> 更新日期：2026-11-30
 > 负责人：Mira Maintainers
 > 决策：[DEC-101](../decisions/DEC-101-memory-agent-context-admission.md)、
 > [DEC-107](../decisions/DEC-107-interaction-memory-lifecycle.md)、
@@ -101,6 +101,9 @@ Recall 在绑定 allowlist 中查询，模型可选择提供的记录或提出�
 SQLite 所有者在一个事务内以当前范围与版本复核回执，保留每个逻辑请求的去重键，并维护
 次数和最近使用时间。当前性查询与擦除封闭共用记录所有者，版本替换或物理擦除同事务清除
 投影。运行时和排序仍按既有契约消费记忆。见 [DEC-187](../decisions/DEC-187-durable-memory-usage.md)。
+已提交的世界验证事件可确认精确事实版本的可选重要性。宿主提供评估值并保持来源和
+目标的授权租约，SQLite 再复核当前记录的属性、内容及证据关系。确认值与使用信号共享
+读取快照，并各自存储。见 [DEC-188](../decisions/DEC-188-verified-world-memory-importance.md)。
 
 Record 从该 Session 的 EventStore 有界读取增量，只消费所属 Task 的事件。模型只返回
 带事件索引引用的 statement/kind。服务填充 provenance、scope 和 Unverified 等字段，

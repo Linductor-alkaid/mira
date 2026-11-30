@@ -4,6 +4,8 @@
 
 namespace mira {
 
+struct OperationContext;
+
 // The host supplies authorized stable IDs and a committed evidence event.
 [[nodiscard]] Result<MemoryScope> world_environment_scope(TenantId tenant, Id128 environment);
 [[nodiscard]] Result<MemoryScope> world_application_scope(TenantId tenant, Id128 environment,
@@ -34,6 +36,35 @@ struct WorldFactLookup final {
     [[nodiscard]] bool requires_observation() const noexcept {
         return state != WorldFactState::Current;
     }
+};
+
+struct WorldFactImportanceTarget final {
+    MemoryId record;
+    std::uint64_t version = 0;
+    double importance = 0.0;
+};
+
+struct VerifiedWorldImportanceWrite final {
+    MemoryScope scope;
+    WorldProperty property;
+    WorldFactImportanceTarget target;
+    EventId evidence;
+    WallTimePoint evidence_valid_until;
+    std::string verified_value;
+};
+
+struct WorldImportanceReceipt final {
+    bool idempotent_replay = false;
+};
+
+class IWorldImportanceStore {
+  public:
+    virtual ~IWorldImportanceStore() = default;
+    // The host has verified the publication and holds its source lease.
+    // The owner must recheck its current exact record and provenance atomically.
+    [[nodiscard]] virtual Result<WorldImportanceReceipt>
+    record_world_importance(const VerifiedWorldImportanceWrite &request,
+                            const OperationContext &operation) = 0;
 };
 
 } // namespace mira

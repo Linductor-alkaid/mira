@@ -6,6 +6,10 @@
 #include <mira/world_fact.hpp>
 #include <mira/world_fact_recording.hpp>
 
+#include <sqlite3.h>
+
+#include <thread>
+
 namespace {
 using namespace mira;
 using namespace mira::testing;
@@ -116,14 +120,16 @@ int records_committed_verification() {
            const OperationContext &) -> Result<std::unique_ptr<IVerifiedFactLease>> {
         return std::unique_ptr<IVerifiedFactLease>{std::make_unique<NativeObservationLease>()};
     };
-    const auto published =
-        fixture.executor
+    const auto publish_claim = [&](const VerifiedFactClaim &verified) {
+        return fixture.executor
             .submit_auto([&] {
                 return VerifiedFactPublisher{fixture.runtime, context.session,
                                              binding.verified_scope, fixture.events, publish}
-                    .publish(claim, context);
+                    .publish(verified, context);
             })
             .get();
+    };
+    const auto published = publish_claim(claim);
     MIRA_CHECK(published);
     const WorldFactSource source{published.value().session_sequence, published.value().event_id};
 
@@ -194,16 +200,126 @@ int records_committed_verification() {
                current.value().record->verification == MemoryVerification::Observed &&
                current.value().record->provenance == std::vector<EventId>{claim.publication_id});
 
+    const auto &fact = *current.value().record;
+    const auto confirm = [&](const WorldFactRecordingBinding &owner, const WorldFactSource &proof,
+                             const WorldFactImportanceTarget &target) {
+        return fixture.executor
+            .submit_auto([&] {
+                return confirm_verified_world_importance(*fixture.memory, *fixture.events, owner,
+                                                         proof, target, context, acquire);
+            })
+            .get();
+    };
+    const WorldFactImportanceTarget target{fact.id, fact.version, 0.8};
+    const auto unknown = fixture.memory->memory_value(fact.scope, fact.id, fact.version);
+    MIRA_CHECK(unknown && unknown.value() && !unknown.value()->importance &&
+               unknown.value()->usage.use_count == 0);
+    MIRA_CHECK(
+        !confirm(binding, {observed.value().session_sequence, claim.evidence_event}, target));
+    MIRA_CHECK(!confirm(wrong_key, source, target));
+    MIRA_CHECK(!confirm(binding, source, {fact.id, fact.version + 1, target.importance}));
+    MIRA_CHECK(!confirm(binding, source, {fact.id, fact.version, 2.0}));
+    auto wrong_property = binding;
+    wrong_property.property.property = "display_rotation";
+    MIRA_CHECK(!confirm(wrong_property, source, target));
+    auto unrelated = binding;
+    unrelated.world_scope = world_environment_scope(tenant, Id128::generate()).value();
+    MIRA_CHECK(!confirm(unrelated, source, target));
+    MIRA_CHECK(!fixture.memory->memory_value(unrelated.world_scope, fact.id, fact.version).value());
+    authority.cancel_on_validation = true;
+    const auto cancelled = confirm(binding, source, target);
+    MIRA_CHECK(!cancelled && cancelled.error().code == ErrorCode::Cancelled);
+    authority.cancel_on_validation = false;
+    authority.cancelled = false;
+
     fixture.events = std::make_shared<FileEventStore>(fixture.root / "events");
     MIRA_CHECK(fixture.memory->close());
     SqliteMemoryStoreOptions options;
     options.path = fixture.root / "memory.db";
+    options.operation_timeout = 100ms;
     auto reopened = SqliteMemoryStore::open(fixture.executor, options);
     MIRA_CHECK(reopened);
     fixture.memory = std::move(reopened).value();
     const auto replay = record(binding, source);
     MIRA_CHECK(replay && replay.value().entries.front().idempotent_replay &&
-               reads(*fixture.memory, query, *current.value().record));
+               reads(*fixture.memory, query, fact));
+
+    fixture.memory->set_worker_paused(true);
+    const auto timeout = confirm(binding, source, target);
+    fixture.memory->set_worker_paused(false);
+    MIRA_CHECK(!timeout && timeout.error().code == ErrorCode::DeadlineExceeded);
+    MIRA_CHECK(
+        !fixture.memory->memory_value(fact.scope, fact.id, fact.version).value()->importance);
+    std::promise<void> writer_entered;
+    std::promise<void> release_writer;
+    auto writer_entered_future = writer_entered.get_future();
+    auto release_writer_future = release_writer.get_future();
+    auto in_flight = fixture.executor.submit_auto([&] {
+        auto pinned = context;
+        pinned.cancellation_requested = [&, caller = std::this_thread::get_id()] {
+            if (std::this_thread::get_id() == caller)
+                return false;
+            writer_entered.set_value();
+            (void)release_writer_future.wait_for(5s);
+            return true;
+        };
+        return confirm_verified_world_importance(*fixture.memory, *fixture.events, binding, source,
+                                                 target, pinned, acquire);
+    });
+    const auto entered = writer_entered_future.wait_for(2s);
+    const auto before_release = in_flight.wait_for(options.operation_timeout + 50ms);
+    release_writer.set_value();
+    const auto rolled_back = in_flight.get();
+    MIRA_CHECK(entered == std::future_status::ready &&
+               before_release == std::future_status::timeout && !rolled_back &&
+               rolled_back.error().code == ErrorCode::Cancelled);
+    MIRA_CHECK(
+        !fixture.memory->memory_value(fact.scope, fact.id, fact.version).value()->importance);
+
+    const auto written = confirm(binding, source, target);
+    MIRA_CHECK(written && !written.value().idempotent_replay);
+    MIRA_CHECK(fixture.memory->close());
+    reopened = SqliteMemoryStore::open(fixture.executor, options);
+    MIRA_CHECK(reopened);
+    fixture.memory = std::move(reopened).value();
+    const auto confirmation_replay = confirm(binding, source, target);
+    MIRA_CHECK(confirmation_replay && confirmation_replay.value().idempotent_replay);
+    const auto conflict = confirm(binding, source, {fact.id, fact.version, 0.2});
+    MIRA_CHECK(!conflict && conflict.error().code == ErrorCode::AlreadyExists);
+    const MemoryUseReceipt use{ModelRequestId::generate(),
+                               ModelRequestId::generate(),
+                               context.task,
+                               digest_string("selected observation"),
+                               Timestamp::now().wall,
+                               {{memory_erasure_scope_digest(fact.scope), fact.id, fact.version}}};
+    MIRA_CHECK(fixture.memory->record_memory_use(use).value().recorded == 1);
+    const auto signals = fixture.memory->memory_value(fact.scope, fact.id, fact.version);
+    MIRA_CHECK(signals && signals.value() && signals.value()->importance &&
+               signals.value()->importance->value == target.importance &&
+               signals.value()->importance->evidence == source.event &&
+               signals.value()->usage.use_count == 1 &&
+               signals.value()->usage.last_used == use.used_at &&
+               reads(*fixture.memory, query, fact));
+
+    auto next_claim = claim;
+    next_claim.publication_id = EventId::generate();
+    const auto next_publication = publish_claim(next_claim);
+    MIRA_CHECK(next_publication);
+    const WorldFactSource next_source{next_publication.value().session_sequence,
+                                      next_publication.value().event_id};
+    MIRA_CHECK(record(binding, next_source));
+    const auto newest = fixture.memory->lookup_world_fact(query);
+    MIRA_CHECK(newest && newest.value().record && newest.value().record->id != fact.id);
+    const auto &new_fact = *newest.value().record;
+    const WorldFactImportanceTarget new_target{new_fact.id, new_fact.version, 0.0};
+    MIRA_CHECK(!confirm(binding, source, new_target));
+    const auto unconfirmed =
+        fixture.memory->memory_value(new_fact.scope, new_fact.id, new_fact.version);
+    MIRA_CHECK(unconfirmed && unconfirmed.value() && !unconfirmed.value()->importance);
+    MIRA_CHECK(confirm(binding, next_source, new_target));
+    const auto zero = fixture.memory->memory_value(new_fact.scope, new_fact.id, new_fact.version);
+    MIRA_CHECK(zero && zero.value() && zero.value()->importance &&
+               zero.value()->importance->value == 0.0);
 
     authority.allowed = false;
     ErasureRequest erase;
@@ -212,7 +328,20 @@ int records_committed_verification() {
     const auto erased = fixture.memory->erase(erase);
     MIRA_CHECK(erased && erased.value().status == ErasureStatus::Complete);
     MIRA_CHECK(!record(binding, source) && authority.entered == authority.released);
+    MIRA_CHECK(!confirm(binding, next_source, new_target));
     MIRA_CHECK(fixture.memory->lookup_world_fact(query).value().state == WorldFactState::Missing);
+    MIRA_CHECK(fixture.memory->close());
+    sqlite3 *raw = nullptr;
+    const int opened =
+        sqlite3_open_v2(options.path.string().c_str(), &raw, SQLITE_OPEN_READONLY, nullptr);
+    const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+    MIRA_CHECK(opened == SQLITE_OK);
+    sqlite3_stmt *row = nullptr;
+    const int prepared = sqlite3_prepare_v2(
+        db.get(), "SELECT count(*) FROM memory_confirmed_importance", -1, &row, nullptr);
+    const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> stmt(row, sqlite3_finalize);
+    MIRA_CHECK(prepared == SQLITE_OK && sqlite3_step(stmt.get()) == SQLITE_ROW &&
+               sqlite3_column_int(stmt.get(), 0) == 0);
     return 0;
 }
 
@@ -353,10 +482,16 @@ int ambiguous_and_untrusted_observation() {
 }
 } // namespace
 
-int main() {
+int main() try {
     if (const int result = exact_scope_and_freshness(); result != 0)
         return result;
     if (const int result = ambiguous_and_untrusted_observation(); result != 0)
         return result;
     return records_committed_verification();
+} catch (const std::exception &error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+} catch (...) {
+    std::cerr << "world fact test raised an unknown exception\n";
+    return 1;
 }
