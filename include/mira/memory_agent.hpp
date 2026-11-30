@@ -71,6 +71,14 @@ struct MemoryIntentTarget final {
     MemoryId record;
     std::uint64_t version = 0;
 };
+struct PreferenceImportanceIntent final {
+    ControlIngressId input_source;
+    MemoryId record;
+    std::uint64_t version = 0;
+    double value = 0.0;
+    friend bool operator==(const PreferenceImportanceIntent &,
+                           const PreferenceImportanceIntent &) = default;
+};
 struct PreferenceProposal final {
     MutationId id;
     Sha256Digest digest;
@@ -331,6 +339,10 @@ class MemoryAgentService final {
     [[nodiscard]] std::vector<BuiltinToolRegistration> tools() const;
 
   private:
+    friend class InteractionCoordinator;
+    [[nodiscard]] Result<PreferenceImportanceReceipt>
+    confirm_preference_importance(const PrincipalContext &, const PreferenceImportanceIntent &,
+                                  const OperationContext &);
     struct State;
     std::shared_ptr<State> state_;
 };

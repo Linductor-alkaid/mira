@@ -1,7 +1,7 @@
 # 记忆代理与完整请求准入
 
 > 状态：Active
-> 更新日期：2026-11-27
+> 更新日期：2026-11-30
 > 头文件：`mira/memory_agent.hpp`、`mira/model_context_admission.hpp`
 > 契约：[DEC-101](../decisions/DEC-101-memory-agent-context-admission.md)、
 > [DEC-107](../decisions/DEC-107-interaction-memory-lifecycle.md)、
@@ -381,16 +381,40 @@ scope erase 与重开会清理关联提案 Artifact，包括已批准回执的�
 | 记住 | `请记住偏好：answer.style=简洁` | `PreferenceIntentRequest`，走既有审批 |
 | 纠正 | `Please correct preference answer.style=详细` | `PreferenceIntentRequest`，含准确记录 ID 和版本 |
 | 忘掉 | `忘掉偏好 answer.style` | `MemoryForgetRequest`，含准确记录 ID 和版本 |
+| 确认重要性 | `标记偏好重要性 answer.style=0.8` | `PreferenceImportanceIntent`，含输入 ID、记录版本和评估值 |
 
 也支持 `remember preference`、`correct preference`、`forget preference`，中文前缀可带「请」。
 命令须独立成一行，偏好键使用字母、数字、点、下划线或连字符。普通文本与完整引用返回
-空结果。识别到命令但格式不完整时返回 `InvalidArgument`。纠正或忘掉找不到当前记录时
+空结果。识别到命令但格式不完整时返回 `InvalidArgument`。指定键的操作找不到当前记录时
 返回 `NotFound`，多个匹配时返回 `VersionConflict`，宿主可以要求澄清。
 
-准备不会提交写入。按返回类型交给 `submit_preference_intent` 或 `submit_forget_intent`。
+准备阶段解析目标并返回结构化请求。按类型交给 `submit_preference_intent`、
+`submit_forget_intent` 或 `submit_preference_importance_intent`。
 首次提交要求来源仍是当前已接纳的输入。保存返回的结构化请求以便重试，尤其是逐记录遗忘
 所用的操作 ID 和版本。原文摘要只在当前工作保留，持久回执沿原有确认及授权契约。见
 [DEC-184](../decisions/DEC-184-evidenced-preference-input-intents.md)。
+
+### 显式确认偏好重要性
+
+`标记偏好重要性` 和 `mark preference importance` 接受当前 User 范围的偏好键与
+`[0,1]` 内的 JSON 数值。一次输入绑定首次成功解析的记录版本。宿主将原请求交给
+`submit_preference_importance_intent`，由当前工作和 `mira.memory.manage` 授权确认。
+
+```cpp
+auto prepared = coordinator.prepare_memory_intent(principal, ingress_id, input_text, operation);
+if (prepared && prepared.value()) {
+    if (const auto *intent = std::get_if<PreferenceImportanceIntent>(&*prepared.value())) {
+        auto receipt = coordinator.submit_preference_importance_intent(principal, *intent, operation);
+        // 消费提交回执或错误。
+    }
+}
+```
+
+两步均使用 Executor 有限作业和带截止时间的当前工作。当前输入、目标版本和授权在提交
+时复核。同一请求成功重投会返回幂等回执，同版本已有其他确认时返回 `AlreadyExists`。
+`memory_value` 将持久的用户输入出处放在
+`input_source`。确认值供记忆价值策略消费，偏好召回的参考性质沿 DEC-185。见
+[DEC-189](../decisions/DEC-189-explicit-preference-importance.md)。
 
 ### 显式的记住与纠正
 

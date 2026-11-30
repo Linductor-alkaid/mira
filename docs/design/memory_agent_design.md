@@ -165,6 +165,10 @@ User 或 Session 范围和指定类型内检查当前 ID。SQLite 跳过失效�
 准备返回带稳定操作 ID 的偏好提案或遗忘请求。提交序列检查新请求的来源是否仍是当前
 已接纳输入。已登记的遗忘可在重开后按原请求续办，来源参与操作身份校验。见
 [DEC-184](../decisions/DEC-184-evidenced-preference-input-intents.md)。
+显式偏好重要性在当前输入帧记录首次解析出的精确版本和评估值。提交校验该帧的原请求，
+在有资格管理当前范围时提交独立的价值信号。源输入标识与世界事实的验证事件分别编码，
+版本替换和遗忘沿 SQLite 所有者的擦除事务清除信号。见
+[DEC-189](../decisions/DEC-189-explicit-preference-importance.md)。
 
 ## 6. 插话、任务结束与接管
 

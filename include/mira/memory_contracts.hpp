@@ -7,12 +7,15 @@
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace mira {
+
+struct OperationContext;
 
 // ---------------------------------------------------------------------------
 // Versioned long-term memory contracts (M4-01; durable backends are M4-09+)
@@ -511,6 +514,18 @@ struct MemoryRecordErasureReceipt final {
     bool idempotent_replay = false;
 };
 
+struct PreferenceImportanceWrite final {
+    MemoryScope scope;
+    MemoryId record;
+    std::uint64_t version = 0;
+    double value = 0.0;
+    ControlIngressId input_source;
+};
+
+struct PreferenceImportanceReceipt final {
+    bool idempotent_replay = false;
+};
+
 struct MemoryCompactionResult final {
     // Retention expiry purges (payload/FTS/embeddings/artifacts included).
     std::size_t expired_records_purged = 0;
@@ -600,6 +615,18 @@ class IMemory {
         error.code = ErrorCode::UnsupportedCapability;
         error.domain = "mira.memory";
         error.safe_message = "scoped record erasure is unavailable";
+        return error;
+    }
+    // The coordinator has verified the delivered input. The owner checks the
+    // current exact record and calls the bounded authorization probe before
+    // committing while the caller's authorization frame remains pinned.
+    [[nodiscard]] virtual Result<PreferenceImportanceReceipt>
+    record_preference_importance(const PreferenceImportanceWrite &, const OperationContext &,
+                                 const std::function<bool()> &) {
+        Error error;
+        error.code = ErrorCode::UnsupportedCapability;
+        error.domain = "mira.memory";
+        error.safe_message = "preference importance is unavailable";
         return error;
     }
 };

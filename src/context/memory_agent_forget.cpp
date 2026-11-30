@@ -187,6 +187,38 @@ MemoryAgentService::resolve_memory_target(const PrincipalContext &principal,
     return error(ErrorCode::Unavailable, "memory target lookup failed");
 }
 
+Result<PreferenceImportanceReceipt>
+MemoryAgentService::confirm_preference_importance(const PrincipalContext &principal,
+                                                  const PreferenceImportanceIntent &request,
+                                                  const OperationContext &operation) try {
+    if (!operation.deadline || request.input_source.is_nil() || request.record.is_nil() ||
+        request.version == 0 || !(request.value >= 0.0 && request.value <= 1.0))
+        return error(ErrorCode::InvalidArgument,
+                     "preference importance requires an exact input and target");
+    auto &s = *state_;
+    const std::lock_guard lifecycle(s.close_mutex);
+    const std::lock_guard serialize(s.commit_mutex);
+    if (auto active = check_operation(operation); !active)
+        return active.error();
+    const auto scope = memory_user_scope(principal);
+    const auto binding = s.record_intent_binding(principal, scope, operation);
+    if (!binding)
+        return binding.error();
+    if (binding.value().input_source != request.input_source)
+        return error(ErrorCode::PermissionDenied, "preference importance input was replaced");
+    if (s.record_forget_holds.contains(memory_agent_support::scope_key(scope)))
+        return make_memory_error(MemoryDomainCode::ErasurePending,
+                                 "memory scope is awaiting record forget");
+    const auto current = [&] {
+        return manage(principal, scope) && memory_agent_support::request_current(binding.value());
+    };
+    return s.memory->record_preference_importance(
+        {scope, request.record, request.version, request.value, request.input_source}, operation,
+        current);
+} catch (...) {
+    return error(ErrorCode::Unavailable, "preference importance confirmation failed");
+}
+
 Result<MemoryRecordErasureReceipt>
 MemoryAgentService::forget_record(const PrincipalContext &principal,
                                   const MemoryForgetRequest &request,

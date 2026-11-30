@@ -5,12 +5,13 @@
 
 namespace mira {
 namespace {
-enum class Intent { Remember, Correct, Forget };
+enum class Intent { Remember, Correct, Forget, Importance };
 
 struct Command final {
     Intent intent;
     std::string_view key;
     std::string_view statement;
+    double importance = 0.0;
 };
 
 struct CommandPhrase final {
@@ -22,9 +23,11 @@ constexpr std::array phrases{
     CommandPhrase{Intent::Remember, "记住偏好"},
     CommandPhrase{Intent::Correct, "纠正偏好"},
     CommandPhrase{Intent::Forget, "忘掉偏好"},
+    CommandPhrase{Intent::Importance, "标记偏好重要性"},
     CommandPhrase{Intent::Remember, "remember preference"},
     CommandPhrase{Intent::Correct, "correct preference"},
     CommandPhrase{Intent::Forget, "forget preference"},
+    CommandPhrase{Intent::Importance, "mark preference importance"},
 };
 
 Error intent_error(ErrorCode code, const char *message) {
@@ -78,8 +81,15 @@ Result<std::optional<Command>> parse_command(std::string_view input) {
                                     "forget preference requires one key");
         } else if (assignment == std::string_view::npos ||
                    trim_spaces(argument.substr(assignment + 1)).empty()) {
-            return intent_error(ErrorCode::InvalidArgument,
-                                "remember or correct preference requires key=value");
+            return intent_error(ErrorCode::InvalidArgument, "memory command requires key=value");
+        }
+        if (phrase.intent == Intent::Importance) {
+            const auto value = parse_json(trim_spaces(argument.substr(assignment + 1)));
+            const auto number = value ? value.value().as_number() : std::nullopt;
+            if (!number || !(*number >= 0.0 && *number <= 1.0))
+                return intent_error(ErrorCode::InvalidArgument,
+                                    "preference importance requires a number between zero and one");
+            return std::optional{Command{phrase.intent, key, argument, *number}};
         }
         if (!parse_json(to_json_string(JsonValue{std::string(argument)})))
             return intent_error(ErrorCode::InvalidArgument, "memory command is not valid text");
@@ -96,6 +106,27 @@ Id128 prepared_id(ControlIngressId source) {
 }
 } // namespace
 
+Result<InteractionCoordinator::Impl::MemoryWork *>
+InteractionCoordinator::Impl::current_memory_input(const PrincipalContext &principal,
+                                                   ControlIngressId ingress,
+                                                   const OperationContext &operation) {
+    if (!initialized || stopping.load() || !memory)
+        return intent_error(ErrorCode::InvalidState, "memory intent owner is unavailable");
+    const auto found = memory_works.find(operation.task);
+    if (found == memory_works.end() || found->second.status.suspended ||
+        found->second.status.terminal || !interaction_support::permitted(principal, config))
+        return intent_error(ErrorCode::PermissionDenied, "memory input is unavailable");
+    const auto &binding = found->second.binding;
+    if (binding.principal.tenant_id != principal.tenant_id ||
+        binding.principal.user_id != principal.user_id ||
+        binding.principal.identity_version != principal.identity_version ||
+        binding.work.session_id != operation.session ||
+        binding.work.task_epoch != operation.task_epoch || ingress.is_nil() ||
+        binding.input_source != ingress || (binding.request_current && !binding.request_current()))
+        return intent_error(ErrorCode::PermissionDenied, "memory input is unavailable");
+    return &found->second;
+}
+
 Result<std::optional<PreparedMemoryIntent>>
 InteractionCoordinator::prepare_memory_intent(const PrincipalContext &principal,
                                               ControlIngressId ingress, std::string_view text,
@@ -108,24 +139,18 @@ InteractionCoordinator::prepare_memory_intent(const PrincipalContext &principal,
         return intent_error(ErrorCode::DeadlineExceeded, "memory intent preparation expired");
 
     std::shared_ptr<MemoryAgentService> service;
+    std::uint64_t revision = 0;
+    const auto content = digest_string(text);
     {
         const std::lock_guard lock(impl_->submit_mutex);
-        if (!impl_->initialized || impl_->stopping.load() || !impl_->memory)
-            return intent_error(ErrorCode::InvalidState, "memory intent owner is unavailable");
-        const auto found = impl_->memory_works.find(operation.task);
-        if (found == impl_->memory_works.end() || found->second.status.suspended ||
-            found->second.status.terminal ||
-            !interaction_support::permitted(principal, impl_->config))
+        const auto work = impl_->current_memory_input(principal, ingress, operation);
+        if (!work)
+            return work.error();
+        if (work.value()->input_digest != content)
             return intent_error(ErrorCode::PermissionDenied, "memory input is unavailable");
-        const auto &binding = found->second.binding;
-        if (binding.principal.tenant_id != principal.tenant_id ||
-            binding.principal.user_id != principal.user_id ||
-            binding.principal.identity_version != principal.identity_version ||
-            binding.work.session_id != operation.session ||
-            binding.work.task_epoch != operation.task_epoch || binding.input_source != ingress ||
-            found->second.input_digest != digest_string(text) ||
-            (binding.request_current && !binding.request_current()))
-            return intent_error(ErrorCode::PermissionDenied, "memory input is unavailable");
+        if (work.value()->prepared_importance)
+            return std::optional{PreparedMemoryIntent{*work.value()->prepared_importance}};
+        revision = work.value()->revision;
         service = impl_->memory;
     }
 
@@ -150,6 +175,19 @@ InteractionCoordinator::prepare_memory_intent(const PrincipalContext &principal,
     if (!target.value())
         return intent_error(ErrorCode::NotFound, "no current preference matches the memory input");
     const auto &record = *target.value();
+    if (command.intent == Intent::Importance) {
+        const std::lock_guard lock(impl_->submit_mutex);
+        const auto work = impl_->current_memory_input(principal, ingress, operation);
+        if (!work)
+            return work.error();
+        if (work.value()->revision != revision || work.value()->input_digest != content)
+            return intent_error(ErrorCode::PermissionDenied, "memory input was replaced");
+        auto &prepared = work.value()->prepared_importance;
+        if (!prepared)
+            prepared = PreferenceImportanceIntent{ingress, record.record, record.version,
+                                                  command.importance};
+        return std::optional{PreparedMemoryIntent{*prepared}};
+    }
     if (command.intent == Intent::Forget)
         return std::optional{PreparedMemoryIntent{MemoryForgetRequest{
             OperationId{id}, MemoryScopeKind::User, record.record, record.version, ingress}}};
@@ -159,5 +197,24 @@ InteractionCoordinator::prepare_memory_intent(const PrincipalContext &principal,
         ingress}}};
 } catch (...) {
     return intent_error(ErrorCode::Unavailable, "memory intent preparation failed");
+}
+
+Result<PreferenceImportanceReceipt> InteractionCoordinator::submit_preference_importance_intent(
+    const PrincipalContext &principal, const PreferenceImportanceIntent &request,
+    const OperationContext &operation) try {
+    std::shared_ptr<MemoryAgentService> service;
+    {
+        const std::lock_guard lock(impl_->submit_mutex);
+        const auto work = impl_->current_memory_input(principal, request.input_source, operation);
+        if (!work)
+            return work.error();
+        if (work.value()->prepared_importance != request)
+            return intent_error(ErrorCode::PermissionDenied,
+                                "memory importance intent is unavailable");
+        service = impl_->memory;
+    }
+    return service->confirm_preference_importance(principal, request, operation);
+} catch (...) {
+    return intent_error(ErrorCode::Unavailable, "memory importance submission failed");
 }
 } // namespace mira

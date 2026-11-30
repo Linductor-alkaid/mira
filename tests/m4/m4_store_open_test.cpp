@@ -218,7 +218,7 @@ int migration_and_version_stamp_roll_back_together() {
     Database db(path);
     // The chained migration stamps the reader's
     // current store schema version, not an intermediate step.
-    MIRA_CHECK(db.text(kVersion) == "1.12");
+    MIRA_CHECK(db.text(kVersion) == "1.13");
     MIRA_CHECK(db.text("SELECT count(*) FROM sqlite_schema WHERE "
                        "name IN ('memory_confirmed_importance', 'memory_importance_on_update',"
                        " 'memory_importance_on_delete')") == "3");
@@ -242,6 +242,27 @@ int migration_and_version_stamp_roll_back_together() {
         db.text(
             "SELECT count(*) FROM pragma_table_info('memory_mutations') WHERE name='scope_key'") ==
         "1");
+    return 0;
+}
+
+int migration_preserves_world_importance_evidence() {
+    Fixture fixture;
+    const auto path = fixture.root / "importance-migration.db";
+    MIRA_CHECK(fixture.open(true, path));
+    {
+        Database db(path);
+        MIRA_CHECK(db.version("1.12"));
+        MIRA_CHECK(db.exec("INSERT INTO memory_confirmed_importance VALUES("
+                           "'fedcba9876543210fedcba9876543210', 1, 0.5,"
+                           " '0123456789abcdef0123456789abcdef')"));
+    }
+    const auto migrated = fixture.open(true, path);
+    MIRA_CHECK(migrated && migrated.value().disposition == StoreSchemaDisposition::Migrated);
+    Database db(path);
+    MIRA_CHECK(db.text(kVersion) == "1.13");
+    MIRA_CHECK(db.text("SELECT evidence FROM memory_confirmed_importance") ==
+               "0123456789abcdef0123456789abcdef");
+    MIRA_CHECK(db.text("SELECT value FROM memory_confirmed_importance") == "0.5");
     return 0;
 }
 
@@ -297,7 +318,7 @@ int read_only_unknown_and_busy_databases() {
 int main() {
     for (auto test :
          {version_matrix_preserves_metadata, migration_and_version_stamp_roll_back_together,
-          read_only_unknown_and_busy_databases}) {
+          migration_preserves_world_importance_evidence, read_only_unknown_and_busy_databases}) {
         if (const int status = test(); status != 0) {
             return status;
         }

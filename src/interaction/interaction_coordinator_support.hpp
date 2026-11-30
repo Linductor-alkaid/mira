@@ -216,7 +216,11 @@ class InteractionCoordinator::Impl final {
         std::uint64_t revision = 0;
         MemoryLifecycleStatus status;
         Sha256Digest input_digest;
+        std::optional<PreferenceImportanceIntent> prepared_importance;
     };
+    // Caller holds submit_mutex.
+    [[nodiscard]] Result<MemoryWork *>
+    current_memory_input(const PrincipalContext &, ControlIngressId, const OperationContext &);
     std::shared_ptr<MemoryAgentService> memory;
     std::unordered_map<TaskId, MemoryWork, StrongIdHash<TaskId>> memory_works;
     // Probes may outlive the coordinator; close invalidates before Runtime

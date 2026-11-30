@@ -116,7 +116,9 @@ struct MemoryUsage final {
 
 struct ConfirmedMemoryImportance final {
     double value = 0.0;
+    // World verification provides an event; explicit user confirmation an ingress.
     EventId evidence;
+    std::optional<ControlIngressId> input_source{};
 };
 
 struct MemoryValueSignals final {
@@ -178,6 +180,9 @@ class SqliteMemoryStore final : public IMemory,
     [[nodiscard]] Result<WorldImportanceReceipt>
     record_world_importance(const VerifiedWorldImportanceWrite &request,
                             const OperationContext &operation) override;
+    [[nodiscard]] Result<PreferenceImportanceReceipt>
+    record_preference_importance(const PreferenceImportanceWrite &, const OperationContext &,
+                                 const std::function<bool()> &current) override;
     // DEC-188: read both signals in one snapshot of a currently authorized version.
     [[nodiscard]] Result<std::optional<MemoryValueSignals>>
     memory_value(const MemoryScope &scope, MemoryId record, std::uint64_t version) const;

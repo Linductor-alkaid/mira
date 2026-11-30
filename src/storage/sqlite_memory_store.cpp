@@ -40,7 +40,7 @@ using storage::Transaction;
     return error;
 }
 
-constexpr SchemaVersion kMemoryStoreSchema{1, 12};
+constexpr SchemaVersion kMemoryStoreSchema{1, 13};
 constexpr const char *kStoreKind = "memory";
 constexpr const char *kSocialFieldIndex =
     "CREATE INDEX IF NOT EXISTS memory_records_by_social_field"
@@ -531,6 +531,61 @@ class SqliteMemoryStore::Impl final {
                                "memory store is open in read-only diagnostic mode");
         }
         return Result<void>{};
+    }
+
+    template <class Validate, class Current>
+    Result<bool> record_importance(const MemoryScope &scope, MemoryId id, std::uint64_t version,
+                                   ConfirmedMemoryImportance confirmation,
+                                   const OperationContext &operation, Validate validate,
+                                   Current current) const {
+        return run<bool>(
+            [this, scope, id, version, confirmation, operation, validate,
+             current](sqlite3 *db) -> Result<bool> {
+                if (auto writable = check_writable(); !writable)
+                    return writable.error();
+                if (auto allowed = current(Timestamp::now().wall); !allowed)
+                    return allowed.error();
+                Transaction transaction(db);
+                if (!transaction.valid())
+                    return store_error(ErrorCode::Unavailable,
+                                       "memory importance transaction unavailable");
+                const auto record = read_record(db, id);
+                if (!record)
+                    return record.error();
+                if (!record.value() || record.value()->scope != scope)
+                    return make_memory_error(MemoryDomainCode::ScopeDenied,
+                                             "memory importance target is unavailable");
+                if (auto held = check_scope_holds(db, scope, scope_key_of(scope)); !held)
+                    return held.error();
+                const auto identifier = id.to_string();
+                const auto live = storage::memory_usage::current_version(
+                    db, identifier, version, wall_nanos(Timestamp::now()));
+                if (!live)
+                    return live.error();
+                if (!live.value())
+                    return make_memory_error(
+                        MemoryDomainCode::VersionConflict,
+                        "memory importance target version is no longer current");
+                if (auto supported = validate(*record.value()); !supported)
+                    return supported.error();
+                const auto saved =
+                    storage::memory_usage::save_importance(db, identifier, version, confirmation);
+                if (!saved)
+                    return saved.error();
+                const auto finished = Timestamp::now();
+                if (operation.cancelled())
+                    return store_error(ErrorCode::Cancelled,
+                                       "memory importance confirmation cancelled");
+                if (operation.expired(finished))
+                    return store_error(ErrorCode::DeadlineExceeded,
+                                       "memory importance confirmation expired");
+                if (auto allowed = current(finished.wall); !allowed)
+                    return allowed.error();
+                if (auto committed = transaction.commit(); !committed)
+                    return committed.error();
+                return saved.value();
+            },
+            StoreChannel::Timeout::HoldStarted);
     }
 
     // ---- scope holds (pending erasure fail-closed) ----
@@ -3087,34 +3142,10 @@ SqliteMemoryStore::record_world_importance(const VerifiedWorldImportanceWrite &r
         !(request.target.importance >= 0.0 && request.target.importance <= 1.0))
         return store_error(ErrorCode::InvalidArgument, "invalid world importance confirmation");
 
-    return impl_->run<WorldImportanceReceipt>(
-        [this, request, operation](sqlite3 *db) -> Result<WorldImportanceReceipt> {
-            if (auto writable = impl_->check_writable(); !writable)
-                return writable.error();
-            Transaction transaction(db);
-            if (!transaction.valid())
-                return store_error(ErrorCode::Unavailable,
-                                   "memory importance transaction unavailable");
-            const auto &target = request.target;
-            const auto record = Impl::read_record(db, target.record);
-            if (!record)
-                return record.error();
-            if (!record.value() || record.value()->scope != request.scope)
-                return make_memory_error(MemoryDomainCode::ScopeDenied,
-                                         "world importance target is unavailable");
-            if (auto held = Impl::check_scope_holds(db, request.scope, scope_key_of(request.scope));
-                !held)
-                return held.error();
-            const auto now = Timestamp::now();
-            const auto id = target.record.to_string();
-            const auto current =
-                storage::memory_usage::current_version(db, id, target.version, wall_nanos(now));
-            if (!current)
-                return current.error();
-            if (!current.value())
-                return make_memory_error(MemoryDomainCode::VersionConflict,
-                                         "world importance target version is no longer current");
-            const auto &fact = *record.value();
+    const auto saved = impl_->record_importance(
+        request.scope, request.target.record, request.target.version,
+        {request.target.importance, request.evidence}, operation,
+        [request](const MemoryRecord &fact) -> Result<void> {
             if (fact.world_property != request.property ||
                 fact.statement != request.verified_value || fact.source_namespace ||
                 memory_verification_rank(fact.verification) <
@@ -3122,23 +3153,45 @@ SqliteMemoryStore::record_world_importance(const VerifiedWorldImportanceWrite &r
                 std::ranges::find(fact.provenance, request.evidence) == fact.provenance.end())
                 return store_error(ErrorCode::InvalidArgument,
                                    "world importance evidence does not match the current fact");
-            auto saved = storage::memory_usage::save_importance(db, id, target, request.evidence);
-            if (!saved)
-                return saved.error();
-            const auto finished = Timestamp::now();
-            if (operation.cancelled())
-                return store_error(ErrorCode::Cancelled,
-                                   "memory importance confirmation cancelled");
-            if (operation.expired(finished))
-                return store_error(ErrorCode::DeadlineExceeded,
-                                   "memory importance confirmation expired");
-            if (finished.wall >= request.evidence_valid_until)
-                return store_error(ErrorCode::InvalidState, "world importance evidence expired");
-            if (auto committed = transaction.commit(); !committed)
-                return committed.error();
-            return saved.value();
+            return {};
         },
-        StoreChannel::Timeout::HoldStarted);
+        [until = request.evidence_valid_until](WallTimePoint now) -> Result<void> {
+            if (now >= until)
+                return store_error(ErrorCode::InvalidState, "world importance evidence expired");
+            return {};
+        });
+    if (!saved)
+        return saved.error();
+    return WorldImportanceReceipt{saved.value()};
+}
+
+Result<PreferenceImportanceReceipt>
+SqliteMemoryStore::record_preference_importance(const PreferenceImportanceWrite &request,
+                                                const OperationContext &operation,
+                                                const std::function<bool()> &current) {
+    if (request.scope.kind != MemoryScopeKind::User || request.record.is_nil() ||
+        !storage::memory_usage::valid_version(request.version) || request.input_source.is_nil() ||
+        !(request.value >= 0.0 && request.value <= 1.0) || !operation.deadline || !current)
+        return store_error(ErrorCode::InvalidArgument,
+                           "invalid preference importance confirmation");
+    const auto saved = impl_->record_importance(
+        request.scope, request.record, request.version, {request.value, {}, request.input_source},
+        operation,
+        [](const MemoryRecord &record) -> Result<void> {
+            if (record.kind != MemoryKind::Preference)
+                return make_memory_error(MemoryDomainCode::ScopeDenied,
+                                         "memory importance target is unavailable");
+            return {};
+        },
+        [current](WallTimePoint) -> Result<void> {
+            if (!current())
+                return store_error(ErrorCode::PermissionDenied,
+                                   "preference importance authorization expired");
+            return {};
+        });
+    if (!saved)
+        return saved.error();
+    return PreferenceImportanceReceipt{saved.value()};
 }
 
 Result<std::optional<MemoryValueSignals>>

@@ -34,6 +34,7 @@ void InteractionCoordinator::Impl::stage_memory(const InputEnvelope &input,
     if (!memory)
         return;
     auto &work = memory_works[task.task_id];
+    work.prepared_importance.reset();
     work.status.suspended = true;
     work.status.job.reset();
     work.status.error.reset();

@@ -8,6 +8,8 @@
 
 namespace mira::storage::memory_usage {
 
+inline constexpr std::string_view kImportanceIngressPrefix = "input:";
+
 // DEC-187. The records table is the owner even when erased by retention or
 // a social cascade. Triggers keep every deletion path in the same transaction.
 inline constexpr const char *schema =
@@ -137,36 +139,49 @@ read_importance(sqlite3 *db, const std::string &id, std::uint64_t version) {
         return channel_error("memory importance read failed", ErrorCode::Internal);
     const double value = sqlite3_column_double(stmt.get(), 0);
     const auto *text = reinterpret_cast<const char *>(sqlite3_column_text(stmt.get(), 1));
-    const auto evidence = text ? EventId::parse(text) : std::nullopt;
-    if (!evidence || evidence->is_nil() || !(value >= 0.0 && value <= 1.0))
+    if (!text || !(value >= 0.0 && value <= 1.0))
         return channel_error("memory importance row is invalid", ErrorCode::DataLoss);
-    return std::optional{ConfirmedMemoryImportance{value, *evidence}};
+    const std::string_view source(text);
+    if (source.starts_with(kImportanceIngressPrefix)) {
+        const auto ingress =
+            ControlIngressId::parse(source.substr(kImportanceIngressPrefix.size()));
+        if (ingress && !ingress->is_nil())
+            return std::optional{ConfirmedMemoryImportance{value, {}, ingress}};
+    } else if (const auto evidence = EventId::parse(source); evidence && !evidence->is_nil()) {
+        return std::optional{ConfirmedMemoryImportance{value, *evidence}};
+    }
+    return channel_error("memory importance source is invalid", ErrorCode::DataLoss);
 }
 
-[[nodiscard]] inline Result<WorldImportanceReceipt>
-save_importance(sqlite3 *db, const std::string &id, const WorldFactImportanceTarget &target,
-                EventId evidence) {
-    const auto text = evidence.to_string();
+// True denotes an exact replay of the saved assessment and evidence.
+[[nodiscard]] inline Result<bool> save_importance(sqlite3 *db, const std::string &id,
+                                                  std::uint64_t version,
+                                                  const ConfirmedMemoryImportance &confirmation) {
+    const auto text = confirmation.input_source ? std::string(kImportanceIngressPrefix) +
+                                                      confirmation.input_source->to_string()
+                                                : confirmation.evidence.to_string();
     Statement stmt(db,
                    "INSERT INTO memory_confirmed_importance(record_id, version, value, evidence)"
                    " VALUES(?1, ?2, ?3, ?4) ON CONFLICT(record_id) DO NOTHING");
     if (!stmt.valid() ||
         sqlite3_bind_text(stmt.get(), 1, id.c_str(), -1, transient_copy()) != SQLITE_OK ||
-        sqlite3_bind_int64(stmt.get(), 2, static_cast<std::int64_t>(target.version)) != SQLITE_OK ||
-        sqlite3_bind_double(stmt.get(), 3, target.importance) != SQLITE_OK ||
+        sqlite3_bind_int64(stmt.get(), 2, static_cast<std::int64_t>(version)) != SQLITE_OK ||
+        sqlite3_bind_double(stmt.get(), 3, confirmation.value) != SQLITE_OK ||
         sqlite3_bind_text(stmt.get(), 4, text.c_str(), -1, transient_copy()) != SQLITE_OK ||
         sqlite3_step(stmt.get()) != SQLITE_DONE)
         return channel_error("memory importance write failed", ErrorCode::Internal);
     if (sqlite3_changes(db) == 1)
-        return WorldImportanceReceipt{};
-    const auto existing = read_importance(db, id, target.version);
+        return false;
+    const auto existing = read_importance(db, id, version);
     if (!existing)
         return existing.error();
     if (!existing.value())
         return channel_error("memory importance version is inconsistent", ErrorCode::DataLoss);
-    if (existing.value()->value != target.importance || existing.value()->evidence != evidence)
+    if (existing.value()->value != confirmation.value ||
+        existing.value()->evidence != confirmation.evidence ||
+        existing.value()->input_source != confirmation.input_source)
         return channel_error("memory importance already confirmed", ErrorCode::AlreadyExists);
-    return WorldImportanceReceipt{true};
+    return true;
 }
 
 } // namespace mira::storage::memory_usage

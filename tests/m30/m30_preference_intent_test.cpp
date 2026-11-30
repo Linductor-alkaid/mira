@@ -417,6 +417,164 @@ int prepares_memory_intents_from_current_user_input() {
     return 0;
 }
 
+int confirms_preference_importance_for_the_prepared_input_and_version() {
+    TemporaryArtifacts artifacts;
+    MemoryAgentConfig config;
+    config.artifacts = std::make_shared<FileArtifactStore>(artifacts.root);
+    InteractionMemoryFixture host({}, config);
+    const auto scope = memory_user_scope(host.principal);
+    const auto input_only = host.principal;
+    CapabilityGrant manage;
+    manage.capability = "mira.memory.manage";
+    manage.version = host.principal.identity_version;
+    manage.resources.type = "memory";
+    manage.resources.scope = scope.subject_id;
+    host.principal.grants.push_back(manage);
+    MIRA_CHECK(approve_preference(*host.storage.memory, scope, "answer.style=brief"));
+    MIRA_CHECK(approve_preference(*host.storage.memory, scope, "answer.language=zh"));
+
+    const auto input = host.input("importance-intent", "请标记偏好重要性：answer.style=0.8");
+    const auto admitted = host.coordinator->submit_input(input);
+    MIRA_CHECK(admitted && admitted.value().task_id && admitted.value().session_id);
+    const auto task = *admitted.value().task_id;
+    const auto context = [&] { return memory_context(host.spec(admitted.value())); };
+    const auto prepare = [&](ControlIngressId ingress, std::string_view text) {
+        return host.storage.executor
+            .submit_auto([&] {
+                return host.coordinator->prepare_memory_intent(host.principal, ingress, text,
+                                                               context());
+            })
+            .get();
+    };
+    const auto confirm = [&](const PrincipalContext &principal,
+                             const PreferenceImportanceIntent &intent) {
+        return host.storage.executor
+            .submit_auto([&] {
+                return host.coordinator->submit_preference_importance_intent(principal, intent,
+                                                                             context());
+            })
+            .get();
+    };
+    MIRA_CHECK(!prepare(admitted.value().ingress_id, input.content));
+    MIRA_CHECK(host.coordinator->register_sink(task, std::make_shared<m28::RecordingSink>()));
+    MIRA_CHECK(host.finish(task));
+    const auto substituted =
+        prepare(admitted.value().ingress_id, "标记偏好重要性 answer.style=0.1");
+    MIRA_CHECK(!substituted && substituted.error().code == ErrorCode::PermissionDenied);
+    const auto prepared = prepare(admitted.value().ingress_id, input.content);
+    MIRA_CHECK(prepared && prepared.value());
+    const auto intent = std::get<PreferenceImportanceIntent>(*prepared.value());
+    MIRA_CHECK(intent.input_source == admitted.value().ingress_id && intent.value == 0.8);
+    const auto original = host.storage.memory->get(intent.record, scope);
+    MIRA_CHECK(original && original.value() && original.value()->statement == "answer.style=brief");
+    auto forged = intent;
+    forged.value = 1.0;
+    MIRA_CHECK(!confirm(host.principal, forged));
+    forged = intent;
+    forged.version += 1;
+    MIRA_CHECK(!confirm(host.principal, forged));
+    const auto other = host.storage.memory->find_current_claim(
+        scope, MemoryKind::Preference, "answer.language", *context().deadline);
+    MIRA_CHECK(other && other.value());
+    forged = intent;
+    forged.record = other.value()->id;
+    MIRA_CHECK(!confirm(host.principal, forged));
+    const auto revoked = confirm(input_only, intent);
+    MIRA_CHECK(!revoked && revoked.error().code == ErrorCode::PermissionDenied);
+    const auto initial = host.storage.memory->memory_value(scope, intent.record, intent.version);
+    MIRA_CHECK(initial && initial.value() && !initial.value()->importance);
+    const auto confirmed = confirm(host.principal, intent);
+    MIRA_CHECK(confirmed && !confirmed.value().idempotent_replay);
+    const auto replay = confirm(host.principal, intent);
+    MIRA_CHECK(replay && replay.value().idempotent_replay);
+
+    SqliteMemoryStoreOptions options;
+    options.path = host.storage.root / "memory.db";
+    options.read_only_diagnostic = true;
+    auto reader = SqliteMemoryStore::open(host.storage.executor, options);
+    MIRA_CHECK(reader);
+    const auto persisted = reader.value()->memory_value(scope, intent.record, intent.version);
+    MIRA_CHECK(persisted && persisted.value() && persisted.value()->importance &&
+               persisted.value()->importance->value == intent.value &&
+               persisted.value()->importance->input_source == intent.input_source &&
+               persisted.value()->importance->evidence.is_nil());
+    MIRA_CHECK(reader.value()->close());
+    const auto after = host.storage.memory->get(intent.record, scope);
+    MIRA_CHECK(after && after.value() &&
+               memory_record_to_json(*after.value()) == memory_record_to_json(*original.value()));
+
+    MemoryMutation correction;
+    correction.id = MutationId::generate();
+    correction.type = MemoryMutationType::Update;
+    correction.target = intent.record;
+    correction.expected_version = intent.version;
+    correction.scope = scope;
+    correction.proposed = *original.value();
+    correction.proposed.statement = "answer.style=concise";
+    correction.evidence = correction.proposed.provenance;
+    const auto changed = host.storage.memory->apply(correction);
+    MIRA_CHECK(changed && changed.value().new_version == intent.version + 1);
+    const auto repeated_prepare = prepare(admitted.value().ingress_id, input.content);
+    MIRA_CHECK(repeated_prepare && repeated_prepare.value() &&
+               std::get<PreferenceImportanceIntent>(*repeated_prepare.value()) == intent);
+    const auto stale = confirm(host.principal, intent);
+    MIRA_CHECK(!stale &&
+               stale.error().domain_code == static_cast<int>(MemoryDomainCode::VersionConflict));
+    const auto successor =
+        host.storage.memory->memory_value(scope, intent.record, changed.value().new_version);
+    MIRA_CHECK(successor && successor.value() && !successor.value()->importance);
+
+    const auto send = [&](std::string id, std::string text) {
+        auto next = host.input(std::move(id), std::move(text));
+        next.target_task = task;
+        return host.coordinator->submit_input(next);
+    };
+    constexpr auto malformed = "mark preference importance answer.style=\"0.4\"";
+    const auto bad = send("importance-malformed", malformed);
+    MIRA_CHECK(bad && bad.value().stage == InputStage::Routed);
+    const auto invalid = prepare(bad.value().ingress_id, malformed);
+    MIRA_CHECK(!invalid && invalid.error().code == ErrorCode::InvalidArgument);
+    constexpr auto next_text = "Please mark preference importance answer.style=0";
+    const auto next = send("importance-fresh", next_text);
+    MIRA_CHECK(next && next.value().stage == InputStage::Routed);
+    const auto selection = prepare(next.value().ingress_id, next_text);
+    MIRA_CHECK(selection && selection.value());
+    const auto fresh = std::get<PreferenceImportanceIntent>(*selection.value());
+    MIRA_CHECK(fresh.version == changed.value().new_version && fresh.value == 0.0);
+    MIRA_CHECK(!confirm(host.principal, intent));
+
+    // The reference store must roll back if authority becomes stale inside the transaction.
+    std::size_t checks = 0;
+    const auto lost_authority = host.storage.memory->record_preference_importance(
+        {scope, fresh.record, fresh.version, fresh.value, fresh.input_source}, context(),
+        [&checks] { return ++checks == 1; });
+    MIRA_CHECK(!lost_authority && lost_authority.error().code == ErrorCode::PermissionDenied &&
+               checks == 2);
+    MIRA_CHECK(
+        !host.storage.memory->memory_value(scope, fresh.record, fresh.version).value()->importance);
+    MIRA_CHECK(confirm(host.principal, fresh));
+    const auto zero = host.storage.memory->memory_value(scope, fresh.record, fresh.version);
+    MIRA_CHECK(zero && zero.value() && zero.value()->importance &&
+               zero.value()->importance->value == 0.0);
+
+    constexpr auto deletion = "忘掉偏好 answer.style";
+    const auto forget_input = send("importance-forget", deletion);
+    MIRA_CHECK(forget_input && forget_input.value().stage == InputStage::Routed);
+    const auto forget_plan = prepare(forget_input.value().ingress_id, deletion);
+    MIRA_CHECK(forget_plan && forget_plan.value());
+    const auto erased =
+        host.storage.executor
+            .submit_auto([&] {
+                return host.coordinator->submit_forget_intent(
+                    host.principal, std::get<MemoryForgetRequest>(*forget_plan.value()), context());
+            })
+            .get();
+    MIRA_CHECK(erased && erased.value().erasure.status == ErasureStatus::Complete);
+    MIRA_CHECK(!host.storage.memory->memory_value(scope, fresh.record, fresh.version).value());
+    MIRA_CHECK(!confirm(host.principal, fresh));
+    return 0;
+}
+
 int reopens_the_typed_proposal_without_losing_idempotency() {
     PreferenceFixture host;
     const PreferenceIntentRequest request{PreferenceIntent::Remember,
@@ -506,12 +664,21 @@ int continues_forget_after_lost_control_acknowledgements() {
 }
 } // namespace
 
-int main() {
+int main() try {
     if (const auto result = coordinator_resolves_explicit_preference_intents(); result != 0)
         return result;
     if (const auto result = prepares_memory_intents_from_current_user_input(); result != 0)
         return result;
+    if (const auto result = confirms_preference_importance_for_the_prepared_input_and_version();
+        result != 0)
+        return result;
     if (const auto result = reopens_the_typed_proposal_without_losing_idempotency(); result != 0)
         return result;
     return continues_forget_after_lost_control_acknowledgements();
+} catch (const std::exception &error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+} catch (...) {
+    std::cerr << "preference intent test raised an unknown exception\n";
+    return 1;
 }
