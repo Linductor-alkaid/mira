@@ -61,6 +61,7 @@ struct MemoryForgetRequest final {
     MemoryId record;
     std::uint64_t expected_version = 0;
     std::optional<ControlIngressId> input_source = std::nullopt;
+    friend bool operator==(const MemoryForgetRequest &, const MemoryForgetRequest &) = default;
 };
 
 struct MemoryScopeForgetRequest final {
@@ -363,6 +364,13 @@ class MemoryAgentService final {
 
   private:
     friend class InteractionCoordinator;
+    [[nodiscard]] Result<MemoryForgetRequest> prepare_record_forget(const PrincipalContext &,
+                                                                    const MemoryTargetSelector &,
+                                                                    OperationId, ControlIngressId,
+                                                                    const OperationContext &);
+    [[nodiscard]] Result<MemoryRecordErasureReceipt>
+    forget_record_impl(const PrincipalContext &, const MemoryForgetRequest &,
+                       const OperationContext &, bool require_prepared_input);
     [[nodiscard]] Result<MemoryScopeForgetReceipt> forget_scope(const PrincipalContext &,
                                                                 const MemoryScopeForgetRequest &,
                                                                 const OperationContext &,

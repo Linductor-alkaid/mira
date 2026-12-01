@@ -5,7 +5,15 @@
 
 namespace mira {
 namespace {
-enum class Intent { Remember, Correct, Forget, Importance, ForgetUserScope, ForgetSessionScope };
+enum class Intent {
+    Remember,
+    Correct,
+    Forget,
+    Importance,
+    ForgetUserScope,
+    ForgetSessionScope,
+    ForgetSessionEpisode,
+};
 
 struct Command final {
     Intent intent;
@@ -26,12 +34,14 @@ constexpr std::array phrases{
     CommandPhrase{Intent::Importance, "标记偏好重要性"},
     CommandPhrase{Intent::ForgetUserScope, "忘掉我的用户记忆"},
     CommandPhrase{Intent::ForgetSessionScope, "忘掉当前会话记忆"},
+    CommandPhrase{Intent::ForgetSessionEpisode, "忘掉当前会话事件"},
     CommandPhrase{Intent::Remember, "remember preference"},
     CommandPhrase{Intent::Correct, "correct preference"},
     CommandPhrase{Intent::Forget, "forget preference"},
     CommandPhrase{Intent::Importance, "mark preference importance"},
     CommandPhrase{Intent::ForgetUserScope, "forget user memory"},
     CommandPhrase{Intent::ForgetSessionScope, "forget session memory"},
+    CommandPhrase{Intent::ForgetSessionEpisode, "forget session episode"},
 };
 
 std::optional<MemoryScopeKind> forget_scope_kind(Intent intent) {
@@ -85,12 +95,21 @@ Result<std::optional<Command>> parse_command(std::string_view input) {
                                     "scope forget command requires a standalone scope name");
             return std::optional{Command{phrase.intent, {}, {}}};
         }
+        const bool single_line = std::ranges::none_of(argument, [](char character) {
+            return static_cast<unsigned char>(character) < ' ' || character == '\x7f';
+        });
+        if (phrase.intent == Intent::ForgetSessionEpisode) {
+            if (argument.empty() || !single_line || argument.find("\u0085") != argument.npos ||
+                argument.find("\u2028") != argument.npos ||
+                argument.find("\u2029") != argument.npos ||
+                !parse_json(to_json_string(JsonValue{std::string(argument)})))
+                return intent_error(ErrorCode::InvalidArgument,
+                                    "episode forget requires one claim key on a single line");
+            return std::optional{Command{phrase.intent, argument, {}}};
+        }
         const auto assignment = argument.find('=');
         const auto key = trim_spaces(argument.substr(0, assignment));
-        if (key.empty() || !std::ranges::all_of(key, key_character) ||
-            std::ranges::any_of(argument, [](char character) {
-                return static_cast<unsigned char>(character) < ' ' || character == '\x7f';
-            }))
+        if (key.empty() || !std::ranges::all_of(key, key_character) || !single_line)
             return intent_error(ErrorCode::InvalidArgument,
                                 "memory command requires a single line and a preference key");
         if (phrase.intent == Intent::Forget) {
@@ -200,6 +219,17 @@ InteractionCoordinator::prepare_memory_intent(const PrincipalContext &principal,
                                     {MutationId{id}, std::string(command.statement), {}, {}},
                                     ingress}}};
 
+    if (command.intent == Intent::Forget || command.intent == Intent::ForgetSessionEpisode) {
+        const bool episode = command.intent == Intent::ForgetSessionEpisode;
+        const MemoryTargetSelector selector{
+            episode ? MemoryScopeKind::Session : MemoryScopeKind::User,
+            episode ? MemoryKind::Episode : MemoryKind::Preference, std::string(command.key)};
+        const auto request = service->prepare_record_forget(principal, selector, OperationId{id},
+                                                            ingress, operation);
+        if (!request)
+            return request.error();
+        return std::optional{PreparedMemoryIntent{request.value()}};
+    }
     const auto target = service->resolve_memory_target(
         principal, {MemoryScopeKind::User, MemoryKind::Preference, std::string(command.key)},
         operation);
@@ -221,9 +251,6 @@ InteractionCoordinator::prepare_memory_intent(const PrincipalContext &principal,
                                                   command.importance};
         return std::optional{PreparedMemoryIntent{*prepared}};
     }
-    if (command.intent == Intent::Forget)
-        return std::optional{PreparedMemoryIntent{MemoryForgetRequest{
-            OperationId{id}, MemoryScopeKind::User, record.record, record.version, ingress}}};
     return std::optional{PreparedMemoryIntent{PreferenceIntentRequest{
         PreferenceIntent::Correct,
         {MutationId{id}, std::string(command.statement), record.record, record.version},

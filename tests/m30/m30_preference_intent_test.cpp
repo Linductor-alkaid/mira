@@ -408,12 +408,150 @@ int prepares_memory_intents_from_current_user_input() {
     MIRA_CHECK(forget_plan.record == corrected.value().applied->record);
     const auto forgotten = forget(forget_plan);
     MIRA_CHECK(forgotten && forgotten.value().erasure.status == ErasureStatus::Complete);
-    const auto missing = prepare(forget_input.value().ingress_id, deletion);
-    MIRA_CHECK(!missing && missing.error().code == ErrorCode::NotFound);
+    const auto prepared_again = prepare(forget_input.value().ingress_id, deletion);
+    MIRA_CHECK(prepared_again && prepared_again.value() &&
+               std::get<MemoryForgetRequest>(*prepared_again.value()) == forget_plan);
     const auto recorded = send("confirm-forget", "好的");
     MIRA_CHECK(recorded && recorded.value().stage == InputStage::Routed);
     const auto replay = forget(forget_plan);
     MIRA_CHECK(replay && replay.value().idempotent_replay);
+    return 0;
+}
+
+int prepares_exact_session_episode_forget() {
+    InteractionMemoryFixture host;
+    const auto input_only = host.principal;
+    CapabilityGrant grant;
+    grant.capability = "mira.memory.manage";
+    grant.version = host.principal.identity_version;
+    host.principal.grants.push_back(grant);
+    constexpr auto line = "请忘掉当前会话事件：发布  复盘";
+    const auto admitted = host.coordinator->submit_input(host.input("episode-forget", line));
+    MIRA_CHECK(admitted && admitted.value().task_id && admitted.value().session_id);
+    const auto task = *admitted.value().task_id;
+    const auto scope = memory_session_scope(host.principal, *admitted.value().session_id);
+    const auto outside = memory_session_scope(host.principal, SessionId::generate());
+    MIRA_CHECK(host.coordinator->register_sink(task, std::make_shared<m28::RecordingSink>()));
+    MIRA_CHECK(host.finish(task));
+
+    const auto context = [&] { return memory_context(host.spec(admitted.value())); };
+    const auto prepare = [&](const PrincipalContext &principal, ControlIngressId ingress,
+                             std::string_view text) {
+        return host.storage.executor
+            .submit_auto([&] {
+                return host.coordinator->prepare_memory_intent(principal, ingress, text, context());
+            })
+            .get();
+    };
+    const auto submit = [&](const MemoryForgetRequest &request) {
+        return host.storage.executor
+            .submit_auto([&] {
+                return host.coordinator->submit_forget_intent(host.principal, request, context());
+            })
+            .get();
+    };
+    const auto insert = [&](const MemoryScope &target, MemoryKind kind) {
+        MemoryMutation add;
+        add.id = MutationId::generate();
+        add.type = MemoryMutationType::Add;
+        add.scope = target;
+        add.proposed.id = MemoryId::generate();
+        add.proposed.scope = target;
+        add.proposed.kind = kind;
+        add.proposed.statement = "A release retrospective took place";
+        add.proposed.claim = MemoryClaim{"发布 复盘", "举行"};
+        add.proposed.recorded_at = std::chrono::system_clock::now();
+        add.proposed.verification = MemoryVerification::Verified;
+        add.proposed.confidence = 1.F;
+        add.proposed.provenance = {EventId::generate()};
+        add.evidence = add.proposed.provenance;
+        return host.storage.memory->apply(add);
+    };
+    const auto distractor = insert(scope, MemoryKind::EnvironmentFact);
+    const auto other_session = insert(outside, MemoryKind::Episode);
+    MIRA_CHECK(distractor && other_session);
+    const auto ingress = admitted.value().ingress_id;
+    const auto missing = prepare(host.principal, ingress, line);
+    MIRA_CHECK(!missing && missing.error().code == ErrorCode::NotFound);
+
+    const auto episode = insert(scope, MemoryKind::Episode);
+    const auto duplicate = insert(scope, MemoryKind::Episode);
+    MIRA_CHECK(episode && duplicate);
+    const auto ambiguous = prepare(host.principal, ingress, line);
+    MIRA_CHECK(!ambiguous && ambiguous.error().domain_code ==
+                                 static_cast<int>(MemoryDomainCode::VersionConflict));
+    const MemoryForgetRequest unprepared{OperationId::generate(), MemoryScopeKind::Session,
+                                         duplicate.value().record, duplicate.value().new_version,
+                                         ingress};
+    const auto rejected = submit(unprepared);
+    MIRA_CHECK(!rejected && rejected.error().code == ErrorCode::PermissionDenied);
+    auto clear_duplicate = unprepared;
+    clear_duplicate.input_source.reset();
+    MIRA_CHECK(submit(clear_duplicate));
+
+    const auto selection = prepare(host.principal, ingress, line);
+    MIRA_CHECK(selection && selection.value());
+    const auto prepared = std::get<MemoryForgetRequest>(*selection.value());
+    MIRA_CHECK(prepared.scope == MemoryScopeKind::Session &&
+               prepared.record == episode.value().record && prepared.input_source == ingress &&
+               prepared.expected_version == episode.value().new_version);
+    const auto unauthorized = prepare(input_only, ingress, line);
+    MIRA_CHECK(!unauthorized && unauthorized.error().code == ErrorCode::PermissionDenied);
+    auto forged = prepared;
+    forged.record = distractor.value().record;
+    forged.expected_version = distractor.value().new_version;
+    const auto wrong_target = submit(forged);
+    MIRA_CHECK(!wrong_target && wrong_target.error().code == ErrorCode::PermissionDenied);
+
+    const auto original = host.storage.memory->get(prepared.record, scope);
+    MIRA_CHECK(original && original.value());
+    MemoryMutation update;
+    update.id = MutationId::generate();
+    update.type = MemoryMutationType::Update;
+    update.scope = scope;
+    update.target = prepared.record;
+    update.expected_version = prepared.expected_version;
+    update.proposed = *original.value();
+    update.proposed.statement += " the next day";
+    update.evidence = update.proposed.provenance;
+    const auto changed = host.storage.memory->apply(update);
+    MIRA_CHECK(changed && changed.value().new_version > prepared.expected_version);
+    const auto pinned = prepare(host.principal, ingress, line);
+    MIRA_CHECK(pinned && pinned.value() &&
+               std::get<MemoryForgetRequest>(*pinned.value()) == prepared);
+    const auto stale = submit(prepared);
+    MIRA_CHECK(!stale &&
+               stale.error().domain_code == static_cast<int>(MemoryDomainCode::VersionConflict));
+    auto changed_version = prepared;
+    changed_version.expected_version = changed.value().new_version;
+    const auto wrong_version = submit(changed_version);
+    MIRA_CHECK(!wrong_version && wrong_version.error().code == ErrorCode::PermissionDenied);
+
+    const auto send = [&](std::string id, std::string text) {
+        auto input = host.input(std::move(id), std::move(text));
+        input.target_task = task;
+        return host.coordinator->submit_input(input);
+    };
+    constexpr auto malformed_line = "forget session episode 发布 复盘\u2028second line";
+    const auto malformed = send("malformed-episode-forget", malformed_line);
+    MIRA_CHECK(malformed && malformed.value().stage == InputStage::Routed);
+    const auto invalid = prepare(host.principal, malformed.value().ingress_id, malformed_line);
+    MIRA_CHECK(!invalid && invalid.error().code == ErrorCode::InvalidArgument);
+
+    constexpr auto next_line = "Please forget session episode 发布 复盘";
+    const auto next = send("updated-episode-forget", next_line);
+    MIRA_CHECK(next && next.value().stage == InputStage::Routed);
+    const auto fresh = prepare(host.principal, next.value().ingress_id, next_line);
+    MIRA_CHECK(fresh && fresh.value());
+    const auto updated = std::get<MemoryForgetRequest>(*fresh.value());
+    MIRA_CHECK(updated.operation != prepared.operation && updated.record == prepared.record &&
+               updated.expected_version == changed.value().new_version);
+    const auto erased = submit(updated);
+    MIRA_CHECK(erased && erased.value().identity.scope == scope &&
+               erased.value().erasure.counts.records_removed == 1);
+    MIRA_CHECK(!host.storage.memory->get(updated.record, scope).value());
+    MIRA_CHECK(host.storage.memory->get(distractor.value().record, scope).value());
+    MIRA_CHECK(host.storage.memory->get(other_session.value().record, outside).value());
     return 0;
 }
 
@@ -668,6 +806,8 @@ int main() try {
     if (const auto result = coordinator_resolves_explicit_preference_intents(); result != 0)
         return result;
     if (const auto result = prepares_memory_intents_from_current_user_input(); result != 0)
+        return result;
+    if (const auto result = prepares_exact_session_episode_forget(); result != 0)
         return result;
     if (const auto result = confirms_preference_importance_for_the_prepared_input_and_version();
         result != 0)

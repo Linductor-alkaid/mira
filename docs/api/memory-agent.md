@@ -380,7 +380,8 @@ scope erase 与重开会清理关联提案 Artifact，包括已批准回执的�
 | --- | --- | --- |
 | 记住 | `请记住偏好：answer.style=简洁` | `PreferenceIntentRequest`，走既有审批 |
 | 纠正 | `Please correct preference answer.style=详细` | `PreferenceIntentRequest`，含准确记录 ID 和版本 |
-| 忘掉 | `忘掉偏好 answer.style` | `MemoryForgetRequest`，含准确记录 ID 和版本 |
+| 忘掉偏好 | `忘掉偏好 answer.style` | `MemoryForgetRequest`，含准确记录 ID 和版本 |
+| 忘掉会话事件 | `忘掉当前会话事件：发布复盘` | 当前 Session 的单条 `Episode` 对应的 `MemoryForgetRequest` |
 | 确认重要性 | `标记偏好重要性 answer.style=0.8` | `PreferenceImportanceIntent`，含输入 ID、记录版本和评估值 |
 | 整范围遗忘 | `忘掉当前会话记忆` | `MemoryScopeForgetRequest`，含操作 ID、范围类型与输入 ID |
 
@@ -388,12 +389,18 @@ scope erase 与重开会清理关联提案 Artifact，包括已批准回执的�
 命令须独立成一行，偏好键使用字母、数字、点、下划线或连字符。普通文本与完整引用返回
 空结果。识别到命令但格式不完整时返回 `InvalidArgument`。指定键的操作找不到当前记录时
 返回 `NotFound`，多个匹配时返回 `VersionConflict`，宿主可以要求澄清。
+`forget session episode` 也可按主张键定位会话事件。事件键可含中文和空格，采用现有
+主张键规范化。若记录有结构化主张，键对应其 `subject`。原始会话事件和发言索引按
+各自的保留规则处理。
 
 准备阶段解析目标并返回结构化请求。按类型交给 `submit_preference_intent`、
 `submit_forget_intent`、`submit_preference_importance_intent` 或 `submit_scope_forget_intent`。
 首次提交要求来源仍是当前已接纳的输入。保存返回的结构化请求以便重试，尤其是逐记录遗忘
 所用的操作 ID 和版本。原文摘要只在当前工作保留，持久回执沿原有确认及授权契约。见
 [DEC-184](../decisions/DEC-184-evidenced-preference-input-intents.md)。
+单条遗忘使用该输入首次成功准备的目标。重复准备返回同一请求，首次提交核对完整请求。
+目标版本冲突时，宿主可根据新的明确输入重新准备。直接提交可信宿主解释的结构化遗忘时，
+可使用无输入来源的请求。见 [DEC-193](../decisions/DEC-193-prepared-record-forget-targets.md)。
 
 ### 显式忘掉一个范围
 

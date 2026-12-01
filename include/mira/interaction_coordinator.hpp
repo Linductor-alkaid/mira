@@ -620,6 +620,8 @@ class InteractionCoordinator final {
     [[nodiscard]] Result<std::optional<MemoryIntentTarget>>
     resolve_memory_target(const PrincipalContext &, const MemoryTargetSelector &,
                           const OperationContext &) const;
+    // Source-bound requests start with the exact target returned by preparation.
+    // Registered operations may retry with the original request.
     [[nodiscard]] Result<MemoryRecordErasureReceipt>
     submit_forget_intent(const PrincipalContext &, const MemoryForgetRequest &,
                          const OperationContext &);

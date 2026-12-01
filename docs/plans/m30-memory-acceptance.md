@@ -40,6 +40,7 @@
 | 逐记录擦除、宿主遗忘与重启回执 | M30-05 已交付部分 | [精确范围和版本擦除](#history-scoped-record-erasure)、[宿主遗忘和派生失效](#history-host-record-forget) |
 | User/Session 整范围擦除、重启回执与只读状态 | M30-05 存储与协调层 | [整范围擦除回执](#history-durable-scope-erasure)、[整范围遗忘意图](#history-host-scope-forget)、[只读状态查询](#history-scope-forget-status) |
 | 单条纠正与遗忘的目标解析及歧义 | M30-05 已交付部分 | [当前主张精确查找](#history-memory-intent-target) |
+| 单条遗忘目标冻结与会话事件遗忘 | M30-05 已交付部分 | [输入绑定的单条遗忘](#history-prepared-record-forget) |
 | 显式偏好命令准备与当前输入复核 | M30-05 已交付部分 | [按已接纳原文准备意图](#history-evidenced-preference-input) |
 | 偏好召回的归属、参考语义与字节接纳 | M30-05 已交付部分 | [带归属的偏好参考](#history-advisory-preference-recall) |
 | 实际进入获准模型请求的记忆版本及持久计数 | M30-06 已交付部分 | [记忆使用回执](#history-admitted-memory-use)、[使用计数](#history-durable-memory-usage) |
@@ -490,6 +491,29 @@ ctest --test-dir build/asan -j 4 --output-on-failure \
 ```
 
 生产授权与目标平台验收由 Mira Maintainers 和宿主集成者按第 3 节复跑。
+
+<a id="history-prepared-record-forget"></a>
+
+### 2026-12-01 单条遗忘目标与会话事件命令
+
+以 `187d685` 加本增量验证 M30-05，依据
+[DEC-193](../decisions/DEC-193-prepared-record-forget-targets.md)。`mira_m30_preference_intent_test`
+覆盖中英文会话事件命令、同主张的其他类型与其他会话隔离、多记录歧义、撤权、篡改目标、
+版本变更前后重复准备、新输入重新准备以及 Unicode 换行拒绝。同一已提交请求重试及无输入来源的
+结构化接口继续纳入回归。
+
+Linux Debug 全量 **219/219**，五项专项各连续复跑 **10/10**，ASan 专项 **4/4**。
+变更编译单元的 clang-tidy 及格式、文档、SBOM、平台边界和架构检查通过。
+
+```bash
+ctest --test-dir build/debug -j 8 --output-on-failure
+ctest --test-dir build/debug -j 5 --output-on-failure --repeat until-fail:10 \
+  -R '^mira_m30_(preference_intent|scope_forget|conversation_index|record_erasure|preference_security)_test$'
+ctest --test-dir build/asan -j 4 --output-on-failure \
+  -R '^mira_m30_(preference_intent|scope_forget|conversation_index|record_erasure)_test$'
+```
+
+生产宿主要接通明确输入及实际授权，再由 Mira Maintainers 和宿主集成者按第 3 节复跑。
 
 ## 4. 历史验收记录
 

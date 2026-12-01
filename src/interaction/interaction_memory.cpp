@@ -235,6 +235,6 @@ InteractionCoordinator::submit_forget_intent(const PrincipalContext &principal,
     auto service = impl_->memory_intent_owner(principal);
     if (!service)
         return service.error();
-    return service.value()->forget_record(principal, request, operation);
+    return service.value()->forget_record_impl(principal, request, operation, true);
 }
 } // namespace mira
