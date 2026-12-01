@@ -109,6 +109,30 @@ MemoryAgentService::State::record_intent_binding(const PrincipalContext &princip
     return binding;
 }
 
+Result<std::optional<MemoryIntentTarget>> MemoryAgentService::State::find_intent_target(
+    const PrincipalContext &principal, const MemoryWorkBinding &binding, const MemoryScope &scope,
+    MemoryKind kind, std::string_view claim_key, const OperationContext &operation) const {
+    if (record_forget_holds.contains(memory_agent_support::scope_key(scope)))
+        return make_memory_error(MemoryDomainCode::ErasurePending,
+                                 "memory scope is awaiting record forget");
+
+    const auto match = memory->find_current_claim(scope, kind, claim_key, *operation.deadline);
+    if (auto active = check_operation(operation); !active)
+        return active.error();
+    if (!manage(principal, scope, operation.session) ||
+        !memory_agent_support::request_current(binding))
+        return error(ErrorCode::PermissionDenied, "memory intent target is unavailable");
+    if (!match)
+        return match.error();
+    if (!match.value())
+        return std::optional<MemoryIntentTarget>{};
+    const auto &record = *match.value();
+    if (record.scope != scope || record.kind != kind || record.id.is_nil() || record.version == 0 ||
+        record.status != MemoryStatus::Active || memory_claim_key(record).key != claim_key)
+        return error(ErrorCode::DataLoss, "memory backend returned an invalid intent target");
+    return std::optional{MemoryIntentTarget{record.id, record.version}};
+}
+
 Result<std::optional<MemoryIntentTarget>>
 MemoryAgentService::resolve_memory_target(const PrincipalContext &principal,
                                           const MemoryTargetSelector &selector,
@@ -129,27 +153,8 @@ MemoryAgentService::resolve_memory_target(const PrincipalContext &principal,
     const auto binding = s.record_intent_binding(principal, scope, operation);
     if (!binding)
         return binding.error();
-    if (s.record_forget_holds.contains(memory_agent_support::scope_key(scope)))
-        return make_memory_error(MemoryDomainCode::ErasurePending,
-                                 "memory scope is awaiting record forget");
-
-    const auto match =
-        s.memory->find_current_claim(scope, selector.kind, claim_key, *operation.deadline);
-    if (auto active = check_operation(operation); !active)
-        return active.error();
-    if (!manage(principal, scope, operation.session) ||
-        !memory_agent_support::request_current(binding.value()))
-        return error(ErrorCode::PermissionDenied, "memory intent target is unavailable");
-    if (!match)
-        return match.error();
-    if (!match.value())
-        return std::optional<MemoryIntentTarget>{};
-    const auto &record = *match.value();
-    if (record.scope != scope || record.kind != selector.kind || record.id.is_nil() ||
-        record.version == 0 || record.status != MemoryStatus::Active ||
-        memory_claim_key(record).key != claim_key)
-        return error(ErrorCode::DataLoss, "memory backend returned an invalid intent target");
-    return std::optional{MemoryIntentTarget{record.id, record.version}};
+    return s.find_intent_target(principal, binding.value(), scope, selector.kind, claim_key,
+                                operation);
 } catch (...) {
     return error(ErrorCode::Unavailable, "memory target lookup failed");
 }

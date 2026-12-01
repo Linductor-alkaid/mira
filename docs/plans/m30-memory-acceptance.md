@@ -19,7 +19,7 @@
 | `M30-G2` 重复提及不抬高可信度，验证等级具备证据链 | Linux 离线已验收。`mira_m30_preference_approval_test` 同一主张重复提出仍为 Unverified。`mira_m4_write_evolution_test` 验证独立证据合并、严格晋升与防降级。见[偏好记录](#history-preference)和[写入演进](maintenance-2026-11-write-evolution.md) | — |
 | `M30-G3` 主体映射与范围隔离 | Linux 离线已验收。`mira_m30_scope_binding_test` 验证 User、Session、Application 的稳定映射及主体摘要。`mira_m30_lifecycle_test` 验证跨 Session 仅复用授权用户偏好，并隔离其他用户、租户和 Session 范围。见[生命周期记录](#history-lifecycle) | — |
 | `M30-G4` 承诺、到期与状态解释 | 终答证据接纳、存储创建、纠正、取消、擦除、到期索引和任务完成证据对账已有覆盖，见[目标验收索引](#evidence-goals) | `M30-37` 验收到期承诺的生产调度和恢复闭环，`M30-05` 验收面向用户的状态与证据解释 |
-| `M30-G5` 纠正、数据擦除与发起者区分 | 已覆盖显式偏好批准、版本化纠正、范围擦除、[宿主擦除与对话分离](#history-autonomous-memory-erasure)。社交与会话已分别验收联合擦除 | `M30-05` 补开放表达的证据解析、其他类别及宿主回执。与 M31 联验容量回收、归档和 Erasure hold |
+| `M30-G5` 纠正、数据擦除与发起者区分 | 已覆盖显式偏好批准、[纠正证据和版本绑定](#history-prepared-preference-evidence)、范围擦除、[宿主擦除与对话分离](#history-autonomous-memory-erasure)。社交与会话已分别验收联合擦除 | `M30-05` 补开放表达的证据解析、其他类别及宿主回执。与 M31 联验容量回收、归档和 Erasure hold |
 | `M30-G6` 删除解释与失败正文 | 已覆盖擦除后拒绝旧结果及旧证据。失败轮次的正文和结果分别保存，见[会话结算维护验收](maintenance-2026-11-conversation-outcomes.md) | `M30-05` 验收完整删除说明，`M30-09` 验收同 scope 新世代和对旧来源、摘要及在途结果的阻断 |
 | `M30-G7` 记忆内容无授权效力 | `mira_m30_lifecycle_test` 覆盖当前 grant 检查，`mira_m30_preference_security_test` 覆盖越域及撤权拒绝，`mira_m36_context_admission_test` 覆盖候选准入的低权限边界。[偏好召回](#history-advisory-preference-recall)验证偏好作为带归属的可选参考进入真实 Gateway 请求 | `M30-07` 保留带授权字样的记忆与缺失当前授权的端到端验收，以及偏好与任务要求冲突时的真实模型复跑 |
 | `M30-G8` 架构与契约同步 | 已实施增量持续通过本地文档、架构及平台边界检查 | `M30-08` 对照最终实现收口决策、设计、API、术语与总计划，按同一最终 Git head 收集目标矩阵 |
@@ -41,7 +41,7 @@
 | User/Session 整范围擦除、重启回执与只读状态 | M30-05 存储与协调层 | [整范围擦除回执](#history-durable-scope-erasure)、[只读状态查询](#history-scope-forget-status)、[宿主擦除与对话分离](#history-autonomous-memory-erasure) |
 | 单条纠正与遗忘的目标解析及歧义 | M30-05 已交付部分 | [当前主张精确查找](#history-memory-intent-target) |
 | Mira 自主选择任务，对话遗忘表达交由普通会话 | M30-05 已交付部分 | [会话判断和宿主数据治理](#history-autonomous-memory-erasure) |
-| 显式偏好命令准备与当前输入复核 | M30-05 已交付部分 | [按已接纳原文准备意图](#history-evidenced-preference-input) |
+| 显式偏好命令准备与当前输入复核 | M30-05 已交付部分 | [按已接纳原文准备意图](#history-evidenced-preference-input)、[首次提交核对正文和目标版本](#history-prepared-preference-evidence) |
 | 偏好召回的归属、参考语义与字节接纳 | M30-05 已交付部分 | [带归属的偏好参考](#history-advisory-preference-recall) |
 | 实际进入获准模型请求的记忆版本及持久计数 | M30-06 已交付部分 | [记忆使用回执](#history-admitted-memory-use)、[使用计数](#history-durable-memory-usage) |
 | 证据确认的记忆重要性与使用信号联合读取 | M30-06 验证事实和显式用户意图入口 | [世界事实重要性](#history-verified-world-importance)、[显式偏好重要性](#history-explicit-preference-importance) |
@@ -542,6 +542,31 @@ ctest --test-dir build/asan -j 5 --output-on-failure \
 
 真实模型在对话中的取舍及生产宿主的独立擦除需要目标环境复验，负责人为 Mira Maintainers
 与宿主集成者。M31-04 和 M31-09 验收自动记忆机制。
+
+<a id="history-prepared-preference-evidence"></a>
+
+### 2026-12-01 对话偏好提案的完整证据校验
+
+以 `f0afa8f` 加本增量验证 M30-05，依据
+[DEC-197](../decisions/DEC-197-prepared-preference-evidence.md)。
+`mira_m30_preference_intent_test` 覆盖缺少管理授权的准备、绕过准备直接提交、替换提案 ID、
+正文、意图或目标、重复准备冻结首次版本、版本冲突、新输入为新版本提供证据，以及新输入到达后
+用原请求重试已登记提案。可信宿主无对话来源的结构化提案继续纳入回归。
+
+Linux Debug 全量 **219/219**，五项专项各连续复跑 **10/10**，ASan 专项 **5/5**。
+变更编译单元的 clang-tidy、变更行格式、文档、SBOM、平台边界和架构检查通过。
+
+```bash
+ctest --test-dir build/debug -j 8 --output-on-failure
+ctest --test-dir build/debug -j 5 --output-on-failure --repeat until-fail:10 \
+  -R '^mira_m30_(preference_(intent|approval|security|recovery)|scope_forget)_test$'
+ctest --test-dir build/asan -j 4 --output-on-failure \
+  -R '^mira_m30_(preference_(intent|approval|security|recovery)|scope_forget)_test$'
+```
+
+当前证据使用明确偏好键并运行在 Linux 离线环境。开放表达、指代和其他类型由 M30-05 跟踪。
+真实模型和目标平台上的授权与证据路由由 Mira Maintainers 与宿主集成者在接入生产宿主后
+按第 3 节补跑。
 
 ## 4. 历史验收记录
 

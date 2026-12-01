@@ -51,8 +51,20 @@ class Worker final : public kairo::IBlockingIoWorker {
 } // namespace memory_agent_support
 
 struct MemoryAgentService::State final : std::enable_shared_from_this<State> {
+    struct PreparedPreference final {
+        MutationId id;
+        PreferenceIntent intent;
+        Sha256Digest statement_digest;
+        std::optional<MemoryIntentTarget> target;
+
+        [[nodiscard]] bool matches(MutationId candidate_id, PreferenceIntent candidate_intent,
+                                   const Sha256Digest &digest) const {
+            return id == candidate_id && intent == candidate_intent && statement_digest == digest;
+        }
+    };
     struct Work final {
         MemoryWorkBinding binding;
+        std::optional<PreparedPreference> prepared_preference;
         std::uint64_t revision = 1;
         struct RecordCursor final {
             SessionSequence through = 0;
@@ -133,6 +145,9 @@ struct MemoryAgentService::State final : std::enable_shared_from_this<State> {
     [[nodiscard]] Result<MemoryWorkBinding> record_intent_binding(const PrincipalContext &,
                                                                   const MemoryScope &,
                                                                   const OperationContext &) const;
+    [[nodiscard]] Result<std::optional<MemoryIntentTarget>>
+    find_intent_target(const PrincipalContext &, const MemoryWorkBinding &, const MemoryScope &,
+                       MemoryKind, std::string_view claim_key, const OperationContext &) const;
     [[nodiscard]] bool record_forget_held(const MemoryWorkBinding &) const; // mutex held
     [[nodiscard]] Result<bool> restore_record_forget(const EventEnvelope &);
     [[nodiscard]] Result<void> clean_record_forget(const RecordForget &);

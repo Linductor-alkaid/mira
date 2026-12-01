@@ -153,12 +153,16 @@ InteractionCoordinator::prepare_memory_intent(const PrincipalContext &principal,
     if (!parsed.value())
         return std::optional<PreparedMemoryIntent>{};
     const auto &command = *parsed.value();
-    const auto id = prepared_id(ingress);
-    if (command.intent == Intent::Remember)
-        return std::optional{PreparedMemoryIntent{
-            PreferenceIntentRequest{PreferenceIntent::Remember,
-                                    {MutationId{id}, std::string(command.statement), {}, {}},
-                                    ingress}}};
+    if (command.intent != Intent::Importance) {
+        const auto intent = command.intent == Intent::Remember ? PreferenceIntent::Remember
+                                                               : PreferenceIntent::Correct;
+        auto prepared =
+            service->prepare_preference_intent(principal, intent, MutationId{prepared_id(ingress)},
+                                               command.statement, ingress, operation);
+        if (!prepared)
+            return prepared.error();
+        return std::optional{PreparedMemoryIntent{std::move(prepared).value()}};
+    }
 
     const auto target = service->resolve_memory_target(
         principal, {MemoryScopeKind::User, MemoryKind::Preference, std::string(command.key)},
@@ -168,23 +172,17 @@ InteractionCoordinator::prepare_memory_intent(const PrincipalContext &principal,
     if (!target.value())
         return intent_error(ErrorCode::NotFound, "no current preference matches the memory input");
     const auto &record = *target.value();
-    if (command.intent == Intent::Importance) {
-        const std::lock_guard lock(impl_->submit_mutex);
-        const auto work = impl_->current_memory_input(principal, ingress, operation);
-        if (!work)
-            return work.error();
-        if (work.value()->revision != revision || work.value()->input_digest != content)
-            return intent_error(ErrorCode::PermissionDenied, "memory input was replaced");
-        auto &prepared = work.value()->prepared_importance;
-        if (!prepared)
-            prepared = PreferenceImportanceIntent{ingress, record.record, record.version,
-                                                  command.importance};
-        return std::optional{PreparedMemoryIntent{*prepared}};
-    }
-    return std::optional{PreparedMemoryIntent{PreferenceIntentRequest{
-        PreferenceIntent::Correct,
-        {MutationId{id}, std::string(command.statement), record.record, record.version},
-        ingress}}};
+    const std::lock_guard lock(impl_->submit_mutex);
+    const auto work = impl_->current_memory_input(principal, ingress, operation);
+    if (!work)
+        return work.error();
+    if (work.value()->revision != revision || work.value()->input_digest != content)
+        return intent_error(ErrorCode::PermissionDenied, "memory input was replaced");
+    auto &prepared = work.value()->prepared_importance;
+    if (!prepared)
+        prepared =
+            PreferenceImportanceIntent{ingress, record.record, record.version, command.importance};
+    return std::optional{PreparedMemoryIntent{*prepared}};
 } catch (...) {
     return intent_error(ErrorCode::Unavailable, "memory intent preparation failed");
 }

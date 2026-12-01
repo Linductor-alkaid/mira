@@ -52,6 +52,7 @@ enum class PreferenceIntent : std::uint8_t { Remember, Correct };
 struct PreferenceIntentRequest final {
     PreferenceIntent intent = PreferenceIntent::Remember;
     PreferenceProposalRequest proposal;
+    // Dialogue source for an exact prepared request. Trusted structured requests may omit it.
     std::optional<ControlIngressId> input_source = std::nullopt;
 };
 
@@ -366,6 +367,10 @@ class MemoryAgentService final {
 
   private:
     friend class InteractionCoordinator;
+    [[nodiscard]] Result<PreferenceIntentRequest>
+    prepare_preference_intent(const PrincipalContext &, PreferenceIntent, MutationId,
+                              std::string_view statement, ControlIngressId,
+                              const OperationContext &) const;
     [[nodiscard]] Result<MemoryScopeForgetReceipt> forget_scope(const PrincipalContext &,
                                                                 const MemoryScopeForgetRequest &,
                                                                 const OperationContext &);

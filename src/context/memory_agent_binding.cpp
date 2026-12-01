@@ -94,6 +94,8 @@ Result<std::uint64_t> MemoryAgentService::stage_input(MemoryWorkBinding binding)
         work.binding.environment_epoch > binding.environment_epoch)
         return error(ErrorCode::PermissionDenied, "memory input binding cannot change ownership");
     s.invalidate(work);
+    if (work.binding.input_source != binding.input_source)
+        work.prepared_preference.reset();
     work.binding = std::move(binding);
     work.input_pending = true;
     return work.revision;

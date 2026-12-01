@@ -310,13 +310,16 @@ int prepares_memory_intents_from_current_user_input() {
     MIRA_CHECK(admitted && admitted.value().task_id && admitted.value().session_id);
     const auto task = *admitted.value().task_id;
     const auto context = [&] { return memory_context(host.spec(admitted.value())); };
-    const auto prepare = [&](ControlIngressId ingress, std::string_view text) {
+    const auto prepare_as = [&](const PrincipalContext &principal, ControlIngressId ingress,
+                                std::string_view text) {
         return host.storage.executor
             .submit_auto([&] {
-                return host.coordinator->prepare_memory_intent(host.principal, ingress, text,
-                                                               context());
+                return host.coordinator->prepare_memory_intent(principal, ingress, text, context());
             })
             .get();
+    };
+    const auto prepare = [&](ControlIngressId ingress, std::string_view text) {
+        return prepare_as(host.principal, ingress, text);
     };
     const auto pending = prepare(admitted.value().ingress_id, remember.content);
     MIRA_CHECK(!pending && pending.error().code == ErrorCode::PermissionDenied);
@@ -324,6 +327,21 @@ int prepares_memory_intents_from_current_user_input() {
     MIRA_CHECK(host.finish(task));
     const auto spoofed = prepare(admitted.value().ingress_id, "记住偏好 answer.style=详细");
     MIRA_CHECK(!spoofed && spoofed.error().code == ErrorCode::PermissionDenied);
+    auto input_only = host.principal;
+    input_only.grants.pop_back();
+    const auto unauthorized = prepare_as(input_only, admitted.value().ingress_id, remember.content);
+    MIRA_CHECK(!unauthorized && unauthorized.error().code == ErrorCode::PermissionDenied);
+    const PreferenceIntentRequest unprepared{PreferenceIntent::Remember,
+                                             {MutationId::generate(), "answer.style=简洁", {}, {}},
+                                             admitted.value().ingress_id};
+    const auto direct_rejected = host.storage.executor
+                                     .submit_auto([&] {
+                                         return host.service->propose_preference_intent(
+                                             host.principal, unprepared, context());
+                                     })
+                                     .get();
+    MIRA_CHECK(!direct_rejected && direct_rejected.error().code == ErrorCode::PermissionDenied);
+
     const auto first = prepare(admitted.value().ingress_id, remember.content);
     MIRA_CHECK(first && first.value() &&
                std::holds_alternative<PreferenceIntentRequest>(*first.value()));
@@ -342,6 +360,16 @@ int prepares_memory_intents_from_current_user_input() {
             })
             .get();
     };
+    const auto evidence_denied = [&](const PreferenceIntentRequest &request) {
+        const auto result = write_preference(request);
+        return !result && result.error().code == ErrorCode::PermissionDenied;
+    };
+    auto altered_remember = remember_plan;
+    altered_remember.proposal.statement = "answer.style=详细";
+    MIRA_CHECK(evidence_denied(altered_remember));
+    altered_remember = remember_plan;
+    altered_remember.proposal.id = MutationId::generate();
+    MIRA_CHECK(evidence_denied(altered_remember));
     const auto approve = [&](const PreferenceProposal &proposal) {
         return host.storage.executor
             .submit_auto([&] {
@@ -366,6 +394,12 @@ int prepares_memory_intents_from_current_user_input() {
     const auto ordinary = prepare(quote.value().ingress_id, quoted);
     MIRA_CHECK(ordinary && !ordinary.value());
     MIRA_CHECK(!prepare(admitted.value().ingress_id, remember.content));
+    const auto replay = write_preference(remember_plan);
+    MIRA_CHECK(replay && replay.value().state == PreferenceProposalState::Applied &&
+               replay.value().digest == proposal.value().digest);
+    altered_remember = remember_plan;
+    altered_remember.proposal.statement = "answer.style=详细";
+    MIRA_CHECK(evidence_denied(altered_remember));
 
     constexpr auto correction = "Please correct preference answer.style=详细";
     const auto correct_input = send("explicit-correct", correction);
@@ -379,7 +413,55 @@ int prepares_memory_intents_from_current_user_input() {
     mismatched_source.input_source = ControlIngressId::generate();
     const auto rejected_correction = write_preference(mismatched_source);
     MIRA_CHECK(!rejected_correction && rejected_correction.error().code == ErrorCode::InvalidState);
-    const auto corrected_proposal = write_preference(correct_plan);
+
+    auto altered_correction = correct_plan;
+    altered_correction.proposal.target = MemoryId::generate();
+    MIRA_CHECK(evidence_denied(altered_correction));
+    altered_correction = correct_plan;
+    altered_correction.intent = PreferenceIntent::Remember;
+    altered_correction.proposal.target.reset();
+    altered_correction.proposal.expected_version.reset();
+    MIRA_CHECK(evidence_denied(altered_correction));
+
+    const auto scope = memory_user_scope(host.principal);
+    const auto incumbent = host.storage.memory->get(*correct_plan.proposal.target, scope);
+    MIRA_CHECK(incumbent && incumbent.value());
+    MemoryMutation update;
+    update.id = MutationId::generate();
+    update.type = MemoryMutationType::Update;
+    update.scope = scope;
+    update.target = correct_plan.proposal.target;
+    update.expected_version = correct_plan.proposal.expected_version;
+    update.proposed = *incumbent.value();
+    update.proposed.statement = "answer.style=简短";
+    update.evidence = update.proposed.provenance;
+    const auto revised = host.storage.memory->apply(update);
+    MIRA_CHECK(revised && revised.value().new_version > *correct_plan.proposal.expected_version);
+
+    const auto repeated = prepare(correct_input.value().ingress_id, correction);
+    MIRA_CHECK(repeated && repeated.value());
+    const auto &frozen = std::get<PreferenceIntentRequest>(*repeated.value());
+    MIRA_CHECK(frozen.proposal.id == correct_plan.proposal.id &&
+               frozen.proposal.target == correct_plan.proposal.target &&
+               frozen.proposal.expected_version == correct_plan.proposal.expected_version);
+    const auto stale = write_preference(correct_plan);
+    MIRA_CHECK(!stale &&
+               stale.error().domain_code == static_cast<int>(MemoryDomainCode::VersionConflict));
+    altered_correction = correct_plan;
+    altered_correction.proposal.expected_version = revised.value().new_version;
+    MIRA_CHECK(evidence_denied(altered_correction));
+
+    const auto fresh = send("explicit-correct-fresh", correction);
+    MIRA_CHECK(fresh && fresh.value().stage == InputStage::Routed);
+    const auto replaced = write_preference(correct_plan);
+    MIRA_CHECK(!replaced && replaced.error().code == ErrorCode::InvalidState);
+    const auto selected = prepare(fresh.value().ingress_id, correction);
+    MIRA_CHECK(selected && selected.value());
+    const auto &fresh_plan = std::get<PreferenceIntentRequest>(*selected.value());
+    MIRA_CHECK(fresh_plan.proposal.id != correct_plan.proposal.id &&
+               fresh_plan.proposal.target == correct_plan.proposal.target &&
+               fresh_plan.proposal.expected_version == revised.value().new_version);
+    const auto corrected_proposal = write_preference(fresh_plan);
     MIRA_CHECK(corrected_proposal &&
                corrected_proposal.value().state == PreferenceProposalState::Pending);
     const auto corrected = approve(corrected_proposal.value());

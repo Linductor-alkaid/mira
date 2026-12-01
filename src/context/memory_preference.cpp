@@ -58,6 +58,57 @@ Result<void> precondition(IMemory &memory, const PreferenceProposal &proposal,
 }
 } // namespace
 
+Result<PreferenceIntentRequest> MemoryAgentService::prepare_preference_intent(
+    const PrincipalContext &principal, PreferenceIntent intent, MutationId id,
+    std::string_view statement, ControlIngressId source, const OperationContext &operation) const {
+    auto &s = *state_;
+    const std::lock_guard lifecycle(s.close_mutex);
+    const std::lock_guard serialize(s.commit_mutex);
+    if (auto active = check_operation(operation); !active)
+        return active.error();
+    const auto scope = memory_user_scope(principal);
+    const auto binding = s.record_intent_binding(principal, scope, operation);
+    if (!binding)
+        return binding.error();
+    if (binding.value().input_source != source)
+        return error(ErrorCode::InvalidState, "memory intent input was replaced");
+
+    std::optional<State::PreparedPreference> prepared;
+    {
+        const std::lock_guard lock(s.mutex);
+        if (s.closing)
+            return error(ErrorCode::InvalidState, "memory agent is closing");
+        prepared = s.works.at(operation.task).prepared_preference;
+    }
+    const auto digest = digest_string(statement);
+    if (prepared && !prepared->matches(id, intent, digest))
+        return error(ErrorCode::PermissionDenied, "memory intent differs from prepared evidence");
+
+    if (!prepared) {
+        prepared = State::PreparedPreference{id, intent, digest, {}};
+        if (intent == PreferenceIntent::Correct) {
+            const auto key = memory_claim_key(statement).key;
+            const auto target = s.find_intent_target(principal, binding.value(), scope,
+                                                     MemoryKind::Preference, key, operation);
+            if (!target)
+                return target.error();
+            if (!target.value())
+                return error(ErrorCode::NotFound, "no current preference matches the memory input");
+            prepared->target = target.value();
+        }
+        const std::lock_guard lock(s.mutex);
+        if (s.closing)
+            return error(ErrorCode::InvalidState, "memory agent is closing");
+        s.works.at(operation.task).prepared_preference = prepared;
+    }
+    PreferenceProposalRequest request{id, std::string(statement), {}, {}};
+    if (prepared->target) {
+        request.target = prepared->target->record;
+        request.expected_version = prepared->target->version;
+    }
+    return PreferenceIntentRequest{intent, std::move(request), source};
+}
+
 Result<PreferenceProposal>
 MemoryAgentService::State::propose_preference(PreferenceProposalRequest request,
                                               const OperationContext &context,
@@ -87,6 +138,7 @@ MemoryAgentService::State::propose_preference(PreferenceProposalRequest request,
         }
     }
     MemoryWorkBinding binding;
+    std::optional<PreparedPreference> prepared;
     {
         const std::lock_guard lock(mutex);
         const auto work = works.find(context.task);
@@ -97,6 +149,7 @@ MemoryAgentService::State::propose_preference(PreferenceProposalRequest request,
             return error(ErrorCode::PermissionDenied,
                          "preference caller is not an active bound work");
         binding = work->second.binding;
+        prepared = work->second.prepared_preference;
     }
     const auto scope = memory_user_scope(binding.principal);
     if (binding.principal.identity_version == 0 ||
@@ -142,8 +195,17 @@ MemoryAgentService::State::propose_preference(PreferenceProposalRequest request,
             return error(ErrorCode::PermissionDenied, "preference request id is unavailable");
         return receipt(existing->second);
     }
-    if (intent && intent->input_source && intent->input_source != binding.input_source)
-        return error(ErrorCode::InvalidState, "memory intent input was replaced");
+    if (intent && intent->input_source) {
+        if (intent->input_source != binding.input_source)
+            return error(ErrorCode::InvalidState, "memory intent input was replaced");
+        if (!prepared ||
+            !prepared->matches(request.id, intent->intent, digest_string(request.statement)) ||
+            prepared->target.has_value() != request.target.has_value() ||
+            (prepared->target && (prepared->target->record != request.target ||
+                                  prepared->target->version != request.expected_version)))
+            return error(ErrorCode::PermissionDenied,
+                         "memory intent differs from prepared evidence");
+    }
     if (preference_entries.size() >= config.max_preference_proposals)
         return error(ErrorCode::ResourceExhausted, "preference receipt capacity exceeded");
     auto previous = current_claim(*memory, scope, request.statement, context);

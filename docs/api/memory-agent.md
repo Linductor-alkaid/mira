@@ -383,9 +383,13 @@ scope erase 与重开会清理关联提案 Artifact，包括已批准回执的�
 | 评价偏好的重要性 | `标记偏好重要性 answer.style=0.8` | `PreferenceImportanceIntent`，含输入 ID、记录版本和发言者的评价值 |
 
 也支持 `remember preference`、`correct preference`，中文前缀可带「请」。偏好属于
-当前对话对象，记住和纠正进入提案及审批流程。指定键的操作找不到当前记录时返回
-`NotFound`，多个匹配时返回 `VersionConflict`。偏好重要性的评价参与后续价值计算，
-Mira 根据自身目标、承诺和处境决定如何使用该信息。
+当前对话对象。准备记住和纠正提案需要当前 User 范围的 `mira.memory.manage` 授权。
+宿主将准备结果原样提交给 `submit_preference_intent`，再沿用既有审批流程。带输入来源的
+首次提交核对提案 ID、意图、陈述、目标 ID 和版本。修改任何字段都会拒绝该请求。纠正按
+首次准备的版本提交，版本已变化时返回 `VersionConflict`，需用新的已接纳输入重新准备。
+指定键查不到当前记录时返回 `NotFound`，多个匹配时返回 `VersionConflict`。对于已经登记
+的提案，持原请求与当前授权可重试，见 [DEC-197](../decisions/DEC-197-prepared-preference-evidence.md)。
+偏好重要性的评价参与后续价值计算。Mira 根据自身目标、承诺和处境决定如何使用该信息。
 
 「忘掉偏好」「忘掉这条偏好」「忘掉当前会话记忆」及同类表达按普通对话路由，
 `prepare_memory_intent` 对这些输入返回空结果。见

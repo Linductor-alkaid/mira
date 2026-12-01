@@ -171,7 +171,11 @@ User 或 Session 范围和指定类型内检查当前 ID。SQLite 跳过失效�
 版本校验。见 [DEC-183](../decisions/DEC-183-exact-memory-intent-target.md)。
 
 协调层在路由时绑定原输入 ingress ID 与摘要，队列接纳后开放 `prepare_memory_intent`。
-准备返回偏好提案和评价信号，提交检查其来源和当前输入。表达遗忘的消息仍然参与普通会话，
+准备返回偏好提案和评价信号。记忆服务为当前输入暂存偏好提案 ID、意图、陈述摘要及首次
+解析出的目标版本。首次提交在记忆服务的提交序列中核对这些字段，然后进行版本校验和审批。
+新输入使旧准备失效，已登记的提案通过持久摘要验证重试。见
+[DEC-197](../decisions/DEC-197-prepared-preference-evidence.md)。
+表达遗忘的消息仍然参与普通会话，
 Mira 自行决定是否继续使用某条信息。记忆衰退和保留交给自动机制。宿主擦除由独立控制调用
 启动，已登记操作重开后可按原指纹续办。见
 [DEC-184](../decisions/DEC-184-evidenced-preference-input-intents.md) 与
