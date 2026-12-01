@@ -7,7 +7,14 @@
 
 namespace mira {
 namespace {
-enum class Intent { Remember, ReportPreference, Correct, CorrectReply, Importance };
+enum class Intent {
+    Remember,
+    ReportPreference,
+    Correct,
+    CorrectReply,
+    CorrectPrevious,
+    Importance
+};
 
 struct Command final {
     Intent intent;
@@ -25,10 +32,12 @@ constexpr std::array phrases{
     CommandPhrase{Intent::Remember, "记住偏好"},
     CommandPhrase{Intent::Correct, "纠正偏好"},
     CommandPhrase{Intent::CorrectReply, "纠正这条偏好"},
+    CommandPhrase{Intent::CorrectPrevious, "纠正刚才的偏好"},
     CommandPhrase{Intent::Importance, "标记偏好重要性"},
     CommandPhrase{Intent::Remember, "remember preference"},
     CommandPhrase{Intent::Correct, "correct preference"},
     CommandPhrase{Intent::CorrectReply, "correct this preference"},
+    CommandPhrase{Intent::CorrectPrevious, "correct the preference i just stated"},
     CommandPhrase{Intent::Importance, "mark preference importance"},
 };
 
@@ -70,6 +79,10 @@ bool has_unicode_line_break(std::string_view text) {
     return text.find("\xc2\x85") != std::string_view::npos ||
            text.find("\xe2\x80\xa8") != std::string_view::npos ||
            text.find("\xe2\x80\xa9") != std::string_view::npos;
+}
+
+bool references_preference(Intent intent) {
+    return intent == Intent::CorrectReply || intent == Intent::CorrectPrevious;
 }
 
 bool literal_preference_value(std::string_view value, std::string_view folded) {
@@ -141,11 +154,11 @@ Result<std::optional<Command>> parse_command(std::string_view input) {
         const bool single_line = std::ranges::none_of(argument, [](char character) {
             return static_cast<unsigned char>(character) < ' ' || character == '\x7f';
         });
-        if (phrase.intent == Intent::CorrectReply) {
+        if (references_preference(phrase.intent)) {
             if (argument.empty() || !single_line || has_unicode_line_break(argument) ||
                 !parse_json(to_json_string(JsonValue{std::string(argument)})))
                 return intent_error(ErrorCode::InvalidArgument,
-                                    "a preference reply requires a single replacement value");
+                                    "a preference reference requires a single replacement value");
             return std::optional{Command{phrase.intent, {}, argument}};
         }
         const auto assignment = argument.find('=');
@@ -223,14 +236,23 @@ InteractionCoordinator::prepare_memory_intent(const PrincipalContext &principal,
             return parsed.error();
         if (!parsed.value())
             return std::optional<PreparedMemoryIntent>{};
-        if (parsed.value()->intent == Intent::CorrectReply) {
-            if (!work.value()->reply_to)
+        if (references_preference(parsed.value()->intent)) {
+            const auto &frame = *work.value();
+            const auto *adjacent = parsed.value()->intent == Intent::CorrectPrevious &&
+                                           !frame.reply_to && frame.previous_input
+                                       ? &*frame.previous_input
+                                       : nullptr;
+            const auto *reference = frame.reply_to ? &*frame.reply_to : nullptr;
+            if (adjacent)
+                reference = &adjacent->input_id;
+            if (!reference)
                 return intent_error(ErrorCode::NotFound,
-                                    "preference reply needs an exact reference");
-            const auto source = impl_->ledger->lookup(*work.value()->reply_to);
+                                    "preference correction needs an evidenced reference");
+            const auto source = impl_->ledger->lookup(*reference);
             if (!source && source.error().code != ErrorCode::NotFound)
                 return source.error();
             if (!source || source.value().ingress_id.is_nil() ||
+                (adjacent && source.value().ingress_id != adjacent->ingress) ||
                 source.value().tenant_id != principal.tenant_id ||
                 source.value().user_id != principal.user_id ||
                 source.value().task_id != operation.task ||
@@ -252,7 +274,7 @@ InteractionCoordinator::prepare_memory_intent(const PrincipalContext &principal,
     const auto &command = *parsed.value();
     if (command.intent != Intent::Importance) {
         const auto intent =
-            command.intent == Intent::Correct || command.intent == Intent::CorrectReply
+            command.intent == Intent::Correct || references_preference(command.intent)
                 ? PreferenceIntent::Correct
                 : PreferenceIntent::Remember;
         std::string statement(command.statement);

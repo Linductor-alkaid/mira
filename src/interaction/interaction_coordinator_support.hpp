@@ -204,6 +204,7 @@ class InteractionCoordinator::Impl final {
     [[nodiscard]] Result<LedgerEntry> finish_clarification(const LedgerEntry &,
                                                            const LedgerEntry &);
     static constexpr std::size_t kMaxMemoryIntentInputBytes = 4096;
+    static constexpr std::size_t kMaxMemoryIntentInputIdBytes = 256;
     void stage_memory(const InputEnvelope &, std::optional<ControlIngressId>,
                       const PrincipalTaskEntry &);
     [[nodiscard]] Result<std::shared_ptr<MemoryAgentService>>
@@ -212,11 +213,17 @@ class InteractionCoordinator::Impl final {
     void settle_memory(TaskId);
     void revoke_memory(TaskId);
     struct MemoryWork final {
+        struct InputReference final {
+            std::string input_id;
+            ControlIngressId ingress;
+        };
         MemoryWorkBinding binding;
         std::uint64_t revision = 0;
         MemoryLifecycleStatus status;
         Sha256Digest input_digest;
+        std::string input_id;
         std::optional<std::string> reply_to;
+        std::optional<InputReference> previous_input;
         std::optional<PreferenceImportanceIntent> prepared_importance;
     };
     // Caller holds submit_mutex.

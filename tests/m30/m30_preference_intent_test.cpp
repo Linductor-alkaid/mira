@@ -653,6 +653,13 @@ int corrects_only_the_applied_version_named_by_a_reply(bool track_delivery) {
     const auto pending = write(std::get<PreferenceIntentRequest>(*first.value()));
     MIRA_CHECK(pending && pending.value().state == PreferenceProposalState::Pending);
 
+    const std::string just_stated =
+        track_delivery ? "请纠正刚才的偏好：简短" : "Correct the preference I just stated: brief";
+    const auto adjacent_pending = send("adjacent-before-approval", just_stated, std::nullopt);
+    MIRA_CHECK(adjacent_pending && adjacent_pending.value().stage == InputStage::Routed);
+    const auto unapproved = prepare(adjacent_pending.value().ingress_id, just_stated);
+    MIRA_CHECK(!unapproved && unapproved.error().code == ErrorCode::NotFound);
+
     constexpr auto correction = "请纠正这条偏好：详细";
     const auto ahead = send("reply-before-approval", correction, original.input_id);
     MIRA_CHECK(ahead && ahead.value().stage == InputStage::Routed);
@@ -700,20 +707,83 @@ int corrects_only_the_applied_version_named_by_a_reply(bool track_delivery) {
     const auto applied = approve(correction_pending.value());
     MIRA_CHECK(applied && applied.value().applied);
 
-    constexpr auto english = "Please correct this preference: brief";
+    const auto adjacent = send("adjacent-correction", just_stated, std::nullopt);
+    MIRA_CHECK(adjacent && adjacent.value().stage == InputStage::Routed);
+    const auto adjacent_intent = prepare(adjacent.value().ingress_id, just_stated);
+    MIRA_CHECK(adjacent_intent && adjacent_intent.value());
+    const auto &nearby = std::get<PreferenceIntentRequest>(*adjacent_intent.value());
+    MIRA_CHECK(nearby.intent == PreferenceIntent::Correct &&
+               nearby.input_source == adjacent.value().ingress_id &&
+               nearby.proposal.statement ==
+                   (track_delivery ? "answer.style=简短" : "answer.style=brief") &&
+               nearby.proposal.target == applied.value().applied->record &&
+               nearby.proposal.expected_version == applied.value().applied->new_version);
+    const auto nearby_proposal = write(nearby);
+    MIRA_CHECK(nearby_proposal &&
+               nearby_proposal.value().state == PreferenceProposalState::Pending);
+    const auto nearby_applied = approve(nearby_proposal.value());
+    MIRA_CHECK(nearby_applied && nearby_applied.value().applied);
+
+    const auto explicit_older = send("explicit-over-adjacent", just_stated, original.input_id);
+    MIRA_CHECK(explicit_older && explicit_older.value().stage == InputStage::Routed);
+    const auto explicit_stale = prepare(explicit_older.value().ingress_id, just_stated);
+    MIRA_CHECK(!explicit_stale && explicit_stale.error().domain_code ==
+                                      static_cast<int>(MemoryDomainCode::VersionConflict));
+
+    const auto intervening =
+        send("unrelated-intervening-input", "Check the current task", std::nullopt);
+    MIRA_CHECK(intervening && intervening.value().stage == InputStage::Routed);
+    const auto delayed = send("adjacent-after-ordinary-dialogue", just_stated, std::nullopt);
+    MIRA_CHECK(delayed && delayed.value().stage == InputStage::Routed);
+    const auto no_adjacent_preference = prepare(delayed.value().ingress_id, just_stated);
+    MIRA_CHECK(!no_adjacent_preference &&
+               no_adjacent_preference.error().code == ErrorCode::NotFound);
+
+    constexpr auto english = "Please correct this preference: polished";
     const auto replaced = send("reply-to-superseded", english, original.input_id);
     MIRA_CHECK(replaced && replaced.value().stage == InputStage::Routed);
     const auto stale = prepare(replaced.value().ingress_id, english);
     MIRA_CHECK(!stale &&
                stale.error().domain_code == static_cast<int>(MemoryDomainCode::VersionConflict));
-    const auto chained = send("reply-to-correction", english, "reply-with-correction");
+    const auto chained = send("reply-to-correction", english, "adjacent-correction");
     MIRA_CHECK(chained && chained.value().stage == InputStage::Routed);
     const auto latest = prepare(chained.value().ingress_id, english);
     MIRA_CHECK(latest && latest.value());
     const auto &next = std::get<PreferenceIntentRequest>(*latest.value());
-    MIRA_CHECK(next.proposal.statement == "answer.style=brief" &&
-               next.proposal.target == applied.value().applied->record &&
-               next.proposal.expected_version == applied.value().applied->new_version);
+    MIRA_CHECK(next.proposal.statement == "answer.style=polished" &&
+               next.proposal.target == nearby_applied.value().applied->record &&
+               next.proposal.expected_version == nearby_applied.value().applied->new_version);
+    const auto last_proposal = write(next);
+    MIRA_CHECK(last_proposal && last_proposal.value().state == PreferenceProposalState::Pending);
+    const auto last_applied = approve(last_proposal.value());
+    MIRA_CHECK(last_applied && last_applied.value().applied);
+
+    auto elsewhere = host.input("reference-in-new-work", just_stated);
+    elsewhere.requested_intent = RouteIntent::NewTask;
+    const auto separate = host.coordinator->submit_input(elsewhere);
+    MIRA_CHECK(separate && separate.value().task_id && separate.value().session_id &&
+               separate.value().task_id != task);
+    MIRA_CHECK(host.coordinator->register_sink(*separate.value().task_id,
+                                               std::make_shared<m28::RecordingSink>()));
+    const auto cross_work = host.storage.executor
+                                .submit_auto([&] {
+                                    return host.coordinator->prepare_memory_intent(
+                                        host.principal, separate.value().ingress_id, just_stated,
+                                        memory_context(host.spec(separate.value())));
+                                })
+                                .get();
+    MIRA_CHECK(!cross_work && cross_work.error().code == ErrorCode::NotFound);
+
+    MIRA_CHECK(host.coordinator->unregister_sink(task));
+    const auto queued = send("queued-ordinary-input", "An intervening input", std::nullopt);
+    MIRA_CHECK(queued && queued.value().stage == InputStage::Routed);
+    const auto queued_reference = send("queued-preference-reference", just_stated, std::nullopt);
+    MIRA_CHECK(queued_reference && queued_reference.value().stage == InputStage::Routed);
+    const auto before_delivery = prepare(queued_reference.value().ingress_id, just_stated);
+    MIRA_CHECK(!before_delivery && before_delivery.error().code == ErrorCode::PermissionDenied);
+    MIRA_CHECK(host.coordinator->register_sink(task, std::make_shared<m28::RecordingSink>()));
+    const auto after_delivery = prepare(queued_reference.value().ingress_id, just_stated);
+    MIRA_CHECK(!after_delivery && after_delivery.error().code == ErrorCode::NotFound);
 
     constexpr auto legacy_text = "remember preference answer.language=中文";
     const auto legacy_input = send("structured-without-source", legacy_text, std::nullopt);

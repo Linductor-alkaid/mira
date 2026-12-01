@@ -182,6 +182,9 @@ User 或 Session 范围和指定类型内检查当前 ID。SQLite 跳过失效�
 原 ingress 派生的提案 ID 和提案正文内的来源摘要验证已应用回执，按回执中的记录版本准备纠正。
 来源摘要随敏感正文保留和擦除。
 见 [DEC-198](../decisions/DEC-198-reply-referenced-preference-correction.md)。
+「刚才的偏好」可以引用同一工作世代中紧邻的已接纳输入。协调层在当前输入入队时固定上一条
+输入的 ID 和 ingress，准备时重查输入账本，再沿用已应用回执和当前版本的核对。工作切换及
+未确认接纳的前序输入使相邻引用失效。见 [DEC-200](../decisions/DEC-200-adjacent-preference-reference.md)。
 表达遗忘的消息仍然参与普通会话，
 Mira 自行决定是否继续使用某条信息。记忆衰退和保留交给自动机制。宿主擦除由独立控制调用
 启动，已登记操作重开后可按原指纹续办。见

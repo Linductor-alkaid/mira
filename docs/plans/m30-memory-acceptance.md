@@ -39,7 +39,7 @@
 | 偏好记住、审批与版本化纠正 | M30-05 已交付部分 | [结构化偏好意图](#history-preference-intents)、[偏好审批、恢复与擦除测试](#history-preference) |
 | 逐记录擦除、宿主遗忘与重启回执 | M30-05 已交付部分 | [精确范围和版本擦除](#history-scoped-record-erasure)、[宿主遗忘和派生失效](#history-host-record-forget) |
 | User/Session 整范围擦除、重启回执与只读状态 | M30-05 存储与协调层 | [整范围擦除回执](#history-durable-scope-erasure)、[只读状态查询](#history-scope-forget-status)、[宿主擦除与对话分离](#history-autonomous-memory-erasure) |
-| 单条纠正与遗忘的目标解析及歧义 | M30-05 已交付部分 | [当前主张精确查找](#history-memory-intent-target)、[按回复定位已写入的偏好版本](#history-reply-preference-correction) |
+| 单条纠正与遗忘的目标解析及歧义 | M30-05 已交付部分 | [当前主张精确查找](#history-memory-intent-target)、[按回复定位已写入的偏好版本](#history-reply-preference-correction)、[按相邻输入定位刚才的偏好](#history-adjacent-preference-reference) |
 | Mira 自主选择任务，对话遗忘表达交由普通会话 | M30-05 已交付部分 | [会话判断和宿主数据治理](#history-autonomous-memory-erasure) |
 | 偏好提案准备与当前输入复核 | M30-05 已交付部分 | [按已接纳原文准备意图](#history-evidenced-preference-input)、[首次提交核对正文和目标版本](#history-prepared-preference-evidence)、[第一人称自述](#history-first-person-preference-evidence) |
 | 偏好召回的归属、参考语义与字节接纳 | M30-05 已交付部分 | [带归属的偏好参考](#history-advisory-preference-recall) |
@@ -615,6 +615,30 @@ ctest --test-dir build/asan -j 4 --output-on-failure \
 
 其他自然表达、无明确引用的指代和其他类型仍由 M30-05 跟踪。生产验证需要宿主接通已送达的原始
 输入和独立审批，由 Mira Maintainers 与宿主集成者按第 3 节补跑。
+
+<a id="history-adjacent-preference-reference"></a>
+
+### 2026-12-01 按相邻输入定位刚才的偏好
+
+以 `1e3ef69` 加本增量验证 M30-05，依据
+[DEC-200](../decisions/DEC-200-adjacent-preference-reference.md)。
+`mira_m30_preference_intent_test` 覆盖中英文相邻纠正的准备和审批、上一条提案仍待审、普通输入间隔、
+缓冲队列接纳前后的边界、跨工作隔离，以及明确回复指向旧版时按原版本返回冲突。场景分别在启用和未启用
+恢复存储的宿主下执行。
+
+Linux Debug 全量 **219/219**，六项专项各连续复跑 **10/10**，ASan 专项 **5/5**。
+变更编译单元的 clang-tidy、变更行格式、文档、SBOM、平台边界和架构检查通过。
+
+```bash
+ctest --test-dir build/debug -j 8 --output-on-failure
+ctest --test-dir build/debug -j 6 --output-on-failure --repeat until-fail:10 \
+  -R '^mira_(m30_(preference_(intent|approval|security|recovery)|scope_forget)|m29_arbitration)_test$'
+ctest --test-dir build/asan -j 4 --output-on-failure \
+  -R '^mira_m30_(preference_(intent|approval|security|recovery)|scope_forget)_test$'
+```
+
+更开放的表达、跨多轮指代和其他记忆类型仍由 M30-05 跟踪。生产验证需要宿主保留当前任务的实际输入
+顺序及授权，由 Mira Maintainers 与宿主集成者按第 3 节补跑。
 
 ## 4. 历史验收记录
 

@@ -34,6 +34,8 @@ void InteractionCoordinator::Impl::stage_memory(const InputEnvelope &input,
     if (!memory)
         return;
     auto &work = memory_works[task.task_id];
+    const bool acknowledged_previous = !work.status.suspended && !work.status.terminal;
+    work.previous_input.reset();
     work.prepared_importance.reset();
     work.status.suspended = true;
     work.status.job.reset();
@@ -67,8 +69,20 @@ void InteractionCoordinator::Impl::stage_memory(const InputEnvelope &input,
         return current && !is_terminal(current.value().state) && current.value().epoch == epoch &&
                current.value().environment_epoch == environment;
     };
+    const auto &prior = work.binding;
+    if (acknowledged_previous && !input.reply_to && binding.input_source && prior.input_source &&
+        !work.input_id.empty() && prior.scopes == binding.scopes &&
+        prior.principal.identity_version == binding.principal.identity_version &&
+        prior.work.task_epoch == binding.work.task_epoch &&
+        prior.environment_epoch == binding.environment_epoch)
+        work.previous_input =
+            MemoryWork::InputReference{std::move(work.input_id), *prior.input_source};
+    work.input_id = binding.input_source && input.input_id.size() <= kMaxMemoryIntentInputIdBytes
+                        ? input.input_id
+                        : std::string{};
     work.input_digest = binding.input_source ? digest_string(input.content) : Sha256Digest{};
-    work.reply_to = binding.input_source && input.reply_to && input.reply_to->size() <= 256
+    work.reply_to = binding.input_source && input.reply_to &&
+                            input.reply_to->size() <= kMaxMemoryIntentInputIdBytes
                         ? input.reply_to
                         : std::nullopt;
     work.binding = std::move(binding);
