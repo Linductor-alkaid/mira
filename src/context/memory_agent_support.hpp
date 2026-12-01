@@ -53,7 +53,6 @@ class Worker final : public kairo::IBlockingIoWorker {
 struct MemoryAgentService::State final : std::enable_shared_from_this<State> {
     struct Work final {
         MemoryWorkBinding binding;
-        std::optional<MemoryForgetRequest> prepared_record_forget;
         std::uint64_t revision = 1;
         struct RecordCursor final {
             SessionSequence through = 0;
@@ -134,9 +133,6 @@ struct MemoryAgentService::State final : std::enable_shared_from_this<State> {
     [[nodiscard]] Result<MemoryWorkBinding> record_intent_binding(const PrincipalContext &,
                                                                   const MemoryScope &,
                                                                   const OperationContext &) const;
-    [[nodiscard]] Result<std::optional<MemoryIntentTarget>>
-    find_intent_target(const PrincipalContext &, const MemoryWorkBinding &, const MemoryScope &,
-                       MemoryKind, std::string_view claim_key, const OperationContext &) const;
     [[nodiscard]] bool record_forget_held(const MemoryWorkBinding &) const; // mutex held
     [[nodiscard]] Result<bool> restore_record_forget(const EventEnvelope &);
     [[nodiscard]] Result<void> clean_record_forget(const RecordForget &);

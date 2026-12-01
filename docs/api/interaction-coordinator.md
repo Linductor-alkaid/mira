@@ -114,10 +114,15 @@ using RouteResolver =
    其他可执行 intent 需要 task 或 reply 引用；取消直接走 Runtime 控制面。
 2. `reply_to`：绑定原输入所属工作。未知引用或同时提供的 task/reply 相冲突时拒绝，
    不转入其他工作。
-3. 无显式引用时才调用 resolver。建议目标必须属于主体，session 必须一致；有效建议
-   才进入裁决。resolver 抛异常形成固定脱敏错误。
+3. 无显式引用时才调用 resolver。建议目标必须属于主体，session 必须一致。跳过
+   `PauseTask` 或 `CancelTask` 建议并继续普通路由回落。resolver 抛异常形成固定脱敏错误。
 4. 无有效建议时，唯一活动任务 → ContinueCurrent；无活动任务 → NewTask；多个活动
    任务 → Clarify，并按注册顺序返回候选。
+
+暂停和取消使用可信宿主独立操作填入的 `requested_intent` 以及已授权任务引用。
+对话正文和 resolver 结果不生成控制动作。上述普通路由仍是兼容入口，实验宿主迁移到
+Mira 的接纳回执后再创建 Task。见 [DEC-196](../decisions/DEC-196-agent-owned-decisions-and-social-participation.md)
+与 [M37](../plans/m37-independent-agent-and-delegation.md)。
 
 终态任务不会复活；延续/补充终态工作会创建 `resumed_from` 关联的新 Task，保留有界
 旧约束并追加本次新要求。取消终态任务交给 Runtime 返回 NoOp；暂停终态任务拒绝。

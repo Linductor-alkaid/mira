@@ -1,5 +1,10 @@
 # Mira 实施总计划
 
+2026-12-01：[DEC-196](../decisions/DEC-196-agent-owned-decisions-and-social-participation.md)
+确立独立智能体实验的交付目标。[M37](m37-independent-agent-and-delegation.md) 按既有入口逐项
+迁移并组织委托、主动社交、经济与跨重启实验。M28/M29 的历史机制验收保留，现行行为调整
+按 M37 跟踪。M30/M31 提供记忆与自动维护，M32/M33 执行 Mira 的已提交决定。
+
 2026-11-26：mira-bridge 的连续会话与 M30 宿主问题按原反馈编号进入
 [宿主反馈维护计划](maintenance-2026-11-26-mira-bridge-feedback.md)。
 
@@ -438,6 +443,10 @@ ASAN 定向连续五轮通过；远端 CI 验收证据入口见同一维护计�
 本文是 Mira 从空仓库走向可发布 Runtime 的交付入口，只维护范围、里程碑依赖、发布点和通用
 门禁。每个里程碑的工作项、测试、风险和逐轮验证记录放在独立文件中。
 
+项目目标是实验具备与自然人相似功能机理的独立智能体。它以自身状态与价值决定是否接受
+委托，承担并履行已接受的工作，可以主动参与社交和经济活动。现有 Runtime 是执行载体；
+研究交付以 M37 的状态、决定与行为对照为准。
+
 勾选规则遵循[项目管理与文档规范](../project/project_management_and_documentation.md)：只有实现、
 测试、必要文档和验收证据同时完成，工作项才可标记为 `[x]`。环境不足导致的未运行验证保持
 未勾选，并记录环境、负责人和补跑条件。
@@ -480,6 +489,8 @@ M5/M6 的交付项（本地 OCR/检测/任务 ONNX 感知、连续轨迹与摇�
 - [ ] `RULE-06` 连续控制具有最大时长、watchdog 和可验证的 `Up/Cancel` 安全收敛。
 - [ ] `RULE-07` EventStore 是已提交事实的权威记录；Checkpoint、Memory 和索引是可重建投影。
 - [ ] `RULE-08` 所有队列、缓存、上下文、动作、模型请求和并发 operation 都有容量或预算上限。
+  单次操作与驻留资源按工程边界约束，已接受工作的连续执行以进展、真实资源和安全约束决定，
+  累计工具次数不充当结束条件。
 - [ ] `RULE-09` Observation、Memory、Tool 和模型响应中的外部内容均是不可信数据，不能提升为
   SystemPolicy 或授权。
 - [ ] `RULE-10` 性能、实时性、兼容性和跨平台声明必须由目标环境证据支撑。
@@ -522,8 +533,9 @@ M5/M6 的交付项（本地 OCR/检测/任务 ONNX 感知、连续轨迹与摇�
 | [M29](m29-interaction-coordinator-concurrency-and-recovery.md) | 交互协调层第二阶段——执行中插话、切换/恢复、并发归属、持久化与断线回补（[DEC-068](../decisions/DEC-068-interaction-coordinator-and-principal-input-entry.md) §5/§8；[Issue #111](https://github.com/Linductor-alkaid/mira/issues/111) §2、§5） | M28 关闭（**已满足**——2026-10-29 随 PR #113 合并） | M30 长期记忆接入的接线前提（非发布物） | Completed |
 | [M30](m30-long-term-memory-integration.md) | 六类长期记忆接入，覆盖提取、检索、纠正、删除与可选回忆反馈（[DEC-070](../decisions/DEC-070-long-term-memory-behavior-contract.md) / [DEC-119](../decisions/DEC-119-six-memory-systems.md)；[Issue #111](https://github.com/Linductor-alkaid/mira/issues/111) §4） | M28、M29 关闭（**已满足**）；M23 Memory Promotion（已满足） | M31 价值驱动淘汰的输入侧前提（非发布物） | In Progress（[验收矩阵](m30-memory-acceptance.md#1-当前验收矩阵)） |
 | [M31](m31-capacity-admission-and-archival-recovery.md) | 容量准入、自动归档与可恢复清理（[DEC-069](../decisions/DEC-069-bounded-capacity-and-forgetting-lifecycle.md)：分层容量预算与主体份额、四层遗忘与冻结淘汰序、保护集合、会话退出生命周期与归档资格、跨存储可证明回收、周期清扫宿主、部署档位数值冻结；[Issue #111](https://github.com/Linductor-alkaid/mira/issues/111) §6） | M28 关闭（**已满足**）；M30 关闭（**未满足**）；DEC-069 数值档位冻结；[`EXE-20261028-001`](../executor_feedback/ledger.md) 临时边界确定 | 部署档位与有限容量契约的冻结锚点（非发布物） | Planned |
-| [M32](m32-attention-focus-and-safe-switch.md) | 注意力焦点与安全切换协议（[DEC-071](../decisions/DEC-071-attention-focus-and-safe-switch.md)：`TaskOrigin`×`TaskPriority` 优先级正交化、纯函数只读的 `Interruptibility` 判定、`Prepare→Suspend→Release→Commit→Resume` 五阶段协议与失败回滚、焦点只读投影与变更事件、租约-焦点对照视图、`TaskCheckpoint` 追加 `held_resources`/`in_progress_step`、崩溃可识别；来源为 Mirage 路线图 §4.3/§4.9，**未**进入 #111；无模型、无平台） | DEC-071 冻结（已满足）；M28/M29 关闭（**已满足**）；M32 §4 冻结 | M33 自主行为通道的接线前提（非发布物） | Planned |
-| [M33](m33-autonomy-and-interruption-budget.md) | 主动行为通道与打断预算（[DEC-072](../decisions/DEC-072-autonomy-and-interruption-budget.md)：独立第二输入源 `AutonomousIntent`、权限三分类、九道确定性打断预算闸门（类别/全局开关、权限、最小间隔、合并窗口、每类别频率上限、配额、静默期、冷却）、Core 强制的用户否决禁用状态、跨重启预算账本与显式日界时区、不依赖模型请求的主动输出面、崩溃后自主任务不自动恢复；来源为 Mirage 路线图 §4.6，**未**进入 #111；无模型、无平台） | DEC-072 冻结（已满足）；M32/M30 关闭（**未满足**）；M33 §4 冻结 | 部署档位与主动交互契约的冻结锚点（非发布物） | Planned |
+| [M32](m32-attention-focus-and-safe-switch.md) | 注意力焦点与安全切换。按 Mira 当前状态统一排序已接委托和自主工作，来源保留用于审计。复用 DEC-071 的可中断性、五阶段切换、租约、检查点及失败回滚，排序与控制边界按 DEC-196 | M28/M29 机制已交付；M37-02/03 提供状态与决定回执供实验接线 | M33 主动接纳与安全切换前提 | Planned |
+| [M33](m33-autonomy-and-interruption-budget.md) | Mira 主动决定接纳和独立输出、接触范围、常驻授权、资源和接触节流、跨重启恢复义务及自主目标 | DEC-072 机制范围按 DEC-196 修订；生产联验依赖 M30 派发、M32 和 M37-02/03 | 主动社会行动的机制前提 | Planned |
+| [M37](m37-independent-agent-and-delegation.md) | 独立个体决策、委托及社交经济实验。迁移已有文本、控制、人格、记忆与预算入口 | M28/M29 基础可复用；状态与委托先于 M32/M33 实验接线；综合验收消费 M30～M33 | 隔离实验与参考宿主，后续按通道接入生产 | In Progress |
 
 ### 4.1 当前状态复核与后续入口（2026-09-09）
 
@@ -1048,7 +1060,7 @@ consumer 交叉链接门禁，合并提交 CI 12/12 通过，两 ABI 均实际�
     分别留待真实模型评估轮与 M31 按目标设备测量冻结；本轮**不**宣称语义质量、容量达标
     或跨平台保证。
 
-22. 持续个体路线图其余两阶段立项入口（2026-10-28）：对 Mirage
+22. 持续个体路线图其余两阶段原立项（2026-10-28，现行范围以 DEC-196 和上表为准）：对 Mirage
     [持续性数字个体路线图](https://github.com/Linductor-alkaid/mirage)
     §4.2～4.7 做深挖核对后确认——Mirage 已提报上游的唯一持续个体条目
     `MIRA-20261027-001`（= #111）的来源范围在 Mirage 反馈计划中写死为

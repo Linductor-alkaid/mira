@@ -16,7 +16,7 @@ Error denied() {
 }
 
 bool valid_request(const MemoryScopeForgetRequest &request, const OperationContext &operation) {
-    return !request.operation.is_nil() && !request.input_source.is_nil() && operation.deadline &&
+    return !request.operation.is_nil() && operation.deadline &&
            (request.scope == MemoryScopeKind::User ||
             (request.scope == MemoryScopeKind::Session && !operation.session.is_nil()));
 }
@@ -116,7 +116,7 @@ MemoryAgentService::scope_forget_status(const PrincipalContext &principal,
                                         const OperationContext &operation) const try {
     if (!valid_request(request, operation))
         return error(ErrorCode::InvalidArgument,
-                     "memory scope forget requires an exact authorized input");
+                     "memory scope erasure requires an operation, exact scope and deadline");
 
     const auto busy = [] {
         auto result = error(ErrorCode::Unavailable, "memory scope forget state is busy");
@@ -162,10 +162,10 @@ MemoryAgentService::scope_forget_status(const PrincipalContext &principal,
 Result<MemoryScopeForgetReceipt>
 MemoryAgentService::forget_scope(const PrincipalContext &principal,
                                  const MemoryScopeForgetRequest &request,
-                                 const OperationContext &operation, bool prepared_input) try {
+                                 const OperationContext &operation) try {
     if (!valid_request(request, operation))
         return error(ErrorCode::InvalidArgument,
-                     "memory scope forget requires an exact authorized input");
+                     "memory scope erasure requires an operation, exact scope and deadline");
 
     auto &s = *state_;
     const std::lock_guard lifecycle(s.close_mutex);
@@ -195,13 +195,11 @@ MemoryAgentService::forget_scope(const PrincipalContext &principal,
         return error(ErrorCode::UnsupportedCapability,
                      "memory backend cannot erase an exact scope");
     if (found == s.scope_forgets.end()) {
-        if (!prepared_input || s.record_forgets.contains(request.operation))
+        if (!request.input_source.is_nil() || s.record_forgets.contains(request.operation))
             return denied();
         const auto binding = s.record_intent_binding(principal, scope, operation);
         if (!binding)
             return binding.error();
-        if (binding.value().input_source != request.input_source)
-            return denied();
         if (s.record_forget_holds.contains(key))
             return make_memory_error(MemoryDomainCode::ErasurePending,
                                      "scope has a pending record forget");

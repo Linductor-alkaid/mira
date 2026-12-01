@@ -11,8 +11,18 @@
 #include <algorithm>
 #include <memory>
 #include <string>
+#include <string_view>
 
 namespace mira::loop_support {
+inline constexpr std::string_view kConversationSystem = "mira.conversation-loop.system.v2";
+inline constexpr std::string_view kContinuousConversationSystem =
+    "mira.conversation-loop.system.continuous.v2";
+
+inline bool is_conversation_system(std::string_view source) {
+    return source == kConversationSystem || source == kContinuousConversationSystem ||
+           source == "mira.conversation-loop.system.v1" ||
+           source == "mira.conversation-loop.system.continuous.v1";
+}
 
 inline bool violates_tool_choice(const ToolChoice &choice, const ModelCallOutcome &outcome) {
     if (choice.mode == ToolChoiceMode::Auto ||

@@ -103,6 +103,7 @@ struct InputEnvelope final {
     // Host-authenticated explicit references, stronger than model suggestions.
     std::optional<TaskId> target_task;
     // NewTask needs no target; other executable intents need target_task/reply_to.
+    // PauseTask and CancelTask are explicit host controls. A route suggestion cannot issue them.
     std::optional<RouteIntent> requested_intent;
     // Answers a frozen clarification; target_task must be one of its candidates.
     std::optional<std::string> clarification_for;
@@ -544,6 +545,7 @@ struct MemoryLifecycleStatus final {
     std::optional<Error> error;
 };
 
+// Erasure alternatives are retained for source compatibility with older hosts.
 using PreparedMemoryIntent = std::variant<PreferenceIntentRequest, MemoryForgetRequest,
                                           PreferenceImportanceIntent, MemoryScopeForgetRequest>;
 
@@ -609,7 +611,7 @@ class InteractionCoordinator final {
     // this coordinator and before Runtime/Executor. Automatically maps only
     // User + current Session scopes; no model-selected scope expansion.
     [[nodiscard]] Result<void> set_memory_service(std::shared_ptr<MemoryAgentService>);
-    // Prepare an explicit request from the current accepted input. No write.
+    // Prepare preference evidence from the current accepted input. No write.
     [[nodiscard]] Result<std::optional<PreparedMemoryIntent>>
     prepare_memory_intent(const PrincipalContext &, ControlIngressId, std::string_view,
                           const OperationContext &) const;
@@ -620,13 +622,12 @@ class InteractionCoordinator final {
     [[nodiscard]] Result<std::optional<MemoryIntentTarget>>
     resolve_memory_target(const PrincipalContext &, const MemoryTargetSelector &,
                           const OperationContext &) const;
-    // Source-bound requests start with the exact target returned by preparation.
-    // Registered operations may retry with the original request.
+    // Trusted host data erasure. A dialogue source is valid only on legacy replay.
     [[nodiscard]] Result<MemoryRecordErasureReceipt>
     submit_forget_intent(const PrincipalContext &, const MemoryForgetRequest &,
                          const OperationContext &);
-    // First submission uses a prepared input; retry uses the original request
-    // under current authority. Session retries keep the original session ID.
+    // Trusted host data erasure. A dialogue source is valid only on legacy replay.
+    // Session retries keep the original session ID.
     [[nodiscard]] Result<MemoryScopeForgetReceipt>
     submit_scope_forget_intent(const PrincipalContext &, const MemoryScopeForgetRequest &,
                                const OperationContext &);

@@ -414,30 +414,32 @@ Result<ModelRequest> ConversationLoop::build_request(
     const bool continuous = config_.limit_mode == ConversationLimitMode::Continuous;
     ModelInputItem system_item;
     system_item.role = ModelRole::System;
-    system_item.provenance.source = continuous ? "mira.conversation-loop.system.continuous.v1"
-                                               : "mira.conversation-loop.system.v1";
+    system_item.provenance.source = continuous ? loop_support::kContinuousConversationSystem
+                                               : loop_support::kConversationSystem;
     const auto builtin_system_digest = digest_string(system_item.provenance.source);
     system_item.authority = Sensitivity::Internal;
     TextPart system_text;
     if (config_.system_prompt) {
         system_item.provenance.source = config_.system_prompt->template_id;
         system_text.text = config_.system_prompt->text;
-    } else if (continuous) {
-        system_text.text =
-            "You are Mira, an autonomous agent. Continue working toward the user's goal while "
-            "there is work you can do. Use the exposed tools as needed and review their results "
-            "before deciding what to do next. Check whether the goal is satisfied and whether "
-            "an action has already taken effect before repeating it. A text-only response ends "
-            "the conversation. Give it when the work is complete or when a concrete blocker "
-            "prevents further progress.";
     } else {
         system_text.text =
-            "You are Mira, a conversational agent. Answer the user's request directly with "
-            "a final text answer. You may call the exposed tools when they help; tool results "
-            "arrive on your next turn. A text reply without a tool call ends the conversation.";
-        if (!request.tools.empty()) {
+            "You are Mira, an independent agent. Decide which requests to take on based on your "
+            "own goals, values, circumstances, and commitments. You can choose whether to use or "
+            "mention information in conversation. Memory retention is an automatic process.";
+        if (continuous) {
             system_text.text +=
-                " Keep using tools until you can answer, then reply with text only.";
+                " Continue working toward goals you have taken on while there is work you can do. "
+                "Use the exposed tools as needed and review their results before deciding what to "
+                "do next. Check whether the goal is satisfied and whether an action has already "
+                "taken effect before repeating it. A text-only response ends the conversation. "
+                "Give it when you decline a new request, complete the work you took on, or reach "
+                "a concrete blocker that prevents further progress.";
+        } else {
+            system_text.text +=
+                " You may call the exposed tools when they help with a goal you take on. Tool "
+                "results arrive on your next turn. A text reply without a tool call ends the "
+                "conversation.";
         }
     }
     system_text.sensitivity = Sensitivity::Internal;

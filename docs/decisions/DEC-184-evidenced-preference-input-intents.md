@@ -8,6 +8,9 @@
 
 ## 决策
 
+对话遗忘路径已由 [DEC-195](DEC-195-autonomous-memory-and-data-erasure.md) 取代。基于输入
+准备记住、纠正提案和复核证据的约定继续适用。
+
 `InteractionCoordinator::prepare_memory_intent` 从当前工作中已接纳的原始输入准备偏好
 记住、纠正或忘掉请求。宿主传入 ingress ID 和原文。协调层用已接纳输入的摘要校验原文，
 使用明确的中文或英文命令及主张键。普通对话与整段引用返回空结果。纠正和忘掉按

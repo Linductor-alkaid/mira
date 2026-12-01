@@ -14,18 +14,6 @@ Error target_changed() {
     return make_memory_error(MemoryDomainCode::VersionConflict, "memory forget target changed");
 }
 
-Result<std::string> normalized_key(const MemoryTargetSelector &selector,
-                                   const OperationContext &operation) {
-    if ((selector.scope != MemoryScopeKind::User && selector.scope != MemoryScopeKind::Session) ||
-        memory_kind_policy(selector.kind).kind != selector.kind || !operation.deadline ||
-        selector.claim_key.size() > 4096 || selector.claim_key.find('\0') != std::string::npos)
-        return error(ErrorCode::InvalidArgument, "memory target requires a scope, kind and key");
-    auto key = memory_normalize_claim_key(selector.claim_key);
-    if (key.empty())
-        return error(ErrorCode::InvalidArgument, "memory target claim key is empty");
-    return key;
-}
-
 } // namespace
 
 bool MemoryAgentService::State::record_forget_held(const MemoryWorkBinding &binding) const {
@@ -121,90 +109,49 @@ MemoryAgentService::State::record_intent_binding(const PrincipalContext &princip
     return binding;
 }
 
-Result<std::optional<MemoryIntentTarget>> MemoryAgentService::State::find_intent_target(
-    const PrincipalContext &principal, const MemoryWorkBinding &binding, const MemoryScope &scope,
-    MemoryKind kind, std::string_view claim_key, const OperationContext &operation) const {
-    if (record_forget_holds.contains(memory_agent_support::scope_key(scope)))
+Result<std::optional<MemoryIntentTarget>>
+MemoryAgentService::resolve_memory_target(const PrincipalContext &principal,
+                                          const MemoryTargetSelector &selector,
+                                          const OperationContext &operation) const try {
+    if ((selector.scope != MemoryScopeKind::User && selector.scope != MemoryScopeKind::Session) ||
+        memory_kind_policy(selector.kind).kind != selector.kind || !operation.deadline ||
+        selector.claim_key.size() > 4096 || selector.claim_key.find('\0') != std::string::npos)
+        return error(ErrorCode::InvalidArgument, "memory target requires a scope, kind and key");
+    const auto claim_key = memory_normalize_claim_key(selector.claim_key);
+    if (claim_key.empty())
+        return error(ErrorCode::InvalidArgument, "memory target claim key is empty");
+    auto &s = *state_;
+    const std::lock_guard lifecycle(s.close_mutex);
+    const std::lock_guard serialize(s.commit_mutex);
+    if (auto active = check_operation(operation); !active)
+        return active.error();
+    const auto scope = intent_scope(selector.scope, principal, operation.session);
+    const auto binding = s.record_intent_binding(principal, scope, operation);
+    if (!binding)
+        return binding.error();
+    if (s.record_forget_holds.contains(memory_agent_support::scope_key(scope)))
         return make_memory_error(MemoryDomainCode::ErasurePending,
                                  "memory scope is awaiting record forget");
 
-    const auto match = memory->find_current_claim(scope, kind, claim_key, *operation.deadline);
+    const auto match =
+        s.memory->find_current_claim(scope, selector.kind, claim_key, *operation.deadline);
     if (auto active = check_operation(operation); !active)
         return active.error();
     if (!manage(principal, scope, operation.session) ||
-        !memory_agent_support::request_current(binding))
+        !memory_agent_support::request_current(binding.value()))
         return error(ErrorCode::PermissionDenied, "memory intent target is unavailable");
     if (!match)
         return match.error();
     if (!match.value())
         return std::optional<MemoryIntentTarget>{};
     const auto &record = *match.value();
-    if (record.scope != scope || record.kind != kind || record.id.is_nil() || record.version == 0 ||
-        record.status != MemoryStatus::Active || memory_claim_key(record).key != claim_key)
+    if (record.scope != scope || record.kind != selector.kind || record.id.is_nil() ||
+        record.version == 0 || record.status != MemoryStatus::Active ||
+        memory_claim_key(record).key != claim_key)
         return error(ErrorCode::DataLoss, "memory backend returned an invalid intent target");
     return std::optional{MemoryIntentTarget{record.id, record.version}};
-}
-
-Result<std::optional<MemoryIntentTarget>>
-MemoryAgentService::resolve_memory_target(const PrincipalContext &principal,
-                                          const MemoryTargetSelector &selector,
-                                          const OperationContext &operation) const try {
-    const auto claim_key = normalized_key(selector, operation);
-    if (!claim_key)
-        return claim_key.error();
-    auto &s = *state_;
-    const std::lock_guard lifecycle(s.close_mutex);
-    const std::lock_guard serialize(s.commit_mutex);
-    if (auto active = check_operation(operation); !active)
-        return active.error();
-    const auto scope = intent_scope(selector.scope, principal, operation.session);
-    const auto binding = s.record_intent_binding(principal, scope, operation);
-    if (!binding)
-        return binding.error();
-    return s.find_intent_target(principal, binding.value(), scope, selector.kind, claim_key.value(),
-                                operation);
 } catch (...) {
     return error(ErrorCode::Unavailable, "memory target lookup failed");
-}
-
-Result<MemoryForgetRequest> MemoryAgentService::prepare_record_forget(
-    const PrincipalContext &principal, const MemoryTargetSelector &selector, OperationId id,
-    ControlIngressId source, const OperationContext &operation) try {
-    const auto claim_key = normalized_key(selector, operation);
-    if (!claim_key)
-        return claim_key.error();
-
-    auto &s = *state_;
-    const std::lock_guard lifecycle(s.close_mutex);
-    const std::lock_guard serialize(s.commit_mutex);
-    if (auto active = check_operation(operation); !active)
-        return active.error();
-    const auto scope = intent_scope(selector.scope, principal, operation.session);
-    const auto binding = s.record_intent_binding(principal, scope, operation);
-    if (!binding)
-        return binding.error();
-    if (binding.value().input_source != source)
-        return denied();
-
-    {
-        const std::lock_guard lock(s.mutex);
-        const auto &prepared = s.works.at(operation.task).prepared_record_forget;
-        if (prepared)
-            return *prepared;
-    }
-    const auto match = s.find_intent_target(principal, binding.value(), scope, selector.kind,
-                                            claim_key.value(), operation);
-    if (!match)
-        return match.error();
-    if (!match.value())
-        return error(ErrorCode::NotFound, "no current record matches the memory input");
-    const auto &target = *match.value();
-    const MemoryForgetRequest prepared{id, scope.kind, target.record, target.version, source};
-    const std::lock_guard lock(s.mutex);
-    s.works.at(operation.task).prepared_record_forget = prepared;
-    return prepared;
-} catch (...) {
-    return error(ErrorCode::Unavailable, "memory forget preparation failed");
 }
 
 Result<PreferenceImportanceReceipt>
@@ -242,13 +189,7 @@ MemoryAgentService::confirm_preference_importance(const PrincipalContext &princi
 Result<MemoryRecordErasureReceipt>
 MemoryAgentService::forget_record(const PrincipalContext &principal,
                                   const MemoryForgetRequest &request,
-                                  const OperationContext &operation) {
-    return forget_record_impl(principal, request, operation, false);
-}
-
-Result<MemoryRecordErasureReceipt> MemoryAgentService::forget_record_impl(
-    const PrincipalContext &principal, const MemoryForgetRequest &request,
-    const OperationContext &operation, bool require_prepared_input) try {
+                                  const OperationContext &operation) try {
     auto &s = *state_;
     const std::lock_guard lifecycle(s.close_mutex);
     const std::lock_guard serialize(s.commit_mutex);
@@ -298,13 +239,8 @@ Result<MemoryRecordErasureReceipt> MemoryAgentService::forget_record_impl(
         if (found->second.complete)
             return s.memory->erase_record(storage_request);
     } else {
-        if (request.input_source && request.input_source != binding.value().input_source)
-            return error(ErrorCode::InvalidState, "memory intent input was replaced");
-        if (require_prepared_input && request.input_source) {
-            const std::lock_guard lock(s.mutex);
-            if (s.works.at(operation.task).prepared_record_forget != request)
-                return denied();
-        }
+        if (request.input_source)
+            return denied();
         if (s.record_forget_holds.contains(key))
             return make_memory_error(MemoryDomainCode::ErasurePending,
                                      "memory scope is awaiting an earlier forget");

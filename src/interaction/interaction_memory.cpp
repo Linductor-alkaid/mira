@@ -35,7 +35,6 @@ void InteractionCoordinator::Impl::stage_memory(const InputEnvelope &input,
         return;
     auto &work = memory_works[task.task_id];
     work.prepared_importance.reset();
-    work.prepared_scope_forget.reset();
     work.status.suspended = true;
     work.status.job.reset();
     work.status.error.reset();
@@ -235,6 +234,6 @@ InteractionCoordinator::submit_forget_intent(const PrincipalContext &principal,
     auto service = impl_->memory_intent_owner(principal);
     if (!service)
         return service.error();
-    return service.value()->forget_record_impl(principal, request, operation, true);
+    return service.value()->forget_record(principal, request, operation);
 }
 } // namespace mira

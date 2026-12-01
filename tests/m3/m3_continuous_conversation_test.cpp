@@ -80,8 +80,9 @@ int long_run_compacts_owned_history_and_retains_recent_records() {
     MIRA_CHECK(requests.size() == 1025);
     const auto &system = requests.front().input.front();
     const auto &instructions = std::get<TextPart>(system.content.front()).text;
-    MIRA_CHECK(system.provenance.source == "mira.conversation-loop.system.continuous.v1");
-    MIRA_CHECK(instructions.find("there is work you can do") != std::string::npos &&
+    MIRA_CHECK(system.provenance.source == "mira.conversation-loop.system.continuous.v2");
+    MIRA_CHECK(instructions.find("goals you have taken on") != std::string::npos &&
+               instructions.find("there is work you can do") != std::string::npos &&
                instructions.find("before repeating it") != std::string::npos);
     for (const auto &request : requests) {
         MIRA_CHECK(request.task_id == fixture.spec_.task_id && request.task_epoch == 1);

@@ -21,8 +21,8 @@ namespace {
 constexpr std::string_view kRecallHeader = "[recalled memory v1|count=";
 constexpr std::string_view kRecallSeparator = "\n- ";
 constexpr std::string_view kPreferenceAdvisory =
-    "\nUse recorded preferences as optional context. Weigh their scope and relevance "
-    "alongside your goals, commitments and current task requirements.";
+    "\nUse recorded preferences as optional context. They describe their attributed subject. "
+    "Choose how to act based on your own goals, values, circumstances, and commitments.";
 constexpr const char *kMemoryAuditPrefix = "mira.memory-agent.";
 // The group cap is at most 64 records, so the count and closing bracket use
 // at most three bytes.

@@ -19,7 +19,7 @@
 | `M30-G2` 重复提及不抬高可信度，验证等级具备证据链 | Linux 离线已验收。`mira_m30_preference_approval_test` 同一主张重复提出仍为 Unverified。`mira_m4_write_evolution_test` 验证独立证据合并、严格晋升与防降级。见[偏好记录](#history-preference)和[写入演进](maintenance-2026-11-write-evolution.md) | — |
 | `M30-G3` 主体映射与范围隔离 | Linux 离线已验收。`mira_m30_scope_binding_test` 验证 User、Session、Application 的稳定映射及主体摘要。`mira_m30_lifecycle_test` 验证跨 Session 仅复用授权用户偏好，并隔离其他用户、租户和 Session 范围。见[生命周期记录](#history-lifecycle) | — |
 | `M30-G4` 承诺、到期与状态解释 | 终答证据接纳、存储创建、纠正、取消、擦除、到期索引和任务完成证据对账已有覆盖，见[目标验收索引](#evidence-goals) | `M30-37` 验收到期承诺的生产调度和恢复闭环，`M30-05` 验收面向用户的状态与证据解释 |
-| `M30-G5` 纠正、删除与发起者区分 | 已覆盖显式偏好批准、版本化纠正、范围擦除、[结构化单条遗忘及续办](#history-host-record-forget)和[已接纳输入的显式偏好意图](#history-evidenced-preference-input)。社交与会话已分别验收联合擦除 | `M30-05` 补开放表达、其他类别及四类发起者各自结算的回执。与 M31 联验容量回收、归档和 Erasure hold |
+| `M30-G5` 纠正、数据擦除与发起者区分 | 已覆盖显式偏好批准、版本化纠正、范围擦除、[宿主擦除与对话分离](#history-autonomous-memory-erasure)。社交与会话已分别验收联合擦除 | `M30-05` 补开放表达的证据解析、其他类别及宿主回执。与 M31 联验容量回收、归档和 Erasure hold |
 | `M30-G6` 删除解释与失败正文 | 已覆盖擦除后拒绝旧结果及旧证据。失败轮次的正文和结果分别保存，见[会话结算维护验收](maintenance-2026-11-conversation-outcomes.md) | `M30-05` 验收完整删除说明，`M30-09` 验收同 scope 新世代和对旧来源、摘要及在途结果的阻断 |
 | `M30-G7` 记忆内容无授权效力 | `mira_m30_lifecycle_test` 覆盖当前 grant 检查，`mira_m30_preference_security_test` 覆盖越域及撤权拒绝，`mira_m36_context_admission_test` 覆盖候选准入的低权限边界。[偏好召回](#history-advisory-preference-recall)验证偏好作为带归属的可选参考进入真实 Gateway 请求 | `M30-07` 保留带授权字样的记忆与缺失当前授权的端到端验收，以及偏好与任务要求冲突时的真实模型复跑 |
 | `M30-G8` 架构与契约同步 | 已实施增量持续通过本地文档、架构及平台边界检查 | `M30-08` 对照最终实现收口决策、设计、API、术语与总计划，按同一最终 Git head 收集目标矩阵 |
@@ -38,9 +38,9 @@
 | 实施细则、主体绑定、低权限候选准入 | M30-01 / M30-02 / M30-04 | [生命周期](#history-lifecycle)、[实施细则与 scoped Record](#history-record-cursors)，以及 [M36 机制验收](m36-memory-agent-context-integration.md) |
 | 偏好记住、审批与版本化纠正 | M30-05 已交付部分 | [结构化偏好意图](#history-preference-intents)、[偏好审批、恢复与擦除测试](#history-preference) |
 | 逐记录擦除、宿主遗忘与重启回执 | M30-05 已交付部分 | [精确范围和版本擦除](#history-scoped-record-erasure)、[宿主遗忘和派生失效](#history-host-record-forget) |
-| User/Session 整范围擦除、重启回执与只读状态 | M30-05 存储与协调层 | [整范围擦除回执](#history-durable-scope-erasure)、[整范围遗忘意图](#history-host-scope-forget)、[只读状态查询](#history-scope-forget-status) |
+| User/Session 整范围擦除、重启回执与只读状态 | M30-05 存储与协调层 | [整范围擦除回执](#history-durable-scope-erasure)、[只读状态查询](#history-scope-forget-status)、[宿主擦除与对话分离](#history-autonomous-memory-erasure) |
 | 单条纠正与遗忘的目标解析及歧义 | M30-05 已交付部分 | [当前主张精确查找](#history-memory-intent-target) |
-| 单条遗忘目标冻结与会话事件遗忘 | M30-05 已交付部分 | [输入绑定的单条遗忘](#history-prepared-record-forget) |
+| Mira 自主选择任务，对话遗忘表达交由普通会话 | M30-05 已交付部分 | [会话判断和宿主数据治理](#history-autonomous-memory-erasure) |
 | 显式偏好命令准备与当前输入复核 | M30-05 已交付部分 | [按已接纳原文准备意图](#history-evidenced-preference-input) |
 | 偏好召回的归属、参考语义与字节接纳 | M30-05 已交付部分 | [带归属的偏好参考](#history-advisory-preference-recall) |
 | 实际进入获准模型请求的记忆版本及持久计数 | M30-06 已交付部分 | [记忆使用回执](#history-admitted-memory-use)、[使用计数](#history-durable-memory-usage) |
@@ -81,7 +81,7 @@
 | 技能、世界事实和目标的真实宿主联动 | Mira Maintainers、宿主集成者 | 接通生产授权及技能目录后补 M30-16 的宿主和真实环境验证。验证世界事实过期重观，并在 M30-37 检查漏触发、重复、取消、纠正、兑现和进程退出恢复 |
 | 价值信号进入容量策略 | Mira Maintainers、宿主集成者 | 参考宿主已覆盖实际使用计数、验证事实及显式偏好意图。生产宿主消费回执与确认值并补跑重放、撤权和联合擦除，M31 验证容量策略读取 |
 | 真实模型的提取、巩固、召回质量及长会话稳定性 | Mira Maintainers、宿主集成者 | 固定端点、模型、测试语料与真实工作负载，提交可复跑的准确率、延迟及稳定性结果 |
-| 删除生命周期与后续里程碑接缝 | Mira Maintainers、宿主集成者 | M30-05 接通自然语言意图、M30-09 接通新世代后复跑来源回灌和删除说明。容量回收与擦除屏障由 M31 联验。M33 消费到期派发，其主动预算和主动行为准入独立验收 |
+| 自动记忆生命周期与宿主擦除 | Mira Maintainers、宿主集成者 | M30-05 接通宿主独立控制路径并复跑实际对话与授权。M30-09 接通新世代后复跑来源回灌。M31 验收自动衰退、保留、归档、容量回收与擦除屏障 |
 
 ### 2026-11-25 计划与证据复核
 
@@ -496,6 +496,9 @@ ctest --test-dir build/asan -j 4 --output-on-failure \
 
 ### 2026-12-01 单条遗忘目标与会话事件命令
 
+该轮的对话命令路径已由 [DEC-195](../decisions/DEC-195-autonomous-memory-and-data-erasure.md)
+取代，以下记录当时的验证范围。
+
 以 `187d685` 加本增量验证 M30-05，依据
 [DEC-193](../decisions/DEC-193-prepared-record-forget-targets.md)。`mira_m30_preference_intent_test`
 覆盖中英文会话事件命令、同主张的其他类型与其他会话隔离、多记录歧义、撤权、篡改目标、
@@ -514,6 +517,31 @@ ctest --test-dir build/asan -j 4 --output-on-failure \
 ```
 
 生产宿主要接通明确输入及实际授权，再由 Mira Maintainers 和宿主集成者按第 3 节复跑。
+
+<a id="history-autonomous-memory-erasure"></a>
+
+### 2026-12-01 自主记忆与宿主数据擦除
+
+以 `4527e44` 加本增量验证 [DEC-195](../decisions/DEC-195-autonomous-memory-and-data-erasure.md)。
+`mira_m30_preference_intent_test` 覆盖中英文遗忘表达及显式回复按原文进入会话，准备结果
+为空，即使带当前 ingress 的结构化请求也无法启动单条擦除。`mira_m30_scope_forget_test`
+覆盖宿主管理的范围擦除、派生清理、状态查询、失败恢复和有原来源的旧登记续办。
+M3 内置提示测试确认 Finite 和 Continuous 身份语义，以及宿主自带模板仍可正常准入。
+M30 人格测试验证新版默认提示仍按既有规则由有效人格替换，显式宿主提示和人格各自保留。
+
+Linux Debug 全量 **219/219**，六项专项各连续复跑 **10/10**，ASan 专项 **7/7**。
+相关编译单元的 clang-tidy 及格式、文档、平台边界和架构检查通过。
+
+```bash
+ctest --test-dir build/debug -j 8 --output-on-failure
+ctest --test-dir build/debug -j 6 --output-on-failure --repeat until-fail:10 \
+  -R '^mira_(m30_(preference_intent|scope_forget|record_erasure|persona|lifecycle)|m3_conversation_system_prompt)_test$'
+ctest --test-dir build/asan -j 5 --output-on-failure \
+  -R '^mira_(m30_(preference_intent|scope_forget|record_erasure|persona|lifecycle)|m3_(conversation_system_prompt|continuous_conversation))_test$'
+```
+
+真实模型在对话中的取舍及生产宿主的独立擦除需要目标环境复验，负责人为 Mira Maintainers
+与宿主集成者。M31-04 和 M31-09 验收自动记忆机制。
 
 ## 4. 历史验收记录
 

@@ -552,7 +552,8 @@ auto result = loop.run(AgentLoopSpec{task, session, epoch, goal, profile_id}, co
 它能在子结果到达后继续当前 active run；默认 ConversationLoop 文本终态不变。
 
 `ConversationLoopConfig::system_prompt` 可替换整个内建 System 文本，适用于「一切
-发声经工具，文本仅为内部终态」的宿主。不配置时保留内建 v1 文本与旧 digest。
+发声经工具，文本仅为内部终态」的宿主。未配置时使用
+[DEC-195](../decisions/DEC-195-autonomous-memory-and-data-erasure.md) 的内建 v2 模板和摘要。
 
 ```cpp
 mira::ConversationLoopConfig config;
@@ -738,8 +739,9 @@ loop.set_history_transformer(compact_history);
 统计，Finite 仍按整任务额度。没有 compactor 时可运行短任务，历史满后明确
 Failed（`history capacity exhausted after compaction`）；不静默删除事实或重启任务。
 
-内置 System 提示要求模型在工作可推进时继续行动，复核工具执行结果，并在重复动作前
-检查其是否已生效。目标完成或出现具体阻塞时使用纯文本终答。绑定人格或显式宿主 System
+内置 System 提示由 Mira 自行决定接下哪些请求。接下目标后，只要工作可以推进，就继续行动、
+复核工具结果并在重复动作前检查其是否已生效。拒绝新请求、完成已接目标或遇到具体阻塞时
+使用纯文本终答。绑定人格或显式宿主 System
 提示可以提供相应通道的终答约定，见 [DEC-168](../decisions/DEC-168-continuous-host-tool-and-persona-controls.md)。
 
 每请求 budget scope=Request、max_requests=1、max_output_tokens=每轮输出上限，

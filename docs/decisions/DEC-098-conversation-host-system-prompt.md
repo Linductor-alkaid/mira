@@ -15,7 +15,8 @@
 
 `ConversationLoopConfig::system_prompt` 是可选的 `ConversationSystemPrompt`：
 `text` 为完整文本，`template_id` 为宿主模板身份，`template_digest` 可显式指定。
-不配置保持内建文本、来源与 digest 不变；配置后逐字替换唯一的 System 项，不再
+不配置时使用当前内建文本、来源与 digest，内建 v2 见
+[DEC-195](DEC-195-autonomous-memory-and-data-erasure.md)。配置后逐字替换唯一的 System 项，不再
 追加内建的工具/文本作答句子。信封仍由 loop 固定为 System、Internal，来源为
 `template_id`。此缝仅在构造时接收可信宿主配置，不接收模型/工具返回内容。
 

@@ -1,6 +1,6 @@
 # DEC-193：冻结单条遗忘的目标与版本
 
-> 状态：Accepted
+> 状态：Superseded，由 [DEC-195](DEC-195-autonomous-memory-and-data-erasure.md) 取代
 > 日期：2026-12-01
 > 负责人：Mira Maintainers
 > 冻结里程碑：M30

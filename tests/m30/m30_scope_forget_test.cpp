@@ -3,6 +3,9 @@
 
 #include <mira/sqlite_conversation_index.hpp>
 
+#include <algorithm>
+#include <array>
+
 namespace {
 using namespace mira;
 using namespace mira::testing;
@@ -163,15 +166,15 @@ int user_scope_resumes_after_lost_journal_acknowledgements() {
     MIRA_CHECK(host.wait_recall(task));
     MIRA_CHECK(!host.prepare(admitted.value(), "忘掉当前会话记忆"));
     const auto candidate = host.prepare(admitted.value(), text);
-    MIRA_CHECK(candidate && candidate.value());
-    const auto request = std::get<MemoryScopeForgetRequest>(*candidate.value());
+    MIRA_CHECK(candidate && !candidate.value());
+    const MemoryScopeForgetRequest request{OperationId::generate(), MemoryScopeKind::User, {}};
     const auto work = host.spec(admitted.value());
-    MIRA_CHECK(request.scope == MemoryScopeKind::User &&
-               request.input_source == admitted.value().ingress_id);
-
+    auto dialogue_request = request;
+    dialogue_request.input_source = admitted.value().ingress_id;
+    const auto dialogue_rejected = host.submit(host.principal, dialogue_request, work);
+    MIRA_CHECK(!dialogue_rejected && dialogue_rejected.error().code == ErrorCode::PermissionDenied);
     auto altered = request;
     altered.scope = MemoryScopeKind::Session;
-    MIRA_CHECK(!host.submit(host.principal, altered, work));
     auto denied = host.principal;
     denied.grants.pop_back();
     MIRA_CHECK(!host.submit(denied, request, work));
@@ -330,9 +333,8 @@ int session_scope_fences_conversation_replay() {
     index_query.text = "cedar";
     MIRA_CHECK(!host.index->retrieve(index_query, {}).value().candidates.empty());
     const auto prepared = host.prepare(admitted.value(), text);
-    MIRA_CHECK(prepared && prepared.value());
-    const auto request = std::get<MemoryScopeForgetRequest>(*prepared.value());
-    MIRA_CHECK(request.scope == MemoryScopeKind::Session);
+    MIRA_CHECK(prepared && !prepared.value());
+    const MemoryScopeForgetRequest request{OperationId::generate(), MemoryScopeKind::Session, {}};
     host.journal->fail_type = "mira.memory-agent.scope-forget-completed.v1";
     host.journal->after_write = true;
     const auto erased = host.submit(host.principal, request, work);
@@ -362,12 +364,60 @@ int session_scope_fences_conversation_replay() {
     MIRA_CHECK(host.storage.memory->query(user_query).value().records.size() == 1);
     return 0;
 }
+
+int resumes_registered_legacy_dialogue_erasure() {
+    Host host;
+    const auto scope = memory_user_scope(host.principal);
+    MIRA_CHECK(approve_preference(*host.storage.memory, scope, "timezone=UTC"));
+    const auto first = host.send("legacy", "forget user memory");
+    MIRA_CHECK(first && first.value().task_id && first.value().session_id);
+    const auto work = host.spec(first.value());
+    const MemoryScopeForgetRequest legacy{OperationId::generate(), MemoryScopeKind::User,
+                                          first.value().ingress_id};
+    constexpr auto type = "mira.memory-agent.scope-forget-prepared.v1";
+    const auto scope_digest = memory_erasure_scope_digest(scope).to_string();
+    const auto identity =
+        canonical_json_digest(JsonValue::Object{{"scope", scope_digest},
+                                                {"tenant", host.principal.tenant_id.to_string()},
+                                                {"user", host.principal.user_id.to_string()},
+                                                {"input_source", legacy.input_source.to_string()}});
+    const auto id = digest_string(std::string(type) + legacy.operation.to_string());
+    std::array<std::uint8_t, 16> id_bytes{};
+    std::copy_n(id.bytes.begin(), id_bytes.size(), id_bytes.begin());
+    const AppendRequest registered{
+        EventId{Id128{id_bytes}},
+        host.storage.runtime,
+        SessionId{*Id128::parse("c82afd01e69b47f4ac18a737d1c65036")},
+        {},
+        {type,
+         to_json_string(JsonValue::Object{{"operation", legacy.operation.to_string()},
+                                          {"scope_digest", scope_digest},
+                                          {"scope_kind", "user"},
+                                          {"identity", identity.to_string()},
+                                          {"conversation_index", false}}),
+         EventClass::Critical}};
+    MIRA_CHECK(host.storage.events->append(registered));
+    MIRA_CHECK(host.reopen());
+    const auto pending = host.status(host.principal, legacy, work);
+    MIRA_CHECK(pending && pending.value().state == MemoryScopeForgetState::Pending);
+    auto changed = legacy;
+    changed.input_source = {};
+    const auto mismatch = host.submit(host.principal, changed, work);
+    MIRA_CHECK(!mismatch && mismatch.error().code == ErrorCode::PermissionDenied);
+    const auto receipt = host.submit(host.principal, legacy, work);
+    MIRA_CHECK(receipt && receipt.value().storage.erasure.counts.records_removed == 1);
+    const auto complete = host.status(host.principal, legacy, work);
+    MIRA_CHECK(complete && complete.value().state == MemoryScopeForgetState::Complete);
+    return 0;
+}
 } // namespace
 
 int main() try {
     if (const int user = user_scope_resumes_after_lost_journal_acknowledgements(); user != 0)
         return user;
-    return session_scope_fences_conversation_replay();
+    if (const int session = session_scope_fences_conversation_replay(); session != 0)
+        return session;
+    return resumes_registered_legacy_dialogue_erasure();
 } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';
     return 1;

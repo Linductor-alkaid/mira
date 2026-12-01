@@ -1,6 +1,8 @@
 #include <mira/model_digest.hpp>
 #include <mira/model_gateway.hpp>
 
+#include "loop_support.hpp"
+
 #include <kairo/executor.hpp>
 
 #include <algorithm>
@@ -62,9 +64,7 @@ namespace {
     auto rendered = request;
     if (replace_conversation_default && !rendered.input.empty() &&
         rendered.input.front().role == ModelRole::System &&
-        (rendered.input.front().provenance.source == "mira.conversation-loop.system.v1" ||
-         rendered.input.front().provenance.source ==
-             "mira.conversation-loop.system.continuous.v1")) {
+        loop_support::is_conversation_system(rendered.input.front().provenance.source)) {
         rendered.input.erase(rendered.input.begin());
         rendered.prompt_provenance.system_template_digest = {};
     }

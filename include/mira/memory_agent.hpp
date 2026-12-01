@@ -60,6 +60,7 @@ struct MemoryForgetRequest final {
     MemoryScopeKind scope = MemoryScopeKind::User;
     MemoryId record;
     std::uint64_t expected_version = 0;
+    // Original dialogue source for replay of registered operations only.
     std::optional<ControlIngressId> input_source = std::nullopt;
     friend bool operator==(const MemoryForgetRequest &, const MemoryForgetRequest &) = default;
 };
@@ -67,7 +68,8 @@ struct MemoryForgetRequest final {
 struct MemoryScopeForgetRequest final {
     OperationId operation;
     MemoryScopeKind scope = MemoryScopeKind::User;
-    ControlIngressId input_source;
+    // Nil for new host erasure. Preserve the original value for legacy replay.
+    ControlIngressId input_source{};
     friend bool operator==(const MemoryScopeForgetRequest &,
                            const MemoryScopeForgetRequest &) = default;
 };
@@ -364,17 +366,9 @@ class MemoryAgentService final {
 
   private:
     friend class InteractionCoordinator;
-    [[nodiscard]] Result<MemoryForgetRequest> prepare_record_forget(const PrincipalContext &,
-                                                                    const MemoryTargetSelector &,
-                                                                    OperationId, ControlIngressId,
-                                                                    const OperationContext &);
-    [[nodiscard]] Result<MemoryRecordErasureReceipt>
-    forget_record_impl(const PrincipalContext &, const MemoryForgetRequest &,
-                       const OperationContext &, bool require_prepared_input);
     [[nodiscard]] Result<MemoryScopeForgetReceipt> forget_scope(const PrincipalContext &,
                                                                 const MemoryScopeForgetRequest &,
-                                                                const OperationContext &,
-                                                                bool prepared_input);
+                                                                const OperationContext &);
     [[nodiscard]] Result<MemoryScopeForgetStatus>
     scope_forget_status(const PrincipalContext &, const MemoryScopeForgetRequest &,
                         const OperationContext &) const;

@@ -155,11 +155,11 @@ scope 接收新知识所需的世代/来源水位协议尚未交付，需由 M30
 范围清理。待处理范围保持隔离。服务重开补做派生清理，当前获准的宿主使用同一操作 ID
 续办，存储回执及控制结算均确认后恢复该范围的记忆工作。见
 [DEC-182](../decisions/DEC-182-host-record-forget-intent.md)。
-SQLite 为 User 与 Session 整范围擦除提供稳定操作身份与完成计数。协调层按当前已接纳
-的明确输入冻结操作和范围，Memory Agent 在控制分区登记意图并停用依赖工作，再结算
-SQLite 和本地派生所有者。已完成的控制回执可独立返回原计数，来源和授权在续办时复核。
+SQLite 为 User 与 Session 整范围擦除提供稳定操作身份与完成计数。宿主在数据管理流程
+中提供操作 ID 和范围，Memory Agent 在控制分区登记并停用依赖工作，再结算 SQLite 和
+本地派生所有者。已完成的回执可独立返回原计数，续办复核当前授权及原请求身份。
 见 [DEC-190](../decisions/DEC-190-durable-scope-erasure-receipts.md) 与
-[DEC-191](../decisions/DEC-191-host-scope-forget-intent.md)。
+[DEC-195](../decisions/DEC-195-autonomous-memory-and-data-erasure.md)。
 宿主可用原请求与当前授权只读查询控制投影。准备登记未获确认时为 `Unconfirmed`，
 登记已确认且联合结算未获确认时为 `Pending`，持久联合回执为 `Complete`。重开以控制日志
 恢复这项投影。查询和续办分别交给 `scope_forget_status` 与 `submit_scope_forget_intent`。
@@ -171,13 +171,11 @@ User 或 Session 范围和指定类型内检查当前 ID。SQLite 跳过失效�
 版本校验。见 [DEC-183](../decisions/DEC-183-exact-memory-intent-target.md)。
 
 协调层在路由时绑定原输入 ingress ID 与摘要，队列接纳后开放 `prepare_memory_intent`。
-准备返回带稳定操作 ID 的偏好提案或遗忘请求。提交序列检查新请求的来源是否仍是当前
-已接纳输入。已登记的遗忘可在重开后按原请求续办，来源参与操作身份校验。见
-[DEC-184](../decisions/DEC-184-evidenced-preference-input-intents.md)。
-单条遗忘的目标在 Memory Agent 所有者的工作绑定内冻结。查询与提交共用工作归属和当前
-范围授权校验。偏好命令选择 User 偏好，会话事件命令选择当前 Session 的 Episode。
-新输入为新准备请求提供来源，已登记操作继续按原指纹续办。见
-[DEC-193](../decisions/DEC-193-prepared-record-forget-targets.md)。
+准备返回偏好提案和评价信号，提交检查其来源和当前输入。表达遗忘的消息仍然参与普通会话，
+Mira 自行决定是否继续使用某条信息。记忆衰退和保留交给自动机制。宿主擦除由独立控制调用
+启动，已登记操作重开后可按原指纹续办。见
+[DEC-184](../decisions/DEC-184-evidenced-preference-input-intents.md) 与
+[DEC-195](../decisions/DEC-195-autonomous-memory-and-data-erasure.md)。
 显式偏好重要性在当前输入帧记录首次解析出的精确版本和评估值。提交校验该帧的原请求，
 在有资格管理当前范围时提交独立的价值信号。源输入标识与世界事实的验证事件分别编码，
 版本替换和遗忘沿 SQLite 所有者的擦除事务清除信号。见

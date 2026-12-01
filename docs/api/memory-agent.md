@@ -380,53 +380,35 @@ scope erase 与重开会清理关联提案 Artifact，包括已批准回执的�
 | --- | --- | --- |
 | 记住 | `请记住偏好：answer.style=简洁` | `PreferenceIntentRequest`，走既有审批 |
 | 纠正 | `Please correct preference answer.style=详细` | `PreferenceIntentRequest`，含准确记录 ID 和版本 |
-| 忘掉偏好 | `忘掉偏好 answer.style` | `MemoryForgetRequest`，含准确记录 ID 和版本 |
-| 忘掉会话事件 | `忘掉当前会话事件：发布复盘` | 当前 Session 的单条 `Episode` 对应的 `MemoryForgetRequest` |
-| 确认重要性 | `标记偏好重要性 answer.style=0.8` | `PreferenceImportanceIntent`，含输入 ID、记录版本和评估值 |
-| 整范围遗忘 | `忘掉当前会话记忆` | `MemoryScopeForgetRequest`，含操作 ID、范围类型与输入 ID |
+| 评价偏好的重要性 | `标记偏好重要性 answer.style=0.8` | `PreferenceImportanceIntent`，含输入 ID、记录版本和发言者的评价值 |
 
-也支持 `remember preference`、`correct preference`、`forget preference`，中文前缀可带「请」。
-命令须独立成一行，偏好键使用字母、数字、点、下划线或连字符。普通文本与完整引用返回
-空结果。识别到命令但格式不完整时返回 `InvalidArgument`。指定键的操作找不到当前记录时
-返回 `NotFound`，多个匹配时返回 `VersionConflict`，宿主可以要求澄清。
-`forget session episode` 也可按主张键定位会话事件。事件键可含中文和空格，采用现有
-主张键规范化。若记录有结构化主张，键对应其 `subject`。原始会话事件和发言索引按
-各自的保留规则处理。
+也支持 `remember preference`、`correct preference`，中文前缀可带「请」。偏好属于
+当前对话对象，记住和纠正进入提案及审批流程。指定键的操作找不到当前记录时返回
+`NotFound`，多个匹配时返回 `VersionConflict`。偏好重要性的评价参与后续价值计算，
+Mira 根据自身目标、承诺和处境决定如何使用该信息。
 
-准备阶段解析目标并返回结构化请求。按类型交给 `submit_preference_intent`、
-`submit_forget_intent`、`submit_preference_importance_intent` 或 `submit_scope_forget_intent`。
-首次提交要求来源仍是当前已接纳的输入。保存返回的结构化请求以便重试，尤其是逐记录遗忘
-所用的操作 ID 和版本。原文摘要只在当前工作保留，持久回执沿原有确认及授权契约。见
-[DEC-184](../decisions/DEC-184-evidenced-preference-input-intents.md)。
-单条遗忘使用该输入首次成功准备的目标。重复准备返回同一请求，首次提交核对完整请求。
-目标版本冲突时，宿主可根据新的明确输入重新准备。直接提交可信宿主解释的结构化遗忘时，
-可使用无输入来源的请求。见 [DEC-193](../decisions/DEC-193-prepared-record-forget-targets.md)。
+「忘掉偏好」「忘掉这条偏好」「忘掉当前会话记忆」及同类表达按普通对话路由，
+`prepare_memory_intent` 对这些输入返回空结果。见
+[DEC-195](../decisions/DEC-195-autonomous-memory-and-data-erasure.md)。
 
-### 显式忘掉一个范围
+### 宿主数据擦除与结算状态
 
-`忘掉我的用户记忆` 或 `forget user memory` 选择当前主体的 User 范围。`忘掉当前会话记忆`
-或 `forget session memory` 选择当前会话的 Session 范围。宿主把已接纳原文交给
-`prepare_memory_intent`，并在 Executor 有限作业内提交同一 `MemoryScopeForgetRequest`。
+宿主在独立的数据管理流程中使用 `submit_forget_intent` 擦除精确 User 或 Session 记录。
+使用 `submit_scope_forget_intent` 擦除整个 User 或 Session 范围。首次提交均复核当前工作和
+`mira.memory.manage`。单条擦除还须提供记录 ID 和预期版本。宿主生成稳定操作 ID，操作须带
+截止时间。新请求的 `input_source` 留空，Session 请求使用准确的 `OperationContext::session`。
 
 ```cpp
-auto prepared = coordinator.prepare_memory_intent(principal, ingress_id, input_text, operation);
-if (prepared && prepared.value()) {
-    if (const auto *forget = std::get_if<MemoryScopeForgetRequest>(&*prepared.value())) {
-        auto receipt = coordinator.submit_scope_forget_intent(principal, *forget, operation);
-        // 保存原请求，消费回执或错误。
-    }
-}
+const MemoryScopeForgetRequest request{OperationId::generate(), MemoryScopeKind::Session, {}};
+auto receipt = coordinator.submit_scope_forget_intent(principal, request, operation);
 ```
 
-首次提交复核原输入、当前工作和 `mira.memory.manage`。重启续办仍需要原请求和同一
-主体的当前授权，Session 续办保留原 `OperationContext::session`，操作须带截止时间。
-返回的 `storage` 指明 SQLite 状态和计数。回执同时确认摘要和偏好提案正文已结算，
-`conversation_index_erased` 表示已清理本次接入的会话索引。已完成的请求可查原回执。
-事件保留与删除后新世代按各自契约处理。见 [DEC-191](../decisions/DEC-191-host-scope-forget-intent.md)。
+调用在 Executor 有限作业内执行并消费结果。保存原请求，用它查询状态或续办。
+历史上已经登记且带输入来源的操作继续使用原请求，当前授权和精确作用域仍须匹配。
+范围擦除回执中的 `storage` 提供 SQLite 状态和计数，联合回执覆盖摘要和偏好提案正文，
+`conversation_index_erased` 表示已清理本次接入的会话索引。
 
-需要查询状态时，使用 `coordinator.scope_forget_status(principal, original_request, operation)`。
-查询读取已确认的协调状态，需要当前交互许可、同一主体的 `mira.memory.manage` 和有效截止时间。
-Session 查询还需要原 Session ID。返回状态如下。
+用 `coordinator.scope_forget_status(principal, original_request, operation)` 只读查询。
 
 | 状态 | 含义 |
 | --- | --- |
@@ -434,9 +416,9 @@ Session 查询还需要原 Session ID。返回状态如下。
 | `Pending` | 准备事件已确认，联合完成回执尚未确认 |
 | `Complete` | 已确认联合回执，`receipt` 包含原范围、擦除计数和适用的派生结果 |
 
-锁被占用时返回 `Unavailable`，可稍后重新查询。未知操作或身份不匹配返回 `PermissionDenied`。
-重开后可直接查询日志恢复的状态。继续执行时，用原请求调用 `submit_scope_forget_intent`。
-见 [DEC-192](../decisions/DEC-192-read-only-scope-forget-status.md)。
+锁被占用时返回 `Unavailable`。未知操作或身份不匹配返回 `PermissionDenied`。
+重开后可查询日志恢复的状态。见 [DEC-192](../decisions/DEC-192-read-only-scope-forget-status.md)
+与 [DEC-195](../decisions/DEC-195-autonomous-memory-and-data-erasure.md)。
 
 ### 显式确认偏好重要性
 

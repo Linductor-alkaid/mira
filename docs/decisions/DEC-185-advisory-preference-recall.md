@@ -12,6 +12,9 @@
 自身目标及已接下的承诺一起权衡。验证等级说明记录的证据状态。人格配置、任务承诺和
 能力授权继续由各自所有者管理。
 
+User 范围内的偏好属于对话对象。Mira 自行判断是否在其目标、人格及所承担的承诺下使用这项
+证据。参见 [DEC-195](DEC-195-autonomous-memory-and-data-erasure.md)。
+
 Memory Agent 在现有 `RetrievedMemory` 框内追加偏好使用说明。偏好行采用 JSON，携带
 `kind=preference`、`use=advisory`、`applies_to`、作用域类型、绑定内 `scope_slot`、验证等级
 和转义的正文。只有与绑定导出的范围相同的记录才能标为 `current-user` 或 `current-session`。

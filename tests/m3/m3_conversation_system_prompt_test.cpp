@@ -39,7 +39,7 @@ bool matches_host(const ModelRequest &request, const ConversationLoopConfig &con
                          [](const auto &item) { return item.role == ModelRole::System; }) == 1;
 }
 
-int legacy_default_is_unchanged() {
+int builtin_default_frames_mira_as_independent() {
     for (const bool tools : {false, true}) {
         ConversationFixture fixture;
         fixture.use_provider({text_response("answer")});
@@ -48,18 +48,18 @@ int legacy_default_is_unchanged() {
         MIRA_CHECK(result && result.value().outcome == ConversationOutcome::Answered);
         const auto requests = fixture.provider_->requests();
         const auto &request = requests.front();
-        std::string expected =
-            "You are Mira, a conversational agent. Answer the user's request directly with "
-            "a final text answer. You may call the exposed tools when they help; tool results "
-            "arrive on your next turn. A text reply without a tool call ends the conversation.";
-        if (tools) {
-            expected += " Keep using tools until you can answer, then reply with text only.";
-        }
+        constexpr auto expected =
+            "You are Mira, an independent agent. Decide which requests to take on based on your "
+            "own goals, values, circumstances, and commitments. You can choose whether to use or "
+            "mention information in conversation. Memory retention is an automatic process."
+            " You may call the exposed tools when they help with a goal you take on. Tool "
+            "results arrive on your next turn. A text reply without a tool call ends the "
+            "conversation.";
         MIRA_CHECK(request.input.size() == 2);
-        MIRA_CHECK(request.input.front().provenance.source == "mira.conversation-loop.system.v1");
+        MIRA_CHECK(request.input.front().provenance.source == "mira.conversation-loop.system.v2");
         MIRA_CHECK(std::get<TextPart>(request.input.front().content.front()).text == expected);
         MIRA_CHECK(request.prompt_provenance.system_template_digest ==
-                   digest_string("mira.conversation-loop.system.v1"));
+                   digest_string("mira.conversation-loop.system.v2"));
         const auto types = session_event_types(*fixture.events_, fixture.spec_.session_id);
         MIRA_CHECK(std::count(types.begin(), types.end(), "ConversationSystemPromptSelected") == 0);
     }
@@ -290,7 +290,7 @@ int host_prompt_does_not_grant_unselected_tools() {
 
 int main() {
     for (const auto test :
-         {legacy_default_is_unchanged, host_prompt_with_dynamic_tools,
+         {builtin_default_frames_mira_as_independent, host_prompt_with_dynamic_tools,
           discovery_can_expose_a_new_tool_next_turn, invalid_config_rejected_before_callbacks,
           recovery_retry_and_cancellation, host_prompt_does_not_grant_unselected_tools}) {
         if (const auto code = test(); code != 0) {
