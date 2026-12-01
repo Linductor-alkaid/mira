@@ -41,7 +41,7 @@
 | User/Session 整范围擦除、重启回执与只读状态 | M30-05 存储与协调层 | [整范围擦除回执](#history-durable-scope-erasure)、[只读状态查询](#history-scope-forget-status)、[宿主擦除与对话分离](#history-autonomous-memory-erasure) |
 | 单条纠正与遗忘的目标解析及歧义 | M30-05 已交付部分 | [当前主张精确查找](#history-memory-intent-target)、[按回复定位已写入的偏好版本](#history-reply-preference-correction) |
 | Mira 自主选择任务，对话遗忘表达交由普通会话 | M30-05 已交付部分 | [会话判断和宿主数据治理](#history-autonomous-memory-erasure) |
-| 显式偏好命令准备与当前输入复核 | M30-05 已交付部分 | [按已接纳原文准备意图](#history-evidenced-preference-input)、[首次提交核对正文和目标版本](#history-prepared-preference-evidence) |
+| 偏好提案准备与当前输入复核 | M30-05 已交付部分 | [按已接纳原文准备意图](#history-evidenced-preference-input)、[首次提交核对正文和目标版本](#history-prepared-preference-evidence)、[第一人称自述](#history-first-person-preference-evidence) |
 | 偏好召回的归属、参考语义与字节接纳 | M30-05 已交付部分 | [带归属的偏好参考](#history-advisory-preference-recall) |
 | 实际进入获准模型请求的记忆版本及持久计数 | M30-06 已交付部分 | [记忆使用回执](#history-admitted-memory-use)、[使用计数](#history-durable-memory-usage) |
 | 证据确认的记忆重要性与使用信号联合读取 | M30-06 验证事实和显式用户意图入口 | [世界事实重要性](#history-verified-world-importance)、[显式偏好重要性](#history-explicit-preference-importance) |
@@ -591,6 +591,30 @@ ctest --test-dir build/asan -j 4 --output-on-failure \
 
 开放表达、无显式回复的指代和其他类型仍由 M30-05 跟踪。生产验证需要宿主接通平台回复元数据和
 独立审批，Mira Maintainers 与宿主集成者按第 3 节在目标环境补跑。
+
+<a id="history-first-person-preference-evidence"></a>
+
+### 2026-12-01 第一人称回答偏好证据
+
+以 `0165afa` 加本增量验证 M30-05，依据
+[DEC-199](../decisions/DEC-199-first-person-preference-evidence.md)。
+`mira_m30_preference_intent_test` 覆盖中英文回答风格和交流语言自述、偏好值原文、投递前拦截、
+替换原输入和提案正文、审批前读取、同键不同值冲突、已应用自述提案的回复纠正，以及疑问、引用、
+转述、全角空白值、替代项和多行或复合表达返回空结果。
+
+Linux Debug 全量 **219/219**，五项专项各连续复跑 **10/10**，ASan 专项 **5/5**。
+变更编译单元的 clang-tidy、变更行格式、文档、SBOM、平台边界和架构检查通过。
+
+```bash
+ctest --test-dir build/debug -j 8 --output-on-failure
+ctest --test-dir build/debug -j 5 --output-on-failure --repeat until-fail:10 \
+  -R '^mira_m30_(preference_(intent|approval|security|recovery)|scope_forget)_test$'
+ctest --test-dir build/asan -j 4 --output-on-failure \
+  -R '^mira_m30_(preference_(intent|approval|security|recovery)|scope_forget)_test$'
+```
+
+其他自然表达、无明确引用的指代和其他类型仍由 M30-05 跟踪。生产验证需要宿主接通已送达的原始
+输入和独立审批，由 Mira Maintainers 与宿主集成者按第 3 节补跑。
 
 ## 4. 历史验收记录
 

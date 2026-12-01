@@ -379,6 +379,7 @@ scope erase 与重开会清理关联提案 Artifact，包括已批准回执的�
 | 意图 | 明确请求示例 | 结果 |
 | --- | --- | --- |
 | 记住 | `请记住偏好：answer.style=简洁` | `PreferenceIntentRequest`，走既有审批 |
+| 第一人称自述 | `我更喜欢简洁的回复。`、`I prefer to converse in English.` | `PreferenceIntentRequest`，从原文提取值并进入既有审批 |
 | 纠正 | `Please correct preference answer.style=详细` | `PreferenceIntentRequest`，含准确记录 ID 和版本 |
 | 回复纠正 | 回复原输入并发送 `请纠正这条偏好：详细` | `PreferenceIntentRequest`，使用原提案写入的记录 ID 和版本 |
 | 评价偏好的重要性 | `标记偏好重要性 answer.style=0.8` | `PreferenceImportanceIntent`，含输入 ID、记录版本和发言者的评价值 |
@@ -391,6 +392,11 @@ scope erase 与重开会清理关联提案 Artifact，包括已批准回执的�
 指定键查不到当前记录时返回 `NotFound`，多个匹配时返回 `VersionConflict`。对于已经登记
 的提案，持原请求与当前授权可重试，见 [DEC-197](../decisions/DEC-197-prepared-preference-evidence.md)。
 偏好重要性的评价参与后续价值计算。Mira 根据自身目标、承诺和处境决定如何使用该信息。
+
+第一人称自述支持单句的回答风格和交流语言。准备结果使用 `answer.style` 或 `answer.language`，
+保留偏好值原文。引用、转述、疑问和无法定位到单一值的复合表达返回空结果。同键已有不同值时，
+提交自述返回 `VersionConflict`。可用明确键或对已应用提案的回复发起纠正。见
+[DEC-199](../decisions/DEC-199-first-person-preference-evidence.md)。
 
 回复纠正也支持 `correct this preference: detailed`。宿主在 `InputEnvelope::reply_to` 指定
 原输入 ID。原输入须已确认投递，且与当前回复同租户、同主体、同任务、同会话。找不到已应用、

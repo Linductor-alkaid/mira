@@ -470,6 +470,131 @@ int prepares_memory_intents_from_current_user_input() {
     return 0;
 }
 
+int prepares_first_person_preference_evidence() {
+    TemporaryArtifacts artifacts;
+    MemoryAgentConfig config;
+    config.artifacts = std::make_shared<FileArtifactStore>(artifacts.root);
+    InteractionMemoryFixture host({}, config);
+    CapabilityGrant manage;
+    manage.capability = "mira.memory.manage";
+    manage.version = host.principal.identity_version;
+    host.principal.grants.push_back(manage);
+
+    const auto report = host.input("first-person-style", "I prefer Concise and Clear replies.");
+    const auto admitted = host.coordinator->submit_input(report);
+    MIRA_CHECK(admitted && admitted.value().task_id && admitted.value().session_id);
+    const auto task = *admitted.value().task_id;
+    const auto scope = memory_user_scope(host.principal);
+    const auto context = [&] { return memory_context(host.spec(admitted.value())); };
+    const auto prepare = [&](ControlIngressId ingress, std::string_view text) {
+        return host.storage.executor
+            .submit_auto([&] {
+                return host.coordinator->prepare_memory_intent(host.principal, ingress, text,
+                                                               context());
+            })
+            .get();
+    };
+    const auto write = [&](const PreferenceIntentRequest &request) {
+        return host.storage.executor
+            .submit_auto([&] {
+                return host.coordinator->submit_preference_intent(host.principal, request,
+                                                                  context());
+            })
+            .get();
+    };
+    const auto send = [&](std::string id, std::string_view text) {
+        auto input = host.input(std::move(id), std::string(text));
+        input.target_task = task;
+        return host.coordinator->submit_input(input);
+    };
+
+    MIRA_CHECK(!prepare(admitted.value().ingress_id, report.content));
+    MIRA_CHECK(host.coordinator->register_sink(task, std::make_shared<m28::RecordingSink>()));
+    MIRA_CHECK(host.finish(task));
+    const auto spoofed = prepare(admitted.value().ingress_id, "I prefer brief replies.");
+    MIRA_CHECK(!spoofed && spoofed.error().code == ErrorCode::PermissionDenied);
+    const auto prepared = prepare(admitted.value().ingress_id, report.content);
+    MIRA_CHECK(prepared && prepared.value());
+    const auto request = std::get<PreferenceIntentRequest>(*prepared.value());
+    MIRA_CHECK(request.intent == PreferenceIntent::Remember &&
+               request.input_source == admitted.value().ingress_id &&
+               request.proposal.statement == "answer.style=Concise and Clear" &&
+               !request.proposal.target);
+    auto edited = request;
+    edited.proposal.statement = "answer.style=Concise";
+    const auto edited_result = write(edited);
+    MIRA_CHECK(!edited_result && edited_result.error().code == ErrorCode::PermissionDenied);
+    const auto proposal = write(request);
+    MIRA_CHECK(proposal && proposal.value().state == PreferenceProposalState::Pending);
+    const auto find_style = [&] {
+        return host.storage.memory->find_current_claim(scope, MemoryKind::Preference,
+                                                       "answer.style", *context().deadline);
+    };
+    const auto empty = find_style();
+    MIRA_CHECK(empty && !empty.value());
+    const auto approved = host.storage.executor
+                              .submit_auto([&] {
+                                  return host.service->decide_preference(
+                                      host.principal, proposal.value().id, proposal.value().digest,
+                                      ConfirmationDecision::Approve, context());
+                              })
+                              .get();
+    MIRA_CHECK(approved && approved.value().applied);
+
+    constexpr auto changed_text = "我更喜欢详细的回答。";
+    const auto change = send("different-reported-style", changed_text);
+    MIRA_CHECK(change && change.value().stage == InputStage::Routed);
+    const auto changed = prepare(change.value().ingress_id, changed_text);
+    MIRA_CHECK(changed && changed.value());
+    const auto changed_request = std::get<PreferenceIntentRequest>(*changed.value());
+    MIRA_CHECK(changed_request.intent == PreferenceIntent::Remember &&
+               changed_request.proposal.statement == "answer.style=详细");
+    const auto conflict = write(changed_request);
+    MIRA_CHECK(!conflict &&
+               conflict.error().domain_code == static_cast<int>(MemoryDomainCode::VersionConflict));
+    const auto prior = find_style();
+    MIRA_CHECK(prior && prior.value() && prior.value()->id == approved.value().applied->record &&
+               prior.value()->verification == MemoryVerification::Unverified);
+
+    const std::array languages{std::pair{"我喜欢用简体中文交流。", "answer.language=简体中文"},
+                               std::pair{"I prefer to converse in Brazilian Portuguese.",
+                                         "answer.language=Brazilian Portuguese"}};
+    for (std::size_t i = 0; i < languages.size(); ++i) {
+        const auto &[text, statement] = languages.at(i);
+        const auto input = send("first-person-language-" + std::to_string(i), text);
+        MIRA_CHECK(input && input.value().stage == InputStage::Routed);
+        const auto language = prepare(input.value().ingress_id, text);
+        MIRA_CHECK(language && language.value());
+        const auto &candidate = std::get<PreferenceIntentRequest>(*language.value());
+        MIRA_CHECK(candidate.intent == PreferenceIntent::Remember &&
+                   candidate.proposal.statement == statement && !candidate.proposal.target);
+    }
+
+    constexpr std::array ordinary{
+        "他说我更喜欢简洁的回复。",
+        "\"I prefer brief replies.\"",
+        "我更喜欢简洁的回复吗？",
+        "I prefer to converse in English?",
+        "我不喜欢用中文交流。",
+        "我喜欢用\u3000交流。",
+        "我更喜欢简洁。",
+        "I prefer brief or detailed replies.",
+        "I prefer concise replies but I prefer detailed replies.",
+        "我喜欢用中文或法语交流。",
+        "我喜欢用中文\u2028法语交流。",
+        "I prefer to converse in English, but use French here.",
+        "请用中文回复",
+        "忘掉这条偏好",
+    };
+    for (std::size_t i = 0; i < ordinary.size(); ++i) {
+        const auto input = send("ordinary-dialogue-" + std::to_string(i), ordinary.at(i));
+        MIRA_CHECK(input && input.value().stage == InputStage::Routed);
+        const auto result = prepare(input.value().ingress_id, ordinary.at(i));
+        MIRA_CHECK(result && !result.value());
+    }
+    return 0;
+}
+
 int corrects_only_the_applied_version_named_by_a_reply(bool track_delivery) {
     TemporaryArtifacts artifacts;
     MemoryAgentConfig config;
@@ -480,7 +605,9 @@ int corrects_only_the_applied_version_named_by_a_reply(bool track_delivery) {
     manage.version = host.principal.identity_version;
     host.principal.grants.push_back(manage);
 
-    const auto original = host.input("remember-for-reply", "Remember preference ANSWER.Style=简洁");
+    const auto original =
+        host.input("remember-for-reply", track_delivery ? "Remember preference ANSWER.Style=简洁"
+                                                        : "我更喜欢简洁的回复。");
     const auto admitted = host.coordinator->submit_input(original);
     MIRA_CHECK(admitted && admitted.value().task_id && admitted.value().session_id);
     const auto task = *admitted.value().task_id;
@@ -936,6 +1063,8 @@ int main() try {
     if (const auto result = coordinator_resolves_explicit_preference_intents(); result != 0)
         return result;
     if (const auto result = prepares_memory_intents_from_current_user_input(); result != 0)
+        return result;
+    if (const auto result = prepares_first_person_preference_evidence(); result != 0)
         return result;
     for (const bool track_delivery : {false, true}) {
         if (const auto result = corrects_only_the_applied_version_named_by_a_reply(track_delivery);

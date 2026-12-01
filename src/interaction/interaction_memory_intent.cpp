@@ -1,11 +1,13 @@
 #include "interaction_coordinator_support.hpp"
 
+#include <mira/text_segmentation.hpp>
+
 #include <algorithm>
 #include <array>
 
 namespace mira {
 namespace {
-enum class Intent { Remember, Correct, CorrectReply, Importance };
+enum class Intent { Remember, ReportPreference, Correct, CorrectReply, Importance };
 
 struct Command final {
     Intent intent;
@@ -30,6 +32,25 @@ constexpr std::array phrases{
     CommandPhrase{Intent::Importance, "mark preference importance"},
 };
 
+struct PreferenceSentence final {
+    std::string_view prefix;
+    std::string_view suffix;
+    std::string_view key;
+};
+
+constexpr std::array preference_sentences{
+    PreferenceSentence{"我更喜欢用", "交流", "answer.language"},
+    PreferenceSentence{"我喜欢用", "交流", "answer.language"},
+    PreferenceSentence{"i prefer to converse in ", "", "answer.language"},
+    PreferenceSentence{"i prefer to communicate in ", "", "answer.language"},
+    PreferenceSentence{"我更喜欢", "的回复", "answer.style"},
+    PreferenceSentence{"我更喜欢", "的回答", "answer.style"},
+    PreferenceSentence{"我喜欢", "的回复", "answer.style"},
+    PreferenceSentence{"我喜欢", "的回答", "answer.style"},
+    PreferenceSentence{"i prefer ", " replies", "answer.style"},
+    PreferenceSentence{"i prefer ", " answers", "answer.style"},
+};
+
 Error intent_error(ErrorCode code, const char *message) {
     return interaction_error(code, InteractionDomainCode::InputInvalid, message);
 }
@@ -43,6 +64,56 @@ std::string_view trim_spaces(std::string_view text) {
 bool key_character(char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' ||
            c == '_' || c == '-';
+}
+
+bool has_unicode_line_break(std::string_view text) {
+    return text.find("\xc2\x85") != std::string_view::npos ||
+           text.find("\xe2\x80\xa8") != std::string_view::npos ||
+           text.find("\xe2\x80\xa9") != std::string_view::npos;
+}
+
+bool literal_preference_value(std::string_view value, std::string_view folded) {
+    constexpr std::array boundaries{"。",        "，",       "、",     "；",   "：",    "！",
+                                    "？",        "“",        "”",      "「",   "」",    "《",
+                                    "》",        "或",       "还是",   "但是", "不过",  "我喜欢",
+                                    "我更喜欢",  "的回复",   "的回答", " or ", " but ", "i prefer",
+                                    " replies ", " answers "};
+    return !value.empty() && value.find_first_of(".,;:!?\"=") == std::string_view::npos &&
+           std::ranges::none_of(boundaries,
+                                [&](std::string_view mark) {
+                                    return folded.find(mark) != std::string_view::npos;
+                                }) &&
+           std::ranges::none_of(
+               value, [](char c) { return static_cast<unsigned char>(c) < ' ' || c == '\x7f'; }) &&
+           !has_unicode_line_break(value);
+}
+
+std::optional<Command> reported_preference(std::string_view text) {
+    text = trim_spaces(text);
+    if (text.ends_with('.'))
+        text.remove_suffix(1);
+    else if (text.ends_with("。"))
+        text.remove_suffix(std::string_view{"。"}.size());
+    text = trim_spaces(text);
+
+    std::string folded(text);
+    std::ranges::transform(folded, folded.begin(), [](char c) {
+        return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+    });
+    for (const auto &form : preference_sentences) {
+        if (!folded.starts_with(form.prefix) || !folded.ends_with(form.suffix) ||
+            text.size() <= form.prefix.size() + form.suffix.size())
+            continue;
+        const auto bytes = text.size() - form.prefix.size() - form.suffix.size();
+        const auto value = trim_spaces(text.substr(form.prefix.size(), bytes));
+        if (!literal_preference_value(value,
+                                      std::string_view{folded}.substr(form.prefix.size(), bytes)) ||
+            !parse_json(to_json_string(JsonValue{std::string(value)})) ||
+            segment_lexically(value, LexicalUnits::IndexUnits).empty())
+            return std::nullopt;
+        return Command{Intent::ReportPreference, form.key, value};
+    }
+    return std::nullopt;
 }
 
 Result<std::optional<Command>> parse_command(std::string_view input) {
@@ -71,10 +142,7 @@ Result<std::optional<Command>> parse_command(std::string_view input) {
             return static_cast<unsigned char>(character) < ' ' || character == '\x7f';
         });
         if (phrase.intent == Intent::CorrectReply) {
-            if (argument.empty() || !single_line ||
-                argument.find("\xc2\x85") != std::string_view::npos ||
-                argument.find("\xe2\x80\xa8") != std::string_view::npos ||
-                argument.find("\xe2\x80\xa9") != std::string_view::npos ||
+            if (argument.empty() || !single_line || has_unicode_line_break(argument) ||
                 !parse_json(to_json_string(JsonValue{std::string(argument)})))
                 return intent_error(ErrorCode::InvalidArgument,
                                     "a preference reply requires a single replacement value");
@@ -100,7 +168,7 @@ Result<std::optional<Command>> parse_command(std::string_view input) {
             return intent_error(ErrorCode::InvalidArgument, "memory command is not valid text");
         return std::optional{Command{phrase.intent, key, argument}};
     }
-    return std::optional<Command>{};
+    return reported_preference(input);
 }
 
 } // namespace
@@ -183,10 +251,18 @@ InteractionCoordinator::prepare_memory_intent(const PrincipalContext &principal,
 
     const auto &command = *parsed.value();
     if (command.intent != Intent::Importance) {
-        const auto intent = command.intent == Intent::Remember ? PreferenceIntent::Remember
-                                                               : PreferenceIntent::Correct;
-        auto prepared = service->prepare_preference_intent(
-            principal, intent, std::string(command.statement), ingress, operation, reply_source);
+        const auto intent =
+            command.intent == Intent::Correct || command.intent == Intent::CorrectReply
+                ? PreferenceIntent::Correct
+                : PreferenceIntent::Remember;
+        std::string statement(command.statement);
+        if (command.intent == Intent::ReportPreference)
+            statement = std::string(command.key) + '=' + statement;
+        if (statement.size() > Impl::kMaxMemoryIntentInputBytes)
+            return intent_error(ErrorCode::InvalidArgument,
+                                "preference statement exceeds its bound");
+        auto prepared = service->prepare_preference_intent(principal, intent, std::move(statement),
+                                                           ingress, operation, reply_source);
         if (!prepared)
             return prepared.error();
         return std::optional{PreparedMemoryIntent{std::move(prepared).value()}};
