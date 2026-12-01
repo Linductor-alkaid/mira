@@ -160,6 +160,10 @@ SQLite 为 User 与 Session 整范围擦除提供稳定操作身份与完成计�
 SQLite 和本地派生所有者。已完成的控制回执可独立返回原计数，来源和授权在续办时复核。
 见 [DEC-190](../decisions/DEC-190-durable-scope-erasure-receipts.md) 与
 [DEC-191](../decisions/DEC-191-host-scope-forget-intent.md)。
+宿主可用原请求与当前授权只读查询控制投影。准备登记未获确认时为 `Unconfirmed`，
+登记已确认且联合结算未获确认时为 `Pending`，持久联合回执为 `Complete`。重开以控制日志
+恢复这项投影。查询和续办分别交给 `scope_forget_status` 与 `submit_scope_forget_intent`。
+见 [DEC-192](../decisions/DEC-192-read-only-scope-forget-status.md)。
 
 `resolve_memory_target` 与遗忘入口共用工作绑定和当前授权检查。它使用记录主张键在准确的
 User 或 Session 范围和指定类型内检查当前 ID。SQLite 跳过失效、未来和已替换的记录，

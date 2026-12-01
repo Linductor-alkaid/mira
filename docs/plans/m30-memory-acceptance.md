@@ -1,7 +1,7 @@
 # M30 验收与验证记录
 
 > 状态：In Progress
-> 更新日期：2026-11-30
+> 更新日期：2026-12-01
 > 负责人：Mira Maintainers
 > 所属计划：[M30 长期记忆接入](m30-long-term-memory-integration.md)
 > 验收依据：[DEC-070](../decisions/DEC-070-long-term-memory-behavior-contract.md) 与
@@ -38,7 +38,7 @@
 | 实施细则、主体绑定、低权限候选准入 | M30-01 / M30-02 / M30-04 | [生命周期](#history-lifecycle)、[实施细则与 scoped Record](#history-record-cursors)，以及 [M36 机制验收](m36-memory-agent-context-integration.md) |
 | 偏好记住、审批与版本化纠正 | M30-05 已交付部分 | [结构化偏好意图](#history-preference-intents)、[偏好审批、恢复与擦除测试](#history-preference) |
 | 逐记录擦除、宿主遗忘与重启回执 | M30-05 已交付部分 | [精确范围和版本擦除](#history-scoped-record-erasure)、[宿主遗忘和派生失效](#history-host-record-forget) |
-| User/Session 整范围擦除与重启回执 | M30-05 存储与协调层 | [整范围擦除回执](#history-durable-scope-erasure)、[整范围遗忘意图](#history-host-scope-forget) |
+| User/Session 整范围擦除、重启回执与只读状态 | M30-05 存储与协调层 | [整范围擦除回执](#history-durable-scope-erasure)、[整范围遗忘意图](#history-host-scope-forget)、[只读状态查询](#history-scope-forget-status) |
 | 单条纠正与遗忘的目标解析及歧义 | M30-05 已交付部分 | [当前主张精确查找](#history-memory-intent-target) |
 | 显式偏好命令准备与当前输入复核 | M30-05 已交付部分 | [按已接纳原文准备意图](#history-evidenced-preference-input) |
 | 偏好召回的归属、参考语义与字节接纳 | M30-05 已交付部分 | [带归属的偏好参考](#history-advisory-preference-recall) |
@@ -468,6 +468,28 @@ ctest --test-dir build/asan -j 4 --output-on-failure \
 
 Mira Maintainers 与宿主集成者用生产授权复验撤权及联合擦除，原始事件及删除后新世代
 由对应所有者和 M30-09 验收。目标平台补跑条件见第 3 节。
+
+<a id="history-scope-forget-status"></a>
+
+### 2026-12-01 整范围遗忘状态查询
+
+以 `d7bd8cf` 加本增量验证 M30-05，依据
+[DEC-192](../decisions/DEC-192-read-only-scope-forget-status.md)。`mira_m30_scope_forget_test`
+覆盖 User 与 Session 的准备和完成确认丢失、只读查询与并行提交、重开后的控制状态恢复、
+SQLite 存储关闭后读取已确认回执、撤权及精确请求不匹配拒绝，以及查询的协作式取消和截止时间。
+
+Linux Debug 全量 **219/219**，五项专项各连续复跑 **10/10**，ASan 专项 **4/4**。
+变更编译单元的 clang-tidy 及格式、文档、SBOM、平台边界和架构检查通过。
+
+```bash
+ctest --test-dir build/debug -j 8 --output-on-failure
+ctest --test-dir build/debug -j 5 --output-on-failure --repeat until-fail:10 \
+  -R '^mira_m30_(scope_forget|preference_intent|conversation_index|record_erasure|preference_security)_test$'
+ctest --test-dir build/asan -j 4 --output-on-failure \
+  -R '^mira_m30_(scope_forget|preference_intent|conversation_index|record_erasure)_test$'
+```
+
+生产授权与目标平台验收由 Mira Maintainers 和宿主集成者按第 3 节复跑。
 
 ## 4. 历史验收记录
 

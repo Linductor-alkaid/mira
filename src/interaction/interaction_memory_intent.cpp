@@ -271,4 +271,25 @@ InteractionCoordinator::submit_scope_forget_intent(const PrincipalContext &princ
 } catch (...) {
     return intent_error(ErrorCode::Unavailable, "memory scope forget submission failed");
 }
+
+Result<MemoryScopeForgetStatus>
+InteractionCoordinator::scope_forget_status(const PrincipalContext &principal,
+                                            const MemoryScopeForgetRequest &request,
+                                            const OperationContext &operation) const try {
+    std::shared_ptr<MemoryAgentService> service;
+    {
+        const std::unique_lock lock(impl_->submit_mutex, std::try_to_lock);
+        if (!lock.owns_lock())
+            return interaction_error(ErrorCode::Unavailable, InteractionDomainCode::InputInvalid,
+                                     "memory scope forget state is busy", true);
+        if (!impl_->initialized || impl_->stopping.load() || !impl_->memory)
+            return intent_error(ErrorCode::InvalidState, "memory intent owner is unavailable");
+        if (!interaction_support::permitted(principal, impl_->config))
+            return intent_error(ErrorCode::PermissionDenied, "memory scope forget is unavailable");
+        service = impl_->memory;
+    }
+    return service->scope_forget_status(principal, request, operation);
+} catch (...) {
+    return intent_error(ErrorCode::Unavailable, "memory scope forget state could not be read");
+}
 } // namespace mira

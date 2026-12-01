@@ -77,6 +77,14 @@ struct MemoryScopeForgetReceipt final {
     // True when a bound Session conversation index was also erased.
     bool conversation_index_erased = false;
 };
+
+enum class MemoryScopeForgetState : std::uint8_t { Unconfirmed, Pending, Complete };
+struct MemoryScopeForgetStatus final {
+    MemoryScopeForgetState state = MemoryScopeForgetState::Unconfirmed;
+    // Present only after the control journal acknowledges joint completion.
+    std::optional<MemoryScopeForgetReceipt> receipt;
+};
+
 struct MemoryTargetSelector final {
     MemoryScopeKind scope = MemoryScopeKind::User;
     MemoryKind kind = MemoryKind::Preference;
@@ -359,6 +367,9 @@ class MemoryAgentService final {
                                                                 const MemoryScopeForgetRequest &,
                                                                 const OperationContext &,
                                                                 bool prepared_input);
+    [[nodiscard]] Result<MemoryScopeForgetStatus>
+    scope_forget_status(const PrincipalContext &, const MemoryScopeForgetRequest &,
+                        const OperationContext &) const;
     [[nodiscard]] Result<PreferenceImportanceReceipt>
     confirm_preference_importance(const PrincipalContext &, const PreferenceImportanceIntent &,
                                   const OperationContext &);

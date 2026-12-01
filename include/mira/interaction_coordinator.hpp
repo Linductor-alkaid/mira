@@ -628,6 +628,10 @@ class InteractionCoordinator final {
     [[nodiscard]] Result<MemoryScopeForgetReceipt>
     submit_scope_forget_intent(const PrincipalContext &, const MemoryScopeForgetRequest &,
                                const OperationContext &);
+    // Read the acknowledged control state for the exact original request without erasing.
+    [[nodiscard]] Result<MemoryScopeForgetStatus>
+    scope_forget_status(const PrincipalContext &, const MemoryScopeForgetRequest &,
+                        const OperationContext &) const;
     [[nodiscard]] Result<PreferenceImportanceReceipt> submit_preference_importance_intent(
         const PrincipalContext &, const PreferenceImportanceIntent &, const OperationContext &);
     [[nodiscard]] Result<MemoryLifecycleStatus> memory_status(const PrincipalContext &,

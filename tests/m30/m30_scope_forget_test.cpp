@@ -110,6 +110,11 @@ class Host final {
             return coordinator->submit_scope_forget_intent(who, request, memory_context(work));
         });
     }
+    Result<MemoryScopeForgetStatus> status(const PrincipalContext &who,
+                                           const MemoryScopeForgetRequest &request,
+                                           const AgentLoopSpec &work) const {
+        return coordinator->scope_forget_status(who, request, memory_context(work));
+    }
     MemoryAgentFixture storage;
     MiraRuntime runtime{RuntimeConfig{2, 16, 64}};
     PrincipalContext principal = m28::make_principal();
@@ -170,6 +175,8 @@ int user_scope_resumes_after_lost_journal_acknowledgements() {
     auto denied = host.principal;
     denied.grants.pop_back();
     MIRA_CHECK(!host.submit(denied, request, work));
+    const auto unsubmitted = host.status(host.principal, request, work);
+    MIRA_CHECK(!unsubmitted && unsubmitted.error().code == ErrorCode::PermissionDenied);
     MIRA_CHECK(preview().value().statement == "answer.style=brief");
 
     MemoryAgentRequest compress;
@@ -187,8 +194,31 @@ int user_scope_resumes_after_lost_journal_acknowledgements() {
 
     host.journal->fail_type = "mira.memory-agent.scope-forget-prepared.v1";
     host.journal->after_write = true;
-    const auto uncertain = host.submit(host.principal, request, work);
+    std::promise<void> preparing;
+    std::promise<void> release_prepare;
+    auto wait_preparing = preparing.get_future();
+    auto wait_release = release_prepare.get_future();
+    host.journal->before_append = [&](const AppendRequest &append) {
+        if (append.payload.type == host.journal->fail_type) {
+            preparing.set_value();
+            (void)wait_release.wait_for(3s);
+        }
+    };
+    auto submission = host.storage.executor.submit_auto([&] {
+        return host.coordinator->submit_scope_forget_intent(host.principal, request,
+                                                            memory_context(work));
+    });
+    const auto entered = wait_preparing.wait_for(3s);
+    const auto busy = host.status(host.principal, request, work);
+    release_prepare.set_value();
+    const auto uncertain = submission.get();
+    host.journal->before_append = {};
+    MIRA_CHECK(entered == std::future_status::ready && !busy &&
+               busy.error().code == ErrorCode::Unavailable && busy.error().retryable);
     MIRA_CHECK(!uncertain && uncertain.error().code == ErrorCode::DataLoss);
+    const auto unconfirmed = host.status(host.principal, request, work);
+    MIRA_CHECK(unconfirmed && unconfirmed.value().state == MemoryScopeForgetState::Unconfirmed &&
+               !unconfirmed.value().receipt);
     MIRA_CHECK(!snapshot.value().current() && host.config.artifacts->open(artifact));
     MIRA_CHECK(!preview());
     const auto external_edit = host.run([&] { return host.service->invalidate_scope(scope); });
@@ -201,16 +231,38 @@ int user_scope_resumes_after_lost_journal_acknowledgements() {
     MIRA_CHECK(host.reopen());
     MIRA_CHECK(!host.config.artifacts->open(artifact));
     MIRA_CHECK(preview().value().state == PreferenceProposalState::Erased);
+    const auto pending = host.status(host.principal, request, work);
+    MIRA_CHECK(pending && pending.value().state == MemoryScopeForgetState::Pending &&
+               !pending.value().receipt);
     MIRA_CHECK(!host.submit(denied, request, work));
     auto other_owner = host.principal;
     other_owner.user_id = UserId::generate();
     MIRA_CHECK(!host.submit(other_owner, request, work));
+    auto no_input_grant = host.principal;
+    no_input_grant.grants.erase(no_input_grant.grants.begin());
+    const auto input_denied = host.status(no_input_grant, request, work);
+    MIRA_CHECK(!input_denied && input_denied.error().code == ErrorCode::PermissionDenied);
+    auto other_tenant = host.principal;
+    other_tenant.tenant_id = TenantId::generate();
+    auto wrong_source = request;
+    wrong_source.input_source = ControlIngressId::generate();
+    for (const auto &rejected :
+         {host.status(denied, request, work), host.status(other_owner, request, work),
+          host.status(other_tenant, request, work), host.status(host.principal, wrong_source, work),
+          host.status(host.principal, altered, work)}) {
+        MIRA_CHECK(!rejected && rejected.error().code == unsubmitted.error().code &&
+                   rejected.error().safe_message == unsubmitted.error().safe_message);
+    }
     MIRA_CHECK(host.storage.memory->query(query).value().records.size() == 1);
     host.journal->fail_type = "mira.memory-agent.scope-forget-completed.v1";
     host.journal->after_write = false;
     const auto incomplete = host.submit(host.principal, request, work);
     MIRA_CHECK(!incomplete && incomplete.error().code == ErrorCode::DataLoss);
     MIRA_CHECK(host.storage.memory->query(query).value().records.empty());
+    const auto awaiting_confirmation = host.status(host.principal, request, work);
+    MIRA_CHECK(awaiting_confirmation &&
+               awaiting_confirmation.value().state == MemoryScopeForgetState::Pending &&
+               !awaiting_confirmation.value().receipt);
 
     MIRA_CHECK(host.reopen());
     const auto settled = host.submit(host.principal, request, work);
@@ -220,6 +272,21 @@ int user_scope_resumes_after_lost_journal_acknowledgements() {
                !settled.value().conversation_index_erased);
     MIRA_CHECK(host.reopen());
     MIRA_CHECK(host.storage.memory->close());
+    const auto complete = host.status(host.principal, request, work);
+    MIRA_CHECK(complete && complete.value().state == MemoryScopeForgetState::Complete &&
+               complete.value().receipt && !complete.value().receipt->conversation_index_erased &&
+               complete.value().receipt->storage.identity.operation == request.operation &&
+               complete.value().receipt->storage.identity.scope == scope &&
+               complete.value().receipt->storage.erasure.status == ErasureStatus::Complete &&
+               complete.value().receipt->storage.erasure.counts.records_removed == 1);
+    auto expired = memory_context(work);
+    expired.deadline = std::chrono::steady_clock::now() - 1s;
+    const auto late = host.coordinator->scope_forget_status(host.principal, request, expired);
+    MIRA_CHECK(!late && late.error().code == ErrorCode::DeadlineExceeded);
+    auto cancelled = memory_context(work);
+    cancelled.cancellation_requested = [] { return true; };
+    const auto stopped = host.coordinator->scope_forget_status(host.principal, request, cancelled);
+    MIRA_CHECK(!stopped && stopped.error().code == ErrorCode::Cancelled);
     const auto original = host.submit(host.principal, request, work);
     MIRA_CHECK(original && original.value().storage.idempotent_replay &&
                original.value().storage.erasure.counts.records_removed == 1);
@@ -266,15 +333,26 @@ int session_scope_fences_conversation_replay() {
     MIRA_CHECK(prepared && prepared.value());
     const auto request = std::get<MemoryScopeForgetRequest>(*prepared.value());
     MIRA_CHECK(request.scope == MemoryScopeKind::Session);
+    host.journal->fail_type = "mira.memory-agent.scope-forget-completed.v1";
+    host.journal->after_write = true;
     const auto erased = host.submit(host.principal, request, work);
-    MIRA_CHECK(erased && erased.value().conversation_index_erased &&
-               erased.value().storage.erasure.counts.records_removed == 1);
+    MIRA_CHECK(!erased && erased.error().code == ErrorCode::DataLoss);
+    const auto pending = host.status(host.principal, request, work);
+    MIRA_CHECK(pending && pending.value().state == MemoryScopeForgetState::Pending &&
+               !pending.value().receipt);
     MIRA_CHECK(host.index->retrieve(index_query, {}).value().candidates.empty());
     MIRA_CHECK(!rebuild());
     MIRA_CHECK(host.reopen());
     auto wrong_session = work;
     wrong_session.session_id = SessionId::generate();
     MIRA_CHECK(!host.submit(host.principal, request, wrong_session));
+    const auto wrong_session_status = host.status(host.principal, request, wrong_session);
+    MIRA_CHECK(!wrong_session_status &&
+               wrong_session_status.error().code == ErrorCode::PermissionDenied);
+    const auto complete = host.status(host.principal, request, work);
+    MIRA_CHECK(complete && complete.value().state == MemoryScopeForgetState::Complete &&
+               complete.value().receipt && complete.value().receipt->conversation_index_erased &&
+               complete.value().receipt->storage.erasure.counts.records_removed == 1);
     const auto replay = host.submit(host.principal, request, work);
     MIRA_CHECK(replay && replay.value().conversation_index_erased &&
                replay.value().storage.idempotent_replay);

@@ -12,7 +12,7 @@
 > M23 Memory Promotion 关闭（已满足，[DEC-035](../decisions/DEC-035-context-curator-working-context.md)）；
 > DEC-070 契约冻结（已满足，2026-10-28 随 M28 登记一并冻结）
 > 建议发布点：非发布物；M31 价值驱动淘汰的输入侧前提
-> 更新日期：2026-11-30
+> 更新日期：2026-12-01
 
 mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](maintenance-2026-11-26-mira-bridge-feedback.md)。
 
@@ -112,6 +112,7 @@ mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](main
 - [DEC-189](../decisions/DEC-189-explicit-preference-importance.md)：按原输入和精确版本确认偏好重要性。
 - [DEC-190](../decisions/DEC-190-durable-scope-erasure-receipts.md)：提供存储侧整范围擦除与持久回执。
 - [DEC-191](../decisions/DEC-191-host-scope-forget-intent.md)：接通明确输入的整范围遗忘及派生清理回执。
+- [DEC-192](../decisions/DEC-192-read-only-scope-forget-status.md)：接通原请求的只读结算查询。
 - [自动记忆与目标执行参考](../design/m30-memory-automation-references.md)：社交认知、到期执行与通用提取。
 - [DEC-122](../decisions/DEC-122-durable-conversation-index.md)：持久片段和联合擦除。
 - [DEC-121](../decisions/DEC-121-indexed-event-slices.md)：有界事件切片、索引重建与 Record 水位。
@@ -184,7 +185,7 @@ mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](main
 
 后续工作按原编号推进。已交付的基础机制和增量证据见第 5.2 节及[验收文档](m30-memory-acceptance.md#2-按交付能力查证)。
 
-- [ ] `M30-05` 补齐「记住、纠正、忘掉」的结构化路由、精确范围与歧义处理及可解释回执。已有明确偏好键的中英文命令、目标解析、版本化纠正及 User/Session 单条遗忘。偏好召回按 DEC-185 提供参考信息。DEC-190/191 接通整范围意图、存储及派生回执。待补开放表达、指代解析、其他类别的意图路由及生产宿主验收。
+- [ ] `M30-05` 补齐「记住、纠正、忘掉」的结构化路由、精确范围与歧义处理及可解释回执。已有明确偏好键的中英文命令、目标解析、版本化纠正及 User/Session 单条遗忘。偏好召回按 DEC-185 提供参考信息。DEC-190 至 DEC-192 接通整范围意图、存储与派生回执及只读状态查询。待补开放表达、指代解析、其他类别的意图路由及生产宿主验收。
 - [ ] `M30-06` 从有证据的已确认重要性和 Gateway 实际准入产出价值信号，供 M31 消费。DEC-186/187 已交付实际请求回执、SQLite 持久幂等计数和擦除联动。DEC-188/189 已接通已验证世界事实和显式偏好意图的确认值，按精确版本联合读取。生产宿主接线、撤权和重放验收待完成。
 - [ ] `M30-09` 按 DEC-156 接通同 scope 删除后的新世代。旧来源、摘要、审批和在途结果继续受已有擦除屏障阻断，新明确输入可重新接纳。与 M31 联验屏障保留与回收。
 - [ ] `M30-36` 补齐社交域自动认知闭环。待接通生产来源适配器的消息记录、跨平台账号同一性和反证纠正，并验证有证据的身份、画像与关系召回。宿主已有 M30-35/40～42 与 DEC-159～161 的账号、归因和候选接口。

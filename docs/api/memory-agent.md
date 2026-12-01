@@ -417,6 +417,20 @@ if (prepared && prepared.value()) {
 `conversation_index_erased` 表示已清理本次接入的会话索引。已完成的请求可查原回执。
 事件保留与删除后新世代按各自契约处理。见 [DEC-191](../decisions/DEC-191-host-scope-forget-intent.md)。
 
+需要查询状态时，使用 `coordinator.scope_forget_status(principal, original_request, operation)`。
+查询读取已确认的协调状态，需要当前交互许可、同一主体的 `mira.memory.manage` 和有效截止时间。
+Session 查询还需要原 Session ID。返回状态如下。
+
+| 状态 | 含义 |
+| --- | --- |
+| `Unconfirmed` | 当前进程登记了操作，准备事件的持久确认尚未收到 |
+| `Pending` | 准备事件已确认，联合完成回执尚未确认 |
+| `Complete` | 已确认联合回执，`receipt` 包含原范围、擦除计数和适用的派生结果 |
+
+锁被占用时返回 `Unavailable`，可稍后重新查询。未知操作或身份不匹配返回 `PermissionDenied`。
+重开后可直接查询日志恢复的状态。继续执行时，用原请求调用 `submit_scope_forget_intent`。
+见 [DEC-192](../decisions/DEC-192-read-only-scope-forget-status.md)。
+
 ### 显式确认偏好重要性
 
 `标记偏好重要性` 和 `mark preference importance` 接受当前 User 范围的偏好键与

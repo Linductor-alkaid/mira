@@ -15,6 +15,27 @@ Error denied() {
     return error(ErrorCode::PermissionDenied, "memory scope forget target is unavailable");
 }
 
+bool valid_request(const MemoryScopeForgetRequest &request, const OperationContext &operation) {
+    return !request.operation.is_nil() && !request.input_source.is_nil() && operation.deadline &&
+           (request.scope == MemoryScopeKind::User ||
+            (request.scope == MemoryScopeKind::Session && !operation.session.is_nil()));
+}
+
+Sha256Digest request_identity(const PrincipalContext &principal, std::string_view scope_key,
+                              ControlIngressId input) {
+    return canonical_json_digest(JsonValue::Object{{"scope", std::string(scope_key)},
+                                                   {"tenant", principal.tenant_id.to_string()},
+                                                   {"user", principal.user_id.to_string()},
+                                                   {"input_source", input.to_string()}});
+}
+
+MemoryScopeForgetReceipt completed_receipt(MemoryScopeErasureRequest request,
+                                           const ErasureCounts &counts, bool conversation_index) {
+    ErasureResult erasure;
+    erasure.counts = counts;
+    return {{std::move(request), std::move(erasure), true}, conversation_index};
+}
+
 JsonValue::Object counts_json(const ErasureCounts &counts) {
     return {{"records", std::to_string(counts.records_removed)},
             {"versions", std::to_string(counts.versions_removed)},
@@ -89,13 +110,60 @@ Result<bool> MemoryAgentService::State::restore_scope_forget(const EventEnvelope
     return true;
 }
 
+Result<MemoryScopeForgetStatus>
+MemoryAgentService::scope_forget_status(const PrincipalContext &principal,
+                                        const MemoryScopeForgetRequest &request,
+                                        const OperationContext &operation) const try {
+    if (!valid_request(request, operation))
+        return error(ErrorCode::InvalidArgument,
+                     "memory scope forget requires an exact authorized input");
+
+    const auto busy = [] {
+        auto result = error(ErrorCode::Unavailable, "memory scope forget state is busy");
+        result.retryable = true;
+        return result;
+    };
+    auto &s = *state_;
+    const std::unique_lock lifecycle(s.close_mutex, std::try_to_lock);
+    if (!lifecycle.owns_lock())
+        return busy();
+    const std::unique_lock serialize(s.commit_mutex, std::try_to_lock);
+    if (!serialize.owns_lock())
+        return busy();
+    {
+        const std::unique_lock lock(s.mutex, std::try_to_lock);
+        if (!lock.owns_lock())
+            return busy();
+        if (!s.initialized || s.closing)
+            return error(ErrorCode::InvalidState, "memory scope forget is unavailable");
+    }
+    if (auto active = check_operation(operation); !active)
+        return active.error();
+    const auto scope = intent_scope(request.scope, principal, operation.session);
+    if (!manage(principal, scope, operation.session))
+        return denied();
+    const auto found = s.scope_forgets.find(request.operation);
+    const auto key = memory_agent_support::scope_key(scope);
+    if (found == s.scope_forgets.end() || found->second.scope != key ||
+        found->second.identity != request_identity(principal, key, request.input_source))
+        return denied();
+    const auto &entry = found->second;
+    if (entry.completed)
+        return MemoryScopeForgetStatus{MemoryScopeForgetState::Complete,
+                                       completed_receipt({request.operation, scope},
+                                                         *entry.completed,
+                                                         entry.conversation_index)};
+    return MemoryScopeForgetStatus{
+        entry.durable ? MemoryScopeForgetState::Pending : MemoryScopeForgetState::Unconfirmed, {}};
+} catch (...) {
+    return error(ErrorCode::Unavailable, "memory scope forget state could not be read");
+}
+
 Result<MemoryScopeForgetReceipt>
 MemoryAgentService::forget_scope(const PrincipalContext &principal,
                                  const MemoryScopeForgetRequest &request,
                                  const OperationContext &operation, bool prepared_input) try {
-    if (request.operation.is_nil() || request.input_source.is_nil() || !operation.deadline ||
-        (request.scope != MemoryScopeKind::User && request.scope != MemoryScopeKind::Session) ||
-        (request.scope == MemoryScopeKind::Session && operation.session.is_nil()))
+    if (!valid_request(request, operation))
         return error(ErrorCode::InvalidArgument,
                      "memory scope forget requires an exact authorized input");
 
@@ -113,23 +181,15 @@ MemoryAgentService::forget_scope(const PrincipalContext &principal,
     if (!manage(principal, scope, operation.session))
         return denied();
     const auto key = memory_agent_support::scope_key(scope);
-    const auto fingerprint = canonical_json_digest(
-        JsonValue::Object{{"scope", key},
-                          {"tenant", principal.tenant_id.to_string()},
-                          {"user", principal.user_id.to_string()},
-                          {"input_source", request.input_source.to_string()}});
+    const auto fingerprint = request_identity(principal, key, request.input_source);
     const MemoryScopeErasureRequest storage_request{request.operation, scope};
     auto found = s.scope_forgets.find(request.operation);
     if (found != s.scope_forgets.end()) {
         const auto &entry = found->second;
         if (entry.scope != key || entry.identity != fingerprint)
             return denied();
-        if (entry.completed) {
-            ErasureResult erasure;
-            erasure.counts = *entry.completed;
-            return MemoryScopeForgetReceipt{{storage_request, std::move(erasure), true},
-                                            entry.conversation_index};
-        }
+        if (entry.completed)
+            return completed_receipt(storage_request, *entry.completed, entry.conversation_index);
     }
     if (!s.memory->supports_scope_erasure())
         return error(ErrorCode::UnsupportedCapability,
