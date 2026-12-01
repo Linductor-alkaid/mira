@@ -13,6 +13,7 @@ enum class Intent {
     Correct,
     CorrectReply,
     CorrectPrevious,
+    CorrectQuoted,
     Importance
 };
 
@@ -21,6 +22,7 @@ struct Command final {
     std::string_view key;
     std::string_view statement;
     double importance = 0.0;
+    std::string_view quote{};
 };
 
 struct CommandPhrase final {
@@ -33,11 +35,13 @@ constexpr std::array phrases{
     CommandPhrase{Intent::Correct, "纠正偏好"},
     CommandPhrase{Intent::CorrectReply, "纠正这条偏好"},
     CommandPhrase{Intent::CorrectPrevious, "纠正刚才的偏好"},
+    CommandPhrase{Intent::CorrectQuoted, "纠正之前的偏好"},
     CommandPhrase{Intent::Importance, "标记偏好重要性"},
     CommandPhrase{Intent::Remember, "remember preference"},
     CommandPhrase{Intent::Correct, "correct preference"},
     CommandPhrase{Intent::CorrectReply, "correct this preference"},
     CommandPhrase{Intent::CorrectPrevious, "correct the preference i just stated"},
+    CommandPhrase{Intent::CorrectQuoted, "correct the earlier preference"},
     CommandPhrase{Intent::Importance, "mark preference importance"},
 };
 
@@ -82,7 +86,8 @@ bool has_unicode_line_break(std::string_view text) {
 }
 
 bool references_preference(Intent intent) {
-    return intent == Intent::CorrectReply || intent == Intent::CorrectPrevious;
+    return intent == Intent::CorrectReply || intent == Intent::CorrectPrevious ||
+           intent == Intent::CorrectQuoted;
 }
 
 bool literal_preference_value(std::string_view value, std::string_view folded) {
@@ -129,6 +134,34 @@ std::optional<Command> reported_preference(std::string_view text) {
     return std::nullopt;
 }
 
+Result<std::optional<Command>> quoted_preference_correction(std::string_view argument) {
+    constexpr auto message = "an earlier preference needs an exact quote and a replacement value";
+    std::string_view opening = "\"";
+    std::string_view closing = "\"";
+    if (argument.starts_with("「")) {
+        opening = "「";
+        closing = "」";
+    }
+    if (!argument.starts_with(opening))
+        return intent_error(ErrorCode::InvalidArgument, message);
+    argument.remove_prefix(opening.size());
+    const auto end = argument.find(closing);
+    if (end == std::string_view::npos)
+        return intent_error(ErrorCode::InvalidArgument, message);
+    const auto quote = argument.substr(0, end);
+    auto replacement = trim_spaces(argument.substr(end + closing.size()));
+    if (replacement.starts_with(':'))
+        replacement.remove_prefix(1);
+    else if (replacement.starts_with("："))
+        replacement.remove_prefix(std::string_view{"："}.size());
+    else
+        return intent_error(ErrorCode::InvalidArgument, message);
+    replacement = trim_spaces(replacement);
+    if (trim_spaces(quote).empty() || replacement.empty())
+        return intent_error(ErrorCode::InvalidArgument, message);
+    return std::optional{Command{Intent::CorrectQuoted, {}, replacement, 0.0, quote}};
+}
+
 Result<std::optional<Command>> parse_command(std::string_view input) {
     auto text = trim_spaces(input);
     if (text.starts_with("请"))
@@ -142,8 +175,10 @@ Result<std::optional<Command>> parse_command(std::string_view input) {
             memory_normalize_claim_key(text.substr(0, phrase.prefix.size())) != phrase.prefix)
             continue;
         auto argument = text.substr(phrase.prefix.size());
+        const bool direct_quote = phrase.intent == Intent::CorrectQuoted &&
+                                  (argument.starts_with("「") || argument.starts_with('"'));
         if (!argument.empty() && !argument.starts_with(' ') && !argument.starts_with(':') &&
-            !argument.starts_with("："))
+            !argument.starts_with("：") && !direct_quote)
             continue;
         argument = trim_spaces(argument);
         if (argument.starts_with(':'))
@@ -159,6 +194,8 @@ Result<std::optional<Command>> parse_command(std::string_view input) {
                 !parse_json(to_json_string(JsonValue{std::string(argument)})))
                 return intent_error(ErrorCode::InvalidArgument,
                                     "a preference reference requires a single replacement value");
+            if (phrase.intent == Intent::CorrectQuoted)
+                return quoted_preference_correction(argument);
             return std::optional{Command{phrase.intent, {}, argument}};
         }
         const auto assignment = argument.find('=');
@@ -238,21 +275,34 @@ InteractionCoordinator::prepare_memory_intent(const PrincipalContext &principal,
             return std::optional<PreparedMemoryIntent>{};
         if (references_preference(parsed.value()->intent)) {
             const auto &frame = *work.value();
-            const auto *adjacent = parsed.value()->intent == Intent::CorrectPrevious &&
-                                           !frame.reply_to && frame.previous_input
-                                       ? &*frame.previous_input
-                                       : nullptr;
+            const auto &command = *parsed.value();
+            const Impl::MemoryWork::InputReference *matched = nullptr;
             const auto *reference = frame.reply_to ? &*frame.reply_to : nullptr;
-            if (adjacent)
-                reference = &adjacent->input_id;
-            if (!reference)
+            if (command.intent == Intent::CorrectQuoted) {
+                const auto quote_digest = digest_string(command.quote);
+                for (const auto &candidate : frame.recent_inputs) {
+                    if (candidate.digest != quote_digest ||
+                        (reference && candidate.input_id != *reference))
+                        continue;
+                    if (matched)
+                        return make_memory_error(MemoryDomainCode::VersionConflict,
+                                                 "preference quote matches multiple inputs");
+                    matched = &candidate;
+                }
+                reference = matched ? &matched->input_id : nullptr;
+            } else if (command.intent == Intent::CorrectPrevious && !reference &&
+                       !frame.recent_inputs.empty()) {
+                matched = &frame.recent_inputs.back();
+                reference = &matched->input_id;
+            }
+            if (!reference || reference->empty())
                 return intent_error(ErrorCode::NotFound,
                                     "preference correction needs an evidenced reference");
             const auto source = impl_->ledger->lookup(*reference);
             if (!source && source.error().code != ErrorCode::NotFound)
                 return source.error();
             if (!source || source.value().ingress_id.is_nil() ||
-                (adjacent && source.value().ingress_id != adjacent->ingress) ||
+                (matched && source.value().ingress_id != matched->ingress) ||
                 source.value().tenant_id != principal.tenant_id ||
                 source.value().user_id != principal.user_id ||
                 source.value().task_id != operation.task ||

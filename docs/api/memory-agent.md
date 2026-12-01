@@ -383,6 +383,7 @@ scope erase 与重开会清理关联提案 Artifact，包括已批准回执的�
 | 纠正 | `Please correct preference answer.style=详细` | `PreferenceIntentRequest`，含准确记录 ID 和版本 |
 | 回复纠正 | 回复原输入并发送 `请纠正这条偏好：详细` | `PreferenceIntentRequest`，使用原提案写入的记录 ID 和版本 |
 | 纠正刚才的偏好 | `请纠正刚才的偏好：详细` | `PreferenceIntentRequest`，使用紧邻输入的已应用偏好提案 |
+| 引用原话纠正 | `纠正之前的偏好「我更喜欢简洁的回复。」：详细` | `PreferenceIntentRequest`，使用原话对应的已应用偏好提案 |
 | 评价偏好的重要性 | `标记偏好重要性 answer.style=0.8` | `PreferenceImportanceIntent`，含输入 ID、记录版本和发言者的评价值 |
 
 也支持 `remember preference`、`correct preference`，中文前缀可带「请」。偏好属于
@@ -410,6 +411,12 @@ scope erase 与重开会清理关联提案 Artifact，包括已批准回执的�
 同一主体、会话和工作世代中紧邻的已接纳输入。上一条输入是普通对话或缺少可用提案时返回 `NotFound`。
 提案中的原版本已被替换时返回 `VersionConflict`。提供 `reply_to` 时按明确引用校验。见
 [DEC-200](../decisions/DEC-200-adjacent-preference-reference.md)。
+
+英文原话引用示例为 `correct the earlier preference "I prefer concise replies.": detailed`。
+引文按完整输入逐字匹配，包含原标点。窗口为同一工作世代内最近八条已接纳的前序输入。找不到
+匹配时返回 `NotFound`，同一引文反复出现时返回 `VersionConflict`。宿主可通过 `reply_to`
+限定到对应输入，输入仍须与引文匹配。已应用提案和目标版本继续按原证据复核。见
+[DEC-201](../decisions/DEC-201-quoted-preference-reference.md)。
 
 「忘掉偏好」「忘掉这条偏好」「忘掉当前会话记忆」及同类表达按普通对话路由，
 `prepare_memory_intent` 对这些输入返回空结果。见

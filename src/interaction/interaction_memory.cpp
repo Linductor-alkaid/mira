@@ -35,7 +35,6 @@ void InteractionCoordinator::Impl::stage_memory(const InputEnvelope &input,
         return;
     auto &work = memory_works[task.task_id];
     const bool acknowledged_previous = !work.status.suspended && !work.status.terminal;
-    work.previous_input.reset();
     work.prepared_importance.reset();
     work.status.suspended = true;
     work.status.job.reset();
@@ -70,21 +69,28 @@ void InteractionCoordinator::Impl::stage_memory(const InputEnvelope &input,
                current.value().environment_epoch == environment;
     };
     const auto &prior = work.binding;
-    if (acknowledged_previous && !input.reply_to && binding.input_source && prior.input_source &&
-        !work.input_id.empty() && prior.scopes == binding.scopes &&
+    if (acknowledged_previous && binding.input_source && prior.input_source &&
+        binding.input_source != prior.input_source && !work.input_id.empty() &&
+        prior.scopes == binding.scopes &&
         prior.principal.identity_version == binding.principal.identity_version &&
         prior.work.task_epoch == binding.work.task_epoch &&
-        prior.environment_epoch == binding.environment_epoch)
-        work.previous_input =
-            MemoryWork::InputReference{std::move(work.input_id), *prior.input_source};
+        prior.environment_epoch == binding.environment_epoch) {
+        if (work.recent_inputs.size() == kMaxMemoryIntentHistory)
+            work.recent_inputs.erase(work.recent_inputs.begin());
+        work.recent_inputs.push_back(
+            {std::move(work.input_id), *prior.input_source, work.input_digest});
+    } else {
+        work.recent_inputs.clear();
+    }
     work.input_id = binding.input_source && input.input_id.size() <= kMaxMemoryIntentInputIdBytes
                         ? input.input_id
                         : std::string{};
     work.input_digest = binding.input_source ? digest_string(input.content) : Sha256Digest{};
-    work.reply_to = binding.input_source && input.reply_to &&
-                            input.reply_to->size() <= kMaxMemoryIntentInputIdBytes
-                        ? input.reply_to
-                        : std::nullopt;
+    work.reply_to.reset();
+    // An unavailable explicit reference still takes precedence over implicit selection.
+    if (binding.input_source && input.reply_to)
+        work.reply_to = input.reply_to->size() <= kMaxMemoryIntentInputIdBytes ? *input.reply_to
+                                                                               : std::string{};
     work.binding = std::move(binding);
     try {
         auto staged = memory->stage_input(work.binding);
@@ -142,6 +148,7 @@ void InteractionCoordinator::Impl::settle_memory(TaskId task) {
     auto &work = found->second;
     work.status.terminal = true;
     work.status.suspended = true;
+    work.recent_inputs.clear();
     work.status.job.reset();
     work.status.error.reset();
     try {
@@ -180,6 +187,7 @@ void InteractionCoordinator::Impl::revoke_memory(TaskId task) {
     const auto found = memory_works.find(task);
     if (!memory || found == memory_works.end())
         return;
+    found->second.recent_inputs.clear();
     auto &status = found->second.status;
     status.suspended = true;
     status.terminal = true;

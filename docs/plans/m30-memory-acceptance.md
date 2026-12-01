@@ -39,7 +39,7 @@
 | 偏好记住、审批与版本化纠正 | M30-05 已交付部分 | [结构化偏好意图](#history-preference-intents)、[偏好审批、恢复与擦除测试](#history-preference) |
 | 逐记录擦除、宿主遗忘与重启回执 | M30-05 已交付部分 | [精确范围和版本擦除](#history-scoped-record-erasure)、[宿主遗忘和派生失效](#history-host-record-forget) |
 | User/Session 整范围擦除、重启回执与只读状态 | M30-05 存储与协调层 | [整范围擦除回执](#history-durable-scope-erasure)、[只读状态查询](#history-scope-forget-status)、[宿主擦除与对话分离](#history-autonomous-memory-erasure) |
-| 单条纠正与遗忘的目标解析及歧义 | M30-05 已交付部分 | [当前主张精确查找](#history-memory-intent-target)、[按回复定位已写入的偏好版本](#history-reply-preference-correction)、[按相邻输入定位刚才的偏好](#history-adjacent-preference-reference) |
+| 单条纠正与遗忘的目标解析及歧义 | M30-05 已交付部分 | [当前主张精确查找](#history-memory-intent-target)、[按回复定位已写入的偏好版本](#history-reply-preference-correction)、[按相邻输入定位刚才的偏好](#history-adjacent-preference-reference)、[跨轮引用近期原话](#history-quoted-preference-reference) |
 | Mira 自主选择任务，对话遗忘表达交由普通会话 | M30-05 已交付部分 | [会话判断和宿主数据治理](#history-autonomous-memory-erasure) |
 | 偏好提案准备与当前输入复核 | M30-05 已交付部分 | [按已接纳原文准备意图](#history-evidenced-preference-input)、[首次提交核对正文和目标版本](#history-prepared-preference-evidence)、[第一人称自述](#history-first-person-preference-evidence) |
 | 偏好召回的归属、参考语义与字节接纳 | M30-05 已交付部分 | [带归属的偏好参考](#history-advisory-preference-recall) |
@@ -639,6 +639,30 @@ ctest --test-dir build/asan -j 4 --output-on-failure \
 
 更开放的表达、跨多轮指代和其他记忆类型仍由 M30-05 跟踪。生产验证需要宿主保留当前任务的实际输入
 顺序及授权，由 Mira Maintainers 与宿主集成者按第 3 节补跑。
+
+<a id="history-quoted-preference-reference"></a>
+
+### 2026-12-01 跨轮引用近期偏好原话
+
+以 `9f49627` 加本增量验证 M30-05，依据
+[DEC-201](../decisions/DEC-201-quoted-preference-reference.md)。
+`mira_m30_preference_quote_test` 覆盖中英文跨轮引用、其他偏好和普通对话介入、重复原话、与引文冲突的
+回复标识、通过准确回复消歧、原版本冲突、八条输入的边界、原标点缺失、格式错误和未接纳输入造成的间隔。
+场景分别在启用和未启用恢复存储的宿主下执行，并回归原有相邻和明确回复路径。
+
+Linux Debug 全量 **220/220**，七项专项各连续复跑 **10/10**，ASan 专项 **6/6**。
+变更编译单元的 clang-tidy、格式、文档、SBOM、平台边界和架构检查通过。
+
+```bash
+ctest --test-dir build/debug -j 8 --output-on-failure
+ctest --test-dir build/debug -j 7 --output-on-failure --repeat until-fail:10 \
+  -R '^mira_(m30_(preference_(intent|quote|approval|security|recovery)|scope_forget)|m29_arbitration)_test$'
+ctest --test-dir build/asan -j 4 --output-on-failure \
+  -R '^mira_m30_(preference_(intent|quote|approval|security|recovery)|scope_forget)_test$'
+```
+
+释义、部分短语引用和其他记忆类型仍由 M30-05 跟踪。生产验收需要宿主实际输入顺序、回复标识和授权，
+由 Mira Maintainers 与宿主集成者按第 3 节补跑。
 
 ## 4. 历史验收记录
 
