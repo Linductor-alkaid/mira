@@ -13,7 +13,7 @@
 > 实验取舍接线依赖 [M37-02/03](m37-independent-agent-and-delegation.md#3-工作项与验收) 的个体状态与接纳回执。
 > 建议发布点：非发布物；[M33](m33-autonomy-and-interruption-budget.md)
 > 自主行为通道的接线前提
-> 更新日期：2026-12-01（按 DEC-196 修订注意力决策所有权，实现仍未开始）
+> 更新日期：2026-12-01（按 DEC-196 修订注意力决策所有权，按 DEC-202 增加会话安全边界，实现仍未开始）
 
 ## 1. 目标
 
@@ -124,6 +124,9 @@ struct TaskSpec final {
 判定是**纯函数**：同一 `(TaskState, 在途 operation 数)` → 同一结论；
 **只读**，不改变任务状态、不释放 lease、不推进 epoch。
 
+表中可中断性用于焦点切换。普通消息的接纳时机另由 M32-09 约束，即使当前状态允许
+切换焦点，会话也在当前模型调用或工具调用结算后才将消息加入上下文。
+
 ### 4.3 五阶段协议与失败处置
 
 | 阶段 | 前置条件 | 失败处置 |
@@ -228,7 +231,7 @@ struct TaskCheckpoint final {
 
 ### 6.2 退出条件
 
-- [ ] `M32-01`–`M32-08` 全部工作项完成并勾选。
+- [ ] `M32-01`–`M32-09` 全部工作项完成并勾选。
 - [ ] `M32-G1`–`M32-G8` 全部通过，测试文件与 label 就位。
 - [ ] CI 24/24 全绿（linux gcc/clang × Debug/Release、windows Debug/Release、
       android arm64/x86_64 NDK 交叉、sanitizers ASAN/TSAN/UBSAN、quality）。
@@ -260,6 +263,10 @@ struct TaskCheckpoint final {
 - [ ] `M32-07` IVA 测试矩阵：`tests/m32/` 五组用例（§6.1），label `integration;m32`。
 - [ ] `M32-08` 文档同步：API 手册新页、术语表、总计划索引、事件面说明、
       DEC-071 状态回填。
+- [ ] `M32-09` 按 [DEC-202](../decisions/DEC-202-outward-and-task-conversations.md)
+      接通会话安全边界。复用 M29 排队和插话路径，在一次模型请求、一次工具调用或连续动作
+      结算之后、下一单元或终态准入之前接纳消息。工作项完成须通过
+      [会话设计 §5](../design/outward-and-task-conversations.md#5-实现验收) 的顺序、恢复、并发及接管用例。
 
 ## 8. 风险与阻塞
 

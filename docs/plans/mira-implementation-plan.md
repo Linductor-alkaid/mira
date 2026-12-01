@@ -535,7 +535,7 @@ M5/M6 的交付项（本地 OCR/检测/任务 ONNX 感知、连续轨迹与摇�
 | [M31](m31-capacity-admission-and-archival-recovery.md) | 容量准入、自动归档与可恢复清理（[DEC-069](../decisions/DEC-069-bounded-capacity-and-forgetting-lifecycle.md)：分层容量预算与主体份额、四层遗忘与冻结淘汰序、保护集合、会话退出生命周期与归档资格、跨存储可证明回收、周期清扫宿主、部署档位数值冻结；[Issue #111](https://github.com/Linductor-alkaid/mira/issues/111) §6） | M28 关闭（**已满足**）；M30 关闭（**未满足**）；DEC-069 数值档位冻结；[`EXE-20261028-001`](../executor_feedback/ledger.md) 临时边界确定 | 部署档位与有限容量契约的冻结锚点（非发布物） | Planned |
 | [M32](m32-attention-focus-and-safe-switch.md) | 注意力焦点与安全切换。按 Mira 当前状态统一排序已接委托和自主工作，来源保留用于审计。复用 DEC-071 的可中断性、五阶段切换、租约、检查点及失败回滚，排序与控制边界按 DEC-196 | M28/M29 机制已交付；M37-02/03 提供状态与决定回执供实验接线 | M33 主动接纳与安全切换前提 | Planned |
 | [M33](m33-autonomy-and-interruption-budget.md) | Mira 主动决定接纳和独立输出、接触范围、常驻授权、资源和接触节流、跨重启恢复义务及自主目标 | DEC-072 机制范围按 DEC-196 修订；生产联验依赖 M30 派发、M32 和 M37-02/03 | 主动社会行动的机制前提 | Planned |
-| [M37](m37-independent-agent-and-delegation.md) | 独立个体决策、委托及社交经济实验。迁移已有文本、控制、人格、记忆与预算入口 | M28/M29 基础可复用；状态与委托先于 M32/M33 实验接线；综合验收消费 M30～M33 | 隔离实验与参考宿主，后续按通道接入生产 | In Progress |
+| [M37](m37-independent-agent-and-delegation.md) | 独立个体决策、委托及社交经济实验。[DEC-202](../decisions/DEC-202-outward-and-task-conversations.md) 冻结对外会话、任务会话、执行中接纳和按轮上下文调节 | M28/M29 基础可复用；状态与委托先于 M32/M33 实验接线；综合验收消费 M30～M33 | 隔离实验与参考宿主，后续按通道接入生产 | In Progress |
 
 ### 4.1 当前状态复核与后续入口（2026-09-09）
 
