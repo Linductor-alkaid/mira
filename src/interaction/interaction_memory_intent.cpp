@@ -5,7 +5,7 @@
 
 namespace mira {
 namespace {
-enum class Intent { Remember, Correct, Importance };
+enum class Intent { Remember, Correct, CorrectReply, Importance };
 
 struct Command final {
     Intent intent;
@@ -22,9 +22,11 @@ struct CommandPhrase final {
 constexpr std::array phrases{
     CommandPhrase{Intent::Remember, "记住偏好"},
     CommandPhrase{Intent::Correct, "纠正偏好"},
+    CommandPhrase{Intent::CorrectReply, "纠正这条偏好"},
     CommandPhrase{Intent::Importance, "标记偏好重要性"},
     CommandPhrase{Intent::Remember, "remember preference"},
     CommandPhrase{Intent::Correct, "correct preference"},
+    CommandPhrase{Intent::CorrectReply, "correct this preference"},
     CommandPhrase{Intent::Importance, "mark preference importance"},
 };
 
@@ -68,6 +70,16 @@ Result<std::optional<Command>> parse_command(std::string_view input) {
         const bool single_line = std::ranges::none_of(argument, [](char character) {
             return static_cast<unsigned char>(character) < ' ' || character == '\x7f';
         });
+        if (phrase.intent == Intent::CorrectReply) {
+            if (argument.empty() || !single_line ||
+                argument.find("\xc2\x85") != std::string_view::npos ||
+                argument.find("\xe2\x80\xa8") != std::string_view::npos ||
+                argument.find("\xe2\x80\xa9") != std::string_view::npos ||
+                !parse_json(to_json_string(JsonValue{std::string(argument)})))
+                return intent_error(ErrorCode::InvalidArgument,
+                                    "a preference reply requires a single replacement value");
+            return std::optional{Command{phrase.intent, {}, argument}};
+        }
         const auto assignment = argument.find('=');
         const auto key = trim_spaces(argument.substr(0, assignment));
         if (key.empty() || !std::ranges::all_of(key, key_character) || !single_line)
@@ -91,12 +103,6 @@ Result<std::optional<Command>> parse_command(std::string_view input) {
     return std::optional<Command>{};
 }
 
-Id128 prepared_id(ControlIngressId source) {
-    const auto digest = digest_string("mira.interaction.memory-input.v1/" + source.to_string());
-    std::array<std::uint8_t, 16> bytes{};
-    std::copy_n(digest.bytes.begin(), bytes.size(), bytes.begin());
-    return Id128{bytes};
-}
 } // namespace
 
 Result<InteractionCoordinator::Impl::MemoryWork *>
@@ -133,6 +139,8 @@ InteractionCoordinator::prepare_memory_intent(const PrincipalContext &principal,
 
     std::shared_ptr<MemoryAgentService> service;
     std::uint64_t revision = 0;
+    std::optional<ControlIngressId> reply_source;
+    const auto parsed = parse_command(text);
     const auto content = digest_string(text);
     {
         const std::lock_guard lock(impl_->submit_mutex);
@@ -143,22 +151,42 @@ InteractionCoordinator::prepare_memory_intent(const PrincipalContext &principal,
             return intent_error(ErrorCode::PermissionDenied, "memory input is unavailable");
         if (work.value()->prepared_importance)
             return std::optional{PreparedMemoryIntent{*work.value()->prepared_importance}};
+        if (!parsed)
+            return parsed.error();
+        if (!parsed.value())
+            return std::optional<PreparedMemoryIntent>{};
+        if (parsed.value()->intent == Intent::CorrectReply) {
+            if (!work.value()->reply_to)
+                return intent_error(ErrorCode::NotFound,
+                                    "preference reply needs an exact reference");
+            const auto source = impl_->ledger->lookup(*work.value()->reply_to);
+            if (!source && source.error().code != ErrorCode::NotFound)
+                return source.error();
+            if (!source || source.value().ingress_id.is_nil() ||
+                source.value().tenant_id != principal.tenant_id ||
+                source.value().user_id != principal.user_id ||
+                source.value().task_id != operation.task ||
+                source.value().session_id != operation.session ||
+                source.value().stage == InputStage::Accepted ||
+                source.value().stage == InputStage::Rejected)
+                return intent_error(ErrorCode::NotFound, "referenced input is unavailable");
+            const auto delivery = source.value().delivery;
+            // Without recovery stores, only the applied proposal's source proves delivery.
+            if (delivery != InputDeliveryState::Delivered &&
+                (impl_->artifacts || delivery != InputDeliveryState::NotDispatched))
+                return intent_error(ErrorCode::NotFound, "referenced input is unavailable");
+            reply_source = source.value().ingress_id;
+        }
         revision = work.value()->revision;
         service = impl_->memory;
     }
 
-    const auto parsed = parse_command(text);
-    if (!parsed)
-        return parsed.error();
-    if (!parsed.value())
-        return std::optional<PreparedMemoryIntent>{};
     const auto &command = *parsed.value();
     if (command.intent != Intent::Importance) {
         const auto intent = command.intent == Intent::Remember ? PreferenceIntent::Remember
                                                                : PreferenceIntent::Correct;
-        auto prepared =
-            service->prepare_preference_intent(principal, intent, MutationId{prepared_id(ingress)},
-                                               command.statement, ingress, operation);
+        auto prepared = service->prepare_preference_intent(
+            principal, intent, std::string(command.statement), ingress, operation, reply_source);
         if (!prepared)
             return prepared.error();
         return std::optional{PreparedMemoryIntent{std::move(prepared).value()}};

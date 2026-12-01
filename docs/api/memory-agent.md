@@ -380,6 +380,7 @@ scope erase 与重开会清理关联提案 Artifact，包括已批准回执的�
 | --- | --- | --- |
 | 记住 | `请记住偏好：answer.style=简洁` | `PreferenceIntentRequest`，走既有审批 |
 | 纠正 | `Please correct preference answer.style=详细` | `PreferenceIntentRequest`，含准确记录 ID 和版本 |
+| 回复纠正 | 回复原输入并发送 `请纠正这条偏好：详细` | `PreferenceIntentRequest`，使用原提案写入的记录 ID 和版本 |
 | 评价偏好的重要性 | `标记偏好重要性 answer.style=0.8` | `PreferenceImportanceIntent`，含输入 ID、记录版本和发言者的评价值 |
 
 也支持 `remember preference`、`correct preference`，中文前缀可带「请」。偏好属于
@@ -390,6 +391,13 @@ scope erase 与重开会清理关联提案 Artifact，包括已批准回执的�
 指定键查不到当前记录时返回 `NotFound`，多个匹配时返回 `VersionConflict`。对于已经登记
 的提案，持原请求与当前授权可重试，见 [DEC-197](../decisions/DEC-197-prepared-preference-evidence.md)。
 偏好重要性的评价参与后续价值计算。Mira 根据自身目标、承诺和处境决定如何使用该信息。
+
+回复纠正也支持 `correct this preference: detailed`。宿主在 `InputEnvelope::reply_to` 指定
+原输入 ID。原输入须已确认投递，且与当前回复同租户、同主体、同任务、同会话。找不到已应用、
+带来源证据的原提案时返回 `NotFound`。宿主未启用恢复存储时，以匹配的已应用提案确认投递。
+原提案的证据仍在保留窗口内而记录版本已被替换时，返回 `VersionConflict`。
+缺少来源证据的旧提案仍可按明确偏好键发起纠正。见
+[DEC-198](../decisions/DEC-198-reply-referenced-preference-correction.md)。
 
 「忘掉偏好」「忘掉这条偏好」「忘掉当前会话记忆」及同类表达按普通对话路由，
 `prepare_memory_intent` 对这些输入返回空结果。见

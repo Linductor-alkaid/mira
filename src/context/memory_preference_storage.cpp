@@ -38,8 +38,9 @@ Result<void> MemoryAgentService::State::append_preference(const char *type,
     return *preference_fence;
 }
 
-Result<PreferenceProposal> MemoryAgentService::State::read_preference(const PreferenceEntry &entry,
-                                                                      bool for_erasure) const {
+Result<PreferenceProposal>
+MemoryAgentService::State::read_preference(const PreferenceEntry &entry, bool for_erasure,
+                                           std::optional<ControlIngressId> expected_source) const {
     auto result = entry.proposal;
     if (closed(result.state))
         return result;
@@ -70,6 +71,11 @@ Result<PreferenceProposal> MemoryAgentService::State::read_preference(const Pref
         *id != result.id.to_string() || !statement || statement->size() > 4096 ||
         !memory_claim_key(*statement).keyed)
         return error(ErrorCode::DataLoss, "preference artifact is malformed");
+    if (expected_source) {
+        const auto *source = field(parsed.value(), "input_source_digest");
+        if (!source || *source != preference_source_digest(*expected_source).to_string())
+            return error(ErrorCode::NotFound, "referenced preference evidence is unavailable");
+    }
     result.statement = *statement;
     if (const auto *previous = parsed.value().find("previous")) {
         auto record = memory_record_from_json(*previous);

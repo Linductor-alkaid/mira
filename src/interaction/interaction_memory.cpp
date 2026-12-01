@@ -68,6 +68,9 @@ void InteractionCoordinator::Impl::stage_memory(const InputEnvelope &input,
                current.value().environment_epoch == environment;
     };
     work.input_digest = binding.input_source ? digest_string(input.content) : Sha256Digest{};
+    work.reply_to = binding.input_source && input.reply_to && input.reply_to->size() <= 256
+                        ? input.reply_to
+                        : std::nullopt;
     work.binding = std::move(binding);
     try {
         auto staged = memory->stage_input(work.binding);

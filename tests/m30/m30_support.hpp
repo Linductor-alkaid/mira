@@ -3,12 +3,15 @@
 #include "m28/m28_support.hpp"
 #include "support/m36_support.hpp"
 
+#include <mira/task_checkpoint.hpp>
+
 #include <atomic>
 
 namespace mira::testing {
 class InteractionMemoryFixture final {
   public:
-    InteractionMemoryFixture(MemoryAgentProcessor processor = {}, MemoryAgentConfig config = {}) {
+    InteractionMemoryFixture(MemoryAgentProcessor processor = {}, MemoryAgentConfig config = {},
+                             bool track_delivery = false) {
         if (!runtime.initialize())
             std::abort();
         service =
@@ -17,6 +20,9 @@ class InteractionMemoryFixture final {
         coordinator = std::make_unique<InteractionCoordinator>(CoordinatorConfig{}, runtime,
                                                                storage.executor);
         coordinator->set_event_store(storage.events, storage.runtime);
+        if (track_delivery)
+            coordinator->set_recovery_stores(config.artifacts,
+                                             std::make_shared<MemoryCheckpointStore>());
         coordinator->set_environment_provider([]() -> Result<std::shared_ptr<IEnvironment>> {
             return std::shared_ptr<IEnvironment>{std::make_shared<test::FakeEnvironment>()};
         });

@@ -27,6 +27,9 @@ template <typename Id> Id identity(std::string_view domain, MutationId request) 
     std::copy_n(digest.bytes.begin(), bytes.size(), bytes.begin());
     return Id{Id128{bytes}};
 }
+inline Sha256Digest preference_source_digest(ControlIngressId source) {
+    return digest_string("mira.interaction.memory-source.v1/" + source.to_string());
+}
 inline Result<void> check_operation(const OperationContext &operation) {
     if (operation.cancelled())
         return error(ErrorCode::Cancelled, "memory intent was cancelled");

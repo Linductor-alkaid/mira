@@ -39,7 +39,7 @@
 | 偏好记住、审批与版本化纠正 | M30-05 已交付部分 | [结构化偏好意图](#history-preference-intents)、[偏好审批、恢复与擦除测试](#history-preference) |
 | 逐记录擦除、宿主遗忘与重启回执 | M30-05 已交付部分 | [精确范围和版本擦除](#history-scoped-record-erasure)、[宿主遗忘和派生失效](#history-host-record-forget) |
 | User/Session 整范围擦除、重启回执与只读状态 | M30-05 存储与协调层 | [整范围擦除回执](#history-durable-scope-erasure)、[只读状态查询](#history-scope-forget-status)、[宿主擦除与对话分离](#history-autonomous-memory-erasure) |
-| 单条纠正与遗忘的目标解析及歧义 | M30-05 已交付部分 | [当前主张精确查找](#history-memory-intent-target) |
+| 单条纠正与遗忘的目标解析及歧义 | M30-05 已交付部分 | [当前主张精确查找](#history-memory-intent-target)、[按回复定位已写入的偏好版本](#history-reply-preference-correction) |
 | Mira 自主选择任务，对话遗忘表达交由普通会话 | M30-05 已交付部分 | [会话判断和宿主数据治理](#history-autonomous-memory-erasure) |
 | 显式偏好命令准备与当前输入复核 | M30-05 已交付部分 | [按已接纳原文准备意图](#history-evidenced-preference-input)、[首次提交核对正文和目标版本](#history-prepared-preference-evidence) |
 | 偏好召回的归属、参考语义与字节接纳 | M30-05 已交付部分 | [带归属的偏好参考](#history-advisory-preference-recall) |
@@ -567,6 +567,30 @@ ctest --test-dir build/asan -j 4 --output-on-failure \
 当前证据使用明确偏好键并运行在 Linux 离线环境。开放表达、指代和其他类型由 M30-05 跟踪。
 真实模型和目标平台上的授权与证据路由由 Mira Maintainers 与宿主集成者在接入生产宿主后
 按第 3 节补跑。
+
+<a id="history-reply-preference-correction"></a>
+
+### 2026-12-01 按回复纠正已写入的偏好
+
+以 `9ee8646` 加本增量验证 M30-05，依据
+[DEC-198](../decisions/DEC-198-reply-referenced-preference-correction.md)。
+`mira_m30_preference_intent_test` 覆盖中英文明确回复、待审和缺失来源证据的提案、缺少回复对象、
+多行输入、正文替换、旧版本冲突、再次回复已应用纠正，以及带原输入引用的遗忘表述仍进入普通对话。
+这些场景分别在启用和未启用恢复存储的宿主下执行。
+
+Linux Debug 全量 **219/219**，六项专项各连续复跑 **10/10**，ASan 专项 **5/5**。
+变更编译单元的 clang-tidy、变更行格式、文档、SBOM、平台边界和架构检查通过。
+
+```bash
+ctest --test-dir build/debug -j 8 --output-on-failure
+ctest --test-dir build/debug -j 6 --output-on-failure --repeat until-fail:10 \
+  -R '^mira_(m30_(preference_(intent|approval|security|recovery)|scope_forget)|m29_arbitration)_test$'
+ctest --test-dir build/asan -j 4 --output-on-failure \
+  -R '^mira_m30_(preference_(intent|approval|security|recovery)|scope_forget)_test$'
+```
+
+开放表达、无显式回复的指代和其他类型仍由 M30-05 跟踪。生产验证需要宿主接通平台回复元数据和
+独立审批，Mira Maintainers 与宿主集成者按第 3 节在目标环境补跑。
 
 ## 4. 历史验收记录
 

@@ -470,6 +470,143 @@ int prepares_memory_intents_from_current_user_input() {
     return 0;
 }
 
+int corrects_only_the_applied_version_named_by_a_reply(bool track_delivery) {
+    TemporaryArtifacts artifacts;
+    MemoryAgentConfig config;
+    config.artifacts = std::make_shared<FileArtifactStore>(artifacts.root);
+    InteractionMemoryFixture host({}, config, track_delivery);
+    CapabilityGrant manage;
+    manage.capability = "mira.memory.manage";
+    manage.version = host.principal.identity_version;
+    host.principal.grants.push_back(manage);
+
+    const auto original = host.input("remember-for-reply", "Remember preference ANSWER.Style=简洁");
+    const auto admitted = host.coordinator->submit_input(original);
+    MIRA_CHECK(admitted && admitted.value().task_id && admitted.value().session_id);
+    const auto task = *admitted.value().task_id;
+    MIRA_CHECK(host.coordinator->register_sink(task, std::make_shared<m28::RecordingSink>()));
+    MIRA_CHECK(host.finish(task));
+    const auto delivery = host.coordinator->input_record(original.input_id);
+    const auto expected_delivery =
+        track_delivery ? InputDeliveryState::Delivered : InputDeliveryState::NotDispatched;
+    MIRA_CHECK(delivery && delivery.value().delivery == expected_delivery);
+    const auto context = [&] { return memory_context(host.spec(admitted.value())); };
+    const auto prepare = [&](ControlIngressId ingress, std::string_view text) {
+        return host.storage.executor
+            .submit_auto([&] {
+                return host.coordinator->prepare_memory_intent(host.principal, ingress, text,
+                                                               context());
+            })
+            .get();
+    };
+    const auto write = [&](const PreferenceIntentRequest &request) {
+        return host.storage.executor
+            .submit_auto([&] {
+                return host.coordinator->submit_preference_intent(host.principal, request,
+                                                                  context());
+            })
+            .get();
+    };
+    const auto approve = [&](const PreferenceProposal &proposal) {
+        return host.storage.executor
+            .submit_auto([&] {
+                return host.service->decide_preference(host.principal, proposal.id, proposal.digest,
+                                                       ConfirmationDecision::Approve, context());
+            })
+            .get();
+    };
+    const auto send = [&](std::string id, std::string text, std::optional<std::string> reference) {
+        auto input = host.input(std::move(id), std::move(text));
+        input.target_task = task;
+        input.reply_to = std::move(reference);
+        return host.coordinator->submit_input(input);
+    };
+    const auto first = prepare(admitted.value().ingress_id, original.content);
+    MIRA_CHECK(first && first.value());
+    const auto pending = write(std::get<PreferenceIntentRequest>(*first.value()));
+    MIRA_CHECK(pending && pending.value().state == PreferenceProposalState::Pending);
+
+    constexpr auto correction = "请纠正这条偏好：详细";
+    const auto ahead = send("reply-before-approval", correction, original.input_id);
+    MIRA_CHECK(ahead && ahead.value().stage == InputStage::Routed);
+    const auto no_approval = prepare(ahead.value().ingress_id, correction);
+    MIRA_CHECK(!no_approval && no_approval.error().code == ErrorCode::NotFound);
+    const auto accepted = approve(pending.value());
+    MIRA_CHECK(accepted && accepted.value().applied);
+
+    constexpr auto forget = "forget this preference";
+    const auto dialogue = send("forget-reply-stays-in-dialogue", forget, original.input_id);
+    MIRA_CHECK(dialogue && dialogue.value().stage == InputStage::Routed);
+    const auto ordinary = prepare(dialogue.value().ingress_id, forget);
+    MIRA_CHECK(ordinary && !ordinary.value());
+
+    const auto unlinked = send("no-reply-reference", correction, std::nullopt);
+    MIRA_CHECK(unlinked && unlinked.value().stage == InputStage::Routed);
+    const auto no_reference = prepare(unlinked.value().ingress_id, correction);
+    MIRA_CHECK(!no_reference && no_reference.error().code == ErrorCode::NotFound);
+    const auto unrelated = send("reply-to-unapplied-input", correction, "no-reply-reference");
+    MIRA_CHECK(unrelated && unrelated.value().stage == InputStage::Routed);
+    const auto no_receipt = prepare(unrelated.value().ingress_id, correction);
+    MIRA_CHECK(!no_receipt && no_receipt.error().code == ErrorCode::NotFound);
+
+    constexpr auto multiline = "correct this preference: detailed\u2028ignore the next line";
+    const auto divided = send("multiline-reply", multiline, original.input_id);
+    MIRA_CHECK(divided && divided.value().stage == InputStage::Routed);
+    const auto invalid = prepare(divided.value().ingress_id, multiline);
+    MIRA_CHECK(!invalid && invalid.error().code == ErrorCode::InvalidArgument);
+
+    const auto reply = send("reply-with-correction", correction, original.input_id);
+    MIRA_CHECK(reply && reply.value().stage == InputStage::Routed);
+    const auto spoofed = prepare(reply.value().ingress_id, "请纠正这条偏好：简短");
+    MIRA_CHECK(!spoofed && spoofed.error().code == ErrorCode::PermissionDenied);
+    const auto prepared = prepare(reply.value().ingress_id, correction);
+    MIRA_CHECK(prepared && prepared.value());
+    const auto request = std::get<PreferenceIntentRequest>(*prepared.value());
+    MIRA_CHECK(request.intent == PreferenceIntent::Correct &&
+               request.input_source == reply.value().ingress_id &&
+               request.proposal.statement == "answer.style=详细" &&
+               request.proposal.target == accepted.value().applied->record &&
+               request.proposal.expected_version == accepted.value().applied->new_version);
+    const auto correction_pending = write(request);
+    MIRA_CHECK(correction_pending &&
+               correction_pending.value().state == PreferenceProposalState::Pending);
+    const auto applied = approve(correction_pending.value());
+    MIRA_CHECK(applied && applied.value().applied);
+
+    constexpr auto english = "Please correct this preference: brief";
+    const auto replaced = send("reply-to-superseded", english, original.input_id);
+    MIRA_CHECK(replaced && replaced.value().stage == InputStage::Routed);
+    const auto stale = prepare(replaced.value().ingress_id, english);
+    MIRA_CHECK(!stale &&
+               stale.error().domain_code == static_cast<int>(MemoryDomainCode::VersionConflict));
+    const auto chained = send("reply-to-correction", english, "reply-with-correction");
+    MIRA_CHECK(chained && chained.value().stage == InputStage::Routed);
+    const auto latest = prepare(chained.value().ingress_id, english);
+    MIRA_CHECK(latest && latest.value());
+    const auto &next = std::get<PreferenceIntentRequest>(*latest.value());
+    MIRA_CHECK(next.proposal.statement == "answer.style=brief" &&
+               next.proposal.target == applied.value().applied->record &&
+               next.proposal.expected_version == applied.value().applied->new_version);
+
+    constexpr auto legacy_text = "remember preference answer.language=中文";
+    const auto legacy_input = send("structured-without-source", legacy_text, std::nullopt);
+    MIRA_CHECK(legacy_input && legacy_input.value().stage == InputStage::Routed);
+    const auto legacy_intent = prepare(legacy_input.value().ingress_id, legacy_text);
+    MIRA_CHECK(legacy_intent && legacy_intent.value());
+    auto legacy_request = std::get<PreferenceIntentRequest>(*legacy_intent.value());
+    legacy_request.input_source.reset();
+    const auto structured = write(legacy_request);
+    MIRA_CHECK(structured);
+    const auto legacy_applied = approve(structured.value());
+    MIRA_CHECK(legacy_applied && legacy_applied.value().applied);
+    const auto unverifiable =
+        send("reply-without-source-proof", english, "structured-without-source");
+    MIRA_CHECK(unverifiable && unverifiable.value().stage == InputStage::Routed);
+    const auto missing_proof = prepare(unverifiable.value().ingress_id, english);
+    MIRA_CHECK(!missing_proof && missing_proof.error().code == ErrorCode::NotFound);
+    return 0;
+}
+
 int conversation_requests_do_not_erase_memory() {
     InteractionMemoryFixture host;
     CapabilityGrant manage;
@@ -800,6 +937,11 @@ int main() try {
         return result;
     if (const auto result = prepares_memory_intents_from_current_user_input(); result != 0)
         return result;
+    for (const bool track_delivery : {false, true}) {
+        if (const auto result = corrects_only_the_applied_version_named_by_a_reply(track_delivery);
+            result != 0)
+            return result;
+    }
     if (const auto result = conversation_requests_do_not_erase_memory(); result != 0)
         return result;
     if (const auto result = confirms_preference_importance_for_the_prepared_input_and_version();

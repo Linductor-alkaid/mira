@@ -4,6 +4,10 @@
 namespace mira {
 using namespace memory_preference;
 namespace {
+MutationId preference_input_id(ControlIngressId source) {
+    return identity<MutationId>("mira.interaction.memory-input.v1/", MutationId{source.value});
+}
+
 Result<std::optional<MemoryRecord>> current_claim(IMemory &memory, const MemoryScope &scope,
                                                   const std::string &statement,
                                                   const OperationContext &operation) {
@@ -59,8 +63,9 @@ Result<void> precondition(IMemory &memory, const PreferenceProposal &proposal,
 } // namespace
 
 Result<PreferenceIntentRequest> MemoryAgentService::prepare_preference_intent(
-    const PrincipalContext &principal, PreferenceIntent intent, MutationId id,
-    std::string_view statement, ControlIngressId source, const OperationContext &operation) const {
+    const PrincipalContext &principal, PreferenceIntent intent, std::string statement,
+    ControlIngressId source, const OperationContext &operation,
+    std::optional<ControlIngressId> reply_source) const {
     auto &s = *state_;
     const std::lock_guard lifecycle(s.close_mutex);
     const std::lock_guard serialize(s.commit_mutex);
@@ -73,6 +78,36 @@ Result<PreferenceIntentRequest> MemoryAgentService::prepare_preference_intent(
     if (binding.value().input_source != source)
         return error(ErrorCode::InvalidState, "memory intent input was replaced");
 
+    std::optional<MemoryIntentTarget> referenced;
+    if (reply_source) {
+        if (auto ready = s.preference_available(operation); !ready)
+            return ready.error();
+        if (s.record_forget_holds.contains(memory_agent_support::scope_key(scope)))
+            return make_memory_error(MemoryDomainCode::ErasurePending,
+                                     "memory scope is awaiting record forget");
+        const auto entry = s.preference_entries.find(preference_input_id(*reply_source));
+        if (entry == s.preference_entries.end() || !owner(entry->second.owner, principal) ||
+            entry->second.proposal.scope != scope ||
+            entry->second.proposal.state != PreferenceProposalState::Applied ||
+            !entry->second.proposal.applied)
+            return error(ErrorCode::NotFound, "referenced preference evidence is unavailable");
+        const auto proof = s.read_preference(entry->second, false, reply_source);
+        if (!proof)
+            return proof.error();
+        if (auto active = check_operation(operation); !active)
+            return active.error();
+        if (!manage(principal, scope) || !memory_agent_support::request_current(binding.value()))
+            return error(ErrorCode::PermissionDenied, "memory intent target is unavailable");
+        if (proof.value().statement.empty())
+            return error(ErrorCode::NotFound, "referenced preference evidence is unavailable");
+        statement = memory_claim_key(proof.value().statement).key + '=' + statement;
+        if (statement.size() > 4096)
+            return error(ErrorCode::InvalidArgument, "referenced preference exceeds its bound");
+        const auto &applied = *proof.value().applied;
+        referenced = MemoryIntentTarget{applied.record, applied.new_version};
+    }
+
+    const auto id = preference_input_id(source);
     std::optional<State::PreparedPreference> prepared;
     {
         const std::lock_guard lock(s.mutex);
@@ -92,6 +127,10 @@ Result<PreferenceIntentRequest> MemoryAgentService::prepare_preference_intent(
                                                      MemoryKind::Preference, key, operation);
             if (!target)
                 return target.error();
+            if (referenced && (!target.value() || target.value()->record != referenced->record ||
+                               target.value()->version != referenced->version))
+                return make_memory_error(MemoryDomainCode::VersionConflict,
+                                         "referenced preference version is no longer current");
             if (!target.value())
                 return error(ErrorCode::NotFound, "no current preference matches the memory input");
             prepared->target = target.value();
@@ -101,7 +140,7 @@ Result<PreferenceIntentRequest> MemoryAgentService::prepare_preference_intent(
             return error(ErrorCode::InvalidState, "memory agent is closing");
         s.works.at(operation.task).prepared_preference = prepared;
     }
-    PreferenceProposalRequest request{id, std::string(statement), {}, {}};
+    PreferenceProposalRequest request{id, std::move(statement), {}, {}};
     if (prepared->target) {
         request.target = prepared->target->record;
         request.expected_version = prepared->target->version;
@@ -264,6 +303,9 @@ MemoryAgentService::State::propose_preference(PreferenceProposalRequest request,
     JsonValue::Object body{{"schema", "mira.memory-agent.preference.v1"},
                            {"id", request.id.to_string()},
                            {"statement", request.statement}};
+    if (intent && intent->input_source)
+        body.emplace_back("input_source_digest",
+                          preference_source_digest(*intent->input_source).to_string());
     if (previous.value())
         body.emplace_back("previous", memory_record_to_json(*previous.value()));
     if (!no_change)

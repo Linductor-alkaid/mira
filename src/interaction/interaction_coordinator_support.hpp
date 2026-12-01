@@ -216,6 +216,7 @@ class InteractionCoordinator::Impl final {
         std::uint64_t revision = 0;
         MemoryLifecycleStatus status;
         Sha256Digest input_digest;
+        std::optional<std::string> reply_to;
         std::optional<PreferenceImportanceIntent> prepared_importance;
     };
     // Caller holds submit_mutex.

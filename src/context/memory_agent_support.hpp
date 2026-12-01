@@ -174,8 +174,9 @@ struct MemoryAgentService::State final : std::enable_shared_from_this<State> {
     [[nodiscard]] Result<void> append_preference(const char *, JsonValue::Object,
                                                  EventId = EventId{});
     [[nodiscard]] Result<bool> restore_preference(const EventEnvelope &);
-    [[nodiscard]] Result<PreferenceProposal> read_preference(const PreferenceEntry &,
-                                                             bool for_erasure = false) const;
+    [[nodiscard]] Result<PreferenceProposal>
+    read_preference(const PreferenceEntry &, bool for_erasure = false,
+                    std::optional<ControlIngressId> expected_source = std::nullopt) const;
     [[nodiscard]] Result<void> erase_preference_bodies(const std::string &, bool privacy);
     [[nodiscard]] Result<void> invalidate_preference_proposals(const MemoryScope &);
     [[nodiscard]] Result<void> clean_preference_bodies();
