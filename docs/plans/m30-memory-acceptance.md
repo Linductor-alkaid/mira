@@ -37,7 +37,7 @@
 | --- | --- | --- |
 | 实施细则、主体绑定、低权限候选准入 | M30-01 / M30-02 / M30-04 | [生命周期](#history-lifecycle)、[实施细则与 scoped Record](#history-record-cursors)，以及 [M36 机制验收](m36-memory-agent-context-integration.md) |
 | 偏好记住、审批与版本化纠正 | M30-05 已交付部分 | [结构化偏好意图](#history-preference-intents)、[偏好审批、恢复与擦除测试](#history-preference) |
-| 逐记录擦除、宿主遗忘与重启回执 | M30-05 已交付部分 | [精确范围和版本擦除](#history-scoped-record-erasure)、[宿主遗忘和派生失效](#history-host-record-forget) |
+| 逐记录擦除、宿主遗忘、重启回执及只读状态 | M30-05 已交付部分 | [精确范围和版本擦除](#history-scoped-record-erasure)、[宿主遗忘和派生失效](#history-host-record-forget)、[逐记录只读状态](#history-record-forget-status) |
 | User/Session 整范围擦除、重启回执与只读状态 | M30-05 存储与协调层 | [整范围擦除回执](#history-durable-scope-erasure)、[只读状态查询](#history-scope-forget-status)、[宿主擦除与对话分离](#history-autonomous-memory-erasure) |
 | 单条纠正与遗忘的目标解析及歧义 | M30-05 已交付部分 | [当前主张精确查找](#history-memory-intent-target)、[按回复定位已写入的偏好版本](#history-reply-preference-correction)、[按相邻输入定位刚才的偏好](#history-adjacent-preference-reference)、[跨轮引用近期原话](#history-quoted-preference-reference)、[按偏好值短语定位](#history-preference-phrase-reference) |
 | Mira 自主选择任务，对话遗忘表达交由普通会话 | M30-05 已交付部分 | [会话判断和宿主数据治理](#history-autonomous-memory-erasure) |
@@ -491,6 +491,32 @@ ctest --test-dir build/asan -j 4 --output-on-failure \
 ```
 
 生产授权与目标平台验收由 Mira Maintainers 和宿主集成者按第 3 节复跑。
+
+<a id="history-record-forget-status"></a>
+
+### 2026-12-02 单条擦除状态查询
+
+以 `f133a97` 加本增量验证 M30-05，依据
+[DEC-205](../decisions/DEC-205-read-only-record-forget-status.md)。扩展
+`mira_m30_scope_forget_test`，覆盖会话单条擦除的准备与结算确认丢失、结算中快速返回、
+重开及 SQLite 关闭后的只读查询、请求身份不匹配、撤权、取消和截止时间。使用与源记录
+写入并发的 User 擦除验证目标版本变化及其重开回执。
+
+Ubuntu 24.04 x86-64、GCC 13.3。Linux Debug 全量 **221/221**，五项专项各连续复跑
+**10/10**，ASan 专项 **3/3**。变更编译单元的 clang-tidy、格式、文档、架构、平台
+边界及 SBOM 检查通过。
+
+```bash
+cmake --build build/debug --parallel 8
+ctest --test-dir build/debug -j 8 --output-on-failure
+ctest --test-dir build/debug -j 5 --output-on-failure --repeat until-fail:10 \
+  -R '^mira_m30_(scope_forget|record_erasure|preference_intent|preference_security|conversation_index)_test$'
+cmake --build build/asan --target mira_m30_scope_forget_test mira_m30_record_erasure_test mira_m30_preference_intent_test --parallel 4
+ctest --test-dir build/asan -j 3 --output-on-failure -R '^mira_m30_(scope_forget|record_erasure|preference_intent)_test$'
+```
+
+Mira Maintainers 与宿主集成者在独立数据治理入口接通生产授权和原请求保留后，按第 3 节
+补跑生产宿主、目标平台及失联恢复。
 
 <a id="history-prepared-record-forget"></a>
 

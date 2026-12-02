@@ -14,6 +14,26 @@ Error target_changed() {
     return make_memory_error(MemoryDomainCode::VersionConflict, "memory forget target changed");
 }
 
+bool valid_record_target(const MemoryForgetRequest &request) {
+    return !request.operation.is_nil() && !request.record.is_nil() &&
+           request.expected_version != 0 &&
+           request.expected_version <=
+               static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) &&
+           (request.scope == MemoryScopeKind::User || request.scope == MemoryScopeKind::Session);
+}
+
+Sha256Digest record_forget_identity(const PrincipalContext &principal, std::string_view scope_key,
+                                    const MemoryForgetRequest &request) {
+    JsonValue::Object intent{{"user", principal.user_id.to_string()},
+                             {"identity_version", std::to_string(principal.identity_version)},
+                             {"scope_digest", std::string(scope_key)},
+                             {"record", request.record.to_string()},
+                             {"version", std::to_string(request.expected_version)}};
+    if (request.input_source)
+        intent.emplace_back("input_source", request.input_source->to_string());
+    return canonical_json_digest(JsonValue{std::move(intent)});
+}
+
 } // namespace
 
 bool MemoryAgentService::State::record_forget_held(const MemoryWorkBinding &binding) const {
@@ -196,6 +216,53 @@ MemoryAgentService::confirm_preference_importance(const PrincipalContext &princi
     return error(ErrorCode::Unavailable, "preference importance confirmation failed");
 }
 
+Result<MemoryRecordForgetState>
+MemoryAgentService::record_forget_status(const PrincipalContext &principal,
+                                         const MemoryForgetRequest &request,
+                                         const OperationContext &operation) const try {
+    if (!valid_record_target(request) || !operation.deadline ||
+        (request.scope == MemoryScopeKind::Session && operation.session.is_nil()))
+        return error(ErrorCode::InvalidArgument,
+                     "memory forget status requires an operation, exact target and deadline");
+
+    const auto busy = [] {
+        auto result = error(ErrorCode::Unavailable, "memory record forget state is busy");
+        result.retryable = true;
+        return result;
+    };
+    auto &s = *state_;
+    const std::unique_lock lifecycle(s.close_mutex, std::try_to_lock);
+    if (!lifecycle.owns_lock())
+        return busy();
+    const std::unique_lock serialize(s.commit_mutex, std::try_to_lock);
+    if (!serialize.owns_lock())
+        return busy();
+    {
+        const std::unique_lock lock(s.mutex, std::try_to_lock);
+        if (!lock.owns_lock())
+            return busy();
+        if (!s.initialized || s.closing)
+            return error(ErrorCode::InvalidState, "memory forget owner is unavailable");
+    }
+    if (auto active = check_operation(operation); !active)
+        return active.error();
+    const auto scope = intent_scope(request.scope, principal, operation.session);
+    if (!manage(principal, scope, operation.session))
+        return denied();
+    const auto found = s.record_forgets.find(request.operation);
+    const auto key = memory_agent_support::scope_key(scope);
+    if (found == s.record_forgets.end() || found->second.scope != key ||
+        found->second.identity != record_forget_identity(principal, key, request))
+        return denied();
+    const auto &entry = found->second;
+    if (entry.complete)
+        return entry.target_changed ? MemoryRecordForgetState::TargetChanged
+                                    : MemoryRecordForgetState::Complete;
+    return entry.durable ? MemoryRecordForgetState::Pending : MemoryRecordForgetState::Unconfirmed;
+} catch (...) {
+    return error(ErrorCode::Unavailable, "memory record forget state could not be read");
+}
+
 Result<MemoryRecordErasureReceipt>
 MemoryAgentService::forget_record(const PrincipalContext &principal,
                                   const MemoryForgetRequest &request,
@@ -203,10 +270,7 @@ MemoryAgentService::forget_record(const PrincipalContext &principal,
     auto &s = *state_;
     const std::lock_guard lifecycle(s.close_mutex);
     const std::lock_guard serialize(s.commit_mutex);
-    if (request.operation.is_nil() || request.record.is_nil() || request.expected_version == 0 ||
-        request.expected_version >
-            static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) ||
-        (request.scope != MemoryScopeKind::User && request.scope != MemoryScopeKind::Session))
+    if (!valid_record_target(request))
         return error(ErrorCode::InvalidArgument,
                      "memory forget requires a scope, record and version");
     if (!operation.deadline)
@@ -230,14 +294,7 @@ MemoryAgentService::forget_record(const PrincipalContext &principal,
     if (scope.kind == MemoryScopeKind::User && s.preference_fence)
         return *s.preference_fence;
 
-    JsonValue::Object intent{{"user", principal.user_id.to_string()},
-                             {"identity_version", std::to_string(principal.identity_version)},
-                             {"scope_digest", key},
-                             {"record", request.record.to_string()},
-                             {"version", std::to_string(request.expected_version)}};
-    if (request.input_source)
-        intent.emplace_back("input_source", request.input_source->to_string());
-    const auto fingerprint = canonical_json_digest(JsonValue{std::move(intent)});
+    const auto fingerprint = record_forget_identity(principal, key, request);
     const MemoryRecordErasureRequest storage_request{request.operation, scope, request.record,
                                                      request.expected_version};
     auto found = s.record_forgets.find(request.operation);

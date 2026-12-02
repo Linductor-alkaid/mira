@@ -459,23 +459,39 @@ InteractionCoordinator::submit_scope_forget_intent(const PrincipalContext &princ
     return intent_error(ErrorCode::Unavailable, "memory scope forget submission failed");
 }
 
+Result<std::shared_ptr<MemoryAgentService>>
+InteractionCoordinator::Impl::memory_forget_status_owner(const PrincipalContext &principal) {
+    const std::unique_lock lock(submit_mutex, std::try_to_lock);
+    if (!lock.owns_lock())
+        return interaction_error(ErrorCode::Unavailable, InteractionDomainCode::InputInvalid,
+                                 "memory forget state is busy", true);
+    if (!initialized || stopping.load() || !memory)
+        return intent_error(ErrorCode::InvalidState, "memory intent owner is unavailable");
+    if (!interaction_support::permitted(principal, config))
+        return intent_error(ErrorCode::PermissionDenied, "memory forget state is unavailable");
+    return memory;
+}
+
+Result<MemoryRecordForgetState>
+InteractionCoordinator::record_forget_status(const PrincipalContext &principal,
+                                             const MemoryForgetRequest &request,
+                                             const OperationContext &operation) const try {
+    const auto service = impl_->memory_forget_status_owner(principal);
+    if (!service)
+        return service.error();
+    return service.value()->record_forget_status(principal, request, operation);
+} catch (...) {
+    return intent_error(ErrorCode::Unavailable, "memory record forget state could not be read");
+}
+
 Result<MemoryScopeForgetStatus>
 InteractionCoordinator::scope_forget_status(const PrincipalContext &principal,
                                             const MemoryScopeForgetRequest &request,
                                             const OperationContext &operation) const try {
-    std::shared_ptr<MemoryAgentService> service;
-    {
-        const std::unique_lock lock(impl_->submit_mutex, std::try_to_lock);
-        if (!lock.owns_lock())
-            return interaction_error(ErrorCode::Unavailable, InteractionDomainCode::InputInvalid,
-                                     "memory scope forget state is busy", true);
-        if (!impl_->initialized || impl_->stopping.load() || !impl_->memory)
-            return intent_error(ErrorCode::InvalidState, "memory intent owner is unavailable");
-        if (!interaction_support::permitted(principal, impl_->config))
-            return intent_error(ErrorCode::PermissionDenied, "memory scope forget is unavailable");
-        service = impl_->memory;
-    }
-    return service->scope_forget_status(principal, request, operation);
+    const auto service = impl_->memory_forget_status_owner(principal);
+    if (!service)
+        return service.error();
+    return service.value()->scope_forget_status(principal, request, operation);
 } catch (...) {
     return intent_error(ErrorCode::Unavailable, "memory scope forget state could not be read");
 }

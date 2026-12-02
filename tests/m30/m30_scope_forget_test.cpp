@@ -410,6 +410,162 @@ int resumes_registered_legacy_dialogue_erasure() {
     MIRA_CHECK(complete && complete.value().state == MemoryScopeForgetState::Complete);
     return 0;
 }
+
+int queries_record_erasure_through_lost_acknowledgements() {
+    Host host;
+    const auto admitted = host.send("record-status", "keep working");
+    MIRA_CHECK(admitted && admitted.value().task_id && admitted.value().session_id);
+    const auto work = host.spec(admitted.value());
+    MIRA_CHECK(
+        host.coordinator->register_sink(work.task_id, std::make_shared<m28::RecordingSink>()));
+    MIRA_CHECK(host.wait_recall(work.task_id));
+    const auto scope = memory_session_scope(host.principal, work.session_id);
+    MemoryWorkBinding binding;
+    binding.work = work;
+    binding.principal = host.principal;
+    binding.scopes = {scope};
+    MIRA_CHECK(host.storage.seed(binding, "state=before"));
+    MemoryQuery query;
+    query.scopes = {scope};
+    const auto records = host.storage.memory->query(query);
+    MIRA_CHECK(records && records.value().records.size() == 1);
+    const auto &record = records.value().records.front();
+    const MemoryForgetRequest request{OperationId::generate(), MemoryScopeKind::Session, record.id,
+                                      record.version};
+    const auto original_work = memory_context(work);
+    const auto status = [&] {
+        return host.coordinator->record_forget_status(host.principal, request, original_work);
+    };
+    const auto expect = [&](MemoryRecordForgetState expected) {
+        const auto result = status();
+        return result && result.value() == expected;
+    };
+    const auto submit = [&] {
+        return host.coordinator->submit_forget_intent(host.principal, request, original_work);
+    };
+    const auto unknown = status();
+    MIRA_CHECK(!unknown && unknown.error().code == ErrorCode::PermissionDenied);
+
+    host.journal->fail_type = "mira.memory-agent.record-forget-prepared.v1";
+    host.journal->after_write = true;
+    std::promise<void> preparing;
+    std::promise<void> release_prepare;
+    auto wait_preparing = preparing.get_future();
+    auto wait_release = release_prepare.get_future();
+    host.journal->before_append = [&](const AppendRequest &append) {
+        if (append.payload.type == host.journal->fail_type) {
+            preparing.set_value();
+            (void)wait_release.wait_for(3s);
+        }
+    };
+    auto submission = host.storage.executor.submit_auto(submit);
+    const auto entered = wait_preparing.wait_for(3s);
+    const auto busy = status();
+    release_prepare.set_value();
+    const auto uncertain = submission.get();
+    host.journal->before_append = {};
+    MIRA_CHECK(entered == std::future_status::ready && !busy &&
+               busy.error().code == ErrorCode::Unavailable && busy.error().retryable);
+    MIRA_CHECK(!uncertain && uncertain.error().code == ErrorCode::DataLoss);
+    MIRA_CHECK(expect(MemoryRecordForgetState::Unconfirmed));
+    MIRA_CHECK(host.storage.memory->get(record.id, scope).value());
+
+    auto no_grant = host.principal;
+    no_grant.grants.pop_back();
+    auto foreign = host.principal;
+    foreign.tenant_id = TenantId::generate();
+    auto stale_identity = host.principal;
+    ++stale_identity.identity_version;
+    for (auto &grant : stale_identity.grants)
+        grant.version = stale_identity.identity_version;
+    auto wrong_session = original_work;
+    wrong_session.session = SessionId::generate();
+    auto wrong_version = request;
+    ++wrong_version.expected_version;
+    auto wrong_source = request;
+    wrong_source.input_source = ControlIngressId::generate();
+    for (const auto &rejected : {
+             host.coordinator->record_forget_status(no_grant, request, original_work),
+             host.coordinator->record_forget_status(foreign, request, original_work),
+             host.coordinator->record_forget_status(stale_identity, request, original_work),
+             host.coordinator->record_forget_status(host.principal, request, wrong_session),
+             host.coordinator->record_forget_status(host.principal, wrong_version, original_work),
+             host.coordinator->record_forget_status(host.principal, wrong_source, original_work),
+         }) {
+        MIRA_CHECK(!rejected && rejected.error().code == unknown.error().code &&
+                   rejected.error().safe_message == unknown.error().safe_message);
+    }
+    auto expired = original_work;
+    expired.deadline = std::chrono::steady_clock::now() - 1s;
+    const auto late = host.coordinator->record_forget_status(host.principal, request, expired);
+    MIRA_CHECK(!late && late.error().code == ErrorCode::DeadlineExceeded);
+    auto cancelled = original_work;
+    cancelled.cancellation_requested = [] { return true; };
+    const auto stopped = host.coordinator->record_forget_status(host.principal, request, cancelled);
+    MIRA_CHECK(!stopped && stopped.error().code == ErrorCode::Cancelled);
+
+    host.journal->fail_type = "mira.memory-agent.record-forget-completed.v1";
+    host.journal->remaining = 1;
+    const auto lost_completion = host.run(submit);
+    MIRA_CHECK(!lost_completion && lost_completion.error().code == ErrorCode::DataLoss);
+    MIRA_CHECK(expect(MemoryRecordForgetState::Pending));
+    MIRA_CHECK(!host.storage.memory->get(record.id, scope).value());
+    MIRA_CHECK(host.reopen());
+    MIRA_CHECK(host.storage.memory->close());
+    auto no_work = original_work;
+    no_work.task = {};
+    const auto complete = host.coordinator->record_forget_status(host.principal, request, no_work);
+    MIRA_CHECK(complete && complete.value() == MemoryRecordForgetState::Complete);
+    return 0;
+}
+
+int reports_record_target_change_after_reopen() {
+    Host host;
+    const auto admitted = host.send("record-status-race", "keep working");
+    MIRA_CHECK(admitted && admitted.value().task_id && admitted.value().session_id);
+    const auto work = host.spec(admitted.value());
+    MIRA_CHECK(
+        host.coordinator->register_sink(work.task_id, std::make_shared<m28::RecordingSink>()));
+    MIRA_CHECK(host.wait_recall(work.task_id));
+    const auto scope = memory_user_scope(host.principal);
+    MIRA_CHECK(approve_preference(*host.storage.memory, scope, "timezone=UTC"));
+    MemoryQuery query;
+    query.scopes = {scope};
+    const auto records = host.storage.memory->query(query);
+    MIRA_CHECK(records && records.value().records.size() == 1);
+    const auto &record = records.value().records.front();
+    const MemoryForgetRequest request{OperationId::generate(), MemoryScopeKind::User, record.id,
+                                      record.version};
+    MemoryMutation update;
+    update.id = MutationId::generate();
+    update.type = MemoryMutationType::Update;
+    update.scope = scope;
+    update.target = record.id;
+    update.expected_version = record.version;
+    update.proposed = record;
+    update.proposed.statement = "timezone=Asia/Shanghai";
+    update.evidence = {EventId::generate()};
+    bool updated = false;
+    host.journal->before_append = [&](const AppendRequest &append) {
+        if (append.payload.type == "mira.memory-agent.record-forget-prepared.v1") {
+            const auto changed = host.storage.memory->apply(update);
+            updated = changed && changed.value().new_version > record.version;
+        }
+    };
+    const auto operation = memory_context(work);
+    const auto refused = host.run(
+        [&] { return host.coordinator->submit_forget_intent(host.principal, request, operation); });
+    MIRA_CHECK(updated && !refused &&
+               refused.error().domain_code == static_cast<int>(MemoryDomainCode::VersionConflict));
+    MIRA_CHECK(host.reopen());
+    const auto conflict =
+        host.coordinator->record_forget_status(host.principal, request, operation);
+    MIRA_CHECK(conflict && conflict.value() == MemoryRecordForgetState::TargetChanged);
+    const auto preserved = host.storage.memory->get(record.id, scope);
+    MIRA_CHECK(preserved && preserved.value() &&
+               preserved.value()->statement == update.proposed.statement);
+    return 0;
+}
 } // namespace
 
 int main() try {
@@ -417,7 +573,11 @@ int main() try {
         return user;
     if (const int session = session_scope_fences_conversation_replay(); session != 0)
         return session;
-    return resumes_registered_legacy_dialogue_erasure();
+    if (const int legacy = resumes_registered_legacy_dialogue_erasure(); legacy != 0)
+        return legacy;
+    if (const int record = queries_record_erasure_through_lost_acknowledgements(); record != 0)
+        return record;
+    return reports_record_target_change_after_reopen();
 } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';
     return 1;

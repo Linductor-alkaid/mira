@@ -453,17 +453,22 @@ auto receipt = coordinator.submit_scope_forget_intent(principal, request, operat
 范围擦除回执中的 `storage` 提供 SQLite 状态和计数，联合回执覆盖摘要和偏好提案正文，
 `conversation_index_erased` 表示已清理本次接入的会话索引。
 
-用 `coordinator.scope_forget_status(principal, original_request, operation)` 只读查询。
+用 `coordinator.scope_forget_status(principal, original_request, operation)` 只读查询范围擦除，
+用 `coordinator.record_forget_status(principal, original_request, operation)` 查询单条擦除。
+两种查询均复核原请求和当前授权。Session 请求使用原会话 ID。
 
 | 状态 | 含义 |
 | --- | --- |
 | `Unconfirmed` | 当前进程登记了操作，准备事件的持久确认尚未收到 |
 | `Pending` | 准备事件已确认，联合完成回执尚未确认 |
-| `Complete` | 已确认联合回执，`receipt` 包含原范围、擦除计数和适用的派生结果 |
+| `Complete` | 已确认联合回执。范围查询的 `receipt` 包含原范围、擦除计数和适用的派生结果 |
+| `TargetChanged` | 单条请求的目标已变化，该操作保留变更后的记录 |
 
-锁被占用时返回 `Unavailable`。未知操作或身份不匹配返回 `PermissionDenied`。
-重开后可查询日志恢复的状态。见 [DEC-192](../decisions/DEC-192-read-only-scope-forget-status.md)
-与 [DEC-195](../decisions/DEC-195-autonomous-memory-and-data-erasure.md)。
+锁被占用时返回可重试的 `Unavailable`。未知操作或身份不匹配返回 `PermissionDenied`。
+原工作退出或服务重开后仍可查询已恢复的状态。单条查询只返回控制状态，擦除计数由
+原请求的提交回执提供。见 [DEC-192](../decisions/DEC-192-read-only-scope-forget-status.md)、
+[DEC-205](../decisions/DEC-205-read-only-record-forget-status.md) 和
+[DEC-195](../decisions/DEC-195-autonomous-memory-and-data-erasure.md)。
 
 ### 显式确认偏好重要性
 

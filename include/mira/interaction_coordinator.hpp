@@ -626,6 +626,11 @@ class InteractionCoordinator final {
     [[nodiscard]] Result<MemoryRecordErasureReceipt>
     submit_forget_intent(const PrincipalContext &, const MemoryForgetRequest &,
                          const OperationContext &);
+    // Read the original record operation's control state. Session queries keep the original
+    // session.
+    [[nodiscard]] Result<MemoryRecordForgetState>
+    record_forget_status(const PrincipalContext &, const MemoryForgetRequest &,
+                         const OperationContext &) const;
     // Trusted host data erasure. A dialogue source is valid only on legacy replay.
     // Session retries keep the original session ID.
     [[nodiscard]] Result<MemoryScopeForgetReceipt>

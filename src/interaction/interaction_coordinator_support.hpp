@@ -210,6 +210,8 @@ class InteractionCoordinator::Impl final {
                       const PrincipalTaskEntry &);
     [[nodiscard]] Result<std::shared_ptr<MemoryAgentService>>
     memory_intent_owner(const PrincipalContext &);
+    [[nodiscard]] Result<std::shared_ptr<MemoryAgentService>>
+    memory_forget_status_owner(const PrincipalContext &);
     void activate_memory(TaskId);
     void settle_memory(TaskId);
     void revoke_memory(TaskId);

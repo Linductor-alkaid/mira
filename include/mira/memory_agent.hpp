@@ -67,6 +67,9 @@ struct MemoryForgetRequest final {
     friend bool operator==(const MemoryForgetRequest &, const MemoryForgetRequest &) = default;
 };
 
+// A status read reports only the acknowledged control state of the original request.
+enum class MemoryRecordForgetState : std::uint8_t { Unconfirmed, Pending, Complete, TargetChanged };
+
 struct MemoryScopeForgetRequest final {
     OperationId operation;
     MemoryScopeKind scope = MemoryScopeKind::User;
@@ -375,6 +378,9 @@ class MemoryAgentService final {
     [[nodiscard]] Result<MemoryScopeForgetReceipt> forget_scope(const PrincipalContext &,
                                                                 const MemoryScopeForgetRequest &,
                                                                 const OperationContext &);
+    [[nodiscard]] Result<MemoryRecordForgetState>
+    record_forget_status(const PrincipalContext &, const MemoryForgetRequest &,
+                         const OperationContext &) const;
     [[nodiscard]] Result<MemoryScopeForgetStatus>
     scope_forget_status(const PrincipalContext &, const MemoryScopeForgetRequest &,
                         const OperationContext &) const;

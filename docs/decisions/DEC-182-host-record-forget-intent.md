@@ -20,5 +20,7 @@
 只保存身份摘要和提案 ID，正文保留在各自工件。真实输入的目标解析与旧证据回灌阻断继续
 由 M30-05、M30-09 和 M30-38 验收。
 
+[DEC-205](DEC-205-read-only-record-forget-status.md) 增加按原请求与当前授权查询控制状态的入口。
+
 关联 [M30](../plans/m30-long-term-memory-integration.md#5-工作项)、
 [DEC-156](DEC-156-m30-implementation-freeze.md) 和 [DEC-181](DEC-181-scoped-record-erasure.md)。
