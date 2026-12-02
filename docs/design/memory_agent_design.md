@@ -158,6 +158,9 @@ scope 接收新知识所需的世代/来源水位协议尚未交付，需由 M30
 宿主用 `record_forget_status` 查询同一操作的控制投影，能区分准备未确认、待联合结算、
 已完成和目标已变化。查询复用原操作的身份摘要，复核当前授权。原工作和存储关闭后，宿主
 仍可读取服务内的控制投影。见 [DEC-205](../decisions/DEC-205-read-only-record-forget-status.md)。
+原工作退出后，提交入口按当前授权和原请求身份继续已登记的单条擦除。首次登记仍绑定
+活动工作，续办重用存储幂等回执及联合完成事件。见
+[DEC-206](../decisions/DEC-206-resume-registered-record-erasure.md)。
 
 SQLite 为 User 与 Session 整范围擦除提供稳定操作身份与完成计数。宿主在数据管理流程
 中提供操作 ID 和范围，Memory Agent 在控制分区登记并停用依赖工作，再结算 SQLite 和

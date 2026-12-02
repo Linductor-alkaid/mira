@@ -504,17 +504,61 @@ int queries_record_erasure_through_lost_acknowledgements() {
     const auto stopped = host.coordinator->record_forget_status(host.principal, request, cancelled);
     MIRA_CHECK(!stopped && stopped.error().code == ErrorCode::Cancelled);
 
+    MIRA_CHECK(host.reopen());
+    MIRA_CHECK(expect(MemoryRecordForgetState::Pending));
+    const auto continuation_context = [&] {
+        auto context = memory_context(work);
+        context.task = {};
+        context.task_epoch = 0;
+        return context;
+    };
+    const auto retry = [&](const PrincipalContext &who, const MemoryForgetRequest &original,
+                           const OperationContext &context) {
+        return host.run(
+            [&] { return host.coordinator->submit_forget_intent(who, original, context); });
+    };
+    auto unknown_operation = request;
+    unknown_operation.operation = OperationId::generate();
+    auto foreign_context = continuation_context();
+    foreign_context.session = wrong_session.session;
+    auto cancelled_retry = continuation_context();
+    cancelled_retry.cancellation_requested = [] { return true; };
+    const auto cancelled_result = retry(host.principal, request, cancelled_retry);
+    MIRA_CHECK(!cancelled_result && cancelled_result.error().code == ErrorCode::Cancelled);
+    for (const auto &rejected : {
+             retry(no_grant, request, continuation_context()),
+             retry(foreign, request, continuation_context()),
+             retry(stale_identity, request, continuation_context()),
+             retry(host.principal, request, foreign_context),
+             retry(host.principal, wrong_version, continuation_context()),
+             retry(host.principal, wrong_source, continuation_context()),
+             retry(host.principal, unknown_operation, continuation_context()),
+         }) {
+        MIRA_CHECK(!rejected && rejected.error().code == ErrorCode::PermissionDenied);
+    }
+    MIRA_CHECK(expect(MemoryRecordForgetState::Pending));
+    MIRA_CHECK(host.storage.memory->get(record.id, scope).value());
+
     host.journal->fail_type = "mira.memory-agent.record-forget-completed.v1";
-    host.journal->remaining = 1;
-    const auto lost_completion = host.run(submit);
+    host.journal->after_write = false;
+    const auto lost_completion = retry(host.principal, request, continuation_context());
     MIRA_CHECK(!lost_completion && lost_completion.error().code == ErrorCode::DataLoss);
     MIRA_CHECK(expect(MemoryRecordForgetState::Pending));
     MIRA_CHECK(!host.storage.memory->get(record.id, scope).value());
     MIRA_CHECK(host.reopen());
+    MIRA_CHECK(expect(MemoryRecordForgetState::Pending));
+    const auto resumed = retry(host.principal, request, continuation_context());
+    MIRA_CHECK(resumed && resumed.value().idempotent_replay &&
+               resumed.value().erasure.status == ErasureStatus::Complete &&
+               resumed.value().erasure.counts.records_removed == 1);
+    const auto replayed = retry(host.principal, request, continuation_context());
+    MIRA_CHECK(replayed && replayed.value().idempotent_replay &&
+               replayed.value().identity.operation == request.operation &&
+               replayed.value().erasure.counts.records_removed == 1);
+    MIRA_CHECK(host.reopen());
     MIRA_CHECK(host.storage.memory->close());
-    auto no_work = original_work;
-    no_work.task = {};
-    const auto complete = host.coordinator->record_forget_status(host.principal, request, no_work);
+    const auto complete =
+        host.coordinator->record_forget_status(host.principal, request, continuation_context());
     MIRA_CHECK(complete && complete.value() == MemoryRecordForgetState::Complete);
     return 0;
 }
@@ -561,6 +605,13 @@ int reports_record_target_change_after_reopen() {
     const auto conflict =
         host.coordinator->record_forget_status(host.principal, request, operation);
     MIRA_CHECK(conflict && conflict.value() == MemoryRecordForgetState::TargetChanged);
+    auto no_work = operation;
+    no_work.task = {};
+    no_work.task_epoch = 0;
+    const auto replay = host.run(
+        [&] { return host.coordinator->submit_forget_intent(host.principal, request, no_work); });
+    MIRA_CHECK(!replay &&
+               replay.error().domain_code == static_cast<int>(MemoryDomainCode::VersionConflict));
     const auto preserved = host.storage.memory->get(record.id, scope);
     MIRA_CHECK(preserved && preserved.value() &&
                preserved.value()->statement == update.proposed.statement);

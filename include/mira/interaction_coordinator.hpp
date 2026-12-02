@@ -623,6 +623,7 @@ class InteractionCoordinator final {
     resolve_memory_target(const PrincipalContext &, const MemoryTargetSelector &,
                           const OperationContext &) const;
     // Trusted host data erasure. A dialogue source is valid only on legacy replay.
+    // Registered operations can resume after work ends; Session retries keep the original session.
     [[nodiscard]] Result<MemoryRecordErasureReceipt>
     submit_forget_intent(const PrincipalContext &, const MemoryForgetRequest &,
                          const OperationContext &);

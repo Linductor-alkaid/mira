@@ -328,6 +328,7 @@ class MemoryAgentService final {
     [[nodiscard]] Result<std::optional<MemoryIntentTarget>>
     resolve_memory_target(const PrincipalContext &, const MemoryTargetSelector &,
                           const OperationContext &) const;
+    // First submission requires active work; an exact registered request can resume without it.
     [[nodiscard]] Result<MemoryRecordErasureReceipt>
     forget_record(const PrincipalContext &, const MemoryForgetRequest &, const OperationContext &);
 

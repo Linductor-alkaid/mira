@@ -21,6 +21,7 @@
 由 M30-05、M30-09 和 M30-38 验收。
 
 [DEC-205](DEC-205-read-only-record-forget-status.md) 增加按原请求与当前授权查询控制状态的入口。
+[DEC-206](DEC-206-resume-registered-record-erasure.md) 明确了原工作退出后的原请求续办。
 
 关联 [M30](../plans/m30-long-term-memory-integration.md#5-工作项)、
 [DEC-156](DEC-156-m30-implementation-freeze.md) 和 [DEC-181](DEC-181-scoped-record-erasure.md)。

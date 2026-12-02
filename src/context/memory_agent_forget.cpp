@@ -275,18 +275,37 @@ MemoryAgentService::forget_record(const PrincipalContext &principal,
                      "memory forget requires a scope, record and version");
     if (!operation.deadline)
         return error(ErrorCode::InvalidArgument, "memory forget requires a deadline");
+    {
+        const std::lock_guard lock(s.mutex);
+        if (!s.initialized || s.closing)
+            return error(ErrorCode::InvalidState, "memory forget owner is unavailable");
+    }
     if (auto active = check_operation(operation); !active)
         return active.error();
     const auto scope = intent_scope(request.scope, principal, operation.session);
+    if ((request.scope == MemoryScopeKind::Session && operation.session.is_nil()) ||
+        !manage(principal, scope, operation.session))
+        return denied();
     const auto key = memory_agent_support::scope_key(scope);
-    const auto binding = s.record_intent_binding(principal, scope, operation);
-    if (!binding)
-        return binding.error();
     if (s.scope_forgets.contains(request.operation))
         return denied();
+    const auto fingerprint = record_forget_identity(principal, key, request);
+    auto found = s.record_forgets.find(request.operation);
+    std::optional<MemoryWorkBinding> initiating_binding;
+    if (found != s.record_forgets.end()) {
+        if (found->second.identity != fingerprint || found->second.scope != key)
+            return denied();
+    } else {
+        if (request.input_source)
+            return denied();
+        auto binding = s.record_intent_binding(principal, scope, operation);
+        if (!binding)
+            return binding.error();
+        initiating_binding = std::move(binding).value();
+    }
     const auto current = [&] {
         return manage(principal, scope, operation.session) &&
-               memory_agent_support::request_current(binding.value());
+               (!initiating_binding || memory_agent_support::request_current(*initiating_binding));
     };
     if (!s.memory->supports_record_erasure())
         return error(ErrorCode::UnsupportedCapability,
@@ -294,20 +313,14 @@ MemoryAgentService::forget_record(const PrincipalContext &principal,
     if (scope.kind == MemoryScopeKind::User && s.preference_fence)
         return *s.preference_fence;
 
-    const auto fingerprint = record_forget_identity(principal, key, request);
     const MemoryRecordErasureRequest storage_request{request.operation, scope, request.record,
                                                      request.expected_version};
-    auto found = s.record_forgets.find(request.operation);
     if (found != s.record_forgets.end()) {
-        if (found->second.identity != fingerprint || found->second.scope != key)
-            return denied();
         if (found->second.target_changed)
             return target_changed();
         if (found->second.complete)
             return s.memory->erase_record(storage_request);
     } else {
-        if (request.input_source)
-            return denied();
         if (s.record_forget_holds.contains(key))
             return make_memory_error(MemoryDomainCode::ErasurePending,
                                      "memory scope is awaiting an earlier forget");
@@ -367,6 +380,10 @@ MemoryAgentService::forget_record(const PrincipalContext &principal,
             return saved.error();
         entry.durable = true;
     }
+    if (auto active = check_operation(operation); !active)
+        return active.error();
+    if (!current())
+        return denied();
     if (auto cleaned = s.clean_record_forget(entry); !cleaned)
         return cleaned.error();
     if (auto active = check_operation(operation); !active)

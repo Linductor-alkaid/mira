@@ -450,6 +450,10 @@ auto receipt = coordinator.submit_scope_forget_intent(principal, request, operat
 
 调用在 Executor 有限作业内执行并消费结果。保存原请求，用它查询状态或续办。
 历史上已经登记且带输入来源的操作继续使用原请求，当前授权和精确作用域仍须匹配。
+原工作退出或进程重启后，宿主可通过同一提交方法续办已登记的单条操作。提供原请求、当前授权
+和新的截止时间。Session 操作保留原 Session ID，允许任务 ID 为空。用同一操作 ID 恢复擦除
+或重取计数。见 [DEC-206](../decisions/DEC-206-resume-registered-record-erasure.md)。
+
 范围擦除回执中的 `storage` 提供 SQLite 状态和计数，联合回执覆盖摘要和偏好提案正文，
 `conversation_index_erased` 表示已清理本次接入的会话索引。
 
