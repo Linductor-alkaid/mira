@@ -549,6 +549,20 @@ struct MemoryLifecycleStatus final {
 using PreparedMemoryIntent = std::variant<PreferenceIntentRequest, MemoryForgetRequest,
                                           PreferenceImportanceIntent, MemoryScopeForgetRequest>;
 
+enum class InterpretedPreferenceField : std::uint8_t { AnswerStyle, ConversationLanguage };
+
+struct PreferenceEvidenceSpan final {
+    std::size_t byte_offset = 0;
+    std::size_t byte_count = 0;
+};
+
+// Spans refer to the accepted input, in UTF-8 bytes. A previous value requests a correction.
+struct InterpretedPreference final {
+    InterpretedPreferenceField field = InterpretedPreferenceField::AnswerStyle;
+    PreferenceEvidenceSpan value;
+    std::optional<PreferenceEvidenceSpan> previous_value;
+};
+
 inline constexpr std::string_view kVerifiedTaskCompletionEvent = "mira.task.verified-completion.v1";
 
 struct VerifiedDispatchCompletionSource final {
@@ -615,6 +629,11 @@ class InteractionCoordinator final {
     [[nodiscard]] Result<std::optional<PreparedMemoryIntent>>
     prepare_memory_intent(const PrincipalContext &, ControlIngressId, std::string_view,
                           const OperationContext &) const;
+    // Host-provided interpretation for input that has no built-in preference intent.
+    // Prepares a proposal using the cited values. Submit and review it through the existing API.
+    [[nodiscard]] Result<PreferenceIntentRequest>
+    prepare_interpreted_preference(const PrincipalContext &, ControlIngressId, std::string_view,
+                                   const InterpretedPreference &, const OperationContext &) const;
     // Submit a host-interpreted user intent under the current work and grant.
     [[nodiscard]] Result<PreferenceProposal> submit_preference_intent(const PrincipalContext &,
                                                                       PreferenceIntentRequest,

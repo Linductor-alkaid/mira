@@ -408,6 +408,13 @@ scope erase 与重开会清理关联提案 Artifact，包括已批准回执的�
 返回 `NotFound`，旧值不一致返回 `VersionConflict`。见
 [DEC-204](../decisions/DEC-204-first-person-preference-change.md)。
 
+宿主解释内置解析器尚未识别的输入时，可使用
+`prepare_interpreted_preference(principal, ingress_id, input_text, interpretation, operation)`。
+`InterpretedPreference` 包含 `AnswerStyle` 或 `ConversationLanguage`、新值的 UTF-8 字节区间
+及可选旧值区间。两个区间分别读取同一原文的完整字面值。提供旧值时，准备过程核对当前记录
+的完整旧值并绑定目标版本。内置解析器已识别的输入使用 `prepare_memory_intent`。
+结果沿既有提交与审批流程处理。见 [DEC-207](../decisions/DEC-207-evidenced-preference-interpretation.md)。
+
 回复纠正也支持 `correct this preference: detailed`。宿主在 `InputEnvelope::reply_to` 指定
 原输入 ID。原输入须已确认投递，且与当前回复同租户、同主体、同任务、同会话。找不到已应用、
 带来源证据的原提案时返回 `NotFound`。宿主未启用恢复存储时，以匹配的已应用提案确认投递。

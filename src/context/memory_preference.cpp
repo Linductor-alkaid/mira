@@ -152,11 +152,13 @@ Result<PreferenceIntentRequest> MemoryAgentService::prepare_preference_intent(
         prepared = s.works.at(operation.task).prepared_preference;
     }
     const auto digest = digest_string(statement);
-    if (prepared && !prepared->matches(id, intent, digest))
+    const auto previous_digest = digest_string(reported_previous_value);
+    if (prepared && (!prepared->matches(id, intent, digest) ||
+                     prepared->previous_value_digest != previous_digest))
         return error(ErrorCode::PermissionDenied, "memory intent differs from prepared evidence");
 
     if (!prepared) {
-        prepared = State::PreparedPreference{id, intent, digest, {}};
+        prepared = State::PreparedPreference{id, intent, digest, previous_digest, {}};
         if (intent == PreferenceIntent::Correct) {
             const auto key = memory_claim_key(statement).key;
             const auto target =

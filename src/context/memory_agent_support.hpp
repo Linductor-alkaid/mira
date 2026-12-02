@@ -55,6 +55,7 @@ struct MemoryAgentService::State final : std::enable_shared_from_this<State> {
         MutationId id;
         PreferenceIntent intent;
         Sha256Digest statement_digest;
+        Sha256Digest previous_value_digest;
         std::optional<MemoryIntentTarget> target;
 
         [[nodiscard]] bool matches(MutationId candidate_id, PreferenceIntent candidate_intent,

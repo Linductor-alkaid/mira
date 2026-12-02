@@ -51,6 +51,18 @@ int binds_reported_changes_to_the_current_preference() {
             })
             .get();
     };
+    const auto interpret = [&](const PrincipalContext &principal, ControlIngressId ingress,
+                               std::string_view text, const InterpretedPreference &candidate) {
+        return host.storage.executor
+            .submit_auto([&] {
+                return host.coordinator->prepare_interpreted_preference(principal, ingress, text,
+                                                                        candidate, context());
+            })
+            .get();
+    };
+    const auto evidence = [](std::string_view text, std::string_view value) {
+        return PreferenceEvidenceSpan{text.find(value), value.size()};
+    };
     const auto approve = [&](const PreferenceProposal &proposal) {
         return host.storage.executor
             .submit_auto([&] {
@@ -68,6 +80,11 @@ int binds_reported_changes_to_the_current_preference() {
     MIRA_CHECK(original && original.value().stage == InputStage::Routed);
     const auto original_intent = prepare(original.value().ingress_id, first_report);
     MIRA_CHECK(original_intent && original_intent.value());
+    const InterpretedPreference conflicting{
+        InterpretedPreferenceField::AnswerStyle, evidence(first_report, "Clear"), {}};
+    const auto direct =
+        interpret(host.principal, original.value().ingress_id, first_report, conflicting);
+    MIRA_CHECK(!direct && direct.error().code == ErrorCode::InvalidArgument);
     const auto original_proposal =
         write(std::get<PreferenceIntentRequest>(*original_intent.value()));
     MIRA_CHECK(original_proposal &&
@@ -125,6 +142,95 @@ int binds_reported_changes_to_the_current_preference() {
     const auto stale = prepare(repeated_change.value().ingress_id, style_change);
     MIRA_CHECK(!stale &&
                stale.error().domain_code == static_cast<int>(MemoryDomainCode::VersionConflict));
+
+    constexpr std::string_view informal_change =
+        "Detailed 是我之前的习惯，往后我觉得分点表达读起来更顺。";
+    const auto informal = send("interpreted-style", informal_change);
+    MIRA_CHECK(informal && informal.value().stage == InputStage::Routed);
+    const auto deterministic = prepare(informal.value().ingress_id, informal_change);
+    MIRA_CHECK(deterministic && !deterministic.value());
+    const InterpretedPreference style{InterpretedPreferenceField::AnswerStyle,
+                                      evidence(informal_change, "分点表达"),
+                                      evidence(informal_change, "Detailed")};
+    const auto resolve = [&](const InterpretedPreference &candidate) {
+        return interpret(host.principal, informal.value().ingress_id, informal_change, candidate);
+    };
+    auto no_grant = host.principal;
+    no_grant.grants.pop_back();
+    const auto denied = interpret(no_grant, informal.value().ingress_id, informal_change, style);
+    MIRA_CHECK(!denied && denied.error().code == ErrorCode::PermissionDenied);
+    const auto spoofed =
+        interpret(host.principal, informal.value().ingress_id, "different input", style);
+    MIRA_CHECK(!spoofed && spoofed.error().code == ErrorCode::PermissionDenied);
+
+    auto invalid = style;
+    invalid.value.byte_count = std::string_view::npos;
+    const auto outside = resolve(invalid);
+    MIRA_CHECK(!outside && outside.error().code == ErrorCode::InvalidArgument);
+    invalid = style;
+    ++invalid.value.byte_offset;
+    const auto split = resolve(invalid);
+    MIRA_CHECK(!split && split.error().code == ErrorCode::InvalidArgument);
+    invalid = style;
+    invalid.previous_value = style.value;
+    const auto overlap = resolve(invalid);
+    MIRA_CHECK(!overlap && overlap.error().code == ErrorCode::InvalidArgument);
+    invalid = style;
+    invalid.field = static_cast<InterpretedPreferenceField>(255);
+    const auto unsupported = resolve(invalid);
+    MIRA_CHECK(!unsupported && unsupported.error().code == ErrorCode::InvalidArgument);
+    invalid = style;
+    invalid.previous_value = evidence(informal_change, "之前");
+    const auto wrong_value = resolve(invalid);
+    MIRA_CHECK(!wrong_value && wrong_value.error().domain_code ==
+                                   static_cast<int>(MemoryDomainCode::VersionConflict));
+
+    const auto interpreted = resolve(style);
+    MIRA_CHECK(interpreted && interpreted.value().intent == PreferenceIntent::Correct &&
+               interpreted.value().input_source == informal.value().ingress_id &&
+               interpreted.value().proposal.statement == "answer.style=分点表达" &&
+               interpreted.value().proposal.target == applied_change.value().applied->record &&
+               interpreted.value().proposal.expected_version ==
+                   applied_change.value().applied->new_version);
+    auto different_interpretation = style;
+    different_interpretation.value = evidence(informal_change, "习惯");
+    const auto changed_interpretation = resolve(different_interpretation);
+    MIRA_CHECK(!changed_interpretation &&
+               changed_interpretation.error().code == ErrorCode::PermissionDenied);
+    different_interpretation = style;
+    different_interpretation.previous_value = evidence(informal_change, "之前");
+    const auto changed_previous = resolve(different_interpretation);
+    MIRA_CHECK(!changed_previous && changed_previous.error().code == ErrorCode::PermissionDenied);
+    const auto prepared_again = resolve(style);
+    MIRA_CHECK(prepared_again &&
+               prepared_again.value().proposal.id == interpreted.value().proposal.id &&
+               prepared_again.value().proposal.expected_version ==
+                   interpreted.value().proposal.expected_version);
+    auto tampered = interpreted.value();
+    tampered.proposal.statement = "answer.style=改写";
+    const auto rejected = write(tampered);
+    MIRA_CHECK(!rejected && rejected.error().code == ErrorCode::PermissionDenied);
+    const auto review = write(interpreted.value());
+    MIRA_CHECK(review && review.value().state == PreferenceProposalState::Pending);
+    const auto unchanged_before_review = find_style();
+    MIRA_CHECK(unchanged_before_review && unchanged_before_review.value() &&
+               unchanged_before_review.value()->id == applied_change.value().applied->record);
+
+    constexpr std::string_view informal_language = "日常沟通我用中文最顺手。";
+    const auto informal_report = send("interpreted-language", informal_language);
+    MIRA_CHECK(informal_report && informal_report.value().stage == InputStage::Routed);
+    const InterpretedPreference report{
+        InterpretedPreferenceField::ConversationLanguage, evidence(informal_language, "中文"), {}};
+    const auto remembered =
+        interpret(host.principal, informal_report.value().ingress_id, informal_language, report);
+    MIRA_CHECK(remembered && remembered.value().intent == PreferenceIntent::Remember &&
+               remembered.value().proposal.statement == "answer.language=中文" &&
+               !remembered.value().proposal.target);
+    const auto remembered_review = write(remembered.value());
+    MIRA_CHECK(remembered_review &&
+               remembered_review.value().state == PreferenceProposalState::Pending);
+    const auto superseded_source = resolve(style);
+    MIRA_CHECK(!superseded_source && superseded_source.error().code == ErrorCode::PermissionDenied);
 
     constexpr auto language_change = "我以前喜欢用简体中文交流，但现在我喜欢用英语交流。";
     const auto without_baseline = send("language-change-without-record", language_change);

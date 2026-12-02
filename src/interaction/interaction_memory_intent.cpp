@@ -261,6 +261,29 @@ Result<std::optional<Command>> parse_command(std::string_view input) {
     return reported_preference(input);
 }
 
+Result<void> validate_intent_source(ControlIngressId ingress, std::string_view text,
+                                    const OperationContext &operation, std::size_t max_bytes) {
+    if (ingress.is_nil() || text.size() > max_bytes || !operation.deadline)
+        return intent_error(ErrorCode::InvalidArgument, "memory intent source is invalid");
+    if (operation.cancelled())
+        return intent_error(ErrorCode::Cancelled, "memory intent preparation was cancelled");
+    if (operation.expired(Timestamp::now()))
+        return intent_error(ErrorCode::DeadlineExceeded, "memory intent preparation expired");
+    return {};
+}
+
+Result<std::string_view> preference_span_value(std::string_view text, PreferenceEvidenceSpan span) {
+    if (span.byte_offset > text.size() || span.byte_count > text.size() - span.byte_offset)
+        return intent_error(ErrorCode::InvalidArgument, "preference evidence is outside the input");
+    const auto value = trim_spaces(text.substr(span.byte_offset, span.byte_count));
+    if (!literal_preference_value(value, ascii_fold(value)) ||
+        !parse_json(to_json_string(JsonValue{std::string(value)})) ||
+        segment_lexically(value, LexicalUnits::IndexUnits).empty())
+        return intent_error(ErrorCode::InvalidArgument,
+                            "preference evidence is not a literal value");
+    return value;
+}
+
 } // namespace
 
 Result<InteractionCoordinator::Impl::MemoryWork *>
@@ -288,12 +311,10 @@ Result<std::optional<PreparedMemoryIntent>>
 InteractionCoordinator::prepare_memory_intent(const PrincipalContext &principal,
                                               ControlIngressId ingress, std::string_view text,
                                               const OperationContext &operation) const try {
-    if (ingress.is_nil() || text.size() > Impl::kMaxMemoryIntentInputBytes || !operation.deadline)
-        return intent_error(ErrorCode::InvalidArgument, "memory intent source is invalid");
-    if (operation.cancelled())
-        return intent_error(ErrorCode::Cancelled, "memory intent preparation was cancelled");
-    if (operation.expired(Timestamp::now()))
-        return intent_error(ErrorCode::DeadlineExceeded, "memory intent preparation expired");
+    if (auto source =
+            validate_intent_source(ingress, text, operation, Impl::kMaxMemoryIntentInputBytes);
+        !source)
+        return source.error();
 
     std::shared_ptr<MemoryAgentService> service;
     std::uint64_t revision = 0;
@@ -426,6 +447,66 @@ InteractionCoordinator::prepare_memory_intent(const PrincipalContext &principal,
     return std::optional{PreparedMemoryIntent{*prepared}};
 } catch (...) {
     return intent_error(ErrorCode::Unavailable, "memory intent preparation failed");
+}
+
+Result<PreferenceIntentRequest> InteractionCoordinator::prepare_interpreted_preference(
+    const PrincipalContext &principal, ControlIngressId ingress, std::string_view text,
+    const InterpretedPreference &interpretation, const OperationContext &operation) const try {
+    if (auto source =
+            validate_intent_source(ingress, text, operation, Impl::kMaxMemoryIntentInputBytes);
+        !source)
+        return source.error();
+    std::shared_ptr<MemoryAgentService> service;
+    const auto content = digest_string(text);
+    {
+        const std::lock_guard lock(impl_->submit_mutex);
+        const auto work = impl_->current_memory_input(principal, ingress, operation);
+        if (!work)
+            return work.error();
+        if (work.value()->input_digest != content)
+            return intent_error(ErrorCode::PermissionDenied, "memory input is unavailable");
+        service = impl_->memory;
+    }
+
+    const auto direct = parse_command(text);
+    if (!direct)
+        return direct.error();
+    if (direct.value())
+        return intent_error(ErrorCode::InvalidArgument, "use the built-in memory intent");
+
+    std::string statement;
+    switch (interpretation.field) {
+    case InterpretedPreferenceField::AnswerStyle:
+        statement = "answer.style=";
+        break;
+    case InterpretedPreferenceField::ConversationLanguage:
+        statement = "answer.language=";
+        break;
+    default:
+        return intent_error(ErrorCode::InvalidArgument, "unsupported interpreted preference field");
+    }
+    const auto value = preference_span_value(text, interpretation.value);
+    if (!value)
+        return value.error();
+    statement.append(value.value());
+    if (statement.size() > Impl::kMaxMemoryIntentInputBytes)
+        return intent_error(ErrorCode::InvalidArgument, "preference statement exceeds its bound");
+    std::string_view previous;
+    if (interpretation.previous_value) {
+        const auto span = *interpretation.previous_value;
+        const auto old = preference_span_value(text, span);
+        if (!old)
+            return old.error();
+        if (span.byte_offset < interpretation.value.byte_offset + interpretation.value.byte_count &&
+            interpretation.value.byte_offset < span.byte_offset + span.byte_count)
+            return intent_error(ErrorCode::InvalidArgument, "preference evidence overlaps");
+        previous = old.value();
+    }
+    return service->prepare_preference_intent(
+        principal, previous.empty() ? PreferenceIntent::Remember : PreferenceIntent::Correct,
+        std::move(statement), ingress, operation, {}, {}, previous);
+} catch (...) {
+    return intent_error(ErrorCode::Unavailable, "interpreted preference preparation failed");
 }
 
 Result<PreferenceImportanceReceipt> InteractionCoordinator::submit_preference_importance_intent(
