@@ -368,11 +368,10 @@ class MemoryAgentService final {
 
   private:
     friend class InteractionCoordinator;
-    [[nodiscard]] Result<PreferenceIntentRequest>
-    prepare_preference_intent(const PrincipalContext &, PreferenceIntent, std::string statement,
-                              ControlIngressId, const OperationContext &,
-                              const std::vector<ControlIngressId> &reference_sources,
-                              std::string_view reference_phrase) const;
+    [[nodiscard]] Result<PreferenceIntentRequest> prepare_preference_intent(
+        const PrincipalContext &, PreferenceIntent, std::string statement, ControlIngressId,
+        const OperationContext &, const std::vector<ControlIngressId> &reference_sources,
+        std::string_view reference_phrase, std::string_view reported_previous_value) const;
     [[nodiscard]] Result<MemoryScopeForgetReceipt> forget_scope(const PrincipalContext &,
                                                                 const MemoryScopeForgetRequest &,
                                                                 const OperationContext &);

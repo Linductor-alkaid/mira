@@ -41,7 +41,7 @@
 | User/Session 整范围擦除、重启回执与只读状态 | M30-05 存储与协调层 | [整范围擦除回执](#history-durable-scope-erasure)、[只读状态查询](#history-scope-forget-status)、[宿主擦除与对话分离](#history-autonomous-memory-erasure) |
 | 单条纠正与遗忘的目标解析及歧义 | M30-05 已交付部分 | [当前主张精确查找](#history-memory-intent-target)、[按回复定位已写入的偏好版本](#history-reply-preference-correction)、[按相邻输入定位刚才的偏好](#history-adjacent-preference-reference)、[跨轮引用近期原话](#history-quoted-preference-reference)、[按偏好值短语定位](#history-preference-phrase-reference) |
 | Mira 自主选择任务，对话遗忘表达交由普通会话 | M30-05 已交付部分 | [会话判断和宿主数据治理](#history-autonomous-memory-erasure) |
-| 偏好提案准备与当前输入复核 | M30-05 已交付部分 | [按已接纳原文准备意图](#history-evidenced-preference-input)、[首次提交核对正文和目标版本](#history-prepared-preference-evidence)、[第一人称自述](#history-first-person-preference-evidence) |
+| 偏好提案准备与当前输入复核 | M30-05 已交付部分 | [按已接纳原文准备意图](#history-evidenced-preference-input)、[首次提交核对正文和目标版本](#history-prepared-preference-evidence)、[第一人称自述](#history-first-person-preference-evidence)、[第一人称自述偏好变化](#history-first-person-preference-change) |
 | 偏好召回的归属、参考语义与字节接纳 | M30-05 已交付部分 | [带归属的偏好参考](#history-advisory-preference-recall) |
 | 实际进入获准模型请求的记忆版本及持久计数 | M30-06 已交付部分 | [记忆使用回执](#history-admitted-memory-use)、[使用计数](#history-durable-memory-usage) |
 | 证据确认的记忆重要性与使用信号联合读取 | M30-06 验证事实和显式用户意图入口 | [世界事实重要性](#history-verified-world-importance)、[显式偏好重要性](#history-explicit-preference-importance) |
@@ -689,6 +689,35 @@ ctest --test-dir build/asan -j 3 --output-on-failure -R '^mira_m30_preference_(q
 
 生产宿主接线和真实交谈中的开放释义仍待验证。Mira Maintainers 与宿主集成者在接通
 原始输入、回复标识和当前授权后，按第 3 节补跑。
+
+<a id="history-first-person-preference-change"></a>
+
+### 2026-12-02 第一人称自述偏好变化
+
+以 `8f36206` 加本增量验证 M30-05，依据
+[DEC-204](../decisions/DEC-204-first-person-preference-change.md)。
+`mira_m30_preference_change_test` 使用真实协调层、提案工件和 SQLite。覆盖双语的风格及
+语言变化、完整旧值核对、原文字面保留、缺少旧记录、旧值过时、审批前保持原记录，以及
+引语、疑问、跨类型等普通对话。
+
+首轮回归为风格偏好预置了 HumanConfirmed 记录，触发既有的禁止验证等级降级规则。
+修正用例后，用真实对话提案及审批建立可被后续对话纠正的初始偏好。
+
+Ubuntu 24.04 x86-64、GCC 13.3。Linux Debug 全量 **221/221**，七项专项各连续复跑
+**10/10**，ASan 专项 **4/4**。变更编译单元的 clang-tidy、格式、文档、架构、平台
+边界及 SBOM 检查通过。
+
+```bash
+cmake --build build/debug --parallel 8
+ctest --test-dir build/debug -j 8 --output-on-failure
+ctest --test-dir build/debug -j 7 --output-on-failure --repeat until-fail:10 \
+  -R '^mira_m30_(preference_(change|intent|quote|approval|security|recovery)|record_erasure)_test$'
+cmake --build build/asan --target mira_m30_preference_change_test mira_m30_preference_intent_test mira_m30_preference_quote_test mira_m30_preference_security_test --parallel 4
+ctest --test-dir build/asan -j 4 --output-on-failure -R '^mira_m30_preference_(change|intent|quote|security)_test$'
+```
+
+更开放的表达和真实宿主交互由 Mira Maintainers、宿主集成者按第 3 节补跑。环境需要
+提供已验证身份、当前授权和可复现的真实模型配置。
 
 ## 4. 历史验收记录
 

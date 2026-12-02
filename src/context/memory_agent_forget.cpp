@@ -111,7 +111,8 @@ MemoryAgentService::State::record_intent_binding(const PrincipalContext &princip
 
 Result<std::optional<MemoryIntentTarget>> MemoryAgentService::State::find_intent_target(
     const PrincipalContext &principal, const MemoryWorkBinding &binding, const MemoryScope &scope,
-    MemoryKind kind, std::string_view claim_key, const OperationContext &operation) const {
+    MemoryKind kind, std::string_view claim_key, const OperationContext &operation,
+    std::string_view expected_value) const {
     if (record_forget_holds.contains(memory_agent_support::scope_key(scope)))
         return make_memory_error(MemoryDomainCode::ErasurePending,
                                  "memory scope is awaiting record forget");
@@ -127,9 +128,13 @@ Result<std::optional<MemoryIntentTarget>> MemoryAgentService::State::find_intent
     if (!match.value())
         return std::optional<MemoryIntentTarget>{};
     const auto &record = *match.value();
+    const auto claim = memory_claim_key(record);
     if (record.scope != scope || record.kind != kind || record.id.is_nil() || record.version == 0 ||
-        record.status != MemoryStatus::Active || memory_claim_key(record).key != claim_key)
+        record.status != MemoryStatus::Active || claim.key != claim_key)
         return error(ErrorCode::DataLoss, "memory backend returned an invalid intent target");
+    if (!expected_value.empty() && claim.value != memory_normalize_claim_key(expected_value))
+        return make_memory_error(MemoryDomainCode::VersionConflict,
+                                 "reported previous preference does not match the current value");
     return std::optional{MemoryIntentTarget{record.id, record.version}};
 }
 

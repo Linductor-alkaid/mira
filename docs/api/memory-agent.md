@@ -380,6 +380,7 @@ scope erase 与重开会清理关联提案 Artifact，包括已批准回执的�
 | --- | --- | --- |
 | 记住 | `请记住偏好：answer.style=简洁` | `PreferenceIntentRequest`，走既有审批 |
 | 第一人称自述 | `我更喜欢简洁的回复。`、`I prefer to converse in English.` | `PreferenceIntentRequest`，从原文提取值并进入既有审批 |
+| 第一人称自述偏好变化 | `我以前更喜欢简洁的回复，现在我更喜欢详细的回复。` | `PreferenceIntentRequest`，核对完整旧值后绑定当前记录版本 |
 | 纠正 | `Please correct preference answer.style=详细` | `PreferenceIntentRequest`，含准确记录 ID 和版本 |
 | 回复纠正 | 回复原输入并发送 `请纠正这条偏好：详细` | `PreferenceIntentRequest`，使用原提案写入的记录 ID 和版本 |
 | 纠正刚才的偏好 | `请纠正刚才的偏好：详细` | `PreferenceIntentRequest`，使用紧邻输入的已应用偏好提案 |
@@ -400,6 +401,12 @@ scope erase 与重开会清理关联提案 Artifact，包括已批准回执的�
 保留偏好值原文。引用、转述、疑问和无法定位到单一值的复合表达返回空结果。同键已有不同值时，
 提交自述返回 `VersionConflict`。可用明确键或对已应用提案的回复发起纠正。见
 [DEC-199](../decisions/DEC-199-first-person-preference-evidence.md)。
+
+第一人称变化自述也支持
+`I used to prefer concise replies, but now I prefer detailed replies.`。前后两句均须表明
+同一个偏好键。协调层保留新值原文，记忆服务核对 User 范围的完整旧值和当前版本。缺少记录
+返回 `NotFound`，旧值不一致返回 `VersionConflict`。见
+[DEC-204](../decisions/DEC-204-first-person-preference-change.md)。
 
 回复纠正也支持 `correct this preference: detailed`。宿主在 `InputEnvelope::reply_to` 指定
 原输入 ID。原输入须已确认投递，且与当前回复同租户、同主体、同任务、同会话。找不到已应用、

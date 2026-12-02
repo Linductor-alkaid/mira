@@ -67,8 +67,8 @@ Result<void> precondition(IMemory &memory, const PreferenceProposal &proposal,
 Result<PreferenceIntentRequest> MemoryAgentService::prepare_preference_intent(
     const PrincipalContext &principal, PreferenceIntent intent, std::string statement,
     ControlIngressId source, const OperationContext &operation,
-    const std::vector<ControlIngressId> &reference_sources,
-    std::string_view reference_phrase) const {
+    const std::vector<ControlIngressId> &reference_sources, std::string_view reference_phrase,
+    std::string_view reported_previous_value) const {
     auto &s = *state_;
     const std::lock_guard lifecycle(s.close_mutex);
     const std::lock_guard serialize(s.commit_mutex);
@@ -159,8 +159,9 @@ Result<PreferenceIntentRequest> MemoryAgentService::prepare_preference_intent(
         prepared = State::PreparedPreference{id, intent, digest, {}};
         if (intent == PreferenceIntent::Correct) {
             const auto key = memory_claim_key(statement).key;
-            const auto target = s.find_intent_target(principal, binding.value(), scope,
-                                                     MemoryKind::Preference, key, operation);
+            const auto target =
+                s.find_intent_target(principal, binding.value(), scope, MemoryKind::Preference, key,
+                                     operation, reported_previous_value);
             if (!target)
                 return target.error();
             if (referenced && (!target.value() || target.value()->record != referenced->record ||

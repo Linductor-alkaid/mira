@@ -147,7 +147,8 @@ struct MemoryAgentService::State final : std::enable_shared_from_this<State> {
                                                                   const OperationContext &) const;
     [[nodiscard]] Result<std::optional<MemoryIntentTarget>>
     find_intent_target(const PrincipalContext &, const MemoryWorkBinding &, const MemoryScope &,
-                       MemoryKind, std::string_view claim_key, const OperationContext &) const;
+                       MemoryKind, std::string_view claim_key, const OperationContext &,
+                       std::string_view expected_value = {}) const;
     [[nodiscard]] bool record_forget_held(const MemoryWorkBinding &) const; // mutex held
     [[nodiscard]] Result<bool> restore_record_forget(const EventEnvelope &);
     [[nodiscard]] Result<void> clean_record_forget(const RecordForget &);
