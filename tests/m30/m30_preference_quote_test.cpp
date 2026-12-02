@@ -16,7 +16,7 @@ struct TemporaryArtifacts final {
     }
 };
 
-int resolves_earlier_preferences_by_exact_quote(bool track_delivery) {
+int resolves_earlier_preferences_by_quote_or_phrase(bool track_delivery) {
     TemporaryArtifacts artifacts;
     MemoryAgentConfig config;
     config.artifacts = std::make_shared<FileArtifactStore>(artifacts.root);
@@ -156,6 +156,93 @@ int resolves_earlier_preferences_by_exact_quote(bool track_delivery) {
     MIRA_CHECK(host.coordinator->register_sink(task, std::make_shared<m28::RecordingSink>()));
     const auto disconnected = prepare(queued.value().ingress_id, across_gap);
     MIRA_CHECK(!disconnected && disconnected.error().code == ErrorCode::NotFound);
+
+    const std::string preference = track_delivery
+                                       ? "remember preference note.style=short friendly replies"
+                                       : "记住偏好 note.style=简洁友好的书面回复";
+    const std::string phrase_correction =
+        track_delivery ? "Correct the preference mentioning \"SHORT FRIENDLY\": detailed"
+                       : "纠正提到的偏好「简洁友好」：详细";
+    const auto source = send("phrase-source", preference);
+    MIRA_CHECK(source && source.value().stage == InputStage::Routed);
+    const auto original_preference = prepare(source.value().ingress_id, preference);
+    MIRA_CHECK(original_preference && original_preference.value());
+    const auto applied = apply(std::get<PreferenceIntentRequest>(*original_preference.value()));
+    MIRA_CHECK(applied && applied.value().applied);
+
+    const std::string competing_preference =
+        track_delivery ? "remember preference report.style=short friendly summaries"
+                       : "记住偏好 report.style=简洁友好的总结";
+    const auto intervening = send("not-applied", competing_preference);
+    MIRA_CHECK(intervening && intervening.value().stage == InputStage::Routed);
+    const auto unapproved = prepare(intervening.value().ingress_id, competing_preference);
+    MIRA_CHECK(unapproved && unapproved.value());
+    const auto pending =
+        host.storage.executor
+            .submit_auto([&] {
+                return host.coordinator->submit_preference_intent(
+                    host.principal, std::get<PreferenceIntentRequest>(*unapproved.value()),
+                    context());
+            })
+            .get();
+    MIRA_CHECK(pending && pending.value().state == PreferenceProposalState::Pending);
+
+    const auto phrase_input = send("unique-phrase", phrase_correction);
+    MIRA_CHECK(phrase_input && phrase_input.value().stage == InputStage::Routed);
+    const auto phrase = prepare(phrase_input.value().ingress_id, phrase_correction);
+    MIRA_CHECK(phrase && phrase.value());
+    const auto &phrase_request = std::get<PreferenceIntentRequest>(*phrase.value());
+    MIRA_CHECK(phrase_request.proposal.target == applied.value().applied->record &&
+               phrase_request.proposal.expected_version == applied.value().applied->new_version &&
+               phrase_request.proposal.statement ==
+                   (track_delivery ? "note.style=detailed" : "note.style=详细"));
+
+    const std::string incomplete =
+        track_delivery ? "correct the preference mentioning \"short friend\": detailed"
+                       : "纠正提到的偏好「简洁书面」：详细";
+    const auto incomplete_input = send("incomplete-phrase", incomplete);
+    MIRA_CHECK(incomplete_input && incomplete_input.value().stage == InputStage::Routed);
+    const auto incomplete_match = prepare(incomplete_input.value().ingress_id, incomplete);
+    MIRA_CHECK(!incomplete_match && incomplete_match.error().code == ErrorCode::NotFound);
+
+    constexpr auto punctuation = "纠正提到的偏好「……」：详细";
+    const auto punctuation_input = send("punctuation-only-phrase", punctuation);
+    MIRA_CHECK(punctuation_input && punctuation_input.value().stage == InputStage::Routed);
+    const auto no_units = prepare(punctuation_input.value().ingress_id, punctuation);
+    MIRA_CHECK(!no_units && no_units.error().code == ErrorCode::InvalidArgument);
+
+    const auto competing_source = send("second-phrase-source", competing_preference);
+    MIRA_CHECK(competing_source && competing_source.value().stage == InputStage::Routed);
+    const auto competing = prepare(competing_source.value().ingress_id, competing_preference);
+    MIRA_CHECK(competing && competing.value());
+    const auto second_applied = apply(std::get<PreferenceIntentRequest>(*competing.value()));
+    MIRA_CHECK(second_applied && second_applied.value().applied);
+
+    const auto conflict = send("ambiguous-phrase", phrase_correction);
+    MIRA_CHECK(conflict && conflict.value().stage == InputStage::Routed);
+    const auto multiple = prepare(conflict.value().ingress_id, phrase_correction);
+    MIRA_CHECK(!multiple &&
+               multiple.error().domain_code == static_cast<int>(MemoryDomainCode::VersionConflict));
+    const auto explicit_source = send("anchored-phrase", phrase_correction, "phrase-source");
+    MIRA_CHECK(explicit_source && explicit_source.value().stage == InputStage::Routed);
+    const auto resolved = prepare(explicit_source.value().ingress_id, phrase_correction);
+    MIRA_CHECK(resolved && resolved.value());
+    const auto chosen_phrase = std::get<PreferenceIntentRequest>(*resolved.value());
+    MIRA_CHECK(chosen_phrase.proposal.target == phrase_request.proposal.target &&
+               chosen_phrase.proposal.expected_version == phrase_request.proposal.expected_version);
+    const auto phrase_applied = apply(chosen_phrase);
+    MIRA_CHECK(phrase_applied && phrase_applied.value().applied);
+
+    const auto superseded = send("stale-phrase-source", phrase_correction, "phrase-source");
+    MIRA_CHECK(superseded && superseded.value().stage == InputStage::Routed);
+    const auto stale_phrase = prepare(superseded.value().ingress_id, phrase_correction);
+    MIRA_CHECK(!stale_phrase && stale_phrase.error().domain_code ==
+                                    static_cast<int>(MemoryDomainCode::VersionConflict));
+
+    const auto outside_phrase = send("outside-phrase-window", phrase_correction, "phrase-source");
+    MIRA_CHECK(outside_phrase && outside_phrase.value().stage == InputStage::Routed);
+    const auto old_phrase = prepare(outside_phrase.value().ingress_id, phrase_correction);
+    MIRA_CHECK(!old_phrase && old_phrase.error().code == ErrorCode::NotFound);
     return 0;
 }
 
@@ -163,7 +250,7 @@ int resolves_earlier_preferences_by_exact_quote(bool track_delivery) {
 
 int main() try {
     for (const bool track_delivery : {false, true}) {
-        if (const auto result = resolves_earlier_preferences_by_exact_quote(track_delivery);
+        if (const auto result = resolves_earlier_preferences_by_quote_or_phrase(track_delivery);
             result != 0)
             return result;
     }

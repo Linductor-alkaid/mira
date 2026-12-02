@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace kairo {
@@ -370,7 +371,8 @@ class MemoryAgentService final {
     [[nodiscard]] Result<PreferenceIntentRequest>
     prepare_preference_intent(const PrincipalContext &, PreferenceIntent, std::string statement,
                               ControlIngressId, const OperationContext &,
-                              std::optional<ControlIngressId> reply_source) const;
+                              const std::vector<ControlIngressId> &reference_sources,
+                              std::string_view reference_phrase) const;
     [[nodiscard]] Result<MemoryScopeForgetReceipt> forget_scope(const PrincipalContext &,
                                                                 const MemoryScopeForgetRequest &,
                                                                 const OperationContext &);

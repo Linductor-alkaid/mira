@@ -1,6 +1,8 @@
 #include "context_text.hpp"
 #include "memory_preference_support.hpp"
 
+#include <mira/text_segmentation.hpp>
+
 namespace mira {
 using namespace memory_preference;
 namespace {
@@ -65,7 +67,8 @@ Result<void> precondition(IMemory &memory, const PreferenceProposal &proposal,
 Result<PreferenceIntentRequest> MemoryAgentService::prepare_preference_intent(
     const PrincipalContext &principal, PreferenceIntent intent, std::string statement,
     ControlIngressId source, const OperationContext &operation,
-    std::optional<ControlIngressId> reply_source) const {
+    const std::vector<ControlIngressId> &reference_sources,
+    std::string_view reference_phrase) const {
     auto &s = *state_;
     const std::lock_guard lifecycle(s.close_mutex);
     const std::lock_guard serialize(s.commit_mutex);
@@ -78,33 +81,66 @@ Result<PreferenceIntentRequest> MemoryAgentService::prepare_preference_intent(
     if (binding.value().input_source != source)
         return error(ErrorCode::InvalidState, "memory intent input was replaced");
 
+    const auto phrase_units = segment_lexically(reference_phrase, LexicalUnits::IndexUnits);
+    if (!reference_phrase.empty()) {
+        if (phrase_units.empty())
+            return error(ErrorCode::InvalidArgument, "preference phrase needs a lexical unit");
+        if (reference_sources.empty())
+            return error(ErrorCode::NotFound, "referenced preference evidence is unavailable");
+    }
     std::optional<MemoryIntentTarget> referenced;
-    if (reply_source) {
+    if (!reference_sources.empty()) {
         if (auto ready = s.preference_available(operation); !ready)
             return ready.error();
         if (s.record_forget_holds.contains(memory_agent_support::scope_key(scope)))
             return make_memory_error(MemoryDomainCode::ErasurePending,
                                      "memory scope is awaiting record forget");
-        const auto entry = s.preference_entries.find(preference_input_id(*reply_source));
-        if (entry == s.preference_entries.end() || !owner(entry->second.owner, principal) ||
-            entry->second.proposal.scope != scope ||
-            entry->second.proposal.state != PreferenceProposalState::Applied ||
-            !entry->second.proposal.applied)
+        std::string claim_key;
+        for (const auto reference : reference_sources) {
+            if (auto active = check_operation(operation); !active)
+                return active.error();
+            if (!manage(principal, scope) ||
+                !memory_agent_support::request_current(binding.value()))
+                return error(ErrorCode::PermissionDenied, "memory intent target is unavailable");
+            const auto entry = s.preference_entries.find(preference_input_id(reference));
+            if (entry == s.preference_entries.end() || !owner(entry->second.owner, principal) ||
+                entry->second.proposal.scope != scope ||
+                entry->second.proposal.state != PreferenceProposalState::Applied ||
+                !entry->second.proposal.applied)
+                continue;
+            const auto proof = s.read_preference(entry->second, false, reference);
+            if (!proof) {
+                if (!phrase_units.empty() && proof.error().code == ErrorCode::NotFound)
+                    continue;
+                return proof.error();
+            }
+            if (auto active = check_operation(operation); !active)
+                return active.error();
+            if (!manage(principal, scope) ||
+                !memory_agent_support::request_current(binding.value()))
+                return error(ErrorCode::PermissionDenied, "memory intent target is unavailable");
+            if (proof.value().statement.empty())
+                continue;
+            auto claim = memory_claim_key(proof.value().statement);
+            if (!phrase_units.empty()) {
+                const auto value_units = segment_lexically(claim.value, LexicalUnits::IndexUnits);
+                const auto match = std::ranges::search(value_units, phrase_units, {},
+                                                       &LexicalUnit::text, &LexicalUnit::text);
+                if (match.empty())
+                    continue;
+            }
+            if (referenced)
+                return make_memory_error(MemoryDomainCode::VersionConflict,
+                                         "preference phrase matches multiple sources");
+            const auto &applied = *proof.value().applied;
+            referenced = MemoryIntentTarget{applied.record, applied.new_version};
+            claim_key = std::move(claim.key);
+        }
+        if (!referenced)
             return error(ErrorCode::NotFound, "referenced preference evidence is unavailable");
-        const auto proof = s.read_preference(entry->second, false, reply_source);
-        if (!proof)
-            return proof.error();
-        if (auto active = check_operation(operation); !active)
-            return active.error();
-        if (!manage(principal, scope) || !memory_agent_support::request_current(binding.value()))
-            return error(ErrorCode::PermissionDenied, "memory intent target is unavailable");
-        if (proof.value().statement.empty())
-            return error(ErrorCode::NotFound, "referenced preference evidence is unavailable");
-        statement = memory_claim_key(proof.value().statement).key + '=' + statement;
+        statement = claim_key + '=' + statement;
         if (statement.size() > 4096)
             return error(ErrorCode::InvalidArgument, "referenced preference exceeds its bound");
-        const auto &applied = *proof.value().applied;
-        referenced = MemoryIntentTarget{applied.record, applied.new_version};
     }
 
     const auto id = preference_input_id(source);

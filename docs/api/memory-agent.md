@@ -384,6 +384,7 @@ scope erase 与重开会清理关联提案 Artifact，包括已批准回执的�
 | 回复纠正 | 回复原输入并发送 `请纠正这条偏好：详细` | `PreferenceIntentRequest`，使用原提案写入的记录 ID 和版本 |
 | 纠正刚才的偏好 | `请纠正刚才的偏好：详细` | `PreferenceIntentRequest`，使用紧邻输入的已应用偏好提案 |
 | 引用原话纠正 | `纠正之前的偏好「我更喜欢简洁的回复。」：详细` | `PreferenceIntentRequest`，使用原话对应的已应用偏好提案 |
+| 引用偏好值中的短语纠正 | `纠正提到的偏好「简洁友好」：详细` | `PreferenceIntentRequest`，使用偏好值含该短语的唯一已应用提案 |
 | 评价偏好的重要性 | `标记偏好重要性 answer.style=0.8` | `PreferenceImportanceIntent`，含输入 ID、记录版本和发言者的评价值 |
 
 也支持 `remember preference`、`correct preference`，中文前缀可带「请」。偏好属于
@@ -417,6 +418,12 @@ scope erase 与重开会清理关联提案 Artifact，包括已批准回执的�
 匹配时返回 `NotFound`，同一引文反复出现时返回 `VersionConflict`。宿主可通过 `reply_to`
 限定到对应输入，输入仍须与引文匹配。已应用提案和目标版本继续按原证据复核。见
 [DEC-201](../decisions/DEC-201-quoted-preference-reference.md)。
+
+短语引用的英文示例为 `correct the preference mentioning "short friendly": detailed`。
+它匹配同一窗口内已应用偏好值的连续词元，例如 `short friendly replies`。只含分隔符的
+短语返回 `InvalidArgument`，无匹配返回 `NotFound`，多来源匹配或目标版本变化返回
+`VersionConflict`。附带 `reply_to` 时只核对指定输入和短语，返回的请求仍按既有审批
+流程处理。见 [DEC-203](../decisions/DEC-203-preference-phrase-reference.md)。
 
 「忘掉偏好」「忘掉这条偏好」「忘掉当前会话记忆」及同类表达按普通对话路由，
 `prepare_memory_intent` 对这些输入返回空结果。见

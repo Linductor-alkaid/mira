@@ -1,7 +1,7 @@
 # M30 验收与验证记录
 
 > 状态：In Progress
-> 更新日期：2026-12-01
+> 更新日期：2026-12-02
 > 负责人：Mira Maintainers
 > 所属计划：[M30 长期记忆接入](m30-long-term-memory-integration.md)
 > 验收依据：[DEC-070](../decisions/DEC-070-long-term-memory-behavior-contract.md) 与
@@ -39,7 +39,7 @@
 | 偏好记住、审批与版本化纠正 | M30-05 已交付部分 | [结构化偏好意图](#history-preference-intents)、[偏好审批、恢复与擦除测试](#history-preference) |
 | 逐记录擦除、宿主遗忘与重启回执 | M30-05 已交付部分 | [精确范围和版本擦除](#history-scoped-record-erasure)、[宿主遗忘和派生失效](#history-host-record-forget) |
 | User/Session 整范围擦除、重启回执与只读状态 | M30-05 存储与协调层 | [整范围擦除回执](#history-durable-scope-erasure)、[只读状态查询](#history-scope-forget-status)、[宿主擦除与对话分离](#history-autonomous-memory-erasure) |
-| 单条纠正与遗忘的目标解析及歧义 | M30-05 已交付部分 | [当前主张精确查找](#history-memory-intent-target)、[按回复定位已写入的偏好版本](#history-reply-preference-correction)、[按相邻输入定位刚才的偏好](#history-adjacent-preference-reference)、[跨轮引用近期原话](#history-quoted-preference-reference) |
+| 单条纠正与遗忘的目标解析及歧义 | M30-05 已交付部分 | [当前主张精确查找](#history-memory-intent-target)、[按回复定位已写入的偏好版本](#history-reply-preference-correction)、[按相邻输入定位刚才的偏好](#history-adjacent-preference-reference)、[跨轮引用近期原话](#history-quoted-preference-reference)、[按偏好值短语定位](#history-preference-phrase-reference) |
 | Mira 自主选择任务，对话遗忘表达交由普通会话 | M30-05 已交付部分 | [会话判断和宿主数据治理](#history-autonomous-memory-erasure) |
 | 偏好提案准备与当前输入复核 | M30-05 已交付部分 | [按已接纳原文准备意图](#history-evidenced-preference-input)、[首次提交核对正文和目标版本](#history-prepared-preference-evidence)、[第一人称自述](#history-first-person-preference-evidence) |
 | 偏好召回的归属、参考语义与字节接纳 | M30-05 已交付部分 | [带归属的偏好参考](#history-advisory-preference-recall) |
@@ -663,6 +663,32 @@ ctest --test-dir build/asan -j 4 --output-on-failure \
 
 释义、部分短语引用和其他记忆类型仍由 M30-05 跟踪。生产验收需要宿主实际输入顺序、回复标识和授权，
 由 Mira Maintainers 与宿主集成者按第 3 节补跑。
+
+<a id="history-preference-phrase-reference"></a>
+
+### 2026-12-02 按偏好值短语定位纠正证据
+
+以 `ce64d1c` 加本增量验证 M30-05，依据
+[DEC-203](../decisions/DEC-203-preference-phrase-reference.md)。扩展 `mira_m30_preference_quote_test`，
+通过真实协调层、提案工件和 SQLite 验证双语连续词元、整词匹配、只含标点、待审提案、
+多来源歧义、`reply_to` 范围、旧目标版本和八条输入的窗口边界。分别覆盖启用及未启用
+恢复存储的宿主。
+
+Ubuntu 24.04 x86-64、GCC 13.3。Linux Debug 全量 **220/220**，七项专项各连续复跑
+**10/10**，ASan 专项 **3/3**。变更编译单元的 clang-tidy、格式、文档、架构、平台
+边界及 SBOM 检查通过。
+
+```bash
+cmake --build build/debug --parallel 8
+ctest --test-dir build/debug -j 8 --output-on-failure
+ctest --test-dir build/debug -j 6 --output-on-failure --repeat until-fail:10 \
+  -R '^mira_(m30_(preference_(intent|quote|approval|security|recovery)|record_erasure)|m29_arbitration)_test$'
+cmake --build build/asan --target mira_m30_preference_quote_test mira_m30_preference_intent_test mira_m30_preference_security_test --parallel 4
+ctest --test-dir build/asan -j 3 --output-on-failure -R '^mira_m30_preference_(quote|intent|security)_test$'
+```
+
+生产宿主接线和真实交谈中的开放释义仍待验证。Mira Maintainers 与宿主集成者在接通
+原始输入、回复标识和当前授权后，按第 3 节补跑。
 
 ## 4. 历史验收记录
 

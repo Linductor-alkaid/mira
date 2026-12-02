@@ -14,6 +14,7 @@ enum class Intent {
     CorrectReply,
     CorrectPrevious,
     CorrectQuoted,
+    CorrectMentioned,
     Importance
 };
 
@@ -36,12 +37,14 @@ constexpr std::array phrases{
     CommandPhrase{Intent::CorrectReply, "纠正这条偏好"},
     CommandPhrase{Intent::CorrectPrevious, "纠正刚才的偏好"},
     CommandPhrase{Intent::CorrectQuoted, "纠正之前的偏好"},
+    CommandPhrase{Intent::CorrectMentioned, "纠正提到的偏好"},
     CommandPhrase{Intent::Importance, "标记偏好重要性"},
     CommandPhrase{Intent::Remember, "remember preference"},
     CommandPhrase{Intent::Correct, "correct preference"},
     CommandPhrase{Intent::CorrectReply, "correct this preference"},
     CommandPhrase{Intent::CorrectPrevious, "correct the preference i just stated"},
     CommandPhrase{Intent::CorrectQuoted, "correct the earlier preference"},
+    CommandPhrase{Intent::CorrectMentioned, "correct the preference mentioning"},
     CommandPhrase{Intent::Importance, "mark preference importance"},
 };
 
@@ -87,7 +90,7 @@ bool has_unicode_line_break(std::string_view text) {
 
 bool references_preference(Intent intent) {
     return intent == Intent::CorrectReply || intent == Intent::CorrectPrevious ||
-           intent == Intent::CorrectQuoted;
+           intent == Intent::CorrectQuoted || intent == Intent::CorrectMentioned;
 }
 
 bool literal_preference_value(std::string_view value, std::string_view folded) {
@@ -134,8 +137,9 @@ std::optional<Command> reported_preference(std::string_view text) {
     return std::nullopt;
 }
 
-Result<std::optional<Command>> quoted_preference_correction(std::string_view argument) {
-    constexpr auto message = "an earlier preference needs an exact quote and a replacement value";
+Result<std::optional<Command>> quoted_preference_correction(Intent intent,
+                                                            std::string_view argument) {
+    constexpr auto message = "a preference correction needs a quote and a replacement value";
     std::string_view opening = "\"";
     std::string_view closing = "\"";
     if (argument.starts_with("「")) {
@@ -159,7 +163,7 @@ Result<std::optional<Command>> quoted_preference_correction(std::string_view arg
     replacement = trim_spaces(replacement);
     if (trim_spaces(quote).empty() || replacement.empty())
         return intent_error(ErrorCode::InvalidArgument, message);
-    return std::optional{Command{Intent::CorrectQuoted, {}, replacement, 0.0, quote}};
+    return std::optional{Command{intent, {}, replacement, 0.0, quote}};
 }
 
 Result<std::optional<Command>> parse_command(std::string_view input) {
@@ -175,8 +179,10 @@ Result<std::optional<Command>> parse_command(std::string_view input) {
             memory_normalize_claim_key(text.substr(0, phrase.prefix.size())) != phrase.prefix)
             continue;
         auto argument = text.substr(phrase.prefix.size());
-        const bool direct_quote = phrase.intent == Intent::CorrectQuoted &&
-                                  (argument.starts_with("「") || argument.starts_with('"'));
+        const bool quoted =
+            phrase.intent == Intent::CorrectQuoted || phrase.intent == Intent::CorrectMentioned;
+        const bool direct_quote =
+            quoted && (argument.starts_with("「") || argument.starts_with('"'));
         if (!argument.empty() && !argument.starts_with(' ') && !argument.starts_with(':') &&
             !argument.starts_with("：") && !direct_quote)
             continue;
@@ -194,8 +200,8 @@ Result<std::optional<Command>> parse_command(std::string_view input) {
                 !parse_json(to_json_string(JsonValue{std::string(argument)})))
                 return intent_error(ErrorCode::InvalidArgument,
                                     "a preference reference requires a single replacement value");
-            if (phrase.intent == Intent::CorrectQuoted)
-                return quoted_preference_correction(argument);
+            if (quoted)
+                return quoted_preference_correction(phrase.intent, argument);
             return std::optional{Command{phrase.intent, {}, argument}};
         }
         const auto assignment = argument.find('=');
@@ -257,7 +263,7 @@ InteractionCoordinator::prepare_memory_intent(const PrincipalContext &principal,
 
     std::shared_ptr<MemoryAgentService> service;
     std::uint64_t revision = 0;
-    std::optional<ControlIngressId> reply_source;
+    std::vector<ControlIngressId> reference_sources;
     const auto parsed = parse_command(text);
     const auto content = digest_string(text);
     {
@@ -278,6 +284,28 @@ InteractionCoordinator::prepare_memory_intent(const PrincipalContext &principal,
             const auto &command = *parsed.value();
             const Impl::MemoryWork::InputReference *matched = nullptr;
             const auto *reference = frame.reply_to ? &*frame.reply_to : nullptr;
+            const auto delivered_source =
+                [&](std::string_view input_id,
+                    std::optional<ControlIngressId> expected) -> Result<ControlIngressId> {
+                const auto source = impl_->ledger->lookup(input_id);
+                if (!source && source.error().code != ErrorCode::NotFound)
+                    return source.error();
+                if (!source || source.value().ingress_id.is_nil() ||
+                    (expected && source.value().ingress_id != *expected) ||
+                    source.value().tenant_id != principal.tenant_id ||
+                    source.value().user_id != principal.user_id ||
+                    source.value().task_id != operation.task ||
+                    source.value().session_id != operation.session ||
+                    source.value().stage == InputStage::Accepted ||
+                    source.value().stage == InputStage::Rejected)
+                    return intent_error(ErrorCode::NotFound, "referenced input is unavailable");
+                const auto delivery = source.value().delivery;
+                // Without recovery stores, the applied proposal proves delivery.
+                if (delivery != InputDeliveryState::Delivered &&
+                    (impl_->artifacts || delivery != InputDeliveryState::NotDispatched))
+                    return intent_error(ErrorCode::NotFound, "referenced input is unavailable");
+                return source.value().ingress_id;
+            };
             if (command.intent == Intent::CorrectQuoted) {
                 const auto quote_digest = digest_string(command.quote);
                 for (const auto &candidate : frame.recent_inputs) {
@@ -295,27 +323,26 @@ InteractionCoordinator::prepare_memory_intent(const PrincipalContext &principal,
                 matched = &frame.recent_inputs.back();
                 reference = &matched->input_id;
             }
-            if (!reference || reference->empty())
+            if (command.intent == Intent::CorrectMentioned) {
+                for (const auto &candidate : frame.recent_inputs) {
+                    if (reference && candidate.input_id != *reference)
+                        continue;
+                    const auto source = delivered_source(candidate.input_id, candidate.ingress);
+                    if (source)
+                        reference_sources.push_back(source.value());
+                    else if (source.error().code != ErrorCode::NotFound)
+                        return source.error();
+                }
+            } else if (reference && !reference->empty()) {
+                const auto source = delivered_source(
+                    *reference, matched ? std::optional{matched->ingress} : std::nullopt);
+                if (!source)
+                    return source.error();
+                reference_sources.push_back(source.value());
+            }
+            if (reference_sources.empty() && command.intent != Intent::CorrectMentioned)
                 return intent_error(ErrorCode::NotFound,
                                     "preference correction needs an evidenced reference");
-            const auto source = impl_->ledger->lookup(*reference);
-            if (!source && source.error().code != ErrorCode::NotFound)
-                return source.error();
-            if (!source || source.value().ingress_id.is_nil() ||
-                (matched && source.value().ingress_id != matched->ingress) ||
-                source.value().tenant_id != principal.tenant_id ||
-                source.value().user_id != principal.user_id ||
-                source.value().task_id != operation.task ||
-                source.value().session_id != operation.session ||
-                source.value().stage == InputStage::Accepted ||
-                source.value().stage == InputStage::Rejected)
-                return intent_error(ErrorCode::NotFound, "referenced input is unavailable");
-            const auto delivery = source.value().delivery;
-            // Without recovery stores, only the applied proposal's source proves delivery.
-            if (delivery != InputDeliveryState::Delivered &&
-                (impl_->artifacts || delivery != InputDeliveryState::NotDispatched))
-                return intent_error(ErrorCode::NotFound, "referenced input is unavailable");
-            reply_source = source.value().ingress_id;
         }
         revision = work.value()->revision;
         service = impl_->memory;
@@ -333,8 +360,9 @@ InteractionCoordinator::prepare_memory_intent(const PrincipalContext &principal,
         if (statement.size() > Impl::kMaxMemoryIntentInputBytes)
             return intent_error(ErrorCode::InvalidArgument,
                                 "preference statement exceeds its bound");
-        auto prepared = service->prepare_preference_intent(principal, intent, std::move(statement),
-                                                           ingress, operation, reply_source);
+        auto prepared = service->prepare_preference_intent(
+            principal, intent, std::move(statement), ingress, operation, reference_sources,
+            command.intent == Intent::CorrectMentioned ? command.quote : std::string_view{});
         if (!prepared)
             return prepared.error();
         return std::optional{PreparedMemoryIntent{std::move(prepared).value()}};
