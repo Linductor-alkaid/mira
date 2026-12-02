@@ -543,7 +543,7 @@ mira_enable_warnings(mira_memory_agent_host_consumer)
 mira_enable_sanitizers(mira_memory_agent_host_consumer)
 if(MIRA_BUILD_TESTS)
     add_test(NAME mira_memory_agent_host_consumer_test COMMAND mira_memory_agent_host_consumer)
-    set_tests_properties(mira_memory_agent_host_consumer_test PROPERTIES LABELS "consumer;m36" TIMEOUT 30)
+    set_tests_properties(mira_memory_agent_host_consumer_test PROPERTIES LABELS "consumer;m30;m36" TIMEOUT 30)
 endif()
 
 # MNT-202611-EP (DEC-111): offline embedding producer chain - provider over a

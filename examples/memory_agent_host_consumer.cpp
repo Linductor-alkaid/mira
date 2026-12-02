@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <future>
 #include <iostream>
 
 namespace {
@@ -19,11 +20,15 @@ class InspectingProvider final : public IModelProvider {
   public:
     InspectingProvider() {
         profile_.id = ModelProfileId::generate();
+        profile_.display_name = "offline-memory-host";
         profile_.endpoint_origin = "https://offline-memory.invalid";
         profile_.api_prefix = "/v1";
         profile_.model_selector = "offline-memory-fixture";
         profile_.capabilities.text = {true, CapabilityEvidence::FixtureVerified, "offline only"};
+        profile_.default_data_policy.store = false;
     }
+    InspectingProvider(ModelProfile profile, std::string answer)
+        : profile_(std::move(profile)), answer_(std::move(answer)) {}
     const ModelProfile &profile() const override { return profile_; }
     Result<ModelResponse> infer(const ModelRequest &request, const OperationContext &,
                                 const ProviderInferOptions &) override {
@@ -36,7 +41,7 @@ class InspectingProvider final : public IModelProvider {
         response.status = ModelCompletionStatus::Completed;
         MessageOutput message;
         OutputTextPart answer;
-        answer.text = "offline request inspected";
+        answer.text = answer_;
         message.content.emplace_back(std::move(answer));
         response.output.emplace_back(std::move(message));
         response.usage.quality = UsageQuality::ProviderReported;
@@ -48,6 +53,7 @@ class InspectingProvider final : public IModelProvider {
 
   private:
     ModelProfile profile_;
+    std::string answer_ = "offline request inspected";
 };
 
 OperationContext context_for(const AgentLoopSpec &spec) {
@@ -77,14 +83,14 @@ bool run(kairo::Executor &executor, const std::filesystem::path &root) {
     auto memory = std::shared_ptr<SqliteMemoryStore>{std::move(opened).value()};
     const auto runtime_id = RuntimeId::generate();
     MemoryAgentConfig memory_config;
+    memory_config.artifacts = std::make_shared<FileArtifactStore>(root / "artifacts");
+    memory_config.max_records = 20;
     memory_config.recall_groups = {
         {{MemoryKind::Episode}, 4, 4096},
         {{MemoryKind::EnvironmentFact, MemoryKind::ApplicationFact}, 6, 8192},
         {{MemoryKind::Procedure, MemoryKind::SkillHint, MemoryKind::RecoveryLesson}, 6, 8192},
+        {{MemoryKind::Preference}, 4, 4096},
     };
-    MemoryAgentService service(executor, memory, events, runtime_id, {}, memory_config);
-    if (!service.initialize())
-        return false;
     MiraRuntime runtime;
     if (!runtime.initialize())
         return false;
@@ -96,6 +102,8 @@ bool run(kairo::Executor &executor, const std::filesystem::path &root) {
             (void)runtime.finish_shutdown();
         }
     } owner{runtime};
+    auto service = std::make_shared<MemoryAgentService>(executor, memory, events, runtime_id,
+                                                        MemoryAgentProcessor{}, memory_config);
     InteractionCoordinator coordinator({}, runtime, executor);
     coordinator.set_event_store(events, runtime_id);
     auto environment = std::make_shared<adapters::simulator::SimulatorEnvironment>();
@@ -108,7 +116,7 @@ bool run(kairo::Executor &executor, const std::filesystem::path &root) {
             suggestion.intent = RouteIntent::NewTask;
             return suggestion;
         });
-    if (!coordinator.initialize())
+    if (!coordinator.set_memory_service(service) || !coordinator.initialize())
         return false;
     PrincipalContext principal;
     principal.tenant_id = TenantId::generate();
@@ -120,6 +128,8 @@ bool run(kairo::Executor &executor, const std::filesystem::path &root) {
     grant.capability = "mira.interaction.input";
     grant.source = GrantSource::Host;
     grant.version = 1;
+    principal.grants.push_back(grant);
+    grant.capability = "mira.memory.manage";
     principal.grants.push_back(grant);
     const auto input = [&](std::string id, std::string content) {
         InputEnvelope envelope;
@@ -148,10 +158,6 @@ bool run(kairo::Executor &executor, const std::filesystem::path &root) {
                                                         : "inspect network configuration",
                         provider->profile().id};
         binding.scopes = {memory_session_scope(principal, binding.work.session_id)};
-        if (auto bound = service.bind(binding); !bound) {
-            std::cerr << "memory host: binding failed: " << bound.error().safe_message << '\n';
-            return false;
-        }
         bindings.push_back(std::move(binding));
     }
     ModelRouter router;
@@ -159,7 +165,7 @@ bool run(kairo::Executor &executor, const std::filesystem::path &root) {
     std::optional<MemoryUseReceipt> pending_use;
     ModelGateway gateway(executor, router, nullptr, PriceTable{});
     gateway.register_provider(provider);
-    gateway.set_context_supplier(service.context_supplier());
+    gateway.set_context_supplier(service->context_supplier());
     // This serial sample has one handoff slot per call. Commit outside Gateway.
     gateway.set_memory_use_sink([&](const MemoryUseReceipt &receipt) -> Result<void> {
         if (pending_use) {
@@ -196,23 +202,27 @@ bool run(kairo::Executor &executor, const std::filesystem::path &root) {
     ConversationLoop first_loop(gateway), second_loop(gateway);
     first_loop.set_event_store(events, runtime_id, bindings[0].work.session_id);
     second_loop.set_event_store(events, runtime_id, bindings[1].work.session_id);
-    first_loop.set_history_transformer(service.history_transformer(bindings[0].work.task_id));
-    second_loop.set_history_transformer(service.history_transformer(bindings[1].work.task_id));
-    if (!coordinator.register_sink(
-            bindings[0].work.task_id,
-            service.input_sink(bindings[0].work.task_id,
-                               std::make_shared<ConversationLoopInputSink>(first_loop))) ||
-        !coordinator.register_sink(
-            bindings[1].work.task_id,
-            service.input_sink(bindings[1].work.task_id,
-                               std::make_shared<ConversationLoopInputSink>(second_loop)))) {
+    first_loop.set_history_transformer(service->history_transformer(bindings[0].work.task_id));
+    second_loop.set_history_transformer(service->history_transformer(bindings[1].work.task_id));
+    if (!coordinator.register_sink(bindings[0].work.task_id,
+                                   std::make_shared<ConversationLoopInputSink>(first_loop)) ||
+        !coordinator.register_sink(bindings[1].work.task_id,
+                                   std::make_shared<ConversationLoopInputSink>(second_loop))) {
         std::cerr << "memory host: sink registration failed\n";
         return false;
     }
+    const auto await_recall = [&](TaskId task) {
+        const auto status = coordinator.memory_status(principal, task);
+        return status && !status.value().error && status.value().job &&
+               status.value().job->result.wait_for(5s) == std::future_status::ready &&
+               status.value().job->result.get();
+    };
     // Verified host facts feed the existing pipeline, then scoped recall.
     MemoryRecordingReport recording;
     for (std::size_t i = 0; i < bindings.size(); ++i) {
         const auto &binding = bindings[i];
+        if (!await_recall(binding.work.task_id))
+            return false;
         AppendRequest fact;
         fact.event_id = EventId::generate();
         fact.runtime_id = runtime_id;
@@ -228,9 +238,10 @@ bool run(kairo::Executor &executor, const std::filesystem::path &root) {
         request.task = binding.work.task_id;
         request.mode = MemoryAgentMode::Record;
         request.write_scope = binding.scopes.front();
-        auto recorded = service.submit(request, context_for(binding.work));
+        auto recorded = service->submit(request, context_for(binding.work));
         if (!recorded) {
-            std::cerr << "memory host: record submission failed\n";
+            std::cerr << "memory host: record submission failed: " << recorded.error().safe_message
+                      << '\n';
             return false;
         }
         recording.collect(recorded.value().result.get());
@@ -241,7 +252,7 @@ bool run(kairo::Executor &executor, const std::filesystem::path &root) {
         }
         request.mode = MemoryAgentMode::Recall;
         request.query = i == 0 ? "volume" : "network";
-        auto recalled = service.submit(request, context_for(binding.work));
+        auto recalled = service->submit(request, context_for(binding.work));
         if (!recalled || !recalled.value().result.get()) {
             std::cerr << "memory host: recall failed\n";
             return false;
@@ -250,7 +261,7 @@ bool run(kairo::Executor &executor, const std::filesystem::path &root) {
     ModelRequest before;
     before.task_id = bindings[0].work.task_id;
     before.task_epoch = bindings[0].work.task_epoch;
-    auto old = service.context_supplier()(before, context_for(bindings[0].work));
+    auto old = service->context_supplier()(before, context_for(bindings[0].work));
     coordinator.set_route_resolver(
         [task = bindings[0].work.task_id](
             const InputEnvelope &, const PrincipalState &) -> std::optional<RouteSuggestion> {
@@ -265,6 +276,8 @@ bool run(kairo::Executor &executor, const std::filesystem::path &root) {
         std::cerr << "memory host: correction fence failed\n";
         return false;
     }
+    if (!await_recall(bindings[0].work.task_id))
+        return false;
     auto answer1 = first_loop.run(bindings[0].work, context_for(bindings[0].work));
     if (pending_use && !memory->record_memory_use(*pending_use))
         return false;
@@ -301,10 +314,146 @@ bool run(kairo::Executor &executor, const std::filesystem::path &root) {
         text(provider->requests[1]).find("updated host persona") != std::string::npos &&
         text(provider->requests[1]).find("target volume") == std::string::npos &&
         environment->executed_inputs().empty();
-    coordinator.shutdown();
-    if (!correct)
+    if (!correct) {
         std::cerr << "memory host: scoped request inspection failed\n";
-    return service.close().has_value() && correct;
+        return false;
+    }
+    pending_use.reset();
+
+    const auto start = [&](std::string id, std::string content,
+                           ConversationLoop &loop) -> Result<InputDisposition> {
+        auto envelope = input(std::move(id), std::move(content));
+        envelope.requested_intent = RouteIntent::NewTask;
+        auto disposition = coordinator.submit_input(envelope);
+        if (!disposition)
+            return disposition.error();
+        if (disposition.value().stage != InputStage::Routed || !disposition.value().task_id ||
+            !disposition.value().session_id)
+            return interaction_error(ErrorCode::InvalidState, InteractionDomainCode::RouteRejected,
+                                     "memory host: preference input was not routed");
+        const auto registered = coordinator.register_sink(
+            *disposition.value().task_id, std::make_shared<ConversationLoopInputSink>(loop));
+        if (!registered)
+            return registered.error();
+        return disposition;
+    };
+    const auto spec_for = [&](const InputDisposition &disposition) -> Result<AgentLoopSpec> {
+        const auto snapshot = runtime.task_snapshot(*disposition.task_id);
+        if (!snapshot)
+            return snapshot.error();
+        return AgentLoopSpec{*disposition.task_id, *disposition.session_id, snapshot.value().epoch,
+                             "discuss communication preferences", provider->profile().id};
+    };
+    constexpr auto report_text = "日常沟通我用中文最顺手。";
+    ConversationLoop report_loop(gateway);
+    const auto report = start("reported-language", report_text, report_loop);
+    if (!report)
+        return false;
+    const auto report_spec = spec_for(report.value());
+    if (!report_spec || !await_recall(report_spec.value().task_id))
+        return false;
+
+    MemoryAgentModelConfig interpreter;
+    interpreter.model = provider->profile();
+    interpreter.model.id = ModelProfileId::generate();
+    interpreter.model.capabilities.strict_json_schema = {true, CapabilityEvidence::FixtureVerified,
+                                                         "offline only"};
+    interpreter.max_output_tokens = 128;
+    interpreter.create_provider =
+        [profile = interpreter.model](
+            const OperationContext &) -> Result<std::unique_ptr<IModelProvider>> {
+        return std::unique_ptr<IModelProvider>{std::make_unique<InspectingProvider>(
+            profile, R"({"field":"answer.language","value":"中文","previous_value":""})")};
+    };
+    const auto proposal =
+        executor
+            .submit_auto([&]() -> Result<PreferenceProposal> {
+                const auto context = context_for(report_spec.value());
+                auto prepared = coordinator.prepare_memory_intent_with_model(
+                    principal, report.value().ingress_id, report_text, context, interpreter);
+                if (!prepared)
+                    return prepared.error();
+                if (!prepared.value() ||
+                    !std::holds_alternative<PreferenceIntentRequest>(*prepared.value()))
+                    return interaction_error(ErrorCode::InvalidState,
+                                             InteractionDomainCode::InputInvalid,
+                                             "memory host: model did not prepare a preference");
+                return coordinator.submit_preference_intent(
+                    principal, std::get<PreferenceIntentRequest>(*prepared.value()), context);
+            })
+            .get();
+    const auto scope = memory_user_scope(principal);
+    constexpr auto key = "answer.language";
+    const auto before_review = memory->find_current_claim(
+        scope, MemoryKind::Preference, key, *context_for(report_spec.value()).deadline);
+    if (!proposal || proposal.value().state != PreferenceProposalState::Pending ||
+        proposal.value().statement != "answer.language=中文" || !before_review ||
+        before_review.value()) {
+        std::cerr << "memory host: preference proposal boundary failed: "
+                  << (!proposal        ? proposal.error().safe_message
+                      : !before_review ? before_review.error().safe_message
+                                       : "unexpected proposal or record state")
+                  << '\n';
+        return false;
+    }
+    // The authorized reviewer is separate from the interpreter. This offline example approves it.
+    const auto reviewed =
+        executor
+            .submit_auto([&] {
+                return service->decide_preference(
+                    principal, proposal.value().id, proposal.value().digest,
+                    ConfirmationDecision::Approve, context_for(report_spec.value()));
+            })
+            .get();
+    if (!reviewed || !reviewed.value().applied)
+        return false;
+
+    constexpr auto requirement = "For this turn answer in English and explain the answer language.";
+    ConversationLoop preference_loop(gateway);
+    const auto later = start("language-for-this-turn", requirement, preference_loop);
+    if (!later || later.value().task_id == report.value().task_id ||
+        later.value().session_id == report.value().session_id)
+        return false;
+    const auto later_spec = spec_for(later.value());
+    if (!later_spec)
+        return false;
+    if (!await_recall(later_spec.value().task_id))
+        return false;
+    const auto reply = preference_loop.run(later_spec.value(), context_for(later_spec.value()));
+    if (!reply || reply.value().outcome != ConversationOutcome::Answered ||
+        provider->requests.size() != 3 || !pending_use)
+        return false;
+    const auto &request = provider->requests.back();
+    const auto advisory = std::ranges::find_if(request.input, [](const ModelInputItem &item) {
+        return item.provenance.source == "mira.context.retrieved-memory.v1";
+    });
+    const auto &applied = *reviewed.value().applied;
+    const std::vector<MemoryUseReference> expected{
+        {memory_erasure_scope_digest(scope), applied.record, applied.new_version}};
+    if (advisory == request.input.end() || advisory->role != ModelRole::User ||
+        advisory->authority != Sensitivity::Public || advisory->content.empty() ||
+        pending_use->task != later_spec.value().task_id || pending_use->records != expected ||
+        pending_use->attempt != request.request_id ||
+        pending_use->selection_digest != request.prompt_provenance.context_selection_digest)
+        return false;
+    const auto *reference = std::get_if<TextPart>(&advisory->content.front());
+    const auto persisted = memory->record_memory_use(*pending_use);
+    const auto preference_usage = memory->memory_usage(scope, applied.record, applied.new_version);
+    const bool preference_ok =
+        reference && reference->text.find(R"("use":"advisory")") != std::string::npos &&
+        reference->text.find(R"("applies_to":"current-user")") != std::string::npos &&
+        reference->text.find("answer.language=中文") != std::string::npos &&
+        text(request).find(requirement) != std::string::npos &&
+        text(request).find(report_text) == std::string::npos && persisted &&
+        persisted.value().recorded == 1 && preference_usage && preference_usage.value() &&
+        preference_usage.value()->use_count == 1 &&
+        preference_usage.value()->last_used == pending_use->used_at &&
+        environment->executed_inputs().empty();
+    const auto coordinator_closed = coordinator.close();
+    const auto service_closed = service->close();
+    if (!preference_ok)
+        std::cerr << "memory host: advisory preference admission failed\n";
+    return coordinator_closed && service_closed && preference_ok;
 }
 } // namespace
 
@@ -328,7 +477,7 @@ int main() {
         passed = false;
     std::error_code ignored;
     std::filesystem::remove_all(root, ignored);
-    std::cout << (passed ? "memory host: two work scopes, correction fence and final admission OK\n"
+    std::cout << (passed ? "memory host: scoped recall and reviewed preference admission OK\n"
                          : "memory host failed\n");
     return passed ? 0 : 1;
 }
