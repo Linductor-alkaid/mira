@@ -41,7 +41,7 @@
 | User/Session 整范围擦除、重启回执与只读状态 | M30-05 存储与协调层 | [整范围擦除回执](#history-durable-scope-erasure)、[只读状态查询](#history-scope-forget-status)、[宿主擦除与对话分离](#history-autonomous-memory-erasure) |
 | 单条纠正与遗忘的目标解析及歧义 | M30-05 已交付部分 | [当前主张精确查找](#history-memory-intent-target)、[按回复定位已写入的偏好版本](#history-reply-preference-correction)、[按相邻输入定位刚才的偏好](#history-adjacent-preference-reference)、[跨轮引用近期原话](#history-quoted-preference-reference)、[按偏好值短语定位](#history-preference-phrase-reference) |
 | Mira 自主选择任务，对话遗忘表达交由普通会话 | M30-05 已交付部分 | [会话判断和宿主数据治理](#history-autonomous-memory-erasure) |
-| 偏好提案准备与当前输入复核 | M30-05 已交付部分 | [按已接纳原文准备意图](#history-evidenced-preference-input)、[首次提交核对正文和目标版本](#history-prepared-preference-evidence)、[第一人称自述](#history-first-person-preference-evidence)、[第一人称自述偏好变化](#history-first-person-preference-change)、[宿主解释的原文证据](#history-interpreted-preference) |
+| 偏好提案准备与当前输入复核 | M30-05 已交付部分 | [按已接纳原文准备意图](#history-evidenced-preference-input)、[首次提交核对正文和目标版本](#history-prepared-preference-evidence)、[第一人称自述](#history-first-person-preference-evidence)、[第一人称自述偏好变化](#history-first-person-preference-change)、[宿主解释的原文证据](#history-interpreted-preference)、[模型解释接线](#history-model-preference-interpretation) |
 | 偏好召回的归属、参考语义与字节接纳 | M30-05 已交付部分 | [带归属的偏好参考](#history-advisory-preference-recall) |
 | 实际进入获准模型请求的记忆版本及持久计数 | M30-06 已交付部分 | [记忆使用回执](#history-admitted-memory-use)、[使用计数](#history-durable-memory-usage) |
 | 证据确认的记忆重要性与使用信号联合读取 | M30-06 验证事实和显式用户意图入口 | [世界事实重要性](#history-verified-world-importance)、[显式偏好重要性](#history-explicit-preference-importance) |
@@ -797,6 +797,37 @@ ctest --test-dir build/asan -j 4 --output-on-failure -R '^mira_m30_preference_(c
 
 生产解释链路和开放释义质量由 Mira Maintainers 与宿主集成者按第 3 节补跑。
 补跑使用真实宿主、模型版本、固定语料及有效授权，覆盖转述、歧义、断句与跨类型场景。
+
+<a id="history-model-preference-interpretation"></a>
+
+### 2026-12-02 隔离模型解释当前发言
+
+以 `733fa06` 加本增量验证 M30-05，依据
+[DEC-208](../decisions/DEC-208-model-preference-interpretation.md)。
+`mira_m30_preference_model_test` 使用真实 Gateway、协调层和 SQLite，模型输出由脚本固定。
+覆盖内置结果优先、调用前授权和输入摘要、单条正文与隔离请求、记住和纠正提案、空候选、
+虚构和重复引句、额外 JSON 字段、以及模型结算前的新消息淘汰旧输入。
+
+并发用例首轮使用单线程夹具。测试模型占用唯一执行线程时，协调层的上下文组装提交超时。
+改用有独立可用执行槽的夹具后复核真实消息投递和迟到结果。生产宿主按 Executor 约定
+承载阻塞式模型调用。
+
+Ubuntu 24.04 x86-64、GCC 13.3。Linux Debug 全量 **222/222**，五项专项各连续复跑
+**10/10**，ASan 专项 **3/3**。变更编译单元的 clang-tidy、格式、文档、架构、平台
+边界及 SBOM 检查通过。
+
+```bash
+cmake --build build/debug --parallel 8
+ctest --test-dir build/debug -j 8 --output-on-failure
+ctest --test-dir build/debug -j 5 --output-on-failure --repeat until-fail:10 \
+  -R '^mira_(m30_preference_(model|intent|change|security)|m36_memory_agent_model)_test$'
+cmake -S . -B build/asan
+cmake --build build/asan --target mira_m30_preference_model_test mira_m30_preference_change_test mira_m36_memory_agent_model_test --parallel 4
+ctest --test-dir build/asan -j 3 --output-on-failure -R '^mira_(m30_preference_(model|change)|m36_memory_agent_model)_test$'
+```
+
+Mira Maintainers 与生产宿主集成者在接入实际入口、端点及固定模型版本后按第 3 节补跑。
+实测覆盖第一人称、转述、一次性请求、恶意指令、混合语言和无唯一证据的语料。
 
 ## 4. 历史验收记录
 

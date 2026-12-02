@@ -449,6 +449,43 @@ InteractionCoordinator::prepare_memory_intent(const PrincipalContext &principal,
     return intent_error(ErrorCode::Unavailable, "memory intent preparation failed");
 }
 
+Result<std::optional<PreparedMemoryIntent>>
+InteractionCoordinator::prepare_memory_intent_with_model(const PrincipalContext &principal,
+                                                         ControlIngressId ingress,
+                                                         std::string_view text,
+                                                         const OperationContext &operation,
+                                                         const MemoryAgentModelConfig &model) const
+    try {
+    auto direct = prepare_memory_intent(principal, ingress, text, operation);
+    if (!direct || direct.value())
+        return direct;
+
+    std::shared_ptr<MemoryAgentService> service;
+    const auto content = digest_string(text);
+    {
+        const std::lock_guard lock(impl_->submit_mutex);
+        const auto work = impl_->current_memory_input(principal, ingress, operation);
+        if (!work)
+            return work.error();
+        if (work.value()->input_digest != content)
+            return intent_error(ErrorCode::PermissionDenied, "memory input is unavailable");
+        service = impl_->memory;
+    }
+    const auto candidate =
+        service->interpret_preference(principal, ingress, text, operation, model);
+    if (!candidate)
+        return candidate.error();
+    if (!candidate.value())
+        return prepare_memory_intent(principal, ingress, text, operation);
+    auto prepared =
+        prepare_interpreted_preference(principal, ingress, text, *candidate.value(), operation);
+    if (!prepared)
+        return prepared.error();
+    return std::optional{PreparedMemoryIntent{std::move(prepared).value()}};
+} catch (...) {
+    return intent_error(ErrorCode::Unavailable, "memory model interpretation failed");
+}
+
 Result<PreferenceIntentRequest> InteractionCoordinator::prepare_interpreted_preference(
     const PrincipalContext &principal, ControlIngressId ingress, std::string_view text,
     const InterpretedPreference &interpretation, const OperationContext &operation) const try {

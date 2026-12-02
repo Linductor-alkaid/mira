@@ -415,6 +415,14 @@ scope erase 与重开会清理关联提案 Artifact，包括已批准回执的�
 的完整旧值并绑定目标版本。内置解析器已识别的输入使用 `prepare_memory_intent`。
 结果沿既有提交与审批流程处理。见 [DEC-207](../decisions/DEC-207-evidenced-preference-interpretation.md)。
 
+宿主可以通过
+`prepare_memory_intent_with_model(principal, ingress_id, input_text, operation, model)`
+接入模型回退。提供现有的 `MemoryAgentModelConfig`，通过 Executor 承载调用。
+阻塞式 provider 使用宿主管理的 I/O worker，为输入路由保留执行能力。
+内置结果优先。模型从当前已接纳发言提取逐字引句，协调层确认引句在原文中唯一出现，
+再走 `prepare_interpreted_preference`。空候选返回空结果，虚构或多处命中的引句返回
+`InvalidModelOutput`。见 [DEC-208](../decisions/DEC-208-model-preference-interpretation.md)。
+
 回复纠正也支持 `correct this preference: detailed`。宿主在 `InputEnvelope::reply_to` 指定
 原输入 ID。原输入须已确认投递，且与当前回复同租户、同主体、同任务、同会话。找不到已应用、
 带来源证据的原提案时返回 `NotFound`。宿主未启用恢复存储时，以匹配的已应用提案确认投递。

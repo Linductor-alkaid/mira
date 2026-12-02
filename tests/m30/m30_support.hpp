@@ -11,7 +11,8 @@ namespace mira::testing {
 class InteractionMemoryFixture final {
   public:
     InteractionMemoryFixture(MemoryAgentProcessor processor = {}, MemoryAgentConfig config = {},
-                             bool track_delivery = false) {
+                             bool track_delivery = false, std::size_t executor_threads = 1)
+        : storage(executor_threads) {
         if (!runtime.initialize())
             std::abort();
         service =

@@ -209,6 +209,10 @@ User 或 Session 范围和指定类型内检查当前 ID。SQLite 跳过失效�
 范围、版本和审批流程准备提案。解释方负责语义判断，记忆服务负责证据和版本校验。
 见 [DEC-207](../decisions/DEC-207-evidenced-preference-interpretation.md)。
 
+宿主选择模型回退时，以隔离的 Memory Agent Gateway 解释一条已接纳发言。派发前复核
+来源与当前授权，模型请求将正文标记为敏感并禁用工具与远端存储。返回后将唯一引句转成
+字节区间，再在当前工作中准备提案。见 [DEC-208](../decisions/DEC-208-model-preference-interpretation.md)。
+
 表达遗忘的消息仍然参与普通会话，
 Mira 自行决定是否继续使用某条信息。记忆衰退和保留交给自动机制。宿主擦除由独立控制调用
 启动，已登记操作重开后可按原指纹续办。见

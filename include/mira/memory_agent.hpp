@@ -57,6 +57,20 @@ struct PreferenceIntentRequest final {
     std::optional<ControlIngressId> input_source = std::nullopt;
 };
 
+enum class InterpretedPreferenceField : std::uint8_t { AnswerStyle, ConversationLanguage };
+
+struct PreferenceEvidenceSpan final {
+    std::size_t byte_offset = 0;
+    std::size_t byte_count = 0;
+};
+
+// Spans refer to the accepted input, in UTF-8 bytes. A previous value requests a correction.
+struct InterpretedPreference final {
+    InterpretedPreferenceField field = InterpretedPreferenceField::AnswerStyle;
+    PreferenceEvidenceSpan value;
+    std::optional<PreferenceEvidenceSpan> previous_value;
+};
+
 struct MemoryForgetRequest final {
     OperationId operation;
     MemoryScopeKind scope = MemoryScopeKind::User;
@@ -372,6 +386,9 @@ class MemoryAgentService final {
 
   private:
     friend class InteractionCoordinator;
+    [[nodiscard]] Result<std::optional<InterpretedPreference>>
+    interpret_preference(const PrincipalContext &, ControlIngressId, std::string_view,
+                         const OperationContext &, const MemoryAgentModelConfig &) const;
     [[nodiscard]] Result<PreferenceIntentRequest> prepare_preference_intent(
         const PrincipalContext &, PreferenceIntent, std::string statement, ControlIngressId,
         const OperationContext &, const std::vector<ControlIngressId> &reference_sources,
