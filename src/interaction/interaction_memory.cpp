@@ -28,15 +28,16 @@ InteractionCoordinator::set_memory_service(std::shared_ptr<MemoryAgentService> m
     return {};
 }
 
-void InteractionCoordinator::Impl::stage_memory(const InputEnvelope &input,
-                                                std::optional<ControlIngressId> ingress,
-                                                const PrincipalTaskEntry &task) {
+void InteractionCoordinator::Impl::stage_memory(
+    const InputEnvelope &input, std::optional<ControlIngressId> ingress,
+    const PrincipalTaskEntry &task, const std::optional<ArtifactDescriptor> &context_ref) {
     if (!memory)
         return;
     auto &work = memory_works[task.task_id];
     const bool acknowledged_previous = !work.status.suspended && !work.status.terminal;
     work.prepared_importance.reset();
     work.settled_for_recording = false;
+    work.context_ref = context_ref;
     work.status.suspended = true;
     work.status.job.reset();
     work.status.error.reset();
@@ -142,7 +143,36 @@ void InteractionCoordinator::Impl::activate_memory(TaskId task) {
     }
 }
 
-void InteractionCoordinator::Impl::settle_memory(TaskId task) {
+void InteractionCoordinator::Impl::attach_settled_memory(const LedgerEntry &entry,
+                                                         const TaskSnapshot &snapshot,
+                                                         SessionSequence through,
+                                                         LedgerTransition &transition) const {
+    if (!memory || !events || !memory->can_recover_settled_record(*events) ||
+        (snapshot.state != TaskState::Completed && snapshot.state != TaskState::Failed))
+        return;
+    const auto found = memory_works.find(snapshot.id);
+    if (found == memory_works.end() || pending.contains(snapshot.id) ||
+        uncertain.contains(snapshot.id))
+        return;
+    const auto &work = found->second;
+    const auto &binding = work.binding;
+    if (work.status.suspended || work.status.terminal || !work.context_ref ||
+        binding.work.session_id != entry.session_id ||
+        binding.work.session_id != snapshot.session_id ||
+        binding.principal.tenant_id != entry.tenant_id ||
+        binding.principal.user_id != entry.user_id ||
+        snapshot.environment_epoch != binding.environment_epoch || snapshot.epoch == 0 ||
+        snapshot.epoch - 1 != binding.work.task_epoch ||
+        !interaction_support::permitted(binding.principal, config))
+        return;
+    transition.task_id = snapshot.id;
+    transition.context_ref = work.context_ref;
+    transition.settled_memory =
+        SettledMemorySource{binding.principal.identity_version, binding.work.task_epoch, through};
+}
+
+void InteractionCoordinator::Impl::settle_memory(TaskId task,
+                                                 const std::optional<SettledMemorySource> &source) {
     const auto found = memory_works.find(task);
     if (!memory || found == memory_works.end() || found->second.status.terminal)
         return;
@@ -153,7 +183,9 @@ void InteractionCoordinator::Impl::settle_memory(TaskId task) {
     work.status.job.reset();
     work.status.error.reset();
     try {
-        if (auto retired = memory->retire(task); !retired) {
+        if (auto retired =
+                memory->retire_at(task, source ? std::optional{source->through} : std::nullopt);
+            !retired) {
             work.status.error = retired.error();
             return;
         }
@@ -252,12 +284,20 @@ InteractionCoordinator::continue_settled_memory(const PrincipalContext &principa
                             "memory record continuation requires exact work and deadline");
     if (!impl_->initialized || impl_->stopping.load(std::memory_order_acquire) || !impl_->memory)
         return memory_error(ErrorCode::InvalidState, "memory record continuation is unavailable");
-    const auto found = impl_->memory_works.find(operation.task);
-    if (found == impl_->memory_works.end() ||
-        !interaction_support::permitted(principal, impl_->config))
+    if (!interaction_support::permitted(principal, impl_->config))
         return memory_error(ErrorCode::PermissionDenied,
                             "memory record continuation is unavailable");
-    auto &work = found->second;
+    if (operation.cancelled())
+        return memory_error(ErrorCode::Cancelled, "memory record continuation was cancelled");
+    if (operation.expired(Timestamp::now()))
+        return memory_error(ErrorCode::DeadlineExceeded, "memory record continuation expired");
+    const auto found = impl_->memory_works.find(operation.task);
+    auto bound = found == impl_->memory_works.end()
+                     ? impl_->restore_settled_memory(principal, operation)
+                     : Result<Impl::MemoryWork *>{&found->second};
+    if (!bound)
+        return bound.error();
+    auto &work = *bound.value();
     const auto &binding = work.binding;
     if (binding.principal.tenant_id != principal.tenant_id ||
         binding.principal.user_id != principal.user_id ||
@@ -268,11 +308,6 @@ InteractionCoordinator::continue_settled_memory(const PrincipalContext &principa
                             "memory record continuation is unavailable");
     if (!work.settled_for_recording)
         return memory_error(ErrorCode::InvalidState, "memory work is not settled for recording");
-    if (operation.cancelled())
-        return memory_error(ErrorCode::Cancelled, "memory record continuation was cancelled");
-    if (operation.expired(Timestamp::now()))
-        return memory_error(ErrorCode::DeadlineExceeded, "memory record continuation expired");
-
     if (const auto &job = work.status.job) {
         bool needs_retry = false;
         if (job->result.wait_for(std::chrono::seconds{0}) == std::future_status::ready) {
@@ -287,6 +322,60 @@ InteractionCoordinator::continue_settled_memory(const PrincipalContext &principa
         }
     }
     return impl_->start_settled_memory(work, principal, operation);
+}
+
+Result<InteractionCoordinator::Impl::MemoryWork *>
+InteractionCoordinator::Impl::restore_settled_memory(const PrincipalContext &principal,
+                                                     const OperationContext &operation) {
+    const auto denied = [] {
+        return memory_error(ErrorCode::PermissionDenied,
+                            "memory record continuation is unavailable");
+    };
+    if (!artifacts || !events || !memory->can_recover_settled_record(*events))
+        return denied();
+    const auto recorded = ledger->records();
+    if (!recorded)
+        return recorded.error();
+    if (recorded.value().size() > config.max_ledger_entries)
+        return memory_error(ErrorCode::ResourceExhausted,
+                            "memory settlement lookup exceeds its bound");
+    const LedgerEntry *source = nullptr;
+    for (const auto &entry : recorded.value()) {
+        if (entry.stage != InputStage::TaskSettled || !entry.settled_memory ||
+            entry.task_id != operation.task || entry.session_id != operation.session ||
+            entry.tenant_id != principal.tenant_id || entry.user_id != principal.user_id)
+            continue;
+        if (source)
+            return memory_error(ErrorCode::DataLoss, "memory settlement source is ambiguous");
+        source = &entry;
+    }
+    if (!source || source->settled_memory->identity_version != principal.identity_version ||
+        source->settled_memory->task_epoch != operation.task_epoch)
+        return denied();
+    if (Timestamp::now().wall > source->window_expires_at)
+        return memory_error(ErrorCode::InvalidState, "memory settlement recovery has expired");
+    auto context = load_context(*source);
+    if (!context)
+        return context.error();
+
+    MemoryWork recovered;
+    recovered.binding.principal = principal;
+    recovered.binding.work.task_id = operation.task;
+    recovered.binding.work.session_id = operation.session;
+    recovered.binding.work.task_epoch = operation.task_epoch;
+    recovered.binding.work.goal = std::move(context.value().goal);
+    recovered.binding.user_constraints = std::move(context.value().constraints);
+    recovered.binding.scopes = {memory_user_scope(principal),
+                                memory_session_scope(principal, operation.session)};
+    recovered.status.terminal = true;
+    auto bound = memory_works.emplace(operation.task, std::move(recovered)).first;
+    if (auto installed = memory->bind_work(bound->second.binding, source->settled_memory->through);
+        !installed) {
+        memory_works.erase(bound);
+        return installed.error();
+    }
+    bound->second.settled_for_recording = true;
+    return &bound->second;
 }
 
 Result<std::shared_ptr<MemoryAgentService>>

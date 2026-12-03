@@ -207,13 +207,15 @@ class InteractionCoordinator::Impl final {
     static constexpr std::size_t kMaxMemoryIntentInputIdBytes = 256;
     static constexpr std::size_t kMaxMemoryIntentHistory = 8;
     void stage_memory(const InputEnvelope &, std::optional<ControlIngressId>,
-                      const PrincipalTaskEntry &);
+                      const PrincipalTaskEntry &, const std::optional<ArtifactDescriptor> &);
     [[nodiscard]] Result<std::shared_ptr<MemoryAgentService>>
     memory_intent_owner(const PrincipalContext &);
     [[nodiscard]] Result<std::shared_ptr<MemoryAgentService>>
     memory_forget_status_owner(const PrincipalContext &);
     void activate_memory(TaskId);
-    void settle_memory(TaskId);
+    void attach_settled_memory(const LedgerEntry &, const TaskSnapshot &, SessionSequence,
+                               LedgerTransition &) const;
+    void settle_memory(TaskId, const std::optional<SettledMemorySource> &);
     void revoke_memory(TaskId);
     struct MemoryWork final {
         struct InputReference final {
@@ -225,6 +227,7 @@ class InteractionCoordinator::Impl final {
         std::uint64_t revision = 0;
         MemoryLifecycleStatus status;
         bool settled_for_recording = false;
+        std::optional<ArtifactDescriptor> context_ref;
         Sha256Digest input_digest;
         std::string input_id;
         std::optional<std::string> reply_to;
@@ -236,6 +239,8 @@ class InteractionCoordinator::Impl final {
     current_memory_input(const PrincipalContext &, ControlIngressId, const OperationContext &);
     [[nodiscard]] Result<MemoryAgentHandle>
     start_settled_memory(MemoryWork &, const PrincipalContext &, OperationContext);
+    [[nodiscard]] Result<MemoryWork *> restore_settled_memory(const PrincipalContext &,
+                                                              const OperationContext &);
     std::shared_ptr<MemoryAgentService> memory;
     std::unordered_map<TaskId, MemoryWork, StrongIdHash<TaskId>> memory_works;
     // Probes may outlive the coordinator; close invalidates before Runtime

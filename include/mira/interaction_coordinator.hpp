@@ -214,6 +214,13 @@ enum class RecoveryAvailability : std::uint8_t {
     Incompatible
 };
 
+// Optional Record source sealed by a durable, reconciled input settlement.
+struct SettledMemorySource final {
+    GrantVersion identity_version = 0;
+    std::uint64_t task_epoch = 0;
+    SessionSequence through = 0;
+};
+
 // One durable record of an accepted input.
 struct LedgerEntry final {
     std::string input_id;
@@ -253,6 +260,7 @@ struct LedgerEntry final {
     InputDeliveryState delivery = InputDeliveryState::NotDispatched;
     SessionSequence admitted_sequence = 0;
     SessionSequence updated_sequence = 0;
+    std::optional<SettledMemorySource> settled_memory{};
 };
 
 // One lifecycle transition of an accepted input.
@@ -270,6 +278,7 @@ struct LedgerTransition final {
     std::optional<ArtifactDescriptor> context_ref;
     std::optional<std::string> resolved_by;
     std::optional<InputDeliveryState> delivery;
+    std::optional<SettledMemorySource> settled_memory{};
 };
 
 // The durable idempotency ledger of the principal-level input entry point.
@@ -656,7 +665,8 @@ class InteractionCoordinator final {
         const PrincipalContext &, const PreferenceImportanceIntent &, const OperationContext &);
     [[nodiscard]] Result<MemoryLifecycleStatus> memory_status(const PrincipalContext &,
                                                               TaskId) const;
-    // Retry or continue the automatic Record for a settled, still-bound work.
+    // Retry or continue automatic Record. A durable settlement can restore a
+    // retired Record binding for the exact original work after host restart.
     // Consume the returned future to determine whether another batch is needed.
     [[nodiscard]] Result<MemoryAgentHandle> continue_settled_memory(const PrincipalContext &,
                                                                     const OperationContext &);

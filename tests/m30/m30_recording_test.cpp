@@ -301,6 +301,175 @@ int settlement_retries_the_unfinished_page() {
     return 0;
 }
 
+int durable_settlement_restores_record_without_reviving_the_task() {
+    MemoryAgentFixture storage;
+    MemoryAgentConfig config;
+    config.artifacts = std::make_shared<FileArtifactStore>(storage.root / "interaction");
+    config.durable_record_pages = true;
+    MiraRuntime original_runtime{RuntimeConfig{2, 16, 64}};
+    MiraRuntime reopened_runtime{RuntimeConfig{2, 16, 64}};
+    MiraRuntime replay_runtime{RuntimeConfig{2, 16, 64}};
+    MiraRuntime erased_runtime{RuntimeConfig{2, 16, 64}};
+    std::promise<void> entered, release;
+    auto active = entered.get_future();
+    auto proceed = release.get_future();
+    std::shared_ptr<MemoryAgentService> service;
+    std::unique_ptr<InteractionCoordinator> coordinator;
+    const auto start = [&](MiraRuntime &runtime, MemoryAgentProcessor processor) {
+        if (!runtime.initialize())
+            return false;
+        service =
+            std::make_shared<MemoryAgentService>(storage.executor, storage.memory, storage.events,
+                                                 storage.runtime, std::move(processor), config);
+        coordinator = std::make_unique<InteractionCoordinator>(CoordinatorConfig{}, runtime,
+                                                               storage.executor);
+        coordinator->set_event_store(storage.events, storage.runtime);
+        coordinator->set_recovery_stores(config.artifacts,
+                                         std::make_shared<MemoryCheckpointStore>());
+        coordinator->set_environment_provider([]() -> Result<std::shared_ptr<IEnvironment>> {
+            return std::shared_ptr<IEnvironment>{std::make_shared<test::FakeEnvironment>()};
+        });
+        return coordinator->set_memory_service(service) && coordinator->initialize();
+    };
+    const auto reopen = [&](MiraRuntime &runtime, MemoryAgentProcessor processor = {}) {
+        if (!coordinator->close() || !service->close() || !storage.memory->close())
+            return false;
+        storage.events = std::make_shared<FileEventStore>(storage.root / "events");
+        SqliteMemoryStoreOptions options;
+        options.path = storage.root / "memory.db";
+        auto opened = SqliteMemoryStore::open(storage.executor, options);
+        if (!opened)
+            return false;
+        storage.memory = std::shared_ptr<SqliteMemoryStore>{std::move(opened).value()};
+        storage.runtime = RuntimeId::generate();
+        config.artifacts = std::make_shared<FileArtifactStore>(storage.root / "interaction");
+        return start(runtime, std::move(processor));
+    };
+    MIRA_CHECK(start(original_runtime,
+                     [&](const MemoryAgentInput &input,
+                         const OperationContext &) -> Result<MemoryAgentProposal> {
+                         if (input.mode == MemoryAgentMode::Recall) {
+                             entered.set_value();
+                             if (proceed.wait_for(5s) != std::future_status::ready)
+                                 return interaction_error(ErrorCode::DeadlineExceeded,
+                                                          InteractionDomainCode::Unknown,
+                                                          "test recall did not finish");
+                         }
+                         return MemoryAgentProposal{};
+                     }));
+    const auto principal = m28::make_principal();
+    InputEnvelope input;
+    input.input_id = "durably-settled-record";
+    input.content = "observe volume";
+    input.principal = principal;
+    input.requested_intent = RouteIntent::NewTask;
+    const auto routed = coordinator->submit_input(input);
+    MIRA_CHECK(routed && routed.value().task_id && routed.value().session_id);
+    const auto task = *routed.value().task_id;
+    const auto session = *routed.value().session_id;
+    const auto original = original_runtime.task_snapshot(task);
+    MIRA_CHECK(original);
+    MemoryWorkBinding binding;
+    binding.principal = principal;
+    binding.work.task_id = task;
+    binding.work.session_id = session;
+    binding.work.task_epoch = original.value().epoch;
+    binding.scopes = {memory_session_scope(principal, session)};
+    const auto operation = [&] { return memory_context(binding.work); };
+    MIRA_CHECK(coordinator->register_sink(task, std::make_shared<m28::RecordingSink>()));
+    MIRA_CHECK(active.wait_for(3s) == std::future_status::ready);
+    MIRA_CHECK(storage.fact(binding, "volume", "30"));
+    const auto completion =
+        original_runtime.complete_task(task, {TaskState::Completed, std::nullopt});
+    MIRA_CHECK(completion && completion.value().outcome(3s) &&
+               original_runtime.task_snapshot(task).value().state == TaskState::Completed);
+    const auto settled = coordinator->record_settlement(input.input_id, TaskState::Completed);
+    const auto status = coordinator->memory_status(principal, task);
+    release.set_value();
+    MIRA_CHECK(settled && settled.value().stage == InputStage::TaskSettled);
+    MIRA_CHECK(status && status.value().terminal && status.value().error && !status.value().job &&
+               status.value().error->code == ErrorCode::ResourceExhausted);
+    const auto ledger = coordinator->input_record(input.input_id);
+    MIRA_CHECK(ledger && ledger.value().settled_memory);
+    const auto through = ledger.value().settled_memory->through;
+    const auto checkpoints = storage.events->read({record_receipt_partition(binding), {}, 1});
+    MIRA_CHECK(checkpoints && checkpoints.value().events.empty());
+    MIRA_CHECK(storage.fact(binding, "late", "outside the settlement"));
+
+    auto unresolved = input;
+    unresolved.input_id = "unacknowledged-record";
+    const auto pending = coordinator->submit_input(unresolved);
+    MIRA_CHECK(pending && pending.value().task_id && pending.value().session_id);
+    auto pending_context = make_control_context();
+    pending_context.task = *pending.value().task_id;
+    pending_context.session = *pending.value().session_id;
+    pending_context.task_epoch = original_runtime.task_snapshot(pending_context.task).value().epoch;
+    const auto completed_pending =
+        original_runtime.complete_task(pending_context.task, {TaskState::Completed, std::nullopt});
+    MIRA_CHECK(completed_pending && completed_pending.value().outcome(3s));
+    MIRA_CHECK(coordinator->record_settlement(unresolved.input_id, TaskState::Completed));
+    const auto unresolved_ledger = coordinator->input_record(unresolved.input_id);
+    MIRA_CHECK(unresolved_ledger && !unresolved_ledger.value().settled_memory);
+
+    MIRA_CHECK(reopen(reopened_runtime));
+    pending_context.deadline = std::chrono::steady_clock::now() + 5s;
+    const auto unresolved_record = coordinator->continue_settled_memory(principal, pending_context);
+    MIRA_CHECK(!unresolved_record && unresolved_record.error().code == ErrorCode::PermissionDenied);
+    auto other = principal;
+    other.user_id = UserId::generate();
+    auto no_grant = principal;
+    no_grant.grants.clear();
+    auto newer_identity = principal;
+    ++newer_identity.identity_version;
+    for (const auto &unauthorized : {other, no_grant, newer_identity}) {
+        const auto denied = coordinator->continue_settled_memory(unauthorized, operation());
+        MIRA_CHECK(!denied && denied.error().code == ErrorCode::PermissionDenied);
+    }
+    auto stale = operation();
+    ++stale.task_epoch;
+    const auto old_epoch = coordinator->continue_settled_memory(principal, stale);
+    MIRA_CHECK(!old_epoch && old_epoch.error().code == ErrorCode::PermissionDenied);
+    auto other_session = operation();
+    other_session.session = SessionId::generate();
+    const auto wrong_session = coordinator->continue_settled_memory(principal, other_session);
+    MIRA_CHECK(!wrong_session && wrong_session.error().code == ErrorCode::PermissionDenied);
+    const auto resumed = coordinator->continue_settled_memory(principal, operation());
+    MIRA_CHECK(resumed && !reopened_runtime.task_snapshot(task));
+    const auto &recorded = resumed.value().result.get();
+    MIRA_CHECK(recorded && !recorded.value().more_pending &&
+               recorded.value().through_event_sequence == through &&
+               recorded.value().consolidation.count_of(CandidateDisposition::Applied) == 1);
+    MemoryAgentRequest recall;
+    recall.task = task;
+    const auto inactive = service->submit(recall, operation());
+    MIRA_CHECK(!inactive && inactive.error().code == ErrorCode::InvalidState);
+
+    MIRA_CHECK(reopen(
+        replay_runtime,
+        [](const MemoryAgentInput &, const OperationContext &) -> Result<MemoryAgentProposal> {
+            return interaction_error(ErrorCode::Internal, InteractionDomainCode::Unknown,
+                                     "test replay ran extraction after settlement");
+        }));
+    const auto replay = coordinator->continue_settled_memory(principal, operation());
+    MIRA_CHECK(replay);
+    const auto &complete = replay.value().result.get();
+    MIRA_CHECK(complete && !complete.value().more_pending &&
+               complete.value().through_event_sequence == through &&
+               complete.value().consolidation.candidates_examined == 0);
+    MemoryQuery query;
+    query.scopes = binding.scopes;
+    const auto saved = storage.memory->query(query);
+    MIRA_CHECK(saved && saved.value().records.size() == 1 &&
+               saved.value().records.front().statement == "volume=30" &&
+               saved.value().records.front().version == 1);
+    MIRA_CHECK(service->erase_scope(binding.scopes.front()));
+    MIRA_CHECK(reopen(erased_runtime));
+    const auto erased = coordinator->continue_settled_memory(principal, operation());
+    MIRA_CHECK(!erased && erased.error().code == ErrorCode::PermissionDenied);
+    MIRA_CHECK(coordinator->close() && service->close());
+    return 0;
+}
+
 int ordinary_conversation_settlement_records_an_episode() {
     MemoryAgentConfig config;
     config.durable_record_pages = true;
@@ -708,6 +877,9 @@ int main() try {
     if (const auto result = settlement_continues_after_the_page_cap(); result != 0)
         return result;
     if (const auto result = settlement_retries_the_unfinished_page(); result != 0)
+        return result;
+    if (const auto result = durable_settlement_restores_record_without_reviving_the_task();
+        result != 0)
         return result;
     if (const auto result = ordinary_conversation_settlement_records_an_episode(); result != 0)
         return result;

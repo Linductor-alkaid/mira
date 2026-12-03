@@ -209,6 +209,15 @@ Result<void> MemoryAgentService::set_recall_embedder(std::shared_ptr<IEmbeddingP
 }
 
 Result<void> MemoryAgentService::bind(MemoryWorkBinding binding) {
+    return bind_work(std::move(binding), {});
+}
+
+bool MemoryAgentService::can_recover_settled_record(const IEventStore &source) const noexcept {
+    return state_->config.durable_record_pages && state_->events.get() == &source;
+}
+
+Result<void> MemoryAgentService::bind_work(MemoryWorkBinding binding,
+                                           std::optional<SessionSequence> record_through) {
     auto &s = *state_;
     if (auto valid = s.validate_binding(binding); !valid)
         return valid;
@@ -225,6 +234,8 @@ Result<void> MemoryAgentService::bind(MemoryWorkBinding binding) {
         return error(ErrorCode::ResourceExhausted, "memory work capacity exceeded");
     State::Work work;
     work.binding = std::move(binding);
+    work.active = !record_through;
+    work.record_through = record_through;
     s.works.emplace(work.binding.work.task_id, std::move(work));
     return {};
 }
@@ -258,7 +269,10 @@ Result<void> MemoryAgentService::revise(TaskId task, std::uint64_t epoch,
     return {};
 }
 
-Result<void> MemoryAgentService::retire(TaskId task) {
+Result<void> MemoryAgentService::retire(TaskId task) { return retire_at(task, {}); }
+
+Result<void> MemoryAgentService::retire_at(TaskId task,
+                                           std::optional<SessionSequence> record_through) {
     auto &s = *state_;
     const std::lock_guard serialize(s.commit_mutex);
     const std::lock_guard lock(s.mutex);
@@ -267,6 +281,8 @@ Result<void> MemoryAgentService::retire(TaskId task) {
         return error(ErrorCode::NotFound, "memory work is not bound");
     s.invalidate(found->second);
     found->second.active = false;
+    if (record_through)
+        found->second.record_through = record_through;
     return {};
 }
 Result<void> MemoryAgentService::revoke(TaskId task) {

@@ -273,7 +273,7 @@ schema repair 完成及下一次 action/tool/答案准入前检查队列。旧�
 | `InputClarified` | `mira.interaction.input-clarified.v1` | `input_id`、`ingress_id`、`clarification`、`candidates`、`rationale` |
 | `InputRejected` | `mira.interaction.input-rejected.v1` | `input_id`、`ingress_id`、`reason_code`、`reason` |
 | `InputAnswered` | `mira.interaction.input-answered.v1` | `input_id`、`ingress_id`、`session_id`、`task_id`、回复摘要 |
-| `InputTaskSettled` | `mira.interaction.input-task-settled.v1` | `input_id`、`ingress_id`、`task_id`、终态 |
+| `InputTaskSettled` | `mira.interaction.input-task-settled.v1` | `input_id`、`ingress_id`、`task_id`、终态及可选的 `settled_memory` 来源边界 |
 
 `principal_ref` 只放**不可逆的内部标识**（`TenantId`/`UserId` 的 hex），**不得**
 放外部账号信息或凭据。事件写在**主体级专用分区**，不混入 Session/Task 流，因此
@@ -442,8 +442,12 @@ if (continued) {
 在途批次返回同一作业句柄，沿用该批次的期限和取消探针。已有可用的完整结果时复用
 原句柄。续跑沿原 Session scope 和已保存的 Record 水位与快照。输入仍未对账、归属
 不符、工作撤销或擦除封闭时返回错误。
-此入口适用于仍绑定的结算工作。见
-[DEC-211](../decisions/DEC-211-settled-memory-record-continuation.md)。
+启用恢复存储和持久 Record 后，协调层和记忆服务共享事件库时，已对账且由 Runtime
+确认完成或失败的原世代工作会在结算台账留下恢复依据。重开后的宿主在原输入台账期限内
+可用同一入口恢复已知工作。入口复核主体、身份版本、Session、原任务世代、工作资产和
+擦除屏障，建立仅用于 Record 的退役绑定。结算事件之后的来源留在本次快照之外。
+见 [DEC-211](../decisions/DEC-211-settled-memory-record-continuation.md) 和
+[DEC-213](../decisions/DEC-213-recover-settled-record-from-input-ledger.md)。
 
 cancel_work 先向 Runtime 提交取消，再撤销记忆绑定；close 封闭 owner 探针并撤销
 本协调层绑定。直接 Runtime 接管也会通过任务 epoch 使请求候选失效，但宿主仍须

@@ -386,6 +386,9 @@ class MemoryAgentService final {
 
   private:
     friend class InteractionCoordinator;
+    [[nodiscard]] bool can_recover_settled_record(const IEventStore &source) const noexcept;
+    [[nodiscard]] Result<void> bind_work(MemoryWorkBinding, std::optional<SessionSequence>);
+    [[nodiscard]] Result<void> retire_at(TaskId, std::optional<SessionSequence>);
     [[nodiscard]] Result<MemoryUseWriteResult>
     record_admitted_memory_use(const PrincipalContext &, const MemoryUseReceipt &,
                                const OperationContext &, const std::function<bool()> &);

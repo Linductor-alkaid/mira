@@ -72,6 +72,7 @@ struct MemoryAgentService::State final : std::enable_shared_from_this<State> {
             std::optional<SessionSequence> snapshot;
         };
         std::map<std::string, RecordCursor> record_cursors;
+        std::optional<SessionSequence> record_through;
         bool active = true;
         bool revoked = false;
         bool input_pending = false;
@@ -89,6 +90,7 @@ struct MemoryAgentService::State final : std::enable_shared_from_this<State> {
         std::uint64_t revision = 0;
         std::uint64_t after_sequence = 0;
         std::optional<SessionSequence> record_snapshot;
+        std::optional<SessionSequence> record_through;
         bool record_blocked = false;
         OperationContext context;
         std::atomic<bool> cancelled{false};

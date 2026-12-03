@@ -221,6 +221,7 @@ Result<MemoryAgentHandle> MemoryAgentService::State::submit(MemoryAgentRequest r
     job->binding = found->second.binding;
     job->revision = found->second.revision;
     if (job->request.mode == MemoryAgentMode::Record) {
+        job->record_through = found->second.record_through;
         const auto &cursors = found->second.record_cursors;
         const auto cursor =
             cursors.find(memory_agent_support::scope_key(*job->request.write_scope));
@@ -276,7 +277,7 @@ void MemoryAgentService::State::run(const std::shared_ptr<Job> &job, kairo::Stop
         outcome = restored ? execute(job, context) : Result<MemoryAgentResult>{restored.error()};
         for (std::size_t pages = 1;
              pages < job->request.record_page_limit && outcome && outcome.value().more_pending &&
-             job->record_snapshot && !job->record_blocked;
+             (job->record_snapshot || job->record_through) && !job->record_blocked;
              ++pages) {
             auto next = execute(job, context);
             if (!next) {
@@ -428,12 +429,22 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
         if (!recalled)
             return recalled.error();
     } else if (input.mode == MemoryAgentMode::Record) {
+        if (job->record_through) {
+            const auto through = *job->record_through;
+            if (job->after_sequence > through || job->record_snapshot.value_or(0) > through)
+                return error(ErrorCode::DataLoss, "memory record cursor exceeds its settlement");
+            if (job->after_sequence == through) {
+                result.through_event_sequence = through;
+                result.deterministic_record_only = !processor;
+                return result;
+            }
+        }
         EventSliceQuery query;
         query.session_id = input.work.session_id;
         query.task_id = input.work.task_id;
         query.excluded_type_prefix = kMemoryAuditPrefix;
         query.after_sequence = job->after_sequence;
-        query.through_sequence = job->record_snapshot;
+        query.through_sequence = job->record_snapshot ? job->record_snapshot : job->record_through;
         query.limit = config.max_events;
         query.byte_limit = config.max_source_bytes;
         auto slice = events->read_slice(query);
@@ -455,7 +466,7 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
                     return error(ErrorCode::DataLoss, "event slice returned invalid task evidence");
                 previous = event.session_sequence;
             }
-            if (config.durable_record_pages && !query.through_sequence &&
+            if (config.durable_record_pages && !job->record_snapshot &&
                 page.snapshot_through > job->after_sequence) {
                 const std::lock_guard serialize(commit_mutex);
                 if (auto valid = interrupted(); !valid)
@@ -467,7 +478,8 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
                     return valid.error();
             }
             result.through_event_sequence = page.scanned_through;
-            result.more_pending = page.has_more;
+            result.more_pending = page.has_more || (job->record_through &&
+                                                    page.scanned_through < *job->record_through);
             if (page.has_more)
                 pending_record_snapshot = page.snapshot_through;
             input.events = std::move(page.events);

@@ -49,7 +49,10 @@ Application 映射有独立摘要域，但不会自动加入。路由提交后 s
 请求，宿主不能通过忽略失效来继续使用旧缓存。协调层为已完成输入对账的结算工作开放
 有界 Record 续跑。宿主消费作业回执后可以重试失败或处理 `more_pending`。协调层复核
 当前授权及原工作归属，复用在途句柄或现有 Record 水位，续跑仍由 Executor worker 执行。
-见 [DEC-211](../decisions/DEC-211-settled-memory-record-continuation.md)。
+协调层使用同一事件库的持久结算事件封闭来源上界，并将原世代与资产引用写入输入台账。
+宿主重开时可恢复已知工作的一次 Record 调度。恢复的绑定从退役状态开始，按原授权和
+页回执处理结算范围。见 [DEC-211](../decisions/DEC-211-settled-memory-record-continuation.md)
+和 [DEC-213](../decisions/DEC-213-recover-settled-record-from-input-ledger.md)。
 
 每工作有独立修订号、候选缓存、历史捕获和压缩前缀；缓存最大 60 秒，且不得超过
 记忆的 expires_at/valid_until。每个 Operation 绑定当时的修订号与调用上下文。

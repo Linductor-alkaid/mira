@@ -174,29 +174,32 @@ Result<InputDisposition> InteractionCoordinator::record_settlement(std::string_v
     const auto current = impl_->ledger->lookup(input_id);
     if (!current)
         return current.error();
+    std::optional<TaskSnapshot> terminal_snapshot;
     if (current.value().stage != InputStage::TaskSettled && current.value().task_id) {
-        const auto snapshot = impl_->runtime.task_snapshot(*current.value().task_id);
-        if (snapshot && is_terminal(snapshot.value().state) && snapshot.value().state != terminal)
-            return make_error(ErrorCode::InvalidState, InteractionDomainCode::RuntimeCommandFailed,
-                              "the settlement conflicts with the terminal Runtime state");
-    }
-    if (impl_->artifacts) {
-        const auto entry = impl_->ledger->lookup(input_id);
-        if (!entry)
-            return entry.error();
-        if (entry.value().task_id && entry.value().session_id &&
-            entry.value().stage != InputStage::TaskSettled &&
-            entry.value().stage != InputStage::Rejected) {
-            const auto recorded = impl_->append_task_event(
-                *entry.value().task_id, *entry.value().session_id, "TaskStateChanged",
-                JsonValue::Object{{"to", std::string(task_state_name(terminal))}});
-            if (!recorded)
-                return recorded.error();
+        auto snapshot = impl_->runtime.task_snapshot(*current.value().task_id);
+        if (snapshot && is_terminal(snapshot.value().state)) {
+            if (snapshot.value().state != terminal)
+                return make_error(ErrorCode::InvalidState,
+                                  InteractionDomainCode::RuntimeCommandFailed,
+                                  "the settlement conflicts with the terminal Runtime state");
+            terminal_snapshot = std::move(snapshot).value();
         }
     }
     LedgerTransition transition;
     transition.stage = InputStage::TaskSettled;
     transition.note = std::string("terminal: ") + std::string(task_state_name(terminal));
+    const auto &original = current.value();
+    if (impl_->artifacts && original.task_id && original.session_id &&
+        original.stage != InputStage::TaskSettled && original.stage != InputStage::Rejected) {
+        const auto recorded = impl_->append_task_event(
+            *original.task_id, *original.session_id, "TaskStateChanged",
+            JsonValue::Object{{"to", std::string(task_state_name(terminal))}});
+        if (!recorded)
+            return recorded.error();
+        if (terminal_snapshot)
+            impl_->attach_settled_memory(original, *terminal_snapshot, recorded.value(),
+                                         transition);
+    }
     const auto settled = impl_->ledger->advance(input_id, transition);
     if (!settled) {
         return settled.error();
@@ -208,8 +211,9 @@ Result<InputDisposition> InteractionCoordinator::record_settlement(std::string_v
     disposition.stage = entry.stage;
     disposition.session_id = entry.session_id;
     disposition.task_id = entry.task_id;
-    if (entry.task_id && current.value().stage != InputStage::TaskSettled)
-        impl_->settle_memory(*entry.task_id);
+    if (entry.task_id && entry.stage == InputStage::TaskSettled &&
+        original.stage != InputStage::TaskSettled)
+        impl_->settle_memory(*entry.task_id, entry.settled_memory);
     return disposition;
 }
 
