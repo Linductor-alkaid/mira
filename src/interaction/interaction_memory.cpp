@@ -38,10 +38,17 @@ InteractionCoordinator::set_memory_service(std::shared_ptr<MemoryAgentService> m
 
 void InteractionCoordinator::Impl::stage_memory(
     const InputEnvelope &input, std::optional<ControlIngressId> ingress,
-    const PrincipalTaskEntry &task, const std::optional<ArtifactDescriptor> &context_ref) {
+    const PrincipalTaskEntry &task, const std::optional<ArtifactDescriptor> &context_ref,
+    std::shared_ptr<MemoryCompletion> completion) {
     if (!memory)
         return;
     auto &work = memory_works[task.task_id];
+    if (completion)
+        work.completion = std::move(completion);
+    if (work.completion) {
+        const std::lock_guard lock(work.completion->mutex);
+        work.completion->acknowledged.reset();
+    }
     const bool acknowledged_previous = !work.status.suspended && !work.status.terminal;
     work.prepared_importance.reset();
     work.settled_for_recording = false;
@@ -130,6 +137,13 @@ void InteractionCoordinator::Impl::activate_memory(TaskId task) {
             return;
         }
         work.status.suspended = false;
+        if (work.completion && work.context_ref) {
+            const std::lock_guard lock(work.completion->mutex);
+            if (!work.completion->settlement)
+                work.completion->acknowledged = MemoryCompletion::ConfirmedWork{
+                    work.binding.principal, *work.context_ref, work.binding.work.task_epoch,
+                    work.binding.environment_epoch};
+        }
         if (auto reaped = memory->reap(); !reaped) {
             work.status.error = reaped.error();
             return;
@@ -184,6 +198,10 @@ void InteractionCoordinator::Impl::settle_memory(TaskId task,
     if (!memory || found == memory_works.end() || found->second.status.terminal)
         return;
     auto &work = found->second;
+    if (work.completion) {
+        const std::lock_guard lock(work.completion->mutex);
+        work.completion->acknowledged.reset();
+    }
     work.status.terminal = true;
     work.status.suspended = true;
     work.recent_inputs.clear();
@@ -246,6 +264,10 @@ void InteractionCoordinator::Impl::revoke_memory(TaskId task) {
     const auto found = memory_works.find(task);
     if (!memory || found == memory_works.end())
         return;
+    if (const auto &completion = found->second.completion) {
+        const std::lock_guard lock(completion->mutex);
+        completion->acknowledged.reset();
+    }
     found->second.recent_inputs.clear();
     found->second.settled_for_recording = false;
     auto &status = found->second.status;

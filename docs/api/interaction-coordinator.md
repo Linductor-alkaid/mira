@@ -454,6 +454,12 @@ if (continued) {
 结算回执。若同一任务关联多个输入，协调层补齐证据指定的原入口。后续 Record 的当前
 授权与擦除检查见 [DEC-218](../decisions/DEC-218-repair-settled-memory-ledger-after-crash.md)。
 
+启用持久 Record 的协调层创建任务时会绑定 Runtime 终态记录器。输入对账完成后，
+`complete_task` 先确认证据持久，再发布 `Completed` 或 `Failed`。进程在宿主调用
+`record_settlement` 前退出时，重开可按该证据续跑。进程内的宿主结算复用这条证据与
+事件水位，并触发首次批次。宿主提前调用结算时收到可重试错误，待 Runtime 发布终态后
+可提交同一请求。参见 [DEC-219](../decisions/DEC-219-record-memory-source-before-runtime-settlement.md)。
+
 重开后的宿主可使用 `pending_settled_memory(principal, after, limit, operation)` 发现
 仍需处理的持久结算。查询使用带期限的控制上下文。每轮从 `after = 0` 开始，使用
 `next_sequence` 翻页，直到 `has_more` 为假。`limit` 限制本页检查的候选数，因此

@@ -55,6 +55,10 @@ Application 映射有独立摘要域，但不会自动加入。路由提交后 s
 开始并沿用已提交页水位。见 [DEC-211](../decisions/DEC-211-settled-memory-record-continuation.md)、
 [DEC-213](../decisions/DEC-213-recover-settled-record-from-input-ledger.md) 和
 [DEC-218](../decisions/DEC-218-repair-settled-memory-ledger-after-crash.md)。
+持久路径在 Runtime 发布终态前确认该会话事件。协调层只在输入送达对账后提供当前工作
+版本，使用每任务的同步边界与 Runtime 回调交接。回调直接通过事件库写入，宿主随后用
+同一证据投影结算。见
+[DEC-219](../decisions/DEC-219-record-memory-source-before-runtime-settlement.md)。
 待续发现分页检查台账和已提交页水位，复用续跑的回执解析规则，并按现有授权、擦除
 屏障和作业状态缩小候选范围。一次检查的错误关联到原工作，宿主可以继续处理其他候选。
 见 [DEC-214](../decisions/DEC-214-discover-pending-settled-records.md)。

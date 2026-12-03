@@ -183,6 +183,12 @@ Result<InputDisposition> InteractionCoordinator::record_settlement(std::string_v
                                   InteractionDomainCode::RuntimeCommandFailed,
                                   "the settlement conflicts with the terminal Runtime state");
             terminal_snapshot = std::move(snapshot).value();
+        } else if (snapshot) {
+            const auto work = impl_->memory_works.find(*current.value().task_id);
+            if (work != impl_->memory_works.end() && work->second.completion)
+                return make_error(ErrorCode::InvalidState,
+                                  InteractionDomainCode::RuntimeCommandFailed,
+                                  "durable settlement needs a terminal Runtime state", true);
         }
     }
     LedgerTransition transition;
@@ -191,18 +197,25 @@ Result<InputDisposition> InteractionCoordinator::record_settlement(std::string_v
     const auto &original = current.value();
     if (impl_->artifacts && original.task_id && original.session_id &&
         original.stage != InputStage::TaskSettled && original.stage != InputStage::Rejected) {
-        if (terminal_snapshot)
-            impl_->prepare_settled_memory(original, *terminal_snapshot, transition);
-        const auto recorded =
-            transition.settled_memory
-                ? impl_->append_memory_settlement(original, terminal, transition)
-                : impl_->append_task_event(
-                      *original.task_id, *original.session_id, "TaskStateChanged",
-                      JsonValue::Object{{"to", std::string(task_state_name(terminal))}});
-        if (!recorded)
-            return recorded.error();
-        if (transition.settled_memory)
-            transition.settled_memory->through = recorded.value();
+        const auto recorded_at_completion =
+            terminal_snapshot ? impl_->accept_memory_completion(original, transition)
+                              : Result<bool>{false};
+        if (!recorded_at_completion)
+            return recorded_at_completion.error();
+        if (!recorded_at_completion.value()) {
+            if (terminal_snapshot)
+                impl_->prepare_settled_memory(original, *terminal_snapshot, transition);
+            const auto recorded =
+                transition.settled_memory
+                    ? impl_->append_memory_settlement(original, terminal, transition)
+                    : impl_->append_task_event(
+                          *original.task_id, *original.session_id, "TaskStateChanged",
+                          JsonValue::Object{{"to", std::string(task_state_name(terminal))}});
+            if (!recorded)
+                return recorded.error();
+            if (transition.settled_memory)
+                transition.settled_memory->through = recorded.value();
+        }
     }
     const auto settled = impl_->ledger->advance(input_id, transition);
     if (!settled) {

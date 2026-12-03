@@ -137,11 +137,16 @@ class MiraRuntime::Impl final {
     };
 
     struct TaskRecord final {
+        struct PendingCompletion final {
+            TaskState terminal;
+            TaskCompletionEvidence evidence;
+        };
         TaskSnapshot snapshot;
         std::string goal;
         SessionId session_id;
         TaskCompletionRecorder completion_recorder;
-        std::optional<TaskCompletionEvidence> pending_completion;
+        std::optional<PendingCompletion> pending_completion;
+        bool record_terminal = false;
     };
 
     struct OperationRecord final {
@@ -526,22 +531,27 @@ class MiraRuntime::Impl final {
 
     Result<void> record_task_completion(TaskRecord &task, TaskSnapshot &candidate,
                                         std::unique_lock<std::mutex> &lock) {
-        if (candidate.state == TaskState::Failed) {
+        if (!task.record_terminal && candidate.state == TaskState::Failed) {
             if (task.pending_completion)
                 return make_error(ErrorCode::ExecutionUncertain,
                                   "task completion is awaiting durable confirmation");
             return {};
         }
-        if (candidate.terminal_outcome->error)
+        if (!task.record_terminal && candidate.terminal_outcome->error)
             return make_error(ErrorCode::InvalidArgument,
                               "verified task completion cannot include an error");
         const auto session = sessions.find(task.session_id);
-        if (session == sessions.end() || session->second.state != SessionState::Autonomous)
+        if (session == sessions.end() ||
+            (!task.record_terminal && session->second.state != SessionState::Autonomous))
             return make_error(ErrorCode::InvalidState, "session is not autonomous");
+        if (task.pending_completion && task.pending_completion->terminal != candidate.state)
+            return make_error(ErrorCode::ExecutionUncertain,
+                              "another terminal outcome is awaiting durable confirmation");
         if (!task.pending_completion)
-            task.pending_completion =
-                TaskCompletionEvidence{candidate.updated_at.wall, candidate.control_sequence};
-        candidate.completion_evidence = task.pending_completion;
+            task.pending_completion = TaskRecord::PendingCompletion{
+                candidate.state, {candidate.updated_at.wall, candidate.control_sequence}};
+        if (!task.record_terminal)
+            candidate.completion_evidence = task.pending_completion->evidence;
         const auto tenant = session->second.principal.tenant_id;
         const auto user = session->second.principal.user_id;
         // Only this serial lane can mutate the record. Synchronous operation
@@ -659,7 +669,8 @@ Result<TaskSubmission> MiraRuntime::submit_task(SessionId session_id, TaskSpec t
 
 Result<TaskSubmission> MiraRuntime::submit_task_impl(SessionId session_id, TaskSpec task,
                                                      TaskAdmissionRecorder recorder,
-                                                     TaskCompletionRecorder completion) {
+                                                     TaskCompletionRecorder completion,
+                                                     bool record_terminal) {
     if (task.goal.empty())
         return make_error(ErrorCode::InvalidArgument, "task goal must not be empty");
     if (task.admission_operation && task.admission_operation->is_nil())
@@ -668,7 +679,8 @@ Result<TaskSubmission> MiraRuntime::submit_task_impl(SessionId session_id, TaskS
     auto command = impl_->enqueue(
         CommandKind::SubmitTask,
         [this, session_id, task_id, task = std::move(task), recorder = std::move(recorder),
-         completion = std::move(completion)](std::uint64_t sequence, CommandHandle::State &state) {
+         completion = std::move(completion),
+         record_terminal](std::uint64_t sequence, CommandHandle::State &state) {
             std::unique_lock lock(impl_->records_mutex);
             const auto session = impl_->sessions.find(session_id);
             const auto handle = std::shared_ptr<CommandHandle::State>(&state, [](auto *) {});
@@ -717,14 +729,20 @@ Result<TaskSubmission> MiraRuntime::submit_task_impl(SessionId session_id, TaskS
                 }
                 lock.lock();
             }
-            impl_->tasks.emplace(task_id,
-                                 Impl::TaskRecord{snapshot, task.goal, session_id, completion, {}});
+            impl_->tasks.emplace(
+                task_id,
+                Impl::TaskRecord{snapshot, task.goal, session_id, completion, {}, record_terminal});
             Impl::set_receipt(handle, CommandKind::SubmitTask, ReceiptStatus::Accepted, sequence);
             Impl::set_outcome(handle, SettlementStatus::Applied, std::nullopt, snapshot);
         });
     if (!command)
         return command.error();
     return TaskSubmission{task_id, std::move(command).value()};
+}
+
+Result<TaskSubmission> MiraRuntime::submit_task_with_settlement(SessionId session, TaskSpec task,
+                                                                TaskCompletionRecorder completion) {
+    return submit_task_impl(session, std::move(task), {}, std::move(completion), true);
 }
 
 Result<CommandHandle> MiraRuntime::pause_task(TaskId task_id) {

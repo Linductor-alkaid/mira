@@ -136,6 +136,7 @@ mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](main
 - [DEC-216](../decisions/DEC-216-periodic-settled-memory-recovery.md)：用宿主持有的 Kairo 周期驱动推进和关闭。
 - [DEC-217](../decisions/DEC-217-settled-recovery-coordinator-contention.md)：结算恢复在前台持锁时归还 Executor worker。
 - [DEC-218](../decisions/DEC-218-repair-settled-memory-ledger-after-crash.md)：宿主启动时从原终态证据补齐结算回执。
+- [DEC-219](../decisions/DEC-219-record-memory-source-before-runtime-settlement.md)：Runtime 发布终态前先确认最后已送达版本的记忆来源。
 - [自动记忆与目标执行参考](../design/m30-memory-automation-references.md)：社交认知、到期执行与通用提取。
 - [DEC-122](../decisions/DEC-122-durable-conversation-index.md)：持久片段和联合擦除。
 - [DEC-121](../decisions/DEC-121-indexed-event-slices.md)：有界事件切片、索引重建与 Record 水位。
@@ -245,6 +246,8 @@ mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](main
       见[单 worker 验收](m30-memory-acceptance.md#history-settled-recovery-coordinator-contention)。
       [DEC-218](../decisions/DEC-218-repair-settled-memory-ledger-after-crash.md) 补齐终态事件已持久而输入台账
       尚未结算时的[重启恢复](m30-memory-acceptance.md#history-settled-memory-ledger-repair)。
+      [DEC-219](../decisions/DEC-219-record-memory-source-before-runtime-settlement.md) 接通 Runtime 终态发布前的
+      持久证据，见[宿主结算前的恢复验收](m30-memory-acceptance.md#history-record-before-runtime-settlement)。
       生产宿主接线、周期派发背压及六类持久触发按验收矩阵推进。
 
 ### 5.2 已完成实施增量

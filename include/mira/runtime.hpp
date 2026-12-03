@@ -154,8 +154,12 @@ class MiraRuntime final {
     ShutdownReport finish_shutdown();
 
   private:
+    friend class InteractionCoordinator;
+    // Coordinator-owned terminal evidence. Goal completion recorders retain
+    // their separate verified-success contract.
+    Result<TaskSubmission> submit_task_with_settlement(SessionId, TaskSpec, TaskCompletionRecorder);
     Result<TaskSubmission> submit_task_impl(SessionId, TaskSpec, TaskAdmissionRecorder,
-                                            TaskCompletionRecorder);
+                                            TaskCompletionRecorder, bool record_terminal = false);
     class Impl;
     std::unique_ptr<Impl> impl_;
 };

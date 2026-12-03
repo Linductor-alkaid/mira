@@ -206,8 +206,26 @@ class InteractionCoordinator::Impl final {
     static constexpr std::size_t kMaxMemoryIntentInputBytes = 4096;
     static constexpr std::size_t kMaxMemoryIntentInputIdBytes = 256;
     static constexpr std::size_t kMaxMemoryIntentHistory = 8;
+    struct MemoryCompletion final {
+        explicit MemoryCompletion(const LedgerEntry &entry) : origin(entry) {}
+        struct ConfirmedWork final {
+            PrincipalContext principal;
+            ArtifactDescriptor context;
+            std::uint64_t task_epoch;
+            std::uint64_t environment_epoch;
+        };
+        const LedgerEntry origin;
+        std::mutex mutex;
+        std::optional<ConfirmedWork> acknowledged;
+        // through remains zero until the event store confirms this exact source.
+        std::optional<LedgerTransition> settlement;
+    };
+    [[nodiscard]] TaskCompletionRecorder
+        make_memory_completion_recorder(std::shared_ptr<MemoryCompletion>) const;
+    [[nodiscard]] Result<bool> accept_memory_completion(const LedgerEntry &, LedgerTransition &);
     void stage_memory(const InputEnvelope &, std::optional<ControlIngressId>,
-                      const PrincipalTaskEntry &, const std::optional<ArtifactDescriptor> &);
+                      const PrincipalTaskEntry &, const std::optional<ArtifactDescriptor> &,
+                      std::shared_ptr<MemoryCompletion>);
     [[nodiscard]] Result<std::shared_ptr<MemoryAgentService>>
     memory_intent_owner(const PrincipalContext &);
     // Caller holds submit_mutex.
@@ -240,6 +258,7 @@ class InteractionCoordinator::Impl final {
         bool settled_for_recording = false;
         bool recovered_for_batch = false;
         std::optional<ArtifactDescriptor> context_ref;
+        std::shared_ptr<MemoryCompletion> completion;
         Sha256Digest input_digest;
         std::string input_id;
         std::optional<std::string> reply_to;

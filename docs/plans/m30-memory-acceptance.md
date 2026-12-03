@@ -54,7 +54,7 @@
 | 技能目录、带版本的恢复经验与提示 | M30-16 汇总 M30-29～34，M30-03 接通技能提示候选报告 | [技能发布、撤回、版本、授予范围及故障续办](#history-skills)、[技能提示候选报告](#history-skill-hint-candidate-report) |
 | 社交来源账号与消息归因、自动提及、候选写入 | M30-35 / M30-40～42，M30-03 与 M30-36 的已交付部分 | [来源账号、消息证据和正文提及](#history-social-recording)、[属性](#history-social-attributes)、[有向关系](#history-social-relations)、[前序指代双证据](#history-social-references) |
 | 到期派发与已确认事实恢复 | M30-43～52，M30-37 的已交付部分 | [待派发、重复计划、兑现、只读对账、准入和完成证据](#history-goal-dispatch) |
-| Record 候选与持续处理 | M30-39，M30-03 与 M30-38 的已交付部分 | [多页提取](#history-social-recording)、[进度持久化](#history-record-cursors)、[结算后续跑](#history-settled-record-continuation)、[首个提取页失败后恢复](#history-record-snapshot-start)、[从结算台账重开恢复](#history-settled-record-recovery)、[待续发现](#history-pending-settled-records)、[宿主恢复推进](#history-settled-memory-recovery-advance)、[周期恢复](#history-periodic-settled-memory-recovery)、[进程强制终止和恢复](#history-settled-memory-process-crash)、[前台与恢复竞争](#history-settled-recovery-coordinator-contention)、[补齐结算台账](#history-settled-memory-ledger-repair)、[Episode 与分类处置](#history-loop-episodes)、[逐行校验证据](#history-record-candidate-evidence) |
+| Record 候选与持续处理 | M30-39，M30-03 与 M30-38 的已交付部分 | [多页提取](#history-social-recording)、[进度持久化](#history-record-cursors)、[结算后续跑](#history-settled-record-continuation)、[首个提取页失败后恢复](#history-record-snapshot-start)、[从结算台账重开恢复](#history-settled-record-recovery)、[待续发现](#history-pending-settled-records)、[宿主恢复推进](#history-settled-memory-recovery-advance)、[周期恢复](#history-periodic-settled-memory-recovery)、[进程强制终止和恢复](#history-settled-memory-process-crash)、[前台与恢复竞争](#history-settled-recovery-coordinator-contention)、[补齐结算台账](#history-settled-memory-ledger-repair)、[Runtime 终态证据](#history-record-before-runtime-settlement)、[Episode 与分类处置](#history-loop-episodes)、[逐行校验证据](#history-record-candidate-evidence) |
 
 <a id="evidence-recording"></a>
 
@@ -82,7 +82,7 @@
 | 价值信号进入容量策略 | Mira Maintainers、宿主集成者 | 参考宿主已覆盖实际使用计数、验证事实、显式偏好意图及当前工作授权读取。生产宿主消费回执与确认值并补跑重放、撤权和联合擦除，M31 验证容量策略读取 |
 | 真实模型的提取、巩固、召回质量及长会话稳定性 | Mira Maintainers、宿主集成者 | 固定端点、模型、测试语料与真实工作负载，提交可复跑的准确率、延迟及稳定性结果 |
 | 自动记忆生命周期与宿主擦除 | Mira Maintainers、宿主集成者 | M30-05 接通宿主独立控制路径并复跑实际对话与授权。M30-09 接通新世代后复跑来源回灌。M31 验收自动衰退、保留、归档、容量回收与擦除屏障 |
-| 生产宿主调度待续的结算 Record | Mira Maintainers、宿主集成者 | Linux 离线已验证周期续跑和终态证据持久后的强制终止恢复。M30-38 接入生产终态和六类事件触发后，验证宿主尚未调用结算时的恢复，并用生产授权和存储拓扑复跑页回执、幂等、Executor 派发背压与擦除屏障 |
+| 生产宿主调度待续的结算 Record | Mira Maintainers、宿主集成者 | Linux 离线已验证周期续跑及宿主调用结算前的强制终止恢复。M30-38 接入生产终态和六类事件触发后，用生产授权和存储拓扑复跑原终态水位、页回执、幂等、Executor 派发背压与擦除屏障 |
 
 ### 2026-11-25 计划与证据复核
 
@@ -1173,6 +1173,37 @@ ctest --test-dir build/asan -j 3 --output-on-failure --repeat until-fail:10 \
 
 本次覆盖 `record_settlement` 已写入会话终态证据后的窗口。任务已到终态但宿主尚未调用
 结算入口、生产触发和周期派发背压按第 3 节继续验收。
+
+<a id="history-record-before-runtime-settlement"></a>
+
+### 2026-12-03 Runtime 终态发布前持久化记忆来源
+
+以 `2918691` 加本增量验证 M30-38，依据
+[DEC-219](../decisions/DEC-219-record-memory-source-before-runtime-settlement.md)。基线在 Runtime 已
+完成、宿主尚未调用 `record_settlement` 时由外部强制终止，重开后无法发现待续工作。
+增量将该证据接到 Runtime 完成命令，补齐原输入的台账并沿原水位恢复。
+七个外部强制终止窗口覆盖成功与失败终态、未送达输入、台账与页回执边界以及擦除。
+写入回执丢失时保留未终止快照，提前的宿主结算和冲突终态均返回错误，同一终态重试后
+只有一条持久来源。通过补充输入结算时，原始入口持有待续回执，补充输入也获得终态。
+
+Ubuntu 24.04 x86-64、GCC 13.3。Linux Debug 全量 **224/224**，五项专项各连续通过
+**10/10**，ASan 三项各连续通过 **10/10**，TSan 按仓库 CI 配置通过 **2/2**。变更编译单元的
+clang-tidy、格式、文档、架构、平台边界和 SBOM 检查通过。
+
+```bash
+cmake --build build/debug --parallel 8
+ctest --test-dir build/debug -j 8 --output-on-failure
+ctest --test-dir build/debug -j 5 --output-on-failure --repeat until-fail:10 \
+  -R '^mira_(runtime_lifecycle_test|m30_(settled_memory_kill_matrix|settled_memory_recovery_poller_test|recording_test|goal_fulfillment_test))$'
+cmake --build build/asan --target mira_m30_settled_memory_crash_probe mira_m30_recording_test mira_m30_goal_fulfillment_test --parallel 6
+ctest --test-dir build/asan -j 3 --output-on-failure --repeat until-fail:10 \
+  -R '^mira_m30_(settled_memory_kill_matrix|recording_test|goal_fulfillment_test)$'
+cmake --build build/tsan --target mira_m30_settled_memory_crash_probe mira_m30_goal_fulfillment_test --parallel 6
+setarch x86_64 -R ctest --test-dir build/tsan -j 2 --output-on-failure \
+  -R '^mira_m30_(settled_memory_kill_matrix|goal_fulfillment_test)$'
+```
+
+进程内的首次批次继续由宿主结算触发。生产宿主、周期派发背压和六类统一事件触发按第 3 节补跑。
 
 ## 4. 历史验收记录
 

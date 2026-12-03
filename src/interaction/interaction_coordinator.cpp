@@ -423,6 +423,7 @@ Result<InputDisposition> InteractionCoordinator::submit_impl(InputEnvelope envel
         decision.intent == RouteIntent::NewTask || decision.intent == RouteIntent::ResumeTask;
     PrincipalTaskEntry candidate;
     std::shared_ptr<IEnvironment> recovered_environment;
+    std::shared_ptr<Impl::MemoryCompletion> memory_completion;
     if (new_task) {
         // Check all tracked bounds before opening runtime objects.
         if (state.tasks.size() >= impl_->config.max_tasks_per_principal)
@@ -529,7 +530,14 @@ Result<InputDisposition> InteractionCoordinator::submit_impl(InputEnvelope envel
         TaskSpec spec;
         spec.goal = candidate.goal;
         spec.user_constraints = candidate.constraints;
-        const auto submitted = impl_->runtime.submit_task(*session, spec);
+        if (impl_->artifacts && impl_->memory &&
+            impl_->memory->can_recover_settled_record(*impl_->events))
+            memory_completion = std::make_shared<Impl::MemoryCompletion>(entry);
+        const auto submitted = memory_completion
+                                   ? impl_->runtime.submit_task_with_settlement(
+                                         *session, std::move(spec),
+                                         impl_->make_memory_completion_recorder(memory_completion))
+                                   : impl_->runtime.submit_task(*session, std::move(spec));
         if (!submitted)
             return reject(submitted.error());
         const auto applied = wait_applied(submitted.value().command);
@@ -616,7 +624,7 @@ Result<InputDisposition> InteractionCoordinator::submit_impl(InputEnvelope envel
 
     impl_->stage_memory(envelope,
                         clarification_answer ? std::nullopt : std::optional{entry.ingress_id},
-                        candidate, routed.value().context_ref);
+                        candidate, routed.value().context_ref, std::move(memory_completion));
 
     auto &queue = impl_->pending[candidate.task_id];
     const bool already_waiting = !queue.empty();

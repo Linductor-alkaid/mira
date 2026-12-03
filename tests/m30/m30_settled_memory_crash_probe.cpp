@@ -19,7 +19,25 @@ using namespace std::chrono_literals;
 constexpr std::string_view kInput = "settled-crash-input";
 constexpr std::string_view kSupplement = "settlement-supplement";
 constexpr std::string_view kPage = "mira.memory-agent.record-page.v1";
-enum class Boundary { BeforeSettlementLedger, BeforeReceipt, AfterReceipt, AfterErasure };
+enum class Boundary {
+    BeforeHostSettlement,
+    BeforeFailedSettlement,
+    UndeliveredCompletion,
+    BeforeSettlementLedger,
+    BeforeReceipt,
+    AfterReceipt,
+    AfterErasure
+};
+
+bool finishes_before_host_settlement(Boundary boundary) {
+    return boundary == Boundary::BeforeHostSettlement ||
+           boundary == Boundary::BeforeFailedSettlement ||
+           boundary == Boundary::UndeliveredCompletion;
+}
+
+TaskState terminal_state(Boundary boundary) {
+    return boundary == Boundary::BeforeFailedSettlement ? TaskState::Failed : TaskState::Completed;
+}
 
 PrincipalContext fixture_principal() {
     auto principal = m28::make_principal();
@@ -36,6 +54,14 @@ class RecordBoundaryStore final : public IEventStore {
         : file_(root), boundary_(boundary) {}
 
     Result<AppendReceipt> append(const AppendRequest &request) override {
+        if (boundary_ == Boundary::BeforeHostSettlement &&
+            request.payload.type == kRecordSettlementSourceEvent && !lost_ack_.exchange(true)) {
+            auto saved = file_.append(request);
+            if (!saved)
+                return saved.error();
+            return interaction_error(ErrorCode::Unavailable, InteractionDomainCode::Unknown,
+                                     "injected loss of terminal evidence acknowledgement");
+        }
         if (boundary_ == Boundary::BeforeSettlementLedger) {
             if (request.payload.type == "InputTaskSettled")
                 return hold();
@@ -77,6 +103,7 @@ class RecordBoundaryStore final : public IEventStore {
 
     FileEventStore file_;
     const Boundary boundary_;
+    std::atomic<bool> lost_ack_{false};
     std::promise<void> reached_;
     std::promise<void> release_;
 };
@@ -155,35 +182,67 @@ int write(const std::filesystem::path &root, const std::string &stage, Boundary 
     const auto routed = host.coordinator.submit_input(input);
     MIRA_CHECK(routed && routed.value().task_id && routed.value().session_id);
     const auto task = *routed.value().task_id;
-    MIRA_CHECK(host.coordinator.register_sink(task, std::make_shared<m28::RecordingSink>()));
+    const bool delivered = boundary != Boundary::UndeliveredCompletion;
     const auto recall_finished = [&] {
         const auto recall = host.coordinator.memory_status(input.principal, task);
         return recall && recall.value().job &&
                recall.value().job->result.wait_for(5s) == std::future_status::ready &&
                recall.value().job->result.get();
     };
-    MIRA_CHECK(recall_finished());
-    if (boundary == Boundary::BeforeSettlementLedger) {
+    if (delivered) {
+        MIRA_CHECK(host.coordinator.register_sink(task, std::make_shared<m28::RecordingSink>()));
+        MIRA_CHECK(recall_finished());
+    }
+    if (delivered &&
+        (finishes_before_host_settlement(boundary) ||
+         boundary == Boundary::BeforeSettlementLedger || boundary == Boundary::BeforeReceipt)) {
         auto additional = input;
         additional.input_id = kSupplement;
         additional.content = "also check whether the network is ready";
         additional.target_task = task;
         additional.requested_intent = RouteIntent::SupplementTask;
-        const auto delivered = host.coordinator.submit_input(additional);
-        MIRA_CHECK(delivered && delivered.value().stage == InputStage::Routed &&
-                   delivered.value().task_id == task);
+        const auto updated = host.coordinator.submit_input(additional);
+        MIRA_CHECK(updated && updated.value().stage == InputStage::Routed &&
+                   updated.value().task_id == task);
         MIRA_CHECK(recall_finished());
     }
     MIRA_CHECK(fact(*store, host, routed.value(), "network"));
-    const auto completed = host.runtime.complete_task(task, {TaskState::Completed, std::nullopt});
-    MIRA_CHECK(completed && completed.value().outcome(5s));
+    const auto terminal = terminal_state(boundary);
+    const auto complete = [&](TaskState state) -> Result<CommandOutcome> {
+        const auto command = host.runtime.complete_task(task, {state, std::nullopt});
+        if (!command)
+            return command.error();
+        return command.value().outcome(5s);
+    };
+    if (boundary == Boundary::BeforeHostSettlement) {
+        const auto lost = complete(terminal);
+        MIRA_CHECK(lost && lost.value().status == SettlementStatus::Failed && lost.value().error &&
+                   lost.value().error->code == ErrorCode::Unavailable);
+        const auto snapshot = host.runtime.task_snapshot(task);
+        MIRA_CHECK(snapshot && !is_terminal(snapshot.value().state));
+        const auto premature = host.coordinator.record_settlement(kInput, terminal);
+        MIRA_CHECK(!premature && premature.error().code == ErrorCode::InvalidState &&
+                   premature.error().retryable);
+        const auto conflict = complete(TaskState::Failed);
+        MIRA_CHECK(conflict && conflict.value().status == SettlementStatus::Failed &&
+                   conflict.value().error &&
+                   conflict.value().error->code == ErrorCode::ExecutionUncertain);
+    }
+    const auto completed = complete(terminal);
+    MIRA_CHECK(completed && completed.value().status == SettlementStatus::Applied &&
+               completed.value().task && completed.value().task->state == terminal);
     std::future<Result<InputDisposition>> interrupted_settlement;
-    if (boundary == Boundary::BeforeSettlementLedger) {
+    if (finishes_before_host_settlement(boundary)) {
+        const auto existing = host.coordinator.input_record(kInput);
+        MIRA_CHECK(existing && existing.value().stage == InputStage::Routed &&
+                   !existing.value().settled_memory);
+    } else if (boundary == Boundary::BeforeSettlementLedger) {
         interrupted_settlement = host.executor.submit_auto(
             [&host] { return host.coordinator.record_settlement(kInput, TaskState::Completed); });
         MIRA_CHECK(store->reached());
     } else {
-        MIRA_CHECK(host.coordinator.record_settlement(input.input_id, TaskState::Completed));
+        const auto requested = boundary == Boundary::BeforeReceipt ? kSupplement : kInput;
+        MIRA_CHECK(host.coordinator.record_settlement(requested, terminal));
         const auto receipt = host.coordinator.input_record(kInput);
         MIRA_CHECK(receipt && receipt.value().settled_memory);
     }
@@ -198,7 +257,8 @@ int write(const std::filesystem::path &root, const std::string &stage, Boundary 
         const auto erased = erase.get();
         MIRA_CHECK(erased && erased.value().status == ErasureStatus::Complete &&
                    erased.value().counts.records_removed == 1);
-    } else if (boundary != Boundary::BeforeSettlementLedger) {
+    } else if (boundary != Boundary::BeforeSettlementLedger &&
+               !finishes_before_host_settlement(boundary)) {
         MIRA_CHECK(store->reached());
     }
     MIRA_CHECK(fact(*store, host, routed.value(), "late"));
@@ -217,17 +277,36 @@ int verify(const std::filesystem::path &root, Boundary boundary, Host &host) {
     MIRA_CHECK(host.start(root, events));
     const auto principal = fixture_principal();
     const auto ledger = host.coordinator.input_record(kInput);
+    if (boundary == Boundary::UndeliveredCompletion) {
+        MIRA_CHECK(ledger && ledger.value().task_id && ledger.value().session_id &&
+                   ledger.value().stage == InputStage::Routed &&
+                   ledger.value().delivery == InputDeliveryState::NotDispatched &&
+                   !ledger.value().settled_memory);
+        EventSliceQuery query;
+        query.task_id = ledger.value().task_id;
+        query.session_id = *ledger.value().session_id;
+        query.event_type = kRecordSettlementSourceEvent;
+        const auto evidence = events->read_slice(query);
+        MIRA_CHECK(evidence && evidence.value().events.empty());
+        auto operation = make_control_context();
+        operation.deadline = operation.started_at.monotonic + 3s;
+        const auto pending = host.coordinator.pending_settled_memory(principal, 0, 1, operation);
+        MIRA_CHECK(pending && pending.value().entries.empty() && !pending.value().has_more);
+        return 0;
+    }
     MIRA_CHECK(ledger && ledger.value().settled_memory && ledger.value().task_id &&
                ledger.value().session_id);
     const auto &settled = ledger.value();
     const auto scope = memory_session_scope(principal, *settled.session_id);
     const bool erased = boundary == Boundary::AfterErasure;
-    const bool first_record = boundary == Boundary::BeforeSettlementLedger;
+    const bool first_record =
+        boundary == Boundary::BeforeSettlementLedger || finishes_before_host_settlement(boundary);
     const std::size_t expected_submissions = boundary == Boundary::BeforeReceipt || first_record;
     const std::size_t expected_records = erased ? 0 : 1;
-    if (first_record) {
+    if (first_record || boundary == Boundary::BeforeReceipt) {
         const auto additional = host.coordinator.input_record(kSupplement);
-        MIRA_CHECK(additional && additional.value().stage == InputStage::Routed &&
+        const auto expected_stage = first_record ? InputStage::Routed : InputStage::TaskSettled;
+        MIRA_CHECK(additional && additional.value().stage == expected_stage &&
                    !additional.value().settled_memory && additional.value().context_ref &&
                    settled.context_ref &&
                    settled.context_ref->digest == additional.value().context_ref->digest);
@@ -241,7 +320,7 @@ int verify(const std::filesystem::path &root, Boundary boundary, Host &host) {
                        settled.settled_memory->through);
         const auto checkpoint =
             CheckpointBuilder{}.build(std::nullopt, source.value().events, Timestamp::now());
-        MIRA_CHECK(checkpoint.checkpoint.terminal_state == TaskState::Completed);
+        MIRA_CHECK(checkpoint.checkpoint.terminal_state == terminal_state(boundary));
     }
     MemoryQuery query;
     query.scopes = {scope};
@@ -304,6 +383,9 @@ int main(int argc, char **argv) try {
     const std::filesystem::path root = argv[2];
     const std::string stage = argv[3];
     const std::map<std::string_view, Boundary> boundaries{
+        {"before-host-settlement", Boundary::BeforeHostSettlement},
+        {"before-failed-settlement", Boundary::BeforeFailedSettlement},
+        {"undelivered-completion", Boundary::UndeliveredCompletion},
         {"before-settlement-ledger", Boundary::BeforeSettlementLedger},
         {"before-receipt", Boundary::BeforeReceipt},
         {"after-receipt", Boundary::AfterReceipt},

@@ -922,7 +922,8 @@ add_test(NAME mira_m30_settled_memory_kill_matrix
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m1/journal_kill_matrix.py"
         --probe $<TARGET_FILE:mira_m30_settled_memory_crash_probe>
         --root "${CMAKE_CURRENT_BINARY_DIR}/settled-memory-kill-matrix"
-        --stages before-settlement-ledger before-receipt after-receipt after-erasure)
+        --stages before-host-settlement before-failed-settlement undelivered-completion
+                 before-settlement-ledger before-receipt after-receipt after-erasure)
 set_tests_properties(mira_m30_settled_memory_kill_matrix PROPERTIES LABELS "contract;m30;replay" TIMEOUT 90)
 target_link_libraries(mira_m30_world_fact_test PRIVATE Mira::workflow Mira::sqlite3)
 mira_add_test(mira_m30_navigation_world_test m30/m30_navigation_world_test.cpp "contract;m30")

@@ -84,11 +84,9 @@ Result<SettlementSource> parse_source(const EventEnvelope &event, TaskId task, S
     transition.settled_memory = SettledMemorySource{*identity, *epoch, event.session_sequence};
     return SettlementSource{*ingress, *tenant, *user, std::move(transition)};
 }
-} // namespace
-
-Result<SessionSequence>
-InteractionCoordinator::Impl::append_memory_settlement(const LedgerEntry &entry, TaskState terminal,
-                                                       const LedgerTransition &transition) {
+Result<SessionSequence> persist_memory_settlement(IEventStore &events, RuntimeId runtime_id,
+                                                  const LedgerEntry &entry, TaskState terminal,
+                                                  const LedgerTransition &transition) {
     const auto &source = *transition.settled_memory;
     const AppendRequest request{settlement_event_id(runtime_id, *entry.task_id, *entry.session_id),
                                 runtime_id,
@@ -106,7 +104,7 @@ InteractionCoordinator::Impl::append_memory_settlement(const LedgerEntry &entry,
                                  EventClass::Critical},
                                 0,
                                 Durability::ProcessCrash};
-    const auto saved = events->append(request);
+    const auto saved = events.append(request);
     if (!saved)
         return saved.error();
     const auto &receipt = saved.value();
@@ -114,6 +112,90 @@ InteractionCoordinator::Impl::append_memory_settlement(const LedgerEntry &entry,
         receipt.session_sequence == 0 || !receipt.task_sequence || *receipt.task_sequence == 0)
         return recovery_error(ErrorCode::DataLoss, "memory settlement source was not confirmed");
     return receipt.session_sequence;
+}
+} // namespace
+
+Result<SessionSequence>
+InteractionCoordinator::Impl::append_memory_settlement(const LedgerEntry &entry, TaskState terminal,
+                                                       const LedgerTransition &transition) {
+    return persist_memory_settlement(*events, runtime_id, entry, terminal, transition);
+}
+
+TaskCompletionRecorder InteractionCoordinator::Impl::make_memory_completion_recorder(
+    std::shared_ptr<MemoryCompletion> frame) const {
+    return [frame = std::move(frame), store = events, recorded_runtime = runtime_id,
+            alive = memory_alive, authorization = config](
+               const TaskSnapshot &snapshot, TenantId tenant, UserId user) -> Result<void> {
+        const std::lock_guard lock(frame->mutex);
+        if (!alive->load(std::memory_order_acquire))
+            return {};
+        if (frame->origin.tenant_id != tenant || frame->origin.user_id != user)
+            return recovery_error(ErrorCode::PermissionDenied, "memory completion owner changed");
+        if (!frame->settlement) {
+            const auto &ack = frame->acknowledged;
+            if (!ack || Timestamp::now().wall > frame->origin.window_expires_at ||
+                snapshot.epoch == 0 || snapshot.epoch - 1 != ack->task_epoch ||
+                snapshot.environment_epoch != ack->environment_epoch ||
+                ack->principal.tenant_id != tenant || ack->principal.user_id != user ||
+                !interaction_support::permitted(ack->principal, authorization))
+                return {};
+            LedgerTransition transition;
+            transition.stage = InputStage::TaskSettled;
+            transition.task_id = snapshot.id;
+            transition.note =
+                std::string("terminal: ") + std::string(task_state_name(snapshot.state));
+            transition.context_ref = ack->context;
+            transition.settled_memory =
+                SettledMemorySource{ack->principal.identity_version, ack->task_epoch, 0};
+            frame->settlement = std::move(transition);
+            frame->acknowledged.reset();
+        }
+        auto &source = *frame->settlement;
+        auto entry = frame->origin;
+        entry.task_id = snapshot.id;
+        entry.session_id = snapshot.session_id;
+        const auto saved =
+            persist_memory_settlement(*store, recorded_runtime, entry, snapshot.state, source);
+        if (!saved)
+            return saved.error();
+        source.settled_memory->through = saved.value();
+        return {};
+    };
+}
+
+Result<bool> InteractionCoordinator::Impl::accept_memory_completion(const LedgerEntry &entry,
+                                                                    LedgerTransition &transition) {
+    const auto work = memory_works.find(*entry.task_id);
+    if (work == memory_works.end() || !work->second.completion)
+        return false;
+    auto &frame = *work->second.completion;
+    std::optional<LedgerTransition> saved;
+    {
+        const std::lock_guard lock(frame.mutex);
+        if (!frame.settlement || frame.settlement->settled_memory->through == 0)
+            return false;
+        saved = frame.settlement;
+    }
+    if (entry.tenant_id != frame.origin.tenant_id || entry.user_id != frame.origin.user_id ||
+        entry.session_id != work->second.binding.work.session_id)
+        return recovery_error(ErrorCode::PermissionDenied, "memory completion owner changed");
+    if (entry.input_id == frame.origin.input_id && entry.ingress_id == frame.origin.ingress_id) {
+        transition = std::move(*saved);
+        return true;
+    }
+    const auto anchor = ledger->lookup(frame.origin.input_id);
+    if (!anchor)
+        return anchor.error();
+    if (anchor.value().ingress_id != frame.origin.ingress_id ||
+        anchor.value().tenant_id != frame.origin.tenant_id ||
+        anchor.value().user_id != frame.origin.user_id || anchor.value().task_id != entry.task_id ||
+        anchor.value().session_id != entry.session_id)
+        return recovery_error(ErrorCode::DataLoss, "memory completion input binding changed");
+    const auto original = ledger->advance(frame.origin.input_id, *saved);
+    if (!original)
+        return original.error();
+    settle_memory(*entry.task_id, original.value().settled_memory);
+    return true;
 }
 
 Result<void> InteractionCoordinator::Impl::repair_memory_settlements() {
