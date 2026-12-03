@@ -349,8 +349,11 @@ int ordinary_conversation_settlement_records_an_episode() {
                record.recorded_at == event.timestamp.wall);
 
     const auto receipts = host.storage.events->read({record_receipt_partition(binding), {}, 2});
-    MIRA_CHECK(receipts && receipts.value().events.size() == 1);
-    const auto payload = parse_json(receipts.value().events.front().payload.data);
+    MIRA_CHECK(receipts && !receipts.value().has_more && receipts.value().events.size() == 2);
+    MIRA_CHECK(receipts.value().events.front().payload.type ==
+               "mira.memory-agent.record-snapshot.v1");
+    MIRA_CHECK(receipts.value().events.back().payload.type == "mira.memory-agent.record-page.v1");
+    const auto payload = parse_json(receipts.value().events.back().payload.data);
     MIRA_CHECK(payload);
     const auto *by_kind = payload.value().find("by_kind");
     MIRA_CHECK(by_kind && by_kind->find("episode") && by_kind->find("environment-fact"));
@@ -423,7 +426,10 @@ int record_isolates_bad_citations_across_durable_pages() {
                std::ranges::none_of(stored.value().records, [](const auto &record) {
                    return record.statement.find("private-text") != std::string::npos;
                }));
-    const auto receipts = fixture.events->read({record_receipt_partition(binding), {}, 3});
+    EventSliceQuery page_receipts;
+    page_receipts.session_id = record_receipt_partition(binding);
+    page_receipts.event_type = "mira.memory-agent.record-page.v1";
+    const auto receipts = fixture.events->read_slice(page_receipts);
     MIRA_CHECK(receipts && receipts.value().events.size() == 2);
     for (const auto &event : receipts.value().events) {
         const auto payload = parse_json(event.payload.data);
@@ -516,6 +522,81 @@ int record_page_cap_and_failed_page_resume() {
     return 0;
 }
 
+bool reopen_record_storage(MemoryAgentFixture &fixture) {
+    if (!fixture.service->close())
+        return false;
+    fixture.service.reset();
+    if (!fixture.memory->close())
+        return false;
+    fixture.events = std::make_shared<FileEventStore>(fixture.root / "events");
+    SqliteMemoryStoreOptions options;
+    options.path = fixture.root / "memory.db";
+    auto reopened = SqliteMemoryStore::open(fixture.executor, options);
+    if (!reopened)
+        return false;
+    fixture.memory = std::shared_ptr<SqliteMemoryStore>{std::move(reopened).value()};
+    fixture.runtime = RuntimeId::generate();
+    return true;
+}
+
+int durable_record_restores_the_snapshot_before_any_committed_page() {
+    MemoryAgentFixture fixture;
+    const auto binding = fixture.binding();
+    MIRA_CHECK(fixture.fact(binding, "original", "a"));
+    MemoryAgentConfig config;
+    config.durable_record_pages = true;
+    fixture.start(
+        [](const MemoryAgentInput &, const OperationContext &) -> Result<MemoryAgentProposal> {
+            Error failure;
+            failure.code = ErrorCode::Unavailable;
+            return failure;
+        },
+        config);
+    const auto bind = [&] {
+        return fixture.service->bind(binding) && fixture.service->retire(binding.work.task_id);
+    };
+    const auto record = [&]() -> Result<MemoryAgentResult> {
+        MemoryAgentRequest request;
+        request.task = binding.work.task_id;
+        request.mode = MemoryAgentMode::Record;
+        request.write_scope = binding.scopes.front();
+        request.record_page_limit = kMaxRecordPagesPerJob;
+        const auto job = fixture.service->submit(request, memory_context(binding.work));
+        if (!job)
+            return job.error();
+        return job.value().result.get();
+    };
+    MemoryQuery query;
+    query.scopes = binding.scopes;
+    MIRA_CHECK(bind());
+    const auto failed = record();
+    MIRA_CHECK(!failed && failed.error().code == ErrorCode::Unavailable);
+    MIRA_CHECK(fixture.memory->query(query).value().records.empty());
+    const auto checkpoints = fixture.events->read({record_receipt_partition(binding), {}, 2});
+    MIRA_CHECK(
+        checkpoints && !checkpoints.value().has_more && checkpoints.value().events.size() == 1 &&
+        checkpoints.value().events.front().payload.type == "mira.memory-agent.record-snapshot.v1");
+    MIRA_CHECK(fixture.fact(binding, "late", "b"));
+    MIRA_CHECK(reopen_record_storage(fixture));
+    fixture.start({}, config);
+    MIRA_CHECK(bind());
+
+    const auto recovered = record();
+    MIRA_CHECK(recovered && !recovered.value().more_pending &&
+               recovered.value().consolidation.count_of(CandidateDisposition::Applied) == 1);
+    const auto original = fixture.memory->query(query);
+    MIRA_CHECK(original && original.value().records.size() == 1 &&
+               original.value().records.front().statement == "original=a");
+    const auto next = record();
+    MIRA_CHECK(next && !next.value().more_pending &&
+               next.value().consolidation.count_of(CandidateDisposition::Applied) == 1);
+    query.claim_key = "late";
+    const auto late = fixture.memory->query(query);
+    MIRA_CHECK(late && late.value().records.size() == 1 &&
+               late.value().records.front().statement == "late=b");
+    return 0;
+}
+
 int durable_record_resumes_each_scope_at_its_own_snapshot() {
     MemoryAgentFixture fixture;
     auto binding = fixture.binding();
@@ -558,16 +639,7 @@ int durable_record_resumes_each_scope_at_its_own_snapshot() {
     MIRA_CHECK(user && !user.value().more_pending &&
                user.value().consolidation.count_of(CandidateDisposition::Applied) == 3);
     MIRA_CHECK(count(session_scope) == 1 && count(user_scope) == 3);
-    MIRA_CHECK(fixture.service->close());
-    fixture.service.reset();
-    fixture.events = std::make_shared<FileEventStore>(fixture.root / "events");
-    MIRA_CHECK(fixture.memory->close());
-    SqliteMemoryStoreOptions options;
-    options.path = fixture.root / "memory.db";
-    auto reopened = SqliteMemoryStore::open(fixture.executor, options);
-    MIRA_CHECK(reopened);
-    fixture.memory = std::shared_ptr<SqliteMemoryStore>{std::move(reopened).value()};
-    fixture.runtime = RuntimeId::generate();
+    MIRA_CHECK(reopen_record_storage(fixture));
     fixture.start({}, config);
     MIRA_CHECK(bind());
 
@@ -642,6 +714,9 @@ int main() try {
     if (const auto result = record_isolates_bad_citations_across_durable_pages(); result != 0)
         return result;
     if (const auto result = record_page_cap_and_failed_page_resume(); result != 0)
+        return result;
+    if (const auto result = durable_record_restores_the_snapshot_before_any_committed_page();
+        result != 0)
         return result;
     if (const auto result = durable_record_resumes_each_scope_at_its_own_snapshot(); result != 0)
         return result;

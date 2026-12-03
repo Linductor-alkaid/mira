@@ -54,7 +54,7 @@
 | 技能目录、带版本的恢复经验与提示 | M30-16 汇总 M30-29～34，M30-03 接通技能提示候选报告 | [技能发布、撤回、版本、授予范围及故障续办](#history-skills)、[技能提示候选报告](#history-skill-hint-candidate-report) |
 | 社交来源账号与消息归因、自动提及、候选写入 | M30-35 / M30-40～42，M30-03 与 M30-36 的已交付部分 | [来源账号、消息证据和正文提及](#history-social-recording)、[属性](#history-social-attributes)、[有向关系](#history-social-relations)、[前序指代双证据](#history-social-references) |
 | 到期派发与已确认事实恢复 | M30-43～52，M30-37 的已交付部分 | [待派发、重复计划、兑现、只读对账、准入和完成证据](#history-goal-dispatch) |
-| Record 候选与持续处理 | M30-39，M30-03 与 M30-38 的已交付部分 | [多页提取](#history-social-recording)、[进度持久化](#history-record-cursors)、[结算后续跑](#history-settled-record-continuation)、[Episode 与分类处置](#history-loop-episodes)、[逐行校验证据](#history-record-candidate-evidence) |
+| Record 候选与持续处理 | M30-39，M30-03 与 M30-38 的已交付部分 | [多页提取](#history-social-recording)、[进度持久化](#history-record-cursors)、[结算后续跑](#history-settled-record-continuation)、[首个提取页失败后恢复](#history-record-snapshot-start)、[Episode 与分类处置](#history-loop-episodes)、[逐行校验证据](#history-record-candidate-evidence) |
 
 <a id="evidence-recording"></a>
 
@@ -944,6 +944,34 @@ ctest --test-dir build/asan -j 3 --output-on-failure \
 ```
 
 跨进程自动发现及六类生产触发由 Mira Maintainers 与宿主集成者按第 3 节补跑。
+
+<a id="history-record-snapshot-start"></a>
+
+### 2026-12-03 首个 Record 提取页执行前确认持久快照
+
+以 `8dd8c11` 加本增量验证 M30-38，依据
+[DEC-212](../decisions/DEC-212-durable-record-snapshot-start.md)。
+`mira_m30_recording_test` 在首个提取页注入模型失败，检查只落快照事件，SQLite 无记录。
+随后追加来源、重开 FileEventStore 和 SQLite 并重新绑定。恢复批次只写入原快照的事实，
+独立的下一轮才写入迟到的事实。旧验收用例改为按事件类型区分页回执和新增的快照事件，
+继续检查 Episode 处置计数、逐行证据拒绝、多页进度和范围擦除。
+
+Ubuntu 24.04 x86-64、GCC 13.3。Linux Debug 全量 **222/222**，四项专项各连续复跑
+**10/10**，ASan 专项 **3/3**。变更编译单元的 clang-tidy、格式、文档、架构、
+平台边界及 SBOM 检查通过。
+
+```bash
+cmake --build build/debug --parallel 8
+ctest --test-dir build/debug -j 8 --output-on-failure
+ctest --test-dir build/debug -j 4 --output-on-failure --repeat until-fail:10 \
+  -R '^mira_(m30_(recording|event_slices|lifecycle)|m36_memory_agent_model)_test$'
+cmake --build build/asan --target mira_m30_recording_test mira_m30_lifecycle_test mira_m36_memory_agent_model_test --parallel 4
+ctest --test-dir build/asan -j 3 --output-on-failure \
+  -R '^mira_(m30_(recording|lifecycle)|m36_memory_agent_model)_test$'
+```
+
+当前证据来自服务与磁盘存储重开。生产宿主的进程终止、重启待续发现及六类触发由
+Mira Maintainers 与宿主集成者在接通调度和事件来源后按第 3 节补跑。
 
 ## 4. 历史验收记录
 

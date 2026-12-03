@@ -455,6 +455,17 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
                     return error(ErrorCode::DataLoss, "event slice returned invalid task evidence");
                 previous = event.session_sequence;
             }
+            if (config.durable_record_pages && !query.through_sequence &&
+                page.snapshot_through > job->after_sequence) {
+                const std::lock_guard serialize(commit_mutex);
+                if (auto valid = interrupted(); !valid)
+                    return valid.error();
+                if (auto saved = save_record_snapshot(*job, page.snapshot_through); !saved)
+                    return saved.error();
+                job->record_snapshot = page.snapshot_through;
+                if (auto valid = interrupted(); !valid)
+                    return valid.error();
+            }
             result.through_event_sequence = page.scanned_through;
             result.more_pending = page.has_more;
             if (page.has_more)

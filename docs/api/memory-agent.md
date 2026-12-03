@@ -130,11 +130,13 @@ Record 必须显式 write_scope，来源从 EventStore 读取，不接受模型�
 
 以 `MemoryAgentConfig::durable_record_pages = true` 启用持久页回执。宿主须提供支持
 索引读取和 `ProcessCrash` 确认的事件库，并对同一工作维持唯一写入 owner。Record 在
-完成整页处置后确认回执，再推进水位。重开后在相同的主体、Session、Task 及 scope
-绑定下可继续先前的固定快照。待审批、候选截断或管线存取失败的页仍待处理，结果保留
+调用首个提取页的处理器前持久确认本轮快照上界。完成整页处置后确认回执，再推进水位。
+首个页尚未成功时，重开后也可在相同的主体、Session、Task 及 scope 绑定下继续原快照。
+待审批、候选截断或管线存取失败的页仍待处理，结果保留
 处置报告并设置 `more_pending`，`through_event_sequence` 指向最近已确认的水位。回执
 存储错误和不一致的水位通过失败结果返回。已擦除 scope 的屏障继续拒绝 Record。
-见 [DEC-157](../decisions/DEC-157-scoped-durable-record-pages.md)。
+见 [DEC-157](../decisions/DEC-157-scoped-durable-record-pages.md) 和
+[DEC-212](../decisions/DEC-212-durable-record-snapshot-start.md)。
 结果 consolidation 给出 Applied、PendingApproval、Rejected 等状态；待审批 mutation
 只有经过宿主当前权限/删除屏障复核后，才可通过既有 apply_pending 提交。
 

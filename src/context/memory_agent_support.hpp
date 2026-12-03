@@ -204,6 +204,7 @@ struct MemoryAgentService::State final : std::enable_shared_from_this<State> {
     [[nodiscard]] Result<void> emit(const Job &job, const char *type,
                                     const MemoryAgentResult *result = nullptr);
     [[nodiscard]] Result<void> restore_record_cursor(Job &);
+    [[nodiscard]] Result<void> save_record_snapshot(const Job &, SessionSequence snapshot);
     [[nodiscard]] Result<void> save_record_cursor(const Job &, const Work::RecordCursor &,
                                                   const MemoryAgentResult &);
     [[nodiscard]] bool current(const Job &job) const; // mutex held
