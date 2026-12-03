@@ -2,6 +2,7 @@
 #include "support/conversation_loop_support.hpp"
 
 #include <mira/memory_recording_report.hpp>
+#include <mira/settled_memory_recovery.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -391,6 +392,8 @@ int durable_settlement_restores_record_without_reviving_the_task() {
     MIRA_CHECK(coordinator->register_sink(task, std::make_shared<m28::RecordingSink>()));
     MIRA_CHECK(active.wait_for(3s) == std::future_status::ready);
     MIRA_CHECK(storage.fact(binding, "volume", "30"));
+    for (std::size_t i = 0; i < kMaxRecordPagesPerJob; ++i)
+        MIRA_CHECK(storage.fact(binding, "fact-" + std::to_string(i), "captured"));
     const auto completion =
         original_runtime.complete_task(task, {TaskState::Completed, std::nullopt});
     MIRA_CHECK(completion && completion.value().outcome(3s) &&
@@ -455,6 +458,7 @@ int durable_settlement_restores_record_without_reviving_the_task() {
     const auto partial_ledger = coordinator->input_record(partial_input.input_id);
     MIRA_CHECK(partial_ledger && partial_ledger.value().settled_memory);
 
+    config.max_works = 1;
     MIRA_CHECK(reopen(reopened_runtime,
                       [&](const MemoryAgentInput &extraction,
                           const OperationContext &) -> Result<MemoryAgentProposal> {
@@ -541,21 +545,64 @@ int durable_settlement_restores_record_without_reviving_the_task() {
     other_session.session = SessionId::generate();
     const auto wrong_session = coordinator->continue_settled_memory(principal, other_session);
     MIRA_CHECK(!wrong_session && wrong_session.error().code == ErrorCode::PermissionDenied);
-    auto resumed_context = operation();
-    resumed_context.task = discovered.task;
-    resumed_context.session = discovered.session;
-    resumed_context.task_epoch = discovered.task_epoch;
-    const auto resumed = coordinator->continue_settled_memory(principal, resumed_context);
-    MIRA_CHECK(resumed && !reopened_runtime.task_snapshot(task));
+    auto recovery = std::make_unique<SettledMemoryRecovery>(*coordinator, principal, 1);
+    const auto advance = [&](const PrincipalContext &caller, const OperationContext &context) {
+        return storage.executor.submit_auto([&] { return recovery->advance(caller, context); })
+            .get();
+    };
+    std::atomic<bool> stop_scan{false};
+    auto admission = control;
+    admission.cancellation_requested = [&] { return stop_scan.load(); };
+    const auto admitted = advance(principal, admission);
+    MIRA_CHECK(admitted && !admitted.value().scan_error && admitted.value().in_flight == 1 &&
+               admitted.value().submissions.size() == 1 &&
+               admitted.value().submissions.front().task == discovered.task &&
+               !reopened_runtime.task_snapshot(task));
     MIRA_CHECK(extracting.wait_for(3s) == std::future_status::ready);
+    stop_scan.store(true);
+    const auto stopped_advance = advance(principal, admission);
+    MIRA_CHECK(!stopped_advance && stopped_advance.error().code == ErrorCode::Cancelled);
+    const auto busy_advance = advance(principal, control);
+    MIRA_CHECK(busy_advance && busy_advance.value().in_flight == 1 &&
+               busy_advance.value().submissions.empty() && busy_advance.value().outcomes.empty());
     const auto during = coordinator->pending_settled_memory(principal, 0, 1, control);
     release_extraction.set_value();
     MIRA_CHECK(during && during.value().entries.empty() && during.value().has_more &&
                during.value().next_sequence == first_page.value().next_sequence);
-    const auto &recorded = resumed.value().result.get();
-    MIRA_CHECK(recorded && !recorded.value().more_pending &&
-               recorded.value().through_event_sequence == through &&
-               recorded.value().consolidation.count_of(CandidateDisposition::Applied) == 1);
+    const auto &resumed = admitted.value().submissions.front().job;
+    const auto &recorded = resumed.result.get();
+    MIRA_CHECK(recorded && recorded.value().more_pending &&
+               recorded.value().through_event_sequence < through);
+    const auto revoked_advance = advance(no_grant, control);
+    MIRA_CHECK(!revoked_advance && revoked_advance.error().code == ErrorCode::PermissionDenied);
+    const auto harvested = advance(principal, control);
+    MIRA_CHECK(harvested && !harvested.value().scan_error && harvested.value().in_flight == 0 &&
+               harvested.value().submissions.empty() && harvested.value().outcomes.size() == 2);
+    const auto &summaries = harvested.value().outcomes;
+    MIRA_CHECK(summaries.front().task == task && summaries.front().operation == resumed.operation &&
+               summaries.front().through == recorded.value().through_event_sequence &&
+               summaries.front().more_pending && !summaries.front().error);
+    MIRA_CHECK(summaries.back().task == partial_task && summaries.back().operation.is_nil() &&
+               summaries.back().error && summaries.back().error->code == ErrorCode::DataLoss);
+    MIRA_CHECK(!coordinator->memory_status(principal, task));
+
+    const auto continued = advance(principal, control);
+    MIRA_CHECK(continued && !continued.value().scan_error && continued.value().in_flight == 1 &&
+               continued.value().submissions.size() == 1 &&
+               continued.value().submissions.front().task == task);
+    const auto &finished = continued.value().submissions.front().job.result.get();
+    MIRA_CHECK(finished && !finished.value().more_pending &&
+               finished.value().through_event_sequence == through &&
+               finished.value().consolidation.count_of(CandidateDisposition::Applied) +
+                       recorded.value().consolidation.count_of(CandidateDisposition::Applied) ==
+                   kMaxRecordPagesPerJob + 1);
+    const auto completed_advance = advance(principal, control);
+    MIRA_CHECK(completed_advance && completed_advance.value().outcomes.size() == 2 &&
+               completed_advance.value().outcomes.front().through == through &&
+               !completed_advance.value().outcomes.front().more_pending &&
+               completed_advance.value().in_flight == 0);
+    MIRA_CHECK(!coordinator->memory_status(principal, task));
+    recovery.reset();
     MemoryAgentRequest recall;
     recall.task = task;
     const auto inactive = service->submit(recall, operation());
@@ -586,10 +633,13 @@ int durable_settlement_restores_record_without_reviving_the_task() {
                complete.value().consolidation.candidates_examined == 0);
     MemoryQuery query;
     query.scopes = binding.scopes;
+    query.claim_key = "volume";
     const auto saved = storage.memory->query(query);
     MIRA_CHECK(saved && saved.value().records.size() == 1 &&
                saved.value().records.front().statement == "volume=30" &&
                saved.value().records.front().version == 1);
+    query.claim_key = "late";
+    MIRA_CHECK(storage.memory->query(query).value().records.empty());
     MIRA_CHECK(service->erase_scope(binding.scopes.front()));
     MIRA_CHECK(reopen(erased_runtime));
     const auto erased = coordinator->continue_settled_memory(principal, operation());

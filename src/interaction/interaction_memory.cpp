@@ -368,6 +368,11 @@ InteractionCoordinator::pending_settled_memory(const PrincipalContext &principal
 Result<MemoryAgentHandle>
 InteractionCoordinator::continue_settled_memory(const PrincipalContext &principal,
                                                 const OperationContext &operation) {
+    return continue_settled_memory_impl(principal, operation, false);
+}
+
+Result<MemoryAgentHandle> InteractionCoordinator::continue_settled_memory_impl(
+    const PrincipalContext &principal, const OperationContext &operation, bool recovery_batch) {
     const std::lock_guard serialize(impl_->submit_mutex);
     if (!operation.deadline || operation.task.is_nil() || operation.session.is_nil())
         return memory_error(ErrorCode::InvalidArgument,
@@ -382,12 +387,14 @@ InteractionCoordinator::continue_settled_memory(const PrincipalContext &principa
     if (operation.expired(Timestamp::now()))
         return memory_error(ErrorCode::DeadlineExceeded, "memory record continuation expired");
     const auto found = impl_->memory_works.find(operation.task);
-    auto bound = found == impl_->memory_works.end()
-                     ? impl_->restore_settled_memory(principal, operation)
-                     : Result<Impl::MemoryWork *>{&found->second};
+    const bool needs_binding = found == impl_->memory_works.end();
+    auto bound = needs_binding ? impl_->restore_settled_memory(principal, operation)
+                               : Result<Impl::MemoryWork *>{&found->second};
     if (!bound)
         return bound.error();
     auto &work = *bound.value();
+    if (needs_binding)
+        work.recovered_for_batch = recovery_batch;
     const auto &binding = work.binding;
     if (binding.principal.tenant_id != principal.tenant_id ||
         binding.principal.user_id != principal.user_id ||
@@ -410,6 +417,13 @@ InteractionCoordinator::continue_settled_memory(const PrincipalContext &principa
                 return visible.error();
             return *job;
         }
+    }
+    if (recovery_batch) {
+        if (operation.cancelled())
+            return memory_error(ErrorCode::Cancelled, "memory record admission was cancelled");
+        if (operation.expired(Timestamp::now()))
+            return memory_error(ErrorCode::DeadlineExceeded, "memory record admission expired");
+        return impl_->start_settled_memory(work, principal, work_context(binding));
     }
     return impl_->start_settled_memory(work, principal, operation);
 }

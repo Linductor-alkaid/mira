@@ -56,6 +56,10 @@ Application 映射有独立摘要域，但不会自动加入。路由提交后 s
 待续发现分页检查台账和已提交页水位，复用续跑的回执解析规则，并按现有授权、擦除
 屏障和作业状态缩小候选范围。一次检查的错误关联到原工作，宿主可以继续处理其他候选。
 见 [DEC-214](../decisions/DEC-214-discover-pending-settled-records.md)。
+宿主持有单主体的 `SettledMemoryRecovery` 并使用现有 Executor 调度推进。推进器保留扫描
+游标和在途句柄，先收取完成结果，再按空余容量提交本页候选。冷恢复绑定在结果收取后
+归还工作容量，待审批路径保留原作业回执供宿主处理。见
+[DEC-215](../decisions/DEC-215-host-settled-memory-recovery-advance.md)。
 
 每工作有独立修订号、候选缓存、历史捕获和压缩前缀；缓存最大 60 秒，且不得超过
 记忆的 expires_at/valid_until。每个 Operation 绑定当时的修订号与调用上下文。

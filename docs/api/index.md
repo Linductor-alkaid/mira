@@ -24,6 +24,7 @@
 | [模型层与 Agent Loop](model-agent-loop.md) | `model_*.hpp`、`embedding_provider.hpp`、`reranker_provider.hpp`、`agent_loop.hpp`、`action_dispatcher.hpp`、`tool_executor.hpp`、`conversation_loop.hpp`、`conversation_log.hpp` | OpenAI-compatible Provider、路由/重试/熔断/预算网关、决策解析、离散闭环、Journal 输入派发、BuiltIn 工具边界、有限/持续会话循环、会话对话投影 |
 | [人格配置](model-agent-loop.md#宿主管理的人格dec-120)、[人格建议](model-agent-loop.md#从用户消息提交人格建议) | `agent_persona.hpp`、`agent_persona_suggestion.hpp` | 宿主管理的生效版本、Gateway 准入和带原文证据的待审建议 |
 | [六类记忆写入汇总](memory-agent.md#汇总六类写入结果)、[批量候选](memory-agent.md#按批处理六类候选) | `memory_recording_report.hpp`、`memory_recording_batch.hpp` | 类型化候选批处理、回执、幂等重放与入口错误 |
+| [结算记忆恢复推进](interaction-coordinator.md#m30-memory-lifecycle) | `settled_memory_recovery.hpp` | 宿主分批发现与续跑、收取作业结果、回收恢复绑定 |
 | [Workflow 契约](workflow-contracts.md) | `workflow_ir.hpp`、`workflow_run.hpp`、`workflow_versioning.hpp`、`workflow_events.hpp`、`workflow_tools.hpp`、`workflow_compiler.hpp`、`workflow_navigation.hpp`、`workflow_learning.hpp`、`workflow_runtime.hpp`、`workflow_recovery.hpp` | Workflow IR 序列化与校验、参数绑定、WorkflowRun 状态视图与转换表、资产版本化、事件载荷、操作 Tool 规格、执行/介入/编译/导航/学习/恢复编排各层 |
 | [事件、Checkpoint 与恢复](events-recovery.md) | `event_store.hpp`、`artifact_store.hpp`、`json.hpp`、`replay.hpp`、`task_checkpoint.hpp`、`task_recovery.hpp`、`state_store.hpp` | EventStore 事实源、Artifact 存储、崩溃恢复规划、SQLite 参考后端 |
 | [持久会话片段](durable-memory-host.md#持久会话片段索引) | `sqlite_conversation_index.hpp`、`context_retrieval.hpp` | 固定水位重建、按会话全文检索、联合擦除 |

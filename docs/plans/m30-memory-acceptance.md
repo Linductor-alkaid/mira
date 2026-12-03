@@ -54,7 +54,7 @@
 | 技能目录、带版本的恢复经验与提示 | M30-16 汇总 M30-29～34，M30-03 接通技能提示候选报告 | [技能发布、撤回、版本、授予范围及故障续办](#history-skills)、[技能提示候选报告](#history-skill-hint-candidate-report) |
 | 社交来源账号与消息归因、自动提及、候选写入 | M30-35 / M30-40～42，M30-03 与 M30-36 的已交付部分 | [来源账号、消息证据和正文提及](#history-social-recording)、[属性](#history-social-attributes)、[有向关系](#history-social-relations)、[前序指代双证据](#history-social-references) |
 | 到期派发与已确认事实恢复 | M30-43～52，M30-37 的已交付部分 | [待派发、重复计划、兑现、只读对账、准入和完成证据](#history-goal-dispatch) |
-| Record 候选与持续处理 | M30-39，M30-03 与 M30-38 的已交付部分 | [多页提取](#history-social-recording)、[进度持久化](#history-record-cursors)、[结算后续跑](#history-settled-record-continuation)、[首个提取页失败后恢复](#history-record-snapshot-start)、[从结算台账重开恢复](#history-settled-record-recovery)、[待续发现](#history-pending-settled-records)、[Episode 与分类处置](#history-loop-episodes)、[逐行校验证据](#history-record-candidate-evidence) |
+| Record 候选与持续处理 | M30-39，M30-03 与 M30-38 的已交付部分 | [多页提取](#history-social-recording)、[进度持久化](#history-record-cursors)、[结算后续跑](#history-settled-record-continuation)、[首个提取页失败后恢复](#history-record-snapshot-start)、[从结算台账重开恢复](#history-settled-record-recovery)、[待续发现](#history-pending-settled-records)、[宿主恢复推进](#history-settled-memory-recovery-advance)、[Episode 与分类处置](#history-loop-episodes)、[逐行校验证据](#history-record-candidate-evidence) |
 
 <a id="evidence-recording"></a>
 
@@ -82,7 +82,7 @@
 | 价值信号进入容量策略 | Mira Maintainers、宿主集成者 | 参考宿主已覆盖实际使用计数、验证事实、显式偏好意图及当前工作授权读取。生产宿主消费回执与确认值并补跑重放、撤权和联合擦除，M31 验证容量策略读取 |
 | 真实模型的提取、巩固、召回质量及长会话稳定性 | Mira Maintainers、宿主集成者 | 固定端点、模型、测试语料与真实工作负载，提交可复跑的准确率、延迟及稳定性结果 |
 | 自动记忆生命周期与宿主擦除 | Mira Maintainers、宿主集成者 | M30-05 接通宿主独立控制路径并复跑实际对话与授权。M30-09 接通新世代后复跑来源回灌。M31 验收自动衰退、保留、归档、容量回收与擦除屏障 |
-| 生产宿主调度待续的结算 Record | Mira Maintainers、宿主集成者 | Linux 离线已验证重开后的有界发现和续跑。M30-38 接入生产结算触发、周期发现和调度后，在实际进程停止及重启中复核授权、页回执、幂等与擦除屏障 |
+| 生产宿主调度待续的结算 Record | Mira Maintainers、宿主集成者 | Linux 离线已验证重开后的有界发现、续跑和宿主推进。M30-38 接入生产周期与结算触发后，在实际进程停止及重启中复核授权、页回执、幂等与擦除屏障 |
 
 ### 2026-11-25 计划与证据复核
 
@@ -1028,6 +1028,33 @@ ctest --test-dir build/asan -j 3 --output-on-failure \
 
 生产宿主的周期发现、作业调度和真实进程退出恢复仍由 Mira Maintainers 与宿主集成者
 按第 3 节补跑。
+
+<a id="history-settled-memory-recovery-advance"></a>
+
+### 2026-12-03 宿主推进结算记忆恢复
+
+以 `2630ff2` 加本增量验证 M30-38，依据
+[DEC-215](../decisions/DEC-215-host-settled-memory-recovery-advance.md)。
+`mira_m30_recording_test` 在宿主的 Executor 上逐次调用推进器。真实存储重开后，同一
+工作在一个在途槽位中分两批完成。验收覆盖在途重复推进、扫描取消后已接纳批次完成、
+撤权时拒绝发布结果、损坏回执的逐项诊断及冷恢复绑定回收。第二批从已提交水位继续，
+结算上界、已写入记录版本及擦除屏障均沿用原契约。
+
+Ubuntu 24.04 x86-64、GCC 13.3。Linux Debug 全量 **222/222**，四项专项各连续复跑
+**10/10**，ASan 专项 **3/3**。变更编译单元的 clang-tidy、格式、文档、架构、
+平台边界及 SBOM 检查通过。
+
+```bash
+cmake --build build/debug --parallel 8
+ctest --test-dir build/debug -j 8 --output-on-failure
+ctest --test-dir build/debug -j 4 --output-on-failure --repeat until-fail:10 \
+  -R '^mira_(m30_(recording|lifecycle|scope_forget)|m29_restart_replay)_test$'
+cmake --build build/asan --target mira_m30_recording_test mira_m30_lifecycle_test mira_m29_restart_replay_test --parallel 4
+ctest --test-dir build/asan -j 3 --output-on-failure \
+  -R '^mira_(m30_(recording|lifecycle)|m29_restart_replay)_test$'
+```
+
+生产宿主的常驻周期、真实进程退出恢复与六类统一触发仍按第 3 节补跑。
 
 ## 4. 历史验收记录
 

@@ -476,6 +476,25 @@ if (page) {
 本入口只读取结算与进度。提交时仍复核工作资产、当前授权和擦除屏障。见
 [DEC-214](../decisions/DEC-214-discover-pending-settled-records.md)。
 
+宿主可为每个主体及身份版本创建一个 `SettledMemoryRecovery`，在既有 Executor
+调度中驱动发现和续跑。批量上限同时限制本推进器持有的在途作业数与一次发现的检查量。
+每次调用传入当前授权以及带期限的扫描上下文。
+
+```cpp
+#include <mira/settled_memory_recovery.hpp>
+
+mira::SettledMemoryRecovery recovery(coordinator, principal, batch_limit);
+// 在宿主已有的调度周期中提交，并由外部 owner 消费本次 future。
+auto tick = executor.submit_auto([&] { return recovery.advance(principal, scan_context); });
+auto report = tick.get();
+```
+
+报告给出本次发放的 `submissions` 句柄、`in_flight`、已收取的 `outcomes` 及可选
+`scan_error`。宿主也可通过发放时的句柄查阅待审批候选。推进只收取已就绪的作业结果。
+扫描的取消和期限结束本次接纳，已接纳的作业继续使用记忆服务的期限与关闭路径。
+停止推进后，再关闭协调层和记忆服务。见
+[DEC-215](../decisions/DEC-215-host-settled-memory-recovery-advance.md)。
+
 cancel_work 先向 Runtime 提交取消，再撤销记忆绑定；close 封闭 owner 探针并撤销
 本协调层绑定。直接 Runtime 接管也会通过任务 epoch 使请求候选失效，但宿主仍须
 同步 revoke/revise 以关闭全部后台写入权限。关闭顺序：停止前台生产者 → coordinator

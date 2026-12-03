@@ -227,6 +227,7 @@ class InteractionCoordinator::Impl final {
         std::uint64_t revision = 0;
         MemoryLifecycleStatus status;
         bool settled_for_recording = false;
+        bool recovered_for_batch = false;
         std::optional<ArtifactDescriptor> context_ref;
         Sha256Digest input_digest;
         std::string input_id;
