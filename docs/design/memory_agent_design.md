@@ -53,6 +53,9 @@ Application 映射有独立摘要域，但不会自动加入。路由提交后 s
 宿主重开时可恢复已知工作的一次 Record 调度。恢复的绑定从退役状态开始，按原授权和
 页回执处理结算范围。见 [DEC-211](../decisions/DEC-211-settled-memory-record-continuation.md)
 和 [DEC-213](../decisions/DEC-213-recover-settled-record-from-input-ledger.md)。
+待续发现分页检查台账和已提交页水位，复用续跑的回执解析规则，并按现有授权、擦除
+屏障和作业状态缩小候选范围。一次检查的错误关联到原工作，宿主可以继续处理其他候选。
+见 [DEC-214](../decisions/DEC-214-discover-pending-settled-records.md)。
 
 每工作有独立修订号、候选缓存、历史捕获和压缩前缀；缓存最大 60 秒，且不得超过
 记忆的 expires_at/valid_until。每个 Operation 绑定当时的修订号与调用上下文。

@@ -554,6 +554,22 @@ struct MemoryLifecycleStatus final {
     std::optional<Error> error;
 };
 
+struct PendingSettledMemory final {
+    TaskId task;
+    SessionId session;
+    std::uint64_t task_epoch = 0;
+    SessionSequence settlement_through = 0;
+    // The latest committed Session watermark, or this work's inspection error.
+    Result<SessionSequence> committed_through{SessionSequence{0}};
+};
+
+struct PendingSettledMemoryPage final {
+    std::vector<PendingSettledMemory> entries;
+    // Cursor in the input ledger, including inspected entries omitted from the page.
+    SessionSequence next_sequence = 0;
+    bool has_more = false;
+};
+
 // Erasure alternatives are retained for source compatibility with older hosts.
 using PreparedMemoryIntent = std::variant<PreferenceIntentRequest, MemoryForgetRequest,
                                           PreferenceImportanceIntent, MemoryScopeForgetRequest>;
@@ -665,6 +681,11 @@ class InteractionCoordinator final {
         const PrincipalContext &, const PreferenceImportanceIntent &, const OperationContext &);
     [[nodiscard]] Result<MemoryLifecycleStatus> memory_status(const PrincipalContext &,
                                                               TaskId) const;
+    // Inspect up to limit settlements after the input-ledger cursor. Start
+    // each sweep from zero. The control operation must have a deadline.
+    [[nodiscard]] Result<PendingSettledMemoryPage>
+    pending_settled_memory(const PrincipalContext &, SessionSequence after, std::size_t limit,
+                           const OperationContext &) const;
     // Retry or continue automatic Record. A durable settlement can restore a
     // retired Record binding for the exact original work after host restart.
     // Consume the returned future to determine whether another batch is needed.

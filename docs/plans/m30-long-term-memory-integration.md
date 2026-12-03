@@ -131,6 +131,7 @@ mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](main
 - [DEC-211](../decisions/DEC-211-settled-memory-record-continuation.md)：由协调层续跑已对账结算工作的 Record。
 - [DEC-212](../decisions/DEC-212-durable-record-snapshot-start.md)：在首个提取页执行前确认持久快照边界。
 - [DEC-213](../decisions/DEC-213-recover-settled-record-from-input-ledger.md)：按持久输入结算回执恢复已知 Record 工作。
+- [DEC-214](../decisions/DEC-214-discover-pending-settled-records.md)：按结算台账和页水位发现待续 Record。
 - [自动记忆与目标执行参考](../design/m30-memory-automation-references.md)：社交认知、到期执行与通用提取。
 - [DEC-122](../decisions/DEC-122-durable-conversation-index.md)：持久片段和联合擦除。
 - [DEC-121](../decisions/DEC-121-indexed-event-slices.md)：有界事件切片、索引重建与 Record 水位。
@@ -228,7 +229,9 @@ mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](main
       [DEC-212](../decisions/DEC-212-durable-record-snapshot-start.md) 接通首个页失败之前的
       快照持久化及重新绑定后的恢复。
       [DEC-213](../decisions/DEC-213-recover-settled-record-from-input-ledger.md) 接通已知结算工作重开后的
-      退役绑定和来源上界校验。生产宿主需接入自动待续发现、续跑调度和六类持久触发。
+      退役绑定和来源上界校验。
+      [DEC-214](../decisions/DEC-214-discover-pending-settled-records.md) 接通带游标的待续发现及逐项诊断。
+      生产宿主需接入周期发现、续跑调度和六类持久触发。
 
 ### 5.2 已完成实施增量
 

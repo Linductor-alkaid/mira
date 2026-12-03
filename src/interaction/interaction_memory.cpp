@@ -1,13 +1,21 @@
 #include "interaction_coordinator_support.hpp"
 
+#include <algorithm>
+#include <set>
+
 namespace mira {
 namespace {
-Error memory_error(ErrorCode code, const char *text) {
+Error memory_error(ErrorCode code, const char *text, bool retryable = false) {
     Error error;
     error.code = code;
     error.domain = "mira.memory_agent";
     error.safe_message = text;
+    error.retryable = retryable;
     return error;
+}
+bool owns_memory_settlement(const LedgerEntry &entry, const PrincipalContext &principal) {
+    return entry.stage == InputStage::TaskSettled && entry.settled_memory &&
+           entry.tenant_id == principal.tenant_id && entry.user_id == principal.user_id;
 }
 OperationContext work_context(const MemoryWorkBinding &binding) {
     auto context = make_control_context();
@@ -275,6 +283,88 @@ InteractionCoordinator::memory_status(const PrincipalContext &principal, TaskId 
     return status;
 }
 
+Result<PendingSettledMemoryPage>
+InteractionCoordinator::pending_settled_memory(const PrincipalContext &principal,
+                                               SessionSequence after, std::size_t limit,
+                                               const OperationContext &operation) const {
+    const std::unique_lock serialize(impl_->submit_mutex, std::try_to_lock);
+    if (!serialize.owns_lock())
+        return memory_error(ErrorCode::Unavailable, "memory settlement discovery is busy", true);
+    if (!operation.deadline || limit == 0 || limit > impl_->config.max_replay_page)
+        return memory_error(ErrorCode::InvalidArgument,
+                            "memory settlement discovery requires a page limit and deadline");
+    const auto current = [&]() -> Result<void> {
+        if (!impl_->initialized || impl_->stopping.load(std::memory_order_acquire))
+            return memory_error(ErrorCode::InvalidState,
+                                "memory settlement discovery is unavailable");
+        if (!interaction_support::permitted(principal, impl_->config))
+            return memory_error(ErrorCode::PermissionDenied,
+                                "memory settlement discovery is unavailable");
+        if (operation.cancelled())
+            return memory_error(ErrorCode::Cancelled, "memory settlement discovery was cancelled");
+        if (operation.expired(Timestamp::now()))
+            return memory_error(ErrorCode::DeadlineExceeded, "memory settlement discovery expired");
+        return {};
+    };
+    if (const auto allowed = current(); !allowed)
+        return allowed.error();
+    if (!impl_->artifacts || !impl_->events || !impl_->memory ||
+        !impl_->memory->can_recover_settled_record(*impl_->events))
+        return memory_error(ErrorCode::UnsupportedCapability,
+                            "durable memory settlement discovery is unavailable");
+    const auto recorded = impl_->ledger->records();
+    if (!recorded)
+        return recorded.error();
+    if (recorded.value().size() > impl_->config.max_ledger_entries)
+        return memory_error(ErrorCode::ResourceExhausted,
+                            "memory settlement lookup exceeds its bound");
+
+    std::set<std::pair<TaskId, SessionId>> works;
+    std::vector<const LedgerEntry *> candidates;
+    const auto now = Timestamp::now().wall;
+    for (const auto &entry : recorded.value()) {
+        if (!owns_memory_settlement(entry, principal) || now > entry.window_expires_at ||
+            entry.settled_memory->identity_version != principal.identity_version)
+            continue;
+        if (!entry.task_id || !entry.session_id || entry.task_id->is_nil() ||
+            entry.session_id->is_nil() || entry.updated_sequence == 0 ||
+            entry.settled_memory->through == 0 || !entry.context_ref ||
+            !works.emplace(*entry.task_id, *entry.session_id).second)
+            return memory_error(ErrorCode::DataLoss,
+                                "memory settlement source is ambiguous or invalid");
+        if (entry.updated_sequence > after)
+            candidates.push_back(&entry);
+    }
+    const auto ledger_sequence = [](const LedgerEntry *entry) { return entry->updated_sequence; };
+    std::ranges::sort(candidates, {}, ledger_sequence);
+    if (std::ranges::adjacent_find(candidates, {}, ledger_sequence) != candidates.end())
+        return memory_error(ErrorCode::DataLoss, "memory settlement ledger sequence is ambiguous");
+
+    PendingSettledMemoryPage page;
+    page.next_sequence = after;
+    page.has_more = candidates.size() > limit;
+    for (std::size_t index = 0; index < std::min(limit, candidates.size()); ++index) {
+        if (const auto allowed = current(); !allowed)
+            return allowed.error();
+        const auto &entry = *candidates[index];
+        const auto &source = *entry.settled_memory;
+        page.next_sequence = entry.updated_sequence;
+        const auto progress = impl_->memory->pending_record_progress(
+            principal, *entry.task_id, *entry.session_id, source.task_epoch, source.through);
+        if (Timestamp::now().wall > entry.window_expires_at)
+            continue;
+        if (!progress)
+            page.entries.push_back({*entry.task_id, *entry.session_id, source.task_epoch,
+                                    source.through, progress.error()});
+        else if (progress.value())
+            page.entries.push_back({*entry.task_id, *entry.session_id, source.task_epoch,
+                                    source.through, *progress.value()});
+    }
+    if (const auto allowed = current(); !allowed)
+        return allowed.error();
+    return page;
+}
+
 Result<MemoryAgentHandle>
 InteractionCoordinator::continue_settled_memory(const PrincipalContext &principal,
                                                 const OperationContext &operation) {
@@ -341,9 +431,8 @@ InteractionCoordinator::Impl::restore_settled_memory(const PrincipalContext &pri
                             "memory settlement lookup exceeds its bound");
     const LedgerEntry *source = nullptr;
     for (const auto &entry : recorded.value()) {
-        if (entry.stage != InputStage::TaskSettled || !entry.settled_memory ||
-            entry.task_id != operation.task || entry.session_id != operation.session ||
-            entry.tenant_id != principal.tenant_id || entry.user_id != principal.user_id)
+        if (!owns_memory_settlement(entry, principal) || entry.task_id != operation.task ||
+            entry.session_id != operation.session)
             continue;
         if (source)
             return memory_error(ErrorCode::DataLoss, "memory settlement source is ambiguous");

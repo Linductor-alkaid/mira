@@ -449,6 +449,33 @@ if (continued) {
 见 [DEC-211](../decisions/DEC-211-settled-memory-record-continuation.md) 和
 [DEC-213](../decisions/DEC-213-recover-settled-record-from-input-ledger.md)。
 
+重开后的宿主可使用 `pending_settled_memory(principal, after, limit, operation)` 发现
+仍需处理的持久结算。查询使用带期限的控制上下文。每轮从 `after = 0` 开始，使用
+`next_sequence` 翻页，直到 `has_more` 为假。`limit` 限制本页检查的候选数，因此
+遇到已完成、在途或受擦除屏障约束的工作时，空页仍可能有后页。
+
+```cpp
+auto page = coordinator.pending_settled_memory(principal, after, limit, scan_context);
+if (page) {
+    for (const auto& candidate : page.value().entries) {
+        if (candidate.committed_through) {
+            auto work = scan_context;
+            work.operation = mira::OperationId::generate();
+            work.task = candidate.task;
+            work.session = candidate.session;
+            work.task_epoch = candidate.task_epoch;
+            auto resumed = coordinator.continue_settled_memory(principal, work);
+            // 检查 resumed，并在宿主的作业所有者中消费句柄的 future。
+        } else {
+            // 处理 candidate.committed_through.error()。
+        }
+    }
+}
+```
+
+本入口只读取结算与进度。提交时仍复核工作资产、当前授权和擦除屏障。见
+[DEC-214](../decisions/DEC-214-discover-pending-settled-records.md)。
+
 cancel_work 先向 Runtime 提交取消，再撤销记忆绑定；close 封闭 owner 探针并撤销
 本协调层绑定。直接 Runtime 接管也会通过任务 epoch 使请求候选失效，但宿主仍须
 同步 revoke/revise 以关闭全部后台写入权限。关闭顺序：停止前台生产者 → coordinator

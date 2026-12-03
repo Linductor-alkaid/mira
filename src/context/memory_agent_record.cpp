@@ -24,11 +24,12 @@ Id128 digest_id(std::string_view text) {
     return Id128{bytes};
 }
 
-SessionId receipt_partition(const MemoryWorkBinding &binding, const MemoryScope &scope) {
-    return SessionId{digest_id(
-        "mira.memory-agent.record-partition.v1:" + binding.principal.tenant_id.to_string() + ':' +
-        binding.principal.user_id.to_string() + ':' + binding.work.session_id.to_string() + ':' +
-        binding.work.task_id.to_string() + ':' + memory_agent_support::scope_key(scope))};
+SessionId receipt_partition(const PrincipalContext &principal, TaskId task, SessionId session,
+                            const MemoryScope &scope) {
+    return SessionId{
+        digest_id("mira.memory-agent.record-partition.v1:" + principal.tenant_id.to_string() + ':' +
+                  principal.user_id.to_string() + ':' + session.to_string() + ':' +
+                  task.to_string() + ':' + memory_agent_support::scope_key(scope))};
 }
 
 EventId checkpoint_id(std::string_view type, SessionId partition, SessionSequence position) {
@@ -74,9 +75,10 @@ Result<void> append_record_checkpoint(IEventStore &events, RuntimeId runtime, Se
 }
 } // namespace
 
-Result<void> MemoryAgentService::State::restore_record_cursor(Job &job) {
+Result<MemoryAgentService::State::Work::RecordCursor>
+MemoryAgentService::State::read_record_cursor(SessionId partition) const {
     EventSliceQuery query;
-    query.session_id = receipt_partition(job.binding, *job.request.write_scope);
+    query.session_id = partition;
     query.limit = 1;
     query.scan_limit = 1;
     query.byte_limit = kRecordCheckpointPayloadMax + kRecordSnapshot.size();
@@ -85,10 +87,10 @@ Result<void> MemoryAgentService::State::restore_record_cursor(Job &job) {
         return first.error();
     const auto head = first.value().snapshot_through;
     if (head == 0) {
-        if (job.after_sequence != 0 || !first.value().events.empty() || first.value().has_more ||
+        if (!first.value().events.empty() || first.value().has_more ||
             first.value().scanned_through != 0)
             return invalid_receipt();
-        return events->flush(Durability::ProcessCrash);
+        return Work::RecordCursor{};
     }
     query.after_sequence = head - 1;
     query.through_sequence = head;
@@ -117,21 +119,91 @@ Result<void> MemoryAgentService::State::restore_record_cursor(Job &job) {
     // A snapshot checkpoint carries the previous committed position only.
     const bool begins_snapshot = type == kRecordSnapshot;
     const auto through = begins_snapshot ? after : read_sequence(decoded.value(), "through");
-    if (!through || *through < job.after_sequence ||
-        (begins_snapshot ? *snapshot == 0 : *after >= *through) ||
+    if (!through || (begins_snapshot ? *snapshot == 0 : *after >= *through) ||
         (*snapshot != 0 && *snapshot <= *through) ||
         event.event_id != checkpoint_id(type, query.session_id, *through))
         return invalid_receipt();
+    return Work::RecordCursor{*through, *snapshot == 0 ? std::nullopt : snapshot};
+}
+
+Result<void> MemoryAgentService::State::restore_record_cursor(Job &job) {
+    const auto partition = receipt_partition(job.binding.principal, job.request.task,
+                                             job.binding.work.session_id, *job.request.write_scope);
+    const auto restored = read_record_cursor(partition);
+    if (!restored)
+        return restored.error();
+    const auto &cursor = restored.value();
+    if (cursor.through < job.after_sequence)
+        return invalid_receipt();
     if (const auto durable = events->flush(Durability::ProcessCrash); !durable)
         return durable.error();
-    job.after_sequence = *through;
-    job.record_snapshot = *snapshot == 0 ? std::nullopt : snapshot;
+    job.after_sequence = cursor.through;
+    job.record_snapshot = cursor.snapshot;
     return {};
+}
+
+Result<std::optional<SessionSequence>>
+MemoryAgentService::pending_record_progress(const PrincipalContext &principal, TaskId task,
+                                            SessionId session, std::uint64_t task_epoch,
+                                            SessionSequence settlement_through) const {
+    const auto busy = [] {
+        auto error = memory_agent_support::error(ErrorCode::Unavailable, "memory progress is busy");
+        error.retryable = true;
+        return error;
+    };
+    auto &s = *state_;
+    const std::unique_lock lifecycle(s.close_mutex, std::try_to_lock);
+    if (!lifecycle.owns_lock())
+        return busy();
+    const std::unique_lock serialize(s.commit_mutex, std::try_to_lock);
+    if (!serialize.owns_lock())
+        return busy();
+    const auto scope = memory_session_scope(principal, session);
+    {
+        const std::unique_lock lock(s.mutex, std::try_to_lock);
+        if (!lock.owns_lock())
+            return busy();
+        if (!s.initialized || s.closing)
+            return memory_agent_support::error(ErrorCode::InvalidState,
+                                               "memory progress is unavailable");
+        for (const auto &owned_scope : {memory_user_scope(principal), scope}) {
+            const auto key = memory_agent_support::scope_key(owned_scope);
+            if (s.blocked_scopes.contains(key) || s.record_forget_holds.contains(key))
+                return std::optional<SessionSequence>{};
+        }
+        if (const auto work = s.works.find(task);
+            work != s.works.end() &&
+            (work->second.active || work->second.revoked || work->second.input_pending ||
+             work->second.binding.work.session_id != session ||
+             work->second.binding.work.task_epoch != task_epoch ||
+             work->second.binding.principal.tenant_id != principal.tenant_id ||
+             work->second.binding.principal.user_id != principal.user_id ||
+             work->second.binding.principal.identity_version != principal.identity_version))
+            return std::optional<SessionSequence>{};
+        if (std::ranges::any_of(s.jobs, [task](const auto &entry) {
+                return !entry.second->done && entry.second->request.task == task;
+            }))
+            return std::optional<SessionSequence>{};
+    }
+    const auto cursor = s.read_record_cursor(receipt_partition(principal, task, session, scope));
+    if (!cursor)
+        return cursor.error();
+    if (cursor.value().through > settlement_through ||
+        cursor.value().snapshot.value_or(0) > settlement_through)
+        return invalid_receipt();
+    if (cursor.value().through != 0 || cursor.value().snapshot) {
+        if (const auto durable = s.events->flush(Durability::ProcessCrash); !durable)
+            return durable.error();
+    }
+    if (cursor.value().through == settlement_through)
+        return std::optional<SessionSequence>{};
+    return std::optional{cursor.value().through};
 }
 
 Result<void> MemoryAgentService::State::save_record_snapshot(const Job &job,
                                                              SessionSequence snapshot) {
-    const auto partition = receipt_partition(job.binding, *job.request.write_scope);
+    const auto partition = receipt_partition(job.binding.principal, job.request.task,
+                                             job.binding.work.session_id, *job.request.write_scope);
     return append_record_checkpoint(
         *events, runtime, partition, kRecordSnapshot, job.after_sequence,
         {{"after", std::to_string(job.after_sequence)}, {"snapshot", std::to_string(snapshot)}});
@@ -140,7 +212,8 @@ Result<void> MemoryAgentService::State::save_record_snapshot(const Job &job,
 Result<void> MemoryAgentService::State::save_record_cursor(const Job &job,
                                                            const Work::RecordCursor &cursor,
                                                            const MemoryAgentResult &result) {
-    const auto partition = receipt_partition(job.binding, *job.request.write_scope);
+    const auto partition = receipt_partition(job.binding.principal, job.request.task,
+                                             job.binding.work.session_id, *job.request.write_scope);
     const auto &report = result.consolidation;
     std::map<std::string, std::array<std::int64_t, 2>> counts;
     std::size_t applied = 0;
