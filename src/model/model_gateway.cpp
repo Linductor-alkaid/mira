@@ -545,7 +545,9 @@ Result<ModelCallOutcome> ModelGateway::infer(const ModelRequest &original_reques
                                          request.task_id,
                                          attempt_request.prompt_provenance.context_selection_digest,
                                          now.wall,
-                                         records};
+                                         records,
+                                         context.session,
+                                         request.task_epoch};
                     response_audit.emplace_back("memory_use_records", records.size());
                     if (memory_use_sink_) {
                         try {

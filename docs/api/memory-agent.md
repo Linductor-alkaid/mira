@@ -60,7 +60,7 @@ Recall 的 query 只在绑定 scope 中检索，返回类型化候选，实际�
 每个快照最多带 64 项记录引用，引用通过上下文条目 ID 关联。Gateway 从实际 provider
 的 Layer 0 结果中取已进入请求的版本。完成响应或达到输出
 token 上限的响应通过当前性复核后，`ModelCallOutcome::memory_use` 提供回执。回执含
-逻辑请求 ID、实际尝试 ID、选择摘要、记录版本及时间。候选未装入、调用失败、取消与
+逻辑请求 ID、实际尝试 ID、Session、任务世代、选择摘要、记录版本及时间。候选未装入、调用失败、取消与
 迟到拒绝均没有使用回执。
 
 宿主可于使用 Gateway 前配置 `set_memory_use_sink`，通过有界回调接收回执。回调按
@@ -81,8 +81,12 @@ auto remember_use = [&last_use] (const mira::MemoryUseReceipt &receipt) -> mira:
 gateway.set_memory_use_sink(remember_use);
 ```
 
-宿主消费存储的入账结果，并在存储操作超时等可重试错误后保留原回执。端到端接线见
-[宿主示例](../../examples/memory_agent_host_consumer.cpp)。
+交互宿主可在 Gateway 返回后调用
+`coordinator.record_admitted_memory_use(principal, receipt, operation)`。它复核当前授权、
+原工作、Session、任务世代及精确范围，再交给存储 worker。SQLite 在事务提交前复核授权和
+期限，失败时回滚。相同回执可在仍有效的同一工作下复投，使用原去重键。端到端接线见
+[宿主示例](../../examples/memory_agent_host_consumer.cpp)和
+[DEC-209](../decisions/DEC-209-authorized-memory-use-recording.md)。
 
 ### 召回分组与记录
 

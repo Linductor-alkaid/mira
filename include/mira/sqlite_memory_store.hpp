@@ -103,12 +103,6 @@ struct SqliteMemoryCapacitySnapshot final {
     std::uint64_t peak_admitted_file_bytes = 0;
 };
 
-struct MemoryUseWriteResult final {
-    std::size_t recorded = 0;
-    std::size_t duplicates = 0;
-    std::size_t skipped = 0;
-};
-
 struct MemoryUsage final {
     std::uint64_t use_count = 0;
     std::optional<WallTimePoint> last_used;
@@ -177,6 +171,9 @@ class SqliteMemoryStore final : public IMemory,
     // DEC-187: submit only trusted Gateway receipts, after the call returns.
     // This waits on the store worker and may be retried with the same receipt.
     [[nodiscard]] Result<MemoryUseWriteResult> record_memory_use(const MemoryUseReceipt &receipt);
+    [[nodiscard]] Result<MemoryUseWriteResult>
+    record_memory_use(const MemoryUseReceipt &, const OperationContext &,
+                      const std::function<bool()> &) override;
     // The caller supplies a currently authorized exact scope. Only a live
     // current version has a usage snapshot, including a known zero count.
     [[nodiscard]] Result<std::optional<MemoryUsage>>
@@ -228,6 +225,9 @@ class SqliteMemoryStore final : public IMemory,
     [[nodiscard]] Result<SqliteMemoryCapacitySnapshot> capacity_snapshot() const;
 
   private:
+    [[nodiscard]] Result<MemoryUseWriteResult> write_memory_use(const MemoryUseReceipt &,
+                                                                const OperationContext *,
+                                                                const std::function<bool()> &);
     friend class SqliteSocialDirectory;
     [[nodiscard]] Result<Id128> social_erasure_store_id();
     class Impl;

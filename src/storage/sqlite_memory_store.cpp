@@ -3147,6 +3147,24 @@ SqliteMemoryStore::erase_scope(const MemoryScopeErasureRequest &request) {
 }
 
 Result<MemoryUseWriteResult> SqliteMemoryStore::record_memory_use(const MemoryUseReceipt &receipt) {
+    return write_memory_use(receipt, nullptr, {});
+}
+
+Result<MemoryUseWriteResult>
+SqliteMemoryStore::record_memory_use(const MemoryUseReceipt &receipt,
+                                     const OperationContext &operation,
+                                     const std::function<bool()> &current) {
+    if (!operation.deadline || !current || receipt.session.is_nil() ||
+        receipt.task != operation.task || receipt.session != operation.session ||
+        receipt.task_epoch != operation.task_epoch)
+        return store_error(ErrorCode::InvalidArgument, "memory use requires its original work");
+    return write_memory_use(receipt, &operation, current);
+}
+
+Result<MemoryUseWriteResult>
+SqliteMemoryStore::write_memory_use(const MemoryUseReceipt &receipt,
+                                    const OperationContext *operation,
+                                    const std::function<bool()> &current) {
     if (receipt.request.is_nil() || receipt.attempt.is_nil() || receipt.task.is_nil() ||
         receipt.used_at == WallTimePoint{} || receipt.records.empty() ||
         receipt.records.size() > 64 ||
@@ -3156,46 +3174,69 @@ Result<MemoryUseWriteResult> SqliteMemoryStore::record_memory_use(const MemoryUs
         }))
         return store_error(ErrorCode::InvalidArgument, "invalid memory use receipt");
 
-    return impl_->run<MemoryUseWriteResult>([this,
-                                             receipt](sqlite3 *db) -> Result<MemoryUseWriteResult> {
-        if (auto writable = impl_->check_writable(); !writable)
-            return writable.error();
-        Transaction transaction(db);
-        if (!transaction.valid())
-            return store_error(ErrorCode::Unavailable, "memory usage transaction unavailable");
-        const auto now = wall_nanos(std::chrono::system_clock::now());
-        const auto used_at = wall_nanos(receipt.used_at);
-        const auto request = receipt.request.to_string();
-        MemoryUseWriteResult result;
-        for (const auto &ref : receipt.records) {
-            const auto id = ref.record.to_string();
-            const auto version = storage::memory_usage::current_version(db, id, ref.version, now);
-            if (!version)
-                return version.error();
-            if (!version.value() || used_at < version.value()->written_at ||
-                memory_erasure_scope_digest(version.value()->scope) != ref.scope_digest) {
-                ++result.skipped;
-                continue;
+    const auto context = operation ? std::optional{*operation} : std::nullopt;
+    return impl_->run<MemoryUseWriteResult>(
+        [this, receipt, context, current](sqlite3 *db) -> Result<MemoryUseWriteResult> {
+            const auto authorize = [&]() -> Result<void> {
+                if (!context)
+                    return {};
+                if (context->cancelled())
+                    return store_error(ErrorCode::Cancelled,
+                                       "memory usage recording was cancelled");
+                if (context->expired(Timestamp::now()))
+                    return store_error(ErrorCode::DeadlineExceeded,
+                                       "memory usage recording expired");
+                if (!current())
+                    return store_error(ErrorCode::PermissionDenied,
+                                       "memory usage authorization is unavailable");
+                return {};
+            };
+            if (auto writable = impl_->check_writable(); !writable)
+                return writable.error();
+            if (auto allowed = authorize(); !allowed)
+                return allowed.error();
+            Transaction transaction(db);
+            if (!transaction.valid())
+                return store_error(ErrorCode::Unavailable, "memory usage transaction unavailable");
+            const auto now = wall_nanos(std::chrono::system_clock::now());
+            const auto used_at = wall_nanos(receipt.used_at);
+            const auto request = receipt.request.to_string();
+            MemoryUseWriteResult result;
+            for (const auto &ref : receipt.records) {
+                const auto id = ref.record.to_string();
+                const auto version =
+                    storage::memory_usage::current_version(db, id, ref.version, now);
+                if (!version)
+                    return version.error();
+                if (!version.value() || used_at < version.value()->written_at ||
+                    memory_erasure_scope_digest(version.value()->scope) != ref.scope_digest) {
+                    ++result.skipped;
+                    continue;
+                }
+                const auto &scope = version.value()->scope;
+                if (auto held = Impl::check_scope_holds(db, scope, scope_key_of(scope)); !held) {
+                    if (held.error().domain_code !=
+                        static_cast<int>(MemoryDomainCode::ErasurePending))
+                        return held.error();
+                    ++result.skipped;
+                    continue;
+                }
+                auto inserted =
+                    storage::memory_usage::insert(db, id, ref.version, request, used_at);
+                if (!inserted)
+                    return inserted.error();
+                if (inserted.value())
+                    ++result.recorded;
+                else
+                    ++result.duplicates;
             }
-            const auto &scope = version.value()->scope;
-            if (auto held = Impl::check_scope_holds(db, scope, scope_key_of(scope)); !held) {
-                if (held.error().domain_code != static_cast<int>(MemoryDomainCode::ErasurePending))
-                    return held.error();
-                ++result.skipped;
-                continue;
-            }
-            auto inserted = storage::memory_usage::insert(db, id, ref.version, request, used_at);
-            if (!inserted)
-                return inserted.error();
-            if (inserted.value())
-                ++result.recorded;
-            else
-                ++result.duplicates;
-        }
-        if (auto committed = transaction.commit(); !committed)
-            return committed.error();
-        return result;
-    });
+            if (auto allowed = authorize(); !allowed)
+                return allowed.error();
+            if (auto committed = transaction.commit(); !committed)
+                return committed.error();
+            return result;
+        },
+        operation ? StoreChannel::Timeout::HoldStarted : StoreChannel::Timeout::Return);
 }
 
 Result<std::optional<MemoryUsage>> SqliteMemoryStore::memory_usage(const MemoryScope &scope,

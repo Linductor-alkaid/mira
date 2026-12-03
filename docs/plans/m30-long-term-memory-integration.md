@@ -126,6 +126,7 @@ mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](main
 - [DEC-206](../decisions/DEC-206-resume-registered-record-erasure.md)：原工作退出后使用原请求和当前授权续办单条擦除。
 - [DEC-207](../decisions/DEC-207-evidenced-preference-interpretation.md)：接通宿主自然表达解释的原文区间和版本校验。
 - [DEC-208](../decisions/DEC-208-model-preference-interpretation.md)：通过隔离模型解释单条发言并复核原文引句。
+- [DEC-209](../decisions/DEC-209-authorized-memory-use-recording.md)：按原工作授权转交 Gateway 使用回执。
 - [自动记忆与目标执行参考](../design/m30-memory-automation-references.md)：社交认知、到期执行与通用提取。
 - [DEC-122](../decisions/DEC-122-durable-conversation-index.md)：持久片段和联合擦除。
 - [DEC-121](../decisions/DEC-121-indexed-event-slices.md)：有界事件切片、索引重建与 Record 水位。
@@ -211,6 +212,7 @@ mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](main
 - [ ] `M30-06` 从有证据的已确认重要性和 Gateway 实际准入产出价值信号，供 M31 消费。DEC-186/187 已交付实际请求回执、SQLite 持久幂等计数和擦除联动。DEC-188/189 已接通已验证世界事实和显式偏好意图的确认值，按精确版本联合读取。生产宿主接线、撤权和重放验收待完成。
       [参考宿主闭环](m30-memory-acceptance.md#history-preference-host-loop)同时验证 M30-05 的模型提案、
       审批及偏好召回，以及 M30-06 的偏好版本使用回执入账。
+      [DEC-209](../decisions/DEC-209-authorized-memory-use-recording.md) 接通活跃工作复核、提交前撤权回滚和原回执复投。
 - [ ] `M30-09` 按 DEC-156 接通同 scope 删除后的新世代。旧来源、摘要、审批和在途结果继续受已有擦除屏障阻断，新明确输入可重新接纳。与 M31 联验屏障保留与回收。
 - [ ] `M30-36` 补齐社交域自动认知闭环。待接通生产来源适配器的消息记录、跨平台账号同一性和反证纠正，并验证有证据的身份、画像与关系召回。分别记录发言者、被指对象与行动者 Mira。宿主已有 M30-35/40～42 与 DEC-159～161 的账号、归因和候选接口，主动社会行为由 M37-05 验收。
 - [ ] `M30-37` 把持久到期派发接到生产协调层。在常驻有效授权下，已承诺目标自动进入 Mira 的执行评估，无需逐次确认，并处理完成证据写入前进程丢失时的执行恢复。已有 M30-43～52 的扫描、持久派发与兑现，M37-03 接管实验入口的承诺接纳证据，M33 消费派发路径。

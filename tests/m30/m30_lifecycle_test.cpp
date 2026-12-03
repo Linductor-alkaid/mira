@@ -5,7 +5,7 @@
 using namespace mira;
 using namespace mira::testing;
 
-int main() {
+int main() try {
     InteractionMemoryFixture host;
     MIRA_CHECK(
         approve_preference(*host.storage.memory, memory_user_scope(host.principal), "volume=30"));
@@ -64,6 +64,7 @@ int main() {
     MIRA_CHECK(host.coordinator->memory_status(host.principal, task).value().job->operation ==
                operation);
     MIRA_CHECK(sink->deliveries.size() == 1);
+    MemoryUseReceipt admitted_use;
     {
         ConversationFixture model;
         model.spec_ = host.spec(first.value());
@@ -96,9 +97,40 @@ int main() {
         MIRA_CHECK(receipts.size() == 1 && receipts.front().records == expected);
         MIRA_CHECK(receipts.front().attempt == requests.front().request_id &&
                    receipts.front().task == task &&
+                   receipts.front().session == model.spec_.session_id &&
+                   receipts.front().task_epoch == model.spec_.task_epoch &&
                    receipts.front().selection_digest ==
                        requests.front().prompt_provenance.context_selection_digest);
+        admitted_use = receipts.front();
     }
+    const auto persist = [&](const PrincipalContext &principal, const MemoryUseReceipt &receipt,
+                             const OperationContext &use_operation) {
+        return host.storage.executor
+            .submit_auto([&] {
+                return host.coordinator->record_admitted_memory_use(principal, receipt,
+                                                                    use_operation);
+            })
+            .get();
+    };
+    const auto use_context = memory_context(host.spec(first.value()));
+    const auto denied_use = persist(revoked, admitted_use, use_context);
+    MIRA_CHECK(!denied_use && denied_use.error().code == ErrorCode::PermissionDenied);
+    const auto foreign_owner = persist(other, admitted_use, use_context);
+    MIRA_CHECK(!foreign_owner && foreign_owner.error().code == ErrorCode::PermissionDenied);
+    auto foreign_scope = admitted_use;
+    foreign_scope.records.front().scope_digest =
+        memory_erasure_scope_digest(memory_user_scope(other));
+    const auto invalid_scope = persist(host.principal, foreign_scope, use_context);
+    MIRA_CHECK(!invalid_scope && invalid_scope.error().code == ErrorCode::PermissionDenied);
+    auto wrong_epoch = use_context;
+    ++wrong_epoch.task_epoch;
+    const auto epoch_rejected = persist(host.principal, admitted_use, wrong_epoch);
+    MIRA_CHECK(!epoch_rejected && epoch_rejected.error().code == ErrorCode::InvalidArgument);
+    const auto recorded_use = persist(host.principal, admitted_use, use_context);
+    MIRA_CHECK(recorded_use && recorded_use.value().recorded == 1);
+    const auto duplicate_use = persist(host.principal, admitted_use, use_context);
+    MIRA_CHECK(duplicate_use && duplicate_use.value().duplicates == 1 &&
+               duplicate_use.value().recorded == 0);
 
     auto correction = host.input("correction", "volume=30");
     correction.target_task = task;
@@ -133,10 +165,21 @@ int main() {
     const auto takeover = host.runtime.request_human_takeover(*first.value().session_id);
     MIRA_CHECK(takeover && takeover.value().outcome(3s));
     MIRA_CHECK(!before_takeover.value().current() && !before_takeover.value().refreshable());
+    const auto late_use = persist(host.principal, admitted_use, memory_context(old_spec));
+    MIRA_CHECK(!late_use && late_use.error().code == ErrorCode::PermissionDenied);
+    const auto stable_use =
+        host.storage.memory->memory_usage(record.scope, record.id, record.version);
+    MIRA_CHECK(stable_use && stable_use.value() && stable_use.value()->use_count == 1);
     MIRA_CHECK(
         !host.service->context_supplier()(memory_request(old_spec), memory_context(old_spec)));
     MIRA_CHECK(host.service->erase_scope(memory_user_scope(host.principal)));
     const auto erased = host.coordinator->memory_status(host.principal, *second.value().task_id);
     MIRA_CHECK(erased && erased.value().error && !erased.value().job);
     return 0;
+} catch (const std::exception &error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+} catch (...) {
+    std::cerr << "memory lifecycle test raised an unknown exception\n";
+    return 1;
 }

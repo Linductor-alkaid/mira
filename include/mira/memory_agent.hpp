@@ -386,6 +386,9 @@ class MemoryAgentService final {
 
   private:
     friend class InteractionCoordinator;
+    [[nodiscard]] Result<MemoryUseWriteResult>
+    record_admitted_memory_use(const PrincipalContext &, const MemoryUseReceipt &,
+                               const OperationContext &, const std::function<bool()> &);
     [[nodiscard]] Result<std::optional<InterpretedPreference>>
     interpret_preference(const PrincipalContext &, ControlIngressId, std::string_view,
                          const OperationContext &, const MemoryAgentModelConfig &) const;

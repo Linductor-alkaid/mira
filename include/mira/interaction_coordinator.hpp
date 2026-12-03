@@ -656,6 +656,10 @@ class InteractionCoordinator final {
         const PrincipalContext &, const PreferenceImportanceIntent &, const OperationContext &);
     [[nodiscard]] Result<MemoryLifecycleStatus> memory_status(const PrincipalContext &,
                                                               TaskId) const;
+    // Transfer a trusted Gateway receipt after the call returns, using the current work context.
+    [[nodiscard]] Result<MemoryUseWriteResult> record_admitted_memory_use(const PrincipalContext &,
+                                                                          const MemoryUseReceipt &,
+                                                                          const OperationContext &);
 
     // Configure before initialize. Both stores required; bodies remain in
     // Sensitive artifacts and credentials/grants are never persisted.

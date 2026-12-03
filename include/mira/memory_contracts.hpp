@@ -16,6 +16,7 @@
 namespace mira {
 
 struct OperationContext;
+struct MemoryUseReceipt;
 
 // ---------------------------------------------------------------------------
 // Versioned long-term memory contracts (M4-01; durable backends are M4-09+)
@@ -575,6 +576,12 @@ struct MemorySweepOptions final {
 // IMemory (design Context/Memory §8.3)
 // ---------------------------------------------------------------------------
 
+struct MemoryUseWriteResult final {
+    std::size_t recorded = 0;
+    std::size_t duplicates = 0;
+    std::size_t skipped = 0;
+};
+
 // Durable long-term memory surface. Mirroring ICheckpointStore, operations
 // are synchronous facades; implementations run their work on Executor-managed
 // store workers (M4-16 supervises routing and shutdown).
@@ -649,6 +656,16 @@ class IMemory {
         error.code = ErrorCode::UnsupportedCapability;
         error.domain = "mira.memory";
         error.safe_message = "preference importance is unavailable";
+        return error;
+    }
+    // The coordinator pins the work and supplies a bounded pre-commit authorization probe.
+    [[nodiscard]] virtual Result<MemoryUseWriteResult>
+    record_memory_use(const MemoryUseReceipt &, const OperationContext &,
+                      const std::function<bool()> &) {
+        Error error;
+        error.code = ErrorCode::UnsupportedCapability;
+        error.domain = "mira.memory";
+        error.safe_message = "authorized memory usage recording is unavailable";
         return error;
     }
 };

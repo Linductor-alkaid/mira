@@ -216,6 +216,55 @@ MemoryAgentService::confirm_preference_importance(const PrincipalContext &princi
     return error(ErrorCode::Unavailable, "preference importance confirmation failed");
 }
 
+Result<MemoryUseWriteResult> MemoryAgentService::record_admitted_memory_use(
+    const PrincipalContext &principal, const MemoryUseReceipt &receipt,
+    const OperationContext &operation, const std::function<bool()> &principal_current) try {
+    if (!operation.deadline || receipt.task != operation.task || receipt.session.is_nil() ||
+        receipt.session != operation.session || receipt.task_epoch != operation.task_epoch ||
+        receipt.records.empty() || receipt.records.size() > 64)
+        return error(ErrorCode::InvalidArgument, "memory use requires its original work");
+    if (auto active = check_operation(operation); !active)
+        return active.error();
+
+    auto &s = *state_;
+    const std::lock_guard lifecycle(s.close_mutex);
+    const std::lock_guard serialize(s.commit_mutex);
+    const auto authorized_work = [&]() -> const MemoryWorkBinding * {
+        const auto found = s.works.find(receipt.task);
+        if (!s.initialized || s.closing || found == s.works.end() || !found->second.active ||
+            found->second.revoked || found->second.input_pending ||
+            !memory_agent_support::same_owner(operation, found->second.binding.work) ||
+            !owner(found->second.binding.principal, principal) || !principal_current() ||
+            !memory_agent_support::request_current(found->second.binding))
+            return nullptr;
+        return &found->second.binding;
+    };
+    {
+        const std::lock_guard lock(s.mutex);
+        const auto *binding = authorized_work();
+        if (!binding)
+            return error(ErrorCode::PermissionDenied, "memory usage authorization is unavailable");
+        for (const auto &ref : receipt.records) {
+            const auto scope = std::ranges::find_if(binding->scopes, [&](const auto &candidate) {
+                return memory_erasure_scope_digest(candidate) == ref.scope_digest;
+            });
+            if (scope == binding->scopes.end() ||
+                s.blocked_scopes.contains(memory_agent_support::scope_key(*scope)))
+                return error(ErrorCode::PermissionDenied,
+                             "memory usage authorization is unavailable");
+            if (s.record_forget_holds.contains(memory_agent_support::scope_key(*scope)))
+                return make_memory_error(MemoryDomainCode::ErasurePending,
+                                         "memory usage scope is awaiting record forget");
+        }
+    }
+    return s.memory->record_memory_use(receipt, operation, [&] {
+        const std::lock_guard lock(s.mutex);
+        return authorized_work() != nullptr;
+    });
+} catch (...) {
+    return error(ErrorCode::Unavailable, "memory usage recording failed");
+}
+
 Result<MemoryRecordForgetState>
 MemoryAgentService::record_forget_status(const PrincipalContext &principal,
                                          const MemoryForgetRequest &request,

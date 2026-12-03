@@ -42,6 +42,8 @@ struct MemoryUseReceipt final {
     Hash selection_digest;
     WallTimePoint used_at;
     std::vector<MemoryUseReference> records;
+    SessionId session{};
+    std::uint64_t task_epoch = 0;
 };
 
 // The aggregate outcome of one gateway call: three success layers stay

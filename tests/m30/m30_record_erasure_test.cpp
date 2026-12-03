@@ -383,14 +383,56 @@ int durable_usage_is_deduplicated_and_follows_the_source() {
                sqlite3_column_int(stmt.get(), 0) == 0 && sqlite3_column_int(stmt.get(), 1) == 0);
     return 0;
 }
+
+int revocation_rolls_back_admitted_use_before_commit() {
+    MemoryAgentFixture fixture;
+    const auto scope = memory_user_scope(fixture.principal);
+    const auto mutation = add(scope, "answer.style=concise");
+    const auto added = fixture.memory->apply(mutation);
+    MIRA_CHECK(added);
+    const auto record = added.value().record;
+    const auto version = added.value().new_version;
+    auto receipt = use_receipt(scope, record, version);
+    receipt.session = SessionId::generate();
+    auto context = make_control_context();
+    context.task = receipt.task;
+    context.session = receipt.session;
+    context.task_epoch = receipt.task_epoch;
+    context.deadline = std::chrono::steady_clock::now() + 5s;
+
+    int checks = 0;
+    const auto revoked =
+        fixture.memory->record_memory_use(receipt, context, [&] { return ++checks == 1; });
+    MIRA_CHECK(!revoked && revoked.error().code == ErrorCode::PermissionDenied && checks == 2);
+    const auto usage = fixture.memory->memory_usage(scope, record, version);
+    MIRA_CHECK(usage && usage.value() && usage.value()->use_count == 0);
+
+    bool cancelled = false;
+    auto stopped_context = context;
+    stopped_context.cancellation_requested = [&] { return cancelled; };
+    const auto stopped = fixture.memory->record_memory_use(receipt, stopped_context, [&] {
+        cancelled = true;
+        return true;
+    });
+    MIRA_CHECK(!stopped && stopped.error().code == ErrorCode::Cancelled);
+    const auto resumed = fixture.memory->record_memory_use(receipt, context, [] { return true; });
+    MIRA_CHECK(resumed && resumed.value().recorded == 1 && resumed.value().duplicates == 0);
+    const auto after = fixture.memory->memory_usage(scope, record, version);
+    MIRA_CHECK(after && after.value() && after.value()->use_count == 1 &&
+               after.value()->last_used == receipt.used_at);
+    return 0;
+}
 } // namespace
 
 int main() try {
     if (const int scope_erasure = resumes_scope_erasure_with_the_original_receipt();
         scope_erasure != 0)
         return scope_erasure;
-    const int erasure = erases_only_the_bound_version_and_recovers_the_receipt();
-    return erasure == 0 ? durable_usage_is_deduplicated_and_follows_the_source() : erasure;
+    if (const int erasure = erases_only_the_bound_version_and_recovers_the_receipt(); erasure != 0)
+        return erasure;
+    if (const int usage = durable_usage_is_deduplicated_and_follows_the_source(); usage != 0)
+        return usage;
+    return revocation_rolls_back_admitted_use_before_commit();
 } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';
     return 1;

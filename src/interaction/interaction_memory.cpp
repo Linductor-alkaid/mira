@@ -232,6 +232,21 @@ InteractionCoordinator::Impl::memory_intent_owner(const PrincipalContext &princi
     return memory;
 }
 
+Result<MemoryUseWriteResult>
+InteractionCoordinator::record_admitted_memory_use(const PrincipalContext &principal,
+                                                   const MemoryUseReceipt &receipt,
+                                                   const OperationContext &operation) {
+    const auto service = impl_->memory_intent_owner(principal);
+    if (!service)
+        return service.error();
+    return service.value()->record_admitted_memory_use(
+        principal, receipt, operation,
+        [alive = impl_->memory_alive, &config = impl_->config, &principal] {
+            return alive->load(std::memory_order_acquire) &&
+                   interaction_support::permitted(principal, config);
+        });
+}
+
 Result<std::optional<MemoryIntentTarget>>
 InteractionCoordinator::resolve_memory_target(const PrincipalContext &principal,
                                               const MemoryTargetSelector &selector,

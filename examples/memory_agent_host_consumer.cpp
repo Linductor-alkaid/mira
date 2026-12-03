@@ -177,6 +177,14 @@ bool run(kairo::Executor &executor, const std::filesystem::path &root) {
         pending_use = receipt;
         return {};
     });
+    const auto record_use = [&](const MemoryUseReceipt &receipt, const AgentLoopSpec &work) {
+        return executor
+            .submit_auto([&] {
+                return coordinator.record_admitted_memory_use(principal, receipt,
+                                                              context_for(work));
+            })
+            .get();
+    };
     AgentPersonaCatalog personas;
     const AgentPersonaKey persona_key{principal.tenant_id, Id128::generate()};
     if (!personas.activate(persona_key, {1, "Use the initial host persona."}))
@@ -279,7 +287,7 @@ bool run(kairo::Executor &executor, const std::filesystem::path &root) {
     if (!await_recall(bindings[0].work.task_id))
         return false;
     auto answer1 = first_loop.run(bindings[0].work, context_for(bindings[0].work));
-    if (pending_use && !memory->record_memory_use(*pending_use))
+    if (pending_use && !record_use(*pending_use, bindings[0].work))
         return false;
     pending_use.reset();
     if (!personas.activate(persona_key, {2, "Use the updated host persona."}))
@@ -299,7 +307,7 @@ bool run(kairo::Executor &executor, const std::filesystem::path &root) {
         std::cerr << "memory host: missing usage receipt\n";
         return false;
     }
-    const auto stored = memory->record_memory_use(*pending_use);
+    const auto stored = record_use(*pending_use, bindings[1].work);
     const auto &used = pending_use->records.front();
     const auto usage = memory->memory_usage(bindings[1].scopes.front(), used.record, used.version);
     if (!stored || stored.value().recorded != 1 || !usage || !usage.value() ||
@@ -437,7 +445,7 @@ bool run(kairo::Executor &executor, const std::filesystem::path &root) {
         pending_use->selection_digest != request.prompt_provenance.context_selection_digest)
         return false;
     const auto *reference = std::get_if<TextPart>(&advisory->content.front());
-    const auto persisted = memory->record_memory_use(*pending_use);
+    const auto persisted = record_use(*pending_use, later_spec.value());
     const auto preference_usage = memory->memory_usage(scope, applied.record, applied.new_version);
     const bool preference_ok =
         reference && reference->text.find(R"("use":"advisory")") != std::string::npos &&

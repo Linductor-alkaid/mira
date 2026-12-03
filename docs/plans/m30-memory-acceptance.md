@@ -43,7 +43,7 @@
 | Mira 自主选择任务，对话遗忘表达交由普通会话 | M30-05 已交付部分 | [会话判断和宿主数据治理](#history-autonomous-memory-erasure) |
 | 偏好提案准备与当前输入复核 | M30-05 已交付部分 | [按已接纳原文准备意图](#history-evidenced-preference-input)、[首次提交核对正文和目标版本](#history-prepared-preference-evidence)、[第一人称自述](#history-first-person-preference-evidence)、[第一人称自述偏好变化](#history-first-person-preference-change)、[宿主解释的原文证据](#history-interpreted-preference)、[模型解释接线](#history-model-preference-interpretation) |
 | 偏好召回的归属、参考语义与字节接纳 | M30-05 已交付部分 | [带归属的偏好参考](#history-advisory-preference-recall)、[模型提案到参考宿主召回](#history-preference-host-loop) |
-| 实际进入获准模型请求的记忆版本及持久计数 | M30-06 已交付部分 | [记忆使用回执](#history-admitted-memory-use)、[使用计数](#history-durable-memory-usage) |
+| 实际进入获准模型请求的记忆版本及持久计数 | M30-06 已交付部分 | [记忆使用回执](#history-admitted-memory-use)、[使用计数](#history-durable-memory-usage)、[当前工作授权入账](#history-authorized-memory-use) |
 | 证据确认的记忆重要性与使用信号联合读取 | M30-06 验证事实和显式用户意图入口 | [世界事实重要性](#history-verified-world-importance)、[显式偏好重要性](#history-explicit-preference-importance) |
 | 六类候选批处理及回执 | M30-03 | [统一批处理](#history-recording-batches)、[六类写入处置](#history-recording-receipts)、[逐行校验证据](#history-record-candidate-evidence) |
 | 六类契约、人格目录、事件切片及会话资产索引 | M30-10 / M30-11 / M30-12 / M30-17 | [六类与人格](#history-systems)、[事件切片](#history-event-slices)、[持久会话片段](#history-conversation-index) |
@@ -859,6 +859,33 @@ ctest --test-dir build/asan -j 3 --output-on-failure \
 
 真实模型的取舍、对话来源适配和生产审批出入口仍由 Mira Maintainers 与宿主集成者按
 第 3 节补跑。需要实际端点、固定模型版本和可核验的宿主授权。
+
+<a id="history-authorized-memory-use"></a>
+
+### 2026-12-02 当前工作授权下的记忆使用入账
+
+以 `cf9489a` 加本增量验证 M30-06，依据
+[DEC-209](../decisions/DEC-209-authorized-memory-use-recording.md)。
+`mira_m30_lifecycle_test` 用真 Gateway 回执验证原 Session 与任务世代、范围拒绝、撤权、
+接管及同回执复投。`mira_m30_record_erasure_test` 使用实际 SQLite 事务模拟提交前撤权或
+取消，核对聚合计数保持为零、同一回执重试首次正常入账。参考宿主验证正常会话消费回执。
+
+Ubuntu 24.04 x86-64、GCC 13.3。Linux Debug 全量 **222/222**，四项专项各连续复跑
+**10/10**，ASan 专项 **3/3**。变更编译单元的 clang-tidy、格式、文档、架构、平台
+边界及 SBOM 检查通过。
+
+```bash
+cmake --build build/debug --parallel 8
+ctest --test-dir build/debug -j 8 --output-on-failure
+ctest --test-dir build/debug -j 4 --output-on-failure --repeat until-fail:10 \
+  -R '^mira_(m30_(lifecycle|record_erasure|preference_intent)|memory_agent_host_consumer)_test$'
+cmake --build build/asan --target mira_m30_lifecycle_test mira_m30_record_erasure_test mira_memory_agent_host_consumer --parallel 4
+ctest --test-dir build/asan -j 3 --output-on-failure \
+  -R '^mira_(m30_(lifecycle|record_erasure)|memory_agent_host_consumer)_test$'
+```
+
+Mira Maintainers 与宿主集成者在生产宿主接通当前主体与原回执的交接后，按第 3 节补跑
+实际端点、撤权投递与目标平台。M31 消费的保留与淘汰策略继续在各自计划验收。
 
 ## 4. 历史验收记录
 
