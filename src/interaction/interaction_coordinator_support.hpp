@@ -221,8 +221,11 @@ class InteractionCoordinator::Impl final {
     [[nodiscard]] Result<std::shared_ptr<MemoryAgentService>>
     memory_forget_status_owner(const PrincipalContext &);
     void activate_memory(TaskId);
-    void attach_settled_memory(const LedgerEntry &, const TaskSnapshot &, SessionSequence,
-                               LedgerTransition &) const;
+    void prepare_settled_memory(const LedgerEntry &, const TaskSnapshot &,
+                                LedgerTransition &) const;
+    [[nodiscard]] Result<SessionSequence> append_memory_settlement(const LedgerEntry &, TaskState,
+                                                                   const LedgerTransition &);
+    [[nodiscard]] Result<void> repair_memory_settlements();
     void settle_memory(TaskId, const std::optional<SettledMemorySource> &);
     void revoke_memory(TaskId);
     struct MemoryWork final {

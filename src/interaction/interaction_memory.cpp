@@ -151,10 +151,9 @@ void InteractionCoordinator::Impl::activate_memory(TaskId task) {
     }
 }
 
-void InteractionCoordinator::Impl::attach_settled_memory(const LedgerEntry &entry,
-                                                         const TaskSnapshot &snapshot,
-                                                         SessionSequence through,
-                                                         LedgerTransition &transition) const {
+void InteractionCoordinator::Impl::prepare_settled_memory(const LedgerEntry &entry,
+                                                          const TaskSnapshot &snapshot,
+                                                          LedgerTransition &transition) const {
     if (!memory || !events || !memory->can_recover_settled_record(*events) ||
         (snapshot.state != TaskState::Completed && snapshot.state != TaskState::Failed))
         return;
@@ -176,7 +175,7 @@ void InteractionCoordinator::Impl::attach_settled_memory(const LedgerEntry &entr
     transition.task_id = snapshot.id;
     transition.context_ref = work.context_ref;
     transition.settled_memory =
-        SettledMemorySource{binding.principal.identity_version, binding.work.task_epoch, through};
+        SettledMemorySource{binding.principal.identity_version, binding.work.task_epoch, 0};
 }
 
 void InteractionCoordinator::Impl::settle_memory(TaskId task,

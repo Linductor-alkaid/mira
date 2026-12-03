@@ -49,10 +49,12 @@ Application 映射有独立摘要域，但不会自动加入。路由提交后 s
 请求，宿主不能通过忽略失效来继续使用旧缓存。协调层为已完成输入对账的结算工作开放
 有界 Record 续跑。宿主消费作业回执后可以重试失败或处理 `more_pending`。协调层复核
 当前授权及原工作归属，复用在途句柄或现有 Record 水位，续跑仍由 Executor worker 执行。
-协调层使用同一事件库的持久结算事件封闭来源上界，并将原世代与资产引用写入输入台账。
-宿主重开时可恢复已知工作的一次 Record 调度。恢复的绑定从退役状态开始，按原授权和
-页回执处理结算范围。见 [DEC-211](../decisions/DEC-211-settled-memory-record-continuation.md)
-和 [DEC-213](../decisions/DEC-213-recover-settled-record-from-input-ledger.md)。
+协调层使用同一事件库的持久结算事件封闭来源上界，并在会话终态事件与输入台账中保存
+原世代和资产引用。若进程在会话事件写入之后、输入台账提交之前退出，协调层启动时
+使用原事件序号补齐输入台账。宿主可按当前授权恢复原工作的 Record，恢复绑定从退役状态
+开始并沿用已提交页水位。见 [DEC-211](../decisions/DEC-211-settled-memory-record-continuation.md)、
+[DEC-213](../decisions/DEC-213-recover-settled-record-from-input-ledger.md) 和
+[DEC-218](../decisions/DEC-218-repair-settled-memory-ledger-after-crash.md)。
 待续发现分页检查台账和已提交页水位，复用续跑的回执解析规则，并按现有授权、擦除
 屏障和作业状态缩小候选范围。一次检查的错误关联到原工作，宿主可以继续处理其他候选。
 见 [DEC-214](../decisions/DEC-214-discover-pending-settled-records.md)。

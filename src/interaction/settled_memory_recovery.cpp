@@ -161,19 +161,23 @@ struct SettledMemoryRecoveryPoller::State final {
         diagnostics.last_error = std::move(error);
     }
 
-    void collect(const SettledMemoryRecoveryReport &report) {
+    void collect(const SettledMemoryRecoveryReport &report, bool scan_cancelled) {
         const std::lock_guard lock(mutex);
         diagnostics.submitted += report.submissions.size();
         diagnostics.in_flight = report.in_flight;
         for (const auto &outcome : report.outcomes) {
             if (outcome.error) {
+                if (scan_cancelled && outcome.operation.is_nil() &&
+                    outcome.error->code == ErrorCode::Cancelled)
+                    continue;
                 ++diagnostics.failures;
                 diagnostics.last_error = outcome.error;
             } else if (outcome.through) {
                 ++diagnostics.completed_batches;
             }
         }
-        if (report.scan_error) {
+        if (report.scan_error &&
+            (!scan_cancelled || report.scan_error->code != ErrorCode::Cancelled)) {
             ++diagnostics.failures;
             diagnostics.last_error = report.scan_error;
         }
@@ -230,7 +234,7 @@ struct SettledMemoryRecoveryPoller::State final {
                     failure(report.error());
                 return;
             }
-            collect(report.value());
+            collect(report.value(), context.cancelled());
             if (report_observer && !context.cancelled())
                 report_observer(report.value());
         } catch (...) {

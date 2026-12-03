@@ -104,6 +104,8 @@ Result<void> InteractionCoordinator::initialize() {
         return make_error(ErrorCode::InvalidArgument, InteractionDomainCode::RecoveryUnavailable,
                           "recovery requires event, artifact and checkpoint stores");
     if (impl_->artifacts) {
+        if (const auto repaired = impl_->repair_memory_settlements(); !repaired)
+            return repaired.error();
         const auto restored = impl_->restore_registry();
         if (!restored)
             return restored.error();

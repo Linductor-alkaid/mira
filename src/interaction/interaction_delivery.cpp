@@ -191,14 +191,18 @@ Result<InputDisposition> InteractionCoordinator::record_settlement(std::string_v
     const auto &original = current.value();
     if (impl_->artifacts && original.task_id && original.session_id &&
         original.stage != InputStage::TaskSettled && original.stage != InputStage::Rejected) {
-        const auto recorded = impl_->append_task_event(
-            *original.task_id, *original.session_id, "TaskStateChanged",
-            JsonValue::Object{{"to", std::string(task_state_name(terminal))}});
+        if (terminal_snapshot)
+            impl_->prepare_settled_memory(original, *terminal_snapshot, transition);
+        const auto recorded =
+            transition.settled_memory
+                ? impl_->append_memory_settlement(original, terminal, transition)
+                : impl_->append_task_event(
+                      *original.task_id, *original.session_id, "TaskStateChanged",
+                      JsonValue::Object{{"to", std::string(task_state_name(terminal))}});
         if (!recorded)
             return recorded.error();
-        if (terminal_snapshot)
-            impl_->attach_settled_memory(original, *terminal_snapshot, recorded.value(),
-                                         transition);
+        if (transition.settled_memory)
+            transition.settled_memory->through = recorded.value();
     }
     const auto settled = impl_->ledger->advance(input_id, transition);
     if (!settled) {
