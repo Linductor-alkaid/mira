@@ -783,9 +783,6 @@ class InteractionCoordinator final {
 
   private:
     friend class SettledMemoryRecovery;
-    [[nodiscard]] Result<MemoryAgentHandle> continue_settled_memory_impl(const PrincipalContext &,
-                                                                         const OperationContext &,
-                                                                         bool recovery_batch);
     [[nodiscard]] Result<InputDisposition> submit_impl(InputEnvelope, bool resume);
     class Impl;
     std::unique_ptr<Impl> impl_;

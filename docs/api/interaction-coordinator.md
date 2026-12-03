@@ -495,6 +495,10 @@ auto report = tick.get();
 停止推进后，再关闭协调层和记忆服务。见
 [DEC-215](../decisions/DEC-215-host-settled-memory-recovery-advance.md)。
 
+前台正在持有协调层提交锁时，`advance` 返回可重试的 `Unavailable`。本次扫描保留游标和
+在途句柄，宿主继续使用下一周期推进。周期推进器在 `status()` 中记录该错误，观察回调仅
+在协调锁释放后收到推进报告。见 [DEC-217](../decisions/DEC-217-settled-recovery-coordinator-contention.md)。
+
 需要独立周期的宿主可在已启动的 Executor 上创建 `SettledMemoryRecoveryPoller`。
 进程重启后先重开同一事件库、资产库和记忆库，并初始化记忆服务与协调层，再启动周期，
 使首次扫描读到结算台账与擦除屏障。调用 `start` 时传入由宿主认证的稳定主体。

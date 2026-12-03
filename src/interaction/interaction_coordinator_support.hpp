@@ -210,6 +210,14 @@ class InteractionCoordinator::Impl final {
                       const PrincipalTaskEntry &, const std::optional<ArtifactDescriptor> &);
     [[nodiscard]] Result<std::shared_ptr<MemoryAgentService>>
     memory_intent_owner(const PrincipalContext &);
+    // Caller holds submit_mutex.
+    [[nodiscard]] Result<void> check_memory_intent_access(const PrincipalContext &) const;
+    [[nodiscard]] Result<PendingSettledMemoryPage>
+    find_pending_settled_memory(const PrincipalContext &, SessionSequence, std::size_t,
+                                const OperationContext &) const;
+    [[nodiscard]] Result<MemoryAgentHandle> continue_settled_memory(const PrincipalContext &,
+                                                                    const OperationContext &,
+                                                                    bool recovery_batch);
     [[nodiscard]] Result<std::shared_ptr<MemoryAgentService>>
     memory_forget_status_owner(const PrincipalContext &);
     void activate_memory(TaskId);

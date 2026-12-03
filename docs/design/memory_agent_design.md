@@ -64,6 +64,10 @@ Application 映射有独立摘要域，但不会自动加入。路由提交后 s
 每轮重新取得授权并调用同一推进器。关闭先封闭回调，再等待正在使用宿主依赖的回调退出。
 在途 Record 的结果与关闭仍由记忆服务管理。见
 [DEC-216](../decisions/DEC-216-periodic-settled-memory-recovery.md)。
+前台输入可能持有提交锁等待同一 Executor 的上下文准备。后台推进每轮尝试一次提交锁，
+竞争时保留游标及在途状态，并将 worker 归还给 Executor。已取得锁的一轮先收取就绪结果，
+再按页检查和接纳。观察回调在释放协调锁后执行。见
+[DEC-217](../decisions/DEC-217-settled-recovery-coordinator-contention.md)。
 
 每工作有独立修订号、候选缓存、历史捕获和压缩前缀；缓存最大 60 秒，且不得超过
 记忆的 expires_at/valid_until。每个 Operation 绑定当时的修订号与调用上下文。

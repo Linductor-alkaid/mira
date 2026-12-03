@@ -290,14 +290,21 @@ InteractionCoordinator::pending_settled_memory(const PrincipalContext &principal
     const std::unique_lock serialize(impl_->submit_mutex, std::try_to_lock);
     if (!serialize.owns_lock())
         return memory_error(ErrorCode::Unavailable, "memory settlement discovery is busy", true);
-    if (!operation.deadline || limit == 0 || limit > impl_->config.max_replay_page)
+    return impl_->find_pending_settled_memory(principal, after, limit, operation);
+}
+
+Result<PendingSettledMemoryPage>
+InteractionCoordinator::Impl::find_pending_settled_memory(const PrincipalContext &principal,
+                                                          SessionSequence after, std::size_t limit,
+                                                          const OperationContext &operation) const {
+    if (!operation.deadline || limit == 0 || limit > config.max_replay_page)
         return memory_error(ErrorCode::InvalidArgument,
                             "memory settlement discovery requires a page limit and deadline");
     const auto current = [&]() -> Result<void> {
-        if (!impl_->initialized || impl_->stopping.load(std::memory_order_acquire))
+        if (!initialized || stopping.load(std::memory_order_acquire))
             return memory_error(ErrorCode::InvalidState,
                                 "memory settlement discovery is unavailable");
-        if (!interaction_support::permitted(principal, impl_->config))
+        if (!interaction_support::permitted(principal, config))
             return memory_error(ErrorCode::PermissionDenied,
                                 "memory settlement discovery is unavailable");
         if (operation.cancelled())
@@ -308,14 +315,13 @@ InteractionCoordinator::pending_settled_memory(const PrincipalContext &principal
     };
     if (const auto allowed = current(); !allowed)
         return allowed.error();
-    if (!impl_->artifacts || !impl_->events || !impl_->memory ||
-        !impl_->memory->can_recover_settled_record(*impl_->events))
+    if (!artifacts || !events || !memory || !memory->can_recover_settled_record(*events))
         return memory_error(ErrorCode::UnsupportedCapability,
                             "durable memory settlement discovery is unavailable");
-    const auto recorded = impl_->ledger->records();
+    const auto recorded = ledger->records();
     if (!recorded)
         return recorded.error();
-    if (recorded.value().size() > impl_->config.max_ledger_entries)
+    if (recorded.value().size() > config.max_ledger_entries)
         return memory_error(ErrorCode::ResourceExhausted,
                             "memory settlement lookup exceeds its bound");
 
@@ -349,7 +355,7 @@ InteractionCoordinator::pending_settled_memory(const PrincipalContext &principal
         const auto &entry = *candidates[index];
         const auto &source = *entry.settled_memory;
         page.next_sequence = entry.updated_sequence;
-        const auto progress = impl_->memory->pending_record_progress(
+        const auto progress = memory->pending_record_progress(
             principal, *entry.task_id, *entry.session_id, source.task_epoch, source.through);
         if (Timestamp::now().wall > entry.window_expires_at)
             continue;
@@ -368,28 +374,28 @@ InteractionCoordinator::pending_settled_memory(const PrincipalContext &principal
 Result<MemoryAgentHandle>
 InteractionCoordinator::continue_settled_memory(const PrincipalContext &principal,
                                                 const OperationContext &operation) {
-    return continue_settled_memory_impl(principal, operation, false);
+    const std::lock_guard serialize(impl_->submit_mutex);
+    return impl_->continue_settled_memory(principal, operation, false);
 }
 
-Result<MemoryAgentHandle> InteractionCoordinator::continue_settled_memory_impl(
+Result<MemoryAgentHandle> InteractionCoordinator::Impl::continue_settled_memory(
     const PrincipalContext &principal, const OperationContext &operation, bool recovery_batch) {
-    const std::lock_guard serialize(impl_->submit_mutex);
     if (!operation.deadline || operation.task.is_nil() || operation.session.is_nil())
         return memory_error(ErrorCode::InvalidArgument,
                             "memory record continuation requires exact work and deadline");
-    if (!impl_->initialized || impl_->stopping.load(std::memory_order_acquire) || !impl_->memory)
+    if (!initialized || stopping.load(std::memory_order_acquire) || !memory)
         return memory_error(ErrorCode::InvalidState, "memory record continuation is unavailable");
-    if (!interaction_support::permitted(principal, impl_->config))
+    if (!interaction_support::permitted(principal, config))
         return memory_error(ErrorCode::PermissionDenied,
                             "memory record continuation is unavailable");
     if (operation.cancelled())
         return memory_error(ErrorCode::Cancelled, "memory record continuation was cancelled");
     if (operation.expired(Timestamp::now()))
         return memory_error(ErrorCode::DeadlineExceeded, "memory record continuation expired");
-    const auto found = impl_->memory_works.find(operation.task);
-    const bool needs_binding = found == impl_->memory_works.end();
-    auto bound = needs_binding ? impl_->restore_settled_memory(principal, operation)
-                               : Result<Impl::MemoryWork *>{&found->second};
+    const auto found = memory_works.find(operation.task);
+    const bool needs_binding = found == memory_works.end();
+    auto bound = needs_binding ? restore_settled_memory(principal, operation)
+                               : Result<MemoryWork *>{&found->second};
     if (!bound)
         return bound.error();
     auto &work = *bound.value();
@@ -412,7 +418,7 @@ Result<MemoryAgentHandle> InteractionCoordinator::continue_settled_memory_impl(
             needs_retry = !previous || previous.value().more_pending;
         }
         if (!needs_retry) {
-            const auto visible = impl_->memory->result(job->operation);
+            const auto visible = memory->result(job->operation);
             if (!visible)
                 return visible.error();
             return *job;
@@ -423,9 +429,9 @@ Result<MemoryAgentHandle> InteractionCoordinator::continue_settled_memory_impl(
             return memory_error(ErrorCode::Cancelled, "memory record admission was cancelled");
         if (operation.expired(Timestamp::now()))
             return memory_error(ErrorCode::DeadlineExceeded, "memory record admission expired");
-        return impl_->start_settled_memory(work, principal, work_context(binding));
+        return start_settled_memory(work, principal, work_context(binding));
     }
-    return impl_->start_settled_memory(work, principal, operation);
+    return start_settled_memory(work, principal, operation);
 }
 
 Result<InteractionCoordinator::Impl::MemoryWork *>
@@ -484,11 +490,18 @@ InteractionCoordinator::Impl::restore_settled_memory(const PrincipalContext &pri
 Result<std::shared_ptr<MemoryAgentService>>
 InteractionCoordinator::Impl::memory_intent_owner(const PrincipalContext &principal) {
     const std::lock_guard serialize(submit_mutex);
+    if (const auto allowed = check_memory_intent_access(principal); !allowed)
+        return allowed.error();
+    return memory;
+}
+
+Result<void>
+InteractionCoordinator::Impl::check_memory_intent_access(const PrincipalContext &principal) const {
     if (!initialized || stopping.load() || !memory)
         return memory_error(ErrorCode::InvalidState, "memory intent owner is unavailable");
     if (!interaction_support::permitted(principal, config))
         return memory_error(ErrorCode::PermissionDenied, "memory intent is unavailable");
-    return memory;
+    return {};
 }
 
 Result<MemoryUseWriteResult>

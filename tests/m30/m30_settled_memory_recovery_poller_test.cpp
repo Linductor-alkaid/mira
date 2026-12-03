@@ -233,6 +233,56 @@ int executor_rejection_and_shutdown_are_observable() {
     return 0;
 }
 
+int recovery_yields_the_shared_worker_to_foreground_input() {
+    MemoryAgentFixture storage;
+    RecoveryHost host(storage);
+    const auto principal = m28::make_principal();
+    SettledMemoryRecovery recovery(host.coordinator, principal, 1);
+    std::promise<void> entered, release;
+    auto inside_route = entered.get_future();
+    auto allow_route = release.get_future();
+    host.coordinator.set_route_resolver(
+        [&](const InputEnvelope &, const PrincipalState &) -> std::optional<RouteSuggestion> {
+            entered.set_value();
+            if (allow_route.wait_for(5s) != std::future_status::ready)
+                throw std::runtime_error("test did not release foreground routing");
+            RouteSuggestion route;
+            route.intent = RouteIntent::NewTask;
+            return route;
+        });
+
+    kairo::Executor foreground;
+    kairo::ExecutorConfig config;
+    config.min_threads = 1;
+    config.max_threads = 1;
+    MIRA_CHECK(foreground.initialize(config));
+    auto input = foreground.submit_auto([&] {
+        InputEnvelope envelope;
+        envelope.principal = principal;
+        envelope.input_id = "input-contending-with-recovery";
+        envelope.content = "inspect the network";
+        return host.coordinator.submit_input(envelope);
+    });
+    MIRA_CHECK(inside_route.wait_for(3s) == std::future_status::ready);
+    const auto advance = [&] {
+        auto operation = make_control_context();
+        operation.deadline = std::chrono::steady_clock::now() + 3s;
+        return recovery.advance(principal, operation);
+    };
+    auto scan = storage.executor.submit_auto(advance);
+    const bool yielded = scan.wait_for(2s) == std::future_status::ready;
+    release.set_value();
+    const auto blocked = scan.get();
+    const auto routed = input.get();
+    MIRA_CHECK(yielded && !blocked && blocked.error().code == ErrorCode::Unavailable &&
+               blocked.error().retryable);
+    MIRA_CHECK(routed && routed.value().stage == InputStage::Routed && routed.value().task_id);
+    const auto next = storage.executor.submit_auto(advance).get();
+    MIRA_CHECK(next && !next.value().scan_error && next.value().submissions.empty());
+    MIRA_CHECK(foreground.shutdown(true) == kairo::ShutdownResult::Completed);
+    return 0;
+}
+
 } // namespace
 
 int main() try {
@@ -240,7 +290,9 @@ int main() try {
         return result;
     if (const auto result = overlaps_are_skipped_and_close_drains_the_active_scan(); result != 0)
         return result;
-    return executor_rejection_and_shutdown_are_observable();
+    if (const auto result = executor_rejection_and_shutdown_are_observable(); result != 0)
+        return result;
+    return recovery_yields_the_shared_worker_to_foreground_input();
 } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';
     return 1;

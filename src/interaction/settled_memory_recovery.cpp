@@ -37,7 +37,6 @@ SettledMemoryRecovery::SettledMemoryRecovery(InteractionCoordinator &coordinator
 Result<void> SettledMemoryRecovery::release_binding(TaskId task,
                                                     std::optional<OperationId> operation) {
     auto &impl = *coordinator_.impl_;
-    const std::lock_guard serialize(impl.submit_mutex);
     const auto found = impl.memory_works.find(task);
     if (found == impl.memory_works.end() || !found->second.recovered_for_batch)
         return {};
@@ -60,12 +59,17 @@ SettledMemoryRecovery::advance(const PrincipalContext &principal,
     if (principal.tenant_id != tenant_ || principal.user_id != user_ ||
         principal.identity_version != identity_version_)
         return recovery_error(ErrorCode::PermissionDenied, "memory recovery identity changed");
-    if (batch_limit_ == 0 || batch_limit_ > coordinator_.impl_->config.max_replay_page)
+    auto &impl = *coordinator_.impl_;
+    if (batch_limit_ == 0 || batch_limit_ > impl.config.max_replay_page)
         return recovery_error(ErrorCode::InvalidArgument, "memory recovery batch limit is invalid");
     if (const auto ready = check_admission(operation); !ready)
         return ready.error();
-    if (const auto owner = coordinator_.impl_->memory_intent_owner(principal); !owner)
-        return owner.error();
+    // Input submission can hold this lock while it awaits a finite Executor task.
+    const std::unique_lock submit(impl.submit_mutex, std::try_to_lock);
+    if (!submit.owns_lock())
+        return recovery_error(ErrorCode::Unavailable, "memory recovery coordinator is busy", true);
+    if (const auto allowed = impl.check_memory_intent_access(principal); !allowed)
+        return allowed.error();
 
     SettledMemoryRecoveryReport report;
     for (auto job = active_.begin(); job != active_.end();) {
@@ -101,7 +105,7 @@ SettledMemoryRecovery::advance(const PrincipalContext &principal,
     const auto available = batch_limit_ - active_.size();
     if (available == 0)
         return report;
-    const auto page = coordinator_.pending_settled_memory(principal, after_, available, operation);
+    const auto page = impl.find_pending_settled_memory(principal, after_, available, operation);
     if (!page) {
         report.scan_error = page.error();
         return report;
@@ -126,7 +130,7 @@ SettledMemoryRecovery::advance(const PrincipalContext &principal,
         work.task = candidate.task;
         work.session = candidate.session;
         work.task_epoch = candidate.task_epoch;
-        auto admitted = coordinator_.continue_settled_memory_impl(principal, work, true);
+        auto admitted = impl.continue_settled_memory(principal, work, true);
         if (!admitted) {
             report.outcomes.push_back(
                 {.task = candidate.task, .operation = {}, .error = admitted.error()});

@@ -44,10 +44,12 @@ class SettledMemoryRecovery final {
 
     // One bounded pass on the host's existing Executor cadence. Consume only
     // ready futures. The control context bounds discovery and new admissions.
+    // A busy coordinator returns retryable Unavailable before advancing state.
     [[nodiscard]] Result<SettledMemoryRecoveryReport> advance(const PrincipalContext &,
                                                               const OperationContext &);
 
   private:
+    // The recovery pass holds the coordinator's submission lock.
     [[nodiscard]] Result<void> release_binding(TaskId, std::optional<OperationId>);
 
     InteractionCoordinator &coordinator_;
