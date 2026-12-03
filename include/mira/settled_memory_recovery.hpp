@@ -2,6 +2,9 @@
 
 #include <mira/interaction_coordinator.hpp>
 
+#include <chrono>
+#include <functional>
+#include <memory>
 #include <mutex>
 #include <utility>
 
@@ -55,6 +58,54 @@ class SettledMemoryRecovery final {
     std::mutex mutex_;
     SessionSequence after_ = 0;
     std::vector<std::pair<TaskId, MemoryAgentHandle>> active_;
+};
+
+struct SettledMemoryRecoveryPollerOptions final {
+    std::chrono::milliseconds interval{1000};
+    std::chrono::milliseconds scan_timeout{5000};
+    std::size_t batch_limit = 8;
+};
+
+struct SettledMemoryRecoveryPollerStatus final {
+    bool running = false;
+    std::size_t scans = 0;
+    std::size_t skipped_overlaps = 0;
+    std::size_t authorization_unavailable = 0;
+    std::size_t submitted = 0;
+    std::size_t in_flight = 0;
+    std::size_t completed_batches = 0;
+    std::size_t failures = 0;
+    std::uint64_t executor_failures = 0;
+    std::optional<Error> last_error;
+};
+
+// Supply current host credentials for the bound identity. An empty value
+// leaves this tick paused. Both callbacks must finish in bounded time and
+// must not wait for a peer on the Executor pool.
+using SettledMemoryPrincipalProvider =
+    std::function<Result<std::optional<PrincipalContext>>(const OperationContext &)>;
+using SettledMemoryRecoveryObserver = std::function<void(const SettledMemoryRecoveryReport &)>;
+
+class SettledMemoryRecoveryPoller final {
+  public:
+    [[nodiscard]] static Result<std::unique_ptr<SettledMemoryRecoveryPoller>>
+    start(kairo::Executor &, InteractionCoordinator &, const PrincipalContext &owner,
+          SettledMemoryPrincipalProvider, SettledMemoryRecoveryObserver = {},
+          SettledMemoryRecoveryPollerOptions = {});
+
+    ~SettledMemoryRecoveryPoller();
+    SettledMemoryRecoveryPoller(const SettledMemoryRecoveryPoller &) = delete;
+    SettledMemoryRecoveryPoller &operator=(const SettledMemoryRecoveryPoller &) = delete;
+
+    [[nodiscard]] SettledMemoryRecoveryPollerStatus status() const;
+    // Drain callbacks from the external owner before closing dependencies.
+    // On timeout, keep the dependencies alive and retry close.
+    [[nodiscard]] Result<void> close(std::chrono::milliseconds timeout = std::chrono::seconds{5});
+
+  private:
+    struct State;
+    explicit SettledMemoryRecoveryPoller(std::shared_ptr<State>);
+    std::shared_ptr<State> state_;
 };
 
 } // namespace mira

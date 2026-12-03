@@ -60,6 +60,10 @@ Application 映射有独立摘要域，但不会自动加入。路由提交后 s
 游标和在途句柄，先收取完成结果，再按空余容量提交本页候选。冷恢复绑定在结果收取后
 归还工作容量，待审批路径保留原作业回执供宿主处理。见
 [DEC-215](../decisions/DEC-215-host-settled-memory-recovery-advance.md)。
+独立周期可由宿主持有的 `SettledMemoryRecoveryPoller` 承载。它使用 Kairo 周期句柄，
+每轮重新取得授权并调用同一推进器。关闭先封闭回调，再等待正在使用宿主依赖的回调退出。
+在途 Record 的结果与关闭仍由记忆服务管理。见
+[DEC-216](../decisions/DEC-216-periodic-settled-memory-recovery.md)。
 
 每工作有独立修订号、候选缓存、历史捕获和压缩前缀；缓存最大 60 秒，且不得超过
 记忆的 expires_at/valid_until。每个 Operation 绑定当时的修订号与调用上下文。

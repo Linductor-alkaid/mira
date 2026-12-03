@@ -3,6 +3,9 @@
 #include "interaction_coordinator_support.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <thread>
 
 namespace mira {
 namespace {
@@ -138,5 +141,192 @@ SettledMemoryRecovery::advance(const PrincipalContext &principal,
     }
     after_ = page.value().has_more ? page.value().next_sequence : 0;
     return report;
+}
+
+struct SettledMemoryRecoveryPoller::State final {
+    State(kairo::Executor &owner_executor, InteractionCoordinator &coordinator,
+          const PrincipalContext &owner, SettledMemoryPrincipalProvider provider,
+          SettledMemoryRecoveryObserver observer, SettledMemoryRecoveryPollerOptions configuration)
+        : executor(owner_executor), recovery(coordinator, owner, configuration.batch_limit),
+          principal_provider(std::move(provider)), report_observer(std::move(observer)),
+          options(configuration) {}
+
+    void failure(Error error) {
+        const std::lock_guard lock(mutex);
+        ++diagnostics.failures;
+        diagnostics.last_error = std::move(error);
+    }
+
+    void collect(const SettledMemoryRecoveryReport &report) {
+        const std::lock_guard lock(mutex);
+        diagnostics.submitted += report.submissions.size();
+        diagnostics.in_flight = report.in_flight;
+        for (const auto &outcome : report.outcomes) {
+            if (outcome.error) {
+                ++diagnostics.failures;
+                diagnostics.last_error = outcome.error;
+            } else if (outcome.through) {
+                ++diagnostics.completed_batches;
+            }
+        }
+        if (report.scan_error) {
+            ++diagnostics.failures;
+            diagnostics.last_error = report.scan_error;
+        }
+    }
+
+    void tick(kairo::StopToken stop) {
+        {
+            const std::lock_guard lock(mutex);
+            if (stopping.load() || stop.stop_requested())
+                return;
+            if (callback_thread != std::thread::id{}) {
+                ++diagnostics.skipped_overlaps;
+                return;
+            }
+            callback_thread = std::this_thread::get_id();
+            ++diagnostics.scans;
+        }
+        struct Finish final {
+            State &state;
+            ~Finish() {
+                const std::lock_guard lock(state.mutex);
+                state.callback_thread = {};
+                state.drained.notify_all();
+            }
+        };
+        const Finish finish{*this};
+
+        auto context = make_control_context();
+        context.deadline = context.started_at.monotonic + options.scan_timeout;
+        context.cancellation_requested = [this, stop] {
+            return stopping.load() || stop.stop_requested();
+        };
+        try {
+            const auto principal = principal_provider(context);
+            if (context.cancelled())
+                return;
+            if (!principal) {
+                failure(principal.error());
+                return;
+            }
+            if (context.expired(Timestamp::now())) {
+                failure(recovery_error(ErrorCode::DeadlineExceeded,
+                                       "memory recovery authorization missed the scan deadline"));
+                return;
+            }
+            if (!principal.value()) {
+                const std::lock_guard lock(mutex);
+                ++diagnostics.authorization_unavailable;
+                return;
+            }
+            const auto report = recovery.advance(*principal.value(), context);
+            if (!report) {
+                if (!context.cancelled() || report.error().code != ErrorCode::Cancelled)
+                    failure(report.error());
+                return;
+            }
+            collect(report.value());
+            if (report_observer && !context.cancelled())
+                report_observer(report.value());
+        } catch (...) {
+            failure(recovery_error(ErrorCode::Internal, "memory recovery host callback failed"));
+        }
+    }
+
+    void sample_executor_failures() {
+        if (const auto periodic = executor.get_periodic_task_status(timer.id()))
+            diagnostics.executor_failures =
+                std::max(diagnostics.executor_failures, periodic->failed_count);
+    }
+
+    Result<void> stop(std::optional<std::chrono::milliseconds> timeout) {
+        std::unique_lock lock(mutex);
+        stopping.store(true);
+        const auto self = callback_thread == std::this_thread::get_id();
+        sample_executor_failures();
+        lock.unlock();
+        const auto cancelled = timer.cancel();
+        if (self)
+            return recovery_error(ErrorCode::InvalidState,
+                                  "memory recovery close requires an external owner");
+        lock.lock();
+        const auto done = [&] { return callback_thread == std::thread::id{}; };
+        if (timeout) {
+            if (!drained.wait_for(lock, *timeout, done))
+                return recovery_error(ErrorCode::DeadlineExceeded,
+                                      "memory recovery close awaits its active callback", true);
+        } else {
+            drained.wait(lock, done);
+        }
+        if (cancelled == kairo::TimerOperationResult::InternalError)
+            return recovery_error(ErrorCode::Internal, "memory recovery timer cancellation failed");
+        return {};
+    }
+
+    kairo::Executor &executor;
+    SettledMemoryRecovery recovery;
+    const SettledMemoryPrincipalProvider principal_provider;
+    const SettledMemoryRecoveryObserver report_observer;
+    const SettledMemoryRecoveryPollerOptions options;
+    std::mutex mutex;
+    std::condition_variable drained;
+    std::atomic<bool> stopping{false};
+    std::thread::id callback_thread;
+    kairo::TimerHandle timer;
+    SettledMemoryRecoveryPollerStatus diagnostics;
+};
+
+SettledMemoryRecoveryPoller::SettledMemoryRecoveryPoller(std::shared_ptr<State> state)
+    : state_(std::move(state)) {}
+
+SettledMemoryRecoveryPoller::~SettledMemoryRecoveryPoller() { (void)state_->stop(std::nullopt); }
+
+Result<std::unique_ptr<SettledMemoryRecoveryPoller>> SettledMemoryRecoveryPoller::start(
+    kairo::Executor &executor, InteractionCoordinator &coordinator, const PrincipalContext &owner,
+    SettledMemoryPrincipalProvider principal_provider, SettledMemoryRecoveryObserver observer,
+    SettledMemoryRecoveryPollerOptions options) {
+    if (owner.tenant_id.is_nil() || owner.user_id.is_nil() || !principal_provider ||
+        options.batch_limit == 0 || options.interval.count() <= 0 ||
+        options.interval > std::chrono::hours{1} || options.scan_timeout.count() <= 0 ||
+        options.scan_timeout > std::chrono::minutes{1})
+        return recovery_error(ErrorCode::InvalidArgument,
+                              "invalid memory recovery poller configuration");
+    if (!executor.get_completion_status().is_running)
+        return recovery_error(ErrorCode::InvalidState, "memory recovery needs a running Executor");
+    auto state = std::make_shared<State>(
+        executor, coordinator, owner, std::move(principal_provider), std::move(observer), options);
+    auto poller =
+        std::unique_ptr<SettledMemoryRecoveryPoller>(new SettledMemoryRecoveryPoller(state));
+    const std::lock_guard lock(state->mutex);
+    try {
+        state->timer = executor.submit_periodic_cancellable(
+            options.interval.count(), [weak = std::weak_ptr<State>{state}](kairo::StopToken stop) {
+                if (const auto owned = weak.lock())
+                    owned->tick(stop);
+            });
+    } catch (...) {
+        return recovery_error(ErrorCode::ResourceExhausted,
+                              "Executor rejected memory recovery timer");
+    }
+    if (!state->timer.valid())
+        return recovery_error(ErrorCode::Unavailable, "Executor did not arm memory recovery timer");
+    return poller;
+}
+
+SettledMemoryRecoveryPollerStatus SettledMemoryRecoveryPoller::status() const {
+    const std::lock_guard lock(state_->mutex);
+    state_->sample_executor_failures();
+    auto status = state_->diagnostics;
+    const auto timer = state_->timer.status();
+    status.running =
+        !state_->stopping.load() && timer && timer->state == kairo::TimerState::Scheduled;
+    return status;
+}
+
+Result<void> SettledMemoryRecoveryPoller::close(std::chrono::milliseconds timeout) {
+    if (timeout.count() < 0)
+        return recovery_error(ErrorCode::InvalidArgument, "invalid memory recovery close timeout");
+    return state_->stop(timeout);
 }
 } // namespace mira

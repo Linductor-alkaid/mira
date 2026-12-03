@@ -495,6 +495,24 @@ auto report = tick.get();
 停止推进后，再关闭协调层和记忆服务。见
 [DEC-215](../decisions/DEC-215-host-settled-memory-recovery-advance.md)。
 
+需要独立周期的宿主可在已启动的 Executor 上创建 `SettledMemoryRecoveryPoller`。
+每次回调通过身份提供器取得当前授权。提供器返回空值时暂停本轮，授权恢复后继续。
+可选的观察回调收到正常推进报告，包括发放作业的句柄。两种回调均须有界返回，并避免
+等待同一 Executor 池中的其他任务。
+
+```cpp
+auto started = mira::SettledMemoryRecoveryPoller::start(
+    executor, coordinator, principal, current_principal, observe_recovery);
+if (!started)
+    return started.error();
+recovery_poller = std::move(started).value();  // 宿主成员，关闭时调用 close()
+```
+
+`status()` 提供调度状态、提交和已结束批次数、跳过的重叠回调、授权暂停和失败。
+Executor 的派发失败单独计数。`close(timeout)` 停止新的周期回调并等待正在访问
+宿主依赖的回调退出。超时后保持依赖存活，继续调用 `close`，再关闭协调层和
+记忆服务。见 [DEC-216](../decisions/DEC-216-periodic-settled-memory-recovery.md)。
+
 cancel_work 先向 Runtime 提交取消，再撤销记忆绑定；close 封闭 owner 探针并撤销
 本协调层绑定。直接 Runtime 接管也会通过任务 epoch 使请求候选失效，但宿主仍须
 同步 revoke/revise 以关闭全部后台写入权限。关闭顺序：停止前台生产者 → coordinator
