@@ -54,7 +54,7 @@
 | 技能目录、带版本的恢复经验与提示 | M30-16 汇总 M30-29～34，M30-03 接通技能提示候选报告 | [技能发布、撤回、版本、授予范围及故障续办](#history-skills)、[技能提示候选报告](#history-skill-hint-candidate-report) |
 | 社交来源账号与消息归因、自动提及、候选写入 | M30-35 / M30-40～42，M30-03 与 M30-36 的已交付部分 | [来源账号、消息证据和正文提及](#history-social-recording)、[属性](#history-social-attributes)、[有向关系](#history-social-relations)、[前序指代双证据](#history-social-references) |
 | 到期派发与已确认事实恢复 | M30-43～52，M30-37 的已交付部分 | [待派发、重复计划、兑现、只读对账、准入和完成证据](#history-goal-dispatch) |
-| Record 候选与持续处理 | M30-39，M30-03 与 M30-38 的已交付部分 | [多页提取](#history-social-recording)、[进度持久化](#history-record-cursors)、[结算后续跑](#history-settled-record-continuation)、[首个提取页失败后恢复](#history-record-snapshot-start)、[从结算台账重开恢复](#history-settled-record-recovery)、[待续发现](#history-pending-settled-records)、[宿主恢复推进](#history-settled-memory-recovery-advance)、[周期恢复](#history-periodic-settled-memory-recovery)、[Episode 与分类处置](#history-loop-episodes)、[逐行校验证据](#history-record-candidate-evidence) |
+| Record 候选与持续处理 | M30-39，M30-03 与 M30-38 的已交付部分 | [多页提取](#history-social-recording)、[进度持久化](#history-record-cursors)、[结算后续跑](#history-settled-record-continuation)、[首个提取页失败后恢复](#history-record-snapshot-start)、[从结算台账重开恢复](#history-settled-record-recovery)、[待续发现](#history-pending-settled-records)、[宿主恢复推进](#history-settled-memory-recovery-advance)、[周期恢复](#history-periodic-settled-memory-recovery)、[进程强制终止和恢复](#history-settled-memory-process-crash)、[Episode 与分类处置](#history-loop-episodes)、[逐行校验证据](#history-record-candidate-evidence) |
 
 <a id="evidence-recording"></a>
 
@@ -82,7 +82,7 @@
 | 价值信号进入容量策略 | Mira Maintainers、宿主集成者 | 参考宿主已覆盖实际使用计数、验证事实、显式偏好意图及当前工作授权读取。生产宿主消费回执与确认值并补跑重放、撤权和联合擦除，M31 验证容量策略读取 |
 | 真实模型的提取、巩固、召回质量及长会话稳定性 | Mira Maintainers、宿主集成者 | 固定端点、模型、测试语料与真实工作负载，提交可复跑的准确率、延迟及稳定性结果 |
 | 自动记忆生命周期与宿主擦除 | Mira Maintainers、宿主集成者 | M30-05 接通宿主独立控制路径并复跑实际对话与授权。M30-09 接通新世代后复跑来源回灌。M31 验收自动衰退、保留、归档、容量回收与擦除屏障 |
-| 生产宿主调度待续的结算 Record | Mira Maintainers、宿主集成者 | Linux 离线已验证重开后的有界发现、续跑和宿主周期。M30-38 接入生产周期与六类事件触发后，在实际进程停止及重启中复核授权、页回执、幂等、Executor 派发背压与擦除屏障 |
+| 生产宿主调度待续的结算 Record | Mira Maintainers、宿主集成者 | Linux 离线已验证周期续跑和强制终止恢复。M30-38 接入生产周期与六类事件触发后，用生产授权和存储拓扑复跑页回执、幂等、Executor 派发背压与擦除屏障 |
 
 ### 2026-11-25 计划与证据复核
 
@@ -1082,6 +1082,37 @@ ctest --test-dir build/asan -j 3 --output-on-failure \
 ```
 
 生产宿主接线、实际进程退出恢复、已启动周期的派发背压及六类统一触发按第 3 节补跑。
+
+<a id="history-settled-memory-process-crash"></a>
+
+### 2026-12-03 结算记忆在进程强制终止后恢复
+
+以 `3649e2c` 加本增量验证 M30-38，沿用
+[DEC-213](../decisions/DEC-213-recover-settled-record-from-input-ledger.md) 和
+[DEC-216](../decisions/DEC-216-periodic-settled-memory-recovery.md)。离线宿主从普通输入进入
+结算，使用文件事件库、文件资产库和 SQLite。外部驱动收到边界确认后发送 `SIGKILL`，再启动
+新进程，使用当前宿主授权运行周期恢复。
+
+- SQLite 已提交、页回执尚未写入。重启后仅续跑一次，推进到结算水位，已有记录 ID、版本和证据保持一致。
+- 页回执已持久但作业尚未返回。重启后连续五轮扫描均跳过已完成记录。
+- 页回执失败后，宿主在原绑定下持久擦除范围。重启后擦除屏障阻止旧来源重新入库。
+
+三种情况均检查原 Runtime 任务未被重建，结算后追加的事实未进入结算记忆。
+
+Ubuntu 24.04 x86-64、GCC 13.3。Linux Debug 全量 **224/224**，四项专项各连续通过
+**10/10**，ASan 专项 **3/3**。clang-tidy、格式、文档、架构、平台边界和 SBOM 检查通过。
+
+```bash
+cmake --build build/debug --parallel 8
+ctest --test-dir build/debug -j 8 --output-on-failure
+ctest --test-dir build/debug -j 4 --output-on-failure --repeat until-fail:10 \
+  -R '^mira_(m30_(settled_memory_(kill_matrix|recovery_poller_test)|recording_test)|m1_journal_kill_matrix)$'
+cmake --build build/asan --target mira_m30_settled_memory_crash_probe mira_m30_settled_memory_recovery_poller_test mira_m30_recording_test --parallel 6
+ctest --test-dir build/asan -j 3 --output-on-failure \
+  -R '^mira_m30_(settled_memory_(kill_matrix|recovery_poller_test)|recording_test)$'
+```
+
+生产宿主接线、生产授权下的恢复、周期派发背压和六类统一事件触发按第 3 节补跑。
 
 ## 4. 历史验收记录
 

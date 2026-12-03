@@ -912,6 +912,18 @@ mira_add_test(mira_m30_recording_batch_test m30/m30_recording_batch_test.cpp "co
 target_link_libraries(mira_m30_recording_batch_test PRIVATE Mira::workflow Mira::state_store)
 mira_add_test(mira_m30_settled_memory_recovery_poller_test m30/m30_settled_memory_recovery_poller_test.cpp "contract;m30")
 target_link_libraries(mira_m30_settled_memory_recovery_poller_test PRIVATE Mira::state_store)
+add_executable(mira_m30_settled_memory_crash_probe m30/m30_settled_memory_crash_probe.cpp)
+target_link_libraries(mira_m30_settled_memory_crash_probe PRIVATE Mira::core Mira::state_store Mira::simulator_adapter kairo::kairo)
+target_include_directories(mira_m30_settled_memory_crash_probe PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_include_directories(mira_m30_settled_memory_crash_probe SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/third_party/kairo/include")
+mira_enable_warnings(mira_m30_settled_memory_crash_probe)
+mira_enable_sanitizers(mira_m30_settled_memory_crash_probe)
+add_test(NAME mira_m30_settled_memory_kill_matrix
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m1/journal_kill_matrix.py"
+        --probe $<TARGET_FILE:mira_m30_settled_memory_crash_probe>
+        --root "${CMAKE_CURRENT_BINARY_DIR}/settled-memory-kill-matrix"
+        --stages before-receipt after-receipt after-erasure)
+set_tests_properties(mira_m30_settled_memory_kill_matrix PROPERTIES LABELS "contract;m30;replay" TIMEOUT 90)
 target_link_libraries(mira_m30_world_fact_test PRIVATE Mira::workflow Mira::sqlite3)
 mira_add_test(mira_m30_navigation_world_test m30/m30_navigation_world_test.cpp "contract;m30")
 target_link_libraries(mira_m30_navigation_world_test PRIVATE Mira::workflow Mira::state_store)

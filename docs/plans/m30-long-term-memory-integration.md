@@ -237,7 +237,8 @@ mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](main
       在途管理、结果收取与冷恢复绑定回收。
       [DEC-216](../decisions/DEC-216-periodic-settled-memory-recovery.md) 接通常驻周期、授权刷新和关闭，
       见[周期恢复验收](m30-memory-acceptance.md#history-periodic-settled-memory-recovery)。
-      生产宿主接线、实际进程退出恢复及六类持久触发按验收矩阵推进。
+      Linux 离线宿主已验证[由外部强制终止进程后的恢复](m30-memory-acceptance.md#history-settled-memory-process-crash)，
+      覆盖记录页回执前后的重放和擦除屏障。生产宿主接线、周期派发背压及六类持久触发按验收矩阵推进。
 
 ### 5.2 已完成实施增量
 

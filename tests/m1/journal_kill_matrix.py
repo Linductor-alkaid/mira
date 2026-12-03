@@ -20,6 +20,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--probe", required=True, type=Path)
     parser.add_argument("--root", required=True, type=Path)
+    parser.add_argument("--stages", nargs="+", default=STAGES)
     args = parser.parse_args()
     probe = args.probe.resolve(strict=True)
     root = args.root.resolve()
@@ -28,7 +29,9 @@ def main():
     run = Path(tempfile.mkdtemp(prefix="external-kill-", dir=root))
     passed = False
     try:
-        for stage in STAGES:
+        for stage in args.stages:
+            if Path(stage).name != stage or stage in ("", ".", ".."):
+                raise ValueError(f"invalid stage name: {stage!r}")
             case = run / stage
             writer = subprocess.Popen(
                 [str(probe), "write-kill", str(case), stage],

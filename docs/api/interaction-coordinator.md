@@ -496,6 +496,8 @@ auto report = tick.get();
 [DEC-215](../decisions/DEC-215-host-settled-memory-recovery-advance.md)。
 
 需要独立周期的宿主可在已启动的 Executor 上创建 `SettledMemoryRecoveryPoller`。
+进程重启后先重开同一事件库、资产库和记忆库，并初始化记忆服务与协调层，再启动周期，
+使首次扫描读到结算台账与擦除屏障。调用 `start` 时传入由宿主认证的稳定主体。
 每次回调通过身份提供器取得当前授权。提供器返回空值时暂停本轮，授权恢复后继续。
 可选的观察回调收到正常推进报告，包括发放作业的句柄。两种回调均须有界返回，并避免
 等待同一 Executor 池中的其他任务。
@@ -511,7 +513,8 @@ recovery_poller = std::move(started).value();  // 宿主成员，关闭时调用
 `status()` 提供调度状态、提交和已结束批次数、跳过的重叠回调、授权暂停和失败。
 Executor 的派发失败单独计数。`close(timeout)` 停止新的周期回调并等待正在访问
 宿主依赖的回调退出。超时后保持依赖存活，继续调用 `close`，再关闭协调层和
-记忆服务。见 [DEC-216](../decisions/DEC-216-periodic-settled-memory-recovery.md)。
+记忆服务。见 [DEC-216](../decisions/DEC-216-periodic-settled-memory-recovery.md) 与
+[进程强制终止验证](../plans/m30-memory-acceptance.md#history-settled-memory-process-crash)。
 
 cancel_work 先向 Runtime 提交取消，再撤销记忆绑定；close 封闭 owner 探针并撤销
 本协调层绑定。直接 Runtime 接管也会通过任务 epoch 使请求候选失效，但宿主仍须
