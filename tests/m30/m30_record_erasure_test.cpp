@@ -251,6 +251,11 @@ int erases_only_the_bound_version_and_recovers_the_receipt() {
                held.error().domain_code == static_cast<int>(MemoryDomainCode::ErasurePending));
     const auto held_usage = store.value()->memory_usage(scope, added.proposed.id, 2);
     MIRA_CHECK(!held_usage && held_usage.error().domain_code == held.error().domain_code);
+    auto value_context = make_control_context();
+    value_context.deadline = std::chrono::steady_clock::now() + 5s;
+    const auto held_value = store.value()->memory_value(scope, added.proposed.id, 2, value_context,
+                                                        [] { return true; });
+    MIRA_CHECK(!held_value && held_value.error().domain_code == held.error().domain_code);
     MIRA_CHECK(store.value()->record_memory_use(use).value().skipped == 1);
     MIRA_CHECK(store.value()->get(outsider.proposed.id, other).value().has_value());
     MIRA_CHECK(!store.value()->compact(scope));
@@ -384,7 +389,7 @@ int durable_usage_is_deduplicated_and_follows_the_source() {
     return 0;
 }
 
-int revocation_rolls_back_admitted_use_before_commit() {
+int value_access_rechecks_authorization() {
     MemoryAgentFixture fixture;
     const auto scope = memory_user_scope(fixture.principal);
     const auto mutation = add(scope, "answer.style=concise");
@@ -420,6 +425,25 @@ int revocation_rolls_back_admitted_use_before_commit() {
     const auto after = fixture.memory->memory_usage(scope, record, version);
     MIRA_CHECK(after && after.value() && after.value()->use_count == 1 &&
                after.value()->last_used == receipt.used_at);
+    for (const auto candidate : {version, version + 1}) {
+        checks = 0;
+        const auto withheld = fixture.memory->memory_value(scope, record, candidate, context,
+                                                           [&] { return ++checks == 1; });
+        MIRA_CHECK(!withheld && withheld.error().code == ErrorCode::PermissionDenied &&
+                   checks == 2);
+    }
+    cancelled = false;
+    const auto stopped_read =
+        fixture.memory->memory_value(scope, record, version, stopped_context, [&] {
+            cancelled = true;
+            return true;
+        });
+    MIRA_CHECK(!stopped_read && stopped_read.error().code == ErrorCode::Cancelled);
+    auto expired_context = context;
+    expired_context.deadline = std::chrono::steady_clock::now() - 1ms;
+    const auto expired =
+        fixture.memory->memory_value(scope, record, version, expired_context, [] { return true; });
+    MIRA_CHECK(!expired && expired.error().code == ErrorCode::DeadlineExceeded);
     return 0;
 }
 } // namespace
@@ -432,7 +456,7 @@ int main() try {
         return erasure;
     if (const int usage = durable_usage_is_deduplicated_and_follows_the_source(); usage != 0)
         return usage;
-    return revocation_rolls_back_admitted_use_before_commit();
+    return value_access_rechecks_authorization();
 } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';
     return 1;

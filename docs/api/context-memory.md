@@ -186,7 +186,7 @@ M36 补齐两个 Loop 共用的 Gateway 最终准入，以及宿主记忆服务�
   读快照返回可选的确认值及其来源、使用次数与最近使用时间。确认值为空表示缺少证据支持的
   评估，数值 `0` 是有效确认。世界事实使用[验证事件入口](durable-memory-host.md#确认世界事实的重要性)
   的 `EventId`，schema 1.13 另支持[显式偏好意图](memory-agent.md#显式确认偏好重要性)的
-  `ControlIngressId`。
+  `ControlIngressId`。交互宿主使用协调层的[当前工作授权读取](memory-agent.md#模型实际使用的记忆版本)。
 - **存储范围擦除**（SQLite schema 1.14）：`erase_scope()` 为已授权 User 或 Session 范围
   持久登记操作、关闭待擦除范围并返回可重放的原计数。见
   [整范围擦除回执](durable-memory-host.md#整范围擦除回执)。

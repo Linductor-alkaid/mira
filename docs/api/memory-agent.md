@@ -88,6 +88,13 @@ gateway.set_memory_use_sink(remember_use);
 [宿主示例](../../examples/memory_agent_host_consumer.cpp)和
 [DEC-209](../decisions/DEC-209-authorized-memory-use-recording.md)。
 
+宿主在 Executor 有限作业内用
+`coordinator.read_memory_value(principal, scope, record, version, operation)`
+读取精确版本的使用次数、最近使用时间、可选的确认重要性和证据。调用须携带当前工作和
+截止时间，范围须属于其召回白名单。有效版本尚未使用时返回零次，找不到该精确版本时返回
+空。撤权、取消、超时和擦除挂起通过错误返回。见
+[DEC-210](../decisions/DEC-210-authorized-memory-value-reading.md)。
+
 ### 召回分组与记录
 
 宿主可在构造服务前配置召回组。每组独立按 kinds 查询并形成一个候选，组序即供给顺序。
@@ -518,7 +525,7 @@ if (prepared && prepared.value()) {
 
 两步均使用 Executor 有限作业和带截止时间的当前工作。当前输入、目标版本和授权在提交
 时复核。同一请求成功重投会返回幂等回执，同版本已有其他确认时返回 `AlreadyExists`。
-`memory_value` 将持久的用户输入出处放在
+`read_memory_value` 将持久的用户输入出处放在
 `input_source`。确认值供记忆价值策略消费，偏好召回的参考性质沿 DEC-185。见
 [DEC-189](../decisions/DEC-189-explicit-preference-importance.md)。
 

@@ -582,6 +582,23 @@ struct MemoryUseWriteResult final {
     std::size_t skipped = 0;
 };
 
+struct MemoryUsage final {
+    std::uint64_t use_count = 0;
+    std::optional<WallTimePoint> last_used;
+};
+
+struct ConfirmedMemoryImportance final {
+    double value = 0.0;
+    // World verification provides an event; explicit user confirmation an ingress.
+    EventId evidence;
+    std::optional<ControlIngressId> input_source{};
+};
+
+struct MemoryValueSignals final {
+    MemoryUsage usage;
+    std::optional<ConfirmedMemoryImportance> importance;
+};
+
 // Durable long-term memory surface. Mirroring ICheckpointStore, operations
 // are synchronous facades; implementations run their work on Executor-managed
 // store workers (M4-16 supervises routing and shutdown).
@@ -666,6 +683,17 @@ class IMemory {
         error.code = ErrorCode::UnsupportedCapability;
         error.domain = "mira.memory";
         error.safe_message = "authorized memory usage recording is unavailable";
+        return error;
+    }
+    // Reads the exact current version. Keep the caller's frame pinned while
+    // checking authorization before reading and before returning the snapshot.
+    [[nodiscard]] virtual Result<std::optional<MemoryValueSignals>>
+    memory_value(const MemoryScope &, MemoryId, std::uint64_t, const OperationContext &,
+                 const std::function<bool()> &) const {
+        Error error;
+        error.code = ErrorCode::UnsupportedCapability;
+        error.domain = "mira.memory";
+        error.safe_message = "authorized memory value reading is unavailable";
         return error;
     }
 };

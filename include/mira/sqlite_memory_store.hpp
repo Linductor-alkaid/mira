@@ -103,23 +103,6 @@ struct SqliteMemoryCapacitySnapshot final {
     std::uint64_t peak_admitted_file_bytes = 0;
 };
 
-struct MemoryUsage final {
-    std::uint64_t use_count = 0;
-    std::optional<WallTimePoint> last_used;
-};
-
-struct ConfirmedMemoryImportance final {
-    double value = 0.0;
-    // World verification provides an event; explicit user confirmation an ingress.
-    EventId evidence;
-    std::optional<ControlIngressId> input_source{};
-};
-
-struct MemoryValueSignals final {
-    MemoryUsage usage;
-    std::optional<ConfirmedMemoryImportance> importance;
-};
-
 // IMemory over SQLite/WAL. One Executor blocking-I/O worker owns the single
 // connection (single writer, bounded admission); FTS5 carries the lexical
 // leg — words and single characters are indexed, a query matches them with
@@ -188,6 +171,9 @@ class SqliteMemoryStore final : public IMemory,
     // DEC-188: read both signals in one snapshot of a currently authorized version.
     [[nodiscard]] Result<std::optional<MemoryValueSignals>>
     memory_value(const MemoryScope &scope, MemoryId record, std::uint64_t version) const;
+    [[nodiscard]] Result<std::optional<MemoryValueSignals>>
+    memory_value(const MemoryScope &, MemoryId, std::uint64_t, const OperationContext &,
+                 const std::function<bool()> &) const override;
 
     // Exact address lookup with a freshness result. No record is supplied
     // when a current fact cannot be established.
@@ -225,6 +211,9 @@ class SqliteMemoryStore final : public IMemory,
     [[nodiscard]] Result<SqliteMemoryCapacitySnapshot> capacity_snapshot() const;
 
   private:
+    [[nodiscard]] Result<std::optional<MemoryValueSignals>>
+    read_memory_value(const MemoryScope &, MemoryId, std::uint64_t, const OperationContext *,
+                      const std::function<bool()> &) const;
     [[nodiscard]] Result<MemoryUseWriteResult> write_memory_use(const MemoryUseReceipt &,
                                                                 const OperationContext *,
                                                                 const std::function<bool()> &);

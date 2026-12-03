@@ -961,6 +961,17 @@ int confirms_preference_importance_for_the_prepared_input_and_version() {
     const auto replay = confirm(host.principal, intent);
     MIRA_CHECK(replay && replay.value().idempotent_replay);
 
+    const auto value = host.storage.executor
+                           .submit_auto([&] {
+                               return host.coordinator->read_memory_value(
+                                   input_only, scope, intent.record, intent.version, context());
+                           })
+                           .get();
+    MIRA_CHECK(value && value.value() && value.value()->usage.use_count == 0 &&
+               !value.value()->usage.last_used && value.value()->importance &&
+               value.value()->importance->value == intent.value &&
+               value.value()->importance->input_source == intent.input_source);
+
     SqliteMemoryStoreOptions options;
     options.path = host.storage.root / "memory.db";
     options.read_only_diagnostic = true;

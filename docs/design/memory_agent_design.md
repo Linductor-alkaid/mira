@@ -260,6 +260,9 @@ continuation_source 返回有界状态报告；父 Loop 拟结束时在自身受
 以及正常会话 Gateway 对已装载记录版本的持久使用计数。
 计数入账可绑定仍然有效的工作和范围，存储提交前再次核对授权。见
 [DEC-209](../decisions/DEC-209-authorized-memory-use-recording.md)。
+协调层的价值读取沿用同一工作授权，限定于当前召回白名单下的精确版本。SQLite 在同一
+快照读取计数和确认值，并在返回结果前复核授权、取消和期限。待擦除范围及已失效工作
+均不能读取价值信号。见 [DEC-210](../decisions/DEC-210-authorized-memory-value-reading.md)。
 目标平台、真实模型语义质量、长期资源增长与同 scope 删除后重新接纳仍需后续验证。
 
 ## 长期偏好的显式确认边界（DEC-109）

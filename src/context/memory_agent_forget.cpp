@@ -216,6 +216,19 @@ MemoryAgentService::confirm_preference_importance(const PrincipalContext &princi
     return error(ErrorCode::Unavailable, "preference importance confirmation failed");
 }
 
+const MemoryWorkBinding *MemoryAgentService::State::authorized_value_work(
+    const PrincipalContext &principal, const OperationContext &operation,
+    const std::function<bool()> &principal_current) const {
+    const auto found = works.find(operation.task);
+    if (!initialized || closing || found == works.end() || !found->second.active ||
+        found->second.revoked || found->second.input_pending ||
+        !memory_agent_support::same_owner(operation, found->second.binding.work) ||
+        !owner(found->second.binding.principal, principal) || !principal_current() ||
+        !memory_agent_support::request_current(found->second.binding))
+        return nullptr;
+    return &found->second.binding;
+}
+
 Result<MemoryUseWriteResult> MemoryAgentService::record_admitted_memory_use(
     const PrincipalContext &principal, const MemoryUseReceipt &receipt,
     const OperationContext &operation, const std::function<bool()> &principal_current) try {
@@ -229,19 +242,9 @@ Result<MemoryUseWriteResult> MemoryAgentService::record_admitted_memory_use(
     auto &s = *state_;
     const std::lock_guard lifecycle(s.close_mutex);
     const std::lock_guard serialize(s.commit_mutex);
-    const auto authorized_work = [&]() -> const MemoryWorkBinding * {
-        const auto found = s.works.find(receipt.task);
-        if (!s.initialized || s.closing || found == s.works.end() || !found->second.active ||
-            found->second.revoked || found->second.input_pending ||
-            !memory_agent_support::same_owner(operation, found->second.binding.work) ||
-            !owner(found->second.binding.principal, principal) || !principal_current() ||
-            !memory_agent_support::request_current(found->second.binding))
-            return nullptr;
-        return &found->second.binding;
-    };
     {
         const std::lock_guard lock(s.mutex);
-        const auto *binding = authorized_work();
+        const auto *binding = s.authorized_value_work(principal, operation, principal_current);
         if (!binding)
             return error(ErrorCode::PermissionDenied, "memory usage authorization is unavailable");
         for (const auto &ref : receipt.records) {
@@ -259,10 +262,42 @@ Result<MemoryUseWriteResult> MemoryAgentService::record_admitted_memory_use(
     }
     return s.memory->record_memory_use(receipt, operation, [&] {
         const std::lock_guard lock(s.mutex);
-        return authorized_work() != nullptr;
+        return s.authorized_value_work(principal, operation, principal_current) != nullptr;
     });
 } catch (...) {
     return error(ErrorCode::Unavailable, "memory usage recording failed");
+}
+
+Result<std::optional<MemoryValueSignals>>
+MemoryAgentService::read_memory_value(const PrincipalContext &principal, const MemoryScope &scope,
+                                      MemoryId record, std::uint64_t version,
+                                      const OperationContext &operation,
+                                      const std::function<bool()> &principal_current) const try {
+    if (!operation.deadline || operation.task.is_nil() || operation.session.is_nil())
+        return error(ErrorCode::InvalidArgument, "memory value reading requires current work");
+    if (auto active = check_operation(operation); !active)
+        return active.error();
+
+    auto &s = *state_;
+    const std::lock_guard lifecycle(s.close_mutex);
+    const std::lock_guard serialize(s.commit_mutex);
+    const auto key = memory_agent_support::scope_key(scope);
+    {
+        const std::lock_guard lock(s.mutex);
+        const auto *binding = s.authorized_value_work(principal, operation, principal_current);
+        if (!binding || std::ranges::find(binding->scopes, scope) == binding->scopes.end() ||
+            s.blocked_scopes.contains(key))
+            return error(ErrorCode::PermissionDenied, "memory value authorization is unavailable");
+        if (s.record_forget_holds.contains(key))
+            return make_memory_error(MemoryDomainCode::ErasurePending,
+                                     "memory value scope is awaiting record forget");
+    }
+    return s.memory->memory_value(scope, record, version, operation, [&] {
+        const std::lock_guard lock(s.mutex);
+        return s.authorized_value_work(principal, operation, principal_current) != nullptr;
+    });
+} catch (...) {
+    return error(ErrorCode::Unavailable, "memory value reading failed");
 }
 
 Result<MemoryRecordForgetState>

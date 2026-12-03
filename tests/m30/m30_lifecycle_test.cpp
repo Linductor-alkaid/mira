@@ -131,6 +131,35 @@ int main() try {
     const auto duplicate_use = persist(host.principal, admitted_use, use_context);
     MIRA_CHECK(duplicate_use && duplicate_use.value().duplicates == 1 &&
                duplicate_use.value().recorded == 0);
+    const auto read_value = [&](const PrincipalContext &principal, const MemoryScope &scope,
+                                std::uint64_t version, const OperationContext &context) {
+        return host.storage.executor
+            .submit_auto([&] {
+                return host.coordinator->read_memory_value(principal, scope, record.id, version,
+                                                           context);
+            })
+            .get();
+    };
+    const auto value = read_value(host.principal, record.scope, record.version, use_context);
+    MIRA_CHECK(value && value.value() && value.value()->usage.use_count == 1 &&
+               value.value()->usage.last_used == admitted_use.used_at &&
+               !value.value()->importance);
+    const auto wrong_version =
+        read_value(host.principal, record.scope, record.version + 1, use_context);
+    MIRA_CHECK(wrong_version && !wrong_version.value());
+    const auto other_scope_in_work =
+        read_value(host.principal, memory_session_scope(host.principal, *first.value().session_id),
+                   record.version, use_context);
+    MIRA_CHECK(other_scope_in_work && !other_scope_in_work.value());
+    const auto denied_scope =
+        read_value(host.principal, memory_user_scope(other), record.version, use_context);
+    MIRA_CHECK(!denied_scope && denied_scope.error().code == ErrorCode::PermissionDenied);
+    const auto denied_owner = read_value(other, record.scope, record.version, use_context);
+    MIRA_CHECK(!denied_owner && denied_owner.error().code == ErrorCode::PermissionDenied);
+    const auto denied_grant = read_value(revoked, record.scope, record.version, use_context);
+    MIRA_CHECK(!denied_grant && denied_grant.error().code == ErrorCode::PermissionDenied);
+    const auto stale_epoch = read_value(host.principal, record.scope, record.version, wrong_epoch);
+    MIRA_CHECK(!stale_epoch && stale_epoch.error().code == ErrorCode::PermissionDenied);
 
     auto correction = host.input("correction", "volume=30");
     correction.target_task = task;
@@ -167,6 +196,9 @@ int main() try {
     MIRA_CHECK(!before_takeover.value().current() && !before_takeover.value().refreshable());
     const auto late_use = persist(host.principal, admitted_use, memory_context(old_spec));
     MIRA_CHECK(!late_use && late_use.error().code == ErrorCode::PermissionDenied);
+    const auto late_read =
+        read_value(host.principal, record.scope, record.version, memory_context(old_spec));
+    MIRA_CHECK(!late_read && late_read.error().code == ErrorCode::PermissionDenied);
     const auto stable_use =
         host.storage.memory->memory_usage(record.scope, record.id, record.version);
     MIRA_CHECK(stable_use && stable_use.value() && stable_use.value()->use_count == 1);

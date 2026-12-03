@@ -247,6 +247,20 @@ InteractionCoordinator::record_admitted_memory_use(const PrincipalContext &princ
         });
 }
 
+Result<std::optional<MemoryValueSignals>> InteractionCoordinator::read_memory_value(
+    const PrincipalContext &principal, const MemoryScope &scope, MemoryId record,
+    std::uint64_t version, const OperationContext &operation) const {
+    const auto service = impl_->memory_intent_owner(principal);
+    if (!service)
+        return service.error();
+    return service.value()->read_memory_value(
+        principal, scope, record, version, operation,
+        [alive = impl_->memory_alive, &config = impl_->config, &principal] {
+            return alive->load(std::memory_order_acquire) &&
+                   interaction_support::permitted(principal, config);
+        });
+}
+
 Result<std::optional<MemoryIntentTarget>>
 InteractionCoordinator::resolve_memory_target(const PrincipalContext &principal,
                                               const MemoryTargetSelector &selector,

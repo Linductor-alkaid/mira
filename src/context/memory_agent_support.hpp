@@ -143,6 +143,10 @@ struct MemoryAgentService::State final : std::enable_shared_from_this<State> {
     [[nodiscard]] Result<bool> restore_scope_forget(const EventEnvelope &);
     [[nodiscard]] Result<void> block_scope(const MemoryScope &);
     [[nodiscard]] bool scope_forget_owns(std::string_view) const;
+    // mutex held
+    [[nodiscard]] const MemoryWorkBinding *
+    authorized_value_work(const PrincipalContext &, const OperationContext &,
+                          const std::function<bool()> &) const;
     [[nodiscard]] Result<MemoryWorkBinding> record_intent_binding(const PrincipalContext &,
                                                                   const MemoryScope &,
                                                                   const OperationContext &) const;

@@ -1,7 +1,7 @@
 # M30 验收与验证记录
 
 > 状态：In Progress
-> 更新日期：2026-12-02
+> 更新日期：2026-12-03
 > 负责人：Mira Maintainers
 > 所属计划：[M30 长期记忆接入](m30-long-term-memory-integration.md)
 > 验收依据：[DEC-070](../decisions/DEC-070-long-term-memory-behavior-contract.md) 与
@@ -44,7 +44,7 @@
 | 偏好提案准备与当前输入复核 | M30-05 已交付部分 | [按已接纳原文准备意图](#history-evidenced-preference-input)、[首次提交核对正文和目标版本](#history-prepared-preference-evidence)、[第一人称自述](#history-first-person-preference-evidence)、[第一人称自述偏好变化](#history-first-person-preference-change)、[宿主解释的原文证据](#history-interpreted-preference)、[模型解释接线](#history-model-preference-interpretation) |
 | 偏好召回的归属、参考语义与字节接纳 | M30-05 已交付部分 | [带归属的偏好参考](#history-advisory-preference-recall)、[模型提案到参考宿主召回](#history-preference-host-loop) |
 | 实际进入获准模型请求的记忆版本及持久计数 | M30-06 已交付部分 | [记忆使用回执](#history-admitted-memory-use)、[使用计数](#history-durable-memory-usage)、[当前工作授权入账](#history-authorized-memory-use) |
-| 证据确认的记忆重要性与使用信号联合读取 | M30-06 验证事实和显式用户意图入口 | [世界事实重要性](#history-verified-world-importance)、[显式偏好重要性](#history-explicit-preference-importance) |
+| 证据确认的记忆重要性与使用信号联合读取 | M30-06 验证事实、显式用户意图及当前工作授权读取 | [世界事实重要性](#history-verified-world-importance)、[显式偏好重要性](#history-explicit-preference-importance)、[当前工作授权读取](#history-authorized-memory-value) |
 | 六类候选批处理及回执 | M30-03 | [统一批处理](#history-recording-batches)、[六类写入处置](#history-recording-receipts)、[逐行校验证据](#history-record-candidate-evidence) |
 | 六类契约、人格目录、事件切片及会话资产索引 | M30-10 / M30-11 / M30-12 / M30-17 | [六类与人格](#history-systems)、[事件切片](#history-event-slices)、[持久会话片段](#history-conversation-index) |
 | 从已记录原文提出人格建议 | M30-03 接通宿主待审接收器 | [人格候选交付](#history-persona-suggestions) |
@@ -79,7 +79,7 @@
 | 当前分支的完整远端 CI，包括 Windows/MSVC、Android/NDK 及仓库指定 sanitizer 组合 | Mira Maintainers | 推送被测提交并触发完整平台矩阵，保存同一 head 的 CI run 与平台结果。早期偏好主干 CI 只覆盖其被测版本 |
 | 社交账号推断、多方指代和生产事件触发 | Mira Maintainers、Mirage 宿主集成者 | 使用 QQ/B 站合成双来源和生产 Adapter 场景验收 M30-36，覆盖多方群聊、同人多账号、同名不同人、反证纠正、跨环境隔离与擦除 |
 | 技能、世界事实和目标的真实宿主联动 | Mira Maintainers、宿主集成者 | 接通生产授权及技能目录后补 M30-16 的宿主和真实环境验证。验证世界事实过期重观，并在 M30-37 检查漏触发、重复、取消、纠正、兑现和进程退出恢复 |
-| 价值信号进入容量策略 | Mira Maintainers、宿主集成者 | 参考宿主已覆盖实际使用计数、验证事实及显式偏好意图。生产宿主消费回执与确认值并补跑重放、撤权和联合擦除，M31 验证容量策略读取 |
+| 价值信号进入容量策略 | Mira Maintainers、宿主集成者 | 参考宿主已覆盖实际使用计数、验证事实、显式偏好意图及当前工作授权读取。生产宿主消费回执与确认值并补跑重放、撤权和联合擦除，M31 验证容量策略读取 |
 | 真实模型的提取、巩固、召回质量及长会话稳定性 | Mira Maintainers、宿主集成者 | 固定端点、模型、测试语料与真实工作负载，提交可复跑的准确率、延迟及稳定性结果 |
 | 自动记忆生命周期与宿主擦除 | Mira Maintainers、宿主集成者 | M30-05 接通宿主独立控制路径并复跑实际对话与授权。M30-09 接通新世代后复跑来源回灌。M31 验收自动衰退、保留、归档、容量回收与擦除屏障 |
 
@@ -886,6 +886,35 @@ ctest --test-dir build/asan -j 3 --output-on-failure \
 
 Mira Maintainers 与宿主集成者在生产宿主接通当前主体与原回执的交接后，按第 3 节补跑
 实际端点、撤权投递与目标平台。M31 消费的保留与淘汰策略继续在各自计划验收。
+
+<a id="history-authorized-memory-value"></a>
+
+### 2026-12-03 当前工作授权下的记忆价值读取
+
+以 `d3142cf` 加本增量验证 M30-06，依据
+[DEC-210](../decisions/DEC-210-authorized-memory-value-reading.md)。
+参考宿主从协调层读取 Gateway 回执入账后的同版本计数及时间。
+`mira_m30_lifecycle_test` 验证工作归属、授权范围、版本不匹配、权限撤回和接管。
+`mira_m30_preference_intent_test` 通过同一读取取得已确认的重要性及输入证据，并区分
+尚未使用的零计数。`mira_m30_record_erasure_test` 验证结果返回前撤权或取消、已过期
+的期限及持久化擦除屏障。
+
+Ubuntu 24.04 x86-64、GCC 13.3。Linux Debug 全量 **222/222**，四项专项各连续复跑
+**10/10**，ASan 专项 **4/4**。变更编译单元的 clang-tidy、格式、文档、架构、
+平台边界及 SBOM 检查通过。
+
+```bash
+cmake --build build/debug --parallel 8
+ctest --test-dir build/debug -j 8 --output-on-failure
+ctest --test-dir build/debug -j 4 --output-on-failure --repeat until-fail:10 \
+  -R '^mira_(m30_(lifecycle|record_erasure|preference_intent)|memory_agent_host_consumer)_test$'
+cmake --build build/asan --target mira_m30_lifecycle_test mira_m30_record_erasure_test mira_m30_preference_intent_test mira_memory_agent_host_consumer --parallel 4
+ctest --test-dir build/asan -j 4 --output-on-failure \
+  -R '^mira_(m30_(lifecycle|record_erasure|preference_intent)|memory_agent_host_consumer)_test$'
+```
+
+生产宿主撤权投递、实际回执重放和目标平台仍由 Mira Maintainers 与宿主集成者按第 3 节
+补跑。M31 在容量策略验收中验证可信存储所有者读取。
 
 ## 4. 历史验收记录
 

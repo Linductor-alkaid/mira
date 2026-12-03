@@ -3316,32 +3316,69 @@ SqliteMemoryStore::record_preference_importance(const PreferenceImportanceWrite 
 Result<std::optional<MemoryValueSignals>>
 SqliteMemoryStore::memory_value(const MemoryScope &scope, MemoryId record,
                                 std::uint64_t version) const {
+    return read_memory_value(scope, record, version, nullptr, {});
+}
+
+Result<std::optional<MemoryValueSignals>>
+SqliteMemoryStore::memory_value(const MemoryScope &scope, MemoryId record, std::uint64_t version,
+                                const OperationContext &operation,
+                                const std::function<bool()> &current) const {
+    if (!operation.deadline || !current)
+        return store_error(ErrorCode::InvalidArgument, "memory value requires bounded access");
+    return read_memory_value(scope, record, version, &operation, current);
+}
+
+Result<std::optional<MemoryValueSignals>>
+SqliteMemoryStore::read_memory_value(const MemoryScope &scope, MemoryId record,
+                                     std::uint64_t version, const OperationContext *operation,
+                                     const std::function<bool()> &current) const {
     if (record.is_nil() || !storage::memory_usage::valid_version(version))
         return store_error(ErrorCode::InvalidArgument, "invalid memory value address");
+    const auto context = operation ? std::optional{*operation} : std::nullopt;
     return impl_->run<std::optional<MemoryValueSignals>>(
-        [scope, record, version](sqlite3 *db) -> Result<std::optional<MemoryValueSignals>> {
+        [scope, record, version, context,
+         current](sqlite3 *db) -> Result<std::optional<MemoryValueSignals>> {
+            const auto authorize = [&]() -> Result<void> {
+                if (!context)
+                    return {};
+                if (context->cancelled())
+                    return store_error(ErrorCode::Cancelled, "memory value reading was cancelled");
+                if (context->expired(Timestamp::now()))
+                    return store_error(ErrorCode::DeadlineExceeded, "memory value reading expired");
+                if (!current())
+                    return store_error(ErrorCode::PermissionDenied,
+                                       "memory value authorization is unavailable");
+                return {};
+            };
+            if (auto allowed = authorize(); !allowed)
+                return allowed.error();
             Transaction snapshot(db, Transaction::Mode::ReadSnapshot);
             if (!snapshot.valid())
                 return store_error(ErrorCode::Unavailable, "memory value snapshot unavailable");
             const auto id = record.to_string();
-            const auto current = storage::memory_usage::current_version(
+            const auto live = storage::memory_usage::current_version(
                 db, id, version, wall_nanos(std::chrono::system_clock::now()));
-            if (!current)
-                return current.error();
-            if (!current.value() || current.value()->scope != scope)
-                return std::optional<MemoryValueSignals>{};
-            if (auto held = Impl::check_scope_holds(db, scope, scope_key_of(scope)); !held)
-                return held.error();
-            auto usage = storage::memory_usage::read(db, id, version);
-            if (!usage)
-                return usage.error();
-            auto importance = storage::memory_usage::read_importance(db, id, version);
-            if (!importance)
-                return importance.error();
+            if (!live)
+                return live.error();
+            std::optional<MemoryValueSignals> result;
+            if (live.value() && live.value()->scope == scope) {
+                if (auto held = Impl::check_scope_holds(db, scope, scope_key_of(scope)); !held)
+                    return held.error();
+                auto usage = storage::memory_usage::read(db, id, version);
+                if (!usage)
+                    return usage.error();
+                auto importance = storage::memory_usage::read_importance(db, id, version);
+                if (!importance)
+                    return importance.error();
+                result = MemoryValueSignals{usage.value(), std::move(importance).value()};
+            }
             if (auto closed = snapshot.commit(); !closed)
                 return closed.error();
-            return std::optional{MemoryValueSignals{usage.value(), std::move(importance).value()}};
-        });
+            if (auto allowed = authorize(); !allowed)
+                return allowed.error();
+            return result;
+        },
+        operation ? StoreChannel::Timeout::HoldStarted : StoreChannel::Timeout::Return);
 }
 
 Result<Id128> SqliteMemoryStore::social_erasure_store_id() {

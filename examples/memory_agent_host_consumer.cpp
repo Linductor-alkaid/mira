@@ -446,16 +446,22 @@ bool run(kairo::Executor &executor, const std::filesystem::path &root) {
         return false;
     const auto *reference = std::get_if<TextPart>(&advisory->content.front());
     const auto persisted = record_use(*pending_use, later_spec.value());
-    const auto preference_usage = memory->memory_usage(scope, applied.record, applied.new_version);
+    const auto preference_value = executor
+                                      .submit_auto([&] {
+                                          return coordinator.read_memory_value(
+                                              principal, scope, applied.record, applied.new_version,
+                                              context_for(later_spec.value()));
+                                      })
+                                      .get();
     const bool preference_ok =
         reference && reference->text.find(R"("use":"advisory")") != std::string::npos &&
         reference->text.find(R"("applies_to":"current-user")") != std::string::npos &&
         reference->text.find("answer.language=中文") != std::string::npos &&
         text(request).find(requirement) != std::string::npos &&
         text(request).find(report_text) == std::string::npos && persisted &&
-        persisted.value().recorded == 1 && preference_usage && preference_usage.value() &&
-        preference_usage.value()->use_count == 1 &&
-        preference_usage.value()->last_used == pending_use->used_at &&
+        persisted.value().recorded == 1 && preference_value && preference_value.value() &&
+        preference_value.value()->usage.use_count == 1 &&
+        preference_value.value()->usage.last_used == pending_use->used_at &&
         environment->executed_inputs().empty();
     const auto coordinator_closed = coordinator.close();
     const auto service_closed = service->close();
