@@ -387,6 +387,8 @@ M29 的本地验收与剩余 CI/平台条件见[里程碑计划](../plans/m29-in
 本接口不承诺跨崩溃 exactly-once 消费，也不重放外部动作。Artifact 长期保留/擦除、跨主体
 容量与遗忘归 M31；长期记忆自动生命周期归 M30；真实模型语义质量和真实设备验证单独取证。
 
+<a id="m30-memory-lifecycle"></a>
+
 ## M30：显式启用记忆生命周期
 
 宿主先创建共享 MemoryAgentService，然后在 initialize 前调用
@@ -425,8 +427,23 @@ MemoryAgentHandle，必须消费 `job.result`；提交成功不代表召回或�
 首次 record_settlement 自动 retire，再提出一次 Session scope Record；不伪造
 TaskFactVerified，也不把普通聊天提及当作事实。Preference 审批仍由已有管线处理，
 重复结算不重复触发。若旧作业取消尚未收尾、容量/Executor 拒绝或服务异常，错误
-保留在 status 或 future 中，已成功投递的输入/已结算记录不因此回滚或重投。宿主
-决定何时显式重试 Record、处理 more_pending 或重新召回，不存在无限后台补偿。
+保留在 status 或 future 中，已成功投递的输入及已结算记录继续生效。
+
+宿主可以在当前工作的 Record 报告 `more_pending` 或遇到可恢复错误时续跑。提供原
+Task、Session 和任务世代，以及当前身份、期限和可选的合作式取消探针。
+
+```cpp
+auto continued = coordinator.continue_settled_memory(principal, operation);
+if (continued) {
+    // 在宿主管理的作业中消费 continued.value().result。
+}
+```
+
+在途批次返回同一作业句柄，沿用该批次的期限和取消探针。已有可用的完整结果时复用
+原句柄。续跑沿原 Session scope 和已保存的 Record 水位与快照。输入仍未对账、归属
+不符、工作撤销或擦除封闭时返回错误。
+此入口适用于仍绑定的结算工作。见
+[DEC-211](../decisions/DEC-211-settled-memory-record-continuation.md)。
 
 cancel_work 先向 Runtime 提交取消，再撤销记忆绑定；close 封闭 owner 探针并撤销
 本协调层绑定。直接 Runtime 接管也会通过任务 epoch 使请求候选失效，但宿主仍须

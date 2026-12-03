@@ -4,6 +4,8 @@
 #include <mira/memory_recording_report.hpp>
 
 #include <algorithm>
+#include <exception>
+#include <future>
 
 using namespace mira;
 using namespace mira::testing;
@@ -166,6 +168,136 @@ int settlement_drains_the_fixed_event_snapshot() {
     MemoryQuery query;
     query.scopes = binding.scopes;
     MIRA_CHECK(host.storage.memory->query(query).value().records.size() == 3);
+    return 0;
+}
+
+int settlement_continues_after_the_page_cap() {
+    MemoryAgentConfig config;
+    config.max_events = 1;
+    config.durable_record_pages = true;
+    InteractionMemoryFixture host({}, config);
+    const auto input = host.coordinator->submit_input(host.input("bounded-record"));
+    MIRA_CHECK(input && input.value().task_id);
+    const auto task = *input.value().task_id;
+    const auto binding = host.binding(input.value());
+    const auto context = memory_context(binding.work);
+    MIRA_CHECK(host.coordinator->register_sink(task, std::make_shared<m28::RecordingSink>()));
+    MIRA_CHECK(host.finish(task));
+    const auto unsettled = host.coordinator->continue_settled_memory(host.principal, context);
+    MIRA_CHECK(!unsettled && unsettled.error().code == ErrorCode::InvalidState);
+    for (std::size_t i = 0; i < kMaxRecordPagesPerJob + 2; ++i)
+        MIRA_CHECK(host.storage.fact(binding, "fact-" + std::to_string(i), "observed"));
+    MIRA_CHECK(host.coordinator->record_settlement("bounded-record", TaskState::Completed));
+    const auto first = host.finish(task);
+    MIRA_CHECK(first && first.value().more_pending &&
+               first.value().record_pages.size() == kMaxRecordPagesPerJob);
+    MIRA_CHECK(host.storage.fact(binding, "late", "outside the settled snapshot"));
+
+    auto foreign = host.principal;
+    foreign.user_id = UserId::generate();
+    const auto unauthorized = host.coordinator->continue_settled_memory(foreign, context);
+    MIRA_CHECK(!unauthorized && unauthorized.error().code == ErrorCode::PermissionDenied);
+    auto revoked = host.principal;
+    revoked.grants.clear();
+    const auto denied = host.coordinator->continue_settled_memory(revoked, context);
+    MIRA_CHECK(!denied && denied.error().code == ErrorCode::PermissionDenied);
+    auto stale = context;
+    ++stale.task_epoch;
+    const auto stale_epoch = host.coordinator->continue_settled_memory(host.principal, stale);
+    MIRA_CHECK(!stale_epoch && stale_epoch.error().code == ErrorCode::PermissionDenied);
+    auto expired = context;
+    expired.deadline = std::chrono::steady_clock::now() - 1ms;
+    const auto timed_out = host.coordinator->continue_settled_memory(host.principal, expired);
+    MIRA_CHECK(!timed_out && timed_out.error().code == ErrorCode::DeadlineExceeded);
+
+    MIRA_CHECK(host.service->reap());
+    const auto second = host.coordinator->continue_settled_memory(host.principal, context);
+    MIRA_CHECK(second && second.value().operation != first.value().operation);
+    const auto result = host.finish(task);
+    MIRA_CHECK(result && !result.value().more_pending &&
+               result.value().consolidation.count_of(CandidateDisposition::Applied) == 2 &&
+               !result.value().record_pages.empty() &&
+               result.value().record_pages.front().after == first.value().through_event_sequence);
+    const auto replay = host.coordinator->continue_settled_memory(host.principal, context);
+    MIRA_CHECK(replay && replay.value().operation == second.value().operation);
+    MemoryQuery query;
+    query.scopes = binding.scopes;
+    for (std::size_t i = 0; i < kMaxRecordPagesPerJob + 2; ++i) {
+        query.claim_key = "fact-" + std::to_string(i);
+        const auto recorded = host.storage.memory->query(query);
+        MIRA_CHECK(recorded && recorded.value().records.size() == 1 &&
+                   recorded.value().records.front().version == 1);
+    }
+    query.claim_key = "late";
+    MIRA_CHECK(host.storage.memory->query(query).value().records.empty());
+    MIRA_CHECK(host.service->erase_scope(binding.scopes.front()));
+    const auto erased = host.coordinator->continue_settled_memory(host.principal, context);
+    MIRA_CHECK(!erased && erased.error().code == ErrorCode::InvalidState);
+    return 0;
+}
+
+int settlement_retries_the_unfinished_page() {
+    MemoryAgentConfig config;
+    config.max_events = 1;
+    config.durable_record_pages = true;
+    std::promise<void> entered, release;
+    auto active = entered.get_future();
+    auto proceed = release.get_future();
+    auto cancelled = std::make_shared<std::atomic<bool>>(false);
+    int second_attempts = 0;
+    InteractionMemoryFixture host(
+        [&](const MemoryAgentInput &input,
+            const OperationContext &) -> Result<MemoryAgentProposal> {
+            if (input.mode != MemoryAgentMode::Record || input.events.empty() ||
+                input.events.front().payload.data.find("\"second\"") == std::string::npos)
+                return MemoryAgentProposal{};
+            ++second_attempts;
+            Error failure;
+            failure.code = ErrorCode::Unavailable;
+            if (second_attempts == 1)
+                return failure;
+            if (second_attempts == 2) {
+                entered.set_value();
+                if (proceed.wait_for(3s) != std::future_status::ready)
+                    return failure;
+            }
+            return MemoryAgentProposal{};
+        },
+        config);
+    const auto input = host.coordinator->submit_input(host.input("failed-record"));
+    MIRA_CHECK(input && input.value().task_id);
+    const auto task = *input.value().task_id;
+    const auto binding = host.binding(input.value());
+    MIRA_CHECK(host.coordinator->register_sink(task, std::make_shared<m28::RecordingSink>()));
+    MIRA_CHECK(host.finish(task));
+    MIRA_CHECK(host.storage.fact(binding, "first", "a"));
+    MIRA_CHECK(host.storage.fact(binding, "second", "b"));
+    MIRA_CHECK(host.coordinator->record_settlement("failed-record", TaskState::Completed));
+    const auto failed = host.finish(task);
+    MIRA_CHECK(!failed && failed.error().code == ErrorCode::Unavailable);
+    auto context = memory_context(binding.work);
+    context.cancellation_requested = [cancelled] { return cancelled->load(); };
+    const auto running = host.coordinator->continue_settled_memory(host.principal, context);
+    MIRA_CHECK(running && active.wait_for(3s) == std::future_status::ready);
+    const auto duplicate = host.coordinator->continue_settled_memory(host.principal, context);
+    cancelled->store(true);
+    release.set_value();
+    MIRA_CHECK(duplicate && duplicate.value().operation == running.value().operation);
+    const auto stopped = host.finish(task);
+    MIRA_CHECK(!stopped && stopped.error().code == ErrorCode::Cancelled);
+    MemoryQuery query;
+    query.scopes = binding.scopes;
+    const auto partial = host.storage.memory->query(query);
+    MIRA_CHECK(partial && partial.value().records.size() == 1 &&
+               partial.value().records.front().statement == "first=a");
+
+    const auto resumed =
+        host.coordinator->continue_settled_memory(host.principal, memory_context(binding.work));
+    MIRA_CHECK(resumed && resumed.value().operation != running.value().operation);
+    const auto result = host.finish(task);
+    MIRA_CHECK(result && !result.value().more_pending &&
+               result.value().consolidation.count_of(CandidateDisposition::Applied) == 1);
+    MIRA_CHECK(host.storage.memory->query(query).value().records.size() == 2);
     return 0;
 }
 
@@ -494,12 +626,16 @@ int durable_record_preserves_an_unapproved_page() {
 
 } // namespace
 
-int main() {
+int main() try {
     if (const auto result = collects_six_recording_systems(); result != 0)
         return result;
     if (const auto result = settlement_records_memory(); result != 0)
         return result;
     if (const auto result = settlement_drains_the_fixed_event_snapshot(); result != 0)
+        return result;
+    if (const auto result = settlement_continues_after_the_page_cap(); result != 0)
+        return result;
+    if (const auto result = settlement_retries_the_unfinished_page(); result != 0)
         return result;
     if (const auto result = ordinary_conversation_settlement_records_an_episode(); result != 0)
         return result;
@@ -510,4 +646,10 @@ int main() {
     if (const auto result = durable_record_resumes_each_scope_at_its_own_snapshot(); result != 0)
         return result;
     return durable_record_preserves_an_unapproved_page();
+} catch (const std::exception &error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+} catch (...) {
+    std::cerr << "memory recording test raised an unknown exception\n";
+    return 1;
 }

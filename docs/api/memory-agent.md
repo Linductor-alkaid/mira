@@ -39,6 +39,9 @@ ModelGateway 始终执行最终 Layer 0 准入，即使没有设置 supplier；s
 
 ## 记忆操作
 
+交互宿主可通过协调层续跑已结算工作的自动 Record，复用已提交的 Session 页进度。见
+[协调层的记忆生命周期](interaction-coordinator.md#m30-memory-lifecycle)。
+
 MemoryAgentRequest 指定 Recall/Record/Compress 和目标 TaskId。OperationContext 的
 session/task/epoch 必须与 binding 一致。submit 返回 MemoryAgentHandle，必须消费
 result；调用 result(operation) 是零等待查询，空 optional 代表 pending。

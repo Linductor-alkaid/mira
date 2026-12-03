@@ -36,6 +36,7 @@ void InteractionCoordinator::Impl::stage_memory(const InputEnvelope &input,
     auto &work = memory_works[task.task_id];
     const bool acknowledged_previous = !work.status.suspended && !work.status.terminal;
     work.prepared_importance.reset();
+    work.settled_for_recording = false;
     work.status.suspended = true;
     work.status.job.reset();
     work.status.error.reset();
@@ -163,24 +164,43 @@ void InteractionCoordinator::Impl::settle_memory(TaskId task) {
                                              "memory recording awaits input reconciliation");
             return;
         }
-        if (auto reaped = memory->reap(); !reaped) {
-            work.status.error = reaped.error();
-            return;
-        }
-        MemoryAgentRequest request;
-        request.task = task;
-        request.mode = MemoryAgentMode::Record;
-        request.write_scope =
-            memory_session_scope(work.binding.principal, work.binding.work.session_id);
-        request.record_page_limit = kMaxRecordPagesPerJob;
-        auto submitted = memory->submit(std::move(request), work_context(work.binding));
-        if (submitted)
-            work.status.job = std::move(submitted).value();
-        else
-            work.status.error = submitted.error();
+        work.settled_for_recording = true;
+        (void)start_settled_memory(work, work.binding.principal, work_context(work.binding));
     } catch (...) {
         work.status.error = memory_error(ErrorCode::Unavailable, "memory record submission failed");
     }
+}
+
+Result<MemoryAgentHandle> InteractionCoordinator::Impl::start_settled_memory(
+    MemoryWork &work, const PrincipalContext &principal, OperationContext context) try {
+    if (auto reaped = memory->reap(); !reaped) {
+        work.status.error = reaped.error();
+        return reaped.error();
+    }
+    context.cancellation_requested = [alive = memory_alive, principal, authorization = config,
+                                      inherited = std::move(context.cancellation_requested)] {
+        return !alive->load(std::memory_order_acquire) ||
+               !interaction_support::permitted(principal, authorization) ||
+               (inherited && inherited());
+    };
+    MemoryAgentRequest request;
+    request.task = work.binding.work.task_id;
+    request.mode = MemoryAgentMode::Record;
+    request.write_scope =
+        memory_session_scope(work.binding.principal, work.binding.work.session_id);
+    request.record_page_limit = kMaxRecordPagesPerJob;
+    auto submitted = memory->submit(std::move(request), std::move(context));
+    if (submitted) {
+        work.status.job = submitted.value();
+        work.status.error.reset();
+    } else {
+        work.status.error = submitted.error();
+    }
+    return submitted;
+} catch (...) {
+    auto failure = memory_error(ErrorCode::Unavailable, "memory record submission failed");
+    work.status.error = failure;
+    return failure;
 }
 
 void InteractionCoordinator::Impl::revoke_memory(TaskId task) {
@@ -188,6 +208,7 @@ void InteractionCoordinator::Impl::revoke_memory(TaskId task) {
     if (!memory || found == memory_works.end())
         return;
     found->second.recent_inputs.clear();
+    found->second.settled_for_recording = false;
     auto &status = found->second.status;
     status.suspended = true;
     status.terminal = true;
@@ -220,6 +241,52 @@ InteractionCoordinator::memory_status(const PrincipalContext &principal, TaskId 
         }
     }
     return status;
+}
+
+Result<MemoryAgentHandle>
+InteractionCoordinator::continue_settled_memory(const PrincipalContext &principal,
+                                                const OperationContext &operation) {
+    const std::lock_guard serialize(impl_->submit_mutex);
+    if (!operation.deadline || operation.task.is_nil() || operation.session.is_nil())
+        return memory_error(ErrorCode::InvalidArgument,
+                            "memory record continuation requires exact work and deadline");
+    if (!impl_->initialized || impl_->stopping.load(std::memory_order_acquire) || !impl_->memory)
+        return memory_error(ErrorCode::InvalidState, "memory record continuation is unavailable");
+    const auto found = impl_->memory_works.find(operation.task);
+    if (found == impl_->memory_works.end() ||
+        !interaction_support::permitted(principal, impl_->config))
+        return memory_error(ErrorCode::PermissionDenied,
+                            "memory record continuation is unavailable");
+    auto &work = found->second;
+    const auto &binding = work.binding;
+    if (binding.principal.tenant_id != principal.tenant_id ||
+        binding.principal.user_id != principal.user_id ||
+        binding.principal.identity_version != principal.identity_version ||
+        binding.work.session_id != operation.session ||
+        binding.work.task_epoch != operation.task_epoch)
+        return memory_error(ErrorCode::PermissionDenied,
+                            "memory record continuation is unavailable");
+    if (!work.settled_for_recording)
+        return memory_error(ErrorCode::InvalidState, "memory work is not settled for recording");
+    if (operation.cancelled())
+        return memory_error(ErrorCode::Cancelled, "memory record continuation was cancelled");
+    if (operation.expired(Timestamp::now()))
+        return memory_error(ErrorCode::DeadlineExceeded, "memory record continuation expired");
+
+    if (const auto &job = work.status.job) {
+        bool needs_retry = false;
+        if (job->result.wait_for(std::chrono::seconds{0}) == std::future_status::ready) {
+            const auto &previous = job->result.get();
+            needs_retry = !previous || previous.value().more_pending;
+        }
+        if (!needs_retry) {
+            const auto visible = impl_->memory->result(job->operation);
+            if (!visible)
+                return visible.error();
+            return *job;
+        }
+    }
+    return impl_->start_settled_memory(work, principal, operation);
 }
 
 Result<std::shared_ptr<MemoryAgentService>>

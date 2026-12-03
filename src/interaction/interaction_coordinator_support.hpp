@@ -224,6 +224,7 @@ class InteractionCoordinator::Impl final {
         MemoryWorkBinding binding;
         std::uint64_t revision = 0;
         MemoryLifecycleStatus status;
+        bool settled_for_recording = false;
         Sha256Digest input_digest;
         std::string input_id;
         std::optional<std::string> reply_to;
@@ -233,6 +234,8 @@ class InteractionCoordinator::Impl final {
     // Caller holds submit_mutex.
     [[nodiscard]] Result<MemoryWork *>
     current_memory_input(const PrincipalContext &, ControlIngressId, const OperationContext &);
+    [[nodiscard]] Result<MemoryAgentHandle>
+    start_settled_memory(MemoryWork &, const PrincipalContext &, OperationContext);
     std::shared_ptr<MemoryAgentService> memory;
     std::unordered_map<TaskId, MemoryWork, StrongIdHash<TaskId>> memory_works;
     // Probes may outlive the coordinator; close invalidates before Runtime

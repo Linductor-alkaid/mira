@@ -656,6 +656,10 @@ class InteractionCoordinator final {
         const PrincipalContext &, const PreferenceImportanceIntent &, const OperationContext &);
     [[nodiscard]] Result<MemoryLifecycleStatus> memory_status(const PrincipalContext &,
                                                               TaskId) const;
+    // Retry or continue the automatic Record for a settled, still-bound work.
+    // Consume the returned future to determine whether another batch is needed.
+    [[nodiscard]] Result<MemoryAgentHandle> continue_settled_memory(const PrincipalContext &,
+                                                                    const OperationContext &);
     // Transfer a trusted Gateway receipt after the call returns, using the current work context.
     [[nodiscard]] Result<MemoryUseWriteResult> record_admitted_memory_use(const PrincipalContext &,
                                                                           const MemoryUseReceipt &,

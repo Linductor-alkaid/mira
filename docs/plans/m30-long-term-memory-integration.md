@@ -128,6 +128,7 @@ mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](main
 - [DEC-208](../decisions/DEC-208-model-preference-interpretation.md)：通过隔离模型解释单条发言并复核原文引句。
 - [DEC-209](../decisions/DEC-209-authorized-memory-use-recording.md)：按原工作授权转交 Gateway 使用回执。
 - [DEC-210](../decisions/DEC-210-authorized-memory-value-reading.md)：仅在当前工作授权下读取精确版本的记忆价值信号。
+- [DEC-211](../decisions/DEC-211-settled-memory-record-continuation.md)：由协调层续跑已对账结算工作的 Record。
 - [自动记忆与目标执行参考](../design/m30-memory-automation-references.md)：社交认知、到期执行与通用提取。
 - [DEC-122](../decisions/DEC-122-durable-conversation-index.md)：持久片段和联合擦除。
 - [DEC-121](../decisions/DEC-121-indexed-event-slices.md)：有界事件切片、索引重建与 Record 水位。
@@ -220,6 +221,8 @@ mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](main
 - [ ] `M30-36` 补齐社交域自动认知闭环。待接通生产来源适配器的消息记录、跨平台账号同一性和反证纠正，并验证有证据的身份、画像与关系召回。分别记录发言者、被指对象与行动者 Mira。宿主已有 M30-35/40～42 与 DEC-159～161 的账号、归因和候选接口，主动社会行为由 M37-05 验收。
 - [ ] `M30-37` 把持久到期派发接到生产协调层。在常驻有效授权下，已承诺目标自动进入 Mira 的执行评估，无需逐次确认，并处理完成证据写入前进程丢失时的执行恢复。已有 M30-43～52 的扫描、持久派发与兑现，M37-03 接管实验入口的承诺接纳证据，M33 消费派发路径。
 - [ ] `M30-38` 把各类型化写入入口接入统一、默认的持久事件触发与跨重启消费。验收无显式记忆指令的普通交互、分类写入、重放去重和擦除后阻断。
+      [DEC-211](../decisions/DEC-211-settled-memory-record-continuation.md) 接通已绑定结算工作的
+      批次续跑及失败恢复。生产宿主需接入续跑调度，接通持久触发和跨进程待续发现。
 
 ### 5.2 已完成实施增量
 
