@@ -233,6 +233,11 @@ consolidation 校验。发布摘要标签在精确 scope 与 `SkillHint` 分类�
 或幂等重放的处置。见 [DEC-163](../decisions/DEC-163-skill-hint-candidate-report.md) 和
 [技能提示 API](../api/workflow-contracts.md#记录和读取技能提示)。
 
+M30-38 为技能工具完成增加可选的持久来源事件，绑定原载体、成功结算、发布和学习范围。
+重开后的宿主可以凭原事件位置和当前授权提交同一来源的提示，沿用写入身份与溯源。
+技能来源页和自动生成的提示由后续宿主事件派发接通。见
+[DEC-222](../decisions/DEC-222-durable-skill-hint-source.md)。
+
 M30-34 将发布投影、技能提示和恢复经验绑定到宿主指定的工作或社交环境。范围包含租户、
 环境域和内部 ID，事件记忆仍使用原范围。重新绑定会阻止旧运行把经验带入新环境。
 见[环境技能记忆 API](../api/workflow-contracts.md#按环境隔离技能记忆)。

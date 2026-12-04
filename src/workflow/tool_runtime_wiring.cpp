@@ -317,7 +317,7 @@ Result<JsonValue> WorkflowRuntime::execute_skill_tool_call(SkillPublicationRegis
     object.emplace_back("run_id", created.value().run_id.to_string());
     object.emplace_back("state", std::string(workflow_run_state_name(result.state)));
     object.emplace_back("safe_summary", bounded_text(result.safe_summary, 512));
-    remember_skill_completion(created.value().run_id, registered_descriptor_digest,
+    remember_skill_completion(created.value().run_id, name, registered_descriptor_digest,
                               learning_revision);
     return JsonValue{std::move(object)};
 }

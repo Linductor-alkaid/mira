@@ -96,6 +96,8 @@ struct WorkflowRuntimeConfig final {
     // depth. A child run's depth is its parent's + 1 (agent-initiated calls
     // start at 1); calls beyond the bound fail closed.
     std::uint32_t max_skill_call_depth = 2;
+    // Requires a process-crash durable, indexed event store for recovery.
+    bool durable_skill_hint_sources = false;
 };
 
 // One settled step attempt as reported in WorkflowRunResult.
@@ -467,6 +469,25 @@ class WorkflowRuntime final {
         ConsolidationReport consolidation;
     };
 
+    static constexpr std::string_view kSkillHintSourceEvent =
+        "mira.memory-agent.skill-hint-source.v1";
+    struct SkillHintSource final {
+        RuntimeId runtime;
+        SessionId session;
+        TaskId task;
+        SessionSequence sequence = 0;
+        EventId event;
+    };
+
+    // Bounded host operation on the original authorized event and memory stores.
+    // The host authorizes the source and serializes withdrawal and erasure with
+    // this operation. The context identifies the source task and session.
+    [[nodiscard]] Result<SkillHintRecordReport>
+    record_settled_skill_hint_candidate(const SkillPublicationRegistry &skills, IEventStore &events,
+                                        const SkillHintSource &source, std::string_view hint,
+                                        const SkillHintAuthorizer &authorize,
+                                        const OperationContext &operation);
+
     // Host-only candidate submission for a successful skill run. Authorization
     // and evidence errors are separate from the consolidation disposition.
     [[nodiscard]] Result<SkillHintRecordReport>
@@ -502,8 +523,11 @@ class WorkflowRuntime final {
         std::uint64_t revision = 0;
     };
     [[nodiscard]] Result<SkillHintContext> skill_hint_context() const;
-    void remember_skill_completion(const WorkflowRunId &run, const Hash &descriptor,
-                                   std::uint64_t revision);
+    void remember_skill_completion(const WorkflowRunId &run, std::string_view skill,
+                                   const Hash &descriptor, std::uint64_t revision) noexcept;
+    void persist_skill_hint_source(IEventStore &events, TaskId task, WorkflowRunId run,
+                                   std::string_view skill, const Hash &descriptor,
+                                   const MemoryScope &scope, EventId settled) noexcept;
     [[nodiscard]] Result<EventId> skill_hint_evidence(const WorkflowRunId &run,
                                                       const Hash &descriptor,
                                                       std::uint64_t revision) const;

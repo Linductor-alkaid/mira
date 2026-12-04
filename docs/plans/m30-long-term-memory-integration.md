@@ -255,6 +255,8 @@ mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](main
       [DEC-221](../decisions/DEC-221-durable-world-fact-source-pages.md) 接通世界记忆的任务事件消费与持久游标，
       见[世界记忆事件分页验收](m30-memory-acceptance.md#history-durable-world-fact-pages)和
       [独立进程恢复验收](m30-memory-acceptance.md#history-world-fact-process-crash)。
+      [DEC-222](../decisions/DEC-222-durable-skill-hint-source.md) 持久化技能工具成功调用的来源，
+      接通按原事件的技能提示续写，见[技能提示来源验收](m30-memory-acceptance.md#history-durable-skill-hint-source)。
       生产宿主接线、周期派发背压及六类持久触发按验收矩阵推进。
 
 ### 5.2 已完成实施增量

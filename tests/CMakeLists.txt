@@ -926,6 +926,8 @@ add_test(NAME mira_m30_settled_memory_kill_matrix
                  before-settlement-ledger before-receipt after-receipt after-erasure)
 set_tests_properties(mira_m30_settled_memory_kill_matrix PROPERTIES LABELS "contract;m30;replay" TIMEOUT 90)
 target_link_libraries(mira_m30_world_fact_test PRIVATE Mira::workflow Mira::sqlite3)
+mira_add_test(mira_m30_skill_hint_source_test m30/m30_skill_hint_source_test.cpp "contract;m30;replay")
+target_link_libraries(mira_m30_skill_hint_source_test PRIVATE Mira::workflow Mira::state_store)
 add_executable(mira_m30_world_memory_crash_probe m30/m30_world_memory_crash_probe.cpp)
 target_link_libraries(mira_m30_world_memory_crash_probe PRIVATE Mira::core Mira::state_store kairo::kairo)
 target_include_directories(mira_m30_world_memory_crash_probe PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")

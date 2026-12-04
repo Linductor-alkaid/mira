@@ -1302,9 +1302,8 @@ std::optional<EventId> WorkflowRuntime::append_event(TaskId task, EventPayload p
     append.event_id = EventId::generate();
     append.runtime_id = runtime_id_;
     append.session_id = session_;
-    // TaskId is trivially copyable; moving it has no effect (clang-tidy
-    // performance-move-const-arg).
-    append.task_id = task;
+    if (!task.is_nil())
+        append.task_id = task;
     append.payload = std::move(payload);
     if (!events_->append(append).has_value()) {
         ++event_emit_failures_;
@@ -3038,19 +3037,36 @@ Result<WorkflowRunView> WorkflowRuntime::run_snapshot(const WorkflowRunId &run_i
     return found->second->view;
 }
 
-void WorkflowRuntime::remember_skill_completion(const WorkflowRunId &run, const Hash &descriptor,
-                                                std::uint64_t revision) {
-    std::lock_guard lock(mutex_);
-    if (shut_down_ || !learning_memory_ || revision != learning_revision_)
-        return;
-    const auto found = runs_.find(run);
-    if (found == runs_.end() ||
-        found->second->learning_environment_revision != learning_environment_revision_ ||
-        found->second->view.state != WorkflowRunState::Completed ||
-        found->second->view.policy == WorkflowPolicy::DryRun || !found->second->settled_event)
-        return;
-    found->second->completed_skill_descriptor = descriptor;
-    found->second->completed_skill_learning_revision = revision;
+void WorkflowRuntime::remember_skill_completion(const WorkflowRunId &run, std::string_view skill,
+                                                const Hash &descriptor,
+                                                std::uint64_t revision) noexcept try {
+    std::shared_ptr<IEventStore> events;
+    MemoryScope scope;
+    TaskId task;
+    EventId settled;
+    {
+        std::lock_guard lock(mutex_);
+        if (shut_down_ || !learning_memory_ || revision != learning_revision_)
+            return;
+        const auto found = runs_.find(run);
+        if (found == runs_.end() ||
+            found->second->learning_environment_revision != learning_environment_revision_ ||
+            found->second->view.state != WorkflowRunState::Completed ||
+            found->second->view.policy == WorkflowPolicy::DryRun || !found->second->settled_event)
+            return;
+        const auto &record = found->second;
+        record->completed_skill_descriptor = descriptor;
+        record->completed_skill_learning_revision = revision;
+        if (!config_.durable_skill_hint_sources || !events_)
+            return;
+        events = events_;
+        scope = skill_learning_scope_locked();
+        task = record->task;
+        settled = *record->settled_event;
+    }
+    persist_skill_hint_source(*events, task, run, skill, descriptor, scope, settled);
+} catch (...) {
+    ++event_emit_failures_;
 }
 
 Result<EventId> WorkflowRuntime::skill_hint_evidence(const WorkflowRunId &run,

@@ -410,6 +410,24 @@ auto candidate = workflow.record_skill_hint_candidate(
 进入授权检查前和提交前检查 `operation` 的取消与截止。见
 [DEC-163](../decisions/DEC-163-skill-hint-candidate-report.md)。
 
+宿主也可开启 `WorkflowRuntimeConfig::durable_skill_hint_sources`，用支持索引切片
+和进程崩溃持久性的事件库保存技能调用证据。宿主从原获准任务流中按
+`WorkflowRuntime::kSkillHintSourceEvent` 读取来源。续跑时重开原事件库和记忆库，
+恢复学习范围与当前技能目录。操作上下文携带原任务、会话与本次作业的期限。
+
+```cpp
+const WorkflowRuntime::SkillHintSource source{
+    event.runtime_id, event.session_id, *event.task_id, event.session_sequence, event.event_id};
+auto candidate = workflow.record_settled_skill_hint_candidate(
+    skills, original_events, source, observation, check_current_hint_access, operation);
+```
+
+此入口使用原成功结算作为提示的溯源，复核原事件位置、学习范围和当前技能发布。
+原事件库由调用者显式提供，恢复期间可继续使用当前 Runtime 的事件库。宿主在同一授权边界
+处理来源撤回、技能目录更新和擦除。提示文本由宿主提供，仍按原
+规则校验。证据提交失败可从 WorkflowRuntime 关停诊断查询，原技能调用保留其结果。
+见 [DEC-222](../decisions/DEC-222-durable-skill-hint-source.md)。
+
 ## 按环境隔离技能记忆
 
 宿主可在 `set_learning_context` 的第四个参数传入已授权的 `SkillEnvironmentKey`。
