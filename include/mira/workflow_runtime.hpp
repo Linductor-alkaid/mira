@@ -526,6 +526,44 @@ class WorkflowRuntime final {
         const OperationContext &operation, const SkillHintSourceAuthorizer &authorize,
         const SkillHintCandidateProvider &provide, SkillHintPageOptions options);
 
+    struct SkillHintRecoverySource final {
+        RuntimeId runtime;
+        SessionId session;
+    };
+    using SkillHintSessionAuthorizer =
+        std::function<bool(const MemoryScope &, const SkillHintRecoverySource &)>;
+    struct SkillHintDiscoveryOptions final {
+        SessionSequence after_sequence = 0; // Directory sequence for this learning scope.
+        std::optional<SessionSequence> through_sequence{};
+        std::size_t limit = 8; // 1 to 32 directory entries per pass.
+    };
+    struct PendingSkillHintSource final {
+        SkillHintRecoverySource source;
+        SessionSequence through = 0; // Watermark in the original session, when available.
+        std::optional<Error> error{};
+    };
+    struct PendingSkillHintPage final {
+        SessionSequence snapshot_through = 0; // Directory watermark for this sweep.
+        SessionSequence next_sequence = 0;
+        bool has_more = false;
+        std::vector<PendingSkillHintSource> entries{};
+    };
+
+    // Executor-managed read for the current authorized learning scope. The
+    // operation has a deadline and no session or task. Begin a fresh sweep
+    // to discover later work from already registered sessions.
+    [[nodiscard]] Result<PendingSkillHintPage>
+    pending_settled_skill_hints(IEventStore &events, const OperationContext &operation,
+                                const SkillHintSessionAuthorizer &authorize,
+                                SkillHintDiscoveryOptions options) const;
+
+    // Backfills the directory for a pre-existing, authorized source event.
+    // Operation session and task identify that exact historical source.
+    [[nodiscard]] Result<void>
+    register_skill_hint_recovery_source(IEventStore &events, const SkillHintSource &source,
+                                        const OperationContext &operation,
+                                        const SkillHintSessionAuthorizer &authorize) const;
+
     // Host-only candidate submission for a successful skill run. Authorization
     // and evidence errors are separate from the consolidation disposition.
     [[nodiscard]] Result<SkillHintRecordReport>

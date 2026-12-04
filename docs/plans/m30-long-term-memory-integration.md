@@ -259,6 +259,8 @@ mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](main
       接通按原事件的技能提示续写，见[技能提示来源验收](m30-memory-acceptance.md#history-durable-skill-hint-source)。
       [DEC-223](../decisions/DEC-223-durable-skill-hint-source-pages.md) 接通会话内跨载体任务的
       技能来源分页与持久进度，见[技能来源分页验收](m30-memory-acceptance.md#history-durable-skill-hint-pages)。
+      [DEC-224](../decisions/DEC-224-durable-skill-hint-session-discovery.md) 接通按学习范围发现
+      跨会话的待续技能来源，见[技能会话发现验收](m30-memory-acceptance.md#history-skill-hint-session-discovery)。
       生产宿主接线、周期派发背压及六类持久触发按验收矩阵推进。
 
 ### 5.2 已完成实施增量

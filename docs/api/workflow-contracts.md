@@ -451,6 +451,30 @@ auto page = job.get();
 保存 `committed_through`，并报告范围内是否还有后页。见
 [DEC-223](../decisions/DEC-223-durable-skill-hint-source-pages.md)。
 
+### 跨会话发现待续技能来源
+
+开启持久技能来源后，成功调用先登记当前学习范围的原 Runtime 与会话，再提交原任务的
+技能来源。重启后的宿主可按当前获准学习范围调用 `pending_settled_skill_hints`。
+发现作业只填写操作 ID 和截止时间。宿主提供每个原会话的当前授权。
+
+```cpp
+auto job = executor.submit_auto([&] {
+    return workflow.pending_settled_skill_hints(
+        original_events, discovery_operation, authorize_session,
+        {.after_sequence = directory_after, .through_sequence = directory_through, .limit = 8});
+});
+auto pending = job.get();
+```
+
+结果的 `next_sequence` 与 `snapshot_through` 位于学习范围目录内。宿主按该目录水位分页，
+下一轮从目录起点重扫，发现已登记会话中新提交的来源。每项的 `through` 位于原会话内，
+可交给 `advance_settled_skill_hints`。原流超出本轮探测窗口时，宿主可继续按该水位分页。
+某个已授权会话的读取错误随该项返回。
+
+早期日志可继续按原会话消费，也可由宿主持有一条已授权的原来源，调用
+`register_skill_hint_recovery_source` 幂等补登目录。见
+[DEC-224](../decisions/DEC-224-durable-skill-hint-session-discovery.md)。
+
 ## 按环境隔离技能记忆
 
 宿主可在 `set_learning_context` 的第四个参数传入已授权的 `SkillEnvironmentKey`。

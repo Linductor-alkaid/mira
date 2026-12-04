@@ -14,9 +14,11 @@ namespace {
 constexpr std::string_view kSkillHintSchema = "mira.skill.hint.v1";
 constexpr std::string_view kSkillHintSourceSchema = "mira.workflow.skill-hint-source.v1";
 constexpr std::string_view kSkillHintCursor = "mira.memory-agent.skill-hint-source-cursor.v1";
+constexpr std::string_view kSkillHintDirectory = "mira.memory-agent.skill-hint-session.v1";
 constexpr std::size_t kMaxHintBytes = 512;
 constexpr std::size_t kMaxSkillSourceBytes = 1024;
 constexpr std::size_t kMaxSkillSourcePage = 32;
+constexpr std::size_t kDirectoryEntryBytes = 128;
 
 Error hint_error(ErrorCode code, const char *message) {
     Error error;
@@ -192,6 +194,92 @@ SessionId skill_cursor_partition(RuntimeId runtime, SessionId session, const Has
     return SessionId{memory_recording_detail::cursor_identity(key)};
 }
 
+memory_recording_detail::DurableSourceCursor
+skill_cursor(const WorkflowRuntime::SkillHintRecoverySource &source, const Hash &scope) {
+    return {kSkillHintCursor, source.runtime,
+            skill_cursor_partition(source.runtime, source.session, scope),
+            "mira.workflow.skill_hint"};
+}
+
+SessionId skill_directory(const Hash &scope) {
+    return SessionId{memory_recording_detail::cursor_identity(std::string(kSkillHintDirectory) +
+                                                              "|" + scope.to_string())};
+}
+
+EventId skill_directory_entry(SessionId directory,
+                              const WorkflowRuntime::SkillHintRecoverySource &source) {
+    return EventId{memory_recording_detail::cursor_identity(directory.to_string() + "|" +
+                                                            source.runtime.to_string() + "|" +
+                                                            source.session.to_string())};
+}
+
+Result<void> register_skill_session(IEventStore &events, const Hash &scope,
+                                    const WorkflowRuntime::SkillHintRecoverySource &source) {
+    const auto directory = skill_directory(scope);
+    const auto id = skill_directory_entry(directory, source);
+    const auto saved = events.append(
+        {id,
+         source.runtime,
+         directory,
+         {},
+         {std::string(kSkillHintDirectory), source.session.to_string(), EventClass::Critical},
+         0,
+         Durability::ProcessCrash});
+    if (!saved)
+        return saved.error();
+    if (saved.value().event_id != id || saved.value().session_sequence == 0 ||
+        saved.value().task_sequence || saved.value().achieved < Durability::ProcessCrash)
+        return hint_error(ErrorCode::DataLoss, "skill hint directory entry was not confirmed");
+    return {};
+}
+
+bool skill_session_allowed(const WorkflowRuntime::SkillHintSessionAuthorizer &authorize,
+                           const MemoryScope &scope,
+                           const WorkflowRuntime::SkillHintRecoverySource &source) {
+    try {
+        return authorize(scope, source);
+    } catch (...) {
+        return false;
+    }
+}
+
+Result<SessionSequence> pending_skill_window(const IEventStore &events,
+                                             const WorkflowRuntime::SkillHintRecoverySource &source,
+                                             const Hash &scope) {
+    const auto cursor = skill_cursor(source, scope).read(events);
+    if (!cursor)
+        return cursor.error();
+    EventSliceQuery query;
+    query.session_id = source.session;
+    query.event_type = WorkflowRuntime::kSkillHintSourceEvent;
+    query.after_sequence = cursor.value();
+    query.limit = 8;
+    query.scan_limit = 32;
+    query.byte_limit = query.limit * kMaxSkillSourceBytes;
+    const auto result = events.read_slice(query);
+    if (!result)
+        return result.error();
+    const auto &page = result.value();
+    if (!memory_recording_detail::valid_source_page(query, page))
+        return hint_error(ErrorCode::DataLoss, "skill hint source page is inconsistent");
+    auto previous = cursor.value();
+    for (const auto &event : page.events) {
+        if (event.session_id != source.session || event.session_sequence <= previous ||
+            event.session_sequence > page.scanned_through ||
+            event.payload.type != WorkflowRuntime::kSkillHintSourceEvent)
+            return hint_error(ErrorCode::DataLoss, "skill hint source event is inconsistent");
+        previous = event.session_sequence;
+        if (event.runtime_id != source.runtime)
+            continue;
+        const auto completion = parse_skill_completion(event);
+        if (!completion)
+            return completion.error();
+        if (completion.value().scope == scope)
+            return page.snapshot_through;
+    }
+    return page.has_more ? page.snapshot_through : SessionSequence{0};
+}
+
 Result<WorkflowRuntime::SkillHintRecordReport>
 store_skill_hint(IMemory &memory, const MemoryScope &scope, const Hash &descriptor,
                  WorkflowRunId run, EventId evidence, std::string_view hint) {
@@ -255,7 +343,7 @@ void WorkflowRuntime::persist_skill_hint_source(IEventStore &events, TaskId task
                                          settled};
         const auto anchor =
             verify_skill_settlement(events, runtime_id_, session_, task, completion);
-        if (anchor) {
+        if (anchor && register_skill_session(events, completion.scope, {runtime_id_, session_})) {
             const auto id = skill_source_id(run);
             const auto saved =
                 events.append({id, runtime_id_, session_, task, skill_source_payload(completion), 0,
@@ -390,10 +478,7 @@ Result<WorkflowRuntime::SkillHintPage> WorkflowRuntime::advance_settled_skill_hi
         return flushed.error();
 
     const auto scope = canonical_json_digest(memory_scope_to_json(binding.scope));
-    const memory_recording_detail::DurableSourceCursor ledger{
-        kSkillHintCursor, source_runtime,
-        skill_cursor_partition(source_runtime, operation.session, scope),
-        "mira.workflow.skill_hint"};
+    const auto ledger = skill_cursor({source_runtime, operation.session}, scope);
     const auto cursor = ledger.read(events);
     if (!cursor)
         return cursor.error();
@@ -493,6 +578,115 @@ Result<WorkflowRuntime::SkillHintPage> WorkflowRuntime::advance_settled_skill_hi
     return result;
 } catch (...) {
     return hint_error(ErrorCode::Internal, "skill hint page operation failed");
+}
+
+Result<WorkflowRuntime::PendingSkillHintPage>
+WorkflowRuntime::pending_settled_skill_hints(IEventStore &events, const OperationContext &operation,
+                                             const SkillHintSessionAuthorizer &authorize,
+                                             SkillHintDiscoveryOptions options) const try {
+    if (!authorize || !operation.deadline || operation.operation.is_nil() ||
+        !operation.session.is_nil() || !operation.task.is_nil() || options.limit == 0 ||
+        options.limit > kMaxSkillSourcePage)
+        return hint_error(ErrorCode::InvalidArgument, "invalid skill hint discovery operation");
+    if (const auto active = check_hint_operation(operation); !active)
+        return active.error();
+    const auto context = skill_hint_context();
+    if (!context)
+        return context.error();
+    const auto &binding = context.value();
+    if (const auto durable = events.flush(Durability::ProcessCrash); !durable)
+        return durable.error();
+
+    const auto scope = canonical_json_digest(memory_scope_to_json(binding.scope));
+    EventSliceQuery query;
+    query.session_id = skill_directory(scope);
+    query.event_type = kSkillHintDirectory;
+    query.after_sequence = options.after_sequence;
+    query.through_sequence = options.through_sequence;
+    query.limit = options.limit;
+    query.byte_limit = options.limit * kDirectoryEntryBytes;
+    const auto read = events.read_slice(query);
+    if (!read)
+        return read.error();
+    const auto &page = read.value();
+    if (!memory_recording_detail::valid_source_page(query, page))
+        return hint_error(ErrorCode::DataLoss, "skill hint directory page is inconsistent");
+
+    PendingSkillHintPage result{page.snapshot_through, page.scanned_through, page.has_more};
+    auto previous = query.after_sequence;
+    for (const auto &event : page.events) {
+        if (const auto active = check_hint_operation(operation); !active)
+            return active.error();
+        const auto session = SessionId::parse(event.payload.data);
+        if (!session || session->is_nil() || event.runtime_id.is_nil() || event.task_id ||
+            event.task_sequence || event.session_id != query.session_id ||
+            event.session_sequence <= previous || event.session_sequence > page.scanned_through ||
+            event.payload.type != kSkillHintDirectory ||
+            event.payload.classification != EventClass::Critical)
+            return hint_error(ErrorCode::DataLoss, "skill hint directory entry is invalid");
+        const SkillHintRecoverySource source{event.runtime_id, *session};
+        if (event.event_id != skill_directory_entry(query.session_id, source))
+            return hint_error(ErrorCode::DataLoss, "skill hint directory entry does not match");
+        previous = event.session_sequence;
+        if (!skill_session_allowed(authorize, binding.scope, source))
+            continue;
+        const auto pending = pending_skill_window(events, source, scope);
+        if (!pending)
+            result.entries.push_back({source, 0, pending.error()});
+        else if (pending.value() != 0)
+            result.entries.push_back({source, pending.value()});
+    }
+    std::erase_if(result.entries, [&](const PendingSkillHintSource &entry) {
+        return !skill_session_allowed(authorize, binding.scope, entry.source);
+    });
+    if (const auto active = check_hint_operation(operation); !active)
+        return active.error();
+    if (const auto current = check_skill_hint_binding(binding.revision); !current)
+        return current.error();
+    return result;
+} catch (...) {
+    return hint_error(ErrorCode::Internal, "skill hint session discovery failed");
+}
+
+Result<void> WorkflowRuntime::register_skill_hint_recovery_source(
+    IEventStore &events, const SkillHintSource &source, const OperationContext &operation,
+    const SkillHintSessionAuthorizer &authorize) const try {
+    if (!authorize || !operation.deadline || operation.operation.is_nil() ||
+        source.runtime.is_nil() || source.session.is_nil() || source.task.is_nil() ||
+        source.event.is_nil() || source.sequence <= 1 || source.session != operation.session ||
+        source.task != operation.task)
+        return hint_error(ErrorCode::InvalidArgument, "invalid skill hint recovery source");
+    if (const auto active = check_hint_operation(operation); !active)
+        return active.error();
+    const auto context = skill_hint_context();
+    if (!context)
+        return context.error();
+    const auto &binding = context.value();
+    const SkillHintRecoverySource recovery{source.runtime, source.session};
+    if (!skill_session_allowed(authorize, binding.scope, recovery))
+        return hint_error(ErrorCode::PermissionDenied, "skill hint session access denied");
+    if (const auto durable = events.flush(Durability::ProcessCrash); !durable)
+        return durable.error();
+    const auto completion = read_skill_completion(events, source);
+    if (!completion)
+        return completion.error();
+    const auto scope = canonical_json_digest(memory_scope_to_json(binding.scope));
+    if (completion.value().scope != scope)
+        return hint_error(ErrorCode::PermissionDenied, "skill hint learning scope does not match");
+    const auto settled =
+        verify_skill_settlement(events, source.runtime, source.session, source.task,
+                                completion.value(), source.sequence - 1);
+    if (!settled)
+        return settled.error();
+    if (!skill_session_allowed(authorize, binding.scope, recovery))
+        return hint_error(ErrorCode::PermissionDenied, "skill hint session access denied");
+    if (const auto current = check_skill_hint_binding(binding.revision); !current)
+        return current.error();
+    if (const auto active = check_hint_operation(operation); !active)
+        return active.error();
+    return register_skill_session(events, scope, recovery);
+} catch (...) {
+    return hint_error(ErrorCode::Internal, "skill hint session registration failed");
 }
 
 Result<MemoryMutationResult>

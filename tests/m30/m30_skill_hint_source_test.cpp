@@ -30,17 +30,15 @@ struct SourceEvidence final {
     EventId settled;
 };
 
-class MissingSkillCursor final : public IEventStore {
+class SkillJournalFault final : public IEventStore {
   public:
-    explicit MissingSkillCursor(IEventStore &events) : events_(events) {}
+    SkillJournalFault(IEventStore &events, std::string_view append_type,
+                      SessionId blocked_read = {})
+        : events_(events), append_type_(append_type), blocked_read_(blocked_read) {}
 
     Result<AppendReceipt> append(const AppendRequest &request) override {
-        if (request.payload.type == "mira.memory-agent.skill-hint-source-cursor.v1") {
-            Error error;
-            error.code = ErrorCode::Unavailable;
-            error.retryable = true;
-            return error;
-        }
+        if (request.payload.type == append_type_)
+            return unavailable();
         return events_.append(request);
     }
     Result<std::vector<AppendReceipt>>
@@ -49,6 +47,8 @@ class MissingSkillCursor final : public IEventStore {
     }
     Result<EventPage> read(const EventQuery &query) const override { return events_.read(query); }
     Result<EventSlicePage> read_slice(const EventSliceQuery &query) const override {
+        if (query.session_id == blocked_read_)
+            return unavailable();
         return events_.read_slice(query);
     }
     Result<StoreRecoveryReport> recover(const RecoveryOptions &options) override {
@@ -57,7 +57,15 @@ class MissingSkillCursor final : public IEventStore {
     Result<void> flush(Durability durability) override { return events_.flush(durability); }
 
   private:
+    static Error unavailable() {
+        Error error;
+        error.code = ErrorCode::Unavailable;
+        error.retryable = true;
+        return error;
+    }
     IEventStore &events_;
+    std::string_view append_type_;
+    SessionId blocked_read_;
 };
 
 int durable_source() {
@@ -314,7 +322,7 @@ int durable_source() {
                provided.size() == 2);
     provider_unavailable = false;
     {
-        MissingSkillCursor interrupted(*events);
+        SkillJournalFault interrupted(*events, "mira.memory-agent.skill-hint-source-cursor.v1");
         const auto failed = advance(interrupted, 8, through);
         MIRA_CHECK(!failed && failed.error().code == ErrorCode::Unavailable &&
                    provided.size() == 5);
@@ -370,9 +378,225 @@ int durable_source() {
     MIRA_CHECK(memory->close());
     return 0;
 }
+int discover_sessions() {
+    TemporaryDirectory directory;
+    std::filesystem::create_directories(directory.path);
+    const auto event_path = directory.path / "events";
+    SqliteMemoryStoreOptions options;
+    options.path = directory.path / "memory.db";
+    const MemoryScope scope{MemoryScopeKind::Session, "skill-discovery", "tenant-test"};
+    const MemoryScope foreign{scope.kind, scope.subject_id, "tenant-other"};
+    FixtureTool tool;
+    const auto registry = registry_with(tool);
+    const auto view = registry->exposed_tools();
+    const auto definition = make_lookup_definition(kWorkflowAlpha, {1, 0}, "skill discovery");
+    const auto refs = extract_or_abort(definition, view);
+    const auto history =
+        single_version_history(kWorkflowAlpha, definition, WorkflowValidationResult::DryRunPassed);
+    const auto descriptor =
+        must(make_skill_descriptor(definition, refs, view, std::string(kSkill), {1, 0, 0}),
+             "discovery skill descriptor");
+    SkillPublicationRegistry skills;
+    MIRA_CHECK(skills.publish_skill(descriptor, definition, refs, view, history));
+
+    SessionId first, second, orphan, suppressed;
+    {
+        WorkflowFixture writer;
+        auto events = std::make_shared<FileEventStore>(event_path);
+        auto opened = SqliteMemoryStore::open(writer.executor_, options);
+        MIRA_CHECK(opened);
+        std::shared_ptr<SqliteMemoryStore> memory{std::move(opened).value()};
+        const auto emit = [&](const std::shared_ptr<IEventStore> &sink, unsigned calls = 1) {
+            const auto session =
+                must(writer.runtime_->open_session(writer.environment_), "session");
+            must(session.command.outcome(2s), "open session");
+            WorkflowRuntime runtime(writer.executor_, *writer.runtime_, session.id,
+                                    writer.environment_,
+                                    {.nav_cost_profile = {}, .durable_skill_hint_sources = true});
+            runtime.set_event_store(sink);
+            runtime.set_tool_registry(registry);
+            must(runtime.publish_validated(definition, "fixture", "discovery"), "publish workflow");
+            must(runtime.set_learning_context(memory, scope), "bind discovery scope");
+            const auto tools = runtime.skill_tool_registrations(skills);
+            if (tools.size() != 1)
+                fixture_failed("discovery skill missing");
+            const auto args = json_or_abort(R"json({"key":"probe"})json");
+            for (unsigned index = 0; index < calls; ++index) {
+                auto used = writer.executor_.submit_auto(
+                    [&] { return tools.front().handler(args, plain_context()); });
+                must(used.get(), "skill tool call must retain success");
+            }
+            return std::pair{session.id, runtime.shutdown()};
+        };
+
+        const auto first_result = emit(events);
+        first = first_result.first;
+        const auto second_result = emit(events, 2);
+        second = second_result.first;
+        MIRA_CHECK(first_result.second.clean && second_result.second.clean && first != second);
+
+        auto stop_source =
+            std::make_shared<SkillJournalFault>(*events, WorkflowRuntime::kSkillHintSourceEvent);
+        const auto abandoned = emit(stop_source);
+        orphan = abandoned.first;
+        auto stop_directory =
+            std::make_shared<SkillJournalFault>(*events, "mira.memory-agent.skill-hint-session.v1");
+        const auto no_directory = emit(stop_directory);
+        suppressed = no_directory.first;
+        MIRA_CHECK(!abandoned.second.clean && !no_directory.second.clean);
+        for (const auto session : {orphan, suppressed}) {
+            EventSliceQuery query;
+            query.session_id = session;
+            query.event_type = WorkflowRuntime::kSkillHintSourceEvent;
+            MIRA_CHECK(
+                must(events->read_slice(query), "check source after failure").events.empty());
+        }
+        MIRA_CHECK(memory->close());
+    }
+
+    WorkflowFixture recovered;
+    auto workflow = recovered.make_workflow();
+    FileEventStore events(event_path);
+    MIRA_CHECK(events.recover({}));
+    auto opened = SqliteMemoryStore::open(recovered.executor_, options);
+    MIRA_CHECK(opened);
+    std::shared_ptr<SqliteMemoryStore> memory{std::move(opened).value()};
+    MIRA_CHECK(workflow->set_learning_context(memory, scope));
+    const auto authorized = [&](const MemoryScope &target, const auto &) {
+        return target == scope;
+    };
+    const auto discover = [&](IEventStore &journal,
+                              WorkflowRuntime::SkillHintDiscoveryOptions query,
+                              const WorkflowRuntime::SkillHintSessionAuthorizer &authorize) {
+        auto op = plain_context();
+        op.deadline = op.started_at.monotonic + 5s;
+        return recovered.executor_
+            .submit_auto([&] {
+                return workflow->pending_settled_skill_hints(journal, op, authorize, query);
+            })
+            .get();
+    };
+    const auto page = must(discover(events, {.limit = 1}, authorized), "discover first");
+    MIRA_CHECK(page.snapshot_through == 3 && page.next_sequence == 1 && page.has_more &&
+               page.entries.size() == 1 && page.entries.front().source.session == first &&
+               !page.entries.front().error && page.entries.front().through > 0);
+    const auto next = must(discover(events,
+                                    {.after_sequence = page.next_sequence,
+                                     .through_sequence = page.snapshot_through,
+                                     .limit = 1},
+                                    authorized),
+                           "discover second");
+    MIRA_CHECK(next.entries.size() == 1 && next.entries.front().source.session == second &&
+               next.entries.front().source.runtime != page.entries.front().source.runtime &&
+               next.has_more && next.next_sequence == 2);
+    const auto end = must(
+        discover(events,
+                 {.after_sequence = next.next_sequence, .through_sequence = page.snapshot_through},
+                 authorized),
+        "discover orphan");
+    MIRA_CHECK(end.entries.empty() && !end.has_more && end.next_sequence == page.snapshot_through);
+
+    SkillJournalFault read_failure(events, {}, second);
+    const auto restricted = must(
+        discover(read_failure, {},
+                 [&](const MemoryScope &, const auto &source) { return source.session != second; }),
+        "skip unauthorized session");
+    MIRA_CHECK(restricted.entries.size() == 1 &&
+               restricted.entries.front().source.session == first);
+    const auto with_failure = must(discover(read_failure, {}, authorized), "isolate source error");
+    MIRA_CHECK(with_failure.entries.size() == 2 && !with_failure.entries[0].error &&
+               with_failure.entries[1].error &&
+               with_failure.entries[1].error->code == ErrorCode::Unavailable);
+
+    const auto consume = [&](IEventStore &journal,
+                             const WorkflowRuntime::PendingSkillHintSource &ready) {
+        auto op = plain_context();
+        op.session = ready.source.session;
+        op.deadline = op.started_at.monotonic + 5s;
+        return recovered.executor_
+            .submit_auto([&] {
+                return workflow->advance_settled_skill_hints(
+                    skills, journal, ready.source.runtime, op,
+                    [&](const auto &source, const MemoryScope &target, std::string_view skill) {
+                        return source.session == ready.source.session && target == scope &&
+                               skill == kSkill;
+                    },
+                    [](const auto &, const auto &) -> Result<std::optional<std::string>> {
+                        return std::optional<std::string>{kHint};
+                    },
+                    {.through_sequence = ready.through});
+            })
+            .get();
+    };
+    const auto taken = consume(events, page.entries.front());
+    MIRA_CHECK(taken && taken.value().outcomes.size() == 1 &&
+               taken.value().outcomes.front().report);
+    const auto remaining = must(discover(events, {}, authorized), "skip consumed session");
+    MIRA_CHECK(remaining.entries.size() == 1 && remaining.entries.front().source.session == second);
+
+    // A legacy journal has the original session stream and no directory.
+    FileEventStore legacy(directory.path / "legacy");
+    const auto old = must(events.read({second, {}, 128}), "read legacy fixture events");
+    MIRA_CHECK(!old.has_more);
+    WorkflowRuntime::SkillHintSource old_source;
+    const auto append_archived = [&](const EventEnvelope &row) {
+        return legacy.append({row.event_id, row.runtime_id, row.session_id, row.task_id,
+                              row.payload, row.cause_control_sequence, Durability::ProcessCrash});
+    };
+    for (const auto &row : old.events) {
+        const auto appended = append_archived(row);
+        MIRA_CHECK(appended && appended.value().session_sequence == row.session_sequence);
+        if (row.payload.type == WorkflowRuntime::kSkillHintSourceEvent && row.task_id) {
+            old_source = {row.runtime_id, row.session_id, *row.task_id, row.session_sequence,
+                          row.event_id};
+            break;
+        }
+    }
+    MIRA_CHECK(!old_source.event.is_nil() &&
+               must(discover(legacy, {}, authorized), "legacy has no directory").entries.empty());
+    const auto backfill = [&](const WorkflowRuntime::SkillHintSessionAuthorizer &authorize) {
+        auto operation = plain_context();
+        operation.session = old_source.session;
+        operation.task = old_source.task;
+        operation.deadline = operation.started_at.monotonic + 5s;
+        return recovered.executor_
+            .submit_auto([&] {
+                return workflow->register_skill_hint_recovery_source(legacy, old_source, operation,
+                                                                     authorize);
+            })
+            .get();
+    };
+    MIRA_CHECK(workflow->set_learning_context(memory, foreign));
+    const auto denied = backfill([](const auto &, const auto &) { return true; });
+    MIRA_CHECK(!denied && denied.error().code == ErrorCode::PermissionDenied);
+    MIRA_CHECK(workflow->set_learning_context(memory, scope));
+    MIRA_CHECK(backfill(authorized) && backfill(authorized));
+    const auto migrated = must(discover(legacy, {}, authorized), "discover after registration");
+    MIRA_CHECK(migrated.next_sequence == 1 && migrated.entries.size() == 1 &&
+               migrated.entries.front().source.session == second);
+    MIRA_CHECK(consume(legacy, migrated.entries.front()) &&
+               must(discover(legacy, {}, authorized), "consumed legacy").entries.empty());
+    for (const auto &row : old.events) {
+        if (row.session_sequence <= old_source.sequence)
+            continue;
+        const auto appended = append_archived(row);
+        MIRA_CHECK(appended && appended.value().session_sequence == row.session_sequence);
+    }
+    const auto late = must(discover(legacy, {}, authorized), "discover later skill");
+    MIRA_CHECK(late.next_sequence == 1 && late.entries.size() == 1 &&
+               late.entries.front().source.session == second &&
+               late.entries.front().through > migrated.entries.front().through);
+    MIRA_CHECK(workflow->shutdown().clean);
+    MIRA_CHECK(memory->close());
+    return 0;
+}
 } // namespace
 
-int main() try { return durable_source(); } catch (const std::exception &error) {
+int main() try {
+    if (const auto result = durable_source(); result != 0)
+        return result;
+    return discover_sessions();
+} catch (const std::exception &error) {
     std::cerr << error.what() << '\n';
     return 1;
 }

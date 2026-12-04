@@ -241,6 +241,11 @@ M30-38 为技能工具完成增加可选的持久来源事件，绑定原载体�
 [DEC-222](../decisions/DEC-222-durable-skill-hint-source.md) 与
 [DEC-223](../decisions/DEC-223-durable-skill-hint-source-pages.md)。
 
+技能来源先登记按学习范围划分的会话目录。重启扫描按当前授权分别复查目录中的原会话，
+以原流和原持久游标判断是否待续。目录水位与原会话水位分别使用，读取错误保留在各会话的
+结果中。仅有目录的部分提交能够在后续扫描重新对账，早期原来源也可经授权补录。
+见 [DEC-224](../decisions/DEC-224-durable-skill-hint-session-discovery.md)。
+
 M30-34 将发布投影、技能提示和恢复经验绑定到宿主指定的工作或社交环境。范围包含租户、
 环境域和内部 ID，事件记忆仍使用原范围。重新绑定会阻止旧运行把经验带入新环境。
 见[环境技能记忆 API](../api/workflow-contracts.md#按环境隔离技能记忆)。
