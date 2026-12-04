@@ -193,7 +193,8 @@ void InteractionCoordinator::Impl::prepare_settled_memory(const LedgerEntry &ent
 }
 
 void InteractionCoordinator::Impl::settle_memory(TaskId task,
-                                                 const std::optional<SettledMemorySource> &source) {
+                                                 const std::optional<SettledMemorySource> &source,
+                                                 bool submit_first) {
     const auto found = memory_works.find(task);
     if (!memory || found == memory_works.end() || found->second.status.terminal)
         return;
@@ -222,7 +223,8 @@ void InteractionCoordinator::Impl::settle_memory(TaskId task,
             return;
         }
         work.settled_for_recording = true;
-        (void)start_settled_memory(work, work.binding.principal, work_context(work.binding));
+        if (submit_first)
+            (void)start_settled_memory(work, work.binding.principal, work_context(work.binding));
     } catch (...) {
         work.status.error = memory_error(ErrorCode::Unavailable, "memory record submission failed");
     }

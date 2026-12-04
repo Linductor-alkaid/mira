@@ -19,5 +19,6 @@ Runtime 发布 `Completed` 或 `Failed` 前，沿既有串行完成路径持久�
 宿主在 Runtime 发布该终态前调用结算时收到可重试错误，输入台账保留原状态。
 
 进程重启后，DEC-218 从原事件补齐台账。完成回调仅确认终态来源，Record 的当前授权、擦除
-和提取仍由已有恢复推进器处理。进程内仍由宿主结算触发首次批次。目标的验证完成契约沿用
+和提取仍由已有恢复推进器处理。宿主结算可触发进程内的首次批次，周期触发见
+[DEC-220](DEC-220-project-runtime-memory-settlement-during-recovery.md)。目标的验证完成契约沿用
 DEC-155，未启用持久 Record 的任务保留原 Runtime 提交行为。

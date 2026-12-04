@@ -105,6 +105,31 @@ SettledMemoryRecovery::advance(const PrincipalContext &principal,
     const auto available = batch_limit_ - active_.size();
     if (available == 0)
         return report;
+
+    std::vector<TaskId> live_page;
+    {
+        const std::lock_guard lock(impl.mutex);
+        const auto owner = impl.registry.find(impl.key_of(principal));
+        if (owner != impl.registry.end()) {
+            const auto &tasks = owner->second.tasks;
+            if (live_offset_ >= tasks.size())
+                live_offset_ = 0;
+            const auto end = live_offset_ + std::min(available, tasks.size() - live_offset_);
+            for (auto index = live_offset_; index < end; ++index)
+                live_page.push_back(tasks[index].task_id);
+        }
+    }
+    for (const auto task : live_page) {
+        if (const auto ready = check_admission(operation); !ready) {
+            report.scan_error = ready.error();
+            return report;
+        }
+        ++live_offset_;
+        if (const auto projected = impl.project_live_memory_completion(principal, task, operation);
+            !projected)
+            report.outcomes.push_back({.task = task, .operation = {}, .error = projected.error()});
+    }
+
     const auto page = impl.find_pending_settled_memory(principal, after_, available, operation);
     if (!page) {
         report.scan_error = page.error();

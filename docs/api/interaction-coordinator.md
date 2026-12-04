@@ -460,6 +460,11 @@ if (continued) {
 事件水位，并触发首次批次。宿主提前调用结算时收到可重试错误，待 Runtime 发布终态后
 可提交同一请求。参见 [DEC-219](../decisions/DEC-219-record-memory-source-before-runtime-settlement.md)。
 
+`SettledMemoryRecovery::advance()` 也会分页检查该主体在进程内的任务。Runtime 已发布终态且
+证据持久后，推进器可在当前授权下补齐原入口回执，再由同一轮或后续轮接纳首次 Record。
+宿主随后调用 `record_settlement` 时复用已存在的回执。见
+[DEC-220](../decisions/DEC-220-project-runtime-memory-settlement-during-recovery.md)。
+
 重开后的宿主可使用 `pending_settled_memory(principal, after, limit, operation)` 发现
 仍需处理的持久结算。查询使用带期限的控制上下文。每轮从 `after = 0` 开始，使用
 `next_sequence` 翻页，直到 `has_more` 为假。`limit` 限制本页检查的候选数，因此

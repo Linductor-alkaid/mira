@@ -43,7 +43,8 @@ class SettledMemoryRecovery final {
                           std::size_t batch_limit = 8);
 
     // One bounded pass on the host's existing Executor cadence. Consume only
-    // ready futures. The control context bounds discovery and new admissions.
+    // ready futures. The control context bounds live settlement projection,
+    // discovery, and new admissions.
     // A busy coordinator returns retryable Unavailable before advancing state.
     [[nodiscard]] Result<SettledMemoryRecoveryReport> advance(const PrincipalContext &,
                                                               const OperationContext &);
@@ -58,6 +59,7 @@ class SettledMemoryRecovery final {
     const GrantVersion identity_version_;
     const std::size_t batch_limit_;
     std::mutex mutex_;
+    std::size_t live_offset_ = 0;
     SessionSequence after_ = 0;
     std::vector<std::pair<TaskId, MemoryAgentHandle>> active_;
 };

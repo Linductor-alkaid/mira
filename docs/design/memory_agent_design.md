@@ -74,6 +74,10 @@ Application 映射有独立摘要域，但不会自动加入。路由提交后 s
 竞争时保留游标及在途状态，并将 worker 归还给 Executor。已取得锁的一轮先收取就绪结果，
 再按页检查和接纳。观察回调在释放协调锁后执行。见
 [DEC-217](../decisions/DEC-217-settled-recovery-coordinator-contention.md)。
+扫描还会分页检查当前主体的进程内任务。证据与已发布终态、原工作版本一致时，推进器写入
+原入口结算回执并关闭请求投影，再经同一个待续发现与接纳流程处理首次 Record。终态正在
+持久确认时，本轮让出该工作。见
+[DEC-220](../decisions/DEC-220-project-runtime-memory-settlement-during-recovery.md)。
 
 每工作有独立修订号、候选缓存、历史捕获和压缩前缀；缓存最大 60 秒，且不得超过
 记忆的 expires_at/valid_until。每个 Operation 绑定当时的修订号与调用上下文。

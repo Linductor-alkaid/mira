@@ -183,19 +183,94 @@ Result<bool> InteractionCoordinator::Impl::accept_memory_completion(const Ledger
         transition = std::move(*saved);
         return true;
     }
-    const auto anchor = ledger->lookup(frame.origin.input_id);
+    if (const auto written = write_memory_completion_receipt(frame.origin, *entry.task_id,
+                                                             *entry.session_id, *saved);
+        !written)
+        return written.error();
+    settle_memory(*entry.task_id, saved->settled_memory);
+    return true;
+}
+
+Result<void> InteractionCoordinator::Impl::write_memory_completion_receipt(
+    const LedgerEntry &origin, TaskId task, SessionId session, const LedgerTransition &transition) {
+    const auto anchor = ledger->lookup(origin.input_id);
     if (!anchor)
         return anchor.error();
-    if (anchor.value().ingress_id != frame.origin.ingress_id ||
-        anchor.value().tenant_id != frame.origin.tenant_id ||
-        anchor.value().user_id != frame.origin.user_id || anchor.value().task_id != entry.task_id ||
-        anchor.value().session_id != entry.session_id)
+    if (anchor.value().ingress_id != origin.ingress_id ||
+        anchor.value().tenant_id != origin.tenant_id || anchor.value().user_id != origin.user_id ||
+        anchor.value().task_id != task || anchor.value().session_id != session)
         return recovery_error(ErrorCode::DataLoss, "memory completion input binding changed");
-    const auto original = ledger->advance(frame.origin.input_id, *saved);
-    if (!original)
-        return original.error();
-    settle_memory(*entry.task_id, original.value().settled_memory);
-    return true;
+    const auto written = ledger->advance(origin.input_id, transition);
+    if (!written)
+        return written.error();
+    const auto &receipt = written.value().settled_memory;
+    const auto &source = *transition.settled_memory;
+    if (written.value().stage != InputStage::TaskSettled || !receipt ||
+        receipt->through != source.through || receipt->task_epoch != source.task_epoch ||
+        receipt->identity_version != source.identity_version)
+        return recovery_error(ErrorCode::DataLoss,
+                              "memory completion receipt has a different source");
+    return {};
+}
+
+Result<void> InteractionCoordinator::Impl::project_live_memory_completion(
+    const PrincipalContext &principal, TaskId task, const OperationContext &operation) {
+    const auto found = memory_works.find(task);
+    if (found == memory_works.end())
+        return {};
+    const auto &work = found->second;
+    const auto &binding = work.binding;
+    if (!work.completion || work.status.suspended || work.status.terminal ||
+        pending.contains(task) || uncertain.contains(task) ||
+        binding.principal.tenant_id != principal.tenant_id ||
+        binding.principal.user_id != principal.user_id ||
+        binding.principal.identity_version != principal.identity_version)
+        return {};
+    auto &frame = *work.completion;
+    std::optional<LedgerTransition> saved;
+    {
+        // Runtime may still be waiting for the durable append. Yield this tick.
+        const std::unique_lock lock(frame.mutex, std::try_to_lock);
+        if (!lock.owns_lock() || !frame.settlement ||
+            frame.settlement->settled_memory->through == 0)
+            return {};
+        saved = frame.settlement;
+    }
+    const auto snapshot = runtime.task_snapshot(task);
+    if (!snapshot)
+        return snapshot.error();
+    const auto state = snapshot.value().state;
+    if (state != TaskState::Completed && state != TaskState::Failed)
+        return {};
+    if (operation.cancelled())
+        return recovery_error(ErrorCode::Cancelled,
+                              "live memory settlement projection was cancelled");
+    if (operation.expired(Timestamp::now()))
+        return recovery_error(ErrorCode::DeadlineExceeded,
+                              "live memory settlement projection expired");
+    if (Timestamp::now().wall > frame.origin.window_expires_at)
+        return {};
+    if (const auto allowed = check_memory_intent_access(principal); !allowed)
+        return allowed.error();
+    const auto &source = *saved->settled_memory;
+    if (saved->task_id != task || snapshot.value().session_id != binding.work.session_id ||
+        snapshot.value().epoch == 0 || snapshot.value().epoch - 1 != source.task_epoch ||
+        binding.work.task_epoch != source.task_epoch ||
+        snapshot.value().environment_epoch != binding.environment_epoch ||
+        source.identity_version != principal.identity_version || !work.context_ref ||
+        !saved->context_ref || work.context_ref->id != saved->context_ref->id ||
+        work.context_ref->digest != saved->context_ref->digest ||
+        saved->note != std::string("terminal: ") + std::string(task_state_name(state)))
+        return recovery_error(ErrorCode::DataLoss, "live memory settlement source has changed");
+    if (const auto written =
+            write_memory_completion_receipt(frame.origin, task, binding.work.session_id, *saved);
+        !written)
+        return written.error();
+    // The next Record is admitted by the bounded scan with the current credentials.
+    settle_memory(task, saved->settled_memory, false);
+    if (work.status.error)
+        return *work.status.error;
+    return {};
 }
 
 Result<void> InteractionCoordinator::Impl::repair_memory_settlements() {

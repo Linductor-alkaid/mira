@@ -12,7 +12,7 @@
 > M23 Memory Promotion 关闭（已满足，[DEC-035](../decisions/DEC-035-context-curator-working-context.md)）；
 > DEC-070 契约冻结（已满足，2026-10-28 随 M28 登记一并冻结）
 > 建议发布点：非发布物；M31 价值驱动淘汰的输入侧前提
-> 更新日期：2026-12-03
+> 更新日期：2026-12-04
 
 mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](maintenance-2026-11-26-mira-bridge-feedback.md)。
 
@@ -137,6 +137,7 @@ mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](main
 - [DEC-217](../decisions/DEC-217-settled-recovery-coordinator-contention.md)：结算恢复在前台持锁时归还 Executor worker。
 - [DEC-218](../decisions/DEC-218-repair-settled-memory-ledger-after-crash.md)：宿主启动时从原终态证据补齐结算回执。
 - [DEC-219](../decisions/DEC-219-record-memory-source-before-runtime-settlement.md)：Runtime 发布终态前先确认最后已送达版本的记忆来源。
+- [DEC-220](../decisions/DEC-220-project-runtime-memory-settlement-during-recovery.md)：周期推进进程内待登记的已持久结算与首次 Record。
 - [自动记忆与目标执行参考](../design/m30-memory-automation-references.md)：社交认知、到期执行与通用提取。
 - [DEC-122](../decisions/DEC-122-durable-conversation-index.md)：持久片段和联合擦除。
 - [DEC-121](../decisions/DEC-121-indexed-event-slices.md)：有界事件切片、索引重建与 Record 水位。
@@ -248,6 +249,8 @@ mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](main
       尚未结算时的[重启恢复](m30-memory-acceptance.md#history-settled-memory-ledger-repair)。
       [DEC-219](../decisions/DEC-219-record-memory-source-before-runtime-settlement.md) 接通 Runtime 终态发布前的
       持久证据，见[宿主结算前的恢复验收](m30-memory-acceptance.md#history-record-before-runtime-settlement)。
+      [DEC-220](../decisions/DEC-220-project-runtime-memory-settlement-during-recovery.md) 在运行中补齐原结算回执并
+      自动接纳首次 Record，见[进程内周期验收](m30-memory-acceptance.md#history-live-settled-memory-projection)。
       生产宿主接线、周期派发背压及六类持久触发按验收矩阵推进。
 
 ### 5.2 已完成实施增量

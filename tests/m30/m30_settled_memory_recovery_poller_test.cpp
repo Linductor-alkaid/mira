@@ -58,6 +58,96 @@ class RecoveryHost final {
     InteractionCoordinator coordinator;
 };
 
+int projects_live_terminal_records_with_current_authorization() {
+    MemoryAgentFixture storage(2);
+    RecoveryHost host(storage);
+    const auto principal = m28::make_principal();
+    const auto complete = [&](std::string id, std::string fact) -> Result<InputDisposition> {
+        InputEnvelope input;
+        input.principal = principal;
+        input.input_id = std::move(id);
+        input.content = "verify the network";
+        input.requested_intent = RouteIntent::NewTask;
+        auto routed = host.coordinator.submit_input(input);
+        const auto failed = [] {
+            return interaction_error(ErrorCode::Internal, InteractionDomainCode::Unknown,
+                                     "test input did not reach terminal state");
+        };
+        if (!routed || !routed.value().task_id || !routed.value().session_id)
+            return failed();
+        const auto task = *routed.value().task_id;
+        if (!host.coordinator.register_sink(task, std::make_shared<m28::RecordingSink>()))
+            return failed();
+        const auto recall = host.coordinator.memory_status(principal, task);
+        if (!recall || !recall.value().job || !recall.value().job->result.get())
+            return failed();
+        MemoryWorkBinding binding;
+        binding.work.task_id = task;
+        binding.work.session_id = *routed.value().session_id;
+        if (!storage.fact(binding, std::move(fact), "ready"))
+            return failed();
+        const auto command = host.runtime.complete_task(task, {TaskState::Completed, {}});
+        if (!command)
+            return failed();
+        const auto completed = command.value().outcome(3s);
+        if (!completed || completed.value().status != SettlementStatus::Applied ||
+            !storage.fact(binding, "late", "outside"))
+            return failed();
+        return routed;
+    };
+    const auto kept = complete("live-kept", "network");
+    const auto erased = complete("live-erased", "erased");
+    MIRA_CHECK(kept && erased);
+    const auto kept_scope = memory_session_scope(principal, *kept.value().session_id);
+    const auto erased_scope = memory_session_scope(principal, *erased.value().session_id);
+    MIRA_CHECK(host.service->erase_scope(erased_scope));
+    auto operation = make_control_context();
+    operation.deadline = operation.started_at.monotonic + 3s;
+    const auto before = host.coordinator.pending_settled_memory(principal, 0, 1, operation);
+    MIRA_CHECK(before && before.value().entries.empty());
+
+    std::atomic<bool> authorized{false};
+    auto poller = SettledMemoryRecoveryPoller::start(
+        storage.executor, host.coordinator, principal,
+        [&](const OperationContext &) -> Result<std::optional<PrincipalContext>> {
+            auto current = principal;
+            if (!authorized.load())
+                current.grants.clear();
+            return std::optional{std::move(current)};
+        },
+        {}, {.interval = 10ms, .scan_timeout = 2s, .batch_limit = 1});
+    MIRA_CHECK(poller &&
+               wait_until(storage.executor, [&] { return poller.value()->status().failures > 0; }));
+    const auto rejected = poller.value()->status();
+    MIRA_CHECK(rejected.submitted == 0 && rejected.last_error &&
+               rejected.last_error->code == ErrorCode::PermissionDenied);
+    const auto held = host.coordinator.input_record("live-kept");
+    MIRA_CHECK(held && held.value().stage == InputStage::Routed && !held.value().settled_memory);
+    authorized.store(true);
+    MIRA_CHECK(wait_until(storage.executor, [&] {
+        const auto receipt = host.coordinator.input_record("live-erased");
+        return receipt && receipt.value().settled_memory &&
+               poller.value()->status().completed_batches == 1;
+    }));
+    MIRA_CHECK(poller.value()->close());
+    const auto status = poller.value()->status();
+    MIRA_CHECK(status.submitted == 1 && status.completed_batches == 1 && status.in_flight == 0);
+    const auto receipt = host.coordinator.input_record("live-kept");
+    MIRA_CHECK(receipt && receipt.value().settled_memory &&
+               receipt.value().stage == InputStage::TaskSettled);
+    const auto late = host.coordinator.record_settlement("live-kept", TaskState::Completed);
+    MIRA_CHECK(late && late.value().stage == InputStage::TaskSettled);
+    const auto unchanged = host.coordinator.input_record("live-kept");
+    MIRA_CHECK(unchanged && unchanged.value().updated_sequence == receipt.value().updated_sequence);
+    MemoryQuery query;
+    query.scopes = {kept_scope, erased_scope};
+    const auto recorded = storage.memory->query(query);
+    MIRA_CHECK(recorded && recorded.value().records.size() == 1 &&
+               recorded.value().records.front().statement == "network=ready" &&
+               recorded.value().records.front().version == 1);
+    return 0;
+}
+
 int resumes_from_periodic_polls_with_current_authorization() {
     MemoryAgentFixture storage(2);
     const auto principal = m28::make_principal();
@@ -286,6 +376,9 @@ int recovery_yields_the_shared_worker_to_foreground_input() {
 } // namespace
 
 int main() try {
+    if (const auto result = projects_live_terminal_records_with_current_authorization();
+        result != 0)
+        return result;
     if (const auto result = resumes_from_periodic_polls_with_current_authorization(); result != 0)
         return result;
     if (const auto result = overlaps_are_skipped_and_close_drains_the_active_scan(); result != 0)

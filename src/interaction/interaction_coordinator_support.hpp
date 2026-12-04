@@ -223,6 +223,11 @@ class InteractionCoordinator::Impl final {
     [[nodiscard]] TaskCompletionRecorder
         make_memory_completion_recorder(std::shared_ptr<MemoryCompletion>) const;
     [[nodiscard]] Result<bool> accept_memory_completion(const LedgerEntry &, LedgerTransition &);
+    // Caller holds submit_mutex. Projection retires the work for discovery.
+    [[nodiscard]] Result<void> project_live_memory_completion(const PrincipalContext &, TaskId,
+                                                              const OperationContext &);
+    [[nodiscard]] Result<void> write_memory_completion_receipt(const LedgerEntry &, TaskId,
+                                                               SessionId, const LedgerTransition &);
     void stage_memory(const InputEnvelope &, std::optional<ControlIngressId>,
                       const PrincipalTaskEntry &, const std::optional<ArtifactDescriptor> &,
                       std::shared_ptr<MemoryCompletion>);
@@ -244,7 +249,8 @@ class InteractionCoordinator::Impl final {
     [[nodiscard]] Result<SessionSequence> append_memory_settlement(const LedgerEntry &, TaskState,
                                                                    const LedgerTransition &);
     [[nodiscard]] Result<void> repair_memory_settlements();
-    void settle_memory(TaskId, const std::optional<SettledMemorySource> &);
+    void settle_memory(TaskId, const std::optional<SettledMemorySource> &,
+                       bool submit_first = true);
     void revoke_memory(TaskId);
     struct MemoryWork final {
         struct InputReference final {
