@@ -49,7 +49,7 @@
 | 六类契约、人格目录、事件切片及会话资产索引 | M30-10 / M30-11 / M30-12 / M30-17 | [六类与人格](#history-systems)、[事件切片](#history-event-slices)、[持久会话片段](#history-conversation-index) |
 | 从已记录原文提出人格建议 | M30-03 接通宿主待审接收器 | [人格候选交付](#history-persona-suggestions) |
 | 社交目录、属性、关系及联合擦除 | M30-13 汇总 M30-18～21 | [身份、属性、双端关系与配对擦除](#history-social-foundation) |
-| 世界事实及重新观察 | M30-14 汇总 M30-22 / M30-23，M30-03 接通验证事件写入，M30-38 接通消费与续跑 | [结构化事实、时间和导航重新观察](#history-world)、[验证事实写入](#history-verified-world-recording)、[世界记忆事件分页](#history-durable-world-fact-pages) |
+| 世界事实及重新观察 | M30-14 汇总 M30-22 / M30-23，M30-03 接通验证事件写入，M30-38 接通消费与续跑 | [结构化事实、时间和导航重新观察](#history-world)、[验证事实写入](#history-verified-world-recording)、[世界记忆事件分页](#history-durable-world-fact-pages)、[独立进程恢复](#history-world-fact-process-crash) |
 | 目标持久层 | M30-15 汇总 M30-24～28，兑现证据来自 M30-46，M30-03 接纳终答承诺及重复计划 | [目标和计划存储、授权、纠正及提醒回执](#history-goals)、[派发与兑现](#history-goal-dispatch)、[终答承诺接纳](#history-evidenced-commitments)、[批量接纳](#history-batched-commitments)、[终答重复计划](#history-recurring-commitment) |
 | 技能目录、带版本的恢复经验与提示 | M30-16 汇总 M30-29～34，M30-03 接通技能提示候选报告 | [技能发布、撤回、版本、授予范围及故障续办](#history-skills)、[技能提示候选报告](#history-skill-hint-candidate-report) |
 | 社交来源账号与消息归因、自动提及、候选写入 | M30-35 / M30-40～42，M30-03 与 M30-36 的已交付部分 | [来源账号、消息证据和正文提及](#history-social-recording)、[属性](#history-social-attributes)、[有向关系](#history-social-relations)、[前序指代双证据](#history-social-references) |
@@ -78,7 +78,7 @@
 | --- | --- | --- |
 | 当前分支的完整远端 CI，包括 Windows/MSVC、Android/NDK 及仓库指定 sanitizer 组合 | Mira Maintainers | 推送被测提交并触发完整平台矩阵，保存同一 head 的 CI run 与平台结果。早期偏好主干 CI 只覆盖其被测版本 |
 | 社交账号推断、多方指代和生产事件触发 | Mira Maintainers、Mirage 宿主集成者 | 使用 QQ/B 站合成双来源和生产 Adapter 场景验收 M30-36，覆盖多方群聊、同人多账号、同名不同人、反证纠正、跨环境隔离与擦除 |
-| 技能、世界事实和目标的真实宿主联动 | Mira Maintainers、宿主集成者 | 接通生产授权及技能目录后补 M30-16 的宿主和真实环境验证。验证世界事实过期重观，并在 M30-37 检查漏触发、重复、取消、纠正、兑现和进程退出恢复 |
+| 技能、世界事实和目标的真实宿主联动 | Mira Maintainers、宿主集成者 | 世界记忆已通过 [Linux 参考宿主的强制终止恢复](#history-world-fact-process-crash)。接通生产授权及技能目录后补 M30-16 的宿主和真实环境验证。验证世界事实过期重观，并在 M30-37 检查漏触发、重复、取消、纠正、兑现和进程退出恢复 |
 | 价值信号进入容量策略 | Mira Maintainers、宿主集成者 | 参考宿主已覆盖实际使用计数、验证事实、显式偏好意图及当前工作授权读取。生产宿主消费回执与确认值并补跑重放、撤权和联合擦除，M31 验证容量策略读取 |
 | 真实模型的提取、巩固、召回质量及长会话稳定性 | Mira Maintainers、宿主集成者 | 固定端点、模型、测试语料与真实工作负载，提交可复跑的准确率、延迟及稳定性结果 |
 | 自动记忆生命周期与宿主擦除 | Mira Maintainers、宿主集成者 | M30-05 接通宿主独立控制路径并复跑实际对话与授权。M30-09 接通新世代后复跑来源回灌。M31 验收自动衰退、保留、归档、容量回收与擦除屏障 |
@@ -1266,8 +1266,40 @@ ctest --test-dir build/asan -j 3 --output-on-failure \
   -R '^mira_(m30_(world_fact|recording_batch)|verified_fact_host_consumer)_test$'
 ```
 
-生产宿主实例、真实进程强制终止和六类统一触发由 Mira Maintainers 与宿主集成者按第 3 节
-补跑。本轮使用离线参考宿主和故障注入。
+本轮使用离线参考宿主和故障注入。真实进程强制终止见[后续验收](#history-world-fact-process-crash)。
+生产宿主实例和六类统一触发由 Mira Maintainers 与宿主集成者按第 3 节补跑。
+
+<a id="history-world-fact-process-crash"></a>
+
+### 2026-12-04 世界记忆在进程强制终止后恢复
+
+以 `aed0afd` 加本增量验收 M30-38，沿用
+[DEC-221](../decisions/DEC-221-durable-world-fact-source-pages.md)。沿用仓库的外部终止驱动，
+在续跑页部分写入、整页写入后游标提交前、游标持久后确认返回前，以及来源撤回和擦除完成后
+终止写入进程。验证进程从事件库读取同一任务的结算上界及来源撤权记录，另行重开 SQLite。
+部分写入的页只补齐缺少的观察。游标已持久的页直接跳过，已有观察保持记录 ID、版本和证据。
+结算上界之后的已验证事实未进入世界索引。擦除后的待续页收到授权拒绝，历史位置仍无记录。
+
+Ubuntu 24.04 x86-64、GCC 13.3。五项 Debug 专项各连续通过 **10/10**，ASan 专项 **2/2**，
+TSan 按仓库 CI 配置通过 **1/1**。四个独立写入进程均收到 `SIGKILL`。最终 Linux Debug
+全量通过 **225/225**，前次基线记录的 `mira_m3_transport_test` 本次通过。clang-tidy、格式、
+文档、架构、平台边界及 SBOM 检查通过。
+
+```bash
+cmake -S . -B build/debug
+cmake --build build/debug --target mira_m30_world_memory_crash_probe --parallel 6
+ctest --test-dir build/debug -V -R '^mira_m30_world_memory_kill_matrix$'
+ctest --test-dir build/debug -j 4 --output-on-failure --repeat until-fail:10 \
+  -R '^mira_(m30_(world_memory_kill_matrix|world_fact_test|recording_batch_test|settled_memory_kill_matrix)|verified_fact_host_consumer_test)$'
+ctest --test-dir build/debug -j 8 --output-on-failure
+cmake --build build/asan --target mira_m30_world_memory_crash_probe mira_m30_world_fact_test --parallel 6
+ctest --test-dir build/asan -j 2 --output-on-failure -R '^mira_m30_(world_memory_kill_matrix|world_fact_test)$'
+cmake --build build/tsan --target mira_m30_world_memory_crash_probe --parallel 4
+setarch x86_64 -R ctest --test-dir build/tsan --output-on-failure -R '^mira_m30_world_memory_kill_matrix$'
+```
+
+生产宿主的绑定发现、持久授权、擦除拓扑、六类统一派发和非 Linux 平台仍由 Mira Maintainers
+与宿主集成者按第 3 节补跑。
 
 ## 4. 历史验收记录
 

@@ -253,7 +253,8 @@ mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](main
       [DEC-220](../decisions/DEC-220-project-runtime-memory-settlement-during-recovery.md) 在运行中补齐原结算回执并
       自动接纳首次 Record，见[进程内周期验收](m30-memory-acceptance.md#history-live-settled-memory-projection)。
       [DEC-221](../decisions/DEC-221-durable-world-fact-source-pages.md) 接通世界记忆的任务事件消费与持久游标，
-      见[世界记忆事件分页验收](m30-memory-acceptance.md#history-durable-world-fact-pages)。
+      见[世界记忆事件分页验收](m30-memory-acceptance.md#history-durable-world-fact-pages)和
+      [独立进程恢复验收](m30-memory-acceptance.md#history-world-fact-process-crash)。
       生产宿主接线、周期派发背压及六类持久触发按验收矩阵推进。
 
 ### 5.2 已完成实施增量
