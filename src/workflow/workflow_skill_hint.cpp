@@ -1,4 +1,5 @@
 #include <mira/content_markers.hpp>
+#include <mira/detail/durable_source_cursor.hpp>
 #include <mira/memory_consolidation.hpp>
 #include <mira/tool_module.hpp>
 #include <mira/tool_skill.hpp>
@@ -12,7 +13,10 @@ namespace {
 
 constexpr std::string_view kSkillHintSchema = "mira.skill.hint.v1";
 constexpr std::string_view kSkillHintSourceSchema = "mira.workflow.skill-hint-source.v1";
+constexpr std::string_view kSkillHintCursor = "mira.memory-agent.skill-hint-source-cursor.v1";
 constexpr std::size_t kMaxHintBytes = 512;
+constexpr std::size_t kMaxSkillSourceBytes = 1024;
+constexpr std::size_t kMaxSkillSourcePage = 32;
 
 Error hint_error(ErrorCode code, const char *message) {
     Error error;
@@ -119,33 +123,14 @@ Result<SessionSequence> verify_skill_settlement(const IEventStore &events, Runti
     return event.session_sequence;
 }
 
-Result<SkillCompletion> read_skill_completion(const IEventStore &events,
-                                              const WorkflowRuntime::SkillHintSource &source) {
-    EventSliceQuery query;
-    query.session_id = source.session;
-    query.task_id = source.task;
-    query.event_type = WorkflowRuntime::kSkillHintSourceEvent;
-    query.after_sequence = source.sequence - 1;
-    query.through_sequence = source.sequence;
-    query.limit = 1;
-    query.scan_limit = 1;
-    query.byte_limit = 1024;
-    const auto page = events.read_slice(query);
-    if (!page)
-        return page.error();
-    if (page.value().events.empty())
-        return hint_error(ErrorCode::NotFound, "skill hint source was not found");
-    const auto &event = page.value().events.front();
-    if (page.value().events.size() != 1 || page.value().has_more ||
-        page.value().snapshot_through != source.sequence ||
-        page.value().scanned_through != source.sequence || event.event_id != source.event ||
-        event.runtime_id != source.runtime || event.session_id != source.session ||
-        event.task_id != source.task || event.session_sequence != source.sequence ||
-        !event.task_sequence || *event.task_sequence == 0 ||
-        event.payload.data.size() > query.byte_limit ||
+Result<SkillCompletion> parse_skill_completion(const EventEnvelope &event) {
+    if (!event.task_id || event.task_id->is_nil() || !event.task_sequence ||
+        *event.task_sequence == 0 || event.session_sequence <= 1 ||
+        event.payload.data.size() >
+            kMaxSkillSourceBytes - WorkflowRuntime::kSkillHintSourceEvent.size() ||
         event.payload.type != WorkflowRuntime::kSkillHintSourceEvent ||
         event.payload.classification != EventClass::Critical)
-        return hint_error(ErrorCode::DataLoss, "skill hint source does not match");
+        return hint_error(ErrorCode::DataLoss, "skill hint source envelope is invalid");
     const auto body = parse_json(event.payload.data);
     if (!body || !body.value().is_object() || body.value().as_object()->size() != 6)
         return hint_error(ErrorCode::DataLoss, "skill hint source schema is invalid");
@@ -163,6 +148,48 @@ Result<SkillCompletion> read_skill_completion(const IEventStore &events,
         !scope || !settled || settled->is_nil())
         return hint_error(ErrorCode::DataLoss, "skill hint source fields are invalid");
     return SkillCompletion{*run, std::string(skill), *descriptor, *scope, *settled};
+}
+
+Result<SkillCompletion> read_skill_completion(const IEventStore &events,
+                                              const WorkflowRuntime::SkillHintSource &source) {
+    EventSliceQuery query;
+    query.session_id = source.session;
+    query.task_id = source.task;
+    query.event_type = WorkflowRuntime::kSkillHintSourceEvent;
+    query.after_sequence = source.sequence - 1;
+    query.through_sequence = source.sequence;
+    query.limit = 1;
+    query.scan_limit = 1;
+    query.byte_limit = kMaxSkillSourceBytes;
+    const auto page = events.read_slice(query);
+    if (!page)
+        return page.error();
+    if (page.value().events.empty())
+        return hint_error(ErrorCode::NotFound, "skill hint source was not found");
+    const auto &event = page.value().events.front();
+    if (page.value().events.size() != 1 || page.value().has_more ||
+        page.value().snapshot_through != source.sequence ||
+        page.value().scanned_through != source.sequence || event.event_id != source.event ||
+        event.runtime_id != source.runtime || event.session_id != source.session ||
+        event.task_id != source.task || event.session_sequence != source.sequence)
+        return hint_error(ErrorCode::DataLoss, "skill hint source does not match");
+    return parse_skill_completion(event);
+}
+
+bool current_skill(const SkillPublicationRegistry &skills,
+                   const WorkflowRuntime::SettledSkillHintEvidence &evidence) {
+    const auto published = skills.find(evidence.skill);
+    return published && published->status == SkillPublicationStatus::Published &&
+           published->descriptor.digest == evidence.descriptor;
+}
+
+SessionId skill_cursor_partition(RuntimeId runtime, SessionId session, const Hash &scope) {
+    const auto key =
+        canonical_json_string(JsonValue::Object{{"namespace", std::string(kSkillHintCursor)},
+                                                {"runtime", runtime.to_string()},
+                                                {"session", session.to_string()},
+                                                {"scope", scope.to_string()}});
+    return SessionId{memory_recording_detail::cursor_identity(key)};
 }
 
 Result<WorkflowRuntime::SkillHintRecordReport>
@@ -255,6 +282,31 @@ Result<WorkflowRuntime::SkillHintContext> WorkflowRuntime::skill_hint_context() 
                             learning_revision_};
 }
 
+Result<void> WorkflowRuntime::check_skill_hint_binding(std::uint64_t revision) const {
+    std::lock_guard lock(mutex_);
+    if (shut_down_ || learning_revision_ != revision)
+        return hint_error(ErrorCode::InvalidState, "settled skill hint binding changed");
+    return {};
+}
+
+Result<WorkflowRuntime::SkillHintRecordReport> WorkflowRuntime::store_settled_skill_hint(
+    const SkillPublicationRegistry &skills, const SkillHintContext &binding,
+    const SettledSkillHintEvidence &evidence, std::string_view hint,
+    const SkillHintAuthorizer &authorize, const OperationContext &operation) {
+    if (!valid_hint_text(hint))
+        return hint_error(ErrorCode::InvalidArgument, "invalid settled skill hint");
+    if (!hint_access_allowed(authorize, binding.scope, evidence.skill, SkillHintOperation::Record))
+        return hint_error(ErrorCode::PermissionDenied, "settled skill hint access denied");
+    if (const auto current = check_skill_hint_binding(binding.revision); !current)
+        return current.error();
+    if (!current_skill(skills, evidence))
+        return hint_error(ErrorCode::InvalidState, "settled skill publication changed");
+    if (const auto active = check_hint_operation(operation); !active)
+        return active.error();
+    return store_skill_hint(*binding.memory, binding.scope, evidence.descriptor, evidence.run,
+                            evidence.settled, hint);
+}
+
 Result<WorkflowRuntime::SkillHintRecordReport> WorkflowRuntime::record_skill_hint_candidate(
     const SkillPublicationRegistry &skills, std::string_view name, const WorkflowRunId &source_run,
     std::string_view hint, const SkillHintAuthorizer &authorize,
@@ -312,23 +364,135 @@ Result<WorkflowRuntime::SkillHintRecordReport> WorkflowRuntime::record_settled_s
                                                  source.task, evidence, source.sequence - 1);
     if (!settled)
         return settled.error();
-    if (!hint_access_allowed(authorize, binding.scope, evidence.skill, SkillHintOperation::Record))
-        return hint_error(ErrorCode::PermissionDenied, "settled skill hint access denied");
-    {
-        std::lock_guard lock(mutex_);
-        if (shut_down_ || learning_revision_ != binding.revision)
-            return hint_error(ErrorCode::InvalidState, "settled skill hint binding changed");
-    }
-    const auto current = skills.find(evidence.skill);
-    if (!current || current->status != SkillPublicationStatus::Published ||
-        current->descriptor.digest != evidence.descriptor)
-        return hint_error(ErrorCode::InvalidState, "settled skill publication changed");
-    if (const auto active = check_hint_operation(operation); !active)
-        return active.error();
-    return store_skill_hint(*binding.memory, binding.scope, evidence.descriptor, evidence.run,
-                            evidence.settled, hint);
+    return store_settled_skill_hint(
+        skills, binding,
+        {source, evidence.run, evidence.skill, evidence.descriptor, evidence.settled}, hint,
+        authorize, operation);
 } catch (...) {
     return hint_error(ErrorCode::Internal, "settled skill hint operation failed");
+}
+
+Result<WorkflowRuntime::SkillHintPage> WorkflowRuntime::advance_settled_skill_hints(
+    const SkillPublicationRegistry &skills, IEventStore &events, RuntimeId source_runtime,
+    const OperationContext &operation, const SkillHintSourceAuthorizer &authorize,
+    const SkillHintCandidateProvider &provide, SkillHintPageOptions options) try {
+    if (!authorize || !provide || !operation.deadline || operation.operation.is_nil() ||
+        source_runtime.is_nil() || operation.session.is_nil() || !operation.task.is_nil() ||
+        options.limit == 0 || options.limit > kMaxSkillSourcePage)
+        return hint_error(ErrorCode::InvalidArgument, "invalid skill hint page operation");
+    if (const auto active = check_hint_operation(operation); !active)
+        return active.error();
+    const auto context = skill_hint_context();
+    if (!context)
+        return context.error();
+    const auto &binding = context.value();
+    if (const auto flushed = events.flush(Durability::ProcessCrash); !flushed)
+        return flushed.error();
+
+    const auto scope = canonical_json_digest(memory_scope_to_json(binding.scope));
+    const memory_recording_detail::DurableSourceCursor ledger{
+        kSkillHintCursor, source_runtime,
+        skill_cursor_partition(source_runtime, operation.session, scope),
+        "mira.workflow.skill_hint"};
+    const auto cursor = ledger.read(events);
+    if (!cursor)
+        return cursor.error();
+    if (options.through_sequence && cursor.value() > *options.through_sequence)
+        return hint_error(ErrorCode::InvalidState, "skill source bound precedes its cursor");
+    SkillHintPage result{.committed_through = cursor.value()};
+    if (options.through_sequence == cursor.value())
+        return result;
+
+    EventSliceQuery query;
+    query.session_id = operation.session;
+    query.event_type = kSkillHintSourceEvent;
+    query.after_sequence = cursor.value();
+    query.through_sequence = options.through_sequence;
+    query.limit = options.limit;
+    query.byte_limit = options.limit * kMaxSkillSourceBytes;
+    const auto slice = events.read_slice(query);
+    if (!slice)
+        return slice.error();
+    const auto &page = slice.value();
+    if (!memory_recording_detail::valid_source_page(query, page))
+        return hint_error(ErrorCode::DataLoss, "skill hint source page is inconsistent");
+
+    auto previous = cursor.value();
+    for (const auto &event : page.events) {
+        if (const auto active = check_hint_operation(operation); !active)
+            return active.error();
+        if (event.session_id != operation.session || event.session_sequence <= previous ||
+            event.session_sequence > page.scanned_through ||
+            event.payload.type != kSkillHintSourceEvent)
+            return hint_error(ErrorCode::DataLoss, "skill hint source event is inconsistent");
+        previous = event.session_sequence;
+        if (event.runtime_id != source_runtime)
+            continue;
+        const auto completion = parse_skill_completion(event);
+        if (!completion)
+            return completion.error();
+        const auto &fact = completion.value();
+        if (fact.scope != scope)
+            continue;
+        const SkillHintSource source{source_runtime, operation.session, *event.task_id,
+                                     event.session_sequence, event.event_id};
+        const SkillHintAuthorizer allowed = [&](const MemoryScope &target, std::string_view skill,
+                                                SkillHintOperation) {
+            return authorize(source, target, skill);
+        };
+        if (!hint_access_allowed(allowed, binding.scope, fact.skill, SkillHintOperation::Record))
+            return hint_error(ErrorCode::PermissionDenied, "settled skill hint access denied");
+        const auto settled = verify_skill_settlement(events, source_runtime, operation.session,
+                                                     source.task, fact, source.sequence - 1);
+        if (!settled)
+            return settled.error();
+        const SettledSkillHintEvidence evidence{source, fact.run, fact.skill, fact.descriptor,
+                                                fact.settled};
+        if (!current_skill(skills, evidence)) {
+            result.outcomes.push_back({source, SkillHintSourceDisposition::Obsolete});
+            continue;
+        }
+        if (const auto current = check_skill_hint_binding(binding.revision); !current)
+            return current.error();
+        if (const auto active = check_hint_operation(operation); !active)
+            return active.error();
+        auto work = operation;
+        work.task = source.task;
+        const auto hint = provide(evidence, work);
+        if (!hint)
+            return hint.error();
+        if (!hint.value()) {
+            if (!hint_access_allowed(allowed, binding.scope, fact.skill,
+                                     SkillHintOperation::Record))
+                return hint_error(ErrorCode::PermissionDenied, "settled skill hint access denied");
+            result.outcomes.push_back({source, SkillHintSourceDisposition::NoCandidate});
+            continue;
+        }
+        auto report =
+            store_settled_skill_hint(skills, binding, evidence, *hint.value(), allowed, work);
+        if (!report)
+            return report.error();
+        const auto disposition = report.value().consolidation.entries.front().disposition;
+        if (disposition == CandidateDisposition::RejectedConflict ||
+            disposition == CandidateDisposition::PendingApproval)
+            return hint_error(ErrorCode::InvalidState, "skill hint source write was not accepted");
+        result.outcomes.push_back(
+            {source, SkillHintSourceDisposition::Candidate, std::move(report).value()});
+    }
+
+    if (const auto current = check_skill_hint_binding(binding.revision); !current)
+        return current.error();
+    if (const auto active = check_hint_operation(operation); !active)
+        return active.error();
+    if (page.scanned_through > cursor.value()) {
+        if (const auto saved = ledger.commit(events, page.scanned_through); !saved)
+            return saved.error();
+    }
+    result.committed_through = page.scanned_through;
+    result.more_pending = page.has_more;
+    return result;
+} catch (...) {
+    return hint_error(ErrorCode::Internal, "skill hint page operation failed");
 }
 
 Result<MemoryMutationResult>

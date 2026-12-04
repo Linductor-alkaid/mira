@@ -51,7 +51,7 @@
 | 社交目录、属性、关系及联合擦除 | M30-13 汇总 M30-18～21 | [身份、属性、双端关系与配对擦除](#history-social-foundation) |
 | 世界事实及重新观察 | M30-14 汇总 M30-22 / M30-23，M30-03 接通验证事件写入，M30-38 接通消费与续跑 | [结构化事实、时间和导航重新观察](#history-world)、[验证事实写入](#history-verified-world-recording)、[世界记忆事件分页](#history-durable-world-fact-pages)、[独立进程恢复](#history-world-fact-process-crash) |
 | 目标持久层 | M30-15 汇总 M30-24～28，兑现证据来自 M30-46，M30-03 接纳终答承诺及重复计划 | [目标和计划存储、授权、纠正及提醒回执](#history-goals)、[派发与兑现](#history-goal-dispatch)、[终答承诺接纳](#history-evidenced-commitments)、[批量接纳](#history-batched-commitments)、[终答重复计划](#history-recurring-commitment) |
-| 技能目录、带版本的恢复经验与提示 | M30-16 汇总 M30-29～34，M30-03 接通技能提示候选报告，M30-38 接通技能调用证据重开续写 | [技能发布、撤回、版本、授予范围及故障续办](#history-skills)、[技能提示候选报告](#history-skill-hint-candidate-report)、[技能提示来源验收](#history-durable-skill-hint-source) |
+| 技能目录、带版本的恢复经验与提示 | M30-16 汇总 M30-29～34，M30-03 接通技能提示候选报告，M30-38 接通来源续写与分页 | [技能发布、撤回、版本、授予范围及故障续办](#history-skills)、[技能提示候选报告](#history-skill-hint-candidate-report)、[技能提示来源验收](#history-durable-skill-hint-source)、[技能来源分页验收](#history-durable-skill-hint-pages) |
 | 社交来源账号与消息归因、自动提及、候选写入 | M30-35 / M30-40～42，M30-03 与 M30-36 的已交付部分 | [来源账号、消息证据和正文提及](#history-social-recording)、[属性](#history-social-attributes)、[有向关系](#history-social-relations)、[前序指代双证据](#history-social-references) |
 | 到期派发与已确认事实恢复 | M30-43～52，M30-37 的已交付部分 | [待派发、重复计划、兑现、只读对账、准入和完成证据](#history-goal-dispatch) |
 | Record 候选与持续处理 | M30-39，M30-03 与 M30-38 的已交付部分 | [多页提取](#history-social-recording)、[进度持久化](#history-record-cursors)、[结算后续跑](#history-settled-record-continuation)、[首个提取页失败后恢复](#history-record-snapshot-start)、[从结算台账重开恢复](#history-settled-record-recovery)、[待续发现](#history-pending-settled-records)、[宿主恢复推进](#history-settled-memory-recovery-advance)、[周期恢复](#history-periodic-settled-memory-recovery)、[进程强制终止和恢复](#history-settled-memory-process-crash)、[前台与恢复竞争](#history-settled-recovery-coordinator-contention)、[补齐结算台账](#history-settled-memory-ledger-repair)、[Runtime 终态证据](#history-record-before-runtime-settlement)、[进程内周期结算](#history-live-settled-memory-projection)、[Episode 与分类处置](#history-loop-episodes)、[逐行校验证据](#history-record-candidate-evidence) |
@@ -1329,6 +1329,35 @@ setarch x86_64 -R ctest --test-dir build/tsan --output-on-failure -R '^mira_m30_
 
 生产技能目录、提示自动提取、带游标的统一消费与真实进程强制终止，由 Mira Maintainers
 与宿主集成者按 M30-38 和第 3 节补跑。
+
+<a id="history-durable-skill-hint-pages"></a>
+
+### 2026-12-04 技能提示跨载体任务分页与续跑
+
+以 `c505b12` 加本增量验证 M30-38，依据
+[DEC-223](../decisions/DEC-223-durable-skill-hint-source-pages.md)。测试以同一会话中的
+多项技能调用作为来源。已写入的提示复用旧回执，已擦除提示保持缺失。当前授权拒绝先于
+提示提供器，范围分别保有进度。提示提供器或游标写入失败时保留原页，重开文件事件库和
+SQLite 后续跑，已写入的观察保持原版本与溯源。回归覆盖明确无候选、内容拒绝、结算水位
+和换版处置，以及世界记忆对共享游标的兼容。
+
+Ubuntu 24.04 x86-64、GCC 13.3。五项 Debug 专项各连续通过 **10/10**，ASan 专项 **3/3**，
+TSan 按仓库 CI 配置通过 **1/1**，最终 Linux Debug 全量通过 **226/226**。
+clang-tidy、格式、文档、架构、平台边界及 SBOM 检查通过。
+
+```bash
+cmake --build build/debug --parallel 8
+ctest --test-dir build/debug -j 8 --output-on-failure
+ctest --test-dir build/debug -j 4 --output-on-failure --repeat until-fail:10 \
+  -R '^mira_(m30_(skill_hint_source_test|world_fact_test|world_memory_kill_matrix|recording_batch_test)|m7_tool_runtime_skill_test)$'
+cmake --build build/asan --target mira_m30_skill_hint_source_test mira_m30_world_fact_test mira_m30_world_memory_crash_probe --parallel 3
+ctest --test-dir build/asan -j 3 --output-on-failure -R '^mira_m30_(skill_hint_source_test|world_fact_test|world_memory_kill_matrix)$'
+cmake --build build/tsan --target mira_m30_skill_hint_source_test --parallel 3
+setarch x86_64 -R ctest --test-dir build/tsan --output-on-failure -R '^mira_m30_skill_hint_source_test$'
+```
+
+生产技能目录及提示提供器、跨会话待续发现、宿主持续调度与技能消费进程强制终止验收，
+由 Mira Maintainers 与宿主集成者按 M30-38 和第 3 节补跑。
 
 ## 4. 历史验收记录
 

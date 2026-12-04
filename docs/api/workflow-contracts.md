@@ -428,6 +428,29 @@ auto candidate = workflow.record_settled_skill_hint_candidate(
 规则校验。证据提交失败可从 WorkflowRuntime 关停诊断查询，原技能调用保留其结果。
 见 [DEC-222](../decisions/DEC-222-durable-skill-hint-source.md)。
 
+### 按原会话推进持久技能提示
+
+调用 `advance_settled_skill_hints` 可以从原会话发现多项已结算技能来源。作业上下文
+填写原会话、操作 ID 和截止时间。每个候选回调收到其实际载体任务。宿主按原 Runtime、
+会话和学习 scope 独占推进，重开时使用原事件库和记忆库。封闭的结算范围可传
+`through_sequence`，同一恢复周期使用相同上界。
+
+```cpp
+auto job = executor.submit_auto([&] {
+    return workflow.advance_settled_skill_hints(
+        skills, original_events, original_runtime, session_operation, authorize_source,
+        provide_skill_hint, {.limit = 8, .through_sequence = settlement_through});
+});
+auto page = job.get();
+```
+
+宿主授权原会话，并单独核对每个来源和目标的当前授权。提供器在结算和版本复核后取到
+`SettledSkillHintEvidence`，可以给出提示、明确无候选或返回错误。提供器应当有界并响应
+操作取消，故障续跑时可能再次调用它。返回的 `Candidate` 保留原写入处置和回执，
+`NoCandidate` 表示明确无候选，`Obsolete` 表示原发布已撤回或换版。整页处置成功后
+保存 `committed_through`，并报告范围内是否还有后页。见
+[DEC-223](../decisions/DEC-223-durable-skill-hint-source-pages.md)。
+
 ## 按环境隔离技能记忆
 
 宿主可在 `set_learning_context` 的第四个参数传入已授权的 `SkillEnvironmentKey`。

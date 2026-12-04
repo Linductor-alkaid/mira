@@ -488,6 +488,44 @@ class WorkflowRuntime final {
                                         const SkillHintAuthorizer &authorize,
                                         const OperationContext &operation);
 
+    struct SettledSkillHintEvidence final {
+        SkillHintSource source;
+        WorkflowRunId run;
+        std::string skill;
+        Hash descriptor;
+        EventId settled;
+    };
+    using SkillHintSourceAuthorizer =
+        std::function<bool(const SkillHintSource &, const MemoryScope &, std::string_view)>;
+    using SkillHintCandidateProvider = std::function<Result<std::optional<std::string>>(
+        const SettledSkillHintEvidence &, const OperationContext &)>;
+
+    struct SkillHintPageOptions final {
+        std::size_t limit = 8;                             // 1 to 32 source events per page
+        std::optional<SessionSequence> through_sequence{}; // Optional sealed source bound
+    };
+    enum class SkillHintSourceDisposition : std::uint8_t { Candidate, NoCandidate, Obsolete };
+    struct SkillHintSourceOutcome final {
+        SkillHintSource source;
+        SkillHintSourceDisposition disposition;
+        std::optional<SkillHintRecordReport> report{};
+    };
+    struct SkillHintPage final {
+        SessionSequence committed_through = 0;
+        bool more_pending = false;
+        std::vector<SkillHintSourceOutcome> outcomes{};
+    };
+
+    // Runs inside an Executor-managed operation. The host authorizes the
+    // original session and serializes one consumer per scope and source. It
+    // pins current grants and coordinates erasure while the page is open.
+    // The provider may explicitly decline a candidate or return a retryable
+    // page failure. The host can rerun the provider after an interrupted page.
+    [[nodiscard]] Result<SkillHintPage> advance_settled_skill_hints(
+        const SkillPublicationRegistry &skills, IEventStore &events, RuntimeId source_runtime,
+        const OperationContext &operation, const SkillHintSourceAuthorizer &authorize,
+        const SkillHintCandidateProvider &provide, SkillHintPageOptions options);
+
     // Host-only candidate submission for a successful skill run. Authorization
     // and evidence errors are separate from the consolidation disposition.
     [[nodiscard]] Result<SkillHintRecordReport>
@@ -523,6 +561,11 @@ class WorkflowRuntime final {
         std::uint64_t revision = 0;
     };
     [[nodiscard]] Result<SkillHintContext> skill_hint_context() const;
+    [[nodiscard]] Result<void> check_skill_hint_binding(std::uint64_t revision) const;
+    [[nodiscard]] Result<SkillHintRecordReport> store_settled_skill_hint(
+        const SkillPublicationRegistry &skills, const SkillHintContext &binding,
+        const SettledSkillHintEvidence &evidence, std::string_view hint,
+        const SkillHintAuthorizer &authorize, const OperationContext &operation);
     void remember_skill_completion(const WorkflowRunId &run, std::string_view skill,
                                    const Hash &descriptor, std::uint64_t revision) noexcept;
     void persist_skill_hint_source(IEventStore &events, TaskId task, WorkflowRunId run,
