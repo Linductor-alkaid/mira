@@ -75,6 +75,123 @@ class WorldRecordingLease final : public IWorldFactRecordingLease {
     WorldRecordingAuthority &authority_;
 };
 
+class WorldCursorWriteFailure final : public IEventStore {
+  public:
+    explicit WorldCursorWriteFailure(IEventStore &source) : source_(source) {}
+
+    Result<AppendReceipt> append(const AppendRequest &request) override {
+        if (request.payload.type == "mira.memory-agent.world-source-cursor.v1") {
+            Error error;
+            error.code = ErrorCode::Unavailable;
+            error.retryable = true;
+            return error;
+        }
+        return source_.append(request);
+    }
+    Result<std::vector<AppendReceipt>>
+    append_batch(std::span<const AppendRequest> requests) override {
+        return source_.append_batch(requests);
+    }
+    Result<EventPage> read(const EventQuery &query) const override { return source_.read(query); }
+    Result<EventSlicePage> read_slice(const EventSliceQuery &query) const override {
+        return source_.read_slice(query);
+    }
+    Result<StoreRecoveryReport> recover(const RecoveryOptions &options) override {
+        return source_.recover(options);
+    }
+    Result<void> flush(Durability durability) override { return source_.flush(durability); }
+
+  private:
+    IEventStore &source_;
+};
+
+int durable_world_source_pages(MemoryAgentFixture &fixture,
+                               const WorldFactRecordingBinding &binding,
+                               const OperationContext &context, WorldRecordingAuthority &authority,
+                               const WorldFactRecordingLeaseAcquirer &acquire,
+                               const WorldFactSource &first, SessionSequence legacy,
+                               const WorldFactSource &last) {
+    const auto advance = [&](IEventStore &events, const WorldFactRecordingBinding &target,
+                             std::size_t limit) {
+        auto operation = context;
+        operation.operation = OperationId::generate();
+        operation.deadline = std::chrono::steady_clock::now() + 3s;
+        return fixture.executor
+            .submit_auto([&] {
+                return advance_verified_world_facts(*fixture.memory, events, target, operation,
+                                                    acquire, {limit, last.sequence});
+            })
+            .get();
+    };
+    auto independent = binding;
+    independent.property.entity = Id128::generate();
+    const auto page = advance(*fixture.events, independent, 1);
+    MIRA_CHECK(page && page.value().committed_through == first.sequence &&
+               page.value().more_pending && page.value().outcomes.size() == 1 &&
+               page.value().outcomes.front().source.event == first.event);
+
+    fixture.events = std::make_shared<FileEventStore>(fixture.root / "events");
+    const auto skipped = advance(*fixture.events, independent, 1);
+    MIRA_CHECK(skipped && skipped.value().committed_through == legacy &&
+               skipped.value().more_pending && skipped.value().outcomes.empty());
+    authority.allowed = false;
+    const auto denied = advance(*fixture.events, independent, 1);
+    MIRA_CHECK(!denied && denied.error().code == ErrorCode::PermissionDenied);
+    authority.allowed = true;
+    authority.cancel_on_validation = true;
+    const auto cancelled = advance(*fixture.events, independent, 1);
+    MIRA_CHECK(!cancelled && cancelled.error().code == ErrorCode::Cancelled);
+    authority.cancel_on_validation = false;
+    authority.cancelled = false;
+
+    const auto advance_without_receipt = [&](const WorldFactRecordingBinding &target,
+                                             std::size_t limit) {
+        WorldCursorWriteFailure stopped(*fixture.events);
+        return advance(stopped, target, limit);
+    };
+    const auto interrupted = advance_without_receipt(independent, 1);
+    MIRA_CHECK(!interrupted && interrupted.error().code == ErrorCode::Unavailable);
+    const WorldFactQuery query{independent.world_scope, independent.property, {}, {}};
+    const auto before_replay = fixture.memory->lookup_world_fact(query);
+    MIRA_CHECK(before_replay && before_replay.value().record &&
+               before_replay.value().record->provenance == std::vector{last.event});
+
+    fixture.events = std::make_shared<FileEventStore>(fixture.root / "events");
+    MIRA_CHECK(fixture.memory->close());
+    SqliteMemoryStoreOptions options;
+    options.path = fixture.root / "memory.db";
+    auto reopened = SqliteMemoryStore::open(fixture.executor, options);
+    MIRA_CHECK(reopened);
+    fixture.memory = std::move(reopened).value();
+    const auto resumed = advance(*fixture.events, independent, 1);
+    MIRA_CHECK(resumed && resumed.value().committed_through == last.sequence &&
+               !resumed.value().more_pending && resumed.value().outcomes.size() == 1 &&
+               resumed.value().outcomes.front().source.event == last.event &&
+               resumed.value().outcomes.front().report.entries.front().idempotent_replay);
+    const auto after_replay = advance(*fixture.events, independent, 1);
+    MIRA_CHECK(after_replay && after_replay.value().committed_through == last.sequence &&
+               after_replay.value().outcomes.empty());
+    MIRA_CHECK(reads(*fixture.memory, query, *before_replay.value().record));
+
+    auto erased_binding = independent;
+    erased_binding.world_scope = {MemoryScopeKind::WorldEnvironment, Id128::generate().to_string(),
+                                  independent.world_scope.tenant_id};
+    const auto before_erasure = advance_without_receipt(erased_binding, 32);
+    MIRA_CHECK(!before_erasure && before_erasure.error().code == ErrorCode::Unavailable);
+    ErasureRequest erase;
+    erase.scope = erased_binding.world_scope;
+    erase.reason = "test source revoked before recovery";
+    MIRA_CHECK(fixture.memory->erase(erase));
+    authority.allowed = false;
+    const auto withheld = advance(*fixture.events, erased_binding, 32);
+    MIRA_CHECK(!withheld && withheld.error().code == ErrorCode::PermissionDenied);
+    authority.allowed = true;
+    const auto absent = fixture.memory->lookup_world_fact(
+        {erased_binding.world_scope, erased_binding.property, {}, {}});
+    MIRA_CHECK(absent && absent.value().state == WorldFactState::Missing);
+    return 0;
+}
+
 int records_committed_verification() {
     MemoryAgentFixture fixture;
     const auto work = fixture.binding();
@@ -301,6 +418,13 @@ int records_committed_verification() {
                signals.value()->usage.last_used == use.used_at &&
                reads(*fixture.memory, query, fact));
 
+    const auto legacy = fixture.events->append(
+        {EventId::generate(),
+         fixture.runtime,
+         context.session,
+         context.task,
+         {"TaskFactVerified", R"({"key":"screen.display_scale","value":"legacy"})"}});
+    MIRA_CHECK(legacy);
     auto next_claim = claim;
     next_claim.publication_id = EventId::generate();
     const auto next_publication = publish_claim(next_claim);
@@ -320,6 +444,12 @@ int records_committed_verification() {
     const auto zero = fixture.memory->memory_value(new_fact.scope, new_fact.id, new_fact.version);
     MIRA_CHECK(zero && zero.value() && zero.value()->importance &&
                zero.value()->importance->value == 0.0);
+
+    auto late = next_claim;
+    late.publication_id = EventId::generate();
+    MIRA_CHECK(publish_claim(late));
+    MIRA_CHECK(durable_world_source_pages(fixture, binding, context, authority, acquire, source,
+                                          legacy.value().session_sequence, next_source) == 0);
 
     authority.allowed = false;
     ErasureRequest erase;

@@ -49,7 +49,7 @@
 | 六类契约、人格目录、事件切片及会话资产索引 | M30-10 / M30-11 / M30-12 / M30-17 | [六类与人格](#history-systems)、[事件切片](#history-event-slices)、[持久会话片段](#history-conversation-index) |
 | 从已记录原文提出人格建议 | M30-03 接通宿主待审接收器 | [人格候选交付](#history-persona-suggestions) |
 | 社交目录、属性、关系及联合擦除 | M30-13 汇总 M30-18～21 | [身份、属性、双端关系与配对擦除](#history-social-foundation) |
-| 世界事实及重新观察 | M30-14 汇总 M30-22 / M30-23，M30-03 接通验证事件写入 | [结构化事实、时间和导航重新观察](#history-world)、[验证事实写入](#history-verified-world-recording) |
+| 世界事实及重新观察 | M30-14 汇总 M30-22 / M30-23，M30-03 接通验证事件写入，M30-38 接通消费与续跑 | [结构化事实、时间和导航重新观察](#history-world)、[验证事实写入](#history-verified-world-recording)、[世界记忆事件分页](#history-durable-world-fact-pages) |
 | 目标持久层 | M30-15 汇总 M30-24～28，兑现证据来自 M30-46，M30-03 接纳终答承诺及重复计划 | [目标和计划存储、授权、纠正及提醒回执](#history-goals)、[派发与兑现](#history-goal-dispatch)、[终答承诺接纳](#history-evidenced-commitments)、[批量接纳](#history-batched-commitments)、[终答重复计划](#history-recurring-commitment) |
 | 技能目录、带版本的恢复经验与提示 | M30-16 汇总 M30-29～34，M30-03 接通技能提示候选报告 | [技能发布、撤回、版本、授予范围及故障续办](#history-skills)、[技能提示候选报告](#history-skill-hint-candidate-report) |
 | 社交来源账号与消息归因、自动提及、候选写入 | M30-35 / M30-40～42，M30-03 与 M30-36 的已交付部分 | [来源账号、消息证据和正文提及](#history-social-recording)、[属性](#history-social-attributes)、[有向关系](#history-social-relations)、[前序指代双证据](#history-social-references) |
@@ -1240,6 +1240,34 @@ setarch x86_64 -R ctest --test-dir build/tsan -j 2 --output-on-failure \
 ```
 
 生产宿主、周期派发背压及六类统一事件触发仍按第 3 节补跑。
+
+<a id="history-durable-world-fact-pages"></a>
+
+### 2026-12-04 世界记忆从已验证事件分页写入和续跑
+
+以 `4fd1288` 加本增量验证 M30-38，依据
+[DEC-221](../decisions/DEC-221-durable-world-fact-source-pages.md)。参考宿主从原任务范围查找
+结构化验证事件，调用世界观察写入后保存独立游标。回归覆盖换页、旧格式事件跳过、原结算
+上界、实体及范围隔离，以及授权撤回和取消。写入观察后故意拒绝游标，重开文件事件库和
+SQLite 后沿同页续跑，原记录 ID、版本及证据保持一致。擦除后撤回源租约时，待续页保持封闭。
+
+Ubuntu 24.04 x86-64、GCC 13.3。四项 Debug 专项各连续通过 **10/10**，ASan 专项 **3/3**。
+变更编译单元的 clang-tidy、格式、文档、架构、平台边界及 SBOM 检查通过。Linux Debug 全量
+**223/224**，仅 `mira_m3_transport_test` 的私网连接超时 `retryable` 断言再次失败，补跑条件
+沿用[进程内周期结算验收记录](#history-live-settled-memory-projection)。
+
+```bash
+cmake --build build/debug --parallel 8
+ctest --test-dir build/debug -j 8 --output-on-failure
+ctest --test-dir build/debug -j 4 --output-on-failure --repeat until-fail:10 \
+  -R '^mira_(m30_(world_fact|recording_batch|settled_memory_recovery_poller)|verified_fact_host_consumer)_test$'
+cmake --build build/asan --target mira_m30_world_fact_test mira_verified_fact_host_consumer mira_m30_recording_batch_test --parallel 6
+ctest --test-dir build/asan -j 3 --output-on-failure \
+  -R '^mira_(m30_(world_fact|recording_batch)|verified_fact_host_consumer)_test$'
+```
+
+生产宿主实例、真实进程强制终止和六类统一触发由 Mira Maintainers 与宿主集成者按第 3 节
+补跑。本轮使用离线参考宿主和故障注入。
 
 ## 4. 历史验收记录
 

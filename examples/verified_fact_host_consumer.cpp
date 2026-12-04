@@ -6,6 +6,7 @@
 #include <mira/sqlite_memory_store.hpp>
 #include <mira/task_checkpoint.hpp>
 #include <mira/verified_fact.hpp>
+#include <mira/world_fact_recording.hpp>
 
 #include <kairo/executor.hpp>
 
@@ -72,6 +73,23 @@ class NativeLease final : public IVerifiedFactLease {
     std::unique_lock<std::mutex> lock_;
 };
 
+class WorldWriteLease final : public IWorldFactRecordingLease {
+  public:
+    WorldWriteLease(std::shared_ptr<HostAuthority> host, std::unique_lock<std::mutex> lock)
+        : host_(std::move(host)), lock_(std::move(lock)) {}
+
+    Result<void> validate() override {
+        if (!lock_.owns_lock() || host_->cancelled ||
+            host_->runtime.state() != RuntimeState::Running)
+            return make_memory_error(MemoryDomainCode::ScopeDenied, "world write lease withdrawn");
+        return {};
+    }
+
+  private:
+    std::shared_ptr<HostAuthority> host_;
+    std::unique_lock<std::mutex> lock_;
+};
+
 int failed(int line) {
     std::cerr << "verified fact host validation failed at line " << line << '\n';
     return 1;
@@ -100,7 +118,9 @@ int run(kairo::Executor &executor, const std::filesystem::path &root) {
     auto host = std::make_shared<HostAuthority>(runtime);
     host->environment = environment;
     host->task = context.task;
-    host->scope = MemoryScope{MemoryScopeKind::Environment, "offline-simulator", "fixture-tenant"};
+    const auto tenant = TenantId::generate();
+    host->scope =
+        MemoryScope{MemoryScopeKind::Environment, "offline-simulator", tenant.to_string()};
     context.cancellation_requested = [host] { return host->cancelled.load(); };
     ObservationRequest request;
     request.required.screen = true;
@@ -188,6 +208,62 @@ int run(kairo::Executor &executor, const std::filesystem::path &root) {
         found.value().records.front().statement != claim.key + "=" + claim.value ||
         !found.value().records.front().validity.valid_until)
         return failed(__LINE__);
+
+    const auto world_scope = world_environment_scope(tenant, Id128::generate());
+    if (!world_scope)
+        return failed(__LINE__);
+    const WorldFactRecordingBinding world{stream_runtime,
+                                          host->scope,
+                                          "screen.width",
+                                          world_scope.value(),
+                                          {Id128::generate(), "screen_width"}};
+    const WorldFactRecordingLeaseAcquirer acquire_world =
+        [&](const WorldFactRecordingBinding &target, const WorldFactSource &,
+            const OperationContext &operation)
+        -> Result<std::unique_ptr<IWorldFactRecordingLease>> {
+        std::unique_lock lock(host->gate, std::try_to_lock);
+        if (!lock.owns_lock()) {
+            Error error;
+            error.code = ErrorCode::Unavailable;
+            error.retryable = true;
+            return error;
+        }
+        const auto owner = host->runtime.session_snapshot(operation.session);
+        if (host->cancelled || !owner || owner.value().state != SessionState::Autonomous ||
+            operation.task != context.task || operation.session != context.session ||
+            operation.task_epoch != context.task_epoch || target.runtime != world.runtime ||
+            target.verified_scope != world.verified_scope ||
+            target.verified_key != world.verified_key || target.world_scope != world.world_scope ||
+            target.property != world.property)
+            return make_memory_error(MemoryDomainCode::ScopeDenied,
+                                     "world source was not authorized");
+        return std::unique_ptr<IWorldFactRecordingLease>{
+            std::make_unique<WorldWriteLease>(host, std::move(lock))};
+    };
+    // The host's existing cadence supplies the task address. The page entry
+    // discovers the committed publication and keeps its own durable cursor.
+    const auto advance_world = [&](IEventStore &stream) {
+        return executor
+            .submit_auto([&] {
+                return advance_verified_world_facts(*memory.value(), stream, world, context,
+                                                    acquire_world);
+            })
+            .get();
+    };
+    const auto recorded_world = advance_world(*reopened);
+    if (!recorded_world || recorded_world.value().outcomes.size() != 1 ||
+        recorded_world.value().committed_through != receipt.value().session_sequence)
+        return failed(__LINE__);
+    const auto observed_world =
+        memory.value()->lookup_world_fact({world.world_scope, world.property, {}, {}});
+    if (!observed_world || !observed_world.value().record ||
+        observed_world.value().record->provenance != std::vector{claim.publication_id})
+        return failed(__LINE__);
+    FileEventStore world_reopened(root / "events");
+    const auto world_replayed = advance_world(world_reopened);
+    if (!world_replayed || !world_replayed.value().outcomes.empty() ||
+        world_replayed.value().committed_through != recorded_world.value().committed_through)
+        return failed(__LINE__);
     {
         std::lock_guard lock(host->gate);
         auto takeover = runtime.request_human_takeover(context.session);
@@ -217,8 +293,7 @@ int run(kairo::Executor &executor, const std::filesystem::path &root) {
     auto stop = runtime.request_shutdown();
     if (!stop || !stop.value().outcome(2s) || !runtime.finish_shutdown().clean)
         return failed(__LINE__);
-    std::cout << "verified fact: native evidence -> checkpoint -> scoped memory; late publication "
-                 "rejected\n";
+    std::cout << "verified fact: native evidence -> checkpoint, scoped memory and world cursor\n";
     return 0;
 }
 } // namespace

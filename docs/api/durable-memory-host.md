@@ -461,6 +461,24 @@ auto report = record_verified_world_fact(*memory_store, *events, binding, source
 读取前取得，在提交前复核，并持有至写入结束。宿主通过同一权限边界处理撤权、擦除和
 来源失效。见 [DEC-162](../decisions/DEC-162-verified-world-fact-recording.md)。
 
+宿主也可以在同一 Executor 节奏下调用 `advance_verified_world_facts`，按任务索引发现验证事件。
+调用方授权该来源流，将同一绑定交给一个宿主串行推进，并在重开后继续使用原目标存储和事件库。
+每轮使用新期限，结算恢复时沿用封闭的 `through_sequence`。
+
+```cpp
+auto job = executor.submit_auto([&] {
+    return advance_verified_world_facts(*memory_store, *events, binding, operation,
+                                        acquire_world_write_lease,
+                                        {.limit = 8, .through_sequence = settlement_through});
+});
+auto page = job.get();
+```
+
+每个匹配事件仍单独取得写入租约。整页完成后保存 `committed_through`，`more_pending` 表示
+当前来源上界内还有后页。失败时同一页可续跑，已生效的观察沿用原证据身份。宿主处理撤权和
+擦除时同步撤回相关租约，关闭前停止推进并消费在途结果。见
+[DEC-221](../decisions/DEC-221-durable-world-fact-source-pages.md)。
+
 ### 确认世界事实的重要性
 
 宿主可以在已提交事实后用同一来源和授权租约确认其重要性。在原事实的授权范围内读取

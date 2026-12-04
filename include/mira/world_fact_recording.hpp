@@ -4,8 +4,11 @@
 #include <mira/memory_consolidation.hpp>
 #include <mira/world_fact.hpp>
 
+#include <cstddef>
 #include <functional>
 #include <memory>
+#include <optional>
+#include <vector>
 
 namespace mira {
 
@@ -20,6 +23,22 @@ struct WorldFactRecordingBinding final {
 struct WorldFactSource final {
     SessionSequence sequence = 0;
     EventId event;
+};
+
+struct WorldFactRecordingPageOptions final {
+    std::size_t limit = 8;                             // 1 to 32 inspected publications per pass
+    std::optional<SessionSequence> through_sequence{}; // Optional sealed source bound
+};
+
+struct WorldFactRecordingOutcome final {
+    WorldFactSource source;
+    ConsolidationReport report;
+};
+
+struct WorldFactRecordingPage final {
+    SessionSequence committed_through = 0;
+    bool more_pending = false;
+    std::vector<WorldFactRecordingOutcome> outcomes{};
 };
 
 // Pins the host's source and destination authorization through the mutation.
@@ -41,6 +60,15 @@ record_verified_world_fact(IMemory &memory, const IEventStore &events,
                            const WorldFactRecordingBinding &binding, const WorldFactSource &source,
                            const OperationContext &context,
                            const WorldFactRecordingLeaseAcquirer &acquire);
+
+// The host authorizes the source stream, provides a durable destination and
+// serializes passes for this binding in bounded Executor-managed operations.
+// Each matched event still requires its own source and destination lease.
+// A failed pass leaves the page eligible for idempotent replay.
+[[nodiscard]] Result<WorldFactRecordingPage> advance_verified_world_facts(
+    IMemory &memory, IEventStore &events, const WorldFactRecordingBinding &binding,
+    const OperationContext &context, const WorldFactRecordingLeaseAcquirer &acquire,
+    WorldFactRecordingPageOptions options = {});
 
 // DEC-188: The host chooses the value and pins the same verified source
 // authorization through confirmation of an already committed exact version.

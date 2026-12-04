@@ -78,6 +78,10 @@ Application 映射有独立摘要域，但不会自动加入。路由提交后 s
 原入口结算回执并关闭请求投影，再经同一个待续发现与接纳流程处理首次 Record。终态正在
 持久确认时，本轮让出该工作。见
 [DEC-220](../decisions/DEC-220-project-runtime-memory-settlement-during-recovery.md)。
+世界记忆的专用 owner 可从同一任务事件流分页发现已验证事实。世界坐标由宿主映射，推进前
+沿用原来源与目标授权租约。整页成功后提交独立持久游标。结算触发可传入原会话上界，
+重开后由宿主保留该上界并使用同一目标存储。见
+[DEC-221](../decisions/DEC-221-durable-world-fact-source-pages.md)。
 
 每工作有独立修订号、候选缓存、历史捕获和压缩前缀；缓存最大 60 秒，且不得超过
 记忆的 expires_at/valid_until。每个 Operation 绑定当时的修订号与调用上下文。
