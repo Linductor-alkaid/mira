@@ -181,6 +181,8 @@ Runtime 使用原操作身份保存准入和完成证据，派发器按证据核
 未确认的触发保留原操作 ID 供对账。见 [DEC-230](../decisions/DEC-230-coordinated-recurring-goal-dispatch.md)。
 原 Runtime 任务丢失且任务流中已有宿主结果时，一次性目标可由协调层按原准入回执核验结果并
 补写完成证明。见 [DEC-231](../decisions/DEC-231-recover-coordinated-goal-completion.md)。
+结果缺失时，宿主按原派发和准入身份重放检查点及后续事件。恢复评估提供新观察和未决副作用，
+供宿主后续核验。见 [DEC-232](../decisions/DEC-232-evaluate-inflight-goal-recovery.md)。
 
 M30-03 接纳来自已结算会话终答的一次性承诺。宿主解释承诺语义与期限，写入边界
 复核当前归属和原文证据。批次共用终答取证，按原文顺序为各项分配 ID，首项沿用单项目标

@@ -810,6 +810,25 @@ if (!poller)
 见 [DEC-229](../decisions/DEC-229-coordinated-goal-dispatch.md) 和
 [DEC-230](../decisions/DEC-230-coordinated-recurring-goal-dispatch.md)。
 
+#### 评估缺少完成证明的在途任务
+
+宿主可在 Executor 作业中调用 `evaluate_coordinated_goal_recovery`。先停止原执行者，并提供
+原任务对应的环境适配器、事件库与检查点库。授权型目标库需允许 `Read` 和 `ReadDispatch`。
+
+```cpp
+CoordinatedGoalRecoveryHost host{*shared_goals, runtime, coordinator, *task_events,
+                                 checkpoints, original_environment};
+auto context = make_control_context();
+context.deadline = context.started_at.monotonic + std::chrono::seconds{3};
+auto report = evaluate_coordinated_goal_recovery(host, dispatch_key, current_dispatch_principal,
+                                                 context);
+```
+
+入口核对原准入回执和当前目标版本。`NoState` 或 `AlreadyTerminal` 直接返回历史投影。
+活跃历史返回一次 `Verification` 观察，供宿主核对 `ResumeVerifying` 或
+`pending_side_effects`。有完成证明的目标走完成对账。宿主可基于报告核验实际结果，执行续跑
+接线由 M30-37 跟踪。见 [DEC-232](../decisions/DEC-232-evaluate-inflight-goal-recovery.md)。
+
 #### 按原操作 ID 对账
 
 宿主可按通道启用只读对账，复用现有的提交回调处理首次准备的操作。

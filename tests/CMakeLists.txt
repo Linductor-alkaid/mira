@@ -915,7 +915,7 @@ add_test(NAME mira_m30_coordinated_goal_kill_matrix
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m1/journal_kill_matrix.py"
         --probe $<TARGET_FILE:mira_m30_coordinated_goal_crash_probe>
         --root "${CMAKE_CURRENT_BINARY_DIR}/coordinated-goal-kill-matrix"
-        --stages before-result after-result)
+        --stages before-result after-result after-action-start uncertain-action)
 set_tests_properties(mira_m30_coordinated_goal_kill_matrix PROPERTIES LABELS "contract;m30;replay" TIMEOUT 90)
 target_link_libraries(mira_m30_social_relationship_test PRIVATE Mira::sqlite3)
 target_link_libraries(mira_m30_conversation_index_lexical_test PRIVATE Mira::sqlite3)

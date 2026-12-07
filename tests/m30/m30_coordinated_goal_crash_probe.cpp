@@ -1,6 +1,8 @@
 #include "m28/m28_support.hpp"
 
+#include <mira/coordinated_goal_recovery.hpp>
 #include <mira/goal_dispatch_poller.hpp>
+#include <mira/state_store.hpp>
 
 #include <atomic>
 #include <filesystem>
@@ -102,6 +104,53 @@ int write_boundary(Host &host, const std::filesystem::path &root, std::string_vi
                                    .get();
         MIRA_CHECK(delivered && delivered.value().achieved >= Durability::ProcessCrash);
     }
+    if (stage == "after-action-start" || stage == "uncertain-action") {
+        const auto task = *dispatch.value()->submission;
+        auto checkpoints =
+            SqliteCheckpointStore::open(host.fixture.executor_, {.path = root / "checkpoints.db"});
+        MIRA_CHECK(checkpoints);
+        const auto recorded =
+            host.fixture.executor_
+                .submit_auto([&]() -> Result<void> {
+                    const auto append = [&](std::string type, std::string data) {
+                        return host.events->append(
+                            {EventId::generate(),
+                             host.runtime_id,
+                             task.session,
+                             task.task,
+                             {std::move(type), std::move(data), EventClass::Critical}});
+                    };
+                    const auto goal =
+                        append("TaskGoalSet", R"({"statement":"Deliver the archive"})");
+                    if (!goal)
+                        return goal.error();
+                    auto context = make_control_context();
+                    context.deadline = context.started_at.monotonic + 3s;
+                    RecoveryPlanner planner(*host.events, *checkpoints.value());
+                    const auto planned =
+                        planner.plan(task.task, task.session, Timestamp::now(), context);
+                    if (!planned || !planned.value().checkpoint)
+                        return Host::error("fixture checkpoint could not be built");
+                    if (auto saved = checkpoints.value()->put(*planned.value().checkpoint); !saved)
+                        return saved.error();
+                    const auto body = ActionId{fixture_id(4)}.to_string() + "|" +
+                                      task.task.to_string() + "|3|1|" +
+                                      digest_string("fixture-action").to_string() +
+                                      "|ui|archive|screen";
+                    const auto started = append("ActionDispatchStarted", body);
+                    if (!started)
+                        return started.error();
+                    if (stage == "uncertain-action") {
+                        const auto uncertain =
+                            append("ActionExecutionUncertain", body + "|receipt lost");
+                        if (!uncertain)
+                            return uncertain.error();
+                    }
+                    return {};
+                })
+                .get();
+        MIRA_CHECK(recorded && checkpoints.value()->close());
+    }
     const auto unfinished = host.goals->reconcile_dispatch_completion(
         dispatch.value()->key, *host.events, make_control_context());
     MIRA_CHECK(unfinished && !unfinished.value());
@@ -114,7 +163,55 @@ int write_boundary(Host &host, const std::filesystem::path &root, std::string_vi
     return 1;
 }
 
-int verify_recovery(Host &host, bool has_result) {
+int verify_task_history(Host &host, const std::filesystem::path &root,
+                        const GoalDispatchReceipt &original, std::string_view stage) {
+    auto checkpoints =
+        SqliteCheckpointStore::open(host.fixture.executor_, {.path = root / "checkpoints.db"});
+    MIRA_CHECK(checkpoints);
+    const CoordinatedGoalRecoveryHost services{
+        *host.goals,  *host.fixture.runtime_, *host.fixture.coordinator_,
+        *host.events, *checkpoints.value(),   *host.fixture.environment_};
+    const auto evaluate = [&](PrincipalContext principal, bool cancelled = false) {
+        return host.fixture.executor_
+            .submit_auto([&, principal = std::move(principal), cancelled] {
+                auto operation = make_control_context();
+                operation.deadline = operation.started_at.monotonic + 3s;
+                operation.cancellation_requested = [cancelled] { return cancelled; };
+                return evaluate_coordinated_goal_recovery(
+                    services, original.key, [&](const auto &) { return principal; }, operation);
+            })
+            .get();
+    };
+    const auto cancelled = evaluate(host.principal, true);
+    MIRA_CHECK(!cancelled && cancelled.error().code == ErrorCode::Cancelled);
+    auto revoked = host.principal;
+    revoked.grants.clear();
+    const auto denied = evaluate(revoked);
+    MIRA_CHECK(!denied && denied.error().code == ErrorCode::PermissionDenied);
+    const auto evaluation = evaluate(host.principal);
+    MIRA_CHECK(evaluation && evaluation.value().dispatch == original);
+    const auto &report = evaluation.value();
+    if (stage == "before-result") {
+        MIRA_CHECK(report.recovery.action == RecoveryAction::NoState && !report.observation);
+    } else {
+        const bool uncertain = stage == "uncertain-action";
+        MIRA_CHECK(report.observation && !report.observation->id.is_nil());
+        MIRA_CHECK(report.recovery.checkpoint && report.recovery.task_epoch == 3 &&
+                   report.recovery.checkpoint->goal_statement == "Deliver the archive");
+        MIRA_CHECK(report.recovery.action ==
+                   (uncertain ? RecoveryAction::ResumeObserving : RecoveryAction::ResumeVerifying));
+        MIRA_CHECK(report.recovery.pending_side_effects.size() == (uncertain ? 1u : 0u));
+        if (uncertain)
+            MIRA_CHECK(report.recovery.pending_side_effects.front().action_id ==
+                       ActionId{fixture_id(4)});
+    }
+    MIRA_CHECK(host.fixture.environment_->executed_event_count() == 0);
+    MIRA_CHECK(checkpoints.value()->close());
+    return 0;
+}
+
+int verify_recovery(Host &host, const std::filesystem::path &root, std::string_view stage) {
+    const bool has_result = stage == "after-result";
     const auto dispatch = host.goals->read_dispatch(host.key());
     MIRA_CHECK(dispatch && dispatch.value() && dispatch.value()->submission);
     const auto &original = *dispatch.value();
@@ -122,6 +219,10 @@ int verify_recovery(Host &host, bool has_result) {
     MIRA_CHECK(host.session != task.session && !host.fixture.runtime_->task_snapshot(task.task));
     const auto takeover = host.fixture.runtime_->request_human_takeover(host.session);
     MIRA_CHECK(takeover && takeover.value().outcome(3s));
+    if (!has_result) {
+        if (const int result = verify_task_history(host, root, original, stage); result != 0)
+            return result;
+    }
     std::atomic<bool> granted{false};
     std::atomic<bool> revoked_during_verify{false};
     std::atomic<std::size_t> lookups{0};
@@ -204,7 +305,8 @@ int main(int argc, char **argv) {
     const std::string_view mode = argv[1];
     const std::filesystem::path root = argv[2];
     const std::string_view stage = argv[3];
-    if (stage != "after-result" && stage != "before-result")
+    if (stage != "after-result" && stage != "before-result" && stage != "after-action-start" &&
+        stage != "uncertain-action")
         return 2;
     if (mode != "write-kill" && mode != "verify")
         return 2;
@@ -213,7 +315,7 @@ int main(int argc, char **argv) {
     Host host;
     MIRA_CHECK(host.open(root));
     const int result = mode == "write-kill" ? write_boundary(host, root, stage)
-                                            : verify_recovery(host, stage == "after-result");
+                                            : verify_recovery(host, root, stage);
     MIRA_CHECK(host.fixture.coordinator_->close());
     MIRA_CHECK(host.goals->close());
     return result;
