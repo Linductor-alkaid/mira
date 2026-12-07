@@ -265,6 +265,8 @@ mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](main
       周期恢复，见[技能周期恢复验收](m30-memory-acceptance.md#history-periodic-skill-hint-recovery)。
       [DEC-226](../decisions/DEC-226-session-world-fact-consumption.md) 接通世界记忆的会话级消费，
       见[跨任务消费验收](m30-memory-acceptance.md#history-world-fact-session-consumption)。
+      [DEC-227](../decisions/DEC-227-periodic-world-fact-consumption.md) 接通世界事实的参考宿主
+      周期消费，见[周期入库验收](m30-memory-acceptance.md#history-periodic-world-fact-consumption)。
       生产宿主接线、周期派发背压及六类持久触发按验收矩阵推进。
 
 ### 5.2 已完成实施增量

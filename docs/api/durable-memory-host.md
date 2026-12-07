@@ -500,6 +500,28 @@ auto page = job.get();
 宿主按会话和映射串行推进，重开后沿用原存储和映射。租约拒绝或写入失败时保留该页，
 授权恢复后可重试。见 [DEC-226](../decisions/DEC-226-session-world-fact-consumption.md)。
 
+### 在宿主中周期消费世界事实
+
+`WorldFactRecoveryPoller` 绑定一个会话和事实映射。每次到期先调用宿主的会话授权，
+获准后推进一页。每条匹配事实仍沿原入口核发写入租约。观察回调接收页结果，`status()`
+返回扫描次数、重叠跳过、Executor 派发失败及最近的回调或扫描错误。
+
+```cpp
+auto recovery = WorldFactRecoveryPoller::start(
+    executor, *memory_store, *events, authorized_session, binding, authorize_session,
+    acquire_world_write_lease, observe_result);
+if (!recovery)
+    return recovery.error();
+// The host runs and publishes verified facts.
+auto closed = recovery.value()->close();
+if (!closed)
+    return closed.error();
+```
+
+授权函数、租约和观察回调运行在 Kairo 的周期任务中，需要遵守本轮期限和协作取消。
+宿主在关闭依赖前从外部排空推进器。关闭超时时保留依赖并继续排空。
+见 [DEC-227](../decisions/DEC-227-periodic-world-fact-consumption.md)。
+
 ### 确认世界事实的重要性
 
 宿主可以在已提交事实后用同一来源和授权租约确认其重要性。在原事实的授权范围内读取

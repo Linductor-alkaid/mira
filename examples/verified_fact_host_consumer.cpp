@@ -6,11 +6,12 @@
 #include <mira/sqlite_memory_store.hpp>
 #include <mira/task_checkpoint.hpp>
 #include <mira/verified_fact.hpp>
-#include <mira/world_fact_recording.hpp>
+#include <mira/world_fact_recovery_poller.hpp>
 
 #include <kairo/executor.hpp>
 
 #include <atomic>
+#include <condition_variable>
 #include <filesystem>
 #include <iostream>
 #include <mutex>
@@ -174,39 +175,10 @@ int run(kairo::Executor &executor, const std::filesystem::path &root) {
             std::make_unique<NativeLease>(host, std::move(lock)));
     };
     VerifiedFactPublisher publisher(stream_runtime, context.session, host->scope, events, acquire);
-    auto publication = executor.submit_auto([&] { return publisher.publish(claim, context); });
-    auto receipt = publication.get();
-    if (!receipt)
-        return failed(__LINE__);
-    // Recreate the publisher and retry the same identity across a file reopen.
-    auto reopened = std::make_shared<FileEventStore>(root / "events");
-    if (!reopened->recover({}))
-        return failed(__LINE__);
-    VerifiedFactPublisher retry(stream_runtime, context.session, host->scope, reopened, acquire);
-    auto duplicate = retry.publish(claim, context);
-    if (!duplicate || duplicate.value().session_sequence != receipt.value().session_sequence)
-        return failed(__LINE__);
-    auto page = reopened->read({context.session, std::nullopt, 32});
-    if (!page || page.value().events.size() != 2)
-        return failed(__LINE__);
-    auto checkpoint =
-        CheckpointBuilder{}.build(std::nullopt, page.value().events, Timestamp::now());
-    if (checkpoint.checkpoint.verified_facts.size() != 1 ||
-        checkpoint.checkpoint.verified_facts.front().value != claim.value)
-        return failed(__LINE__);
     SqliteMemoryStoreOptions options;
     options.path = root / "memory.db";
     auto memory = SqliteMemoryStore::open(executor, options);
     if (!memory)
-        return failed(__LINE__);
-    auto report = MemoryConsolidator{}.consolidate(*memory.value(), page.value().events,
-                                                   host->scope, Timestamp::now());
-    MemoryQuery query;
-    query.scopes = {host->scope};
-    auto found = memory.value()->query(query);
-    if (!report || !found || found.value().records.size() != 1 ||
-        found.value().records.front().statement != claim.key + "=" + claim.value ||
-        !found.value().records.front().validity.valid_until)
         return failed(__LINE__);
 
     const auto world_scope = world_environment_scope(tenant, Id128::generate());
@@ -240,32 +212,105 @@ int run(kairo::Executor &executor, const std::filesystem::path &root) {
         return std::unique_ptr<IWorldFactRecordingLease>{
             std::make_unique<WorldWriteLease>(host, std::move(lock))};
     };
-    // Each host pass addresses the session. The lease receives the original task
-    // and epoch from the discovered publication.
-    const auto advance_world = [&](IEventStore &stream) {
-        auto session_scan = make_control_context();
-        session_scan.session = context.session;
-        session_scan.deadline = session_scan.started_at.monotonic + 3s;
-        return executor
-            .submit_auto([&] {
-                return advance_verified_world_session_facts(*memory.value(), stream, world,
-                                                            session_scan, acquire_world);
-            })
-            .get();
+    std::atomic<bool> allow_world_read{false};
+    const WorldFactSessionAuthorizer authorize_world = [&](const OperationContext &operation) {
+        const auto owner = runtime.session_snapshot(operation.session);
+        if (!allow_world_read || operation.session != context.session || !owner ||
+            owner.value().state != SessionState::Autonomous)
+            return Result<void>{
+                make_memory_error(MemoryDomainCode::ScopeDenied, "world session read denied")};
+        return Result<void>{};
     };
-    const auto recorded_world = advance_world(*reopened);
-    if (!recorded_world || recorded_world.value().outcomes.size() != 1 ||
-        recorded_world.value().committed_through != receipt.value().session_sequence)
+    std::mutex result_mutex;
+    std::condition_variable result_ready;
+    bool denied = false;
+    std::optional<WorldFactRecordingPage> written;
+    auto recovery = WorldFactRecoveryPoller::start(
+        executor, *memory.value(), *events, context.session, world, authorize_world, acquire_world,
+        [&](const Result<WorldFactRecordingPage> &result) {
+            const std::lock_guard lock(result_mutex);
+            if (!result && result.error().code == ErrorCode::PermissionDenied)
+                denied = true;
+            if (result && !result.value().outcomes.empty())
+                written = result.value();
+            result_ready.notify_one();
+        },
+        {.interval = 10ms});
+    if (!recovery)
+        return failed(__LINE__);
+    {
+        std::unique_lock lock(result_mutex);
+        if (!result_ready.wait_for(lock, 3s, [&] { return denied; }))
+            return failed(__LINE__);
+    }
+    auto publication = executor.submit_auto([&] { return publisher.publish(claim, context); });
+    auto receipt = publication.get();
+    if (!receipt)
+        return failed(__LINE__);
+    allow_world_read = true;
+    {
+        std::unique_lock lock(result_mutex);
+        if (!result_ready.wait_for(lock, 3s, [&] { return written.has_value(); }))
+            return failed(__LINE__);
+    }
+    if (!recovery.value()->close() || recovery.value()->status().running ||
+        recovery.value()->status().failures == 0 || written->outcomes.size() != 1 ||
+        written->committed_through != receipt.value().session_sequence)
         return failed(__LINE__);
     const auto observed_world =
         memory.value()->lookup_world_fact({world.world_scope, world.property, {}, {}});
     if (!observed_world || !observed_world.value().record ||
         observed_world.value().record->provenance != std::vector{claim.publication_id})
         return failed(__LINE__);
-    FileEventStore world_reopened(root / "events");
-    const auto world_replayed = advance_world(world_reopened);
-    if (!world_replayed || !world_replayed.value().outcomes.empty() ||
-        world_replayed.value().committed_through != recorded_world.value().committed_through)
+    // Recreate the publisher and retry the same identity across a file reopen.
+    auto reopened = std::make_shared<FileEventStore>(root / "events");
+    if (!reopened->recover({}))
+        return failed(__LINE__);
+    VerifiedFactPublisher retry(stream_runtime, context.session, host->scope, reopened, acquire);
+    auto duplicate = retry.publish(claim, context);
+    if (!duplicate || duplicate.value().session_sequence != receipt.value().session_sequence)
+        return failed(__LINE__);
+    auto page = reopened->read({context.session, std::nullopt, 32});
+    if (!page || page.value().events.size() != 2)
+        return failed(__LINE__);
+    auto checkpoint =
+        CheckpointBuilder{}.build(std::nullopt, page.value().events, Timestamp::now());
+    if (checkpoint.checkpoint.verified_facts.size() != 1 ||
+        checkpoint.checkpoint.verified_facts.front().value != claim.value)
+        return failed(__LINE__);
+    auto report = MemoryConsolidator{}.consolidate(*memory.value(), page.value().events,
+                                                   host->scope, Timestamp::now());
+    MemoryQuery query;
+    query.scopes = {host->scope};
+    auto found = memory.value()->query(query);
+    if (!report || !found || found.value().records.size() != 1 ||
+        found.value().records.front().statement != claim.key + "=" + claim.value ||
+        !found.value().records.front().validity.valid_until)
+        return failed(__LINE__);
+
+    std::optional<Result<WorldFactRecordingPage>> replayed;
+    bool takeover_denied = false;
+    auto restarted = WorldFactRecoveryPoller::start(
+        executor, *memory.value(), *reopened, context.session, world, authorize_world,
+        acquire_world,
+        [&](const Result<WorldFactRecordingPage> &result) {
+            const std::lock_guard lock(result_mutex);
+            if (!replayed)
+                replayed = result;
+            if (!result && result.error().code == ErrorCode::PermissionDenied)
+                takeover_denied = true;
+            result_ready.notify_one();
+        },
+        {.interval = 10ms});
+    if (!restarted)
+        return failed(__LINE__);
+    {
+        std::unique_lock lock(result_mutex);
+        if (!result_ready.wait_for(lock, 3s, [&] { return replayed.has_value(); }))
+            return failed(__LINE__);
+    }
+    if (!*replayed || !replayed->value().outcomes.empty() ||
+        replayed->value().committed_through != written->committed_through)
         return failed(__LINE__);
     {
         std::lock_guard lock(host->gate);
@@ -273,6 +318,13 @@ int run(kairo::Executor &executor, const std::filesystem::path &root) {
         if (!takeover || !takeover.value().outcome(2s))
             return failed(__LINE__);
     }
+    {
+        std::unique_lock lock(result_mutex);
+        if (!result_ready.wait_for(lock, 3s, [&] { return takeover_denied; }))
+            return failed(__LINE__);
+    }
+    if (!restarted.value()->close())
+        return failed(__LINE__);
     auto during_takeover = claim;
     during_takeover.publication_id = EventId::generate();
     if (publisher.publish(during_takeover, context))

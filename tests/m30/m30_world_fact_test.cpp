@@ -4,10 +4,11 @@
 #include <mira/memory_recording_batch.hpp>
 #include <mira/verified_fact.hpp>
 #include <mira/world_fact.hpp>
-#include <mira/world_fact_recording.hpp>
+#include <mira/world_fact_recovery_poller.hpp>
 
 #include <sqlite3.h>
 
+#include <atomic>
 #include <thread>
 
 namespace {
@@ -280,6 +281,77 @@ int consume_world_session(MemoryAgentFixture &fixture, const WorldFactRecordingB
     const auto replay = advance(32);
     MIRA_CHECK(replay && replay.value().outcomes.empty() &&
                replay.value().committed_through == last.value().session_sequence);
+    return 0;
+}
+
+int world_poller_lifecycle() {
+    MemoryAgentFixture fixture;
+    const auto tenant = fixture.principal.tenant_id;
+    const WorldFactRecordingBinding binding{
+        fixture.runtime,
+        {MemoryScopeKind::Environment, "test-display", tenant.to_string()},
+        "screen.display_scale",
+        world_environment_scope(tenant, Id128::generate()).value(),
+        {Id128::generate(), "display_scale"}};
+    const auto session = SessionId::generate();
+    const WorldFactRecordingLeaseAcquirer acquire =
+        [](const auto &, const auto &,
+           const auto &) -> Result<std::unique_ptr<IWorldFactRecordingLease>> {
+        return make_memory_error(MemoryDomainCode::ScopeDenied, "no sources are authorized");
+    };
+    const auto start = [&](kairo::Executor &executor, WorldFactSessionAuthorizer authorize,
+                           WorldFactRecoveryObserver observe = {},
+                           std::chrono::milliseconds timeout = 2s) {
+        return WorldFactRecoveryPoller::start(
+            executor, *fixture.memory, *fixture.events, session, binding, std::move(authorize),
+            acquire, std::move(observe), {.interval = 5ms, .scan_timeout = timeout});
+    };
+    const auto allow = [](const OperationContext &) -> Result<void> { return {}; };
+    kairo::Executor unstarted;
+    const auto rejected = start(unstarted, allow);
+    MIRA_CHECK(!rejected && rejected.error().code == ErrorCode::InvalidState);
+
+    std::promise<void> saw_deadline;
+    auto expired = saw_deadline.get_future();
+    bool reported = false;
+    auto timeout = start(
+        fixture.executor,
+        [](const OperationContext &operation) -> Result<void> {
+            std::this_thread::sleep_until(*operation.deadline);
+            return {};
+        },
+        [&](const Result<WorldFactRecordingPage> &page) {
+            if (!reported && !page && page.error().code == ErrorCode::DeadlineExceeded) {
+                reported = true;
+                saw_deadline.set_value();
+            }
+        },
+        20ms);
+    MIRA_CHECK(timeout && expired.wait_for(2s) == std::future_status::ready);
+    MIRA_CHECK(timeout.value()->close() && timeout.value()->status().failures > 0);
+
+    std::promise<void> entered, release;
+    auto awaiting = entered.get_future();
+    auto allow_return = release.get_future();
+    std::atomic<bool> saw_cancel{false};
+    auto draining = start(
+        fixture.executor,
+        [&](const OperationContext &operation) -> Result<void> {
+            entered.set_value();
+            (void)allow_return.wait_for(2s);
+            saw_cancel = operation.cancelled();
+            return {};
+        },
+        [](const Result<WorldFactRecordingPage> &) {
+            throw std::runtime_error("test observer failure");
+        });
+    MIRA_CHECK(draining && awaiting.wait_for(2s) == std::future_status::ready);
+    const auto early = draining.value()->close(0ms);
+    release.set_value();
+    MIRA_CHECK(!early && early.error().code == ErrorCode::DeadlineExceeded);
+    MIRA_CHECK(draining.value()->close() && saw_cancel && !draining.value()->status().running);
+    MIRA_CHECK(draining.value()->status().failures == 2 &&
+               draining.value()->status().last_error->code == ErrorCode::Internal);
     return 0;
 }
 
@@ -705,6 +777,8 @@ int ambiguous_and_untrusted_observation() {
 } // namespace
 
 int main() try {
+    if (const int result = world_poller_lifecycle(); result != 0)
+        return result;
     if (const int result = exact_scope_and_freshness(); result != 0)
         return result;
     if (const int result = ambiguous_and_untrusted_observation(); result != 0)
