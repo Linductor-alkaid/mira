@@ -23,5 +23,8 @@ Kairo 周期回调每次取得宿主当前认证的主体，再调用既有 `adv
 需要与现有事件循环共用周期的宿主可直接调用 DEC-215 的单次入口。独立周期选用 Kairo
 的周期能力，复用同一推进状态与持久回执。
 
+[DEC-225](DEC-225-periodic-skill-hint-recovery.md) 将计时、排空和派发诊断收口为技能提示与
+结算 Record 共用的生命周期。各推进器继续持有自己的授权、分页状态和结果。
+
 Linux 离线宿主的[进程强制终止验证](../plans/m30-memory-acceptance.md#history-settled-memory-process-crash)
 覆盖页回执前后及擦除后的重启。实际产品宿主和六类统一事件触发仍由 M30-38 验收。

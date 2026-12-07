@@ -1,7 +1,7 @@
 # M30 验收与验证记录
 
 > 状态：In Progress
-> 更新日期：2026-12-04
+> 更新日期：2026-12-07
 > 负责人：Mira Maintainers
 > 所属计划：[M30 长期记忆接入](m30-long-term-memory-integration.md)
 > 验收依据：[DEC-070](../decisions/DEC-070-long-term-memory-behavior-contract.md) 与
@@ -51,7 +51,7 @@
 | 社交目录、属性、关系及联合擦除 | M30-13 汇总 M30-18～21 | [身份、属性、双端关系与配对擦除](#history-social-foundation) |
 | 世界事实及重新观察 | M30-14 汇总 M30-22 / M30-23，M30-03 接通验证事件写入，M30-38 接通消费与续跑 | [结构化事实、时间和导航重新观察](#history-world)、[验证事实写入](#history-verified-world-recording)、[世界记忆事件分页](#history-durable-world-fact-pages)、[独立进程恢复](#history-world-fact-process-crash) |
 | 目标持久层 | M30-15 汇总 M30-24～28，兑现证据来自 M30-46，M30-03 接纳终答承诺及重复计划 | [目标和计划存储、授权、纠正及提醒回执](#history-goals)、[派发与兑现](#history-goal-dispatch)、[终答承诺接纳](#history-evidenced-commitments)、[批量接纳](#history-batched-commitments)、[终答重复计划](#history-recurring-commitment) |
-| 技能目录、带版本的恢复经验与提示 | M30-16 汇总 M30-29～34，M30-03 接通技能提示候选报告，M30-38 接通来源续写、分页与跨会话发现 | [技能发布、撤回、版本、授予范围及故障续办](#history-skills)、[技能提示候选报告](#history-skill-hint-candidate-report)、[技能提示来源验收](#history-durable-skill-hint-source)、[技能来源分页验收](#history-durable-skill-hint-pages)、[技能会话发现验收](#history-skill-hint-session-discovery) |
+| 技能目录、带版本的恢复经验与提示 | M30-16 汇总 M30-29～34，M30-03 接通技能提示候选报告，M30-38 接通来源分页、跨会话发现与周期恢复 | [技能发布、撤回、版本、授予范围及故障续办](#history-skills)、[技能提示候选报告](#history-skill-hint-candidate-report)、[技能提示来源验收](#history-durable-skill-hint-source)、[技能来源分页验收](#history-durable-skill-hint-pages)、[技能会话发现验收](#history-skill-hint-session-discovery)、[技能周期恢复验收](#history-periodic-skill-hint-recovery) |
 | 社交来源账号与消息归因、自动提及、候选写入 | M30-35 / M30-40～42，M30-03 与 M30-36 的已交付部分 | [来源账号、消息证据和正文提及](#history-social-recording)、[属性](#history-social-attributes)、[有向关系](#history-social-relations)、[前序指代双证据](#history-social-references) |
 | 到期派发与已确认事实恢复 | M30-43～52，M30-37 的已交付部分 | [待派发、重复计划、兑现、只读对账、准入和完成证据](#history-goal-dispatch) |
 | Record 候选与持续处理 | M30-39，M30-03 与 M30-38 的已交付部分 | [多页提取](#history-social-recording)、[进度持久化](#history-record-cursors)、[结算后续跑](#history-settled-record-continuation)、[首个提取页失败后恢复](#history-record-snapshot-start)、[从结算台账重开恢复](#history-settled-record-recovery)、[待续发现](#history-pending-settled-records)、[宿主恢复推进](#history-settled-memory-recovery-advance)、[周期恢复](#history-periodic-settled-memory-recovery)、[进程强制终止和恢复](#history-settled-memory-process-crash)、[前台与恢复竞争](#history-settled-recovery-coordinator-contention)、[补齐结算台账](#history-settled-memory-ledger-repair)、[Runtime 终态证据](#history-record-before-runtime-settlement)、[进程内周期结算](#history-live-settled-memory-projection)、[Episode 与分类处置](#history-loop-episodes)、[逐行校验证据](#history-record-candidate-evidence) |
@@ -1386,6 +1386,41 @@ setarch x86_64 -R ctest --test-dir build/tsan --output-on-failure -R '^mira_m30_
 
 生产周期派发、真实技能提示提供器、技能消费进程强制终止及六类自动触发仍由 Mira
 Maintainers 与宿主集成者按第 3 节复跑。
+
+<a id="history-periodic-skill-hint-recovery"></a>
+
+### 2026-12-04 技能提示的宿主周期恢复
+
+以 `f8b46a3` 加本增量验证 M30-38，依据
+[DEC-225](../decisions/DEC-225-periodic-skill-hint-recovery.md)。参考宿主通过原
+Executor 周期查询跨会话目录、刷新授权并推进各会话。首次缺少当前授权时保留来源，
+获得授权后产生处理结果。单个会话失败或超时时，其余会话仍可推进。重开事件库和
+推进器后，已提交会话直接复用持久游标。测试覆盖定时启动拒绝、回调重叠、关闭超时和
+合作取消。结算记忆的原周期恢复与进程终止矩阵一并回归。
+
+Ubuntu 24.04 x86-64、GCC 13.3。四项 Debug 专项各连续通过 **10/10**，ASan 专项 **3/3**，
+TSan 按仓库 CI 配置通过 **2/2**。最终 Linux Debug 全量通过 **226/226**。clang-tidy、格式、
+文档、架构、平台边界及 SBOM 检查通过。
+
+```bash
+cmake -S . -B build/debug
+cmake --build build/debug --parallel 8
+ctest --test-dir build/debug -j 8 --output-on-failure
+ctest --test-dir build/debug -j 4 --output-on-failure --repeat until-fail:10 \
+  -R '^mira_m30_(skill_hint_source_test|settled_memory_recovery_poller_test|settled_memory_kill_matrix|world_memory_kill_matrix)$'
+cmake --build build/asan --target mira_m30_skill_hint_source_test mira_m30_settled_memory_recovery_poller_test mira_m30_settled_memory_crash_probe --parallel 4
+ctest --test-dir build/asan -j 3 --output-on-failure \
+  -R '^mira_m30_(skill_hint_source_test|settled_memory_recovery_poller_test|settled_memory_kill_matrix)$'
+cmake --build build/tsan --target mira_m30_skill_hint_source_test mira_m30_settled_memory_recovery_poller_test --parallel 3
+setarch x86_64 -R ctest --test-dir build/tsan -j 2 --output-on-failure \
+  -R '^mira_m30_(skill_hint_source|settled_memory_recovery_poller)_test$'
+```
+
+2026-12-07：代码提交 `c10d407` 对应本增量。在 Ubuntu 24.04 x86-64 通过
+`cmake --preset debug` 配置，执行上面的 Debug 构建和全量 CTest 命令，复核 **226/226** 通过。
+格式、文档、SBOM、平台边界及架构检查通过。
+
+生产宿主编排、真实提示生成及六类自动触发由 Mira Maintainers 与宿主集成者按第 3 节验收。
 
 ## 4. 历史验收记录
 

@@ -475,6 +475,26 @@ auto pending = job.get();
 `register_skill_hint_recovery_source` 幂等补登目录。见
 [DEC-224](../decisions/DEC-224-durable-skill-hint-session-discovery.md)。
 
+### 周期推进技能提示恢复
+
+`SkillHintRecoveryPoller::start` 在宿主已有的 Executor 上启动恢复，并固定当前学习
+绑定。每次到期通过 `refresh_access` 取得当前的会话及来源授权。宿主尚未取得授权时，
+可以返回空值暂停本轮。每次最多读取一页会话目录，每个获准会话最多消费一页来源。
+
+```cpp
+auto recovery = SkillHintRecoveryPoller::start(
+    executor, workflow, original_events, skills, refresh_access, provide_skill_hint,
+    observe_skill_recovery, {.interval = std::chrono::seconds{1}});
+// 外部 owner 在关闭 WorkflowRuntime、原事件库和 Executor 前排空推进器。
+auto closed = recovery.value()->close();
+```
+
+一个会话失败时，其余会话可以继续。原会话的游标仍由写入路径持久化，重启从目录起点
+复查。会话结果由观察回调提供，`status()` 提供完成页数、授权暂不可用次数、回调重叠
+及 Executor 派发失败。授权、提示提供器和观察回调需有界，取消时应及时返回。改绑前由
+宿主排空旧推进器，再为新绑定启动。关闭超时后保留依赖，并由外部 owner 继续排空。
+见 [DEC-225](../decisions/DEC-225-periodic-skill-hint-recovery.md)。
+
 ## 按环境隔离技能记忆
 
 宿主可在 `set_learning_context` 的第四个参数传入已授权的 `SkillEnvironmentKey`。
