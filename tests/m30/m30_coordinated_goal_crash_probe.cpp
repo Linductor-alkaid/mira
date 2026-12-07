@@ -84,6 +84,20 @@ struct Host final {
     }
 };
 
+int hold_boundary(const std::filesystem::path &root, std::string_view stage) {
+    std::ofstream ready(root / "kill-ready", std::ios::binary);
+    ready << stage << '\n';
+    ready.close();
+    MIRA_CHECK(ready);
+    std::string unexpected;
+    std::getline(std::cin, unexpected);
+    return 1;
+}
+
+bool double_kill_stage(std::string_view stage) {
+    return stage == "continuation-redelivery" || stage == "continuation-with-history";
+}
+
 int write_boundary(Host &host, const std::filesystem::path &root, std::string_view stage) {
     const auto now =
         std::chrono::floor<std::chrono::milliseconds>(std::chrono::system_clock::now());
@@ -113,7 +127,7 @@ int write_boundary(Host &host, const std::filesystem::path &root, std::string_vi
         MIRA_CHECK(delivered && delivered.value().achieved >= Durability::ProcessCrash);
     }
     if (stage == "after-action-start" || stage == "uncertain-action" ||
-        stage == "automatic-recovery") {
+        stage == "automatic-recovery" || double_kill_stage(stage)) {
         const auto task = *dispatch.value()->submission;
         auto checkpoints =
             SqliteCheckpointStore::open(host.fixture.executor_, {.path = root / "checkpoints.db"});
@@ -168,13 +182,7 @@ int write_boundary(Host &host, const std::filesystem::path &root, std::string_vi
     const auto unfinished = host.goals->reconcile_dispatch_completion(
         dispatch.value()->key, *host.events, make_control_context());
     MIRA_CHECK(unfinished && !unfinished.value());
-    std::ofstream ready(root / "kill-ready", std::ios::binary);
-    ready << stage << '\n';
-    ready.close();
-    MIRA_CHECK(ready);
-    std::string unexpected;
-    std::getline(std::cin, unexpected);
-    return 1;
+    return hold_boundary(root, stage);
 }
 
 int verify_pending_effects(Host &host, const CoordinatedGoalRecoveryHost &services,
@@ -463,7 +471,13 @@ Result<void> run_continuation(Host &host, const TaskSnapshot &task, const std::s
 }
 
 int verify_automatic_recovery(Host &host, const std::filesystem::path &root,
-                              const GoalDispatchReceipt &original) {
+                              const GoalDispatchReceipt &original, bool fail_start,
+                              bool successor_has_history) {
+    const bool redelivery = original.continuation_source.has_value();
+    const auto source_task =
+        redelivery ? original.continuation_source->task : original.submission->task;
+    const auto source_session =
+        redelivery ? original.continuation_source->session : original.submission->session;
     auto checkpoints =
         SqliteCheckpointStore::open(host.fixture.executor_, {.path = root / "checkpoints.db"});
     MIRA_CHECK(checkpoints);
@@ -475,17 +489,21 @@ int verify_automatic_recovery(Host &host, const std::filesystem::path &root,
     settings->verification_components.screen = true;
     std::atomic<bool> satisfied{false};
     std::atomic<std::size_t> observations{0};
-    ObservationId recovered_observation;
     std::size_t started = 0;
+    const auto expected_action = ActionId{fixture_id(redelivery ? 5 : 4)};
     settings->verify = [&](const CoordinatedGoalRecoveryReport &report,
                            const OperationContext &context) -> Result<bool> {
-        if (report.dispatch != original || context.task != original.submission->task ||
-            !report.observation || !report.observation->screen ||
-            report.recovery.pending_side_effects.size() != 1 ||
-            report.recovery.pending_side_effects.front().action_id != ActionId{fixture_id(4)} ||
+        const auto &checkpoint = report.recovery.checkpoint;
+        if ((redelivery && !successor_has_history) || report.dispatch != original ||
+            context.task != original.submission->task || !report.observation ||
+            !report.observation->screen || !checkpoint || !checkpoint->verification_pending ||
+            checkpoint->recent_actions.size() != 1 ||
+            checkpoint->recent_actions.front().action_id != expected_action ||
             !host.environment->executed_inputs().empty())
             return Host::error("automatic recovery lost the original verification binding");
-        recovered_observation = report.observation->id;
+        const auto &effects = report.recovery.pending_side_effects;
+        if (!redelivery && (effects.size() != 1 || effects.front().action_id != expected_action))
+            return Host::error("automatic recovery lost the original effect");
         ++observations;
         return satisfied.load();
     };
@@ -500,9 +518,13 @@ int verify_automatic_recovery(Host &host, const std::filesystem::path &root,
             dispatch.key.operation != context.operation ||
             dispatch.submission->task != context.task ||
             dispatch.submission->session != context.session || context.session != host.session ||
-            source.task_id != original.submission->task ||
+            source.task_id != source_task || source.session_id != source_session ||
             source.recovery_verification_sequence == 0 ||
-            source.goal_statement != "Deliver the archive")
+            source.goal_statement != "Deliver the archive" || !source.current_observation ||
+            dispatch.continuation_source !=
+                GoalContinuationSource{source_session, source_task,
+                                       source.recovery_verification_sequence} ||
+            (redelivery && dispatch.continuation_source != original.continuation_source))
             return Host::error("automatic recovery handoff binding disagrees");
         const auto current = host.goals->read_dispatch(host.key());
         const auto snapshot = host.fixture.runtime_->task_snapshot(context.task);
@@ -511,8 +533,25 @@ int verify_automatic_recovery(Host &host, const std::filesystem::path &root,
             snapshot.value().user_constraints !=
                 std::vector<std::string>{"Keep the original archive"})
             return Host::error("automatic recovery handoff task is unavailable");
-        if (const auto executed = run_continuation(host, snapshot.value(), source.goal_statement,
-                                                   context, recovered_observation);
+        if (fail_start) {
+            if (successor_has_history) {
+                const auto body =
+                    ActionId{fixture_id(5)}.to_string() + "|" + context.task.to_string() + "|3|1|" +
+                    digest_string("successor-action").to_string() + "|ui|archive|screen";
+                const auto recorded =
+                    host.events->append({EventId::generate(),
+                                         host.runtime_id,
+                                         context.session,
+                                         context.task,
+                                         {"ActionDispatchStarted", body, EventClass::Critical}});
+                if (!recorded)
+                    return recorded.error();
+            }
+            return Host::error("fixture continuation launch failed");
+        }
+        if (const auto executed =
+                run_continuation(host, snapshot.value(), source.goal_statement, context,
+                                 source.current_observation->observation_id);
             !executed)
             return executed.error();
         const auto command =
@@ -528,18 +567,56 @@ int verify_automatic_recovery(Host &host, const std::filesystem::path &root,
                              {.interval = 10ms, .recover_interrupted = settings});
     MIRA_CHECK(poller && host.wait_for([&] { return poller.value()->status().scans >= 2; }));
     MIRA_CHECK(observations == 0);
+    const auto before_release = host.goals->read_dispatch(host.key());
+    MIRA_CHECK(before_release && before_release.value() == original);
     const auto release = host.fixture.runtime_->release_human_takeover(host.session);
     MIRA_CHECK(release && release.value().outcome(3s));
-    MIRA_CHECK(host.wait_for([&] { return observations >= 2; }));
-    const auto pending = host.goals->read_dispatch(host.key());
-    MIRA_CHECK(pending && pending.value() == original);
-    satisfied = true;
+    if (!redelivery || successor_has_history) {
+        MIRA_CHECK(host.wait_for(
+            [&] { return observations >= 2 || poller.value()->status().failures != 0; }));
+        if (const auto status = poller.value()->status(); status.last_error)
+            std::cerr << status.last_error->safe_message << '\n';
+        MIRA_CHECK(observations >= 2);
+        const auto pending = host.goals->read_dispatch(host.key());
+        MIRA_CHECK(pending && pending.value() == original);
+        if (redelivery) {
+            MIRA_CHECK(poller.value()->close());
+            const auto status = poller.value()->status();
+            MIRA_CHECK(started == 0 && status.continued == 0 && status.submitted == 0 &&
+                       status.fulfilled == 0 && status.failures == 0);
+            const auto goal = host.goals->read(host.key());
+            MIRA_CHECK(goal && goal.value() && goal.value()->state == GoalState::Pending);
+            MIRA_CHECK(host.environment->executed_inputs().empty());
+            return 0;
+        }
+        satisfied = true;
+    }
     MIRA_CHECK(host.wait_for([&] {
         const auto status = poller.value()->status();
         return status.fulfilled == 1 || status.failures != 0;
     }));
     MIRA_CHECK(poller.value()->close());
     const auto status = poller.value()->status();
+    const auto successor = host.goals->read_dispatch(host.key());
+    MIRA_CHECK(successor && successor.value() && successor.value()->submission &&
+               successor.value()->submission != original.submission &&
+               successor.value()->continuation_source);
+    const auto &task = *successor.value()->submission;
+    if (fail_start) {
+        MIRA_CHECK(started == 1 && status.continued == 0 && status.submitted == 0 &&
+                   status.fulfilled == 0 && status.failures == 1 && status.last_error &&
+                   status.last_error->safe_message == "fixture continuation launch failed");
+        MIRA_CHECK(host.environment->executed_inputs().empty());
+        EventSliceQuery query;
+        query.session_id = task.session;
+        query.task_id = task.task;
+        const auto page = host.events->read_slice(query);
+        MIRA_CHECK(page && page.value().events.size() == (successor_has_history ? 1U : 0U) &&
+                   !page.value().has_more);
+        const auto goal = host.goals->read(host.key());
+        MIRA_CHECK(goal && goal.value() && goal.value()->state == GoalState::Pending);
+        return 0;
+    }
     if (status.last_error)
         std::cerr << status.last_error->safe_message << '\n';
     MIRA_CHECK(status.continued == 1 && status.submitted == 0 && status.failures == 0 &&
@@ -547,10 +624,8 @@ int verify_automatic_recovery(Host &host, const std::filesystem::path &root,
     const auto goal = host.goals->read(host.key());
     MIRA_CHECK(goal && goal.value() && goal.value()->state == GoalState::Fulfilled);
     MIRA_CHECK(host.environment->executed_inputs().size() == 1);
-    const auto successor = host.goals->read_dispatch(host.key());
-    MIRA_CHECK(successor && successor.value() && successor.value()->submission &&
-               successor.value()->submission != original.submission);
-    const auto &task = *successor.value()->submission;
+    if (redelivery)
+        MIRA_CHECK(observations == 0);
     EventSliceQuery query;
     query.session_id = task.session;
     query.task_id = task.task;
@@ -571,17 +646,21 @@ int verify_automatic_recovery(Host &host, const std::filesystem::path &root,
     return 0;
 }
 
-int verify_recovery(Host &host, const std::filesystem::path &root, std::string_view stage) {
+int verify_recovery(Host &host, const std::filesystem::path &root, std::string_view stage,
+                    bool fail_start = false) {
     const bool has_result = stage == "after-result";
     const auto dispatch = host.goals->read_dispatch(host.key());
     MIRA_CHECK(dispatch && dispatch.value() && dispatch.value()->submission);
     const auto &original = *dispatch.value();
     const auto &task = *original.submission;
     MIRA_CHECK(host.session != task.session && !host.fixture.runtime_->task_snapshot(task.task));
+    if (double_kill_stage(stage))
+        MIRA_CHECK(original.continuation_source.has_value() != fail_start);
     const auto takeover = host.fixture.runtime_->request_human_takeover(host.session);
     MIRA_CHECK(takeover && takeover.value().outcome(3s));
-    if (stage == "automatic-recovery")
-        return verify_automatic_recovery(host, root, original);
+    if (stage == "automatic-recovery" || double_kill_stage(stage))
+        return verify_automatic_recovery(host, root, original, fail_start,
+                                         stage == "continuation-with-history");
     if (!has_result) {
         if (const int result = verify_task_history(host, root, original, stage); result != 0)
             return result;
@@ -669,9 +748,12 @@ int main(int argc, char **argv) try {
     const std::filesystem::path root = argv[2];
     const std::string_view stage = argv[3];
     if (stage != "after-result" && stage != "before-result" && stage != "after-action-start" &&
-        stage != "uncertain-action" && stage != "automatic-recovery")
+        stage != "uncertain-action" && stage != "automatic-recovery" && !double_kill_stage(stage))
         return 2;
-    if (mode != "write-kill" && mode != "verify" && mode != "verify-reopened")
+    if (mode != "write-kill" && mode != "verify" && mode != "verify-reopened" &&
+        mode != "continue-kill")
+        return 2;
+    if (mode == "continue-kill" && !double_kill_stage(stage))
         return 2;
     if (mode == "verify-reopened" && stage != "after-action-start" && stage != "uncertain-action")
         return 2;
@@ -682,6 +764,10 @@ int main(int argc, char **argv) try {
     int result = 0;
     if (mode == "write-kill") {
         result = write_boundary(host, root, stage);
+    } else if (mode == "continue-kill") {
+        result = verify_recovery(host, root, stage, true);
+        if (result == 0)
+            result = hold_boundary(root, stage);
     } else if (mode == "verify") {
         result = verify_recovery(host, root, stage);
     } else {

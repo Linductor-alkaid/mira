@@ -11,11 +11,18 @@
 #include <array>
 #include <atomic>
 #include <cstdlib>
+#include <exception>
+#include <iostream>
 #include <stdexcept>
 
 namespace {
 using namespace mira;
 using namespace std::chrono_literals;
+
+constexpr const char *kDropContinuationColumns =
+    "ALTER TABLE goal_dispatches DROP COLUMN source_session;"
+    " ALTER TABLE goal_dispatches DROP COLUMN source_task;"
+    " ALTER TABLE goal_dispatches DROP COLUMN verification_sequence;";
 
 struct GoalFixture final {
     GoalFixture(std::size_t total, std::size_t per_owner) {
@@ -938,6 +945,9 @@ int durable_dispatch_preparation_and_receipts() {
     const auto submitted =
         fixture.store->record_dispatch_submission(prepared.value().key, submission);
     MIRA_CHECK(submitted && submitted.value().submission == submission);
+    MIRA_CHECK(
+        fixture.update_database(std::string(kDropContinuationColumns) +
+                                " UPDATE store_meta SET value='1.5' WHERE key='schema_version';"));
     MIRA_CHECK(fixture.reopen());
     MIRA_CHECK(
         fixture.store->record_dispatch_submission(prepared.value().key, submission).value() ==
@@ -1030,7 +1040,8 @@ int recurring_dispatch_is_durable_and_advances_atomically() {
         plan, {"Review releases hourly", EventId::generate(), legacy.scheduled_at, 1h}));
     MIRA_CHECK(fixture.store->record_occurrence(legacy, now));
     MIRA_CHECK(fixture.restore_legacy_occurrence_layout(
-        "UPDATE store_meta SET value='1.4' WHERE key='schema_version';"));
+        std::string(kDropContinuationColumns) +
+        " UPDATE store_meta SET value='1.4' WHERE key='schema_version';"));
     MIRA_CHECK(fixture.reopen());
     MIRA_CHECK(fixture.store->read_occurrence(legacy).value()->recorded_at == now);
     MIRA_CHECK(!fixture.store->read_occurrence_dispatch(legacy).value());
@@ -1136,7 +1147,7 @@ int recurring_dispatch_revalidates_access_and_preserves_history() {
 }
 } // namespace
 
-int main() {
+int main() try {
     if (const int result = records_commitment_from_terminal_answer(); result != 0)
         return result;
     if (const int result = bounded_due_pages_and_exact_owner(); result != 0)
@@ -1162,4 +1173,10 @@ int main() {
     if (const int result = recurring_dispatch_is_durable_and_advances_atomically(); result != 0)
         return result;
     return recurring_dispatch_revalidates_access_and_preserves_history();
+} catch (const std::exception &error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+} catch (...) {
+    std::cerr << "unexpected goal store test failure\n";
+    return 1;
 }

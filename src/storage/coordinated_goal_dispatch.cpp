@@ -177,6 +177,13 @@ struct DispatchHost final {
                                                    *recovery.checkpoints,
                                                    *recovery.environment,
                                                    recovery.verification_components};
+        auto redelivered = storage::redeliver_unstarted_goal(services, key, session, authorize,
+                                                             operation, recovery.policy);
+        if (!redelivered)
+            return redelivered.error();
+        if (redelivered.value())
+            return start_continuation(recovery, *redelivered.value(), operation);
+
         const auto verified =
             verify_coordinated_goal_recovery(services, recovery.runtime, key, authorize,
                                              recovery.verify, operation, recovery.policy);
@@ -193,13 +200,21 @@ struct DispatchHost final {
                                                                   operation, recovery.policy);
         if (!continued)
             return continued.error();
-        const auto &binding = continued.value().dispatch;
+        return start_continuation(recovery, continued.value(), operation);
+    }
+
+    static Result<bool> start_continuation(const CoordinatedGoalAutomaticRecovery &recovery,
+                                           const CoordinatedGoalContinuation &continued,
+                                           const OperationContext &operation) {
+        const auto &binding = continued.dispatch;
         auto handoff = operation;
         handoff.operation = binding.key.operation;
         handoff.task = binding.submission->task;
         handoff.session = binding.submission->session;
         handoff.task_epoch = 0;
-        if (const auto started = recovery.start_continuation(continued.value(), handoff); !started)
+        if (const auto ready = active(handoff); !ready)
+            return ready.error();
+        if (const auto started = recovery.start_continuation(continued, handoff); !started)
             return started.error();
         return true;
     }

@@ -95,7 +95,8 @@ Result<EventEnvelope> read_dispatch_completion_source(IEventStore &events,
 }
 
 Result<std::optional<GoalDispatchReceipt>> read_dispatch_row(sqlite3 *db, const GoalKey &goal) {
-    Statement row(db, "SELECT revision,operation,prepared_at,session,task,submitted_at"
+    Statement row(db, "SELECT revision,operation,prepared_at,session,task,submitted_at,"
+                      " source_session,source_task,verification_sequence"
                       " FROM goal_dispatches WHERE tenant=?1 AND owner=?2 AND goal_id=?3");
     if (!row.valid() || !bind_key(row, goal))
         return goal_error(ErrorCode::Internal, "goal dispatch lookup preparation failed");
@@ -119,6 +120,19 @@ Result<std::optional<GoalDispatchReceipt>> read_dispatch_row(sqlite3 *db, const 
         if (!session || session->is_nil() || !task || task->is_nil() || !at || *at < *prepared)
             return goal_error(ErrorCode::DataLoss, "goal dispatch submission is malformed");
         receipt.submission = GoalDispatchSubmission{*session, *task, *at};
+    }
+    if (sqlite3_column_type(row.get(), 6) != SQLITE_NULL ||
+        sqlite3_column_type(row.get(), 7) != SQLITE_NULL ||
+        sqlite3_column_type(row.get(), 8) != SQLITE_NULL) {
+        const auto session = SessionId::parse(column_text(row, 6));
+        const auto task = TaskId::parse(column_text(row, 7));
+        const auto sequence = sqlite3_column_int64(row.get(), 8);
+        if (!receipt.submission || !session || session->is_nil() || !task || task->is_nil() ||
+            *task == receipt.submission->task ||
+            sqlite3_column_type(row.get(), 8) != SQLITE_INTEGER || sequence <= 0)
+            return goal_error(ErrorCode::DataLoss, "goal continuation source is malformed");
+        receipt.continuation_source =
+            GoalContinuationSource{*session, *task, static_cast<SessionSequence>(sequence)};
     }
     return std::optional{receipt};
 }
@@ -242,18 +256,26 @@ SqliteGoalStore::record_dispatch_submission(const GoalDispatchKey &key,
 }
 
 Result<GoalDispatchReceipt> SqliteGoalStore::record_dispatch_continuation(
-    const GoalDispatchReceipt &expected, OperationId successor, GoalDispatchSubmission submission) {
+    const GoalDispatchReceipt &expected, OperationId successor, GoalDispatchSubmission submission,
+    std::optional<GoalContinuationSource> source) {
     const auto &key = expected.key;
     if (!valid_key(key.goal) || !valid_dispatch_revision(key.revision) || key.operation.is_nil() ||
         !expected.submission || successor.is_nil() || successor == key.operation ||
         submission.session.is_nil() || submission.task.is_nil() ||
         submission.task == expected.submission->task || !valid_time(submission.submitted_at) ||
-        submission.submitted_at < expected.submission->submitted_at)
+        submission.submitted_at < expected.submission->submitted_at ||
+        (source &&
+         (source->session.is_nil() || source->task.is_nil() || source->task == submission.task ||
+          !valid_dispatch_revision(source->verification_sequence))))
         return goal_error(ErrorCode::InvalidArgument, "invalid goal dispatch continuation");
+    if (source && source != expected.continuation_source &&
+        (source->session != expected.submission->session ||
+         source->task != expected.submission->task))
+        return goal_error(ErrorCode::InvalidArgument, "goal continuation source disagrees");
     return impl_->run<GoalDispatchReceipt>(
         {key.goal.owner, GoalStoreResource::Goal, GoalStoreOperation::RecordDispatchSubmission,
          key.goal.id},
-        [expected, successor, submission](sqlite3 *db) -> Result<GoalDispatchReceipt> {
+        [expected, successor, submission, source](sqlite3 *db) -> Result<GoalDispatchReceipt> {
             const auto &goal = expected.key.goal;
             Transaction transaction(db);
             if (!transaction.valid())
@@ -267,7 +289,9 @@ Result<GoalDispatchReceipt> SqliteGoalStore::record_dispatch_continuation(
 
             const auto now = std::chrono::floor<std::chrono::milliseconds>(Timestamp::now().wall);
             Statement update(db, "UPDATE goal_dispatches SET operation=?4,session=?5,task=?6,"
-                                 " submitted_at=?7 WHERE tenant=?1 AND owner=?2 AND goal_id=?3"
+                                 " submitted_at=?7,source_session=?10,source_task=?11,"
+                                 " verification_sequence=?12"
+                                 " WHERE tenant=?1 AND owner=?2 AND goal_id=?3"
                                  " AND EXISTS (SELECT 1 FROM goals WHERE tenant=?1 AND owner=?2"
                                  " AND id=?3 AND revision=?8 AND state=0"
                                  " AND (expires_at IS NULL OR expires_at>?9))");
@@ -278,7 +302,13 @@ Result<GoalDispatchReceipt> SqliteGoalStore::record_dispatch_continuation(
                 !bind_time(update, 7, submission.submitted_at) ||
                 sqlite3_bind_int64(update.get(), 8,
                                    static_cast<std::int64_t>(expected.key.revision)) != SQLITE_OK ||
-                !bind_time(update, 9, now) || sqlite3_step(update.get()) != SQLITE_DONE)
+                !bind_time(update, 9, now) ||
+                (source && (!bind_text(update, 10, source->session.to_string()) ||
+                            !bind_text(update, 11, source->task.to_string()) ||
+                            sqlite3_bind_int64(update.get(), 12,
+                                               static_cast<std::int64_t>(
+                                                   source->verification_sequence)) != SQLITE_OK)) ||
+                sqlite3_step(update.get()) != SQLITE_DONE)
                 return goal_error(ErrorCode::Internal, "goal dispatch continuation write failed");
             if (sqlite3_changes(db) != 1)
                 return goal_error(ErrorCode::InvalidState,
@@ -286,7 +316,7 @@ Result<GoalDispatchReceipt> SqliteGoalStore::record_dispatch_continuation(
             if (const auto committed = transaction.commit(); !committed)
                 return committed.error();
             return GoalDispatchReceipt{
-                {goal, expected.key.revision, successor}, expected.prepared_at, submission};
+                {goal, expected.key.revision, successor}, expected.prepared_at, submission, source};
         });
 }
 

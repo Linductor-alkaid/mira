@@ -874,38 +874,45 @@ Result<std::unique_ptr<SqliteGoalStore>> SqliteGoalStore::open_impl(kairo::Execu
     const std::string schema =
         std::string("CREATE TABLE store_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);") +
         kGoalTable + kGoalIndexes + kRecurringSchema + kGoalHistorySchema + kCalendarSchema +
-        storage::kGoalDispatchSchema + storage::kRecurringDispatchSchema;
+        storage::kGoalDispatchSchema + storage::kRecurringDispatchSchema +
+        storage::kGoalContinuationSchema;
     auto opened = storage::open_reference_store(
-        db, {"goal-store",
-             {1, 5},
-             schema.c_str(),
-             goal_error,
-             [](sqlite3 *database, SchemaVersion previous) {
-                 if (previous.minor < 1) {
-                     if (auto migrated = storage::exec_sql(database, kRecurringSchema); !migrated)
-                         return migrated;
-                 }
-                 if (previous.minor < 2) {
-                     const auto migration =
-                         std::string("ALTER TABLE goals RENAME TO goals_before_revision;") +
-                         kGoalTable +
-                         "INSERT INTO goals SELECT * FROM goals_before_revision;"
-                         "DROP TABLE goals_before_revision;" +
-                         kGoalIndexes + kGoalHistorySchema;
-                     if (auto migrated = storage::exec_sql(database, migration.c_str()); !migrated)
-                         return migrated;
-                 }
-                 if (previous.minor < 3) {
-                     if (auto migrated = storage::exec_sql(database, kCalendarSchema); !migrated)
-                         return migrated;
-                 }
-                 if (previous.minor < 4) {
-                     if (auto migrated = storage::exec_sql(database, storage::kGoalDispatchSchema);
-                         !migrated)
-                         return migrated;
-                 }
-                 return storage::exec_sql(database, storage::kRecurringDispatchSchema);
-             }});
+        db,
+        {"goal-store",
+         {1, 6},
+         schema.c_str(),
+         goal_error,
+         [](sqlite3 *database, SchemaVersion previous) {
+             if (previous.minor < 1) {
+                 if (auto migrated = storage::exec_sql(database, kRecurringSchema); !migrated)
+                     return migrated;
+             }
+             if (previous.minor < 2) {
+                 const auto migration =
+                     std::string("ALTER TABLE goals RENAME TO goals_before_revision;") +
+                     kGoalTable +
+                     "INSERT INTO goals SELECT * FROM goals_before_revision;"
+                     "DROP TABLE goals_before_revision;" +
+                     kGoalIndexes + kGoalHistorySchema;
+                 if (auto migrated = storage::exec_sql(database, migration.c_str()); !migrated)
+                     return migrated;
+             }
+             if (previous.minor < 3) {
+                 if (auto migrated = storage::exec_sql(database, kCalendarSchema); !migrated)
+                     return migrated;
+             }
+             if (previous.minor < 4) {
+                 if (auto migrated = storage::exec_sql(database, storage::kGoalDispatchSchema);
+                     !migrated)
+                     return migrated;
+             }
+             if (previous.minor < 5) {
+                 if (auto migrated = storage::exec_sql(database, storage::kRecurringDispatchSchema);
+                     !migrated)
+                     return migrated;
+             }
+             return storage::exec_sql(database, storage::kGoalContinuationSchema);
+         }});
     if (!opened)
         return opened.error();
     if (auto secure = storage::exec_sql(opened.value().database.get(), "PRAGMA secure_delete=ON;");

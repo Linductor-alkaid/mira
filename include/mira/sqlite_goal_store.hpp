@@ -121,10 +121,19 @@ struct GoalDispatchSubmission final {
                            const GoalDispatchSubmission &) = default;
 };
 
+struct GoalContinuationSource final {
+    SessionId session;
+    TaskId task;
+    SessionSequence verification_sequence = 0;
+    friend bool operator==(const GoalContinuationSource &,
+                           const GoalContinuationSource &) = default;
+};
+
 struct GoalDispatchReceipt final {
     GoalDispatchKey key;
     GoalTime prepared_at{};
     std::optional<GoalDispatchSubmission> submission;
+    std::optional<GoalContinuationSource> continuation_source{};
     friend bool operator==(const GoalDispatchReceipt &, const GoalDispatchReceipt &) = default;
 };
 
@@ -346,10 +355,11 @@ class SqliteGoalStore final {
     read_dispatch(const GoalKey &key) const;
     [[nodiscard]] Result<GoalDispatchReceipt>
     record_dispatch_submission(const GoalDispatchKey &key, GoalDispatchSubmission submission);
-    // Host writer seam. Switch the pending dispatch after durable successor admission.
+    // Switch after durable successor admission, atomically retaining the verified source.
     [[nodiscard]] Result<GoalDispatchReceipt>
     record_dispatch_continuation(const GoalDispatchReceipt &expected, OperationId successor,
-                                 GoalDispatchSubmission submission);
+                                 GoalDispatchSubmission submission,
+                                 std::optional<GoalContinuationSource> source = {});
     // Registers a ProcessCrash-durable attestation for fulfill_dispatch.
     [[nodiscard]] Result<EventId> record_dispatch_completion(const GoalDispatchKey &,
                                                              IEventStore &trusted_events,

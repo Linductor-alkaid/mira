@@ -322,11 +322,29 @@ Result<CoordinatedGoalRecoveryReport> verify_coordinated_goal_recovery(
     return recovery_error(ErrorCode::Internal, "goal recovery verification failed");
 }
 
-Result<CoordinatedGoalContinuation>
-continue_coordinated_goal_recovery(const CoordinatedGoalRecoveryHost &host,
-                                   const GoalDispatchKey &key, SessionId target,
-                                   const GoalDispatchPrincipalProvider &authorize,
-                                   const OperationContext &operation, RecoveryPolicy policy) try {
+namespace {
+
+Result<bool> has_task_history(IEventStore &events, const GoalDispatchSubmission &submission) {
+    EventSliceQuery query;
+    query.session_id = submission.session;
+    query.task_id = submission.task;
+    query.limit = 1;
+    query.scan_limit = 4096;
+    const auto page = events.read_slice(query);
+    if (!page)
+        return page.error();
+    if (!page.value().events.empty())
+        return true;
+    if (page.value().has_more)
+        return recovery_error(ErrorCode::ResourceExhausted,
+                              "goal history search exceeds its bound");
+    return false;
+}
+
+Result<std::optional<CoordinatedGoalContinuation>>
+continue_goal(const CoordinatedGoalRecoveryHost &host, const GoalDispatchKey &key, SessionId target,
+              const GoalDispatchPrincipalProvider &authorize, const OperationContext &operation,
+              RecoveryPolicy policy, bool redeliver) try {
     if (target.is_nil() || !authorize || !operation.deadline)
         return recovery_error(ErrorCode::InvalidArgument,
                               "goal continuation needs a session, authorization and deadline");
@@ -336,15 +354,32 @@ continue_coordinated_goal_recovery(const CoordinatedGoalRecoveryHost &host,
     if (!dispatch)
         return dispatch.error();
     const auto &original = *dispatch.value().submission;
+    const auto &reference = dispatch.value().continuation_source;
+    if (redeliver && !reference)
+        return std::optional<CoordinatedGoalContinuation>{};
     auto source = operation;
     source.operation = key.operation;
     source.session = original.session;
     source.task = original.task;
     if (auto confirmed = confirm_recovery(host, dispatch.value(), authorize, source); !confirmed)
         return confirmed.error();
+    auto checkpoint_context = source;
+    if (redeliver) {
+        const auto history = has_task_history(host.events, original);
+        if (!history)
+            return history.error();
+        if (history.value())
+            return std::optional<CoordinatedGoalContinuation>{};
+        checkpoint_context.session = reference->session;
+        checkpoint_context.task = reference->task;
+    }
 
     RecoveryPlanner planner(host.events, host.checkpoints, policy);
-    auto recovered = planner.plan(source.task, source.session, Timestamp::now(), source);
+    const auto plan_source = [&] {
+        return planner.plan(checkpoint_context.task, checkpoint_context.session, Timestamp::now(),
+                            checkpoint_context);
+    };
+    auto recovered = plan_source();
     if (!recovered)
         return recovered.error();
     const auto &outcome = recovered.value();
@@ -353,7 +388,8 @@ continue_coordinated_goal_recovery(const CoordinatedGoalRecoveryHost &host,
     if (outcome.action != RecoveryAction::ResumeObserving || !outcome.checkpoint ||
         !outcome.pending_side_effects.empty() || outcome.checkpoint->verification_pending ||
         outcome.checkpoint->recovery_verification_sequence == 0 ||
-        outcome.checkpoint->recovery_verification_sequence != outcome.durable_sequence)
+        outcome.checkpoint->recovery_verification_sequence != outcome.durable_sequence ||
+        (redeliver && reference->verification_sequence != outcome.durable_sequence))
         return recovery_error(ErrorCode::InvalidState,
                               "goal continuation needs current verification");
 
@@ -406,19 +442,51 @@ continue_coordinated_goal_recovery(const CoordinatedGoalRecoveryHost &host,
     if (auto confirmed = confirm_current_dispatch(host, dispatch.value(), authorize, source);
         !confirmed)
         return confirmed.error();
-    const auto current = planner.plan(source.task, source.session, Timestamp::now(), source);
+    if (redeliver) {
+        const auto history = has_task_history(host.events, original);
+        if (!history)
+            return history.error();
+        if (history.value())
+            return recovery_error(ErrorCode::InvalidState, "goal task started during redelivery");
+    }
+    const auto current = plan_source();
     if (!current)
         return current.error();
     if (!same_projection(outcome, current.value()))
         return recovery_error(ErrorCode::InvalidState, "goal task changed during continuation");
-    auto continued =
-        host.goals.record_dispatch_continuation(dispatch.value(), next.operation, submission);
+    if (auto ready = active(operation); !ready)
+        return ready.error();
+    auto continued = host.goals.record_dispatch_continuation(
+        dispatch.value(), next.operation, submission,
+        GoalContinuationSource{checkpoint_context.session, checkpoint_context.task,
+                               outcome.durable_sequence});
     if (!continued)
         return continued.error();
-    return CoordinatedGoalContinuation{std::move(continued).value(),
-                                       std::move(*recovered.value().checkpoint)};
+    return std::optional{CoordinatedGoalContinuation{std::move(continued).value(),
+                                                     std::move(*recovered.value().checkpoint)}};
 } catch (...) {
     return recovery_error(ErrorCode::Internal, "goal continuation failed");
+}
+
+} // namespace
+
+Result<CoordinatedGoalContinuation>
+continue_coordinated_goal_recovery(const CoordinatedGoalRecoveryHost &host,
+                                   const GoalDispatchKey &key, SessionId target,
+                                   const GoalDispatchPrincipalProvider &authorize,
+                                   const OperationContext &operation, RecoveryPolicy policy) {
+    auto continued = continue_goal(host, key, target, authorize, operation, policy, false);
+    if (!continued)
+        return continued.error();
+    return std::move(*continued.value());
+}
+
+Result<std::optional<CoordinatedGoalContinuation>>
+storage::redeliver_unstarted_goal(const CoordinatedGoalRecoveryHost &host,
+                                  const GoalDispatchKey &key, SessionId target,
+                                  const GoalDispatchPrincipalProvider &authorize,
+                                  const OperationContext &operation, RecoveryPolicy policy) {
+    return continue_goal(host, key, target, authorize, operation, policy, true);
 }
 
 } // namespace mira

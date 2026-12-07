@@ -27,6 +27,11 @@ inline constexpr const char *kRecurringDispatchSchema =
     "CREATE UNIQUE INDEX recurring_occurrences_operation ON recurring_occurrences"
     " (dispatch_operation) WHERE dispatch_operation IS NOT NULL;";
 
+inline constexpr const char *kGoalContinuationSchema =
+    "ALTER TABLE goal_dispatches ADD COLUMN source_session TEXT;"
+    "ALTER TABLE goal_dispatches ADD COLUMN source_task TEXT;"
+    "ALTER TABLE goal_dispatches ADD COLUMN verification_sequence INTEGER;";
+
 inline constexpr auto kMaxSqlInteger = std::numeric_limits<std::int64_t>::max();
 
 inline Error goal_error(ErrorCode code, std::string message) {

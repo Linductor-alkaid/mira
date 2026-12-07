@@ -52,6 +52,8 @@ struct CoordinatedGoalContinuation final {
 
 // The callback receives the switched dispatch and context for the successor.
 // The host owns the execution loop and handles any failure reported to the poller.
+// A new Runtime can redeliver a successor with no task events. The host must
+// retire the old producer and journal effects in that task stream before execution.
 struct CoordinatedGoalAutomaticRecovery final {
     RuntimeId runtime;
     std::shared_ptr<ICheckpointStore> checkpoints;

@@ -2642,6 +2642,40 @@ git diff --check
 Linux Release 全量 **207/207**，ASAN 定向 **3/3**。严格 clang-tidy、格式、文档、SBOM、
 平台边界和架构门禁通过。日志见 `/tmp/mira-m30-inference-{test,asan-test,tidy,quality}.log`。
 
+<a id="history-goal-continuation-redelivery"></a>
+
+### 2026-12-07 派发切换后的续跑跨进程重新交付
+
+以 `da48010` 加本增量验证 M30-37。目标库 schema 1.6 将核验来源与当前派发一起提交。强制
+退出矩阵先终止原动作进程，再让第二个进程核验原任务并切换派发。启动回调报告失败，外部驱动
+随后终止该进程。第三个进程在恢复自主后读取同一核验引用，准入新任务，经 `AgentLoop` 执行一次
+模拟器点击并兑现原承诺。若第二个进程已写入新任务的动作开始事件，第三个进程进入该任务的核验，
+在核验暂不通过时保留派发。目标库测试从 schema 1.5 升级，并比对升级前后的提交回执。
+依据 [DEC-236](../decisions/DEC-236-redeliver-unstarted-goal-continuations.md)。
+
+```bash
+cmake --build build/debug -j 6
+ctest --test-dir build/debug -V --repeat until-fail:5 \
+  -R '^mira_m30_coordinated_goal_kill_matrix$'
+ctest --test-dir build/debug -j 8 --output-on-failure
+printf '%s\n' src/storage/coordinated_goal_dispatch.cpp src/storage/coordinated_goal_recovery.cpp \
+  src/storage/sqlite_goal_dispatch.cpp src/storage/sqlite_goal_store.cpp \
+  tests/m30/m30_coordinated_goal_crash_probe.cpp tests/m30/m30_goal_store_test.cpp \
+  | xargs -P 2 -n 1 clang-tidy -p build/debug --warnings-as-errors='*'
+cmake --build build/debug --target format-check docs-check sbom-check \
+  platform-boundary-check architecture-check
+git diff --check
+```
+
+Linux Debug 全量通过 **228/228**。强制退出矩阵七个场景各通过 **5/5**，包括两个二次强制
+退出场景。修改的编译单元通过严格 clang-tidy。格式、文档、SBOM、平台边界和架构检查通过。
+日志见 `/tmp/mira-m30-redeliver-*.log`。
+
+| 待验证 | 负责人及补跑条件 |
+| --- | --- |
+| 生产宿主与真实模型、设备 | Mira Maintainers 和宿主集成者接通生产任务启动器、模型及环境核验后，复测派发切换后的启动故障与已执行动作的续跑 |
+| Windows、Android、sanitizer 矩阵及远端 CI | Mira Maintainers 推送被测版本后按第 3 节矩阵补跑 |
+
 <a id="history-inflight-goal-agent-loop"></a>
 
 ### 2026-12-07 自动恢复的新任务通过 AgentLoop 执行及兑现

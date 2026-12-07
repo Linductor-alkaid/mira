@@ -3,10 +3,22 @@
 #include <mira/goal_dispatch_poller.hpp>
 #include <mira/runtime.hpp>
 
-namespace mira::storage {
+namespace mira {
+
+struct CoordinatedGoalRecoveryHost;
+struct CoordinatedGoalContinuation;
+struct RecoveryPolicy;
+
+namespace storage {
 
 Result<GoalDispatchSubmission> submit_coordinated_goal_task(MiraRuntime &, InteractionCoordinator &,
                                                             SessionId, const PrincipalContext &,
                                                             TaskSpec, const OperationContext &);
 
-} // namespace mira::storage
+Result<std::optional<CoordinatedGoalContinuation>>
+redeliver_unstarted_goal(const CoordinatedGoalRecoveryHost &, const GoalDispatchKey &, SessionId,
+                         const GoalDispatchPrincipalProvider &, const OperationContext &,
+                         RecoveryPolicy);
+
+} // namespace storage
+} // namespace mira
