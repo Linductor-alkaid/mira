@@ -4,7 +4,12 @@
 #include <mira/event_store.hpp>
 #include <mira/sqlite_goal_store.hpp>
 
+#include <memory>
 #include <span>
+
+namespace kairo {
+class Executor;
+}
 
 namespace mira {
 
@@ -62,5 +67,73 @@ using GoalCommitmentAuthorizer =
     SqliteGoalStore &goals, const IEventStore &events, const GoalCommitmentBinding &binding,
     const GoalCommitmentSource &source, const GoalRecurringPlanCandidate &candidate,
     const OperationContext &operation, const GoalCommitmentAuthorizer &authorize);
+
+struct GoalCommitmentAnswer final {
+    GoalCommitmentSource source;
+    EventId answer_event;
+    GoalTime recorded_at;
+    std::string_view text; // Valid only for the classifier call.
+};
+
+struct GoalCommitmentClassification final {
+    std::vector<GoalCommitmentExcerpt> goals;
+    std::optional<GoalRecurringPlanCandidate> recurring;
+};
+
+using GoalCommitmentClassifier = std::function<Result<GoalCommitmentClassification>(
+    const GoalCommitmentAnswer &, const OperationContext &)>;
+
+struct GoalCommitmentPage final {
+    SessionSequence committed_through = 0;
+    bool more_pending = false;
+    std::vector<GoalCreationReceipt> goals;
+    std::vector<RecurringPlanCreationReceipt> recurring;
+};
+
+// One consumer per source binding. Authorize the session before reading and
+// each original task before classification and writing. The operation has a
+// session, operation ID and deadline, with no task or task epoch.
+[[nodiscard]] Result<GoalCommitmentPage>
+advance_conversation_commitments(SqliteGoalStore &, IEventStore &, const GoalCommitmentBinding &,
+                                 const OperationContext &, const GoalCommitmentAuthorizer &,
+                                 const GoalCommitmentClassifier &, std::size_t limit = 8);
+
+struct GoalCommitmentPollerOptions final {
+    std::chrono::milliseconds interval{1000};
+    std::chrono::milliseconds scan_timeout{5000};
+    std::size_t page_limit = 8;
+};
+
+struct GoalCommitmentPollerStatus final {
+    bool running = false;
+    std::size_t scans = 0;
+    std::size_t failures = 0;
+    std::size_t skipped_overlaps = 0;
+    std::uint64_t executor_failures = 0;
+    std::optional<Error> last_error{};
+};
+
+using GoalCommitmentObserver = std::function<void(const Result<GoalCommitmentPage> &)>;
+
+class GoalCommitmentPoller final {
+  public:
+    // Callbacks run on the Executor tick with its cancellation and deadline.
+    // The caller drains the poller before closing either store.
+    [[nodiscard]] static Result<std::unique_ptr<GoalCommitmentPoller>>
+    start(kairo::Executor &, SqliteGoalStore &, IEventStore &, SessionId, GoalCommitmentBinding,
+          GoalCommitmentAuthorizer, GoalCommitmentClassifier, GoalCommitmentObserver = {},
+          GoalCommitmentPollerOptions = {});
+    ~GoalCommitmentPoller();
+    GoalCommitmentPoller(const GoalCommitmentPoller &) = delete;
+    GoalCommitmentPoller &operator=(const GoalCommitmentPoller &) = delete;
+
+    [[nodiscard]] GoalCommitmentPollerStatus status() const;
+    [[nodiscard]] Result<void> close(std::chrono::milliseconds timeout = std::chrono::seconds{5});
+
+  private:
+    struct State;
+    explicit GoalCommitmentPoller(std::shared_ptr<State> state);
+    std::shared_ptr<State> state_;
+};
 
 } // namespace mira

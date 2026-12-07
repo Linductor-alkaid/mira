@@ -1,9 +1,14 @@
 #include <mira/goal_commitment_recording.hpp>
 
 #include <mira/content_markers.hpp>
+#include <mira/detail/durable_source_cursor.hpp>
+#include <mira/detail/periodic_recovery_timer.hpp>
 #include <mira/json.hpp>
 
 #include <algorithm>
+#include <iterator>
+#include <mutex>
+#include <utility>
 
 namespace mira {
 namespace {
@@ -112,30 +117,28 @@ struct TerminalAnswer final {
     std::string text;
 };
 
-Result<TerminalAnswer> read_terminal_answer(const IEventStore &events,
-                                            const GoalCommitmentBinding &binding,
-                                            const GoalCommitmentSource &source,
-                                            const OperationContext &operation) {
-    const auto settlement = read_evidence(events, binding, operation, source.settlement_sequence,
-                                          source.settlement_event, "ConversationSettled");
-    if (!settlement)
-        return settlement.error();
-    const auto settled = read_detail(settlement.value(), operation);
-    if (!settled)
-        return settled.error();
-    const auto *outcome = settled.value().find("outcome");
-    const auto *answer = settled.value().find("answer_event");
-    const auto *position = settled.value().find("answer_sequence");
-    const auto *total = settled.value().find("total_turns");
+Result<std::optional<TerminalAnswer>> find_terminal_answer(const IEventStore &events,
+                                                           const GoalCommitmentBinding &binding,
+                                                           const OperationContext &operation,
+                                                           const EventEnvelope &settlement,
+                                                           const JsonValue &settled) {
+    const auto *outcome = settled.find("outcome");
+    const auto *answer = settled.find("answer_event");
+    const auto *position = settled.find("answer_sequence");
+    const auto *total = settled.find("total_turns");
     const auto id =
         answer && answer->is_string() ? EventId::parse(*answer->as_string()) : std::nullopt;
-    if (!outcome || !outcome->is_string() || *outcome->as_string() != "Answered" ||
-        settled.value().find("incomplete_reason") || !id || id->is_nil() || !position ||
-        !position->is_integer() || *position->as_integer() <= 0 ||
-        static_cast<SessionSequence>(*position->as_integer()) >= source.settlement_sequence ||
+    if (!outcome || !outcome->is_string())
+        return commitment_error(ErrorCode::DataLoss, "commitment settlement has no outcome");
+    if (*outcome->as_string() != "Answered" || settled.find("incomplete_reason") ||
+        (!answer && !position))
+        return std::optional<TerminalAnswer>{};
+    if (!id || id->is_nil() || !position || !position->is_integer() ||
+        *position->as_integer() <= 0 ||
+        static_cast<SessionSequence>(*position->as_integer()) >= settlement.session_sequence ||
         !total || !total->is_integer() || *total->as_integer() <= 0)
         return commitment_error(ErrorCode::InvalidArgument,
-                                "settlement has no complete terminal answer");
+                                "commitment answer reference disagrees");
 
     if (auto active = check_operation(operation); !active)
         return active.error();
@@ -149,15 +152,38 @@ Result<TerminalAnswer> read_terminal_answer(const IEventStore &events,
         return detail.error();
     const auto *turn = detail.value().find("turn");
     const auto *text = detail.value().find("text");
+    if (detail.value().find("text_truncated"))
+        return std::optional<TerminalAnswer>{};
     if (!turn || turn->as_integer() != total->as_integer() || !text || !text->is_string() ||
-        detail.value().find("text_truncated") || detail.value().find("tool_calls"))
+        detail.value().find("tool_calls"))
         return commitment_error(ErrorCode::InvalidArgument, "commitment answer is incomplete");
     if (speech.value().timestamp_origin == EventTimestampOrigin::UnavailableLegacy ||
-        speech.value().timestamp.wall > settlement.value().timestamp.wall)
+        speech.value().timestamp.wall > settlement.timestamp.wall)
         return commitment_error(ErrorCode::DataLoss, "commitment evidence timestamps disagree");
-    return TerminalAnswer{
+    return std::optional{TerminalAnswer{
         *id, std::chrono::time_point_cast<std::chrono::milliseconds>(speech.value().timestamp.wall),
-        *text->as_string()};
+        *text->as_string()}};
+}
+
+Result<TerminalAnswer> read_terminal_answer(const IEventStore &events,
+                                            const GoalCommitmentBinding &binding,
+                                            const GoalCommitmentSource &source,
+                                            const OperationContext &operation) {
+    const auto settlement = read_evidence(events, binding, operation, source.settlement_sequence,
+                                          source.settlement_event, "ConversationSettled");
+    if (!settlement)
+        return settlement.error();
+    const auto settled = read_detail(settlement.value(), operation);
+    if (!settled)
+        return settled.error();
+    auto answer =
+        find_terminal_answer(events, binding, operation, settlement.value(), settled.value());
+    if (!answer)
+        return answer.error();
+    if (!answer.value())
+        return commitment_error(ErrorCode::InvalidArgument,
+                                "settlement has no complete terminal answer");
+    return std::move(*answer.value());
 }
 
 struct LocatedCommitment final {
@@ -206,6 +232,77 @@ prepare_creations(const GoalOwner &owner, const TerminalAnswer &answer,
                              answer.recorded_at, candidate.due_at, candidate.expires_at}});
     }
     return requests;
+}
+
+constexpr std::string_view kCommitmentCursor = "mira.goal.commitment-source-cursor.v1";
+constexpr std::string_view kCommitmentRecoveryDomain = "mira.goal_commitment.recovery";
+
+bool valid_consumer(const GoalCommitmentBinding &binding, SessionId session,
+                    const GoalCommitmentAuthorizer &authorize,
+                    const GoalCommitmentClassifier &classify, std::size_t limit) {
+    return !binding.runtime.is_nil() && !binding.owner.tenant.is_nil() &&
+           !binding.owner.user.is_nil() && !session.is_nil() && authorize && classify &&
+           limit > 0 && limit <= 32;
+}
+
+memory_recording_detail::DurableSourceCursor commitment_cursor(const GoalCommitmentBinding &binding,
+                                                               SessionId session) {
+    const auto key = std::string(kCommitmentCursor) + '|' + binding.runtime.to_string() + '|' +
+                     binding.owner.tenant.to_string() + '|' + binding.owner.user.to_string() + '|' +
+                     session.to_string();
+    return {kCommitmentCursor, binding.runtime,
+            SessionId{memory_recording_detail::cursor_identity(key)}, kCommitmentRecoveryDomain};
+}
+
+Result<void> consume_settlement(SqliteGoalStore &goals, IEventStore &events,
+                                const GoalCommitmentBinding &binding, const EventEnvelope &event,
+                                OperationContext operation,
+                                const GoalCommitmentAuthorizer &authorize,
+                                const GoalCommitmentClassifier &classify,
+                                GoalCommitmentPage &result) {
+    if (!event.task_id || event.task_id->is_nil() || event.event_id.is_nil() ||
+        event.payload.classification != EventClass::State)
+        return commitment_error(ErrorCode::DataLoss, "commitment settlement envelope is invalid");
+    operation.task = *event.task_id;
+    const auto body = parse_json(event.payload.data);
+    const auto *epoch = body ? body.value().find("task_epoch") : nullptr;
+    if (!epoch || !epoch->is_integer() || *epoch->as_integer() < 0)
+        return commitment_error(ErrorCode::DataLoss, "commitment settlement has no task epoch");
+    operation.task_epoch = static_cast<std::uint64_t>(*epoch->as_integer());
+    if (auto access = check_source_access(binding, operation, authorize); !access)
+        return access.error();
+    const auto detail = read_detail(event, operation);
+    if (!detail)
+        return detail.error();
+    const GoalCommitmentSource source{event.session_sequence, event.event_id};
+    const auto found = find_terminal_answer(events, binding, operation, event, detail.value());
+    if (!found)
+        return found.error();
+    if (!found.value())
+        return {};
+    const auto &answer = *found.value();
+    if (auto access = check_source_access(binding, operation, authorize); !access)
+        return access.error();
+    const auto candidates =
+        classify({source, answer.event, answer.recorded_at, answer.text}, operation);
+    if (!candidates)
+        return candidates.error();
+    const auto &classified = candidates.value();
+    if (!classified.goals.empty()) {
+        auto saved = record_conversation_commitments(goals, events, binding, source,
+                                                     classified.goals, operation, authorize);
+        if (!saved)
+            return saved.error();
+        std::ranges::move(saved.value(), std::back_inserter(result.goals));
+    }
+    if (classified.recurring) {
+        auto saved = record_conversation_recurring_plan(
+            goals, events, binding, source, *classified.recurring, operation, authorize);
+        if (!saved)
+            return saved.error();
+        result.recurring.push_back(std::move(saved).value());
+    }
+    return check_source_access(binding, operation, authorize);
 }
 
 } // namespace
@@ -280,6 +377,137 @@ Result<RecurringPlanCreationReceipt> record_conversation_recurring_plan(
     } catch (...) {
         return commitment_error(ErrorCode::Internal, "recurring plan recording operation failed");
     }
+}
+
+Result<GoalCommitmentPage> advance_conversation_commitments(
+    SqliteGoalStore &goals, IEventStore &events, const GoalCommitmentBinding &binding,
+    const OperationContext &operation, const GoalCommitmentAuthorizer &authorize,
+    const GoalCommitmentClassifier &classify, std::size_t limit) try {
+    if (!valid_consumer(binding, operation.session, authorize, classify, limit) ||
+        !operation.deadline || operation.operation.is_nil() || !operation.task.is_nil() ||
+        operation.task_epoch != 0)
+        return commitment_error(ErrorCode::InvalidArgument, "invalid commitment page operation");
+    if (auto access = check_source_access(binding, operation, authorize); !access)
+        return access.error();
+    if (const auto flushed = events.flush(Durability::ProcessCrash); !flushed)
+        return flushed.error();
+    const auto cursor = commitment_cursor(binding, operation.session);
+    const auto previous = cursor.read(events);
+    if (!previous)
+        return previous.error();
+    EventSliceQuery query;
+    query.session_id = operation.session;
+    query.event_type = "ConversationSettled";
+    query.after_sequence = previous.value();
+    query.limit = limit;
+    query.byte_limit = limit * 32 * 1024;
+    const auto read = events.read_slice(query);
+    if (!read)
+        return read.error();
+    const auto &page = read.value();
+    if (!memory_recording_detail::valid_source_page(query, page))
+        return commitment_error(ErrorCode::DataLoss, "commitment settlement page is invalid");
+    GoalCommitmentPage result{page.scanned_through, page.has_more, {}, {}};
+    auto after = previous.value();
+    for (const auto &event : page.events) {
+        if (event.session_id != operation.session || event.payload.type != *query.event_type ||
+            event.session_sequence <= after || event.session_sequence > page.scanned_through)
+            return commitment_error(ErrorCode::DataLoss,
+                                    "commitment settlement is out of sequence");
+        after = event.session_sequence;
+        if (event.runtime_id != binding.runtime)
+            continue;
+        if (const auto consumed = consume_settlement(goals, events, binding, event, operation,
+                                                     authorize, classify, result);
+            !consumed)
+            return consumed.error();
+    }
+    if (auto access = check_source_access(binding, operation, authorize); !access)
+        return access.error();
+    if (page.scanned_through > previous.value()) {
+        if (const auto advanced = cursor.commit(events, page.scanned_through); !advanced)
+            return advanced.error();
+    }
+    return result;
+} catch (...) {
+    return commitment_error(ErrorCode::Internal, "commitment page operation failed");
+}
+
+struct GoalCommitmentPoller::State final {
+    State(SqliteGoalStore &destination, IEventStore &source, SessionId source_session,
+          GoalCommitmentBinding mapping, GoalCommitmentAuthorizer access,
+          GoalCommitmentClassifier classifier, GoalCommitmentObserver observer, std::size_t limit)
+        : goals(destination), events(source), session(source_session), binding(mapping),
+          authorize(std::move(access)), classify(std::move(classifier)),
+          observe(std::move(observer)), page_limit(limit) {}
+
+    void tick(OperationContext operation) {
+        operation.session = session;
+        const auto page = advance_conversation_commitments(goals, events, binding, operation,
+                                                           authorize, classify, page_limit);
+        if (!page) {
+            const std::lock_guard lock(mutex);
+            ++failures;
+            last_error = page.error();
+        }
+        if (observe)
+            observe(page);
+    }
+
+    SqliteGoalStore &goals;
+    IEventStore &events;
+    const SessionId session;
+    const GoalCommitmentBinding binding;
+    const GoalCommitmentAuthorizer authorize;
+    const GoalCommitmentClassifier classify;
+    const GoalCommitmentObserver observe;
+    const std::size_t page_limit;
+    std::mutex mutex;
+    std::size_t failures = 0;
+    std::optional<Error> last_error;
+    std::unique_ptr<memory_recording_detail::PeriodicRecoveryTimer> timer;
+};
+
+GoalCommitmentPoller::GoalCommitmentPoller(std::shared_ptr<State> state)
+    : state_(std::move(state)) {}
+GoalCommitmentPoller::~GoalCommitmentPoller() { state_->timer.reset(); }
+
+Result<std::unique_ptr<GoalCommitmentPoller>>
+GoalCommitmentPoller::start(kairo::Executor &executor, SqliteGoalStore &goals, IEventStore &events,
+                            SessionId session, GoalCommitmentBinding binding,
+                            GoalCommitmentAuthorizer authorize, GoalCommitmentClassifier classify,
+                            GoalCommitmentObserver observe, GoalCommitmentPollerOptions options) {
+    if (!valid_consumer(binding, session, authorize, classify, options.page_limit))
+        return commitment_error(ErrorCode::InvalidArgument,
+                                "invalid commitment poller configuration");
+    auto state =
+        std::make_shared<State>(goals, events, session, binding, std::move(authorize),
+                                std::move(classify), std::move(observe), options.page_limit);
+    auto timer = memory_recording_detail::PeriodicRecoveryTimer::start(
+        executor, options.interval, options.scan_timeout, kCommitmentRecoveryDomain,
+        [weak = std::weak_ptr<State>{state}](const OperationContext &operation) {
+            if (const auto owner = weak.lock())
+                owner->tick(operation);
+        });
+    if (!timer)
+        return timer.error();
+    state->timer = std::move(timer).value();
+    return std::unique_ptr<GoalCommitmentPoller>{new GoalCommitmentPoller(std::move(state))};
+}
+
+GoalCommitmentPollerStatus GoalCommitmentPoller::status() const {
+    const auto cadence = state_->timer->status();
+    const std::lock_guard lock(state_->mutex);
+    return {cadence.running,
+            cadence.scans,
+            state_->failures + cadence.callback_failures,
+            cadence.skipped_overlaps,
+            cadence.executor_failures,
+            cadence.last_error ? cadence.last_error : state_->last_error};
+}
+
+Result<void> GoalCommitmentPoller::close(std::chrono::milliseconds timeout) {
+    return state_->timer->close(timeout);
 }
 
 } // namespace mira

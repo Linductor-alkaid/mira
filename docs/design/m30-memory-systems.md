@@ -221,6 +221,11 @@ M30-03 接纳来自已结算会话终答的一次性承诺。宿主解释承诺�
 擦除屏障约束。见 [DEC-164](../decisions/DEC-164-evidenced-conversation-commitments.md) 与
 [DEC-165](../decisions/DEC-165-batched-conversation-commitments.md)。
 
+宿主可按固定 Runtime、会话和目标归属消费对话结算。在当前会话与原任务授权通过后，宿主
+分类器按完整终答区分普通回答、一次性承诺和重复计划。候选沿既有终答证据入口写入，整页
+处理成功后提交进度。Kairo 周期推进器由宿主持有，重开时由宿主提供原会话与一致的分类策略。
+见 [DEC-241](../decisions/DEC-241-consume-conversation-commitments-from-settlements.md)。
+
 M30-27 增加本地时分和星期计划，使用宿主提供的版本化时区规则计算 UTC。夏令时缺口
 跳过，回拨选较早时间。规则耗尽后保留已登记回执，宿主换版可恢复下一次触发。
 

@@ -669,6 +669,26 @@ auto recorded = record_conversation_commitments(*goals, *events, binding, source
 已登记项的原顺序与原定义，可在其后追加新项。任一项授权、容量或身份冲突时整批失败，
 已存记录保持当前状态。见 [DEC-165](../decisions/DEC-165-batched-conversation-commitments.md)。
 
+### 周期消费会话承诺
+
+宿主可为已授权的会话启动 `GoalCommitmentPoller`。来源授权回调先收到只有会话的扫描上下文，
+然后收到结算所属的原任务和世代。分类器只接收授权通过的完整终答，可返回最多八条一次性承诺、
+一个重复计划，或空分类。未成功、缺失终答引用或正文截断的结算会被跳过。
+
+```cpp
+auto consumer = GoalCommitmentPoller::start(executor, *goals, *events, session_id, binding,
+                                           check_current_source_access, classify_commitments,
+                                           observe_commitment_page);
+// Check startup and close the poller before closing its stores or the Executor.
+```
+
+宿主也可在 Executor 作业中调用 `advance_conversation_commitments` 手动推进一页。传入会话、
+操作 ID 和截止时间，任务 ID 留空，世代为零。每个来源绑定由一个消费者推进。重开后使用原
+Runtime、会话和归属，以及对同一终答给出一致结果的分类策略。承诺写入后才提交游标，写入
+成功但游标尚未提交时，同一页可能再次分类。如果已有目标在此期间被擦除、纠正或结算，原
+创建契约会拒绝旧定义，该页保留待处理状态。见
+[DEC-241](../decisions/DEC-241-consume-conversation-commitments-from-settlements.md)。
+
 ### 纠正与提醒回执
 
 `SqliteGoalStore` schema 1.2 支持纠正 Pending 目标。宿主保留目标类型与创建时间，以

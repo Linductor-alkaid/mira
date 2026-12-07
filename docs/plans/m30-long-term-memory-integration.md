@@ -296,6 +296,8 @@ mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](main
       世界事实的共同宿主装配，见[参考宿主联验](m30-memory-acceptance.md#history-host-memory-recovery-composition)。
       [DEC-240](../decisions/DEC-240-discover-world-fact-source-sessions.md) 接通世界事实的持久会话发现，
       见[跨进程发现与消费验收](m30-memory-acceptance.md#history-world-fact-session-discovery)。
+      [DEC-241](../decisions/DEC-241-consume-conversation-commitments-from-settlements.md)
+      接通已授权会话的承诺分页和周期入库，见[承诺消费验收](m30-memory-acceptance.md#history-conversation-commitment-consumption)。
       生产宿主接线、周期派发背压及六类持久触发按验收矩阵推进。
 
 ### 5.2 已完成实施增量
