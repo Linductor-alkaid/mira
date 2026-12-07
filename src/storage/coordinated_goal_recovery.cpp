@@ -2,6 +2,7 @@
 
 #include <mira/interaction_coordinator.hpp>
 
+#include <limits>
 #include <utility>
 
 namespace mira {
@@ -85,6 +86,53 @@ Result<void> confirm_recovery(const CoordinatedGoalRecoveryHost &host,
                               "goal completion search exceeds its bound");
     return active(operation);
 }
+
+Result<void> confirm_current_dispatch(const CoordinatedGoalRecoveryHost &host,
+                                      const GoalDispatchReceipt &dispatch,
+                                      const GoalDispatchPrincipalProvider &authorize,
+                                      const OperationContext &operation) {
+    const auto current = current_dispatch(host, dispatch.key);
+    if (!current)
+        return current.error();
+    if (current.value() != dispatch)
+        return recovery_error(ErrorCode::InvalidState, "goal dispatch changed during recovery");
+    return confirm_recovery(host, dispatch, authorize, operation);
+}
+
+bool same_projection(const RecoveryOutcome &first, const RecoveryOutcome &second) {
+    return first.durable_sequence == second.durable_sequence && second.stats.malformed == 0 &&
+           first.checkpoint && second.checkpoint &&
+           first.checkpoint->projection_digest() == second.checkpoint->projection_digest();
+}
+
+Result<SessionSequence> append_recovery_event(IEventStore &events, RuntimeId runtime_id,
+                                              const OperationContext &operation,
+                                              SessionSequence previous, const char *type,
+                                              JsonValue::Object payload) {
+    if (auto ready = active(operation); !ready)
+        return ready.error();
+    if (previous >= static_cast<SessionSequence>(std::numeric_limits<std::int64_t>::max()))
+        return recovery_error(ErrorCode::ResourceExhausted,
+                              "goal recovery sequence exceeds its bound");
+    payload.emplace_back("expected_through_event_sequence", static_cast<std::int64_t>(previous));
+    const AppendRequest request{
+        EventId::generate(),
+        runtime_id,
+        operation.session,
+        operation.task,
+        {type, to_json_string(JsonValue(std::move(payload))), EventClass::Critical},
+        0,
+        Durability::ProcessCrash};
+    const auto receipt = events.append(request);
+    if (!receipt)
+        return receipt.error();
+    if (receipt.value().event_id != request.event_id ||
+        receipt.value().session_sequence <= previous || !receipt.value().task_sequence ||
+        *receipt.value().task_sequence == 0 || receipt.value().achieved < Durability::ProcessCrash)
+        return recovery_error(ErrorCode::DataLoss,
+                              "goal recovery event was not durably acknowledged");
+    return receipt.value().session_sequence;
+}
 } // namespace
 
 Result<CoordinatedGoalRecoveryReport>
@@ -124,6 +172,7 @@ evaluate_coordinated_goal_recovery(const CoordinatedGoalRecoveryHost &host,
         observation_context.started_at = Timestamp::now();
         ObservationRequest request;
         request.mode = ObservationMode::Verification;
+        request.required = host.verification_components;
         request.max_age = std::chrono::milliseconds{0};
         auto observed = host.environment.observe(request, observation_context);
         if (auto ready = active(read); !ready)
@@ -135,23 +184,123 @@ evaluate_coordinated_goal_recovery(const CoordinatedGoalRecoveryHost &host,
         const auto current = planner.plan(read.task, read.session, Timestamp::now(), read);
         if (!current)
             return current.error();
-        if (current.value().durable_sequence != report.recovery.durable_sequence ||
-            !current.value().checkpoint || !report.recovery.checkpoint ||
-            current.value().checkpoint->projection_digest() !=
-                report.recovery.checkpoint->projection_digest())
+        if (!same_projection(report.recovery, current.value()))
             return recovery_error(ErrorCode::InvalidState, "goal task changed during observation");
         report.observation = std::move(observed).value();
     }
-    const auto current = current_dispatch(host, key);
-    if (!current)
-        return current.error();
-    if (current.value() != report.dispatch)
-        return recovery_error(ErrorCode::InvalidState, "goal dispatch changed during recovery");
-    if (auto confirmed = confirm_recovery(host, report.dispatch, authorize, read); !confirmed)
+    if (auto confirmed = confirm_current_dispatch(host, report.dispatch, authorize, read);
+        !confirmed)
         return confirmed.error();
     return report;
 } catch (...) {
     return recovery_error(ErrorCode::Internal, "goal recovery evaluation failed");
+}
+
+Result<CoordinatedGoalRecoveryReport> verify_coordinated_goal_recovery(
+    const CoordinatedGoalRecoveryHost &host, RuntimeId runtime_id, const GoalDispatchKey &key,
+    const GoalDispatchPrincipalProvider &authorize, const CoordinatedGoalRecoveryVerifier &verify,
+    const OperationContext &operation, RecoveryPolicy policy) try {
+    if (runtime_id.is_nil() || !verify)
+        return recovery_error(ErrorCode::InvalidArgument,
+                              "goal recovery needs a verifier and writer ID");
+    auto evaluation = evaluate_coordinated_goal_recovery(host, key, authorize, operation, policy);
+    if (!evaluation)
+        return evaluation.error();
+    auto report = std::move(evaluation).value();
+    if (!report.observation || !report.recovery.checkpoint ||
+        (!report.recovery.checkpoint->verification_pending &&
+         report.recovery.pending_side_effects.empty()))
+        return report;
+
+    const auto &submission = *report.dispatch.submission;
+    auto context = operation;
+    context.operation = key.operation;
+    context.session = submission.session;
+    context.task = submission.task;
+    context.task_epoch = report.recovery.task_epoch;
+    if (auto ready = active(context); !ready)
+        return ready.error();
+    const auto verified = verify(report, context);
+    if (auto ready = active(context); !ready)
+        return ready.error();
+    if (!verified)
+        return verified.error();
+    if (auto confirmed = confirm_current_dispatch(host, report.dispatch, authorize, context);
+        !confirmed)
+        return confirmed.error();
+    RecoveryPlanner planner(host.events, host.checkpoints, policy);
+    const auto plan = [&] {
+        return planner.plan(context.task, context.session, Timestamp::now(), context);
+    };
+    const auto current = plan();
+    if (!current)
+        return current.error();
+    if (!same_projection(report.recovery, current.value()))
+        return recovery_error(ErrorCode::InvalidState, "goal task changed during verification");
+    if (!verified.value())
+        return report;
+
+    const auto &observation = *report.observation;
+    JsonValue::Object metadata{{"observation_id", observation.id.to_string()},
+                               {"environment_epoch", observation.environment_epoch}};
+    if (observation.screen) {
+        metadata.emplace_back("artifact_id",
+                              observation.screen->value.payload_artifact.to_string());
+        metadata.emplace_back("artifact_digest",
+                              observation.screen->value.payload_digest.to_string());
+    }
+    const auto digest = digest_string(to_json_string(JsonValue(metadata)));
+    metadata.emplace_back("digest", digest.to_string());
+    metadata.emplace_back("schema", "mira.interaction.recovery-observation.v1");
+    const auto observed =
+        append_recovery_event(host.events, runtime_id, context, report.recovery.durable_sequence,
+                              "RecoveryObservationRecorded", std::move(metadata));
+    if (!observed)
+        return observed.error();
+    const auto with_observation = plan();
+    if (!with_observation)
+        return with_observation.error();
+    const auto &projection = with_observation.value();
+    if (projection.durable_sequence != observed.value() || projection.stats.malformed != 0 ||
+        !projection.checkpoint || !projection.checkpoint->current_observation)
+        return recovery_error(ErrorCode::InvalidState, "goal recovery observation was overtaken");
+    const auto &reference = *projection.checkpoint->current_observation;
+    if (reference.observation_id != observation.id || reference.digest != digest ||
+        reference.sequence != observed.value())
+        return recovery_error(ErrorCode::InvalidState, "goal recovery observation was overtaken");
+    if (auto confirmed = confirm_current_dispatch(host, report.dispatch, authorize, context);
+        !confirmed)
+        return confirmed.error();
+
+    JsonValue::Array resolved;
+    for (const auto &effect : report.recovery.pending_side_effects)
+        resolved.emplace_back(effect.action_id.to_string());
+    const auto witness = append_recovery_event(
+        host.events, runtime_id, context, observed.value(), "RecoveryVerificationResult",
+        {{"schema", "mira.interaction.recovery-verification.v1"},
+         {"verdict", "satisfied"},
+         {"observation_id", observation.id.to_string()},
+         {"observation_digest", digest.to_string()},
+         {"resolved_actions", std::move(resolved)},
+         {"source", "mira.coordinated_goal_recovery.v1"}});
+    if (!witness)
+        return witness.error();
+    auto settled = plan();
+    if (!settled)
+        return settled.error();
+    if (settled.value().durable_sequence != witness.value() ||
+        settled.value().stats.malformed != 0 || !settled.value().checkpoint ||
+        settled.value().checkpoint->recovery_verification_sequence != witness.value() ||
+        settled.value().checkpoint->verification_pending ||
+        !settled.value().pending_side_effects.empty())
+        return recovery_error(ErrorCode::InvalidState, "goal recovery verification was overtaken");
+    if (auto confirmed = confirm_current_dispatch(host, report.dispatch, authorize, context);
+        !confirmed)
+        return confirmed.error();
+    report.recovery = std::move(settled).value();
+    return report;
+} catch (...) {
+    return recovery_error(ErrorCode::Internal, "goal recovery verification failed");
 }
 
 } // namespace mira

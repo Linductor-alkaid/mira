@@ -13,6 +13,7 @@ struct CoordinatedGoalRecoveryHost final {
     IEventStore &events;
     ICheckpointStore &checkpoints;
     IEnvironment &environment;
+    RequiredComponents verification_components{};
 };
 
 struct CoordinatedGoalRecoveryReport final {
@@ -22,6 +23,11 @@ struct CoordinatedGoalRecoveryReport final {
     std::optional<Observation> observation;
 };
 
+// Confirms the outcome of the pending verification and all listed effects
+// against the fresh observation. False leaves them pending.
+using CoordinatedGoalRecoveryVerifier =
+    std::function<Result<bool>(const CoordinatedGoalRecoveryReport &, const OperationContext &)>;
+
 // Run from an Executor-managed host operation with a deadline. The host stops
 // the old producer and binds the environment and stores of the original task.
 // This evaluation grants no execution permission and resolves no side effects.
@@ -29,5 +35,14 @@ struct CoordinatedGoalRecoveryReport final {
 evaluate_coordinated_goal_recovery(const CoordinatedGoalRecoveryHost &, const GoalDispatchKey &,
                                    const GoalDispatchPrincipalProvider &, const OperationContext &,
                                    RecoveryPolicy = {});
+
+// Runs a fresh recovery evaluation. A satisfied verdict is committed to the
+// original task stream with the host event writer's runtime ID. The returned
+// checkpoint reports accepted evidence in recovery_verification_sequence.
+[[nodiscard]] Result<CoordinatedGoalRecoveryReport>
+verify_coordinated_goal_recovery(const CoordinatedGoalRecoveryHost &, RuntimeId,
+                                 const GoalDispatchKey &, const GoalDispatchPrincipalProvider &,
+                                 const CoordinatedGoalRecoveryVerifier &, const OperationContext &,
+                                 RecoveryPolicy = {});
 
 } // namespace mira

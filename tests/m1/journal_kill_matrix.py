@@ -21,7 +21,10 @@ def main():
     parser.add_argument("--probe", required=True, type=Path)
     parser.add_argument("--root", required=True, type=Path)
     parser.add_argument("--stages", nargs="+", default=STAGES)
+    parser.add_argument("--reopen-stages", nargs="+", default=())
     args = parser.parse_args()
+    if not set(args.reopen_stages) <= set(args.stages):
+        parser.error("--reopen-stages must be listed in --stages")
     probe = args.probe.resolve(strict=True)
     root = args.root.resolve()
     root.mkdir(parents=True, exist_ok=True)
@@ -61,6 +64,9 @@ def main():
                     writer.wait(timeout=10)
                 writer.stdin.close()
             subprocess.run([str(probe), "verify", str(case), stage], check=True, timeout=10)
+            if stage in args.reopen_stages:
+                subprocess.run([str(probe), "verify-reopened", str(case), stage], check=True, timeout=10)
+                print(f"{stage}: independent verification witness reload passed", flush=True)
             print(f"{stage}: external termination {code}, independent recovery passed", flush=True)
         passed = True
     finally:

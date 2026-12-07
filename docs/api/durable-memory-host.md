@@ -817,7 +817,7 @@ if (!poller)
 
 ```cpp
 CoordinatedGoalRecoveryHost host{*shared_goals, runtime, coordinator, *task_events,
-                                 checkpoints, original_environment};
+                                 checkpoints, original_environment, {.screen = true}};
 auto context = make_control_context();
 context.deadline = context.started_at.monotonic + std::chrono::seconds{3};
 auto report = evaluate_coordinated_goal_recovery(host, dispatch_key, current_dispatch_principal,
@@ -826,8 +826,21 @@ auto report = evaluate_coordinated_goal_recovery(host, dispatch_key, current_dis
 
 入口核对原准入回执和当前目标版本。`NoState` 或 `AlreadyTerminal` 直接返回历史投影。
 活跃历史返回一次 `Verification` 观察，供宿主核对 `ResumeVerifying` 或
-`pending_side_effects`。有完成证明的目标走完成对账。宿主可基于报告核验实际结果，执行续跑
-接线由 M30-37 跟踪。见 [DEC-232](../decisions/DEC-232-evaluate-inflight-goal-recovery.md)。
+`pending_side_effects`。`verification_components` 指定适配器必须采集的组件，示例要求截图。
+有完成证明的目标走完成对账。见 [DEC-232](../decisions/DEC-232-evaluate-inflight-goal-recovery.md)。
+
+#### 持久记录未决副作用的核验结果
+
+在同一个宿主执行边界内调用 `verify_coordinated_goal_recovery(host, runtime_id, dispatch_key,
+current_dispatch_principal, verifier, context)`。入口重新观察，并把原任务的投影、新观察和带原任务
+身份的 `OperationContext` 传给宿主 `verifier`。回调应以观察核对待核验结果和全部未决动作，
+只有全部确认才返回 `true`，暂时无法判断时返回 `false` 以保留待核验状态。回调保持只读并协作
+响应取消和截止时间。`runtime_id` 是当前宿主写入原任务事件流时使用的标识。
+
+返回的 `recovery_verification_sequence` 可在重放时定位最近接受的核验回执。单独写入的恢复
+观察不会清除待核验状态。宿主在写入失败或回执不明确时可重新评估原任务。核验回执只处理
+原任务的待核验状态，后续任务准入与目标兑现仍由各自入口处理。
+见 [DEC-233](../decisions/DEC-233-record-coordinated-goal-verification.md)。
 
 #### 按原操作 ID 对账
 
