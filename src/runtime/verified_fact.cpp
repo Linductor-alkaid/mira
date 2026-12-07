@@ -1,3 +1,5 @@
+#include "../support/verified_fact_directory.hpp"
+
 #include <mira/verified_fact.hpp>
 
 #include "../support/ascii_text.hpp"
@@ -83,6 +85,26 @@ Result<void> ready(const OperationContext &context) {
     if (context.expired(Timestamp::now())) {
         return fact_error(ErrorCode::DeadlineExceeded, "fact publication deadline expired");
     }
+    return {};
+}
+Result<void> register_world_source(IEventStore &events, const PublishedTaskFact &fact) {
+    using namespace verified_fact_detail;
+    const auto directory = source_directory(fact.scope, fact.claim.key);
+    const auto id = source_directory_entry(directory, fact.runtime, fact.session);
+    const auto saved = events.append(
+        {id,
+         fact.runtime,
+         directory,
+         {},
+         {std::string(kSourceDirectory), fact.session.to_string(), EventClass::Critical},
+         0,
+         Durability::ProcessCrash});
+    if (!saved)
+        return saved.error();
+    const auto &receipt = saved.value();
+    if (receipt.event_id != id || receipt.session_sequence == 0 || receipt.task_sequence ||
+        receipt.achieved < Durability::ProcessCrash)
+        return fact_error(ErrorCode::DataLoss, "world fact source directory was not confirmed");
     return {};
 }
 } // namespace
@@ -266,6 +288,15 @@ Result<AppendReceipt> VerifiedFactPublisher::publish(const VerifiedFactClaim &cl
             return active.error();
         if (!fact.valid_at(Timestamp::now().wall))
             return fact_error(ErrorCode::DeadlineExceeded, "fact expired before publication");
+        if (scope_.kind == MemoryScopeKind::Environment ||
+            scope_.kind == MemoryScopeKind::Application) {
+            if (const auto registered = register_world_source(*events_, fact); !registered)
+                return registered.error();
+            if (auto active = ready(context); !active)
+                return active.error();
+            if (!fact.valid_at(Timestamp::now().wall))
+                return fact_error(ErrorCode::DeadlineExceeded, "fact expired before publication");
+        }
         auto receipt = events_->append({claim.publication_id, runtime_, session_, claim.task,
                                         payload_for(fact), 0, Durability::ProcessCrash});
         if (!receipt)

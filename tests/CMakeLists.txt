@@ -956,7 +956,7 @@ add_test(NAME mira_m30_world_memory_kill_matrix
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m1/journal_kill_matrix.py"
         --probe $<TARGET_FILE:mira_m30_world_memory_crash_probe>
         --root "${CMAKE_CURRENT_BINARY_DIR}/world-memory-kill-matrix"
-        --stages middle-of-page before-cursor after-cursor after-erasure)
+        --stages middle-of-page before-cursor after-cursor after-erasure discover-sessions)
 set_tests_properties(mira_m30_world_memory_kill_matrix PROPERTIES LABELS "contract;m30;replay" TIMEOUT 90)
 mira_add_test(mira_m30_navigation_world_test m30/m30_navigation_world_test.cpp "contract;m30")
 target_link_libraries(mira_m30_navigation_world_test PRIVATE Mira::workflow Mira::state_store)

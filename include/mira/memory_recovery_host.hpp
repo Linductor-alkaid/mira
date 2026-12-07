@@ -27,6 +27,7 @@ struct WorldFactHostRecoveryConfig final {
     WorldFactRecordingLeaseAcquirer acquire;
     WorldFactRecoveryObserver observe{};
     WorldFactRecoveryPollerOptions options{};
+    bool discover_sessions = false; // Leave session nil to discover from the mapping.
 };
 
 struct MemoryRecoveryHostStatus final {

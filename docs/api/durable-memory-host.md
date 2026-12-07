@@ -543,6 +543,18 @@ if (!closed)
 宿主在关闭依赖前从外部排空推进器。关闭超时时保留依赖并继续排空。
 见 [DEC-227](../decisions/DEC-227-periodic-world-fact-consumption.md)。
 
+### 从持久目录发现世界事实会话
+
+`VerifiedFactPublisher` 先在日志中登记已核验的 Environment 或 Application 来源，再发布事实。
+宿主可调用 `WorldFactRecoveryPoller::start_discovering` 按 `binding.verified_scope` 和
+`binding.verified_key` 发现来源。`binding.runtime` 可限定来源 Runtime，空值匹配目录中各个
+Runtime。组合入口使用 `WorldFactHostRecoveryConfig::discover_sessions`，并将 `session` 留空。
+
+每轮最多检查 `directory_limit` 个来源。读取各会话前调用宿主的会话授权，写入时继续用原事件的
+任务和世代核发租约。发现入口与指定会话入口共享每个来源和映射的进度。同一映射由一个宿主
+串行推进。仍需消费未登记的旧日志时，可由宿主指定已知会话。
+见 [DEC-240](../decisions/DEC-240-discover-world-fact-source-sessions.md)。
+
 ### 确认世界事实的重要性
 
 宿主可以在已提交事实后用同一来源和授权租约确认其重要性。在原事实的授权范围内读取

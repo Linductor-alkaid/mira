@@ -192,7 +192,10 @@ int recovers_record_skill_and_world_on_one_host() {
     const auto rejected = start(std::move(invalid_world));
     MIRA_CHECK(!rejected && rejected.error().code == ErrorCode::InvalidArgument &&
                storage.executor.get_timer_status_summary().pending_count == pending);
-    auto recovery = start(world);
+    auto discovered_world = world;
+    discovered_world.session = {};
+    discovered_world.discover_sessions = true;
+    auto recovery = start(std::move(discovered_world));
     MIRA_CHECK(recovery);
 
     auto operation = make_control_context();

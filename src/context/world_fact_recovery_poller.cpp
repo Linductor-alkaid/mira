@@ -1,3 +1,5 @@
+#include "../support/verified_fact_directory.hpp"
+
 #include <mira/detail/periodic_recovery_timer.hpp>
 #include <mira/world_fact_recovery_poller.hpp>
 
@@ -9,35 +11,38 @@ namespace {
 using memory_recording_detail::PeriodicRecoveryTimer;
 constexpr std::string_view kRecoveryDomain = "mira.world_fact.recovery";
 
-Error invalid_configuration() {
+Error recovery_error(ErrorCode code, const char *message) {
     Error error;
-    error.code = ErrorCode::InvalidArgument;
+    error.code = code;
     error.domain = kRecoveryDomain;
-    error.safe_message = "invalid world fact recovery configuration";
+    error.safe_message = message;
     return error;
 }
 } // namespace
 
 struct WorldFactRecoveryPoller::State final {
-    State(IMemory &destination, IEventStore &source, SessionId source_session,
+    State(IMemory &destination, IEventStore &source, std::optional<SessionId> source_session,
           WorldFactRecordingBinding mapping, WorldFactSessionAuthorizer authorizer,
           WorldFactRecordingLeaseAcquirer lease, WorldFactRecoveryObserver report,
-          std::size_t limit)
+          WorldFactRecoveryPollerOptions options)
         : memory(destination), events(source), session(source_session), binding(std::move(mapping)),
           authorize_session(std::move(authorizer)), acquire(std::move(lease)),
-          observer(std::move(report)), page_limit(limit) {}
+          observer(std::move(report)), page_limit(options.page_limit),
+          directory_limit(options.directory_limit),
+          directory(session ? SessionId{}
+                            : verified_fact_detail::source_directory(binding.verified_scope,
+                                                                     binding.verified_key)) {}
 
-    Result<WorldFactRecordingPage> advance(const OperationContext &operation) const {
+    Result<WorldFactRecordingPage> advance(const WorldFactRecordingBinding &mapping,
+                                           const OperationContext &operation) const {
         const auto authorized = authorize_session(operation);
         if (!authorized)
             return authorized.error();
-        return advance_verified_world_session_facts(memory, events, binding, operation, acquire,
+        return advance_verified_world_session_facts(memory, events, mapping, operation, acquire,
                                                     {.limit = page_limit});
     }
 
-    void tick(OperationContext operation) {
-        operation.session = session;
-        const auto page = advance(operation);
+    void publish(const Result<WorldFactRecordingPage> &page) {
         if (!page) {
             const std::lock_guard lock(mutex);
             ++failures;
@@ -47,14 +52,69 @@ struct WorldFactRecoveryPoller::State final {
             observer(page);
     }
 
+    Result<void> discover(const OperationContext &operation) {
+        using namespace verified_fact_detail;
+        EventSliceQuery query;
+        query.session_id = directory;
+        query.after_sequence = after;
+        query.limit = directory_limit;
+        query.scan_limit = directory_limit;
+        query.byte_limit = directory_limit * 128;
+        const auto read = events.read_slice(query);
+        if (!read)
+            return read.error();
+        const auto &page = read.value();
+        if (!memory_recording_detail::valid_source_page(query, page))
+            return recovery_error(ErrorCode::DataLoss, "world source directory page is invalid");
+
+        for (const auto &event : page.events) {
+            if (operation.cancelled_or_expired(Timestamp::now()))
+                return {};
+            const auto source = SessionId::parse(event.payload.data);
+            if (!source || source->is_nil() || event.runtime_id.is_nil() || event.task_id ||
+                event.task_sequence || event.session_id != directory ||
+                event.session_sequence <= after || event.session_sequence > page.scanned_through ||
+                event.payload.type != kSourceDirectory ||
+                event.payload.classification != EventClass::Critical ||
+                event.event_id != source_directory_entry(directory, event.runtime_id, *source))
+                return recovery_error(ErrorCode::DataLoss,
+                                      "world source directory entry is invalid");
+            after = event.session_sequence;
+            if (!binding.runtime.is_nil() && binding.runtime != event.runtime_id)
+                continue;
+            auto mapping = binding;
+            mapping.runtime = event.runtime_id;
+            auto source_operation = operation;
+            source_operation.session = *source;
+            source_operation.operation = OperationId::generate();
+            publish(advance(mapping, source_operation));
+        }
+        after = page.has_more ? page.scanned_through : 0;
+        return {};
+    }
+
+    void tick(OperationContext operation) {
+        if (session) {
+            operation.session = *session;
+            publish(advance(binding, operation));
+            return;
+        }
+        if (const auto discovered = discover(operation); !discovered)
+            publish(discovered.error());
+    }
+
     IMemory &memory;
     IEventStore &events;
-    const SessionId session;
+    const std::optional<SessionId> session;
     const WorldFactRecordingBinding binding;
     const WorldFactSessionAuthorizer authorize_session;
     const WorldFactRecordingLeaseAcquirer acquire;
     const WorldFactRecoveryObserver observer;
     const std::size_t page_limit;
+    const std::size_t directory_limit;
+    const SessionId directory;
+    // The recovery timer serializes directory visits.
+    SessionSequence after = 0;
 
     std::mutex mutex;
     std::size_t failures = 0;
@@ -72,12 +132,34 @@ Result<std::unique_ptr<WorldFactRecoveryPoller>> WorldFactRecoveryPoller::start(
     WorldFactRecordingBinding binding, WorldFactSessionAuthorizer authorize_session,
     WorldFactRecordingLeaseAcquirer acquire, WorldFactRecoveryObserver observer,
     WorldFactRecoveryPollerOptions options) {
-    if (session.is_nil() || binding.runtime.is_nil() || binding.verified_key.empty() ||
-        !authorize_session || !acquire || options.page_limit == 0 || options.page_limit > 32)
-        return invalid_configuration();
+    return start_impl(executor, memory, events, session, std::move(binding),
+                      std::move(authorize_session), std::move(acquire), std::move(observer),
+                      options);
+}
+
+Result<std::unique_ptr<WorldFactRecoveryPoller>> WorldFactRecoveryPoller::start_discovering(
+    kairo::Executor &executor, IMemory &memory, IEventStore &events,
+    WorldFactRecordingBinding binding, WorldFactSessionAuthorizer authorize_session,
+    WorldFactRecordingLeaseAcquirer acquire, WorldFactRecoveryObserver observer,
+    WorldFactRecoveryPollerOptions options) {
+    return start_impl(executor, memory, events, std::nullopt, std::move(binding),
+                      std::move(authorize_session), std::move(acquire), std::move(observer),
+                      options);
+}
+
+Result<std::unique_ptr<WorldFactRecoveryPoller>> WorldFactRecoveryPoller::start_impl(
+    kairo::Executor &executor, IMemory &memory, IEventStore &events,
+    std::optional<SessionId> session, WorldFactRecordingBinding binding,
+    WorldFactSessionAuthorizer authorize_session, WorldFactRecordingLeaseAcquirer acquire,
+    WorldFactRecoveryObserver observer, WorldFactRecoveryPollerOptions options) {
+    if ((session && (session->is_nil() || binding.runtime.is_nil())) ||
+        binding.verified_key.empty() || !authorize_session || !acquire || options.page_limit == 0 ||
+        options.page_limit > 32 || options.directory_limit == 0 || options.directory_limit > 32)
+        return recovery_error(ErrorCode::InvalidArgument,
+                              "invalid world fact recovery configuration");
     auto state = std::make_shared<State>(memory, events, session, std::move(binding),
                                          std::move(authorize_session), std::move(acquire),
-                                         std::move(observer), options.page_limit);
+                                         std::move(observer), options);
     auto poller = std::unique_ptr<WorldFactRecoveryPoller>(new WorldFactRecoveryPoller(state));
     auto timer = PeriodicRecoveryTimer::start(
         executor, options.interval, options.scan_timeout, kRecoveryDomain,

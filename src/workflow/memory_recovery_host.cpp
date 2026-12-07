@@ -25,10 +25,24 @@ MemoryRecoveryHost::start(kairo::Executor &executor, InteractionCoordinator &coo
         return skill_poller.error();
     host->skill_ = std::move(skill_poller).value();
 
-    auto world_poller = WorldFactRecoveryPoller::start(
-        executor, world_memory, events, world.session, std::move(world.binding),
-        std::move(world.authorize), std::move(world.acquire), std::move(world.observe),
-        world.options);
+    auto world_poller = [&]() -> Result<std::unique_ptr<WorldFactRecoveryPoller>> {
+        if (world.discover_sessions && world.session.is_nil())
+            return WorldFactRecoveryPoller::start_discovering(
+                executor, world_memory, events, std::move(world.binding),
+                std::move(world.authorize), std::move(world.acquire), std::move(world.observe),
+                world.options);
+        if (world.discover_sessions) {
+            Error error;
+            error.code = ErrorCode::InvalidArgument;
+            error.domain = "mira.world_fact.recovery";
+            error.safe_message = "world fact discovery must not specify a session";
+            return error;
+        }
+        return WorldFactRecoveryPoller::start(executor, world_memory, events, world.session,
+                                              std::move(world.binding), std::move(world.authorize),
+                                              std::move(world.acquire), std::move(world.observe),
+                                              world.options);
+    }();
     if (!world_poller)
         return world_poller.error();
     host->world_ = std::move(world_poller).value();
@@ -42,7 +56,7 @@ MemoryRecoveryHostStatus MemoryRecoveryHost::status() const {
 Result<void> MemoryRecoveryHost::close(std::chrono::milliseconds timeout_per_path) {
     const auto world = world_->close(timeout_per_path);
     const auto skill = skill_->close(timeout_per_path);
-    const auto record = record_->close(timeout_per_path);
+    auto record = record_->close(timeout_per_path);
     if (!world)
         return world.error();
     if (!skill)

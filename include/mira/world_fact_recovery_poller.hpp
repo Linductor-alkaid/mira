@@ -14,6 +14,7 @@ struct WorldFactRecoveryPollerOptions final {
     std::chrono::milliseconds interval{1000};
     std::chrono::milliseconds scan_timeout{5000};
     std::size_t page_limit = 8;
+    std::size_t directory_limit = 4; // Entries visited per tick in discovery mode.
 };
 
 struct WorldFactRecoveryPollerStatus final {
@@ -40,6 +41,14 @@ class WorldFactRecoveryPoller final {
           WorldFactRecordingLeaseAcquirer acquire, WorldFactRecoveryObserver observer = {},
           WorldFactRecoveryPollerOptions options = {});
 
+    // Discover source sessions for the mapping in the trusted event store.
+    // A non-nil binding.runtime filters the directory to that Runtime.
+    [[nodiscard]] static Result<std::unique_ptr<WorldFactRecoveryPoller>> start_discovering(
+        kairo::Executor &executor, IMemory &memory, IEventStore &events,
+        WorldFactRecordingBinding binding, WorldFactSessionAuthorizer authorize_session,
+        WorldFactRecordingLeaseAcquirer acquire, WorldFactRecoveryObserver observer = {},
+        WorldFactRecoveryPollerOptions options = {});
+
     ~WorldFactRecoveryPoller();
     WorldFactRecoveryPoller(const WorldFactRecoveryPoller &) = delete;
     WorldFactRecoveryPoller &operator=(const WorldFactRecoveryPoller &) = delete;
@@ -49,6 +58,11 @@ class WorldFactRecoveryPoller final {
     [[nodiscard]] Result<void> close(std::chrono::milliseconds timeout = std::chrono::seconds{5});
 
   private:
+    [[nodiscard]] static Result<std::unique_ptr<WorldFactRecoveryPoller>>
+    start_impl(kairo::Executor &, IMemory &, IEventStore &, std::optional<SessionId>,
+               WorldFactRecordingBinding, WorldFactSessionAuthorizer,
+               WorldFactRecordingLeaseAcquirer, WorldFactRecoveryObserver,
+               WorldFactRecoveryPollerOptions);
     struct State;
     explicit WorldFactRecoveryPoller(std::shared_ptr<State> state);
     std::shared_ptr<State> state_;

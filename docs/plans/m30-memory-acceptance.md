@@ -1321,6 +1321,39 @@ cmake --build build/debug --target format-check docs-check architecture-check pl
 
 生产宿主调度、真实环境授权及六类统一派发由 Mira Maintainers 与宿主集成者在接入后按第 3 节补跑。
 
+<a id="history-world-fact-session-discovery"></a>
+
+### 2026-12-07 从持久目录发现旧会话的世界事实
+
+以 `47f64d2` 加本增量验证 M30-38。写入进程在两个 Runtime 的两个会话发布三条已核验事实，
+随后被强制终止。验证进程从目录分页发现会话，先在一个来源授权暂缺时消费另一来源，授权恢复
+后继续入库其余事实。重开推进器复用持久进度，写入租约累计只发放三次。集成宿主同时验证发现
+模式与结算 Record、技能提示共同运行，以及最后一路配置失效时的启动回收。
+依据 [DEC-240](../decisions/DEC-240-discover-world-fact-source-sessions.md)。
+
+```bash
+cmake --build build/debug -j 6
+ctest --test-dir build/debug --output-on-failure --repeat until-fail:5 \
+  -R '^mira_(verified_fact_test|m30_(world_fact_test|world_memory_kill_matrix|settled_memory_recovery_poller_test))$'
+ctest --test-dir build/debug -j 8 --output-on-failure
+printf '%s\n' src/runtime/verified_fact.cpp src/context/world_fact_recovery_poller.cpp \
+  src/workflow/memory_recovery_host.cpp tests/contract/verified_fact_test.cpp \
+  tests/m30/{m30_settled_memory_recovery_poller_test,m30_world_memory_crash_probe}.cpp \
+  | xargs -P 3 -n 1 clang-tidy -p build/debug --warnings-as-errors='*'
+cmake --build build/debug --target format-check docs-check sbom-check \
+  platform-boundary-check architecture-check
+git diff --check
+```
+
+Linux Debug 全量通过 **229/229**。四项定向测试各连续通过 **5/5**，修改的编译单元通过严格
+clang-tidy。格式、文档、SBOM、平台边界和架构检查通过。日志位于
+`/tmp/mira-m30-world-directory-*.log`。
+
+| 待验证 | 负责人及补跑条件 |
+| --- | --- |
+| 生产宿主的跨会话来源授权和六类自动消费 | Mira Maintainers 与宿主集成者接通生产事件、授权及记忆写入后，按 M30-38 验收普通交互和跨重启消费 |
+| Windows、Android、sanitizer 矩阵及远端 CI | Mira Maintainers 在具备对应构建环境后按第 3 节矩阵验证 |
+
 <a id="history-periodic-world-fact-consumption"></a>
 
 ### 2026-12-07 周期消费会话世界事实

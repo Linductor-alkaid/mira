@@ -4,10 +4,12 @@
 #include <mira/sqlite_memory_store.hpp>
 #include <mira/verified_fact.hpp>
 #include <mira/world_fact_recording.hpp>
+#include <mira/world_fact_recovery_poller.hpp>
 
 #include <kairo/executor.hpp>
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -353,6 +355,96 @@ int verify(Boundary boundary, SqliteMemoryStore &memory, FileEventStore &events)
                latest.value().record->provenance == std::vector{publication(2)});
     return 0;
 }
+int write_directory(const std::filesystem::path &root, const std::string &stage,
+                    kairo::Executor &executor, const std::shared_ptr<FileEventStore> &events) {
+    const auto saved =
+        executor
+            .submit_auto([&]() -> Result<void> {
+                auto binding = world_binding();
+                auto context = operation();
+                const auto origin = context.started_at.wall - 5min;
+                for (std::size_t index = 0; index < 2; ++index) {
+                    const auto fact = publish(events, binding, context, index,
+                                              origin + static_cast<int>(index) * 1min);
+                    if (!fact)
+                        return fact.error();
+                }
+                binding.runtime = RuntimeId{fixture_id(8)};
+                context.session = SessionId{fixture_id(7)};
+                const auto fact = publish(events, binding, context, 2, origin + 2min);
+                if (!fact)
+                    return fact.error();
+                return {};
+            })
+            .get();
+    MIRA_CHECK(saved);
+    std::ofstream ready(root / "kill-ready", std::ios::binary);
+    ready << stage << '\n';
+    ready.close();
+    MIRA_CHECK(ready);
+    std::string unexpected;
+    std::getline(std::cin, unexpected);
+    return 1;
+}
+
+int verify_directory(kairo::Executor &executor, SqliteMemoryStore &memory, FileEventStore &events) {
+    auto binding = world_binding();
+    const auto first_session = operation().session;
+    const auto first_runtime = binding.runtime;
+    const SessionId second_session{fixture_id(7)};
+    const RuntimeId second_runtime{fixture_id(8)};
+    binding.runtime = {};
+    std::atomic<bool> allow_first = false;
+    std::atomic<std::size_t> writes = 0;
+    std::atomic<std::size_t> applied = 0;
+    const auto authorize = [&](const OperationContext &context) -> Result<void> {
+        if (context.session == second_session || (allow_first && context.session == first_session))
+            return {};
+        return make_memory_error(MemoryDomainCode::ScopeDenied, "fixture withheld source access");
+    };
+    const auto acquire =
+        [&](const WorldFactRecordingBinding &source, const WorldFactSource &event,
+            const OperationContext &context) -> Result<std::unique_ptr<IWorldFactRecordingLease>> {
+        if (context.task != operation().task || context.task_epoch != 1 || !context.deadline ||
+            (event.event == publication(2)
+                 ? (source.runtime != second_runtime || context.session != second_session)
+                 : (!allow_first || source.runtime != first_runtime ||
+                    context.session != first_session)))
+            return make_memory_error(MemoryDomainCode::ScopeDenied, "fixture source disagrees");
+        ++writes;
+        return std::unique_ptr<IWorldFactRecordingLease>{std::make_unique<WorldLease>()};
+    };
+    const auto start = [&] {
+        return WorldFactRecoveryPoller::start_discovering(
+            executor, memory, events, binding, authorize, acquire,
+            [&](const auto &page) {
+                if (page)
+                    applied += page.value().outcomes.size();
+            },
+            {.interval = 10ms, .page_limit = 1, .directory_limit = 1});
+    };
+    const auto wait = [&](const auto &complete) {
+        const auto until = std::chrono::steady_clock::now() + 3s;
+        while (!complete() && std::chrono::steady_clock::now() < until)
+            executor.submit_delayed(5, [] {}).future.get();
+        return complete();
+    };
+    auto recovery = start();
+    MIRA_CHECK(recovery &&
+               wait([&] { return applied == 1 && recovery.value()->status().failures > 0; }));
+    const auto current = memory.lookup_world_fact({binding.world_scope, binding.property, {}, {}});
+    MIRA_CHECK(current && current.value().record &&
+               current.value().record->provenance == std::vector{publication(2)} && writes == 1);
+    allow_first = true;
+    MIRA_CHECK(wait([&] { return applied == 3; }));
+    MIRA_CHECK(recovery.value()->close());
+    MIRA_CHECK(writes == 3);
+    recovery = start();
+    MIRA_CHECK(recovery && wait([&] { return recovery.value()->status().scans >= 4; }));
+    MIRA_CHECK(recovery.value()->close());
+    MIRA_CHECK(recovery.value()->status().failures == 0 && writes == 3 && applied == 3);
+    return 0;
+}
 } // namespace
 
 int main(int argc, char **argv) try {
@@ -367,7 +459,8 @@ int main(int argc, char **argv) try {
         {"after-cursor", Boundary::AfterCursor},
         {"after-erasure", Boundary::AfterErasure}};
     const auto selected = boundaries.find(stage);
-    if ((mode != "write-kill" && mode != "verify") || selected == boundaries.end())
+    const bool directory = stage == "discover-sessions";
+    if ((mode != "write-kill" && mode != "verify") || (!directory && selected == boundaries.end()))
         return 2;
     if (mode == "write-kill")
         std::filesystem::create_directories(root);
@@ -383,12 +476,17 @@ int main(int argc, char **argv) try {
     options.path = root / "memory.db";
     auto memory = SqliteMemoryStore::open(executor, options);
     MIRA_CHECK(memory);
-    const auto boundary = selected->second;
-    const auto result =
-        mode == "write-kill"
-            ? write(root, stage, boundary, executor, *memory.value(), events)
-            : executor.submit_auto([&] { return verify(boundary, *memory.value(), *events); })
-                  .get();
+    const auto result = [&] {
+        if (directory)
+            return mode == "write-kill" ? write_directory(root, stage, executor, events)
+                                        : verify_directory(executor, *memory.value(), *events);
+        const auto boundary = selected->second;
+        return mode == "write-kill"
+                   ? write(root, stage, boundary, executor, *memory.value(), events)
+                   : executor
+                         .submit_auto([&] { return verify(boundary, *memory.value(), *events); })
+                         .get();
+    }();
     MIRA_CHECK(memory.value()->close());
     MIRA_CHECK(executor.shutdown(true) == kairo::ShutdownResult::Completed);
     return result;
