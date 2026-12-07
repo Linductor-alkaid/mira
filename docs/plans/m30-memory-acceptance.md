@@ -2642,6 +2642,37 @@ git diff --check
 Linux Release 全量 **207/207**，ASAN 定向 **3/3**。严格 clang-tidy、格式、文档、SBOM、
 平台边界和架构门禁通过。日志见 `/tmp/mira-m30-inference-{test,asan-test,tidy,quality}.log`。
 
+<a id="history-inflight-goal-agent-loop"></a>
+
+### 2026-12-07 自动恢复的新任务通过 AgentLoop 执行及兑现
+
+以 `de71bca` 加本增量验证 M30-37。强制终止原进程后，Linux 参考宿主在自主状态下观察并
+核验原任务。探针验证原任务核验阶段没有输入。派发切换后，新任务使用源检查点的目标和
+Runtime 恢复的约束，经脚本模型决策执行一次模拟器点击，再采集新截图验证。模型请求、
+动作日志、核验、循环结算及 Runtime 持久完成证据都归属新任务且顺序一致。后续扫描只兑现
+一次原承诺。依据 [DEC-235](../decisions/DEC-235-poll-interrupted-coordinated-goals.md)。
+
+```bash
+cmake --build build/debug -j 6
+ctest --test-dir build/debug -V --repeat until-fail:5 \
+  -R '^mira_m30_coordinated_goal_kill_matrix$'
+ctest --test-dir build/debug -j 8 --output-on-failure
+clang-tidy -p build/debug --warnings-as-errors='*' tests/m30/m30_coordinated_goal_crash_probe.cpp
+cmake --build build/debug --target format-check docs-check sbom-check \
+  platform-boundary-check architecture-check
+git diff --check
+```
+
+Linux Debug 全量通过 **228/228**。强制退出矩阵的五个场景各通过 **5/5**，其中两个手动
+续跑场景的独立重开检查也各通过 **5/5**。严格 clang-tidy、格式、文档、SBOM、平台边界及
+架构检查通过。日志见 `/tmp/mira-m30-goal-loop-*.log`。
+
+| 待验证 | 负责人及补跑条件 |
+| --- | --- |
+| 生产宿主与真实模型、设备端到端验证 | Mira Maintainers 和宿主集成者在接通生产任务启动器、真实环境核验及模型配置后，按同一目标执行强制退出恢复并验证完成证据 |
+| 派发切换后的启动故障及跨进程重新交付 | Mira Maintainers 和宿主集成者在接入生产任务启动器后，补跑启动失败及切换后强制终止窗口 |
+| Windows、Android、sanitizer 矩阵及远端 CI | Mira Maintainers 在推送被测版本并具备对应环境后，按第 3 节矩阵补跑 |
+
 <a id="history-inflight-goal-automatic-recovery"></a>
 
 ### 2026-12-07 派发周期自动恢复中断的一次性承诺

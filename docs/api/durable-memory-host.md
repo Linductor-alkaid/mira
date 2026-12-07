@@ -866,6 +866,12 @@ ID，从 `source_checkpoint` 取恢复上下文，开始新的 Observe 与 Plan�
 `status().continued`。启动失败计入 `failures`，宿主可凭回调收到的续跑回执接管已准入任务。
 启动后的任务沿用既有完成对账。见 [DEC-235](../decisions/DEC-235-poll-interrupted-coordinated-goals.md)。
 
+Linux 参考宿主在扫描作业内运行有界的 `AgentLoop`。它用新任务的 ID、会话和 Runtime 世代
+构造循环，取源检查点的目标和 Runtime 已恢复的约束，并沿用扫描的取消和截止时间。模型网关、
+循环和动作派发器写入同一任务事件流。宿主在循环基于新观察返回 `Completed` 后提交并等待
+Runtime 完成命令，后续扫描凭新任务的持久完成证据兑现原承诺。参考实现使用脚本模型和模拟器，
+见[续跑执行验收](../plans/m30-memory-acceptance.md#history-inflight-goal-agent-loop)。
+
 #### 按原操作 ID 对账
 
 宿主可按通道启用只读对账，复用现有的提交回调处理首次准备的操作。

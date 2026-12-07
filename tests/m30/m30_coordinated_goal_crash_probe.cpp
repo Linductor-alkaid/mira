@@ -1,4 +1,6 @@
 #include "m28/m28_support.hpp"
+#include "support/action_dispatch_support.hpp"
+#include "support/m3_support.hpp"
 
 #include <mira/adapters/simulator/simulator_environment.hpp>
 #include <mira/coordinated_goal_recovery.hpp>
@@ -398,6 +400,68 @@ int verify_task_history(Host &host, const std::filesystem::path &root,
     return 0;
 }
 
+Result<void> run_continuation(Host &host, const TaskSnapshot &task, const std::string &goal,
+                              OperationContext context, ObservationId recovered_observation) {
+    using namespace mira::testing;
+    class Verifier final : public ILoopVerifier {
+      public:
+        Verifier(const Host &host, ObservationId recovered_observation)
+            : host_(host), recovered_observation_(recovered_observation) {}
+
+        Verdict verify(const Observation &fresh, const DecisionCandidate &) override {
+            const auto inputs = host_.environment->executed_inputs();
+            if (fresh.session_id != host_.session || !fresh.screen ||
+                fresh.id == recovered_observation_ || inputs.size() != 1 ||
+                inputs.front().events.size() != 1 || inputs.front().events.front().kind != "tap")
+                return Verdict::Invalid;
+            observation = fresh.id;
+            return Verdict::Satisfied;
+        }
+
+        ObservationId observation;
+
+      private:
+        const Host &host_;
+        ObservationId recovered_observation_;
+    } verifier(host, recovered_observation);
+
+    ModelRouter router;
+    auto profile = std::make_shared<ModelProfile>(
+        make_profile(ProtocolDialect::OpenAIResponsesV1, "https://api.test"));
+    router.register_profile(profile);
+    ModelGateway gateway(host.fixture.executor_, std::move(router), nullptr, PriceTable{});
+    auto provider = std::make_shared<ScriptedProvider>(
+        profile, std::vector{text_response(decision_body("tap", 0.4, 0.6, "deliver archive"))});
+    gateway.register_provider(provider);
+    auto admission = std::make_shared<SimpleAdmissionGate>();
+    admission->activate(task.id, task.epoch);
+    gateway.set_admission_gate(admission);
+    gateway.set_event_store(host.events, host.runtime_id, task.session_id);
+
+    AgentLoop loop(host.environment, gateway, {.max_steps = 1, .max_recoveries_per_step = 0});
+    loop.set_event_store(host.events, host.runtime_id, task.session_id);
+    wire_scripted_action_dispatch(loop, task.session_id, host.events, host.runtime_id);
+    for (const auto &constraint : task.user_constraints) {
+        if (const auto queued = loop.enqueue_user_message(constraint); !queued)
+            return queued.error();
+    }
+
+    const AgentLoopSpec spec{task.id, task.session_id, task.epoch, goal, profile->id};
+    context.task_epoch = task.epoch;
+    const auto result = loop.run(spec, context, verifier);
+    if (!result)
+        return result.error();
+    const auto &steps = result.value().steps;
+    if (result.value().outcome != LoopOutcome::Completed || provider->consumed() != 1 ||
+        steps.size() != 1 || !steps.front().verified || steps.front().observation.is_nil() ||
+        steps.front().observation == recovered_observation ||
+        steps.front().observation == verifier.observation) {
+        std::cerr << "successor loop: " << result.value().safe_summary << '\n';
+        return Host::error("fixture successor did not verify new work");
+    }
+    return {};
+}
+
 int verify_automatic_recovery(Host &host, const std::filesystem::path &root,
                               const GoalDispatchReceipt &original) {
     auto checkpoints =
@@ -411,14 +475,17 @@ int verify_automatic_recovery(Host &host, const std::filesystem::path &root,
     settings->verification_components.screen = true;
     std::atomic<bool> satisfied{false};
     std::atomic<std::size_t> observations{0};
+    ObservationId recovered_observation;
     std::size_t started = 0;
     settings->verify = [&](const CoordinatedGoalRecoveryReport &report,
                            const OperationContext &context) -> Result<bool> {
         if (report.dispatch != original || context.task != original.submission->task ||
             !report.observation || !report.observation->screen ||
             report.recovery.pending_side_effects.size() != 1 ||
-            report.recovery.pending_side_effects.front().action_id != ActionId{fixture_id(4)})
+            report.recovery.pending_side_effects.front().action_id != ActionId{fixture_id(4)} ||
+            !host.environment->executed_inputs().empty())
             return Host::error("automatic recovery lost the original verification binding");
+        recovered_observation = report.observation->id;
         ++observations;
         return satisfied.load();
     };
@@ -434,14 +501,20 @@ int verify_automatic_recovery(Host &host, const std::filesystem::path &root,
             dispatch.submission->task != context.task ||
             dispatch.submission->session != context.session || context.session != host.session ||
             source.task_id != original.submission->task ||
-            source.recovery_verification_sequence == 0)
+            source.recovery_verification_sequence == 0 ||
+            source.goal_statement != "Deliver the archive")
             return Host::error("automatic recovery handoff binding disagrees");
         const auto current = host.goals->read_dispatch(host.key());
         const auto snapshot = host.fixture.runtime_->task_snapshot(context.task);
         if (!current || current.value() != dispatch || !snapshot ||
+            snapshot.value().session_id != context.session ||
             snapshot.value().user_constraints !=
                 std::vector<std::string>{"Keep the original archive"})
             return Host::error("automatic recovery handoff task is unavailable");
+        if (const auto executed = run_continuation(host, snapshot.value(), source.goal_statement,
+                                                   context, recovered_observation);
+            !executed)
+            return executed.error();
         const auto command =
             host.fixture.runtime_->complete_task(context.task, {TaskState::Completed, {}});
         if (!command)
@@ -461,14 +534,39 @@ int verify_automatic_recovery(Host &host, const std::filesystem::path &root,
     const auto pending = host.goals->read_dispatch(host.key());
     MIRA_CHECK(pending && pending.value() == original);
     satisfied = true;
-    MIRA_CHECK(host.wait_for([&] { return poller.value()->status().fulfilled == 1; }));
+    MIRA_CHECK(host.wait_for([&] {
+        const auto status = poller.value()->status();
+        return status.fulfilled == 1 || status.failures != 0;
+    }));
     MIRA_CHECK(poller.value()->close());
     const auto status = poller.value()->status();
+    if (status.last_error)
+        std::cerr << status.last_error->safe_message << '\n';
     MIRA_CHECK(status.continued == 1 && status.submitted == 0 && status.failures == 0 &&
-               started == 1);
+               status.fulfilled == 1 && started == 1);
     const auto goal = host.goals->read(host.key());
     MIRA_CHECK(goal && goal.value() && goal.value()->state == GoalState::Fulfilled);
-    MIRA_CHECK(host.environment->executed_inputs().empty());
+    MIRA_CHECK(host.environment->executed_inputs().size() == 1);
+    const auto successor = host.goals->read_dispatch(host.key());
+    MIRA_CHECK(successor && successor.value() && successor.value()->submission &&
+               successor.value()->submission != original.submission);
+    const auto &task = *successor.value()->submission;
+    EventSliceQuery query;
+    query.session_id = task.session;
+    query.task_id = task.task;
+    query.limit = 2;
+    SessionSequence previous = 0;
+    for (const auto type :
+         {std::string_view{"UserMessageInjected"}, std::string_view{"ModelRequestPrepared"},
+          std::string_view{"ActionDispatchStarted"}, std::string_view{"VerificationResult"},
+          std::string_view{"LoopSettled"}, kVerifiedTaskCompletionEvent}) {
+        query.event_type = type;
+        const auto page = host.events->read_slice(query);
+        MIRA_CHECK(page && page.value().events.size() == 1 && !page.value().has_more);
+        const auto &event = page.value().events.front();
+        MIRA_CHECK(event.runtime_id == host.runtime_id && event.session_sequence > previous);
+        previous = event.session_sequence;
+    }
     MIRA_CHECK(checkpoint_store->close());
     return 0;
 }

@@ -244,7 +244,9 @@ mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](main
       和原承诺兑现，见[参考宿主续跑验收](m30-memory-acceptance.md#history-inflight-goal-continuation)。
       [DEC-235](../decisions/DEC-235-poll-interrupted-coordinated-goals.md) 接通周期扫描与宿主启动回调，
       见[自动续跑验收](m30-memory-acceptance.md#history-inflight-goal-automatic-recovery)。
-      生产宿主执行循环与真实环境联验仍待完成。
+      Linux 参考宿主用 `AgentLoop` 执行续跑并由后续扫描兑现原承诺，
+      见[续跑执行验收](m30-memory-acceptance.md#history-inflight-goal-agent-loop)。
+      生产宿主执行循环、真实环境联验以及派发切换后启动故障的跨进程重新交付仍待完成。
 - [ ] `M30-38` 把各类型化写入入口接入统一、默认的持久事件触发与跨重启消费。验收无显式记忆指令的普通交互、分类写入、重放去重和擦除后阻断。
       [DEC-211](../decisions/DEC-211-settled-memory-record-continuation.md) 接通已绑定结算工作的
       批次续跑及失败恢复。
