@@ -53,7 +53,7 @@
 | 目标持久层 | M30-15 汇总 M30-24～28，兑现证据来自 M30-46，M30-03 接纳终答承诺及重复计划 | [目标和计划存储、授权、纠正及提醒回执](#history-goals)、[派发与兑现](#history-goal-dispatch)、[终答承诺接纳](#history-evidenced-commitments)、[批量接纳](#history-batched-commitments)、[终答重复计划](#history-recurring-commitment) |
 | 技能目录、带版本的恢复经验与提示 | M30-16 汇总 M30-29～34，M30-03 接通技能提示候选报告，M30-38 接通来源分页、跨会话发现与周期恢复 | [技能发布、撤回、版本、授予范围及故障续办](#history-skills)、[技能提示候选报告](#history-skill-hint-candidate-report)、[技能提示来源验收](#history-durable-skill-hint-source)、[技能来源分页验收](#history-durable-skill-hint-pages)、[技能会话发现验收](#history-skill-hint-session-discovery)、[技能周期恢复验收](#history-periodic-skill-hint-recovery) |
 | 社交来源账号与消息归因、自动提及、候选写入 | M30-35 / M30-40～42，M30-03 与 M30-36 的已交付部分 | [来源账号、消息证据和正文提及](#history-social-recording)、[属性](#history-social-attributes)、[有向关系](#history-social-relations)、[前序指代双证据](#history-social-references) |
-| 到期派发与已确认事实恢复 | M30-43～52，M30-37 的已交付部分 | [待派发、重复计划、兑现、只读对账、准入和完成证据](#history-goal-dispatch)、[一次性目标协调层派发](#history-coordinated-goal-dispatch) |
+| 到期派发与已确认事实恢复 | M30-43～52，M30-37 的已交付部分 | [待派发、重复计划、兑现、只读对账、准入和完成证据](#history-goal-dispatch)、[一次性目标协调层派发](#history-coordinated-goal-dispatch)、[重复计划协调层派发](#history-coordinated-recurring-dispatch) |
 | Record 候选与持续处理 | M30-39，M30-03 与 M30-38 的已交付部分 | [多页提取](#history-social-recording)、[进度持久化](#history-record-cursors)、[结算后续跑](#history-settled-record-continuation)、[首个提取页失败后恢复](#history-record-snapshot-start)、[从结算台账重开恢复](#history-settled-record-recovery)、[待续发现](#history-pending-settled-records)、[宿主恢复推进](#history-settled-memory-recovery-advance)、[周期恢复](#history-periodic-settled-memory-recovery)、[进程强制终止和恢复](#history-settled-memory-process-crash)、[前台与恢复竞争](#history-settled-recovery-coordinator-contention)、[补齐结算台账](#history-settled-memory-ledger-repair)、[Runtime 终态证据](#history-record-before-runtime-settlement)、[进程内周期结算](#history-live-settled-memory-projection)、[Episode 与分类处置](#history-loop-episodes)、[逐行校验证据](#history-record-candidate-evidence) |
 
 <a id="evidence-recording"></a>
@@ -2641,6 +2641,36 @@ git diff --check
 
 Linux Release 全量 **207/207**，ASAN 定向 **3/3**。严格 clang-tidy、格式、文档、SBOM、
 平台边界和架构门禁通过。日志见 `/tmp/mira-m30-inference-{test,asan-test,tidy,quality}.log`。
+
+<a id="history-coordinated-recurring-dispatch"></a>
+
+### 2026-12-07 重复计划的协调层派发与对账
+
+以 `87d24a2` 加本增量验证 M30-37。参考宿主验证仅在启用重复派发、准入授权有效且会话
+恢复自主状态时准备首次触发。测试在 Runtime 持久准入后阻止目标库登记回执。重开目标库，
+在人工接管期间按原操作 ID 找回原任务并补写回执，计划随之推进一个预定间隔。较早的
+无准入证据触发保留原到期位置，后续计划仍可对账。见
+[DEC-230](../decisions/DEC-230-coordinated-recurring-goal-dispatch.md)。
+
+```bash
+cmake --build build/debug -j 6
+ctest --test-dir build/debug -j 8 --output-on-failure
+ctest --test-dir build/debug -j 3 --output-on-failure --repeat until-fail:10 \
+  -R '^mira_m30_(coordinated_goal_dispatch|goal_fulfillment|goal_dispatch_poller)_test$'
+clang-tidy -p build/debug --warnings-as-errors='*' \
+  src/storage/coordinated_goal_dispatch.cpp src/storage/goal_dispatch_poller.cpp
+cmake --build build/debug --target format-check docs-check sbom-check \
+  platform-boundary-check architecture-check
+git diff --check
+```
+
+Linux Debug 全量通过 **227/227**，三个专项各重复 **10/10**。严格 clang-tidy 与项目门禁
+通过。日志见 `/tmp/mira-m30-recurring-*.log`。
+
+| 待验证 | 负责人及补跑条件 |
+| --- | --- |
+| 生产常驻授权、实际任务运行和在途任务进程恢复 | Mira Maintainers 与宿主集成者接通生产宿主和 Runtime 恢复入口后，复跑一次性和重复计划的实际执行及准入至终态之间的强制终止恢复 |
+| Windows、Android、sanitizer 矩阵及远端 CI | Mira Maintainers 按第 3 节在推送被测版本后补跑 |
 
 <a id="history-coordinated-goal-dispatch"></a>
 

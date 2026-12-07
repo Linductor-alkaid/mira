@@ -903,6 +903,8 @@ foreach(mira_m30_case scope_binding lifecycle recording lifecycle_faults recall_
     mira_add_test(mira_m30_${mira_m30_case}_test m30/m30_${mira_m30_case}_test.cpp "contract;m30")
     target_link_libraries(mira_m30_${mira_m30_case}_test PRIVATE Mira::state_store)
 endforeach()
+mira_add_test(mira_m30_coordinated_goal_dispatch_test m30/m30_coordinated_goal_dispatch_test.cpp "contract;m30")
+target_link_libraries(mira_m30_coordinated_goal_dispatch_test PRIVATE Mira::state_store)
 target_link_libraries(mira_m30_social_relationship_test PRIVATE Mira::sqlite3)
 target_link_libraries(mira_m30_conversation_index_lexical_test PRIVATE Mira::sqlite3)
 target_link_libraries(mira_m30_social_erasure_recovery_test PRIVATE Mira::sqlite3)

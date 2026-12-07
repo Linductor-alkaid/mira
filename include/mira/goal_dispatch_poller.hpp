@@ -39,6 +39,8 @@ struct GoalDispatchPollerOptions final {
     // Checked before preparing a new identity, not when reconciling an existing one.
     // An error leaves the current goal untouched so a later scan can try it.
     std::function<Result<void>(const GoalRecord &, const OperationContext &)> before_prepare = {};
+    std::function<Result<void>(const RecurringPlanRecord &, const OperationContext &)>
+        before_prepare_occurrence = {};
 };
 
 struct GoalDispatchPollerStatus final {
@@ -89,6 +91,7 @@ struct CoordinatedGoalDispatchOptions final {
     std::chrono::milliseconds interval{1000};
     std::chrono::milliseconds scan_timeout{5000};
     std::size_t page_size = 32;
+    bool dispatch_recurring = false;
 };
 
 [[nodiscard]] Result<std::unique_ptr<GoalDispatchPoller>>

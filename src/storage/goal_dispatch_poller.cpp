@@ -145,6 +145,26 @@ struct GoalDispatchPoller::State final : std::enable_shared_from_this<State> {
         }
     }
 
+    template <typename Check, typename Read, typename Record>
+    static bool ready_to_prepare(const Check &check, Read read, const Record &record,
+                                 const OperationContext &context,
+                                 GoalDispatchPollerStatus &report) {
+        if (!check)
+            return true;
+        const auto existing = read();
+        if (!existing) {
+            report_failure(report, existing.error());
+            return false;
+        }
+        if (!existing.value()) {
+            if (const auto allowed = check(record, context); !allowed) {
+                report_failure(report, allowed.error());
+                return false;
+            }
+        }
+        return ready(context, report);
+    }
+
     void poll_goals(const OperationContext &context, GoalDispatchPollerStatus &report) {
         if (!submit)
             return;
@@ -158,22 +178,10 @@ struct GoalDispatchPoller::State final : std::enable_shared_from_this<State> {
                 return GoalDueCursor{*goal.definition->due_at, goal.key.id};
             },
             [&](const GoalRecord &goal) {
-                if (options.before_prepare) {
-                    const auto existing = store->read_dispatch(goal.key);
-                    if (!existing) {
-                        report_failure(report, existing.error());
-                        return;
-                    }
-                    if (!existing.value()) {
-                        const auto allowed = options.before_prepare(goal, context);
-                        if (!allowed) {
-                            report_failure(report, allowed.error());
-                            return;
-                        }
-                    }
-                    if (!ready(context, report))
-                        return;
-                }
+                if (!ready_to_prepare(
+                        options.before_prepare, [&] { return store->read_dispatch(goal.key); },
+                        goal, context, report))
+                    return;
                 handoff(
                     store->prepare_dispatch_attempt(goal.key, goal.revision, dispatch_now()),
                     context, report,
@@ -201,6 +209,11 @@ struct GoalDispatchPoller::State final : std::enable_shared_from_this<State> {
             },
             [&](const RecurringPlanRecord &plan) {
                 const GoalOccurrenceKey occurrence{plan.key, plan.revision, *plan.next_at};
+                if (!ready_to_prepare(
+                        options.before_prepare_occurrence,
+                        [&] { return store->read_occurrence_dispatch(occurrence); }, plan, context,
+                        report))
+                    return;
                 handoff(
                     store->prepare_occurrence_dispatch_attempt(occurrence, dispatch_now()), context,
                     report,

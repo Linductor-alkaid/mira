@@ -61,26 +61,35 @@ struct DispatchHost final {
         return current;
     }
 
-    Result<GoalDispatchSubmission> submit(const GoalRecord &goal, const GoalDispatchKey &key,
+    Result<void> before_prepare(const OperationContext &operation) const {
+        const auto current = admission_principal(operation);
+        if (!current)
+            return current.error();
+        // Check coordinator access before assigning an identity. No recorder is invoked here.
+        const auto admission = coordinator.make_task_admission_recorder(
+            current.value(), session, operation.operation, operation);
+        if (!admission)
+            return admission.error();
+        return {};
+    }
+
+    Result<GoalDispatchSubmission> submit(const std::string &title,
                                           const OperationContext &operation) const {
-        if (!goal.definition || goal.key != key.goal || goal.revision != key.revision ||
-            key.operation != operation.operation)
-            return dispatch_error(ErrorCode::InvalidArgument, "goal dispatch binding disagrees");
         const auto current = admission_principal(operation);
         if (!current)
             return current.error();
         auto admission = coordinator.make_task_admission_recorder(current.value(), session,
-                                                                  key.operation, operation);
+                                                                  operation.operation, operation);
         if (!admission)
             return admission.error();
-        auto completion =
-            coordinator.make_task_completion_recorder(current.value(), session, key.operation);
+        auto completion = coordinator.make_task_completion_recorder(current.value(), session,
+                                                                    operation.operation);
         if (!completion)
             return completion.error();
         if (const auto ready = active(operation); !ready)
             return ready.error();
         const auto job =
-            runtime.submit_task(session, {goal.definition->title, {}, key.operation},
+            runtime.submit_task(session, {title, {}, operation.operation},
                                 std::move(admission).value(), std::move(completion).value());
         if (!job)
             return job.error();
@@ -104,12 +113,12 @@ struct DispatchHost final {
     }
 
     Result<std::optional<GoalDispatchSubmission>>
-    reconcile(const GoalDispatchKey &key, const OperationContext &operation) const {
+    reconcile(const OperationContext &operation) const {
         const auto current = principal(operation);
         if (!current)
             return current.error();
         const auto found =
-            coordinator.lookup_task_admission(current.value(), key.operation, operation);
+            coordinator.lookup_task_admission(current.value(), operation.operation, operation);
         if (!found)
             return found.error();
         if (!found.value())
@@ -134,27 +143,40 @@ Result<std::unique_ptr<GoalDispatchPoller>> start_coordinated_goal_dispatch(
                                       .scan_timeout = limits.scan_timeout,
                                       .page_size = limits.page_size,
                                       .completion_events = std::move(events)};
-    options.before_prepare = [host](const GoalRecord &,
-                                    const OperationContext &operation) -> Result<void> {
-        const auto current = host->admission_principal(operation);
-        if (!current)
-            return current.error();
-        // Check coordinator access before preparing an identity. No recorder is invoked here.
-        const auto admission = host->coordinator.make_task_admission_recorder(
-            current.value(), host->session, operation.operation, operation);
-        if (!admission)
-            return admission.error();
-        return {};
+    const auto before_prepare = [host](const auto &, const OperationContext &operation) {
+        return host->before_prepare(operation);
     };
-    options.reconcile_submission = [host](const auto &key, const auto &operation) {
-        return host->reconcile(key, operation);
+    const auto reconcile = [host](const auto &, const OperationContext &operation) {
+        return host->reconcile(operation);
     };
+    options.before_prepare = before_prepare;
+    options.reconcile_submission = reconcile;
+    RecurringGoalDispatchSubmitter recurring;
+    if (limits.dispatch_recurring) {
+        options.before_prepare_occurrence = before_prepare;
+        options.reconcile_recurring_submission = reconcile;
+        recurring = [host](const RecurringPlanRecord &plan, const GoalOccurrenceDispatchKey &key,
+                           const OperationContext &operation) -> Result<GoalDispatchSubmission> {
+            const auto &occurrence = key.occurrence;
+            if (!plan.definition || plan.key != occurrence.plan ||
+                plan.revision != occurrence.plan_revision ||
+                plan.next_at != occurrence.scheduled_at || key.operation != operation.operation)
+                return dispatch_error(ErrorCode::InvalidArgument,
+                                      "recurring goal dispatch binding disagrees");
+            return host->submit(plan.definition->title, operation);
+        };
+    }
     return GoalDispatchPoller::start(
         executor, std::move(store), owner,
-        [host](const auto &goal, const auto &key, const auto &operation) {
-            return host->submit(goal, key, operation);
+        [host](const GoalRecord &goal, const GoalDispatchKey &key,
+               const OperationContext &operation) -> Result<GoalDispatchSubmission> {
+            if (!goal.definition || goal.key != key.goal || goal.revision != key.revision ||
+                key.operation != operation.operation)
+                return dispatch_error(ErrorCode::InvalidArgument,
+                                      "goal dispatch binding disagrees");
+            return host->submit(goal.definition->title, operation);
         },
-        std::move(options));
+        std::move(options), std::move(recurring));
 }
 
 } // namespace mira

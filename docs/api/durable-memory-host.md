@@ -772,28 +772,35 @@ auto drained = poller.value()->close();
 派发器也会登记回执。`submit_recurring_task` 接收 `RecurringPlanRecord`、
 `GoalOccurrenceDispatchKey` 与同样的 `OperationContext`，沿用稳定操作 ID 的对账和
 当前授权规约。宿主可只绑定其中一个提交入口。未知结果保留稳定身份供后续检查，未就绪的
-触发仍占用原到期位置。生产协调层的持久对账适配由 M30-37 跟踪。见
+触发仍占用原到期位置。见
 [DEC-146](../decisions/DEC-146-goal-dispatch-polling.md) 与 [DEC-148](../decisions/DEC-148-recurring-goal-dispatch.md)。
 
 #### 宿主接通协调层
 
-`start_coordinated_goal_dispatch` 为已承诺的一次性目标装配 `GoalDispatchPoller`。宿主提供一个
+`start_coordinated_goal_dispatch` 为到期目标装配 `GoalDispatchPoller`。宿主提供一个
 已打开的归属会话、与协调器相同的任务事件库和当前常驻授权。授权型目标库需要授予
 `ReadDispatch` 以区分首次准备和对账。首次准备前检查授权、协调器准入权限及会话是否处于
 自主状态。暂未获准的目标可在后续周期重新检查。
 
 ```cpp
 auto poller = start_coordinated_goal_dispatch(executor, shared_goals, owner, runtime, coordinator,
-                                               session, task_events, current_dispatch_principal);
+                                               session, task_events, current_dispatch_principal,
+                                               {.dispatch_recurring = true});
 if (!poller)
     return poller.error();
 ```
 
-授权回调返回当前获准主体，或返回拒绝原因。获准的一次性目标通过 Runtime 提交并绑定持久准入
+授权回调返回当前获准主体，或返回拒绝原因。获准的目标通过 Runtime 提交并绑定持久准入
 及完成记录器。派发不明时凭有效授权按原操作 ID 对账，人工接管期间也可运行该只读查询。
-确认成功完成后，周期派发器用事件证据兑现目标。
+一次性目标在成功完成后由派发器按事件证据兑现。
+
+`dispatch_recurring` 默认为 `false`。启用时，授权型目标库也需允许重复计划资源的
+`ReadDue`、`ReadDispatch`、`PrepareDispatch` 和 `RecordDispatchSubmission`。
+重复计划写入本次触发的确认准入回执后推进到下一预定时间，任务完成由 Runtime 单独记录。
+
 宿主在关闭 Runtime、协调器、事件库或目标库前先关闭派发器。
-见 [DEC-229](../decisions/DEC-229-coordinated-goal-dispatch.md)。
+见 [DEC-229](../decisions/DEC-229-coordinated-goal-dispatch.md) 和
+[DEC-230](../decisions/DEC-230-coordinated-recurring-goal-dispatch.md)。
 
 #### 按原操作 ID 对账
 
