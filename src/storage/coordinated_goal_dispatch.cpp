@@ -74,6 +74,28 @@ struct DispatchHost final {
         return {};
     }
 
+    Result<bool> start_task(const GoalDispatchTaskStarter &start, std::string_view title,
+                            const OperationContext &operation) const {
+        if (operation.session != session)
+            return false;
+        const auto task = runtime.task_snapshot(operation.task);
+        if (!task) {
+            if (task.error().code == ErrorCode::NotFound)
+                return false;
+            return task.error();
+        }
+        if (task.value().session_id != session ||
+            task.value().admission_operation != operation.operation)
+            return dispatch_error(ErrorCode::InvalidState, "goal start task binding disagrees");
+        if (task.value().state != TaskState::Idle)
+            return false;
+        auto execution = operation;
+        execution.task_epoch = task.value().epoch;
+        if (const auto allowed = before_prepare(execution); !allowed)
+            return allowed.error();
+        return start(title, execution);
+    }
+
     Result<GoalDispatchSubmission> submit(const std::string &title,
                                           const OperationContext &operation) const {
         const auto current = admission_principal(operation);
@@ -295,6 +317,12 @@ Result<std::unique_ptr<GoalDispatchPoller>> start_coordinated_goal_dispatch(
                                           const GoalDispatchSubmission &expected,
                                           const OperationContext &operation) {
             return host->recover_interrupted(*store, *events, recovery, key, expected, operation);
+        };
+    }
+    if (limits.start_task) {
+        options.start_task = [host, start = std::move(limits.start_task)](
+                                 std::string_view title, const OperationContext &operation) {
+            return host->start_task(start, title, operation);
         };
     }
     const auto before_prepare = [host](const auto &, const OperationContext &operation) {

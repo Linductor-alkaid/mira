@@ -7,6 +7,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string_view>
 
 namespace mira {
 
@@ -32,6 +33,12 @@ using GoalDispatchReconciler = std::function<Result<std::optional<GoalDispatchSu
 using RecurringGoalDispatchReconciler = std::function<Result<std::optional<GoalDispatchSubmission>>(
     const GoalOccurrenceDispatchKey &, const OperationContext &)>;
 
+// Called on the scan worker after the submission receipt is durable. The
+// context carries the dispatch operation, admitted task and session, and scan
+// budget. Return true when the host accepts execution, false to skip delivery.
+using GoalDispatchTaskStarter =
+    std::function<Result<bool>(std::string_view title, const OperationContext &)>;
+
 struct GoalDispatchPollerOptions final {
     std::chrono::milliseconds interval{1000};
     std::chrono::milliseconds scan_timeout{5000};
@@ -47,6 +54,7 @@ struct GoalDispatchPollerOptions final {
     std::function<Result<void>(const RecurringPlanRecord &, const OperationContext &)>
         before_prepare_occurrence = {};
     GoalDispatchRecovery recover_interrupted = {};
+    GoalDispatchTaskStarter start_task = {};
 };
 
 struct GoalDispatchPollerStatus final {
@@ -58,6 +66,7 @@ struct GoalDispatchPollerStatus final {
     std::size_t fulfilled = 0;
     std::size_t unresolved_reconciliations = 0;
     std::size_t continued = 0;
+    std::size_t started = 0;
 };
 
 // Host task admission. Reconcile by key.operation before retrying, and
@@ -108,6 +117,9 @@ struct CoordinatedGoalDispatchOptions final {
     GoalCompletionSourceFinder find_completion_source = {};
     GoalDispatchCompletionVerifier verify_completion_source = {};
     std::shared_ptr<const CoordinatedGoalAutomaticRecovery> recover_interrupted = {};
+    // The coordinator also binds the current Runtime task epoch. The host
+    // owns the execution loop and any follow-up for a failed start.
+    GoalDispatchTaskStarter start_task = {};
 };
 
 [[nodiscard]] Result<std::unique_ptr<GoalDispatchPoller>>

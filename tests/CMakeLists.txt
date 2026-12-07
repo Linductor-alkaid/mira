@@ -904,7 +904,7 @@ foreach(mira_m30_case scope_binding lifecycle recording lifecycle_faults recall_
     target_link_libraries(mira_m30_${mira_m30_case}_test PRIVATE Mira::state_store)
 endforeach()
 mira_add_test(mira_m30_coordinated_goal_dispatch_test m30/m30_coordinated_goal_dispatch_test.cpp "contract;m30")
-target_link_libraries(mira_m30_coordinated_goal_dispatch_test PRIVATE Mira::state_store)
+target_link_libraries(mira_m30_coordinated_goal_dispatch_test PRIVATE Mira::state_store Mira::simulator_adapter)
 add_executable(mira_m30_coordinated_goal_crash_probe m30/m30_coordinated_goal_crash_probe.cpp)
 target_link_libraries(mira_m30_coordinated_goal_crash_probe PRIVATE Mira::core Mira::state_store Mira::simulator_adapter kairo::kairo)
 target_include_directories(mira_m30_coordinated_goal_crash_probe PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")

@@ -2642,6 +2642,39 @@ git diff --check
 Linux Release 全量 **207/207**，ASAN 定向 **3/3**。严格 clang-tidy、格式、文档、SBOM、
 平台边界和架构门禁通过。日志见 `/tmp/mira-m30-inference-{test,asan-test,tidy,quality}.log`。
 
+<a id="history-dispatched-goal-execution"></a>
+
+### 2026-12-07 到期派发启动一次性任务与重复任务
+
+以 `95736ee` 加本增量验证 M30-37。Linux 参考宿主在提交回执可读后收到一次性任务与重复
+触发的标题、会话、任务、世代和截止时间。两类任务各通过一次 `AgentLoop` 模拟器动作和新观察
+核验。Runtime 记录完成结果，后续扫描兑现一次性目标，重复计划的下次触发按持久准入推进。
+启动失败进入扫描状态并保留原回执。人工接管期间，重复触发仍可补记准入回执，启动由宿主
+后续处置。依据 [DEC-237](../decisions/DEC-237-start-dispatched-goal-tasks.md)。
+
+```bash
+cmake --build build/debug -j 6
+ctest --test-dir build/debug --output-on-failure --repeat until-fail:5 \
+  -R '^mira_m30_coordinated_goal_(dispatch_test|kill_matrix)$'
+ctest --test-dir build/debug -j 8 --output-on-failure
+printf '%s\n' src/storage/goal_dispatch_poller.cpp src/storage/coordinated_goal_dispatch.cpp \
+  tests/m30/m30_coordinated_goal_dispatch_test.cpp tests/m30/m30_coordinated_goal_crash_probe.cpp \
+  | xargs -P 2 -n 1 clang-tidy -p build/debug --warnings-as-errors='*'
+cmake --build build/debug --target format-check docs-check sbom-check \
+  platform-boundary-check architecture-check
+git diff --check
+```
+
+Linux Debug 全量通过 **228/228**，协调层派发测试与强制退出矩阵各连续通过 **5/5**。
+修改的编译单元通过严格 clang-tidy。格式、文档、SBOM、平台边界及架构检查通过。
+日志见 `/tmp/mira-m30-goal-start-*.log`。
+
+| 待验证 | 负责人及补跑条件 |
+| --- | --- |
+| 生产宿主与真实模型、设备 | Mira Maintainers 与宿主集成者接通生产执行循环、模型和环境核验后，联验到期动作和任务完成证据 |
+| 首次派发的跨进程启动恢复 | Mira Maintainers 在接通首次派发的恢复来源后，补跑登记回执后与启动前的强制退出场景 |
+| Windows、Android、sanitizer 矩阵及远端 CI | Mira Maintainers 推送被测版本并具备对应环境后，按第 3 节矩阵补跑 |
+
 <a id="history-goal-continuation-redelivery"></a>
 
 ### 2026-12-07 派发切换后的续跑跨进程重新交付

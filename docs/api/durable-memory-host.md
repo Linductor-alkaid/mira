@@ -785,7 +785,8 @@ auto drained = poller.value()->close();
 ```cpp
 auto poller = start_coordinated_goal_dispatch(executor, shared_goals, owner, runtime, coordinator,
                                                session, task_events, current_dispatch_principal,
-                                               {.dispatch_recurring = true});
+                                               {.dispatch_recurring = true,
+                                                .start_task = start_dispatched_task});
 if (!poller)
     return poller.error();
 ```
@@ -793,6 +794,13 @@ if (!poller)
 授权回调返回当前获准主体，或返回拒绝原因。获准的目标通过 Runtime 提交并绑定持久准入
 及完成记录器。派发不明时凭有效授权按原操作 ID 对账，人工接管期间也可运行该只读查询。
 一次性目标在成功完成后由派发器按事件证据兑现。
+
+`start_task` 是可选的 `GoalDispatchTaskStarter`，接收目标标题和任务上下文。回执登记后，
+协调层检查绑定的 Runtime 任务是否仍在自主会话中等待执行，并刷新授权。启动回调在现有
+Executor 扫描内运行，可用上下文的任务、会话与世代构造 `AgentLoopSpec`。标题的视图仅在
+调用期间有效。回调遵循扫描的取消与截止时间。返回 `true` 时增加 `status().started`，
+返回错误时由扫描报告失败并保留回执。宿主用同一回调执行一次性目标与重复触发。
+见 [DEC-237](../decisions/DEC-237-start-dispatched-goal-tasks.md)。
 
 宿主可同时设置 `find_completion_source` 和 `verify_completion_source`，恢复进程退出前
 已记录结果的一次性目标。原任务从当前 Runtime 消失且缺少完成证明时，派发器先凭当前

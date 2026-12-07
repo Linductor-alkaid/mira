@@ -179,6 +179,9 @@ Runtime 使用原操作身份保存准入和完成证据，派发器按证据核
 见 [DEC-229](../decisions/DEC-229-coordinated-goal-dispatch.md)。
 宿主可用同一派发器接入重复计划。已确认的触发回执和下次到期时间同事务写入，
 未确认的触发保留原操作 ID 供对账。见 [DEC-230](../decisions/DEC-230-coordinated-recurring-goal-dispatch.md)。
+提交回执持久化后，派发器可把一次性目标和重复触发交给同一个宿主启动入口。协调层提供
+已接纳任务的身份及 Runtime 世代。宿主验证循环结果后，通过 Runtime 持久记录完成证据。
+见 [DEC-237](../decisions/DEC-237-start-dispatched-goal-tasks.md)。
 原 Runtime 任务丢失且任务流中已有宿主结果时，一次性目标可由协调层按原准入回执核验结果并
 补写完成证明。见 [DEC-231](../decisions/DEC-231-recover-coordinated-goal-completion.md)。
 结果缺失时，宿主按原派发和准入身份重放检查点及后续事件。恢复评估提供新观察和未决副作用，

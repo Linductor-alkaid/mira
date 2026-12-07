@@ -1,14 +1,102 @@
 #include "m30_goal_dispatch_support.hpp"
+#include "m30_goal_loop_support.hpp"
 
 #include <mira/goal_dispatch_poller.hpp>
 
 #include <atomic>
+#include <exception>
+#include <iostream>
 
 namespace {
 using namespace mira;
 using namespace std::chrono_literals;
 using mira::testing::FulfillmentFixture;
 using mira::testing::now_ms;
+
+Error test_launch_error(const char *reason) {
+    return interaction_error(ErrorCode::InvalidState, InteractionDomainCode::RuntimeCommandFailed,
+                             reason);
+}
+
+int coordinated_poller_starts_durable_submissions() {
+    FulfillmentFixture fixture;
+    auto &runtime = *fixture.host.runtime_;
+    auto environment = std::make_shared<adapters::simulator::SimulatorEnvironment>();
+    const auto session = runtime.open_session(environment, {fixture.principal});
+    MIRA_CHECK(session && session.value().command.outcome(3s));
+    const GoalKey goal{fixture.owner, Id128::generate()};
+    const GoalKey plan{fixture.owner, Id128::generate()};
+    const GoalKey rejected{fixture.owner, Id128::generate()};
+    const auto now = now_ms();
+    const GoalOccurrenceKey occurrence{plan, 1, now - 1min};
+    MIRA_CHECK(fixture.goals->create(goal, {GoalKind::Commitment,
+                                            "Review the archive",
+                                            EventId::generate(),
+                                            now - 2h,
+                                            now - 1min,
+                                            {}}));
+    MIRA_CHECK(fixture.goals->create_plan(
+        plan, {"Review recurring report", EventId::generate(), occurrence.scheduled_at, 24h}));
+    MIRA_CHECK(fixture.goals->create(
+        rejected,
+        {GoalKind::Commitment, "Refuse launch", EventId::generate(), now - 2h, now - 1min, {}}));
+
+    std::size_t launches = 0;
+    const auto starter = [&](std::string_view title,
+                             const OperationContext &context) -> Result<bool> {
+        ++launches;
+        const auto matches = [&](const auto &receipt) {
+            return receipt && receipt.value() && receipt.value()->submission &&
+                   receipt.value()->key.operation == context.operation &&
+                   receipt.value()->submission->session == context.session &&
+                   receipt.value()->submission->task == context.task;
+        };
+        if (title == "Refuse launch" && matches(fixture.goals->read_dispatch(rejected)))
+            return test_launch_error("fixture launch refused");
+        if (title == "Review the archive") {
+            if (!matches(fixture.goals->read_dispatch(goal)))
+                return test_launch_error("goal reached starter before durable registration");
+        } else if (title == "Review recurring report") {
+            if (!matches(fixture.goals->read_occurrence_dispatch(occurrence)))
+                return test_launch_error("occurrence reached starter before durable registration");
+        } else {
+            return test_launch_error("unexpected launch title");
+        }
+        const auto task = runtime.task_snapshot(context.task);
+        if (!task || context.session != session.value().id ||
+            context.task_epoch != task.value().epoch || !context.deadline ||
+            context.cancelled_or_expired(Timestamp::now()))
+            return test_launch_error("admitted task launch context disagrees");
+        const auto executed =
+            mira::testing::run_goal_loop(fixture.host.executor_, environment, fixture.events,
+                                         fixture.runtime_id, task.value(), title, context);
+        if (!executed)
+            return executed.error();
+        if (!fixture.complete(context.task))
+            return test_launch_error("verified goal did not complete");
+        return true;
+    };
+    auto poller = start_coordinated_goal_dispatch(
+        fixture.host.executor_, fixture.goals, fixture.owner, runtime, *fixture.host.coordinator_,
+        session.value().id, fixture.events, [&](const auto &) { return fixture.principal; },
+        {.interval = 10ms, .dispatch_recurring = true, .start_task = starter});
+    MIRA_CHECK(poller && fixture.wait_for([&] {
+        const auto status = poller.value()->status();
+        return (status.started == 2 && status.fulfilled == 1) || status.failures > 1;
+    }));
+    MIRA_CHECK(poller.value()->close());
+    const auto status = poller.value()->status();
+    if (status.last_error && status.last_error->safe_message != "fixture launch refused")
+        std::cerr << status.last_error->safe_message << '\n';
+    MIRA_CHECK(status.submitted == 3 && status.started == 2 && status.fulfilled == 1 &&
+               status.failures == 1 && status.last_error &&
+               status.last_error->safe_message == "fixture launch refused" && launches == 3);
+    MIRA_CHECK(environment->executed_inputs().size() == 2);
+    MIRA_CHECK(fixture.goals->read(goal).value()->state == GoalState::Fulfilled);
+    MIRA_CHECK(fixture.goals->read(rejected).value()->state == GoalState::Pending);
+    MIRA_CHECK(fixture.goals->read_plan(plan).value()->next_at == occurrence.scheduled_at + 24h);
+    return 0;
+}
 
 int coordinated_poller_dispatches_and_fulfills_a_due_goal() {
     FulfillmentFixture fixture;
@@ -118,6 +206,7 @@ int coordinated_recurring_dispatch_recovers_the_original_admission() {
         plan, {"Review recurring report", EventId::generate(), first_at, 24h}));
     const GoalOccurrenceKey occurrence{plan, 1, first_at};
     std::atomic<bool> granted{true};
+    std::size_t launches = 0;
     const auto start = [&](bool recurring) {
         return start_coordinated_goal_dispatch(
             fixture.host.executor_, fixture.goals, fixture.owner, runtime, coordinator,
@@ -128,7 +217,12 @@ int coordinated_recurring_dispatch_recovers_the_original_admission() {
                     principal.grants.clear();
                 return principal;
             },
-            {.interval = 10ms, .dispatch_recurring = recurring});
+            {.interval = 10ms,
+             .dispatch_recurring = recurring,
+             .start_task = [&](std::string_view, const OperationContext &) {
+                 ++launches;
+                 return true;
+             }});
     };
     auto poller = start(false);
     MIRA_CHECK(poller && fixture.wait_for([&] { return poller.value()->status().scans >= 2; }));
@@ -184,6 +278,7 @@ int coordinated_recurring_dispatch_recovers_the_original_admission() {
         return status.submitted == 1 && status.unresolved_reconciliations > 0;
     }));
     MIRA_CHECK(poller.value()->close());
+    MIRA_CHECK(poller.value()->status().started == 0 && launches == 0);
     const auto confirmed = fixture.goals->read_occurrence_dispatch(occurrence);
     MIRA_CHECK(confirmed && confirmed.value() && confirmed.value()->key == prepared.value()->key &&
                confirmed.value()->submission &&
@@ -197,8 +292,16 @@ int coordinated_recurring_dispatch_recovers_the_original_admission() {
 
 } // namespace
 
-int main() {
+int main() try {
+    if (const int result = coordinated_poller_starts_durable_submissions(); result != 0)
+        return result;
     if (const int result = coordinated_poller_dispatches_and_fulfills_a_due_goal(); result != 0)
         return result;
     return coordinated_recurring_dispatch_recovers_the_original_admission();
+} catch (const std::exception &error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+} catch (...) {
+    std::cerr << "unexpected coordinated goal dispatch test failure\n";
+    return 1;
 }

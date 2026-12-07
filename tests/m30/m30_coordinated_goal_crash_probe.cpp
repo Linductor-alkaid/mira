@@ -1,6 +1,5 @@
 #include "m28/m28_support.hpp"
-#include "support/action_dispatch_support.hpp"
-#include "support/m3_support.hpp"
+#include "m30_goal_loop_support.hpp"
 
 #include <mira/adapters/simulator/simulator_environment.hpp>
 #include <mira/coordinated_goal_recovery.hpp>
@@ -408,68 +407,6 @@ int verify_task_history(Host &host, const std::filesystem::path &root,
     return 0;
 }
 
-Result<void> run_continuation(Host &host, const TaskSnapshot &task, const std::string &goal,
-                              OperationContext context, ObservationId recovered_observation) {
-    using namespace mira::testing;
-    class Verifier final : public ILoopVerifier {
-      public:
-        Verifier(const Host &host, ObservationId recovered_observation)
-            : host_(host), recovered_observation_(recovered_observation) {}
-
-        Verdict verify(const Observation &fresh, const DecisionCandidate &) override {
-            const auto inputs = host_.environment->executed_inputs();
-            if (fresh.session_id != host_.session || !fresh.screen ||
-                fresh.id == recovered_observation_ || inputs.size() != 1 ||
-                inputs.front().events.size() != 1 || inputs.front().events.front().kind != "tap")
-                return Verdict::Invalid;
-            observation = fresh.id;
-            return Verdict::Satisfied;
-        }
-
-        ObservationId observation;
-
-      private:
-        const Host &host_;
-        ObservationId recovered_observation_;
-    } verifier(host, recovered_observation);
-
-    ModelRouter router;
-    auto profile = std::make_shared<ModelProfile>(
-        make_profile(ProtocolDialect::OpenAIResponsesV1, "https://api.test"));
-    router.register_profile(profile);
-    ModelGateway gateway(host.fixture.executor_, std::move(router), nullptr, PriceTable{});
-    auto provider = std::make_shared<ScriptedProvider>(
-        profile, std::vector{text_response(decision_body("tap", 0.4, 0.6, "deliver archive"))});
-    gateway.register_provider(provider);
-    auto admission = std::make_shared<SimpleAdmissionGate>();
-    admission->activate(task.id, task.epoch);
-    gateway.set_admission_gate(admission);
-    gateway.set_event_store(host.events, host.runtime_id, task.session_id);
-
-    AgentLoop loop(host.environment, gateway, {.max_steps = 1, .max_recoveries_per_step = 0});
-    loop.set_event_store(host.events, host.runtime_id, task.session_id);
-    wire_scripted_action_dispatch(loop, task.session_id, host.events, host.runtime_id);
-    for (const auto &constraint : task.user_constraints) {
-        if (const auto queued = loop.enqueue_user_message(constraint); !queued)
-            return queued.error();
-    }
-
-    const AgentLoopSpec spec{task.id, task.session_id, task.epoch, goal, profile->id};
-    context.task_epoch = task.epoch;
-    const auto result = loop.run(spec, context, verifier);
-    if (!result)
-        return result.error();
-    const auto &steps = result.value().steps;
-    if (result.value().outcome != LoopOutcome::Completed || provider->consumed() != 1 ||
-        steps.size() != 1 || !steps.front().verified || steps.front().observation.is_nil() ||
-        steps.front().observation == recovered_observation ||
-        steps.front().observation == verifier.observation) {
-        std::cerr << "successor loop: " << result.value().safe_summary << '\n';
-        return Host::error("fixture successor did not verify new work");
-    }
-    return {};
-}
-
 int verify_automatic_recovery(Host &host, const std::filesystem::path &root,
                               const GoalDispatchReceipt &original, bool fail_start,
                               bool successor_has_history) {
@@ -549,9 +486,10 @@ int verify_automatic_recovery(Host &host, const std::filesystem::path &root,
             }
             return Host::error("fixture continuation launch failed");
         }
-        if (const auto executed =
-                run_continuation(host, snapshot.value(), source.goal_statement, context,
-                                 source.current_observation->observation_id);
+        if (const auto executed = mira::testing::run_goal_loop(
+                host.fixture.executor_, host.environment, host.events, host.runtime_id,
+                snapshot.value(), source.goal_statement, context,
+                source.current_observation->observation_id);
             !executed)
             return executed.error();
         const auto command =

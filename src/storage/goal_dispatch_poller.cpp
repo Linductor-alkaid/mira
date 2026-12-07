@@ -103,7 +103,7 @@ struct GoalDispatchPoller::State final : std::enable_shared_from_this<State> {
     }
 
     template <typename Prepared, typename Admit, typename Reconcile, typename Record>
-    void handoff(const Prepared &prepared, const OperationContext &context,
+    void handoff(const Prepared &prepared, std::string_view title, const OperationContext &context,
                  GoalDispatchPollerStatus &report, Admit admit, const Reconcile &reconcile,
                  Record record) {
         if (!prepared) {
@@ -140,6 +140,17 @@ struct GoalDispatchPoller::State final : std::enable_shared_from_this<State> {
                 return;
             }
             ++report.submitted;
+            if (!options.start_task || !ready(dispatch_context, report))
+                return;
+            dispatch_context.task = submitted.value()->task;
+            dispatch_context.session = submitted.value()->session;
+            const auto started = options.start_task(title, dispatch_context);
+            if (!started) {
+                if (!dispatch_context.cancelled() || started.error().code != ErrorCode::Cancelled)
+                    report_failure(report, started.error());
+            } else if (started.value()) {
+                ++report.started;
+            }
         } catch (...) {
             report_failure(report, poll_error(ErrorCode::Internal, "goal dispatch handoff failed"));
         }
@@ -184,7 +195,7 @@ struct GoalDispatchPoller::State final : std::enable_shared_from_this<State> {
                     return;
                 handoff(
                     store->prepare_dispatch_attempt(goal.key, goal.revision, dispatch_now()),
-                    context, report,
+                    goal.definition->title, context, report,
                     [&](const GoalDispatchKey &key, const OperationContext &dispatch_context) {
                         return submit(goal, key, dispatch_context);
                     },
@@ -215,8 +226,8 @@ struct GoalDispatchPoller::State final : std::enable_shared_from_this<State> {
                         report))
                     return;
                 handoff(
-                    store->prepare_occurrence_dispatch_attempt(occurrence, dispatch_now()), context,
-                    report,
+                    store->prepare_occurrence_dispatch_attempt(occurrence, dispatch_now()),
+                    plan.definition->title, context, report,
                     [&](const GoalOccurrenceDispatchKey &key,
                         const OperationContext &dispatch_context) {
                         return submit_recurring(plan, key, dispatch_context);
@@ -358,6 +369,7 @@ struct GoalDispatchPoller::State final : std::enable_shared_from_this<State> {
         diagnostics.submitted += report.submitted;
         diagnostics.fulfilled += report.fulfilled;
         diagnostics.continued += report.continued;
+        diagnostics.started += report.started;
         diagnostics.unresolved_reconciliations += report.unresolved_reconciliations;
         diagnostics.failures += report.failures;
         if (report.last_error)
