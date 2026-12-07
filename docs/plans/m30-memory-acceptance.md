@@ -53,7 +53,7 @@
 | 目标持久层 | M30-15 汇总 M30-24～28，兑现证据来自 M30-46，M30-03 接纳终答承诺及重复计划 | [目标和计划存储、授权、纠正及提醒回执](#history-goals)、[派发与兑现](#history-goal-dispatch)、[终答承诺接纳](#history-evidenced-commitments)、[批量接纳](#history-batched-commitments)、[终答重复计划](#history-recurring-commitment) |
 | 技能目录、带版本的恢复经验与提示 | M30-16 汇总 M30-29～34，M30-03 接通技能提示候选报告，M30-38 接通来源分页、跨会话发现与周期恢复 | [技能发布、撤回、版本、授予范围及故障续办](#history-skills)、[技能提示候选报告](#history-skill-hint-candidate-report)、[技能提示来源验收](#history-durable-skill-hint-source)、[技能来源分页验收](#history-durable-skill-hint-pages)、[技能会话发现验收](#history-skill-hint-session-discovery)、[技能周期恢复验收](#history-periodic-skill-hint-recovery) |
 | 社交来源账号与消息归因、自动提及、候选写入 | M30-35 / M30-40～42，M30-03 与 M30-36 的已交付部分 | [来源账号、消息证据和正文提及](#history-social-recording)、[属性](#history-social-attributes)、[有向关系](#history-social-relations)、[前序指代双证据](#history-social-references) |
-| 到期派发与已确认事实恢复 | M30-43～52，M30-37 的已交付部分 | [待派发、重复计划、兑现、只读对账、准入和完成证据](#history-goal-dispatch)、[一次性目标协调层派发](#history-coordinated-goal-dispatch)、[重复计划协调层派发](#history-coordinated-recurring-dispatch)、[持久结果兑现](#history-coordinated-goal-completion-recovery)、[在途任务评估](#history-inflight-goal-recovery-evaluation)、[未决副作用核验](#history-inflight-goal-recovery-verification)、[核验后续跑与兑现](#history-inflight-goal-continuation) |
+| 到期派发与已确认事实恢复 | M30-43～52，M30-37 的已交付部分 | [待派发、重复计划、兑现、只读对账、准入和完成证据](#history-goal-dispatch)、[一次性目标协调层派发](#history-coordinated-goal-dispatch)、[重复计划协调层派发](#history-coordinated-recurring-dispatch)、[持久结果兑现](#history-coordinated-goal-completion-recovery)、[在途任务评估](#history-inflight-goal-recovery-evaluation)、[未决副作用核验](#history-inflight-goal-recovery-verification)、[核验后续跑与兑现](#history-inflight-goal-continuation)、[周期自动续跑](#history-inflight-goal-automatic-recovery) |
 | Record 候选与持续处理 | M30-39，M30-03 与 M30-38 的已交付部分 | [多页提取](#history-social-recording)、[进度持久化](#history-record-cursors)、[结算后续跑](#history-settled-record-continuation)、[首个提取页失败后恢复](#history-record-snapshot-start)、[从结算台账重开恢复](#history-settled-record-recovery)、[待续发现](#history-pending-settled-records)、[宿主恢复推进](#history-settled-memory-recovery-advance)、[周期恢复](#history-periodic-settled-memory-recovery)、[进程强制终止和恢复](#history-settled-memory-process-crash)、[前台与恢复竞争](#history-settled-recovery-coordinator-contention)、[补齐结算台账](#history-settled-memory-ledger-repair)、[Runtime 终态证据](#history-record-before-runtime-settlement)、[进程内周期结算](#history-live-settled-memory-projection)、[Episode 与分类处置](#history-loop-episodes)、[逐行校验证据](#history-record-candidate-evidence) |
 
 <a id="evidence-recording"></a>
@@ -2641,6 +2641,39 @@ git diff --check
 
 Linux Release 全量 **207/207**，ASAN 定向 **3/3**。严格 clang-tidy、格式、文档、SBOM、
 平台边界和架构门禁通过。日志见 `/tmp/mira-m30-inference-{test,asan-test,tidy,quality}.log`。
+
+<a id="history-inflight-goal-automatic-recovery"></a>
+
+### 2026-12-07 派发周期自动恢复中断的一次性承诺
+
+以 `1d46415` 加本增量验证 M30-37。外部驱动在写入未决副作用后强制退出原进程。独立进程
+启用协调层自动恢复。人工接管期间暂停观察，恢复自主后由派发周期采集新截图。宿主无法确认时
+保留原派发。宿主确认后，派发器自动记录核验、准入新任务并将新任务和源检查点交给启动回调。
+回调提交模拟完成结果，后续周期兑现原承诺，且启动回调只接收一次。见
+[DEC-235](../decisions/DEC-235-poll-interrupted-coordinated-goals.md)。
+
+```bash
+cmake -S . -B build/debug
+cmake --build build/debug -j 6
+ctest --test-dir build/debug -V --repeat until-fail:5 \
+  -R '^mira_m30_coordinated_goal_kill_matrix$'
+ctest --test-dir build/debug -j 8 --output-on-failure
+printf '%s\n' src/storage/coordinated_goal_dispatch.cpp src/storage/goal_dispatch_poller.cpp \
+  | xargs -P 2 -n 1 clang-tidy -p build/debug --warnings-as-errors='*'
+cmake --build build/debug --target format-check docs-check sbom-check \
+  platform-boundary-check architecture-check
+git diff --check
+```
+
+Linux Debug 全量通过 **228/228**。强制退出矩阵的五个窗口各通过 **5/5**。两个手动续跑
+窗口的独立重开验证也通过。改动的生产编译单元通过严格 clang-tidy，格式、文档、SBOM、
+平台边界及架构门禁均通过。日志见 `/tmp/mira-m30-goal-automatic-*.log`。
+
+| 待验证 | 负责人及补跑条件 |
+| --- | --- |
+| 生产环境中自动续跑与实际完成结果采集 | Mira Maintainers 与宿主集成者接通真实环境核验、执行循环和完成结果采集后，验证一次性承诺的自动续跑与兑现 |
+| 派发切换后的启动故障及跨进程重新交付 | Mira Maintainers 和宿主集成者在接入生产任务启动器后，补跑启动失败及切换后强制终止窗口 |
+| Windows、Android、sanitizer 矩阵及远端 CI | Mira Maintainers 按第 3 节在推送被测版本后补跑，本轮环境使用 Linux Debug |
 
 <a id="history-inflight-goal-continuation"></a>
 

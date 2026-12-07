@@ -14,10 +14,15 @@ class InteractionCoordinator;
 class MiraRuntime;
 
 struct OperationContext;
+struct CoordinatedGoalAutomaticRecovery;
 
 // Publishes the live task's verified completion into completion_events under
 // current host authorization. Returns false if the task has no new evidence.
 using GoalCompletionPublisher = std::function<Result<bool>(
+    const GoalDispatchKey &, const GoalDispatchSubmission &, const OperationContext &)>;
+
+// Attempts a continuation after completion reconciliation found no evidence.
+using GoalDispatchRecovery = std::function<Result<bool>(
     const GoalDispatchKey &, const GoalDispatchSubmission &, const OperationContext &)>;
 
 // Read-only lookup by the existing operation ID. An empty result leaves the
@@ -41,6 +46,7 @@ struct GoalDispatchPollerOptions final {
     std::function<Result<void>(const GoalRecord &, const OperationContext &)> before_prepare = {};
     std::function<Result<void>(const RecurringPlanRecord &, const OperationContext &)>
         before_prepare_occurrence = {};
+    GoalDispatchRecovery recover_interrupted = {};
 };
 
 struct GoalDispatchPollerStatus final {
@@ -51,6 +57,7 @@ struct GoalDispatchPollerStatus final {
     std::optional<Error> last_error;
     std::size_t fulfilled = 0;
     std::size_t unresolved_reconciliations = 0;
+    std::size_t continued = 0;
 };
 
 // Host task admission. Reconcile by key.operation before retrying, and
@@ -100,6 +107,7 @@ struct CoordinatedGoalDispatchOptions final {
     bool dispatch_recurring = false;
     GoalCompletionSourceFinder find_completion_source = {};
     GoalDispatchCompletionVerifier verify_completion_source = {};
+    std::shared_ptr<const CoordinatedGoalAutomaticRecovery> recover_interrupted = {};
 };
 
 [[nodiscard]] Result<std::unique_ptr<GoalDispatchPoller>>

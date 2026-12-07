@@ -50,6 +50,19 @@ struct CoordinatedGoalContinuation final {
     TaskCheckpoint source_checkpoint;
 };
 
+// The callback receives the switched dispatch and context for the successor.
+// The host owns the execution loop and handles any failure reported to the poller.
+struct CoordinatedGoalAutomaticRecovery final {
+    RuntimeId runtime;
+    std::shared_ptr<ICheckpointStore> checkpoints;
+    std::shared_ptr<IEnvironment> environment;
+    RequiredComponents verification_components{};
+    CoordinatedGoalRecoveryVerifier verify;
+    std::function<Result<void>(const CoordinatedGoalContinuation &, const OperationContext &)>
+        start_continuation;
+    RecoveryPolicy policy{};
+};
+
 // Admit or reconcile a fresh task in the target session after durable verification.
 // The host serializes recovery for the goal and starts execution after this returns.
 [[nodiscard]] Result<CoordinatedGoalContinuation>

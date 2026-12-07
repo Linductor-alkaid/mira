@@ -854,6 +854,18 @@ ID，从 `source_checkpoint` 取恢复上下文，开始新的 Observe 与 Plan�
 既有派发器核对完成证据。若调用失败，先读取当前派发。原派发仍有效时，在同一会话重试会
 对账已经持久准入的新任务。见 [DEC-234](../decisions/DEC-234-continue-verified-coordinated-goals.md)。
 
+#### 让派发器恢复中断的一次性目标
+
+将 `CoordinatedGoalAutomaticRecovery` 设为 `CoordinatedGoalDispatchOptions::recover_interrupted`，
+并绑定写入者的 Runtime ID、共享检查点库、原任务环境和核验器。派发器优先处理已有完成证据。
+当前会话可自主运行且原任务已从 Runtime 丢失时，派发周期才观察并核验原任务。核验暂不通过
+会保留原派发，后续周期可重新观察。
+
+`start_continuation` 在派发切换后，同步运行于现有 Executor 扫描。回调接收新任务上下文和
+源检查点，负责把任务交给现有执行循环，并遵循扫描的取消和截止时间。回调确认接收后计入
+`status().continued`。启动失败计入 `failures`，宿主可凭回调收到的续跑回执接管已准入任务。
+启动后的任务沿用既有完成对账。见 [DEC-235](../decisions/DEC-235-poll-interrupted-coordinated-goals.md)。
+
 #### 按原操作 ID 对账
 
 宿主可按通道启用只读对账，复用现有的提交回调处理首次准备的操作。

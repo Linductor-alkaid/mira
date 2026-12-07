@@ -229,43 +229,56 @@ struct GoalDispatchPoller::State final : std::enable_shared_from_this<State> {
             });
     }
 
-    Result<bool> reconcile_completion(const GoalDispatchKey &key, const OperationContext &context) {
+    enum class Fulfillment { Pending, Fulfilled, Continued };
+
+    Result<Fulfillment> reconcile_completion(const GoalDispatchKey &key,
+                                             const OperationContext &context) {
         const auto result =
             store->reconcile_dispatch_completion(key, *options.completion_events, context);
         if (!result)
             return result.error();
-        if (result.value() || !options.publish_completion)
-            return result.value().has_value();
+        if (result.value())
+            return Fulfillment::Fulfilled;
+        if (!options.publish_completion && !options.recover_interrupted)
+            return Fulfillment::Pending;
 
         const auto dispatch = store->read_dispatch(key.goal);
         if (!dispatch)
             return dispatch.error();
         if (!dispatch.value() || dispatch.value()->key != key || !dispatch.value()->submission)
-            return false;
+            return Fulfillment::Pending;
         if (context.cancelled())
-            return poll_error(ErrorCode::Cancelled, "goal completion publication was cancelled");
+            return poll_error(ErrorCode::Cancelled, "goal completion reconciliation was cancelled");
         if (context.expired(Timestamp::now()))
-            return poll_error(ErrorCode::DeadlineExceeded, "goal completion publication expired");
+            return poll_error(ErrorCode::DeadlineExceeded,
+                              "goal completion reconciliation expired");
 
         const auto &submission = *dispatch.value()->submission;
-        auto publication_context = context;
-        publication_context.operation = key.operation;
-        publication_context.session = submission.session;
-        publication_context.task = submission.task;
-        const auto published = options.publish_completion(key, submission, publication_context);
-        if (!published)
-            return published.error();
-        if (!published.value())
-            return false;
-
-        const auto fulfilled =
-            store->reconcile_dispatch_completion(key, *options.completion_events, context);
-        if (!fulfilled)
-            return fulfilled.error();
-        if (fulfilled.value())
-            return true;
-        return poll_error(ErrorCode::Unavailable,
-                          "published completion is unavailable for the dispatched goal");
+        auto task_context = context;
+        task_context.operation = key.operation;
+        task_context.session = submission.session;
+        task_context.task = submission.task;
+        if (options.publish_completion) {
+            const auto published = options.publish_completion(key, submission, task_context);
+            if (!published)
+                return published.error();
+            if (published.value()) {
+                const auto fulfilled =
+                    store->reconcile_dispatch_completion(key, *options.completion_events, context);
+                if (!fulfilled)
+                    return fulfilled.error();
+                if (fulfilled.value())
+                    return Fulfillment::Fulfilled;
+                return poll_error(ErrorCode::Unavailable,
+                                  "published completion is unavailable for the dispatched goal");
+            }
+        }
+        if (!options.recover_interrupted)
+            return Fulfillment::Pending;
+        const auto recovered = options.recover_interrupted(key, submission, task_context);
+        if (!recovered)
+            return recovered.error();
+        return recovered.value() ? Fulfillment::Continued : Fulfillment::Pending;
     }
 
     void poll_fulfillments(const OperationContext &context, GoalDispatchPollerStatus &report) {
@@ -283,8 +296,10 @@ struct GoalDispatchPoller::State final : std::enable_shared_from_this<State> {
                     if (!result) {
                         if (!context.cancelled() || result.error().code != ErrorCode::Cancelled)
                             report_failure(report, result.error());
-                    } else if (result.value()) {
+                    } else if (result.value() == Fulfillment::Fulfilled) {
                         ++report.fulfilled;
+                    } else if (result.value() == Fulfillment::Continued) {
+                        ++report.continued;
                     }
                 } catch (...) {
                     report_failure(report, poll_error(ErrorCode::Internal,
@@ -342,6 +357,7 @@ struct GoalDispatchPoller::State final : std::enable_shared_from_this<State> {
         ++diagnostics.scans;
         diagnostics.submitted += report.submitted;
         diagnostics.fulfilled += report.fulfilled;
+        diagnostics.continued += report.continued;
         diagnostics.unresolved_reconciliations += report.unresolved_reconciliations;
         diagnostics.failures += report.failures;
         if (report.last_error)
@@ -395,9 +411,8 @@ GoalDispatchPoller::start(kairo::Executor &executor, std::shared_ptr<SqliteGoalS
         options.interval > std::chrono::hours{1} || options.scan_timeout.count() <= 0 ||
         options.scan_timeout > std::chrono::minutes{1})
         return poll_error(ErrorCode::InvalidArgument, "invalid goal dispatch poller configuration");
-    if (options.publish_completion && !options.completion_events)
-        return poll_error(ErrorCode::InvalidArgument,
-                          "goal completion publication needs an event store");
+    if ((options.publish_completion || options.recover_interrupted) && !options.completion_events)
+        return poll_error(ErrorCode::InvalidArgument, "goal reconciliation needs an event store");
     if ((options.reconcile_submission && !submit) ||
         (options.reconcile_recurring_submission && !submit_recurring))
         return poll_error(ErrorCode::InvalidArgument,

@@ -1,5 +1,6 @@
 #include "coordinated_goal_admission.hpp"
 
+#include <mira/coordinated_goal_recovery.hpp>
 #include <mira/interaction_coordinator.hpp>
 
 #include <utility>
@@ -142,6 +143,66 @@ struct DispatchHost final {
             return published.error();
         return true;
     }
+
+    Result<bool> recover_interrupted(SqliteGoalStore &store, IEventStore &events,
+                                     const CoordinatedGoalAutomaticRecovery &recovery,
+                                     const GoalDispatchKey &key,
+                                     const GoalDispatchSubmission &expected,
+                                     const OperationContext &operation) const {
+        const auto live = runtime.task_snapshot(expected.task);
+        if (live)
+            return false;
+        if (live.error().code != ErrorCode::NotFound)
+            return live.error();
+        const auto target = runtime.session_snapshot(session);
+        if (!target)
+            return target.error();
+        if (target.value().state != SessionState::Autonomous)
+            return false;
+        const auto goal = store.read(key.goal);
+        if (!goal)
+            return goal.error();
+        if (!goal.value() || goal.value()->revision != key.revision ||
+            goal.value()->state != GoalState::Pending || !goal.value()->definition ||
+            (goal.value()->definition->expires_at &&
+             *goal.value()->definition->expires_at <= Timestamp::now().wall))
+            return false;
+        if (const auto current = admission_principal(operation); !current)
+            return current.error();
+
+        const CoordinatedGoalRecoveryHost services{store,
+                                                   runtime,
+                                                   coordinator,
+                                                   events,
+                                                   *recovery.checkpoints,
+                                                   *recovery.environment,
+                                                   recovery.verification_components};
+        const auto verified =
+            verify_coordinated_goal_recovery(services, recovery.runtime, key, authorize,
+                                             recovery.verify, operation, recovery.policy);
+        if (!verified)
+            return verified.error();
+        const auto &outcome = verified.value().recovery;
+        if (outcome.action != RecoveryAction::ResumeObserving || !outcome.checkpoint ||
+            outcome.checkpoint->verification_pending || !outcome.pending_side_effects.empty() ||
+            outcome.checkpoint->recovery_verification_sequence == 0 ||
+            outcome.checkpoint->recovery_verification_sequence != outcome.durable_sequence)
+            return false;
+
+        const auto continued = continue_coordinated_goal_recovery(services, key, session, authorize,
+                                                                  operation, recovery.policy);
+        if (!continued)
+            return continued.error();
+        const auto &binding = continued.value().dispatch;
+        auto handoff = operation;
+        handoff.operation = binding.key.operation;
+        handoff.task = binding.submission->task;
+        handoff.session = binding.submission->session;
+        handoff.task_epoch = 0;
+        if (const auto started = recovery.start_continuation(continued.value(), handoff); !started)
+            return started.error();
+        return true;
+    }
 };
 } // namespace
 
@@ -191,6 +252,12 @@ Result<std::unique_ptr<GoalDispatchPoller>> start_coordinated_goal_dispatch(
             static_cast<bool>(limits.verify_completion_source))
         return dispatch_error(ErrorCode::InvalidArgument,
                               "invalid coordinated goal dispatch configuration");
+    if (const auto &recovery = limits.recover_interrupted;
+        recovery && (recovery->runtime.is_nil() || !recovery->checkpoints ||
+                     !recovery->environment || !recovery->verify || !recovery->start_continuation))
+        return dispatch_error(
+            ErrorCode::InvalidArgument,
+            "interrupted goal recovery needs stores, verification and start callbacks");
     const auto host = std::make_shared<DispatchHost>(
         DispatchHost{owner, runtime, coordinator, session, std::move(authorize)});
     GoalDispatchPollerOptions options{.interval = limits.interval,
@@ -198,14 +265,21 @@ Result<std::unique_ptr<GoalDispatchPoller>> start_coordinated_goal_dispatch(
                                       .page_size = limits.page_size,
                                       .completion_events = events};
     if (limits.find_completion_source) {
-        options.publish_completion = [host, store, events = std::move(events),
-                                      find = std::move(limits.find_completion_source),
-                                      verify = std::move(limits.verify_completion_source)](
-                                         const GoalDispatchKey &key,
-                                         const GoalDispatchSubmission &expected,
-                                         const OperationContext &operation) {
-            return host->recover_completion(*store, *events, find, verify, key, expected,
-                                            operation);
+        options.publish_completion =
+            [host, store, events, find = std::move(limits.find_completion_source),
+             verify = std::move(limits.verify_completion_source)](
+                const GoalDispatchKey &key, const GoalDispatchSubmission &expected,
+                const OperationContext &operation) {
+                return host->recover_completion(*store, *events, find, verify, key, expected,
+                                                operation);
+            };
+    }
+    if (limits.recover_interrupted) {
+        options.recover_interrupted = [host, store, events, recovery = *limits.recover_interrupted](
+                                          const GoalDispatchKey &key,
+                                          const GoalDispatchSubmission &expected,
+                                          const OperationContext &operation) {
+            return host->recover_interrupted(*store, *events, recovery, key, expected, operation);
         };
     }
     const auto before_prepare = [host](const auto &, const OperationContext &operation) {

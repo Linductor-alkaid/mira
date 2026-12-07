@@ -110,7 +110,8 @@ int write_boundary(Host &host, const std::filesystem::path &root, std::string_vi
                                    .get();
         MIRA_CHECK(delivered && delivered.value().achieved >= Durability::ProcessCrash);
     }
-    if (stage == "after-action-start" || stage == "uncertain-action") {
+    if (stage == "after-action-start" || stage == "uncertain-action" ||
+        stage == "automatic-recovery") {
         const auto task = *dispatch.value()->submission;
         auto checkpoints =
             SqliteCheckpointStore::open(host.fixture.executor_, {.path = root / "checkpoints.db"});
@@ -151,7 +152,7 @@ int write_boundary(Host &host, const std::filesystem::path &root, std::string_vi
                     const auto started = append("ActionDispatchStarted", body);
                     if (!started)
                         return started.error();
-                    if (stage == "uncertain-action") {
+                    if (stage != "after-action-start") {
                         const auto uncertain =
                             append("ActionExecutionUncertain", body + "|receipt lost");
                         if (!uncertain)
@@ -397,6 +398,81 @@ int verify_task_history(Host &host, const std::filesystem::path &root,
     return 0;
 }
 
+int verify_automatic_recovery(Host &host, const std::filesystem::path &root,
+                              const GoalDispatchReceipt &original) {
+    auto checkpoints =
+        SqliteCheckpointStore::open(host.fixture.executor_, {.path = root / "checkpoints.db"});
+    MIRA_CHECK(checkpoints);
+    auto settings = std::make_shared<CoordinatedGoalAutomaticRecovery>();
+    settings->runtime = host.runtime_id;
+    const std::shared_ptr<SqliteCheckpointStore> checkpoint_store = std::move(checkpoints).value();
+    settings->checkpoints = checkpoint_store;
+    settings->environment = host.environment;
+    settings->verification_components.screen = true;
+    std::atomic<bool> satisfied{false};
+    std::atomic<std::size_t> observations{0};
+    std::size_t started = 0;
+    settings->verify = [&](const CoordinatedGoalRecoveryReport &report,
+                           const OperationContext &context) -> Result<bool> {
+        if (report.dispatch != original || context.task != original.submission->task ||
+            !report.observation || !report.observation->screen ||
+            report.recovery.pending_side_effects.size() != 1 ||
+            report.recovery.pending_side_effects.front().action_id != ActionId{fixture_id(4)})
+            return Host::error("automatic recovery lost the original verification binding");
+        ++observations;
+        return satisfied.load();
+    };
+    settings->start_continuation = [&](const CoordinatedGoalContinuation &continuation,
+                                       const OperationContext &context) -> Result<void> {
+        ++started;
+        const auto &dispatch = continuation.dispatch;
+        const auto &source = continuation.source_checkpoint;
+        if (!dispatch.submission || dispatch.key.operation == original.key.operation ||
+            dispatch.key.goal != original.key.goal ||
+            dispatch.key.revision != original.key.revision ||
+            dispatch.key.operation != context.operation ||
+            dispatch.submission->task != context.task ||
+            dispatch.submission->session != context.session || context.session != host.session ||
+            source.task_id != original.submission->task ||
+            source.recovery_verification_sequence == 0)
+            return Host::error("automatic recovery handoff binding disagrees");
+        const auto current = host.goals->read_dispatch(host.key());
+        const auto snapshot = host.fixture.runtime_->task_snapshot(context.task);
+        if (!current || current.value() != dispatch || !snapshot ||
+            snapshot.value().user_constraints !=
+                std::vector<std::string>{"Keep the original archive"})
+            return Host::error("automatic recovery handoff task is unavailable");
+        const auto command =
+            host.fixture.runtime_->complete_task(context.task, {TaskState::Completed, {}});
+        if (!command)
+            return command.error();
+        const auto applied = command.value().outcome(3s);
+        if (!applied || applied.value().status != SettlementStatus::Applied)
+            return Host::error("fixture successor could not complete");
+        return {};
+    };
+    auto poller = host.start([&](const auto &) { return host.principal; },
+                             {.interval = 10ms, .recover_interrupted = settings});
+    MIRA_CHECK(poller && host.wait_for([&] { return poller.value()->status().scans >= 2; }));
+    MIRA_CHECK(observations == 0);
+    const auto release = host.fixture.runtime_->release_human_takeover(host.session);
+    MIRA_CHECK(release && release.value().outcome(3s));
+    MIRA_CHECK(host.wait_for([&] { return observations >= 2; }));
+    const auto pending = host.goals->read_dispatch(host.key());
+    MIRA_CHECK(pending && pending.value() == original);
+    satisfied = true;
+    MIRA_CHECK(host.wait_for([&] { return poller.value()->status().fulfilled == 1; }));
+    MIRA_CHECK(poller.value()->close());
+    const auto status = poller.value()->status();
+    MIRA_CHECK(status.continued == 1 && status.submitted == 0 && status.failures == 0 &&
+               started == 1);
+    const auto goal = host.goals->read(host.key());
+    MIRA_CHECK(goal && goal.value() && goal.value()->state == GoalState::Fulfilled);
+    MIRA_CHECK(host.environment->executed_inputs().empty());
+    MIRA_CHECK(checkpoint_store->close());
+    return 0;
+}
+
 int verify_recovery(Host &host, const std::filesystem::path &root, std::string_view stage) {
     const bool has_result = stage == "after-result";
     const auto dispatch = host.goals->read_dispatch(host.key());
@@ -406,6 +482,8 @@ int verify_recovery(Host &host, const std::filesystem::path &root, std::string_v
     MIRA_CHECK(host.session != task.session && !host.fixture.runtime_->task_snapshot(task.task));
     const auto takeover = host.fixture.runtime_->request_human_takeover(host.session);
     MIRA_CHECK(takeover && takeover.value().outcome(3s));
+    if (stage == "automatic-recovery")
+        return verify_automatic_recovery(host, root, original);
     if (!has_result) {
         if (const int result = verify_task_history(host, root, original, stage); result != 0)
             return result;
@@ -493,7 +571,7 @@ int main(int argc, char **argv) try {
     const std::filesystem::path root = argv[2];
     const std::string_view stage = argv[3];
     if (stage != "after-result" && stage != "before-result" && stage != "after-action-start" &&
-        stage != "uncertain-action")
+        stage != "uncertain-action" && stage != "automatic-recovery")
         return 2;
     if (mode != "write-kill" && mode != "verify" && mode != "verify-reopened")
         return 2;
