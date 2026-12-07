@@ -49,7 +49,7 @@
 | 六类契约、人格目录、事件切片及会话资产索引 | M30-10 / M30-11 / M30-12 / M30-17 | [六类与人格](#history-systems)、[事件切片](#history-event-slices)、[持久会话片段](#history-conversation-index) |
 | 从已记录原文提出人格建议 | M30-03 接通宿主待审接收器 | [人格候选交付](#history-persona-suggestions) |
 | 社交目录、属性、关系及联合擦除 | M30-13 汇总 M30-18～21 | [身份、属性、双端关系与配对擦除](#history-social-foundation) |
-| 世界事实及重新观察 | M30-14 汇总 M30-22 / M30-23，M30-03 接通验证事件写入，M30-38 接通消费与续跑 | [结构化事实、时间和导航重新观察](#history-world)、[验证事实写入](#history-verified-world-recording)、[世界记忆事件分页](#history-durable-world-fact-pages)、[独立进程恢复](#history-world-fact-process-crash) |
+| 世界事实及重新观察 | M30-14 汇总 M30-22 / M30-23，M30-03 接通验证事件写入，M30-38 接通消费与续跑 | [结构化事实、时间和导航重新观察](#history-world)、[验证事实写入](#history-verified-world-recording)、[世界记忆事件分页](#history-durable-world-fact-pages)、[独立进程恢复](#history-world-fact-process-crash)、[跨任务消费](#history-world-fact-session-consumption) |
 | 目标持久层 | M30-15 汇总 M30-24～28，兑现证据来自 M30-46，M30-03 接纳终答承诺及重复计划 | [目标和计划存储、授权、纠正及提醒回执](#history-goals)、[派发与兑现](#history-goal-dispatch)、[终答承诺接纳](#history-evidenced-commitments)、[批量接纳](#history-batched-commitments)、[终答重复计划](#history-recurring-commitment) |
 | 技能目录、带版本的恢复经验与提示 | M30-16 汇总 M30-29～34，M30-03 接通技能提示候选报告，M30-38 接通来源分页、跨会话发现与周期恢复 | [技能发布、撤回、版本、授予范围及故障续办](#history-skills)、[技能提示候选报告](#history-skill-hint-candidate-report)、[技能提示来源验收](#history-durable-skill-hint-source)、[技能来源分页验收](#history-durable-skill-hint-pages)、[技能会话发现验收](#history-skill-hint-session-discovery)、[技能周期恢复验收](#history-periodic-skill-hint-recovery) |
 | 社交来源账号与消息归因、自动提及、候选写入 | M30-35 / M30-40～42，M30-03 与 M30-36 的已交付部分 | [来源账号、消息证据和正文提及](#history-social-recording)、[属性](#history-social-attributes)、[有向关系](#history-social-relations)、[前序指代双证据](#history-social-references) |
@@ -1300,6 +1300,26 @@ setarch x86_64 -R ctest --test-dir build/tsan --output-on-failure -R '^mira_m30_
 
 生产宿主的绑定发现、持久授权、擦除拓扑、六类统一派发和非 Linux 平台仍由 Mira Maintainers
 与宿主集成者按第 3 节补跑。
+
+<a id="history-world-fact-session-consumption"></a>
+
+### 2026-12-07 按会话消费跨任务的验证事实
+
+代码基线为 `66395b0` 加本增量，所属工作项为 M30-38。参考宿主用模拟器观察发布验证事实，
+再由现有 Executor 作业按会话消费。跨任务测试检查了原任务及世代的传递、恢复授权后续跑、
+重开事件库后保留进度、任务与会话入口重叠时幂等写入，以及按最新来源查询世界观察。
+见 [DEC-226](../decisions/DEC-226-session-world-fact-consumption.md)。
+
+Ubuntu 24.04 x86-64、GCC 13.3。Linux Debug 全量通过 **226/226**，其中包括参考宿主、
+世界事实测试和原任务级进程强制终止矩阵。格式、文档、架构与平台边界检查通过。
+
+```bash
+cmake --build build/debug --parallel 8
+ctest --test-dir build/debug -j 8 --output-on-failure
+cmake --build build/debug --target format-check docs-check architecture-check platform-boundary-check
+```
+
+生产宿主调度、真实环境授权及六类统一派发由 Mira Maintainers 与宿主集成者在接入后按第 3 节补跑。
 
 <a id="history-durable-skill-hint-source"></a>
 

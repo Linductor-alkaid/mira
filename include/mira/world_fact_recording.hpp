@@ -70,6 +70,16 @@ record_verified_world_fact(IMemory &memory, const IEventStore &events,
     const OperationContext &context, const WorldFactRecordingLeaseAcquirer &acquire,
     WorldFactRecordingPageOptions options = {});
 
+// DEC-226: advance one page from a host-authorized session across tasks.
+// Pass a session, deadline and operation ID with no task or task epoch.
+// Per-event leases receive the original task and epoch from the publication.
+// One host serializes passes for each session and mapping. The session cursor
+// is independent of task cursors, and both use the original event identity.
+[[nodiscard]] Result<WorldFactRecordingPage> advance_verified_world_session_facts(
+    IMemory &memory, IEventStore &events, const WorldFactRecordingBinding &binding,
+    const OperationContext &context, const WorldFactRecordingLeaseAcquirer &acquire,
+    WorldFactRecordingPageOptions options = {});
+
 // DEC-188: The host chooses the value and pins the same verified source
 // authorization through confirmation of an already committed exact version.
 [[nodiscard]] Result<WorldImportanceReceipt> confirm_verified_world_importance(

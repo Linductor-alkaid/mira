@@ -479,6 +479,27 @@ auto page = job.get();
 擦除时同步撤回相关租约，关闭前停止推进并消费在途结果。见
 [DEC-221](../decisions/DEC-221-durable-world-fact-source-pages.md)。
 
+### 按会话消费验证事件
+
+宿主只掌握会话和事实映射时，可在现有 Executor 作业中调用
+`advance_verified_world_session_facts`。宿主先授权读取该会话。推进器从持久验证事件
+取得原任务和世代，并分别传给每条匹配事件的写入租约。
+
+```cpp
+auto operation = make_control_context();
+operation.session = authorized_session;
+operation.deadline = operation.started_at.monotonic + std::chrono::seconds{3};
+auto job = executor.submit_auto([&] {
+    return advance_verified_world_session_facts(*memory_store, *events, binding, operation,
+                                                acquire_world_write_lease);
+});
+auto page = job.get();
+```
+
+会话游标与任务游标独立。两种入口都以原事件身份写入，重叠观察幂等重放。
+宿主按会话和映射串行推进，重开后沿用原存储和映射。租约拒绝或写入失败时保留该页，
+授权恢复后可重试。见 [DEC-226](../decisions/DEC-226-session-world-fact-consumption.md)。
+
 ### 确认世界事实的重要性
 
 宿主可以在已提交事实后用同一来源和授权租约确认其重要性。在原事实的授权范围内读取

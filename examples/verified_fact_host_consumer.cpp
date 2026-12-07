@@ -240,13 +240,16 @@ int run(kairo::Executor &executor, const std::filesystem::path &root) {
         return std::unique_ptr<IWorldFactRecordingLease>{
             std::make_unique<WorldWriteLease>(host, std::move(lock))};
     };
-    // The host's existing cadence supplies the task address. The page entry
-    // discovers the committed publication and keeps its own durable cursor.
+    // Each host pass addresses the session. The lease receives the original task
+    // and epoch from the discovered publication.
     const auto advance_world = [&](IEventStore &stream) {
+        auto session_scan = make_control_context();
+        session_scan.session = context.session;
+        session_scan.deadline = session_scan.started_at.monotonic + 3s;
         return executor
             .submit_auto([&] {
-                return advance_verified_world_facts(*memory.value(), stream, world, context,
-                                                    acquire_world);
+                return advance_verified_world_session_facts(*memory.value(), stream, world,
+                                                            session_scan, acquire_world);
             })
             .get();
     };

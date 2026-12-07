@@ -9,6 +9,7 @@ namespace {
 
 constexpr std::string_view kVerifiedFactEvent = "TaskFactVerified";
 constexpr std::string_view kWorldCursor = "mira.memory-agent.world-source-cursor.v1";
+constexpr std::string_view kWorldSessionCursor = "mira.memory-agent.world-session-source-cursor.v1";
 constexpr std::size_t kVerifiedFactBytes = 8192 + kVerifiedFactEvent.size();
 constexpr std::size_t kMaxWorldPageSize = 32;
 
@@ -62,9 +63,11 @@ struct VerifiedWorldSource final {
 };
 
 Result<void> validate_binding(const WorldFactRecordingBinding &binding,
-                              const OperationContext &context) {
+                              const OperationContext &context, bool session_source = false) {
     if (binding.runtime.is_nil() || binding.verified_key.empty() || context.operation.is_nil() ||
-        context.session.is_nil() || context.task.is_nil())
+        context.session.is_nil() ||
+        (session_source ? (!context.task.is_nil() || context.task_epoch != 0)
+                        : context.task.is_nil()))
         return recording_error(ErrorCode::InvalidArgument, "world fact binding is incomplete");
     if (auto valid = WorldFactQuery{binding.world_scope, binding.property, {}, {}}.validate();
         !valid)
@@ -125,9 +128,9 @@ Result<void> check_source_current(IWorldFactRecordingLease &lease,
 }
 
 SessionId cursor_partition(const WorldFactRecordingBinding &binding,
-                           const OperationContext &context) {
+                           const OperationContext &context, std::string_view cursor_type) {
     const auto key = canonical_json_string(
-        JsonValue::Object{{"namespace", std::string(kWorldCursor)},
+        JsonValue::Object{{"namespace", std::string(cursor_type)},
                           {"runtime", binding.runtime.to_string()},
                           {"session", context.session.to_string()},
                           {"task", context.task.to_string()},
@@ -180,22 +183,25 @@ record_verified_world_fact(IMemory &memory, const IEventStore &events,
     return recording_error(ErrorCode::Internal, "world fact recording operation failed");
 }
 
-Result<WorldFactRecordingPage> advance_verified_world_facts(
-    IMemory &memory, IEventStore &events, const WorldFactRecordingBinding &binding,
-    const OperationContext &context, const WorldFactRecordingLeaseAcquirer &acquire,
-    WorldFactRecordingPageOptions options) try {
+namespace {
+
+Result<WorldFactRecordingPage>
+advance_world_page(IMemory &memory, IEventStore &events, const WorldFactRecordingBinding &binding,
+                   const OperationContext &context, const WorldFactRecordingLeaseAcquirer &acquire,
+                   WorldFactRecordingPageOptions options, bool session_source) try {
     if (!acquire || !context.deadline || options.limit == 0 || options.limit > kMaxWorldPageSize)
         return recording_error(ErrorCode::InvalidArgument, "invalid world fact page operation");
-    if (const auto valid = validate_binding(binding, context); !valid)
+    if (const auto valid = validate_binding(binding, context, session_source); !valid)
         return valid.error();
     if (const auto active = check_operation(context); !active)
         return active.error();
     if (const auto flushed = events.flush(Durability::ProcessCrash); !flushed)
         return flushed.error();
 
-    const memory_recording_detail::DurableSourceCursor ledger{kWorldCursor, binding.runtime,
-                                                              cursor_partition(binding, context),
-                                                              "mira.world_fact.recording"};
+    const auto cursor_type = session_source ? kWorldSessionCursor : kWorldCursor;
+    const memory_recording_detail::DurableSourceCursor ledger{
+        cursor_type, binding.runtime, cursor_partition(binding, context, cursor_type),
+        "mira.world_fact.recording"};
     const auto cursor = ledger.read(events);
     if (!cursor)
         return cursor.error();
@@ -207,7 +213,8 @@ Result<WorldFactRecordingPage> advance_verified_world_facts(
 
     EventSliceQuery query;
     query.session_id = context.session;
-    query.task_id = context.task;
+    if (!session_source)
+        query.task_id = context.task;
     query.event_type = kVerifiedFactEvent;
     query.after_sequence = cursor.value();
     query.through_sequence = options.through_sequence;
@@ -222,7 +229,8 @@ Result<WorldFactRecordingPage> advance_verified_world_facts(
 
     auto previous = cursor.value();
     for (const auto &event : page.events) {
-        if (event.session_id != context.session || event.task_id != context.task ||
+        if (event.session_id != context.session ||
+            (query.task_id && event.task_id != query.task_id) ||
             event.payload.type != kVerifiedFactEvent || event.session_sequence <= previous ||
             event.session_sequence > page.scanned_through)
             return recording_error(ErrorCode::DataLoss, "world fact source event is inconsistent");
@@ -240,11 +248,16 @@ Result<WorldFactRecordingPage> advance_verified_world_facts(
         }
         if (fact.value().scope != binding.verified_scope ||
             fact.value().claim.key != binding.verified_key ||
-            fact.value().claim.task_epoch != context.task_epoch)
+            (!session_source && fact.value().claim.task_epoch != context.task_epoch))
             continue;
         const WorldFactSource locator{event.session_sequence, event.event_id};
+        auto source_operation = context;
+        if (session_source) {
+            source_operation.task = fact.value().claim.task;
+            source_operation.task_epoch = fact.value().claim.task_epoch;
+        }
         auto outcome =
-            record_verified_world_fact(memory, events, binding, locator, context, acquire);
+            record_verified_world_fact(memory, events, binding, locator, source_operation, acquire);
         if (!outcome)
             return outcome.error();
         if (outcome.value().count_of(CandidateDisposition::Applied) != 1)
@@ -263,6 +276,22 @@ Result<WorldFactRecordingPage> advance_verified_world_facts(
     return result;
 } catch (...) {
     return recording_error(ErrorCode::Internal, "world fact page operation failed");
+}
+
+} // namespace
+
+Result<WorldFactRecordingPage> advance_verified_world_facts(
+    IMemory &memory, IEventStore &events, const WorldFactRecordingBinding &binding,
+    const OperationContext &context, const WorldFactRecordingLeaseAcquirer &acquire,
+    WorldFactRecordingPageOptions options) {
+    return advance_world_page(memory, events, binding, context, acquire, options, false);
+}
+
+Result<WorldFactRecordingPage> advance_verified_world_session_facts(
+    IMemory &memory, IEventStore &events, const WorldFactRecordingBinding &binding,
+    const OperationContext &context, const WorldFactRecordingLeaseAcquirer &acquire,
+    WorldFactRecordingPageOptions options) {
+    return advance_world_page(memory, events, binding, context, acquire, options, true);
 }
 
 Result<WorldImportanceReceipt> confirm_verified_world_importance(

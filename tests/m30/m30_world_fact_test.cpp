@@ -192,6 +192,97 @@ int durable_world_source_pages(MemoryAgentFixture &fixture,
     return 0;
 }
 
+int consume_world_session(MemoryAgentFixture &fixture, const WorldFactRecordingBinding &binding,
+                          const OperationContext &first_task, const WorldFactSource &first,
+                          VerifiedFactClaim other,
+                          const VerifiedFactLeaseAcquirer &publish_authority) {
+    auto next_task = make_control_context();
+    next_task.session = first_task.session;
+    next_task.task = TaskId::generate();
+    next_task.task_epoch = first_task.task_epoch + 2;
+    other.task = next_task.task;
+    other.task_epoch = next_task.task_epoch;
+    other.publication_id = EventId::generate();
+    other.evidence_event = EventId::generate();
+    other.value = "175%";
+    const auto observation = canonical_json_string(
+        JsonValue::Object{{"observation_id", ObservationId::generate().to_string()},
+                          {"observed_at", wall_nanos(Timestamp::now())},
+                          {"task_epoch", static_cast<std::int64_t>(other.task_epoch)},
+                          {"environment_epoch", static_cast<std::int64_t>(other.environment_epoch)},
+                          {"display_scale", other.value}});
+    other.evidence_digest = digest_string(observation);
+    other.valid_from = Timestamp::now().wall;
+    other.valid_until = other.valid_from + 1h;
+    const auto last =
+        fixture.executor
+            .submit_auto([&]() -> Result<AppendReceipt> {
+                if (auto saved = fixture.events->append({other.evidence_event,
+                                                         binding.runtime,
+                                                         next_task.session,
+                                                         next_task.task,
+                                                         {"ObservationRecorded", observation}});
+                    !saved)
+                    return saved.error();
+                return VerifiedFactPublisher{binding.runtime, next_task.session,
+                                             binding.verified_scope, fixture.events,
+                                             publish_authority}
+                    .publish(other, next_task);
+            })
+            .get();
+    MIRA_CHECK(last);
+
+    bool allow_next_task = false;
+    WorldRecordingAuthority authority;
+    const WorldFactRecordingLeaseAcquirer acquire = [&](const WorldFactRecordingBinding &,
+                                                        const WorldFactSource &source,
+                                                        const OperationContext &operation)
+        -> Result<std::unique_ptr<IWorldFactRecordingLease>> {
+        const bool next = source.event == other.publication_id;
+        const auto &expected = next ? next_task : first_task;
+        if ((next && !allow_next_task) || operation.session != expected.session ||
+            operation.task != expected.task || operation.task_epoch != expected.task_epoch)
+            return make_memory_error(MemoryDomainCode::ScopeDenied,
+                                     "task source was not authorized");
+        return std::unique_ptr<IWorldFactRecordingLease>{
+            std::make_unique<WorldRecordingLease>(authority)};
+    };
+    const auto advance = [&](std::size_t limit) {
+        auto session = make_control_context();
+        session.session = first_task.session;
+        session.deadline = session.started_at.monotonic + 3s;
+        return fixture.executor
+            .submit_auto([&] {
+                return advance_verified_world_session_facts(*fixture.memory, *fixture.events,
+                                                            binding, session, acquire,
+                                                            {limit, last.value().session_sequence});
+            })
+            .get();
+    };
+    const auto page = advance(1);
+    MIRA_CHECK(
+        page && page.value().more_pending && page.value().committed_through == first.sequence &&
+        page.value().outcomes.size() == 1 && page.value().outcomes[0].source.event == first.event &&
+        page.value().outcomes[0].report.entries[0].idempotent_replay);
+    const auto denied = advance(32);
+    MIRA_CHECK(!denied && denied.error().code == ErrorCode::PermissionDenied);
+    fixture.events = std::make_shared<FileEventStore>(fixture.root / "events");
+    allow_next_task = true;
+    const auto resumed = advance(32);
+    MIRA_CHECK(resumed && !resumed.value().more_pending && !resumed.value().outcomes.empty() &&
+               resumed.value().outcomes.back().source.event == other.publication_id &&
+               resumed.value().committed_through == last.value().session_sequence);
+    const auto current =
+        fixture.memory->lookup_world_fact({binding.world_scope, binding.property, {}, {}});
+    MIRA_CHECK(current && current.value().record &&
+               current.value().record->provenance == std::vector{other.publication_id});
+    fixture.events = std::make_shared<FileEventStore>(fixture.root / "events");
+    const auto replay = advance(32);
+    MIRA_CHECK(replay && replay.value().outcomes.empty() &&
+               replay.value().committed_through == last.value().session_sequence);
+    return 0;
+}
+
 int records_committed_verification() {
     MemoryAgentFixture fixture;
     const auto work = fixture.binding();
@@ -450,6 +541,7 @@ int records_committed_verification() {
     MIRA_CHECK(publish_claim(late));
     MIRA_CHECK(durable_world_source_pages(fixture, binding, context, authority, acquire, source,
                                           legacy.value().session_sequence, next_source) == 0);
+    MIRA_CHECK(consume_world_session(fixture, binding, context, source, next_claim, publish) == 0);
 
     authority.allowed = false;
     ErasureRequest erase;
