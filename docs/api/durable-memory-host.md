@@ -700,6 +700,26 @@ auto consumer = GoalCommitmentPoller::start_discovering(
     check_current_source_access, classify_commitments, observe_commitment_page);
 ```
 
+### 模型分类对话承诺
+
+`goal_commitment_model.hpp` 提供 `make_model_goal_commitment_classifier`。配置支持严格 JSON 的
+模型 profile 和按次创建 Provider 的工厂，即可把分类器传给会话消费者。来源授权还须覆盖向该
+Provider 提交终答的权限。模型请求只携带完整终答和原记录时间，工具及远端留存选项均关闭。
+
+```cpp
+auto classify = make_model_goal_commitment_classifier(
+    executor, GoalCommitmentModelConfig{commitment_profile, create_commitment_provider, 2048});
+auto consumer = GoalCommitmentPoller::start_discovering(
+    executor, *goals, *events, GoalCommitmentBinding{{}, owner},
+    authorize_commitment_model_input, std::move(classify), observe_commitment_page);
+```
+
+模型用逐字摘录提出一次性承诺和固定间隔计划。时间可用 UTC 或自原终答起算的秒数，宿主可继续
+通过自定义分类器提供采用本地时区规则的日历计划。空分类正常推进游标。结构、摘录或时间校验
+失败时返回 `InvalidModelOutput`，保留该页供重试。游标提交前重试可能重新调用模型，结果有变化
+时沿原目标库的身份和冲突规则处理。见
+[DEC-243](../decisions/DEC-243-interpret-conversation-commitments-with-model.md)。
+
 ### 纠正与提醒回执
 
 `SqliteGoalStore` schema 1.2 支持纠正 Pending 目标。宿主保留目标类型与创建时间，以
