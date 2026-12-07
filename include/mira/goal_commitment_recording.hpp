@@ -102,6 +102,7 @@ struct GoalCommitmentPollerOptions final {
     std::chrono::milliseconds interval{1000};
     std::chrono::milliseconds scan_timeout{5000};
     std::size_t page_limit = 8;
+    std::size_t source_limit = 4; // Sources visited per discovery tick.
 };
 
 struct GoalCommitmentPollerStatus final {
@@ -123,6 +124,12 @@ class GoalCommitmentPoller final {
     start(kairo::Executor &, SqliteGoalStore &, IEventStore &, SessionId, GoalCommitmentBinding,
           GoalCommitmentAuthorizer, GoalCommitmentClassifier, GoalCommitmentObserver = {},
           GoalCommitmentPollerOptions = {});
+    // Discover sources from the trusted event store. A nil binding.runtime
+    // allows all Runtimes, subject to per-source authorization.
+    [[nodiscard]] static Result<std::unique_ptr<GoalCommitmentPoller>>
+    start_discovering(kairo::Executor &, SqliteGoalStore &, IEventStore &, GoalCommitmentBinding,
+                      GoalCommitmentAuthorizer, GoalCommitmentClassifier,
+                      GoalCommitmentObserver = {}, GoalCommitmentPollerOptions = {});
     ~GoalCommitmentPoller();
     GoalCommitmentPoller(const GoalCommitmentPoller &) = delete;
     GoalCommitmentPoller &operator=(const GoalCommitmentPoller &) = delete;
@@ -131,6 +138,10 @@ class GoalCommitmentPoller final {
     [[nodiscard]] Result<void> close(std::chrono::milliseconds timeout = std::chrono::seconds{5});
 
   private:
+    [[nodiscard]] static Result<std::unique_ptr<GoalCommitmentPoller>>
+    start_impl(kairo::Executor &, SqliteGoalStore &, IEventStore &, std::optional<SessionId>,
+               GoalCommitmentBinding, GoalCommitmentAuthorizer, GoalCommitmentClassifier,
+               GoalCommitmentObserver, GoalCommitmentPollerOptions);
     struct State;
     explicit GoalCommitmentPoller(std::shared_ptr<State> state);
     std::shared_ptr<State> state_;

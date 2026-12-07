@@ -689,6 +689,17 @@ Runtime、会话和归属，以及对同一终答给出一致结果的分类策�
 创建契约会拒绝旧定义，该页保留待处理状态。见
 [DEC-241](../decisions/DEC-241-consume-conversation-commitments-from-settlements.md)。
 
+宿主也可以从 `ConversationSettled` 的事件索引发现来源会话，示例中的空 Runtime 允许扫描
+原日志中的多个 Runtime。回调收到目录条目的原 Runtime 和会话，逐条核对目标归属和当前访问权。
+每轮访问数由 `source_limit` 控制，每会话最多推进一页，再轮询其余来源。重启后读取原有游标。
+见 [DEC-242](../decisions/DEC-242-discover-conversation-commitment-sources.md)。
+
+```cpp
+auto consumer = GoalCommitmentPoller::start_discovering(
+    executor, *goals, *events, GoalCommitmentBinding{{}, owner},
+    check_current_source_access, classify_commitments, observe_commitment_page);
+```
+
 ### 纠正与提醒回执
 
 `SqliteGoalStore` schema 1.2 支持纠正 Pending 目标。宿主保留目标类型与创建时间，以

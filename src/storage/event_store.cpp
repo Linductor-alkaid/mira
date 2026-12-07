@@ -9,6 +9,7 @@
 #include <map>
 #include <mutex>
 #include <new>
+#include <set>
 #include <sstream>
 #include <unordered_map>
 
@@ -257,6 +258,7 @@ class MemoryEventStore::Impl final {
     std::vector<EventEnvelope> events;
     std::unordered_map<EventId, std::size_t, StrongIdHash<EventId>> by_id;
     std::map<SessionId, Partition> sessions;
+    std::map<std::string, std::set<EventSourceSession>> sources;
     std::unordered_map<TaskId, TaskSequence, StrongIdHash<TaskId>> next_task;
     DurableSequence durable_watermark = 0;
 
@@ -270,6 +272,10 @@ class MemoryEventStore::Impl final {
 
 Result<EventSlicePage> IEventStore::read_slice(const EventSliceQuery &) const {
     return error(ErrorCode::UnsupportedCapability, "event store does not support indexed reads");
+}
+
+Result<EventSourcePage> IEventStore::read_sources(const EventSourceQuery &) const {
+    return error(ErrorCode::UnsupportedCapability, "event store does not support source discovery");
 }
 
 MemoryEventStore::MemoryEventStore(std::size_t max_events)
@@ -310,6 +316,8 @@ Result<AppendReceipt> MemoryEventStore::append_stamped(const AppendRequest &requ
     event.timestamp = timestamp;
     event.timestamp_origin = origin;
     const auto index = impl_->events.size();
+    const EventSourceSession source{request.runtime_id, request.session_id};
+    bool new_source = false;
     try {
         event.payload = request.payload;
         event.integrity = digest_string(canonical(request));
@@ -324,11 +332,19 @@ Result<AppendReceipt> MemoryEventStore::append_stamped(const AppendRequest &requ
         partition.types[request.payload.type].push_back(index);
         partition.all.push_back(index);
         impl_->by_id.emplace(event.event_id, index);
+        new_source = impl_->sources[request.payload.type].insert(source).second;
         impl_->events.push_back(std::move(event));
         if (task_sequence)
             ++*task_sequence;
     } catch (const std::bad_alloc &) {
         impl_->by_id.erase(request.event_id);
+        const auto sources = impl_->sources.find(request.payload.type);
+        if (sources != impl_->sources.end()) {
+            if (new_source)
+                sources->second.erase(source);
+            if (sources->second.empty())
+                impl_->sources.erase(sources);
+        }
         const auto found = impl_->sessions.find(request.session_id);
         if (found != impl_->sessions.end()) {
             auto &partition = found->second;
@@ -467,6 +483,32 @@ Result<EventSlicePage> MemoryEventStore::read_slice(const EventSliceQuery &query
     if (!result.has_more)
         result.scanned_through = result.snapshot_through;
     return result;
+}
+
+Result<EventSourcePage> MemoryEventStore::read_sources(const EventSourceQuery &query) const {
+    if (query.event_type.empty() || query.limit == 0 || query.limit > 128 ||
+        (query.runtime && query.runtime->is_nil()) ||
+        (query.after && (query.after->runtime.is_nil() || query.after->session.is_nil() ||
+                         (query.runtime && *query.runtime != query.after->runtime))))
+        return error(ErrorCode::InvalidArgument, "invalid event source query");
+    const std::lock_guard lock(impl_->mutex);
+    const auto found = impl_->sources.find(query.event_type);
+    if (found == impl_->sources.end())
+        return EventSourcePage{};
+    const auto &sources = found->second;
+    auto next = query.after     ? sources.upper_bound(*query.after)
+                : query.runtime ? sources.lower_bound({*query.runtime, {}})
+                                : sources.begin();
+    const auto matches = [&] {
+        return next != sources.end() && (!query.runtime || next->runtime == *query.runtime);
+    };
+    EventSourcePage page;
+    while (matches() && page.sources.size() < query.limit) {
+        page.sources.push_back(*next);
+        ++next;
+    }
+    page.has_more = matches();
+    return page;
 }
 
 Result<StoreRecoveryReport> MemoryEventStore::recover(const RecoveryOptions &) {
@@ -690,6 +732,15 @@ Result<EventSlicePage> FileEventStore::read_slice(const EventSliceQuery &query) 
     if (impl_->read_only)
         return error(ErrorCode::DataLoss, "event store is read-only after recovery");
     return impl_->memory.read_slice(query);
+}
+
+Result<EventSourcePage> FileEventStore::read_sources(const EventSourceQuery &query) const {
+    if (auto loaded = ensure_loaded(); !loaded)
+        return loaded.error();
+    const std::lock_guard lock(impl_->mutex);
+    if (impl_->read_only)
+        return error(ErrorCode::DataLoss, "event store is read-only after recovery");
+    return impl_->memory.read_sources(query);
 }
 
 Result<StoreRecoveryReport> FileEventStore::recover(const RecoveryOptions &options) {

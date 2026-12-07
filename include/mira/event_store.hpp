@@ -119,6 +119,26 @@ struct EventSlicePage final {
     bool has_more = false;
 };
 
+struct EventSourceSession final {
+    RuntimeId runtime;
+    SessionId session;
+    friend constexpr auto operator<=>(const EventSourceSession &,
+                                      const EventSourceSession &) = default;
+};
+
+// Trusted host catalog. Authorize each source session before reading its events.
+struct EventSourceQuery final {
+    std::string event_type;
+    std::optional<RuntimeId> runtime = {};
+    std::optional<EventSourceSession> after = {};
+    std::size_t limit = 32; // 1 to 128.
+};
+
+struct EventSourcePage final {
+    std::vector<EventSourceSession> sources;
+    bool has_more = false; // Continue after the last returned source.
+};
+
 enum class RecoveryStatus : std::uint8_t { Clean, TailTruncated, ReadOnlyDiagnostic, DataLoss };
 
 struct StoreRecoveryReport final {
@@ -140,6 +160,7 @@ class IEventStore {
     virtual Result<EventPage> read(const EventQuery &) const = 0;
     // Optional indexed read. Older adapters report UnsupportedCapability.
     virtual Result<EventSlicePage> read_slice(const EventSliceQuery &) const;
+    virtual Result<EventSourcePage> read_sources(const EventSourceQuery &) const;
     virtual Result<StoreRecoveryReport> recover(const RecoveryOptions &) = 0;
     virtual Result<void> flush(Durability) = 0;
 };
@@ -155,6 +176,7 @@ class MemoryEventStore final : public IEventStore {
     Result<std::vector<AppendReceipt>> append_batch(std::span<const AppendRequest>) override;
     Result<EventPage> read(const EventQuery &) const override;
     Result<EventSlicePage> read_slice(const EventSliceQuery &) const override;
+    Result<EventSourcePage> read_sources(const EventSourceQuery &) const override;
     Result<StoreRecoveryReport> recover(const RecoveryOptions &) override;
     Result<void> flush(Durability) override;
     [[nodiscard]] std::size_t size() const noexcept;
@@ -180,6 +202,7 @@ class FileEventStore final : public IEventStore {
     Result<std::vector<AppendReceipt>> append_batch(std::span<const AppendRequest>) override;
     Result<EventPage> read(const EventQuery &) const override;
     Result<EventSlicePage> read_slice(const EventSliceQuery &) const override;
+    Result<EventSourcePage> read_sources(const EventSourceQuery &) const override;
     Result<StoreRecoveryReport> recover(const RecoveryOptions &) override;
     Result<void> flush(Durability) override;
     [[nodiscard]] const std::filesystem::path &root() const noexcept;

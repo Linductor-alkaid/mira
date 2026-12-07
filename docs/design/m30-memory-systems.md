@@ -226,6 +226,10 @@ M30-03 接纳来自已结算会话终答的一次性承诺。宿主解释承诺�
 处理成功后提交进度。Kairo 周期推进器由宿主持有，重开时由宿主提供原会话与一致的分类策略。
 见 [DEC-241](../decisions/DEC-241-consume-conversation-commitments-from-settlements.md)。
 
+承诺推进器也可从已载入的结算日志发现旧 Runtime 的会话，复用事件库按类型及 Runtime、会话
+建立的去重索引。发现位置只控制轮询顺序，写入进度仍保存在原会话游标。单个会话授权拒绝或
+处理失败时，其余会话可以继续推进。见 [DEC-242](../decisions/DEC-242-discover-conversation-commitment-sources.md)。
+
 M30-27 增加本地时分和星期计划，使用宿主提供的版本化时区规则计算 UTC。夏令时缺口
 跳过，回拨选较早时间。规则耗尽后保留已登记回执，宿主换版可恢复下一次触发。
 

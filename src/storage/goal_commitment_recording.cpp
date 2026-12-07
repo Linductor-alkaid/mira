@@ -434,17 +434,15 @@ Result<GoalCommitmentPage> advance_conversation_commitments(
 }
 
 struct GoalCommitmentPoller::State final {
-    State(SqliteGoalStore &destination, IEventStore &source, SessionId source_session,
-          GoalCommitmentBinding mapping, GoalCommitmentAuthorizer access,
-          GoalCommitmentClassifier classifier, GoalCommitmentObserver observer, std::size_t limit)
+    State(SqliteGoalStore &destination, IEventStore &source,
+          std::optional<SessionId> source_session, GoalCommitmentBinding mapping,
+          GoalCommitmentAuthorizer access, GoalCommitmentClassifier classifier,
+          GoalCommitmentObserver observer, GoalCommitmentPollerOptions config)
         : goals(destination), events(source), session(source_session), binding(mapping),
           authorize(std::move(access)), classify(std::move(classifier)),
-          observe(std::move(observer)), page_limit(limit) {}
+          observe(std::move(observer)), options(config) {}
 
-    void tick(OperationContext operation) {
-        operation.session = session;
-        const auto page = advance_conversation_commitments(goals, events, binding, operation,
-                                                           authorize, classify, page_limit);
+    void report(const Result<GoalCommitmentPage> &page) {
         if (!page) {
             const std::lock_guard lock(mutex);
             ++failures;
@@ -454,14 +452,69 @@ struct GoalCommitmentPoller::State final {
             observe(page);
     }
 
+    void advance(EventSourceSession source, OperationContext operation) {
+        operation.session = source.session;
+        operation.operation = OperationId::generate();
+        report(advance_conversation_commitments(goals, events, {source.runtime, binding.owner},
+                                                operation, authorize, classify,
+                                                options.page_limit));
+    }
+
+    void tick(const OperationContext &operation) {
+        if (session) {
+            advance({binding.runtime, *session}, operation);
+            return;
+        }
+        if (const auto active = check_operation(operation); !active) {
+            report(active.error());
+            return;
+        }
+        EventSourceQuery query{"ConversationSettled", {}, after, options.source_limit};
+        if (!binding.runtime.is_nil())
+            query.runtime = binding.runtime;
+        const auto found = events.read_sources(query);
+        if (!found) {
+            report(found.error());
+            return;
+        }
+        const auto &page = found.value();
+        if (page.sources.size() > query.limit || (page.has_more && page.sources.empty())) {
+            report(commitment_error(ErrorCode::DataLoss, "invalid commitment source page"));
+            return;
+        }
+        auto previous = after;
+        for (const auto &source : page.sources) {
+            if (source.runtime.is_nil() || source.session.is_nil() ||
+                (query.runtime && source.runtime != *query.runtime) ||
+                (previous && source <= *previous)) {
+                report(commitment_error(ErrorCode::DataLoss, "invalid commitment source entry"));
+                return;
+            }
+            previous = source;
+        }
+        for (const auto &source : page.sources) {
+            if (const auto active = check_operation(operation); !active) {
+                report(active.error());
+                return;
+            }
+            // Advance the discovery position even if this source is denied or fails. Its
+            // durable per-session cursor remains responsible for retrying the same events.
+            after = source;
+            advance(source, operation);
+        }
+        if (!page.has_more)
+            after.reset();
+    }
+
     SqliteGoalStore &goals;
     IEventStore &events;
-    const SessionId session;
+    const std::optional<SessionId> session;
     const GoalCommitmentBinding binding;
     const GoalCommitmentAuthorizer authorize;
     const GoalCommitmentClassifier classify;
     const GoalCommitmentObserver observe;
-    const std::size_t page_limit;
+    const GoalCommitmentPollerOptions options;
+    std::optional<EventSourceSession> after;
     std::mutex mutex;
     std::size_t failures = 0;
     std::optional<Error> last_error;
@@ -477,12 +530,33 @@ GoalCommitmentPoller::start(kairo::Executor &executor, SqliteGoalStore &goals, I
                             SessionId session, GoalCommitmentBinding binding,
                             GoalCommitmentAuthorizer authorize, GoalCommitmentClassifier classify,
                             GoalCommitmentObserver observe, GoalCommitmentPollerOptions options) {
-    if (!valid_consumer(binding, session, authorize, classify, options.page_limit))
+    return start_impl(executor, goals, events, session, binding, std::move(authorize),
+                      std::move(classify), std::move(observe), options);
+}
+
+Result<std::unique_ptr<GoalCommitmentPoller>> GoalCommitmentPoller::start_discovering(
+    kairo::Executor &executor, SqliteGoalStore &goals, IEventStore &events,
+    GoalCommitmentBinding binding, GoalCommitmentAuthorizer authorize,
+    GoalCommitmentClassifier classify, GoalCommitmentObserver observe,
+    GoalCommitmentPollerOptions options) {
+    return start_impl(executor, goals, events, std::nullopt, binding, std::move(authorize),
+                      std::move(classify), std::move(observe), options);
+}
+
+Result<std::unique_ptr<GoalCommitmentPoller>>
+GoalCommitmentPoller::start_impl(kairo::Executor &executor, SqliteGoalStore &goals,
+                                 IEventStore &events, std::optional<SessionId> session,
+                                 GoalCommitmentBinding binding, GoalCommitmentAuthorizer authorize,
+                                 GoalCommitmentClassifier classify, GoalCommitmentObserver observe,
+                                 GoalCommitmentPollerOptions options) {
+    if ((session && (session->is_nil() || binding.runtime.is_nil())) ||
+        binding.owner.tenant.is_nil() || binding.owner.user.is_nil() || !authorize || !classify ||
+        options.page_limit == 0 || options.page_limit > 32 || options.source_limit == 0 ||
+        options.source_limit > 32)
         return commitment_error(ErrorCode::InvalidArgument,
                                 "invalid commitment poller configuration");
-    auto state =
-        std::make_shared<State>(goals, events, session, binding, std::move(authorize),
-                                std::move(classify), std::move(observe), options.page_limit);
+    auto state = std::make_shared<State>(goals, events, session, binding, std::move(authorize),
+                                         std::move(classify), std::move(observe), options);
     auto timer = memory_recording_detail::PeriodicRecoveryTimer::start(
         executor, options.interval, options.scan_timeout, kCommitmentRecoveryDomain,
         [weak = std::weak_ptr<State>{state}](const OperationContext &operation) {

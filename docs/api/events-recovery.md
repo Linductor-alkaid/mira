@@ -63,6 +63,14 @@ auto page = event_store.read_slice(query);
 默认返回 UnsupportedCapability，消费者与库需按新头重新编译。参见
 [DEC-121](../decisions/DEC-121-indexed-event-slices.md)。
 
+### 查询事件来源会话
+
+`IEventStore::read_sources(EventSourceQuery)` 供可信宿主按精确事件类型查询来源。每页最多
+128 个去重的 Runtime、Session 对，并按这两个字段排序。可指定 Runtime 过滤，再将上页最后
+一对作为 `after`。目录随写入变化，周期消费者到末尾后从头开始。MemoryEventStore 维护索引，
+FileEventStore 载入旧日志时重建索引。宿主读取具体会话事件前仍需检查当前授权。旧适配器默认
+返回 UnsupportedCapability。参见 [DEC-242](../decisions/DEC-242-discover-conversation-commitment-sources.md)。
+
 ## artifact_store.hpp
 
 大体积载荷（截图、原始模型响应）不进事件流：`ArtifactDescriptor`（含

@@ -925,6 +925,12 @@ target_link_libraries(mira_m30_conversation_index_lexical_test PRIVATE Mira::sql
 target_link_libraries(mira_m30_social_erasure_recovery_test PRIVATE Mira::sqlite3)
 target_link_libraries(mira_m30_goal_store_test PRIVATE Mira::sqlite3)
 target_link_libraries(mira_m30_goal_commitment_consumer_test PRIVATE Mira::sqlite3)
+add_test(NAME mira_m30_goal_commitment_kill_matrix
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m1/journal_kill_matrix.py"
+        --probe $<TARGET_FILE:mira_m30_goal_commitment_consumer_test>
+        --root "${CMAKE_CURRENT_BINARY_DIR}/goal-commitment-kill-matrix"
+        --stages discover-sessions --reopen-stages discover-sessions)
+set_tests_properties(mira_m30_goal_commitment_kill_matrix PROPERTIES LABELS "contract;m30;replay" TIMEOUT 90)
 target_link_libraries(mira_m30_goal_occurrence_store_test PRIVATE Mira::sqlite3)
 target_link_libraries(mira_m30_record_erasure_test PRIVATE Mira::sqlite3)
 mira_add_test(mira_m30_recording_batch_test m30/m30_recording_batch_test.cpp "contract;m30")

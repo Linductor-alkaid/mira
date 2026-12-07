@@ -4,7 +4,9 @@
 
 #include <mira/goal_commitment_recording.hpp>
 
+#include <atomic>
 #include <exception>
+#include <fstream>
 #include <future>
 #include <iostream>
 
@@ -196,14 +198,148 @@ int poller_records_on_executor_and_drains() {
     MIRA_CHECK(received.get().owner == binding.owner);
     MIRA_CHECK(poller.value()->close());
     const auto status = poller.value()->status();
-    MIRA_CHECK(!status.running && status.scans > 0 && status.failures == 0 &&
-               status.executor_failures == 0);
+    MIRA_CHECK(!status.running && status.scans > 0 && status.executor_failures == 0);
+    MIRA_CHECK(status.failures == 0 ||
+               (status.last_error && status.last_error->code == ErrorCode::Cancelled));
     MIRA_CHECK(destination.store->close());
     return 0;
 }
+constexpr Id128 probe_id(std::uint8_t value) { return Id128{Id128::Bytes{value}}; }
+constexpr EventSourceSession kFirstSource{RuntimeId{probe_id(1)}, SessionId{probe_id(3)}};
+constexpr EventSourceSession kSecondSource{RuntimeId{probe_id(2)}, SessionId{probe_id(4)}};
+constexpr GoalOwner kProbeOwner{TenantId{probe_id(5)}, UserId{probe_id(6)}};
+
+int write_discovery_probe(const std::filesystem::path &root, std::string_view stage) {
+    std::filesystem::create_directories(root);
+    auto events = std::make_shared<FileEventStore>(root / "events");
+    ConversationFixture conversation;
+    conversation.runtime_ = kFirstSource.runtime;
+    conversation.spec_.session_id = kFirstSource.session;
+    MIRA_CHECK(settle(conversation, events, TaskId::generate(), std::string(kOneShot)));
+    MIRA_CHECK(settle(conversation, events, TaskId::generate(), std::string(kOrdinary)));
+    conversation.runtime_ = kSecondSource.runtime;
+    conversation.spec_.session_id = kSecondSource.session;
+    MIRA_CHECK(settle(conversation, events, TaskId::generate(), std::string(kOneShot)));
+    MIRA_CHECK(events->flush(Durability::ProcessCrash));
+    std::ofstream ready(root / "kill-ready", std::ios::binary);
+    ready << stage << '\n';
+    ready.close();
+    MIRA_CHECK(ready);
+    (void)std::cin.get();
+    return 1;
+}
+
+int verify_discovery_probe(const std::filesystem::path &root, bool reopened) {
+    FileEventStore events(root / "events");
+    EventSourceQuery query{"ConversationSettled", {}, {}, 1};
+    const auto first = events.read_sources(query);
+    MIRA_CHECK(first && first.value().has_more &&
+               first.value().sources == std::vector{kFirstSource});
+    query.after = first.value().sources.back();
+    const auto next = events.read_sources(query);
+    MIRA_CHECK(next && !next.value().has_more &&
+               next.value().sources == std::vector{kSecondSource});
+    query.after.reset();
+    query.runtime = kFirstSource.runtime;
+    const auto filtered = events.read_sources(query);
+    MIRA_CHECK(filtered && !filtered.value().has_more &&
+               filtered.value().sources == std::vector{kFirstSource});
+
+    ConversationFixture host;
+    SqliteGoalStoreOptions storage;
+    storage.path = root / "goals.db";
+    auto opened = SqliteGoalStore::open(host.executor_, storage);
+    MIRA_CHECK(opened);
+    auto goals = std::move(opened).value();
+    std::atomic<bool> allow_first{reopened};
+    std::atomic<bool> classified_while_denied{false};
+    std::size_t calls = 0;
+    std::size_t first_writes = 0;
+    std::size_t second_writes = 0;
+    std::size_t empty_pages = 0;
+    std::promise<void> first_denied;
+    std::promise<void> second_saved;
+    std::promise<void> complete;
+    auto denial = first_denied.get_future();
+    auto second = second_saved.get_future();
+    auto done = complete.get_future();
+    bool saw_denial = false;
+    bool done_signalled = false;
+    // Only the timer callback mutates the counters and latches. Read the
+    // counters on the host thread after the poller has been drained.
+    const auto authorize = [&](const auto &binding, const auto &operation) {
+        const EventSourceSession source{binding.runtime, operation.session};
+        return binding.owner == kProbeOwner &&
+               (source == kSecondSource || (source == kFirstSource && allow_first.load()));
+    };
+    const auto classify = [&](const auto &answer,
+                              const auto &operation) -> Result<GoalCommitmentClassification> {
+        ++calls;
+        if (operation.session == kFirstSource.session && !allow_first.load())
+            classified_while_denied = true;
+        GoalCommitmentClassification result;
+        if (answer.text == kOneShot)
+            result.goals.push_back({{std::string(answer.text), answer.recorded_at + 24h, {}}});
+        return result;
+    };
+    const auto observe = [&](const auto &page) {
+        if (!page) {
+            if (!saw_denial && page.error().code == ErrorCode::PermissionDenied) {
+                saw_denial = true;
+                first_denied.set_value();
+            }
+            return;
+        }
+        if (page.value().goals.empty()) {
+            ++empty_pages;
+        } else if (!allow_first.load()) {
+            if (++second_writes == 1)
+                second_saved.set_value();
+        } else {
+            ++first_writes;
+        }
+        if (!done_signalled && (reopened ? empty_pages >= 2 : first_writes == 1 && calls == 3)) {
+            done_signalled = true;
+            complete.set_value();
+        }
+    };
+    auto poller =
+        GoalCommitmentPoller::start_discovering(host.executor_, *goals, events, {{}, kProbeOwner},
+                                                authorize, classify, observe, {5ms, 2s, 1, 2});
+    MIRA_CHECK(poller);
+    if (!reopened) {
+        MIRA_CHECK(denial.wait_for(4s) == std::future_status::ready);
+        MIRA_CHECK(second.wait_for(4s) == std::future_status::ready);
+        allow_first = true;
+    }
+    MIRA_CHECK(done.wait_for(4s) == std::future_status::ready);
+    MIRA_CHECK(poller.value()->close());
+    MIRA_CHECK(!classified_while_denied);
+    MIRA_CHECK(reopened ? calls == 0 : calls == 3 && first_writes == 1 && second_writes == 1);
+    const auto records = goals->list({kProbeOwner, GoalState::Pending, 4, {}});
+    MIRA_CHECK(records && records.value().records.size() == 2);
+    const auto &rows = records.value().records;
+    MIRA_CHECK(rows[0].definition && rows[1].definition && rows[0].definition->title == kOneShot &&
+               rows[1].definition->title == kOneShot &&
+               rows[0].definition->source_event != rows[1].definition->source_event);
+    MIRA_CHECK(goals->close());
+    return 0;
+}
+
 } // namespace
 
-int main() try {
+int main(int argc, char **argv) try {
+    if (argc == 4) {
+        const std::string_view mode{argv[1]};
+        const std::filesystem::path root{argv[2]};
+        const std::string_view stage{argv[3]};
+        MIRA_CHECK(stage == "discover-sessions");
+        if (mode == "write-kill")
+            return write_discovery_probe(root, stage);
+        MIRA_CHECK(mode == "verify" || mode == "verify-reopened");
+        return verify_discovery_probe(root, mode == "verify-reopened");
+    }
+    MIRA_CHECK(argc == 1);
     if (const auto result = consumes_commits_and_reopens_pages(); result != 0)
         return result;
     return poller_records_on_executor_and_drains();

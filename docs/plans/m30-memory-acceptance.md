@@ -51,7 +51,7 @@
 | 社交目录、属性、关系及联合擦除 | M30-13 汇总 M30-18～21 | [身份、属性、双端关系与配对擦除](#history-social-foundation) |
 | 世界事实及重新观察 | M30-14 汇总 M30-22 / M30-23，M30-03 接通验证事件写入，M30-38 接通消费与续跑 | [结构化事实、时间和导航重新观察](#history-world)、[验证事实写入](#history-verified-world-recording)、[世界记忆事件分页](#history-durable-world-fact-pages)、[独立进程恢复](#history-world-fact-process-crash)、[跨任务消费](#history-world-fact-session-consumption)、[周期入库](#history-periodic-world-fact-consumption)、[参考宿主联验](#history-host-memory-recovery-composition) |
 | 目标持久层 | M30-15 汇总 M30-24～28，兑现证据来自 M30-46，M30-03 接纳终答承诺及重复计划 | [目标和计划存储、授权、纠正及提醒回执](#history-goals)、[派发与兑现](#history-goal-dispatch)、[终答承诺接纳](#history-evidenced-commitments)、[批量接纳](#history-batched-commitments)、[终答重复计划](#history-recurring-commitment) |
-| 结算后自动记录承诺 | M30-38 已交付会话消费 | [终答分页、周期入库与重试](#history-conversation-commitment-consumption) |
+| 结算后自动记录承诺 | M30-38 已交付会话消费及来源发现 | [终答分页、周期入库与重试](#history-conversation-commitment-consumption)、[跨进程发现及恢复](#history-conversation-commitment-discovery) |
 | 技能目录、带版本的恢复经验与提示 | M30-16 汇总 M30-29～34，M30-03 接通技能提示候选报告，M30-38 接通来源分页、跨会话发现与周期恢复 | [技能发布、撤回、版本、授予范围及故障续办](#history-skills)、[技能提示候选报告](#history-skill-hint-candidate-report)、[技能提示来源验收](#history-durable-skill-hint-source)、[技能来源分页验收](#history-durable-skill-hint-pages)、[技能会话发现验收](#history-skill-hint-session-discovery)、[技能周期恢复验收](#history-periodic-skill-hint-recovery) |
 | 社交来源账号与消息归因、自动提及、候选写入 | M30-35 / M30-40～42，M30-03 与 M30-36 的已交付部分 | [来源账号、消息证据和正文提及](#history-social-recording)、[属性](#history-social-attributes)、[有向关系](#history-social-relations)、[前序指代双证据](#history-social-references) |
 | 到期派发与已确认事实恢复 | M30-43～52，M30-37 的已交付部分 | [待派发、重复计划、兑现、只读对账、准入和完成证据](#history-goal-dispatch)、[一次性目标协调层派发](#history-coordinated-goal-dispatch)、[重复计划协调层派发](#history-coordinated-recurring-dispatch)、[持久结果兑现](#history-coordinated-goal-completion-recovery)、[在途任务评估](#history-inflight-goal-recovery-evaluation)、[未决副作用核验](#history-inflight-goal-recovery-verification)、[核验后续跑与兑现](#history-inflight-goal-continuation)、[周期自动续跑](#history-inflight-goal-automatic-recovery) |
@@ -1321,6 +1321,38 @@ cmake --build build/debug --target format-check docs-check architecture-check pl
 ```
 
 生产宿主调度、真实环境授权及六类统一派发由 Mira Maintainers 与宿主集成者在接入后按第 3 节补跑。
+
+<a id="history-conversation-commitment-discovery"></a>
+
+### 2026-12-07 跨进程发现会话并恢复承诺入库
+
+以 `9ac1ccf` 加本增量验证 M30-38。写入进程在两个 Runtime 的两个会话产生三条真实
+`ConversationSettled`，确认事件持久化后被强制终止。恢复进程按类型分页发现两个会话，
+同时验证去重和 Runtime 过滤。一个会话暂缺授权时，另一个会话成功写入承诺。授权恢复后，
+剩余终答全部处理。第三个进程重建索引，读取两条目标并验证分类器未再次执行。
+依据 [DEC-242](../decisions/DEC-242-discover-conversation-commitment-sources.md)。
+
+```bash
+cmake --build build/debug -j 10
+ctest --test-dir build/debug -j 8 --output-on-failure
+ctest --test-dir build/debug --output-on-failure --repeat until-fail:5 \
+  -R '^mira_(event_durability_test|file_event_time_test|m30_(event_slices_test|goal_commitment_consumer_test|goal_commitment_kill_matrix))$'
+clang-tidy -p build/debug --warnings-as-errors='*' src/storage/event_store.cpp \
+  src/storage/goal_commitment_recording.cpp tests/m30/m30_goal_commitment_consumer_test.cpp
+cmake --build build/debug --target format-check docs-check sbom-check \
+  platform-boundary-check architecture-check
+git diff --check
+```
+
+Linux Debug 全量通过 **231/231**，包含独立进程强制终止、恢复及再重开。五项定向测试各连续
+通过 **5/5**。修改的编译单元通过严格 clang-tidy，格式、文档、SBOM、平台边界和架构检查均
+通过。日志位于 `/tmp/mira-m30-commitment-discovery-*.log`。
+
+| 待验证 | 负责人及补跑条件 |
+| --- | --- |
+| 生产分类器与六类默认接线 | Mira Maintainers 与宿主集成者接入真实模型、时间解释和生产授权后，按 M30-38 联验普通交互与重启消费 |
+| 写入成功后、游标提交前发生目标状态变化 | Mira Maintainers 明确旧定义冲突的宿主处置后，补跑同会话后续结算和擦除屏障 |
+| Windows、Android、sanitizer 矩阵及远端 CI | Mira Maintainers 在对应环境按第 3 节补跑 |
 
 <a id="history-conversation-commitment-consumption"></a>
 
