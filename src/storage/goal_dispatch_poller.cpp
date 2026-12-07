@@ -158,6 +158,22 @@ struct GoalDispatchPoller::State final : std::enable_shared_from_this<State> {
                 return GoalDueCursor{*goal.definition->due_at, goal.key.id};
             },
             [&](const GoalRecord &goal) {
+                if (options.before_prepare) {
+                    const auto existing = store->read_dispatch(goal.key);
+                    if (!existing) {
+                        report_failure(report, existing.error());
+                        return;
+                    }
+                    if (!existing.value()) {
+                        const auto allowed = options.before_prepare(goal, context);
+                        if (!allowed) {
+                            report_failure(report, allowed.error());
+                            return;
+                        }
+                    }
+                    if (!ready(context, report))
+                        return;
+                }
                 handoff(
                     store->prepare_dispatch_attempt(goal.key, goal.revision, dispatch_now()),
                     context, report,

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <mira/security.hpp>
 #include <mira/sqlite_goal_store.hpp>
 
 #include <chrono>
@@ -8,6 +9,9 @@
 #include <optional>
 
 namespace mira {
+
+class InteractionCoordinator;
+class MiraRuntime;
 
 struct OperationContext;
 
@@ -32,6 +36,9 @@ struct GoalDispatchPollerOptions final {
     GoalCompletionPublisher publish_completion = {};
     GoalDispatchReconciler reconcile_submission = {};
     RecurringGoalDispatchReconciler reconcile_recurring_submission = {};
+    // Checked before preparing a new identity, not when reconciling an existing one.
+    // An error leaves the current goal untouched so a later scan can try it.
+    std::function<Result<void>(const GoalRecord &, const OperationContext &)> before_prepare = {};
 };
 
 struct GoalDispatchPollerStatus final {
@@ -71,5 +78,23 @@ class GoalDispatchPoller final {
     explicit GoalDispatchPoller(std::shared_ptr<State> state);
     std::shared_ptr<State> state_;
 };
+
+// The provider supplies the current standing authorization for the bound owner.
+// The caller binds an already-open session and keeps the Runtime and coordinator
+// alive until the poller closes. Use the same trusted event store as the coordinator.
+using GoalDispatchPrincipalProvider =
+    std::function<Result<PrincipalContext>(const OperationContext &)>;
+
+struct CoordinatedGoalDispatchOptions final {
+    std::chrono::milliseconds interval{1000};
+    std::chrono::milliseconds scan_timeout{5000};
+    std::size_t page_size = 32;
+};
+
+[[nodiscard]] Result<std::unique_ptr<GoalDispatchPoller>>
+start_coordinated_goal_dispatch(kairo::Executor &, std::shared_ptr<SqliteGoalStore>, GoalOwner,
+                                MiraRuntime &, InteractionCoordinator &, SessionId,
+                                std::shared_ptr<IEventStore>, GoalDispatchPrincipalProvider,
+                                CoordinatedGoalDispatchOptions = {});
 
 } // namespace mira

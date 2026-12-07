@@ -267,6 +267,7 @@ add_library(mira_state_store
     src/storage/sqlite_goal_dispatch.cpp
     src/storage/sqlite_goal_occurrence.cpp
     src/storage/goal_dispatch_poller.cpp
+    src/storage/coordinated_goal_dispatch.cpp
     src/storage/sqlite_goal_calendar.cpp
 )
 add_library(Mira::state_store ALIAS mira_state_store)
