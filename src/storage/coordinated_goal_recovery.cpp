@@ -1,7 +1,10 @@
+#include "coordinated_goal_admission.hpp"
+
 #include <mira/coordinated_goal_recovery.hpp>
 
 #include <mira/interaction_coordinator.hpp>
 
+#include <algorithm>
 #include <limits>
 #include <utility>
 
@@ -41,18 +44,34 @@ Result<GoalDispatchReceipt> current_dispatch(const CoordinatedGoalRecoveryHost &
     return *dispatch.value();
 }
 
+Result<PrincipalContext> recovery_principal(const GoalOwner &owner,
+                                            const GoalDispatchPrincipalProvider &authorize,
+                                            const OperationContext &operation) {
+    if (auto ready = active(operation); !ready)
+        return ready.error();
+    auto principal = authorize(operation);
+    if (!principal)
+        return principal.error();
+    if (principal.value().tenant_id != owner.tenant || principal.value().user_id != owner.user)
+        return recovery_error(ErrorCode::PermissionDenied, "goal recovery owner disagrees");
+    return principal;
+}
+
+OperationId continuation_operation(const GoalDispatchKey &source, SessionId target) {
+    const auto digest = digest_string("mira.goal.continuation.v1:" + source.operation.to_string() +
+                                      ':' + target.to_string());
+    Id128::Bytes bytes{};
+    std::copy_n(digest.bytes.begin(), bytes.size(), bytes.begin());
+    return OperationId{Id128{bytes}};
+}
+
 Result<void> confirm_recovery(const CoordinatedGoalRecoveryHost &host,
                               const GoalDispatchReceipt &dispatch,
                               const GoalDispatchPrincipalProvider &authorize,
                               const OperationContext &operation) {
-    if (auto ready = active(operation); !ready)
-        return ready.error();
-    const auto principal = authorize(operation);
+    const auto principal = recovery_principal(dispatch.key.goal.owner, authorize, operation);
     if (!principal)
         return principal.error();
-    const auto &owner = dispatch.key.goal.owner;
-    if (principal.value().tenant_id != owner.tenant || principal.value().user_id != owner.user)
-        return recovery_error(ErrorCode::PermissionDenied, "goal recovery owner disagrees");
     const auto admission = host.coordinator.lookup_task_admission(
         principal.value(), dispatch.key.operation, operation);
     if (!admission)
@@ -301,6 +320,105 @@ Result<CoordinatedGoalRecoveryReport> verify_coordinated_goal_recovery(
     return report;
 } catch (...) {
     return recovery_error(ErrorCode::Internal, "goal recovery verification failed");
+}
+
+Result<CoordinatedGoalContinuation>
+continue_coordinated_goal_recovery(const CoordinatedGoalRecoveryHost &host,
+                                   const GoalDispatchKey &key, SessionId target,
+                                   const GoalDispatchPrincipalProvider &authorize,
+                                   const OperationContext &operation, RecoveryPolicy policy) try {
+    if (target.is_nil() || !authorize || !operation.deadline)
+        return recovery_error(ErrorCode::InvalidArgument,
+                              "goal continuation needs a session, authorization and deadline");
+    if (auto ready = active(operation); !ready)
+        return ready.error();
+    const auto dispatch = current_dispatch(host, key);
+    if (!dispatch)
+        return dispatch.error();
+    const auto &original = *dispatch.value().submission;
+    auto source = operation;
+    source.operation = key.operation;
+    source.session = original.session;
+    source.task = original.task;
+    if (auto confirmed = confirm_recovery(host, dispatch.value(), authorize, source); !confirmed)
+        return confirmed.error();
+
+    RecoveryPlanner planner(host.events, host.checkpoints, policy);
+    auto recovered = planner.plan(source.task, source.session, Timestamp::now(), source);
+    if (!recovered)
+        return recovered.error();
+    const auto &outcome = recovered.value();
+    if (outcome.stats.malformed != 0)
+        return recovery_error(ErrorCode::DataLoss, "goal continuation history is malformed");
+    if (outcome.action != RecoveryAction::ResumeObserving || !outcome.checkpoint ||
+        !outcome.pending_side_effects.empty() || outcome.checkpoint->verification_pending ||
+        outcome.checkpoint->recovery_verification_sequence == 0 ||
+        outcome.checkpoint->recovery_verification_sequence != outcome.durable_sequence)
+        return recovery_error(ErrorCode::InvalidState,
+                              "goal continuation needs current verification");
+
+    auto next = operation;
+    next.operation = continuation_operation(key, target);
+    next.session = target;
+    next.task = {};
+    next.task_epoch = 0;
+    const auto principal = recovery_principal(key.goal.owner, authorize, next);
+    if (!principal)
+        return principal.error();
+    const auto session = host.runtime.session_snapshot(target);
+    if (!session)
+        return session.error();
+    if (session.value().principal.tenant_id != key.goal.owner.tenant ||
+        session.value().principal.user_id != key.goal.owner.user)
+        return recovery_error(ErrorCode::PermissionDenied,
+                              "goal continuation session owner disagrees");
+    if (session.value().state != SessionState::Autonomous)
+        return recovery_error(ErrorCode::InvalidState,
+                              "goal continuation session is not autonomous");
+
+    const auto existing =
+        host.coordinator.lookup_task_admission(principal.value(), next.operation, next);
+    if (!existing)
+        return existing.error();
+    GoalDispatchSubmission submission;
+    if (existing.value()) {
+        const auto &admission = *existing.value();
+        if (admission.session != target)
+            return recovery_error(ErrorCode::InvalidState, "goal continuation admission disagrees");
+        submission = {admission.session, admission.task,
+                      std::chrono::floor<std::chrono::milliseconds>(admission.admitted_at)};
+    } else {
+        const auto goal = host.goals.read(key.goal);
+        if (!goal)
+            return goal.error();
+        if (!goal.value() || goal.value()->revision != key.revision ||
+            goal.value()->state != GoalState::Pending || !goal.value()->definition)
+            return recovery_error(ErrorCode::InvalidState, "goal changed before continuation");
+        TaskSpec spec{goal.value()->definition->title, {}, next.operation};
+        for (const auto &constraint : outcome.checkpoint->constraints)
+            spec.user_constraints.push_back(constraint.requirement);
+        auto submitted = storage::submit_coordinated_goal_task(
+            host.runtime, host.coordinator, target, principal.value(), std::move(spec), next);
+        if (!submitted)
+            return submitted.error();
+        submission = submitted.value();
+    }
+    if (auto confirmed = confirm_current_dispatch(host, dispatch.value(), authorize, source);
+        !confirmed)
+        return confirmed.error();
+    const auto current = planner.plan(source.task, source.session, Timestamp::now(), source);
+    if (!current)
+        return current.error();
+    if (!same_projection(outcome, current.value()))
+        return recovery_error(ErrorCode::InvalidState, "goal task changed during continuation");
+    auto continued =
+        host.goals.record_dispatch_continuation(dispatch.value(), next.operation, submission);
+    if (!continued)
+        return continued.error();
+    return CoordinatedGoalContinuation{std::move(continued).value(),
+                                       std::move(*recovered.value().checkpoint)};
+} catch (...) {
+    return recovery_error(ErrorCode::Internal, "goal continuation failed");
 }
 
 } // namespace mira

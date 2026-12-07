@@ -28,6 +28,7 @@ struct Host final {
     std::shared_ptr<SqliteGoalStore> goals;
     RuntimeId runtime_id;
     SessionId session;
+    std::filesystem::path goal_store_path;
 
     Result<void> open(const std::filesystem::path &root) {
         principal.tenant_id = TenantId{fixture_id(1)};
@@ -36,7 +37,8 @@ struct Host final {
         const auto recovered = events->recover({});
         if (!recovered)
             return recovered.error();
-        auto store = SqliteGoalStore::open(fixture.executor_, {.path = root / "goals.db"});
+        goal_store_path = root / "goals.db";
+        auto store = SqliteGoalStore::open(fixture.executor_, {.path = goal_store_path});
         if (!store)
             return store.error();
         goals = std::move(store).value();
@@ -128,6 +130,11 @@ int write_boundary(Host &host, const std::filesystem::path &root, std::string_vi
                         append("TaskGoalSet", R"({"statement":"Deliver the archive"})");
                     if (!goal)
                         return goal.error();
+                    const auto constraint = append(
+                        "TaskConstraintAdded",
+                        R"({"key":"archive","requirement":"Keep the original archive","safety":false})");
+                    if (!constraint)
+                        return constraint.error();
                     auto context = make_control_context();
                     context.deadline = context.started_at.monotonic + 3s;
                     RecoveryPlanner planner(*host.events, *checkpoints.value());
@@ -260,6 +267,63 @@ int verify_pending_effects(Host &host, const CoordinatedGoalRecoveryHost &servic
     return 0;
 }
 
+int continue_and_complete(Host &host, const CoordinatedGoalRecoveryHost &services,
+                          const GoalDispatchReceipt &original, SessionSequence witness) {
+    const auto authorize = [&](const auto &) { return host.principal; };
+    const auto continued = host.fixture.executor_
+                               .submit_auto([&] {
+                                   auto context = make_control_context();
+                                   context.deadline = context.started_at.monotonic + 3s;
+                                   return continue_coordinated_goal_recovery(
+                                       services, original.key, host.session, authorize, context);
+                               })
+                               .get();
+    if (!continued)
+        std::cerr << continued.error().safe_message << '\n';
+    MIRA_CHECK(continued && continued.value().dispatch.submission);
+    const auto &next = continued.value().dispatch;
+    const auto &source = continued.value().source_checkpoint;
+    MIRA_CHECK(next.key.goal == original.key.goal && next.key.revision == original.key.revision &&
+               next.key.operation != original.key.operation);
+    MIRA_CHECK(source.task_id == original.submission->task &&
+               source.recovery_verification_sequence == witness);
+    MIRA_CHECK(next.submission->session == host.session &&
+               next.submission->task != original.submission->task);
+    const auto snapshot = host.fixture.runtime_->task_snapshot(next.submission->task);
+    MIRA_CHECK(snapshot && snapshot.value().state == TaskState::Idle &&
+               snapshot.value().admission_operation == next.key.operation &&
+               snapshot.value().user_constraints ==
+                   std::vector<std::string>{"Keep the original archive"});
+    const auto admission = host.fixture.coordinator_->lookup_task_admission(
+        host.principal, next.key.operation, make_control_context());
+    MIRA_CHECK(admission && admission.value() && admission.value()->task == next.submission->task);
+
+    const auto completion =
+        host.fixture.runtime_->complete_task(next.submission->task, {TaskState::Completed, {}});
+    MIRA_CHECK(completion);
+    const auto applied = completion.value().outcome(3s);
+    MIRA_CHECK(applied && applied.value().status == SettlementStatus::Applied);
+    return 0;
+}
+
+int fulfill_continuation(Host &host) {
+    const auto expected = host.goals->read_dispatch(host.key());
+    MIRA_CHECK(expected && expected.value() && expected.value()->submission);
+    MIRA_CHECK(host.goals->close());
+    host.goals.reset();
+    auto reopened = SqliteGoalStore::open(host.fixture.executor_, {.path = host.goal_store_path});
+    MIRA_CHECK(reopened);
+    host.goals = std::move(reopened).value();
+    auto poller = host.start([&](const auto &) { return host.principal; }, {.interval = 10ms});
+    MIRA_CHECK(poller && host.wait_for([&] { return poller.value()->status().fulfilled == 1; }));
+    MIRA_CHECK(poller.value()->close() && poller.value()->status().submitted == 0);
+    const auto dispatch = host.goals->read_dispatch(host.key());
+    MIRA_CHECK(dispatch && dispatch.value() == expected.value());
+    const auto goal = host.goals->read(host.key());
+    MIRA_CHECK(goal && goal.value() && goal.value()->state == GoalState::Fulfilled);
+    return 0;
+}
+
 int verify_task_history(Host &host, const std::filesystem::path &root,
                         const GoalDispatchReceipt &original, std::string_view stage,
                         bool reopened = false) {
@@ -298,6 +362,10 @@ int verify_task_history(Host &host, const std::filesystem::path &root,
                    projection.current_observation->sequence);
         MIRA_CHECK(!projection.verification_pending &&
                    report.recovery.pending_side_effects.empty());
+        if (const int result = continue_and_complete(host, services, original,
+                                                     projection.recovery_verification_sequence);
+            result != 0)
+            return result;
     } else if (stage == "before-result") {
         MIRA_CHECK(report.recovery.action == RecoveryAction::NoState && !report.observation);
     } else {
@@ -311,6 +379,16 @@ int verify_task_history(Host &host, const std::filesystem::path &root,
         if (uncertain)
             MIRA_CHECK(report.recovery.pending_side_effects.front().action_id ==
                        ActionId{fixture_id(4)});
+        const auto too_early = host.fixture.executor_
+                                   .submit_auto([&] {
+                                       auto context = make_control_context();
+                                       context.deadline = context.started_at.monotonic + 3s;
+                                       return continue_coordinated_goal_recovery(
+                                           services, original.key, host.session,
+                                           [&](const auto &) { return host.principal; }, context);
+                                   })
+                                   .get();
+        MIRA_CHECK(!too_early && too_early.error().code == ErrorCode::InvalidState);
         if (const int result = verify_pending_effects(host, services, report); result != 0)
             return result;
     }
@@ -434,6 +512,8 @@ int main(int argc, char **argv) try {
         const auto original = host.goals->read_dispatch(host.key());
         MIRA_CHECK(original && original.value() && original.value()->submission);
         result = verify_task_history(host, root, *original.value(), stage, true);
+        if (result == 0)
+            result = fulfill_continuation(host);
     }
     MIRA_CHECK(host.fixture.coordinator_->close());
     MIRA_CHECK(host.goals->close());

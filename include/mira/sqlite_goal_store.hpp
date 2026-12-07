@@ -346,6 +346,10 @@ class SqliteGoalStore final {
     read_dispatch(const GoalKey &key) const;
     [[nodiscard]] Result<GoalDispatchReceipt>
     record_dispatch_submission(const GoalDispatchKey &key, GoalDispatchSubmission submission);
+    // Host writer seam. Switch the pending dispatch after durable successor admission.
+    [[nodiscard]] Result<GoalDispatchReceipt>
+    record_dispatch_continuation(const GoalDispatchReceipt &expected, OperationId successor,
+                                 GoalDispatchSubmission submission);
     // Registers a ProcessCrash-durable attestation for fulfill_dispatch.
     [[nodiscard]] Result<EventId> record_dispatch_completion(const GoalDispatchKey &,
                                                              IEventStore &trusted_events,

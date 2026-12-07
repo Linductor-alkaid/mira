@@ -1,4 +1,4 @@
-#include <mira/goal_dispatch_poller.hpp>
+#include "coordinated_goal_admission.hpp"
 
 #include <mira/interaction_coordinator.hpp>
 
@@ -78,38 +78,8 @@ struct DispatchHost final {
         const auto current = admission_principal(operation);
         if (!current)
             return current.error();
-        auto admission = coordinator.make_task_admission_recorder(current.value(), session,
-                                                                  operation.operation, operation);
-        if (!admission)
-            return admission.error();
-        auto completion = coordinator.make_task_completion_recorder(current.value(), session,
-                                                                    operation.operation);
-        if (!completion)
-            return completion.error();
-        if (const auto ready = active(operation); !ready)
-            return ready.error();
-        const auto job =
-            runtime.submit_task(session, {title, {}, operation.operation},
-                                std::move(admission).value(), std::move(completion).value());
-        if (!job)
-            return job.error();
-        while (true) {
-            // The Runtime owns its command lane independently of this poller's Executor.
-            const auto outcome = job.value().command.outcome(10ms);
-            if (outcome) {
-                const auto &applied = outcome.value();
-                if (applied.status == SettlementStatus::Applied && applied.task)
-                    return submission(session, applied.task->id, applied.task->updated_at.wall);
-                if (applied.error)
-                    return *applied.error;
-                return dispatch_error(ErrorCode::ExecutionUncertain,
-                                      "task admission not confirmed");
-            }
-            if (outcome.error().code != ErrorCode::DeadlineExceeded)
-                return outcome.error();
-            if (const auto ready = active(operation); !ready)
-                return ready.error();
-        }
+        return storage::submit_coordinated_goal_task(runtime, coordinator, session, current.value(),
+                                                     {title, {}, operation.operation}, operation);
     }
 
     Result<std::optional<GoalDispatchSubmission>>
@@ -174,6 +144,42 @@ struct DispatchHost final {
     }
 };
 } // namespace
+
+Result<GoalDispatchSubmission>
+storage::submit_coordinated_goal_task(MiraRuntime &runtime, InteractionCoordinator &coordinator,
+                                      SessionId session, const PrincipalContext &principal,
+                                      TaskSpec spec, const OperationContext &operation) {
+    auto admission = coordinator.make_task_admission_recorder(principal, session,
+                                                              operation.operation, operation);
+    if (!admission)
+        return admission.error();
+    auto completion =
+        coordinator.make_task_completion_recorder(principal, session, operation.operation);
+    if (!completion)
+        return completion.error();
+    if (const auto ready = active(operation); !ready)
+        return ready.error();
+    const auto job = runtime.submit_task(session, std::move(spec), std::move(admission).value(),
+                                         std::move(completion).value());
+    if (!job)
+        return job.error();
+    while (true) {
+        // The Runtime owns its command lane independently of this poller's Executor.
+        const auto outcome = job.value().command.outcome(10ms);
+        if (outcome) {
+            const auto &applied = outcome.value();
+            if (applied.status == SettlementStatus::Applied && applied.task)
+                return submission(session, applied.task->id, applied.task->updated_at.wall);
+            if (applied.error)
+                return *applied.error;
+            return dispatch_error(ErrorCode::ExecutionUncertain, "task admission not confirmed");
+        }
+        if (outcome.error().code != ErrorCode::DeadlineExceeded)
+            return outcome.error();
+        if (const auto ready = active(operation); !ready)
+            return ready.error();
+    }
+}
 
 Result<std::unique_ptr<GoalDispatchPoller>> start_coordinated_goal_dispatch(
     kairo::Executor &executor, std::shared_ptr<SqliteGoalStore> store, GoalOwner owner,

@@ -839,8 +839,20 @@ current_dispatch_principal, verifier, context)`。入口重新观察，并把原
 
 返回的 `recovery_verification_sequence` 可在重放时定位最近接受的核验回执。单独写入的恢复
 观察不会清除待核验状态。宿主在写入失败或回执不明确时可重新评估原任务。核验回执只处理
-原任务的待核验状态，后续任务准入与目标兑现仍由各自入口处理。
+原任务的待核验状态。
 见 [DEC-233](../decisions/DEC-233-record-coordinated-goal-verification.md)。
+
+#### 从已核验的一次性目标续跑
+
+在宿主 Executor 作业中调用 `continue_coordinated_goal_recovery(host, dispatch_key,
+target_session, current_dispatch_principal, context)`，为同一归属指定自主会话和带截止时间的
+上下文。入口重放原任务并确认最新水位是有效的核验回执。新任务沿用当前版本的目标标题和
+检查点中的用户约束。授权型目标库需要 `Read`、`ReadDispatch` 和 `RecordDispatchSubmission`。
+
+宿主先暂停原派发的完成对账，按目标串行调用。收到结果后，从 `dispatch.submission` 取新任务
+ID，从 `source_checkpoint` 取恢复上下文，开始新的 Observe 与 Plan。新任务完成后，继续由
+既有派发器核对完成证据。若调用失败，先读取当前派发。原派发仍有效时，在同一会话重试会
+对账已经持久准入的新任务。见 [DEC-234](../decisions/DEC-234-continue-verified-coordinated-goals.md)。
 
 #### 按原操作 ID 对账
 

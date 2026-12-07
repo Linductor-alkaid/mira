@@ -66,7 +66,7 @@ def main():
             subprocess.run([str(probe), "verify", str(case), stage], check=True, timeout=10)
             if stage in args.reopen_stages:
                 subprocess.run([str(probe), "verify-reopened", str(case), stage], check=True, timeout=10)
-                print(f"{stage}: independent verification witness reload passed", flush=True)
+                print(f"{stage}: independent reopen checks passed", flush=True)
             print(f"{stage}: external termination {code}, independent recovery passed", flush=True)
         passed = True
     finally:

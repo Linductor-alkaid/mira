@@ -45,4 +45,16 @@ verify_coordinated_goal_recovery(const CoordinatedGoalRecoveryHost &, RuntimeId,
                                  const CoordinatedGoalRecoveryVerifier &, const OperationContext &,
                                  RecoveryPolicy = {});
 
+struct CoordinatedGoalContinuation final {
+    GoalDispatchReceipt dispatch;
+    TaskCheckpoint source_checkpoint;
+};
+
+// Admit or reconcile a fresh task in the target session after durable verification.
+// The host serializes recovery for the goal and starts execution after this returns.
+[[nodiscard]] Result<CoordinatedGoalContinuation>
+continue_coordinated_goal_recovery(const CoordinatedGoalRecoveryHost &, const GoalDispatchKey &,
+                                   SessionId target, const GoalDispatchPrincipalProvider &,
+                                   const OperationContext &, RecoveryPolicy = {});
+
 } // namespace mira

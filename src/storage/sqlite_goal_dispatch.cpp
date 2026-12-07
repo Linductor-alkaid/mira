@@ -241,6 +241,55 @@ SqliteGoalStore::record_dispatch_submission(const GoalDispatchKey &key,
         [key, submission](sqlite3 *db) { return record_dispatch_row(db, key, submission); });
 }
 
+Result<GoalDispatchReceipt> SqliteGoalStore::record_dispatch_continuation(
+    const GoalDispatchReceipt &expected, OperationId successor, GoalDispatchSubmission submission) {
+    const auto &key = expected.key;
+    if (!valid_key(key.goal) || !valid_dispatch_revision(key.revision) || key.operation.is_nil() ||
+        !expected.submission || successor.is_nil() || successor == key.operation ||
+        submission.session.is_nil() || submission.task.is_nil() ||
+        submission.task == expected.submission->task || !valid_time(submission.submitted_at) ||
+        submission.submitted_at < expected.submission->submitted_at)
+        return goal_error(ErrorCode::InvalidArgument, "invalid goal dispatch continuation");
+    return impl_->run<GoalDispatchReceipt>(
+        {key.goal.owner, GoalStoreResource::Goal, GoalStoreOperation::RecordDispatchSubmission,
+         key.goal.id},
+        [expected, successor, submission](sqlite3 *db) -> Result<GoalDispatchReceipt> {
+            const auto &goal = expected.key.goal;
+            Transaction transaction(db);
+            if (!transaction.valid())
+                return goal_error(ErrorCode::Unavailable,
+                                  "goal continuation transaction unavailable");
+            const auto current = read_dispatch_row(db, goal);
+            if (!current)
+                return current.error();
+            if (current.value() != expected)
+                return goal_error(ErrorCode::InvalidState, "the original goal dispatch changed");
+
+            const auto now = std::chrono::floor<std::chrono::milliseconds>(Timestamp::now().wall);
+            Statement update(db, "UPDATE goal_dispatches SET operation=?4,session=?5,task=?6,"
+                                 " submitted_at=?7 WHERE tenant=?1 AND owner=?2 AND goal_id=?3"
+                                 " AND EXISTS (SELECT 1 FROM goals WHERE tenant=?1 AND owner=?2"
+                                 " AND id=?3 AND revision=?8 AND state=0"
+                                 " AND (expires_at IS NULL OR expires_at>?9))");
+            if (!update.valid() || !bind_key(update, goal) ||
+                !bind_text(update, 4, successor.to_string()) ||
+                !bind_text(update, 5, submission.session.to_string()) ||
+                !bind_text(update, 6, submission.task.to_string()) ||
+                !bind_time(update, 7, submission.submitted_at) ||
+                sqlite3_bind_int64(update.get(), 8,
+                                   static_cast<std::int64_t>(expected.key.revision)) != SQLITE_OK ||
+                !bind_time(update, 9, now) || sqlite3_step(update.get()) != SQLITE_DONE)
+                return goal_error(ErrorCode::Internal, "goal dispatch continuation write failed");
+            if (sqlite3_changes(db) != 1)
+                return goal_error(ErrorCode::InvalidState,
+                                  "goal is outside its continuation window");
+            if (const auto committed = transaction.commit(); !committed)
+                return committed.error();
+            return GoalDispatchReceipt{
+                {goal, expected.key.revision, successor}, expected.prepared_at, submission};
+        });
+}
+
 Result<GoalRecord> SqliteGoalStore::fulfill_dispatch(const GoalDispatchKey &key,
                                                      IEventStore &events) {
     auto fulfilled = reconcile_dispatch_completion(key, events, OperationContext{});
