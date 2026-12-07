@@ -87,11 +87,19 @@ class GoalDispatchPoller final {
 using GoalDispatchPrincipalProvider =
     std::function<Result<PrincipalContext>(const OperationContext &)>;
 
+// Locates an existing host result in the original task stream. Empty means the
+// host has no result to verify yet. Called with the original dispatch context.
+using GoalCompletionSourceFinder =
+    std::function<Result<std::optional<GoalDispatchCompletionSource>>(
+        const GoalDispatchKey &, const GoalDispatchSubmission &, const OperationContext &)>;
+
 struct CoordinatedGoalDispatchOptions final {
     std::chrono::milliseconds interval{1000};
     std::chrono::milliseconds scan_timeout{5000};
     std::size_t page_size = 32;
     bool dispatch_recurring = false;
+    GoalCompletionSourceFinder find_completion_source = {};
+    GoalDispatchCompletionVerifier verify_completion_source = {};
 };
 
 [[nodiscard]] Result<std::unique_ptr<GoalDispatchPoller>>

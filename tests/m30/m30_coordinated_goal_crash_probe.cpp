@@ -1,0 +1,220 @@
+#include "m28/m28_support.hpp"
+
+#include <mira/goal_dispatch_poller.hpp>
+
+#include <atomic>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+
+namespace {
+using namespace mira;
+using namespace std::chrono_literals;
+
+constexpr std::string_view kDelivered = "fixture.goal.delivered.v1";
+
+Id128 fixture_id(std::uint8_t discriminator) { return Id128{Id128::Bytes{discriminator}}; }
+
+struct Host final {
+    m28::CoordinatorFixture fixture;
+    PrincipalContext principal = m28::make_principal();
+    std::shared_ptr<FileEventStore> events;
+    std::shared_ptr<SqliteGoalStore> goals;
+    RuntimeId runtime_id;
+    SessionId session;
+
+    Result<void> open(const std::filesystem::path &root) {
+        principal.tenant_id = TenantId{fixture_id(1)};
+        principal.user_id = UserId{fixture_id(2)};
+        events = std::make_shared<FileEventStore>(root / "events");
+        const auto recovered = events->recover({});
+        if (!recovered)
+            return recovered.error();
+        auto store = SqliteGoalStore::open(fixture.executor_, {.path = root / "goals.db"});
+        if (!store)
+            return store.error();
+        goals = std::move(store).value();
+        runtime_id = RuntimeId::generate();
+        fixture.coordinator_ = std::make_unique<InteractionCoordinator>(
+            CoordinatorConfig{}, *fixture.runtime_, fixture.executor_);
+        fixture.coordinator_->set_event_store(events, runtime_id);
+        if (const auto initialized = fixture.coordinator_->initialize(); !initialized)
+            return initialized.error();
+        const auto opened = fixture.runtime_->open_session(fixture.environment_, {principal});
+        if (!opened)
+            return opened.error();
+        const auto applied = opened.value().command.outcome(3s);
+        if (!applied)
+            return applied.error();
+        if (applied.value().status != SettlementStatus::Applied)
+            return error("fixture session did not open");
+        session = opened.value().id;
+        return {};
+    }
+
+    static Error error(const char *message) {
+        return interaction_error(ErrorCode::InvalidState,
+                                 InteractionDomainCode::RuntimeCommandFailed, message);
+    }
+
+    GoalKey key() const { return {{principal.tenant_id, principal.user_id}, fixture_id(3)}; }
+
+    template <typename Predicate> bool wait_for(Predicate ready) {
+        const auto until = std::chrono::steady_clock::now() + 3s;
+        while (!ready() && std::chrono::steady_clock::now() < until)
+            fixture.executor_.submit_delayed(5, [] {}).future.get();
+        return ready();
+    }
+
+    Result<std::unique_ptr<GoalDispatchPoller>> start(GoalDispatchPrincipalProvider authorize,
+                                                      CoordinatedGoalDispatchOptions options) {
+        return start_coordinated_goal_dispatch(fixture.executor_, goals, key().owner,
+                                               *fixture.runtime_, *fixture.coordinator_, session,
+                                               events, std::move(authorize), std::move(options));
+    }
+};
+
+int write_boundary(Host &host, const std::filesystem::path &root, std::string_view stage) {
+    const auto now =
+        std::chrono::floor<std::chrono::milliseconds>(std::chrono::system_clock::now());
+    MIRA_CHECK(host.goals->create(host.key(), {GoalKind::Commitment,
+                                               "Deliver the archive",
+                                               EventId::generate(),
+                                               now - 2h,
+                                               now - 1min,
+                                               {}}));
+    auto poller = host.start([&](const auto &) { return host.principal; }, {.interval = 10ms});
+    MIRA_CHECK(poller && host.wait_for([&] { return poller.value()->status().submitted == 1; }));
+    MIRA_CHECK(poller.value()->close());
+    const auto dispatch = host.goals->read_dispatch(host.key());
+    MIRA_CHECK(dispatch && dispatch.value() && dispatch.value()->submission);
+    if (stage == "after-result") {
+        const auto task = *dispatch.value()->submission;
+        const auto delivered = host.fixture.executor_
+                                   .submit_auto([&] {
+                                       return host.events->append(
+                                           {EventId::generate(),
+                                            host.runtime_id,
+                                            task.session,
+                                            task.task,
+                                            {std::string(kDelivered), "{}", EventClass::Critical}});
+                                   })
+                                   .get();
+        MIRA_CHECK(delivered && delivered.value().achieved >= Durability::ProcessCrash);
+    }
+    const auto unfinished = host.goals->reconcile_dispatch_completion(
+        dispatch.value()->key, *host.events, make_control_context());
+    MIRA_CHECK(unfinished && !unfinished.value());
+    std::ofstream ready(root / "kill-ready", std::ios::binary);
+    ready << stage << '\n';
+    ready.close();
+    MIRA_CHECK(ready);
+    std::string unexpected;
+    std::getline(std::cin, unexpected);
+    return 1;
+}
+
+int verify_recovery(Host &host, bool has_result) {
+    const auto dispatch = host.goals->read_dispatch(host.key());
+    MIRA_CHECK(dispatch && dispatch.value() && dispatch.value()->submission);
+    const auto &original = *dispatch.value();
+    const auto &task = *original.submission;
+    MIRA_CHECK(host.session != task.session && !host.fixture.runtime_->task_snapshot(task.task));
+    const auto takeover = host.fixture.runtime_->request_human_takeover(host.session);
+    MIRA_CHECK(takeover && takeover.value().outcome(3s));
+    std::atomic<bool> granted{false};
+    std::atomic<bool> revoked_during_verify{false};
+    std::atomic<std::size_t> lookups{0};
+    CoordinatedGoalDispatchOptions options{.interval = 10ms};
+    options.find_completion_source = [&](const GoalDispatchKey &key,
+                                         const GoalDispatchSubmission &submission,
+                                         const OperationContext &context)
+        -> Result<std::optional<GoalDispatchCompletionSource>> {
+        ++lookups;
+        if (key != original.key || submission != task || context.operation != key.operation ||
+            context.session != task.session || context.task != task.task)
+            return Host::error("fixture recovery changed the dispatch binding");
+        EventSliceQuery query;
+        query.session_id = task.session;
+        query.task_id = task.task;
+        query.event_type = kDelivered;
+        query.limit = 2;
+        const auto page = host.events->read_slice(query);
+        if (!page)
+            return page.error();
+        if (page.value().has_more || page.value().events.size() > 1)
+            return Host::error("fixture result is ambiguous");
+        if (page.value().events.empty())
+            return std::optional<GoalDispatchCompletionSource>{};
+        const auto &event = page.value().events.front();
+        return std::optional{
+            GoalDispatchCompletionSource{event.runtime_id, event.session_sequence, event.event_id}};
+    };
+    options.verify_completion_source = [&](const GoalDispatchReceipt &, const EventEnvelope &event,
+                                           const OperationContext &) -> Result<WallTimePoint> {
+        if (event.payload.type != kDelivered || event.payload.data != "{}")
+            return Host::error("fixture event does not confirm delivery");
+        if (!revoked_during_verify.exchange(true))
+            granted = false;
+        return event.timestamp.wall;
+    };
+    auto poller = host.start(
+        [&](const OperationContext &) {
+            auto current = host.principal;
+            if (!granted.load())
+                current.grants.clear();
+            return current;
+        },
+        std::move(options));
+    MIRA_CHECK(poller && host.wait_for([&] {
+        const auto status = poller.value()->status();
+        return status.last_error && status.last_error->code == ErrorCode::PermissionDenied;
+    }));
+    MIRA_CHECK(lookups == 0);
+    granted = true;
+    if (has_result) {
+        MIRA_CHECK(host.wait_for([&] { return revoked_during_verify && !granted; }));
+        const auto denied_before = poller.value()->status().failures;
+        MIRA_CHECK(host.wait_for([&] {
+            const auto status = poller.value()->status();
+            return status.failures > denied_before && status.last_error &&
+                   status.last_error->code == ErrorCode::PermissionDenied;
+        }));
+        const auto no_proof = host.goals->reconcile_dispatch_completion(original.key, *host.events,
+                                                                        make_control_context());
+        MIRA_CHECK(no_proof && !no_proof.value());
+        granted = true;
+    }
+    MIRA_CHECK(host.wait_for(
+        [&] { return has_result ? poller.value()->status().fulfilled == 1 : lookups >= 2; }));
+    MIRA_CHECK(poller.value()->close());
+    MIRA_CHECK(poller.value()->status().submitted == 0);
+    const auto unchanged = host.goals->read_dispatch(host.key());
+    MIRA_CHECK(unchanged && unchanged.value() == original);
+    const auto goal = host.goals->read(host.key());
+    MIRA_CHECK(goal && goal.value());
+    MIRA_CHECK(goal.value()->state == (has_result ? GoalState::Fulfilled : GoalState::Pending));
+    return 0;
+}
+} // namespace
+
+int main(int argc, char **argv) {
+    if (argc != 4)
+        return 2;
+    const std::string_view mode = argv[1];
+    const std::filesystem::path root = argv[2];
+    const std::string_view stage = argv[3];
+    if (stage != "after-result" && stage != "before-result")
+        return 2;
+    if (mode != "write-kill" && mode != "verify")
+        return 2;
+    if (mode == "write-kill")
+        std::filesystem::create_directories(root);
+    Host host;
+    MIRA_CHECK(host.open(root));
+    const int result = mode == "write-kill" ? write_boundary(host, root, stage)
+                                            : verify_recovery(host, stage == "after-result");
+    MIRA_CHECK(host.fixture.coordinator_->close());
+    MIRA_CHECK(host.goals->close());
+    return result;
+}

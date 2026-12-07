@@ -794,6 +794,14 @@ if (!poller)
 及完成记录器。派发不明时凭有效授权按原操作 ID 对账，人工接管期间也可运行该只读查询。
 一次性目标在成功完成后由派发器按事件证据兑现。
 
+宿主可同时设置 `find_completion_source` 和 `verify_completion_source`，恢复进程退出前
+已记录结果的一次性目标。原任务从当前 Runtime 消失且缺少完成证明时，派发器先凭当前
+常驻授权核对原准入回执。定位器用原操作、会话和任务查找同一事件库中的结果，返回空值时
+目标保持待兑现。验证器复用 `GoalDispatchCompletionVerifier`。这两个回调在派发周期内
+运行，须遵守传入的取消和截止时间。完成证明写入前复核授权，授权型目标库也须允许
+`RecordDispatchCompletion`。该流程保留原任务和派发回执，人工接管期间也可运行。
+见 [DEC-231](../decisions/DEC-231-recover-coordinated-goal-completion.md)。
+
 `dispatch_recurring` 默认为 `false`。启用时，授权型目标库也需允许重复计划资源的
 `ReadDue`、`ReadDispatch`、`PrepareDispatch` 和 `RecordDispatchSubmission`。
 重复计划写入本次触发的确认准入回执后推进到下一预定时间，任务完成由 Runtime 单独记录。

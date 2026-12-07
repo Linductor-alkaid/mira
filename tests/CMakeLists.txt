@@ -905,6 +905,18 @@ foreach(mira_m30_case scope_binding lifecycle recording lifecycle_faults recall_
 endforeach()
 mira_add_test(mira_m30_coordinated_goal_dispatch_test m30/m30_coordinated_goal_dispatch_test.cpp "contract;m30")
 target_link_libraries(mira_m30_coordinated_goal_dispatch_test PRIVATE Mira::state_store)
+add_executable(mira_m30_coordinated_goal_crash_probe m30/m30_coordinated_goal_crash_probe.cpp)
+target_link_libraries(mira_m30_coordinated_goal_crash_probe PRIVATE Mira::core Mira::state_store Mira::simulator_adapter kairo::kairo)
+target_include_directories(mira_m30_coordinated_goal_crash_probe PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_include_directories(mira_m30_coordinated_goal_crash_probe SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/third_party/kairo/include")
+mira_enable_warnings(mira_m30_coordinated_goal_crash_probe)
+mira_enable_sanitizers(mira_m30_coordinated_goal_crash_probe)
+add_test(NAME mira_m30_coordinated_goal_kill_matrix
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m1/journal_kill_matrix.py"
+        --probe $<TARGET_FILE:mira_m30_coordinated_goal_crash_probe>
+        --root "${CMAKE_CURRENT_BINARY_DIR}/coordinated-goal-kill-matrix"
+        --stages before-result after-result)
+set_tests_properties(mira_m30_coordinated_goal_kill_matrix PROPERTIES LABELS "contract;m30;replay" TIMEOUT 90)
 target_link_libraries(mira_m30_social_relationship_test PRIVATE Mira::sqlite3)
 target_link_libraries(mira_m30_conversation_index_lexical_test PRIVATE Mira::sqlite3)
 target_link_libraries(mira_m30_social_erasure_recovery_test PRIVATE Mira::sqlite3)

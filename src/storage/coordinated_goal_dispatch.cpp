@@ -126,6 +126,52 @@ struct DispatchHost final {
         const auto &receipt = *found.value();
         return std::optional{submission(receipt.session, receipt.task, receipt.admitted_at)};
     }
+
+    Result<void> confirm_admission(const GoalDispatchSubmission &expected,
+                                   const OperationContext &operation) const {
+        const auto admitted = reconcile(operation);
+        if (!admitted)
+            return admitted.error();
+        if (admitted.value() != expected)
+            return dispatch_error(ErrorCode::InvalidState,
+                                  "completion recovery needs the original durable admission");
+        return {};
+    }
+
+    Result<bool> recover_completion(SqliteGoalStore &store, IEventStore &events,
+                                    const GoalCompletionSourceFinder &find,
+                                    const GoalDispatchCompletionVerifier &verify,
+                                    const GoalDispatchKey &key,
+                                    const GoalDispatchSubmission &expected,
+                                    const OperationContext &operation) const {
+        const auto live = runtime.task_snapshot(expected.task);
+        if (live)
+            return false;
+        if (live.error().code != ErrorCode::NotFound)
+            return live.error();
+        if (const auto admitted = confirm_admission(expected, operation); !admitted)
+            return admitted.error();
+        const auto source = find(key, expected, operation);
+        if (!source)
+            return source.error();
+        if (!source.value())
+            return false;
+        const auto published = store.record_dispatch_completion(
+            key, events, *source.value(),
+            [&](const GoalDispatchReceipt &dispatch, const EventEnvelope &event,
+                const OperationContext &context) -> Result<WallTimePoint> {
+                auto completed = verify(dispatch, event, context);
+                if (!completed)
+                    return completed.error();
+                if (const auto admitted = confirm_admission(expected, context); !admitted)
+                    return admitted.error();
+                return completed;
+            },
+            operation);
+        if (!published)
+            return published.error();
+        return true;
+    }
 };
 } // namespace
 
@@ -134,7 +180,9 @@ Result<std::unique_ptr<GoalDispatchPoller>> start_coordinated_goal_dispatch(
     MiraRuntime &runtime, InteractionCoordinator &coordinator, SessionId session,
     std::shared_ptr<IEventStore> events, GoalDispatchPrincipalProvider authorize,
     CoordinatedGoalDispatchOptions limits) {
-    if (!events || !authorize || session.is_nil())
+    if (!events || !authorize || session.is_nil() ||
+        static_cast<bool>(limits.find_completion_source) !=
+            static_cast<bool>(limits.verify_completion_source))
         return dispatch_error(ErrorCode::InvalidArgument,
                               "invalid coordinated goal dispatch configuration");
     const auto host = std::make_shared<DispatchHost>(
@@ -142,7 +190,18 @@ Result<std::unique_ptr<GoalDispatchPoller>> start_coordinated_goal_dispatch(
     GoalDispatchPollerOptions options{.interval = limits.interval,
                                       .scan_timeout = limits.scan_timeout,
                                       .page_size = limits.page_size,
-                                      .completion_events = std::move(events)};
+                                      .completion_events = events};
+    if (limits.find_completion_source) {
+        options.publish_completion = [host, store, events = std::move(events),
+                                      find = std::move(limits.find_completion_source),
+                                      verify = std::move(limits.verify_completion_source)](
+                                         const GoalDispatchKey &key,
+                                         const GoalDispatchSubmission &expected,
+                                         const OperationContext &operation) {
+            return host->recover_completion(*store, *events, find, verify, key, expected,
+                                            operation);
+        };
+    }
     const auto before_prepare = [host](const auto &, const OperationContext &operation) {
         return host->before_prepare(operation);
     };
