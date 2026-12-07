@@ -887,6 +887,13 @@ ID，从 `source_checkpoint` 取恢复上下文，开始新的 Observe 与 Plan�
 可接手处理。若进程退出时该任务流仍为空，下个进程可再次交付。
 见 [DEC-238](../decisions/DEC-238-redeliver-unstarted-goal-dispatches.md)。
 
+同时启用 `dispatch_recurring` 时，目标库 schema 1.7 的独立分页扫描可找回已登记、`next_at`
+已推进的重复触发。宿主确认旧进程已退出后，协调层可在新自主会话重新准入空任务流的触发。
+派发回执切换到新任务后交给 `start_task`，接受后计入 `continued`。计划修订和预定时间仍定位
+同一个触发，原登记时间及 `next_at` 保持原值。已有持久任务事件时，扫描关闭该触发的自动启动
+恢复，后续处理由宿主负责。主机侧访问策略应为恢复通道授予 `ReadOccurrenceRecovery` 和
+`UpdateOccurrenceRecovery`。见 [DEC-239](../decisions/DEC-239-redeliver-unstarted-recurring-occurrences.md)。
+
 Linux 参考宿主在扫描作业内运行有界的 `AgentLoop`。它用新任务的 ID、会话和 Runtime 世代
 构造循环，取源检查点的目标和 Runtime 已恢复的约束，并沿用扫描的取消和截止时间。模型网关、
 循环和动作派发器写入同一任务事件流。宿主在循环基于新观察返回 `Completed` 后提交并等待

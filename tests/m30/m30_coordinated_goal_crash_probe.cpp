@@ -18,6 +18,7 @@ using namespace std::chrono_literals;
 
 constexpr std::string_view kDelivered = "fixture.goal.delivered.v1";
 constexpr std::string_view kInitialRedelivery = "initial-redelivery";
+constexpr std::string_view kRecurringRedelivery = "recurring-redelivery";
 
 Id128 fixture_id(std::uint8_t discriminator) { return Id128{Id128::Bytes{discriminator}}; }
 
@@ -95,8 +96,24 @@ int hold_boundary(const std::filesystem::path &root, std::string_view stage) {
 }
 
 bool double_kill_stage(std::string_view stage) {
-    return stage == kInitialRedelivery || stage == "continuation-redelivery" ||
-           stage == "continuation-with-history";
+    return stage == kInitialRedelivery || stage == kRecurringRedelivery ||
+           stage == "continuation-redelivery" || stage == "continuation-with-history";
+}
+
+int write_occurrence_boundary(Host &host, const std::filesystem::path &root) {
+    const auto first = std::chrono::floor<std::chrono::milliseconds>(Timestamp::now().wall) - 1min;
+    const auto plan = host.goals->create_plan(
+        host.key(), {"Deliver the daily archive", EventId::generate(), first, 24h});
+    MIRA_CHECK(plan);
+    auto poller = host.start([&](const auto &) { return host.principal; },
+                             {.interval = 10ms, .dispatch_recurring = true});
+    MIRA_CHECK(poller && host.wait_for([&] { return poller.value()->status().submitted == 1; }));
+    MIRA_CHECK(poller.value()->close());
+    const GoalOccurrenceKey key{host.key(), 1, first};
+    const auto dispatch = host.goals->read_occurrence_dispatch(key);
+    MIRA_CHECK(dispatch && dispatch.value() && dispatch.value()->submission);
+    MIRA_CHECK(host.goals->read_plan(host.key()).value()->next_at == first + 24h);
+    return hold_boundary(root, kRecurringRedelivery);
 }
 
 int write_boundary(Host &host, const std::filesystem::path &root, std::string_view stage) {
@@ -700,8 +717,126 @@ int verify_initial_redelivery(Host &host, const std::filesystem::path &root,
     return 0;
 }
 
+int verify_occurrence_redelivery(Host &host, const std::filesystem::path &root, bool fail_start) {
+    const auto plan = host.goals->read_plan(host.key());
+    MIRA_CHECK(plan && plan.value() && plan.value()->definition && plan.value()->next_at);
+    const GoalOccurrenceKey key{host.key(), plan.value()->revision,
+                                plan.value()->definition->first_at};
+    const auto original = host.goals->read_occurrence_dispatch(key);
+    const auto recorded = host.goals->read_occurrence(key);
+    MIRA_CHECK(original && original.value() && original.value()->submission && recorded &&
+               recorded.value() && *plan.value()->next_at == key.scheduled_at + 24h);
+    const auto &old_task = *original.value()->submission;
+    MIRA_CHECK(old_task.session != host.session &&
+               !host.fixture.runtime_->task_snapshot(old_task.task));
+    const auto read_task = [&](const GoalDispatchSubmission &task, std::string_view type = {}) {
+        EventSliceQuery query;
+        query.session_id = task.session;
+        query.task_id = task.task;
+        if (!type.empty())
+            query.event_type = type;
+        query.limit = 1;
+        return host.events->read_slice(query);
+    };
+
+    auto checkpoints =
+        SqliteCheckpointStore::open(host.fixture.executor_, {.path = root / "checkpoints.db"});
+    MIRA_CHECK(checkpoints);
+    auto recovery = std::make_shared<CoordinatedGoalAutomaticRecovery>();
+    recovery->runtime = host.runtime_id;
+    recovery->checkpoints = std::move(checkpoints).value();
+    recovery->environment = host.environment;
+    recovery->verify = [](const auto &, const auto &) -> Result<bool> {
+        return Host::error("recurring redelivery attempted one-shot verification");
+    };
+    recovery->start_continuation = [](const auto &, const auto &) -> Result<void> {
+        return Host::error("recurring redelivery attempted one-shot continuation");
+    };
+    CoordinatedGoalDispatchOptions options{.interval = 10ms,
+                                           .page_size = 1,
+                                           .dispatch_recurring = true,
+                                           .recover_interrupted = recovery};
+    std::size_t starts = 0;
+    options.start_task = [&](std::string_view title,
+                             const OperationContext &context) -> Result<bool> {
+        ++starts;
+        const auto binding = host.goals->read_occurrence_dispatch(key);
+        const auto task = host.fixture.runtime_->task_snapshot(context.task);
+        if (title != "Deliver the daily archive" || !binding || !binding.value() ||
+            !binding.value()->submission || binding.value()->key.operation != context.operation ||
+            original.value()->key.operation == context.operation || old_task.task == context.task ||
+            binding.value()->prepared_at != original.value()->prepared_at ||
+            binding.value()->submission->session != host.session ||
+            context.session != host.session || binding.value()->submission->task != context.task ||
+            !task || task.value().epoch != context.task_epoch || !context.deadline)
+            return Host::error("recurring redelivery handoff binding disagrees");
+        if (fail_start)
+            return Host::error("fixture recurring dispatch left unstarted");
+        const auto executed =
+            mira::testing::run_goal_loop(host.fixture.executor_, host.environment, host.events,
+                                         host.runtime_id, task.value(), title, context);
+        if (!executed)
+            return executed.error();
+        const auto command =
+            host.fixture.runtime_->complete_task(context.task, {TaskState::Completed, {}});
+        if (!command)
+            return command.error();
+        const auto applied = command.value().outcome(3s);
+        if (!applied || applied.value().status != SettlementStatus::Applied)
+            return Host::error("fixture recurring redelivery could not complete");
+        return true;
+    };
+
+    const auto takeover = host.fixture.runtime_->request_human_takeover(host.session);
+    MIRA_CHECK(takeover && takeover.value().outcome(3s));
+    auto poller = host.start([&](const auto &) { return host.principal; }, std::move(options));
+    MIRA_CHECK(poller && host.wait_for([&] { return poller.value()->status().scans >= 2; }));
+    MIRA_CHECK(host.goals->read_occurrence_dispatch(key).value() == original.value());
+    const auto release = host.fixture.runtime_->release_human_takeover(host.session);
+    MIRA_CHECK(release && release.value().outcome(3s));
+    MIRA_CHECK(host.wait_for([&] {
+        const auto status = poller.value()->status();
+        if (status.failures != 0)
+            return true;
+        if (status.continued != 1)
+            return false;
+        const auto pending = host.goals->pending_occurrence_recoveries(key.plan.owner, 1);
+        return pending && pending.value().records.empty();
+    }));
+    MIRA_CHECK(poller.value()->close());
+    const auto status = poller.value()->status();
+    const auto current = host.goals->read_occurrence_dispatch(key);
+    MIRA_CHECK(starts == 1 && status.submitted == 0 && status.started == 0 && current &&
+               current.value() && current.value()->submission &&
+               current.value() != original.value());
+    MIRA_CHECK(host.goals->read_occurrence(key).value()->recorded_at ==
+               recorded.value()->recorded_at);
+    MIRA_CHECK(host.goals->read_plan(host.key()).value()->next_at == plan.value()->next_at);
+    const auto old_history = read_task(old_task);
+    MIRA_CHECK(old_history && old_history.value().events.empty() && !old_history.value().has_more);
+    if (fail_start) {
+        MIRA_CHECK(status.continued == 0 && status.failures == 1 && status.last_error &&
+                   status.last_error->safe_message == "fixture recurring dispatch left unstarted" &&
+                   host.environment->executed_inputs().empty());
+        const auto history = read_task(*current.value()->submission);
+        MIRA_CHECK(history && history.value().events.empty() && !history.value().has_more);
+    } else {
+        if (status.last_error)
+            std::cerr << status.last_error->safe_message << '\n';
+        MIRA_CHECK(status.continued == 1 && status.failures == 0 &&
+                   host.environment->executed_inputs().size() == 1);
+        const auto completed =
+            read_task(*current.value()->submission, kVerifiedTaskCompletionEvent);
+        MIRA_CHECK(completed && completed.value().events.size() == 1 &&
+                   completed.value().events.front().runtime_id == host.runtime_id);
+    }
+    return 0;
+}
+
 int verify_recovery(Host &host, const std::filesystem::path &root, std::string_view stage,
                     bool fail_start = false) {
+    if (stage == kRecurringRedelivery)
+        return verify_occurrence_redelivery(host, root, fail_start);
     const bool has_result = stage == "after-result";
     const auto dispatch = host.goals->read_dispatch(host.key());
     MIRA_CHECK(dispatch && dispatch.value() && dispatch.value()->submission);
@@ -819,7 +954,8 @@ int main(int argc, char **argv) try {
     MIRA_CHECK(host.open(root));
     int result = 0;
     if (mode == "write-kill") {
-        result = write_boundary(host, root, stage);
+        result = stage == kRecurringRedelivery ? write_occurrence_boundary(host, root)
+                                               : write_boundary(host, root, stage);
     } else if (mode == "continue-kill") {
         result = verify_recovery(host, root, stage, true);
         if (result == 0)

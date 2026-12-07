@@ -55,6 +55,9 @@ struct GoalDispatchPollerOptions final {
         before_prepare_occurrence = {};
     GoalDispatchRecovery recover_interrupted = {};
     GoalDispatchTaskStarter start_task = {};
+    // Receives registered occurrences with an open automatic recovery window.
+    std::function<Result<bool>(const GoalOccurrenceDispatchReceipt &, const OperationContext &)>
+        recover_occurrence = {};
 };
 
 struct GoalDispatchPollerStatus final {
@@ -65,7 +68,7 @@ struct GoalDispatchPollerStatus final {
     std::optional<Error> last_error;
     std::size_t fulfilled = 0;
     std::size_t unresolved_reconciliations = 0;
-    // Includes an unstarted one-shot dispatch accepted after cross-process redelivery.
+    // Includes an unstarted dispatch accepted after cross-process redelivery.
     std::size_t continued = 0;
     std::size_t started = 0;
 };
@@ -120,7 +123,7 @@ struct CoordinatedGoalDispatchOptions final {
     std::shared_ptr<const CoordinatedGoalAutomaticRecovery> recover_interrupted = {};
     // The coordinator also binds the current Runtime task epoch. The host
     // owns the execution loop and any follow-up for a failed start. With
-    // recover_interrupted, this callback also starts reissued one-shot tasks.
+    // recover_interrupted, this callback also starts reissued one-shot and recurring tasks.
     GoalDispatchTaskStarter start_task = {};
 };
 

@@ -2642,6 +2642,39 @@ git diff --check
 Linux Release 全量 **207/207**，ASAN 定向 **3/3**。严格 clang-tidy、格式、文档、SBOM、
 平台边界和架构门禁通过。日志见 `/tmp/mira-m30-inference-{test,asan-test,tidy,quality}.log`。
 
+<a id="history-recurring-redelivery"></a>
+
+### 2026-12-07 已登记的重复触发在新进程启动
+
+以 `5e3e3c5` 加本增量验证 M30-37。首进程登记重复触发并推进 `next_at` 后被强制终止。
+第二进程在人工接管期间保留原绑定，恢复自主后重新准入，模拟启动失败后再次被强制终止。
+第三进程为同一触发准入新任务，经 `AgentLoop` 执行一次模拟器动作并用新观察核验。Runtime
+记录完成证据，恢复扫描关闭该触发的自动启动恢复。各代保留原触发登记时间及下一次计划时间。
+目标库测试覆盖从 1.6 升级、按触发分页、跨归属隔离、旧版本排除、绑定更新和恢复窗口关闭。
+依据 [DEC-239](../decisions/DEC-239-redeliver-unstarted-recurring-occurrences.md)。
+
+```bash
+cmake --build build/debug -j 6
+ctest --test-dir build/debug --output-on-failure --repeat until-fail:5 \
+  -R '^mira_m30_(goal_occurrence_store_test|coordinated_goal_(dispatch_test|kill_matrix))$'
+ctest --test-dir build/debug -j 8 --output-on-failure
+printf '%s\n' src/storage/{coordinated_goal_dispatch,coordinated_goal_recovery,goal_dispatch_poller,sqlite_goal_occurrence,sqlite_goal_store}.cpp \
+  tests/m30/{m30_goal_store_test,m30_goal_occurrence_store_test,m30_coordinated_goal_crash_probe}.cpp \
+  | xargs -P 3 -n 1 clang-tidy -p build/debug --warnings-as-errors='*'
+cmake --build build/debug --target format-check docs-check sbom-check \
+  platform-boundary-check architecture-check
+git diff --check
+```
+
+Linux Debug 全量通过 **229/229**。重复触发存储、协调层派发和强制退出矩阵各连续通过
+**5/5**。修改的编译单元通过严格 clang-tidy，格式、文档、SBOM、平台边界和架构检查通过。
+日志见 `/tmp/mira-m30-occurrence-recovery-*.log`。
+
+| 待验证 | 负责人及补跑条件 |
+| --- | --- |
+| 生产宿主与真实模型、设备 | Mira Maintainers 与宿主集成者接通生产执行循环后，联验重复任务的恢复及持久结果。已有执行记录的重复任务由宿主按自身恢复策略处理 |
+| Windows、Android、sanitizer 矩阵及远端 CI | Mira Maintainers 推送被测版本并具备对应环境后，按第 3 节矩阵补跑 |
+
 <a id="history-initial-goal-redelivery"></a>
 
 ### 2026-12-07 已登记的一次性目标在新进程启动
@@ -2672,7 +2705,7 @@ Linux Debug 全量通过 **228/228**，协调层派发测试与强制退出矩�
 
 | 待验证 | 负责人及补跑条件 |
 | --- | --- |
-| 重复触发的跨进程启动恢复 | Mira Maintainers 接通按已登记触发扫描后，补跑下一触发时间已推进且当前任务尚未启动的退出场景 |
+| 重复触发的跨进程启动恢复 | 已补跑，见[重复触发恢复验收](#history-recurring-redelivery) |
 | 生产宿主与真实模型、设备 | Mira Maintainers 与宿主集成者接通生产执行循环、模型和环境核验后，联验新会话动作及持久完成证据 |
 | Windows、Android、sanitizer 矩阵及远端 CI | Mira Maintainers 推送被测版本并具备对应环境后，按第 3 节矩阵补跑 |
 
@@ -2706,7 +2739,7 @@ Linux Debug 全量通过 **228/228**，协调层派发测试与强制退出矩�
 | 待验证 | 负责人及补跑条件 |
 | --- | --- |
 | 生产宿主与真实模型、设备 | Mira Maintainers 与宿主集成者接通生产执行循环、模型和环境核验后，联验到期动作和任务完成证据 |
-| 首次派发的跨进程启动恢复 | 一次性目标已补跑，见[双次退出验收](#history-initial-goal-redelivery)。重复触发继续由 M30-37 跟踪 |
+| 首次派发的跨进程启动恢复 | 一次性目标已补跑，见[双次退出验收](#history-initial-goal-redelivery)。重复触发见[重复触发恢复验收](#history-recurring-redelivery) |
 | Windows、Android、sanitizer 矩阵及远端 CI | Mira Maintainers 推送被测版本并具备对应环境后，按第 3 节矩阵补跑 |
 
 <a id="history-goal-continuation-redelivery"></a>

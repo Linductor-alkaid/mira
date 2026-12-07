@@ -57,14 +57,6 @@ Result<PrincipalContext> recovery_principal(const GoalOwner &owner,
     return principal;
 }
 
-OperationId successor_operation(std::string_view domain, OperationId source, SessionId target) {
-    const auto digest =
-        digest_string(std::string(domain) + source.to_string() + ':' + target.to_string());
-    Id128::Bytes bytes{};
-    std::copy_n(digest.bytes.begin(), bytes.size(), bytes.begin());
-    return OperationId{Id128{bytes}};
-}
-
 Result<void> confirm_recovery(const CoordinatedGoalRecoveryHost &host,
                               const GoalDispatchReceipt &dispatch,
                               const GoalDispatchPrincipalProvider &authorize,
@@ -324,26 +316,9 @@ Result<CoordinatedGoalRecoveryReport> verify_coordinated_goal_recovery(
 
 namespace {
 
-Result<bool> has_task_history(IEventStore &events, const GoalDispatchSubmission &submission) {
-    EventSliceQuery query;
-    query.session_id = submission.session;
-    query.task_id = submission.task;
-    query.limit = 1;
-    query.scan_limit = 4096;
-    const auto page = events.read_slice(query);
-    if (!page)
-        return page.error();
-    if (!page.value().events.empty())
-        return true;
-    if (page.value().has_more)
-        return recovery_error(ErrorCode::ResourceExhausted,
-                              "goal history search exceeds its bound");
-    return false;
-}
-
 OperationContext successor_context(std::string_view domain, const GoalDispatchKey &key,
                                    SessionId target, OperationContext operation) {
-    operation.operation = successor_operation(domain, key.operation, target);
+    operation.operation = storage::goal_successor_operation(domain, key.operation, target);
     operation.session = target;
     operation.task = {};
     operation.task_epoch = 0;
@@ -416,7 +391,7 @@ continue_goal(const CoordinatedGoalRecoveryHost &host, const GoalDispatchKey &ke
         return confirmed.error();
     auto checkpoint_context = source;
     if (redeliver) {
-        const auto history = has_task_history(host.events, original);
+        const auto history = storage::has_goal_task_history(host.events, original);
         if (!history)
             return history.error();
         if (history.value())
@@ -455,7 +430,7 @@ continue_goal(const CoordinatedGoalRecoveryHost &host, const GoalDispatchKey &ke
         !confirmed)
         return confirmed.error();
     if (redeliver) {
-        const auto history = has_task_history(host.events, original);
+        const auto history = storage::has_goal_task_history(host.events, original);
         if (!history)
             return history.error();
         if (history.value())
@@ -501,6 +476,33 @@ storage::redeliver_unstarted_goal(const CoordinatedGoalRecoveryHost &host,
     return continue_goal(host, key, target, authorize, operation, policy, true);
 }
 
+OperationId storage::goal_successor_operation(std::string_view domain, OperationId source,
+                                              SessionId target) {
+    const auto digest =
+        digest_string(std::string(domain) + source.to_string() + ':' + target.to_string());
+    Id128::Bytes bytes{};
+    std::copy_n(digest.bytes.begin(), bytes.size(), bytes.begin());
+    return OperationId{Id128{bytes}};
+}
+
+Result<bool> storage::has_goal_task_history(IEventStore &events,
+                                            const GoalDispatchSubmission &submission) {
+    EventSliceQuery query;
+    query.session_id = submission.session;
+    query.task_id = submission.task;
+    query.limit = 1;
+    query.scan_limit = 4096;
+    const auto page = events.read_slice(query);
+    if (!page)
+        return page.error();
+    if (!page.value().events.empty())
+        return true;
+    if (page.value().has_more)
+        return recovery_error(ErrorCode::ResourceExhausted,
+                              "goal history search exceeds its bound");
+    return false;
+}
+
 Result<std::optional<GoalDispatchReceipt>> storage::redeliver_unstarted_dispatch(
     const CoordinatedGoalRecoveryHost &host, const GoalDispatchKey &key, SessionId target,
     const GoalDispatchPrincipalProvider &authorize, const OperationContext &operation) try {
@@ -510,7 +512,7 @@ Result<std::optional<GoalDispatchReceipt>> storage::redeliver_unstarted_dispatch
     const auto &original = *dispatch.value().submission;
     if (dispatch.value().continuation_source || original.session == target)
         return std::optional<GoalDispatchReceipt>{};
-    const auto history = has_task_history(host.events, original);
+    const auto history = storage::has_goal_task_history(host.events, original);
     if (!history)
         return history.error();
     if (history.value())
@@ -525,7 +527,7 @@ Result<std::optional<GoalDispatchReceipt>> storage::redeliver_unstarted_dispatch
     if (auto confirmed = confirm_current_dispatch(host, dispatch.value(), authorize, operation);
         !confirmed)
         return confirmed.error();
-    const auto latest = has_task_history(host.events, original);
+    const auto latest = storage::has_goal_task_history(host.events, original);
     if (!latest)
         return latest.error();
     if (latest.value())

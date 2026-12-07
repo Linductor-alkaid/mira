@@ -32,6 +32,13 @@ inline constexpr const char *kGoalContinuationSchema =
     "ALTER TABLE goal_dispatches ADD COLUMN source_task TEXT;"
     "ALTER TABLE goal_dispatches ADD COLUMN verification_sequence INTEGER;";
 
+inline constexpr const char *kOccurrenceRecoverySchema =
+    "ALTER TABLE recurring_occurrences ADD COLUMN rebound_at INTEGER;"
+    "ALTER TABLE recurring_occurrences ADD COLUMN recovery_closed INTEGER NOT NULL DEFAULT 0;"
+    "CREATE INDEX recurring_occurrences_recovery ON recurring_occurrences"
+    " (tenant,owner,plan_id,revision,scheduled_at)"
+    " WHERE dispatched_at IS NOT NULL AND recovery_closed=0;";
+
 inline constexpr auto kMaxSqlInteger = std::numeric_limits<std::int64_t>::max();
 
 inline Error goal_error(ErrorCode code, std::string message) {

@@ -252,7 +252,9 @@ mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](main
       启动，见[到期执行验收](m30-memory-acceptance.md#history-dispatched-goal-execution)。
       [DEC-238](../decisions/DEC-238-redeliver-unstarted-goal-dispatches.md) 接通一次性派发已登记但
       尚未启动时的跨进程交付，见[双次退出验收](m30-memory-acceptance.md#history-initial-goal-redelivery)。
-      重复触发的跨进程启动恢复与生产宿主真实环境联验仍待完成。
+      [DEC-239](../decisions/DEC-239-redeliver-unstarted-recurring-occurrences.md) 接通已登记重复
+      触发的跨进程启动恢复，见[重复触发恢复验收](m30-memory-acceptance.md#history-recurring-redelivery)。
+      已开始的重复任务由宿主恢复，生产宿主与真实模型及设备的联验仍待完成。
 - [ ] `M30-38` 把各类型化写入入口接入统一、默认的持久事件触发与跨重启消费。验收无显式记忆指令的普通交互、分类写入、重放去重和擦除后阻断。
       [DEC-211](../decisions/DEC-211-settled-memory-record-continuation.md) 接通已绑定结算工作的
       批次续跑及失败恢复。

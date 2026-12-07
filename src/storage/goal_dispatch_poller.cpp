@@ -319,10 +319,43 @@ struct GoalDispatchPoller::State final : std::enable_shared_from_this<State> {
             });
     }
 
+    void poll_occurrence_recoveries(const OperationContext &context,
+                                    GoalDispatchPollerStatus &report) {
+        scan_page(
+            occurrence_recovery_cursor, context, report,
+            [&] {
+                return store->pending_occurrence_recoveries(owner, options.page_size,
+                                                            occurrence_recovery_cursor);
+            },
+            [](const GoalOccurrenceDispatchReceipt &receipt) { return receipt.key.occurrence; },
+            [&](const GoalOccurrenceDispatchReceipt &receipt) {
+                try {
+                    auto source = context;
+                    source.operation = receipt.key.operation;
+                    source.session = receipt.submission->session;
+                    source.task = receipt.submission->task;
+                    const auto recovered = options.recover_occurrence(receipt, source);
+                    if (!recovered) {
+                        if (!context.cancelled() || recovered.error().code != ErrorCode::Cancelled)
+                            report_failure(report, recovered.error());
+                    } else if (recovered.value()) {
+                        ++report.continued;
+                    }
+                } catch (...) {
+                    report_failure(report, poll_error(ErrorCode::Internal,
+                                                      "recurring dispatch recovery failed"));
+                }
+            });
+    }
+
     void poll(const OperationContext &context, GoalDispatchPollerStatus &report) {
-        constexpr std::array scanners{&State::poll_goals, &State::poll_recurring,
-                                      &State::poll_fulfillments};
-        const auto count = options.completion_events ? scanners.size() : scanners.size() - 1;
+        using Scanner = void (State::*)(const OperationContext &, GoalDispatchPollerStatus &);
+        std::array<Scanner, 4> scanners{&State::poll_goals, &State::poll_recurring};
+        std::size_t count = 2;
+        if (options.completion_events)
+            scanners[count++] = &State::poll_fulfillments;
+        if (options.recover_occurrence)
+            scanners[count++] = &State::poll_occurrence_recoveries;
         const auto first = next_scan;
         next_scan = (next_scan + 1) % count;
         for (std::size_t offset = 0; offset < count; ++offset) {
@@ -405,6 +438,7 @@ struct GoalDispatchPoller::State final : std::enable_shared_from_this<State> {
     std::optional<GoalDueCursor> cursor;
     std::optional<RecurringDueCursor> recurring_cursor;
     std::optional<Id128> fulfillment_cursor;
+    std::optional<GoalOccurrenceKey> occurrence_recovery_cursor;
     std::size_t next_scan = 0;
 };
 
@@ -417,7 +451,9 @@ GoalDispatchPoller::start(kairo::Executor &executor, std::shared_ptr<SqliteGoalS
                           GoalOwner owner, GoalDispatchSubmitter submit,
                           GoalDispatchPollerOptions options,
                           RecurringGoalDispatchSubmitter submit_recurring) {
-    if (!store || (!submit && !submit_recurring && !options.completion_events) ||
+    if (!store ||
+        (!submit && !submit_recurring && !options.completion_events &&
+         !options.recover_occurrence) ||
         owner.tenant.is_nil() || owner.user.is_nil() || options.page_size == 0 ||
         options.page_size > 128 || options.interval.count() <= 0 ||
         options.interval > std::chrono::hours{1} || options.scan_timeout.count() <= 0 ||

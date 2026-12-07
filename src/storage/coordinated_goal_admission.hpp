@@ -11,6 +11,9 @@ struct RecoveryPolicy;
 
 namespace storage {
 
+OperationId goal_successor_operation(std::string_view domain, OperationId, SessionId);
+Result<bool> has_goal_task_history(IEventStore &, const GoalDispatchSubmission &);
+
 Result<GoalDispatchSubmission> submit_coordinated_goal_task(MiraRuntime &, InteractionCoordinator &,
                                                             SessionId, const PrincipalContext &,
                                                             TaskSpec, const OperationContext &);

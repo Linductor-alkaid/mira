@@ -1,16 +1,12 @@
+#include "m30_goal_store_fixture.hpp"
 #include "support/conversation_loop_support.hpp"
 #include "support/test.hpp"
 
 #include <mira/content_markers.hpp>
 #include <mira/goal_commitment_recording.hpp>
-#include <mira/sqlite_goal_store.hpp>
-
-#include <kairo/executor.hpp>
-#include <sqlite3.h>
 
 #include <array>
 #include <atomic>
-#include <cstdlib>
 #include <exception>
 #include <iostream>
 #include <stdexcept>
@@ -19,75 +15,9 @@ namespace {
 using namespace mira;
 using namespace std::chrono_literals;
 
-constexpr const char *kDropContinuationColumns =
-    "ALTER TABLE goal_dispatches DROP COLUMN source_session;"
-    " ALTER TABLE goal_dispatches DROP COLUMN source_task;"
-    " ALTER TABLE goal_dispatches DROP COLUMN verification_sequence;";
-
-struct GoalFixture final {
-    GoalFixture(std::size_t total, std::size_t per_owner) {
-        kairo::ExecutorConfig executor_options;
-        executor_options.min_threads = 2;
-        executor_options.max_threads = 2;
-        if (!executor.initialize(executor_options))
-            std::abort();
-        root =
-            std::filesystem::temp_directory_path() / ("mira-goal-" + Id128::generate().to_string());
-        std::filesystem::create_directories(root);
-        options.path = root / "goals.db";
-        options.max_goals = total;
-        options.max_pending_per_owner = per_owner;
-    }
-
-    ~GoalFixture() {
-        store.reset();
-        (void)executor.shutdown(true);
-        std::error_code ignored;
-        std::filesystem::remove_all(root, ignored);
-    }
-
-    bool reopen(GoalStoreAuthorizer authorize = {}) {
-        if (store && !store->close())
-            return false;
-        store.reset();
-        auto opened =
-            authorize ? SqliteGoalStore::open_authorized(executor, options, std::move(authorize))
-                      : SqliteGoalStore::open(executor, options);
-        if (!opened)
-            return false;
-        store = std::move(opened).value();
-        return true;
-    }
-
-    bool update_database(const std::string &sql) {
-        if (store && !store->close())
-            return false;
-        store.reset();
-        sqlite3 *raw = nullptr;
-        const bool opened = sqlite3_open(options.path.string().c_str(), &raw) == SQLITE_OK;
-        const bool changed =
-            opened && sqlite3_exec(raw, sql.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK;
-        sqlite3_close(raw);
-        return changed;
-    }
-
-    bool restore_legacy_occurrence_layout(const std::string &sql) {
-        return update_database("DROP INDEX recurring_occurrences_operation;"
-                               " ALTER TABLE recurring_occurrences DROP COLUMN dispatch_operation;"
-                               " ALTER TABLE recurring_occurrences DROP COLUMN dispatch_session;"
-                               " ALTER TABLE recurring_occurrences DROP COLUMN dispatch_task;"
-                               " ALTER TABLE recurring_occurrences DROP COLUMN dispatched_at;" +
-                               sql);
-    }
-
-    kairo::Executor executor;
-    std::filesystem::path root;
-    SqliteGoalStoreOptions options;
-    std::unique_ptr<SqliteGoalStore> store;
-    const GoalOwner owner{TenantId::generate(), UserId::generate()};
-    const GoalTime now =
-        std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now());
-};
+using mira::testing::GoalFixture;
+using mira::testing::kDropContinuationColumns;
+using mira::testing::kDropOccurrenceRecovery;
 
 GoalDefinition commitment(GoalTime cutoff, std::string title) {
     return {GoalKind::Commitment, std::move(title), EventId::generate(),
@@ -946,7 +876,7 @@ int durable_dispatch_preparation_and_receipts() {
         fixture.store->record_dispatch_submission(prepared.value().key, submission);
     MIRA_CHECK(submitted && submitted.value().submission == submission);
     MIRA_CHECK(
-        fixture.update_database(std::string(kDropContinuationColumns) +
+        fixture.update_database(std::string(kDropContinuationColumns) + kDropOccurrenceRecovery +
                                 " UPDATE store_meta SET value='1.5' WHERE key='schema_version';"));
     MIRA_CHECK(fixture.reopen());
     MIRA_CHECK(
@@ -1027,124 +957,6 @@ int dispatch_authorization_is_operation_specific() {
     return 0;
 }
 
-int recurring_dispatch_is_durable_and_advances_atomically() {
-    GoalFixture fixture(4, 4);
-    fixture.options.max_occurrences = 2;
-    MIRA_CHECK(fixture.reopen());
-    const GoalKey plan{fixture.owner, Id128::generate()};
-    const auto now = fixture.now;
-    const GoalOccurrenceKey legacy{plan, 1, now - 2h};
-    const GoalOccurrenceKey due{plan, 1, now - 1h};
-    const GoalOccurrenceKey next{plan, 1, now};
-    MIRA_CHECK(fixture.store->create_plan(
-        plan, {"Review releases hourly", EventId::generate(), legacy.scheduled_at, 1h}));
-    MIRA_CHECK(fixture.store->record_occurrence(legacy, now));
-    MIRA_CHECK(fixture.restore_legacy_occurrence_layout(
-        std::string(kDropContinuationColumns) +
-        " UPDATE store_meta SET value='1.4' WHERE key='schema_version';"));
-    MIRA_CHECK(fixture.reopen());
-    MIRA_CHECK(fixture.store->read_occurrence(legacy).value()->recorded_at == now);
-    MIRA_CHECK(!fixture.store->read_occurrence_dispatch(legacy).value());
-    MIRA_CHECK(!fixture.store->prepare_occurrence_dispatch(next, now));
-    MIRA_CHECK(!fixture.store->prepare_occurrence_dispatch(due, due.scheduled_at - 1ms));
-
-    auto concurrent = fixture.executor.submit_auto(
-        [&] { return fixture.store->prepare_occurrence_dispatch_attempt(due, now); });
-    const auto attempt = fixture.store->prepare_occurrence_dispatch_attempt(due, now);
-    const auto parallel = concurrent.get();
-    MIRA_CHECK(attempt && parallel && attempt.value().receipt == parallel.value().receipt &&
-               attempt.value().newly_prepared != parallel.value().newly_prepared);
-    const auto prepared = fixture.store->prepare_occurrence_dispatch(due, now);
-    MIRA_CHECK(prepared && prepared.value() == attempt.value().receipt);
-    MIRA_CHECK(!prepared.value().key.operation.is_nil() && !prepared.value().submission);
-    MIRA_CHECK(fixture.store->read_plan(plan).value()->next_at == due.scheduled_at);
-    MIRA_CHECK(!fixture.store->read_occurrence(due).value());
-    MIRA_CHECK(!fixture.store->record_occurrence(due, now));
-    auto foreign = due;
-    foreign.plan.owner.user = UserId::generate();
-    MIRA_CHECK(!fixture.store->read_occurrence_dispatch(foreign).value());
-    MIRA_CHECK(fixture.update_database(
-        "CREATE TRIGGER reject_dispatch_fixture BEFORE UPDATE OF dispatched_at"
-        " ON recurring_occurrences BEGIN SELECT RAISE(ABORT, 'fixture write failure'); END;"));
-    MIRA_CHECK(fixture.reopen());
-    const auto replayed = fixture.store->prepare_occurrence_dispatch_attempt(due, now + 1s);
-    MIRA_CHECK(replayed && replayed.value().receipt == prepared.value() &&
-               !replayed.value().newly_prepared);
-    const GoalDispatchSubmission submission{SessionId::generate(), TaskId::generate(), now + 1s};
-    MIRA_CHECK(!fixture.store->record_occurrence_submission(prepared.value().key, submission));
-    MIRA_CHECK(fixture.store->read_plan(plan).value()->next_at == due.scheduled_at);
-    MIRA_CHECK(!fixture.store->read_occurrence_dispatch(due).value()->submission);
-    MIRA_CHECK(fixture.update_database("DROP TRIGGER reject_dispatch_fixture;"));
-    MIRA_CHECK(fixture.reopen());
-    const auto saved =
-        fixture.store->record_occurrence_submission(prepared.value().key, submission);
-    MIRA_CHECK(saved && saved.value().submission == submission);
-    MIRA_CHECK(fixture.reopen());
-    MIRA_CHECK(fixture.store->read_occurrence(due).value()->recorded_at == submission.submitted_at);
-    MIRA_CHECK(fixture.store->read_plan(plan).value()->next_at == next.scheduled_at);
-    MIRA_CHECK(
-        fixture.store->record_occurrence_submission(prepared.value().key, submission).value() ==
-        saved.value());
-    auto different = submission;
-    different.task = TaskId::generate();
-    const auto conflict =
-        fixture.store->record_occurrence_submission(prepared.value().key, different);
-    MIRA_CHECK(!conflict && conflict.error().code == ErrorCode::AlreadyExists);
-    const auto full = fixture.store->prepare_occurrence_dispatch(next, now);
-    MIRA_CHECK(!full && full.error().code == ErrorCode::ResourceExhausted);
-    MIRA_CHECK(fixture.store->read_plan(plan).value()->next_at == next.scheduled_at);
-    MIRA_CHECK(fixture.store->erase_plan(plan));
-    MIRA_CHECK(fixture.reopen());
-    MIRA_CHECK(!fixture.store->read_occurrence_dispatch(due).value());
-    MIRA_CHECK(!fixture.store->record_occurrence_submission(prepared.value().key, submission));
-    MIRA_CHECK(!fixture.store->prepare_occurrence_dispatch(next, now));
-    return 0;
-}
-
-int recurring_dispatch_revalidates_access_and_preserves_history() {
-    using Operation = GoalStoreOperation;
-    GoalFixture fixture(4, 4);
-    MIRA_CHECK(fixture.reopen());
-    const GoalKey plan{fixture.owner, Id128::generate()};
-    const auto now = fixture.now;
-    const GoalOccurrenceKey due{plan, 1, now};
-    const GoalOccurrenceKey replacement{plan, 2, now};
-    MIRA_CHECK(fixture.store->create_plan(plan, {"Review notes", EventId::generate(), now, 1h}));
-    std::atomic<Operation> permission{Operation::PrepareDispatch};
-    MIRA_CHECK(fixture.reopen([&](const GoalStoreAccess &access) {
-        return access.owner == plan.owner && access.resource == GoalStoreResource::RecurringPlan &&
-               access.id == plan.id && access.operation == permission.load();
-    }));
-    const auto prepared = fixture.store->prepare_occurrence_dispatch(due, now);
-    MIRA_CHECK(prepared);
-    permission.store(Operation::ReadDispatch);
-    MIRA_CHECK(!fixture.store->prepare_occurrence_dispatch(due, now));
-    MIRA_CHECK(fixture.store->read_occurrence_dispatch(due).value() == prepared.value());
-    permission.store(Operation::Replace);
-    MIRA_CHECK(fixture.store->replace_plan(plan, 1,
-                                           {"Review revised notes", EventId::generate(), now, 2h}));
-    permission.store(Operation::PrepareDispatch);
-    MIRA_CHECK(!fixture.store->prepare_occurrence_dispatch(due, now));
-    const auto current = fixture.store->prepare_occurrence_dispatch(replacement, now);
-    MIRA_CHECK(current && current.value().key.operation != prepared.value().key.operation);
-    const GoalDispatchSubmission submitted{SessionId::generate(), TaskId::generate(), now + 1s};
-    MIRA_CHECK(!fixture.store->record_occurrence_submission(prepared.value().key, submitted));
-    permission.store(Operation::RecordDispatchSubmission);
-    MIRA_CHECK(fixture.store->record_occurrence_submission(prepared.value().key, submitted));
-    permission.store(Operation::Read);
-    MIRA_CHECK(fixture.store->read_plan(plan).value()->next_at == now);
-    permission.store(Operation::Cancel);
-    MIRA_CHECK(fixture.store->cancel_plan(plan, 2, {EventId::generate(), now}));
-    permission.store(Operation::PrepareDispatch);
-    MIRA_CHECK(!fixture.store->prepare_occurrence_dispatch(replacement, now));
-    permission.store(Operation::RecordDispatchSubmission);
-    MIRA_CHECK(fixture.store->record_occurrence_submission(current.value().key, submitted));
-    permission.store(Operation::Read);
-    MIRA_CHECK(fixture.store->read_plan(plan).value()->state == RecurringPlanState::Cancelled);
-    MIRA_CHECK(!fixture.store->read_plan(plan).value()->next_at);
-    MIRA_CHECK(fixture.store->close());
-    return 0;
-}
 } // namespace
 
 int main() try {
@@ -1168,11 +980,7 @@ int main() try {
         return result;
     if (const int result = durable_dispatch_preparation_and_receipts(); result != 0)
         return result;
-    if (const int result = dispatch_authorization_is_operation_specific(); result != 0)
-        return result;
-    if (const int result = recurring_dispatch_is_durable_and_advances_atomically(); result != 0)
-        return result;
-    return recurring_dispatch_revalidates_access_and_preserves_history();
+    return dispatch_authorization_is_operation_specific();
 } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';
     return 1;

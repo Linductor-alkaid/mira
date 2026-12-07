@@ -3,6 +3,7 @@
 namespace mira {
 namespace {
 using storage::bind_key;
+using storage::bind_owner;
 using storage::bind_revision;
 using storage::bind_text;
 using storage::bind_time;
@@ -15,6 +16,7 @@ using storage::require_goal_capacity;
 using storage::Statement;
 using storage::Transaction;
 using storage::valid_key;
+using storage::valid_owner;
 using storage::valid_time;
 
 bool valid_occurrence(const GoalOccurrenceKey &key) {
@@ -31,12 +33,15 @@ struct OccurrenceRow final {
     // Legacy receipts store the record time here; dispatched rows store preparation time.
     GoalTime recorded_at;
     std::optional<GoalOccurrenceDispatchReceipt> dispatch;
+    std::optional<GoalTime> dispatched_at;
+    bool recovery_closed = false;
 };
 
 Result<std::optional<OccurrenceRow>> read_occurrence_row(sqlite3 *db,
                                                          const GoalOccurrenceKey &key) {
     Statement row(db, "SELECT recorded_at,dispatch_operation,dispatch_session,dispatch_task,"
-                      " dispatched_at FROM recurring_occurrences WHERE tenant=?1 AND owner=?2"
+                      " dispatched_at,rebound_at,recovery_closed FROM recurring_occurrences WHERE "
+                      "tenant=?1 AND owner=?2"
                       " AND plan_id=?3 AND revision=?4 AND scheduled_at=?5");
     if (!row.valid() || !bind_occurrence(row, key))
         return goal_error(ErrorCode::Internal, "occurrence read preparation failed");
@@ -51,7 +56,7 @@ Result<std::optional<OccurrenceRow>> read_occurrence_row(sqlite3 *db,
     const auto recorded_at = column_time(row, 0);
     if (!recorded_at || *recorded_at < key.scheduled_at)
         return invalid_receipt();
-    OccurrenceRow value{*recorded_at, {}};
+    OccurrenceRow value{*recorded_at, {}, {}, sqlite3_column_int(row.get(), 6) != 0};
     const bool has_operation = sqlite3_column_type(row.get(), 1) != SQLITE_NULL;
     const bool has_submission = sqlite3_column_type(row.get(), 2) != SQLITE_NULL;
     if (has_submission != (sqlite3_column_type(row.get(), 3) != SQLITE_NULL) ||
@@ -70,7 +75,11 @@ Result<std::optional<OccurrenceRow>> read_occurrence_row(sqlite3 *db,
         const auto at = column_time(row, 4);
         if (!session || session->is_nil() || !task || task->is_nil() || !at || *at < *recorded_at)
             return invalid_receipt();
-        value.dispatch->submission = GoalDispatchSubmission{*session, *task, *at};
+        value.dispatched_at = at;
+        const auto rebound = column_time(row, 5);
+        if (sqlite3_column_type(row.get(), 5) != SQLITE_NULL && (!rebound || *rebound < *at))
+            return invalid_receipt();
+        value.dispatch->submission = GoalDispatchSubmission{*session, *task, rebound.value_or(*at)};
     }
     return std::optional{value};
 }
@@ -81,7 +90,7 @@ std::optional<GoalOccurrenceReceipt> completed(const OccurrenceRow &row,
         return GoalOccurrenceReceipt{key, row.recorded_at, replay};
     if (!row.dispatch->submission)
         return {};
-    return GoalOccurrenceReceipt{key, row.dispatch->submission->submitted_at, replay};
+    return GoalOccurrenceReceipt{key, *row.dispatched_at, replay};
 }
 
 bool is_current(const std::optional<RecurringPlanRecord> &plan, const GoalOccurrenceKey &key) {
@@ -232,6 +241,89 @@ Result<GoalOccurrenceDispatchReceipt> record_submission(sqlite3 *db,
     receipt.submission = submission;
     return receipt;
 }
+Result<GoalOccurrenceRecoveryPage>
+read_recovery_page(sqlite3 *db, const GoalOwner &owner, std::size_t limit,
+                   const std::optional<GoalOccurrenceKey> &after) {
+    constexpr const char *sql =
+        "SELECT o.plan_id,o.revision,o.scheduled_at FROM recurring_occurrences o"
+        " JOIN recurring_plans p ON (p.tenant,p.owner,p.id,p.revision)="
+        " (o.tenant,o.owner,o.plan_id,o.revision) AND p.state=0"
+        " WHERE o.tenant=?1 AND o.owner=?2 AND o.dispatched_at IS NOT NULL"
+        " AND o.recovery_closed=0 AND (o.plan_id,o.revision,o.scheduled_at)>(?3,?4,?5)"
+        " ORDER BY o.plan_id,o.revision,o.scheduled_at LIMIT ?6";
+    Statement query(db, sql);
+    if (!query.valid() || !bind_owner(query, owner) ||
+        !bind_text(query, 3, after ? after->plan.id.to_string() : std::string{}) ||
+        !bind_revision(query, 4, after ? after->plan_revision : 0) ||
+        !bind_time(query, 5, after ? after->scheduled_at : GoalTime{}) ||
+        sqlite3_bind_int64(query.get(), 6, static_cast<std::int64_t>(limit + 1)) != SQLITE_OK)
+        return goal_error(ErrorCode::Internal, "occurrence recovery query preparation failed");
+    GoalOccurrenceRecoveryPage page;
+    int step = SQLITE_OK;
+    while ((step = sqlite3_step(query.get())) == SQLITE_ROW) {
+        if (page.records.size() == limit) {
+            page.next = page.records.back().key.occurrence;
+            return page;
+        }
+        const auto plan = Id128::parse(column_text(query, 0));
+        const auto revision = sqlite3_column_int64(query.get(), 1);
+        const auto at = column_time(query, 2);
+        if (!plan || plan->is_nil() || revision <= 0 || !at)
+            return goal_error(ErrorCode::DataLoss, "occurrence recovery key is invalid");
+        const GoalOccurrenceKey key{{owner, *plan}, static_cast<std::uint64_t>(revision), *at};
+        const auto row = read_occurrence_row(db, key);
+        if (!row)
+            return row.error();
+        if (!row.value() || !row.value()->dispatch || !row.value()->dispatch->submission)
+            return goal_error(ErrorCode::DataLoss, "occurrence recovery receipt is unavailable");
+        page.records.push_back(*row.value()->dispatch);
+    }
+    if (step != SQLITE_DONE)
+        return goal_error(ErrorCode::Internal, "occurrence recovery query failed");
+    return page;
+}
+
+Result<bool> update_recovery(sqlite3 *db, const GoalOccurrenceDispatchReceipt &expected,
+                             const std::optional<GoalOccurrenceDispatchReceipt> &replacement) {
+    const auto &key = expected.key.occurrence;
+    Transaction transaction(db);
+    if (!transaction.valid())
+        return goal_error(ErrorCode::Unavailable, "occurrence recovery transaction unavailable");
+    const auto row = read_occurrence_row(db, key);
+    if (!row)
+        return row.error();
+    if (!row.value() || row.value()->dispatch != expected || row.value()->recovery_closed)
+        return false;
+    const auto plan = read_goal_plan(db, key.plan);
+    if (!plan)
+        return plan.error();
+    if (!plan.value() || plan.value()->state != RecurringPlanState::Active ||
+        plan.value()->revision != key.plan_revision)
+        return false;
+
+    Statement update(
+        db, replacement
+                ? "UPDATE recurring_occurrences SET dispatch_operation=?6,dispatch_session=?7,"
+                  " dispatch_task=?8,rebound_at=?9 WHERE tenant=?1 AND owner=?2 AND plan_id=?3"
+                  " AND revision=?4 AND scheduled_at=?5"
+                : "UPDATE recurring_occurrences SET recovery_closed=1 WHERE tenant=?1 AND owner=?2"
+                  " AND plan_id=?3 AND revision=?4 AND scheduled_at=?5");
+    if (!update.valid() || !bind_occurrence(update, key))
+        return goal_error(ErrorCode::Internal, "occurrence recovery write preparation failed");
+    if (replacement) {
+        const auto &task = *replacement->submission;
+        if (!bind_text(update, 6, replacement->key.operation.to_string()) ||
+            !bind_text(update, 7, task.session.to_string()) ||
+            !bind_text(update, 8, task.task.to_string()) ||
+            !bind_time(update, 9, task.submitted_at))
+            return goal_error(ErrorCode::Internal, "occurrence recovery binding failed");
+    }
+    if (sqlite3_step(update.get()) != SQLITE_DONE || sqlite3_changes(db) != 1)
+        return goal_error(ErrorCode::Internal, "occurrence recovery write failed");
+    if (auto saved = transaction.commit(); !saved)
+        return saved.error();
+    return true;
+}
 } // namespace
 
 Result<GoalOccurrenceReceipt> SqliteGoalStore::record_occurrence(const GoalOccurrenceKey &key,
@@ -309,4 +401,35 @@ SqliteGoalStore::record_occurrence_submission(const GoalOccurrenceDispatchKey &k
          GoalStoreOperation::RecordDispatchSubmission, key.occurrence.plan.id},
         [key, submission](sqlite3 *db) { return record_submission(db, key, submission); });
 }
+Result<GoalOccurrenceRecoveryPage>
+SqliteGoalStore::pending_occurrence_recoveries(const GoalOwner &owner, std::size_t limit,
+                                               std::optional<GoalOccurrenceKey> after) const {
+    if (!valid_owner(owner) || limit == 0 || limit > 128 ||
+        (after && (!valid_occurrence(*after) || after->plan.owner != owner)))
+        return goal_error(ErrorCode::InvalidArgument, "invalid occurrence recovery query");
+    return impl_->run<GoalOccurrenceRecoveryPage>(
+        {owner, GoalStoreResource::RecurringPlan, GoalStoreOperation::ReadOccurrenceRecovery, {}},
+        [owner, limit, after](sqlite3 *db) { return read_recovery_page(db, owner, limit, after); });
+}
+
+Result<bool> SqliteGoalStore::update_occurrence_recovery(
+    const GoalOccurrenceDispatchReceipt &expected,
+    std::optional<GoalOccurrenceDispatchReceipt> replacement) {
+    const auto &key = expected.key.occurrence;
+    if (!valid_occurrence(key) || expected.key.operation.is_nil() || !expected.submission ||
+        (replacement &&
+         (replacement->key.occurrence != key || replacement->key.operation.is_nil() ||
+          replacement->key.operation == expected.key.operation ||
+          replacement->prepared_at != expected.prepared_at || !replacement->submission ||
+          replacement->submission->session.is_nil() || replacement->submission->task.is_nil() ||
+          replacement->submission->task == expected.submission->task ||
+          replacement->submission->submitted_at < expected.submission->submitted_at)))
+        return goal_error(ErrorCode::InvalidArgument, "invalid occurrence recovery update");
+    return impl_->run<bool>({key.plan.owner, GoalStoreResource::RecurringPlan,
+                             GoalStoreOperation::UpdateOccurrenceRecovery, key.plan.id},
+                            [expected, replacement](sqlite3 *db) {
+                                return update_recovery(db, expected, replacement);
+                            });
+}
+
 } // namespace mira

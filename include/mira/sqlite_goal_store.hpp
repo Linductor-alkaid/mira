@@ -270,6 +270,11 @@ struct GoalOccurrenceDispatchPreparation final {
     bool newly_prepared = false;
 };
 
+struct GoalOccurrenceRecoveryPage final {
+    std::vector<GoalOccurrenceDispatchReceipt> records;
+    std::optional<GoalOccurrenceKey> next;
+};
+
 enum class GoalStoreResource : std::uint8_t { Goal, RecurringPlan };
 
 enum class GoalStoreOperation : std::uint8_t {
@@ -291,7 +296,9 @@ enum class GoalStoreOperation : std::uint8_t {
     ReadDispatch,
     RecordDispatchSubmission,
     ReadPendingFulfillments,
-    RecordDispatchCompletion
+    RecordDispatchCompletion,
+    ReadOccurrenceRecovery,
+    UpdateOccurrenceRecovery
 };
 
 struct GoalStoreAccess final {
@@ -412,6 +419,14 @@ class SqliteGoalStore final {
     [[nodiscard]] Result<GoalOccurrenceDispatchReceipt>
     record_occurrence_submission(const GoalOccurrenceDispatchKey &key,
                                  GoalDispatchSubmission submission);
+    [[nodiscard]] Result<GoalOccurrenceRecoveryPage>
+    pending_occurrence_recoveries(const GoalOwner &, std::size_t limit,
+                                  std::optional<GoalOccurrenceKey> after = {}) const;
+    // Replace an unstarted binding, or close automatic recovery after durable task history.
+    // A changed receipt or plan revision yields false. Neither path advances the plan.
+    [[nodiscard]] Result<bool>
+    update_occurrence_recovery(const GoalOccurrenceDispatchReceipt &expected,
+                               std::optional<GoalOccurrenceDispatchReceipt> replacement = {});
     [[nodiscard]] Result<void> erase_plan(const GoalKey &key);
 
     [[nodiscard]] Result<void> close() noexcept;

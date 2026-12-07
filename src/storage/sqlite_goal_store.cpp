@@ -875,11 +875,11 @@ Result<std::unique_ptr<SqliteGoalStore>> SqliteGoalStore::open_impl(kairo::Execu
         std::string("CREATE TABLE store_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);") +
         kGoalTable + kGoalIndexes + kRecurringSchema + kGoalHistorySchema + kCalendarSchema +
         storage::kGoalDispatchSchema + storage::kRecurringDispatchSchema +
-        storage::kGoalContinuationSchema;
+        storage::kGoalContinuationSchema + storage::kOccurrenceRecoverySchema;
     auto opened = storage::open_reference_store(
         db,
         {"goal-store",
-         {1, 6},
+         {1, 7},
          schema.c_str(),
          goal_error,
          [](sqlite3 *database, SchemaVersion previous) {
@@ -911,7 +911,12 @@ Result<std::unique_ptr<SqliteGoalStore>> SqliteGoalStore::open_impl(kairo::Execu
                      !migrated)
                      return migrated;
              }
-             return storage::exec_sql(database, storage::kGoalContinuationSchema);
+             if (previous.minor < 6) {
+                 if (auto migrated = storage::exec_sql(database, storage::kGoalContinuationSchema);
+                     !migrated)
+                     return migrated;
+             }
+             return storage::exec_sql(database, storage::kOccurrenceRecoverySchema);
          }});
     if (!opened)
         return opened.error();

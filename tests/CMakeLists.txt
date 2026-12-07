@@ -899,7 +899,7 @@ mira_add_m29_test(mira_m29_recovery_lifecycle_test m29/m29_recovery_lifecycle_te
 
 # M30 / DEC-107: principal scopes and automatic interaction memory work.
 foreach(mira_m30_case scope_binding lifecycle recording lifecycle_faults recall_groups event_slices conversation_index conversation_index_lexical social_directory social_profile social_relationship social_erasure_recovery social_inference
-                     preference_approval preference_intent preference_change preference_model preference_quote preference_security preference_recovery preference_lifecycle record_erasure scope_forget world_fact goal_store goal_dispatch_poller goal_fulfillment recurring_commitment)
+                     preference_approval preference_intent preference_change preference_model preference_quote preference_security preference_recovery preference_lifecycle record_erasure scope_forget world_fact goal_store goal_occurrence_store goal_dispatch_poller goal_fulfillment recurring_commitment)
     mira_add_test(mira_m30_${mira_m30_case}_test m30/m30_${mira_m30_case}_test.cpp "contract;m30")
     target_link_libraries(mira_m30_${mira_m30_case}_test PRIVATE Mira::state_store)
 endforeach()
@@ -916,14 +916,15 @@ add_test(NAME mira_m30_coordinated_goal_kill_matrix
         --probe $<TARGET_FILE:mira_m30_coordinated_goal_crash_probe>
         --root "${CMAKE_CURRENT_BINARY_DIR}/coordinated-goal-kill-matrix"
         --stages before-result after-result after-action-start uncertain-action automatic-recovery
-            continuation-redelivery continuation-with-history initial-redelivery
+            continuation-redelivery continuation-with-history initial-redelivery recurring-redelivery
         --reopen-stages after-action-start uncertain-action
-        --second-kill-stages continuation-redelivery continuation-with-history initial-redelivery)
+        --second-kill-stages continuation-redelivery continuation-with-history initial-redelivery recurring-redelivery)
 set_tests_properties(mira_m30_coordinated_goal_kill_matrix PROPERTIES LABELS "contract;m30;replay" TIMEOUT 90)
 target_link_libraries(mira_m30_social_relationship_test PRIVATE Mira::sqlite3)
 target_link_libraries(mira_m30_conversation_index_lexical_test PRIVATE Mira::sqlite3)
 target_link_libraries(mira_m30_social_erasure_recovery_test PRIVATE Mira::sqlite3)
 target_link_libraries(mira_m30_goal_store_test PRIVATE Mira::sqlite3)
+target_link_libraries(mira_m30_goal_occurrence_store_test PRIVATE Mira::sqlite3)
 target_link_libraries(mira_m30_record_erasure_test PRIVATE Mira::sqlite3)
 mira_add_test(mira_m30_recording_batch_test m30/m30_recording_batch_test.cpp "contract;m30")
 target_link_libraries(mira_m30_recording_batch_test PRIVATE Mira::workflow Mira::state_store)

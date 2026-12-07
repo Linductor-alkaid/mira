@@ -127,7 +127,7 @@ struct DispatchHost final {
             return admitted.error();
         if (admitted.value() != expected)
             return dispatch_error(ErrorCode::InvalidState,
-                                  "completion recovery needs the original durable admission");
+                                  "goal recovery needs the original durable admission");
         return {};
     }
 
@@ -240,6 +240,82 @@ struct DispatchHost final {
         return start_continuation(recovery, continued.value(), operation);
     }
 
+    Result<bool> recover_occurrence(SqliteGoalStore &store, IEventStore &events,
+                                    const GoalDispatchTaskStarter &start,
+                                    const GoalOccurrenceDispatchReceipt &receipt,
+                                    const OperationContext &source) const {
+        const auto &original = *receipt.submission;
+        const auto history = storage::has_goal_task_history(events, original);
+        if (!history)
+            return history.error();
+        if (history.value()) {
+            if (const auto allowed = confirm_admission(original, source); !allowed)
+                return allowed.error();
+            if (auto closed = store.update_occurrence_recovery(receipt); !closed)
+                return closed.error();
+            return false;
+        }
+        if (original.session == session)
+            return false;
+        const auto live = runtime.task_snapshot(original.task);
+        if (live)
+            return false;
+        if (live.error().code != ErrorCode::NotFound)
+            return live.error();
+        const auto target = runtime.session_snapshot(session);
+        if (!target)
+            return target.error();
+        if (target.value().state != SessionState::Autonomous)
+            return false;
+        if (const auto allowed = confirm_admission(original, source); !allowed)
+            return allowed.error();
+        const auto &key = receipt.key.occurrence;
+        const auto plan = store.read_plan(key.plan);
+        if (!plan)
+            return plan.error();
+        if (!plan.value() || plan.value()->state != RecurringPlanState::Active ||
+            plan.value()->revision != key.plan_revision || !plan.value()->definition)
+            return false;
+        const auto &title = plan.value()->definition->title;
+
+        auto next = source;
+        next.operation = storage::goal_successor_operation(
+            "mira.goal.occurrence.redelivery.v1:", source.operation, session);
+        next.session = session;
+        next.task = {};
+        next.task_epoch = 0;
+        if (const auto allowed = admission_principal(next); !allowed)
+            return allowed.error();
+        const auto existing = reconcile(next);
+        if (!existing)
+            return existing.error();
+        auto admitted = existing.value() ? Result<GoalDispatchSubmission>{*existing.value()}
+                                         : submit(title, next);
+        if (!admitted)
+            return admitted.error();
+        if (admitted.value().session != session)
+            return dispatch_error(ErrorCode::InvalidState,
+                                  "occurrence redelivery session disagrees");
+        if (const auto allowed = confirm_admission(original, source); !allowed)
+            return allowed.error();
+        const auto latest = storage::has_goal_task_history(events, original);
+        if (!latest)
+            return latest.error();
+        if (latest.value())
+            return dispatch_error(ErrorCode::InvalidState, "occurrence started during redelivery");
+        if (const auto ready = active(next); !ready)
+            return ready.error();
+        const GoalOccurrenceDispatchReceipt replacement{
+            {key, next.operation}, receipt.prepared_at, admitted.value()};
+        const auto saved = store.update_occurrence_recovery(receipt, replacement);
+        if (!saved)
+            return saved.error();
+        if (!saved.value())
+            return false;
+        next.task = admitted.value().task;
+        return start(title, next);
+    }
+
     static Result<bool> start_continuation(const CoordinatedGoalAutomaticRecovery &recovery,
                                            const CoordinatedGoalContinuation &continued,
                                            const OperationContext &operation) {
@@ -343,6 +419,13 @@ Result<std::unique_ptr<GoalDispatchPoller>> start_coordinated_goal_dispatch(
                 return host->recover_interrupted(*store, *events, recovery, start, key, expected,
                                                  operation);
             };
+    }
+    if (limits.dispatch_recurring && limits.recover_interrupted && options.start_task) {
+        options.recover_occurrence = [host, store, events, start = options.start_task](
+                                         const GoalOccurrenceDispatchReceipt &receipt,
+                                         const OperationContext &operation) {
+            return host->recover_occurrence(*store, *events, start, receipt, operation);
+        };
     }
     const auto before_prepare = [host](const auto &, const OperationContext &operation) {
         return host->before_prepare(operation);
