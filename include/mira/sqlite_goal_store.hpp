@@ -17,6 +17,10 @@ class Executor;
 
 namespace mira {
 
+namespace storage {
+class GoalCommitmentStoreAccess;
+} // namespace storage
+
 struct OperationContext;
 
 struct GoalOwner final {
@@ -323,6 +327,7 @@ struct SqliteGoalStoreOptions final {
     std::size_t max_occurrences = 8192;
     std::size_t max_corrections_per_goal = 16;
     std::size_t max_reminders_per_goal = 32;
+    std::size_t max_commitment_receipts = 100'000;
 };
 
 // The host authenticates the exact owner. Due records describe work; their
@@ -432,6 +437,7 @@ class SqliteGoalStore final {
     [[nodiscard]] Result<void> close() noexcept;
 
   private:
+    friend class storage::GoalCommitmentStoreAccess;
     class Impl;
     [[nodiscard]] static Result<std::unique_ptr<SqliteGoalStore>>
     open_impl(kairo::Executor &executor, SqliteGoalStoreOptions options,

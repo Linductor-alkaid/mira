@@ -51,7 +51,7 @@
 | 社交目录、属性、关系及联合擦除 | M30-13 汇总 M30-18～21 | [身份、属性、双端关系与配对擦除](#history-social-foundation) |
 | 世界事实及重新观察 | M30-14 汇总 M30-22 / M30-23，M30-03 接通验证事件写入，M30-38 接通消费与续跑 | [结构化事实、时间和导航重新观察](#history-world)、[验证事实写入](#history-verified-world-recording)、[世界记忆事件分页](#history-durable-world-fact-pages)、[独立进程恢复](#history-world-fact-process-crash)、[跨任务消费](#history-world-fact-session-consumption)、[周期入库](#history-periodic-world-fact-consumption)、[参考宿主联验](#history-host-memory-recovery-composition) |
 | 目标持久层 | M30-15 汇总 M30-24～28，兑现证据来自 M30-46，M30-03 接纳终答承诺及重复计划 | [目标和计划存储、授权、纠正及提醒回执](#history-goals)、[派发与兑现](#history-goal-dispatch)、[终答承诺接纳](#history-evidenced-commitments)、[批量接纳](#history-batched-commitments)、[终答重复计划](#history-recurring-commitment) |
-| 结算后自动记录承诺 | M30-38 已交付会话消费及来源发现 | [终答分页、周期入库与重试](#history-conversation-commitment-consumption)、[跨进程发现及恢复](#history-conversation-commitment-discovery) |
+| 结算后自动记录承诺 | M30-38 已交付会话消费、来源发现与终答回执 | [终答分页、周期入库与重试](#history-conversation-commitment-consumption)、[跨进程发现及恢复](#history-conversation-commitment-discovery)、[游标提交前的恢复](#history-conversation-commitment-receipt) |
 | 从普通终答提取承诺 | M30-38 已交付可配置模型分类 | [模型分类与目标写入](#history-model-conversation-commitments) |
 | 技能目录、带版本的恢复经验与提示 | M30-16 汇总 M30-29～34，M30-03 接通技能提示候选报告，M30-38 接通来源分页、跨会话发现与周期恢复 | [技能发布、撤回、版本、授予范围及故障续办](#history-skills)、[技能提示候选报告](#history-skill-hint-candidate-report)、[技能提示来源验收](#history-durable-skill-hint-source)、[技能来源分页验收](#history-durable-skill-hint-pages)、[技能会话发现验收](#history-skill-hint-session-discovery)、[技能周期恢复验收](#history-periodic-skill-hint-recovery) |
 | 社交来源账号与消息归因、自动提及、候选写入 | M30-35 / M30-40～42，M30-03 与 M30-36 的已交付部分 | [来源账号、消息证据和正文提及](#history-social-recording)、[属性](#history-social-attributes)、[有向关系](#history-social-relations)、[前序指代双证据](#history-social-references) |
@@ -1323,6 +1323,41 @@ cmake --build build/debug --target format-check docs-check architecture-check pl
 
 生产宿主调度、真实环境授权及六类统一派发由 Mira Maintainers 与宿主集成者在接入后按第 3 节补跑。
 
+<a id="history-conversation-commitment-receipt"></a>
+
+### 2026-12-07 对话承诺写入后的游标恢复
+
+以 `82ce6aa` 加本增量验证 M30-38，依据
+[DEC-244](../decisions/DEC-244-commit-conversation-goals-with-receipts.md)。目标库从 schema 1.7
+升级到 1.8 后，测试注入回执写入失败，确认一次性承诺与重复计划一起回滚。事件游标写入失败后重开，
+空分类与混合分类均复用已有回执。混合分类重放仍检查原任务授权，获准后返回幂等创建回执。
+独立进程探针在两类目标已入库、游标未写入时强制终止持有数据库的进程。恢复进程擦除这两类
+目标，随后在没有重新分类的情况下消费原终答，并分类同一会话的下一条终答。再次重开时进度
+已保存。
+
+```bash
+cmake --build build/debug -j 8
+ctest --test-dir build/debug -j 8 --output-on-failure
+ctest --test-dir build/debug --output-on-failure --repeat until-fail:5 \
+  -R '^mira_m30_(goal_store_test|goal_occurrence_store_test|goal_commitment_consumer_test|goal_commitment_kill_matrix|goal_commitment_model_test|recurring_commitment_test)$'
+clang-tidy -p build/debug --warnings-as-errors='*' \
+  src/storage/goal_commitment_recording.cpp src/storage/sqlite_goal_store.cpp \
+  src/storage/sqlite_goal_commitment.cpp tests/m30/m30_goal_commitment_consumer_test.cpp \
+  tests/m30/m30_goal_store_test.cpp
+cmake --build build/debug --target format-check docs-check sbom-check \
+  platform-boundary-check architecture-check
+git diff --check
+```
+
+Linux Debug 全量通过 **232/232**，六项定向测试各连续通过 **5/5**。五个变更编译单元通过严格
+clang-tidy。格式、文档、SBOM、平台边界、架构和差异检查均通过。日志位于
+`/tmp/mira-m30-commitment-receipt-*.log`。
+
+| 待验证 | 负责人及补跑条件 |
+| --- | --- |
+| 生产模型、真实语料与六类默认接线 | Mira Maintainers 与宿主集成者在具备授权模型配置、真实语料和生产宿主入口后，按 M30-38 联验普通交互和跨重启消费 |
+| Windows、Android、sanitizer 矩阵及远端 CI | Mira Maintainers 在对应环境按第 3 节补跑 |
+
 <a id="history-model-conversation-commitments"></a>
 
 ### 2026-12-07 用专用模型分类对话承诺
@@ -1353,7 +1388,7 @@ clang-tidy，格式、文档、SBOM、平台边界和架构检查均通过。日
 | 待验证 | 负责人及补跑条件 |
 | --- | --- |
 | 生产模型的语料质量、真实 Provider 与六类默认接线 | Mira Maintainers 与宿主集成者提供授权的模型配置、真实语料和宿主入口后，按 M30-38 验收日志与跨重启消费 |
-| 重新分类输出变化或游标提交前的目标状态变化 | Mira Maintainers 完成稳定分类结果复用及旧定义冲突处置后，以强制终止、擦除和后续结算补跑 |
+| 重新分类输出变化或游标提交前的目标状态变化 | 已补跑回执复用、擦除及后续结算，见[游标提交前的恢复](#history-conversation-commitment-receipt)。升级前没有回执的记录继续遵循既有创建冲突规则 |
 | Windows、Android、sanitizer 矩阵及远端 CI | Mira Maintainers 在对应环境按第 3 节补跑 |
 
 <a id="history-conversation-commitment-discovery"></a>

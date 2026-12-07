@@ -66,6 +66,10 @@ bool settle(ConversationFixture &conversation, const std::shared_ptr<FileEventSt
 int consumes_commits_and_reopens_pages() {
     GoalFixture destination(8, 8);
     MIRA_CHECK(destination.reopen());
+    MIRA_CHECK(destination.update_database(
+        "DROP TABLE goal_commitment_receipts;"
+        " UPDATE store_meta SET value='1.7' WHERE key='schema_version';"));
+    MIRA_CHECK(destination.reopen());
     auto events = std::make_shared<FileEventStore>(destination.root / "events");
     ConversationFixture conversation;
     const auto session = conversation.spec_.session_id;
@@ -127,6 +131,11 @@ int consumes_commits_and_reopens_pages() {
     MIRA_CHECK(!session_denied && session_denied.error().code == ErrorCode::PermissionDenied);
     MIRA_CHECK(calls.empty());
     allow_session = true;
+    {
+        CursorWriteFailure failing(*events);
+        const auto unconfirmed = advance(failing, 1);
+        MIRA_CHECK(!unconfirmed && unconfirmed.error().code == ErrorCode::Unavailable);
+    }
     const auto first = advance(*events, 1);
     const auto second = advance(*events, 1);
     MIRA_CHECK(first && first.value().more_pending && first.value().goals.empty());
@@ -138,6 +147,19 @@ int consumes_commits_and_reopens_pages() {
     MIRA_CHECK(calls == std::vector{ordinary});
 
     allow_commitment = true;
+    MIRA_CHECK(destination.update_database(
+        "CREATE TRIGGER block_commitment_receipt BEFORE INSERT ON goal_commitment_receipts"
+        " WHEN NEW.plan=1 BEGIN SELECT RAISE(ABORT, 'fixture rejects receipt'); END;"));
+    MIRA_CHECK(destination.reopen());
+    const auto rolled_back = advance(*events, 1);
+    MIRA_CHECK(!rolled_back && rolled_back.error().code == ErrorCode::Internal);
+    const auto missing = destination.store->list({destination.owner, {}, 8, {}});
+    const auto missing_plans =
+        destination.store->due_plans({destination.owner, destination.now + 24h, 8, {}});
+    MIRA_CHECK(missing && missing.value().records.empty() && missing_plans &&
+               missing_plans.value().records.empty());
+    MIRA_CHECK(destination.update_database("DROP TRIGGER block_commitment_receipt;"));
+    MIRA_CHECK(destination.reopen());
     {
         CursorWriteFailure failing(*events);
         const auto unconfirmed = advance(failing, 1);
@@ -146,7 +168,15 @@ int consumes_commits_and_reopens_pages() {
     MIRA_CHECK(destination.reopen());
     events.reset();
     events = std::make_shared<FileEventStore>(destination.root / "events");
+    const auto calls_before_replay = calls;
+    MIRA_CHECK((calls_before_replay == std::vector{ordinary, commitment, commitment}));
+    allow_commitment = false;
+    const auto retry_denied = advance(*events, 1);
+    MIRA_CHECK(!retry_denied && retry_denied.error().code == ErrorCode::PermissionDenied);
+    MIRA_CHECK(calls == calls_before_replay);
+    allow_commitment = true;
     const auto replay = advance(*events, 1);
+    MIRA_CHECK(calls == calls_before_replay);
     MIRA_CHECK(replay && !replay.value().more_pending && replay.value().goals.size() == 1 &&
                replay.value().recurring.size() == 1);
     const auto &goal = replay.value().goals.front();
@@ -157,7 +187,6 @@ int consumes_commits_and_reopens_pages() {
                plan.record.definition->source_event == classified_answer);
     MIRA_CHECK(goal.record.definition->title == kOneShot &&
                plan.record.definition->title == kRecurring);
-    MIRA_CHECK((calls == std::vector{ordinary, commitment, commitment}));
 
     MIRA_CHECK(destination.store->erase(goal.record.key));
     MIRA_CHECK(destination.store->erase_plan(plan.record.key));
@@ -209,18 +238,112 @@ constexpr EventSourceSession kFirstSource{RuntimeId{probe_id(1)}, SessionId{prob
 constexpr EventSourceSession kSecondSource{RuntimeId{probe_id(2)}, SessionId{probe_id(4)}};
 constexpr GoalOwner kProbeOwner{TenantId{probe_id(5)}, UserId{probe_id(6)}};
 
+Result<GoalCommitmentPage> advance_probe(kairo::Executor &executor, SqliteGoalStore &goals,
+                                         IEventStore &events,
+                                         const GoalCommitmentClassifier &classify) {
+    auto operation = conversation_context();
+    operation.session = kFirstSource.session;
+    operation.task = {};
+    operation.deadline = std::chrono::steady_clock::now() + 3s;
+    return executor
+        .submit_auto([&] {
+            return advance_conversation_commitments(
+                goals, events, {kFirstSource.runtime, kProbeOwner}, operation,
+                [](const auto &, const auto &) { return true; }, classify, 1);
+        })
+        .get();
+}
+
+Result<std::unique_ptr<SqliteGoalStore>> open_probe_store(kairo::Executor &executor,
+                                                          const std::filesystem::path &root) {
+    SqliteGoalStoreOptions storage;
+    storage.path = root / "goals.db";
+    return SqliteGoalStore::open(executor, storage);
+}
+
+int write_before_cursor(kairo::Executor &executor, SqliteGoalStore &store, IEventStore &events) {
+    CursorWriteFailure failing(events);
+    const auto unconfirmed = advance_probe(
+        executor, store, failing,
+        [](const auto &answer, const auto &) -> Result<GoalCommitmentClassification> {
+            GoalCommitmentClassification result;
+            result.goals.push_back({{std::string(kOneShot), answer.recorded_at + 24h, {}}});
+            result.recurring =
+                GoalRecurringPlanCandidate{std::string(kRecurring), answer.recorded_at + 12h, 12h};
+            return result;
+        });
+    MIRA_CHECK(!unconfirmed && unconfirmed.error().code == ErrorCode::Unavailable);
+    return 0;
+}
+
+int verify_before_cursor(const std::filesystem::path &root, bool reopened) {
+    FileEventStore events(root / "events");
+    ConversationFixture host;
+    auto store = open_probe_store(host.executor_, root);
+    MIRA_CHECK(store);
+    auto &goals = *store.value();
+    const auto saved = goals.list({kProbeOwner, {}, 4, {}});
+    MIRA_CHECK(saved && saved.value().records.size() == 1);
+    const auto &goal = saved.value().records.front();
+    const auto plans = goals.due_plans(
+        {kProbeOwner,
+         std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now()) +
+             24h,
+         4,
+         {}});
+    MIRA_CHECK(plans);
+    if (!reopened) {
+        MIRA_CHECK(goal.definition && goal.definition->title == kOneShot);
+        MIRA_CHECK(plans.value().records.size() == 1);
+        const auto &plan = plans.value().records.front();
+        MIRA_CHECK(plan.definition && plan.definition->title == kRecurring &&
+                   plan.definition->source_event == goal.definition->source_event);
+        MIRA_CHECK(goals.erase(goal.key));
+        MIRA_CHECK(goals.erase_plan(plan.key));
+    } else {
+        MIRA_CHECK(goal.state == GoalState::Erased && !goal.definition &&
+                   plans.value().records.empty());
+    }
+    std::vector<std::string> classified;
+    const GoalCommitmentClassifier classify =
+        [&](const auto &answer, const auto &) -> Result<GoalCommitmentClassification> {
+        classified.emplace_back(answer.text);
+        return GoalCommitmentClassification{};
+    };
+    const auto first = advance_probe(host.executor_, goals, events, classify);
+    MIRA_CHECK(first && first.value().more_pending == !reopened && first.value().goals.empty() &&
+               first.value().recurring.empty() && classified.empty());
+    const auto tail = advance_probe(host.executor_, goals, events, classify);
+    MIRA_CHECK(tail && !tail.value().more_pending && tail.value().goals.empty() &&
+               tail.value().recurring.empty());
+    MIRA_CHECK(reopened ? classified.empty() : classified == std::vector{std::string(kOrdinary)});
+    return 0;
+}
+
 int write_discovery_probe(const std::filesystem::path &root, std::string_view stage) {
     std::filesystem::create_directories(root);
     auto events = std::make_shared<FileEventStore>(root / "events");
     ConversationFixture conversation;
     conversation.runtime_ = kFirstSource.runtime;
     conversation.spec_.session_id = kFirstSource.session;
-    MIRA_CHECK(settle(conversation, events, TaskId::generate(), std::string(kOneShot)));
+    const auto first = stage == "before-cursor"
+                           ? std::string(kOneShot) + ". " + std::string(kRecurring)
+                           : std::string(kOneShot);
+    MIRA_CHECK(settle(conversation, events, TaskId::generate(), first));
     MIRA_CHECK(settle(conversation, events, TaskId::generate(), std::string(kOrdinary)));
     conversation.runtime_ = kSecondSource.runtime;
     conversation.spec_.session_id = kSecondSource.session;
     MIRA_CHECK(settle(conversation, events, TaskId::generate(), std::string(kOneShot)));
     MIRA_CHECK(events->flush(Durability::ProcessCrash));
+    std::unique_ptr<SqliteGoalStore> goals;
+    if (stage == "before-cursor") {
+        auto opened = open_probe_store(conversation.executor_, root);
+        MIRA_CHECK(opened);
+        goals = std::move(opened).value();
+        if (const auto result = write_before_cursor(conversation.executor_, *goals, *events);
+            result != 0)
+            return result;
+    }
     std::ofstream ready(root / "kill-ready", std::ios::binary);
     ready << stage << '\n';
     ready.close();
@@ -333,10 +456,12 @@ int main(int argc, char **argv) try {
         const std::string_view mode{argv[1]};
         const std::filesystem::path root{argv[2]};
         const std::string_view stage{argv[3]};
-        MIRA_CHECK(stage == "discover-sessions");
+        MIRA_CHECK(stage == "discover-sessions" || stage == "before-cursor");
         if (mode == "write-kill")
             return write_discovery_probe(root, stage);
         MIRA_CHECK(mode == "verify" || mode == "verify-reopened");
+        if (stage == "before-cursor")
+            return verify_before_cursor(root, mode == "verify-reopened");
         return verify_discovery_probe(root, mode == "verify-reopened");
     }
     MIRA_CHECK(argc == 1);

@@ -684,10 +684,13 @@ auto consumer = GoalCommitmentPoller::start(executor, *goals, *events, session_i
 
 宿主也可在 Executor 作业中调用 `advance_conversation_commitments` 手动推进一页。传入会话、
 操作 ID 和截止时间，任务 ID 留空，世代为零。每个来源绑定由一个消费者推进。重开后使用原
-Runtime、会话和归属，以及对同一终答给出一致结果的分类策略。承诺写入后才提交游标，写入
-成功但游标尚未提交时，同一页可能再次分类。如果已有目标在此期间被擦除、纠正或结算，原
-创建契约会拒绝旧定义，该页保留待处理状态。见
-[DEC-241](../decisions/DEC-241-consume-conversation-commitments-from-settlements.md)。
+Runtime、会话和归属。目标库 schema 1.8 将一次性承诺、重复计划与终答回执在同一事务提交，
+空分类也保留回执。整页处理成功后才提交游标。重试仍复核原来源授权，已有回执的终答跳过分类，
+只返回仍处于初始版本且当前允许创建的目标和计划。已擦除、纠正或结算的记录可随页推进。
+升级前没有回执的记录继续沿用既有创建冲突规则。`max_commitment_receipts` 限制目标库的
+回执总量，触顶时未处理的终答返回 `ResourceExhausted` 并保留原游标。见
+[DEC-241](../decisions/DEC-241-consume-conversation-commitments-from-settlements.md) 和
+[DEC-244](../decisions/DEC-244-commit-conversation-goals-with-receipts.md)。
 
 宿主也可以从 `ConversationSettled` 的事件索引发现来源会话，示例中的空 Runtime 允许扫描
 原日志中的多个 Runtime。回调收到目录条目的原 Runtime 和会话，逐条核对目标归属和当前访问权。
@@ -716,8 +719,8 @@ auto consumer = GoalCommitmentPoller::start_discovering(
 
 模型用逐字摘录提出一次性承诺和固定间隔计划。时间可用 UTC 或自原终答起算的秒数，宿主可继续
 通过自定义分类器提供采用本地时区规则的日历计划。空分类正常推进游标。结构、摘录或时间校验
-失败时返回 `InvalidModelOutput`，保留该页供重试。游标提交前重试可能重新调用模型，结果有变化
-时沿原目标库的身份和冲突规则处理。见
+失败时返回 `InvalidModelOutput`，保留该页供重试。已有终答回执时直接复用写入结果。尚未提交
+回执的终答在重试时可以重新调用分类器。见
 [DEC-243](../decisions/DEC-243-interpret-conversation-commitments-with-model.md)。
 
 ### 纠正与提醒回执

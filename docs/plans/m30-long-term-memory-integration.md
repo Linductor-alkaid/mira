@@ -302,6 +302,8 @@ mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](main
       接通承诺来源的跨会话发现与恢复，见[承诺跨进程验收](m30-memory-acceptance.md#history-conversation-commitment-discovery)。
       [DEC-243](../decisions/DEC-243-interpret-conversation-commitments-with-model.md)
       接通承诺模型分类和目标写入，见[模型分类验收](m30-memory-acceptance.md#history-model-conversation-commitments)。
+      [DEC-244](../decisions/DEC-244-commit-conversation-goals-with-receipts.md)
+      接通对话承诺、重复计划与终答回执的原子写入，见[游标提交前的恢复验收](m30-memory-acceptance.md#history-conversation-commitment-receipt)。
       生产宿主接线、周期派发背压及六类持久触发按验收矩阵推进。
 
 ### 5.2 已完成实施增量

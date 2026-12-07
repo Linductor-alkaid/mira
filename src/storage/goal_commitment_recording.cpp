@@ -1,5 +1,7 @@
 #include <mira/goal_commitment_recording.hpp>
 
+#include "sqlite_goal_commitment.hpp"
+
 #include <mira/content_markers.hpp>
 #include <mira/detail/durable_source_cursor.hpp>
 #include <mira/detail/periodic_recovery_timer.hpp>
@@ -99,18 +101,6 @@ Result<JsonValue> read_detail(const EventEnvelope &event, const OperationContext
     return std::move(*detail);
 }
 
-GoalKey sourced_goal_key(std::string_view prefix, const GoalOwner &owner, EventId answer,
-                         std::size_t slot = 0) {
-    auto identity = std::string(prefix) + "/" + owner.tenant.to_string() + "/" +
-                    owner.user.to_string() + "/" + answer.to_string();
-    if (slot != 0)
-        identity += "/" + std::to_string(slot);
-    const auto digest = digest_string(identity);
-    Id128::Bytes bytes{};
-    std::copy_n(digest.bytes.begin(), bytes.size(), bytes.begin());
-    return {owner, Id128{bytes}};
-}
-
 struct TerminalAnswer final {
     EventId event;
     GoalTime recorded_at;
@@ -207,6 +197,11 @@ Result<std::size_t> locate_quote(std::string_view answer, std::string_view quote
 Result<std::vector<GoalCreationRequest>>
 prepare_creations(const GoalOwner &owner, const TerminalAnswer &answer,
                   std::span<const GoalCommitmentExcerpt> excerpts) {
+    if (excerpts.size() > kMaxGoalCreationBatch ||
+        std::ranges::any_of(excerpts, [](const GoalCommitmentExcerpt &excerpt) {
+            return !valid_quote_size(excerpt.candidate.quote);
+        }))
+        return commitment_error(ErrorCode::InvalidArgument, "commitment candidate is incomplete");
     std::vector<LocatedCommitment> located;
     located.reserve(excerpts.size());
     for (const auto &excerpt : excerpts) {
@@ -226,12 +221,29 @@ prepare_creations(const GoalOwner &owner, const TerminalAnswer &answer,
             return commitment_error(ErrorCode::InvalidArgument, "commitment quotes overlap");
         const auto &candidate = *entry.candidate;
         previous_end = entry.offset + candidate.quote.size();
-        requests.push_back({sourced_goal_key("mira.conversation.commitment.v1", owner, answer.event,
-                                             requests.size()),
+        requests.push_back({storage::conversation_goal_key(owner, answer.event, requests.size()),
                             {GoalKind::Commitment, candidate.quote, answer.event,
                              answer.recorded_at, candidate.due_at, candidate.expires_at}});
     }
     return requests;
+}
+
+Result<RecurringPlanDefinition> prepare_plan(const TerminalAnswer &answer,
+                                             const GoalRecurringPlanCandidate &candidate) {
+    if (!valid_quote_size(candidate.quote))
+        return commitment_error(ErrorCode::InvalidArgument,
+                                "recurring plan candidate is incomplete");
+    if (auto offset = locate_quote(answer.text, candidate.quote, candidate.quote_offset, true);
+        !offset)
+        return offset.error();
+    return RecurringPlanDefinition{candidate.quote, answer.event, candidate.first_at,
+                                   candidate.interval, candidate.calendar};
+}
+
+void collect_receipts(GoalCommitmentPage &page, storage::StoredCommitments saved) {
+    std::ranges::move(saved.goals, std::back_inserter(page.goals));
+    if (saved.plan)
+        page.recurring.push_back(std::move(*saved.plan));
 }
 
 constexpr std::string_view kCommitmentCursor = "mira.goal.commitment-source-cursor.v1";
@@ -283,25 +295,37 @@ Result<void> consume_settlement(SqliteGoalStore &goals, IEventStore &events,
     const auto &answer = *found.value();
     if (auto access = check_source_access(binding, operation, authorize); !access)
         return access.error();
+    auto prior = storage::GoalCommitmentStoreAccess::read(goals, binding.owner, answer.event);
+    if (!prior)
+        return prior.error();
+    if (auto access = check_source_access(binding, operation, authorize); !access)
+        return access.error();
+    if (prior.value()) {
+        collect_receipts(result, std::move(*prior.value()));
+        return {};
+    }
     const auto candidates =
         classify({source, answer.event, answer.recorded_at, answer.text}, operation);
     if (!candidates)
         return candidates.error();
     const auto &classified = candidates.value();
-    if (!classified.goals.empty()) {
-        auto saved = record_conversation_commitments(goals, events, binding, source,
-                                                     classified.goals, operation, authorize);
-        if (!saved)
-            return saved.error();
-        std::ranges::move(saved.value(), std::back_inserter(result.goals));
-    }
+    auto requests = prepare_creations(binding.owner, answer, classified.goals);
+    if (!requests)
+        return requests.error();
+    std::optional<RecurringPlanDefinition> plan;
     if (classified.recurring) {
-        auto saved = record_conversation_recurring_plan(
-            goals, events, binding, source, *classified.recurring, operation, authorize);
-        if (!saved)
-            return saved.error();
-        result.recurring.push_back(std::move(saved).value());
+        auto prepared = prepare_plan(answer, *classified.recurring);
+        if (!prepared)
+            return prepared.error();
+        plan = std::move(prepared).value();
     }
+    if (auto access = check_source_access(binding, operation, authorize); !access)
+        return access.error();
+    auto saved = storage::GoalCommitmentStoreAccess::commit(
+        goals, binding.owner, answer.event, std::move(requests).value(), std::move(plan));
+    if (!saved)
+        return saved.error();
+    collect_receipts(result, std::move(saved).value());
     return check_source_access(binding, operation, authorize);
 }
 
@@ -362,18 +386,13 @@ Result<RecurringPlanCreationReceipt> record_conversation_recurring_plan(
         const auto answer = read_terminal_answer(events, binding, source, operation);
         if (!answer)
             return answer.error();
-        if (auto offset =
-                locate_quote(answer.value().text, candidate.quote, candidate.quote_offset, true);
-            !offset)
-            return offset.error();
-        const auto key = sourced_goal_key("mira.conversation.recurring-plan.v1", binding.owner,
-                                          answer.value().event);
-        RecurringPlanDefinition definition{candidate.quote, answer.value().event,
-                                           candidate.first_at, candidate.interval,
-                                           candidate.calendar};
+        auto definition = prepare_plan(answer.value(), candidate);
+        if (!definition)
+            return definition.error();
+        const auto key = storage::conversation_plan_key(binding.owner, answer.value().event);
         if (auto access = check_source_access(binding, operation, authorize); !access)
             return access.error();
-        return goals.create_plan_with_receipt(key, std::move(definition));
+        return goals.create_plan_with_receipt(key, std::move(definition).value());
     } catch (...) {
         return commitment_error(ErrorCode::Internal, "recurring plan recording operation failed");
     }

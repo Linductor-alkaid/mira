@@ -363,6 +363,7 @@ int recurring_plan_versions_and_restart() {
     MIRA_CHECK(fixture.update_database(
         "DROP TABLE recurring_occurrences; DROP TABLE recurring_plans;"
         " DROP TABLE goal_corrections; DROP TABLE goal_reminders; DROP TABLE goal_dispatches;"
+        " DROP TABLE goal_commitment_receipts;"
         " UPDATE store_meta SET value='1.0' WHERE key='schema_version';"));
     MIRA_CHECK(fixture.reopen());
     MIRA_CHECK(fixture.store->read(plan).value()->definition == task);

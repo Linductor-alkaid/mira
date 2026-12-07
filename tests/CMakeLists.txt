@@ -930,7 +930,7 @@ add_test(NAME mira_m30_goal_commitment_kill_matrix
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m1/journal_kill_matrix.py"
         --probe $<TARGET_FILE:mira_m30_goal_commitment_consumer_test>
         --root "${CMAKE_CURRENT_BINARY_DIR}/goal-commitment-kill-matrix"
-        --stages discover-sessions --reopen-stages discover-sessions)
+        --stages discover-sessions before-cursor --reopen-stages discover-sessions before-cursor)
 set_tests_properties(mira_m30_goal_commitment_kill_matrix PROPERTIES LABELS "contract;m30;replay" TIMEOUT 90)
 target_link_libraries(mira_m30_goal_occurrence_store_test PRIVATE Mira::sqlite3)
 target_link_libraries(mira_m30_record_erasure_test PRIVATE Mira::sqlite3)

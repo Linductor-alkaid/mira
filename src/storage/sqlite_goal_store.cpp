@@ -20,8 +20,10 @@ using storage::bind_text;
 using storage::bind_time;
 using storage::column_text;
 using storage::column_time;
+using storage::create_goal_row;
 using storage::goal_error;
 using storage::kMaxSqlInteger;
+using storage::read_goal;
 using storage::read_goal_plan;
 using storage::require_goal_capacity;
 using storage::Statement;
@@ -29,6 +31,7 @@ using storage::Transaction;
 using storage::valid_key;
 using storage::valid_owner;
 using storage::valid_time;
+using storage::validate_creation;
 using Resource = GoalStoreResource;
 using Operation = GoalStoreOperation;
 
@@ -169,7 +172,9 @@ Result<GoalRecord> decode_record(Statement &s, const GoalOwner &owner) {
     return record;
 }
 
-Result<std::optional<GoalRecord>> read_goal(sqlite3 *db, const GoalKey &key) {
+} // namespace
+
+Result<std::optional<GoalRecord>> storage::read_goal(sqlite3 *db, const GoalKey &key) {
     const auto sql =
         std::string("SELECT ") + kColumns + " FROM goals WHERE tenant=?1 AND owner=?2 AND id=?3";
     Statement row(db, sql.c_str());
@@ -186,7 +191,7 @@ Result<std::optional<GoalRecord>> read_goal(sqlite3 *db, const GoalKey &key) {
     return std::optional{std::move(result).value()};
 }
 
-Result<void> validate_creation(const GoalKey &key, const GoalDefinition &definition) {
+Result<void> storage::validate_creation(const GoalKey &key, const GoalDefinition &definition) {
     if (!valid_key(key) || !valid_definition(definition))
         return goal_error(ErrorCode::InvalidArgument, "invalid goal definition");
     if (matches_content_marker(definition.title, default_forbidden_content_markers()))
@@ -194,8 +199,10 @@ Result<void> validate_creation(const GoalKey &key, const GoalDefinition &definit
     return {};
 }
 
-Result<GoalCreationReceipt> create_goal_row(sqlite3 *db, const SqliteGoalStoreOptions &options,
-                                            const GoalKey &key, GoalDefinition definition) {
+Result<GoalCreationReceipt> storage::create_goal_row(sqlite3 *db,
+                                                     const SqliteGoalStoreOptions &options,
+                                                     const GoalKey &key,
+                                                     GoalDefinition definition) {
     auto prior = read_goal(db, key);
     if (!prior)
         return prior.error();
@@ -225,6 +232,8 @@ Result<GoalCreationReceipt> create_goal_row(sqlite3 *db, const SqliteGoalStoreOp
         return goal_error(ErrorCode::Internal, "goal creation failed");
     return GoalCreationReceipt{{key, GoalState::Pending, 1, std::move(definition), {}}, false};
 }
+
+namespace {
 
 Result<GoalCreationReceipt> create_goal(sqlite3 *db, const SqliteGoalStoreOptions &options,
                                         const GoalKey &key, GoalDefinition definition) {
@@ -650,13 +659,21 @@ bool bind_plan(Statement &statement, const RecurringPlanDefinition &definition, 
                 : sqlite3_bind_null(statement.get(), 9) == SQLITE_OK);
 }
 
-Result<RecurringPlanCreationReceipt> create_plan_row(sqlite3 *db,
-                                                     const SqliteGoalStoreOptions &options,
-                                                     const GoalKey &key,
-                                                     RecurringPlanDefinition definition) {
-    Transaction transaction(db);
-    if (!transaction.valid())
-        return goal_error(ErrorCode::Unavailable, "plan creation transaction unavailable");
+} // namespace
+
+Result<void> storage::validate_plan_creation(const GoalKey &key,
+                                             const RecurringPlanDefinition &definition) {
+    if (!valid_key(key) || !first_plan_occurrence(definition))
+        return goal_error(ErrorCode::InvalidArgument, "invalid recurring plan definition");
+    if (matches_content_marker(definition.title, default_forbidden_content_markers()))
+        return goal_error(ErrorCode::SafetyRejected, "recurring plan title is not retainable");
+    return {};
+}
+
+Result<RecurringPlanCreationReceipt> storage::create_plan_row(sqlite3 *db,
+                                                              const SqliteGoalStoreOptions &options,
+                                                              const GoalKey &key,
+                                                              RecurringPlanDefinition definition) {
     auto prior = read_goal_plan(db, key);
     if (!prior)
         return prior.error();
@@ -685,10 +702,25 @@ Result<RecurringPlanCreationReceipt> create_plan_row(sqlite3 *db,
     if (!insert.valid() || !bind_key(insert, key) || !bind_plan(insert, definition, *first) ||
         sqlite3_step(insert.get()) != SQLITE_DONE || sqlite3_changes(db) != 1)
         return goal_error(ErrorCode::Internal, "plan creation failed");
-    if (auto committed = transaction.commit(); !committed)
-        return committed.error();
     return RecurringPlanCreationReceipt{
         {key, RecurringPlanState::Active, 1, std::move(definition), first, {}}, false};
+}
+
+namespace {
+
+Result<RecurringPlanCreationReceipt> create_plan_transaction(sqlite3 *db,
+                                                             const SqliteGoalStoreOptions &options,
+                                                             const GoalKey &key,
+                                                             RecurringPlanDefinition definition) {
+    Transaction transaction(db);
+    if (!transaction.valid())
+        return goal_error(ErrorCode::Unavailable, "plan creation transaction unavailable");
+    auto receipt = storage::create_plan_row(db, options, key, std::move(definition));
+    if (!receipt || receipt.value().idempotent_replay)
+        return receipt;
+    if (auto committed = transaction.commit(); !committed)
+        return committed.error();
+    return receipt;
 }
 
 Result<RecurringPlanRecord> replace_plan_row(sqlite3 *db, const GoalKey &key,
@@ -865,7 +897,8 @@ Result<std::unique_ptr<SqliteGoalStore>> SqliteGoalStore::open_impl(kairo::Execu
         options.max_active_plans_per_owner > options.max_plans || options.max_occurrences == 0 ||
         options.max_occurrences > 1'000'000 || options.max_corrections_per_goal == 0 ||
         options.max_corrections_per_goal > 128 || options.max_reminders_per_goal == 0 ||
-        options.max_reminders_per_goal > 128)
+        options.max_reminders_per_goal > 128 || options.max_commitment_receipts == 0 ||
+        options.max_commitment_receipts > 1'000'000)
         return goal_error(ErrorCode::InvalidArgument, "invalid goal store options");
     storage::DbOpenOptions db;
     db.path = options.path;
@@ -875,11 +908,12 @@ Result<std::unique_ptr<SqliteGoalStore>> SqliteGoalStore::open_impl(kairo::Execu
         std::string("CREATE TABLE store_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);") +
         kGoalTable + kGoalIndexes + kRecurringSchema + kGoalHistorySchema + kCalendarSchema +
         storage::kGoalDispatchSchema + storage::kRecurringDispatchSchema +
-        storage::kGoalContinuationSchema + storage::kOccurrenceRecoverySchema;
+        storage::kGoalContinuationSchema + storage::kOccurrenceRecoverySchema +
+        storage::kCommitmentReceiptSchema;
     auto opened = storage::open_reference_store(
         db,
         {"goal-store",
-         {1, 7},
+         {1, 8},
          schema.c_str(),
          goal_error,
          [](sqlite3 *database, SchemaVersion previous) {
@@ -916,7 +950,13 @@ Result<std::unique_ptr<SqliteGoalStore>> SqliteGoalStore::open_impl(kairo::Execu
                      !migrated)
                      return migrated;
              }
-             return storage::exec_sql(database, storage::kOccurrenceRecoverySchema);
+             if (previous.minor < 7) {
+                 if (auto migrated =
+                         storage::exec_sql(database, storage::kOccurrenceRecoverySchema);
+                     !migrated)
+                     return migrated;
+             }
+             return storage::exec_sql(database, storage::kCommitmentReceiptSchema);
          }});
     if (!opened)
         return opened.error();
@@ -1065,14 +1105,12 @@ Result<RecurringPlanRecord> SqliteGoalStore::create_plan(const GoalKey &key,
 
 Result<RecurringPlanCreationReceipt>
 SqliteGoalStore::create_plan_with_receipt(const GoalKey &key, RecurringPlanDefinition definition) {
-    if (!valid_key(key) || !first_plan_occurrence(definition))
-        return goal_error(ErrorCode::InvalidArgument, "invalid recurring plan definition");
-    if (matches_content_marker(definition.title, default_forbidden_content_markers()))
-        return goal_error(ErrorCode::SafetyRejected, "recurring plan title is not retainable");
+    if (auto valid = storage::validate_plan_creation(key, definition); !valid)
+        return valid.error();
     return impl_->run<RecurringPlanCreationReceipt>(
         {key.owner, Resource::RecurringPlan, Operation::Create, key.id},
         [key, options = &impl_->options, definition = std::move(definition)](sqlite3 *db) mutable {
-            return create_plan_row(db, *options, key, std::move(definition));
+            return create_plan_transaction(db, *options, key, std::move(definition));
         });
 }
 
