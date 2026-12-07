@@ -503,6 +503,7 @@ class WorkflowRuntime final {
     struct SkillHintPageOptions final {
         std::size_t limit = 8;                             // 1 to 32 source events per page
         std::optional<SessionSequence> through_sequence{}; // Optional sealed source bound
+        std::optional<std::uint64_t> expected_learning_revision{};
     };
     enum class SkillHintSourceDisposition : std::uint8_t { Candidate, NoCandidate, Obsolete };
     struct SkillHintSourceOutcome final {
@@ -536,6 +537,7 @@ class WorkflowRuntime final {
         SessionSequence after_sequence = 0; // Directory sequence for this learning scope.
         std::optional<SessionSequence> through_sequence{};
         std::size_t limit = 8; // 1 to 32 directory entries per pass.
+        std::optional<std::uint64_t> expected_learning_revision{};
     };
     struct PendingSkillHintSource final {
         SkillHintRecoverySource source;
@@ -591,6 +593,8 @@ class WorkflowRuntime final {
     [[nodiscard]] bool shut_down() const noexcept;
 
   private:
+    friend class SkillHintRecoveryPoller;
+
     struct RunRecord;
     struct SkillHintContext final {
         std::shared_ptr<IMemory> memory;

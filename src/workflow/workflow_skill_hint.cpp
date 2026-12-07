@@ -474,6 +474,9 @@ Result<WorkflowRuntime::SkillHintPage> WorkflowRuntime::advance_settled_skill_hi
     if (!context)
         return context.error();
     const auto &binding = context.value();
+    if (options.expected_learning_revision &&
+        binding.revision != *options.expected_learning_revision)
+        return hint_error(ErrorCode::InvalidState, "settled skill hint binding changed");
     if (const auto flushed = events.flush(Durability::ProcessCrash); !flushed)
         return flushed.error();
 
@@ -594,6 +597,9 @@ WorkflowRuntime::pending_settled_skill_hints(IEventStore &events, const Operatio
     if (!context)
         return context.error();
     const auto &binding = context.value();
+    if (options.expected_learning_revision &&
+        binding.revision != *options.expected_learning_revision)
+        return hint_error(ErrorCode::InvalidState, "settled skill hint binding changed");
     if (const auto durable = events.flush(Durability::ProcessCrash); !durable)
         return durable.error();
 

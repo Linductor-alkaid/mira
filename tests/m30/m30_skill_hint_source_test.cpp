@@ -1,10 +1,14 @@
 #include "m7/tr2_wiring_support.hpp"
 #include "support/test.hpp"
 
+#include <mira/skill_hint_recovery_poller.hpp>
 #include <mira/sqlite_memory_store.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <filesystem>
+#include <future>
+#include <thread>
 
 namespace {
 using namespace mira;
@@ -378,6 +382,173 @@ int durable_source() {
     MIRA_CHECK(memory->close());
     return 0;
 }
+bool wait_for_poll(kairo::Executor &executor, const std::function<bool()> &ready) {
+    const auto through = std::chrono::steady_clock::now() + 4s;
+    while (std::chrono::steady_clock::now() < through) {
+        if (ready())
+            return true;
+        auto turn = executor.submit_delayed(5, [] {});
+        turn.future.get();
+    }
+    return false;
+}
+
+int poll_discovered_sessions(WorkflowFixture &host, WorkflowRuntime &workflow,
+                             const SkillPublicationRegistry &skills, const MemoryScope &scope,
+                             SessionId first, SessionId second,
+                             const std::filesystem::path &poll_path,
+                             const std::filesystem::path &close_path) {
+    const SkillHintRecoveryAccess grant{
+        [&](const MemoryScope &binding, const WorkflowRuntime::SkillHintRecoverySource &source) {
+            return binding == scope && (source.session == first || source.session == second);
+        },
+        [&](const WorkflowRuntime::SkillHintSource &source, const MemoryScope &binding,
+            std::string_view skill) {
+            return binding == scope && skill == kSkill &&
+                   (source.session == first || source.session == second);
+        }};
+    std::atomic<bool> authenticated{false};
+    const SkillHintRecoveryAccessProvider access =
+        [&](const OperationContext &) -> Result<std::optional<SkillHintRecoveryAccess>> {
+        return authenticated.load() ? std::optional{grant} : std::nullopt;
+    };
+    std::atomic<bool> fail_first{true};
+    std::atomic<unsigned> first_hints{0};
+    std::atomic<unsigned> second_hints{0};
+    const WorkflowRuntime::SkillHintCandidateProvider provide =
+        [&](const WorkflowRuntime::SettledSkillHintEvidence &evidence,
+            const OperationContext &) -> Result<std::optional<std::string>> {
+        if (evidence.source.session == first) {
+            if (fail_first.load()) {
+                Error error;
+                error.code = ErrorCode::Unavailable;
+                error.retryable = true;
+                return error;
+            }
+            ++first_hints;
+        } else {
+            ++second_hints;
+        }
+        return std::optional<std::string>{kHint};
+    };
+    constexpr SkillHintRecoveryPollerOptions timing{
+        .interval = 10ms, .scan_timeout = 2s, .directory_limit = 2, .source_page_limit = 8};
+    {
+        FileEventStore events(poll_path);
+        kairo::Executor unstarted;
+        const auto rejected = SkillHintRecoveryPoller::start(unstarted, workflow, events, skills,
+                                                             access, provide, {}, timing);
+        MIRA_CHECK(!rejected && rejected.error().code == ErrorCode::InvalidState);
+        kairo::Executor refusing;
+        kairo::ExecutorConfig config;
+        config.min_threads = 1;
+        config.max_threads = 1;
+        MIRA_CHECK(refusing.initialize(config));
+        refusing.set_timer_thread_factory_for_test([](std::function<void()>) -> std::thread {
+            throw std::runtime_error("test timer submission rejection");
+        });
+        const auto refused = SkillHintRecoveryPoller::start(refusing, workflow, events, skills,
+                                                            access, provide, {}, timing);
+        MIRA_CHECK(!refused && refused.error().code == ErrorCode::ResourceExhausted);
+        MIRA_CHECK(refusing.shutdown(true) == kairo::ShutdownResult::Completed);
+        std::atomic<bool> continued{false};
+        auto poller = SkillHintRecoveryPoller::start(
+            host.executor_, workflow, events, skills, access, provide,
+            [&](const SkillHintRecoveryReport &report) {
+                if (report.outcomes.size() == 2 &&
+                    report.outcomes.front().source.session == first &&
+                    report.outcomes.front().error &&
+                    report.outcomes.back().source.session == second && report.outcomes.back().page)
+                    continued.store(true);
+            },
+            timing);
+        MIRA_CHECK(poller && wait_for_poll(host.executor_, [&] {
+                       return poller.value()->status().authorization_unavailable > 0;
+                   }));
+        MIRA_CHECK(first_hints.load() == 0 && second_hints.load() == 0);
+        authenticated.store(true);
+        MIRA_CHECK(wait_for_poll(host.executor_, [&] { return continued.load(); }));
+        MIRA_CHECK(poller.value()->close());
+        const auto status = poller.value()->status();
+        MIRA_CHECK(!status.running && status.failures > 0 && status.completed_pages == 1 &&
+                   status.last_error && status.last_error->code == ErrorCode::Unavailable &&
+                   first_hints.load() == 0 && second_hints.load() == 2);
+    }
+    {
+        FileEventStore reopened(poll_path);
+        fail_first.store(false);
+        auto poller = SkillHintRecoveryPoller::start(host.executor_, workflow, reopened, skills,
+                                                     access, provide, {}, timing);
+        MIRA_CHECK(poller && wait_for_poll(host.executor_, [&] {
+                       return poller.value()->status().completed_pages == 1 &&
+                              poller.value()->status().scans >= 3;
+                   }));
+        MIRA_CHECK(poller.value()->close());
+        MIRA_CHECK(first_hints.load() == 1 && second_hints.load() == 2 &&
+                   poller.value()->status().failures == 0);
+    }
+
+    FileEventStore blocked(close_path);
+    std::promise<void> resume;
+    const auto released = resume.get_future();
+    std::atomic<bool> entered{false};
+    std::atomic<bool> saw_cancellation{false};
+    auto poller = SkillHintRecoveryPoller::start(
+        host.executor_, workflow, blocked, skills, access,
+        [&](const auto &, const OperationContext &operation) -> Result<std::optional<std::string>> {
+            entered.store(true);
+            (void)released.wait_for(2500ms);
+            saw_cancellation.store(operation.cancelled());
+            return std::optional<std::string>{kHint};
+        },
+        {}, timing);
+    const bool overlapped =
+        poller && wait_for_poll(host.executor_, [&] {
+            return entered.load() && poller.value()->status().skipped_overlaps > 0;
+        });
+    const auto close = poller ? poller.value()->close(0ms) : Result<void>{poller.error()};
+    resume.set_value();
+    MIRA_CHECK(overlapped && !close && close.error().code == ErrorCode::DeadlineExceeded);
+    MIRA_CHECK(poller.value()->close() && saw_cancellation.load());
+    MIRA_CHECK(!poller.value()->status().running && poller.value()->status().completed_pages == 0 &&
+               poller.value()->status().failures == 0);
+
+    auto context = plain_context();
+    context.deadline = context.started_at.monotonic + 2s;
+    const auto pending = host.executor_
+                             .submit_auto([&] {
+                                 return workflow.pending_settled_skill_hints(
+                                     blocked, context, grant.authorize_session, {});
+                             })
+                             .get();
+    MIRA_CHECK(pending && pending.value().entries.size() == 2);
+
+    std::promise<void> deadline_gate;
+    const auto unused = deadline_gate.get_future();
+    std::atomic<bool> timed_out{false};
+    auto deadline_poller = SkillHintRecoveryPoller::start(
+        host.executor_, workflow, blocked, skills, access,
+        [&](const WorkflowRuntime::SettledSkillHintEvidence &evidence,
+            const OperationContext &) -> Result<std::optional<std::string>> {
+            if (evidence.source.session == first)
+                (void)unused.wait_for(180ms);
+            return std::optional<std::string>{kHint};
+        },
+        [&](const SkillHintRecoveryReport &report) {
+            for (const auto &entry : report.outcomes)
+                if (entry.source.session == first && entry.error &&
+                    entry.error->code == ErrorCode::DeadlineExceeded)
+                    timed_out.store(true);
+        },
+        {.interval = 10ms, .scan_timeout = 100ms, .directory_limit = 2});
+    MIRA_CHECK(deadline_poller && wait_for_poll(host.executor_, [&] {
+                   return timed_out.load() &&
+                          deadline_poller.value()->status().completed_pages == 1;
+               }));
+    MIRA_CHECK(deadline_poller.value()->close());
+    return 0;
+}
+
 int discover_sessions() {
     TemporaryDirectory directory;
     std::filesystem::create_directories(directory.path);
@@ -528,6 +699,13 @@ int discover_sessions() {
             })
             .get();
     };
+    const auto poll_path = directory.path / "poll-recovery";
+    const auto close_path = directory.path / "poll-close";
+    std::filesystem::copy(event_path, poll_path, std::filesystem::copy_options::recursive);
+    std::filesystem::copy(event_path, close_path, std::filesystem::copy_options::recursive);
+    MIRA_CHECK(poll_discovered_sessions(recovered, *workflow, skills, scope, first, second,
+                                        poll_path, close_path) == 0);
+
     const auto taken = consume(events, page.entries.front());
     MIRA_CHECK(taken && taken.value().outcomes.size() == 1 &&
                taken.value().outcomes.front().report);
