@@ -168,6 +168,7 @@ struct DispatchHost final {
 
     Result<bool> recover_interrupted(SqliteGoalStore &store, IEventStore &events,
                                      const CoordinatedGoalAutomaticRecovery &recovery,
+                                     const GoalDispatchTaskStarter &start,
                                      const GoalDispatchKey &key,
                                      const GoalDispatchSubmission &expected,
                                      const OperationContext &operation) const {
@@ -199,6 +200,20 @@ struct DispatchHost final {
                                                    *recovery.checkpoints,
                                                    *recovery.environment,
                                                    recovery.verification_components};
+        if (start) {
+            auto reissued =
+                storage::redeliver_unstarted_dispatch(services, key, session, authorize, operation);
+            if (!reissued)
+                return reissued.error();
+            if (reissued.value()) {
+                const auto &binding = *reissued.value();
+                auto handoff = operation;
+                handoff.operation = binding.key.operation;
+                handoff.session = binding.submission->session;
+                handoff.task = binding.submission->task;
+                return start(goal.value()->definition->title, handoff);
+            }
+        }
         auto redelivered = storage::redeliver_unstarted_goal(services, key, session, authorize,
                                                              operation, recovery.policy);
         if (!redelivered)
@@ -311,19 +326,23 @@ Result<std::unique_ptr<GoalDispatchPoller>> start_coordinated_goal_dispatch(
                                                 operation);
             };
     }
-    if (limits.recover_interrupted) {
-        options.recover_interrupted = [host, store, events, recovery = *limits.recover_interrupted](
-                                          const GoalDispatchKey &key,
-                                          const GoalDispatchSubmission &expected,
-                                          const OperationContext &operation) {
-            return host->recover_interrupted(*store, *events, recovery, key, expected, operation);
+    if (limits.start_task) {
+        const auto start =
+            std::make_shared<const GoalDispatchTaskStarter>(std::move(limits.start_task));
+        options.start_task = [host, start](std::string_view title,
+                                           const OperationContext &operation) {
+            return host->start_task(*start, title, operation);
         };
     }
-    if (limits.start_task) {
-        options.start_task = [host, start = std::move(limits.start_task)](
-                                 std::string_view title, const OperationContext &operation) {
-            return host->start_task(start, title, operation);
-        };
+    if (limits.recover_interrupted) {
+        options.recover_interrupted =
+            [host, store, events, start = options.start_task,
+             recovery = *limits.recover_interrupted](const GoalDispatchKey &key,
+                                                     const GoalDispatchSubmission &expected,
+                                                     const OperationContext &operation) {
+                return host->recover_interrupted(*store, *events, recovery, start, key, expected,
+                                                 operation);
+            };
     }
     const auto before_prepare = [host](const auto &, const OperationContext &operation) {
         return host->before_prepare(operation);

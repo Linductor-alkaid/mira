@@ -880,6 +880,13 @@ ID，从 `source_checkpoint` 取恢复上下文，开始新的 Observe 与 Plan�
 原核验检查点。若当前任务已有事件，派发器评估该任务自身的历史。宿主在执行有副作用的动作前
 将其持久写入同一任务流。见 [DEC-236](../decisions/DEC-236-redeliver-unstarted-goal-continuations.md)。
 
+同时配置 `recover_interrupted` 和 `start_task` 时，待兑现扫描也能重新交付尚无任务事件的
+一次性派发。完成证据和宿主结果优先。宿主确认旧进程已退出后，协调层在新的自主会话中核对旧
+准入、按当前目标标题准入，然后原子切换派发。`start_task` 收到新任务的 `task_epoch` 及扫描
+的取消与截止时间。回调接受后计入 `status().continued`。启动失败时，新绑定留在目标库，宿主
+可接手处理。若进程退出时该任务流仍为空，下个进程可再次交付。
+见 [DEC-238](../decisions/DEC-238-redeliver-unstarted-goal-dispatches.md)。
+
 Linux 参考宿主在扫描作业内运行有界的 `AgentLoop`。它用新任务的 ID、会话和 Runtime 世代
 构造循环，取源检查点的目标和 Runtime 已恢复的约束，并沿用扫描的取消和截止时间。模型网关、
 循环和动作派发器写入同一任务事件流。宿主在循环基于新观察返回 `Completed` 后提交并等待

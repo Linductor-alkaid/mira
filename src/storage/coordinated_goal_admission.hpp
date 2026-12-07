@@ -20,5 +20,10 @@ redeliver_unstarted_goal(const CoordinatedGoalRecoveryHost &, const GoalDispatch
                          const GoalDispatchPrincipalProvider &, const OperationContext &,
                          RecoveryPolicy);
 
+Result<std::optional<GoalDispatchReceipt>>
+redeliver_unstarted_dispatch(const CoordinatedGoalRecoveryHost &, const GoalDispatchKey &,
+                             SessionId, const GoalDispatchPrincipalProvider &,
+                             const OperationContext &);
+
 } // namespace storage
 } // namespace mira

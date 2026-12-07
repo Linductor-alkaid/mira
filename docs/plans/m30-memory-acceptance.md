@@ -2642,6 +2642,40 @@ git diff --check
 Linux Release 全量 **207/207**，ASAN 定向 **3/3**。严格 clang-tidy、格式、文档、SBOM、
 平台边界和架构门禁通过。日志见 `/tmp/mira-m30-inference-{test,asan-test,tidy,quality}.log`。
 
+<a id="history-initial-goal-redelivery"></a>
+
+### 2026-12-07 已登记的一次性目标在新进程启动
+
+以 `c51878f` 加本增量验证 M30-37。强制退出探针在首次派发回执写入、任务执行前终止宿主。
+第二进程确认人工接管期间派发绑定保持原样，恢复自主后准入新任务。探针在新回执登记后模拟
+启动失败，随后强制终止第二进程。第三进程再次准入，Linux 参考宿主通过 `AgentLoop` 完成一次
+模拟器动作和新观察核验，后续扫描凭新任务的持久完成证据兑现目标。每代旧任务流均为空，当前
+目标修订及准备时间保持一致。已有执行记录的任务继续走原任务恢复评估。
+依据 [DEC-238](../decisions/DEC-238-redeliver-unstarted-goal-dispatches.md)。
+
+```bash
+cmake --build build/debug -j 6
+ctest --test-dir build/debug --output-on-failure --repeat until-fail:5 \
+  -R '^mira_m30_coordinated_goal_(dispatch_test|kill_matrix)$'
+ctest --test-dir build/debug -j 8 --output-on-failure
+printf '%s\n' src/storage/coordinated_goal_dispatch.cpp src/storage/coordinated_goal_recovery.cpp \
+  tests/m30/m30_coordinated_goal_crash_probe.cpp \
+  | xargs -P 2 -n 1 clang-tidy -p build/debug --warnings-as-errors='*'
+cmake --build build/debug --target format-check docs-check sbom-check \
+  platform-boundary-check architecture-check
+git diff --check
+```
+
+Linux Debug 全量通过 **228/228**，协调层派发测试与强制退出矩阵各连续通过 **5/5**。
+修改的编译单元通过严格 clang-tidy。格式、文档、SBOM、平台边界和架构检查通过。
+日志见 `/tmp/mira-m30-initial-redelivery-*.log`。
+
+| 待验证 | 负责人及补跑条件 |
+| --- | --- |
+| 重复触发的跨进程启动恢复 | Mira Maintainers 接通按已登记触发扫描后，补跑下一触发时间已推进且当前任务尚未启动的退出场景 |
+| 生产宿主与真实模型、设备 | Mira Maintainers 与宿主集成者接通生产执行循环、模型和环境核验后，联验新会话动作及持久完成证据 |
+| Windows、Android、sanitizer 矩阵及远端 CI | Mira Maintainers 推送被测版本并具备对应环境后，按第 3 节矩阵补跑 |
+
 <a id="history-dispatched-goal-execution"></a>
 
 ### 2026-12-07 到期派发启动一次性任务与重复任务
@@ -2672,7 +2706,7 @@ Linux Debug 全量通过 **228/228**，协调层派发测试与强制退出矩�
 | 待验证 | 负责人及补跑条件 |
 | --- | --- |
 | 生产宿主与真实模型、设备 | Mira Maintainers 与宿主集成者接通生产执行循环、模型和环境核验后，联验到期动作和任务完成证据 |
-| 首次派发的跨进程启动恢复 | Mira Maintainers 在接通首次派发的恢复来源后，补跑登记回执后与启动前的强制退出场景 |
+| 首次派发的跨进程启动恢复 | 一次性目标已补跑，见[双次退出验收](#history-initial-goal-redelivery)。重复触发继续由 M30-37 跟踪 |
 | Windows、Android、sanitizer 矩阵及远端 CI | Mira Maintainers 推送被测版本并具备对应环境后，按第 3 节矩阵补跑 |
 
 <a id="history-goal-continuation-redelivery"></a>

@@ -916,9 +916,9 @@ add_test(NAME mira_m30_coordinated_goal_kill_matrix
         --probe $<TARGET_FILE:mira_m30_coordinated_goal_crash_probe>
         --root "${CMAKE_CURRENT_BINARY_DIR}/coordinated-goal-kill-matrix"
         --stages before-result after-result after-action-start uncertain-action automatic-recovery
-            continuation-redelivery continuation-with-history
+            continuation-redelivery continuation-with-history initial-redelivery
         --reopen-stages after-action-start uncertain-action
-        --second-kill-stages continuation-redelivery continuation-with-history)
+        --second-kill-stages continuation-redelivery continuation-with-history initial-redelivery)
 set_tests_properties(mira_m30_coordinated_goal_kill_matrix PROPERTIES LABELS "contract;m30;replay" TIMEOUT 90)
 target_link_libraries(mira_m30_social_relationship_test PRIVATE Mira::sqlite3)
 target_link_libraries(mira_m30_conversation_index_lexical_test PRIVATE Mira::sqlite3)

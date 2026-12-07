@@ -65,6 +65,7 @@ struct GoalDispatchPollerStatus final {
     std::optional<Error> last_error;
     std::size_t fulfilled = 0;
     std::size_t unresolved_reconciliations = 0;
+    // Includes an unstarted one-shot dispatch accepted after cross-process redelivery.
     std::size_t continued = 0;
     std::size_t started = 0;
 };
@@ -118,7 +119,8 @@ struct CoordinatedGoalDispatchOptions final {
     GoalDispatchCompletionVerifier verify_completion_source = {};
     std::shared_ptr<const CoordinatedGoalAutomaticRecovery> recover_interrupted = {};
     // The coordinator also binds the current Runtime task epoch. The host
-    // owns the execution loop and any follow-up for a failed start.
+    // owns the execution loop and any follow-up for a failed start. With
+    // recover_interrupted, this callback also starts reissued one-shot tasks.
     GoalDispatchTaskStarter start_task = {};
 };
 
