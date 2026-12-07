@@ -21,6 +21,27 @@ Mira 不会因为宿主保存了聊天事件就自动启用长期记忆。需要
 返回明确错误；不可悄悄换成 MemoryEventStore/InMemoryContextIndex 后继续宣称持久化。
 应用构建需链接 `Mira::core`、`Mira::state_store` 与宿主使用的 kairo 目标。
 
+### 装配三条周期恢复路径
+
+宿主可通过 `memory_recovery_host.hpp` 启动结算 Record、技能提示和世界事实的周期恢复。
+应用还需链接 `Mira::workflow`。宿主先完成协调器和 WorkflowRuntime 的配置，再传入三类
+配置，分别提供当前授权、适用的存储和相应回调。
+
+```cpp
+auto recovery = MemoryRecoveryHost::start(executor, coordinator, workflow, *events, *memory_store,
+                                         skills, record_config, skill_config, world_config);
+if (!recovery)
+    return recovery.error();
+auto status = recovery.value()->status();
+// The external owner drains the three pollers before closing their dependencies.
+auto closed = recovery.value()->close();
+```
+
+三个消费者各自推进持久进度，`status()` 分别返回各自的扫描和错误。启动中途失败时，已启动
+消费者随本次装配回收。`close()` 尝试排空全部消费者，每条路径使用各自的等待时限。关闭失败
+后保留依赖，外部宿主再次关闭后再结束 Runtime 与存储。见
+[DEC-228](../decisions/DEC-228-host-memory-recovery-composition.md)。
+
 ### 有界 SQLite 文件
 
 见 [DEC-116](../decisions/DEC-116-bounded-sqlite-memory-files.md)。

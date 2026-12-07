@@ -1,6 +1,8 @@
 #include "m30_support.hpp"
+#include "m7/tr2_wiring_support.hpp"
 
-#include <mira/settled_memory_recovery.hpp>
+#include <mira/memory_recovery_host.hpp>
+#include <mira/verified_fact.hpp>
 
 #include <atomic>
 #include <cstdlib>
@@ -25,7 +27,8 @@ template <typename Predicate> bool wait_until(kairo::Executor &executor, Predica
 
 class RecoveryHost final {
   public:
-    explicit RecoveryHost(MemoryAgentFixture &storage, MemoryAgentProcessor processor = {})
+    explicit RecoveryHost(MemoryAgentFixture &storage, MemoryAgentProcessor processor = {},
+                          std::shared_ptr<IEnvironment> environment = {})
         : coordinator({}, runtime, storage.executor) {
         MemoryAgentConfig config;
         config.durable_record_pages = true;
@@ -38,9 +41,12 @@ class RecoveryHost final {
         coordinator.set_event_store(storage.events, storage.runtime);
         coordinator.set_recovery_stores(config.artifacts,
                                         std::make_shared<MemoryCheckpointStore>());
-        coordinator.set_environment_provider([]() -> Result<std::shared_ptr<IEnvironment>> {
-            return std::shared_ptr<IEnvironment>{std::make_shared<test::FakeEnvironment>()};
-        });
+        coordinator.set_environment_provider(
+            [environment = std::move(environment)]() -> Result<std::shared_ptr<IEnvironment>> {
+                if (environment)
+                    return environment;
+                return std::shared_ptr<IEnvironment>{std::make_shared<test::FakeEnvironment>()};
+            });
         if (!coordinator.set_memory_service(service) || !coordinator.initialize())
             std::abort();
     }
@@ -57,6 +63,222 @@ class RecoveryHost final {
     std::shared_ptr<MemoryAgentService> service;
     InteractionCoordinator coordinator;
 };
+
+class NativeObservationLease final : public IVerifiedFactLease {
+  public:
+    Result<void> validate(const PublishedTaskFact &fact, const EventEnvelope &observation,
+                          const OperationContext &) override {
+        const auto body = parse_json(observation.payload.data);
+        const auto *ready = body ? body.value().find("network") : nullptr;
+        if (ready && ready->is_string() && *ready->as_string() == fact.claim.value)
+            return {};
+        return make_memory_error(MemoryDomainCode::ScopeDenied, "fixture fact disagrees");
+    }
+};
+
+class WorldWriteLease final : public IWorldFactRecordingLease {
+  public:
+    Result<void> validate() override { return {}; }
+};
+
+int recovers_record_skill_and_world_on_one_host() {
+    constexpr std::string_view skill_name = "fixture.recovery_host";
+    constexpr std::string_view hint = "Check the network before comparing results";
+    MemoryAgentFixture storage(4);
+    auto environment = std::make_shared<test::FakeEnvironment>();
+    RecoveryHost host(storage, {}, environment);
+    const auto principal = m28::make_principal();
+    InputEnvelope input;
+    input.principal = principal;
+    input.input_id = "shared-recovery";
+    input.content = "verify the network";
+    input.requested_intent = RouteIntent::NewTask;
+    const auto routed = host.coordinator.submit_input(input);
+    MIRA_CHECK(routed && routed.value().session_id && routed.value().task_id);
+    const auto session = *routed.value().session_id;
+    const auto task = *routed.value().task_id;
+    MIRA_CHECK(host.coordinator.register_sink(task, std::make_shared<m28::RecordingSink>()));
+    const auto recall = host.coordinator.memory_status(principal, task);
+    MIRA_CHECK(recall && recall.value().job && recall.value().job->result.get());
+    const auto task_state = host.runtime.task_snapshot(task);
+    MIRA_CHECK(task_state);
+    const auto epoch = task_state.value().epoch;
+    const auto scope = memory_session_scope(principal, session);
+
+    FixtureTool tool;
+    const auto registry = registry_with(tool);
+    const auto view = registry->exposed_tools();
+    const auto definition = make_lookup_definition(kWorkflowAlpha, {1, 0}, "shared recovery");
+    const auto references = extract_or_abort(definition, view);
+    const auto history =
+        single_version_history(kWorkflowAlpha, definition, WorkflowValidationResult::DryRunPassed);
+    const auto descriptor =
+        make_skill_descriptor(definition, references, view, std::string(skill_name), {1, 0, 0});
+    SkillPublicationRegistry skills;
+    MIRA_CHECK(descriptor &&
+               skills.publish_skill(descriptor.value(), definition, references, view, history));
+    WorkflowRuntime workflow(storage.executor, host.runtime, session, environment,
+                             {.nav_cost_profile = {}, .durable_skill_hint_sources = true});
+    workflow.set_event_store(storage.events);
+    workflow.set_tool_registry(registry);
+    MIRA_CHECK(workflow.set_learning_context(storage.memory, scope));
+    MIRA_CHECK(workflow.publish_validated(definition, "fixture", "shared recovery"));
+    const auto registrations = workflow.skill_tool_registrations(skills);
+    MIRA_CHECK(registrations.size() == 1);
+
+    const WorldFactRecordingBinding binding{
+        storage.runtime,
+        {MemoryScopeKind::Environment, "shared-environment", principal.tenant_id.to_string()},
+        "network",
+        world_environment_scope(principal.tenant_id, Id128::generate()).value(),
+        {Id128::generate(), "network_status"}};
+    std::atomic<bool> world_allowed{false};
+    std::atomic<bool> skill_written{false};
+    std::optional<MemoryId> skill_record;
+    const SettledRecordRecoveryConfig record{
+        .owner = principal,
+        .authorize = [&](const OperationContext &) { return std::optional{principal}; },
+        .options = {.interval = 10ms}};
+    const SkillHintHostRecoveryConfig skill{
+        .authorize =
+            [&](const OperationContext &) -> Result<std::optional<SkillHintRecoveryAccess>> {
+            return std::optional{SkillHintRecoveryAccess{
+                [&](const auto &target, const auto &source) {
+                    return target == scope && source.session == session;
+                },
+                [&](const auto &source, const auto &target, std::string_view name) {
+                    return target == scope && source.session == session && name == skill_name;
+                }}};
+        },
+        .provide = [&](const auto &, const auto &) { return std::optional{std::string(hint)}; },
+        .observe =
+            [&](const SkillHintRecoveryReport &report) {
+                for (const auto &outcome : report.outcomes)
+                    if (outcome.page)
+                        for (const auto &item : outcome.page->outcomes)
+                            if (item.report && item.report->consolidation.count_of(
+                                                   CandidateDisposition::Applied) == 1) {
+                                skill_record = item.report->record;
+                                skill_written = true;
+                            }
+            },
+        .options = {.interval = 10ms}};
+    const WorldFactHostRecoveryConfig world{
+        .session = session,
+        .binding = binding,
+        .authorize = [&](const OperationContext &operation) -> Result<void> {
+            if (world_allowed && operation.session == session)
+                return {};
+            return make_memory_error(MemoryDomainCode::ScopeDenied, "fixture denied world read");
+        },
+        .acquire = [&](const WorldFactRecordingBinding &, const WorldFactSource &,
+                       const OperationContext &operation)
+            -> Result<std::unique_ptr<IWorldFactRecordingLease>> {
+            if (world_allowed && operation.session == session && operation.task == task &&
+                operation.task_epoch == epoch)
+                return std::unique_ptr<IWorldFactRecordingLease>{
+                    std::make_unique<WorldWriteLease>()};
+            return make_memory_error(MemoryDomainCode::ScopeDenied, "fixture denied world write");
+        },
+        .options = {.interval = 10ms}};
+    const auto start = [&](WorldFactHostRecoveryConfig config) {
+        return MemoryRecoveryHost::start(storage.executor, host.coordinator, workflow,
+                                         *storage.events, *storage.memory, skills, record, skill,
+                                         std::move(config));
+    };
+    auto invalid_world = world;
+    invalid_world.session = {};
+    const auto pending = storage.executor.get_timer_status_summary().pending_count;
+    const auto rejected = start(std::move(invalid_world));
+    MIRA_CHECK(!rejected && rejected.error().code == ErrorCode::InvalidArgument &&
+               storage.executor.get_timer_status_summary().pending_count == pending);
+    auto recovery = start(world);
+    MIRA_CHECK(recovery);
+
+    auto operation = make_control_context();
+    operation.session = session;
+    operation.task = task;
+    operation.task_epoch = epoch;
+    operation.deadline = operation.started_at.monotonic + 5s;
+    const auto written =
+        storage.executor
+            .submit_auto([&]() -> Result<AppendReceipt> {
+                const auto event = EventId::generate();
+                const auto observed = canonical_json_string(
+                    JsonValue::Object{{"observation_id", ObservationId::generate().to_string()},
+                                      {"observed_at", wall_nanos(operation.started_at)},
+                                      {"task_epoch", static_cast<std::int64_t>(epoch)},
+                                      {"environment_epoch", 1},
+                                      {"network", "ready"}});
+                auto saved = storage.events->append(
+                    {event, storage.runtime, session, task, {"ObservationRecorded", observed}});
+                if (!saved)
+                    return saved.error();
+                const VerifiedFactClaim claim{EventId::generate(),
+                                              task,
+                                              epoch,
+                                              1,
+                                              binding.verified_key,
+                                              "ready",
+                                              event,
+                                              digest_string(observed),
+                                              "fixture.network",
+                                              operation.started_at.wall,
+                                              operation.started_at.wall + 1h};
+                return VerifiedFactPublisher{
+                    storage.runtime, session, binding.verified_scope, storage.events,
+                    [](const auto &, const auto &,
+                       const auto &) -> Result<std::unique_ptr<IVerifiedFactLease>> {
+                        return std::unique_ptr<IVerifiedFactLease>{
+                            std::make_unique<NativeObservationLease>()};
+                    }}
+                    .publish(claim, operation);
+            })
+            .get();
+    MIRA_CHECK(written);
+    const auto used = storage.executor
+                          .submit_auto([&] {
+                              return registrations.front().handler(
+                                  json_or_abort(R"({"key":"network"})"), plain_context());
+                          })
+                          .get();
+    MIRA_CHECK(used && tool.dispatches == 1);
+    MemoryWorkBinding record_evidence;
+    record_evidence.work.session_id = session;
+    record_evidence.work.task_id = task;
+    MIRA_CHECK(storage.fact(record_evidence, "connectivity", "ready"));
+    const auto completed = host.runtime.complete_task(task, {TaskState::Completed, {}});
+    MIRA_CHECK(completed && completed.value().outcome(3s));
+
+    MIRA_CHECK(wait_until(storage.executor, [&] {
+        const auto status = recovery.value()->status();
+        return status.record.completed_batches > 0 && skill_written && status.world.failures > 0;
+    }));
+    const WorldFactQuery query{binding.world_scope, binding.property, {}, {}};
+    const auto before = storage.memory->lookup_world_fact(query);
+    MIRA_CHECK(before && before.value().state == WorldFactState::Missing);
+    world_allowed = true;
+    MIRA_CHECK(wait_until(storage.executor, [&] {
+        const auto found = storage.memory->lookup_world_fact(query);
+        return found && found.value().record &&
+               found.value().record->provenance == std::vector{written.value().event_id};
+    }));
+    MIRA_CHECK(recovery.value()->close());
+    const auto status = recovery.value()->status();
+    MIRA_CHECK(!status.record.running && !status.skill.running && !status.world.running);
+    MIRA_CHECK(recovery.value()->close());
+    MIRA_CHECK(skill_record);
+    const auto persisted_hint = storage.memory->get(*skill_record, scope);
+    MIRA_CHECK(persisted_hint && persisted_hint.value());
+    MemoryQuery record_query;
+    record_query.scopes = {scope};
+    const auto records = storage.memory->query(record_query);
+    MIRA_CHECK(records && std::ranges::any_of(records.value().records, [](const MemoryRecord &row) {
+                   return row.statement == "connectivity=ready";
+               }));
+    MIRA_CHECK(workflow.shutdown().clean);
+    return 0;
+}
 
 int projects_live_terminal_records_with_current_authorization() {
     MemoryAgentFixture storage(2);
@@ -376,6 +598,8 @@ int recovery_yields_the_shared_worker_to_foreground_input() {
 } // namespace
 
 int main() try {
+    if (const auto result = recovers_record_skill_and_world_on_one_host(); result != 0)
+        return result;
     if (const auto result = projects_live_terminal_records_with_current_authorization();
         result != 0)
         return result;

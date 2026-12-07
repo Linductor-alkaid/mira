@@ -220,6 +220,7 @@ add_library(mira_workflow
     src/workflow/workflow_recovery_memory.cpp
     src/workflow/workflow_skill_hint.cpp
     src/workflow/skill_hint_recovery_poller.cpp
+    src/workflow/memory_recovery_host.cpp
     src/workflow/workflow_recovery.cpp
     src/workflow/tool_reference.cpp
     src/workflow/tool_skill.cpp

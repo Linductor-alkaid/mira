@@ -14,6 +14,9 @@
 受管记忆代理、完整请求预算准入、纠正/删除失效和关闭见
 [记忆代理与最终准入](memory-agent.md)（M36/M30，DEC-101/107/109）。
 
+结算 Record、技能提示和世界事实可由 `memory_recovery_host.hpp` 统一装配。
+见[持久记忆宿主接入](durable-memory-host.md#装配三条周期恢复路径)。
+
 单层子代理的宿主接线、模型工具、结果回流和关闭契约见
 [受管子代理](subagents.md)（`mira/subagent.hpp`，M34–M35/DEC-099、DEC-100）。
 
