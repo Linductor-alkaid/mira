@@ -92,7 +92,9 @@ Result<bool> MemoryAgentService::State::restore_scope_forget(const EventEnvelope
     const auto *fingerprint = field(json.value(), "identity");
     const auto digest = fingerprint ? digest_from_hex(*fingerprint) : std::nullopt;
     const auto *kind_name = field(json.value(), "scope_kind");
-    const auto kind = kind_name ? memory_scope_kind_from(*kind_name) : std::nullopt;
+    if (!kind_name)
+        return malformed();
+    const auto kind = memory_scope_kind_from(*kind_name);
     const auto *index = json.value().find("conversation_index");
     if (!scope || !digest_from_hex(*scope) || !digest || !kind ||
         (*kind != MemoryScopeKind::User && *kind != MemoryScopeKind::Session) || !index ||

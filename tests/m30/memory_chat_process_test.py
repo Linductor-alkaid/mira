@@ -47,7 +47,8 @@ def main(binary):
         data_root = Path(root) / 'principal-one'
         data_root.mkdir()
 
-        def chat(directory, message, new_session=False, file=None, expect_failure=False):
+        def chat(directory, message, new_session=False, file=None, expect_failure=False,
+                 expect_model=True):
             args = [binary, str(directory)]
             if new_session:
                 args.append('--new-session')
@@ -75,6 +76,9 @@ def main(binary):
                 if not expect_failure:
                     expected_applied = 2 if file is not None else 1
                     assert 'Fixture answer.' in stdout and f'applied={expected_applied}' in stderr, (stdout, stderr)
+                if not expect_model:
+                    assert len(requests) == request_count, 'request reached the model'
+                    return stdout, stderr, []
                 assert len(requests) == request_count + (2 if file is not None else 1), requests
                 assert requests[-1][0] == '/v1/chat/completions', requests
                 return stdout, stderr, requests[-1][1]['messages']
@@ -214,14 +218,53 @@ def main(binary):
         assert any(statement in item['content'] for item in recalled_messages), recalled_messages
         assert f'record={record} version={version}' in recalled, recalled
         assert all(item['role'] != 'tool' for item in recalled_messages), recalled_messages
-        _, isolated, isolated_messages = chat(task_root, question, new_session=True)
-        assert all('7319' not in item['content'] for item in isolated_messages), isolated_messages
-        assert f'record={record}' not in isolated, isolated
         _, failed, _ = chat(task_root, 'Measure file size.\n', file=inspected, expect_failure=True)
         assert 'file inspection did not produce a verified observation' in failed, failed
         assert 'file-observation event=' not in failed, failed
         with closing(sqlite3.connect(task_root / 'memory.db')) as db:
             assert db.execute("SELECT id FROM memory_records WHERE kind = 'environment-fact'").fetchall() == [(record,)]
+
+
+        # Erase the session that owns the verified file observation and history.
+        # The separate control entry accepts no dialogue and opens no model transport.
+        session_path = next(task_root.glob('session-*'))
+        first_session = session_path.read_text().strip()
+        local_environment = {key: value for key, value in os.environ.items()
+                             if not key.startswith('MIRA_MEMORY_')}
+
+        def erase_session(*args):
+            return subprocess.run([binary, str(task_root), '--forget-session-memory', *args],
+                                  env=local_environment, stdin=subprocess.DEVNULL,
+                                  capture_output=True, text=True, timeout=15)
+
+        erased = erase_session()
+        assert erased.returncode == 0, (erased.stdout, erased.stderr)
+        operation = re.search(fr'session={first_session} operation=([0-9a-f]{{32}})', erased.stdout)
+        assert operation and 'status=Complete' in erased.stdout and \
+            'conversation-index=erased' in erased.stdout, erased.stdout
+        with closing(sqlite3.connect(task_root / 'memory.db')) as db:
+            assert not db.execute('SELECT id FROM memory_records WHERE id = ?', (record,)).fetchall()
+            assert not db.execute('SELECT version FROM memory_versions WHERE record_id = ?',
+                                  (record,)).fetchall()
+        with closing(sqlite3.connect(task_root / 'conversation.db')) as db:
+            projection = db.execute('SELECT owner, entries, anchor FROM conversation_sessions '
+                                    'WHERE session = ?', (first_session,)).fetchone()
+            assert projection and projection[1:] == (0, ''), projection
+            assert not db.execute('SELECT id FROM conversation_segments WHERE owner = ?',
+                                  (projection[0],)).fetchall()
+            assert db.execute('SELECT count(*) FROM conversation_erasures').fetchone() == (1,)
+        chat(task_root, question, expect_failure=True, expect_model=False)
+        _, fresh_log, fresh_messages = chat(task_root, question, new_session=True)
+        assert all('7319' not in item['content'] for item in fresh_messages), fresh_messages
+        assert f'record={record}' not in fresh_log, fresh_log
+        other_session = session_path.read_text().strip()
+        rejected = erase_session(other_session, operation[1])
+        assert rejected.returncode == 1, (rejected.stdout, rejected.stderr)
+        assert 'status=Complete' not in rejected.stdout, rejected.stdout
+        replayed = erase_session(first_session, operation[1])
+        assert replayed.returncode == 0 and replayed.stdout == erased.stdout, \
+            (replayed.stdout, replayed.stderr)
+        assert session_path.read_text().strip() == other_session
 
 
 if __name__ == '__main__':

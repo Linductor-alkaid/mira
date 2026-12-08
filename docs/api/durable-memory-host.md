@@ -85,6 +85,21 @@ build/debug/mira_memory_chat "$PWD/memory-chat-data" --forget-preference answer.
 及其存储版本，历史对话和已被替代的其他记录按各自的保留契约处理。对话中的自然语言遗忘表达仍由
 Mira 处理。见 [独立数据擦除契约](memory-agent.md#宿主数据擦除与结算状态)。
 
+### 擦除当前会话的记忆
+
+在同一独占目录执行整会话记忆擦除。操作者保留标准输出里的 `session` 和 `operation`。
+进程重启后可用同一对 ID 续办已登记的操作或重取完成回执。当前会话选择仅影响首次提交。
+这两种调用均可在无模型配置时运行。
+
+```sh
+build/debug/mira_memory_chat "$PWD/memory-chat-data" --forget-session-memory
+build/debug/mira_memory_chat "$PWD/memory-chat-data" --forget-session-memory SESSION OPERATION
+```
+
+回执报告当前 Session 记忆记录和版本的删除计数，以及会话索引是否已擦除。
+会话索引保留旧来源屏障，原始事件日志仍按自身保留策略管理。完成后用 `--new-session`
+启动另一会话继续对话。原 Session 范围保持封锁，DEC-156 的同范围新世代由 M30-09 交付。
+
 ### 验证真实任务的自动记忆
 
 `--inspect-file PATH` 在当前会话执行一轮只读检查，需要支持函数工具的模型和一行用户输入。

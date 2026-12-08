@@ -102,7 +102,7 @@ std::string format_utc(GoalTime instant) {
     const auto date = floor<days>(instant);
     const year_month_day ymd{date};
     const hh_mm_ss clock{floor<seconds>(instant - date)};
-    std::array<char, 21> text{};
+    std::array<char, 32> text{};
     (void)std::snprintf(text.data(), text.size(), "%04d-%02u-%02uT%02d:%02d:%02dZ", int(ymd.year()),
                         unsigned(ymd.month()), unsigned(ymd.day()), int(clock.hours().count()),
                         int(clock.minutes().count()), int(clock.seconds().count()));

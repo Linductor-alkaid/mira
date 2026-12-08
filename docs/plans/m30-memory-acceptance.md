@@ -186,8 +186,8 @@ SQLite 替代关系、记录删除和再次擦除的 `not-found` 回执。Linux 
 其中含 43 项 M30 测试。文档、架构、平台边界和格式检查通过。
 
 M30-05 和 M30-38 继续由 Mira Maintainers 与 Mirage 集成者负责。目标宿主接通默认对话、确认
-与数据管理入口后，在其持久目录复验本节用例并执行实际设备任务。M30-09 的整范围擦除、旧材料
-重投和新输入接纳仍需独立验收，补跑使用能执行范围擦除的宿主入口及同一主体的数据目录。
+与数据管理入口后，在其持久目录复验本节用例并执行实际设备任务。整 Session 擦除与旧范围阻断
+见下方验收记录。M30-09 的同范围新输入接纳仍需实现和验收。
 
 <a id="memory-chat-older-history-recall"></a>
 
@@ -232,6 +232,43 @@ Linux Debug 命令行宿主使用 HTTPS 模型 `gpt-6.1-sol` 和临时数据目�
 Linux Debug 全量通过 233/233，其中包含 43 项 M30 测试。文档、架构、平台边界及格式检查通过。
 Mirage 默认对话和设备任务由 Mira Maintainers 与 Mirage 集成者负责复验。补跑条件为采用支持
 DEC-263 的 Mira 版本，将宿主真实工具的受信观测、任务结算及后续 Gateway 请求接至同一持久链路。
+
+<a id="memory-chat-session-erasure"></a>
+
+### 2026-12-08 命令行宿主整会话记忆擦除
+
+| 事件来源与触发 | 执行入口和数据流 | 消费方和可观察结果 |
+| --- | --- | --- |
+| 本地操作者在当前会话执行 `--forget-session-memory` | 宿主在当前主体的 Session 范围建立控制任务。Kairo 有限作业调用 `submit_scope_forget_intent`，由 Memory Agent 擦除 SQLite 记忆及会话索引并持久化回执 | CLI 打印会话和操作 ID、完成状态、记录和版本计数以及索引状态。原会话的旧材料被屏障阻断 |
+| 操作者在重启后用原始 Session 和操作 ID 调用同一命令 | 协调层复核当前主体和原范围，恢复已有操作或读取持久回执 | 返回同一完成结果。提供其他会话 ID 时请求被拒绝，当前活动会话选择保持原值 |
+
+复用本节文件任务及 HTTPS 模型 `gpt-6.1-sol`。同一会话重启后先召回 `7319`，实际准入
+记忆版本 1。在无模型环境下执行擦除并得到 `Complete` 和 `conversation-index=erased`。
+重启后重取相同回执，旧会话无回答，另一会话收到同一问题后回答 `UNKNOWN`。回环进程测试
+检查旧会话未发送模型请求，SQLite 记录与版本已移除，会话片段为空并保留擦除屏障。
+Linux Debug 全量 233/233 通过，其中含 43 项 M30 测试。原始事件日志继续按其保留策略管理。
+M30-09 的同范围新世代由 Mira Maintainers 负责，接通明确新输入与世代绑定后复验旧证据回灌。
+
+### 2026-12-08 Mirage 服务接线复核
+
+将 Mirage 本地源码基线 `f83a647` 及现有工作树改动复制到隔离目录，构建时引用 Mira
+`1d27fbd` 加本轮增量。Linux Release 构建了 `mirage-service`、`mirage` 和 `runtime_service_test`。
+该依赖组合用于本地验证，Mirage 正式依赖锁仍待集成。构建中遇到擦除回执解析的 GCC 13
+`maybe-uninitialized` 和目标时间格式化缓冲区的 `format-truncation`，两处修复随本轮 Mira 代码交付。
+
+`mira_dialog_memory` 首次复跑发现 Agent 工具会话未注入历史。宿主筛选 `DialogRecallScope` 时
+匹配了旧版 `mira.conversation-loop.system.v1`，实际 Continuous 请求使用
+`mira.conversation-loop.system.continuous.v2`。在隔离副本调整匹配后，`runtime_service_test`
+与两项隔离环境测试全部通过。真实 HTTPS 模型 `gpt-6.1-sol` 经 IPC 在普通对话确认一条验收标签，
+服务正常重启后在同一会话的只读 Agent 路径答出 `Nacre-6731`，另一普通会话回答 `UNKNOWN`。
+
+| 事件来源与触发 | 执行入口和数据流 | 消费方和可观察结果 |
+| --- | --- | --- |
+| 普通对话结算，随后服务重启且同一会话发来只读 Agent 请求 | Runtime Service 从产品会话快照选择已结算发言。`complete_harness_turn` 按当前提示标识为对应任务供给历史，由 Gateway 准入 | 真实模型从产品历史复述标签。独立会话只收到自身历史 |
+
+M30-38 仍由 Mira Maintainers 与 Mirage 集成者负责。合并宿主调用点并更新 Mira 依赖后，
+将产品的实际发言、任务终态与受信观测接到 Memory Agent 的持久 Record 和 Recall，接入数据
+管理入口，再用真实模型与设备任务核对自动结算、跨重启实际使用版本及擦除后的可见性。
 
 ### 2026-11-25 计划与证据复核
 

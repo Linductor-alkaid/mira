@@ -105,7 +105,7 @@ PrincipalContext local_principal(const std::filesystem::path &root) {
 }
 
 SessionId active_session(const std::filesystem::path &root, const PrincipalContext &owner,
-                         bool start_new) {
+                         bool start_new, bool require_existing) {
     const auto path =
         root / ("session-" + owner.tenant_id.to_string() + "-" + owner.user_id.to_string());
     if (!start_new && std::filesystem::exists(path)) {
@@ -116,6 +116,7 @@ SessionId active_session(const std::filesystem::path &root, const PrincipalConte
         require(id && !id->is_nil(), "invalid local session ID");
         return *id;
     }
+    require(!require_existing, "no current session to erase");
     const auto id = SessionId::generate();
     std::ofstream output(path);
     output << id.to_string() << '\n';
@@ -254,10 +255,17 @@ void settle_task(MiraRuntime &runtime, TaskId task, TaskState terminal) {
             "runtime did not settle task");
 }
 
-void forget_preference(kairo::Executor &executor, MiraRuntime &runtime,
-                       InteractionCoordinator &coordinator, MemoryAgentService &memory,
-                       const PrincipalContext &principal, SessionId session, std::string key) {
-    constexpr auto goal = "Erase a user preference";
+OperationContext memory_management_context(SessionId session) {
+    auto context = make_control_context();
+    context.session = session;
+    context.deadline = std::chrono::steady_clock::now() + 30s;
+    return context;
+}
+
+template <class Erase>
+void manage_memory(kairo::Executor &executor, MiraRuntime &runtime, MemoryAgentService &memory,
+                   const PrincipalContext &principal, SessionId session, MemoryScope scope,
+                   const char *goal, Erase erase) {
     const auto work = take(runtime.submit_task(session, {goal, {}}), "open data management task");
     require(take(work.command.outcome(10s), "wait for data management task").status ==
                 SettlementStatus::Applied,
@@ -266,7 +274,7 @@ void forget_preference(kairo::Executor &executor, MiraRuntime &runtime,
     MemoryWorkBinding binding;
     binding.principal = principal;
     binding.work = {task.id, session, task.epoch, goal, {}};
-    binding.scopes = {memory_user_scope(principal)};
+    binding.scopes = {scope};
     binding.environment_epoch = task.environment_epoch;
     binding.request_current = [&runtime, task] {
         const auto current = runtime.task_snapshot(task.id);
@@ -274,39 +282,12 @@ void forget_preference(kairo::Executor &executor, MiraRuntime &runtime,
                !is_terminal(current.value().state);
     };
     take(memory.bind(std::move(binding)), "bind data management task");
-    auto context = make_control_context();
+    auto context = memory_management_context(session);
     context.task = task.id;
-    context.session = session;
     context.task_epoch = task.epoch;
-    context.deadline = std::chrono::steady_clock::now() + 30s;
-    const auto erase = [&] {
-        const auto target =
-            take(coordinator.resolve_memory_target(
-                     principal, {MemoryScopeKind::User, MemoryKind::Preference, key}, context),
-                 "resolve preference to erase");
-        if (!target) {
-            std::cout << "preference-erasure status=not-found\n";
-            return;
-        }
-        const MemoryForgetRequest request{OperationId::generate(), MemoryScopeKind::User,
-                                          target->record, target->version};
-        std::cout << "preference-erasure operation=" << request.operation.to_string()
-                  << " record=" << request.record.to_string()
-                  << " version=" << request.expected_version << std::flush;
-        const auto receipt = coordinator.submit_forget_intent(principal, request, context);
-        if (!receipt) {
-            std::cout << " status=failed\n";
-            take(Result<void>{receipt.error()}, "erase preference");
-        }
-        const auto &erasure = receipt.value().erasure;
-        std::cout << " status=" << erasure_status_name(erasure.status)
-                  << " records=" << erasure.counts.records_removed
-                  << " versions=" << erasure.counts.versions_removed << '\n';
-        require(erasure.status == ErasureStatus::Complete, "preference erasure is pending");
-    };
     std::exception_ptr failure;
     try {
-        executor.submit_auto(erase).get();
+        executor.submit_auto([&] { erase(context); }).get();
     } catch (...) {
         failure = std::current_exception();
     }
@@ -315,6 +296,73 @@ void forget_preference(kairo::Executor &executor, MiraRuntime &runtime,
     take(memory.release_work(task.id), "release data management task");
     if (failure)
         std::rethrow_exception(failure);
+}
+
+void forget_preference(kairo::Executor &executor, MiraRuntime &runtime,
+                       InteractionCoordinator &coordinator, MemoryAgentService &memory,
+                       const PrincipalContext &principal, SessionId session, std::string key) {
+    manage_memory(
+        executor, runtime, memory, principal, session, memory_user_scope(principal),
+        "Erase a user preference", [&](const OperationContext &context) {
+            const auto target =
+                take(coordinator.resolve_memory_target(
+                         principal, {MemoryScopeKind::User, MemoryKind::Preference, key}, context),
+                     "resolve preference to erase");
+            if (!target) {
+                std::cout << "preference-erasure status=not-found\n";
+                return;
+            }
+            const MemoryForgetRequest request{OperationId::generate(), MemoryScopeKind::User,
+                                              target->record, target->version};
+            std::cout << "preference-erasure operation=" << request.operation.to_string()
+                      << " record=" << request.record.to_string()
+                      << " version=" << request.expected_version << std::flush;
+            const auto receipt = coordinator.submit_forget_intent(principal, request, context);
+            if (!receipt) {
+                std::cout << " status=failed\n";
+                take(Result<void>{receipt.error()}, "erase preference");
+            }
+            const auto &erasure = receipt.value().erasure;
+            std::cout << " status=" << erasure_status_name(erasure.status)
+                      << " records=" << erasure.counts.records_removed
+                      << " versions=" << erasure.counts.versions_removed << '\n';
+            require(erasure.status == ErasureStatus::Complete, "preference erasure is pending");
+        });
+}
+
+struct SessionMemoryErasure {
+    // Present together when resuming a previously registered operation.
+    SessionId session;
+    OperationId operation;
+};
+
+void forget_session_memory(kairo::Executor &executor, MiraRuntime &runtime,
+                           InteractionCoordinator &coordinator, MemoryAgentService &memory,
+                           const PrincipalContext &principal, SessionId session,
+                           OperationId resume) {
+    const bool resuming = !resume.is_nil();
+    const MemoryScopeForgetRequest request{
+        resuming ? resume : OperationId::generate(), MemoryScopeKind::Session, {}};
+    const auto erase = [&](const OperationContext &context) {
+        std::cout << "session-memory-erasure session=" << session.to_string()
+                  << " operation=" << request.operation.to_string() << std::endl;
+        const auto receipt =
+            take(coordinator.submit_scope_forget_intent(principal, request, context),
+                 "erase session memory");
+        const auto &erasure = receipt.storage.erasure;
+        std::cout << "status=" << erasure_status_name(erasure.status)
+                  << " records=" << erasure.counts.records_removed
+                  << " versions=" << erasure.counts.versions_removed << " conversation-index="
+                  << (receipt.conversation_index_erased ? "erased" : "absent") << '\n';
+        require(erasure.status == ErasureStatus::Complete, "session memory erasure is pending");
+    };
+    if (resuming) {
+        const auto context = memory_management_context(session);
+        executor.submit_auto([&] { erase(context); }).get();
+    } else {
+        manage_memory(executor, runtime, memory, principal, session,
+                      memory_session_scope(principal, session), "Erase session memory", erase);
+    }
 }
 
 void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinator &coordinator,
@@ -496,6 +544,7 @@ void run_dialog(kairo::Executor &executor, MiraRuntime &runtime,
 
 void run(kairo::Executor &executor, const std::filesystem::path &root, bool start_new,
          const std::optional<std::string> &forget_key,
+         const std::optional<SessionMemoryErasure> &forget_session,
          const std::optional<std::filesystem::path> &inspect_path) {
     const auto principal = local_principal(root);
     const auto runtime_id = RuntimeId::generate();
@@ -532,18 +581,26 @@ void run(kairo::Executor &executor, const std::filesystem::path &root, bool star
     std::exception_ptr error;
     try {
         take(coordinator.set_memory_service(service), "bind memory service");
-        const auto session = active_session(root, principal, start_new);
-        const auto opened =
-            take(runtime.open_session(std::make_shared<adapters::simulator::SimulatorEnvironment>(),
-                                      {.principal = principal, .stable_id = session}),
-                 "open conversation session");
-        require(take(opened.command.outcome(10s), "wait for session").status ==
-                    SettlementStatus::Applied,
-                "runtime did not open the conversation session");
-        coordinator.set_new_task_session_provider(
-            [session](const PrincipalContext &) { return std::optional{session}; });
+        const bool resume_erasure = forget_session && !forget_session->operation.is_nil();
+        const auto session =
+            resume_erasure ? forget_session->session
+                           : active_session(root, principal, start_new, forget_session.has_value());
+        if (!resume_erasure) {
+            const auto opened = take(
+                runtime.open_session(std::make_shared<adapters::simulator::SimulatorEnvironment>(),
+                                     {.principal = principal, .stable_id = session}),
+                "open conversation session");
+            require(take(opened.command.outcome(10s), "wait for session").status ==
+                        SettlementStatus::Applied,
+                    "runtime did not open the conversation session");
+            coordinator.set_new_task_session_provider(
+                [session](const PrincipalContext &) { return std::optional{session}; });
+        }
         take(coordinator.initialize(), "initialize coordinator");
-        if (forget_key)
+        if (forget_session)
+            forget_session_memory(executor, runtime, coordinator, *service, principal, session,
+                                  forget_session->operation);
+        else if (forget_key)
             forget_preference(executor, runtime, coordinator, *service, principal, session,
                               *forget_key);
         else
@@ -579,9 +636,21 @@ int main(int argc, char **argv) {
     std::optional<std::filesystem::path> inspect_path;
     if (argc == 4 && std::string_view(argv[2]) == "--inspect-file" && argv[3][0] != '\0')
         inspect_path = argv[3];
-    if (argc != 2 && !start_new && !forget_key && !inspect_path) {
+    std::optional<SessionMemoryErasure> forget_session;
+    if ((argc == 3 || argc == 5) && std::string_view(argv[2]) == "--forget-session-memory") {
+        if (argc == 3) {
+            forget_session.emplace();
+        } else {
+            const auto session = SessionId::parse(argv[3]);
+            const auto operation = OperationId::parse(argv[4]);
+            if (session && !session->is_nil() && operation && !operation->is_nil())
+                forget_session = SessionMemoryErasure{*session, *operation};
+        }
+    }
+    if (argc != 2 && !start_new && !forget_key && !forget_session && !inspect_path) {
         std::cerr << "Usage: mira_memory_chat PRIVATE_DATA_DIRECTORY "
-                     "[--new-session | --forget-preference KEY | --inspect-file PATH]\n";
+                     "[--new-session | --forget-preference KEY | --inspect-file PATH | "
+                     "--forget-session-memory [SESSION OPERATION]]\n";
         return 2;
     }
     kairo::Executor executor;
@@ -594,7 +663,7 @@ int main(int argc, char **argv) {
     try {
         const std::filesystem::path root(argv[1]);
         require(std::filesystem::is_directory(root), "create a private data directory first");
-        run(executor, root, start_new, forget_key, inspect_path);
+        run(executor, root, start_new, forget_key, forget_session, inspect_path);
     } catch (const std::exception &error) {
         std::cerr << "memory chat: " << error.what() << '\n';
         code = 1;
