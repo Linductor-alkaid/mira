@@ -534,9 +534,10 @@ int recovers_record_skill_world_and_commitments_on_one_host() {
         });
     MIRA_CHECK(opened_goals);
     goals = std::move(opened_goals).value();
-    const auto discovered = goals->dispatch_owners({slot.scheduled_at});
+    const GoalDispatchOwnerQuery owner_query{.as_of = slot.scheduled_at,
+                                             .recover_recurring_only = true};
+    const auto discovered = goals->dispatch_owners(owner_query);
     MIRA_CHECK(discovered && discovered.value().owners == std::vector{goal_owner});
-    due_scan_attempts = 0;
     std::atomic<bool> revisited{false};
     auto resumed_commitment = commitment;
     resumed_commitment.observe = [&](const Result<GoalCommitmentPage> &page) {
@@ -557,8 +558,8 @@ int recovers_record_skill_world_and_commitments_on_one_host() {
     const auto recovered = reopened.value()->status().dispatch;
     MIRA_CHECK(recovered && recovered->submitted == 0 && recovered->failures == 0 &&
                due_scan_attempts == 0 && simulator->executed_inputs().size() == 2);
-    const auto drained = goals->dispatch_owners({slot.scheduled_at});
-    MIRA_CHECK(drained && drained.value().owners.empty());
+    const auto drained = goals->dispatch_owners(owner_query);
+    MIRA_CHECK(drained && drained.value().owners.empty() && due_scan_attempts == 0);
     const auto resumed_goals = read_goals();
     MIRA_CHECK(resumed_goals && resumed_goals.value().records.size() == 1 &&
                resumed_goals.value().records.front().key == goal.key &&

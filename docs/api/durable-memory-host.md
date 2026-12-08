@@ -970,11 +970,15 @@ Executor 扫描内运行，可用上下文的任务、会话与世代构造 `Age
 
 #### 仅恢复已有重复触发
 
-宿主可以用 `dispatch_owners` 发现待恢复归属，再向 `start_coordinated_goal_dispatch` 传入
-`{.recover_recurring_only = true}`。此选项覆盖 `dispatch_recurring`，仅分页处理已提交的
-重复触发，跳过一次性目标的到期和待兑现扫描以及新到期重复计划。对账已有完成证据使用
-原事件库、持久准入与当前授权。授权型目标库需要在 `RecurringPlan` 上允许
-`ReadOccurrenceRecovery`、`ReadDispatch` 和 `UpdateOccurrenceRecovery`。
+宿主启动时可用 `GoalDispatchOwnerQuery{.as_of = startup_time, .recover_recurring_only = true}`
+调用 `dispatch_owners`。该查询只返回当前活跃计划版本下存在已提交待恢复触发的归属，并检查
+`RecurringPlan` 上的 `ReadOccurrenceRecovery` 集合权限。沿 `next` 翻页时保持 `as_of` 与查询
+模式。见 [DEC-260](../decisions/DEC-260-discover-only-recurring-recovery-owners.md)。
+
+为返回的归属启动派发器时，向 `start_coordinated_goal_dispatch` 传入
+`{.recover_recurring_only = true}`。派发选项覆盖 `dispatch_recurring`，仅分页处理已提交的
+重复触发。对账已有完成证据使用原事件库、持久准入与当前授权。授权型目标库需要在
+`RecurringPlan` 上允许 `ReadOccurrenceRecovery`、`ReadDispatch` 和 `UpdateOccurrenceRecovery`。
 
 宿主可选择配置 `find_occurrence_completion_source` 和 `verify_occurrence_completion_source`
 以补写完成证据，或使用 `recover_interrupted` 重新交付和续跑。后者仍需提供 Runtime ID、

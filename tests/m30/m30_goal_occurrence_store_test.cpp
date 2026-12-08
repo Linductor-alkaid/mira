@@ -259,6 +259,8 @@ int owner_discovery_includes_authorized_recurring_recovery() {
     const GoalKey replaced{owner(5), Id128::generate()};
     const GoalKey cancelled{owner(6), Id128::generate()};
     const GoalKey denied{owner(7), Id128::generate()};
+    const GoalKey future{owner(8), Id128::generate()};
+    const GoalKey waiting{owner(9), Id128::generate()};
     const auto now = fixture.now;
     for (const auto &key : {first, prepared_only, second, closed, replaced, cancelled, denied}) {
         MIRA_CHECK(fixture.store->create_plan(key, {"Archive", EventId::generate(), now - 1h, 1h}));
@@ -281,18 +283,40 @@ int owner_discovery_includes_authorized_recurring_recovery() {
     MIRA_CHECK(
         fixture.store->replace_plan(replaced, 1, {"Archive more", EventId::generate(), now, 2h}));
     MIRA_CHECK(fixture.store->cancel_plan(cancelled, 1, {EventId::generate(), now}));
+    MIRA_CHECK(fixture.store->create(
+        future, {GoalKind::Commitment, "Future review", EventId::generate(), now, now + 1h, {}}));
+    MIRA_CHECK(fixture.store->create(
+        waiting, {GoalKind::Commitment, "Sent review", EventId::generate(), now, now, {}}));
+    const auto dispatch = fixture.store->prepare_dispatch(waiting, 1, now);
+    MIRA_CHECK(dispatch &&
+               fixture.store->record_dispatch_submission(
+                   dispatch.value().key, {SessionId::generate(), TaskId::generate(), now}));
+    std::atomic<unsigned> other_permission_checks{0};
     MIRA_CHECK(fixture.reopen([&](const GoalStoreAccess &access) {
-        return !access.id && access.owner != denied.owner &&
-               access.resource == GoalStoreResource::RecurringPlan &&
-               access.operation == Operation::ReadOccurrenceRecovery;
+        if (access.id)
+            return false;
+        if (access.operation == Operation::ReadOccurrenceRecovery)
+            return access.resource == GoalStoreResource::RecurringPlan &&
+                   access.owner != denied.owner;
+        ++other_permission_checks;
+        return access.owner != second.owner;
     }));
 
-    const auto first_page = fixture.store->dispatch_owners({now, 1});
+    const auto all = fixture.store->dispatch_owners({now});
+    MIRA_CHECK(all &&
+               all.value().owners ==
+                   (std::vector{first.owner, prepared_only.owner, second.owner, closed.owner,
+                                replaced.owner, denied.owner, future.owner, waiting.owner}) &&
+               !all.value().next && other_permission_checks > 0);
+    other_permission_checks = 0;
+    GoalDispatchOwnerQuery query{.as_of = now, .limit = 1, .recover_recurring_only = true};
+    const auto first_page = fixture.store->dispatch_owners(query);
     MIRA_CHECK(first_page && first_page.value().owners == std::vector{first.owner} &&
                first_page.value().next == first.owner);
-    const auto last_page = fixture.store->dispatch_owners({now, 1, first_page.value().next});
+    query.after = first_page.value().next;
+    const auto last_page = fixture.store->dispatch_owners(query);
     MIRA_CHECK(last_page && last_page.value().owners == std::vector{second.owner} &&
-               !last_page.value().next);
+               !last_page.value().next && other_permission_checks == 0);
     const auto pending = fixture.store->pending_occurrence_recoveries(first.owner, 2);
     MIRA_CHECK(pending && pending.value().records.size() == 2 && !pending.value().next);
     return 0;

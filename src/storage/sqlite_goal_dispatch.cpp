@@ -490,12 +490,13 @@ SqliteGoalStore::dispatch_owners(const GoalDispatchOwnerQuery &query) const {
                            " SELECT g.tenant,g.owner,CASE WHEN d.task IS NULL THEN 0 ELSE 1 END"
                            " FROM goals g LEFT JOIN goal_dispatches d ON d.tenant=g.tenant"
                            " AND d.owner=g.owner AND d.goal_id=g.id"
-                           " WHERE (g.tenant,g.owner)>(?1,?2) AND g.state=0"
+                           " WHERE ?4=0 AND (g.tenant,g.owner)>(?1,?2) AND g.state=0"
                            " AND (d.revision IS NULL OR d.revision=g.revision)"
                            " AND (d.submitted_at IS NOT NULL OR (g.due_at IS NOT NULL"
                            " AND (g.expires_at IS NULL OR g.expires_at>?3)))"
                            " UNION ALL SELECT tenant,owner,2 FROM recurring_plans"
-                           " WHERE (tenant,owner)>(?1,?2) AND state=0 AND next_at IS NOT NULL"
+                           " WHERE ?4=0 AND (tenant,owner)>(?1,?2) AND state=0"
+                           " AND next_at IS NOT NULL"
                            " UNION ALL SELECT p.tenant,p.owner,3 FROM recurring_plans p"
                            " WHERE (p.tenant,p.owner)>(?1,?2) AND p.state=0"
                            " AND EXISTS (SELECT 1 FROM recurring_occurrences o"
@@ -508,7 +509,8 @@ SqliteGoalStore::dispatch_owners(const GoalDispatchOwnerQuery &query) const {
         if (!rows.valid() ||
             !bind_text(rows, 1, query.after ? query.after->tenant.to_string() : std::string{}) ||
             !bind_text(rows, 2, query.after ? query.after->user.to_string() : std::string{}) ||
-            !bind_time(rows, 3, query.as_of))
+            !bind_time(rows, 3, query.as_of) ||
+            sqlite3_bind_int(rows.get(), 4, query.recover_recurring_only ? 1 : 0) != SQLITE_OK)
             return goal_error(ErrorCode::Internal, "dispatch owner query preparation failed");
         GoalDispatchOwnerPage page;
         int step = SQLITE_OK;

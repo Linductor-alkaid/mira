@@ -177,11 +177,13 @@ struct GoalDispatchOwnerQuery final {
     GoalTime as_of;
     std::size_t limit = 32;
     std::optional<GoalOwner> after{};
+    // Restrict discovery to authorized pending recurring occurrence recovery.
+    bool recover_recurring_only = false;
 };
 
 struct GoalDispatchOwnerPage final {
     std::vector<GoalOwner> owners;
-    std::optional<GoalOwner> next; // Reuse as_of when advancing the cursor.
+    std::optional<GoalOwner> next; // Reuse as_of and recovery mode when advancing the cursor.
 };
 
 struct GoalListQuery final {
@@ -411,7 +413,7 @@ class SqliteGoalStore final {
     [[nodiscard]] Result<GoalPendingFulfillmentPage>
     pending_fulfillments(const GoalPendingFulfillmentQuery &) const;
     // Discovers owners with authorized dispatch, fulfillment, or recurring recovery work.
-    // Includes scheduled future work so a host can restore its pollers after restart.
+    // The default query includes scheduled future work for restoring pollers after restart.
     [[nodiscard]] Result<GoalDispatchOwnerPage>
     dispatch_owners(const GoalDispatchOwnerQuery &) const;
     // An empty result means the dispatch or its completion evidence is absent.

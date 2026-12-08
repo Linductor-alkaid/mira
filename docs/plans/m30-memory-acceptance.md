@@ -1770,6 +1770,37 @@ clang-tidy 与格式、文档、SBOM、平台边界、架构及差异检查均�
 | 生产宿主、真实模型及设备 | Mira Maintainers 与宿主集成者接通启动发现、生产授权、执行回调和结果校验器后，复验强制退出后的对账及续跑 |
 | Windows、Android 与 sanitizer 矩阵 | Mira Maintainers 在对应环境按第 3 节补跑 |
 
+<a id="history-recurring-recovery-only-owner-discovery"></a>
+
+### 2026-12-08 筛选有待恢复重复触发的归属
+
+以 `6af7257` 加本增量验证 M30-37。重开授权目标库后，默认查询仍列出未来计划、一次性目标
+和等待完成证据的归属。恢复专用查询按每页一条返回两个归属，同一归属的两条触发共用一条
+结果。仅有准备回执、已关闭、计划已修订或取消、恢复权限被拒的触发均不计入恢复发现。
+组合宿主使用同一查询发现并对账已完成的任务，随后查询为空。测试记录的常规扫描授权检查数
+为零。见 [DEC-260](../decisions/DEC-260-discover-only-recurring-recovery-owners.md)。
+
+```bash
+cmake --build --preset debug -j 8
+ctest --test-dir build/debug -j 8 --output-on-failure
+ctest --test-dir build/debug --output-on-failure --repeat until-fail:5 \
+  -R '^mira_m30_(goal_occurrence_store_test|goal_fulfillment_test|coordinated_goal_kill_matrix|settled_memory_recovery_poller_test)$'
+printf '%s\n' src/storage/sqlite_goal_dispatch.cpp tests/m30/m30_goal_occurrence_store_test.cpp \
+  tests/m30/m30_settled_memory_recovery_poller_test.cpp \
+  | xargs -P 3 -n 1 clang-tidy -p build/debug --warnings-as-errors='*'
+cmake --build build/debug --target format-check docs-check sbom-check \
+  platform-boundary-check architecture-check
+git diff --check
+```
+
+Linux Debug 全量通过 **232/232**，四项定向回归各连续通过 **5/5**。改动编译单元的严格
+clang-tidy 与格式、文档、SBOM、平台边界、架构及差异检查均通过。日志位于 `/tmp/mira-dec260-*.log`。
+
+| 待验证 | 负责人及补跑条件 |
+| --- | --- |
+| 生产宿主、真实模型及设备 | Mira Maintainers 与宿主集成者接通生产启动发现、授权和派发回调后，验证部分归属待恢复时的轮询启动及完成对账 |
+| Windows、Android 与 sanitizer 矩阵 | Mira Maintainers 在对应环境按第 3 节补跑 |
+
 <a id="history-local-calendar-commitments"></a>
 
 ### 2026-12-08 从普通终答入库本地日历计划

@@ -275,7 +275,9 @@ DEC-106 在原任务流分两次持久写入观察引用和核验结果。回放
 宿主可用 `recover_recurring_only` 为待恢复归属仅启动重复触发扫描。扫描沿用已有完成证据、
 持久结果核验与任务续跑的顺序，并跳过新到期工作和一次性完成扫描。仅对账时组合宿主可省略
 启动回调，重新交付和续跑仍使用当前自主会话。见
-[DEC-259](../decisions/DEC-259-run-recurring-recovery-without-due-dispatch.md)。
+[DEC-259](../decisions/DEC-259-run-recurring-recovery-without-due-dispatch.md)。同名归属查询选项让宿主按待恢复触发
+筛选分页结果，避免为仅有将来到期计划或一次性工作的归属创建恢复轮询。见
+[DEC-260](../decisions/DEC-260-discover-only-recurring-recovery-owners.md)。
 
 M30-03 接纳来自已结算会话终答的一次性承诺。宿主解释承诺语义与期限，写入边界
 复核当前归属和原文证据。批次共用终答取证，按原文顺序为各项分配 ID，首项沿用单项目标
