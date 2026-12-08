@@ -167,6 +167,10 @@ M30-22 以独立环境和应用 scope 保存世界观察。实体和属性在精
 集成宿主可同时装配结算 Record、技能提示和世界事实的周期消费者。它们共享宿主 Executor，
 各自刷新授权并维护已有的持久进度。见 [DEC-228](../decisions/DEC-228-host-memory-recovery-composition.md)。
 
+配置目标库和来源分类器后，持久记忆宿主也装配对话承诺消费者。它使用同一持久事件库发现会话，
+复用目标库回执和原会话游标。来源授权不影响其他恢复路径的进度。见
+[DEC-246](../decisions/DEC-246-compose-durable-memory-recovery-host.md)。
+
 世界事实发布器按来源范围和事实键维护持久会话目录。宿主可通过目录发现来自旧 Runtime 的
 会话。目录按会话分页，事实消费继续按来源 Runtime、会话和目标映射保存进度。
 见 [DEC-240](../decisions/DEC-240-discover-world-fact-source-sessions.md)。

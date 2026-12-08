@@ -1,11 +1,13 @@
 #include <mira/adapters/net/socket_transport.hpp>
 #include <mira/adapters/simulator/simulator_environment.hpp>
 #include <mira/content_markers.hpp>
+#include <mira/durable_memory_recovery_host.hpp>
 #include <mira/runtime_baseline.hpp>
 #include <mira/sqlite_memory_store.hpp>
 #include <mira/state_store.hpp>
 #include <mira/task_checkpoint.hpp>
 #include <mira/task_recovery.hpp>
+#include <mira/tool_skill.hpp>
 #include <mira/verified_fact.hpp>
 #include <mira/workflow_compiler.hpp>
 #include <mira/workflow_events.hpp>
@@ -125,6 +127,26 @@ int main() {
         if (!memory_store) {
             return 8;
         }
+
+        mira::SqliteGoalStoreOptions goal_options;
+        goal_options.path = root / "consumer-goals.db";
+        auto goal_store = mira::SqliteGoalStore::open(store_exec, goal_options);
+        if (!goal_store)
+            return 88;
+        {
+            mira::MiraRuntime host_runtime;
+            mira::InteractionCoordinator coordinator({}, host_runtime, store_exec);
+            mira::WorkflowRuntime workflow(store_exec, host_runtime, {}, {});
+            mira::SkillPublicationRegistry skills;
+            const auto recovery = mira::DurableMemoryRecoveryHost::start(
+                store_exec, coordinator, workflow, clock_store, *memory_store.value(), skills,
+                *goal_store.value(), {});
+            if (recovery || recovery.error().code != mira::ErrorCode::InvalidArgument)
+                return 89;
+        }
+        if (!goal_store.value()->close())
+            return 90;
+        goal_store.value().reset();
 
         (void)memory_store.value()->close();
         (void)checkpoint_store.value()->close();

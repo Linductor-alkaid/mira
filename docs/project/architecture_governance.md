@@ -2,7 +2,7 @@
 
 > 状态：Active
 > 版本：1.0
-> 更新日期：2026-09-21
+> 更新日期：2026-12-08
 > 适用范围：模块依赖方向、include 卫生、文件规模预算、公共契约交付标准
 > 上位决策：[DEC-043](../decisions/DEC-043-architecture-policy-and-baseline.md)
 
@@ -36,6 +36,7 @@ examples ──> core <── workflow          tests ──> 全部模块（验
              │  └── state_store          │
              └──── simulator_adapter     │
 .android_adapter ─┘ .net_transport ──────┘
+memory_host ──> workflow + state_store
 ```
 
 约束要点（由检查器强制）：
@@ -44,6 +45,8 @@ examples ──> core <── workflow          tests ──> 全部模块（验
   或平台头；平台头例外已由 `tools/check_platform_boundary.py` 单独把关。
 - Adapter 与 Workflow 只能依赖 Core 的公共头（`include/mira/...`），不得用
   相对路径伸进其他模块的私有源码。
+- 持久记忆宿主通过 Workflow 和 State Store 的公共契约装配消费者。参见
+  [DEC-246](../decisions/DEC-246-compose-durable-memory-recovery-host.md)。
 - 新增跨模块依赖前先在 policy 中登记 `requires`，再写 include。
 
 ## 3. 规则目录

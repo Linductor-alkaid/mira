@@ -1,7 +1,7 @@
 # 持久记忆宿主接入
 
 > 状态：Active
-> 更新日期：2026-11-30
+> 更新日期：2026-12-08
 > 关联：[存储研究](../design/memory-storage-reference-study.md)、
 > [记忆代理 API](memory-agent.md)、[存储维护计划](../plans/maintenance-2026-11-memory-storage.md)
 
@@ -20,6 +20,33 @@ Mira 不会因为宿主保存了聊天事件就自动启用长期记忆。需要
 `SqliteMemoryStore::open` 与 `SqliteCheckpointStore::open` 均返回 `Result`。失败应向宿主
 返回明确错误；不可悄悄换成 MemoryEventStore/InMemoryContextIndex 后继续宣称持久化。
 应用构建需链接 `Mira::core`、`Mira::state_store` 与宿主使用的 kairo 目标。
+
+### 装配持久记忆恢复宿主
+
+应用链接 `Mira::memory_host` 后，可通过 `durable_memory_recovery_host.hpp` 一起启动结算 Record、
+技能提示、世界事实和对话承诺。协调器、WorkflowRuntime、目标库和长期记忆库由宿主初始化。
+四条路径使用同一个持久事件库和 Executor。承诺配置提供目标归属、原会话和原任务的当前授权、
+分类器及可选的页观察器。来源发现可限于指定的 Runtime，也可将绑定中的 Runtime 留空。
+
+```cpp
+auto commitment = GoalCommitmentHostRecoveryConfig{
+    .binding = {{}, goal_owner},
+    .authorize = authorize_commitment_source,
+    .classify = make_model_goal_commitment_classifier(executor, model_config),
+};
+auto recovery = DurableMemoryRecoveryHost::start(
+    executor, coordinator, workflow, *events, *memory_store, skills, *goals,
+    {record_config, skill_config, world_config, std::move(commitment)});
+if (!recovery)
+    return recovery.error();
+// At shutdown, the external owner checks close before releasing dependencies.
+if (auto closed = recovery.value()->close(); !closed)
+    return closed.error();
+```
+
+`status().memory` 返回原三路的状态，`status().commitment` 返回承诺扫描的状态。每条路径独立推进。
+装配失败会回收已启动的消费者。关闭先尝试排空承诺消费者，再尝试排空其他路径。即使关闭超时，
+宿主也须保留依赖并重试，直至全部排空。见 [DEC-246](../decisions/DEC-246-compose-durable-memory-recovery-host.md)。
 
 ### 装配三条周期恢复路径
 

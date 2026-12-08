@@ -1,7 +1,10 @@
 #include "m30_support.hpp"
 #include "m7/tr2_wiring_support.hpp"
+#include "support/harness_support.hpp"
 
-#include <mira/memory_recovery_host.hpp>
+#include <mira/conversation_loop.hpp>
+#include <mira/durable_memory_recovery_host.hpp>
+#include <mira/goal_commitment_model.hpp>
 #include <mira/verified_fact.hpp>
 
 #include <atomic>
@@ -81,7 +84,7 @@ class WorldWriteLease final : public IWorldFactRecordingLease {
     Result<void> validate() override { return {}; }
 };
 
-int recovers_record_skill_and_world_on_one_host() {
+int recovers_record_skill_world_and_commitments_on_one_host() {
     constexpr std::string_view skill_name = "fixture.recovery_host";
     constexpr std::string_view hint = "Check the network before comparing results";
     MemoryAgentFixture storage(4);
@@ -181,21 +184,58 @@ int recovers_record_skill_and_world_on_one_host() {
             return make_memory_error(MemoryDomainCode::ScopeDenied, "fixture denied world write");
         },
         .options = {.interval = 10ms}};
-    const auto start = [&](WorldFactHostRecoveryConfig config) {
-        return MemoryRecoveryHost::start(storage.executor, host.coordinator, workflow,
-                                         *storage.events, *storage.memory, skills, record, skill,
-                                         std::move(config));
+    const GoalOwner goal_owner{principal.tenant_id, principal.user_id};
+    SqliteGoalStoreOptions goal_options;
+    goal_options.path = storage.root / "goals.db";
+    auto goals = SqliteGoalStore::open(storage.executor, goal_options);
+    MIRA_CHECK(goals);
+    auto profile = std::make_shared<const ModelProfile>(
+        make_profile(ProtocolDialect::OpenAIResponsesV1, "https://recovery.test"));
+    std::atomic<bool> commitment_allowed{false};
+    std::atomic<unsigned> classifications{0};
+    GoalCommitmentModelConfig model;
+    model.model = *profile;
+    model.create_provider =
+        [&](const OperationContext &) -> Result<std::unique_ptr<IModelProvider>> {
+        ++classifications;
+        return std::unique_ptr<IModelProvider>{std::make_unique<RecordingProvider>(
+            profile,
+            std::vector{text_response(
+                R"({"one_time":[{"quote":"I will check the network in two hours","due":{"utc":"","after_seconds":7200}}],"recurring":[]})")})};
+    };
+    const GoalCommitmentHostRecoveryConfig commitment{
+        .binding = {{}, goal_owner},
+        .authorize =
+            [&](const auto &target, const OperationContext &operation) {
+                return target.owner == goal_owner && target.runtime == storage.runtime &&
+                       operation.session == session &&
+                       (operation.task.is_nil() || (commitment_allowed && operation.task == task &&
+                                                    operation.task_epoch == epoch));
+            },
+        .classify = make_model_goal_commitment_classifier(storage.executor, std::move(model)),
+        .options = {.interval = 10ms}};
+    const auto start = [&](WorldFactHostRecoveryConfig world_config,
+                           GoalCommitmentHostRecoveryConfig commitment_config) {
+        return DurableMemoryRecoveryHost::start(
+            storage.executor, host.coordinator, workflow, *storage.events, *storage.memory, skills,
+            *goals.value(), {record, skill, std::move(world_config), std::move(commitment_config)});
     };
     auto invalid_world = world;
     invalid_world.session = {};
     const auto pending = storage.executor.get_timer_status_summary().pending_count;
-    const auto rejected = start(std::move(invalid_world));
+    const auto rejected = start(std::move(invalid_world), commitment);
     MIRA_CHECK(!rejected && rejected.error().code == ErrorCode::InvalidArgument &&
                storage.executor.get_timer_status_summary().pending_count == pending);
     auto discovered_world = world;
     discovered_world.session = {};
     discovered_world.discover_sessions = true;
-    auto recovery = start(std::move(discovered_world));
+    auto invalid_commitment = commitment;
+    invalid_commitment.classify = {};
+    const auto rejected_commitment = start(discovered_world, std::move(invalid_commitment));
+    MIRA_CHECK(!rejected_commitment &&
+               rejected_commitment.error().code == ErrorCode::InvalidArgument &&
+               storage.executor.get_timer_status_summary().pending_count == pending);
+    auto recovery = start(discovered_world, commitment);
     MIRA_CHECK(recovery);
 
     auto operation = make_control_context();
@@ -203,6 +243,17 @@ int recovers_record_skill_and_world_on_one_host() {
     operation.task = task;
     operation.task_epoch = epoch;
     operation.deadline = operation.started_at.monotonic + 5s;
+    ModelRouter router;
+    router.register_profile(profile);
+    ModelGateway gateway(storage.executor, router, nullptr, PriceTable{});
+    constexpr auto quote = "I will check the network in two hours";
+    gateway.register_provider(std::make_shared<RecordingProvider>(
+        profile, std::vector{text_response(std::string(quote) + '.')}));
+    ConversationLoop conversation(gateway);
+    conversation.set_event_store(storage.events, storage.runtime, session);
+    const auto answer =
+        conversation.run({task, session, epoch, input.content, profile->id}, operation);
+    MIRA_CHECK(answer && answer.value().outcome == ConversationOutcome::Answered);
     const auto written =
         storage.executor
             .submit_auto([&]() -> Result<AppendReceipt> {
@@ -255,8 +306,11 @@ int recovers_record_skill_and_world_on_one_host() {
 
     MIRA_CHECK(wait_until(storage.executor, [&] {
         const auto status = recovery.value()->status();
-        return status.record.completed_batches > 0 && skill_written && status.world.failures > 0;
+        return status.memory.record.completed_batches > 0 && skill_written &&
+               status.memory.world.failures > 0 && status.commitment.last_error &&
+               status.commitment.last_error->code == ErrorCode::PermissionDenied;
     }));
+    MIRA_CHECK(classifications == 0);
     const WorldFactQuery query{binding.world_scope, binding.property, {}, {}};
     const auto before = storage.memory->lookup_world_fact(query);
     MIRA_CHECK(before && before.value().state == WorldFactState::Missing);
@@ -266,10 +320,42 @@ int recovers_record_skill_and_world_on_one_host() {
         return found && found.value().record &&
                found.value().record->provenance == std::vector{written.value().event_id};
     }));
+    const auto denied_goals = goals.value()->list({goal_owner, {}, 4, {}});
+    MIRA_CHECK(denied_goals && denied_goals.value().records.empty() && classifications == 0);
+    commitment_allowed = true;
+    const auto read_goals = [&] { return goals.value()->list({goal_owner, {}, 4, {}}); };
+    MIRA_CHECK(wait_until(storage.executor, [&] {
+        const auto page = read_goals();
+        return page && page.value().records.size() == 1;
+    }));
     MIRA_CHECK(recovery.value()->close());
     const auto status = recovery.value()->status();
-    MIRA_CHECK(!status.record.running && !status.skill.running && !status.world.running);
+    MIRA_CHECK(!status.memory.record.running && !status.memory.skill.running &&
+               !status.memory.world.running && !status.commitment.running);
     MIRA_CHECK(recovery.value()->close());
+    const auto committed_goals = read_goals();
+    MIRA_CHECK(committed_goals && committed_goals.value().records.size() == 1 &&
+               classifications == 1);
+    const auto &goal = committed_goals.value().records.front();
+    MIRA_CHECK(goal.definition && goal.definition->title == quote &&
+               goal.definition->due_at == goal.definition->created_at + 2h);
+    recovery.value().reset();
+    MIRA_CHECK(goals.value()->close());
+    goals.value().reset();
+    goals = SqliteGoalStore::open(storage.executor, goal_options);
+    MIRA_CHECK(goals);
+    std::atomic<bool> revisited{false};
+    auto resumed_commitment = commitment;
+    resumed_commitment.observe = [&](const Result<GoalCommitmentPage> &page) {
+        if (page && page.value().committed_through > 0 && page.value().goals.empty())
+            revisited = true;
+    };
+    auto reopened = start(discovered_world, std::move(resumed_commitment));
+    MIRA_CHECK(reopened && wait_until(storage.executor, [&] { return revisited.load(); }));
+    MIRA_CHECK(reopened.value()->close() && classifications == 1);
+    const auto resumed_goals = read_goals();
+    MIRA_CHECK(resumed_goals && resumed_goals.value().records.size() == 1 &&
+               resumed_goals.value().records.front().key == goal.key);
     MIRA_CHECK(skill_record);
     const auto persisted_hint = storage.memory->get(*skill_record, scope);
     MIRA_CHECK(persisted_hint && persisted_hint.value());
@@ -601,7 +687,7 @@ int recovery_yields_the_shared_worker_to_foreground_input() {
 } // namespace
 
 int main() try {
-    if (const auto result = recovers_record_skill_and_world_on_one_host(); result != 0)
+    if (const auto result = recovers_record_skill_world_and_commitments_on_one_host(); result != 0)
         return result;
     if (const auto result = projects_live_terminal_records_with_current_authorization();
         result != 0)

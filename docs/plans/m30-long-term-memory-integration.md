@@ -306,6 +306,8 @@ mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](main
       接通对话承诺、重复计划与终答回执的原子写入，见[游标提交前的恢复验收](m30-memory-acceptance.md#history-conversation-commitment-receipt)。
       [DEC-245](../decisions/DEC-245-interpret-local-calendar-commitments.md)
       在宿主提供时区快照时接通终答本地日历计划，见[日历承诺验收](m30-memory-acceptance.md#history-local-calendar-commitments)。
+      [DEC-246](../decisions/DEC-246-compose-durable-memory-recovery-host.md)
+      将对话承诺纳入持久记忆宿主装配，见[四条恢复路径联验](m30-memory-acceptance.md#history-durable-memory-host-four-paths)。
       生产宿主接线、周期派发背压及六类持久触发按验收矩阵推进。
 
 ### 5.2 已完成实施增量

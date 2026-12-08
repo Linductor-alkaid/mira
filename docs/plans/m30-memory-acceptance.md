@@ -1323,6 +1323,37 @@ cmake --build build/debug --target format-check docs-check architecture-check pl
 
 生产宿主调度、真实环境授权及六类统一派发由 Mira Maintainers 与宿主集成者在接入后按第 3 节补跑。
 
+<a id="history-durable-memory-host-four-paths"></a>
+
+### 2026-12-08 四条记忆恢复路径共用宿主
+
+以 `8db85b2` 加本增量验证 M30-38。参考宿主通过 `DurableMemoryRecoveryHost` 装配结算 Record、
+技能提示、世界事实与对话承诺。普通会话终答通过持久事件库进入承诺消费者。承诺原任务授权
+缺失时不调用 Provider，其他路径继续入库。宿主恢复授权后，模型提议的承诺按原终答起算期限。
+启动参数无效时检查已启动计时器回收。关闭并重开目标库及宿主后，承诺身份维持不变，分类器
+没有再次调用。依据 [DEC-246](../decisions/DEC-246-compose-durable-memory-recovery-host.md)。
+
+```bash
+cmake --build build/debug -j 8
+ctest --test-dir build/debug -j 8 --output-on-failure
+ctest --test-dir build/debug --output-on-failure --repeat until-fail:5 \
+  -R '^mira_m30_(settled_memory_recovery_poller_test|settled_memory_kill_matrix|goal_commitment_model_test|goal_commitment_consumer_test|goal_commitment_kill_matrix)$'
+clang-tidy -p build/debug --warnings-as-errors='*' \
+  src/host/durable_memory_recovery_host.cpp tests/m30/m30_settled_memory_recovery_poller_test.cpp
+cmake --build build/debug --target format-check docs-check sbom-check \
+  platform-boundary-check architecture-check
+git diff --check
+```
+
+Linux Debug 全量 **232/232** 通过，包含从安装包链接 `Mira::memory_host` 并调用新入口的消费测试。
+五项定向用例各连续通过 **5/5**。严格 clang-tidy、格式、文档、SBOM、平台边界、架构和差异
+检查通过。日志位于 `/tmp/mira-m30-durable-memory-host-*.log`。
+
+| 待验证 | 负责人及补跑条件 |
+| --- | --- |
+| 生产宿主默认触发、真实 Provider 与六类路由 | Mira Maintainers 和宿主集成者在配置实际目录、授权和模型后，用真实交互与跨进程场景联验 |
+| Windows、Android 与 sanitizer 矩阵 | Mira Maintainers 在对应环境按第 3 节补跑 |
+
 <a id="history-local-calendar-commitments"></a>
 
 ### 2026-12-08 从普通终答入库本地日历计划

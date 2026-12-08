@@ -6,7 +6,7 @@ find_package(kairo 0.6 CONFIG REQUIRED)
 
 add_executable(mira_installed_consumer main.cpp)
 target_link_libraries(mira_installed_consumer PRIVATE
-    Mira::core Mira::workflow Mira::simulator_adapter Mira::state_store Mira::net_transport
+    Mira::memory_host Mira::simulator_adapter Mira::net_transport
     kairo::kairo)
 if(TARGET Mira::mbedtls_transport)
     target_link_libraries(mira_installed_consumer PRIVATE Mira::mbedtls_transport)

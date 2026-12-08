@@ -18,6 +18,11 @@
       "requires": ["core", "kairo", "sqlite"]
     },
     {
+      "id": "memory_host",
+      "roots": ["src/host"],
+      "requires": ["core", "workflow", "state_store"]
+    },
+    {
       "id": "simulator_adapter",
       "roots": ["adapters/simulator", "include/mira/adapters/simulator"],
       "requires": ["core"]
@@ -49,6 +54,7 @@
         "core",
         "workflow",
         "state_store",
+        "memory_host",
         "kairo",
         "sqlite",
         "mbedtls",

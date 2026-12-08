@@ -297,6 +297,18 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 endif()
 mira_enable_sanitizers(mira_state_store)
 set_target_properties(mira_state_store PROPERTIES EXPORT_NAME state_store)
+
+add_library(mira_memory_host src/host/durable_memory_recovery_host.cpp)
+add_library(Mira::memory_host ALIAS mira_memory_host)
+target_link_libraries(mira_memory_host PUBLIC Mira::workflow Mira::state_store)
+mira_enable_warnings(mira_memory_host)
+mira_enable_sanitizers(mira_memory_host)
+if(MIRA_ENABLE_CLANG_TIDY)
+    set_property(TARGET mira_memory_host PROPERTY CXX_CLANG_TIDY
+        "${MIRA_CLANG_TIDY_EXECUTABLE};--warnings-as-errors=*")
+endif()
+set_target_properties(mira_memory_host PROPERTIES EXPORT_NAME memory_host)
+
 target_include_directories(mira_core
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -763,7 +775,7 @@ if(MIRA_BUILD_TESTS)
     add_subdirectory(tests)
 endif()
 
-install(TARGETS mira_core mira_state_store mira_workflow mira_simulator_adapter mira_android_adapter mira_net_transport
+install(TARGETS mira_core mira_state_store mira_workflow mira_memory_host mira_simulator_adapter mira_android_adapter mira_net_transport
     EXPORT MiraTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
