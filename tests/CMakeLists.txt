@@ -919,7 +919,8 @@ add_test(NAME mira_m30_coordinated_goal_kill_matrix
             continuation-redelivery continuation-with-history initial-redelivery recurring-redelivery
             recurring-uncertain-action
         --reopen-stages after-action-start uncertain-action
-        --second-kill-stages continuation-redelivery continuation-with-history initial-redelivery recurring-redelivery)
+        --second-kill-stages continuation-redelivery continuation-with-history initial-redelivery
+            recurring-redelivery recurring-uncertain-action)
 set_tests_properties(mira_m30_coordinated_goal_kill_matrix PROPERTIES LABELS "contract;m30;replay" TIMEOUT 90)
 target_link_libraries(mira_m30_social_relationship_test PRIVATE Mira::sqlite3)
 target_link_libraries(mira_m30_conversation_index_lexical_test PRIVATE Mira::sqlite3)

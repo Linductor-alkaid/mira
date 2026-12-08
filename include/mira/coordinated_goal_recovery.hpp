@@ -58,6 +58,18 @@ verify_coordinated_goal_recovery(const CoordinatedGoalRecoveryHost &, RuntimeId,
                                  const CoordinatedGoalRecoveryVerifier &, const OperationContext &,
                                  RecoveryPolicy = {});
 
+// Confirms the pending verification and all listed effects against the fresh
+// observation. False leaves them pending.
+using CoordinatedOccurrenceRecoveryVerifier = std::function<Result<bool>(
+    const CoordinatedOccurrenceRecoveryReport &, const OperationContext &)>;
+
+// Uses the original occurrence task stream and the current writer's runtime
+// ID. The accepted witness is in the returned checkpoint, as for one-shot goals.
+[[nodiscard]] Result<CoordinatedOccurrenceRecoveryReport> verify_coordinated_occurrence_recovery(
+    const CoordinatedGoalRecoveryHost &, RuntimeId, const GoalOccurrenceDispatchKey &,
+    const GoalDispatchPrincipalProvider &, const CoordinatedOccurrenceRecoveryVerifier &,
+    const OperationContext &, RecoveryPolicy = {});
+
 struct CoordinatedGoalContinuation final {
     GoalDispatchReceipt dispatch;
     TaskCheckpoint source_checkpoint;

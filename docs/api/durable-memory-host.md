@@ -1183,6 +1183,18 @@ current_dispatch_principal, context)`。`host` 提供原任务的事件库、检
 已有验证完成证据的触发使用 `read_occurrence_completion` 查询。评估本身没有写入或执行动作。
 见 [DEC-251](../decisions/DEC-251-evaluate-interrupted-recurring-occurrences.md)。
 
+### 持久核验重复触发任务
+
+`verify_coordinated_occurrence_recovery(host, runtime_id, entry.dispatch->key,
+current_dispatch_principal, verifier, context)` 使用同一宿主环境与原任务流。回调获得新观察、当前
+派发和原任务上下文。确认全部待核验结果和未决动作时返回 `true`，需要更多证据时返回 `false`。
+回调只读，并响应取消和截止时间。
+
+核验成功后，从 `report.recovery.checkpoint->recovery_verification_sequence` 读取已接受的核验
+事件序号。若写入中断，可重新评估原任务，按持久投影判断是否仍需核验。已接受的核验可直接
+重放，重复调用会返回原见证。完成结果仍通过 `read_occurrence_completion` 单独查询。
+见 [DEC-252](../decisions/DEC-252-record-recurring-occurrence-verification.md)。
+
 ### 日历及时区
 
 目标库 schema 1.3 支持按本地时分和星期运行的计划。`RecurringPlanDefinition` 指定

@@ -258,7 +258,8 @@ mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](main
       触发的跨进程启动恢复，见[重复触发恢复验收](m30-memory-acceptance.md#history-recurring-redelivery)。
       [DEC-250](../decisions/DEC-250-read-recurring-occurrence-history.md) 接通重复触发历史和验证完成证据查询，见[查询验收](m30-memory-acceptance.md#history-recurring-occurrence-query)。
       [DEC-251](../decisions/DEC-251-evaluate-interrupted-recurring-occurrences.md) 接通已开始的重复任务的重启评估，见[在途重复触发验收](m30-memory-acceptance.md#history-interrupted-recurring-occurrence)。
-      待接通重复任务的持久核验和续跑，以及生产宿主与真实模型及设备的联验。
+      [DEC-252](../decisions/DEC-252-record-recurring-occurrence-verification.md) 接通重复任务的持久核验及回执重放，见[核验验收](m30-memory-acceptance.md#history-recurring-occurrence-verification)。
+      待接通重复任务的核验后续跑，以及生产宿主与真实模型及设备的联验。
 - [ ] `M30-38` 把各类型化写入入口接入统一、默认的持久事件触发与跨重启消费。验收无显式记忆指令的普通交互、分类写入、重放去重和擦除后阻断。
       [DEC-211](../decisions/DEC-211-settled-memory-record-continuation.md) 接通已绑定结算工作的
       批次续跑及失败恢复。

@@ -222,18 +222,17 @@ int write_boundary(Host &host, const std::filesystem::path &root, std::string_vi
 }
 
 int verify_pending_effects(Host &host, const CoordinatedGoalRecoveryHost &services,
-                           const CoordinatedGoalRecoveryReport &initial) {
+                           const auto &initial, auto verify_recovery) {
     const auto &dispatch = initial.dispatch;
     const auto &task = *dispatch.submission;
     const auto authorize = [&](const auto &) { return host.principal; };
-    const auto verify = [&](CoordinatedGoalRecoveryVerifier verifier,
-                            GoalDispatchPrincipalProvider current_principal) {
+    const auto verify = [&](auto verifier, const GoalDispatchPrincipalProvider &current_principal) {
         return host.fixture.executor_
             .submit_auto([&] {
                 auto context = make_control_context();
                 context.deadline = context.started_at.monotonic + 3s;
-                return verify_coordinated_goal_recovery(services, host.runtime_id, dispatch.key,
-                                                        current_principal, verifier, context);
+                return verify_recovery(services, host.runtime_id, dispatch.key, current_principal,
+                                       verifier, context, RecoveryPolicy{});
             })
             .get();
     };
@@ -436,7 +435,9 @@ int verify_task_history(Host &host, const std::filesystem::path &root,
                                    })
                                    .get();
         MIRA_CHECK(!too_early && too_early.error().code == ErrorCode::InvalidState);
-        if (const int result = verify_pending_effects(host, services, report); result != 0)
+        if (const int result =
+                verify_pending_effects(host, services, report, verify_coordinated_goal_recovery);
+            result != 0)
             return result;
     }
     MIRA_CHECK(host.environment->executed_inputs().empty());
@@ -850,7 +851,8 @@ int verify_occurrence_redelivery(Host &host, const std::filesystem::path &root, 
     return 0;
 }
 
-int verify_occurrence_history(Host &host, const std::filesystem::path &root) {
+int verify_occurrence_history(Host &host, const std::filesystem::path &root,
+                              bool record_before_kill) {
     const auto history = host.goals->list_occurrence_history({host.key()});
     MIRA_CHECK(history && history.value().records.size() == 1);
     const auto &entry = history.value().records.front();
@@ -898,17 +900,55 @@ int verify_occurrence_history(Host &host, const std::filesystem::path &root) {
                report.observation->screen);
     MIRA_CHECK(report.recovery.action == RecoveryAction::ResumeObserving &&
                report.recovery.checkpoint && report.recovery.task_epoch == 3);
-    MIRA_CHECK(report.recovery.pending_side_effects.size() == 1 &&
-               report.recovery.pending_side_effects.front().action_id == ActionId{fixture_id(4)});
-    const auto second = evaluate(dispatch.key, host.principal);
-    MIRA_CHECK(second && second.value().observation &&
-               second.value().observation->id != report.observation->id &&
-               second.value().recovery.durable_sequence == report.recovery.durable_sequence);
+    if (record_before_kill) {
+        MIRA_CHECK(report.recovery.pending_side_effects.size() == 1 &&
+                   report.recovery.pending_side_effects.front().action_id ==
+                       ActionId{fixture_id(4)});
+        const auto second = evaluate(dispatch.key, host.principal);
+        MIRA_CHECK(second && second.value().observation &&
+                   second.value().observation->id != report.observation->id &&
+                   second.value().recovery.durable_sequence == report.recovery.durable_sequence);
+        if (const int result = verify_pending_effects(host, services, report,
+                                                      verify_coordinated_occurrence_recovery);
+            result != 0)
+            return result;
+    } else {
+        const auto &outcome = report.recovery;
+        const auto &checkpoint = *outcome.checkpoint;
+        MIRA_CHECK(checkpoint.current_observation &&
+                   checkpoint.recovery_verification_sequence != 0 &&
+                   checkpoint.recovery_verification_sequence == outcome.durable_sequence &&
+                   checkpoint.current_observation->sequence < outcome.durable_sequence &&
+                   !checkpoint.verification_pending && outcome.pending_side_effects.empty());
+        const auto repeated =
+            host.fixture.executor_
+                .submit_auto([&] {
+                    auto context = make_control_context();
+                    context.deadline = context.started_at.monotonic + 3s;
+                    return verify_coordinated_occurrence_recovery(
+                        services, host.runtime_id, dispatch.key,
+                        [&](const auto &) { return host.principal; },
+                        [](const auto &, const auto &) -> Result<bool> {
+                            return Host::error("settled occurrence called verifier");
+                        },
+                        context);
+                })
+                .get();
+        MIRA_CHECK(repeated && repeated.value().dispatch == dispatch &&
+                   repeated.value().recovery.durable_sequence == outcome.durable_sequence &&
+                   repeated.value().recovery.checkpoint &&
+                   repeated.value().recovery.checkpoint->recovery_verification_sequence ==
+                       checkpoint.recovery_verification_sequence);
+    }
     MIRA_CHECK(host.environment->executed_inputs().empty());
     const auto after = host.goals->read_plan(host.key());
     MIRA_CHECK(after && after.value() && after.value()->next_at == before.value()->next_at);
     const auto current = host.goals->read_occurrence_dispatch(dispatch.key.occurrence);
     MIRA_CHECK(current && current.value() == entry.dispatch);
+    if (record_before_kill) {
+        MIRA_CHECK(checkpoints.value()->close());
+        return 0;
+    }
     const auto now = std::chrono::floor<std::chrono::milliseconds>(Timestamp::now().wall);
     const auto stopped = host.goals->cancel_plan(host.key(), dispatch.key.occurrence.plan_revision,
                                                  {EventId::generate(), now});
@@ -924,7 +964,7 @@ int verify_recovery(Host &host, const std::filesystem::path &root, std::string_v
     if (stage == kRecurringRedelivery)
         return verify_occurrence_redelivery(host, root, fail_start);
     if (stage == kRecurringUncertainAction)
-        return verify_occurrence_history(host, root);
+        return verify_occurrence_history(host, root, fail_start);
     const bool has_result = stage == "after-result";
     const auto dispatch = host.goals->read_dispatch(host.key());
     MIRA_CHECK(dispatch && dispatch.value() && dispatch.value()->submission);
@@ -1033,7 +1073,7 @@ int main(int argc, char **argv) try {
     if (mode != "write-kill" && mode != "verify" && mode != "verify-reopened" &&
         mode != "continue-kill")
         return 2;
-    if (mode == "continue-kill" && !double_kill_stage(stage))
+    if (mode == "continue-kill" && stage != kRecurringUncertainAction && !double_kill_stage(stage))
         return 2;
     if (mode == "verify-reopened" && stage != "after-action-start" && stage != "uncertain-action")
         return 2;
