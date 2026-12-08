@@ -1,5 +1,9 @@
 # Mira 实施总计划
 
+2026-12-08：[M30](m30-long-term-memory-integration.md#51-待完成实施项) 按宿主的记忆生命周期推进。
+先交付普通交互自动记录、重启召回、纠正和擦除，再完成六类来源的接线。到期派发使用现有路径完成下游联验。
+核心路径跑通后按实际问题排期恢复、性能和平台增量。
+
 2026-12-01：[DEC-196](../decisions/DEC-196-agent-owned-decisions-and-social-participation.md)
 确立独立智能体实验的交付目标。[M37](m37-independent-agent-and-delegation.md) 按既有入口逐项
 迁移并组织委托、主动社交、经济与跨重启实验。M28/M29 的历史机制验收保留，现行行为调整

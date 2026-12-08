@@ -21,6 +21,25 @@ Mira 不会因为宿主保存了聊天事件就自动启用长期记忆。需要
 返回明确错误；不可悄悄换成 MemoryEventStore/InMemoryContextIndex 后继续宣称持久化。
 应用构建需链接 `Mira::core`、`Mira::state_store` 与宿主使用的 kairo 目标。
 
+### 接入普通对话和任务
+
+宿主启动时打开持久事件、记忆、检查点和工件存储。用同一事件库创建 `MemoryAgentService`，配置
+持久页面消费所需的 `MemoryAgentConfig::durable_record_pages` 与工件库，在协调器初始化前调用
+`set_event_store`、`set_recovery_stores` 和 `set_memory_service`。配置 `ModelGateway` 的长期记忆
+供给。已有的工作上下文和会话历史应与之一起供给。配置真实模型处理器时使用现有
+`make_model_memory_agent`，保留确定性取证和既有写入校验。
+
+普通消息通过 `InteractionCoordinator::submit_input` 接纳。宿主使用原来的 `ConversationLoop` 或
+`AgentLoop` 执行并注册对应的 input sink。循环和协调器写同一个事件库，宿主将答案和真实任务结果
+交给协调器结算。已确认输入触发 Recall，已结算事件触发 Record。Recall 完成后，在后续获准模型
+请求上核对记忆候选和准入回执。默认自动 Record 写原 Session scope，跨 Session 的偏好通过有出处的
+偏好意图路径写到 User scope。需要后台推进跨重启消费时，装配下述恢复宿主。
+
+保留数据根目录和稳定主体，正常关闭并重启一次。对同一获准 Session 验证自动记录的结果，对新
+Session 验证当前 User 偏好。使用宿主独立入口完成擦除并检查回执，再发起模型请求验证可见性。
+具体接口见[协调层生命周期](interaction-coordinator.md#m30-memory-lifecycle)，真实宿主取证要求见
+[M30 现场验收](../plans/m30-memory-acceptance.md#production-memory-lifecycle)。
+
 ### 装配持久记忆恢复宿主
 
 应用链接 `Mira::memory_host` 后，可通过 `durable_memory_recovery_host.hpp` 一起启动结算 Record、

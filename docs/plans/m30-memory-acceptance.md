@@ -71,6 +71,47 @@
 
 目标门禁的证据见[终答承诺接纳](#history-evidenced-commitments)、[目标存储](#history-goals)和[派发及兑现](#history-goal-dispatch)。
 
+<a id="production-memory-lifecycle"></a>
+
+### 2026-12-08 宿主接线审查与现场验收
+
+审查基线为 Mira `d7b8d9d`，对照 DEC-070、DEC-119、DEC-156、M30 设计及现有调用点。
+本机 Mirage 检出中启用工作流学习时启动独立 SQLite 存储。工作区中的对话代码用会话历史构建
+按请求使用的内存索引。两条路径使用当前宿主自己的装配。该检出的 Mira 依赖版本早于审查基线，
+普通对话入口未发现 `MemoryAgentService` 和 `DurableMemoryRecoveryHost` 的装配。mira-bridge
+的接口反馈见[维护记录](maintenance-2026-11-26-mira-bridge-feedback.md)，生产入口需按其实际部署版本复核。
+
+| 工作项 | 实现和调用点 | 剩余接线或缺失能力 |
+| --- | --- | --- |
+| M30-38、M30-04 | `InteractionCoordinator::set_memory_service`、输入确认触发 Recall、任务结算触发 Record。`ModelGateway::set_context_supplier` 在 `memory_agent_host_consumer` 已调用。`DurableMemoryRecoveryHost::start` 在安装消费者和组合宿主测试中调用。 | 生产宿主需用实际消息、终答和任务执行结果驱动同一协调器与事件源，接通正常启动和关闭。自动通用 Record 使用精确 Session scope，跨会话的 User 偏好需走已有带来源的偏好入口。持久会话索引的 `advance`、`retrieve` 仍由宿主调用。 |
+| M30-05 | `prepare_memory_intent` 和可选模型解释覆盖已知偏好表达。宿主可批准或纠正指定版本，单条与整范围擦除提供提交和查询接口。 | 真实输入和独立宿主控制入口需消费这些接口并显示处置结果。开放表达及其他类别的纠正需按实测补齐。 |
+| M30-09 | 现有屏障阻止被擦除范围和旧来源重新进入。 | 同 scope 新世代尚未接通。按 DEC-156 使用明确新输入重新接纳，并验证新记忆可召回且旧来源仍被阻断。 |
+| M30-38 剩余类别、M30-36 | `record_memory_batch` 的直接调用点在测试。现有组合宿主装配结算 Record、技能提示、世界事实和对话承诺四路。画像和关系有类型化输入与离线用例。 | 自动触发按实际宿主来源接入。人格加载和批准、真实渠道的社交记录及跨来源身份纠正、实际环境和技能目录需联验。 |
+| M30-37、M30-06 | `start_with_dispatch` 在组合测试走准入、执行及对账。记忆示例调用 `record_admitted_memory_use`，使用版本和用量查询已通。 | 生产宿主需消费已接纳承诺并观察一次实际到期任务结果，同一路径登记实际模型请求的记忆使用回执。 |
+
+现场首验由 Mira Maintainers 与一个目标宿主的集成者负责。Mirage 是当前可核对的候选宿主，
+可用同一流程验收 mira-bridge。需要具备 M30 接线的宿主构建、可用模型配置、测试主体及一个可观察且
+可复跑的实际任务。模型请求只带验收语料，记录来源 ID、范围、版本与结果，凭据及用户原始正文留在宿主控制域。
+
+| 能力 | 事件来源与触发 | 执行入口、数据去向和消费方 | 可观察结果 |
+| --- | --- | --- | --- |
+| 自动记录与同范围跨重启召回 | 普通消息经输入确认，终答或任务结果已持久结算 | 协调器提交 Record，沿现有写入管线落库。重启保留主体和已授权会话，下一请求自动 Recall 并由 Gateway 装配 | 记忆有来源事件，重开后入模请求出现相同范围内的记录或片段。 |
+| 跨会话偏好和纠正 | 已接纳的普通输入含可解释偏好或对旧值的纠正 | 协调器准备证据和目标，按已有批准或纠正路径存入 User scope。新会话的 Gateway 消费当前有效版本 | 新会话可以引用旧值。纠正生效后能看到新版本和原文出处，旧版本退出召回。 |
+| 擦除和新输入 | 用户经独立宿主入口提交精确擦除。之后提供明确新输入 | 擦除 owner 清理记忆及索引并返回回执。新世代随后从正常写入入口接纳新证据 | 可见擦除状态。后续请求不再读取旧内容，旧来源重投受阻，新输入可再次入库并召回。 |
+| 人格与社交 | 版本化宿主配置和真实渠道的已记账消息 | 当前人格进入 Gateway。消息经来源账号与证据映射进入画像和关系 owner，相关任务消费已授权对象 | 模型请求带当前人格版本。能按真实发言归因召回画像，同名歧义可见。 |
+| 世界事实与技能 | 实际任务的动作核验事件和技能运行结果已提交 | 类型化 owner 记录当前环境事实或版本化技能经验，后续任务或恢复规划按当前环境和发布版消费 | 事实有可追溯观察。后续任务命中适用事实或经验，过期事实触发重观。 |
+| 目标与使用反馈 | 已接纳承诺到期。Gateway 完成实际含记忆的请求 | 现有派发器交给宿主执行并核对完成证据。协调器按实际使用回执入账 | 可见任务和完成回执。可查询实际进入请求的记忆版本及其使用次数。 |
+
+Linux Debug 复跑以下参考宿主和组件组合，通过 **16/16**。文档检查通过。现场场景待接线后执行，
+首条闭环通过后展开剩余类别和跨平台矩阵。后续增强按真实复现记录排期。
+
+```bash
+ctest --test-dir build/debug -j 6 --output-on-failure \
+  -R '^(mira_memory_agent_host_consumer_test|mira_m36_(context_admission|memory_agent|memory_agent_lifecycle|memory_agent_model)_test|mira_m30_(lifecycle_test|recording_test|scope_forget_test|preference_lifecycle_test|settled_memory_recovery_poller_test|conversation_index_test|world_fact_test|goal_commitment_consumer_test|persona_test|skill_hint_source_test|social_erasure_recovery_test))$'
+cmake --build build/debug --target docs-check
+git diff --check
+```
+
 ## 3. 里程碑关闭与补跑
 
 `M30-07` 管理验收覆盖和环境证据，`M30-08` 管理最终契约同步。所有实施项、门禁、
