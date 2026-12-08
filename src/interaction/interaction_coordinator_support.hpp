@@ -287,6 +287,8 @@ class InteractionCoordinator::Impl final {
     CoordinatorConfig config;
     MiraRuntime &runtime;
     kairo::Executor &executor;
+    // Protects the event binding for recorder factories independently of input serialization.
+    mutable std::mutex event_binding_mutex;
     std::shared_ptr<IEventStore> events;
     RuntimeId runtime_id;
     std::shared_ptr<IInputLedger> ledger;

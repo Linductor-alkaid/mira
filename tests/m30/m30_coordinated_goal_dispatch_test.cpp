@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <exception>
+#include <future>
 #include <iostream>
 
 namespace {
@@ -185,6 +186,67 @@ int coordinated_poller_dispatches_and_fulfills_a_due_goal() {
     return 0;
 }
 
+int coordinated_poller_dispatches_while_input_routing_holds_the_coordinator() {
+    FulfillmentFixture fixture;
+    auto &runtime = *fixture.host.runtime_;
+    auto &coordinator = *fixture.host.coordinator_;
+    const auto session = runtime.open_session(fixture.host.environment_, {fixture.principal});
+    MIRA_CHECK(session && session.value().command.outcome(3s));
+    const GoalKey goal{fixture.owner, Id128::generate()};
+    const auto now = now_ms();
+    MIRA_CHECK(fixture.goals->create(goal, {GoalKind::Commitment,
+                                            "Review the archive",
+                                            EventId::generate(),
+                                            now - 2h,
+                                            now - 1min,
+                                            {}}));
+
+    std::promise<void> routing_entered;
+    auto entered = routing_entered.get_future();
+    std::promise<void> release_routing;
+    auto released = release_routing.get_future();
+    coordinator.set_route_resolver(
+        [&](const auto &, const auto &) -> std::optional<RouteSuggestion> {
+            routing_entered.set_value();
+            if (released.wait_for(8s) != std::future_status::ready)
+                return std::nullopt;
+            return RouteSuggestion{};
+        });
+    auto routed = fixture.host.executor_.submit_auto([&] {
+        return fixture.host.submit(
+            fixture.host.envelope("parallel-input", "Independent request", fixture.principal));
+    });
+    const bool routing_held = entered.wait_for(2s) == std::future_status::ready;
+
+    auto poller = start_coordinated_goal_dispatch(
+        fixture.host.executor_, fixture.goals, fixture.owner, runtime, coordinator,
+        session.value().id, fixture.events, [&](const auto &) { return fixture.principal; },
+        {.interval = 10ms,
+         .start_task = [&](std::string_view, const OperationContext &operation) -> Result<bool> {
+             if (!fixture.complete(operation.task))
+                 return test_launch_error("verified goal did not complete during input routing");
+             return true;
+         }});
+    const bool progressed = routing_held && poller && fixture.wait_for([&] {
+        return poller.value()->status().fulfilled == 1;
+    });
+    const bool input_still_routing = routed.wait_for(0s) != std::future_status::ready;
+    release_routing.set_value();
+    const auto input = routed.get();
+    MIRA_CHECK(progressed && input_still_routing && input && input.value().task_id);
+    MIRA_CHECK(poller.value()->close());
+    const auto status = poller.value()->status();
+    MIRA_CHECK(status.submitted == 1 && status.started == 1 && status.fulfilled == 1 &&
+               status.failures == 0);
+    const auto receipt = fixture.goals->read_dispatch(goal);
+    MIRA_CHECK(receipt && receipt.value() && receipt.value()->submission &&
+               receipt.value()->submission->session == session.value().id &&
+               receipt.value()->submission->task != input.value().task_id);
+    const auto fulfilled = fixture.goals->read(goal);
+    MIRA_CHECK(fulfilled && fulfilled.value() && fulfilled.value()->state == GoalState::Fulfilled);
+    return 0;
+}
+
 int coordinated_recurring_dispatch_recovers_the_original_admission() {
     std::atomic<bool> receipt_write_blocked{false};
     FulfillmentFixture fixture;
@@ -296,6 +358,10 @@ int main() try {
     if (const int result = coordinated_poller_starts_durable_submissions(); result != 0)
         return result;
     if (const int result = coordinated_poller_dispatches_and_fulfills_a_due_goal(); result != 0)
+        return result;
+    if (const int result =
+            coordinated_poller_dispatches_while_input_routing_holds_the_coordinator();
+        result != 0)
         return result;
     return coordinated_recurring_dispatch_recovers_the_original_admission();
 } catch (const std::exception &error) {

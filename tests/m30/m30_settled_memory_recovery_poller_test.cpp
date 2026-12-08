@@ -139,14 +139,9 @@ int recovers_record_skill_world_and_commitments_on_one_host() {
     std::atomic<bool> world_allowed{false};
     std::atomic<bool> skill_written{false};
     std::optional<MemoryId> skill_record;
-    std::atomic<bool> record_allowed{true};
     const SettledRecordRecoveryConfig record{
         .owner = principal,
-        .authorize = [&](const OperationContext &) -> std::optional<PrincipalContext> {
-            if (record_allowed)
-                return principal;
-            return std::nullopt;
-        },
+        .authorize = [&](const OperationContext &) { return std::optional{principal}; },
         .options = {.interval = 10ms}};
     const SkillHintHostRecoveryConfig skill{
         .authorize =
@@ -401,12 +396,6 @@ int recovers_record_skill_world_and_commitments_on_one_host() {
     const auto key = read_goals().value().records.front().key;
     const auto undispatched = goals->read_dispatch(key);
     MIRA_CHECK(undispatched && !undispatched.value() && simulator->executed_inputs().empty());
-    // Record recovery has completed. Wait for its next authorization check
-    // before enabling task admission, which uses the same coordinator lock.
-    record_allowed = false;
-    MIRA_CHECK(wait_until(storage.executor, [&] {
-        return recovery.value()->status().memory.record.authorization_unavailable > 0;
-    }));
     dispatch_allowed = true;
     const bool fulfilled = wait_until(
         storage.executor, [&] { return recovery.value()->status().dispatch->fulfilled == 1; });

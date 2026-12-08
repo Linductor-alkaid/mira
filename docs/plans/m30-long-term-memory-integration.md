@@ -231,6 +231,7 @@ mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](main
 - [ ] `M30-36` 补齐社交域自动认知闭环。待接通生产来源适配器的消息记录、跨平台账号同一性和反证纠正，并验证有证据的身份、画像与关系召回。分别记录发言者、被指对象与行动者 Mira。宿主已有 M30-35/40～42 与 DEC-159～161 的账号、归因和候选接口，主动社会行为由 M37-05 验收。
 - [ ] `M30-37` 把持久到期派发接到生产协调层。在常驻有效授权下，已承诺目标自动进入 Mira 的执行评估，无需逐次确认，并处理完成证据写入前进程丢失时的执行恢复。已有 M30-43～52 的扫描、持久派发与兑现，M37-03 接管实验入口的承诺接纳证据，M33 消费派发路径。
       [DEC-247](../decisions/DEC-247-dispatch-due-commitments-from-memory-host.md) 在参考宿主中连通对话入库、派发执行及兑现，见[到期承诺联验](m30-memory-acceptance.md#history-durable-memory-host-dispatch)。
+      [DEC-248](../decisions/DEC-248-bind-task-recorders-outside-input-serialization.md) 使准入和完成记录器绑定可与输入及 Record 扫描并行。见[并发派发验收](m30-memory-acceptance.md#history-concurrent-durable-goal-dispatch)。
       [DEC-229](../decisions/DEC-229-coordinated-goal-dispatch.md) 接通一次性目标的协调层准入和兑现，
       见[参考宿主验收](m30-memory-acceptance.md#history-coordinated-goal-dispatch)。
       [DEC-230](../decisions/DEC-230-coordinated-recurring-goal-dispatch.md) 接通重复计划的准入、

@@ -176,6 +176,10 @@ M30-22 以独立环境和应用 scope 保存世界观察。实体和属性在精
 装配顺序为先启动恢复，再启动派发。关闭按相反顺序排空。见
 [DEC-247](../decisions/DEC-247-dispatch-due-commitments-from-memory-host.md)。
 
+协调器为派发绑定准入和完成记录器时只读取事件库绑定、生命周期及授权配置。绑定使用独立的
+短临界区，可以与 Record 恢复、输入路由并行。已准备派发的对账继续依赖持久准入回执。
+见 [DEC-248](../decisions/DEC-248-bind-task-recorders-outside-input-serialization.md)。
+
 世界事实发布器按来源范围和事实键维护持久会话目录。宿主可通过目录发现来自旧 Runtime 的
 会话。目录按会话分页，事实消费继续按来源 Runtime、会话和目标映射保存进度。
 见 [DEC-240](../decisions/DEC-240-discover-world-fact-source-sessions.md)。

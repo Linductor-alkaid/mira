@@ -1386,9 +1386,40 @@ clang-tidy，格式、文档、SBOM、平台边界、架构及差异检查均通
 
 | 待验证 | 负责人及补跑条件 |
 | --- | --- |
-| Record 扫描和到期准入竞争 | Mira Maintainers 在 M30-37 补齐明确未准入的重试语义后，验证两路同时授权及持续负载下的准入与无重复执行 |
+| Record 扫描和到期准入竞争 | 此轮采用分阶段授权。参考宿主同时授权及协调器争用测试见[后续验收](#history-concurrent-durable-goal-dispatch) |
 | 生产宿主、真实模型与跨进程执行 | Mira Maintainers 和宿主集成者在接通真实授权、模型、存储和环境后，按第 3 节联验派发、兑现和进程恢复 |
 | Windows、Android 与 sanitizer 矩阵 | Mira Maintainers 在对应环境按第 3 节补跑 |
+
+<a id="history-concurrent-durable-goal-dispatch"></a>
+
+### 2026-12-08 并发输入期间完成到期承诺派发
+
+以 `97fb6e0` 加本增量验证 M30-37。协调器测试让输入路由有界地占用输入串行锁，并在释放前
+检查到期承诺已准入、启动并兑现。派发回执绑定自主会话和独立任务。组合宿主测试保留 Record 扫描
+的授权，使 Record 投影与到期派发可同时推进。见
+[DEC-248](../decisions/DEC-248-bind-task-recorders-outside-input-serialization.md)。
+
+```bash
+cmake --build build/debug -j 8
+ctest --test-dir build/debug -j 8 --output-on-failure
+ctest --test-dir build/debug --output-on-failure --repeat until-fail:10 \
+  -R '^mira_m30_(coordinated_goal_dispatch_test|settled_memory_recovery_poller_test|coordinated_goal_kill_matrix)$'
+clang-tidy -p build/debug --warnings-as-errors='*' src/interaction/interaction_coordinator.cpp \
+  src/interaction/task_admission.cpp src/interaction/task_completion.cpp \
+  tests/m30/m30_coordinated_goal_dispatch_test.cpp tests/m30/m30_settled_memory_recovery_poller_test.cpp
+cmake --build build/debug --target format-check docs-check sbom-check \
+  platform-boundary-check architecture-check
+git diff --check
+```
+
+Linux Debug 全量通过 **232/232**。三项定向用例各连续通过 **10/10**，包括协调层进程强制终止矩阵。
+改动编译单元通过严格 clang-tidy。格式、文档、SBOM、平台边界、架构和差异检查均通过。
+日志位于 `/tmp/mira-m30-recorder-binding-*.log`。
+
+| 待验证 | 负责人及补跑条件 |
+| --- | --- |
+| 生产宿主持久授权、持续负载及进程恢复 | Mira Maintainers 和宿主集成者在接通真实输入、模型、存储与授权后，按第 3 节验证准入、启动及兑现 |
+| Windows、Android 与 sanitizer 矩阵 | Mira Maintainers 在对应平台和配置按第 3 节补跑 |
 
 <a id="history-local-calendar-commitments"></a>
 

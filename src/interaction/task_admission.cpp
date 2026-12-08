@@ -231,9 +231,7 @@ InteractionCoordinator::make_task_admission_recorder(const PrincipalContext &pri
                                                      const OperationContext &context) const {
     if (const auto ready = check_admission_context(context); !ready)
         return ready.error();
-    const std::unique_lock lock(impl_->submit_mutex, std::try_to_lock);
-    if (!lock.owns_lock())
-        return admission_busy();
+    const std::lock_guard lock(impl_->event_binding_mutex);
     if (const auto access = impl_->check_task_admission_access(principal, operation); !access)
         return access.error();
     if (session.is_nil())

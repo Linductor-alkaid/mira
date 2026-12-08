@@ -54,6 +54,7 @@ InteractionCoordinator::~InteractionCoordinator() { shutdown(); }
 
 void InteractionCoordinator::set_event_store(std::shared_ptr<IEventStore> events,
                                              RuntimeId runtime) {
+    const std::lock_guard lock(impl_->event_binding_mutex);
     impl_->events = std::move(events);
     impl_->runtime_id = runtime;
 }

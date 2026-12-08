@@ -193,11 +193,7 @@ Result<TaskCompletionRecorder> InteractionCoordinator::make_task_completion_reco
     if (session.is_nil() || operation.is_nil())
         return interaction_error(ErrorCode::InvalidArgument, InteractionDomainCode::InputInvalid,
                                  "completion recording requires a concrete session and operation");
-    const std::unique_lock lock(impl_->submit_mutex, std::try_to_lock);
-    if (!lock.owns_lock())
-        return interaction_error(ErrorCode::ResourceExhausted,
-                                 InteractionDomainCode::ExecutorRejected,
-                                 "the coordinator is busy during task completion binding", true);
+    const std::lock_guard lock(impl_->event_binding_mutex);
     if (!impl_->initialized || impl_->stopping.load(std::memory_order_acquire) || !impl_->events ||
         impl_->runtime_id.is_nil())
         return interaction_error(ErrorCode::Unavailable, InteractionDomainCode::LedgerUnavailable,

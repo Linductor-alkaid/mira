@@ -352,6 +352,10 @@ return runtime.submit_task(session_id, std::move(spec), std::move(admission).val
 检查当时的结算权限。已确认的证据由派发器读取，即使原 Runtime 未发布终态就退出。
 见 [DEC-155](../decisions/DEC-155-durable-before-live-task-completion.md)。
 
+准入和完成记录器的绑定独立于输入串行锁。事件库及其 Runtime ID 在 `initialize()` 前配置。
+输入路由或 Record 恢复正在推进时，派发仍可绑定持久记录器并检查当前授权和取消上下文。
+见 [DEC-248](../decisions/DEC-248-bind-task-recorders-outside-input-serialization.md)。
+
 ## 错误域
 
 `Error::domain == "mira.interaction"`，`domain_code` 是稳定枚举

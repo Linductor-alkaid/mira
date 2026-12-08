@@ -622,7 +622,7 @@ class InteractionCoordinator final {
     // registry/context projections. Never restores live Runtime tasks. Must
     // succeed before the first submit_input().
     [[nodiscard]] Result<void> initialize();
-    // Binds the event store that carries the ledger stream.
+    // Before initialize, bind the event store that carries the ledger stream.
     void set_event_store(std::shared_ptr<IEventStore> events, RuntimeId runtime);
     // Binds a ledger implementation. Without one, initialize() builds the
     // default EventStoreInputLedger over the bound event store.
