@@ -79,6 +79,13 @@ auto recovery = DurableMemoryRecoveryHost::start_with_dispatch(
 协作退出，`close(timeout_per_path)` 的超时预算分别适用于每个恢复消费者。宿主的 `close` 依次关闭派发及恢复，
 外部 owner 在全部排空后释放依赖。见 [DEC-247](../decisions/DEC-247-dispatch-due-commitments-from-memory-host.md)。
 
+重复计划启用 `dispatch_recurring` 后，可在 `CoordinatedGoalDispatchOptions` 中指定
+`start_occurrence(title, receipt, context)`。组合宿主仍需配置 `start_task` 来启动一次性任务。
+首次派发和空任务流重新交付均传入启动时的持久回执。宿主可将 `receipt.key` 用于完成证据查询，
+其中的计划版本和触发时间也可用于区分同名计划或同一计划的多次触发。省略该回调时沿用
+`start_task`。带源核验检查点的续跑使用 `start_occurrence_continuation`。见
+[DEC-256](../decisions/DEC-256-deliver-recurring-occurrence-receipts-to-host.md)。
+
 ### 装配三条周期恢复路径
 
 宿主可通过 `memory_recovery_host.hpp` 启动结算 Record、技能提示和世界事实的周期恢复。

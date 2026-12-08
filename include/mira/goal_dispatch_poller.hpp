@@ -38,6 +38,9 @@ using RecurringGoalDispatchReconciler = std::function<Result<std::optional<GoalD
 // budget. Return true when the host accepts execution, false to skip delivery.
 using GoalDispatchTaskStarter =
     std::function<Result<bool>(std::string_view title, const OperationContext &)>;
+// The recurring receipt identifies the specific slot and admitted task.
+using RecurringGoalDispatchTaskStarter = std::function<Result<bool>(
+    std::string_view title, const GoalOccurrenceDispatchReceipt &, const OperationContext &)>;
 
 struct GoalDispatchPollerOptions final {
     std::chrono::milliseconds interval{1000};
@@ -58,6 +61,8 @@ struct GoalDispatchPollerOptions final {
     // Receives registered occurrences with an open automatic recovery window.
     std::function<Result<bool>(const GoalOccurrenceDispatchReceipt &, const OperationContext &)>
         recover_occurrence = {};
+    // Takes precedence over start_task for recurring work.
+    RecurringGoalDispatchTaskStarter start_occurrence = {};
 };
 
 struct GoalDispatchPollerStatus final {
@@ -123,8 +128,10 @@ struct CoordinatedGoalDispatchOptions final {
     std::shared_ptr<const CoordinatedGoalAutomaticRecovery> recover_interrupted = {};
     // The coordinator also binds the current Runtime task epoch. The host
     // owns the execution loop and any follow-up for a failed start. With
-    // recover_interrupted, this callback also starts reissued one-shot and recurring tasks.
+    // recover_interrupted, this also starts reissued one-shot and recurring tasks.
     GoalDispatchTaskStarter start_task = {};
+    // Overrides start_task for initial and reissued recurring work without task history.
+    RecurringGoalDispatchTaskStarter start_occurrence = {};
 };
 
 [[nodiscard]] Result<std::unique_ptr<GoalDispatchPoller>>

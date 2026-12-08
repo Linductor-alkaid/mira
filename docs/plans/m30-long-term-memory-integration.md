@@ -262,6 +262,7 @@ mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](main
       [DEC-253](../decisions/DEC-253-continue-verified-recurring-occurrences.md) 接通宿主显式续跑、派发切换和完成证据查询，见[续跑验收](m30-memory-acceptance.md#history-recurring-occurrence-continuation)。
       [DEC-254](../decisions/DEC-254-redeliver-unstarted-occurrence-continuations.md) 接通已切换但尚未启动的重复任务续跑自动交付，见[跨进程交付验收](m30-memory-acceptance.md#history-recurring-occurrence-continuation-redelivery)。
       [DEC-255](../decisions/DEC-255-poll-started-recurring-occurrence-recovery.md) 接通已有执行历史的重复任务自动核验与续跑，见[轮询恢复验收](m30-memory-acceptance.md#history-recurring-occurrence-automatic-recovery)。
+      [DEC-256](../decisions/DEC-256-deliver-recurring-occurrence-receipts-to-host.md) 交付重复任务的持久启动回执，见[组合宿主验收](m30-memory-acceptance.md#history-durable-memory-host-occurrence-delivery)。
       待生产宿主与真实模型、设备联验。
 - [ ] `M30-38` 把各类型化写入入口接入统一、默认的持久事件触发与跨重启消费。验收无显式记忆指令的普通交互、分类写入、重放去重和擦除后阻断。
       [DEC-211](../decisions/DEC-211-settled-memory-record-continuation.md) 接通已绑定结算工作的
@@ -318,6 +319,7 @@ mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](main
       将对话承诺纳入持久记忆宿主装配，见[四条恢复路径联验](m30-memory-acceptance.md#history-durable-memory-host-four-paths)。
       参考宿主可启用 M30-37 的到期派发，见[入库、执行与兑现联验](m30-memory-acceptance.md#history-durable-memory-host-dispatch)。
       [DEC-249](../decisions/DEC-249-recover-multiple-world-fact-mappings.md) 接通同一宿主的多项世界事实映射，见[多事实联验](m30-memory-acceptance.md#history-multiple-world-fact-mappings)。
+      同一条普通终答的到期承诺和重复计划均已通过参考宿主执行，见[重复触发回执验收](m30-memory-acceptance.md#history-durable-memory-host-occurrence-delivery)。
       生产宿主接线、周期派发背压及六类持久触发按验收矩阵推进。
 
 ### 5.2 已完成实施增量

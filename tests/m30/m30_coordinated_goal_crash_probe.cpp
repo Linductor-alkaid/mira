@@ -725,13 +725,14 @@ int verify_occurrence_redelivery(Host &host, const std::filesystem::path &root, 
                                            .dispatch_recurring = true,
                                            .recover_interrupted = recovery};
     std::size_t starts = 0;
-    options.start_task = [&](std::string_view title,
-                             const OperationContext &context) -> Result<bool> {
+    options.start_occurrence = [&](std::string_view title,
+                                   const GoalOccurrenceDispatchReceipt &receipt,
+                                   const OperationContext &context) -> Result<bool> {
         ++starts;
         const auto binding = host.goals->read_occurrence_dispatch(key);
         const auto task = host.fixture.runtime_->task_snapshot(context.task);
-        if (title != "Deliver the daily archive" || !binding || !binding.value() ||
-            !binding.value()->submission || binding.value()->key.operation != context.operation ||
+        if (title != "Deliver the daily archive" || !binding || binding.value() != receipt ||
+            !receipt.submission || binding.value()->key.operation != context.operation ||
             original.value()->key.operation == context.operation || old_task.task == context.task ||
             binding.value()->prepared_at != original.value()->prepared_at ||
             binding.value()->submission->session != host.session ||

@@ -176,6 +176,11 @@ M30-22 以独立环境和应用 scope 保存世界观察。实体和属性在精
 装配顺序为先启动恢复，再启动派发。关闭按相反顺序排空。见
 [DEC-247](../decisions/DEC-247-dispatch-due-commitments-from-memory-host.md)。
 
+一次性承诺和时间计划可以来自同一条终答。重复任务配置专用回调后，持久派发器在准入登记后
+将当前触发回执和执行上下文一同交付。空任务流重新交付使用切换后的回执，核验续跑使用附带
+检查点的入口。完成证据按具体触发的派发键查询。见
+[DEC-256](../decisions/DEC-256-deliver-recurring-occurrence-receipts-to-host.md)。
+
 协调器为派发绑定准入和完成记录器时只读取事件库绑定、生命周期及授权配置。绑定使用独立的
 短临界区，可以与 Record 恢复、输入路由并行。已准备派发的对账继续依赖持久准入回执。
 见 [DEC-248](../decisions/DEC-248-bind-task-recorders-outside-input-serialization.md)。

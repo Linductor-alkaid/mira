@@ -287,6 +287,7 @@ struct DispatchHost final {
     Result<bool> recover_occurrence(SqliteGoalStore &store, IEventStore &events,
                                     const CoordinatedGoalAutomaticRecovery &recovery,
                                     const GoalDispatchTaskStarter &start,
+                                    const RecurringGoalDispatchTaskStarter &start_occurrence,
                                     const GoalOccurrenceDispatchReceipt &receipt,
                                     const OperationContext &source) const {
         const CoordinatedGoalRecoveryHost services{store,
@@ -325,7 +326,7 @@ struct DispatchHost final {
                 return false;
             return start_occurrence_continuation(recovery, *continued.value(), source);
         }
-        if (!start)
+        if (!start && !start_occurrence)
             return false;
         if (const auto allowed = confirm_admission(original, source); !allowed)
             return allowed.error();
@@ -373,6 +374,8 @@ struct DispatchHost final {
         if (!saved.value())
             return false;
         next.task = admitted.value().task;
+        if (start_occurrence)
+            return start_occurrence(title, replacement, next);
         return start(title, next);
     }
 
@@ -488,6 +491,19 @@ Result<std::unique_ptr<GoalDispatchPoller>> start_coordinated_goal_dispatch(
             return host->start_task(*start, title, operation);
         };
     }
+    if (limits.dispatch_recurring && limits.start_occurrence) {
+        const auto start = std::make_shared<const RecurringGoalDispatchTaskStarter>(
+            std::move(limits.start_occurrence));
+        options.start_occurrence = [host, start](std::string_view title,
+                                                 const GoalOccurrenceDispatchReceipt &receipt,
+                                                 const OperationContext &operation) {
+            return host->start_task(
+                [&](std::string_view goal, const OperationContext &context) {
+                    return (*start)(goal, receipt, context);
+                },
+                title, operation);
+        };
+    }
     if (limits.recover_interrupted) {
         options.recover_interrupted =
             [host, store, events, start = options.start_task,
@@ -499,13 +515,15 @@ Result<std::unique_ptr<GoalDispatchPoller>> start_coordinated_goal_dispatch(
             };
     }
     if (limits.dispatch_recurring && limits.recover_interrupted &&
-        (options.start_task || limits.recover_interrupted->start_occurrence_continuation)) {
-        options.recover_occurrence = [host, store, events, start = options.start_task,
-                                      recovery = limits.recover_interrupted](
-                                         const GoalOccurrenceDispatchReceipt &receipt,
-                                         const OperationContext &operation) {
-            return host->recover_occurrence(*store, *events, *recovery, start, receipt, operation);
-        };
+        (options.start_task || options.start_occurrence ||
+         limits.recover_interrupted->start_occurrence_continuation)) {
+        options.recover_occurrence =
+            [host, store, events, start = options.start_task,
+             start_occurrence = options.start_occurrence, recovery = limits.recover_interrupted](
+                const GoalOccurrenceDispatchReceipt &receipt, const OperationContext &operation) {
+                return host->recover_occurrence(*store, *events, *recovery, start, start_occurrence,
+                                                receipt, operation);
+            };
     }
     const auto before_prepare = [host](const auto &, const OperationContext &operation) {
         return host->before_prepare(operation);

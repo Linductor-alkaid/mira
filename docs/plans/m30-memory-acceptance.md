@@ -1390,6 +1390,39 @@ clang-tidy，格式、文档、SBOM、平台边界、架构及差异检查均通
 | 生产宿主、真实模型与跨进程执行 | Mira Maintainers 和宿主集成者在接通真实授权、模型、存储和环境后，按第 3 节联验派发、兑现和进程恢复 |
 | Windows、Android 与 sanitizer 矩阵 | Mira Maintainers 在对应环境按第 3 节补跑 |
 
+<a id="history-durable-memory-host-occurrence-delivery"></a>
+
+### 2026-12-08 从同一终答派发一次性承诺和重复计划
+
+以 `5c05e90` 加本增量验证 M30-37 和 M30-38。脚本 Provider 生成含一次性承诺和每日计划的
+普通终答，两者通过组合宿主写入目标库并在取得常驻授权后执行。重复任务回调收到与目标库
+一致的派发回执，包含计划版本、触发时间和准入任务。`AgentLoop` 分别执行两次模拟输入，
+一次性目标标记为已兑现，重复触发按派发键读出验证完成证据。重开目标库和宿主后，原完成
+事件仍可查询，下次触发时间为原触发时间加一天，原终答没有再次产生派发。
+强制退出用例另行验证空任务流重新交付回调取得切换后的派发回执。
+见 [DEC-256](../decisions/DEC-256-deliver-recurring-occurrence-receipts-to-host.md)。
+
+```bash
+cmake --build --preset debug -j 8
+ctest --test-dir build/debug -j 8 --output-on-failure
+ctest --test-dir build/debug --output-on-failure --repeat until-fail:5 \
+  -R '^mira_m30_(settled_memory_recovery_poller_test|coordinated_goal_kill_matrix|coordinated_goal_dispatch_test|goal_dispatch_poller_test)$'
+printf '%s\n' src/storage/goal_dispatch_poller.cpp src/storage/coordinated_goal_dispatch.cpp \
+  tests/m30/m30_coordinated_goal_crash_probe.cpp tests/m30/m30_settled_memory_recovery_poller_test.cpp \
+  | xargs -P 4 -n 1 clang-tidy -p build/debug --warnings-as-errors='*'
+cmake --build build/debug --target format-check docs-check sbom-check \
+  platform-boundary-check architecture-check
+git diff --check
+```
+
+Linux Debug 全量通过 **232/232**。四项定向回归各连续通过 **5/5**。严格 clang-tidy、格式、文档、
+SBOM、平台边界、架构和差异检查均通过。日志位于 `/tmp/mira-dec256-*.log`。
+
+| 待验证 | 负责人及补跑条件 |
+| --- | --- |
+| 生产宿主、真实模型及设备 | Mira Maintainers 与宿主集成者接通真实承诺提取、常驻授权、执行和完成证据后复验 |
+| Windows、Android 与 sanitizer 矩阵 | Mira Maintainers 在对应环境按第 3 节补跑 |
+
 <a id="history-concurrent-durable-goal-dispatch"></a>
 
 ### 2026-12-08 并发输入期间完成到期承诺派发
