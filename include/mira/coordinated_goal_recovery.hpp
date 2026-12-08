@@ -97,4 +97,15 @@ continue_coordinated_goal_recovery(const CoordinatedGoalRecoveryHost &, const Go
                                    SessionId target, const GoalDispatchPrincipalProvider &,
                                    const OperationContext &, RecoveryPolicy = {});
 
+struct CoordinatedOccurrenceContinuation final {
+    GoalOccurrenceDispatchReceipt dispatch;
+    TaskCheckpoint source_checkpoint;
+};
+
+// The host stops the old producer and serializes recovery for the occurrence.
+// Execute the successor only after the returned dispatch has been committed.
+[[nodiscard]] Result<CoordinatedOccurrenceContinuation> continue_coordinated_occurrence_recovery(
+    const CoordinatedGoalRecoveryHost &, const GoalOccurrenceDispatchKey &, SessionId target,
+    const GoalDispatchPrincipalProvider &, const OperationContext &, RecoveryPolicy = {});
+
 } // namespace mira

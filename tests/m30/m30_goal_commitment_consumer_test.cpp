@@ -67,7 +67,8 @@ int consumes_commits_and_reopens_pages() {
     GoalFixture destination(8, 8);
     MIRA_CHECK(destination.reopen());
     MIRA_CHECK(destination.update_database(
-        "DROP TABLE goal_commitment_receipts;"
+        std::string(kDropOccurrenceContinuation) +
+        " DROP TABLE goal_commitment_receipts;"
         " UPDATE store_meta SET value='1.7' WHERE key='schema_version';"));
     MIRA_CHECK(destination.reopen());
     auto events = std::make_shared<FileEventStore>(destination.root / "events");

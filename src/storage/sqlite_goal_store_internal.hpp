@@ -43,6 +43,11 @@ inline constexpr const char *kCommitmentReceiptSchema =
     "CREATE TABLE goal_commitment_receipts(tenant TEXT NOT NULL,owner TEXT NOT NULL,"
     " answer TEXT NOT NULL,goals INTEGER NOT NULL CHECK(goals BETWEEN 0 AND 8),"
     " plan INTEGER NOT NULL CHECK(plan IN (0,1)), PRIMARY KEY(tenant,owner,answer));";
+inline constexpr const char *kOccurrenceContinuationSchema =
+    "ALTER TABLE recurring_occurrences ADD COLUMN source_session TEXT;"
+    "ALTER TABLE recurring_occurrences ADD COLUMN source_task TEXT;"
+    "ALTER TABLE recurring_occurrences ADD COLUMN verification_sequence INTEGER;";
+
 static_assert(kMaxGoalCreationBatch == 8);
 
 inline constexpr auto kMaxSqlInteger = std::numeric_limits<std::int64_t>::max();

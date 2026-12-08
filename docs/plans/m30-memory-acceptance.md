@@ -1545,6 +1545,39 @@ Linux Debug 全量通过 **232/232**。三项定向回归各连续通过 **5/5**
 | 生产宿主、真实模型及设备 | Mira Maintainers 与宿主集成者接通原任务环境、可信事件库及实际核验器后复验 |
 | Windows、Android 与 sanitizer 矩阵 | Mira Maintainers 在对应环境按第 3 节补跑 |
 
+<a id="history-recurring-occurrence-continuation"></a>
+
+### 2026-12-08 续跑已核验的重复触发任务
+
+以 `95a8b3c` 加本增量验证 M30-37。`recurring-uncertain-action` 在首次退出后拒绝从未核验的
+任务续跑，在第二次强制终止后重放原核验回执。第三个进程以同一个触发准入新任务，核对恢复的
+约束后通过 `AgentLoop` 重新观察、执行一次模拟输入并完成核验。测试从新派发键读取验证完成证据，
+并检查旧派发键失效且 `next_at` 保持原值。目标库测试覆盖 1.8 到 1.9 迁移、来源回执重开后读取、
+原登记时间和已替换绑定拒绝再次写入。
+见 [DEC-253](../decisions/DEC-253-continue-verified-recurring-occurrences.md)。
+
+```bash
+cmake --build build/debug -j 8
+ctest --test-dir build/debug -j 8 --output-on-failure
+ctest --test-dir build/debug --output-on-failure --repeat until-fail:5 \
+  -R '^mira_m30_(goal_occurrence_store_test|goal_store_test|goal_commitment_consumer_test|coordinated_goal_dispatch_test|coordinated_goal_kill_matrix)$'
+clang-tidy -p build/debug --warnings-as-errors='*' src/storage/coordinated_goal_recovery.cpp \
+  src/storage/sqlite_goal_occurrence.cpp src/storage/sqlite_goal_store.cpp \
+  tests/m30/m30_coordinated_goal_crash_probe.cpp tests/m30/m30_goal_occurrence_store_test.cpp \
+  tests/m30/m30_goal_commitment_consumer_test.cpp
+cmake --build build/debug --target format-check docs-check sbom-check \
+  platform-boundary-check architecture-check
+git diff --check
+```
+
+Linux Debug 全量通过 **232/232**。五项定向回归各连续通过 **5/5**。严格 clang-tidy、格式、
+文档、SBOM、平台边界、架构和差异检查均通过。日志位于 `/tmp/mira-dec253-*.log`。
+
+| 待验证 | 负责人及补跑条件 |
+| --- | --- |
+| 生产宿主、真实模型及设备 | Mira Maintainers 与宿主集成者接通原任务事件、实时授权与执行适配器后复验 |
+| Windows、Android 与 sanitizer 矩阵 | Mira Maintainers 在对应环境按第 3 节补跑 |
+
 <a id="history-local-calendar-commitments"></a>
 
 ### 2026-12-08 从普通终答入库本地日历计划

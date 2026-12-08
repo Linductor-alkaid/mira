@@ -69,13 +69,29 @@ Result<OccurrenceRow> decode_occurrence(Statement &row, const GoalOccurrenceKey 
             return invalid_receipt();
         value.dispatch->submission = GoalDispatchSubmission{*session, *task, rebound.value_or(*at)};
     }
+    const bool has_source = sqlite3_column_type(row.get(), 7) != SQLITE_NULL;
+    if (has_source != (sqlite3_column_type(row.get(), 8) != SQLITE_NULL) ||
+        has_source != (sqlite3_column_type(row.get(), 9) != SQLITE_NULL))
+        return invalid_receipt();
+    if (has_source) {
+        const auto session = SessionId::parse(column_text(row, 7));
+        const auto task = TaskId::parse(column_text(row, 8));
+        const auto witness = sqlite3_column_int64(row.get(), 9);
+        if (!has_submission || !value.recovery_closed || !session || session->is_nil() || !task ||
+            task->is_nil() || *task == value.dispatch->submission->task ||
+            sqlite3_column_type(row.get(), 9) != SQLITE_INTEGER || witness <= 0)
+            return invalid_receipt();
+        value.dispatch->continuation_source =
+            GoalContinuationSource{*session, *task, static_cast<SessionSequence>(witness)};
+    }
     return value;
 }
 
 Result<std::optional<OccurrenceRow>> read_occurrence_row(sqlite3 *db,
                                                          const GoalOccurrenceKey &key) {
     Statement row(db, "SELECT recorded_at,dispatch_operation,dispatch_session,dispatch_task,"
-                      " dispatched_at,rebound_at,recovery_closed FROM recurring_occurrences WHERE "
+                      " dispatched_at,rebound_at,recovery_closed,source_session,source_task,"
+                      " verification_sequence FROM recurring_occurrences WHERE "
                       "tenant=?1 AND owner=?2"
                       " AND plan_id=?3 AND revision=?4 AND scheduled_at=?5");
     if (!row.valid() || !bind_occurrence(row, key))
@@ -104,7 +120,8 @@ Result<GoalOccurrenceHistoryPage> read_occurrence_history(sqlite3 *db,
                                                           const GoalOccurrenceHistoryQuery &query) {
     Statement rows(db,
                    "SELECT recorded_at,dispatch_operation,dispatch_session,dispatch_task,"
-                   " dispatched_at,rebound_at,recovery_closed,revision,scheduled_at"
+                   " dispatched_at,rebound_at,recovery_closed,source_session,source_task,"
+                   " verification_sequence,revision,scheduled_at"
                    " FROM recurring_occurrences WHERE tenant=?1 AND owner=?2 AND plan_id=?3"
                    " AND (revision,scheduled_at)>(?4,?5) ORDER BY revision,scheduled_at LIMIT ?6");
     if (!rows.valid() || !bind_key(rows, query.plan) ||
@@ -119,9 +136,9 @@ Result<GoalOccurrenceHistoryPage> read_occurrence_history(sqlite3 *db,
             page.next = page.records.back().key;
             return page;
         }
-        const auto revision = sqlite3_column_int64(rows.get(), 7);
-        const auto time = column_time(rows, 8);
-        if (sqlite3_column_type(rows.get(), 7) != SQLITE_INTEGER || revision <= 0 ||
+        const auto revision = sqlite3_column_int64(rows.get(), 10);
+        const auto time = column_time(rows, 11);
+        if (sqlite3_column_type(rows.get(), 10) != SQLITE_INTEGER || revision <= 0 ||
             revision >= kMaxSqlInteger || !time || !valid_time(*time))
             return goal_error(ErrorCode::DataLoss, "occurrence history identity is invalid");
         const GoalOccurrenceKey key{query.plan, static_cast<std::uint64_t>(revision), *time};
@@ -335,7 +352,9 @@ Result<bool> update_recovery(sqlite3 *db, const GoalOccurrenceDispatchReceipt &e
     const auto row = read_occurrence_row(db, key);
     if (!row)
         return row.error();
-    if (!row.value() || row.value()->dispatch != expected || row.value()->recovery_closed)
+    const auto source = replacement ? replacement->continuation_source : std::nullopt;
+    if (!row.value() || row.value()->dispatch != expected ||
+        (row.value()->recovery_closed && !source))
         return false;
     const auto plan = read_goal_plan(db, key.plan);
     if (!plan)
@@ -347,7 +366,9 @@ Result<bool> update_recovery(sqlite3 *db, const GoalOccurrenceDispatchReceipt &e
     Statement update(
         db, replacement
                 ? "UPDATE recurring_occurrences SET dispatch_operation=?6,dispatch_session=?7,"
-                  " dispatch_task=?8,rebound_at=?9 WHERE tenant=?1 AND owner=?2 AND plan_id=?3"
+                  " dispatch_task=?8,rebound_at=?9,source_session=?10,source_task=?11,"
+                  " verification_sequence=?12,recovery_closed=(?12 IS NOT NULL)"
+                  " WHERE tenant=?1 AND owner=?2 AND plan_id=?3"
                   " AND revision=?4 AND scheduled_at=?5"
                 : "UPDATE recurring_occurrences SET recovery_closed=1 WHERE tenant=?1 AND owner=?2"
                   " AND plan_id=?3 AND revision=?4 AND scheduled_at=?5");
@@ -361,6 +382,10 @@ Result<bool> update_recovery(sqlite3 *db, const GoalOccurrenceDispatchReceipt &e
             !bind_time(update, 9, task.submitted_at))
             return goal_error(ErrorCode::Internal, "occurrence recovery binding failed");
     }
+    if (source && (!bind_text(update, 10, source->session.to_string()) ||
+                   !bind_text(update, 11, source->task.to_string()) ||
+                   !bind_revision(update, 12, source->verification_sequence)))
+        return goal_error(ErrorCode::Internal, "occurrence continuation binding failed");
     if (sqlite3_step(update.get()) != SQLITE_DONE || sqlite3_changes(db) != 1)
         return goal_error(ErrorCode::Internal, "occurrence recovery write failed");
     if (auto saved = transaction.commit(); !saved)
@@ -472,7 +497,8 @@ Result<bool> SqliteGoalStore::update_occurrence_recovery(
     const auto &key = expected.key.occurrence;
     if (!valid_occurrence(key) || expected.key.operation.is_nil() || !expected.submission ||
         (replacement &&
-         (replacement->key.occurrence != key || replacement->key.operation.is_nil() ||
+         (replacement->continuation_source || replacement->key.occurrence != key ||
+          replacement->key.operation.is_nil() ||
           replacement->key.operation == expected.key.operation ||
           replacement->prepared_at != expected.prepared_at || !replacement->submission ||
           replacement->submission->session.is_nil() || replacement->submission->task.is_nil() ||
@@ -484,6 +510,36 @@ Result<bool> SqliteGoalStore::update_occurrence_recovery(
                             [expected, replacement](sqlite3 *db) {
                                 return update_recovery(db, expected, replacement);
                             });
+}
+
+Result<GoalOccurrenceDispatchReceipt> SqliteGoalStore::record_occurrence_continuation(
+    const GoalOccurrenceDispatchReceipt &expected, OperationId successor,
+    GoalDispatchSubmission submission, SessionSequence verification_sequence) {
+    const auto &key = expected.key.occurrence;
+    if (!valid_occurrence(key) || expected.key.operation.is_nil() || !expected.submission ||
+        successor.is_nil() || successor == expected.key.operation || submission.session.is_nil() ||
+        submission.task.is_nil() || submission.task == expected.submission->task ||
+        submission.submitted_at < expected.submission->submitted_at || verification_sequence == 0 ||
+        verification_sequence >= kMaxSqlInteger)
+        return goal_error(ErrorCode::InvalidArgument, "invalid occurrence continuation");
+    const GoalOccurrenceDispatchReceipt replacement{
+        {key, successor},
+        expected.prepared_at,
+        submission,
+        GoalContinuationSource{expected.submission->session, expected.submission->task,
+                               verification_sequence}};
+    return impl_->run<GoalOccurrenceDispatchReceipt>(
+        {key.plan.owner, GoalStoreResource::RecurringPlan,
+         GoalStoreOperation::RecordOccurrenceContinuation, key.plan.id},
+        [expected, replacement](sqlite3 *db) -> Result<GoalOccurrenceDispatchReceipt> {
+            const auto saved = update_recovery(db, expected, replacement);
+            if (!saved)
+                return saved.error();
+            if (!saved.value())
+                return goal_error(ErrorCode::InvalidState,
+                                  "occurrence changed before continuation");
+            return replacement;
+        });
 }
 
 } // namespace mira

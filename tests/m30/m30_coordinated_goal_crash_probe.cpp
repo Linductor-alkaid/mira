@@ -851,6 +851,67 @@ int verify_occurrence_redelivery(Host &host, const std::filesystem::path &root, 
     return 0;
 }
 
+int run_occurrence_continuation(Host &host, const CoordinatedGoalRecoveryHost &services,
+                                const GoalOccurrenceDispatchReceipt &original,
+                                const RecoveryOutcome &verified) {
+    const auto run =
+        host.fixture.executor_
+            .submit_auto([&]() -> Result<GoalOccurrenceDispatchReceipt> {
+                auto context = make_control_context();
+                context.deadline = context.started_at.monotonic + 3s;
+                auto continued = continue_coordinated_occurrence_recovery(
+                    services, original.key, host.session,
+                    [&](const auto &) { return host.principal; }, context);
+                if (!continued)
+                    return continued.error();
+                const auto &next = continued.value().dispatch;
+                const auto &source = continued.value().source_checkpoint;
+                const GoalContinuationSource witness{original.submission->session,
+                                                     original.submission->task,
+                                                     verified.durable_sequence};
+                const auto task = host.fixture.runtime_->task_snapshot(next.submission->task);
+                if (next.key.occurrence != original.key.occurrence ||
+                    next.key.operation == original.key.operation ||
+                    next.prepared_at != original.prepared_at ||
+                    next.continuation_source != witness ||
+                    source.recovery_verification_sequence != witness.verification_sequence ||
+                    !source.current_observation || !task ||
+                    task.value().session_id != host.session ||
+                    task.value().state != TaskState::Idle ||
+                    task.value().admission_operation != next.key.operation ||
+                    task.value().user_constraints !=
+                        std::vector<std::string>{"Keep the original archive"})
+                    return Host::error("fixture occurrence continuation binding disagrees");
+                context.operation = next.key.operation;
+                context.session = task.value().session_id;
+                context.task = task.value().id;
+                if (const auto executed = mira::testing::run_goal_loop(
+                        host.fixture.executor_, host.environment, host.events, host.runtime_id,
+                        task.value(), "Deliver the daily archive", context,
+                        source.current_observation->observation_id);
+                    !executed)
+                    return executed.error();
+                const auto command =
+                    host.fixture.runtime_->complete_task(context.task, {TaskState::Completed, {}});
+                if (!command)
+                    return command.error();
+                const auto applied = command.value().outcome(3s);
+                if (!applied || applied.value().status != SettlementStatus::Applied)
+                    return Host::error("fixture continuation could not complete");
+                return next;
+            })
+            .get();
+    if (!run)
+        std::cerr << run.error().safe_message << '\n';
+    MIRA_CHECK(run && host.environment->executed_inputs().size() == 1);
+    const auto prior =
+        host.goals->read_occurrence_completion(original.key, *host.events, make_control_context());
+    const auto current = host.goals->read_occurrence_completion(run.value().key, *host.events,
+                                                                make_control_context());
+    MIRA_CHECK(prior && !prior.value() && current && current.value());
+    return 0;
+}
+
 int verify_occurrence_history(Host &host, const std::filesystem::path &root,
                               bool record_before_kill) {
     const auto history = host.goals->list_occurrence_history({host.key()});
@@ -900,7 +961,20 @@ int verify_occurrence_history(Host &host, const std::filesystem::path &root,
                report.observation->screen);
     MIRA_CHECK(report.recovery.action == RecoveryAction::ResumeObserving &&
                report.recovery.checkpoint && report.recovery.task_epoch == 3);
+    const auto try_continue = [&] {
+        return host.fixture.executor_
+            .submit_auto([&] {
+                auto context = make_control_context();
+                context.deadline = context.started_at.monotonic + 3s;
+                return continue_coordinated_occurrence_recovery(
+                    services, dispatch.key, host.session,
+                    [&](const auto &) { return host.principal; }, context);
+            })
+            .get();
+    };
     if (record_before_kill) {
+        const auto premature = try_continue();
+        MIRA_CHECK(!premature && premature.error().code == ErrorCode::InvalidState);
         MIRA_CHECK(report.recovery.pending_side_effects.size() == 1 &&
                    report.recovery.pending_side_effects.front().action_id ==
                        ActionId{fixture_id(4)});
@@ -949,6 +1023,14 @@ int verify_occurrence_history(Host &host, const std::filesystem::path &root,
         MIRA_CHECK(checkpoints.value()->close());
         return 0;
     }
+    if (const int result = run_occurrence_continuation(host, services, dispatch, report.recovery);
+        result != 0)
+        return result;
+    const auto next_plan = host.goals->read_plan(host.key());
+    MIRA_CHECK(next_plan && next_plan.value() &&
+               next_plan.value()->next_at == before.value()->next_at);
+    const auto stale_continuation = try_continue();
+    MIRA_CHECK(!stale_continuation && stale_continuation.error().code == ErrorCode::InvalidState);
     const auto now = std::chrono::floor<std::chrono::milliseconds>(Timestamp::now().wall);
     const auto stopped = host.goals->cancel_plan(host.key(), dispatch.key.occurrence.plan_revision,
                                                  {EventId::generate(), now});

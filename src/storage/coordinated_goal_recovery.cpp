@@ -402,28 +402,28 @@ verify_coordinated_occurrence_recovery(const CoordinatedGoalRecoveryHost &host,
 
 namespace {
 
-OperationContext successor_context(std::string_view domain, const GoalDispatchKey &key,
-                                   SessionId target, OperationContext operation) {
-    operation.operation = storage::goal_successor_operation(domain, key.operation, target);
+OperationContext successor_context(std::string_view domain, OperationId previous, SessionId target,
+                                   OperationContext operation) {
+    operation.operation = storage::goal_successor_operation(domain, previous, target);
     operation.session = target;
     operation.task = {};
     operation.task_epoch = 0;
     return operation;
 }
 
-Result<GoalDispatchSubmission> admit_successor(const CoordinatedGoalRecoveryHost &host,
-                                               const GoalDispatchKey &key,
-                                               const GoalDispatchPrincipalProvider &authorize,
-                                               const OperationContext &next,
-                                               std::vector<std::string> constraints) {
-    const auto principal = recovery_principal(key.goal.owner, authorize, next);
+template <typename ReadTitle>
+Result<GoalDispatchSubmission>
+admit_successor(const CoordinatedGoalRecoveryHost &host, const GoalOwner &owner,
+                const GoalDispatchPrincipalProvider &authorize, const OperationContext &next,
+                std::vector<std::string> constraints, const ReadTitle &read_title) {
+    const auto principal = recovery_principal(owner, authorize, next);
     if (!principal)
         return principal.error();
     const auto session = host.runtime.session_snapshot(next.session);
     if (!session)
         return session.error();
-    if (session.value().principal.tenant_id != key.goal.owner.tenant ||
-        session.value().principal.user_id != key.goal.owner.user)
+    if (session.value().principal.tenant_id != owner.tenant ||
+        session.value().principal.user_id != owner.user)
         return recovery_error(ErrorCode::PermissionDenied,
                               "goal continuation session owner disagrees");
     if (session.value().state != SessionState::Autonomous)
@@ -442,15 +442,45 @@ Result<GoalDispatchSubmission> admit_successor(const CoordinatedGoalRecoveryHost
             admission.session, admission.task,
             std::chrono::floor<std::chrono::milliseconds>(admission.admitted_at)};
     }
-    const auto goal = host.goals.read(key.goal);
-    if (!goal)
-        return goal.error();
-    if (!goal.value() || goal.value()->revision != key.revision ||
-        goal.value()->state != GoalState::Pending || !goal.value()->definition)
-        return recovery_error(ErrorCode::InvalidState, "goal changed before continuation");
+    auto title = read_title();
+    if (!title)
+        return title.error();
     return storage::submit_coordinated_goal_task(
         host.runtime, host.coordinator, next.session, principal.value(),
-        {goal.value()->definition->title, std::move(constraints), next.operation}, next);
+        {std::move(title).value(), std::move(constraints), next.operation}, next);
+}
+
+Result<GoalDispatchSubmission> admit_successor(const CoordinatedGoalRecoveryHost &host,
+                                               const GoalDispatchKey &key,
+                                               const GoalDispatchPrincipalProvider &authorize,
+                                               const OperationContext &next,
+                                               std::vector<std::string> constraints) {
+    return admit_successor(
+        host, key.goal.owner, authorize, next, std::move(constraints),
+        [&]() -> Result<std::string> {
+            const auto goal = host.goals.read(key.goal);
+            if (!goal)
+                return goal.error();
+            if (!goal.value() || goal.value()->revision != key.revision ||
+                goal.value()->state != GoalState::Pending || !goal.value()->definition)
+                return recovery_error(ErrorCode::InvalidState, "goal changed before continuation");
+            return goal.value()->definition->title;
+        });
+}
+
+bool has_current_verification(const RecoveryOutcome &outcome) {
+    return outcome.action == RecoveryAction::ResumeObserving && outcome.checkpoint &&
+           outcome.pending_side_effects.empty() && !outcome.checkpoint->verification_pending &&
+           outcome.checkpoint->recovery_verification_sequence != 0 &&
+           outcome.checkpoint->recovery_verification_sequence == outcome.durable_sequence;
+}
+
+std::vector<std::string> continuation_constraints(const TaskCheckpoint &checkpoint) {
+    std::vector<std::string> constraints;
+    constraints.reserve(checkpoint.constraints.size());
+    for (const auto &constraint : checkpoint.constraints)
+        constraints.push_back(constraint.requirement);
+    return constraints;
 }
 
 Result<std::optional<CoordinatedGoalContinuation>>
@@ -497,19 +527,15 @@ continue_goal(const CoordinatedGoalRecoveryHost &host, const GoalDispatchKey &ke
     const auto &outcome = recovered.value();
     if (outcome.stats.malformed != 0)
         return recovery_error(ErrorCode::DataLoss, "goal continuation history is malformed");
-    if (outcome.action != RecoveryAction::ResumeObserving || !outcome.checkpoint ||
-        !outcome.pending_side_effects.empty() || outcome.checkpoint->verification_pending ||
-        outcome.checkpoint->recovery_verification_sequence == 0 ||
-        outcome.checkpoint->recovery_verification_sequence != outcome.durable_sequence ||
+    if (!has_current_verification(outcome) ||
         (redeliver && reference->verification_sequence != outcome.durable_sequence))
         return recovery_error(ErrorCode::InvalidState,
                               "goal continuation needs current verification");
 
-    const auto next = successor_context("mira.goal.continuation.v1:", key, target, operation);
-    std::vector<std::string> constraints;
-    for (const auto &constraint : outcome.checkpoint->constraints)
-        constraints.push_back(constraint.requirement);
-    const auto submission = admit_successor(host, key, authorize, next, std::move(constraints));
+    const auto next =
+        successor_context("mira.goal.continuation.v1:", key.operation, target, operation);
+    const auto submission =
+        admit_successor(host, key, authorize, next, continuation_constraints(*outcome.checkpoint));
     if (!submission)
         return submission.error();
     if (auto confirmed = confirm_current_dispatch(host, dispatch.value(), authorize, source);
@@ -552,6 +578,81 @@ continue_coordinated_goal_recovery(const CoordinatedGoalRecoveryHost &host,
     if (!continued)
         return continued.error();
     return std::move(*continued.value());
+}
+
+Result<CoordinatedOccurrenceContinuation> continue_coordinated_occurrence_recovery(
+    const CoordinatedGoalRecoveryHost &host, const GoalOccurrenceDispatchKey &key, SessionId target,
+    const GoalDispatchPrincipalProvider &authorize, const OperationContext &operation,
+    RecoveryPolicy policy) try {
+    if (target.is_nil() || !authorize || !operation.deadline)
+        return recovery_error(
+            ErrorCode::InvalidArgument,
+            "occurrence continuation needs a session, authorization and deadline");
+    if (auto ready = active(operation); !ready)
+        return ready.error();
+    const auto read_dispatch = [&] { return current_occurrence(host, key); };
+    const auto dispatch = read_dispatch();
+    if (!dispatch)
+        return dispatch.error();
+    const auto &original = *dispatch.value().submission;
+    const auto &owner = key.occurrence.plan.owner;
+    auto source = operation;
+    source.operation = key.operation;
+    source.session = original.session;
+    source.task = original.task;
+    if (auto confirmed = confirm_recovery(host, owner, key.operation, original, authorize, source);
+        !confirmed)
+        return confirmed.error();
+
+    RecoveryPlanner planner(host.events, host.checkpoints, policy);
+    const auto plan_source = [&] {
+        return planner.plan(source.task, source.session, Timestamp::now(), source);
+    };
+    auto recovered = plan_source();
+    if (!recovered)
+        return recovered.error();
+    const auto &outcome = recovered.value();
+    if (outcome.stats.malformed != 0)
+        return recovery_error(ErrorCode::DataLoss, "occurrence continuation history is malformed");
+    if (!has_current_verification(outcome))
+        return recovery_error(ErrorCode::InvalidState,
+                              "occurrence continuation needs current verification");
+
+    const auto next = successor_context("mira.goal.occurrence.continuation.v1:", key.operation,
+                                        target, operation);
+    const auto admitted = admit_successor(
+        host, owner, authorize, next, continuation_constraints(*outcome.checkpoint),
+        [&]() -> Result<std::string> {
+            const auto plan = host.goals.read_plan(key.occurrence.plan);
+            if (!plan)
+                return plan.error();
+            if (!plan.value() || plan.value()->revision != key.occurrence.plan_revision ||
+                plan.value()->state != RecurringPlanState::Active || !plan.value()->definition)
+                return recovery_error(ErrorCode::InvalidState, "plan changed before continuation");
+            return plan.value()->definition->title;
+        });
+    if (!admitted)
+        return admitted.error();
+    if (auto confirmed = confirm_current_dispatch(host, dispatch.value(), owner, read_dispatch,
+                                                  authorize, source);
+        !confirmed)
+        return confirmed.error();
+    const auto current = plan_source();
+    if (!current)
+        return current.error();
+    if (!same_projection(outcome, current.value()))
+        return recovery_error(ErrorCode::InvalidState,
+                              "occurrence task changed during continuation");
+    if (auto ready = active(operation); !ready)
+        return ready.error();
+    auto saved = host.goals.record_occurrence_continuation(
+        dispatch.value(), next.operation, admitted.value(), outcome.durable_sequence);
+    if (!saved)
+        return saved.error();
+    return CoordinatedOccurrenceContinuation{std::move(saved).value(),
+                                             std::move(*recovered.value().checkpoint)};
+} catch (...) {
+    return recovery_error(ErrorCode::Internal, "occurrence continuation failed");
 }
 
 Result<std::optional<CoordinatedGoalContinuation>>
@@ -606,7 +707,8 @@ Result<std::optional<GoalDispatchReceipt>> storage::redeliver_unstarted_dispatch
     if (auto confirmed = confirm_recovery(host, dispatch.value(), authorize, operation); !confirmed)
         return confirmed.error();
 
-    const auto next = successor_context("mira.goal.redelivery.v1:", key, target, operation);
+    const auto next =
+        successor_context("mira.goal.redelivery.v1:", key.operation, target, operation);
     const auto submission = admit_successor(host, key, authorize, next, {});
     if (!submission)
         return submission.error();

@@ -1195,6 +1195,19 @@ current_dispatch_principal, verifier, context)` 使用同一宿主环境与原�
 重放，重复调用会返回原见证。完成结果仍通过 `read_occurrence_completion` 单独查询。
 见 [DEC-252](../decisions/DEC-252-record-recurring-occurrence-verification.md)。
 
+### 续跑已核验的重复触发任务
+
+宿主停止原执行者后，在带截止时间的 Executor 作业中调用
+`continue_coordinated_occurrence_recovery(host, entry.dispatch->key, target_session,
+current_dispatch_principal, context)`。目标会话须处于自主状态并属于同一用户。入口要求原任务的
+最新持久事件为有效核验回执，并按当前计划标题及恢复出的约束准入新任务。授权型目标库还需在
+`RecurringPlan` 资源上允许 `RecordOccurrenceContinuation`。
+
+宿主按触发串行处理原任务和续跑。收到已提交的新派发与源检查点后，可以在新任务中重新观察、
+规划并执行。触发历史保留原登记时间，并在派发回执中公开 `continuation_source`。后续完成证据
+按新的派发键查询。目标库 schema 1.9 增加了可空的来源字段。已切换但未启动的续跑任务由宿主
+处理，自动重新交付仍由 M30-37 跟踪。见 [DEC-253](../decisions/DEC-253-continue-verified-recurring-occurrences.md)。
+
 ### 日历及时区
 
 目标库 schema 1.3 支持按本地时分和星期运行的计划。`RecurringPlanDefinition` 指定

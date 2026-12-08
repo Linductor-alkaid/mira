@@ -270,6 +270,7 @@ struct GoalOccurrenceDispatchReceipt final {
     GoalOccurrenceDispatchKey key;
     GoalTime prepared_at{};
     std::optional<GoalDispatchSubmission> submission;
+    std::optional<GoalContinuationSource> continuation_source{};
     friend bool operator==(const GoalOccurrenceDispatchReceipt &,
                            const GoalOccurrenceDispatchReceipt &) = default;
 };
@@ -325,7 +326,8 @@ enum class GoalStoreOperation : std::uint8_t {
     RecordDispatchCompletion,
     ReadOccurrenceRecovery,
     UpdateOccurrenceRecovery,
-    ReadOccurrenceHistory
+    ReadOccurrenceHistory,
+    RecordOccurrenceContinuation
 };
 
 struct GoalStoreAccess final {
@@ -462,6 +464,11 @@ class SqliteGoalStore final {
     [[nodiscard]] Result<bool>
     update_occurrence_recovery(const GoalOccurrenceDispatchReceipt &expected,
                                std::optional<GoalOccurrenceDispatchReceipt> replacement = {});
+    // Switches the exact binding of a verified occurrence and preserves the source witness.
+    [[nodiscard]] Result<GoalOccurrenceDispatchReceipt>
+    record_occurrence_continuation(const GoalOccurrenceDispatchReceipt &expected,
+                                   OperationId successor, GoalDispatchSubmission submission,
+                                   SessionSequence verification_sequence);
     [[nodiscard]] Result<void> erase_plan(const GoalKey &key);
 
     [[nodiscard]] Result<void> close() noexcept;

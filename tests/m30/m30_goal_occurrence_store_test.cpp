@@ -106,6 +106,27 @@ int recurring_dispatch_is_durable_and_advances_atomically() {
     MIRA_CHECK(closed && closed.value() && fixture.reopen());
     MIRA_CHECK(
         fixture.store->pending_occurrence_recoveries(fixture.owner, 1).value().records.empty());
+    MIRA_CHECK(
+        fixture.update_database(std::string(mira::testing::kDropOccurrenceContinuation) +
+                                " UPDATE store_meta SET value='1.8' WHERE key='schema_version';"));
+    MIRA_CHECK(fixture.reopen() && fixture.store->read_occurrence_dispatch(due).value() == rebound);
+    const auto successor = OperationId::generate();
+    const GoalDispatchSubmission next_task{SessionId::generate(), TaskId::generate(), now + 3s};
+    MIRA_CHECK(!fixture.store->record_occurrence_continuation(rebound, successor, next_task, 0));
+    const auto continued =
+        fixture.store->record_occurrence_continuation(rebound, successor, next_task, 7);
+    const GoalContinuationSource source{rebound.submission->session, rebound.submission->task, 7};
+    MIRA_CHECK(continued && continued.value().continuation_source == source);
+    MIRA_CHECK(!fixture.store->record_occurrence_continuation(rebound, successor, next_task, 7));
+    MIRA_CHECK(fixture.reopen());
+    const auto continued_history = fixture.store->list_occurrence_history({plan});
+    MIRA_CHECK(continued_history && continued_history.value().records.size() == 2 &&
+               continued_history.value().records.back().dispatch == continued.value() &&
+               continued_history.value().records.back().recorded->recorded_at ==
+                   submission.submitted_at);
+    MIRA_CHECK(fixture.store->read_plan(plan).value()->next_at == next.scheduled_at);
+    MIRA_CHECK(
+        fixture.store->pending_occurrence_recoveries(fixture.owner, 1).value().records.empty());
     MIRA_CHECK(fixture.store->erase_plan(plan));
     MIRA_CHECK(fixture.reopen());
     MIRA_CHECK(!fixture.store->read_occurrence_dispatch(due).value());

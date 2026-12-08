@@ -15,8 +15,14 @@ inline constexpr const char *kDropContinuationColumns =
     " ALTER TABLE goal_dispatches DROP COLUMN source_task;"
     " ALTER TABLE goal_dispatches DROP COLUMN verification_sequence;";
 
-inline constexpr const char *kDropOccurrenceRecovery =
-    "DROP TABLE goal_commitment_receipts;"
+inline constexpr const char *kDropOccurrenceContinuation =
+    "ALTER TABLE recurring_occurrences DROP COLUMN source_session;"
+    " ALTER TABLE recurring_occurrences DROP COLUMN source_task;"
+    " ALTER TABLE recurring_occurrences DROP COLUMN verification_sequence;";
+
+inline const std::string kDropOccurrenceRecovery =
+    std::string(kDropOccurrenceContinuation) +
+    " DROP TABLE goal_commitment_receipts;"
     " DROP INDEX recurring_occurrences_recovery;"
     " ALTER TABLE recurring_occurrences DROP COLUMN rebound_at;"
     " ALTER TABLE recurring_occurrences DROP COLUMN recovery_closed;";
