@@ -311,6 +311,7 @@ mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](main
       [DEC-246](../decisions/DEC-246-compose-durable-memory-recovery-host.md)
       将对话承诺纳入持久记忆宿主装配，见[四条恢复路径联验](m30-memory-acceptance.md#history-durable-memory-host-four-paths)。
       参考宿主可启用 M30-37 的到期派发，见[入库、执行与兑现联验](m30-memory-acceptance.md#history-durable-memory-host-dispatch)。
+      [DEC-249](../decisions/DEC-249-recover-multiple-world-fact-mappings.md) 接通同一宿主的多项世界事实映射，见[多事实联验](m30-memory-acceptance.md#history-multiple-world-fact-mappings)。
       生产宿主接线、周期派发背压及六类持久触发按验收矩阵推进。
 
 ### 5.2 已完成实施增量

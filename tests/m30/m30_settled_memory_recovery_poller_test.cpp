@@ -73,8 +73,8 @@ class NativeObservationLease final : public IVerifiedFactLease {
     Result<void> validate(const PublishedTaskFact &fact, const EventEnvelope &observation,
                           const OperationContext &) override {
         const auto body = parse_json(observation.payload.data);
-        const auto *ready = body ? body.value().find("network") : nullptr;
-        if (ready && ready->is_string() && *ready->as_string() == fact.claim.value)
+        const auto *observed = body ? body.value().find(fact.claim.key) : nullptr;
+        if (observed && observed->is_string() && *observed->as_string() == fact.claim.value)
             return {};
         return make_memory_error(MemoryDomainCode::ScopeDenied, "fixture fact disagrees");
     }
@@ -185,6 +185,27 @@ int recovers_record_skill_world_and_commitments_on_one_host() {
             return make_memory_error(MemoryDomainCode::ScopeDenied, "fixture denied world write");
         },
         .options = {.interval = 10ms}};
+    auto battery = world;
+    battery.binding.verified_key = "battery";
+    battery.binding.property.property = "battery_status";
+    battery.authorize = [&](const OperationContext &operation) -> Result<void> {
+        if (operation.session == session)
+            return {};
+        return make_memory_error(MemoryDomainCode::ScopeDenied, "fixture denied battery read");
+    };
+    battery.acquire = [&](const WorldFactRecordingBinding &mapping, const WorldFactSource &,
+                          const OperationContext &operation)
+        -> Result<std::unique_ptr<IWorldFactRecordingLease>> {
+        if (mapping.property == battery.binding.property && operation.session == session &&
+            operation.task == task && operation.task_epoch == epoch)
+            return std::unique_ptr<IWorldFactRecordingLease>{std::make_unique<WorldWriteLease>()};
+        return make_memory_error(MemoryDomainCode::ScopeDenied, "fixture denied battery write");
+    };
+    std::atomic<std::size_t> battery_processed{0};
+    battery.observe = [&](const Result<WorldFactRecordingPage> &page) {
+        if (page)
+            battery_processed += page.value().outcomes.size();
+    };
     const GoalOwner goal_owner{principal.tenant_id, principal.user_id};
     SqliteGoalStoreOptions goal_options;
     goal_options.path = storage.root / "goals.db";
@@ -218,10 +239,13 @@ int recovers_record_skill_world_and_commitments_on_one_host() {
         .classify = make_model_goal_commitment_classifier(storage.executor, std::move(model)),
         .options = {.interval = 10ms}};
     const auto start = [&](WorldFactHostRecoveryConfig world_config,
-                           GoalCommitmentHostRecoveryConfig commitment_config) {
-        return DurableMemoryRecoveryHost::start(
-            storage.executor, host.coordinator, workflow, *storage.events, *storage.memory, skills,
-            *goals, {record, skill, std::move(world_config), std::move(commitment_config)});
+                           GoalCommitmentHostRecoveryConfig commitment_config,
+                           std::vector<WorldFactHostRecoveryConfig> additional_world = {}) {
+        return DurableMemoryRecoveryHost::start(storage.executor, host.coordinator, workflow,
+                                                *storage.events, *storage.memory, skills, *goals,
+                                                {record, skill, std::move(world_config),
+                                                 std::move(commitment_config),
+                                                 std::move(additional_world)});
     };
     auto invalid_world = world;
     invalid_world.session = {};
@@ -232,6 +256,15 @@ int recovers_record_skill_world_and_commitments_on_one_host() {
     auto discovered_world = world;
     discovered_world.session = {};
     discovered_world.discover_sessions = true;
+    const auto overlapping = start(discovered_world, commitment, {world});
+    MIRA_CHECK(!overlapping && overlapping.error().code == ErrorCode::InvalidArgument &&
+               storage.executor.get_timer_status_summary().pending_count == pending);
+    auto invalid_battery = battery;
+    invalid_battery.options.interval = 0ms;
+    const auto rejected_additional = start(discovered_world, commitment, {invalid_battery});
+    MIRA_CHECK(!rejected_additional &&
+               rejected_additional.error().code == ErrorCode::InvalidArgument &&
+               storage.executor.get_timer_status_summary().pending_count == pending);
     auto invalid_commitment = commitment;
     invalid_commitment.classify = {};
     const auto rejected_commitment = start(discovered_world, std::move(invalid_commitment));
@@ -291,7 +324,7 @@ int recovers_record_skill_world_and_commitments_on_one_host() {
                                          DurableGoalDispatchConfig dispatch_config) {
         return DurableMemoryRecoveryHost::start_with_dispatch(
             storage.executor, host.coordinator, workflow, storage.events, *storage.memory, skills,
-            goals, {record, skill, discovered_world, std::move(commitment_config)},
+            goals, {record, skill, discovered_world, std::move(commitment_config), {battery}},
             std::move(dispatch_config));
     };
     auto invalid_dispatch = dispatch;
@@ -317,8 +350,8 @@ int recovers_record_skill_world_and_commitments_on_one_host() {
     const auto answer =
         conversation.run({task, session, epoch, input.content, profile->id}, operation);
     MIRA_CHECK(answer && answer.value().outcome == ConversationOutcome::Answered);
-    const auto written =
-        storage.executor
+    const auto publish = [&](const std::string &key, const std::string &value) {
+        return storage.executor
             .submit_auto([&]() -> Result<AppendReceipt> {
                 const auto event = EventId::generate();
                 const auto observed = canonical_json_string(
@@ -326,7 +359,7 @@ int recovers_record_skill_world_and_commitments_on_one_host() {
                                       {"observed_at", wall_nanos(operation.started_at)},
                                       {"task_epoch", static_cast<std::int64_t>(epoch)},
                                       {"environment_epoch", 1},
-                                      {"network", "ready"}});
+                                      {key, value}});
                 auto saved = storage.events->append(
                     {event, storage.runtime, session, task, {"ObservationRecorded", observed}});
                 if (!saved)
@@ -335,11 +368,11 @@ int recovers_record_skill_world_and_commitments_on_one_host() {
                                               task,
                                               epoch,
                                               1,
-                                              binding.verified_key,
-                                              "ready",
+                                              key,
+                                              value,
                                               event,
                                               digest_string(observed),
-                                              "fixture.network",
+                                              "fixture.observation",
                                               operation.started_at.wall,
                                               operation.started_at.wall + 1h};
                 return VerifiedFactPublisher{
@@ -352,7 +385,10 @@ int recovers_record_skill_world_and_commitments_on_one_host() {
                     .publish(claim, operation);
             })
             .get();
-    MIRA_CHECK(written);
+    };
+    const auto written = publish(binding.verified_key, "ready");
+    const auto battery_written = publish(battery.binding.verified_key, "charged");
+    MIRA_CHECK(written && battery_written);
     const auto used = storage.executor
                           .submit_auto([&] {
                               return registrations.front().handler(
@@ -377,6 +413,15 @@ int recovers_record_skill_world_and_commitments_on_one_host() {
     const WorldFactQuery query{binding.world_scope, binding.property, {}, {}};
     const auto before = storage.memory->lookup_world_fact(query);
     MIRA_CHECK(before && before.value().state == WorldFactState::Missing);
+    const WorldFactQuery battery_query{
+        battery.binding.world_scope, battery.binding.property, {}, {}};
+    MIRA_CHECK(wait_until(storage.executor, [&] {
+        const auto found = storage.memory->lookup_world_fact(battery_query);
+        const auto state = recovery.value()->status().memory.additional_world;
+        return found && found.value().record && battery_processed == 1 &&
+               found.value().record->provenance == std::vector{battery_written.value().event_id} &&
+               state.size() == 1 && state.front().running && state.front().failures == 0;
+    }));
     world_allowed = true;
     MIRA_CHECK(wait_until(storage.executor, [&] {
         const auto found = storage.memory->lookup_world_fact(query);
@@ -408,8 +453,9 @@ int recovers_record_skill_world_and_commitments_on_one_host() {
     MIRA_CHECK(recovery.value()->close());
     const auto status = recovery.value()->status();
     MIRA_CHECK(!status.memory.record.running && !status.memory.skill.running &&
-               !status.memory.world.running && !status.commitment.running && status.dispatch &&
-               !status.dispatch->running && status.dispatch->submitted == 1 &&
+               !status.memory.world.running && status.memory.additional_world.size() == 1 &&
+               !status.memory.additional_world.front().running && !status.commitment.running &&
+               status.dispatch && !status.dispatch->running && status.dispatch->submitted == 1 &&
                status.dispatch->started == 1 && status.dispatch->fulfilled == 1);
     MIRA_CHECK(simulator->executed_inputs().size() == 1);
     MIRA_CHECK(recovery.value()->close());
@@ -434,9 +480,11 @@ int recovers_record_skill_world_and_commitments_on_one_host() {
     };
     auto reopened = start_with_dispatch(std::move(resumed_commitment), dispatch);
     MIRA_CHECK(reopened && wait_until(storage.executor, [&] {
-                   return revisited.load() && reopened.value()->status().dispatch->scans > 0;
+                   const auto state = reopened.value()->status();
+                   return revisited.load() && state.dispatch->scans > 0 &&
+                          state.memory.additional_world.front().scans > 0;
                }));
-    MIRA_CHECK(reopened.value()->close() && classifications == 1 &&
+    MIRA_CHECK(reopened.value()->close() && classifications == 1 && battery_processed == 1 &&
                reopened.value()->status().dispatch->submitted == 0 &&
                simulator->executed_inputs().size() == 1);
     const auto resumed_goals = read_goals();

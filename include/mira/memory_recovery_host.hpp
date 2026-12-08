@@ -4,6 +4,8 @@
 #include <mira/skill_hint_recovery_poller.hpp>
 #include <mira/world_fact_recovery_poller.hpp>
 
+#include <vector>
+
 namespace mira {
 
 struct SettledRecordRecoveryConfig final {
@@ -34,6 +36,7 @@ struct MemoryRecoveryHostStatus final {
     SettledMemoryRecoveryPollerStatus record;
     SkillHintRecoveryPollerStatus skill;
     WorldFactRecoveryPollerStatus world;
+    std::vector<WorldFactRecoveryPollerStatus> additional_world{};
 };
 
 // Host composition for the three existing recovery paths. Stores and runtime
@@ -45,7 +48,8 @@ class MemoryRecoveryHost final {
     start(kairo::Executor &executor, InteractionCoordinator &coordinator, WorkflowRuntime &workflow,
           IEventStore &events, IMemory &world_memory, const SkillPublicationRegistry &skills,
           SettledRecordRecoveryConfig record, SkillHintHostRecoveryConfig skill,
-          WorldFactHostRecoveryConfig world);
+          WorldFactHostRecoveryConfig world,
+          std::vector<WorldFactHostRecoveryConfig> additional_world = {});
 
     [[nodiscard]] MemoryRecoveryHostStatus status() const;
     // Attempt every close, returning the first error. Keep dependencies alive
@@ -57,7 +61,7 @@ class MemoryRecoveryHost final {
     MemoryRecoveryHost() = default;
     std::unique_ptr<SettledMemoryRecoveryPoller> record_;
     std::unique_ptr<SkillHintRecoveryPoller> skill_;
-    std::unique_ptr<WorldFactRecoveryPoller> world_;
+    std::vector<std::unique_ptr<WorldFactRecoveryPoller>> world_;
 };
 
 } // namespace mira

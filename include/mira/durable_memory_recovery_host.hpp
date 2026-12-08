@@ -19,6 +19,7 @@ struct DurableMemoryRecoveryConfig final {
     SkillHintHostRecoveryConfig skill;
     WorldFactHostRecoveryConfig world;
     GoalCommitmentHostRecoveryConfig commitment;
+    std::vector<WorldFactHostRecoveryConfig> additional_world{};
 };
 
 struct DurableGoalDispatchConfig final {
@@ -34,7 +35,7 @@ struct DurableMemoryRecoveryStatus final {
     std::optional<GoalDispatchPollerStatus> dispatch;
 };
 
-// Owns four recovery consumers and optional due-goal dispatch using one event
+// Owns recovery consumers and optional due-goal dispatch using one event
 // store and Executor. Borrowed dependencies must outlive the owner. Use one
 // commitment consumer per binding.
 class DurableMemoryRecoveryHost final {
@@ -55,7 +56,7 @@ class DurableMemoryRecoveryHost final {
 
     [[nodiscard]] DurableMemoryRecoveryStatus status() const;
     // Close from the external owner. Dispatch drains first and waits for its
-    // callbacks to exit. timeout_per_path applies to the four recovery consumers.
+    // callbacks to exit. timeout_per_path applies to each recovery consumer.
     // Every path is attempted. Keep dependencies alive until all paths drain.
     [[nodiscard]] Result<void>
     close(std::chrono::milliseconds timeout_per_path = std::chrono::seconds{5});

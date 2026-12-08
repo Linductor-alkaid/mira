@@ -13,9 +13,9 @@ DurableMemoryRecoveryHost::start(kairo::Executor &executor, InteractionCoordinat
                                  WorkflowRuntime &workflow, IEventStore &events,
                                  IMemory &world_memory, const SkillPublicationRegistry &skills,
                                  SqliteGoalStore &goals, DurableMemoryRecoveryConfig config) {
-    auto memory = MemoryRecoveryHost::start(executor, coordinator, workflow, events, world_memory,
-                                            skills, std::move(config.record),
-                                            std::move(config.skill), std::move(config.world));
+    auto memory = MemoryRecoveryHost::start(
+        executor, coordinator, workflow, events, world_memory, skills, std::move(config.record),
+        std::move(config.skill), std::move(config.world), std::move(config.additional_world));
     if (!memory)
         return memory.error();
     auto &source = config.commitment;

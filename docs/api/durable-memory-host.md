@@ -48,6 +48,16 @@ if (auto closed = recovery.value()->close(); !closed)
 装配失败会回收已启动的消费者。关闭先尝试排空承诺消费者，再尝试排空其他路径。即使关闭超时，
 宿主也须保留依赖并重试，直至全部排空。见 [DEC-246](../decisions/DEC-246-compose-durable-memory-recovery-host.md)。
 
+### 恢复多项世界事实
+
+宿主可在 `DurableMemoryRecoveryConfig::additional_world` 中配置其他世界事实映射。
+每项映射提供来源事实键、目标属性、来源授权及写入租约。配置为固定会话或自动发现会话，
+可以在同一宿主混用。`status().memory.world` 返回主要映射的状态，
+`status().memory.additional_world` 按配置顺序返回其他状态。启动时检查同一游标的覆盖范围
+是否重叠。各项映射使用现有持久游标，关闭时按启动顺序的反向排空。
+使用 `MemoryRecoveryHost::start` 单独装配时，可通过最后一个参数传入其他映射。
+见 [DEC-249](../decisions/DEC-249-recover-multiple-world-fact-mappings.md)。
+
 ### 启用到期任务派发
 
 `start_with_dispatch` 为同一宿主启用协调层派发。宿主持有并传入共享的事件库和目标库，将同一事件库
@@ -66,7 +76,7 @@ auto recovery = DurableMemoryRecoveryHost::start_with_dispatch(
 
 启动回调在派发回执持久化后收到任务及其世代，负责执行并发布完成证据。`status().dispatch` 提供
 派发的扫描、提交、启动、兑现和错误状态。只启用恢复时该字段为空。派发关闭等待执行中的扫描回调
-协作退出，`close(timeout_per_path)` 的超时预算适用于四条恢复路径。宿主的 `close` 依次关闭派发及恢复，
+协作退出，`close(timeout_per_path)` 的超时预算分别适用于每个恢复消费者。宿主的 `close` 依次关闭派发及恢复，
 外部 owner 在全部排空后释放依赖。见 [DEC-247](../decisions/DEC-247-dispatch-due-commitments-from-memory-host.md)。
 
 ### 装配三条周期恢复路径

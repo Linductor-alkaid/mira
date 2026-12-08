@@ -1421,6 +1421,37 @@ Linux Debug 全量通过 **232/232**。三项定向用例各连续通过 **10/10
 | 生产宿主持久授权、持续负载及进程恢复 | Mira Maintainers 和宿主集成者在接通真实输入、模型、存储与授权后，按第 3 节验证准入、启动及兑现 |
 | Windows、Android 与 sanitizer 矩阵 | Mira Maintainers 在对应平台和配置按第 3 节补跑 |
 
+<a id="history-multiple-world-fact-mappings"></a>
+
+### 2026-12-08 同一宿主恢复多项世界事实
+
+以 `1e9813a` 加本增量验证 M30-38。参考宿主从一个普通任务的两条已验证观察恢复网络与电池状态。
+网络映射通过会话发现读取，电池映射绑定原会话。网络来源授权尚未授予时，电池仍可入库，两个属性的
+溯源分别指向自己的验证事件。重开组合宿主后检查电池页继续从原游标推进。测试覆盖重叠映射拒绝、
+后续映射启动失败后的计时器回收及全部消费者的关闭。
+见 [DEC-249](../decisions/DEC-249-recover-multiple-world-fact-mappings.md)。
+
+```bash
+cmake --build build/debug -j 8
+ctest --test-dir build/debug -j 8 --output-on-failure
+ctest --test-dir build/debug --output-on-failure --repeat until-fail:5 \
+  -R '^mira_m30_(settled_memory_recovery_poller_test|world_fact_test|world_memory_kill_matrix)$'
+clang-tidy -p build/debug --warnings-as-errors='*' src/workflow/memory_recovery_host.cpp \
+  src/host/durable_memory_recovery_host.cpp tests/m30/m30_settled_memory_recovery_poller_test.cpp
+cmake --build build/debug --target format-check docs-check sbom-check \
+  platform-boundary-check architecture-check
+git diff --check
+```
+
+Linux Debug 全量通过 **232/232**。组合宿主、世界事实和进程强制终止矩阵各连续通过 **5/5**。
+改动编译单元通过严格 clang-tidy。格式、文档、SBOM、平台边界、架构和差异检查均通过。
+日志位于 `/tmp/mira-m30-world-mappings-*.log`。
+
+| 待验证 | 负责人及补跑条件 |
+| --- | --- |
+| 生产宿主的事实来源目录、授权和多映射重启 | Mira Maintainers 与宿主集成者接通实际观察、授权和存储后，验证独立游标、撤权与恢复 |
+| Windows、Android 和 sanitizer 矩阵 | Mira Maintainers 在对应环境和配置按第 3 节补跑 |
+
 <a id="history-local-calendar-commitments"></a>
 
 ### 2026-12-08 从普通终答入库本地日历计划
