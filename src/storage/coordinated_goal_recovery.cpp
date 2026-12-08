@@ -400,6 +400,13 @@ verify_coordinated_occurrence_recovery(const CoordinatedGoalRecoveryHost &host,
         [&] { return current_occurrence(host, key); }, authorize, verify, operation, policy);
 }
 
+bool storage::has_current_verification(const RecoveryOutcome &outcome) {
+    return outcome.action == RecoveryAction::ResumeObserving && outcome.checkpoint &&
+           outcome.pending_side_effects.empty() && !outcome.checkpoint->verification_pending &&
+           outcome.checkpoint->recovery_verification_sequence != 0 &&
+           outcome.checkpoint->recovery_verification_sequence == outcome.durable_sequence;
+}
+
 namespace {
 
 OperationContext successor_context(std::string_view domain, OperationId previous, SessionId target,
@@ -468,13 +475,6 @@ Result<GoalDispatchSubmission> admit_successor(const CoordinatedGoalRecoveryHost
         });
 }
 
-bool has_current_verification(const RecoveryOutcome &outcome) {
-    return outcome.action == RecoveryAction::ResumeObserving && outcome.checkpoint &&
-           outcome.pending_side_effects.empty() && !outcome.checkpoint->verification_pending &&
-           outcome.checkpoint->recovery_verification_sequence != 0 &&
-           outcome.checkpoint->recovery_verification_sequence == outcome.durable_sequence;
-}
-
 std::vector<std::string> continuation_constraints(const TaskCheckpoint &checkpoint) {
     std::vector<std::string> constraints;
     constraints.reserve(checkpoint.constraints.size());
@@ -527,7 +527,7 @@ continue_goal(const CoordinatedGoalRecoveryHost &host, const GoalDispatchKey &ke
     const auto &outcome = recovered.value();
     if (outcome.stats.malformed != 0)
         return recovery_error(ErrorCode::DataLoss, "goal continuation history is malformed");
-    if (!has_current_verification(outcome) ||
+    if (!storage::has_current_verification(outcome) ||
         (redeliver && reference->verification_sequence != outcome.durable_sequence))
         return recovery_error(ErrorCode::InvalidState,
                               "goal continuation needs current verification");
@@ -630,7 +630,7 @@ continue_occurrence(const CoordinatedGoalRecoveryHost &host, const GoalOccurrenc
     const auto &outcome = recovered.value();
     if (outcome.stats.malformed != 0)
         return recovery_error(ErrorCode::DataLoss, "occurrence continuation history is malformed");
-    if (!has_current_verification(outcome) ||
+    if (!storage::has_current_verification(outcome) ||
         (redeliver && reference->verification_sequence != outcome.durable_sequence))
         return recovery_error(ErrorCode::InvalidState,
                               "occurrence continuation needs current verification");

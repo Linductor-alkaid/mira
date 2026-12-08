@@ -251,8 +251,13 @@ DEC-106 在原任务流分两次持久写入观察引用和核验结果。回放
 见 [DEC-253](../decisions/DEC-253-continue-verified-recurring-occurrences.md)。
 
 已准入但尚未留下任务事件的续跑可跨进程重新交付。派发器从原任务流重放核验引用，在新自主
-会话准入任务并切换派发，再连同源检查点交给宿主。扫描在发现当前任务的持久执行历史后关闭
-启动恢复。见 [DEC-254](../decisions/DEC-254-redeliver-unstarted-occurrence-continuations.md)。
+会话准入任务并切换派发，再连同源检查点交给宿主。见
+[DEC-254](../decisions/DEC-254-redeliver-unstarted-occurrence-continuations.md)。
+
+已有任务事件时，派发器先查当前绑定的完成证据。宿主提供重复任务核验和续跑回调后，
+同一轮询器还能评估已退出 Runtime 的原任务。核验未通过则保留原派发键，当前持久核验通过
+后才能切换并启动续跑。完成证据或持久终态关闭该触发的恢复扫描。计划 `next_at` 仍由首次
+派发推进。见 [DEC-255](../decisions/DEC-255-poll-started-recurring-occurrence-recovery.md)。
 
 M30-03 接纳来自已结算会话终答的一次性承诺。宿主解释承诺语义与期限，写入边界
 复核当前归属和原文证据。批次共用终答取证，按原文顺序为各项分配 ID，首项沿用单项目标

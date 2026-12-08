@@ -226,11 +226,7 @@ struct DispatchHost final {
                                              recovery.verify, operation, recovery.policy);
         if (!verified)
             return verified.error();
-        const auto &outcome = verified.value().recovery;
-        if (outcome.action != RecoveryAction::ResumeObserving || !outcome.checkpoint ||
-            outcome.checkpoint->verification_pending || !outcome.pending_side_effects.empty() ||
-            outcome.checkpoint->recovery_verification_sequence == 0 ||
-            outcome.checkpoint->recovery_verification_sequence != outcome.durable_sequence)
+        if (!storage::has_current_verification(verified.value().recovery))
             return false;
 
         const auto continued = continue_coordinated_goal_recovery(services, key, session, authorize,
@@ -240,22 +236,72 @@ struct DispatchHost final {
         return start_continuation(recovery, continued.value(), operation);
     }
 
+    Result<bool> recover_started_occurrence(const CoordinatedGoalRecoveryHost &services,
+                                            const CoordinatedGoalAutomaticRecovery &recovery,
+                                            const GoalOccurrenceDispatchReceipt &receipt,
+                                            const OperationContext &source) const {
+        auto close = [&]() -> Result<bool> {
+            if (const auto allowed = confirm_admission(*receipt.submission, source); !allowed)
+                return allowed.error();
+            if (auto closed = services.goals.update_occurrence_recovery(receipt); !closed)
+                return closed.error();
+            return false;
+        };
+        const auto completed =
+            services.goals.read_occurrence_completion(receipt.key, services.events, source);
+        if (!completed)
+            return completed.error();
+        if (completed.value())
+            return close();
+        if (!recovery.verify_occurrence || !recovery.start_occurrence_continuation ||
+            receipt.submission->session == session)
+            return false;
+        const auto live = runtime.task_snapshot(receipt.submission->task);
+        if (live)
+            return false;
+        if (live.error().code != ErrorCode::NotFound)
+            return live.error();
+        const auto target = runtime.session_snapshot(session);
+        if (!target)
+            return target.error();
+        if (target.value().state != SessionState::Autonomous)
+            return false;
+        if (const auto current = admission_principal(source); !current)
+            return current.error();
+        const auto verified = verify_coordinated_occurrence_recovery(
+            services, recovery.runtime, receipt.key, authorize, recovery.verify_occurrence, source,
+            recovery.policy);
+        if (!verified)
+            return verified.error();
+        if (verified.value().recovery.action == RecoveryAction::AlreadyTerminal)
+            return close();
+        if (!storage::has_current_verification(verified.value().recovery))
+            return false;
+        const auto continued = continue_coordinated_occurrence_recovery(
+            services, receipt.key, session, authorize, source, recovery.policy);
+        if (!continued)
+            return continued.error();
+        return start_occurrence_continuation(recovery, continued.value(), source);
+    }
+
     Result<bool> recover_occurrence(SqliteGoalStore &store, IEventStore &events,
                                     const CoordinatedGoalAutomaticRecovery &recovery,
                                     const GoalDispatchTaskStarter &start,
                                     const GoalOccurrenceDispatchReceipt &receipt,
                                     const OperationContext &source) const {
+        const CoordinatedGoalRecoveryHost services{store,
+                                                   runtime,
+                                                   coordinator,
+                                                   events,
+                                                   *recovery.checkpoints,
+                                                   *recovery.environment,
+                                                   recovery.verification_components};
         const auto &original = *receipt.submission;
         const auto history = storage::has_goal_task_history(events, original);
         if (!history)
             return history.error();
-        if (history.value()) {
-            if (const auto allowed = confirm_admission(original, source); !allowed)
-                return allowed.error();
-            if (auto closed = store.update_occurrence_recovery(receipt); !closed)
-                return closed.error();
-            return false;
-        }
+        if (history.value())
+            return recover_started_occurrence(services, recovery, receipt, source);
         if (original.session == session)
             return false;
         const auto live = runtime.task_snapshot(original.task);
@@ -271,33 +317,13 @@ struct DispatchHost final {
         if (receipt.continuation_source) {
             if (!recovery.start_occurrence_continuation)
                 return false;
-            const CoordinatedGoalRecoveryHost services{store,
-                                                       runtime,
-                                                       coordinator,
-                                                       events,
-                                                       *recovery.checkpoints,
-                                                       *recovery.environment,
-                                                       recovery.verification_components};
             const auto continued = storage::redeliver_unstarted_occurrence(
                 services, receipt.key, session, authorize, source, recovery.policy);
             if (!continued)
                 return continued.error();
             if (!continued.value())
                 return false;
-            const auto &binding = continued.value()->dispatch;
-            auto handoff = source;
-            handoff.operation = binding.key.operation;
-            handoff.session = binding.submission->session;
-            handoff.task = binding.submission->task;
-            return start_task(
-                [&](std::string_view, const OperationContext &context) -> Result<bool> {
-                    const auto accepted =
-                        recovery.start_occurrence_continuation(*continued.value(), context);
-                    if (!accepted)
-                        return accepted.error();
-                    return true;
-                },
-                {}, handoff);
+            return start_occurrence_continuation(recovery, *continued.value(), source);
         }
         if (!start)
             return false;
@@ -348,6 +374,24 @@ struct DispatchHost final {
             return false;
         next.task = admitted.value().task;
         return start(title, next);
+    }
+
+    Result<bool> start_occurrence_continuation(const CoordinatedGoalAutomaticRecovery &recovery,
+                                               const CoordinatedOccurrenceContinuation &continued,
+                                               const OperationContext &source) const {
+        const auto &binding = continued.dispatch;
+        auto handoff = source;
+        handoff.operation = binding.key.operation;
+        handoff.session = binding.submission->session;
+        handoff.task = binding.submission->task;
+        return start_task(
+            [&](std::string_view, const OperationContext &context) -> Result<bool> {
+                const auto accepted = recovery.start_occurrence_continuation(continued, context);
+                if (!accepted)
+                    return accepted.error();
+                return true;
+            },
+            {}, handoff);
     }
 
     static Result<bool> start_continuation(const CoordinatedGoalAutomaticRecovery &recovery,

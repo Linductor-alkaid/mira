@@ -107,6 +107,12 @@ int recurring_dispatch_is_durable_and_advances_atomically() {
     MIRA_CHECK(
         fixture.store->pending_occurrence_recoveries(fixture.owner, 1).value().records.empty());
     MIRA_CHECK(
+        fixture.update_database("UPDATE store_meta SET value='1.10' WHERE key='schema_version';"));
+    MIRA_CHECK(fixture.reopen());
+    const auto migrated = fixture.store->pending_occurrence_recoveries(fixture.owner, 1);
+    MIRA_CHECK(migrated && migrated.value().records == std::vector{rebound});
+    MIRA_CHECK(fixture.store->update_occurrence_recovery(rebound).value());
+    MIRA_CHECK(
         fixture.update_database(std::string(mira::testing::kDropOccurrenceContinuation) +
                                 " UPDATE store_meta SET value='1.8' WHERE key='schema_version';"));
     MIRA_CHECK(fixture.reopen() && fixture.store->read_occurrence_dispatch(due).value() == rebound);

@@ -90,9 +90,12 @@ struct CoordinatedGoalAutomaticRecovery final {
     std::function<Result<void>(const CoordinatedGoalContinuation &, const OperationContext &)>
         start_continuation;
     RecoveryPolicy policy{};
-    // Optional handoff for a reissued recurring continuation with its source checkpoint.
+    // Optional handoff for a new or reissued recurring continuation with its source checkpoint.
     std::function<Result<void>(const CoordinatedOccurrenceContinuation &, const OperationContext &)>
         start_occurrence_continuation = {};
+    // Optional verifier for recurring tasks lost after recording execution history.
+    // Used with start_occurrence_continuation. A false result keeps the current binding.
+    CoordinatedOccurrenceRecoveryVerifier verify_occurrence = {};
 };
 
 // Admit or reconcile a fresh task in the target session after durable verification.

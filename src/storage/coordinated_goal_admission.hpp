@@ -9,9 +9,11 @@ struct CoordinatedGoalRecoveryHost;
 struct CoordinatedGoalContinuation;
 struct CoordinatedOccurrenceContinuation;
 struct RecoveryPolicy;
+struct RecoveryOutcome;
 
 namespace storage {
 
+bool has_current_verification(const RecoveryOutcome &);
 OperationId goal_successor_operation(std::string_view domain, OperationId, SessionId);
 Result<bool> has_goal_task_history(IEventStore &, const GoalDispatchSubmission &);
 

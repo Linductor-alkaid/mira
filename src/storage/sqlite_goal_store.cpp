@@ -913,7 +913,7 @@ Result<std::unique_ptr<SqliteGoalStore>> SqliteGoalStore::open_impl(kairo::Execu
     auto opened = storage::open_reference_store(
         db,
         {"goal-store",
-         {1, 10},
+         {1, 11},
          schema.c_str(),
          goal_error,
          [](sqlite3 *database, SchemaVersion previous) {
@@ -967,8 +967,9 @@ Result<std::unique_ptr<SqliteGoalStore>> SqliteGoalStore::open_impl(kairo::Execu
                      !migrated)
                      return migrated;
              }
-             return storage::exec_sql(database, "UPDATE recurring_occurrences SET recovery_closed=0"
-                                                " WHERE verification_sequence IS NOT NULL;");
+             return storage::exec_sql(database,
+                                      "UPDATE recurring_occurrences SET recovery_closed=0"
+                                      " WHERE dispatched_at IS NOT NULL AND recovery_closed=1;");
          }});
     if (!opened)
         return opened.error();

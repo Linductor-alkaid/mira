@@ -1,5 +1,6 @@
 #include "m28/m28_support.hpp"
 #include "m30_goal_loop_support.hpp"
+#include "m30_goal_recovery_probe_support.hpp"
 
 #include <mira/adapters/simulator/simulator_environment.hpp>
 #include <mira/coordinated_goal_recovery.hpp>
@@ -20,6 +21,7 @@ constexpr std::string_view kDelivered = "fixture.goal.delivered.v1";
 constexpr std::string_view kInitialRedelivery = "initial-redelivery";
 constexpr std::string_view kRecurringRedelivery = "recurring-redelivery";
 constexpr std::string_view kRecurringUncertainAction = "recurring-uncertain-action";
+constexpr std::string_view kRecurringAutomaticRecovery = "recurring-automatic-recovery";
 
 Id128 fixture_id(std::uint8_t discriminator) { return Id128{Id128::Bytes{discriminator}}; }
 
@@ -101,58 +103,6 @@ bool double_kill_stage(std::string_view stage) {
            stage == "continuation-redelivery" || stage == "continuation-with-history";
 }
 
-int write_action_history(Host &host, const std::filesystem::path &root,
-                         const GoalDispatchSubmission &task, bool uncertain_action) {
-    auto checkpoints =
-        SqliteCheckpointStore::open(host.fixture.executor_, {.path = root / "checkpoints.db"});
-    MIRA_CHECK(checkpoints);
-    const auto recorded =
-        host.fixture.executor_
-            .submit_auto([&]() -> Result<void> {
-                const auto append = [&](std::string type, std::string data) {
-                    return host.events->append(
-                        {EventId::generate(),
-                         host.runtime_id,
-                         task.session,
-                         task.task,
-                         {std::move(type), std::move(data), EventClass::Critical}});
-                };
-                const auto goal = append("TaskGoalSet", R"({"statement":"Deliver the archive"})");
-                if (!goal)
-                    return goal.error();
-                const auto constraint = append(
-                    "TaskConstraintAdded",
-                    R"({"key":"archive","requirement":"Keep the original archive","safety":false})");
-                if (!constraint)
-                    return constraint.error();
-                auto context = make_control_context();
-                context.deadline = context.started_at.monotonic + 3s;
-                RecoveryPlanner planner(*host.events, *checkpoints.value());
-                const auto planned =
-                    planner.plan(task.task, task.session, Timestamp::now(), context);
-                if (!planned || !planned.value().checkpoint)
-                    return Host::error("fixture checkpoint could not be built");
-                if (auto saved = checkpoints.value()->put(*planned.value().checkpoint); !saved)
-                    return saved.error();
-                const auto body =
-                    ActionId{fixture_id(4)}.to_string() + "|" + task.task.to_string() + "|3|1|" +
-                    digest_string("fixture-action").to_string() + "|ui|archive|screen";
-                const auto started = append("ActionDispatchStarted", body);
-                if (!started)
-                    return started.error();
-                if (uncertain_action) {
-                    const auto uncertain =
-                        append("ActionExecutionUncertain", body + "|receipt lost");
-                    if (!uncertain)
-                        return uncertain.error();
-                }
-                return {};
-            })
-            .get();
-    MIRA_CHECK(recorded && checkpoints.value()->close());
-    return 0;
-}
-
 int write_occurrence_boundary(Host &host, const std::filesystem::path &root,
                               std::string_view stage) {
     const auto first = std::chrono::floor<std::chrono::milliseconds>(Timestamp::now().wall) - 1min;
@@ -167,11 +117,12 @@ int write_occurrence_boundary(Host &host, const std::filesystem::path &root,
     const auto dispatch = host.goals->read_occurrence_dispatch(key);
     MIRA_CHECK(dispatch && dispatch.value() && dispatch.value()->submission);
     MIRA_CHECK(host.goals->read_plan(host.key()).value()->next_at == first + 24h);
+    if (stage == kRecurringUncertainAction || stage == kRecurringAutomaticRecovery) {
+        MIRA_CHECK(mira::testing::write_goal_action_history(
+            host.fixture.executor_, *host.events, host.runtime_id, root,
+            *dispatch.value()->submission, ActionId{fixture_id(4)}, true));
+    }
     if (stage == kRecurringUncertainAction) {
-        if (const int result =
-                write_action_history(host, root, *dispatch.value()->submission, true);
-            result != 0)
-            return result;
         const auto closed = host.goals->update_occurrence_recovery(*dispatch.value());
         MIRA_CHECK(closed && closed.value());
     }
@@ -210,10 +161,9 @@ int write_boundary(Host &host, const std::filesystem::path &root, std::string_vi
         stage == "automatic-recovery" ||
         (double_kill_stage(stage) && stage != kInitialRedelivery)) {
         const auto task = *dispatch.value()->submission;
-        if (const int result =
-                write_action_history(host, root, task, stage != "after-action-start");
-            result != 0)
-            return result;
+        MIRA_CHECK(mira::testing::write_goal_action_history(
+            host.fixture.executor_, *host.events, host.runtime_id, root, task,
+            ActionId{fixture_id(4)}, stage != "after-action-start"));
     }
     const auto unfinished = host.goals->reconcile_dispatch_completion(
         dispatch.value()->key, *host.events, make_control_context());
@@ -851,13 +801,16 @@ int verify_occurrence_redelivery(Host &host, const std::filesystem::path &root, 
     return 0;
 }
 
-int redeliver_occurrence_continuation(Host &host, const std::filesystem::path &root,
-                                      const GoalOccurrenceDispatchReceipt &previous) {
+int poll_occurrence_continuation(Host &host, const std::filesystem::path &root,
+                                 const GoalOccurrenceDispatchReceipt &previous) {
     const auto recorded = host.goals->read_occurrence(previous.key.occurrence);
     const auto plan = host.goals->read_plan(host.key());
     auto checkpoints =
         SqliteCheckpointStore::open(host.fixture.executor_, {.path = root / "checkpoints.db"});
     MIRA_CHECK(recorded && recorded.value() && plan && plan.value() && checkpoints);
+    const bool automatic = !previous.continuation_source;
+    std::atomic<bool> accept_verification{false};
+    std::atomic<unsigned> verification_calls{0};
     auto recovery = std::make_shared<CoordinatedGoalAutomaticRecovery>();
     recovery->runtime = host.runtime_id;
     recovery->checkpoints = std::move(checkpoints).value();
@@ -866,16 +819,34 @@ int redeliver_occurrence_continuation(Host &host, const std::filesystem::path &r
     recovery->start_continuation = [](const auto &, const auto &) -> Result<void> {
         return Host::error("unexpected one-shot continuation");
     };
+    if (automatic) {
+        recovery->verification_components = {.screen = true};
+        recovery->verify_occurrence = [&](const auto &report, const auto &context) -> Result<bool> {
+            const auto &effects = report.recovery.pending_side_effects;
+            if (report.dispatch != previous || context.operation != previous.key.operation ||
+                context.session != previous.submission->session ||
+                context.task != previous.submission->task || !report.observation ||
+                !report.observation->screen || effects.size() != 1 ||
+                effects.front().action_id != ActionId{fixture_id(4)})
+                return Host::error("fixture recurring verification lost source binding");
+            const bool accepted = accept_verification.load();
+            ++verification_calls;
+            return accepted;
+        };
+    }
     recovery->start_occurrence_continuation = [&](const auto &continued,
                                                   const auto &context) -> Result<void> {
         const auto &next = continued.dispatch;
         const auto &source = continued.source_checkpoint;
-        const auto &witness = *previous.continuation_source;
+        const auto witness = previous.continuation_source.value_or(
+            GoalContinuationSource{previous.submission->session, previous.submission->task,
+                                   source.recovery_verification_sequence});
         const auto saved = host.goals->read_occurrence_dispatch(previous.key.occurrence);
         const auto task = host.fixture.runtime_->task_snapshot(context.task);
         if (!saved || saved.value() != next || next.key.operation == previous.key.operation ||
             next.prepared_at != previous.prepared_at || next.continuation_source != witness ||
             source.task_id != witness.task || source.session_id != witness.session ||
+            witness.verification_sequence == 0 ||
             source.recovery_verification_sequence != witness.verification_sequence ||
             !source.current_observation || !task || task.value().id == previous.submission->task ||
             context.session != host.session || context.task_epoch != task.value().epoch ||
@@ -903,8 +874,16 @@ int redeliver_occurrence_continuation(Host &host, const std::filesystem::path &r
                    {.interval = 10ms, .dispatch_recurring = true, .recover_interrupted = recovery});
     MIRA_CHECK(poller && host.wait_for([&] { return poller.value()->status().scans >= 2; }));
     MIRA_CHECK(host.goals->read_occurrence_dispatch(previous.key.occurrence).value() == previous);
+    MIRA_CHECK(verification_calls.load() == 0 && host.environment->executed_inputs().empty());
     const auto release = host.fixture.runtime_->release_human_takeover(host.session);
     MIRA_CHECK(release && release.value().outcome(3s));
+    if (automatic) {
+        MIRA_CHECK(host.wait_for([&] { return verification_calls.load() > 0; }));
+        MIRA_CHECK(poller.value()->status().continued == 0);
+        MIRA_CHECK(host.goals->read_occurrence_dispatch(previous.key.occurrence).value() ==
+                   previous);
+        accept_verification = true;
+    }
     MIRA_CHECK(host.wait_for([&] {
         const auto status = poller.value()->status();
         return status.failures != 0 ||
@@ -941,7 +920,7 @@ int verify_occurrence_history(Host &host, const std::filesystem::path &root,
     const auto dispatch = *entry.dispatch;
     if (!record_before_kill) {
         MIRA_CHECK(dispatch.continuation_source);
-        return redeliver_occurrence_continuation(host, root, dispatch);
+        return poll_occurrence_continuation(host, root, dispatch);
     }
     const auto pending = host.goals->pending_occurrence_recoveries(host.key().owner, 1);
     MIRA_CHECK(pending && pending.value().records.empty());
@@ -1030,6 +1009,13 @@ int verify_recovery(Host &host, const std::filesystem::path &root, std::string_v
         return verify_occurrence_redelivery(host, root, fail_start);
     if (stage == kRecurringUncertainAction)
         return verify_occurrence_history(host, root, fail_start);
+    if (stage == kRecurringAutomaticRecovery) {
+        const auto history = host.goals->list_occurrence_history({host.key()});
+        MIRA_CHECK(history && history.value().records.size() == 1);
+        const auto &dispatch = history.value().records.front().dispatch;
+        MIRA_CHECK(dispatch && dispatch->submission && !dispatch->continuation_source);
+        return poll_occurrence_continuation(host, root, *dispatch);
+    }
     const bool has_result = stage == "after-result";
     const auto dispatch = host.goals->read_dispatch(host.key());
     MIRA_CHECK(dispatch && dispatch.value() && dispatch.value()->submission);
@@ -1133,7 +1119,8 @@ int main(int argc, char **argv) try {
     const std::string_view stage = argv[3];
     if (stage != "after-result" && stage != "before-result" && stage != "after-action-start" &&
         stage != "uncertain-action" && stage != "automatic-recovery" &&
-        stage != kRecurringUncertainAction && !double_kill_stage(stage))
+        stage != kRecurringUncertainAction && stage != kRecurringAutomaticRecovery &&
+        !double_kill_stage(stage))
         return 2;
     if (mode != "write-kill" && mode != "verify" && mode != "verify-reopened" &&
         mode != "continue-kill")
@@ -1148,7 +1135,8 @@ int main(int argc, char **argv) try {
     MIRA_CHECK(host.open(root));
     int result = 0;
     if (mode == "write-kill") {
-        result = stage == kRecurringRedelivery || stage == kRecurringUncertainAction
+        result = stage == kRecurringRedelivery || stage == kRecurringUncertainAction ||
+                         stage == kRecurringAutomaticRecovery
                      ? write_occurrence_boundary(host, root, stage)
                      : write_boundary(host, root, stage);
     } else if (mode == "continue-kill") {

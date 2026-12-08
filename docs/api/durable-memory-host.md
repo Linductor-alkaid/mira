@@ -1212,9 +1212,18 @@ current_dispatch_principal, context)`。目标会话须处于自主状态并属�
 `start_occurrence_continuation`，即可由派发器重新交付任务流为空的续跑。回调收到新派发、
 源检查点及新任务的 Runtime 世代。核验回执须仍对应源任务的最新事件。授权型目标库对
 `RecurringPlan` 资源检查 `ReadOccurrenceRecovery`、`UpdateOccurrenceRecovery` 和
-`RecordOccurrenceContinuation`。回调成功后计入 `continued`。已有任务事件时，恢复扫描将
-当前绑定移出启动队列，宿主仍可调用中断评估入口。目标库 schema 1.10 将旧的续跑回执纳入扫描。
+`RecordOccurrenceContinuation`。回调成功后计入 `continued`。
 见 [DEC-254](../decisions/DEC-254-redeliver-unstarted-occurrence-continuations.md)。
+
+对于已有持久任务事件的触发，在同一配置中添加 `verify_occurrence` 即可启用自动核验。
+旧任务必须已从 Runtime 移除，目标必须为同一用户的新自主会话。派发器读取原任务历史，
+有待核验动作或未决副作用时，将新的环境观察与恢复投影交给 `verify_occurrence`。
+当前持久核验通过后，派发器切换绑定并调用 `start_occurrence_continuation`。核验返回 `false`
+时保留原绑定，供后续轮询。仅配置首次启动或重新交付回调时，已有历史且缺少完成证据的
+绑定也保留，宿主仍可显式评估。当前任务的验证完成证据可关闭扫描。开启自动核验时，
+按持久历史重放到终态的任务也会退出扫描。目标库 schema 1.11 将旧版关闭的已派发触发
+重新登记，只扫描当前活跃计划的版本。见
+[DEC-255](../decisions/DEC-255-poll-started-recurring-occurrence-recovery.md)。
 
 ### 日历及时区
 
