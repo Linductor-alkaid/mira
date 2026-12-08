@@ -717,11 +717,23 @@ auto consumer = GoalCommitmentPoller::start_discovering(
     authorize_commitment_model_input, std::move(classify), observe_commitment_page);
 ```
 
-模型用逐字摘录提出一次性承诺和固定间隔计划。时间可用 UTC 或自原终答起算的秒数，宿主可继续
-通过自定义分类器提供采用本地时区规则的日历计划。空分类正常推进游标。结构、摘录或时间校验
-失败时返回 `InvalidModelOutput`，保留该页供重试。已有终答回执时直接复用写入结果。尚未提交
-回执的终答在重试时可以重新调用分类器。见
-[DEC-243](../decisions/DEC-243-interpret-conversation-commitments-with-model.md)。
+模型用逐字摘录提出一次性承诺和固定间隔计划。时间可用 UTC 或自原终答起算的秒数。宿主给
+`GoalCommitmentModelConfig::calendar_zone` 设置可信的 `GoalCalendarRule` 快照后，分类器也可提议每日或
+每周的本地时分。模型只收到时区名称，宿主规则的版本、偏移和转换随计划持久化。分类器用提议的
+时分和星期填充规则，从终答记录时间起计算首次触发。使用原固定间隔契约时，省略 `calendar_zone`。
+
+```cpp
+GoalCommitmentModelConfig config{commitment_profile, create_commitment_provider, 2048};
+config.calendar_zone = authorized_time_zone_rules;
+auto classify = make_model_goal_commitment_classifier(executor, std::move(config));
+```
+
+单条终答最多入库一个重复计划。空分类正常推进游标。结构、摘录或时间校验失败时返回
+`InvalidModelOutput`。日历快照无法覆盖首次触发时返回 `Unavailable`，宿主可以用覆盖该终答的
+新快照重新装配分类器。两种失败均保留待处理页。已有终答回执时直接复用写入结果，尚无回执时
+可重新分类。见
+[DEC-243](../decisions/DEC-243-interpret-conversation-commitments-with-model.md) 和
+[DEC-245](../decisions/DEC-245-interpret-local-calendar-commitments.md)。
 
 ### 纠正与提醒回执
 

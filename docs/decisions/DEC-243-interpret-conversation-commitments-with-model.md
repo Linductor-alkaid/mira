@@ -17,3 +17,5 @@
 
 离线验收使用脚本 Provider 走正常 Gateway 和持久来源消费者，验证写入两类目标、原文定位及
 失败重试。生产 Provider 的真实语料验收归 M30-38。
+
+[DEC-245](DEC-245-interpret-local-calendar-commitments.md) 扩展了提供宿主时区快照时的分类契约。

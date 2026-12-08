@@ -25,9 +25,19 @@ constexpr auto kInstructions =
     "utc empty and after_seconds a nonnegative offset from recorded_at_utc. Use relative "
     "offsets for explicit durations and UTC for dates with a known time zone. Never guess a "
     "missing time or zone. If an action has no clear future time, omit it. Report fixed interval "
-    "plans with interval_seconds and an explicit or unambiguous first occurrence. Omit local "
-    "calendar schedules or ambiguous recurrences. Return up to eight one_time entries and at "
-    "most one recurring entry. Use empty arrays when nothing qualifies.";
+    "plans with interval_seconds and an explicit or unambiguous first occurrence.";
+constexpr auto kFixedOnly =
+    " Omit local calendar schedules or ambiguous recurrences. Return up to eight one_time entries "
+    "and at most one recurring entry. Use empty arrays when nothing qualifies.";
+constexpr auto kCalendarInstructions =
+    " Use calendar for a definite daily or weekly promise at a specific local hour and minute "
+    "in calendar_time_zone. An unspecified zone uses that local zone. Omit ambiguous schedules "
+    "and schedules in another zone, with a delayed start, end date, or other calendar constraints. "
+    "Set local_minute to minutes since midnight and weekdays to the ISO weekday numbers "
+    "(Monday=1, Sunday=7). Use all seven days for daily. The plan starts at the first matching "
+    "time at or after recorded_at_utc. Use recurring only for fixed elapsed intervals. Return "
+    "up to eight one_time entries and at most one entry across recurring and calendar. "
+    "Use empty arrays when nothing qualifies.";
 
 Error model_error(ErrorCode code, const char *message) {
     Error error;
@@ -55,28 +65,37 @@ JsonValue object_schema(JsonValue::Object properties) {
                              {"properties", std::move(properties)}};
 }
 
-JsonSchema commitment_schema() {
+JsonSchema commitment_schema(bool calendar_enabled) {
     const JsonValue quote =
         JsonValue::Object{{"type", "string"}, {"minLength", 1}, {"maxLength", kMaxQuoteBytes}};
     const auto time = object_schema(
         {{"utc", JsonValue::Object{{"type", "string"}, {"maxLength", 20}}},
          {"after_seconds",
           JsonValue::Object{{"type", "integer"}, {"minimum", -1}, {"maximum", kMaxOffset}}}});
-    return {object_schema(
-        {{"one_time",
-          JsonValue::Object{{"type", "array"},
-                            {"maxItems", kMaxGoalCreationBatch},
-                            {"items", object_schema({{"quote", quote}, {"due", time}})}}},
-         {"recurring",
-          JsonValue::Object{
-              {"type", "array"},
-              {"maxItems", 1},
-              {"items", object_schema({{"quote", quote},
-                                       {"first", time},
-                                       {"interval_seconds",
-                                        JsonValue::Object{{"type", "integer"},
-                                                          {"minimum", 1},
-                                                          {"maximum", kMaxInterval}}}})}}}})};
+    const auto interval =
+        JsonValue::Object{{"type", "integer"}, {"minimum", 1}, {"maximum", kMaxInterval}};
+    const auto one_time = object_schema({{"quote", quote}, {"due", time}});
+    const auto recurring =
+        object_schema({{"quote", quote}, {"first", time}, {"interval_seconds", interval}});
+    JsonValue::Object properties{
+        {"one_time", JsonValue::Object{{"type", "array"},
+                                       {"maxItems", kMaxGoalCreationBatch},
+                                       {"items", one_time}}},
+        {"recurring", JsonValue::Object{{"type", "array"}, {"maxItems", 1}, {"items", recurring}}}};
+    if (calendar_enabled) {
+        const auto day = JsonValue::Object{{"type", "integer"}, {"minimum", 1}, {"maximum", 7}};
+        const auto weekdays =
+            JsonValue::Object{{"type", "array"}, {"minItems", 1}, {"maxItems", 7}, {"items", day}};
+        const auto local_minute =
+            JsonValue::Object{{"type", "integer"}, {"minimum", 0}, {"maximum", 1439}};
+        properties.emplace_back(
+            "calendar", JsonValue::Object{{"type", "array"},
+                                          {"maxItems", 1},
+                                          {"items", object_schema({{"quote", quote},
+                                                                   {"local_minute", local_minute},
+                                                                   {"weekdays", weekdays}})}});
+    }
+    return {object_schema(std::move(properties))};
 }
 
 std::string format_utc(GoalTime instant) {
@@ -135,8 +154,28 @@ std::optional<GoalTime> parse_time(const JsonValue &value, GoalTime recorded_at)
     return {};
 }
 
+Result<GoalCalendarRule> calendar_rule(const JsonValue &proposal, GoalCalendarRule zone,
+                                       GoalTime recorded_at) {
+    const auto minute = proposal.find("local_minute")->as_integer().value();
+    const auto &days = *proposal.find("weekdays")->as_array();
+    zone.local_time_of_day = minutes{minute};
+    zone.weekdays = 0;
+    for (const auto &day : days) {
+        const auto bit = static_cast<std::uint8_t>(1U << (*day.as_integer() - 1));
+        if ((zone.weekdays & bit) != 0)
+            return model_error(ErrorCode::InvalidModelOutput, "calendar weekday is repeated");
+        zone.weekdays |= bit;
+    }
+    const auto first = next_goal_calendar_occurrence(zone, recorded_at);
+    if (!first || !first.value())
+        return model_error(ErrorCode::Unavailable,
+                           "host calendar rules do not cover the first commitment occurrence");
+    return zone;
+}
+
 Result<GoalCommitmentClassification> parse_proposals(const JsonValue &value,
-                                                     const GoalCommitmentAnswer &answer) {
+                                                     const GoalCommitmentAnswer &answer,
+                                                     const std::optional<GoalCalendarRule> &zone) {
     const auto *goals = value.find("one_time");
     const auto *recurring = value.find("recurring");
     if (!goals || !goals->is_array() || goals->as_array()->size() > kMaxGoalCreationBatch ||
@@ -187,6 +226,23 @@ Result<GoalCommitmentClassification> parse_proposals(const JsonValue &value,
         result.recurring = GoalRecurringPlanCandidate{
             *quote, *scheduled, seconds{*interval->as_integer()}, {}, offset};
     }
+    // The strict JSON contract has already checked calendar field types and ranges.
+    if (zone && !value.find("calendar")->as_array()->empty()) {
+        if (result.recurring)
+            return model_error(ErrorCode::InvalidModelOutput,
+                               "answer proposes more than one recurring commitment");
+        const auto &proposal = value.find("calendar")->as_array()->front();
+        const auto *quote = proposal.find("quote")->as_string();
+        const auto offset = locate(quote);
+        if (!offset)
+            return model_error(ErrorCode::InvalidModelOutput,
+                               "invalid calendar commitment evidence");
+        auto rule = calendar_rule(proposal, *zone, answer.recorded_at);
+        if (!rule)
+            return rule.error();
+        result.recurring = GoalRecurringPlanCandidate{
+            *quote, answer.recorded_at, {}, std::move(rule).value(), offset};
+    }
     return result;
 }
 
@@ -211,25 +267,32 @@ ModelRequest make_request(const GoalCommitmentAnswer &answer, const OperationCon
     system.provenance.source = kSystem;
     TextPart instructions;
     instructions.sensitivity = Sensitivity::Internal;
-    instructions.text = kInstructions;
+    const bool calendar_enabled = config.calendar_zone.has_value();
+    instructions.text =
+        std::string(kInstructions) + (calendar_enabled ? kCalendarInstructions : kFixedOnly);
     system.content.emplace_back(std::move(instructions));
     ModelInputItem user;
     user.role = ModelRole::User;
     user.authority = Sensitivity::Sensitive;
     TextPart evidence;
     evidence.sensitivity = Sensitivity::Sensitive;
-    evidence.text = to_json_string(JsonValue::Object{
-        {"recorded_at_utc", format_utc(answer.recorded_at)}, {"answer", std::string(answer.text)}});
+    JsonValue::Object payload{{"recorded_at_utc", format_utc(answer.recorded_at)},
+                              {"answer", std::string(answer.text)}};
+    if (calendar_enabled)
+        payload.emplace_back("calendar_time_zone", config.calendar_zone->time_zone);
+    evidence.text = to_json_string(JsonValue(std::move(payload)));
     user.content.emplace_back(std::move(evidence));
     request.input = {std::move(system), std::move(user)};
 
     auto &contract = request.output_contract;
     contract.mode = OutputMode::StrictJsonSchema;
     contract.schema_id = SchemaId::parse("d67fe6b14bca400abb63fdb0cbc35f3e").value_or(SchemaId{});
-    contract.schema_version = {1, 0, 0};
-    contract.schema = commitment_schema();
+    contract.schema_version =
+        calendar_enabled ? SemanticVersion{1, 1, 0} : SemanticVersion{1, 0, 0};
+    contract.schema = commitment_schema(calendar_enabled);
     contract.canonical_schema_digest = canonical_json_digest(contract.schema.root);
-    request.prompt_provenance.system_template_digest = digest_string(kInstructions);
+    const auto &system_text = std::get<TextPart>(request.input.front().content.front()).text;
+    request.prompt_provenance.system_template_digest = digest_string(system_text);
     request.prompt_provenance.decision_schema_digest = contract.canonical_schema_digest;
     return request;
 }
@@ -238,6 +301,10 @@ ModelRequest make_request(const GoalCommitmentAnswer &answer, const OperationCon
 
 GoalCommitmentClassifier make_model_goal_commitment_classifier(kairo::Executor &executor,
                                                                GoalCommitmentModelConfig config) {
+    if (config.calendar_zone) {
+        config.calendar_zone->local_time_of_day = minutes{0};
+        config.calendar_zone->weekdays = 0x7f;
+    }
     return [&executor, config = std::move(config)](
                const GoalCommitmentAnswer &answer,
                OperationContext operation) -> Result<GoalCommitmentClassification> {
@@ -248,6 +315,10 @@ GoalCommitmentClassifier make_model_goal_commitment_classifier(kairo::Executor &
             config.max_output_tokens > config.model.capabilities.limits.max_output_tokens)
             return model_error(ErrorCode::InvalidArgument,
                                "invalid commitment model configuration");
+        if (config.calendar_zone) {
+            if (auto valid = validate_goal_calendar(*config.calendar_zone); !valid)
+                return valid.error();
+        }
         if (answer.text.empty() || answer.text.size() > 4096 || answer.recorded_at < GoalTime{} ||
             answer.recorded_at >= kCutoff)
             return model_error(ErrorCode::InvalidArgument, "invalid commitment model source");
@@ -277,7 +348,7 @@ GoalCommitmentClassifier make_model_goal_commitment_classifier(kairo::Executor &
         if (!result.value().admitted || !result.value().parse.decision)
             return model_error(ErrorCode::InvalidModelOutput,
                                "model output violates commitment contract");
-        return parse_proposals(result.value().parse.decision->value, answer);
+        return parse_proposals(result.value().parse.decision->value, answer, config.calendar_zone);
     };
 }
 

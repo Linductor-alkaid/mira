@@ -12,7 +12,7 @@
 > M23 Memory Promotion 关闭（已满足，[DEC-035](../decisions/DEC-035-context-curator-working-context.md)）；
 > DEC-070 契约冻结（已满足，2026-10-28 随 M28 登记一并冻结）
 > 建议发布点：非发布物；M31 价值驱动淘汰的输入侧前提
-> 更新日期：2026-12-07
+> 更新日期：2026-12-08
 
 mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](maintenance-2026-11-26-mira-bridge-feedback.md)。
 
@@ -304,6 +304,8 @@ mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](main
       接通承诺模型分类和目标写入，见[模型分类验收](m30-memory-acceptance.md#history-model-conversation-commitments)。
       [DEC-244](../decisions/DEC-244-commit-conversation-goals-with-receipts.md)
       接通对话承诺、重复计划与终答回执的原子写入，见[游标提交前的恢复验收](m30-memory-acceptance.md#history-conversation-commitment-receipt)。
+      [DEC-245](../decisions/DEC-245-interpret-local-calendar-commitments.md)
+      在宿主提供时区快照时接通终答本地日历计划，见[日历承诺验收](m30-memory-acceptance.md#history-local-calendar-commitments)。
       生产宿主接线、周期派发背压及六类持久触发按验收矩阵推进。
 
 ### 5.2 已完成实施增量

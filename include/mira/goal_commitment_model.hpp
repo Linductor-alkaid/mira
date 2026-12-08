@@ -12,6 +12,9 @@ struct GoalCommitmentModelConfig final {
     std::function<Result<std::unique_ptr<IModelProvider>>(const OperationContext &)>
         create_provider;
     std::uint64_t max_output_tokens = 2048;
+    // Enables local calendar proposals. The host supplies the zone snapshot;
+    // the classifier fills in local_time_of_day and weekdays from the answer.
+    std::optional<GoalCalendarRule> calendar_zone = std::nullopt;
 };
 
 // Pass to the commitment poller after authorizing disclosure of the source

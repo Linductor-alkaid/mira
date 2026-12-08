@@ -4,7 +4,9 @@
 
 #include <mira/goal_commitment_model.hpp>
 
+#include <array>
 #include <exception>
+#include <future>
 #include <iostream>
 
 namespace {
@@ -181,12 +183,121 @@ int rejects_unsupported_model_output() {
                provider->requests().size() == 3);
     return 0;
 }
+
+int discovers_and_stores_local_calendar_commitment() {
+    using namespace std::chrono;
+    GoalFixture destination(8, 8);
+    MIRA_CHECK(destination.reopen());
+    auto events = std::make_shared<FileEventStore>(destination.root / "events");
+    ConversationFixture conversation;
+    const auto first_day = floor<days>(destination.now) + days{2};
+    constexpr std::array weekday_names{"Monday", "Tuesday",  "Wednesday", "Thursday",
+                                       "Friday", "Saturday", "Sunday"};
+    const auto day = weekday{first_day}.iso_encoding();
+    const auto quote = std::string("I will send the status report every ") +
+                       weekday_names.at(day - 1) + " at 9:30 AM local time";
+    MIRA_CHECK(settle(conversation, events, quote + '.'));
+    const auto &work = conversation.spec_;
+    const GoalCommitmentBinding binding{conversation.runtime_, destination.owner};
+    const auto authorize = [&](const auto &source, const OperationContext &operation) {
+        return source.runtime == binding.runtime && source.owner == binding.owner &&
+               operation.session == work.session_id &&
+               (operation.task.is_nil() ||
+                (operation.task == work.task_id && operation.task_epoch == work.task_epoch));
+    };
+    const auto response = [&](JsonValue::Array weekdays) {
+        return text_response(to_json_string(JsonValue::Object{
+            {"one_time", JsonValue::Array{}},
+            {"recurring", JsonValue::Array{}},
+            {"calendar",
+             JsonValue::Array{JsonValue::Object{
+                 {"quote", quote}, {"local_minute", 570}, {"weekdays", std::move(weekdays)}}}}}));
+    };
+    const auto profile = std::make_shared<ModelProfile>(
+        make_profile(ProtocolDialect::OpenAIResponsesV1, "https://commitment.test"));
+    const auto weekday_number = static_cast<std::int64_t>(day);
+    const auto provider = std::make_shared<RecordingProvider>(
+        profile,
+        std::vector{response({weekday_number, weekday_number}), response({weekday_number})});
+    GoalCommitmentModelConfig config;
+    config.model = *profile;
+    config.create_provider = [provider](const OperationContext &) {
+        return Result<std::unique_ptr<IModelProvider>>{std::make_unique<ProbeProvider>(provider)};
+    };
+    const GoalTime transition = first_day + days{2};
+    config.calendar_zone =
+        GoalCalendarRule{"Fixture/Local",      "fixture-2026a", first_day - days{10},
+                         first_day + days{30}, 5h + 45min,      {{transition, 6h + 45min}}};
+    const auto classify = make_model_goal_commitment_classifier(destination.executor, config);
+    std::promise<ErrorCode> rejected;
+    std::promise<RecurringPlanRecord> saved;
+    auto rejection = rejected.get_future();
+    auto plan = saved.get_future();
+    auto poller = GoalCommitmentPoller::start_discovering(
+        destination.executor, *destination.store, *events, {{}, destination.owner}, authorize,
+        classify,
+        [&](const auto &page) {
+            if (!page)
+                rejected.set_value(page.error().code);
+            else if (!page.value().recurring.empty())
+                saved.set_value(page.value().recurring.front().record);
+        },
+        {10ms, 3s, 1, 1});
+    MIRA_CHECK(poller);
+    MIRA_CHECK(rejection.wait_for(4s) == std::future_status::ready &&
+               rejection.get() == ErrorCode::InvalidModelOutput);
+    MIRA_CHECK(plan.wait_for(4s) == std::future_status::ready);
+    const auto record = plan.get();
+    MIRA_CHECK(poller.value()->close());
+    poller.value().reset();
+    const GoalTime first = first_day + 3h + 45min;
+    const GoalTime next = first + days{7} - 1h;
+    MIRA_CHECK(record.definition && record.definition->title == quote &&
+               record.definition->interval == 0ms && record.next_at == first);
+    MIRA_CHECK(record.definition->calendar);
+    auto expected = *config.calendar_zone;
+    expected.weekdays = static_cast<std::uint8_t>(1U << (day - 1));
+    expected.local_time_of_day = 9h + 30min;
+    MIRA_CHECK(*record.definition->calendar == expected);
+    const auto calls = provider->requests();
+    MIRA_CHECK(calls.size() == 2 &&
+               (calls.back().output_contract.schema_version == SemanticVersion{1, 1, 0}));
+    const auto payload =
+        parse_json(std::get<TextPart>(calls.back().input.back().content.front()).text);
+    MIRA_CHECK(payload && payload.value().as_object()->size() == 3 &&
+               payload.value().find("calendar_time_zone") &&
+               *payload.value().find("calendar_time_zone")->as_string() == expected.time_zone);
+
+    MIRA_CHECK(destination.reopen());
+    const auto persisted = destination.store->read_plan(record.key);
+    MIRA_CHECK(persisted && persisted.value() &&
+               persisted.value()->definition == record.definition);
+    MIRA_CHECK(destination.store->record_occurrence({record.key, record.revision, first}, first));
+    const auto advanced = destination.store->read_plan(record.key);
+    MIRA_CHECK(advanced && advanced.value() && advanced.value()->next_at == next);
+    events = std::make_shared<FileEventStore>(destination.root / "events");
+    auto operation = conversation_context();
+    operation.session = work.session_id;
+    operation.task = {};
+    operation.deadline = std::chrono::steady_clock::now() + 3s;
+    const auto replay =
+        destination.executor
+            .submit_auto([&] {
+                return advance_conversation_commitments(*destination.store, *events, binding,
+                                                        operation, authorize, classify);
+            })
+            .get();
+    MIRA_CHECK(replay && replay.value().recurring.empty() && provider->requests().size() == 2);
+    return 0;
+}
 } // namespace
 
 int main() try {
     if (const auto result = classifies_and_records_terminal_answers(); result != 0)
         return result;
-    return rejects_unsupported_model_output();
+    if (const auto result = rejects_unsupported_model_output(); result != 0)
+        return result;
+    return discovers_and_stores_local_calendar_commitment();
 } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';
     return 1;
