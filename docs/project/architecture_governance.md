@@ -47,6 +47,8 @@ memory_host ──> workflow + state_store
   相对路径伸进其他模块的私有源码。
 - 持久记忆宿主通过 Workflow 和 State Store 的公共契约装配消费者。参见
   [DEC-246](../decisions/DEC-246-compose-durable-memory-recovery-host.md)。
+- 对话示例宿主通过网络适配器公共头装配 Socket 和 TLS，以真实请求验证记忆链路。见
+  [DEC-261](../decisions/DEC-261-run-persistent-memory-chat.md)。
 - 新增跨模块依赖前先在 policy 中登记 `requires`，再写 include。
 
 ## 3. 规则目录

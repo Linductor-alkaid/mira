@@ -284,6 +284,8 @@ mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](main
       [DEC-260](../decisions/DEC-260-discover-only-recurring-recovery-owners.md) 接通仅按重复触发恢复队列发现归属，见[恢复归属筛选验收](m30-memory-acceptance.md#history-recurring-recovery-only-owner-discovery)。
       待生产宿主与真实模型、设备联验。
 - [ ] `M30-38` 把各类型化写入入口接入统一、默认的持久事件触发与跨重启消费。验收无显式记忆指令的普通交互、分类写入、重放去重和擦除后阻断。
+      命令行宿主已用真实 HTTPS 模型验证普通终答自动写入 Session Episode，以及已批准 User 偏好在进程重启后进入新会话的模型请求。
+      同 Session 重开召回、目标产品宿主接线和其余类型化来源继续按现场矩阵交付。见[命令行宿主首验](m30-memory-acceptance.md#2026-12-08-命令行宿主与真实模型首验)。
       [DEC-211](../decisions/DEC-211-settled-memory-record-continuation.md) 接通已绑定结算工作的
       批次续跑及失败恢复。
       [DEC-212](../decisions/DEC-212-durable-record-snapshot-start.md) 接通首个页失败之前的

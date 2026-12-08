@@ -119,6 +119,11 @@ config.recall_groups = {
 };
 ```
 
+仅含 `MemoryKind::Preference` 的组可设置 `current_user_preferences = true`。首轮查询在绑定中
+明确获准的当前 User scope 内读取活跃偏好，无需输入词命中。该组使用原来的数量、字节、标签和
+敏感度边界，Gateway 继续按 DEC-185 将偏好作为可选参考准入。模型追加查询跳过该组。其他组和
+未启用此选项的宿主沿用关键词与相关性召回。
+
 Record 必须显式 write_scope，来源从 EventStore 读取，不接受模型伪造的事件正文。
 `record_page_limit` 默认 1，最大为 `kMaxRecordPagesPerJob`。协调层在结算后使用上限 8。
 多页共用同一 EventStore 快照、截止时间和作业回执。每页提交后更新在途工作水位，结果

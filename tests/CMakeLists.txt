@@ -158,6 +158,13 @@ if(TARGET mira_mbedtls_transport)
     endif()
 endif()
 
+if(TARGET mira_memory_chat AND Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
+    add_test(NAME mira_memory_chat_process_test
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m30/memory_chat_process_test.py"
+                "$<TARGET_FILE:mira_memory_chat>")
+    set_tests_properties(mira_memory_chat_process_test PROPERTIES LABELS "consumer;m30" TIMEOUT 60)
+endif()
+
 if(TARGET mira_mbedtls_transport)
     add_executable(mira_m3_interop_probe m3/m3_interop_probe.cpp)
     target_link_libraries(mira_m3_interop_probe PRIVATE

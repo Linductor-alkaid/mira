@@ -357,12 +357,12 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
     const MemoryRecallGroup default_group{{}, config.max_records, config.max_result_bytes};
     const auto groups = grouped ? std::span<const MemoryRecallGroup>{config.recall_groups}
                                 : std::span<const MemoryRecallGroup>{&default_group, 1};
-    const auto query_records = [&](const std::string &text, const auto &consume) -> Result<void> {
+    const auto query_records = [&](const std::string &text, bool initial,
+                                   const auto &consume) -> Result<void> {
         if (auto valid = interrupted(); !valid)
             return valid.error();
         MemoryQuery query;
-        query.scopes = job->binding.scopes;
-        query.text = text;
+        const auto user = memory_user_scope(job->binding.principal);
         query.max_sensitivity = Sensitivity::Sensitive;
         query.deadline = std::min(config.timeout, std::chrono::milliseconds{250});
         // DEC-112 wiring: the work's label prefilter narrows the recall
@@ -385,6 +385,10 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
             if (auto valid = interrupted(); !valid)
                 return valid.error();
             const auto &group = groups[index];
+            if (group.current_user_preferences &&
+                (!initial || std::find(job->binding.scopes.begin(), job->binding.scopes.end(),
+                                       user) == job->binding.scopes.end()))
+                continue;
             if (grouped) {
                 query.deadline = std::chrono::duration_cast<std::chrono::milliseconds>(
                     cutoff - std::chrono::steady_clock::now());
@@ -394,6 +398,8 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
                 }
                 query.kinds = group.kinds;
             }
+            query.scopes = group.current_user_preferences ? std::vector{user} : job->binding.scopes;
+            query.text = group.current_user_preferences ? std::string{} : text;
             query.max_results = group.max_records;
             query.token_budget = group.max_bytes / 4;
             query.query_embedding = group_uses_embedding(group) ? embedding : MemoryEmbedding{};
@@ -403,7 +409,7 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
             if (queried.value().records.size() > group.max_records)
                 return error(ErrorCode::ResourceExhausted, "memory store exceeded result capacity");
             for (const auto &record : queried.value().records) {
-                if (!in_scopes(record, job->binding.scopes) || !in_group(record, group) ||
+                if (!in_scopes(record, query.scopes) || !in_group(record, group) ||
                     record.status != MemoryStatus::Active ||
                     record.sensitivity == Sensitivity::Secret)
                     return error(ErrorCode::PermissionDenied,
@@ -421,7 +427,7 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
     };
     if (input.mode == MemoryAgentMode::Recall) {
         auto recalled = query_records(
-            job->request.query.empty() ? input.work.goal : job->request.query,
+            job->request.query.empty() ? input.work.goal : job->request.query, true,
             [&](std::vector<MemoryRecord> records) {
                 input.records.insert(input.records.end(), std::make_move_iterator(records.begin()),
                                      std::make_move_iterator(records.end()));
@@ -573,7 +579,8 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
         };
         admit(input.records, true);
         for (const auto &query : proposal.queries) {
-            auto extra = query_records(query, [&](const auto &records) { admit(records, false); });
+            auto extra =
+                query_records(query, false, [&](const auto &records) { admit(records, false); });
             if (!extra)
                 return extra.error();
         }

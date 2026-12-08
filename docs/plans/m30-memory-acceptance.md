@@ -127,6 +127,26 @@ git diff --check
 | 自动记忆生命周期与宿主擦除 | Mira Maintainers、宿主集成者 | M30-05 接通宿主独立控制路径并复跑实际对话与授权。M30-09 接通新世代后复跑来源回灌。M31 验收自动衰退、保留、归档、容量回收与擦除屏障 |
 | 生产宿主调度待续的结算 Record | Mira Maintainers、宿主集成者 | Linux 离线已验证进程内自动结算、周期续跑及强制终止恢复。M30-38 接入生产终态和六类事件触发后，用生产授权和存储拓扑复跑原终态水位、页回执、幂等、Executor 派发背压与擦除屏障 |
 
+### 2026-12-08 命令行宿主与真实模型首验
+
+Linux Debug 新增 [`mira_memory_chat`](../api/durable-memory-host.md#运行命令行记忆宿主)，按
+M30-38、M30-04 和 M30-07 接线。回环 HTTP 用例 `mira_memory_chat_process_test` 运行独立进程，
+检查实际请求、SQLite 记录和使用反馈。真实模型联验使用本机已配置的 HTTPS Chat Completions
+模型 `gpt-6.1-sol` 和临时独占数据目录，模型和数据目录配置沿上面的宿主用法。真实调用只发送两条
+测试输入，进程退出后移除测试数据。
+
+| 能力 | 事件来源与触发 | 执行入口、数据去向和消费方 | 实测结果 |
+| --- | --- | --- | --- |
+| 普通对话自动记录 | 标准输入触发 `submit_input`，`ConversationLoop` 从已注册 sink 收到消息。真实终答生成 `ConversationSettled`，Runtime 确认终态 | 协调器调用 `record_settlement`，Memory Agent 从共享 FileEventStore 提取 Episode，走持久 Record 页写入 SQLite Session scope | 实际模型两次均结算成功，每次写入 1 条。回环测试另核对 Episode 的 Session、来源事件 ID 和陈述。 |
+| 用户偏好跨进程使用 | 已确认输入含 `请记住偏好：answer.language=中文`，本地用户批准。关闭后同目录启动并提交 `What is 6 times 7? Explain briefly.` | 协调器从原输入解析偏好证据，写入 User scope。新输入确认触发 Recall，Gateway 把已获准的当前偏好准入实际请求并由协调器入账 | 新 Session 采用原记录 `8990c3c6b325a155d5bdfcf8d5c758ed` 的 v1，请求 `11f3e4d8854140418f55c47128fb4a7b` 返回中文答案 42。回环测试还核对旧 Session 的 Episode，以及同一数据库内另一用户的偏好均未进入请求。 |
+
+Linux Debug 全量通过 233/233，包含 43 项 M30 测试。`docs-check`、`architecture-check`、
+`platform-boundary-check` 和改动文件的格式检查通过。
+
+现场复验由 Mira Maintainers 与目标宿主集成者负责。条件是目标版本在其默认对话入口装配持久记忆，
+提供一个可重开的真实会话和一个带观察结果的实际设备任务。用相同的结算与入模回执核对同 Session
+的 Episode 召回，并接通纠正、独立擦除和擦除后重新接纳。M30-38 保持 `In Progress`。
+
 ### 2026-11-25 计划与证据复核
 
 以 `c0d572a` 为代码基线，在 Linux Debug 运行

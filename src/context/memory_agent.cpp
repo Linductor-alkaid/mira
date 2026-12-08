@@ -73,6 +73,9 @@ Result<void> MemoryAgentService::State::validate() const {
             group.max_records > remaining_records || group.max_bytes < 64 ||
             group.max_bytes > remaining_bytes)
             return error(ErrorCode::InvalidArgument, "invalid memory recall group limits");
+        if (group.current_user_preferences &&
+            (group.kinds.size() != 1 || group.kinds.front() != MemoryKind::Preference))
+            return error(ErrorCode::InvalidArgument, "current user recall requires preferences");
         for (const auto kind : group.kinds) {
             if (memory_kind_policy(kind).kind != kind || !kinds.insert(kind).second)
                 return error(ErrorCode::InvalidArgument, "invalid or repeated recall group kind");

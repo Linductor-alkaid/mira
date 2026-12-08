@@ -266,6 +266,9 @@ struct MemoryRecallGroup final {
     std::vector<MemoryKind> kinds;
     std::size_t max_records = 0;
     std::size_t max_bytes = 0; // Includes the framed context item.
+    // For a Preference-only group, load current User preferences on the initial
+    // query without requiring a lexical match with the current task.
+    bool current_user_preferences = false;
 };
 
 struct MemoryAgentConfig final {

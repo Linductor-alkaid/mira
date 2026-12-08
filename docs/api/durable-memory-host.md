@@ -40,6 +40,33 @@ Session 验证当前 User 偏好。使用宿主独立入口完成擦除并检查
 具体接口见[协调层生命周期](interaction-coordinator.md#m30-memory-lifecycle)，真实宿主取证要求见
 [M30 现场验收](../plans/m30-memory-acceptance.md#production-memory-lifecycle)。
 
+### 运行命令行记忆宿主
+
+`mira_memory_chat` 可使用 OpenAI-compatible Chat Completions 模型验证上述对话链路。
+使用 `MIRA_WITH_MBEDTLS=ON` 构建该目标，为一个本地用户创建独占目录并配置模型。
+
+```sh
+cmake --build build/debug --target mira_memory_chat
+mkdir -m 700 "$PWD/memory-chat-data"
+# 从宿主凭据配置注入 MIRA_MEMORY_API_KEY，另设置下列非机密配置。
+MIRA_MEMORY_ENDPOINT_ORIGIN='https://your-model-endpoint' \
+MIRA_MEMORY_MODEL='your-model' \
+MIRA_MEMORY_CA_FILE='/etc/ssl/certs/ca-certificates.crt' \
+  build/debug/mira_memory_chat "$PWD/memory-chat-data"
+```
+
+`MIRA_MEMORY_API_PREFIX` 默认为 `/v1`。回环兼容服务可用 `http://127.0.0.1:<port>` 和
+占位 key `local`。只有一个进程应使用同一数据目录。目录保留租户、用户和宿主身份以及
+事件、工件、检查点和长期记忆。标准输入的每个非空行开启一个新 Session。输入
+`请记住偏好：answer.language=中文` 后，对宿主的保存提示输入 `y`。结束输入后，以同一
+目录再次启动，输入普通任务，例如 `What is 6 times 7? Explain briefly.`。终答在标准输出。
+标准错误的 `memory-record` 行给出 Session、记录水位与写入计数，`memory-use` 行给出已准入
+请求的 ID、范围摘要及记录版本。已应用的用户偏好有单独的记录 ID 和版本回执。
+
+自动生成的 Episode 留在原 Session。命令行宿主每次开启新 Session，跨进程验证的是已批准的
+User 偏好。设备动作、恢复旧 Session 和独立擦除入口在目标产品宿主中继续接线。见
+[DEC-261](../decisions/DEC-261-run-persistent-memory-chat.md)。
+
 ### 装配持久记忆恢复宿主
 
 应用链接 `Mira::memory_host` 后，可通过 `durable_memory_recovery_host.hpp` 一起启动结算 Record、

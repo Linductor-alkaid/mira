@@ -97,6 +97,7 @@ int invalid_group_layouts_fail_before_work() {
     for (auto groups : std::vector<std::vector<MemoryRecallGroup>>{
              {{{}, 1, 64}},
              {{{MemoryKind::Episode}, 0, 64}},
+             {{{MemoryKind::Episode}, 1, 64, true}},
              {{{MemoryKind::Episode}, 1, 63}},
              {{{MemoryKind::Episode}, 1, 64}, {{MemoryKind::Episode}, 1, 64}},
              {{{static_cast<MemoryKind>(255)}, 1, 64}},

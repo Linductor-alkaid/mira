@@ -1,0 +1,358 @@
+#include <mira/adapters/net/mbedtls_tls.hpp>
+#include <mira/adapters/net/socket_transport.hpp>
+#include <mira/adapters/simulator/simulator_environment.hpp>
+#include <mira/interaction_coordinator.hpp>
+#include <mira/memory_agent.hpp>
+#include <mira/model_provider.hpp>
+#include <mira/sqlite_memory_store.hpp>
+#include <mira/state_store.hpp>
+
+#include <kairo/executor.hpp>
+
+#include <cstdlib>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <future>
+#include <iostream>
+#include <memory>
+#include <stdexcept>
+#include <type_traits>
+
+namespace {
+using namespace mira;
+using namespace mira::adapters::net;
+using namespace std::chrono_literals;
+
+void require(bool condition, const char *stage) {
+    if (!condition)
+        throw std::runtime_error(stage);
+}
+
+template <class T> T take(Result<T> result, const char *stage) {
+    if (!result)
+        throw std::runtime_error(std::string(stage) + ": " + result.error().safe_message);
+    if constexpr (!std::is_void_v<T>)
+        return std::move(result).value();
+}
+
+std::string setting(const char *name) {
+#ifdef _WIN32
+    char *raw = nullptr;
+    std::size_t size = 0;
+    if (_dupenv_s(&raw, &size, name) != 0)
+        return {};
+    const std::unique_ptr<char, decltype(&std::free)> value(raw, &std::free);
+    return value ? value.get() : "";
+#else
+    const char *value = std::getenv(name);
+    return value ? value : "";
+#endif
+}
+
+class ChatSecret final : public ISecretResolver {
+  public:
+    explicit ChatSecret(std::string key) : key_(std::move(key)) {}
+    Result<std::string> resolve(const SecretRef &ref) override {
+        if (ref.name == "memory-chat-key")
+            return key_;
+        return make_model_error(ModelDomainCode::AuthenticationFailed, "unknown secret reference");
+    }
+
+  private:
+    std::string key_;
+};
+
+PrincipalContext local_principal(const std::filesystem::path &root) {
+    const auto path = root / "principal";
+    if (!std::filesystem::exists(path)) {
+        std::ofstream output(path);
+        output << TenantId::generate().to_string() << '\n'
+               << UserId::generate().to_string() << '\n'
+               << HostInstanceId::generate().to_string() << '\n';
+        output.close();
+        require(output.good(), "cannot save local principal");
+    }
+    std::ifstream input(path);
+    std::string tenant, user, host;
+    input >> tenant >> user >> host;
+    const auto tenant_id = Id128::parse(tenant);
+    const auto user_id = Id128::parse(user);
+    const auto host_id = Id128::parse(host);
+    require(tenant_id && user_id && host_id && !tenant_id->is_nil() && !user_id->is_nil() &&
+                !host_id->is_nil(),
+            "invalid local principal");
+    PrincipalContext principal;
+    principal.tenant_id = TenantId{*tenant_id};
+    principal.user_id = UserId{*user_id};
+    principal.host_id = HostInstanceId{*host_id};
+    principal.identity_version = 1;
+    principal.auth_strength = AuthenticationStrength::Strong;
+    CapabilityGrant grant;
+    grant.source = GrantSource::Host;
+    grant.version = 1;
+    grant.capability = "mira.interaction.input";
+    principal.grants.push_back(grant);
+    grant.capability = "mira.memory.manage";
+    principal.grants.push_back(grant);
+    return principal;
+}
+
+MemoryAgentResult await_memory(InteractionCoordinator &coordinator,
+                               const PrincipalContext &principal, TaskId task,
+                               MemoryAgentMode mode) {
+    const auto status = take(coordinator.memory_status(principal, task), "memory status");
+    if (status.error)
+        take(Result<void>{*status.error}, "memory status");
+    require(status.job && status.job->result.wait_for(35s) == std::future_status::ready,
+            "memory job did not finish");
+    auto result = take(status.job->result.get(), "memory job");
+    require(result.mode == mode, "unexpected memory job mode");
+    return result;
+}
+
+void review_preference(kairo::Executor &executor, InteractionCoordinator &coordinator,
+                       MemoryAgentService &memory, const PrincipalContext &principal,
+                       const InputDisposition &input, const std::string &message,
+                       const OperationContext &context) {
+    const auto intent = take(executor
+                                 .submit_auto([&] {
+                                     return coordinator.prepare_memory_intent(
+                                         principal, input.ingress_id, message, context);
+                                 })
+                                 .get(),
+                             "prepare memory intent");
+    if (!intent || !std::holds_alternative<PreferenceIntentRequest>(*intent))
+        return;
+    const auto proposal =
+        take(executor
+                 .submit_auto([&] {
+                     return coordinator.submit_preference_intent(
+                         principal, std::get<PreferenceIntentRequest>(*intent), context);
+                 })
+                 .get(),
+             "submit preference");
+    std::cout << "Save preference " << proposal.statement << "? [y/N] " << std::flush;
+    std::string reply;
+    const bool approve = std::getline(std::cin, reply) && reply == "y";
+    auto review_context = context;
+    review_context.deadline = std::chrono::steady_clock::now() + 30s;
+    const auto reviewed =
+        take(executor
+                 .submit_auto([&] {
+                     return memory.decide_preference(principal, proposal.id, proposal.digest,
+                                                     approve ? ConfirmationDecision::Approve
+                                                             : ConfirmationDecision::Reject,
+                                                     review_context);
+                 })
+                 .get(),
+             "decide preference");
+    if (reviewed.applied)
+        std::cerr << "preference record=" << reviewed.applied->record.to_string()
+                  << " version=" << reviewed.applied->new_version << '\n';
+}
+
+void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinator &coordinator,
+          MemoryAgentService &memory, ModelGateway &gateway, const ModelProfile &profile,
+          const PrincipalContext &principal, const std::shared_ptr<FileEventStore> &events,
+          RuntimeId runtime_id) {
+    std::vector<MemoryUseReceipt> memory_uses;
+    // The host runs one loop at a time and drains all of its receipts before settlement.
+    gateway.set_memory_use_sink([&](const MemoryUseReceipt &receipt) -> Result<void> {
+        memory_uses.push_back(receipt);
+        return {};
+    });
+    std::string message;
+    while (std::getline(std::cin, message)) {
+        if (message.empty())
+            continue;
+        InputEnvelope envelope;
+        envelope.principal = principal;
+        envelope.input_id = Id128::generate().to_string();
+        envelope.content = message;
+        envelope.requested_intent = RouteIntent::NewTask;
+        const auto input = take(coordinator.submit_input(std::move(envelope)), "submit input");
+        require(input.stage == InputStage::Routed && input.session_id && input.task_id,
+                "input was not routed");
+        const auto session = *input.session_id;
+        const auto task = *input.task_id;
+        const auto snapshot = take(runtime.task_snapshot(task), "read task");
+        ConversationLoop loop(gateway);
+        loop.set_event_store(events, runtime_id, session);
+        take(coordinator.register_sink(task, std::make_shared<ConversationLoopInputSink>(loop)),
+             "register conversation sink");
+        (void)await_memory(coordinator, principal, task, MemoryAgentMode::Recall);
+        auto context = make_control_context();
+        context.task = task;
+        context.session = session;
+        context.task_epoch = snapshot.epoch;
+        context.deadline = std::chrono::steady_clock::now() + 30s;
+        const AgentLoopSpec spec{task, session, snapshot.epoch, "Answer the user message.",
+                                 profile.id};
+        const auto result =
+            take(executor.submit_auto([&] { return loop.run(spec, context); }).get(),
+                 "run conversation");
+        const auto terminal = result.outcome == ConversationOutcome::Answered ? TaskState::Completed
+                                                                              : TaskState::Failed;
+        if (terminal == TaskState::Completed) {
+            std::cout << result.answer << '\n' << std::flush;
+            take(coordinator.record_answer(input.input_id, "Conversation answered"),
+                 "record answer");
+        } else {
+            std::cerr << "conversation " << conversation_outcome_name(result.outcome) << ": "
+                      << result.safe_summary << '\n';
+        }
+        context.deadline = std::chrono::steady_clock::now() + 30s;
+        for (const auto &receipt : memory_uses) {
+            take(executor
+                     .submit_auto([&] {
+                         return coordinator.record_admitted_memory_use(principal, receipt, context);
+                     })
+                     .get(),
+                 "record admitted memory use");
+            for (const auto &ref : receipt.records)
+                std::cerr << "memory-use request=" << receipt.request.to_string()
+                          << " scope=" << ref.scope_digest.to_string()
+                          << " record=" << ref.record.to_string() << " version=" << ref.version
+                          << '\n';
+        }
+        memory_uses.clear();
+        if (terminal == TaskState::Completed)
+            review_preference(executor, coordinator, memory, principal, input, message, context);
+        take(coordinator.unregister_sink(task), "unregister conversation sink");
+        auto completion =
+            take(runtime.complete_task(task, {terminal, std::nullopt}), "complete task");
+        const auto outcome = take(completion.outcome(10s), "wait for task completion");
+        require(outcome.status == SettlementStatus::Applied && outcome.task &&
+                    outcome.task->state == terminal,
+                "runtime did not settle task");
+        take(coordinator.record_settlement(input.input_id, terminal), "record settlement");
+        const auto recorded = await_memory(coordinator, principal, task, MemoryAgentMode::Record);
+        std::cerr << "memory-record session=" << session.to_string()
+                  << " through=" << recorded.through_event_sequence
+                  << " applied=" << recorded.recording_counts().applied << '\n';
+        if (terminal != TaskState::Completed)
+            throw std::runtime_error("conversation did not produce a terminal answer");
+    }
+}
+
+void run(kairo::Executor &executor, const std::filesystem::path &root) {
+    const auto principal = local_principal(root);
+    const auto runtime_id = RuntimeId::generate();
+    auto events = std::make_shared<FileEventStore>(root / "events");
+    require(take(events->recover({}), "recover events").status == RecoveryStatus::Clean,
+            "event store recovery requires attention");
+    SqliteMemoryStoreOptions options;
+    options.path = root / "memory.db";
+    auto memory = std::shared_ptr<SqliteMemoryStore>{
+        take(SqliteMemoryStore::open(executor, options), "open memory database")};
+    auto checkpoints = std::shared_ptr<SqliteCheckpointStore>{
+        take(SqliteCheckpointStore::open(executor, {.path = root / "checkpoints.db"}),
+             "open checkpoints")};
+    MemoryAgentConfig memory_config;
+    memory_config.durable_record_pages = true;
+    memory_config.recall_groups = {
+        {{MemoryKind::Preference}, 4, 4096, true},
+        {{MemoryKind::Episode}, 4, 4096},
+    };
+    memory_config.artifacts = std::make_shared<FileArtifactStore>(root / "artifacts");
+    auto service = std::make_shared<MemoryAgentService>(executor, memory, events, runtime_id,
+                                                        MemoryAgentProcessor{}, memory_config);
+    auto profile = std::make_shared<ModelProfile>();
+    profile->id = ModelProfileId::generate();
+    profile->display_name = "Mira Memory Chat";
+    profile->dialect = ProtocolDialect::OpenAIChatCompletionsV1;
+    profile->endpoint_origin = setting("MIRA_MEMORY_ENDPOINT_ORIGIN");
+    profile->api_prefix = setting("MIRA_MEMORY_API_PREFIX");
+    if (profile->api_prefix.empty())
+        profile->api_prefix = "/v1";
+    profile->model_selector = setting("MIRA_MEMORY_MODEL");
+    profile->credential = SecretRef{"memory-chat-key"};
+    profile->capabilities.text = {true, CapabilityEvidence::Configured, "host configured"};
+    profile->default_data_policy.store = false;
+    profile->max_redirects = 0;
+    auto key = setting("MIRA_MEMORY_API_KEY");
+    require(!profile->model_selector.empty() && !key.empty(),
+            "set MIRA_MEMORY_MODEL and MIRA_MEMORY_API_KEY");
+    std::shared_ptr<MbedTlsChannelFactory> tls;
+    if (profile->endpoint_origin.starts_with("https://")) {
+        const auto ca_file = setting("MIRA_MEMORY_CA_FILE");
+        require(!ca_file.empty(), "set MIRA_MEMORY_CA_FILE to a CA bundle");
+        tls = std::make_shared<MbedTlsChannelFactory>(ca_file);
+        require(tls->initialize(), "initialize TLS");
+    } else {
+        // Local compatible services can use plain HTTP with a dummy credential.
+        require(profile->endpoint_origin.starts_with("http://127.0.0.1:") && key == "local",
+                "use an HTTPS endpoint or a loopback HTTP endpoint with the dummy key 'local'");
+        profile->allow_private_endpoint = true;
+    }
+    take(profile->validate(), "validate model profile");
+    auto secrets = std::make_shared<ChatSecret>(std::move(key));
+    auto transport = std::make_shared<SocketHttpTransport>(executor, secrets, tls);
+    require(transport->start(), "start model transport");
+    auto provider = std::make_shared<OpenAiCompatibleProvider>(profile, transport, nullptr);
+    ModelRouter router;
+    router.register_profile(profile);
+    ModelGateway gateway(executor, router, nullptr, PriceTable{});
+    gateway.register_provider(provider);
+    gateway.set_context_supplier(service->context_supplier());
+
+    MiraRuntime runtime;
+    take(runtime.initialize(), "initialize runtime");
+    InteractionCoordinator coordinator({}, runtime, executor);
+    coordinator.set_event_store(events, runtime_id);
+    coordinator.set_recovery_stores(memory_config.artifacts, checkpoints);
+    coordinator.set_environment_provider([]() -> Result<std::shared_ptr<IEnvironment>> {
+        return std::shared_ptr<IEnvironment>{
+            std::make_shared<adapters::simulator::SimulatorEnvironment>()};
+    });
+    std::exception_ptr error;
+    try {
+        take(coordinator.set_memory_service(service), "bind memory service");
+        take(coordinator.initialize(), "initialize coordinator");
+        chat(executor, runtime, coordinator, *service, gateway, *profile, principal, events,
+             runtime_id);
+    } catch (...) {
+        error = std::current_exception();
+    }
+    const auto closed_coordinator = coordinator.close();
+    const auto closed_service = service->close();
+    const auto shutdown = runtime.request_shutdown();
+    const bool shutdown_settled = shutdown && shutdown.value().outcome(10s);
+    const auto finished = runtime.finish_shutdown();
+    const auto closed_checkpoints = checkpoints->close();
+    const auto closed_memory = memory->close();
+    transport->shutdown();
+    take(closed_coordinator, "close coordinator");
+    take(closed_service, "close memory agent");
+    require(shutdown_settled && finished.clean, "runtime shutdown did not finish");
+    take(closed_checkpoints, "close checkpoint database");
+    take(closed_memory, "close memory database");
+    if (error)
+        std::rethrow_exception(error);
+}
+} // namespace
+
+int main(int argc, char **argv) {
+    if (argc != 2) {
+        std::cerr << "Usage: mira_memory_chat PRIVATE_DATA_DIRECTORY\n";
+        return 2;
+    }
+    kairo::Executor executor;
+    kairo::ExecutorConfig config;
+    config.min_threads = 4;
+    config.max_threads = 4;
+    if (!executor.initialize(config))
+        return 1;
+    int code = 0;
+    try {
+        const std::filesystem::path root(argv[1]);
+        require(std::filesystem::is_directory(root), "create a private data directory first");
+        run(executor, root);
+    } catch (const std::exception &error) {
+        std::cerr << "memory chat: " << error.what() << '\n';
+        code = 1;
+    }
+    (void)executor.shutdown(true);
+    return code;
+}

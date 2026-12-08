@@ -45,7 +45,7 @@
     {
       "id": "examples",
       "roots": ["examples"],
-      "requires": ["core", "workflow", "state_store", "kairo", "simulator_adapter"]
+      "requires": ["core", "workflow", "state_store", "kairo", "simulator_adapter", "net_transport"]
     },
     {
       "id": "tests",
