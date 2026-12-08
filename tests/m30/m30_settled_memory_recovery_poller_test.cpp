@@ -1,3 +1,4 @@
+#include "m30_goal_loop_support.hpp"
 #include "m30_support.hpp"
 #include "m7/tr2_wiring_support.hpp"
 #include "support/harness_support.hpp"
@@ -138,9 +139,14 @@ int recovers_record_skill_world_and_commitments_on_one_host() {
     std::atomic<bool> world_allowed{false};
     std::atomic<bool> skill_written{false};
     std::optional<MemoryId> skill_record;
+    std::atomic<bool> record_allowed{true};
     const SettledRecordRecoveryConfig record{
         .owner = principal,
-        .authorize = [&](const OperationContext &) { return std::optional{principal}; },
+        .authorize = [&](const OperationContext &) -> std::optional<PrincipalContext> {
+            if (record_allowed)
+                return principal;
+            return std::nullopt;
+        },
         .options = {.interval = 10ms}};
     const SkillHintHostRecoveryConfig skill{
         .authorize =
@@ -187,10 +193,12 @@ int recovers_record_skill_world_and_commitments_on_one_host() {
     const GoalOwner goal_owner{principal.tenant_id, principal.user_id};
     SqliteGoalStoreOptions goal_options;
     goal_options.path = storage.root / "goals.db";
-    auto goals = SqliteGoalStore::open(storage.executor, goal_options);
-    MIRA_CHECK(goals);
+    auto opened_goals = SqliteGoalStore::open(storage.executor, goal_options);
+    MIRA_CHECK(opened_goals);
+    auto goals = std::shared_ptr<SqliteGoalStore>{std::move(opened_goals).value()};
     auto profile = std::make_shared<const ModelProfile>(
         make_profile(ProtocolDialect::OpenAIResponsesV1, "https://recovery.test"));
+    constexpr auto quote = "I will check the network now";
     std::atomic<bool> commitment_allowed{false};
     std::atomic<unsigned> classifications{0};
     GoalCommitmentModelConfig model;
@@ -201,7 +209,7 @@ int recovers_record_skill_world_and_commitments_on_one_host() {
         return std::unique_ptr<IModelProvider>{std::make_unique<RecordingProvider>(
             profile,
             std::vector{text_response(
-                R"({"one_time":[{"quote":"I will check the network in two hours","due":{"utc":"","after_seconds":7200}}],"recurring":[]})")})};
+                R"({"one_time":[{"quote":"I will check the network now","due":{"utc":"","after_seconds":0}}],"recurring":[]})")})};
     };
     const GoalCommitmentHostRecoveryConfig commitment{
         .binding = {{}, goal_owner},
@@ -218,7 +226,7 @@ int recovers_record_skill_world_and_commitments_on_one_host() {
                            GoalCommitmentHostRecoveryConfig commitment_config) {
         return DurableMemoryRecoveryHost::start(
             storage.executor, host.coordinator, workflow, *storage.events, *storage.memory, skills,
-            *goals.value(), {record, skill, std::move(world_config), std::move(commitment_config)});
+            *goals, {record, skill, std::move(world_config), std::move(commitment_config)});
     };
     auto invalid_world = world;
     invalid_world.session = {};
@@ -235,8 +243,69 @@ int recovers_record_skill_world_and_commitments_on_one_host() {
     MIRA_CHECK(!rejected_commitment &&
                rejected_commitment.error().code == ErrorCode::InvalidArgument &&
                storage.executor.get_timer_status_summary().pending_count == pending);
-    auto recovery = start(discovered_world, commitment);
-    MIRA_CHECK(recovery);
+    auto simulator = std::make_shared<adapters::simulator::SimulatorEnvironment>();
+    const auto autonomous = host.runtime.open_session(simulator, {principal});
+    MIRA_CHECK(autonomous && autonomous.value().command.outcome(3s));
+    const auto dispatch_session = autonomous.value().id;
+    MIRA_CHECK(dispatch_session != session);
+    std::atomic<bool> dispatch_allowed{false};
+    CoordinatedGoalDispatchOptions dispatch_options;
+    dispatch_options.interval = 10ms;
+    dispatch_options.start_task = [&](std::string_view title,
+                                      const OperationContext &context) -> Result<bool> {
+        const auto invalid = [](const char *message) {
+            return interaction_error(ErrorCode::InvalidState, InteractionDomainCode::Unknown,
+                                     message);
+        };
+        const auto page = goals->list({goal_owner, {}, 4, {}});
+        if (!page || page.value().records.size() != 1 || title != quote)
+            return invalid("fixture did not dispatch the recorded commitment");
+        const auto receipt = goals->read_dispatch(page.value().records.front().key);
+        const auto snapshot = host.runtime.task_snapshot(context.task);
+        if (!receipt || !receipt.value() || !receipt.value()->submission ||
+            receipt.value()->key.operation != context.operation ||
+            receipt.value()->submission->task != context.task ||
+            receipt.value()->submission->session != dispatch_session || context.task == task ||
+            !snapshot || context.session != dispatch_session ||
+            context.task_epoch != snapshot.value().epoch)
+            return invalid("fixture launched without the expected durable dispatch receipt");
+        const auto executed = run_goal_loop(storage.executor, simulator, storage.events,
+                                            storage.runtime, snapshot.value(), title, context);
+        if (!executed)
+            return executed.error();
+        const auto completed = host.runtime.complete_task(context.task, {TaskState::Completed, {}});
+        if (!completed)
+            return completed.error();
+        const auto outcome = completed.value().outcome(3s);
+        if (!outcome)
+            return outcome.error();
+        return true;
+    };
+    const DurableGoalDispatchConfig dispatch{
+        .runtime = host.runtime,
+        .session = dispatch_session,
+        .authorize = [&](const OperationContext &) -> Result<PrincipalContext> {
+            if (dispatch_allowed)
+                return PrincipalContext{principal};
+            return interaction_error(ErrorCode::PermissionDenied,
+                                     InteractionDomainCode::PermissionDenied,
+                                     "fixture withheld standing dispatch authorization");
+        },
+        .options = std::move(dispatch_options)};
+    const auto start_with_dispatch = [&](GoalCommitmentHostRecoveryConfig commitment_config,
+                                         DurableGoalDispatchConfig dispatch_config) {
+        return DurableMemoryRecoveryHost::start_with_dispatch(
+            storage.executor, host.coordinator, workflow, storage.events, *storage.memory, skills,
+            goals, {record, skill, discovered_world, std::move(commitment_config)},
+            std::move(dispatch_config));
+    };
+    auto invalid_dispatch = dispatch;
+    invalid_dispatch.session = {};
+    const auto rejected_dispatch = start_with_dispatch(commitment, std::move(invalid_dispatch));
+    MIRA_CHECK(!rejected_dispatch && rejected_dispatch.error().code == ErrorCode::InvalidArgument &&
+               storage.executor.get_timer_status_summary().pending_count == pending);
+    auto recovery = start_with_dispatch(commitment, dispatch);
+    MIRA_CHECK(recovery && recovery.value()->status().dispatch);
 
     auto operation = make_control_context();
     operation.session = session;
@@ -246,7 +315,6 @@ int recovers_record_skill_world_and_commitments_on_one_host() {
     ModelRouter router;
     router.register_profile(profile);
     ModelGateway gateway(storage.executor, router, nullptr, PriceTable{});
-    constexpr auto quote = "I will check the network in two hours";
     gateway.register_provider(std::make_shared<RecordingProvider>(
         profile, std::vector{text_response(std::string(quote) + '.')}));
     ConversationLoop conversation(gateway);
@@ -320,42 +388,72 @@ int recovers_record_skill_world_and_commitments_on_one_host() {
         return found && found.value().record &&
                found.value().record->provenance == std::vector{written.value().event_id};
     }));
-    const auto denied_goals = goals.value()->list({goal_owner, {}, 4, {}});
+    const auto denied_goals = goals->list({goal_owner, {}, 4, {}});
     MIRA_CHECK(denied_goals && denied_goals.value().records.empty() && classifications == 0);
     commitment_allowed = true;
-    const auto read_goals = [&] { return goals.value()->list({goal_owner, {}, 4, {}}); };
+    const auto read_goals = [&] { return goals->list({goal_owner, {}, 4, {}}); };
     MIRA_CHECK(wait_until(storage.executor, [&] {
         const auto page = read_goals();
-        return page && page.value().records.size() == 1;
+        const auto state = recovery.value()->status().dispatch;
+        return page && page.value().records.size() == 1 && state->last_error &&
+               state->last_error->code == ErrorCode::PermissionDenied;
     }));
+    const auto key = read_goals().value().records.front().key;
+    const auto undispatched = goals->read_dispatch(key);
+    MIRA_CHECK(undispatched && !undispatched.value() && simulator->executed_inputs().empty());
+    // Record recovery has completed. Wait for its next authorization check
+    // before enabling task admission, which uses the same coordinator lock.
+    record_allowed = false;
+    MIRA_CHECK(wait_until(storage.executor, [&] {
+        return recovery.value()->status().memory.record.authorization_unavailable > 0;
+    }));
+    dispatch_allowed = true;
+    const bool fulfilled = wait_until(
+        storage.executor, [&] { return recovery.value()->status().dispatch->fulfilled == 1; });
+    if (!fulfilled) {
+        const auto state = recovery.value()->status().dispatch;
+        if (state->last_error)
+            std::cerr << state->last_error->safe_message << '\n';
+    }
+    MIRA_CHECK(fulfilled);
     MIRA_CHECK(recovery.value()->close());
     const auto status = recovery.value()->status();
     MIRA_CHECK(!status.memory.record.running && !status.memory.skill.running &&
-               !status.memory.world.running && !status.commitment.running);
+               !status.memory.world.running && !status.commitment.running && status.dispatch &&
+               !status.dispatch->running && status.dispatch->submitted == 1 &&
+               status.dispatch->started == 1 && status.dispatch->fulfilled == 1);
+    MIRA_CHECK(simulator->executed_inputs().size() == 1);
     MIRA_CHECK(recovery.value()->close());
     const auto committed_goals = read_goals();
     MIRA_CHECK(committed_goals && committed_goals.value().records.size() == 1 &&
                classifications == 1);
     const auto &goal = committed_goals.value().records.front();
     MIRA_CHECK(goal.definition && goal.definition->title == quote &&
-               goal.definition->due_at == goal.definition->created_at + 2h);
+               goal.definition->due_at == goal.definition->created_at &&
+               goal.state == GoalState::Fulfilled);
     recovery.value().reset();
-    MIRA_CHECK(goals.value()->close());
-    goals.value().reset();
-    goals = SqliteGoalStore::open(storage.executor, goal_options);
-    MIRA_CHECK(goals);
+    MIRA_CHECK(goals->close());
+    goals.reset();
+    opened_goals = SqliteGoalStore::open(storage.executor, goal_options);
+    MIRA_CHECK(opened_goals);
+    goals = std::move(opened_goals).value();
     std::atomic<bool> revisited{false};
     auto resumed_commitment = commitment;
     resumed_commitment.observe = [&](const Result<GoalCommitmentPage> &page) {
         if (page && page.value().committed_through > 0 && page.value().goals.empty())
             revisited = true;
     };
-    auto reopened = start(discovered_world, std::move(resumed_commitment));
-    MIRA_CHECK(reopened && wait_until(storage.executor, [&] { return revisited.load(); }));
-    MIRA_CHECK(reopened.value()->close() && classifications == 1);
+    auto reopened = start_with_dispatch(std::move(resumed_commitment), dispatch);
+    MIRA_CHECK(reopened && wait_until(storage.executor, [&] {
+                   return revisited.load() && reopened.value()->status().dispatch->scans > 0;
+               }));
+    MIRA_CHECK(reopened.value()->close() && classifications == 1 &&
+               reopened.value()->status().dispatch->submitted == 0 &&
+               simulator->executed_inputs().size() == 1);
     const auto resumed_goals = read_goals();
     MIRA_CHECK(resumed_goals && resumed_goals.value().records.size() == 1 &&
-               resumed_goals.value().records.front().key == goal.key);
+               resumed_goals.value().records.front().key == goal.key &&
+               resumed_goals.value().records.front().state == GoalState::Fulfilled);
     MIRA_CHECK(skill_record);
     const auto persisted_hint = storage.memory->get(*skill_record, scope);
     MIRA_CHECK(persisted_hint && persisted_hint.value());

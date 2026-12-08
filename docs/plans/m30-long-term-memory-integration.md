@@ -230,6 +230,7 @@ mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](main
 - [ ] `M30-09` 按 DEC-156 接通同 scope 删除后的新世代。旧来源、摘要、审批和在途结果继续受已有擦除屏障阻断，新明确输入可重新接纳。与 M31 联验屏障保留与回收。
 - [ ] `M30-36` 补齐社交域自动认知闭环。待接通生产来源适配器的消息记录、跨平台账号同一性和反证纠正，并验证有证据的身份、画像与关系召回。分别记录发言者、被指对象与行动者 Mira。宿主已有 M30-35/40～42 与 DEC-159～161 的账号、归因和候选接口，主动社会行为由 M37-05 验收。
 - [ ] `M30-37` 把持久到期派发接到生产协调层。在常驻有效授权下，已承诺目标自动进入 Mira 的执行评估，无需逐次确认，并处理完成证据写入前进程丢失时的执行恢复。已有 M30-43～52 的扫描、持久派发与兑现，M37-03 接管实验入口的承诺接纳证据，M33 消费派发路径。
+      [DEC-247](../decisions/DEC-247-dispatch-due-commitments-from-memory-host.md) 在参考宿主中连通对话入库、派发执行及兑现，见[到期承诺联验](m30-memory-acceptance.md#history-durable-memory-host-dispatch)。
       [DEC-229](../decisions/DEC-229-coordinated-goal-dispatch.md) 接通一次性目标的协调层准入和兑现，
       见[参考宿主验收](m30-memory-acceptance.md#history-coordinated-goal-dispatch)。
       [DEC-230](../decisions/DEC-230-coordinated-recurring-goal-dispatch.md) 接通重复计划的准入、
@@ -308,6 +309,7 @@ mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](main
       在宿主提供时区快照时接通终答本地日历计划，见[日历承诺验收](m30-memory-acceptance.md#history-local-calendar-commitments)。
       [DEC-246](../decisions/DEC-246-compose-durable-memory-recovery-host.md)
       将对话承诺纳入持久记忆宿主装配，见[四条恢复路径联验](m30-memory-acceptance.md#history-durable-memory-host-four-paths)。
+      参考宿主可启用 M30-37 的到期派发，见[入库、执行与兑现联验](m30-memory-acceptance.md#history-durable-memory-host-dispatch)。
       生产宿主接线、周期派发背压及六类持久触发按验收矩阵推进。
 
 ### 5.2 已完成实施增量

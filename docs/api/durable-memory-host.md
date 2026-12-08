@@ -48,6 +48,27 @@ if (auto closed = recovery.value()->close(); !closed)
 装配失败会回收已启动的消费者。关闭先尝试排空承诺消费者，再尝试排空其他路径。即使关闭超时，
 宿主也须保留依赖并重试，直至全部排空。见 [DEC-246](../decisions/DEC-246-compose-durable-memory-recovery-host.md)。
 
+### 启用到期任务派发
+
+`start_with_dispatch` 为同一宿主启用协调层派发。宿主持有并传入共享的事件库和目标库，将同一事件库
+配置给协调器。派发范围取自 `config.commitment.binding.owner`。宿主绑定已打开的自主会话，指定
+当前常驻授权的提供器，以及接收任务的启动回调。来源会话与执行会话可分别配置。
+
+```cpp
+auto recovery = DurableMemoryRecoveryHost::start_with_dispatch(
+    executor, coordinator, workflow, events, *memory_store, skills, goals,
+    std::move(recovery_config),
+    {.runtime = runtime,
+     .session = autonomous_session,
+     .authorize = current_dispatch_principal,
+     .options = {.start_task = launch_admitted_task}});
+```
+
+启动回调在派发回执持久化后收到任务及其世代，负责执行并发布完成证据。`status().dispatch` 提供
+派发的扫描、提交、启动、兑现和错误状态。只启用恢复时该字段为空。派发关闭等待执行中的扫描回调
+协作退出，`close(timeout_per_path)` 的超时预算适用于四条恢复路径。宿主的 `close` 依次关闭派发及恢复，
+外部 owner 在全部排空后释放依赖。见 [DEC-247](../decisions/DEC-247-dispatch-due-commitments-from-memory-host.md)。
+
 ### 装配三条周期恢复路径
 
 宿主可通过 `memory_recovery_host.hpp` 启动结算 Record、技能提示和世界事实的周期恢复。

@@ -1354,6 +1354,42 @@ Linux Debug 全量 **232/232** 通过，包含从安装包链接 `Mira::memory_h
 | 生产宿主默认触发、真实 Provider 与六类路由 | Mira Maintainers 和宿主集成者在配置实际目录、授权和模型后，用真实交互与跨进程场景联验 |
 | Windows、Android 与 sanitizer 矩阵 | Mira Maintainers 在对应环境按第 3 节补跑 |
 
+<a id="history-durable-memory-host-dispatch"></a>
+
+### 2026-12-08 持久记忆宿主派发对话承诺并写回兑现
+
+以 `5a5c091` 加本增量验证 M30-37 和 M30-38。脚本 Provider 生成普通终答，承诺消费者按来源授权
+将原文中的立即到期承诺写入目标库。派发授权缺失时没有产生派发回执或平台输入。授予常驻权限后，
+独立的自主会话在派发回执持久化后接收任务，执行一次模拟器输入，重新观察并发布完成证据，随后扫描
+将原目标标记为已兑现。关闭并重开目标库及组合宿主后，目标保留同一身份和终态，输入仍为一次。
+启动配置无效时核对已启动计时器回收。依据
+[DEC-247](../decisions/DEC-247-dispatch-due-commitments-from-memory-host.md)。
+
+```bash
+cmake --build build/debug -j 8
+ctest --test-dir build/debug -j 8 --output-on-failure
+ctest --test-dir build/debug --output-on-failure --repeat until-fail:5 \
+  -R '^mira_m30_(settled_memory_recovery_poller_test|coordinated_goal_dispatch_test|goal_dispatch_poller_test|goal_commitment_model_test|goal_commitment_consumer_test)$'
+clang-tidy -p build/debug --warnings-as-errors='*' \
+  src/host/durable_memory_recovery_host.cpp tests/m30/m30_settled_memory_recovery_poller_test.cpp
+cmake --build build/debug --target format-check docs-check sbom-check \
+  platform-boundary-check architecture-check
+git diff --check
+```
+
+Linux Debug 全量通过 **232/232**。五项定向测试各连续通过 **5/5**。改动编译单元通过严格
+clang-tidy，格式、文档、SBOM、平台边界、架构及差异检查均通过。日志位于
+`/tmp/mira-m30-durable-dispatch-*.log`。
+
+本用例在 Record 已完成投影并暂停后授予派发权限。初次重复测试观察到 Record 扫描占用协调器时，
+已准备的派发可能因准入繁忙而停在待对账状态。现有派发器保留该状态，供后续对账。
+
+| 待验证 | 负责人及补跑条件 |
+| --- | --- |
+| Record 扫描和到期准入竞争 | Mira Maintainers 在 M30-37 补齐明确未准入的重试语义后，验证两路同时授权及持续负载下的准入与无重复执行 |
+| 生产宿主、真实模型与跨进程执行 | Mira Maintainers 和宿主集成者在接通真实授权、模型、存储和环境后，按第 3 节联验派发、兑现和进程恢复 |
+| Windows、Android 与 sanitizer 矩阵 | Mira Maintainers 在对应环境按第 3 节补跑 |
+
 <a id="history-local-calendar-commitments"></a>
 
 ### 2026-12-08 从普通终答入库本地日历计划

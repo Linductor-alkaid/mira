@@ -171,6 +171,11 @@ M30-22 以独立环境和应用 scope 保存世界观察。实体和属性在精
 复用目标库回执和原会话游标。来源授权不影响其他恢复路径的进度。见
 [DEC-246](../decisions/DEC-246-compose-durable-memory-recovery-host.md)。
 
+参考宿主可显式启用到期派发。承诺消费者和派发器共享目标归属、目标库、事件库和 Executor。
+协调层使用独立的常驻授权，在持久登记后向宿主交付任务，后续扫描按可信完成证据结算。
+装配顺序为先启动恢复，再启动派发。关闭按相反顺序排空。见
+[DEC-247](../decisions/DEC-247-dispatch-due-commitments-from-memory-host.md)。
+
 世界事实发布器按来源范围和事实键维护持久会话目录。宿主可通过目录发现来自旧 Runtime 的
 会话。目录按会话分页，事实消费继续按来源 Runtime、会话和目标映射保存进度。
 见 [DEC-240](../decisions/DEC-240-discover-world-fact-source-sessions.md)。

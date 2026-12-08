@@ -28,13 +28,45 @@ DurableMemoryRecoveryHost::start(kairo::Executor &executor, InteractionCoordinat
         new DurableMemoryRecoveryHost(std::move(memory).value(), std::move(commitment).value())};
 }
 
+Result<std::unique_ptr<DurableMemoryRecoveryHost>> DurableMemoryRecoveryHost::start_with_dispatch(
+    kairo::Executor &executor, InteractionCoordinator &coordinator, WorkflowRuntime &workflow,
+    std::shared_ptr<IEventStore> events, IMemory &world_memory,
+    const SkillPublicationRegistry &skills, std::shared_ptr<SqliteGoalStore> goals,
+    DurableMemoryRecoveryConfig config, DurableGoalDispatchConfig dispatch) {
+    if (!events || !goals || !dispatch.options.start_task) {
+        Error error;
+        error.code = ErrorCode::InvalidArgument;
+        error.domain = "mira.durable_memory_recovery_host";
+        error.safe_message = "durable goal dispatch needs stores and a task starter";
+        return error;
+    }
+    const auto owner = config.commitment.binding.owner;
+    auto recovery = start(executor, coordinator, workflow, *events, world_memory, skills, *goals,
+                          std::move(config));
+    if (!recovery)
+        return recovery.error();
+    auto poller = start_coordinated_goal_dispatch(
+        executor, goals, owner, dispatch.runtime, coordinator, dispatch.session, events,
+        std::move(dispatch.authorize), std::move(dispatch.options));
+    if (!poller)
+        return poller.error(); // Recovery consumers drain before the store parameters are released.
+    recovery.value()->events_ = std::move(events);
+    recovery.value()->goals_ = std::move(goals);
+    recovery.value()->dispatch_ = std::move(poller).value();
+    return recovery;
+}
+
 DurableMemoryRecoveryStatus DurableMemoryRecoveryHost::status() const {
-    return {memory_->status(), commitment_->status()};
+    return {memory_->status(), commitment_->status(),
+            dispatch_ ? std::optional{dispatch_->status()} : std::nullopt};
 }
 
 Result<void> DurableMemoryRecoveryHost::close(std::chrono::milliseconds timeout_per_path) {
+    const auto dispatch = dispatch_ ? dispatch_->close() : Result<void>{};
     const auto commitment = commitment_->close(timeout_per_path);
     auto memory = memory_->close(timeout_per_path);
+    if (!dispatch)
+        return dispatch.error();
     if (!commitment)
         return commitment.error();
     return memory;
