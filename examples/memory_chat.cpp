@@ -155,7 +155,16 @@ void review_preference(kairo::Executor &executor, InteractionCoordinator &coordi
                  })
                  .get(),
              "submit preference");
-    std::cout << "Save preference " << proposal.statement << "? [y/N] " << std::flush;
+    if (proposal.state == PreferenceProposalState::NoChange) {
+        std::cerr << "preference unchanged\n";
+        return;
+    }
+    if (proposal.previous)
+        std::cout << "Replace preference " << proposal.previous->statement << " (version "
+                  << proposal.previous->version << ") with " << proposal.statement;
+    else
+        std::cout << "Save preference " << proposal.statement;
+    std::cout << "? [y/N] " << std::flush;
     std::string reply;
     const bool approve = std::getline(std::cin, reply) && reply == "y";
     auto review_context = context;
@@ -173,6 +182,8 @@ void review_preference(kairo::Executor &executor, InteractionCoordinator &coordi
     if (reviewed.applied)
         std::cerr << "preference record=" << reviewed.applied->record.to_string()
                   << " version=" << reviewed.applied->new_version << '\n';
+    else if (reviewed.state == PreferenceProposalState::Rejected)
+        std::cerr << "preference rejected\n";
 }
 
 SessionSequence advance_conversation(SqliteConversationIndex &index, const IEventStore &events,
@@ -184,6 +195,77 @@ SessionSequence advance_conversation(SqliteConversationIndex &index, const IEven
                         "advance conversation index");
     } while (progress.through < progress.snapshot_through);
     return progress.through;
+}
+
+void settle_task(MiraRuntime &runtime, TaskId task, TaskState terminal) {
+    auto completion = take(runtime.complete_task(task, {terminal, std::nullopt}), "complete task");
+    const auto outcome = take(completion.outcome(10s), "wait for task completion");
+    require(outcome.status == SettlementStatus::Applied && outcome.task &&
+                outcome.task->state == terminal,
+            "runtime did not settle task");
+}
+
+void forget_preference(kairo::Executor &executor, MiraRuntime &runtime,
+                       InteractionCoordinator &coordinator, MemoryAgentService &memory,
+                       const PrincipalContext &principal, SessionId session, std::string key) {
+    constexpr auto goal = "Erase a user preference";
+    const auto work = take(runtime.submit_task(session, {goal, {}}), "open data management task");
+    require(take(work.command.outcome(10s), "wait for data management task").status ==
+                SettlementStatus::Applied,
+            "runtime did not open the data management task");
+    const auto task = take(runtime.task_snapshot(work.id), "read data management task");
+    MemoryWorkBinding binding;
+    binding.principal = principal;
+    binding.work = {task.id, session, task.epoch, goal, {}};
+    binding.scopes = {memory_user_scope(principal)};
+    binding.environment_epoch = task.environment_epoch;
+    binding.request_current = [&runtime, task] {
+        const auto current = runtime.task_snapshot(task.id);
+        return current && current.value().epoch == task.epoch &&
+               !is_terminal(current.value().state);
+    };
+    take(memory.bind(std::move(binding)), "bind data management task");
+    auto context = make_control_context();
+    context.task = task.id;
+    context.session = session;
+    context.task_epoch = task.epoch;
+    context.deadline = std::chrono::steady_clock::now() + 30s;
+    const auto erase = [&] {
+        const auto target =
+            take(coordinator.resolve_memory_target(
+                     principal, {MemoryScopeKind::User, MemoryKind::Preference, key}, context),
+                 "resolve preference to erase");
+        if (!target) {
+            std::cout << "preference-erasure status=not-found\n";
+            return;
+        }
+        const MemoryForgetRequest request{OperationId::generate(), MemoryScopeKind::User,
+                                          target->record, target->version};
+        std::cout << "preference-erasure operation=" << request.operation.to_string()
+                  << " record=" << request.record.to_string()
+                  << " version=" << request.expected_version << std::flush;
+        const auto receipt = coordinator.submit_forget_intent(principal, request, context);
+        if (!receipt) {
+            std::cout << " status=failed\n";
+            take(Result<void>{receipt.error()}, "erase preference");
+        }
+        const auto &erasure = receipt.value().erasure;
+        std::cout << " status=" << erasure_status_name(erasure.status)
+                  << " records=" << erasure.counts.records_removed
+                  << " versions=" << erasure.counts.versions_removed << '\n';
+        require(erasure.status == ErasureStatus::Complete, "preference erasure is pending");
+    };
+    std::exception_ptr failure;
+    try {
+        executor.submit_auto(erase).get();
+    } catch (...) {
+        failure = std::current_exception();
+    }
+    settle_task(runtime, task.id, failure ? TaskState::Failed : TaskState::Completed);
+    take(memory.retire(task.id), "retire data management task");
+    take(memory.release_work(task.id), "release data management task");
+    if (failure)
+        std::rethrow_exception(failure);
 }
 
 void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinator &coordinator,
@@ -292,12 +374,7 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
         if (terminal == TaskState::Completed)
             review_preference(executor, coordinator, memory, principal, input, message, context);
         take(coordinator.unregister_sink(task), "unregister conversation sink");
-        auto completion =
-            take(runtime.complete_task(task, {terminal, std::nullopt}), "complete task");
-        const auto outcome = take(completion.outcome(10s), "wait for task completion");
-        require(outcome.status == SettlementStatus::Applied && outcome.task &&
-                    outcome.task->state == terminal,
-                "runtime did not settle task");
+        settle_task(runtime, task, terminal);
         take(coordinator.record_settlement(input.input_id, terminal), "record settlement");
         const auto recorded = await_memory(coordinator, principal, task, MemoryAgentMode::Record);
         context.deadline = std::chrono::steady_clock::now() + 30s;
@@ -316,33 +393,10 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
     }
 }
 
-void run(kairo::Executor &executor, const std::filesystem::path &root, bool start_new) {
-    const auto principal = local_principal(root);
-    const auto runtime_id = RuntimeId::generate();
-    auto events = std::make_shared<FileEventStore>(root / "events");
-    require(take(events->recover({}), "recover events").status == RecoveryStatus::Clean,
-            "event store recovery requires attention");
-    SqliteMemoryStoreOptions options;
-    options.path = root / "memory.db";
-    auto memory = std::shared_ptr<SqliteMemoryStore>{
-        take(SqliteMemoryStore::open(executor, options), "open memory database")};
-    auto checkpoints = std::shared_ptr<SqliteCheckpointStore>{
-        take(SqliteCheckpointStore::open(executor, {.path = root / "checkpoints.db"}),
-             "open checkpoints")};
-    SqliteConversationIndexOptions index_options;
-    index_options.path = root / "conversation.db";
-    auto index = std::shared_ptr<SqliteConversationIndex>{
-        take(SqliteConversationIndex::open(executor, index_options), "open conversation index")};
-    MemoryAgentConfig memory_config;
-    memory_config.conversation_index = index;
-    memory_config.durable_record_pages = true;
-    memory_config.recall_groups = {
-        {{MemoryKind::Preference}, 4, 4096, true},
-        {{MemoryKind::Episode}, 4, 4096},
-    };
-    memory_config.artifacts = std::make_shared<FileArtifactStore>(root / "artifacts");
-    auto service = std::make_shared<MemoryAgentService>(executor, memory, events, runtime_id,
-                                                        MemoryAgentProcessor{}, memory_config);
+void run_dialog(kairo::Executor &executor, MiraRuntime &runtime,
+                InteractionCoordinator &coordinator, MemoryAgentService &service,
+                SqliteConversationIndex &index, const PrincipalContext &principal,
+                const std::shared_ptr<FileEventStore> &events, RuntimeId runtime_id) {
     auto profile = std::make_shared<ModelProfile>();
     profile->id = ModelProfileId::generate();
     profile->display_name = "Mira Memory Chat";
@@ -380,7 +434,38 @@ void run(kairo::Executor &executor, const std::filesystem::path &root, bool star
     router.register_profile(profile);
     ModelGateway gateway(executor, router, nullptr, PriceTable{});
     gateway.register_provider(provider);
+    chat(executor, runtime, coordinator, service, index, gateway, *profile, principal, events,
+         runtime_id);
+}
 
+void run(kairo::Executor &executor, const std::filesystem::path &root, bool start_new,
+         const std::optional<std::string> &forget_key) {
+    const auto principal = local_principal(root);
+    const auto runtime_id = RuntimeId::generate();
+    auto events = std::make_shared<FileEventStore>(root / "events");
+    require(take(events->recover({}), "recover events").status == RecoveryStatus::Clean,
+            "event store recovery requires attention");
+    SqliteMemoryStoreOptions options;
+    options.path = root / "memory.db";
+    auto memory = std::shared_ptr<SqliteMemoryStore>{
+        take(SqliteMemoryStore::open(executor, options), "open memory database")};
+    auto checkpoints = std::shared_ptr<SqliteCheckpointStore>{
+        take(SqliteCheckpointStore::open(executor, {.path = root / "checkpoints.db"}),
+             "open checkpoints")};
+    SqliteConversationIndexOptions index_options;
+    index_options.path = root / "conversation.db";
+    auto index = std::shared_ptr<SqliteConversationIndex>{
+        take(SqliteConversationIndex::open(executor, index_options), "open conversation index")};
+    MemoryAgentConfig memory_config;
+    memory_config.conversation_index = index;
+    memory_config.durable_record_pages = true;
+    memory_config.recall_groups = {
+        {{MemoryKind::Preference}, 4, 4096, true},
+        {{MemoryKind::Episode}, 4, 4096},
+    };
+    memory_config.artifacts = std::make_shared<FileArtifactStore>(root / "artifacts");
+    auto service = std::make_shared<MemoryAgentService>(executor, memory, events, runtime_id,
+                                                        MemoryAgentProcessor{}, memory_config);
     MiraRuntime runtime;
     take(runtime.initialize(), "initialize runtime");
     InteractionCoordinator coordinator({}, runtime, executor);
@@ -400,8 +485,12 @@ void run(kairo::Executor &executor, const std::filesystem::path &root, bool star
         coordinator.set_new_task_session_provider(
             [session](const PrincipalContext &) { return std::optional{session}; });
         take(coordinator.initialize(), "initialize coordinator");
-        chat(executor, runtime, coordinator, *service, *index, gateway, *profile, principal, events,
-             runtime_id);
+        if (forget_key)
+            forget_preference(executor, runtime, coordinator, *service, principal, session,
+                              *forget_key);
+        else
+            run_dialog(executor, runtime, coordinator, *service, *index, principal, events,
+                       runtime_id);
     } catch (...) {
         error = std::current_exception();
     }
@@ -413,7 +502,6 @@ void run(kairo::Executor &executor, const std::filesystem::path &root, bool star
     const auto closed_index = index->close();
     const auto closed_checkpoints = checkpoints->close();
     const auto closed_memory = memory->close();
-    transport->shutdown();
     take(closed_coordinator, "close coordinator");
     take(closed_service, "close memory agent");
     require(shutdown_settled && finished.clean, "runtime shutdown did not finish");
@@ -427,8 +515,12 @@ void run(kairo::Executor &executor, const std::filesystem::path &root, bool star
 
 int main(int argc, char **argv) {
     const bool start_new = argc == 3 && std::string_view(argv[2]) == "--new-session";
-    if (argc != 2 && !start_new) {
-        std::cerr << "Usage: mira_memory_chat PRIVATE_DATA_DIRECTORY [--new-session]\n";
+    std::optional<std::string> forget_key;
+    if (argc == 4 && std::string_view(argv[2]) == "--forget-preference" && argv[3][0] != '\0')
+        forget_key = argv[3];
+    if (argc != 2 && !start_new && !forget_key) {
+        std::cerr << "Usage: mira_memory_chat PRIVATE_DATA_DIRECTORY "
+                     "[--new-session | --forget-preference KEY]\n";
         return 2;
     }
     kairo::Executor executor;
@@ -441,7 +533,7 @@ int main(int argc, char **argv) {
     try {
         const std::filesystem::path root(argv[1]);
         require(std::filesystem::is_directory(root), "create a private data directory first");
-        run(executor, root, start_new);
+        run(executor, root, start_new, forget_key);
     } catch (const std::exception &error) {
         std::cerr << "memory chat: " << error.what() << '\n';
         code = 1;

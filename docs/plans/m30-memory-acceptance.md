@@ -165,6 +165,30 @@ Linux Debug 全量测试通过 233/233，其中包含 43 项 M30 测试。文档
 M30-38 继续由 Mira Maintainers 和 Mirage 集成者负责目标宿主复验。补跑需要更新 Mira 依赖，
 将 Mirage 当前会话归属和默认对话入口接到同一持久链路，并执行一个有观察和验证结果的设备任务。
 
+<a id="memory-chat-preference-controls"></a>
+
+### 2026-12-08 命令行宿主偏好纠正和精确擦除
+
+在 Linux Debug 上用 [`mira_memory_chat`](../api/durable-memory-host.md#运行命令行记忆宿主)
+和 HTTPS 模型 `gpt-6.1-sol` 联验。先保存 `answer.language=German`，批准纠正为 `Chinese`，
+再拒绝改为 `Spanish`。用 `--new-session` 询问三角形的定义，并请模型遵循已保存的语言偏好。
+模型用中文作答，`memory-use` 只有获准的替代记录（新 ID、版本 1）。关闭模型配置后执行
+`--forget-preference answer.language`，回执为 `Complete`，删除目标的 1 条记录和 1 个版本。
+再开新会话提出同一问题，模型用英文作答，宿主无 `memory-use` 回执。
+
+| 事件来源与触发 | 执行入口和数据流 | 消费方和可观察结果 |
+| --- | --- | --- |
+| 当前主体的对话输入被解析为对既有偏好的纠正，用户批准、拒绝或提交相同值 | `prepare_memory_intent` 和 `submit_preference_intent` 绑定当前输入及目标版本，`decide_preference` 消费宿主确认。获准的替代记录写入 SQLite User 范围，历史记录转为 `superseded` | 宿主展示旧值、版本和拟替换值，并报告审批结果。新 Session 的 Recall 与 Gateway 仅消费当前记录，回执可核对 ID 和版本 |
+| 操作者对独占数据目录执行 `--forget-preference KEY` | Runtime 打开一个绑定当前主体和 User scope 的控制 Task。Kairo 有限作业调用 `resolve_memory_target`，再将操作 ID、记录 ID 和预期版本交给 `submit_forget_intent`，并等待擦除结算 | CLI 报告状态和删除计数。后续新会话的模型请求不再携带该偏好。旧对话发言和其他历史记录按各自的保留契约处理 |
+
+回环 HTTP 进程测试核对批准、拒绝、相同值、跨用户隔离和擦除后的实际请求内容，并检查
+SQLite 替代关系、记录删除和再次擦除的 `not-found` 回执。Linux Debug 全量通过 233/233，
+其中含 43 项 M30 测试。文档、架构、平台边界和格式检查通过。
+
+M30-05 和 M30-38 继续由 Mira Maintainers 与 Mirage 集成者负责。目标宿主接通默认对话、确认
+与数据管理入口后，在其持久目录复验本节用例并执行实际设备任务。M30-09 的整范围擦除、旧材料
+重投和新输入接纳仍需独立验收，补跑使用能执行范围擦除的宿主入口及同一主体的数据目录。
+
 ### 2026-11-25 计划与证据复核
 
 以 `c0d572a` 为代码基线，在 Linux Debug 运行

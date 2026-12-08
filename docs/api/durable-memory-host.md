@@ -68,6 +68,21 @@ MIRA_MEMORY_CA_FILE='/etc/ssl/certs/ca-certificates.crt' \
 见 [DEC-261](../decisions/DEC-261-run-persistent-memory-chat.md) 和
 [DEC-262](../decisions/DEC-262-reopen-owned-conversation-sessions.md)。
 
+输入 `请纠正偏好：answer.language=英文`，宿主会显示当前值、原版本和拟替换值。输入 `y`
+批准替换。拒绝会保留当前记录。新会话只召回获准的当前记录，以 `memory-use` 回执核对记录 ID 和版本。
+
+在同一独占目录执行以下命令可擦除该键的当前 User 偏好记录。命令使用本地宿主归属和当前授权，
+可在无模型配置时运行。
+
+```sh
+build/debug/mira_memory_chat "$PWD/memory-chat-data" --forget-preference answer.language
+```
+
+`preference-erasure` 回执包含操作 ID、目标记录 ID、预期版本、状态和删除计数。找不到当前记录时
+报告 `status=not-found`。用 `--new-session` 再次发问可验证擦除后的长期召回。擦除只覆盖精确记录
+及其存储版本，历史对话和已被替代的其他记录按各自的保留契约处理。对话中的自然语言遗忘表达仍由
+Mira 处理。见 [独立数据擦除契约](memory-agent.md#宿主数据擦除与结算状态)。
+
 ### 装配持久记忆恢复宿主
 
 应用链接 `Mira::memory_host` 后，可通过 `durable_memory_recovery_host.hpp` 一起启动结算 Record、
