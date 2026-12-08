@@ -1,3 +1,4 @@
+#include "../support/memory_session_scope.hpp"
 #include "../support/verified_fact_directory.hpp"
 
 #include <mira/verified_fact.hpp>
@@ -43,9 +44,15 @@ Result<void> validate(const PublishedTaskFact &fact) {
     }
     const auto &s = fact.scope;
     if ((s.kind != MemoryScopeKind::Environment && s.kind != MemoryScopeKind::Application &&
-         s.kind != MemoryScopeKind::User) ||
+         s.kind != MemoryScopeKind::User && s.kind != MemoryScopeKind::Session) ||
         !safe_text(s.subject_id, 256) || (s.tenant_id && !safe_text(*s.tenant_id, 256))) {
         return fact_error(ErrorCode::InvalidArgument, "verified fact scope is invalid");
+    }
+    if (s.kind == MemoryScopeKind::Session) {
+        const auto tenant = s.tenant_id ? TenantId::parse(*s.tenant_id) : std::nullopt;
+        if (!tenant || tenant->is_nil() ||
+            s != memory_scope_detail::session_scope(*tenant, fact.session))
+            return fact_error(ErrorCode::InvalidArgument, "verified fact session scope disagrees");
     }
     if (c.valid_from.time_since_epoch().count() <= 0 || c.valid_until <= c.valid_from ||
         c.valid_until - c.valid_from > std::chrono::hours(24)) {

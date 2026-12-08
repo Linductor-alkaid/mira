@@ -1,3 +1,5 @@
+#include "memory_chat_file.hpp"
+
 #include <mira/adapters/net/mbedtls_tls.hpp>
 #include <mira/adapters/net/socket_transport.hpp>
 #include <mira/adapters/simulator/simulator_environment.hpp>
@@ -7,6 +9,7 @@
 #include <mira/sqlite_conversation_index.hpp>
 #include <mira/sqlite_memory_store.hpp>
 #include <mira/state_store.hpp>
+#include <mira/text_segmentation.hpp>
 
 #include <kairo/executor.hpp>
 
@@ -197,6 +200,52 @@ SessionSequence advance_conversation(SqliteConversationIndex &index, const IEven
     return progress.through;
 }
 
+std::vector<ContextItem> recall_conversation(SqliteConversationIndex &index,
+                                             const PrincipalContext &principal, SessionId session,
+                                             std::string_view message) {
+    constexpr RetrievalBudget budget{.top_k = 4, .token_budget = 2048};
+    ContextQuery query;
+    query.session = session;
+    query.scopes = {memory_session_scope(principal, session)};
+    auto recent = take(index.retrieve(query, budget), "recall recent conversation");
+    query.text = truncate_utf8(message.substr(0, message.find('\0')), 4096);
+    ContextRetrievalResult matches;
+    if (!query.text.empty())
+        matches = take(index.retrieve(query, budget), "search conversation history");
+
+    std::vector<ContextAssetId> selected;
+    std::vector<ContextItem> items;
+    std::uint64_t remaining = budget.token_budget;
+    const auto append = [&](std::vector<ContextCandidate> &candidates, std::size_t limit) {
+        for (auto &candidate : candidates) {
+            if (selected.size() == limit)
+                break;
+            if (std::ranges::find(selected, candidate.asset_id) != selected.end())
+                continue;
+            const auto cost = std::max<std::uint64_t>(16, candidate.text.size() / 4 + 8);
+            if (cost > remaining)
+                continue;
+            std::erase_if(candidate.turns, [](const auto &turn) {
+                return turn.kind == ConversationEntry::Kind::LoopOutcome;
+            });
+            if (candidate.turns.empty())
+                continue;
+            auto replay = context_items_from_candidate(candidate);
+            items.insert(items.end(), std::make_move_iterator(replay.begin()),
+                         std::make_move_iterator(replay.end()));
+            selected.push_back(candidate.asset_id);
+            remaining -= cost;
+        }
+    };
+    // Preserve recent continuity, reserve one slot for a relevant older segment,
+    // and use a fourth recent segment if there is no distinct match. Gateway
+    // orders the native replay items by their original session sequence.
+    append(recent.candidates, budget.top_k - 1);
+    append(matches.candidates, budget.top_k);
+    append(recent.candidates, budget.top_k);
+    return items;
+}
+
 void settle_task(MiraRuntime &runtime, TaskId task, TaskState terminal) {
     auto completion = take(runtime.complete_task(task, {terminal, std::nullopt}), "complete task");
     const auto outcome = take(completion.outcome(10s), "wait for task completion");
@@ -271,7 +320,8 @@ void forget_preference(kairo::Executor &executor, MiraRuntime &runtime,
 void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinator &coordinator,
           MemoryAgentService &memory, SqliteConversationIndex &index, ModelGateway &gateway,
           const ModelProfile &profile, const PrincipalContext &principal,
-          const std::shared_ptr<FileEventStore> &events, RuntimeId runtime_id) {
+          const std::shared_ptr<FileEventStore> &events, RuntimeId runtime_id,
+          const std::optional<std::filesystem::path> &inspect_path) {
     const auto supply_memory = memory.context_supplier();
     std::vector<MemoryUseReceipt> memory_uses;
     // The host runs one loop at a time and drains all of its receipts before settlement.
@@ -294,7 +344,16 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
         const auto session = *input.session_id;
         const auto task = *input.task_id;
         const auto snapshot = take(runtime.task_snapshot(task), "read task");
+        std::optional<EventId> file_observation;
         ConversationLoop loop(gateway);
+        if (inspect_path) {
+            auto registry = std::make_shared<BuiltinToolRegistry>();
+            auto tool = memory_chat_file::inspect_file(*inspect_path, runtime, snapshot, principal,
+                                                       events, runtime_id, file_observation);
+            take(registry->register_tool(std::move(tool.spec), std::move(tool.handler)),
+                 "register file inspection tool");
+            loop.set_tool_registry(std::move(registry));
+        }
         loop.set_event_store(events, runtime_id, session);
         take(coordinator.register_sink(task, std::make_shared<ConversationLoopInputSink>(loop)),
              "register conversation sink");
@@ -304,29 +363,12 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
         context.session = session;
         context.task_epoch = snapshot.epoch;
         context.deadline = std::chrono::steady_clock::now() + 30s;
-        auto history =
-            executor
-                .submit_auto([&] {
-                    (void)advance_conversation(index, *events, principal, context);
-                    ContextQuery query;
-                    query.session = session;
-                    query.scopes = {memory_session_scope(principal, session)};
-                    auto recalled = take(index.retrieve(query, {.top_k = 4, .token_budget = 2048}),
-                                         "recall conversation history");
-                    std::vector<ContextItem> items;
-                    for (auto &candidate : recalled.candidates) {
-                        std::erase_if(candidate.turns, [](const auto &turn) {
-                            return turn.kind == ConversationEntry::Kind::LoopOutcome;
-                        });
-                        if (candidate.turns.empty())
-                            continue;
-                        auto replay = context_items_from_candidate(candidate);
-                        items.insert(items.end(), std::make_move_iterator(replay.begin()),
-                                     std::make_move_iterator(replay.end()));
-                    }
-                    return items;
-                })
-                .get();
+        auto history = executor
+                           .submit_auto([&] {
+                               (void)advance_conversation(index, *events, principal, context);
+                               return recall_conversation(index, principal, session, message);
+                           })
+                           .get();
         gateway.set_context_supplier(
             [supply_memory, history = std::move(history)](
                 const ModelRequest &request,
@@ -346,12 +388,16 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
         const auto result =
             take(executor.submit_auto([&] { return loop.run(spec, context); }).get(),
                  "run conversation");
-        const auto terminal = result.outcome == ConversationOutcome::Answered ? TaskState::Completed
-                                                                              : TaskState::Failed;
+        const bool inspected = !inspect_path || file_observation.has_value();
+        const auto terminal = result.outcome == ConversationOutcome::Answered && inspected
+                                  ? TaskState::Completed
+                                  : TaskState::Failed;
         if (terminal == TaskState::Completed) {
             std::cout << result.answer << '\n' << std::flush;
             take(coordinator.record_answer(input.input_id, "Conversation answered"),
                  "record answer");
+        } else if (!inspected) {
+            std::cerr << "file inspection did not produce a verified observation\n";
         } else {
             std::cerr << "conversation " << conversation_outcome_name(result.outcome) << ": "
                       << result.safe_summary << '\n';
@@ -388,15 +434,22 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
         std::cerr << "memory-record session=" << session.to_string()
                   << " through=" << recorded.through_event_sequence
                   << " applied=" << recorded.recording_counts().applied << '\n';
+        if (file_observation)
+            std::cerr << "file-observation event=" << file_observation->to_string() << '\n';
         if (terminal != TaskState::Completed)
-            throw std::runtime_error("conversation did not produce a terminal answer");
+            throw std::runtime_error("conversation task failed");
+        if (inspect_path)
+            return;
     }
+    if (inspect_path)
+        throw std::runtime_error("provide one file inspection instruction on stdin");
 }
 
 void run_dialog(kairo::Executor &executor, MiraRuntime &runtime,
                 InteractionCoordinator &coordinator, MemoryAgentService &service,
                 SqliteConversationIndex &index, const PrincipalContext &principal,
-                const std::shared_ptr<FileEventStore> &events, RuntimeId runtime_id) {
+                const std::shared_ptr<FileEventStore> &events, RuntimeId runtime_id,
+                const std::optional<std::filesystem::path> &inspect_path) {
     auto profile = std::make_shared<ModelProfile>();
     profile->id = ModelProfileId::generate();
     profile->display_name = "Mira Memory Chat";
@@ -408,6 +461,9 @@ void run_dialog(kairo::Executor &executor, MiraRuntime &runtime,
     profile->model_selector = setting("MIRA_MEMORY_MODEL");
     profile->credential = SecretRef{"memory-chat-key"};
     profile->capabilities.text = {true, CapabilityEvidence::Configured, "host configured"};
+    if (inspect_path)
+        profile->capabilities.function_tools = {true, CapabilityEvidence::Configured,
+                                                "host configured"};
     profile->default_data_policy.store = false;
     profile->max_redirects = 0;
     auto key = setting("MIRA_MEMORY_API_KEY");
@@ -435,11 +491,12 @@ void run_dialog(kairo::Executor &executor, MiraRuntime &runtime,
     ModelGateway gateway(executor, router, nullptr, PriceTable{});
     gateway.register_provider(provider);
     chat(executor, runtime, coordinator, service, index, gateway, *profile, principal, events,
-         runtime_id);
+         runtime_id, inspect_path);
 }
 
 void run(kairo::Executor &executor, const std::filesystem::path &root, bool start_new,
-         const std::optional<std::string> &forget_key) {
+         const std::optional<std::string> &forget_key,
+         const std::optional<std::filesystem::path> &inspect_path) {
     const auto principal = local_principal(root);
     const auto runtime_id = RuntimeId::generate();
     auto events = std::make_shared<FileEventStore>(root / "events");
@@ -462,6 +519,7 @@ void run(kairo::Executor &executor, const std::filesystem::path &root, bool star
     memory_config.recall_groups = {
         {{MemoryKind::Preference}, 4, 4096, true},
         {{MemoryKind::Episode}, 4, 4096},
+        {{MemoryKind::EnvironmentFact}, 4, 4096},
     };
     memory_config.artifacts = std::make_shared<FileArtifactStore>(root / "artifacts");
     auto service = std::make_shared<MemoryAgentService>(executor, memory, events, runtime_id,
@@ -490,7 +548,7 @@ void run(kairo::Executor &executor, const std::filesystem::path &root, bool star
                               *forget_key);
         else
             run_dialog(executor, runtime, coordinator, *service, *index, principal, events,
-                       runtime_id);
+                       runtime_id, inspect_path);
     } catch (...) {
         error = std::current_exception();
     }
@@ -518,9 +576,12 @@ int main(int argc, char **argv) {
     std::optional<std::string> forget_key;
     if (argc == 4 && std::string_view(argv[2]) == "--forget-preference" && argv[3][0] != '\0')
         forget_key = argv[3];
-    if (argc != 2 && !start_new && !forget_key) {
+    std::optional<std::filesystem::path> inspect_path;
+    if (argc == 4 && std::string_view(argv[2]) == "--inspect-file" && argv[3][0] != '\0')
+        inspect_path = argv[3];
+    if (argc != 2 && !start_new && !forget_key && !inspect_path) {
         std::cerr << "Usage: mira_memory_chat PRIVATE_DATA_DIRECTORY "
-                     "[--new-session | --forget-preference KEY]\n";
+                     "[--new-session | --forget-preference KEY | --inspect-file PATH]\n";
         return 2;
     }
     kairo::Executor executor;
@@ -533,7 +594,7 @@ int main(int argc, char **argv) {
     try {
         const std::filesystem::path root(argv[1]);
         require(std::filesystem::is_directory(root), "create a private data directory first");
-        run(executor, root, start_new, forget_key);
+        run(executor, root, start_new, forget_key, inspect_path);
     } catch (const std::exception &error) {
         std::cerr << "memory chat: " << error.what() << '\n';
         code = 1;

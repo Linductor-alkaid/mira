@@ -360,6 +360,9 @@ int main() {
 它不拥有 Executor，不扩展 ILoopVerifier，也不自动将 Satisfied/done 转为事实。
 `VerifiedFactClaim` 必须有稳定 publication_id、task/两级 epoch、非空 key/value、
 ObservationRecorded 引用及载荷 SHA-256、verifier、有效区间（最长一天）。
+发布范围可选 Environment、Application、User 或 Session。Session 取当前租户与来源会话的
+`memory_session_scope`。默认结算 Record 将该观测写入同一范围，归类为 `EnvironmentFact`。
+该范围要求发布者和读取者支持 [DEC-263](../decisions/DEC-263-record-session-verified-task-observations.md)。
 
 宿主注入 IVerifiedFactLease：独立验证命题并持有任务、主体权限、scope、epoch 与
 取消/接管的保留门直到 append 完成。Core 验证元数据不能代替语义验证。取消必须

@@ -657,7 +657,9 @@ claim 的 v1 schema，旧 flat 事件保持受信宿主兼容语义，不从旧�
 Checkpoint 2.0 保存事实的可选有效区间，并在增量/基底重建按 now 清理；旧 1.x
 读取保持，无期限旧事实不伪造期限。旧 reader 拒绝 2.0，C++ 消费者须重编译。
 Memory 对新记录精确匹配 scope、检查期限，再进入原固化管线，User/Preference 审批
-不变。证据 observed_at 与 claim valid_from 是持久化时间依据；BUG-20261106-001
+不变。Session 范围的原生观测沿同一写入规则产生 EnvironmentFact，由所属会话的结算 Record 消费。
+见 [DEC-263](../decisions/DEC-263-record-session-verified-task-observations.md)。
+证据 observed_at 与 claim valid_from 是持久化时间依据。BUG-20261106-001
 由 [DEC-087](../decisions/DEC-087-file-event-wall-time-persistence.md) 修复新记录时间，
 旧记录明确缺失，本路径仍不得用信封时间重定验证顺序。
 valid_from 同时作为该证明的记忆记录时间，不宣称它是磁盘 commit 时钟。

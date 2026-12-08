@@ -1,3 +1,5 @@
+#include "../support/memory_session_scope.hpp"
+
 #include "memory_agent_support.hpp"
 
 #include <mira/context_retrieval.hpp>
@@ -34,11 +36,7 @@ MemoryScope memory_user_scope(const PrincipalContext &principal) {
             principal.tenant_id.to_string()};
 }
 MemoryScope memory_session_scope(const PrincipalContext &principal, SessionId session) {
-    return {MemoryScopeKind::Session,
-            digest_string("mira.memory.session.v1/" + principal.tenant_id.to_string() + "/" +
-                          session.to_string())
-                .to_string(),
-            principal.tenant_id.to_string()};
+    return memory_scope_detail::session_scope(principal.tenant_id, session);
 }
 MemoryScope memory_application_scope(const PrincipalContext &principal,
                                      std::string_view application_id) {

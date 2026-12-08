@@ -1,4 +1,5 @@
 #include "support/test.hpp"
+#include <mira/memory_agent.hpp>
 #include <mira/memory_consolidation.hpp>
 #include <mira/task_checkpoint.hpp>
 #include <mira/verified_fact.hpp>
@@ -285,6 +286,29 @@ int store_and_verifier_failures_are_visible() {
     return 0;
 }
 
+int session_fact_stays_with_its_source_session() {
+    Fixture fixture;
+    PrincipalContext principal;
+    principal.tenant_id = TenantId::generate();
+    const auto owner = memory_session_scope(principal, fixture.session);
+    fixture.scope = memory_session_scope(principal, SessionId::generate());
+    const auto wrong_scope = fixture.publisher().publish(fixture.claim, fixture.context);
+    MIRA_CHECK(!wrong_scope && wrong_scope.error().code == ErrorCode::InvalidArgument);
+    MIRA_CHECK(fixture.store->data.size() == 1);
+
+    fixture.scope = owner;
+    MIRA_CHECK(fixture.publisher().publish(fixture.claim, fixture.context));
+    MIRA_CHECK(fixture.store->data.size() == 2);
+    auto events = fixture.events();
+    const auto decoded = parse_published_task_fact(events.back());
+    MIRA_CHECK(decoded && decoded.value().scope == owner);
+    auto json = parse_json(events.back().payload.data).value();
+    json.set("scope", memory_scope_to_json(memory_session_scope(principal, SessionId::generate())));
+    events.back().payload.data = to_json_string(json);
+    MIRA_CHECK(!parse_published_task_fact(events.back()));
+    return 0;
+}
+
 int memory_scope_expiry_approval_and_replay_boundaries() {
     class Memory final : public IMemory {
       public:
@@ -421,6 +445,7 @@ int main() try {
     MIRA_CHECK(invalid_claims_never_publish() == 0);
     MIRA_CHECK(store_and_verifier_failures_are_visible() == 0);
     MIRA_CHECK(memory_scope_expiry_approval_and_replay_boundaries() == 0);
+    MIRA_CHECK(session_fact_stays_with_its_source_session() == 0);
     return 0;
 } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';

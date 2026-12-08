@@ -189,6 +189,50 @@ M30-05 和 M30-38 继续由 Mira Maintainers 与 Mirage 集成者负责。目标
 与数据管理入口后，在其持久目录复验本节用例并执行实际设备任务。M30-09 的整范围擦除、旧材料
 重投和新输入接纳仍需独立验收，补跑使用能执行范围擦除的宿主入口及同一主体的数据目录。
 
+<a id="memory-chat-older-history-recall"></a>
+
+### 2026-12-08 跨重启召回较早的会话发言
+
+命令行宿主按 [DEC-122](../decisions/DEC-122-durable-conversation-index.md) 的事件水位续建索引，
+复用 [DEC-147](../decisions/DEC-147-lexical-segmentation-and-query-composition.md) 的 SQLite 词法检索。
+
+| 事件来源与触发 | 执行入口和数据流 | 消费方和可观察结果 |
+| --- | --- | --- |
+| 同一已授权会话在重启后收到普通用户输入 | Kairo 有限作业推进 SQLite 索引，用当前消息按精确 Session scope 检索。合并近期与相关片段并按资产 ID 去重，沿用四个片段和 2,048 估算 token 的预算 | Gateway 保留来源事件、发言顺序与原生角色，在当前问题前回放选中片段。新会话只检索自身事件 |
+
+Linux Debug 实机使用 HTTPS 模型 `gpt-6.1-sol` 写入 `Alderlock` 检查的验收标签 `Marigold-739`。
+用回环模型填充 17 轮独立话题，经 SQLite 核对该标签已不在最新四个片段中。再用原 HTTPS 模型
+跨进程询问原检查标签，同一 Session 答出 `Marigold-739`，索引推进至 171。换新 Session 提出
+同一问题，模型答 `UNKNOWN`。回环进程测试覆盖实际 HTTP 请求中的去重、角色、顺序与隔离。
+Linux Debug 全量通过 233/233，含 43 项 M30 测试。文档、架构、平台边界及格式检查通过。
+
+本机 Mirage 工作区基于 `f83a647`，实际检出的 Mira 依赖为 `a70f10a`。普通对话和工具对话分别
+由 `complete_dialog_turn` 与 `complete_harness_turn` 进入 `DialogRecallScope`，当前从产品会话快照
+构建按请求使用的内存索引。工作流经验使用独立的 SQLite 写入路径。M30-38 产品验收仍由
+Mira Maintainers 与 Mirage 集成者负责。升级所用 Mira 版本后，复用该 Gateway 接点组合获准记忆，
+将已归属的真实发言及终态接到同一持久事件源，重跑上述会话场景并验收实际设备任务的结算与召回。
+
+<a id="memory-chat-verified-file-task"></a>
+
+### 2026-12-08 实际文件检查任务的自动记忆
+
+Linux Debug 命令行宿主使用 HTTPS 模型 `gpt-6.1-sol` 和临时数据目录。模型通过工具读取
+操作者选定的 7,319 字节文件，第一轮只回复 `ACK`。任务结算自动写入一条 `EnvironmentFact`
+和一条 `Episode`。SQLite 记录的事实为 `file.size_bytes.observed=7319`，版本为 1，来源包含
+原生观测与验证事件。删除验收文件，重启并在同一会话询问先前测得的大小，模型答 `7319`，
+`memory-use` 登记该记录的版本 1。启动新会话提出同一问题，模型答 `UNKNOWN`。
+
+| 事件来源与触发 | 执行入口和数据流 | 消费方和可观察结果 |
+| --- | --- | --- |
+| 操作者选定文件，模型在当前任务中调用 `inspect_file_size` | Kairo 上的 ConversationLoop 执行原生文件大小检查，发布 `ObservationRecorded`。可信 lease 验证字节数后，通过 `VerifiedFactPublisher` 将观测发布到当前 Session 范围 | 模型收到结构化字节数。宿主打印验证事件 ID。无有效观测时任务失败 |
+| 当前任务完成并结算，随后在同一个会话中收到新的相关问题 | 协调层自动触发 `MemoryAgentService` 的 Record，向 SQLite 写入已验证事实。下次 Recall 按当前会话范围读取，Gateway 对候选执行准入 | 后续模型使用有来源和版本的历史观测。`memory-use` 记录本次实际准入版本 |
+
+回环进程测试使用真实本地文件，检查工具结果、两条来源、模型请求中的记忆版本、跨会话隔离、
+文件缺失时的失败结算和事实数量。验证事实契约测试覆盖错误 Session 范围的拒绝及 v1 事件的范围校验。
+Linux Debug 全量通过 233/233，其中包含 43 项 M30 测试。文档、架构、平台边界及格式检查通过。
+Mirage 默认对话和设备任务由 Mira Maintainers 与 Mirage 集成者负责复验。补跑条件为采用支持
+DEC-263 的 Mira 版本，将宿主真实工具的受信观测、任务结算及后续 Gateway 请求接至同一持久链路。
+
 ### 2026-11-25 计划与证据复核
 
 以 `c0d572a` 为代码基线，在 Linux Debug 运行

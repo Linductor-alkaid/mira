@@ -58,7 +58,9 @@ MIRA_MEMORY_CA_FILE='/etc/ssl/certs/ca-certificates.crt' \
 `MIRA_MEMORY_API_PREFIX` 默认为 `/v1`。回环兼容服务可用 `http://127.0.0.1:<port>` 和
 占位 key `local`。只有一个进程应使用同一数据目录。目录保存身份、当前会话、事件、工件、
 检查点、会话索引和长期记忆。每个非空输入行在当前会话创建新 Task。结束输入后以同一目录
-再次启动，即可从该会话已索引的最近片段续聊。启动时加 `--new-session` 切换到新会话。
+再次启动，即可从该会话已索引的片段续聊。宿主保留最多三个近期片段，同时用当前问题在该会话内
+检索一个相关历史片段，未命中时用第四个近期片段补足。片段按资产 ID 去重，合计受同一检索预算
+限制，Gateway 按原始发言顺序和角色插入当前消息之前。启动时加 `--new-session` 切换到新会话。
 从旧版示例升级时，首次运行会建立当前会话，已有 User 偏好继续可被召回。
 
 输入 `请记住偏好：answer.language=中文` 后，对保存提示输入 `y`。用 `--new-session`
@@ -82,6 +84,24 @@ build/debug/mira_memory_chat "$PWD/memory-chat-data" --forget-preference answer.
 报告 `status=not-found`。用 `--new-session` 再次发问可验证擦除后的长期召回。擦除只覆盖精确记录
 及其存储版本，历史对话和已被替代的其他记录按各自的保留契约处理。对话中的自然语言遗忘表达仍由
 Mira 处理。见 [独立数据擦除契约](memory-agent.md#宿主数据擦除与结算状态)。
+
+### 验证真实任务的自动记忆
+
+`--inspect-file PATH` 在当前会话执行一轮只读检查，需要支持函数工具的模型和一行用户输入。
+操作者选择普通文件，模型只能调用无参数的 `inspect_file_size`。观测仅包含字节数，工具结果
+及证据均省略路径和正文。缺失文件、无有效观测或任务无法完成时，命令以失败退出。
+
+```sh
+printf '%s\n' 'Call inspect_file_size on the selected file and reply only ACK.' | \
+  build/debug/mira_memory_chat "$PWD/memory-chat-data" --inspect-file "$PWD/sample.bin"
+printf '%s\n' 'What file size in bytes was previously observed?' | \
+  build/debug/mira_memory_chat "$PWD/memory-chat-data"
+```
+
+宿主用 `ObservationRecorded` 和 `TaskFactVerified` 保存证据，协调层在结算时触发 Record。
+`file-observation` 报告验证事件 ID。后续相关提问通过 Recall 读取仍有效的同会话观测，
+`memory-use` 报告实际入模的记录 ID 和版本。示例只在一小时内提供该次历史观测。再用
+`--new-session` 可验证会话隔离。详见 [DEC-263](../decisions/DEC-263-record-session-verified-task-observations.md)。
 
 ### 装配持久记忆恢复宿主
 

@@ -1,5 +1,6 @@
 """Exercise the CLI and its actual HTTP request across clean process lifetimes."""
 
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -18,13 +19,21 @@ def main(binary):
     def model(environ, start_response):
         body = json.loads(environ['wsgi.input'].read(int(environ['CONTENT_LENGTH'])))
         requests.append((environ['PATH_INFO'], body))
+        message = {'role': 'assistant', 'content': 'Fixture answer.'}
+        finish = 'stop'
+        if body.get('tools') and not any(item['role'] == 'tool' for item in body['messages']):
+            assert [tool['function']['name'] for tool in body['tools']] == ['inspect_file_size']
+            message = {'role': 'assistant', 'content': None, 'tool_calls': [{
+                'id': 'call-fixture', 'type': 'function',
+                'function': {'name': 'inspect_file_size', 'arguments': '{}'},
+            }]}
+            finish = 'tool_calls'
         response = json.dumps({
             'id': 'chatcmpl-fixture',
             'object': 'chat.completion',
             'created': 0,
             'model': 'fixture',
-            'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': 'Fixture answer.'},
-                         'finish_reason': 'stop'}],
+            'choices': [{'index': 0, 'message': message, 'finish_reason': finish}],
             'usage': {'prompt_tokens': 12, 'completion_tokens': 3, 'total_tokens': 15},
         }).encode()
         start_response('200 OK', [('Content-Type', 'application/json')])
@@ -38,10 +47,12 @@ def main(binary):
         data_root = Path(root) / 'principal-one'
         data_root.mkdir()
 
-        def chat(directory, message, new_session=False):
+        def chat(directory, message, new_session=False, file=None, expect_failure=False):
             args = [binary, str(directory)]
             if new_session:
                 args.append('--new-session')
+            if file is not None:
+                args.extend(['--inspect-file', str(file)])
             request_count = len(requests)
             with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err, \
                     subprocess.Popen(args, env=environment,
@@ -60,9 +71,11 @@ def main(binary):
                 out.seek(0)
                 err.seek(0)
                 stdout, stderr = out.read().decode(), err.read().decode()
-                assert process.returncode == 0, (stdout, stderr)
-                assert 'Fixture answer.' in stdout and 'applied=1' in stderr, (stdout, stderr)
-                assert len(requests) == request_count + 1, requests
+                assert process.returncode == int(expect_failure), (stdout, stderr)
+                if not expect_failure:
+                    expected_applied = 2 if file is not None else 1
+                    assert 'Fixture answer.' in stdout and f'applied={expected_applied}' in stderr, (stdout, stderr)
+                assert len(requests) == request_count + (2 if file is not None else 1), requests
                 assert requests[-1][0] == '/v1/chat/completions', requests
                 return stdout, stderr, requests[-1][1]['messages']
 
@@ -154,6 +167,61 @@ def main(binary):
         assert 'answer.style=' not in json.dumps(after_messages, ensure_ascii=False), after_messages
         assert f'record={current[1]}' not in after_erasure, after_erasure
 
+
+        history_root = Path(root) / 'long-conversation'
+        history_root.mkdir()
+        early = 'The Alderlock cabinet code is Marigold-739.'
+        chat(history_root, early + '\n')
+        last_messages = []
+        for index in range(1, 18):
+            _, _, last_messages = chat(history_root, f'Lavender delivery {index:02d}.\n')
+        assert all('Marigold-739' not in message['content'] for message in last_messages), last_messages
+
+        question = 'What was the Alderlock cabinet code?'
+        _, _, found = chat(history_root, question + '\n')
+        user_turns = [message['content'] for message in found if message['role'] == 'user']
+        assert sum(early in turn for turn in user_turns) == 1, found
+        assert early in user_turns[0] and 'Lavender delivery 17.' in user_turns[-2], found
+        assert question in user_turns[-1], found
+        assert any(message['role'] == 'assistant' and 'Fixture answer.' in message['content']
+                   for message in found), found
+
+        _, _, new_history = chat(history_root, question + '\n', new_session=True)
+        assert all('Marigold-739' not in message['content'] for message in new_history), new_history
+
+
+        task_root = Path(root) / 'file-task'
+        task_root.mkdir()
+        inspected = Path(root) / 'inspection.bin'
+        inspected.write_bytes(b'x' * 7319)
+        _, task_log, tool_messages = chat(task_root, 'Measure file size. Answer only ACK.\n',
+                                          file=inspected)
+        assert '7319' in next(item['content'] for item in tool_messages if item['role'] == 'tool')
+        publication = re.search(r'file-observation event=([0-9a-f]+)', task_log)
+        assert publication, task_log
+        with closing(sqlite3.connect(task_root / 'memory.db')) as db:
+            records = db.execute('''SELECT id, version, statement, verification FROM memory_records
+                WHERE scope_kind = 'session' AND kind = 'environment-fact' ''').fetchall()
+            assert len(records) == 1, records
+            record, version, statement, verification = records[0]
+            assert (statement, verification) == ('file.size_bytes.observed=7319', 'verified'), records
+            origins = db.execute('SELECT event_id FROM memory_provenance WHERE record_id = ?',
+                                 (record,)).fetchall()
+            assert len(origins) == 2 and (publication[1],) in origins, origins
+        inspected.unlink()
+        question = 'What file size in bytes was observed?\n'
+        _, recalled, recalled_messages = chat(task_root, question)
+        assert any(statement in item['content'] for item in recalled_messages), recalled_messages
+        assert f'record={record} version={version}' in recalled, recalled
+        assert all(item['role'] != 'tool' for item in recalled_messages), recalled_messages
+        _, isolated, isolated_messages = chat(task_root, question, new_session=True)
+        assert all('7319' not in item['content'] for item in isolated_messages), isolated_messages
+        assert f'record={record}' not in isolated, isolated
+        _, failed, _ = chat(task_root, 'Measure file size.\n', file=inspected, expect_failure=True)
+        assert 'file inspection did not produce a verified observation' in failed, failed
+        assert 'file-observation event=' not in failed, failed
+        with closing(sqlite3.connect(task_root / 'memory.db')) as db:
+            assert db.execute("SELECT id FROM memory_records WHERE kind = 'environment-fact'").fetchall() == [(record,)]
 
 
 if __name__ == '__main__':
