@@ -118,13 +118,14 @@ class CoordinatorFixture final {
 
     // Builds and initializes the coordinator. The route resolver seam is
     // bound to the fixture so a test can install its own suggestions.
-    [[nodiscard]] Result<void> start() {
+    [[nodiscard]] Result<void> start(NewTaskSessionProvider session_provider = {}) {
         coordinator_ = std::make_unique<InteractionCoordinator>(config_, *runtime_, executor_);
         coordinator_->set_event_store(std::make_shared<testing::SimulatedDurableStore>(events_),
                                       RuntimeId::generate());
         coordinator_->set_environment_provider([this]() -> Result<std::shared_ptr<IEnvironment>> {
             return std::shared_ptr<IEnvironment>(environment_);
         });
+        coordinator_->set_new_task_session_provider(std::move(session_provider));
         coordinator_->set_route_resolver(
             [this](const InputEnvelope &envelope,
                    const PrincipalState &state) -> std::optional<RouteSuggestion> {

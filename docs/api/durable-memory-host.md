@@ -56,16 +56,17 @@ MIRA_MEMORY_CA_FILE='/etc/ssl/certs/ca-certificates.crt' \
 ```
 
 `MIRA_MEMORY_API_PREFIX` 默认为 `/v1`。回环兼容服务可用 `http://127.0.0.1:<port>` 和
-占位 key `local`。只有一个进程应使用同一数据目录。目录保留租户、用户和宿主身份以及
-事件、工件、检查点和长期记忆。标准输入的每个非空行开启一个新 Session。输入
-`请记住偏好：answer.language=中文` 后，对宿主的保存提示输入 `y`。结束输入后，以同一
-目录再次启动，输入普通任务，例如 `What is 6 times 7? Explain briefly.`。终答在标准输出。
-标准错误的 `memory-record` 行给出 Session、记录水位与写入计数，`memory-use` 行给出已准入
-请求的 ID、范围摘要及记录版本。已应用的用户偏好有单独的记录 ID 和版本回执。
+占位 key `local`。只有一个进程应使用同一数据目录。目录保存身份、当前会话、事件、工件、
+检查点、会话索引和长期记忆。每个非空输入行在当前会话创建新 Task。结束输入后以同一目录
+再次启动，即可从该会话已索引的最近片段续聊。启动时加 `--new-session` 切换到新会话。
+从旧版示例升级时，首次运行会建立当前会话，已有 User 偏好继续可被召回。
 
-自动生成的 Episode 留在原 Session。命令行宿主每次开启新 Session，跨进程验证的是已批准的
-User 偏好。设备动作、恢复旧 Session 和独立擦除入口在目标产品宿主中继续接线。见
-[DEC-261](../decisions/DEC-261-run-persistent-memory-chat.md)。
+输入 `请记住偏好：answer.language=中文` 后，对保存提示输入 `y`。用 `--new-session`
+重启，再输入 `What is 6 times 7? Explain briefly.` 可以验证新会话对 User 偏好的使用。
+自动生成的 Episode 留在来源 Session。终答在标准输出。标准错误记录 `conversation-index`
+的会话水位、`memory-record` 的写入计数、`memory-use` 的请求 ID 与实际准入的记忆版本。
+见 [DEC-261](../decisions/DEC-261-run-persistent-memory-chat.md) 和
+[DEC-262](../decisions/DEC-262-reopen-owned-conversation-sessions.md)。
 
 ### 装配持久记忆恢复宿主
 

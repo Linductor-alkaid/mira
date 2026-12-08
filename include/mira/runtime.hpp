@@ -21,6 +21,9 @@ struct RuntimeConfig final {
 
 struct SessionConfig final {
     PrincipalContext principal;
+    // Trusted host may reopen its own durable conversation ID in a fresh Runtime.
+    // The host must verify ownership before supplying it. Tasks are always new.
+    std::optional<SessionId> stable_id{};
 };
 
 struct TaskSpec final {

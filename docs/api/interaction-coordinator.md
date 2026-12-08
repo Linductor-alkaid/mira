@@ -135,6 +135,12 @@ Mira 的接纳回执后再创建 Task。见 [DEC-196](../decisions/DEC-196-agent
 不据此声明模型语义准确率。两条归属记录之间崩溃时，重试可从认领修复答案回执，
 不会自动补投原输入。
 
+宿主可在初始化前通过 `set_new_task_session_provider` 为 `NewTask` 选择当前 Runtime 中
+已打开的会话。回调只接收已通过输入准入的主体，遵循路由回调的有界、非重入约束。协调层
+按当前会话状态、租户、用户、宿主 ID 和身份版本校验选择。返回空值时沿用原会话创建路径。
+失效或归属不符的会话产生拒绝回执。调用方每次收到新的 Task ID。见
+[DEC-262](../decisions/DEC-262-reopen-owned-conversation-sessions.md)。
+
 ## 权限校验（fail-closed）
 
 路由裁决**必须**经主体能力校验后才提交：缺少

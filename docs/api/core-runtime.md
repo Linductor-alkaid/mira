@@ -95,6 +95,10 @@ auto report = runtime.finish_shutdown();   // ShutdownReport{clean, state, pendi
 ```
 
 - `open_session` 注入 `std::shared_ptr<IEnvironment>`；Runtime 不拥有平台资源。
+- 宿主核对持久会话的当前归属后，可通过 `SessionConfig::stable_id` 重用其 Session ID。
+  Runtime 建立一个使用当前环境和主体的会话。nil ID 直接拒绝，同一 Runtime 内的重复 ID
+  由命令结算报告 `AlreadyExists`。Task 仍通过新的提交创建。见
+  [DEC-262](../decisions/DEC-262-reopen-owned-conversation-sessions.md)。
 - `TaskSpec::admission_operation` 可携带宿主的稳定准入操作 ID。提交命令结果和
   `TaskSnapshot` 保留该标识，供[协调层持久对账](interaction-coordinator.md#持久任务准入回执)。
 - 三参数 `submit_task` 可接收 `TaskAdmissionRecorder`。Runtime 在任务对外可见前等待本次

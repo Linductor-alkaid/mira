@@ -294,6 +294,7 @@ class InteractionCoordinator::Impl final {
     std::shared_ptr<IInputLedger> ledger;
     RouteResolver resolver;
     EnvironmentProvider environment_provider;
+    NewTaskSessionProvider new_task_session_provider;
     std::shared_ptr<IArtifactStore> artifacts;
     std::shared_ptr<ICheckpointStore> checkpoints;
     std::unordered_map<std::string, InputEnvelope> clarification_inputs;

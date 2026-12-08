@@ -618,7 +618,9 @@ Result<SessionSubmission> MiraRuntime::open_session(std::shared_ptr<IEnvironment
                                                     SessionConfig config) {
     if (!environment)
         return make_error(ErrorCode::InvalidArgument, "environment must not be null");
-    const auto session_id = SessionId::generate();
+    if (config.stable_id && config.stable_id->is_nil())
+        return make_error(ErrorCode::InvalidArgument, "stable session ID must not be nil");
+    const auto session_id = config.stable_id ? *config.stable_id : SessionId::generate();
     auto command = impl_->enqueue(
         CommandKind::OpenSession, [this, session_id, environment = std::move(environment),
                                    config](std::uint64_t sequence, CommandHandle::State &state) {

@@ -38,10 +38,13 @@ def main(binary):
         data_root = Path(root) / 'principal-one'
         data_root.mkdir()
 
-        def chat(directory, message):
+        def chat(directory, message, new_session=False):
+            args = [binary, str(directory)]
+            if new_session:
+                args.append('--new-session')
             request_count = len(requests)
             with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err, \
-                    subprocess.Popen([binary, str(directory)], env=environment,
+                    subprocess.Popen(args, env=environment,
                                      stdin=subprocess.PIPE, stdout=out, stderr=err) as process:
                 try:
                     process.stdin.write(message.encode())
@@ -61,18 +64,24 @@ def main(binary):
                 assert 'Fixture answer.' in stdout and 'applied=1' in stderr, (stdout, stderr)
                 assert len(requests) == request_count + 1, requests
                 assert requests[-1][0] == '/v1/chat/completions', requests
-                return stderr, json.dumps(requests[-1][1]['messages'], ensure_ascii=False)
+                return stderr, requests[-1][1]['messages']
 
-        first, first_request = chat(data_root, 'What is 6 x 7?\n')
-        assert 'What is 6 x 7?' in first_request
+        first, first_request = chat(data_root, 'The task label is Juniper-421.\n')
+        assert any('Juniper-421' in message['content'] for message in first_request)
         saved, save_request = chat(data_root, '请记住偏好：answer.style=简洁\ny\n')
-        assert '请记住偏好：answer.style=简洁' in save_request
+        user_turns = [message['content'] for message in save_request if message['role'] == 'user']
+        assistant_turns = [message['content'] for message in save_request if message['role'] == 'assistant']
+        assert 'Juniper-421' in user_turns[0] and '请记住偏好：answer.style=简洁' in user_turns[1], save_request
+        assert any('Fixture answer.' in turn for turn in assistant_turns), save_request
+        assert first.split('conversation-index session=')[1].split()[0] == saved.split(
+            'conversation-index session=')[1].split()[0], (first, saved)
         preference = re.search(r'preference record=([0-9a-f]+) version=(\d+)', saved)
         assert preference, saved
-        recalled, recall_request = chat(data_root, 'How do I plan my work today?\n')
+        recalled, recall_messages = chat(data_root, 'How do I plan my work today?\n', new_session=True)
+        recall_request = json.dumps(recall_messages, ensure_ascii=False)
         assert 'How do I plan my work today?' in recall_request
         assert 'answer.style=简洁' in recall_request, recall_request
-        assert 'What is 6 x 7?' not in recall_request
+        assert 'Juniper-421' not in recall_request
         assert 'conversation answered' not in recall_request, recall_request
         use = re.search(r'memory-use request=([0-9a-f]+) scope=[0-9a-f]+ '
                         r'record=([0-9a-f]+) version=(\d+)', recalled)
@@ -81,9 +90,7 @@ def main(binary):
             episodes = db.execute('''SELECT r.subject_id, p.event_id, r.statement
                 FROM memory_records r JOIN memory_provenance p ON p.record_id = r.id
                 WHERE r.scope_kind = 'session' AND r.kind = 'episode' ''').fetchall()
-            sessions = {re.search(r'memory-record session=([0-9a-f]+)', log)[1]
-                        for log in (first, saved, recalled)}
-            assert len(sessions) == len(episodes) == len({row[0] for row in episodes}) == 3, episodes
+            assert len(episodes) == 3 and len({row[0] for row in episodes}) == 2, episodes
             assert all(statement == f'episode {event}=conversation answered'
                        for _, event, statement in episodes), episodes
             assert db.execute('''SELECT request_id FROM memory_use_requests
@@ -91,8 +98,9 @@ def main(binary):
         identity_path = data_root / 'principal'
         tenant, _, host = identity_path.read_text().splitlines()
         identity_path.write_text(f'{tenant}\n{uuid.uuid4().hex}\n{host}\n')
-        _, other_request = chat(data_root, 'How do I plan my work today?\n')
-        assert 'answer.style=简洁' not in other_request, other_request
+        _, other_messages = chat(data_root, 'How do I plan my work today?\n')
+        other_request = json.dumps(other_messages, ensure_ascii=False)
+        assert 'answer.style=简洁' not in other_request and 'Juniper-421' not in other_request, other_request
 
 
 if __name__ == '__main__':

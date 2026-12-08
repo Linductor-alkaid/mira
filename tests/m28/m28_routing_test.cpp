@@ -37,10 +37,51 @@ namespace {
            route_intent_name(RouteIntent::Reject) == "Reject";
 }
 
+[[nodiscard]] bool opens_new_tasks_in_an_owned_session() {
+    using namespace std::chrono_literals;
+    CoordinatorConfig config;
+    config.max_sessions_per_principal = 1;
+    CoordinatorFixture fixture(config);
+    const auto principal = make_principal();
+    const auto session = SessionId::generate();
+    const auto opened = fixture.runtime_->open_session(fixture.environment_, {principal, session});
+    if (!opened || opened.value().id != session ||
+        opened.value().command.outcome(5s).value().status != SettlementStatus::Applied)
+        return false;
+    const auto duplicate =
+        fixture.runtime_->open_session(fixture.environment_, {principal, session});
+    if (!duplicate ||
+        duplicate.value().command.outcome(5s).value().status != SettlementStatus::Failed)
+        return false;
+    if (!fixture.start([session](const PrincipalContext &) { return std::optional{session}; }))
+        return false;
+    const auto submit = [&](const char *id, const PrincipalContext &owner) {
+        auto envelope = fixture.envelope(id, "start a conversation task", owner);
+        envelope.requested_intent = RouteIntent::NewTask;
+        return fixture.submit(envelope).value();
+    };
+    const auto first = submit("same-session-first", principal);
+    const auto second = submit("same-session-second", principal);
+    if (first.stage != InputStage::Routed || second.stage != InputStage::Routed ||
+        first.session_id != session || second.session_id != session ||
+        first.task_id == second.task_id)
+        return false;
+    const auto other = submit("other-owner-session", make_principal());
+    if (other.stage != InputStage::Rejected || !other.error ||
+        other.error->code != ErrorCode::PermissionDenied)
+        return false;
+    const auto takeover = fixture.runtime_->request_human_takeover(session);
+    if (!takeover || takeover.value().outcome(5s).value().status != SettlementStatus::Applied)
+        return false;
+    const auto held = submit("taken-over-session", principal);
+    return held.stage == InputStage::Rejected && held.error &&
+           held.error->code == ErrorCode::InvalidState;
+}
+
 } // namespace
 
 int run() {
-    if (!intent_names_are_frozen()) {
+    if (!intent_names_are_frozen() || !opens_new_tasks_in_an_owned_session()) {
         return 1;
     }
 

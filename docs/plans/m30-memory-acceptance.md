@@ -147,6 +147,24 @@ Linux Debug 全量通过 233/233，包含 43 项 M30 测试。`docs-check`、`ar
 提供一个可重开的真实会话和一个带观察结果的实际设备任务。用相同的结算与入模回执核对同 Session
 的 Episode 召回，并接通纠正、独立擦除和擦除后重新接纳。M30-38 保持 `In Progress`。
 
+### 2026-12-08 同一会话重启续聊
+
+Linux Debug 下使用 [`mira_memory_chat`](../api/durable-memory-host.md#运行命令行记忆宿主)
+和已配置的 HTTPS 模型 `gpt-6.1-sol` 运行三次独立进程。首次提供测试项目代号
+`Juniper-421` 并要求只答 `OK`。以同一目录重启，只询问刚才的项目代号，模型答出原值。
+索引保持同一 Session ID，水位从 9 推进到 18，两轮各写入 1 条 Session Episode。
+再用 `--new-session` 重启并询问项目代号，响应未出现原值，新 Session 的索引从自身事件推进。
+
+| 事件来源与触发 | 执行入口和数据流 | 消费方和可观察结果 |
+| --- | --- | --- |
+| 输入汇接收用户发言，ConversationLoop 记录终答，协调层结算本轮新 Task | 结算后由 Kairo 推进 `SqliteConversationIndex::advance`。重启从宿主归属记录找到同一 Session，新任务入模前按精确 Session scope 读取最近片段并保留来源 | Gateway 按原生 User 和 Assistant 角色准入历史发言，当前用户输入排在历史之后。宿主报告索引水位，模型可引用前一进程的输入。 |
+
+回环测试核对历史发言的角色与顺序，同时验证新 Session 隔离和已批准 User 偏好的独立召回。
+协调层路由测试覆盖稳定 ID 重复打开、同一会话中的不同 Task、跨主体拒绝及人工接管后的拒绝。
+Linux Debug 全量测试通过 233/233，其中包含 43 项 M30 测试。文档、架构和平台边界检查通过。
+M30-38 继续由 Mira Maintainers 和 Mirage 集成者负责目标宿主复验。补跑需要更新 Mira 依赖，
+将 Mirage 当前会话归属和默认对话入口接到同一持久链路，并执行一个有观察和验证结果的设备任务。
+
 ### 2026-11-25 计划与证据复核
 
 以 `c0d572a` 为代码基线，在 Linux Debug 运行

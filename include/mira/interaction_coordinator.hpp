@@ -447,6 +447,9 @@ using RouteResolver =
 // supplies it. The coordinator never creates an environment itself.
 using EnvironmentProvider = std::function<Result<std::shared_ptr<IEnvironment>>()>;
 
+// Selects an already-open session for NewTask. Same callback discipline as RouteResolver.
+using NewTaskSessionProvider = std::function<std::optional<SessionId>(const PrincipalContext &)>;
+
 // ---------------------------------------------------------------------------
 // Input sinks
 // ---------------------------------------------------------------------------
@@ -629,6 +632,9 @@ class InteractionCoordinator final {
     void set_input_ledger(std::shared_ptr<IInputLedger> ledger);
     // Binds the environment provider used to create sessions.
     void set_environment_provider(EnvironmentProvider provider);
+    // Bind before initialize. A selected session must be autonomous and owned by the
+    // current principal. An invalid selection rejects the input. No selection opens a session.
+    void set_new_task_session_provider(NewTaskSessionProvider provider);
     // Binds the route suggestion seam.
     void set_route_resolver(RouteResolver resolver);
 

@@ -67,6 +67,10 @@ void InteractionCoordinator::set_environment_provider(EnvironmentProvider provid
     impl_->environment_provider = std::move(provider);
 }
 
+void InteractionCoordinator::set_new_task_session_provider(NewTaskSessionProvider provider) {
+    impl_->new_task_session_provider = std::move(provider);
+}
+
 void InteractionCoordinator::set_route_resolver(RouteResolver resolver) {
     impl_->resolver = std::move(resolver);
 }
@@ -493,11 +497,36 @@ Result<InputDisposition> InteractionCoordinator::submit_impl(InputEnvelope envel
 
     if (new_task) {
         auto session = recovered_environment ? std::optional<SessionId>{} : decision.session_id;
+        if (decision.intent == RouteIntent::NewTask && impl_->new_task_session_provider) {
+            try {
+                session = impl_->new_task_session_provider(envelope.principal);
+            } catch (...) {
+                return reject(make_error(ErrorCode::Unavailable,
+                                         InteractionDomainCode::NoSessionAvailable,
+                                         "the new task session provider failed"));
+            }
+            if (session) {
+                const auto current = impl_->runtime.session_snapshot(*session);
+                if (!current || current.value().state != SessionState::Autonomous)
+                    return reject(make_error(ErrorCode::InvalidState,
+                                             InteractionDomainCode::NoSessionAvailable,
+                                             "the selected session is not autonomous"));
+                const auto &owner = current.value().principal;
+                if (impl_->key_of(owner) != impl_->key_of(envelope.principal) ||
+                    owner.host_id != envelope.principal.host_id ||
+                    owner.identity_version != envelope.principal.identity_version)
+                    return reject(make_error(ErrorCode::PermissionDenied,
+                                             InteractionDomainCode::NoSessionAvailable,
+                                             "the selected session belongs to another principal"));
+            }
+        }
+        const bool new_session =
+            !session || std::ranges::find(state.sessions, *session) == state.sessions.end();
+        if (new_session && state.sessions.size() >= impl_->config.max_sessions_per_principal)
+            return reject(make_error(ErrorCode::ResourceExhausted,
+                                     InteractionDomainCode::RouteRejected,
+                                     "the principal has too many tracked sessions"));
         if (!session) {
-            if (state.sessions.size() >= impl_->config.max_sessions_per_principal)
-                return reject(make_error(ErrorCode::ResourceExhausted,
-                                         InteractionDomainCode::RouteRejected,
-                                         "the principal has too many tracked sessions"));
             if (!recovered_environment && !impl_->environment_provider)
                 return reject(make_error(ErrorCode::Unavailable,
                                          InteractionDomainCode::NoSessionAvailable,
@@ -525,6 +554,8 @@ Result<InputDisposition> InteractionCoordinator::submit_impl(InputEnvelope envel
             if (!applied)
                 return reject(applied.error());
             session = opened.value().id;
+        }
+        if (new_session) {
             std::lock_guard lock(impl_->mutex);
             impl_->registry[impl_->key_of(envelope.principal)].sessions.push_back(*session);
         }
