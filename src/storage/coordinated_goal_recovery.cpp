@@ -44,6 +44,23 @@ Result<GoalDispatchReceipt> current_dispatch(const CoordinatedGoalRecoveryHost &
     return *dispatch.value();
 }
 
+Result<GoalOccurrenceDispatchReceipt> current_occurrence(const CoordinatedGoalRecoveryHost &host,
+                                                         const GoalOccurrenceDispatchKey &key) {
+    const auto plan = host.goals.read_plan(key.occurrence.plan);
+    if (!plan)
+        return plan.error();
+    if (!plan.value() || plan.value()->revision != key.occurrence.plan_revision ||
+        plan.value()->state != RecurringPlanState::Active)
+        return recovery_error(ErrorCode::InvalidState, "occurrence is outside its recovery window");
+    const auto dispatch = host.goals.read_occurrence_dispatch(key.occurrence);
+    if (!dispatch)
+        return dispatch.error();
+    if (!dispatch.value() || dispatch.value()->key != key || !dispatch.value()->submission)
+        return recovery_error(ErrorCode::InvalidState,
+                              "occurrence recovery needs a submitted dispatch");
+    return *dispatch.value();
+}
+
 Result<PrincipalContext> recovery_principal(const GoalOwner &owner,
                                             const GoalDispatchPrincipalProvider &authorize,
                                             const OperationContext &operation) {
@@ -57,18 +74,18 @@ Result<PrincipalContext> recovery_principal(const GoalOwner &owner,
     return principal;
 }
 
-Result<void> confirm_recovery(const CoordinatedGoalRecoveryHost &host,
-                              const GoalDispatchReceipt &dispatch,
+Result<void> confirm_recovery(const CoordinatedGoalRecoveryHost &host, const GoalOwner &owner,
+                              OperationId dispatch_operation,
+                              const GoalDispatchSubmission &submission,
                               const GoalDispatchPrincipalProvider &authorize,
                               const OperationContext &operation) {
-    const auto principal = recovery_principal(dispatch.key.goal.owner, authorize, operation);
+    const auto principal = recovery_principal(owner, authorize, operation);
     if (!principal)
         return principal.error();
-    const auto admission = host.coordinator.lookup_task_admission(
-        principal.value(), dispatch.key.operation, operation);
+    const auto admission =
+        host.coordinator.lookup_task_admission(principal.value(), dispatch_operation, operation);
     if (!admission)
         return admission.error();
-    const auto &submission = *dispatch.submission;
     if (!admission.value() || admission.value()->session != submission.session ||
         admission.value()->task != submission.task ||
         std::chrono::floor<std::chrono::milliseconds>(admission.value()->admitted_at) !=
@@ -96,6 +113,14 @@ Result<void> confirm_recovery(const CoordinatedGoalRecoveryHost &host,
         return recovery_error(ErrorCode::ResourceExhausted,
                               "goal completion search exceeds its bound");
     return active(operation);
+}
+
+Result<void> confirm_recovery(const CoordinatedGoalRecoveryHost &host,
+                              const GoalDispatchReceipt &dispatch,
+                              const GoalDispatchPrincipalProvider &authorize,
+                              const OperationContext &operation) {
+    return confirm_recovery(host, dispatch.key.goal.owner, dispatch.key.operation,
+                            *dispatch.submission, authorize, operation);
 }
 
 Result<void> confirm_current_dispatch(const CoordinatedGoalRecoveryHost &host,
@@ -144,27 +169,27 @@ Result<SessionSequence> append_recovery_event(IEventStore &events, RuntimeId run
                               "goal recovery event was not durably acknowledged");
     return receipt.value().session_sequence;
 }
-} // namespace
-
-Result<CoordinatedGoalRecoveryReport>
-evaluate_coordinated_goal_recovery(const CoordinatedGoalRecoveryHost &host,
-                                   const GoalDispatchKey &key,
-                                   const GoalDispatchPrincipalProvider &authorize,
-                                   const OperationContext &operation, RecoveryPolicy policy) try {
+template <typename Report, typename ReadDispatch>
+Result<Report> evaluate_recovery(const CoordinatedGoalRecoveryHost &host, const GoalOwner &owner,
+                                 OperationId dispatch_operation, ReadDispatch read_dispatch,
+                                 const GoalDispatchPrincipalProvider &authorize,
+                                 const OperationContext &operation, RecoveryPolicy policy) try {
     if (!authorize || !operation.deadline)
         return recovery_error(ErrorCode::InvalidArgument,
                               "goal recovery needs authorization and a deadline");
     if (auto ready = active(operation); !ready)
         return ready.error();
-    auto dispatch = current_dispatch(host, key);
+    auto dispatch = read_dispatch();
     if (!dispatch)
         return dispatch.error();
     const auto submission = *dispatch.value().submission;
     auto read = operation;
     read.session = submission.session;
     read.task = submission.task;
-    read.operation = key.operation;
-    if (auto confirmed = confirm_recovery(host, dispatch.value(), authorize, read); !confirmed)
+    read.operation = dispatch_operation;
+    if (auto confirmed =
+            confirm_recovery(host, owner, dispatch_operation, submission, authorize, read);
+        !confirmed)
         return confirmed.error();
 
     RecoveryPlanner planner(host.events, host.checkpoints, policy);
@@ -173,8 +198,7 @@ evaluate_coordinated_goal_recovery(const CoordinatedGoalRecoveryHost &host,
         return planned.error();
     if (planned.value().stats.malformed != 0)
         return recovery_error(ErrorCode::DataLoss, "goal recovery history is malformed");
-    CoordinatedGoalRecoveryReport report{
-        std::move(dispatch).value(), std::move(planned).value(), {}};
+    Report report{std::move(dispatch).value(), std::move(planned).value(), {}};
     if (report.recovery.action != RecoveryAction::NoState &&
         report.recovery.action != RecoveryAction::AlreadyTerminal) {
         read.task_epoch = report.recovery.task_epoch;
@@ -199,12 +223,40 @@ evaluate_coordinated_goal_recovery(const CoordinatedGoalRecoveryHost &host,
             return recovery_error(ErrorCode::InvalidState, "goal task changed during observation");
         report.observation = std::move(observed).value();
     }
-    if (auto confirmed = confirm_current_dispatch(host, report.dispatch, authorize, read);
+    const auto current = read_dispatch();
+    if (!current)
+        return current.error();
+    if (current.value() != report.dispatch)
+        return recovery_error(ErrorCode::InvalidState, "goal dispatch changed during recovery");
+    if (auto confirmed =
+            confirm_recovery(host, owner, dispatch_operation, submission, authorize, read);
         !confirmed)
         return confirmed.error();
     return report;
 } catch (...) {
     return recovery_error(ErrorCode::Internal, "goal recovery evaluation failed");
+}
+
+} // namespace
+
+Result<CoordinatedGoalRecoveryReport>
+evaluate_coordinated_goal_recovery(const CoordinatedGoalRecoveryHost &host,
+                                   const GoalDispatchKey &key,
+                                   const GoalDispatchPrincipalProvider &authorize,
+                                   const OperationContext &operation, RecoveryPolicy policy) {
+    return evaluate_recovery<CoordinatedGoalRecoveryReport>(
+        host, key.goal.owner, key.operation, [&] { return current_dispatch(host, key); }, authorize,
+        operation, policy);
+}
+
+Result<CoordinatedOccurrenceRecoveryReport>
+evaluate_coordinated_occurrence_recovery(const CoordinatedGoalRecoveryHost &host,
+                                         const GoalOccurrenceDispatchKey &key,
+                                         const GoalDispatchPrincipalProvider &authorize,
+                                         const OperationContext &operation, RecoveryPolicy policy) {
+    return evaluate_recovery<CoordinatedOccurrenceRecoveryReport>(
+        host, key.occurrence.plan.owner, key.operation,
+        [&] { return current_occurrence(host, key); }, authorize, operation, policy);
 }
 
 Result<CoordinatedGoalRecoveryReport> verify_coordinated_goal_recovery(

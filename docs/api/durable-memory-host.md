@@ -1171,6 +1171,18 @@ auto saved = goals->record_occurrence_submission(prepared.value().key,
 冲突、超出扫描范围等情况以错误返回。时间表在登记准入时已推进。
 见 [DEC-250](../decisions/DEC-250-read-recurring-occurrence-history.md)。
 
+### 评估已中断的重复触发任务
+
+宿主停止原执行者后，可从历史页选择当前活跃版本的已准入触发，在带截止时间的 Executor
+作业中调用 `evaluate_coordinated_occurrence_recovery(host, entry.dispatch->key,
+current_dispatch_principal, context)`。`host` 提供原任务的事件库、检查点库和环境。授权型
+目标库需允许在 `RecurringPlan` 资源上执行 `Read` 和 `ReadDispatch`。
+
+结果包括原派发回执和恢复投影。非终态且已有任务历史时，还会返回一次针对原任务的核验观察，
+供宿主辨别待核验动作和未决副作用。即使触发已退出自动启动恢复扫描，也可使用此入口。
+已有验证完成证据的触发使用 `read_occurrence_completion` 查询。评估本身没有写入或执行动作。
+见 [DEC-251](../decisions/DEC-251-evaluate-interrupted-recurring-occurrences.md)。
+
 ### 日历及时区
 
 目标库 schema 1.3 支持按本地时分和星期运行的计划。`RecurringPlanDefinition` 指定

@@ -1483,6 +1483,37 @@ Linux Debug 全量通过 **232/232**。四项定向用例各连续通过 **5/5**
 | 生产宿主查询及实际任务 | Mira Maintainers 与宿主集成者接通可信部署事件库和查询授权后，复验实际调度和跨进程查询 |
 | Windows、Android 与 sanitizer 矩阵 | Mira Maintainers 在对应环境按第 3 节补跑 |
 
+<a id="history-interrupted-recurring-occurrence"></a>
+
+### 2026-12-08 评估已中断的重复触发任务
+
+以 `dd1d0b4` 加本增量验证 M30-37。Linux 进程终止矩阵新增 `recurring-uncertain-action`。
+旧进程登记重复触发，持久化任务检查点和结果不明的动作，再关闭该触发的自动启动恢复扫描。
+进程被强制终止后，新宿主从触发历史定位原准入，恢复同一个待核验动作并获得原任务会话的
+新截图。再次评估返回不同的观察和相同的历史序号。测试核对派发回执与下次触发时间，并验证
+模拟环境的输入执行次数为零。错误操作 ID、撤权、请求取消和计划取消均有覆盖。
+见 [DEC-251](../decisions/DEC-251-evaluate-interrupted-recurring-occurrences.md)。
+
+```bash
+cmake --build build/debug -j 8
+ctest --test-dir build/debug -j 8 --output-on-failure
+ctest --test-dir build/debug --output-on-failure --repeat until-fail:5 \
+  -R '^mira_m30_(goal_occurrence_store_test|coordinated_goal_dispatch_test|coordinated_goal_kill_matrix)$'
+clang-tidy -p build/debug --warnings-as-errors='*' src/storage/coordinated_goal_recovery.cpp \
+  tests/m30/m30_coordinated_goal_crash_probe.cpp
+cmake --build build/debug --target format-check docs-check sbom-check \
+  platform-boundary-check architecture-check
+git diff --check
+```
+
+Linux Debug 全量通过 **232/232**。三项定向回归各连续通过 **5/5**。严格 clang-tidy、
+格式、文档、SBOM、平台边界、架构和差异检查均通过。日志位于 `/tmp/mira-dec251-*.log`。
+
+| 待验证 | 负责人及补跑条件 |
+| --- | --- |
+| 生产宿主、真实模型及设备 | Mira Maintainers 与宿主集成者接通实际事件库、检查点库和原任务环境后，复验中断恢复 |
+| Windows、Android 与 sanitizer 矩阵 | Mira Maintainers 在对应环境按第 3 节补跑 |
+
 <a id="history-local-calendar-commitments"></a>
 
 ### 2026-12-08 从普通终答入库本地日历计划

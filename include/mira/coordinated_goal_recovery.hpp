@@ -36,6 +36,19 @@ evaluate_coordinated_goal_recovery(const CoordinatedGoalRecoveryHost &, const Go
                                    const GoalDispatchPrincipalProvider &, const OperationContext &,
                                    RecoveryPolicy = {});
 
+struct CoordinatedOccurrenceRecoveryReport final {
+    GoalOccurrenceDispatchReceipt dispatch;
+    RecoveryOutcome recovery;
+    std::optional<Observation> observation;
+};
+
+// Same host and execution requirements as one-shot recovery. The dispatch
+// must belong to the current active plan revision, even if startup recovery
+// has already closed the occurrence. This call only evaluates recovery.
+[[nodiscard]] Result<CoordinatedOccurrenceRecoveryReport> evaluate_coordinated_occurrence_recovery(
+    const CoordinatedGoalRecoveryHost &, const GoalOccurrenceDispatchKey &,
+    const GoalDispatchPrincipalProvider &, const OperationContext &, RecoveryPolicy = {});
+
 // Runs a fresh recovery evaluation. A satisfied verdict is committed to the
 // original task stream with the host event writer's runtime ID. The returned
 // checkpoint reports accepted evidence in recovery_verification_sequence.

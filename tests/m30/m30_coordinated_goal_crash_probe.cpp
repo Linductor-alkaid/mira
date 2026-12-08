@@ -19,6 +19,7 @@ using namespace std::chrono_literals;
 constexpr std::string_view kDelivered = "fixture.goal.delivered.v1";
 constexpr std::string_view kInitialRedelivery = "initial-redelivery";
 constexpr std::string_view kRecurringRedelivery = "recurring-redelivery";
+constexpr std::string_view kRecurringUncertainAction = "recurring-uncertain-action";
 
 Id128 fixture_id(std::uint8_t discriminator) { return Id128{Id128::Bytes{discriminator}}; }
 
@@ -100,7 +101,60 @@ bool double_kill_stage(std::string_view stage) {
            stage == "continuation-redelivery" || stage == "continuation-with-history";
 }
 
-int write_occurrence_boundary(Host &host, const std::filesystem::path &root) {
+int write_action_history(Host &host, const std::filesystem::path &root,
+                         const GoalDispatchSubmission &task, bool uncertain_action) {
+    auto checkpoints =
+        SqliteCheckpointStore::open(host.fixture.executor_, {.path = root / "checkpoints.db"});
+    MIRA_CHECK(checkpoints);
+    const auto recorded =
+        host.fixture.executor_
+            .submit_auto([&]() -> Result<void> {
+                const auto append = [&](std::string type, std::string data) {
+                    return host.events->append(
+                        {EventId::generate(),
+                         host.runtime_id,
+                         task.session,
+                         task.task,
+                         {std::move(type), std::move(data), EventClass::Critical}});
+                };
+                const auto goal = append("TaskGoalSet", R"({"statement":"Deliver the archive"})");
+                if (!goal)
+                    return goal.error();
+                const auto constraint = append(
+                    "TaskConstraintAdded",
+                    R"({"key":"archive","requirement":"Keep the original archive","safety":false})");
+                if (!constraint)
+                    return constraint.error();
+                auto context = make_control_context();
+                context.deadline = context.started_at.monotonic + 3s;
+                RecoveryPlanner planner(*host.events, *checkpoints.value());
+                const auto planned =
+                    planner.plan(task.task, task.session, Timestamp::now(), context);
+                if (!planned || !planned.value().checkpoint)
+                    return Host::error("fixture checkpoint could not be built");
+                if (auto saved = checkpoints.value()->put(*planned.value().checkpoint); !saved)
+                    return saved.error();
+                const auto body =
+                    ActionId{fixture_id(4)}.to_string() + "|" + task.task.to_string() + "|3|1|" +
+                    digest_string("fixture-action").to_string() + "|ui|archive|screen";
+                const auto started = append("ActionDispatchStarted", body);
+                if (!started)
+                    return started.error();
+                if (uncertain_action) {
+                    const auto uncertain =
+                        append("ActionExecutionUncertain", body + "|receipt lost");
+                    if (!uncertain)
+                        return uncertain.error();
+                }
+                return {};
+            })
+            .get();
+    MIRA_CHECK(recorded && checkpoints.value()->close());
+    return 0;
+}
+
+int write_occurrence_boundary(Host &host, const std::filesystem::path &root,
+                              std::string_view stage) {
     const auto first = std::chrono::floor<std::chrono::milliseconds>(Timestamp::now().wall) - 1min;
     const auto plan = host.goals->create_plan(
         host.key(), {"Deliver the daily archive", EventId::generate(), first, 24h});
@@ -113,7 +167,15 @@ int write_occurrence_boundary(Host &host, const std::filesystem::path &root) {
     const auto dispatch = host.goals->read_occurrence_dispatch(key);
     MIRA_CHECK(dispatch && dispatch.value() && dispatch.value()->submission);
     MIRA_CHECK(host.goals->read_plan(host.key()).value()->next_at == first + 24h);
-    return hold_boundary(root, kRecurringRedelivery);
+    if (stage == kRecurringUncertainAction) {
+        if (const int result =
+                write_action_history(host, root, *dispatch.value()->submission, true);
+            result != 0)
+            return result;
+        const auto closed = host.goals->update_occurrence_recovery(*dispatch.value());
+        MIRA_CHECK(closed && closed.value());
+    }
+    return hold_boundary(root, stage);
 }
 
 int write_boundary(Host &host, const std::filesystem::path &root, std::string_view stage) {
@@ -148,55 +210,10 @@ int write_boundary(Host &host, const std::filesystem::path &root, std::string_vi
         stage == "automatic-recovery" ||
         (double_kill_stage(stage) && stage != kInitialRedelivery)) {
         const auto task = *dispatch.value()->submission;
-        auto checkpoints =
-            SqliteCheckpointStore::open(host.fixture.executor_, {.path = root / "checkpoints.db"});
-        MIRA_CHECK(checkpoints);
-        const auto recorded =
-            host.fixture.executor_
-                .submit_auto([&]() -> Result<void> {
-                    const auto append = [&](std::string type, std::string data) {
-                        return host.events->append(
-                            {EventId::generate(),
-                             host.runtime_id,
-                             task.session,
-                             task.task,
-                             {std::move(type), std::move(data), EventClass::Critical}});
-                    };
-                    const auto goal =
-                        append("TaskGoalSet", R"({"statement":"Deliver the archive"})");
-                    if (!goal)
-                        return goal.error();
-                    const auto constraint = append(
-                        "TaskConstraintAdded",
-                        R"({"key":"archive","requirement":"Keep the original archive","safety":false})");
-                    if (!constraint)
-                        return constraint.error();
-                    auto context = make_control_context();
-                    context.deadline = context.started_at.monotonic + 3s;
-                    RecoveryPlanner planner(*host.events, *checkpoints.value());
-                    const auto planned =
-                        planner.plan(task.task, task.session, Timestamp::now(), context);
-                    if (!planned || !planned.value().checkpoint)
-                        return Host::error("fixture checkpoint could not be built");
-                    if (auto saved = checkpoints.value()->put(*planned.value().checkpoint); !saved)
-                        return saved.error();
-                    const auto body = ActionId{fixture_id(4)}.to_string() + "|" +
-                                      task.task.to_string() + "|3|1|" +
-                                      digest_string("fixture-action").to_string() +
-                                      "|ui|archive|screen";
-                    const auto started = append("ActionDispatchStarted", body);
-                    if (!started)
-                        return started.error();
-                    if (stage != "after-action-start") {
-                        const auto uncertain =
-                            append("ActionExecutionUncertain", body + "|receipt lost");
-                        if (!uncertain)
-                            return uncertain.error();
-                    }
-                    return {};
-                })
-                .get();
-        MIRA_CHECK(recorded && checkpoints.value()->close());
+        if (const int result =
+                write_action_history(host, root, task, stage != "after-action-start");
+            result != 0)
+            return result;
     }
     const auto unfinished = host.goals->reconcile_dispatch_completion(
         dispatch.value()->key, *host.events, make_control_context());
@@ -833,10 +850,81 @@ int verify_occurrence_redelivery(Host &host, const std::filesystem::path &root, 
     return 0;
 }
 
+int verify_occurrence_history(Host &host, const std::filesystem::path &root) {
+    const auto history = host.goals->list_occurrence_history({host.key()});
+    MIRA_CHECK(history && history.value().records.size() == 1);
+    const auto &entry = history.value().records.front();
+    MIRA_CHECK(entry.dispatch && entry.dispatch->submission);
+    const auto dispatch = *entry.dispatch;
+    const auto pending = host.goals->pending_occurrence_recoveries(host.key().owner, 1);
+    MIRA_CHECK(pending && pending.value().records.empty());
+    const auto before = host.goals->read_plan(host.key());
+    MIRA_CHECK(before && before.value());
+    auto checkpoints =
+        SqliteCheckpointStore::open(host.fixture.executor_, {.path = root / "checkpoints.db"});
+    MIRA_CHECK(checkpoints);
+    const CoordinatedGoalRecoveryHost services{
+        *host.goals,     *host.fixture.runtime_, *host.fixture.coordinator_,
+        *host.events,    *checkpoints.value(),   *host.environment,
+        {.screen = true}};
+    const auto evaluate = [&](const GoalOccurrenceDispatchKey &key,
+                              const PrincipalContext &principal, bool cancelled = false) {
+        return host.fixture.executor_
+            .submit_auto([&] {
+                auto context = make_control_context();
+                context.deadline = context.started_at.monotonic + 3s;
+                context.cancellation_requested = [cancelled] { return cancelled; };
+                return evaluate_coordinated_occurrence_recovery(
+                    services, key, [&](const auto &) { return principal; }, context);
+            })
+            .get();
+    };
+    auto stale = dispatch.key;
+    stale.operation = OperationId::generate();
+    const auto wrong_dispatch = evaluate(stale, host.principal);
+    MIRA_CHECK(!wrong_dispatch && wrong_dispatch.error().code == ErrorCode::InvalidState);
+    const auto cancelled = evaluate(dispatch.key, host.principal, true);
+    MIRA_CHECK(!cancelled && cancelled.error().code == ErrorCode::Cancelled);
+    auto revoked = host.principal;
+    revoked.grants.clear();
+    const auto denied = evaluate(dispatch.key, revoked);
+    MIRA_CHECK(!denied && denied.error().code == ErrorCode::PermissionDenied);
+
+    const auto evaluated = evaluate(dispatch.key, host.principal);
+    MIRA_CHECK(evaluated && evaluated.value().dispatch == dispatch);
+    const auto &report = evaluated.value();
+    MIRA_CHECK(report.observation && !report.observation->id.is_nil() &&
+               report.observation->session_id == dispatch.submission->session &&
+               report.observation->screen);
+    MIRA_CHECK(report.recovery.action == RecoveryAction::ResumeObserving &&
+               report.recovery.checkpoint && report.recovery.task_epoch == 3);
+    MIRA_CHECK(report.recovery.pending_side_effects.size() == 1 &&
+               report.recovery.pending_side_effects.front().action_id == ActionId{fixture_id(4)});
+    const auto second = evaluate(dispatch.key, host.principal);
+    MIRA_CHECK(second && second.value().observation &&
+               second.value().observation->id != report.observation->id &&
+               second.value().recovery.durable_sequence == report.recovery.durable_sequence);
+    MIRA_CHECK(host.environment->executed_inputs().empty());
+    const auto after = host.goals->read_plan(host.key());
+    MIRA_CHECK(after && after.value() && after.value()->next_at == before.value()->next_at);
+    const auto current = host.goals->read_occurrence_dispatch(dispatch.key.occurrence);
+    MIRA_CHECK(current && current.value() == entry.dispatch);
+    const auto now = std::chrono::floor<std::chrono::milliseconds>(Timestamp::now().wall);
+    const auto stopped = host.goals->cancel_plan(host.key(), dispatch.key.occurrence.plan_revision,
+                                                 {EventId::generate(), now});
+    MIRA_CHECK(stopped);
+    const auto obsolete = evaluate(dispatch.key, host.principal);
+    MIRA_CHECK(!obsolete && obsolete.error().code == ErrorCode::InvalidState);
+    MIRA_CHECK(checkpoints.value()->close());
+    return 0;
+}
+
 int verify_recovery(Host &host, const std::filesystem::path &root, std::string_view stage,
                     bool fail_start = false) {
     if (stage == kRecurringRedelivery)
         return verify_occurrence_redelivery(host, root, fail_start);
+    if (stage == kRecurringUncertainAction)
+        return verify_occurrence_history(host, root);
     const bool has_result = stage == "after-result";
     const auto dispatch = host.goals->read_dispatch(host.key());
     MIRA_CHECK(dispatch && dispatch.value() && dispatch.value()->submission);
@@ -939,7 +1027,8 @@ int main(int argc, char **argv) try {
     const std::filesystem::path root = argv[2];
     const std::string_view stage = argv[3];
     if (stage != "after-result" && stage != "before-result" && stage != "after-action-start" &&
-        stage != "uncertain-action" && stage != "automatic-recovery" && !double_kill_stage(stage))
+        stage != "uncertain-action" && stage != "automatic-recovery" &&
+        stage != kRecurringUncertainAction && !double_kill_stage(stage))
         return 2;
     if (mode != "write-kill" && mode != "verify" && mode != "verify-reopened" &&
         mode != "continue-kill")
@@ -954,8 +1043,9 @@ int main(int argc, char **argv) try {
     MIRA_CHECK(host.open(root));
     int result = 0;
     if (mode == "write-kill") {
-        result = stage == kRecurringRedelivery ? write_occurrence_boundary(host, root)
-                                               : write_boundary(host, root, stage);
+        result = stage == kRecurringRedelivery || stage == kRecurringUncertainAction
+                     ? write_occurrence_boundary(host, root, stage)
+                     : write_boundary(host, root, stage);
     } else if (mode == "continue-kill") {
         result = verify_recovery(host, root, stage, true);
         if (result == 0)
