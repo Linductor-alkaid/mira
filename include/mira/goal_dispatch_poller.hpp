@@ -42,6 +42,10 @@ using GoalDispatchTaskStarter =
 using RecurringGoalDispatchTaskStarter = std::function<Result<bool>(
     std::string_view title, const GoalOccurrenceDispatchReceipt &, const OperationContext &)>;
 
+// Reconciles and closes a recurring binding with verified completion evidence.
+using GoalOccurrenceCompletionReconciler =
+    std::function<Result<bool>(const GoalOccurrenceDispatchReceipt &, const OperationContext &)>;
+
 struct GoalDispatchPollerOptions final {
     std::chrono::milliseconds interval{1000};
     std::chrono::milliseconds scan_timeout{5000};
@@ -63,6 +67,7 @@ struct GoalDispatchPollerOptions final {
         recover_occurrence = {};
     // Takes precedence over start_task for recurring work.
     RecurringGoalDispatchTaskStarter start_occurrence = {};
+    GoalOccurrenceCompletionReconciler reconcile_occurrence_completion = {};
 };
 
 struct GoalDispatchPollerStatus final {
@@ -76,6 +81,7 @@ struct GoalDispatchPollerStatus final {
     // Includes an unstarted dispatch accepted after cross-process redelivery.
     std::size_t continued = 0;
     std::size_t started = 0;
+    std::size_t completed_occurrences = 0;
 };
 
 // Host task admission. Reconcile by key.operation before retrying, and
@@ -118,6 +124,11 @@ using GoalCompletionSourceFinder =
     std::function<Result<std::optional<GoalDispatchCompletionSource>>(
         const GoalDispatchKey &, const GoalDispatchSubmission &, const OperationContext &)>;
 
+using GoalOccurrenceCompletionSourceFinder =
+    std::function<Result<std::optional<GoalDispatchCompletionSource>>(
+        const GoalOccurrenceDispatchKey &, const GoalDispatchSubmission &,
+        const OperationContext &)>;
+
 struct CoordinatedGoalDispatchOptions final {
     std::chrono::milliseconds interval{1000};
     std::chrono::milliseconds scan_timeout{5000};
@@ -132,6 +143,9 @@ struct CoordinatedGoalDispatchOptions final {
     GoalDispatchTaskStarter start_task = {};
     // Overrides start_task for initial and reissued recurring work without task history.
     RecurringGoalDispatchTaskStarter start_occurrence = {};
+    // Optional pair. Missing results allow configured execution recovery to proceed.
+    GoalOccurrenceCompletionSourceFinder find_occurrence_completion_source = {};
+    GoalOccurrenceCompletionVerifier verify_occurrence_completion_source = {};
 };
 
 [[nodiscard]] Result<std::unique_ptr<GoalDispatchPoller>>

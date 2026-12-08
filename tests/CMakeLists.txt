@@ -917,8 +917,8 @@ add_test(NAME mira_m30_coordinated_goal_kill_matrix
         --root "${CMAKE_CURRENT_BINARY_DIR}/coordinated-goal-kill-matrix"
         --stages before-result after-result after-action-start uncertain-action automatic-recovery
             continuation-redelivery continuation-with-history initial-redelivery recurring-redelivery
-            recurring-uncertain-action recurring-automatic-recovery
-        --reopen-stages after-action-start uncertain-action
+            recurring-uncertain-action recurring-automatic-recovery recurring-after-result
+        --reopen-stages after-action-start uncertain-action recurring-after-result
         --second-kill-stages continuation-redelivery continuation-with-history initial-redelivery
             recurring-redelivery recurring-uncertain-action)
 set_tests_properties(mira_m30_coordinated_goal_kill_matrix PROPERTIES LABELS "contract;m30;replay" TIMEOUT 90)

@@ -275,6 +275,9 @@ struct GoalOccurrenceDispatchReceipt final {
                            const GoalOccurrenceDispatchReceipt &) = default;
 };
 
+using GoalOccurrenceCompletionVerifier = std::function<Result<WallTimePoint>(
+    const GoalOccurrenceDispatchReceipt &, const EventEnvelope &, const OperationContext &)>;
+
 struct GoalOccurrenceDispatchPreparation final {
     GoalOccurrenceDispatchReceipt receipt;
     bool newly_prepared = false;
@@ -452,6 +455,12 @@ class SqliteGoalStore final {
     [[nodiscard]] Result<std::optional<GoalDispatchCompletionEvidence>>
     read_occurrence_completion(const GoalOccurrenceDispatchKey &key, IEventStore &events,
                                const OperationContext &context) const;
+    // Registers verified completion for the current occurrence without advancing its plan.
+    [[nodiscard]] Result<EventId>
+    record_occurrence_completion(const GoalOccurrenceDispatchKey &, IEventStore &trusted_events,
+                                 const GoalDispatchCompletionSource &,
+                                 const GoalOccurrenceCompletionVerifier &,
+                                 const OperationContext &);
     // Records admission and advances the plan if the occurrence is still current.
     [[nodiscard]] Result<GoalOccurrenceDispatchReceipt>
     record_occurrence_submission(const GoalOccurrenceDispatchKey &key,
@@ -478,6 +487,8 @@ class SqliteGoalStore final {
     [[nodiscard]] Result<void> close() noexcept;
 
   private:
+    [[nodiscard]] Result<std::optional<GoalOccurrenceDispatchReceipt>>
+    read_occurrence_dispatch_for(const GoalOccurrenceKey &, GoalStoreOperation) const;
     Result<GoalOccurrenceDispatchReceipt>
     write_occurrence_continuation(const GoalOccurrenceDispatchReceipt &, OperationId,
                                   GoalDispatchSubmission, GoalContinuationSource);

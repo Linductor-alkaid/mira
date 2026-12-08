@@ -456,12 +456,25 @@ SqliteGoalStore::prepare_occurrence_dispatch_attempt(const GoalOccurrenceKey &ke
 
 Result<std::optional<GoalOccurrenceDispatchReceipt>>
 SqliteGoalStore::read_occurrence_dispatch(const GoalOccurrenceKey &key) const {
+    return read_occurrence_dispatch_for(key, GoalStoreOperation::ReadDispatch);
+}
+
+Result<std::optional<GoalOccurrenceDispatchReceipt>>
+SqliteGoalStore::read_occurrence_dispatch_for(const GoalOccurrenceKey &key,
+                                              GoalStoreOperation operation) const {
     if (!valid_occurrence(key))
         return goal_error(ErrorCode::InvalidArgument, "invalid occurrence dispatch key");
     return impl_->run<std::optional<GoalOccurrenceDispatchReceipt>>(
-        {key.plan.owner, GoalStoreResource::RecurringPlan, GoalStoreOperation::ReadDispatch,
-         key.plan.id},
-        [key](sqlite3 *db) -> Result<std::optional<GoalOccurrenceDispatchReceipt>> {
+        {key.plan.owner, GoalStoreResource::RecurringPlan, operation, key.plan.id},
+        [key, operation](sqlite3 *db) -> Result<std::optional<GoalOccurrenceDispatchReceipt>> {
+            if (operation == GoalStoreOperation::RecordDispatchCompletion) {
+                const auto plan = read_goal_plan(db, key.plan);
+                if (!plan)
+                    return plan.error();
+                if (!plan.value() || plan.value()->state != RecurringPlanState::Active ||
+                    plan.value()->revision != key.plan_revision)
+                    return std::optional<GoalOccurrenceDispatchReceipt>{};
+            }
             const auto stored = read_occurrence_row(db, key);
             if (!stored)
                 return stored.error();

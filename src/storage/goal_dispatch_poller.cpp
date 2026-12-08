@@ -352,6 +352,22 @@ struct GoalDispatchPoller::State final : std::enable_shared_from_this<State> {
                     source.operation = receipt.key.operation;
                     source.session = receipt.submission->session;
                     source.task = receipt.submission->task;
+                    if (options.reconcile_occurrence_completion) {
+                        const auto completed =
+                            options.reconcile_occurrence_completion(receipt, source);
+                        if (!completed) {
+                            if (!context.cancelled() ||
+                                completed.error().code != ErrorCode::Cancelled)
+                                report_failure(report, completed.error());
+                            return;
+                        }
+                        if (completed.value()) {
+                            ++report.completed_occurrences;
+                            return;
+                        }
+                    }
+                    if (!options.recover_occurrence)
+                        return;
                     const auto recovered = options.recover_occurrence(receipt, source);
                     if (!recovered) {
                         if (!context.cancelled() || recovered.error().code != ErrorCode::Cancelled)
@@ -372,7 +388,7 @@ struct GoalDispatchPoller::State final : std::enable_shared_from_this<State> {
         std::size_t count = 2;
         if (options.completion_events)
             scanners[count++] = &State::poll_fulfillments;
-        if (options.recover_occurrence)
+        if (options.recover_occurrence || options.reconcile_occurrence_completion)
             scanners[count++] = &State::poll_occurrence_recoveries;
         const auto first = next_scan;
         next_scan = (next_scan + 1) % count;
@@ -419,6 +435,7 @@ struct GoalDispatchPoller::State final : std::enable_shared_from_this<State> {
         ++diagnostics.scans;
         diagnostics.submitted += report.submitted;
         diagnostics.fulfilled += report.fulfilled;
+        diagnostics.completed_occurrences += report.completed_occurrences;
         diagnostics.continued += report.continued;
         diagnostics.started += report.started;
         diagnostics.unresolved_reconciliations += report.unresolved_reconciliations;
@@ -471,7 +488,7 @@ GoalDispatchPoller::start(kairo::Executor &executor, std::shared_ptr<SqliteGoalS
                           RecurringGoalDispatchSubmitter submit_recurring) {
     if (!store ||
         (!submit && !submit_recurring && !options.completion_events &&
-         !options.recover_occurrence) ||
+         !options.recover_occurrence && !options.reconcile_occurrence_completion) ||
         owner.tenant.is_nil() || owner.user.is_nil() || options.page_size == 0 ||
         options.page_size > 128 || options.interval.count() <= 0 ||
         options.interval > std::chrono::hours{1} || options.scan_timeout.count() <= 0 ||

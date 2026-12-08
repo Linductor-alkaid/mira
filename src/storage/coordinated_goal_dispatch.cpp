@@ -131,12 +131,10 @@ struct DispatchHost final {
         return {};
     }
 
-    Result<bool> recover_completion(SqliteGoalStore &store, IEventStore &events,
-                                    const GoalCompletionSourceFinder &find,
-                                    const GoalDispatchCompletionVerifier &verify,
-                                    const GoalDispatchKey &key,
-                                    const GoalDispatchSubmission &expected,
-                                    const OperationContext &operation) const {
+    template <typename Key, typename Find, typename Verify, typename Publish>
+    Result<bool> recover_completion(const Key &key, const GoalDispatchSubmission &expected,
+                                    const OperationContext &operation, const Find &find,
+                                    const Verify &verify, Publish publish) const {
         const auto live = runtime.task_snapshot(expected.task);
         if (live)
             return false;
@@ -149,18 +147,17 @@ struct DispatchHost final {
             return source.error();
         if (!source.value())
             return false;
-        const auto published = store.record_dispatch_completion(
-            key, events, *source.value(),
-            [&](const GoalDispatchReceipt &dispatch, const EventEnvelope &event,
-                const OperationContext &context) -> Result<WallTimePoint> {
-                auto completed = verify(dispatch, event, context);
-                if (!completed)
-                    return completed.error();
-                if (const auto admitted = confirm_admission(expected, context); !admitted)
-                    return admitted.error();
-                return completed;
-            },
-            operation);
+        const auto published =
+            publish(*source.value(),
+                    [&](const auto &dispatch, const EventEnvelope &event,
+                        const OperationContext &context) -> Result<WallTimePoint> {
+                        auto completed = verify(dispatch, event, context);
+                        if (!completed)
+                            return completed.error();
+                        if (const auto admitted = confirm_admission(expected, context); !admitted)
+                            return admitted.error();
+                        return completed;
+                    });
         if (!published)
             return published.error();
         return true;
@@ -236,23 +233,40 @@ struct DispatchHost final {
         return start_continuation(recovery, continued.value(), operation);
     }
 
+    Result<bool> close_occurrence(SqliteGoalStore &store,
+                                  const GoalOccurrenceDispatchReceipt &receipt,
+                                  const OperationContext &source) const {
+        if (const auto allowed = confirm_admission(*receipt.submission, source); !allowed)
+            return allowed.error();
+        return store.update_occurrence_recovery(receipt);
+    }
+
+    Result<bool> reconcile_occurrence_completion(
+        SqliteGoalStore &store, IEventStore &events, const GoalOccurrenceDispatchReceipt &receipt,
+        const OperationContext &operation, const GoalOccurrenceCompletionSourceFinder &find,
+        const GoalOccurrenceCompletionVerifier &verify) const {
+        const auto completed = store.read_occurrence_completion(receipt.key, events, operation);
+        if (!completed)
+            return completed.error();
+        if (!completed.value()) {
+            if (!find)
+                return false;
+            const auto published =
+                recover_completion(receipt.key, *receipt.submission, operation, find, verify,
+                                   [&](const auto &source, const auto &verifier) {
+                                       return store.record_occurrence_completion(
+                                           receipt.key, events, source, verifier, operation);
+                                   });
+            if (!published || !published.value())
+                return published;
+        }
+        return close_occurrence(store, receipt, operation);
+    }
+
     Result<bool> recover_started_occurrence(const CoordinatedGoalRecoveryHost &services,
                                             const CoordinatedGoalAutomaticRecovery &recovery,
                                             const GoalOccurrenceDispatchReceipt &receipt,
                                             const OperationContext &source) const {
-        auto close = [&]() -> Result<bool> {
-            if (const auto allowed = confirm_admission(*receipt.submission, source); !allowed)
-                return allowed.error();
-            if (auto closed = services.goals.update_occurrence_recovery(receipt); !closed)
-                return closed.error();
-            return false;
-        };
-        const auto completed =
-            services.goals.read_occurrence_completion(receipt.key, services.events, source);
-        if (!completed)
-            return completed.error();
-        if (completed.value())
-            return close();
         if (!recovery.verify_occurrence || !recovery.start_occurrence_continuation ||
             receipt.submission->session == session)
             return false;
@@ -273,8 +287,12 @@ struct DispatchHost final {
             recovery.policy);
         if (!verified)
             return verified.error();
-        if (verified.value().recovery.action == RecoveryAction::AlreadyTerminal)
-            return close();
+        if (verified.value().recovery.action == RecoveryAction::AlreadyTerminal) {
+            const auto closed = close_occurrence(services.goals, receipt, source);
+            if (!closed)
+                return closed.error();
+            return false;
+        }
         if (!storage::has_current_verification(verified.value().recovery))
             return false;
         const auto continued = continue_coordinated_occurrence_recovery(
@@ -458,7 +476,10 @@ Result<std::unique_ptr<GoalDispatchPoller>> start_coordinated_goal_dispatch(
     CoordinatedGoalDispatchOptions limits) {
     if (!events || !authorize || session.is_nil() ||
         static_cast<bool>(limits.find_completion_source) !=
-            static_cast<bool>(limits.verify_completion_source))
+            static_cast<bool>(limits.verify_completion_source) ||
+        static_cast<bool>(limits.find_occurrence_completion_source) !=
+            static_cast<bool>(limits.verify_occurrence_completion_source) ||
+        (!limits.dispatch_recurring && limits.find_occurrence_completion_source))
         return dispatch_error(ErrorCode::InvalidArgument,
                               "invalid coordinated goal dispatch configuration");
     if (const auto &recovery = limits.recover_interrupted;
@@ -479,8 +500,11 @@ Result<std::unique_ptr<GoalDispatchPoller>> start_coordinated_goal_dispatch(
              verify = std::move(limits.verify_completion_source)](
                 const GoalDispatchKey &key, const GoalDispatchSubmission &expected,
                 const OperationContext &operation) {
-                return host->recover_completion(*store, *events, find, verify, key, expected,
-                                                operation);
+                return host->recover_completion(key, expected, operation, find, verify,
+                                                [&](const auto &source, const auto &verifier) {
+                                                    return store->record_dispatch_completion(
+                                                        key, *events, source, verifier, operation);
+                                                });
             };
     }
     if (limits.start_task) {
@@ -523,6 +547,15 @@ Result<std::unique_ptr<GoalDispatchPoller>> start_coordinated_goal_dispatch(
                 const GoalOccurrenceDispatchReceipt &receipt, const OperationContext &operation) {
                 return host->recover_occurrence(*store, *events, *recovery, start, start_occurrence,
                                                 receipt, operation);
+            };
+    }
+    if (options.recover_occurrence || limits.find_occurrence_completion_source) {
+        options.reconcile_occurrence_completion =
+            [host, store, events, find = std::move(limits.find_occurrence_completion_source),
+             verify = std::move(limits.verify_occurrence_completion_source)](
+                const GoalOccurrenceDispatchReceipt &receipt, const OperationContext &operation) {
+                return host->reconcile_occurrence_completion(*store, *events, receipt, operation,
+                                                             find, verify);
             };
     }
     const auto before_prepare = [host](const auto &, const OperationContext &operation) {

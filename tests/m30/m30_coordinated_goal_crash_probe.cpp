@@ -10,14 +10,15 @@
 #include <atomic>
 #include <exception>
 #include <filesystem>
-#include <fstream>
 #include <iostream>
 
 namespace {
 using namespace mira;
 using namespace std::chrono_literals;
 
-constexpr std::string_view kDelivered = "fixture.goal.delivered.v1";
+using mira::testing::hold_boundary;
+using mira::testing::kDelivered;
+constexpr std::string_view kRecurringResult = "recurring-after-result";
 constexpr std::string_view kInitialRedelivery = "initial-redelivery";
 constexpr std::string_view kRecurringRedelivery = "recurring-redelivery";
 constexpr std::string_view kRecurringUncertainAction = "recurring-uncertain-action";
@@ -88,16 +89,6 @@ struct Host final {
     }
 };
 
-int hold_boundary(const std::filesystem::path &root, std::string_view stage) {
-    std::ofstream ready(root / "kill-ready", std::ios::binary);
-    ready << stage << '\n';
-    ready.close();
-    MIRA_CHECK(ready);
-    std::string unexpected;
-    std::getline(std::cin, unexpected);
-    return 1;
-}
-
 bool double_kill_stage(std::string_view stage) {
     return stage == kInitialRedelivery || stage == kRecurringRedelivery ||
            stage == "continuation-redelivery" || stage == "continuation-with-history";
@@ -117,6 +108,11 @@ int write_occurrence_boundary(Host &host, const std::filesystem::path &root,
     const auto dispatch = host.goals->read_occurrence_dispatch(key);
     MIRA_CHECK(dispatch && dispatch.value() && dispatch.value()->submission);
     MIRA_CHECK(host.goals->read_plan(host.key()).value()->next_at == first + 24h);
+    if (stage == kRecurringResult) {
+        const auto delivered = mira::testing::write_goal_result(
+            host.fixture.executor_, *host.events, host.runtime_id, *dispatch.value()->submission);
+        MIRA_CHECK(delivered && delivered.value().achieved >= Durability::ProcessCrash);
+    }
     if (stage == kRecurringUncertainAction || stage == kRecurringAutomaticRecovery) {
         MIRA_CHECK(mira::testing::write_goal_action_history(
             host.fixture.executor_, *host.events, host.runtime_id, root,
@@ -144,17 +140,8 @@ int write_boundary(Host &host, const std::filesystem::path &root, std::string_vi
     const auto dispatch = host.goals->read_dispatch(host.key());
     MIRA_CHECK(dispatch && dispatch.value() && dispatch.value()->submission);
     if (stage == "after-result") {
-        const auto task = *dispatch.value()->submission;
-        const auto delivered = host.fixture.executor_
-                                   .submit_auto([&] {
-                                       return host.events->append(
-                                           {EventId::generate(),
-                                            host.runtime_id,
-                                            task.session,
-                                            task.task,
-                                            {std::string(kDelivered), "{}", EventClass::Critical}});
-                                   })
-                                   .get();
+        const auto delivered = mira::testing::write_goal_result(
+            host.fixture.executor_, *host.events, host.runtime_id, *dispatch.value()->submission);
         MIRA_CHECK(delivered && delivered.value().achieved >= Durability::ProcessCrash);
     }
     if (stage == "after-action-start" || stage == "uncertain-action" ||
@@ -1004,8 +991,65 @@ int verify_occurrence_history(Host &host, const std::filesystem::path &root,
     return 0;
 }
 
+int verify_occurrence_result(Host &host, bool reopened) {
+    const auto history = host.goals->list_occurrence_history({host.key()});
+    MIRA_CHECK(history && history.value().records.size() == 1);
+    const auto &entry = history.value().records.front();
+    MIRA_CHECK(entry.dispatch && entry.dispatch->submission);
+    const auto &original = *entry.dispatch;
+    const auto read_proof = [&] {
+        return host.goals->read_occurrence_completion(original.key, *host.events,
+                                                      make_control_context());
+    };
+    const auto before = read_proof();
+    MIRA_CHECK(before && before.value().has_value() == reopened);
+    std::atomic<bool> accept{reopened};
+    CoordinatedGoalDispatchOptions options{.interval = 10ms, .dispatch_recurring = true};
+    options.find_occurrence_completion_source =
+        [&](const auto &key, const auto &submission,
+            const auto &operation) -> Result<std::optional<GoalDispatchCompletionSource>> {
+        if (key != original.key || submission != *original.submission ||
+            operation.operation != key.operation || operation.task != submission.task ||
+            operation.session != submission.session)
+            return Host::error("occurrence result lookup changed the source binding");
+        return mira::testing::find_goal_result(*host.events, submission);
+    };
+    options.verify_occurrence_completion_source = [&](const auto &receipt, const auto &event,
+                                                      const auto &) -> Result<WallTimePoint> {
+        if (!accept || receipt != original || event.payload.type != kDelivered ||
+            event.payload.data != "{}")
+            return Host::error("occurrence result not confirmed");
+        return event.timestamp.wall;
+    };
+    const auto takeover = host.fixture.runtime_->request_human_takeover(host.session);
+    MIRA_CHECK(takeover && takeover.value().outcome(3s));
+    auto poller = host.start([&](const auto &) { return host.principal; }, std::move(options));
+    MIRA_CHECK(poller);
+    if (!reopened) {
+        MIRA_CHECK(host.wait_for([&] { return poller.value()->status().failures > 0; }));
+        MIRA_CHECK(!read_proof().value());
+        accept = true;
+    }
+    MIRA_CHECK(host.wait_for([&] {
+        const auto status = poller.value()->status();
+        return reopened ? status.scans >= 2 : status.completed_occurrences == 1;
+    }));
+    MIRA_CHECK(poller.value()->close());
+    const auto status = poller.value()->status();
+    MIRA_CHECK(status.completed_occurrences == (reopened ? 0U : 1U) && status.submitted == 0 &&
+               status.continued == 0 && host.environment->executed_inputs().empty());
+    MIRA_CHECK(read_proof().value() &&
+               host.goals->read_occurrence_dispatch(entry.key).value() == original);
+    MIRA_CHECK(
+        host.goals->pending_occurrence_recoveries(host.key().owner, 1).value().records.empty());
+    MIRA_CHECK(host.goals->read_plan(host.key()).value()->next_at == entry.key.scheduled_at + 24h);
+    return 0;
+}
+
 int verify_recovery(Host &host, const std::filesystem::path &root, std::string_view stage,
                     bool fail_start = false) {
+    if (stage == kRecurringResult)
+        return verify_occurrence_result(host, false);
     if (stage == kRecurringRedelivery)
         return verify_occurrence_redelivery(host, root, fail_start);
     if (stage == kRecurringUncertainAction)
@@ -1048,21 +1092,7 @@ int verify_recovery(Host &host, const std::filesystem::path &root, std::string_v
         if (key != original.key || submission != task || context.operation != key.operation ||
             context.session != task.session || context.task != task.task)
             return Host::error("fixture recovery changed the dispatch binding");
-        EventSliceQuery query;
-        query.session_id = task.session;
-        query.task_id = task.task;
-        query.event_type = kDelivered;
-        query.limit = 2;
-        const auto page = host.events->read_slice(query);
-        if (!page)
-            return page.error();
-        if (page.value().has_more || page.value().events.size() > 1)
-            return Host::error("fixture result is ambiguous");
-        if (page.value().events.empty())
-            return std::optional<GoalDispatchCompletionSource>{};
-        const auto &event = page.value().events.front();
-        return std::optional{
-            GoalDispatchCompletionSource{event.runtime_id, event.session_sequence, event.event_id}};
+        return mira::testing::find_goal_result(*host.events, task);
     };
     options.verify_completion_source = [&](const GoalDispatchReceipt &, const EventEnvelope &event,
                                            const OperationContext &) -> Result<WallTimePoint> {
@@ -1121,14 +1151,15 @@ int main(int argc, char **argv) try {
     if (stage != "after-result" && stage != "before-result" && stage != "after-action-start" &&
         stage != "uncertain-action" && stage != "automatic-recovery" &&
         stage != kRecurringUncertainAction && stage != kRecurringAutomaticRecovery &&
-        !double_kill_stage(stage))
+        stage != kRecurringResult && !double_kill_stage(stage))
         return 2;
     if (mode != "write-kill" && mode != "verify" && mode != "verify-reopened" &&
         mode != "continue-kill")
         return 2;
     if (mode == "continue-kill" && stage != kRecurringUncertainAction && !double_kill_stage(stage))
         return 2;
-    if (mode == "verify-reopened" && stage != "after-action-start" && stage != "uncertain-action")
+    if (mode == "verify-reopened" && stage != "after-action-start" && stage != "uncertain-action" &&
+        stage != kRecurringResult)
         return 2;
     if (mode == "write-kill")
         std::filesystem::create_directories(root);
@@ -1137,7 +1168,7 @@ int main(int argc, char **argv) try {
     int result = 0;
     if (mode == "write-kill") {
         result = stage == kRecurringRedelivery || stage == kRecurringUncertainAction ||
-                         stage == kRecurringAutomaticRecovery
+                         (stage == kRecurringAutomaticRecovery || stage == kRecurringResult)
                      ? write_occurrence_boundary(host, root, stage)
                      : write_boundary(host, root, stage);
     } else if (mode == "continue-kill") {
@@ -1146,6 +1177,8 @@ int main(int argc, char **argv) try {
             result = hold_boundary(root, stage);
     } else if (mode == "verify") {
         result = verify_recovery(host, root, stage);
+    } else if (stage == kRecurringResult) {
+        result = verify_occurrence_result(host, true);
     } else {
         const auto original = host.goals->read_dispatch(host.key());
         MIRA_CHECK(original && original.value() && original.value()->submission);

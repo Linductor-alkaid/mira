@@ -1232,6 +1232,21 @@ current_dispatch_principal, context)`。目标会话须处于自主状态并属�
 重新登记，只扫描当前活跃计划的版本。见
 [DEC-255](../decisions/DEC-255-poll-started-recurring-occurrence-recovery.md)。
 
+#### 从持久结果补写重复任务完成证据
+
+启用 `dispatch_recurring` 后，宿主可同时设置 `find_occurrence_completion_source` 和
+`verify_occurrence_completion_source`。这条路径可独立于 `recover_interrupted` 启用。
+原任务已从 Runtime 丢失时，派发器先核对持久准入，再将当前触发的派发键交给结果定位器。
+校验器返回结果实际完成的时间。若缺少源事件，扫描可继续进入已启用的环境核验与续跑。
+定位或校验失败会写入派发状态，后续扫描可重试。当前会话处于人工接管时仍可对账已发生的结果。
+
+显式宿主也可调用 `record_occurrence_completion(key, events, source, verifier, context)`。
+授权型目标库要求 `RecurringPlan` 上的 `RecordDispatchCompletion` 权限。协调扫描还使用
+`ReadOccurrenceRecovery`、`ReadDispatch` 和 `UpdateOccurrenceRecovery`。该方法为当前计划版本
+的原任务发布完成事件。扫描关闭恢复记录后递增 `status().completed_occurrences`。宿主可继续
+通过 `read_occurrence_completion` 查询证据。见
+[DEC-257](../decisions/DEC-257-reconcile-recurring-occurrence-completion.md)。
+
 ### 日历及时区
 
 目标库 schema 1.3 支持按本地时分和星期运行的计划。`RecurringPlanDefinition` 指定

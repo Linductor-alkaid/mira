@@ -256,6 +256,70 @@ find_completion_evidence(const GoalOwner &owner, OperationId operation,
     return std::optional{GoalDispatchCompletionEvidence{event.event_id, at}};
 }
 
+template <typename Key, typename Verify, typename ReadAuthorized>
+Result<EventId>
+record_verified_dispatch_completion(const Key &key, const GoalOwner &owner, IEventStore &events,
+                                    const GoalDispatchCompletionSource &source,
+                                    const Verify &verify, const OperationContext &context,
+                                    const ReadAuthorized &read_authorized) {
+    if (source.runtime.is_nil() || source.event.is_nil() || source.sequence == 0 ||
+        source.sequence > static_cast<SessionSequence>(storage::kMaxSqlInteger) || !verify ||
+        context.session.is_nil() || context.task.is_nil())
+        return goal_error(ErrorCode::InvalidArgument, "invalid dispatch completion registration");
+    if (const auto ready = check_reconciliation_context(context); !ready)
+        return ready.error();
+    const auto record = read_authorized();
+    if (!record)
+        return record.error();
+    if (!record.value() || record.value()->key != key || !record.value()->submission)
+        return goal_error(ErrorCode::InvalidState,
+                          "completion requires the original submitted dispatch");
+    const auto &submission = *record.value()->submission;
+    if (context.session != submission.session || context.task != submission.task)
+        return goal_error(ErrorCode::PermissionDenied,
+                          "completion operation is outside the dispatch");
+    if (const auto ready = check_reconciliation_context(context); !ready)
+        return ready.error();
+    const auto event = read_dispatch_completion_source(events, submission, source);
+    if (!event)
+        return event.error();
+    if (const auto ready = check_reconciliation_context(context); !ready)
+        return ready.error();
+    const auto completed = [&]() -> Result<WallTimePoint> {
+        try {
+            return verify(*record.value(), event.value(), context);
+        } catch (...) {
+            return goal_error(ErrorCode::InvalidState, "dispatch completion verifier failed");
+        }
+    }();
+    if (!completed)
+        return completed.error();
+    if (completed.value() < submission.submitted_at ||
+        completed.value() > event.value().timestamp.wall)
+        return goal_error(ErrorCode::InvalidState,
+                          "completion time is outside the dispatch evidence");
+    if (const auto ready = check_reconciliation_context(context); !ready)
+        return ready.error();
+    if (const auto durable = events.flush(Durability::ProcessCrash); !durable)
+        return durable.error();
+    const auto current = read_authorized();
+    if (!current)
+        return current.error();
+    if (current.value() != record.value())
+        return goal_error(ErrorCode::InvalidState,
+                          "dispatch changed during completion verification");
+    if (const auto ready = check_reconciliation_context(context); !ready)
+        return ready.error();
+    const auto receipt = append_verified_task_completion(
+        events, source.runtime, submission.session, submission.task,
+        {owner.tenant, owner.user, completed.value(),
+         VerifiedDispatchCompletionSource{key.operation, source.event, source.sequence}},
+        0);
+    if (!receipt)
+        return receipt.error();
+    return receipt.value().event_id;
+}
+
 } // namespace
 
 Result<GoalDispatchReceipt> SqliteGoalStore::prepare_dispatch(const GoalKey &goal,
@@ -379,69 +443,29 @@ Result<GoalRecord> SqliteGoalStore::fulfill_dispatch(const GoalDispatchKey &key,
 Result<EventId> SqliteGoalStore::record_dispatch_completion(
     const GoalDispatchKey &key, IEventStore &events, const GoalDispatchCompletionSource &source,
     const GoalDispatchCompletionVerifier &verify, const OperationContext &context) {
-    if (!valid_key(key.goal) || !valid_dispatch_revision(key.revision) || key.operation.is_nil() ||
-        source.runtime.is_nil() || source.event.is_nil() || source.sequence == 0 ||
-        source.sequence > static_cast<SessionSequence>(storage::kMaxSqlInteger) || !verify ||
-        context.session.is_nil() || context.task.is_nil())
+    if (!valid_key(key.goal) || !valid_dispatch_revision(key.revision) || key.operation.is_nil())
         return goal_error(ErrorCode::InvalidArgument, "invalid dispatch completion registration");
-    if (const auto ready = check_reconciliation_context(context); !ready)
-        return ready.error();
     const auto read_authorized = [&] {
         return impl_->run<std::optional<GoalDispatchReceipt>>(
             {key.goal.owner, GoalStoreResource::Goal, GoalStoreOperation::RecordDispatchCompletion,
              key.goal.id},
             [goal = key.goal](sqlite3 *db) { return read_dispatch_row(db, goal); });
     };
-    const auto record = read_authorized();
-    if (!record)
-        return record.error();
-    if (!record.value() || record.value()->key != key || !record.value()->submission)
-        return goal_error(ErrorCode::InvalidState,
-                          "completion requires the original submitted dispatch");
-    const auto &submission = *record.value()->submission;
-    if (context.session != submission.session || context.task != submission.task)
-        return goal_error(ErrorCode::PermissionDenied,
-                          "completion operation is outside the dispatch");
-    if (const auto ready = check_reconciliation_context(context); !ready)
-        return ready.error();
-    const auto event = read_dispatch_completion_source(events, submission, source);
-    if (!event)
-        return event.error();
-    if (const auto ready = check_reconciliation_context(context); !ready)
-        return ready.error();
-    const auto completed = [&]() -> Result<WallTimePoint> {
-        try {
-            return verify(*record.value(), event.value(), context);
-        } catch (...) {
-            return goal_error(ErrorCode::InvalidState, "dispatch completion verifier failed");
-        }
-    }();
-    if (!completed)
-        return completed.error();
-    if (completed.value() < submission.submitted_at ||
-        completed.value() > event.value().timestamp.wall)
-        return goal_error(ErrorCode::InvalidState,
-                          "completion time is outside the dispatch evidence");
-    if (const auto ready = check_reconciliation_context(context); !ready)
-        return ready.error();
-    if (const auto durable = events.flush(Durability::ProcessCrash); !durable)
-        return durable.error();
-    const auto current = read_authorized();
-    if (!current)
-        return current.error();
-    if (current.value() != record.value())
-        return goal_error(ErrorCode::InvalidState,
-                          "dispatch changed during completion verification");
-    if (const auto ready = check_reconciliation_context(context); !ready)
-        return ready.error();
-    const auto receipt = append_verified_task_completion(
-        events, source.runtime, submission.session, submission.task,
-        {key.goal.owner.tenant, key.goal.owner.user, completed.value(),
-         VerifiedDispatchCompletionSource{key.operation, source.event, source.sequence}},
-        0);
-    if (!receipt)
-        return receipt.error();
-    return receipt.value().event_id;
+    return record_verified_dispatch_completion(key, key.goal.owner, events, source, verify, context,
+                                               read_authorized);
+}
+
+Result<EventId> SqliteGoalStore::record_occurrence_completion(
+    const GoalOccurrenceDispatchKey &key, IEventStore &events,
+    const GoalDispatchCompletionSource &source, const GoalOccurrenceCompletionVerifier &verify,
+    const OperationContext &context) {
+    if (key.operation.is_nil() || context.operation != key.operation)
+        return goal_error(ErrorCode::InvalidArgument, "invalid occurrence completion operation");
+    return record_verified_dispatch_completion(
+        key, key.occurrence.plan.owner, events, source, verify, context, [&] {
+            return read_occurrence_dispatch_for(key.occurrence,
+                                                GoalStoreOperation::RecordDispatchCompletion);
+        });
 }
 
 Result<GoalPendingFulfillmentPage>
