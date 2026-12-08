@@ -77,8 +77,8 @@ Result<OccurrenceRow> decode_occurrence(Statement &row, const GoalOccurrenceKey 
         const auto session = SessionId::parse(column_text(row, 7));
         const auto task = TaskId::parse(column_text(row, 8));
         const auto witness = sqlite3_column_int64(row.get(), 9);
-        if (!has_submission || !value.recovery_closed || !session || session->is_nil() || !task ||
-            task->is_nil() || *task == value.dispatch->submission->task ||
+        if (!has_submission || !session || session->is_nil() || !task || task->is_nil() ||
+            *task == value.dispatch->submission->task ||
             sqlite3_column_type(row.get(), 9) != SQLITE_INTEGER || witness <= 0)
             return invalid_receipt();
         value.dispatch->continuation_source =
@@ -354,7 +354,8 @@ Result<bool> update_recovery(sqlite3 *db, const GoalOccurrenceDispatchReceipt &e
         return row.error();
     const auto source = replacement ? replacement->continuation_source : std::nullopt;
     if (!row.value() || row.value()->dispatch != expected ||
-        (row.value()->recovery_closed && !source))
+        (row.value()->recovery_closed && (!source || source == expected.continuation_source)) ||
+        (replacement && expected.continuation_source && !source))
         return false;
     const auto plan = read_goal_plan(db, key.plan);
     if (!plan)
@@ -367,7 +368,7 @@ Result<bool> update_recovery(sqlite3 *db, const GoalOccurrenceDispatchReceipt &e
         db, replacement
                 ? "UPDATE recurring_occurrences SET dispatch_operation=?6,dispatch_session=?7,"
                   " dispatch_task=?8,rebound_at=?9,source_session=?10,source_task=?11,"
-                  " verification_sequence=?12,recovery_closed=(?12 IS NOT NULL)"
+                  " verification_sequence=?12,recovery_closed=0"
                   " WHERE tenant=?1 AND owner=?2 AND plan_id=?3"
                   " AND revision=?4 AND scheduled_at=?5"
                 : "UPDATE recurring_occurrences SET recovery_closed=1 WHERE tenant=?1 AND owner=?2"
@@ -515,19 +516,36 @@ Result<bool> SqliteGoalStore::update_occurrence_recovery(
 Result<GoalOccurrenceDispatchReceipt> SqliteGoalStore::record_occurrence_continuation(
     const GoalOccurrenceDispatchReceipt &expected, OperationId successor,
     GoalDispatchSubmission submission, SessionSequence verification_sequence) {
+    if (!expected.submission)
+        return goal_error(ErrorCode::InvalidArgument, "missing occurrence continuation source");
+    return write_occurrence_continuation(
+        expected, successor, submission,
+        {expected.submission->session, expected.submission->task, verification_sequence});
+}
+
+Result<GoalOccurrenceDispatchReceipt>
+SqliteGoalStore::redeliver_occurrence_continuation(const GoalOccurrenceDispatchReceipt &expected,
+                                                   OperationId successor,
+                                                   GoalDispatchSubmission submission) {
+    if (!expected.continuation_source)
+        return goal_error(ErrorCode::InvalidArgument, "missing occurrence continuation source");
+    return write_occurrence_continuation(expected, successor, submission,
+                                         *expected.continuation_source);
+}
+
+Result<GoalOccurrenceDispatchReceipt> SqliteGoalStore::write_occurrence_continuation(
+    const GoalOccurrenceDispatchReceipt &expected, OperationId successor,
+    GoalDispatchSubmission submission, GoalContinuationSource source) {
     const auto &key = expected.key.occurrence;
     if (!valid_occurrence(key) || expected.key.operation.is_nil() || !expected.submission ||
         successor.is_nil() || successor == expected.key.operation || submission.session.is_nil() ||
         submission.task.is_nil() || submission.task == expected.submission->task ||
-        submission.submitted_at < expected.submission->submitted_at || verification_sequence == 0 ||
-        verification_sequence >= kMaxSqlInteger)
+        submission.submitted_at < expected.submission->submitted_at ||
+        source.task == submission.task || source.verification_sequence == 0 ||
+        source.verification_sequence >= kMaxSqlInteger)
         return goal_error(ErrorCode::InvalidArgument, "invalid occurrence continuation");
     const GoalOccurrenceDispatchReceipt replacement{
-        {key, successor},
-        expected.prepared_at,
-        submission,
-        GoalContinuationSource{expected.submission->session, expected.submission->task,
-                               verification_sequence}};
+        {key, successor}, expected.prepared_at, submission, source};
     return impl_->run<GoalOccurrenceDispatchReceipt>(
         {key.plan.owner, GoalStoreResource::RecurringPlan,
          GoalStoreOperation::RecordOccurrenceContinuation, key.plan.id},

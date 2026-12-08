@@ -469,11 +469,18 @@ class SqliteGoalStore final {
     record_occurrence_continuation(const GoalOccurrenceDispatchReceipt &expected,
                                    OperationId successor, GoalDispatchSubmission submission,
                                    SessionSequence verification_sequence);
+    // Rebinds an open continuation while retaining its original verification witness.
+    [[nodiscard]] Result<GoalOccurrenceDispatchReceipt>
+    redeliver_occurrence_continuation(const GoalOccurrenceDispatchReceipt &expected,
+                                      OperationId successor, GoalDispatchSubmission submission);
     [[nodiscard]] Result<void> erase_plan(const GoalKey &key);
 
     [[nodiscard]] Result<void> close() noexcept;
 
   private:
+    Result<GoalOccurrenceDispatchReceipt>
+    write_occurrence_continuation(const GoalOccurrenceDispatchReceipt &, OperationId,
+                                  GoalDispatchSubmission, GoalContinuationSource);
     friend class storage::GoalCommitmentStoreAccess;
     class Impl;
     [[nodiscard]] static Result<std::unique_ptr<SqliteGoalStore>>

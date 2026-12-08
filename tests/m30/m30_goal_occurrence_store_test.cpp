@@ -118,6 +118,9 @@ int recurring_dispatch_is_durable_and_advances_atomically() {
     const GoalContinuationSource source{rebound.submission->session, rebound.submission->task, 7};
     MIRA_CHECK(continued && continued.value().continuation_source == source);
     MIRA_CHECK(!fixture.store->record_occurrence_continuation(rebound, successor, next_task, 7));
+    MIRA_CHECK(fixture.update_database(
+        "UPDATE recurring_occurrences SET recovery_closed=1 WHERE source_task IS NOT NULL;"
+        " UPDATE store_meta SET value='1.9' WHERE key='schema_version';"));
     MIRA_CHECK(fixture.reopen());
     const auto continued_history = fixture.store->list_occurrence_history({plan});
     MIRA_CHECK(continued_history && continued_history.value().records.size() == 2 &&
@@ -125,8 +128,16 @@ int recurring_dispatch_is_durable_and_advances_atomically() {
                continued_history.value().records.back().recorded->recorded_at ==
                    submission.submitted_at);
     MIRA_CHECK(fixture.store->read_plan(plan).value()->next_at == next.scheduled_at);
-    MIRA_CHECK(
-        fixture.store->pending_occurrence_recoveries(fixture.owner, 1).value().records.empty());
+    const auto reopened = fixture.store->pending_occurrence_recoveries(fixture.owner, 1);
+    MIRA_CHECK(reopened && reopened.value().records == std::vector{continued.value()});
+    const auto redelivered = fixture.store->redeliver_occurrence_continuation(
+        continued.value(), OperationId::generate(),
+        {SessionId::generate(), TaskId::generate(), now + 4s});
+    MIRA_CHECK(redelivered && redelivered.value().continuation_source == source);
+    MIRA_CHECK(fixture.store->update_occurrence_recovery(redelivered.value()).value());
+    MIRA_CHECK(!fixture.store->redeliver_occurrence_continuation(
+        redelivered.value(), OperationId::generate(),
+        {SessionId::generate(), TaskId::generate(), now + 5s}));
     MIRA_CHECK(fixture.store->erase_plan(plan));
     MIRA_CHECK(fixture.reopen());
     MIRA_CHECK(!fixture.store->read_occurrence_dispatch(due).value());

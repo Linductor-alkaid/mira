@@ -79,6 +79,8 @@ struct CoordinatedGoalContinuation final {
 // The host owns the execution loop and handles any failure reported to the poller.
 // A new Runtime can redeliver a successor with no task events. The host must
 // retire the old producer and journal effects in that task stream before execution.
+struct CoordinatedOccurrenceContinuation;
+
 struct CoordinatedGoalAutomaticRecovery final {
     RuntimeId runtime;
     std::shared_ptr<ICheckpointStore> checkpoints;
@@ -88,6 +90,9 @@ struct CoordinatedGoalAutomaticRecovery final {
     std::function<Result<void>(const CoordinatedGoalContinuation &, const OperationContext &)>
         start_continuation;
     RecoveryPolicy policy{};
+    // Optional handoff for a reissued recurring continuation with its source checkpoint.
+    std::function<Result<void>(const CoordinatedOccurrenceContinuation &, const OperationContext &)>
+        start_occurrence_continuation = {};
 };
 
 // Admit or reconcile a fresh task in the target session after durable verification.

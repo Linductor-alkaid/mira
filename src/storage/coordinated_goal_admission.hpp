@@ -7,6 +7,7 @@ namespace mira {
 
 struct CoordinatedGoalRecoveryHost;
 struct CoordinatedGoalContinuation;
+struct CoordinatedOccurrenceContinuation;
 struct RecoveryPolicy;
 
 namespace storage {
@@ -22,6 +23,10 @@ Result<std::optional<CoordinatedGoalContinuation>>
 redeliver_unstarted_goal(const CoordinatedGoalRecoveryHost &, const GoalDispatchKey &, SessionId,
                          const GoalDispatchPrincipalProvider &, const OperationContext &,
                          RecoveryPolicy);
+
+Result<std::optional<CoordinatedOccurrenceContinuation>> redeliver_unstarted_occurrence(
+    const CoordinatedGoalRecoveryHost &, const GoalOccurrenceDispatchKey &, SessionId,
+    const GoalDispatchPrincipalProvider &, const OperationContext &, RecoveryPolicy);
 
 Result<std::optional<GoalDispatchReceipt>>
 redeliver_unstarted_dispatch(const CoordinatedGoalRecoveryHost &, const GoalDispatchKey &,

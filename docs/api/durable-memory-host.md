@@ -1205,8 +1205,16 @@ current_dispatch_principal, context)`。目标会话须处于自主状态并属�
 
 宿主按触发串行处理原任务和续跑。收到已提交的新派发与源检查点后，可以在新任务中重新观察、
 规划并执行。触发历史保留原登记时间，并在派发回执中公开 `continuation_source`。后续完成证据
-按新的派发键查询。目标库 schema 1.9 增加了可空的来源字段。已切换但未启动的续跑任务由宿主
-处理，自动重新交付仍由 M30-37 跟踪。见 [DEC-253](../decisions/DEC-253-continue-verified-recurring-occurrences.md)。
+按新的派发键查询。目标库 schema 1.9 增加了可空的来源字段。
+见 [DEC-253](../decisions/DEC-253-continue-verified-recurring-occurrences.md)。
+
+宿主确认旧执行者退出后，启用 `dispatch_recurring`，并在 `recover_interrupted` 中配置
+`start_occurrence_continuation`，即可由派发器重新交付任务流为空的续跑。回调收到新派发、
+源检查点及新任务的 Runtime 世代。核验回执须仍对应源任务的最新事件。授权型目标库对
+`RecurringPlan` 资源检查 `ReadOccurrenceRecovery`、`UpdateOccurrenceRecovery` 和
+`RecordOccurrenceContinuation`。回调成功后计入 `continued`。已有任务事件时，恢复扫描将
+当前绑定移出启动队列，宿主仍可调用中断评估入口。目标库 schema 1.10 将旧的续跑回执纳入扫描。
+见 [DEC-254](../decisions/DEC-254-redeliver-unstarted-occurrence-continuations.md)。
 
 ### 日历及时区
 

@@ -580,10 +580,11 @@ continue_coordinated_goal_recovery(const CoordinatedGoalRecoveryHost &host,
     return std::move(*continued.value());
 }
 
-Result<CoordinatedOccurrenceContinuation> continue_coordinated_occurrence_recovery(
-    const CoordinatedGoalRecoveryHost &host, const GoalOccurrenceDispatchKey &key, SessionId target,
-    const GoalDispatchPrincipalProvider &authorize, const OperationContext &operation,
-    RecoveryPolicy policy) try {
+namespace {
+Result<std::optional<CoordinatedOccurrenceContinuation>>
+continue_occurrence(const CoordinatedGoalRecoveryHost &host, const GoalOccurrenceDispatchKey &key,
+                    SessionId target, const GoalDispatchPrincipalProvider &authorize,
+                    const OperationContext &operation, RecoveryPolicy policy, bool redeliver) try {
     if (target.is_nil() || !authorize || !operation.deadline)
         return recovery_error(
             ErrorCode::InvalidArgument,
@@ -595,6 +596,9 @@ Result<CoordinatedOccurrenceContinuation> continue_coordinated_occurrence_recove
     if (!dispatch)
         return dispatch.error();
     const auto &original = *dispatch.value().submission;
+    const auto &reference = dispatch.value().continuation_source;
+    if (redeliver && (!reference || original.session == target))
+        return std::optional<CoordinatedOccurrenceContinuation>{};
     const auto &owner = key.occurrence.plan.owner;
     auto source = operation;
     source.operation = key.operation;
@@ -604,9 +608,21 @@ Result<CoordinatedOccurrenceContinuation> continue_coordinated_occurrence_recove
         !confirmed)
         return confirmed.error();
 
+    auto checkpoint_context = source;
+    if (redeliver) {
+        const auto history = storage::has_goal_task_history(host.events, original);
+        if (!history)
+            return history.error();
+        if (history.value())
+            return std::optional<CoordinatedOccurrenceContinuation>{};
+        checkpoint_context.session = reference->session;
+        checkpoint_context.task = reference->task;
+    }
+
     RecoveryPlanner planner(host.events, host.checkpoints, policy);
     const auto plan_source = [&] {
-        return planner.plan(source.task, source.session, Timestamp::now(), source);
+        return planner.plan(checkpoint_context.task, checkpoint_context.session, Timestamp::now(),
+                            checkpoint_context);
     };
     auto recovered = plan_source();
     if (!recovered)
@@ -614,7 +630,8 @@ Result<CoordinatedOccurrenceContinuation> continue_coordinated_occurrence_recove
     const auto &outcome = recovered.value();
     if (outcome.stats.malformed != 0)
         return recovery_error(ErrorCode::DataLoss, "occurrence continuation history is malformed");
-    if (!has_current_verification(outcome))
+    if (!has_current_verification(outcome) ||
+        (redeliver && reference->verification_sequence != outcome.durable_sequence))
         return recovery_error(ErrorCode::InvalidState,
                               "occurrence continuation needs current verification");
 
@@ -637,6 +654,13 @@ Result<CoordinatedOccurrenceContinuation> continue_coordinated_occurrence_recove
                                                   authorize, source);
         !confirmed)
         return confirmed.error();
+    if (redeliver) {
+        const auto history = storage::has_goal_task_history(host.events, original);
+        if (!history)
+            return history.error();
+        if (history.value())
+            return recovery_error(ErrorCode::InvalidState, "occurrence started during redelivery");
+    }
     const auto current = plan_source();
     if (!current)
         return current.error();
@@ -645,14 +669,39 @@ Result<CoordinatedOccurrenceContinuation> continue_coordinated_occurrence_recove
                               "occurrence task changed during continuation");
     if (auto ready = active(operation); !ready)
         return ready.error();
-    auto saved = host.goals.record_occurrence_continuation(
-        dispatch.value(), next.operation, admitted.value(), outcome.durable_sequence);
+    auto saved =
+        redeliver
+            ? host.goals.redeliver_occurrence_continuation(dispatch.value(), next.operation,
+                                                           admitted.value())
+            : host.goals.record_occurrence_continuation(dispatch.value(), next.operation,
+                                                        admitted.value(), outcome.durable_sequence);
     if (!saved)
         return saved.error();
-    return CoordinatedOccurrenceContinuation{std::move(saved).value(),
-                                             std::move(*recovered.value().checkpoint)};
+    return std::optional{CoordinatedOccurrenceContinuation{
+        std::move(saved).value(), std::move(*recovered.value().checkpoint)}};
 } catch (...) {
     return recovery_error(ErrorCode::Internal, "occurrence continuation failed");
+}
+
+} // namespace
+
+Result<CoordinatedOccurrenceContinuation>
+continue_coordinated_occurrence_recovery(const CoordinatedGoalRecoveryHost &host,
+                                         const GoalOccurrenceDispatchKey &key, SessionId target,
+                                         const GoalDispatchPrincipalProvider &authorize,
+                                         const OperationContext &operation, RecoveryPolicy policy) {
+    auto continued = continue_occurrence(host, key, target, authorize, operation, policy, false);
+    if (!continued)
+        return continued.error();
+    return std::move(*continued.value());
+}
+
+Result<std::optional<CoordinatedOccurrenceContinuation>>
+storage::redeliver_unstarted_occurrence(const CoordinatedGoalRecoveryHost &host,
+                                        const GoalOccurrenceDispatchKey &key, SessionId target,
+                                        const GoalDispatchPrincipalProvider &authorize,
+                                        const OperationContext &operation, RecoveryPolicy policy) {
+    return continue_occurrence(host, key, target, authorize, operation, policy, true);
 }
 
 Result<std::optional<CoordinatedGoalContinuation>>
