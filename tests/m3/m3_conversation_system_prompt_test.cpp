@@ -39,6 +39,23 @@ bool matches_host(const ModelRequest &request, const ConversationLoopConfig &con
                          [](const auto &item) { return item.role == ModelRole::System; }) == 1;
 }
 
+int recognizes_builtin_conversation_requests() {
+    MIRA_CHECK(!is_builtin_conversation_request(ModelRequest{}));
+    for (const auto mode : {ConversationLimitMode::Finite, ConversationLimitMode::Continuous}) {
+        ConversationFixture fixture;
+        fixture.use_provider({text_response("answer")});
+        ConversationLoopConfig config;
+        config.limit_mode = mode;
+        auto loop = fixture.make_loop(config);
+        MIRA_CHECK(loop.run(fixture.spec_, conversation_context()));
+        auto request = fixture.provider_->requests().front();
+        MIRA_CHECK(is_builtin_conversation_request(request));
+        request.input.front().role = ModelRole::User;
+        MIRA_CHECK(!is_builtin_conversation_request(request));
+    }
+    return 0;
+}
+
 int builtin_default_frames_mira_as_independent() {
     for (const bool tools : {false, true}) {
         ConversationFixture fixture;
@@ -102,6 +119,7 @@ int host_prompt_with_dynamic_tools() {
                        requests[1].tools.empty());
             for (const auto &request : requests) {
                 MIRA_CHECK(matches_host(request, config));
+                MIRA_CHECK(!is_builtin_conversation_request(request));
                 const auto decoded = model_request_from_json(model_request_to_json(request));
                 MIRA_CHECK(decoded && matches_host(decoded.value(), config));
                 NullArtifactSource artifacts;
@@ -289,6 +307,8 @@ int host_prompt_does_not_grant_unselected_tools() {
 } // namespace
 
 int main() {
+    if (const auto result = recognizes_builtin_conversation_requests(); result != 0)
+        return result;
     for (const auto test :
          {builtin_default_frames_mira_as_independent, host_prompt_with_dynamic_tools,
           discovery_can_expose_a_new_tool_next_turn, invalid_config_rejected_before_callbacks,

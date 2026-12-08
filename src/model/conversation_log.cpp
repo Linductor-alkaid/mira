@@ -2,6 +2,7 @@
 
 #include <mira/json.hpp>
 
+#include <limits>
 #include <sstream>
 #include <utility>
 
@@ -175,6 +176,34 @@ namespace {
 }
 
 } // namespace
+
+Result<AppendReceipt> append_answered_conversation(IEventStore &store, RuntimeId runtime,
+                                                   EventId settlement,
+                                                   const OperationContext &context) {
+    if (runtime.is_nil() || settlement.is_nil() || context.session.is_nil() ||
+        context.task.is_nil() ||
+        context.task_epoch > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+        auto error = projection_error("invalid host conversation settlement identity");
+        error.code = ErrorCode::InvalidArgument;
+        return error;
+    }
+    const auto payload = to_json_string(
+        JsonValue::Object{{"task_id", context.task.to_string()},
+                          {"task_epoch", static_cast<std::int64_t>(context.task_epoch)},
+                          {"detail", JsonValue::Object{{"outcome", "Answered"}}}});
+    auto receipt = store.append({.event_id = settlement,
+                                 .runtime_id = runtime,
+                                 .session_id = context.session,
+                                 .task_id = context.task,
+                                 .payload = {"ConversationSettled", payload, EventClass::State}});
+    if (!receipt)
+        return receipt.error();
+    if (receipt.value().event_id != settlement || receipt.value().session_sequence == 0 ||
+        (receipt.value().achieved != Durability::ProcessCrash &&
+         receipt.value().achieved != Durability::PowerLoss))
+        return projection_error("host conversation settlement is not durable");
+    return receipt;
+}
 
 Result<std::optional<ConversationEntry>> project_conversation_entry(const EventEnvelope &envelope) {
     const auto &type = envelope.payload.type;

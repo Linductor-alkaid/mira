@@ -24,6 +24,10 @@ namespace mira {
 // turn/tool cutoff. Zero finite limits keep their original meaning.
 enum class ConversationLimitMode : std::uint8_t { Finite, Continuous };
 
+// Identifies requests built with the loop's built-in System template.
+// Host suppliers must still match their own authorized task and session.
+[[nodiscard]] bool is_builtin_conversation_request(const ModelRequest &request) noexcept;
+
 using ConversationToolChoiceSelector =
     std::function<Result<ToolChoice>(const ModelRequest &, const OperationContext &)>;
 

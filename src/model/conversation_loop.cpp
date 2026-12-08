@@ -108,6 +108,11 @@ std::string conversation_outcome_name(ConversationOutcome outcome) {
     return "Failed";
 }
 
+bool is_builtin_conversation_request(const ModelRequest &request) noexcept {
+    return !request.input.empty() && request.input.front().role == ModelRole::System &&
+           loop_support::is_conversation_system(request.input.front().provenance.source);
+}
+
 ConversationLoop::ConversationLoop(ModelGateway &gateway, ConversationLoopConfig config)
     : gateway_(gateway), config_(config) {}
 

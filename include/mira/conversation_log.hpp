@@ -1,5 +1,6 @@
 #pragma once
 
+#include <mira/environment.hpp>
 #include <mira/event_store.hpp>
 
 #include <cstdint>
@@ -27,6 +28,14 @@ struct ConversationEntry final {
     // Unrendered AssistantSpeech text, empty when the turn only used tools.
     std::string spoken_text{};
 };
+
+// Trusted host entry for an already settled successful external dialog.
+// The caller authorizes context.session and context.task. On a durable receipt,
+// hand the same session, task and epoch to Memory Agent Record.
+[[nodiscard]] Result<AppendReceipt> append_answered_conversation(IEventStore &store,
+                                                                 RuntimeId runtime,
+                                                                 EventId settlement,
+                                                                 const OperationContext &context);
 
 // Shared reducer for bounded consumers of conversation evidence. Unrelated
 // event types produce an empty optional.

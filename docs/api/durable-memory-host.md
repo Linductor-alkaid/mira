@@ -40,6 +40,21 @@ Session 验证当前 User 偏好。使用宿主独立入口完成擦除并检查
 具体接口见[协调层生命周期](interaction-coordinator.md#m30-memory-lifecycle)，真实宿主取证要求见
 [M30 现场验收](../plans/m30-memory-acceptance.md#production-memory-lifecycle)。
 
+### 接入宿主自有对话循环
+
+使用宿主自己的对话 driver 时，在宿主接纳成功终态后调用
+`append_answered_conversation(events, runtime, settlement, context)`。由宿主授权并提供原 Session、
+Task 和 epoch，结算事件 ID 需稳定。调用成功返回可跨进程恢复的回执。用相同的 Session、Task、
+epoch 及已结算工作绑定提交 Memory Agent Record，写入获准的 Session scope。普通和工具对话
+都可使用此入口。已经由 `ConversationLoop` 向同一事件库提交 `ConversationSettled` 的工作直接
+消费该事件，每次结算只登记一次。事件只包含归属和成功结果，宿主会话库继续保存发言正文。
+
+下一轮输入接纳后，宿主在当前授权范围内执行 Recall，再把候选和 `memory_candidates` 一起交给
+Gateway 的上下文供给。工具对话可用 `is_builtin_conversation_request` 识别有限和 Continuous
+内置请求。宿主仍需核对所属任务、会话和当前取消状态。实际使用以 Gateway 的 `MemoryUseReceipt`
+为准。关闭宿主时先停止输入并回收对话 driver，再关闭记忆 owner 与其存储，最后关闭 Executor。
+见 [DEC-264](../decisions/DEC-264-admit-host-conversation-settlements.md)。
+
 ### 运行命令行记忆宿主
 
 `mira_memory_chat` 可使用 OpenAI-compatible Chat Completions 模型验证上述对话链路。

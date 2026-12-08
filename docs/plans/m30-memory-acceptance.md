@@ -266,9 +266,24 @@ M30-09 的同范围新世代由 Mira Maintainers 负责，接通明确新输入�
 | --- | --- | --- |
 | 普通对话结算，随后服务重启且同一会话发来只读 Agent 请求 | Runtime Service 从产品会话快照选择已结算发言。`complete_harness_turn` 按当前提示标识为对应任务供给历史，由 Gateway 准入 | 真实模型从产品历史复述标签。独立会话只收到自身历史 |
 
-M30-38 仍由 Mira Maintainers 与 Mirage 集成者负责。合并宿主调用点并更新 Mira 依赖后，
-将产品的实际发言、任务终态与受信观测接到 Memory Agent 的持久 Record 和 Recall，接入数据
-管理入口，再用真实模型与设备任务核对自动结算、跨重启实际使用版本及擦除后的可见性。
+<a id="mirage-session-episode"></a>
+
+### 2026-12-08 Mirage 会话 Episode 联验
+
+基于 Mirage `f83a647` 及本机待合并的宿主改动构建隔离的 Linux Release 服务，使用 Mira
+`4085e25` 加 DEC-264 增量。通过 Unix socket 提交合成语料，使用 HTTPS 模型 `gpt-6.1-sol`，
+复用临时数据目录正常重启一次。隔离宿主补丁已核对可应用于该本机 Mirage 工作树，产品合并和
+正式 Mira 依赖锁更新待做。
+
+| 事件来源与触发 | 执行入口、数据去向和消费方 | 实测结果 |
+| --- | --- | --- |
+| Mirage IPC 普通对话和只读 Agent 对话各成功结算一次 | 对话 driver 接纳当前轮次的成功终态后，用产品 Session ID 和轮次 ID 持久追加 `ConversationSettled`。Memory Agent Record 消费原事件，并写入 SQLite 的当前 Session scope。 | 两条 Episode 均为版本 1，各自的来源 ID 与产品轮次 ID 一致。 |
+| 正常重启后原会话和新会话各收到同一问题 | 对话 driver 为已授权的当前产品会话执行 Recall。`DialogRecallScope` 只为匹配当前任务和模板的请求供给候选，Gateway 准入并在服务诊断中留下使用条数。 | 原会话准入 1 条 Episode，与重启前该范围唯一的版本 1 记录对应。新会话未准入 Episode。模型在原会话复述验收标签，在新会话回答 `UNKNOWN`。标签正文来自产品会话历史。 |
+
+Mira Linux Debug 通过 233/233，其中 M30 43 项。Mirage `runtime_service_test` 及隔离环境的
+准备、清理测试通过 3/3。持久化使用次数仍由 M30-06 负责。Mira Maintainers 与 Mirage 集成者
+需在合并接线和锁定依赖前将产品会话删除及主会话重置接入记忆擦除，验证旧 Episode 无法再召回。
+同一产品构建随后补验跨会话 User 偏好、实际环境任务和其余记忆类别。
 
 ### 2026-11-25 计划与证据复核
 
