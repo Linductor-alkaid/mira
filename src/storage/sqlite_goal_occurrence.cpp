@@ -37,19 +37,7 @@ struct OccurrenceRow final {
     bool recovery_closed = false;
 };
 
-Result<std::optional<OccurrenceRow>> read_occurrence_row(sqlite3 *db,
-                                                         const GoalOccurrenceKey &key) {
-    Statement row(db, "SELECT recorded_at,dispatch_operation,dispatch_session,dispatch_task,"
-                      " dispatched_at,rebound_at,recovery_closed FROM recurring_occurrences WHERE "
-                      "tenant=?1 AND owner=?2"
-                      " AND plan_id=?3 AND revision=?4 AND scheduled_at=?5");
-    if (!row.valid() || !bind_occurrence(row, key))
-        return goal_error(ErrorCode::Internal, "occurrence read preparation failed");
-    const auto step = sqlite3_step(row.get());
-    if (step == SQLITE_DONE)
-        return std::optional<OccurrenceRow>{};
-    if (step != SQLITE_ROW)
-        return goal_error(ErrorCode::Internal, "occurrence read failed");
+Result<OccurrenceRow> decode_occurrence(Statement &row, const GoalOccurrenceKey &key) {
     const auto invalid_receipt = [] {
         return goal_error(ErrorCode::DataLoss, "occurrence receipt is invalid");
     };
@@ -81,7 +69,26 @@ Result<std::optional<OccurrenceRow>> read_occurrence_row(sqlite3 *db,
             return invalid_receipt();
         value.dispatch->submission = GoalDispatchSubmission{*session, *task, rebound.value_or(*at)};
     }
-    return std::optional{value};
+    return value;
+}
+
+Result<std::optional<OccurrenceRow>> read_occurrence_row(sqlite3 *db,
+                                                         const GoalOccurrenceKey &key) {
+    Statement row(db, "SELECT recorded_at,dispatch_operation,dispatch_session,dispatch_task,"
+                      " dispatched_at,rebound_at,recovery_closed FROM recurring_occurrences WHERE "
+                      "tenant=?1 AND owner=?2"
+                      " AND plan_id=?3 AND revision=?4 AND scheduled_at=?5");
+    if (!row.valid() || !bind_occurrence(row, key))
+        return goal_error(ErrorCode::Internal, "occurrence read preparation failed");
+    const auto step = sqlite3_step(row.get());
+    if (step == SQLITE_DONE)
+        return std::optional<OccurrenceRow>{};
+    if (step != SQLITE_ROW)
+        return goal_error(ErrorCode::Internal, "occurrence read failed");
+    auto decoded = decode_occurrence(row, key);
+    if (!decoded)
+        return decoded.error();
+    return std::optional{std::move(decoded).value()};
 }
 
 std::optional<GoalOccurrenceReceipt> completed(const OccurrenceRow &row,
@@ -91,6 +98,42 @@ std::optional<GoalOccurrenceReceipt> completed(const OccurrenceRow &row,
     if (!row.dispatch->submission)
         return {};
     return GoalOccurrenceReceipt{key, *row.dispatched_at, replay};
+}
+
+Result<GoalOccurrenceHistoryPage> read_occurrence_history(sqlite3 *db,
+                                                          const GoalOccurrenceHistoryQuery &query) {
+    Statement rows(db,
+                   "SELECT recorded_at,dispatch_operation,dispatch_session,dispatch_task,"
+                   " dispatched_at,rebound_at,recovery_closed,revision,scheduled_at"
+                   " FROM recurring_occurrences WHERE tenant=?1 AND owner=?2 AND plan_id=?3"
+                   " AND (revision,scheduled_at)>(?4,?5) ORDER BY revision,scheduled_at LIMIT ?6");
+    if (!rows.valid() || !bind_key(rows, query.plan) ||
+        !bind_revision(rows, 4, query.after ? query.after->plan_revision : 0) ||
+        !bind_time(rows, 5, query.after ? query.after->scheduled_at : GoalTime{}) ||
+        sqlite3_bind_int64(rows.get(), 6, static_cast<std::int64_t>(query.limit + 1)) != SQLITE_OK)
+        return goal_error(ErrorCode::Internal, "occurrence history query preparation failed");
+    GoalOccurrenceHistoryPage page;
+    int step = SQLITE_OK;
+    while ((step = sqlite3_step(rows.get())) == SQLITE_ROW) {
+        if (page.records.size() == query.limit) {
+            page.next = page.records.back().key;
+            return page;
+        }
+        const auto revision = sqlite3_column_int64(rows.get(), 7);
+        const auto time = column_time(rows, 8);
+        if (sqlite3_column_type(rows.get(), 7) != SQLITE_INTEGER || revision <= 0 ||
+            revision >= kMaxSqlInteger || !time || !valid_time(*time))
+            return goal_error(ErrorCode::DataLoss, "occurrence history identity is invalid");
+        const GoalOccurrenceKey key{query.plan, static_cast<std::uint64_t>(revision), *time};
+        auto row = decode_occurrence(rows, key);
+        if (!row)
+            return row.error();
+        const auto recorded = completed(row.value(), key, false);
+        page.records.push_back({key, recorded, row.value().dispatch});
+    }
+    if (step != SQLITE_DONE)
+        return goal_error(ErrorCode::Internal, "occurrence history query failed");
+    return page;
 }
 
 bool is_current(const std::optional<RecurringPlanRecord> &plan, const GoalOccurrenceKey &key) {
@@ -351,6 +394,17 @@ SqliteGoalStore::read_occurrence(const GoalOccurrenceKey &key) const {
                 return stored.error();
             return stored.value() ? completed(*stored.value(), key, false) : std::nullopt;
         });
+}
+
+Result<GoalOccurrenceHistoryPage>
+SqliteGoalStore::list_occurrence_history(const GoalOccurrenceHistoryQuery &query) const {
+    if (!valid_key(query.plan) || query.limit == 0 || query.limit > 128 ||
+        (query.after && (!valid_occurrence(*query.after) || query.after->plan != query.plan)))
+        return goal_error(ErrorCode::InvalidArgument, "invalid occurrence history query");
+    return impl_->run<GoalOccurrenceHistoryPage>(
+        {query.plan.owner, GoalStoreResource::RecurringPlan,
+         GoalStoreOperation::ReadOccurrenceHistory, query.plan.id},
+        [query](sqlite3 *db) { return read_occurrence_history(db, query); });
 }
 
 Result<GoalOccurrenceDispatchReceipt>

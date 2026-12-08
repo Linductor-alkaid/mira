@@ -43,6 +43,12 @@ int recurring_dispatch_is_durable_and_advances_atomically() {
     MIRA_CHECK(prepared && prepared.value() == attempt.value().receipt);
     MIRA_CHECK(!prepared.value().key.operation.is_nil() && !prepared.value().submission);
     MIRA_CHECK(fixture.store->read_plan(plan).value()->next_at == due.scheduled_at);
+    const auto history = fixture.store->list_occurrence_history({plan});
+    MIRA_CHECK(history && history.value().records.size() == 2 && !history.value().next);
+    const auto &recorded = history.value().records.front();
+    const auto &reserved = history.value().records.back();
+    MIRA_CHECK(recorded.key == legacy && recorded.recorded && !recorded.dispatch &&
+               reserved.key == due && !reserved.recorded && reserved.dispatch == prepared.value());
     MIRA_CHECK(!fixture.store->read_occurrence(due).value());
     MIRA_CHECK(!fixture.store->record_occurrence(due, now));
     auto foreign = due;
@@ -147,8 +153,20 @@ int recurring_dispatch_revalidates_access_and_preserves_history() {
     permission.store(Operation::RecordDispatchSubmission);
     MIRA_CHECK(fixture.store->record_occurrence_submission(current.value().key, submitted));
     permission.store(Operation::Read);
+    const auto history_denied = fixture.store->list_occurrence_history({plan});
+    MIRA_CHECK(!history_denied && history_denied.error().code == ErrorCode::PermissionDenied);
     MIRA_CHECK(fixture.store->read_plan(plan).value()->state == RecurringPlanState::Cancelled);
     MIRA_CHECK(!fixture.store->read_plan(plan).value()->next_at);
+    permission.store(Operation::ReadOccurrenceHistory);
+    const auto first = fixture.store->list_occurrence_history({plan, 1});
+    MIRA_CHECK(first && first.value().records.size() == 1 && first.value().next == due &&
+               first.value().records.front().key == due);
+    const auto last = fixture.store->list_occurrence_history({plan, 1, first.value().next});
+    MIRA_CHECK(last && last.value().records.size() == 1 && !last.value().next &&
+               last.value().records.front().key == replacement);
+    const GoalKey other{fixture.owner, Id128::generate()};
+    MIRA_CHECK(!fixture.store->list_occurrence_history({other, 1, first.value().next}));
+
     MIRA_CHECK(fixture.store->close());
     return 0;
 }

@@ -1159,6 +1159,18 @@ auto saved = goals->record_occurrence_submission(prepared.value().key,
 分别核对 `PrepareDispatch`、`ReadDispatch` 和 `RecordDispatchSubmission`。
 见 [DEC-148](../decisions/DEC-148-recurring-goal-dispatch.md)。
 
+### 查询触发历史和完成证据
+
+`list_occurrence_history({plan, limit, after})` 按计划版本和触发时间升序分页，包含旧版本。
+每行的 `recorded` 表示已有手动登记或持久准入，`dispatch` 提供准备和准入身份。授权型目标库
+对计划检查 `ReadOccurrenceHistory`。
+
+对于有准入回执的行，可调用 `read_occurrence_completion(entry.dispatch->key, events, context)`。
+查询在 `ReadDispatch` 授权下，从可信任务事件库返回验证完成事件的 ID 和毫秒级完成时间。
+缺少验证完成事件、准备尚未提交、触发已擦除或派发身份已替换时返回空值。证据扫描有界，
+冲突、超出扫描范围等情况以错误返回。时间表在登记准入时已推进。
+见 [DEC-250](../decisions/DEC-250-read-recurring-occurrence-history.md)。
+
 ### 日历及时区
 
 目标库 schema 1.3 支持按本地时分和星期运行的计划。`RecurringPlanDefinition` 指定

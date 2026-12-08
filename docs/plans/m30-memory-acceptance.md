@@ -1452,6 +1452,37 @@ Linux Debug 全量通过 **232/232**。组合宿主、世界事实和进程强�
 | 生产宿主的事实来源目录、授权和多映射重启 | Mira Maintainers 与宿主集成者接通实际观察、授权和存储后，验证独立游标、撤权与恢复 |
 | Windows、Android 和 sanitizer 矩阵 | Mira Maintainers 在对应环境和配置按第 3 节补跑 |
 
+<a id="history-recurring-occurrence-query"></a>
+
+### 2026-12-08 查询重复触发历史及验证完成证据
+
+以 `537d229` 加本增量验证 M30-37。目标库测试覆盖手动登记、未提交准备、跨版本分页和查询授权。
+参考宿主派发重复任务，执行模拟输入并重新观察。重开目标库后，从历史页找到原触发并查询 Runtime
+保存的验证完成证据。已准入且未完成的任务、已过期的操作身份和擦除后的触发查询均为空。
+见 [DEC-250](../decisions/DEC-250-read-recurring-occurrence-history.md)。
+
+```bash
+cmake --build build/debug -j 8
+ctest --test-dir build/debug -j 8 --output-on-failure
+ctest --test-dir build/debug --output-on-failure --repeat until-fail:5 \
+  -R '^mira_m30_(goal_occurrence_store_test|coordinated_goal_dispatch_test|goal_fulfillment_test|coordinated_goal_kill_matrix)$'
+clang-tidy -p build/debug --warnings-as-errors='*' src/storage/sqlite_goal_occurrence.cpp \
+  src/storage/sqlite_goal_dispatch.cpp tests/m30/m30_goal_occurrence_store_test.cpp \
+  tests/m30/m30_coordinated_goal_dispatch_test.cpp
+cmake --build build/debug --target format-check docs-check sbom-check \
+  platform-boundary-check architecture-check
+git diff --check
+```
+
+Linux Debug 全量通过 **232/232**。四项定向用例各连续通过 **5/5**，包括协调层进程强制终止矩阵。
+改动编译单元通过严格 clang-tidy。格式、文档、SBOM、平台边界、架构和差异检查均通过。
+日志位于 `/tmp/mira-m30-occurrence-history-*.log`。
+
+| 待验证 | 负责人及补跑条件 |
+| --- | --- |
+| 生产宿主查询及实际任务 | Mira Maintainers 与宿主集成者接通可信部署事件库和查询授权后，复验实际调度和跨进程查询 |
+| Windows、Android 与 sanitizer 矩阵 | Mira Maintainers 在对应环境按第 3 节补跑 |
+
 <a id="history-local-calendar-commitments"></a>
 
 ### 2026-12-08 从普通终答入库本地日历计划

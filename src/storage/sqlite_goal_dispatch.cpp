@@ -210,6 +210,52 @@ Result<GoalDispatchReceipt> record_dispatch_row(sqlite3 *db, const GoalDispatchK
     receipt.submission = submission;
     return receipt;
 }
+Result<std::optional<GoalDispatchCompletionEvidence>>
+find_completion_evidence(const GoalOwner &owner, OperationId operation,
+                         const GoalDispatchSubmission &submission, IEventStore &events,
+                         const OperationContext &context) {
+    if (const auto ready = check_reconciliation_context(context); !ready)
+        return ready.error();
+    EventSliceQuery query;
+    query.session_id = submission.session;
+    query.task_id = submission.task;
+    query.event_type = kVerifiedTaskCompletionEvent;
+    query.limit = 2;
+    query.scan_limit = 4096;
+    query.byte_limit = 1024;
+    const auto page = events.read_slice(query);
+    if (!page)
+        return page.error();
+    if (const auto ready = check_reconciliation_context(context); !ready)
+        return ready.error();
+    if (page.value().events.size() > 1)
+        return goal_error(ErrorCode::DataLoss, "the dispatched task has conflicting completions");
+    if (page.value().has_more)
+        return goal_error(ErrorCode::ResourceExhausted, "completion search exceeds its bound");
+    if (page.value().events.empty())
+        return std::optional<GoalDispatchCompletionEvidence>{};
+    const auto &event = page.value().events.front();
+    if (event.session_id != submission.session || event.task_id != submission.task ||
+        event.session_sequence > page.value().scanned_through ||
+        event.session_sequence > page.value().snapshot_through)
+        return goal_error(ErrorCode::DataLoss, "completion is outside the dispatched task");
+    const auto completion = parse_verified_task_completion(event);
+    if (!completion)
+        return completion.error();
+    const auto at = std::chrono::floor<std::chrono::milliseconds>(completion.value().completed_at);
+    if (completion.value().tenant != owner.tenant || completion.value().user != owner.user ||
+        at < submission.submitted_at ||
+        (completion.value().dispatch_source &&
+         completion.value().dispatch_source->operation != operation))
+        return goal_error(ErrorCode::InvalidState,
+                          "completion does not match the dispatch owner or time");
+    if (const auto durable = events.flush(Durability::ProcessCrash); !durable)
+        return durable.error();
+    if (const auto ready = check_reconciliation_context(context); !ready)
+        return ready.error();
+    return std::optional{GoalDispatchCompletionEvidence{event.event_id, at}};
+}
+
 } // namespace
 
 Result<GoalDispatchReceipt> SqliteGoalStore::prepare_dispatch(const GoalKey &goal,
@@ -481,47 +527,45 @@ SqliteGoalStore::reconcile_dispatch_completion(const GoalDispatchKey &key, IEven
     if (const auto ready = check_reconciliation_context(context); !ready)
         return ready.error();
     const auto &submission = *dispatch.value()->submission;
-    EventSliceQuery query;
-    query.session_id = submission.session;
-    query.task_id = submission.task;
-    query.event_type = kVerifiedTaskCompletionEvent;
-    query.limit = 2;
-    query.scan_limit = 4096;
-    query.byte_limit = 1024;
-    const auto page = events.read_slice(query);
-    if (!page)
-        return page.error();
-    if (const auto ready = check_reconciliation_context(context); !ready)
-        return ready.error();
-    if (page.value().events.size() > 1)
-        return goal_error(ErrorCode::DataLoss, "the dispatched task has conflicting completions");
-    if (page.value().has_more)
-        return goal_error(ErrorCode::ResourceExhausted, "completion search exceeds its bound");
-    if (page.value().events.empty())
+    const auto evidence =
+        find_completion_evidence(key.goal.owner, key.operation, submission, events, context);
+    if (!evidence)
+        return evidence.error();
+    if (!evidence.value())
         return std::optional<GoalRecord>{};
-    const auto &event = page.value().events.front();
-    if (event.session_id != submission.session || event.task_id != submission.task ||
-        event.session_sequence > page.value().scanned_through ||
-        event.session_sequence > page.value().snapshot_through)
-        return goal_error(ErrorCode::DataLoss, "completion is outside the dispatched task");
-    const auto completion = parse_verified_task_completion(event);
-    if (!completion)
-        return completion.error();
-    const auto at = std::chrono::floor<std::chrono::milliseconds>(completion.value().completed_at);
-    if (completion.value().tenant != key.goal.owner.tenant ||
-        completion.value().user != key.goal.owner.user || at < submission.submitted_at ||
-        (completion.value().dispatch_source &&
-         completion.value().dispatch_source->operation != key.operation))
-        return goal_error(ErrorCode::InvalidState,
-                          "completion does not match the dispatch owner or time");
-    if (const auto durable = events.flush(Durability::ProcessCrash); !durable)
-        return durable.error();
-    if (const auto ready = check_reconciliation_context(context); !ready)
-        return ready.error();
-    auto settled = settle(key.goal, key.revision, {GoalState::Fulfilled, event.event_id, at});
+    const auto &proof = *evidence.value();
+    auto settled =
+        settle(key.goal, key.revision, {GoalState::Fulfilled, proof.event, proof.completed_at});
     if (!settled)
         return settled.error();
     return std::optional{std::move(settled).value()};
+}
+
+Result<std::optional<GoalDispatchCompletionEvidence>>
+SqliteGoalStore::read_occurrence_completion(const GoalOccurrenceDispatchKey &key,
+                                            IEventStore &events,
+                                            const OperationContext &context) const {
+    if (key.operation.is_nil())
+        return goal_error(ErrorCode::InvalidArgument, "invalid occurrence dispatch identity");
+    if (const auto ready = check_reconciliation_context(context); !ready)
+        return ready.error();
+    const auto dispatch = read_occurrence_dispatch(key.occurrence);
+    if (!dispatch)
+        return dispatch.error();
+    if (!dispatch.value() || dispatch.value()->key != key || !dispatch.value()->submission)
+        return std::optional<GoalDispatchCompletionEvidence>{};
+    auto proof = find_completion_evidence(key.occurrence.plan.owner, key.operation,
+                                          *dispatch.value()->submission, events, context);
+    if (!proof || !proof.value())
+        return proof;
+    const auto current = read_occurrence_dispatch(key.occurrence);
+    if (!current)
+        return current.error();
+    if (const auto ready = check_reconciliation_context(context); !ready)
+        return ready.error();
+    if (current.value() != dispatch.value())
+        return std::optional<GoalDispatchCompletionEvidence>{};
+    return proof;
 }
 
 } // namespace mira

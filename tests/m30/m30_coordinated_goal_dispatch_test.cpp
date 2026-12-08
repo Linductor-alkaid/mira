@@ -96,6 +96,37 @@ int coordinated_poller_starts_durable_submissions() {
     MIRA_CHECK(fixture.goals->read(goal).value()->state == GoalState::Fulfilled);
     MIRA_CHECK(fixture.goals->read(rejected).value()->state == GoalState::Pending);
     MIRA_CHECK(fixture.goals->read_plan(plan).value()->next_at == occurrence.scheduled_at + 24h);
+    poller.value().reset();
+    MIRA_CHECK(fixture.reopen_goals());
+    const auto history = fixture.goals->list_occurrence_history({plan, 1});
+    MIRA_CHECK(history && history.value().records.size() == 1 && !history.value().next);
+    const auto &trigger = history.value().records.front();
+    MIRA_CHECK(trigger.key == occurrence && trigger.recorded && trigger.dispatch &&
+               trigger.dispatch->submission);
+    const auto &key = trigger.dispatch->key;
+    const auto operation = make_control_context();
+    const auto evidence =
+        fixture.goals->read_occurrence_completion(key, *fixture.events, operation);
+    MIRA_CHECK(evidence && evidence.value() && !evidence.value()->event.is_nil() &&
+               evidence.value()->completed_at >= trigger.dispatch->submission->submitted_at);
+    const auto stale = fixture.goals->read_occurrence_completion(
+        {occurrence, OperationId::generate()}, *fixture.events, operation);
+    MIRA_CHECK(stale && !stale.value());
+
+    // An admitted occurrence can advance the schedule before its task has completed.
+    const GoalOccurrenceKey next{plan, 1, occurrence.scheduled_at + 24h};
+    const auto prepared = fixture.goals->prepare_occurrence_dispatch(next, next.scheduled_at);
+    MIRA_CHECK(prepared && fixture.goals->record_occurrence_submission(
+                               prepared.value().key,
+                               {session.value().id, TaskId::generate(), next.scheduled_at}));
+    const auto pending =
+        fixture.goals->read_occurrence_completion(prepared.value().key, *fixture.events, operation);
+    MIRA_CHECK(pending && !pending.value());
+    MIRA_CHECK(fixture.goals->erase_plan(plan));
+    const auto erased = fixture.goals->read_occurrence_completion(key, *fixture.events, operation);
+    MIRA_CHECK(erased && !erased.value());
+    MIRA_CHECK(fixture.goals->list_occurrence_history({plan}).value().records.empty());
+
     return 0;
 }
 

@@ -141,6 +141,11 @@ struct GoalDispatchReceipt final {
     friend bool operator==(const GoalDispatchReceipt &, const GoalDispatchReceipt &) = default;
 };
 
+struct GoalDispatchCompletionEvidence final {
+    EventId event;
+    GoalTime completed_at{};
+};
+
 struct GoalDispatchCompletionSource final {
     RuntimeId runtime;
     SessionSequence sequence = 0;
@@ -274,6 +279,23 @@ struct GoalOccurrenceDispatchPreparation final {
     bool newly_prepared = false;
 };
 
+struct GoalOccurrenceHistoryEntry final {
+    GoalOccurrenceKey key;
+    std::optional<GoalOccurrenceReceipt> recorded;
+    std::optional<GoalOccurrenceDispatchReceipt> dispatch;
+};
+
+struct GoalOccurrenceHistoryQuery final {
+    GoalKey plan;
+    std::size_t limit = 32;
+    std::optional<GoalOccurrenceKey> after{};
+};
+
+struct GoalOccurrenceHistoryPage final {
+    std::vector<GoalOccurrenceHistoryEntry> records;
+    std::optional<GoalOccurrenceKey> next;
+};
+
 struct GoalOccurrenceRecoveryPage final {
     std::vector<GoalOccurrenceDispatchReceipt> records;
     std::optional<GoalOccurrenceKey> next;
@@ -302,7 +324,8 @@ enum class GoalStoreOperation : std::uint8_t {
     ReadPendingFulfillments,
     RecordDispatchCompletion,
     ReadOccurrenceRecovery,
-    UpdateOccurrenceRecovery
+    UpdateOccurrenceRecovery,
+    ReadOccurrenceHistory
 };
 
 struct GoalStoreAccess final {
@@ -413,6 +436,9 @@ class SqliteGoalStore final {
                                                                   GoalTime recorded_at);
     [[nodiscard]] Result<std::optional<GoalOccurrenceReceipt>>
     read_occurrence(const GoalOccurrenceKey &key) const;
+    // Lists a plan's occurrences ordered by revision and scheduled time.
+    [[nodiscard]] Result<GoalOccurrenceHistoryPage>
+    list_occurrence_history(const GoalOccurrenceHistoryQuery &query) const;
     // Preparation reserves the occurrence without advancing the plan.
     [[nodiscard]] Result<GoalOccurrenceDispatchReceipt>
     prepare_occurrence_dispatch(const GoalOccurrenceKey &key, GoalTime cutoff);
@@ -420,6 +446,10 @@ class SqliteGoalStore final {
     prepare_occurrence_dispatch_attempt(const GoalOccurrenceKey &key, GoalTime cutoff);
     [[nodiscard]] Result<std::optional<GoalOccurrenceDispatchReceipt>>
     read_occurrence_dispatch(const GoalOccurrenceKey &key) const;
+    // Reads verified evidence for the exact submitted dispatch from a trusted event store.
+    [[nodiscard]] Result<std::optional<GoalDispatchCompletionEvidence>>
+    read_occurrence_completion(const GoalOccurrenceDispatchKey &key, IEventStore &events,
+                               const OperationContext &context) const;
     // Records admission and advances the plan if the occurrence is still current.
     [[nodiscard]] Result<GoalOccurrenceDispatchReceipt>
     record_occurrence_submission(const GoalOccurrenceDispatchKey &key,
