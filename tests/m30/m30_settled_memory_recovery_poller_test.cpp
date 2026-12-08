@@ -209,6 +209,7 @@ int recovers_record_skill_world_and_commitments_on_one_host() {
     const GoalOwner goal_owner{principal.tenant_id, principal.user_id};
     SqliteGoalStoreOptions goal_options;
     goal_options.path = storage.root / "goals.db";
+    std::atomic<unsigned> due_scan_attempts{0};
     auto opened_goals = SqliteGoalStore::open(storage.executor, goal_options);
     MIRA_CHECK(opened_goals);
     auto goals = std::shared_ptr<SqliteGoalStore>{std::move(opened_goals).value()};
@@ -519,9 +520,23 @@ int recovers_record_skill_world_and_commitments_on_one_host() {
     recovery.value().reset();
     MIRA_CHECK(goals->close());
     goals.reset();
-    opened_goals = SqliteGoalStore::open(storage.executor, goal_options);
+    opened_goals = SqliteGoalStore::open_authorized(
+        storage.executor, goal_options, [&](const GoalStoreAccess &access) {
+            switch (access.operation) {
+            case GoalStoreOperation::ReadDispatchDue:
+            case GoalStoreOperation::ReadDue:
+            case GoalStoreOperation::ReadPendingFulfillments:
+                ++due_scan_attempts;
+                return false;
+            default:
+                return true;
+            }
+        });
     MIRA_CHECK(opened_goals);
     goals = std::move(opened_goals).value();
+    const auto discovered = goals->dispatch_owners({slot.scheduled_at});
+    MIRA_CHECK(discovered && discovered.value().owners == std::vector{goal_owner});
+    due_scan_attempts = 0;
     std::atomic<bool> revisited{false};
     auto resumed_commitment = commitment;
     resumed_commitment.observe = [&](const Result<GoalCommitmentPage> &page) {
@@ -529,15 +544,21 @@ int recovers_record_skill_world_and_commitments_on_one_host() {
             page.value().recurring.empty())
             revisited = true;
     };
-    auto reopened = start_with_dispatch(std::move(resumed_commitment), dispatch);
+    auto recovery_dispatch = dispatch;
+    recovery_dispatch.options = {.interval = 10ms, .recover_recurring_only = true};
+    auto reopened =
+        start_with_dispatch(std::move(resumed_commitment), std::move(recovery_dispatch));
     MIRA_CHECK(reopened && wait_until(storage.executor, [&] {
                    const auto state = reopened.value()->status();
-                   return revisited.load() && state.dispatch->scans > 0 &&
+                   return revisited.load() && state.dispatch->completed_occurrences == 1 &&
                           state.memory.additional_world.front().scans > 0;
                }));
-    MIRA_CHECK(reopened.value()->close() && classifications == 1 && battery_processed == 1 &&
-               reopened.value()->status().dispatch->submitted == 0 &&
-               simulator->executed_inputs().size() == 2);
+    MIRA_CHECK(reopened.value()->close() && classifications == 1 && battery_processed == 1);
+    const auto recovered = reopened.value()->status().dispatch;
+    MIRA_CHECK(recovered && recovered->submitted == 0 && recovered->failures == 0 &&
+               due_scan_attempts == 0 && simulator->executed_inputs().size() == 2);
+    const auto drained = goals->dispatch_owners({slot.scheduled_at});
+    MIRA_CHECK(drained && drained.value().owners.empty());
     const auto resumed_goals = read_goals();
     MIRA_CHECK(resumed_goals && resumed_goals.value().records.size() == 1 &&
                resumed_goals.value().records.front().key == goal.key &&

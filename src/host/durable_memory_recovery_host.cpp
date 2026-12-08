@@ -33,11 +33,12 @@ Result<std::unique_ptr<DurableMemoryRecoveryHost>> DurableMemoryRecoveryHost::st
     std::shared_ptr<IEventStore> events, IMemory &world_memory,
     const SkillPublicationRegistry &skills, std::shared_ptr<SqliteGoalStore> goals,
     DurableMemoryRecoveryConfig config, DurableGoalDispatchConfig dispatch) {
-    if (!events || !goals || !dispatch.options.start_task) {
+    if (!events || !goals ||
+        (!dispatch.options.recover_recurring_only && !dispatch.options.start_task)) {
         Error error;
         error.code = ErrorCode::InvalidArgument;
         error.domain = "mira.durable_memory_recovery_host";
-        error.safe_message = "durable goal dispatch needs stores and a task starter";
+        error.safe_message = "durable goal dispatch needs stores and a task starter for due work";
         return error;
     }
     const auto owner = config.commitment.binding.owner;

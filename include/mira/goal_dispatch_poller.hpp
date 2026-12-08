@@ -146,6 +146,8 @@ struct CoordinatedGoalDispatchOptions final {
     // Optional pair. Missing results allow configured execution recovery to proceed.
     GoalOccurrenceCompletionSourceFinder find_occurrence_completion_source = {};
     GoalOccurrenceCompletionVerifier verify_occurrence_completion_source = {};
+    // Scan only existing recurring bindings, with the configured recovery callbacks.
+    bool recover_recurring_only = false;
 };
 
 [[nodiscard]] Result<std::unique_ptr<GoalDispatchPoller>>

@@ -474,17 +474,20 @@ Result<std::unique_ptr<GoalDispatchPoller>> start_coordinated_goal_dispatch(
     MiraRuntime &runtime, InteractionCoordinator &coordinator, SessionId session,
     std::shared_ptr<IEventStore> events, GoalDispatchPrincipalProvider authorize,
     CoordinatedGoalDispatchOptions limits) {
+    const bool scan_one_shot = !limits.recover_recurring_only;
+    const bool scan_occurrences = limits.dispatch_recurring || limits.recover_recurring_only;
     if (!events || !authorize || session.is_nil() ||
-        static_cast<bool>(limits.find_completion_source) !=
-            static_cast<bool>(limits.verify_completion_source) ||
+        (scan_one_shot && static_cast<bool>(limits.find_completion_source) !=
+                              static_cast<bool>(limits.verify_completion_source)) ||
         static_cast<bool>(limits.find_occurrence_completion_source) !=
             static_cast<bool>(limits.verify_occurrence_completion_source) ||
-        (!limits.dispatch_recurring && limits.find_occurrence_completion_source))
+        (!scan_occurrences && limits.find_occurrence_completion_source))
         return dispatch_error(ErrorCode::InvalidArgument,
                               "invalid coordinated goal dispatch configuration");
     if (const auto &recovery = limits.recover_interrupted;
-        recovery && (recovery->runtime.is_nil() || !recovery->checkpoints ||
-                     !recovery->environment || !recovery->verify || !recovery->start_continuation))
+        recovery &&
+        (recovery->runtime.is_nil() || !recovery->checkpoints || !recovery->environment ||
+         (scan_one_shot && (!recovery->verify || !recovery->start_continuation))))
         return dispatch_error(
             ErrorCode::InvalidArgument,
             "interrupted goal recovery needs stores, verification and start callbacks");
@@ -493,8 +496,8 @@ Result<std::unique_ptr<GoalDispatchPoller>> start_coordinated_goal_dispatch(
     GoalDispatchPollerOptions options{.interval = limits.interval,
                                       .scan_timeout = limits.scan_timeout,
                                       .page_size = limits.page_size,
-                                      .completion_events = events};
-    if (limits.find_completion_source) {
+                                      .completion_events = scan_one_shot ? events : nullptr};
+    if (scan_one_shot && limits.find_completion_source) {
         options.publish_completion =
             [host, store, events, find = std::move(limits.find_completion_source),
              verify = std::move(limits.verify_completion_source)](
@@ -515,7 +518,7 @@ Result<std::unique_ptr<GoalDispatchPoller>> start_coordinated_goal_dispatch(
             return host->start_task(*start, title, operation);
         };
     }
-    if (limits.dispatch_recurring && limits.start_occurrence) {
+    if (scan_occurrences && limits.start_occurrence) {
         const auto start = std::make_shared<const RecurringGoalDispatchTaskStarter>(
             std::move(limits.start_occurrence));
         options.start_occurrence = [host, start](std::string_view title,
@@ -528,7 +531,7 @@ Result<std::unique_ptr<GoalDispatchPoller>> start_coordinated_goal_dispatch(
                 title, operation);
         };
     }
-    if (limits.recover_interrupted) {
+    if (scan_one_shot && limits.recover_interrupted) {
         options.recover_interrupted =
             [host, store, events, start = options.start_task,
              recovery = *limits.recover_interrupted](const GoalDispatchKey &key,
@@ -538,7 +541,7 @@ Result<std::unique_ptr<GoalDispatchPoller>> start_coordinated_goal_dispatch(
                                                  operation);
             };
     }
-    if (limits.dispatch_recurring && limits.recover_interrupted &&
+    if (scan_occurrences && limits.recover_interrupted &&
         (options.start_task || options.start_occurrence ||
          limits.recover_interrupted->start_occurrence_continuation)) {
         options.recover_occurrence =
@@ -549,7 +552,8 @@ Result<std::unique_ptr<GoalDispatchPoller>> start_coordinated_goal_dispatch(
                                                 receipt, operation);
             };
     }
-    if (options.recover_occurrence || limits.find_occurrence_completion_source) {
+    if (limits.recover_recurring_only || options.recover_occurrence ||
+        limits.find_occurrence_completion_source) {
         options.reconcile_occurrence_completion =
             [host, store, events, find = std::move(limits.find_occurrence_completion_source),
              verify = std::move(limits.verify_occurrence_completion_source)](
@@ -558,6 +562,9 @@ Result<std::unique_ptr<GoalDispatchPoller>> start_coordinated_goal_dispatch(
                                                              find, verify);
             };
     }
+    if (limits.recover_recurring_only)
+        return GoalDispatchPoller::start(executor, std::move(store), owner, {}, std::move(options));
+
     const auto before_prepare = [host](const auto &, const OperationContext &operation) {
         return host->before_prepare(operation);
     };

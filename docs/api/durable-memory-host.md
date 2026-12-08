@@ -75,7 +75,7 @@ auto recovery = DurableMemoryRecoveryHost::start_with_dispatch(
 ```
 
 启动回调在派发回执持久化后收到任务及其世代，负责执行并发布完成证据。`status().dispatch` 提供
-派发的扫描、提交、启动、兑现和错误状态。只启用恢复时该字段为空。派发关闭等待执行中的扫描回调
+派发的扫描、提交、启动、兑现和错误状态。通过 `start` 启动且未装配派发器时该字段为空。派发关闭等待执行中的扫描回调
 协作退出，`close(timeout_per_path)` 的超时预算分别适用于每个恢复消费者。宿主的 `close` 依次关闭派发及恢复，
 外部 owner 在全部排空后释放依赖。见 [DEC-247](../decisions/DEC-247-dispatch-due-commitments-from-memory-host.md)。
 
@@ -85,6 +85,10 @@ auto recovery = DurableMemoryRecoveryHost::start_with_dispatch(
 其中的计划版本和触发时间也可用于区分同名计划或同一计划的多次触发。省略该回调时沿用
 `start_task`。带源核验检查点的续跑使用 `start_occurrence_continuation`。见
 [DEC-256](../decisions/DEC-256-deliver-recurring-occurrence-receipts-to-host.md)。
+
+`start_with_dispatch` 也接受 `.options = {.recover_recurring_only = true}`，可在重启后对账已有
+重复触发。仅对账时可以省略 `start_task`，并绑定处于人工接管的已打开会话。执行重新交付或
+续跑时仍需相应启动回调和自主会话。见[仅恢复已有重复触发](#仅恢复已有重复触发)。
 
 ### 装配三条周期恢复路径
 
@@ -964,6 +968,22 @@ Executor 扫描内运行，可用上下文的任务、会话与世代构造 `Age
 见 [DEC-229](../decisions/DEC-229-coordinated-goal-dispatch.md) 和
 [DEC-230](../decisions/DEC-230-coordinated-recurring-goal-dispatch.md)。
 
+#### 仅恢复已有重复触发
+
+宿主可以用 `dispatch_owners` 发现待恢复归属，再向 `start_coordinated_goal_dispatch` 传入
+`{.recover_recurring_only = true}`。此选项覆盖 `dispatch_recurring`，仅分页处理已提交的
+重复触发，跳过一次性目标的到期和待兑现扫描以及新到期重复计划。对账已有完成证据使用
+原事件库、持久准入与当前授权。授权型目标库需要在 `RecurringPlan` 上允许
+`ReadOccurrenceRecovery`、`ReadDispatch` 和 `UpdateOccurrenceRecovery`。
+
+宿主可选择配置 `find_occurrence_completion_source` 和 `verify_occurrence_completion_source`
+以补写完成证据，或使用 `recover_interrupted` 重新交付和续跑。后者仍需提供 Runtime ID、
+检查点库和环境，但可省略一次性任务的 `verify` 和 `start_continuation`。
+在自主会话下，`start_occurrence` 或 `start_task` 可用于重新交付空任务流的原任务，
+`start_occurrence_continuation` 可交付已切换的续跑。核验已有执行历史时同时配置
+`verify_occurrence`。这些路径沿用各自的额外授权和宿主停机约束。
+见 [DEC-259](../decisions/DEC-259-run-recurring-recovery-without-due-dispatch.md)。
+
 #### 评估缺少完成证明的在途任务
 
 宿主可在 Executor 作业中调用 `evaluate_coordinated_goal_recovery`。先停止原执行者，并提供
@@ -1033,7 +1053,7 @@ ID，从 `source_checkpoint` 取恢复上下文，开始新的 Observe 与 Plan�
 可接手处理。若进程退出时该任务流仍为空，下个进程可再次交付。
 见 [DEC-238](../decisions/DEC-238-redeliver-unstarted-goal-dispatches.md)。
 
-同时启用 `dispatch_recurring` 时，目标库 schema 1.7 的独立分页扫描可找回已登记、`next_at`
+同时启用 `dispatch_recurring` 或 `recover_recurring_only` 时，目标库 schema 1.7 的独立分页扫描可找回已登记、`next_at`
 已推进的重复触发。宿主确认旧进程已退出后，协调层可在新自主会话重新准入空任务流的触发。
 派发回执切换到新任务后交给 `start_task`，接受后计入 `continued`。计划修订和预定时间仍定位
 同一个触发，原登记时间及 `next_at` 保持原值。已有持久任务事件时，扫描关闭该触发的自动启动
@@ -1218,7 +1238,7 @@ current_dispatch_principal, context)`。目标会话须处于自主状态并属�
 按新的派发键查询。目标库 schema 1.9 增加了可空的来源字段。
 见 [DEC-253](../decisions/DEC-253-continue-verified-recurring-occurrences.md)。
 
-宿主确认旧执行者退出后，启用 `dispatch_recurring`，并在 `recover_interrupted` 中配置
+宿主确认旧执行者退出后，启用 `dispatch_recurring` 或 `recover_recurring_only`，并在 `recover_interrupted` 中配置
 `start_occurrence_continuation`，即可由派发器重新交付任务流为空的续跑。回调收到新派发、
 源检查点及新任务的 Runtime 世代。核验回执须仍对应源任务的最新事件。授权型目标库对
 `RecurringPlan` 资源检查 `ReadOccurrenceRecovery`、`UpdateOccurrenceRecovery` 和
@@ -1237,7 +1257,7 @@ current_dispatch_principal, context)`。目标会话须处于自主状态并属�
 
 #### 从持久结果补写重复任务完成证据
 
-启用 `dispatch_recurring` 后，宿主可同时设置 `find_occurrence_completion_source` 和
+启用 `dispatch_recurring` 或 `recover_recurring_only` 后，宿主可同时设置 `find_occurrence_completion_source` 和
 `verify_occurrence_completion_source`。这条路径可独立于 `recover_interrupted` 启用。
 原任务已从 Runtime 丢失时，派发器先核对持久准入，再将当前触发的派发键交给结果定位器。
 校验器返回结果实际完成的时间。若缺少源事件，扫描可继续进入已启用的环境核验与续跑。

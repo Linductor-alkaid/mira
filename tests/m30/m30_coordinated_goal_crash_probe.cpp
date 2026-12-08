@@ -803,10 +803,6 @@ int poll_occurrence_continuation(Host &host, const std::filesystem::path &root,
     recovery->runtime = host.runtime_id;
     recovery->checkpoints = std::move(checkpoints).value();
     recovery->environment = host.environment;
-    recovery->verify = [](const auto &, const auto &) -> Result<bool> { return false; };
-    recovery->start_continuation = [](const auto &, const auto &) -> Result<void> {
-        return Host::error("unexpected one-shot continuation");
-    };
     if (automatic) {
         recovery->verification_components = {.screen = true};
         recovery->verify_occurrence = [&](const auto &report, const auto &context) -> Result<bool> {
@@ -857,9 +853,9 @@ int poll_occurrence_continuation(Host &host, const std::filesystem::path &root,
     };
     const auto takeover = host.fixture.runtime_->request_human_takeover(host.session);
     MIRA_CHECK(takeover && takeover.value().outcome(3s));
-    auto poller =
-        host.start([&](const auto &) { return host.principal; },
-                   {.interval = 10ms, .dispatch_recurring = true, .recover_interrupted = recovery});
+    auto poller = host.start(
+        [&](const auto &) { return host.principal; },
+        {.interval = 10ms, .recover_interrupted = recovery, .recover_recurring_only = true});
     MIRA_CHECK(poller && host.wait_for([&] { return poller.value()->status().scans >= 2; }));
     MIRA_CHECK(host.goals->read_occurrence_dispatch(previous.key.occurrence).value() == previous);
     MIRA_CHECK(verification_calls.load() == 0 && host.environment->executed_inputs().empty());
@@ -1004,7 +1000,7 @@ int verify_occurrence_result(Host &host, bool reopened) {
     const auto before = read_proof();
     MIRA_CHECK(before && before.value().has_value() == reopened);
     std::atomic<bool> accept{reopened};
-    CoordinatedGoalDispatchOptions options{.interval = 10ms, .dispatch_recurring = true};
+    CoordinatedGoalDispatchOptions options{.interval = 10ms, .recover_recurring_only = true};
     options.find_occurrence_completion_source =
         [&](const auto &key, const auto &submission,
             const auto &operation) -> Result<std::optional<GoalDispatchCompletionSource>> {

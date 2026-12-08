@@ -45,8 +45,9 @@ class DurableMemoryRecoveryHost final {
           IEventStore &events, IMemory &world_memory, const SkillPublicationRegistry &skills,
           SqliteGoalStore &goals, DurableMemoryRecoveryConfig config);
 
-    // Bind an open autonomous session, supply a task starter and use the
-    // same trusted event store as the coordinator. Dispatch uses the commitment owner.
+    // Bind an open session and use the same event store as the coordinator.
+    // Due work requires a task starter. Execution requires an autonomous session.
+    // Dispatch uses the commitment owner.
     [[nodiscard]] static Result<std::unique_ptr<DurableMemoryRecoveryHost>>
     start_with_dispatch(kairo::Executor &executor, InteractionCoordinator &coordinator,
                         WorkflowRuntime &workflow, std::shared_ptr<IEventStore> events,

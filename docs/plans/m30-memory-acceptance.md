@@ -1739,6 +1739,37 @@ Linux Debug 全量通过 **232/232**。三项定向回归各连续通过 **5/5**
 | 生产宿主启动发现与派发、真实模型及设备联验 | Mira Maintainers 与宿主集成者接入发现接口和生产授权、结果校验器后复验 |
 | Windows、Android 与 sanitizer 矩阵 | Mira Maintainers 在对应环境按第 3 节补跑 |
 
+<a id="history-recurring-recovery-only"></a>
+
+### 2026-12-08 只扫描已有重复触发的恢复队列
+
+以 `ee32029` 加本增量验证 M30-37。组合宿主重开目标库后找到待恢复归属，在省略启动回调的
+配置下凭已有完成证据关闭恢复记录。授权策略拒绝三类常规扫描，测试确认派发器未尝试这些扫描，
+未新增模拟器输入，待恢复归属退出发现结果。强制退出矩阵覆盖从原任务持久结果补写完成证据，
+以及在人工接管解除后核验并续跑已有执行历史、重新交付尚未启动的续跑。恢复保持原登记时间和
+计划的 `next_at`。见 [DEC-259](../decisions/DEC-259-run-recurring-recovery-without-due-dispatch.md)。
+
+```bash
+cmake --build --preset debug -j 8
+ctest --test-dir build/debug -j 8 --output-on-failure
+ctest --test-dir build/debug --output-on-failure --repeat until-fail:5 \
+  -R '^mira_m30_(goal_occurrence_store_test|goal_dispatch_poller_test|coordinated_goal_dispatch_test|coordinated_goal_kill_matrix|settled_memory_recovery_poller_test)$'
+printf '%s\n' src/storage/coordinated_goal_dispatch.cpp src/host/durable_memory_recovery_host.cpp \
+  tests/m30/m30_coordinated_goal_crash_probe.cpp tests/m30/m30_settled_memory_recovery_poller_test.cpp \
+  | xargs -P 4 -n 1 clang-tidy -p build/debug --warnings-as-errors='*'
+cmake --build build/debug --target format-check docs-check sbom-check \
+  platform-boundary-check architecture-check
+git diff --check
+```
+
+Linux Debug 全量通过 **232/232**。五项定向回归各连续通过 **5/5**，改动编译单元的严格
+clang-tidy 与格式、文档、SBOM、平台边界、架构及差异检查均通过。日志位于 `/tmp/mira-dec259-*.log`。
+
+| 待验证 | 负责人及补跑条件 |
+| --- | --- |
+| 生产宿主、真实模型及设备 | Mira Maintainers 与宿主集成者接通启动发现、生产授权、执行回调和结果校验器后，复验强制退出后的对账及续跑 |
+| Windows、Android 与 sanitizer 矩阵 | Mira Maintainers 在对应环境按第 3 节补跑 |
+
 <a id="history-local-calendar-commitments"></a>
 
 ### 2026-12-08 从普通终答入库本地日历计划
