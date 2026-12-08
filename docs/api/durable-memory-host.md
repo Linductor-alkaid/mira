@@ -885,7 +885,8 @@ auto recorded = goals->record_dispatch_completion(dispatch_key, task_events, sou
 ### 周期检查到期目标和计划
 
 重开目标库后，宿主可用 `dispatch_owners` 获取需要派发器的归属。查询包括未来待派发
-目标、已提交待核对的目标和启用的重复计划。每页使用相同的启动时点，按 `next` 继续。
+目标、已提交待核对的目标、启用的重复计划，以及当前计划版本下已提交且待恢复的重复触发。
+每页使用相同的启动时点，按 `next` 继续。
 
 ```cpp
 GoalDispatchOwnerQuery query{startup_time};
@@ -894,9 +895,11 @@ auto page = goals->dispatch_owners(query);
 // 若 page.value().next 存在，将其赋给 query.after 后继续查询。
 ```
 
-授权型目标库仅返回具有对应工作且具备集合读取权限的租户和用户。一次性派发使用
-`ReadDispatchDue`，待核对使用 `ReadPendingFulfillments`，重复计划使用计划资源的
-`ReadDue`。[DEC-174](../decisions/DEC-174-dispatch-owner-discovery.md)
+授权型目标库按实际存在的工作检查集合读取权限。一次性派发使用 `ReadDispatchDue`，
+待核对使用 `ReadPendingFulfillments`。重复计划派发和重复触发恢复分别使用 `RecurringPlan`
+上的 `ReadDue` 和 `ReadOccurrenceRecovery`。具有任一对应权限的归属只返回一次。宿主按
+实际授权配置后续执行和恢复路径。见 [DEC-174](../decisions/DEC-174-dispatch-owner-discovery.md)
+和 [DEC-258](../decisions/DEC-258-discover-recurring-recovery-owners.md)。
 
 `GoalDispatchPoller` 通过宿主的 Executor 定时检查一个已授权归属的目标。每轮最多读取
 一页待派发目标、一页重复计划和一页待结算目标，各自沿索引继续，轮换处理顺序。

@@ -485,7 +485,7 @@ SqliteGoalStore::dispatch_owners(const GoalDispatchOwnerQuery &query) const {
         return goal_error(ErrorCode::InvalidArgument, "invalid dispatch owner query");
     return impl_->channel.run<GoalDispatchOwnerPage>([state = impl_.get(), query](sqlite3 *db)
                                                          -> Result<GoalDispatchOwnerPage> {
-        // Keep the three authorization checks tied to their respective pending work.
+        // Keep each authorization check tied to the type of work it can discover.
         Statement rows(db, "WITH work(tenant,owner,kind) AS ("
                            " SELECT g.tenant,g.owner,CASE WHEN d.task IS NULL THEN 0 ELSE 1 END"
                            " FROM goals g LEFT JOIN goal_dispatches d ON d.tenant=g.tenant"
@@ -495,8 +495,15 @@ SqliteGoalStore::dispatch_owners(const GoalDispatchOwnerQuery &query) const {
                            " AND (d.submitted_at IS NOT NULL OR (g.due_at IS NOT NULL"
                            " AND (g.expires_at IS NULL OR g.expires_at>?3)))"
                            " UNION ALL SELECT tenant,owner,2 FROM recurring_plans"
-                           " WHERE (tenant,owner)>(?1,?2) AND state=0 AND next_at IS NOT NULL)"
-                           " SELECT tenant,owner,max(kind=0),max(kind=1),max(kind=2) FROM work"
+                           " WHERE (tenant,owner)>(?1,?2) AND state=0 AND next_at IS NOT NULL"
+                           " UNION ALL SELECT p.tenant,p.owner,3 FROM recurring_plans p"
+                           " WHERE (p.tenant,p.owner)>(?1,?2) AND p.state=0"
+                           " AND EXISTS (SELECT 1 FROM recurring_occurrences o"
+                           " WHERE (o.tenant,o.owner,o.plan_id,o.revision)="
+                           " (p.tenant,p.owner,p.id,p.revision) AND o.dispatched_at IS NOT NULL"
+                           " AND o.recovery_closed=0))"
+                           " SELECT tenant,owner,max(kind=0),max(kind=1),max(kind=2),max(kind=3)"
+                           " FROM work"
                            " GROUP BY tenant,owner ORDER BY tenant,owner");
         if (!rows.valid() ||
             !bind_text(rows, 1, query.after ? query.after->tenant.to_string() : std::string{}) ||
@@ -521,7 +528,12 @@ SqliteGoalStore::dispatch_owners(const GoalDispatchOwnerQuery &query) const {
                                 {}})) ||
                 (sqlite3_column_int(rows.get(), 4) != 0 &&
                  state->allows(
-                     {owner, GoalStoreResource::RecurringPlan, GoalStoreOperation::ReadDue, {}}));
+                     {owner, GoalStoreResource::RecurringPlan, GoalStoreOperation::ReadDue, {}})) ||
+                (sqlite3_column_int(rows.get(), 5) != 0 &&
+                 state->allows({owner,
+                                GoalStoreResource::RecurringPlan,
+                                GoalStoreOperation::ReadOccurrenceRecovery,
+                                {}}));
             if (!authorized)
                 continue;
             if (page.owners.size() == query.limit) {

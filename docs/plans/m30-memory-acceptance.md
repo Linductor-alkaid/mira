@@ -1709,6 +1709,36 @@ SBOM、平台边界、架构和差异检查均通过。日志位于 `/tmp/mira-d
 | 生产宿主、真实模型及设备 | Mira Maintainers 与宿主集成者接通生产结果事件和校验器后，复验执行、强制终止和完成对账 |
 | Windows、Android 与 sanitizer 矩阵 | Mira Maintainers 在对应环境按第 3 节补跑 |
 
+<a id="history-recurring-recovery-owner-discovery"></a>
+
+### 2026-12-08 从待恢复重复触发发现派发归属
+
+以 `06daea3` 加本增量验证 M30-37。关闭并重开目标库后，授权策略只开放重复触发恢复集合。
+归属发现按页返回符合条件的两个归属，其中一位的两条触发共用一个归属。查询覆盖
+仅已准备、已关闭、计划已修订、计划已取消和权限被拒的记录。返回的归属可直接读取待恢复
+触发。一次性目标和计划派发现有发现路径通过回归验证。
+见 [DEC-258](../decisions/DEC-258-discover-recurring-recovery-owners.md)。
+
+```bash
+cmake --build --preset debug -j 8
+ctest --test-dir build/debug -j 8 --output-on-failure
+ctest --test-dir build/debug --output-on-failure --repeat until-fail:5 \
+  -R '^mira_m30_(goal_fulfillment_test|goal_occurrence_store_test|coordinated_goal_kill_matrix)$'
+clang-tidy -p build/debug --warnings-as-errors='*' \
+  src/storage/sqlite_goal_dispatch.cpp tests/m30/m30_goal_occurrence_store_test.cpp
+cmake --build build/debug --target format-check docs-check sbom-check \
+  platform-boundary-check architecture-check
+git diff --check
+```
+
+Linux Debug 全量通过 **232/232**。三项定向回归各连续通过 **5/5**。严格 clang-tidy、格式、
+文档、SBOM、平台边界、架构和差异检查均通过。日志位于 `/tmp/mira-dec258-*.log`。
+
+| 待验证 | 负责人及补跑条件 |
+| --- | --- |
+| 生产宿主启动发现与派发、真实模型及设备联验 | Mira Maintainers 与宿主集成者接入发现接口和生产授权、结果校验器后复验 |
+| Windows、Android 与 sanitizer 矩阵 | Mira Maintainers 在对应环境按第 3 节补跑 |
+
 <a id="history-local-calendar-commitments"></a>
 
 ### 2026-12-08 从普通终答入库本地日历计划

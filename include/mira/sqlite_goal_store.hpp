@@ -410,7 +410,8 @@ class SqliteGoalStore final {
     [[nodiscard]] Result<GoalRecord> fulfill_dispatch(const GoalDispatchKey &, IEventStore &);
     [[nodiscard]] Result<GoalPendingFulfillmentPage>
     pending_fulfillments(const GoalPendingFulfillmentQuery &) const;
-    // Discovers owners with authorized current or future dispatch work after restart.
+    // Discovers owners with authorized dispatch, fulfillment, or recurring recovery work.
+    // Includes scheduled future work so a host can restore its pollers after restart.
     [[nodiscard]] Result<GoalDispatchOwnerPage>
     dispatch_owners(const GoalDispatchOwnerQuery &) const;
     // An empty result means the dispatch or its completion evidence is absent.
