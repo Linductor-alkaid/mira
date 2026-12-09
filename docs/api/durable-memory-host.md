@@ -152,6 +152,17 @@ build/debug/mira_memory_chat "$PWD/memory-chat-data" --forget-session-memory SES
 会话索引保留旧来源屏障，原始事件日志仍按自身保留策略管理。完成后用 `--new-session`
 启动另一会话继续对话。原 Session 范围保持封锁，DEC-156 的同范围新世代由 M30-09 交付。
 
+### 保存并召回对话承诺
+
+启动普通对话后，Mira 可通过 `retain_commitment` 自主选择接纳有明确时限的一次性事项。
+工具接受拟写入终答的完整原句和结算后的等待秒数。任务成功结算后，宿主验证原句确实出现在
+耐久终答中，并向 `goals.db` 写入归属、来源和到期时间。`commitment-record` 报告目标及来源
+事件 ID，或报告拒绝原因。
+
+在同一私有目录重启并使用 `--new-session`，待处理承诺仍可作为低优先级上下文进入新对话。
+目标归属按 tenant 和 user 绑定。`--forget-session-memory` 的清理范围为会话记忆和会话索引。
+CLI 当前提供承诺记录与召回。到期执行见 M30-37。[DEC-268](../decisions/DEC-268-record-cli-agent-selected-commitments.md)
+
 ### 验证真实任务的自动记忆
 
 `--inspect-file PATH` 在当前会话执行一轮只读检查，需要支持函数工具的模型和一行用户输入。

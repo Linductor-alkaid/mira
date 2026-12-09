@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -21,6 +22,16 @@ def main(binary):
     other_input = 'I prefer to communicate in Italian.'
     current_request = 'For this answer, be brief. What is the next step?'
     interrupted_input = 'I prefer to communicate in Spanish.'
+    accept_followup = 'Could you take a look at the Mulberry-602 report in one hour?'
+    decline_followup = 'Could you check a different report tomorrow?'
+    changed_mind = 'Could you check the Rosehip-314 report?'
+    failed_followup = 'Could you check the Chive-214 report?'
+    accepted_quote = 'I will check the Mulberry-602 report in one hour.'
+    commitment_selections = {
+        accept_followup: accepted_quote,
+        changed_mind: 'I will check the Rosehip-314 report in one hour.',
+        failed_followup: 'I will check the Chive-214 report in one hour.',
+    }
     first_inspection = 'Measure file size. Answer only ACK.'
     failed_inspection = 'Measure file size.'
     select_inputs = {save_input, correction_input, other_input, interrupted_input}
@@ -52,6 +63,10 @@ def main(binary):
             elif user in natural_calls:
                 tool = 'retain_social_preference'
                 arguments = {'field': 'preferred_reply_style', 'quote': natural_calls[user]}
+            elif user in commitment_selections:
+                assert 'retain_commitment' in tool_names, body
+                tool = 'retain_commitment'
+                arguments = {'quote': commitment_selections[user], 'after_seconds': 3600}
             elif 'inspect_file_size' in tool_names:
                 tool = 'inspect_file_size'
                 arguments = {'retain_method': user in (first_inspection, failed_inspection)}
@@ -61,7 +76,9 @@ def main(binary):
                     'function': {'name': tool, 'arguments': json.dumps(arguments)},
                 }]}
                 finish = 'tool_calls'
-        elif user in (interrupted_input, fail_natural):
+        elif user == accept_followup:
+            message['content'] += '\n' + accepted_quote
+        elif user in (interrupted_input, fail_natural, failed_followup):
             message = {'role': 'assistant', 'content': None}
             finish = 'content_filter'
         response = json.dumps({
@@ -280,6 +297,41 @@ def main(binary):
                                      expect_failure=True, expect_model=False)
         assert 'invalid agent persona identity or version' in invalid_persona, invalid_persona
 
+
+        goal_root = Path(root) / 'commitments'
+        goal_root.mkdir()
+        goal_db = goal_root / 'goals.db'
+
+        def commitments():
+            with closing(sqlite3.connect(goal_db)) as db:
+                return db.execute('SELECT id, state, revision, title, source_event, created_at, due_at '
+                                  'FROM goals').fetchall()
+
+        _, declined, _ = chat(goal_root, decline_followup + '\n')
+        assert 'commitment-record' not in declined and not commitments(), declined
+        _, mismatched, _ = chat(goal_root, changed_mind + '\n', expect_selection=True)
+        assert 'commitment-record rejected: commitment quote is outside the complete answer' in mismatched
+        assert not commitments(), commitments()
+        _, failed, _ = chat(goal_root, failed_followup + '\n', expect_selection=True, expect_failure=True)
+        assert 'commitment-record goal=' not in failed and not commitments(), failed
+        answer, accepted, requests_with_tool = chat(goal_root, accept_followup + '\n', expect_selection=True)
+        assert accepted_quote in answer and any(item['role'] == 'tool' and
+                                                'selected_for_settlement' in item['content']
+                                                for item in requests_with_tool)
+        saved_goal, = commitments()
+        goal_id, state, revision, title, source, created, due = saved_goal
+        assert (state, revision, title) == (0, 1, accepted_quote), saved_goal
+        assert 3600000 <= due - created < 3610000, saved_goal
+        assert f'commitment-record goal={goal_id} source={source}' in accepted, accepted
+        _, _, after_restart = chat(goal_root, 'What are your outstanding commitments?\n', new_session=True)
+        matching = [item for item in after_restart if accepted_quote in (item.get('content') or '')]
+        assert len(matching) == 1 and matching[0]['role'] == 'user' and 'due_unix_seconds' in matching[0]['content']
+        assert commitments() == [saved_goal]
+        other_goal_root = Path(root) / 'other-goals'
+        other_goal_root.mkdir()
+        shutil.copyfile(goal_db, other_goal_root / 'goals.db')
+        _, _, other_goals = chat(other_goal_root, 'What are your outstanding commitments?\n')
+        assert all(accepted_quote not in (item.get('content') or '') for item in other_goals), other_goals
 
         task_root = Path(root) / 'file-task'
         task_root.mkdir()

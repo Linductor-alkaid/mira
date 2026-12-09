@@ -147,6 +147,10 @@ struct ConversationLoopResult final {
     // a transformer or an empty history.
     std::uint64_t history_transforms = 0;
     std::uint64_t history_transform_degradations = 0;
+
+    // Durable ConversationSettled append, when the configured store confirms it.
+    // Consumers must still validate outcome and linked answer evidence.
+    std::optional<AppendReceipt> settlement_receipt{};
 };
 
 // Declared per-request bounds (RULE-08) for the supplied-input seam. Items

@@ -828,6 +828,8 @@ ConversationLoop 的 `ConversationSettled` 按会话顺序重建。
 recoveries、tool_executions（turns 为保留记录数，total_turns 为累计推进尝试数）。
 终答取得耐久追加回执时，`ConversationSettled` 的 detail 还带 `answer_event` 和
 `answer_sequence`，供[承诺记录](durable-memory-host.md#从已结算终答记录承诺)精确取证。
+`ConversationLoopResult::settlement_receipt` 返回存储确认的耐久结算回执，供同步宿主定位
+该事件。调用方仍须校验成功结算和关联终答。
 `outcome == "Answered"` 的条目按 `tool_executions` 区分措辞：
 `(terminal text + N tool call(s))` 或 `(terminal text only)`（DEC-104）。
 AssistantSpeech 条目渲染 `assistant said: <text>` 与逐调用

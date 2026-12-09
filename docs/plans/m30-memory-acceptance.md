@@ -328,6 +328,26 @@ Mirage 当前 Workflow 事件桥以 `MemoryEventStore` 实现，已发布工作�
 来源的跨进程持久链路。Mira Maintainers 与 Mirage 集成者负责在 Mirage 采用持久事件库和版本化
 工作流目录后，使用实际桌面任务复验技能结算及重启消费。本次暂以 CLI 文件检查验证该能力。
 
+<a id="memory-chat-agent-commitment"></a>
+
+### 2026-12-09 普通对话的一次性承诺
+
+| 事件来源与触发 | 执行入口和数据流 | 消费方和可观察结果 |
+| --- | --- | --- |
+| Mira 在普通对话中自主选择有明确时限的后续事项 | `retain_commitment` 在当前任务暂存终答原句和等待秒数。任务成功结算后，CLI 在 Kairo 有限作业中用耐久结算回执调用 `record_conversation_commitment`，按当前主体和原终答写入 `goals.db` | `commitment-record` 报告目标与原终答事件 ID。终答不含所选原句时拒绝写入，任务失败时不提交选择 |
+| 同一私有目录重启，在新会话继续对话 | 宿主用 tenant 和 user 查询待处理承诺，经 Model Gateway 作为低优先级上下文提供给当前对话 | 新会话的模型请求含原承诺及到期时间。不同主体即使打开含有该目标的测试库也读不到该承诺 |
+
+`mira_memory_chat_process_test` 验证略过、选择与终答不符、选择后任务失败、成功写入及跨进程新会话
+召回，核对目标 ID、来源事件、到期时间和 SQLite 中的待处理状态。
+
+使用配置的 HTTPS 模型 `gpt-6.1-sol` 发起 Lime-432 检查清单的测试对话。Mira 选择一小时后跟进，
+SQLite 写入一条承诺。重启后使用 `--new-session` 查询待办，模型答 `Lime-432`，两次成功进程均
+正常退出。首次召回因等待响应头超时，随后在新会话重试成功。Linux Debug 全量 233/233 通过，
+文档、格式、架构、平台边界及 SBOM 检查通过。
+
+Mirage 的正式宿主接线和 M30-37 的到期派发仍待验收。Mira Maintainers 与 Mirage 集成者在产品
+宿主接通当前主体的终答声明和目标派发后，验证实际任务执行及兑现证据。
+
 <a id="memory-chat-session-erasure"></a>
 
 ### 2026-12-08 命令行宿主整会话记忆擦除

@@ -1,3 +1,4 @@
+#include "memory_chat_commitment.hpp"
 #include "memory_chat_skill.hpp"
 
 #include <mira/adapters/net/mbedtls_tls.hpp>
@@ -516,7 +517,8 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
           const std::shared_ptr<FileEventStore> &events, RuntimeId runtime_id,
           const std::optional<std::filesystem::path> &inspect_path, SpeakerPreferences &speaker,
           const AgentPersonaCatalog &personas, const std::optional<AgentPersonaKey> &persona_key,
-          const std::shared_ptr<IEnvironment> &environment, const std::shared_ptr<IMemory> &store) {
+          const std::shared_ptr<IEnvironment> &environment, const std::shared_ptr<IMemory> &store,
+          SqliteGoalStore *goals) {
     const auto supply_memory = memory.context_supplier();
     std::vector<MemoryUseReceipt> memory_uses;
     // The host runs one loop at a time and drains all of its receipts before settlement.
@@ -599,6 +601,22 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
             take(registry->register_tool(std::move(tool.spec), std::move(tool.handler)),
                  "register social preference interpretation tool");
         }
+        const GoalCommitmentBinding commitment_binding{runtime_id,
+                                                       {principal.tenant_id, principal.user_id}};
+        std::optional<memory_chat_commitment::Selection> commitment;
+        std::optional<ContextItem> pending_goals;
+        if (goals) {
+            auto tool = memory_chat_commitment::select(commitment);
+            take(registry->register_tool(std::move(tool.spec), std::move(tool.handler)),
+                 "register commitment tool");
+            pending_goals = take(executor
+                                     .submit_auto([&] {
+                                         return memory_chat_commitment::recall(
+                                             *goals, commitment_binding.owner);
+                                     })
+                                     .get(),
+                                 "recall pending commitments");
+        }
         auto history = executor
                            .submit_auto([&] {
                                (void)advance_conversation(index, *events, principal, context);
@@ -607,9 +625,10 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
                            .get();
         const auto social = executor.submit_auto([&] { return speaker.recall(); }).get();
         gateway.set_context_supplier(
-            [supply_memory, social, history = std::move(history),
-             skill_memory](const ModelRequest &request,
-                           const OperationContext &operation) -> Result<ModelContextSnapshot> {
+            [supply_memory, social, history = std::move(history), skill_memory,
+             pending_goals = std::move(pending_goals)](
+                const ModelRequest &request,
+                const OperationContext &operation) -> Result<ModelContextSnapshot> {
                 auto supplied = supply_memory(request, operation);
                 if (!supplied)
                     return supplied.error();
@@ -625,6 +644,8 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
                                                            advisory->memory_candidates.begin(),
                                                            advisory->memory_candidates.end());
                 }
+                if (pending_goals)
+                    model_context.candidates.push_back(*pending_goals);
                 return supplied;
             });
         // Tool-backed turns may require a tool round followed by a separate reply.
@@ -686,6 +707,22 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
         take(coordinator.unregister_sink(task), "unregister conversation sink");
         settle_task(runtime, task, terminal);
         take(coordinator.record_settlement(input.input_id, terminal), "record settlement");
+        if (goals && commitment && terminal == TaskState::Completed) {
+            const auto recorded = executor
+                                      .submit_auto([&] {
+                                          return memory_chat_commitment::record(
+                                              *goals, runtime, *events, commitment_binding,
+                                              snapshot, result, *commitment, context);
+                                      })
+                                      .get();
+            if (recorded)
+                std::cerr << "commitment-record goal=" << recorded.value().record.key.id.to_string()
+                          << " source="
+                          << recorded.value().record.definition->source_event.to_string() << '\n';
+            else
+                std::cerr << "commitment-record rejected: " << recorded.error().safe_message
+                          << '\n';
+        }
         if (skill && terminal == TaskState::Completed) {
             std::cerr << "file-skill-run run=" << skill->run()->to_string() << '\n';
             if (skill->retain_selected()) {
@@ -773,8 +810,23 @@ void run_dialog(kairo::Executor &executor, MiraRuntime &runtime,
     router.register_profile(profile);
     ModelGateway gateway(executor, router, nullptr, PriceTable{});
     gateway.register_provider(provider);
+    std::unique_ptr<SqliteGoalStore> goals;
+    if (!inspect_path) {
+        const GoalOwner owner{principal.tenant_id, principal.user_id};
+        goals = take(SqliteGoalStore::open_authorized(
+                         executor, {.path = root / "goals.db"},
+                         [owner](const GoalStoreAccess &access) {
+                             return access.owner == owner &&
+                                    access.resource == GoalStoreResource::Goal &&
+                                    (access.operation == GoalStoreOperation::Create ||
+                                     access.operation == GoalStoreOperation::List);
+                         }),
+                     "open commitment store");
+    }
     chat(executor, runtime, coordinator, service, index, gateway, *profile, principal, events,
-         runtime_id, inspect_path, speaker, personas, persona_key, environment, store);
+         runtime_id, inspect_path, speaker, personas, persona_key, environment, store, goals.get());
+    if (goals)
+        take(goals->close(), "close commitment store");
 }
 
 void run(kairo::Executor &executor, const std::filesystem::path &root, bool start_new,

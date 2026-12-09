@@ -1185,7 +1185,8 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
         settled.emplace_back("answer_sequence",
                              continuous_support::event_counter(terminal_answer->session_sequence));
     }
-    emit(spec, "ConversationSettled", JsonValue{std::move(settled)}, EventClass::State);
+    result.settlement_receipt =
+        emit(spec, "ConversationSettled", JsonValue{std::move(settled)}, EventClass::State);
 
     return result;
 }
