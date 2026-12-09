@@ -22,6 +22,12 @@ def main(binary):
     current_request = 'For this answer, be brief. What is the next step?'
     interrupted_input = 'I prefer to communicate in Spanish.'
     select_inputs = {save_input, correction_input, other_input, interrupted_input}
+    natural_input = 'For our conversations, dense walls of text tend to lose me. Bullets help me keep track.'
+    forged_input = 'Can you repeat what I told you earlier?'
+    skip_natural = 'Could you use a paragraph just for this reply?'
+    fail_natural = 'I usually find a short summary first more readable.'
+    quote = 'Bullets help me keep track.'
+    natural_calls = {natural_input: quote, forged_input: quote, fail_natural: fail_natural}
 
     def model(environ, start_response):
         body = json.loads(environ['wsgi.input'].read(int(environ['CONTENT_LENGTH'])))
@@ -35,18 +41,24 @@ def main(binary):
             tool_names = {tool['function']['name'] for tool in body.get('tools', [])}
             if user in select_inputs or user == skip_input:
                 assert 'retain_preference' in tool_names, body
+            if user in natural_calls or user == skip_natural:
+                assert 'retain_social_preference' in tool_names, body
             tool = None
+            arguments = {}
             if user in select_inputs:
                 tool = 'retain_preference'
+            elif user in natural_calls:
+                tool = 'retain_social_preference'
+                arguments = {'field': 'preferred_reply_style', 'quote': natural_calls[user]}
             elif 'inspect_file_size' in tool_names:
                 tool = 'inspect_file_size'
             if tool:
                 message = {'role': 'assistant', 'content': None, 'tool_calls': [{
                     'id': 'call-fixture', 'type': 'function',
-                    'function': {'name': tool, 'arguments': '{}'},
+                    'function': {'name': tool, 'arguments': json.dumps(arguments)},
                 }]}
                 finish = 'tool_calls'
-        elif user == interrupted_input:
+        elif user in (interrupted_input, fail_natural):
             message = {'role': 'assistant', 'content': None}
             finish = 'content_filter'
         response = json.dumps({
@@ -117,8 +129,8 @@ def main(binary):
         assert any('Fixture answer.' in turn for turn in assistant_turns), save_request
         assert first.split('conversation-index session=')[1].split()[0] == saved.split(
             'conversation-index session=')[1].split()[0], (first, saved)
-        def preferences():
-            with closing(sqlite3.connect(data_root / 'memory.db')) as db:
+        def preferences(directory=data_root):
+            with closing(sqlite3.connect(directory / 'memory.db')) as db:
                 return db.execute("""SELECT id, version, subject_id, statement, verification,
                     json_extract(document, '$.social_attribute.source')
                     FROM memory_records WHERE kind = 'social-attribute' ORDER BY recorded_at""").fetchall()
@@ -194,6 +206,32 @@ def main(binary):
         _, after_erasure, after_messages = chat(data_root, 'What is the next step?\n', new_session=True)
         assert not profile(after_messages) and f'record={current[0]}' not in after_erasure
 
+
+        natural_root = Path(root) / 'natural-preferences'
+        natural_root.mkdir()
+        chat(natural_root, 'I prefer detailed replies.\n')
+        assert not preferences(natural_root)
+        _, selected, selection = chat(natural_root, natural_input + '\n', expect_selection=True)
+        assert 'social-preference field=preferred_reply_style applied=1 decision=agent' in selected
+        assert any(item['role'] == 'tool' and 'selected_for_settlement' in item['content']
+                   for item in selection), selection
+        natural, = preferences(natural_root)
+        assert natural[3:] == (quote, 'unverified', 'inferred'), natural
+        _, rejected, rejection = chat(natural_root, forged_input + '\n', expect_selection=True)
+        assert any(item['role'] == 'tool' and 'quote_not_in_current_message' in item['content']
+                   for item in rejection), rejection
+        assert 'decision=agent' not in rejected and preferences(natural_root) == [natural], rejected
+        _, skipped, _ = chat(natural_root, skip_natural + '\n')
+        assert 'decision=agent' not in skipped and preferences(natural_root) == [natural], skipped
+        _, failed, _ = chat(natural_root, fail_natural + '\n', expect_failure=True,
+                            expect_selection=True)
+        assert 'decision=agent' not in failed and preferences(natural_root) == [natural], failed
+        _, _, messages = chat(natural_root, current_request + '\n', new_session=True)
+        assert profile(messages) == [{'kind': 'social-preference', 'use': 'advisory',
+                                      'applies_to': 'current-speaker', 'source': 'inferred',
+                                      'verification': 'unverified', 'field': 'preferred_reply_style',
+                                      'value': quote}], messages
+        assert all(natural_input not in item['content'] for item in messages), messages
 
         history_root = Path(root) / 'long-conversation'
         history_root.mkdir()

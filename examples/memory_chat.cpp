@@ -157,6 +157,42 @@ BuiltinToolRegistration retain_preference(bool &selected) {
             }};
 }
 
+BuiltinToolRegistration
+retain_social_preference(std::string_view message,
+                         std::optional<SocialPreferenceEvidence> &selected) {
+    BuiltinToolSpec spec;
+    spec.wire_name = "retain_social_preference";
+    spec.description =
+        "Optionally retain a lasting communication preference you recognize in the current "
+        "speaker's latest message. Quote the complete phrase or sentence that establishes what "
+        "the speaker themselves generally prefers. Skip requests limited to this turn, opinions "
+        "about other people, and ambiguous evidence. Use at most once, then reply normally.";
+    spec.has_side_effects = true;
+    spec.parameters_schema = {parse_json(R"({
+        "type":"object",
+        "properties":{
+            "field":{"type":"string","enum":["preferred_language","preferred_reply_style"]},
+            "quote":{"type":"string","description":"Exact excerpt from the latest speaker message"}
+        },
+        "required":["field","quote"],
+        "additionalProperties":false
+    })")
+                                  .value()};
+    return {std::move(spec),
+            [message, &selected](const JsonValue &arguments,
+                                 const OperationContext &) -> Result<JsonValue> {
+                const auto &field = *arguments.find("field")->as_string();
+                const auto &quote = *arguments.find("quote")->as_string();
+                if (selected)
+                    return JsonValue{JsonValue::Object{{"status", "already_selected"}}};
+                if (quote.find_first_not_of(" \t\r\n") == std::string::npos || quote.size() > 256 ||
+                    message.find(quote) == std::string_view::npos)
+                    return JsonValue{JsonValue::Object{{"status", "quote_not_in_current_message"}}};
+                selected = SocialPreferenceEvidence{field, quote};
+                return JsonValue{JsonValue::Object{{"status", "selected_for_settlement"}}};
+            }};
+}
+
 class SpeakerPreferences {
   public:
     SpeakerPreferences(SqliteSocialDirectory &directory, SqliteMemoryStore &store,
@@ -169,12 +205,9 @@ class SpeakerPreferences {
         ModelContextSnapshot snapshot;
         for (const auto *field : {"preferred_language", "preferred_reply_style"}) {
             auto records = assertions(field);
-            const auto self_report = std::ranges::find_if(records, [](const MemoryRecord &record) {
-                return record.social_attribute->source == SocialAttributeSource::SelfReported;
-            });
-            if (self_report == records.end())
+            if (records.empty())
                 continue;
-            const auto &record = *self_report;
+            const auto &record = records.front();
             ContextItem item;
             item.id = ContextItemId::generate();
             item.kind = ContextItemKind::RetrievedMemory;
@@ -188,7 +221,8 @@ class SpeakerPreferences {
                     {"kind", "social-preference"},
                     {"use", "advisory"},
                     {"applies_to", "current-speaker"},
-                    {"source", "self-reported"},
+                    {"source",
+                     std::string(social_attribute_source_name(record.social_attribute->source))},
                     {"verification", memory_verification_name(record.verification)},
                     {"field", field},
                     {"value", record.statement}}})});
@@ -203,7 +237,7 @@ class SpeakerPreferences {
     Result<SocialMessageAttributeReport> retain(IEventStore &events, RuntimeId runtime_id,
                                                 const OperationContext &context,
                                                 const SocialPreferenceEvidence &preference,
-                                                const std::string &message) {
+                                                const std::string &message, bool self_reported) {
         AppendRequest source;
         source.event_id = EventId::generate();
         source.session_id = context.session;
@@ -219,8 +253,11 @@ class SpeakerPreferences {
         if (!indexed)
             return indexed.error();
         const SocialMessageAttributeCandidate candidate{preference.field, preference.value};
-        return directory_.record_self_reported_message_attributes(
-            environment_, locator, events, std::span{&candidate, 1}, context);
+        if (self_reported)
+            return directory_.record_self_reported_message_attributes(
+                environment_, locator, events, std::span{&candidate, 1}, context);
+        return directory_.record_inferred_message_attributes(environment_, locator, events,
+                                                             std::span{&candidate, 1}, context);
     }
 
     void erase_field(std::string_view field) const {
@@ -506,10 +543,16 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
         context.deadline = std::chrono::steady_clock::now() + 30s;
         const auto preference = extract_social_preference(message);
         bool retain_selected = false;
+        std::optional<SocialPreferenceEvidence> inferred_preference;
+        const bool interpret_preference = !preference && !inspect_path && message.size() <= 4096;
         if (preference) {
             auto tool = retain_preference(retain_selected);
             take(registry->register_tool(std::move(tool.spec), std::move(tool.handler)),
                  "register preference selection tool");
+        } else if (interpret_preference) {
+            auto tool = retain_social_preference(message, inferred_preference);
+            take(registry->register_tool(std::move(tool.spec), std::move(tool.handler)),
+                 "register social preference interpretation tool");
         }
         auto history = executor
                            .submit_auto([&] {
@@ -537,7 +580,8 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
                 return supplied;
             });
         // A preference choice can take a tool round followed by a separate reply.
-        context.deadline = std::chrono::steady_clock::now() + (preference ? 90s : 30s);
+        context.deadline =
+            std::chrono::steady_clock::now() + (preference || interpret_preference ? 90s : 30s);
         const AgentLoopSpec spec{task, session, snapshot.epoch, "Answer the user message.",
                                  profile.id};
         const auto result =
@@ -571,18 +615,20 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
                           << '\n';
         }
         memory_uses.clear();
-        if (terminal == TaskState::Completed && preference && retain_selected) {
+        const auto &selected_preference = retain_selected ? preference : inferred_preference;
+        if (terminal == TaskState::Completed && selected_preference) {
             const auto retained =
                 executor
                     .submit_auto([&] {
-                        return speaker.retain(*events, runtime_id, context, *preference, message);
+                        return speaker.retain(*events, runtime_id, context, *selected_preference,
+                                              message, retain_selected);
                     })
                     .get();
             if (!retained)
                 std::cerr << "social preference write failed: " << retained.error().safe_message
                           << '\n';
             else
-                std::cerr << "social-preference field=" << preference->field << " applied="
+                std::cerr << "social-preference field=" << selected_preference->field << " applied="
                           << retained.value().consolidation.recording_counts().applied
                           << " decision=agent\n";
         }
