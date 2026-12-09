@@ -21,6 +21,8 @@ def main(binary):
     other_input = 'I prefer to communicate in Italian.'
     current_request = 'For this answer, be brief. What is the next step?'
     interrupted_input = 'I prefer to communicate in Spanish.'
+    first_inspection = 'Measure file size. Answer only ACK.'
+    failed_inspection = 'Measure file size.'
     select_inputs = {save_input, correction_input, other_input, interrupted_input}
     natural_input = 'For our conversations, dense walls of text tend to lose me. Bullets help me keep track.'
     forged_input = 'Can you repeat what I told you earlier?'
@@ -52,6 +54,7 @@ def main(binary):
                 arguments = {'field': 'preferred_reply_style', 'quote': natural_calls[user]}
             elif 'inspect_file_size' in tool_names:
                 tool = 'inspect_file_size'
+                arguments = {'retain_method': user in (first_inspection, failed_inspection)}
             if tool:
                 message = {'role': 'assistant', 'content': None, 'tool_calls': [{
                     'id': 'call-fixture', 'type': 'function',
@@ -282,11 +285,13 @@ def main(binary):
         task_root.mkdir()
         inspected = Path(root) / 'inspection.bin'
         inspected.write_bytes(b'x' * 7319)
-        _, task_log, tool_messages = chat(task_root, 'Measure file size. Answer only ACK.\n',
-                                          file=inspected)
+        _, task_log, tool_messages = chat(task_root, first_inspection + '\n', file=inspected)
         assert '7319' in next(item['content'] for item in tool_messages if item['role'] == 'tool')
         publication = re.search(r'file-observation event=([0-9a-f]+)', task_log)
-        assert publication, task_log
+        skill_run = re.search(r'file-skill-run run=([0-9a-f]{32})', task_log)
+        retained_hint = re.search(r'skill-memory record=([0-9a-f]{32}) applied=1', task_log)
+        assert publication and skill_run and retained_hint, task_log
+        assert all('Optional observed skill hint' not in (item.get('content') or '') for item in tool_messages)
         with closing(sqlite3.connect(task_root / 'memory.db')) as db:
             records = db.execute('''SELECT id, version, statement, verification FROM memory_records
                 WHERE scope_kind = 'session' AND kind = 'environment-fact' ''').fetchall()
@@ -296,18 +301,49 @@ def main(binary):
             origins = db.execute('SELECT event_id FROM memory_provenance WHERE record_id = ?',
                                  (record,)).fetchall()
             assert len(origins) == 2 and (publication[1],) in origins, origins
-        inspected.unlink()
+            skills = db.execute("SELECT id, version, kind, statement FROM memory_records "
+                                "WHERE scope_kind = 'skill-environment' ORDER BY kind").fetchall()
+            procedure, hint = skills
+            assert procedure[2] == 'procedure' and hint[2] == 'skill-hint', skills
+            assert hint[0] == retained_hint[1] and 'filesystem metadata' in hint[3], skills
+            assert all('7319' not in row[3] and str(inspected) not in row[3] for row in skills)
+            assert db.execute('SELECT count(*) FROM memory_provenance WHERE record_id = ?',
+                              (hint[0],)).fetchone() == (1,)
         question = 'What file size in bytes was observed?\n'
         _, recalled, recalled_messages = chat(task_root, question)
         assert any(statement in item['content'] for item in recalled_messages), recalled_messages
         assert f'record={record} version={version}' in recalled, recalled
         assert all(item['role'] != 'tool' for item in recalled_messages), recalled_messages
-        _, failed, _ = chat(task_root, 'Measure file size.\n', file=inspected, expect_failure=True)
+        assert all(hint[3] not in (item.get('content') or '') and procedure[3] not in (item.get('content') or '')
+                   for item in recalled_messages), recalled_messages
+        inspected.unlink()
+        _, failed, _ = chat(task_root, failed_inspection + '\n', file=inspected, expect_failure=True)
+        assert 'file-skill-run' not in failed and 'skill-memory record=' not in failed, failed
         assert 'file inspection did not produce a verified observation' in failed, failed
         assert 'file-observation event=' not in failed, failed
         with closing(sqlite3.connect(task_root / 'memory.db')) as db:
             assert db.execute("SELECT id FROM memory_records WHERE kind = 'environment-fact'").fetchall() == [(record,)]
 
+
+        inspected.write_bytes(b'new' * 23)
+        _, restarted, restarted_messages = chat(task_root, 'Measure this file again.\n', file=inspected)
+        assert f'run={skill_run[1]}' not in restarted and 'file-skill-run run=' in restarted, restarted
+        assert 'skill-memory record=' not in restarted, restarted
+        assert json.loads(next(item['content'] for item in restarted_messages if item['role'] == 'tool'))['result'] == {
+            'size_bytes': 69}, restarted_messages
+        for remembered in (procedure, hint):
+            assert any(remembered[3] in (item.get('content') or '') for item in restarted_messages), restarted_messages
+            assert f'record={remembered[0]} version={remembered[1]}' in restarted, restarted
+        with closing(sqlite3.connect(task_root / 'memory.db')) as db:
+            assert db.execute("SELECT count(*) FROM memory_records WHERE kind = 'skill-hint'").fetchone() == (1,)
+            for remembered in (procedure, hint):
+                assert db.execute('SELECT use_count FROM memory_usage WHERE record_id = ?',
+                                  (remembered[0],)).fetchone()[0] > 0
+        foreign_root = Path(root) / 'other-file-task'
+        foreign_root.mkdir()
+        _, _, foreign_messages = chat(foreign_root, 'Measure a local file.\n', file=inspected)
+        assert all(hint[3] not in (item.get('content') or '') and procedure[3] not in (item.get('content') or '')
+                   for item in foreign_messages), foreign_messages
 
         # Erase the session that owns the verified file observation and history.
         # The separate control entry accepts no dialogue and opens no model transport.

@@ -305,6 +305,29 @@ Linux Debug 全量通过 233/233，其中包含 43 项 M30 测试。文档、架
 Mirage 默认对话和设备任务由 Mira Maintainers 与 Mirage 集成者负责复验。补跑条件为采用支持
 DEC-263 的 Mira 版本，将宿主真实工具的受信观测、任务结算及后续 Gateway 请求接至同一持久链路。
 
+<a id="memory-chat-file-skill"></a>
+
+### 2026-12-09 命令行宿主文件检查技能
+
+| 事件来源与触发 | 执行入口和数据流 | 消费方和可观察结果 |
+| --- | --- | --- |
+| 本地操作者在 `--inspect-file` 下发起任务 | CLI 在 Kairo 有限作业中验证并发布固定版本的只读 Workflow，并同步当前 `Procedure` 到 SQLite 工作环境范围 | 同版本投影有稳定记录 ID。文件路径由宿主绑定，模型接到检查工具规格 |
+| 模型调用文件检查工具，技能子运行成功，外层任务结算 | ConversationLoop 经发布目录调用 `WorkflowRuntime` 的技能 handler。文件工具读取真实字节数，沿 `VerifiedFactPublisher` 发布当次 Session 观测。若模型选择保留方法，宿主在任务结算后按子 run 的事件写入 `SkillHint` | 模型收到当次字节数，宿主报告 `file-skill-run`、`file-observation` 和可选的 `skill-memory`。缺少成功观测的任务不会保留方法 |
+| 新进程再次进入文件检查 | CLI 按本地工作环境和当前描述符读取已存 `Procedure`、`SkillHint`，由 Model Gateway 准入；原生工具读取实际文件 | 模型请求携带原记录版本，`memory-use` 和 SQLite 使用计数可核验。另一私有目录和普通对话不提供这些技能候选 |
+
+`mira_memory_chat_process_test` 在回环模型请求中验证首次写入和重启后的两条记录准入、失败或未选中
+时无提示写入，以及换用 69 字节文件后得到新观测。技能记忆只记录发布及测量方法。
+
+Linux Debug 全量 233/233 通过。文档、格式、架构、平台边界及 SBOM 检查通过。
+真实模型的完整技能链路仍待验收。本地 HTTPS 模型 `gpt-6.1-sol` 已调用工具并产生文件验证事件，
+最终答复在等待响应头时超时，任务未成功结算。Mira Maintainers 在工具模型稳定响应后，用同一
+私有目录对两个不同大小的测试文件运行两次 CLI，核对实际字节数及首次写入的技能提示版本在
+新进程中的准入回执。
+
+Mirage 当前 Workflow 事件桥以 `MemoryEventStore` 实现，已发布工作流可调用技能，但未形成技能
+来源的跨进程持久链路。Mira Maintainers 与 Mirage 集成者负责在 Mirage 采用持久事件库和版本化
+工作流目录后，使用实际桌面任务复验技能结算及重启消费。本次暂以 CLI 文件检查验证该能力。
+
 <a id="memory-chat-session-erasure"></a>
 
 ### 2026-12-08 命令行宿主整会话记忆擦除

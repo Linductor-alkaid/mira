@@ -155,8 +155,9 @@ build/debug/mira_memory_chat "$PWD/memory-chat-data" --forget-session-memory SES
 ### 验证真实任务的自动记忆
 
 `--inspect-file PATH` 在当前会话执行一轮只读检查，需要支持函数工具的模型和一行用户输入。
-操作者选择普通文件，模型只能调用无参数的 `inspect_file_size`。观测仅包含字节数，工具结果
-及证据均省略路径和正文。缺失文件、无有效观测或任务无法完成时，命令以失败退出。
+操作者指定普通文件。模型调用 `inspect_file_size` 执行宿主发布的只读 Workflow 技能，工具参数
+不包含路径。工具结果及文件观测证据仅包含字节数。缺失文件、无有效观测或任务无法完成时，
+命令以失败退出。
 
 ```sh
 printf '%s\n' 'Call inspect_file_size on the selected file and reply only ACK.' | \
@@ -169,6 +170,18 @@ printf '%s\n' 'What file size in bytes was previously observed?' | \
 `file-observation` 报告验证事件 ID。后续相关提问通过 Recall 读取仍有效的同会话观测，
 `memory-use` 报告实际入模的记录 ID 和版本。示例只在一小时内提供该次历史观测。再用
 `--new-session` 可验证会话隔离。详见 [DEC-263](../decisions/DEC-263-record-session-verified-task-observations.md)。
+
+### 验证技能记忆
+
+`--inspect-file` 在发布验证后同步 `Procedure`，并启用技能子 run 的持久结算来源。模型可以在调用
+`inspect_file_size` 时设置可选的 `retain_method: true`。工具与任务均成功结算后，宿主基于该子 run
+写入一条 `SkillHint`。提示描述已观察到的测量方法，文件路径、正文和观测字节数都不进入技能记录。
+
+重启后选定文件再次执行 `--inspect-file`。宿主在同步当前发布投影之前检索同一工作环境、当前描述符
+的已存 `Procedure` 和可用提示，向 Gateway 提供低优先级候选。模型可自主参考这些候选，新的字节数
+来自当次工具调用。`file-skill-run` 打印技能 run ID，`skill-memory` 打印提示的写入结果，`memory-use`
+报告实际准入的版本。普通对话没有这组技能候选。工作环境由独占目录的 tenant 和 host 标识，技能
+记录随环境保存。`--forget-session-memory` 擦除的范围仍为 Session 中的文件观测和对话索引。
 
 ### 装配持久记忆恢复宿主
 

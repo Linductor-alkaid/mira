@@ -561,7 +561,7 @@ endforeach()
 if(TARGET mira_mbedtls_transport)
     add_executable(mira_memory_chat examples/memory_chat.cpp)
     target_link_libraries(mira_memory_chat PRIVATE Mira::core Mira::state_store Mira::simulator_adapter
-        Mira::net_transport Mira::mbedtls_transport kairo::kairo)
+        Mira::workflow Mira::net_transport Mira::mbedtls_transport kairo::kairo)
     target_include_directories(mira_memory_chat SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/kairo/include)
     mira_enable_warnings(mira_memory_chat)
     mira_enable_sanitizers(mira_memory_chat)
