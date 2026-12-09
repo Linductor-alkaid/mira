@@ -37,6 +37,15 @@ struct ConversationEntry final {
                                                                  EventId settlement,
                                                                  const OperationContext &context);
 
+// External hosts that keep a product session after deleting its history can
+// rotate the backing memory session after completing exact-scope erasure.
+// Serialize reads and rotations with that product session's driver admission.
+[[nodiscard]] Result<SessionId> conversation_memory_session(const IEventStore &store,
+                                                            SessionId product_session);
+[[nodiscard]] Result<AppendReceipt>
+append_conversation_memory_reset(IEventStore &store, RuntimeId runtime, SessionId product_session,
+                                 SessionId erased_session, SessionId next_session);
+
 // Shared reducer for bounded consumers of conversation evidence. Unrelated
 // event types produce an empty optional.
 [[nodiscard]] Result<std::optional<ConversationEntry>>

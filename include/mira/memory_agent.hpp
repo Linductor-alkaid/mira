@@ -342,6 +342,12 @@ class MemoryAgentService final {
     // Must precede out-of-service mutations; invalidates all dependent work.
     [[nodiscard]] Result<void> invalidate_scope(const MemoryScope &scope);
     [[nodiscard]] Result<ErasureResult> erase_scope(const MemoryScope &scope);
+    // Trusted host entry for a user-authorized exact scope forget. First use
+    // requires an active work binding. The same operation can resume after
+    // the original work is released. Wait for Complete before acknowledging.
+    [[nodiscard]] Result<MemoryScopeForgetReceipt> forget_scope(const PrincipalContext &,
+                                                                const MemoryScopeForgetRequest &,
+                                                                const OperationContext &);
     [[nodiscard]] Result<std::optional<MemoryIntentTarget>>
     resolve_memory_target(const PrincipalContext &, const MemoryTargetSelector &,
                           const OperationContext &) const;
@@ -408,9 +414,6 @@ class MemoryAgentService final {
         const PrincipalContext &, PreferenceIntent, std::string statement, ControlIngressId,
         const OperationContext &, const std::vector<ControlIngressId> &reference_sources,
         std::string_view reference_phrase, std::string_view reported_previous_value) const;
-    [[nodiscard]] Result<MemoryScopeForgetReceipt> forget_scope(const PrincipalContext &,
-                                                                const MemoryScopeForgetRequest &,
-                                                                const OperationContext &);
     [[nodiscard]] Result<MemoryRecordForgetState>
     record_forget_status(const PrincipalContext &, const MemoryForgetRequest &,
                          const OperationContext &) const;

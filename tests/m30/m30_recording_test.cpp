@@ -1,7 +1,6 @@
 #include "m30_support.hpp"
 #include "support/conversation_loop_support.hpp"
 
-#include <mira/conversation_log.hpp>
 #include <mira/memory_recording_report.hpp>
 #include <mira/settled_memory_recovery.hpp>
 
@@ -14,58 +13,6 @@ using namespace mira;
 using namespace mira::testing;
 
 namespace {
-
-int external_dialog_settlement_records_one_episode() {
-    MemoryAgentFixture host;
-    const auto principal = m28::make_principal();
-    const auto session = SessionId::generate();
-    const auto task = TaskId::generate();
-    const auto settlement = EventId::generate();
-    const auto scope = memory_session_scope(principal, session);
-    MemoryAgentConfig config;
-    config.durable_record_pages = true;
-    MemoryAgentService memory(host.executor, host.memory, host.events, host.runtime, {}, config);
-    MIRA_CHECK(memory.initialize());
-    AgentLoopSpec work{task, session, 3, "Product dialog", {}};
-    auto context = memory_context(work);
-    MIRA_CHECK(!append_answered_conversation(*host.events, host.runtime, {}, context));
-    const auto receipt =
-        append_answered_conversation(*host.events, host.runtime, settlement, context);
-    MIRA_CHECK(receipt && receipt.value().session_sequence == 1);
-    const auto replay =
-        append_answered_conversation(*host.events, host.runtime, settlement, context);
-    MIRA_CHECK(replay && replay.value().session_sequence == receipt.value().session_sequence);
-    auto wrong = context;
-    wrong.session = SessionId::generate();
-    MIRA_CHECK(!append_answered_conversation(*host.events, host.runtime, settlement, wrong));
-    MemoryWorkBinding binding;
-    binding.principal = principal;
-    binding.work = work;
-    binding.scopes = {scope};
-    MIRA_CHECK(memory.bind(std::move(binding)));
-    MIRA_CHECK(memory.retire(task));
-    MemoryAgentRequest request;
-    request.mode = MemoryAgentMode::Record;
-    request.task = task;
-    request.write_scope = scope;
-    const auto job = memory.submit(request, context);
-    MIRA_CHECK(job && job.value().result.wait_for(3s) == std::future_status::ready);
-    const auto result = job.value().result.get();
-    MIRA_CHECK(result && result.value().recording_counts().applied == 1);
-    MemoryQuery query;
-    query.scopes = {scope};
-    const auto read = host.memory->query(query);
-    MIRA_CHECK(read && read.value().records.size() == 1);
-    const auto &record = read.value().records.front();
-    MIRA_CHECK(record.scope == scope && record.kind == MemoryKind::Episode && record.version == 1 &&
-               record.provenance == std::vector{settlement});
-    query.scopes = {memory_session_scope(principal, wrong.session)};
-    const auto isolated = host.memory->query(query);
-    MIRA_CHECK(isolated && isolated.value().records.empty());
-    MIRA_CHECK(memory.release_work(task));
-    MIRA_CHECK(memory.close());
-    return 0;
-}
 
 int collects_six_recording_systems() {
     MemoryRecordingReport report;
@@ -1104,8 +1051,6 @@ int durable_record_preserves_an_unapproved_page() {
 } // namespace
 
 int main() try {
-    if (const auto result = external_dialog_settlement_records_one_episode(); result != 0)
-        return result;
     if (const auto result = collects_six_recording_systems(); result != 0)
         return result;
     if (const auto result = settlement_records_memory(); result != 0)

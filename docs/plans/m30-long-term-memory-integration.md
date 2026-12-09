@@ -12,7 +12,7 @@
 > M23 Memory Promotion 关闭（已满足，[DEC-035](../decisions/DEC-035-context-curator-working-context.md)）；
 > DEC-070 契约冻结（已满足，2026-10-28 随 M28 登记一并冻结）
 > 建议发布点：非发布物；M31 价值驱动淘汰的输入侧前提
-> 更新日期：2026-12-08
+> 更新日期：2026-12-09
 
 mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](maintenance-2026-11-26-mira-bridge-feedback.md)。
 
@@ -235,14 +235,14 @@ mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](main
 结果及其来源、当前版本、授权和实际使用信号。记忆与任务状态、近期交谈在模型请求中的
 选择和退出由 [M37-10](m37-independent-agent-and-delegation.md#3-工作项与验收) 验收。
 
-- [ ] `M30-05` 补齐记住和纠正请求的证据解析、精确范围与歧义处理，以及独立宿主数据擦除的可解释回执。已支持中英文偏好提案、目标解析和版本化纠正。User/Session 单条与整范围擦除均可只读查询（DEC-192/205），DEC-206 接通原工作退出后的单条续办。DEC-197 将首次提交绑定到原输入和首次解析的目标版本。DEC-198 支持明确回复引用，DEC-200 支持带「刚才」的相邻指代，DEC-201 支持逐字引用近期多轮输入，DEC-203 支持在多轮输入的已应用偏好值中找短语。DEC-199 支持从第一人称自述准备回答风格和交流语言提案，DEC-204 支持用完整旧值核对同一偏好的前后变化自述。DEC-207 交付原文区间准入，DEC-208 交付宿主可选的隔离模型解释。DEC-185 定义偏好召回的参考语义。DEC-195 将对话中的遗忘表达交给 Mira 自主判断。Linux 命令行宿主已接通纠正确认、精确 User 偏好擦除及整 Session 记忆擦除。真实模型验证见[纠正与擦除验收](m30-memory-acceptance.md#memory-chat-preference-controls)和[整会话记忆擦除](m30-memory-acceptance.md#memory-chat-session-erasure)。待接通 Mirage 默认入口，并验证开放语义、歧义和其他记忆类别。
+- [ ] `M30-05` 补齐记住和纠正请求的证据解析、精确范围与歧义处理，以及独立宿主数据擦除的可解释回执。已支持中英文偏好提案、目标解析和版本化纠正。User/Session 单条与整范围擦除均可只读查询（DEC-192/205），DEC-206 接通原工作退出后的单条续办。DEC-197 将首次提交绑定到原输入和首次解析的目标版本。DEC-198 支持明确回复引用，DEC-200 支持带「刚才」的相邻指代，DEC-201 支持逐字引用近期多轮输入，DEC-203 支持在多轮输入的已应用偏好值中找短语。DEC-199 支持从第一人称自述准备回答风格和交流语言提案，DEC-204 支持用完整旧值核对同一偏好的前后变化自述。DEC-207 交付原文区间准入，DEC-208 交付宿主可选的隔离模型解释。DEC-185 定义偏好召回的参考语义。DEC-195 将对话中的遗忘表达交给 Mira 自主判断。Linux 命令行宿主已接通纠正确认、精确 User 偏好擦除及整 Session 记忆擦除。真实模型验证见[纠正与擦除验收](m30-memory-acceptance.md#memory-chat-preference-controls)和[整会话记忆擦除](m30-memory-acceptance.md#memory-chat-session-erasure)。Mirage 隔离服务已接入 Session Episode 删除。正式产品合并、跨会话偏好、开放语义、歧义和其他记忆类别待验收。
 - [ ] `M30-06` 从有证据的已确认重要性和 Gateway 实际准入产出价值信号，供 M31 消费。DEC-186/187 已交付实际请求回执、SQLite 持久幂等计数和擦除联动。DEC-188/189 已接通已验证世界事实和显式偏好意图的确认值，按精确版本联合读取。生产宿主接线、撤权和重放验收待完成。
       [参考宿主闭环](m30-memory-acceptance.md#history-preference-host-loop)同时验证 M30-05 的模型提案、
       审批及偏好召回，以及 M30-06 的偏好版本使用回执入账。
       [DEC-209](../decisions/DEC-209-authorized-memory-use-recording.md) 接通活跃工作复核、提交前撤权回滚和原回执复投。
       [DEC-210](../decisions/DEC-210-authorized-memory-value-reading.md) 接通协调层的精确版本读取，
       复用活跃工作授权并在返回同一快照中的信号前再次核对。
-- [ ] `M30-09` 按 DEC-156 接通同 scope 删除后的新世代。旧来源、摘要、审批和在途结果继续受已有擦除屏障阻断，新明确输入可重新接纳。命令行宿主已验证旧范围阻断和另一会话继续运行，同范围的新世代仍待实现。与 M31 联验屏障保留与回收。
+- [ ] `M30-09` 按 DEC-156 接通同 scope 删除后的新世代。旧来源、摘要、审批和在途结果继续受已有擦除屏障阻断，新明确输入可重新接纳。命令行宿主已验证旧范围阻断和另一会话继续运行，Mirage 主会话按 [DEC-265](../decisions/DEC-265-reset-external-dialog-memory-sessions.md) 保留产品会话 ID，并为新输入切换记忆 Session。通用同范围新世代仍待实现。与 M31 联验屏障保留与回收。
 - [ ] `M30-36` 补齐社交域自动认知闭环。待接通生产来源适配器的消息记录、跨平台账号同一性和反证纠正，并验证有证据的身份、画像与关系召回。分别记录发言者、被指对象与行动者 Mira。宿主已有 M30-35/40～42 与 DEC-159～161 的账号、归因和候选接口，主动社会行为由 M37-05 验收。
 - [ ] `M30-37` 把持久到期派发接到生产协调层。在常驻有效授权下，已承诺目标自动进入 Mira 的执行评估，无需逐次确认，并处理完成证据写入前进程丢失时的执行恢复。已有 M30-43～52 的扫描、持久派发与兑现，M37-03 接管实验入口的承诺接纳证据，M33 消费派发路径。
       [DEC-247](../decisions/DEC-247-dispatch-due-commitments-from-memory-host.md) 在参考宿主中连通对话入库、派发执行及兑现，见[到期承诺联验](m30-memory-acceptance.md#history-durable-memory-host-dispatch)。
@@ -288,7 +288,7 @@ mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](main
       命令行宿主默认按主体重开同一 Session，并以真实模型验证历史对话片段进入重启后的模型请求。
       [DEC-264](../decisions/DEC-264-admit-host-conversation-settlements.md) 接通宿主自有对话的持久终态。
       Mirage 普通对话和只读 Agent 对话经真实模型验证结算写入、重启后 Gateway 准入和不同会话隔离。
-      产品会话删除、重置、依赖锁更新及其余类型化来源继续按现场矩阵交付。见[Mirage Episode 联验](m30-memory-acceptance.md#mirage-session-episode)和[命令行会话重启联验](m30-memory-acceptance.md#2026-12-08-同一会话重启续聊)。
+      继而接通 Mirage 的会话删除及主会话重置，见[擦除联验](m30-memory-acceptance.md#mirage-session-memory-reset)。产品合并、依赖锁更新及其余类型化来源继续按现场矩阵交付。见[Mirage Episode 联验](m30-memory-acceptance.md#mirage-session-episode)和[命令行会话重启联验](m30-memory-acceptance.md#2026-12-08-同一会话重启续聊)。
       [DEC-211](../decisions/DEC-211-settled-memory-record-continuation.md) 接通已绑定结算工作的
       批次续跑及失败恢复。
       [DEC-212](../decisions/DEC-212-durable-record-snapshot-start.md) 接通首个页失败之前的

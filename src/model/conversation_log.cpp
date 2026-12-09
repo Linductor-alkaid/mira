@@ -3,6 +3,7 @@
 #include <mira/json.hpp>
 
 #include <limits>
+#include <set>
 #include <sstream>
 #include <utility>
 
@@ -175,6 +176,25 @@ namespace {
     return entry;
 }
 
+constexpr auto kConversationMemoryReset = "mira.conversation.memory-reset.v1";
+
+Result<AppendReceipt> append_durable(IEventStore &store, const AppendRequest &request) {
+    auto receipt = store.append(request);
+    if (!receipt)
+        return receipt.error();
+    if (receipt.value().event_id != request.event_id || receipt.value().session_sequence == 0 ||
+        (receipt.value().achieved != Durability::ProcessCrash &&
+         receipt.value().achieved != Durability::PowerLoss))
+        return projection_error("host conversation event is not durable");
+    return receipt;
+}
+
+Error invalid_identity(const char *message) {
+    auto error = projection_error(message);
+    error.code = ErrorCode::InvalidArgument;
+    return error;
+}
+
 } // namespace
 
 Result<AppendReceipt> append_answered_conversation(IEventStore &store, RuntimeId runtime,
@@ -182,27 +202,73 @@ Result<AppendReceipt> append_answered_conversation(IEventStore &store, RuntimeId
                                                    const OperationContext &context) {
     if (runtime.is_nil() || settlement.is_nil() || context.session.is_nil() ||
         context.task.is_nil() ||
-        context.task_epoch > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
-        auto error = projection_error("invalid host conversation settlement identity");
-        error.code = ErrorCode::InvalidArgument;
-        return error;
-    }
+        context.task_epoch > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
+        return invalid_identity("invalid host conversation settlement identity");
     const auto payload = to_json_string(
         JsonValue::Object{{"task_id", context.task.to_string()},
                           {"task_epoch", static_cast<std::int64_t>(context.task_epoch)},
                           {"detail", JsonValue::Object{{"outcome", "Answered"}}}});
-    auto receipt = store.append({.event_id = settlement,
-                                 .runtime_id = runtime,
-                                 .session_id = context.session,
-                                 .task_id = context.task,
-                                 .payload = {"ConversationSettled", payload, EventClass::State}});
-    if (!receipt)
-        return receipt.error();
-    if (receipt.value().event_id != settlement || receipt.value().session_sequence == 0 ||
-        (receipt.value().achieved != Durability::ProcessCrash &&
-         receipt.value().achieved != Durability::PowerLoss))
-        return projection_error("host conversation settlement is not durable");
-    return receipt;
+    return append_durable(store, {.event_id = settlement,
+                                  .runtime_id = runtime,
+                                  .session_id = context.session,
+                                  .task_id = context.task,
+                                  .payload = {"ConversationSettled", payload, EventClass::State}});
+}
+
+Result<SessionId> conversation_memory_session(const IEventStore &store, SessionId product_session) {
+    if (product_session.is_nil())
+        return invalid_identity("invalid product conversation session");
+    EventSliceQuery query;
+    query.session_id = product_session;
+    query.event_type = kConversationMemoryReset;
+    auto current = product_session;
+    std::set<SessionId> seen{current};
+    for (;;) {
+        auto page = store.read_slice(query);
+        if (!page)
+            return page.error();
+        for (const auto &event : page.value().events) {
+            const auto parsed = parse_json(event.payload.data);
+            const auto *previous = parsed ? parsed.value().find("erased_session") : nullptr;
+            const auto next = SessionId{event.event_id.value};
+            if (event.session_id != product_session || event.task_id ||
+                event.payload.type != kConversationMemoryReset ||
+                event.payload.classification != EventClass::Critical || !previous ||
+                !previous->as_string() || SessionId::parse(*previous->as_string()) != current ||
+                next.is_nil() || !seen.insert(next).second)
+                return projection_error("invalid host conversation memory reset chain");
+            current = next;
+        }
+        if (!page.value().has_more)
+            return current;
+        if (page.value().scanned_through <= query.after_sequence)
+            return projection_error("host conversation memory reset read did not advance");
+        query.through_sequence = page.value().snapshot_through;
+        query.after_sequence = page.value().scanned_through;
+    }
+}
+
+Result<AppendReceipt> append_conversation_memory_reset(IEventStore &store, RuntimeId runtime,
+                                                       SessionId product_session,
+                                                       SessionId erased_session,
+                                                       SessionId next_session) {
+    if (runtime.is_nil() || product_session.is_nil() || erased_session.is_nil() ||
+        next_session.is_nil() || next_session == product_session || next_session == erased_session)
+        return invalid_identity("invalid host conversation memory reset identity");
+    const auto current = conversation_memory_session(store, product_session);
+    if (!current)
+        return current.error();
+    if (current.value() != erased_session && current.value() != next_session)
+        return projection_error(
+            "host conversation memory reset no longer matches the current session");
+    return append_durable(store, {.event_id = EventId{next_session.value},
+                                  .runtime_id = runtime,
+                                  .session_id = product_session,
+                                  .task_id = {},
+                                  .payload = {kConversationMemoryReset,
+                                              to_json_string(JsonValue::Object{
+                                                  {"erased_session", erased_session.to_string()}}),
+                                              EventClass::Critical}});
 }
 
 Result<std::optional<ConversationEntry>> project_conversation_entry(const EventEnvelope &envelope) {

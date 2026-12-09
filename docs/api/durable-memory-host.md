@@ -1,7 +1,7 @@
 # 持久记忆宿主接入
 
 > 状态：Active
-> 更新日期：2026-12-08
+> 更新日期：2026-12-09
 > 关联：[存储研究](../design/memory-storage-reference-study.md)、
 > [记忆代理 API](memory-agent.md)、[存储维护计划](../plans/maintenance-2026-11-memory-storage.md)
 
@@ -54,6 +54,19 @@ Gateway 的上下文供给。工具对话可用 `is_builtin_conversation_request
 内置请求。宿主仍需核对所属任务、会话和当前取消状态。实际使用以 Gateway 的 `MemoryUseReceipt`
 为准。关闭宿主时先停止输入并回收对话 driver，再关闭记忆 owner 与其存储，最后关闭 Executor。
 见 [DEC-264](../decisions/DEC-264-admit-host-conversation-settlements.md)。
+
+### 删除宿主会话的记忆
+
+在独立的产品删除入口核对当前会话的授权，等待已接纳的对话及其结算写入结束。绑定带有精确
+`mira.memory.manage` 授权的管理工作，调用 `MemoryAgentService::forget_scope`，消费联合完成
+回执。使用同一操作 ID 续办该次擦除。产品会话仍需继续使用时，在擦除完成后用
+`append_conversation_memory_reset` 持久记录新的记忆 Session ID。宿主按产品会话串行处理重置
+和输入准入。
+
+每次 Recall 与 Record 前用 `conversation_memory_session` 解析当前的记忆 Session。首次使用
+产品 Session ID。重置后的新输入使用新 ID，已擦除的旧范围保留原有屏障。停止使用已退役的结算
+和来源，产品会话自己的历史由宿主清理。`session.delete` 成功回执需要两边都完成。
+见 [DEC-265](../decisions/DEC-265-reset-external-dialog-memory-sessions.md)。
 
 ### 运行命令行记忆宿主
 

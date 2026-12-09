@@ -1,6 +1,7 @@
 #include "m30_preference_support.hpp"
 #include "m30_support.hpp"
 
+#include <mira/conversation_log.hpp>
 #include <mira/sqlite_conversation_index.hpp>
 
 #include <algorithm>
@@ -9,6 +10,127 @@
 namespace {
 using namespace mira;
 using namespace mira::testing;
+
+int external_dialog_episode_lifecycle() {
+    MemoryAgentFixture host;
+    const auto principal = m28::make_principal();
+    const auto session = SessionId::generate();
+    const auto task = TaskId::generate();
+    const auto settlement = EventId::generate();
+    const auto scope = memory_session_scope(principal, session);
+    MemoryAgentConfig config;
+    config.durable_record_pages = true;
+    MemoryAgentService memory(host.executor, host.memory, host.events, host.runtime, {}, config);
+    MIRA_CHECK(memory.initialize());
+    AgentLoopSpec work{task, session, 3, "Product dialog", {}};
+    auto context = memory_context(work);
+    MIRA_CHECK(!append_answered_conversation(*host.events, host.runtime, {}, context));
+    const auto receipt =
+        append_answered_conversation(*host.events, host.runtime, settlement, context);
+    MIRA_CHECK(receipt && receipt.value().session_sequence == 1);
+    const auto replay =
+        append_answered_conversation(*host.events, host.runtime, settlement, context);
+    MIRA_CHECK(replay && replay.value().session_sequence == receipt.value().session_sequence);
+    auto wrong = context;
+    wrong.session = SessionId::generate();
+    MIRA_CHECK(!append_answered_conversation(*host.events, host.runtime, settlement, wrong));
+    MemoryWorkBinding binding;
+    binding.principal = principal;
+    binding.work = work;
+    binding.scopes = {scope};
+    MIRA_CHECK(memory.bind(std::move(binding)));
+    MIRA_CHECK(memory.retire(task));
+    MemoryAgentRequest request;
+    request.mode = MemoryAgentMode::Record;
+    request.task = task;
+    request.write_scope = scope;
+    const auto job = memory.submit(request, context);
+    MIRA_CHECK(job && job.value().result.wait_for(3s) == std::future_status::ready);
+    const auto result = job.value().result.get();
+    MIRA_CHECK(result && result.value().recording_counts().applied == 1);
+    MemoryQuery query;
+    query.scopes = {scope};
+    const auto read = host.memory->query(query);
+    MIRA_CHECK(read && read.value().records.size() == 1);
+    const auto &record = read.value().records.front();
+    MIRA_CHECK(record.scope == scope && record.kind == MemoryKind::Episode && record.version == 1 &&
+               record.provenance == std::vector{settlement});
+    query.scopes = {memory_session_scope(principal, wrong.session)};
+    const auto isolated = host.memory->query(query);
+    MIRA_CHECK(isolated && isolated.value().records.empty());
+    MIRA_CHECK(memory.release_work(task));
+
+    const auto binding_for = [](const PrincipalContext &owner, const AgentLoopSpec &spec,
+                                const MemoryScope &target) {
+        MemoryWorkBinding binding_value;
+        binding_value.principal = owner;
+        binding_value.work = spec;
+        binding_value.scopes = {target};
+        return binding_value;
+    };
+    auto manager = principal;
+    CapabilityGrant grant;
+    grant.capability = "mira.memory.manage";
+    grant.version = manager.identity_version;
+    grant.resources.type = "memory";
+    grant.resources.scope = scope.subject_id;
+    manager.grants.push_back(std::move(grant));
+    AgentLoopSpec deletion{TaskId::generate(), session, 1, "Delete product dialog", {}};
+    const auto deleting = memory_context(deletion);
+    const MemoryScopeForgetRequest forget{OperationId::generate(), MemoryScopeKind::Session, {}};
+    MIRA_CHECK(!memory.forget_scope(manager, forget, deleting));
+    MIRA_CHECK(memory.bind(binding_for(manager, deletion, scope)));
+    MIRA_CHECK(!memory.forget_scope(principal, forget, deleting));
+    const auto erased = memory.forget_scope(manager, forget, deleting);
+    MIRA_CHECK(erased && erased.value().storage.erasure.status == ErasureStatus::Complete &&
+               erased.value().storage.erasure.counts.records_removed == 1);
+    MIRA_CHECK(memory.retire(deletion.task_id) && memory.release_work(deletion.task_id));
+    const auto original = conversation_memory_session(*host.events, session);
+    MIRA_CHECK(original && original.value() == session);
+    const auto next = SessionId::generate();
+    const auto reset =
+        append_conversation_memory_reset(*host.events, host.runtime, session, session, next);
+    MIRA_CHECK(reset);
+    const auto repeated =
+        append_conversation_memory_reset(*host.events, host.runtime, session, session, next);
+    MIRA_CHECK(repeated && repeated.value().session_sequence == reset.value().session_sequence);
+    MIRA_CHECK(!append_conversation_memory_reset(*host.events, host.runtime, session, session,
+                                                 SessionId::generate()));
+    MIRA_CHECK(memory.close());
+
+    auto events = std::make_shared<FileEventStore>(host.events->root());
+    const auto resolved = conversation_memory_session(*events, session);
+    MIRA_CHECK(resolved && resolved.value() == next);
+    const auto unrelated = conversation_memory_session(*events, wrong.session);
+    MIRA_CHECK(unrelated && unrelated.value() == wrong.session);
+    MemoryAgentService restarted(host.executor, host.memory, events, RuntimeId::generate(), {},
+                                 config);
+    MIRA_CHECK(restarted.initialize());
+    const auto resumed = restarted.forget_scope(manager, forget, deleting);
+    MIRA_CHECK(resumed && resumed.value().storage.erasure.status == ErasureStatus::Complete);
+    work.task_id = TaskId::generate();
+    MIRA_CHECK(!restarted.bind(binding_for(principal, work, scope)));
+    work.session_id = next;
+    auto new_input = memory_context(work);
+    MIRA_CHECK(!append_answered_conversation(*events, host.runtime, settlement, new_input));
+    const auto new_scope = memory_session_scope(principal, next);
+    const auto new_settlement = EventId::generate();
+    MIRA_CHECK(append_answered_conversation(*events, host.runtime, new_settlement, new_input));
+    MIRA_CHECK(restarted.bind(binding_for(principal, work, new_scope)));
+    MIRA_CHECK(restarted.retire(work.task_id));
+    request.task = work.task_id;
+    request.write_scope = new_scope;
+    const auto fresh = restarted.submit(request, new_input);
+    MIRA_CHECK(fresh && fresh.value().result.wait_for(3s) == std::future_status::ready);
+    const auto fresh_result = fresh.value().result.get();
+    MIRA_CHECK(fresh_result && fresh_result.value().recording_counts().applied == 1);
+    query.scopes = {scope, new_scope};
+    const auto kept = host.memory->query(query);
+    MIRA_CHECK(kept && kept.value().records.size() == 1 &&
+               kept.value().records.front().provenance == std::vector{new_settlement});
+    MIRA_CHECK(restarted.release_work(work.task_id) && restarted.close());
+    return 0;
+}
 
 class Host final {
   public:
@@ -620,6 +742,8 @@ int reports_record_target_change_after_reopen() {
 } // namespace
 
 int main() try {
+    if (const auto dialog = external_dialog_episode_lifecycle(); dialog != 0)
+        return dialog;
     if (const int user = user_scope_resumes_after_lost_journal_acknowledgements(); user != 0)
         return user;
     if (const int session = session_scope_fences_conversation_replay(); session != 0)

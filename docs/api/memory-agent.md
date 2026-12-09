@@ -492,6 +492,9 @@ const MemoryScopeForgetRequest request{OperationId::generate(), MemoryScopeKind:
 auto receipt = coordinator.submit_scope_forget_intent(principal, request, operation);
 ```
 
+自有对话循环的受信宿主可直接调用 `MemoryAgentService::forget_scope`，沿用相同的授权、工作
+绑定和回执规则。参见[宿主会话删除接线](durable-memory-host.md#删除宿主会话的记忆)。
+
 调用在 Executor 有限作业内执行并消费结果。保存原请求，用它查询状态或续办。
 历史上已经登记且带输入来源的操作继续使用原请求，当前授权和精确作用域仍须匹配。
 原工作退出或进程重启后，宿主可通过同一提交方法续办已登记的单条操作。提供原请求、当前授权

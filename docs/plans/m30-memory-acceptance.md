@@ -1,7 +1,7 @@
 # M30 验收与验证记录
 
 > 状态：In Progress
-> 更新日期：2026-12-08
+> 更新日期：2026-12-09
 > 负责人：Mira Maintainers
 > 所属计划：[M30 长期记忆接入](m30-long-term-memory-integration.md)
 > 验收依据：[DEC-070](../decisions/DEC-070-long-term-memory-behavior-contract.md) 与
@@ -281,9 +281,28 @@ M30-09 的同范围新世代由 Mira Maintainers 负责，接通明确新输入�
 | 正常重启后原会话和新会话各收到同一问题 | 对话 driver 为已授权的当前产品会话执行 Recall。`DialogRecallScope` 只为匹配当前任务和模板的请求供给候选，Gateway 准入并在服务诊断中留下使用条数。 | 原会话准入 1 条 Episode，与重启前该范围唯一的版本 1 记录对应。新会话未准入 Episode。模型在原会话复述验收标签，在新会话回答 `UNKNOWN`。标签正文来自产品会话历史。 |
 
 Mira Linux Debug 通过 233/233，其中 M30 43 项。Mirage `runtime_service_test` 及隔离环境的
-准备、清理测试通过 3/3。持久化使用次数仍由 M30-06 负责。Mira Maintainers 与 Mirage 集成者
-需在合并接线和锁定依赖前将产品会话删除及主会话重置接入记忆擦除，验证旧 Episode 无法再召回。
-同一产品构建随后补验跨会话 User 偏好、实际环境任务和其余记忆类别。
+准备、清理测试通过 3/3。持久化使用次数由 M30-06 负责。
+
+<a id="mirage-session-memory-reset"></a>
+
+### 2026-12-09 Mirage 会话擦除与主会话重置
+
+在 Mirage `f83a647` 的隔离 Linux Release 服务中加载 Mira `f323983` 加
+[DEC-265](../decisions/DEC-265-reset-external-dialog-memory-sessions.md) 增量。经 Unix socket
+提交合成语料，使用 HTTPS 模型 `gpt-6.1-sol`，用同一数据目录正常重启服务。
+
+| 事件来源与触发 | 执行入口、数据去向和消费方 | 实测结果 |
+| --- | --- | --- |
+| 普通会话及主会话各成功结算一轮，客户端对两个会话调用 `session.delete` | 服务确认会话归属且没有正在结算的轮次，持久更新产品历史，Memory Agent 按 Session scope 擦除 Episode。主会话将新的记忆 Session ID 写入事件库。 | 两个请求均返回删除回执，SQLite 中两条旧 Episode 均移除。普通会话退出注册表，主会话保留原产品 ID 且聊天历史为空。 |
+| 主会话重置后发来包含新标签的输入，随后重启并询问新旧标签 | 服务从事件库解析当前记忆 Session，按对应范围执行 Record 和 Recall，Gateway 消费准入结果。 | 首轮准入 0 条 Episode，随后把新终态记录为版本 1。重启后 Gateway 准入新范围的 1 条 Episode，两个旧范围仍为空。模型能从产品历史复述新标签，旧标签回答 `UNKNOWN`。 |
+
+`mira_m30_scope_forget_test` 另外验证缺少管理授权或活动绑定时拒绝首次擦除，已完成操作可跨重启
+重取回执。旧记忆范围拒绝绑定，旧结算 ID 改投新 Session 被事件库拒绝。Linux Debug 通过 233/233，
+Mirage 服务回归及环境准备、清理测试通过 3/3。原事件按事件库的保留策略管理。
+
+Mirage 日常检出包含其他宿主改动。本次配套补丁已核对可应用于该检出，尚待 Mira Maintainers
+与 Mirage 集成者合并产品接线和更新依赖锁。在该构建上继续复验跨会话 User 偏好、实际环境任务，
+并补跑 Windows/MSVC 和 Android/NDK。M30-09 的通用同范围再接纳保持进行中。
 
 ### 2026-11-25 计划与证据复核
 
