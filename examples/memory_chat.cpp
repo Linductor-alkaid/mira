@@ -185,10 +185,9 @@ retain_social_preference(std::string_view message,
                 const auto &quote = *arguments.find("quote")->as_string();
                 if (selected)
                     return JsonValue{JsonValue::Object{{"status", "already_selected"}}};
-                if (quote.find_first_not_of(" \t\r\n") == std::string::npos || quote.size() > 256 ||
-                    message.find(quote) == std::string_view::npos)
+                selected = ground_social_preference(message, field, quote);
+                if (!selected)
                     return JsonValue{JsonValue::Object{{"status", "quote_not_in_current_message"}}};
-                selected = SocialPreferenceEvidence{field, quote};
                 return JsonValue{JsonValue::Object{{"status", "selected_for_settlement"}}};
             }};
 }

@@ -531,6 +531,10 @@ auto matching = memory.query(query);
 
 宿主可用 `extract_social_preference` 从当轮正文取得交流语言或回答风格的原文值。选择保留后，
 受信宿主以 `record_self_reported_message_attributes` 提交带精确原文摘录的发言者自述。
+自然表达由 Mira 自行选择字段及引文。`ground_social_preference` 只接受 `preferred_language`
+和 `preferred_reply_style`，要求引文来自当前正文，且非空白、至多 256 字节，正文至多 4096 字节。
+宿主在成功结算后用 `record_inferred_message_attributes` 提交选中的引文，保留 `Inferred` 和
+`Unverified` 标记。身份绑定来自宿主的受信入口。
 对话宿主可通过同一环境和账号的 `recall_account_attribute` 读取字段并提供可选社交上下文。
 `SqliteMemoryStore::erase_record` 支持宿主已授权的精确 `SocialObject` 记录和版本。
 见 [DEC-267](../decisions/DEC-267-admit-host-dialog-preference-evidence.md)。

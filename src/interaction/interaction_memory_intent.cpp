@@ -322,6 +322,16 @@ std::optional<SocialPreferenceEvidence> extract_social_preference(std::string_vi
     return SocialPreferenceEvidence{std::string(*field), std::string(value)};
 }
 
+std::optional<SocialPreferenceEvidence>
+ground_social_preference(std::string_view message, std::string_view field, std::string_view quote) {
+    if ((field != "preferred_language" && field != "preferred_reply_style") ||
+        message.size() > 4096 || message.find('\0') != std::string_view::npos ||
+        quote.size() > 256 || quote.find_first_not_of(" \t\r\n") == std::string_view::npos ||
+        message.find(quote) == std::string_view::npos)
+        return std::nullopt;
+    return SocialPreferenceEvidence{std::string(field), std::string(quote)};
+}
+
 Result<InteractionCoordinator::Impl::MemoryWork *>
 InteractionCoordinator::Impl::current_memory_input(const PrincipalContext &principal,
                                                    ControlIngressId ingress,

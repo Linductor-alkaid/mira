@@ -1,11 +1,32 @@
 #include "m30_preference_support.hpp"
 #include "m30_support.hpp"
 
+#include <mira/social_profile.hpp>
+
 #include <array>
 
 namespace {
 using namespace mira;
 using namespace mira::testing;
+
+int grounds_only_supported_preferences_from_the_current_message() {
+    const std::string_view message = "In our chats, bullet points are much easier for me to scan.";
+    const auto evidence = ground_social_preference(message, "preferred_reply_style", message);
+    MIRA_CHECK(evidence && evidence->field == "preferred_reply_style" &&
+               evidence->value == message);
+    const std::string_view chinese = "咱们以后聊中文，我读起来更轻松。";
+    const auto language = ground_social_preference(chinese, "preferred_language", "聊中文");
+    MIRA_CHECK(language && language->value == "聊中文");
+    MIRA_CHECK(!ground_social_preference(message, "preferred_reply_style", "I like italics."));
+    MIRA_CHECK(!ground_social_preference(message, "display_name", message));
+    MIRA_CHECK(!ground_social_preference(message, "preferred_reply_style", " "));
+    MIRA_CHECK(!ground_social_preference("\t", "preferred_reply_style", "\t"));
+    const std::string long_quote(257, 'x');
+    MIRA_CHECK(!ground_social_preference(long_quote, "preferred_reply_style", long_quote));
+    MIRA_CHECK(!ground_social_preference(message, "preferred_reply_style", ""));
+    MIRA_CHECK(!ground_social_preference(std::string(4097, 'x'), "preferred_reply_style", "x"));
+    return 0;
+}
 
 struct TemporaryArtifacts final {
     std::filesystem::path root = std::filesystem::temp_directory_path() /
@@ -1141,6 +1162,9 @@ int continues_forget_after_lost_control_acknowledgements() {
 } // namespace
 
 int main() try {
+    if (const auto result = grounds_only_supported_preferences_from_the_current_message();
+        result != 0)
+        return result;
     if (const auto result = coordinator_resolves_explicit_preference_intents(); result != 0)
         return result;
     if (const auto result = prepares_memory_intents_from_current_user_input(); result != 0)

@@ -391,6 +391,29 @@ Mirage `f83a647` 及本机宿主快照的隔离 Linux Release 服务使用同用
 模型回答 `Chinese`。Mirage Maintainers 负责合并宿主补丁及更新依赖锁。正式构建的原生界面、
 实际设备任务和其他消息入口待验收。
 
+<a id="mirage-natural-preferences"></a>
+
+### 2026-12-09 Mirage 从普通对话记住自然表达的偏好
+
+Mirage `f83a647` 加本机宿主快照，以隔离的 Linux Release 服务和独立状态目录运行。事件源为
+同用户 IPC 的当前发言。普通对话成功结算后，`settle_dialog_turn` 在原 Kairo driver 中经
+`ModelLayer::select_dialog_preference` 发出一次 Gateway 判断。Mira 可选择跳过，或给出一个
+支持字段和原文引文。两个宿主共用引文校验。Mirage 将通过校验的原文写入事件存储，再经
+Social Directory 存为 `Inferred`、`Unverified` 的画像断言。普通对话在新会话中按当前账号与
+字段选取最新断言，以 `use=advisory` 供 Gateway 准入并报告实际记录数。
+
+回环 HTTP 验证了自然表达写入、跨会话修正、拒绝来自旧消息的引文和不支持的字段、略过
+临时要求，以及固定句式自述和重启之后的消费。`runtime_service_test` 及环境夹具共 3/3 通过，
+涵盖原有会话历史链路。Mira Linux Debug 全量 233/233 通过。真实 HTTPS 路径使用
+`gpt-6.1-sol` 验证自主保留回答风格。询问泡茶方法的新会话在服务重启后准入一条社交记忆，
+实际回答使用分点。另一轮明确要求单段回答时，模型按当轮要求回应。回环已核验修正，
+真实模型修正的独立尝试遇到供应商请求阶段超时，Mira Maintainers 在同配置可用时补跑。
+
+回环脚本、真实模型脚本、脱敏结果及宿主补丁在本机
+`.zcode/plans/m30-mirage-episode/`。宿主补丁对本机快照通过 `git apply --check`。
+Mirage Maintainers 需在快照所依赖的宿主变更落入产品分支后合并接线、更新依赖锁，
+并复跑正式构建的原生界面、实际设备任务和其他消息入口。
+
 ### 2026-11-25 计划与证据复核
 
 以 `c0d572a` 为代码基线，在 Linux Debug 运行

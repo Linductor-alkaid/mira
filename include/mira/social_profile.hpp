@@ -17,6 +17,11 @@ social_preference_field(std::string_view legacy_key) noexcept;
 [[nodiscard]] std::optional<SocialPreferenceEvidence>
 extract_social_preference(std::string_view message);
 
+// Grounds a model-selected preference in the current message. The model decides
+// whether the quote supports a lasting preference. The host binds the speaker.
+[[nodiscard]] std::optional<SocialPreferenceEvidence>
+ground_social_preference(std::string_view message, std::string_view field, std::string_view quote);
+
 // These helpers consume an identity and source event already authorized by
 // the host. They do not resolve aliases, grant access, or verify event origin.
 [[nodiscard]] Result<MemoryScope> social_object_scope(const SocialObjectKey &key);
