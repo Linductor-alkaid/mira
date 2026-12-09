@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <iosfwd>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -24,6 +25,14 @@ struct AgentPersonaRevision final {
     std::uint64_t version = 0;
     std::string instructions;
 };
+
+struct AgentPersonaConfiguration final {
+    Id128 agent;
+    AgentPersonaRevision revision;
+};
+
+// Read the host-owned JSON configuration. Tenant and task binding come from the host.
+[[nodiscard]] Result<AgentPersonaConfiguration> read_agent_persona_config(std::istream &input);
 
 class AgentPersonaSnapshot final {
   public:

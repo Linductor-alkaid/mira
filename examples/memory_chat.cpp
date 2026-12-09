@@ -5,7 +5,6 @@
 #include <mira/adapters/simulator/simulator_environment.hpp>
 #include <mira/agent_persona.hpp>
 #include <mira/interaction_coordinator.hpp>
-#include <mira/json.hpp>
 #include <mira/memory_agent.hpp>
 #include <mira/model_provider.hpp>
 #include <mira/social_mention_inference.hpp>
@@ -116,24 +115,9 @@ std::optional<AgentPersonaKey> load_persona(AgentPersonaCatalog &catalog,
         return std::nullopt;
     std::ifstream input(path, std::ios::binary);
     require(input.is_open(), "cannot open agent persona");
-    // Allow the 8192-byte catalog instruction limit even with JSON escapes.
-    std::string text(64 * 1024 + 1, '\0');
-    input.read(text.data(), static_cast<std::streamsize>(text.size()));
-    require(input.eof() && !input.bad(), "cannot read agent persona within 64 KiB");
-    text.resize(static_cast<std::size_t>(input.gcount()));
-    const auto document = take(parse_json(text), "parse agent persona");
-    const auto *agent_id = document.find("agent_id");
-    const auto *version = document.find("version");
-    const auto *instructions = document.find("instructions");
-    require(agent_id && agent_id->is_string() && version && instructions &&
-                instructions->is_string(),
-            "agent persona requires agent_id, version and instructions");
-    const auto agent = Id128::parse(*agent_id->as_string());
-    const auto revision = version->as_integer();
-    require(agent && revision && *revision > 0, "invalid agent persona identity or version");
-    const AgentPersonaKey key{tenant, *agent};
-    take(catalog.activate(key, {static_cast<std::uint64_t>(*revision), *instructions->as_string()}),
-         "activate agent persona");
+    auto configured = take(read_agent_persona_config(input), "read agent persona");
+    const AgentPersonaKey key{tenant, configured.agent};
+    take(catalog.activate(key, std::move(configured.revision)), "activate agent persona");
     return key;
 }
 

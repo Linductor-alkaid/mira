@@ -430,6 +430,24 @@ Social Directory 存为 `Inferred`、`Unverified` 的画像断言。普通对话
 Mirage Maintainers 需在快照所依赖的宿主变更落入产品分支后合并接线、更新依赖锁，
 并复跑正式构建的原生界面、实际设备任务和其他消息入口。
 
+<a id="mirage-agent-persona"></a>
+
+### 2026-12-09 Mirage 普通对话与只读任务加载人格版本
+
+隔离的 Mirage Linux Release 服务在开启会话持久化的启动路径从产品状态目录读取
+`agent-persona.json`。宿主使用 `read_agent_persona_config` 解析配置，以本地租户和配置的
+Agent ID 激活 `AgentPersonaCatalog`。同用户 IPC 的 `session.chat` 经现有 Kairo driver
+将当前版本绑定到普通对话或 Agent 任务。Gateway 按本轮 Task、Session、epoch 和取消状态
+准入人格 System 项。回环 HTTP 核对发言者偏好仍在 User 上下文中，结算后偏好选择请求不带
+人格配置。无效版本产生失败回执，未发起模型请求。
+
+HTTPS `gpt-6.1-sol` 普通对话使用配置版本 1 并回答 `Mira Cedar`。保留同一状态目录，
+更新到版本 2 后重启，新的只读任务回答 `Mira Maple`。该任务验证了 Agent 入口的请求装配
+与结算，实际设备动作待验收。Mira Linux Debug 全量 233/233 通过。Mirage 服务回归首次
+遇到会话历史用例失败，独立复跑 3/3 通过。复现脚本、结果和宿主补丁保存在本机
+`.zcode/plans/m30-mirage-episode/`。补丁通过本机宿主快照的 `git apply --check`。
+Mirage Maintainers 负责产品合并及依赖锁更新，并在正式构建复跑上述用例。
+
 ### 2026-11-25 计划与证据复核
 
 以 `c0d572a` 为代码基线，在 Linux Debug 运行

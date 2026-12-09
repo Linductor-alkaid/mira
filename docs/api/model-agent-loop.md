@@ -35,6 +35,9 @@ Gateway 按完整请求预算准入人格的 Internal System 项。当前人格�
 可运行接线见[记忆宿主示例](../../examples/memory_agent_host_consumer.cpp)，其中两个已绑定
 工作在同一 Gateway 分别使用初始与新激活版本。
 
+文件宿主可以将已定位的配置流交给 `read_agent_persona_config`，再用本地租户和返回的
+Agent ID 在目录激活版本。配置格式见[命令行记忆宿主](durable-memory-host.md#运行命令行记忆宿主)。
+
 ### 从用户消息提交人格建议
 
 宿主可在 Executor 作业中用 `submit_agent_persona_suggestion` 提交已有用户原文的摘录。

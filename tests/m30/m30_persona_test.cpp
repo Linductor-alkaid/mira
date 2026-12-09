@@ -9,12 +9,29 @@
 #include <cstdlib>
 #include <filesystem>
 #include <map>
+#include <sstream>
 
 namespace {
 using namespace mira;
 using namespace mira::testing;
 
 using PersonaResult = Result<std::optional<AgentPersonaBinding>>;
+
+int reads_host_persona_configuration() {
+    const auto id = Id128::generate();
+    const auto prefix = "{\"agent_id\":\"" + id.to_string() + "\",\"version\":";
+    std::istringstream input(prefix + R"(7,"instructions":"First line\nSecond line"})");
+    const auto parsed = read_agent_persona_config(input);
+    MIRA_CHECK(parsed && parsed.value().agent == id && parsed.value().revision.version == 7 &&
+               parsed.value().revision.instructions == "First line\nSecond line");
+    std::istringstream missing(prefix + "7}");
+    MIRA_CHECK(!read_agent_persona_config(missing));
+    std::istringstream wrong_version(prefix + R"("7","instructions":"Mira"})");
+    MIRA_CHECK(!read_agent_persona_config(wrong_version));
+    std::istringstream oversized(std::string(64 * 1024 + 1, ' '));
+    MIRA_CHECK(!read_agent_persona_config(oversized));
+    return 0;
+}
 
 PersonaResult bound_persona(const AgentPersonaCatalog &catalog, const AgentPersonaKey &key,
                             std::function<bool()> current) {
@@ -373,10 +390,10 @@ int user_evidence_reaches_only_the_persona_review_sink() {
 } // namespace
 
 int main() {
-    for (const auto test :
-         {catalog_activation_and_rollback, conversation_uses_persona_and_preserves_role_boundaries,
-          gateway_rejects_missing_budget_and_stale_persona,
-          user_evidence_reaches_only_the_persona_review_sink}) {
+    for (const auto test : {reads_host_persona_configuration, catalog_activation_and_rollback,
+                            conversation_uses_persona_and_preserves_role_boundaries,
+                            gateway_rejects_missing_budget_and_stale_persona,
+                            user_evidence_reaches_only_the_persona_review_sink}) {
         if (const int result = test(); result != 0)
             return result;
     }

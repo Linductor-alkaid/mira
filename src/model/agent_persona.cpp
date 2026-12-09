@@ -1,4 +1,7 @@
 #include <mira/agent_persona.hpp>
+#include <mira/json.hpp>
+
+#include <istream>
 
 namespace mira {
 namespace {
@@ -12,6 +15,31 @@ Error persona_error(ErrorCode code, const char *message) {
 }
 
 } // namespace
+
+Result<AgentPersonaConfiguration> read_agent_persona_config(std::istream &input) {
+    // JSON escaping can expand the catalog's 8192-byte instruction limit.
+    std::string text(64 * 1024 + 1, '\0');
+    input.read(text.data(), static_cast<std::streamsize>(text.size()));
+    if (!input.eof() || input.bad())
+        return persona_error(ErrorCode::InvalidArgument, "cannot read agent persona within 64 KiB");
+    text.resize(static_cast<std::size_t>(input.gcount()));
+    const auto document = parse_json(text);
+    if (!document)
+        return persona_error(ErrorCode::InvalidArgument, "invalid agent persona JSON");
+    const auto *id = document.value().find("agent_id");
+    const auto *version = document.value().find("version");
+    const auto *instructions = document.value().find("instructions");
+    if (!id || !id->is_string() || !version || !instructions || !instructions->is_string())
+        return persona_error(ErrorCode::InvalidArgument,
+                             "agent persona requires agent_id, version and instructions");
+    const auto agent = Id128::parse(*id->as_string());
+    const auto revision = version->as_integer();
+    if (!agent || agent->is_nil() || !revision || *revision <= 0)
+        return persona_error(ErrorCode::InvalidArgument,
+                             "invalid agent persona identity or version");
+    return AgentPersonaConfiguration{
+        *agent, {static_cast<std::uint64_t>(*revision), *instructions->as_string()}};
+}
 
 Result<void> AgentPersonaCatalog::activate(const AgentPersonaKey &key, AgentPersonaRevision next) {
     constexpr std::size_t kMaxInstructionBytes = 8192;
