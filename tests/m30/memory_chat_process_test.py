@@ -119,6 +119,10 @@ def main(binary):
 
         _, first, first_request = chat(data_root, 'The task label is Juniper-421.\n')
         assert any('Juniper-421' in message['content'] for message in first_request)
+        persona_file = data_root / 'agent-persona.json'
+        persona = {'agent_id': '112233445566778899aabbccddeeff00', 'version': 1,
+                   'instructions': 'Introduce yourself as Mira Cedar when asked for your name.'}
+        persona_file.write_text(json.dumps(persona))
         saved_answer, saved, save_request = chat(data_root, save_input + '\n', expect_selection=True)
         assert saved_answer.strip() == 'Fixture answer.' and 'decision=agent' in saved, (saved_answer, saved)
         assert any(item['role'] == 'tool' and 'selected_for_settlement' in item['content']
@@ -127,6 +131,9 @@ def main(binary):
         assistant_turns = [message['content'] for message in save_request if message['role'] == 'assistant']
         assert 'Juniper-421' in user_turns[0] and save_input in user_turns[1], save_request
         assert any('Fixture answer.' in turn for turn in assistant_turns), save_request
+        assert all([item['role'] for item in request[1]['messages']
+                    if persona['instructions'] in (item.get('content') or '')] == ['system']
+                   for request in requests[-2:]), requests[-2:]
         assert first.split('conversation-index session=')[1].split()[0] == saved.split(
             'conversation-index session=')[1].split()[0], (first, saved)
         def preferences(directory=data_root):
@@ -147,6 +154,9 @@ def main(binary):
                             'applies_to': 'current-speaker', 'source': 'self-reported',
                             'verification': 'observed', 'field': 'preferred_reply_style',
                             'value': '简洁'}], recall_messages
+        assert [item['role'] for item in recall_messages
+                if persona['instructions'] in (item.get('content') or '')] == ['system'], recall_messages
+        assert all(item['role'] == 'user' for item in recall_messages if profile([item])), recall_messages
         assert all('Juniper-421' not in item['content'] for item in recall_messages), recall_messages
         use = re.search(r'memory-use request=([0-9a-f]+) scope=[0-9a-f]+ '
                         r'record=([0-9a-f]+) version=(\d+)', recalled)
@@ -162,7 +172,13 @@ def main(binary):
                 WHERE record_id = ? AND version = ?""", preference[:2]).fetchall() == [(use[1],)]
             assert db.execute("SELECT count(*) FROM memory_records WHERE kind = 'preference'").fetchone() == (0,)
 
-        _, corrected, _ = chat(data_root, correction_input + '\n', expect_selection=True)
+        original_persona = persona['instructions']
+        persona.update(version=2, instructions='Introduce yourself as Mira Maple when asked for your name.')
+        persona_file.write_text(json.dumps(persona))
+        _, corrected, corrected_messages = chat(data_root, correction_input + '\n', expect_selection=True)
+        assert [item['role'] for item in corrected_messages
+                if persona['instructions'] in (item.get('content') or '')] == ['system'], corrected_messages
+        assert all(original_persona not in (item.get('content') or '') for item in corrected_messages), corrected_messages
         assert 'applied=1 decision=agent' in corrected, corrected
         old, current = preferences()
         assert old == preference and current[2] == old[2] and current[3] == '详细', (old, current)
@@ -253,6 +269,13 @@ def main(binary):
 
         _, _, new_history = chat(history_root, question + '\n', new_session=True)
         assert all('Marigold-739' not in message['content'] for message in new_history), new_history
+        assert all(persona['instructions'] not in (item.get('content') or '') and
+                   original_persona not in (item.get('content') or '') for item in new_history), new_history
+
+        (history_root / 'agent-persona.json').write_text(json.dumps(dict(persona, version=0)))
+        _, invalid_persona, _ = chat(history_root, 'Start a new conversation.\n',
+                                     expect_failure=True, expect_model=False)
+        assert 'invalid agent persona identity or version' in invalid_persona, invalid_persona
 
 
         task_root = Path(root) / 'file-task'

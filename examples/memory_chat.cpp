@@ -3,7 +3,9 @@
 #include <mira/adapters/net/mbedtls_tls.hpp>
 #include <mira/adapters/net/socket_transport.hpp>
 #include <mira/adapters/simulator/simulator_environment.hpp>
+#include <mira/agent_persona.hpp>
 #include <mira/interaction_coordinator.hpp>
+#include <mira/json.hpp>
 #include <mira/memory_agent.hpp>
 #include <mira/model_provider.hpp>
 #include <mira/social_mention_inference.hpp>
@@ -105,6 +107,34 @@ PrincipalContext local_principal(const std::filesystem::path &root) {
     grant.capability = "mira.memory.manage";
     principal.grants.push_back(grant);
     return principal;
+}
+
+std::optional<AgentPersonaKey> load_persona(AgentPersonaCatalog &catalog,
+                                            const std::filesystem::path &root, TenantId tenant) {
+    const auto path = root / "agent-persona.json";
+    if (!std::filesystem::exists(path))
+        return std::nullopt;
+    std::ifstream input(path, std::ios::binary);
+    require(input.is_open(), "cannot open agent persona");
+    // Allow the 8192-byte catalog instruction limit even with JSON escapes.
+    std::string text(64 * 1024 + 1, '\0');
+    input.read(text.data(), static_cast<std::streamsize>(text.size()));
+    require(input.eof() && !input.bad(), "cannot read agent persona within 64 KiB");
+    text.resize(static_cast<std::size_t>(input.gcount()));
+    const auto document = take(parse_json(text), "parse agent persona");
+    const auto *agent_id = document.find("agent_id");
+    const auto *version = document.find("version");
+    const auto *instructions = document.find("instructions");
+    require(agent_id && agent_id->is_string() && version && instructions &&
+                instructions->is_string(),
+            "agent persona requires agent_id, version and instructions");
+    const auto agent = Id128::parse(*agent_id->as_string());
+    const auto revision = version->as_integer();
+    require(agent && revision && *revision > 0, "invalid agent persona identity or version");
+    const AgentPersonaKey key{tenant, *agent};
+    take(catalog.activate(key, {static_cast<std::uint64_t>(*revision), *instructions->as_string()}),
+         "activate agent persona");
+    return key;
 }
 
 SessionId active_session(const std::filesystem::path &root, const PrincipalContext &owner,
@@ -496,7 +526,8 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
           MemoryAgentService &memory, SqliteConversationIndex &index, ModelGateway &gateway,
           const ModelProfile &profile, const PrincipalContext &principal,
           const std::shared_ptr<FileEventStore> &events, RuntimeId runtime_id,
-          const std::optional<std::filesystem::path> &inspect_path, SpeakerPreferences &speaker) {
+          const std::optional<std::filesystem::path> &inspect_path, SpeakerPreferences &speaker,
+          const AgentPersonaCatalog &personas, const std::optional<AgentPersonaKey> &persona_key) {
     const auto supply_memory = memory.context_supplier();
     std::vector<MemoryUseReceipt> memory_uses;
     // The host runs one loop at a time and drains all of its receipts before settlement.
@@ -519,6 +550,27 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
         const auto session = *input.session_id;
         const auto task = *input.task_id;
         const auto snapshot = take(runtime.task_snapshot(task), "read task");
+        if (persona_key) {
+            gateway.set_persona_supplier([&, snapshot](const OperationContext &operation)
+                                             -> Result<std::optional<AgentPersonaBinding>> {
+                if (operation.task != snapshot.id || operation.session != snapshot.session_id ||
+                    operation.task_epoch != snapshot.epoch)
+                    return make_context_error(ContextDomainCode::StaleBuild,
+                                              "persona task binding is no longer current");
+                auto active = personas.read(*persona_key);
+                if (!active)
+                    return active.error();
+                return std::optional{AgentPersonaBinding{
+                    std::move(active).value(),
+                    [&runtime, task = operation.task, session = operation.session,
+                     epoch = operation.task_epoch] {
+                        const auto current = runtime.task_snapshot(task);
+                        return current && current.value().session_id == session &&
+                               current.value().epoch == epoch &&
+                               !is_terminal(current.value().state);
+                    }}};
+            });
+        }
         std::optional<EventId> file_observation;
         ConversationLoopConfig loop_config;
         loop_config.model_call_deadline = 60s;
@@ -601,6 +653,7 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
                       << result.safe_summary << '\n';
         }
         context.deadline = std::chrono::steady_clock::now() + 30s;
+        gateway.set_persona_supplier({});
         gateway.set_context_supplier(supply_memory);
         for (const auto &receipt : memory_uses) {
             executor
@@ -662,7 +715,9 @@ void run_dialog(kairo::Executor &executor, MiraRuntime &runtime,
                 SqliteConversationIndex &index, const PrincipalContext &principal,
                 const std::shared_ptr<FileEventStore> &events, RuntimeId runtime_id,
                 const std::optional<std::filesystem::path> &inspect_path,
-                SpeakerPreferences &speaker) {
+                SpeakerPreferences &speaker, const std::filesystem::path &root) {
+    AgentPersonaCatalog personas;
+    const auto persona_key = load_persona(personas, root, principal.tenant_id);
     auto profile = std::make_shared<ModelProfile>();
     profile->id = ModelProfileId::generate();
     profile->display_name = "Mira Memory Chat";
@@ -704,7 +759,7 @@ void run_dialog(kairo::Executor &executor, MiraRuntime &runtime,
     ModelGateway gateway(executor, router, nullptr, PriceTable{});
     gateway.register_provider(provider);
     chat(executor, runtime, coordinator, service, index, gateway, *profile, principal, events,
-         runtime_id, inspect_path, speaker);
+         runtime_id, inspect_path, speaker, personas, persona_key);
 }
 
 void run(kairo::Executor &executor, const std::filesystem::path &root, bool start_new,
@@ -776,7 +831,7 @@ void run(kairo::Executor &executor, const std::filesystem::path &root, bool star
                               *forget_key);
         } else
             run_dialog(executor, runtime, coordinator, *service, *index, principal, events,
-                       runtime_id, inspect_path, speaker);
+                       runtime_id, inspect_path, speaker, root);
     } catch (...) {
         error = std::current_exception();
     }

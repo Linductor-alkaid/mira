@@ -91,6 +91,22 @@ MIRA_MEMORY_CA_FILE='/etc/ssl/certs/ca-certificates.crt' \
 限制，Gateway 按原始发言顺序和角色插入当前消息之前。启动时加 `--new-session` 切换到新会话。
 从旧版示例升级时，首次运行会建立当前会话。旧 User 偏好可以通过原键擦除。
 
+对话启动时，宿主从独占目录加载已有的 `agent-persona.json`。例如，以下文件提供版本 1 的
+初始配置。同一个 Mira 实例在更新配置时沿用 `agent_id` 并使用新的版本号。
+
+```json
+{
+  "agent_id": "112233445566778899aabbccddeeff00",
+  "version": 1,
+  "instructions": "Your name is Mira Cedar."
+}
+```
+
+有配置时，Gateway 通过当前 Task、Session 和 epoch 绑定读取该版本，在模型请求中组装为
+独立的 System 项。空目录沿用默认会话提示。无效配置会在发送任何模型请求前报错。文件
+在下一次启动时重读，`--new-session` 可用同一人格开始新的会话。Mira 自主形成人格并持久化
+自我修订的路径由 M37-02/04 交付。参见[人格准入决策](../decisions/DEC-120-agent-persona-admission.md)。
+
 配置支持函数工具调用的模型。输入 `我更喜欢用中文交流。` 时，宿主从当前输入准备偏好证据，
 模型可以选择调用 `retain_preference`。工具只接受空参数，选中的证据在本轮成功答复后提交。
 输入 `请纠正偏好：answer.language=英文` 可提供纠正证据，是否替换也由模型决定。

@@ -245,6 +245,22 @@ Linux Debug 233/233 通过。回环 HTTP 验证了完整自然表达、主动略
 三个基本性质。另一个会话明确要求单段回答，Mira 用单段解释了质数，且未保存该临时要求。
 Mira Maintainers 和 Mirage 集成者负责在产品对话入口复用原文选择策略，使用部署配置重跑以上场景。
 
+<a id="memory-chat-agent-persona"></a>
+
+### 2026-12-09 CLI 启动加载人格版本
+
+依据 DEC-120，普通对话启动时读取独占状态目录中的 `agent-persona.json`。`run_dialog` 将
+本地租户、稳定 Agent ID 和版本交给 `AgentPersonaCatalog`。`chat` 为已路由的 Task、Session
+和 epoch 绑定快照供应器。`ModelGateway` 在对话请求及工具续轮中把生效版本组装为 System 项。
+社交画像在同一请求中仍以 User 角色提供可选上下文。后续启动读取已提交的新版本。
+
+`mira_memory_chat_process_test` 在回环请求中核验人格和画像的角色、工具续轮、重启读取版本、
+旧版本退出请求、其他目录隔离及无效版本在发送前报错。Linux Debug 全量 233/233 通过。
+HTTPS `gpt-6.1-sol` 在同一状态目录的两个进程和新会话中，分别按测试版本 1 和版本 2
+回答 `Mira Cedar`、`Mira Maple`。脚本和脱敏结果保存在本机 `.zcode/plans/m30-mirage-episode/`。
+Mira Maintainers 和 Mirage 集成者在产品版本接入人格配置后复跑。M37-02/04 继续负责
+Mira 自主形成和修订人格的持久化路径。
+
 <a id="memory-chat-older-history-recall"></a>
 
 ### 2026-12-08 跨重启召回较早的会话发言
