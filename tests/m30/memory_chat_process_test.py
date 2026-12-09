@@ -18,9 +18,10 @@ def main(binary):
     save_input = '我喜欢简洁的回答。'
     correction_input = 'Please correct preference answer.style=详细'
     skip_input = '纠正偏好：answer.style=幽默'
-    unchanged_input = '纠正偏好：answer.style=详细'
+    other_input = 'I prefer to communicate in Italian.'
+    current_request = 'For this answer, be brief. What is the next step?'
     interrupted_input = 'I prefer to communicate in Spanish.'
-    select_inputs = {save_input, correction_input, unchanged_input, interrupted_input}
+    select_inputs = {save_input, correction_input, other_input, interrupted_input}
 
     def model(environ, start_response):
         body = json.loads(environ['wsgi.input'].read(int(environ['CONTENT_LENGTH'])))
@@ -116,66 +117,69 @@ def main(binary):
         assert any('Fixture answer.' in turn for turn in assistant_turns), save_request
         assert first.split('conversation-index session=')[1].split()[0] == saved.split(
             'conversation-index session=')[1].split()[0], (first, saved)
-        preference = re.search(r'preference record=([0-9a-f]+) version=(\d+)', saved)
-        assert preference, saved
+        def preferences():
+            with closing(sqlite3.connect(data_root / 'memory.db')) as db:
+                return db.execute("""SELECT id, version, subject_id, statement, verification,
+                    json_extract(document, '$.social_attribute.source')
+                    FROM memory_records WHERE kind = 'social-attribute' ORDER BY recorded_at""").fetchall()
+
+        def profile(messages):
+            return [json.loads(line) for item in messages for line in item['content'].splitlines()
+                    if line.startswith('{"kind":"social-preference"')]
+
+        preference, = preferences()
+        assert preference[3:] == ('简洁', 'observed', 'self-reported'), preference
         _, recalled, recall_messages = chat(data_root, 'How do I plan my work today?\n', new_session=True)
-        recall_request = json.dumps(recall_messages, ensure_ascii=False)
-        assert 'How do I plan my work today?' in recall_request
-        assert 'answer.style=简洁' in recall_request, recall_request
-        assert 'Juniper-421' not in recall_request
-        assert 'conversation answered' not in recall_request, recall_request
+        recalls = profile(recall_messages)
+        assert recalls == [{'kind': 'social-preference', 'use': 'advisory',
+                            'applies_to': 'current-speaker', 'source': 'self-reported',
+                            'verification': 'observed', 'field': 'preferred_reply_style',
+                            'value': '简洁'}], recall_messages
+        assert all('Juniper-421' not in item['content'] for item in recall_messages), recall_messages
         use = re.search(r'memory-use request=([0-9a-f]+) scope=[0-9a-f]+ '
                         r'record=([0-9a-f]+) version=(\d+)', recalled)
-        assert use and use.groups()[1:] == preference.groups(), recalled
-        with sqlite3.connect(data_root / 'memory.db') as db:
-            episodes = db.execute('''SELECT r.subject_id, p.event_id, r.statement
+        assert use and (use[2], int(use[3])) == preference[:2], recalled
+        with closing(sqlite3.connect(data_root / 'memory.db')) as db:
+            episodes = db.execute("""SELECT r.subject_id, p.event_id, r.statement
                 FROM memory_records r JOIN memory_provenance p ON p.record_id = r.id
-                WHERE r.scope_kind = 'session' AND r.kind = 'episode' ''').fetchall()
+                WHERE r.scope_kind = 'session' AND r.kind = 'episode'""").fetchall()
             assert len(episodes) == 3 and len({row[0] for row in episodes}) == 2, episodes
             assert all(statement == f'episode {event}=conversation answered'
                        for _, event, statement in episodes), episodes
-            assert db.execute('''SELECT request_id FROM memory_use_requests
-                WHERE record_id = ? AND version = ?''', preference.groups()).fetchall() == [(use[1],)]
-        correction_answer, corrected, _ = chat(data_root, correction_input + '\n', expect_selection=True)
-        current = re.search(r'preference record=([0-9a-f]+) version=(\d+)', corrected)
-        assert current and 'decision=agent' in corrected, corrected
-        assert current[1] != preference[1] and current[2] == '1', corrected
-        assert correction_answer.strip() == 'Fixture answer.', correction_answer
+            assert db.execute("""SELECT request_id FROM memory_use_requests
+                WHERE record_id = ? AND version = ?""", preference[:2]).fetchall() == [(use[1],)]
+            assert db.execute("SELECT count(*) FROM memory_records WHERE kind = 'preference'").fetchone() == (0,)
+
+        _, corrected, _ = chat(data_root, correction_input + '\n', expect_selection=True)
+        assert 'applied=1 decision=agent' in corrected, corrected
+        old, current = preferences()
+        assert old == preference and current[2] == old[2] and current[3] == '详细', (old, current)
         _, skipped, _ = chat(data_root, skip_input + '\n')
-        assert 'decision=agent' not in skipped and 'preference record=' not in skipped, skipped
-        _, unchanged, _ = chat(data_root, unchanged_input + '\n', expect_selection=True)
-        assert 'preference unchanged decision=agent' in unchanged, unchanged
+        assert 'decision=agent' not in skipped, skipped
         _, interrupted, _ = chat(data_root, interrupted_input + '\n',
                                  expect_failure=True, expect_selection=True)
-        assert 'decision=agent' not in interrupted, interrupted
-        _, current_recall, current_messages = chat(
-            data_root, 'What is the next step?\n', new_session=True)
-        current_request = json.dumps(current_messages, ensure_ascii=False)
-        assert 'answer.style=详细' in current_request, current_request
-        assert 'answer.style=简洁' not in current_request and 'answer.style=幽默' not in current_request, \
-            current_request
-        current_use = re.search(r'memory-use request=([0-9a-f]+) scope=[0-9a-f]+ '
-                                r'record=([0-9a-f]+) version=(\d+)', current_recall)
-        assert current_use and current_use.groups()[1:] == current.groups(), current_recall
-
-        with sqlite3.connect(data_root / 'memory.db') as db:
-            assert db.execute('SELECT status FROM memory_records WHERE id = ?',
-                              (preference[1],)).fetchall() == [('superseded',)]
-            assert db.execute('SELECT supersedes, version, verification FROM memory_records WHERE id = ?',
-                              (current[1],)).fetchall() == [(preference[1], int(current[2]), 'unverified')]
-            assert db.execute("SELECT count(*) FROM memory_records WHERE kind = 'preference'").fetchone() == (2,)
+        assert 'decision=agent' not in interrupted and preferences() == [old, current], interrupted
+        _, _, current_messages = chat(data_root, current_request + '\n', new_session=True)
+        assert [row['value'] for row in profile(current_messages)] == ['详细'], current_messages
+        assert any(item['role'] == 'user' and current_request in item['content']
+                   for item in current_messages), current_messages
+        assert all(item['role'] == 'user' for item in current_messages if profile([item])), current_messages
 
         identity_path = data_root / 'principal'
         original_identity = identity_path.read_text()
-        tenant, _, host = original_identity.splitlines()
-        identity_path.write_text(f'{tenant}\n{uuid.uuid4().hex}\n{host}\n')
-        _, _, other_messages = chat(data_root, 'How do I plan my work today?\n')
-        other_request = json.dumps(other_messages, ensure_ascii=False)
-        assert 'answer.style=' not in other_request and 'Juniper-421' not in other_request, other_request
+        tenant, user, host = original_identity.splitlines()
+        other_identity = f'{tenant}\n{uuid.uuid4().hex}\n{host}\n'
+        identity_path.write_text(other_identity)
+        _, _, other_messages = chat(data_root, f'The other account is {user}. What do I prefer?\n')
+        assert not profile(other_messages), other_messages
+        chat(data_root, other_input + '\n', expect_selection=True)
+        _, _, other = preferences()
+        assert other[2] != current[2] and other[3] == 'Italian', other
+        _, _, other_messages = chat(data_root, 'How do I plan my work today?\n', new_session=True)
+        assert [row['value'] for row in profile(other_messages)] == ['Italian'], other_messages
         identity_path.write_text(original_identity)
 
         def erase():
-            # No model configuration or HTTP servicing is needed for a host data command.
             local_environment = {key: value for key, value in os.environ.items()
                                  if not key.startswith('MIRA_MEMORY_')}
             result = subprocess.run([binary, str(data_root), '--forget-preference', 'answer.style'],
@@ -185,17 +189,10 @@ def main(binary):
             return result.stdout
 
         erased = erase()
-        assert re.search(r'operation=[0-9a-f]+', erased), erased
-        assert f'record={current[1]} version={current[2]} status=Complete records=1 versions=1' \
-            in erased, erased
-        assert 'status=not-found' in erase()
-        with sqlite3.connect(data_root / 'memory.db') as db:
-            assert db.execute('SELECT id FROM memory_records WHERE id = ?', (current[1],)).fetchall() == []
-            assert db.execute('SELECT version FROM memory_versions WHERE record_id = ?',
-                              (current[1],)).fetchall() == []
+        assert all(f'record={record[0]} status=Complete' in erased for record in (old, current)), erased
+        assert 'status=not-found' in erase() and preferences() == [other]
         _, after_erasure, after_messages = chat(data_root, 'What is the next step?\n', new_session=True)
-        assert 'answer.style=' not in json.dumps(after_messages, ensure_ascii=False), after_messages
-        assert f'record={current[1]}' not in after_erasure, after_erasure
+        assert not profile(after_messages) and f'record={current[0]}' not in after_erasure
 
 
         history_root = Path(root) / 'long-conversation'

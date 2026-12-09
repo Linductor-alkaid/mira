@@ -3,6 +3,7 @@
 #include "sqlite_support.hpp"
 
 #include <mira/memory_contracts.hpp>
+#include <mira/social_profile.hpp>
 
 #include <limits>
 
@@ -40,6 +41,11 @@ inline Result<void> validate(const MemoryRecordErasureRequest &request) {
             static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
         return make_memory_error(MemoryDomainCode::InvalidRecord,
                                  "invalid record erasure identity");
+    if (scope.kind == MemoryScopeKind::SocialObject) {
+        if (!is_social_object_scope(scope))
+            return unavailable_record();
+        return {};
+    }
     const auto exact_component = [](const std::string &value) {
         return !value.empty() && value.find('|') == std::string::npos &&
                value.find('\0') == std::string::npos;

@@ -218,6 +218,10 @@ class SqliteSocialDirectory final {
     [[nodiscard]] Result<SocialMessageAttributeReport> record_inferred_message_attributes(
         const SocialEnvironmentKey &, const SocialMessageLocator &, const IEventStore &,
         std::span<const SocialMessageAttributeCandidate>, const OperationContext &);
+    // A trusted host attests the excerpt is the indexed speaker's own report.
+    [[nodiscard]] Result<SocialMessageAttributeReport> record_self_reported_message_attributes(
+        const SocialEnvironmentKey &, const SocialMessageLocator &, const IEventStore &,
+        std::span<const SocialMessageAttributeCandidate>, const OperationContext &);
     [[nodiscard]] Result<SocialMessageRelationshipReport> record_inferred_message_relationships(
         const SocialEnvironmentKey &, const SocialMessageLocator &, const IEventStore &,
         std::span<const SocialMessageRelationshipCandidate>, const OperationContext &);
@@ -235,6 +239,10 @@ class SqliteSocialDirectory final {
         std::span<const SocialMessageRelationshipCandidate>, const OperationContext &,
         const SocialMessageEvidence *expected_speaker,
         std::span<const SocialMessageEvidence> history);
+    [[nodiscard]] Result<SocialMessageAttributeReport>
+    record_message_attributes(const SocialEnvironmentKey &, const SocialMessageLocator &,
+                              const IEventStore &, std::span<const SocialMessageAttributeCandidate>,
+                              const OperationContext &, SocialAttributeSource);
     class Impl;
     explicit SqliteSocialDirectory(std::unique_ptr<Impl> impl);
     [[nodiscard]] Result<ConsolidationReport>

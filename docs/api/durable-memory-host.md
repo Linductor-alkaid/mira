@@ -89,30 +89,33 @@ MIRA_MEMORY_CA_FILE='/etc/ssl/certs/ca-certificates.crt' \
 再次启动，即可从该会话已索引的片段续聊。宿主保留最多三个近期片段，同时用当前问题在该会话内
 检索一个相关历史片段，未命中时用第四个近期片段补足。片段按资产 ID 去重，合计受同一检索预算
 限制，Gateway 按原始发言顺序和角色插入当前消息之前。启动时加 `--new-session` 切换到新会话。
-从旧版示例升级时，首次运行会建立当前会话，已有 User 偏好继续可被召回。
+从旧版示例升级时，首次运行会建立当前会话。旧 User 偏好可以通过原键擦除。
 
 配置支持函数工具调用的模型。输入 `我更喜欢用中文交流。` 时，宿主从当前输入准备偏好证据，
 模型可以选择调用 `retain_preference`。工具只接受空参数，选中的证据在本轮成功答复后提交。
 输入 `请纠正偏好：answer.language=英文` 可提供纠正证据，是否替换也由模型决定。
-使用 `--new-session` 重启后发送普通问题，当前偏好经 Gateway 作为可选参考进入模型请求。
+宿主将选中输入作为来源事件，按本地受信入口账号定位社交对象并保存自述。
+使用 `--new-session` 重启后发送普通问题，同一发言者的最新自述经 Gateway 进入可选上下文。
+是否参考由 Mira 根据当轮交互决定。
 
 自动生成的 Episode 留在来源 Session。终答在标准输出。标准错误中的 `decision=agent` 标记
 Mira 选中的偏好写入，`memory-use` 列出实际准入的记录和版本，`conversation-index` 和
 `memory-record` 分别报告会话索引水位和写入计数。
 见 [DEC-261](../decisions/DEC-261-run-persistent-memory-chat.md)、
 [DEC-262](../decisions/DEC-262-reopen-owned-conversation-sessions.md) 和
-[DEC-266](../decisions/DEC-266-autonomous-agent-decisions.md)。
+[DEC-267](../decisions/DEC-267-admit-host-dialog-preference-evidence.md)。
 
-在同一独占目录执行以下命令可擦除该键的当前 User 偏好记录。命令使用本地宿主归属和当前授权，
+在同一独占目录执行以下命令可擦除当前发言者的交流语言画像，以及该键的既有 User 记录。
+命令使用本地宿主归属和当前授权，
 可在无模型配置时运行。
 
 ```sh
 build/debug/mira_memory_chat "$PWD/memory-chat-data" --forget-preference answer.language
 ```
 
-`preference-erasure` 回执包含操作 ID、目标记录 ID、预期版本、状态和删除计数。找不到当前记录时
-报告 `status=not-found`。用 `--new-session` 再次发问可验证擦除后的长期召回。擦除只覆盖精确记录
-及其存储版本，历史对话和已被替代的其他记录按各自的保留契约处理。对话中的自然语言遗忘表达仍由
+`social-preference-erasure` 逐条报告该字段断言的记录 ID 和状态。`preference-erasure` 报告既有
+User 事务的结果，无记录时显示 `status=not-found`。用 `--new-session` 再次发问可验证长期召回。
+历史对话和来源事件按各自的保留契约处理。对话中的自然语言遗忘表达仍由
 Mira 处理。见 [独立数据擦除契约](memory-agent.md#宿主数据擦除与结算状态)。
 
 ### 擦除当前会话的记忆
@@ -522,6 +525,12 @@ auto matching = memory.query(query);
 画像擦除接入下述配对目录。见 [DEC-124](../decisions/DEC-124-social-attribute-assertions.md)。
 
 ### 从已索引消息推断并记录画像字段
+
+宿主可用 `extract_social_preference` 从当轮正文取得交流语言或回答风格的原文值。选择保留后，
+受信宿主以 `record_self_reported_message_attributes` 提交带精确原文摘录的发言者自述。
+对话宿主可通过同一环境和账号的 `recall_account_attribute` 读取字段并提供可选社交上下文。
+`SqliteMemoryStore::erase_record` 支持宿主已授权的精确 `SocialObject` 记录和版本。
+见 [DEC-267](../decisions/DEC-267-admit-host-dialog-preference-evidence.md)。
 
 入站宿主在 `index_message` 成功后，可通过 `mira/social_attribute_inference.hpp` 传入当前
 会话、字段词表和获准的模型。入口在同一受管作业内提取、复核并提交画像候选。

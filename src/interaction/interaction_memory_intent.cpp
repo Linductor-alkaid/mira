@@ -1,5 +1,6 @@
 #include "interaction_coordinator_support.hpp"
 
+#include <mira/social_profile.hpp>
 #include <mira/text_segmentation.hpp>
 
 #include <algorithm>
@@ -285,6 +286,41 @@ Result<std::string_view> preference_span_value(std::string_view text, Preference
 }
 
 } // namespace
+
+std::optional<std::string_view> social_preference_field(std::string_view key) noexcept {
+    if (key == "answer.style")
+        return "preferred_reply_style";
+    if (key == "answer.language")
+        return "preferred_language";
+    return std::nullopt;
+}
+
+std::optional<SocialPreferenceEvidence> extract_social_preference(std::string_view message) {
+    if (message.size() > 4096)
+        return std::nullopt;
+    const auto parsed = parse_command(message);
+    if (!parsed || !parsed.value())
+        return std::nullopt;
+    const auto &command = *parsed.value();
+    const auto field = social_preference_field(command.key);
+    if (!field)
+        return std::nullopt;
+    auto value = command.statement;
+    switch (command.intent) {
+    case Intent::ReportPreference:
+    case Intent::ReportPreferenceChange:
+        break;
+    case Intent::Remember:
+    case Intent::Correct:
+        value = trim_spaces(value.substr(value.find('=') + 1));
+        break;
+    default:
+        return std::nullopt;
+    }
+    if (value.empty() || value.size() > 256 || !literal_preference_value(value, ascii_fold(value)))
+        return std::nullopt;
+    return SocialPreferenceEvidence{std::string(*field), std::string(value)};
+}
 
 Result<InteractionCoordinator::Impl::MemoryWork *>
 InteractionCoordinator::Impl::current_memory_input(const PrincipalContext &principal,

@@ -311,6 +311,13 @@ Recall/Compress 与缓存请求快照；Record 在 terminal 后沿用显式权�
 revoke 彻底撤销写入。探针捕获对象须活到服务关闭，不能捕获已销毁的宿主裸指针。
 统一交互接线见[协调层 API](interaction-coordinator.md)。
 
+## M30 独立对话宿主的偏好证据
+
+默认对话的外部偏好使用发言者的社交画像。宿主用受信入口的账号和来源事件调用
+`index_message`，在 Mira 选择后用 `record_self_reported_message_attributes` 记录原文摘录。
+与同一对象互动时按精确字段读取可选上下文。User 偏好事务仍用于既有宿主管理调用。
+见 [DEC-267](../decisions/DEC-267-admit-host-dialog-preference-evidence.md)。
+
 ## M30：长期偏好提案、预览与决定（DEC-109）
 
 这些是有界同步 I/O API。宿主在注入 Executor 的有限任务中调用并消费 future，先停止

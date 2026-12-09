@@ -60,7 +60,7 @@ Result<EventEnvelope> storage::read_social_message_source(const IEventStore &eve
 
 Result<std::vector<MemoryCandidate>> storage::prepare_social_message_attributes(
     const SocialMessageEvidence &source, const EventEnvelope &event,
-    std::span<const SocialMessageAttributeCandidate> attributes) {
+    std::span<const SocialMessageAttributeCandidate> attributes, SocialAttributeSource origin) {
     constexpr std::size_t kMaxAttributes = 8;
     constexpr std::size_t kMaxQuoteBytes = 256;
     if (attributes.size() > kMaxAttributes)
@@ -82,9 +82,9 @@ Result<std::vector<MemoryCandidate>> storage::prepare_social_message_attributes(
             }))
             return source_error(ErrorCode::InvalidArgument,
                                 "social attribute requires a unique field and a source excerpt");
-        auto record = make_social_attribute(
-            source.speaker, {attribute.field, SocialAttributeSource::Inferred}, attribute.quote,
-            source.message.event, {recorded, {}}, recorded);
+        auto record =
+            make_social_attribute(source.speaker, {attribute.field, origin}, attribute.quote,
+                                  source.message.event, {recorded, {}}, recorded);
         if (!record)
             return record.error();
         MemoryCandidate candidate;

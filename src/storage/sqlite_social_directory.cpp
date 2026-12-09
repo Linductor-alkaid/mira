@@ -1097,6 +1097,22 @@ Result<SocialMessageAttributeReport> SqliteSocialDirectory::record_inferred_mess
     const SocialEnvironmentKey &environment, const SocialMessageLocator &message,
     const IEventStore &events, std::span<const SocialMessageAttributeCandidate> attributes,
     const OperationContext &context) {
+    return record_message_attributes(environment, message, events, attributes, context,
+                                     SocialAttributeSource::Inferred);
+}
+
+Result<SocialMessageAttributeReport> SqliteSocialDirectory::record_self_reported_message_attributes(
+    const SocialEnvironmentKey &environment, const SocialMessageLocator &message,
+    const IEventStore &events, std::span<const SocialMessageAttributeCandidate> attributes,
+    const OperationContext &context) {
+    return record_message_attributes(environment, message, events, attributes, context,
+                                     SocialAttributeSource::SelfReported);
+}
+
+Result<SocialMessageAttributeReport> SqliteSocialDirectory::record_message_attributes(
+    const SocialEnvironmentKey &environment, const SocialMessageLocator &message,
+    const IEventStore &events, std::span<const SocialMessageAttributeCandidate> attributes,
+    const OperationContext &context, SocialAttributeSource origin) {
     if (context.session.is_nil() || context.session != message.session)
         return directory_error(ErrorCode::PermissionDenied,
                                "social attribute recording needs its authorized session");
@@ -1112,7 +1128,8 @@ Result<SocialMessageAttributeReport> SqliteSocialDirectory::record_inferred_mess
     const auto event = storage::read_social_message_source(events, speaker);
     if (!event)
         return event.error();
-    auto prepared = storage::prepare_social_message_attributes(speaker, event.value(), attributes);
+    auto prepared =
+        storage::prepare_social_message_attributes(speaker, event.value(), attributes, origin);
     if (!prepared)
         return prepared.error();
     auto report = commit_inferred_message_candidates(environment, indexed.value(), {},

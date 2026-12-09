@@ -1,0 +1,27 @@
+# DEC-267 对话对象的偏好归属社交记忆
+
+> 状态：Accepted
+> 日期：2026-12-09
+> 负责人：Mira Maintainers
+> 工作项：M30-05、M30-38
+> 依据：[DEC-140](DEC-140-source-account-identity.md)、[DEC-185](DEC-185-advisory-preference-recall.md)、[DEC-266](DEC-266-autonomous-agent-decisions.md)
+
+## 决策
+
+外部消息中发言者陈述的偏好属于该发言者的社交画像。宿主从受信入口取得环境和来源账号，
+通过 Social Directory 解析稳定对象。Mira 自行选择保留或略过证据，在与该对象互动时自行
+权衡证据、当轮请求和自己接下的目标。画像以低优先级 `RetrievedMemory` 进入 Gateway，
+标注 `applies_to=current-speaker` 和 `use=advisory`。宿主人格和任务目标走各自的准入路径。
+
+Linux `mira_memory_chat` 是单一受信本地入口。它使用状态目录中现有的稳定本地账号和宿主环境。
+首批画像字段为交流语言和回答风格。解析器从第一人称自述、前后变化自述或带受支持键的直接
+偏好陈述提取原文值。约定键兼容 `answer.language` 和 `answer.style`。模型通过
+`retain_preference` 选择当前输入的候选，正常结算时才提交原文事件并登记发言者证据。
+后续按当前对象和字段取回最新有效自述。显式擦除按当前对象和精确字段处理。
+
+既有 User 偏好保留精确审核和擦除能力。自动社交召回只读取 SocialObject 证据。账号绑定
+必须来自受信入口，消息正文中的账号、昵称和第三人称描述不能建立发言者绑定。其他宿主
+需要从自己的入口提供同样的来源证明。旧版本用 User 范围取得的验证结果单独保留。
+
+Mirage 隔离服务在同用户本地 IPC 入口验证同一契约。普通对话结算后发起有界记忆判断，
+下次普通对话可读取该本地发言者的画像。产品合并和其他消息入口的账号绑定仍待交付。

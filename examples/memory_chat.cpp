@@ -6,8 +6,11 @@
 #include <mira/interaction_coordinator.hpp>
 #include <mira/memory_agent.hpp>
 #include <mira/model_provider.hpp>
+#include <mira/social_mention_inference.hpp>
+#include <mira/social_profile.hpp>
 #include <mira/sqlite_conversation_index.hpp>
 #include <mira/sqlite_memory_store.hpp>
+#include <mira/sqlite_social_directory.hpp>
 #include <mira/state_store.hpp>
 #include <mira/text_segmentation.hpp>
 
@@ -141,10 +144,9 @@ MemoryAgentResult await_memory(InteractionCoordinator &coordinator,
 BuiltinToolRegistration retain_preference(bool &selected) {
     BuiltinToolSpec spec;
     spec.wire_name = "retain_preference";
-    spec.description = "If you decide the current user's stated preference is worth retaining "
-                       "for future conversations, select the grounded save or correction. "
-                       "User requests are evidence for your judgment. A temporary request or an "
-                       "uncertain preference can be left unsaved. Reply normally after choosing.";
+    spec.description = "Select this speaker's stated preference for their social profile if "
+                       "you judge it worth remembering. You may skip it and reply normally. "
+                       "The profile offers optional context for future interactions with them.";
     spec.has_side_effects = true;
     spec.parameters_schema = {JsonValue::Object{
         {"type", "object"}, {"properties", JsonValue::Object{}}, {"additionalProperties", false}}};
@@ -155,18 +157,129 @@ BuiltinToolRegistration retain_preference(bool &selected) {
             }};
 }
 
-Result<PreferenceProposal> apply_selected_preference(InteractionCoordinator &coordinator,
-                                                     MemoryAgentService &memory,
-                                                     const PrincipalContext &principal,
-                                                     PreferenceIntentRequest intent,
-                                                     const OperationContext &context) {
-    auto proposal = coordinator.submit_preference_intent(principal, std::move(intent), context);
-    if (!proposal || proposal.value().state == PreferenceProposalState::NoChange)
-        return proposal;
-    // The model selected this input evidence. The host commits its frozen mutation.
-    return memory.decide_preference(principal, proposal.value().id, proposal.value().digest,
-                                    ConfirmationDecision::Approve, context);
-}
+class SpeakerPreferences {
+  public:
+    SpeakerPreferences(SqliteSocialDirectory &directory, SqliteMemoryStore &store,
+                       const PrincipalContext &speaker)
+        : directory_(directory), store_(store),
+          environment_{speaker.tenant_id, speaker.host_id.value},
+          account_{"local-cli", speaker.user_id.value} {}
+
+    ModelContextSnapshot recall() const {
+        ModelContextSnapshot snapshot;
+        for (const auto *field : {"preferred_language", "preferred_reply_style"}) {
+            auto records = assertions(field);
+            const auto self_report = std::ranges::find_if(records, [](const MemoryRecord &record) {
+                return record.social_attribute->source == SocialAttributeSource::SelfReported;
+            });
+            if (self_report == records.end())
+                continue;
+            const auto &record = *self_report;
+            ContextItem item;
+            item.id = ContextItemId::generate();
+            item.kind = ContextItemKind::RetrievedMemory;
+            item.authority = ContextAuthority::RetrievedMemory;
+            item.priority = ContextPriority::Low;
+            item.provenance = record.provenance;
+            item.content.emplace_back(TextPart{
+                "Optional social context about the current speaker. Decide whether it is useful "
+                "when communicating with them.\n" +
+                to_json_string(JsonValue{JsonValue::Object{
+                    {"kind", "social-preference"},
+                    {"use", "advisory"},
+                    {"applies_to", "current-speaker"},
+                    {"source", "self-reported"},
+                    {"verification", memory_verification_name(record.verification)},
+                    {"field", field},
+                    {"value", record.statement}}})});
+            snapshot.memory_candidates.push_back(
+                {item.id,
+                 {{memory_erasure_scope_digest(record.scope), record.id, record.version}}});
+            snapshot.candidates.push_back(std::move(item));
+        }
+        return snapshot;
+    }
+
+    Result<SocialMessageAttributeReport> retain(IEventStore &events, RuntimeId runtime_id,
+                                                const OperationContext &context,
+                                                const SocialPreferenceEvidence &preference,
+                                                const std::string &message) {
+        AppendRequest source;
+        source.event_id = EventId::generate();
+        source.session_id = context.session;
+        source.task_id = context.task;
+        source.runtime_id = runtime_id;
+        source.payload = {std::string{kSocialMessageTextEvent}, message, EventClass::State};
+        const auto appended = events.append(source);
+        if (!appended)
+            return appended.error();
+        const SocialMessageLocator locator{context.session, appended.value().session_sequence,
+                                           source.event_id};
+        const auto indexed = directory_.index_message(environment_, account_, locator, events);
+        if (!indexed)
+            return indexed.error();
+        const SocialMessageAttributeCandidate candidate{preference.field, preference.value};
+        return directory_.record_self_reported_message_attributes(
+            environment_, locator, events, std::span{&candidate, 1}, context);
+    }
+
+    void erase_field(std::string_view field) const {
+        for (;;) {
+            const auto records = assertions(field);
+            if (records.empty())
+                return;
+            for (const auto &record : records) {
+                const auto receipt =
+                    take(store_.erase_record(
+                             {OperationId::generate(), record.scope, record.id, record.version}),
+                         "erase social preference");
+                require(receipt.erasure.status == ErasureStatus::Complete,
+                        "social preference erasure is pending");
+                std::cout << "social-preference-erasure field=" << field
+                          << " record=" << record.id.to_string() << " status=Complete\n";
+            }
+        }
+    }
+
+    void record_use(InteractionCoordinator &coordinator, const PrincipalContext &principal,
+                    const ModelContextSnapshot &snapshot, const MemoryUseReceipt &receipt,
+                    const OperationContext &context) const {
+        auto social = receipt;
+        auto work = receipt;
+        const auto belongs_to_speaker = [&](const MemoryUseReference &ref) {
+            return std::ranges::any_of(snapshot.memory_candidates, [&](const auto &candidate) {
+                return std::ranges::find(candidate.records, ref) != candidate.records.end();
+            });
+        };
+        std::erase_if(work.records, belongs_to_speaker);
+        std::erase_if(social.records, [&](const auto &ref) { return !belongs_to_speaker(ref); });
+        if (!work.records.empty())
+            take(coordinator.record_admitted_memory_use(principal, work, context),
+                 "record work memory use");
+        if (!social.records.empty())
+            take(store_.record_memory_use(
+                     social, context,
+                     [&] { return !context.cancelled_or_expired(Timestamp::now()); }),
+                 "record social memory use");
+    }
+
+  private:
+    std::vector<MemoryRecord> assertions(std::string_view field) const {
+        auto recalled = take(
+            directory_.recall_account_attribute(environment_, account_, std::string(field), 64),
+            "recall speaker preference");
+        if (!recalled)
+            return {};
+        auto records = std::move(recalled->assertions.records);
+        std::ranges::stable_sort(records, std::greater{}, &MemoryRecord::recorded_at);
+        return records;
+    }
+
+    SqliteSocialDirectory &directory_;
+    SqliteMemoryStore &store_;
+    SocialEnvironmentKey environment_;
+    SocialAccountKey account_;
+};
 
 SessionSequence advance_conversation(SqliteConversationIndex &index, const IEventStore &events,
                                      const PrincipalContext &principal,
@@ -347,7 +460,7 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
           MemoryAgentService &memory, SqliteConversationIndex &index, ModelGateway &gateway,
           const ModelProfile &profile, const PrincipalContext &principal,
           const std::shared_ptr<FileEventStore> &events, RuntimeId runtime_id,
-          const std::optional<std::filesystem::path> &inspect_path) {
+          const std::optional<std::filesystem::path> &inspect_path, SpeakerPreferences &speaker) {
     const auto supply_memory = memory.context_supplier();
     std::vector<MemoryUseReceipt> memory_uses;
     // The host runs one loop at a time and drains all of its receipts before settlement.
@@ -391,18 +504,8 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
         context.session = session;
         context.task_epoch = snapshot.epoch;
         context.deadline = std::chrono::steady_clock::now() + 30s;
-        auto intent = executor
-                          .submit_auto([&] {
-                              return coordinator.prepare_memory_intent(principal, input.ingress_id,
-                                                                       message, context);
-                          })
-                          .get();
+        const auto preference = extract_social_preference(message);
         bool retain_selected = false;
-        auto *preference = intent && intent.value()
-                               ? std::get_if<PreferenceIntentRequest>(&*intent.value())
-                               : nullptr;
-        if (!intent)
-            std::cerr << "preference evidence unavailable: " << intent.error().safe_message << '\n';
         if (preference) {
             auto tool = retain_preference(retain_selected);
             take(registry->register_tool(std::move(tool.spec), std::move(tool.handler)),
@@ -414,8 +517,9 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
                                return recall_conversation(index, principal, session, message);
                            })
                            .get();
+        const auto social = executor.submit_auto([&] { return speaker.recall(); }).get();
         gateway.set_context_supplier(
-            [supply_memory, history = std::move(history)](
+            [supply_memory, social, history = std::move(history)](
                 const ModelRequest &request,
                 const OperationContext &operation) -> Result<ModelContextSnapshot> {
                 auto supplied = supply_memory(request, operation);
@@ -425,6 +529,11 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
                 model_context.prepend_history = true;
                 model_context.candidates.insert(model_context.candidates.end(), history.begin(),
                                                 history.end());
+                model_context.candidates.insert(model_context.candidates.end(),
+                                                social.candidates.begin(), social.candidates.end());
+                model_context.memory_candidates.insert(model_context.memory_candidates.end(),
+                                                       social.memory_candidates.begin(),
+                                                       social.memory_candidates.end());
                 return supplied;
             });
         // A preference choice can take a tool round followed by a separate reply.
@@ -449,13 +558,12 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
                       << result.safe_summary << '\n';
         }
         context.deadline = std::chrono::steady_clock::now() + 30s;
+        gateway.set_context_supplier(supply_memory);
         for (const auto &receipt : memory_uses) {
-            take(executor
-                     .submit_auto([&] {
-                         return coordinator.record_admitted_memory_use(principal, receipt, context);
-                     })
-                     .get(),
-                 "record admitted memory use");
+            executor
+                .submit_auto(
+                    [&] { speaker.record_use(coordinator, principal, social, receipt, context); })
+                .get();
             for (const auto &ref : receipt.records)
                 std::cerr << "memory-use request=" << receipt.request.to_string()
                           << " scope=" << ref.scope_digest.to_string()
@@ -467,18 +575,16 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
             const auto retained =
                 executor
                     .submit_auto([&] {
-                        return apply_selected_preference(coordinator, memory, principal,
-                                                         std::move(*preference), context);
+                        return speaker.retain(*events, runtime_id, context, *preference, message);
                     })
                     .get();
             if (!retained)
-                std::cerr << "preference write failed: " << retained.error().safe_message << '\n';
-            else if (retained.value().applied)
-                std::cerr << "preference record=" << retained.value().applied->record.to_string()
-                          << " version=" << retained.value().applied->new_version
-                          << " decision=agent\n";
+                std::cerr << "social preference write failed: " << retained.error().safe_message
+                          << '\n';
             else
-                std::cerr << "preference unchanged decision=agent\n";
+                std::cerr << "social-preference field=" << preference->field << " applied="
+                          << retained.value().consolidation.recording_counts().applied
+                          << " decision=agent\n";
         }
         take(coordinator.unregister_sink(task), "unregister conversation sink");
         settle_task(runtime, task, terminal);
@@ -510,7 +616,8 @@ void run_dialog(kairo::Executor &executor, MiraRuntime &runtime,
                 InteractionCoordinator &coordinator, MemoryAgentService &service,
                 SqliteConversationIndex &index, const PrincipalContext &principal,
                 const std::shared_ptr<FileEventStore> &events, RuntimeId runtime_id,
-                const std::optional<std::filesystem::path> &inspect_path) {
+                const std::optional<std::filesystem::path> &inspect_path,
+                SpeakerPreferences &speaker) {
     auto profile = std::make_shared<ModelProfile>();
     profile->id = ModelProfileId::generate();
     profile->display_name = "Mira Memory Chat";
@@ -552,7 +659,7 @@ void run_dialog(kairo::Executor &executor, MiraRuntime &runtime,
     ModelGateway gateway(executor, router, nullptr, PriceTable{});
     gateway.register_provider(provider);
     chat(executor, runtime, coordinator, service, index, gateway, *profile, principal, events,
-         runtime_id, inspect_path);
+         runtime_id, inspect_path, speaker);
 }
 
 void run(kairo::Executor &executor, const std::filesystem::path &root, bool start_new,
@@ -568,6 +675,11 @@ void run(kairo::Executor &executor, const std::filesystem::path &root, bool star
     options.path = root / "memory.db";
     auto memory = std::shared_ptr<SqliteMemoryStore>{
         take(SqliteMemoryStore::open(executor, options), "open memory database")};
+    SqliteSocialDirectoryOptions social_options;
+    social_options.path = root / "social.db";
+    auto directory = take(SqliteSocialDirectory::open(executor, social_options, memory),
+                          "open social directory");
+    SpeakerPreferences speaker(*directory, *memory, principal);
     auto checkpoints = std::shared_ptr<SqliteCheckpointStore>{
         take(SqliteCheckpointStore::open(executor, {.path = root / "checkpoints.db"}),
              "open checkpoints")};
@@ -579,7 +691,6 @@ void run(kairo::Executor &executor, const std::filesystem::path &root, bool star
     memory_config.conversation_index = index;
     memory_config.durable_record_pages = true;
     memory_config.recall_groups = {
-        {{MemoryKind::Preference}, 4, 4096, true},
         {{MemoryKind::Episode}, 4, 4096},
         {{MemoryKind::EnvironmentFact}, 4, 4096},
     };
@@ -613,12 +724,14 @@ void run(kairo::Executor &executor, const std::filesystem::path &root, bool star
         if (forget_session)
             forget_session_memory(executor, runtime, coordinator, *service, principal, session,
                                   forget_session->operation);
-        else if (forget_key)
+        else if (forget_key) {
+            if (const auto field = social_preference_field(*forget_key))
+                executor.submit_auto([&] { speaker.erase_field(*field); }).get();
             forget_preference(executor, runtime, coordinator, *service, principal, session,
                               *forget_key);
-        else
+        } else
             run_dialog(executor, runtime, coordinator, *service, *index, principal, events,
-                       runtime_id, inspect_path);
+                       runtime_id, inspect_path, speaker);
     } catch (...) {
         error = std::current_exception();
     }
@@ -629,12 +742,14 @@ void run(kairo::Executor &executor, const std::filesystem::path &root, bool star
     const auto finished = runtime.finish_shutdown();
     const auto closed_index = index->close();
     const auto closed_checkpoints = checkpoints->close();
+    const auto closed_social = directory->close();
     const auto closed_memory = memory->close();
     take(closed_coordinator, "close coordinator");
     take(closed_service, "close memory agent");
     require(shutdown_settled && finished.clean, "runtime shutdown did not finish");
     take(closed_index, "close conversation index");
     take(closed_checkpoints, "close checkpoint database");
+    take(closed_social, "close social directory");
     take(closed_memory, "close memory database");
     if (error)
         std::rethrow_exception(error);

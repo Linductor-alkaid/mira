@@ -305,10 +305,11 @@ continuation_source 返回有界状态报告；父 Loop 拟结束时在自身受
 
 ## Mira 的自主偏好写入（DEC-266）
 
-默认对话路径先从已接纳发言准备范围、来源和版本明确的候选。Mira 在当前轮次自主选择
-候选，成功答复后由宿主执行原存储事务。已写入的 User 偏好以带归属的参考进入后续获准请求。
-选择保存或使用这些证据属于 Mira 的决策。宿主保持身份、范围授权与显式数据擦除入口。
-见 [DEC-266](../decisions/DEC-266-autonomous-agent-decisions.md)。
+Mira 自主决定是否保留和使用当前发言中的偏好。[DEC-266](../decisions/DEC-266-autonomous-agent-decisions.md)
+定义选择和正常结算的触发。按 [DEC-267](../decisions/DEC-267-admit-host-dialog-preference-evidence.md)，
+外部偏好归入从受信消息信源解析出的发言者社交画像。普通对话用精确对象和字段召回，
+Gateway 只把它作为可选上下文。Mira 按当前社交情境、自身目标和承诺决定如何回应。
+既有 User 记录继续支持数据管理，自动召回不会将它们分派给社交对象。
 
 ## 兼容宿主管理接口的显式确认边界（DEC-109）
 

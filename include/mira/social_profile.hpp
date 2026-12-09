@@ -5,6 +5,18 @@
 
 namespace mira {
 
+// DEC-267: an excerpt from the current speaker's own message. The host
+// supplies the authenticated speaker independently of the message body.
+struct SocialPreferenceEvidence final {
+    std::string field;
+    std::string value;
+};
+
+[[nodiscard]] std::optional<std::string_view>
+social_preference_field(std::string_view legacy_key) noexcept;
+[[nodiscard]] std::optional<SocialPreferenceEvidence>
+extract_social_preference(std::string_view message);
+
 // These helpers consume an identity and source event already authorized by
 // the host. They do not resolve aliases, grant access, or verify event origin.
 [[nodiscard]] Result<MemoryScope> social_object_scope(const SocialObjectKey &key);

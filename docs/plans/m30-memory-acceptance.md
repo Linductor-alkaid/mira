@@ -193,7 +193,7 @@ M30-05 和 M30-38 继续由 Mira Maintainers 与 Mirage 集成者负责。目标
 
 <a id="memory-chat-autonomous-preferences"></a>
 
-### 2026-12-09 Mira 自主选择跨会话偏好
+### 2026-12-09 Mira 自主选择跨会话偏好（原 User 路径）
 
 | 事件来源与触发 | 执行入口和数据流 | 消费方和可观察结果 |
 | --- | --- | --- |
@@ -211,8 +211,23 @@ M30-05 和 M30-38 继续由 Mira Maintainers 与 Mirage 集成者负责。目标
 当前版本，模型用中文回答三角形定义。早期模型调用在等待响应头时超时，CLI 将单次模型请求
 及首字节预算设为 60 秒，有准备偏好证据的整轮预算设为 90 秒，复跑通过。
 
-Mirage 的默认对话接线由 Mira Maintainers 与 Mirage 集成者负责。接通产品输入与受信轮次，
-向模型提供选择能力，并在正式依赖版本及持久目录上补跑保存、纠正、跳过和重启召回。
+Mirage 的隔离服务验证见[普通对话自主偏好联验](#mirage-autonomous-preferences)。
+
+<a id="memory-chat-speaker-preferences"></a>
+
+### 2026-12-09 CLI 发言者偏好社交画像
+
+| 事件来源与触发 | 执行入口和数据流 | 消费方和可观察结果 |
+| --- | --- | --- |
+| 本地受信入口收到当前账号的普通偏好自述或带支持字段的纠正 | `extract_social_preference` 从当前原文提取候选。`ConversationLoop` 让 Mira 自主选择 `retain_preference`。答复成功后 Kairo 作业追加原文事件、通过 `index_message` 解析发言者，并经配对的 SQLite 存储保留 `SelfReported` 断言 | 诊断报告 `decision=agent` 和写入计数。跳过和失败轮次不写画像。偏好更新追加带新证据的断言 |
+| 同一账号开始新会话或重启 CLI | Social Directory 按账号映射和字段选出最新自述，Gateway 按 `RetrievedMemory` 准入 `use=advisory` | 实际模型请求只携带当前发言者的当期偏好。`memory-use` 记录准入的记录和版本。当轮输入独立进入请求 |
+| 当前本地操作者运行 `--forget-preference KEY` | 按账号和键逐条发出精确范围与版本的擦除请求 | 报告对应记录状态。对方账号和独立会话历史按各自契约管理 |
+
+Linux Debug 233/233 通过。回环模型进程测试核对两个账号的不同画像、同账号跨会话和重启、
+纠正、跳过、失败轮次、字段擦除、Gateway 实际请求及 Episode 回归。HTTPS `gpt-6.1-sol`
+自主保留德语偏好。新进程的新会话携带这项画像，同时 Mira 按当轮请求用中文回答三角形定义。
+Mira 随后自主保留改用中文的自述。再次重启只准入新断言，模型用中文回答质数定义。
+首次纠正遇到响应头超时，独立轮次复跑通过。
 
 <a id="memory-chat-older-history-recall"></a>
 
@@ -326,8 +341,39 @@ Mira Linux Debug 通过 233/233，其中 M30 43 项。Mirage `runtime_service_te
 Mirage 服务回归及环境准备、清理测试通过 3/3。原事件按事件库的保留策略管理。
 
 Mirage 日常检出包含其他宿主改动。本次配套补丁已核对可应用于该检出，尚待 Mira Maintainers
-与 Mirage 集成者合并产品接线和更新依赖锁。在该构建上继续复验跨会话 User 偏好、实际环境任务，
+与 Mirage 集成者合并产品接线和更新依赖锁。在该构建上继续复验发言者社交画像、实际环境任务，
 并补跑 Windows/MSVC 和 Android/NDK。M30-09 的通用同范围再接纳保持进行中。
+
+<a id="mirage-autonomous-preferences"></a>
+
+### 2026-12-09 Mirage 普通对话自主偏好联验（原 User 路径）
+
+在 Mirage `f83a647` 及本机宿主快照的隔离 Linux Release 构建中验证了原 User 范围方案。
+使用独立状态目录、Unix socket 和 HTTPS 模型 `gpt-6.1-sol`。
+
+| 事件来源与触发 | 执行入口和数据流 | 消费方和可观察结果 |
+| --- | --- | --- |
+| 普通对话成功结算，当前主体自述偏好 | Mirage driver 将产品轮次 ID 和已接纳原文交给 `prepare_host_preference_intent`。存在候选时，原模型配置经 Gateway 发起一次有界记忆判断。`retain` 由现有偏好事务写入 SQLite User scope | 自述 `I prefer to communicate in German.` 触发自主保存。日志报告 `decision=agent`、记录 ID 和版本 1。回环模型对限于当前轮次的候选返回 `skip`，SQLite 保留原记录 |
+| 同主体在另一会话自述从 German 改为 Chinese | Mira 将候选绑定到原记录和版本。模型选择 `retain` 后由原事务提交纠正 | SQLite 中原记录为 `superseded`，当前记录指向原记录，验证等级为 `unverified` |
+| 新会话发来普通问题，包括服务正常重启后 | Memory Agent Recall 读取当前 User scope，Gateway 将候选作为参考装入请求。产品轮次记录保留实际准入条数 | 两个新会话均准入 1 条偏好。真实模型在重启后的新会话回答 `Chinese`。回环验收还核对请求正文只有当前偏好 |
+
+早期真实模型尝试遇到上游响应阶段超时。使用独立轮次重跑后完成本节验证。Mira Linux Debug
+233/233 通过，Mirage `runtime_service_test` 及配套环境测试 3/3 通过。Mira Maintainers 与
+Mirage 集成者负责合并已核对可应用的补丁及更新依赖锁。在该版本上补跑原生界面、真实设备任务
+及其他类型化记忆来源。
+
+<a id="mirage-speaker-preferences"></a>
+
+### 2026-12-09 Mirage 本地普通对话的社交画像
+
+Mirage `f83a647` 及本机宿主快照的隔离 Linux Release 服务使用同用户 IPC 入口和独立状态目录。
+普通对话成功结算后，原模型配置对来源明确的候选返回 `retain` 或 `skip`，选中的原文提交给
+配对的 Social Directory 和 SQLite 记忆存储。服务取当前受信入口账号的最新字段，通过 Gateway
+提供可选上下文。Agent 任务路径读取 Session Episode。回环模型核对普通对话的实际请求正文，
+验证跨会话更新、主动略过及重启后只准入最新自述。`runtime_service_test` 与配套环境检查 3/3
+通过。HTTPS `gpt-6.1-sol` 自主保留德语自述和之后的中文自述。重启后的新会话只准入一条画像，
+模型回答 `Chinese`。Mirage Maintainers 负责合并宿主补丁及更新依赖锁。正式构建的原生界面、
+实际设备任务和其他消息入口待验收。
 
 ### 2026-11-25 计划与证据复核
 

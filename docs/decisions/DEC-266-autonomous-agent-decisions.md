@@ -18,3 +18,5 @@ Unverified。首次写入、版本化纠正和同值不变沿用既有 consolida
 不建立持久提案。跨会话回忆仍经 Recall 与 Gateway 准入，采用 DEC-185 的可选参考语义。
 
 本决策更新 DEC-109 在默认对话路径的适用范围。显式宿主数据管理调用继续使用原控制契约。
+
+[DEC-267](DEC-267-admit-host-dialog-preference-evidence.md) 更新了默认对话偏好的存储归属和召回。
