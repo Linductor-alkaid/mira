@@ -138,56 +138,34 @@ MemoryAgentResult await_memory(InteractionCoordinator &coordinator,
     return result;
 }
 
-void review_preference(kairo::Executor &executor, InteractionCoordinator &coordinator,
-                       MemoryAgentService &memory, const PrincipalContext &principal,
-                       const InputDisposition &input, const std::string &message,
-                       const OperationContext &context) {
-    const auto intent = take(executor
-                                 .submit_auto([&] {
-                                     return coordinator.prepare_memory_intent(
-                                         principal, input.ingress_id, message, context);
-                                 })
-                                 .get(),
-                             "prepare memory intent");
-    if (!intent || !std::holds_alternative<PreferenceIntentRequest>(*intent))
-        return;
-    const auto proposal =
-        take(executor
-                 .submit_auto([&] {
-                     return coordinator.submit_preference_intent(
-                         principal, std::get<PreferenceIntentRequest>(*intent), context);
-                 })
-                 .get(),
-             "submit preference");
-    if (proposal.state == PreferenceProposalState::NoChange) {
-        std::cerr << "preference unchanged\n";
-        return;
-    }
-    if (proposal.previous)
-        std::cout << "Replace preference " << proposal.previous->statement << " (version "
-                  << proposal.previous->version << ") with " << proposal.statement;
-    else
-        std::cout << "Save preference " << proposal.statement;
-    std::cout << "? [y/N] " << std::flush;
-    std::string reply;
-    const bool approve = std::getline(std::cin, reply) && reply == "y";
-    auto review_context = context;
-    review_context.deadline = std::chrono::steady_clock::now() + 30s;
-    const auto reviewed =
-        take(executor
-                 .submit_auto([&] {
-                     return memory.decide_preference(principal, proposal.id, proposal.digest,
-                                                     approve ? ConfirmationDecision::Approve
-                                                             : ConfirmationDecision::Reject,
-                                                     review_context);
-                 })
-                 .get(),
-             "decide preference");
-    if (reviewed.applied)
-        std::cerr << "preference record=" << reviewed.applied->record.to_string()
-                  << " version=" << reviewed.applied->new_version << '\n';
-    else if (reviewed.state == PreferenceProposalState::Rejected)
-        std::cerr << "preference rejected\n";
+BuiltinToolRegistration retain_preference(bool &selected) {
+    BuiltinToolSpec spec;
+    spec.wire_name = "retain_preference";
+    spec.description = "If you decide the current user's stated preference is worth retaining "
+                       "for future conversations, select the grounded save or correction. "
+                       "User requests are evidence for your judgment. A temporary request or an "
+                       "uncertain preference can be left unsaved. Reply normally after choosing.";
+    spec.has_side_effects = true;
+    spec.parameters_schema = {JsonValue::Object{
+        {"type", "object"}, {"properties", JsonValue::Object{}}, {"additionalProperties", false}}};
+    return {std::move(spec),
+            [&selected](const JsonValue &, const OperationContext &) -> Result<JsonValue> {
+                selected = true;
+                return JsonValue{JsonValue::Object{{"status", "selected_for_settlement"}}};
+            }};
+}
+
+Result<PreferenceProposal> apply_selected_preference(InteractionCoordinator &coordinator,
+                                                     MemoryAgentService &memory,
+                                                     const PrincipalContext &principal,
+                                                     PreferenceIntentRequest intent,
+                                                     const OperationContext &context) {
+    auto proposal = coordinator.submit_preference_intent(principal, std::move(intent), context);
+    if (!proposal || proposal.value().state == PreferenceProposalState::NoChange)
+        return proposal;
+    // The model selected this input evidence. The host commits its frozen mutation.
+    return memory.decide_preference(principal, proposal.value().id, proposal.value().digest,
+                                    ConfirmationDecision::Approve, context);
 }
 
 SessionSequence advance_conversation(SqliteConversationIndex &index, const IEventStore &events,
@@ -393,15 +371,17 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
         const auto task = *input.task_id;
         const auto snapshot = take(runtime.task_snapshot(task), "read task");
         std::optional<EventId> file_observation;
-        ConversationLoop loop(gateway);
+        ConversationLoopConfig loop_config;
+        loop_config.model_call_deadline = 60s;
+        ConversationLoop loop(gateway, loop_config);
+        auto registry = std::make_shared<BuiltinToolRegistry>();
         if (inspect_path) {
-            auto registry = std::make_shared<BuiltinToolRegistry>();
             auto tool = memory_chat_file::inspect_file(*inspect_path, runtime, snapshot, principal,
                                                        events, runtime_id, file_observation);
             take(registry->register_tool(std::move(tool.spec), std::move(tool.handler)),
                  "register file inspection tool");
-            loop.set_tool_registry(std::move(registry));
         }
+        loop.set_tool_registry(registry);
         loop.set_event_store(events, runtime_id, session);
         take(coordinator.register_sink(task, std::make_shared<ConversationLoopInputSink>(loop)),
              "register conversation sink");
@@ -411,6 +391,23 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
         context.session = session;
         context.task_epoch = snapshot.epoch;
         context.deadline = std::chrono::steady_clock::now() + 30s;
+        auto intent = executor
+                          .submit_auto([&] {
+                              return coordinator.prepare_memory_intent(principal, input.ingress_id,
+                                                                       message, context);
+                          })
+                          .get();
+        bool retain_selected = false;
+        auto *preference = intent && intent.value()
+                               ? std::get_if<PreferenceIntentRequest>(&*intent.value())
+                               : nullptr;
+        if (!intent)
+            std::cerr << "preference evidence unavailable: " << intent.error().safe_message << '\n';
+        if (preference) {
+            auto tool = retain_preference(retain_selected);
+            take(registry->register_tool(std::move(tool.spec), std::move(tool.handler)),
+                 "register preference selection tool");
+        }
         auto history = executor
                            .submit_auto([&] {
                                (void)advance_conversation(index, *events, principal, context);
@@ -430,7 +427,8 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
                                                 history.end());
                 return supplied;
             });
-        context.deadline = std::chrono::steady_clock::now() + 30s;
+        // A preference choice can take a tool round followed by a separate reply.
+        context.deadline = std::chrono::steady_clock::now() + (preference ? 90s : 30s);
         const AgentLoopSpec spec{task, session, snapshot.epoch, "Answer the user message.",
                                  profile.id};
         const auto result =
@@ -465,8 +463,23 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
                           << '\n';
         }
         memory_uses.clear();
-        if (terminal == TaskState::Completed)
-            review_preference(executor, coordinator, memory, principal, input, message, context);
+        if (terminal == TaskState::Completed && preference && retain_selected) {
+            const auto retained =
+                executor
+                    .submit_auto([&] {
+                        return apply_selected_preference(coordinator, memory, principal,
+                                                         std::move(*preference), context);
+                    })
+                    .get();
+            if (!retained)
+                std::cerr << "preference write failed: " << retained.error().safe_message << '\n';
+            else if (retained.value().applied)
+                std::cerr << "preference record=" << retained.value().applied->record.to_string()
+                          << " version=" << retained.value().applied->new_version
+                          << " decision=agent\n";
+            else
+                std::cerr << "preference unchanged decision=agent\n";
+        }
         take(coordinator.unregister_sink(task), "unregister conversation sink");
         settle_task(runtime, task, terminal);
         take(coordinator.record_settlement(input.input_id, terminal), "record settlement");
@@ -509,9 +522,9 @@ void run_dialog(kairo::Executor &executor, MiraRuntime &runtime,
     profile->model_selector = setting("MIRA_MEMORY_MODEL");
     profile->credential = SecretRef{"memory-chat-key"};
     profile->capabilities.text = {true, CapabilityEvidence::Configured, "host configured"};
-    if (inspect_path)
-        profile->capabilities.function_tools = {true, CapabilityEvidence::Configured,
-                                                "host configured"};
+    profile->capabilities.function_tools = {true, CapabilityEvidence::Configured,
+                                            "host configured"};
+    profile->deadlines.first_byte = 60s;
     profile->default_data_policy.store = false;
     profile->max_redirects = 0;
     auto key = setting("MIRA_MEMORY_API_KEY");

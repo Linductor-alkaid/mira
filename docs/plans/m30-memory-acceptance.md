@@ -169,6 +169,8 @@ M30-38 继续由 Mira Maintainers 和 Mirage 集成者负责目标宿主复验�
 
 ### 2026-12-08 命令行宿主偏好纠正和精确擦除
 
+本节记录 DEC-266 前的验证。[当前默认对话路径](#memory-chat-autonomous-preferences)使用 Mira 的自主选择。
+
 在 Linux Debug 上用 [`mira_memory_chat`](../api/durable-memory-host.md#运行命令行记忆宿主)
 和 HTTPS 模型 `gpt-6.1-sol` 联验。先保存 `answer.language=German`，批准纠正为 `Chinese`，
 再拒绝改为 `Spanish`。用 `--new-session` 询问三角形的定义，并请模型遵循已保存的语言偏好。
@@ -185,9 +187,32 @@ M30-38 继续由 Mira Maintainers 和 Mirage 集成者负责目标宿主复验�
 SQLite 替代关系、记录删除和再次擦除的 `not-found` 回执。Linux Debug 全量通过 233/233，
 其中含 43 项 M30 测试。文档、架构、平台边界和格式检查通过。
 
-M30-05 和 M30-38 继续由 Mira Maintainers 与 Mirage 集成者负责。目标宿主接通默认对话、确认
-与数据管理入口后，在其持久目录复验本节用例并执行实际设备任务。整 Session 擦除与旧范围阻断
+M30-05 和 M30-38 继续由 Mira Maintainers 与 Mirage 集成者负责。目标宿主按 DEC-266 接通
+默认对话与数据管理入口后，在其持久目录复验自主偏好和擦除并执行实际设备任务。整 Session 擦除与旧范围阻断
 见下方验收记录。M30-09 的同范围新输入接纳仍需实现和验收。
+
+<a id="memory-chat-autonomous-preferences"></a>
+
+### 2026-12-09 Mira 自主选择跨会话偏好
+
+| 事件来源与触发 | 执行入口和数据流 | 消费方和可观察结果 |
+| --- | --- | --- |
+| 当前对话收到普通偏好自述或纠正，证据解析成功 | `prepare_memory_intent` 绑定原输入、当前主体和目标版本。`ConversationLoop` 提供空参数 `retain_preference` 工具。模型可调用工具选择该证据 | 模型收到待结算的选择回执。未调用时直接答复，SQLite 保留原状态 |
+| 模型选择该证据且对话成功答复 | Kairo 作业通过 `submit_preference_intent` 和原偏好事务写入当前主体的 User scope | CLI 报告 `decision=agent`、记录 ID 和版本。纠正将旧值转为 `superseded`，同值保留版本。对话失败时终止写入 |
+| 同主体在新进程开启新会话并提出普通问题 | Recall 读取当前 User 偏好，Gateway 将当前版本作为参考装入获准模型请求 | `memory-use` 回执列出实际准入的记录 ID 和版本。跨主体请求无法取得该偏好 |
+
+回环 HTTP 进程测试检查自主保存、纠正、主动跳过、选择后答复失败、同值、跨进程与跨会话
+准入、身份隔离及精确擦除。记录级验证仍为 `unverified`。Linux Debug 233/233 通过，
+含 43 项 M30 测试。格式、文档、SBOM、平台边界和架构检查通过。
+
+使用 HTTPS `gpt-6.1-sol` 和独立临时目录。模型从自述 `I prefer to communicate in German.`
+选择保存偏好。用 `--new-session` 重启后，`memory-use` 报告原记录的版本 1。模型随后自主
+选择将偏好纠正为 `Chinese`，SQLite 记录替代关系。再次开启新进程和新会话，Gateway 只准入
+当前版本，模型用中文回答三角形定义。早期模型调用在等待响应头时超时，CLI 将单次模型请求
+及首字节预算设为 60 秒，有准备偏好证据的整轮预算设为 90 秒，复跑通过。
+
+Mirage 的默认对话接线由 Mira Maintainers 与 Mirage 集成者负责。接通产品输入与受信轮次，
+向模型提供选择能力，并在正式依赖版本及持久目录上补跑保存、纠正、跳过和重启召回。
 
 <a id="memory-chat-older-history-recall"></a>
 

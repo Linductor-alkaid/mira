@@ -1,8 +1,8 @@
 # 受管记忆代理与请求准入设计
 
 > 状态：Active
-> 版本：1.2
-> 更新日期：2026-11-30
+> 版本：1.3
+> 更新日期：2026-12-09
 > 负责人：Mira Maintainers
 > 决策：[DEC-101](../decisions/DEC-101-memory-agent-context-admission.md)、
 > [DEC-107](../decisions/DEC-107-interaction-memory-lifecycle.md)、
@@ -303,7 +303,14 @@ continuation_source 返回有界状态报告；父 Loop 拟结束时在自身受
 均不能读取价值信号。见 [DEC-210](../decisions/DEC-210-authorized-memory-value-reading.md)。
 目标平台、真实模型语义质量、长期资源增长与同 scope 删除后重新接纳仍需后续验证。
 
-## 长期偏好的显式确认边界（DEC-109）
+## Mira 的自主偏好写入（DEC-266）
+
+默认对话路径先从已接纳发言准备范围、来源和版本明确的候选。Mira 在当前轮次自主选择
+候选，成功答复后由宿主执行原存储事务。已写入的 User 偏好以带归属的参考进入后续获准请求。
+选择保存或使用这些证据属于 Mira 的决策。宿主保持身份、范围授权与显式数据擦除入口。
+见 [DEC-266](../decisions/DEC-266-autonomous-agent-decisions.md)。
+
+## 兼容宿主管理接口的显式确认边界（DEC-109）
 
 已认证的宿主可以经协调层提交显式偏好意图。记住拒绝替换已有不同值，纠正须与当前
 记录和版本一致。显式意图复核绑定范围和管理授权；同值提案保留原有出处及版本。已有

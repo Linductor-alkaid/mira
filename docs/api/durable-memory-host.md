@@ -91,15 +91,17 @@ MIRA_MEMORY_CA_FILE='/etc/ssl/certs/ca-certificates.crt' \
 限制，Gateway 按原始发言顺序和角色插入当前消息之前。启动时加 `--new-session` 切换到新会话。
 从旧版示例升级时，首次运行会建立当前会话，已有 User 偏好继续可被召回。
 
-输入 `请记住偏好：answer.language=中文` 后，对保存提示输入 `y`。用 `--new-session`
-重启，再输入 `What is 6 times 7? Explain briefly.` 可以验证新会话对 User 偏好的使用。
-自动生成的 Episode 留在来源 Session。终答在标准输出。标准错误记录 `conversation-index`
-的会话水位、`memory-record` 的写入计数、`memory-use` 的请求 ID 与实际准入的记忆版本。
-见 [DEC-261](../decisions/DEC-261-run-persistent-memory-chat.md) 和
-[DEC-262](../decisions/DEC-262-reopen-owned-conversation-sessions.md)。
+配置支持函数工具调用的模型。输入 `我更喜欢用中文交流。` 时，宿主从当前输入准备偏好证据，
+模型可以选择调用 `retain_preference`。工具只接受空参数，选中的证据在本轮成功答复后提交。
+输入 `请纠正偏好：answer.language=英文` 可提供纠正证据，是否替换也由模型决定。
+使用 `--new-session` 重启后发送普通问题，当前偏好经 Gateway 作为可选参考进入模型请求。
 
-输入 `请纠正偏好：answer.language=英文`，宿主会显示当前值、原版本和拟替换值。输入 `y`
-批准替换。拒绝会保留当前记录。新会话只召回获准的当前记录，以 `memory-use` 回执核对记录 ID 和版本。
+自动生成的 Episode 留在来源 Session。终答在标准输出。标准错误中的 `decision=agent` 标记
+Mira 选中的偏好写入，`memory-use` 列出实际准入的记录和版本，`conversation-index` 和
+`memory-record` 分别报告会话索引水位和写入计数。
+见 [DEC-261](../decisions/DEC-261-run-persistent-memory-chat.md)、
+[DEC-262](../decisions/DEC-262-reopen-owned-conversation-sessions.md) 和
+[DEC-266](../decisions/DEC-266-autonomous-agent-decisions.md)。
 
 在同一独占目录执行以下命令可擦除该键的当前 User 偏好记录。命令使用本地宿主归属和当前授权，
 可在无模型配置时运行。
@@ -1482,7 +1484,7 @@ ctest --test-dir build/debug -R '^mira_stateful_consumer(_restart)?_test$' --out
 
 1. 原始聊天输入先写事件；机器人说过的话不是自动 Verified 的事实。
 2. 记忆提取只产候选，走既有 consolidation/promotion；模型提案为 Unverified，
-   Preference 走持久提案与显式审批。
+   兼容的宿主管理入口使用 Preference 持久提案与显式审批。默认对话写入按 DEC-266 由 Mira 选择。
 3. 召回先做授权 scope 选择，再检索，作为 ContextItem 候选交 Layer 0。不要把全部
    event/record 文本拼到 system prompt，也不要让记忆服务自行决定最终准入。
 

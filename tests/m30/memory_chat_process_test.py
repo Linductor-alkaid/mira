@@ -15,19 +15,39 @@ from wsgiref.simple_server import make_server
 
 def main(binary):
     requests = []
+    save_input = '我喜欢简洁的回答。'
+    correction_input = 'Please correct preference answer.style=详细'
+    skip_input = '纠正偏好：answer.style=幽默'
+    unchanged_input = '纠正偏好：answer.style=详细'
+    interrupted_input = 'I prefer to communicate in Spanish.'
+    select_inputs = {save_input, correction_input, unchanged_input, interrupted_input}
 
     def model(environ, start_response):
         body = json.loads(environ['wsgi.input'].read(int(environ['CONTENT_LENGTH'])))
         requests.append((environ['PATH_INFO'], body))
         message = {'role': 'assistant', 'content': 'Fixture answer.'}
         finish = 'stop'
-        if body.get('tools') and not any(item['role'] == 'tool' for item in body['messages']):
-            assert [tool['function']['name'] for tool in body['tools']] == ['inspect_file_size']
-            message = {'role': 'assistant', 'content': None, 'tool_calls': [{
-                'id': 'call-fixture', 'type': 'function',
-                'function': {'name': 'inspect_file_size', 'arguments': '{}'},
-            }]}
-            finish = 'tool_calls'
+        prefix = 'Request: Answer the user message.\n'
+        user = next((item['content'][len(prefix):] for item in reversed(body['messages'])
+                     if item['role'] == 'user' and item['content'].startswith(prefix)), '')
+        if not any(item['role'] == 'tool' for item in body['messages']):
+            tool_names = {tool['function']['name'] for tool in body.get('tools', [])}
+            if user in select_inputs or user == skip_input:
+                assert 'retain_preference' in tool_names, body
+            tool = None
+            if user in select_inputs:
+                tool = 'retain_preference'
+            elif 'inspect_file_size' in tool_names:
+                tool = 'inspect_file_size'
+            if tool:
+                message = {'role': 'assistant', 'content': None, 'tool_calls': [{
+                    'id': 'call-fixture', 'type': 'function',
+                    'function': {'name': tool, 'arguments': '{}'},
+                }]}
+                finish = 'tool_calls'
+        elif user == interrupted_input:
+            message = {'role': 'assistant', 'content': None}
+            finish = 'content_filter'
         response = json.dumps({
             'id': 'chatcmpl-fixture',
             'object': 'chat.completion',
@@ -48,7 +68,7 @@ def main(binary):
         data_root.mkdir()
 
         def chat(directory, message, new_session=False, file=None, expect_failure=False,
-                 expect_model=True):
+                 expect_model=True, expect_selection=False):
             args = [binary, str(directory)]
             if new_session:
                 args.append('--new-session')
@@ -79,16 +99,20 @@ def main(binary):
                 if not expect_model:
                     assert len(requests) == request_count, 'request reached the model'
                     return stdout, stderr, []
-                assert len(requests) == request_count + (2 if file is not None else 1), requests
+                expected_requests = 2 if file is not None or expect_selection else 1
+                assert len(requests) == request_count + expected_requests, (stderr, requests[request_count:])
                 assert requests[-1][0] == '/v1/chat/completions', requests
                 return stdout, stderr, requests[-1][1]['messages']
 
         _, first, first_request = chat(data_root, 'The task label is Juniper-421.\n')
         assert any('Juniper-421' in message['content'] for message in first_request)
-        _, saved, save_request = chat(data_root, '请记住偏好：answer.style=简洁\ny\n')
+        saved_answer, saved, save_request = chat(data_root, save_input + '\n', expect_selection=True)
+        assert saved_answer.strip() == 'Fixture answer.' and 'decision=agent' in saved, (saved_answer, saved)
+        assert any(item['role'] == 'tool' and 'selected_for_settlement' in item['content']
+                   for item in save_request), save_request
         user_turns = [message['content'] for message in save_request if message['role'] == 'user']
         assistant_turns = [message['content'] for message in save_request if message['role'] == 'assistant']
-        assert 'Juniper-421' in user_turns[0] and '请记住偏好：answer.style=简洁' in user_turns[1], save_request
+        assert 'Juniper-421' in user_turns[0] and save_input in user_turns[1], save_request
         assert any('Fixture answer.' in turn for turn in assistant_turns), save_request
         assert first.split('conversation-index session=')[1].split()[0] == saved.split(
             'conversation-index session=')[1].split()[0], (first, saved)
@@ -112,17 +136,18 @@ def main(binary):
                        for _, event, statement in episodes), episodes
             assert db.execute('''SELECT request_id FROM memory_use_requests
                 WHERE record_id = ? AND version = ?''', preference.groups()).fetchall() == [(use[1],)]
-        corrected_prompt, corrected, _ = chat(
-            data_root, 'Please correct preference answer.style=详细\ny\n')
+        correction_answer, corrected, _ = chat(data_root, correction_input + '\n', expect_selection=True)
         current = re.search(r'preference record=([0-9a-f]+) version=(\d+)', corrected)
-        assert current, corrected
+        assert current and 'decision=agent' in corrected, corrected
         assert current[1] != preference[1] and current[2] == '1', corrected
-        assert f'Replace preference answer.style=简洁 (version {preference[2]}) with answer.style=详细' \
-            in corrected_prompt, corrected_prompt
-        _, rejected, _ = chat(data_root, '纠正偏好：answer.style=幽默\nn\n')
-        assert 'preference rejected' in rejected and 'preference record=' not in rejected, rejected
-        _, unchanged, _ = chat(data_root, '纠正偏好：answer.style=详细\n')
-        assert 'preference unchanged' in unchanged, unchanged
+        assert correction_answer.strip() == 'Fixture answer.', correction_answer
+        _, skipped, _ = chat(data_root, skip_input + '\n')
+        assert 'decision=agent' not in skipped and 'preference record=' not in skipped, skipped
+        _, unchanged, _ = chat(data_root, unchanged_input + '\n', expect_selection=True)
+        assert 'preference unchanged decision=agent' in unchanged, unchanged
+        _, interrupted, _ = chat(data_root, interrupted_input + '\n',
+                                 expect_failure=True, expect_selection=True)
+        assert 'decision=agent' not in interrupted, interrupted
         _, current_recall, current_messages = chat(
             data_root, 'What is the next step?\n', new_session=True)
         current_request = json.dumps(current_messages, ensure_ascii=False)
@@ -136,8 +161,9 @@ def main(binary):
         with sqlite3.connect(data_root / 'memory.db') as db:
             assert db.execute('SELECT status FROM memory_records WHERE id = ?',
                               (preference[1],)).fetchall() == [('superseded',)]
-            assert db.execute('SELECT supersedes, version FROM memory_records WHERE id = ?',
-                              (current[1],)).fetchall() == [(preference[1], int(current[2]))]
+            assert db.execute('SELECT supersedes, version, verification FROM memory_records WHERE id = ?',
+                              (current[1],)).fetchall() == [(preference[1], int(current[2]), 'unverified')]
+            assert db.execute("SELECT count(*) FROM memory_records WHERE kind = 'preference'").fetchone() == (2,)
 
         identity_path = data_root / 'principal'
         original_identity = identity_path.read_text()
