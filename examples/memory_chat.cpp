@@ -674,9 +674,11 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
         std::optional<memory_chat_commitment::Selection> commitment;
         std::optional<ContextItem> pending_goals;
         if (goals) {
-            auto tool = memory_chat_commitment::select(commitment);
-            take(registry->register_tool(std::move(tool.spec), std::move(tool.handler)),
-                 "register commitment tool");
+            for (const bool recurring : {false, true}) {
+                auto tool = memory_chat_commitment::select(commitment, recurring);
+                take(registry->register_tool(std::move(tool.spec), std::move(tool.handler)),
+                     "register commitment tool");
+            }
             pending_goals = take(executor
                                      .submit_auto([&] {
                                          return memory_chat_commitment::recall(
@@ -803,9 +805,9 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
                                       })
                                       .get();
             if (recorded)
-                std::cerr << "commitment-record goal=" << recorded.value().record.key.id.to_string()
-                          << " source="
-                          << recorded.value().record.definition->source_event.to_string() << '\n';
+                std::cerr << "commitment-record " << (commitment->interval ? "plan=" : "goal=")
+                          << recorded.value().id.to_string()
+                          << " source=" << recorded.value().source.to_string() << '\n';
             else
                 std::cerr << "commitment-record rejected: " << recorded.error().safe_message
                           << '\n';
@@ -864,16 +866,23 @@ void serve_commitments(kairo::Executor &executor, MiraRuntime &runtime,
     CoordinatedGoalDispatchOptions options;
     options.scan_timeout = 60s;
     options.page_size = 1;
+    options.dispatch_recurring = true;
     options.start_task = [&](std::string_view title, const OperationContext &operation) {
         return memory_chat_dispatch::execute(runtime, gateway, profile, events, runtime_id, title,
                                              operation);
     };
-    options.find_completion_source = [events](const GoalDispatchKey &key,
-                                              const GoalDispatchSubmission &submission,
-                                              const OperationContext &operation) {
-        return memory_chat_dispatch::find_delivery(*events, key, submission, operation);
+    const auto find_delivery = [events](const auto &, const GoalDispatchSubmission &submission,
+                                        const OperationContext &) {
+        return memory_chat_dispatch::find_delivery(*events, submission);
     };
-    options.verify_completion_source = memory_chat_dispatch::verify_delivery;
+    const auto verify_delivery = [](const auto &receipt, const EventEnvelope &event,
+                                    const OperationContext &) {
+        return memory_chat_dispatch::verify_delivery(receipt.key.operation, event);
+    };
+    options.find_completion_source = find_delivery;
+    options.verify_completion_source = verify_delivery;
+    options.find_occurrence_completion_source = find_delivery;
+    options.verify_occurrence_completion_source = verify_delivery;
     auto recovery = std::make_shared<CoordinatedGoalAutomaticRecovery>();
     recovery->runtime = runtime_id;
     recovery->checkpoints = checkpoints;
@@ -899,7 +908,8 @@ void serve_commitments(kairo::Executor &executor, MiraRuntime &runtime,
     take(closed, "close commitment dispatch");
     std::cerr << "commitment-dispatch submitted=" << status.submitted
               << " started=" << status.started << " fulfilled=" << status.fulfilled
-              << " failures=" << status.failures << " continued=" << status.continued << '\n';
+              << " failures=" << status.failures << " continued=" << status.continued
+              << " completed-occurrences=" << status.completed_occurrences << '\n';
     if (status.last_error)
         take(Result<void>{*status.last_error}, "commitment dispatch");
 }
@@ -980,9 +990,9 @@ void run_dialog(kairo::Executor &executor, MiraRuntime &runtime,
                          executor, {.path = root / "goals.db"},
                          [owner](const GoalStoreAccess &access) {
                              return access.owner == owner &&
-                                    access.resource == GoalStoreResource::Goal &&
                                     (access.operation == GoalStoreOperation::Create ||
-                                     access.operation == GoalStoreOperation::List);
+                                     (access.resource == GoalStoreResource::Goal &&
+                                      access.operation == GoalStoreOperation::List));
                          }),
                      "open commitment store");
     }

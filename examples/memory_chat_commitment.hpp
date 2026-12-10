@@ -10,44 +10,57 @@ using namespace mira;
 struct Selection final {
     std::string quote;
     std::chrono::seconds delay;
+    std::optional<std::chrono::seconds> interval;
 };
 
-inline BuiltinToolRegistration select(std::optional<Selection> &selected) {
+inline BuiltinToolRegistration select(std::optional<Selection> &selected, bool recurring) {
     BuiltinToolSpec spec;
-    spec.wire_name = "retain_commitment";
-    spec.description = "If you independently take on a future follow-up with a definite time, "
-                       "select it for your pending goals. Supply the exact sentence you will "
-                       "say in your final reply, including the action and timing, and the delay "
-                       "in seconds after this reply settles. The host records it if your final "
-                       "reply matches. This tool records a pending goal only. You may decline "
-                       "or skip recording and reply normally.";
+    spec.wire_name = recurring ? "retain_recurring_commitment" : "retain_commitment";
+    spec.description = recurring
+                           ? "Select a follow-up you independently accept at fixed intervals. "
+                             "Set interval_seconds to the time between follow-ups. "
+                           : "Select a one-time follow-up you independently accept. ";
+    spec.description += "Supply the exact sentence you will say in your final reply, including "
+                        "the action and timing. Set after_seconds to the delay from settlement "
+                        "to the first follow-up. The host records your selection if your final "
+                        "reply matches. You may decline or skip recording.";
     spec.has_side_effects = true;
-    spec.parameters_schema = {JsonValue::Object{
-        {"type", "object"},
-        {"properties",
-         JsonValue::Object{
-             {"quote", JsonValue::Object{{"type", "string"}, {"minLength", 1}, {"maxLength", 512}}},
-             {"after_seconds",
-              JsonValue::Object{{"type", "integer"}, {"minimum", 1}, {"maximum", 31536000}}}}},
-        {"required", JsonValue::Array{"quote", "after_seconds"}},
-        {"additionalProperties", false}}};
+    const JsonValue seconds =
+        JsonValue::Object{{"type", "integer"}, {"minimum", 1}, {"maximum", 31536000}};
+    JsonValue::Object properties{
+        {"quote", JsonValue::Object{{"type", "string"}, {"minLength", 1}, {"maxLength", 512}}},
+        {"after_seconds", seconds}};
+    JsonValue::Array required{"quote", "after_seconds"};
+    if (recurring) {
+        properties.emplace_back("interval_seconds", seconds);
+        required.emplace_back("interval_seconds");
+    }
+    spec.parameters_schema = {JsonValue::Object{{"type", "object"},
+                                                {"properties", std::move(properties)},
+                                                {"required", std::move(required)},
+                                                {"additionalProperties", false}}};
     return {std::move(spec),
             [&selected](const JsonValue &args, const OperationContext &) -> Result<JsonValue> {
                 if (selected)
                     return JsonValue{JsonValue::Object{{"status", "already_selected"}}};
-                selected =
-                    Selection{*args.find("quote")->as_string(),
-                              std::chrono::seconds{*args.find("after_seconds")->as_integer()}};
+                selected = Selection{
+                    *args.find("quote")->as_string(),
+                    std::chrono::seconds{*args.find("after_seconds")->as_integer()}, std::nullopt};
+                if (const auto *interval = args.find("interval_seconds"))
+                    selected->interval = std::chrono::seconds{*interval->as_integer()};
                 return JsonValue{JsonValue::Object{{"status", "selected_for_settlement"}}};
             }};
 }
 
-inline Result<GoalCreationReceipt> record(SqliteGoalStore &goals, MiraRuntime &runtime,
-                                          IEventStore &events, const GoalCommitmentBinding &binding,
-                                          const TaskSnapshot &task,
-                                          const ConversationLoopResult &result,
-                                          const Selection &selection,
-                                          const OperationContext &operation) {
+struct Recorded final {
+    Id128 id;
+    EventId source;
+};
+
+inline Result<Recorded> record(SqliteGoalStore &goals, MiraRuntime &runtime, IEventStore &events,
+                               const GoalCommitmentBinding &binding, const TaskSnapshot &task,
+                               const ConversationLoopResult &result, const Selection &selection,
+                               const OperationContext &operation) {
     if (!result.settlement_receipt) {
         Error error;
         error.code = ErrorCode::DataLoss;
@@ -67,9 +80,22 @@ inline Result<GoalCreationReceipt> record(SqliteGoalStore &goals, MiraRuntime &r
     };
     const auto &receipt = *result.settlement_receipt;
     const auto now = std::chrono::time_point_cast<std::chrono::milliseconds>(Timestamp::now().wall);
-    return record_conversation_commitment(
-        goals, events, binding, {receipt.session_sequence, receipt.event_id},
-        {selection.quote, now + selection.delay, std::nullopt}, operation, authorize);
+    const GoalCommitmentSource source{receipt.session_sequence, receipt.event_id};
+    const auto first_at = now + selection.delay;
+    if (selection.interval) {
+        const auto plan = record_conversation_recurring_plan(
+            goals, events, binding, source, {selection.quote, first_at, *selection.interval},
+            operation, authorize);
+        if (!plan)
+            return plan.error();
+        return Recorded{plan.value().record.key.id, plan.value().record.definition->source_event};
+    }
+    const auto goal = record_conversation_commitment(goals, events, binding, source,
+                                                     {selection.quote, first_at, std::nullopt},
+                                                     operation, authorize);
+    if (!goal)
+        return goal.error();
+    return Recorded{goal.value().record.key.id, goal.value().record.definition->source_event};
 }
 
 inline Result<std::optional<ContextItem>> recall(SqliteGoalStore &goals, GoalOwner owner) {

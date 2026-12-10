@@ -456,6 +456,38 @@ stdout 输出数均无新增。Linux Debug 全量 233/233 通过，文档、格�
 若进程在写 stdout 与持久回执之间退出，CLI 保留目标的待兑现状态。Mira Maintainers
 在宿主具备可查询交付回执时补验该边界。Mirage 正式集成后的复跑由其宿主集成者跟踪。
 
+<a id="memory-chat-recurring-commitment"></a>
+
+### 2026-12-10 CLI 接纳并执行固定间隔承诺
+
+基线 `8226ab0`，分支 `feat/m30-memory-systems` 工作区，Linux x86_64 Debug，GCC 13.3。
+本增量覆盖 M30-38 和 M30-37 的固定间隔文本计划，见 [DEC-271](../decisions/DEC-271-cli-recurring-commitments.md)。
+
+| 事件来源与触发 | 执行入口和数据流 | 消费方和可观察结果 |
+| --- | --- | --- |
+| 普通对话中 Mira 选择 `retain_recurring_commitment`，终答包含选定原句且任务成功结算 | CLI 以当前 tenant/user 和 `ConversationSettled` 回执调用 `record_conversation_recurring_plan`，将终答来源、间隔和下次时间写入 `goals.db` | CLI 报告计划及来源事件 ID，无单次目标记录 |
+| 当前主体的计划达到预定时间 | `--serve-commitments` 由 Kairo 扫描计划，协调层为该次触发建立独立任务和派发绑定。配置的模型可选 `deliver_follow_up` | stdout 输出任务绑定和提醒文本。派发器验证持久交付回执后累计 `completed-occurrences`，下一次触发保留原定间隔 |
+
+```bash
+cmake --build build/debug -j 8 --target mira_memory_chat
+ctest --test-dir build/debug -j 10 --output-on-failure
+cmake --build build/debug --target format-check docs-check sbom-check platform-boundary-check architecture-check
+git diff --check
+```
+
+回环 HTTP 进程测试提交两秒后首次提醒、随后每六秒提醒的合成请求。两个独立常驻进程各交付一次，
+核对模型请求在到期后发出、交付操作 ID 不同、SQLite 触发记录和下次预定时间正确。请求测试也核对
+两种承诺工具的严格 schema。首次真实模型请求暴露可选参数与严格 schema 不兼容，已拆成独立工具。
+
+HTTPS 模型 `gpt-6.1-sol` 通过普通对话自主登记了每隔 60 秒提醒检查合成样例 `Elm-439` 的计划。
+关闭对话进程后启动常驻进程，stdout 收到含 `Elm-439` 的提醒，`completed-occurrences=1`。
+测试使用临时数据目录，结束后移除。Linux Debug 全量 **233/233** 通过。格式、文档、SBOM、
+平台边界和架构检查通过。日志见 `/tmp/mira-m30-recurring-cli-ctest.log` 与
+`/tmp/mira-m30-recurring-cli-live-closed.log`。
+
+普通对话中的跨会话重复计划召回和日历规则接线仍由 Mira Maintainers 跟踪。产品宿主复验由其
+集成者在目标版本接通到期派发后执行。
+
 <a id="memory-chat-session-erasure"></a>
 
 ### 2026-12-08 命令行宿主整会话记忆擦除

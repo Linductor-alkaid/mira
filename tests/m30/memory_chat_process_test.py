@@ -20,6 +20,7 @@ from wsgiref.simple_server import make_server
 def main(binary):
     requests = []
     due_requests = []
+    recurring_requests = []
     dispatch_to_interrupt = None
     save_input = '我喜欢简洁的回答。'
     correction_input = 'Please correct preference answer.style=详细'
@@ -39,12 +40,16 @@ def main(binary):
     restart_delivery = 'Reminder: file Birch-931.'
     due_unavailable = 'Could you review the sealed Orchid report in two seconds?'
     unavailable_quote = 'I will review the sealed Orchid report in two seconds.'
+    recurring_input = 'Remind me to check Elm-913 in two seconds and every six seconds.'
+    recurring_quote = 'I will remind you to check Elm-913 in two seconds and every six seconds after that.'
+    recurring_delivery = 'Reminder: check Elm-913.'
     delivery = '17 × 23 = 391.'
     commitment_selections = {
         accept_followup: accepted_quote,
         due_followup: due_quote,
         due_restart: restart_quote,
         due_unavailable: unavailable_quote,
+        recurring_input: recurring_quote,
         changed_mind: 'I will check the Rosehip-314 report in one hour.',
         failed_followup: 'I will check the Chive-214 report in one hour.',
     }
@@ -69,11 +74,21 @@ def main(binary):
         user = next((item['content'][len(prefix):] for item in reversed(body['messages'])
                      if item['role'] == 'user' and item['content'].startswith(prefix)), '')
         tool_names = {tool['function']['name'] for tool in body.get('tools', [])}
+        if user in commitment_selections:
+            schemas = {tool['function']['name']: tool['function'] for tool in body['tools']}
+            for name, fields in (('retain_commitment', {'quote', 'after_seconds'}),
+                                 ('retain_recurring_commitment', {'quote', 'after_seconds', 'interval_seconds'})):
+                function = schemas[name]
+                assert function['strict'] is True and function['parameters']['additionalProperties'] is False
+                assert set(function['parameters']['properties']) == set(function['parameters']['required']) == fields
         followup_tool = 'deliver_follow_up' in tool_names
         restarting = followup_tool and any(restart_quote in (item.get('content') or '')
                                             for item in body['messages'])
         unavailable = followup_tool and any(unavailable_quote in (item.get('content') or '')
                                            for item in body['messages'])
+        recurring = followup_tool and any(recurring_quote in (item.get('content') or '')
+                                         for item in body['messages'])
+        followup_output = recurring_delivery if recurring else restart_delivery if restarting else delivery
         if restarting and dispatch_to_interrupt and any(item['role'] == 'tool' for item in body['messages']):
             dispatch_to_interrupt.kill()
             dispatch_to_interrupt = None
@@ -83,6 +98,8 @@ def main(binary):
             assert tool_names == {'deliver_follow_up'}, body
             if unavailable:
                 message['content'] = 'I cannot inspect the sealed report from this host.'
+            elif recurring:
+                recurring_requests.append(time.time_ns() // 1_000_000)
             elif not restarting:
                 assert any(due_quote in (item.get('content') or '') for item in body['messages']), body
                 due_requests.append(time.time_ns() // 1_000_000)
@@ -99,13 +116,15 @@ def main(binary):
                 tool = 'retain_social_preference'
                 arguments = {'field': 'preferred_reply_style', 'quote': natural_calls[user]}
             elif user in commitment_selections:
-                assert 'retain_commitment' in tool_names, body
-                tool = 'retain_commitment'
+                tool = 'retain_recurring_commitment' if user == recurring_input else 'retain_commitment'
                 arguments = {'quote': commitment_selections[user],
-                             'after_seconds': 2 if user in (due_followup, due_restart, due_unavailable) else 3600}
+                             'after_seconds': 2 if user in (due_followup, due_restart, due_unavailable,
+                                                            recurring_input) else 3600}
+                if user == recurring_input:
+                    arguments['interval_seconds'] = 6
             elif followup_tool and not unavailable:
                 tool = 'deliver_follow_up'
-                arguments = {'message': restart_delivery if restarting else delivery}
+                arguments = {'message': followup_output}
             elif 'inspect_file_size' in tool_names:
                 tool = 'inspect_file_size'
                 arguments = {'retain_method': user in (first_inspection, failed_inspection)}
@@ -115,10 +134,10 @@ def main(binary):
                     'function': {'name': tool, 'arguments': json.dumps(arguments)},
                 }]}
                 finish = 'tool_calls'
-        elif user in (accept_followup, due_followup, due_restart, due_unavailable):
+        elif user in (accept_followup, due_followup, due_restart, due_unavailable, recurring_input):
             message['content'] += '\n' + commitment_selections[user]
         elif 'deliver_follow_up' in tool_names:
-            message['content'] = restart_delivery if restarting else delivery
+            message['content'] = followup_output
         elif user in (interrupted_input, fail_natural, failed_followup):
             message = {'role': 'assistant', 'content': None}
             finish = 'content_filter'
@@ -454,13 +473,13 @@ def main(binary):
         due_goal, = [goal for goal in commitments() if goal[3] == due_quote]
         assert f'commitment-record goal={due_goal[0]}' in due_record, due_record
 
-        def serve(*, stderr_marker=None, interrupt=False):
+        def serve(directory=goal_root, *, stderr_marker=None, interrupt=False):
             nonlocal dispatch_to_interrupt
             with tempfile.TemporaryDirectory() as logs:
                 out_path = Path(logs) / 'out'
                 err_path = Path(logs) / 'err'
                 with out_path.open('wb') as out, err_path.open('wb') as err, \
-                        subprocess.Popen([binary, str(goal_root), '--serve-commitments'],
+                        subprocess.Popen([binary, str(directory), '--serve-commitments'],
                                          env=environment, stdin=subprocess.PIPE, stdout=out,
                                          stderr=err) as process:
                     if interrupt:
@@ -538,6 +557,33 @@ def main(binary):
         stdout, idle_log = serve(stderr_marker='ready session=')
         assert not stdout and 'fulfilled=0 failures=0 continued=0' in idle_log, idle_log
         assert declined_goal in commitments() and restarted_goal in commitments()
+
+        recurring_root = Path(root) / 'recurring'
+        recurring_root.mkdir()
+        answer, plan_log, _ = chat(recurring_root, recurring_input + '\n', expect_selection=True)
+        assert recurring_quote in answer, answer
+        with closing(sqlite3.connect(recurring_root / 'goals.db')) as db:
+            plan_id, title, source, first_at, interval, next_at = db.execute(
+                'SELECT id, title, source_event, first_at, interval_ms, next_at FROM recurring_plans').fetchone()
+            assert (title, interval, next_at) == (recurring_quote, 6000, first_at)
+            assert db.execute('SELECT count(*) FROM goals').fetchone() == (0,)
+        assert f'commitment-record plan={plan_id} source={source}' in plan_log, plan_log
+        operations = []
+        for slot in range(2):
+            stdout, recurring_log = serve(recurring_root)
+            assert 'submitted=1 started=1 fulfilled=0 failures=0' in recurring_log, recurring_log
+            assert 'completed-occurrences=1' in recurring_log, recurring_log
+            delivered = json.loads(stdout)
+            assert delivered['message'] == recurring_delivery, delivered
+            operations.append(delivered['operation'])
+            assert len(recurring_requests) == 2 * (slot + 1), recurring_requests
+            assert min(recurring_requests[2 * slot:]) >= first_at + slot * interval, recurring_requests
+            with closing(sqlite3.connect(recurring_root / 'goals.db')) as db:
+                assert db.execute('SELECT next_at FROM recurring_plans').fetchone() == (
+                    first_at + (slot + 1) * interval,)
+                assert db.execute('SELECT scheduled_at FROM recurring_occurrences ORDER BY scheduled_at').fetchall() == [
+                    (first_at + i * interval,) for i in range(slot + 1)]
+        assert len(set(operations)) == 2, operations
 
         task_root = Path(root) / 'file-task'
         task_root.mkdir()

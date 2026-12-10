@@ -162,14 +162,16 @@ build/debug/mira_memory_chat "$PWD/memory-chat-data" --forget-session-memory SES
 
 ### 保存并召回对话承诺
 
-启动普通对话后，Mira 可通过 `retain_commitment` 自主选择接纳有明确时限的一次性事项。
-工具接受拟写入终答的完整原句和结算后的等待秒数。任务成功结算后，宿主验证原句确实出现在
-耐久终答中，并向 `goals.db` 写入归属、来源和到期时间。`commitment-record` 报告目标及来源
-事件 ID，或报告拒绝原因。
+启动普通对话后，Mira 可通过 `retain_commitment` 自主接纳一次性事项，或通过
+`retain_recurring_commitment` 接纳固定间隔计划。工具接受拟写入终答的完整原句和首次等待秒数。
+固定间隔计划还需提供 `interval_seconds`。任务成功结算后，宿主验证
+原句确实出现在耐久终答中，并向 `goals.db` 写入归属、来源和到期时间。`commitment-record` 报告
+目标或计划及其来源事件 ID，或报告拒绝原因。
 
-在同一私有目录重启并使用 `--new-session`，待处理承诺仍可作为低优先级上下文进入新对话。
+在同一私有目录重启并使用 `--new-session`，待处理的一次性承诺可作为低优先级上下文进入新对话。
 目标归属按 tenant 和 user 绑定。`--forget-session-memory` 的清理范围为会话记忆和会话索引。
-见 [DEC-268](../decisions/DEC-268-record-cli-agent-selected-commitments.md)。
+见 [DEC-268](../decisions/DEC-268-record-cli-agent-selected-commitments.md) 和
+[DEC-271](../decisions/DEC-271-cli-recurring-commitments.md)。
 
 ### 运行 CLI 到期承诺
 
@@ -184,10 +186,11 @@ Kairo 每秒安排一次扫描，协调器在当前主体的自主会话下登�
 模型和人格评估承诺，可以选择调用 `deliver_follow_up`。可交付的任务限于文本本身即可完成的事项，
 例如提醒或计算结果。宿主核对所选内容与已结算终答一致后，向 stdout 输出带 `operation`、`session`、
 `task` 和 `message` 的 JSON 行。宿主在输出成功后持久记录交付回执，Runtime 再写入可信完成事件。
-扫描消费完成证据，并将目标标为 `Fulfilled`。关闭时 stderr 给出 `submitted`、`started`、
-`fulfilled`、`failures` 和 `continued`。
+扫描消费完成证据，将一次性目标标为 `Fulfilled`，或完成重复计划中该次触发的对账。正常退出后
+重新启动，后续触发仍沿原定间隔执行。关闭时 stderr 给出 `submitted`、`started`、`fulfilled`、
+`failures`、`continued` 和 `completed-occurrences`。
 
-模型跳过交付时，宿主取消执行任务，原目标保留为 `Pending`。`--serve-commitments` 每次启动打开新的
+模型跳过交付时，宿主取消执行任务，一次性目标保留为 `Pending`。`--serve-commitments` 每次启动打开新的
 自主会话。前一个进程退出后，派发器可以重新评估此前仍处于模型评估阶段的承诺，成功接手计入
 `continued`。已有持久交付回执时，派发器恢复兑现。若进程在进入交付后、回执写入前退出，目标保持
 待兑现，派发器保留原任务绑定。见 [DEC-269](../decisions/DEC-269-restart-interrupted-commitment-evaluation.md)。

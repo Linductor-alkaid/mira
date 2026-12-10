@@ -11,8 +11,23 @@ using namespace mira;
 using namespace std::chrono_literals;
 
 inline bool allowed(const GoalStoreAccess &access, const GoalOwner &owner) {
-    if (access.owner != owner || access.resource != GoalStoreResource::Goal)
+    if (access.owner != owner)
         return false;
+    if (access.resource == GoalStoreResource::RecurringPlan) {
+        switch (access.operation) {
+        case GoalStoreOperation::Read:
+        case GoalStoreOperation::ReadDue:
+        case GoalStoreOperation::PrepareDispatch:
+        case GoalStoreOperation::ReadDispatch:
+        case GoalStoreOperation::RecordDispatchSubmission:
+        case GoalStoreOperation::RecordDispatchCompletion:
+        case GoalStoreOperation::ReadOccurrenceRecovery:
+        case GoalStoreOperation::UpdateOccurrenceRecovery:
+            return true;
+        default:
+            return false;
+        }
+    }
     switch (access.operation) {
     case GoalStoreOperation::Read:
     case GoalStoreOperation::ReadDispatchDue:
@@ -83,8 +98,7 @@ inline Result<bool> can_restart_evaluation(IEventStore &events, const GoalDispat
 }
 
 inline Result<std::optional<GoalDispatchCompletionSource>>
-find_delivery(IEventStore &events, const GoalDispatchKey &, const GoalDispatchSubmission &submitted,
-              const OperationContext &) {
+find_delivery(IEventStore &events, const GoalDispatchSubmission &submitted) {
     EventSliceQuery query;
     query.session_id = submitted.session;
     query.task_id = submitted.task;
@@ -104,10 +118,9 @@ find_delivery(IEventStore &events, const GoalDispatchKey &, const GoalDispatchSu
         GoalDispatchCompletionSource{event.runtime_id, event.session_sequence, event.event_id}};
 }
 
-inline Result<WallTimePoint> verify_delivery(const GoalDispatchReceipt &dispatch,
-                                             const EventEnvelope &event, const OperationContext &) {
+inline Result<WallTimePoint> verify_delivery(OperationId operation, const EventEnvelope &event) {
     if (event.payload.type != kDelivered || event.payload.classification != EventClass::Critical ||
-        event.payload.data != dispatch.key.operation.to_string())
+        event.payload.data != operation.to_string())
         return dispatch_error(ErrorCode::DataLoss, "commitment delivery receipt disagrees");
     return event.timestamp.wall;
 }
