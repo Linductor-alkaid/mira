@@ -20,6 +20,7 @@
 #include <kairo/executor.hpp>
 
 #include <algorithm>
+#include <charconv>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
@@ -254,15 +255,18 @@ class SpeakerPreferences {
             item.content.emplace_back(TextPart{
                 "Optional social context about the current speaker. Decide whether it is useful "
                 "when communicating with them.\n" +
-                to_json_string(JsonValue{JsonValue::Object{
-                    {"kind", "social-preference"},
-                    {"use", "advisory"},
-                    {"applies_to", "current-speaker"},
-                    {"source",
-                     std::string(social_attribute_source_name(record.social_attribute->source))},
-                    {"verification", memory_verification_name(record.verification)},
-                    {"field", field},
-                    {"value", record.statement}}})});
+                    to_json_string(JsonValue{JsonValue::Object{
+                        {"kind", "social-preference"},
+                        {"use", "advisory"},
+                        {"applies_to", "current-speaker"},
+                        {"source", std::string(social_attribute_source_name(
+                                       record.social_attribute->source))},
+                        {"verification", memory_verification_name(record.verification)},
+                        {"field", field},
+                        {"value", record.statement}}}),
+                record.sensitivity,
+                {{0, std::chrono::time_point_cast<std::chrono::nanoseconds>(
+                         record.validity.valid_from)}}});
             snapshot.memory_candidates.push_back(
                 {item.id,
                  {{memory_erasure_scope_digest(record.scope), record.id, record.version}}});
@@ -364,6 +368,7 @@ SessionSequence advance_conversation(SqliteConversationIndex &index, const IEven
 }
 
 std::vector<ContextItem> recall_conversation(SqliteConversationIndex &index,
+                                             const IEventStore &events,
                                              const PrincipalContext &principal, SessionId session,
                                              std::string_view message) {
     constexpr RetrievalBudget budget{.top_k = 4, .token_budget = 2048};
@@ -393,6 +398,23 @@ std::vector<ContextItem> recall_conversation(SqliteConversationIndex &index,
             });
             if (candidate.turns.empty())
                 continue;
+            for (auto &turn : candidate.turns) {
+                if (turn.recorded_at != WallTimePoint{} || turn.session_sequence == 0)
+                    continue;
+                EventSliceQuery source;
+                source.session_id = session;
+                source.after_sequence = turn.session_sequence - 1;
+                source.through_sequence = turn.session_sequence;
+                source.limit = 1;
+                source.scan_limit = 1;
+                const auto page = events.read_slice(source);
+                if (!page || page.value().events.size() != 1 ||
+                    page.value().events.front().event_id != turn.origin)
+                    continue;
+                const auto original = project_conversation_entry(page.value().events.front());
+                if (original && original.value() && original.value()->kind == turn.kind)
+                    turn.recorded_at = original.value()->recorded_at.wall;
+            }
             auto replay = context_items_from_candidate(candidate);
             items.insert(items.end(), std::make_move_iterator(replay.begin()),
                          std::make_move_iterator(replay.end()));
@@ -663,12 +685,13 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
                                      .get(),
                                  "recall pending commitments");
         }
-        auto history = executor
-                           .submit_auto([&] {
-                               (void)advance_conversation(index, *events, principal, context);
-                               return recall_conversation(index, principal, session, message);
-                           })
-                           .get();
+        auto history =
+            executor
+                .submit_auto([&] {
+                    (void)advance_conversation(index, *events, principal, context);
+                    return recall_conversation(index, *events, principal, session, message);
+                })
+                .get();
         const auto social = executor.submit_auto([&] { return speaker.recall(); }).get();
         gateway.set_context_supplier(
             [supply_memory, social, history = std::move(history), skill_memory,
@@ -931,7 +954,17 @@ void run_dialog(kairo::Executor &executor, MiraRuntime &runtime,
     auto provider = std::make_shared<OpenAiCompatibleProvider>(profile, transport, nullptr);
     ModelRouter router;
     router.register_profile(profile);
-    ModelGateway gateway(executor, router, nullptr, PriceTable{});
+    ModelGatewayConfig gateway_config;
+    const auto offset = setting("MIRA_MEMORY_TIME_OFFSET_MINUTES");
+    if (!offset.empty()) {
+        int minutes = 0;
+        const auto parsed = std::from_chars(offset.data(), offset.data() + offset.size(), minutes);
+        require(parsed.ec == std::errc{} && parsed.ptr == offset.data() + offset.size() &&
+                    minutes >= -1440 && minutes <= 1440,
+                "MIRA_MEMORY_TIME_OFFSET_MINUTES must be a signed UTC offset in minutes");
+        gateway_config.context_admission.time_offset = std::chrono::minutes{minutes};
+    }
+    ModelGateway gateway(executor, router, nullptr, PriceTable{}, gateway_config);
     gateway.register_provider(provider);
     if (dispatch_session) {
         if (persona_key)

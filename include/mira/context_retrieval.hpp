@@ -78,6 +78,7 @@ struct ConversationSegmentEntry final {
     EventId origin;
     SessionSequence session_sequence = 0;
     ConversationEntry::Kind kind = ConversationEntry::Kind::UserMessage;
+    WallTimePoint recorded_at{};
 
     friend constexpr bool operator==(const ConversationSegmentEntry &,
                                      const ConversationSegmentEntry &) noexcept = default;

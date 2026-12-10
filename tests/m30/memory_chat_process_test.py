@@ -1,6 +1,8 @@
 """Exercise the CLI and its actual HTTP request across clean process lifetimes."""
 
 from contextlib import closing
+from datetime import datetime, timezone
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -137,6 +139,7 @@ def main(binary):
     with tempfile.TemporaryDirectory() as root, make_server('127.0.0.1', 0, model) as server:
         server.timeout = 0.1
         environment = dict(os.environ, MIRA_MEMORY_MODEL='fixture', MIRA_MEMORY_API_KEY='local',
+                           MIRA_MEMORY_TIME_OFFSET_MINUTES='480',
                            MIRA_MEMORY_API_PREFIX='/v1',
                            MIRA_MEMORY_ENDPOINT_ORIGIN=f'http://127.0.0.1:{server.server_port}')
         data_root = Path(root) / 'principal-one'
@@ -197,9 +200,52 @@ def main(binary):
             return event, speaker, session
 
         _, first, first_request = chat(data_root, 'The task label is Juniper-421.\n')
+        assert any(item['role'] == 'system' and re.search(
+            r'Current time: \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\+08:00', item['content'])
+                   for item in first_request), first_request
         first_event, first_speaker, first_session = attribution(first, 'The task label is Juniper-421.')
         assert 'decision=agent' not in first, first
         assert any('Juniper-421' in message['content'] for message in first_request)
+
+        # Reopen a pre-timestamp index with the original event still present.
+        # Change only the event wall time, which is outside the index source anchor.
+        for wall_ns, expected_speech in (
+                (int(datetime(2020, 1, 2, 1, 21, tzinfo=timezone.utc).timestamp()) * 10**9,
+                 '[2020-01-02 09:20] Fixture answer.'),
+                (0, 'Fixture answer.')):
+            old_index_root = Path(root) / f'old-index-{wall_ns}'
+            shutil.copytree(data_root, old_index_root)
+            with closing(sqlite3.connect(old_index_root / 'conversation.db')) as db, db:
+                rows = db.execute('SELECT rowid, document FROM conversation_segments').fetchall()
+                assert rows
+                for rowid, document in rows:
+                    segment = json.loads(document)
+                    for turn in segment['turns']:
+                        turn.pop('recorded_at_ns', None)
+                    document = json.dumps(segment, ensure_ascii=False, separators=(',', ':'))
+                    db.execute('UPDATE conversation_segments SET document = ?, digest = ? WHERE rowid = ?',
+                               (document, sha256(document.encode()).hexdigest(), rowid))
+            log = old_index_root / 'events' / 'events.log'
+            lines = log.read_text().splitlines()
+            speech_count = 0
+            for index, line in enumerate(lines):
+                if not line.startswith('E2 '):
+                    continue
+                event = json.loads(line[3:])
+                if event['type'] != 'AssistantSpeech':
+                    continue
+                speech_count += 1
+                event['wall_ns'] = wall_ns
+                event.pop('record_digest')
+                record = json.dumps(event, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+                event['record_digest'] = sha256(record.encode()).hexdigest()
+                lines[index] = 'E2 ' + json.dumps(event, ensure_ascii=False, separators=(',', ':'))
+            assert speech_count == 1
+            log.write_text('\n'.join(lines) + '\n')
+            _, _, resumed = chat(old_index_root, 'What did you say about Juniper-421?\n')
+            assert [item['content'] for item in resumed if item['role'] == 'assistant'] == [
+                expected_speech], resumed
+
         persona_file = data_root / 'agent-persona.json'
         persona = {'agent_id': '112233445566778899aabbccddeeff00', 'version': 1,
                    'instructions': 'Introduce yourself as Mira Cedar when asked for your name.'}
@@ -209,6 +255,7 @@ def main(binary):
         assert any(item['role'] == 'tool' and 'selected_for_settlement' in item['content']
                    for item in save_request), save_request
         user_turns = [message['content'] for message in save_request if message['role'] == 'user']
+        assert user_turns[0] == 'The task label is Juniper-421.', save_request
         assistant_turns = [message['content'] for message in save_request if message['role'] == 'assistant']
         assert 'Juniper-421' in user_turns[0] and save_input in user_turns[1], save_request
         assert any('Fixture answer.' in turn for turn in assistant_turns), save_request

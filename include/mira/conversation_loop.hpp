@@ -314,7 +314,7 @@ class ConversationLoop final {
     // and a moved-from loop only shares it, it never copies it.
     struct PendingUserMessages final {
         std::mutex mutex;
-        std::deque<std::string> messages;
+        std::deque<TextPart> messages;
     };
     [[nodiscard]] bool user_input_pending();
 
@@ -335,12 +335,11 @@ class ConversationLoop final {
 
     [[nodiscard]] Result<ModelRequest>
     build_request(const AgentLoopSpec &spec, const std::vector<ModelInputItem> &history,
-                  const std::string &feedback, const std::vector<std::string> &user_instructions,
+                  const std::string &feedback, const std::vector<TextPart> &user_instructions,
                   const SuppliedInput &supplied, const OperationContext &context);
     // Pops every pending user message, records UserMessageInjected events
     // and appends the texts to the standing instructions of this run.
-    void drain_user_messages(const AgentLoopSpec &spec,
-                             std::vector<std::string> &user_instructions);
+    void drain_user_messages(const AgentLoopSpec &spec, std::vector<TextPart> &user_instructions);
     // Resolves the seam once for the request being assembled (DEC-053):
     // validates and bounds the offered items, forces the untrusted envelope and
     // flattens the surviving parts. Never fails — supply errors and exceptions

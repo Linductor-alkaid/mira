@@ -718,7 +718,8 @@ segment_conversation(const SessionId &session, std::span<const ConversationEntry
             segment.text = truncated_line;
             segment.source_events = {entry.origin};
             segment.entries = {ConversationSegmentEntry{truncated_line, entry.origin,
-                                                        entry.session_sequence, entry.kind}};
+                                                        entry.session_sequence, entry.kind,
+                                                        entry.recorded_at.wall}};
             segment.through_sequence = entry.session_sequence;
             segment.asset_id =
                 context_asset_id_from_seed("mira.conversation.segment|" + session.to_string() +
@@ -735,8 +736,8 @@ segment_conversation(const SessionId &session, std::span<const ConversationEntry
         }
         text += line;
         source_events.push_back(entry.origin);
-        window_entries.push_back(
-            ConversationSegmentEntry{line, entry.origin, entry.session_sequence, entry.kind});
+        window_entries.push_back(ConversationSegmentEntry{
+            line, entry.origin, entry.session_sequence, entry.kind, entry.recorded_at.wall});
         through = std::max(through, entry.session_sequence);
         ++consumed;
         if (consumed >= options.window_entries) {
@@ -782,7 +783,7 @@ constexpr std::string_view kAssistantLinePrefix = "assistant: ";
 // user/assistant message on the wire.
 struct ReplayRun final {
     ModelRole role = ModelRole::User;
-    std::vector<std::string> lines;
+    TextPart text;
     std::vector<EventId> events;
     SessionSequence through = 0;
 };
@@ -816,7 +817,13 @@ std::vector<ContextItem> context_items_from_candidate(const ContextCandidate &ca
         if (runs.empty() || runs.back().role != role) {
             runs.push_back(ReplayRun{role, {}, {}, 0});
         }
-        runs.back().lines.emplace_back(replay_line(turn.kind, turn.text));
+        auto &text = runs.back().text;
+        if (!runs.back().events.empty())
+            text.text += '\n';
+        if (turn.kind != ConversationEntry::Kind::LoopOutcome &&
+            turn.recorded_at != WallTimePoint{})
+            text.context_times.push_back({text.text.size(), turn.recorded_at});
+        text.text += replay_line(turn.kind, turn.text);
         runs.back().events.push_back(turn.origin);
         runs.back().through = std::max(runs.back().through, turn.session_sequence);
     }
@@ -834,15 +841,7 @@ std::vector<ContextItem> context_items_from_candidate(const ContextCandidate &ca
         item.authority = ContextAuthority::RetrievedMemory;
         item.priority = ContextPriority::Normal;
         item.wire_role = run.role;
-        TextPart part;
-        for (std::size_t line = 0; line < run.lines.size(); ++line) {
-            if (line > 0) {
-                part.text += '\n';
-            }
-            part.text += run.lines[line];
-        }
-        part.sensitivity = Sensitivity::Internal;
-        item.content.push_back(std::move(part));
+        item.content.push_back(run.text);
         item.provenance = run.events;
         item.sequence = run.through;
         item.consumed = true;
@@ -882,11 +881,14 @@ conversation_kind_from(std::string_view name) noexcept {
 }
 
 [[nodiscard]] JsonValue conversation_turn_to_json(const ConversationSegmentEntry &turn) {
-    return JsonValue{
+    auto json = JsonValue{
         JsonValue::Object{{"text", turn.text},
                           {"origin", turn.origin.to_string()},
                           {"session_sequence", static_cast<std::int64_t>(turn.session_sequence)},
                           {"kind", std::string(conversation_kind_name(turn.kind))}}};
+    if (turn.recorded_at != WallTimePoint{})
+        json.set("recorded_at_ns", wall_nanos(turn.recorded_at));
+    return json;
 }
 
 [[nodiscard]] Result<ConversationSegmentEntry> conversation_turn_from_json(const JsonValue &json) {
@@ -899,6 +901,12 @@ conversation_kind_from(std::string_view name) noexcept {
         return retrieval_error(ContextDomainCode::InvalidItem, "candidate turn requires text");
     }
     turn.text = *text->as_string();
+    if (const auto *time = json.find("recorded_at_ns")) {
+        if (!time->is_integer())
+            return retrieval_error(ContextDomainCode::InvalidItem,
+                                   "candidate turn time is invalid");
+        turn.recorded_at = WallTimePoint{std::chrono::nanoseconds{*time->as_integer()}};
+    }
     const auto *origin = json.find("origin");
     if (origin != nullptr && origin->is_string()) {
         const auto parsed = EventId::parse(*origin->as_string());

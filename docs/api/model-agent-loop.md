@@ -118,6 +118,11 @@ C++ 二进制消费者需重新编译。真实服务的工具数量限制仍由�
 
 ## model_contracts.hpp：规范请求/响应
 
+`TextPart::context_times` 允许宿主按字节位置标记已知时间。Gateway 对准入后的消息与记忆应用
+[紧凑时间标注](../decisions/DEC-270-context-time-annotations.md)。`AgentLoop` 和 `ConversationLoop`
+默认提供当前时间。自定义 Gateway 调用可设置 `InferOptions::include_current_time`。
+`ModelContextAdmissionConfig::time_offset` 配置日历比较所用的固定 UTC 偏移。
+
 - 输入是 `ModelInputItem` 列表，内容为 `TextPart` / `ImagePart`（`ImageDetail` 可选）/
   `FilePart`（引用 `ArtifactRef`）/ `ToolCallPart` / `ToolResultPart` 的 `variant`。
   后两者是工具往返的规范载体（[DEC-047](../decisions/DEC-047-conversational-loop-and-canonical-tool-parts.md)）：

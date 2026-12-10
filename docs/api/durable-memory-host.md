@@ -91,6 +91,10 @@ MIRA_MEMORY_CA_FILE='/etc/ssl/certs/ca-certificates.crt' \
 限制，Gateway 按原始发言顺序和角色插入当前消息之前。启动时加 `--new-session` 切换到新会话。
 从旧版示例升级时，首次运行会建立当前会话。旧 User 偏好可以通过原键擦除。
 
+模型请求包含当前时分和 UTC 偏移。CLI 默认使用 UTC，设置 `MIRA_MEMORY_TIME_OFFSET_MINUTES=480`
+可使用 UTC+08:00。同一小时内的历史消息和有时间属性的记忆采用五分钟粒度的相对时间。
+更早的消息逐级补充时分、日、月和年。距当前不足五分钟的条目省略标注，同一组只在最新条目上标注。
+
 对话启动时，宿主从独占目录加载已有的 `agent-persona.json`。例如，以下文件提供版本 1 的
 初始配置。同一个 Mira 实例在更新配置时沿用 `agent_id` 并使用新的版本号。
 

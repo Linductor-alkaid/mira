@@ -26,12 +26,18 @@ ConversationLoopConfig host_config(bool explicit_digest = false) {
     return config;
 }
 
-bool matches_host(const ModelRequest &request, const ConversationLoopConfig &config) {
+bool matches_host(const ModelRequest &request, const ConversationLoopConfig &config,
+                  bool dispatched = false) {
     const auto &prompt = *config.system_prompt;
     const auto &system = request.input.front();
     const auto *text = std::get_if<TextPart>(&system.content.front());
+    const auto *clock = dispatched && system.content.size() == 2
+                            ? std::get_if<TextPart>(&system.content.back())
+                            : nullptr;
+    const bool expected_content = dispatched ? clock && clock->text.starts_with("Current time: ")
+                                             : system.content.size() == 1;
     return system.role == ModelRole::System && system.authority == Sensitivity::Internal &&
-           system.provenance.source == prompt.template_id && system.content.size() == 1 && text &&
+           system.provenance.source == prompt.template_id && expected_content && text &&
            text->text == prompt.text && text->sensitivity == Sensitivity::Internal &&
            request.prompt_provenance.system_template_digest ==
                prompt.template_digest.value_or(digest_string(prompt.text)) &&
@@ -118,10 +124,10 @@ int host_prompt_with_dynamic_tools() {
             MIRA_CHECK(requests.size() == 2 && requests[0].tools.size() == 1 &&
                        requests[1].tools.empty());
             for (const auto &request : requests) {
-                MIRA_CHECK(matches_host(request, config));
+                MIRA_CHECK(matches_host(request, config, true));
                 MIRA_CHECK(!is_builtin_conversation_request(request));
                 const auto decoded = model_request_from_json(model_request_to_json(request));
-                MIRA_CHECK(decoded && matches_host(decoded.value(), config));
+                MIRA_CHECK(decoded && matches_host(decoded.value(), config, true));
                 NullArtifactSource artifacts;
                 ResponsesV1Mapper responses;
                 ChatCompletionsV1Mapper chat;
@@ -137,6 +143,7 @@ int host_prompt_with_dynamic_tools() {
                         const auto wire = to_json_string(encoded.value());
                         MIRA_CHECK(wire.find("speech happens only through the send tools") !=
                                    std::string::npos);
+                        MIRA_CHECK(wire.find("Current time: ") != std::string::npos);
                         MIRA_CHECK(wire.find("then reply with text only") == std::string::npos);
                     }
                 }

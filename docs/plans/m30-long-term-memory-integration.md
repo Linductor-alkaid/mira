@@ -244,6 +244,7 @@ mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](main
       [DEC-209](../decisions/DEC-209-authorized-memory-use-recording.md) 接通活跃工作复核、提交前撤权回滚和原回执复投。
       [DEC-210](../decisions/DEC-210-authorized-memory-value-reading.md) 接通协调层的精确版本读取，
       复用活跃工作授权并在返回同一快照中的信号前再次核对。
+- [x] `M30-53` 按 [DEC-270](../decisions/DEC-270-context-time-annotations.md) 接通模型请求的当前时钟、历史消息和记忆条目的紧凑时间标注。Linux Core 和 CLI 已验收五分钟分组、日历边界、旧索引与实际模型请求，见[上下文时间验收](m30-memory-acceptance.md#context-time-annotations)。
 - [ ] `M30-09` 按 DEC-156 接通同 scope 删除后的新世代。旧来源、摘要、审批和在途结果继续受已有擦除屏障阻断，新明确输入可重新接纳。命令行宿主已验证旧范围阻断和另一会话继续运行，Mirage 主会话按 [DEC-265](../decisions/DEC-265-reset-external-dialog-memory-sessions.md) 保留产品会话 ID，并为新输入切换记忆 Session。通用同范围新世代仍待实现。与 M31 联验屏障保留与回收。
 - [ ] `M30-36` 补齐社交域自动认知闭环。CLI 已接通普通消息发言者归因，跨会话沿用稳定对象，画像引用原对话事件，见[发言者证据验收](m30-memory-acceptance.md#memory-chat-speaker-attribution)。其余入口的账号绑定、跨平台账号同一性、反证纠正和关系召回待验收。分别记录发言者、被指对象与行动者 Mira。宿主已有 M30-35/40～42 与 DEC-159～161 的账号、归因和候选接口，主动社会行为由 M37-05 验收。
 - [ ] `M30-37` 把持久到期派发接到生产协调层。在常驻有效授权下，已承诺目标自动进入 Mira 的执行评估，无需逐次确认，并处理完成证据写入前进程丢失时的执行恢复。CLI `--serve-commitments` 已用真实模型验收一次性文本承诺的到期派发、交付前中断后重启评估及兑现。见 [CLI 到期验收](m30-memory-acceptance.md#memory-chat-due-commitment)和[中断恢复验收](m30-memory-acceptance.md#memory-chat-interrupted-commitment)。交付结果不明确的恢复按实际宿主的结果查询能力补验，Mirage 的产品接入由其集成工作跟踪。已有 M30-43～52 的扫描、持久派发与兑现，M37-03 接管实验入口的承诺接纳证据，M33 消费派发路径。

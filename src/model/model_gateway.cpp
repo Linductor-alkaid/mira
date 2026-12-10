@@ -295,6 +295,9 @@ Result<ModelCallOutcome> ModelGateway::infer(const ModelRequest &original_reques
     std::vector<std::shared_ptr<IModelProvider>> candidates;
     std::vector<AdmittedModelRequest> prepared_requests;
     std::optional<Error> context_failure;
+    const auto context_now = Timestamp::now().wall;
+    auto admission_config = config_.context_admission;
+    admission_config.include_current_time |= options.include_current_time;
     for (const auto &profile : router_.profiles()) {
         if (!profile_mismatches(*profile, query).empty()) {
             continue;
@@ -307,7 +310,7 @@ Result<ModelCallOutcome> ModelGateway::infer(const ModelRequest &original_reques
             auto prepared =
                 admit_model_request(request, (*provider)->profile(),
                                     context.session.is_nil() ? session_ : context.session, snapshot,
-                                    config_.context_admission);
+                                    admission_config, context_now);
             if (!prepared) {
                 context_failure = prepared.error();
                 emit(request, "ModelContextRejected",

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <ranges>
 #include <string>
 
 namespace {
@@ -387,8 +388,72 @@ int replay_wire_roles_reach_the_wire_and_system_roles_fail_closed() {
     MIRA_CHECK(!context_item_from_json(forged).has_value());
     return 0;
 }
+int compacts_selected_context_times_at_calendar_boundaries() {
+    using namespace std::chrono;
+    const auto profile = make_profile(ProtocolDialect::OpenAIResponsesV1, "https://api.test");
+    const AgentLoopSpec spec{TaskId::generate(), SessionId::generate(), 1, "goal", profile.id};
+    auto request = memory_request(spec);
+    std::get<TextPart>(request.input.back().content.front()).context_times = {
+        {0, sys_days{2026y / December / 10} + 2h + 29min}};
+    ModelContextSnapshot snapshot;
+    snapshot.prepend_history = true;
+    const auto append = [&](std::string text, WallTimePoint time,
+                            std::optional<ModelRole> role = {}) {
+        ContextItem item;
+        item.id = ContextItemId::generate();
+        item.kind = ContextItemKind::RetrievedMemory;
+        item.authority = ContextAuthority::RetrievedMemory;
+        item.sequence = snapshot.candidates.size();
+        item.wire_role = role;
+        item.content.emplace_back(TextPart{std::move(text), Sensitivity::Internal, {{0, time}}});
+        snapshot.candidates.push_back(std::move(item));
+    };
+    const auto day = sys_days{2026y / December / 10};
+    const auto now = day + 2h + 30min;
+    append("same hour user", now - 15min + 1ns, ModelRole::User);
+    append("same hour assistant", now - 10min, ModelRole::Assistant);
+    append("exactly five", now - 15min, ModelRole::User);
+    append("just inside five minutes", now - 5min + 1ns);
+    append("independent memory", now - 12min);
+    append("earlier hour", day + 1h + 54min);
+    append("earlier date", sys_days{2026y / December / 9} + 9h);
+    append("earlier month", sys_days{2026y / November / 30} + 9h);
+    append("earlier year", sys_days{2025y / December / 10} + 9h);
+    ModelContextAdmissionConfig config;
+    config.include_current_time = true;
+    config.time_offset = 480min;
+    const auto admitted =
+        admit_model_request(request, profile, spec.session_id, snapshot, config, now);
+    MIRA_CHECK(admitted);
+    const auto &input = admitted.value().request.input;
+    MIRA_CHECK(input.front().role == ModelRole::System);
+    MIRA_CHECK(std::get<TextPart>(input.front().content.back())
+                   .text.starts_with("Current time: 2026-12-10 10:30 UTC+08:00"));
+    std::vector<std::string> assembled;
+    for (const auto &item : input | std::views::drop(1))
+        for (const auto &part : item.content)
+            if (const auto *text = std::get_if<TextPart>(&part)) {
+                MIRA_CHECK(text->context_times.empty());
+                assembled.push_back(text->text);
+            }
+    const std::vector<std::string> expected{
+        "same hour user",
+        "[~10m ago] same hour assistant",
+        "[~15m ago] exactly five",
+        std::get<TextPart>(request.input.back().content.front()).text,
+        "just inside five minutes",
+        "[~10m ago] independent memory",
+        "[09:50] earlier hour",
+        "[09 17:00] earlier date",
+        "[11-30 17:00] earlier month",
+        "[2025-12-10 17:00] earlier year"};
+    MIRA_CHECK(assembled == expected);
+    return 0;
+}
 } // namespace
 int main() {
+    if (compacts_selected_context_times_at_calendar_boundaries())
+        return 1;
     if (preserves_native_protocol_and_accounts_for_whole_request())
         return 1;
     if (identifies_rejected_candidate_without_its_content())

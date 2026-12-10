@@ -523,6 +523,7 @@ Result<SessionProjection> project(SessionId session, const IEventStore &source,
             entry.text = turn.text.substr(prefix.size());
             entry.origin = turn.origin;
             entry.session_sequence = turn.session_sequence;
+            entry.recorded_at.wall = turn.recorded_at;
             extended.push_back(std::move(entry));
         }
         retained = extended.size();

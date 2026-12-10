@@ -44,7 +44,10 @@ namespace {
     }
     ConversationEntry entry;
     entry.kind = ConversationEntry::Kind::UserMessage;
-    entry.recorded_at = envelope.timestamp;
+    if (envelope.timestamp_origin != EventTimestampOrigin::UnavailableLegacy)
+        entry.recorded_at = envelope.timestamp;
+    if (const auto *received = detail->find("received_at_ns"); received && received->is_integer())
+        entry.recorded_at.wall = WallTimePoint{std::chrono::nanoseconds{*received->as_integer()}};
     entry.text = *text->as_string();
     entry.origin = envelope.event_id;
     entry.session_sequence = envelope.session_sequence;
@@ -107,7 +110,8 @@ namespace {
     }
     ConversationEntry entry;
     entry.kind = ConversationEntry::Kind::AssistantSpeech;
-    entry.recorded_at = envelope.timestamp;
+    if (envelope.timestamp_origin != EventTimestampOrigin::UnavailableLegacy)
+        entry.recorded_at = envelope.timestamp;
     entry.text = text.str();
     entry.spoken_text = std::move(spoken_text);
     entry.origin = envelope.event_id;
@@ -169,7 +173,8 @@ namespace {
     }
     ConversationEntry entry;
     entry.kind = ConversationEntry::Kind::LoopOutcome;
-    entry.recorded_at = envelope.timestamp;
+    if (envelope.timestamp_origin != EventTimestampOrigin::UnavailableLegacy)
+        entry.recorded_at = envelope.timestamp;
     entry.text = text.str();
     entry.origin = envelope.event_id;
     entry.session_sequence = envelope.session_sequence;

@@ -33,6 +33,7 @@ struct InferOptions final {
     ModelPreviewSink preview_sink{};
     ModelThinkingPreviewSink thinking_preview_sink{};
     bool replace_default_conversation_system_with_persona = false;
+    bool include_current_time = false;
 };
 
 struct MemoryUseReceipt final {

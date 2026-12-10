@@ -164,7 +164,8 @@ Result<void> ConversationLoop::enqueue_user_message(std::string message) {
     if (pending_user_messages_->messages.size() >= config_.max_pending_user_messages) {
         return conversation_error(ErrorCode::ResourceExhausted, "user message queue is full");
     }
-    pending_user_messages_->messages.push_back(std::move(message));
+    pending_user_messages_->messages.push_back(
+        {std::move(message), Sensitivity::Internal, {{0, Timestamp::now().wall}}});
     return Result<void>{};
 }
 
@@ -174,17 +175,18 @@ bool ConversationLoop::user_input_pending() {
 }
 
 void ConversationLoop::drain_user_messages(const AgentLoopSpec &spec,
-                                           std::vector<std::string> &user_instructions) {
-    std::deque<std::string> drained;
+                                           std::vector<TextPart> &user_instructions) {
+    std::deque<TextPart> drained;
     {
         std::lock_guard lock(pending_user_messages_->mutex);
         drained.swap(pending_user_messages_->messages);
     }
     for (auto &message : drained) {
         emit(spec, "UserMessageInjected",
-             JsonValue::Object{{"text", message},
-                               {"bytes", static_cast<std::int64_t>(message.size())},
-                               {"digest", digest_string(message).to_string()}},
+             JsonValue::Object{{"text", message.text},
+                               {"bytes", static_cast<std::int64_t>(message.text.size())},
+                               {"digest", digest_string(message.text).to_string()},
+                               {"received_at_ns", wall_nanos(message.context_times.front().time)}},
              EventClass::State);
         user_instructions.push_back(std::move(message));
     }
@@ -410,10 +412,12 @@ ConversationLoop::resolve_supplied_input(const AgentLoopSpec &spec) {
     return supplied;
 }
 
-Result<ModelRequest> ConversationLoop::build_request(
-    const AgentLoopSpec &spec, const std::vector<ModelInputItem> &history,
-    const std::string &feedback, const std::vector<std::string> &user_instructions,
-    const SuppliedInput &supplied, const OperationContext &context) {
+Result<ModelRequest> ConversationLoop::build_request(const AgentLoopSpec &spec,
+                                                     const std::vector<ModelInputItem> &history,
+                                                     const std::string &feedback,
+                                                     const std::vector<TextPart> &user_instructions,
+                                                     const SuppliedInput &supplied,
+                                                     const OperationContext &context) {
     ModelRequest request = loop_support::begin_model_request(spec, tools_.get());
 
     const bool continuous = config_.limit_mode == ConversationLimitMode::Continuous;
@@ -466,12 +470,8 @@ Result<ModelRequest> ConversationLoop::build_request(
     // messages that were queued while an earlier turn was in flight. They
     // ride the loop's own user envelope and stay in context for the rest of
     // the run, exactly like the device loop's user instructions.
-    for (const auto &instruction : user_instructions) {
-        TextPart instruction_text;
-        instruction_text.text = instruction;
-        instruction_text.sensitivity = Sensitivity::Internal;
-        user_item.content.emplace_back(std::move(instruction_text));
-    }
+    user_item.content.insert(user_item.content.end(), user_instructions.begin(),
+                             user_instructions.end());
     if (!feedback.empty()) {
         TextPart feedback_text;
         feedback_text.text = feedback;
@@ -598,7 +598,7 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
     std::string feedback;
     // The standing user instructions of this run: the queued messages are
     // drained at the turn boundary and stay in context afterwards.
-    std::vector<std::string> user_instructions;
+    std::vector<TextPart> user_instructions;
     std::uint64_t tool_executions = 0;
     std::size_t protected_items = 0;
     std::uint32_t output_continuations = 0;
@@ -737,6 +737,7 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
             continue;
         }
         auto infer_options = config_.inference;
+        infer_options.include_current_time = true;
         infer_options.replace_default_conversation_system_with_persona = !config_.system_prompt;
         auto call = gateway_.infer(request.value(), model_context, infer_options);
         if (!call) {

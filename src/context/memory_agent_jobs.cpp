@@ -37,6 +37,7 @@ std::string_view verification_prefix(const MemoryRecord &record) {
 
 struct RecallBlock final {
     std::string lines;
+    std::vector<ContextTextTime> context_times;
     std::vector<EventId> provenance;
     std::vector<MemoryUseReference> records;
     std::size_t count = 0;
@@ -78,9 +79,12 @@ ContextItem memory_block(RecallBlock block, const OperationId &operation,
     std::string text = std::string{kRecallHeader} + std::to_string(block.count) + "]";
     if (block.has_preferences)
         text += kPreferenceAdvisory;
+    for (auto &stamp : block.context_times)
+        stamp.offset += text.size();
     text += block.lines;
     item.provenance = std::move(block.provenance);
-    item.content.emplace_back(TextPart{std::move(text), block.sensitivity});
+    item.content.emplace_back(
+        TextPart{std::move(text), block.sensitivity, std::move(block.context_times)});
     return item;
 }
 bool in_scopes(const MemoryRecord &record, const std::vector<MemoryScope> &scopes) {
@@ -567,6 +571,10 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
                 }
                 seen.insert(record.id);
                 block.lines += kRecallSeparator;
+                if (record.validity.valid_from.time_since_epoch().count() != 0)
+                    block.context_times.push_back(
+                        {block.lines.size(), std::chrono::time_point_cast<std::chrono::nanoseconds>(
+                                                 record.validity.valid_from)});
                 block.lines += line;
                 block.provenance.insert(block.provenance.end(), record.provenance.begin(),
                                         record.provenance.end());

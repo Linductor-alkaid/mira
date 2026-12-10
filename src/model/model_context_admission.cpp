@@ -1,6 +1,8 @@
 #include <mira/model_context_admission.hpp>
 #include <mira/model_digest.hpp>
 
+#include "model_context_time.hpp"
+
 #include <algorithm>
 #include <iterator>
 #include <limits>
@@ -50,13 +52,24 @@ Result<MemoryCandidates> index_memory_candidates(const ModelContextSnapshot &sna
 }
 } // namespace
 
-Result<AdmittedModelRequest> admit_model_request(const ModelRequest &request,
+Result<AdmittedModelRequest> admit_model_request(const ModelRequest &original,
                                                  const ModelProfile &profile, SessionId session,
                                                  const ModelContextSnapshot &snapshot,
-                                                 const ModelContextAdmissionConfig &config) try {
+                                                 const ModelContextAdmissionConfig &config,
+                                                 WallTimePoint now) try {
     if (config.max_candidate_items == 0 || config.max_candidate_items > 256 ||
         config.max_candidate_bytes == 0 || snapshot.candidates.size() > config.max_candidate_items)
         return invalid("invalid context candidate bounds");
+    if (config.time_offset < std::chrono::hours{-24} || config.time_offset > std::chrono::hours{24})
+        return invalid("invalid context time offset");
+    auto request = original;
+    if (config.include_current_time) {
+        auto system = std::ranges::find(request.input, ModelRole::System, &ModelInputItem::role);
+        if (system == request.input.end())
+            system = request.input.insert(request.input.begin(),
+                                          ModelInputItem{ModelRole::System, {}, {}});
+        system->content.emplace_back(TextPart{context_time::current_time(now, config.time_offset)});
+    }
     auto counter = config.counter;
     if (!counter) {
         ConservativeTokenConfig conservative;
@@ -103,6 +116,7 @@ Result<AdmittedModelRequest> admit_model_request(const ModelRequest &request,
                              ? ContextAuthority::SystemPolicy
                              : ContextAuthority::UntrustedExternalData;
         item.content = request.input[i].content;
+        context_time::reserve(item.content, now, config.time_offset);
         item.pinned = true;
         item.sequence = i;
         build.items.push_back(std::move(item));
@@ -150,6 +164,7 @@ Result<AdmittedModelRequest> admit_model_request(const ModelRequest &request,
             bytes += text->text.size();
         }
         build.items.push_back(candidate);
+        context_time::reserve(build.items.back().content, now, config.time_offset);
     }
     const auto memory_candidates = index_memory_candidates(snapshot);
     if (!memory_candidates)
@@ -195,6 +210,7 @@ Result<AdmittedModelRequest> admit_model_request(const ModelRequest &request,
                std::tuple{partition_of(build.items[b].kind), build.items[b].sequence, b};
     });
     std::vector<ModelInputItem> prefix;
+    const auto original_input_count = admitted.request.input.size();
     for (std::size_t i = 0; i < order.size(); ++i) {
         if (order[i] < original_count)
             continue;
@@ -202,6 +218,11 @@ Result<AdmittedModelRequest> admit_model_request(const ModelRequest &request,
                                 ? prefix
                                 : admitted.request.input;
         destination.push_back(admitted.context.input[i]);
+        if (admitted.context.item_audit[order[i]].disposition == ContextItemDisposition::Selected) {
+            const auto source =
+                std::ranges::find(snapshot.candidates, build.items[order[i]].id, &ContextItem::id);
+            destination.back().content = source->content;
+        }
         const auto memory = memory_candidates.value().find(build.items[order[i]].id);
         if (memory != memory_candidates.value().end() &&
             admitted.context.item_audit[order[i]].disposition == ContextItemDisposition::Selected) {
@@ -211,6 +232,7 @@ Result<AdmittedModelRequest> admit_model_request(const ModelRequest &request,
                     admitted.selected_memory.push_back(record);
         }
     }
+    const auto memory_count = admitted.request.input.size() - original_input_count;
     if (!prefix.empty()) {
         // Work with the validated original envelope, never with the compacted
         // Layer 0 copy. Insertion cannot split an existing tool round trip.
@@ -227,6 +249,21 @@ Result<AdmittedModelRequest> admit_model_request(const ModelRequest &request,
             admitted.request.input.begin() + std::distance(request.input.begin(), current),
             std::make_move_iterator(prefix.begin()), std::make_move_iterator(prefix.end()));
     }
+    std::vector<context_time::Location> conversation_times;
+    std::vector<context_time::Location> memory_times;
+    const auto memory_start = admitted.request.input.size() - memory_count;
+    for (std::size_t i = 0; i < admitted.request.input.size(); ++i) {
+        auto &item = admitted.request.input[i];
+        if (item.role == ModelRole::User || item.role == ModelRole::Assistant)
+            context_time::gather(item.content,
+                                 i < memory_start ? conversation_times : memory_times);
+    }
+    context_time::render(conversation_times, now, config.time_offset, true);
+    context_time::render(memory_times, now, config.time_offset, true);
+    for (auto &item : admitted.request.input)
+        for (auto &part : item.content)
+            if (auto *text = std::get_if<TextPart>(&part))
+                text->context_times.clear();
     if (admitted.request.input.size() > profile.capabilities.limits.max_input_items)
         return invalid("complete request exceeds profile input item capacity");
     if (auto valid = validate_model_request(admitted.request); !valid)

@@ -307,6 +307,37 @@ DEC-263 的 Mira 版本，将宿主真实工具的受信观测、任务结算及
 
 <a id="memory-chat-speaker-attribution"></a>
 
+<a id="context-time-annotations"></a>
+
+### 2026-12-10 模型上下文的紧凑时间标注
+
+M30-53 按 [DEC-270](../decisions/DEC-270-context-time-annotations.md) 接通以下路径。
+
+| 来源与触发 | 执行入口、数据去向和模型可见内容 |
+| --- | --- |
+| 对话或任务发起模型推理 | `ModelGateway::infer` 固定本次调用的当前时钟，`admit_model_request` 将日期、时分及宿主的 UTC 偏移加入系统上下文。 |
+| 用户消息入队、会话循环记录助手发言 | 入队时间随 `UserMessageInjected` 进入 FileEventStore，助手使用 `AssistantSpeech` 事件时间。SQLite 保存片段中发言的原始时间，Gateway 准入后按同一组规则处理用户与助手发言。CLI 重开旧索引时可从原事件取回缺失时间。 |
+| 对话或任务召回带时间的记忆 | Memory Agent 和 CLI 为召回项附上结算时间、有效起点或承诺创建时间，Gateway 以五分钟窗口合并准入条目的时间标注。精确的承诺到期时间仍可用于执行与推理。 |
+
+`mira_m36_context_admission_test` 固定墙钟核对两种发言角色合并、记忆独立分组、精确五分钟边界、
+跨日历边界及上下文顺序。`mira_memory_chat_process_test` 核对独立进程发出的 Chat Completions 请求，
+验证当前时钟、UTC+08:00、重启读取旧索引后的时间回填和缺失时间的发言正文。
+Linux CLI 以临时会话向已配置的 HTTPS `gpt-6.1-sol` 提交一条合成输入，要求读回上下文的日期、
+时间和 UTC 偏移，答复的 UTC+08:00 时间落在请求时钟的三分钟校验窗内。历史标注的格式和取舍由确定性请求测试验证。
+
+```bash
+cmake --build build/debug -j 8
+ctest --test-dir build/debug -j 10 --output-on-failure
+cmake --build build/debug --target format-check docs-check sbom-check platform-boundary-check architecture-check
+git diff --check
+```
+
+Linux Debug 全量通过 **233/233**。构建和 CTest 日志见 `/tmp/mira-m30-context-time-build.log`
+和 `/tmp/mira-m30-context-time-ctest.log`。
+
+目标产品宿主联验由 Mira Maintainers 与宿主集成者在其默认对话入口启用本版 Core 后补跑，
+使用该宿主的 UTC 偏移、历史消息及真实召回，核对实际请求。
+
 ### 2026-12-10 CLI 普通消息的发言者归因
 
 | 事件来源与触发 | 执行入口和数据流 | 消费方和可观察结果 |

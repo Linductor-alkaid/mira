@@ -49,6 +49,8 @@ struct ModelContextAdmissionConfig final {
     // Hosts may supply a calibrated profile-specific counter. Not a claim
     // of exact tokenizer or vision-cost support for every provider.
     std::shared_ptr<const ITokenCounter> counter;
+    bool include_current_time = false;
+    std::chrono::minutes time_offset{}; // Fixed UTC offset supplied by the host.
 };
 
 struct AdmittedModelRequest final {
@@ -65,6 +67,7 @@ struct AdmittedModelRequest final {
 [[nodiscard]] Result<AdmittedModelRequest>
 admit_model_request(const ModelRequest &request, const ModelProfile &profile, SessionId session,
                     const ModelContextSnapshot &snapshot,
-                    const ModelContextAdmissionConfig &config = {});
+                    const ModelContextAdmissionConfig &config = {},
+                    WallTimePoint now = Timestamp::now().wall);
 
 } // namespace mira

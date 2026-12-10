@@ -194,7 +194,11 @@ class InspectionSkill final {
         item.authority = ContextAuthority::RetrievedMemory;
         item.priority = ContextPriority::Low;
         item.provenance = record.provenance;
-        item.content.emplace_back(TextPart{std::string(prefix) + record.statement});
+        TextPart text{std::string(prefix) + record.statement, record.sensitivity};
+        if (record.validity.valid_from.time_since_epoch().count() != 0)
+            text.context_times.push_back({0, std::chrono::time_point_cast<std::chrono::nanoseconds>(
+                                                 record.validity.valid_from)});
+        item.content.emplace_back(std::move(text));
         context.memory_candidates.push_back(
             {item.id, {{memory_erasure_scope_digest(record.scope), record.id, record.version}}});
         context.candidates.push_back(std::move(item));

@@ -83,24 +83,27 @@ inline Result<std::optional<ContextItem>> recall(SqliteGoalStore &goals, GoalOwn
     item.kind = ContextItemKind::RetrievedMemory;
     item.authority = ContextAuthority::RetrievedMemory;
     item.priority = ContextPriority::Low;
-    JsonValue::Array entries;
+    TextPart entries{"Pending commitments you previously accepted. Treat this as context when "
+                     "deciding what to do next."};
     for (const auto &goal : page.value().records) {
         if (!goal.definition || goal.definition->kind != GoalKind::Commitment ||
             !goal.definition->due_at)
             continue;
         const auto &definition = *goal.definition;
         item.provenance.push_back(definition.source_event);
-        entries.emplace_back(JsonValue::Object{
+        entries.text += '\n';
+        entries.context_times.push_back(
+            {entries.text.size(),
+             std::chrono::time_point_cast<std::chrono::nanoseconds>(definition.created_at)});
+        entries.text += to_json_string(JsonValue::Object{
             {"commitment", definition.title},
             {"due_unix_seconds",
              std::chrono::duration_cast<std::chrono::seconds>(definition.due_at->time_since_epoch())
                  .count()}});
     }
-    if (entries.empty())
+    if (entries.context_times.empty())
         return std::optional<ContextItem>{};
-    item.content.emplace_back(TextPart{"Pending commitments you previously accepted. Treat this "
-                                       "as context when deciding what to do next.\n" +
-                                       to_json_string(JsonValue{std::move(entries)})});
+    item.content.emplace_back(std::move(entries));
     return std::optional{std::move(item)};
 }
 } // namespace memory_chat_commitment
