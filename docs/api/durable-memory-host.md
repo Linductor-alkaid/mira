@@ -175,12 +175,14 @@ build/debug/mira_memory_chat "$PWD/memory-chat-data" --serve-commitments
 Kairo 每秒安排一次扫描，协调器在当前主体的自主会话下登记到期目标的任务和派发回执。Mira 用配置的
 模型和人格评估承诺，可以选择调用 `deliver_follow_up`。可交付的任务限于文本本身即可完成的事项，
 例如提醒或计算结果。宿主核对所选内容与已结算终答一致后，向 stdout 输出带 `operation`、`session`、
-`task` 和 `message` 的 JSON 行。输出成功后，Runtime 写入可信任务完成事件。扫描消费该事件，并将
-目标标为 `Fulfilled`。关闭时 stderr 给出 `submitted`、`started`、`fulfilled` 和 `failures`。
+`task` 和 `message` 的 JSON 行。宿主在输出成功后持久记录交付回执，Runtime 再写入可信完成事件。
+扫描消费完成证据，并将目标标为 `Fulfilled`。关闭时 stderr 给出 `submitted`、`started`、
+`fulfilled`、`failures` 和 `continued`。
 
-模型跳过交付时，宿主取消执行任务，原目标保留为 `Pending`，已登记的派发绑定阻止重复交付。M30-37
-继续跟踪产品宿主接线及执行中断后的恢复。派发契约见
-[DEC-247](../decisions/DEC-247-dispatch-due-commitments-from-memory-host.md)。
+模型跳过交付时，宿主取消执行任务，原目标保留为 `Pending`。`--serve-commitments` 每次启动打开新的
+自主会话。前一个进程退出后，派发器可以重新评估此前仍处于模型评估阶段的承诺，成功接手计入
+`continued`。已有持久交付回执时，派发器恢复兑现。若进程在进入交付后、回执写入前退出，目标保持
+待兑现，派发器保留原任务绑定。见 [DEC-269](../decisions/DEC-269-restart-interrupted-commitment-evaluation.md)。
 
 ### 验证真实任务的自动记忆
 
@@ -1258,6 +1260,11 @@ ID，从 `source_checkpoint` 取恢复上下文，开始新的 Observe 与 Plan�
 的取消与截止时间。回调接受后计入 `status().continued`。启动失败时，新绑定留在目标库，宿主
 可接手处理。若进程退出时该任务流仍为空，下个进程可再次交付。
 见 [DEC-238](../decisions/DEC-238-redeliver-unstarted-goal-dispatches.md)。
+
+`CoordinatedGoalAutomaticRecovery::can_restart_evaluation` 可选用一次性任务的重新评估策略。该
+回调只检查旧任务的持久记录，确证外部交付还未开始才返回 `true`。派发器在原授权与准入检查通过后
+调用它，并在切换派发前再次检查。新任务由 `start_task` 执行。配置此策略时，宿主可省略一次性任务的
+`verify` 和 `start_continuation`。见 [DEC-269](../decisions/DEC-269-restart-interrupted-commitment-evaluation.md)。
 
 同时启用 `dispatch_recurring` 或 `recover_recurring_only` 时，目标库 schema 1.7 的独立分页扫描可找回已登记、`next_at`
 已推进的重复触发。宿主确认旧进程已退出后，协调层可在新自主会话重新准入空任务流的触发。

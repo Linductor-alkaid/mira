@@ -768,7 +768,9 @@ void serve_commitments(kairo::Executor &executor, MiraRuntime &runtime,
                        InteractionCoordinator &coordinator, ModelGateway &gateway,
                        ModelProfileId profile, const PrincipalContext &principal,
                        const std::shared_ptr<IEventStore> &events, RuntimeId runtime_id,
-                       SessionId session, const std::filesystem::path &root) {
+                       SessionId session, const std::filesystem::path &root,
+                       const std::shared_ptr<ICheckpointStore> &checkpoints,
+                       const std::shared_ptr<IEnvironment> &environment) {
     const GoalOwner owner{principal.tenant_id, principal.user_id};
     auto goals = std::shared_ptr<SqliteGoalStore>{take(
         SqliteGoalStore::open_authorized(executor, {.path = root / "goals.db"},
@@ -783,6 +785,21 @@ void serve_commitments(kairo::Executor &executor, MiraRuntime &runtime,
         return memory_chat_dispatch::execute(runtime, gateway, profile, events, runtime_id, title,
                                              operation);
     };
+    options.find_completion_source = [events](const GoalDispatchKey &key,
+                                              const GoalDispatchSubmission &submission,
+                                              const OperationContext &operation) {
+        return memory_chat_dispatch::find_delivery(*events, key, submission, operation);
+    };
+    options.verify_completion_source = memory_chat_dispatch::verify_delivery;
+    auto recovery = std::make_shared<CoordinatedGoalAutomaticRecovery>();
+    recovery->runtime = runtime_id;
+    recovery->checkpoints = checkpoints;
+    recovery->environment = environment;
+    recovery->can_restart_evaluation = [events](const GoalDispatchReceipt &dispatch,
+                                                const OperationContext &operation) {
+        return memory_chat_dispatch::can_restart_evaluation(*events, dispatch, operation);
+    };
+    options.recover_interrupted = std::move(recovery);
     auto poller =
         take(start_coordinated_goal_dispatch(
                  executor, goals, owner, runtime, coordinator, session, events,
@@ -799,7 +816,7 @@ void serve_commitments(kairo::Executor &executor, MiraRuntime &runtime,
     take(closed, "close commitment dispatch");
     std::cerr << "commitment-dispatch submitted=" << status.submitted
               << " started=" << status.started << " fulfilled=" << status.fulfilled
-              << " failures=" << status.failures << '\n';
+              << " failures=" << status.failures << " continued=" << status.continued << '\n';
     if (status.last_error)
         take(Result<void>{*status.last_error}, "commitment dispatch");
 }
@@ -811,7 +828,9 @@ void run_dialog(kairo::Executor &executor, MiraRuntime &runtime,
                 const std::optional<std::filesystem::path> &inspect_path,
                 SpeakerPreferences &speaker, const std::filesystem::path &root,
                 const std::shared_ptr<IEnvironment> &environment,
-                const std::shared_ptr<IMemory> &store, std::optional<SessionId> dispatch_session) {
+                const std::shared_ptr<IMemory> &store,
+                const std::shared_ptr<ICheckpointStore> &checkpoints,
+                std::optional<SessionId> dispatch_session) {
     AgentPersonaCatalog personas;
     const auto persona_key = load_persona(personas, root, principal.tenant_id);
     auto profile = std::make_shared<ModelProfile>();
@@ -858,7 +877,8 @@ void run_dialog(kairo::Executor &executor, MiraRuntime &runtime,
         if (persona_key)
             gateway.set_persona_supplier(bind_persona(personas, *persona_key, runtime));
         return serve_commitments(executor, runtime, coordinator, gateway, profile->id, principal,
-                                 events, runtime_id, *dispatch_session, root);
+                                 events, runtime_id, *dispatch_session, root, checkpoints,
+                                 environment);
     }
     std::unique_ptr<SqliteGoalStore> goals;
     if (!inspect_path) {
@@ -925,6 +945,7 @@ void run(kairo::Executor &executor, const std::filesystem::path &root, bool star
         const bool resume_erasure = forget_session && !forget_session->operation.is_nil();
         const auto session =
             resume_erasure ? forget_session->session
+            : dispatch_due ? SessionId::generate()
                            : active_session(root, principal, start_new, forget_session.has_value());
         std::shared_ptr<IEnvironment> environment;
         if (!resume_erasure) {
@@ -949,7 +970,7 @@ void run(kairo::Executor &executor, const std::filesystem::path &root, bool star
                               *forget_key);
         } else
             run_dialog(executor, runtime, coordinator, *service, *index, principal, events,
-                       runtime_id, inspect_path, speaker, root, environment, memory,
+                       runtime_id, inspect_path, speaker, root, environment, memory, checkpoints,
                        dispatch_due ? std::optional{session} : std::nullopt);
     } catch (...) {
         error = std::current_exception();

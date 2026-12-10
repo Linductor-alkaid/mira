@@ -741,20 +741,31 @@ Result<bool> storage::has_goal_task_history(IEventStore &events,
 
 Result<std::optional<GoalDispatchReceipt>> storage::redeliver_unstarted_dispatch(
     const CoordinatedGoalRecoveryHost &host, const GoalDispatchKey &key, SessionId target,
-    const GoalDispatchPrincipalProvider &authorize, const OperationContext &operation) try {
+    const GoalDispatchPrincipalProvider &authorize, const OperationContext &operation,
+    const GoalEvaluationRestartCheck &can_restart) try {
     const auto dispatch = current_dispatch(host, key);
     if (!dispatch)
         return dispatch.error();
     const auto &original = *dispatch.value().submission;
     if (dispatch.value().continuation_source || original.session == target)
         return std::optional<GoalDispatchReceipt>{};
-    const auto history = storage::has_goal_task_history(host.events, original);
-    if (!history)
-        return history.error();
-    if (history.value())
-        return std::optional<GoalDispatchReceipt>{};
     if (auto confirmed = confirm_recovery(host, dispatch.value(), authorize, operation); !confirmed)
         return confirmed.error();
+    const auto safe_to_restart = [&]() -> Result<bool> {
+        const auto history = storage::has_goal_task_history(host.events, original);
+        if (!history)
+            return history.error();
+        if (!history.value())
+            return true;
+        if (can_restart)
+            return can_restart(dispatch.value(), operation);
+        return false;
+    };
+    const auto eligible = safe_to_restart();
+    if (!eligible)
+        return eligible.error();
+    if (!eligible.value())
+        return std::optional<GoalDispatchReceipt>{};
 
     const auto next =
         successor_context("mira.goal.redelivery.v1:", key.operation, target, operation);
@@ -764,11 +775,11 @@ Result<std::optional<GoalDispatchReceipt>> storage::redeliver_unstarted_dispatch
     if (auto confirmed = confirm_current_dispatch(host, dispatch.value(), authorize, operation);
         !confirmed)
         return confirmed.error();
-    const auto latest = storage::has_goal_task_history(host.events, original);
+    const auto latest = safe_to_restart();
     if (!latest)
         return latest.error();
-    if (latest.value())
-        return recovery_error(ErrorCode::InvalidState, "goal task started during redelivery");
+    if (!latest.value())
+        return recovery_error(ErrorCode::InvalidState, "goal task changed during redelivery");
     if (auto ready = active(operation); !ready)
         return ready.error();
     auto updated = host.goals.record_dispatch_continuation(dispatch.value(), next.operation,

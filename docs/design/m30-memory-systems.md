@@ -50,7 +50,9 @@
 
 CLI 的一次性承诺由 Mira 在对话任务中选择，宿主以耐久终答验证选择，再提交给目标库。
 后续会话按归属读取待处理承诺。选择、当前任务结算和到期派发是不同的阶段。
-[DEC-268](../decisions/DEC-268-record-cli-agent-selected-commitments.md)
+见 [DEC-268](../decisions/DEC-268-record-cli-agent-selected-commitments.md)。到期后，CLI 从
+原派发的持久事件判断能否重新评估。输出前记录交付边界，输出成功后记录交付回执，重启时先对账
+已完成的交付。见 [DEC-269](../decisions/DEC-269-restart-interrupted-commitment-evaluation.md)。
 
 ## 提交、检索和恢复
 

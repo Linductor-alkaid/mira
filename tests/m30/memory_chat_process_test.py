@@ -18,6 +18,7 @@ from wsgiref.simple_server import make_server
 def main(binary):
     requests = []
     due_requests = []
+    dispatch_to_interrupt = None
     save_input = '我喜欢简洁的回答。'
     correction_input = 'Please correct preference answer.style=详细'
     skip_input = '纠正偏好：answer.style=幽默'
@@ -31,12 +32,16 @@ def main(binary):
     accepted_quote = 'I will check the Mulberry-602 report in one hour.'
     due_followup = 'Could you tell me 17 × 23 in two seconds?'
     due_quote = 'I will give you the result of 17 × 23 in two seconds.'
+    due_restart = 'Could you remind me to file Birch-931 in two seconds?'
+    restart_quote = 'I will remind you to file Birch-931 in two seconds.'
+    restart_delivery = 'Reminder: file Birch-931.'
     due_unavailable = 'Could you review the sealed Orchid report in two seconds?'
     unavailable_quote = 'I will review the sealed Orchid report in two seconds.'
     delivery = '17 × 23 = 391.'
     commitment_selections = {
         accept_followup: accepted_quote,
         due_followup: due_quote,
+        due_restart: restart_quote,
         due_unavailable: unavailable_quote,
         changed_mind: 'I will check the Rosehip-314 report in one hour.',
         failed_followup: 'I will check the Chive-214 report in one hour.',
@@ -52,6 +57,7 @@ def main(binary):
     natural_calls = {natural_input: quote, forged_input: quote, fail_natural: fail_natural}
 
     def model(environ, start_response):
+        nonlocal dispatch_to_interrupt
         body = json.loads(environ['wsgi.input'].read(int(environ['CONTENT_LENGTH'])))
         requests.append((environ['PATH_INFO'], body))
         message = {'role': 'assistant', 'content': 'Fixture answer.'}
@@ -61,13 +67,20 @@ def main(binary):
                      if item['role'] == 'user' and item['content'].startswith(prefix)), '')
         tool_names = {tool['function']['name'] for tool in body.get('tools', [])}
         followup_tool = 'deliver_follow_up' in tool_names
+        restarting = followup_tool and any(restart_quote in (item.get('content') or '')
+                                            for item in body['messages'])
         unavailable = followup_tool and any(unavailable_quote in (item.get('content') or '')
                                            for item in body['messages'])
+        if restarting and dispatch_to_interrupt and any(item['role'] == 'tool' for item in body['messages']):
+            dispatch_to_interrupt.kill()
+            dispatch_to_interrupt = None
+            start_response('503 Service Unavailable', [])
+            return []
         if followup_tool:
             assert tool_names == {'deliver_follow_up'}, body
             if unavailable:
                 message['content'] = 'I cannot inspect the sealed report from this host.'
-            else:
+            elif not restarting:
                 assert any(due_quote in (item.get('content') or '') for item in body['messages']), body
                 due_requests.append(time.time_ns() // 1_000_000)
         if not any(item['role'] == 'tool' for item in body['messages']):
@@ -86,10 +99,10 @@ def main(binary):
                 assert 'retain_commitment' in tool_names, body
                 tool = 'retain_commitment'
                 arguments = {'quote': commitment_selections[user],
-                             'after_seconds': 2 if user in (due_followup, due_unavailable) else 3600}
+                             'after_seconds': 2 if user in (due_followup, due_restart, due_unavailable) else 3600}
             elif followup_tool and not unavailable:
                 tool = 'deliver_follow_up'
-                arguments = {'message': delivery}
+                arguments = {'message': restart_delivery if restarting else delivery}
             elif 'inspect_file_size' in tool_names:
                 tool = 'inspect_file_size'
                 arguments = {'retain_method': user in (first_inspection, failed_inspection)}
@@ -99,10 +112,10 @@ def main(binary):
                     'function': {'name': tool, 'arguments': json.dumps(arguments)},
                 }]}
                 finish = 'tool_calls'
-        elif user in (accept_followup, due_followup, due_unavailable):
+        elif user in (accept_followup, due_followup, due_restart, due_unavailable):
             message['content'] += '\n' + commitment_selections[user]
         elif 'deliver_follow_up' in tool_names:
-            message['content'] = delivery
+            message['content'] = restart_delivery if restarting else delivery
         elif user in (interrupted_input, fail_natural, failed_followup):
             message = {'role': 'assistant', 'content': None}
             finish = 'content_filter'
@@ -362,7 +375,8 @@ def main(binary):
         due_goal, = [goal for goal in commitments() if goal[3] == due_quote]
         assert f'commitment-record goal={due_goal[0]}' in due_record, due_record
 
-        def serve(*, stderr_marker=None):
+        def serve(*, stderr_marker=None, interrupt=False):
+            nonlocal dispatch_to_interrupt
             with tempfile.TemporaryDirectory() as logs:
                 out_path = Path(logs) / 'out'
                 err_path = Path(logs) / 'err'
@@ -370,6 +384,8 @@ def main(binary):
                         subprocess.Popen([binary, str(goal_root), '--serve-commitments'],
                                          env=environment, stdin=subprocess.PIPE, stdout=out,
                                          stderr=err) as process:
+                    if interrupt:
+                        dispatch_to_interrupt = process
                     try:
                         deadline = time.monotonic() + 12
                         drain_until = None
@@ -378,17 +394,21 @@ def main(binary):
                                     (stderr_marker and stderr_marker in err_path.read_text())):
                                 if drain_until is None:
                                     # Let the scheduled scan consume the durable completion event.
-                                    drain_until = time.monotonic() + 1.5
+                                    drain_until = time.monotonic() + 2.5
                                 if time.monotonic() >= drain_until:
                                     break
                             server.handle_request()
                         process.stdin.close()
                         process.wait(timeout=5)
+                        if interrupt:
+                            assert dispatch_to_interrupt is None and process.returncode != 0
+                        else:
+                            assert process.returncode == 0, err_path.read_text()
                     finally:
+                        dispatch_to_interrupt = None
                         if process.poll() is None:
                             process.kill()
                 stdout, stderr = out_path.read_text(encoding='utf-8'), err_path.read_text()
-                assert process.returncode == 0, (stdout, stderr)
                 return stdout, stderr
 
         stdout, dispatch_log = serve()
@@ -414,6 +434,31 @@ def main(binary):
         assert 'submitted=1 started=1 fulfilled=0 failures=0' in declined_log, declined_log
         declined_goal, = [goal for goal in commitments() if goal[3] == unavailable_quote]
         assert declined_goal[1:3] == (0, 1), declined_goal
+
+        chat(goal_root, due_restart + '\n', expect_selection=True)
+        restart_goal, = [goal for goal in commitments() if goal[3] == restart_quote]
+
+        def binding_for(goal):
+            with closing(sqlite3.connect(goal_db)) as db:
+                return db.execute('SELECT operation, session, task FROM goal_dispatches WHERE goal_id=?',
+                                  (goal[0],)).fetchone()
+
+        stdout, interrupted_log = serve(interrupt=True)
+        assert not stdout, (stdout, interrupted_log)
+        original_binding = binding_for(restart_goal)
+        assert all(original_binding) and restart_goal in commitments(), original_binding
+        stdout, recovered_log = serve()
+        assert 'submitted=0 started=0 fulfilled=1 failures=0 continued=1' in recovered_log, recovered_log
+        recovered = json.loads(stdout)
+        assert recovered['message'] == restart_delivery, recovered
+        new_binding = binding_for(restart_goal)
+        assert new_binding == (recovered['operation'], recovered['session'], recovered['task']), recovered
+        assert all(old != new for old, new in zip(original_binding, new_binding)), new_binding
+        restarted_goal, = [goal for goal in commitments() if goal[0] == restart_goal[0]]
+        assert restarted_goal[1:3] == (1, 2), restarted_goal
+        stdout, idle_log = serve(stderr_marker='ready session=')
+        assert not stdout and 'fulfilled=0 failures=0 continued=0' in idle_log, idle_log
+        assert declined_goal in commitments() and restarted_goal in commitments()
 
         task_root = Path(root) / 'file-task'
         task_root.mkdir()

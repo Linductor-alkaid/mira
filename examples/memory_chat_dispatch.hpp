@@ -1,7 +1,7 @@
 #pragma once
 
 #include <mira/conversation_loop.hpp>
-#include <mira/goal_dispatch_poller.hpp>
+#include <mira/coordinated_goal_recovery.hpp>
 #include <mira/runtime.hpp>
 
 #include <iostream>
@@ -14,11 +14,13 @@ inline bool allowed(const GoalStoreAccess &access, const GoalOwner &owner) {
     if (access.owner != owner || access.resource != GoalStoreResource::Goal)
         return false;
     switch (access.operation) {
+    case GoalStoreOperation::Read:
     case GoalStoreOperation::ReadDispatchDue:
     case GoalStoreOperation::PrepareDispatch:
     case GoalStoreOperation::ReadDispatch:
     case GoalStoreOperation::RecordDispatchSubmission:
     case GoalStoreOperation::ReadPendingFulfillments:
+    case GoalStoreOperation::RecordDispatchCompletion:
     case GoalStoreOperation::Settle:
         return true;
     default:
@@ -31,6 +33,83 @@ inline Error dispatch_error(ErrorCode code, std::string message) {
     error.code = code;
     error.safe_message = std::move(message);
     return error;
+}
+
+inline constexpr auto kEvaluationStarted = "CommitmentEvaluationStarted";
+inline constexpr auto kEvaluationClosed = "CommitmentEvaluationClosed";
+inline constexpr auto kDelivered = "CommitmentDelivered";
+
+inline Result<void> journal(IEventStore &events, RuntimeId runtime,
+                            const OperationContext &operation, const char *type) {
+    const AppendRequest request{EventId::generate(),
+                                runtime,
+                                operation.session,
+                                operation.task,
+                                {type, operation.operation.to_string(), EventClass::Critical}};
+    const auto receipt = events.append(request);
+    if (!receipt)
+        return receipt.error();
+    if (receipt.value().event_id != request.event_id ||
+        receipt.value().achieved < Durability::ProcessCrash)
+        return dispatch_error(ErrorCode::DataLoss, "commitment event was not durably recorded");
+    return {};
+}
+
+inline Result<bool> can_restart_evaluation(IEventStore &events, const GoalDispatchReceipt &dispatch,
+                                           const OperationContext &) {
+    const auto &submitted = *dispatch.submission;
+    EventSliceQuery query;
+    query.session_id = submitted.session;
+    query.task_id = submitted.task;
+    query.limit = 128;
+    query.scan_limit = 4096;
+    const auto page = events.read_slice(query);
+    if (!page)
+        return page.error();
+    const auto &history = page.value().events;
+    if (page.value().has_more || history.empty() ||
+        history.front().payload.type != kEvaluationStarted ||
+        history.front().payload.data != dispatch.key.operation.to_string())
+        return false;
+    // This loop's only tool selects text in memory. All other event types need
+    // their own evidence before the task can run again.
+    for (std::size_t i = 1; i < history.size(); ++i) {
+        const auto &type = history[i].payload.type;
+        if (type != "UserMessageInjected" && type != "ConversationSystemPromptSelected" &&
+            type != "AssistantSpeech" && type != "ToolExecuted" && type != "ConversationSettled")
+            return false;
+    }
+    return true;
+}
+
+inline Result<std::optional<GoalDispatchCompletionSource>>
+find_delivery(IEventStore &events, const GoalDispatchKey &, const GoalDispatchSubmission &submitted,
+              const OperationContext &) {
+    EventSliceQuery query;
+    query.session_id = submitted.session;
+    query.task_id = submitted.task;
+    query.event_type = kDelivered;
+    query.limit = 2;
+    query.scan_limit = 4096;
+    const auto page = events.read_slice(query);
+    if (!page)
+        return page.error();
+    const auto &receipts = page.value().events;
+    if (page.value().has_more || receipts.size() > 1)
+        return dispatch_error(ErrorCode::DataLoss, "could not identify a unique delivery receipt");
+    if (receipts.empty())
+        return std::optional<GoalDispatchCompletionSource>{};
+    const auto &event = receipts.front();
+    return std::optional{
+        GoalDispatchCompletionSource{event.runtime_id, event.session_sequence, event.event_id}};
+}
+
+inline Result<WallTimePoint> verify_delivery(const GoalDispatchReceipt &dispatch,
+                                             const EventEnvelope &event, const OperationContext &) {
+    if (event.payload.type != kDelivered || event.payload.classification != EventClass::Critical ||
+        event.payload.data != dispatch.key.operation.to_string())
+        return dispatch_error(ErrorCode::DataLoss, "commitment delivery receipt disagrees");
+    return event.timestamp.wall;
 }
 
 inline Result<bool> execute(MiraRuntime &runtime, ModelGateway &gateway, ModelProfileId profile,
@@ -77,10 +156,13 @@ inline Result<bool> execute(MiraRuntime &runtime, ModelGateway &gateway, ModelPr
         loop.enqueue_user_message("Previously accepted commitment: " + std::string(title));
     if (!offered)
         return offered.error();
+    if (auto started = journal(*events, runtime_id, operation, kEvaluationStarted); !started)
+        return started.error();
     const auto result = loop.run({operation.task, operation.session, operation.task_epoch,
                                   "Evaluate the due commitment.", profile},
                                  operation);
     auto terminal = TaskState::Failed;
+    bool ready_to_deliver = false;
     std::optional<Error> failure;
     if (operation.cancelled()) {
         terminal = TaskState::Cancelled;
@@ -95,17 +177,36 @@ inline Result<bool> execute(MiraRuntime &runtime, ModelGateway &gateway, ModelPr
     } else if (operation.expired(Timestamp::now())) {
         failure = dispatch_error(ErrorCode::DeadlineExceeded, "follow-up delivery expired");
     } else {
+        ready_to_deliver = true;
+    }
+    if (!operation.cancelled()) {
+        // Persist the terminal evaluation decision before any external output.
+        const auto closed = journal(*events, runtime_id, operation, kEvaluationClosed);
+        if (!closed) {
+            ready_to_deliver = false;
+            terminal = TaskState::Failed;
+            failure = closed.error();
+        }
+    } else {
+        ready_to_deliver = false;
+    }
+    if (ready_to_deliver) {
         const auto line = to_json_string(
             JsonValue{JsonValue::Object{{"operation", operation.operation.to_string()},
                                         {"session", operation.session.to_string()},
                                         {"task", operation.task.to_string()},
                                         {"message", *delivery}}});
         std::cout << line << '\n' << std::flush;
-        if (std::cout)
-            terminal = TaskState::Completed;
-        else
+        if (std::cout) {
+            const auto delivered = journal(*events, runtime_id, operation, kDelivered);
+            if (delivered)
+                terminal = TaskState::Completed;
+            else
+                failure = delivered.error();
+        } else {
             failure =
                 dispatch_error(ErrorCode::Unavailable, "could not deliver follow-up on stdout");
+        }
     }
     const auto command = terminal == TaskState::Cancelled
                              ? runtime.cancel_task(operation.task)

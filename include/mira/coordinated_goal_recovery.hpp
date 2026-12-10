@@ -81,6 +81,13 @@ struct CoordinatedGoalContinuation final {
 // retire the old producer and journal effects in that task stream before execution.
 struct CoordinatedOccurrenceContinuation;
 
+// Classifies the durable prefix of a lost one-shot task. A true verdict allows
+// a fresh execution only if the prefix proves no external effect could have
+// started. The coordinator checks twice around admission and separately checks
+// the original identity and current authorization.
+using GoalEvaluationRestartCheck =
+    std::function<Result<bool>(const GoalDispatchReceipt &, const OperationContext &)>;
+
 struct CoordinatedGoalAutomaticRecovery final {
     RuntimeId runtime;
     std::shared_ptr<ICheckpointStore> checkpoints;
@@ -96,6 +103,9 @@ struct CoordinatedGoalAutomaticRecovery final {
     // Optional verifier for recurring tasks lost after recording execution history.
     // Used with start_occurrence_continuation. A false result keeps the current binding.
     CoordinatedOccurrenceRecoveryVerifier verify_occurrence = {};
+    // When set, one-shot recovery uses restart through start_task. The host
+    // classifies tasks with events. A false verdict retains the original binding.
+    GoalEvaluationRestartCheck can_restart_evaluation = {};
 };
 
 // Admit or reconcile a fresh task in the target session after durable verification.

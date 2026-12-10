@@ -1,6 +1,6 @@
 #pragma once
 
-#include <mira/goal_dispatch_poller.hpp>
+#include <mira/coordinated_goal_recovery.hpp>
 #include <mira/runtime.hpp>
 
 namespace mira {
@@ -33,7 +33,7 @@ Result<std::optional<CoordinatedOccurrenceContinuation>> redeliver_unstarted_occ
 Result<std::optional<GoalDispatchReceipt>>
 redeliver_unstarted_dispatch(const CoordinatedGoalRecoveryHost &, const GoalDispatchKey &,
                              SessionId, const GoalDispatchPrincipalProvider &,
-                             const OperationContext &);
+                             const OperationContext &, const GoalEvaluationRestartCheck &);
 
 } // namespace storage
 } // namespace mira

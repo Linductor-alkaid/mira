@@ -198,8 +198,8 @@ struct DispatchHost final {
                                                    *recovery.environment,
                                                    recovery.verification_components};
         if (start) {
-            auto reissued =
-                storage::redeliver_unstarted_dispatch(services, key, session, authorize, operation);
+            auto reissued = storage::redeliver_unstarted_dispatch(
+                services, key, session, authorize, operation, recovery.can_restart_evaluation);
             if (!reissued)
                 return reissued.error();
             if (reissued.value()) {
@@ -211,6 +211,8 @@ struct DispatchHost final {
                 return start(goal.value()->definition->title, handoff);
             }
         }
+        if (recovery.can_restart_evaluation)
+            return false;
         auto redelivered = storage::redeliver_unstarted_goal(services, key, session, authorize,
                                                              operation, recovery.policy);
         if (!redelivered)
@@ -487,7 +489,9 @@ Result<std::unique_ptr<GoalDispatchPoller>> start_coordinated_goal_dispatch(
     if (const auto &recovery = limits.recover_interrupted;
         recovery &&
         (recovery->runtime.is_nil() || !recovery->checkpoints || !recovery->environment ||
-         (scan_one_shot && (!recovery->verify || !recovery->start_continuation))))
+         (scan_one_shot && (recovery->can_restart_evaluation
+                                ? !limits.start_task
+                                : (!recovery->verify || !recovery->start_continuation)))))
         return dispatch_error(
             ErrorCode::InvalidArgument,
             "interrupted goal recovery needs stores, verification and start callbacks");
