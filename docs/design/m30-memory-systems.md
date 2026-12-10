@@ -330,6 +330,8 @@ M30-27 增加本地时分和星期计划，使用宿主提供的版本化时区�
 见 [DEC-166](../decisions/DEC-166-evidenced-recurring-plan-recording.md)。
 CLI 默认对话由 Mira 选择固定间隔和终答证据，经同一入口保存计划。常驻文本任务派发器为每次
 到期触发登记独立绑定，按交付回执完成对账。见 [DEC-271](../decisions/DEC-271-cli-recurring-commitments.md)。
+普通对话按当前目标归属查询活跃定义和下一次预定时间，送入 Gateway 的低优先级记忆候选。
+独立的列表授权覆盖未来计划和日历规则耗尽的计划。见 [DEC-272](../decisions/DEC-272-recall-active-recurring-plans.md)。
 
 M30-28 提供目标存储授权入口。宿主从认证身份指定精确归属。读写、分页和回执重试
 均在 SQLite worker 内向宿主复核当前策略，按资源及操作分别准入。存储的授权决定

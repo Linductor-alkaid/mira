@@ -231,6 +231,17 @@ struct RecurringPlanCreationReceipt final {
     bool idempotent_replay = false;
 };
 
+struct ActiveRecurringPlanQuery final {
+    GoalOwner owner;
+    std::size_t limit = 32;
+    std::optional<Id128> after;
+};
+
+struct ActiveRecurringPlanPage final {
+    std::vector<RecurringPlanRecord> records;
+    std::optional<Id128> next;
+};
+
 struct RecurringDueCursor final {
     GoalTime scheduled_at;
     Id128 plan;
@@ -439,6 +450,9 @@ class SqliteGoalStore final {
                                                           std::uint64_t expected_revision,
                                                           RecurringPlanCancellation cancellation);
     [[nodiscard]] Result<std::optional<RecurringPlanRecord>> read_plan(const GoalKey &key) const;
+    // Lists current active definitions by ID, including future or unscheduled plans.
+    [[nodiscard]] Result<ActiveRecurringPlanPage>
+    list_active_plans(const ActiveRecurringPlanQuery &query) const;
     [[nodiscard]] Result<RecurringDuePage> due_plans(const RecurringDueQuery &query) const;
     [[nodiscard]] Result<GoalOccurrenceReceipt> record_occurrence(const GoalOccurrenceKey &key,
                                                                   GoalTime recorded_at);

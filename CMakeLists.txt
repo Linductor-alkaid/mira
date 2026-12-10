@@ -266,6 +266,7 @@ add_library(mira_state_store
     src/storage/goal_commitment_model.cpp
     src/storage/sqlite_goal_commitment.cpp
     src/storage/sqlite_goal_store.cpp
+    src/storage/sqlite_goal_plan_query.cpp
     src/storage/sqlite_goal_dispatch.cpp
     src/storage/sqlite_goal_occurrence.cpp
     src/storage/goal_dispatch_poller.cpp

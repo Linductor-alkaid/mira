@@ -168,10 +168,12 @@ build/debug/mira_memory_chat "$PWD/memory-chat-data" --forget-session-memory SES
 原句确实出现在耐久终答中，并向 `goals.db` 写入归属、来源和到期时间。`commitment-record` 报告
 目标或计划及其来源事件 ID，或报告拒绝原因。
 
-在同一私有目录重启并使用 `--new-session`，待处理的一次性承诺可作为低优先级上下文进入新对话。
+在同一私有目录重启并使用 `--new-session`，待处理的一次性承诺和活跃重复计划可作为低优先级上下文
+进入新对话。重复计划按 ID 读取前八条，提供当前定义、周期规则及下一次触发的 Unix 毫秒值。
 目标归属按 tenant 和 user 绑定。`--forget-session-memory` 的清理范围为会话记忆和会话索引。
-见 [DEC-268](../decisions/DEC-268-record-cli-agent-selected-commitments.md) 和
-[DEC-271](../decisions/DEC-271-cli-recurring-commitments.md)。
+见 [DEC-268](../decisions/DEC-268-record-cli-agent-selected-commitments.md)、
+[DEC-271](../decisions/DEC-271-cli-recurring-commitments.md) 和
+[DEC-272](../decisions/DEC-272-recall-active-recurring-plans.md)。
 
 ### 运行 CLI 到期承诺
 
@@ -1363,10 +1365,15 @@ options.publish_completion = [&] (const GoalDispatchKey &key,
 ```cpp
 const GoalKey key{owner, internal_plan_id};
 auto created = goals->create_plan(key, {title, source_event, first_at, interval});
+auto active = goals->list_active_plans({owner, 32, {}});
 auto due = goals->due_plans({owner, cutoff, 32, {}});
 // 核对授权与 due 结果，再登记其中计划的本次触发。
 auto receipt = goals->record_occurrence({key, active_revision, scheduled_at}, recorded_at);
 ```
+
+`list_active_plans` 按 ID 分页，下一页使用返回的 `next`。计划到期前即可列出。日历规则覆盖耗尽时
+仍返回活跃定义和空的 `next_at`。授权型存储每页检查 `RecurringPlan/List`。
+见 [DEC-272](../decisions/DEC-272-recall-active-recurring-plans.md)。
 
 登记一次只推进一个预定时间。重启后可用相同 `GoalOccurrenceKey` 查询或重试，回执保留
 首次登记时间。回执与下次到期时间同事务写入。若有多次积压，宿主按已登记后的新时间

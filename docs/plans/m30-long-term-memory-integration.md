@@ -290,6 +290,7 @@ mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](main
 - [ ] `M30-38` 把各类型化写入入口接入统一、默认的持久事件触发与跨重启消费。验收无显式记忆指令的普通交互、分类写入、重放去重和擦除后阻断。CLI 已验证同会话的近期续聊、按需历史召回，以及实际只读文件任务结算后的验证事实写入和跨重启召回。CLI 已用回环模型和真实模型验证普通自述经 Mira 自主选择写入，在新进程的新会话中实际准入。CLI 默认启动路径接通已配置人格版本的跨重启消费。CLI 文件检查接通当前版本技能、可选提示的实际结算写入和后续检查入模。见 [技能验收](m30-memory-acceptance.md#memory-chat-file-skill)。Mirage 隔离服务已联验 Session Episode、发言者社交画像和已配置人格。人格分别在普通对话和重启后的只读任务中实际准入。正式接线待合并。[Mirage 人格验收](m30-memory-acceptance.md#mirage-agent-persona) · [CLI 人格加载验收](m30-memory-acceptance.md#memory-chat-agent-persona) · [Mirage 自然表达验收](m30-memory-acceptance.md#mirage-natural-preferences) · [跨重启历史检索](m30-memory-acceptance.md#memory-chat-older-history-recall) · [实际任务验收](m30-memory-acceptance.md#memory-chat-verified-file-task)。
       [DEC-268](../decisions/DEC-268-record-cli-agent-selected-commitments.md) 接通 CLI 由 Mira 选择的一次性承诺、终答取证写入和跨进程新会话消费，见[承诺验收](m30-memory-acceptance.md#memory-chat-agent-commitment)。
       CLI 普通对话也能在终答成功结算后记录 Mira 自主接纳的固定间隔承诺，见 [DEC-271](../decisions/DEC-271-cli-recurring-commitments.md)。
+      [DEC-272](../decisions/DEC-272-recall-active-recurring-plans.md) 接通 CLI 跨进程跨会话召回活跃计划及当前的下一次触发，见[重复计划召回验收](m30-memory-acceptance.md#memory-chat-recurring-plan-recall)。
       命令行宿主已用真实 HTTPS 模型验证普通终答自动写入 Session Episode。发言者社交画像在另一个进程的新会话中作为参考进入请求。
       命令行宿主默认按主体重开同一 Session，并以真实模型验证历史对话片段进入重启后的模型请求。
       [DEC-264](../decisions/DEC-264-admit-host-conversation-settlements.md) 接通宿主自有对话的持久终态。

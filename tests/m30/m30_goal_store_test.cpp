@@ -5,6 +5,7 @@
 #include <mira/content_markers.hpp>
 #include <mira/goal_commitment_recording.hpp>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <exception>
@@ -352,8 +353,8 @@ int recover_states_quota_and_erasure() {
 
 int recurring_plan_versions_and_restart() {
     GoalFixture fixture(6, 3);
-    fixture.options.max_plans = 3;
-    fixture.options.max_active_plans_per_owner = 2;
+    fixture.options.max_plans = 4;
+    fixture.options.max_active_plans_per_owner = 3;
     MIRA_CHECK(fixture.reopen());
     const GoalKey plan{fixture.owner, Id128::generate()};
     const GoalKey peer{fixture.owner, Id128::generate()};
@@ -385,6 +386,20 @@ int recurring_plan_versions_and_restart() {
     const auto next_page = fixture.store->due_plans(due);
     MIRA_CHECK(next_page && next_page.value().records.size() == 1 && !next_page.value().next &&
                next_page.value().records.front().key != page.value().records.front().key);
+    const GoalKey future{fixture.owner, Id128::generate()};
+    auto future_definition = definition;
+    future_definition.first_at = fixture.now + 24h;
+    MIRA_CHECK(fixture.store->create_plan(future, future_definition));
+    const auto active = fixture.store->list_active_plans({fixture.owner, 2, {}});
+    MIRA_CHECK(active && active.value().records.size() == 2 && active.value().next);
+    const auto tail = fixture.store->list_active_plans({fixture.owner, 2, active.value().next});
+    MIRA_CHECK(tail && tail.value().records.size() == 1 && !tail.value().next);
+    MIRA_CHECK(tail.value().records.front().key.id > *active.value().next);
+    const auto all = fixture.store->list_active_plans({fixture.owner, 8, {}});
+    MIRA_CHECK(all && all.value().records.size() == 3 && !all.value().next);
+    MIRA_CHECK(std::ranges::any_of(all.value().records, [&](const auto &record) {
+        return record.key == future && record.next_at == future_definition.first_at;
+    }));
 
     const GoalOccurrenceKey occurrence{plan, 1, first_at};
     MIRA_CHECK(!fixture.store->record_occurrence(occurrence, first_at - 1ms));
@@ -418,6 +433,11 @@ int recurring_plan_versions_and_restart() {
     MIRA_CHECK(registered && !registered.value().idempotent_replay);
     const auto revise_replay = fixture.store->replace_plan(plan, 1, new_definition);
     MIRA_CHECK(revise_replay && revise_replay.value().next_at == first_at + 1h);
+    const auto current = fixture.store->list_active_plans({fixture.owner, 8, {}});
+    MIRA_CHECK(current && std::ranges::any_of(current.value().records, [&](const auto &record) {
+                   return record.key == plan && record.revision == 2 &&
+                          record.definition == new_definition && record.next_at == first_at + 1h;
+               }));
 
     const RecurringPlanCancellation cancellation{EventId::generate(), fixture.now};
     const auto cancelled = fixture.store->cancel_plan(plan, 2, cancellation);
@@ -432,12 +452,20 @@ int recurring_plan_versions_and_restart() {
     const auto remaining = fixture.store->due_plans({fixture.owner, fixture.now, 32, {}});
     MIRA_CHECK(remaining && remaining.value().records.size() == 1 &&
                remaining.value().records.front().key == peer);
+    const auto listed_after_cancel = fixture.store->list_active_plans({fixture.owner, 8, {}});
+    MIRA_CHECK(listed_after_cancel && listed_after_cancel.value().records.size() == 2 &&
+               std::ranges::none_of(listed_after_cancel.value().records,
+                                    [&](const auto &record) { return record.key == plan; }));
 
     MIRA_CHECK(fixture.store->erase_plan(plan) && fixture.store->erase_plan(plan));
     MIRA_CHECK(fixture.reopen());
     const auto erased = fixture.store->read_plan(plan);
     MIRA_CHECK(erased && erased.value() && erased.value()->state == RecurringPlanState::Erased &&
                !erased.value()->definition && !erased.value()->cancellation);
+    const auto listed_after_erase = fixture.store->list_active_plans({fixture.owner, 8, {}});
+    MIRA_CHECK(listed_after_erase && listed_after_erase.value().records.size() == 2 &&
+               std::ranges::none_of(listed_after_erase.value().records,
+                                    [&](const auto &record) { return record.key == plan; }));
     MIRA_CHECK(!fixture.store->read_occurrence(occurrence).value() &&
                !fixture.store->read_occurrence(new_occurrence).value());
     MIRA_CHECK(!fixture.store->record_occurrence(new_occurrence, fixture.now));
@@ -684,6 +712,10 @@ int calendar_plan_reopen_and_rules_exhaustion() {
     const auto exhausted = fixture.store->read_plan(calendar);
     MIRA_CHECK(exhausted && exhausted.value() && !exhausted.value()->next_at &&
                exhausted.value()->definition == definition);
+    const auto active = fixture.store->list_active_plans({fixture.owner, 8, {}});
+    MIRA_CHECK(active && std::ranges::any_of(active.value().records, [&](const auto &record) {
+                   return record.key == calendar && !record.next_at;
+               }));
     const auto cuts = fixture.store->due_plans({fixture.owner, first + 2h, 8, {}});
     MIRA_CHECK(cuts && cuts.value().records.size() == 1 &&
                cuts.value().records.front().key == fixed);
@@ -727,7 +759,16 @@ int live_host_authorization() {
     MIRA_CHECK(fixture.store->create(other_tenant, definition));
     MIRA_CHECK(fixture.store->create_plan(key, plan));
 
-    enum class Policy { Deny, ReadGoal, ListGoals, DueGoals, Reminder, Occurrence, Throw };
+    enum class Policy {
+        Deny,
+        ReadGoal,
+        ListGoals,
+        ListPlans,
+        DueGoals,
+        Reminder,
+        Occurrence,
+        Throw
+    };
     const auto policy = std::make_shared<std::atomic<Policy>>(Policy::Deny);
     MIRA_CHECK(fixture.reopen([key, policy](const GoalStoreAccess &access) {
         if (access.owner != key.owner)
@@ -741,6 +782,9 @@ int live_host_authorization() {
         case Policy::ListGoals:
             return access.resource == Resource::Goal && access.operation == Operation::List &&
                    !access.id;
+        case Policy::ListPlans:
+            return access.resource == Resource::RecurringPlan &&
+                   access.operation == Operation::List && !access.id;
         case Policy::DueGoals:
             return access.resource == Resource::Goal && access.operation == Operation::ReadDue &&
                    !access.id;
@@ -776,7 +820,15 @@ int live_host_authorization() {
 
     policy->store(Policy::ListGoals);
     MIRA_CHECK(store.list({key.owner, GoalState::Pending, 8, {}}).value().records.size() == 2);
+    MIRA_CHECK(denied(store.list_active_plans({key.owner, 8, {}})));
     MIRA_CHECK(denied(store.due({key.owner, fixture.now, 1, {}})));
+    policy->store(Policy::ListPlans);
+    const auto active = store.list_active_plans({key.owner, 8, {}});
+    MIRA_CHECK(active && active.value().records.size() == 1 &&
+               active.value().records[0].key == key);
+    MIRA_CHECK(denied(store.list_active_plans({other_user.owner, 8, {}})) &&
+               denied(store.list_active_plans({other_tenant.owner, 8, {}})) &&
+               denied(store.due_plans({key.owner, fixture.now, 1, {}})));
     policy->store(Policy::DueGoals);
     const auto due = store.due({key.owner, fixture.now, 1, {}});
     MIRA_CHECK(due && due.value().records.size() == 1 && due.value().next &&

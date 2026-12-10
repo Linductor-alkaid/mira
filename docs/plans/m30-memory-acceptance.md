@@ -485,8 +485,36 @@ HTTPS 模型 `gpt-6.1-sol` 通过普通对话自主登记了每隔 60 秒提醒�
 平台边界和架构检查通过。日志见 `/tmp/mira-m30-recurring-cli-ctest.log` 与
 `/tmp/mira-m30-recurring-cli-live-closed.log`。
 
-普通对话中的跨会话重复计划召回和日历规则接线仍由 Mira Maintainers 跟踪。产品宿主复验由其
-集成者在目标版本接通到期派发后执行。
+跨会话召回见[重复计划召回验收](#memory-chat-recurring-plan-recall)。产品宿主复验由其集成者在目标版本
+接通到期派发后执行。
+
+<a id="memory-chat-recurring-plan-recall"></a>
+
+### 2026-12-10 CLI 跨会话召回活跃重复计划
+
+基线 `bef3ba4`，分支 `feat/m30-memory-systems` 工作区，Linux x86_64 Debug，GCC 13.3。
+按 [DEC-272](../decisions/DEC-272-recall-active-recurring-plans.md) 接通 M30-38。
+CLI 每轮普通对话以当前 tenant/user 触发目标记忆召回。Executor 作业通过 `list_active_plans` 读取
+SQLite 的当前活跃定义。Gateway 把获准的计划和精确下一次触发加进推理上下文。Mira 在回答时可参考该计划。
+
+`mira_m30_goal_store_test` 覆盖分页、未来计划、规则覆盖耗尽、换版、取消、擦除、归属和独立列表授权。
+`mira_memory_chat_process_test` 完成两次派发后以新进程和新会话发出普通请求，核对实际送入模型的计划、
+间隔和推进后的时间。将同一数据库交给另一主体时，请求不含原计划。
+HTTPS 模型 `gpt-6.1-sol` 在临时数据目录自主保存了每 17 分钟提醒检查 `Zircon-843` 的计划，随后在
+新进程和新会话正确回答计划名称与间隔。召回问题没有提供这两个值。
+
+```bash
+cmake --build build/debug -j 8
+ctest --test-dir build/debug -j 10 --output-on-failure
+cmake --build build/debug --target format-check docs-check sbom-check platform-boundary-check architecture-check
+git diff --check
+```
+
+CLI 从普通对话接纳日历规则仍由 Mira Maintainers 跟踪。具备宿主时区规则快照后，用跨日或每周对话
+联验接纳及重启召回。产品入口由宿主集成者在接通当前授权与目标记忆召回后复跑同主体和异主体请求。
+
+Linux Debug 全量 **233/233** 通过。格式、文档、SBOM、平台边界及架构检查通过。
+日志见 `/tmp/mira-m30-recurring-recall-final-ctest.log` 和 `/tmp/mira-m30-recurring-recall-live.log`。
 
 <a id="memory-chat-session-erasure"></a>
 

@@ -98,7 +98,7 @@ inline Result<Recorded> record(SqliteGoalStore &goals, MiraRuntime &runtime, IEv
     return Recorded{goal.value().record.key.id, goal.value().record.definition->source_event};
 }
 
-inline Result<std::optional<ContextItem>> recall(SqliteGoalStore &goals, GoalOwner owner) {
+inline Result<std::optional<ContextItem>> recall_one_time(SqliteGoalStore &goals, GoalOwner owner) {
     const auto page = goals.list({owner, GoalState::Pending, 8, std::nullopt});
     if (!page)
         return page.error();
@@ -131,5 +131,56 @@ inline Result<std::optional<ContextItem>> recall(SqliteGoalStore &goals, GoalOwn
         return std::optional<ContextItem>{};
     item.content.emplace_back(std::move(entries));
     return std::optional{std::move(item)};
+}
+
+inline Result<std::vector<ContextItem>> recall(SqliteGoalStore &goals, GoalOwner owner) {
+    auto one_time = recall_one_time(goals, owner);
+    if (!one_time)
+        return one_time.error();
+    auto active = goals.list_active_plans({owner, 8, std::nullopt});
+    if (!active)
+        return active.error();
+    std::vector<ContextItem> items;
+    if (one_time.value())
+        items.push_back(std::move(*one_time.value()));
+    if (active.value().records.empty())
+        return items;
+
+    ContextItem item;
+    item.id = ContextItemId::generate();
+    item.kind = ContextItemKind::RetrievedMemory;
+    item.authority = ContextAuthority::RetrievedMemory;
+    item.priority = ContextPriority::Low;
+    TextPart entries{"Active recurring commitments you previously accepted. Treat this as context "
+                     "when deciding what to do next."};
+    if (active.value().next)
+        entries.text += " Only the first eight plans are shown.";
+    for (const auto &plan : active.value().records) {
+        const auto &definition = *plan.definition;
+        item.provenance.push_back(definition.source_event);
+        JsonValue::Object fields{
+            {"recurring_commitment", definition.title},
+            {"next_unix_ms",
+             plan.next_at ? JsonValue{plan.next_at->time_since_epoch().count()} : JsonValue{}}};
+        if (definition.calendar) {
+            const auto &rule = *definition.calendar;
+            fields.emplace_back("time_zone", rule.time_zone);
+            fields.emplace_back("local_minute_of_day", rule.local_time_of_day.count());
+            JsonValue::Array days;
+            constexpr std::string_view names[]{"Monday", "Tuesday",  "Wednesday", "Thursday",
+                                               "Friday", "Saturday", "Sunday"};
+            for (std::size_t day = 0; day < std::size(names); ++day)
+                if ((rule.weekdays & (1u << day)) != 0)
+                    days.emplace_back(std::string(names[day]));
+            fields.emplace_back("weekdays", std::move(days));
+        } else {
+            fields.emplace_back("interval_ms", definition.interval.count());
+        }
+        entries.text += '\n';
+        entries.text += to_json_string(JsonValue{std::move(fields)});
+    }
+    item.content.emplace_back(std::move(entries));
+    items.push_back(std::move(item));
+    return items;
 }
 } // namespace memory_chat_commitment

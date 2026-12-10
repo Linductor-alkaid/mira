@@ -672,7 +672,7 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
         const GoalCommitmentBinding commitment_binding{runtime_id,
                                                        {principal.tenant_id, principal.user_id}};
         std::optional<memory_chat_commitment::Selection> commitment;
-        std::optional<ContextItem> pending_goals;
+        std::vector<ContextItem> pending_goals;
         if (goals) {
             for (const bool recurring : {false, true}) {
                 auto tool = memory_chat_commitment::select(commitment, recurring);
@@ -715,8 +715,8 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
                                                            advisory->memory_candidates.begin(),
                                                            advisory->memory_candidates.end());
                 }
-                if (pending_goals)
-                    model_context.candidates.push_back(*pending_goals);
+                model_context.candidates.insert(model_context.candidates.end(),
+                                                pending_goals.begin(), pending_goals.end());
                 return supplied;
             });
         // Tool-backed turns may require a tool round followed by a separate reply.
@@ -991,8 +991,7 @@ void run_dialog(kairo::Executor &executor, MiraRuntime &runtime,
                          [owner](const GoalStoreAccess &access) {
                              return access.owner == owner &&
                                     (access.operation == GoalStoreOperation::Create ||
-                                     (access.resource == GoalStoreResource::Goal &&
-                                      access.operation == GoalStoreOperation::List));
+                                     access.operation == GoalStoreOperation::List);
                          }),
                      "open commitment store");
     }

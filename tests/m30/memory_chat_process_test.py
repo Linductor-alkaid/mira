@@ -584,6 +584,20 @@ def main(binary):
                 assert db.execute('SELECT scheduled_at FROM recurring_occurrences ORDER BY scheduled_at').fetchall() == [
                     (first_at + i * interval,) for i in range(slot + 1)]
         assert len(set(operations)) == 2, operations
+        _, _, recalled_plan = chat(recurring_root, 'What recurring checks have you accepted?\n',
+                                   new_session=True)
+        plan_context, = [item for item in recalled_plan if recurring_quote in (item.get('content') or '')]
+        assert plan_context['role'] == 'user', plan_context
+        assert json.loads(plan_context['content'].splitlines()[1]) == {
+            'recurring_commitment': recurring_quote,
+            'interval_ms': interval,
+            'next_unix_ms': first_at + 2 * interval,
+        }, plan_context
+        foreign_recurring_root = Path(root) / 'foreign-recurring'
+        foreign_recurring_root.mkdir()
+        shutil.copyfile(recurring_root / 'goals.db', foreign_recurring_root / 'goals.db')
+        _, _, foreign_plans = chat(foreign_recurring_root, 'What recurring checks have you accepted?\n')
+        assert all(recurring_quote not in (item.get('content') or '') for item in foreign_plans), foreign_plans
 
         task_root = Path(root) / 'file-task'
         task_root.mkdir()
