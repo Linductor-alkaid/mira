@@ -6,10 +6,10 @@
 #include <mira/adapters/net/socket_transport.hpp>
 #include <mira/adapters/simulator/simulator_environment.hpp>
 #include <mira/agent_persona.hpp>
+#include <mira/conversation_log.hpp>
 #include <mira/interaction_coordinator.hpp>
 #include <mira/memory_agent.hpp>
 #include <mira/model_provider.hpp>
-#include <mira/social_mention_inference.hpp>
 #include <mira/social_profile.hpp>
 #include <mira/sqlite_conversation_index.hpp>
 #include <mira/sqlite_memory_store.hpp>
@@ -271,24 +271,43 @@ class SpeakerPreferences {
         return snapshot;
     }
 
-    Result<SocialMessageAttributeReport> retain(IEventStore &events, RuntimeId runtime_id,
+    Result<SocialMessageEvidence> attribute_message(const IEventStore &events, RuntimeId runtime_id,
+                                                    const OperationContext &context,
+                                                    const std::string &message) {
+        EventSliceQuery query;
+        query.session_id = context.session;
+        query.task_id = context.task;
+        query.event_type = "UserMessageInjected";
+        query.limit = 2;
+        const auto page = events.read_slice(query);
+        if (!page)
+            return page.error();
+        const auto unavailable = [] {
+            Error error;
+            error.code = ErrorCode::DataLoss;
+            error.safe_message = "current input has no matching committed conversation event";
+            return error;
+        };
+        if (page.value().has_more || page.value().events.size() != 1)
+            return unavailable();
+        const auto &event = page.value().events.front();
+        if (event.runtime_id != runtime_id || event.payload.classification != EventClass::State)
+            return unavailable();
+        const auto entry = project_conversation_entry(event);
+        if (!entry)
+            return entry.error();
+        if (!entry.value() || entry.value()->text != message)
+            return unavailable();
+        return directory_.index_message(environment_, account_,
+                                        {context.session, event.session_sequence, event.event_id},
+                                        events);
+    }
+
+    Result<SocialMessageAttributeReport> retain(const IEventStore &events,
+                                                const SocialMessageLocator &locator,
                                                 const OperationContext &context,
                                                 const SocialPreferenceEvidence &preference,
-                                                const std::string &message, bool self_reported) {
-        AppendRequest source;
-        source.event_id = EventId::generate();
-        source.session_id = context.session;
-        source.task_id = context.task;
-        source.runtime_id = runtime_id;
-        source.payload = {std::string{kSocialMessageTextEvent}, message, EventClass::State};
-        const auto appended = events.append(source);
-        if (!appended)
-            return appended.error();
-        const SocialMessageLocator locator{context.session, appended.value().session_sequence,
-                                           source.event_id};
-        const auto indexed = directory_.index_message(environment_, account_, locator, events);
-        if (!indexed)
-            return indexed.error();
+                                                bool self_reported) {
         const SocialMessageAttributeCandidate candidate{preference.field, preference.value};
         if (self_reported)
             return directory_.record_self_reported_message_attributes(
@@ -714,13 +733,31 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
                           << '\n';
         }
         memory_uses.clear();
+        std::optional<SocialMessageEvidence> attributed_message;
+        if (message.size() <= 4096) {
+            auto attributed =
+                executor
+                    .submit_auto([&] {
+                        return speaker.attribute_message(*events, runtime_id, context, message);
+                    })
+                    .get();
+            if (!attributed)
+                std::cerr << "social message attribution failed: "
+                          << attributed.error().safe_message << '\n';
+            else {
+                attributed_message = std::move(attributed).value();
+                std::cerr << "social-message event="
+                          << attributed_message->message.event.to_string()
+                          << " speaker=" << attributed_message->speaker.object.to_string() << '\n';
+            }
+        }
         const auto &selected_preference = retain_selected ? preference : inferred_preference;
-        if (terminal == TaskState::Completed && selected_preference) {
+        if (terminal == TaskState::Completed && selected_preference && attributed_message) {
             const auto retained =
                 executor
                     .submit_auto([&] {
-                        return speaker.retain(*events, runtime_id, context, *selected_preference,
-                                              message, retain_selected);
+                        return speaker.retain(*events, attributed_message->message, context,
+                                              *selected_preference, retain_selected);
                     })
                     .get();
             if (!retained)

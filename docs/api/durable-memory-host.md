@@ -112,7 +112,9 @@ MIRA_MEMORY_CA_FILE='/etc/ssl/certs/ca-certificates.crt' \
 输入 `请纠正偏好：answer.language=英文` 可提供纠正证据，是否替换也由模型决定。
 如果普通对话的当前输入未匹配固定句式，Mira 可调用 `retain_social_preference` 选择交流语言或
 回答风格，并引用发言原文。宿主核对引文来自最新发言，在成功答复后按受信入口账号存入社交画像。
-固定句式的记录标记为自述，模型解读的记录标记为未验证推断。
+固定句式的记录标记为自述，模型解读的记录标记为未验证推断。CLI 为已投递的普通消息自动登记
+发言者。标准错误中的 `social-message` 提供源事件 ID 和稳定发言对象 ID。目录保存事件位置和摘要，
+画像证据复用原始 `UserMessageInjected` 事件。
 使用 `--new-session` 重启后发送普通问题，CLI 从同一发言者的精确字段查询结果中选取最新记录，
 经 Gateway 进入可选上下文。
 是否参考由 Mira 根据当轮交互决定。
@@ -511,7 +513,8 @@ auto page = directory->read_message_evidence(environment, authorized_session, 0,
 读证据按 `(after, through]` 的会话序号顺序返回，`has_more` 为真时可以用最后一条
 证据的序号继续。历史消息补录时重查相应区间。重放要使用相同来源账号和已保存事件。
 事件内容、账号或会话位置发生冲突时返回 `AlreadyExists`。会话授权与来源认证由宿主
-决定。消息正文保留在原 EventStore 中，证据索引只引用位置和摘要。
+决定。消息正文保留在原 EventStore 中，证据索引只引用位置和摘要。社交提取支持原文事件
+`mira.social.message.received.v1` 及对话的 `UserMessageInjected`，后者按会话投影读取正文。
 
 `max_messages` 默认 65536，含擦除屏障。对象擦除会清理发言证据并阻止已擦除事件重新
 归因。环境擦除清理全部相关索引，由环境屏障拦截旧事件。见

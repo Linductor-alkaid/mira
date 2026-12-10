@@ -54,7 +54,7 @@
 | 结算后自动记录承诺 | M30-38 已交付会话消费、来源发现与终答回执 | [终答分页、周期入库与重试](#history-conversation-commitment-consumption)、[跨进程发现及恢复](#history-conversation-commitment-discovery)、[游标提交前的恢复](#history-conversation-commitment-receipt) |
 | 从普通终答提取承诺 | M30-38 已交付可配置模型分类及本地日历计划 | [模型分类与目标写入](#history-model-conversation-commitments)、[日历承诺入库](#history-local-calendar-commitments) |
 | 技能目录、带版本的恢复经验与提示 | M30-16 汇总 M30-29～34，M30-03 接通技能提示候选报告，M30-38 接通来源分页、跨会话发现与周期恢复 | [技能发布、撤回、版本、授予范围及故障续办](#history-skills)、[技能提示候选报告](#history-skill-hint-candidate-report)、[技能提示来源验收](#history-durable-skill-hint-source)、[技能来源分页验收](#history-durable-skill-hint-pages)、[技能会话发现验收](#history-skill-hint-session-discovery)、[技能周期恢复验收](#history-periodic-skill-hint-recovery) |
-| 社交来源账号与消息归因、自动提及、候选写入 | M30-35 / M30-40～42，M30-03 与 M30-36 的已交付部分 | [来源账号、消息证据和正文提及](#history-social-recording)、[属性](#history-social-attributes)、[有向关系](#history-social-relations)、[前序指代双证据](#history-social-references) |
+| 社交来源账号与消息归因、自动提及、候选写入 | M30-35 / M30-40～42，M30-03 与 M30-36 的已交付部分 | [CLI 普通消息归因](#memory-chat-speaker-attribution)、[来源账号、消息证据和正文提及](#history-social-recording)、[属性](#history-social-attributes)、[有向关系](#history-social-relations)、[前序指代双证据](#history-social-references) |
 | 到期派发与已确认事实恢复 | M30-43～52，M30-37 的已交付部分 | [待派发、重复计划、兑现、只读对账、准入和完成证据](#history-goal-dispatch)、[一次性目标协调层派发](#history-coordinated-goal-dispatch)、[重复计划协调层派发](#history-coordinated-recurring-dispatch)、[持久结果兑现](#history-coordinated-goal-completion-recovery)、[在途任务评估](#history-inflight-goal-recovery-evaluation)、[未决副作用核验](#history-inflight-goal-recovery-verification)、[核验后续跑与兑现](#history-inflight-goal-continuation)、[周期自动续跑](#history-inflight-goal-automatic-recovery) |
 | Record 候选与持续处理 | M30-39，M30-03 与 M30-38 的已交付部分 | [多页提取](#history-social-recording)、[进度持久化](#history-record-cursors)、[结算后续跑](#history-settled-record-continuation)、[首个提取页失败后恢复](#history-record-snapshot-start)、[从结算台账重开恢复](#history-settled-record-recovery)、[待续发现](#history-pending-settled-records)、[宿主恢复推进](#history-settled-memory-recovery-advance)、[周期恢复](#history-periodic-settled-memory-recovery)、[进程强制终止和恢复](#history-settled-memory-process-crash)、[前台与恢复竞争](#history-settled-recovery-coordinator-contention)、[补齐结算台账](#history-settled-memory-ledger-repair)、[Runtime 终态证据](#history-record-before-runtime-settlement)、[进程内周期结算](#history-live-settled-memory-projection)、[Episode 与分类处置](#history-loop-episodes)、[逐行校验证据](#history-record-candidate-evidence) |
 
@@ -305,6 +305,23 @@ Linux Debug 全量通过 233/233，其中包含 43 项 M30 测试。文档、架
 Mirage 默认对话和设备任务由 Mira Maintainers 与 Mirage 集成者负责复验。补跑条件为采用支持
 DEC-263 的 Mira 版本，将宿主真实工具的受信观测、任务结算及后续 Gateway 请求接至同一持久链路。
 
+<a id="memory-chat-speaker-attribution"></a>
+
+### 2026-12-10 CLI 普通消息的发言者归因
+
+| 事件来源与触发 | 执行入口和数据流 | 消费方和可观察结果 |
+| --- | --- | --- |
+| 受信本地入口的短消息已投递给当前 `ConversationLoop` | 循环持久写入 `UserMessageInjected`。对话返回后，CLI 在 Kairo 有限作业中核对当前 Session、Task、Runtime 和原文，再调用 `index_message`，以持久事件为证据绑定本地账号 | SQLite 保存来源位置、摘要和发言对象。普通消息及模型答复失败的已投递消息都有 `social-message` 诊断。同一账号在新进程及新会话沿用原对象 |
+| Mira 选择保留当前消息的偏好，且本轮成功答复 | CLI 将已登记位置提交给类型化画像入口。社交证据读取解码原事件正文并复核原文摘录 | 画像记录引用相同的 `UserMessageInjected`。后续交互按当前发言者读取带来源的可选上下文 |
+
+`mira_memory_chat_process_test` 核对普通消息、失败答复、同账号跨会话、另一账号在正文中引用旧账号、
+带引号的偏好原文，以及画像与归因引用的同一原事件。既有社交测试覆盖原文事件兼容读取。
+
+在独占临时目录用配置的 HTTPS 模型 `gpt-6.1-sol` 完成两轮普通问答。第二次启动时开启新会话。
+`social.db` 中的两条消息具有不同的事件 ID 和会话 ID，发言对象一致。Linux Debug 全量
+233/233 通过，文档、格式、架构、平台边界及 SBOM 检查通过。其余入口的账号绑定、跨平台身份与
+关系召回由 Mira Maintainers 在受信入口接通后使用多个来源账号验证。
+
 <a id="memory-chat-value-signals"></a>
 
 ### 2026-12-10 CLI 文件任务的实际记忆使用反馈
@@ -321,7 +338,8 @@ DEC-263 的 Mira 版本，将宿主真实工具的受信观测、任务结算及
 错误工作世代下的拒绝。CLI 的社交画像与技能继续使用各自的宿主范围入账。
 
 Linux Debug 全量 233/233 通过，包含 43 项 M30 测试。文档、格式、架构、平台边界和 SBOM 检查通过。
-真实 HTTPS 模型 `gpt-6.1-sol` 复跑在文件检查阶段等待响应头超时，未完成本次端到端验收。
+真实 HTTPS 模型 `gpt-6.1-sol` 在文件检查阶段等待响应头超时。普通消息归因联验通过后再次
+复跑文件任务，仍在同一阶段超时，端到端验收待补。
 Mira Maintainers 在模型端点恢复后，用独占临时目录执行 `--inspect-file` 测量样本文件，随后重启两次
 并在同一会话追问历史字节数，核对两次实际答复、精确版本及计数，再擦除原会话并检查新会话请求。
 

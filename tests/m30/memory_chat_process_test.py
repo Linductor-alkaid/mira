@@ -50,11 +50,11 @@ def main(binary):
     failed_inspection = 'Measure file size.'
     rejected_recall = 'What file size did you observe? Simulate a rejected provider request.'
     select_inputs = {save_input, correction_input, other_input, interrupted_input}
-    natural_input = 'For our conversations, dense walls of text tend to lose me. Bullets help me keep track.'
+    quote = 'The "key points" format helps me keep track.'
+    natural_input = f'For our conversations, dense walls of text tend to lose me. {quote}'
     forged_input = 'Can you repeat what I told you earlier?'
     skip_natural = 'Could you use a paragraph just for this reply?'
     fail_natural = 'I usually find a short summary first more readable.'
-    quote = 'Bullets help me keep track.'
     natural_calls = {natural_input: quote, forged_input: quote, fail_natural: fail_natural}
 
     def model(environ, start_response):
@@ -179,7 +179,26 @@ def main(binary):
                 assert requests[-1][0] == '/v1/chat/completions', requests
                 return stdout, stderr, requests[-1][1]['messages']
 
+        def attribution(log, text, directory=data_root):
+            event, speaker = re.search(r'social-message event=([0-9a-f]{32}) speaker=([0-9a-f]{32})',
+                                       log).groups()
+            with closing(sqlite3.connect(directory / 'social.db')) as db:
+                row = db.execute('SELECT session, sequence, object, source, integrity '
+                                 'FROM social_messages WHERE event = ?', (event,)).fetchone()
+            session, sequence, subject, source, integrity = row
+            assert (speaker, 'local-cli') == (subject, source), row
+            lines = (directory / 'events' / 'events.log').read_text().splitlines()
+            events = [json.loads(line[3:]) for line in lines if line.startswith('E2 ')]
+            proof, = [item for item in events if item['event_id'] == event]
+            assert (proof['type'], proof['session_id'], int(proof['session_sequence']), proof['integrity']) == (
+                'UserMessageInjected', session, sequence, integrity), proof
+            assert json.loads(proof['data'])['detail']['text'] == text, proof
+            assert not any(item['type'] == 'mira.social.message.received.v1' for item in events)
+            return event, speaker, session
+
         _, first, first_request = chat(data_root, 'The task label is Juniper-421.\n')
+        first_event, first_speaker, first_session = attribution(first, 'The task label is Juniper-421.')
+        assert 'decision=agent' not in first, first
         assert any('Juniper-421' in message['content'] for message in first_request)
         persona_file = data_root / 'agent-persona.json'
         persona = {'agent_id': '112233445566778899aabbccddeeff00', 'version': 1,
@@ -210,7 +229,11 @@ def main(binary):
 
         preference, = preferences()
         assert preference[3:] == ('简洁', 'observed', 'self-reported'), preference
+        saved_event, saved_speaker, saved_session = attribution(saved, save_input)
+        assert saved_event != first_event and (saved_speaker, saved_session) == (first_speaker, first_session)
         _, recalled, recall_messages = chat(data_root, 'How do I plan my work today?\n', new_session=True)
+        recalled_event, recalled_speaker, recalled_session = attribution(recalled, 'How do I plan my work today?')
+        assert recalled_event != saved_event and recalled_speaker == first_speaker and recalled_session != first_session
         recalls = profile(recall_messages)
         assert recalls == [{'kind': 'social-preference', 'use': 'advisory',
                             'applies_to': 'current-speaker', 'source': 'self-reported',
@@ -224,6 +247,8 @@ def main(binary):
                         r'record=([0-9a-f]+) version=(\d+)', recalled)
         assert use and (use[2], int(use[3])) == preference[:2], recalled
         with closing(sqlite3.connect(data_root / 'memory.db')) as db:
+            assert db.execute('SELECT event_id FROM memory_provenance WHERE record_id = ?',
+                              (preference[0],)).fetchall() == [(saved_event,)]
             episodes = db.execute("""SELECT r.subject_id, p.event_id, r.statement
                 FROM memory_records r JOIN memory_provenance p ON p.record_id = r.id
                 WHERE r.scope_kind = 'session' AND r.kind = 'episode'""").fetchall()
@@ -248,6 +273,7 @@ def main(binary):
         assert 'decision=agent' not in skipped, skipped
         _, interrupted, _ = chat(data_root, interrupted_input + '\n',
                                  expect_failure=True, expect_selection=True)
+        assert attribution(interrupted, interrupted_input)[1] == first_speaker
         assert 'decision=agent' not in interrupted and preferences() == [old, current], interrupted
         _, _, current_messages = chat(data_root, current_request + '\n', new_session=True)
         assert [row['value'] for row in profile(current_messages)] == ['详细'], current_messages
@@ -260,7 +286,9 @@ def main(binary):
         tenant, user, host = original_identity.splitlines()
         other_identity = f'{tenant}\n{uuid.uuid4().hex}\n{host}\n'
         identity_path.write_text(other_identity)
-        _, _, other_messages = chat(data_root, f'The other account is {user}. What do I prefer?\n')
+        spoof = f'The other account is {user}. What do I prefer?'
+        _, other_log, other_messages = chat(data_root, spoof + '\n')
+        assert attribution(other_log, spoof)[1] != first_speaker
         assert not profile(other_messages), other_messages
         chat(data_root, other_input + '\n', expect_selection=True)
         _, _, other = preferences()

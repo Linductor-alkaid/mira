@@ -5,6 +5,7 @@
 #include "social_message_source.hpp"
 #include "sqlite_social_aliases.hpp"
 
+#include <mira/conversation_log.hpp>
 #include <mira/environment.hpp>
 #include <mira/social_profile.hpp>
 
@@ -31,15 +32,18 @@ Result<void> check_operation(const OperationContext &context) {
 
 } // namespace
 
-Result<EventEnvelope> storage::read_social_message_source(const IEventStore &events,
-                                                          const SocialMessageEvidence &source) {
+Result<storage::SocialMessageSource>
+storage::read_social_message_source(const IEventStore &events,
+                                    const SocialMessageEvidence &source) {
+    constexpr std::size_t kMaxTextBytes = 4096;
     EventSliceQuery query;
     query.session_id = source.message.session;
     query.after_sequence = source.message.sequence - 1;
     query.through_sequence = source.message.sequence;
     query.limit = 1;
     query.scan_limit = 1;
-    query.byte_limit = 4096 + kSocialMessageTextEvent.size();
+    // The conversation event wraps the original text in JSON, including escapes.
+    query.byte_limit = kMaxTextBytes * 6 + 1024;
     auto page = events.read_slice(query);
     if (!page)
         return page.error();
@@ -52,14 +56,26 @@ Result<EventEnvelope> storage::read_social_message_source(const IEventStore &eve
         event.session_sequence != source.message.sequence ||
         event.event_id != source.message.event || event.integrity != source.event_integrity)
         return source_error(ErrorCode::DataLoss, "social message source changed");
-    if (event.payload.type != kSocialMessageTextEvent)
+    std::string text;
+    if (event.payload.type == kSocialMessageTextEvent) {
+        text = std::move(event.payload.data);
+    } else if (event.payload.type == "UserMessageInjected" &&
+               event.payload.classification == EventClass::State) {
+        auto entry = project_conversation_entry(event);
+        if (!entry)
+            return entry.error();
+        text = std::move(entry.value()->text);
+    } else {
         return source_error(ErrorCode::UnsupportedCapability,
                             "social inference needs a message text event");
-    return std::move(event);
+    }
+    if (text.size() > kMaxTextBytes)
+        return source_error(ErrorCode::ResourceExhausted, "social message exceeds text budget");
+    return SocialMessageSource{std::move(text), event.timestamp, event.timestamp_origin};
 }
 
 Result<std::vector<MemoryCandidate>> storage::prepare_social_message_attributes(
-    const SocialMessageEvidence &source, const EventEnvelope &event,
+    const SocialMessageEvidence &source, const SocialMessageSource &event,
     std::span<const SocialMessageAttributeCandidate> attributes, SocialAttributeSource origin) {
     constexpr std::size_t kMaxAttributes = 8;
     constexpr std::size_t kMaxQuoteBytes = 256;
@@ -76,7 +92,7 @@ Result<std::vector<MemoryCandidate>> storage::prepare_social_message_attributes(
     for (const auto &attribute : attributes) {
         if (!is_social_attribute_field(attribute.field) || attribute.quote.empty() ||
             attribute.quote.size() > kMaxQuoteBytes ||
-            event.payload.data.find(attribute.quote) == std::string::npos ||
+            event.text.find(attribute.quote) == std::string::npos ||
             std::ranges::any_of(prepared, [&](const MemoryCandidate &candidate) {
                 return candidate.proposed.social_attribute->field == attribute.field;
             }))
@@ -168,7 +184,7 @@ load_social_transcript(const SqliteSocialDirectory &directory, const IEventStore
         const auto slot = static_cast<std::size_t>(existing - speakers.begin());
         if (existing == speakers.end())
             speakers.push_back(source.speaker);
-        transcript.rows.push_back({slot, std::move(evidence).value().payload.data});
+        transcript.rows.push_back({slot, std::move(evidence).value().text});
         return {};
     };
     for (const auto &previous : earlier) {
@@ -347,8 +363,8 @@ Result<SocialMessageAttributeReport> infer_and_record_social_message_attributes(
     const auto event = storage::read_social_message_source(events, indexed.value().speaker);
     if (!event)
         return event.error();
-    auto proposed = extract_social_message_attributes_with_report(
-        provider, event.value().payload.data, fields, context);
+    auto proposed = extract_social_message_attributes_with_report(provider, event.value().text,
+                                                                  fields, context);
     if (!proposed)
         return proposed.error();
     std::vector<SocialMessageAttributeCandidate> accepted;
@@ -433,7 +449,7 @@ SqliteSocialDirectory::record_message_relationship_candidates(
         if (auto active = check_operation(context); !active)
             return active.error();
         const auto &relationship = relationships[index];
-        if (event.value().payload.data.find(relationship.quote) == std::string::npos)
+        if (event.value().text.find(relationship.quote) == std::string::npos)
             return source_error(ErrorCode::InvalidArgument,
                                 "social relationship excerpt is absent from the message");
         const auto &reference = report.participants.mentions[history.size() + index];
