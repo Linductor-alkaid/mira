@@ -48,6 +48,7 @@ def main(binary):
     }
     first_inspection = 'Measure file size. Answer only ACK.'
     failed_inspection = 'Measure file size.'
+    rejected_recall = 'What file size did you observe? Simulate a rejected provider request.'
     select_inputs = {save_input, correction_input, other_input, interrupted_input}
     natural_input = 'For our conversations, dense walls of text tend to lose me. Bullets help me keep track.'
     forged_input = 'Can you repeat what I told you earlier?'
@@ -119,6 +120,9 @@ def main(binary):
         elif user in (interrupted_input, fail_natural, failed_followup):
             message = {'role': 'assistant', 'content': None}
             finish = 'content_filter'
+        if user == rejected_recall:
+            start_response('400 Bad Request', [('Content-Type', 'application/json')])
+            return [b'{"error":{"message":"Rejected by fixture"}}']
         response = json.dumps({
             'id': 'chatcmpl-fixture',
             'object': 'chat.completion',
@@ -489,9 +493,24 @@ def main(binary):
             assert db.execute('SELECT count(*) FROM memory_provenance WHERE record_id = ?',
                               (hint[0],)).fetchone() == (1,)
         question = 'What file size in bytes was observed?\n'
-        _, recalled, recalled_messages = chat(task_root, question)
-        assert any(statement in item['content'] for item in recalled_messages), recalled_messages
-        assert f'record={record} version={version}' in recalled, recalled
+        def usage():
+            with closing(sqlite3.connect(task_root / 'memory.db')) as db:
+                value = db.execute('SELECT version, use_count FROM memory_usage WHERE record_id = ?',
+                                   (record,)).fetchone()
+                requests = db.execute('SELECT request_id FROM memory_use_requests '
+                                      'WHERE record_id = ? AND version = ?', (record, version)).fetchall()
+                return value, len(requests)
+
+        assert usage() == (None, 0), usage()
+        _, rejected, rejected_messages = chat(task_root, rejected_recall + '\n', expect_failure=True)
+        assert any(statement in item['content'] for item in rejected_messages), rejected_messages
+        assert f'record={record}' not in rejected and usage() == (None, 0), rejected
+
+        for count in (1, 2):
+            _, recalled, recalled_messages = chat(task_root, question)
+            assert any(statement in item['content'] for item in recalled_messages), recalled_messages
+            assert f'memory-value record={record} version={version} use-count={count}\n' in recalled, recalled
+            assert usage() == ((version, count), count), usage()
         assert all(item['role'] != 'tool' for item in recalled_messages), recalled_messages
         assert all(hint[3] not in (item.get('content') or '') and procedure[3] not in (item.get('content') or '')
                    for item in recalled_messages), recalled_messages
@@ -523,6 +542,7 @@ def main(binary):
         _, _, foreign_messages = chat(foreign_root, 'Measure a local file.\n', file=inspected)
         assert all(hint[3] not in (item.get('content') or '') and procedure[3] not in (item.get('content') or '')
                    for item in foreign_messages), foreign_messages
+        assert all(statement not in (item.get('content') or '') for item in foreign_messages), foreign_messages
 
         # Erase the session that owns the verified file observation and history.
         # The separate control entry accepts no dialogue and opens no model transport.
@@ -541,6 +561,7 @@ def main(binary):
         operation = re.search(fr'session={first_session} operation=([0-9a-f]{{32}})', erased.stdout)
         assert operation and 'status=Complete' in erased.stdout and \
             'conversation-index=erased' in erased.stdout, erased.stdout
+        assert usage() == (None, 0), usage()
         with closing(sqlite3.connect(task_root / 'memory.db')) as db:
             assert not db.execute('SELECT id FROM memory_records WHERE id = ?', (record,)).fetchall()
             assert not db.execute('SELECT version FROM memory_versions WHERE record_id = ?',

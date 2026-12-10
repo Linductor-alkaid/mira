@@ -238,7 +238,7 @@ mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](main
 选择和退出由 [M37-10](m37-independent-agent-and-delegation.md#3-工作项与验收) 验收。
 
 - [ ] `M30-05` 补齐记住和纠正请求的证据解析、精确范围与歧义处理，以及独立宿主数据擦除的可解释回执。已支持中英文偏好提案、目标解析和版本化纠正。User/Session 单条与整范围擦除均可只读查询（DEC-192/205），DEC-206 接通原工作退出后的单条续办。DEC-197 将首次提交绑定到原输入和首次解析的目标版本。DEC-198 支持明确回复引用，DEC-200 支持带「刚才」的相邻指代，DEC-201 支持逐字引用近期多轮输入，DEC-203 支持在多轮输入的已应用偏好值中找短语。DEC-199 支持从第一人称自述准备回答风格和交流语言提案，DEC-204 支持用完整旧值核对同一偏好的前后变化自述。DEC-207 交付原文区间准入，DEC-208 交付宿主可选的隔离模型解释。DEC-185 定义偏好召回的参考语义。DEC-195 将对话中的遗忘表达交给 Mira 自主判断。DEC-267 已在 Linux CLI 验证发言者社交画像的自主保存、纠正、召回和字段擦除，见[社交画像验收](m30-memory-acceptance.md#memory-chat-speaker-preferences)。整 Session 擦除仍覆盖会话记忆，见[整会话记忆擦除](m30-memory-acceptance.md#memory-chat-session-erasure)。Mirage 隔离服务已接入 Session Episode 删除并验证本地普通对话的社交画像。CLI 与 Mirage 隔离服务均已接通交流语言和回答风格的自然表达选择与原文校验。见 [CLI 自然表达验收](m30-memory-acceptance.md#memory-chat-natural-preferences)和 [Mirage 自然表达验收](m30-memory-acceptance.md#mirage-natural-preferences)。正式产品合并和多入口身份来源待验收。
-- [ ] `M30-06` 从有证据的已确认重要性和 Gateway 实际准入产出价值信号，供 M31 消费。DEC-186/187 已交付实际请求回执、SQLite 持久幂等计数和擦除联动。DEC-188/189 已接通已验证世界事实和显式偏好意图的确认值，按精确版本联合读取。生产宿主接线、撤权和重放验收待完成。
+- [ ] `M30-06` 从有证据的已确认重要性和 Gateway 实际准入产出价值信号，供 M31 消费。DEC-186/187 已交付实际请求回执、SQLite 持久幂等计数和擦除联动。DEC-188/189 已接通已验证世界事实和显式偏好意图的确认值，按精确版本联合读取。CLI 默认对话接通任务召回的 User/Session 版本入账和授权读回，覆盖跨进程累积、失败请求不计数及擦除清理，见[实际文件任务的使用反馈](m30-memory-acceptance.md#memory-chat-value-signals)。世界事实确认值的宿主接线待验收。
       [参考宿主闭环](m30-memory-acceptance.md#history-preference-host-loop)同时验证 M30-05 的模型提案、
       审批及偏好召回，以及 M30-06 的偏好版本使用回执入账。
       [DEC-209](../decisions/DEC-209-authorized-memory-use-recording.md) 接通活跃工作复核、提交前撤权回滚和原回执复投。

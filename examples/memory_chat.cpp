@@ -525,9 +525,32 @@ void record_memory_use(InteractionCoordinator &coordinator, IMemory &store,
     };
     std::erase_if(work.records, host_supplied);
     std::erase_if(host.records, [&](const auto &ref) { return !host_supplied(ref); });
-    if (!work.records.empty())
+    if (!work.records.empty()) {
         take(coordinator.record_admitted_memory_use(principal, work, context),
              "record work memory use");
+        // These are the same two scopes the coordinator binds to a CLI work item.
+        const auto user_scope = memory_user_scope(principal);
+        const auto session_scope = memory_session_scope(principal, context.session);
+        const auto user_digest = memory_erasure_scope_digest(user_scope);
+        for (const auto &ref : work.records) {
+            // The write above has already checked that the digest belongs to this work.
+            const auto &scope = ref.scope_digest == user_digest ? user_scope : session_scope;
+            const auto value =
+                coordinator.read_memory_value(principal, scope, ref.record, ref.version, context);
+            if (!value) {
+                std::cerr << "memory-value read failed: " << value.error().safe_message << '\n';
+                continue;
+            }
+            if (!value.value())
+                continue;
+            const auto &signals = *value.value();
+            std::cerr << "memory-value record=" << ref.record.to_string()
+                      << " version=" << ref.version << " use-count=" << signals.usage.use_count;
+            if (signals.importance)
+                std::cerr << " confirmed-importance=" << signals.importance->value;
+            std::cerr << '\n';
+        }
+    }
     if (!host.records.empty())
         take(store.record_memory_use(
                  host, context, [&] { return !context.cancelled_or_expired(Timestamp::now()); }),

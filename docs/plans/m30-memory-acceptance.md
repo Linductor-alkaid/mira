@@ -43,7 +43,7 @@
 | Mira 自主选择任务，对话遗忘表达交由普通会话 | M30-05 已交付部分 | [会话判断和宿主数据治理](#history-autonomous-memory-erasure) |
 | 偏好提案准备与当前输入复核 | M30-05 已交付部分 | [按已接纳原文准备意图](#history-evidenced-preference-input)、[首次提交核对正文和目标版本](#history-prepared-preference-evidence)、[第一人称自述](#history-first-person-preference-evidence)、[第一人称自述偏好变化](#history-first-person-preference-change)、[宿主解释的原文证据](#history-interpreted-preference)、[模型解释接线](#history-model-preference-interpretation) |
 | 偏好召回的归属、参考语义与字节接纳 | M30-05 已交付部分 | [带归属的偏好参考](#history-advisory-preference-recall)、[模型提案到参考宿主召回](#history-preference-host-loop) |
-| 实际进入获准模型请求的记忆版本及持久计数 | M30-06 已交付部分 | [记忆使用回执](#history-admitted-memory-use)、[使用计数](#history-durable-memory-usage)、[当前工作授权入账](#history-authorized-memory-use) |
+| 实际进入获准模型请求的记忆版本及持久计数 | M30-06 已交付部分 | [记忆使用回执](#history-admitted-memory-use)、[使用计数](#history-durable-memory-usage)、[当前工作授权入账](#history-authorized-memory-use)、[CLI 文件任务使用反馈](#memory-chat-value-signals) |
 | 证据确认的记忆重要性与使用信号联合读取 | M30-06 验证事实、显式用户意图及当前工作授权读取 | [世界事实重要性](#history-verified-world-importance)、[显式偏好重要性](#history-explicit-preference-importance)、[当前工作授权读取](#history-authorized-memory-value) |
 | 六类候选批处理及回执 | M30-03 | [统一批处理](#history-recording-batches)、[六类写入处置](#history-recording-receipts)、[逐行校验证据](#history-record-candidate-evidence) |
 | 六类契约、人格目录、事件切片及会话资产索引 | M30-10 / M30-11 / M30-12 / M30-17 | [六类与人格](#history-systems)、[事件切片](#history-event-slices)、[持久会话片段](#history-conversation-index) |
@@ -122,7 +122,7 @@ git diff --check
 | 当前分支的完整远端 CI，包括 Windows/MSVC、Android/NDK 及仓库指定 sanitizer 组合 | Mira Maintainers | 推送被测提交并触发完整平台矩阵，保存同一 head 的 CI run 与平台结果。早期偏好主干 CI 只覆盖其被测版本 |
 | 社交账号推断、多方指代和生产事件触发 | Mira Maintainers、Mirage 宿主集成者 | 使用 QQ/B 站合成双来源和生产 Adapter 场景验收 M30-36，覆盖多方群聊、同人多账号、同名不同人、反证纠正、跨环境隔离与擦除 |
 | 技能、世界事实和目标的真实宿主联动 | Mira Maintainers、宿主集成者 | 世界记忆已通过 [Linux 参考宿主的强制终止恢复](#history-world-fact-process-crash)。接通生产授权及技能目录后补 M30-16 的宿主和真实环境验证。验证世界事实过期重观，并在 M30-37 检查漏触发、重复、取消、纠正、兑现和进程退出恢复 |
-| 价值信号进入容量策略 | Mira Maintainers、宿主集成者 | 参考宿主已覆盖实际使用计数、验证事实、显式偏好意图及当前工作授权读取。生产宿主消费回执与确认值并补跑重放、撤权和联合擦除，M31 验证容量策略读取 |
+| 价值信号进入容量策略 | Mira Maintainers、宿主集成者 | CLI 已接通任务召回版本的使用入账和授权读回，协调层测试补充撤权和重放。接入能提供明确评估和 `TaskFactVerified` 的宿主任务后，复验世界事实确认值。M31 验证容量策略读取 |
 | 真实模型的提取、巩固、召回质量及长会话稳定性 | Mira Maintainers、宿主集成者 | 固定端点、模型、测试语料与真实工作负载，提交可复跑的准确率、延迟及稳定性结果 |
 | 自动记忆生命周期与宿主擦除 | Mira Maintainers、宿主集成者 | M30-05 接通宿主独立控制路径并复跑实际对话与授权。M30-09 接通新世代后复跑来源回灌。M31 验收自动衰退、保留、归档、容量回收与擦除屏障 |
 | 生产宿主调度待续的结算 Record | Mira Maintainers、宿主集成者 | Linux 离线已验证进程内自动结算、周期续跑及强制终止恢复。M30-38 接入生产终态和六类事件触发后，用生产授权和存储拓扑复跑原终态水位、页回执、幂等、Executor 派发背压与擦除屏障 |
@@ -304,6 +304,26 @@ Linux Debug 命令行宿主使用 HTTPS 模型 `gpt-6.1-sol` 和临时数据目�
 Linux Debug 全量通过 233/233，其中包含 43 项 M30 测试。文档、架构、平台边界及格式检查通过。
 Mirage 默认对话和设备任务由 Mira Maintainers 与 Mirage 集成者负责复验。补跑条件为采用支持
 DEC-263 的 Mira 版本，将宿主真实工具的受信观测、任务结算及后续 Gateway 请求接至同一持久链路。
+
+<a id="memory-chat-value-signals"></a>
+
+### 2026-12-10 CLI 文件任务的实际记忆使用反馈
+
+| 事件来源与触发 | 执行入口和数据流 | 消费方和可观察结果 |
+| --- | --- | --- |
+| 只读文件检查结算，随后的同一会话问题触发 Recall | Memory Agent 读取当前 Session 的已验证事实。Gateway 为实际准入且获准响应的请求发出使用回执 | 模型收到精确版本的历史观测。未获准的模型响应不产生回执 |
+| 对话模型调用返回，原任务仍有效 | Kairo 有限任务交给 `record_admitted_memory_use`，SQLite 以请求、记录及版本去重。CLI 在结算前调用 `read_memory_value`，协调层确认原工作、主体及精确范围 | `memory-value` 报告当前版本的持久 `use-count`，有确认值时一并报告。Session 文件观测沿 DEC-263 写入，此场景无独立确认值 |
+| 操作者从控制入口擦除原 Session | SQLite 删除事实的记录版本、使用计数和去重行。旧会话受擦除屏障约束 | 新会话的模型请求不再携带该事实，CLI 无原版本的使用回执或读回结果 |
+
+`mira_memory_chat_process_test` 用实际的 7319 字节文件和回环 HTTP 模型核对请求中的观测。
+服务返回 HTTP 400 时计数仍为空，随后两个独立进程对同一版本读回 `1` 和 `2`。验证了私有目录
+隔离、擦除及新会话请求。`mira_m30_lifecycle_test` 另外验证同一回执重投只计一次，以及撤权和
+错误工作世代下的拒绝。CLI 的社交画像与技能继续使用各自的宿主范围入账。
+
+Linux Debug 全量 233/233 通过，包含 43 项 M30 测试。文档、格式、架构、平台边界和 SBOM 检查通过。
+真实 HTTPS 模型 `gpt-6.1-sol` 复跑在文件检查阶段等待响应头超时，未完成本次端到端验收。
+Mira Maintainers 在模型端点恢复后，用独占临时目录执行 `--inspect-file` 测量样本文件，随后重启两次
+并在同一会话追问历史字节数，核对两次实际答复、精确版本及计数，再擦除原会话并检查新会话请求。
 
 <a id="memory-chat-file-skill"></a>
 

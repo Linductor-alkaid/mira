@@ -119,7 +119,9 @@ MIRA_MEMORY_CA_FILE='/etc/ssl/certs/ca-certificates.crt' \
 
 自动生成的 Episode 留在来源 Session。终答在标准输出。标准错误中的 `decision=agent` 标记
 Mira 选中的偏好写入，`memory-use` 列出实际准入的记录和版本，`conversation-index` 和
-`memory-record` 分别报告会话索引水位和写入计数。
+`memory-record` 分别报告会话索引水位和写入计数。对当前任务召回的 User 和 Session 记录，CLI
+在入账后、任务结算前经协调层读取精确版本。`memory-value` 报告持久使用次数，有确认值时也报告
+`confirmed-importance`。受控提供的社交画像和技能继续由各自的范围入账。
 见 [DEC-261](../decisions/DEC-261-run-persistent-memory-chat.md)、
 [DEC-262](../decisions/DEC-262-reopen-owned-conversation-sessions.md) 和
 [DEC-267](../decisions/DEC-267-admit-host-dialog-preference-evidence.md)。
