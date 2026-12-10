@@ -64,6 +64,21 @@ def main(binary):
     fail_natural = 'I usually find a short summary first more readable.'
     natural_calls = {natural_input: quote, forged_input: quote, fail_natural: fail_natural}
 
+    relationship_start = 'Neris-417 mentors Pavo-628.'
+    relationship_end = 'Neris-417 no longer mentors Pavo-628.'
+    relationship_to_agent = 'I consider you a friend, Mira.'
+    unrelated_input = 'Do Neris-417 and Pavo-628 know each other?'
+    mentor_slots = {'from_kind': 'named', 'from_mention': 'Neris-417', 'to_kind': 'named',
+                    'to_mention': 'Pavo-628', 'predicate': 'mentors'}
+    relationship_calls = {
+        relationship_start: dict(mentor_slots, state='current', quote=relationship_start),
+        relationship_end: dict(mentor_slots, state='ended', quote=relationship_end),
+        unrelated_input: dict(mentor_slots, state='current', quote=relationship_start),
+        relationship_to_agent: {'from_kind': 'speaker', 'from_mention': 'I', 'to_kind': 'agent',
+                                'to_mention': 'you', 'predicate': 'friends_with',
+                                'state': 'current', 'quote': relationship_to_agent},
+    }
+
     def model(environ, start_response):
         nonlocal dispatch_to_interrupt
         body = json.loads(environ['wsgi.input'].read(int(environ['CONTENT_LENGTH'])))
@@ -115,6 +130,10 @@ def main(binary):
             elif user in natural_calls:
                 tool = 'retain_social_preference'
                 arguments = {'field': 'preferred_reply_style', 'quote': natural_calls[user]}
+            elif user in relationship_calls:
+                assert 'retain_social_relationship' in tool_names, body
+                tool = 'retain_social_relationship'
+                arguments = relationship_calls[user]
             elif user in commitment_selections:
                 tool = 'retain_recurring_commitment' if user == recurring_input else 'retain_commitment'
                 arguments = {'quote': commitment_selections[user],
@@ -404,6 +423,54 @@ def main(binary):
                                       'verification': 'unverified', 'field': 'preferred_reply_style',
                                       'value': quote}], messages
         assert all(natural_input not in item['content'] for item in messages), messages
+
+        # Ordinary turns write source-backed relationship reports. Every call runs a new process.
+        graph_root = Path(root) / 'social-graph'
+        graph_root.mkdir()
+        _, forged_relationship, _ = chat(graph_root, unrelated_input + '\n', expect_selection=True)
+        assert 'social-relationship applied=' not in forged_relationship, forged_relationship
+        _, saved_relationship, _ = chat(graph_root, relationship_start + '\n', expect_selection=True)
+        assert 'social-relationship applied=1 decision=agent' in saved_relationship, saved_relationship
+        relation_event, _, _ = attribution(saved_relationship, relationship_start, graph_root)
+
+        def relationships(messages):
+            return [json.loads(line) for item in messages for line in item['content'].splitlines()
+                    if line.startswith('{"kind":"social-relationship"')]
+
+        pair_question = 'What is the relationship between Pavo-628 and Neris-417?'
+        _, readback, recalled_graph = chat(graph_root, pair_question + '\n', new_session=True)
+        assert relationships(recalled_graph) == [
+            {'kind': 'social-relationship', 'from': 'Neris-417', 'to': 'Pavo-628', 'predicate': 'mentors',
+             'reported_state': 'reported-current', 'verification': 'unverified', 'quote': relationship_start}
+        ], recalled_graph
+        assert 'memory-use request=' in readback, readback
+        assert not any(item['role'] == 'system' and relationships([item]) for item in recalled_graph)
+
+        _, ended, _ = chat(graph_root, relationship_end + '\n', expect_selection=True)
+        assert 'social-relationship applied=1 decision=agent' in ended, ended
+        _, _, updated_graph = chat(graph_root, pair_question + '\n', new_session=True)
+        assert [(row['reported_state'], row['quote']) for row in relationships(updated_graph)] == [
+            ('reported-ended', relationship_end)], updated_graph
+        with closing(sqlite3.connect(graph_root / 'memory.db')) as db:
+            reports = db.execute("SELECT statement, document FROM memory_records "
+                                 "WHERE kind = 'social-relationship' ORDER BY recorded_at").fetchall()
+        assert [statement for statement, _ in reports] == [relationship_start, relationship_end], reports
+        assert relation_event in json.loads(reports[0][1])['provenance'], reports
+
+        _, saved_self_edge, _ = chat(graph_root, relationship_to_agent + '\n', expect_selection=True)
+        assert 'social-relationship applied=1 decision=agent' in saved_self_edge, saved_self_edge
+        self_question = 'What relationship have I described between us?'
+        _, _, self_graph = chat(graph_root, self_question + '\n', new_session=True)
+        self_report, = relationships(self_graph)
+        assert self_report['predicate'] == 'friends_with' and self_report['quote'] == relationship_to_agent
+        assert {self_report['from'], self_report['to']} == {'Mira', 'current speaker'}
+
+        graph_principal = graph_root / 'principal'
+        tenant, _, host = graph_principal.read_text().splitlines()
+        graph_principal.write_text(f'{tenant}\n{uuid.uuid4().hex}\n{host}\n')
+        _, _, foreign_graph = chat(graph_root, pair_question + '\n', new_session=True)
+        _, _, foreign_self = chat(graph_root, self_question + '\n', new_session=True)
+        assert not relationships(foreign_graph) and not relationships(foreign_self)
 
         history_root = Path(root) / 'long-conversation'
         history_root.mkdir()

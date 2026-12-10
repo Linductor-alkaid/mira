@@ -667,6 +667,11 @@ auto matching = memory.query(query);
 宿主排空在途操作，查询返回后再次确认两个端点可发布。
 见 [DEC-125](../decisions/DEC-125-social-relationship-assertions.md)。
 
+Linux CLI 另接入 [DEC-273](../decisions/DEC-273-cli-social-relationship-memory.md) 的
+普通对话链路。Mira 通过工具选择一条带原文的关系报告。CLI 从已索引发言获取来源与时间，
+核对两端后用现有关系记录和合并 API 保存。后续请求按明确对象对和关系谓词查询最近报告，
+并保留 Gateway 实际准入回执。报告的状态随引用正文一同保存在记忆记录中。
+
 ### 从已索引消息推断有向关系
 
 入站宿主可在配对目录中索引消息后，从 `mira/social_relationship_inference.hpp` 调用

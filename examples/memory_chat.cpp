@@ -1,6 +1,7 @@
 #include "memory_chat_commitment.hpp"
 #include "memory_chat_dispatch.hpp"
 #include "memory_chat_skill.hpp"
+#include "memory_chat_social.hpp"
 
 #include <mira/adapters/net/mbedtls_tls.hpp>
 #include <mira/adapters/net/socket_transport.hpp>
@@ -237,7 +238,7 @@ class SpeakerPreferences {
                        const PrincipalContext &speaker)
         : directory_(directory), store_(store),
           environment_{speaker.tenant_id, speaker.host_id.value},
-          account_{"local-cli", speaker.user_id.value} {}
+          account_{"local-cli", speaker.user_id.value}, relationships(directory, store, speaker) {}
 
     ModelContextSnapshot recall() const {
         ModelContextSnapshot snapshot;
@@ -354,6 +355,9 @@ class SpeakerPreferences {
     SqliteMemoryStore &store_;
     SocialEnvironmentKey environment_;
     SocialAccountKey account_;
+
+  public:
+    memory_chat_social::Relationships relationships;
 };
 
 SessionSequence advance_conversation(SqliteConversationIndex &index, const IEventStore &events,
@@ -633,6 +637,9 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
         std::optional<EventId> file_observation;
         ConversationLoopConfig loop_config;
         loop_config.model_call_deadline = 60s;
+        const bool relationship_enabled = !inspect_path && message.size() <= 4096;
+        if (relationship_enabled)
+            loop_config.system_prompt = memory_chat_social::conversation_prompt();
         ConversationLoop loop(gateway, loop_config);
         auto registry = std::make_shared<BuiltinToolRegistry>();
         std::optional<memory_chat_file::InspectionSkill> skill;
@@ -669,6 +676,12 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
             take(registry->register_tool(std::move(tool.spec), std::move(tool.handler)),
                  "register social preference interpretation tool");
         }
+        std::optional<memory_chat_social::Selection> relationship;
+        if (relationship_enabled) {
+            auto tool = memory_chat_social::select(message, relationship);
+            take(registry->register_tool(std::move(tool.spec), std::move(tool.handler)),
+                 "register social relationship selection tool");
+        }
         const GoalCommitmentBinding commitment_binding{runtime_id,
                                                        {principal.tenant_id, principal.user_id}};
         std::optional<memory_chat_commitment::Selection> commitment;
@@ -694,7 +707,13 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
                     return recall_conversation(index, *events, principal, session, message);
                 })
                 .get();
-        const auto social = executor.submit_auto([&] { return speaker.recall(); }).get();
+        const auto social = executor
+                                .submit_auto([&] {
+                                    auto result = speaker.recall();
+                                    speaker.relationships.recall(message, context, result);
+                                    return result;
+                                })
+                                .get();
         gateway.set_context_supplier(
             [supply_memory, social, history = std::move(history), skill_memory,
              pending_goals = std::move(pending_goals)](
@@ -792,6 +811,15 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
                 std::cerr << "social-preference field=" << selected_preference->field << " applied="
                           << retained.value().consolidation.recording_counts().applied
                           << " decision=agent\n";
+        }
+        if (terminal == TaskState::Completed && relationship && attributed_message) {
+            const auto retained = executor
+                                      .submit_auto([&] {
+                                          return speaker.relationships.retain(
+                                              *relationship, *attributed_message, *events, context);
+                                      })
+                                      .get();
+            memory_chat_social::log_retention(retained);
         }
         take(coordinator.unregister_sink(task), "unregister conversation sink");
         settle_task(runtime, task, terminal);

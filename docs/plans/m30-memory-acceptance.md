@@ -516,6 +516,30 @@ CLI 从普通对话接纳日历规则仍由 Mira Maintainers 跟踪。具备宿�
 Linux Debug 全量 **233/233** 通过。格式、文档、SBOM、平台边界及架构检查通过。
 日志见 `/tmp/mira-m30-recurring-recall-final-ctest.log` 和 `/tmp/mira-m30-recurring-recall-live.log`。
 
+<a id="memory-chat-social-relationships"></a>
+
+### 2026-12-10 普通对话中的社交关系
+
+按 [DEC-273](../decisions/DEC-273-cli-social-relationship-memory.md) 推进 M30-36。事件来自本轮已提交的
+`UserMessageInjected`。当 Mira 选择关系工具且本轮成功回答时，CLI 在 Executor 内复核该事件与原文，
+绑定主体目录的两个端点，再通过 `MemoryConsolidator` 写入 SQLite。后续从不同进程和会话提交普通
+问题，由 Gateway 消费最近的关系报告和源记录引用。CLI 输出写入与实际使用回执。
+
+回环模型场景覆盖具名两人有向导师关系，两人关系结束后优先召回新报告并保留历史，发言者与 Mira
+的关系报告，引文伪造被丢弃，以及同一数据库和租户内的不同主体隔离。关系报告只作为外部叙述供
+Mira 参考。
+
+HTTPS `gpt-6.1-sol` 使用临时账户与合成对话，保存 Ira-Mica 指导 Sam-Cobalt 的报告，并在新进程和新
+会话中复述方向。初次试验中，模型理解了更正但未调用关系工具。显式说明会话历史和持久关系的各自
+写入入口后，模型自主保存了关系结束的更正，下一个新进程和新会话回答关系已结束并指出其未经证实。
+同一轮联验还保存了发言者将 Mira 视为朋友的报告，新会话回答时明确归于发言者视角。全量 Linux Debug
+**233/233** 通过，格式、文档、SBOM、平台边界及架构检查通过。日志见
+`/tmp/mira-m30-social-policy-live.log` 和 `/tmp/mira-m30-social-policy-ctest.log`。
+
+主体级关系擦除及来源撤回继续由 Mira Maintainers 按 M30-05/09 接线，补跑后续召回退出。
+多入口来源、单对象邻居召回、跨轮指代和历史状态查询由 Mira Maintainers 在 M30-36 联验，分别补跑
+同名对象、隐式指代、时态反证和多会话问题。
+
 <a id="memory-chat-session-erasure"></a>
 
 ### 2026-12-08 命令行宿主整会话记忆擦除
