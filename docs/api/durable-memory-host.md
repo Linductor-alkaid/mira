@@ -161,7 +161,26 @@ build/debug/mira_memory_chat "$PWD/memory-chat-data" --forget-session-memory SES
 
 在同一私有目录重启并使用 `--new-session`，待处理承诺仍可作为低优先级上下文进入新对话。
 目标归属按 tenant 和 user 绑定。`--forget-session-memory` 的清理范围为会话记忆和会话索引。
-CLI 当前提供承诺记录与召回。到期执行见 M30-37。[DEC-268](../decisions/DEC-268-record-cli-agent-selected-commitments.md)
+见 [DEC-268](../decisions/DEC-268-record-cli-agent-selected-commitments.md)。
+
+### 运行 CLI 到期承诺
+
+普通对话退出后，用相同的模型设置和私有目录启动常驻入口。目录由此进程独占。保持 stdin 开放，
+输入任意一行或关闭 stdin 后宿主有序退出。
+
+```bash
+build/debug/mira_memory_chat "$PWD/memory-chat-data" --serve-commitments
+```
+
+Kairo 每秒安排一次扫描，协调器在当前主体的自主会话下登记到期目标的任务和派发回执。Mira 用配置的
+模型和人格评估承诺，可以选择调用 `deliver_follow_up`。可交付的任务限于文本本身即可完成的事项，
+例如提醒或计算结果。宿主核对所选内容与已结算终答一致后，向 stdout 输出带 `operation`、`session`、
+`task` 和 `message` 的 JSON 行。输出成功后，Runtime 写入可信任务完成事件。扫描消费该事件，并将
+目标标为 `Fulfilled`。关闭时 stderr 给出 `submitted`、`started`、`fulfilled` 和 `failures`。
+
+模型跳过交付时，宿主取消执行任务，原目标保留为 `Pending`，已登记的派发绑定阻止重复交付。M30-37
+继续跟踪产品宿主接线及执行中断后的恢复。派发契约见
+[DEC-247](../decisions/DEC-247-dispatch-due-commitments-from-memory-host.md)。
 
 ### 验证真实任务的自动记忆
 

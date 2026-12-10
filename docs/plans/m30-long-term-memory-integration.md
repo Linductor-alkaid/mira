@@ -12,7 +12,7 @@
 > M23 Memory Promotion 关闭（已满足，[DEC-035](../decisions/DEC-035-context-curator-working-context.md)）；
 > DEC-070 契约冻结（已满足，2026-10-28 随 M28 登记一并冻结）
 > 建议发布点：非发布物；M31 价值驱动淘汰的输入侧前提
-> 更新日期：2026-12-09
+> 更新日期：2026-12-10
 
 mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](maintenance-2026-11-26-mira-bridge-feedback.md)。
 
@@ -246,7 +246,7 @@ mira-bridge 集成反馈及各项验证状态见 [宿主反馈维护计划](main
       复用活跃工作授权并在返回同一快照中的信号前再次核对。
 - [ ] `M30-09` 按 DEC-156 接通同 scope 删除后的新世代。旧来源、摘要、审批和在途结果继续受已有擦除屏障阻断，新明确输入可重新接纳。命令行宿主已验证旧范围阻断和另一会话继续运行，Mirage 主会话按 [DEC-265](../decisions/DEC-265-reset-external-dialog-memory-sessions.md) 保留产品会话 ID，并为新输入切换记忆 Session。通用同范围新世代仍待实现。与 M31 联验屏障保留与回收。
 - [ ] `M30-36` 补齐社交域自动认知闭环。待接通生产来源适配器的消息记录、跨平台账号同一性和反证纠正，并验证有证据的身份、画像与关系召回。分别记录发言者、被指对象与行动者 Mira。宿主已有 M30-35/40～42 与 DEC-159～161 的账号、归因和候选接口，主动社会行为由 M37-05 验收。
-- [ ] `M30-37` 把持久到期派发接到生产协调层。在常驻有效授权下，已承诺目标自动进入 Mira 的执行评估，无需逐次确认，并处理完成证据写入前进程丢失时的执行恢复。已有 M30-43～52 的扫描、持久派发与兑现，M37-03 接管实验入口的承诺接纳证据，M33 消费派发路径。
+- [ ] `M30-37` 把持久到期派发接到生产协调层。在常驻有效授权下，已承诺目标自动进入 Mira 的执行评估，无需逐次确认，并处理完成证据写入前进程丢失时的执行恢复。CLI `--serve-commitments` 已接通一次性文本承诺的跨进程派发、自主评估、交付与兑现，见[CLI 到期验收](m30-memory-acceptance.md#memory-chat-due-commitment)。产品宿主接线和执行中断恢复仍待验收。已有 M30-43～52 的扫描、持久派发与兑现，M37-03 接管实验入口的承诺接纳证据，M33 消费派发路径。
       [DEC-247](../decisions/DEC-247-dispatch-due-commitments-from-memory-host.md) 在参考宿主中连通对话入库、派发执行及兑现，见[到期承诺联验](m30-memory-acceptance.md#history-durable-memory-host-dispatch)。
       [DEC-248](../decisions/DEC-248-bind-task-recorders-outside-input-serialization.md) 使准入和完成记录器绑定可与输入及 Record 扫描并行。见[并发派发验收](m30-memory-acceptance.md#history-concurrent-durable-goal-dispatch)。
       [DEC-229](../decisions/DEC-229-coordinated-goal-dispatch.md) 接通一次性目标的协调层准入和兑现，

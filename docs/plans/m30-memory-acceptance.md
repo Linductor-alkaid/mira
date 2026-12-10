@@ -1,7 +1,7 @@
 # M30 验收与验证记录
 
 > 状态：In Progress
-> 更新日期：2026-12-09
+> 更新日期：2026-12-10
 > 负责人：Mira Maintainers
 > 所属计划：[M30 长期记忆接入](m30-long-term-memory-integration.md)
 > 验收依据：[DEC-070](../decisions/DEC-070-long-term-memory-behavior-contract.md) 与
@@ -18,7 +18,7 @@
 | `M30-G1` 候选经既有写入管线 | `M30-03` 已在 Linux 离线验收六类候选的统一汇集、既有写入边界及共同回执。通用 Record 校验原行证据。见[写入验收索引](#evidence-recording) | `M30-38` 验收统一自动触发、重启消费及生产六类路由 |
 | `M30-G2` 重复提及不抬高可信度，验证等级具备证据链 | Linux 离线已验收。`mira_m30_preference_approval_test` 同一主张重复提出仍为 Unverified。`mira_m4_write_evolution_test` 验证独立证据合并、严格晋升与防降级。见[偏好记录](#history-preference)和[写入演进](maintenance-2026-11-write-evolution.md) | — |
 | `M30-G3` 主体映射与范围隔离 | Linux 离线已验收。`mira_m30_scope_binding_test` 验证 User、Session、Application 的稳定映射及主体摘要。`mira_m30_lifecycle_test` 验证跨 Session 仅复用授权用户偏好，并隔离其他用户、租户和 Session 范围。见[生命周期记录](#history-lifecycle) | — |
-| `M30-G4` 承诺、到期与状态解释 | 终答证据接纳、存储创建、纠正、取消、擦除、到期索引和任务完成证据对账已有覆盖，见[目标验收索引](#evidence-goals) | `M30-37` 验收到期承诺的生产调度和恢复闭环，`M30-05` 验收面向用户的状态与证据解释 |
+| `M30-G4` 承诺、到期与状态解释 | 终答证据接纳、存储创建、纠正、取消、擦除、到期索引和任务完成证据对账已有覆盖，见[目标验收索引](#evidence-goals) | `M30-37` 已验收 [CLI 到期文本承诺](#memory-chat-due-commitment)，产品宿主与执行中断恢复待复验。`M30-05` 验收面向用户的状态与证据解释 |
 | `M30-G5` 纠正、数据擦除与发起者区分 | 已覆盖显式偏好批准、[纠正证据和版本绑定](#history-prepared-preference-evidence)、范围擦除、[宿主擦除与对话分离](#history-autonomous-memory-erasure)。社交与会话已分别验收联合擦除 | `M30-05` 补开放表达的证据解析、其他类别及宿主回执。与 M31 联验容量回收、归档和 Erasure hold |
 | `M30-G6` 删除解释与失败正文 | 已覆盖擦除后拒绝旧结果及旧证据。失败轮次的正文和结果分别保存，见[会话结算维护验收](maintenance-2026-11-conversation-outcomes.md) | `M30-05` 验收完整删除说明，`M30-09` 验收同 scope 新世代和对旧来源、摘要及在途结果的阻断 |
 | `M30-G7` 记忆内容无授权效力 | `mira_m30_lifecycle_test` 覆盖当前 grant 检查，`mira_m30_preference_security_test` 覆盖越域及撤权拒绝，`mira_m36_context_admission_test` 覆盖候选准入的低权限边界。[偏好召回](#history-advisory-preference-recall)验证偏好作为带归属的可选参考进入真实 Gateway 请求 | `M30-07` 保留带授权字样的记忆与缺失当前授权的端到端验收，以及偏好与任务要求冲突时的真实模型复跑 |
@@ -345,8 +345,30 @@ SQLite 写入一条承诺。重启后使用 `--new-session` 查询待办，模�
 正常退出。首次召回因等待响应头超时，随后在新会话重试成功。Linux Debug 全量 233/233 通过，
 文档、格式、架构、平台边界及 SBOM 检查通过。
 
-Mirage 的正式宿主接线和 M30-37 的到期派发仍待验收。Mira Maintainers 与 Mirage 集成者在产品
-宿主接通当前主体的终答声明和目标派发后，验证实际任务执行及兑现证据。
+Mirage 的正式宿主接线仍待验收。Mira Maintainers 与 Mirage 集成者在产品宿主接通当前主体的
+终答声明和目标派发后，验证实际任务执行及兑现证据。
+
+<a id="memory-chat-due-commitment"></a>
+
+### 2026-12-10 CLI 到期承诺的自动执行和兑现
+
+| 事件来源与触发 | 执行入口和数据流 | 消费方和可观察结果 |
+| --- | --- | --- |
+| 普通对话的耐久终答产生 `Pending` 一次性承诺，原进程退出 | 同一私有目录启动 `--serve-commitments`。Kairo 扫描当前 tenant/user 归属的到期目标，协调器在已打开的自主会话下登记任务及派发回执 | 到期前没有模型请求。到期后调用该宿主配置的模型评估原承诺 |
+| Mira 自主选择 `deliver_follow_up`，终答与选定文本一致并成功结算 | 宿主输出带原派发 operation、session 和 task 的文本结果。Runtime 持久写入任务完成证据，派发器按原归属和回执消费该证据 | stdout 收到实际计算结果 `17 × 23 = 391.`，目标从 `Pending` 推进到 `Fulfilled`。再次启动无重复交付 |
+
+`mira_memory_chat_process_test` 通过本地 HTTP 模型验证记录、到期触发、实际输出、回执绑定、持久兑现和
+再次重启去重。尚未到期的承诺保持原状态。模型自主跳过交付时，宿主取消任务，目标保留待处理状态。
+入口参数和关闭方式见
+[宿主文档](../api/durable-memory-host.md#运行-cli-到期承诺)。
+
+配置的 HTTPS 模型 `gpt-6.1-sol` 自主接纳了五秒后提供计算结果的承诺。原对话进程退出后，
+常驻进程输出 `17 × 23 = 391.`，SQLite 的任务、会话、派发操作与 stdout 一致。目标标记为
+`Fulfilled`，再次启动无输出且派发计数为零。Linux Debug 全量 233/233 通过，文档、格式、架构、
+平台边界及 SBOM 检查通过。
+
+M30-37 保持 In Progress。Mira Maintainers 与宿主集成者在产品宿主接通等价入口后复跑交付和兑现，
+并在可受控中断的测试宿主复跑已派发任务的继续执行。
 
 <a id="memory-chat-session-erasure"></a>
 

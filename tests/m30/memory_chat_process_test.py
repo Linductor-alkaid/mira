@@ -10,12 +10,14 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from wsgiref.simple_server import make_server
 
 
 def main(binary):
     requests = []
+    due_requests = []
     save_input = '我喜欢简洁的回答。'
     correction_input = 'Please correct preference answer.style=详细'
     skip_input = '纠正偏好：answer.style=幽默'
@@ -27,8 +29,15 @@ def main(binary):
     changed_mind = 'Could you check the Rosehip-314 report?'
     failed_followup = 'Could you check the Chive-214 report?'
     accepted_quote = 'I will check the Mulberry-602 report in one hour.'
+    due_followup = 'Could you tell me 17 × 23 in two seconds?'
+    due_quote = 'I will give you the result of 17 × 23 in two seconds.'
+    due_unavailable = 'Could you review the sealed Orchid report in two seconds?'
+    unavailable_quote = 'I will review the sealed Orchid report in two seconds.'
+    delivery = '17 × 23 = 391.'
     commitment_selections = {
         accept_followup: accepted_quote,
+        due_followup: due_quote,
+        due_unavailable: unavailable_quote,
         changed_mind: 'I will check the Rosehip-314 report in one hour.',
         failed_followup: 'I will check the Chive-214 report in one hour.',
     }
@@ -50,8 +59,18 @@ def main(binary):
         prefix = 'Request: Answer the user message.\n'
         user = next((item['content'][len(prefix):] for item in reversed(body['messages'])
                      if item['role'] == 'user' and item['content'].startswith(prefix)), '')
+        tool_names = {tool['function']['name'] for tool in body.get('tools', [])}
+        followup_tool = 'deliver_follow_up' in tool_names
+        unavailable = followup_tool and any(unavailable_quote in (item.get('content') or '')
+                                           for item in body['messages'])
+        if followup_tool:
+            assert tool_names == {'deliver_follow_up'}, body
+            if unavailable:
+                message['content'] = 'I cannot inspect the sealed report from this host.'
+            else:
+                assert any(due_quote in (item.get('content') or '') for item in body['messages']), body
+                due_requests.append(time.time_ns() // 1_000_000)
         if not any(item['role'] == 'tool' for item in body['messages']):
-            tool_names = {tool['function']['name'] for tool in body.get('tools', [])}
             if user in select_inputs or user == skip_input:
                 assert 'retain_preference' in tool_names, body
             if user in natural_calls or user == skip_natural:
@@ -66,7 +85,11 @@ def main(binary):
             elif user in commitment_selections:
                 assert 'retain_commitment' in tool_names, body
                 tool = 'retain_commitment'
-                arguments = {'quote': commitment_selections[user], 'after_seconds': 3600}
+                arguments = {'quote': commitment_selections[user],
+                             'after_seconds': 2 if user in (due_followup, due_unavailable) else 3600}
+            elif followup_tool and not unavailable:
+                tool = 'deliver_follow_up'
+                arguments = {'message': delivery}
             elif 'inspect_file_size' in tool_names:
                 tool = 'inspect_file_size'
                 arguments = {'retain_method': user in (first_inspection, failed_inspection)}
@@ -76,8 +99,10 @@ def main(binary):
                     'function': {'name': tool, 'arguments': json.dumps(arguments)},
                 }]}
                 finish = 'tool_calls'
-        elif user == accept_followup:
-            message['content'] += '\n' + accepted_quote
+        elif user in (accept_followup, due_followup, due_unavailable):
+            message['content'] += '\n' + commitment_selections[user]
+        elif 'deliver_follow_up' in tool_names:
+            message['content'] = delivery
         elif user in (interrupted_input, fail_natural, failed_followup):
             message = {'role': 'assistant', 'content': None}
             finish = 'content_filter'
@@ -332,6 +357,63 @@ def main(binary):
         shutil.copyfile(goal_db, other_goal_root / 'goals.db')
         _, _, other_goals = chat(other_goal_root, 'What are your outstanding commitments?\n')
         assert all(accepted_quote not in (item.get('content') or '') for item in other_goals), other_goals
+
+        _, due_record, _ = chat(goal_root, due_followup + '\n', expect_selection=True)
+        due_goal, = [goal for goal in commitments() if goal[3] == due_quote]
+        assert f'commitment-record goal={due_goal[0]}' in due_record, due_record
+
+        def serve(*, stderr_marker=None):
+            with tempfile.TemporaryDirectory() as logs:
+                out_path = Path(logs) / 'out'
+                err_path = Path(logs) / 'err'
+                with out_path.open('wb') as out, err_path.open('wb') as err, \
+                        subprocess.Popen([binary, str(goal_root), '--serve-commitments'],
+                                         env=environment, stdin=subprocess.PIPE, stdout=out,
+                                         stderr=err) as process:
+                    try:
+                        deadline = time.monotonic() + 12
+                        drain_until = None
+                        while process.poll() is None and time.monotonic() < deadline:
+                            if (out_path.stat().st_size or
+                                    (stderr_marker and stderr_marker in err_path.read_text())):
+                                if drain_until is None:
+                                    # Let the scheduled scan consume the durable completion event.
+                                    drain_until = time.monotonic() + 1.5
+                                if time.monotonic() >= drain_until:
+                                    break
+                            server.handle_request()
+                        process.stdin.close()
+                        process.wait(timeout=5)
+                    finally:
+                        if process.poll() is None:
+                            process.kill()
+                stdout, stderr = out_path.read_text(encoding='utf-8'), err_path.read_text()
+                assert process.returncode == 0, (stdout, stderr)
+                return stdout, stderr
+
+        stdout, dispatch_log = serve()
+        assert stdout, dispatch_log
+        delivered = json.loads(stdout)
+        assert delivered['message'] == delivery, delivered
+        assert len(due_requests) == 2 and min(due_requests) >= due_goal[6], due_requests
+        assert 'submitted=1 started=1 fulfilled=1 failures=0' in dispatch_log, dispatch_log
+        with closing(sqlite3.connect(goal_db)) as db:
+            dispatch, = db.execute('SELECT goal_id, operation, session, task FROM goal_dispatches').fetchall()
+        assert dispatch == (due_goal[0], delivered['operation'], delivered['session'],
+                            delivered['task']), dispatch
+        assert saved_goal in commitments(), commitments()
+        stdout, again_log = serve(stderr_marker='ready session=')
+        assert not stdout and len(due_requests) == 2, (stdout, again_log)
+        assert 'submitted=0 started=0 fulfilled=0 failures=0' in again_log, again_log
+        fulfilled_goal, = [goal for goal in commitments() if goal[0] == due_goal[0]]
+        assert fulfilled_goal[1:3] == (1, 2), fulfilled_goal
+
+        chat(goal_root, due_unavailable + '\n', expect_selection=True)
+        stdout, declined_log = serve(stderr_marker=' declined')
+        assert not stdout and ' declined' in declined_log, (stdout, declined_log)
+        assert 'submitted=1 started=1 fulfilled=0 failures=0' in declined_log, declined_log
+        declined_goal, = [goal for goal in commitments() if goal[3] == unavailable_quote]
+        assert declined_goal[1:3] == (0, 1), declined_goal
 
         task_root = Path(root) / 'file-task'
         task_root.mkdir()
