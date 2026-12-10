@@ -18,7 +18,7 @@
 | `M30-G1` 候选经既有写入管线 | `M30-03` 已在 Linux 离线验收六类候选的统一汇集、既有写入边界及共同回执。通用 Record 校验原行证据。见[写入验收索引](#evidence-recording) | `M30-38` 验收统一自动触发、重启消费及生产六类路由 |
 | `M30-G2` 重复提及不抬高可信度，验证等级具备证据链 | Linux 离线已验收。`mira_m30_preference_approval_test` 同一主张重复提出仍为 Unverified。`mira_m4_write_evolution_test` 验证独立证据合并、严格晋升与防降级。见[偏好记录](#history-preference)和[写入演进](maintenance-2026-11-write-evolution.md) | — |
 | `M30-G3` 主体映射与范围隔离 | Linux 离线已验收。`mira_m30_scope_binding_test` 验证 User、Session、Application 的稳定映射及主体摘要。`mira_m30_lifecycle_test` 验证跨 Session 仅复用授权用户偏好，并隔离其他用户、租户和 Session 范围。见[生命周期记录](#history-lifecycle) | — |
-| `M30-G4` 承诺、到期与状态解释 | 终答证据接纳、存储创建、纠正、取消、擦除、到期索引和任务完成证据对账已有覆盖，见[目标验收索引](#evidence-goals) | `M30-37` 已验收 [CLI 到期文本承诺](#memory-chat-due-commitment)，产品宿主与执行中断恢复待复验。`M30-05` 验收面向用户的状态与证据解释 |
+| `M30-G4` 承诺、到期与状态解释 | 终答证据接纳、存储创建、纠正、取消、擦除、到期索引和任务完成证据对账已有覆盖，见[目标验收索引](#evidence-goals) | `M30-37` 已验收 [CLI 到期文本承诺](#memory-chat-due-commitment)，待复验已派发任务的执行中断恢复。`M30-05` 验收面向用户的状态与证据解释 |
 | `M30-G5` 纠正、数据擦除与发起者区分 | 已覆盖显式偏好批准、[纠正证据和版本绑定](#history-prepared-preference-evidence)、范围擦除、[宿主擦除与对话分离](#history-autonomous-memory-erasure)。社交与会话已分别验收联合擦除 | `M30-05` 补开放表达的证据解析、其他类别及宿主回执。与 M31 联验容量回收、归档和 Erasure hold |
 | `M30-G6` 删除解释与失败正文 | 已覆盖擦除后拒绝旧结果及旧证据。失败轮次的正文和结果分别保存，见[会话结算维护验收](maintenance-2026-11-conversation-outcomes.md) | `M30-05` 验收完整删除说明，`M30-09` 验收同 scope 新世代和对旧来源、摘要及在途结果的阻断 |
 | `M30-G7` 记忆内容无授权效力 | `mira_m30_lifecycle_test` 覆盖当前 grant 检查，`mira_m30_preference_security_test` 覆盖越域及撤权拒绝，`mira_m36_context_admission_test` 覆盖候选准入的低权限边界。[偏好召回](#history-advisory-preference-recall)验证偏好作为带归属的可选参考进入真实 Gateway 请求 | `M30-07` 保留带授权字样的记忆与缺失当前授权的端到端验收，以及偏好与任务要求冲突时的真实模型复跑 |
@@ -367,8 +367,8 @@ Mirage 的正式宿主接线仍待验收。Mira Maintainers 与 Mirage 集成者
 `Fulfilled`，再次启动无输出且派发计数为零。Linux Debug 全量 233/233 通过，文档、格式、架构、
 平台边界及 SBOM 检查通过。
 
-M30-37 保持 In Progress。Mira Maintainers 与宿主集成者在产品宿主接通等价入口后复跑交付和兑现，
-并在可受控中断的测试宿主复跑已派发任务的继续执行。
+M30-37 保持 In Progress。Mira Maintainers 在可受控中断的宿主上验证已派发任务的继续执行。
+Mirage 正式集成后的交付与兑现复跑由其宿主集成者跟踪。
 
 <a id="memory-chat-session-erasure"></a>
 
