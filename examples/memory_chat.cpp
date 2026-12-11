@@ -242,7 +242,12 @@ class SpeakerPreferences {
           environment_{speaker.tenant_id, speaker.host_id.value},
           account_{memory_chat_social::account_namespace("local-cli", reporter),
                    speaker.user_id.value},
-          relationships(directory, store, speaker, reporter, time_offset) {}
+          relationships(
+              directory, store, {speaker.tenant_id, speaker.user_id.value},
+              {memory_chat_social::account_namespace("local-cli-relationship-speaker", reporter),
+               speaker.host_id.value},
+              {"local-cli-relationship-agent", speaker.host_id.value}, reporter, time_offset,
+              environment_) {}
 
     BuiltinToolRegistration recall_tool(ModelContextSnapshot &snapshot, bool &queried) const {
         BuiltinToolSpec spec;
@@ -662,7 +667,7 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
                 })
                 .get();
         if (relationship_enabled) {
-            auto tool = memory_chat_social::select(message, history.user_turns, relationship);
+            auto tool = select_dialog_relationship(message, history.user_turns, relationship);
             take(registry->register_tool(std::move(tool.spec), std::move(tool.handler)),
                  "register social relationship selection tool");
         }

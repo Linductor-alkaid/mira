@@ -782,6 +782,30 @@ HTTPS `gpt-6.1-sol` 联验用两个普通对话验证同一发言者对象和原
 首次联验的等待窗口使测试提前关闭服务，延长等待后完成联验。日志见
 `/tmp/mira-m30-speaker-live-final.log`。
 
+<a id="mirage-dialog-relationship-memory"></a>
+
+### 2026-12-11 Mirage 普通对话的关系记忆
+
+| 事件来源与触发 | 入口和数据流 | 消费方与可观察结果 |
+| --- | --- | --- |
+| 同用户 IPC `session.chat` 接纳普通聊天，其中 Mira 选择一条有引文的关系报告 | 现有 Kairo driver 先索引发言。`select_dialog_relationship` 暂存选择。在回复成功后，`DialogRelationships::retain` 复核来源与引文，提交到 SQLite | 社交图保存带原文事件、报告者、时间和版本的未验证关系 |
+| 新会话需要了解具体两人的关系，Mira 调用 `recall_social_relationship` | 按授权社交图解析两个端点，只查给定谓词或日期。返回的候选与版本经 Gateway 准入，最多续答一次 | 模型看到原文支撑的关系报告。当轮需要可以使用，单纯提到相同人名可以直接回复 |
+
+Mira Linux Debug 验证了原生 CLI 回归和外部入站事件的公共 API。新增契约用例核对发言者与 Mira 的
+关系端点、被替换的归因回执、不同 Session 的结算拒绝以及召回候选的精确记录版本。
+Mirage `f83a647` 加现有 M30 宿主补丁的隔离 Linux Release 服务通过 `runtime_service_test` 及环境夹具
+3/3。回环 HTTP 确认第三方导师关系引用原始发言，服务重启后在新会话按需准入。同名标签排序任务
+的回答请求没有附带关系报告。复现材料和宿主增量补丁保存在本机 `.zcode/plans/m30-mirage-episode/`。
+Mirage Maintainers 负责合入真实产品分支、更新 Mira 依赖锁，并在该构建补跑普通聊天、实际账户的
+角色绑定、早期对话指代与精确日期的验收。
+
+同一隔离宿主用已配置的 HTTPS `gpt-6.1-sol` 自主保存 Ira-Mica 指导 Sam-Cobalt 的合成报告。
+重启后，模型在新会话中完成同名排序任务，再在另一会话查询关系，并将答案归因于先前发言。
+服务的初始流式试验只得到文本答复。联验版对携带社交工具的首个请求使用非流式响应，调用工具后的
+续答沿用原来的流式设置。数据库核对所保存版本与原始事件一致。Mira Linux Debug 运行
+`ctest --test-dir build/debug -L '^m30$' --output-on-failure -j 6`，通过 43/43。格式、文档、架构、
+平台边界和依赖锁检查通过。
+
 <a id="mirage-natural-preferences"></a>
 
 ### 2026-12-09 Mirage 从普通对话记住自然表达的偏好

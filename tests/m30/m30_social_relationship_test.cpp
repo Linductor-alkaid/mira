@@ -1,6 +1,7 @@
 #include "support/m36_support.hpp"
 #include "support/test.hpp"
 
+#include <mira/dialog_relationships.hpp>
 #include <mira/social_profile.hpp>
 #include <sqlite3.h>
 
@@ -264,10 +265,87 @@ int object_erasure_removes_both_directions_and_holds_pending() {
     MIRA_CHECK(fixture.memory->query(by_predicate(unaffected.value())).value().records.size() == 1);
     return 0;
 }
+int dialog_report_from_ingress() {
+    MemoryAgentFixture fixture;
+    const SocialEnvironmentKey environment{fixture.principal.tenant_id, Id128::generate()};
+    const SocialAccountKey account{"fixture-ingress", Id128::generate()};
+    const SocialAccountKey agent{"fixture-agent", Id128::generate()};
+    auto opened = SqliteSocialDirectory::open(fixture.executor,
+                                              {.path = fixture.root / "social.db"}, fixture.memory);
+    MIRA_CHECK(opened);
+    auto &directory = *opened.value();
+    DialogRelationships relationships(directory, *fixture.memory, environment, account, agent,
+                                      "fixture-entrance", 0min);
+    return fixture.executor
+        .submit_auto([&] {
+            auto operation = make_control_context();
+            operation.session = SessionId::generate();
+            operation.task = TaskId::generate();
+            const EventId origin = EventId::generate();
+            const std::string text = "I mentor Mira.";
+            const auto source = directory.index_received_message(
+                *fixture.events, fixture.runtime, origin, environment, account, text, operation);
+            MIRA_CHECK(source);
+            const DialogRelationshipSelection selection{.from = {"speaker", "I"},
+                                                        .to = {"agent", "Mira"},
+                                                        .predicate = "mentors",
+                                                        .quote = text,
+                                                        .prior_quote = {},
+                                                        .antecedent = {},
+                                                        .effective_day = {}};
+            auto other_session = operation;
+            other_session.session = SessionId::generate();
+            MIRA_CHECK(
+                !relationships.retain(selection, source.value(), *fixture.events, other_session));
+            auto substituted = source.value();
+            substituted.speaker.object = Id128::generate();
+            MIRA_CHECK(!relationships.retain(selection, substituted, *fixture.events, operation));
+            const auto retained =
+                relationships.retain(selection, source.value(), *fixture.events, operation);
+            MIRA_CHECK(retained && retained.value() == 1);
+            const auto assistant = directory.resolve_account(environment, agent);
+            MIRA_CHECK(assistant && assistant.value());
+            const auto scope =
+                social_relationship_scope({source.value().speaker, assistant.value()->object});
+            MIRA_CHECK(scope);
+            MemoryQuery query;
+            query.scopes = {scope.value()};
+            query.social_relationship_predicate = "mentors";
+            const auto records = fixture.memory->query(query);
+            MIRA_CHECK(records && records.value().records.size() == 1);
+            const auto &record = records.value().records.front();
+            MIRA_CHECK(record.verification == MemoryVerification::Unverified &&
+                       record.provenance == std::vector{origin});
+            ModelContextSnapshot snapshot;
+            bool queried = false;
+            const auto lookup = relationships.recall_tool(snapshot, queried);
+            MIRA_CHECK(snapshot.candidates.empty() && snapshot.memory_candidates.empty());
+            const auto result = lookup.handler(JsonValue::Object{{"first_kind", "speaker"},
+                                                                 {"first_name", ""},
+                                                                 {"second_kind", "agent"},
+                                                                 {"second_name", ""},
+                                                                 {"predicate", "mentors"},
+                                                                 {"as_of", ""}},
+                                               other_session);
+            MIRA_CHECK(result &&
+                       *result.value().find("status")->as_string() == "available_in_context");
+            MIRA_CHECK(snapshot.candidates.size() == 1 &&
+                       snapshot.candidates.front().provenance == std::vector{origin});
+            MIRA_CHECK(snapshot.memory_candidates.size() == 1);
+            const auto &used = snapshot.memory_candidates.front().records;
+            MIRA_CHECK(used.size() == 1 && used.front().record == record.id &&
+                       used.front().version == record.version);
+            return 0;
+        })
+        .get();
+}
+
 } // namespace
 
 int main() {
     if (const int result = directed_scope_evidence_and_time(); result != 0)
         return result;
-    return object_erasure_removes_both_directions_and_holds_pending();
+    if (const int result = object_erasure_removes_both_directions_and_holds_pending(); result != 0)
+        return result;
+    return dialog_report_from_ingress();
 }

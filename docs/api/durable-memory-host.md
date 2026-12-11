@@ -729,6 +729,22 @@ Session、Task、入口认证账号、消息事件 ID 和原文。正文大小�
 可信绑定提供。宿主必须确保入站账号和作用域由已授权的入口确定。只在收到归因回执后使用该证据
 提交社交主张。
 
+### 对话宿主的关系工具
+
+链接 `Mira::state_store` 并包含 `mira/dialog_relationships.hpp`。`DialogRelationships` 绑定目录、
+记忆存储、授权关系图、发言者账号、Mira 的账号、报告者标签、日期偏移。存量宿主可显式传入同租户的
+归因环境，以保留现有图与消息索引。嵌入宿主负责按账号与会话授权，并在已有 Executor 任务中调用。
+
+- 用 `select_dialog_relationship` 生成 `retain_social_relationship` 注册。它暂存一条有引文的选择。
+  成功结算时调用 `retain`，并传入 `SocialMessageEvidence`、事件库和当前记忆 Session 的操作上下文。
+  同一来源文件支持普通入站文本事件与 CLI 的用户消息事件。
+- 用 `recall_tool` 生成精确对象对查询。可选的 `neighbor_tool` 和 `shared_mentors_tool` 沿用同一轮
+  的查询标志。宿主只在本轮模型调用工具后，把新增的候选和记录版本提供给 Gateway。保持注册所引用
+  的选中状态、会话摘录和快照存活到该轮结束。
+
+宿主接线与验证证据见 [DEC-281](../decisions/DEC-281-shared-dialog-relationship-memory.md) 和
+[Mirage 普通对话关系记忆](../plans/m30-memory-acceptance.md#mirage-dialog-relationship-memory)。
+
 ### 从已索引消息推断有向关系
 
 入站宿主可在配对目录中索引消息后，从 `mira/social_relationship_inference.hpp` 调用

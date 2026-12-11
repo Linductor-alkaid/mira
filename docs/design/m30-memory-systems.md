@@ -158,6 +158,11 @@ M30-36 的 CLI 路径允许 Mira 从本轮发言选留一条关系报告。宿�
 Mirage 的同用户 IPC 路径使用本地账号绑定和实际生效的记忆 Session。
 见 [DEC-280](../decisions/DEC-280-external-dialog-speaker-evidence.md)。
 
+[DEC-281](../decisions/DEC-281-shared-dialog-relationship-memory.md) 将 CLI 的关系工具和结算逻辑提取到
+`DialogRelationships`。宿主在同一个受管轮次中持有选择、归因回执和按需召回快照。成功回答后复核
+并提交已选报告。召回得到的证据、时间和记录版本只在对应轮次交给 Gateway。Mirage 的隔离 IPC
+服务使用两个普通对话工具验证第三方关系和当前发言者与 Mira 的关系入口。
+
 M30-41 从同一会话证据读取当前发言者，并将显式账号提及、早期引用消息和正文别名
 分别关联到证据或候选。别名保留同名歧义，已擦除的引用失效。见
 [参与者解析 API](../api/durable-memory-host.md#解析当前发言者和引用对象)。
