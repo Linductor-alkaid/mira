@@ -10,7 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <iostream>
-#include <ranges>
+#include <utility>
 
 namespace memory_chat_social {
 using namespace mira;
@@ -20,14 +20,18 @@ inline constexpr std::array predicates{"works_with", "friends_with", "mentors", 
 inline ConversationSystemPrompt conversation_prompt() {
     return {"You are Mira, an independent agent. Decide which requests to take on based on your "
             "goals, values, circumstances, and commitments. Decide how to use information in "
-            "conversation. The host keeps session history. For durable interpersonal memory, "
+            "conversation. The host keeps session history. Query social memory only when a "
+            "particular past relationship or communication preference would help with this "
+            "turn. Use recall_social_relationship for the relevant pair and "
+            "recall_social_preference for the specific field. Apply current instructions first. "
+            "For durable interpersonal memory, "
             "consider calling retain_social_relationship before replying. In particular, consider "
             "recording clear new relationship information and explicit corrections or endings to "
             "relationships you have recalled. You decide if the report has enough evidence and "
             "is worth retaining. Reported views about you are the speaker's perspective. "
             "You may use the other exposed tools when useful. Tool results arrive on your next "
             "turn. A text reply without a tool call ends the conversation.",
-            "mira.cli.memory-chat.social.v1"};
+            "mira.cli.memory-chat.social.v2"};
 }
 
 struct Endpoint {
@@ -106,6 +110,10 @@ inline void log_retention(const Result<std::size_t> &result) {
         std::cerr << "social relationship write failed: " << result.error().safe_message << '\n';
 }
 
+inline JsonValue recall_status(const char *status) {
+    return JsonValue{JsonValue::Object{{"status", status}}};
+}
+
 class Relationships {
   public:
     Relationships(SqliteSocialDirectory &directory, IMemory &store, const PrincipalContext &owner)
@@ -174,39 +182,41 @@ class Relationships {
         return report.value().recording_counts().applied;
     }
 
-    void recall(std::string_view message, const OperationContext &context,
-                ModelContextSnapshot &snapshot) const {
-        if (message.empty() || message.size() > 4096)
-            return;
-        std::vector<Participant> participants;
-        add_account(participants, speaker_, "current speaker");
-        add_account(participants, agent_, "Mira");
-        const auto aliases =
-            directory_.scan_message_aliases(graph_, std::string{message}, context, 3);
-        if (!aliases) {
-            std::cerr << "social relationship alias scan failed: " << aliases.error().safe_message
-                      << '\n';
-            return;
-        }
-        for (const auto &alias : aliases.value().matches) {
-            const auto match = directory_.resolve(graph_, alias.surface);
-            if (!match) {
-                std::cerr << "social relationship alias lookup failed: "
-                          << match.error().safe_message << '\n';
-                continue;
-            }
-            if (match.value().resolution == SocialAliasResolution::Unique)
-                add(participants, match.value().matches.front().key, alias.surface);
-        }
-        std::vector<Report> reports;
-        for (const auto &from : participants)
-            for (const auto &to : participants)
-                if (from.key != to.key)
-                    read_pair(from, to, reports);
-        std::ranges::stable_sort(reports, std::greater{},
-                                 [](const Report &row) { return row.record.recorded_at; });
-        for (const auto &report : reports | std::views::take(6))
-            append(report, snapshot);
+    BuiltinToolRegistration recall_tool(ModelContextSnapshot &snapshot, bool &queried) const {
+        BuiltinToolSpec spec;
+        spec.wire_name = "recall_social_relationship";
+        spec.description =
+            "Look up an earlier relationship report when it would help answer this turn. "
+            "Choose two specific participants and the relevant relation. Use any only if "
+            "you need to identify the relation itself. Use at most once per turn.";
+        spec.parameters_schema = {parse_json(R"({
+            "type":"object",
+            "properties":{
+                "first_kind":{"type":"string","enum":["speaker","agent","named"]},
+                "first_name":{"type":"string","description":"Known alias if named, otherwise empty"},
+                "second_kind":{"type":"string","enum":["speaker","agent","named"]},
+                "second_name":{"type":"string","description":"Known alias if named, otherwise empty"},
+                "predicate":{"type":"string","enum":["works_with","friends_with","mentors","family_of","any"]}
+            },
+            "required":["first_kind","first_name","second_kind","second_name","predicate"],
+            "additionalProperties":false
+        })")
+                                      .value()};
+        return {std::move(spec),
+                [this, &snapshot, &queried](const JsonValue &args,
+                                            const OperationContext &context) -> Result<JsonValue> {
+                    if (std::exchange(queried, true))
+                        return recall_status("already_queried");
+                    const auto field = [&](std::string_view key) {
+                        return *args.find(key)->as_string();
+                    };
+                    const auto count = recall({field("first_kind"), field("first_name")},
+                                              {field("second_kind"), field("second_name")},
+                                              field("predicate"), context, snapshot);
+                    if (!count)
+                        return count.error();
+                    return recall_status(count.value() ? "available_in_context" : "not_found");
+                }};
     }
 
   private:
@@ -249,46 +259,73 @@ class Relationships {
         return candidate;
     }
 
-    static void add(std::vector<Participant> &rows, SocialObjectKey key, std::string label) {
-        if (std::ranges::find(rows, key, &Participant::key) == rows.end())
-            rows.push_back({key, std::move(label)});
-    }
-
-    void add_account(std::vector<Participant> &rows, const SocialAccountKey &account,
-                     std::string label) const {
-        const auto binding = directory_.resolve_account(graph_, account);
+    [[nodiscard]] Result<std::optional<Participant>> lookup(const Endpoint &endpoint) const {
+        if (endpoint.kind == "named") {
+            const auto match = directory_.resolve(graph_, endpoint.mention);
+            if (!match)
+                return match.error();
+            if (match.value().resolution == SocialAliasResolution::Ambiguous)
+                return skipped("social relationship name is ambiguous");
+            if (match.value().resolution == SocialAliasResolution::Unique)
+                return std::optional{
+                    Participant{match.value().matches.front().key, endpoint.mention}};
+            return std::optional<Participant>{};
+        }
+        const bool is_agent = endpoint.kind == "agent";
+        const auto binding = directory_.resolve_account(graph_, is_agent ? agent_ : speaker_);
         if (!binding)
-            std::cerr << "social relationship participant lookup failed: "
-                      << binding.error().safe_message << '\n';
-        else if (binding.value())
-            add(rows, binding.value()->object, std::move(label));
+            return binding.error();
+        if (!binding.value())
+            return std::optional<Participant>{};
+        return std::optional{
+            Participant{binding.value()->object, is_agent ? "Mira" : "current speaker"}};
     }
 
-    void read_pair(const Participant &from, const Participant &to, std::vector<Report> &out) const {
-        const auto scope = social_relationship_scope({from.key, to.key});
-        if (!scope)
-            return;
-        for (const auto *predicate : predicates) {
-            if (std::string_view{predicate} != "mentors" && to.key.object < from.key.object)
-                continue;
-            MemoryQuery query;
-            query.scopes = {scope.value()};
-            query.social_relationship_predicate = predicate;
-            query.labels = std::vector<std::string>{"reported-current", "reported-ended"};
-            query.max_results = 8;
-            auto found = store_.query(query);
-            if (!found) {
-                std::cerr << "social relationship recall failed: " << found.error().safe_message
-                          << '\n';
-                continue;
-            }
-            auto &records = found.value().records;
-            if (!records.empty()) {
-                const auto newest =
-                    std::ranges::max_element(records, {}, &MemoryRecord::recorded_at);
-                out.push_back({std::move(*newest), from.label, to.label});
+    [[nodiscard]] Result<std::size_t> recall(const Endpoint &first, const Endpoint &second,
+                                             std::string_view predicate,
+                                             const OperationContext &context,
+                                             ModelContextSnapshot &snapshot) const {
+        if (context.cancelled_or_expired(Timestamp::now()))
+            return skipped("social relationship lookup expired");
+        const auto from = lookup(first);
+        if (!from)
+            return from.error();
+        const auto to = lookup(second);
+        if (!to)
+            return to.error();
+        if (!from.value() || !to.value() || from.value()->key == to.value()->key)
+            return std::size_t{0};
+        std::vector<Report> reports;
+        for (const auto *left : {&*from.value(), &*to.value()}) {
+            const auto &right = left == &*from.value() ? *to.value() : *from.value();
+            const auto scope = social_relationship_scope({left->key, right.key});
+            if (!scope)
+                return scope.error();
+            for (std::string_view relation : predicates) {
+                if ((predicate != "any" && relation != predicate) ||
+                    (relation != "mentors" && right.key.object < left->key.object))
+                    continue;
+                if (context.cancelled_or_expired(Timestamp::now()))
+                    return skipped("social relationship lookup expired");
+                MemoryQuery query;
+                query.scopes = {scope.value()};
+                query.social_relationship_predicate = relation;
+                query.labels = std::vector<std::string>{"reported-current", "reported-ended"};
+                query.max_results = 8;
+                auto found = store_.query(query);
+                if (!found)
+                    return found.error();
+                auto &records = found.value().records;
+                if (!records.empty()) {
+                    const auto newest =
+                        std::ranges::max_element(records, {}, &MemoryRecord::recorded_at);
+                    reports.push_back({std::move(*newest), left->label, right.label});
+                }
             }
         }
+        for (const auto &report : reports)
+            append(report, snapshot);
+        return reports.size();
     }
 
     static void append(const Report &report, ModelContextSnapshot &snapshot) {

@@ -27,6 +27,8 @@ def main(binary):
     skip_input = '纠正偏好：answer.style=幽默'
     other_input = 'I prefer to communicate in Italian.'
     current_request = 'For this answer, be brief. What is the next step?'
+    style_question = 'What lasting reply style did I say I prefer?'
+    language_question = 'Which language did I say I usually prefer for our conversations?'
     interrupted_input = 'I prefer to communicate in Spanish.'
     accept_followup = 'Could you take a look at the Mulberry-602 report in one hour?'
     decline_followup = 'Could you check a different report tomorrow?'
@@ -70,6 +72,15 @@ def main(binary):
     unrelated_input = 'Do Neris-417 and Pavo-628 know each other?'
     mentor_slots = {'from_kind': 'named', 'from_mention': 'Neris-417', 'to_kind': 'named',
                     'to_mention': 'Pavo-628', 'predicate': 'mentors'}
+    pair_question = 'What is the relationship between Pavo-628 and Neris-417?'
+    self_question = 'What relationship have I described between us?'
+    inactive_preference = 'What reply style do I prefer now?'
+    relationship_lookups = {
+        pair_question: {'first_kind': 'named', 'first_name': 'Pavo-628', 'second_kind': 'named',
+                        'second_name': 'Neris-417', 'predicate': 'mentors'},
+        self_question: {'first_kind': 'speaker', 'first_name': '', 'second_kind': 'agent',
+                        'second_name': '', 'predicate': 'friends_with'},
+    }
     relationship_calls = {
         relationship_start: dict(mentor_slots, state='current', quote=relationship_start),
         relationship_end: dict(mentor_slots, state='ended', quote=relationship_end),
@@ -130,6 +141,14 @@ def main(binary):
             elif user in natural_calls:
                 tool = 'retain_social_preference'
                 arguments = {'field': 'preferred_reply_style', 'quote': natural_calls[user]}
+            elif user in (style_question, language_question, inactive_preference) or user.startswith('The other account is '):
+                assert 'recall_social_preference' in tool_names, body
+                tool = 'recall_social_preference'
+                arguments = {'field': 'preferred_language' if user == language_question else 'preferred_reply_style'}
+            elif user in relationship_lookups:
+                assert 'recall_social_relationship' in tool_names, body
+                tool = 'recall_social_relationship'
+                arguments = relationship_lookups[user]
             elif user in relationship_calls:
                 assert 'retain_social_relationship' in tool_names, body
                 tool = 'retain_social_relationship'
@@ -309,15 +328,15 @@ def main(binary):
                     FROM memory_records WHERE kind = 'social-attribute' ORDER BY recorded_at""").fetchall()
 
         def profile(messages):
-            return [json.loads(line) for item in messages for line in item['content'].splitlines()
+            return [json.loads(line) for item in messages for line in (item.get('content') or '').splitlines()
                     if line.startswith('{"kind":"social-preference"')]
 
         preference, = preferences()
         assert preference[3:] == ('简洁', 'observed', 'self-reported'), preference
         saved_event, saved_speaker, saved_session = attribution(saved, save_input)
         assert saved_event != first_event and (saved_speaker, saved_session) == (first_speaker, first_session)
-        _, recalled, recall_messages = chat(data_root, 'How do I plan my work today?\n', new_session=True)
-        recalled_event, recalled_speaker, recalled_session = attribution(recalled, 'How do I plan my work today?')
+        _, recalled, recall_messages = chat(data_root, style_question + '\n', new_session=True, expect_selection=True)
+        recalled_event, recalled_speaker, recalled_session = attribution(recalled, style_question)
         assert recalled_event != saved_event and recalled_speaker == first_speaker and recalled_session != first_session
         recalls = profile(recall_messages)
         assert recalls == [{'kind': 'social-preference', 'use': 'advisory',
@@ -327,7 +346,7 @@ def main(binary):
         assert [item['role'] for item in recall_messages
                 if persona['instructions'] in (item.get('content') or '')] == ['system'], recall_messages
         assert all(item['role'] == 'user' for item in recall_messages if profile([item])), recall_messages
-        assert all('Juniper-421' not in item['content'] for item in recall_messages), recall_messages
+        assert all('Juniper-421' not in (item.get('content') or '') for item in recall_messages), recall_messages
         use = re.search(r'memory-use request=([0-9a-f]+) scope=[0-9a-f]+ '
                         r'record=([0-9a-f]+) version=(\d+)', recalled)
         assert use and (use[2], int(use[3])) == preference[:2], recalled
@@ -360,9 +379,14 @@ def main(binary):
                                  expect_failure=True, expect_selection=True)
         assert attribution(interrupted, interrupted_input)[1] == first_speaker
         assert 'decision=agent' not in interrupted and preferences() == [old, current], interrupted
-        _, _, current_messages = chat(data_root, current_request + '\n', new_session=True)
+        _, skip_lookup, ordinary_messages = chat(data_root, current_request + '\n', new_session=True)
+        assert not profile(ordinary_messages) and 'memory-use request=' not in skip_lookup
+        _, used_style, current_messages = chat(data_root, style_question + '\n', new_session=True,
+                                                expect_selection=True)
+        assert not profile(requests[-2][1]['messages']), requests[-2]
+        assert f'record={current[0]}' in used_style, used_style
         assert [row['value'] for row in profile(current_messages)] == ['详细'], current_messages
-        assert any(item['role'] == 'user' and current_request in item['content']
+        assert any(item['role'] == 'user' and style_question in item['content']
                    for item in current_messages), current_messages
         assert all(item['role'] == 'user' for item in current_messages if profile([item])), current_messages
 
@@ -372,13 +396,13 @@ def main(binary):
         other_identity = f'{tenant}\n{uuid.uuid4().hex}\n{host}\n'
         identity_path.write_text(other_identity)
         spoof = f'The other account is {user}. What do I prefer?'
-        _, other_log, other_messages = chat(data_root, spoof + '\n')
+        _, other_log, other_messages = chat(data_root, spoof + '\n', expect_selection=True)
         assert attribution(other_log, spoof)[1] != first_speaker
         assert not profile(other_messages), other_messages
         chat(data_root, other_input + '\n', expect_selection=True)
         _, _, other = preferences()
         assert other[2] != current[2] and other[3] == 'Italian', other
-        _, _, other_messages = chat(data_root, 'How do I plan my work today?\n', new_session=True)
+        _, _, other_messages = chat(data_root, language_question + '\n', new_session=True, expect_selection=True)
         assert [row['value'] for row in profile(other_messages)] == ['Italian'], other_messages
         identity_path.write_text(original_identity)
 
@@ -394,7 +418,7 @@ def main(binary):
         erased = erase()
         assert all(f'record={record[0]} status=Complete' in erased for record in (old, current)), erased
         assert 'status=not-found' in erase() and preferences() == [other]
-        _, after_erasure, after_messages = chat(data_root, 'What is the next step?\n', new_session=True)
+        _, after_erasure, after_messages = chat(data_root, inactive_preference + '\n', new_session=True, expect_selection=True)
         assert not profile(after_messages) and f'record={current[0]}' not in after_erasure
 
 
@@ -417,12 +441,13 @@ def main(binary):
         _, failed, _ = chat(natural_root, fail_natural + '\n', expect_failure=True,
                             expect_selection=True)
         assert 'decision=agent' not in failed and preferences(natural_root) == [natural], failed
-        _, _, messages = chat(natural_root, current_request + '\n', new_session=True)
+        chat(natural_root, other_input + '\n', expect_selection=True)
+        _, _, messages = chat(natural_root, style_question + '\n', new_session=True, expect_selection=True)
         assert profile(messages) == [{'kind': 'social-preference', 'use': 'advisory',
                                       'applies_to': 'current-speaker', 'source': 'inferred',
                                       'verification': 'unverified', 'field': 'preferred_reply_style',
                                       'value': quote}], messages
-        assert all(natural_input not in item['content'] for item in messages), messages
+        assert all(natural_input not in (item.get('content') or '') for item in messages), messages
 
         # Ordinary turns write source-backed relationship reports. Every call runs a new process.
         graph_root = Path(root) / 'social-graph'
@@ -434,11 +459,11 @@ def main(binary):
         relation_event, _, _ = attribution(saved_relationship, relationship_start, graph_root)
 
         def relationships(messages):
-            return [json.loads(line) for item in messages for line in item['content'].splitlines()
+            return [json.loads(line) for item in messages for line in (item.get('content') or '').splitlines()
                     if line.startswith('{"kind":"social-relationship"')]
 
-        pair_question = 'What is the relationship between Pavo-628 and Neris-417?'
-        _, readback, recalled_graph = chat(graph_root, pair_question + '\n', new_session=True)
+        _, readback, recalled_graph = chat(graph_root, pair_question + '\n', new_session=True, expect_selection=True)
+        assert not relationships(requests[-2][1]['messages']), requests[-2]
         assert relationships(recalled_graph) == [
             {'kind': 'social-relationship', 'from': 'Neris-417', 'to': 'Pavo-628', 'predicate': 'mentors',
              'reported_state': 'reported-current', 'verification': 'unverified', 'quote': relationship_start}
@@ -448,7 +473,7 @@ def main(binary):
 
         _, ended, _ = chat(graph_root, relationship_end + '\n', expect_selection=True)
         assert 'social-relationship applied=1 decision=agent' in ended, ended
-        _, _, updated_graph = chat(graph_root, pair_question + '\n', new_session=True)
+        _, _, updated_graph = chat(graph_root, pair_question + '\n', new_session=True, expect_selection=True)
         assert [(row['reported_state'], row['quote']) for row in relationships(updated_graph)] == [
             ('reported-ended', relationship_end)], updated_graph
         with closing(sqlite3.connect(graph_root / 'memory.db')) as db:
@@ -459,17 +484,24 @@ def main(binary):
 
         _, saved_self_edge, _ = chat(graph_root, relationship_to_agent + '\n', expect_selection=True)
         assert 'social-relationship applied=1 decision=agent' in saved_self_edge, saved_self_edge
-        self_question = 'What relationship have I described between us?'
-        _, _, self_graph = chat(graph_root, self_question + '\n', new_session=True)
+        _, _, self_graph = chat(graph_root, self_question + '\n', new_session=True, expect_selection=True)
         self_report, = relationships(self_graph)
         assert self_report['predicate'] == 'friends_with' and self_report['quote'] == relationship_to_agent
         assert {self_report['from'], self_report['to']} == {'Mira', 'current speaker'}
 
+        casual = 'Neris-417 and Pavo-628 are here. Translate hello into French.'
+        _, unused, casual_graph = chat(graph_root, casual + '\n', new_session=True)
+        assert not relationships(casual_graph) and 'memory-use request=' not in unused
+        _, _, retained_turn = chat(graph_root, pair_question + '\n', new_session=True, expect_selection=True)
+        assert [row['predicate'] for row in relationships(retained_turn)] == ['mentors'], retained_turn
+        _, _, casual_again = chat(graph_root, casual + '\n')
+        assert not relationships(casual_again), casual_again
+
         graph_principal = graph_root / 'principal'
         tenant, _, host = graph_principal.read_text().splitlines()
         graph_principal.write_text(f'{tenant}\n{uuid.uuid4().hex}\n{host}\n')
-        _, _, foreign_graph = chat(graph_root, pair_question + '\n', new_session=True)
-        _, _, foreign_self = chat(graph_root, self_question + '\n', new_session=True)
+        _, _, foreign_graph = chat(graph_root, pair_question + '\n', new_session=True, expect_selection=True)
+        _, _, foreign_self = chat(graph_root, self_question + '\n', new_session=True, expect_selection=True)
         assert not relationships(foreign_graph) and not relationships(foreign_self)
 
         history_root = Path(root) / 'long-conversation'

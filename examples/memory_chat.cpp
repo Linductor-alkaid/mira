@@ -240,40 +240,58 @@ class SpeakerPreferences {
           environment_{speaker.tenant_id, speaker.host_id.value},
           account_{"local-cli", speaker.user_id.value}, relationships(directory, store, speaker) {}
 
-    ModelContextSnapshot recall() const {
-        ModelContextSnapshot snapshot;
-        for (const auto *field : {"preferred_language", "preferred_reply_style"}) {
-            auto records = assertions(field);
-            if (records.empty())
-                continue;
-            const auto &record = records.front();
-            ContextItem item;
-            item.id = ContextItemId::generate();
-            item.kind = ContextItemKind::RetrievedMemory;
-            item.authority = ContextAuthority::RetrievedMemory;
-            item.priority = ContextPriority::Low;
-            item.provenance = record.provenance;
-            item.content.emplace_back(TextPart{
-                "Optional social context about the current speaker. Decide whether it is useful "
-                "when communicating with them.\n" +
-                    to_json_string(JsonValue{JsonValue::Object{
-                        {"kind", "social-preference"},
-                        {"use", "advisory"},
-                        {"applies_to", "current-speaker"},
-                        {"source", std::string(social_attribute_source_name(
-                                       record.social_attribute->source))},
-                        {"verification", memory_verification_name(record.verification)},
-                        {"field", field},
-                        {"value", record.statement}}}),
-                record.sensitivity,
-                {{0, std::chrono::time_point_cast<std::chrono::nanoseconds>(
-                         record.validity.valid_from)}}});
-            snapshot.memory_candidates.push_back(
-                {item.id,
-                 {{memory_erasure_scope_digest(record.scope), record.id, record.version}}});
-            snapshot.candidates.push_back(std::move(item));
-        }
-        return snapshot;
+    BuiltinToolRegistration recall_tool(ModelContextSnapshot &snapshot, bool &queried) const {
+        BuiltinToolSpec spec;
+        spec.wire_name = "recall_social_preference";
+        spec.description = "Look up one communication preference of the current speaker when "
+                           "it is useful for this turn. Use at most once.";
+        spec.parameters_schema = {parse_json(R"({
+            "type":"object",
+            "properties":{"field":{"type":"string","enum":["preferred_language","preferred_reply_style"]}},
+            "required":["field"],
+            "additionalProperties":false
+        })")
+                                      .value()};
+        return {std::move(spec),
+                [this, &snapshot, &queried](const JsonValue &args,
+                                            const OperationContext &context) -> Result<JsonValue> {
+                    if (std::exchange(queried, true))
+                        return memory_chat_social::recall_status("already_queried");
+                    if (context.cancelled_or_expired(Timestamp::now()))
+                        return memory_chat_social::recall_status("expired");
+                    const auto &field = *args.find("field")->as_string();
+                    auto records = assertions(field);
+                    if (records.empty())
+                        return memory_chat_social::recall_status("not_found");
+                    const auto &record = records.front();
+                    ContextItem item;
+                    item.id = ContextItemId::generate();
+                    item.kind = ContextItemKind::RetrievedMemory;
+                    item.authority = ContextAuthority::RetrievedMemory;
+                    item.priority = ContextPriority::Low;
+                    item.provenance = record.provenance;
+                    item.content.emplace_back(TextPart{
+                        "Optional social context about the current speaker. Decide whether it is "
+                        "useful "
+                        "when communicating with them.\n" +
+                            to_json_string(JsonValue{JsonValue::Object{
+                                {"kind", "social-preference"},
+                                {"use", "advisory"},
+                                {"applies_to", "current-speaker"},
+                                {"source", std::string(social_attribute_source_name(
+                                               record.social_attribute->source))},
+                                {"verification", memory_verification_name(record.verification)},
+                                {"field", field},
+                                {"value", record.statement}}}),
+                        record.sensitivity,
+                        {{0, std::chrono::time_point_cast<std::chrono::nanoseconds>(
+                                 record.validity.valid_from)}}});
+                    snapshot.memory_candidates.push_back(
+                        {item.id,
+                         {{memory_erasure_scope_digest(record.scope), record.id, record.version}}});
+                    snapshot.candidates.push_back(std::move(item));
+                    return memory_chat_social::recall_status("available_in_context");
+                }};
     }
 
     Result<SocialMessageEvidence> attribute_message(const IEventStore &events, RuntimeId runtime_id,
@@ -676,8 +694,15 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
             take(registry->register_tool(std::move(tool.spec), std::move(tool.handler)),
                  "register social preference interpretation tool");
         }
+        ModelContextSnapshot social;
+        bool queried_relationship = false;
+        bool queried_preference = false;
         std::optional<memory_chat_social::Selection> relationship;
         if (relationship_enabled) {
+            for (auto tool : {speaker.recall_tool(social, queried_preference),
+                              speaker.relationships.recall_tool(social, queried_relationship)})
+                take(registry->register_tool(std::move(tool.spec), std::move(tool.handler)),
+                     "register social memory lookup tool");
             auto tool = memory_chat_social::select(message, relationship);
             take(registry->register_tool(std::move(tool.spec), std::move(tool.handler)),
                  "register social relationship selection tool");
@@ -707,15 +732,8 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
                     return recall_conversation(index, *events, principal, session, message);
                 })
                 .get();
-        const auto social = executor
-                                .submit_auto([&] {
-                                    auto result = speaker.recall();
-                                    speaker.relationships.recall(message, context, result);
-                                    return result;
-                                })
-                                .get();
         gateway.set_context_supplier(
-            [supply_memory, social, history = std::move(history), skill_memory,
+            [supply_memory, &social, history = std::move(history), skill_memory,
              pending_goals = std::move(pending_goals)](
                 const ModelRequest &request,
                 const OperationContext &operation) -> Result<ModelContextSnapshot> {
@@ -726,7 +744,8 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
                 model_context.prepend_history = true;
                 model_context.candidates.insert(model_context.candidates.end(), history.begin(),
                                                 history.end());
-                for (const auto *advisory : {&social, &skill_memory}) {
+                for (const ModelContextSnapshot *advisory :
+                     {static_cast<const ModelContextSnapshot *>(&social), &skill_memory}) {
                     model_context.candidates.insert(model_context.candidates.end(),
                                                     advisory->candidates.begin(),
                                                     advisory->candidates.end());
@@ -743,9 +762,17 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
                            (inspect_path || preference || interpret_preference ? 90s : 30s);
         const AgentLoopSpec spec{task, session, snapshot.epoch, "Answer the user message.",
                                  profile.id};
-        const auto result =
-            take(executor.submit_auto([&] { return loop.run(spec, context); }).get(),
-                 "run conversation");
+        const auto outcome = [&] {
+            try {
+                auto result = executor.submit_auto([&] { return loop.run(spec, context); }).get();
+                gateway.set_context_supplier(supply_memory);
+                return result;
+            } catch (...) {
+                gateway.set_context_supplier(supply_memory);
+                throw;
+            }
+        }();
+        const auto result = take(std::move(outcome), "run conversation");
         const bool inspected = !inspect_path || file_observation.has_value();
         const auto terminal = result.outcome == ConversationOutcome::Answered && inspected
                                   ? TaskState::Completed
@@ -762,7 +789,6 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
         }
         context.deadline = std::chrono::steady_clock::now() + 30s;
         gateway.set_persona_supplier({});
-        gateway.set_context_supplier(supply_memory);
         for (const auto &receipt : memory_uses) {
             executor
                 .submit_auto([&] {

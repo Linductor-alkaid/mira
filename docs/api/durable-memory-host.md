@@ -669,8 +669,10 @@ auto matching = memory.query(query);
 
 Linux CLI 另接入 [DEC-273](../decisions/DEC-273-cli-social-relationship-memory.md) 的
 普通对话链路。Mira 通过工具选择一条带原文的关系报告。CLI 从已索引发言获取来源与时间，
-核对两端后用现有关系记录和合并 API 保存。后续请求按明确对象对和关系谓词查询最近报告，
-并保留 Gateway 实际准入回执。报告的状态随引用正文一同保存在记忆记录中。
+核对两端后用现有关系记录和合并 API 保存。报告的状态随引用正文一同保存在记忆记录中。
+[DEC-274](../decisions/DEC-274-on-demand-social-memory-in-cli.md) 接通按需召回。CLI 在 Mira 调用
+`recall_social_relationship` 时按对象对和谓词查询最近报告，调用 `recall_social_preference` 时按当前
+发言者和字段查询。两种工具的命中结果进入本轮后续 Gateway 请求的候选，实际入模时生成使用回执。
 
 ### 从已索引消息推断有向关系
 
