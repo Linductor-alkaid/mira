@@ -582,7 +582,26 @@ Linux Debug 专项测试 **2/2** 通过。CLI 回环覆盖两个查询方向、�
 `ctest --test-dir build/debug -j 5 --output-on-failure` 全量通过 **233/233**。格式、文档、SBOM、
 平台边界和架构检查通过。全量日志见 `/tmp/mira-m30-neighbors-ctest.log`。
 
-跨轮指代、带证据的关系推断和多来源反证由 Mira Maintainers 按 M30-36 继续接线。
+<a id="memory-chat-social-coreference"></a>
+
+### 2026-12-11 命令行宿主跨轮关系指代
+
+| 事件来源与触发 | 执行入口和数据流 | 消费方和可观察结果 |
+| --- | --- | --- |
+| 用户先提到姓名，后续发言用代词报告关系，Mira 选择保存 | `retain_social_relationship` 从当轮有预算的会话历史定位较早的用户发言，答复成功后复核已索引的发言者与原事件，保存报告事件和较早的发言事件 | SQLite 中保存具体有向端点和两条出处，关系保持未经证实。缺少相符的前序发言时，工具返回 `unresolved_reference` |
+| 用户在同会话用代词追问一方的关系 | Mira 根据 Gateway 提供的会话历史选择已知对象，调用既有关系查询 | 后续请求仅接入相关关系报告，实际入模版本产生使用回执 |
+
+Linux Debug 专项 **2/2**，全量 **233/233**。CLI 回环核对了两条原始事件的顺序、跨会话缺少出处
+时的拒绝，以及代词查询在首个模型请求中没有关系记录、工具命中后才产生使用回执。格式、文档、
+架构、平台边界和 SBOM 检查通过。日志见 `/tmp/mira-m30-coreference-target.log` 和
+`/tmp/mira-m30-coreference-ctest.log`。
+
+在 Linux CLI 用 HTTPS `gpt-6.1-sol` 和合成对话联验。模型从本轮代词与较早的人名写入一条带两条
+出处的导师关系。后续会话先建立话题，模型根据代词追问找到了正确的学员，产生实际使用回执。
+包含代词的无关计算任务直接作答。一次供应商响应头超时经重试恢复，日志见
+`/tmp/mira-m30-coreference-live.log`。
+
+带证据的跨边推断和多来源反证由 Mira Maintainers 按 M30-36 继续接线。
 
 <a id="memory-chat-session-erasure"></a>
 

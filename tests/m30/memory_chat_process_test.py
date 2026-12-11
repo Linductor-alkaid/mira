@@ -90,6 +90,11 @@ def main(binary):
         student_question: dict(kind='named', name='Neris-417', predicate='mentors', direction='outgoing'),
         wrong_direction_question: dict(kind='named', name='Pavo-628', predicate='mentors', direction='outgoing'),
     }
+    antecedent = 'Neris-417 is here for the research meeting.'
+    pronoun_report = 'She mentors Pavo-628.'
+    ungrounded_pronoun_report = 'She also mentors Vale-856.'
+    pronoun_question = 'Whom does she mentor?'
+    neighbor_lookups[pronoun_question] = neighbor_lookups[student_question]
     relationship_calls = {
         relationship_start: dict(mentor_slots, state='current', quote=relationship_start),
         colleague_report: {'from_kind': 'named', 'from_mention': 'Pavo-628', 'to_kind': 'named',
@@ -97,6 +102,11 @@ def main(binary):
                            'state': 'current', 'quote': colleague_report},
         relationship_end: dict(mentor_slots, state='ended', quote=relationship_end),
         unrelated_input: dict(mentor_slots, state='current', quote=relationship_start),
+        pronoun_report: dict(mentor_slots, from_mention='She', from_prior_name='Neris-417',
+                             prior_quote=antecedent, state='current', quote=pronoun_report),
+        ungrounded_pronoun_report: dict(mentor_slots, from_mention='She', from_prior_name='Neris-417',
+                                        to_mention='Vale-856', prior_quote=antecedent,
+                                        state='current', quote=ungrounded_pronoun_report),
         relationship_to_agent: {'from_kind': 'speaker', 'from_mention': 'I', 'to_kind': 'agent',
                                 'to_mention': 'you', 'predicate': 'friends_with',
                                 'state': 'current', 'quote': relationship_to_agent},
@@ -165,10 +175,14 @@ def main(binary):
                 assert 'recall_social_neighbors' in tool_names, body
                 tool = 'recall_social_neighbors'
                 arguments = neighbor_lookups[user]
+                if user == pronoun_question:
+                    assert any(item['role'] == 'user' and antecedent in item['content']
+                               for item in body['messages']), body
             elif user in relationship_calls:
                 assert 'retain_social_relationship' in tool_names, body
                 tool = 'retain_social_relationship'
-                arguments = relationship_calls[user]
+                arguments = dict(from_prior_name='', to_prior_name='', prior_quote='')
+                arguments.update(relationship_calls[user])
             elif user in commitment_selections:
                 tool = 'retain_recurring_commitment' if user == recurring_input else 'retain_commitment'
                 arguments = {'quote': commitment_selections[user],
@@ -537,6 +551,30 @@ def main(binary):
                                       expect_selection=True)
         assert not relationships(foreign_graph) and not relationships(foreign_self)
         assert not relationships(foreign_neighbor), foreign_neighbor
+
+        reference_root = Path(root) / 'social-coreference'
+        reference_root.mkdir()
+        _, named, _ = chat(reference_root, antecedent + '\n')
+        name_event, _, _ = attribution(named, antecedent, reference_root)
+        _, pronoun, _ = chat(reference_root, pronoun_report + '\n', expect_selection=True)
+        assert 'social-relationship applied=1 decision=agent' in pronoun, pronoun
+        report_event, _, _ = attribution(pronoun, pronoun_report, reference_root)
+        _, _, dangling = chat(reference_root, ungrounded_pronoun_report + '\n', new_session=True,
+                              expect_selection=True)
+        assert any('unresolved_reference' in (item.get('content') or '')
+                   for item in dangling if item['role'] == 'tool'), dangling
+        with closing(sqlite3.connect(reference_root / 'memory.db')) as db:
+            (stored_statement, document), = db.execute(
+                "SELECT statement, document FROM memory_records WHERE kind = 'social-relationship'")
+        assert stored_statement == pronoun_report, stored_statement
+        assert json.loads(document)['provenance'] == [report_event, name_event], document
+        chat(reference_root, antecedent + '\n')
+        _, uses_pronoun, matched_pronoun = chat(reference_root, pronoun_question + '\n',
+                                               expect_selection=True)
+        assert not relationships(requests[-2][1]['messages']), requests[-2]
+        assert [(row['from'], row['to'], row['quote']) for row in relationships(matched_pronoun)] == [
+            ('Neris-417', 'Pavo-628', pronoun_report)], matched_pronoun
+        assert 'memory-use request=' in uses_pronoun, uses_pronoun
 
         history_root = Path(root) / 'long-conversation'
         history_root.mkdir()

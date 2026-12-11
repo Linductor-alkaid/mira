@@ -1,5 +1,6 @@
 #include "memory_chat_commitment.hpp"
 #include "memory_chat_dispatch.hpp"
+#include "memory_chat_history.hpp"
 #include "memory_chat_skill.hpp"
 #include "memory_chat_social.hpp"
 
@@ -378,81 +379,6 @@ class SpeakerPreferences {
     memory_chat_social::Relationships relationships;
 };
 
-SessionSequence advance_conversation(SqliteConversationIndex &index, const IEventStore &events,
-                                     const PrincipalContext &principal,
-                                     const OperationContext &context) {
-    ConversationIndexProgress progress;
-    do {
-        progress = take(index.advance(principal.tenant_id, context.session, events, context),
-                        "advance conversation index");
-    } while (progress.through < progress.snapshot_through);
-    return progress.through;
-}
-
-std::vector<ContextItem> recall_conversation(SqliteConversationIndex &index,
-                                             const IEventStore &events,
-                                             const PrincipalContext &principal, SessionId session,
-                                             std::string_view message) {
-    constexpr RetrievalBudget budget{.top_k = 4, .token_budget = 2048};
-    ContextQuery query;
-    query.session = session;
-    query.scopes = {memory_session_scope(principal, session)};
-    auto recent = take(index.retrieve(query, budget), "recall recent conversation");
-    query.text = truncate_utf8(message.substr(0, message.find('\0')), 4096);
-    ContextRetrievalResult matches;
-    if (!query.text.empty())
-        matches = take(index.retrieve(query, budget), "search conversation history");
-
-    std::vector<ContextAssetId> selected;
-    std::vector<ContextItem> items;
-    std::uint64_t remaining = budget.token_budget;
-    const auto append = [&](std::vector<ContextCandidate> &candidates, std::size_t limit) {
-        for (auto &candidate : candidates) {
-            if (selected.size() == limit)
-                break;
-            if (std::ranges::find(selected, candidate.asset_id) != selected.end())
-                continue;
-            const auto cost = std::max<std::uint64_t>(16, candidate.text.size() / 4 + 8);
-            if (cost > remaining)
-                continue;
-            std::erase_if(candidate.turns, [](const auto &turn) {
-                return turn.kind == ConversationEntry::Kind::LoopOutcome;
-            });
-            if (candidate.turns.empty())
-                continue;
-            for (auto &turn : candidate.turns) {
-                if (turn.recorded_at != WallTimePoint{} || turn.session_sequence == 0)
-                    continue;
-                EventSliceQuery source;
-                source.session_id = session;
-                source.after_sequence = turn.session_sequence - 1;
-                source.through_sequence = turn.session_sequence;
-                source.limit = 1;
-                source.scan_limit = 1;
-                const auto page = events.read_slice(source);
-                if (!page || page.value().events.size() != 1 ||
-                    page.value().events.front().event_id != turn.origin)
-                    continue;
-                const auto original = project_conversation_entry(page.value().events.front());
-                if (original && original.value() && original.value()->kind == turn.kind)
-                    turn.recorded_at = original.value()->recorded_at.wall;
-            }
-            auto replay = context_items_from_candidate(candidate);
-            items.insert(items.end(), std::make_move_iterator(replay.begin()),
-                         std::make_move_iterator(replay.end()));
-            selected.push_back(candidate.asset_id);
-            remaining -= cost;
-        }
-    };
-    // Preserve recent continuity, reserve one slot for a relevant older segment,
-    // and use a fourth recent segment if there is no distinct match. Gateway
-    // orders the native replay items by their original session sequence.
-    append(recent.candidates, budget.top_k - 1);
-    append(matches.candidates, budget.top_k);
-    append(recent.candidates, budget.top_k);
-    return items;
-}
-
 void settle_task(MiraRuntime &runtime, TaskId task, TaskState terminal) {
     auto completion = take(runtime.complete_task(task, {terminal, std::nullopt}), "complete task");
     const auto outcome = take(completion.outcome(10s), "wait for task completion");
@@ -541,6 +467,7 @@ struct SessionMemoryErasure {
     SessionId session;
     OperationId operation;
 };
+
 void forget_session_memory(kairo::Executor &executor, MiraRuntime &runtime,
                            InteractionCoordinator &coordinator, MemoryAgentService &memory,
                            const PrincipalContext &principal, SessionId session,
@@ -703,9 +630,6 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
                               speaker.relationships.neighbor_tool(social, queried_relationship)})
                 take(registry->register_tool(std::move(tool.spec), std::move(tool.handler)),
                      "register social memory lookup tool");
-            auto tool = memory_chat_social::select(message, relationship);
-            take(registry->register_tool(std::move(tool.spec), std::move(tool.handler)),
-                 "register social relationship selection tool");
         }
         const GoalCommitmentBinding commitment_binding{runtime_id,
                                                        {principal.tenant_id, principal.user_id}};
@@ -728,12 +652,17 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
         auto history =
             executor
                 .submit_auto([&] {
-                    (void)advance_conversation(index, *events, principal, context);
-                    return recall_conversation(index, *events, principal, session, message);
+                    (void)memory_chat_history::advance(index, *events, principal, context);
+                    return memory_chat_history::recall(index, *events, principal, session, message);
                 })
                 .get();
+        if (relationship_enabled) {
+            auto tool = memory_chat_social::select(message, history.user_turns, relationship);
+            take(registry->register_tool(std::move(tool.spec), std::move(tool.handler)),
+                 "register social relationship selection tool");
+        }
         gateway.set_context_supplier(
-            [supply_memory, &social, history = std::move(history), skill_memory,
+            [supply_memory, &social, history = std::move(history.items), skill_memory,
              pending_goals = std::move(pending_goals)](
                 const ModelRequest &request,
                 const OperationContext &operation) -> Result<ModelContextSnapshot> {
@@ -884,8 +813,9 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
         context.deadline = std::chrono::steady_clock::now() + 30s;
         const auto indexed =
             executor
-                .submit_auto(
-                    [&] { return advance_conversation(index, *events, principal, context); })
+                .submit_auto([&] {
+                    return memory_chat_history::advance(index, *events, principal, context);
+                })
                 .get();
         std::cerr << "conversation-index session=" << session.to_string() << " through=" << indexed
                   << '\n';

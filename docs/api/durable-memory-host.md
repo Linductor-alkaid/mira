@@ -684,6 +684,12 @@ CLI 的 `recall_social_neighbors` 与 `recall_social_relationship` 共享每轮�
 最多返回四条报告作为候选。对导师关系，`incoming` 找导师，`outgoing` 找学员。对称关系查询两侧。
 缺少可用目录身份的另一端不进入上下文。
 
+[DEC-276](../decisions/DEC-276-cli-social-relationship-coreference.md) 接通跨轮指代。Mira 可以根据
+本会话的前文选定查询对象。写入关系时，`retain_social_relationship` 接受 `from_prior_name`、
+`to_prior_name` 和 `prior_quote`，分别指明早期姓名和引用的原文。宿主从当轮会话历史中定位该用户
+发言，按已索引的发言者和事件摘要复核。关系记录依次引用本轮报告和前序发言。未使用前序发言时，
+三个字段均传空字符串。
+
 ### 从已索引消息推断有向关系
 
 入站宿主可在配对目录中索引消息后，从 `mira/social_relationship_inference.hpp` 调用

@@ -140,10 +140,12 @@ M30-36 的 CLI 路径允许 Mira 从本轮发言选留一条关系报告。宿�
 主体的目录绑定发言者、Mira 和具名对象。持久报告带上发言事件、记录时间和所报告的状态，仍标为
 未经证实。Mira 根据本轮需要主动查询精确对象对，或用一个已知对象、谓词和方向查询相关邻居。
 交流偏好按当前发言者和具体字段查询。
-匹配结果作为低优先级记忆候选进入后续 Gateway 请求。关系有效期、多来源冲突和跨轮推断仍待接线。
+匹配结果作为低优先级记忆候选进入后续 Gateway 请求。Mira 可用同会话历史解析代词。跨轮关系写入
+同时保留本轮发言和较早的用户发言，供后续核对。关系有效期、跨边推断和多来源冲突仍待接线。
 见 [DEC-273](../decisions/DEC-273-cli-social-relationship-memory.md) 和
 [DEC-274](../decisions/DEC-274-on-demand-social-memory-in-cli.md)、
-[DEC-275](../decisions/DEC-275-social-relationship-neighbor-recall.md)。
+[DEC-275](../decisions/DEC-275-social-relationship-neighbor-recall.md)、
+[DEC-276](../decisions/DEC-276-cli-social-relationship-coreference.md)。
 
 M30-41 从同一会话证据读取当前发言者，并将显式账号提及、早期引用消息和正文别名
 分别关联到证据或候选。别名保留同名歧义，已擦除的引用失效。见

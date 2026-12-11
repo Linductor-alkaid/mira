@@ -1,5 +1,6 @@
 #pragma once
 
+#include <mira/context_retrieval.hpp>
 #include <mira/conversation_log.hpp>
 #include <mira/conversation_loop.hpp>
 #include <mira/model_gateway.hpp>
@@ -10,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <iostream>
+#include <span>
 #include <utility>
 
 namespace memory_chat_social {
@@ -24,7 +26,9 @@ inline ConversationSystemPrompt conversation_prompt() {
             "particular past relationship or communication preference would help with this "
             "turn. Use recall_social_relationship when both participants are known. To find who "
             "is related to one known person, use recall_social_neighbors for the relation and "
-            "direction. Use recall_social_preference for the specific field. Apply current "
+            "direction. Resolve clear references such as pronouns using the earlier dialogue. Ask "
+            "for clarification when the person is uncertain. Use recall_social_preference for "
+            "the specific field. Apply current "
             "instructions first. "
             "For durable interpersonal memory, "
             "consider calling retain_social_relationship before replying. In particular, consider "
@@ -33,12 +37,13 @@ inline ConversationSystemPrompt conversation_prompt() {
             "is worth retaining. Reported views about you are the speaker's perspective. "
             "You may use the other exposed tools when useful. Tool results arrive on your next "
             "turn. A text reply without a tool call ends the conversation.",
-            "mira.cli.memory-chat.social.v3"};
+            "mira.cli.memory-chat.social.v4"};
 }
 
 struct Endpoint {
     std::string kind;
     std::string mention;
+    std::string prior_name{};
 };
 
 struct Selection {
@@ -47,9 +52,12 @@ struct Selection {
     std::string predicate;
     std::string quote;
     bool ended = false;
+    std::string prior_quote;
+    std::optional<ConversationSegmentEntry> antecedent;
 };
 
 inline BuiltinToolRegistration select(std::string_view message,
+                                      std::span<const ConversationSegmentEntry> earlier,
                                       std::optional<Selection> &selected) {
     BuiltinToolSpec spec;
     spec.wire_name = "retain_social_relationship";
@@ -61,7 +69,11 @@ inline BuiltinToolRegistration select(std::string_view message,
         "select ended even if retrieved memory still describes it as current. Use speaker for "
         "the person speaking, agent "
         "for this assistant, and named for a specific third party. A report about the agent still "
-        "reflects the speaker's perspective. For mentors, from is the mentor. For the other "
+        "reflects the speaker's perspective. When a named endpoint is a clear reference to "
+        "someone named in an earlier user turn, use the exact reference in the current quote, "
+        "the literal earlier name in its prior_name field, and an exact excerpt of that turn "
+        "containing the name in prior_quote. Otherwise use empty prior fields. For mentors, "
+        "from is the mentor. For the other "
         "predicates either direction is acceptable. Skip ambiguous references, hypothetical "
         "relationships, momentary interactions, and questions. Use at most once, then reply "
         "normally.";
@@ -71,38 +83,64 @@ inline BuiltinToolRegistration select(std::string_view message,
         "properties":{
             "from_kind":{"type":"string","enum":["speaker","agent","named"]},
             "from_mention":{"type":"string","description":"Exact first endpoint reference in the quote"},
+            "from_prior_name":{"type":"string","description":"Name from the earlier user quote if needed, otherwise empty"},
             "to_kind":{"type":"string","enum":["speaker","agent","named"]},
             "to_mention":{"type":"string","description":"Exact second endpoint reference in the quote"},
+            "to_prior_name":{"type":"string","description":"Name from the earlier user quote if needed, otherwise empty"},
+            "prior_quote":{"type":"string","description":"Exact earlier user excerpt naming the referenced people, otherwise empty"},
             "predicate":{"type":"string","enum":["works_with","friends_with","mentors","family_of"]},
             "state":{"type":"string","enum":["current","ended"]},
             "quote":{"type":"string","description":"Exact excerpt from the latest speaker message"}
         },
-        "required":["from_kind","from_mention","to_kind","to_mention","predicate","state","quote"],
+        "required":["from_kind","from_mention","from_prior_name","to_kind","to_mention","to_prior_name","prior_quote","predicate","state","quote"],
         "additionalProperties":false
     })")
                                   .value()};
-    return {
-        std::move(spec),
-        [message, &selected](const JsonValue &args, const OperationContext &) -> Result<JsonValue> {
-            const auto field = [&](std::string_view key) { return *args.find(key)->as_string(); };
-            Selection row{{field("from_kind"), field("from_mention")},
-                          {field("to_kind"), field("to_mention")},
-                          field("predicate"),
-                          field("quote"),
-                          field("state") == "ended"};
-            const auto grounded = [&](const Endpoint &end) {
-                return !end.mention.empty() && end.mention.size() <= 80 &&
-                       row.quote.find(end.mention) != std::string::npos;
-            };
-            if (selected)
-                return JsonValue{JsonValue::Object{{"status", "already_selected"}}};
-            if (row.quote.empty() || row.quote.size() > 256 ||
-                message.find(row.quote) == std::string_view::npos || !grounded(row.from) ||
-                !grounded(row.to) || row.from.mention == row.to.mention)
-                return JsonValue{JsonValue::Object{{"status", "ungrounded"}}};
-            selected = std::move(row);
-            return JsonValue{JsonValue::Object{{"status", "selected_for_settlement"}}};
-        }};
+    return {std::move(spec),
+            [message, earlier, &selected](const JsonValue &args,
+                                          const OperationContext &) -> Result<JsonValue> {
+                const auto field = [&](std::string_view key) {
+                    return *args.find(key)->as_string();
+                };
+                Selection row{{field("from_kind"), field("from_mention"), field("from_prior_name")},
+                              {field("to_kind"), field("to_mention"), field("to_prior_name")},
+                              field("predicate"),
+                              field("quote"),
+                              field("state") == "ended",
+                              field("prior_quote"),
+                              std::nullopt};
+                const auto grounded = [&](const Endpoint &end) {
+                    return !end.mention.empty() && end.mention.size() <= 80 &&
+                           row.quote.find(end.mention) != std::string::npos;
+                };
+                if (selected)
+                    return JsonValue{JsonValue::Object{{"status", "already_selected"}}};
+                if (row.quote.empty() || row.quote.size() > 256 ||
+                    message.find(row.quote) == std::string_view::npos || !grounded(row.from) ||
+                    !grounded(row.to) || row.from.mention == row.to.mention)
+                    return JsonValue{JsonValue::Object{{"status", "ungrounded"}}};
+                const auto uses_prior = !row.from.prior_name.empty() || !row.to.prior_name.empty();
+                const auto valid_prior_name = [&](const Endpoint &end) {
+                    return end.prior_name.empty() ||
+                           (end.kind == "named" && end.prior_name.size() <= 80 &&
+                            row.prior_quote.find(end.prior_name) != std::string::npos);
+                };
+                if (uses_prior != !row.prior_quote.empty() || row.prior_quote.size() > 256 ||
+                    !valid_prior_name(row.from) || !valid_prior_name(row.to))
+                    return JsonValue{JsonValue::Object{{"status", "unresolved_reference"}}};
+                if (uses_prior) {
+                    for (const auto &turn : earlier) {
+                        if (turn.text.find(row.prior_quote) != std::string::npos &&
+                            (!row.antecedent ||
+                             turn.session_sequence > row.antecedent->session_sequence))
+                            row.antecedent = turn;
+                    }
+                    if (!row.antecedent)
+                        return JsonValue{JsonValue::Object{{"status", "unresolved_reference"}}};
+                }
+                selected = std::move(row);
+                return JsonValue{JsonValue::Object{{"status", "selected_for_settlement"}}};
+            }};
 }
 
 inline void log_retention(const Result<std::size_t> &result) {
@@ -147,6 +185,9 @@ class Relationships {
         if (!conversation_entry.value() ||
             conversation_entry.value()->text.find(selection.quote) == std::string::npos)
             return skipped("social relationship excerpt is absent from the source event");
+        const auto antecedent = validate_antecedent(selection, source, events);
+        if (!antecedent)
+            return antecedent.error();
         const auto from = resolve(selection.from, event.event_id);
         if (!from)
             return from.error();
@@ -163,15 +204,15 @@ class Relationships {
                                                    : SocialRelationshipKey{from_key, to_key};
         const auto recorded =
             std::chrono::time_point_cast<std::chrono::system_clock::duration>(event.timestamp.wall);
-        auto record =
-            make_social_relationship(pair, {selection.predicate, SocialAttributeSource::Inferred},
-                                     selection.quote, event.event_id, {recorded, {}}, recorded);
+        auto record = make_social_relationship(
+            pair, {selection.predicate, SocialAttributeSource::Inferred}, selection.quote,
+            event.event_id, {recorded, {}}, recorded, antecedent.value());
         if (!record)
             return record.error();
         record.value().labels = {selection.ended ? "reported-ended" : "reported-current"};
         MemoryCandidate candidate;
         candidate.proposed = std::move(record).value();
-        candidate.evidence = {event.event_id};
+        candidate.evidence = candidate.proposed.provenance;
         // The host attests the indexed source. The relationship itself stays unverified.
         const auto scope = candidate.proposed.scope;
         auto report = MemoryConsolidator{}.consolidate_candidates(store_, {std::move(candidate)},
@@ -283,6 +324,43 @@ class Relationships {
         return error;
     }
 
+    Result<std::optional<EventId>> validate_antecedent(const Selection &selection,
+                                                       const SocialMessageEvidence &source,
+                                                       const IEventStore &events) const {
+        if (!selection.antecedent)
+            return std::optional<EventId>{};
+        const auto &turn = *selection.antecedent;
+        if (turn.session_sequence == 0 || turn.session_sequence >= source.message.sequence)
+            return skipped("social relationship reference must precede the report");
+        const auto indexed =
+            directory_.read_message_evidence(source.speaker.environment, source.message.session,
+                                             turn.session_sequence - 1, turn.session_sequence, 1);
+        if (!indexed)
+            return indexed.error();
+        if (indexed.value().evidence.size() != 1)
+            return skipped("social relationship reference is unavailable");
+        const auto &reference = indexed.value().evidence.front();
+        EventSliceQuery query;
+        query.session_id = source.message.session;
+        query.after_sequence = turn.session_sequence - 1;
+        query.through_sequence = turn.session_sequence;
+        query.limit = 1;
+        const auto page = events.read_slice(query);
+        if (!page)
+            return page.error();
+        if (page.value().events.size() != 1 || reference.speaker != source.speaker ||
+            reference.message.event != turn.origin ||
+            page.value().events.front().integrity != reference.event_integrity)
+            return skipped("social relationship reference changed");
+        const auto entry = project_conversation_entry(page.value().events.front());
+        if (!entry)
+            return entry.error();
+        if (!entry.value() || entry.value()->kind != ConversationEntry::Kind::UserMessage ||
+            entry.value()->text.find(selection.prior_quote) == std::string::npos)
+            return skipped("social relationship reference excerpt is unavailable");
+        return std::optional{turn.origin};
+    }
+
     Result<SocialObjectKey> resolve(const Endpoint &endpoint, EventId event) {
         if (endpoint.kind != "named") {
             const auto binding = directory_.observe_account(
@@ -291,7 +369,8 @@ class Relationships {
                 return binding.error();
             return binding.value().object;
         }
-        const auto match = directory_.resolve(graph_, endpoint.mention);
+        const auto &name = endpoint.prior_name.empty() ? endpoint.mention : endpoint.prior_name;
+        const auto match = directory_.resolve(graph_, name);
         if (!match)
             return match.error();
         if (match.value().resolution == SocialAliasResolution::Unique)
@@ -299,7 +378,7 @@ class Relationships {
         if (match.value().resolution == SocialAliasResolution::Ambiguous)
             return skipped("social relationship name is ambiguous");
         const SocialObjectKey candidate{graph_, Id128::generate()};
-        const auto activated = directory_.activate(candidate, {1, {endpoint.mention}});
+        const auto activated = directory_.activate(candidate, {1, {name}});
         if (!activated)
             return activated.error();
         return candidate;
