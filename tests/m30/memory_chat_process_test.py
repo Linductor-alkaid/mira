@@ -100,7 +100,18 @@ def main(binary):
     shared_mentor_question = 'Do Pavo-628 and Vale-856 share a mentor?'
     shared_mentor_args = dict(first_kind='named', first_name='Pavo-628',
                               second_kind='named', second_name='Vale-856')
+    dated_start = 'Neris-417 began mentoring Pavo-628 on September 1, 2024.'
+    dated_end = 'Neris-417 stopped mentoring Pavo-628 on November 1, 2024.'
+    corrected_end = 'Correction: Neris-417 stopped mentoring Pavo-628 on October 1, 2024.'
+    invalid_date = 'Neris-417 stopped mentoring Pavo-628 on February 30, 2024.'
+    for day in ('2024-08-31', '2024-09-01', '2024-10-15', '2024-11-01', '2024-02-30', '2250-01-01'):
+        relationship_lookups[f'Did Neris-417 mentor Pavo-628 on {day}?'] = dict(
+            relationship_lookups[pair_question], as_of=day)
     relationship_calls = {
+        dated_start: dict(mentor_slots, state='current', quote=dated_start, effective_on='2024-09-01'),
+        dated_end: dict(mentor_slots, state='ended', quote=dated_end, effective_on='2024-11-01'),
+        corrected_end: dict(mentor_slots, state='ended', quote=corrected_end, effective_on='2024-10-01'),
+        invalid_date: dict(mentor_slots, state='ended', quote=invalid_date, effective_on='2024-02-30'),
         relationship_start: dict(mentor_slots, state='current', quote=relationship_start),
         colleague_report: {'from_kind': 'named', 'from_mention': 'Pavo-628', 'to_kind': 'named',
                            'to_mention': 'Tavi-739', 'predicate': 'works_with',
@@ -179,7 +190,8 @@ def main(binary):
             elif user in relationship_lookups:
                 assert 'recall_social_relationship' in tool_names, body
                 tool = 'recall_social_relationship'
-                arguments = relationship_lookups[user]
+                arguments = dict(as_of="")
+                arguments.update(relationship_lookups[user])
             elif user in neighbor_lookups:
                 assert 'recall_social_neighbors' in tool_names, body
                 tool = 'recall_social_neighbors'
@@ -194,7 +206,7 @@ def main(binary):
             elif user in relationship_calls:
                 assert 'retain_social_relationship' in tool_names, body
                 tool = 'retain_social_relationship'
-                arguments = dict(from_prior_name='', to_prior_name='', prior_quote='')
+                arguments = dict(from_prior_name='', to_prior_name='', prior_quote='', effective_on='')
                 arguments.update(relationship_calls[user])
             elif user in commitment_selections:
                 tool = 'retain_recurring_commitment' if user == recurring_input else 'retain_commitment'
@@ -210,6 +222,12 @@ def main(binary):
                 tool = 'inspect_file_size'
                 arguments = {'retain_method': user in (first_inspection, failed_inspection)}
             if tool:
+                if tool in ('retain_social_relationship', 'recall_social_relationship'):
+                    function = next(item['function'] for item in body['tools']
+                                    if item['function']['name'] == tool)
+                    schema = function['parameters']
+                    assert function['strict'] and set(schema['required']) == set(schema['properties'])
+                    assert set(arguments) == set(schema['required'])
                 message = {'role': 'assistant', 'content': None, 'tool_calls': [{
                     'id': 'call-fixture', 'type': 'function',
                     'function': {'name': tool, 'arguments': json.dumps(arguments)},
@@ -503,8 +521,13 @@ def main(binary):
         relation_event, _, _ = attribution(saved_relationship, relationship_start, graph_root)
 
         def relationships(messages):
-            return [json.loads(line) for item in messages for line in (item.get('content') or '').splitlines()
-                    if line.startswith('{"kind":"social-relationship"')]
+            reports = []
+            for item in messages:
+                for line in (item.get('content') or '').splitlines():
+                    payload = re.sub(r'^\[[^\]]+\] ', '', line)
+                    if payload.startswith('{"kind":"social-relationship"'):
+                        reports.append(json.loads(payload))
+            return reports
 
         _, readback, recalled_graph = chat(graph_root, pair_question + '\n', new_session=True, expect_selection=True)
         assert not relationships(requests[-2][1]['messages']), requests[-2]
@@ -657,6 +680,62 @@ def main(binary):
             retained = [json.loads(doc) for (doc,) in db.execute(
                 "SELECT document FROM memory_records WHERE kind = 'social-relationship'")]
         assert {alix_event, bea_event} <= {doc['provenance'][0] for doc in retained}, retained
+
+        dated_root = Path(root) / 'social-effective-dates'
+        dated_root.mkdir()
+        for report, speaker in ((dated_start, 'alix'), (dated_start, 'bea'), (dated_end, 'alix')):
+            _, saved, _ = chat(dated_root, report + '\n', new_session=True, expect_selection=True,
+                               reporter=speaker)
+            assert 'social-relationship applied=1 decision=agent' in saved, saved
+        _, invalid, invalid_context = chat(dated_root, invalid_date + '\n', new_session=True,
+                                          expect_selection=True, reporter='bea')
+        assert 'social-relationship applied=' not in invalid, invalid
+        assert any('invalid_effective_date' in (item.get('content') or '')
+                   for item in invalid_context if item['role'] == 'tool'), invalid_context
+
+        def dated_recall(day, expected):
+            question = f'Did Neris-417 mentor Pavo-628 on {day}?'
+            _, used, prompt = chat(dated_root, question + '\n', new_session=True, expect_selection=True)
+            assert not relationships(requests[-2][1]['messages']), requests[-2]
+            assert {(row['reported_by'], row['reported_state'], row['quote'])
+                    for row in relationships(prompt)} == expected, prompt
+            assert used.count('memory-use request=') == len(expected), used
+            return prompt
+
+        active = {('alix', 'reported-current', dated_start), ('bea', 'reported-current', dated_start)}
+        ended = {('alix', 'reported-ended', dated_end), ('bea', 'reported-current', dated_start)}
+        dated_recall('2024-08-31', set())
+        dated_recall('2024-09-01', active)
+        dated_recall('2024-10-15', active)
+        dated_recall('2024-11-01', ended)
+        bad_query = dated_recall('2024-02-30', set())
+        assert any('invalid_query_date' in (item.get('content') or '')
+                   for item in bad_query if item['role'] == 'tool'), bad_query
+        future_query = dated_recall('2250-01-01', set())
+        assert any('future_query_date' in (item.get('content') or '')
+                   for item in future_query if item['role'] == 'tool'), future_query
+        _, saved, _ = chat(dated_root, corrected_end + '\n', new_session=True,
+                           expect_selection=True, reporter='alix')
+        assert 'social-relationship applied=1 decision=agent' in saved, saved
+        dated_recall('2024-09-01', active)
+        dated_recall('2024-10-15', {('alix', 'reported-ended', corrected_end),
+                                   ('bea', 'reported-current', dated_start)})
+        # UTC+08 local midnight is 16:00Z on the previous day. Recording time stays
+        # equal to the source event, even when the effective date is backdated.
+        with closing(sqlite3.connect(dated_root / 'memory.db')) as db:
+            stored_dates = db.execute("SELECT statement, valid_from, recorded_at, document "
+                                      "FROM memory_records WHERE kind = 'social-relationship'").fetchall()
+        assert len(stored_dates) == 4, stored_dates
+        effective_utc = {dated_start: '2024-08-31', dated_end: '2024-10-31',
+                         corrected_end: '2024-09-30'}
+        events_by_id = {event['event_id']: event for line in
+                        (dated_root / 'events' / 'events.log').read_text().splitlines()
+                        if line.startswith('E2 ') for event in [json.loads(line[3:])]}
+        for text, effective, recorded, doc in stored_dates:
+            boundary = datetime.fromisoformat(effective_utc[text] + 'T16:00:00+00:00')
+            assert effective == int(boundary.timestamp()) * 10**9 and recorded > effective
+            source, = json.loads(doc)['provenance']
+            assert recorded == int(events_by_id[source]['wall_ns']), doc
 
         history_root = Path(root) / 'long-conversation'
         history_root.mkdir()

@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <iostream>
 #include <map>
 #include <set>
@@ -40,7 +41,8 @@ inline ConversationSystemPrompt conversation_prompt() {
         "conversation. The host keeps session history. Query social memory only when a "
         "particular past relationship or communication preference would help with this "
         "turn. Use recall_shared_mentors to check if two students have the same mentor. "
-        "Use recall_social_relationship for a direct relationship between two people. To find who "
+        "Use recall_social_relationship for a direct relationship between two people, including "
+        "when asked about their relationship on a particular date. To find who "
         "is related to one known person, use recall_social_neighbors for the relation and "
         "direction. Resolve clear references such as pronouns using the earlier dialogue. Ask "
         "for clarification when the person is uncertain. Keep each reporter's view separate and "
@@ -49,12 +51,12 @@ inline ConversationSystemPrompt conversation_prompt() {
         "instructions first. "
         "For durable interpersonal memory, "
         "consider calling retain_social_relationship before replying. In particular, consider "
-        "recording clear new relationship information and explicit corrections or endings to "
-        "relationships you have recalled. You decide if the report has enough evidence and "
+        "recording clear relationship reports, including historical starts and endings and "
+        "explicit corrections. You decide if the report has enough evidence and "
         "is worth retaining. Reported views about you are the speaker's perspective. "
         "You may use the other exposed tools when useful. Tool results arrive on your next "
         "turn. A text reply without a tool call ends the conversation.",
-        "mira.cli.memory-chat.social.v6"};
+        "mira.cli.memory-chat.social.v7"};
 }
 
 struct Endpoint {
@@ -62,6 +64,26 @@ struct Endpoint {
     std::string mention;
     std::string prior_name{};
 };
+
+inline std::optional<std::chrono::sys_days> parse_calendar_day(std::string_view text) {
+    using namespace std::chrono;
+    if (text.size() != 10 || text[4] != '-' || text[7] != '-')
+        return {};
+    const auto number = [text](std::size_t start, std::size_t count) {
+        unsigned value = 0;
+        const auto *end = text.data() + start + count;
+        const auto parsed = std::from_chars(text.data() + start, end, value);
+        return parsed.ec == std::errc{} && parsed.ptr == end ? value : 0U;
+    };
+    const auto yyyy = number(0, 4);
+    // Keep local midnight and its UTC offset inside SQLite's epoch-nanosecond range.
+    if (yyyy < 1970 || yyyy > 2261)
+        return {};
+    const year_month_day date{year{static_cast<int>(yyyy)}, month{number(5, 2)}, day{number(8, 2)}};
+    if (!date.ok())
+        return {};
+    return sys_days{date};
+}
 
 struct Selection {
     Endpoint from;
@@ -71,6 +93,7 @@ struct Selection {
     bool ended = false;
     std::string prior_quote;
     std::optional<ConversationSegmentEntry> antecedent;
+    std::optional<std::chrono::sys_days> effective_day;
 };
 
 inline BuiltinToolRegistration select(std::string_view message,
@@ -80,10 +103,14 @@ inline BuiltinToolRegistration select(std::string_view message,
     spec.wire_name = "retain_social_relationship";
     spec.description =
         "Optionally remember one lasting interpersonal relationship supported by this speaker's "
-        "latest message. Select a current or explicitly ended relationship and quote the complete "
-        "clause supporting both endpoints and state. Explicit corrections to a remembered "
+        "latest message. Select a start, a continuing relationship, or an explicit ending. "
+        "Historical starts and endings can be retained even if they happened long ago. Quote the "
+        "complete clause supporting both endpoints and state. Explicit corrections to a remembered "
         "relationship are useful to retain. When a new report says the relationship has ended, "
-        "select ended even if retrieved memory still describes it as current. Use speaker for "
+        "select ended even if retrieved memory still describes it as current. For a dated start "
+        "(current) or end (ended), include the stated date in the quote and normalize it to "
+        "YYYY-MM-DD in effective_on. The current state starts on the given date, even if it "
+        "is in the future. Use an empty effective_on for an undated report. Use speaker for "
         "the person speaking, agent "
         "for this assistant, and named for a specific third party. A report about the agent still "
         "reflects the speaker's perspective. When a named endpoint is a clear reference to "
@@ -107,9 +134,10 @@ inline BuiltinToolRegistration select(std::string_view message,
             "prior_quote":{"type":"string","description":"Exact earlier user excerpt naming the referenced people, otherwise empty"},
             "predicate":{"type":"string","enum":["works_with","friends_with","mentors","family_of"]},
             "state":{"type":"string","enum":["current","ended"]},
+            "effective_on":{"type":"string","description":"Date when the selected state starts, YYYY-MM-DD, supported by the quote. Empty if unstated."},
             "quote":{"type":"string","description":"Exact excerpt from the latest speaker message"}
         },
-        "required":["from_kind","from_mention","from_prior_name","to_kind","to_mention","to_prior_name","prior_quote","predicate","state","quote"],
+        "required":["from_kind","from_mention","from_prior_name","to_kind","to_mention","to_prior_name","prior_quote","predicate","state","effective_on","quote"],
         "additionalProperties":false
     })")
                                   .value()};
@@ -125,6 +153,7 @@ inline BuiltinToolRegistration select(std::string_view message,
                               field("quote"),
                               field("state") == "ended",
                               field("prior_quote"),
+                              std::nullopt,
                               std::nullopt};
                 const auto grounded = [&](const Endpoint &end) {
                     return !end.mention.empty() && end.mention.size() <= 80 &&
@@ -155,6 +184,11 @@ inline BuiltinToolRegistration select(std::string_view message,
                     if (!row.antecedent)
                         return JsonValue{JsonValue::Object{{"status", "unresolved_reference"}}};
                 }
+                if (const auto date = field("effective_on"); !date.empty()) {
+                    row.effective_day = parse_calendar_day(date);
+                    if (!row.effective_day)
+                        return JsonValue{JsonValue::Object{{"status", "invalid_effective_date"}}};
+                }
                 selected = std::move(row);
                 return JsonValue{JsonValue::Object{{"status", "selected_for_settlement"}}};
             }};
@@ -174,12 +208,12 @@ inline JsonValue recall_status(const char *status) {
 class Relationships {
   public:
     Relationships(SqliteSocialDirectory &directory, IMemory &store, const PrincipalContext &owner,
-                  const std::string &reporter)
+                  const std::string &reporter, std::chrono::minutes time_offset)
         : directory_(directory), store_(store), graph_{owner.tenant_id, owner.user_id.value},
           reporter_(reporter),
           speaker_{account_namespace("local-cli-relationship-speaker", reporter),
                    owner.host_id.value},
-          agent_{"local-cli-relationship-agent", owner.host_id.value} {}
+          agent_{"local-cli-relationship-agent", owner.host_id.value}, time_offset_(time_offset) {}
 
     Result<std::size_t> retain(const Selection &selection, const SocialMessageEvidence &source,
                                const IEventStore &events, const OperationContext &context) {
@@ -208,6 +242,12 @@ class Relationships {
         const auto antecedent = validate_antecedent(selection, source, events);
         if (!antecedent)
             return antecedent.error();
+        const auto recorded =
+            std::chrono::time_point_cast<std::chrono::system_clock::duration>(event.timestamp.wall);
+        const auto effective =
+            selection.effective_day ? midnight(*selection.effective_day) : recorded;
+        if (effective.time_since_epoch().count() <= 0)
+            return skipped("social relationship effective date is out of range");
         const auto from = resolve(selection.from, event.event_id);
         if (!from)
             return from.error();
@@ -222,11 +262,9 @@ class Relationships {
         const bool reverse = selection.predicate != "mentors" && to_key.object < from_key.object;
         const SocialRelationshipKey pair = reverse ? SocialRelationshipKey{to_key, from_key}
                                                    : SocialRelationshipKey{from_key, to_key};
-        const auto recorded =
-            std::chrono::time_point_cast<std::chrono::system_clock::duration>(event.timestamp.wall);
         auto record = make_social_relationship(
             pair, {selection.predicate, SocialAttributeSource::Inferred}, selection.quote,
-            event.event_id, {recorded, {}}, recorded, antecedent.value());
+            event.event_id, {effective, {}}, recorded, antecedent.value());
         if (!record)
             return record.error();
         record.value().labels = {selection.ended ? "reported-ended" : "reported-current",
@@ -252,7 +290,8 @@ class Relationships {
         spec.description =
             "Look up an earlier relationship report when it would help answer this turn. "
             "Choose two specific participants and the relevant relation. Use any only if "
-            "you need to identify the relation itself. Use at most once per turn.";
+            "you need to identify the relation itself. Set as_of for a historical question. "
+            "Use an empty as_of for the current state. Use at most once per turn.";
         spec.parameters_schema = {parse_json(R"({
             "type":"object",
             "properties":{
@@ -260,9 +299,10 @@ class Relationships {
                 "first_name":{"type":"string","description":"Known alias if named, otherwise empty"},
                 "second_kind":{"type":"string","enum":["speaker","agent","named"]},
                 "second_name":{"type":"string","description":"Known alias if named, otherwise empty"},
-                "predicate":{"type":"string","enum":["works_with","friends_with","mentors","family_of","any"]}
+                "predicate":{"type":"string","enum":["works_with","friends_with","mentors","family_of","any"]},
+                "as_of":{"type":"string","description":"Historical local calendar date YYYY-MM-DD. Empty for the current state."}
             },
-            "required":["first_kind","first_name","second_kind","second_name","predicate"],
+            "required":["first_kind","first_name","second_kind","second_name","predicate","as_of"],
             "additionalProperties":false
         })")
                                       .value()};
@@ -274,9 +314,18 @@ class Relationships {
                     const auto field = [&](std::string_view key) {
                         return *args.find(key)->as_string();
                     };
+                    std::optional<std::chrono::system_clock::time_point> as_of;
+                    if (const auto date = field("as_of"); !date.empty()) {
+                        const auto day = parse_calendar_day(date);
+                        if (!day)
+                            return recall_status("invalid_query_date");
+                        as_of = midnight(*day);
+                        if (*as_of > std::chrono::system_clock::now())
+                            return recall_status("future_query_date");
+                    }
                     const auto count = recall({field("first_kind"), field("first_name")},
                                               {field("second_kind"), field("second_name")},
-                                              field("predicate"), context, snapshot);
+                                              field("predicate"), as_of, context, snapshot);
                     if (!count)
                         return count.error();
                     return recall_status(count.value() ? "available_in_context" : "not_found");
@@ -465,10 +514,15 @@ class Relationships {
             Participant{binding.value()->object, is_agent ? "Mira" : "current speaker"}};
     }
 
-    [[nodiscard]] Result<std::size_t> recall(const Endpoint &first, const Endpoint &second,
-                                             std::string_view predicate,
-                                             const OperationContext &context,
-                                             ModelContextSnapshot &snapshot) const {
+    std::chrono::system_clock::time_point midnight(std::chrono::sys_days day) const {
+        const auto utc = day - time_offset_;
+        return std::chrono::time_point_cast<std::chrono::system_clock::duration>(utc);
+    }
+
+    [[nodiscard]] Result<std::size_t>
+    recall(const Endpoint &first, const Endpoint &second, std::string_view predicate,
+           std::optional<std::chrono::system_clock::time_point> as_of,
+           const OperationContext &context, ModelContextSnapshot &snapshot) const {
         if (context.cancelled_or_expired(Timestamp::now()))
             return skipped("social relationship lookup expired");
         const auto from = lookup(first);
@@ -496,6 +550,7 @@ class Relationships {
                 query.social_relationship_predicate = relation;
                 query.labels = std::vector<std::string>{"reported-current", "reported-ended"};
                 query.social_relationship_latest_by_reporter = true;
+                query.as_of_valid = as_of;
                 query.max_results = 8;
                 auto found = store_.query(query);
                 if (!found)
@@ -688,7 +743,8 @@ class Relationships {
                 ? "The following two earlier reports name the same mentor for both students. "
                   "Treat both reports as unverified.\n"
                 : "Earlier speaker reports about this relationship. Treat each as "
-                  "unverified and keep each source's view separate.\n";
+                  "unverified and keep each source's view separate. Time labels mark when the "
+                  "reported state took effect.\n";
         for (const auto &report : reports) {
             const auto &record = report.record;
             part.sensitivity = std::max(part.sensitivity, record.sensitivity);
@@ -724,5 +780,6 @@ class Relationships {
     std::string reporter_;
     SocialAccountKey speaker_;
     SocialAccountKey agent_;
+    std::chrono::minutes time_offset_;
 };
 } // namespace memory_chat_social

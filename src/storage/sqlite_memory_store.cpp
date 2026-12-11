@@ -1454,6 +1454,8 @@ class SqliteMemoryStore::Impl final {
             request.as_of_recorded.has_value() || request.as_of_valid.has_value();
         const bool relationship = request.social_relationship_predicate.has_value();
         const bool social = relationship || request.social_attribute_field.has_value();
+        const bool filter_current_validity =
+            social && !(bitemporal && request.social_relationship_latest_by_reporter);
         const bool recovery = request.recovery_lesson_key.has_value();
         const bool kind_filter = request.kinds.has_value() && !social;
 
@@ -1517,7 +1519,7 @@ class SqliteMemoryStore::Impl final {
             sql += kRecoveryLessonKeySql;
             sql += " = ?";
         }
-        if (social || recovery)
+        if (filter_current_validity || recovery)
             sql += " AND recorded_at <= ? AND valid_from <= ?"
                    " AND (valid_until IS NULL OR valid_until > ?)";
         sql += social || recovery ? " ORDER BY recorded_at DESC, id LIMIT 4096"
@@ -1578,7 +1580,7 @@ class SqliteMemoryStore::Impl final {
             sqlite3_bind_text(universe.get(), next_param++, key.c_str(), -1,
                               storage::transient_copy());
         }
-        if (social || recovery) {
+        if (filter_current_validity || recovery) {
             const auto recorded_at =
                 request.as_of_recorded ? wall_nanos(*request.as_of_recorded) : now;
             const auto valid_at = request.as_of_valid ? wall_nanos(*request.as_of_valid) : now;
@@ -1607,36 +1609,6 @@ class SqliteMemoryStore::Impl final {
             const int cap = sensitivity_rank(*request.max_sensitivity);
             std::erase_if(candidates,
                           [cap](const Row &row) { return row.sensitivity_rank_value > cap; });
-        }
-        if (direction || request.social_relationship_latest_by_reporter) {
-            // SQL orders current reports by recording time. The default
-            // adjacency query groups by pair; the CLI queries each reporter's view.
-            std::set<std::pair<std::string_view, std::string>> seen;
-            for (auto &row : candidates) {
-                if (std::chrono::steady_clock::now() >= deadline_point) {
-                    result.quality.deadline_exceeded = true;
-                    result.quality.degraded = true;
-                    result.quality.note = "retrieval deadline exceeded; partial results returned";
-                    break;
-                }
-                const auto reporter = request.social_relationship_latest_by_reporter
-                                          ? social_relationship_reporter(row.decoded)
-                                          : std::string_view{};
-                if (!seen.emplace(row.scope_key, reporter).second)
-                    continue;
-                auto hold = check_scope_holds(db, row.decoded.scope, row.scope_key);
-                if (!hold)
-                    return hold.error();
-                const auto tokens = memory_statement_token_estimate(row.statement);
-                if (tokens > request.token_budget - result.tokens_estimate)
-                    continue;
-                result.tokens_estimate += tokens;
-                result.records.push_back(std::move(row.decoded));
-                result.scores.push_back(1.0);
-                if (result.records.size() == request.max_results)
-                    break;
-            }
-            return result;
         }
         if (bitemporal) {
             // Resolve each record to the version mandated by the bitemporal
@@ -1742,6 +1714,46 @@ class SqliteMemoryStore::Impl final {
             candidates = std::move(resolved);
         }
 
+        if (direction || request.social_relationship_latest_by_reporter) {
+            // Current reports arrive in recording order from SQL. For an effective-date
+            // query, restore that order using the resolved versions.
+            if (bitemporal) {
+                std::ranges::sort(candidates, [](const Row &left, const Row &right) {
+                    if (left.recorded_at != right.recorded_at)
+                        return left.recorded_at > right.recorded_at;
+                    return left.id < right.id;
+                });
+            }
+            std::set<std::pair<std::string_view, std::string>> seen;
+            for (auto &row : candidates) {
+                if (std::chrono::steady_clock::now() >= deadline_point) {
+                    result.quality.deadline_exceeded = true;
+                    result.quality.degraded = true;
+                    result.quality.note = "retrieval deadline exceeded; partial results returned";
+                    break;
+                }
+                if (bitemporal && request.max_sensitivity &&
+                    row.sensitivity_rank_value > sensitivity_rank(*request.max_sensitivity))
+                    continue;
+                const auto reporter = request.social_relationship_latest_by_reporter
+                                          ? social_relationship_reporter(row.decoded)
+                                          : std::string_view{};
+                if (!seen.emplace(row.scope_key, reporter).second)
+                    continue;
+                auto hold = check_scope_holds(db, row.decoded.scope, row.scope_key);
+                if (!hold)
+                    return hold.error();
+                const auto tokens = memory_statement_token_estimate(row.statement);
+                if (tokens > request.token_budget - result.tokens_estimate)
+                    continue;
+                result.tokens_estimate += tokens;
+                result.records.push_back(std::move(row.decoded));
+                result.scores.push_back(1.0);
+                if (result.records.size() == request.max_results)
+                    break;
+            }
+            return result;
+        }
         // Claim-key filter: only records about the requested subject take
         // part. The filter is hard and runs before the ranking legs, so the
         // conflict retrieval of design Context/Memory §13.5 sees every

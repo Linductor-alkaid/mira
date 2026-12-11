@@ -236,12 +236,13 @@ retain_social_preference(std::string_view message,
 class SpeakerPreferences {
   public:
     SpeakerPreferences(SqliteSocialDirectory &directory, SqliteMemoryStore &store,
-                       const PrincipalContext &speaker, const std::string &reporter)
+                       const PrincipalContext &speaker, const std::string &reporter,
+                       std::chrono::minutes time_offset)
         : directory_(directory), store_(store),
           environment_{speaker.tenant_id, speaker.host_id.value},
           account_{memory_chat_social::account_namespace("local-cli", reporter),
                    speaker.user_id.value},
-          relationships(directory, store, speaker, reporter) {}
+          relationships(directory, store, speaker, reporter, time_offset) {}
 
     BuiltinToolRegistration recall_tool(ModelContextSnapshot &snapshot, bool &queried) const {
         BuiltinToolSpec spec;
@@ -902,6 +903,19 @@ void serve_commitments(kairo::Executor &executor, MiraRuntime &runtime,
         take(Result<void>{*status.last_error}, "commitment dispatch");
 }
 
+std::chrono::minutes load_time_offset() {
+    const auto offset = setting("MIRA_MEMORY_TIME_OFFSET_MINUTES");
+    if (!offset.empty()) {
+        int minutes = 0;
+        const auto parsed = std::from_chars(offset.data(), offset.data() + offset.size(), minutes);
+        require(parsed.ec == std::errc{} && parsed.ptr == offset.data() + offset.size() &&
+                    minutes >= -1440 && minutes <= 1440,
+                "MIRA_MEMORY_TIME_OFFSET_MINUTES must be a signed UTC offset in minutes");
+        return std::chrono::minutes{minutes};
+    }
+    return {};
+}
+
 void run_dialog(kairo::Executor &executor, MiraRuntime &runtime,
                 InteractionCoordinator &coordinator, MemoryAgentService &service,
                 SqliteConversationIndex &index, const PrincipalContext &principal,
@@ -911,7 +925,7 @@ void run_dialog(kairo::Executor &executor, MiraRuntime &runtime,
                 const std::shared_ptr<IEnvironment> &environment,
                 const std::shared_ptr<IMemory> &store,
                 const std::shared_ptr<ICheckpointStore> &checkpoints,
-                std::optional<SessionId> dispatch_session) {
+                std::optional<SessionId> dispatch_session, std::chrono::minutes time_offset) {
     AgentPersonaCatalog personas;
     const auto persona_key = load_persona(personas, root, principal.tenant_id);
     auto profile = std::make_shared<ModelProfile>();
@@ -953,15 +967,7 @@ void run_dialog(kairo::Executor &executor, MiraRuntime &runtime,
     ModelRouter router;
     router.register_profile(profile);
     ModelGatewayConfig gateway_config;
-    const auto offset = setting("MIRA_MEMORY_TIME_OFFSET_MINUTES");
-    if (!offset.empty()) {
-        int minutes = 0;
-        const auto parsed = std::from_chars(offset.data(), offset.data() + offset.size(), minutes);
-        require(parsed.ec == std::errc{} && parsed.ptr == offset.data() + offset.size() &&
-                    minutes >= -1440 && minutes <= 1440,
-                "MIRA_MEMORY_TIME_OFFSET_MINUTES must be a signed UTC offset in minutes");
-        gateway_config.context_admission.time_offset = std::chrono::minutes{minutes};
-    }
+    gateway_config.context_admission.time_offset = time_offset;
     ModelGateway gateway(executor, router, nullptr, PriceTable{}, gateway_config);
     gateway.register_provider(provider);
     if (dispatch_session) {
@@ -993,6 +999,7 @@ void run(kairo::Executor &executor, const std::filesystem::path &root, bool star
          const std::optional<std::string> &forget_key,
          const std::optional<SessionMemoryErasure> &forget_session,
          const std::optional<std::filesystem::path> &inspect_path, bool dispatch_due) {
+    const auto time_offset = load_time_offset();
     const auto principal = local_principal(root);
     const auto runtime_id = RuntimeId::generate();
     auto events = std::make_shared<FileEventStore>(root / "events");
@@ -1010,7 +1017,7 @@ void run(kairo::Executor &executor, const std::filesystem::path &root, bool star
     if (reporter.empty())
         reporter = "local";
     require(memory_chat_social::valid_reporter(reporter), "invalid MIRA_MEMORY_SPEAKER");
-    SpeakerPreferences speaker(*directory, *memory, principal, reporter);
+    SpeakerPreferences speaker(*directory, *memory, principal, reporter, time_offset);
     auto checkpoints = std::shared_ptr<SqliteCheckpointStore>{
         take(SqliteCheckpointStore::open(executor, {.path = root / "checkpoints.db"}),
              "open checkpoints")};
@@ -1065,7 +1072,7 @@ void run(kairo::Executor &executor, const std::filesystem::path &root, bool star
         } else
             run_dialog(executor, runtime, coordinator, *service, *index, principal, events,
                        runtime_id, inspect_path, speaker, root, environment, memory, checkpoints,
-                       dispatch_due ? std::optional{session} : std::nullopt);
+                       dispatch_due ? std::optional{session} : std::nullopt, time_offset);
     } catch (...) {
         error = std::current_exception();
     }

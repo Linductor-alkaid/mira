@@ -638,7 +638,25 @@ Linux CLI 用 HTTPS `gpt-6.1-sol` 和合成对话联验。两个本地来源分�
 Linux Debug 全量 **233/233** 通过。格式、文档、架构、平台边界和 SBOM 检查通过。全量日志见
 `/tmp/mira-m30-reporters-ctest.log`。
 
-报告中的关系有效期由 Mira Maintainers 按 M30-36 继续接线。
+<a id="memory-chat-social-effective-dates"></a>
+
+### 2026-12-11 命令行宿主关系状态生效日期
+
+| 事件来源与触发 | 执行入口和数据流 | 消费方和可观察结果 |
+| --- | --- | --- |
+| 发言者在普通对话中报告关系状态及生效日，Mira 选择保留 | `retain_social_relationship` 选择原文和日期。CLI 在结算时从已索引 `UserMessageInjected` 取报告时间，按宿主时区换算生效时间，再写入 SQLite | 关系记忆保存原文、报告时间、生效时间和来源。未提供生效日时使用发言时间 |
+| Mira 发现当前问题需要某日的关系状态 | `recall_social_relationship` 接收具体对象、谓词与日期。按 `as_of_valid` 选出生效的报告，再为每个来源选最新一条 | 只有适用的报告由 Gateway 准入供模型作答，记录实际使用版本。同一来源回溯更正时，其他来源的证据仍可被使用 |
+
+Linux Debug 全量 **233/233** 通过。CLI 进程测试覆盖开始日前无证据、生效日边界、结束前后、来源分歧、
+同一来源回溯更正、无效日期和未来查询。测试以 UTC+08:00 验证落库时间与原发言时间，核对模型请求中
+的版本使用回执。格式、文档、架构、平台边界和 SBOM 检查通过。全量日志见
+`/tmp/mira-m30-effective-strict-ctest.log`。
+
+Linux CLI 用 HTTPS `gpt-6.1-sol` 和合成实验室协作对话联验。模型选择保留两条带日期的报告，SQLite
+分别保存原发言时间与生效时间。跨会话查询 2024-10-15 得到关系持续，查询 2024-11-15 得到关系结束，
+每次查询均记录实际使用的一条版本。同名对象出现在无关计算任务时，模型直接作答。联验发现模型供应商
+要求严格工具 schema 的所有字段均为必填，修复后以空字符串表示无指定日期，并在进程测试中校验请求的
+schema。联验中的一次响应头超时经重试恢复。日志见 `/tmp/mira-m30-effective-strict-live.log`。
 
 <a id="memory-chat-session-erasure"></a>
 

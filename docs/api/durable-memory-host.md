@@ -704,6 +704,18 @@ CLI 按发言来源绑定画像和发言归因，并为关系记录加上 `repor
 `local`。同一关系的不同说法成组供 Gateway 准入，模型看到 `reported_by` 和各自的状态。共同导师推断
 在支持关系有结束报告时返回证据不足。
 
+[DEC-279](../decisions/DEC-279-cli-social-relationship-effective-dates.md) 接通关系状态的生效日期。
+`retain_social_relationship` 使用 `effective_on`，`recall_social_relationship` 使用 `as_of`。
+空字符串分别表示无明确生效日和查询当前状态。
+两者接收 `YYYY-MM-DD`，按 `MIRA_MEMORY_TIME_OFFSET_MINUTES` 换算为当地零点。CLI 仅回看截至
+今天的日期。保留工具每次选择
+一条关系状态报告，引用支持该状态和日期的原文。`valid_from` 记录关系状态何时生效，`recorded_at`
+始终取发言事件时间。无明确日期时二者相同。
+
+精确对象对查询可同时设置 `as_of_valid` 和 `social_relationship_latest_by_reporter`。SQLite 使用当前
+已知、可读取的版本，按生效时间筛选，再为每个来源选最新报告。空 `as_of` 使用当前时间。邻接和
+共同导师查询沿用当前视图。CLI 记忆时间标签采用紧凑格式，标示所报告状态的生效时间。
+
 ### 从已索引消息推断有向关系
 
 入站宿主可在配对目录中索引消息后，从 `mira/social_relationship_inference.hpp` 调用

@@ -303,10 +303,10 @@ Result<void> validate_query(const MemoryQuery &query) {
         return make_memory_error(MemoryDomainCode::InvalidRecord,
                                  "neighbor recall needs a predicate and current object scope");
     if (query.social_relationship_latest_by_reporter &&
-        (!query.social_relationship_predicate || query.record_id || query.as_of_recorded ||
-         query.as_of_valid))
-        return make_memory_error(MemoryDomainCode::InvalidRecord,
-                                 "reporter grouping requires a current relationship query");
+        (!query.social_relationship_predicate || query.record_id || query.as_of_recorded))
+        return make_memory_error(
+            MemoryDomainCode::InvalidRecord,
+            "reporter grouping requires a relationship query with current recording knowledge");
     if (!query.social_attribute_field && !query.social_relationship_predicate) {
         if (std::ranges::any_of(query.scopes,
                                 [](const auto &scope) { return is_social_scope(scope.kind); }))
