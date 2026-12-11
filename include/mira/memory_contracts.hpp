@@ -399,9 +399,11 @@ struct RecoveryLessonKey final {
     [[nodiscard]] Result<void> validate() const;
 };
 
+enum class SocialRelationshipDirection : std::uint8_t { Outgoing, Incoming, Either };
+
 struct MemoryQuery final {
-    // Mandatory ACL allowlist: results never include records outside these
-    // exact scopes, regardless of similarity (design Context/Memory §6.1/§14.1).
+    // Mandatory ACL allowlist of exact scopes. A structured neighbor lookup
+    // instead authorizes edges incident to the one supplied SocialObject scope.
     std::vector<MemoryScope> scopes;
     std::optional<std::vector<MemoryKind>> kinds;
     // Free text feeding the FTS5 leg and ranking. It is segmented into
@@ -442,6 +444,8 @@ struct MemoryQuery final {
     std::optional<std::string> social_attribute_field;
     // Exact predicate in one authorized, directed SocialRelationship scope.
     std::optional<std::string> social_relationship_predicate;
+    // With a predicate, authorize current edges incident to one SocialObject.
+    std::optional<SocialRelationshipDirection> social_relationship_direction = std::nullopt;
     // Exact record filter inside the scope and lifecycle checks of recall.
     std::optional<MemoryId> record_id = std::nullopt;
     // Current verified RecoveryLesson records, in exactly one supplied scope.

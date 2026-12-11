@@ -22,8 +22,10 @@ inline ConversationSystemPrompt conversation_prompt() {
             "goals, values, circumstances, and commitments. Decide how to use information in "
             "conversation. The host keeps session history. Query social memory only when a "
             "particular past relationship or communication preference would help with this "
-            "turn. Use recall_social_relationship for the relevant pair and "
-            "recall_social_preference for the specific field. Apply current instructions first. "
+            "turn. Use recall_social_relationship when both participants are known. To find who "
+            "is related to one known person, use recall_social_neighbors for the relation and "
+            "direction. Use recall_social_preference for the specific field. Apply current "
+            "instructions first. "
             "For durable interpersonal memory, "
             "consider calling retain_social_relationship before replying. In particular, consider "
             "recording clear new relationship information and explicit corrections or endings to "
@@ -31,7 +33,7 @@ inline ConversationSystemPrompt conversation_prompt() {
             "is worth retaining. Reported views about you are the speaker's perspective. "
             "You may use the other exposed tools when useful. Tool results arrive on your next "
             "turn. A text reply without a tool call ends the conversation.",
-            "mira.cli.memory-chat.social.v2"};
+            "mira.cli.memory-chat.social.v3"};
 }
 
 struct Endpoint {
@@ -219,6 +221,50 @@ class Relationships {
                 }};
     }
 
+    BuiltinToolRegistration neighbor_tool(ModelContextSnapshot &snapshot, bool &queried) const {
+        BuiltinToolSpec spec;
+        spec.wire_name = "recall_social_neighbors";
+        spec.description =
+            "Look up who has a particular relationship with one known participant. For mentors, "
+            "incoming finds this person's mentors and outgoing finds whom this person mentors. "
+            "For symmetric relations use either. Shares one lookup per turn with "
+            "recall_social_relationship.";
+        spec.parameters_schema = {parse_json(R"({
+            "type":"object",
+            "properties":{
+                "kind":{"type":"string","enum":["speaker","agent","named"]},
+                "name":{"type":"string","description":"Known alias if named, otherwise empty"},
+                "predicate":{"type":"string","enum":["works_with","friends_with","mentors","family_of"]},
+                "direction":{"type":"string","enum":["incoming","outgoing","either"]}
+            },
+            "required":["kind","name","predicate","direction"],
+            "additionalProperties":false
+        })")
+                                      .value()};
+        return {std::move(spec),
+                [this, &snapshot, &queried](const JsonValue &args,
+                                            const OperationContext &context) -> Result<JsonValue> {
+                    if (std::exchange(queried, true))
+                        return recall_status("already_queried");
+                    const auto field = [&](std::string_view key) {
+                        return *args.find(key)->as_string();
+                    };
+                    auto direction = SocialRelationshipDirection::Either;
+                    if (field("predicate") == "mentors") {
+                        if (field("direction") == "incoming")
+                            direction = SocialRelationshipDirection::Incoming;
+                        if (field("direction") == "outgoing")
+                            direction = SocialRelationshipDirection::Outgoing;
+                    }
+                    const auto count =
+                        recall_neighbors({field("kind"), field("name")}, field("predicate"),
+                                         direction, context, snapshot);
+                    if (!count)
+                        return count.error();
+                    return recall_status(count.value() ? "available_in_context" : "not_found");
+                }};
+    }
+
   private:
     struct Participant {
         SocialObjectKey key;
@@ -322,6 +368,70 @@ class Relationships {
                     reports.push_back({std::move(*newest), left->label, right.label});
                 }
             }
+        }
+        for (const auto &report : reports)
+            append(report, snapshot);
+        return reports.size();
+    }
+
+    [[nodiscard]] Result<std::size_t> recall_neighbors(const Endpoint &endpoint,
+                                                       std::string_view predicate,
+                                                       SocialRelationshipDirection direction,
+                                                       const OperationContext &context,
+                                                       ModelContextSnapshot &snapshot) const {
+        if (context.cancelled_or_expired(Timestamp::now()))
+            return skipped("social relationship lookup expired");
+        const auto anchor = lookup(endpoint);
+        if (!anchor)
+            return anchor.error();
+        if (!anchor.value())
+            return std::size_t{0};
+        const auto scope = social_object_scope(anchor.value()->key);
+        if (!scope)
+            return scope.error();
+        MemoryQuery query;
+        query.scopes = {scope.value()};
+        query.social_relationship_predicate = predicate;
+        query.social_relationship_direction = direction;
+        query.labels = std::vector<std::string>{"reported-current", "reported-ended"};
+        query.max_results = 4;
+        auto found = store_.query(query);
+        if (!found)
+            return found.error();
+        if (found.value().records.empty())
+            return std::size_t{0};
+
+        const auto self = lookup({"speaker", {}});
+        if (!self)
+            return self.error();
+        const auto agent = lookup({"agent", {}});
+        if (!agent)
+            return agent.error();
+        std::vector<Report> reports;
+        for (auto &record : found.value().records) {
+            if (context.cancelled_or_expired(Timestamp::now()))
+                return skipped("social relationship lookup expired");
+            const auto pair = social_relationship_endpoints(record.scope);
+            if (!pair)
+                return skipped("social relationship endpoints are unavailable");
+            const auto &known = *anchor.value();
+            const bool anchor_is_from = pair->from == known.key;
+            const auto &neighbor = anchor_is_from ? pair->to : pair->from;
+            std::string label;
+            if (self.value() && neighbor == self.value()->key) {
+                label = self.value()->label;
+            } else if (agent.value() && neighbor == agent.value()->key) {
+                label = agent.value()->label;
+            } else {
+                const auto identity = directory_.read(neighbor);
+                if (!identity)
+                    return identity.error();
+                if (!identity.value() || identity.value()->aliases.empty())
+                    continue;
+                label = identity.value()->aliases.front();
+            }
+            reports.push_back({std::move(record), anchor_is_from ? known.label : label,
+                               anchor_is_from ? label : known.label});
         }
         for (const auto &report : reports)
             append(report, snapshot);

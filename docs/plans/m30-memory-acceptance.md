@@ -562,8 +562,27 @@ Linux Debug 全量复跑 **233/233** 通过。首次全量运行期间宿主时�
 提前到期并触发夹具断言。时钟稳定后复跑通过。格式、文档、SBOM、平台边界和架构检查通过。全量日志见
 `/tmp/mira-m30-ondemand-rerun-ctest.log`。
 
-单对象邻接和跨轮指代由 Mira Maintainers 按 M30-36 继续接线。补验时仅提供关系问题所需的邻居，
-并核对含有相同姓名的无关任务不读取关系。
+<a id="memory-chat-social-neighbors"></a>
+
+### 2026-12-11 命令行宿主单对象关系查询
+
+| 事件来源与触发 | 执行入口和数据流 | 消费方和可观察结果 |
+| --- | --- | --- |
+| 新会话中的 `UserMessageInjected` 询问一位已知对象的特定关系，Mira 决定发起查询 | `recall_social_neighbors` 解析所属主体内的对象绑定，SQLite 通过端点索引按谓词及方向读取，CLI 从同一目录获取另一端身份 | 后续 Gateway 请求按预算接入相关报告，实际入模时记录使用回执。模型可从学员名回答导师是谁，并看到最新的结束报告 |
+| 消息仅借用姓名处理无关任务 | Mira 无需调用关系工具，本轮社交候选保持为空 | 模型完成当前任务，CLI 不产生社交记忆使用回执 |
+
+Linux Debug 专项测试 **2/2** 通过。CLI 回环覆盖两个查询方向、同一对象的其他谓词不入模、关系
+结束后仅提供最新报告和主体隔离。存储测试覆盖双方查询、历史查询限制和邻居的待擦除屏障。专项日志
+见 `/tmp/mira-m30-neighbors-target-ctest.log`。
+
+同日在 Linux CLI 以 HTTPS `gpt-6.1-sol` 和合成对话联验。Mira 记录导师关系及同一对象的同事关系。
+新会话仅凭学员名召回导师和入模回执，收到结束报告后再次查询能区分当前状态和此前的报告。在包含
+同一姓名的计算任务中直接作答，CLI 没有记录记忆使用回执。日志见 `/tmp/mira-m30-neighbors-live.log`。
+
+`ctest --test-dir build/debug -j 5 --output-on-failure` 全量通过 **233/233**。格式、文档、SBOM、
+平台边界和架构检查通过。全量日志见 `/tmp/mira-m30-neighbors-ctest.log`。
+
+跨轮指代、带证据的关系推断和多来源反证由 Mira Maintainers 按 M30-36 继续接线。
 
 <a id="memory-chat-session-erasure"></a>
 

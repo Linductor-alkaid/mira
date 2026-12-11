@@ -541,7 +541,6 @@ struct SessionMemoryErasure {
     SessionId session;
     OperationId operation;
 };
-
 void forget_session_memory(kairo::Executor &executor, MiraRuntime &runtime,
                            InteractionCoordinator &coordinator, MemoryAgentService &memory,
                            const PrincipalContext &principal, SessionId session,
@@ -700,7 +699,8 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
         std::optional<memory_chat_social::Selection> relationship;
         if (relationship_enabled) {
             for (auto tool : {speaker.recall_tool(social, queried_preference),
-                              speaker.relationships.recall_tool(social, queried_relationship)})
+                              speaker.relationships.recall_tool(social, queried_relationship),
+                              speaker.relationships.neighbor_tool(social, queried_relationship)})
                 take(registry->register_tool(std::move(tool.spec), std::move(tool.handler)),
                      "register social memory lookup tool");
             auto tool = memory_chat_social::select(message, relationship);

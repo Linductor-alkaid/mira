@@ -674,6 +674,16 @@ Linux CLI 另接入 [DEC-273](../decisions/DEC-273-cli-social-relationship-memor
 `recall_social_relationship` 时按对象对和谓词查询最近报告，调用 `recall_social_preference` 时按当前
 发言者和字段查询。两种工具的命中结果进入本轮后续 Gateway 请求的候选，实际入模时生成使用回执。
 
+[DEC-275](../decisions/DEC-275-social-relationship-neighbor-recall.md) 增加单对象查询。宿主核对
+对象及其邻接读取权限后，使用一个 `social_object_scope`、一个 `social_relationship_predicate` 和
+`social_relationship_direction` 查询当前记录。`Outgoing` 以该对象为起点，`Incoming` 以该对象为终点，
+`Either` 查询两侧。SQLite 在同租户和社交环境内按记录时间倒序，返回每个有向对象对最近的一条可见
+报告，并检查两个端点的擦除屏障。查询支持计数和令牌预算，历史时点查询仍使用精确对象对。
+
+CLI 的 `recall_social_neighbors` 与 `recall_social_relationship` 共享每轮一次的查询额度。单对象查询
+最多返回四条报告作为候选。对导师关系，`incoming` 找导师，`outgoing` 找学员。对称关系查询两侧。
+缺少可用目录身份的另一端不进入上下文。
+
 ### 从已索引消息推断有向关系
 
 入站宿主可在配对目录中索引消息后，从 `mira/social_relationship_inference.hpp` 调用

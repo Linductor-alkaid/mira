@@ -68,6 +68,7 @@ def main(binary):
 
     relationship_start = 'Neris-417 mentors Pavo-628.'
     relationship_end = 'Neris-417 no longer mentors Pavo-628.'
+    colleague_report = 'Pavo-628 works with Tavi-739.'
     relationship_to_agent = 'I consider you a friend, Mira.'
     unrelated_input = 'Do Neris-417 and Pavo-628 know each other?'
     mentor_slots = {'from_kind': 'named', 'from_mention': 'Neris-417', 'to_kind': 'named',
@@ -81,8 +82,19 @@ def main(binary):
         self_question: {'first_kind': 'speaker', 'first_name': '', 'second_kind': 'agent',
                         'second_name': '', 'predicate': 'friends_with'},
     }
+    mentor_question = 'Who mentors Pavo-628?'
+    student_question = 'Whom does Neris-417 mentor?'
+    wrong_direction_question = 'Whom does Pavo-628 mentor?'
+    neighbor_lookups = {
+        mentor_question: dict(kind='named', name='Pavo-628', predicate='mentors', direction='incoming'),
+        student_question: dict(kind='named', name='Neris-417', predicate='mentors', direction='outgoing'),
+        wrong_direction_question: dict(kind='named', name='Pavo-628', predicate='mentors', direction='outgoing'),
+    }
     relationship_calls = {
         relationship_start: dict(mentor_slots, state='current', quote=relationship_start),
+        colleague_report: {'from_kind': 'named', 'from_mention': 'Pavo-628', 'to_kind': 'named',
+                           'to_mention': 'Tavi-739', 'predicate': 'works_with',
+                           'state': 'current', 'quote': colleague_report},
         relationship_end: dict(mentor_slots, state='ended', quote=relationship_end),
         unrelated_input: dict(mentor_slots, state='current', quote=relationship_start),
         relationship_to_agent: {'from_kind': 'speaker', 'from_mention': 'I', 'to_kind': 'agent',
@@ -149,6 +161,10 @@ def main(binary):
                 assert 'recall_social_relationship' in tool_names, body
                 tool = 'recall_social_relationship'
                 arguments = relationship_lookups[user]
+            elif user in neighbor_lookups:
+                assert 'recall_social_neighbors' in tool_names, body
+                tool = 'recall_social_neighbors'
+                arguments = neighbor_lookups[user]
             elif user in relationship_calls:
                 assert 'retain_social_relationship' in tool_names, body
                 tool = 'retain_social_relationship'
@@ -471,15 +487,30 @@ def main(binary):
         assert 'memory-use request=' in readback, readback
         assert not any(item['role'] == 'system' and relationships([item]) for item in recalled_graph)
 
+        _, saved_colleague, _ = chat(graph_root, colleague_report + '\n', expect_selection=True)
+        assert 'social-relationship applied=1 decision=agent' in saved_colleague, saved_colleague
+        for question in (mentor_question, student_question):
+            _, used_neighbor, neighbor_graph = chat(graph_root, question + '\n', new_session=True,
+                                                     expect_selection=True)
+            assert not relationships(requests[-2][1]['messages']), requests[-2]
+            assert relationships(neighbor_graph) == relationships(recalled_graph), neighbor_graph
+            assert 'memory-use request=' in used_neighbor, used_neighbor
+        _, unused_neighbor, wrong_direction = chat(graph_root, wrong_direction_question + '\n',
+                                                    new_session=True, expect_selection=True)
+        assert not relationships(wrong_direction) and 'memory-use request=' not in unused_neighbor
+
         _, ended, _ = chat(graph_root, relationship_end + '\n', expect_selection=True)
         assert 'social-relationship applied=1 decision=agent' in ended, ended
         _, _, updated_graph = chat(graph_root, pair_question + '\n', new_session=True, expect_selection=True)
         assert [(row['reported_state'], row['quote']) for row in relationships(updated_graph)] == [
             ('reported-ended', relationship_end)], updated_graph
+        _, _, updated_neighbors = chat(graph_root, mentor_question + '\n', new_session=True,
+                                       expect_selection=True)
+        assert relationships(updated_neighbors) == relationships(updated_graph), updated_neighbors
         with closing(sqlite3.connect(graph_root / 'memory.db')) as db:
             reports = db.execute("SELECT statement, document FROM memory_records "
                                  "WHERE kind = 'social-relationship' ORDER BY recorded_at").fetchall()
-        assert [statement for statement, _ in reports] == [relationship_start, relationship_end], reports
+        assert [statement for statement, _ in reports] == [relationship_start, colleague_report, relationship_end], reports
         assert relation_event in json.loads(reports[0][1])['provenance'], reports
 
         _, saved_self_edge, _ = chat(graph_root, relationship_to_agent + '\n', expect_selection=True)
@@ -502,7 +533,10 @@ def main(binary):
         graph_principal.write_text(f'{tenant}\n{uuid.uuid4().hex}\n{host}\n')
         _, _, foreign_graph = chat(graph_root, pair_question + '\n', new_session=True, expect_selection=True)
         _, _, foreign_self = chat(graph_root, self_question + '\n', new_session=True, expect_selection=True)
+        _, _, foreign_neighbor = chat(graph_root, mentor_question + "\n", new_session=True,
+                                      expect_selection=True)
         assert not relationships(foreign_graph) and not relationships(foreign_self)
+        assert not relationships(foreign_neighbor), foreign_neighbor
 
         history_root = Path(root) / 'long-conversation'
         history_root.mkdir()

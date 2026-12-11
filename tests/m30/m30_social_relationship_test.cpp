@@ -131,6 +131,22 @@ int directed_scope_evidence_and_time() {
     auto backward = fixture.memory->query(by_predicate(reversed.value()));
     MIRA_CHECK(backward && backward.value().records.size() == 1 &&
                backward.value().records.front().id == reversed.value().id);
+    auto neighbors = query;
+    neighbors.scopes = {social_object_scope(from).value()};
+    neighbors.social_relationship_direction = SocialRelationshipDirection::Either;
+    const auto both = fixture.memory->query(neighbors);
+    MIRA_CHECK(both && both.value().records.size() == 2);
+    neighbors.social_relationship_direction = SocialRelationshipDirection::Outgoing;
+    const auto outgoing = fixture.memory->query(neighbors);
+    MIRA_CHECK(outgoing && outgoing.value().records.size() == 1 &&
+               outgoing.value().records.front().scope == asserted.value().scope);
+    neighbors.social_relationship_direction = SocialRelationshipDirection::Incoming;
+    const auto incoming = fixture.memory->query(neighbors);
+    MIRA_CHECK(incoming && incoming.value().records.size() == 1 &&
+               incoming.value().records.front().id == reversed.value().id);
+    neighbors.as_of_valid = now;
+    MIRA_CHECK(!fixture.memory->query(neighbors));
+
     auto wrong_scope = fixture.memory->get(asserted.value().id, reversed.value().scope);
     MIRA_CHECK(wrong_scope && !wrong_scope.value());
     query.as_of_valid = now - 6h;
@@ -223,6 +239,13 @@ int object_erasure_removes_both_directions_and_holds_pending() {
     }
     MIRA_CHECK(fixture.memory->query(by_predicate(unaffected.value())).value().records.size() == 1);
 
+    auto neighbors = by_predicate(incoming.value());
+    neighbors.scopes = {social_object_scope(left).value()};
+    neighbors.social_relationship_direction = SocialRelationshipDirection::Outgoing;
+    const auto blocked = fixture.memory->query(neighbors);
+    MIRA_CHECK(!blocked && blocked.error().domain_code ==
+                               static_cast<std::int32_t>(MemoryDomainCode::ErasurePending));
+
     auto settled = fixture.memory->erase(erase);
     MIRA_CHECK(settled && settled.value().status == ErasureStatus::Complete &&
                settled.value().counts.records_removed == 3);
@@ -231,6 +254,10 @@ int object_erasure_removes_both_directions_and_holds_pending() {
         history.as_of_valid = now;
         MIRA_CHECK(fixture.memory->query(history).value().records.empty());
     }
+    const auto remaining = fixture.memory->query(neighbors);
+    MIRA_CHECK(remaining && remaining.value().records.size() == 1 &&
+               remaining.value().records.front().id == unaffected.value().id);
+
     MIRA_CHECK(!fixture.memory->get(attribute.value().id, *erase.scope).value());
     MIRA_CHECK(
         fixture.memory->query(by_predicate(foreign_relation.value())).value().records.size() == 1);

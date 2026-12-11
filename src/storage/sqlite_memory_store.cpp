@@ -1457,14 +1457,30 @@ class SqliteMemoryStore::Impl final {
         const bool recovery = request.recovery_lesson_key.has_value();
         const bool kind_filter = request.kinds.has_value() && !social;
 
-        // Base universe: exact scope equality, nothing crosses by similarity.
+        const auto direction = request.social_relationship_direction;
+        const bool outgoing = direction && *direction != SocialRelationshipDirection::Incoming;
+        const bool incoming = direction && *direction != SocialRelationshipDirection::Outgoing;
         std::string sql =
             "SELECT id, scope_key, kind, statement, recorded_at, confidence, verification,"
-            " sensitivity_rank, status, evidence, valid_from, document FROM memory_records WHERE (";
-        for (std::size_t index = 0; index < scope_keys.size(); ++index) {
-            sql += index == 0 ? "scope_key = ?" : " OR scope_key = ?";
+            " sensitivity_rank, status, evidence, valid_from, document FROM memory_records WHERE ";
+        if (direction) {
+            // Match the endpoint index expressions, including the environment prefix.
+            sql += "(";
+            if (outgoing)
+                sql += "(tenant_id = ? AND substr(subject_id, 1, 65) = ?)";
+            if (outgoing && incoming)
+                sql += " OR ";
+            if (incoming)
+                sql +=
+                    "(tenant_id = ? AND substr(subject_id, 1, 33) || substr(subject_id, 67) = ?)";
+            sql += ")";
+        } else {
+            sql += "(";
+            for (std::size_t index = 0; index < scope_keys.size(); ++index) {
+                sql += index == 0 ? "scope_key = ?" : " OR scope_key = ?";
+            }
+            sql += ")";
         }
-        sql += ")";
         if (!bitemporal) {
             sql += " AND status = 'active' AND (expires_at IS NULL OR expires_at > ?)";
         }
@@ -1511,10 +1527,21 @@ class SqliteMemoryStore::Impl final {
             return store_error(ErrorCode::Internal, "memory query failed to prepare");
         }
         int next_param = 1;
-        for (const auto &key : scope_keys) {
-            sqlite3_bind_text(universe.get(), next_param, key.c_str(), -1,
+        const auto bind_text = [&](const std::string &value) {
+            sqlite3_bind_text(universe.get(), next_param++, value.c_str(), -1,
                               storage::transient_copy());
-            ++next_param;
+        };
+        if (direction) {
+            const auto &scope = request.scopes.front();
+            for (bool selected : {outgoing, incoming}) {
+                if (selected) {
+                    bind_text(*scope.tenant_id);
+                    bind_text(scope.subject_id);
+                }
+            }
+        } else {
+            for (const auto &key : scope_keys)
+                bind_text(key);
         }
         if (!bitemporal) {
             sqlite3_bind_int64(universe.get(), next_param, now);
@@ -1576,6 +1603,33 @@ class SqliteMemoryStore::Impl final {
             const int cap = sensitivity_rank(*request.max_sensitivity);
             std::erase_if(candidates,
                           [cap](const Row &row) { return row.sensitivity_rank_value > cap; });
+        }
+        if (direction) {
+            // SQL already orders current reports by recording time. Keep the newest
+            // eligible report per directed pair so older states cannot fill the result.
+            std::set<std::string> seen_pairs;
+            for (auto &row : candidates) {
+                if (std::chrono::steady_clock::now() >= deadline_point) {
+                    result.quality.deadline_exceeded = true;
+                    result.quality.degraded = true;
+                    result.quality.note = "retrieval deadline exceeded; partial results returned";
+                    break;
+                }
+                if (!seen_pairs.insert(row.scope_key).second)
+                    continue;
+                auto hold = check_scope_holds(db, row.decoded.scope, row.scope_key);
+                if (!hold)
+                    return hold.error();
+                const auto tokens = memory_statement_token_estimate(row.statement);
+                if (tokens > request.token_budget - result.tokens_estimate)
+                    continue;
+                result.tokens_estimate += tokens;
+                result.records.push_back(std::move(row.decoded));
+                result.scores.push_back(1.0);
+                if (result.records.size() == request.max_results)
+                    break;
+            }
+            return result;
         }
         if (bitemporal) {
             // Resolve each record to the version mandated by the bitemporal
