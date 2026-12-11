@@ -625,9 +625,11 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
         bool queried_preference = false;
         std::optional<memory_chat_social::Selection> relationship;
         if (relationship_enabled) {
-            for (auto tool : {speaker.recall_tool(social, queried_preference),
-                              speaker.relationships.recall_tool(social, queried_relationship),
-                              speaker.relationships.neighbor_tool(social, queried_relationship)})
+            for (auto tool :
+                 {speaker.recall_tool(social, queried_preference),
+                  speaker.relationships.recall_tool(social, queried_relationship),
+                  speaker.relationships.neighbor_tool(social, queried_relationship),
+                  speaker.relationships.shared_mentors_tool(social, queried_relationship)})
                 take(registry->register_tool(std::move(tool.spec), std::move(tool.handler)),
                      "register social memory lookup tool");
         }

@@ -95,6 +95,11 @@ def main(binary):
     ungrounded_pronoun_report = 'She also mentors Vale-856.'
     pronoun_question = 'Whom does she mentor?'
     neighbor_lookups[pronoun_question] = neighbor_lookups[student_question]
+    second_student_report = 'Neris-417 mentors Vale-856.'
+    second_student_end = 'Neris-417 no longer mentors Vale-856.'
+    shared_mentor_question = 'Do Pavo-628 and Vale-856 share a mentor?'
+    shared_mentor_args = dict(first_kind='named', first_name='Pavo-628',
+                              second_kind='named', second_name='Vale-856')
     relationship_calls = {
         relationship_start: dict(mentor_slots, state='current', quote=relationship_start),
         colleague_report: {'from_kind': 'named', 'from_mention': 'Pavo-628', 'to_kind': 'named',
@@ -107,6 +112,10 @@ def main(binary):
         ungrounded_pronoun_report: dict(mentor_slots, from_mention='She', from_prior_name='Neris-417',
                                         to_mention='Vale-856', prior_quote=antecedent,
                                         state='current', quote=ungrounded_pronoun_report),
+        second_student_report: dict(mentor_slots, to_mention='Vale-856', state='current',
+                                    quote=second_student_report),
+        second_student_end: dict(mentor_slots, to_mention='Vale-856', state='ended',
+                                 quote=second_student_end),
         relationship_to_agent: {'from_kind': 'speaker', 'from_mention': 'I', 'to_kind': 'agent',
                                 'to_mention': 'you', 'predicate': 'friends_with',
                                 'state': 'current', 'quote': relationship_to_agent},
@@ -178,6 +187,10 @@ def main(binary):
                 if user == pronoun_question:
                     assert any(item['role'] == 'user' and antecedent in item['content']
                                for item in body['messages']), body
+            elif user == shared_mentor_question:
+                assert 'recall_shared_mentors' in tool_names, body
+                tool = 'recall_shared_mentors'
+                arguments = shared_mentor_args
             elif user in relationship_calls:
                 assert 'retain_social_relationship' in tool_names, body
                 tool = 'retain_social_relationship'
@@ -575,6 +588,32 @@ def main(binary):
         assert [(row['from'], row['to'], row['quote']) for row in relationships(matched_pronoun)] == [
             ('Neris-417', 'Pavo-628', pronoun_report)], matched_pronoun
         assert 'memory-use request=' in uses_pronoun, uses_pronoun
+
+        _, second_student, _ = chat(reference_root, second_student_report + '\n', expect_selection=True)
+        assert 'social-relationship applied=1 decision=agent' in second_student, second_student
+        _, used_common, common_graph = chat(reference_root, shared_mentor_question + '\n',
+                                            new_session=True, expect_selection=True)
+        assert not relationships(requests[-2][1]['messages']), requests[-2]
+        support = [item for item in common_graph if relationships([item])]
+        assert len(support) == 1, common_graph
+        assert [(row['from'], row['to'], row['quote']) for row in relationships(support)] == [
+            ('Neris-417', 'Pavo-628', pronoun_report),
+            ('Neris-417', 'Vale-856', second_student_report)], support
+        receipt_refs = re.findall(r'memory-use request=([0-9a-f]+) scope=[0-9a-f]+ '
+                                  r'record=([0-9a-f]+) version=(\d+)', used_common)
+        with closing(sqlite3.connect(reference_root / 'memory.db')) as db:
+            stored_refs = set(db.execute("SELECT id, version FROM memory_records "
+                                         "WHERE kind='social-relationship'"))
+        assert len(receipt_refs) == 2 and len({req for req, _, _ in receipt_refs}) == 1, used_common
+        assert {(record, int(version)) for _, record, version in receipt_refs} == stored_refs, used_common
+
+        _, ended_student, _ = chat(reference_root, second_student_end + '\n', expect_selection=True)
+        assert 'social-relationship applied=1 decision=agent' in ended_student, ended_student
+        _, unused_common, ended_graph = chat(reference_root, shared_mentor_question + '\n',
+                                             new_session=True, expect_selection=True)
+        assert not relationships(ended_graph) and 'memory-use request=' not in unused_common
+        assert any('insufficient_evidence' in (item.get('content') or '')
+                   for item in ended_graph if item['role'] == 'tool'), ended_graph
 
         history_root = Path(root) / 'long-conversation'
         history_root.mkdir()

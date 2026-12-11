@@ -690,6 +690,11 @@ CLI 的 `recall_social_neighbors` 与 `recall_social_relationship` 共享每轮�
 发言，按已索引的发言者和事件摘要复核。关系记录依次引用本轮报告和前序发言。未使用前序发言时，
 三个字段均传空字符串。
 
+[DEC-277](../decisions/DEC-277-cli-shared-mentor-evidence.md) 接通 `recall_shared_mentors`。Mira 提供
+两名学员，CLI 查询各自的入向 `mentors` 关系，按导师对象标识匹配最新报告。两条最新报告均为持续时，
+同一位导师的两条记录合成一个 Gateway 候选，准入时记录两条实际版本。查询范围有限，未找到支持的
+关系时返回 `insufficient_evidence`。推断结果随本轮退出。
+
 ### 从已索引消息推断有向关系
 
 入站宿主可在配对目录中索引消息后，从 `mira/social_relationship_inference.hpp` 调用
