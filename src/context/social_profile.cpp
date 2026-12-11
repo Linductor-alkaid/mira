@@ -146,6 +146,15 @@ std::optional<SocialRelationshipKey> social_relationship_endpoints(const MemoryS
     return SocialRelationshipKey{{key, *from}, {key, *to}};
 }
 
+std::string_view social_relationship_reporter(const MemoryRecord &record) {
+    for (const std::string_view label : record.labels) {
+        if (label.starts_with(kSocialReporterLabelPrefix) &&
+            label.size() > kSocialReporterLabelPrefix.size())
+            return label.substr(kSocialReporterLabelPrefix.size());
+    }
+    return "local";
+}
+
 Result<void> MemoryRecord::validate_social_assertion() const {
     std::string_view field;
     const SourcePolicy *policy = nullptr;
@@ -293,6 +302,11 @@ Result<void> validate_query(const MemoryQuery &query) {
                        *direction != SocialRelationshipDirection::Either)))
         return make_memory_error(MemoryDomainCode::InvalidRecord,
                                  "neighbor recall needs a predicate and current object scope");
+    if (query.social_relationship_latest_by_reporter &&
+        (!query.social_relationship_predicate || query.record_id || query.as_of_recorded ||
+         query.as_of_valid))
+        return make_memory_error(MemoryDomainCode::InvalidRecord,
+                                 "reporter grouping requires a current relationship query");
     if (!query.social_attribute_field && !query.social_relationship_predicate) {
         if (std::ranges::any_of(query.scopes,
                                 [](const auto &scope) { return is_social_scope(scope.kind); }))

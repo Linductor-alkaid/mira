@@ -142,12 +142,14 @@ M30-36 的 CLI 路径允许 Mira 从本轮发言选留一条关系报告。宿�
 交流偏好按当前发言者和具体字段查询。
 匹配结果作为低优先级记忆候选进入后续 Gateway 请求。Mira 可用同会话历史解析代词。跨轮关系写入
 同时保留本轮发言和较早的用户发言，供后续核对。共同导师推断比对两个入向导师关系的稳定对象标识。
-只有两条最新报告均为持续时才提供共同导师，两条报告在同一个候选中准入。关系有效期和多来源冲突仍待接线。
+同一关系按来源保留各自最新状态，互相矛盾的报告作为一组提供。共同导师推断要求两段关系均有持续
+报告，并且各自的最新来源状态中没有结束报告。报告中的关系有效期仍待接线。
 见 [DEC-273](../decisions/DEC-273-cli-social-relationship-memory.md) 和
 [DEC-274](../decisions/DEC-274-on-demand-social-memory-in-cli.md)、
 [DEC-275](../decisions/DEC-275-social-relationship-neighbor-recall.md)、
 [DEC-276](../decisions/DEC-276-cli-social-relationship-coreference.md)、
-[DEC-277](../decisions/DEC-277-cli-shared-mentor-evidence.md)。
+[DEC-277](../decisions/DEC-277-cli-shared-mentor-evidence.md)、
+[DEC-278](../decisions/DEC-278-cli-social-relationship-reporters.md)。
 
 M30-41 从同一会话证据读取当前发言者，并将显式账号提及、早期引用消息和正文别名
 分别关联到证据或候选。别名保留同名歧义，已擦除的引用失效。见

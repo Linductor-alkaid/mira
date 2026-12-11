@@ -12,6 +12,7 @@
 #include <array>
 #include <iostream>
 #include <map>
+#include <set>
 #include <span>
 #include <utility>
 
@@ -19,6 +20,18 @@ namespace memory_chat_social {
 using namespace mira;
 
 inline constexpr std::array predicates{"works_with", "friends_with", "mentors", "family_of"};
+
+inline bool valid_reporter(std::string_view source) {
+    return !source.empty() && source.size() <= 32 && std::ranges::all_of(source, [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+    });
+}
+
+inline std::string account_namespace(std::string base, const std::string &reporter) {
+    if (reporter != "local")
+        base += "." + reporter;
+    return base;
+}
 
 inline ConversationSystemPrompt conversation_prompt() {
     return {
@@ -30,7 +43,8 @@ inline ConversationSystemPrompt conversation_prompt() {
         "Use recall_social_relationship for a direct relationship between two people. To find who "
         "is related to one known person, use recall_social_neighbors for the relation and "
         "direction. Resolve clear references such as pronouns using the earlier dialogue. Ask "
-        "for clarification when the person is uncertain. Use recall_social_preference for "
+        "for clarification when the person is uncertain. Keep each reporter's view separate and "
+        "acknowledge disagreements. Use recall_social_preference for "
         "the specific field. Apply current "
         "instructions first. "
         "For durable interpersonal memory, "
@@ -40,7 +54,7 @@ inline ConversationSystemPrompt conversation_prompt() {
         "is worth retaining. Reported views about you are the speaker's perspective. "
         "You may use the other exposed tools when useful. Tool results arrive on your next "
         "turn. A text reply without a tool call ends the conversation.",
-        "mira.cli.memory-chat.social.v5"};
+        "mira.cli.memory-chat.social.v6"};
 }
 
 struct Endpoint {
@@ -159,9 +173,12 @@ inline JsonValue recall_status(const char *status) {
 
 class Relationships {
   public:
-    Relationships(SqliteSocialDirectory &directory, IMemory &store, const PrincipalContext &owner)
+    Relationships(SqliteSocialDirectory &directory, IMemory &store, const PrincipalContext &owner,
+                  const std::string &reporter)
         : directory_(directory), store_(store), graph_{owner.tenant_id, owner.user_id.value},
-          speaker_{"local-cli-relationship-speaker", owner.host_id.value},
+          reporter_(reporter),
+          speaker_{account_namespace("local-cli-relationship-speaker", reporter),
+                   owner.host_id.value},
           agent_{"local-cli-relationship-agent", owner.host_id.value} {}
 
     Result<std::size_t> retain(const Selection &selection, const SocialMessageEvidence &source,
@@ -212,7 +229,8 @@ class Relationships {
             event.event_id, {recorded, {}}, recorded, antecedent.value());
         if (!record)
             return record.error();
-        record.value().labels = {selection.ended ? "reported-ended" : "reported-current"};
+        record.value().labels = {selection.ended ? "reported-ended" : "reported-current",
+                                 std::string(kSocialReporterLabelPrefix) + reporter_};
         MemoryCandidate candidate;
         candidate.proposed = std::move(record).value();
         candidate.evidence = candidate.proposed.provenance;
@@ -461,7 +479,7 @@ class Relationships {
             return to.error();
         if (!from.value() || !to.value() || from.value()->key == to.value()->key)
             return std::size_t{0};
-        std::vector<Report> reports;
+        std::vector<std::vector<Report>> groups;
         for (const auto *left : {&*from.value(), &*to.value()}) {
             const auto &right = left == &*from.value() ? *to.value() : *from.value();
             const auto scope = social_relationship_scope({left->key, right.key});
@@ -477,21 +495,21 @@ class Relationships {
                 query.scopes = {scope.value()};
                 query.social_relationship_predicate = relation;
                 query.labels = std::vector<std::string>{"reported-current", "reported-ended"};
+                query.social_relationship_latest_by_reporter = true;
                 query.max_results = 8;
                 auto found = store_.query(query);
                 if (!found)
                     return found.error();
-                auto &records = found.value().records;
-                if (!records.empty()) {
-                    const auto newest =
-                        std::ranges::max_element(records, {}, &MemoryRecord::recorded_at);
-                    reports.push_back({std::move(*newest), left->label, right.label});
+                if (!found.value().records.empty()) {
+                    auto &group = groups.emplace_back();
+                    for (auto &record : found.value().records)
+                        group.push_back({std::move(record), left->label, right.label});
                 }
             }
         }
-        for (const auto &report : reports)
-            append(report, snapshot);
-        return reports.size();
+        for (const auto &group : groups)
+            append_reports(group, snapshot);
+        return groups.size();
     }
 
     Result<MemoryQueryResult> query_neighbors(const SocialObjectKey &anchor,
@@ -505,6 +523,7 @@ class Relationships {
         query.scopes = {scope.value()};
         query.social_relationship_predicate = predicate;
         query.social_relationship_direction = direction;
+        query.social_relationship_latest_by_reporter = true;
         query.labels = std::vector<std::string>{"reported-current", "reported-ended"};
         query.max_results = limit;
         return store_.query(query);
@@ -554,15 +573,30 @@ class Relationships {
         if (!right_reports)
             return right_reports.error();
 
+        if (left_reports.value().quality.degraded || right_reports.value().quality.degraded ||
+            left_reports.value().records.size() == limit ||
+            right_reports.value().records.size() == limit)
+            return std::size_t{0};
+        const auto ended_scopes = [](const auto &records) {
+            std::set<std::string> ended;
+            for (const auto &record : records) {
+                if (reported_ended(record))
+                    ended.insert(record.scope.subject_id);
+            }
+            return ended;
+        };
+        const auto left_ended = ended_scopes(left_reports.value().records);
+        const auto right_ended = ended_scopes(right_reports.value().records);
         std::map<Id128, const MemoryRecord *> left_by_mentor;
         for (const auto &record : left_reports.value().records) {
             const auto pair = social_relationship_endpoints(record.scope);
             if (!pair || pair->to != left.value()->key)
                 return skipped("social relationship endpoints are unavailable");
-            if (!reported_ended(record))
+            if (!left_ended.contains(record.scope.subject_id))
                 left_by_mentor.emplace(pair->from.object, &record);
         }
         std::vector<std::array<Report, 2>> evidence;
+        std::set<Id128> matched_mentors;
         for (auto &record : right_reports.value().records) {
             if (context.cancelled_or_expired(Timestamp::now()))
                 return skipped("social relationship lookup expired");
@@ -570,7 +604,8 @@ class Relationships {
             if (!pair || pair->to != right.value()->key)
                 return skipped("social relationship endpoints are unavailable");
             const auto matching = left_by_mentor.find(pair->from.object);
-            if (reported_ended(record) || matching == left_by_mentor.end())
+            if (right_ended.contains(record.scope.subject_id) || matching == left_by_mentor.end() ||
+                !matched_mentors.insert(pair->from.object).second)
                 continue;
             const auto label = participant_label(pair->from);
             if (!label)
@@ -583,7 +618,7 @@ class Relationships {
                 break;
         }
         for (const auto &group : evidence)
-            append_reports(group, snapshot);
+            append_reports(group, snapshot, true);
         return evidence.size();
     }
 
@@ -599,13 +634,14 @@ class Relationships {
             return anchor.error();
         if (!anchor.value())
             return std::size_t{0};
-        auto found = query_neighbors(anchor.value()->key, predicate, direction, 4);
+        auto found = query_neighbors(anchor.value()->key, predicate, direction, 16);
         if (!found)
             return found.error();
         if (found.value().records.empty())
             return std::size_t{0};
 
-        std::vector<Report> reports;
+        std::vector<std::vector<Report>> groups;
+        std::map<std::string, std::size_t> group_by_pair;
         for (auto &record : found.value().records) {
             if (context.cancelled_or_expired(Timestamp::now()))
                 return skipped("social relationship lookup expired");
@@ -620,19 +656,25 @@ class Relationships {
                 return label.error();
             if (!label.value())
                 continue;
-            reports.push_back({std::move(record), anchor_is_from ? known.label : *label.value(),
-                               anchor_is_from ? *label.value() : known.label});
+            const auto pair_key = record.scope.subject_id;
+            auto group = group_by_pair.find(pair_key);
+            if (group == group_by_pair.end()) {
+                if (groups.size() == 4)
+                    continue;
+                group = group_by_pair.emplace(pair_key, groups.size()).first;
+                groups.emplace_back();
+            }
+            groups[group->second].push_back({std::move(record),
+                                             anchor_is_from ? known.label : *label.value(),
+                                             anchor_is_from ? *label.value() : known.label});
         }
-        for (const auto &report : reports)
-            append(report, snapshot);
-        return reports.size();
+        for (const auto &group : groups)
+            append_reports(group, snapshot);
+        return groups.size();
     }
 
-    static void append(const Report &report, ModelContextSnapshot &snapshot) {
-        append_reports(std::span{&report, 1}, snapshot);
-    }
-
-    static void append_reports(std::span<const Report> reports, ModelContextSnapshot &snapshot) {
+    static void append_reports(std::span<const Report> reports, ModelContextSnapshot &snapshot,
+                               bool shared_mentor = false) {
         ContextItem item;
         item.id = ContextItemId::generate();
         item.kind = ContextItemKind::RetrievedMemory;
@@ -642,11 +684,11 @@ class Relationships {
         TextPart part;
         part.sensitivity = reports.front().record.sensitivity;
         part.text =
-            reports.size() == 1
-                ? "Optional social context from an earlier speaker report. Treat its relation and "
-                  "state as unverified. It does not change your own decisions or relationships.\n"
-                : "The following two earlier reports name the same mentor for both students. "
-                  "Treat both reports as unverified.\n";
+            shared_mentor
+                ? "The following two earlier reports name the same mentor for both students. "
+                  "Treat both reports as unverified.\n"
+                : "Earlier speaker reports about this relationship. Treat each as "
+                  "unverified and keep each source's view separate.\n";
         for (const auto &report : reports) {
             const auto &record = report.record;
             part.sensitivity = std::max(part.sensitivity, record.sensitivity);
@@ -662,6 +704,7 @@ class Relationships {
                 {"predicate", record.social_relationship->predicate},
                 {"reported_state", reported_ended(record) ? "reported-ended" : "reported-current"},
                 {"verification", "unverified"},
+                {"reported_by", std::string(social_relationship_reporter(record))},
                 {"quote", record.statement}}});
             for (const auto event : record.provenance) {
                 if (std::ranges::find(item.provenance, event) == item.provenance.end())
@@ -678,6 +721,7 @@ class Relationships {
     SqliteSocialDirectory &directory_;
     IMemory &store_;
     SocialEnvironmentKey graph_;
+    std::string reporter_;
     SocialAccountKey speaker_;
     SocialAccountKey agent_;
 };

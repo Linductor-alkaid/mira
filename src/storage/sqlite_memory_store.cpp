@@ -1599,15 +1599,19 @@ class SqliteMemoryStore::Impl final {
         if (step != SQLITE_DONE) {
             return store_error(ErrorCode::Internal, "memory query failed");
         }
+        if (request.social_relationship_latest_by_reporter && candidates.size() == 4096) {
+            result.quality.degraded = true;
+            result.quality.note = "relationship report scan reached its result bound";
+        }
         if (request.max_sensitivity.has_value()) {
             const int cap = sensitivity_rank(*request.max_sensitivity);
             std::erase_if(candidates,
                           [cap](const Row &row) { return row.sensitivity_rank_value > cap; });
         }
-        if (direction) {
-            // SQL already orders current reports by recording time. Keep the newest
-            // eligible report per directed pair so older states cannot fill the result.
-            std::set<std::string> seen_pairs;
+        if (direction || request.social_relationship_latest_by_reporter) {
+            // SQL orders current reports by recording time. The default
+            // adjacency query groups by pair; the CLI queries each reporter's view.
+            std::set<std::pair<std::string_view, std::string>> seen;
             for (auto &row : candidates) {
                 if (std::chrono::steady_clock::now() >= deadline_point) {
                     result.quality.deadline_exceeded = true;
@@ -1615,7 +1619,10 @@ class SqliteMemoryStore::Impl final {
                     result.quality.note = "retrieval deadline exceeded; partial results returned";
                     break;
                 }
-                if (!seen_pairs.insert(row.scope_key).second)
+                const auto reporter = request.social_relationship_latest_by_reporter
+                                          ? social_relationship_reporter(row.decoded)
+                                          : std::string_view{};
+                if (!seen.emplace(row.scope_key, reporter).second)
                     continue;
                 auto hold = check_scope_holds(db, row.decoded.scope, row.scope_key);
                 if (!hold)

@@ -246,7 +246,7 @@ def main(binary):
         data_root.mkdir()
 
         def chat(directory, message, new_session=False, file=None, expect_failure=False,
-                 expect_model=True, expect_selection=False):
+                 expect_model=True, expect_selection=False, reporter="local"):
             args = [binary, str(directory)]
             if new_session:
                 args.append('--new-session')
@@ -254,7 +254,7 @@ def main(binary):
                 args.extend(['--inspect-file', str(file)])
             request_count = len(requests)
             with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err, \
-                    subprocess.Popen(args, env=environment,
+                    subprocess.Popen(args, env=dict(environment, MIRA_MEMORY_SPEAKER=reporter),
                                      stdin=subprocess.PIPE, stdout=out, stderr=err) as process:
                 try:
                     process.stdin.write(message.encode())
@@ -282,14 +282,15 @@ def main(binary):
                 assert requests[-1][0] == '/v1/chat/completions', requests
                 return stdout, stderr, requests[-1][1]['messages']
 
-        def attribution(log, text, directory=data_root):
+        def attribution(log, text, directory=data_root, reporter="local"):
             event, speaker = re.search(r'social-message event=([0-9a-f]{32}) speaker=([0-9a-f]{32})',
                                        log).groups()
             with closing(sqlite3.connect(directory / 'social.db')) as db:
                 row = db.execute('SELECT session, sequence, object, source, integrity '
                                  'FROM social_messages WHERE event = ?', (event,)).fetchone()
             session, sequence, subject, source, integrity = row
-            assert (speaker, 'local-cli') == (subject, source), row
+            account_source = 'local-cli' if reporter == 'local' else f'local-cli.{reporter}'
+            assert (speaker, account_source) == (subject, source), row
             lines = (directory / 'events' / 'events.log').read_text().splitlines()
             events = [json.loads(line[3:]) for line in lines if line.startswith('E2 ')]
             proof, = [item for item in events if item['event_id'] == event]
@@ -509,7 +510,8 @@ def main(binary):
         assert not relationships(requests[-2][1]['messages']), requests[-2]
         assert relationships(recalled_graph) == [
             {'kind': 'social-relationship', 'from': 'Neris-417', 'to': 'Pavo-628', 'predicate': 'mentors',
-             'reported_state': 'reported-current', 'verification': 'unverified', 'quote': relationship_start}
+             'reported_state': 'reported-current', 'verification': 'unverified',
+             'reported_by': 'local', 'quote': relationship_start}
         ], recalled_graph
         assert 'memory-use request=' in readback, readback
         assert not any(item['role'] == 'system' and relationships([item]) for item in recalled_graph)
@@ -614,6 +616,47 @@ def main(binary):
         assert not relationships(ended_graph) and 'memory-use request=' not in unused_common
         assert any('insufficient_evidence' in (item.get('content') or '')
                    for item in ended_graph if item['role'] == 'tool'), ended_graph
+
+        reporters_root = Path(root) / 'social-reporters'
+        reporters_root.mkdir()
+        # Two accounts disagree about the same edge. The later report must not erase the other view.
+        _, first_report, _ = chat(reporters_root, relationship_start + '\n', expect_selection=True,
+                                  reporter='alix')
+        _, contrary_report, _ = chat(reporters_root, relationship_end + '\n', new_session=True,
+                                     expect_selection=True, reporter='bea')
+        alix_event, alix_speaker, _ = attribution(first_report, relationship_start, reporters_root, reporter="alix")
+        bea_event, bea_speaker, _ = attribution(contrary_report, relationship_end, reporters_root, reporter="bea")
+        assert alix_speaker != bea_speaker
+        for question in (pair_question, mentor_question):
+            _, used_dispute, disputed_graph = chat(reporters_root, question + '\n', new_session=True,
+                                                   expect_selection=True)
+            assert not relationships(requests[-2][1]['messages']), requests[-2]
+            opposing = [item for item in disputed_graph if relationships([item])]
+            assert len(opposing) == 1, disputed_graph
+            assert {(row['reported_by'], row['reported_state'], row['quote'])
+                    for row in relationships(opposing)} == {
+                        ('alix', 'reported-current', relationship_start),
+                        ('bea', 'reported-ended', relationship_end)}, opposing
+            assert used_dispute.count('memory-use request=') == 2, used_dispute
+        chat(reporters_root, second_student_report + '\n', new_session=True, expect_selection=True,
+             reporter='alix')
+        _, no_inference, disputed_mentor = chat(reporters_root, shared_mentor_question + '\n',
+                                               new_session=True, expect_selection=True)
+        assert not relationships(disputed_mentor) and 'memory-use request=' not in no_inference
+        assert any('insufficient_evidence' in (item.get('content') or '')
+                   for item in disputed_mentor if item['role'] == 'tool'), disputed_mentor
+
+        # Alix can revise Alix's own view. Bea's report remains available.
+        chat(reporters_root, relationship_end + '\n', new_session=True, expect_selection=True,
+             reporter='alix')
+        _, _, revised_graph = chat(reporters_root, pair_question + '\n', new_session=True,
+                                   expect_selection=True)
+        assert {(row['reported_by'], row['reported_state']) for row in relationships(revised_graph)} == {
+            ('alix', 'reported-ended'), ('bea', 'reported-ended')}, revised_graph
+        with closing(sqlite3.connect(reporters_root / 'memory.db')) as db:
+            retained = [json.loads(doc) for (doc,) in db.execute(
+                "SELECT document FROM memory_records WHERE kind = 'social-relationship'")]
+        assert {alix_event, bea_event} <= {doc['provenance'][0] for doc in retained}, retained
 
         history_root = Path(root) / 'long-conversation'
         history_root.mkdir()

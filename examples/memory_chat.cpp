@@ -236,10 +236,12 @@ retain_social_preference(std::string_view message,
 class SpeakerPreferences {
   public:
     SpeakerPreferences(SqliteSocialDirectory &directory, SqliteMemoryStore &store,
-                       const PrincipalContext &speaker)
+                       const PrincipalContext &speaker, const std::string &reporter)
         : directory_(directory), store_(store),
           environment_{speaker.tenant_id, speaker.host_id.value},
-          account_{"local-cli", speaker.user_id.value}, relationships(directory, store, speaker) {}
+          account_{memory_chat_social::account_namespace("local-cli", reporter),
+                   speaker.user_id.value},
+          relationships(directory, store, speaker, reporter) {}
 
     BuiltinToolRegistration recall_tool(ModelContextSnapshot &snapshot, bool &queried) const {
         BuiltinToolSpec spec;
@@ -1004,7 +1006,11 @@ void run(kairo::Executor &executor, const std::filesystem::path &root, bool star
     social_options.path = root / "social.db";
     auto directory = take(SqliteSocialDirectory::open(executor, social_options, memory),
                           "open social directory");
-    SpeakerPreferences speaker(*directory, *memory, principal);
+    auto reporter = setting("MIRA_MEMORY_SPEAKER");
+    if (reporter.empty())
+        reporter = "local";
+    require(memory_chat_social::valid_reporter(reporter), "invalid MIRA_MEMORY_SPEAKER");
+    SpeakerPreferences speaker(*directory, *memory, principal, reporter);
     auto checkpoints = std::shared_ptr<SqliteCheckpointStore>{
         take(SqliteCheckpointStore::open(executor, {.path = root / "checkpoints.db"}),
              "open checkpoints")};

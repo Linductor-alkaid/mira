@@ -446,6 +446,9 @@ struct MemoryQuery final {
     std::optional<std::string> social_relationship_predicate;
     // With a predicate, authorize current edges incident to one SocialObject.
     std::optional<SocialRelationshipDirection> social_relationship_direction = std::nullopt;
+    // Keep the latest eligible report per pair and reporting account. Current
+    // relationship queries only. Hosts attest the reported-by label on write.
+    bool social_relationship_latest_by_reporter = false;
     // Exact record filter inside the scope and lifecycle checks of recall.
     std::optional<MemoryId> record_id = std::nullopt;
     // Current verified RecoveryLesson records, in exactly one supplied scope.

@@ -47,6 +47,10 @@ make_social_relationship(const SocialRelationshipKey &key, SocialRelationship re
                          std::chrono::system_clock::time_point recorded_at,
                          std::optional<EventId> referent_event);
 
+// Host-attested local reporting account. Older reports share the default source.
+inline constexpr std::string_view kSocialReporterLabelPrefix = "reported-by:";
+[[nodiscard]] std::string_view social_relationship_reporter(const MemoryRecord &record);
+
 [[nodiscard]] bool is_social_attribute_field(std::string_view field) noexcept;
 [[nodiscard]] bool is_social_object_scope(const MemoryScope &scope);
 [[nodiscard]] std::string_view social_attribute_source_name(SocialAttributeSource source) noexcept;

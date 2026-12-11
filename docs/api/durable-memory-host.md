@@ -695,6 +695,15 @@ CLI 的 `recall_social_neighbors` 与 `recall_social_relationship` 共享每轮�
 同一位导师的两条记录合成一个 Gateway 候选，准入时记录两条实际版本。查询范围有限，未找到支持的
 关系时返回 `insufficient_evidence`。推断结果随本轮退出。
 
+[DEC-278](../decisions/DEC-278-cli-social-relationship-reporters.md) 接通多个发言来源。操作者可为本次
+`mira_memory_chat` 进程设置 `MIRA_MEMORY_SPEAKER`。来源名最多 32 个字符，允许小写 ASCII 字母、数字、
+下划线和连字符，缺省为 `local`。这适用于同一私有目录中的本地发言者切换，账号归属由本地操作者提供。
+
+CLI 按发言来源绑定画像和发言归因，并为关系记录加上 `reported-by:` 标签。SQLite 当前关系查询可设置
+`MemoryQuery::social_relationship_latest_by_reporter`，按有向对象对和来源各取最新报告。旧报告归入
+`local`。同一关系的不同说法成组供 Gateway 准入，模型看到 `reported_by` 和各自的状态。共同导师推断
+在支持关系有结束报告时返回证据不足。
+
 ### 从已索引消息推断有向关系
 
 入站宿主可在配对目录中索引消息后，从 `mira/social_relationship_inference.hpp` 调用

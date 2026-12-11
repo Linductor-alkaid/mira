@@ -619,7 +619,26 @@ Linux Debug 全量 **233/233**。回环进程测试验证两个来源报告同�
 使用回执。结束后的查询遇到一次供应商响应头超时，重试后通过。日志见
 `/tmp/mira-m30-shared-mentors-live.log`。
 
-多来源报告及反证由 Mira Maintainers 按 M30-36 继续接线。
+<a id="memory-chat-social-reporters"></a>
+
+### 2026-12-11 命令行宿主多来源关系报告
+
+| 事件来源与触发 | 执行入口和数据流 | 消费方和可观察结果 |
+| --- | --- | --- |
+| 两位本地发言来源分别报告同一段关系，Mira 选择保留 | CLI 按本地配置归因 `UserMessageInjected`，持久断言保存原发言事件和该报告的来源 | 同一有向对象对保留不同来源的记录。同一来源的新报告用于更新该来源的当前视图 |
+| Mira 针对关系发起按需查询 | SQLite 按有向对象对和来源各选最新报告，CLI 按关系成组提供候选 | Gateway 准入后提供每个来源和状态，并记录使用版本。共同导师推断遇到支持关系存在结束报告时返回证据不足 |
+
+CLI 回环测试通过，覆盖同一关系的两种说法、单对象查询、同一来源更正后保留其他来源和历史证据，
+以及冲突报告阻止共同导师推断。专项日志见 `/tmp/mira-m30-reporters-target.log`。
+
+Linux CLI 用 HTTPS `gpt-6.1-sol` 和合成对话联验。两个本地来源分别报告关系持续和结束。新会话里的
+模型回答引用两个来源并明确关系状态不确定，同一请求记录两个版本。含相同姓名的无关计算任务直接
+作答，CLI 没有记录记忆使用回执。日志见 `/tmp/mira-m30-reporters-live.log`。
+
+Linux Debug 全量 **233/233** 通过。格式、文档、架构、平台边界和 SBOM 检查通过。全量日志见
+`/tmp/mira-m30-reporters-ctest.log`。
+
+报告中的关系有效期由 Mira Maintainers 按 M30-36 继续接线。
 
 <a id="memory-chat-session-erasure"></a>
 
