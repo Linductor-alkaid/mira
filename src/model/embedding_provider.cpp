@@ -3,11 +3,12 @@
 #include <mira/event_store.hpp>
 #include <mira/json.hpp>
 #include <mira/model_contracts.hpp>
-#include <mira/model_dialect.hpp>
 
 #include <algorithm>
 #include <cmath>
 #include <utility>
+
+#include "retrieval_http.hpp"
 
 namespace mira {
 
@@ -15,18 +16,6 @@ namespace {
 
 constexpr std::size_t kMaxEmbeddingDims = 4'096;
 constexpr std::size_t kMaxBatchTexts = 256;
-
-[[nodiscard]] TransportLimits limits_from_profile(const EmbeddingProfile &profile) {
-    TransportLimits limits;
-    limits.deadlines = profile.deadlines;
-    limits.max_redirects = profile.max_redirects;
-    const auto host = profile.endpoint_host();
-    if (!host.empty()) {
-        limits.allowed_hosts.push_back(host);
-    }
-    limits.allow_private_endpoints = profile.allow_private_endpoint;
-    return limits;
-}
 
 // Fails-closed shape reader for the shared /v1/embeddings response:
 // { "data": [ { "index"?: int, "embedding": [number...] } ... ] }.
@@ -209,34 +198,11 @@ OpenAiCompatibleEmbeddingProvider::embed_request(const std::vector<std::string> 
     }
     root.emplace_back("input", JsonValue(std::move(input)));
 
-    HttpRequest http;
-    http.method = "POST";
-    http.keep_alive = false;
-    http.url = profile_->endpoint_url();
-    http.headers.emplace_back("Content-Type", "application/json");
-    http.headers.emplace_back("Accept", "application/json");
-    http.authorization = profile_->credential;
-    http.credential_scheme = HttpCredentialScheme::Bearer;
-    http.body = to_json_string(JsonValue(std::move(root)));
-
-    TransportTrace trace;
-    std::string body;
-    const auto exchange = transport_->execute(
-        http, limits_from_profile(*profile_), OperationContext{},
-        [&body](std::string_view chunk) { body.append(chunk); }, trace);
-    if (!exchange) {
-        last_trace_ = trace;
-        return exchange.error();
-    }
-    last_trace_ = trace;
-    WireHttpResponse wire;
-    wire.status = exchange.value().status;
-    wire.headers = exchange.value().headers;
-    wire.body = std::move(body);
-    if (wire.status < 200 || wire.status >= 300) {
-        return map_http_error_status(wire);
-    }
-    return parse_embeddings_response(wire.body, texts.size(), profile_->expected_dims);
+    const auto response = model_detail::post_retrieval_json(
+        *transport_, *profile_, JsonValue(std::move(root)), last_trace_);
+    if (!response)
+        return response.error();
+    return parse_embeddings_response(response.value(), texts.size(), profile_->expected_dims);
 }
 
 Result<std::vector<float>> OpenAiCompatibleEmbeddingProvider::embed(std::string_view text) {

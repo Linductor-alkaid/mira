@@ -12,6 +12,8 @@
 #include <future>
 #include <iostream>
 
+#include "memory_use_handoff.hpp"
+
 namespace {
 using namespace mira;
 using namespace std::chrono_literals;
@@ -162,21 +164,9 @@ bool run(kairo::Executor &executor, const std::filesystem::path &root) {
     }
     ModelRouter router;
     router.register_profile(std::make_shared<const ModelProfile>(provider->profile()));
-    std::optional<MemoryUseReceipt> pending_use;
     ModelGateway gateway(executor, router, nullptr, PriceTable{});
     gateway.register_provider(provider);
     gateway.set_context_supplier(service->context_supplier());
-    // This serial sample has one handoff slot per call. Commit outside Gateway.
-    gateway.set_memory_use_sink([&](const MemoryUseReceipt &receipt) -> Result<void> {
-        if (pending_use) {
-            Error error;
-            error.code = ErrorCode::ResourceExhausted;
-            error.safe_message = "memory use slot is full";
-            return error;
-        }
-        pending_use = receipt;
-        return {};
-    });
     const auto record_use = [&](const MemoryUseReceipt &receipt, const AgentLoopSpec &work) {
         return executor
             .submit_auto([&] {
@@ -286,13 +276,16 @@ bool run(kairo::Executor &executor, const std::filesystem::path &root) {
     }
     if (!await_recall(bindings[0].work.task_id))
         return false;
-    auto answer1 = first_loop.run(bindings[0].work, context_for(bindings[0].work));
-    if (pending_use && !record_use(*pending_use, bindings[0].work))
+    auto [answer1, first_use] = example::collect_memory_use(gateway, 1, [&] {
+        return first_loop.run(bindings[0].work, context_for(bindings[0].work));
+    });
+    if (!first_use.empty() && !record_use(first_use.front(), bindings[0].work))
         return false;
-    pending_use.reset();
     if (!personas.activate(persona_key, {2, "Use the updated host persona."}))
         return false;
-    auto answer2 = second_loop.run(bindings[1].work, context_for(bindings[1].work));
+    auto [answer2, second_use] = example::collect_memory_use(gateway, 1, [&] {
+        return second_loop.run(bindings[1].work, context_for(bindings[1].work));
+    });
     if (!answer1 || !answer2 || answer1.value().outcome != ConversationOutcome::Answered ||
         answer2.value().outcome != ConversationOutcome::Answered ||
         provider->requests.size() != 2) {
@@ -302,16 +295,17 @@ bool run(kairo::Executor &executor, const std::filesystem::path &root) {
                   << '\n';
         return false;
     }
-    if (!pending_use || pending_use->task != bindings[1].work.task_id ||
-        pending_use->records.size() != 1) {
+    if (second_use.size() != 1 || second_use.front().task != bindings[1].work.task_id ||
+        second_use.front().records.size() != 1) {
         std::cerr << "memory host: missing usage receipt\n";
         return false;
     }
-    const auto stored = record_use(*pending_use, bindings[1].work);
-    const auto &used = pending_use->records.front();
+    const auto &receipt = second_use.front();
+    const auto stored = record_use(receipt, bindings[1].work);
+    const auto &used = receipt.records.front();
     const auto usage = memory->memory_usage(bindings[1].scopes.front(), used.record, used.version);
     if (!stored || stored.value().recorded != 1 || !usage || !usage.value() ||
-        usage.value()->use_count != 1 || usage.value()->last_used != pending_use->used_at) {
+        usage.value()->use_count != 1 || usage.value()->last_used != receipt.used_at) {
         std::cerr << "memory host: usage projection failed\n";
         return false;
     }
@@ -326,7 +320,6 @@ bool run(kairo::Executor &executor, const std::filesystem::path &root) {
         std::cerr << "memory host: scoped request inspection failed\n";
         return false;
     }
-    pending_use.reset();
 
     const auto start = [&](std::string id, std::string content,
                            ConversationLoop &loop) -> Result<InputDisposition> {
@@ -427,10 +420,13 @@ bool run(kairo::Executor &executor, const std::filesystem::path &root) {
         return false;
     if (!await_recall(later_spec.value().task_id))
         return false;
-    const auto reply = preference_loop.run(later_spec.value(), context_for(later_spec.value()));
+    const auto [reply, preference_use] = example::collect_memory_use(gateway, 1, [&] {
+        return preference_loop.run(later_spec.value(), context_for(later_spec.value()));
+    });
     if (!reply || reply.value().outcome != ConversationOutcome::Answered ||
-        provider->requests.size() != 3 || !pending_use)
+        provider->requests.size() != 3 || preference_use.size() != 1)
         return false;
+    const auto &preference_receipt = preference_use.front();
     const auto &request = provider->requests.back();
     const auto advisory = std::ranges::find_if(request.input, [](const ModelInputItem &item) {
         return item.provenance.source == "mira.context.retrieved-memory.v1";
@@ -440,12 +436,13 @@ bool run(kairo::Executor &executor, const std::filesystem::path &root) {
         {memory_erasure_scope_digest(scope), applied.record, applied.new_version}};
     if (advisory == request.input.end() || advisory->role != ModelRole::User ||
         advisory->authority != Sensitivity::Public || advisory->content.empty() ||
-        pending_use->task != later_spec.value().task_id || pending_use->records != expected ||
-        pending_use->attempt != request.request_id ||
-        pending_use->selection_digest != request.prompt_provenance.context_selection_digest)
+        preference_receipt.task != later_spec.value().task_id ||
+        preference_receipt.records != expected ||
+        preference_receipt.attempt != request.request_id ||
+        preference_receipt.selection_digest != request.prompt_provenance.context_selection_digest)
         return false;
     const auto *reference = std::get_if<TextPart>(&advisory->content.front());
-    const auto persisted = record_use(*pending_use, later_spec.value());
+    const auto persisted = record_use(preference_receipt, later_spec.value());
     const auto preference_value = executor
                                       .submit_auto([&] {
                                           return coordinator.read_memory_value(
@@ -461,7 +458,7 @@ bool run(kairo::Executor &executor, const std::filesystem::path &root) {
         text(request).find(report_text) == std::string::npos && persisted &&
         persisted.value().recorded == 1 && preference_value && preference_value.value() &&
         preference_value.value()->usage.use_count == 1 &&
-        preference_value.value()->usage.last_used == pending_use->used_at &&
+        preference_value.value()->usage.last_used == preference_receipt.used_at &&
         environment->executed_inputs().empty();
     const auto coordinator_closed = coordinator.close();
     const auto service_closed = service->close();

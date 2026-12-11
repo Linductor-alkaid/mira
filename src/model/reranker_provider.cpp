@@ -2,11 +2,12 @@
 
 #include <mira/json.hpp>
 #include <mira/model_contracts.hpp>
-#include <mira/model_dialect.hpp>
 
 #include <algorithm>
 #include <cmath>
 #include <utility>
+
+#include "retrieval_http.hpp"
 
 namespace mira {
 
@@ -19,18 +20,6 @@ constexpr std::size_t kMaxCandidates = 128;
     // the IContextReranker contract; the mapping mirrors the reference
     // reranker's failure surface (context_rerank.cpp).
     return make_context_error(code, std::move(message));
-}
-
-[[nodiscard]] TransportLimits limits_from_profile(const RerankerProfile &profile) {
-    TransportLimits limits;
-    limits.deadlines = profile.deadlines;
-    limits.max_redirects = profile.max_redirects;
-    const auto host = profile.endpoint_host();
-    if (!host.empty()) {
-        limits.allowed_hosts.push_back(host);
-    }
-    limits.allow_private_endpoints = profile.allow_private_endpoint;
-    return limits;
 }
 
 [[nodiscard]] double normalize(double value, double minimum, double maximum) {
@@ -192,34 +181,11 @@ OpenAiCompatibleReranker::rerank(const ContextQuery &query,
     root.emplace_back("top_n", JsonValue(static_cast<std::int64_t>(
                                    std::min(candidates.size(), config_.max_output))));
 
-    HttpRequest http;
-    http.method = "POST";
-    http.keep_alive = false;
-    http.url = profile_->endpoint_url();
-    http.headers.emplace_back("Content-Type", "application/json");
-    http.headers.emplace_back("Accept", "application/json");
-    http.authorization = profile_->credential;
-    http.credential_scheme = HttpCredentialScheme::Bearer;
-    http.body = to_json_string(JsonValue(std::move(root)));
-
-    TransportTrace trace;
-    std::string body;
-    const auto exchange = transport_->execute(
-        http, limits_from_profile(*profile_), OperationContext{},
-        [&body](std::string_view chunk) { body.append(chunk); }, trace);
-    if (!exchange) {
-        last_trace_ = trace;
-        return exchange.error();
-    }
-    last_trace_ = trace;
-    WireHttpResponse wire;
-    wire.status = exchange.value().status;
-    wire.headers = exchange.value().headers;
-    wire.body = std::move(body);
-    if (wire.status < 200 || wire.status >= 300) {
-        return map_http_error_status(wire);
-    }
-    const auto scores = parse_rerank_response(wire.body, candidates.size());
+    const auto response = model_detail::post_retrieval_json(
+        *transport_, *profile_, JsonValue(std::move(root)), last_trace_);
+    if (!response)
+        return response.error();
+    const auto scores = parse_rerank_response(response.value(), candidates.size());
     if (!scores) {
         return scores.error();
     }

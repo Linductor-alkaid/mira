@@ -157,16 +157,9 @@ void ConversationLoop::set_history_transformer(HistoryTransformer transformer) {
 }
 
 Result<void> ConversationLoop::enqueue_user_message(std::string message) {
-    if (message.empty()) {
-        return conversation_error(ErrorCode::InvalidArgument, "user message must not be empty");
-    }
-    std::lock_guard lock(pending_user_messages_->mutex);
-    if (pending_user_messages_->messages.size() >= config_.max_pending_user_messages) {
-        return conversation_error(ErrorCode::ResourceExhausted, "user message queue is full");
-    }
-    pending_user_messages_->messages.push_back(
-        {std::move(message), Sensitivity::Internal, {{0, Timestamp::now().wall}}});
-    return Result<void>{};
+    return loop_support::enqueue_user_message(
+        pending_user_messages_->mutex, pending_user_messages_->messages,
+        config_.max_pending_user_messages, std::move(message), conversation_error);
 }
 
 bool ConversationLoop::user_input_pending() {
@@ -176,20 +169,11 @@ bool ConversationLoop::user_input_pending() {
 
 void ConversationLoop::drain_user_messages(const AgentLoopSpec &spec,
                                            std::vector<TextPart> &user_instructions) {
-    std::deque<TextPart> drained;
-    {
-        std::lock_guard lock(pending_user_messages_->mutex);
-        drained.swap(pending_user_messages_->messages);
-    }
-    for (auto &message : drained) {
-        emit(spec, "UserMessageInjected",
-             JsonValue::Object{{"text", message.text},
-                               {"bytes", static_cast<std::int64_t>(message.text.size())},
-                               {"digest", digest_string(message.text).to_string()},
-                               {"received_at_ns", wall_nanos(message.context_times.front().time)}},
-             EventClass::State);
-        user_instructions.push_back(std::move(message));
-    }
+    loop_support::drain_user_messages(
+        pending_user_messages_->mutex, pending_user_messages_->messages, user_instructions,
+        [&](JsonValue summary) {
+            emit(spec, "UserMessageInjected", std::move(summary), EventClass::State);
+        });
 }
 
 std::optional<AppendReceipt> ConversationLoop::emit(const AgentLoopSpec &spec, std::string type,

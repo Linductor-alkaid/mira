@@ -3,6 +3,7 @@
 #include "memory_chat_history.hpp"
 #include "memory_chat_skill.hpp"
 #include "memory_chat_social.hpp"
+#include "memory_use_handoff.hpp"
 
 #include <mira/adapters/net/mbedtls_tls.hpp>
 #include <mira/adapters/net/socket_transport.hpp>
@@ -563,12 +564,6 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
           const std::shared_ptr<IEnvironment> &environment, const std::shared_ptr<IMemory> &store,
           SqliteGoalStore *goals) {
     const auto supply_memory = memory.context_supplier();
-    std::vector<MemoryUseReceipt> memory_uses;
-    // The host runs one loop at a time and drains all of its receipts before settlement.
-    gateway.set_memory_use_sink([&](const MemoryUseReceipt &receipt) -> Result<void> {
-        memory_uses.push_back(receipt);
-        return {};
-    });
     std::string message;
     while (std::getline(std::cin, message)) {
         if (message.empty())
@@ -701,7 +696,8 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
                            (inspect_path || preference || interpret_preference ? 90s : 30s);
         const AgentLoopSpec spec{task, session, snapshot.epoch, "Answer the user message.",
                                  profile.id};
-        const auto outcome = [&] {
+        auto [outcome,
+              memory_uses] = example::collect_memory_use(gateway, loop_config.max_turns, [&] {
             try {
                 auto result = executor.submit_auto([&] { return loop.run(spec, context); }).get();
                 gateway.set_context_supplier(supply_memory);
@@ -710,7 +706,7 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
                 gateway.set_context_supplier(supply_memory);
                 throw;
             }
-        }();
+        });
         const auto result = take(std::move(outcome), "run conversation");
         const bool inspected = !inspect_path || file_observation.has_value();
         const auto terminal = result.outcome == ConversationOutcome::Answered && inspected
@@ -728,20 +724,21 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
         }
         context.deadline = std::chrono::steady_clock::now() + 30s;
         gateway.set_persona_supplier({});
-        for (const auto &receipt : memory_uses) {
+        if (!memory_uses.empty()) {
             executor
                 .submit_auto([&] {
-                    record_memory_use(coordinator, *store, principal, social, skill_memory, receipt,
-                                      context);
+                    for (const auto &receipt : memory_uses) {
+                        record_memory_use(coordinator, *store, principal, social, skill_memory,
+                                          receipt, context);
+                        for (const auto &ref : receipt.records)
+                            std::cerr << "memory-use request=" << receipt.request.to_string()
+                                      << " scope=" << ref.scope_digest.to_string()
+                                      << " record=" << ref.record.to_string()
+                                      << " version=" << ref.version << '\n';
+                    }
                 })
                 .get();
-            for (const auto &ref : receipt.records)
-                std::cerr << "memory-use request=" << receipt.request.to_string()
-                          << " scope=" << ref.scope_digest.to_string()
-                          << " record=" << ref.record.to_string() << " version=" << ref.version
-                          << '\n';
         }
-        memory_uses.clear();
         std::optional<SocialMessageEvidence> attributed_message;
         if (message.size() <= 4096) {
             auto attributed =

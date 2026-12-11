@@ -208,10 +208,14 @@ int user_messages_inject_at_step_boundaries() {
     MIRA_CHECK(view.value()[2].text.find("Completed") != std::string::npos);
 
     // Empty messages and an over-full queue are rejected (RULE-08).
-    MIRA_CHECK(!loop->enqueue_user_message(""));
+    const auto empty = loop->enqueue_user_message("");
+    MIRA_CHECK(!empty && empty.error().code == ErrorCode::InvalidArgument);
+    MIRA_CHECK(empty.error().domain == "mira.agent_loop");
     MIRA_CHECK(loop->enqueue_user_message("fills the queue"));
     MIRA_CHECK(loop->enqueue_user_message("fills the queue again"));
-    MIRA_CHECK(!loop->enqueue_user_message("overflows"));
+    const auto overflow = loop->enqueue_user_message("overflows");
+    MIRA_CHECK(!overflow && overflow.error().code == ErrorCode::ResourceExhausted);
+    MIRA_CHECK(overflow.error().domain == "mira.agent_loop");
     return 0;
 }
 

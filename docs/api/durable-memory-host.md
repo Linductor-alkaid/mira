@@ -1,7 +1,7 @@
 # 持久记忆宿主接入
 
 > 状态：Active
-> 更新日期：2026-12-09
+> 更新日期：2026-12-11
 > 关联：[存储研究](../design/memory-storage-reference-study.md)、
 > [记忆代理 API](memory-agent.md)、[存储维护计划](../plans/maintenance-2026-11-memory-storage.md)
 
@@ -34,6 +34,11 @@ Mira 不会因为宿主保存了聊天事件就自动启用长期记忆。需要
 交给协调器结算。已确认输入触发 Recall，已结算事件触发 Record。Recall 完成后，在后续获准模型
 请求上核对记忆候选和准入回执。默认自动 Record 写原 Session scope，跨 Session 的偏好通过有出处的
 偏好意图路径写到 User scope。需要后台推进跨重启消费时，装配下述恢复宿主。
+
+仓内的 CLI 与离线验收程序在单次串行 Loop 期间收集有界回执，Loop 返回后通过同一工作的授权
+和上下文登记。CLI 在登记前按原归属处理它供给的社交和技能记忆。
+[回执接线示例](../../examples/memory_use_handoff.hpp) ·
+[DEC-209](../decisions/DEC-209-authorized-memory-use-recording.md)
 
 保留数据根目录和稳定主体，正常关闭并重启一次。对同一获准 Session 验证自动记录的结果，对新
 Session 验证当前 User 偏好。使用宿主独立入口完成擦除并检查回执，再发起模型请求验证可见性。

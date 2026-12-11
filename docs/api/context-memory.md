@@ -253,8 +253,9 @@ endpoint 与 model 成对出现时生效，双腿皆缺被 `validate()` 拒绝�
   supervisor 既有路径（Deferrable / Interactive）；腿未接线时解析为
   `InvalidArgument`。250ms recall 路径不挂 rerank（DEC-112 纪律）；Layer 2 生产链
   整合另立维护轮。
-- 示例：`examples/hybrid_retrieval_host_consumer.cpp`（离线 scripted 全链：接线 →
-  repair → 语义 recall → Layer 2 rerank → 降级轮）。
+- 构建 `mira_hybrid_retrieval_host_consumer` 可运行离线示例，覆盖接线、索引修复、
+  改述查询将目标记忆排在首位、Layer 2 重排和 provider 失败降级。此前独立的 Embedding 示例已合入。
+  [混合检索示例](../../examples/hybrid_retrieval_host_consumer.cpp)
 
 ## text_segmentation.hpp：确定性文本原语
 

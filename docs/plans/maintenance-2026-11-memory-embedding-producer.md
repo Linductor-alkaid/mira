@@ -209,6 +209,12 @@
 - 前置：可用 OpenAI-compatible `/v1/embeddings` 端点 API key（如 SiliconFlow
   `BAAI/bge-m3`），仅注入环境变量，不入库不入文档。
 - 网络：`export https_proxy=http://127.0.0.1:7897`（本机固定代理端口）。
-- 命令：以 `examples/embedding_recall_host_consumer` 的真实 transport 变体或
-  专用 probe 执行一轮 embed→index→recall，断言维度/usage/事件无凭据泄漏。
+- 命令：参照[混合检索示例](../../examples/hybrid_retrieval_host_consumer.cpp)用真实 transport
+  执行一轮 embed、index 和 recall，核对向量维度、usage 和凭据脱敏。
 - 结果：⬜ 未执行（负责人：Mira Maintainers；条件：用户提供 key）。
+
+### 2026-12-11 示例移交
+
+原独立示例及 `mira_embedding_recall_host_consumer` 目标退役。当前离线回归使用
+`mira_hybrid_retrieval_host_consumer`，覆盖修复、语义召回和 provider 失败降级。迁移证据见
+[Mira 收束维护计划](maintenance-2026-12-mira-consolidation.md)。

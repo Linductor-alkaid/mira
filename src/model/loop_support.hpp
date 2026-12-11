@@ -9,9 +9,13 @@
 #include <mira/model_digest.hpp>
 
 #include <algorithm>
+#include <deque>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace mira::loop_support {
 inline constexpr std::string_view kConversationSystem = "mira.conversation-loop.system.v2";
@@ -71,6 +75,35 @@ inline bool violates_tool_choice(const ToolChoice &choice, const ModelCallOutcom
            error.domain_code == static_cast<std::int32_t>(ModelDomainCode::ProviderOverloaded) ||
            error.domain_code == static_cast<std::int32_t>(ModelDomainCode::TransportFailed) ||
            error.domain_code == static_cast<std::int32_t>(ModelDomainCode::ModelDeadlineExceeded);
+}
+
+[[nodiscard]] inline Result<void>
+enqueue_user_message(std::mutex &mutex, std::deque<TextPart> &messages, std::size_t limit,
+                     std::string message, Error (*make_error)(ErrorCode, std::string)) {
+    if (message.empty())
+        return make_error(ErrorCode::InvalidArgument, "user message must not be empty");
+    std::lock_guard lock(mutex);
+    if (messages.size() >= limit)
+        return make_error(ErrorCode::ResourceExhausted, "user message queue is full");
+    messages.push_back({std::move(message), Sensitivity::Internal, {{0, Timestamp::now().wall}}});
+    return {};
+}
+
+template <typename Emit>
+void drain_user_messages(std::mutex &mutex, std::deque<TextPart> &messages,
+                         std::vector<TextPart> &user_instructions, Emit emit) {
+    std::deque<TextPart> drained;
+    {
+        std::lock_guard lock(mutex);
+        drained.swap(messages);
+    }
+    for (auto &message : drained) {
+        emit(JsonValue::Object{{"text", message.text},
+                               {"bytes", static_cast<std::int64_t>(message.text.size())},
+                               {"digest", digest_string(message.text).to_string()},
+                               {"received_at_ns", wall_nanos(message.context_times.front().time)}});
+        user_instructions.push_back(std::move(message));
+    }
 }
 
 // Appends one loop event envelope shared by both loop implementations:
