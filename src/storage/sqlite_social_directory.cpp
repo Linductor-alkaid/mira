@@ -23,6 +23,7 @@ using storage::social_aliases::alias_key;
 using storage::social_aliases::bind_text;
 using storage::social_aliases::column;
 using storage::social_aliases::directory_error;
+using storage::social_aliases::valid_environment;
 using Aliases = std::map<std::string, std::string>;
 
 constexpr std::size_t kMaxAliases = 16;
@@ -71,10 +72,6 @@ Result<void> check_profile_recording(const OperationContext &context) {
     return {};
 }
 
-bool valid_environment(const SocialEnvironmentKey &environment) {
-    return !environment.tenant.is_nil() && !environment.environment.is_nil();
-}
-
 std::string scope_key(const SocialEnvironmentKey &environment) {
     return digest_string("mira.social.environment.v1/" + environment.tenant.to_string() + "/" +
                          environment.environment.to_string())
@@ -82,11 +79,7 @@ std::string scope_key(const SocialEnvironmentKey &environment) {
 }
 
 Result<Sha256Digest> account_key(const SocialAccountKey &account, const std::string &scope) {
-    if (account.account.is_nil() || account.source.empty() || account.source.size() > 64 ||
-        !std::ranges::all_of(account.source, [](char byte) {
-            return (byte >= 'a' && byte <= 'z') || (byte >= '0' && byte <= '9') || byte == '.' ||
-                   byte == '-' || byte == '_';
-        }))
+    if (!storage::social_aliases::valid_account(account))
         return directory_error(ErrorCode::InvalidArgument, "invalid social account key");
     return digest_string("mira.social.account.v1/" + scope + "/" + account.source + "/" +
                          account.account.to_string());

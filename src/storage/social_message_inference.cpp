@@ -32,10 +32,38 @@ Result<void> check_operation(const OperationContext &context) {
 
 } // namespace
 
+Result<SocialMessageEvidence> SqliteSocialDirectory::index_received_message(
+    IEventStore &events, RuntimeId runtime, EventId event, const SocialEnvironmentKey &environment,
+    const SocialAccountKey &sender, std::string_view text, const OperationContext &context) {
+    using storage::social_aliases::directory_error;
+    if (runtime.is_nil() || event.is_nil() ||
+        !storage::social_aliases::valid_environment(environment) || context.task.is_nil() ||
+        context.session.is_nil() || text.empty() || text.size() > kMaxSocialMessageTextBytes ||
+        text.find('\0') != std::string_view::npos)
+        return directory_error(ErrorCode::InvalidArgument, "invalid received social message");
+    if (!storage::social_aliases::valid_account(sender))
+        return directory_error(ErrorCode::InvalidArgument, "invalid social account key");
+    if (context.cancelled())
+        return directory_error(ErrorCode::Cancelled, "social message admission cancelled");
+    if (context.expired(Timestamp::now()))
+        return directory_error(ErrorCode::DeadlineExceeded, "social message admission expired");
+    const auto accepted = events.append(
+        {.event_id = event,
+         .runtime_id = runtime,
+         .session_id = context.session,
+         .task_id = context.task,
+         .payload = {std::string(kSocialMessageTextEvent), std::string(text), EventClass::State}});
+    if (!accepted)
+        return accepted.error();
+    if (accepted.value().achieved < Durability::ProcessCrash)
+        return directory_error(ErrorCode::DataLoss, "received social message is not durable");
+    return index_message(environment, sender,
+                         {context.session, accepted.value().session_sequence, event}, events);
+}
+
 Result<storage::SocialMessageSource>
 storage::read_social_message_source(const IEventStore &events,
                                     const SocialMessageEvidence &source) {
-    constexpr std::size_t kMaxTextBytes = 4096;
     EventSliceQuery query;
     query.session_id = source.message.session;
     query.after_sequence = source.message.sequence - 1;
@@ -43,7 +71,7 @@ storage::read_social_message_source(const IEventStore &events,
     query.limit = 1;
     query.scan_limit = 1;
     // The conversation event wraps the original text in JSON, including escapes.
-    query.byte_limit = kMaxTextBytes * 6 + 1024;
+    query.byte_limit = kMaxSocialMessageTextBytes * 6 + 1024;
     auto page = events.read_slice(query);
     if (!page)
         return page.error();
@@ -69,7 +97,7 @@ storage::read_social_message_source(const IEventStore &events,
         return source_error(ErrorCode::UnsupportedCapability,
                             "social inference needs a message text event");
     }
-    if (text.size() > kMaxTextBytes)
+    if (text.size() > kMaxSocialMessageTextBytes)
         return source_error(ErrorCode::ResourceExhausted, "social message exceeds text budget");
     return SocialMessageSource{std::move(text), event.timestamp, event.timestamp_origin};
 }

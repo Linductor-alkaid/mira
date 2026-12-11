@@ -6,11 +6,13 @@
 #include <mira/social_identity.hpp>
 
 #include <chrono>
+#include <cstddef>
 #include <filesystem>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -22,6 +24,8 @@ namespace mira {
 
 class SqliteMemoryStore;
 class IModelProvider;
+
+inline constexpr std::size_t kMaxSocialMessageTextBytes = 4096;
 struct OperationContext;
 
 struct SocialObjectIdentity final {
@@ -201,6 +205,12 @@ class SqliteSocialDirectory final {
                                                               const SocialAccountKey &sender,
                                                               const SocialMessageLocator &,
                                                               const IEventStore &events);
+    // For a managed, authorized host turn without a native Mira message event.
+    // The host supplies the authenticated sender and an ID reserved for this message.
+    [[nodiscard]] Result<SocialMessageEvidence>
+    index_received_message(IEventStore &, RuntimeId, EventId, const SocialEnvironmentKey &,
+                           const SocialAccountKey &sender, std::string_view text,
+                           const OperationContext &);
     // Reads the projected evidence inside (after, through] for one session.
     [[nodiscard]] Result<SocialMessagePage>
     read_message_evidence(const SocialEnvironmentKey &, SessionId session, SessionSequence after,

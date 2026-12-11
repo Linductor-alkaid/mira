@@ -716,6 +716,19 @@ CLI 按发言来源绑定画像和发言归因，并为关系记录加上 `repor
 已知、可读取的版本，按生效时间筛选，再为每个来源选最新报告。空 `as_of` 使用当前时间。邻接和
 共同导师查询沿用当前视图。CLI 记忆时间标签采用紧凑格式，标示所报告状态的生效时间。
 
+### 外部普通对话的发言来源
+
+[DEC-280](../decisions/DEC-280-external-dialog-speaker-evidence.md) 提供
+`SqliteSocialDirectory::index_received_message`。适配器在已经授权的 Kairo 对话任务中传入当前记忆
+Session、Task、入口认证账号、消息事件 ID 和原文。正文大小上限为 `kMaxSocialMessageTextBytes`。
+接口先持久写入 `mira.social.message.received.v1`，再按该事件的完整性摘要归因。返回的 `message`
+定位可交给现有画像或关系候选 API。复用原始事件时，已有 Mira `UserMessageInjected` 证据的宿主
+使用 `index_message`。
+
+发言归因独立于模型记忆选择。相同入口账号在同一环境内沿用对象 ID，不同账号的同一性由宿主的
+可信绑定提供。宿主必须确保入站账号和作用域由已授权的入口确定。只在收到归因回执后使用该证据
+提交社交主张。
+
 ### 从已索引消息推断有向关系
 
 入站宿主可在配对目录中索引消息后，从 `mira/social_relationship_inference.hpp` 调用

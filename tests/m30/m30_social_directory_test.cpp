@@ -1,6 +1,7 @@
 #include "support/m36_support.hpp"
 #include "support/test.hpp"
 
+#include <mira/social_mention_inference.hpp>
 #include <mira/sqlite_social_directory.hpp>
 
 namespace {
@@ -366,6 +367,62 @@ int messages_keep_scoped_speaker_evidence() {
     MIRA_CHECK(directory->index_message(environment, fresh, fourth.value(), reopened));
     return 0;
 }
+int received_dialog_is_indexed_before_memory_selection() {
+    MemoryAgentFixture fixture;
+    const SocialEnvironmentKey room{fixture.principal.tenant_id, Id128::generate()};
+    const SocialAccountKey sender{"host-local", Id128::generate()};
+    const SocialAccountKey other{"host-local", Id128::generate()};
+    auto opened =
+        SqliteSocialDirectory::open(fixture.executor, {.path = fixture.root / "received.db"});
+    MIRA_CHECK(opened);
+    auto directory = std::move(opened).value();
+    auto context = make_control_context();
+    context.session = SessionId::generate();
+    context.task = TaskId::generate();
+    const auto event = EventId::generate();
+    const auto admit = [&](const OperationContext &turn, EventId source,
+                           const SocialAccountKey &account, std::string_view text) {
+        return fixture.executor
+            .submit_auto([&] {
+                return directory->index_received_message(*fixture.events, fixture.runtime, source,
+                                                         room, account, text, turn);
+            })
+            .get();
+    };
+    const auto first = admit(context, event, sender, "The lab opened at 9.");
+    MIRA_CHECK(first && first.value().message.event == event &&
+               first.value().source == "host-local");
+    EventSliceQuery query;
+    query.session_id = context.session;
+    const auto proof = fixture.events->read_slice(query);
+    MIRA_CHECK(proof && proof.value().events.size() == 1);
+    const auto &source = proof.value().events.front();
+    MIRA_CHECK(source.task_id == context.task && source.event_id == event &&
+               source.integrity == first.value().event_integrity &&
+               source.payload.type == kSocialMessageTextEvent &&
+               source.payload.data == "The lab opened at 9.");
+    MIRA_CHECK(admit(context, event, sender, "The lab opened at 9.").value() == first.value());
+    MIRA_CHECK(!admit(context, event, other, "The lab opened at 9."));
+
+    context.session = SessionId::generate();
+    context.task = TaskId::generate();
+    const auto second = admit(context, EventId::generate(), sender, "I prefer German.");
+    MIRA_CHECK(second && second.value().speaker == first.value().speaker);
+    const auto third = admit(context, EventId::generate(), other, "Good morning.");
+    MIRA_CHECK(third && third.value().speaker != first.value().speaker);
+    const auto page =
+        directory->read_message_evidence(room, context.session, 0, third.value().message.sequence);
+    MIRA_CHECK(page && page.value().evidence == std::vector({second.value(), third.value()}));
+    const auto cancelled_event = EventId::generate();
+    context.cancellation_requested = [] { return true; };
+    const auto cancelled = admit(context, cancelled_event, sender, "Cancelled turn.");
+    MIRA_CHECK(!cancelled && cancelled.error().code == ErrorCode::Cancelled);
+    query.session_id = context.session;
+    const auto unchanged = fixture.events->read_slice(query);
+    MIRA_CHECK(unchanged && unchanged.value().events.size() == 2);
+    return 0;
+}
+
 } // namespace
 
 int main() {
@@ -375,5 +432,7 @@ int main() {
         return result;
     if (const auto result = source_accounts_survive_reopen_and_respect_erasure(); result != 0)
         return result;
-    return messages_keep_scoped_speaker_evidence();
+    if (const auto result = messages_keep_scoped_speaker_evidence(); result != 0)
+        return result;
+    return received_dialog_is_indexed_before_memory_selection();
 }

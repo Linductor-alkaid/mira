@@ -760,6 +760,28 @@ Mirage `f83a647` 及本机宿主快照的隔离 Linux Release 服务使用同用
 模型回答 `Chinese`。Mirage Maintainers 负责合并宿主补丁及更新依赖锁。正式构建的原生界面、
 实际设备任务和其他消息入口待验收。
 
+<a id="mirage-dialog-speaker-evidence"></a>
+
+### 2026-12-11 Mirage 普通对话的发言归因
+
+| 事件来源与触发 | 执行入口和数据流 | 消费方和可观察结果 |
+| --- | --- | --- |
+| 同用户 Unix socket 收到 `session.chat` 普通对话并接纳轮次 | 现有 Kairo driver 在请求模型前按当前记忆 Session 和入口账号调用 `index_received_message` | Event Store 保存原文事件，Social Directory 保存发言者、来源和事件完整性摘要。同一账号在不同会话沿用对象 ID |
+| 普通对话完成且 Mira 选择保留偏好 | 结算将当轮已有消息定位交给 `record_self_reported_message_attributes` 或 `record_inferred_message_attributes` | 画像引用模型调用前已登记的原文。Mira 跳过偏好保留的普通轮次仍有发言证据 |
+| 服务重启后同一账号开启新会话 | 读取原账号画像，经 Gateway 准入至普通对话请求，新消息继续独立登记 | 模型可以回答画像中的语言偏好，新旧会话的发言者对象一致 |
+
+Linux Debug 社交记忆与 CLI 进程测试通过 6/6。Mirage `f83a647` 加现有 M30 宿主补丁的隔离 Linux
+Release 服务通过 `runtime_service_test` 和环境夹具 3/3。回环 HTTP 在请求到达时核对原文事件已落盘，
+在服务关闭后核对 SQLite 对象和事件摘要。普通发言的模型决定为 `skip`，仍产生一条归因证据。偏好
+断言复用当轮唯一的消息事件，新会话在重启后读取原画像。复现脚本和增量补丁见本机
+`.zcode/plans/m30-mirage-episode/`。Mira Maintainers 与 Mirage 集成者负责将补丁合入产品分支并
+更新依赖锁。产品通道的关系主张写入、按需关系召回和多账号身份由 M30-36 续验。
+
+HTTPS `gpt-6.1-sol` 联验用两个普通对话验证同一发言者对象和原文证据。模型为偏好自述选择保留，
+记录引用原消息事件。隔离服务重启后，模型在新会话从已有画像回答德语，SQLite 保留同一发言者对象。
+首次联验的等待窗口使测试提前关闭服务，延长等待后完成联验。日志见
+`/tmp/mira-m30-speaker-live-final.log`。
+
 <a id="mirage-natural-preferences"></a>
 
 ### 2026-12-09 Mirage 从普通对话记住自然表达的偏好

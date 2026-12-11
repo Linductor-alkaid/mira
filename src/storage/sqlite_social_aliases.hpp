@@ -16,6 +16,18 @@ inline Error directory_error(ErrorCode code, std::string message) {
     return store_error(code, "mira.social_directory", 0, std::move(message));
 }
 
+inline bool valid_environment(const SocialEnvironmentKey &environment) {
+    return !environment.tenant.is_nil() && !environment.environment.is_nil();
+}
+
+inline bool valid_account(const SocialAccountKey &account) {
+    return !account.account.is_nil() && !account.source.empty() && account.source.size() <= 64 &&
+           std::ranges::all_of(account.source, [](char byte) {
+               return (byte >= 'a' && byte <= 'z') || (byte >= '0' && byte <= '9') || byte == '.' ||
+                      byte == '-' || byte == '_';
+           });
+}
+
 inline bool bind_text(Statement &statement, int index, const std::string &value) {
     return sqlite3_bind_text(statement.get(), index, value.data(), static_cast<int>(value.size()),
                              transient_copy()) == SQLITE_OK;

@@ -153,6 +153,11 @@ M30-36 的 CLI 路径允许 Mira 从本轮发言选留一条关系报告。宿�
 [DEC-278](../decisions/DEC-278-cli-social-relationship-reporters.md)、
 [DEC-279](../decisions/DEC-279-cli-social-relationship-effective-dates.md)。
 
+外部普通对话沿用宿主授予的入站账号和轮次身份。已接纳消息可在请求模型前独立归因。
+没有 Mira 原生输入事件时，宿主登记原文事件并取得定位。模型选择保留画像或关系时复用该来源。
+Mirage 的同用户 IPC 路径使用本地账号绑定和实际生效的记忆 Session。
+见 [DEC-280](../decisions/DEC-280-external-dialog-speaker-evidence.md)。
+
 M30-41 从同一会话证据读取当前发言者，并将显式账号提及、早期引用消息和正文别名
 分别关联到证据或候选。别名保留同名歧义，已擦除的引用失效。见
 [参与者解析 API](../api/durable-memory-host.md#解析当前发言者和引用对象)。
