@@ -1,5 +1,15 @@
 # Mira 实施总计划
 
+> 状态：In Progress
+> 负责人：Mira Maintainers
+> 更新日期：2026-12-14
+
+2026-12-14：M30 受管会话与记忆增量已合入 `master`（`5a89480`），其余验收沿用
+[M30 矩阵](m30-memory-acceptance.md)。[DEC-288](../decisions/DEC-288-task-execution-strategy.md)
+由 [M37-11](m37-independent-agent-and-delegation.md) 落实按步骤选路。
+[DEC-289](../decisions/DEC-289-incremental-workflow-learning.md) 由
+[M38](m38-incremental-workflow-learning.md) 落实增量学习、指导、验证和复用。
+
 2026-12-11：[Mira 重复实现复审与接线收束](maintenance-2026-12-mira-consolidation.md)
 记录仓内重复实现、宿主入口迁移候选及回归证据。
 
@@ -164,9 +174,7 @@ ASAN 定向连续五轮通过；远端 CI 验收证据入口见同一维护计�
 与全仓格式门禁通过；原 M29 工作分支保留。历史 151/152 项结果不用于替代新基线，
 最终跨平台 CI 以关联 PR 的 Checks 为准，全部通过后才合并。
 
-> 状态：In Progress
-> 负责人：Mira Maintainers
-> 更新日期：2026-11-09（M36 记忆代理接线开发与 M34/M35 本地交付，见对应计划。）
+> 此前 2026-11-09（M36 记忆代理接线开发与 M34/M35 本地交付，见对应计划。）
 > 此前 2026-11-07（HTTP 流式连接策略本地交付完成：Debug 41/41、ASAN+UBSAN 3/3、TSAN 1/1，
 > 详见 [连接策略维护计划](maintenance-2026-11-http-stream-connection-policy.md)。）
 > 此前 2026-11-06（2026-11 维护轮收口关闭：13 项工作项与 RW-G1–G6 完成，
@@ -542,7 +550,8 @@ M5/M6 的交付项（本地 OCR/检测/任务 ONNX 感知、连续轨迹与摇�
 | [M31](m31-capacity-admission-and-archival-recovery.md) | 容量准入、自动归档与可恢复清理（[DEC-069](../decisions/DEC-069-bounded-capacity-and-forgetting-lifecycle.md)：分层容量预算与主体份额、四层遗忘与冻结淘汰序、保护集合、会话退出生命周期与归档资格、跨存储可证明回收、周期清扫宿主、部署档位数值冻结；[Issue #111](https://github.com/Linductor-alkaid/mira/issues/111) §6） | M28 关闭（**已满足**）；M30 关闭（**未满足**）；DEC-069 数值档位冻结；[`EXE-20261028-001`](../executor_feedback/ledger.md) 临时边界确定 | 部署档位与有限容量契约的冻结锚点（非发布物） | Planned |
 | [M32](m32-attention-focus-and-safe-switch.md) | 注意力焦点与安全切换。按 Mira 当前状态统一排序已接委托和自主工作，来源保留用于审计。复用 DEC-071 的可中断性、五阶段切换、租约、检查点及失败回滚，排序与控制边界按 DEC-196 | M28/M29 机制已交付；M37-02/03 提供状态与决定回执供实验接线 | M33 主动接纳与安全切换前提 | Planned |
 | [M33](m33-autonomy-and-interruption-budget.md) | Mira 主动决定接纳和独立输出、接触范围、常驻授权、资源和接触节流、跨重启恢复义务及自主目标 | DEC-072 机制范围按 DEC-196 修订；生产联验依赖 M30 派发、M32 和 M37-02/03 | 主动社会行动的机制前提 | Planned |
-| [M37](m37-independent-agent-and-delegation.md) | 独立个体决策、委托及社交经济实验。[DEC-202](../decisions/DEC-202-outward-and-task-conversations.md) 冻结对外会话、任务会话、执行中接纳和按轮上下文调节 | M28/M29 基础可复用；状态与委托先于 M32/M33 实验接线；综合验收消费 M30～M33 | 隔离实验与参考宿主，后续按通道接入生产 | In Progress |
+| [M37](m37-independent-agent-and-delegation.md) | 独立个体决策、委托及社交经济实验。[DEC-202](../decisions/DEC-202-outward-and-task-conversations.md) 冻结对外会话与任务会话，按 DEC-288 逐步选择执行方式 | M28/M29 基础可复用；状态与委托先于 M32/M33 实验接线；综合验收消费 M30～M33 | 隔离实验与参考宿主，后续按通道接入生产 | In Progress |
+| [M38](m38-incremental-workflow-learning.md) | 从任务尝试增量更新学习草稿，跨重启接收指导、再探索、验证和发布 | M11～M14、M27；受管联验依赖 M37-08/09/11 | 离线参考宿主学习闭环 | Planned |
 
 ### 4.1 当前状态复核与后续入口（2026-09-09）
 
@@ -1594,7 +1603,7 @@ M4–M7 的范围、稳定工作项、Executor 路由、测试矩阵、风险、
 | [DEC-034](../decisions/DEC-034-minimal-eval-profile.md) | 离散动作与 Workflow 最小评估 Profile v1（四臂对照、17 case、跑前冻结口径与阈值） | Accepted（规范冻结；harness 实现归 `MNT-202609-29`） | 阶段 F 后续（`MNT-202609-28` 产出） |
 | [DEC-036](../decisions/DEC-036-consolidation-model-supply.md) | 语义固化与 Working Context 的模型供给口径（可用源模型，不要求专用小模型；部分修订 DEC-032/DEC-035） | Accepted | M17–M20（历史证据保留，不追溯改写） |
 | [DEC-037](../decisions/DEC-037-temporal-policy.md) | Temporal Policy——高频条件策略的经验固化方向（Issue #50；统一 Policy 抽象，Stage T1–T6） | Accepted（方向；Stage T1 已由 [M26](m26-temporal-policy-stage-t1.md) 交付关闭（PR #70，`Completed`）；T2/T3/T6 受 DEC-011 门禁） | M26（Stage T1）；T2–T6 逐阶段另行立项 |
-| [DEC-038](../decisions/DEC-038-unified-behavior-trace.md) | 统一 Behavior Trace——执行轨迹的三层语义投影（Issue #55/#56；L0 事件/L1 语义行为/L2 narrative，承接 DEC-026 §4 轨迹抽取非目标） | Accepted（方向；实现未开始） | 首阶段另行立项（词表对齐前置已由 [DEC-046](../decisions/DEC-046-entity-vocabulary-alignment.md) 与 [M27](m27-world-state-projection-core.md) 冻结；L1/L2 schema 随其里程碑冻结） |
+| [DEC-038](../decisions/DEC-038-unified-behavior-trace.md) | 统一 Behavior Trace——执行轨迹的三层语义投影（Issue #55/#56；L0 事件/L1 语义行为/L2 narrative，承接 DEC-026 §4 轨迹抽取非目标） | Accepted（方向；实现未开始） | M38 先消费学习所需的 L1 子集，完整 L1/L2 另行立项。词表沿用 [DEC-046](../decisions/DEC-046-entity-vocabulary-alignment.md) |
 | [DEC-039](../decisions/DEC-039-mcp-tool-module-admission.md) | MCP 工具模组准入——部署时注册的外部 Tool 来源（Issue #56；部分修订 DEC-009 备选方案第 5 条） | Accepted（方向；实现未开始） | M7 重定义已由 [DEC-042](../decisions/DEC-042-m7-scope-redefinition.md) 完成；实现随 M7 的 MCP 阶段（TM0–TM2 之后）立项 |
 | [DEC-040](../decisions/DEC-040-tool-reference-and-skill-layer.md) | Tool 稳定引用、兼容状态与 Skill 层级（Issue #55/#56；引用钉住/跟随、`Runnable/Degraded/Invalid` 投影、Skill=暴露为 Tool 的 Workflow） | Accepted（方向；首阶段 TR0 稳定引用与兼容投影已由 [M7](m7-tools-evaluation-platform-v1.md) TR0 交付关闭（引用语法 v1 随该阶段冻结）；TR1 Skill 生命周期随后续阶段立项） | M7 模组体系落地后随其后阶段另行立项（[DEC-042](../decisions/DEC-042-m7-scope-redefinition.md)） |
 | [DEC-041](../decisions/DEC-041-session-world-state-projection.md) | 会话 World State 投影——Runtime 当前环境认知的共享表示（Issue #55；纯函数更新、事件确定性重建、消费者只读） | Accepted（方向；首阶段已由 [M27](m27-world-state-projection-core.md) 立项并跑前冻结（词表前置 [DEC-046](../decisions/DEC-046-entity-vocabulary-alignment.md)）并已交付关闭（`Completed`，[PR #71](https://github.com/Linductor-alkaid/mira/pull/71)）） | M27（首阶段）；消费接线与 Runtime/Session 集成逐阶段另行立项 |
@@ -1605,6 +1614,8 @@ M4–M7 的范围、稳定工作项、Executor 路由、测试矩阵、风险、
 | [DEC-046](../decisions/DEC-046-entity-vocabulary-alignment.md) | 跨投影实体词表对齐——ElementRef / App Model state_id / toolref / L0 事件引用的共享词表 v1（DEC-038/DEC-041 共同立项前置；四组既有契约实体集为基线，Memory `subject_id` 与 T1 `entity_key` 以映射规则登记；词表唯一承载 [实体词表设计](../design/entity_vocabulary_design.md)） | Accepted | M27 |
 | [DEC-047](../decisions/DEC-047-conversational-loop-and-canonical-tool-parts.md) | 无观察对话循环与规范工具回填契约（Issue #73 / MIRA-20261004-001；`ToolCallPart`/`ToolResultPart` + `make_tool_*_item` 进 `ModelRequest.input`、两 dialect 原生线格式、`parse_decision` Text 模式工具提案语义、公开 `ConversationLoop` 文本回答终态；AgentLoop 设备闭环语义不变） | Accepted | [维护轮 2026-10](maintenance-2026-10-mirage-feedback-round2.md) |
 | [DEC-048](../decisions/DEC-048-kairo-0.6.0-migration.md) | 随附并发库升级 kairo v0.6.0（上游 Executor 更名 + 兼容层清理窗口；submodule `third_party/kairo`、全树 `kairo::`/`<kairo/...>` 迁移、6 处 API 适配；吸收 0.5.2/0.5.3 评审修复；Scheduling Runtime 暂不接入；EXE-20260922-001 不随升级关闭） | Accepted | [维护轮 2026-10（kairo 迁移）](maintenance-2026-10-kairo-migration.md) |
+| [DEC-288](../decisions/DEC-288-task-execution-strategy.md) | 对外会话调度任务，任务会话按步骤选择执行方式 | Accepted | M37-08/09/11 |
+| [DEC-289](../decisions/DEC-289-incremental-workflow-learning.md) | 从每次尝试增量学习 Workflow | Accepted | M38 |
 
 “Accepted”表示架构方向已生效，不表示对应实现工作项已经完成。具体实现仍由里程碑复选框和
 验证记录证明。DEC-006 与 DEC-009 的架构方向保留；其落地里程碑（M5、M7）分别被 DEC-011

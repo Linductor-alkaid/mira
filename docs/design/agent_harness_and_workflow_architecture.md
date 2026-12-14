@@ -1,8 +1,8 @@
 # Mira Agent Harness 与 Workflow 架构设计
 
 > 状态：Active（阶段 A–F 实现已交付；Agent 恢复编排已随 M14 交付；Android 设备验收待补）
-> 版本：0.3
-> 更新日期：2026-09-12
+> 版本：0.4
+> 更新日期：2026-12-14
 > 负责人：Mira Maintainers  
 > 决策依据：[DEC-014](../decisions/DEC-014-agent-harness-workflow-dual-plane.md)  
 > 适用范围：Mira 长期产品定位、Agent Harness 与 Workflow 系统分解、后续里程碑重定义
@@ -49,7 +49,9 @@ Workflow，并通过 App Model、UI Navigation Graph 与 Persistent Memory 建�
    Workflow；已知任务优先通过 Workflow Runtime 确定性执行；Workflow 可脱离模型独立
    运行，异常时回到 Agent。
 
-两条路径不是替代关系：
+按 [DEC-288](../decisions/DEC-288-task-execution-strategy.md)，对外会话调度独立任务。
+[任务会话](outward-and-task-conversations.md)按步骤选择执行方式，已知流程和环境探索可在同一
+任务内交替使用。`ConversationLoop` 的答复终态和 `AgentLoop` 的环境核验分别保留。
 
 > Agent Harness 负责系统控制、理解、规划、交互与修复；Workflow Runtime 负责高频、
 > 稳定、低成本执行。
@@ -96,8 +98,8 @@ Workflow Run
 1. **Agent Harness 永远存在。** Workflow 不是 Agent 的替代品；Agent 是控制平面。
 2. **Workflow 是可独立执行的程序。** 已知任务可以 `User -> Workflow -> Runtime` 完成，
    不依赖模型调用。
-3. **Agent 与 Workflow 可以任意切换。** `Agent ↔ Workflow Runtime` 的切换
-   （含失败恢复、决策点交接、串联编排）是 Harness 原生能力。
+3. **任务会话按步骤交接。** 在策略允许的安全边界收敛原动作，核对未决结果，
+   释放租约后再准入新的执行方式。
 4. **用户可以随时介入。** `pause / modify / resume / cancel` 均可通过 Conversation 驱动。
 5. **GUI 导航与任务逻辑解耦。** Workflow 表达 What；App Model 表达 Where/How to
    navigate；Runtime 表达 How to execute。
@@ -746,31 +748,28 @@ mira-platform-*      screenshot / input / app_control / accessibility           
 
 ## 14. 长期学习闭环
 
+[DEC-289](../decisions/DEC-289-incremental-workflow-learning.md) 将学习起点提前到首次尝试。
+以下是 [M38](../plans/m38-incremental-workflow-learning.md) 的目标，既有成功编译契约继续生效。
+
 ```mermaid
 flowchart TD
-    U[User / New Goal] --> A[Agent Harness]
-    A --> E[Explore / Plan]
-    E --> S[Task Success]
-
-    S --> C[Compile Workflow]
-    C --> L[Workflow / Skill Library]
-
-    E --> AM[Update App Model]
-
-    L --> R[Runtime Execution]
-    R --> D{Result}
-    D -->|Success| CONF[Increase Confidence]
-    CONF --> L
-    D -->|Failure| AR[Agent Recovery]
-    AR --> FIX[Repair]
-    FIX --> VAL[Validate]
-    VAL --> L
-    AR --> AM
+    U[对外会话或自主目标] --> T[接纳任务并选择下一步]
+    T --> E[环境探索或流程执行]
+    E --> V[记录尝试和核验结果]
+    V --> D[增量更新学习草稿]
+    V --> AM[提取可核验的环境转换]
+    H[人工建议] --> D
+    D -->|待探索且获准| T
+    D -->|证据不足或未决| W[保留进度并等待]
+    W -->|补充证据或指导| D
+    D -->|独立目标有真实成功轨迹| C[编译候选并验证]
+    C -->|通过发布门禁| L[版本库]
+    C -->|失败保留原版| D
+    L -->|后续任务复用| T
 ```
 
-Mira 的长期成长体现在 Workflow Library、App Model、Skill Library、User Model、
-Environment Model、Recovery Pattern 与执行经验的持续积累，而不是必须通过神经网络训练
-获得。学习闭环中的每次资产变更都受 `W-03`/`W-04` 约束（版本化、验证后入库）。
+学习草稿可跨任务修订。任务取消或终结后，继续探索需要新接纳。已发布资产仍受 `W-03`、
+`W-04` 约束。详见[增量学习设计](incremental-workflow-learning.md)。
 
 ## 15. 与既有决策和规则的一致性
 

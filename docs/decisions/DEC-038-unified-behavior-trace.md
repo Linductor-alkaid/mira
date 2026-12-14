@@ -2,6 +2,7 @@
 
 > 状态：Accepted（方向冻结；实现未开始）
 > 日期：2026-09-15
+> 2026-12-14 按 [DEC-289](DEC-289-incremental-workflow-learning.md) 修订第 3 条，扩展失败和中间轨迹的用途。
 > 决策人：Mira Maintainers
 > 需求来源：[Issue #56](https://github.com/Linductor-alkaid/mira/issues/56)（Agent 行为轨迹
 > → Workflow 编译）、[Issue #55](https://github.com/Linductor-alkaid/mira/issues/55)
@@ -62,9 +63,9 @@ behavior narrative，使下游（judge、context、蒸馏）在行为语义层�
      是 `UntrustedExternalData`（RULE-09），不进入事实闭集、不构成权限与授权依据、
      不得绕过既有校验管线直接驱动执行。
 3. **与 Workflow 编译的衔接（承接 DEC-026 §4 非目标）**：从 L1 抽取 Agent 工具调用
-   轨迹的编排产出 DEC-025 `WorkflowTrajectory`（宿主构造路径的同型契约），不引入
-   第二套轨迹契约；抽取产物是**草稿**，唯一入库路径仍是 `publish_validated` 门禁
-   （W-04）。失败与中间态轨迹不进入编译输入，作为失败分析数据存在。
+   轨迹时，只有符合 DEC-025 的真实成功执行才能生成 `WorkflowTrajectory`。失败与中间态
+   轨迹用于失败分析、增量更新学习草稿和指导下一次探索。草稿保留已核验的局部成功，
+   不直接作为编译输入。编译所得候选定义仍须通过 `publish_validated` 门禁（W-04）。
 4. **与 Context 的衔接**：L2 narrative 是 DEC-032 分层上下文与 DEC-035 Working
    Context 的候选输入源；消费方式（触发、预算、水位）随首阶段里程碑冻结。Working
    Context 快照 schema 只做加法扩展（DEC-035 schema 1.1 先例）。
@@ -143,7 +144,6 @@ behavior narrative，使下游（judge、context、蒸馏）在行为语义层�
   [DEC-041](DEC-041-session-world-state-projection.md)
 - [Agent Harness 与 Workflow 架构设计](../design/agent_harness_and_workflow_architecture.md)
   （W-01/W-03/W-04/W-07/W-08、`RULE-07`/`RULE-09`）
-- 专项设计随首阶段立项交付（本决策只冻结方向与边界；共同词表前置已交付：
-  [DEC-046](DEC-046-entity-vocabulary-alignment.md) 与
-  [实体词表设计](../design/entity_vocabulary_design.md)，2026-09-28——本决策
-  首阶段里程碑尚未立项）。
+- [M38](../plans/m38-incremental-workflow-learning.md) 先消费学习所需的 L1 子集，复用
+  [DEC-046](DEC-046-entity-vocabulary-alignment.md) 的[实体词表](../design/entity_vocabulary_design.md)。
+  完整 L1/L2 与 Context 接线仍单独立项。

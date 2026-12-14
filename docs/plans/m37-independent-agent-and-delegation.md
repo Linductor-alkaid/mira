@@ -3,8 +3,9 @@
 > 状态：In Progress（已冻结目标与迁移顺序；各项完成以证据为准）
 > 负责人：Mira Maintainers；生产接线及通道验收由各宿主集成者共同负责
 > 所属计划：[Mira 实施总计划](mira-implementation-plan.md)
-> 依据：[DEC-196](../decisions/DEC-196-agent-owned-decisions-and-social-participation.md)、[DEC-195](../decisions/DEC-195-autonomous-memory-and-data-erasure.md)、[DEC-202](../decisions/DEC-202-outward-and-task-conversations.md)
-> 更新日期：2026-12-01
+> 依据：[DEC-196](../decisions/DEC-196-agent-owned-decisions-and-social-participation.md)、[DEC-195](../decisions/DEC-195-autonomous-memory-and-data-erasure.md)、[DEC-202](../decisions/DEC-202-outward-and-task-conversations.md)、
+> [DEC-288](../decisions/DEC-288-task-execution-strategy.md)
+> 更新日期：2026-12-14
 > 发布边界：先交付可重复的隔离实验和宿主参考接线，再逐项验收生产通道
 
 ## 1. 实验与交付顺序
@@ -60,6 +61,11 @@ Mira 是实验中的行动主体。外部参与者提供消息、约定、环境
       WorkflowRuntime 记录，验收依赖推进、核验完成、重规划与恢复，并让 Mira 查询当前版本及证据。
 - [ ] `M37-10` 实现对外会话逐轮上下文选择及遗忘。联合近期相关交谈、任务状态、六类记忆和当前授权，
       按模型总窗口 20%～50% 的常见目标控制输入占用。验收主题切换、回到旧主题、撤权、供给器续接与超额诊断。
+- [ ] `M37-11` 按 [DEC-288](../decisions/DEC-288-task-execution-strategy.md) 接通任务步骤的执行选择。
+      依赖 M37-08/09 的接纳回执与版本化进度。按[会话验收矩阵](../design/outward-and-task-conversations.md#5-实现验收)
+      验证完整匹配、局部复用、环境探索和工具调用。执行中可对话，切换时保持逻辑任务与原 Run
+      的关联。覆盖策略拒绝、超时、重启对账、接管及迟到结果。向 [M38](m38-incremental-workflow-learning.md)
+      提供有来源的尝试记录，选路本身不依赖学习系统先交付。
 
 ## 4. 风险、依赖与验证记录
 
@@ -196,3 +202,9 @@ ctest --test-dir build/debug -j 6 --output-on-failure \
 全量回归 234/234。
 
 异步收件与通用持久唤醒仍按 M37-08 跟踪。Mira Maintainers 在测试模型与外部测试渠道可用后补跑联验。
+
+### DEC-288 步骤选路设计验证
+
+2026-12-14，确认任务接纳、步骤选路和切换时的动作租约边界。文档和静态检查通过，命令及结果见
+[M38 验证记录](m38-incremental-workflow-learning.md#验证记录)。M37-11 尚未实现。Mira Maintainers
+在 M37-08/09 接纳与进度契约就绪、步骤调度接通后执行[会话验收矩阵](../design/outward-and-task-conversations.md#5-实现验收)。

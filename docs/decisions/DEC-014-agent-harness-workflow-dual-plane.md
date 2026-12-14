@@ -7,6 +7,9 @@
 > 替代/被替代：无（作为 [DEC-011](DEC-011-demo-first-external-validation.md) 遗留的
 > 交付边界重定义问题提供方向输入）
 
+> 2026-12-14 修订第 3、6 条，详见 [DEC-288](DEC-288-task-execution-strategy.md) 和
+> [DEC-289](DEC-289-incremental-workflow-learning.md)。
+
 ## 背景与问题
 
 M0–M4 已交付平台无关 Agent Core 与可中断的 `Observe -> Reason -> Plan -> Act -> Verify`
@@ -28,7 +31,8 @@ demo 仓库的验证证据重新定义。
    用户介入、恢复），新增 Workflow-native 路径（成功经验固化为可参数化、可独立执行的
    Workflow，已知任务优先确定性执行）。
 3. **控制平面/数据平面**：Agent Harness 是常驻系统控制平面，不是只在 Workflow 失败时
-   出现的临时兜底；Workflow Runtime 是执行数据平面；任务可在两者之间任意切换。
+   出现的临时兜底；Workflow Runtime 是执行数据平面；任务会话在安全边界按步骤选择执行方式，
+   切换须遵守策略、权限和动作租约。
 4. **Workflow 是一等公民**：版本化、可编辑、可参数化、可脱离模型独立执行，支持执行
    策略（Strict / Recoverable / AgentAssisted / Interactive / DryRun）与人工介入；
    用户可通过 Conversation 完成 pause / 修改参数 / skip / resume / cancel 与默认值固化。
@@ -37,7 +41,8 @@ demo 仓库的验证证据重新定义。
    状态与任务交给 Agent。
 6. **Memory 分层**：按环境模型 / 用户模型 / 程序性记忆 / 情景记忆组织（演进自 M4 的
    MemoryScope/MemoryKind，不推翻既有契约）；Agent 成功经验尽可能沉淀为 Workflow、
-   Skill、App Model、Recovery Pattern 等长期资产。
+   Skill、App Model、Recovery Pattern 等长期资产。未完成和失败的尝试也按步更新学习草稿，
+   在验证、编译和发布之前保持与执行库隔离。
 7. **资产与不变量**：新增 `W-01` 至 `W-08` 架构不变量（见设计文档第 4 节）；其中
    EventStore 仍是唯一事实源，App Model 与 Workflow 索引是可重建投影；模型输出不得
    直接成为 Workflow 变更，入库前必须验证。

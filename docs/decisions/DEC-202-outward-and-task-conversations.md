@@ -25,6 +25,9 @@
    记忆证据。通常以所用模型总上下文窗口的 20%～50% 为输入占用目标，短请求按需取用。
    失去相关性的内容从请求中退出。数据库留存和可再召回性仍按 M30/M31 与
    [DEC-195](DEC-195-autonomous-memory-and-data-erasure.md) 管理，物理容量由 Layer 0 校验。
+5. 2026-12-14 按 [DEC-288](DEC-288-task-execution-strategy.md) 补充。对外会话提交工作并取得
+   回执后可继续交谈。任务会话按步骤调度适用的 Workflow、环境探索、推理或工具。用户可
+   针对指定草稿提供指导，按 [DEC-289](DEC-289-incremental-workflow-learning.md) 处理。
 
 ## 参考与代价
 

@@ -1,8 +1,8 @@
 # Workflow Runtime 设计
 
 > 状态：Active（阶段 F 实施规范；契约层随 M8、执行层随 M9、介入与策略随 M10、编译与归纳随 M11、导航随 M12 交付，接口以代码与 API 手册为准）
-> 版本：0.8
-> 更新日期：2026-11-06（DEC-086：只读离线宿主；M14 recovery 契约不变）
+> 版本：0.9
+> 更新日期：2026-12-14（任务交接与学习草稿边界）
 > 负责人：Mira Maintainers
 > 决策依据：[DEC-014](../decisions/DEC-014-agent-harness-workflow-dual-plane.md)、
 > [DEC-019](../decisions/DEC-019-workflow-ir-contract.md)、
@@ -21,6 +21,11 @@
 > （阶段 D）、导航层（阶段 E）与学习层（阶段 F）
 
 ## 1. 文档目的与效力
+
+[DEC-288](../decisions/DEC-288-task-execution-strategy.md) 将环境探索的调度放在任务会话，
+Run 遵循原策略、载体 Task 和恢复出口。[DEC-289](../decisions/DEC-289-incremental-workflow-learning.md)
+的[学习草稿](incremental-workflow-learning.md)在本设计的编译器上游。失败和中间尝试可进入
+学习投影，不能直接交给 `compile_workflow` 或 `create_run`。下文阶段 D 的草稿指编译出的候选定义。
 
 本文是 Workflow 方向的专项设计，分解 IR / WorkflowRun / Workflow Runtime 三层，定义验证
 谓词与恢复钩子语义、事件 schema、错误分类、Executor 路由、取消与 shutdown 顺序和测试

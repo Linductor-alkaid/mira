@@ -1,8 +1,8 @@
 # Mira 公共术语表
 
 > 状态：Active
-> 版本：1.37
-> 更新日期：2026-11-25
+> 版本：1.38
+> 更新日期：2026-12-14
 > 适用范围：Mira 全部文档、代码命名、事件与日志、评审和协作沟通
 
 ## 1. 目的与效力
@@ -17,6 +17,10 @@
 ## 2. 运行时与生命周期
 
 权威来源：[核心公共契约与状态机设计](../design/core_contracts_and_state_machine.md)、[Runtime 设计](../design/mira_runtime_design.md)。
+
+**任务会话（Task Conversation）**：按 [DEC-288](../decisions/DEC-288-task-execution-strategy.md)
+管理一个任务的目标、版本化计划、步骤尝试与核验进度的逻辑上下文。可在安全边界切换执行方式。
+_Avoid_: 单次模型请求、对外会话、特定 Loop 实例。
 
 **投递不确定（Delivery Uncertain）**：输入汇抛异常时，无法证明该输入未入队；协调层
 封闭该任务进一步补投并交给宿主核对，不等于输入已读或已执行。权威来源：
@@ -473,8 +477,7 @@ _Avoid_: 语义相似（claim key 是词法的，不做推理）、statement 相
 同 claim）、主键/primary key（存储标识，不是语义身份）
 
 **行为轨迹（Behavior Trace）**:
-DEC-038 统一的任务执行事实轨迹平面，是 Working Context 等投影的
-唯一事实源。
+DEC-038 定义的原始事件与可重建的语义行为、叙事投影。EventStore 保持事实源地位。
 _Avoid_: 日志轨迹
 
 **World State（会话世界状态）**:
@@ -492,7 +495,7 @@ DEC-046 冻结的跨投影共享引用词表 v1：ElementRef 证据引用、App 
 _Avoid_: 各投影自定义引用形态（第二套词表）、永久实体 ID（ElementRef
 是证据非身份）
 
-## 7. Workflow 体系（M8–M14）
+## 7. Workflow 体系（M8–M14、M38）
 
 权威来源：[Workflow Runtime 设计](../design/workflow_runtime_design.md)、[Workflow 契约 API](../api/workflow-contracts.md)。
 
@@ -503,6 +506,10 @@ _Avoid_: 流程图、脚本
 **WorkflowRun（工作流运行）**:
 Workflow 的一次有状态执行实例，遵循冻结的转换表。
 _Avoid_: Task（Task 是 Runtime 语义，Run 是 Workflow 语义）
+
+**Workflow 学习草稿（Workflow Draft）**：按 [DEC-289](../decisions/DEC-289-incremental-workflow-learning.md)
+积累局部成功、失败、未决尝试和探索建议的版本化投影。可以跨任务修订，不具备执行资格。
+_Avoid_: 成功轨迹、编译所得候选定义、已发布 Workflow。
 
 **Task Induction（任务归纳）**:
 从成功轨迹归纳参数化 Workflow 的学习机制（DEC-026）。
