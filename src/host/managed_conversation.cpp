@@ -47,7 +47,7 @@ Id128 turn_identity(std::string_view source, Id128 agent, const PrincipalContext
 Result<ManagedTurnReceipt> read_delivery(const EventPage &page, OperationId id,
                                          const std::string &destination_digest) {
     const auto &events = page.events;
-    const auto invalid = failure(ErrorCode::DataLoss, "invalid managed conversation journal");
+    auto invalid = failure(ErrorCode::DataLoss, "invalid managed conversation journal");
     if (page.has_more || events.empty() || events.front().payload.type != kReserved)
         return invalid;
     if (events.front().payload.data != destination_digest)

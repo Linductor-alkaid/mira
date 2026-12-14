@@ -3,6 +3,7 @@
 #include <mira/json.hpp>
 
 #include <algorithm>
+#include <cstdint>
 #include <limits>
 
 namespace mira {
@@ -142,7 +143,8 @@ Result<AppendReceipt> append_verified_task_completion(IEventStore &events, Runti
     JsonValue::Object payload{
         {"tenant", completion.tenant.to_string()},
         {"user", completion.user.to_string()},
-        {"completed_at_ns", completion.completed_at.time_since_epoch().count()},
+        {"completed_at_ns",
+         static_cast<std::int64_t>(completion.completed_at.time_since_epoch().count())},
     };
     if (const auto &source = completion.dispatch_source)
         payload.emplace_back(

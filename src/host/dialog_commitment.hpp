@@ -4,6 +4,8 @@
 #include <mira/goal_commitment_recording.hpp>
 #include <mira/runtime.hpp>
 
+#include <cstdint>
+
 namespace mira::dialog_commitment {
 
 struct Selection final {
@@ -120,11 +122,11 @@ inline Result<std::optional<ContextItem>> recall_one_time(SqliteGoalStore &goals
         entries.context_times.push_back(
             {entries.text.size(),
              std::chrono::time_point_cast<std::chrono::nanoseconds>(definition.created_at)});
-        entries.text += to_json_string(JsonValue::Object{
-            {"commitment", definition.title},
-            {"due_unix_seconds",
-             std::chrono::duration_cast<std::chrono::seconds>(definition.due_at->time_since_epoch())
-                 .count()}});
+        const std::int64_t due_seconds =
+            std::chrono::duration_cast<std::chrono::seconds>(definition.due_at->time_since_epoch())
+                .count();
+        entries.text += to_json_string(
+            JsonValue::Object{{"commitment", definition.title}, {"due_unix_seconds", due_seconds}});
     }
     if (entries.context_times.empty())
         return std::optional<ContextItem>{};
@@ -159,12 +161,14 @@ inline Result<std::vector<ContextItem>> recall(SqliteGoalStore &goals, GoalOwner
         item.provenance.push_back(definition.source_event);
         JsonValue::Object fields{
             {"recurring_commitment", definition.title},
-            {"next_unix_ms",
-             plan.next_at ? JsonValue{plan.next_at->time_since_epoch().count()} : JsonValue{}}};
+            {"next_unix_ms", plan.next_at ? JsonValue{static_cast<std::int64_t>(
+                                                plan.next_at->time_since_epoch().count())}
+                                          : JsonValue{}}};
         if (definition.calendar) {
             const auto &rule = *definition.calendar;
             fields.emplace_back("time_zone", rule.time_zone);
-            fields.emplace_back("local_minute_of_day", rule.local_time_of_day.count());
+            fields.emplace_back("local_minute_of_day",
+                                static_cast<std::int64_t>(rule.local_time_of_day.count()));
             JsonValue::Array days;
             constexpr std::string_view names[]{"Monday", "Tuesday",  "Wednesday", "Thursday",
                                                "Friday", "Saturday", "Sunday"};
@@ -173,7 +177,8 @@ inline Result<std::vector<ContextItem>> recall(SqliteGoalStore &goals, GoalOwner
                     days.emplace_back(std::string(names[day]));
             fields.emplace_back("weekdays", std::move(days));
         } else {
-            fields.emplace_back("interval_ms", definition.interval.count());
+            fields.emplace_back("interval_ms",
+                                static_cast<std::int64_t>(definition.interval.count()));
         }
         entries.text += '\n';
         entries.text += to_json_string(JsonValue{std::move(fields)});

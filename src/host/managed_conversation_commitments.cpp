@@ -125,7 +125,7 @@ ManagedConversation::ManagedConversation(ManagedConversationServices services,
     : executor_(services.executor), runtime_(services.runtime), coordinator_(services.coordinator),
       gateway_(services.gateway), events_(std::move(services.events)),
       runtime_id_(services.runtime_id), agent_id_(services.agent_id),
-      model_profile_(std::move(services.model_profile)), channel_(std::move(channel)),
+      model_profile_(services.model_profile), channel_(std::move(channel)),
       history_index_(std::move(services.history_index)), social_(std::move(services.social)) {}
 
 ManagedConversation::~ManagedConversation() { (void)close(); }

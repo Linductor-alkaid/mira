@@ -1,7 +1,7 @@
 # M30 验收与验证记录
 
 > 状态：In Progress
-> 更新日期：2026-12-10
+> 更新日期：2026-12-14
 > 负责人：Mira Maintainers
 > 所属计划：[M30 长期记忆接入](m30-long-term-memory-integration.md)
 > 验收依据：[DEC-070](../decisions/DEC-070-long-term-memory-behavior-contract.md) 与
@@ -126,6 +126,32 @@ git diff --check
 | 真实模型的提取、巩固、召回质量及长会话稳定性 | Mira Maintainers、宿主集成者 | 固定端点、模型、测试语料与真实工作负载，提交可复跑的准确率、延迟及稳定性结果 |
 | 自动记忆生命周期与宿主擦除 | Mira Maintainers、宿主集成者 | M30-05 接通宿主独立控制路径并复跑实际对话与授权。M30-09 接通新世代后复跑来源回灌。M31 验收自动衰退、保留、归档、容量回收与擦除屏障 |
 | 生产宿主调度待续的结算 Record | Mira Maintainers、宿主集成者 | Linux 离线已验证进程内自动结算、周期续跑及强制终止恢复。M30-38 接入生产终态和六类事件触发后，用生产授权和存储拓扑复跑原终态水位、页回执、幂等、Executor 派发背压与擦除屏障 |
+
+### 2026-12-14 M30-07 分支 CI 修复与复验
+
+[8d304ec 的 CI](https://github.com/Linductor-alkaid/mira/actions/runs/49195210755) 有 6 项失败。
+修复 MSVC 的 `std::chrono::last` 遮蔽、NDK 的时间整数到 JSON 转换、Android 安装前缺少
+`mira_memory_host` 以及宿主 clang-tidy 诊断。CLI 测试按 UTF-8 读写事件文件。
+
+TSAN 报告的两组访问均由 `walIndexWriteHdr` 写入，与另一连接的 `walIndexTryHdr` 或
+`walTryBeginRead` 读取交错。随仓 SQLite 3.53.4 的 `sqlite3.c` 在 `tag-20200519-1`
+说明了双份头部、内存屏障和校验重试。仅在 `mira_m7_tool_runtime_skill_test` 的 TSAN
+构建中对该写函数登记 `race` 例外，保留双连接并发、重开、擦除和跨租户断言。该函数栈内
+的其他竞争也可能被遮蔽，升级 SQLite 或 TSAN 时由 Mira Maintainers 移除例外复测。
+
+`8d304ec` 加本次修复，Ubuntu 24.04 x86_64，GCC 13.3，离线测试结果如下。
+
+- `cmake --preset debug && cmake --build build/debug -j4 && ctest --test-dir build/debug -j4 --output-on-failure` 通过 234/234。
+- `cmake --preset tsan && cmake --build build/tsan --target mira_m7_tool_runtime_skill_test -j5` 后，
+  `setarch x86_64 -R env TSAN_OPTIONS=halt_on_error=1 ctest --test-dir build/tsan -R '^mira_m7_tool_runtime_skill_test$' --repeat until-fail:20 --output-on-failure` 通过 20/20。
+- NDK 26.3.11579264、API 24 按 [CI](../../.github/workflows/ci.yml) 的 Android 两个 Release
+  preset 构建、安装并通过 `RunAndroidConsumerLink.cmake`，不含设备运行。
+- `cmake --build build/debug --target format-check docs-check sbom-check platform-boundary-check architecture-check`
+  通过。clang-tidy 18.1.8 按 `-p build/debug` 检查 `src/host/*.cpp` 及其余改动的生产编译单元，修复后通过。
+- `python3 tools/notify_ci.py --pr <编号> HEAD` 等待同一提交的 push 和 PR 结果，终端及可用的
+  `notify-send` 各通知一次。模拟验证旧提交、其他 PR、排队、成功、失败、超时和 API 错误。
+  Windows/MSVC 和完整远端矩阵由 Mira Maintainers 在对应 PR 保存同一提交的运行链接，
+  不据本地结果关闭 M30-07。
 
 ### 2026-12-08 命令行宿主与真实模型首验
 

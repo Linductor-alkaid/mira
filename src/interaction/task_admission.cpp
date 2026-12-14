@@ -3,6 +3,7 @@
 #include <mira/json.hpp>
 
 #include <algorithm>
+#include <cstdint>
 
 namespace mira {
 namespace {
@@ -126,7 +127,8 @@ Result<TaskAdmissionReceipt> persist_admission(IEventStore &events, RuntimeId ru
              {"operation", operation.to_string()},
              {"session", admission.session.to_string()},
              {"task", admission.task.to_string()},
-             {"admitted_at_ns", admission.admitted_at.time_since_epoch().count()}}),
+             {"admitted_at_ns",
+              static_cast<std::int64_t>(admission.admitted_at.time_since_epoch().count())}}),
          EventClass::Critical},
         snapshot.control_sequence,
         Durability::ProcessCrash};

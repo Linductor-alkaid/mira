@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cstdint>
 #include <cstdio>
 #include <utility>
 
@@ -12,8 +13,8 @@ namespace mira {
 namespace {
 using namespace std::chrono;
 constexpr auto kCutoff = sys_days{year{2200} / January / 1};
-constexpr auto kMaxOffset = duration_cast<seconds>(kCutoff.time_since_epoch()).count();
-constexpr auto kMaxInterval = duration_cast<seconds>(days{365}).count();
+constexpr std::int64_t kMaxOffset = duration_cast<seconds>(kCutoff.time_since_epoch()).count();
+constexpr std::int64_t kMaxInterval = duration_cast<seconds>(days{365}).count();
 constexpr std::size_t kMaxQuoteBytes = 512;
 constexpr auto kSystem = "mira.goal-commitment.interpretation.system.v1";
 constexpr auto kInstructions =

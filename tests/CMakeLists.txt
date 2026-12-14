@@ -1038,6 +1038,9 @@ mira_add_m7_reference_test(mira_m7_tool_runtime_wiring_test m7/m7_tool_runtime_w
 mira_add_m7_reference_test(mira_m7_tool_runtime_skill_test m7/m7_tool_runtime_skill_test.cpp)
 target_sources(mira_m7_tool_runtime_skill_test PRIVATE m7/m7_tool_runtime_skill_report.cpp)
 target_link_libraries(mira_m7_tool_runtime_skill_test PRIVATE Mira::state_store)
+if(MIRA_ENABLE_TSAN)
+    target_sources(mira_m7_tool_runtime_skill_test PRIVATE m7/sqlite_wal_tsan.cpp)
+endif()
 
 if(TARGET mira_openssl_transport)
     add_executable(mira_m3_messages_probe m3/m3_messages_probe.cpp)

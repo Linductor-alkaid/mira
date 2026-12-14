@@ -302,7 +302,7 @@ def main(binary):
 
         def attribution(log, text, directory=data_root, reporter="local"):
             match = re.search(r'social-message event=([0-9a-f]{32}) speaker=([0-9a-f]{32})', log)
-            lines = (directory / 'events' / 'events.log').read_text().splitlines()
+            lines = (directory / 'events' / 'events.log').read_text(encoding='utf-8').splitlines()
             events = [json.loads(line[3:]) for line in lines if line.startswith('E2 ')]
             if match:
                 event, speaker = match.groups()
@@ -351,7 +351,7 @@ def main(binary):
                     db.execute('UPDATE conversation_segments SET document = ?, digest = ? WHERE rowid = ?',
                                (document, sha256(document.encode()).hexdigest(), rowid))
             log = old_index_root / 'events' / 'events.log'
-            lines = log.read_text().splitlines()
+            lines = log.read_text(encoding='utf-8').splitlines()
             speech_count = 0
             for index, line in enumerate(lines):
                 if not line.startswith('E2 '):
@@ -366,7 +366,7 @@ def main(binary):
                 event['record_digest'] = sha256(record.encode()).hexdigest()
                 lines[index] = 'E2 ' + json.dumps(event, ensure_ascii=False, separators=(',', ':'))
             assert speech_count == 1
-            log.write_text('\n'.join(lines) + '\n')
+            log.write_bytes(('\n'.join(lines) + '\n').encode('utf-8'))
             _, _, resumed = chat(old_index_root, 'What did you say about Juniper-421?\n')
             assert [item['content'] for item in resumed if item['role'] == 'assistant'] == [
                 expected_speech], resumed
@@ -735,7 +735,7 @@ def main(binary):
         effective_utc = {dated_start: '2024-08-31', dated_end: '2024-10-31',
                          corrected_end: '2024-09-30'}
         events_by_id = {event['event_id']: event for line in
-                        (dated_root / 'events' / 'events.log').read_text().splitlines()
+                        (dated_root / 'events' / 'events.log').read_text(encoding='utf-8').splitlines()
                         if line.startswith('E2 ') for event in [json.loads(line[3:])]}
         for text, effective, recorded, doc in stored_dates:
             boundary = datetime.fromisoformat(effective_utc[text] + 'T16:00:00+00:00')

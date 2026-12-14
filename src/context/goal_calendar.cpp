@@ -73,9 +73,9 @@ Result<std::optional<GoalTime>> next_goal_calendar_occurrence(const GoalCalendar
     // earlier UTC interpretation cannot fall outside the known rules.
     if (not_before < rule.valid_from + 2 * kOffsetLimit)
         return calendar_error("goal calendar needs two days of preceding offset coverage");
-    const auto last = floor<days>(rule.valid_until + kOffsetLimit);
+    const auto last_day = floor<days>(rule.valid_until + kOffsetLimit);
     std::optional<GoalTime> best;
-    for (auto date = floor<days>(not_before - kOffsetLimit); date <= last; date += days{1}) {
+    for (auto date = floor<days>(not_before - kOffsetLimit); date <= last_day; date += days{1}) {
         const GoalTime local = date + rule.local_time_of_day;
         if (best && local - kOffsetLimit >= *best)
             break;

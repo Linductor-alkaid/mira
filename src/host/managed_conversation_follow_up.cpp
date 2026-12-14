@@ -93,14 +93,14 @@ Result<bool> ManagedConversation::run_due_follow_up(const ConversationRoute &rou
     auto terminal = TaskState::Failed;
     bool ready_to_deliver = false;
     std::optional<Error> failure;
-    if (operation.cancelled()) {
+    const bool declined =
+        result && result.value().outcome == ConversationOutcome::Answered && !delivery;
+    if (operation.cancelled() || declined) {
         terminal = TaskState::Cancelled;
     } else if (!result) {
         failure = result.error();
     } else if (result.value().outcome != ConversationOutcome::Answered) {
         failure = dispatch_error(ErrorCode::Unavailable, result.value().safe_summary);
-    } else if (!delivery) {
-        terminal = TaskState::Cancelled;
     } else if (*delivery != result.value().answer || !result.value().settlement_receipt) {
         failure = dispatch_error(ErrorCode::DataLoss, "follow-up did not match its settled answer");
     } else if (operation.expired(Timestamp::now())) {
