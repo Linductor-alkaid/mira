@@ -171,6 +171,15 @@ CLI 按完整行匹配使用次数，兼容 CRLF。恢复探针按成功回调�
 通过 30/30，`mira_memory_chat_process_test` 在原始输出和模拟 CRLF 标准错误输出下均通过。
 Windows 实际结果由 Mira Maintainers 在 PR #133 随同一提交的完整矩阵保存。
 
+`5b84276` 的 [push](https://github.com/Linductor-alkaid/mira/actions/runs/49217691610)
+及 [PR](https://github.com/Linductor-alkaid/mira/actions/runs/49217695294) 仅 Windows Debug 的
+`mira_m30_settled_memory_recovery_poller_test` 失败。Linux Debug 临时将重开后的 Record 间隔
+调为 1 ms，第 2 次复现任务接纳核对遇到协调器繁忙。两条路径均以 `try_to_lock` 获取提交锁。
+测试在重开时先核对已完成的周期任务，再授权 Record，确认后者成功回调。保留调度零失败、
+零新提交和两次输入断言。按 1 ms 复测通过 50/50，恢复原 10 ms 后重建该目标，
+`setarch x86_64 -R ctest --test-dir build/debug -R '^mira_m30_settled_memory_recovery_poller_test$' --repeat until-fail:10 --output-on-failure`
+和同命令替换为 `build/tsan` 各通过 10/10。远端复验由 Mira Maintainers 在 PR #133 取证。
+
 ### 2026-12-08 命令行宿主与真实模型首验
 
 Linux Debug 新增 [`mira_memory_chat`](../api/durable-memory-host.md#运行命令行记忆宿主)，按

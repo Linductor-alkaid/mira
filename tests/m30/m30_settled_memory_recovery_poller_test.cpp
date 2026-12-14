@@ -139,7 +139,7 @@ int recovers_record_skill_world_and_commitments_on_one_host() {
     std::atomic<bool> world_allowed{false};
     std::atomic<bool> skill_written{false};
     std::optional<MemoryId> skill_record;
-    const SettledRecordRecoveryConfig record{
+    SettledRecordRecoveryConfig record{
         .owner = principal,
         .authorize = [&](const OperationContext &) { return std::optional{principal}; },
         .options = {.interval = 10ms}};
@@ -545,6 +545,19 @@ int recovers_record_skill_world_and_commitments_on_one_host() {
             page.value().recurring.empty())
             revisited = true;
     };
+    // Record and admission reconciliation both try-lock the coordinator. Give
+    // reconciliation the first turn on reopen, then verify Record resumes.
+    std::atomic<bool> resume_record{false};
+    std::atomic<bool> record_revisited{false};
+    record.authorize = [&](const OperationContext &) -> std::optional<PrincipalContext> {
+        if (!resume_record)
+            return std::nullopt;
+        return principal;
+    };
+    record.observe = [&](const SettledMemoryRecoveryReport &page) {
+        if (!page.scan_error)
+            record_revisited = true;
+    };
     auto recovery_dispatch = dispatch;
     recovery_dispatch.options = {.interval = 10ms, .recover_recurring_only = true};
     auto reopened =
@@ -554,10 +567,14 @@ int recovers_record_skill_world_and_commitments_on_one_host() {
                    return revisited.load() && state.dispatch->completed_occurrences == 1 &&
                           state.memory.additional_world.front().scans > 0;
                }));
+    resume_record = true;
+    MIRA_CHECK(wait_until(storage.executor, [&] { return record_revisited.load(); }));
     MIRA_CHECK(reopened.value()->close() && classifications == 1 && battery_processed == 1);
     const auto recovered = reopened.value()->status().dispatch;
-    MIRA_CHECK(recovered && recovered->submitted == 0 && recovered->failures == 0 &&
-               due_scan_attempts == 0 && simulator->executed_inputs().size() == 2);
+    if (recovered && recovered->last_error)
+        std::cerr << recovered->last_error->safe_message << '\n';
+    MIRA_CHECK(recovered && recovered->submitted == 0 && recovered->failures == 0);
+    MIRA_CHECK(due_scan_attempts == 0 && simulator->executed_inputs().size() == 2);
     const auto drained = goals->dispatch_owners(owner_query);
     MIRA_CHECK(drained && drained.value().owners.empty() && due_scan_attempts == 0);
     const auto resumed_goals = read_goals();
