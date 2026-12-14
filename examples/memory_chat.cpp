@@ -1,5 +1,4 @@
 #include "memory_chat_commitment.hpp"
-#include "memory_chat_dispatch.hpp"
 #include "memory_chat_history.hpp"
 #include "memory_chat_skill.hpp"
 #include "memory_chat_social.hpp"
@@ -11,6 +10,7 @@
 #include <mira/agent_persona.hpp>
 #include <mira/conversation_log.hpp>
 #include <mira/interaction_coordinator.hpp>
+#include <mira/managed_conversation.hpp>
 #include <mira/memory_agent.hpp>
 #include <mira/model_provider.hpp>
 #include <mira/social_profile.hpp>
@@ -840,71 +840,6 @@ void chat(kairo::Executor &executor, MiraRuntime &runtime, InteractionCoordinato
         throw std::runtime_error("provide one file inspection instruction on stdin");
 }
 
-void serve_commitments(kairo::Executor &executor, MiraRuntime &runtime,
-                       InteractionCoordinator &coordinator, ModelGateway &gateway,
-                       ModelProfileId profile, const PrincipalContext &principal,
-                       const std::shared_ptr<IEventStore> &events, RuntimeId runtime_id,
-                       SessionId session, const std::filesystem::path &root,
-                       const std::shared_ptr<ICheckpointStore> &checkpoints,
-                       const std::shared_ptr<IEnvironment> &environment) {
-    const GoalOwner owner{principal.tenant_id, principal.user_id};
-    auto goals = std::shared_ptr<SqliteGoalStore>{take(
-        SqliteGoalStore::open_authorized(executor, {.path = root / "goals.db"},
-                                         [owner](const GoalStoreAccess &access) {
-                                             return memory_chat_dispatch::allowed(access, owner);
-                                         }),
-        "open commitment store")};
-    CoordinatedGoalDispatchOptions options;
-    options.scan_timeout = 60s;
-    options.page_size = 1;
-    options.dispatch_recurring = true;
-    options.start_task = [&](std::string_view title, const OperationContext &operation) {
-        return memory_chat_dispatch::execute(runtime, gateway, profile, events, runtime_id, title,
-                                             operation);
-    };
-    const auto find_delivery = [events](const auto &, const GoalDispatchSubmission &submission,
-                                        const OperationContext &) {
-        return memory_chat_dispatch::find_delivery(*events, submission);
-    };
-    const auto verify_delivery = [](const auto &receipt, const EventEnvelope &event,
-                                    const OperationContext &) {
-        return memory_chat_dispatch::verify_delivery(receipt.key.operation, event);
-    };
-    options.find_completion_source = find_delivery;
-    options.verify_completion_source = verify_delivery;
-    options.find_occurrence_completion_source = find_delivery;
-    options.verify_occurrence_completion_source = verify_delivery;
-    auto recovery = std::make_shared<CoordinatedGoalAutomaticRecovery>();
-    recovery->runtime = runtime_id;
-    recovery->checkpoints = checkpoints;
-    recovery->environment = environment;
-    recovery->can_restart_evaluation = [events](const GoalDispatchReceipt &dispatch,
-                                                const OperationContext &operation) {
-        return memory_chat_dispatch::can_restart_evaluation(*events, dispatch, operation);
-    };
-    options.recover_interrupted = std::move(recovery);
-    auto poller =
-        take(start_coordinated_goal_dispatch(
-                 executor, goals, owner, runtime, coordinator, session, events,
-                 [&](const OperationContext &) -> Result<PrincipalContext> { return principal; },
-                 std::move(options)),
-             "start commitment dispatch");
-    std::cerr << "commitment-dispatch ready session=" << session.to_string() << '\n';
-    // The external owner keeps the process open until its caller closes stdin or sends a line.
-    std::string shutdown;
-    std::getline(std::cin, shutdown);
-    const auto closed = poller->close();
-    const auto status = poller->status();
-    take(goals->close(), "close commitment store");
-    take(closed, "close commitment dispatch");
-    std::cerr << "commitment-dispatch submitted=" << status.submitted
-              << " started=" << status.started << " fulfilled=" << status.fulfilled
-              << " failures=" << status.failures << " continued=" << status.continued
-              << " completed-occurrences=" << status.completed_occurrences << '\n';
-    if (status.last_error)
-        take(Result<void>{*status.last_error}, "commitment dispatch");
-}
-
 std::chrono::minutes load_time_offset() {
     const auto offset = setting("MIRA_MEMORY_TIME_OFFSET_MINUTES");
     if (!offset.empty()) {
@@ -918,6 +853,30 @@ std::chrono::minutes load_time_offset() {
     return {};
 }
 
+void managed_text(ManagedConversation &conversation, const PrincipalContext &principal) {
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        const auto separator = line.find('\t');
+        if (separator == std::string::npos) {
+            std::cerr << "expected MESSAGE_ID followed by a tab and the message\n";
+            continue;
+        }
+        const auto result = conversation.receive({principal, line.substr(0, separator), "terminal",
+                                                  "stdout", line.substr(separator + 1)},
+                                                 make_control_context());
+        if (!result) {
+            std::cerr << result.error().safe_message;
+            if (result.error().operation_id)
+                std::cerr << " delivery=" << result.error().operation_id->to_string();
+            std::cerr << '\n';
+        } else if (result.value().needs_reconciliation ||
+                   result.value().delivery == ReplyDelivery::Uncertain)
+            std::cerr << "reconcile " << result.value().delivery_id.to_string() << '\n';
+        else if (result.value().delivery == ReplyDelivery::NotSent)
+            std::cerr << "reply not sent\n";
+    }
+}
+
 void run_dialog(kairo::Executor &executor, MiraRuntime &runtime,
                 InteractionCoordinator &coordinator, MemoryAgentService &service,
                 SqliteConversationIndex &index, const PrincipalContext &principal,
@@ -926,8 +885,8 @@ void run_dialog(kairo::Executor &executor, MiraRuntime &runtime,
                 SpeakerPreferences &speaker, const std::filesystem::path &root,
                 const std::shared_ptr<IEnvironment> &environment,
                 const std::shared_ptr<IMemory> &store,
-                const std::shared_ptr<ICheckpointStore> &checkpoints,
-                std::optional<SessionId> dispatch_session, std::chrono::minutes time_offset) {
+                const std::shared_ptr<ICheckpointStore> &checkpoints, SessionId session,
+                std::chrono::minutes time_offset, bool dispatch_due, bool use_managed_text) {
     AgentPersonaCatalog personas;
     const auto persona_key = load_persona(personas, root, principal.tenant_id);
     auto profile = std::make_shared<ModelProfile>();
@@ -972,12 +931,57 @@ void run_dialog(kairo::Executor &executor, MiraRuntime &runtime,
     gateway_config.context_admission.time_offset = time_offset;
     ModelGateway gateway(executor, router, nullptr, PriceTable{}, gateway_config);
     gateway.register_provider(provider);
-    if (dispatch_session) {
+    if (use_managed_text || dispatch_due) {
+        const ConversationRoute route{principal, "terminal", "stdout"};
+        const auto authorize = [&route](const ConversationRoute &candidate) {
+            return candidate.principal.tenant_id == route.principal.tenant_id &&
+                   candidate.principal.user_id == route.principal.user_id &&
+                   candidate.principal.host_id == route.principal.host_id &&
+                   candidate.principal.identity_version == route.principal.identity_version &&
+                   candidate.channel == route.channel && candidate.destination == route.destination;
+        };
+        ModelGateway due_gateway(executor, router, nullptr, PriceTable{}, gateway_config);
+        due_gateway.register_provider(provider);
         if (persona_key)
-            gateway.set_persona_supplier(bind_persona(personas, *persona_key, runtime));
-        return serve_commitments(executor, runtime, coordinator, gateway, profile->id, principal,
-                                 events, runtime_id, *dispatch_session, root, checkpoints,
-                                 environment);
+            due_gateway.set_persona_supplier(bind_persona(personas, *persona_key, runtime));
+        auto conversation = take(
+            ManagedConversation::start(
+                {executor, runtime, coordinator, gateway, events, runtime_id,
+                 principal.user_id.value, profile->id},
+                {authorize,
+                 [&](const ConversationRoute &destination, const ConversationReply &reply,
+                     const OperationContext &context) {
+                     if (context.cancelled_or_expired(Timestamp::now()) || !authorize(destination))
+                         return ReplyDelivery::NotSent;
+                     if (reply.kind == ConversationOutputKind::FollowUp) {
+                         const auto line = to_json_string(
+                             JsonValue::Object{{"operation", context.operation.to_string()},
+                                               {"session", context.session.to_string()},
+                                               {"task", context.task.to_string()},
+                                               {"message", std::string(reply.text)}});
+                         std::cout << line << '\n' << std::flush;
+                     } else {
+                         std::cout << reply.text << '\n' << std::flush;
+                     }
+                     return std::cout ? ReplyDelivery::Delivered : ReplyDelivery::Uncertain;
+                 }},
+                ManagedCommitmentBinding{route, session, root, checkpoints, environment,
+                                         due_gateway}),
+            "start managed conversation");
+        std::cerr << "commitment-dispatch ready session=" << session.to_string() << '\n';
+        if (use_managed_text) {
+            managed_text(*conversation, principal);
+        } else {
+            std::string shutdown;
+            std::getline(std::cin, shutdown);
+        }
+        const auto status = take(conversation->close(), "close managed conversation");
+        std::cerr << "commitment-dispatch submitted=" << status.submitted
+                  << " started=" << status.started << " fulfilled=" << status.fulfilled
+                  << " failures=" << status.failures << " continued=" << status.continued
+                  << " completed-occurrences=" << status.completed_occurrences
+                  << " declined=" << status.declined << '\n';
+        return;
     }
     std::unique_ptr<SqliteGoalStore> goals;
     if (!inspect_path) {
@@ -1000,7 +1004,8 @@ void run_dialog(kairo::Executor &executor, MiraRuntime &runtime,
 void run(kairo::Executor &executor, const std::filesystem::path &root, bool start_new,
          const std::optional<std::string> &forget_key,
          const std::optional<SessionMemoryErasure> &forget_session,
-         const std::optional<std::filesystem::path> &inspect_path, bool dispatch_due) {
+         const std::optional<std::filesystem::path> &inspect_path, bool dispatch_due,
+         bool use_managed_text) {
     const auto time_offset = load_time_offset();
     const auto principal = local_principal(root);
     const auto runtime_id = RuntimeId::generate();
@@ -1074,7 +1079,7 @@ void run(kairo::Executor &executor, const std::filesystem::path &root, bool star
         } else
             run_dialog(executor, runtime, coordinator, *service, *index, principal, events,
                        runtime_id, inspect_path, speaker, root, environment, memory, checkpoints,
-                       dispatch_due ? std::optional{session} : std::nullopt, time_offset);
+                       session, time_offset, dispatch_due, use_managed_text);
     } catch (...) {
         error = std::current_exception();
     }
@@ -1101,6 +1106,7 @@ void run(kairo::Executor &executor, const std::filesystem::path &root, bool star
 
 int main(int argc, char **argv) {
     const bool start_new = argc == 3 && std::string_view(argv[2]) == "--new-session";
+    const bool use_managed_text = argc == 3 && std::string_view(argv[2]) == "--managed-text";
     const bool dispatch_due = argc == 3 && std::string_view(argv[2]) == "--serve-commitments";
     std::optional<std::string> forget_key;
     if (argc == 4 && std::string_view(argv[2]) == "--forget-preference" && argv[3][0] != '\0')
@@ -1120,11 +1126,12 @@ int main(int argc, char **argv) {
         }
     }
     if (argc != 2 && !start_new && !forget_key && !forget_session && !inspect_path &&
-        !dispatch_due) {
-        std::cerr << "Usage: mira_memory_chat PRIVATE_DATA_DIRECTORY "
-                     "[--new-session | --serve-commitments | --forget-preference KEY | "
-                     "--inspect-file PATH | "
-                     "--forget-session-memory [SESSION OPERATION]]\n";
+        !dispatch_due && !use_managed_text) {
+        std::cerr
+            << "Usage: mira_memory_chat PRIVATE_DATA_DIRECTORY "
+               "[--new-session | --managed-text | --serve-commitments | --forget-preference KEY | "
+               "--inspect-file PATH | "
+               "--forget-session-memory [SESSION OPERATION]]\n";
         return 2;
     }
     kairo::Executor executor;
@@ -1137,7 +1144,8 @@ int main(int argc, char **argv) {
     try {
         const std::filesystem::path root(argv[1]);
         require(std::filesystem::is_directory(root), "create a private data directory first");
-        run(executor, root, start_new, forget_key, forget_session, inspect_path, dispatch_due);
+        run(executor, root, start_new, forget_key, forget_session, inspect_path, dispatch_due,
+            use_managed_text);
     } catch (const std::exception &error) {
         std::cerr << "memory chat: " << error.what() << '\n';
         code = 1;

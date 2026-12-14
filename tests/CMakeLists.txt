@@ -163,6 +163,10 @@ if(TARGET mira_memory_chat AND Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMP
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m30/memory_chat_process_test.py"
                 "$<TARGET_FILE:mira_memory_chat>")
     set_tests_properties(mira_memory_chat_process_test PROPERTIES LABELS "consumer;m30" TIMEOUT 60)
+    add_test(NAME mira_managed_conversation_process_test
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m37/managed_conversation_process_test.py"
+                "$<TARGET_FILE:mira_memory_chat>")
+    set_tests_properties(mira_managed_conversation_process_test PROPERTIES LABELS "consumer;m37" TIMEOUT 60)
 endif()
 
 if(TARGET mira_mbedtls_transport)
@@ -886,6 +890,9 @@ mira_add_m28_test(mira_m28_routing_test m28/m28_routing_test.cpp)
 mira_add_m28_test(mira_m28_result_association_test m28/m28_result_association_test.cpp)
 mira_add_m28_test(mira_m28_context_ownership_test m28/m28_context_ownership_test.cpp)
 mira_add_m28_test(mira_m28_lifecycle_test m28/m28_lifecycle_test.cpp)
+mira_add_m28_test(mira_managed_conversation_test m37/managed_conversation_test.cpp)
+target_link_libraries(mira_managed_conversation_test PRIVATE Mira::memory_host)
+set_tests_properties(mira_managed_conversation_test PROPERTIES LABELS "integration;m37")
 
 # M29 / DEC-102: deterministic ownership, durable transitions, reliable
 # delivery and user correction at model/action boundaries.

@@ -158,6 +158,8 @@ class MiraRuntime final {
 
   private:
     friend class InteractionCoordinator;
+    friend class ManagedConversation;
+    Result<CommandHandle> complete_current_task(TaskId, TaskOutcome, std::uint64_t epoch);
     // Coordinator-owned terminal evidence. Goal completion recorders retain
     // their separate verified-success contract.
     Result<TaskSubmission> submit_task_with_settlement(SessionId, TaskSpec, TaskCompletionRecorder);

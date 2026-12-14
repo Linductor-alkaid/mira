@@ -76,6 +76,7 @@ Gateway 的上下文供给。工具对话可用 `is_builtin_conversation_request
 ### 运行命令行记忆宿主
 
 `mira_memory_chat` 可使用 OpenAI-compatible Chat Completions 模型验证上述对话链路。
+同一程序也提供独立的文本收发入口，详见[受管文本收发](managed-conversation.md#运行-cli-参考宿主)。
 使用 `MIRA_WITH_MBEDTLS=ON` 构建该目标，为一个本地用户创建独占目录并配置模型。
 
 ```sh

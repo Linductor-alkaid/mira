@@ -805,13 +805,16 @@ def main(binary):
         due_goal, = [goal for goal in commitments() if goal[3] == due_quote]
         assert f'commitment-record goal={due_goal[0]}' in due_record, due_record
 
-        def serve(directory=goal_root, *, stderr_marker=None, interrupt=False):
+        def serve(directory=goal_root, *, stderr_marker=None, interrupt=False,
+                  mode="--serve-commitments", wait_for_evaluation=False):
             nonlocal dispatch_to_interrupt
+            event_path = directory / 'events' / 'events.log'
+            prior_events_size = event_path.stat().st_size if event_path.exists() else 0
             with tempfile.TemporaryDirectory() as logs:
                 out_path = Path(logs) / 'out'
                 err_path = Path(logs) / 'err'
                 with out_path.open('wb') as out, err_path.open('wb') as err, \
-                        subprocess.Popen([binary, str(directory), '--serve-commitments'],
+                        subprocess.Popen([binary, str(directory), mode],
                                          env=environment, stdin=subprocess.PIPE, stdout=out,
                                          stderr=err) as process:
                     if interrupt:
@@ -820,7 +823,10 @@ def main(binary):
                         deadline = time.monotonic() + 12
                         drain_until = None
                         while process.poll() is None and time.monotonic() < deadline:
-                            if (out_path.stat().st_size or
+                            evaluated = (wait_for_evaluation and event_path.exists() and
+                                         b'"type":"CommitmentEvaluationClosed"' in
+                                         event_path.read_bytes()[prior_events_size:])
+                            if (out_path.stat().st_size or evaluated or
                                     (stderr_marker and stderr_marker in err_path.read_text())):
                                 if drain_until is None:
                                     # Let the scheduled scan consume the durable completion event.
@@ -841,10 +847,19 @@ def main(binary):
                 stdout, stderr = out_path.read_text(encoding='utf-8'), err_path.read_text()
                 return stdout, stderr
 
-        stdout, dispatch_log = serve()
+        # The normal managed text host leaves stdin open without receiving a message.
+        stdout, dispatch_log = serve(mode='--managed-text')
         assert stdout, dispatch_log
         delivered = json.loads(stdout)
         assert delivered['message'] == delivery, delivered
+        event_types = [json.loads(line[3:])['type'] for line in
+                       (goal_root / 'events' / 'events.log').read_text().splitlines()
+                       if line.startswith('E2 ')]
+        assert event_types.count('mira.conversation.send-started.v1') == 1, event_types
+        assert event_types.count('mira.conversation.delivered.v1') == 1, event_types
+        assert (event_types.index('mira.conversation.send-started.v1') <
+                event_types.index('mira.conversation.delivered.v1') <
+                event_types.index('CommitmentDelivered')), event_types
         assert len(due_requests) == 2 and min(due_requests) >= due_goal[6], due_requests
         assert 'submitted=1 started=1 fulfilled=1 failures=0' in dispatch_log, dispatch_log
         with closing(sqlite3.connect(goal_db)) as db:
@@ -859,8 +874,8 @@ def main(binary):
         assert fulfilled_goal[1:3] == (1, 2), fulfilled_goal
 
         chat(goal_root, due_unavailable + '\n', expect_selection=True)
-        stdout, declined_log = serve(stderr_marker=' declined')
-        assert not stdout and ' declined' in declined_log, (stdout, declined_log)
+        stdout, declined_log = serve(wait_for_evaluation=True)
+        assert not stdout and ' declined=1' in declined_log, (stdout, declined_log)
         assert 'submitted=1 started=1 fulfilled=0 failures=0' in declined_log, declined_log
         declined_goal, = [goal for goal in commitments() if goal[3] == unavailable_quote]
         assert declined_goal[1:3] == (0, 1), declined_goal

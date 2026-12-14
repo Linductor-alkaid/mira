@@ -1,0 +1,60 @@
+# 受管文本收发
+
+> 状态：Active
+> 更新日期：2026-12-11
+> 依据：[DEC-282](../decisions/DEC-282-managed-text-message-delivery.md)、[DEC-283](../decisions/DEC-283-shared-conversation-egress.md)、[DEC-284](../decisions/DEC-284-managed-conversation-owns-commitment-dispatch.md)
+
+常驻宿主链接 `Mira::memory_host` 并包含 `mira/managed_conversation.hpp`。在非 worker 线程调用
+`ManagedConversation::start(services, channel, commitment)`，传入初始化后的 Runtime、Interaction
+Coordinator、专用 Model Gateway、kairo、支持 `ProcessCrash` 的事件库及稳定的 `agent_id`。省略
+`commitment` 时只处理入站轮次。创建后用 `receive(message, context)` 交付已认证输入。
+Coordinator 的会话与资源按现有准入规则装配。长期收件的消费者可在启动时绑定归属已验证的会话
+提供器，以复用 Runtime 会话容量。
+
+每次调用传入已认证主体、稳定消息 ID、渠道、非敏感的绑定地址与文本。宿主实现 `authorize` 和
+`send`。两个回调接收同一类 `ConversationRoute`，只包含主体、渠道和地址。`authorize` 是可跨
+线程调用的有界实时权限检查。`send` 在 kairo worker 上运行，须在实际
+派发前用当前授权与 `OperationContext` 核对目的地，并按渠道可证实的结果返回 `Delivered`、
+`NotSent` 或 `Uncertain`。回复文本视图仅在调用期间有效。需要渠道幂等键时使用 `delivery_id`。
+
+从非 worker 宿主线程调用 `receive`，同一 Agent 与事件库只运行一个受管入口。入口同一时间接纳一轮，
+竞争调用得到 `ResourceExhausted`，可在外部重投同一消息。模型和渠道执行使用协作取消，并受调用者
+期限和 Mira 的 90 秒轮次上限约束。关闭时先停止收件，再从非 worker 线程调用 `close()`。关闭等待在途收件及内部调度退出并返回诊断，
+重复关闭读回相同结果。最后按 Runtime、Coordinator 与 Executor 的所有权契约清理资源。
+
+| 结果 | 含义 |
+| --- | --- |
+| `Delivered` | 渠道确认派发且 Mira 保存了回执。实际含义由渠道定义 |
+| `NotSent` | Mira 可确认未调用发送，或适配器确认了未派发 |
+| `NotSent` 且 `needs_reconciliation` | 只有收件保留记录。用 `delivery_id` 核对 Input Ledger 的准入和结算 |
+| `Uncertain` | 渠道无法确认结果，或已有发送栅栏但尚无耐久回执。按 `delivery_id` 对账 |
+| `ExecutionUncertain` | 当前发送回执未落盘，错误携带发送 ID。可重投以读取持久状态 |
+
+同一 Agent、主体与渠道内，消息 ID 必须稳定且唯一。已有保留记录的重投先核对当前授权和原地址，
+再返回 `duplicate`，只读回执且不会重新建任务、调用模型或派发。`receive` 返回错误时，带有
+`operation_id` 的错误使用同一发送标识。重启后使用同一 Agent ID 和事件库。
+
+## 到期承诺主动外发
+
+启用主动履约时，在启动参数 `ManagedCommitmentBinding` 中提供已获授权的接收地址、已打开的会话、
+数据目录、恢复用 Checkpoint 和 Environment，以及独立于收件的模型 Gateway。同一个实例有一个
+承诺派发绑定。`ManagedConversation` 打开承诺库，接通 kairo 的到期调度、恢复判定和履约回执核验，
+并在关闭时先停止调度、再关闭承诺库。
+
+Mira 核验目标任务、会话主体和任务世代，评估承诺，并通过同一个 `send` 回调输出。`ConversationReply.kind`
+区分 `Reply` 和 `FollowUp`。`FollowUp` 依据当前 Goal 操作 ID、Agent ID 和主体去重，并绑定第一次
+选定的渠道与地址。确认送达后记录 `CommitmentDelivered` 履约证据。发送结果不确定时使用发送 ID
+对账。`receive` 仍同步返回轮次回执，到期工作独立推进。
+
+## 运行 CLI 参考宿主
+
+使用与[命令行记忆宿主](durable-memory-host.md#运行命令行记忆宿主)相同的模型环境变量。
+输入格式为消息 ID、制表符、消息正文。该模式同时启动到期检查。进程保持运行时，即使 stdin
+没有新消息，也能把已接纳承诺的结果送到 stdout。普通回复使用原来的纯文本行，到期承诺按
+`--serve-commitments` 的格式输出含 `operation`、`session`、`task` 和 `message` 的 JSON 行。
+
+```bash
+printf 'msg-1\t你好\n' | build/debug/mira_memory_chat PRIVATE_DATA_DIRECTORY --managed-text
+```
+
+向同一数据目录和入口再次提交 `msg-1` 可查收件状态。对于已交付消息，CLI 不再写入 stdout。

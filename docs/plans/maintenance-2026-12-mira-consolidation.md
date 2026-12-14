@@ -21,7 +21,7 @@
 | `MNT-202612-CONS-02` 双 Loop 输入队列 | Completed | 两个 Loop 重复实现空输入拒绝、容量判断、收件时间、队列取出和 `UserMessageInjected` 构造。沿 [DEC-016](../decisions/DEC-016-conversation-events-and-user-messages.md)、[DEC-068](../decisions/DEC-068-interaction-coordinator-and-principal-input-entry.md) 共用队列操作，保持错误域、各自的消费边界和队列所有权。跑两个 Loop 的输入回归、路由、投影及重放。 |
 | `MNT-202612-CONS-03` 宿主记忆装配 | In Progress | CLI 和宿主验收程序共用单次 Loop 的有界回执收集，随后按原工作授权登记。CLI 的历史、社交、技能和交付按各自来源装配。仓内回归覆盖重启、撤权、擦除和输入出处。外部消费者采用情况待核对。 |
 | `MNT-202612-CONS-04` 混合检索示例 | Completed | 退役独立 `mira_embedding_recall_host_consumer` 构建目标及重复示例。`mira_hybrid_retrieval_host_consumer` 核对修复、改述召回的首条记录、重排和失败降级。保留 provider、投影与安装消费者回归。 |
-| `MNT-202612-CONS-05` 对外会话接线 | Proposed | 把 2026-11-27 的四条宿主反馈用作 [M37-08](m37-independent-agent-and-delegation.md) 验收。基于 [DEC-202](../decisions/DEC-202-outward-and-task-conversations.md) 统一回复判定、收尾、沉降／耐久唤醒和外发回执的归属。核对重复收件、重启、发送未知、跨对象隔离及撤权。接线优先复用现有 Input Ledger、事件、目标派发与宿主渠道适配。 |
+| `MNT-202612-CONS-05` 对外会话接线 | In Progress | [DEC-282](../decisions/DEC-282-managed-text-message-delivery.md) 已接通受管文本入口及终端参考适配器。[DEC-283](../decisions/DEC-283-shared-conversation-egress.md) 让到期承诺与回复共用外发。[DEC-284](../decisions/DEC-284-managed-conversation-owns-commitment-dispatch.md) 将调度与恢复接线迁入受管入口。按 [M37-08](m37-independent-agent-and-delegation.md) 继续迁移默认宿主、验收两个真实渠道、并行任务状态查询、耐久唤醒和渠道对账。 |
 | `MNT-202612-CONS-06` 委派示例共用父会话 | Completed | 两个示例共用 profile 初始化、父会话工具注册、Gateway、准入和 Executor 关闭。保留 [M34 只读委派](../decisions/DEC-099-managed-subagent-delegation.md) 与 [M35 带副作用的自主工具](../decisions/DEC-100-subagent-semantic-tools.md) 的现有构建目标及行为验收。 |
 | `MNT-202612-CONS-07` 示例构建入口 | Proposed | 评估库消费者是否需要显式关闭示例目标，核对现有构建脚本、已公布 CMake 入口和安装消费者。 |
 

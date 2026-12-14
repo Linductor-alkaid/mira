@@ -104,23 +104,24 @@ class InteractionCoordinator::Impl final {
                                      InteractionDomainCode::ExecutorRejected,
                                      "context preparation is closed or at capacity");
         }
-        std::future<std::string> future;
         try {
-            future =
+            auto future =
                 executor.submit_auto([task = std::move(task)] { return assemble_context(task); });
-        } catch (...) {
+            if (future.wait_for(config.command_timeout) != std::future_status::ready) {
+                retired_futures.push_back(std::move(future));
+                return interaction_error(ErrorCode::DeadlineExceeded,
+                                         InteractionDomainCode::RuntimeCommandTimeout,
+                                         "context preparation did not settle in time", true);
+            }
+            return future.get();
+        } catch (const kairo::CapacityExhaustedException &) {
+            return interaction_error(ErrorCode::ResourceExhausted,
+                                     InteractionDomainCode::ExecutorRejected,
+                                     "the executor has no capacity for context preparation", true);
+        } catch (const kairo::ExecutorStopping &) {
             return interaction_error(ErrorCode::Unavailable,
                                      InteractionDomainCode::ExecutorRejected,
-                                     "the executor refused context preparation", true);
-        }
-        if (future.wait_for(config.command_timeout) != std::future_status::ready) {
-            retired_futures.push_back(std::move(future));
-            return interaction_error(ErrorCode::DeadlineExceeded,
-                                     InteractionDomainCode::RuntimeCommandTimeout,
-                                     "context preparation did not settle in time", true);
-        }
-        try {
-            return future.get();
+                                     "the executor is stopping");
         } catch (...) {
             return interaction_error(ErrorCode::Internal, InteractionDomainCode::ExecutorRejected,
                                      "context preparation failed");

@@ -289,6 +289,8 @@ struct ProactiveOutput final {
 - [ ] `M33-08` 恢复与周期承载：自动恢复承诺、自主目标和未结算资源；由 Mira 核验、重新评估并决定接续。
       到期、主动机会及恢复检查走现有 Executor 能力，结果可唤醒对外会话重新评估，
       原操作身份用于避免重复动作。
+      [DEC-283](../decisions/DEC-283-shared-conversation-egress.md) 已验证到期承诺通过共同渠道外发。
+      自主机会、静默期和资源恢复沿本里程碑推进。
 - [ ] `M33-09` IVA 测试矩阵：`tests/m33/` 七组用例（§6.1），label `integration;m33`。
 - [ ] `M33-10` 文档同步：API 手册新页、术语表、总计划索引、事件面说明、
       DEC-072 状态回填。

@@ -2,6 +2,7 @@
 #include <mira/adapters/simulator/simulator_environment.hpp>
 #include <mira/content_markers.hpp>
 #include <mira/durable_memory_recovery_host.hpp>
+#include <mira/managed_conversation.hpp>
 #include <mira/runtime_baseline.hpp>
 #include <mira/sqlite_memory_store.hpp>
 #include <mira/state_store.hpp>
@@ -143,6 +144,23 @@ int main() {
                 *goal_store.value(), {});
             if (recovery || recovery.error().code != mira::ErrorCode::InvalidArgument)
                 return 89;
+
+            mira::ModelGateway gateway{store_exec, mira::ModelRouter{}, nullptr, mira::PriceTable{},
+                                       mira::ModelGatewayConfig{}};
+            const auto conversation = mira::ManagedConversation::start(
+                {store_exec,
+                 host_runtime,
+                 coordinator,
+                 gateway,
+                 std::make_shared<mira::MemoryEventStore>(),
+                 mira::RuntimeId::generate(),
+                 mira::Id128::generate(),
+                 {}},
+                {[](const mira::ConversationRoute &) { return false; },
+                 [](const mira::ConversationRoute &, const mira::ConversationReply &,
+                    const mira::OperationContext &) { return mira::ReplyDelivery::NotSent; }});
+            if (!conversation || !conversation.value()->close())
+                return 91;
         }
         if (!goal_store.value()->close())
             return 90;

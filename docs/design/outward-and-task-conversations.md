@@ -88,3 +88,20 @@ M31 的存储自动维护依时间、重要性、使用和负载独立推进，�
 顺序为先验证对外收件和任务计划投影，再沿 M32 会话边界接通进行中的 Task，最后联合
 M30 记忆及 M31 维护校验逐轮上下文选择。各项测试及真实模型对照由 Mira Maintainers
 在相应实现接线和可复现模型配置就绪后执行。
+
+### 5.1 普通文本首轮接线
+
+[M37-08](../plans/m37-independent-agent-and-delegation.md) 先通过 `ManagedConversation::receive`
+接通单轮收发。Mira 持久保留收件标识，委托 `InteractionCoordinator` 做准入与路由，在 kairo 上运行
+对话并结算。Mira 持久确认发送栅栏后调用渠道适配器，再记录实际可证实的回执。宿主提供认证后的
+输入、当前路由授权和渠道实现。任务终态与渠道交付可分别核对，详见
+[DEC-282](../decisions/DEC-282-managed-text-message-delivery.md)。
+
+[DEC-283](../decisions/DEC-283-shared-conversation-egress.md) 接通第二个触发入口。已接纳承诺到期时，
+kairo 轮询器提交任务，Mira 评估行动并复用普通回复的外发纪律。终端受管模式启动两条路径，
+`receive` 调用之间的空闲不会阻塞到期承诺。后续按 §3 接通任务执行期间的对外交互、多轮历史、
+异步收件和持久唤醒。
+
+[DEC-284](../decisions/DEC-284-managed-conversation-owns-commitment-dispatch.md) 将到期调度、履约核验和
+恢复判定纳入 `ManagedConversation` 生命周期。`Mira::memory_host` 组装这些服务，宿主绑定渠道授权与
+传输以及部署依赖。普通收件和主动外发使用同一启动入口与外发回调。

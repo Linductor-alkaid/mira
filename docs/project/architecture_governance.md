@@ -36,7 +36,7 @@ examples ──> core <── workflow          tests ──> 全部模块（验
              │  └── state_store          │
              └──── simulator_adapter     │
 .android_adapter ─┘ .net_transport ──────┘
-memory_host ──> workflow + state_store
+examples ──> memory_host ──> workflow + state_store + core + kairo
 ```
 
 约束要点（由检查器强制）：
@@ -47,6 +47,8 @@ memory_host ──> workflow + state_store
   相对路径伸进其他模块的私有源码。
 - 持久记忆宿主通过 Workflow 和 State Store 的公共契约装配消费者。参见
   [DEC-246](../decisions/DEC-246-compose-durable-memory-recovery-host.md)。
+- 受管对话在 `memory_host` 中使用 kairo 和 State Store 完成承诺派发。示例调用受管对话入口，见
+  [DEC-284](../decisions/DEC-284-managed-conversation-owns-commitment-dispatch.md)。
 - 对话示例宿主通过网络适配器公共头装配 Socket 和 TLS，以真实请求验证记忆链路。见
   [DEC-261](../decisions/DEC-261-run-persistent-memory-chat.md)。
 - 新增跨模块依赖前先在 policy 中登记 `requires`，再写 include。

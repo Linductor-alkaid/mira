@@ -300,9 +300,16 @@ endif()
 mira_enable_sanitizers(mira_state_store)
 set_target_properties(mira_state_store PROPERTIES EXPORT_NAME state_store)
 
-add_library(mira_memory_host src/host/durable_memory_recovery_host.cpp)
+add_library(mira_memory_host
+    src/host/durable_memory_recovery_host.cpp
+    src/host/managed_conversation.cpp
+    src/host/managed_conversation_commitments.cpp
+    src/host/managed_conversation_follow_up.cpp
+)
 add_library(Mira::memory_host ALIAS mira_memory_host)
-target_link_libraries(mira_memory_host PUBLIC Mira::workflow Mira::state_store)
+target_link_libraries(mira_memory_host PUBLIC Mira::workflow Mira::state_store PRIVATE kairo::kairo)
+target_include_directories(mira_memory_host SYSTEM PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/kairo/include")
 mira_enable_warnings(mira_memory_host)
 mira_enable_sanitizers(mira_memory_host)
 if(MIRA_ENABLE_CLANG_TIDY)
@@ -562,8 +569,8 @@ foreach(host IN ITEMS workflow_runtime context_assembly recovery_planner)
 endforeach()
 if(TARGET mira_mbedtls_transport)
     add_executable(mira_memory_chat examples/memory_chat.cpp)
-    target_link_libraries(mira_memory_chat PRIVATE Mira::core Mira::state_store Mira::simulator_adapter
-        Mira::workflow Mira::net_transport Mira::mbedtls_transport kairo::kairo)
+    target_link_libraries(mira_memory_chat PRIVATE Mira::memory_host Mira::simulator_adapter
+        Mira::net_transport Mira::mbedtls_transport kairo::kairo)
     target_include_directories(mira_memory_chat SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/kairo/include)
     mira_enable_warnings(mira_memory_chat)
     mira_enable_sanitizers(mira_memory_chat)
