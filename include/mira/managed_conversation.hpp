@@ -10,6 +10,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace kairo {
 class Executor;
@@ -23,8 +24,13 @@ class IEventStore;
 class InteractionCoordinator;
 class MiraRuntime;
 class ModelGateway;
+class SqliteConversationIndex;
+class SqliteGoalStore;
+class SqliteMemoryStore;
+class SqliteSocialDirectory;
 struct InputDisposition;
 struct OperationContext;
+struct TaskSnapshot;
 
 struct ConversationMessage final {
     PrincipalContext principal;
@@ -61,6 +67,8 @@ struct ManagedTurnReceipt final {
     bool needs_reconciliation = false;
     // Independent of the confirmed send. Set for a settled memory write that did not finish.
     std::optional<Error> memory_error = std::nullopt;
+    // Safe operator diagnostics for this execution. Redelivery does not replay them.
+    std::vector<std::string> diagnostics{};
 };
 
 struct ConversationChannel final {
@@ -75,6 +83,13 @@ struct ConversationChannel final {
         send;
 };
 
+struct ManagedSocialBinding final {
+    SqliteSocialDirectory &directory;
+    SqliteMemoryStore &store;
+    std::string reporter = "local";
+    std::chrono::minutes time_offset{};
+};
+
 struct ManagedConversationServices final {
     kairo::Executor &executor;
     MiraRuntime &runtime;
@@ -84,6 +99,8 @@ struct ManagedConversationServices final {
     RuntimeId runtime_id;
     Id128 agent_id;
     ModelProfileId model_profile;
+    std::shared_ptr<SqliteConversationIndex> history_index{};
+    std::optional<ManagedSocialBinding> social = std::nullopt;
 };
 
 struct ManagedCommitmentBinding final {
@@ -94,6 +111,7 @@ struct ManagedCommitmentBinding final {
     std::shared_ptr<IEnvironment> environment;
     // Independent from the receive gateway so due work can run during a turn.
     ModelGateway &gateway;
+    bool dispatch_due = true;
 };
 
 struct ManagedConversationShutdown final {
@@ -123,6 +141,8 @@ class ManagedConversation final {
 
   private:
     struct CommitmentService;
+    struct Turn;
+    [[nodiscard]] SqliteGoalStore *commitment_records(const ConversationRoute &, SessionId) const;
     ManagedConversation(ManagedConversationServices, ConversationChannel);
     [[nodiscard]] Result<void> start_commitments(ManagedCommitmentBinding);
     [[nodiscard]] Result<bool> run_due_follow_up(const ConversationRoute &, std::string_view title,
@@ -132,7 +152,10 @@ class ManagedConversation final {
     publish_follow_up(const ConversationRoute &, std::string_view text, const OperationContext &);
     [[nodiscard]] Result<ManagedTurnReceipt>
     dispatch(const ConversationRoute &, const ConversationReply &, const OperationContext &);
-    [[nodiscard]] Result<std::string> run_turn(const PrincipalContext &, const OperationContext &);
+    [[nodiscard]] Result<std::string> run_turn(const ConversationRoute &, std::string_view,
+                                               const OperationContext &, Turn &);
+    void record_turn(const ConversationRoute &, const TaskSnapshot &, const OperationContext &,
+                     ManagedTurnReceipt &receipt, Turn &);
     [[nodiscard]] Result<TaskState> settle(const InputDisposition &, const OperationContext &,
                                            const Result<std::string> &answer);
 
@@ -145,6 +168,8 @@ class ManagedConversation final {
     Id128 agent_id_;
     ModelProfileId model_profile_;
     ConversationChannel channel_;
+    std::shared_ptr<SqliteConversationIndex> history_index_;
+    std::optional<ManagedSocialBinding> social_;
     std::mutex admission_;
     std::mutex follow_up_admission_;
     std::mutex channel_dispatch_;

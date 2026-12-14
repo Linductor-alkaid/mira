@@ -59,7 +59,9 @@ def main(binary):
                     check=False,
                 )
                 diagnostics = [line for line in output.stderr.splitlines()
-                               if not line.startswith("commitment-dispatch ready session=")
+                               if not line.startswith(("commitment-dispatch ready session=", "conversation-index ",
+                                                       "social-message ", "memory-record ",
+                                                       "memory-use ", "memory-value "))
                                and not line.startswith("commitment-dispatch submitted=0 started=0 fulfilled=0 failures=0 continued=0 completed-occurrences=0")]
                 if expect_record_error:
                     assert len(diagnostics) == 1 and diagnostics[0].startswith("memory record: "), diagnostics

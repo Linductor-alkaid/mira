@@ -4,8 +4,7 @@
 #include <mira/goal_commitment_recording.hpp>
 #include <mira/runtime.hpp>
 
-namespace memory_chat_commitment {
-using namespace mira;
+namespace mira::dialog_commitment {
 
 struct Selection final {
     std::string quote;
@@ -22,7 +21,7 @@ inline BuiltinToolRegistration select(std::optional<Selection> &selected, bool r
                            : "Select a one-time follow-up you independently accept. ";
     spec.description += "Supply the exact sentence you will say in your final reply, including "
                         "the action and timing. Set after_seconds to the delay from settlement "
-                        "to the first follow-up. The host records your selection if your final "
+                        "to the first follow-up. Mira records your selection if your delivered "
                         "reply matches. You may decline or skip recording.";
     spec.has_side_effects = true;
     const JsonValue seconds =
@@ -183,4 +182,4 @@ inline Result<std::vector<ContextItem>> recall(SqliteGoalStore &goals, GoalOwner
     items.push_back(std::move(item));
     return items;
 }
-} // namespace memory_chat_commitment
+} // namespace mira::dialog_commitment

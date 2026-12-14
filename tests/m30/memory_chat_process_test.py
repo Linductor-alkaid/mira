@@ -301,22 +301,28 @@ def main(binary):
                 return stdout, stderr, requests[-1][1]['messages']
 
         def attribution(log, text, directory=data_root, reporter="local"):
-            event, speaker = re.search(r'social-message event=([0-9a-f]{32}) speaker=([0-9a-f]{32})',
-                                       log).groups()
+            match = re.search(r'social-message event=([0-9a-f]{32}) speaker=([0-9a-f]{32})', log)
+            lines = (directory / 'events' / 'events.log').read_text().splitlines()
+            events = [json.loads(line[3:]) for line in lines if line.startswith('E2 ')]
+            if match:
+                event, speaker = match.groups()
+                proof, = [item for item in events if item['event_id'] == event]
+            else:
+                # A failed managed turn returns an error instead of a success receipt.
+                proof, = [item for item in events if item['type'] == 'UserMessageInjected' and
+                          json.loads(item['data'])['detail']['text'] == text]
+                event, speaker = proof['event_id'], None
             with closing(sqlite3.connect(directory / 'social.db')) as db:
                 row = db.execute('SELECT session, sequence, object, source, integrity '
                                  'FROM social_messages WHERE event = ?', (event,)).fetchone()
             session, sequence, subject, source, integrity = row
             account_source = 'local-cli' if reporter == 'local' else f'local-cli.{reporter}'
-            assert (speaker, account_source) == (subject, source), row
-            lines = (directory / 'events' / 'events.log').read_text().splitlines()
-            events = [json.loads(line[3:]) for line in lines if line.startswith('E2 ')]
-            proof, = [item for item in events if item['event_id'] == event]
+            assert (speaker or subject, account_source) == (subject, source), row
             assert (proof['type'], proof['session_id'], int(proof['session_sequence']), proof['integrity']) == (
                 'UserMessageInjected', session, sequence, integrity), proof
             assert json.loads(proof['data'])['detail']['text'] == text, proof
             assert not any(item['type'] == 'mira.social.message.received.v1' for item in events)
-            return event, speaker, session
+            return event, subject, session
 
         _, first, first_request = chat(data_root, 'The task label is Juniper-421.\n')
         assert any(item['role'] == 'system' and re.search(
@@ -806,7 +812,7 @@ def main(binary):
         assert f'commitment-record goal={due_goal[0]}' in due_record, due_record
 
         def serve(directory=goal_root, *, stderr_marker=None, interrupt=False,
-                  mode="--serve-commitments", wait_for_evaluation=False):
+                  mode="--serve-commitments", wait_for_evaluation=False, inbound=None):
             nonlocal dispatch_to_interrupt
             event_path = directory / 'events' / 'events.log'
             prior_events_size = event_path.stat().st_size if event_path.exists() else 0
@@ -820,13 +826,18 @@ def main(binary):
                     if interrupt:
                         dispatch_to_interrupt = process
                     try:
+                        if inbound is not None:
+                            process.stdin.write(inbound.encode())
+                            process.stdin.flush()
                         deadline = time.monotonic() + 12
                         drain_until = None
                         while process.poll() is None and time.monotonic() < deadline:
                             evaluated = (wait_for_evaluation and event_path.exists() and
                                          b'"type":"CommitmentEvaluationClosed"' in
                                          event_path.read_bytes()[prior_events_size:])
-                            if (out_path.stat().st_size or evaluated or
+                            output_lines = out_path.read_bytes().splitlines()
+                            delivered = any(line.startswith(b'{"operation":') for line in output_lines)
+                            if (delivered or evaluated or
                                     (stderr_marker and stderr_marker in err_path.read_text())):
                                 if drain_until is None:
                                     # Let the scheduled scan consume the durable completion event.
@@ -848,12 +859,14 @@ def main(binary):
                 return stdout, stderr
 
         # The normal managed text host leaves stdin open without receiving a message.
+        event_log = goal_root / 'events' / 'events.log'
+        before_dispatch = event_log.stat().st_size
         stdout, dispatch_log = serve(mode='--managed-text')
         assert stdout, dispatch_log
         delivered = json.loads(stdout)
         assert delivered['message'] == delivery, delivered
         event_types = [json.loads(line[3:])['type'] for line in
-                       (goal_root / 'events' / 'events.log').read_text().splitlines()
+                       event_log.read_bytes()[before_dispatch:].decode().splitlines()
                        if line.startswith('E2 ')]
         assert event_types.count('mira.conversation.send-started.v1') == 1, event_types
         assert event_types.count('mira.conversation.delivered.v1') == 1, event_types
@@ -945,6 +958,20 @@ def main(binary):
         shutil.copyfile(recurring_root / 'goals.db', foreign_recurring_root / 'goals.db')
         _, _, foreign_plans = chat(foreign_recurring_root, 'What recurring checks have you accepted?\n')
         assert all(recurring_quote not in (item.get('content') or '') for item in foreign_plans), foreign_plans
+
+        # A newly selected commitment is visible to the poller in the same managed
+        # conversation. One input (with a redelivery) produces one reply and one follow-up.
+        live_root = Path(root) / 'live-commitment'
+        live_root.mkdir()
+        prompt = f'live-1\t{due_followup}\n'
+        stdout, live_log = serve(live_root, mode='--managed-text', inbound=prompt * 2)
+        fixture_reply, reply, follow_up = stdout.strip().splitlines()
+        assert fixture_reply == 'Fixture answer.' and reply == due_quote, stdout
+        assert json.loads(follow_up)['message'] == delivery, stdout
+        assert live_log.count('commitment-record goal=') == 1, live_log
+        assert 'submitted=1 started=1 fulfilled=1 failures=0' in live_log, live_log
+        with closing(sqlite3.connect(live_root / 'goals.db')) as db:
+            assert db.execute('SELECT title, state FROM goals').fetchall() == [(due_quote, 1)]
 
         task_root = Path(root) / 'file-task'
         task_root.mkdir()

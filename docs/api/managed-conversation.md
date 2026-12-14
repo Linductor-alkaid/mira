@@ -2,7 +2,7 @@
 
 > 状态：Active
 > 更新日期：2026-12-14
-> 依据：[DEC-282](../decisions/DEC-282-managed-text-message-delivery.md)、[DEC-283](../decisions/DEC-283-shared-conversation-egress.md)、[DEC-284](../decisions/DEC-284-managed-conversation-owns-commitment-dispatch.md)
+> 依据：[DEC-282](../decisions/DEC-282-managed-text-message-delivery.md)、[DEC-283](../decisions/DEC-283-shared-conversation-egress.md)、[DEC-284](../decisions/DEC-284-managed-conversation-owns-commitment-dispatch.md)、[DEC-286](../decisions/DEC-286-managed-dialog-turn.md)
 
 常驻宿主链接 `Mira::memory_host` 并包含 `mira/managed_conversation.hpp`。在非 worker 线程调用
 `ManagedConversation::start(services, channel, commitment)`，传入初始化后的 Runtime、Interaction
@@ -44,12 +44,21 @@ Coordinator 在启动前绑定 MemoryAgentService 时，受管入口等待本轮
 报告。`memory_error` 单独报告写回失败、超时或剩余页。重复消息查询保存的发送状态，记忆补跑通过
 既有结算恢复路径完成。未配置记忆服务时可运行纯文本轮次。
 
-## 到期承诺主动外发
+在 `ManagedConversationServices` 中绑定 `history_index` 后，Mira 从可信会话事件推进索引，保留近期
+连续性并检索相关旧片段。`social` 绑定社交目录、记忆库、报告者和时区。Mira 根据当前会话主体装配
+社交查询和选择工具，核对原始发言来源，在轮次有效且模型产出终答时提交所选偏好和关系。
+`diagnostics` 提供本轮可安全展示的索引、社交和承诺诊断。重复投递只读取持久的投递状态。
+
+## 承诺记录与到期外发
 
 启用主动履约时，在启动参数 `ManagedCommitmentBinding` 中提供已获授权的接收地址、已打开的会话、
 数据目录、恢复用 Checkpoint 和 Environment，以及独立于收件的模型 Gateway。同一个实例有一个
-承诺派发绑定。`ManagedConversation` 打开承诺库，接通 kairo 的到期调度、恢复判定和履约回执核验，
-并在关闭时先停止调度、再关闭承诺库。
+承诺绑定。Mira 在匹配绑定的轮次召回待履行承诺，并装配单次和周期承诺工具。工具调用先选择候选，
+Mira 在任务完成且渠道确认发送后，用持久的终答凭据核验引文再写入目标库。`dispatch_due` 控制到期调度，
+默认启用，关闭时可只收录承诺。两条路径共用一个独占目标库。关闭时先停止调度，再关闭承诺库。
+
+回复回执与承诺写入是两次持久操作。进程若在收到发送确认后、写入承诺前中断，重投可查发送回执。
+承诺写入恢复仍有待接入。
 
 Mira 核验目标任务、会话主体和任务世代，评估承诺，并通过同一个 `send` 回调输出。`ConversationReply.kind`
 区分 `Reply` 和 `FollowUp`。`FollowUp` 依据当前 Goal 操作 ID、Agent ID 和主体去重，并绑定第一次
@@ -59,7 +68,7 @@ Mira 核验目标任务、会话主体和任务世代，评估承诺，并通过
 ## 运行 CLI 参考宿主
 
 使用与[命令行记忆宿主](durable-memory-host.md#运行命令行记忆宿主)相同的模型环境变量。
-输入格式为消息 ID、制表符、消息正文。该模式同时启动到期检查。进程保持运行时，即使 stdin
+普通聊天与 `--managed-text` 共用入站轮次。使用 `--managed-text` 时，输入格式为消息 ID、制表符、消息正文，并同时启动到期检查。进程保持运行时，即使 stdin
 没有新消息，也能把已接纳承诺的结果送到 stdout。普通回复使用原来的纯文本行，到期承诺按
 `--serve-commitments` 的格式输出含 `operation`、`session`、`task` 和 `message` 的 JSON 行。
 

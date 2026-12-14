@@ -76,7 +76,7 @@ Gateway 的上下文供给。工具对话可用 `is_builtin_conversation_request
 ### 运行命令行记忆宿主
 
 `mira_memory_chat` 可使用 OpenAI-compatible Chat Completions 模型验证上述对话链路。
-同一程序也提供独立的文本收发入口，详见[受管文本收发](managed-conversation.md#运行-cli-参考宿主)。
+普通文本与 `--managed-text` 共用受管文本收发入口，详见[受管文本收发](managed-conversation.md#运行-cli-参考宿主)。
 使用 `MIRA_WITH_MBEDTLS=ON` 构建该目标，为一个本地用户创建独占目录并配置模型。
 
 ```sh
@@ -92,7 +92,7 @@ MIRA_MEMORY_CA_FILE='/etc/ssl/certs/ca-certificates.crt' \
 `MIRA_MEMORY_API_PREFIX` 默认为 `/v1`。回环兼容服务可用 `http://127.0.0.1:<port>` 和
 占位 key `local`。只有一个进程应使用同一数据目录。目录保存身份、当前会话、事件、工件、
 检查点、会话索引和长期记忆。每个非空输入行在当前会话创建新 Task。结束输入后以同一目录
-再次启动，即可从该会话已索引的片段续聊。宿主保留最多三个近期片段，同时用当前问题在该会话内
+再次启动，即可从该会话已索引的片段续聊。Mira 保留最多三个近期片段，同时用当前问题在该会话内
 检索一个相关历史片段，未命中时用第四个近期片段补足。片段按资产 ID 去重，合计受同一检索预算
 限制，Gateway 按原始发言顺序和角色插入当前消息之前。启动时加 `--new-session` 切换到新会话。
 从旧版示例升级时，首次运行会建立当前会话。旧 User 偏好可以通过原键擦除。
@@ -117,21 +117,21 @@ MIRA_MEMORY_CA_FILE='/etc/ssl/certs/ca-certificates.crt' \
 在下一次启动时重读，`--new-session` 可用同一人格开始新的会话。Mira 自主形成人格并持久化
 自我修订的路径由 M37-02/04 交付。参见[人格准入决策](../decisions/DEC-120-agent-persona-admission.md)。
 
-配置支持函数工具调用的模型。输入 `我更喜欢用中文交流。` 时，宿主从当前输入准备偏好证据，
+配置支持函数工具调用的模型。输入 `我更喜欢用中文交流。` 时，Mira 从当前输入准备偏好证据，
 模型可以选择调用 `retain_preference`。工具只接受空参数，选中的证据在本轮成功答复后提交。
 输入 `请纠正偏好：answer.language=英文` 可提供纠正证据，是否替换也由模型决定。
 如果普通对话的当前输入未匹配固定句式，Mira 可调用 `retain_social_preference` 选择交流语言或
-回答风格，并引用发言原文。宿主核对引文来自最新发言，在成功答复后按受信入口账号存入社交画像。
-固定句式的记录标记为自述，模型解读的记录标记为未验证推断。CLI 为已投递的普通消息自动登记
+回答风格，并引用发言原文。Mira 核对引文来自最新发言，在成功答复后按受信入口账号存入社交画像。
+固定句式的记录标记为自述，模型解读的记录标记为未验证推断。Mira 为已注入轮次的普通消息自动登记
 发言者。标准错误中的 `social-message` 提供源事件 ID 和稳定发言对象 ID。目录保存事件位置和摘要，
 画像证据复用原始 `UserMessageInjected` 事件。
-使用 `--new-session` 重启后发送普通问题，CLI 从同一发言者的精确字段查询结果中选取最新记录，
+使用 `--new-session` 重启后发送普通问题，Mira 从同一发言者的精确字段查询结果中选取最新记录，
 经 Gateway 进入可选上下文。
 是否参考由 Mira 根据当轮交互决定。
 
 自动生成的 Episode 留在来源 Session。终答在标准输出。标准错误中的 `decision=agent` 标记
 Mira 选中的偏好写入，`memory-use` 列出实际准入的记录和版本，`conversation-index` 和
-`memory-record` 分别报告会话索引水位和写入计数。对当前任务召回的 User 和 Session 记录，CLI
+`memory-record` 分别报告会话索引水位和写入计数。对当前任务召回的 User 和 Session 记录，Mira
 在入账后、任务结算前经协调层读取精确版本。`memory-value` 报告持久使用次数，有确认值时也报告
 `confirmed-importance`。受控提供的社交画像和技能继续由各自的范围入账。
 见 [DEC-261](../decisions/DEC-261-run-persistent-memory-chat.md)、

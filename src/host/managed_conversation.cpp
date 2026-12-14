@@ -1,3 +1,7 @@
+#include "dialog_commitment.hpp"
+#include "dialog_history.hpp"
+#include "dialog_social.hpp"
+
 #include <mira/managed_conversation.hpp>
 
 #include <mira/conversation_loop.hpp>
@@ -99,9 +103,10 @@ bool valid_route(const ConversationRoute &route) {
            route.destination.size() <= 1024;
 }
 
-Result<void> await_memory_job(const InteractionCoordinator &coordinator,
-                              const PrincipalContext &principal, const OperationContext &context,
-                              MemoryAgentMode mode) try {
+Result<MemoryAgentResult> await_memory_job(const InteractionCoordinator &coordinator,
+                                           const PrincipalContext &principal,
+                                           const OperationContext &context,
+                                           MemoryAgentMode mode) try {
     const auto status = coordinator.memory_status(principal, context.task);
     if (!status)
         return status.error();
@@ -123,12 +128,18 @@ Result<void> await_memory_job(const InteractionCoordinator &coordinator,
         return failure(ErrorCode::InvalidState, "unexpected conversation memory job");
     if (result.value().more_pending)
         return failure(ErrorCode::Unavailable, "settled memory has pages pending recovery");
-    return {};
+    return result.value();
 } catch (...) {
     return failure(ErrorCode::Unavailable, "conversation memory job failed");
 }
 
 } // namespace
+
+struct ManagedConversation::Turn {
+    std::optional<ConversationLoopResult> outcome;
+    std::optional<dialog_commitment::Selection> commitment;
+    std::vector<std::string> diagnostics;
+};
 
 Result<ManagedTurnReceipt> ManagedConversation::receive(const ConversationMessage &message,
                                                         const OperationContext &caller) {
@@ -207,6 +218,19 @@ Result<ManagedTurnReceipt> ManagedConversation::receive(const ConversationMessag
     context.task = *input.task_id;
     context.task_epoch = snapshot.value().epoch;
     context.deadline = std::min(context.deadline.value_or(deadline), deadline);
+    const auto &session_principal = initial_session.value().principal;
+    if (session_principal.tenant_id != route.principal.tenant_id ||
+        session_principal.user_id != route.principal.user_id ||
+        session_principal.host_id != route.principal.host_id ||
+        session_principal.identity_version != route.principal.identity_version) {
+        const auto denied =
+            failure(ErrorCode::PermissionDenied, "conversation session owner differs");
+        const auto finalized = settle(input, context, denied);
+        const auto saved = no_send();
+        if (!saved)
+            return saved.error();
+        return with_id(finalized ? denied : finalized.error());
+    }
     auto turn_context = context;
     turn_context.cancellation_requested = [&] {
         if (runtime_.state() != RuntimeState::Running || context.cancelled() ||
@@ -219,7 +243,8 @@ Result<ManagedTurnReceipt> ManagedConversation::receive(const ConversationMessag
                !task || task.value().epoch != context.task_epoch ||
                task.value().state != TaskState::Idle;
     };
-    auto answer = run_turn(route.principal, turn_context);
+    Turn turn_state;
+    auto answer = run_turn(route, message.text, turn_context, turn_state);
     if (answer && turn_context.cancelled())
         answer = failure(ErrorCode::Cancelled, "conversation turn lost admission");
     if (answer && turn_context.expired(Timestamp::now()))
@@ -256,6 +281,12 @@ Result<ManagedTurnReceipt> ManagedConversation::receive(const ConversationMessag
                             return dispatch(route, {delivery_id, answer.value()}, send_context);
                         })
                         .get();
+        if (sent) {
+            auto settled_context = context;
+            settled_context.cancellation_requested = [&] { return !can_send(); };
+            record_turn(route, snapshot.value(), settled_context, sent.value(), turn_state);
+            sent.value().diagnostics = std::move(turn_state.diagnostics);
+        }
         if (sent && coordinator_.managed_memory_service()) {
             auto record_context = context;
             record_context.deadline = std::min(*context.deadline, Timestamp::now().monotonic + 10s);
@@ -263,6 +294,11 @@ Result<ManagedTurnReceipt> ManagedConversation::receive(const ConversationMessag
                                                        record_context, MemoryAgentMode::Record);
                 !recorded)
                 sent.value().memory_error = recorded.error();
+            else if (history_index_)
+                sent.value().diagnostics.push_back(
+                    "memory-record session=" + context.session.to_string() +
+                    " through=" + std::to_string(recorded.value().through_event_sequence) +
+                    " applied=" + std::to_string(recorded.value().recording_counts().applied));
         }
         return sent;
     } catch (const kairo::CapacityExhaustedException &) {
@@ -364,9 +400,132 @@ Result<ManagedTurnReceipt> ManagedConversation::dispatch(const ConversationRoute
     return ManagedTurnReceipt{reply.delivery_id, delivery};
 }
 
-Result<std::string> ManagedConversation::run_turn(const PrincipalContext &principal,
-                                                  const OperationContext &context) {
-    const ConversationLoopConfig config;
+namespace {
+
+Result<void> record_use(InteractionCoordinator &coordinator, const PrincipalContext &principal,
+                        const ModelContextSnapshot &social, SqliteMemoryStore *social_store,
+                        const MemoryUseReceipt &receipt, const OperationContext &context,
+                        std::vector<std::string> &diagnostics) {
+    auto work = receipt;
+    auto advisory = receipt;
+    const auto social_ref = [&](const auto &ref) {
+        return std::ranges::any_of(social.memory_candidates, [&](const auto &candidate) {
+            return std::ranges::find(candidate.records, ref) != candidate.records.end();
+        });
+    };
+    std::erase_if(work.records, social_ref);
+    std::erase_if(advisory.records, [&](const auto &ref) { return !social_ref(ref); });
+    if (!work.records.empty()) {
+        const auto saved = coordinator.record_admitted_memory_use(principal, work, context);
+        if (!saved)
+            return saved.error();
+        const auto user_scope = memory_user_scope(principal);
+        const auto session_scope = memory_session_scope(principal, context.session);
+        const auto user_digest = memory_erasure_scope_digest(user_scope);
+        for (const auto &ref : work.records) {
+            const auto &scope = ref.scope_digest == user_digest ? user_scope : session_scope;
+            const auto value =
+                coordinator.read_memory_value(principal, scope, ref.record, ref.version, context);
+            if (value && value.value()) {
+                const auto &signals = *value.value();
+                auto line = "memory-value record=" + ref.record.to_string() +
+                            " version=" + std::to_string(ref.version) +
+                            " use-count=" + std::to_string(signals.usage.use_count);
+                if (signals.importance)
+                    line += " confirmed-importance=" + std::to_string(signals.importance->value);
+                diagnostics.push_back(std::move(line));
+            } else if (!value) {
+                diagnostics.push_back("memory-value read failed: " + value.error().safe_message);
+            }
+        }
+    }
+    if (social_store && !advisory.records.empty()) {
+        const auto saved = social_store->record_memory_use(
+            advisory, context, [&] { return !context.cancelled_or_expired(Timestamp::now()); });
+        if (!saved)
+            return saved.error();
+    }
+    for (const auto &ref : receipt.records)
+        diagnostics.push_back("memory-use request=" + receipt.request.to_string() + " scope=" +
+                              ref.scope_digest.to_string() + " record=" + ref.record.to_string() +
+                              " version=" + std::to_string(ref.version));
+    return {};
+}
+
+struct SocialTurn {
+    dialog_social::SpeakerPreferences speaker;
+    std::optional<SocialPreferenceEvidence> preference;
+    std::optional<SocialPreferenceEvidence> inferred;
+    std::optional<dialog_social::Selection> relationship;
+    ModelContextSnapshot context;
+    bool selected = false;
+    bool queried_preference = false;
+    bool queried_relationship = false;
+
+    SocialTurn(const ManagedSocialBinding &binding, const PrincipalContext &principal,
+               std::string_view message)
+        : speaker(binding.directory, binding.store, principal, binding.reporter,
+                  binding.time_offset),
+          preference(extract_social_preference(message)) {}
+
+    std::vector<BuiltinToolRegistration> tools(std::string_view message,
+                                               const dialog_history::History &history) {
+        return {preference ? dialog_social::retain_preference(selected)
+                           : dialog_social::retain_social_preference(message, inferred),
+                speaker.recall_tool(context, queried_preference),
+                speaker.relationships.recall_tool(context, queried_relationship),
+                speaker.relationships.neighbor_tool(context, queried_relationship),
+                speaker.relationships.shared_mentors_tool(context, queried_relationship),
+                select_dialog_relationship(message, history.user_turns, relationship)};
+    }
+
+    void retain(IEventStore &events, RuntimeId runtime, const OperationContext &operation,
+                std::string_view message, bool answered, std::vector<std::string> &diagnostics) {
+        if (operation.cancelled_or_expired(Timestamp::now()))
+            return;
+        const auto attributed = speaker.attribute_message(events, runtime, operation, message);
+        if (!attributed) {
+            diagnostics.push_back("social message attribution failed: " +
+                                  attributed.error().safe_message);
+            return;
+        }
+        const auto &evidence = attributed.value();
+        diagnostics.push_back("social-message event=" + evidence.message.event.to_string() +
+                              " speaker=" + evidence.speaker.object.to_string());
+        if (!answered)
+            return;
+        const auto &chosen = selected ? preference : inferred;
+        if (chosen) {
+            const auto saved =
+                speaker.retain(events, evidence.message, operation, *chosen, selected);
+            diagnostics.push_back(
+                saved ? "social-preference field=" + chosen->field + " applied=" +
+                            std::to_string(saved.value().consolidation.recording_counts().applied) +
+                            " decision=agent"
+                      : "social preference write failed: " + saved.error().safe_message);
+        }
+        if (relationship) {
+            const auto saved =
+                speaker.relationships.retain(*relationship, evidence, events, operation);
+            diagnostics.push_back(
+                saved ? "social-relationship applied=" + std::to_string(saved.value()) +
+                            " decision=agent"
+                      : "social relationship write failed: " + saved.error().safe_message);
+        }
+    }
+};
+
+} // namespace
+
+Result<std::string> ManagedConversation::run_turn(const ConversationRoute &route,
+                                                  std::string_view message,
+                                                  const OperationContext &context, Turn &state) {
+    const auto &principal = route.principal;
+    ConversationLoopConfig config;
+    config.model_call_deadline = 60s;
+    const bool social_enabled = social_ && message.size() <= 4096;
+    if (social_enabled)
+        config.system_prompt = dialog_social::conversation_prompt();
     ConversationLoop loop(gateway_, config);
     loop.set_event_store(events_, runtime_id_, context.session);
     const auto registered =
@@ -374,55 +533,143 @@ Result<std::string> ManagedConversation::run_turn(const PrincipalContext &princi
     auto result = Result<std::string>{failure(ErrorCode::Internal, "conversation task failed")};
     if (registered) {
         try {
-            const AgentLoopSpec spec{context.task, context.session, context.task_epoch,
-                                     "Respond to the incoming message.", model_profile_};
-            auto run = [&]() -> Result<ConversationLoopResult> {
-                const auto memory = coordinator_.managed_memory_service();
-                if (!memory)
-                    return executor_.submit_auto([&] { return loop.run(spec, context); }).get();
-                const auto recalled =
+            const auto memory = coordinator_.managed_memory_service();
+            Result<MemoryAgentResult> recalled = MemoryAgentResult{};
+            if (memory)
+                recalled =
                     await_memory_job(coordinator_, principal, context, MemoryAgentMode::Recall);
-                if (!recalled)
-                    return recalled.error();
-                std::vector<MemoryUseReceipt> uses;
-                uses.reserve(config.max_turns);
-                struct ResetGateway {
-                    ModelGateway &gateway;
-                    ~ResetGateway() {
-                        gateway.set_memory_use_sink({});
-                        gateway.set_context_supplier({});
-                    }
-                } reset{gateway_};
-                gateway_.set_context_supplier(memory->context_supplier());
-                gateway_.set_memory_use_sink([&](const MemoryUseReceipt &use) -> Result<void> {
-                    if (uses.size() == config.max_turns)
-                        return failure(ErrorCode::ResourceExhausted, "memory use buffer is full");
-                    uses.push_back(use);
-                    return {};
-                });
-                return executor_
-                    .submit_auto([&]() -> Result<ConversationLoopResult> {
-                        auto outcome = loop.run(spec, context);
-                        for (const auto &use : uses) {
-                            const auto saved =
-                                coordinator_.record_admitted_memory_use(principal, use, context);
-                            if (!saved)
-                                return saved.error();
-                        }
-                        return outcome;
-                    })
-                    .get();
-            };
-            auto outcome = run();
-            if (!outcome)
-                result = outcome.error();
-            else if (context.cancelled())
-                result = failure(ErrorCode::Cancelled, "conversation task was cancelled");
-            else if (context.expired(Timestamp::now()))
-                result = failure(ErrorCode::DeadlineExceeded, "conversation deadline elapsed");
-            else if (outcome.value().outcome == ConversationOutcome::Answered &&
-                     !outcome.value().answer.empty())
-                result = std::move(outcome.value().answer);
+            if (!recalled) {
+                result = recalled.error();
+            } else {
+                result =
+                    executor_
+                        .submit_auto([&]() -> Result<std::string> {
+                            if (context.cancelled_or_expired(Timestamp::now()))
+                                return failure(ErrorCode::Cancelled,
+                                               "conversation turn lost admission");
+                            dialog_history::History history;
+                            if (history_index_) {
+                                (void)dialog_history::advance(*history_index_, *events_, principal,
+                                                              context);
+                                history = dialog_history::recall(
+                                    *history_index_, *events_, principal, context.session, message);
+                            }
+                            std::optional<SocialTurn> social;
+                            auto registry = std::make_shared<BuiltinToolRegistry>();
+                            auto add = [&](BuiltinToolRegistration tool) {
+                                return registry->register_tool(std::move(tool.spec),
+                                                               std::move(tool.handler));
+                            };
+                            if (social_enabled) {
+                                social.emplace(*social_, principal, message);
+                                for (auto &tool : social->tools(message, history)) {
+                                    if (auto added = add(std::move(tool)); !added)
+                                        return added.error();
+                                }
+                            }
+                            std::vector<ContextItem> pending;
+                            if (auto *goals = commitment_records(route, context.session)) {
+                                auto items = dialog_commitment::recall(
+                                    *goals, {principal.tenant_id, principal.user_id});
+                                if (!items)
+                                    return items.error();
+                                pending = std::move(items).value();
+                                for (const bool recurring : {false, true}) {
+                                    if (auto added = add(
+                                            dialog_commitment::select(state.commitment, recurring));
+                                        !added)
+                                        return added.error();
+                                }
+                            }
+                            loop.set_tool_registry(std::move(registry));
+                            std::vector<MemoryUseReceipt> uses;
+                            uses.reserve(config.max_turns);
+                            const bool bind_context =
+                                memory || history_index_ || social || !pending.empty();
+                            struct ResetGateway {
+                                ModelGateway &gateway;
+                                bool bound;
+                                ~ResetGateway() {
+                                    if (bound) {
+                                        gateway.set_memory_use_sink({});
+                                        gateway.set_context_supplier({});
+                                    }
+                                }
+                            } reset{gateway_, bind_context};
+                            if (bind_context) {
+                                gateway_.set_context_supplier(
+                                    [&, supply = memory ? memory->context_supplier()
+                                                        : ModelContextSupplier{}](
+                                        const ModelRequest &request,
+                                        const OperationContext &operation)
+                                        -> Result<ModelContextSnapshot> {
+                                        auto supplied = supply ? supply(request, operation)
+                                                               : ModelContextSnapshot{};
+                                        if (!supplied)
+                                            return supplied.error();
+                                        auto &model = supplied.value();
+                                        model.prepend_history = static_cast<bool>(history_index_);
+                                        model.candidates.insert(model.candidates.end(),
+                                                                history.items.begin(),
+                                                                history.items.end());
+                                        model.candidates.insert(model.candidates.end(),
+                                                                pending.begin(), pending.end());
+                                        if (social) {
+                                            const auto &extra = social->context;
+                                            model.candidates.insert(model.candidates.end(),
+                                                                    extra.candidates.begin(),
+                                                                    extra.candidates.end());
+                                            model.memory_candidates.insert(
+                                                model.memory_candidates.end(),
+                                                extra.memory_candidates.begin(),
+                                                extra.memory_candidates.end());
+                                        }
+                                        return supplied;
+                                    });
+                                gateway_.set_memory_use_sink(
+                                    [&](const MemoryUseReceipt &use) -> Result<void> {
+                                        if (uses.size() == config.max_turns)
+                                            return failure(ErrorCode::ResourceExhausted,
+                                                           "memory use buffer is full");
+                                        uses.push_back(use);
+                                        return {};
+                                    });
+                            }
+                            const AgentLoopSpec spec{context.task, context.session,
+                                                     context.task_epoch, "Answer the user message.",
+                                                     model_profile_};
+                            auto outcome = loop.run(spec, context);
+                            if (!outcome)
+                                return outcome.error();
+                            if (context.cancelled())
+                                return failure(ErrorCode::Cancelled,
+                                               "conversation task was cancelled");
+                            if (context.expired(Timestamp::now()))
+                                return failure(ErrorCode::DeadlineExceeded,
+                                               "conversation deadline elapsed");
+                            const ModelContextSnapshot empty;
+                            for (const auto &use : uses) {
+                                const auto saved = record_use(coordinator_, principal,
+                                                              social ? social->context : empty,
+                                                              social ? &social_->store : nullptr,
+                                                              use, context, state.diagnostics);
+                                if (!saved)
+                                    return saved.error();
+                            }
+                            const bool answered =
+                                outcome.value().outcome == ConversationOutcome::Answered &&
+                                !outcome.value().answer.empty();
+                            if (social)
+                                social->retain(*events_, runtime_id_, context, message, answered,
+                                               state.diagnostics);
+                            if (!answered)
+                                return failure(ErrorCode::Unavailable,
+                                               "conversation did not produce an answer");
+                            state.outcome = std::move(outcome).value();
+                            return state.outcome->answer;
+                        })
+                        .get();
+            }
         } catch (const kairo::CapacityExhaustedException &) {
             result =
                 failure(ErrorCode::ResourceExhausted, "conversation executor rejected work", true);
@@ -438,6 +685,43 @@ Result<std::string> ManagedConversation::run_turn(const PrincipalContext &princi
     if (const auto removed = coordinator_.unregister_sink(context.task); !removed)
         return removed.error();
     return result;
+}
+
+void ManagedConversation::record_turn(const ConversationRoute &route, const TaskSnapshot &task,
+                                      const OperationContext &context, ManagedTurnReceipt &receipt,
+                                      Turn &state) {
+    auto *goals = commitment_records(route, context.session);
+    if (!history_index_ && !(goals && state.commitment))
+        return;
+    try {
+        executor_
+            .submit_auto([&] {
+                if (receipt.delivery == ReplyDelivery::Delivered && goals && state.commitment &&
+                    state.outcome) {
+                    const auto &principal = route.principal;
+                    const auto saved = dialog_commitment::record(
+                        *goals, runtime_, *events_,
+                        {runtime_id_, {principal.tenant_id, principal.user_id}}, task,
+                        *state.outcome, *state.commitment, context);
+                    state.diagnostics.push_back(
+                        saved ? std::string("commitment-record ") +
+                                    (state.commitment->interval ? "plan=" : "goal=") +
+                                    saved.value().id.to_string() +
+                                    " source=" + saved.value().source.to_string()
+                              : "commitment-record rejected: " + saved.error().safe_message);
+                }
+                if (history_index_) {
+                    const auto through = dialog_history::advance(*history_index_, *events_,
+                                                                 route.principal, context);
+                    state.diagnostics.push_back(
+                        "conversation-index session=" + context.session.to_string() +
+                        " through=" + std::to_string(through));
+                }
+            })
+            .get();
+    } catch (...) {
+        state.diagnostics.push_back("conversation post-settlement work did not finish");
+    }
 }
 
 Result<TaskState> ManagedConversation::settle(const InputDisposition &input,

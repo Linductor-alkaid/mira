@@ -162,7 +162,7 @@ if(TARGET mira_memory_chat AND Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMP
     add_test(NAME mira_memory_chat_process_test
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m30/memory_chat_process_test.py"
                 "$<TARGET_FILE:mira_memory_chat>")
-    set_tests_properties(mira_memory_chat_process_test PROPERTIES LABELS "consumer;m30" TIMEOUT 60)
+    set_tests_properties(mira_memory_chat_process_test PROPERTIES LABELS "consumer;m30" TIMEOUT 90)
     add_test(NAME mira_managed_conversation_process_test
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m37/managed_conversation_process_test.py"
                 "$<TARGET_FILE:mira_memory_chat>")

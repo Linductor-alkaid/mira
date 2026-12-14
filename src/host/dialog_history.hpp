@@ -9,8 +9,7 @@
 #include <stdexcept>
 #include <utility>
 
-namespace memory_chat_history {
-using namespace mira;
+namespace mira::dialog_history {
 
 struct History {
     std::vector<ContextItem> items;
@@ -98,4 +97,4 @@ inline History recall(SqliteConversationIndex &index, const IEventStore &events,
     append(recent.candidates, budget.top_k);
     return history;
 }
-} // namespace memory_chat_history
+} // namespace mira::dialog_history
