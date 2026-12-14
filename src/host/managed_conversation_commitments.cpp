@@ -152,6 +152,7 @@ Result<ManagedConversationShutdown> ManagedConversation::close() {
     if (shutdown_)
         return *shutdown_;
     ManagedConversationShutdown receipt;
+    std::optional<Error> error;
     if (commitments_) {
         auto &service = *commitments_;
         Result<void> stopped;
@@ -167,12 +168,17 @@ Result<ManagedConversationShutdown> ManagedConversation::close() {
         const auto closed = service.store->close();
         commitments_.reset();
         if (!stopped)
-            return *(shutdown_ = stopped.error());
-        if (!closed)
-            return *(shutdown_ = closed.error());
-        if (dispatch_failure)
-            return *(shutdown_ = *dispatch_failure);
+            error = stopped.error();
+        else if (!closed)
+            error = closed.error();
+        else
+            error = std::move(dispatch_failure);
     }
+    const auto closed = close_owned_services();
+    if (error)
+        return *(shutdown_ = std::move(*error));
+    if (!closed)
+        return *(shutdown_ = closed.error());
     shutdown_ = receipt;
     return receipt;
 }

@@ -113,3 +113,8 @@ kairo 轮询器提交任务，Mira 评估行动并复用普通回复的外发纪
 记录收归受管入口。会话主体与当前渠道仍须通过授权检查。Mira 先核验已结算并送达的终答，再把
 模型选中的承诺登记到目标库。启用派发时，同一实例的 kairo 轮询器可接续该记录并独立外发。
 普通终端与 `--managed-text` 共用入站轮次，后者同时启用到期派发。
+
+[DEC-287](../decisions/DEC-287-managed-conversation-open.md) 将默认的 Runtime、Coordinator、模型 Gateway 和
+持久存储装配归入 `ManagedConversation::open`。普通宿主提供一条认证路由与会话身份、目录、外部 Executor、
+环境和 Provider 工厂。到期工作与入站轮次使用独立的 Provider 实例和 Gateway。关闭先停止调度，再回收
+内部服务，由外部 owner 最后关闭注入的 Executor。

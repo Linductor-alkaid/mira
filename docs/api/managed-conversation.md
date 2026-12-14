@@ -2,14 +2,19 @@
 
 > 状态：Active
 > 更新日期：2026-12-14
-> 依据：[DEC-282](../decisions/DEC-282-managed-text-message-delivery.md)、[DEC-283](../decisions/DEC-283-shared-conversation-egress.md)、[DEC-284](../decisions/DEC-284-managed-conversation-owns-commitment-dispatch.md)、[DEC-286](../decisions/DEC-286-managed-dialog-turn.md)
+> 依据：[DEC-282](../decisions/DEC-282-managed-text-message-delivery.md)、[DEC-283](../decisions/DEC-283-shared-conversation-egress.md)、[DEC-284](../decisions/DEC-284-managed-conversation-owns-commitment-dispatch.md)、[DEC-286](../decisions/DEC-286-managed-dialog-turn.md)、[DEC-287](../decisions/DEC-287-managed-conversation-open.md)
 
-常驻宿主链接 `Mira::memory_host` 并包含 `mira/managed_conversation.hpp`。在非 worker 线程调用
-`ManagedConversation::start(services, channel, commitment)`，传入初始化后的 Runtime、Interaction
-Coordinator、专用 Model Gateway、kairo、支持 `ProcessCrash` 的事件库及稳定的 `agent_id`。省略
-`commitment` 时只处理入站轮次。创建后用 `receive(message, context)` 交付已认证输入。
-Coordinator 的会话与资源按现有准入规则装配。长期收件的消费者可在启动时绑定归属已验证的会话
-提供器，以复用 Runtime 会话容量。
+常驻文本宿主链接 `Mira::memory_host`，在非 worker 线程调用 `ManagedConversation::open(config, channel)`。
+配置包含已初始化的 kairo Executor、现有私有目录、稳定的 Agent ID 与 Session ID、认证后的路由、环境和
+模型 Provider 工厂，可附带报告者、时区及人格配置。Mira 在目录内装配事件库、检查点、工件、历史索引、
+记忆和社交存储，启动 Runtime、Coordinator、Gateway 与承诺服务。一个实例接纳配置的单一路由。
+凭据和模型传输由宿主提供。配置启用到期调度时，工厂在启动阶段创建两个独立 Provider，使用相同的
+Profile ID。单个 Provider 的诊断状态留在对应的 Gateway 中。
+
+宿主调用 `receive(message, context)` 交付已认证输入。退出时 `close()` 停止承诺调度并回收默认装配的
+服务，随后由外部 owner 回收 Executor 和适配器。定制部署使用 `start(services, channel, commitment)`
+绑定自己装配的 Runtime、Coordinator、Gateway 和支持 `ProcessCrash` 的事件库。定制部署省略
+`commitment` 时只处理入站轮次。
 
 每次调用传入已认证主体、稳定消息 ID、渠道、非敏感的绑定地址与文本。宿主实现 `authorize` 和
 `send`。两个回调接收同一类 `ConversationRoute`，只包含主体、渠道和地址。`authorize` 是可跨
@@ -36,8 +41,8 @@ Coordinator 的会话与资源按现有准入规则装配。长期收件的消�
 
 ## 入站轮次记忆
 
-Coordinator 在启动前绑定 MemoryAgentService 时，受管入口等待本轮 Recall，按当前任务和记忆版本
-供给模型，并在任务结算前登记模型实际使用的记录。宿主只需装配记忆服务。这个模式由受管入口占用
+`open` 默认装配 MemoryAgentService。使用 `start` 的部署可在启动前将服务绑定到 Coordinator。受管入口等待本轮 Recall，按当前任务和记忆版本
+供给模型，并在任务结算前登记模型实际使用的记录。受管入口占用
 专用 Gateway 的上下文供给器和使用回执槽位。模型调用与记忆写入通过 kairo 推进。
 
 结算提交的 Record 作业在发送后最多等待 10 秒，并受轮次剩余期限约束。当前发送结果由 `delivery`
@@ -51,9 +56,8 @@ Coordinator 在启动前绑定 MemoryAgentService 时，受管入口等待本轮
 
 ## 承诺记录与到期外发
 
-启用主动履约时，在启动参数 `ManagedCommitmentBinding` 中提供已获授权的接收地址、已打开的会话、
-数据目录、恢复用 Checkpoint 和 Environment，以及独立于收件的模型 Gateway。同一个实例有一个
-承诺绑定。Mira 在匹配绑定的轮次召回待履行承诺，并装配单次和周期承诺工具。工具调用先选择候选，
+`open` 使用配置中的路由和会话启动承诺服务。定制部署通过 `ManagedCommitmentBinding` 提供已授权的
+路由、已打开的会话、数据目录、恢复用 Checkpoint 和 Environment，以及独立于收件的模型 Gateway。Mira 在匹配绑定的轮次召回待履行承诺，并装配单次和周期承诺工具。工具调用先选择候选，
 Mira 在任务完成且渠道确认发送后，用持久的终答凭据核验引文再写入目标库。`dispatch_due` 控制到期调度，
 默认启用，关闭时可只收录承诺。两条路径共用一个独占目标库。关闭时先停止调度，再关闭承诺库。
 

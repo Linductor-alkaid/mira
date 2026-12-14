@@ -175,3 +175,24 @@ ctest --test-dir build/debug -j 8 --output-on-failure \
 
 Mira Maintainers 在测试模型与独立授权的外部渠道就绪后补跑联验。启动资源装配收敛、异步收件、
 已交付答复后的承诺写入恢复和渠道对账继续按 M37-08 跟踪。
+
+### M37-08 持久文本会话默认装配
+
+2026-12-14，Linux Debug。按 [DEC-287](../decisions/DEC-287-managed-conversation-open.md)，普通 CLI、
+`--managed-text` 和 `--serve-commitments` 使用 `ManagedConversation::open`。Mira 负责默认服务的
+装配与关闭。宿主保有认证路由、会话身份、模型连接与外部 Executor 的所有权。
+
+受管入口测试覆盖外部 Executor 未启动、两个 Gateway 误用同一 Provider、部分存储启动失败后重开、
+单路由隔离、幂等关闭及重启去重。以下 Linux Debug 回归通过 8/8，含回环模型、真实 SQLite、
+到期派发、恢复、公共头文件和安装包消费者。格式、文档、架构、平台边界和 diff 检查通过。
+
+```bash
+cmake --build build/debug -j 6 --target mira_memory_chat mira_managed_conversation_test
+ctest --test-dir build/debug -j 6 --output-on-failure \
+  -R '^mira_(managed_conversation(_process)?|memory_chat_process|m30_(coordinated_goal_dispatch|goal_dispatch_poller|settled_memory_recovery_poller)|public_headers|installed_consumer)_test$'
+```
+
+`cmake --build build/debug -j 6` 和 `ctest --test-dir build/debug -j 8 --output-on-failure` 通过，
+全量回归 234/234。
+
+异步收件与通用持久唤醒仍按 M37-08 跟踪。Mira Maintainers 在测试模型与外部测试渠道可用后补跑联验。

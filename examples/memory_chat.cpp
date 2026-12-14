@@ -111,17 +111,13 @@ PrincipalContext local_principal(const std::filesystem::path &root) {
     return principal;
 }
 
-std::optional<AgentPersonaKey> load_persona(AgentPersonaCatalog &catalog,
-                                            const std::filesystem::path &root, TenantId tenant) {
+std::optional<AgentPersonaConfiguration> load_persona(const std::filesystem::path &root) {
     const auto path = root / "agent-persona.json";
     if (!std::filesystem::exists(path))
         return std::nullopt;
     std::ifstream input(path, std::ios::binary);
     require(input.is_open(), "cannot open agent persona");
-    auto configured = take(read_agent_persona_config(input), "read agent persona");
-    const AgentPersonaKey key{tenant, configured.agent};
-    take(catalog.activate(key, std::move(configured.revision)), "activate agent persona");
-    return key;
+    return take(read_agent_persona_config(input), "read agent persona");
 }
 
 AgentPersonaSupplier bind_persona(const AgentPersonaCatalog &personas, AgentPersonaKey key,
@@ -527,18 +523,16 @@ void managed_text(ManagedConversation &conversation, const PrincipalContext &pri
     }
 }
 
-void run_dialog(kairo::Executor &executor, MiraRuntime &runtime,
-                InteractionCoordinator &coordinator, MemoryAgentService &service,
-                const std::shared_ptr<SqliteConversationIndex> &index,
-                const PrincipalContext &principal, const std::shared_ptr<FileEventStore> &events,
-                RuntimeId runtime_id, const std::optional<std::filesystem::path> &inspect_path,
-                ManagedSocialBinding social, const std::filesystem::path &root,
-                const std::shared_ptr<IEnvironment> &environment,
-                const std::shared_ptr<IMemory> &store,
-                const std::shared_ptr<ICheckpointStore> &checkpoints, SessionId session,
-                std::chrono::minutes time_offset, bool dispatch_due, bool use_managed_text) {
-    AgentPersonaCatalog personas;
-    const auto persona_key = load_persona(personas, root, principal.tenant_id);
+struct ChatModel final {
+    std::shared_ptr<const ModelProfile> profile;
+    std::shared_ptr<SocketHttpTransport> transport;
+
+    std::shared_ptr<IModelProvider> provider() const {
+        return std::make_shared<OpenAiCompatibleProvider>(profile, transport, nullptr);
+    }
+};
+
+ChatModel connect_model(kairo::Executor &executor) {
     auto profile = std::make_shared<ModelProfile>();
     profile->id = ModelProfileId::generate();
     profile->display_name = "Mira Memory Chat";
@@ -574,72 +568,96 @@ void run_dialog(kairo::Executor &executor, MiraRuntime &runtime,
     auto secrets = std::make_shared<ChatSecret>(std::move(key));
     auto transport = std::make_shared<SocketHttpTransport>(executor, secrets, tls);
     require(transport->start(), "start model transport");
-    auto provider = std::make_shared<OpenAiCompatibleProvider>(profile, transport, nullptr);
+    return {std::move(profile), std::move(transport)};
+}
+
+void run_managed_dialog(kairo::Executor &executor, const std::filesystem::path &root,
+                        const PrincipalContext &principal, SessionId session, std::string reporter,
+                        std::chrono::minutes time_offset, bool dispatch_due,
+                        bool use_managed_text) {
+    auto persona = load_persona(root);
+    const auto model = connect_model(executor);
+    const ConversationRoute route{principal, "terminal", "stdout"};
+    const auto authorize = [&route](const ConversationRoute &candidate) {
+        return candidate.principal.tenant_id == route.principal.tenant_id &&
+               candidate.principal.user_id == route.principal.user_id &&
+               candidate.principal.host_id == route.principal.host_id &&
+               candidate.principal.identity_version == route.principal.identity_version &&
+               candidate.channel == route.channel && candidate.destination == route.destination;
+    };
+    auto conversation =
+        take(ManagedConversation::open(
+                 {.executor = executor,
+                  .data_directory = root,
+                  .agent_id = principal.user_id.value,
+                  .route = route,
+                  .session = session,
+                  .environment = std::make_shared<adapters::simulator::SimulatorEnvironment>(),
+                  .create_model = [&model]() -> Result<std::shared_ptr<IModelProvider>> {
+                      return model.provider();
+                  },
+                  .reporter = std::move(reporter),
+                  .time_offset = time_offset,
+                  .persona = std::move(persona),
+                  .dispatch_due = use_managed_text || dispatch_due},
+                 {authorize,
+                  [&](const ConversationRoute &destination, const ConversationReply &reply,
+                      const OperationContext &context) {
+                      if (context.cancelled_or_expired(Timestamp::now()) || !authorize(destination))
+                          return ReplyDelivery::NotSent;
+                      if (reply.kind == ConversationOutputKind::FollowUp) {
+                          const auto line = to_json_string(
+                              JsonValue::Object{{"operation", context.operation.to_string()},
+                                                {"session", context.session.to_string()},
+                                                {"task", context.task.to_string()},
+                                                {"message", std::string(reply.text)}});
+                          std::cout << line << '\n' << std::flush;
+                      } else {
+                          std::cout << reply.text << '\n' << std::flush;
+                      }
+                      return std::cout ? ReplyDelivery::Delivered : ReplyDelivery::Uncertain;
+                  }}),
+             "start managed conversation");
+    if (use_managed_text || dispatch_due)
+        std::cerr << "commitment-dispatch ready session=" << session.to_string() << '\n';
+    if (!dispatch_due) {
+        managed_text(*conversation, principal, use_managed_text);
+    } else {
+        std::string shutdown;
+        std::getline(std::cin, shutdown);
+    }
+    const auto status = take(conversation->close(), "close managed conversation");
+    if (use_managed_text || dispatch_due)
+        std::cerr << "commitment-dispatch submitted=" << status.submitted
+                  << " started=" << status.started << " fulfilled=" << status.fulfilled
+                  << " failures=" << status.failures << " continued=" << status.continued
+                  << " completed-occurrences=" << status.completed_occurrences
+                  << " declined=" << status.declined << '\n';
+}
+
+void run_inspection(kairo::Executor &executor, MiraRuntime &runtime,
+                    InteractionCoordinator &coordinator, MemoryAgentService &service,
+                    const PrincipalContext &principal,
+                    const std::shared_ptr<FileEventStore> &events, RuntimeId runtime_id,
+                    const std::filesystem::path &inspect_path, const std::filesystem::path &root,
+                    const std::shared_ptr<IEnvironment> &environment,
+                    const std::shared_ptr<IMemory> &store, std::chrono::minutes time_offset) {
+    auto persona = load_persona(root);
+    const auto model = connect_model(executor);
     ModelRouter router;
-    router.register_profile(profile);
+    router.register_profile(model.profile);
     ModelGatewayConfig gateway_config;
     gateway_config.context_admission.time_offset = time_offset;
     ModelGateway gateway(executor, router, nullptr, PriceTable{}, gateway_config);
-    gateway.register_provider(provider);
-    if (persona_key)
-        gateway.set_persona_supplier(bind_persona(personas, *persona_key, runtime));
-    if (inspect_path) {
-        inspect_file(executor, runtime, coordinator, service, gateway, *profile, principal, events,
-                     runtime_id, *inspect_path, environment, store);
-    } else {
-        const ConversationRoute route{principal, "terminal", "stdout"};
-        const auto authorize = [&route](const ConversationRoute &candidate) {
-            return candidate.principal.tenant_id == route.principal.tenant_id &&
-                   candidate.principal.user_id == route.principal.user_id &&
-                   candidate.principal.host_id == route.principal.host_id &&
-                   candidate.principal.identity_version == route.principal.identity_version &&
-                   candidate.channel == route.channel && candidate.destination == route.destination;
-        };
-        ModelGateway due_gateway(executor, router, nullptr, PriceTable{}, gateway_config);
-        due_gateway.register_provider(provider);
-        if (persona_key)
-            due_gateway.set_persona_supplier(bind_persona(personas, *persona_key, runtime));
-        auto conversation = take(
-            ManagedConversation::start(
-                {executor, runtime, coordinator, gateway, events, runtime_id,
-                 principal.user_id.value, profile->id, index, std::move(social)},
-                {authorize,
-                 [&](const ConversationRoute &destination, const ConversationReply &reply,
-                     const OperationContext &context) {
-                     if (context.cancelled_or_expired(Timestamp::now()) || !authorize(destination))
-                         return ReplyDelivery::NotSent;
-                     if (reply.kind == ConversationOutputKind::FollowUp) {
-                         const auto line = to_json_string(
-                             JsonValue::Object{{"operation", context.operation.to_string()},
-                                               {"session", context.session.to_string()},
-                                               {"task", context.task.to_string()},
-                                               {"message", std::string(reply.text)}});
-                         std::cout << line << '\n' << std::flush;
-                     } else {
-                         std::cout << reply.text << '\n' << std::flush;
-                     }
-                     return std::cout ? ReplyDelivery::Delivered : ReplyDelivery::Uncertain;
-                 }},
-                ManagedCommitmentBinding{route, session, root, checkpoints, environment,
-                                         due_gateway, use_managed_text || dispatch_due}),
-            "start managed conversation");
-        if (use_managed_text || dispatch_due)
-            std::cerr << "commitment-dispatch ready session=" << session.to_string() << '\n';
-        if (!dispatch_due) {
-            managed_text(*conversation, principal, use_managed_text);
-        } else {
-            std::string shutdown;
-            std::getline(std::cin, shutdown);
-        }
-        const auto status = take(conversation->close(), "close managed conversation");
-        if (use_managed_text || dispatch_due)
-            std::cerr << "commitment-dispatch submitted=" << status.submitted
-                      << " started=" << status.started << " fulfilled=" << status.fulfilled
-                      << " failures=" << status.failures << " continued=" << status.continued
-                      << " completed-occurrences=" << status.completed_occurrences
-                      << " declined=" << status.declined << '\n';
-        return;
+    gateway.register_provider(model.provider());
+    AgentPersonaCatalog personas;
+    if (persona) {
+        const AgentPersonaKey key{principal.tenant_id, persona->agent};
+        take(personas.activate(key, std::move(persona->revision)), "activate agent persona");
+        gateway.set_persona_supplier(bind_persona(personas, key, runtime));
     }
+    inspect_file(executor, runtime, coordinator, service, gateway, *model.profile, principal,
+                 events, runtime_id, inspect_path, environment, store);
 }
 
 void run(kairo::Executor &executor, const std::filesystem::path &root, bool start_new,
@@ -649,6 +667,23 @@ void run(kairo::Executor &executor, const std::filesystem::path &root, bool star
          bool use_managed_text) {
     const auto time_offset = load_time_offset();
     const auto principal = local_principal(root);
+    auto reporter = setting("MIRA_MEMORY_SPEAKER");
+    if (reporter.empty())
+        reporter = "local";
+    require(reporter.size() <= 32 && std::ranges::all_of(reporter,
+                                                         [](char c) {
+                                                             return (c >= 'a' && c <= 'z') ||
+                                                                    (c >= '0' && c <= '9') ||
+                                                                    c == '_' || c == '-';
+                                                         }),
+            "invalid MIRA_MEMORY_SPEAKER");
+    if (!inspect_path && !forget_key && !forget_session) {
+        const auto session = dispatch_due ? SessionId::generate()
+                                          : active_session(root, principal, start_new, false);
+        run_managed_dialog(executor, root, principal, session, std::move(reporter), time_offset,
+                           dispatch_due, use_managed_text);
+        return;
+    }
     const auto runtime_id = RuntimeId::generate();
     auto events = std::make_shared<FileEventStore>(root / "events");
     require(take(events->recover({}), "recover events").status == RecoveryStatus::Clean,
@@ -661,16 +696,6 @@ void run(kairo::Executor &executor, const std::filesystem::path &root, bool star
     social_options.path = root / "social.db";
     auto directory = take(SqliteSocialDirectory::open(executor, social_options, memory),
                           "open social directory");
-    auto reporter = setting("MIRA_MEMORY_SPEAKER");
-    if (reporter.empty())
-        reporter = "local";
-    require(reporter.size() <= 32 && std::ranges::all_of(reporter,
-                                                         [](char c) {
-                                                             return (c >= 'a' && c <= 'z') ||
-                                                                    (c >= '0' && c <= '9') ||
-                                                                    c == '_' || c == '-';
-                                                         }),
-            "invalid MIRA_MEMORY_SPEAKER");
     auto checkpoints = std::shared_ptr<SqliteCheckpointStore>{
         take(SqliteCheckpointStore::open(executor, {.path = root / "checkpoints.db"}),
              "open checkpoints")};
@@ -699,7 +724,6 @@ void run(kairo::Executor &executor, const std::filesystem::path &root, bool star
         const bool resume_erasure = forget_session && !forget_session->operation.is_nil();
         const auto session =
             resume_erasure ? forget_session->session
-            : dispatch_due ? SessionId::generate()
                            : active_session(root, principal, start_new, forget_session.has_value());
         std::shared_ptr<IEnvironment> environment;
         if (!resume_erasure) {
@@ -727,10 +751,8 @@ void run(kairo::Executor &executor, const std::filesystem::path &root, bool star
             forget_preference(executor, runtime, coordinator, *service, principal, session,
                               *forget_key);
         } else
-            run_dialog(executor, runtime, coordinator, *service, index, principal, events,
-                       runtime_id, inspect_path, {*directory, *memory, reporter, time_offset}, root,
-                       environment, memory, checkpoints, session, time_offset, dispatch_due,
-                       use_managed_text);
+            run_inspection(executor, runtime, coordinator, *service, principal, events, runtime_id,
+                           *inspect_path, root, environment, memory, time_offset);
     } catch (...) {
         error = std::current_exception();
     }

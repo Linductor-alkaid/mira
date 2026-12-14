@@ -1,5 +1,6 @@
 #pragma once
 
+#include <mira/agent_persona.hpp>
 #include <mira/model_contracts.hpp>
 #include <mira/security.hpp>
 
@@ -21,6 +22,7 @@ namespace mira {
 class ICheckpointStore;
 class IEnvironment;
 class IEventStore;
+class IModelProvider;
 class InteractionCoordinator;
 class MiraRuntime;
 class ModelGateway;
@@ -114,6 +116,23 @@ struct ManagedCommitmentBinding final {
     bool dispatch_due = true;
 };
 
+// Default composition for one authenticated route and one durable session.
+struct ManagedConversationConfig final {
+    kairo::Executor &executor;
+    std::filesystem::path data_directory;
+    Id128 agent_id;
+    ConversationRoute route;
+    SessionId session;
+    std::shared_ptr<IEnvironment> environment;
+    // Returns a fresh provider on each call. Dispatch and intake can use it concurrently
+    // through separate instances. Each instance must expose the same profile ID.
+    std::function<Result<std::shared_ptr<IModelProvider>>()> create_model;
+    std::string reporter = "local";
+    std::chrono::minutes time_offset{};
+    std::optional<AgentPersonaConfiguration> persona = std::nullopt;
+    bool dispatch_due = true;
+};
+
 struct ManagedConversationShutdown final {
     std::size_t submitted = 0;
     std::size_t started = 0;
@@ -128,6 +147,9 @@ struct ManagedConversationShutdown final {
 // restarts and keep the borrowed services alive until close returns.
 class ManagedConversation final {
   public:
+    // Opens and owns the default durable services. Call from a non-worker thread.
+    [[nodiscard]] static Result<std::unique_ptr<ManagedConversation>>
+        open(ManagedConversationConfig, ConversationChannel);
     [[nodiscard]] static Result<std::unique_ptr<ManagedConversation>>
         start(ManagedConversationServices, ConversationChannel,
               std::optional<ManagedCommitmentBinding> = std::nullopt);
@@ -141,6 +163,8 @@ class ManagedConversation final {
 
   private:
     struct CommitmentService;
+    struct OwnedServices;
+    [[nodiscard]] Result<void> close_owned_services();
     struct Turn;
     [[nodiscard]] SqliteGoalStore *commitment_records(const ConversationRoute &, SessionId) const;
     ManagedConversation(ManagedConversationServices, ConversationChannel);
@@ -159,6 +183,7 @@ class ManagedConversation final {
     [[nodiscard]] Result<TaskState> settle(const InputDisposition &, const OperationContext &,
                                            const Result<std::string> &answer);
 
+    std::shared_ptr<OwnedServices> owned_;
     kairo::Executor &executor_;
     MiraRuntime &runtime_;
     InteractionCoordinator &coordinator_;

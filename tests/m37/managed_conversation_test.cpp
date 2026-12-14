@@ -194,11 +194,90 @@ void run() {
     const auto stopped = receive();
     check(!stopped && sends == 5, "executor shutdown blocks new work");
 }
+void owned_conversation() {
+    struct PrivateDirectory {
+        std::filesystem::path path = std::filesystem::temp_directory_path() /
+                                     ("mira-managed-" + Id128::generate().to_string());
+        ~PrivateDirectory() {
+            std::error_code ignored;
+            std::filesystem::remove_all(path, ignored);
+        }
+    } root;
+    std::filesystem::create_directory(root.path);
+    kairo::Executor executor;
+    auto profile = std::make_shared<ModelProfile>(
+        make_profile(ProtocolDialect::OpenAIChatCompletionsV1, "https://fixture.example"));
+    std::size_t creates = 0;
+    std::size_t sends = 0;
+    std::weak_ptr<IModelProvider> inbound_model;
+    const ConversationRoute route{m28::make_principal(), "terminal", "private"};
+    ManagedConversationConfig config{
+        .executor = executor,
+        .data_directory = root.path,
+        .agent_id = Id128::generate(),
+        .route = route,
+        .session = SessionId::generate(),
+        .environment = std::make_shared<test::FakeEnvironment>(),
+        .create_model = [&]() -> Result<std::shared_ptr<IModelProvider>> {
+            ++creates;
+            std::shared_ptr<IModelProvider> model = std::make_shared<RecordingProvider>(
+                profile, std::vector{text_response("fixture reply")});
+            inbound_model = model;
+            return model;
+        },
+        .dispatch_due = false};
+    ConversationChannel channel{
+        [](const ConversationRoute &) { return true; },
+        [&](const ConversationRoute &, const ConversationReply &, const OperationContext &) {
+            ++sends;
+            return ReplyDelivery::Delivered;
+        }};
+    const auto inactive = ManagedConversation::open(config, channel);
+    check(!inactive && inactive.error().code == ErrorCode::InvalidState && creates == 0,
+          "owned startup requires an initialized external executor");
+    check(static_cast<bool>(executor.initialize(kairo::ExecutorConfig{})), "start test executor");
+
+    auto shared_model = config.create_model();
+    auto dispatch = config;
+    dispatch.dispatch_due = true;
+    dispatch.create_model = [&] { return shared_model; };
+    const auto shared = ManagedConversation::open(dispatch, channel);
+    check(!shared && shared.error().code == ErrorCode::InvalidArgument,
+          "intake and dispatch cannot race on the same provider diagnostics");
+    shared_model = std::shared_ptr<IModelProvider>{};
+
+    // Fail after opening the memory, social and checkpoint workers. A clean
+    // retry on the same database paths proves the partial owner released them.
+    std::filesystem::create_directory(root.path / "conversation.db");
+    check(!ManagedConversation::open(config, channel) && inbound_model.expired(),
+          "failed index startup releases the partial owner");
+    std::filesystem::remove(root.path / "conversation.db");
+    auto turn = take(ManagedConversation::open(config, channel));
+    ConversationMessage message{route.principal, "one", route.channel, "another", "hello"};
+    auto blocked = turn->receive(message, make_control_context());
+    check(!blocked && blocked.error().code == ErrorCode::PermissionDenied && sends == 0,
+          "default composition restricts the bound route even when the adapter allows more");
+    message.destination = route.destination;
+    const auto first = take(turn->receive(message, make_control_context()));
+    check(first.delivery == ReplyDelivery::Delivered && !first.memory_error && sends == 1,
+          "default composition delivers a durably recorded turn");
+    check(turn->close() && turn->close() && inbound_model.expired(),
+          "close releases owned resources and is idempotent");
+    check(executor.submit_auto([] { return 7; }).get() == 7,
+          "closing the conversation leaves the borrowed executor usable");
+    auto reopened = take(ManagedConversation::open(config, channel));
+    const auto repeated = take(reopened->receive(message, make_control_context()));
+    check(repeated.duplicate && repeated.delivery_id == first.delivery_id && sends == 1,
+          "reopening owned services keeps the durable delivery identity");
+    check(static_cast<bool>(reopened->close()), "close reopened owned conversation");
+    (void)executor.shutdown(true);
+}
 } // namespace
 
 int main() {
     try {
         run();
+        owned_conversation();
         return 0;
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';
