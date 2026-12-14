@@ -66,7 +66,6 @@ int resumes_scope_erasure_with_the_original_receipt() {
     InterruptedArtifacts artifacts(fixture.root / "scope-evidence");
     SqliteMemoryStoreOptions options;
     options.path = fixture.root / "scope-erasure.db";
-    options.operation_timeout = 200ms;
     auto store = SqliteMemoryStore::open(fixture.executor, options, &artifacts);
     MIRA_CHECK(store);
     const auto reopen = [&] {
@@ -109,11 +108,18 @@ int resumes_scope_erasure_with_the_original_receipt() {
     MIRA_CHECK(store.value()->record_memory_use(usage).value().recorded == 1);
 
     const MemoryScopeErasureRequest request{OperationId::generate(), scope};
+    // Only the paused worker needs a short deadline. Keep normal storage I/O
+    // on the store default, including the later receipt and replay checks.
+    const auto normal_timeout = options.operation_timeout;
+    options.operation_timeout = 200ms;
+    MIRA_CHECK(reopen());
     store.value()->set_worker_paused(true);
     const auto timed_out = store.value()->erase_scope(request);
     store.value()->set_worker_paused(false);
     MIRA_CHECK(!timed_out && timed_out.error().code == ErrorCode::DeadlineExceeded);
     MIRA_CHECK(store.value()->get(id, scope).value().has_value());
+    options.operation_timeout = normal_timeout;
+    MIRA_CHECK(reopen());
     const auto pending = store.value()->erase_scope(request);
     MIRA_CHECK(pending && !pending.value().idempotent_replay &&
                pending.value().erasure.status == ErasureStatus::Pending &&
@@ -169,7 +175,11 @@ int resumes_scope_erasure_with_the_original_receipt() {
     MIRA_CHECK(store.value()->get(fresh.proposed.id, scope).value().has_value());
     MIRA_CHECK(!store.value()->erase_record({request.operation, scope, fresh.proposed.id, 1}));
     const OperationId record_operation = OperationId::generate();
-    MIRA_CHECK(store.value()->erase_record({record_operation, other, foreign.proposed.id, 1}));
+    const auto erased =
+        store.value()->erase_record({record_operation, other, foreign.proposed.id, 1});
+    if (!erased)
+        std::cerr << erased.error().safe_message << '\n';
+    MIRA_CHECK(erased);
     MIRA_CHECK(!store.value()->erase_scope({record_operation, scope}));
     const auto session_record = add(other, "locale=fr");
     MIRA_CHECK(store.value()->apply(session_record));

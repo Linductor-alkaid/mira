@@ -180,6 +180,14 @@ Windows 实际结果由 Mira Maintainers 在 PR #133 随同一提交的完整矩
 `setarch x86_64 -R ctest --test-dir build/debug -R '^mira_m30_settled_memory_recovery_poller_test$' --repeat until-fail:10 --output-on-failure`
 和同命令替换为 `build/tsan` 各通过 10/10。远端复验由 Mira Maintainers 在 PR #133 取证。
 
+`3e3fca4` 的 [push](https://github.com/Linductor-alkaid/mira/actions/runs/49223297501)
+通过。[PR](https://github.com/Linductor-alkaid/mira/actions/runs/49223305489) 仅 Clang Debug
+的 `erase_record` 断言失败，原日志未输出错误，无法确认具体原因。将 200 ms 的注入超时限定在
+暂停 worker 和检查超时后记录仍在的阶段，后续擦除与回放恢复存储默认预算，补充安全错误消息。
+上述 Linux Debug 环境重建该目标后，
+`ctest --test-dir build/debug -R '^mira_m30_record_erasure_test$' --repeat until-fail:30 --output-on-failure`
+通过 30/30，Clang Debug 及其余矩阵由 Mira Maintainers 在 PR #133 保存远端结果。
+
 ### 2026-12-08 命令行宿主与真实模型首验
 
 Linux Debug 新增 [`mira_memory_chat`](../api/durable-memory-host.md#运行命令行记忆宿主)，按
