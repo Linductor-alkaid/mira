@@ -1018,7 +1018,8 @@ def main(binary):
         for count in (1, 2):
             _, recalled, recalled_messages = chat(task_root, question)
             assert any(statement in item['content'] for item in recalled_messages), recalled_messages
-            assert f'memory-value record={record} version={version} use-count={count}\n' in recalled, recalled
+            expected = f'memory-value record={record} version={version} use-count={count}'
+            assert expected in recalled.splitlines(), recalled
             assert usage() == ((version, count), count), usage()
         assert all(item['role'] != 'tool' for item in recalled_messages), recalled_messages
         assert all(hint[3] not in (item.get('content') or '') and procedure[3] not in (item.get('content') or '')

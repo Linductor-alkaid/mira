@@ -397,6 +397,7 @@ int verify_directory(kairo::Executor &executor, SqliteMemoryStore &memory, FileE
     std::atomic<bool> allow_first = false;
     std::atomic<std::size_t> writes = 0;
     std::atomic<std::size_t> applied = 0;
+    std::atomic<std::size_t> completed_pages = 0;
     const auto authorize = [&](const OperationContext &context) -> Result<void> {
         if (context.session == second_session || (allow_first && context.session == first_session))
             return {};
@@ -418,8 +419,10 @@ int verify_directory(kairo::Executor &executor, SqliteMemoryStore &memory, FileE
         return WorldFactRecoveryPoller::start_discovering(
             executor, memory, events, binding, authorize, acquire,
             [&](const auto &page) {
-                if (page)
+                if (page) {
                     applied += page.value().outcomes.size();
+                    ++completed_pages;
+                }
             },
             {.interval = 10ms, .page_limit = 1, .directory_limit = 1});
     };
@@ -439,10 +442,17 @@ int verify_directory(kairo::Executor &executor, SqliteMemoryStore &memory, FileE
     MIRA_CHECK(wait([&] { return applied == 3; }));
     MIRA_CHECK(recovery.value()->close());
     MIRA_CHECK(writes == 3);
+    // The timer counts scans when they start. Wait for two full directory passes
+    // before close() can cancel an in-flight read on the next tick.
+    completed_pages = 0;
     recovery = start();
-    MIRA_CHECK(recovery && wait([&] { return recovery.value()->status().scans >= 4; }));
+    MIRA_CHECK(recovery && wait([&] { return completed_pages >= 4; }));
+    MIRA_CHECK(recovery.value()->status().failures == 0);
     MIRA_CHECK(recovery.value()->close());
-    MIRA_CHECK(recovery.value()->status().failures == 0 && writes == 3 && applied == 3);
+    const auto stopped = recovery.value()->status();
+    MIRA_CHECK(stopped.failures == 0 || (stopped.failures == 1 && stopped.last_error &&
+                                         stopped.last_error->code == ErrorCode::Cancelled));
+    MIRA_CHECK(writes == 3 && applied == 3);
     return 0;
 }
 } // namespace

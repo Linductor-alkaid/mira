@@ -163,6 +163,14 @@ Debug 环境重建后 `ctest --test-dir build/debug -R '^mira_(text_segmentation
 后 `setarch x86_64 -R ctest --test-dir build/tsan -R '^mira_memory_chat_process_test$' --output-on-failure`
 通过，用时 83.46 秒。MSVC 复验及最终矩阵继续由 Mira Maintainers 在 PR #133 取证。
 
+`ef8b10a` 的 [push](https://github.com/Linductor-alkaid/mira/actions/runs/49210273103)
+及 [PR](https://github.com/Linductor-alkaid/mira/actions/runs/49210277569) 仅 Windows 测试失败。
+CLI 按完整行匹配使用次数，兼容 CRLF。恢复探针按成功回调计满四页，关闭前要求零失败，
+关闭时仅允许额外一页被取消，仍要求写入和应用各三次。上述 Linux Debug 环境重建后，
+`ctest --test-dir build/debug -R '^mira_m30_world_memory_kill_matrix$' --repeat until-fail:30 --output-on-failure`
+通过 30/30，`mira_memory_chat_process_test` 在原始输出和模拟 CRLF 标准错误输出下均通过。
+Windows 实际结果由 Mira Maintainers 在 PR #133 随同一提交的完整矩阵保存。
+
 ### 2026-12-08 命令行宿主与真实模型首验
 
 Linux Debug 新增 [`mira_memory_chat`](../api/durable-memory-host.md#运行命令行记忆宿主)，按
