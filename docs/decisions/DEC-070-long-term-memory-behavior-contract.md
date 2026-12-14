@@ -116,13 +116,13 @@ MemoryScope{kind = Application, subject_id = <Application 的稳定内部标识>
 
 ### 5. 纠正与删除（补 M3、M6）
 
-- **C1（纠正是 mutation，不是覆盖）** 用户纠正走 `MemoryMutation`
+- **C1（纠正是 mutation，不是覆盖）** 经采纳的纠正走 `MemoryMutation`
   （`Update`/`Supersede`），带 `MutationReasonCode::HumanCorrection`，
   保留原记录可追溯；**不得**原地抹除。
 - **C2（删除有四类发起者）** 记忆删除可由四类发起：
   | 发起者 | 语义 | 路径 |
   | --- | --- | --- |
-  | 用户显式删除（「忘掉…」） | 立即、针对明确记录或范围 | `IMemory::erase`（既有） |
+  | 宿主数据治理 | 立即、针对明确记录或范围 | [DEC-195](DEC-195-autonomous-memory-and-data-erasure.md) 的结构化擦除入口 |
   | 保留期到期 | 按 kind TTL | `IMemoryRetentionSweep`（既有） |
   | 容量压力淘汰 | 按冻结价值序 | DEC-069 §3（**M31**） |
   | 归档清理 | 按归档保留期 | DEC-069 §5–§7（**M31**） |
@@ -131,7 +131,7 @@ MemoryScope{kind = Application, subject_id = <Application 的稳定内部标识>
 - **C3（删除状态可解释）** 对用户解释删除时**必须**说明：删了什么范围、
   由哪类发起者发起、是否仍可回查、哪些派生数据（摘要/索引/备份）随之不可回查。
   **不得**用摘要或模型猜测重建已删正文。
-- **C4（授权与 policy）** 用户删除与纠正经既有权限与 policy 处理；
+- **C4（授权与 policy）** 宿主数据擦除与拟写入的纠正经既有权限与 policy 处理；
   范围删除的合法性与 scope ACL 一致；**不得**借此读取未授权 scope。
 - **C5（失败轮次正文受保护）** Mirage DEC-104 要求：宿主后置核验判失败后，
   模型已产生的最终答案**仍保留为正文**。因此**已结算的失败轮次正文**
@@ -192,8 +192,9 @@ issue #111 §4 明确：可验证回忆反馈、importance/使用信号与查询
 
 ## 验证方式
 
-由 [M30 计划](../plans/m30-long-term-memory-integration.md) 承载，
-门禁矩阵 `M30-G1`–`M30-G8`：
+[M30 计划](../plans/m30-long-term-memory-integration.md)登记工作归属，
+[M30 验收](../plans/m30-memory-acceptance.md#1-当前验收矩阵)登记门禁的证据和执行状态。
+门禁 `M30-G1`–`M30-G8` 的判定条件如下。
 
 - `M30-G1` 写入路径唯一性：候选 → 既有管线 → 校验 → 提交；
   宿主直写 `IMemory::apply` 被拒或被标记为绕过。

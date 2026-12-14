@@ -20,6 +20,9 @@ foreach(HEADER IN ITEMS
         mira/model_context_admission.hpp
         mira/memory_agent.hpp
         mira/extraction_model_provider.hpp
+        mira/social_mention_inference.hpp
+        mira/managed_conversation.hpp
+        mira/goal_dispatch_poller.hpp
         mira/embedding_math.hpp
         mira/embedding_provider.hpp
         mira/reranker_provider.hpp
@@ -27,6 +30,7 @@ foreach(HEADER IN ITEMS
         mira/action_dispatcher.hpp
         mira/artifact_store.hpp
         mira/security.hpp
+        mira/text_segmentation.hpp
         mira/replay.hpp
         mira/runtime.hpp
         mira/adapters/simulator/simulator_environment.hpp

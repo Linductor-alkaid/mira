@@ -161,6 +161,23 @@ int migration_and_version_stamp_roll_back_together() {
     {
         Database db(path);
         MIRA_CHECK(db.exec("ALTER TABLE memory_mutations DROP COLUMN scope_key"));
+        MIRA_CHECK(db.exec("DROP INDEX memory_records_by_social_field"));
+        MIRA_CHECK(db.exec("DROP INDEX memory_records_by_social_predicate"));
+        MIRA_CHECK(db.exec("DROP INDEX memory_records_by_social_from"));
+        MIRA_CHECK(db.exec("DROP INDEX memory_records_by_social_to"));
+        MIRA_CHECK(db.exec("DROP INDEX memory_records_by_social_environment"));
+        MIRA_CHECK(db.exec("DROP INDEX memory_records_by_world_property"));
+        MIRA_CHECK(db.exec("DROP INDEX memory_records_by_recovery_key"));
+        MIRA_CHECK(db.exec("DROP VIEW memory_pending_guarded_erasures"));
+        MIRA_CHECK(db.exec("DROP TABLE memory_scope_erasure_ops"));
+        MIRA_CHECK(db.exec("DROP TABLE memory_record_erasure_ops"));
+        MIRA_CHECK(db.exec("DROP TRIGGER memory_usage_on_update"));
+        MIRA_CHECK(db.exec("DROP TRIGGER memory_usage_on_delete"));
+        MIRA_CHECK(db.exec("DROP TABLE memory_usage"));
+        MIRA_CHECK(db.exec("DROP TABLE memory_use_requests"));
+        MIRA_CHECK(db.exec("DROP TRIGGER memory_importance_on_update"));
+        MIRA_CHECK(db.exec("DROP TRIGGER memory_importance_on_delete"));
+        MIRA_CHECK(db.exec("DROP TABLE memory_confirmed_importance"));
         MIRA_CHECK(db.version("1.0"));
     }
     auto readonly = fixture.open(true, path, true);
@@ -178,18 +195,83 @@ int migration_and_version_stamp_roll_back_together() {
         MIRA_CHECK(db.text(kVersion) == "1.0");
         MIRA_CHECK(db.text("SELECT count(*) FROM pragma_table_info('memory_mutations') WHERE "
                            "name='scope_key'") == "0");
+        MIRA_CHECK(db.text("SELECT count(*) FROM sqlite_schema WHERE "
+                           "name='memory_records_by_social_field'") == "0");
+        MIRA_CHECK(db.text("SELECT count(*) FROM sqlite_schema WHERE "
+                           "name='memory_records_by_social_to'") == "0");
+        MIRA_CHECK(db.text("SELECT count(*) FROM sqlite_schema WHERE "
+                           "name='memory_records_by_social_environment'") == "0");
+        MIRA_CHECK(db.text("SELECT count(*) FROM sqlite_schema WHERE "
+                           "name='memory_records_by_world_property'") == "0");
+        MIRA_CHECK(db.text("SELECT count(*) FROM sqlite_schema WHERE "
+                           "name='memory_records_by_recovery_key'") == "0");
+        MIRA_CHECK(db.text("SELECT count(*) FROM sqlite_schema WHERE "
+                           "name='memory_record_erasure_ops'") == "0");
+        MIRA_CHECK(
+            db.text("SELECT count(*) FROM sqlite_schema WHERE "
+                    "name IN ('memory_scope_erasure_ops', 'memory_pending_guarded_erasures')") ==
+            "0");
+        MIRA_CHECK(db.text("SELECT count(*) FROM sqlite_schema WHERE "
+                           "name IN ('memory_usage', 'memory_use_requests',"
+                           " 'memory_usage_on_update', 'memory_usage_on_delete')") == "0");
+        MIRA_CHECK(db.text("SELECT count(*) FROM sqlite_schema WHERE "
+                           "name IN ('memory_confirmed_importance', 'memory_importance_on_update',"
+                           " 'memory_importance_on_delete')") == "0");
         MIRA_CHECK(db.exec("DROP TRIGGER reject_stamp"));
     }
     auto migrated = fixture.open(true, path);
     MIRA_CHECK(migrated && migrated.value().disposition == StoreSchemaDisposition::Migrated);
     Database db(path);
-    // The chained migration (1.0 -> 1.1 -> 1.2 -> 1.3) stamps the reader's
+    // The chained migration stamps the reader's
     // current store schema version, not an intermediate step.
-    MIRA_CHECK(db.text(kVersion) == "1.3");
+    MIRA_CHECK(db.text(kVersion) == "1.14");
+    MIRA_CHECK(db.text("SELECT count(*) FROM sqlite_schema WHERE "
+                       "name IN ('memory_scope_erasure_ops', 'memory_pending_guarded_erasures')") ==
+               "2");
+    MIRA_CHECK(db.text("SELECT count(*) FROM sqlite_schema WHERE "
+                       "name IN ('memory_confirmed_importance', 'memory_importance_on_update',"
+                       " 'memory_importance_on_delete')") == "3");
+    MIRA_CHECK(db.text("SELECT count(*) FROM sqlite_schema WHERE name IN "
+                       "('memory_use_requests', 'memory_usage', 'memory_usage_on_update',"
+                       " 'memory_usage_on_delete')") == "4");
+    MIRA_CHECK(db.text("SELECT count(*) FROM sqlite_schema WHERE "
+                       "name='memory_record_erasure_ops'") == "1");
+    MIRA_CHECK(db.text("SELECT count(*) FROM sqlite_schema WHERE "
+                       "name='memory_records_by_social_field'") == "1");
+    MIRA_CHECK(db.text("SELECT count(*) FROM sqlite_schema WHERE name IN "
+                       "('memory_records_by_social_predicate', 'memory_records_by_social_from',"
+                       " 'memory_records_by_social_to')") == "3");
+    MIRA_CHECK(db.text("SELECT count(*) FROM sqlite_schema WHERE "
+                       "name='memory_records_by_social_environment'") == "1");
+    MIRA_CHECK(db.text("SELECT count(*) FROM sqlite_schema WHERE "
+                       "name='memory_records_by_world_property'") == "1");
+    MIRA_CHECK(db.text("SELECT count(*) FROM sqlite_schema WHERE "
+                       "name='memory_records_by_recovery_key'") == "1");
     MIRA_CHECK(
         db.text(
             "SELECT count(*) FROM pragma_table_info('memory_mutations') WHERE name='scope_key'") ==
         "1");
+    return 0;
+}
+
+int migration_preserves_world_importance_evidence() {
+    Fixture fixture;
+    const auto path = fixture.root / "importance-migration.db";
+    MIRA_CHECK(fixture.open(true, path));
+    {
+        Database db(path);
+        MIRA_CHECK(db.version("1.12"));
+        MIRA_CHECK(db.exec("INSERT INTO memory_confirmed_importance VALUES("
+                           "'fedcba9876543210fedcba9876543210', 1, 0.5,"
+                           " '0123456789abcdef0123456789abcdef')"));
+    }
+    const auto migrated = fixture.open(true, path);
+    MIRA_CHECK(migrated && migrated.value().disposition == StoreSchemaDisposition::Migrated);
+    Database db(path);
+    MIRA_CHECK(db.text(kVersion) == "1.14");
+    MIRA_CHECK(db.text("SELECT evidence FROM memory_confirmed_importance") ==
+               "0123456789abcdef0123456789abcdef");
+    MIRA_CHECK(db.text("SELECT value FROM memory_confirmed_importance") == "0.5");
     return 0;
 }
 
@@ -245,7 +327,7 @@ int read_only_unknown_and_busy_databases() {
 int main() {
     for (auto test :
          {version_matrix_preserves_metadata, migration_and_version_stamp_roll_back_together,
-          read_only_unknown_and_busy_databases}) {
+          migration_preserves_world_importance_evidence, read_only_unknown_and_busy_databases}) {
         if (const int status = test(); status != 0) {
             return status;
         }

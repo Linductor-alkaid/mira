@@ -2,6 +2,7 @@
 
 > 状态：Accepted（用户要求在最新 master 上继续推进 M30）
 > 2026-11-18 修订注记：DEC-115（write-path-decoupling）把 ConsolidationPolicy::approval_required_kinds 的默认值从 {Preference} 改为空——管道默认不再按 kind 强制审批；本决策的 propose/decide API、require_explicit_approval 强制覆盖与工具面 语义全部不变（其路径仍走提案-审批）。
+> 2026-12-09 修订注记：[DEC-266](DEC-266-autonomous-agent-decisions.md) 将默认对话偏好写入的选择交给 Mira。本决策适用于显式宿主管理接口。
 > 日期：2026-11-10
 > 负责人：Mira Maintainers
 > 冻结里程碑：M30-03/05 首批偏好管理增量

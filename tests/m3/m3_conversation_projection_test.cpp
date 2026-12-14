@@ -25,8 +25,16 @@ int actual_loop_events_rebuild_and_segment() {
     ConversationFixture fixture;
     fixture.use_provider(
         {tool_call_response(fixture.echo_spec(), R"({"message":"ping"})"), text_response("done")});
-    auto loop = fixture.make_loop(ConversationLoopConfig{});
+    ConversationLoopConfig config;
+    config.max_pending_user_messages = 1;
+    auto loop = fixture.make_loop(config);
+    const auto empty = loop.enqueue_user_message("");
+    MIRA_CHECK(!empty && empty.error().code == ErrorCode::InvalidArgument);
+    MIRA_CHECK(empty.error().domain == "mira.conversation_loop");
     MIRA_CHECK(loop.enqueue_user_message("remember this follow-up"));
+    const auto overflow = loop.enqueue_user_message("overflows");
+    MIRA_CHECK(!overflow && overflow.error().code == ErrorCode::ResourceExhausted);
+    MIRA_CHECK(overflow.error().domain == "mira.conversation_loop");
     const auto result = loop.run(fixture.spec_, conversation_context());
     MIRA_CHECK(result && result.value().outcome == ConversationOutcome::Answered);
     MIRA_CHECK(result.value().total_turns == 2);

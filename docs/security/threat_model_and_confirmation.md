@@ -95,6 +95,11 @@ PromptBuilder 使用结构化边界标注各等级。即使某段页面文本写
 是 `UntrustedExternalData`。Memory 写入不能提升其原始 authority；Human 明确确认的新偏好生成新
 记录并保留确认 provenance，而不是改写原记录来源。
 
+[DEC-196](../decisions/DEC-196-agent-owned-decisions-and-social-participation.md) 将已认证的
+普通对话、委托接纳、资源授权和运行控制分开。对话认证只证明发言者，Mira 的接纳回执负责
+工作义务，独立控制和资源授权负责可执行范围。M37-01 跳过 `RouteResolver` 的暂停和取消
+建议；统一副作用准入、独立控制权限及抗间接注入实验由 M37-03/04/07 验收。
+
 ## 5. 威胁清单与控制
 
 | 编号 | 威胁 | 主要控制 | 剩余风险 |

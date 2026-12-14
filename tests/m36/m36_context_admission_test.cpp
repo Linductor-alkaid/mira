@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <ranges>
 #include <string>
 
 namespace {
@@ -110,6 +111,35 @@ int preserves_native_protocol_and_accounts_for_whole_request() {
     return 0;
 }
 
+int identifies_rejected_candidate_without_its_content() {
+    const auto profile = make_profile(ProtocolDialect::OpenAIResponsesV1, "https://api.test");
+    const AgentLoopSpec spec{TaskId::generate(), SessionId::generate(), 1, "goal", profile.id};
+    const auto request = memory_request(spec);
+    ContextItem valid;
+    valid.id = ContextItemId::generate();
+    valid.kind = ContextItemKind::RetrievedMemory;
+    valid.authority = ContextAuthority::RetrievedMemory;
+    valid.content = {TextPart{"private candidate text"}};
+    for (const auto reason :
+         {"duplicate id", "invalid kind or authority", "pinned item", "invalid item"}) {
+        auto bad = valid;
+        if (std::string_view(reason) != "duplicate id")
+            bad.id = ContextItemId::generate();
+        if (std::string_view(reason) == "invalid kind or authority")
+            bad.authority = ContextAuthority::SystemPolicy;
+        if (std::string_view(reason) == "pinned item")
+            bad.pinned = true;
+        if (std::string_view(reason) == "invalid item")
+            bad.id = {};
+        ModelContextSnapshot snapshot;
+        snapshot.candidates = {valid, bad};
+        const auto result = admit_model_request(request, profile, spec.session_id, snapshot);
+        MIRA_CHECK(!result &&
+                   result.error().safe_message == std::string("context candidate 1: ") + reason);
+    }
+    return 0;
+}
+
 int overflow_and_elevated_candidates_never_dispatch() {
     ConversationFixture fixture;
     fixture.use_provider({text_response("unused")});
@@ -187,6 +217,92 @@ int fallback_uses_actual_profile_and_stale_completion_is_rejected() {
     MIRA_CHECK(fallback->requests().front().profile_id == fallback_profile->id);
     return 0;
 }
+
+int reports_only_memory_used_by_the_accepted_attempt() {
+    ConversationFixture fixture;
+    fixture.profile_->capabilities.limits.max_context_tokens = 128;
+    fixture.use_provider({text_response("unused primary")});
+    auto fallback_profile = std::make_shared<ModelProfile>(
+        make_profile(ProtocolDialect::OpenAIResponsesV1, "https://fallback.test"));
+    fallback_profile->capabilities.limits.max_context_tokens = 2048;
+    auto refused = text_response("refused");
+    refused.status = ModelCompletionStatus::Refused;
+    auto fallback = std::make_shared<RecordingProvider>(
+        fallback_profile,
+        std::vector{text_response("ok"), text_response("replay"), text_response("stale"), refused});
+    fixture.gateway_->mutable_router().register_profile(fallback_profile);
+    fixture.gateway_->register_provider(fallback);
+    fixture.admission_->activate(fixture.spec_.task_id, fixture.spec_.task_epoch);
+
+    ContextItem kept;
+    kept.id = ContextItemId::generate();
+    kept.kind = ContextItemKind::RetrievedMemory;
+    kept.authority = ContextAuthority::RetrievedMemory;
+    kept.content = {TextPart{"selected memory"}};
+    auto duplicate = kept;
+    duplicate.id = ContextItemId::generate();
+    auto dropped = kept;
+    dropped.id = ContextItemId::generate();
+    dropped.content = {TextPart{std::string(8192, 'x')}};
+    const auto scope = digest_string("test scope");
+    const MemoryUseReference used{scope, MemoryId::generate(), 4};
+    const MemoryUseReference unused{scope, MemoryId::generate(), 1};
+    const std::vector expected{used};
+    bool current = true;
+    fixture.gateway_->set_context_supplier(
+        [&](const auto &, const auto &) -> Result<ModelContextSnapshot> {
+            ModelContextSnapshot snapshot;
+            snapshot.candidates = {kept, duplicate, dropped};
+            snapshot.memory_candidates = {
+                {kept.id, {used}}, {duplicate.id, {used}}, {dropped.id, {unused}}};
+            snapshot.current = [&] { return current; };
+            return snapshot;
+        });
+    std::vector<MemoryUseReceipt> receipts;
+    fixture.gateway_->set_memory_use_sink([&](const MemoryUseReceipt &receipt) -> Result<void> {
+        receipts.push_back(receipt);
+        if (receipts.size() == 2)
+            throw std::runtime_error("test use sink failure");
+        return {};
+    });
+    fallback->on_after_response(2, [&] { current = false; });
+    const auto request = memory_request(fixture.spec_);
+    const auto run = [&] {
+        return fixture.gateway_->infer(request, memory_context(fixture.spec_));
+    };
+    const auto first = run();
+    MIRA_CHECK(first && first.value().admitted && first.value().memory_use &&
+               first.value().memory_use->records == expected && receipts.size() == 1);
+    MIRA_CHECK(first.value().memory_use->request == request.request_id &&
+               first.value().memory_use->attempt == fallback->requests().front().request_id &&
+               first.value().memory_use->selection_digest ==
+                   fallback->requests().front().prompt_provenance.context_selection_digest);
+    MIRA_CHECK(first.value().context_admission->profile_id == fallback_profile->id &&
+               first.value().context_admission->budget.dropped_items == 1);
+
+    const auto replay = run();
+    MIRA_CHECK(replay && replay.value().admitted && replay.value().memory_use &&
+               replay.value().memory_use_report_error && receipts.size() == 2);
+    MIRA_CHECK(receipts[0].request == receipts[1].request &&
+               receipts[0].records == receipts[1].records &&
+               receipts[0].attempt != receipts[1].attempt);
+
+    const auto stale = run();
+    MIRA_CHECK(stale && !stale.value().admitted && !stale.value().memory_use);
+    current = true;
+    const auto rejected = run();
+    MIRA_CHECK(rejected && !rejected.value().memory_use && receipts.size() == 2);
+    MIRA_CHECK(!run() && receipts.size() == 2);
+    MIRA_CHECK(fixture.provider_->requests().empty());
+
+    ModelContextSnapshot unlinked;
+    unlinked.candidates = {kept};
+    unlinked.memory_candidates = {{dropped.id, {unused}}};
+    MIRA_CHECK(
+        !admit_model_request(request, *fallback_profile, fixture.spec_.session_id, unlinked));
+    return 0;
+}
+
 int replay_wire_roles_reach_the_wire_and_system_roles_fail_closed() {
     ConversationFixture fixture;
     fixture.use_provider({text_response("unused")});
@@ -272,13 +388,81 @@ int replay_wire_roles_reach_the_wire_and_system_roles_fail_closed() {
     MIRA_CHECK(!context_item_from_json(forged).has_value());
     return 0;
 }
+int compacts_selected_context_times_at_calendar_boundaries() {
+    using namespace std::chrono;
+    const auto profile = make_profile(ProtocolDialect::OpenAIResponsesV1, "https://api.test");
+    const AgentLoopSpec spec{TaskId::generate(), SessionId::generate(), 1, "goal", profile.id};
+    auto request = memory_request(spec);
+    std::get<TextPart>(request.input.back().content.front()).context_times = {
+        {0, sys_days{2026y / December / 10} + 2h + 29min}};
+    ModelContextSnapshot snapshot;
+    snapshot.prepend_history = true;
+    const auto append = [&](std::string text, WallTimePoint time,
+                            std::optional<ModelRole> role = {}) {
+        ContextItem item;
+        item.id = ContextItemId::generate();
+        item.kind = ContextItemKind::RetrievedMemory;
+        item.authority = ContextAuthority::RetrievedMemory;
+        item.sequence = snapshot.candidates.size();
+        item.wire_role = role;
+        item.content.emplace_back(TextPart{std::move(text), Sensitivity::Internal, {{0, time}}});
+        snapshot.candidates.push_back(std::move(item));
+    };
+    const auto day = sys_days{2026y / December / 10};
+    const auto now = day + 2h + 30min;
+    append("same hour user", now - 15min + 1ns, ModelRole::User);
+    append("same hour assistant", now - 10min, ModelRole::Assistant);
+    append("exactly five", now - 15min, ModelRole::User);
+    append("just inside five minutes", now - 5min + 1ns);
+    append("independent memory", now - 12min);
+    append("earlier hour", day + 1h + 54min);
+    append("earlier date", sys_days{2026y / December / 9} + 9h);
+    append("earlier month", sys_days{2026y / November / 30} + 9h);
+    append("earlier year", sys_days{2025y / December / 10} + 9h);
+    ModelContextAdmissionConfig config;
+    config.include_current_time = true;
+    config.time_offset = 480min;
+    const auto admitted =
+        admit_model_request(request, profile, spec.session_id, snapshot, config, now);
+    MIRA_CHECK(admitted);
+    const auto &input = admitted.value().request.input;
+    MIRA_CHECK(input.front().role == ModelRole::System);
+    MIRA_CHECK(std::get<TextPart>(input.front().content.back())
+                   .text.starts_with("Current time: 2026-12-10 10:30 UTC+08:00"));
+    std::vector<std::string> assembled;
+    for (const auto &item : input | std::views::drop(1))
+        for (const auto &part : item.content)
+            if (const auto *text = std::get_if<TextPart>(&part)) {
+                MIRA_CHECK(text->context_times.empty());
+                assembled.push_back(text->text);
+            }
+    const std::vector<std::string> expected{
+        "same hour user",
+        "[~10m ago] same hour assistant",
+        "[~15m ago] exactly five",
+        std::get<TextPart>(request.input.back().content.front()).text,
+        "just inside five minutes",
+        "[~10m ago] independent memory",
+        "[09:50] earlier hour",
+        "[09 17:00] earlier date",
+        "[11-30 17:00] earlier month",
+        "[2025-12-10 17:00] earlier year"};
+    MIRA_CHECK(assembled == expected);
+    return 0;
+}
 } // namespace
 int main() {
+    if (compacts_selected_context_times_at_calendar_boundaries())
+        return 1;
     if (preserves_native_protocol_and_accounts_for_whole_request())
+        return 1;
+    if (identifies_rejected_candidate_without_its_content())
         return 1;
     if (overflow_and_elevated_candidates_never_dispatch())
         return 1;
     if (replay_wire_roles_reach_the_wire_and_system_roles_fail_closed())
+        return 1;
+    if (reports_only_memory_used_by_the_accepted_attempt())
         return 1;
     return fallback_uses_actual_profile_and_stale_completion_is_rejected();
 }

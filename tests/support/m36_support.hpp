@@ -47,10 +47,10 @@ inline ModelInputItem history_text(std::string text, ModelRole role = ModelRole:
 
 class MemoryAgentFixture final {
   public:
-    MemoryAgentFixture() {
+    explicit MemoryAgentFixture(std::size_t executor_threads = 1) {
         kairo::ExecutorConfig config;
-        config.min_threads = 1;
-        config.max_threads = 1;
+        config.min_threads = executor_threads;
+        config.max_threads = executor_threads;
         config.queue_capacity = 16;
         if (!executor.initialize(config))
             std::abort();

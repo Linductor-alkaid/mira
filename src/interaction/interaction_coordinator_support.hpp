@@ -104,23 +104,24 @@ class InteractionCoordinator::Impl final {
                                      InteractionDomainCode::ExecutorRejected,
                                      "context preparation is closed or at capacity");
         }
-        std::future<std::string> future;
         try {
-            future =
+            auto future =
                 executor.submit_auto([task = std::move(task)] { return assemble_context(task); });
-        } catch (...) {
+            if (future.wait_for(config.command_timeout) != std::future_status::ready) {
+                retired_futures.push_back(std::move(future));
+                return interaction_error(ErrorCode::DeadlineExceeded,
+                                         InteractionDomainCode::RuntimeCommandTimeout,
+                                         "context preparation did not settle in time", true);
+            }
+            return future.get();
+        } catch (const kairo::CapacityExhaustedException &) {
+            return interaction_error(ErrorCode::ResourceExhausted,
+                                     InteractionDomainCode::ExecutorRejected,
+                                     "the executor has no capacity for context preparation", true);
+        } catch (const kairo::ExecutorStopping &) {
             return interaction_error(ErrorCode::Unavailable,
                                      InteractionDomainCode::ExecutorRejected,
-                                     "the executor refused context preparation", true);
-        }
-        if (future.wait_for(config.command_timeout) != std::future_status::ready) {
-            retired_futures.push_back(std::move(future));
-            return interaction_error(ErrorCode::DeadlineExceeded,
-                                     InteractionDomainCode::RuntimeCommandTimeout,
-                                     "context preparation did not settle in time", true);
-        }
-        try {
-            return future.get();
+                                     "the executor is stopping");
         } catch (...) {
             return interaction_error(ErrorCode::Internal, InteractionDomainCode::ExecutorRejected,
                                      "context preparation failed");
@@ -194,17 +195,90 @@ class InteractionCoordinator::Impl final {
     recovery_environment(const PrincipalContext &, TaskId);
     [[nodiscard]] Result<SessionSequence> append_task_event(TaskId, SessionId, std::string,
                                                             JsonValue);
+    // Called under submit_mutex.
+    [[nodiscard]] Result<TaskSnapshot> owned_completion_task(const PrincipalContext &, TaskId,
+                                                             std::optional<SessionId>) const;
+    [[nodiscard]] Result<AppendReceipt> append_verified_completion(const PrincipalContext &,
+                                                                   const TaskSnapshot &);
+    [[nodiscard]] Result<void> check_task_admission_access(const PrincipalContext &,
+                                                           OperationId) const;
     [[nodiscard]] Result<LedgerEntry> finish_clarification(const LedgerEntry &,
                                                            const LedgerEntry &);
-    void stage_memory(const InputEnvelope &, const PrincipalTaskEntry &);
+    static constexpr std::size_t kMaxMemoryIntentInputBytes = 4096;
+    static constexpr std::size_t kMaxMemoryIntentInputIdBytes = 256;
+    static constexpr std::size_t kMaxMemoryIntentHistory = 8;
+    struct MemoryCompletion final {
+        explicit MemoryCompletion(const LedgerEntry &entry) : origin(entry) {}
+        struct ConfirmedWork final {
+            PrincipalContext principal;
+            ArtifactDescriptor context;
+            std::uint64_t task_epoch;
+            std::uint64_t environment_epoch;
+        };
+        const LedgerEntry origin;
+        std::mutex mutex;
+        std::optional<ConfirmedWork> acknowledged;
+        // through remains zero until the event store confirms this exact source.
+        std::optional<LedgerTransition> settlement;
+    };
+    [[nodiscard]] TaskCompletionRecorder
+        make_memory_completion_recorder(std::shared_ptr<MemoryCompletion>) const;
+    [[nodiscard]] Result<bool> accept_memory_completion(const LedgerEntry &, LedgerTransition &);
+    // Caller holds submit_mutex. Projection retires the work for discovery.
+    [[nodiscard]] Result<void> project_live_memory_completion(const PrincipalContext &, TaskId,
+                                                              const OperationContext &);
+    [[nodiscard]] Result<void> write_memory_completion_receipt(const LedgerEntry &, TaskId,
+                                                               SessionId, const LedgerTransition &);
+    void stage_memory(const InputEnvelope &, std::optional<ControlIngressId>,
+                      const PrincipalTaskEntry &, const std::optional<ArtifactDescriptor> &,
+                      std::shared_ptr<MemoryCompletion>);
+    [[nodiscard]] Result<std::shared_ptr<MemoryAgentService>>
+    memory_intent_owner(const PrincipalContext &);
+    // Caller holds submit_mutex.
+    [[nodiscard]] Result<void> check_memory_intent_access(const PrincipalContext &) const;
+    [[nodiscard]] Result<PendingSettledMemoryPage>
+    find_pending_settled_memory(const PrincipalContext &, SessionSequence, std::size_t,
+                                const OperationContext &) const;
+    [[nodiscard]] Result<MemoryAgentHandle> continue_settled_memory(const PrincipalContext &,
+                                                                    const OperationContext &,
+                                                                    bool recovery_batch);
+    [[nodiscard]] Result<std::shared_ptr<MemoryAgentService>>
+    memory_forget_status_owner(const PrincipalContext &);
     void activate_memory(TaskId);
-    void settle_memory(TaskId);
+    void prepare_settled_memory(const LedgerEntry &, const TaskSnapshot &,
+                                LedgerTransition &) const;
+    [[nodiscard]] Result<SessionSequence> append_memory_settlement(const LedgerEntry &, TaskState,
+                                                                   const LedgerTransition &);
+    [[nodiscard]] Result<void> repair_memory_settlements();
+    void settle_memory(TaskId, const std::optional<SettledMemorySource> &,
+                       bool submit_first = true);
     void revoke_memory(TaskId);
     struct MemoryWork final {
+        struct InputReference final {
+            std::string input_id;
+            ControlIngressId ingress;
+            Sha256Digest digest;
+        };
         MemoryWorkBinding binding;
         std::uint64_t revision = 0;
         MemoryLifecycleStatus status;
+        bool settled_for_recording = false;
+        bool recovered_for_batch = false;
+        std::optional<ArtifactDescriptor> context_ref;
+        std::shared_ptr<MemoryCompletion> completion;
+        Sha256Digest input_digest;
+        std::string input_id;
+        std::optional<std::string> reply_to;
+        std::vector<InputReference> recent_inputs;
+        std::optional<PreferenceImportanceIntent> prepared_importance;
     };
+    // Caller holds submit_mutex.
+    [[nodiscard]] Result<MemoryWork *>
+    current_memory_input(const PrincipalContext &, ControlIngressId, const OperationContext &);
+    [[nodiscard]] Result<MemoryAgentHandle>
+    start_settled_memory(MemoryWork &, const PrincipalContext &, OperationContext);
+    [[nodiscard]] Result<MemoryWork *> restore_settled_memory(const PrincipalContext &,
+                                                              const OperationContext &);
     std::shared_ptr<MemoryAgentService> memory;
     std::unordered_map<TaskId, MemoryWork, StrongIdHash<TaskId>> memory_works;
     // Probes may outlive the coordinator; close invalidates before Runtime
@@ -214,11 +288,14 @@ class InteractionCoordinator::Impl final {
     CoordinatorConfig config;
     MiraRuntime &runtime;
     kairo::Executor &executor;
+    // Protects the event binding for recorder factories independently of input serialization.
+    mutable std::mutex event_binding_mutex;
     std::shared_ptr<IEventStore> events;
     RuntimeId runtime_id;
     std::shared_ptr<IInputLedger> ledger;
     RouteResolver resolver;
     EnvironmentProvider environment_provider;
+    NewTaskSessionProvider new_task_session_provider;
     std::shared_ptr<IArtifactStore> artifacts;
     std::shared_ptr<ICheckpointStore> checkpoints;
     std::unordered_map<std::string, InputEnvelope> clarification_inputs;

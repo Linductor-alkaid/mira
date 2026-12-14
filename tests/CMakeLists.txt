@@ -35,6 +35,8 @@ if(TARGET mira_png_adapter)
     target_link_libraries(mira_png_adapter_test PRIVATE Mira::png_adapter PNG::PNG)
 endif()
 mira_add_test(mira_contract_test contract/environment_contract_test.cpp contract)
+mira_add_test(mira_text_segmentation_contract_test contract/text_segmentation_contract_test.cpp
+    contract)
 mira_add_test(mira_executor_integration_test integration/executor_lifecycle_test.cpp integration)
 mira_add_test(mira_replay_test replay/deterministic_replay_test.cpp replay)
 mira_add_test(mira_stress_test stress/runtime_ordering_stress_test.cpp stress)
@@ -156,6 +158,22 @@ if(TARGET mira_mbedtls_transport)
     endif()
 endif()
 
+if(TARGET mira_memory_chat AND Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
+    add_test(NAME mira_memory_chat_process_test
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m30/memory_chat_process_test.py"
+                "$<TARGET_FILE:mira_memory_chat>")
+    # The CLI fixture launches dozens of processes and drains multiple scheduled
+    # scans. Allow for instrumented startup and Windows process creation costs.
+    set_tests_properties(mira_memory_chat_process_test PROPERTIES LABELS "consumer;m30" TIMEOUT 90)
+    if(MIRA_ENABLE_TSAN OR WIN32)
+        set_tests_properties(mira_memory_chat_process_test PROPERTIES TIMEOUT 180)
+    endif()
+    add_test(NAME mira_managed_conversation_process_test
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m37/managed_conversation_process_test.py"
+                "$<TARGET_FILE:mira_memory_chat>")
+    set_tests_properties(mira_managed_conversation_process_test PROPERTIES LABELS "consumer;m37" TIMEOUT 60)
+endif()
+
 if(TARGET mira_mbedtls_transport)
     add_executable(mira_m3_interop_probe m3/m3_interop_probe.cpp)
     target_link_libraries(mira_m3_interop_probe PRIVATE
@@ -226,6 +244,10 @@ mira_add_m4_store_test(mira_m4_fusion_eval_test m4/m4_fusion_eval.cpp)
 mira_add_m4_store_test(mira_m4_memory_embedding_test m4/m4_memory_embedding_test.cpp)
 mira_add_m4_store_test(mira_m4_hybrid_wiring_test m4/m4_hybrid_wiring_test.cpp)
 mira_add_m4_store_test(mira_m4_claim_key_test m4/m4_claim_key_test.cpp)
+mira_add_m4_store_test(mira_m4_memory_lexical_test m4/m4_memory_lexical_test.cpp)
+mira_add_m4_store_test(mira_m4_lexical_eval_test m4/m4_lexical_eval.cpp)
+target_compile_definitions(mira_m4_lexical_eval_test PRIVATE
+    "MIRA_LEXICAL_EVAL_DATASET=\"${PROJECT_SOURCE_DIR}/tests/benchmark/hybrid-retrieval/eval_dataset.json\"")
 mira_add_m4_store_test(mira_m4_retention_sweep_test m4/m4_retention_sweep_test.cpp)
 mira_add_m4_test(mira_m4_continuation_test m4/m4_continuation_test.cpp)
 mira_add_m4_test(mira_m4_supervisor_test m4/m4_supervisor_test.cpp)
@@ -472,6 +494,7 @@ endfunction()
 
 mira_add_m13_persistence_test(mira_m13_learning_persistence_test
     m13/m13_learning_persistence_test.cpp)
+target_link_libraries(mira_m13_learning_persistence_test PRIVATE Mira::sqlite3)
 
 # M14 (DEC-031): the recovery orchestrator lives in Mira::workflow; its tests
 # also assemble a ModelGateway over a scripted provider.
@@ -559,6 +582,7 @@ endfunction()
 
 mira_add_m17_test(mira_m17_context_retrieval_test m17/m17_context_retrieval_test.cpp)
 mira_add_m17_test(mira_m17_retrieval_eval m17/m17_retrieval_eval.cpp)
+mira_add_m17_test(mira_m17_lexical_cjk_test m17/m17_lexical_cjk_test.cpp)
 
 # M18 (DEC-032 Stage C): Layer 2 rerank contract and the deterministic
 # reference reranker; the contract suite also exercises the supervisor routing
@@ -581,6 +605,7 @@ endfunction()
 
 mira_add_m18_test(mira_m18_context_rerank_test m18/m18_context_rerank_test.cpp)
 mira_add_m18_test(mira_m18_rerank_eval m18/m18_rerank_eval.cpp)
+mira_add_m18_test(mira_m18_rerank_cjk_test m18/m18_rerank_cjk_test.cpp)
 
 
 # M19 (DEC-032 Stage D): Layer 3 semantic consolidation — checkpoint
@@ -870,6 +895,9 @@ mira_add_m28_test(mira_m28_routing_test m28/m28_routing_test.cpp)
 mira_add_m28_test(mira_m28_result_association_test m28/m28_result_association_test.cpp)
 mira_add_m28_test(mira_m28_context_ownership_test m28/m28_context_ownership_test.cpp)
 mira_add_m28_test(mira_m28_lifecycle_test m28/m28_lifecycle_test.cpp)
+mira_add_m28_test(mira_managed_conversation_test m37/managed_conversation_test.cpp)
+target_link_libraries(mira_managed_conversation_test PRIVATE Mira::memory_host)
+set_tests_properties(mira_managed_conversation_test PROPERTIES LABELS "integration;m37")
 
 # M29 / DEC-102: deterministic ownership, durable transitions, reliable
 # delivery and user correction at model/action boundaries.
@@ -889,11 +917,79 @@ mira_add_m29_test(mira_m29_recovery_faults_test m29/m29_recovery_faults_test.cpp
 mira_add_m29_test(mira_m29_recovery_lifecycle_test m29/m29_recovery_lifecycle_test.cpp)
 
 # M30 / DEC-107: principal scopes and automatic interaction memory work.
-foreach(mira_m30_case scope_binding lifecycle recording lifecycle_faults
-                     preference_approval preference_security preference_recovery preference_lifecycle)
+foreach(mira_m30_case scope_binding lifecycle recording lifecycle_faults recall_groups event_slices conversation_index conversation_index_lexical social_directory social_profile social_relationship social_erasure_recovery social_inference
+                     preference_approval preference_intent preference_change preference_model preference_quote preference_security preference_recovery preference_lifecycle record_erasure scope_forget world_fact goal_store goal_occurrence_store goal_dispatch_poller goal_fulfillment recurring_commitment goal_commitment_consumer goal_commitment_model)
     mira_add_test(mira_m30_${mira_m30_case}_test m30/m30_${mira_m30_case}_test.cpp "contract;m30")
     target_link_libraries(mira_m30_${mira_m30_case}_test PRIVATE Mira::state_store)
 endforeach()
+mira_add_test(mira_m30_coordinated_goal_dispatch_test m30/m30_coordinated_goal_dispatch_test.cpp "contract;m30")
+target_link_libraries(mira_m30_coordinated_goal_dispatch_test PRIVATE Mira::state_store Mira::simulator_adapter)
+add_executable(mira_m30_coordinated_goal_crash_probe m30/m30_coordinated_goal_crash_probe.cpp)
+target_link_libraries(mira_m30_coordinated_goal_crash_probe PRIVATE Mira::core Mira::state_store Mira::simulator_adapter kairo::kairo)
+target_include_directories(mira_m30_coordinated_goal_crash_probe PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_include_directories(mira_m30_coordinated_goal_crash_probe SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/third_party/kairo/include")
+mira_enable_warnings(mira_m30_coordinated_goal_crash_probe)
+mira_enable_sanitizers(mira_m30_coordinated_goal_crash_probe)
+add_test(NAME mira_m30_coordinated_goal_kill_matrix
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m1/journal_kill_matrix.py"
+        --probe $<TARGET_FILE:mira_m30_coordinated_goal_crash_probe>
+        --root "${CMAKE_CURRENT_BINARY_DIR}/coordinated-goal-kill-matrix"
+        --stages before-result after-result after-action-start uncertain-action automatic-recovery
+            continuation-redelivery continuation-with-history initial-redelivery recurring-redelivery
+            recurring-uncertain-action recurring-automatic-recovery recurring-after-result
+        --reopen-stages after-action-start uncertain-action recurring-after-result
+        --second-kill-stages continuation-redelivery continuation-with-history initial-redelivery
+            recurring-redelivery recurring-uncertain-action)
+set_tests_properties(mira_m30_coordinated_goal_kill_matrix PROPERTIES LABELS "contract;m30;replay" TIMEOUT 90)
+target_link_libraries(mira_m30_social_relationship_test PRIVATE Mira::sqlite3)
+target_link_libraries(mira_m30_conversation_index_lexical_test PRIVATE Mira::sqlite3)
+target_link_libraries(mira_m30_social_erasure_recovery_test PRIVATE Mira::sqlite3)
+target_link_libraries(mira_m30_goal_store_test PRIVATE Mira::sqlite3)
+target_link_libraries(mira_m30_goal_commitment_consumer_test PRIVATE Mira::sqlite3)
+target_link_libraries(mira_m30_goal_commitment_model_test PRIVATE Mira::sqlite3)
+add_test(NAME mira_m30_goal_commitment_kill_matrix
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m1/journal_kill_matrix.py"
+        --probe $<TARGET_FILE:mira_m30_goal_commitment_consumer_test>
+        --root "${CMAKE_CURRENT_BINARY_DIR}/goal-commitment-kill-matrix"
+        --stages discover-sessions before-cursor --reopen-stages discover-sessions before-cursor)
+set_tests_properties(mira_m30_goal_commitment_kill_matrix PROPERTIES LABELS "contract;m30;replay" TIMEOUT 90)
+target_link_libraries(mira_m30_goal_occurrence_store_test PRIVATE Mira::sqlite3)
+target_link_libraries(mira_m30_record_erasure_test PRIVATE Mira::sqlite3)
+mira_add_test(mira_m30_recording_batch_test m30/m30_recording_batch_test.cpp "contract;m30")
+target_link_libraries(mira_m30_recording_batch_test PRIVATE Mira::workflow Mira::state_store)
+mira_add_test(mira_m30_settled_memory_recovery_poller_test m30/m30_settled_memory_recovery_poller_test.cpp "contract;m30")
+target_link_libraries(mira_m30_settled_memory_recovery_poller_test PRIVATE Mira::memory_host Mira::simulator_adapter)
+add_executable(mira_m30_settled_memory_crash_probe m30/m30_settled_memory_crash_probe.cpp)
+target_link_libraries(mira_m30_settled_memory_crash_probe PRIVATE Mira::core Mira::state_store Mira::simulator_adapter kairo::kairo)
+target_include_directories(mira_m30_settled_memory_crash_probe PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_include_directories(mira_m30_settled_memory_crash_probe SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/third_party/kairo/include")
+mira_enable_warnings(mira_m30_settled_memory_crash_probe)
+mira_enable_sanitizers(mira_m30_settled_memory_crash_probe)
+add_test(NAME mira_m30_settled_memory_kill_matrix
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m1/journal_kill_matrix.py"
+        --probe $<TARGET_FILE:mira_m30_settled_memory_crash_probe>
+        --root "${CMAKE_CURRENT_BINARY_DIR}/settled-memory-kill-matrix"
+        --stages before-host-settlement before-failed-settlement undelivered-completion
+                 before-settlement-ledger before-receipt after-receipt after-erasure)
+set_tests_properties(mira_m30_settled_memory_kill_matrix PROPERTIES LABELS "contract;m30;replay" TIMEOUT 90)
+target_link_libraries(mira_m30_world_fact_test PRIVATE Mira::workflow Mira::sqlite3)
+mira_add_test(mira_m30_skill_hint_source_test m30/m30_skill_hint_source_test.cpp "contract;m30;replay")
+target_link_libraries(mira_m30_skill_hint_source_test PRIVATE Mira::workflow Mira::state_store)
+add_executable(mira_m30_world_memory_crash_probe m30/m30_world_memory_crash_probe.cpp)
+target_link_libraries(mira_m30_world_memory_crash_probe PRIVATE Mira::core Mira::state_store kairo::kairo)
+target_include_directories(mira_m30_world_memory_crash_probe PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_include_directories(mira_m30_world_memory_crash_probe SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/third_party/kairo/include")
+mira_enable_warnings(mira_m30_world_memory_crash_probe)
+mira_enable_sanitizers(mira_m30_world_memory_crash_probe)
+add_test(NAME mira_m30_world_memory_kill_matrix
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m1/journal_kill_matrix.py"
+        --probe $<TARGET_FILE:mira_m30_world_memory_crash_probe>
+        --root "${CMAKE_CURRENT_BINARY_DIR}/world-memory-kill-matrix"
+        --stages middle-of-page before-cursor after-cursor after-erasure discover-sessions)
+set_tests_properties(mira_m30_world_memory_kill_matrix PROPERTIES LABELS "contract;m30;replay" TIMEOUT 90)
+mira_add_test(mira_m30_navigation_world_test m30/m30_navigation_world_test.cpp "contract;m30")
+target_link_libraries(mira_m30_navigation_world_test PRIVATE Mira::workflow Mira::state_store)
+mira_add_test(mira_m30_persona_test m30/m30_persona_test.cpp "contract;m30")
 
 
 
@@ -945,6 +1041,11 @@ mira_add_m7_reference_test(mira_m7_tool_skill_test m7/m7_tool_skill_test.cpp)
 # Procedure memory sync; gates M7-TR2-G1..G6.
 mira_add_m7_reference_test(mira_m7_tool_runtime_wiring_test m7/m7_tool_runtime_wiring_test.cpp)
 mira_add_m7_reference_test(mira_m7_tool_runtime_skill_test m7/m7_tool_runtime_skill_test.cpp)
+target_sources(mira_m7_tool_runtime_skill_test PRIVATE m7/m7_tool_runtime_skill_report.cpp)
+target_link_libraries(mira_m7_tool_runtime_skill_test PRIVATE Mira::state_store)
+if(MIRA_ENABLE_TSAN)
+    target_sources(mira_m7_tool_runtime_skill_test PRIVATE m7/sqlite_wal_tsan.cpp)
+endif()
 
 if(TARGET mira_openssl_transport)
     add_executable(mira_m3_messages_probe m3/m3_messages_probe.cpp)

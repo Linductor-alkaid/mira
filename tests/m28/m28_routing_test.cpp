@@ -19,6 +19,7 @@
 
 #include <mira/interaction_coordinator.hpp>
 
+#include <exception>
 #include <string>
 #include <vector>
 
@@ -36,10 +37,51 @@ namespace {
            route_intent_name(RouteIntent::Reject) == "Reject";
 }
 
+[[nodiscard]] bool opens_new_tasks_in_an_owned_session() {
+    using namespace std::chrono_literals;
+    CoordinatorConfig config;
+    config.max_sessions_per_principal = 1;
+    CoordinatorFixture fixture(config);
+    const auto principal = make_principal();
+    const auto session = SessionId::generate();
+    const auto opened = fixture.runtime_->open_session(fixture.environment_, {principal, session});
+    if (!opened || opened.value().id != session ||
+        opened.value().command.outcome(5s).value().status != SettlementStatus::Applied)
+        return false;
+    const auto duplicate =
+        fixture.runtime_->open_session(fixture.environment_, {principal, session});
+    if (!duplicate ||
+        duplicate.value().command.outcome(5s).value().status != SettlementStatus::Failed)
+        return false;
+    if (!fixture.start([session](const PrincipalContext &) { return std::optional{session}; }))
+        return false;
+    const auto submit = [&](const char *id, const PrincipalContext &owner) {
+        auto envelope = fixture.envelope(id, "start a conversation task", owner);
+        envelope.requested_intent = RouteIntent::NewTask;
+        return fixture.submit(envelope).value();
+    };
+    const auto first = submit("same-session-first", principal);
+    const auto second = submit("same-session-second", principal);
+    if (first.stage != InputStage::Routed || second.stage != InputStage::Routed ||
+        first.session_id != session || second.session_id != session ||
+        first.task_id == second.task_id)
+        return false;
+    const auto other = submit("other-owner-session", make_principal());
+    if (other.stage != InputStage::Rejected || !other.error ||
+        other.error->code != ErrorCode::PermissionDenied)
+        return false;
+    const auto takeover = fixture.runtime_->request_human_takeover(session);
+    if (!takeover || takeover.value().outcome(5s).value().status != SettlementStatus::Applied)
+        return false;
+    const auto held = submit("taken-over-session", principal);
+    return held.stage == InputStage::Rejected && held.error &&
+           held.error->code == ErrorCode::InvalidState;
+}
+
 } // namespace
 
 int run() {
-    if (!intent_names_are_frozen()) {
+    if (!intent_names_are_frozen() || !opens_new_tasks_in_an_owned_session()) {
         return 1;
     }
 
@@ -89,7 +131,7 @@ int run() {
 
     // --- the deterministic decision is reproducible -----------------------
     const auto before = fixture.coordinator_->principal_state(principal);
-    const auto first_state = before.value();
+    const auto &first_state = before.value();
     const auto repeated =
         fixture.submit(fixture.envelope("input-4", "make it shorter again", principal));
     if (!repeated || repeated.value().task_id.value() != first_task) {
@@ -140,38 +182,52 @@ int run() {
         return 1;
     }
 
-    // --- PauseTask: the deterministic control path ------------------------
-    fixture.resolver = [first_task](const InputEnvelope &,
-                                    const PrincipalState &) -> std::optional<RouteSuggestion> {
-        RouteSuggestion suggestion;
-        suggestion.intent = RouteIntent::PauseTask;
-        suggestion.task_id = first_task;
-        return suggestion;
-    };
-    const auto paused = fixture.submit(fixture.envelope("input-7", "hold on", principal));
-    if (!paused || paused.value().stage != InputStage::Routed) {
+    // A semantic suggestion cannot use either explicit task control.
+    const auto before_control = fixture.runtime_->task_snapshot(first_task);
+    if (!before_control) {
         return 1;
     }
+    for (const auto control : {RouteIntent::PauseTask, RouteIntent::CancelTask}) {
+        fixture.resolver = [first_task,
+                            control](const InputEnvelope &,
+                                     const PrincipalState &) -> std::optional<RouteSuggestion> {
+            RouteSuggestion suggestion;
+            suggestion.intent = control;
+            suggestion.task_id = first_task;
+            return suggestion;
+        };
+        const auto message =
+            fixture.submit(fixture.envelope("hint-" + std::string(route_intent_name(control)),
+                                            "I'd like to discuss stopping", principal));
+        const auto snapshot = fixture.runtime_->task_snapshot(first_task);
+        if (!message || message.value().stage != InputStage::Accepted ||
+            !message.value().clarification || !snapshot ||
+            snapshot.value().state != before_control.value().state ||
+            snapshot.value().epoch != before_control.value().epoch) {
+            std::cerr
+                << "a control suggestion must fall back to routing without changing the task\n";
+            return 1;
+        }
+    }
+
+    // An authenticated host can supply the explicit control and target.
+    auto pause = fixture.envelope("input-7", "pause control", principal);
+    pause.target_task = first_task;
+    pause.requested_intent = RouteIntent::PauseTask;
+    const auto paused = fixture.submit(pause);
     const auto paused_state = fixture.runtime_->task_snapshot(first_task);
-    if (!paused_state || paused_state.value().state != TaskState::Paused) {
-        std::cerr << "the pause decision must reach the runtime\n";
+    if (!paused || paused.value().stage != InputStage::Routed || !paused_state ||
+        paused_state.value().state != TaskState::Paused) {
         return 1;
     }
 
-    // --- CancelTask: the emergency stop is deterministic ------------------
-    fixture.resolver = [first_task](const InputEnvelope &,
-                                    const PrincipalState &) -> std::optional<RouteSuggestion> {
-        RouteSuggestion suggestion;
-        suggestion.intent = RouteIntent::CancelTask;
-        suggestion.task_id = first_task;
-        return suggestion;
-    };
-    const auto cancelled = fixture.submit(fixture.envelope("input-8", "stop that one", principal));
-    if (!cancelled || cancelled.value().stage != InputStage::Routed) {
-        return 1;
-    }
+    auto cancel = fixture.envelope("input-8", "cancel control", principal);
+    cancel.target_task = first_task;
+    cancel.requested_intent = RouteIntent::CancelTask;
+    const auto cancelled = fixture.submit(cancel);
     const auto cancelled_state = fixture.runtime_->task_snapshot(first_task);
-    if (!cancelled_state || cancelled_state.value().state != TaskState::Cancelled) {
+    if (!cancelled || cancelled.value().stage != InputStage::Routed || !cancelled_state ||
+        cancelled_state.value().state != TaskState::Cancelled) {
         return 1;
     }
 
@@ -271,4 +327,10 @@ int run() {
 
 } // namespace mira::m28
 
-int main() { return mira::m28::run(); }
+int main() try { return mira::m28::run(); } catch (const std::exception &error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+} catch (...) {
+    std::cerr << "routing test raised an unknown exception\n";
+    return 1;
+}

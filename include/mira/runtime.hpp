@@ -5,6 +5,7 @@
 #include <mira/security.hpp>
 
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -20,6 +21,9 @@ struct RuntimeConfig final {
 
 struct SessionConfig final {
     PrincipalContext principal;
+    // Trusted host may reopen its own durable conversation ID in a fresh Runtime.
+    // The host must verify ownership before supplying it. Tasks are always new.
+    std::optional<SessionId> stable_id{};
 };
 
 struct TaskSpec final {
@@ -29,6 +33,8 @@ struct TaskSpec final {
     // constraint added later is delivered through the loop input seam rather
     // than by rewriting the goal.
     std::vector<std::string> user_constraints;
+    // Stable host operation associated with this admission, when available.
+    std::optional<OperationId> admission_operation = {};
 };
 
 struct ShutdownReport final {
@@ -86,6 +92,14 @@ struct TaskSubmission final {
     CommandHandle command;
 };
 
+// Bounded local persistence before the task becomes visible. Invoked on the
+// Runtime control lane without the records mutex. Must not reenter Runtime or
+// wait for another task on its Executor.
+using TaskAdmissionRecorder = std::function<Result<void>(const TaskSnapshot &, TenantId, UserId)>;
+// Same bounded, non-reentrant contract as admission. Retries carry the same
+// completion_evidence. A successful result confirms durable persistence.
+using TaskCompletionRecorder = std::function<Result<void>(const TaskSnapshot &, TenantId, UserId)>;
+
 struct SessionSnapshot final {
     SessionId id;
     SessionState state = SessionState::Opening;
@@ -104,6 +118,11 @@ class MiraRuntime final {
     Result<SessionSubmission> open_session(std::shared_ptr<IEnvironment> environment,
                                            SessionConfig config = {});
     Result<TaskSubmission> submit_task(SessionId session_id, TaskSpec task);
+    Result<TaskSubmission> submit_task(SessionId session_id, TaskSpec task,
+                                       TaskAdmissionRecorder recorder);
+    Result<TaskSubmission> submit_task(SessionId session_id, TaskSpec task,
+                                       TaskAdmissionRecorder admission,
+                                       TaskCompletionRecorder completion);
     Result<CommandHandle> pause_task(TaskId task_id);
     Result<CommandHandle> resume_task(TaskId task_id);
     Result<CommandHandle> cancel_task(TaskId task_id);
@@ -138,6 +157,14 @@ class MiraRuntime final {
     ShutdownReport finish_shutdown();
 
   private:
+    friend class InteractionCoordinator;
+    friend class ManagedConversation;
+    Result<CommandHandle> complete_current_task(TaskId, TaskOutcome, std::uint64_t epoch);
+    // Coordinator-owned terminal evidence. Goal completion recorders retain
+    // their separate verified-success contract.
+    Result<TaskSubmission> submit_task_with_settlement(SessionId, TaskSpec, TaskCompletionRecorder);
+    Result<TaskSubmission> submit_task_impl(SessionId, TaskSpec, TaskAdmissionRecorder,
+                                            TaskCompletionRecorder, bool record_terminal = false);
     class Impl;
     std::unique_ptr<Impl> impl_;
 };

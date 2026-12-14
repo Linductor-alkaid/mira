@@ -9,10 +9,42 @@
 #include <mira/model_digest.hpp>
 
 #include <algorithm>
+#include <deque>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 namespace mira::loop_support {
+inline constexpr std::string_view kConversationSystem = "mira.conversation-loop.system.v2";
+inline constexpr std::string_view kContinuousConversationSystem =
+    "mira.conversation-loop.system.continuous.v2";
+
+inline bool is_conversation_system(std::string_view source) {
+    return source == kConversationSystem || source == kContinuousConversationSystem ||
+           source == "mira.conversation-loop.system.v1" ||
+           source == "mira.conversation-loop.system.continuous.v1";
+}
+
+inline bool violates_tool_choice(const ToolChoice &choice, const ModelCallOutcome &outcome) {
+    if (choice.mode == ToolChoiceMode::Auto ||
+        outcome.response.status != ModelCompletionStatus::Completed)
+        return false;
+    const bool has_call = std::ranges::any_of(outcome.response.output, [](const auto &item) {
+        return std::holds_alternative<ToolCallOutput>(item);
+    });
+    if (choice.mode == ToolChoiceMode::None)
+        return has_call;
+    if (!has_call)
+        return true;
+    return choice.mode == ToolChoiceMode::Named && outcome.tool_proposals &&
+           std::ranges::any_of(outcome.tool_proposals->proposals,
+                               [&](const ToolProposal &proposal) {
+                                   return proposal.tool_id != choice.required_tool;
+                               });
+}
 
 // Close native call/result groups without executing proposals overtaken by
 // a user correction. This is a failure receipt, never an execution receipt.
@@ -45,15 +77,46 @@ namespace mira::loop_support {
            error.domain_code == static_cast<std::int32_t>(ModelDomainCode::ModelDeadlineExceeded);
 }
 
+[[nodiscard]] inline Result<void>
+enqueue_user_message(std::mutex &mutex, std::deque<TextPart> &messages, std::size_t limit,
+                     std::string message, Error (*make_error)(ErrorCode, std::string)) {
+    if (message.empty())
+        return make_error(ErrorCode::InvalidArgument, "user message must not be empty");
+    std::lock_guard lock(mutex);
+    if (messages.size() >= limit)
+        return make_error(ErrorCode::ResourceExhausted, "user message queue is full");
+    messages.push_back({std::move(message), Sensitivity::Internal, {{0, Timestamp::now().wall}}});
+    return {};
+}
+
+template <typename Emit>
+void drain_user_messages(std::mutex &mutex, std::deque<TextPart> &messages,
+                         std::vector<TextPart> &user_instructions, Emit emit) {
+    std::deque<TextPart> drained;
+    {
+        std::lock_guard lock(mutex);
+        drained.swap(messages);
+    }
+    for (auto &message : drained) {
+        emit(JsonValue::Object{{"text", message.text},
+                               {"bytes", static_cast<std::int64_t>(message.text.size())},
+                               {"digest", digest_string(message.text).to_string()},
+                               {"received_at_ns", wall_nanos(message.context_times.front().time)}});
+        user_instructions.push_back(std::move(message));
+    }
+}
+
 // Appends one loop event envelope shared by both loop implementations:
 // {task_id, task_epoch, detail} bound to the loop's runtime/session identity.
 // Best-effort by contract: a missing or failing event store never disturbs
 // the decision path.
-inline void emit_loop_event(const std::shared_ptr<IEventStore> &events, const RuntimeId &runtime,
-                            const SessionId &session, const AgentLoopSpec &spec, std::string type,
-                            JsonValue summary, EventClass classification) {
+inline std::optional<AppendReceipt> emit_loop_event(const std::shared_ptr<IEventStore> &events,
+                                                    const RuntimeId &runtime,
+                                                    const SessionId &session,
+                                                    const AgentLoopSpec &spec, std::string type,
+                                                    JsonValue summary, EventClass classification) {
     if (events == nullptr) {
-        return;
+        return std::nullopt;
     }
     JsonValue::Object envelope;
     envelope.emplace_back("task_id", spec.task_id.to_string());
@@ -66,7 +129,13 @@ inline void emit_loop_event(const std::shared_ptr<IEventStore> &events, const Ru
     append.task_id = spec.task_id;
     append.payload = EventPayload{std::move(type), to_json_string(JsonValue(std::move(envelope))),
                                   classification};
-    (void)events->append(append);
+    const auto appended = events->append(append);
+    if (!appended || appended.value().event_id != append.event_id ||
+        appended.value().session_sequence == 0 ||
+        (appended.value().achieved != Durability::ProcessCrash &&
+         appended.value().achieved != Durability::PowerLoss))
+        return std::nullopt;
+    return appended.value();
 }
 
 // Base ModelRequest shared by both loops: contract identity, task binding

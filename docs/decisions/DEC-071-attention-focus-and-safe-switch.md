@@ -4,7 +4,7 @@
 > 日期：2026-10-28
 > 负责人：Mira Maintainers
 > 冻结里程碑：M32
-> 替代/被替代：无
+> 更新：[DEC-196](DEC-196-agent-owned-decisions-and-social-participation.md) 修订排序和决策所有权，保留安全切换协议
 > 来源需求：Mirage [持续性数字个体路线图](https://github.com/Linductor-alkaid/mirage)
 > §4.3（Phase 2 注意力管理与安全任务切换）、§4.9（INV-1～INV-7）、§6.1 R2；
 > 该部分**未**进入 [Issue #111](https://github.com/Linductor-alkaid/mira/issues/111)
@@ -38,20 +38,15 @@ Mira 侧**已有**注意力管理的全部原语，只有**协议层缺失**：
 | A6 | **`TaskCheckpoint` 缺 `held_resources` 与「执行中步骤」语义**；挂起时强制保存检查点的入口不存在 | [`include/mira/task_checkpoint.hpp:81-110`](../../include/mira/task_checkpoint.hpp#L81) |
 | A7 | **`resume_task` 只回到 `Observing`**，不支持从暂停点的执行级续跑；恢复会重置观察上下文 | [`include/mira/runtime.hpp:101`](../../include/mira/runtime.hpp#L101) |
 
-### 职责边界（Mirage 侧已划定的分工）
+### 职责边界（DEC-196 修订）
 
 Mirage 路线图把注意力拆成三层：**AttentionPolicy（决策，无状态修改）**、
 **AttentionCoordinator（切换协调，单一提交点）**、**MiraPetProjection（单向表现投影）**。
 按 issue #111 的边界主张与 AGENTS.md「Core 依赖方向应指向抽象」：
 
-- **Mira 提供**：确定性的协议与事实——任务优先级、可中断性判定、安全点、
-  挂起/恢复语义、租约纪律、焦点投影与焦点变更事件。
-- **宿主提供**：策略——该关注什么、urgency 打分、稳定性阈值
-  （`min_focus_duration`、`urgency_threshold_for_interrupt`、通知合并窗口）、
-  桌面输入租约的实际持有、MiraPet 表现。
-
-**Mira 不实现 `AttentionPolicy`/`AttentionCoordinator` 的策略算法**，
-但**必须**提供它们所依赖的契约。
+- **Mira 个体**：根据自身状态、已接承诺、资源和环境证据决定焦点，提交带理由、Agent ID 和状态版本的决定。
+- **协调层**：所有焦点变更经同一个可中断性、租约、安全点及恢复协议，由协调层提交焦点。
+- **宿主**：提供资源和事件观察、租约、平台限制、安全停止及表现。应用可施加物理稳定性和安全约束。
 
 ### 一个必须先拆开的歧义
 
@@ -59,7 +54,7 @@ Mirage 路线图把注意力拆成三层：**AttentionPolicy（决策，无状�
 
 | 层 | 焦点对象 | 判定方 | 是否需要 Mira |
 | --- | --- | --- | --- |
-| L1 **认知焦点** | **任务 / 活动** | 宿主的注意力策略 | **是**（本决策范围） |
+| L1 **认知焦点** | **任务 / 活动** | Mira 的决定与协调层的安全协议 | **是**（本决策范围） |
 | L2 感知焦点 | ROI / 对象引用 / 条件 | 宿主感知层（`desktop.vision.focus`） | 否 |
 | L3 表现选择 | MiraPet 当前显示哪个 | 表现层（单向投影） | 否 |
 
@@ -69,9 +64,9 @@ Mirage 路线图把注意力拆成三层：**AttentionPolicy（决策，无状�
 
 ### 1. 焦点是任务/活动级的协调层概念
 
-- **F1（粒度）** 焦点对象是**一个主体名下的一项活动**（由 Task 承载）。
+- **F1（粒度）** 焦点对象是**一个稳定 Agent ID 名下的一项活动**（由 Task 承载）。
   **不是**设备级、**不是**窗口级、**不是**感知 ROI 级。
-- **F2（跨会话）** 一个主体可同时拥有多个 Session 与多个 Task；
+- **F2（跨会话）** 一个 Mira 个体可跨多个 Session 管理已接纳的 Task；
   焦点是**协调层**（[DEC-068](DEC-068-interaction-coordinator-and-principal-input-entry.md)）
   的概念，**不是** `MiraRuntime` 的 Session 概念。
   ⇒ `MiraRuntime` 保持「Session 是环境隔离单元」的既有语义不变（核心契约设计 §3.3）。
@@ -82,12 +77,12 @@ Mirage 路线图把注意力拆成三层：**AttentionPolicy（决策，无状�
 
 ### 2. 优先级：两个独立维度（冻结）
 
-Mirage 的 `GoalPriority{Background, Normal, Urgent}` 把「来源」与「紧迫度」混在一个枚举里，
-而「用户任务优先级始终 > 自主任务」是**跨维规则**。Core 侧冻结为两个正交维度：
+任务来源用于归属与审计；优先级来自 Mira 当前状态驱动的决定。Core 保留两个正交维度。
 
 ```cpp
 enum class TaskOrigin : std::uint8_t {
-    UserInitiated,   // 用户发起（显式输入或经协调层路由后的工作）
+    Unclassified,    // 旧调用的来源待对账
+    Delegated,       // Mira 已接受的外部委托
     Autonomous,      // 自主发起（见 DEC-072）
 };
 
@@ -98,18 +93,13 @@ enum class TaskPriority : std::uint8_t {
 };
 ```
 
-- **PR1（正交）** `origin` 与 `priority` 正交：自主工作可以是 `High`，
-  用户工作也可以是 `Background`。
-- **PR2（非侵入性规则）** **用户发起的任务的优先级始终不低于自主任务**；
-  同优先级时，用户任务先行。自主任务**不得**通过把自己标成 `High` 越过用户任务
-  ——`High` 只影响**同级竞争**与**抢占资格**，不改变来源优先级。
-  （这条规则的判定点属 DEC-072 的预算与仲裁面。）
-- **PR3（High 不等于可抢占）** `High` 只是**抢占候选资格**；
-  实际能否抢占由 §3 的可中断性判定与 §4 的协议决定。
-- **PR4（既有能力零漂移）** `TaskSpec` 追加 `origin` 与 `priority` 字段，
-  **默认值为 `UserInitiated` + `Normal`**，既有调用方行为**逐字节不变**。
-  既有 `SchedulingMetricsSnapshot::priority_promoted_count`
-  是 **Executor 调度指标**，与本 `TaskPriority` **不是同一概念**，不得混用。
+- **PR1（归属正交）** `origin` 与 `priority` 正交。受托工作和自主工作都可以是 `Background`、`Normal` 或 `High`。
+- **PR2（个体排序）** 普通工作按 Mira 当前目标、已接承诺、资源、期限与机会成本排序。
+  决定绑定当前状态版本和候选目标。协调层适用固定排序与稳定平局规则，过期决定须重新评估。
+  对话、任务来源及递交者提供的等级均不能直接触发抢占。可信接管、停止和撤权进入安全控制面。
+- **PR3（安全资格）** `High` 仅表示抢占候选资格。可中断性、在途结果与有效授权决定能否切换。
+- **PR4（迁移）** 新实验任务显式携带来源与 Mira 决定。历史和低层调用可投影为
+  `Unclassified`，其现有 Runtime 生命周期沿用。Executor 调度优先级是独立的工程指标。
 
 ### 3. 可中断性与安全点（补 A2）
 
@@ -140,7 +130,7 @@ enum class Interruptibility : std::uint8_t {
 
 ### 4. 安全切换协议（补 A4）
 
-五阶段与失败处置由 Mira 冻结为**协议**；目标选择与优先级理由由宿主提供。
+五阶段与失败处置由协调层执行。目标选择和优先级理由由 Mira 的已提交决定提供。
 
 ```text
 Prepare → Suspend → Release → Commit → Resume
@@ -207,7 +197,7 @@ Prepare → Suspend → Release → Commit → Resume
   跨主体语义。
 - **把 `Priority` 与 `origin` 合成一个枚举**：否决。Mirage 的
   `GoalPriority{Background, Normal, Urgent}` 正是这种合成，
-  导致「用户任务 > 自主任务」这条规则无处表达（PR2）。两个维度必须正交。
+  无法表达自生与受托工作同等竞争又分别保留归属。两个维度保持正交。
 - **用 `pause_task` 的既有行为当作安全切换**：否决。既有 pause 是**协作式挂起**，
   没有「可中断性预判」「安全点」「租约-焦点耦合」「回滚目标」。
 - **把 `High` 定义成「可以抢占」**：否决（PR3）。抢占资格还依赖可中断性判定与授权，
@@ -216,8 +206,7 @@ Prepare → Suspend → Release → Commit → Resume
   deadline 也不能被当作抢占保证」冲突。
 - **在切换协议里提供「从暂停点执行级续跑」**：否决（CP3）。涉及副作用重放边界，
   须另立上位决策。
-- **让 Mira 实现注意力策略（该关注什么）**：否决。策略属宿主；
-  Core 只提供确定性事实与协议。
+- **由外部消息或宿主排序直接抢占**：否决。Mira 决定普通优先级，协调层执行安全切换协议。
 
 ## 影响与风险
 
@@ -245,7 +234,7 @@ Prepare → Suspend → Release → Commit → Resume
 门禁矩阵 `M32-G1`–`M32-G8`：
 
 - `M32-G1` 优先级正交性：`origin` × `priority` 四组合各有可复现用例；
-  用户任务优先级始终不低于自主任务。
+  自主与受托工作在两类相反的状态快照中分别获选，结果可追溯且不依赖来源优先。
 - `M32-G2` 可中断性判定：逐 `TaskState` 断言判定结果；判定为只读
   （调用前后任务快照与 epoch 不变）。
 - `M32-G3` 五阶段顺序：正常切换逐阶段可观察；**旧焦点先释放、新焦点后提交**。

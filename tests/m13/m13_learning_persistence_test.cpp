@@ -37,6 +37,7 @@
 #include <vector>
 
 #include <kairo/executor.hpp>
+#include <sqlite3.h>
 
 namespace {
 
@@ -824,13 +825,319 @@ int failing_store_keeps_cancel_and_shutdown_closed() {
     return 0;
 }
 
+MemoryMutation recovery_lesson_fixture(const RecoveryLessonKey &address, const MemoryScope &scope) {
+    const auto now = Timestamp::now();
+    WorkflowRecoveryLesson lesson;
+    lesson.lesson_id = Id128::generate().to_string();
+    lesson.workflow_id = address.workflow.to_string();
+    lesson.ir_digest = address.ir_digest.to_string();
+    lesson.recovered_run_id = WorkflowRunId::generate().to_string();
+    lesson.failure = {lesson.workflow_id,
+                      address.step ? std::optional{address.step->to_string()} : std::nullopt,
+                      address.step_kind, address.reason_code};
+    lesson.resumed_without_patch = true;
+    lesson.outcome = "recovered";
+    lesson.recorded_at_ms = wall_ms(now);
+    MemoryMutation add;
+    add.id = recovery_lesson_mutation_id(lesson.recovered_run_id);
+    add.scope = scope;
+    add.evidence = {EventId::generate()};
+    add.proposed = recovery_lesson_to_memory_record(
+        lesson, scope, add.evidence,
+        std::chrono::time_point_cast<std::chrono::system_clock::duration>(now.wall));
+    return add;
+}
+
+int exact_recovery_recall_after_sqlite_upgrade() {
+    const auto root = temp_dir("recovery-key");
+    const MemoryScope current{MemoryScopeKind::Agent, "workspace-agent", "tenant-current"};
+    const MemoryScope foreign{current.kind, current.subject_id, "tenant-foreign"};
+    const RecoveryLessonKey key{WorkflowId::generate(), digest_string("current workflow version"),
+                                StepId::generate(), "tool_call", "mira.test:77"};
+    auto stale = key;
+    stale.ir_digest = digest_string("old workflow version");
+    auto other_reason = key;
+    other_reason.reason_code = "mira.test:770";
+    auto other_step = key;
+    other_step.step = StepId::generate();
+    auto other_kind = key;
+    other_kind.step_kind = "verify";
+    auto no_step = key;
+    no_step.step.reset();
+    no_step.step_kind.reset();
+    MemoryId local_id;
+    MemoryId foreign_id;
+    {
+        PersistenceHarness harness(root);
+        const auto insert = [&](const RecoveryLessonKey &address, const MemoryScope &scope,
+                                bool structured = true) -> Result<MemoryMutationResult> {
+            auto add = recovery_lesson_fixture(address, scope);
+            if (!structured)
+                add.proposed.statement = "legacy free-text lesson";
+            return harness.store->apply(add);
+        };
+        const auto local = insert(key, current);
+        const auto remote = insert(key, foreign);
+        MIRA_CHECK(local && remote);
+        local_id = local.value().record;
+        foreign_id = remote.value().record;
+        MIRA_CHECK(insert(stale, current) && insert(other_reason, current) &&
+                   insert(other_step, current) && insert(other_kind, current) &&
+                   insert(no_step, current) && insert(key, current, false));
+        harness.close();
+    }
+    {
+        sqlite3 *db = nullptr;
+        const auto path = (root / "learning.db").string();
+        MIRA_CHECK(sqlite3_open(path.c_str(), &db) == SQLITE_OK);
+        const int changed = sqlite3_exec(db,
+                                         "DROP INDEX memory_records_by_recovery_key;"
+                                         " UPDATE store_meta SET value='1.7'"
+                                         " WHERE key='schema_version';",
+                                         nullptr, nullptr, nullptr);
+        sqlite3_close(db);
+        MIRA_CHECK(changed == SQLITE_OK);
+    }
+    {
+        PersistenceHarness harness(root);
+        MIRA_CHECK(harness.store->diagnostics().disposition == StoreSchemaDisposition::Migrated);
+        WorkflowLearningLimits limits;
+        limits.max_retrieval_results = 1;
+        MIRA_CHECK(harness.workflow->set_learning_context(harness.store, current, limits));
+        const auto allowed = [&](const MemoryScope &scope, const RecoveryLessonKey &) {
+            return scope == current;
+        };
+        const auto matches = harness.workflow->recall_recovery_lessons(key, allowed);
+        MIRA_CHECK(matches && matches.value().records.size() == 1 &&
+                   matches.value().records.front().id == local_id);
+        MIRA_CHECK(matches.value().records.front().provenance.size() == 1);
+        const auto check_no_step = harness.workflow->recall_recovery_lessons(no_step, allowed);
+        MIRA_CHECK(check_no_step && check_no_step.value().records.size() == 1 &&
+                   check_no_step.value().records.front().id != local_id);
+        int probes = 0;
+        const auto revoked = harness.workflow->recall_recovery_lessons(
+            key, [&](const MemoryScope &, const RecoveryLessonKey &) { return ++probes == 1; });
+        MIRA_CHECK(probes == 2 && !revoked && revoked.error().code == ErrorCode::PermissionDenied);
+        probes = 0;
+        const auto changed = harness.workflow->recall_recovery_lessons(
+            key, [&](const MemoryScope &, const RecoveryLessonKey &) {
+                if (++probes == 2)
+                    static_cast<void>(
+                        harness.workflow->set_learning_context(harness.store, foreign));
+                return true;
+            });
+        MIRA_CHECK(!changed && changed.error().code == ErrorCode::InvalidState);
+        const auto denied = harness.workflow->recall_recovery_lessons(key, allowed);
+        MIRA_CHECK(!denied && denied.error().code == ErrorCode::PermissionDenied);
+        const auto remote = harness.workflow->recall_recovery_lessons(
+            key,
+            [&](const MemoryScope &scope, const RecoveryLessonKey &) { return scope == foreign; });
+        MIRA_CHECK(remote && remote.value().records.size() == 1 &&
+                   remote.value().records.front().id == foreign_id);
+        MIRA_CHECK(harness.workflow->set_learning_context(harness.store, current));
+        const auto erased = harness.store->erase({{}, local_id, "erase current lesson"});
+        MIRA_CHECK(erased && erased.value().counts.records_removed == 1);
+        const auto empty = harness.workflow->recall_recovery_lessons(key, allowed);
+        MIRA_CHECK(empty && empty.value().records.empty());
+        harness.close();
+    }
+    std::error_code ignored;
+    std::filesystem::remove_all(root, ignored);
+    return 0;
+}
+
+int escalation_prioritizes_exact_recovery_and_shares_budget() {
+    const auto root = temp_dir("exact-escalation");
+    PersistenceHarness harness(root);
+    ScriptedTool tool{std::vector<int>{1, 2, 3, 4, 5}};
+    MIRA_CHECK(register_registration(*harness.registry, tool.registration("scripted")));
+    auto scope = learning_scope();
+    const SkillEnvironmentKey environment{TenantId::generate(), SkillEnvironmentKind::Work,
+                                          Id128::generate()};
+    scope.tenant_id = environment.tenant.to_string();
+    const auto skill_scope = skill_environment_scope(environment).value();
+    WorkflowLearningLimits limits;
+    limits.max_retrieval_results = 1;
+    const auto bind = [&] {
+        return harness.workflow->set_learning_context(harness.store, scope, limits, environment);
+    };
+    MIRA_CHECK(bind());
+    const auto definition = mnt25_recoverable_definition();
+    const auto first = harness.workflow->create_run(definition, JsonValue{}, std::nullopt);
+    MIRA_CHECK(first);
+    const auto &step = definition.steps.front();
+    const RecoveryLessonKey key{definition.workflow_id, first.value().ir_digest, step.id,
+                                workflow_step_kind_name(step.kind), "mira.workflow:6"};
+    const auto current = recovery_lesson_fixture(key, skill_scope);
+    MIRA_CHECK(harness.store->apply(current));
+    auto old = key;
+    old.ir_digest = digest_string("previous workflow version");
+    auto wrong_reason = key;
+    wrong_reason.reason_code = "mira.workflow:60";
+    // Both are newer than the exact lesson and share its legacy lexical terms.
+    MIRA_CHECK(harness.store->apply(recovery_lesson_fixture(old, skill_scope)));
+    MIRA_CHECK(harness.store->apply(recovery_lesson_fixture(wrong_reason, skill_scope)));
+    MIRA_CHECK(harness.store->apply(recovery_lesson_fixture(key, scope)));
+
+    WorkflowEpisodeRecord prior;
+    prior.run_id = WorkflowRunId::generate().to_string();
+    prior.workflow_id = key.workflow.to_string();
+    prior.ir_digest = key.ir_digest.to_string();
+    prior.policy = "strict";
+    prior.outcome = "failed";
+    prior.failed_step_id = step.id.to_string();
+    prior.failure_reason_code = key.reason_code;
+    const auto now = Timestamp::now();
+    prior.recorded_at_ms = wall_ms(now);
+    MemoryMutation episode;
+    episode.id = workflow_episode_mutation_id(prior.run_id);
+    episode.scope = scope;
+    episode.evidence = {EventId::generate()};
+    episode.proposed = episode_to_memory_record(
+        prior, scope, episode.evidence,
+        std::chrono::time_point_cast<std::chrono::system_clock::duration>(now.wall));
+    MIRA_CHECK(harness.store->apply(episode));
+    const auto drive = [&](const WorkflowRunId &run) -> Result<WorkflowAgentContinuation> {
+        auto context = drive_context();
+        context.session = harness.session;
+        const auto outcome = harness.workflow->execute_run(run, context);
+        if (!outcome)
+            return outcome.error();
+        return harness.workflow->agent_continuation(run);
+    };
+    const auto next = [&]() -> Result<WorkflowAgentContinuation> {
+        const auto run = harness.workflow->create_run(definition, JsonValue{}, std::nullopt);
+        if (!run)
+            return run.error();
+        return drive(run.value().run_id);
+    };
+    const auto only_exact = drive(first.value().run_id);
+    MIRA_CHECK(only_exact && only_exact.value().relevant_lessons.size() == 1 &&
+               only_exact.value().relevant_lessons.front().statement == current.proposed.statement);
+
+    const auto combined_tokens = memory_statement_token_estimate(current.proposed.statement) +
+                                 memory_statement_token_estimate(episode.proposed.statement);
+    limits.max_retrieval_results = 2;
+    limits.retrieval_token_budget = combined_tokens - 1;
+    MIRA_CHECK(bind());
+    const auto invalidated = harness.workflow->agent_continuation(first.value().run_id);
+    MIRA_CHECK(invalidated && invalidated.value().relevant_lessons.empty());
+    const auto token_limited = next();
+    MIRA_CHECK(token_limited && token_limited.value().relevant_lessons.size() == 1 &&
+               token_limited.value().relevant_lessons.front().kind == MemoryKind::RecoveryLesson);
+
+    limits.retrieval_token_budget = combined_tokens;
+    MIRA_CHECK(bind());
+    const auto both = next();
+    MIRA_CHECK(both && both.value().relevant_lessons.size() == 2 &&
+               both.value().relevant_lessons[0].statement == current.proposed.statement &&
+               both.value().relevant_lessons[1].statement == episode.proposed.statement);
+
+    MIRA_CHECK(harness.store->erase({{}, current.proposed.id, "erase verified recovery"}));
+    const auto fallback = next();
+    MIRA_CHECK(fallback && fallback.value().relevant_lessons.size() == 1 &&
+               fallback.value().relevant_lessons.front().kind == MemoryKind::Episode);
+
+    limits.retrieval_deadline = std::chrono::milliseconds{0};
+    MIRA_CHECK(bind());
+    const auto expired = next();
+    MIRA_CHECK(expired && expired.value().relevant_lessons.empty());
+    harness.close();
+    std::error_code ignored;
+    std::filesystem::remove_all(root, ignored);
+    return 0;
+}
+
+int environment_learning_isolates_writes_and_rejects_stale_runs() {
+    const auto root = temp_dir("skill-environment");
+    PersistenceHarness harness(root);
+    ScriptedTool tool{std::vector<int>{1, 3, 5}};
+    MIRA_CHECK(register_registration(*harness.registry, tool.registration("scripted")));
+    const SkillEnvironmentKey work{TenantId::generate(), SkillEnvironmentKind::Work,
+                                   Id128::generate()};
+    const SkillEnvironmentKey social{work.tenant, SkillEnvironmentKind::Social, work.environment};
+    const auto work_scope = skill_environment_scope(work).value();
+    const auto social_scope = skill_environment_scope(social).value();
+    MIRA_CHECK(work_scope != social_scope && skill_environment_key_of(work_scope) == work &&
+               skill_environment_key_of(social_scope) == social);
+    const MemoryScope episode_scope{MemoryScopeKind::Agent, "episode-owner",
+                                    work.tenant.to_string()};
+    const auto bind = [&](const SkillEnvironmentKey &key) {
+        return harness.workflow->set_learning_context(harness.store, episode_scope, {}, key);
+    };
+    const SkillEnvironmentKey wrong_tenant{TenantId::generate(), work.kind, work.environment};
+    MIRA_CHECK(!bind(wrong_tenant) && !bind({work.tenant, work.kind, {}}) && bind(work));
+    const auto definition = mnt25_recoverable_definition();
+    const auto create = [&] {
+        return harness.workflow->create_run(definition, JsonValue{}, std::nullopt);
+    };
+    const auto recover = [&](WorkflowRunId id) {
+        auto context = drive_context();
+        context.session = harness.session;
+        const auto waiting = harness.workflow->execute_run(id, context);
+        if (!waiting || waiting.value().state != WorkflowRunState::WaitingAgent ||
+            !harness.workflow->resume_run(id))
+            return false;
+        const auto settled = harness.workflow->wait_run(id, std::chrono::seconds{5});
+        return settled && settled.value().state == WorkflowRunState::Completed;
+    };
+    const auto first = create();
+    MIRA_CHECK(first && recover(first.value().run_id));
+    const auto work_lesson = harness.workflow->record_recovery_lesson(first.value().run_id);
+    MIRA_CHECK(work_lesson);
+    const RecoveryLessonKey key{definition.workflow_id, first.value().ir_digest,
+                                definition.steps.front().id, work_lesson.value().failure.step_kind,
+                                work_lesson.value().failure.reason_code};
+    const auto authorize = [](const MemoryScope &, const RecoveryLessonKey &) { return true; };
+    const auto first_hits = harness.workflow->recall_recovery_lessons(key, authorize);
+    MIRA_CHECK(first_hits && first_hits.value().records.size() == 1 &&
+               first_hits.value().records.front().scope == work_scope);
+    MIRA_CHECK(
+        harness.store
+            ->get(workflow_episode_memory_id(first.value().run_id.to_string()), episode_scope)
+            .value());
+
+    const auto parked = create();
+    MIRA_CHECK(parked && bind(social));
+    MIRA_CHECK(harness.workflow->recall_recovery_lessons(key, authorize).value().records.empty());
+    MIRA_CHECK(!harness.workflow->record_recovery_lesson(first.value().run_id));
+    const auto second = create();
+    MIRA_CHECK(second && recover(second.value().run_id));
+    const auto social_lesson = harness.workflow->record_recovery_lesson(second.value().run_id);
+    MIRA_CHECK(social_lesson);
+    const auto social_hits = harness.workflow->recall_recovery_lessons(key, authorize);
+    MIRA_CHECK(social_hits && social_hits.value().records.size() == 1 &&
+               social_hits.value().records.front().scope == social_scope);
+
+    auto context = drive_context();
+    context.session = harness.session;
+    MIRA_CHECK(harness.workflow->execute_run(parked.value().run_id, context));
+    const auto stale = harness.workflow->agent_continuation(parked.value().run_id);
+    MIRA_CHECK(stale && stale.value().relevant_lessons.empty());
+    MIRA_CHECK(harness.workflow->resume_run(parked.value().run_id));
+    MIRA_CHECK(harness.workflow->wait_run(parked.value().run_id, std::chrono::seconds{5}));
+    MIRA_CHECK(bind(work) && !harness.workflow->record_recovery_lesson(parked.value().run_id));
+    const auto erased = harness.store->erase({work_scope, {}, "erase work skill memory"});
+    MIRA_CHECK(erased && erased.value().counts.records_removed == 1);
+    MIRA_CHECK(harness.workflow->recall_recovery_lessons(key, authorize).value().records.empty());
+    MIRA_CHECK(bind(social));
+    MIRA_CHECK(harness.workflow->recall_recovery_lessons(key, authorize).value().records.size() ==
+               1);
+    harness.close();
+    std::error_code ignored;
+    std::filesystem::remove_all(root, ignored);
+    return 0;
+}
+
 } // namespace
 
 int main() {
-    const auto scenarios =
-        std::to_array({sqlite_records_survive_owner_rebuild, event_recipe_rebuild_field_evidence,
-                       slow_store_keeps_cancel_closed, slow_store_keeps_shutdown_drain_clean,
-                       failing_store_keeps_cancel_and_shutdown_closed});
+    const auto scenarios = std::to_array(
+        {sqlite_records_survive_owner_rebuild, event_recipe_rebuild_field_evidence,
+         slow_store_keeps_cancel_closed, slow_store_keeps_shutdown_drain_clean,
+         failing_store_keeps_cancel_and_shutdown_closed, exact_recovery_recall_after_sqlite_upgrade,
+         escalation_prioritizes_exact_recovery_and_shares_budget,
+         environment_learning_isolates_writes_and_rejects_stale_runs});
     for (const auto scenario : scenarios) {
         if (const int code = scenario(); code != 0) {
             return code;

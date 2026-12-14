@@ -3,8 +3,10 @@
 #include <mira/core_contracts.hpp>
 #include <mira/environment.hpp>
 #include <mira/event_store.hpp>
+#include <mira/memory_consolidation.hpp>
 #include <mira/memory_contracts.hpp>
 #include <mira/runtime.hpp>
+#include <mira/skill_environment.hpp>
 #include <mira/tool_executor.hpp>
 #include <mira/tool_reference.hpp>
 #include <mira/workflow_compiler.hpp>
@@ -15,16 +17,19 @@
 #include <mira/workflow_run.hpp>
 #include <mira/workflow_tools.hpp>
 #include <mira/workflow_versioning.hpp>
+#include <mira/world_fact.hpp>
 
 #include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <future>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -33,6 +38,22 @@ class Executor;
 } // namespace kairo
 
 namespace mira {
+
+// Opt-in navigation memory. The host supplies current authority and recognizes
+// the actual fresh observation passed by the runtime. All callbacks must be
+// bounded, and any blocking callback must honor its OperationContext.
+struct NavigationWorldFacts final {
+    TenantId tenant;
+    Id128 environment;
+    Id128 application;
+    std::string app_id;
+    WorldProperty screen_state;
+    ObservationRequest observation_request;
+    std::function<bool(const OperationContext &)> authorized;
+    std::function<Result<WorldFactLookup>(const WorldFactQuery &, const OperationContext &)> lookup;
+    std::function<Result<ScreenStateSnapshot>(const Observation &, const OperationContext &)>
+        recognize;
+};
 
 class SkillPublicationRegistry;
 
@@ -75,6 +96,8 @@ struct WorkflowRuntimeConfig final {
     // depth. A child run's depth is its parent's + 1 (agent-initiated calls
     // start at 1); calls beyond the bound fail closed.
     std::uint32_t max_skill_call_depth = 2;
+    // Requires a process-crash durable, indexed event store for recovery.
+    bool durable_skill_hint_sources = false;
 };
 
 // One settled step attempt as reported in WorkflowRunResult.
@@ -247,6 +270,7 @@ class WorkflowRuntime final {
     // Reinstalls the model projection (e.g. a decayed or host-edited
     // document); the screen state provider stays. Same validation rules.
     [[nodiscard]] Result<void> set_app_model(AppModel model);
+    [[nodiscard]] Result<void> set_navigation_world_facts(NavigationWorldFacts binding);
     // The confidence-evolved projection for host inspection and decay
     // workflows; nullopt when no context is installed.
     [[nodiscard]] std::optional<AppModel> app_model_snapshot() const;
@@ -255,14 +279,15 @@ class WorkflowRuntime final {
     // learning loop: settlement-time episode records, failure-driven
     // retrieval into agent continuations and recovery-lesson recording.
     // Without a context every learning path is a NoOp (M12 behavior). The
-    // scope is the single ACL scope learning records live in and retrieval
-    // queries against; User scope is rejected (episodes and lessons are
-    // automatic operational experience, not preferences). The memory backend
+    // scope owns Episode records. A host-authorized skill environment can
+    // independently own Procedure, SkillHint and RecoveryLesson records.
+    // Without an environment all learning uses the supplied scope. The memory backend
     // routes its own I/O through its store workers (M4 §17); the runtime
     // never owns storage workers.
     [[nodiscard]] Result<void>
     set_learning_context(std::shared_ptr<IMemory> memory, MemoryScope scope,
-                         WorkflowLearningLimits limits = kDefaultWorkflowLearningLimits);
+                         WorkflowLearningLimits limits = kDefaultWorkflowLearningLimits,
+                         std::optional<SkillEnvironmentKey> skill_environment = std::nullopt);
 
     // Appends one immutable version record for the definition to the runtime's
     // library and returns its content digest. Validation defaults to
@@ -356,6 +381,14 @@ class WorkflowRuntime final {
     [[nodiscard]] Result<WorkflowRecoveryLesson>
     record_recovery_lesson(const WorkflowRunId &run_id);
 
+    // Host-only query of verified recovery experience in the installed
+    // learning scope. The probe authorizes exact access before and after I/O.
+    using RecoveryLessonAuthorizer =
+        std::function<bool(const MemoryScope &, const RecoveryLessonKey &)>;
+    [[nodiscard]] Result<MemoryQueryResult>
+    recall_recovery_lessons(const RecoveryLessonKey &key,
+                            const RecoveryLessonAuthorizer &authorize) const;
+
     // The stage-D publish gate (DEC-025 §3): structural validation, a DryRun
     // drive on the calling thread (empty parameters, defaults apply) and a
     // DryRunPassed version record with content-derived evidence. Gate
@@ -417,6 +450,140 @@ class WorkflowRuntime final {
     [[nodiscard]] Result<WorkflowProcedureSyncReport>
     sync_skill_procedure_index(const SkillPublicationRegistry &skills);
 
+    // Host control-plane read. The authorizer checks live access to the
+    // installed learning scope and exact skill name before and after I/O.
+    // The current publication and memory row must agree. This returns data
+    // for recall; execution stays on the registered tool path.
+    using SkillProcedureAuthorizer = std::function<bool(const MemoryScope &, std::string_view)>;
+    [[nodiscard]] Result<std::optional<MemoryRecord>>
+    recall_skill_procedure(const SkillPublicationRegistry &skills, std::string_view name,
+                           const SkillProcedureAuthorizer &authorize,
+                           std::optional<Hash> expected_descriptor = std::nullopt) const;
+
+    enum class SkillHintOperation : std::uint8_t { Read, Record };
+    using SkillHintAuthorizer =
+        std::function<bool(const MemoryScope &, std::string_view, SkillHintOperation)>;
+
+    struct SkillHintRecordReport final {
+        MemoryId record; // Candidate identity, including when policy rejects the write.
+        ConsolidationReport consolidation;
+    };
+
+    static constexpr std::string_view kSkillHintSourceEvent =
+        "mira.memory-agent.skill-hint-source.v1";
+    struct SkillHintSource final {
+        RuntimeId runtime;
+        SessionId session;
+        TaskId task;
+        SessionSequence sequence = 0;
+        EventId event;
+    };
+
+    // Bounded host operation on the original authorized event and memory stores.
+    // The host authorizes the source and serializes withdrawal and erasure with
+    // this operation. The context identifies the source task and session.
+    [[nodiscard]] Result<SkillHintRecordReport>
+    record_settled_skill_hint_candidate(const SkillPublicationRegistry &skills, IEventStore &events,
+                                        const SkillHintSource &source, std::string_view hint,
+                                        const SkillHintAuthorizer &authorize,
+                                        const OperationContext &operation);
+
+    struct SettledSkillHintEvidence final {
+        SkillHintSource source;
+        WorkflowRunId run;
+        std::string skill;
+        Hash descriptor;
+        EventId settled;
+    };
+    using SkillHintSourceAuthorizer =
+        std::function<bool(const SkillHintSource &, const MemoryScope &, std::string_view)>;
+    using SkillHintCandidateProvider = std::function<Result<std::optional<std::string>>(
+        const SettledSkillHintEvidence &, const OperationContext &)>;
+
+    struct SkillHintPageOptions final {
+        std::size_t limit = 8;                             // 1 to 32 source events per page
+        std::optional<SessionSequence> through_sequence{}; // Optional sealed source bound
+        std::optional<std::uint64_t> expected_learning_revision{};
+    };
+    enum class SkillHintSourceDisposition : std::uint8_t { Candidate, NoCandidate, Obsolete };
+    struct SkillHintSourceOutcome final {
+        SkillHintSource source;
+        SkillHintSourceDisposition disposition;
+        std::optional<SkillHintRecordReport> report{};
+    };
+    struct SkillHintPage final {
+        SessionSequence committed_through = 0;
+        bool more_pending = false;
+        std::vector<SkillHintSourceOutcome> outcomes{};
+    };
+
+    // Runs inside an Executor-managed operation. The host authorizes the
+    // original session and serializes one consumer per scope and source. It
+    // pins current grants and coordinates erasure while the page is open.
+    // The provider may explicitly decline a candidate or return a retryable
+    // page failure. The host can rerun the provider after an interrupted page.
+    [[nodiscard]] Result<SkillHintPage> advance_settled_skill_hints(
+        const SkillPublicationRegistry &skills, IEventStore &events, RuntimeId source_runtime,
+        const OperationContext &operation, const SkillHintSourceAuthorizer &authorize,
+        const SkillHintCandidateProvider &provide, SkillHintPageOptions options);
+
+    struct SkillHintRecoverySource final {
+        RuntimeId runtime;
+        SessionId session;
+    };
+    using SkillHintSessionAuthorizer =
+        std::function<bool(const MemoryScope &, const SkillHintRecoverySource &)>;
+    struct SkillHintDiscoveryOptions final {
+        SessionSequence after_sequence = 0; // Directory sequence for this learning scope.
+        std::optional<SessionSequence> through_sequence{};
+        std::size_t limit = 8; // 1 to 32 directory entries per pass.
+        std::optional<std::uint64_t> expected_learning_revision{};
+    };
+    struct PendingSkillHintSource final {
+        SkillHintRecoverySource source;
+        SessionSequence through = 0; // Watermark in the original session, when available.
+        std::optional<Error> error{};
+    };
+    struct PendingSkillHintPage final {
+        SessionSequence snapshot_through = 0; // Directory watermark for this sweep.
+        SessionSequence next_sequence = 0;
+        bool has_more = false;
+        std::vector<PendingSkillHintSource> entries{};
+    };
+
+    // Executor-managed read for the current authorized learning scope. The
+    // operation has a deadline and no session or task. Begin a fresh sweep
+    // to discover later work from already registered sessions.
+    [[nodiscard]] Result<PendingSkillHintPage>
+    pending_settled_skill_hints(IEventStore &events, const OperationContext &operation,
+                                const SkillHintSessionAuthorizer &authorize,
+                                SkillHintDiscoveryOptions options) const;
+
+    // Backfills the directory for a pre-existing, authorized source event.
+    // Operation session and task identify that exact historical source.
+    [[nodiscard]] Result<void>
+    register_skill_hint_recovery_source(IEventStore &events, const SkillHintSource &source,
+                                        const OperationContext &operation,
+                                        const SkillHintSessionAuthorizer &authorize) const;
+
+    // Host-only candidate submission for a successful skill run. Authorization
+    // and evidence errors are separate from the consolidation disposition.
+    [[nodiscard]] Result<SkillHintRecordReport>
+    record_skill_hint_candidate(const SkillPublicationRegistry &skills, std::string_view name,
+                                const WorkflowRunId &source_run, std::string_view hint,
+                                const SkillHintAuthorizer &authorize,
+                                const OperationContext &operation);
+
+    // Host-only observations pinned to a successfully returned skill run.
+    [[nodiscard]] Result<MemoryMutationResult>
+    record_skill_hint(const SkillPublicationRegistry &skills, std::string_view name,
+                      const WorkflowRunId &source_run, std::string_view hint,
+                      const SkillHintAuthorizer &authorize);
+    [[nodiscard]] Result<MemoryQueryResult>
+    recall_skill_hints(const SkillPublicationRegistry &skills, std::string_view name,
+                       const SkillHintAuthorizer &authorize,
+                       std::optional<Hash> expected_descriptor = std::nullopt) const;
+
     // Stops run producers, cancels active runs through the control plane and
     // drains drive futures within the bounded budget. Never shuts the
     // executor down: the host owns it and follows with MiraRuntime shutdown
@@ -426,16 +593,41 @@ class WorkflowRuntime final {
     [[nodiscard]] bool shut_down() const noexcept;
 
   private:
+    friend class SkillHintRecoveryPoller;
+
     struct RunRecord;
+    struct SkillHintContext final {
+        std::shared_ptr<IMemory> memory;
+        MemoryScope scope;
+        WorkflowLearningLimits limits;
+        std::uint64_t revision = 0;
+    };
+    [[nodiscard]] Result<SkillHintContext> skill_hint_context() const;
+    [[nodiscard]] Result<void> check_skill_hint_binding(std::uint64_t revision) const;
+    [[nodiscard]] Result<SkillHintRecordReport> store_settled_skill_hint(
+        const SkillPublicationRegistry &skills, const SkillHintContext &binding,
+        const SettledSkillHintEvidence &evidence, std::string_view hint,
+        const SkillHintAuthorizer &authorize, const OperationContext &operation);
+    void remember_skill_completion(const WorkflowRunId &run, std::string_view skill,
+                                   const Hash &descriptor, std::uint64_t revision) noexcept;
+    void persist_skill_hint_source(IEventStore &events, TaskId task, WorkflowRunId run,
+                                   std::string_view skill, const Hash &descriptor,
+                                   const MemoryScope &scope, EventId settled) noexcept;
+    [[nodiscard]] Result<EventId> skill_hint_evidence(const WorkflowRunId &run,
+                                                      const Hash &descriptor,
+                                                      std::uint64_t revision) const;
     struct DriveFlags;
     struct WithdrawalMonitor;
     struct AppliedPatch;
     struct PendingPatch;
-    // TR2 (DEC-040 §18.3): the dispatching run's Skill depth published onto
-    // the worker thread that runs the BuiltIn handler, so a skill handler can
-    // read its parent depth. Reset to 0 after every dispatch; never read
-    // outside dispatch_tool_invocation / execute_skill_tool_call.
-    static thread_local std::uint32_t t_skill_dispatch_depth_;
+    // The current dispatch carries nesting and the parent's learning binding
+    // into a child run on the handler worker.
+    struct SkillDispatchContext final {
+        const WorkflowRuntime *owner = nullptr;
+        std::optional<std::uint64_t> environment_revision;
+        std::uint32_t depth = 0;
+    };
+    static thread_local SkillDispatchContext t_skill_dispatch_;
     struct VersionAppendResult final {
         Sha256Digest digest{};
         bool idempotent = false;
@@ -549,12 +741,20 @@ class WorkflowRuntime final {
     // (DEC-028 §2): screen_state:<id> (true) for the current state plus
     // screen_state:current (id string); nothing injected without a snapshot.
     // The provider is invoked without holding the runtime mutex.
-    [[nodiscard]] JsonValue evaluation_context(const RunRecord &run) const;
+    [[nodiscard]] JsonValue evaluation_context(const RunRecord &run,
+                                               const ScreenStateSnapshot *known = nullptr) const;
     // Confidence write-back for one traversed edge (DEC-027 §2 pure update
     // under the mutex); events are emitted outside it.
     void note_navigation_outcome(RunRecord &run, const WorkflowStep &step,
                                  const AppModelTransition &transition, bool success,
-                                 std::uint64_t now_ms);
+                                 std::uint64_t now_ms, std::uint64_t revision);
+    [[nodiscard]] Result<void>
+    check_navigation_authority(std::uint64_t revision, const NavigationWorldFacts *binding,
+                               const OperationContext &context,
+                               std::optional<std::uint64_t> epoch = {}) const;
+    [[nodiscard]] Result<ScreenStateSnapshot>
+    observe_navigation_screen(const NavigationWorldFacts &binding, const OperationContext &context,
+                              std::uint64_t revision, std::uint64_t epoch);
     [[nodiscard]] bool navigation_context_installed() const;
 
     // Stage F learning loop (DEC-030). record_episode runs on the settling
@@ -562,11 +762,13 @@ class WorkflowRuntime final {
     // a memory write failure never touches the already-settled terminal
     // state (it lands in a diagnostic counter and the failed audit event).
     // retrieve_lessons runs on the drive thread after a failure-driven
-    // escalation commits: the store query happens without the runtime mutex
+    // escalation commits: store queries happen without the runtime mutex
     // and the bounded results land in the run record under it. Both are
     // NoOps without a learning context.
     void record_episode(RunRecord &run, WorkflowRunState terminal_state);
     void retrieve_lessons(RunRecord &run);
+    [[nodiscard]] static Result<MemoryQueryResult>
+    query_verified_recovery_lessons(const IMemory &memory, const MemoryQuery &query);
     void emit_episode_recorded(const RunRecord &run, const Sha256Digest &digest,
                                const std::string &outcome, const std::string &reason_code);
     void emit_lesson_recorded(const RunRecord &run, const Sha256Digest &digest,
@@ -605,7 +807,8 @@ class WorkflowRuntime final {
     [[nodiscard]] Result<ToolExecutionRecord>
     dispatch_tool_invocation(RunRecord &run, const ExposedToolSpec &tool, const JsonValue &input,
                              const std::string &call_id, const OperationContext &parent,
-                             const DriveFlags &flags, bool &cancelled);
+                             const DriveFlags &flags, bool &cancelled,
+                             std::function<Result<void>(const OperationContext &)> preflight = {});
     [[nodiscard]] Result<Observation> observe_for_verification(const RunRecord &run,
                                                                const WorkflowStep &step,
                                                                const OperationContext &parent);
@@ -666,12 +869,21 @@ class WorkflowRuntime final {
     // mutex_; the provider is copied out and invoked without the lock.
     std::optional<AppModel> app_model_;
     ScreenStateProvider screen_state_provider_;
-    // Stage F learning context (DEC-030 §1): the memory facade, its single
-    // ACL scope and the retrieval bounds. Guarded by mutex_; the memory
-    // facade is copied out and invoked without the lock.
+    Sha256Digest app_model_installed_digest_;
+    std::uint64_t navigation_revision_ = 0;
+    std::shared_ptr<const NavigationWorldFacts> navigation_world_facts_;
+    // Learning backend, scopes and retrieval bounds (DEC-030 and DEC-139).
+    // Guarded by mutex_; store calls run without the lock.
     std::shared_ptr<IMemory> learning_memory_;
     MemoryScope learning_scope_;
+    std::optional<MemoryScope> learning_skill_scope_;
     WorkflowLearningLimits learning_limits_;
+    std::uint64_t learning_revision_ = 0;
+    std::uint64_t learning_environment_revision_ = 0;
+    // Callers hold mutex_.
+    [[nodiscard]] const MemoryScope &skill_learning_scope_locked() const noexcept {
+        return learning_skill_scope_ ? *learning_skill_scope_ : learning_scope_;
+    }
     // Lessons already recorded per run (idempotent replay without a store
     // round-trip). Guarded by mutex_.
     std::unordered_map<WorkflowRunId, WorkflowRecoveryLesson, StrongIdHash<WorkflowRunId>>

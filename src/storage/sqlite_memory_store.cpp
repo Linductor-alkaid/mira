@@ -1,7 +1,13 @@
 #include "memory_capacity_vfs.hpp"
+#include "sqlite_memory_record_erasure.hpp"
+#include "sqlite_memory_scope_erasure.hpp"
+#include "sqlite_memory_usage.hpp"
 #include "sqlite_store_open.hpp"
 #include <mira/embedding_math.hpp>
+#include <mira/memory_agent.hpp>
+#include <mira/social_profile.hpp>
 #include <mira/sqlite_memory_store.hpp>
+#include <mira/text_segmentation.hpp>
 
 #include "sqlite_support.hpp"
 
@@ -35,8 +41,48 @@ using storage::Transaction;
     return error;
 }
 
-constexpr SchemaVersion kMemoryStoreSchema{1, 3};
+constexpr SchemaVersion kMemoryStoreSchema{1, 14};
 constexpr const char *kStoreKind = "memory";
+constexpr const char *kSocialFieldIndex =
+    "CREATE INDEX IF NOT EXISTS memory_records_by_social_field"
+    " ON memory_records(scope_key, json_extract(document, '$.social_attribute.field'),"
+    " recorded_at DESC, id) WHERE kind = 'social-attribute';";
+constexpr const char *kSocialRelationshipIndexes =
+    "CREATE INDEX IF NOT EXISTS memory_records_by_social_predicate"
+    " ON memory_records(scope_key, json_extract(document, '$.social_relationship.predicate'),"
+    " recorded_at DESC, id) WHERE kind = 'social-relationship';"
+    "CREATE INDEX IF NOT EXISTS memory_records_by_social_from"
+    " ON memory_records(tenant_id, substr(subject_id, 1, 65)) WHERE kind = 'social-relationship';"
+    "CREATE INDEX IF NOT EXISTS memory_records_by_social_to"
+    " ON memory_records(tenant_id, substr(subject_id, 1, 33) || substr(subject_id, 67))"
+    " WHERE kind = 'social-relationship';";
+constexpr const char *kSocialEnvironmentIndex =
+    "CREATE INDEX IF NOT EXISTS memory_records_by_social_environment"
+    " ON memory_records(tenant_id, subject_id)"
+    " WHERE kind IN ('social-attribute', 'social-relationship');";
+constexpr const char *kWorldPropertyIndex =
+    "CREATE INDEX IF NOT EXISTS memory_records_by_world_property"
+    " ON memory_records(scope_key, json_extract(document, '$.world_property.entity'),"
+    " json_extract(document, '$.world_property.property'), valid_from DESC, recorded_at DESC, id)"
+    " WHERE scope_kind IN ('world-environment','world-application');";
+constexpr const char *kRecoveryLessonKeySql =
+    "json_extract(CASE WHEN json_valid(statement) THEN statement END, '$.workflow_id',"
+    " '$.ir_digest', '$.failure.workflow_id', '$.failure.step_id', '$.failure.step_kind',"
+    " '$.failure.reason_code')";
+
+[[nodiscard]] std::string recovery_lesson_index_sql() {
+    return std::string("CREATE INDEX IF NOT EXISTS memory_records_by_recovery_key"
+                       " ON memory_records(scope_key, ") +
+           kRecoveryLessonKeySql + ", recorded_at DESC, id) WHERE kind='recovery-lesson';";
+}
+
+[[nodiscard]] std::string recovery_lesson_key_value(const RecoveryLessonKey &key) {
+    const auto workflow = key.workflow.to_string();
+    return canonical_json_string(
+        JsonValue::Array{workflow, key.ir_digest.to_string(), workflow,
+                         key.step ? JsonValue{key.step->to_string()} : JsonValue{},
+                         key.step_kind ? JsonValue{*key.step_kind} : JsonValue{}, key.reason_code});
+}
 
 constexpr const char *kSchemaDdl =
     "CREATE TABLE IF NOT EXISTS store_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);"
@@ -124,6 +170,62 @@ constexpr const char *kSchemaDdl =
     key += '|';
     key += scope.tenant_id.value_or(std::string{});
     return key;
+}
+
+enum class LegacyAddState { Missing, Recorded, Owned };
+
+[[nodiscard]] Result<LegacyAddState> legacy_add_state(sqlite3 *db, const LegacyMemoryAdd &legacy,
+                                                      const std::string &scope_key) {
+    Statement row(db, "SELECT scope_key, applied_type, record_id, result_version"
+                      " FROM memory_mutations WHERE mutation_id = ?1");
+    const auto id = legacy.mutation_id.to_string();
+    if (!row.valid() ||
+        sqlite3_bind_text(row.get(), 1, id.c_str(), -1, storage::transient_copy()) != SQLITE_OK)
+        return store_error(ErrorCode::Internal, "legacy add lookup failed to prepare");
+    const int step = sqlite3_step(row.get());
+    if (step == SQLITE_DONE)
+        return LegacyAddState::Missing;
+    if (step != SQLITE_ROW)
+        return store_error(ErrorCode::Internal, "legacy add lookup failed");
+
+    const auto *owner = reinterpret_cast<const char *>(sqlite3_column_text(row.get(), 0));
+    if (owner == nullptr || *owner == '\0')
+        return make_memory_error(MemoryDomainCode::ScopeDenied, "legacy add scope is unknown");
+    if (owner != scope_key)
+        return LegacyAddState::Recorded;
+
+    const auto *type = reinterpret_cast<const char *>(sqlite3_column_text(row.get(), 1));
+    const auto *record = reinterpret_cast<const char *>(sqlite3_column_text(row.get(), 2));
+    const auto version = sqlite3_column_int64(row.get(), 3);
+    if (type == nullptr || record == nullptr || record != legacy.record_id.to_string())
+        return store_error(ErrorCode::DataLoss, "legacy add receipt does not match its identity");
+    if (std::string_view(type) == "add" && version == 1)
+        return LegacyAddState::Owned;
+    if (std::string_view(type) == "noop" && version == 0)
+        return LegacyAddState::Recorded;
+    return store_error(ErrorCode::DataLoss, "legacy add receipt has an invalid result");
+}
+
+[[nodiscard]] Result<void> reserve_legacy_add(sqlite3 *db, const LegacyMemoryAdd &legacy,
+                                              const std::string &scope_key) {
+    // A writer that still uses the old identity sees a completed Noop or a
+    // scope denial through the normal replay path, so it cannot insert a copy.
+    Statement log(db, "INSERT INTO memory_mutations(mutation_id, scope_key, applied_type,"
+                      " record_id, result_version, applied_at) VALUES(?1, ?2, 'noop', ?3, 0, ?4)");
+    const auto mutation_id = legacy.mutation_id.to_string();
+    const auto record_id = legacy.record_id.to_string();
+    if (!log.valid() ||
+        sqlite3_bind_text(log.get(), 1, mutation_id.c_str(), -1, storage::transient_copy()) !=
+            SQLITE_OK ||
+        sqlite3_bind_text(log.get(), 2, scope_key.c_str(), -1, storage::transient_copy()) !=
+            SQLITE_OK ||
+        sqlite3_bind_text(log.get(), 3, record_id.c_str(), -1, storage::transient_copy()) !=
+            SQLITE_OK ||
+        sqlite3_bind_int64(log.get(), 4, wall_nanos(std::chrono::system_clock::now())) !=
+            SQLITE_OK ||
+        sqlite3_step(log.get()) != SQLITE_DONE || sqlite3_changes(db) != 1)
+        return store_error(ErrorCode::Internal, "legacy add reservation failed");
+    return {};
 }
 
 // True when the mutation ledger already carries the scope that owns each
@@ -240,6 +342,61 @@ constexpr const char *kSchemaDdl =
     return storage::exec_sql(db, sql.c_str());
 }
 
+// Schema 1.8 -> 1.9: the lexical index stores the segmentation of a
+// statement instead of the statement itself (DEC-147), so a query can match
+// a word inside a sentence written without spaces. Every indexed record is
+// rewritten from its authoritative statement. The index is a derived
+// projection, so nothing else moves and the exact leg is unaffected.
+[[nodiscard]] Result<void> migrate_memory_schema_1_8_to_1_9(sqlite3 *db) {
+    std::vector<std::string> indexed;
+    {
+        Statement rows(db, "SELECT record_id FROM memory_fts");
+        if (!rows.valid()) {
+            return store_error(ErrorCode::Internal, "fts migration could not list records");
+        }
+        int step = SQLITE_OK;
+        while ((step = sqlite3_step(rows.get())) == SQLITE_ROW) {
+            const auto *id = reinterpret_cast<const char *>(sqlite3_column_text(rows.get(), 0));
+            if (id == nullptr) {
+                return store_error(ErrorCode::DataLoss, "fts migration found a row without an id");
+            }
+            indexed.emplace_back(id);
+        }
+        if (step != SQLITE_DONE) {
+            return store_error(ErrorCode::Internal, "fts migration could not list records");
+        }
+    }
+    if (auto cleared = storage::exec_sql(db, "DELETE FROM memory_fts"); !cleared) {
+        return cleared.error();
+    }
+    Statement statement(db, "SELECT statement FROM memory_records WHERE id = ?1");
+    Statement insert(db, "INSERT INTO memory_fts(record_id, statement) VALUES(?1, ?2)");
+    if (!statement.valid() || !insert.valid()) {
+        return store_error(ErrorCode::Internal, "fts migration could not be prepared");
+    }
+    for (const auto &id : indexed) {
+        sqlite3_bind_text(statement.get(), 1, id.c_str(), -1, storage::transient_copy());
+        const int step = sqlite3_step(statement.get());
+        const auto *text = reinterpret_cast<const char *>(sqlite3_column_text(statement.get(), 0));
+        const int bytes = sqlite3_column_bytes(statement.get(), 0);
+        // A record removed since it was indexed takes no new index row.
+        if (step == SQLITE_ROW && text != nullptr && bytes > 0) {
+            const std::string lexical =
+                lexical_index_text(std::string_view(text, static_cast<std::size_t>(bytes)));
+            sqlite3_bind_text(insert.get(), 1, id.c_str(), -1, storage::transient_copy());
+            sqlite3_bind_text(insert.get(), 2, lexical.c_str(), -1, storage::transient_copy());
+            if (sqlite3_step(insert.get()) != SQLITE_DONE) {
+                return store_error(ErrorCode::Internal, "fts migration failed to index a record");
+            }
+        } else if (step != SQLITE_ROW && step != SQLITE_DONE) {
+            return store_error(ErrorCode::Internal, "fts migration could not read a record");
+        }
+        statement.reset();
+        insert.reset();
+    }
+    return {};
+}
+
 [[nodiscard]] int sensitivity_rank(Sensitivity sensitivity) {
     switch (sensitivity) {
     case Sensitivity::Public:
@@ -296,41 +453,6 @@ struct Row final {
     return decoded;
 }
 
-[[nodiscard]] std::string fts_match_expression(const std::string &text) {
-    // Neutralize FTS5 syntax: every whitespace token becomes a quoted
-    // phrase and terms combine with AND, so user text can never inject
-    // operators while multi-word queries still match like a keyword AND.
-    std::string expression;
-    std::string token;
-    const auto flush = [&expression, &token]() {
-        if (token.empty()) {
-            return;
-        }
-        std::string escaped;
-        for (const char character : token) {
-            if (character == '"') {
-                escaped += "\"\"";
-            } else {
-                escaped += character;
-            }
-        }
-        if (!expression.empty()) {
-            expression += " AND ";
-        }
-        expression += "\"" + escaped + "\"";
-        token.clear();
-    };
-    for (const char character : text) {
-        if (std::isspace(static_cast<unsigned char>(character)) != 0) {
-            flush();
-        } else {
-            token += character;
-        }
-    }
-    flush();
-    return expression;
-}
-
 } // namespace
 
 Result<void> RetrievalWeights::validate() const {
@@ -380,25 +502,28 @@ class SqliteMemoryStore::Impl final {
           capacity_(std::move(capacity)), database_(std::move(database)),
           channel_(std::move(channel)), artifacts_(artifacts), weights_(options_.weights) {}
 
-    template <class T, class Op> Result<T> run(Op op) const {
-        return channel_->run<T>([this, op = std::move(op)](sqlite3 *db) -> Result<T> {
-            struct ResetCapacity {
-                storage::MemoryCapacityVfs *capacity;
-                ~ResetCapacity() {
-                    if (capacity) {
-                        capacity->reset_rejection();
+    template <class T, class Op>
+    Result<T> run(Op op, StoreChannel::Timeout timeout = StoreChannel::Timeout::Return) const {
+        return channel_->run<T>(
+            [this, op = std::move(op)](sqlite3 *db) -> Result<T> {
+                struct ResetCapacity {
+                    storage::MemoryCapacityVfs *capacity;
+                    ~ResetCapacity() {
+                        if (capacity) {
+                            capacity->reset_rejection();
+                        }
                     }
+                };
+                ResetCapacity reset{capacity_.get()};
+                if (capacity_) {
+                    capacity_->reset_rejection();
                 }
-            };
-            ResetCapacity reset{capacity_.get()};
-            if (capacity_) {
-                capacity_->reset_rejection();
-            }
-            auto result = op(db);
-            if (!result && capacity_ && capacity_->rejected())
-                return storage::memory_capacity_error();
-            return result;
-        });
+                auto result = op(db);
+                if (!result && capacity_ && capacity_->rejected())
+                    return storage::memory_capacity_error();
+                return result;
+            },
+            timeout);
     }
 
     [[nodiscard]] Result<void> check_writable() const {
@@ -409,20 +534,106 @@ class SqliteMemoryStore::Impl final {
         return Result<void>{};
     }
 
+    template <class Validate, class Current>
+    Result<bool> record_importance(const MemoryScope &scope, MemoryId id, std::uint64_t version,
+                                   ConfirmedMemoryImportance confirmation,
+                                   const OperationContext &operation, Validate validate,
+                                   Current current) const {
+        return run<bool>(
+            [this, scope, id, version, confirmation, operation, validate,
+             current](sqlite3 *db) -> Result<bool> {
+                if (auto writable = check_writable(); !writable)
+                    return writable.error();
+                if (auto allowed = current(Timestamp::now().wall); !allowed)
+                    return allowed.error();
+                Transaction transaction(db);
+                if (!transaction.valid())
+                    return store_error(ErrorCode::Unavailable,
+                                       "memory importance transaction unavailable");
+                const auto record = read_record(db, id);
+                if (!record)
+                    return record.error();
+                if (!record.value() || record.value()->scope != scope)
+                    return make_memory_error(MemoryDomainCode::ScopeDenied,
+                                             "memory importance target is unavailable");
+                if (auto held = check_scope_holds(db, scope, scope_key_of(scope)); !held)
+                    return held.error();
+                const auto identifier = id.to_string();
+                const auto live = storage::memory_usage::current_version(
+                    db, identifier, version, wall_nanos(Timestamp::now()));
+                if (!live)
+                    return live.error();
+                if (!live.value())
+                    return make_memory_error(
+                        MemoryDomainCode::VersionConflict,
+                        "memory importance target version is no longer current");
+                if (auto supported = validate(*record.value()); !supported)
+                    return supported.error();
+                const auto saved =
+                    storage::memory_usage::save_importance(db, identifier, version, confirmation);
+                if (!saved)
+                    return saved.error();
+                const auto finished = Timestamp::now();
+                if (operation.cancelled())
+                    return store_error(ErrorCode::Cancelled,
+                                       "memory importance confirmation cancelled");
+                if (operation.expired(finished))
+                    return store_error(ErrorCode::DeadlineExceeded,
+                                       "memory importance confirmation expired");
+                if (auto allowed = current(finished.wall); !allowed)
+                    return allowed.error();
+                if (auto committed = transaction.commit(); !committed)
+                    return committed.error();
+                return saved.value();
+            },
+            StoreChannel::Timeout::HoldStarted);
+    }
+
     // ---- scope holds (pending erasure fail-closed) ----
 
     [[nodiscard]] static Result<void> check_no_hold(sqlite3 *db, const std::string &scope_key) {
-        Statement hold(db, "SELECT reason FROM memory_scope_holds WHERE scope_key = ?1");
-        if (!hold.valid()) {
+        Statement hold(db, "SELECT scope_key FROM memory_scope_holds WHERE scope_key = ?1"
+                           " UNION ALL SELECT scope_key FROM memory_pending_guarded_erasures"
+                           " WHERE scope_key = ?1");
+        if (!hold.valid() || sqlite3_bind_text(hold.get(), 1, scope_key.c_str(), -1,
+                                               storage::transient_copy()) != SQLITE_OK) {
             return store_error(ErrorCode::Internal, "scope hold check failed to prepare");
         }
-        sqlite3_bind_text(hold.get(), 1, scope_key.c_str(), -1, storage::transient_copy());
-        if (sqlite3_step(hold.get()) == SQLITE_ROW) {
+        const int step = sqlite3_step(hold.get());
+        if (step == SQLITE_ROW) {
             return make_memory_error(
                 MemoryDomainCode::ErasurePending,
                 "scope is held out of context by a pending erasure; retry the erasure");
         }
+        if (step != SQLITE_DONE)
+            return store_error(ErrorCode::Internal, "scope hold check failed");
         return Result<void>{};
+    }
+
+    [[nodiscard]] static Result<void> check_scope_holds(sqlite3 *db, const MemoryScope &scope,
+                                                        const std::string &scope_key) {
+        auto primary = check_no_hold(db, scope_key);
+        if (!primary || !is_social_scope(scope.kind) ||
+            scope.kind == MemoryScopeKind::SocialEnvironment)
+            return primary;
+        const auto environment = social_environment_scope_of(scope);
+        if (!environment)
+            return make_memory_error(MemoryDomainCode::ScopeDenied, "invalid social scope");
+        if (auto held = check_no_hold(db, scope_key_of(*environment)); !held)
+            return held.error();
+        if (scope.kind != MemoryScopeKind::SocialRelationship)
+            return {};
+        const auto endpoints = social_relationship_endpoints(scope);
+        if (!endpoints)
+            return make_memory_error(MemoryDomainCode::ScopeDenied, "invalid relationship scope");
+        for (const auto &endpoint : {endpoints->from, endpoints->to}) {
+            const auto object_scope = social_object_scope(endpoint);
+            if (!object_scope)
+                return object_scope.error();
+            if (auto held = check_no_hold(db, scope_key_of(object_scope.value())); !held)
+                return held.error();
+        }
+        return {};
     }
 
     // ---- record plumbing ----
@@ -498,14 +709,18 @@ class SqliteMemoryStore::Impl final {
         if (sqlite3_step(drop_fts.get()) != SQLITE_DONE) {
             return store_error(ErrorCode::Internal, "fts sync failed");
         }
-        if (record.status == MemoryStatus::Active) {
+        if (record.status == MemoryStatus::Active && !is_social_assertion(record.kind) &&
+            !record.world_property) {
+            // The index stores the statement's lexical units, not the
+            // statement, so a query can match a word inside a sentence
+            // written without spaces (DEC-147).
+            const std::string lexical = lexical_index_text(record.statement);
             Statement insert_fts(db, "INSERT INTO memory_fts(record_id, statement) VALUES(?1, ?2)");
             if (!insert_fts.valid()) {
                 return store_error(ErrorCode::Internal, "fts insert failed to prepare");
             }
             sqlite3_bind_text(insert_fts.get(), 1, id.c_str(), -1, storage::transient_copy());
-            sqlite3_bind_text(insert_fts.get(), 2, record.statement.c_str(), -1,
-                              storage::transient_copy());
+            sqlite3_bind_text(insert_fts.get(), 2, lexical.c_str(), -1, storage::transient_copy());
             if (sqlite3_step(insert_fts.get()) != SQLITE_DONE) {
                 return store_error(ErrorCode::Internal, "fts insert failed");
             }
@@ -528,7 +743,11 @@ class SqliteMemoryStore::Impl final {
         }
         sqlite3_bind_text(insert_version.get(), 1, id.c_str(), -1, storage::transient_copy());
         sqlite3_bind_int64(insert_version.get(), 2, static_cast<std::int64_t>(version));
-        sqlite3_bind_int64(insert_version.get(), 3, wall_nanos(record.recorded_at));
+        const auto knowledge_time =
+            is_social_assertion(record.kind) && record.status == MemoryStatus::Tombstoned
+                ? std::max(record.recorded_at, std::chrono::system_clock::now())
+                : record.recorded_at;
+        sqlite3_bind_int64(insert_version.get(), 3, wall_nanos(knowledge_time));
         sqlite3_bind_int64(insert_version.get(), 4, wall_nanos(record.validity.valid_from));
         if (record.validity.valid_until.has_value()) {
             sqlite3_bind_int64(insert_version.get(), 5, wall_nanos(*record.validity.valid_until));
@@ -626,8 +845,17 @@ class SqliteMemoryStore::Impl final {
         if (!existing.value().has_value()) {
             return std::optional<MemoryRecord>{};
         }
-        if (scope_key_of(existing.value()->scope) != scope_key_of(scope)) {
+        const auto scope_key = scope_key_of(scope);
+        if (scope_key_of(existing.value()->scope) != scope_key) {
             return std::optional<MemoryRecord>{};
+        }
+        if (is_social_scope(scope.kind) || is_world_scope(scope.kind) ||
+            scope.kind == MemoryScopeKind::SkillEnvironment) {
+            if (auto held = check_scope_holds(db, scope, scope_key); !held)
+                return held.error();
+        } else if (scope.kind == MemoryScopeKind::User || scope.kind == MemoryScopeKind::Session) {
+            if (auto held = storage::record_erasure::check_not_pending(db, scope_key); !held)
+                return held.error();
         }
         return existing.value();
     }
@@ -705,7 +933,8 @@ class SqliteMemoryStore::Impl final {
         return sync_derived_rows(db, indexed, version);
     }
 
-    [[nodiscard]] Result<MemoryMutationResult> apply(sqlite3 *db, const MemoryMutation &mutation) {
+    [[nodiscard]] Result<MemoryMutationResult> apply(sqlite3 *db, const MemoryMutation &mutation,
+                                                     const LegacyMemoryAdd *legacy = nullptr) {
         const auto writable = check_writable();
         if (!writable) {
             return writable.error();
@@ -725,7 +954,7 @@ class SqliteMemoryStore::Impl final {
         if (!transaction.valid()) {
             return store_error(ErrorCode::Internal, "mutation transaction rejected");
         }
-        const auto hold = check_no_hold(db, scope_key);
+        const auto hold = check_scope_holds(db, mutation.scope, scope_key);
         if (!hold) {
             return hold.error();
         }
@@ -737,7 +966,8 @@ class SqliteMemoryStore::Impl final {
                 return store_error(ErrorCode::Internal, "mutation replay failed to prepare");
             }
             sqlite3_bind_text(replay.get(), 1, mutation_id.c_str(), -1, storage::transient_copy());
-            if (sqlite3_step(replay.get()) == SQLITE_ROW) {
+            const int step = sqlite3_step(replay.get());
+            if (step == SQLITE_ROW) {
                 // The ledger is keyed by mutation id alone. Honouring a replay
                 // whose entry was written in another scope would hand that
                 // scope's record id and version to the caller, so a mutation
@@ -769,8 +999,32 @@ class SqliteMemoryStore::Impl final {
                 result.idempotent_replay = true;
                 return result; // read-only; the transaction rolls back
             }
+            if (step != SQLITE_DONE)
+                return store_error(ErrorCode::Internal, "mutation replay failed");
         }
 
+        if (mutation.type == MemoryMutationType::Add ||
+            mutation.type == MemoryMutationType::Supersede ||
+            mutation.type == MemoryMutationType::PreserveAlternative) {
+            const auto erased_identity = storage::record_erasure::has_entry(
+                db, "SELECT 1 FROM memory_record_erasure_ops WHERE record_id = ?1 AND complete = 1",
+                mutation.proposed.id.to_string());
+            if (!erased_identity)
+                return erased_identity.error();
+            if (erased_identity.value())
+                return make_memory_error(MemoryDomainCode::VersionConflict,
+                                         "record identity has been erased");
+        }
+
+        bool reserve_legacy = false;
+        if (legacy != nullptr) {
+            const auto state = legacy_add_state(db, *legacy, scope_key);
+            if (!state)
+                return state.error();
+            if (state.value() == LegacyAddState::Owned)
+                return MemoryMutationResult{MemoryMutationType::Noop, legacy->record_id, 1, true};
+            reserve_legacy = state.value() == LegacyAddState::Missing;
+        }
         if (capacity_) {
             const auto current = capacity_->snapshot();
             if (!current)
@@ -780,6 +1034,10 @@ class SqliteMemoryStore::Impl final {
                 return storage::memory_capacity_error();
             capacity_->set_operation_limit(options_.max_storage_bytes -
                                            options_.capacity_reserve_bytes);
+        }
+        if (reserve_legacy) {
+            if (auto reserved = reserve_legacy_add(db, *legacy, scope_key); !reserved)
+                return reserved.error();
         }
         MemoryRecord proposed = mutation.proposed;
         proposed.scope = mutation.scope;
@@ -802,6 +1060,16 @@ class SqliteMemoryStore::Impl final {
                 return existing.error();
             }
             if (existing.value().has_value()) {
+                if ((is_social_assertion(proposed.kind) || proposed.world_property) &&
+                    *existing.value() == 1) {
+                    auto prior = read_record(db, proposed.id);
+                    if (!prior)
+                        return prior.error();
+                    if (prior.value() && prior.value()->scope == proposed.scope &&
+                        memory_record_to_json(*prior.value()) == memory_record_to_json(proposed)) {
+                        return MemoryMutationResult{MemoryMutationType::Add, proposed.id, 1, true};
+                    }
+                }
                 return make_memory_error(MemoryDomainCode::VersionConflict,
                                          "add target already exists");
             }
@@ -1050,6 +1318,121 @@ class SqliteMemoryStore::Impl final {
 
     // ---- retrieval ----
 
+    [[nodiscard]] static Result<std::optional<MemoryRecord>>
+    find_current_claim(sqlite3 *db, const MemoryScope &scope, MemoryKind kind,
+                       std::string_view claim_key, std::chrono::steady_clock::time_point deadline) {
+        if ((scope.kind != MemoryScopeKind::User && scope.kind != MemoryScopeKind::Session) ||
+            scope.subject_id.empty() || scope.subject_id.size() > 256 || !scope.tenant_id ||
+            scope.tenant_id->empty() || scope.tenant_id->size() > 256 ||
+            memory_kind_policy(kind).kind != kind || claim_key.size() > 4096 ||
+            claim_key.find('\0') != std::string_view::npos)
+            return store_error(ErrorCode::InvalidArgument, "invalid current claim lookup");
+        const auto wanted = memory_normalize_claim_key(claim_key);
+        if (wanted.empty())
+            return store_error(ErrorCode::InvalidArgument, "current claim key is empty");
+
+        const auto key = scope_key_of(scope);
+        if (auto hold = check_no_hold(db, key); !hold)
+            return hold.error();
+        Statement scan(
+            db, "SELECT id, scope_key, kind, statement, recorded_at, confidence, verification,"
+                " sensitivity_rank, status, evidence, valid_from, document FROM memory_records"
+                " WHERE scope_key = ?1 AND kind = ?2 AND status = 'active' AND recorded_at <= ?3"
+                " AND valid_from <= ?3 AND (valid_until IS NULL OR valid_until > ?3)"
+                " AND (expires_at IS NULL OR expires_at > ?3)");
+        if (!scan.valid())
+            return store_error(ErrorCode::Internal, "current claim lookup failed to prepare");
+        const auto kind_name = memory_kind_name(kind);
+        sqlite3_bind_text(scan.get(), 1, key.c_str(), -1, storage::transient_copy());
+        sqlite3_bind_text(scan.get(), 2, kind_name.c_str(), -1, storage::transient_copy());
+        sqlite3_bind_int64(scan.get(), 3, wall_nanos(std::chrono::system_clock::now()));
+
+        std::optional<MemoryRecord> match;
+        for (;;) {
+            if (std::chrono::steady_clock::now() >= deadline)
+                return store_error(ErrorCode::DeadlineExceeded, "current claim lookup timed out");
+            const auto step = sqlite3_step(scan.get());
+            if (step == SQLITE_DONE)
+                return match;
+            if (step != SQLITE_ROW)
+                return store_error(ErrorCode::Internal, "current claim lookup failed");
+            auto row = decode_row(scan.get());
+            if (!row)
+                return row.error();
+            auto &record = row.value().decoded;
+            // The index key can collide for legacy scope strings containing a delimiter.
+            if (record.scope != scope)
+                continue;
+            if (record.kind != kind || record.status != MemoryStatus::Active)
+                return store_error(ErrorCode::DataLoss, "current claim row is inconsistent");
+            if (memory_claim_key(record).key != wanted)
+                continue;
+            if (match)
+                return make_memory_error(MemoryDomainCode::VersionConflict,
+                                         "current memory claim is ambiguous");
+            match.emplace(std::move(record));
+        }
+    }
+
+    [[nodiscard]] static Result<WorldFactLookup> lookup_world_fact(sqlite3 *db,
+                                                                   const WorldFactQuery &request) {
+        if (auto valid = request.validate(); !valid)
+            return valid.error();
+        const auto scope_key = scope_key_of(request.scope);
+        if (auto held = check_no_hold(db, scope_key); !held)
+            return held.error();
+        const auto now = std::chrono::system_clock::now();
+        const auto valid_at = wall_nanos(request.as_of_valid.value_or(now));
+        Statement latest(
+            db, "SELECT id,valid_from,recorded_at,valid_until FROM memory_records"
+                " WHERE scope_key=?1 AND scope_kind IN ('world-environment','world-application')"
+                " AND json_extract(document, '$.world_property.entity')=?2"
+                " AND json_extract(document, '$.world_property.property')=?3"
+                " AND valid_from<=?4 AND recorded_at<=?5 AND expires_at>?6"
+                " ORDER BY valid_from DESC, recorded_at DESC, id LIMIT 2");
+        if (!latest.valid())
+            return store_error(ErrorCode::Internal, "world fact lookup failed to prepare");
+        const auto entity = request.property.entity.to_string();
+        sqlite3_bind_text(latest.get(), 1, scope_key.c_str(), -1, storage::transient_copy());
+        sqlite3_bind_text(latest.get(), 2, entity.c_str(), -1, storage::transient_copy());
+        sqlite3_bind_text(latest.get(), 3, request.property.property.c_str(), -1,
+                          storage::transient_copy());
+        sqlite3_bind_int64(latest.get(), 4, valid_at);
+        sqlite3_bind_int64(latest.get(), 5, wall_nanos(request.as_of_recorded.value_or(now)));
+        sqlite3_bind_int64(latest.get(), 6, wall_nanos(now));
+        const auto first = sqlite3_step(latest.get());
+        if (first == SQLITE_DONE)
+            return WorldFactLookup{};
+        if (first != SQLITE_ROW)
+            return store_error(ErrorCode::Internal, "world fact lookup failed");
+        const auto *stored = reinterpret_cast<const char *>(sqlite3_column_text(latest.get(), 0));
+        const auto id = MemoryId::parse(stored != nullptr ? stored : "");
+        const auto seen_at = sqlite3_column_int64(latest.get(), 1);
+        const auto known_at = sqlite3_column_int64(latest.get(), 2);
+        const auto until = sqlite3_column_int64(latest.get(), 3);
+        if (!id || id->is_nil() || until <= seen_at)
+            return store_error(ErrorCode::DataLoss, "world fact index row is invalid");
+        const auto second = sqlite3_step(latest.get());
+        if (second != SQLITE_ROW && second != SQLITE_DONE)
+            return store_error(ErrorCode::Internal, "world fact lookup failed");
+        if (second == SQLITE_ROW && sqlite3_column_int64(latest.get(), 1) == seen_at &&
+            sqlite3_column_int64(latest.get(), 2) == known_at)
+            return WorldFactLookup{WorldFactState::Ambiguous, std::nullopt};
+        if (until <= valid_at)
+            return WorldFactLookup{WorldFactState::Expired, std::nullopt};
+        auto record = read_record(db, *id);
+        if (!record)
+            return record.error();
+        if (!record.value() || record.value()->world_property != request.property ||
+            record.value()->scope != request.scope ||
+            wall_nanos(record.value()->validity.valid_from) != seen_at ||
+            wall_nanos(record.value()->recorded_at) != known_at ||
+            !record.value()->validity.valid_until ||
+            wall_nanos(*record.value()->validity.valid_until) != until)
+            return store_error(ErrorCode::DataLoss, "world fact index does not match its record");
+        return WorldFactLookup{WorldFactState::Current, std::move(record).value()};
+    }
+
     [[nodiscard]] Result<MemoryQueryResult> query(sqlite3 *db, const MemoryQuery &request) const {
         const auto valid = request.validate();
         if (!valid) {
@@ -1061,7 +1444,7 @@ class SqliteMemoryStore::Impl final {
         scope_keys.reserve(request.scopes.size());
         for (const auto &scope : request.scopes) {
             scope_keys.push_back(scope_key_of(scope));
-            const auto hold = check_no_hold(db, scope_keys.back());
+            const auto hold = check_scope_holds(db, scope, scope_keys.back());
             if (!hold) {
                 return hold.error();
             }
@@ -1069,57 +1452,109 @@ class SqliteMemoryStore::Impl final {
         const std::int64_t now = wall_nanos(std::chrono::system_clock::now());
         const bool bitemporal =
             request.as_of_recorded.has_value() || request.as_of_valid.has_value();
+        const bool relationship = request.social_relationship_predicate.has_value();
+        const bool social = relationship || request.social_attribute_field.has_value();
+        const bool filter_current_validity =
+            social && !(bitemporal && request.social_relationship_latest_by_reporter);
+        const bool recovery = request.recovery_lesson_key.has_value();
+        const bool kind_filter = request.kinds.has_value() && !social;
 
-        // Base universe: exact scope equality, nothing crosses by similarity.
+        const auto direction = request.social_relationship_direction;
+        const bool outgoing = direction && *direction != SocialRelationshipDirection::Incoming;
+        const bool incoming = direction && *direction != SocialRelationshipDirection::Outgoing;
         std::string sql =
             "SELECT id, scope_key, kind, statement, recorded_at, confidence, verification,"
-            " sensitivity_rank, status, evidence, valid_from, document FROM memory_records WHERE (";
-        for (std::size_t index = 0; index < scope_keys.size(); ++index) {
-            sql += index == 0 ? "scope_key = ?" + std::to_string(index + 1)
-                              : " OR scope_key = ?" + std::to_string(index + 1);
+            " sensitivity_rank, status, evidence, valid_from, document FROM memory_records WHERE ";
+        if (direction) {
+            // Match the endpoint index expressions, including the environment prefix.
+            sql += "(";
+            if (outgoing)
+                sql += "(tenant_id = ? AND substr(subject_id, 1, 65) = ?)";
+            if (outgoing && incoming)
+                sql += " OR ";
+            if (incoming)
+                sql +=
+                    "(tenant_id = ? AND substr(subject_id, 1, 33) || substr(subject_id, 67) = ?)";
+            sql += ")";
+        } else {
+            sql += "(";
+            for (std::size_t index = 0; index < scope_keys.size(); ++index) {
+                sql += index == 0 ? "scope_key = ?" : " OR scope_key = ?";
+            }
+            sql += ")";
         }
-        sql += ")";
         if (!bitemporal) {
-            sql += " AND status = 'active' AND (expires_at IS NULL OR expires_at > ?" +
-                   std::to_string(scope_keys.size() + 1) + ")";
+            sql += " AND status = 'active' AND (expires_at IS NULL OR expires_at > ?)";
         }
-        if (request.kinds.has_value()) {
+        if (request.record_id) {
+            sql += " AND id = ?";
+        }
+        if (kind_filter) {
             sql += " AND kind IN (";
             for (std::size_t index = 0; index < request.kinds->size(); ++index) {
-                sql += index == 0 ? "?" + std::to_string(scope_keys.size() + 2 + index)
-                                  : ", ?" + std::to_string(scope_keys.size() + 2 + index);
+                sql += index == 0 ? "?" : ", ?";
             }
             sql += ")";
         }
         // Any-of label prefilter (DEC-112): a hard filter like the scope
         // allowlist, evaluated inside the authorized candidate universe.
-        std::size_t label_param_base = 0;
         if (request.labels.has_value()) {
-            label_param_base = scope_keys.size() + 2 + (request.kinds ? request.kinds->size() : 0);
             sql += " AND EXISTS (SELECT 1 FROM json_each(memory_records.labels)"
                    " WHERE value IN (";
             for (std::size_t index = 0; index < request.labels->size(); ++index) {
-                sql += index == 0 ? "?" + std::to_string(label_param_base + index)
-                                  : ", ?" + std::to_string(label_param_base + index);
+                sql += index == 0 ? "?" : ", ?";
             }
             sql += "))";
         }
-        sql += " ORDER BY recorded_at DESC LIMIT 4096";
+        if (social) {
+            sql += relationship
+                       ? " AND kind = 'social-relationship'"
+                         " AND json_extract(document, '$.social_relationship.predicate') = ?"
+                       : " AND kind = 'social-attribute'"
+                         " AND json_extract(document, '$.social_attribute.field') = ?";
+        }
+        if (recovery) {
+            sql += " AND kind='recovery-lesson' AND source_namespace IS NULL"
+                   " AND verification IN ('verified','human-confirmed') AND ";
+            sql += kRecoveryLessonKeySql;
+            sql += " = ?";
+        }
+        if (filter_current_validity || recovery)
+            sql += " AND recorded_at <= ? AND valid_from <= ?"
+                   " AND (valid_until IS NULL OR valid_until > ?)";
+        sql += social || recovery ? " ORDER BY recorded_at DESC, id LIMIT 4096"
+                                  : " ORDER BY recorded_at DESC LIMIT 4096";
         Statement universe(db, sql.c_str());
         if (!universe.valid()) {
             return store_error(ErrorCode::Internal, "memory query failed to prepare");
         }
         int next_param = 1;
-        for (const auto &key : scope_keys) {
-            sqlite3_bind_text(universe.get(), next_param, key.c_str(), -1,
+        const auto bind_text = [&](const std::string &value) {
+            sqlite3_bind_text(universe.get(), next_param++, value.c_str(), -1,
                               storage::transient_copy());
-            ++next_param;
+        };
+        if (direction) {
+            const auto &scope = request.scopes.front();
+            for (bool selected : {outgoing, incoming}) {
+                if (selected) {
+                    bind_text(*scope.tenant_id);
+                    bind_text(scope.subject_id);
+                }
+            }
+        } else {
+            for (const auto &key : scope_keys)
+                bind_text(key);
         }
         if (!bitemporal) {
             sqlite3_bind_int64(universe.get(), next_param, now);
             ++next_param;
         }
-        if (request.kinds.has_value()) {
+        if (request.record_id) {
+            const auto id = request.record_id->to_string();
+            sqlite3_bind_text(universe.get(), next_param++, id.c_str(), -1,
+                              storage::transient_copy());
+        }
+        if (kind_filter) {
             for (const auto kind : *request.kinds) {
                 const std::string name = memory_kind_name(kind);
                 sqlite3_bind_text(universe.get(), next_param, name.c_str(), -1,
@@ -1134,6 +1569,25 @@ class SqliteMemoryStore::Impl final {
                 ++next_param;
             }
         }
+        if (social) {
+            const auto &predicate = relationship ? *request.social_relationship_predicate
+                                                 : *request.social_attribute_field;
+            sqlite3_bind_text(universe.get(), next_param++, predicate.c_str(), -1,
+                              storage::transient_copy());
+        }
+        if (recovery) {
+            const auto key = recovery_lesson_key_value(*request.recovery_lesson_key);
+            sqlite3_bind_text(universe.get(), next_param++, key.c_str(), -1,
+                              storage::transient_copy());
+        }
+        if (filter_current_validity || recovery) {
+            const auto recorded_at =
+                request.as_of_recorded ? wall_nanos(*request.as_of_recorded) : now;
+            const auto valid_at = request.as_of_valid ? wall_nanos(*request.as_of_valid) : now;
+            sqlite3_bind_int64(universe.get(), next_param++, recorded_at);
+            sqlite3_bind_int64(universe.get(), next_param++, valid_at);
+            sqlite3_bind_int64(universe.get(), next_param, valid_at);
+        }
         std::vector<Row> candidates;
         int step = sqlite3_step(universe.get());
         while (step == SQLITE_ROW) {
@@ -1147,6 +1601,10 @@ class SqliteMemoryStore::Impl final {
         if (step != SQLITE_DONE) {
             return store_error(ErrorCode::Internal, "memory query failed");
         }
+        if (request.social_relationship_latest_by_reporter && candidates.size() == 4096) {
+            result.quality.degraded = true;
+            result.quality.note = "relationship report scan reached its result bound";
+        }
         if (request.max_sensitivity.has_value()) {
             const int cap = sensitivity_rank(*request.max_sensitivity);
             std::erase_if(candidates,
@@ -1159,8 +1617,8 @@ class SqliteMemoryStore::Impl final {
             const std::int64_t recorded_cap =
                 wall_nanos(request.as_of_recorded.value_or(std::chrono::system_clock::now()));
             std::optional<std::int64_t> valid_at;
-            if (request.as_of_valid.has_value()) {
-                valid_at = wall_nanos(*request.as_of_valid);
+            if (request.as_of_valid.has_value() || social) {
+                valid_at = request.as_of_valid ? wall_nanos(*request.as_of_valid) : now;
             }
             std::vector<Row> resolved;
             resolved.reserve(candidates.size());
@@ -1256,6 +1714,46 @@ class SqliteMemoryStore::Impl final {
             candidates = std::move(resolved);
         }
 
+        if (direction || request.social_relationship_latest_by_reporter) {
+            // Current reports arrive in recording order from SQL. For an effective-date
+            // query, restore that order using the resolved versions.
+            if (bitemporal) {
+                std::ranges::sort(candidates, [](const Row &left, const Row &right) {
+                    if (left.recorded_at != right.recorded_at)
+                        return left.recorded_at > right.recorded_at;
+                    return left.id < right.id;
+                });
+            }
+            std::set<std::pair<std::string_view, std::string>> seen;
+            for (auto &row : candidates) {
+                if (std::chrono::steady_clock::now() >= deadline_point) {
+                    result.quality.deadline_exceeded = true;
+                    result.quality.degraded = true;
+                    result.quality.note = "retrieval deadline exceeded; partial results returned";
+                    break;
+                }
+                if (bitemporal && request.max_sensitivity &&
+                    row.sensitivity_rank_value > sensitivity_rank(*request.max_sensitivity))
+                    continue;
+                const auto reporter = request.social_relationship_latest_by_reporter
+                                          ? social_relationship_reporter(row.decoded)
+                                          : std::string_view{};
+                if (!seen.emplace(row.scope_key, reporter).second)
+                    continue;
+                auto hold = check_scope_holds(db, row.decoded.scope, row.scope_key);
+                if (!hold)
+                    return hold.error();
+                const auto tokens = memory_statement_token_estimate(row.statement);
+                if (tokens > request.token_budget - result.tokens_estimate)
+                    continue;
+                result.tokens_estimate += tokens;
+                result.records.push_back(std::move(row.decoded));
+                result.scores.push_back(1.0);
+                if (result.records.size() == request.max_results)
+                    break;
+            }
+            return result;
+        }
         // Claim-key filter: only records about the requested subject take
         // part. The filter is hard and runs before the ranking legs, so the
         // conflict retrieval of design Context/Memory §13.5 sees every
@@ -1265,7 +1763,7 @@ class SqliteMemoryStore::Impl final {
         if (request.claim_key.has_value()) {
             const std::string wanted = memory_normalize_claim_key(*request.claim_key);
             std::erase_if(candidates, [&wanted](const Row &row) {
-                return memory_claim_key(row.statement).key != wanted;
+                return memory_claim_key(row.decoded).key != wanted;
             });
         }
 
@@ -1302,31 +1800,37 @@ class SqliteMemoryStore::Impl final {
             }
         }
 
-        // FTS leg: phrase match restricted to the scope universe.
+        // FTS leg: ranked match restricted to the scope universe (DEC-147).
         std::map<std::string, double> fts_rank;
-        if (!request.text.empty() && std::chrono::steady_clock::now() < deadline_point) {
+        const auto match = storage::fts_match_expression(request.text);
+        if (!match.expression.empty() && std::chrono::steady_clock::now() < deadline_point) {
             Statement fts(db, "SELECT record_id, rank FROM memory_fts WHERE memory_fts MATCH ?1"
                               " AND record_id IN (SELECT value FROM json_each(?2))"
                               " ORDER BY rank LIMIT 512");
             if (fts.valid()) {
                 result.quality.fts_leg_ran = true;
-                const std::string expression = fts_match_expression(request.text);
-                sqlite3_bind_text(fts.get(), 1, expression.c_str(), -1, storage::transient_copy());
+                if (match.truncated) {
+                    result.quality.degraded = true;
+                    result.quality.note =
+                        "lexical query exceeded the unit bound; a subset of its units was matched";
+                }
+                sqlite3_bind_text(fts.get(), 1, match.expression.c_str(), -1,
+                                  storage::transient_copy());
                 sqlite3_bind_text(fts.get(), 2, eligible_json.c_str(), -1,
                                   storage::transient_copy());
                 int fstep = sqlite3_step(fts.get());
-                std::size_t position = 0;
                 while (fstep == SQLITE_ROW) {
                     const auto *id_text =
                         reinterpret_cast<const char *>(sqlite3_column_text(fts.get(), 0));
                     if (id_text != nullptr) {
-                        // FTS5 bm25 ranks are negative-better; normalize the
-                        // magnitude into a (0,1] contribution.
-                        const double rank = sqlite3_column_double(fts.get(), 1);
-                        fts_rank[id_text] = 1.0 / (1.0 + std::max(0.0, -rank) +
-                                                   static_cast<double>(position) * 0.01);
+                        // FTS5 bm25 ranks are negative-better. The magnitude
+                        // maps to a contribution from 0 (a match the index gives
+                        // no weight) to 1 (the strongest), so the better the
+                        // match, the larger its contribution.
+                        const double magnitude =
+                            std::max(0.0, -sqlite3_column_double(fts.get(), 1));
+                        fts_rank[id_text] = magnitude / (1.0 + magnitude);
                     }
-                    ++position;
                     fstep = sqlite3_step(fts.get());
                 }
                 if (fstep != SQLITE_DONE) {
@@ -1509,10 +2013,14 @@ class SqliteMemoryStore::Impl final {
             if (any_leg && !touched) {
                 continue; // ranking legs ran; only matches participate
             }
-            if (!exact_hits.empty() && !exact_hit) {
+            // Declared exact terms are mandatory whether or not any record
+            // carries them: a failure signature for a workflow without history
+            // must not return other workflows' records that merely share a
+            // word with its query text.
+            if (!request.exact_terms.empty() && !exact_hit) {
                 continue; // explicit exact terms are mandatory filters
             }
-            if (!seen_statements.insert(row.statement).second) {
+            if (!social && !seen_statements.insert(row.statement).second) {
                 continue; // near-duplicate suppression at statement equality
             }
             // Priors are shared by both fusion modes and are computed on the
@@ -1582,8 +2090,11 @@ class SqliteMemoryStore::Impl final {
                 scored.push_back({rrf_raw[index].row, normalized * leg_total + rrf_priors[index]});
             }
         }
-        std::sort(scored.begin(), scored.end(),
-                  [](const Scored &lhs, const Scored &rhs) { return lhs.score > rhs.score; });
+        std::sort(scored.begin(), scored.end(), [social](const Scored &lhs, const Scored &rhs) {
+            if (social && lhs.score == rhs.score)
+                return lhs.row->id < rhs.row->id;
+            return lhs.score > rhs.score;
+        });
         // Near-duplicate suppression (DEC-112): a bounded head window;
         // candidates carrying an embedding of the query's producer identity
         // are compared against the already-kept set. Records without such a
@@ -1659,12 +2170,11 @@ class SqliteMemoryStore::Impl final {
             // the result set. A claim-key filtered query asked for one
             // subject, so the cap would only hide the siblings the caller
             // came for.
-            if (!request.claim_key.has_value() &&
+            if (!request.claim_key.has_value() && !social &&
                 group_counts[group] >= options_.max_per_scope_kind) {
                 continue;
             }
-            const std::uint64_t tokens =
-                std::max<std::uint64_t>(16, entry.row->statement.size() / 4 + 8);
+            const auto tokens = memory_statement_token_estimate(entry.row->statement);
             if (result.tokens_estimate + tokens > request.token_budget) {
                 continue;
             }
@@ -1702,13 +2212,54 @@ class SqliteMemoryStore::Impl final {
                                                                 const ErasureRequest &request) {
         ErasureTargets targets;
         if (request.scope.has_value()) {
-            targets.scope_key = scope_key_of(*request.scope);
-            Statement query(db, "SELECT id FROM memory_records WHERE scope_key = ?1");
+            const auto &scope = *request.scope;
+            targets.scope_key = scope_key_of(scope);
+            const bool social_object = scope.kind == MemoryScopeKind::SocialObject;
+            const bool social_environment = scope.kind == MemoryScopeKind::SocialEnvironment;
+            if (social_object && !is_social_object_scope(scope))
+                return make_memory_error(MemoryDomainCode::ScopeDenied,
+                                         "invalid social erasure scope");
+            if (social_environment && !social_environment_scope_of(scope))
+                return make_memory_error(MemoryDomainCode::ScopeDenied,
+                                         "invalid social environment erasure scope");
+            // The first two components of a relationship subject are the
+            // source object key; its first and third are the target key.
+            Statement query(
+                db,
+                social_object
+                    ? "SELECT id FROM memory_records WHERE scope_key = ?1"
+                      " UNION ALL SELECT id FROM memory_records WHERE kind = 'social-relationship'"
+                      " AND tenant_id = ?2 AND substr(subject_id, 1, 65) = ?3"
+                      " UNION ALL SELECT id FROM memory_records WHERE kind = 'social-relationship'"
+                      " AND tenant_id = ?2 AND substr(subject_id, 1, 33) || substr(subject_id, 67) "
+                      "= ?3"
+                : social_environment
+                    ? "SELECT id FROM memory_records WHERE kind IN ('social-attribute', "
+                      "'social-relationship')"
+                      " AND tenant_id = ?1 AND subject_id >= ?2 AND subject_id < ?3"
+                    : "SELECT id FROM memory_records WHERE scope_key = ?1");
             if (!query.valid()) {
                 return store_error(ErrorCode::Internal, "erasure scan failed to prepare");
             }
-            sqlite3_bind_text(query.get(), 1, targets.scope_key->c_str(), -1,
-                              storage::transient_copy());
+            if (social_environment) {
+                // '/' starts the next component, and '0' is its successor in
+                // the binary collation. Together they bound this prefix.
+                const auto lower = scope.subject_id + '/';
+                const auto upper = scope.subject_id + '0';
+                sqlite3_bind_text(query.get(), 1, scope.tenant_id->c_str(), -1,
+                                  storage::transient_copy());
+                sqlite3_bind_text(query.get(), 2, lower.c_str(), -1, storage::transient_copy());
+                sqlite3_bind_text(query.get(), 3, upper.c_str(), -1, storage::transient_copy());
+            } else {
+                sqlite3_bind_text(query.get(), 1, targets.scope_key->c_str(), -1,
+                                  storage::transient_copy());
+            }
+            if (social_object) {
+                sqlite3_bind_text(query.get(), 2, scope.tenant_id->c_str(), -1,
+                                  storage::transient_copy());
+                sqlite3_bind_text(query.get(), 3, scope.subject_id.c_str(), -1,
+                                  storage::transient_copy());
+            }
             int step = sqlite3_step(query.get());
             while (step == SQLITE_ROW) {
                 const auto *id_text =
@@ -1743,35 +2294,37 @@ class SqliteMemoryStore::Impl final {
     [[nodiscard]] static Result<std::optional<ArtifactId>>
     evidence_artifact(sqlite3 *db, const std::string &id) {
         Statement query(db, "SELECT evidence FROM memory_records WHERE id = ?1");
-        if (!query.valid()) {
+        if (!query.valid() || sqlite3_bind_text(query.get(), 1, id.c_str(), -1,
+                                                storage::transient_copy()) != SQLITE_OK) {
             return store_error(ErrorCode::Internal, "evidence read failed to prepare");
         }
-        sqlite3_bind_text(query.get(), 1, id.c_str(), -1, storage::transient_copy());
-        if (sqlite3_step(query.get()) != SQLITE_ROW) {
+        const int step = sqlite3_step(query.get());
+        if (step == SQLITE_DONE) {
             return std::optional<ArtifactId>{};
         }
+        if (step != SQLITE_ROW)
+            return store_error(ErrorCode::Internal, "evidence lookup failed");
         if (sqlite3_column_type(query.get(), 0) == SQLITE_NULL) {
             return std::optional<ArtifactId>{};
         }
         const auto *document = reinterpret_cast<const char *>(sqlite3_column_text(query.get(), 0));
-        if (document == nullptr) {
-            return std::optional<ArtifactId>{};
+        if (document != nullptr) {
+            const auto parsed = parse_json(document);
+            const auto *artifact = parsed ? parsed.value().find("id") : nullptr;
+            if (artifact && artifact->is_string()) {
+                const auto parsed_id = ArtifactId::parse(*artifact->as_string());
+                if (parsed_id && !parsed_id->is_nil())
+                    return parsed_id;
+            }
         }
-        auto parsed = parse_json(document);
-        if (!parsed) {
-            return std::optional<ArtifactId>{};
-        }
-        const auto *artifact = parsed.value().find("id");
-        if (artifact == nullptr || !artifact->is_string()) {
-            return std::optional<ArtifactId>{};
-        }
-        return ArtifactId::parse(*artifact->as_string());
+        return store_error(ErrorCode::DataLoss, "evidence artifact reference is invalid");
     }
 
     // Runs inside an open transaction (caller owns BEGIN/COMMIT). Erasure
     // itself bypasses the pending-erasure hold: the retry is the only way a
     // held scope can be released, so blocking it would wedge the scope.
-    [[nodiscard]] Result<ErasureResult> erase_locked(sqlite3 *db, const ErasureRequest &request) {
+    [[nodiscard]] Result<ErasureResult> erase_locked(sqlite3 *db, const ErasureRequest &request,
+                                                     bool guarded = false) {
         const auto writable = check_writable();
         if (!writable) {
             return writable.error();
@@ -1785,17 +2338,27 @@ class SqliteMemoryStore::Impl final {
             return targets.error();
         }
         const std::string scope_key = targets.value().scope_key.value_or(std::string{});
+        if (!guarded && !scope_key.empty()) {
+            if (auto held = storage::record_erasure::check_not_pending(db, scope_key); !held)
+                return held.error();
+        }
         ErasureResult result;
         result.status = ErasureStatus::Complete;
         const std::int64_t now = wall_nanos(std::chrono::system_clock::now());
         bool failed = false;
         std::string failure_note;
         std::optional<MemoryScope> record_scope;
+        std::set<ArtifactId> confirmed_artifacts;
         for (const auto &id : targets.value().ids) {
             auto evidence = evidence_artifact(db, id);
             if (!evidence) {
                 failed = true;
                 failure_note = "evidence lookup failed";
+                break;
+            }
+            if (guarded && evidence.value() && !artifacts_) {
+                failed = true;
+                failure_note = "evidence artifact owner is unavailable";
                 break;
             }
             // Resolve the record's scope before the deletions: a partial
@@ -1830,18 +2393,20 @@ class SqliteMemoryStore::Impl final {
                 }
                 sqlite3_bind_text(statement.get(), 1, id.c_str(), -1, storage::transient_copy());
                 const int outcome = sqlite3_step(statement.get());
-                if (outcome != SQLITE_DONE) {
+                const int removed = sqlite3_changes(db);
+                if (outcome != SQLITE_DONE ||
+                    (request.scope && std::string_view(step.label) == "records" && removed != 1)) {
                     failed = true;
                     failure_note = std::string("erasure step failed: ") + step.label;
                     break;
                 }
-                if (sqlite3_changes(db) > 0) {
+                if (removed > 0) {
                     if (std::string_view(step.label) == "fts") {
                         result.counts.fts_entries_removed += 1;
                     } else if (std::string_view(step.label) == "embeddings") {
                         result.counts.embeddings_removed += 1;
                     } else if (std::string_view(step.label) == "versions") {
-                        result.counts.versions_removed += 1;
+                        result.counts.versions_removed += static_cast<std::size_t>(removed);
                     } else if (std::string_view(step.label) == "records") {
                         result.counts.records_removed += 1;
                     }
@@ -1851,12 +2416,16 @@ class SqliteMemoryStore::Impl final {
                 break;
             }
             if (request.include_artifacts && artifacts_ != nullptr &&
-                evidence.value().has_value()) {
+                evidence.value().has_value() &&
+                (!guarded || confirmed_artifacts.insert(*evidence.value()).second)) {
                 ArtifactErasureRequest artifact_request;
                 artifact_request.id = *evidence.value();
                 artifact_request.reason = request.reason;
                 const auto artifact_result = artifacts_->erase(artifact_request);
-                if (!artifact_result) {
+                if (!artifact_result ||
+                    (guarded && (artifact_result.value().id != artifact_request.id ||
+                                 !artifact_result.value().payload_erased ||
+                                 !artifact_result.value().tombstone_written))) {
                     failed = true;
                     failure_note = "artifact erasure failed";
                     break;
@@ -1915,34 +2484,35 @@ class SqliteMemoryStore::Impl final {
         // unrelated record must not put the scope back into Context.
         if (!scope_key.empty() && request.scope.has_value()) {
             Statement release(db, "DELETE FROM memory_scope_holds WHERE scope_key = ?1");
-            if (release.valid()) {
-                sqlite3_bind_text(release.get(), 1, scope_key.c_str(), -1,
-                                  storage::transient_copy());
-                (void)sqlite3_step(release.get());
-            }
+            if (!release.valid())
+                return store_error(ErrorCode::Internal, "erasure hold release failed to prepare");
+            sqlite3_bind_text(release.get(), 1, scope_key.c_str(), -1, storage::transient_copy());
+            if (sqlite3_step(release.get()) != SQLITE_DONE)
+                return store_error(ErrorCode::Internal, "erasure hold release failed");
         }
         return result;
     }
 
-    static void record_pending_hold(sqlite3 *db, const std::string &scope_key,
-                                    const std::string &reason) {
+    [[nodiscard]] static Result<void> record_pending_hold(sqlite3 *db, const std::string &scope_key,
+                                                          const std::string &reason) {
         if (scope_key.empty()) {
-            return;
+            return store_error(ErrorCode::Internal, "erasure failed without a scope to hold");
         }
         Transaction hold_transaction(db);
         if (!hold_transaction.valid()) {
-            return;
+            return store_error(ErrorCode::Internal, "erasure hold transaction rejected");
         }
         const std::int64_t now = wall_nanos(std::chrono::system_clock::now());
         Statement hold(db, "INSERT INTO memory_scope_holds(scope_key, reason, since)"
                            " VALUES(?1, ?2, ?3)"
                            " ON CONFLICT(scope_key) DO UPDATE SET reason = excluded.reason");
-        if (hold.valid()) {
-            sqlite3_bind_text(hold.get(), 1, scope_key.c_str(), -1, storage::transient_copy());
-            sqlite3_bind_text(hold.get(), 2, reason.c_str(), -1, storage::transient_copy());
-            sqlite3_bind_int64(hold.get(), 3, now);
-            (void)sqlite3_step(hold.get());
-        }
+        if (!hold.valid())
+            return store_error(ErrorCode::Internal, "erasure hold write failed to prepare");
+        sqlite3_bind_text(hold.get(), 1, scope_key.c_str(), -1, storage::transient_copy());
+        sqlite3_bind_text(hold.get(), 2, reason.c_str(), -1, storage::transient_copy());
+        sqlite3_bind_int64(hold.get(), 3, now);
+        if (sqlite3_step(hold.get()) != SQLITE_DONE)
+            return store_error(ErrorCode::Internal, "erasure hold write failed");
         Statement log(db, "INSERT INTO memory_erasure_log(scope_key, reason, requested_at,"
                           " status, note) VALUES(?1, ?2, ?3, 'pending', 'partial failure;"
                           " scope held out of context')");
@@ -1952,7 +2522,7 @@ class SqliteMemoryStore::Impl final {
             sqlite3_bind_int64(log.get(), 3, now);
             (void)sqlite3_step(log.get());
         }
-        (void)hold_transaction.commit();
+        return hold_transaction.commit();
     }
 
     [[nodiscard]] Result<ErasureResult> erase(sqlite3 *db, const ErasureRequest &request) {
@@ -1987,9 +2557,132 @@ class SqliteMemoryStore::Impl final {
         // Outside the rolled-back transaction: the fail-closed hold and its
         // audit row persist in their own transaction.
         if (settled.value().status == ErasureStatus::Pending) {
-            record_pending_hold(db, pending_scope_key, request.reason);
+            if (auto held = record_pending_hold(db, pending_scope_key, request.reason); !held)
+                return held.error();
         }
         return settled;
+    }
+
+    [[nodiscard]] Result<MemoryRecordErasureReceipt>
+    erase_record(sqlite3 *db, const MemoryRecordErasureRequest &request) {
+        using namespace storage::record_erasure;
+        if (auto writable = check_writable(); !writable)
+            return writable.error();
+        if (auto valid = validate(request); !valid)
+            return valid.error();
+        const auto key = scope_key_of(request.scope);
+        {
+            Transaction prepare(db);
+            if (!prepare.valid())
+                return failure("record erasure intent transaction unavailable");
+            const auto saved = lookup(db, request, key);
+            if (!saved)
+                return saved.error();
+            if (saved.value() && saved.value()->erasure.status == ErasureStatus::Complete)
+                return *saved.value();
+            if (!saved.value()) {
+                const auto scope_operation =
+                    has_entry(db, "SELECT 1 FROM memory_scope_erasure_ops WHERE operation_id = ?1",
+                              request.operation.to_string());
+                if (!scope_operation)
+                    return scope_operation.error();
+                if (scope_operation.value())
+                    return unavailable_record();
+                if (auto current = check_version(db, request, key); !current)
+                    return current.error();
+                if (auto allowed = check_no_hold(db, key); !allowed)
+                    return allowed.error();
+                if (auto inserted = insert_intent(db, request, key); !inserted)
+                    return inserted.error();
+                if (auto persisted = prepare.commit(); !persisted)
+                    return persisted.error();
+            }
+        }
+
+        Transaction transaction(db);
+        if (!transaction.valid())
+            return failure("record erasure transaction unavailable");
+        const auto saved = lookup(db, request, key);
+        if (!saved)
+            return saved.error();
+        if (!saved.value())
+            return failure("record erasure intent is missing");
+        if (saved.value()->erasure.status == ErasureStatus::Complete)
+            return *saved.value();
+        if (auto current = check_version(db, request, key); !current)
+            return current.error();
+        auto erased = erase_locked(db, {{}, request.record, "user-record-forget"}, true);
+        if (!erased)
+            return erased.error();
+        if (erased.value().status == ErasureStatus::Pending) {
+            erased.value().counts = {};
+            erased.value().held_scope = request.scope;
+        } else {
+            if (auto written = complete(db, request.operation, erased.value().counts); !written)
+                return written.error();
+            if (auto committed = transaction.commit(); !committed)
+                return committed.error();
+        }
+        return MemoryRecordErasureReceipt{request, std::move(erased).value()};
+    }
+
+    [[nodiscard]] Result<MemoryScopeErasureReceipt>
+    erase_scope(sqlite3 *db, const MemoryScopeErasureRequest &request) {
+        using namespace storage::scope_erasure;
+        if (auto writable = check_writable(); !writable)
+            return writable.error();
+        if (auto valid = validate(request); !valid)
+            return valid.error();
+        const auto key = scope_key_of(request.scope);
+        {
+            Transaction prepare(db);
+            if (!prepare.valid())
+                return storage::record_erasure::failure(
+                    "scope erasure intent transaction unavailable");
+            const auto saved = lookup(db, request, key);
+            if (!saved)
+                return saved.error();
+            if (saved.value() && saved.value()->erasure.status == ErasureStatus::Complete)
+                return *saved.value();
+            if (!saved.value()) {
+                const auto record_operation = storage::record_erasure::has_entry(
+                    db, "SELECT 1 FROM memory_record_erasure_ops WHERE operation_id = ?1",
+                    request.operation.to_string());
+                if (!record_operation)
+                    return record_operation.error();
+                if (record_operation.value())
+                    return unavailable_scope();
+                if (auto allowed = check_no_hold(db, key); !allowed)
+                    return allowed.error();
+                if (auto inserted = insert_intent(db, request.operation, key); !inserted)
+                    return inserted.error();
+                if (auto persisted = prepare.commit(); !persisted)
+                    return persisted.error();
+            }
+        }
+
+        Transaction transaction(db);
+        if (!transaction.valid())
+            return storage::record_erasure::failure("scope erasure transaction unavailable");
+        const auto saved = lookup(db, request, key);
+        if (!saved)
+            return saved.error();
+        if (!saved.value())
+            return storage::record_erasure::failure("scope erasure intent is missing");
+        if (saved.value()->erasure.status == ErasureStatus::Complete)
+            return *saved.value();
+        auto erased = erase_locked(db, {request.scope, {}, "user-scope-forget"}, true);
+        if (!erased)
+            return erased.error();
+        if (erased.value().status == ErasureStatus::Pending) {
+            erased.value().counts = {};
+        } else {
+            if (auto written = complete(db, request.operation, erased.value().counts); !written)
+                return written.error();
+            if (auto committed = transaction.commit(); !committed)
+                return committed.error();
+        }
+        return MemoryScopeErasureReceipt{request, std::move(erased).value()};
     }
 
     // Purges one record inside the caller's transaction.
@@ -2056,6 +2749,8 @@ class SqliteMemoryStore::Impl final {
         if (!transaction.valid()) {
             return store_error(ErrorCode::Internal, "compaction transaction rejected");
         }
+        if (auto held = storage::record_erasure::check_not_pending(db, key); !held)
+            return held.error();
         // Retention expiry: physical purge through the erasure path semantics.
         {
             std::vector<std::string> expired;
@@ -2229,7 +2924,8 @@ class SqliteMemoryStore::Impl final {
             const auto scanned =
                 collect("SELECT id, scope_key FROM memory_records WHERE expires_at IS NOT NULL"
                         " AND expires_at <= ?1 AND scope_key NOT IN (SELECT scope_key FROM"
-                        " memory_scope_holds) ORDER BY expires_at LIMIT ?2",
+                        " memory_scope_holds UNION ALL SELECT scope_key FROM"
+                        " memory_pending_guarded_erasures) ORDER BY expires_at LIMIT ?2",
                         now, options.max_records, expired);
             if (!scanned) {
                 return scanned.error();
@@ -2256,11 +2952,13 @@ class SqliteMemoryStore::Impl final {
         }
         // Phase 2: version history beyond the keep window, every scope.
         {
-            Statement prune(db,
-                            "DELETE FROM memory_versions WHERE rowid IN (SELECT rowid FROM"
-                            " memory_versions WHERE record_id IN (SELECT id FROM memory_records)"
-                            " AND version <= (SELECT MAX(version) FROM memory_versions v2"
-                            " WHERE v2.record_id = memory_versions.record_id) - ?1 LIMIT ?2)");
+            Statement prune(
+                db,
+                "DELETE FROM memory_versions WHERE rowid IN (SELECT rowid FROM"
+                " memory_versions WHERE record_id IN (SELECT id FROM memory_records"
+                " WHERE scope_key NOT IN (SELECT scope_key FROM memory_pending_guarded_erasures))"
+                " AND version <= (SELECT MAX(version) FROM memory_versions v2"
+                " WHERE v2.record_id = memory_versions.record_id) - ?1 LIMIT ?2)");
             if (!prune.valid()) {
                 return store_error(ErrorCode::Internal, "version prune failed to prepare");
             }
@@ -2286,7 +2984,8 @@ class SqliteMemoryStore::Impl final {
             const auto scanned =
                 collect("SELECT id, scope_key FROM memory_records WHERE status = 'tombstoned'"
                         " AND updated_at <= ?1 AND scope_key NOT IN (SELECT scope_key FROM"
-                        " memory_scope_holds) ORDER BY updated_at LIMIT ?2",
+                        " memory_scope_holds UNION ALL SELECT scope_key FROM"
+                        " memory_pending_guarded_erasures) ORDER BY updated_at LIMIT ?2",
                         horizon, options.max_records, tombstoned);
             if (!scanned) {
                 return scanned.error();
@@ -2362,28 +3061,66 @@ Result<std::unique_ptr<SqliteMemoryStore>> SqliteMemoryStore::open(kairo::Execut
         db_options.vfs_name = capacity->name();
         db_options.exclusive_owner = true;
     }
+    const std::string schema_ddl =
+        std::string(kSchemaDdl) + kSocialFieldIndex + kSocialRelationshipIndexes +
+        kSocialEnvironmentIndex + kWorldPropertyIndex + storage::record_erasure::schema +
+        storage::scope_erasure::schema + recovery_lesson_index_sql() +
+        storage::memory_usage::schema + storage::memory_usage::importance_schema;
     auto opened = storage::open_reference_store(
-        db_options, {kStoreKind, kMemoryStoreSchema, kSchemaDdl, store_error,
-                     [](sqlite3 *db, SchemaVersion previous) -> Result<void> {
-                         // The callback receives the file's recorded version
-                         // once, so the chain must fall through each step.
-                         if (previous.major == 1 && previous.minor < 1) {
-                             auto migrated = migrate_memory_schema_1_0_to_1_1(db);
-                             if (!migrated) {
-                                 return migrated.error();
-                             }
-                         }
-                         if (previous.major == 1 && previous.minor < 2) {
-                             auto migrated = migrate_memory_schema_1_1_to_1_2(db);
-                             if (!migrated) {
-                                 return migrated.error();
-                             }
-                         }
-                         if (previous.major == 1 && previous.minor < 3) {
-                             return migrate_memory_schema_1_2_to_1_3(db);
-                         }
-                         return {};
-                     }});
+        db_options,
+        {kStoreKind, kMemoryStoreSchema, schema_ddl.c_str(), store_error,
+         [](sqlite3 *db, SchemaVersion previous) -> Result<void> {
+             // The callback receives the file's recorded version
+             // once, so the chain must fall through each step.
+             if (previous.major == 1 && previous.minor < 1) {
+                 auto migrated = migrate_memory_schema_1_0_to_1_1(db);
+                 if (!migrated) {
+                     return migrated.error();
+                 }
+             }
+             if (previous.major == 1 && previous.minor < 2) {
+                 auto migrated = migrate_memory_schema_1_1_to_1_2(db);
+                 if (!migrated) {
+                     return migrated.error();
+                 }
+             }
+             if (previous.major == 1 && previous.minor < 3) {
+                 auto migrated = migrate_memory_schema_1_2_to_1_3(db);
+                 if (!migrated) {
+                     return migrated.error();
+                 }
+             }
+             if (previous.minor < 4) {
+                 auto migrated = storage::exec_sql(db, kSocialFieldIndex);
+                 if (!migrated)
+                     return migrated.error();
+             }
+             if (previous.minor < 5) {
+                 auto migrated = storage::exec_sql(db, kSocialRelationshipIndexes);
+                 if (!migrated)
+                     return migrated.error();
+             }
+             if (previous.minor < 6) {
+                 auto migrated = storage::exec_sql(db, kSocialEnvironmentIndex);
+                 if (!migrated)
+                     return migrated.error();
+             }
+             if (previous.minor < 7) {
+                 if (auto migrated = storage::exec_sql(db, kWorldPropertyIndex); !migrated)
+                     return migrated.error();
+             }
+             if (previous.minor < 9) {
+                 auto migrated = migrate_memory_schema_1_8_to_1_9(db);
+                 if (!migrated) {
+                     return migrated.error();
+                 }
+             }
+             const auto sql = std::string(storage::record_erasure::schema) +
+                              storage::scope_erasure::schema + recovery_lesson_index_sql() +
+                              storage::memory_usage::schema +
+                              storage::memory_usage::importance_schema;
+             return storage::exec_sql(db, sql.c_str());
+         }});
     if (!opened) {
         if (capacity && capacity->rejected())
             return storage::memory_capacity_error();
@@ -2414,7 +3151,22 @@ SqliteMemoryStore::~SqliteMemoryStore() {
 
 Result<MemoryQueryResult> SqliteMemoryStore::query(const MemoryQuery &query) const {
     return impl_->run<MemoryQueryResult>(
-        [this, &query](sqlite3 *db) { return impl_->query(db, query); });
+        [this, query](sqlite3 *db) { return impl_->query(db, query); });
+}
+
+Result<std::optional<MemoryRecord>>
+SqliteMemoryStore::find_current_claim(const MemoryScope &scope, MemoryKind kind,
+                                      std::string_view claim_key,
+                                      std::chrono::steady_clock::time_point deadline) const {
+    return impl_->run<std::optional<MemoryRecord>>(
+        [scope, kind, key = std::string(claim_key), deadline](sqlite3 *db) {
+            return Impl::find_current_claim(db, scope, kind, key, deadline);
+        });
+}
+
+Result<WorldFactLookup> SqliteMemoryStore::lookup_world_fact(const WorldFactQuery &query) const {
+    return impl_->run<WorldFactLookup>(
+        [query](sqlite3 *db) { return Impl::lookup_world_fact(db, query); });
 }
 
 Result<std::optional<MemoryRecord>> SqliteMemoryStore::get(MemoryId record,
@@ -2430,6 +3182,15 @@ Result<MemoryMutationResult> SqliteMemoryStore::apply(const MemoryMutation &muta
         [this, &mutation](sqlite3 *db) { return impl_->apply(db, mutation); });
 }
 
+Result<MemoryMutationResult>
+SqliteMemoryStore::apply_add_with_legacy_identity(const MemoryMutation &mutation,
+                                                  const LegacyMemoryAdd &legacy) {
+    if (auto valid = legacy.validate_for(mutation); !valid)
+        return valid.error();
+    return impl_->run<MemoryMutationResult>(
+        [this, mutation, legacy](sqlite3 *db) { return impl_->apply(db, mutation, &legacy); });
+}
+
 Result<MemoryCompactionResult> SqliteMemoryStore::compact(const MemoryScope &scope) {
     return impl_->run<MemoryCompactionResult>(
         [this, &scope](sqlite3 *db) { return impl_->compact(db, scope); });
@@ -2442,7 +3203,282 @@ Result<MemoryCompactionResult> SqliteMemoryStore::sweep(MemorySweepOptions optio
 
 Result<ErasureResult> SqliteMemoryStore::erase(const ErasureRequest &request) {
     return impl_->run<ErasureResult>(
-        [this, &request](sqlite3 *db) { return impl_->erase(db, request); });
+        [this, request](sqlite3 *db) { return impl_->erase(db, request); });
+}
+
+Result<MemoryRecordErasureReceipt>
+SqliteMemoryStore::erase_record(const MemoryRecordErasureRequest &request) {
+    return impl_->run<MemoryRecordErasureReceipt>(
+        [this, request](sqlite3 *db) { return impl_->erase_record(db, request); });
+}
+
+Result<MemoryScopeErasureReceipt>
+SqliteMemoryStore::erase_scope(const MemoryScopeErasureRequest &request) {
+    return impl_->run<MemoryScopeErasureReceipt>(
+        [this, request](sqlite3 *db) { return impl_->erase_scope(db, request); },
+        StoreChannel::Timeout::HoldStarted);
+}
+
+Result<MemoryUseWriteResult> SqliteMemoryStore::record_memory_use(const MemoryUseReceipt &receipt) {
+    return write_memory_use(receipt, nullptr, {});
+}
+
+Result<MemoryUseWriteResult>
+SqliteMemoryStore::record_memory_use(const MemoryUseReceipt &receipt,
+                                     const OperationContext &operation,
+                                     const std::function<bool()> &current) {
+    if (!operation.deadline || !current || receipt.session.is_nil() ||
+        receipt.task != operation.task || receipt.session != operation.session ||
+        receipt.task_epoch != operation.task_epoch)
+        return store_error(ErrorCode::InvalidArgument, "memory use requires its original work");
+    return write_memory_use(receipt, &operation, current);
+}
+
+Result<MemoryUseWriteResult>
+SqliteMemoryStore::write_memory_use(const MemoryUseReceipt &receipt,
+                                    const OperationContext *operation,
+                                    const std::function<bool()> &current) {
+    if (receipt.request.is_nil() || receipt.attempt.is_nil() || receipt.task.is_nil() ||
+        receipt.used_at == WallTimePoint{} || receipt.records.empty() ||
+        receipt.records.size() > 64 ||
+        std::any_of(receipt.records.begin(), receipt.records.end(), [](const auto &entry) {
+            return entry.record.is_nil() || !storage::memory_usage::valid_version(entry.version) ||
+                   entry.scope_digest == Sha256Digest{};
+        }))
+        return store_error(ErrorCode::InvalidArgument, "invalid memory use receipt");
+
+    const auto context = operation ? std::optional{*operation} : std::nullopt;
+    return impl_->run<MemoryUseWriteResult>(
+        [this, receipt, context, current](sqlite3 *db) -> Result<MemoryUseWriteResult> {
+            const auto authorize = [&]() -> Result<void> {
+                if (!context)
+                    return {};
+                if (context->cancelled())
+                    return store_error(ErrorCode::Cancelled,
+                                       "memory usage recording was cancelled");
+                if (context->expired(Timestamp::now()))
+                    return store_error(ErrorCode::DeadlineExceeded,
+                                       "memory usage recording expired");
+                if (!current())
+                    return store_error(ErrorCode::PermissionDenied,
+                                       "memory usage authorization is unavailable");
+                return {};
+            };
+            if (auto writable = impl_->check_writable(); !writable)
+                return writable.error();
+            if (auto allowed = authorize(); !allowed)
+                return allowed.error();
+            Transaction transaction(db);
+            if (!transaction.valid())
+                return store_error(ErrorCode::Unavailable, "memory usage transaction unavailable");
+            const auto now = wall_nanos(std::chrono::system_clock::now());
+            const auto used_at = wall_nanos(receipt.used_at);
+            const auto request = receipt.request.to_string();
+            MemoryUseWriteResult result;
+            for (const auto &ref : receipt.records) {
+                const auto id = ref.record.to_string();
+                const auto version =
+                    storage::memory_usage::current_version(db, id, ref.version, now);
+                if (!version)
+                    return version.error();
+                if (!version.value() || used_at < version.value()->written_at ||
+                    memory_erasure_scope_digest(version.value()->scope) != ref.scope_digest) {
+                    ++result.skipped;
+                    continue;
+                }
+                const auto &scope = version.value()->scope;
+                if (auto held = Impl::check_scope_holds(db, scope, scope_key_of(scope)); !held) {
+                    if (held.error().domain_code !=
+                        static_cast<int>(MemoryDomainCode::ErasurePending))
+                        return held.error();
+                    ++result.skipped;
+                    continue;
+                }
+                auto inserted =
+                    storage::memory_usage::insert(db, id, ref.version, request, used_at);
+                if (!inserted)
+                    return inserted.error();
+                if (inserted.value())
+                    ++result.recorded;
+                else
+                    ++result.duplicates;
+            }
+            if (auto allowed = authorize(); !allowed)
+                return allowed.error();
+            if (auto committed = transaction.commit(); !committed)
+                return committed.error();
+            return result;
+        },
+        operation ? StoreChannel::Timeout::HoldStarted : StoreChannel::Timeout::Return);
+}
+
+Result<std::optional<MemoryUsage>> SqliteMemoryStore::memory_usage(const MemoryScope &scope,
+                                                                   MemoryId record,
+                                                                   std::uint64_t version) const {
+    auto signals = memory_value(scope, record, version);
+    if (!signals)
+        return signals.error();
+    if (!signals.value())
+        return std::optional<MemoryUsage>{};
+    return std::optional{signals.value()->usage};
+}
+
+Result<WorldImportanceReceipt>
+SqliteMemoryStore::record_world_importance(const VerifiedWorldImportanceWrite &request,
+                                           const OperationContext &operation) {
+    if (auto valid = WorldFactQuery{request.scope, request.property, {}, {}}.validate(); !valid)
+        return valid.error();
+    if (request.target.record.is_nil() ||
+        !storage::memory_usage::valid_version(request.target.version) ||
+        request.evidence.is_nil() || request.evidence_valid_until == WallTimePoint{} ||
+        !(request.target.importance >= 0.0 && request.target.importance <= 1.0))
+        return store_error(ErrorCode::InvalidArgument, "invalid world importance confirmation");
+
+    const auto saved = impl_->record_importance(
+        request.scope, request.target.record, request.target.version,
+        {request.target.importance, request.evidence}, operation,
+        [request](const MemoryRecord &fact) -> Result<void> {
+            if (fact.world_property != request.property ||
+                fact.statement != request.verified_value || fact.source_namespace ||
+                memory_verification_rank(fact.verification) <
+                    memory_verification_rank(MemoryVerification::Observed) ||
+                std::ranges::find(fact.provenance, request.evidence) == fact.provenance.end())
+                return store_error(ErrorCode::InvalidArgument,
+                                   "world importance evidence does not match the current fact");
+            return {};
+        },
+        [until = request.evidence_valid_until](WallTimePoint now) -> Result<void> {
+            if (now >= until)
+                return store_error(ErrorCode::InvalidState, "world importance evidence expired");
+            return {};
+        });
+    if (!saved)
+        return saved.error();
+    return WorldImportanceReceipt{saved.value()};
+}
+
+Result<PreferenceImportanceReceipt>
+SqliteMemoryStore::record_preference_importance(const PreferenceImportanceWrite &request,
+                                                const OperationContext &operation,
+                                                const std::function<bool()> &current) {
+    if (request.scope.kind != MemoryScopeKind::User || request.record.is_nil() ||
+        !storage::memory_usage::valid_version(request.version) || request.input_source.is_nil() ||
+        !(request.value >= 0.0 && request.value <= 1.0) || !operation.deadline || !current)
+        return store_error(ErrorCode::InvalidArgument,
+                           "invalid preference importance confirmation");
+    const auto saved = impl_->record_importance(
+        request.scope, request.record, request.version, {request.value, {}, request.input_source},
+        operation,
+        [](const MemoryRecord &record) -> Result<void> {
+            if (record.kind != MemoryKind::Preference)
+                return make_memory_error(MemoryDomainCode::ScopeDenied,
+                                         "memory importance target is unavailable");
+            return {};
+        },
+        [current](WallTimePoint) -> Result<void> {
+            if (!current())
+                return store_error(ErrorCode::PermissionDenied,
+                                   "preference importance authorization expired");
+            return {};
+        });
+    if (!saved)
+        return saved.error();
+    return PreferenceImportanceReceipt{saved.value()};
+}
+
+Result<std::optional<MemoryValueSignals>>
+SqliteMemoryStore::memory_value(const MemoryScope &scope, MemoryId record,
+                                std::uint64_t version) const {
+    return read_memory_value(scope, record, version, nullptr, {});
+}
+
+Result<std::optional<MemoryValueSignals>>
+SqliteMemoryStore::memory_value(const MemoryScope &scope, MemoryId record, std::uint64_t version,
+                                const OperationContext &operation,
+                                const std::function<bool()> &current) const {
+    if (!operation.deadline || !current)
+        return store_error(ErrorCode::InvalidArgument, "memory value requires bounded access");
+    return read_memory_value(scope, record, version, &operation, current);
+}
+
+Result<std::optional<MemoryValueSignals>>
+SqliteMemoryStore::read_memory_value(const MemoryScope &scope, MemoryId record,
+                                     std::uint64_t version, const OperationContext *operation,
+                                     const std::function<bool()> &current) const {
+    if (record.is_nil() || !storage::memory_usage::valid_version(version))
+        return store_error(ErrorCode::InvalidArgument, "invalid memory value address");
+    const auto context = operation ? std::optional{*operation} : std::nullopt;
+    return impl_->run<std::optional<MemoryValueSignals>>(
+        [scope, record, version, context,
+         current](sqlite3 *db) -> Result<std::optional<MemoryValueSignals>> {
+            const auto authorize = [&]() -> Result<void> {
+                if (!context)
+                    return {};
+                if (context->cancelled())
+                    return store_error(ErrorCode::Cancelled, "memory value reading was cancelled");
+                if (context->expired(Timestamp::now()))
+                    return store_error(ErrorCode::DeadlineExceeded, "memory value reading expired");
+                if (!current())
+                    return store_error(ErrorCode::PermissionDenied,
+                                       "memory value authorization is unavailable");
+                return {};
+            };
+            if (auto allowed = authorize(); !allowed)
+                return allowed.error();
+            Transaction snapshot(db, Transaction::Mode::ReadSnapshot);
+            if (!snapshot.valid())
+                return store_error(ErrorCode::Unavailable, "memory value snapshot unavailable");
+            const auto id = record.to_string();
+            const auto live = storage::memory_usage::current_version(
+                db, id, version, wall_nanos(std::chrono::system_clock::now()));
+            if (!live)
+                return live.error();
+            std::optional<MemoryValueSignals> result;
+            if (live.value() && live.value()->scope == scope) {
+                if (auto held = Impl::check_scope_holds(db, scope, scope_key_of(scope)); !held)
+                    return held.error();
+                auto usage = storage::memory_usage::read(db, id, version);
+                if (!usage)
+                    return usage.error();
+                auto importance = storage::memory_usage::read_importance(db, id, version);
+                if (!importance)
+                    return importance.error();
+                result = MemoryValueSignals{usage.value(), std::move(importance).value()};
+            }
+            if (auto closed = snapshot.commit(); !closed)
+                return closed.error();
+            if (auto allowed = authorize(); !allowed)
+                return allowed.error();
+            return result;
+        },
+        operation ? StoreChannel::Timeout::HoldStarted : StoreChannel::Timeout::Return);
+}
+
+Result<Id128> SqliteMemoryStore::social_erasure_store_id() {
+    return impl_->run<Id128>([this](sqlite3 *db) -> Result<Id128> {
+        if (auto writable = impl_->check_writable(); !writable)
+            return writable.error();
+        Transaction transaction(db);
+        if (!transaction.valid())
+            return store_error(ErrorCode::Unavailable,
+                               "memory store identity transaction unavailable");
+        const auto stored = storage::meta_read(db, "social_erasure_store_id");
+        if (!stored)
+            return stored.error();
+        if (stored.value()) {
+            const auto id = Id128::parse(*stored.value());
+            if (!id || id->is_nil() || id->to_string() != *stored.value())
+                return store_error(ErrorCode::DataLoss, "memory store identity is malformed");
+            return *id;
+        }
+        const auto id = Id128::generate();
+        if (auto written = storage::meta_write(db, "social_erasure_store_id", id.to_string());
+            !written)
+            return written.error();
+        if (auto committed = transaction.commit(); !committed)
+            return committed.error();
+        return id;
+    });
 }
 
 Result<void> SqliteMemoryStore::index_embedding(MemoryId record, EmbedderId embedder,
@@ -2455,41 +3491,53 @@ Result<void> SqliteMemoryStore::index_embedding(MemoryId record, EmbedderId embe
         return make_memory_error(MemoryDomainCode::InvalidRecord,
                                  "embedding requires a producer identity");
     }
-    return impl_->run<void>([record, embedder, vector](sqlite3 *db) -> Result<void> {
-        const std::string id = record.to_string();
-        const std::string producer = embedder.to_string();
-        Statement exists(db, "SELECT 1 FROM memory_records WHERE id = ?1 AND status = 'active'");
-        if (!exists.valid()) {
-            return store_error(ErrorCode::Internal, "embedding check failed to prepare");
-        }
-        sqlite3_bind_text(exists.get(), 1, id.c_str(), -1, storage::transient_copy());
-        if (sqlite3_step(exists.get()) != SQLITE_ROW) {
-            return make_memory_error(MemoryDomainCode::InvalidRecord,
-                                     "embedding target is not an active record");
-        }
-        Transaction transaction(db);
-        if (!transaction.valid()) {
-            return store_error(ErrorCode::Internal, "embedding transaction rejected");
-        }
-        Statement upsert(db, "INSERT INTO memory_embeddings(record_id, embedder, dim,"
-                             " vector, embedded_at) VALUES(?1, ?2, ?3, ?4, ?5)"
-                             " ON CONFLICT(record_id) DO UPDATE SET embedder ="
-                             " excluded.embedder, dim = excluded.dim,"
-                             " vector = excluded.vector, embedded_at = excluded.embedded_at");
-        if (!upsert.valid()) {
-            return store_error(ErrorCode::Internal, "embedding upsert failed to prepare");
-        }
-        const auto bytes = static_cast<int>(vector.size() * sizeof(float));
-        sqlite3_bind_text(upsert.get(), 1, id.c_str(), -1, storage::transient_copy());
-        sqlite3_bind_text(upsert.get(), 2, producer.c_str(), -1, storage::transient_copy());
-        sqlite3_bind_int64(upsert.get(), 3, static_cast<std::int64_t>(vector.size()));
-        sqlite3_bind_blob(upsert.get(), 4, vector.data(), bytes, storage::transient_copy());
-        sqlite3_bind_int64(upsert.get(), 5, wall_nanos(std::chrono::system_clock::now()));
-        if (sqlite3_step(upsert.get()) != SQLITE_DONE) {
-            return store_error(ErrorCode::Internal, "embedding upsert failed");
-        }
-        return transaction.commit();
-    });
+    return impl_->run<void>(
+        [record, embedder,
+         vector = std::vector<float>(vector.begin(), vector.end())](sqlite3 *db) -> Result<void> {
+            const std::string id = record.to_string();
+            const std::string producer = embedder.to_string();
+            Transaction transaction(db);
+            if (!transaction.valid()) {
+                return store_error(ErrorCode::Internal, "embedding transaction rejected");
+            }
+            {
+                Statement exists(
+                    db, "SELECT scope_key FROM memory_records WHERE id = ?1 AND status = 'active'");
+                if (!exists.valid() || sqlite3_bind_text(exists.get(), 1, id.c_str(), -1,
+                                                         storage::transient_copy()) != SQLITE_OK)
+                    return store_error(ErrorCode::Internal, "embedding check failed to prepare");
+                const int step = sqlite3_step(exists.get());
+                if (step == SQLITE_DONE)
+                    return make_memory_error(MemoryDomainCode::InvalidRecord,
+                                             "embedding target is not an active record");
+                if (step != SQLITE_ROW)
+                    return store_error(ErrorCode::Internal, "embedding check failed");
+                const auto *scope =
+                    reinterpret_cast<const char *>(sqlite3_column_text(exists.get(), 0));
+                if (!scope)
+                    return store_error(ErrorCode::DataLoss, "embedding scope is unavailable");
+                if (auto held = storage::record_erasure::check_not_pending(db, scope); !held)
+                    return held;
+            }
+            Statement upsert(db, "INSERT INTO memory_embeddings(record_id, embedder, dim,"
+                                 " vector, embedded_at) VALUES(?1, ?2, ?3, ?4, ?5)"
+                                 " ON CONFLICT(record_id) DO UPDATE SET embedder ="
+                                 " excluded.embedder, dim = excluded.dim,"
+                                 " vector = excluded.vector, embedded_at = excluded.embedded_at");
+            if (!upsert.valid()) {
+                return store_error(ErrorCode::Internal, "embedding upsert failed to prepare");
+            }
+            const auto bytes = static_cast<int>(vector.size() * sizeof(float));
+            sqlite3_bind_text(upsert.get(), 1, id.c_str(), -1, storage::transient_copy());
+            sqlite3_bind_text(upsert.get(), 2, producer.c_str(), -1, storage::transient_copy());
+            sqlite3_bind_int64(upsert.get(), 3, static_cast<std::int64_t>(vector.size()));
+            sqlite3_bind_blob(upsert.get(), 4, vector.data(), bytes, storage::transient_copy());
+            sqlite3_bind_int64(upsert.get(), 5, wall_nanos(std::chrono::system_clock::now()));
+            if (sqlite3_step(upsert.get()) != SQLITE_DONE) {
+                return store_error(ErrorCode::Internal, "embedding upsert failed");
+            }
+            return transaction.commit();
+        });
 }
 
 Result<std::size_t> SqliteMemoryStore::index_lag(EmbedderId embedder) const {
@@ -2544,7 +3592,10 @@ Result<std::size_t> SqliteMemoryStore::clear_embeddings(EmbedderId embedder) {
         if (!transaction.valid()) {
             return store_error(ErrorCode::Internal, "index reset transaction rejected");
         }
-        Statement clear(db, "DELETE FROM memory_embeddings WHERE embedder = ?1");
+        Statement clear(db,
+                        "DELETE FROM memory_embeddings WHERE embedder = ?1"
+                        " AND record_id NOT IN (SELECT id FROM memory_records WHERE scope_key IN"
+                        " (SELECT scope_key FROM memory_pending_guarded_erasures))");
         if (!clear.valid()) {
             return store_error(ErrorCode::Internal, "index reset failed to prepare");
         }

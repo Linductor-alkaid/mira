@@ -19,6 +19,10 @@
 [M29-03/05/06](../plans/m29-interaction-coordinator-concurrency-and-recovery.md) 交付。
 恢复投影不注册旧 Runtime Task，实际控制权仍属于新 Task、epoch 和资源 lease。
 
+[DEC-202](../decisions/DEC-202-outward-and-task-conversations.md) 的对外会话路由和任务会话
+接纳属于后续设计，见 [M37-08](../plans/m37-independent-agent-and-delegation.md#3-工作项与验收)
+与 [M32-09](../plans/m32-attention-focus-and-safe-switch.md#7-工作项)。
+
 ## 归属与提交顺序
 
 协调层的 submit_mutex 串行化提交、汇绑定/解绑与关闭；registry mutex 只保护只读投影

@@ -19,6 +19,7 @@
 > [DEC-026](../decisions/DEC-026-task-induction-and-parameterization.md)、
 > [DEC-027](../decisions/DEC-027-app-model-contract-and-confidence.md)、
 > [DEC-028](../decisions/DEC-028-navigation-planner-and-navigate-resolution.md)、
+> [DEC-128](../decisions/DEC-128-navigation-world-fact-refresh.md)、
 > [DEC-029](../decisions/DEC-029-memory-domains-and-learning-contracts.md)、
 > [DEC-030](../decisions/DEC-030-learning-loop-runtime-semantics.md)、
 > [Workflow Runtime 设计](../design/workflow_runtime_design.md)
@@ -262,6 +263,10 @@ reader，支持宿主直接读取；不因内部无消费者删除，也不因�
 - `WorkflowRuntime::set_navigation_context(model, provider)` / `set_app_model(model)` /
   `app_model_snapshot()`：安装/重装（如衰减后内容）/读回置信度演化的投影。模型必须
   过 `validate_app_model`（fail closed，`Result<void>`）。
+- `set_navigation_world_facts(binding)`：在已安装的导航上下文中绑定宿主的世界事实
+  查询、授权探针、观察请求和实际观察识别器。Runtime 按安装时的 AppModel 内容摘要
+  构造应用 scope。事实失效或未获读屏佐证时，会主动观察并依识别结果规划。
+  到达验证也使用新观察。工具派发前复核世代和授权。见[宿主接入](durable-memory-host.md#导航重新观察)。
 - Navigate 步骤解析（DEC-028 §3）：准入——`arguments["target"]` 必须解析为非空字符串
   （`NavigateTargetInvalid`）；派发策略额外要求导航上下文已安装（否则维持 M9 的
   `navigate-unresolvable` 拒绝；policy patch 切入派发策略的门禁同条件放松）。执行——
@@ -319,11 +324,10 @@ reader，支持宿主直接读取；不因内部无消费者删除，也不因�
   `WorkflowRunSettled` 事件 ID；无事件存储则无可锚定记录，按设计跳过）；DryRun 跳过
   （设计行为，无事件）；写失败不影响已结算终态，转诊断计数器与
   `WorkflowEpisodeRecorded`（failed + 原因码）。
-- 失败检索（DEC-030 §3）：仅**失败驱动升级**（`escalate_waiting_agent`）在驱动线程
-  同步查询（互斥锁外），结果存 RunRecord 并经 `agent_continuation().relevant_lessons`
-  透出（每项 kind/statement/confidence，statement 为 canonical 学习契约 JSON、按构造
-  脱敏）；检查点让渡不检索；查询失败降级为空结果 + 诊断计数器（升级路径不受阻）；
-  结果条数/token/deadline 受配置约束（`RULE-08`）。
+- 失败检索（DEC-030 §3、DEC-137）：仅失败驱动升级在驱动线程按当前版本与失败签名先查
+  `RecoveryLesson`，再用剩余条数、文本额度和软截止查询 `Episode`。结果经
+  `agent_continuation().relevant_lessons` 暴露。故障计入诊断，保留已取得的有效结果。
+  检查点让渡不查询。退出本次等待、学习绑定变化或载体撤回后丢弃迟到结果。
 - `WorkflowRuntime::record_recovery_lesson(run_id)`（DEC-030 §4）：宿主专用（不注册为
   模型工具，`W-04`）；准入 = `Completed` + 非 DryRun + 失败升级计数 > 0 + 学习上下文
   已安装；恢复动作 = 最后一次失败升级后应用的 patch（patch_id/digest/目标摘要，无
@@ -335,6 +339,178 @@ reader，支持宿主直接读取；不因内部无消费者删除，也不因�
   （`W-03`）。
 - Executor 路由（设计 §7）：episode/lesson 写与失败检索均为同步 IMemory 门面调用
   （后端自路由 store worker，M4 §17）；无新任务类别、timer 或私有并发；关闭顺序不变。
+
+## 当前技能记忆
+
+宿主在串行控制面管理 `SkillPublicationRegistry`，并用 `sync_skill_procedure_index`
+将发布投影写入当前学习 scope。用精确技能名读取时，可指定预期描述符摘要。
+
+```cpp
+auto memory = workflow.recall_skill_procedure(
+    skills, "workspace.export_notes", check_current_skill_access, expected_descriptor_digest);
+```
+
+`check_current_skill_access` 是宿主的有界授权探针，接收精确 `MemoryScope` 和技能名，
+读取前后检查当前访问权。读取期间学习绑定发生变化时返回 `InvalidState`，授权失效返回
+`PermissionDenied`。未发布、已撤回、版本不符或当前记忆尚未同步时返回空。旧记录仍可按
+自身权限查证。宿主从已授权注册表解析后续执行入口。见
+[DEC-134](../decisions/DEC-134-current-skill-procedure-recall.md)。
+
+SQLite 可以在宿主分别配置的学习 scope 内同步同一发布。新投影的记录和写入 ID 都绑定
+完整 scope。旧投影保留原 ID，当前读取先查新 ID，缺失时在同一 scope 查旧 ID。
+已擦除的投影仍保留幂等回执，重复同步不会恢复同一发布版本。已有自定义 `IMemory`
+后端沿用旧身份，支持独立写入需实现 `apply_add_with_legacy_identity`。见
+[DEC-135](../decisions/DEC-135-scoped-skill-procedure-writes.md)。
+
+## 按版本读取恢复经验
+
+宿主从工作流版本和已知失败构造 `RecoveryLessonKey`，使用 `recall_recovery_lessons`
+查询当前学习 scope。缺少步骤 ID 或类型只匹配对应字段为空的旧经验。
+
+```cpp
+const RecoveryLessonKey key{workflow_id, ir_digest, failed_step_id, step_kind, reason_code};
+auto lessons = workflow.recall_recovery_lessons(key, check_current_recovery_access);
+```
+
+`check_current_recovery_access` 接收 scope 和完整失败键，在读取前后校验权限。学习绑定
+变更时旧结果失效。查询使用现有学习检索额度，返回记录 ID、来源事件和检索状态；结果仍需
+宿主按当前运行约束解释。自动失败升级使用同一精确查询，并以剩余额度补充 Episode。
+同步后端耗时受后端约束，软截止耗尽后停止启动后续查询。见
+[DEC-136](../decisions/DEC-136-exact-recovery-lesson-recall.md)、
+[DEC-137](../decisions/DEC-137-exact-recovery-during-escalation.md)。
+
+## 记录和读取技能提示
+
+技能工具调用成功后，宿主可用结果中的 `run_id` 为当前发布保存一条 `SkillHint`。
+源 run 必须在当前学习绑定内完成并已有结算事件。提示上限为 512 字节，经保留与指令形态
+检查后作为 `Observed` 记录保存。重复提交同一来源会返回第一次写入的回执。
+沿单范围接线时，允许的学习 scope 为 `TaskSkill`、`Task` 和 `Session`。宿主也可以绑定
+独立的 `SkillEnvironment`。
+
+```cpp
+auto receipt = workflow.record_skill_hint(skills, skill_name, skill_run_id, observation,
+                                          check_current_hint_access);
+auto hints = workflow.recall_skill_hints(skills, skill_name, check_current_hint_access);
+```
+
+授权探针收到精确学习 scope、技能名及读或写操作。读取按当前发布摘要标签过滤，可传入
+预期摘要以约束版本。已撤回或换版的提示可在原范围内做历史查证。见
+[DEC-138](../decisions/DEC-138-evidenced-skill-hints.md)。
+
+宿主需要汇总候选处置时，可在已有 Executor 作业内调用 `record_skill_hint_candidate`。
+
+```cpp
+auto candidate = workflow.record_skill_hint_candidate(
+    skills, skill_name, skill_run_id, observation, check_current_hint_access, operation);
+// Result 错误表示准入失败，成功时由 consolidation.entries 查看候选处置。
+```
+
+报告提供候选记录 ID 和 `ConsolidationReport`，可区分首次生效、幂等重放及策略拒绝。
+候选 ID 在策略拒绝时也可用于关联处置。即使重放旧回执表示成功，源记录仍可能已擦除。
+进入授权检查前和提交前检查 `operation` 的取消与截止。见
+[DEC-163](../decisions/DEC-163-skill-hint-candidate-report.md)。
+
+宿主也可开启 `WorkflowRuntimeConfig::durable_skill_hint_sources`，用支持索引切片
+和进程崩溃持久性的事件库保存技能调用证据。宿主从原获准任务流中按
+`WorkflowRuntime::kSkillHintSourceEvent` 读取来源。续跑时重开原事件库和记忆库，
+恢复学习范围与当前技能目录。操作上下文携带原任务、会话与本次作业的期限。
+
+```cpp
+const WorkflowRuntime::SkillHintSource source{
+    event.runtime_id, event.session_id, *event.task_id, event.session_sequence, event.event_id};
+auto candidate = workflow.record_settled_skill_hint_candidate(
+    skills, original_events, source, observation, check_current_hint_access, operation);
+```
+
+此入口使用原成功结算作为提示的溯源，复核原事件位置、学习范围和当前技能发布。
+原事件库由调用者显式提供，恢复期间可继续使用当前 Runtime 的事件库。宿主在同一授权边界
+处理来源撤回、技能目录更新和擦除。提示文本由宿主提供，仍按原
+规则校验。证据提交失败可从 WorkflowRuntime 关停诊断查询，原技能调用保留其结果。
+见 [DEC-222](../decisions/DEC-222-durable-skill-hint-source.md)。
+
+### 按原会话推进持久技能提示
+
+调用 `advance_settled_skill_hints` 可以从原会话发现多项已结算技能来源。作业上下文
+填写原会话、操作 ID 和截止时间。每个候选回调收到其实际载体任务。宿主按原 Runtime、
+会话和学习 scope 独占推进，重开时使用原事件库和记忆库。封闭的结算范围可传
+`through_sequence`，同一恢复周期使用相同上界。
+
+```cpp
+auto job = executor.submit_auto([&] {
+    return workflow.advance_settled_skill_hints(
+        skills, original_events, original_runtime, session_operation, authorize_source,
+        provide_skill_hint, {.limit = 8, .through_sequence = settlement_through});
+});
+auto page = job.get();
+```
+
+宿主授权原会话，并单独核对每个来源和目标的当前授权。提供器在结算和版本复核后取到
+`SettledSkillHintEvidence`，可以给出提示、明确无候选或返回错误。提供器应当有界并响应
+操作取消，故障续跑时可能再次调用它。返回的 `Candidate` 保留原写入处置和回执，
+`NoCandidate` 表示明确无候选，`Obsolete` 表示原发布已撤回或换版。整页处置成功后
+保存 `committed_through`，并报告范围内是否还有后页。见
+[DEC-223](../decisions/DEC-223-durable-skill-hint-source-pages.md)。
+
+### 跨会话发现待续技能来源
+
+开启持久技能来源后，成功调用先登记当前学习范围的原 Runtime 与会话，再提交原任务的
+技能来源。重启后的宿主可按当前获准学习范围调用 `pending_settled_skill_hints`。
+发现作业只填写操作 ID 和截止时间。宿主提供每个原会话的当前授权。
+
+```cpp
+auto job = executor.submit_auto([&] {
+    return workflow.pending_settled_skill_hints(
+        original_events, discovery_operation, authorize_session,
+        {.after_sequence = directory_after, .through_sequence = directory_through, .limit = 8});
+});
+auto pending = job.get();
+```
+
+结果的 `next_sequence` 与 `snapshot_through` 位于学习范围目录内。宿主按该目录水位分页，
+下一轮从目录起点重扫，发现已登记会话中新提交的来源。每项的 `through` 位于原会话内，
+可交给 `advance_settled_skill_hints`。原流超出本轮探测窗口时，宿主可继续按该水位分页。
+某个已授权会话的读取错误随该项返回。
+
+早期日志可继续按原会话消费，也可由宿主持有一条已授权的原来源，调用
+`register_skill_hint_recovery_source` 幂等补登目录。见
+[DEC-224](../decisions/DEC-224-durable-skill-hint-session-discovery.md)。
+
+### 周期推进技能提示恢复
+
+`SkillHintRecoveryPoller::start` 在宿主已有的 Executor 上启动恢复，并固定当前学习
+绑定。每次到期通过 `refresh_access` 取得当前的会话及来源授权。宿主尚未取得授权时，
+可以返回空值暂停本轮。每次最多读取一页会话目录，每个获准会话最多消费一页来源。
+
+```cpp
+auto recovery = SkillHintRecoveryPoller::start(
+    executor, workflow, original_events, skills, refresh_access, provide_skill_hint,
+    observe_skill_recovery, {.interval = std::chrono::seconds{1}});
+// 外部 owner 在关闭 WorkflowRuntime、原事件库和 Executor 前排空推进器。
+auto closed = recovery.value()->close();
+```
+
+一个会话失败时，其余会话可以继续。原会话的游标仍由写入路径持久化，重启从目录起点
+复查。会话结果由观察回调提供，`status()` 提供完成页数、授权暂不可用次数、回调重叠
+及 Executor 派发失败。授权、提示提供器和观察回调需有界，取消时应及时返回。改绑前由
+宿主排空旧推进器，再为新绑定启动。关闭超时后保留依赖，并由外部 owner 继续排空。
+见 [DEC-225](../decisions/DEC-225-periodic-skill-hint-recovery.md)。
+
+## 按环境隔离技能记忆
+
+宿主可在 `set_learning_context` 的第四个参数传入已授权的 `SkillEnvironmentKey`。
+地址由租户、`Work` 或 `Social` 域及环境的内部稳定 ID 组成。事件 scope 与技能环境
+需要属于同一租户。
+
+```cpp
+const SkillEnvironmentKey environment{principal.tenant_id, SkillEnvironmentKind::Work, workspace_id};
+auto bound = workflow.set_learning_context(memory, authorized_episode_scope, limits, environment);
+```
+
+发布投影、技能提示和恢复经验使用该环境 ID 派生的 scope，Episode 继续使用事件 scope。
+读取授权探针收到实际技能环境 scope。宿主可以用 `skill_environment_key_of` 解出地址，按
+当前环境策略授权。改换环境、事件 scope 或后端后，已接纳的运行仍可执行，其经验读取和
+写入会失效。没有传入环境时使用现有单范围接线。见
+[DEC-139](../decisions/DEC-139-environment-scoped-skill-memory.md)。
 
 ## Workflow 恢复编排（`workflow_recovery.hpp`，M14，DEC-031）
 

@@ -55,7 +55,9 @@ struct VerifiedFactLimits final {
 
 // Synchronous bounded protocol, invoked by an Executor-managed host. Requires
 // real evidence and an independently trusted semantic lease, never just a model
-// verdict. Reuse publication_id on retry; errors may follow a committed append.
+// verdict. Environment and Application facts register a durable world source
+// directory entry before publication. Reuse publication_id on retry because
+// an error can follow a committed append.
 class VerifiedFactPublisher final {
   public:
     VerifiedFactPublisher(RuntimeId runtime, SessionId session, MemoryScope scope,

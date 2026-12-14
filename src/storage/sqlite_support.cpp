@@ -1,15 +1,109 @@
 #include "sqlite_support.hpp"
 
+#include <mira/text_segmentation.hpp>
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <set>
 #include <stdexcept>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 namespace mira::storage {
 
 // ---------------------------------------------------------------------------
 // Database helpers
 // ---------------------------------------------------------------------------
+
+namespace {
+
+[[nodiscard]] std::string quote_fts_term(std::string_view term) {
+    std::string result = "\"";
+    for (const char character : term) {
+        if (character == '"') {
+            result += "\"\"";
+        }
+        result += character;
+    }
+    result += '"';
+    return result;
+}
+
+// A unit as an FTS5 operand. A bigram is the phrase of its two characters,
+// which a character index matches by position.
+[[nodiscard]] std::string quoted_unit(std::string_view unit, LexicalUnitKind kind) {
+    if (kind != LexicalUnitKind::Bigram) {
+        return quote_fts_term(unit);
+    }
+    const auto lead = static_cast<unsigned char>(unit.front());
+    const std::size_t first = (lead & 0xF0U) == 0xE0U   ? 3
+                              : (lead & 0xF8U) == 0xF0U ? 4
+                              : (lead & 0xE0U) == 0xC0U ? 2
+                                                        : 1;
+    std::string phrase(unit);
+    phrase.insert(first, 1, ' ');
+    return quote_fts_term(phrase);
+}
+
+} // namespace
+
+FtsMatch fts_match_expression(const std::string &text, bool conversation) {
+    const auto units = segment_lexically(text, LexicalUnits::MatchUnits);
+    // Unique units per kind in text order. A full-text index gives a
+    // character that many rows share no weight, so a query too long to match
+    // completely gives characters up first and words last.
+    std::vector<std::string_view> words;
+    std::vector<std::string_view> characters;
+    std::vector<std::string_view> bigrams;
+    std::set<std::string_view> seen;
+    for (const auto &unit : units) {
+        if (conversation && (unit.text.find(kConversationFtsBoundary) != std::string::npos ||
+                             unit.text.find_first_not_of('_') == std::string::npos))
+            continue;
+        if (!seen.insert(unit.text).second) {
+            continue;
+        }
+        switch (unit.kind) {
+        case LexicalUnitKind::Word:
+            words.push_back(unit.text);
+            break;
+        case LexicalUnitKind::Character:
+            characters.push_back(unit.text);
+            break;
+        case LexicalUnitKind::Bigram:
+            bigrams.push_back(unit.text);
+            break;
+        }
+    }
+    if (conversation && (!words.empty() || !bigrams.empty()))
+        characters.clear();
+    FtsMatch match;
+    std::size_t budget = kMaxFtsMatchUnits;
+    const std::pair<const std::vector<std::string_view> *, LexicalUnitKind> groups[] = {
+        {&words, LexicalUnitKind::Word},
+        {&bigrams, LexicalUnitKind::Bigram},
+        {&characters, LexicalUnitKind::Character},
+    };
+    for (const auto &[group, kind] : groups) {
+        const std::size_t taken = std::min(budget, group->size());
+        match.truncated = match.truncated || taken < group->size();
+        // Units that do not all fit are spread over the whole text instead of
+        // being taken from its beginning.
+        const std::size_t stride = taken == 0 ? 1 : (group->size() + taken - 1) / taken;
+        for (std::size_t index = 0; index < group->size() && taken != 0; index += stride) {
+            if (!match.expression.empty()) {
+                match.expression += " OR ";
+            }
+            match.expression += quoted_unit((*group)[index], kind);
+            if (conversation)
+                match.terms.emplace_back((*group)[index]);
+        }
+        budget -= taken;
+    }
+    return match;
+}
 
 std::string sqlite_error_message(int code, sqlite3 *database) {
     std::string message = "sqlite error ";
@@ -123,9 +217,10 @@ void Statement::reset() noexcept {
     }
 }
 
-Transaction::Transaction(sqlite3 *database) : database_(database) {
+Transaction::Transaction(sqlite3 *database, Mode mode) : database_(database) {
+    const char *begin = mode == Mode::Write ? "BEGIN IMMEDIATE" : "BEGIN DEFERRED";
     if (database_ != nullptr &&
-        sqlite3_exec(database_, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) != SQLITE_OK) {
+        sqlite3_exec(database_, begin, nullptr, nullptr, nullptr) != SQLITE_OK) {
         database_ = nullptr; // leave valid() false; caller reports the failure
     }
 }

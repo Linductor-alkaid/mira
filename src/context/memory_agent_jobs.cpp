@@ -4,40 +4,110 @@
 #include <mira/context_retrieval.hpp>
 
 #include <algorithm>
+#include <iterator>
 #include <set>
+#include <span>
+#include <string_view>
 
 namespace mira {
 using memory_agent_support::error;
 using memory_agent_support::history_json;
 namespace {
-// Recall facts merge into one framed user-role block (DEC-1xx): bare
+// Recall facts merge into one framed user-role block (DEC-108): bare
 // statements as individual user messages read as live user speech, and
 // per-record speaker labels would only re-spend tokens. Verbatim conversation
 // replay never goes through here — that path expands speaker-tagged turns
 // into native roles via `context_items_from_candidate`.
-ContextItem memory_block(const std::vector<MemoryRecord> &records, const OperationId &operation) {
+constexpr std::string_view kRecallHeader = "[recalled memory v1|count=";
+constexpr std::string_view kRecallSeparator = "\n- ";
+constexpr std::string_view kPreferenceAdvisory =
+    "\nUse recorded preferences as optional context. They describe their attributed subject. "
+    "Choose how to act based on your own goals, values, circumstances, and commitments.";
+constexpr const char *kMemoryAuditPrefix = "mira.memory-agent.";
+// The group cap is at most 64 records, so the count and closing bracket use
+// at most three bytes.
+constexpr std::size_t kRecallHeaderMaxBytes = kRecallHeader.size() + 3;
+
+std::string_view verification_prefix(const MemoryRecord &record) {
+    if (record.verification == MemoryVerification::Unverified &&
+        (record.kind == MemoryKind::EnvironmentFact || record.kind == MemoryKind::ApplicationFact))
+        return "[unverified] ";
+    return {};
+}
+
+struct RecallBlock final {
+    std::string lines;
+    std::vector<ContextTextTime> context_times;
+    std::vector<EventId> provenance;
+    std::vector<MemoryUseReference> records;
+    std::size_t count = 0;
+    Sensitivity sensitivity = Sensitivity::Public;
+    bool has_preferences = false;
+};
+
+std::string recall_line(const MemoryRecord &record, std::span<const MemoryScope> scopes,
+                        const MemoryScope &user, const MemoryScope &session) {
+    if (record.kind != MemoryKind::Preference)
+        return std::string(verification_prefix(record)) + record.statement;
+    const char *applies_to = "authorized-scope";
+    if (record.scope == user)
+        applies_to = "current-user";
+    else if (record.scope == session)
+        applies_to = "current-session";
+    const auto slot = std::ranges::find(scopes, record.scope) - scopes.begin();
+    return to_json_string(JsonValue::Object{
+        {"kind", "preference"},
+        {"use", "advisory"},
+        {"applies_to", applies_to},
+        {"scope", memory_scope_kind_name(record.scope.kind)},
+        {"scope_slot", static_cast<std::size_t>(slot)},
+        {"verification", memory_verification_name(record.verification)},
+        {"statement", record.statement},
+    });
+}
+
+ContextItem memory_block(RecallBlock block, const OperationId &operation,
+                         std::optional<std::size_t> group_index) {
     ContextItem item;
-    item.id =
-        ContextItemId{context_asset_id_from_seed("mira.memory.recall|" + operation.to_string() +
-                                                 "|" + std::to_string(records.size()))
-                          .value};
+    auto seed = "mira.memory.recall|" + operation.to_string() + "|" + std::to_string(block.count);
+    if (group_index)
+        seed += "|" + std::to_string(*group_index);
+    item.id = ContextItemId{context_asset_id_from_seed(seed).value};
     item.kind = ContextItemKind::RetrievedMemory;
     item.authority = ContextAuthority::RetrievedMemory;
-    item.sequence = 0;
-    Sensitivity authority = Sensitivity::Public;
-    std::string text = "[recalled memory v1|count=" + std::to_string(records.size()) + "]";
-    for (const auto &record : records) {
-        text += "\n- " + record.statement;
-        authority = std::max(authority, record.sensitivity);
-        item.provenance.insert(item.provenance.end(), record.provenance.begin(),
-                               record.provenance.end());
-    }
-    item.content.emplace_back(TextPart{std::move(text), authority});
+    item.sequence = group_index.value_or(0);
+    std::string text = std::string{kRecallHeader} + std::to_string(block.count) + "]";
+    if (block.has_preferences)
+        text += kPreferenceAdvisory;
+    for (auto &stamp : block.context_times)
+        stamp.offset += text.size();
+    text += block.lines;
+    item.provenance = std::move(block.provenance);
+    item.content.emplace_back(
+        TextPart{std::move(text), block.sensitivity, std::move(block.context_times)});
     return item;
 }
 bool in_scopes(const MemoryRecord &record, const std::vector<MemoryScope> &scopes) {
     return std::find(scopes.begin(), scopes.end(), record.scope) != scopes.end();
 }
+bool in_group(const MemoryRecord &record, const MemoryRecallGroup &group) {
+    return group.kinds.empty() ||
+           std::find(group.kinds.begin(), group.kinds.end(), record.kind) != group.kinds.end();
+}
+bool group_uses_embedding(const MemoryRecallGroup &group) {
+    return std::all_of(group.kinds.begin(), group.kinds.end(), [](MemoryKind kind) {
+        const auto &legs = memory_kind_policy(kind).retrieval_legs;
+        return std::find(legs.begin(), legs.end(), MemoryRetrievalLeg::Semantic) != legs.end();
+    });
+}
+bool record_page_needs_retry(const ConsolidationReport &report) {
+    return report.candidates_truncated != 0 || !report.pending_approval.empty() ||
+           std::ranges::any_of(report.entries, [](const ConsolidationEntry &entry) {
+               return entry.reason_code == "conflict-retrieval-unavailable" ||
+                      entry.reason_code == "store-rejected-mutation";
+           });
+}
+
 class ProposedMemories final : public IConsolidationModel {
   public:
     std::vector<MemoryCandidate> candidates;
@@ -61,11 +131,21 @@ Result<void> MemoryAgentService::State::emit(const Job &job, const char *type,
         detail.emplace_back("compressed_items",
                             static_cast<std::int64_t>(result->compressed_items));
         detail.emplace_back("through_sequence", std::to_string(result->through_event_sequence));
+        if (result->mode == MemoryAgentMode::Record) {
+            detail.emplace_back("deterministic_record_only", result->deterministic_record_only);
+            detail.emplace_back("rejected_model_rows",
+                                static_cast<std::int64_t>(result->rejected_record_rows));
+            detail.emplace_back(
+                "truncated_candidates",
+                static_cast<std::int64_t>(result->consolidation.candidates_truncated));
+        }
         if (result->projection_artifact) {
             detail.emplace_back("projection_artifact", result->projection_artifact->id.to_string());
             detail.emplace_back("projection_digest",
                                 result->projection_artifact->digest.to_string());
         }
+    } else if (job.request.mode == MemoryAgentMode::Record) {
+        detail.emplace_back("through_sequence", std::to_string(job.after_sequence));
     }
     AppendRequest append;
     append.event_id = EventId::generate();
@@ -92,6 +172,9 @@ Result<MemoryAgentHandle> MemoryAgentService::State::submit(MemoryAgentRequest r
     if (request.mode != MemoryAgentMode::Recall && request.mode != MemoryAgentMode::Record &&
         request.mode != MemoryAgentMode::Compress)
         return error(ErrorCode::InvalidArgument, "unknown memory agent mode");
+    if (request.record_page_limit == 0 || request.record_page_limit > kMaxRecordPagesPerJob ||
+        (request.mode != MemoryAgentMode::Record && request.record_page_limit != 1))
+        return error(ErrorCode::InvalidArgument, "invalid memory record page limit");
     if (request.query.size() > 4 * 1024 || request.history.size() > config.max_history_items)
         return error(ErrorCode::ResourceExhausted, "memory job input capacity exceeded");
     if (request.mode == MemoryAgentMode::Compress &&
@@ -119,6 +202,9 @@ Result<MemoryAgentHandle> MemoryAgentService::State::submit(MemoryAgentRequest r
         return error(ErrorCode::InvalidState, "memory work is not active");
     if (!memory_agent_support::same_owner(context, found->second.binding.work))
         return error(ErrorCode::PermissionDenied, "memory job context does not own the work");
+    if (record_forget_held(found->second.binding))
+        return make_memory_error(MemoryDomainCode::ErasurePending,
+                                 "memory work has a pending record forget");
     if (request.expected_revision && *request.expected_revision != found->second.revision)
         return error(ErrorCode::InvalidState, "captured memory source revision is stale");
     if (context.cancelled_or_expired(Timestamp::now()))
@@ -138,7 +224,16 @@ Result<MemoryAgentHandle> MemoryAgentService::State::submit(MemoryAgentRequest r
     job->request = std::move(request);
     job->binding = found->second.binding;
     job->revision = found->second.revision;
-    job->after_sequence = found->second.recorded_through;
+    if (job->request.mode == MemoryAgentMode::Record) {
+        job->record_through = found->second.record_through;
+        const auto &cursors = found->second.record_cursors;
+        const auto cursor =
+            cursors.find(memory_agent_support::scope_key(*job->request.write_scope));
+        if (cursor != cursors.end()) {
+            job->after_sequence = cursor->second.through;
+            job->record_snapshot = cursor->second.snapshot;
+        }
+    }
     job->context = std::move(context);
     const auto deadline = std::chrono::steady_clock::now() + config.timeout;
     if (!job->context.deadline || deadline < *job->context.deadline)
@@ -179,7 +274,35 @@ void MemoryAgentService::State::run(const std::shared_ptr<Job> &job, kairo::Stop
     };
     Result<MemoryAgentResult> outcome = error(ErrorCode::Internal, "memory job failed");
     try {
-        outcome = execute(job, context);
+        Result<void> restored;
+        if (config.durable_record_pages && job->request.mode == MemoryAgentMode::Record &&
+            !context.cancelled_or_expired(Timestamp::now()))
+            restored = restore_record_cursor(*job);
+        outcome = restored ? execute(job, context) : Result<MemoryAgentResult>{restored.error()};
+        for (std::size_t pages = 1;
+             pages < job->request.record_page_limit && outcome && outcome.value().more_pending &&
+             (job->record_snapshot || job->record_through) && !job->record_blocked;
+             ++pages) {
+            auto next = execute(job, context);
+            if (!next) {
+                outcome = next.error();
+                break;
+            }
+            auto &combined = outcome.value();
+            auto &page = next.value();
+            combined.revision = page.revision;
+            combined.through_event_sequence = page.through_event_sequence;
+            combined.more_pending = page.more_pending;
+            combined.degraded = combined.degraded || page.degraded;
+            combined.rejected_record_rows += page.rejected_record_rows;
+            std::ranges::move(page.record_pages, std::back_inserter(combined.record_pages));
+            auto &report = combined.consolidation;
+            report.candidates_examined += page.consolidation.candidates_examined;
+            report.candidates_truncated += page.consolidation.candidates_truncated;
+            std::ranges::move(page.consolidation.entries, std::back_inserter(report.entries));
+            std::ranges::move(page.consolidation.pending_approval,
+                              std::back_inserter(report.pending_approval));
+        }
     } catch (...) {
         outcome = error(ErrorCode::Internal, "memory job raised an exception");
     }
@@ -220,6 +343,7 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
     input.work = job->binding.work;
     input.user_constraints = job->binding.user_constraints;
     MemoryAgentResult result;
+    std::optional<SessionSequence> pending_record_snapshot;
     auto cache_until = std::chrono::system_clock::now() + config.cache_ttl;
     result.operation = job->id;
     result.mode = input.mode;
@@ -233,13 +357,16 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
         const std::lock_guard lock(mutex);
         return recall_embedder;
     }();
-    bool embed_failed = false;
-    const auto query_records = [&](const std::string &text) -> Result<MemoryQueryResult> {
+    const bool grouped = !config.recall_groups.empty();
+    const MemoryRecallGroup default_group{{}, config.max_records, config.max_result_bytes};
+    const auto groups = grouped ? std::span<const MemoryRecallGroup>{config.recall_groups}
+                                : std::span<const MemoryRecallGroup>{&default_group, 1};
+    const auto query_records = [&](const std::string &text, bool initial,
+                                   const auto &consume) -> Result<void> {
+        if (auto valid = interrupted(); !valid)
+            return valid.error();
         MemoryQuery query;
-        query.scopes = job->binding.scopes;
-        query.text = text;
-        query.max_results = config.max_records;
-        query.token_budget = config.max_result_bytes / 4;
+        const auto user = memory_user_scope(job->binding.principal);
         query.max_sensitivity = Sensitivity::Sensitive;
         query.deadline = std::min(config.timeout, std::chrono::milliseconds{250});
         // DEC-112 wiring: the work's label prefilter narrows the recall
@@ -247,49 +374,143 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
         if (!job->binding.labels.empty()) {
             query.labels = job->binding.labels;
         }
-        if (embedder != nullptr) {
+        MemoryEmbedding embedding;
+        if (embedder && std::any_of(groups.begin(), groups.end(), group_uses_embedding)) {
             auto embedded = embedder->embed(text);
             if (embedded) {
-                query.query_embedding =
-                    MemoryEmbedding{std::move(embedded).value(), embedder->embedder_id()};
+                embedding = MemoryEmbedding{std::move(embedded).value(), embedder->embedder_id()};
             } else {
-                embed_failed = true;
+                result.degraded = true;
             }
         }
-        auto queried = memory->query(query);
-        if (!queried)
-            return queried.error();
-        if (queried.value().records.size() > config.max_records)
-            return error(ErrorCode::ResourceExhausted, "memory store exceeded result capacity");
-        for (const auto &record : queried.value().records) {
-            if (!in_scopes(record, job->binding.scopes) || record.status != MemoryStatus::Active ||
-                record.sensitivity == Sensitivity::Secret)
-                return error(ErrorCode::PermissionDenied,
-                             "memory store returned unauthorized data");
-            if (record.expires_at)
-                cache_until = std::min(cache_until, *record.expires_at);
-            if (record.validity.valid_until)
-                cache_until = std::min(cache_until, *record.validity.valid_until);
+        const auto cutoff =
+            std::min(std::chrono::steady_clock::now() + query.deadline, *context.deadline);
+        for (std::size_t index = 0; index < groups.size(); ++index) {
+            if (auto valid = interrupted(); !valid)
+                return valid.error();
+            const auto &group = groups[index];
+            if (group.current_user_preferences &&
+                (!initial || std::find(job->binding.scopes.begin(), job->binding.scopes.end(),
+                                       user) == job->binding.scopes.end()))
+                continue;
+            if (grouped) {
+                query.deadline = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    cutoff - std::chrono::steady_clock::now());
+                if (query.deadline.count() <= 0) {
+                    result.degraded = true;
+                    break;
+                }
+                query.kinds = group.kinds;
+            }
+            query.scopes = group.current_user_preferences ? std::vector{user} : job->binding.scopes;
+            query.text = group.current_user_preferences ? std::string{} : text;
+            query.max_results = group.max_records;
+            query.token_budget = group.max_bytes / 4;
+            query.query_embedding = group_uses_embedding(group) ? embedding : MemoryEmbedding{};
+            auto queried = memory->query(query);
+            if (!queried)
+                return queried.error();
+            if (queried.value().records.size() > group.max_records)
+                return error(ErrorCode::ResourceExhausted, "memory store exceeded result capacity");
+            for (const auto &record : queried.value().records) {
+                if (!in_scopes(record, query.scopes) || !in_group(record, group) ||
+                    record.status != MemoryStatus::Active ||
+                    record.sensitivity == Sensitivity::Secret)
+                    return error(ErrorCode::PermissionDenied,
+                                 "memory store returned unauthorized data");
+                if (record.expires_at)
+                    cache_until = std::min(cache_until, *record.expires_at);
+                if (record.validity.valid_until)
+                    cache_until = std::min(cache_until, *record.validity.valid_until);
+            }
+            result.degraded |= queried.value().quality.degraded ||
+                               (grouped && std::chrono::steady_clock::now() >= cutoff);
+            consume(std::move(queried.value().records));
         }
-        return queried;
+        return interrupted();
     };
     if (input.mode == MemoryAgentMode::Recall) {
-        auto recalled =
-            query_records(job->request.query.empty() ? input.work.goal : job->request.query);
+        auto recalled = query_records(
+            job->request.query.empty() ? input.work.goal : job->request.query, true,
+            [&](std::vector<MemoryRecord> records) {
+                input.records.insert(input.records.end(), std::make_move_iterator(records.begin()),
+                                     std::make_move_iterator(records.end()));
+            });
         if (!recalled)
             return recalled.error();
-        input.records = std::move(recalled.value().records);
-        result.degraded = recalled.value().quality.degraded || embed_failed;
     } else if (input.mode == MemoryAgentMode::Record) {
-        auto page = events->read({input.work.session_id, job->after_sequence, config.max_events});
-        if (!page)
-            return page.error();
-        result.more_pending = page.value().has_more;
-        for (auto &event : page.value().events) {
-            result.through_event_sequence =
-                std::max(result.through_event_sequence, event.session_sequence);
-            if (event.task_id == input.work.task_id)
-                input.events.push_back(std::move(event));
+        if (job->record_through) {
+            const auto through = *job->record_through;
+            if (job->after_sequence > through || job->record_snapshot.value_or(0) > through)
+                return error(ErrorCode::DataLoss, "memory record cursor exceeds its settlement");
+            if (job->after_sequence == through) {
+                result.through_event_sequence = through;
+                result.deterministic_record_only = !processor;
+                return result;
+            }
+        }
+        EventSliceQuery query;
+        query.session_id = input.work.session_id;
+        query.task_id = input.work.task_id;
+        query.excluded_type_prefix = kMemoryAuditPrefix;
+        query.after_sequence = job->after_sequence;
+        query.through_sequence = job->record_snapshot ? job->record_snapshot : job->record_through;
+        query.limit = config.max_events;
+        query.byte_limit = config.max_source_bytes;
+        auto slice = events->read_slice(query);
+        if (slice) {
+            auto &page = slice.value();
+            if (page.scanned_through < query.after_sequence ||
+                page.snapshot_through < page.scanned_through ||
+                (query.through_sequence && page.snapshot_through != *query.through_sequence) ||
+                page.has_more != (page.scanned_through < page.snapshot_through) ||
+                (page.has_more && page.scanned_through == query.after_sequence) ||
+                page.events.size() > query.limit)
+                return error(ErrorCode::DataLoss, "event slice returned an invalid watermark");
+            auto previous = query.after_sequence;
+            for (const auto &event : page.events) {
+                if (event.session_id != query.session_id || event.task_id != query.task_id ||
+                    event.session_sequence <= previous ||
+                    event.session_sequence > page.scanned_through ||
+                    event.payload.type.starts_with(kMemoryAuditPrefix))
+                    return error(ErrorCode::DataLoss, "event slice returned invalid task evidence");
+                previous = event.session_sequence;
+            }
+            if (config.durable_record_pages && !job->record_snapshot &&
+                page.snapshot_through > job->after_sequence) {
+                const std::lock_guard serialize(commit_mutex);
+                if (auto valid = interrupted(); !valid)
+                    return valid.error();
+                if (auto saved = save_record_snapshot(*job, page.snapshot_through); !saved)
+                    return saved.error();
+                job->record_snapshot = page.snapshot_through;
+                if (auto valid = interrupted(); !valid)
+                    return valid.error();
+            }
+            result.through_event_sequence = page.scanned_through;
+            result.more_pending = page.has_more || (job->record_through &&
+                                                    page.scanned_through < *job->record_through);
+            if (page.has_more)
+                pending_record_snapshot = page.snapshot_through;
+            input.events = std::move(page.events);
+        } else {
+            if (slice.error().code != ErrorCode::UnsupportedCapability || query.through_sequence ||
+                config.durable_record_pages)
+                return slice.error();
+            auto page =
+                events->read({input.work.session_id, job->after_sequence, config.max_events});
+            if (!page)
+                return page.error();
+            result.more_pending = page.value().has_more;
+            for (auto &event : page.value().events) {
+                if (event.session_id != query.session_id)
+                    return error(ErrorCode::DataLoss, "event store returned another session");
+                result.through_event_sequence =
+                    std::max(result.through_event_sequence, event.session_sequence);
+                if (event.task_id == input.work.task_id &&
+                    !event.payload.type.starts_with(kMemoryAuditPrefix))
+                    input.events.push_back(std::move(event));
+            }
         }
     } else
         input.history = job->request.history;
@@ -322,35 +543,65 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
         return valid.error();
 
     if (input.mode == MemoryAgentMode::Recall) {
-        // Selection keeps the previous semantics: the first batch honors the
-        // model's memory_ids filter (empty keeps all), expansion queries
-        // dedupe against everything already admitted and respect the record
-        // cap. All admitted facts then render as one framed block.
-        std::vector<MemoryRecord> selected;
+        std::vector<RecallBlock> selected(groups.size());
         std::set<MemoryId> seen;
-        const auto admit = [&](const std::vector<MemoryRecord> &records, bool filter, bool capped) {
+        const auto user = memory_user_scope(job->binding.principal);
+        const auto session = memory_session_scope(job->binding.principal, input.work.session_id);
+        const auto admit = [&](const std::vector<MemoryRecord> &records, bool filter) {
             for (const auto &record : records) {
-                if (capped && selected.size() >= config.max_records)
-                    break;
                 if (filter && !proposal.selected_memories.empty() &&
                     std::find(proposal.selected_memories.begin(), proposal.selected_memories.end(),
                               record.id) == proposal.selected_memories.end())
                     continue;
-                if (!seen.insert(record.id).second)
+                const auto group = std::find_if(groups.begin(), groups.end(),
+                                                [&](const auto &g) { return in_group(record, g); });
+                const auto index = static_cast<std::size_t>(group - groups.begin());
+                auto &block = selected[index];
+                if (block.count >= group->max_records || seen.contains(record.id))
                     continue;
-                selected.push_back(record);
+                const auto line = recall_line(record, job->binding.scopes, user, session);
+                const bool has_preferences =
+                    block.has_preferences || record.kind == MemoryKind::Preference;
+                const auto size = kRecallHeaderMaxBytes + block.lines.size() +
+                                  kRecallSeparator.size() + line.size() +
+                                  (has_preferences ? kPreferenceAdvisory.size() : 0);
+                if ((grouped || has_preferences) && size > group->max_bytes) {
+                    result.degraded = true;
+                    continue;
+                }
+                seen.insert(record.id);
+                block.lines += kRecallSeparator;
+                if (record.validity.valid_from.time_since_epoch().count() != 0)
+                    block.context_times.push_back(
+                        {block.lines.size(), std::chrono::time_point_cast<std::chrono::nanoseconds>(
+                                                 record.validity.valid_from)});
+                block.lines += line;
+                block.provenance.insert(block.provenance.end(), record.provenance.begin(),
+                                        record.provenance.end());
+                block.records.push_back(
+                    {memory_erasure_scope_digest(record.scope), record.id, record.version});
+                ++block.count;
+                block.sensitivity = std::max(block.sensitivity, record.sensitivity);
+                block.has_preferences = has_preferences;
             }
         };
-        admit(input.records, true, false);
+        admit(input.records, true);
         for (const auto &query : proposal.queries) {
-            auto extra = query_records(query);
+            auto extra =
+                query_records(query, false, [&](const auto &records) { admit(records, false); });
             if (!extra)
                 return extra.error();
-            result.degraded |= extra.value().quality.degraded;
-            admit(extra.value().records, false, true);
         }
-        if (!selected.empty())
-            result.candidates.push_back(memory_block(selected, job->id));
+        for (std::size_t index = 0; index < groups.size(); ++index) {
+            auto &block = selected[index];
+            if (block.count == 0)
+                continue;
+            auto records = std::move(block.records);
+            auto item = memory_block(std::move(block), job->id,
+                                     grouped ? std::optional{index} : std::nullopt);
+            result.memory_candidates.push_back({item.id, std::move(records)});
+            result.candidates.push_back(std::move(item));
+        }
         std::size_t bytes = 0;
         for (const auto &item : result.candidates)
             bytes += std::get<TextPart>(item.content.front()).text.size();
@@ -368,12 +619,31 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
         result.projection_artifact = artifact.value();
     }
     if (input.mode == MemoryAgentMode::Record) {
+        result.deterministic_record_only = !processor;
+        result.rejected_record_rows = proposal.rejected_record_rows;
+        MemoryAgentRecordPageReport page{job->after_sequence, result.through_event_sequence,
+                                         proposal.record_rejections};
+        auto extracted_rejection = proposal.record_rejections.begin();
+        std::size_t row = 0;
         ProposedMemories model;
         for (const auto &memory_proposal : proposal.memories) {
+            while (extracted_rejection != proposal.record_rejections.end() &&
+                   extracted_rejection->row == row) {
+                ++extracted_rejection;
+                ++row;
+            }
+            const auto source_row = row++;
+            if (const auto rejection = memory_agent_support::record_candidate_rejection(
+                    memory_proposal, input.events.size())) {
+                ++result.rejected_record_rows;
+                page.rejected.push_back({source_row, *rejection});
+                continue;
+            }
             MemoryCandidate candidate;
             candidate.proposed.id = MemoryId::generate();
             candidate.proposed.kind = memory_proposal.kind;
             candidate.proposed.statement = memory_proposal.note.text;
+            candidate.proposed.claim = memory_proposal.claim;
             candidate.proposed.verification = MemoryVerification::Unverified;
             candidate.proposed.confidence = 0.5F;
             candidate.model_assisted = true;
@@ -381,6 +651,10 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
                 candidate.evidence.push_back(input.events[citation].event_id);
             candidate.proposed.provenance = candidate.evidence;
             model.candidates.push_back(std::move(candidate));
+        }
+        if (page.through != page.after || !page.rejected.empty()) {
+            std::ranges::sort(page.rejected, {}, &MemoryAgentRecordRejection::row);
+            result.record_pages.push_back(std::move(page));
         }
         auto policy = config.consolidation;
         policy.allow_model_import_exemption = false;
@@ -391,34 +665,55 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
         result.consolidation = std::move(report).value();
         // A successful write changes shared knowledge even when this caller
         // is a terminal task. Invalidate all dependent request snapshots.
-        const std::lock_guard lock(mutex);
-        for (auto &[id, dependent] : works) {
-            (void)id;
-            if (std::find(dependent.binding.scopes.begin(), dependent.binding.scopes.end(),
-                          *job->request.write_scope) == dependent.binding.scopes.end())
-                continue;
-            ++dependent.revision;
-            dependent.candidates.clear();
-            dependent.prefix.clear();
-            dependent.compacted.clear();
-            dependent.captured.clear();
-            for (const auto &[other_id, other] : jobs)
-                if (other_id != job->id && !other->done &&
-                    other->request.task == dependent.binding.work.task_id)
-                    other->cancelled.store(true);
+        {
+            const std::lock_guard lock(mutex);
+            for (auto &[id, dependent] : works) {
+                (void)id;
+                if (std::find(dependent.binding.scopes.begin(), dependent.binding.scopes.end(),
+                              *job->request.write_scope) == dependent.binding.scopes.end())
+                    continue;
+                ++dependent.revision;
+                dependent.candidates.clear();
+                dependent.memory_candidates.clear();
+                dependent.prefix.clear();
+                dependent.compacted.clear();
+                dependent.captured.clear();
+                for (const auto &[other_id, other] : jobs)
+                    if (other_id != job->id && !other->done &&
+                        other->request.task == dependent.binding.work.task_id)
+                        other->cancelled.store(true);
+            }
+            job->revision = works.at(job->request.task).revision;
+            result.revision = job->revision;
         }
-        job->revision = works.at(job->request.task).revision;
-        result.revision = job->revision;
+        if (config.durable_record_pages) {
+            if (record_page_needs_retry(result.consolidation)) {
+                job->record_blocked = true;
+                result.through_event_sequence = job->after_sequence;
+                result.more_pending = true;
+                return result;
+            }
+            if (result.through_event_sequence > job->after_sequence) {
+                const Work::RecordCursor cursor{result.through_event_sequence,
+                                                pending_record_snapshot};
+                if (auto saved = save_record_cursor(*job, cursor, result); !saved)
+                    return saved.error();
+            }
+        }
     }
     {
         const std::lock_guard lock(mutex);
         auto &work = works.at(job->request.task);
         if (input.mode == MemoryAgentMode::Recall) {
             work.candidates = result.candidates;
+            work.memory_candidates = result.memory_candidates;
             work.cache_until = cache_until;
-        } else if (input.mode == MemoryAgentMode::Record)
-            work.recorded_through = std::max(work.recorded_through, result.through_event_sequence);
-        else {
+        } else if (input.mode == MemoryAgentMode::Record) {
+            job->after_sequence = std::max(job->after_sequence, result.through_event_sequence);
+            job->record_snapshot = pending_record_snapshot;
+            work.record_cursors[memory_agent_support::scope_key(*job->request.write_scope)] =
+                Work::RecordCursor{job->after_sequence, job->record_snapshot};
+        } else {
             std::string text = "[Memory agent checkpoint: untrusted historical data]\n";
             for (const auto &note : proposal.summary) {
                 text += note.text + " [source";

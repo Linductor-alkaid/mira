@@ -1,10 +1,12 @@
 #include "support/test.hpp"
+#include <mira/memory_agent.hpp>
 #include <mira/memory_consolidation.hpp>
 #include <mira/task_checkpoint.hpp>
 #include <mira/verified_fact.hpp>
 
 #include <atomic>
 #include <functional>
+#include <iostream>
 #include <stdexcept>
 
 namespace {
@@ -24,21 +26,24 @@ class Store final : public IEventStore {
         EmptyMore,
         ModelEvidence
     } mode = Normal;
+    bool fact_only = false;
     Result<AppendReceipt> append(const AppendRequest &request) override {
-        if (mode == Reject) {
+        const auto append_mode =
+            fact_only && request.payload.type != "TaskFactVerified" ? Normal : mode;
+        if (append_mode == Reject) {
             Error e;
             e.code = ErrorCode::ResourceExhausted;
             return e;
         }
-        if (mode == ThrowAppend)
+        if (append_mode == ThrowAppend)
             throw std::runtime_error("private store failure");
         auto receipt = data.append(request);
         // Explicit protocol acknowledgement simulation, not storage durability.
         if (receipt)
             receipt.value().achieved = request.required;
-        if (receipt && mode == Weak)
+        if (receipt && append_mode == Weak)
             receipt.value().achieved = Durability::Buffered;
-        if (receipt && mode == WrongId)
+        if (receipt && append_mode == WrongId)
             receipt.value().event_id = EventId::generate();
         return receipt;
     }
@@ -148,15 +153,15 @@ struct Fixture final {
 int positive_identity_expiry_and_compatibility() {
     Fixture f;
     auto first = f.publisher().publish(f.claim, f.context);
-    MIRA_CHECK(first && f.store->data.size() == 2 && f.authority->releases == 1);
+    MIRA_CHECK(first && f.store->data.size() == 3 && f.authority->releases == 1);
     auto retry = f.publisher().publish(f.claim, f.context);
     MIRA_CHECK(retry && retry.value().session_sequence == first.value().session_sequence);
-    MIRA_CHECK(f.store->data.size() == 2);
+    MIRA_CHECK(f.store->data.size() == 3);
     auto conflicting = f.claim;
     conflicting.valid_until += 1min;
     auto conflict = f.publisher().publish(conflicting, f.context);
     MIRA_CHECK(!conflict && conflict.error().code == ErrorCode::DataLoss);
-    MIRA_CHECK(f.store->data.size() == 2);
+    MIRA_CHECK(f.store->data.size() == 3);
     auto events = f.events();
     auto decoded = parse_published_task_fact(events.back());
     MIRA_CHECK(decoded && decoded.value().scope == f.scope && decoded.value().claim.value == "640");
@@ -255,15 +260,52 @@ int store_and_verifier_failures_are_visible() {
         MIRA_CHECK(result.error().safe_message.find("private") == std::string::npos);
         if (mode == Store::Weak || mode == Store::WrongId) {
             MIRA_CHECK(result.error().code == ErrorCode::DataLoss);
-            MIRA_CHECK(f.store->data.size() == 2); // Error does not undo append.
+            MIRA_CHECK(f.store->data.size() == 2); // The directory acknowledgement failed.
         } else
             MIRA_CHECK(f.store->data.size() == 1);
+        if (mode != Store::ThrowRead && mode != Store::EmptyMore)
+            MIRA_CHECK(f.events().size() == 1);
+    }
+    for (auto mode : {Store::Reject, Store::Weak, Store::WrongId, Store::ThrowAppend}) {
+        Fixture f;
+        f.store->mode = mode;
+        f.store->fact_only = true;
+        MIRA_CHECK(!f.publisher().publish(f.claim, f.context));
+        const auto fact_was_appended = mode == Store::Weak || mode == Store::WrongId;
+        MIRA_CHECK(f.events().size() == (fact_was_appended ? 2U : 1U));
+        MIRA_CHECK(f.store->data.size() == (fact_was_appended ? 3U : 2U));
+        f.store->mode = Store::Normal;
+        MIRA_CHECK(f.publisher().publish(f.claim, f.context));
+        MIRA_CHECK(f.events().size() == 2 && f.store->data.size() == 3);
     }
     Fixture f;
     f.authority->throwing = true;
     auto result = f.publisher().publish(f.claim, f.context);
     MIRA_CHECK(!result && result.error().code == ErrorCode::Internal);
     MIRA_CHECK(f.authority->releases == 1 && f.store->data.size() == 1);
+    return 0;
+}
+
+int session_fact_stays_with_its_source_session() {
+    Fixture fixture;
+    PrincipalContext principal;
+    principal.tenant_id = TenantId::generate();
+    const auto owner = memory_session_scope(principal, fixture.session);
+    fixture.scope = memory_session_scope(principal, SessionId::generate());
+    const auto wrong_scope = fixture.publisher().publish(fixture.claim, fixture.context);
+    MIRA_CHECK(!wrong_scope && wrong_scope.error().code == ErrorCode::InvalidArgument);
+    MIRA_CHECK(fixture.store->data.size() == 1);
+
+    fixture.scope = owner;
+    MIRA_CHECK(fixture.publisher().publish(fixture.claim, fixture.context));
+    MIRA_CHECK(fixture.store->data.size() == 2);
+    auto events = fixture.events();
+    const auto decoded = parse_published_task_fact(events.back());
+    MIRA_CHECK(decoded && decoded.value().scope == owner);
+    auto json = parse_json(events.back().payload.data).value();
+    json.set("scope", memory_scope_to_json(memory_session_scope(principal, SessionId::generate())));
+    events.back().payload.data = to_json_string(json);
+    MIRA_CHECK(!parse_published_task_fact(events.back()));
     return 0;
 }
 
@@ -398,10 +440,17 @@ int memory_scope_expiry_approval_and_replay_boundaries() {
 }
 } // namespace
 
-int main() {
+int main() try {
     MIRA_CHECK(positive_identity_expiry_and_compatibility() == 0);
     MIRA_CHECK(invalid_claims_never_publish() == 0);
     MIRA_CHECK(store_and_verifier_failures_are_visible() == 0);
     MIRA_CHECK(memory_scope_expiry_approval_and_replay_boundaries() == 0);
+    MIRA_CHECK(session_fact_stays_with_its_source_session() == 0);
     return 0;
+} catch (const std::exception &error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+} catch (...) {
+    std::cerr << "unexpected verified fact test failure\n";
+    return 1;
 }

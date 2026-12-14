@@ -38,6 +38,8 @@ inline bool request_current(const MemoryWorkBinding &binding) noexcept {
 [[nodiscard]] SessionId control_partition();
 [[nodiscard]] Result<void> validate_proposal(const MemoryAgentProposal &proposal,
                                              const MemoryAgentInput &input, std::size_t bytes);
+[[nodiscard]] std::optional<MemoryAgentRecordRejectReason>
+record_candidate_rejection(const MemoryAgentMemory &proposal, std::size_t event_count);
 class Worker final : public kairo::IBlockingIoWorker {
   public:
     explicit Worker(std::function<void(kairo::StopToken)> run) : run_(std::move(run)) {}
@@ -49,14 +51,33 @@ class Worker final : public kairo::IBlockingIoWorker {
 } // namespace memory_agent_support
 
 struct MemoryAgentService::State final : std::enable_shared_from_this<State> {
+    struct PreparedPreference final {
+        MutationId id;
+        PreferenceIntent intent;
+        Sha256Digest statement_digest;
+        Sha256Digest previous_value_digest;
+        std::optional<MemoryIntentTarget> target;
+
+        [[nodiscard]] bool matches(MutationId candidate_id, PreferenceIntent candidate_intent,
+                                   const Sha256Digest &digest) const {
+            return id == candidate_id && intent == candidate_intent && statement_digest == digest;
+        }
+    };
     struct Work final {
         MemoryWorkBinding binding;
+        std::optional<PreparedPreference> prepared_preference;
         std::uint64_t revision = 1;
-        std::uint64_t recorded_through = 0;
+        struct RecordCursor final {
+            SessionSequence through = 0;
+            std::optional<SessionSequence> snapshot;
+        };
+        std::map<std::string, RecordCursor> record_cursors;
+        std::optional<SessionSequence> record_through;
         bool active = true;
         bool revoked = false;
         bool input_pending = false;
         std::vector<ContextItem> candidates;
+        std::vector<MemoryUseCandidate> memory_candidates;
         std::chrono::system_clock::time_point cache_until{};
         std::vector<ModelInputItem> prefix;
         std::vector<ModelInputItem> compacted;
@@ -68,6 +89,9 @@ struct MemoryAgentService::State final : std::enable_shared_from_this<State> {
         MemoryWorkBinding binding;
         std::uint64_t revision = 0;
         std::uint64_t after_sequence = 0;
+        std::optional<SessionSequence> record_snapshot;
+        std::optional<SessionSequence> record_through;
+        bool record_blocked = false;
         OperationContext context;
         std::atomic<bool> cancelled{false};
         bool done = false;
@@ -97,6 +121,44 @@ struct MemoryAgentService::State final : std::enable_shared_from_this<State> {
     bool closing = false;
     bool initialized = false;
     std::set<std::string> blocked_scopes;
+    struct RecordForget final {
+        std::string scope;
+        Sha256Digest identity;
+        std::vector<MutationId> preferences;
+        bool durable = false;
+        bool complete = false;
+        bool target_changed = false;
+    };
+    // Receipts use commit_mutex; the temporary holds also use mutex for admission.
+    std::map<OperationId, RecordForget> record_forgets;
+    std::map<std::string, OperationId> record_forget_holds;
+    struct ScopeForget final {
+        std::string scope;
+        Sha256Digest identity;
+        bool session = false;
+        bool conversation_index = false;
+        bool durable = false;
+        std::optional<ErasureCounts> completed;
+    };
+    // Covered by commit_mutex. blocked_scopes is also used by admission under mutex.
+    std::map<OperationId, ScopeForget> scope_forgets;
+    [[nodiscard]] Result<bool> restore_scope_forget(const EventEnvelope &);
+    [[nodiscard]] Result<void> block_scope(const MemoryScope &);
+    [[nodiscard]] bool scope_forget_owns(std::string_view) const;
+    // mutex held
+    [[nodiscard]] const MemoryWorkBinding *
+    authorized_value_work(const PrincipalContext &, const OperationContext &,
+                          const std::function<bool()> &) const;
+    [[nodiscard]] Result<MemoryWorkBinding> record_intent_binding(const PrincipalContext &,
+                                                                  const MemoryScope &,
+                                                                  const OperationContext &) const;
+    [[nodiscard]] Result<std::optional<MemoryIntentTarget>>
+    find_intent_target(const PrincipalContext &, const MemoryWorkBinding &, const MemoryScope &,
+                       MemoryKind, std::string_view claim_key, const OperationContext &,
+                       std::string_view expected_value = {}) const;
+    [[nodiscard]] bool record_forget_held(const MemoryWorkBinding &) const; // mutex held
+    [[nodiscard]] Result<bool> restore_record_forget(const EventEnvelope &);
+    [[nodiscard]] Result<void> clean_record_forget(const RecordForget &);
     struct Projection final {
         ArtifactDescriptor artifact;
         std::vector<std::string> scopes;
@@ -120,12 +182,21 @@ struct MemoryAgentService::State final : std::enable_shared_from_this<State> {
     [[nodiscard]] Result<void> append_preference(const char *, JsonValue::Object,
                                                  EventId = EventId{});
     [[nodiscard]] Result<bool> restore_preference(const EventEnvelope &);
-    [[nodiscard]] Result<PreferenceProposal> read_preference(const PreferenceEntry &) const;
+    [[nodiscard]] Result<PreferenceProposal>
+    read_preference(const PreferenceEntry &, bool for_erasure = false,
+                    std::optional<ControlIngressId> expected_source = std::nullopt) const;
     [[nodiscard]] Result<void> erase_preference_bodies(const std::string &, bool privacy);
     [[nodiscard]] Result<void> invalidate_preference_proposals(const MemoryScope &);
     [[nodiscard]] Result<void> clean_preference_bodies();
-    [[nodiscard]] Result<PreferenceProposal> propose_preference(PreferenceProposalRequest,
-                                                                const OperationContext &);
+    [[nodiscard]] Result<void> clean_preference_body(const PreferenceEntry &);
+    struct PreferenceIntentAuthority final {
+        const PrincipalContext &principal;
+        PreferenceIntent intent;
+        std::optional<ControlIngressId> input_source;
+    };
+    [[nodiscard]] Result<PreferenceProposal>
+    propose_preference(PreferenceProposalRequest, const OperationContext &,
+                       std::optional<PreferenceIntentAuthority> = std::nullopt);
     [[nodiscard]] Result<PreferenceProposal> decide_preference(const PrincipalContext &, MutationId,
                                                                Sha256Digest, ConfirmationDecision,
                                                                const OperationContext &);
@@ -134,6 +205,11 @@ struct MemoryAgentService::State final : std::enable_shared_from_this<State> {
     [[nodiscard]] Result<void> validate_binding(const MemoryWorkBinding &) const;
     [[nodiscard]] Result<void> emit(const Job &job, const char *type,
                                     const MemoryAgentResult *result = nullptr);
+    [[nodiscard]] Result<Work::RecordCursor> read_record_cursor(SessionId partition) const;
+    [[nodiscard]] Result<void> restore_record_cursor(Job &);
+    [[nodiscard]] Result<void> save_record_snapshot(const Job &, SessionSequence snapshot);
+    [[nodiscard]] Result<void> save_record_cursor(const Job &, const Work::RecordCursor &,
+                                                  const MemoryAgentResult &);
     [[nodiscard]] bool current(const Job &job) const; // mutex held
     void invalidate(Work &work);                      // mutex held
     [[nodiscard]] Result<MemoryAgentHandle> submit(MemoryAgentRequest request,

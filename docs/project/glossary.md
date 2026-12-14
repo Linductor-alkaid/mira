@@ -1,8 +1,8 @@
 # Mira 公共术语表
 
 > 状态：Active
-> 版本：1.12
-> 更新日期：2026-11-10
+> 版本：1.37
+> 更新日期：2026-11-25
 > 适用范围：Mira 全部文档、代码命名、事件与日志、评审和协作沟通
 
 ## 1. 目的与效力
@@ -191,6 +191,15 @@ _Avoid_: 向量版本号（不是版本）、模型名（身份是派生 id，
 （DEC-112）。
 _Avoid_: 加权分数融合（分布不可比）、把 exact 当排名腿
 
+**词法单元（Lexical Unit）**:
+确定性、无词典的分词产出的带类型单元：`Word`（以空格分词的文字的字母数字连续段）、
+`Character`（一个汉字或假名）、`Bigram`（相邻两个汉字或假名）。消费方按用途选
+`IndexUnits`（索引侧：词 + 字）、`MatchUnits`（查询侧：加相邻两字）或 `CoarseUnits`
+（集合重叠：词 + 相邻两字）。词法腿的索引与查询共用这一份实现。权威来源：[DEC-147](../decisions/DEC-147-lexical-segmentation-and-query-composition.md)、
+[Context 与 Memory API](../api/context-memory.md#text_segmentationhpp确定性文本原语)。
+_Avoid_: 分词（专指词典分词，本契约不依赖词典）、关键词（这里不做关键词提取）、
+token（留给 LLM token 计数）。
+
 **近重去重（Near-duplicate Suppression）**:
 排序后有界区间内按查询身份嵌入余弦抑制过阈候选的召回面补充；
 阈值按 embedder 实测标定，无向量候选豁免。去重主力在写入侧
@@ -299,6 +308,112 @@ _Avoid_: 会话记忆、缓存
 不新造 Task 状态机。见[记忆代理设计](../design/memory_agent_design.md)。
 _Avoid_: 永不结束的主会话、第二记忆库、全权路由器
 
+**Memory Recall Group（记忆召回组）**：
+宿主配置的一组互斥 MemoryKind，在当前工作的 scope 内使用独立记录与文本配额。
+每组输出独立的请求候选，实际准入由 Gateway 决定。见[分类读写契约](../design/m30-memory-systems.md)。
+
+**Agent Persona（Agent 人格）**：
+宿主按租户及 Agent ID 管理的版本化角色约定。由已授权任务绑定加载生效配置，按具体
+激活版本进入模型请求。见[DEC-120](../decisions/DEC-120-agent-persona-admission.md)。
+
+**Event Slice（事件切片）**：
+按精确会话和有界序号窗口查询事件证据，可按任务、类型和墙钟范围收窄。
+读取回执携带快照上界与扫描水位，供继续分页。见[DEC-121](../decisions/DEC-121-indexed-event-slices.md)。
+
+**Durable Conversation Index（持久会话片段索引）**：
+按授权会话及匹配的 Session scope 召回 SQLite 会话片段。片段由固定事件水位重建，
+保留来源事件和角色，且受会话擦除屏障约束。见[DEC-122](../decisions/DEC-122-durable-conversation-index.md)。
+
+**Social Object Key（社交对象键）**：
+由租户、稳定社交环境 ID 及环境内对象 ID 组成。宿主按环境授权访问，别名查询返回
+候选及其版本。见[DEC-123](../decisions/DEC-123-social-identity-directory.md)。
+
+**Social Account Key（社交来源账号键）**：
+由认证消息来源命名空间和稳定不透明账号 ID 组成，在租户与社交环境内解析到稳定对象。
+账号绑定保留已接纳的来源事件引用。见[DEC-140](../decisions/DEC-140-source-account-identity.md)。
+
+**Social Message Evidence（社交消息证据）**：
+已授权会话事件与该条发言的社交对象和来源账号之间的持久关联。查询返回事件位置与摘要，
+对象和环境擦除会清除关联。见[DEC-142](../decisions/DEC-142-social-message-evidence.md)。
+
+**Social Mention Reference（社交消息引用）**：
+平台账号提及、同会话中被引用的更早消息，或正文中的别名。显式引用返回已保存证据，
+别名返回带来源的候选。见[DEC-143](../decisions/DEC-143-social-message-references.md)。
+
+**Social Inferred Mention（社交正文推断引用）**：
+从已核验消息正文提取的原文片段，附精确别名候选或模型选中的前序发言证据。见
+[DEC-144](../decisions/DEC-144-social-mention-extraction.md)。
+
+**Social Attribute Assertion（社交画像字段断言）**：
+宿主在一个已授权对象和字段内保存的单条来源主张，包含来源类型、事件、有效区间及
+记录时间。同字段可有多条断言。见[DEC-124](../decisions/DEC-124-social-attribute-assertions.md)。
+
+**Social Relationship Assertion（社交关系断言）**：
+关于同一社交环境内有序对象对和谓词的来源主张。两端点分别经宿主确认，任一端点的
+对象擦除包含这条关系。见[DEC-125](../decisions/DEC-125-social-relationship-assertions.md)。
+
+**Social Environment Scope（社交环境擦除范围）**：
+由租户及稳定社交环境 ID 组成的擦除目标，覆盖该环境内的画像字段及关系断言。
+对象和关系读取继续使用各自的精确范围。见[DEC-126](../decisions/DEC-126-social-erasure-recovery.md)。
+
+**World Fact（世界事实）**：
+授权环境或应用内一个实体属性的有来源观察。查询区分当前有效、缺失、过期与歧义，
+并保存有效时点和记录时点。见[DEC-127](../decisions/DEC-127-world-fact-address-and-freshness.md)。
+
+**Goal Memory（目标记忆）**：
+按租户与用户归属保存的任务、承诺和计划状态。到期读取使用独立索引，条目带来源与
+稳定 ID。M30-24 提供一次性任务和承诺。见[DEC-129](../decisions/DEC-129-durable-goals-and-commitments.md)。
+
+**Goal Occurrence（计划触发）**：
+由计划归属、ID、版本和预定时间确定的一次到期。自动派发先为触发保留操作 ID，再将确认
+的任务提交回执与计划的下一次时间一起保存。见
+[DEC-130](../decisions/DEC-130-durable-recurring-goal-plans.md) 与
+[DEC-148](../decisions/DEC-148-recurring-goal-dispatch.md)。
+
+**Goal Reminder Receipt（目标提醒回执）**：
+宿主登记的已送达提醒，包含目标版本、送达事件 ID 和时间。回执是目标提醒计数的来源。
+见[DEC-131](../decisions/DEC-131-goal-corrections-and-reminder-receipts.md)。
+
+**Goal Dispatch Receipt（目标派发回执）**：
+一次性目标的稳定派发操作 ID、目标版本和准备时点，以及提交后保存的任务、会话与
+提交时点。重试按原操作 ID 对账，目标兑现单独结算。见[DEC-145](../decisions/DEC-145-durable-goal-dispatch-receipts.md)。
+
+**Task Admission Receipt（任务准入回执）**：
+协调层根据 Runtime 已生效的提交命令保存的归属内回执，包含稳定操作 ID、原会话、任务
+与接纳时间。见[DEC-153](../decisions/DEC-153-durable-task-admission-receipts.md)。
+
+**Verified Task Completion（任务完成证据）**：
+基于 Runtime 的无错误验证结果、与任务归属绑定的持久事件。一次性目标可按派发回执引用
+此事件兑现。持久派发入口可在发布 Runtime 成功终态前确认该证据。
+见 [DEC-149](../decisions/DEC-149-verified-goal-fulfillment.md) 和 [DEC-155](../decisions/DEC-155-durable-before-live-task-completion.md)。
+
+**Goal Calendar Rule（目标日历规则）**：
+计划的本地时分、星期选择及带版本的时区偏移快照，用于计算确定的 UTC 触发时间。
+见[DEC-132](../decisions/DEC-132-calendar-goal-plans.md)。
+
+**Goal Store Access（目标存储访问）**：
+宿主当前策略核验的一次目标或重复计划操作，带租户和用户归属、资源、操作与可选记录 ID。
+集合读取按归属及资源类别授权。见[DEC-133](../decisions/DEC-133-goal-store-live-authorization.md)。
+
+**Skill Procedure（技能发布投影）**：
+宿主将一个已发布技能的名称、版本、源 Workflow 和摘要写入学习 scope 的 `Procedure`
+记录。当前召回以目录版本和宿主授权复核，SQLite 新写入按学习 scope 区分身份。见
+[DEC-134](../decisions/DEC-134-current-skill-procedure-recall.md)、
+[DEC-135](../decisions/DEC-135-scoped-skill-procedure-writes.md)。
+
+**Recovery Lesson Key（恢复经验键）**：
+按学习 scope 查询的一次版本化失败，由工作流 ID、IR 摘要、失败原因和可选步骤字段组成。
+见[DEC-136](../decisions/DEC-136-exact-recovery-lesson-recall.md)。
+
+**Skill Hint（技能提示）**：
+由宿主记录、以成功技能调用的结算事件为证据的有界观察，按学习 scope 和发布摘要读取。
+见[DEC-138](../decisions/DEC-138-evidenced-skill-hints.md)。
+
+**Skill Environment（技能环境）**
+
+宿主授权的技能记忆范围，由租户、工作或社交域及内部环境 ID 组成。按此范围读取技能提示、
+发布投影和恢复经验。见[DEC-139](../decisions/DEC-139-environment-scoped-skill-memory.md)。
+
 **Model Context Snapshot（模型上下文快照）**:
 一次 infer 读取的不可变候选清单及版本探针；最终由 Gateway 的 Layer 0 准入决定
 实际载荷，快照本身不等于已装载请求。见[API](../api/memory-agent.md)。
@@ -306,7 +421,8 @@ _Avoid_: 完整系统提示词、授权快照、供应商 continuation
 
 **原生角色回放（Native Role Replay）**:
 逐字会话记忆按原始说话人以原生 User/Assistant 消息角色回放（说话人由
-`wire_role` 结构承载，DEC-108）；事实召回合并为单个带框架头的 user 消息。
+`wire_role` 结构承载，DEC-108）。事实召回默认使用单个带框架头的 user 消息，
+配置召回组时每个有内容的组各供给一条。
 不可信召回永不获得 System/Developer 角色。
 _Avoid_: 文本前缀标注说话人、把召回提升为系统消息
 

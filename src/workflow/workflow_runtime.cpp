@@ -49,6 +49,8 @@ enum class WorkflowRuntimeError : std::int32_t {
     NavigatePlanFailed = 23,
     NavigateArrivalUnverified = 24,
     NavigateTargetInvalid = 25,
+    NavigateContextChanged = 26,
+    NavigateAuthorizationLost = 27,
 };
 
 Error make_runtime_error(WorkflowRuntimeError code, const std::string &detail) {
@@ -96,7 +98,11 @@ Error make_runtime_error(WorkflowRuntimeError code, const std::string &detail) {
         break;
     case WorkflowRuntimeError::DecisionNotPending:
     case WorkflowRuntimeError::DecisionMismatch:
+    case WorkflowRuntimeError::NavigateContextChanged:
         error.code = ErrorCode::InvalidState;
+        break;
+    case WorkflowRuntimeError::NavigateAuthorizationLost:
+        error.code = ErrorCode::PermissionDenied;
         break;
     case WorkflowRuntimeError::NavigateNoScreenState:
     case WorkflowRuntimeError::NavigatePlanFailed:
@@ -256,6 +262,9 @@ struct WorkflowRuntime::RunRecord final {
     // Stage F learning state (DEC-030): the applied-patch watermark at the
     // last failure-driven escalation (lesson derivation anchor).
     std::size_t patches_at_last_escalation = 0;
+    std::uint64_t retrieved_lessons_revision = 0;
+    std::uint64_t retrieved_lessons_epoch = 0;
+    std::optional<std::uint64_t> learning_environment_revision;
     std::shared_future<Result<WorkflowRunResult>> drive_future;
     // Resolved ToolCall arguments per step index (binding applied at
     // admission); other kinds keep the raw arguments.
@@ -286,6 +295,8 @@ struct WorkflowRuntime::RunRecord final {
     // the settlement event (memory-write provenance).
     std::optional<WorkflowFailureSignature> last_failure_signature;
     std::optional<EventId> settled_event;
+    std::optional<Hash> completed_skill_descriptor;
+    std::uint64_t completed_skill_learning_revision = 0;
     std::uint32_t executions = 0;
     // Failure escalations consumed against max_escalations_per_run (DEC-023
     // §1); checkpoint handoffs do not count.
@@ -308,7 +319,7 @@ WorkflowRuntime::WorkflowRuntime(kairo::Executor &executor, MiraRuntime &runtime
     : executor_(executor), runtime_(runtime), session_(session),
       environment_(std::move(environment)), config_(config), runtime_id_(RuntimeId::generate()) {}
 
-thread_local std::uint32_t WorkflowRuntime::t_skill_dispatch_depth_ = 0;
+thread_local WorkflowRuntime::SkillDispatchContext WorkflowRuntime::t_skill_dispatch_{};
 
 WorkflowRuntime::~WorkflowRuntime() {
     if (!shut_down_) {
@@ -330,8 +341,11 @@ Result<void> WorkflowRuntime::set_navigation_context(AppModel model, ScreenState
     if (auto valid = validate_app_model(model); !valid.has_value()) {
         return valid.error();
     }
+    const auto digest = app_model_digest(model);
     std::lock_guard lock(mutex_);
     app_model_ = std::move(model);
+    app_model_installed_digest_ = digest;
+    ++navigation_revision_;
     screen_state_provider_ = std::move(provider);
     return Result<void>{};
 }
@@ -340,9 +354,35 @@ Result<void> WorkflowRuntime::set_app_model(AppModel model) {
     if (auto valid = validate_app_model(model); !valid.has_value()) {
         return valid.error();
     }
+    const auto digest = app_model_digest(model);
     std::lock_guard lock(mutex_);
     app_model_ = std::move(model);
+    app_model_installed_digest_ = digest;
+    ++navigation_revision_;
     return Result<void>{};
+}
+
+Result<void> WorkflowRuntime::set_navigation_world_facts(NavigationWorldFacts binding) {
+    const auto scope =
+        world_application_scope(binding.tenant, binding.environment, binding.application);
+    if (!scope)
+        return scope.error();
+    if (auto valid = WorldFactQuery{scope.value(), binding.screen_state, {}, {}}.validate(); !valid)
+        return valid.error();
+    binding.observation_request.max_age = std::chrono::milliseconds{0};
+    if (auto valid = validate_observation_request(binding.observation_request); !valid)
+        return valid.error();
+    if (!binding.authorized || !binding.lookup || !binding.recognize)
+        return workflow_error(ErrorCode::InvalidArgument,
+                              "navigation world fact callbacks are required");
+    auto prepared = std::make_shared<const NavigationWorldFacts>(std::move(binding));
+    std::lock_guard lock(mutex_);
+    if (!app_model_ || !screen_state_provider_ || app_model_->app_id != prepared->app_id)
+        return workflow_error(ErrorCode::InvalidState,
+                              "navigation world facts require the matching app model");
+    navigation_world_facts_ = std::move(prepared);
+    ++navigation_revision_;
+    return {};
 }
 
 std::optional<AppModel> WorkflowRuntime::app_model_snapshot() const {
@@ -357,9 +397,10 @@ bool WorkflowRuntime::navigation_context_installed() const {
 
 // --- Stage F: learning loop (DEC-030) ----------------------------------------
 
-Result<void> WorkflowRuntime::set_learning_context(std::shared_ptr<IMemory> memory,
-                                                   MemoryScope scope,
-                                                   WorkflowLearningLimits limits) {
+Result<void>
+WorkflowRuntime::set_learning_context(std::shared_ptr<IMemory> memory, MemoryScope scope,
+                                      WorkflowLearningLimits limits,
+                                      std::optional<SkillEnvironmentKey> skill_environment) {
     if (memory == nullptr) {
         return workflow_error(ErrorCode::InvalidArgument,
                               "learning context requires a memory backend");
@@ -370,6 +411,9 @@ Result<void> WorkflowRuntime::set_learning_context(std::shared_ptr<IMemory> memo
         return workflow_error(ErrorCode::InvalidArgument,
                               "learning scope must not be the user memory domain");
     }
+    if (scope.kind == MemoryScopeKind::SkillEnvironment)
+        return workflow_error(ErrorCode::InvalidArgument,
+                              "skill environment must be bound apart from the episode scope");
     if (scope.subject_id.empty() && scope.kind != MemoryScopeKind::Environment &&
         scope.kind != MemoryScopeKind::Agent) {
         return workflow_error(ErrorCode::InvalidArgument, "learning scope requires a subject id");
@@ -377,10 +421,28 @@ Result<void> WorkflowRuntime::set_learning_context(std::shared_ptr<IMemory> memo
     if (auto valid = limits.validate(); !valid.has_value()) {
         return valid.error();
     }
+    std::optional<MemoryScope> skill_scope;
+    if (skill_environment) {
+        auto address = skill_environment_scope(*skill_environment);
+        if (!address)
+            return address.error();
+        const auto &allowed = memory_kind_policy(MemoryKind::Episode).allowed_scope_kinds;
+        if (scope.tenant_id != address.value().tenant_id ||
+            std::ranges::find(allowed, scope.kind) == allowed.end())
+            return workflow_error(ErrorCode::PermissionDenied,
+                                  "skill environment needs a matching tenant and episode scope");
+        skill_scope = std::move(address).value();
+    }
     std::lock_guard lock(mutex_);
+    if ((learning_skill_scope_ || skill_scope) &&
+        (learning_skill_scope_ != skill_scope || learning_scope_ != scope ||
+         learning_memory_ != memory))
+        ++learning_environment_revision_;
     learning_memory_ = std::move(memory);
     learning_scope_ = std::move(scope);
+    learning_skill_scope_ = std::move(skill_scope);
     learning_limits_ = limits;
+    ++learning_revision_;
     return Result<void>{};
 }
 
@@ -389,7 +451,8 @@ void WorkflowRuntime::record_episode(RunRecord &run, WorkflowRunState terminal_s
     MemoryScope scope;
     {
         std::lock_guard lock(mutex_);
-        if (!learning_memory_ || run.episode_recorded) {
+        if (!learning_memory_ || run.episode_recorded ||
+            run.learning_environment_revision != learning_environment_revision_) {
             return;
         }
         memory = learning_memory_;
@@ -455,54 +518,139 @@ void WorkflowRuntime::record_episode(RunRecord &run, WorkflowRunState terminal_s
 
 void WorkflowRuntime::retrieve_lessons(RunRecord &run) {
     std::shared_ptr<IMemory> memory;
-    MemoryScope scope;
+    MemoryScope episode_scope;
+    MemoryScope skill_scope;
     WorkflowLearningLimits limits;
     std::optional<WorkflowFailureSignature> signature;
+    WorkflowId workflow;
+    Sha256Digest digest;
+    TaskId task;
+    std::uint64_t run_epoch = 0;
+    std::uint64_t task_epoch = 0;
+    std::uint64_t revision = 0;
     {
         std::lock_guard lock(mutex_);
-        if (!learning_memory_) {
+        if (shut_down_ || !learning_memory_ || run.view.state != WorkflowRunState::WaitingAgent ||
+            run.learning_environment_revision != learning_environment_revision_) {
             return;
         }
         memory = learning_memory_;
-        scope = learning_scope_;
+        episode_scope = learning_scope_;
+        skill_scope = skill_learning_scope_locked();
         limits = learning_limits_;
         signature = run.last_failure_signature;
-        // Cover, not accumulate: only the latest escalation's retrieval is
-        // attached (DEC-030 §3).
-        run.retrieved_lessons.clear();
+        workflow = run.view.workflow_id;
+        digest = run.view.ir_digest;
+        task = run.task;
+        task_epoch = run.task_epoch;
+        run_epoch = run.view.run_epoch;
+        revision = learning_revision_;
     }
-    if (!signature.has_value()) {
+    if (!signature || limits.retrieval_deadline.count() == 0) {
         return;
     }
-    auto query = failure_retrieval_query(*signature, scope, limits);
-    if (!query.has_value()) {
+    auto episodes = failure_retrieval_query(*signature, episode_scope, limits);
+    if (!episodes) {
         ++retrieval_failures_;
         return;
     }
-    const auto found = memory->query(query.value());
-    if (!found.has_value()) {
-        // Degraded retrieval keeps the escalation path intact (DEC-030 §3);
-        // the diagnostic counter discloses the miss.
-        ++retrieval_failures_;
+
+    const auto same_binding_and_run = [&] {
+        return !shut_down_ && learning_revision_ == revision && run.view.run_epoch == run_epoch &&
+               run.view.state == WorkflowRunState::WaitingAgent;
+    };
+    const auto carrier_is_recovering = [&] {
+        const auto carrier = runtime_.task_snapshot(task);
+        return carrier && carrier.value().epoch == task_epoch &&
+               carrier.value().state == TaskState::Recovering;
+    };
+    const auto still_waiting = [&] {
+        {
+            std::lock_guard lock(mutex_);
+            if (!same_binding_and_run())
+                return false;
+        }
+        return carrier_is_recovering();
+    };
+    if (!still_waiting())
         return;
-    }
+
+    const auto started = std::chrono::steady_clock::now();
+    const auto remaining_time = [&] {
+        return limits.retrieval_deadline - std::chrono::duration_cast<std::chrono::milliseconds>(
+                                               std::chrono::steady_clock::now() - started);
+    };
     std::vector<WorkflowRetrievedLesson> lessons;
-    lessons.reserve(found.value().records.size());
-    for (const auto &record : found.value().records) {
-        if (record.kind != MemoryKind::Episode && record.kind != MemoryKind::RecoveryLesson) {
-            continue;
+    std::uint64_t remaining_tokens = limits.retrieval_token_budget;
+    bool degraded = false;
+    bool deadline_exceeded = false;
+    const auto append = [&](const Result<MemoryQueryResult> &found, MemoryKind kind,
+                            const MemoryScope &expected_scope) {
+        if (!found) {
+            degraded = true;
+            return;
         }
-        WorkflowRetrievedLesson lesson;
-        lesson.kind = record.kind;
-        lesson.statement = record.statement.substr(0, limits.max_document_bytes);
-        lesson.confidence = record.confidence;
-        lessons.push_back(std::move(lesson));
-        if (lessons.size() >= limits.max_retrieval_results) {
-            break;
+        deadline_exceeded = found.value().quality.deadline_exceeded;
+        degraded = degraded || deadline_exceeded || found.value().quality.degraded;
+        for (const auto &record : found.value().records) {
+            if (lessons.size() == limits.max_retrieval_results)
+                break;
+            if (record.kind != kind || record.scope != expected_scope ||
+                record.status != MemoryStatus::Active)
+                continue;
+            if (kind == MemoryKind::RecoveryLesson &&
+                record.statement.size() > limits.max_document_bytes)
+                continue;
+            const auto statement =
+                std::string_view(record.statement).substr(0, limits.max_document_bytes);
+            const auto tokens = memory_statement_token_estimate(statement);
+            if (tokens > remaining_tokens)
+                continue;
+            lessons.push_back({kind, std::string(statement), record.confidence});
+            remaining_tokens -= tokens;
         }
+    };
+
+    const auto step = signature->step_id ? StepId::parse(*signature->step_id) : std::nullopt;
+    const RecoveryLessonKey key{workflow, digest, step, signature->step_kind,
+                                signature->reason_code};
+    if ((!signature->step_id || step) && key.validate()) {
+        MemoryQuery exact;
+        exact.scopes = {skill_scope};
+        exact.kinds = std::vector{MemoryKind::RecoveryLesson};
+        exact.recovery_lesson_key = key;
+        exact.deadline = remaining_time();
+        exact.max_results = limits.max_retrieval_results;
+        exact.token_budget = remaining_tokens;
+        if (exact.deadline.count() > 0)
+            append(query_verified_recovery_lessons(*memory, exact), MemoryKind::RecoveryLesson,
+                   skill_scope);
+    } else {
+        degraded = true;
     }
+    if (!still_waiting())
+        return;
+
+    auto &episode_query = episodes.value();
+    episode_query.kinds = std::vector{MemoryKind::Episode};
+    episode_query.max_results = limits.max_retrieval_results - lessons.size();
+    episode_query.token_budget = remaining_tokens;
+    episode_query.deadline = remaining_time();
+    if (!deadline_exceeded && episode_query.max_results > 0 &&
+        remaining_tokens >= memory_statement_token_estimate({}) &&
+        episode_query.deadline.count() > 0)
+        append(memory->query(episode_query), MemoryKind::Episode, episode_scope);
+
+    if (!carrier_is_recovering())
+        return;
     std::lock_guard lock(mutex_);
-    run.retrieved_lessons = std::move(lessons);
+    if (same_binding_and_run()) {
+        if (degraded)
+            ++retrieval_failures_;
+        run.retrieved_lessons_revision = revision;
+        run.retrieved_lessons_epoch = run_epoch;
+        run.retrieved_lessons = std::move(lessons);
+    }
 }
 
 void WorkflowRuntime::emit_episode_recorded(const RunRecord &run, const Sha256Digest &digest,
@@ -555,6 +703,9 @@ WorkflowRuntime::record_recovery_lesson(const WorkflowRunId &run_id) {
         if (shut_down_) {
             return workflow_error(ErrorCode::InvalidState, "workflow runtime is shutting down");
         }
+        if (run.learning_environment_revision != learning_environment_revision_)
+            return workflow_error(ErrorCode::InvalidState,
+                                  "run skill learning environment changed");
         const auto replayed = recorded_lessons_.find(run_id);
         if (replayed != recorded_lessons_.end()) {
             return replayed->second;
@@ -583,7 +734,7 @@ WorkflowRuntime::record_recovery_lesson(const WorkflowRunId &run_id) {
                                   "run settlement event is missing as provenance");
         }
         memory = learning_memory_;
-        scope = learning_scope_;
+        scope = skill_learning_scope_locked();
         limits = learning_limits_;
         signature = *run.last_failure_signature;
         view = run.view;
@@ -947,6 +1098,14 @@ Result<WorkflowRunView> WorkflowRuntime::create_run_locked(const WorkflowDefinit
                 accepting_);
         }
         ++active_runs_;
+        record->learning_environment_revision = learning_environment_revision_;
+        if (skill_depth != 0 && t_skill_dispatch_.owner) {
+            if (t_skill_dispatch_.owner == this)
+                record->learning_environment_revision = t_skill_dispatch_.environment_revision;
+            else if (learning_environment_revision_ != 0 ||
+                     t_skill_dispatch_.environment_revision != 0)
+                record->learning_environment_revision.reset();
+        }
         view = record->view;
         runs_.emplace(view.run_id, std::move(record));
     }
@@ -1143,9 +1302,8 @@ std::optional<EventId> WorkflowRuntime::append_event(TaskId task, EventPayload p
     append.event_id = EventId::generate();
     append.runtime_id = runtime_id_;
     append.session_id = session_;
-    // TaskId is trivially copyable; moving it has no effect (clang-tidy
-    // performance-move-const-arg).
-    append.task_id = task;
+    if (!task.is_nil())
+        append.task_id = task;
     append.payload = std::move(payload);
     if (!events_->append(append).has_value()) {
         ++event_emit_failures_;
@@ -1824,6 +1982,7 @@ std::optional<Error> WorkflowRuntime::enter_waiting_agent(RunRecord &run,
         if (recovered_epoch.has_value()) {
             run.task_epoch = *recovered_epoch;
         }
+        run.retrieved_lessons.clear();
         run.safe_summary = bounded_summary("waiting for agent: " + reason);
     }
     return std::nullopt;
@@ -1904,7 +2063,8 @@ bool WorkflowRuntime::step_tool_has_side_effects(const RunRecord &run, std::size
 
 Result<ToolExecutionRecord> WorkflowRuntime::dispatch_tool_invocation(
     RunRecord &run, const ExposedToolSpec &tool, const JsonValue &input, const std::string &call_id,
-    const OperationContext &parent, const DriveFlags &flags, bool &cancelled) {
+    const OperationContext &parent, const DriveFlags &flags, bool &cancelled,
+    std::function<Result<void>(const OperationContext &)> preflight) {
     ToolProposal proposal;
     proposal.provider_call_id = ProviderToolCallId{call_id};
     proposal.tool_id = tool.tool_id;
@@ -1918,24 +2078,31 @@ Result<ToolExecutionRecord> WorkflowRuntime::dispatch_tool_invocation(
     OperationContext context = parent;
     context.task_epoch = run.task_epoch;
     context.started_at = Timestamp::now();
-    context.deadline = std::chrono::steady_clock::now() + config_.step_deadline;
-    context.cancellation_requested = [&flags] {
-        return flags.withdrawn.load(std::memory_order_relaxed);
+    const auto step_deadline = context.started_at.monotonic + config_.step_deadline;
+    context.deadline = std::min(parent.deadline.value_or(step_deadline), step_deadline);
+    context.cancellation_requested = [&flags, probe = parent.cancellation_requested] {
+        return flags.withdrawn.load(std::memory_order_relaxed) || (probe && probe());
     };
 
     auto tools = tools_;
     std::future<Result<ToolExecutionRecord>> future;
     try {
-        future = executor_.submit_auto([tools, proposal, context, depth = run.skill_depth] {
-            // TR2 (DEC-040 §18.3): publish the dispatching run's Skill depth
-            // to the handler thread; the guard restores 0 no matter how the
-            // handler exits, so no pooled worker keeps a stale depth.
-            struct DepthGuard {
-                ~DepthGuard() { t_skill_dispatch_depth_ = 0; }
-            } guard;
-            t_skill_dispatch_depth_ = depth;
-            return tools->execute(proposal, context);
-        });
+        future = executor_.submit_auto(
+            [tools, proposal, context,
+             dispatch =
+                 SkillDispatchContext{this, run.learning_environment_revision, run.skill_depth},
+             preflight = std::move(preflight)]() -> Result<ToolExecutionRecord> {
+                if (preflight) {
+                    if (auto checked = preflight(context); !checked)
+                        return checked.error();
+                }
+                struct DispatchGuard {
+                    SkillDispatchContext previous;
+                    ~DispatchGuard() { t_skill_dispatch_ = previous; }
+                } guard{t_skill_dispatch_};
+                t_skill_dispatch_ = dispatch;
+                return tools->execute(proposal, context);
+            });
     } catch (const std::exception &exception) {
         return workflow_error(ErrorCode::ResourceExhausted, exception.what(), true);
     }
@@ -2028,23 +2195,23 @@ Result<void> WorkflowRuntime::dispatch_step(RunRecord &run, const WorkflowStep &
     }
 }
 
-JsonValue WorkflowRuntime::evaluation_context(const RunRecord &run) const {
+JsonValue WorkflowRuntime::evaluation_context(const RunRecord &run,
+                                              const ScreenStateSnapshot *known) const {
     JsonValue context;
     ScreenStateProvider provider;
     {
         std::lock_guard lock(mutex_);
         context = run.predicate_context;
-        provider = screen_state_provider_;
+        if (!known)
+            provider = screen_state_provider_;
     }
     // The provider is a host callback: never invoked under the runtime mutex
     // (DEC-027 §3); a missing or empty reading injects nothing, so every
     // screen_state predicate stays NotEvaluable (fail closed).
-    if (provider) {
-        const auto snapshot = provider();
-        if (snapshot.has_value() && !snapshot.value().state_id.empty()) {
-            context.set("screen_state:" + snapshot.value().state_id, true);
-            context.set("screen_state:current", snapshot.value().state_id);
-        }
+    const auto snapshot = known ? std::optional{*known} : (provider ? provider() : std::nullopt);
+    if (snapshot && !snapshot->state_id.empty()) {
+        context.set("screen_state:" + snapshot->state_id, true);
+        context.set("screen_state:current", snapshot->state_id);
     }
     return context;
 }
@@ -2085,11 +2252,11 @@ void WorkflowRuntime::emit_navigation_observed(const RunRecord &run, const Workf
 
 void WorkflowRuntime::note_navigation_outcome(RunRecord &run, const WorkflowStep &step,
                                               const AppModelTransition &transition, bool success,
-                                              std::uint64_t now_ms) {
+                                              std::uint64_t now_ms, std::uint64_t revision) {
     std::optional<AppModelTransition> updated;
     {
         std::lock_guard lock(mutex_);
-        if (!app_model_.has_value()) {
+        if (!app_model_ || navigation_revision_ != revision) {
             return;
         }
         const auto found = std::find_if(
@@ -2105,6 +2272,92 @@ void WorkflowRuntime::note_navigation_outcome(RunRecord &run, const WorkflowStep
     emit_navigation_observed(run, step, *updated, success);
 }
 
+Result<void> WorkflowRuntime::check_navigation_authority(std::uint64_t revision,
+                                                         const NavigationWorldFacts *binding,
+                                                         const OperationContext &context,
+                                                         std::optional<std::uint64_t> epoch) const {
+    if (context.cancelled())
+        return workflow_error(ErrorCode::Cancelled, "navigation operation cancelled");
+    if (context.expired(Timestamp::now()))
+        return workflow_error(ErrorCode::DeadlineExceeded, "navigation deadline exceeded");
+    if (binding) {
+        try {
+            if (!binding->authorized(context))
+                return make_runtime_error(WorkflowRuntimeError::NavigateAuthorizationLost,
+                                          "navigation world fact authorization is unavailable");
+        } catch (...) {
+            return make_runtime_error(WorkflowRuntimeError::NavigateAuthorizationLost,
+                                      "navigation authorization check failed");
+        }
+        const auto session = runtime_.session_snapshot(context.session);
+        if (!session || (!session.value().principal.tenant_id.is_nil() &&
+                         session.value().principal.tenant_id != binding->tenant))
+            return make_runtime_error(WorkflowRuntimeError::NavigateAuthorizationLost,
+                                      "navigation world fact tenant is unavailable");
+        if (epoch && session.value().environment_epoch != *epoch)
+            return make_runtime_error(WorkflowRuntimeError::NavigateContextChanged,
+                                      "navigation environment changed; re-observation required");
+    }
+    if (context.cancelled())
+        return workflow_error(ErrorCode::Cancelled, "navigation operation cancelled");
+    if (context.expired(Timestamp::now()))
+        return workflow_error(ErrorCode::DeadlineExceeded, "navigation deadline exceeded");
+    const auto task = runtime_.task_snapshot(context.task);
+    if (!task || task.value().epoch != context.task_epoch || task_withdrawn(task.value().state))
+        return workflow_error(ErrorCode::Cancelled, "navigation carrier withdrew");
+    std::lock_guard lock(mutex_);
+    if (navigation_revision_ != revision)
+        return make_runtime_error(WorkflowRuntimeError::NavigateContextChanged,
+                                  "navigation context changed; re-observation required");
+    return {};
+}
+
+Result<ScreenStateSnapshot>
+WorkflowRuntime::observe_navigation_screen(const NavigationWorldFacts &binding,
+                                           const OperationContext &parent, std::uint64_t revision,
+                                           std::uint64_t epoch) {
+    OperationContext context = parent;
+    context.operation = OperationId::generate();
+    context.started_at = Timestamp::now();
+    const auto deadline = context.started_at.monotonic + config_.step_deadline;
+    context.deadline = std::min(context.deadline.value_or(deadline), deadline);
+    std::future<Result<ScreenStateSnapshot>> result;
+    try {
+        result = executor_.submit_auto([this, environment = environment_, &binding, context,
+                                        revision, epoch]() -> Result<ScreenStateSnapshot> {
+            if (auto checked = check_navigation_authority(revision, &binding, context, epoch);
+                !checked)
+                return checked.error();
+            auto observed = environment->observe(binding.observation_request, context);
+            if (!observed)
+                return observed.error();
+            if (observed.value().id.is_nil() || observed.value().session_id != context.session ||
+                observed.value().aggregate_span.normalized_end.monotonic <
+                    context.started_at.monotonic)
+                return make_runtime_error(
+                    WorkflowRuntimeError::NavigateNoScreenState,
+                    "navigation observation is outside the current session snapshot");
+            if (auto checked = check_navigation_authority(revision, &binding, context, epoch);
+                !checked)
+                return checked.error();
+            return binding.recognize(observed.value(), context);
+        });
+    } catch (...) {
+        return workflow_error(ErrorCode::ResourceExhausted,
+                              "navigation observation submission failed", true);
+    }
+    try {
+        auto screen = result.get();
+        if (!screen)
+            return screen.error();
+        if (auto checked = check_navigation_authority(revision, &binding, context, epoch); !checked)
+            return checked.error();
+        return screen;
+    } catch (...) {
+        return workflow_error(ErrorCode::Internal, "navigation observation or recognition failed");
+    }
+}
+
 std::optional<Error>
 WorkflowRuntime::execute_navigate_step(RunRecord &run, const WorkflowStep &step, std::size_t index,
                                        const OperationContext &parent, const DriveFlags &flags,
@@ -2112,11 +2365,17 @@ WorkflowRuntime::execute_navigate_step(RunRecord &run, const WorkflowStep &step,
     JsonValue arguments;
     ScreenStateProvider provider;
     std::optional<AppModel> model;
+    std::shared_ptr<const NavigationWorldFacts> world;
+    Sha256Digest installed_digest;
+    std::uint64_t revision = 0;
     {
         std::lock_guard lock(mutex_);
         arguments = run.resolved_arguments[index];
         provider = screen_state_provider_;
         model = app_model_;
+        world = navigation_world_facts_;
+        installed_digest = app_model_installed_digest_;
+        revision = navigation_revision_;
     }
     const auto *target_member = arguments.is_object() ? arguments.find("target") : nullptr;
     if (target_member == nullptr || !target_member->is_string() ||
@@ -2140,8 +2399,87 @@ WorkflowRuntime::execute_navigate_step(RunRecord &run, const WorkflowStep &step,
         return std::nullopt;
     }
 
-    // 1. Screen read (DEC-028 §3): no current reading -> fail closed.
-    const auto snapshot = provider();
+    // 1. A memory result can corroborate a current host reading. Missing or
+    // unusable evidence triggers one explicit fresh observation.
+    OperationContext navigation = parent;
+    navigation.session = session_;
+    navigation.task = run.task;
+    navigation.task_epoch = run.task_epoch;
+    navigation.step = step.id;
+    navigation.cancellation_requested = [&flags, probe = parent.cancellation_requested] {
+        return flags.withdrawn.load(std::memory_order_relaxed) || (probe && probe());
+    };
+    const auto deadline = std::chrono::steady_clock::now() + config_.step_deadline;
+    if (world)
+        navigation.deadline = std::min(parent.deadline.value_or(deadline), deadline);
+    const auto stop = [&cancelled](const Error &error) -> std::optional<Error> {
+        if (error.code == ErrorCode::Cancelled) {
+            cancelled = true;
+            return std::nullopt;
+        }
+        return error;
+    };
+    std::optional<ScreenStateSnapshot> snapshot;
+    std::optional<std::chrono::system_clock::time_point> memory_valid_until;
+    std::optional<std::uint64_t> world_epoch;
+    if (world) {
+        if (model->app_id != world->app_id)
+            return make_runtime_error(WorkflowRuntimeError::NavigateContextChanged,
+                                      "navigation world fact app binding changed");
+        const auto session = runtime_.session_snapshot(session_);
+        if (!session)
+            return session.error();
+        world_epoch = session.value().environment_epoch;
+        if (auto checked =
+                check_navigation_authority(revision, world.get(), navigation, world_epoch);
+            !checked)
+            return stop(checked.error());
+        const auto scope = world_application_model_scope(world->tenant, world->environment,
+                                                         world->application, installed_digest);
+        if (!scope)
+            return scope.error();
+        const WorldFactQuery query{scope.value(), world->screen_state, {}, {}};
+        try {
+            auto looked_up = world->lookup(query, navigation);
+            if (!looked_up)
+                return stop(looked_up.error());
+            if (auto checked =
+                    check_navigation_authority(revision, world.get(), navigation, world_epoch);
+                !checked)
+                return stop(checked.error());
+            const auto &fact = looked_up.value().record;
+            const auto now = std::chrono::system_clock::now();
+            if (looked_up.value().state == WorldFactState::Current && fact && fact->validate() &&
+                fact->scope == query.scope && fact->world_property == query.property &&
+                fact->validity.valid_from <= now && fact->recorded_at <= now &&
+                fact->validity.valid_until && *fact->validity.valid_until > now) {
+                auto candidate = provider();
+                const auto from_ms = std::chrono::ceil<std::chrono::milliseconds>(
+                                         fact->validity.valid_from.time_since_epoch())
+                                         .count();
+                if (candidate && candidate->state_id == fact->statement &&
+                    candidate->observed_at_ms >= static_cast<std::uint64_t>(from_ms) &&
+                    candidate->observed_at_ms <= now_millis()) {
+                    snapshot = std::move(candidate);
+                    memory_valid_until = fact->validity.valid_until;
+                }
+            }
+        } catch (...) {
+            return workflow_error(ErrorCode::Internal,
+                                  "navigation world fact lookup or corroboration failed");
+        }
+        if (!snapshot) {
+            auto fresh = observe_navigation_screen(*world, navigation, revision, *world_epoch);
+            if (!fresh)
+                return stop(fresh.error());
+            snapshot = std::move(fresh).value();
+        }
+    } else {
+        snapshot = provider();
+    }
+    if (auto checked = check_navigation_authority(revision, world.get(), navigation, world_epoch);
+        !checked)
+        return stop(checked.error());
     if (!snapshot.has_value() || snapshot.value().state_id.empty()) {
         return make_runtime_error(WorkflowRuntimeError::NavigateNoScreenState,
                                   "no current screen state reading");
@@ -2161,13 +2499,17 @@ WorkflowRuntime::execute_navigate_step(RunRecord &run, const WorkflowStep &step,
     options.allow_agent_edges = false;
     options.max_edge_evaluations = config_.nav_max_edge_evaluations;
     options.max_path_edges = config_.nav_max_path_edges;
-    auto plan = plan_navigation(model.value(), snapshot.value().state_id, target,
-                                config_.nav_cost_profile, evaluation_context(run), options);
+    auto plan =
+        plan_navigation(model.value(), snapshot.value().state_id, target, config_.nav_cost_profile,
+                        evaluation_context(run, world ? &*snapshot : nullptr), options);
     if (!plan.has_value()) {
         return make_runtime_error(WorkflowRuntimeError::NavigatePlanFailed,
                                   plan.error().safe_message);
     }
     emit_navigation_planned(run, step, plan.value());
+    if (auto checked = check_navigation_authority(revision, world.get(), navigation, world_epoch);
+        !checked)
+        return stop(checked.error());
     record.safe_summary =
         "navigation planned: " + std::to_string(plan.value().transition_ids.size()) +
         " edge(s) to '" + target + "'";
@@ -2177,8 +2519,8 @@ WorkflowRuntime::execute_navigate_step(RunRecord &run, const WorkflowStep &step,
         // merged context; unevaluable ones are disclosed, never claimed
         // (RULE-10). No dispatch, no write-back, no Observed events.
         if (step.verification.has_value()) {
-            const auto verdict =
-                evaluate_workflow_predicate(*step.verification, evaluation_context(run));
+            const auto verdict = evaluate_workflow_predicate(
+                *step.verification, evaluation_context(run, world ? &*snapshot : nullptr));
             record.verification = verification_name(verdict);
             if (verdict == WorkflowPredicateResult::NotSatisfied) {
                 return make_runtime_error(WorkflowRuntimeError::VerifyFailed,
@@ -2211,24 +2553,11 @@ WorkflowRuntime::execute_navigate_step(RunRecord &run, const WorkflowStep &step,
             return make_runtime_error(WorkflowRuntimeError::StepBudgetExceeded,
                                       "run step budget exhausted");
         }
-        // Resolve the edge against the live projection: a reinstall between
-        // planning and execution must not dispatch a stale action.
-        std::optional<AppModelTransition> edge;
-        {
-            std::lock_guard lock(mutex_);
-            if (app_model_.has_value()) {
-                const auto found = std::find_if(
-                    app_model_->transitions.begin(), app_model_->transitions.end(),
-                    [&](const AppModelTransition &candidate) { return candidate.id == edge_id; });
-                if (found != app_model_->transitions.end()) {
-                    edge = *found;
-                }
-            }
-        }
-        if (!edge.has_value()) {
+        const auto edge = std::ranges::find(model->transitions, edge_id, &AppModelTransition::id);
+        if (edge == model->transitions.end()) {
             std::string detail = "planned edge '";
             detail += edge_id;
-            detail += "' is no longer present in the app model";
+            detail += "' is not present in the planned app model";
             return make_runtime_error(WorkflowRuntimeError::NavigatePlanFailed, detail);
         }
         const auto *tool_member = edge->action.find("tool");
@@ -2268,23 +2597,51 @@ WorkflowRuntime::execute_navigate_step(RunRecord &run, const WorkflowStep &step,
         call_id += attempt_tag;
         call_id += ':';
         call_id += edge_id;
-        OperationContext context = parent;
-        context.step = step.id;
-        auto execution =
-            dispatch_tool_invocation(run, *tool, input, call_id, context, flags, cancelled);
+        bool admitted = false;
+        auto execution = dispatch_tool_invocation(
+            run, *tool, input, call_id, navigation, flags, cancelled,
+            [this, revision, world, memory_valid_until, world_epoch,
+             &admitted](const OperationContext &context) -> Result<void> {
+                if (auto checked =
+                        check_navigation_authority(revision, world.get(), context, world_epoch);
+                    !checked)
+                    return checked.error();
+                if (memory_valid_until && *memory_valid_until <= std::chrono::system_clock::now())
+                    return make_runtime_error(WorkflowRuntimeError::NavigateContextChanged,
+                                              "navigation fact expired before dispatch");
+                admitted = true;
+                return {};
+            });
         if (cancelled) {
             return std::nullopt;
         }
         if (!execution.has_value()) {
-            note_navigation_outcome(run, step, *edge, false, now_millis());
+            if (admitted)
+                note_navigation_outcome(run, step, *edge, false, now_millis(), revision);
             return execution.error();
         }
         last_edge_result = execution.value().result;
         // Arrival verification: one fresh read; the observed state must be
         // the edge target (W-02; navigate-arrival-unverified otherwise).
-        const auto arrival = provider();
+        if (auto checked =
+                check_navigation_authority(revision, world.get(), navigation, world_epoch);
+            !checked)
+            return stop(checked.error());
+        std::optional<ScreenStateSnapshot> arrival;
+        if (world) {
+            auto fresh = observe_navigation_screen(*world, navigation, revision, *world_epoch);
+            if (!fresh)
+                return stop(fresh.error());
+            arrival = std::move(fresh).value();
+        } else {
+            arrival = provider();
+        }
+        if (auto checked =
+                check_navigation_authority(revision, world.get(), navigation, world_epoch);
+            !checked)
+            return stop(checked.error());
         const bool arrived = arrival.has_value() && arrival.value().state_id == edge->to_state;
-        note_navigation_outcome(run, step, *edge, arrived, now_millis());
+        note_navigation_outcome(run, step, *edge, arrived, now_millis(), revision);
         if (!arrived) {
             std::string detail = "edge '";
             detail += edge_id;
@@ -2293,6 +2650,8 @@ WorkflowRuntime::execute_navigate_step(RunRecord &run, const WorkflowStep &step,
             detail += "'";
             return make_runtime_error(WorkflowRuntimeError::NavigateArrivalUnverified, detail);
         }
+        snapshot = std::move(arrival);
+        memory_valid_until.reset();
     }
     {
         std::lock_guard lock(mutex_);
@@ -2307,7 +2666,8 @@ WorkflowRuntime::execute_navigate_step(RunRecord &run, const WorkflowStep &step,
         record.verification = "none";
         return std::nullopt;
     }
-    const auto verdict = evaluate_workflow_predicate(*step.verification, evaluation_context(run));
+    const auto verdict = evaluate_workflow_predicate(
+        *step.verification, evaluation_context(run, world ? &*snapshot : nullptr));
     record.verification = verification_name(verdict);
     switch (verdict) {
     case WorkflowPredicateResult::Satisfied:
@@ -2675,6 +3035,53 @@ Result<WorkflowRunView> WorkflowRuntime::run_snapshot(const WorkflowRunId &run_i
         return workflow_error(ErrorCode::NotFound, "workflow run was not found");
     }
     return found->second->view;
+}
+
+void WorkflowRuntime::remember_skill_completion(const WorkflowRunId &run, std::string_view skill,
+                                                const Hash &descriptor,
+                                                std::uint64_t revision) noexcept try {
+    std::shared_ptr<IEventStore> events;
+    MemoryScope scope;
+    TaskId task;
+    EventId settled;
+    {
+        std::lock_guard lock(mutex_);
+        if (shut_down_ || !learning_memory_ || revision != learning_revision_)
+            return;
+        const auto found = runs_.find(run);
+        if (found == runs_.end() ||
+            found->second->learning_environment_revision != learning_environment_revision_ ||
+            found->second->view.state != WorkflowRunState::Completed ||
+            found->second->view.policy == WorkflowPolicy::DryRun || !found->second->settled_event)
+            return;
+        const auto &record = found->second;
+        record->completed_skill_descriptor = descriptor;
+        record->completed_skill_learning_revision = revision;
+        if (!config_.durable_skill_hint_sources || !events_)
+            return;
+        events = events_;
+        scope = skill_learning_scope_locked();
+        task = record->task;
+        settled = *record->settled_event;
+    }
+    persist_skill_hint_source(*events, task, run, skill, descriptor, scope, settled);
+} catch (...) {
+    ++event_emit_failures_;
+}
+
+Result<EventId> WorkflowRuntime::skill_hint_evidence(const WorkflowRunId &run,
+                                                     const Hash &descriptor,
+                                                     std::uint64_t revision) const {
+    std::lock_guard lock(mutex_);
+    if (shut_down_ || revision != learning_revision_)
+        return workflow_error(ErrorCode::InvalidState, "skill hint learning context changed");
+    const auto found = runs_.find(run);
+    if (found == runs_.end() || found->second->completed_skill_descriptor != descriptor ||
+        found->second->completed_skill_learning_revision != revision ||
+        !found->second->settled_event)
+        return workflow_error(ErrorCode::InvalidState,
+                              "skill hint requires a completed skill call");
+    return *found->second->settled_event;
 }
 
 Result<WorkflowPatchOutcome>
@@ -3358,7 +3765,9 @@ WorkflowRuntime::agent_continuation(const WorkflowRunId &run_id) const {
     continuation.step_history = run.settled;
     continuation.failure_reason = run.failure_reason;
     continuation.pending_decision = run.view.pending_decision;
-    continuation.relevant_lessons = run.retrieved_lessons;
+    if (!shut_down_ && run.retrieved_lessons_revision == learning_revision_ &&
+        run.retrieved_lessons_epoch == run.view.run_epoch)
+        continuation.relevant_lessons = run.retrieved_lessons;
     continuation.carrier_task_id = run.task;
     continuation.carrier_task_epoch = run.task_epoch;
     continuation.run_epoch = run.view.run_epoch;

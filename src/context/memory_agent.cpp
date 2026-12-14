@@ -1,4 +1,8 @@
+#include "../support/memory_session_scope.hpp"
+
 #include "memory_agent_support.hpp"
+
+#include <mira/context_retrieval.hpp>
 
 #include <algorithm>
 
@@ -15,10 +19,13 @@ bool owns_scope(const MemoryWorkBinding &binding, const MemoryScope &scope) {
 } // namespace
 
 std::string memory_agent_support::scope_key(const MemoryScope &scope) {
+    return memory_erasure_scope_digest(scope).to_string();
+}
+
+Sha256Digest memory_erasure_scope_digest(const MemoryScope &scope) {
     return canonical_json_digest(JsonValue::Object{{"kind", memory_scope_kind_name(scope.kind)},
                                                    {"subject", scope.subject_id},
-                                                   {"tenant", scope.tenant_id.value_or("")}})
-        .to_string();
+                                                   {"tenant", scope.tenant_id.value_or("")}});
 }
 
 MemoryScope memory_user_scope(const PrincipalContext &principal) {
@@ -29,11 +36,7 @@ MemoryScope memory_user_scope(const PrincipalContext &principal) {
             principal.tenant_id.to_string()};
 }
 MemoryScope memory_session_scope(const PrincipalContext &principal, SessionId session) {
-    return {MemoryScopeKind::Session,
-            digest_string("mira.memory.session.v1/" + principal.tenant_id.to_string() + "/" +
-                          session.to_string())
-                .to_string(),
-            principal.tenant_id.to_string()};
+    return memory_scope_detail::session_scope(principal.tenant_id, session);
 }
 MemoryScope memory_application_scope(const PrincipalContext &principal,
                                      std::string_view application_id) {
@@ -60,6 +63,24 @@ Result<void> MemoryAgentService::State::validate() const {
         config.preference_proposal_ttl > std::chrono::hours(24 * 30) ||
         !config.consolidation.validate())
         return error(ErrorCode::InvalidArgument, "invalid memory agent configuration");
+    std::set<MemoryKind> kinds;
+    std::size_t remaining_records = config.max_records;
+    std::size_t remaining_bytes = config.max_result_bytes;
+    for (const auto &group : config.recall_groups) {
+        if (group.kinds.empty() || group.max_records == 0 ||
+            group.max_records > remaining_records || group.max_bytes < 64 ||
+            group.max_bytes > remaining_bytes)
+            return error(ErrorCode::InvalidArgument, "invalid memory recall group limits");
+        if (group.current_user_preferences &&
+            (group.kinds.size() != 1 || group.kinds.front() != MemoryKind::Preference))
+            return error(ErrorCode::InvalidArgument, "current user recall requires preferences");
+        for (const auto kind : group.kinds) {
+            if (memory_kind_policy(kind).kind != kind || !kinds.insert(kind).second)
+                return error(ErrorCode::InvalidArgument, "invalid or repeated recall group kind");
+        }
+        remaining_records -= group.max_records;
+        remaining_bytes -= group.max_bytes;
+    }
     return {};
 }
 
@@ -80,7 +101,14 @@ Result<void> MemoryAgentService::initialize() {
         return error(ErrorCode::InvalidState, "memory agent is closing");
     if (s.initialized)
         return {};
+    s.blocked_scopes.clear();
+    s.record_forgets.clear();
+    s.record_forget_holds.clear();
+    s.scope_forgets.clear();
+    s.projections.clear();
+    s.preference_entries.clear();
     EventQuery query{memory_agent_support::control_partition(), std::nullopt, 256};
+    std::set<std::string> conversation_erasure;
     do {
         auto page = s.events->read(query);
         if (!page)
@@ -91,6 +119,16 @@ Result<void> MemoryAgentService::initialize() {
             if (!preference)
                 return preference.error();
             if (preference.value())
+                continue;
+            auto forgotten = s.restore_record_forget(event);
+            if (!forgotten)
+                return forgotten.error();
+            if (forgotten.value())
+                continue;
+            auto forgotten_scope = s.restore_scope_forget(event);
+            if (!forgotten_scope)
+                return forgotten_scope.error();
+            if (forgotten_scope.value())
                 continue;
             if (event.payload.type == "mira.memory-agent.projection-stored.v1") {
                 auto payload = parse_json(event.payload.data);
@@ -107,6 +145,13 @@ Result<void> MemoryAgentService::initialize() {
             const auto *key = payload ? payload.value().find("scope_digest") : nullptr;
             if (!key || !key->is_string() || !digest_from_hex(*key->as_string()))
                 return error(ErrorCode::DataLoss, "memory erasure barrier is malformed");
+            if (s.config.conversation_index) {
+                const auto *kind = payload.value().find("scope_kind");
+                if (kind && (!kind->is_string() || !memory_scope_kind_from(*kind->as_string())))
+                    return error(ErrorCode::DataLoss, "memory erasure scope kind is malformed");
+                if (!kind || *kind->as_string() == "session")
+                    conversation_erasure.insert(*key->as_string());
+            }
             s.blocked_scopes.insert(*key->as_string());
             if (auto erased = s.erase_projections(*key->as_string()); !erased)
                 return erased;
@@ -121,6 +166,17 @@ Result<void> MemoryAgentService::initialize() {
         if (page.value().events.empty())
             return error(ErrorCode::DataLoss, "memory erasure barrier scan made no progress");
     } while (true);
+    if (s.config.conversation_index) {
+        for (const auto &[id, entry] : s.scope_forgets) {
+            (void)id;
+            if (entry.session)
+                conversation_erasure.insert(entry.scope);
+        }
+    }
+    for (const auto &scope : conversation_erasure)
+        if (auto erased = s.config.conversation_index->erase_scope(*digest_from_hex(scope));
+            !erased)
+            return erased;
     for (const auto &scope : s.blocked_scopes) {
         if (auto erased = s.erase_projections(scope); !erased)
             return erased;
@@ -154,6 +210,15 @@ Result<void> MemoryAgentService::set_recall_embedder(std::shared_ptr<IEmbeddingP
 }
 
 Result<void> MemoryAgentService::bind(MemoryWorkBinding binding) {
+    return bind_work(std::move(binding), {});
+}
+
+bool MemoryAgentService::can_recover_settled_record(const IEventStore &source) const noexcept {
+    return state_->config.durable_record_pages && state_->events.get() == &source;
+}
+
+Result<void> MemoryAgentService::bind_work(MemoryWorkBinding binding,
+                                           std::optional<SessionSequence> record_through) {
     auto &s = *state_;
     if (auto valid = s.validate_binding(binding); !valid)
         return valid;
@@ -170,6 +235,8 @@ Result<void> MemoryAgentService::bind(MemoryWorkBinding binding) {
         return error(ErrorCode::ResourceExhausted, "memory work capacity exceeded");
     State::Work work;
     work.binding = std::move(binding);
+    work.active = !record_through;
+    work.record_through = record_through;
     s.works.emplace(work.binding.work.task_id, std::move(work));
     return {};
 }
@@ -177,6 +244,7 @@ Result<void> MemoryAgentService::bind(MemoryWorkBinding binding) {
 void MemoryAgentService::State::invalidate(Work &work) {
     ++work.revision;
     work.candidates.clear();
+    work.memory_candidates.clear();
     work.prefix.clear();
     work.compacted.clear();
     work.captured.clear();
@@ -202,7 +270,10 @@ Result<void> MemoryAgentService::revise(TaskId task, std::uint64_t epoch,
     return {};
 }
 
-Result<void> MemoryAgentService::retire(TaskId task) {
+Result<void> MemoryAgentService::retire(TaskId task) { return retire_at(task, {}); }
+
+Result<void> MemoryAgentService::retire_at(TaskId task,
+                                           std::optional<SessionSequence> record_through) {
     auto &s = *state_;
     const std::lock_guard serialize(s.commit_mutex);
     const std::lock_guard lock(s.mutex);
@@ -211,6 +282,8 @@ Result<void> MemoryAgentService::retire(TaskId task) {
         return error(ErrorCode::NotFound, "memory work is not bound");
     s.invalidate(found->second);
     found->second.active = false;
+    if (record_through)
+        found->second.record_through = record_through;
     return {};
 }
 Result<void> MemoryAgentService::revoke(TaskId task) {
@@ -244,6 +317,13 @@ Result<void> MemoryAgentService::release_work(TaskId task) {
 Result<void> MemoryAgentService::invalidate_scope(const MemoryScope &scope) {
     auto &s = *state_;
     const std::lock_guard serialize(s.commit_mutex);
+    const auto key = memory_agent_support::scope_key(scope);
+    if (s.scope_forget_owns(key))
+        return make_memory_error(MemoryDomainCode::ErasurePending,
+                                 "scope is owned by a durable forget operation");
+    if (s.record_forget_holds.contains(key))
+        return make_memory_error(MemoryDomainCode::ErasurePending,
+                                 "scope has a pending record forget");
     if (auto invalidated = s.invalidate_preference_proposals(scope); !invalidated)
         return invalidated;
     const std::lock_guard lock(s.mutex);
@@ -267,29 +347,32 @@ Result<ErasureResult> MemoryAgentService::erase_scope(const MemoryScope &scope) 
             }))
             return error(ErrorCode::PermissionDenied, "erasure scope has no host binding");
         const auto key = memory_agent_support::scope_key(scope);
-        if (!s.blocked_scopes.contains(key) && s.blocked_scopes.size() >= s.config.max_works * 16)
-            return error(ErrorCode::ResourceExhausted, "memory erasure barrier capacity exceeded");
-        s.blocked_scopes.insert(key);
-        for (auto &[id, work] : s.works) {
-            (void)id;
-            if (owns_scope(work.binding, scope)) {
-                s.invalidate(work);
-                work.revoked = true;
-            }
-        }
+        if (s.record_forget_holds.contains(key))
+            return make_memory_error(MemoryDomainCode::ErasurePending,
+                                     "scope has a pending record forget");
+        if (s.scope_forget_owns(key))
+            return make_memory_error(MemoryDomainCode::ErasurePending,
+                                     "scope is owned by a durable forget operation");
     }
+    if (auto blocked = s.block_scope(scope); !blocked)
+        return blocked.error();
     AppendRequest barrier;
     barrier.event_id = EventId::generate();
     barrier.runtime_id = s.runtime;
     barrier.session_id = memory_agent_support::control_partition();
     barrier.payload = {
         "mira.memory-agent.scope-erased.v1",
-        to_json_string(JsonValue::Object{{"scope_digest", memory_agent_support::scope_key(scope)}}),
+        to_json_string(JsonValue::Object{{"scope_digest", memory_agent_support::scope_key(scope)},
+                                         {"scope_kind", memory_scope_kind_name(scope.kind)}}),
         EventClass::Critical};
     barrier.required = Durability::ProcessCrash;
     auto stored = s.events->append(barrier);
     if (!stored || stored.value().achieved < Durability::ProcessCrash)
         return error(ErrorCode::DataLoss, "memory erasure barrier was not durably stored");
+    Result<void> conversation_erasure;
+    if (scope.kind == MemoryScopeKind::Session && s.config.conversation_index)
+        conversation_erasure =
+            s.config.conversation_index->erase_scope(memory_erasure_scope_digest(scope));
     if (auto erased = s.erase_projections(memory_agent_support::scope_key(scope)); !erased)
         return erased.error();
     if (auto erased = s.erase_preference_bodies(memory_agent_support::scope_key(scope), true);
@@ -298,13 +381,35 @@ Result<ErasureResult> MemoryAgentService::erase_scope(const MemoryScope &scope) 
     ErasureRequest request;
     request.scope = scope;
     request.reason = "memory-agent-host-erasure";
-    return s.memory->erase(request);
+    auto erased = s.memory->erase(request);
+    if (!erased)
+        return erased.error();
+    if (!conversation_erasure)
+        return conversation_erasure.error();
+    return erased;
+}
+
+Result<void> MemoryAgentService::State::block_scope(const MemoryScope &scope) {
+    const std::lock_guard lock(mutex);
+    const auto key = memory_agent_support::scope_key(scope);
+    if (!blocked_scopes.contains(key) && blocked_scopes.size() >= config.max_works * 16)
+        return error(ErrorCode::ResourceExhausted, "memory erasure barrier capacity exceeded");
+    blocked_scopes.insert(key);
+    for (auto &[id, work] : works) {
+        (void)id;
+        if (owns_scope(work.binding, scope)) {
+            invalidate(work);
+            work.revoked = true;
+        }
+    }
+    return {};
 }
 
 bool MemoryAgentService::State::current(const Job &job) const {
     const auto found = works.find(job.request.task);
     return !closing && found != works.end() && !found->second.revoked &&
            !found->second.input_pending && found->second.revision == job.revision &&
+           !record_forget_held(found->second.binding) &&
            (job.request.mode == MemoryAgentMode::Record ||
             (found->second.active && memory_agent_support::request_current(found->second.binding)));
 }

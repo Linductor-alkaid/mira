@@ -16,6 +16,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 namespace kairo {
@@ -102,6 +103,7 @@ struct InputEnvelope final {
     // Host-authenticated explicit references, stronger than model suggestions.
     std::optional<TaskId> target_task;
     // NewTask needs no target; other executable intents need target_task/reply_to.
+    // PauseTask and CancelTask are explicit host controls. A route suggestion cannot issue them.
     std::optional<RouteIntent> requested_intent;
     // Answers a frozen clarification; target_task must be one of its candidates.
     std::optional<std::string> clarification_for;
@@ -212,6 +214,13 @@ enum class RecoveryAvailability : std::uint8_t {
     Incompatible
 };
 
+// Optional Record source sealed by a durable, reconciled input settlement.
+struct SettledMemorySource final {
+    GrantVersion identity_version = 0;
+    std::uint64_t task_epoch = 0;
+    SessionSequence through = 0;
+};
+
 // One durable record of an accepted input.
 struct LedgerEntry final {
     std::string input_id;
@@ -251,6 +260,7 @@ struct LedgerEntry final {
     InputDeliveryState delivery = InputDeliveryState::NotDispatched;
     SessionSequence admitted_sequence = 0;
     SessionSequence updated_sequence = 0;
+    std::optional<SettledMemorySource> settled_memory{};
 };
 
 // One lifecycle transition of an accepted input.
@@ -268,6 +278,7 @@ struct LedgerTransition final {
     std::optional<ArtifactDescriptor> context_ref;
     std::optional<std::string> resolved_by;
     std::optional<InputDeliveryState> delivery;
+    std::optional<SettledMemorySource> settled_memory{};
 };
 
 // The durable idempotency ledger of the principal-level input entry point.
@@ -436,6 +447,9 @@ using RouteResolver =
 // supplies it. The coordinator never creates an environment itself.
 using EnvironmentProvider = std::function<Result<std::shared_ptr<IEnvironment>>()>;
 
+// Selects an already-open session for NewTask. Same callback discipline as RouteResolver.
+using NewTaskSessionProvider = std::function<std::optional<SessionId>(const PrincipalContext &)>;
+
 // ---------------------------------------------------------------------------
 // Input sinks
 // ---------------------------------------------------------------------------
@@ -543,6 +557,59 @@ struct MemoryLifecycleStatus final {
     std::optional<Error> error;
 };
 
+struct PendingSettledMemory final {
+    TaskId task;
+    SessionId session;
+    std::uint64_t task_epoch = 0;
+    SessionSequence settlement_through = 0;
+    // The latest committed Session watermark, or this work's inspection error.
+    Result<SessionSequence> committed_through{SessionSequence{0}};
+};
+
+struct PendingSettledMemoryPage final {
+    std::vector<PendingSettledMemory> entries;
+    // Cursor in the input ledger, including inspected entries omitted from the page.
+    SessionSequence next_sequence = 0;
+    bool has_more = false;
+};
+
+// Erasure alternatives are retained for source compatibility with older hosts.
+using PreparedMemoryIntent = std::variant<PreferenceIntentRequest, MemoryForgetRequest,
+                                          PreferenceImportanceIntent, MemoryScopeForgetRequest>;
+
+inline constexpr std::string_view kVerifiedTaskCompletionEvent = "mira.task.verified-completion.v1";
+
+struct VerifiedDispatchCompletionSource final {
+    OperationId operation;
+    EventId event;
+    SessionSequence sequence = 0;
+};
+
+struct VerifiedTaskCompletion final {
+    TenantId tenant;
+    UserId user;
+    WallTimePoint completed_at;
+    std::optional<VerifiedDispatchCompletionSource> dispatch_source{};
+};
+
+struct TaskAdmissionReceipt final {
+    OperationId operation;
+    SessionId session;
+    TaskId task;
+    WallTimePoint admitted_at;
+    EventId evidence;
+    friend bool operator==(const TaskAdmissionReceipt &, const TaskAdmissionReceipt &) = default;
+};
+
+// Validates the envelope and payload from the host's trusted task event store.
+[[nodiscard]] Result<VerifiedTaskCompletion> parse_verified_task_completion(const EventEnvelope &);
+
+// Encodes an attestation whose authority and source the publisher has already checked.
+[[nodiscard]] Result<AppendReceipt> append_verified_task_completion(IEventStore &, RuntimeId,
+                                                                    SessionId, TaskId,
+                                                                    const VerifiedTaskCompletion &,
+                                                                    ControlSequence);
+
 class InteractionCoordinator final {
   public:
     // The executor is injected explicitly: MiraRuntime does not expose its
@@ -558,13 +625,16 @@ class InteractionCoordinator final {
     // registry/context projections. Never restores live Runtime tasks. Must
     // succeed before the first submit_input().
     [[nodiscard]] Result<void> initialize();
-    // Binds the event store that carries the ledger stream.
+    // Before initialize, bind the event store that carries the ledger stream.
     void set_event_store(std::shared_ptr<IEventStore> events, RuntimeId runtime);
     // Binds a ledger implementation. Without one, initialize() builds the
     // default EventStoreInputLedger over the bound event store.
     void set_input_ledger(std::shared_ptr<IInputLedger> ledger);
     // Binds the environment provider used to create sessions.
     void set_environment_provider(EnvironmentProvider provider);
+    // Bind before initialize. A selected session must be autonomous and owned by the
+    // current principal. An invalid selection rejects the input. No selection opens a session.
+    void set_new_task_session_provider(NewTaskSessionProvider provider);
     // Binds the route suggestion seam.
     void set_route_resolver(RouteResolver resolver);
 
@@ -572,8 +642,69 @@ class InteractionCoordinator final {
     // this coordinator and before Runtime/Executor. Automatically maps only
     // User + current Session scopes; no model-selected scope expansion.
     [[nodiscard]] Result<void> set_memory_service(std::shared_ptr<MemoryAgentService>);
+    // Prepare preference evidence from the current accepted input. No write.
+    [[nodiscard]] Result<std::optional<PreparedMemoryIntent>>
+    prepare_memory_intent(const PrincipalContext &, ControlIngressId, std::string_view,
+                          const OperationContext &) const;
+    // Host opt-in. Use a managed I/O worker for a blocking provider.
+    // The built-in interpretation takes precedence.
+    [[nodiscard]] Result<std::optional<PreparedMemoryIntent>>
+    prepare_memory_intent_with_model(const PrincipalContext &, ControlIngressId, std::string_view,
+                                     const OperationContext &,
+                                     const MemoryAgentModelConfig &) const;
+    // Host-provided interpretation for input that has no built-in preference intent.
+    // Prepares a proposal using the cited values. Submit and review it through the existing API.
+    [[nodiscard]] Result<PreferenceIntentRequest>
+    prepare_interpreted_preference(const PrincipalContext &, ControlIngressId, std::string_view,
+                                   const InterpretedPreference &, const OperationContext &) const;
+    // Submit a host-interpreted user intent under the current work and grant.
+    [[nodiscard]] Result<PreferenceProposal> submit_preference_intent(const PrincipalContext &,
+                                                                      PreferenceIntentRequest,
+                                                                      const OperationContext &);
+    [[nodiscard]] Result<std::optional<MemoryIntentTarget>>
+    resolve_memory_target(const PrincipalContext &, const MemoryTargetSelector &,
+                          const OperationContext &) const;
+    // Trusted host data erasure. A dialogue source is valid only on legacy replay.
+    // Registered operations can resume after work ends; Session retries keep the original session.
+    [[nodiscard]] Result<MemoryRecordErasureReceipt>
+    submit_forget_intent(const PrincipalContext &, const MemoryForgetRequest &,
+                         const OperationContext &);
+    // Read the original record operation's control state. Session queries keep the original
+    // session.
+    [[nodiscard]] Result<MemoryRecordForgetState>
+    record_forget_status(const PrincipalContext &, const MemoryForgetRequest &,
+                         const OperationContext &) const;
+    // Trusted host data erasure. A dialogue source is valid only on legacy replay.
+    // Session retries keep the original session ID.
+    [[nodiscard]] Result<MemoryScopeForgetReceipt>
+    submit_scope_forget_intent(const PrincipalContext &, const MemoryScopeForgetRequest &,
+                               const OperationContext &);
+    // Read the acknowledged control state for the exact original request without erasing.
+    [[nodiscard]] Result<MemoryScopeForgetStatus>
+    scope_forget_status(const PrincipalContext &, const MemoryScopeForgetRequest &,
+                        const OperationContext &) const;
+    [[nodiscard]] Result<PreferenceImportanceReceipt> submit_preference_importance_intent(
+        const PrincipalContext &, const PreferenceImportanceIntent &, const OperationContext &);
     [[nodiscard]] Result<MemoryLifecycleStatus> memory_status(const PrincipalContext &,
                                                               TaskId) const;
+    // Inspect up to limit settlements after the input-ledger cursor. Start
+    // each sweep from zero. The control operation must have a deadline.
+    [[nodiscard]] Result<PendingSettledMemoryPage>
+    pending_settled_memory(const PrincipalContext &, SessionSequence after, std::size_t limit,
+                           const OperationContext &) const;
+    // Retry or continue automatic Record. A durable settlement can restore a
+    // retired Record binding for the exact original work after host restart.
+    // Consume the returned future to determine whether another batch is needed.
+    [[nodiscard]] Result<MemoryAgentHandle> continue_settled_memory(const PrincipalContext &,
+                                                                    const OperationContext &);
+    // Transfer a trusted Gateway receipt after the call returns, using the current work context.
+    [[nodiscard]] Result<MemoryUseWriteResult> record_admitted_memory_use(const PrincipalContext &,
+                                                                          const MemoryUseReceipt &,
+                                                                          const OperationContext &);
+    // Read both value signals for an exact version within the current work's recall scopes.
+    [[nodiscard]] Result<std::optional<MemoryValueSignals>>
+    read_memory_value(const PrincipalContext &, const MemoryScope &, MemoryId, std::uint64_t,
+                      const OperationContext &) const;
 
     // Configure before initialize. Both stores required; bodies remain in
     // Sensitive artifacts and credentials/grants are never persisted.
@@ -617,6 +748,28 @@ class InteractionCoordinator final {
     // Records the terminal state of the task behind an accepted input.
     [[nodiscard]] Result<InputDisposition> record_settlement(std::string_view input_id,
                                                              TaskState terminal);
+    // Appends one durable event for an owned task whose Runtime completed it.
+    [[nodiscard]] Result<AppendReceipt> record_verified_task_completion(const PrincipalContext &,
+                                                                        TaskId);
+    // For polling a task from a dispatch receipt. Returns false when no live
+    // successful completion is available. Contended coordinator admission is retryable.
+    [[nodiscard]] Result<bool> publish_verified_task_completion_if_ready(const PrincipalContext &,
+                                                                         SessionId, TaskId,
+                                                                         const OperationContext &);
+    // Binds a task's durable verified-result writer independently of the scan deadline.
+    [[nodiscard]] Result<TaskCompletionRecorder>
+    make_task_completion_recorder(const PrincipalContext &, SessionId, OperationId) const;
+    // Records a completed Runtime submission command in the durable task ledger.
+    [[nodiscard]] Result<TaskAdmissionReceipt> record_task_admission(const PrincipalContext &,
+                                                                     OperationId,
+                                                                     const TaskSubmission &,
+                                                                     const OperationContext &);
+    [[nodiscard]] Result<std::optional<TaskAdmissionReceipt>>
+    lookup_task_admission(const PrincipalContext &, OperationId, const OperationContext &) const;
+    // Binds the authorized owner, session, operation and deadline for a Runtime command.
+    [[nodiscard]] Result<TaskAdmissionRecorder>
+    make_task_admission_recorder(const PrincipalContext &, SessionId, OperationId,
+                                 const OperationContext &) const;
     // Records an explicit rejection of an accepted input.
     [[nodiscard]] Result<InputDisposition> record_rejection(std::string_view input_id,
                                                             std::string reason);
@@ -635,6 +788,9 @@ class InteractionCoordinator final {
     [[nodiscard]] Result<void> close();
 
   private:
+    friend class SettledMemoryRecovery;
+    friend class ManagedConversation;
+    [[nodiscard]] std::shared_ptr<MemoryAgentService> managed_memory_service() const;
     [[nodiscard]] Result<InputDisposition> submit_impl(InputEnvelope, bool resume);
     class Impl;
     std::unique_ptr<Impl> impl_;

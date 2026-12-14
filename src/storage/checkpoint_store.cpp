@@ -379,14 +379,15 @@ void apply_json_event(TaskCheckpoint &checkpoint, const CheckpointBuilder::Confi
         std::erase_if(checkpoint.unresolved_issues, [&issue](const UnresolvedIssue &candidate) {
             return candidate.issue == *issue;
         });
-    } else if (type == "TaskStateChanged") {
+    } else if (type == "TaskStateChanged" || type == kRecordSettlementSourceEvent) {
         const auto *to = require_string("to");
         if (to == nullptr) {
             ++stats.malformed;
             return;
         }
         const auto target = task_state_from_name(*to);
-        if (!target) {
+        if (!target || (type == kRecordSettlementSourceEvent &&
+                        (*target != TaskState::Completed && *target != TaskState::Failed))) {
             ++stats.malformed;
             return;
         }
@@ -547,7 +548,8 @@ void apply_event(TaskCheckpoint &checkpoint, const CheckpointBuilder::Config &co
         type == "TaskGoalSet" || type == "TaskConstraintAdded" || type == "TaskConstraintRemoved" ||
         type == "TaskFactVerified" || type == "TaskStepCompleted" || type == "TaskObjectiveAdded" ||
         type == "TaskObjectiveCompleted" || type == "TaskIssueRaised" ||
-        type == "TaskIssueResolved" || type == "TaskStateChanged" || type == "TaskEpochAdvanced" ||
+        type == "TaskIssueResolved" || type == "TaskStateChanged" ||
+        type == kRecordSettlementSourceEvent || type == "TaskEpochAdvanced" ||
         type == "EnvironmentEpochChanged" || type == "ObservationRecorded" ||
         type == "ActionDispatched" || type == "VerificationResult" || type == "LoopSettled";
     if (counted && rejected_before == stats.malformed + stats.stale_skipped + stats.ignored) {

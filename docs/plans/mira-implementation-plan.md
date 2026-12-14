@@ -1,11 +1,38 @@
 # Mira 实施总计划
 
+2026-12-11：[Mira 重复实现复审与接线收束](maintenance-2026-12-mira-consolidation.md)
+记录仓内重复实现、宿主入口迁移候选及回归证据。
+
+2026-12-08：[M30](m30-long-term-memory-integration.md#51-待完成实施项) 按宿主的记忆生命周期推进。
+先交付普通交互自动记录、重启召回、纠正和擦除，再完成六类来源的接线。到期派发使用现有路径完成下游联验。
+核心路径跑通后按实际问题排期恢复、性能和平台增量。
+
+2026-12-01：[DEC-196](../decisions/DEC-196-agent-owned-decisions-and-social-participation.md)
+确立独立智能体实验的交付目标。[M37](m37-independent-agent-and-delegation.md) 按既有入口逐项
+迁移并组织委托、主动社交、经济与跨重启实验。M28/M29 的历史机制验收保留，现行行为调整
+按 M37 跟踪。M30/M31 提供记忆与自动维护，M32/M33 执行 Mira 的已提交决定。
+
+2026-11-26：mira-bridge 的连续会话与 M30 宿主问题按原反馈编号进入
+[宿主反馈维护计划](maintenance-2026-11-26-mira-bridge-feedback.md)。
+
+2026-11-25：[M30 长期记忆接入](m30-long-term-memory-integration.md)处于 In Progress。
+已交付增量、剩余工作和汇总范围以里程碑计划为准。平台矩阵、行为门禁与历史测试结果见
+[M30 验收文档](m30-memory-acceptance.md)。
+
 2026-11-19：将 Mirage 已使用的 Mira 分支增量整合入主线。
 [DEC-116](../decisions/DEC-116-bounded-sqlite-memory-files.md) 将有界 SQLite 文件
 准入与主线混合检索及 schema 迁移合流，[DEC-117](../decisions/DEC-117-recovery-output-mode.md)
 提供显式 Workflow 恢复输出协议与生成预算；嵌入式架构扫描按 Mira 根目录计算排除路径。
 主线验收见 [M31-13](m31-capacity-admission-and-archival-recovery.md) 与
 [M14-08](m14-recovery-orchestration.md)。
+2026-11-25：[DEC-147](../decisions/DEC-147-lexical-segmentation-and-query-composition.md)
+修复词法检索——无词典的确定性分词契约（`text_segmentation.hpp`）供进程内词法腿与两个
+耐久 FTS5 索引共用，查询以 OR 匹配并按 bm25 排序，`exact_terms` 在所有后端都是强制的；
+同时修复按字节截断、词法腿倒序和 `exact_terms` 失效三处缺陷。基准数据集上交付 store 的
+纯词法 R@10 从 0.100 到 0.95；DEC-112/113 的混合检索基准数字需要真实供应商凭据才能
+重测，重测前不得继续引用。范围与验证见
+[词法分词维护记录](maintenance-2026-11-lexical-segmentation.md)。
+
 2026-11-18（三）：[DEC-115](../decisions/DEC-115-write-path-decoupling.md)
 落地 Memory Core 写入面分层解耦——变异模型扩展（`AppendEvidence`/
 `PreserveAlternative`）、冲突分类处置（纪元接续 Supersede vs 有界并存）、
@@ -50,18 +77,6 @@ schema 1.2 迁移、记忆代理 recall 的 opt-in 查询向量（失败只降�
 边界，修复 FTS/vector 的全库截断干扰，并补齐跨进程持久化示例。外部项目研究与后续
 持久索引、事件后端、迁移和基准工作见[存储报告](../design/memory-storage-reference-study.md)
 与[维护计划](maintenance-2026-11-memory-storage.md)；不关闭 M30/M31 的剩余范围。
-
-M30 后续增量基于主干 `23f1291`（PR #125，含 DEC-108 召回）推进：
-[DEC-109](../decisions/DEC-109-memory-preference-approval.md)提供长期偏好的持久提案、
-宿主显式确认/拒绝、冻结版本和重开幂等；审批不会提升事实验证等级。完整 M30 的承诺、
-价值信号及删除后新世代仍未完成，验证与限制见[M30 记录](m30-long-term-memory-integration.md)。
-
-[M30](m30-long-term-memory-integration.md) 已开始首批生命周期增量，依据
-[DEC-107](../decisions/DEC-107-interaction-memory-lifecycle.md)接通主体 scope、输入队列
-接纳后的 Recall、结算后的既有管线 Record 与有界回执。M29 前置已满足；承诺实体、
-完整纠正/审批/删除、价值信号和删除后的新世代接纳继续按未完成项推进。
-Linux Debug 176/176、ASAN+UBSAN 与 TSan 定向各 23/23、严格 clang-tidy 8 单元及
-质量门禁通过；本增量的远端 CI/平台仍待补跑，完整 M30 保持 In Progress。
 
 [M29](m29-interaction-coordinator-concurrency-and-recovery.md) 已补齐本地澄清/恢复接线：
 [DEC-106](../decisions/DEC-106-interaction-durable-recovery.md) 冻结 Sensitive 正文/工作投影、
@@ -435,6 +450,10 @@ ASAN 定向连续五轮通过；远端 CI 验收证据入口见同一维护计�
 本文是 Mira 从空仓库走向可发布 Runtime 的交付入口，只维护范围、里程碑依赖、发布点和通用
 门禁。每个里程碑的工作项、测试、风险和逐轮验证记录放在独立文件中。
 
+项目目标是实验具备与自然人相似功能机理的独立智能体。它以自身状态与价值决定是否接受
+委托，承担并履行已接受的工作，可以主动参与社交和经济活动。现有 Runtime 是执行载体；
+研究交付以 M37 的状态、决定与行为对照为准。
+
 勾选规则遵循[项目管理与文档规范](../project/project_management_and_documentation.md)：只有实现、
 测试、必要文档和验收证据同时完成，工作项才可标记为 `[x]`。环境不足导致的未运行验证保持
 未勾选，并记录环境、负责人和补跑条件。
@@ -477,6 +496,8 @@ M5/M6 的交付项（本地 OCR/检测/任务 ONNX 感知、连续轨迹与摇�
 - [ ] `RULE-06` 连续控制具有最大时长、watchdog 和可验证的 `Up/Cancel` 安全收敛。
 - [ ] `RULE-07` EventStore 是已提交事实的权威记录；Checkpoint、Memory 和索引是可重建投影。
 - [ ] `RULE-08` 所有队列、缓存、上下文、动作、模型请求和并发 operation 都有容量或预算上限。
+  单次操作与驻留资源按工程边界约束，已接受工作的连续执行以进展、真实资源和安全约束决定，
+  累计工具次数不充当结束条件。
 - [ ] `RULE-09` Observation、Memory、Tool 和模型响应中的外部内容均是不可信数据，不能提升为
   SystemPolicy 或授权。
 - [ ] `RULE-10` 性能、实时性、兼容性和跨平台声明必须由目标环境证据支撑。
@@ -517,10 +538,11 @@ M5/M6 的交付项（本地 OCR/检测/任务 ONNX 感知、连续轨迹与摇�
 | [M27](m27-world-state-projection-core.md) | 会话 World State 投影首阶段——实体词表对齐与确定性投影核心（[DEC-041](../decisions/DEC-041-session-world-state-projection.md)/[DEC-046](../decisions/DEC-046-entity-vocabulary-alignment.md)：四组契约实体集词表 v1 单一承载、`WorldState` 投影核（前台/页面 `Believed`/`Stale`/`Unknown` 三态假设、存活实体表、变化环）、五类输入记录 + 八个纯函数更新算子 + `rebuild_world_state` 重放重建 + 确定性淘汰序、`mira.worldstate.v1` wire schema 与 `mira.world_state` 错误域；无平台、无感知、无模型依赖，零 Executor 注册面） | DEC-041 冻结（已满足）；实体词表对齐与专项设计（已满足——DEC-046 + 词表/投影专项设计随立项同批交付）；M27 §4 冻结 | DEC-038 首阶段与 Temporal Policy T2+ 世界视图映射的契约锚点（非发布物）；已交付（[PR #71](https://github.com/Linductor-alkaid/mira/pull/71) CI 全绿） | Completed |
 | [M28](m28-interaction-coordinator-first-stage.md) | 交互协调层首阶段——主体级输入接纳与最小路由闭环（[DEC-068](../decisions/DEC-068-interaction-coordinator-and-principal-input-entry.md)/[Issue #111](https://github.com/Linductor-alkaid/mira/issues/111)：主体级 `InputEnvelope` 入口与四阶段 `InputStage`、耐久幂等台账 `IInputLedger`（宿主 `input_id` 去重 + 窗口外明确过期）、确定性路由裁决八意图闭集（含「指代不清 → 自然语言澄清」）、结果关联与迟到结果处置、`IUserInputSink` 输入缝与 `ConversationLoop` 对称入队通道、按工作组织的上下文归属；无模型、无平台） | DEC-068 冻结（已满足）；M25 供给缝接线形态（已满足，[DEC-045](../decisions/DEC-045-agent-loop-working-context-seam.md)）；M28 §4 冻结 | M29/M30/M31 的接线前提（非发布物） | Completed |
 | [M29](m29-interaction-coordinator-concurrency-and-recovery.md) | 交互协调层第二阶段——执行中插话、切换/恢复、并发归属、持久化与断线回补（[DEC-068](../decisions/DEC-068-interaction-coordinator-and-principal-input-entry.md) §5/§8；[Issue #111](https://github.com/Linductor-alkaid/mira/issues/111) §2、§5） | M28 关闭（**已满足**——2026-10-29 随 PR #113 合并） | M30 长期记忆接入的接线前提（非发布物） | Completed |
-| [M30](m30-long-term-memory-integration.md) | 长期记忆接入——提取、检索、纠正、删除与可选回忆反馈（[DEC-068](../decisions/DEC-068-interaction-coordinator-and-principal-input-entry.md) §6 / [DEC-069](../decisions/DEC-069-bounded-capacity-and-forgetting-lifecycle.md) §3；[Issue #111](https://github.com/Linductor-alkaid/mira/issues/111) §4） | M28、M29 关闭（**已满足**）；M23 Memory Promotion（已满足） | M31 价值驱动淘汰的输入侧前提（非发布物） | In Progress |
-| [M31](m31-capacity-admission-and-archival-recovery.md) | 容量准入、自动归档与可恢复清理（[DEC-069](../decisions/DEC-069-bounded-capacity-and-forgetting-lifecycle.md)：分层容量预算与主体份额、四层遗忘与冻结淘汰序、保护集合、会话退出生命周期与归档资格、跨存储可证明回收、周期清扫宿主、部署档位数值冻结；[Issue #111](https://github.com/Linductor-alkaid/mira/issues/111) §6） | M28、M30 关闭（**未满足**）；DEC-069 数值档位冻结；[`EXE-20261028-001`](../executor_feedback/ledger.md) 临时边界确定 | 部署档位与有限容量契约的冻结锚点（非发布物） | Planned |
-| [M32](m32-attention-focus-and-safe-switch.md) | 注意力焦点与安全切换协议（[DEC-071](../decisions/DEC-071-attention-focus-and-safe-switch.md)：`TaskOrigin`×`TaskPriority` 优先级正交化、纯函数只读的 `Interruptibility` 判定、`Prepare→Suspend→Release→Commit→Resume` 五阶段协议与失败回滚、焦点只读投影与变更事件、租约-焦点对照视图、`TaskCheckpoint` 追加 `held_resources`/`in_progress_step`、崩溃可识别；来源为 Mirage 路线图 §4.3/§4.9，**未**进入 #111；无模型、无平台） | DEC-071 冻结（已满足）；M28/M29 关闭（**已满足**）；M32 §4 冻结 | M33 自主行为通道的接线前提（非发布物） | Planned |
-| [M33](m33-autonomy-and-interruption-budget.md) | 主动行为通道与打断预算（[DEC-072](../decisions/DEC-072-autonomy-and-interruption-budget.md)：独立第二输入源 `AutonomousIntent`、权限三分类、九道确定性打断预算闸门（类别/全局开关、权限、最小间隔、合并窗口、每类别频率上限、配额、静默期、冷却）、Core 强制的用户否决禁用状态、跨重启预算账本与显式日界时区、不依赖模型请求的主动输出面、崩溃后自主任务不自动恢复；来源为 Mirage 路线图 §4.6，**未**进入 #111；无模型、无平台） | DEC-072 冻结（已满足）；M32/M30 关闭（**未满足**）；M33 §4 冻结 | 部署档位与主动交互契约的冻结锚点（非发布物） | Planned |
+| [M30](m30-long-term-memory-integration.md) | 六类长期记忆接入，覆盖提取、检索、纠正、删除与可选回忆反馈（[DEC-070](../decisions/DEC-070-long-term-memory-behavior-contract.md) / [DEC-119](../decisions/DEC-119-six-memory-systems.md)；[Issue #111](https://github.com/Linductor-alkaid/mira/issues/111) §4） | M28、M29 关闭（**已满足**）；M23 Memory Promotion（已满足） | M31 价值驱动淘汰的输入侧前提（非发布物） | In Progress（[验收矩阵](m30-memory-acceptance.md#1-当前验收矩阵)） |
+| [M31](m31-capacity-admission-and-archival-recovery.md) | 容量准入、自动归档与可恢复清理（[DEC-069](../decisions/DEC-069-bounded-capacity-and-forgetting-lifecycle.md)：分层容量预算与主体份额、四层遗忘与冻结淘汰序、保护集合、会话退出生命周期与归档资格、跨存储可证明回收、周期清扫宿主、部署档位数值冻结；[Issue #111](https://github.com/Linductor-alkaid/mira/issues/111) §6） | M28 关闭（**已满足**）；M30 关闭（**未满足**）；DEC-069 数值档位冻结；[`EXE-20261028-001`](../executor_feedback/ledger.md) 临时边界确定 | 部署档位与有限容量契约的冻结锚点（非发布物） | Planned |
+| [M32](m32-attention-focus-and-safe-switch.md) | 注意力焦点与安全切换。按 Mira 当前状态统一排序已接委托和自主工作，来源保留用于审计。复用 DEC-071 的可中断性、五阶段切换、租约、检查点及失败回滚，排序与控制边界按 DEC-196 | M28/M29 机制已交付；M37-02/03 提供状态与决定回执供实验接线 | M33 主动接纳与安全切换前提 | Planned |
+| [M33](m33-autonomy-and-interruption-budget.md) | Mira 主动决定接纳和独立输出、接触范围、常驻授权、资源和接触节流、跨重启恢复义务及自主目标 | DEC-072 机制范围按 DEC-196 修订；生产联验依赖 M30 派发、M32 和 M37-02/03 | 主动社会行动的机制前提 | Planned |
+| [M37](m37-independent-agent-and-delegation.md) | 独立个体决策、委托及社交经济实验。[DEC-202](../decisions/DEC-202-outward-and-task-conversations.md) 冻结对外会话、任务会话、执行中接纳和按轮上下文调节 | M28/M29 基础可复用；状态与委托先于 M32/M33 实验接线；综合验收消费 M30～M33 | 隔离实验与参考宿主，后续按通道接入生产 | In Progress |
 
 ### 4.1 当前状态复核与后续入口（2026-09-09）
 
@@ -1045,7 +1067,7 @@ consumer 交叉链接门禁，合并提交 CI 12/12 通过，两 ABI 均实际�
     分别留待真实模型评估轮与 M31 按目标设备测量冻结；本轮**不**宣称语义质量、容量达标
     或跨平台保证。
 
-22. 持续个体路线图其余两阶段立项入口（2026-10-28）：对 Mirage
+22. 持续个体路线图其余两阶段原立项（2026-10-28，现行范围以 DEC-196 和上表为准）：对 Mirage
     [持续性数字个体路线图](https://github.com/Linductor-alkaid/mirage)
     §4.2～4.7 做深挖核对后确认——Mirage 已提报上游的唯一持续个体条目
     `MIRA-20261027-001`（= #111）的来源范围在 Mirage 反馈计划中写死为

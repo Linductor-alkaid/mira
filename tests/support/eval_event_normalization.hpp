@@ -1,6 +1,8 @@
 #pragma once
 
 // Test-only canonicalization for the recorded eval G4 gate (DEC-034).
+#include <mira/json.hpp>
+
 #include <algorithm>
 #include <cstddef>
 #include <map>
@@ -56,6 +58,23 @@ namespace mira::testing {
 
 using EvalEventPayload = std::pair<std::string, std::string>;
 
+[[nodiscard]] inline std::string normalize_eval_event(std::string_view type,
+                                                      const std::string &payload,
+                                                      std::map<std::string, int> &ids) {
+    if (type == "UserMessageInjected") {
+        auto value = parse_json(payload);
+        if (value) {
+            auto *detail = value.value().find("detail");
+            auto *time = detail ? detail->find("received_at_ns") : nullptr;
+            if (time && time->is_integer()) {
+                *time = JsonValue{0};
+                return normalize_identifiers(to_json_string(value.value()), ids);
+            }
+        }
+    }
+    return normalize_identifiers(payload, ids);
+}
+
 // Workflow audit and drive events may interleave. Assign identity ordinals
 // only after stabilizing their traversal by event type, preserving order
 // within each producer's event type. Sorting after ID assignment is too late:
@@ -71,7 +90,7 @@ normalize_eval_events(std::vector<EvalEventPayload> events, bool concurrent) {
     std::vector<std::string> normalized;
     normalized.reserve(events.size());
     for (const auto &[type, payload] : events) {
-        normalized.push_back(type + "|" + normalize_identifiers(payload, ids));
+        normalized.push_back(type + "|" + normalize_eval_event(type, payload, ids));
     }
     if (concurrent) {
         std::sort(normalized.begin(), normalized.end());

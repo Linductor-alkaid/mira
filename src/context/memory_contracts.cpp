@@ -1,4 +1,8 @@
 #include <mira/memory_contracts.hpp>
+#include <mira/skill_environment.hpp>
+
+#include "social_profile_codec.hpp"
+#include "world_fact_codec.hpp"
 
 #include <algorithm>
 #include <array>
@@ -108,6 +112,18 @@ std::string memory_scope_kind_name(MemoryScopeKind kind) {
         return "agent";
     case MemoryScopeKind::TaskSkill:
         return "task-skill";
+    case MemoryScopeKind::SocialObject:
+        return "social-object";
+    case MemoryScopeKind::SocialRelationship:
+        return "social-relationship";
+    case MemoryScopeKind::SocialEnvironment:
+        return "social-environment";
+    case MemoryScopeKind::WorldEnvironment:
+        return "world-environment";
+    case MemoryScopeKind::WorldApplication:
+        return "world-application";
+    case MemoryScopeKind::SkillEnvironment:
+        return "skill-environment";
     }
     return "unknown";
 }
@@ -121,6 +137,12 @@ std::optional<MemoryScopeKind> memory_scope_kind_from(std::string_view name) {
         {"user", MemoryScopeKind::User},
         {"agent", MemoryScopeKind::Agent},
         {"task-skill", MemoryScopeKind::TaskSkill},
+        {"social-object", MemoryScopeKind::SocialObject},
+        {"social-relationship", MemoryScopeKind::SocialRelationship},
+        {"social-environment", MemoryScopeKind::SocialEnvironment},
+        {"world-environment", MemoryScopeKind::WorldEnvironment},
+        {"world-application", MemoryScopeKind::WorldApplication},
+        {"skill-environment", MemoryScopeKind::SkillEnvironment},
     };
     for (const auto &[kind_name, kind] : kKinds) {
         if (kind_name == name) {
@@ -146,6 +168,10 @@ std::string memory_kind_name(MemoryKind kind) {
         return "recovery-lesson";
     case MemoryKind::SkillHint:
         return "skill-hint";
+    case MemoryKind::SocialAttribute:
+        return "social-attribute";
+    case MemoryKind::SocialRelationship:
+        return "social-relationship";
     }
     return "unknown";
 }
@@ -159,6 +185,8 @@ std::optional<MemoryKind> memory_kind_from(std::string_view name) {
         {"procedure", MemoryKind::Procedure},
         {"recovery-lesson", MemoryKind::RecoveryLesson},
         {"skill-hint", MemoryKind::SkillHint},
+        {"social-attribute", MemoryKind::SocialAttribute},
+        {"social-relationship", MemoryKind::SocialRelationship},
     };
     for (const auto &[kind_name, kind] : kKinds) {
         if (kind_name == name) {
@@ -250,7 +278,30 @@ MemoryClaimKey memory_claim_key(std::string_view statement) {
     MemoryClaimKey claim;
     const auto separator = statement.find('=');
     if (separator == std::string_view::npos) {
-        // No value: the statement is its own subject.
+        constexpr std::string_view ascii_punctuation = ".!?,;:";
+        // UTF-8 ideographic stops and full-width equivalents.
+        constexpr std::string_view punctuation[]{"\xE3\x80\x82", "\xE3\x80\x81", "\xEF\xBC\x81",
+                                                 "\xEF\xBC\x9F", "\xEF\xBC\x8C", "\xEF\xBC\x9B",
+                                                 "\xEF\xBC\x9A"};
+        while (!statement.empty()) {
+            if (is_claim_space(statement.front()) ||
+                ascii_punctuation.find(statement.front()) != std::string_view::npos)
+                statement.remove_prefix(1);
+            else if (is_claim_space(statement.back()) ||
+                     ascii_punctuation.find(statement.back()) != std::string_view::npos)
+                statement.remove_suffix(1);
+            else {
+                const auto mark = std::ranges::find_if(punctuation, [&](std::string_view token) {
+                    return statement.starts_with(token) || statement.ends_with(token);
+                });
+                if (mark == std::end(punctuation))
+                    break;
+                if (statement.starts_with(*mark))
+                    statement.remove_prefix(mark->size());
+                else
+                    statement.remove_suffix(mark->size());
+            }
+        }
         claim.key = memory_normalize_claim_key(statement);
         return claim;
     }
@@ -258,6 +309,19 @@ MemoryClaimKey memory_claim_key(std::string_view statement) {
     claim.value = memory_normalize_claim_key(statement.substr(separator + 1));
     claim.keyed = true;
     return claim;
+}
+
+MemoryClaimKey memory_claim_key(const MemoryRecord &record) {
+    if (!record.claim)
+        return memory_claim_key(record.statement);
+    return {memory_normalize_claim_key(record.claim->subject),
+            memory_normalize_claim_key(record.claim->value), true};
+}
+
+bool MemoryClaim::valid() const {
+    return subject.size() <= 512 && value.size() <= 1024 &&
+           !memory_normalize_claim_key(subject).empty() &&
+           !memory_normalize_claim_key(value).empty();
 }
 
 bool memory_same_claim(std::string_view lhs, std::string_view rhs) {
@@ -303,8 +367,8 @@ constexpr std::chrono::seconds kDay{86'400};
 // would silently degrade conflict detection rather than retrieval quality.
 // The Semantic leg is the one a kind withholds: a canonical structured
 // record is not reachable by embedding similarity.
-const std::array<MemoryKindPolicy, 7> &kind_policy_table() {
-    static const std::array<MemoryKindPolicy, 7> table = {{
+const std::array<MemoryKindPolicy, 9> &kind_policy_table() {
+    static const std::array<MemoryKindPolicy, 9> table = {{
         MemoryKindPolicy{
             MemoryKind::Preference,
             180 * kDay,
@@ -316,15 +380,15 @@ const std::array<MemoryKindPolicy, 7> &kind_policy_table() {
             MemoryKind::EnvironmentFact,
             7 * kDay,
             MemoryVerification::Observed,
-            {MemoryScopeKind::Environment, MemoryScopeKind::Task, MemoryScopeKind::Session,
-             MemoryScopeKind::Agent, MemoryScopeKind::TaskSkill},
+            {MemoryScopeKind::Environment, MemoryScopeKind::WorldEnvironment, MemoryScopeKind::Task,
+             MemoryScopeKind::Session, MemoryScopeKind::Agent, MemoryScopeKind::TaskSkill},
             {MemoryRetrievalLeg::Exact, MemoryRetrievalLeg::Lexical, MemoryRetrievalLeg::Semantic}},
         MemoryKindPolicy{
             MemoryKind::ApplicationFact,
             30 * kDay,
             MemoryVerification::Observed,
-            {MemoryScopeKind::Application, MemoryScopeKind::Task, MemoryScopeKind::Session,
-             MemoryScopeKind::Agent},
+            {MemoryScopeKind::Application, MemoryScopeKind::WorldApplication, MemoryScopeKind::Task,
+             MemoryScopeKind::Session, MemoryScopeKind::Agent},
             {MemoryRetrievalLeg::Exact, MemoryRetrievalLeg::Lexical, MemoryRetrievalLeg::Semantic}},
         MemoryKindPolicy{MemoryKind::Episode,
                          30 * kDay,
@@ -332,23 +396,34 @@ const std::array<MemoryKindPolicy, 7> &kind_policy_table() {
                          {MemoryScopeKind::Task, MemoryScopeKind::Session,
                           MemoryScopeKind::Environment, MemoryScopeKind::Agent},
                          {MemoryRetrievalLeg::Exact, MemoryRetrievalLeg::Lexical}},
-        MemoryKindPolicy{
-            MemoryKind::Procedure,
-            180 * kDay,
-            MemoryVerification::Unverified,
-            {MemoryScopeKind::Agent, MemoryScopeKind::TaskSkill, MemoryScopeKind::Application},
-            {MemoryRetrievalLeg::Exact, MemoryRetrievalLeg::Lexical}},
+        MemoryKindPolicy{MemoryKind::Procedure,
+                         180 * kDay,
+                         MemoryVerification::Unverified,
+                         {MemoryScopeKind::Agent, MemoryScopeKind::TaskSkill,
+                          MemoryScopeKind::Application, MemoryScopeKind::SkillEnvironment},
+                         {MemoryRetrievalLeg::Exact, MemoryRetrievalLeg::Lexical}},
         MemoryKindPolicy{MemoryKind::RecoveryLesson,
                          90 * kDay,
                          MemoryVerification::Verified,
-                         {MemoryScopeKind::Agent, MemoryScopeKind::Task, MemoryScopeKind::Session},
+                         {MemoryScopeKind::Agent, MemoryScopeKind::Task, MemoryScopeKind::Session,
+                          MemoryScopeKind::SkillEnvironment},
                          {MemoryRetrievalLeg::Exact, MemoryRetrievalLeg::Lexical}},
-        MemoryKindPolicy{
-            MemoryKind::SkillHint,
-            30 * kDay,
-            MemoryVerification::Observed,
-            {MemoryScopeKind::TaskSkill, MemoryScopeKind::Task, MemoryScopeKind::Session},
-            {MemoryRetrievalLeg::Exact, MemoryRetrievalLeg::Lexical}},
+        MemoryKindPolicy{MemoryKind::SkillHint,
+                         30 * kDay,
+                         MemoryVerification::Observed,
+                         {MemoryScopeKind::TaskSkill, MemoryScopeKind::Task,
+                          MemoryScopeKind::Session, MemoryScopeKind::SkillEnvironment},
+                         {MemoryRetrievalLeg::Exact, MemoryRetrievalLeg::Lexical}},
+        MemoryKindPolicy{MemoryKind::SocialAttribute,
+                         std::chrono::seconds{0},
+                         MemoryVerification::Unverified,
+                         {MemoryScopeKind::SocialObject},
+                         {MemoryRetrievalLeg::Exact}},
+        MemoryKindPolicy{MemoryKind::SocialRelationship,
+                         std::chrono::seconds{0},
+                         MemoryVerification::Unverified,
+                         {MemoryScopeKind::SocialRelationship},
+                         {MemoryRetrievalLeg::Exact}},
     }};
     return table;
 }
@@ -364,7 +439,8 @@ const MemoryKindPolicy &memory_kind_policy(MemoryKind kind) {
     return table[index];
 }
 
-Result<void> check_memory_kind_policy(const MemoryRecord &record) {
+Result<void> check_memory_kind_policy(const MemoryRecord &record,
+                                      bool allow_unverified_session_facts) {
     const auto &policy = memory_kind_policy(record.kind);
     // Namespaced content carries its own authority contract: the import
     // path caps it below HumanConfirmed and its provenance is the namespace
@@ -373,8 +449,14 @@ Result<void> check_memory_kind_policy(const MemoryRecord &record) {
     if (record.source_namespace.has_value()) {
         return Result<void>{};
     }
-    if (memory_verification_rank(record.verification) <
-        memory_verification_rank(policy.min_verification)) {
+    const bool session_fact =
+        allow_unverified_session_facts && record.verification == MemoryVerification::Unverified &&
+        record.scope.kind == MemoryScopeKind::Session &&
+        (record.kind == MemoryKind::EnvironmentFact ||
+         record.kind == MemoryKind::ApplicationFact) &&
+        std::ranges::any_of(record.provenance, [](EventId event) { return !event.is_nil(); });
+    if (!session_fact && memory_verification_rank(record.verification) <
+                             memory_verification_rank(policy.min_verification)) {
         return memory_error(MemoryDomainCode::InvalidRecord,
                             "memory kind requires a higher verification level");
     }
@@ -488,6 +570,8 @@ Result<void> MemoryRecord::validate() const {
     if (statement.empty()) {
         return memory_error(MemoryDomainCode::InvalidRecord, "memory record requires a statement");
     }
+    if (claim && !claim->valid())
+        return memory_error(MemoryDomainCode::InvalidRecord, "structured memory claim is invalid");
     if (!(confidence >= 0.0F && confidence <= 1.0F) || std::isnan(confidence)) {
         return memory_error(MemoryDomainCode::InvalidRecord, "confidence must be within [0,1]");
     }
@@ -542,6 +626,17 @@ Result<void> MemoryRecord::validate() const {
     if (version == 0) {
         return memory_error(MemoryDomainCode::InvalidRecord, "record version starts at one");
     }
+    if (scope.kind == MemoryScopeKind::SkillEnvironment &&
+        (!skill_environment_key_of(scope) || source_namespace ||
+         (kind != MemoryKind::Procedure && kind != MemoryKind::RecoveryLesson &&
+          kind != MemoryKind::SkillHint)))
+        return memory_error(MemoryDomainCode::ScopeDenied, "invalid skill environment record");
+    if (world_property || is_world_scope(scope.kind))
+        return world_fact_detail::validate_record(*this);
+    if (is_social_assertion(kind) || is_social_scope(scope.kind) || social_attribute ||
+        social_relationship) {
+        return validate_social_assertion();
+    }
     return Result<void>{};
 }
 
@@ -552,65 +647,6 @@ Result<void> MemorySweepOptions::validate() const {
     }
     if (deadline.count() < 0) {
         return memory_error(MemoryDomainCode::InvalidRecord, "sweep deadline must not be negative");
-    }
-    return Result<void>{};
-}
-
-Result<void> MemoryQuery::validate() const {
-    if (scopes.empty()) {
-        return memory_error(MemoryDomainCode::ScopeDenied,
-                            "memory queries must state an explicit scope allowlist");
-    }
-    for (const auto &scope : scopes) {
-        if (scope.subject_id.empty() && scope.kind != MemoryScopeKind::Environment &&
-            scope.kind != MemoryScopeKind::Agent) {
-            return memory_error(MemoryDomainCode::ScopeDenied,
-                                "scoped memory queries require a subject id");
-        }
-        if (scope.subject_id.size() > 256) {
-            return memory_error(MemoryDomainCode::ScopeDenied, "scope subject id is too long");
-        }
-        if (scope.tenant_id.has_value() && scope.tenant_id->size() > 256) {
-            return memory_error(MemoryDomainCode::ScopeDenied, "scope tenant id is too long");
-        }
-    }
-    if (kinds.has_value() && kinds->empty()) {
-        return memory_error(MemoryDomainCode::InvalidRecord, "kind filter must not be empty");
-    }
-    if (labels.has_value()) {
-        if (labels->empty()) {
-            return memory_error(MemoryDomainCode::InvalidRecord, "label filter must not be empty");
-        }
-        if (labels->size() > 16) {
-            return memory_error(MemoryDomainCode::InvalidRecord,
-                                "label filter must not exceed 16 entries");
-        }
-        for (const auto &label : *labels) {
-            if (label.empty() || label.size() > 64) {
-                return memory_error(MemoryDomainCode::InvalidRecord,
-                                    "label filter entries must be within (0, 64] bytes");
-            }
-        }
-    }
-    if (max_results == 0 || max_results > 512) {
-        return memory_error(MemoryDomainCode::InvalidRecord, "max_results must be within (0, 512]");
-    }
-    if (deadline.count() < 0) {
-        return memory_error(MemoryDomainCode::InvalidRecord, "deadline must not be negative");
-    }
-    if (query_embedding.values.size() > 4'096) {
-        return memory_error(MemoryDomainCode::InvalidRecord, "query embedding exceeds bounds");
-    }
-    // DEC-111: values always travel with their producer identity. Exactly one
-    // of the two being present is a representable-invalid state, rejected here.
-    if (query_embedding.values.empty() != query_embedding.embedder.is_nil()) {
-        return memory_error(MemoryDomainCode::InvalidRecord,
-                            "query embedding requires matching values and embedder id");
-    }
-    if (!std::all_of(query_embedding.values.begin(), query_embedding.values.end(),
-                     [](float component) { return std::isfinite(component); })) {
-        return memory_error(MemoryDomainCode::InvalidRecord,
-                            "query embedding values must be finite");
     }
     return Result<void>{};
 }
@@ -632,6 +668,9 @@ Result<void> ErasureRequest::validate() const {
         return memory_error(MemoryDomainCode::InvalidRecord,
                             "erasure must target exactly one scope or record");
     }
+    if (scope && scope->kind == MemoryScopeKind::SkillEnvironment &&
+        !skill_environment_key_of(*scope))
+        return memory_error(MemoryDomainCode::ScopeDenied, "invalid skill environment scope");
     if (reason.empty()) {
         return memory_error(MemoryDomainCode::InvalidRecord, "erasure requires a reason");
     }
@@ -649,6 +688,17 @@ Result<void> MemoryMutation::validate() const {
     if (proposed.scope != scope) {
         return memory_error(MemoryDomainCode::InvalidMutation,
                             "mutation scope must match the proposed record scope");
+    }
+    if (proposed.world_property &&
+        (type != MemoryMutationType::Add || evidence != proposed.provenance)) {
+        return memory_error(MemoryDomainCode::InvalidMutation, "world observations are immutable");
+    }
+    if (is_social_assertion(proposed.kind) &&
+        ((type != MemoryMutationType::Add && type != MemoryMutationType::Tombstone) ||
+         (type == MemoryMutationType::Add &&
+          (proposed.status != MemoryStatus::Active || proposed.version != 1 ||
+           evidence != proposed.provenance)))) {
+        return memory_error(MemoryDomainCode::InvalidMutation, "social assertions are immutable");
     }
     switch (type) {
     case MemoryMutationType::Add:
@@ -705,7 +755,7 @@ Result<void> MemoryMutation::validate() const {
     // the record as it is, so it must stay applicable to a record written
     // before the policy existed (design Context/Memory §6.2, §13.4).
     if (type != MemoryMutationType::Tombstone) {
-        const auto policy = check_memory_kind_policy(proposed);
+        const auto policy = check_memory_kind_policy(proposed, allow_unverified_session_facts);
         if (!policy) {
             return policy.error();
         }
@@ -827,6 +877,11 @@ JsonValue memory_record_to_json(const MemoryRecord &record) {
     object.emplace_back("scope", memory_scope_to_json(record.scope));
     object.emplace_back("kind", memory_kind_name(record.kind));
     object.emplace_back("statement", record.statement);
+    if (record.claim)
+        object.emplace_back("claim", JsonValue::Object{{"subject", record.claim->subject},
+                                                       {"value", record.claim->value}});
+    social_profile_detail::encode_assertion(record, object);
+    world_fact_detail::encode(record, object);
     if (record.evidence.has_value()) {
         object.emplace_back("evidence", artifact_ref_to_json(*record.evidence));
     }
@@ -1013,6 +1068,19 @@ Result<MemoryRecord> memory_record_from_json(const JsonValue &json) {
     if (version != nullptr && version->is_integer() && version->as_integer().value() > 0) {
         record.version = static_cast<std::uint64_t>(version->as_integer().value());
     }
+    if (auto decoded = social_profile_detail::decode_assertion(json, record); !decoded)
+        return decoded.error();
+    if (auto decoded = world_fact_detail::decode(json, record); !decoded)
+        return decoded.error();
+    if (const auto *claim = json.find("claim")) {
+        const auto *subject = claim->find("subject");
+        const auto *value = claim->find("value");
+        if (subject && subject->is_string() && value && value->is_string())
+            record.claim = MemoryClaim{*subject->as_string(), *value->as_string()};
+        if (!record.claim || !record.claim->valid())
+            return memory_error(MemoryDomainCode::InvalidRecord,
+                                "structured memory claim is invalid");
+    }
     return record;
 }
 
@@ -1039,6 +1107,8 @@ JsonValue memory_mutation_to_json(const MemoryMutation &mutation) {
     }
     object.emplace_back("evidence", JsonValue(std::move(evidence)));
     object.emplace_back("reason", mutation_reason_name(mutation.reason));
+    if (mutation.allow_unverified_session_facts)
+        object.emplace_back("allow_unverified_session_facts", true);
     return JsonValue(std::move(object));
 }
 
@@ -1113,6 +1183,11 @@ Result<MemoryMutation> memory_mutation_from_json(const JsonValue &json) {
         } else if (name == "retention-expiry") {
             mutation.reason = MutationReasonCode::RetentionExpiry;
         }
+    }
+    if (const auto *allow = json.find("allow_unverified_session_facts")) {
+        if (!allow->is_boolean())
+            return memory_error(MemoryDomainCode::InvalidMutation, "invalid session fact policy");
+        mutation.allow_unverified_session_facts = *allow->as_boolean();
     }
     return mutation;
 }

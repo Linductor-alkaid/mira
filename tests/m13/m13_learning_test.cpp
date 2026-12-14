@@ -7,6 +7,7 @@
 
 #include "support/m13_support.hpp"
 
+#include <mira/tool_skill.hpp>
 #include <mira/workflow_learning.hpp>
 
 #include <thread>
@@ -238,6 +239,9 @@ int escalation_retrieval_feeds_the_agent_continuation() {
         MIRA_CHECK(memory->apply(seed).has_value());
     }
 
+    // The exact leg may fail independently while Episode recall still works.
+    memory->fail_recovery_queries = true;
+
     const auto run = workflow->create_run(definition, JsonValue{}, std::nullopt);
     MIRA_CHECK(run.has_value());
     OperationContext context;
@@ -250,7 +254,70 @@ int escalation_retrieval_feeds_the_agent_continuation() {
     MIRA_CHECK(continuation.value().relevant_lessons.size() == 1);
     MIRA_CHECK(continuation.value().relevant_lessons[0].kind == MemoryKind::Episode);
     MIRA_CHECK(continuation.value().relevant_lessons[0].statement == record.statement);
+    MIRA_CHECK(memory->queries.load() == 2);
     static_cast<void>(workflow->shutdown());
+    return 0;
+}
+
+int learning_rebind_discards_inflight_escalation_recall() {
+    WorkflowFixture fixture;
+    auto memory = std::make_shared<FakeLearningMemory>();
+    auto replacement = std::make_shared<FakeLearningMemory>();
+    ScriptedTool tool{std::vector<int>{1}};
+    MIRA_CHECK(register_registration(*fixture.registry_, tool.registration("scripted")));
+    auto workflow = fixture.make_workflow();
+    const auto scope = learning_scope();
+    MIRA_CHECK(workflow->set_learning_context(memory, scope));
+    bool rebound = false;
+    memory->query_probe = [&](const MemoryQuery &query) {
+        if (query.recovery_lesson_key)
+            rebound = workflow->set_learning_context(replacement, scope).has_value();
+    };
+    const auto run = workflow->create_run(escalate_definition(WorkflowPolicy::Recoverable),
+                                          JsonValue{}, std::nullopt);
+    MIRA_CHECK(run);
+    OperationContext context;
+    context.session = fixture.session_id_;
+    context.started_at = Timestamp::now();
+    const auto escalated = workflow->execute_run(run.value().run_id, context);
+    MIRA_CHECK(escalated && escalated.value().state == WorkflowRunState::WaitingAgent);
+    MIRA_CHECK(rebound && memory->queries.load() == 1 && replacement->queries.load() == 0);
+    const auto continuation = workflow->agent_continuation(run.value().run_id);
+    MIRA_CHECK(continuation && continuation.value().relevant_lessons.empty());
+    static_cast<void>(workflow->shutdown());
+    return 0;
+}
+
+int cancelled_carrier_discards_inflight_escalation_recall() {
+    WorkflowFixture fixture;
+    auto memory = std::make_shared<FakeLearningMemory>();
+    ScriptedTool tool{std::vector<int>{1}};
+    MIRA_CHECK(register_registration(*fixture.registry_, tool.registration("scripted")));
+    auto workflow = fixture.make_workflow();
+    MIRA_CHECK(workflow->set_learning_context(memory, learning_scope()));
+    const auto run = workflow->create_run(escalate_definition(WorkflowPolicy::Recoverable),
+                                          JsonValue{}, std::nullopt);
+    MIRA_CHECK(run);
+    bool cancelled = false;
+    memory->query_probe = [&](const MemoryQuery &query) {
+        if (!query.recovery_lesson_key)
+            return;
+        const auto continuation = workflow->agent_continuation(run.value().run_id);
+        if (!continuation)
+            return;
+        const auto command = fixture.runtime_->cancel_task(continuation.value().carrier_task_id);
+        if (command)
+            cancelled = command.value().outcome(std::chrono::seconds{2}).has_value();
+    };
+    auto context = drive_context();
+    context.session = fixture.session_id_;
+    MIRA_CHECK(workflow->execute_run(run.value().run_id, context));
+    MIRA_CHECK(cancelled && memory->queries.load() == 1);
+    const auto continuation = workflow->agent_continuation(run.value().run_id);
+    MIRA_CHECK(!continuation || continuation.value().relevant_lessons.empty());
+    const auto settled = workflow->cancel_run(run.value().run_id);
+    MIRA_CHECK(settled && settled.value().state == WorkflowRunState::Cancelled);
+    MIRA_CHECK(workflow->shutdown().clean);
     return 0;
 }
 
@@ -516,6 +583,62 @@ int end_to_end_loop_feeds_the_next_failure() {
     return 0;
 }
 
+int nested_skill_run_keeps_parent_environment() {
+    WorkflowFixture fixture;
+    auto memory = std::make_shared<FakeLearningMemory>();
+    ScriptedTool tool{std::vector<int>{}};
+    MIRA_CHECK(register_registration(*fixture.registry_, tool.registration("scripted")));
+    auto workflow = fixture.make_workflow();
+    const SkillEnvironmentKey work{TenantId::generate(), SkillEnvironmentKind::Work,
+                                   Id128::generate()};
+    const SkillEnvironmentKey social{work.tenant, SkillEnvironmentKind::Social, work.environment};
+    auto episodes = learning_scope();
+    episodes.tenant_id = work.tenant.to_string();
+    MIRA_CHECK(workflow->set_learning_context(memory, episodes, {}, work));
+
+    auto child = base_definition("environment-child", false);
+    child.steps.push_back(tool_step("scripted", std::nullopt));
+    const auto published = workflow->publish_validated(child, "fixture", "publish child");
+    MIRA_CHECK(published);
+    const auto refs = workflow->workflow_tool_refs(child.workflow_id, published.value().ir_digest);
+    MIRA_CHECK(refs);
+    const auto view = fixture.registry_->exposed_tools();
+    const std::string name = "fixture.environment_skill";
+    const auto descriptor = make_skill_descriptor(child, refs.value(), view, name, {1, 0, 0});
+    MIRA_CHECK(descriptor);
+    WorkflowVersionHistory history{child.workflow_id, {}};
+    WorkflowVersionRecord version;
+    version.actor = "fixture";
+    version.reason = "published child";
+    version.content_digest = published.value().ir_digest;
+    version.validation = WorkflowValidationResult::DryRunPassed;
+    version.validation_evidence = digest_string("verified by fixture");
+    version.created_at = Timestamp::now();
+    MIRA_CHECK(append_workflow_version(history, version));
+    SkillPublicationRegistry skills;
+    MIRA_CHECK(skills.publish_skill(descriptor.value(), child, refs.value(), view, history));
+    auto registrations = workflow->skill_tool_registrations(skills);
+    MIRA_CHECK(registrations.size() == 1 &&
+               register_registration(*fixture.registry_, std::move(registrations.front())));
+
+    auto parent = base_definition("environment-parent", false);
+    auto invoke = tool_step(name, std::nullopt);
+    invoke.arguments = JsonValue::Object{{"tool", name}};
+    parent.steps.push_back(std::move(invoke));
+    const auto old = workflow->create_run(parent, JsonValue{}, std::nullopt);
+    MIRA_CHECK(old && workflow->set_learning_context(memory, episodes, {}, social));
+    const auto completed_old = workflow->execute_run(old.value().run_id, drive_context());
+    MIRA_CHECK(completed_old && completed_old.value().state == WorkflowRunState::Completed);
+    MIRA_CHECK(memory->stored_records() == 0);
+    const auto live = workflow->create_run(parent, JsonValue{}, std::nullopt);
+    MIRA_CHECK(live);
+    const auto completed_live = workflow->execute_run(live.value().run_id, drive_context());
+    MIRA_CHECK(completed_live && completed_live.value().state == WorkflowRunState::Completed);
+    MIRA_CHECK(memory->stored_records() == 2);
+    MIRA_CHECK(workflow->shutdown().clean);
+    return 0;
+}
+
 } // namespace
 
 int main() {
@@ -524,10 +647,12 @@ int main() {
          settlement_records_episodes_for_non_dryrun_terminals,
          dry_run_and_missing_context_record_nothing, memory_write_failure_never_breaks_settlement,
          escalation_retrieval_feeds_the_agent_continuation,
+         learning_rebind_discards_inflight_escalation_recall,
+         cancelled_carrier_discards_inflight_escalation_recall,
          retrieval_degradation_keeps_the_escalation_path, checkpoint_handoffs_do_not_retrieve,
          recovery_lessons_derive_and_stay_idempotent,
          recovery_lesson_patch_form_records_the_recovery_actions,
-         end_to_end_loop_feeds_the_next_failure});
+         end_to_end_loop_feeds_the_next_failure, nested_skill_run_keeps_parent_environment});
     for (const auto scenario : scenarios) {
         if (const int code = scenario(); code != 0) {
             return code;

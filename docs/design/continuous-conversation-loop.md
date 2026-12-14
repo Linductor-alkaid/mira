@@ -35,7 +35,9 @@ OperationContext 的取消探针映射 StopToken，模型 context 的 deadline �
 
 Finite 与 Continuous 均支持 [DEC-098](../decisions/DEC-098-conversation-host-system-prompt.md)
 的可信宿主完整 system 配置：替换唯一 System 文本与模板来源，权限仍为 Internal；
-未配置保留 v1 文本/digest。模板摘要可由宿主声明，省略则计算文本 SHA-256；实际
+未配置时使用 [DEC-195](../decisions/DEC-195-autonomous-memory-and-data-erasure.md) 的 v2
+模板及其 digest，Mira 自行决定接下哪些请求并持续推进已接下的目标。模板摘要可由宿主声明，
+省略则计算文本 SHA-256；实际
 文本摘要单独以元数据事件记录，不复制提示原文。无效配置在宿主回调前拒绝，不降级。
 这不改变文本终态，工具发声宿主自行处理终态文本与发送结果。
 

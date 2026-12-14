@@ -9,8 +9,9 @@
 
 新增 `VerifiedFactPublisher`：由宿主显式提供有内容的 claim、稳定 publication EventId、
 ObservationRecorded 证据 EventId/载荷摘要、verifier 标识、task/environment epoch 和
-有限有效期。Publisher 绑定 runtime/session/MemoryScope；仅支持 Environment、Application
-和 User scope，kind 映射沿用现有固化管线。它不是模型输出解析器，不扩展 ILoopVerifier，
+有限有效期。Publisher 绑定 runtime/session/MemoryScope。初始发布支持 Environment、Application
+和 User scope，kind 映射沿用现有固化管线。Session scope 由
+[DEC-263](DEC-263-record-session-verified-task-observations.md) 补充。它不是模型输出解析器，不扩展 ILoopVerifier，
 Satisfied、done 或空事实本身不能产生事实。
 
 宿主注入受信的 lease acquirer。lease 必须独立验证 claim 的语义，并将任务准入、

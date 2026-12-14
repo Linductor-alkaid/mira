@@ -4,11 +4,14 @@
 #include <mira/memory_contracts.hpp>
 #include <mira/memory_embedding.hpp>
 #include <mira/state_store.hpp>
+#include <mira/world_fact.hpp>
 
 #include <memory>
 #include <span>
 
 namespace mira {
+
+struct MemoryUseReceipt;
 
 // ---------------------------------------------------------------------------
 // Durable SQLite/WAL long-term memory reference backend (M4-09..M4-13)
@@ -102,7 +105,9 @@ struct SqliteMemoryCapacitySnapshot final {
 
 // IMemory over SQLite/WAL. One Executor blocking-I/O worker owns the single
 // connection (single writer, bounded admission); FTS5 carries the lexical
-// leg and a bounded linear cosine scan carries the semantic leg. The vector
+// leg — words and single characters are indexed, a query matches them with
+// OR and is ranked by bm25 (DEC-147) — and a bounded linear cosine scan
+// carries the semantic leg. The vector
 // index is a rebuildable projection: corruption or dimension mismatch only
 // degrades retrieval quality and never blocks the control plane.
 //
@@ -112,7 +117,8 @@ struct SqliteMemoryCapacitySnapshot final {
 // pass over every scope (design Context/Memory §16.4).
 class SqliteMemoryStore final : public IMemory,
                                 public IMemoryEmbeddingIndex,
-                                public IMemoryRetentionSweep {
+                                public IMemoryRetentionSweep,
+                                public IWorldImportanceStore {
   public:
     [[nodiscard]] static Result<std::unique_ptr<SqliteMemoryStore>>
     open(kairo::Executor &executor, SqliteMemoryStoreOptions options,
@@ -123,11 +129,55 @@ class SqliteMemoryStore final : public IMemory,
     SqliteMemoryStore &operator=(const SqliteMemoryStore &) = delete;
 
     [[nodiscard]] Result<MemoryQueryResult> query(const MemoryQuery &query) const override;
+    [[nodiscard]] Result<std::optional<MemoryRecord>>
+    find_current_claim(const MemoryScope &, MemoryKind, std::string_view,
+                       std::chrono::steady_clock::time_point deadline) const override;
     [[nodiscard]] Result<std::optional<MemoryRecord>> get(MemoryId record,
                                                           const MemoryScope &scope) const override;
     [[nodiscard]] Result<MemoryMutationResult> apply(const MemoryMutation &mutation) override;
+    [[nodiscard]] Result<MemoryMutationResult>
+    apply_add_with_legacy_identity(const MemoryMutation &mutation,
+                                   const LegacyMemoryAdd &legacy) override;
     [[nodiscard]] Result<MemoryCompactionResult> compact(const MemoryScope &scope) override;
     [[nodiscard]] Result<ErasureResult> erase(const ErasureRequest &request) override;
+    [[nodiscard]] bool supports_record_erasure() const noexcept override {
+        return !diagnostics().read_only;
+    }
+    [[nodiscard]] Result<MemoryRecordErasureReceipt>
+    erase_record(const MemoryRecordErasureRequest &request) override;
+    [[nodiscard]] bool supports_scope_erasure() const noexcept override {
+        return !diagnostics().read_only;
+    }
+    [[nodiscard]] Result<MemoryScopeErasureReceipt>
+    erase_scope(const MemoryScopeErasureRequest &request) override;
+
+    // DEC-187: submit only trusted Gateway receipts, after the call returns.
+    // This waits on the store worker and may be retried with the same receipt.
+    [[nodiscard]] Result<MemoryUseWriteResult> record_memory_use(const MemoryUseReceipt &receipt);
+    [[nodiscard]] Result<MemoryUseWriteResult>
+    record_memory_use(const MemoryUseReceipt &, const OperationContext &,
+                      const std::function<bool()> &) override;
+    // The caller supplies a currently authorized exact scope. Only a live
+    // current version has a usage snapshot, including a known zero count.
+    [[nodiscard]] Result<std::optional<MemoryUsage>>
+    memory_usage(const MemoryScope &scope, MemoryId record, std::uint64_t version) const;
+
+    [[nodiscard]] Result<WorldImportanceReceipt>
+    record_world_importance(const VerifiedWorldImportanceWrite &request,
+                            const OperationContext &operation) override;
+    [[nodiscard]] Result<PreferenceImportanceReceipt>
+    record_preference_importance(const PreferenceImportanceWrite &, const OperationContext &,
+                                 const std::function<bool()> &current) override;
+    // DEC-188: read both signals in one snapshot of a currently authorized version.
+    [[nodiscard]] Result<std::optional<MemoryValueSignals>>
+    memory_value(const MemoryScope &scope, MemoryId record, std::uint64_t version) const;
+    [[nodiscard]] Result<std::optional<MemoryValueSignals>>
+    memory_value(const MemoryScope &, MemoryId, std::uint64_t, const OperationContext &,
+                 const std::function<bool()> &) const override;
+
+    // Exact address lookup with a freshness result. No record is supplied
+    // when a current fact cannot be established.
+    [[nodiscard]] Result<WorldFactLookup> lookup_world_fact(const WorldFactQuery &query) const;
 
     // ---- Index maintenance (rebuildable projections) ----
 
@@ -161,6 +211,14 @@ class SqliteMemoryStore final : public IMemory,
     [[nodiscard]] Result<SqliteMemoryCapacitySnapshot> capacity_snapshot() const;
 
   private:
+    [[nodiscard]] Result<std::optional<MemoryValueSignals>>
+    read_memory_value(const MemoryScope &, MemoryId, std::uint64_t, const OperationContext *,
+                      const std::function<bool()> &) const;
+    [[nodiscard]] Result<MemoryUseWriteResult> write_memory_use(const MemoryUseReceipt &,
+                                                                const OperationContext *,
+                                                                const std::function<bool()> &);
+    friend class SqliteSocialDirectory;
+    [[nodiscard]] Result<Id128> social_erasure_store_id();
     class Impl;
     explicit SqliteMemoryStore(std::unique_ptr<Impl> impl);
     std::unique_ptr<Impl> impl_;

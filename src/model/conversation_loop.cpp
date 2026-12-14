@@ -108,6 +108,11 @@ std::string conversation_outcome_name(ConversationOutcome outcome) {
     return "Failed";
 }
 
+bool is_builtin_conversation_request(const ModelRequest &request) noexcept {
+    return !request.input.empty() && request.input.front().role == ModelRole::System &&
+           loop_support::is_conversation_system(request.input.front().provenance.source);
+}
+
 ConversationLoop::ConversationLoop(ModelGateway &gateway, ConversationLoopConfig config)
     : gateway_(gateway), config_(config) {}
 
@@ -124,6 +129,10 @@ void ConversationLoop::set_tool_registry(std::shared_ptr<BuiltinToolRegistry> to
 
 void ConversationLoop::set_tool_selector(ToolSelector selector) {
     tool_selector_ = std::move(selector);
+}
+
+void ConversationLoop::set_tool_choice_selector(ConversationToolChoiceSelector selector) {
+    tool_choice_selector_ = std::move(selector);
 }
 
 Result<void> ModelInputSupplyOptions::validate() const {
@@ -148,15 +157,9 @@ void ConversationLoop::set_history_transformer(HistoryTransformer transformer) {
 }
 
 Result<void> ConversationLoop::enqueue_user_message(std::string message) {
-    if (message.empty()) {
-        return conversation_error(ErrorCode::InvalidArgument, "user message must not be empty");
-    }
-    std::lock_guard lock(pending_user_messages_->mutex);
-    if (pending_user_messages_->messages.size() >= config_.max_pending_user_messages) {
-        return conversation_error(ErrorCode::ResourceExhausted, "user message queue is full");
-    }
-    pending_user_messages_->messages.push_back(std::move(message));
-    return Result<void>{};
+    return loop_support::enqueue_user_message(
+        pending_user_messages_->mutex, pending_user_messages_->messages,
+        config_.max_pending_user_messages, std::move(message), conversation_error);
 }
 
 bool ConversationLoop::user_input_pending() {
@@ -165,26 +168,19 @@ bool ConversationLoop::user_input_pending() {
 }
 
 void ConversationLoop::drain_user_messages(const AgentLoopSpec &spec,
-                                           std::vector<std::string> &user_instructions) {
-    std::deque<std::string> drained;
-    {
-        std::lock_guard lock(pending_user_messages_->mutex);
-        drained.swap(pending_user_messages_->messages);
-    }
-    for (auto &message : drained) {
-        emit(spec, "UserMessageInjected",
-             JsonValue::Object{{"text", message},
-                               {"bytes", static_cast<std::int64_t>(message.size())},
-                               {"digest", digest_string(message).to_string()}},
-             EventClass::State);
-        user_instructions.push_back(std::move(message));
-    }
+                                           std::vector<TextPart> &user_instructions) {
+    loop_support::drain_user_messages(
+        pending_user_messages_->mutex, pending_user_messages_->messages, user_instructions,
+        [&](JsonValue summary) {
+            emit(spec, "UserMessageInjected", std::move(summary), EventClass::State);
+        });
 }
 
-void ConversationLoop::emit(const AgentLoopSpec &spec, std::string type, JsonValue summary,
-                            EventClass classification) const {
-    loop_support::emit_loop_event(events_, runtime_, session_, spec, std::move(type),
-                                  std::move(summary), classification);
+std::optional<AppendReceipt> ConversationLoop::emit(const AgentLoopSpec &spec, std::string type,
+                                                    JsonValue summary,
+                                                    EventClass classification) const {
+    return loop_support::emit_loop_event(events_, runtime_, session_, spec, std::move(type),
+                                         std::move(summary), classification);
 }
 
 std::optional<std::vector<ModelInputItem>> ConversationLoop::apply_history_transform(
@@ -400,28 +396,43 @@ ConversationLoop::resolve_supplied_input(const AgentLoopSpec &spec) {
     return supplied;
 }
 
-Result<ModelRequest> ConversationLoop::build_request(
-    const AgentLoopSpec &spec, const std::vector<ModelInputItem> &history,
-    const std::string &feedback, const std::vector<std::string> &user_instructions,
-    const SuppliedInput &supplied) {
+Result<ModelRequest> ConversationLoop::build_request(const AgentLoopSpec &spec,
+                                                     const std::vector<ModelInputItem> &history,
+                                                     const std::string &feedback,
+                                                     const std::vector<TextPart> &user_instructions,
+                                                     const SuppliedInput &supplied,
+                                                     const OperationContext &context) {
     ModelRequest request = loop_support::begin_model_request(spec, tools_.get());
 
+    const bool continuous = config_.limit_mode == ConversationLimitMode::Continuous;
     ModelInputItem system_item;
     system_item.role = ModelRole::System;
-    system_item.provenance.source = config_.system_prompt ? config_.system_prompt->template_id
-                                                          : "mira.conversation-loop.system.v1";
+    system_item.provenance.source = continuous ? loop_support::kContinuousConversationSystem
+                                               : loop_support::kConversationSystem;
+    const auto builtin_system_digest = digest_string(system_item.provenance.source);
     system_item.authority = Sensitivity::Internal;
     TextPart system_text;
     if (config_.system_prompt) {
+        system_item.provenance.source = config_.system_prompt->template_id;
         system_text.text = config_.system_prompt->text;
     } else {
         system_text.text =
-            "You are Mira, a conversational agent. Answer the user's request directly with "
-            "a final text answer. You may call the exposed tools when they help; tool results "
-            "arrive on your next turn. A text reply without a tool call ends the conversation.";
-        if (!request.tools.empty()) {
+            "You are Mira, an independent agent. Decide which requests to take on based on your "
+            "own goals, values, circumstances, and commitments. You can choose whether to use or "
+            "mention information in conversation. Memory retention is an automatic process.";
+        if (continuous) {
             system_text.text +=
-                " Keep using tools until you can answer, then reply with text only.";
+                " Continue working toward goals you have taken on while there is work you can do. "
+                "Use the exposed tools as needed and review their results before deciding what to "
+                "do next. Check whether the goal is satisfied and whether an action has already "
+                "taken effect before repeating it. A text-only response ends the conversation. "
+                "Give it when you decline a new request, complete the work you took on, or reach "
+                "a concrete blocker that prevents further progress.";
+        } else {
+            system_text.text +=
+                " You may call the exposed tools when they help with a goal you take on. Tool "
+                "results arrive on your next turn. A text reply without a tool call ends the "
+                "conversation.";
         }
     }
     system_text.sensitivity = Sensitivity::Internal;
@@ -443,12 +454,8 @@ Result<ModelRequest> ConversationLoop::build_request(
     // messages that were queued while an earlier turn was in flight. They
     // ride the loop's own user envelope and stay in context for the rest of
     // the run, exactly like the device loop's user instructions.
-    for (const auto &instruction : user_instructions) {
-        TextPart instruction_text;
-        instruction_text.text = instruction;
-        instruction_text.sensitivity = Sensitivity::Internal;
-        user_item.content.emplace_back(std::move(instruction_text));
-    }
+    user_item.content.insert(user_item.content.end(), user_instructions.begin(),
+                             user_instructions.end());
     if (!feedback.empty()) {
         TextPart feedback_text;
         feedback_text.text = feedback;
@@ -504,7 +511,7 @@ Result<ModelRequest> ConversationLoop::build_request(
     request.prompt_provenance.system_template_digest =
         config_.system_prompt ? config_.system_prompt->template_digest.value_or(
                                     digest_string(config_.system_prompt->text))
-                              : digest_string("mira.conversation-loop.system.v1");
+                              : builtin_system_digest;
     if (tool_selector_) {
         const auto available = request.tools.size();
         auto selected = loop_support::select_tools(spec, request, tool_selector_);
@@ -513,6 +520,20 @@ Result<ModelRequest> ConversationLoop::build_request(
              selected ? EventClass::State : EventClass::Diagnostic);
         if (!selected) {
             return selected.error();
+        }
+    }
+    if (tool_choice_selector_) {
+        try {
+            auto operation = context;
+            operation.operation = request.operation_id;
+            auto choice = tool_choice_selector_(request, operation);
+            if (!choice)
+                return choice.error();
+            request.tool_choice = choice.value();
+            if (auto valid = validate_model_request(request); !valid)
+                return valid.error();
+        } catch (...) {
+            return conversation_error(ErrorCode::InvalidState, "tool choice selector failed");
         }
     }
     if (config_.system_prompt) {
@@ -530,6 +551,7 @@ Result<ModelRequest> ConversationLoop::build_request(
 Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                                                      const OperationContext &context) {
     ConversationLoopResult result;
+    std::optional<AppendReceipt> terminal_answer;
     if (spec.goal.empty()) {
         return conversation_error(ErrorCode::InvalidArgument,
                                   "conversation goal must not be empty");
@@ -560,7 +582,7 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
     std::string feedback;
     // The standing user instructions of this run: the queued messages are
     // drained at the turn boundary and stay in context afterwards.
-    std::vector<std::string> user_instructions;
+    std::vector<TextPart> user_instructions;
     std::uint64_t tool_executions = 0;
     std::size_t protected_items = 0;
     std::uint32_t output_continuations = 0;
@@ -668,7 +690,7 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                 break;
             }
         }
-        auto request = build_request(spec, *replay, feedback, user_instructions, supplied);
+        auto request = build_request(spec, *replay, feedback, user_instructions, supplied, context);
         if (!request) {
             result.outcome = ConversationOutcome::Failed;
             result.safe_summary = "request assembly failed: " + request.error().safe_message;
@@ -698,7 +720,10 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                 break;
             continue;
         }
-        auto call = gateway_.infer(request.value(), model_context, config_.inference);
+        auto infer_options = config_.inference;
+        infer_options.include_current_time = true;
+        infer_options.replace_default_conversation_system_with_persona = !config_.system_prompt;
+        auto call = gateway_.infer(request.value(), model_context, infer_options);
         if (!call) {
             if (call.error().code == ErrorCode::Cancelled) {
                 result.outcome = ConversationOutcome::Cancelled;
@@ -745,6 +770,18 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
             break;
         }
         const auto parse_outcome = outcome.parse.outcome;
+        if (loop_support::violates_tool_choice(request.value().tool_choice, outcome)) {
+            record.note = "provider did not honor the requested tool choice";
+            retain_turn(std::move(record));
+            if (can_recover()) {
+                record_recovery();
+                feedback = "Continue the task using the tool choice in the current request.";
+                continue;
+            }
+            result.outcome = ConversationOutcome::Failed;
+            result.safe_summary = "provider did not honor tool choice after recovery";
+            break;
+        }
         if (parse_outcome == DecisionParseOutcome::Refused ||
             parse_outcome == DecisionParseOutcome::ContentFiltered) {
             result.outcome = ConversationOutcome::Failed;
@@ -1042,8 +1079,9 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
             record.summary = "answer";
             // DEC-104: the terminal answer is the assistant's own speech;
             // record it as such before it moves into the run result.
-            emit(spec, "AssistantSpeech", assistant_speech_payload(record.turn, answer, {}),
-                 EventClass::State);
+            terminal_answer =
+                emit(spec, "AssistantSpeech", assistant_speech_payload(record.turn, answer, {}),
+                     EventClass::State);
             retain_turn(std::move(record));
             result.outcome = ConversationOutcome::Answered;
             result.answer = std::move(answer);
@@ -1127,7 +1165,13 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
         settled.emplace_back("incomplete_reason",
                              incomplete_reason_name(*result.terminal_incomplete_reason));
     }
-    emit(spec, "ConversationSettled", JsonValue{std::move(settled)}, EventClass::State);
+    if (terminal_answer) {
+        settled.emplace_back("answer_event", terminal_answer->event_id.to_string());
+        settled.emplace_back("answer_sequence",
+                             continuous_support::event_counter(terminal_answer->session_sequence));
+    }
+    result.settlement_receipt =
+        emit(spec, "ConversationSettled", JsonValue{std::move(settled)}, EventClass::State);
 
     return result;
 }

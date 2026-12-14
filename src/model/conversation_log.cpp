@@ -2,6 +2,8 @@
 
 #include <mira/json.hpp>
 
+#include <limits>
+#include <set>
 #include <sstream>
 #include <utility>
 
@@ -42,7 +44,10 @@ namespace {
     }
     ConversationEntry entry;
     entry.kind = ConversationEntry::Kind::UserMessage;
-    entry.recorded_at = envelope.timestamp;
+    if (envelope.timestamp_origin != EventTimestampOrigin::UnavailableLegacy)
+        entry.recorded_at = envelope.timestamp;
+    if (const auto *received = detail->find("received_at_ns"); received && received->is_integer())
+        entry.recorded_at.wall = WallTimePoint{std::chrono::nanoseconds{*received->as_integer()}};
     entry.text = *text->as_string();
     entry.origin = envelope.event_id;
     entry.session_sequence = envelope.session_sequence;
@@ -57,6 +62,7 @@ namespace {
     }
     std::ostringstream text;
     bool has_content = false;
+    std::string spoken_text;
     // The speaker is carried structurally by `entry.kind`; prefixing the text
     // here would double up once `entry_line` (the single prefix renderer)
     // adds "assistant: " for text consumers, and replay conversion emits
@@ -68,6 +74,7 @@ namespace {
         const auto &spoken = *speech->as_string();
         if (!spoken.empty()) {
             text << spoken;
+            spoken_text = spoken;
             has_content = true;
         }
     }
@@ -103,8 +110,10 @@ namespace {
     }
     ConversationEntry entry;
     entry.kind = ConversationEntry::Kind::AssistantSpeech;
-    entry.recorded_at = envelope.timestamp;
+    if (envelope.timestamp_origin != EventTimestampOrigin::UnavailableLegacy)
+        entry.recorded_at = envelope.timestamp;
     entry.text = text.str();
+    entry.spoken_text = std::move(spoken_text);
     entry.origin = envelope.event_id;
     entry.session_sequence = envelope.session_sequence;
     return entry;
@@ -164,14 +173,121 @@ namespace {
     }
     ConversationEntry entry;
     entry.kind = ConversationEntry::Kind::LoopOutcome;
-    entry.recorded_at = envelope.timestamp;
+    if (envelope.timestamp_origin != EventTimestampOrigin::UnavailableLegacy)
+        entry.recorded_at = envelope.timestamp;
     entry.text = text.str();
     entry.origin = envelope.event_id;
     entry.session_sequence = envelope.session_sequence;
     return entry;
 }
 
+constexpr auto kConversationMemoryReset = "mira.conversation.memory-reset.v1";
+
+Result<AppendReceipt> append_durable(IEventStore &store, const AppendRequest &request) {
+    auto receipt = store.append(request);
+    if (!receipt)
+        return receipt.error();
+    if (receipt.value().event_id != request.event_id || receipt.value().session_sequence == 0 ||
+        (receipt.value().achieved != Durability::ProcessCrash &&
+         receipt.value().achieved != Durability::PowerLoss))
+        return projection_error("host conversation event is not durable");
+    return receipt;
+}
+
+Error invalid_identity(const char *message) {
+    auto error = projection_error(message);
+    error.code = ErrorCode::InvalidArgument;
+    return error;
+}
+
 } // namespace
+
+Result<AppendReceipt> append_answered_conversation(IEventStore &store, RuntimeId runtime,
+                                                   EventId settlement,
+                                                   const OperationContext &context) {
+    if (runtime.is_nil() || settlement.is_nil() || context.session.is_nil() ||
+        context.task.is_nil() ||
+        context.task_epoch > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
+        return invalid_identity("invalid host conversation settlement identity");
+    const auto payload = to_json_string(
+        JsonValue::Object{{"task_id", context.task.to_string()},
+                          {"task_epoch", static_cast<std::int64_t>(context.task_epoch)},
+                          {"detail", JsonValue::Object{{"outcome", "Answered"}}}});
+    return append_durable(store, {.event_id = settlement,
+                                  .runtime_id = runtime,
+                                  .session_id = context.session,
+                                  .task_id = context.task,
+                                  .payload = {"ConversationSettled", payload, EventClass::State}});
+}
+
+Result<SessionId> conversation_memory_session(const IEventStore &store, SessionId product_session) {
+    if (product_session.is_nil())
+        return invalid_identity("invalid product conversation session");
+    EventSliceQuery query;
+    query.session_id = product_session;
+    query.event_type = kConversationMemoryReset;
+    auto current = product_session;
+    std::set<SessionId> seen{current};
+    for (;;) {
+        auto page = store.read_slice(query);
+        if (!page)
+            return page.error();
+        for (const auto &event : page.value().events) {
+            const auto parsed = parse_json(event.payload.data);
+            const auto *previous = parsed ? parsed.value().find("erased_session") : nullptr;
+            const auto next = SessionId{event.event_id.value};
+            if (event.session_id != product_session || event.task_id ||
+                event.payload.type != kConversationMemoryReset ||
+                event.payload.classification != EventClass::Critical || !previous ||
+                !previous->as_string() || SessionId::parse(*previous->as_string()) != current ||
+                next.is_nil() || !seen.insert(next).second)
+                return projection_error("invalid host conversation memory reset chain");
+            current = next;
+        }
+        if (!page.value().has_more)
+            return current;
+        if (page.value().scanned_through <= query.after_sequence)
+            return projection_error("host conversation memory reset read did not advance");
+        query.through_sequence = page.value().snapshot_through;
+        query.after_sequence = page.value().scanned_through;
+    }
+}
+
+Result<AppendReceipt> append_conversation_memory_reset(IEventStore &store, RuntimeId runtime,
+                                                       SessionId product_session,
+                                                       SessionId erased_session,
+                                                       SessionId next_session) {
+    if (runtime.is_nil() || product_session.is_nil() || erased_session.is_nil() ||
+        next_session.is_nil() || next_session == product_session || next_session == erased_session)
+        return invalid_identity("invalid host conversation memory reset identity");
+    const auto current = conversation_memory_session(store, product_session);
+    if (!current)
+        return current.error();
+    if (current.value() != erased_session && current.value() != next_session)
+        return projection_error(
+            "host conversation memory reset no longer matches the current session");
+    return append_durable(store, {.event_id = EventId{next_session.value},
+                                  .runtime_id = runtime,
+                                  .session_id = product_session,
+                                  .task_id = {},
+                                  .payload = {kConversationMemoryReset,
+                                              to_json_string(JsonValue::Object{
+                                                  {"erased_session", erased_session.to_string()}}),
+                                              EventClass::Critical}});
+}
+
+Result<std::optional<ConversationEntry>> project_conversation_entry(const EventEnvelope &envelope) {
+    const auto &type = envelope.payload.type;
+    if (type != "UserMessageInjected" && type != "AssistantSpeech" && type != "LoopSettled" &&
+        type != "ConversationSettled")
+        return std::optional<ConversationEntry>{};
+    auto projected = type == "UserMessageInjected" ? user_message_entry(envelope)
+                     : type == "AssistantSpeech"   ? assistant_speech_entry(envelope)
+                                                   : loop_outcome_entry(envelope);
+    if (!projected)
+        return projected.error();
+    return std::optional<ConversationEntry>{std::move(projected).value()};
+}
 
 Result<std::vector<ConversationEntry>> build_conversation_view(const IEventStore &store,
                                                                const SessionId &session) {
@@ -186,26 +302,11 @@ Result<std::vector<ConversationEntry>> build_conversation_view(const IEventStore
             return page.error();
         }
         for (const auto &envelope : page.value().events) {
-            if (envelope.payload.type == "UserMessageInjected") {
-                auto entry = user_message_entry(envelope);
-                if (!entry) {
-                    return entry.error();
-                }
-                entries.push_back(std::move(entry).value());
-            } else if (envelope.payload.type == "AssistantSpeech") {
-                auto entry = assistant_speech_entry(envelope);
-                if (!entry) {
-                    return entry.error();
-                }
-                entries.push_back(std::move(entry).value());
-            } else if (envelope.payload.type == "LoopSettled" ||
-                       envelope.payload.type == "ConversationSettled") {
-                auto entry = loop_outcome_entry(envelope);
-                if (!entry) {
-                    return entry.error();
-                }
-                entries.push_back(std::move(entry).value());
-            }
+            auto entry = project_conversation_entry(envelope);
+            if (!entry)
+                return entry.error();
+            if (entry.value())
+                entries.push_back(std::move(*entry.value()));
         }
         if (!page.value().has_more || page.value().events.empty()) {
             break;

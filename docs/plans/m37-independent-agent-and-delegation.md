@@ -1,0 +1,198 @@
+# M37：独立智能体决策、委托与社会参与实验
+
+> 状态：In Progress（已冻结目标与迁移顺序；各项完成以证据为准）
+> 负责人：Mira Maintainers；生产接线及通道验收由各宿主集成者共同负责
+> 所属计划：[Mira 实施总计划](mira-implementation-plan.md)
+> 依据：[DEC-196](../decisions/DEC-196-agent-owned-decisions-and-social-participation.md)、[DEC-195](../decisions/DEC-195-autonomous-memory-and-data-erasure.md)、[DEC-202](../decisions/DEC-202-outward-and-task-conversations.md)
+> 更新日期：2026-12-01
+> 发布边界：先交付可重复的隔离实验和宿主参考接线，再逐项验收生产通道
+
+## 1. 实验与交付顺序
+
+Mira 是实验中的行动主体。外部参与者提供消息、约定、环境与资源授权。Mira 由自身状态
+决定是否接下工作、如何安排已承担的义务、何时主动行动以及如何报告结果。默认实验须能
+观察到跨会话身份、接纳或拒绝、普通工作委托、关系变化、成本结算与重启续行。
+
+先修正已有权限边界（M37-01），并行冻结状态所有权（M37-02）与委托接纳（M37-03）。M32
+消费 M37-02/03 的快照与决策回执，M33 在这些契约上接通主动意图与通道。它们可以独立
+开发和验收各自的机制。M37 的综合实验消费 M30 生产接线、M31 自动维护及 M32/M33 运行
+机制。无需等综合实验结束才开始前置里程碑。
+
+[对外会话与任务会话设计](../design/outward-and-task-conversations.md)按 M37-08/09 接通收件、
+决策与进度，结合 M32-09 验收执行中投递。M37-10 使用 M30 的分类记忆和 M31 的价值信号
+组成每轮上下文。M37-07 的综合实验覆盖这条链路。
+
+## 2. 已实现路径的调整
+
+| 已实现路径 | 要调整的边界 | 归属与迁移验收 |
+| --- | --- | --- |
+| M28/M29 入站消息默认新建任务、更新 `user_constraints`，路由建议能提议 Pause/Cancel | 入站先登记单独的观察或委托。Mira 以状态版本为依据记录接受、拒绝或反提案；接受后才由协调层接纳 Task。正文和建议只提供证据，运行控制由独立权限与操作入口承担 | M37-01/03。保留原输入台账与 `TaskSpec` 兼容入口；互动宿主逐调用点替换。已创建的真实任务保留归属与历史，不从旧消息反推 Mira 同意 |
+| 两种 Loop 在执行边界检视后续消息，并可跳过尚未派发的动作 | 对外会话决定输入归属。被路由的消息在目标任务的当前单元结算后进入；Mira 根据事实和已接约定决定是否调计划。可信停止、撤权和 Human Takeover 保留快速通道 | M37-08 与 M32-09。验证模型、工具和连续动作分别在安全边界接纳，并使已派发结果进入核验 |
+| 宿主 System 模板、人格快照替换默认提示，宿主可收紧模型工具选项 | 将不可变执行纪律与可演进人格拆分。宿主模板描述通道和能力，Mira 的人格与价值在本体快照中按版本读取，由 Mira 的受验证决策更新。限制工具暴露的能力检查继续有效 | M37-02/04。对话、外部数据和未经接纳的建议无法成为 System、权限、人格修订或强制工具动作；可回滚的初始化人格保持可加载 |
+| M30 偏好意图、已确认的重要性、承诺及社交存储 | 记住、纠正和重要性陈述保留来源，通过提案和证据管线采纳。按 Agent ID 区分自我与对方，保留关系主体及委托方。用独立的接纳回执生成可执行承诺 | M30-05/06/36～38 与 M37-03/05。已有用户 scope 和经验证目标继续可读；历史映射须持有可验证的 Agent、对方和授权证据，无法证明时进入旧数据投影待对账 |
+| M31 TTL 清扫、任务级模型预算、M29 恢复 | 自动维护按时间、实际使用、重要性、负荷与保存成本运行。Mira 的资源账户按 Agent ID 持久化，区分每次请求的工程限额与可支配资源。恢复承诺时核验未决动作 | M31-04/08/09、M33-08、M37-02/06。过期未复核记录、重复扣费、重复发信和失效授权都有明确处置与回执 |
+| Mirage 宿主直接用外部 `goal` 调用 `submit_task`，其他消息宿主各有通道 | 保留受权运维的低层提交面，各宿主的社交与委托入口使用观察、提案、Mira 回执和安全控制的新边界 | M37-03/07。每个生产通道对照参考宿主验收角色、认证、常驻授权、停止和反馈；宿主切换由各自仓库验证 |
+
+## 3. 工作项与验收
+
+- [x] `M37-01` 跳过语义路由的暂停和取消建议。保持可信宿主显式控制及既有归属校验，
+      复跑路由、澄清、幂等、显式控制、在途动作和恢复测试。独立控制权限与生产入口迁移归 M37-03/07。
+- [ ] `M37-02` 交付持久个体状态。用稳定 Agent ID、明确的单一写入者和快照版本维护内在状态。
+      将时间、状态观察、已核验行动和账户结算接入可重放的转移。验证跨会话连续性、低余额或高负荷时改变选项，
+      以及相同初始状态与事件序列的确定性投影。比较模型输出时保留请求、响应和版本证据。
+- [ ] `M37-03` 交付委托接纳和协商。登记提案、目标、验收条件、期限、双方、资源范围及可选报酬，
+      记录 Mira 的接受、拒绝或反提案。使用同一接纳 ID 绑定持久承诺与 Runtime 任务并对账。
+      验证单纯收件、伪造同意文字、并发变更和重启重放均不会产生重复承诺、无主任务或重复副作用。
+- [ ] `M37-04` 统一决定与动作准入。用结构化策略校验工具、资源、已接目标、状态版本、有效授权与幂等身份，
+      审计普通输入、外部资料、工具响应、召回记忆、回放和宿主表单。获得常驻授权后，范围内的执行无需逐次确认。
+- [ ] `M37-05` 接通主动社交实验。Mira 在无人发消息时也能根据状态产生候选，决定是否发起联系、协商和履约，
+      随证据更新关系。验收同人多入口、多人指代、接收者拒收的范围、跨渠道恢复和不代替他人做身份声明。
+- [ ] `M37-06` 接通个体资源及经济实验。用隔离账本实行报价、承诺、可验证交付、报酬、代价、余额和预留结算。
+      以相同文字、不同资源和既有义务做对照，观察接单、机会成本和继续执行的选择。已接受工作受真实资源约束时，
+      由 Mira 调整方案、等待资源或协商条款，保留可查询的义务、进度和反馈。
+- [ ] `M37-07` 交付可重复的独立个体实验。固定模型版本、提示、初始状态和场景，分别验证相同请求下的取舍、
+      无外部输入时的主动性、跨重启持续履约、间接注入下的权限边界及社交经济反馈。交付参考宿主与结果报告，
+      再分通道验证生产接线。实验结论用行为指标与基线对照，单独记录模型随机性和失败样本。
+- [ ] `M37-08` 接通单一逻辑对外会话。按 Agent ID 持久登记跨通道输入、调度决定和外发回执，
+      通过当前授权选择给定交谈对象可见的任务状态及结果，验收并行运行时继续交互、跨重启去重与跨对象隔离。
+      已接通受管文本及终端参考渠道，默认终端也使用受管轮次。见[运行与验证](#m37-08-受管文本收发首轮验证)。
+- [ ] `M37-09` 接通独立任务会话、步骤计划与持久进度。复用 TaskCheckpoint、EventStore 和适用的
+      WorkflowRuntime 记录，验收依赖推进、核验完成、重规划与恢复，并让 Mira 查询当前版本及证据。
+- [ ] `M37-10` 实现对外会话逐轮上下文选择及遗忘。联合近期相关交谈、任务状态、六类记忆和当前授权，
+      按模型总窗口 20%～50% 的常见目标控制输入占用。验收主题切换、回到旧主题、撤权、供给器续接与超额诊断。
+
+## 4. 风险、依赖与验证记录
+
+任务创建、外部副作用和决策回执存在不同崩溃窗口。复用 EventStore、TaskAdmission、已有
+任务快照及幂等回执，旧版本读写沿 DEC-002 进行兼容性验收。内在状态、预算和任务生命周期均通过
+明确 owner 与 kairo 管理。受保护数据、接管和授权撤回继续走既有治理入口。
+
+2026-12-01 审计基线为 `4527e44` 加工作区的 DEC-195 修正。Linux Debug 已有 17 项相关机制
+回归，范围包括输入路由、记忆准入、偏好、人格、社交推断和承诺派发。未执行真实模型与平台
+联验。补跑条件为可复现模型配置、固定合成语料、隔离经济账户，以及可提供身份和授权的生产宿主。
+
+### DEC-202 设计验证
+
+2026-12-01，Linux 工作区基于 `9f49627`。Markdown 链接及代码围栏检查
+（`python3 tools/check_docs.py .`）、架构门禁（`python3 tools/check_architecture.py .`）
+及 `git diff --check` 通过。Mira Maintainers 在会话运行链路和参考宿主就绪后执行
+[会话验收矩阵](../design/outward-and-task-conversations.md#5-实现验收)，真实模型占用和接纳时序仍待验证。
+
+### M37-01 路由控制首轮验证
+
+Linux Debug 全量 **219/219**。M28 路由和输入接纳、M29 仲裁和执行中插话各连续复跑
+**10/10**，ASan 对应 **4/4**。变更编译单元通过 clang-tidy，格式、文档及架构门禁通过。
+`mira_m28_routing_test` 同时断言语义暂停和取消建议走正常回落且状态、世代不变，
+显式可信控制可以暂停及取消，终态仍保持幂等保护。
+
+```bash
+ctest --test-dir build/debug -j 8 --output-on-failure
+ctest --test-dir build/debug -j 4 --output-on-failure --repeat until-fail:10 \
+  -R '^mira_(m28_(routing|input_admission)|m29_(arbitration|loop_interruption))_test$'
+ctest --test-dir build/asan -j 4 --output-on-failure \
+  -R '^mira_(m28_(routing|input_admission)|m29_(arbitration|loop_interruption))_test$'
+```
+
+### M37-08 受管文本收发首轮验证
+
+2026-12-11，Linux Debug。按 [DEC-282](../decisions/DEC-282-managed-text-message-delivery.md) 将
+收件去重、普通文本任务准入、模型执行、轮次结算、外发和回执贯通。命令行适配器使用
+[`--managed-text`](../api/managed-conversation.md#运行-cli-参考宿主)。
+
+- `ctest --test-dir build/debug --output-on-failure -R '^mira_managed_conversation(_process)?_test$'`
+  两项通过。行为测试验证渠道和主体隔离、地址绑定、收件／发送事件写入失败、发送结果不确定、
+  模型期间撤权、取消、接管、Executor 容量拒绝与关闭。进程测试使用回环 HTTP 模型夹具、stdout
+  渠道和实际 `FileEventStore`，跨进程重开并核对重复消息只触发一次模型请求和一次输出。
+- Linux Debug 定向回归 17/17，包括 Runtime、Executor、ConversationLoop、M28、M29 和默认记忆 CLI
+  进程测试。受管文本行为测试连续复跑 10/10。`docs-check`、`architecture-check`、
+  `platform-boundary-check`、`format-check` 和 `git diff --check` 均通过。
+- Mira Maintainers 继续负责默认记忆对话迁移、并行任务进度查询、耐久唤醒和对账接线。真实模型与
+  两个外部渠道未联验，补跑需要可复现模型配置、两个具备身份与授权的测试渠道、可触发发送未知状态的
+  对账环境。任务继续保持开放。
+
+### M37-08 到期承诺与回复共用外发
+
+2026-12-11，Linux Debug。按 [DEC-283](../decisions/DEC-283-shared-conversation-egress.md) 将承诺评估、
+任务世代核验、渠道授权、发送和回执接入 `ManagedConversation`。受管文本 CLI 启动时绑定现有到期
+检查器。进程测试保持 stdin 打开且不写入，待承诺到期后从 stdout 收到主动结果，并核对共同发送栅栏、
+送达回执、履约证据的顺序。另验收独立派发模式、失效能力拒绝、重启不重复发送、中断恢复和周期承诺。
+
+- 以下定向回归 4/4 通过。
+- `docs-check`、`architecture-check`、`platform-boundary-check`、`format-check` 和
+  `git diff --check` 均通过。
+
+```bash
+ctest --test-dir build/debug -j 4 --output-on-failure \
+  -R '^mira_(memory_chat_process|managed_conversation(_process)?|m30_coordinated_goal_dispatch)_test$'
+```
+
+本项验收使用回环 HTTP 模型夹具和本地 stdout 渠道。Mira Maintainers 在真实模型和两个有独立授权的
+外部渠道就绪后补跑联验。异步收件与通用持久唤醒队列继续按 M37-08 跟踪，自主提出目标与联系对象的
+策略按 M33、M37-05 跟踪。
+
+### M37-08 受管入口接管承诺派发
+
+2026-12-14，Linux Debug。按 [DEC-284](../decisions/DEC-284-managed-conversation-owns-commitment-dispatch.md)
+将终端的承诺调度、恢复和履约核验迁入 `Mira::memory_host`。`ManagedConversation::start` 绑定可选
+承诺服务，`close` 等待派发退出后关闭承诺库并返回结果。公开 `receive` 保留同步轮次契约，已关闭的
+实例拒绝新输入。安装包消费者可直接链接该入口。判定依据和后续接线路径见
+[宿主接口审计](../api/host-api-surface.md)。
+
+```bash
+ctest --test-dir build/debug -j 4 --output-on-failure \
+  -R '^mira_(memory_chat_process|managed_conversation(_process)?|m30_(coordinated_goal_dispatch|goal_dispatch_poller))_test$'
+ctest --test-dir build/debug -j 2 --output-on-failure \
+  -R '^mira_(public_headers|installed_consumer)_test$'
+```
+
+定向回归 5/5，公共头文件及安装包契约 2/2。文档、架构、平台边界和格式检查通过。进程用例覆盖
+零入站主动外发、重启去重、中断恢复、拒绝发送和周期履约。M37-08 继续跟踪默认记忆轮次迁移、宿主
+启动接线、异步收件和渠道对账。Mira Maintainers 在真实模型与独立授权的外部测试渠道就绪后补跑联验。
+
+### M37-08 受管轮次接入记忆
+
+2026-12-14，Linux Debug。按 [DEC-285](../decisions/DEC-285-managed-conversation-memory.md)，受管入口复用
+Coordinator 的记忆绑定，等待 Recall、登记实际使用并收取结算后的 Record 结果。进程用例用真实 SQLite
+和回环模型验证重启召回、去重和使用回执。注入写回失败后，仍确认已发回复并在重投时只返回原回执。
+
+```bash
+ctest --test-dir build/debug -j 8 --output-on-failure \
+  -R '^mira_(memory_chat_process|managed_conversation(_process)?|m36_memory_agent_lifecycle|m30_(coordinated_goal_dispatch|goal_dispatch_poller|settled_memory_recovery_poller)|public_headers|installed_consumer)_test$'
+```
+
+定向测试 9/9，文档、架构、平台边界、格式和 diff 检查通过。Mira Maintainers 继续迁移默认 CLI 的
+历史索引、社交工具和承诺记录。真实模型及生产渠道在测试配置与渠道账号可用后补跑。
+
+### M37-08 受管轮次接管历史、社交与承诺记录
+
+2026-12-14，Linux Debug。按 [DEC-286](../decisions/DEC-286-managed-dialog-turn.md)，默认 CLI 和
+`--managed-text` 共用同一受管轮次，Mira 内部推进会话索引、装配社交工具并核验新承诺。进程用例使用
+真实 SQLite 和回环模型。覆盖重启召回、社交出处与遗忘、单次与周期履约、文件核验，以及同一受管实例
+录入承诺后无后续输入仍能一次外发。重投同一入站 ID 只产生一次承诺记录。
+
+`cmake --build build/debug -j 6` 和 `ctest --test-dir build/debug -j 8 --output-on-failure` 通过，
+全量回归 234/234，含公共头文件与安装包消费者。格式、文档、架构、平台边界和 diff 检查通过。
+
+Mira Maintainers 在测试模型与独立授权的外部渠道就绪后补跑联验。启动资源装配收敛、异步收件、
+已交付答复后的承诺写入恢复和渠道对账继续按 M37-08 跟踪。
+
+### M37-08 持久文本会话默认装配
+
+2026-12-14，Linux Debug。按 [DEC-287](../decisions/DEC-287-managed-conversation-open.md)，普通 CLI、
+`--managed-text` 和 `--serve-commitments` 使用 `ManagedConversation::open`。Mira 负责默认服务的
+装配与关闭。宿主保有认证路由、会话身份、模型连接与外部 Executor 的所有权。
+
+受管入口测试覆盖外部 Executor 未启动、两个 Gateway 误用同一 Provider、部分存储启动失败后重开、
+单路由隔离、幂等关闭及重启去重。以下 Linux Debug 回归通过 8/8，含回环模型、真实 SQLite、
+到期派发、恢复、公共头文件和安装包消费者。格式、文档、架构、平台边界和 diff 检查通过。
+
+```bash
+cmake --build build/debug -j 6 --target mira_memory_chat mira_managed_conversation_test
+ctest --test-dir build/debug -j 6 --output-on-failure \
+  -R '^mira_(managed_conversation(_process)?|memory_chat_process|m30_(coordinated_goal_dispatch|goal_dispatch_poller|settled_memory_recovery_poller)|public_headers|installed_consumer)_test$'
+```
+
+`cmake --build build/debug -j 6` 和 `ctest --test-dir build/debug -j 8 --output-on-failure` 通过，
+全量回归 234/234。
+
+异步收件与通用持久唤醒仍按 M37-08 跟踪。Mira Maintainers 在测试模型与外部测试渠道可用后补跑联验。

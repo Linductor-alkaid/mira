@@ -37,6 +37,44 @@ parse_verified_fact(const EventEnvelope &event) {
     return std::make_pair(*key->as_string(), *value->as_string());
 }
 
+enum class EpisodeSettlement { LegacyTask, Task, Conversation };
+
+std::optional<EpisodeSettlement> parse_episode_settlement(const EventEnvelope &event) {
+    const bool conversation = event.payload.type == "ConversationSettled";
+    if (!conversation && event.payload.type != "LoopSettled")
+        return {};
+    const auto payload = parse_json(event.payload.data);
+    if (!payload || !payload.value().is_object())
+        return {};
+    const auto *detail = payload.value().find("detail");
+    if (!detail) {
+        const auto *outcome = payload.value().find("outcome");
+        if (!conversation && outcome && outcome->is_string() &&
+            *outcome->as_string() == "Completed")
+            return EpisodeSettlement::LegacyTask;
+        return {};
+    }
+    const auto *task = payload.value().find("task_id");
+    const auto *epoch = payload.value().find("task_epoch");
+    const auto *outcome = detail->find("outcome");
+    if (event.payload.classification != EventClass::State || event.session_id.is_nil() ||
+        event.runtime_id.is_nil() || event.event_id.is_nil() || !event.task_id ||
+        event.task_id->is_nil() || !task || !task->is_string() ||
+        TaskId::parse(*task->as_string()) != event.task_id || !epoch || !epoch->is_integer() ||
+        *epoch->as_integer() < 0 || !outcome || !outcome->is_string() ||
+        *outcome->as_string() != (conversation ? "Answered" : "Completed"))
+        return {};
+    return conversation ? EpisodeSettlement::Conversation : EpisodeSettlement::Task;
+}
+
+std::string episode_statement(EpisodeSettlement settlement, const EventEnvelope &event) {
+    if (settlement == EpisodeSettlement::LegacyTask)
+        return "task settled: outcome=completed sequence=" + std::to_string(event.session_sequence);
+    return "episode " + event.event_id.to_string() +
+           (settlement == EpisodeSettlement::Conversation ? "=conversation answered"
+                                                          : "=task completed");
+}
+
 } // namespace
 
 std::string candidate_disposition_name(CandidateDisposition disposition) {
@@ -82,6 +120,26 @@ std::size_t ConsolidationReport::count_of(CandidateDisposition disposition) cons
                                                   [disposition](const ConsolidationEntry &entry) {
                                                       return entry.disposition == disposition;
                                                   }));
+}
+
+MemoryRecordingCounts ConsolidationReport::recording_counts() const {
+    MemoryRecordingCounts counts;
+    counts.truncated = candidates_truncated;
+    for (const auto &entry : entries) {
+        if (entry.disposition == CandidateDisposition::PendingApproval) {
+            ++counts.pending_approval;
+        } else if (entry.disposition != CandidateDisposition::Applied) {
+            ++counts.rejected;
+        } else if (entry.idempotent_replay) {
+            ++counts.unchanged;
+            ++counts.replayed;
+        } else if (entry.reason_code == "duplicate-noop") {
+            ++counts.unchanged;
+        } else {
+            ++counts.applied;
+        }
+    }
+    return counts;
 }
 
 MemoryConsolidator::MemoryConsolidator(ConsolidationPolicy policy, IConsolidationModel *model)
@@ -141,19 +199,12 @@ MemoryConsolidator::extract_deterministic(std::span<const EventEnvelope> events,
             candidates.push_back(std::move(candidate));
             continue;
         }
-        if (event.payload.type == "LoopSettled") {
-            auto parsed = parse_json(event.payload.data);
-            if (!parsed || parsed.value().find("outcome") == nullptr ||
-                !parsed.value().find("outcome")->is_string() ||
-                *parsed.value().find("outcome")->as_string() != "Completed") {
-                continue;
-            }
+        if (const auto settlement = parse_episode_settlement(event)) {
             MemoryRecord record;
             record.id = MemoryId::generate();
             record.scope = scope;
             record.kind = MemoryKind::Episode;
-            record.statement = "task settled: outcome=completed sequence=" +
-                               std::to_string(event.session_sequence);
+            record.statement = episode_statement(*settlement, event);
             record.validity.valid_from = event_wall(event);
             record.recorded_at = event_wall(event);
             record.provenance = {event.event_id};
@@ -182,13 +233,9 @@ Result<ConsolidationReport> MemoryConsolidator::consolidate(IMemory &memory,
     for (const auto &event : events) {
         if (event.timestamp_origin != EventTimestampOrigin::UnavailableLegacy)
             continue;
-        auto body = parse_json(event.payload.data);
-        if (!body || body.value().find("schema"))
-            continue;
-        const bool fact = parse_verified_fact(event).has_value();
-        const auto *outcome = body.value().find("outcome");
-        const bool episode = event.payload.type == "LoopSettled" && outcome &&
-                             outcome->is_string() && *outcome->as_string() == "Completed";
+        const auto body = parse_json(event.payload.data);
+        const bool fact = body && !body.value().find("schema") && parse_verified_fact(event);
+        const bool episode = parse_episode_settlement(event).has_value();
         if (fact || episode)
             return make_memory_error(
                 MemoryDomainCode::InvalidMutation,
@@ -228,6 +275,9 @@ MemoryConsolidator::consolidate_candidates(IMemory &memory, std::vector<MemoryCa
 
     for (auto &candidate : candidates) {
         MemoryRecord proposed = std::move(candidate.proposed);
+        const bool social = is_social_assertion(proposed.kind);
+        const bool world = proposed.world_property.has_value() || is_world_scope(scope.kind);
+        const bool immutable = social || world || candidate.immutable_add_id.has_value();
         if (candidate.model_assisted && !policy_.allow_model_import_exemption)
             proposed.verification = MemoryVerification::Unverified;
         proposed.scope = scope;
@@ -241,13 +291,34 @@ MemoryConsolidator::consolidate_candidates(IMemory &memory, std::vector<MemoryCa
             proposed.validity.valid_from = proposed.recorded_at;
         }
         const std::string key = memory_kind_name(proposed.kind) + ":" +
-                                context_text::to_lower_ascii(proposed.statement);
+                                (immutable ? proposed.id.to_string()
+                                           : context_text::to_lower_ascii(proposed.statement));
         ConsolidationEntry entry;
         entry.key = key;
-        entry.mutation = MutationId::generate();
+        entry.kind = proposed.kind;
+        entry.mutation =
+            candidate.immutable_add_id ? *candidate.immutable_add_id : MutationId::generate();
+
+        if (candidate.immutable_add_id &&
+            (candidate.immutable_add_id->is_nil() || proposed.kind != MemoryKind::SkillHint ||
+             candidate.model_assisted || proposed.source_namespace ||
+             proposed.verification != MemoryVerification::Observed ||
+             candidate.evidence.size() != 1 || candidate.evidence != proposed.provenance ||
+             candidate.evidence.front().is_nil())) {
+            entry.disposition = CandidateDisposition::RejectedInvalid;
+            entry.reason_code = "invalid-immutable-skill-hint";
+            report.entries.push_back(std::move(entry));
+            continue;
+        }
 
         // 1. Forbidden content never persists.
-        if (context_text::carries_marker(proposed.statement, policy_.forbidden_markers)) {
+        const auto carries_marker = [&](const std::vector<std::string> &markers) {
+            return context_text::carries_marker(proposed.statement, markers) ||
+                   (proposed.claim &&
+                    (context_text::carries_marker(proposed.claim->subject, markers) ||
+                     context_text::carries_marker(proposed.claim->value, markers)));
+        };
+        if (carries_marker(policy_.forbidden_markers)) {
             entry.disposition = CandidateDisposition::RejectedForbidden;
             entry.reason_code = "forbidden-content-marker";
             report.entries.push_back(std::move(entry));
@@ -255,8 +326,14 @@ MemoryConsolidator::consolidate_candidates(IMemory &memory, std::vector<MemoryCa
         }
         // 2. Untrusted instruction-shaped text is rejected before it can
         // become a persistent prompt injection.
-        if (candidate.model_assisted &&
-            context_text::carries_marker(proposed.statement, policy_.injection_markers)) {
+        if (candidate.model_assisted && immutable) {
+            entry.disposition = CandidateDisposition::RejectedInvalid;
+            entry.reason_code = social ? "social-assertion-requires-host-source"
+                                       : "world-observation-requires-host-source";
+            report.entries.push_back(std::move(entry));
+            continue;
+        }
+        if ((candidate.model_assisted || immutable) && carries_marker(policy_.injection_markers)) {
             entry.disposition = CandidateDisposition::RejectedInjection;
             entry.reason_code = "instruction-shaped-model-text";
             report.entries.push_back(std::move(entry));
@@ -278,7 +355,9 @@ MemoryConsolidator::consolidate_candidates(IMemory &memory, std::vector<MemoryCa
         // trusted-import exemption from per-kind verification/scope floors.
         if (candidate.model_assisted && !policy_.allow_model_import_exemption)
             policy_record.source_namespace.reset();
-        if (const auto kind_policy = check_memory_kind_policy(policy_record); !kind_policy) {
+        if (const auto kind_policy =
+                check_memory_kind_policy(policy_record, policy_.allow_unverified_session_facts);
+            !kind_policy) {
             entry.disposition = CandidateDisposition::RejectedInvalid;
             entry.reason_code = "kind-policy";
             report.entries.push_back(std::move(entry));
@@ -292,7 +371,7 @@ MemoryConsolidator::consolidate_candidates(IMemory &memory, std::vector<MemoryCa
         // accumulates on duplicates, conflicting views coexist as preserved
         // alternatives, and only era succession replaces the authoritative
         // claim (design Context/Memory §13.5).
-        const auto claim = memory_claim_key(proposed.statement);
+        const auto claim = memory_claim_key(proposed);
         MemoryQuery conflict_query;
         conflict_query.scopes = {scope};
         conflict_query.kinds = std::vector<MemoryKind>{proposed.kind};
@@ -300,7 +379,7 @@ MemoryConsolidator::consolidate_candidates(IMemory &memory, std::vector<MemoryCa
         conflict_query.max_results = 64;
         std::vector<MemoryRecord> duplicates;
         std::vector<MemoryRecord> alternatives;
-        {
+        if (!immutable) {
             auto found = memory.query(conflict_query);
             if (!found) {
                 entry.disposition = CandidateDisposition::RejectedConflict;
@@ -309,16 +388,18 @@ MemoryConsolidator::consolidate_candidates(IMemory &memory, std::vector<MemoryCa
                 continue;
             }
             for (const auto &record : found.value().records) {
-                if (record.status != MemoryStatus::Active) {
+                if (record.status != MemoryStatus::Active || record.scope != scope ||
+                    record.kind != proposed.kind) {
                     continue;
                 }
                 // The store narrows the candidates by claim key; the Core
                 // verifies it, because a backend that ignores the filter
                 // must not turn an unrelated record into a conflict.
-                if (memory_claim_key(record.statement).key != claim.key) {
+                const auto incumbent_claim = memory_claim_key(record);
+                if (incumbent_claim.key != claim.key) {
                     continue;
                 }
-                if (memory_same_claim(record.statement, proposed.statement)) {
+                if (incumbent_claim.value == claim.value) {
                     duplicates.push_back(record);
                 } else {
                     alternatives.push_back(record);
@@ -360,7 +441,8 @@ MemoryConsolidator::consolidate_candidates(IMemory &memory, std::vector<MemoryCa
                 known_evidence.insert(event.to_string());
             }
             for (const auto &event : candidate_evidence) {
-                if (known_evidence.insert(event.to_string()).second) {
+                if (policy_.allow_duplicate_evidence_updates &&
+                    known_evidence.insert(event.to_string()).second) {
                     fresh_evidence.push_back(event);
                 }
             }
@@ -413,6 +495,7 @@ MemoryConsolidator::consolidate_candidates(IMemory &memory, std::vector<MemoryCa
                 mutation.id = entry.mutation;
                 mutation.scope = scope;
                 mutation.type = MemoryMutationType::AppendEvidence;
+                mutation.allow_unverified_session_facts = policy_.allow_unverified_session_facts;
                 mutation.target = conflict->id;
                 mutation.expected_version = conflict->version;
                 mutation.proposed = *conflict;
@@ -510,6 +593,7 @@ MemoryConsolidator::consolidate_candidates(IMemory &memory, std::vector<MemoryCa
             mutation.id = entry.mutation;
             mutation.scope = scope;
             mutation.proposed = proposed;
+            mutation.allow_unverified_session_facts = policy_.allow_unverified_session_facts;
             mutation.evidence =
                 candidate.evidence.empty() ? proposed.provenance : candidate.evidence;
             mutation.reason = candidate.reason;
@@ -543,6 +627,7 @@ MemoryConsolidator::consolidate_candidates(IMemory &memory, std::vector<MemoryCa
         mutation.id = entry.mutation;
         mutation.scope = scope;
         mutation.proposed = proposed;
+        mutation.allow_unverified_session_facts = policy_.allow_unverified_session_facts;
         mutation.evidence = candidate.evidence.empty() ? proposed.provenance : candidate.evidence;
         mutation.reason = candidate.reason;
         if (preserve_incumbent.has_value()) {

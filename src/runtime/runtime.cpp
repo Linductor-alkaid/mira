@@ -137,9 +137,16 @@ class MiraRuntime::Impl final {
     };
 
     struct TaskRecord final {
+        struct PendingCompletion final {
+            TaskState terminal;
+            TaskCompletionEvidence evidence;
+        };
         TaskSnapshot snapshot;
         std::string goal;
         SessionId session_id;
+        TaskCompletionRecorder completion_recorder;
+        std::optional<PendingCompletion> pending_completion;
+        bool record_terminal = false;
     };
 
     struct OperationRecord final {
@@ -285,6 +292,8 @@ class MiraRuntime::Impl final {
                             TaskOutcome{TaskState::Cancelled, std::nullopt};
                         task.snapshot.control_sequence = sequence;
                         task.snapshot.updated_at = Timestamp::now();
+                        task.pending_completion.reset();
+                        task.completion_recorder = {};
                     }
                 }
                 std::optional<Error> failure;
@@ -383,6 +392,14 @@ class MiraRuntime::Impl final {
                 return;
             }
             auto &snapshot = found->second.snapshot;
+            if (found->second.pending_completion && !is_terminal(snapshot.state) &&
+                target != TaskState::Cancelled) {
+                const auto reason = make_error(ErrorCode::ExecutionUncertain,
+                                               "task completion is awaiting durable confirmation");
+                set_receipt(handle, kind, ReceiptStatus::Rejected, sequence, reason);
+                set_outcome(handle, SettlementStatus::Failed, reason, snapshot);
+                return;
+            }
             if (is_terminal(snapshot.state) && snapshot.state == target) {
                 set_receipt(handle, kind, ReceiptStatus::Accepted, sequence);
                 set_outcome(handle, SettlementStatus::NoOp, std::nullopt, snapshot);
@@ -425,6 +442,8 @@ class MiraRuntime::Impl final {
             }
             if (target == TaskState::Cancelled) {
                 snapshot.terminal_outcome = TaskOutcome{TaskState::Cancelled, std::nullopt};
+                found->second.pending_completion.reset();
+                found->second.completion_recorder = {};
             }
             snapshot.control_sequence = sequence;
             snapshot.updated_at = Timestamp::now();
@@ -433,11 +452,12 @@ class MiraRuntime::Impl final {
         });
     }
 
-    Result<CommandHandle> complete_task(TaskId task_id, TaskOutcome outcome) {
-        return enqueue(CommandKind::CompleteTask, [this, task_id,
-                                                   outcome](std::uint64_t sequence,
-                                                            CommandHandle::State &state) {
-            std::lock_guard lock(records_mutex);
+    Result<CommandHandle> complete_task(TaskId task_id, TaskOutcome outcome,
+                                        std::optional<std::uint64_t> epoch = {}) {
+        return enqueue(CommandKind::CompleteTask, [this, task_id, outcome,
+                                                   epoch](std::uint64_t sequence,
+                                                          CommandHandle::State &state) {
+            std::unique_lock lock(records_mutex);
             const auto handle = std::shared_ptr<CommandHandle::State>(&state, [](auto *) {});
             const auto found = tasks.find(task_id);
             if (found == tasks.end()) {
@@ -453,6 +473,13 @@ class MiraRuntime::Impl final {
                 const auto reason =
                     make_error(ErrorCode::InvalidArgument,
                                "task completion requires the Completed or Failed terminal state");
+                set_receipt(handle, CommandKind::CompleteTask, ReceiptStatus::Rejected, sequence,
+                            reason);
+                set_outcome(handle, SettlementStatus::Failed, reason, snapshot);
+                return;
+            }
+            if (epoch && snapshot.epoch != *epoch) {
+                const auto reason = make_error(ErrorCode::Cancelled, "task epoch changed");
                 set_receipt(handle, CommandKind::CompleteTask, ReceiptStatus::Rejected, sequence,
                             reason);
                 set_outcome(handle, SettlementStatus::Failed, reason, snapshot);
@@ -486,14 +513,66 @@ class MiraRuntime::Impl final {
                 set_outcome(handle, SettlementStatus::Failed, reason, snapshot);
                 return;
             }
-            snapshot.state = outcome.terminal_state;
-            ++snapshot.epoch;
-            snapshot.terminal_outcome = outcome;
-            snapshot.control_sequence = sequence;
-            snapshot.updated_at = Timestamp::now();
+            auto &task = found->second;
+            auto candidate = snapshot;
+            candidate.state = outcome.terminal_state;
+            ++candidate.epoch;
+            candidate.terminal_outcome = outcome;
+            candidate.control_sequence = sequence;
+            candidate.updated_at = Timestamp::now();
+            Result<void> recorded;
+            if (task.completion_recorder)
+                recorded = record_task_completion(task, candidate, lock);
+            if (!recorded) {
+                set_receipt(handle, CommandKind::CompleteTask, ReceiptStatus::Rejected, sequence,
+                            recorded.error());
+                set_outcome(handle, SettlementStatus::Failed, recorded.error(), snapshot);
+                return;
+            }
+            snapshot = std::move(candidate);
+            task.pending_completion.reset();
+            task.completion_recorder = {};
             set_receipt(handle, CommandKind::CompleteTask, ReceiptStatus::Accepted, sequence);
             set_outcome(handle, SettlementStatus::Applied, std::nullopt, snapshot);
         });
+    }
+
+    Result<void> record_task_completion(TaskRecord &task, TaskSnapshot &candidate,
+                                        std::unique_lock<std::mutex> &lock) {
+        if (!task.record_terminal && candidate.state == TaskState::Failed) {
+            if (task.pending_completion)
+                return make_error(ErrorCode::ExecutionUncertain,
+                                  "task completion is awaiting durable confirmation");
+            return {};
+        }
+        if (!task.record_terminal && candidate.terminal_outcome->error)
+            return make_error(ErrorCode::InvalidArgument,
+                              "verified task completion cannot include an error");
+        const auto session = sessions.find(task.session_id);
+        if (session == sessions.end() ||
+            (!task.record_terminal && session->second.state != SessionState::Autonomous))
+            return make_error(ErrorCode::InvalidState, "session is not autonomous");
+        if (task.pending_completion && task.pending_completion->terminal != candidate.state)
+            return make_error(ErrorCode::ExecutionUncertain,
+                              "another terminal outcome is awaiting durable confirmation");
+        if (!task.pending_completion)
+            task.pending_completion = TaskRecord::PendingCompletion{
+                candidate.state, {candidate.updated_at.wall, candidate.control_sequence}};
+        if (!task.record_terminal)
+            candidate.completion_evidence = task.pending_completion->evidence;
+        const auto tenant = session->second.principal.tenant_id;
+        const auto user = session->second.principal.user_id;
+        // Only this serial lane can mutate the record. Synchronous operation
+        // admission is fenced by pending_completion while readers remain live.
+        lock.unlock();
+        Result<void> recorded;
+        try {
+            recorded = task.completion_recorder(candidate, tenant, user);
+        } catch (...) {
+            recorded = make_error(ErrorCode::Internal, "task completion recorder failed");
+        }
+        lock.lock();
+        return recorded;
     }
 };
 
@@ -547,7 +626,9 @@ Result<SessionSubmission> MiraRuntime::open_session(std::shared_ptr<IEnvironment
                                                     SessionConfig config) {
     if (!environment)
         return make_error(ErrorCode::InvalidArgument, "environment must not be null");
-    const auto session_id = SessionId::generate();
+    if (config.stable_id && config.stable_id->is_nil())
+        return make_error(ErrorCode::InvalidArgument, "stable session ID must not be nil");
+    const auto session_id = config.stable_id ? *config.stable_id : SessionId::generate();
     auto command = impl_->enqueue(
         CommandKind::OpenSession, [this, session_id, environment = std::move(environment),
                                    config](std::uint64_t sequence, CommandHandle::State &state) {
@@ -575,40 +656,103 @@ Result<SessionSubmission> MiraRuntime::open_session(std::shared_ptr<IEnvironment
 }
 
 Result<TaskSubmission> MiraRuntime::submit_task(SessionId session_id, TaskSpec task) {
+    return submit_task_impl(session_id, std::move(task), {}, {});
+}
+
+Result<TaskSubmission> MiraRuntime::submit_task(SessionId session_id, TaskSpec task,
+                                                TaskAdmissionRecorder recorder) {
+    if (!recorder || !task.admission_operation)
+        return make_error(ErrorCode::InvalidArgument,
+                          "durable admission requires a recorder and a stable operation");
+    return submit_task_impl(session_id, std::move(task), std::move(recorder), {});
+}
+
+Result<TaskSubmission> MiraRuntime::submit_task(SessionId session_id, TaskSpec task,
+                                                TaskAdmissionRecorder admission,
+                                                TaskCompletionRecorder completion) {
+    if (!admission || !completion || !task.admission_operation)
+        return make_error(ErrorCode::InvalidArgument,
+                          "durable task submission requires both recorders and a stable operation");
+    return submit_task_impl(session_id, std::move(task), std::move(admission),
+                            std::move(completion));
+}
+
+Result<TaskSubmission> MiraRuntime::submit_task_impl(SessionId session_id, TaskSpec task,
+                                                     TaskAdmissionRecorder recorder,
+                                                     TaskCompletionRecorder completion,
+                                                     bool record_terminal) {
     if (task.goal.empty())
         return make_error(ErrorCode::InvalidArgument, "task goal must not be empty");
+    if (task.admission_operation && task.admission_operation->is_nil())
+        return make_error(ErrorCode::InvalidArgument, "task admission operation must not be nil");
     const auto task_id = TaskId::generate();
-    auto command = impl_->enqueue(CommandKind::SubmitTask, [this, session_id, task_id,
-                                                            task = std::move(task)](
-                                                               std::uint64_t sequence,
-                                                               CommandHandle::State &state) {
-        std::lock_guard lock(impl_->records_mutex);
-        const auto session = impl_->sessions.find(session_id);
-        const auto handle = std::shared_ptr<CommandHandle::State>(&state, [](auto *) {});
-        if (session == impl_->sessions.end() || session->second.state != SessionState::Autonomous) {
-            const auto reason = make_error(ErrorCode::InvalidState, "session is not autonomous");
-            Impl::set_receipt(handle, CommandKind::SubmitTask, ReceiptStatus::Rejected, sequence,
-                              reason);
-            Impl::set_outcome(handle, SettlementStatus::Failed, reason);
-            return;
-        }
-        TaskSnapshot snapshot;
-        snapshot.id = task_id;
-        snapshot.session_id = session_id;
-        snapshot.state = TaskState::Idle;
-        snapshot.updated_at = Timestamp::now();
-        snapshot.control_sequence = sequence;
-        // The user constraints of the task are the ones it was created with
-        // (M28/DEC-068 §4.5); later constraints travel through the loop input
-        // seam.
-        snapshot.user_constraints = task.user_constraints;
-        impl_->tasks.emplace(task_id, Impl::TaskRecord{snapshot, task.goal, session_id});
-        Impl::set_receipt(handle, CommandKind::SubmitTask, ReceiptStatus::Accepted, sequence);
-        Impl::set_outcome(handle, SettlementStatus::Applied, std::nullopt, snapshot);
-    });
+    auto command = impl_->enqueue(
+        CommandKind::SubmitTask,
+        [this, session_id, task_id, task = std::move(task), recorder = std::move(recorder),
+         completion = std::move(completion),
+         record_terminal](std::uint64_t sequence, CommandHandle::State &state) {
+            std::unique_lock lock(impl_->records_mutex);
+            const auto session = impl_->sessions.find(session_id);
+            const auto handle = std::shared_ptr<CommandHandle::State>(&state, [](auto *) {});
+            if (session == impl_->sessions.end() ||
+                session->second.state != SessionState::Autonomous) {
+                const auto reason =
+                    make_error(ErrorCode::InvalidState, "session is not autonomous");
+                Impl::set_receipt(handle, CommandKind::SubmitTask, ReceiptStatus::Rejected,
+                                  sequence, reason);
+                Impl::set_outcome(handle, SettlementStatus::Failed, reason);
+                return;
+            }
+            if (impl_->tasks.contains(task_id)) {
+                const auto reason = make_error(ErrorCode::AlreadyExists, "task ID collision");
+                Impl::set_receipt(handle, CommandKind::SubmitTask, ReceiptStatus::Rejected,
+                                  sequence, reason);
+                Impl::set_outcome(handle, SettlementStatus::Failed, reason);
+                return;
+            }
+            TaskSnapshot snapshot;
+            snapshot.id = task_id;
+            snapshot.session_id = session_id;
+            snapshot.state = TaskState::Idle;
+            snapshot.updated_at = Timestamp::now();
+            snapshot.control_sequence = sequence;
+            // The user constraints of the task are the ones it was created with
+            // (M28/DEC-068 §4.5); later constraints travel through the loop input
+            // seam.
+            snapshot.user_constraints = task.user_constraints;
+            snapshot.admission_operation = task.admission_operation;
+            if (recorder) {
+                const auto tenant = session->second.principal.tenant_id;
+                const auto user = session->second.principal.user_id;
+                lock.unlock();
+                Result<void> recorded;
+                try {
+                    recorded = recorder(snapshot, tenant, user);
+                } catch (...) {
+                    recorded = make_error(ErrorCode::Internal, "task admission recorder failed");
+                }
+                if (!recorded) {
+                    Impl::set_receipt(handle, CommandKind::SubmitTask, ReceiptStatus::Rejected,
+                                      sequence, recorded.error());
+                    Impl::set_outcome(handle, SettlementStatus::Failed, recorded.error());
+                    return;
+                }
+                lock.lock();
+            }
+            impl_->tasks.emplace(
+                task_id,
+                Impl::TaskRecord{snapshot, task.goal, session_id, completion, {}, record_terminal});
+            Impl::set_receipt(handle, CommandKind::SubmitTask, ReceiptStatus::Accepted, sequence);
+            Impl::set_outcome(handle, SettlementStatus::Applied, std::nullopt, snapshot);
+        });
     if (!command)
         return command.error();
     return TaskSubmission{task_id, std::move(command).value()};
+}
+
+Result<TaskSubmission> MiraRuntime::submit_task_with_settlement(SessionId session, TaskSpec task,
+                                                                TaskCompletionRecorder completion) {
+    return submit_task_impl(session, std::move(task), {}, std::move(completion), true);
 }
 
 Result<CommandHandle> MiraRuntime::pause_task(TaskId task_id) {
@@ -630,6 +774,11 @@ Result<CommandHandle> MiraRuntime::begin_task_recovery(TaskId task_id) {
 
 Result<CommandHandle> MiraRuntime::complete_task(TaskId task_id, TaskOutcome outcome) {
     return impl_->complete_task(task_id, outcome);
+}
+
+Result<CommandHandle> MiraRuntime::complete_current_task(TaskId id, TaskOutcome outcome,
+                                                         std::uint64_t epoch) {
+    return impl_->complete_task(id, outcome, epoch);
 }
 
 Result<CommandHandle> MiraRuntime::request_human_takeover(SessionId session_id) {
@@ -770,6 +919,8 @@ Result<CommandHandle> MiraRuntime::close_session(SessionId session_id) {
             task.snapshot.terminal_outcome = TaskOutcome{TaskState::Cancelled, std::nullopt};
             task.snapshot.control_sequence = sequence;
             task.snapshot.updated_at = Timestamp::now();
+            task.pending_completion.reset();
+            task.completion_recorder = {};
         }
         // Interrupt is best effort at close; an already stopped environment
         // is expected and must not fail the close command.
@@ -796,6 +947,9 @@ Result<OperationKey> MiraRuntime::begin_operation(TaskId task_id, StepId step_id
         return make_error(ErrorCode::NotFound, "task was not found");
     if (is_terminal(found->second.snapshot.state))
         return make_error(ErrorCode::InvalidState, "task is terminal");
+    if (found->second.pending_completion)
+        return make_error(ErrorCode::ExecutionUncertain,
+                          "task completion is awaiting durable confirmation");
     const auto state = found->second.snapshot.state;
     if (state == TaskState::Paused || state == TaskState::SuspendedForTakeover) {
         // Paused and taken-over tasks admit no new autonomous work: the user
@@ -833,7 +987,7 @@ Result<CommandHandle> MiraRuntime::admit_operation_completion(const OperationKey
             Impl::set_outcome(handle, SettlementStatus::NoOp, reason, task->second.snapshot);
             return;
         }
-        if (task->second.snapshot.epoch != key.task_epoch ||
+        if (task->second.pending_completion || task->second.snapshot.epoch != key.task_epoch ||
             task->second.snapshot.state == TaskState::Cancelled ||
             task->second.snapshot.state == TaskState::Completed ||
             task->second.snapshot.state == TaskState::Failed) {

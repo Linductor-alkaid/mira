@@ -6,13 +6,28 @@
 namespace mira {
 using memory_agent_support::error;
 namespace {
+std::string_view record_rejection_name(MemoryAgentRecordRejectReason reason) {
+    switch (reason) {
+    case MemoryAgentRecordRejectReason::UnknownKind:
+        return "unknown-kind";
+    case MemoryAgentRecordRejectReason::InvalidNote:
+        return "invalid-note";
+    case MemoryAgentRecordRejectReason::InvalidClaim:
+        return "invalid-claim";
+    case MemoryAgentRecordRejectReason::InvalidCitation:
+        return "invalid-citation";
+    }
+    return "invalid-rejection";
+}
+
 JsonValue report_json(const MemoryAgentResult &result) {
     JsonValue::Array entries;
     for (const auto &entry : result.consolidation.entries)
         entries.emplace_back(
             JsonValue::Object{{"disposition", candidate_disposition_name(entry.disposition)},
+                              {"kind", memory_kind_name(entry.kind)},
                               {"reason", entry.reason_code}});
-    return JsonValue::Object{
+    JsonValue::Object report{
         {"operation", result.operation.to_string()},
         {"state", "completed"},
         {"candidate_count", static_cast<std::int64_t>(result.candidates.size())},
@@ -22,6 +37,37 @@ JsonValue report_json(const MemoryAgentResult &result) {
          static_cast<std::int64_t>(result.consolidation.pending_approval.size())},
         {"writes", std::move(entries)},
         {"compressed_items", static_cast<std::int64_t>(result.compressed_items)}};
+    if (result.mode == MemoryAgentMode::Record) {
+        const auto counts = result.recording_counts();
+        report.emplace_back(
+            "recording_counts",
+            JsonValue::Object{
+                {"applied", static_cast<std::int64_t>(counts.applied)},
+                {"unchanged", static_cast<std::int64_t>(counts.unchanged)},
+                {"pending_approval", static_cast<std::int64_t>(counts.pending_approval)},
+                {"rejected", static_cast<std::int64_t>(counts.rejected)},
+                {"truncated", static_cast<std::int64_t>(counts.truncated)},
+                {"replayed", static_cast<std::int64_t>(counts.replayed)}});
+        JsonValue::Array pages;
+        for (const auto &page : result.record_pages) {
+            if (page.rejected.empty())
+                continue;
+            JsonValue::Array rows;
+            for (const auto &rejected : page.rejected)
+                rows.emplace_back(JsonValue::Object{
+                    {"row", static_cast<std::int64_t>(rejected.row)},
+                    {"reason", std::string(record_rejection_name(rejected.reason))}});
+            pages.emplace_back(JsonValue::Object{{"after", std::to_string(page.after)},
+                                                 {"through", std::to_string(page.through)},
+                                                 {"rejected", std::move(rows)}});
+        }
+        report.emplace_back("rejected_model_rows",
+                            static_cast<std::int64_t>(result.rejected_record_rows));
+        report.emplace_back("truncated_candidates",
+                            static_cast<std::int64_t>(result.consolidation.candidates_truncated));
+        report.emplace_back("record_rejections", std::move(pages));
+    }
+    return report;
 }
 } // namespace
 
@@ -44,8 +90,10 @@ ModelContextSupplier MemoryAgentService::context_supplier() const {
                 !memory_agent_support::same_owner(context, found->second.binding.work) ||
                 request.task_epoch != found->second.binding.work.task_epoch)
                 return error(ErrorCode::InvalidState, "memory request identity is not current");
-            if (std::chrono::system_clock::now() < found->second.cache_until)
+            if (std::chrono::system_clock::now() < found->second.cache_until) {
                 snapshot.candidates = found->second.candidates;
+                snapshot.memory_candidates = found->second.memory_candidates;
+            }
             if (!snapshot.candidates.empty())
                 expires = found->second.cache_until;
             snapshot.environment_epoch = found->second.binding.environment_epoch;

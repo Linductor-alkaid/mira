@@ -189,15 +189,9 @@ void AgentLoop::set_working_context_supplier(WorkingContextSupplier supplier,
 }
 
 Result<void> AgentLoop::enqueue_user_message(std::string message) {
-    if (message.empty()) {
-        return loop_error(ErrorCode::InvalidArgument, "user message must not be empty");
-    }
-    std::lock_guard lock(pending_mutex_);
-    if (pending_user_messages_.size() >= config_.max_pending_user_messages) {
-        return loop_error(ErrorCode::ResourceExhausted, "user message queue is full");
-    }
-    pending_user_messages_.push_back(std::move(message));
-    return Result<void>{};
+    return loop_support::enqueue_user_message(pending_mutex_, pending_user_messages_,
+                                              config_.max_pending_user_messages, std::move(message),
+                                              loop_error);
 }
 
 bool AgentLoop::user_input_pending() {
@@ -206,20 +200,11 @@ bool AgentLoop::user_input_pending() {
 }
 
 void AgentLoop::drain_user_messages(const AgentLoopSpec &spec,
-                                    std::vector<std::string> &user_instructions) {
-    std::deque<std::string> drained;
-    {
-        std::lock_guard lock(pending_mutex_);
-        drained.swap(pending_user_messages_);
-    }
-    for (auto &message : drained) {
-        emit(spec, "UserMessageInjected",
-             JsonValue::Object{{"text", message},
-                               {"bytes", static_cast<std::int64_t>(message.size())},
-                               {"digest", digest_string(message).to_string()}},
-             EventClass::State);
-        user_instructions.push_back(std::move(message));
-    }
+                                    std::vector<TextPart> &user_instructions) {
+    loop_support::drain_user_messages(
+        pending_mutex_, pending_user_messages_, user_instructions, [&](JsonValue summary) {
+            emit(spec, "UserMessageInjected", std::move(summary), EventClass::State);
+        });
 }
 
 void AgentLoop::emit(const AgentLoopSpec &spec, std::string type, JsonValue summary,
@@ -352,7 +337,7 @@ std::optional<ModelInputItem> AgentLoop::build_working_context_block(const Agent
 Result<ModelRequest>
 AgentLoop::build_request(const AgentLoopSpec &spec, const Observation &observation,
                          const std::string &extra_instruction,
-                         const std::vector<std::string> &user_instructions,
+                         const std::vector<TextPart> &user_instructions,
                          const std::vector<ToolExecutionRecord> &tool_results) {
     const auto schema = agent_decision_schema();
     // Tools are exposed as a deterministic registry snapshot so proposal
@@ -390,7 +375,8 @@ AgentLoop::build_request(const AgentLoopSpec &spec, const Observation &observati
     // single turn (DEC-016).
     for (const auto &message : user_instructions) {
         TextPart follow_up;
-        follow_up.text = "User follow-up: " + message;
+        follow_up.text = "User follow-up: " + message.text;
+        follow_up.context_times = message.context_times;
         follow_up.sensitivity = Sensitivity::Internal;
         user_item.content.emplace_back(std::move(follow_up));
     }
@@ -539,7 +525,7 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
     std::string feedback;
     // Standing user follow-ups (drained at step boundaries) and the tool
     // results of the previous round, both carried into the next request.
-    std::vector<std::string> user_instructions;
+    std::vector<TextPart> user_instructions;
     std::vector<ToolExecutionRecord> tool_results;
     std::uint32_t tool_executions = 0;
 
@@ -614,7 +600,7 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
             continue;
         }
 
-        auto call = gateway_.infer(request.value(), model_context);
+        auto call = gateway_.infer(request.value(), model_context, {.include_current_time = true});
         if (!call) {
             if (call.error().code == ErrorCode::Cancelled) {
                 result.outcome = LoopOutcome::Cancelled;
@@ -670,7 +656,8 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
                 result.repairs += 1;
                 OperationContext repair_context = model_context;
                 repair_context.operation = repair.value().operation_id;
-                auto repair_call = gateway_.infer(repair.value(), repair_context);
+                auto repair_call =
+                    gateway_.infer(repair.value(), repair_context, {.include_current_time = true});
                 if (repair_call && !repair_call.value().admitted) {
                     if (repair_call.value().context_refreshable &&
                         result.recoveries < config_.max_recoveries_per_step) {

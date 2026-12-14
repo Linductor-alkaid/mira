@@ -85,6 +85,8 @@ add_library(mira_core
     src/runtime/verified_fact.cpp
     src/runtime/context_memory_supervisor.cpp
     src/interaction/interaction_events.cpp
+    src/interaction/task_completion.cpp
+    src/interaction/task_admission.cpp
     src/interaction/input_ledger.cpp
     src/interaction/interaction_routing.cpp
     src/interaction/interaction_coordinator.cpp
@@ -95,6 +97,9 @@ add_library(mira_core
     src/interaction/interaction_clarification.cpp
     src/interaction/interaction_context.cpp
     src/interaction/interaction_memory.cpp
+    src/interaction/interaction_memory_settlement.cpp
+    src/interaction/settled_memory_recovery.cpp
+    src/interaction/interaction_memory_intent.cpp
     src/context/context_contracts.cpp
     src/context/context_manager.cpp
     src/context/context_retrieval.cpp
@@ -106,11 +111,24 @@ add_library(mira_core
     src/context/context_working_context_auto.cpp
     src/context/context_working_context_promotion.cpp
     src/context/memory_contracts.cpp
+    src/context/memory_query_contract.cpp
+    src/context/skill_environment.cpp
+    src/context/memory_legacy_add.cpp
+    src/context/memory_recovery_key.cpp
+    src/context/social_profile.cpp
+    src/context/social_mention_extraction.cpp
+    src/context/world_fact.cpp
+    src/context/world_fact_recording.cpp
+    src/context/world_fact_recovery_poller.cpp
+    src/context/goal_calendar.cpp
     src/context/memory_consolidation.cpp
     src/context/extraction_model_provider.cpp
     src/context/memory_embedding.cpp
     src/context/memory_agent.cpp
     src/context/memory_agent_jobs.cpp
+    src/context/memory_agent_record.cpp
+    src/context/memory_agent_forget.cpp
+    src/context/memory_agent_scope_forget.cpp
     src/context/memory_agent_model.cpp
     src/context/memory_agent_seams.cpp
     src/context/memory_agent_artifacts.cpp
@@ -132,7 +150,9 @@ add_library(mira_core
     src/support/json.cpp
     src/support/content_markers.cpp
     src/support/embedding_math.cpp
+    src/support/periodic_recovery_timer.cpp
     src/support/task_state.cpp
+    src/support/text_segmentation.cpp
     src/temporal/temporal_policy.cpp
     src/worldstate/world_state.cpp
     src/worldstate/world_state_wire.cpp
@@ -156,6 +176,8 @@ add_library(mira_core
     src/model/reranker_provider.cpp
     src/model/model_upload.cpp
     src/model/model_gateway.cpp
+    src/model/agent_persona.cpp
+    src/model/agent_persona_suggestion.cpp
     src/model/model_context_admission.cpp
     src/model/model_replay.cpp
     src/model/tool_executor.cpp
@@ -195,6 +217,10 @@ add_library(mira_workflow
     src/workflow/workflow_trajectory_capture.cpp
     src/workflow/workflow_navigation.cpp
     src/workflow/workflow_learning.cpp
+    src/workflow/workflow_recovery_memory.cpp
+    src/workflow/workflow_skill_hint.cpp
+    src/workflow/skill_hint_recovery_poller.cpp
+    src/workflow/memory_recovery_host.cpp
     src/workflow/workflow_recovery.cpp
     src/workflow/tool_reference.cpp
     src/workflow/tool_skill.cpp
@@ -233,6 +259,21 @@ add_library(mira_state_store
     src/storage/sqlite_store_open.cpp
     src/storage/sqlite_checkpoint_store.cpp
     src/storage/sqlite_memory_store.cpp
+    src/storage/sqlite_conversation_index.cpp
+    src/storage/sqlite_social_directory.cpp
+    src/storage/social_message_inference.cpp
+    src/storage/dialog_relationships.cpp
+    src/storage/goal_commitment_recording.cpp
+    src/storage/goal_commitment_model.cpp
+    src/storage/sqlite_goal_commitment.cpp
+    src/storage/sqlite_goal_store.cpp
+    src/storage/sqlite_goal_plan_query.cpp
+    src/storage/sqlite_goal_dispatch.cpp
+    src/storage/sqlite_goal_occurrence.cpp
+    src/storage/goal_dispatch_poller.cpp
+    src/storage/coordinated_goal_dispatch.cpp
+    src/storage/coordinated_goal_recovery.cpp
+    src/storage/sqlite_goal_calendar.cpp
 )
 add_library(Mira::state_store ALIAS mira_state_store)
 target_include_directories(mira_state_store
@@ -258,6 +299,26 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 endif()
 mira_enable_sanitizers(mira_state_store)
 set_target_properties(mira_state_store PROPERTIES EXPORT_NAME state_store)
+
+add_library(mira_memory_host
+    src/host/durable_memory_recovery_host.cpp
+    src/host/managed_conversation.cpp
+    src/host/managed_conversation_open.cpp
+    src/host/managed_conversation_commitments.cpp
+    src/host/managed_conversation_follow_up.cpp
+)
+add_library(Mira::memory_host ALIAS mira_memory_host)
+target_link_libraries(mira_memory_host PUBLIC Mira::workflow Mira::state_store PRIVATE kairo::kairo)
+target_include_directories(mira_memory_host SYSTEM PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/kairo/include")
+mira_enable_warnings(mira_memory_host)
+mira_enable_sanitizers(mira_memory_host)
+if(MIRA_ENABLE_CLANG_TIDY)
+    set_property(TARGET mira_memory_host PROPERTY CXX_CLANG_TIDY
+        "${MIRA_CLANG_TIDY_EXECUTABLE};--warnings-as-errors=*")
+endif()
+set_target_properties(mira_memory_host PROPERTIES EXPORT_NAME memory_host)
+
 target_include_directories(mira_core
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -507,6 +568,15 @@ foreach(host IN ITEMS workflow_runtime context_assembly recovery_planner)
         set_tests_properties(mira_${host}_host_consumer_test PROPERTIES LABELS "consumer" TIMEOUT 30)
     endif()
 endforeach()
+if(TARGET mira_mbedtls_transport)
+    add_executable(mira_memory_chat examples/memory_chat.cpp)
+    target_link_libraries(mira_memory_chat PRIVATE Mira::memory_host Mira::simulator_adapter
+        Mira::net_transport Mira::mbedtls_transport kairo::kairo)
+    target_include_directories(mira_memory_chat SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/kairo/include)
+    mira_enable_warnings(mira_memory_chat)
+    mira_enable_sanitizers(mira_memory_chat)
+endif()
+
 add_executable(mira_memory_agent_host_consumer examples/memory_agent_host_consumer.cpp)
 target_link_libraries(mira_memory_agent_host_consumer PRIVATE Mira::core Mira::state_store Mira::simulator_adapter kairo::kairo)
 target_include_directories(mira_memory_agent_host_consumer SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/kairo/include)
@@ -514,7 +584,7 @@ mira_enable_warnings(mira_memory_agent_host_consumer)
 mira_enable_sanitizers(mira_memory_agent_host_consumer)
 if(MIRA_BUILD_TESTS)
     add_test(NAME mira_memory_agent_host_consumer_test COMMAND mira_memory_agent_host_consumer)
-    set_tests_properties(mira_memory_agent_host_consumer_test PROPERTIES LABELS "consumer;m36" TIMEOUT 30)
+    set_tests_properties(mira_memory_agent_host_consumer_test PROPERTIES LABELS "consumer;m30;m36" TIMEOUT 30)
 endif()
 
 # MNT-202611-EP (DEC-111): offline embedding producer chain - provider over a
@@ -534,20 +604,6 @@ if(MIRA_BUILD_TESTS)
              COMMAND mira_reranker_host_consumer)
     set_tests_properties(mira_reranker_host_consumer_test
                          PROPERTIES LABELS "consumer" TIMEOUT 30)
-endif()
-
-add_executable(mira_embedding_recall_host_consumer examples/embedding_recall_host_consumer.cpp)
-target_link_libraries(mira_embedding_recall_host_consumer PRIVATE
-    Mira::core Mira::state_store kairo::kairo)
-target_include_directories(mira_embedding_recall_host_consumer SYSTEM PRIVATE
-    ${PROJECT_SOURCE_DIR}/third_party/kairo/include)
-mira_enable_warnings(mira_embedding_recall_host_consumer)
-mira_enable_sanitizers(mira_embedding_recall_host_consumer)
-if(MIRA_BUILD_TESTS)
-    add_test(NAME mira_embedding_recall_host_consumer_test
-             COMMAND mira_embedding_recall_host_consumer)
-    set_tests_properties(mira_embedding_recall_host_consumer_test
-                         PROPERTIES LABELS "consumer" TIMEOUT 60)
 endif()
 
 # MNT-202611-HRW (DEC-113): offline one-call hybrid wiring chain - store-side
@@ -724,7 +780,7 @@ if(MIRA_BUILD_TESTS)
     add_subdirectory(tests)
 endif()
 
-install(TARGETS mira_core mira_state_store mira_workflow mira_simulator_adapter mira_android_adapter mira_net_transport
+install(TARGETS mira_core mira_state_store mira_workflow mira_memory_host mira_simulator_adapter mira_android_adapter mira_net_transport
     EXPORT MiraTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}

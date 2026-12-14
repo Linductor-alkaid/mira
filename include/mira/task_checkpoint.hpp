@@ -150,9 +150,14 @@ struct CheckpointReducerConfig final {
     std::size_t max_unresolved_issues = 128;
 };
 
+// A terminal session event sealing the source for an automatic Record.
+inline constexpr std::string_view kRecordSettlementSourceEvent =
+    "mira.memory-agent.settlement-source.v1";
+
 // Event vocabulary consumed by the reducer. JSON payloads: TaskGoalSet,
 // TaskConstraintAdded/Removed, TaskFactVerified, TaskStepCompleted,
 // TaskObjectiveAdded/Completed, TaskIssueRaised/Resolved, TaskStateChanged,
+// kRecordSettlementSourceEvent,
 // TaskEpochAdvanced, EnvironmentEpochChanged, ObservationRecorded,
 // ActionDispatched, VerificationResult, LoopSettled, and versioned guarded
 // RecoveryObservationRecorded/RecoveryVerificationResult. ActionJournal pipe

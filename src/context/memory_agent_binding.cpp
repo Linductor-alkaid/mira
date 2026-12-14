@@ -29,8 +29,14 @@ Result<void> MemoryAgentService::State::validate_binding(const MemoryWorkBinding
         bytes += constraint.size();
     }
     for (const auto &scope : binding.scopes)
-        if (scope.subject_id.empty() || scope.subject_id.size() > 256 ||
-            scope.tenant_id != binding.principal.tenant_id.to_string())
+        if (is_social_scope(scope.kind))
+            return error(ErrorCode::PermissionDenied, "social scopes require host admission");
+        else if (is_world_scope(scope.kind))
+            return error(ErrorCode::PermissionDenied, "world facts require host admission");
+        else if (scope.kind == MemoryScopeKind::SkillEnvironment)
+            return error(ErrorCode::PermissionDenied, "skill environment requires host admission");
+        else if (scope.subject_id.empty() || scope.subject_id.size() > 256 ||
+                 scope.tenant_id != binding.principal.tenant_id.to_string())
             return error(ErrorCode::PermissionDenied, "memory scope is outside the work tenant");
     return {};
 }
@@ -88,6 +94,8 @@ Result<std::uint64_t> MemoryAgentService::stage_input(MemoryWorkBinding binding)
         work.binding.environment_epoch > binding.environment_epoch)
         return error(ErrorCode::PermissionDenied, "memory input binding cannot change ownership");
     s.invalidate(work);
+    if (work.binding.input_source != binding.input_source)
+        work.prepared_preference.reset();
     work.binding = std::move(binding);
     work.input_pending = true;
     return work.revision;

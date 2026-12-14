@@ -163,8 +163,8 @@ recall 的 `query_records` 在 embedder 在位时先产出查询向量再查询�
 - `tests/m4/m4_memory_embedding_test.cpp`：身份守卫（跨身份互不可见、失配
   计 `vector_errors`、lag/has/clear 按身份、换身份后 repair 重嵌）。
 - m36 记忆代理测试：`set_recall_embedder` 接线与 embed 失败降级。
-- `examples/embedding_recall_host_consumer.cpp`（新，离线）：scripted
-  transport 演示 provider→indexer→repair→recall 全链与降级轮。
+- 离线宿主验收见[混合检索示例](../../examples/hybrid_retrieval_host_consumer.cpp)。
+  该示例覆盖从 provider、索引修复到语义召回和降级的完整链路。
 - 真实供应商冒烟（`/v1/embeddings` 经真实 endpoint）：本轮未执行，作为
   补跑条件记录于维护计划验证表（需 API key 与出网代理）。
 

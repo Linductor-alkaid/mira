@@ -1,5 +1,6 @@
 #pragma once
 
+#include <mira/environment.hpp>
 #include <mira/event_store.hpp>
 
 #include <cstdint>
@@ -24,7 +25,31 @@ struct ConversationEntry final {
     std::string text;
     EventId origin;
     SessionSequence session_sequence = 0;
+    // Unrendered AssistantSpeech text, empty when the turn only used tools.
+    std::string spoken_text{};
 };
+
+// Trusted host entry for an already settled successful external dialog.
+// The caller authorizes context.session and context.task. On a durable receipt,
+// hand the same session, task and epoch to Memory Agent Record.
+[[nodiscard]] Result<AppendReceipt> append_answered_conversation(IEventStore &store,
+                                                                 RuntimeId runtime,
+                                                                 EventId settlement,
+                                                                 const OperationContext &context);
+
+// External hosts that keep a product session after deleting its history can
+// rotate the backing memory session after completing exact-scope erasure.
+// Serialize reads and rotations with that product session's driver admission.
+[[nodiscard]] Result<SessionId> conversation_memory_session(const IEventStore &store,
+                                                            SessionId product_session);
+[[nodiscard]] Result<AppendReceipt>
+append_conversation_memory_reset(IEventStore &store, RuntimeId runtime, SessionId product_session,
+                                 SessionId erased_session, SessionId next_session);
+
+// Shared reducer for bounded consumers of conversation evidence. Unrelated
+// event types produce an empty optional.
+[[nodiscard]] Result<std::optional<ConversationEntry>>
+project_conversation_entry(const EventEnvelope &envelope);
 
 // Rebuilds the conversation view for one session from `UserMessageInjected`,
 // `AssistantSpeech` (both ConversationLoop, DEC-104) and both `LoopSettled`

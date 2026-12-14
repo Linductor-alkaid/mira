@@ -39,6 +39,9 @@ struct MemoryCandidate final {
     // True when the IConsolidationModel produced the candidate; model output
     // is always untrusted and cannot claim HumanConfirmed.
     bool model_assisted = false;
+    // Host-only SkillHint observation with a durable retry identity. Add is
+    // immutable so a replay cannot merge it with another source or replace it.
+    std::optional<MutationId> immutable_add_id = std::nullopt;
 };
 
 // Optional model-assisted extractor. Implementations call external models on
@@ -74,6 +77,10 @@ struct ConsolidationPolicy final {
     // A proposal-only owner can require approval even for HumanCorrection.
     // Duplicate no-ops remain read-only; the default preserves old callers.
     bool require_explicit_approval = false;
+    // DEC-170: admit evidence-backed Unverified EnvironmentFact/ApplicationFact in Session.
+    bool allow_unverified_session_facts = false;
+    // Read-only duplicate handling during explicit intent review.
+    bool allow_duplicate_evidence_updates = true;
 
     [[nodiscard]] Result<void> validate() const;
 };
@@ -88,6 +95,18 @@ struct ConsolidationEntry final {
     // DEC-115: the incumbent claim this entry duplicates, appends evidence
     // to, promotes, supersedes or preserves an alternative of.
     std::optional<MemoryId> incumbent;
+    MemoryKind kind = MemoryKind::Preference;
+};
+
+struct MemoryRecordingCounts final {
+    std::size_t applied = 0;
+    std::size_t unchanged = 0;
+    std::size_t pending_approval = 0;
+    std::size_t rejected = 0;
+    std::size_t unresolved = 0;
+    std::size_t truncated = 0;
+    // Subset of unchanged writes and repeated pending approvals.
+    std::size_t replayed = 0;
 };
 
 struct ConsolidationReport final {
@@ -100,6 +119,7 @@ struct ConsolidationReport final {
     // Mutations held for human approval; apply them via apply_pending().
     std::vector<MemoryMutation> pending_approval;
     [[nodiscard]] std::size_t count_of(CandidateDisposition disposition) const;
+    [[nodiscard]] MemoryRecordingCounts recording_counts() const;
 };
 
 // Deterministic Verified Event -> Memory pipeline: extract candidates, classify

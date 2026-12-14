@@ -84,9 +84,16 @@ enum class ModelRole : std::uint8_t {
 
 enum class ImageDetail : std::uint8_t { Auto, Low, High, Original };
 
+struct ContextTextTime final {
+    std::size_t offset = 0; // Byte offset of the entry within the text part.
+    WallTimePoint time;
+};
+
 struct TextPart final {
     std::string text;
     Sensitivity sensitivity = Sensitivity::Internal;
+    // Trusted host metadata. Gateway renders selected labels into the text.
+    std::vector<ContextTextTime> context_times{};
 };
 
 struct ImagePart final {

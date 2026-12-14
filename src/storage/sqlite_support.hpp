@@ -8,6 +8,7 @@
 
 #include <sqlite3.h>
 
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -17,8 +18,10 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include <kairo/blocking_io.hpp>
 #include <kairo/executor.hpp>
@@ -40,6 +43,29 @@ struct DbOpenOptions final {
 };
 
 [[nodiscard]] std::string sqlite_error_message(int code, sqlite3 *database);
+
+// One lexical query as an FTS5 MATCH expression (DEC-147).
+struct FtsMatch final {
+    // The query's units joined by OR, each quoted: a word or a character is
+    // one term, a bigram is the phrase of its two characters, which matches
+    // it on a character index. Empty when the text carries no lexical unit.
+    std::string expression;
+    // The text had more units than one query may match. Words were kept,
+    // then bigrams, then characters, each group spread over the text; the
+    // caller reports a degraded lexical leg.
+    bool truncated = false;
+    std::vector<std::string> terms;
+};
+
+// Units one query may match. Each costs one index lookup over the whole
+// table, and hosts assemble long texts into queries: the largest accepted
+// query would otherwise take about a second on a 40,000-row index.
+constexpr std::size_t kMaxFtsMatchUnits = 128;
+
+// Reserved FTS token for a boundary between conversation utterances.
+inline constexpr std::string_view kConversationFtsBoundary = "\xEE\x80\x80";
+
+[[nodiscard]] FtsMatch fts_match_expression(const std::string &text, bool conversation = false);
 
 // SQLITE_TRANSIENT expands to an old-style cast; wrap the constant once so
 // Mira warning policy stays clean at every bind site.
@@ -91,12 +117,14 @@ class Statement final {
     sqlite3_stmt *statement_ = nullptr;
 };
 
-// RAII write transaction: BEGIN IMMEDIATE on the single writer connection;
-// any early return rolls back, commit() closes it exactly once.
+// RAII transaction. Writes acquire the writer lock up front; a read snapshot
+// keeps several queries consistent without acquiring that lock.
 class Transaction final {
   public:
+    enum class Mode : std::uint8_t { Write, ReadSnapshot };
+
     Transaction() noexcept = default;
-    explicit Transaction(sqlite3 *database);
+    explicit Transaction(sqlite3 *database, Mode mode = Mode::Write);
     ~Transaction();
 
     Transaction(const Transaction &) = delete;
@@ -172,6 +200,7 @@ struct ChannelShared final {
 // on close or Executor shutdown).
 class StoreChannel final {
   public:
+    enum class Timeout : std::uint8_t { Return, HoldStarted };
     struct Config final {
         std::string worker_name;
         std::size_t max_pending = 256;
@@ -189,7 +218,10 @@ class StoreChannel final {
     // Runs `op` on the writer thread and waits for its result. Rejects with
     // Unavailable after close, ResourceExhausted when the bounded queue is
     // full, InvalidState on worker self-call, DeadlineExceeded on timeout.
-    template <typename T, typename Op> [[nodiscard]] Result<T> run(Op op);
+    // HoldStarted discards work that has not begun when the wait expires and
+    // joins a started operation so caller-owned authority stays pinned.
+    template <typename T, typename Op>
+    [[nodiscard]] Result<T> run(Op op, Timeout timeout = Timeout::Return);
 
     // Maintenance seam: the worker holds queued work until unpaused. Admission
     // keeps working, so pausing is how tests and maintenance observe the
@@ -236,9 +268,11 @@ template <typename T, typename Op>
 // The operation travels as a template parameter straight into ChannelWork:
 // no std::function hop on this path (avoids its heap-backed storage and the
 // analyzer false positives that come with opaque functor ownership).
-template <typename T, typename Op> Result<T> StoreChannel::run(Op op) {
+template <typename T, typename Op> Result<T> StoreChannel::run(Op op, Timeout timeout) {
     std::promise<Result<T>> promise;
     auto future = promise.get_future();
+    const auto claim =
+        timeout == Timeout::HoldStarted ? std::make_shared<std::atomic<bool>>(true) : nullptr;
     {
         std::lock_guard lock(shared_->mutex);
         if (std::this_thread::get_id() == shared_->worker_thread) {
@@ -257,12 +291,15 @@ template <typename T, typename Op> Result<T> StoreChannel::run(Op op) {
             // analyzer, which misreads it as a leak (same family as the
             // std::function suppression precedent in observation.hpp).
             // NOLINTNEXTLINE(clang-analyzer-cplusplus.NewDeleteLeaks)
-            ChannelWork([promise = std::move(promise), op = std::move(op)](sqlite3 *db) mutable {
-                promise.set_value(invoke_guarded<T>(op, db));
-            }));
+            ChannelWork(
+                [promise = std::move(promise), op = std::move(op), claim](sqlite3 *db) mutable {
+                    if (!claim || claim->exchange(false))
+                        promise.set_value(invoke_guarded<T>(op, db));
+                }));
     }
     shared_->work_cv.notify_one();
-    if (future.wait_for(config_.operation_timeout) != std::future_status::ready) {
+    if (future.wait_for(config_.operation_timeout) != std::future_status::ready &&
+        (!claim || claim->exchange(false))) {
         return channel_error("store operation timed out", ErrorCode::DeadlineExceeded);
     }
     return future.get();

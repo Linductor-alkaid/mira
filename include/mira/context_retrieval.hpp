@@ -78,6 +78,7 @@ struct ConversationSegmentEntry final {
     EventId origin;
     SessionSequence session_sequence = 0;
     ConversationEntry::Kind kind = ConversationEntry::Kind::UserMessage;
+    WallTimePoint recorded_at{};
 
     friend constexpr bool operator==(const ConversationSegmentEntry &,
                                      const ConversationSegmentEntry &) noexcept = default;
@@ -167,7 +168,9 @@ struct ContextQuery final {
     std::vector<MemoryScope> scopes;
     std::optional<std::vector<ContextAssetKind>> kinds;
     // Lexical and embedding query surface; hosts assemble goal, task frame
-    // and recent user messages into this text.
+    // and recent user messages into this text. The lexical leg recalls every
+    // asset sharing a word or an adjacent character pair, ranked by overlap
+    // (DEC-147); `exact_terms` is the mandatory channel.
     std::string text;
     // Mandatory verbatim substring filters (exact leg).
     std::vector<std::string> exact_terms;
@@ -208,6 +211,9 @@ struct ContextCandidate final {
     double lexical_score = 0.0;
     bool vector_hit = false;
     double vector_similarity = 0.0;
+    // FTS5 evidence for the durable conversation index. bm25 is negative-better.
+    std::optional<double> lexical_bm25{};
+    std::vector<std::string> lexical_matches{};
 };
 
 struct ContextRetrievalResult final {
@@ -222,6 +228,13 @@ class IContextRetriever {
     virtual ~IContextRetriever() = default;
     [[nodiscard]] virtual Result<ContextRetrievalResult>
     retrieve(const ContextQuery &query, const RetrievalBudget &budget) = 0;
+};
+
+// Optional session-asset erasure participant. The scope digest is the same
+// durable identity used by the MemoryAgent erasure barrier.
+class IConversationContextIndex : public IContextRetriever {
+  public:
+    [[nodiscard]] virtual Result<void> erase_scope(const Sha256Digest &) = 0;
 };
 
 // ---------------------------------------------------------------------------
@@ -290,7 +303,8 @@ struct ConversationSegmentationOptions final {
     std::size_t window_entries = 12;
     // Upper bound for one segment's joined text; a window closes early when
     // the next entry would exceed it, and a single oversized entry is emitted
-    // truncated with a "[truncated]" marker.
+    // truncated with a "[truncated]" marker. A cut never splits a character,
+    // so the text can be a few bytes shorter than the bound.
     std::size_t max_segment_bytes = 4'096;
 
     [[nodiscard]] Result<void> validate() const;
@@ -319,7 +333,8 @@ struct ConversationSegment final {
 
 [[nodiscard]] Result<std::vector<ConversationSegment>>
 segment_conversation(const SessionId &session, std::span<const ConversationEntry> entries,
-                     const ConversationSegmentationOptions &options = {});
+                     const ConversationSegmentationOptions &options = {},
+                     std::size_t first_entry = 0);
 
 // ---------------------------------------------------------------------------
 // Layer 0 admission path

@@ -13,11 +13,9 @@
 
 #include <atomic>
 #include <chrono>
-#include <deque>
 #include <filesystem>
 #include <iostream>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <vector>
 
@@ -26,15 +24,14 @@
 namespace {
 using namespace mira;
 
-// One scripted transport for both provider legs: embeddings calls pop
-// preloaded vector responses; rerank calls answer with reversed scripted
-// relevance (the last document is the most relevant). `fail_next` injects
-// one transport-level failure for the degrade round.
+constexpr auto kExpectedStatement = "user prefers concise replies";
+constexpr auto kUnrelatedStatement = "whiteboard markers are dry";
+constexpr auto kRecallQuery = "keep answers short";
+
+// The embedding fixture maps known text to fixed vectors. The rerank fixture
+// scores the last document highest.
 class ScriptedHybridTransport final : public IHttpTransport {
   public:
-    explicit ScriptedHybridTransport(std::shared_ptr<ISecretResolver> secrets)
-        : secrets_(std::move(secrets)) {}
-
     Result<HttpResponseInfo> execute(const HttpRequest &request, const TransportLimits & /*limits*/,
                                      const OperationContext & /*context*/,
                                      const HttpChunkCallback &on_chunk,
@@ -48,24 +45,25 @@ class ScriptedHybridTransport final : public IHttpTransport {
             error.retryable = true;
             return error;
         }
+        const auto parsed = parse_json(request.body);
         std::string body;
-        if (request.url.size() >= std::string("/v1/embeddings").size() &&
-            request.url.substr(request.url.size() - std::string("/v1/embeddings").size()) ==
-                "/v1/embeddings") {
-            std::lock_guard lock(mutex_);
-            if (embedding_bodies_.empty()) {
+        if (request.url.ends_with("/v1/embeddings")) {
+            const auto *input = parsed ? parsed.value().find("input") : nullptr;
+            const auto *terms = input ? input->as_array() : nullptr;
+            const auto *text = terms && terms->size() == 1 ? terms->front().as_string() : nullptr;
+            if (!text || (*text != kExpectedStatement && *text != kUnrelatedStatement &&
+                          *text != kRecallQuery)) {
                 Error error;
-                error.code = ErrorCode::Internal;
-                error.domain = "mira.test";
-                error.safe_message = "embedding script is exhausted";
+                error.code = ErrorCode::InvalidArgument;
+                error.safe_message = "unexpected embedding input in the example";
                 return error;
             }
-            body = embedding_bodies_.front();
-            embedding_bodies_.pop_front();
-        } else if (request.url.size() >= std::string("/v1/rerank").size() &&
-                   request.url.substr(request.url.size() - std::string("/v1/rerank").size()) ==
-                       "/v1/rerank") {
-            const auto parsed = parse_json(request.body);
+            const bool relevant = *text != kUnrelatedStatement;
+            JsonValue::Array vector{JsonValue(relevant ? 1.0 : 0.0),
+                                    JsonValue(relevant ? 0.0 : 1.0)};
+            JsonValue::Array rows{JsonValue::Object{{"embedding", std::move(vector)}}};
+            body = to_json_string(JsonValue::Object{{"data", std::move(rows)}});
+        } else if (request.url.ends_with("/v1/rerank")) {
             const auto *documents = parsed.has_value() && parsed.value().is_object()
                                         ? parsed.value().find("documents")
                                         : nullptr;
@@ -105,49 +103,16 @@ class ScriptedHybridTransport final : public IHttpTransport {
         return info;
     }
 
-    void push_embedding(std::vector<float> vector) {
-        JsonValue::Array data;
-        JsonValue::Object entry;
-        JsonValue::Array values;
-        for (const float component : vector) {
-            values.emplace_back(JsonValue(static_cast<double>(component)));
-        }
-        entry.emplace_back("embedding", JsonValue(std::move(values)));
-        data.emplace_back(JsonValue(std::move(entry)));
-        JsonValue::Object root;
-        root.emplace_back("data", JsonValue(std::move(data)));
-        std::lock_guard lock(mutex_);
-        embedding_bodies_.push_back(to_json_string(JsonValue(std::move(root))));
-    }
-
     void fail_next() { fail_next_.store(true); }
 
   private:
-    std::shared_ptr<ISecretResolver> secrets_;
-    std::mutex mutex_;
-    std::deque<std::string> embedding_bodies_;
     std::atomic<bool> fail_next_{false};
 };
 
-class KeySecretResolver final : public ISecretResolver {
-  public:
-    Result<std::string> resolve(const SecretRef &reference) override {
-        if (reference.name != "hybrid-credential") {
-            Error error;
-            error.code = ErrorCode::PermissionDenied;
-            error.domain = "mira.test";
-            error.safe_message = "secret is not configured";
-            return error;
-        }
-        // In a real deployment the resolver reads the host's secret store;
-        // the plaintext never enters profiles, logs or events.
-        return std::string{"offline-placeholder-key"};
-    }
-};
-
-[[nodiscard]] bool seed_record(IMemory &memory, const MemoryScope &scope, std::string statement) {
+[[nodiscard]] bool seed_record(IMemory &memory, const MemoryScope &scope, MemoryId id,
+                               std::string statement) {
     MemoryRecord record;
-    record.id = MemoryId::generate();
+    record.id = id;
     record.scope = scope;
     record.kind = MemoryKind::EnvironmentFact;
     record.statement = std::move(statement);
@@ -225,8 +190,9 @@ int main() {
         principal.identity_version = 1;
         const auto session = SessionId::generate();
         const MemoryScope scope = memory_session_scope(principal, session);
-        if (!seed_record(*memory, scope, "user prefers concise replies") ||
-            !seed_record(*memory, scope, "whiteboard markers are dry")) {
+        const auto expected_record = MemoryId::generate();
+        if (!seed_record(*memory, scope, expected_record, kExpectedStatement) ||
+            !seed_record(*memory, scope, MemoryId::generate(), kUnrelatedStatement)) {
             std::cerr << "record seeding failed\n";
             (void)memory->close();
             (void)executor.shutdown(true);
@@ -235,8 +201,7 @@ int main() {
 
         // Host-owned HTTP stack; Core never touches sockets. One scripted
         // transport serves both provider legs offline.
-        auto transport =
-            std::make_shared<ScriptedHybridTransport>(std::make_shared<KeySecretResolver>());
+        auto transport = std::make_shared<ScriptedHybridTransport>();
 
         // Host-side half of the wiring, after the store exists: both legs in
         // one call, validated before the irreversible recall injection.
@@ -256,8 +221,6 @@ int main() {
 
         // Repair plane: the stack routes the bounded pass (Deferrable); the
         // indexer embeds per record, so the two seeds take two responses.
-        transport->push_embedding({1.0F, 0.0F});
-        transport->push_embedding({0.0F, 1.0F});
         auto repair = stack.value().schedule_embedding_repair(supervisor, *memory, scope).get();
         if (!repair || repair.value().repaired != 2 || repair.value().index_lag != 0) {
             std::cerr << "embedding repair failed\n";
@@ -302,25 +265,29 @@ int main() {
         context.deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
         MemoryAgentRequest request;
         request.task = binding.work.task_id;
-        request.query = "keep answers short";
-        transport->push_embedding({1.0F, 0.1F});
+        request.query = kRecallQuery;
         auto handle = service.submit(request, context);
-        bool recalled = false;
+        bool ranked_expected_first = false;
         if (handle &&
             handle.value().result.wait_for(std::chrono::seconds{5}) == std::future_status::ready) {
             const auto outcome = handle.value().result.get();
-            recalled = outcome.has_value() && !outcome.value().degraded &&
-                       !outcome.value().candidates.empty();
+            if (outcome && !outcome.value().degraded) {
+                // Each context candidate can pack several records in recall order.
+                const auto &candidates = outcome.value().memory_candidates;
+                ranked_expected_first =
+                    !candidates.empty() && !candidates.front().records.empty() &&
+                    candidates.front().records.front().record == expected_record;
+            }
         }
-        if (!recalled) {
-            std::cerr << "semantic recall failed\n";
+        if (!ranked_expected_first) {
+            std::cerr << "semantic recall did not rank the expected record first\n";
             (void)supervisor.begin_shutdown();
             (void)service.close();
             (void)memory->close();
             (void)executor.shutdown(true);
             return 8;
         }
-        std::cout << "recall: paraphrase answered, degraded=false\n";
+        std::cout << "recall: top=" << kExpectedStatement << " degraded=false\n";
 
         // Layer 2 plane: the stack routes one rerank (Interactive); the
         // scripted relevance reverses the retrieval order.

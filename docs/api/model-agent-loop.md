@@ -5,13 +5,62 @@
 > `model_sse.hpp`、`model_dialect.hpp`、`model_transport.hpp`、`model_upload.hpp`、
 > `embedding_provider.hpp`、
 > `model_tool.hpp`、`model_digest.hpp`、`model_replay.hpp`、`mira/agent_loop.hpp`、
-> `mira/conversation_loop.hpp`、`mira/action_dispatcher.hpp`
+> `mira/conversation_loop.hpp`、`mira/action_dispatcher.hpp`、`mira/agent_persona.hpp`、
+> `mira/agent_persona_suggestion.hpp`
 
 模型层采用 API-first 设计：Core 依赖显式 HTTP 模型方言（OpenAI / Anthropic Messages），不依赖任何供应商
 SDK；凭据经 `SecretRef`/`ISecretResolver` 解析，绝不进入事件或源码
 （[DEC-007](../decisions/DEC-007-llm-api-protocol-strategy.md)）。
 
+## 宿主管理的人格（DEC-120）
+
+宿主验证并提交持久配置后，调用 `AgentPersonaCatalog::activate(key, revision)` 加载
+生效人格。key 由租户和稳定 Agent ID 组成。版本为正整数，指令上限 8 KiB；目录默认
+可存 64 个生效配置，宿主可在构造时指定容量。重复加载当前相同版本和正文幂等，当前
+版本对应不同正文会拒绝。回滚使用宿主恢复的已提交版本。每次更换或撤销都使上一次
+激活的快照永久失效。
+
+配置 `ModelGateway::set_persona_supplier` 后，宿主从已认证的 Task/Session/epoch
+绑定取得 key，再从目录读快照。探针绑定本次授权和任务归属的版本，替换或撤销后
+旧探针始终返回 false。供应器和探针均只做有界内存读取。空绑定表示该任务有意使用
+原始请求。对已绑定身份，生效版本
+缺失、探针失效、供应失败或上下文预算不足都会阻止发送。
+
+Gateway 按完整请求预算准入人格的 Internal System 项。当前人格接管 `ConversationLoop`
+默认 System 提示；显式宿主 `system_prompt` 在前，随后是人格。未绑定人格时使用原请求。
+原有工具与用户、历史角色保持原权限。每次 infer 使用同一激活版本，使用本地组装并
+清除旧的远端续接状态。失效后停止转发新的预览，迟到完成只保留诊断和用量。已经发出
+的请求及已经传给 UI 的预览由其外部生命周期管理。审计记录版本与提示摘要。
+
+可运行接线见[记忆宿主示例](../../examples/memory_agent_host_consumer.cpp)，其中两个已绑定
+工作在同一 Gateway 分别使用初始与新激活版本。
+
+文件宿主可以将已定位的配置流交给 `read_agent_persona_config`，再用本地租户和返回的
+Agent ID 在目录激活版本。配置格式见[命令行记忆宿主](durable-memory-host.md#运行命令行记忆宿主)。
+
+### 从用户消息提交人格建议
+
+宿主可在 Executor 作业中用 `submit_agent_persona_suggestion` 提交已有用户原文的摘录。
+供应器按原任务的 `OperationContext` 关联当前授权的 Agent、人格版本与来源访问探针。
+
+```cpp
+const AgentPersonaSuggestionSource source{runtime_id, message.session_sequence, message.event_id};
+auto receipt = submit_agent_persona_suggestion(*events, source, exact_quote, quote_offset,
+                                               operation, bind_persona_for_review, stage_pending);
+```
+
+`quote_offset` 是原文 UTF-8 字节偏移，唯一摘录可省略。接收器得到稳定建议 ID、基准
+版本和摘要，以及来源引用和摘录。宿主接收器按 ID 保存待审数据并返回一致的回执，审查
+时复核来源、权限和基准版本。维护者通过已有配置提交和加载流程更新生效人格。
+见 [DEC-167](../decisions/DEC-167-evidenced-agent-persona-suggestions.md)。
+
 ## 每请求工具选择（DEC-097）
+
+`ConversationLoop::set_tool_choice_selector` 在本轮工具筛选后调用宿主选择器。对于工具即
+发声通道的宿主，可在待执行轮设置 `Required` 或 `Named`，观察工具结果后再恢复 `Auto`。
+选择器留空时默认 `Auto`。请求选择的工具必须可见，提供者返回不符合选择的响应进入既有
+恢复路径，不据此执行工具或结算为已答复。Continuous 保留合法工具往返，任务完成仍由
+宿主按实际结果验证。见 [DEC-168](../decisions/DEC-168-continuous-host-tool-and-persona-controls.md)。
 
 M36/DEC-101 在工具选择后由 Gateway 对完整请求执行 Layer 0 准入。原始角色和协议
 不重写，选中的工具不能被静默裁掉；可选记忆/摘要仅为低权限候选。每个 fallback
@@ -68,6 +117,11 @@ tool call/result 仍要求 function_tools 协议能力，但不占当前请求�
 C++ 二进制消费者需重新编译。真实服务的工具数量限制仍由宿主按端点验证。
 
 ## model_contracts.hpp：规范请求/响应
+
+`TextPart::context_times` 允许宿主按字节位置标记已知时间。Gateway 对准入后的消息与记忆应用
+[紧凑时间标注](../decisions/DEC-270-context-time-annotations.md)。`AgentLoop` 和 `ConversationLoop`
+默认提供当前时间。自定义 Gateway 调用可设置 `InferOptions::include_current_time`。
+`ModelContextAdmissionConfig::time_offset` 配置日历比较所用的固定 UTC 偏移。
 
 - 输入是 `ModelInputItem` 列表，内容为 `TextPart` / `ImagePart`（`ImageDetail` 可选）/
   `FilePart`（引用 `ArtifactRef`）/ `ToolCallPart` / `ToolResultPart` 的 `variant`。
@@ -506,7 +560,8 @@ auto result = loop.run(AgentLoopSpec{task, session, epoch, goal, profile_id}, co
 它能在子结果到达后继续当前 active run；默认 ConversationLoop 文本终态不变。
 
 `ConversationLoopConfig::system_prompt` 可替换整个内建 System 文本，适用于「一切
-发声经工具，文本仅为内部终态」的宿主。不配置时保留内建 v1 文本与旧 digest。
+发声经工具，文本仅为内部终态」的宿主。未配置时使用
+[DEC-195](../decisions/DEC-195-autonomous-memory-and-data-erasure.md) 的内建 v2 模板和摘要。
 
 ```cpp
 mira::ConversationLoopConfig config;
@@ -692,6 +747,11 @@ loop.set_history_transformer(compact_history);
 统计，Finite 仍按整任务额度。没有 compactor 时可运行短任务，历史满后明确
 Failed（`history capacity exhausted after compaction`）；不静默删除事实或重启任务。
 
+内置 System 提示由 Mira 自行决定接下哪些请求。接下目标后，只要工作可以推进，就继续行动、
+复核工具结果并在重复动作前检查其是否已生效。拒绝新请求、完成已接目标或遇到具体阻塞时
+使用纯文本终答。绑定人格或显式宿主 System
+提示可以提供相应通道的终答约定，见 [DEC-168](../decisions/DEC-168-continuous-host-tool-and-persona-controls.md)。
+
 每请求 budget scope=Request、max_requests=1、max_output_tokens=每轮输出上限，
 不再乘累计轮次。Request scope 属 **model contract 2.0**，旧 reader 拒绝该 major，
 新 reader 接受 1.x/2.x；有限模式仍发 1.0 且默认 scope 不序列化，canonical digest
@@ -771,6 +831,10 @@ ConversationLoop 的 `ConversationSettled` 按会话顺序重建。
 两种终态均映射为 `LoopOutcome`，保留源 EventId、时间戳与 session_sequence。
 旧事件仍展示 steps；ConversationSettled 展示存在的数值字段 turns、total_turns、
 recoveries、tool_executions（turns 为保留记录数，total_turns 为累计推进尝试数）。
+终答取得耐久追加回执时，`ConversationSettled` 的 detail 还带 `answer_event` 和
+`answer_sequence`，供[承诺记录](durable-memory-host.md#从已结算终答记录承诺)精确取证。
+`ConversationLoopResult::settlement_receipt` 返回存储确认的耐久结算回执，供同步宿主定位
+该事件。调用方仍须校验成功结算和关联终答。
 `outcome == "Answered"` 的条目按 `tool_executions` 区分措辞：
 `(terminal text + N tool call(s))` 或 `(terminal text only)`（DEC-104）。
 AssistantSpeech 条目渲染 `assistant said: <text>` 与逐调用

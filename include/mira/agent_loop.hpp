@@ -180,14 +180,13 @@ class AgentLoop final {
     [[nodiscard]] Result<ModelRequest>
     build_request(const AgentLoopSpec &spec, const Observation &observation,
                   const std::string &extra_instruction,
-                  const std::vector<std::string> &user_instructions,
+                  const std::vector<TextPart> &user_instructions,
                   const std::vector<ToolExecutionRecord> &tool_results);
     void emit(const AgentLoopSpec &spec, std::string type, JsonValue summary,
               EventClass classification) const;
     // Pops every pending message, records UserMessageInjected events and
     // appends the texts to the standing instructions for this run.
-    void drain_user_messages(const AgentLoopSpec &spec,
-                             std::vector<std::string> &user_instructions);
+    void drain_user_messages(const AgentLoopSpec &spec, std::vector<TextPart> &user_instructions);
     // Consumes the supply seam once (M25/DEC-045) and returns the labeled
     // snapshot block for this step; nullopt when nothing is injected (no
     // supplier attached, normal empty state, identity mismatch, degraded
@@ -205,7 +204,7 @@ class AgentLoop final {
     ToolSelector tool_selector_;
     std::shared_ptr<JournaledActionDispatcher> action_dispatcher_;
     std::mutex pending_mutex_;
-    std::deque<std::string> pending_user_messages_;
+    std::deque<TextPart> pending_user_messages_;
     [[nodiscard]] bool user_input_pending();
     WorkingContextSupplier working_context_supplier_;
     WorkingContextSeamOptions seam_options_;

@@ -7,6 +7,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -14,14 +15,20 @@
 
 namespace mira {
 
+struct OperationContext;
+struct MemoryUseReceipt;
+
 // ---------------------------------------------------------------------------
 // Versioned long-term memory contracts (M4-01; durable backends are M4-09+)
 // ---------------------------------------------------------------------------
 
 // {1,1} adds the labels/importance metadata fields (DEC-112); {1,2} adds the
-// optional `alternative_of` coexistence link (DEC-115). Readers accept the
-// previous compatible minors and ignore unknown members.
-[[nodiscard]] constexpr SchemaVersion memory_schema_current() noexcept { return {1, 2}; }
+// optional `alternative_of` coexistence link (DEC-115). {1,3} adds social
+// attribute assertions (DEC-124), {1,4} adds relationship assertions
+// (DEC-125), {1,5} adds structured world facts (DEC-127), and {1,6} adds
+// the skill environment scope (DEC-139). {1,7} permits an earlier message as
+// supplementary provenance on an inferred social relationship (DEC-161).
+[[nodiscard]] constexpr SchemaVersion memory_schema_current() noexcept { return {1, 7}; }
 
 enum class MemoryScopeKind : std::uint8_t {
     Task,
@@ -31,7 +38,22 @@ enum class MemoryScopeKind : std::uint8_t {
     User,
     Agent,
     TaskSkill,
+    SocialObject,
+    SocialRelationship,
+    SocialEnvironment, // Erasure-only scope.
+    WorldEnvironment,
+    WorldApplication,
+    SkillEnvironment,
 };
+
+[[nodiscard]] constexpr bool is_world_scope(MemoryScopeKind kind) noexcept {
+    return kind == MemoryScopeKind::WorldEnvironment || kind == MemoryScopeKind::WorldApplication;
+}
+
+[[nodiscard]] constexpr bool is_social_scope(MemoryScopeKind kind) noexcept {
+    return kind == MemoryScopeKind::SocialObject || kind == MemoryScopeKind::SocialRelationship ||
+           kind == MemoryScopeKind::SocialEnvironment;
+}
 
 [[nodiscard]] std::string memory_scope_kind_name(MemoryScopeKind kind);
 [[nodiscard]] std::optional<MemoryScopeKind> memory_scope_kind_from(std::string_view name);
@@ -53,7 +75,13 @@ enum class MemoryKind : std::uint8_t {
     Procedure,
     RecoveryLesson,
     SkillHint,
+    SocialAttribute,
+    SocialRelationship,
 };
+
+[[nodiscard]] constexpr bool is_social_assertion(MemoryKind kind) noexcept {
+    return kind == MemoryKind::SocialAttribute || kind == MemoryKind::SocialRelationship;
+}
 
 [[nodiscard]] std::string memory_kind_name(MemoryKind kind);
 [[nodiscard]] std::optional<MemoryKind> memory_kind_from(std::string_view name);
@@ -95,6 +123,14 @@ struct MemoryClaimKey final {
     std::string value;
     // True when the statement carried the `subject=value` shape.
     bool keyed = false;
+};
+
+struct MemoryClaim final {
+    // Subject includes the entity and the property being asserted.
+    std::string subject;
+    std::string value;
+
+    [[nodiscard]] bool valid() const;
 };
 
 // Normalizes a claim subject: trims the ends, collapses internal whitespace
@@ -157,6 +193,24 @@ struct ValidityInterval final {
     friend bool operator==(const ValidityInterval &, const ValidityInterval &) = default;
 };
 
+enum class SocialAttributeSource : std::uint8_t { SelfReported, UserConfirmed, Inferred };
+
+struct SocialAttribute final {
+    std::string field;
+    SocialAttributeSource source = SocialAttributeSource::Inferred;
+};
+
+struct SocialRelationship final {
+    std::string predicate;
+    SocialAttributeSource source = SocialAttributeSource::Inferred;
+};
+
+struct WorldProperty final {
+    Id128 entity;
+    std::string property;
+    friend bool operator==(const WorldProperty &, const WorldProperty &) = default;
+};
+
 struct MemoryRecord final {
     MemoryId id;
     MemoryScope scope;
@@ -190,15 +244,27 @@ struct MemoryRecord final {
     // Store-side optimistic-concurrency version; backends set it on read and
     // check it on Update/Supersede/Tombstone mutations.
     std::uint64_t version = 1;
+    // DEC-124/161. The first provenance event identifies the assertion. An
+    // inferred relationship can also retain a second event for its referent.
+    std::optional<SocialAttribute> social_attribute;
+    std::optional<SocialRelationship> social_relationship;
+    std::optional<WorldProperty> world_property;
+    std::optional<MemoryClaim> claim;
 
     [[nodiscard]] Result<void> validate() const;
+
+  private:
+    [[nodiscard]] Result<void> validate_social_assertion() const;
 };
 
 // Write-time gate for the per-kind policy: the verification floor and the
 // scope allowlist (design Context/Memory §6.2). A record that carries a
 // source namespace is governed by the import contract instead (design
 // Context/Memory §19), so the gate does not apply to it.
-[[nodiscard]] Result<void> check_memory_kind_policy(const MemoryRecord &record);
+[[nodiscard]] Result<void> check_memory_kind_policy(const MemoryRecord &record,
+                                                    bool allow_unverified_session_facts = false);
+
+[[nodiscard]] MemoryClaimKey memory_claim_key(const MemoryRecord &record);
 
 // Default expiry of a claim of this kind recorded at `recorded_at`.
 // Nullopt when the kind carries no default lifetime.
@@ -243,6 +309,7 @@ struct MemoryMutation final {
     MemoryRecord proposed;
     std::vector<EventId> evidence;
     MutationReasonCode reason = MutationReasonCode::VerifiedEvent;
+    bool allow_unverified_session_facts = false; // Trusted host write policy (DEC-170).
 
     [[nodiscard]] Result<void> validate() const;
 };
@@ -253,6 +320,13 @@ struct MemoryMutationResult final {
     std::uint64_t new_version = 1;
     // True when the mutation id was replayed against an already-applied write.
     bool idempotent_replay = false;
+};
+
+struct LegacyMemoryAdd final {
+    MutationId mutation_id;
+    MemoryId record_id;
+
+    [[nodiscard]] Result<void> validate_for(const MemoryMutation &mutation) const;
 };
 
 // ---------------------------------------------------------------------------
@@ -313,14 +387,32 @@ struct MemoryQueryQuality final {
     std::string note;
 };
 
+// Exact identity of one failure on one workflow version. Missing step fields
+// match only records with the respective fields absent.
+struct RecoveryLessonKey final {
+    WorkflowId workflow;
+    Sha256Digest ir_digest;
+    std::optional<StepId> step;
+    std::optional<std::string> step_kind;
+    std::string reason_code;
+
+    [[nodiscard]] Result<void> validate() const;
+};
+
+enum class SocialRelationshipDirection : std::uint8_t { Outgoing, Incoming, Either };
+
 struct MemoryQuery final {
-    // Mandatory ACL allowlist: results never include records outside these
-    // exact scopes, regardless of similarity (design Context/Memory §6.1/§14.1).
+    // Mandatory ACL allowlist of exact scopes. A structured neighbor lookup
+    // instead authorizes edges incident to the one supplied SocialObject scope.
     std::vector<MemoryScope> scopes;
     std::optional<std::vector<MemoryKind>> kinds;
-    // Free text feeding the FTS5 leg (phrase-quoted) and ranking.
+    // Free text feeding the FTS5 leg and ranking. It is segmented into
+    // words, single Han/kana characters and adjacent pairs (DEC-147); a
+    // record matching any of them takes part, ranked by relevance.
     std::string text;
-    // Substrings that must appear verbatim in the statement (exact leg).
+    // Substrings that must appear verbatim in the statement (exact leg). A
+    // query that declares them returns only records carrying every one,
+    // whether or not any record does.
     std::vector<std::string> exact_terms;
     // Only records whose claim key equals this subject participate. A hard
     // filter, like the scope allowlist: it narrows the candidate set before
@@ -348,6 +440,21 @@ struct MemoryQuery final {
     // results with quality flags instead of blocking the control plane.
     std::chrono::milliseconds deadline{2'000};
 
+    // Exact indexed field in one authorized SocialObject scope (DEC-124).
+    std::optional<std::string> social_attribute_field;
+    // Exact predicate in one authorized, directed SocialRelationship scope.
+    std::optional<std::string> social_relationship_predicate;
+    // With a predicate, authorize current edges incident to one SocialObject.
+    std::optional<SocialRelationshipDirection> social_relationship_direction = std::nullopt;
+    // Keep the latest eligible report per pair and reporting account. Exact pairs
+    // also support as_of_valid using current recording knowledge. Hosts attest
+    // the reported-by label on write.
+    bool social_relationship_latest_by_reporter = false;
+    // Exact record filter inside the scope and lifecycle checks of recall.
+    std::optional<MemoryId> record_id = std::nullopt;
+    // Current verified RecoveryLesson records, in exactly one supplied scope.
+    std::optional<RecoveryLessonKey> recovery_lesson_key = std::nullopt;
+
     [[nodiscard]] Result<void> validate() const;
 };
 
@@ -357,6 +464,12 @@ struct MemoryQueryResult final {
     MemoryQueryQuality quality;
     std::uint64_t tokens_estimate = 0;
 };
+
+// Estimate used for packing recalled statements, before full context admission.
+[[nodiscard]] inline std::uint64_t memory_statement_token_estimate(std::string_view statement) {
+    const std::uint64_t estimate = statement.size() / 4 + 8;
+    return estimate < 16 ? 16 : estimate;
+}
 
 // ---------------------------------------------------------------------------
 // Erasure and retention contracts (M4-13)
@@ -397,6 +510,42 @@ struct ErasureResult final {
     std::string note;
 };
 
+struct MemoryRecordErasureRequest final {
+    OperationId operation;
+    MemoryScope scope;
+    MemoryId record;
+    std::uint64_t expected_version = 0;
+};
+
+struct MemoryRecordErasureReceipt final {
+    MemoryRecordErasureRequest identity;
+    ErasureResult erasure;
+    bool idempotent_replay = false;
+};
+
+struct MemoryScopeErasureRequest final {
+    OperationId operation;
+    MemoryScope scope;
+};
+
+struct MemoryScopeErasureReceipt final {
+    MemoryScopeErasureRequest identity;
+    ErasureResult erasure;
+    bool idempotent_replay = false;
+};
+
+struct PreferenceImportanceWrite final {
+    MemoryScope scope;
+    MemoryId record;
+    std::uint64_t version = 0;
+    double value = 0.0;
+    ControlIngressId input_source;
+};
+
+struct PreferenceImportanceReceipt final {
+    bool idempotent_replay = false;
+};
+
 struct MemoryCompactionResult final {
     // Retention expiry purges (payload/FTS/embeddings/artifacts included).
     std::size_t expired_records_purged = 0;
@@ -435,6 +584,29 @@ struct MemorySweepOptions final {
 // IMemory (design Context/Memory §8.3)
 // ---------------------------------------------------------------------------
 
+struct MemoryUseWriteResult final {
+    std::size_t recorded = 0;
+    std::size_t duplicates = 0;
+    std::size_t skipped = 0;
+};
+
+struct MemoryUsage final {
+    std::uint64_t use_count = 0;
+    std::optional<WallTimePoint> last_used;
+};
+
+struct ConfirmedMemoryImportance final {
+    double value = 0.0;
+    // World verification provides an event; explicit user confirmation an ingress.
+    EventId evidence;
+    std::optional<ControlIngressId> input_source{};
+};
+
+struct MemoryValueSignals final {
+    MemoryUsage usage;
+    std::optional<ConfirmedMemoryImportance> importance;
+};
+
 // Durable long-term memory surface. Mirroring ICheckpointStore, operations
 // are synchronous facades; implementations run their work on Executor-managed
 // store workers (M4-16 supervises routing and shutdown).
@@ -444,6 +616,11 @@ class IMemory {
 
     // Scope-filtered hybrid retrieval; never crosses the query scopes.
     [[nodiscard]] virtual Result<MemoryQueryResult> query(const MemoryQuery &query) const = 0;
+    // Exact current claim lookup for host mutations. Different IDs with the
+    // same claim are ambiguous, including records with identical statements.
+    [[nodiscard]] virtual Result<std::optional<MemoryRecord>>
+    find_current_claim(const MemoryScope &, MemoryKind, std::string_view,
+                       std::chrono::steady_clock::time_point deadline) const;
     // Reads one record under the caller's declared scope. A record outside
     // that scope is indistinguishable from a record that does not exist and
     // yields an empty optional, so a by-id read never becomes an existence
@@ -459,6 +636,12 @@ class IMemory {
     // Idempotent by mutation id; optimistic version conflicts return
     // VersionConflict instead of silently overwriting.
     [[nodiscard]] virtual Result<MemoryMutationResult> apply(const MemoryMutation &mutation) = 0;
+    // Apply a scope-specific Add while retaining ownership and erasure
+    // semantics of its previous identity. Overrides must check and reserve
+    // the old identity in the same transaction as the Add. The default
+    // submits the legacy identity to preserve existing backend behavior.
+    [[nodiscard]] virtual Result<MemoryMutationResult>
+    apply_add_with_legacy_identity(const MemoryMutation &mutation, const LegacyMemoryAdd &legacy);
     // Retention sweep: purge expired records, prune old versions and stale
     // tombstones. Artifacts referenced by purged records are erased too.
     [[nodiscard]] virtual Result<MemoryCompactionResult> compact(const MemoryScope &scope) = 0;
@@ -466,6 +649,61 @@ class IMemory {
     // scope out of Context (query/apply reject for held scopes) until a retry
     // completes; the audit trail never records the erased statements.
     [[nodiscard]] virtual Result<ErasureResult> erase(const ErasureRequest &request) = 0;
+    // Trusted host supplies the exact authorized scope and version. Backends
+    // without atomic scoped erasure must fail without mutating the record.
+    [[nodiscard]] virtual bool supports_record_erasure() const noexcept { return false; }
+    [[nodiscard]] virtual Result<MemoryRecordErasureReceipt>
+    erase_record(const MemoryRecordErasureRequest &) {
+        Error error;
+        error.code = ErrorCode::UnsupportedCapability;
+        error.domain = "mira.memory";
+        error.safe_message = "scoped record erasure is unavailable";
+        return error;
+    }
+    // DEC-190: the trusted host supplies the current authorized exact scope
+    // and retains the original operation identity across retries.
+    [[nodiscard]] virtual bool supports_scope_erasure() const noexcept { return false; }
+    [[nodiscard]] virtual Result<MemoryScopeErasureReceipt>
+    erase_scope(const MemoryScopeErasureRequest &) {
+        Error error;
+        error.code = ErrorCode::UnsupportedCapability;
+        error.domain = "mira.memory";
+        error.safe_message = "durable scope erasure is unavailable";
+        return error;
+    }
+    // The coordinator has verified the delivered input. The owner checks the
+    // current exact record and calls the bounded authorization probe before
+    // committing while the caller's authorization frame remains pinned.
+    [[nodiscard]] virtual Result<PreferenceImportanceReceipt>
+    record_preference_importance(const PreferenceImportanceWrite &, const OperationContext &,
+                                 const std::function<bool()> &) {
+        Error error;
+        error.code = ErrorCode::UnsupportedCapability;
+        error.domain = "mira.memory";
+        error.safe_message = "preference importance is unavailable";
+        return error;
+    }
+    // The coordinator pins the work and supplies a bounded pre-commit authorization probe.
+    [[nodiscard]] virtual Result<MemoryUseWriteResult>
+    record_memory_use(const MemoryUseReceipt &, const OperationContext &,
+                      const std::function<bool()> &) {
+        Error error;
+        error.code = ErrorCode::UnsupportedCapability;
+        error.domain = "mira.memory";
+        error.safe_message = "authorized memory usage recording is unavailable";
+        return error;
+    }
+    // Reads the exact current version. Keep the caller's frame pinned while
+    // checking authorization before reading and before returning the snapshot.
+    [[nodiscard]] virtual Result<std::optional<MemoryValueSignals>>
+    memory_value(const MemoryScope &, MemoryId, std::uint64_t, const OperationContext &,
+                 const std::function<bool()> &) const {
+        Error error;
+        error.code = ErrorCode::UnsupportedCapability;
+        error.domain = "mira.memory";
+        error.safe_message = "authorized memory value reading is unavailable";
+        return error;
+    }
 };
 
 // The store owner's retention surface: one bounded pass over every scope.

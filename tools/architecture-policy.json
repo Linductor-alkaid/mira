@@ -18,6 +18,11 @@
       "requires": ["core", "kairo", "sqlite"]
     },
     {
+      "id": "memory_host",
+      "roots": ["src/host", "include/mira/managed_conversation.hpp"],
+      "requires": ["core", "workflow", "state_store", "kairo"]
+    },
+    {
       "id": "simulator_adapter",
       "roots": ["adapters/simulator", "include/mira/adapters/simulator"],
       "requires": ["core"]
@@ -40,7 +45,7 @@
     {
       "id": "examples",
       "roots": ["examples"],
-      "requires": ["core", "workflow", "state_store", "kairo", "simulator_adapter"]
+      "requires": ["core", "workflow", "state_store", "memory_host", "kairo", "simulator_adapter", "net_transport"]
     },
     {
       "id": "tests",
@@ -49,6 +54,7 @@
         "core",
         "workflow",
         "state_store",
+        "memory_host",
         "kairo",
         "sqlite",
         "mbedtls",

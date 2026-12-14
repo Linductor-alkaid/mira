@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <cstdint>
 #include <mutex>
@@ -150,8 +151,37 @@ constexpr std::array<std::uint8_t, 16> kLedgerPartitionBytes{
     object.emplace_back("task_id",
                         transition.task_id ? transition.task_id->to_string() : std::string(""));
     object.emplace_back("terminal", transition.note);
+    if (entry.settled_memory) {
+        const auto &source = *entry.settled_memory;
+        object.emplace_back(
+            "settled_memory",
+            JsonValue::Object{{"identity_version", std::to_string(source.identity_version)},
+                              {"task_epoch", std::to_string(source.task_epoch)},
+                              {"through", std::to_string(source.through)}});
+    }
     interaction_support::recovery_fields(object, entry);
     return object;
+}
+
+[[nodiscard]] std::optional<SettledMemorySource> settled_memory_source(const JsonValue &json) {
+    const auto number = [&](const char *name) -> std::optional<std::uint64_t> {
+        const auto *field = json.find(name);
+        const auto *value = field ? field->as_string() : nullptr;
+        if (!value)
+            return {};
+        std::uint64_t parsed = 0;
+        const auto *end = value->data() + value->size();
+        const auto decoded = std::from_chars(value->data(), end, parsed);
+        if (decoded.ec != std::errc{} || decoded.ptr != end)
+            return {};
+        return parsed;
+    };
+    const auto identity = number("identity_version");
+    const auto epoch = number("task_epoch");
+    const auto through = number("through");
+    if (!identity || !epoch || !through || *through == 0)
+        return {};
+    return SettledMemorySource{*identity, *epoch, *through};
 }
 
 // The stage order of the closed stage set. Rejected is terminal and may be
@@ -359,6 +389,14 @@ Result<LedgerEntry> EventStoreInputLedger::advance(std::string_view input_id,
                                  "the input id is not recorded in the interaction ledger");
     }
     auto entry = found->second;
+    if (transition.settled_memory &&
+        (transition.stage != InputStage::TaskSettled || !entry.task_id || entry.task_id->is_nil() ||
+         !entry.session_id || entry.session_id->is_nil() || transition.task_id != entry.task_id ||
+         !transition.context_ref ||
+         (transition.note != "terminal: Completed" && transition.note != "terminal: Failed") ||
+         transition.settled_memory->through == 0))
+        return interaction_support::recovery_error(ErrorCode::InvalidArgument,
+                                                   "memory settlement has no exact work source");
     if ((entry.task_id && transition.task_id && entry.task_id != transition.task_id) ||
         (entry.session_id && transition.session_id && entry.session_id != transition.session_id)) {
         return interaction_error(ErrorCode::InvalidState, InteractionDomainCode::InputConflict,
@@ -434,6 +472,7 @@ Result<LedgerEntry> EventStoreInputLedger::advance(std::string_view input_id,
         object = answered_payload(entry, transition);
     } else if (transition.stage == InputStage::TaskSettled) {
         type = "InputTaskSettled";
+        entry.settled_memory = transition.settled_memory;
         object = settled_payload(entry, transition);
     } else if (transition.clarification.has_value()) {
         type = "InputClarified";
@@ -657,6 +696,17 @@ Result<void> EventStoreInputLedger::rebuild() {
 
                 entry.stage = InputStage::TaskSettled;
                 const auto *task_member = parsed.value().find("task_id");
+                if (const auto *source = parsed.value().find("settled_memory")) {
+                    const auto restored = settled_memory_source(*source);
+                    if (!restored || !entry.task_id || entry.task_id->is_nil() ||
+                        !entry.session_id || entry.session_id->is_nil() || !entry.context_ref ||
+                        !task_member || !task_member->is_string() ||
+                        TaskId::parse(*task_member->as_string()) != entry.task_id ||
+                        (entry.note != "terminal: Completed" && entry.note != "terminal: Failed"))
+                        return interaction_support::recovery_error(
+                            ErrorCode::DataLoss, "memory settlement has no exact work source");
+                    entry.settled_memory = *restored;
+                }
                 if (task_member != nullptr && task_member->is_string()) {
                     const auto task = TaskId::parse(*task_member->as_string());
                     if (task) {

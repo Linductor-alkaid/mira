@@ -114,10 +114,15 @@ using RouteResolver =
    其他可执行 intent 需要 task 或 reply 引用；取消直接走 Runtime 控制面。
 2. `reply_to`：绑定原输入所属工作。未知引用或同时提供的 task/reply 相冲突时拒绝，
    不转入其他工作。
-3. 无显式引用时才调用 resolver。建议目标必须属于主体，session 必须一致；有效建议
-   才进入裁决。resolver 抛异常形成固定脱敏错误。
+3. 无显式引用时才调用 resolver。建议目标必须属于主体，session 必须一致。跳过
+   `PauseTask` 或 `CancelTask` 建议并继续普通路由回落。resolver 抛异常形成固定脱敏错误。
 4. 无有效建议时，唯一活动任务 → ContinueCurrent；无活动任务 → NewTask；多个活动
    任务 → Clarify，并按注册顺序返回候选。
+
+暂停和取消使用可信宿主独立操作填入的 `requested_intent` 以及已授权任务引用。
+对话正文和 resolver 结果不生成控制动作。上述普通路由仍是兼容入口，实验宿主迁移到
+Mira 的接纳回执后再创建 Task。见 [DEC-196](../decisions/DEC-196-agent-owned-decisions-and-social-participation.md)
+与 [M37](../plans/m37-independent-agent-and-delegation.md)。
 
 终态任务不会复活；延续/补充终态工作会创建 `resumed_from` 关联的新 Task，保留有界
 旧约束并追加本次新要求。取消终态任务交给 Runtime 返回 NoOp；暂停终态任务拒绝。
@@ -129,6 +134,12 @@ using RouteResolver =
 宿主/主代理可把自然语言答案解析为候选引用；Mira 重新验证主体、窗口、候选及当前状态，
 不据此声明模型语义准确率。两条归属记录之间崩溃时，重试可从认领修复答案回执，
 不会自动补投原输入。
+
+宿主可在初始化前通过 `set_new_task_session_provider` 为 `NewTask` 选择当前 Runtime 中
+已打开的会话。回调只接收已通过输入准入的主体，遵循路由回调的有界、非重入约束。协调层
+按当前会话状态、租户、用户、宿主 ID 和身份版本校验选择。返回空值时沿用原会话创建路径。
+失效或归属不符的会话产生拒绝回执。调用方每次收到新的 Task ID。见
+[DEC-262](../decisions/DEC-262-reopen-owned-conversation-sessions.md)。
 
 ## 权限校验（fail-closed）
 
@@ -268,11 +279,88 @@ schema repair 完成及下一次 action/tool/答案准入前检查队列。旧�
 | `InputClarified` | `mira.interaction.input-clarified.v1` | `input_id`、`ingress_id`、`clarification`、`candidates`、`rationale` |
 | `InputRejected` | `mira.interaction.input-rejected.v1` | `input_id`、`ingress_id`、`reason_code`、`reason` |
 | `InputAnswered` | `mira.interaction.input-answered.v1` | `input_id`、`ingress_id`、`session_id`、`task_id`、回复摘要 |
-| `InputTaskSettled` | `mira.interaction.input-task-settled.v1` | `input_id`、`ingress_id`、`task_id`、终态 |
+| `InputTaskSettled` | `mira.interaction.input-task-settled.v1` | `input_id`、`ingress_id`、`task_id`、终态及可选的 `settled_memory` 来源边界 |
 
 `principal_ref` 只放**不可逆的内部标识**（`TenantId`/`UserId` 的 hex），**不得**
 放外部账号信息或凭据。事件写在**主体级专用分区**，不混入 Session/Task 流，因此
 会话对话投影与 checkpoint 投影不受影响。
+
+### Runtime 任务完成证据
+
+宿主调用 `record_verified_task_completion(principal, task_id)` 后，协调层在当前授权下读取
+Runtime 快照，校验会话的租户与用户归属及无错误的 `Completed` 终态，再向任务会话写入
+`mira.task.verified-completion.v1`。相同任务重复调用返回原事件序号，返回成功代表事件库
+已确认进程崩溃后可恢复。`record_settlement` 仍报告输入台账阶段，二者各有调用入口。
+见[目标兑现](durable-memory-host.md#按任务完成证据兑现一次性目标)。
+
+周期派发器调用 `publish_verified_task_completion_if_ready` 时，协调层额外校验派发会话，
+检查本轮取消与截止时间。任务没有合格的 live 完成终态时返回 `false`，持久写入确认后
+返回 `true`。与输入准入竞争时，发布返回可重试的 `ResourceExhausted`。
+见[周期核对](durable-memory-host.md#自动核对完成证据)。
+
+### 持久任务准入回执
+
+宿主按已授权任务路径提交 `TaskSpec` 时，可附带 `admission_operation`。Runtime 返回
+已生效的 `SubmitTask` 命令后，协调层会核对命令、任务、会话与当前主体，再登记已受理的
+原会话、任务和时间。相同的操作与任务可以重放。已有操作绑定其他任务时返回冲突。
+
+```cpp
+auto saved = coordinator.record_task_admission(principal, operation_id, task_submission, context);
+// 重开协调层后可查同一个稳定操作 ID。
+auto admitted = coordinator.lookup_task_admission(principal, operation_id, context);
+```
+
+每个归属与操作的记录存于独立事件分区，并要求 `ProcessCrash` 持久性。两个调用复核
+当前主体授权及截止时间，协调层繁忙时返回可重试错误。记录入口读取已就绪的命令结果。
+查询可在原 Runtime 丢失后继续使用，尚无证据时返回空值。见
+[DEC-153](../decisions/DEC-153-durable-task-admission-receipts.md)。
+
+#### 发布前持久化准入
+
+宿主完成现有准入判定后，可为本次任务生成一个持久记录器，交给 Runtime 的三参数提交
+入口。Runtime 在发布候选任务和返回生效结果前确认回执。记录器绑定当前主体、会话、
+操作 ID 和绝对截止时间，执行时复核归属及授权时效。
+
+```cpp
+auto recorder = coordinator.make_task_admission_recorder(principal, session_id, operation_id, context);
+if (!recorder)
+    return recorder.error();
+spec.admission_operation = operation_id;
+return runtime.submit_task(session_id, std::move(spec), std::move(recorder).value());
+```
+
+记录器持有事件库引用，由 Runtime 命令生命周期回收，适用于有界本地持久存储。宿主在
+生成和提交前复核取消，并消费命令结果。已经持久确认的任务在发布前丢失进程时仍可用
+`lookup_task_admission` 对账。回执描述已接纳任务，执行与兑现仍由各自流程负责。
+见 [DEC-154](../decisions/DEC-154-durable-before-live-task-admission.md)。
+
+### 持久任务完成证据
+
+对需要跨进程兑现的任务，宿主可同时绑定完成记录器，并随同原准入记录器提交。
+
+```cpp
+auto admission = coordinator.make_task_admission_recorder(principal, session_id, operation_id,
+                                                          context);
+if (!admission)
+    return admission.error();
+auto completion = coordinator.make_task_completion_recorder(principal, session_id, operation_id);
+if (!completion)
+    return completion.error();
+spec.admission_operation = operation_id;
+return runtime.submit_task(session_id, std::move(spec), std::move(admission).value(),
+                           std::move(completion).value());
+```
+
+已有执行者通过 `complete_task(id, {TaskState::Completed, {}})` 提交已验证结果。Runtime
+先等待本地事件库确认 `ProcessCrash`，再发布成功终态。遇到写入失败或回执不明，宿主
+可重试同一任务的完成命令，Runtime 保留原验证时间和因果序号。该记录权限在绑定时检查，
+执行时校验原主体、会话、操作和完成结果，派发扫描的截止时间只约束原准入。目标兑现仍
+检查当时的结算权限。已确认的证据由派发器读取，即使原 Runtime 未发布终态就退出。
+见 [DEC-155](../decisions/DEC-155-durable-before-live-task-completion.md)。
+
+准入和完成记录器的绑定独立于输入串行锁。事件库及其 Runtime ID 在 `initialize()` 前配置。
+输入路由或 Record 恢复正在推进时，派发仍可绑定持久记录器并检查当前授权和取消上下文。
+见 [DEC-248](../decisions/DEC-248-bind-task-recorders-outside-input-serialization.md)。
 
 ## 错误域
 
@@ -308,6 +396,8 @@ const auto closed = coordinator.close();            // 消费 finite futures，�
 M29 的本地验收与剩余 CI/平台条件见[里程碑计划](../plans/m29-interaction-coordinator-concurrency-and-recovery.md)。
 本接口不承诺跨崩溃 exactly-once 消费，也不重放外部动作。Artifact 长期保留/擦除、跨主体
 容量与遗忘归 M31；长期记忆自动生命周期归 M30；真实模型语义质量和真实设备验证单独取证。
+
+<a id="m30-memory-lifecycle"></a>
 
 ## M30：显式启用记忆生命周期
 
@@ -347,8 +437,114 @@ MemoryAgentHandle，必须消费 `job.result`；提交成功不代表召回或�
 首次 record_settlement 自动 retire，再提出一次 Session scope Record；不伪造
 TaskFactVerified，也不把普通聊天提及当作事实。Preference 审批仍由已有管线处理，
 重复结算不重复触发。若旧作业取消尚未收尾、容量/Executor 拒绝或服务异常，错误
-保留在 status 或 future 中，已成功投递的输入/已结算记录不因此回滚或重投。宿主
-决定何时显式重试 Record、处理 more_pending 或重新召回，不存在无限后台补偿。
+保留在 status 或 future 中，已成功投递的输入及已结算记录继续生效。
+
+宿主可以在当前工作的 Record 报告 `more_pending` 或遇到可恢复错误时续跑。提供原
+Task、Session 和任务世代，以及当前身份、期限和可选的合作式取消探针。
+
+```cpp
+auto continued = coordinator.continue_settled_memory(principal, operation);
+if (continued) {
+    // 在宿主管理的作业中消费 continued.value().result。
+}
+```
+
+在途批次返回同一作业句柄，沿用该批次的期限和取消探针。已有可用的完整结果时复用
+原句柄。续跑沿原 Session scope 和已保存的 Record 水位与快照。输入仍未对账、归属
+不符、工作撤销或擦除封闭时返回错误。
+启用恢复存储和持久 Record 后，协调层和记忆服务共享事件库时，已对账且由 Runtime
+确认完成或失败的原世代工作会在结算台账留下恢复依据。重开后的宿主在原输入台账期限内
+可用同一入口恢复已知工作。入口复核主体、身份版本、Session、原任务世代、工作资产和
+擦除屏障，建立仅用于 Record 的退役绑定。结算事件之后的来源留在本次快照之外。
+见 [DEC-211](../decisions/DEC-211-settled-memory-record-continuation.md) 和
+[DEC-213](../decisions/DEC-213-recover-settled-record-from-input-ledger.md)。
+
+`record_settlement` 先将原输入入口、终态、任务世代与工作资产引用写入会话，再写入输入
+台账。进程在两次写入之间退出时，下一次 `initialize()` 会根据原事件序号补齐仍有效的
+结算回执。若同一任务关联多个输入，协调层补齐证据指定的原入口。后续 Record 的当前
+授权与擦除检查见 [DEC-218](../decisions/DEC-218-repair-settled-memory-ledger-after-crash.md)。
+
+启用持久 Record 的协调层创建任务时会绑定 Runtime 终态记录器。输入对账完成后，
+`complete_task` 先确认证据持久，再发布 `Completed` 或 `Failed`。进程在宿主调用
+`record_settlement` 前退出时，重开可按该证据续跑。进程内的宿主结算复用这条证据与
+事件水位，并触发首次批次。宿主提前调用结算时收到可重试错误，待 Runtime 发布终态后
+可提交同一请求。参见 [DEC-219](../decisions/DEC-219-record-memory-source-before-runtime-settlement.md)。
+
+`SettledMemoryRecovery::advance()` 也会分页检查该主体在进程内的任务。Runtime 已发布终态且
+证据持久后，推进器可在当前授权下补齐原入口回执，再由同一轮或后续轮接纳首次 Record。
+宿主随后调用 `record_settlement` 时复用已存在的回执。见
+[DEC-220](../decisions/DEC-220-project-runtime-memory-settlement-during-recovery.md)。
+
+重开后的宿主可使用 `pending_settled_memory(principal, after, limit, operation)` 发现
+仍需处理的持久结算。查询使用带期限的控制上下文。每轮从 `after = 0` 开始，使用
+`next_sequence` 翻页，直到 `has_more` 为假。`limit` 限制本页检查的候选数，因此
+遇到已完成、在途或受擦除屏障约束的工作时，空页仍可能有后页。
+
+```cpp
+auto page = coordinator.pending_settled_memory(principal, after, limit, scan_context);
+if (page) {
+    for (const auto& candidate : page.value().entries) {
+        if (candidate.committed_through) {
+            auto work = scan_context;
+            work.operation = mira::OperationId::generate();
+            work.task = candidate.task;
+            work.session = candidate.session;
+            work.task_epoch = candidate.task_epoch;
+            auto resumed = coordinator.continue_settled_memory(principal, work);
+            // 检查 resumed，并在宿主的作业所有者中消费句柄的 future。
+        } else {
+            // 处理 candidate.committed_through.error()。
+        }
+    }
+}
+```
+
+本入口只读取结算与进度。提交时仍复核工作资产、当前授权和擦除屏障。见
+[DEC-214](../decisions/DEC-214-discover-pending-settled-records.md)。
+
+宿主可为每个主体及身份版本创建一个 `SettledMemoryRecovery`，在既有 Executor
+调度中驱动发现和续跑。批量上限同时限制本推进器持有的在途作业数与一次发现的检查量。
+每次调用传入当前授权以及带期限的扫描上下文。
+
+```cpp
+#include <mira/settled_memory_recovery.hpp>
+
+mira::SettledMemoryRecovery recovery(coordinator, principal, batch_limit);
+// 在宿主已有的调度周期中提交，并由外部 owner 消费本次 future。
+auto tick = executor.submit_auto([&] { return recovery.advance(principal, scan_context); });
+auto report = tick.get();
+```
+
+报告给出本次发放的 `submissions` 句柄、`in_flight`、已收取的 `outcomes` 及可选
+`scan_error`。宿主也可通过发放时的句柄查阅待审批候选。推进只收取已就绪的作业结果。
+扫描的取消和期限结束本次接纳，已接纳的作业继续使用记忆服务的期限与关闭路径。
+停止推进后，再关闭协调层和记忆服务。见
+[DEC-215](../decisions/DEC-215-host-settled-memory-recovery-advance.md)。
+
+前台正在持有协调层提交锁时，`advance` 返回可重试的 `Unavailable`。本次扫描保留游标和
+在途句柄，宿主继续使用下一周期推进。周期推进器在 `status()` 中记录该错误，观察回调仅
+在协调锁释放后收到推进报告。见 [DEC-217](../decisions/DEC-217-settled-recovery-coordinator-contention.md)。
+
+需要独立周期的宿主可在已启动的 Executor 上创建 `SettledMemoryRecoveryPoller`。
+进程重启后先重开同一事件库、资产库和记忆库，并初始化记忆服务与协调层，再启动周期，
+使首次扫描读到结算台账与擦除屏障。调用 `start` 时传入由宿主认证的稳定主体。
+每次回调通过身份提供器取得当前授权。提供器返回空值时暂停本轮，授权恢复后继续。
+可选的观察回调收到正常推进报告，包括发放作业的句柄。两种回调均须有界返回，并避免
+等待同一 Executor 池中的其他任务。
+
+```cpp
+auto started = mira::SettledMemoryRecoveryPoller::start(
+    executor, coordinator, principal, current_principal, observe_recovery);
+if (!started)
+    return started.error();
+recovery_poller = std::move(started).value();  // 宿主成员，关闭时调用 close()
+```
+
+`status()` 提供调度状态、提交和已结束批次数、跳过的重叠回调、授权暂停和失败。
+Executor 的派发失败单独计数。`close(timeout)` 停止新的周期回调并等待正在访问
+宿主依赖的回调退出。超时后保持依赖存活，继续调用 `close`，再关闭协调层和
+记忆服务。见 [DEC-216](../decisions/DEC-216-periodic-settled-memory-recovery.md) 与
+[进程强制终止验证](../plans/m30-memory-acceptance.md#history-settled-memory-process-crash)。
 
 cancel_work 先向 Runtime 提交取消，再撤销记忆绑定；close 封闭 owner 探针并撤销
 本协调层绑定。直接 Runtime 接管也会通过任务 epoch 使请求候选失效，但宿主仍须

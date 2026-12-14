@@ -1,19 +1,20 @@
 # 记忆代理与完整请求准入
 
 > 状态：Active
-> 更新日期：2026-11-10
+> 更新日期：2026-11-30
 > 头文件：`mira/memory_agent.hpp`、`mira/model_context_admission.hpp`
 > 契约：[DEC-101](../decisions/DEC-101-memory-agent-context-admission.md)、
 > [DEC-107](../decisions/DEC-107-interaction-memory-lifecycle.md)、
 > [DEC-108](../decisions/DEC-108-native-role-memory-recall.md)、
-> [DEC-109](../decisions/DEC-109-memory-preference-approval.md)
+> [DEC-109](../decisions/DEC-109-memory-preference-approval.md)、
+> [DEC-119](../decisions/DEC-119-six-memory-systems.md)
 > 设计：[记忆代理](../design/memory_agent_design.md)
 
 ## 宿主接线
 
 宿主先认证 PrincipalContext、确定工作归属与 scope allowlist，再 bind。服务验证 tenant
-一致性，allowlist 的完整授权仍是可信宿主责任。以下为接线片段，依赖由宿主创建并保持
-存活；完整可运行版本见[离线示例](../../examples/memory_agent_host_consumer.cpp)。
+一致性，allowlist 的完整授权仍是可信宿主责任。以下片段展示显式绑定，依赖由宿主创建并保持
+存活。协调层自动接线见[离线示例](../../examples/memory_agent_host_consumer.cpp)。
 
 ```cpp
 MemoryAgentConfig config;
@@ -38,16 +39,125 @@ ModelGateway 始终执行最终 Layer 0 准入，即使没有设置 supplier；s
 
 ## 记忆操作
 
+交互宿主可通过协调层续跑已结算工作的自动 Record，复用已提交的 Session 页进度。
+宿主重开后可查询仍需续跑的持久结算，再以原工作标识重新绑定。见
+[协调层的记忆生命周期](interaction-coordinator.md#m30-memory-lifecycle)。
+
 MemoryAgentRequest 指定 Recall/Record/Compress 和目标 TaskId。OperationContext 的
 session/task/epoch 必须与 binding 一致。submit 返回 MemoryAgentHandle，必须消费
 result；调用 result(operation) 是零等待查询，空 optional 代表 pending。
 
 Recall 的 query 只在绑定 scope 中检索，返回类型化候选，实际装载由 Gateway 再裁决。
-选中的事实 statement 合并为单个带框架头的 user 消息（DEC-108）；逐字会话回放候选
+默认把事实 statement 合并为单个带框架头的 user 消息（DEC-108）。逐字会话回放候选
 按原始说话人展开为原生 User/Assistant 消息，永不 System/Developer。
+
+`Preference` 在同一召回框中作为 `use=advisory` 的 JSON 行出现。作用域、绑定内槽位和
+验证等级随正文一起呈现，原文中的引号和换行经过转义。`current-user` 和 `current-session`
+限于与工作绑定实际相同的范围，其他获准范围标记为 `authorized-scope`。包含偏好的框还会
+说明这类信息可供 Mira 根据自身目标、已接下的承诺和当前任务权衡。字节额度计入这些说明
+和转义后的内容，超过额度的偏好候选报告降级。见
+[DEC-185](../decisions/DEC-185-advisory-preference-recall.md)。
+
+### 模型实际使用的记忆版本
+
+`MemoryAgentService::context_supplier()` 在召回候选旁带上记录 ID、版本与精确范围摘要。
+每个快照最多带 64 项记录引用，引用通过上下文条目 ID 关联。Gateway 从实际 provider
+的 Layer 0 结果中取已进入请求的版本。完成响应或达到输出
+token 上限的响应通过当前性复核后，`ModelCallOutcome::memory_use` 提供回执。回执含
+逻辑请求 ID、实际尝试 ID、Session、任务世代、选择摘要、记录版本及时间。候选未装入、调用失败、取消与
+迟到拒绝均没有使用回执。
+
+宿主可于使用 Gateway 前配置 `set_memory_use_sink`，通过有界回调接收回执。回调按
+既有 Gateway 调用生命周期运行，负责接收和转交回执。回调失败可从调用结果诊断，宿主
+仍可读取原回执。回执的去重依据是逻辑请求、精确范围、记录 ID 和版本。SQLite 宿主
+在调用返回后使用 `record_memory_use()` 提交回执。已提交的计数跨重启保留，未提交的
+回执由宿主负责保留与重投。见 [DEC-186](../decisions/DEC-186-admitted-memory-use-receipts.md)
+和 [DEC-187](../decisions/DEC-187-durable-memory-usage.md)。
+
+串行调用 Gateway 的宿主可以在内存中保留最近一张回执。`last_use` 须至少存活到回调注销。
+
+```cpp
+std::optional<mira::MemoryUseReceipt> last_use;
+auto remember_use = [&last_use] (const mira::MemoryUseReceipt &receipt) -> mira::Result<void> {
+    last_use = receipt;
+    return {};
+};
+gateway.set_memory_use_sink(remember_use);
+```
+
+交互宿主可在 Gateway 返回后调用
+`coordinator.record_admitted_memory_use(principal, receipt, operation)`。它复核当前授权、
+原工作、Session、任务世代及精确范围，再交给存储 worker。SQLite 在事务提交前复核授权和
+期限，失败时回滚。相同回执可在仍有效的同一工作下复投，使用原去重键。端到端接线见
+[宿主示例](../../examples/memory_agent_host_consumer.cpp)和
+[DEC-209](../decisions/DEC-209-authorized-memory-use-recording.md)。
+
+宿主在 Executor 有限作业内用
+`coordinator.read_memory_value(principal, scope, record, version, operation)`
+读取精确版本的使用次数、最近使用时间、可选的确认重要性和证据。调用须携带当前工作和
+截止时间，范围须属于其召回白名单。有效版本尚未使用时返回零次，找不到该精确版本时返回
+空。撤权、取消、超时和擦除挂起通过错误返回。见
+[DEC-210](../decisions/DEC-210-authorized-memory-value-reading.md)。
+
+### 召回分组与记录
+
+宿主可在构造服务前配置召回组。每组独立按 kinds 查询并形成一个候选，组序即供给顺序。
+kind 在全部组内唯一，单组 max_records 为正、max_bytes 至少 64。各组配额之和分别
+受 max_records 与 max_result_bytes 限制。配额覆盖初始及模型补充查询，max_bytes
+包含最终框架。每个查询文本的组调用共享最多 250ms 的存储软时限，返回的部分结果或
+文本裁剪通过 degraded 可见。显式存储错误与硬截止通过 future 返回。全部使用工作既有
+scope、标签和撤权探针。组内所有 kind 允许语义检索时才使用该文本的查询向量；关键词
+召回沿现有策略。空配置保留默认行为。
+`SkillEnvironment` 范围从 Workflow 的宿主授权入口读取。见
+[按环境隔离技能记忆](workflow-contracts.md#按环境隔离技能记忆)。
+
+```cpp
+config.recall_groups = {
+    {{MemoryKind::Episode}, 4, 4096},
+    {{MemoryKind::EnvironmentFact, MemoryKind::ApplicationFact}, 6, 8192},
+    {{MemoryKind::Procedure, MemoryKind::SkillHint, MemoryKind::RecoveryLesson}, 6, 8192},
+};
+```
+
+仅含 `MemoryKind::Preference` 的组可设置 `current_user_preferences = true`。首轮查询在绑定中
+明确获准的当前 User scope 内读取活跃偏好，无需输入词命中。该组使用原来的数量、字节、标签和
+敏感度边界，Gateway 继续按 DEC-185 将偏好作为可选参考准入。模型追加查询跳过该组。其他组和
+未启用此选项的宿主沿用关键词与相关性召回。
+
 Record 必须显式 write_scope，来源从 EventStore 读取，不接受模型伪造的事件正文。
+`record_page_limit` 默认 1，最大为 `kMaxRecordPagesPerJob`。协调层在结算后使用上限 8。
+多页共用同一 EventStore 快照、截止时间和作业回执。每页提交后更新在途工作水位，结果
+汇总各页处置。`more_pending` 为真时可以继续提交 Record。后续页失败时，已成功页仍提交，
+重试从其水位续跑。只提供旧分页接口的事件适配器每次仍处理一页。见
+[DEC-141](../decisions/DEC-141-automatic-record-pages.md)。
+支持事件切片时按绑定 Session/Task 读取，每个精确写入 scope 独立保存同轮扫描水位
+和上界，跳过记忆服务自身的审计事件。默认在进程内维持水位，旧 EventStore 后端可
+通过 `UnsupportedCapability` 回退到会话分页。见[事件切片](events-recovery.md#有界事件切片)。
+
+以 `MemoryAgentConfig::durable_record_pages = true` 启用持久页回执。宿主须提供支持
+索引读取和 `ProcessCrash` 确认的事件库，并对同一工作维持唯一写入 owner。Record 在
+调用首个提取页的处理器前持久确认本轮快照上界。完成整页处置后确认回执，再推进水位。
+首个页尚未成功时，重开后也可在相同的主体、Session、Task 及 scope 绑定下继续原快照。
+待审批、候选截断或管线存取失败的页仍待处理，结果保留
+处置报告并设置 `more_pending`，`through_event_sequence` 指向最近已确认的水位。回执
+存储错误和不一致的水位通过失败结果返回。已擦除 scope 的屏障继续拒绝 Record。
+见 [DEC-157](../decisions/DEC-157-scoped-durable-record-pages.md) 和
+[DEC-212](../decisions/DEC-212-durable-record-snapshot-start.md)。
 结果 consolidation 给出 Applied、PendingApproval、Rejected 等状态；待审批 mutation
 只有经过宿主当前权限/删除屏障复核后，才可通过既有 apply_pending 提交。
+
+模型和宿主处理器的 Record 提议按行核对类型、陈述、结构化主张和来源引用。同页的有效
+提议继续经 `MemoryConsolidator`。`MemoryAgentResult::record_pages` 用 `after`（不含）和
+`through`（含）定界已检查的事件，`rejected` 给出该页原提议的零起算行号和原因。
+待处理页的作业水位 `through_event_sequence` 仍表示上次已提交处。拒绝总数由
+`rejected_record_rows` 汇总，也写入持久回执的 `rejected_model_rows`。工具结果中的
+`record_rejections` 和 `truncated_candidates` 分别说明提取拒因和合并容量。诊断省略
+候选正文。整份响应的格式、模式或预算错误仍作为作业错误返回。
+见 [DEC-177](../decisions/DEC-177-record-candidate-evidence-report.md)。
+
+结算后的 Record 可直接从已提交的设备循环完成事件、会话回答事件提取 `Episode`，无需
+配置提取模型。新事件记忆保留原事件 ID 与发生时间。候选处置及工具状态带 `kind`，
+持久页回执的 `by_kind` 按类型汇总生效及拒绝数量。见 [DEC-158](../decisions/DEC-158-loop-settlement-memory.md)。
 
 Compress 指定 history 与 protected_items。history 须为完整 User/Assistant 协议，前缀
 也必须完整。压缩前缀和模型引用结果存为 Artifact，返回 projection_artifact；缺少
@@ -61,6 +171,56 @@ history_transformer 最近捕获的历史，默认保留最近 16 项并后退�
 foreground=true 的操作可以通过 continuation_source 自动回流有界状态报告。父 Loop
 等待必须运行在受管 I/O worker，不能把长等待塞到有限任务池。非 foreground 的后台
 提取不会拖住父任务终态。
+
+## 汇总六类写入结果
+
+授权宿主可用 `mira/memory_recording_report.hpp` 在完成各所有者的操作后汇总回执。
+
+```cpp
+MemoryRecordingReport recording;
+recording.collect(record_handle.result.get());
+recording.collect(social_attribute_result);
+recording.collect_world_fact(world_fact_result);
+for (const auto &attempt : recording.attempts()) {
+    publish_recording_status(attempt);
+}
+```
+
+`attempts()` 按收集顺序提供六类入口结果，`totals(system)` 按类别汇总候选处置。
+`counts` 区分实际生效 `applied`、无变更
+`unchanged`、待审批、拒绝、未解析及截断。`replayed` 是已经解释为无变更或待审批的
+幂等重放子集。人格建议的待审回执计为待审批。事件入口还保留 Record 的 `more_pending`。
+入口报错保留 `ErrorCode` 和原错误的 `retryable` 标记，供宿主一起查看已完成的其他结果。
+类型化回执中的证据、具体记录和版本仍由原入口提供。`memory_result` 与宿主接口共用
+Record 的计数语义，发布在 `recording_counts`。见 [DEC-178](../decisions/DEC-178-memory-recording-receipts.md)。
+
+### 按批处理六类候选
+
+`mira/memory_recording_batch.hpp` 为宿主提供已归类候选的处理入口。安装包消费者链接
+`Mira::core`、`Mira::state_store` 和 `Mira::workflow`。宿主在交互结算及输入对账后提供
+Record 的当前工作和范围，其他类提供各自的证据定位及当前授权。包含 Record 的批次运行在
+宿主已有的 Executor 阻塞 worker 上，以便提取处理器使用有限任务池。下例在该 worker
+内部处理一个 Record 和一组已索引消息的画像候选。
+
+```cpp
+MemoryRecordingOwners owners{*events};
+owners.event_memory = &memory_agent;
+owners.social = directory.get();
+owners.authorize_social = authorize_indexed_message;
+const std::array<MemoryRecordingCandidate, 2> candidates{
+    EventRecordingCandidate{session_scope, kMaxRecordPagesPerJob},
+    SocialAttributeRecordingCandidate{environment, message, validated_attributes},
+};
+const auto batch = record_memory_batch(owners, candidates, operation);
+```
+
+同一批次复用当前会话及操作，也保留 Record 的可选版本约束。社交授权回调按具体环境和
+消息检查宿主的当前权限；宿主维持所有者及授权依赖直到结果返回。批次上限为 32 个条目，
+超限直接返回 `ResourceExhausted`。`outcomes` 按原顺序保留已处理条目的类型化回执或
+错误，`report` 提供同顺序汇总。某条出现错误时仍可处理后续条目。操作取消或到期时停止
+发出后续写入，`interruption` 说明原因，`outcomes.size()` 指向第一个尚未处理的位置。
+候选的证据校验、幂等和待处理状态沿各所有者契约。默认触发及重启续办归 M30-38。
+见 [DEC-179](../decisions/DEC-179-memory-recording-batches.md)。
 
 ## 修订、删除与关闭
 
@@ -90,14 +250,38 @@ erase_scope 是已鉴权宿主 API：持久屏障、派生 Artifact 删除、既
 不可重新绑定；同 scope 重新接收新知识的世代协议留待 M30/M31，不得手工抹掉屏障。
 out-of-service mutation 必须先 invalidate_scope；ArtifactStore 不能对未授权主体开放。
 
+启用 `MemoryAgentConfig::conversation_index` 时，Session scope 的擦除还清理持久
+会话片段并提交该索引的重建屏障。初始化会重放持久意图。宿主在回放成功后才开放
+片段检索，并在关闭 Executor 前关闭索引。见[持久片段接线](durable-memory-host.md#持久会话片段索引)。
+
 外部 owner 定期 reap，保留并消费操作 future；close 后才关闭存储/Executor。close 超时
 没有强杀语义，资源须保留并重试。服务不负责启动/关闭 Executor，也不自动恢复旧模型
 请求、worker 或副作用。max_works/max_jobs/max_projection_artifacts 达限均明确拒绝。
 
+宿主交给 `ModelContextSupplier` 的每个 `ContextItem` 使用请求内唯一的 ID。源 `asset_id`
+可标识同一资产的多条片段，拆分时按资产及片段位置派生各自的 `ContextItemId`。准入错误
+附带从零开始的候选序号和拒绝原因，便于在宿主原始候选数组中定位。
+
 ## 模型候选策略与兼容性
 
-make_model_memory_agent 创建独立无工具 ConversationLoop，每次独占 provider，一个
-请求上限、合作取消和 JSON 提案校验。它只管理资料，不拥有设备或写库工具。
+`make_model_memory_agent` 以独立任务身份经 Gateway 发起单次无工具请求。Recall、Record
+和 Compress 使用各自的 strict JSON schema，所选模型 profile 需要声明该能力。Record 按
+当前事件页的局部序号引用来源，未知 kind 和无效引用的候选逐项丢弃，结果和诊断报告数量。
+
+Record 提议可带 `subject` 和 `value`。前者标识陈述所指的主体和属性，后者是该属性的
+取值。内置模型需要为这两个字段各给出字符串，缺少稳定身份时两个字段都留空。宿主自定义
+处理器可通过 `MemoryAgentMemory::claim` 提供同样的信息。同一作用域和类别中的同值陈述
+合并证据，原句继续用于显示和词法召回。
+
+宿主可通过 `MemoryAgentConfig::consolidation.allow_unverified_session_facts` 启用
+有事件出处的会话 `EnvironmentFact` 和 `ApplicationFact` 候选。写入保持 `Unverified`，
+候选仍经过既有审批策略。默认验证下限拒绝此类候选，报告中的原因是 `kind-policy`。
+召回文本标注未验证事实。事实和偏好可配置不同的召回组。见
+[DEC-170](../decisions/DEC-170-session-fact-admission-and-claim-identity.md)。
+
+省略模型处理器时，Record 继续使用确定性规则。宿主可通过结果和完成诊断中的
+`deterministic_record_only` 识别这一模式。它覆盖已有确定性事件规则，自然语言抽取可由
+内置或宿主自定义的处理器提供。见 [DEC-169](../decisions/DEC-169-memory-agent-structured-proposal-output.md)。
 
 MemoryAgentService 强制关闭 allow_model_import_exemption：即便提案携带 namespace，
 也先降到 Unverified 并检查 kind floor/scope。旧 ConsolidationPolicy 调用默认维持
@@ -126,6 +310,13 @@ Work 绑定可携带 `labels`（any-of 预过滤，DEC-112）：该 work 的每�
 Recall/Compress 与缓存请求快照；Record 在 terminal 后沿用显式权限，因此必须用
 revoke 彻底撤销写入。探针捕获对象须活到服务关闭，不能捕获已销毁的宿主裸指针。
 统一交互接线见[协调层 API](interaction-coordinator.md)。
+
+## M30 独立对话宿主的偏好证据
+
+默认对话的外部偏好使用发言者的社交画像。宿主用受信入口的账号和来源事件调用
+`index_message`，在 Mira 选择后用 `record_self_reported_message_attributes` 记录原文摘录。
+与同一对象互动时按精确字段读取可选上下文。User 偏好事务仍用于既有宿主管理调用。
+见 [DEC-267](../decisions/DEC-267-admit-host-dialog-preference-evidence.md)。
 
 ## M30：长期偏好提案、预览与决定（DEC-109）
 
@@ -205,4 +396,209 @@ Approving 需宿主核对，不能以过期为由声称先前没有写入。
 收敛相关并发写入；它会耐久作废待确认提案。resolve Approving 后才允许该操作。
 scope erase 与重开会清理关联提案 Artifact，包括已批准回执的正文；已被调用方持有
 的预览副本不能再次作为准入或审批凭据。scope 删除后仍不可重新绑定，M30-09 未开放。
-本 API 不新增自然语言解析器、承诺调度、逐记录物理删除或 UI；这些继续由后续工作承担。
+承诺调度和前端接入各自由 M30 的对应工作项验收。
+
+### 从当前用户输入准备记忆意图
+
+输入成功路由且已被当前工作的输入队列接纳后，宿主可调用
+`InteractionCoordinator::prepare_memory_intent(principal, ingress_id, input_text, operation)`。
+使用提交输入得到的 `ingress_id` 和完整原文。此入口在 Executor 有限任务中执行，
+`OperationContext` 包含当前工作和截止时间。
+
+| 意图 | 明确请求示例 | 结果 |
+| --- | --- | --- |
+| 记住 | `请记住偏好：answer.style=简洁` | `PreferenceIntentRequest`，走既有审批 |
+| 第一人称自述 | `我更喜欢简洁的回复。`、`I prefer to converse in English.` | `PreferenceIntentRequest`，从原文提取值并进入既有审批 |
+| 第一人称自述偏好变化 | `我以前更喜欢简洁的回复，现在我更喜欢详细的回复。` | `PreferenceIntentRequest`，核对完整旧值后绑定当前记录版本 |
+| 纠正 | `Please correct preference answer.style=详细` | `PreferenceIntentRequest`，含准确记录 ID 和版本 |
+| 回复纠正 | 回复原输入并发送 `请纠正这条偏好：详细` | `PreferenceIntentRequest`，使用原提案写入的记录 ID 和版本 |
+| 纠正刚才的偏好 | `请纠正刚才的偏好：详细` | `PreferenceIntentRequest`，使用紧邻输入的已应用偏好提案 |
+| 引用原话纠正 | `纠正之前的偏好「我更喜欢简洁的回复。」：详细` | `PreferenceIntentRequest`，使用原话对应的已应用偏好提案 |
+| 引用偏好值中的短语纠正 | `纠正提到的偏好「简洁友好」：详细` | `PreferenceIntentRequest`，使用偏好值含该短语的唯一已应用提案 |
+| 评价偏好的重要性 | `标记偏好重要性 answer.style=0.8` | `PreferenceImportanceIntent`，含输入 ID、记录版本和发言者的评价值 |
+
+也支持 `remember preference`、`correct preference`，中文前缀可带「请」。偏好属于
+当前对话对象。准备记住和纠正提案需要当前 User 范围的 `mira.memory.manage` 授权。
+宿主将准备结果原样提交给 `submit_preference_intent`，再沿用既有审批流程。带输入来源的
+首次提交核对提案 ID、意图、陈述、目标 ID 和版本。修改任何字段都会拒绝该请求。纠正按
+首次准备的版本提交，版本已变化时返回 `VersionConflict`，需用新的已接纳输入重新准备。
+指定键查不到当前记录时返回 `NotFound`，多个匹配时返回 `VersionConflict`。对于已经登记
+的提案，持原请求与当前授权可重试，见 [DEC-197](../decisions/DEC-197-prepared-preference-evidence.md)。
+偏好重要性的评价参与后续价值计算。Mira 根据自身目标、承诺和处境决定如何使用该信息。
+
+第一人称自述支持单句的回答风格和交流语言。准备结果使用 `answer.style` 或 `answer.language`，
+保留偏好值原文。引用、转述、疑问和无法定位到单一值的复合表达返回空结果。同键已有不同值时，
+提交自述返回 `VersionConflict`。可用明确键或对已应用提案的回复发起纠正。见
+[DEC-199](../decisions/DEC-199-first-person-preference-evidence.md)。
+
+第一人称变化自述也支持
+`I used to prefer concise replies, but now I prefer detailed replies.`。前后两句均须表明
+同一个偏好键。协调层保留新值原文，记忆服务核对 User 范围的完整旧值和当前版本。缺少记录
+返回 `NotFound`，旧值不一致返回 `VersionConflict`。见
+[DEC-204](../decisions/DEC-204-first-person-preference-change.md)。
+
+宿主解释内置解析器尚未识别的输入时，可使用
+`prepare_interpreted_preference(principal, ingress_id, input_text, interpretation, operation)`。
+`InterpretedPreference` 包含 `AnswerStyle` 或 `ConversationLanguage`、新值的 UTF-8 字节区间
+及可选旧值区间。两个区间分别读取同一原文的完整字面值。提供旧值时，准备过程核对当前记录
+的完整旧值并绑定目标版本。内置解析器已识别的输入使用 `prepare_memory_intent`。
+结果沿既有提交与审批流程处理。见 [DEC-207](../decisions/DEC-207-evidenced-preference-interpretation.md)。
+
+宿主可以通过
+`prepare_memory_intent_with_model(principal, ingress_id, input_text, operation, model)`
+接入模型回退。提供现有的 `MemoryAgentModelConfig`，通过 Executor 承载调用。
+阻塞式 provider 使用宿主管理的 I/O worker，为输入路由保留执行能力。
+内置结果优先。模型从当前已接纳发言提取逐字引句，协调层确认引句在原文中唯一出现，
+再走 `prepare_interpreted_preference`。空候选返回空结果，虚构或多处命中的引句返回
+`InvalidModelOutput`。见 [DEC-208](../decisions/DEC-208-model-preference-interpretation.md)。
+
+[宿主示例](../../examples/memory_agent_host_consumer.cpp) 通过
+`InteractionCoordinator::set_memory_service` 接通已接纳输入。示例使用固定模型响应生成
+待审提案，由独立审批调用写入 User 范围，随后在新工作中召回。正常会话的 Gateway 请求同时
+保留当前轮的要求和带归属的偏好参考，并将实际装载的版本交给 SQLite 记录使用情况。
+构建 `mira_memory_agent_host_consumer` 后，可运行 `mira_memory_agent_host_consumer_test`
+验证链路。
+
+回复纠正也支持 `correct this preference: detailed`。宿主在 `InputEnvelope::reply_to` 指定
+原输入 ID。原输入须已确认投递，且与当前回复同租户、同主体、同任务、同会话。找不到已应用、
+带来源证据的原提案时返回 `NotFound`。宿主未启用恢复存储时，以匹配的已应用提案确认投递。
+原提案的证据仍在保留窗口内而记录版本已被替换时，返回 `VersionConflict`。
+缺少来源证据的旧提案仍可按明确偏好键发起纠正。见
+[DEC-198](../decisions/DEC-198-reply-referenced-preference-correction.md)。
+
+英文表达为 `correct the preference I just stated: detailed`。省略 `reply_to` 时，引用对象是
+同一主体、会话和工作世代中紧邻的已接纳输入。上一条输入是普通对话或缺少可用提案时返回 `NotFound`。
+提案中的原版本已被替换时返回 `VersionConflict`。提供 `reply_to` 时按明确引用校验。见
+[DEC-200](../decisions/DEC-200-adjacent-preference-reference.md)。
+
+英文原话引用示例为 `correct the earlier preference "I prefer concise replies.": detailed`。
+引文按完整输入逐字匹配，包含原标点。窗口为同一工作世代内最近八条已接纳的前序输入。找不到
+匹配时返回 `NotFound`，同一引文反复出现时返回 `VersionConflict`。宿主可通过 `reply_to`
+限定到对应输入，输入仍须与引文匹配。已应用提案和目标版本继续按原证据复核。见
+[DEC-201](../decisions/DEC-201-quoted-preference-reference.md)。
+
+短语引用的英文示例为 `correct the preference mentioning "short friendly": detailed`。
+它匹配同一窗口内已应用偏好值的连续词元，例如 `short friendly replies`。只含分隔符的
+短语返回 `InvalidArgument`，无匹配返回 `NotFound`，多来源匹配或目标版本变化返回
+`VersionConflict`。附带 `reply_to` 时只核对指定输入和短语，返回的请求仍按既有审批
+流程处理。见 [DEC-203](../decisions/DEC-203-preference-phrase-reference.md)。
+
+「忘掉偏好」「忘掉这条偏好」「忘掉当前会话记忆」及同类表达按普通对话路由，
+`prepare_memory_intent` 对这些输入返回空结果。见
+[DEC-195](../decisions/DEC-195-autonomous-memory-and-data-erasure.md)。
+
+### 宿主数据擦除与结算状态
+
+宿主在独立的数据管理流程中使用 `submit_forget_intent` 擦除精确 User 或 Session 记录。
+使用 `submit_scope_forget_intent` 擦除整个 User 或 Session 范围。首次提交均复核当前工作和
+`mira.memory.manage`。单条擦除还须提供记录 ID 和预期版本。宿主生成稳定操作 ID，操作须带
+截止时间。新请求的 `input_source` 留空，Session 请求使用准确的 `OperationContext::session`。
+
+```cpp
+const MemoryScopeForgetRequest request{OperationId::generate(), MemoryScopeKind::Session, {}};
+auto receipt = coordinator.submit_scope_forget_intent(principal, request, operation);
+```
+
+自有对话循环的受信宿主可直接调用 `MemoryAgentService::forget_scope`，沿用相同的授权、工作
+绑定和回执规则。参见[宿主会话删除接线](durable-memory-host.md#删除宿主会话的记忆)。
+
+调用在 Executor 有限作业内执行并消费结果。保存原请求，用它查询状态或续办。
+历史上已经登记且带输入来源的操作继续使用原请求，当前授权和精确作用域仍须匹配。
+原工作退出或进程重启后，宿主可通过同一提交方法续办已登记的单条操作。提供原请求、当前授权
+和新的截止时间。Session 操作保留原 Session ID，允许任务 ID 为空。用同一操作 ID 恢复擦除
+或重取计数。见 [DEC-206](../decisions/DEC-206-resume-registered-record-erasure.md)。
+
+范围擦除回执中的 `storage` 提供 SQLite 状态和计数，联合回执覆盖摘要和偏好提案正文，
+`conversation_index_erased` 表示已清理本次接入的会话索引。
+
+用 `coordinator.scope_forget_status(principal, original_request, operation)` 只读查询范围擦除，
+用 `coordinator.record_forget_status(principal, original_request, operation)` 查询单条擦除。
+两种查询均复核原请求和当前授权。Session 请求使用原会话 ID。
+
+| 状态 | 含义 |
+| --- | --- |
+| `Unconfirmed` | 当前进程登记了操作，准备事件的持久确认尚未收到 |
+| `Pending` | 准备事件已确认，联合完成回执尚未确认 |
+| `Complete` | 已确认联合回执。范围查询的 `receipt` 包含原范围、擦除计数和适用的派生结果 |
+| `TargetChanged` | 单条请求的目标已变化，该操作保留变更后的记录 |
+
+锁被占用时返回可重试的 `Unavailable`。未知操作或身份不匹配返回 `PermissionDenied`。
+原工作退出或服务重开后仍可查询已恢复的状态。单条查询只返回控制状态，擦除计数由
+原请求的提交回执提供。见 [DEC-192](../decisions/DEC-192-read-only-scope-forget-status.md)、
+[DEC-205](../decisions/DEC-205-read-only-record-forget-status.md) 和
+[DEC-195](../decisions/DEC-195-autonomous-memory-and-data-erasure.md)。
+
+### 显式确认偏好重要性
+
+`标记偏好重要性` 和 `mark preference importance` 接受当前 User 范围的偏好键与
+`[0,1]` 内的 JSON 数值。一次输入绑定首次成功解析的记录版本。宿主将原请求交给
+`submit_preference_importance_intent`，由当前工作和 `mira.memory.manage` 授权确认。
+
+```cpp
+auto prepared = coordinator.prepare_memory_intent(principal, ingress_id, input_text, operation);
+if (prepared && prepared.value()) {
+    if (const auto *intent = std::get_if<PreferenceImportanceIntent>(&*prepared.value())) {
+        auto receipt = coordinator.submit_preference_importance_intent(principal, *intent, operation);
+        // 消费提交回执或错误。
+    }
+}
+```
+
+两步均使用 Executor 有限作业和带截止时间的当前工作。当前输入、目标版本和授权在提交
+时复核。同一请求成功重投会返回幂等回执，同版本已有其他确认时返回 `AlreadyExists`。
+`read_memory_value` 将持久的用户输入出处放在
+`input_source`。确认值供记忆价值策略消费，偏好召回的参考性质沿 DEC-185。见
+[DEC-189](../decisions/DEC-189-explicit-preference-importance.md)。
+
+### 显式的记住与纠正
+
+宿主从已认证的当前工作构造 `PreferenceIntentRequest`，在 Executor 有限作业内调用
+`InteractionCoordinator::submit_preference_intent(principal, request, operation)`。入口从
+工作绑定得出用户范围，复用该范围的 `mira.memory.manage` 授权和 DEC-109 的审批回执。
+
+```cpp
+PreferenceIntentRequest intent{PreferenceIntent::Remember,
+    {proposal_id, "answer.style=brief", {}, {}}};
+const auto staged = executor.submit_auto([&] {
+    return coordinator.submit_preference_intent(principal, intent, operation);
+}).get();
+```
+
+`Remember` 接纳新偏好，已知同值返回 `NoChange`。现有值不同或匹配存在歧义时返回
+`VersionConflict`。`Correct` 使用确切的记录 ID 和当前版本，替换同一偏好键的值。
+相同意图和 ID 可恢复原提案，重复值保留原记录版本和出处。新的或更正后的偏好须由宿主
+使用已有 `decide_preference` 结算。见 [DEC-180](../decisions/DEC-180-explicit-preference-intent.md)。
+
+### 查找纠正或遗忘的目标
+
+宿主从用户请求提取主张键后，可在 Executor 有限任务内调用
+`InteractionCoordinator::resolve_memory_target`。例如「把回复风格改成详细」的目标选择器为
+`MemoryTargetSelector{MemoryScopeKind::User, MemoryKind::Preference, "answer.style"}`。
+`OperationContext` 必须含当前工作和截止时间。服务复核 `mira.memory.manage`，从绑定推导
+精确的 User 或当前 Session 范围，只查询该范围和类型的当前记录。
+
+唯一匹配返回 ID 和版本。空结果表示当前范围和类型无匹配，`VersionConflict` 表示多个 ID
+匹配，宿主应澄清目标。精确解析需要存储适配器支持，即使正文相同的记录也分别计数。已有
+结构化偏好入口继续支持旧适配器。解析后将得到的 ID 和版本交给对应的纠正或遗忘入口，
+这些入口会复核授权和版本。遗忘续办使用原操作 ID 与原目标。见
+[DEC-183](../decisions/DEC-183-exact-memory-intent-target.md)。
+
+### 显式忘掉一条记录
+
+当前工作已解析出目标记录后，宿主在 Executor 有限任务中调用
+`InteractionCoordinator::submit_forget_intent`。服务从工作绑定推导 User 或 Session
+范围，要求现行 `mira.memory.manage` 授权及带截止时间的 `OperationContext`。
+在同一操作 ID 下提交相同目标可以续办。
+
+```cpp
+const MemoryForgetRequest request{forget_id, MemoryScopeKind::User, record_id, expected_version};
+const auto receipt = executor.submit_auto([&] {
+    return coordinator.submit_forget_intent(principal, request, operation);
+}).get();
+```
+
+服务失效受影响的回忆及压缩缓存，清理引用目标 ID 的偏好提案正文，并清理只标记了范围
+依赖的压缩工件。待处理期间，相关工作的记忆作业暂停。完成时返回存储的擦除状态、计数
+和重放标记。提交或控制回执失败时用同一 `forget_id` 核对，重开后由当前授权宿主续办。
+原始事件和会话发言索引保留各自的删除入口。见
+[DEC-182](../decisions/DEC-182-host-record-forget-intent.md)。

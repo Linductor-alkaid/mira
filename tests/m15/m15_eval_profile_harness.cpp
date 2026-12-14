@@ -619,8 +619,9 @@ struct AgentScript final {
     std::map<std::string, int> ids;
     bool message_visible = false;
     for (const auto &envelope : envelopes) {
-        record.normalized_events.push_back(envelope.payload.type + "|" +
-                                           normalize_identifiers(envelope.payload.data, ids));
+        record.normalized_events.push_back(
+            envelope.payload.type + "|" +
+            normalize_eval_event(envelope.payload.type, envelope.payload.data, ids));
         if (record.debug_head.size() < 400) {
             record.debug_head += record.normalized_events.back() + "\n";
         }
@@ -713,8 +714,9 @@ struct AgentScript final {
     const auto envelopes = session_events(*fixture.events_, fixture.session_id_, events_before);
     std::map<std::string, int> ids;
     for (const auto &envelope : envelopes) {
-        record.normalized_events.push_back(envelope.payload.type + "|" +
-                                           normalize_identifiers(envelope.payload.data, ids));
+        record.normalized_events.push_back(
+            envelope.payload.type + "|" +
+            normalize_eval_event(envelope.payload.type, envelope.payload.data, ids));
         if (record.debug_head.size() < 400) {
             record.debug_head += record.normalized_events.back() + "\n";
         }

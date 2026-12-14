@@ -1,0 +1,205 @@
+#pragma once
+
+#include <mira/agent_persona.hpp>
+#include <mira/model_contracts.hpp>
+#include <mira/security.hpp>
+
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace kairo {
+class Executor;
+}
+
+namespace mira {
+
+class ICheckpointStore;
+class IEnvironment;
+class IEventStore;
+class IModelProvider;
+class InteractionCoordinator;
+class MiraRuntime;
+class ModelGateway;
+class SqliteConversationIndex;
+class SqliteGoalStore;
+class SqliteMemoryStore;
+class SqliteSocialDirectory;
+struct InputDisposition;
+struct OperationContext;
+struct TaskSnapshot;
+
+struct ConversationMessage final {
+    PrincipalContext principal;
+    // Stable for redelivery. Never reuse within this agent/principal/channel for another message.
+    std::string input_id;
+    std::string channel;
+    // Opaque, non-secret route resolved by the authenticated channel adapter.
+    std::string destination;
+    std::string text;
+};
+
+struct ConversationRoute final {
+    PrincipalContext principal;
+    std::string channel;
+    std::string destination;
+};
+
+enum class ConversationOutputKind { Reply, FollowUp };
+
+enum class ReplyDelivery { NotSent, Delivered, Uncertain };
+
+struct ConversationReply final {
+    OperationId delivery_id;
+    std::string_view text;
+    ConversationOutputKind kind = ConversationOutputKind::Reply;
+};
+
+struct ManagedTurnReceipt final {
+    OperationId delivery_id;
+    ReplyDelivery delivery = ReplyDelivery::NotSent;
+    bool duplicate = false;
+    // The process stopped or intake failed before it could confirm settlement.
+    // Inspect the input ledger using delivery_id before intervening.
+    bool needs_reconciliation = false;
+    // Independent of the confirmed send. Set for a settled memory write that did not finish.
+    std::optional<Error> memory_error = std::nullopt;
+    // Safe operator diagnostics for this execution. Redelivery does not replay them.
+    std::vector<std::string> diagnostics{};
+};
+
+struct ConversationChannel final {
+    // A bounded thread-safe probe of current permission to use the bound route.
+    // Called on ingress, during the turn, and again on the dispatch worker.
+    std::function<bool(const ConversationRoute &)> authorize;
+    // Called on a kairo worker. The adapter must honor the context, revalidate
+    // the bound route at the point of dispatch, and return Uncertain if it
+    // cannot prove whether dispatch happened. Views are valid for the call.
+    std::function<ReplyDelivery(const ConversationRoute &, const ConversationReply &,
+                                const OperationContext &)>
+        send;
+};
+
+struct ManagedSocialBinding final {
+    SqliteSocialDirectory &directory;
+    SqliteMemoryStore &store;
+    std::string reporter = "local";
+    std::chrono::minutes time_offset{};
+};
+
+struct ManagedConversationServices final {
+    kairo::Executor &executor;
+    MiraRuntime &runtime;
+    InteractionCoordinator &coordinator;
+    ModelGateway &gateway;
+    std::shared_ptr<IEventStore> events;
+    RuntimeId runtime_id;
+    Id128 agent_id;
+    ModelProfileId model_profile;
+    std::shared_ptr<SqliteConversationIndex> history_index{};
+    std::optional<ManagedSocialBinding> social = std::nullopt;
+};
+
+struct ManagedCommitmentBinding final {
+    ConversationRoute route;
+    SessionId session;
+    std::filesystem::path data_directory;
+    std::shared_ptr<ICheckpointStore> checkpoints;
+    std::shared_ptr<IEnvironment> environment;
+    // Independent from the receive gateway so due work can run during a turn.
+    ModelGateway &gateway;
+    bool dispatch_due = true;
+};
+
+// Default composition for one authenticated route and one durable session.
+struct ManagedConversationConfig final {
+    kairo::Executor &executor;
+    std::filesystem::path data_directory;
+    Id128 agent_id;
+    ConversationRoute route;
+    SessionId session;
+    std::shared_ptr<IEnvironment> environment;
+    // Returns a fresh provider on each call. Dispatch and intake can use it concurrently
+    // through separate instances. Each instance must expose the same profile ID.
+    std::function<Result<std::shared_ptr<IModelProvider>>()> create_model;
+    std::string reporter = "local";
+    std::chrono::minutes time_offset{};
+    std::optional<AgentPersonaConfiguration> persona = std::nullopt;
+    bool dispatch_due = true;
+};
+
+struct ManagedConversationShutdown final {
+    std::size_t submitted = 0;
+    std::size_t started = 0;
+    std::size_t fulfilled = 0;
+    std::size_t failures = 0;
+    std::size_t continued = 0;
+    std::size_t completed_occurrences = 0;
+    std::size_t declined = 0;
+};
+
+// One external owner per agent and journal. Reuse the same agent_id across
+// restarts and keep the borrowed services alive until close returns.
+class ManagedConversation final {
+  public:
+    // Opens and owns the default durable services. Call from a non-worker thread.
+    [[nodiscard]] static Result<std::unique_ptr<ManagedConversation>>
+        open(ManagedConversationConfig, ConversationChannel);
+    [[nodiscard]] static Result<std::unique_ptr<ManagedConversation>>
+        start(ManagedConversationServices, ConversationChannel,
+              std::optional<ManagedCommitmentBinding> = std::nullopt);
+    ~ManagedConversation();
+
+    // Waits for one bounded turn. Call from a non-worker thread.
+    [[nodiscard]] Result<ManagedTurnReceipt> receive(const ConversationMessage &,
+                                                     const OperationContext &);
+    // Stop submitting input before closing. Call from a non-worker thread.
+    [[nodiscard]] Result<ManagedConversationShutdown> close();
+
+  private:
+    struct CommitmentService;
+    struct OwnedServices;
+    [[nodiscard]] Result<void> close_owned_services();
+    struct Turn;
+    [[nodiscard]] SqliteGoalStore *commitment_records(const ConversationRoute &, SessionId) const;
+    ManagedConversation(ManagedConversationServices, ConversationChannel);
+    [[nodiscard]] Result<void> start_commitments(ManagedCommitmentBinding);
+    [[nodiscard]] Result<bool> run_due_follow_up(const ConversationRoute &, std::string_view title,
+                                                 const OperationContext &, ModelGateway &);
+    [[nodiscard]] bool follow_up_current(const ConversationRoute &, const OperationContext &) const;
+    [[nodiscard]] Result<ManagedTurnReceipt>
+    publish_follow_up(const ConversationRoute &, std::string_view text, const OperationContext &);
+    [[nodiscard]] Result<ManagedTurnReceipt>
+    dispatch(const ConversationRoute &, const ConversationReply &, const OperationContext &);
+    [[nodiscard]] Result<std::string> run_turn(const ConversationRoute &, std::string_view,
+                                               const OperationContext &, Turn &);
+    void record_turn(const ConversationRoute &, const TaskSnapshot &, const OperationContext &,
+                     ManagedTurnReceipt &receipt, Turn &);
+    [[nodiscard]] Result<TaskState> settle(const InputDisposition &, const OperationContext &,
+                                           const Result<std::string> &answer);
+
+    std::shared_ptr<OwnedServices> owned_;
+    kairo::Executor &executor_;
+    MiraRuntime &runtime_;
+    InteractionCoordinator &coordinator_;
+    ModelGateway &gateway_;
+    std::shared_ptr<IEventStore> events_;
+    RuntimeId runtime_id_;
+    Id128 agent_id_;
+    ModelProfileId model_profile_;
+    ConversationChannel channel_;
+    std::shared_ptr<SqliteConversationIndex> history_index_;
+    std::optional<ManagedSocialBinding> social_;
+    std::mutex admission_;
+    std::mutex follow_up_admission_;
+    std::mutex channel_dispatch_;
+    std::unique_ptr<CommitmentService> commitments_;
+    std::optional<Result<ManagedConversationShutdown>> shutdown_;
+};
+
+} // namespace mira

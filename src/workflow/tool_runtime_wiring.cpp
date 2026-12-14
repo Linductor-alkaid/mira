@@ -8,11 +8,14 @@
 
 #include <mira/workflow_runtime.hpp>
 
+#include <mira/text_segmentation.hpp>
+#include <mira/tool_module.hpp>
 #include <mira/tool_skill.hpp>
 #include <mira/workflow_learning.hpp>
 
 #include <algorithm>
 #include <chrono>
+#include <span>
 #include <utility>
 
 namespace mira {
@@ -28,8 +31,10 @@ namespace {
 }
 
 [[nodiscard]] std::string bounded_text(std::string text, std::size_t limit) {
+    // Never splits a character: a cut multi-byte one would make the record
+    // invalid UTF-8 on its way to the model.
     if (text.size() > limit) {
-        text.resize(limit);
+        text = std::string(truncate_utf8(text, limit));
     }
     return text;
 }
@@ -40,13 +45,25 @@ namespace {
         [](const WorkflowStep &step) { return step.kind == WorkflowStepKind::ToolCall; });
 }
 
-// Deterministic Procedure identity: one name+version+descriptor digest maps to
-// one memory record and one mutation, so a re-sync replays as idempotent NoOps
-// instead of duplicating statements (DEC-030 seed discipline).
-[[nodiscard]] std::string procedure_seed(const SkillProcedureEntry &entry) {
+[[nodiscard]] std::string legacy_procedure_seed(const SkillProcedureEntry &entry) {
     return "mira.workflow.skill_procedure|" + entry.name + "|" +
            std::to_string(entry.version.major) + "." + std::to_string(entry.version.minor) + "." +
            std::to_string(entry.version.patch) + "|" + entry.descriptor_digest.to_string();
+}
+
+[[nodiscard]] std::string scoped_procedure_seed(std::string_view legacy_seed,
+                                                const MemoryScope &scope) {
+    return std::string(legacy_seed) + "|scope|" +
+           canonical_json_digest(memory_scope_to_json(scope)).to_string();
+}
+
+[[nodiscard]] bool procedure_access_allowed(const WorkflowRuntime::SkillProcedureAuthorizer &probe,
+                                            const MemoryScope &scope, std::string_view name) {
+    try {
+        return probe && probe(scope, name);
+    } catch (...) {
+        return false;
+    }
 }
 
 } // namespace
@@ -261,10 +278,15 @@ Result<JsonValue> WorkflowRuntime::execute_skill_tool_call(SkillPublicationRegis
     if (context.cancellation_requested && context.cancellation_requested()) {
         return wiring_error(ErrorCode::Cancelled, "skill call was cancelled before dispatch");
     }
-    const std::uint32_t parent_depth = t_skill_dispatch_depth_;
+    const std::uint32_t parent_depth = t_skill_dispatch_.depth;
     if (parent_depth >= config_.max_skill_call_depth) {
         return wiring_error(ErrorCode::ResourceExhausted,
                             "skill call depth exceeds the configured bound");
+    }
+    std::uint64_t learning_revision = 0;
+    {
+        std::lock_guard lock(mutex_);
+        learning_revision = learning_revision_;
     }
     auto created =
         create_skill_child_run(source_workflow_id, source_ir_digest, arguments, parent_depth + 1);
@@ -295,6 +317,8 @@ Result<JsonValue> WorkflowRuntime::execute_skill_tool_call(SkillPublicationRegis
     object.emplace_back("run_id", created.value().run_id.to_string());
     object.emplace_back("state", std::string(workflow_run_state_name(result.state)));
     object.emplace_back("safe_summary", bounded_text(result.safe_summary, 512));
+    remember_skill_completion(created.value().run_id, name, registered_descriptor_digest,
+                              learning_revision);
     return JsonValue{std::move(object)};
 }
 
@@ -344,7 +368,7 @@ WorkflowRuntime::sync_skill_procedure_index(const SkillPublicationRegistry &skil
                                 "procedure sync requires an installed learning context");
         }
         memory = learning_memory_;
-        scope = learning_scope_;
+        scope = skill_learning_scope_locked();
     }
     auto index = project_skill_procedure_index(skills.publications());
     if (!index.has_value()) {
@@ -382,7 +406,10 @@ WorkflowRuntime::sync_skill_procedure_index(const SkillPublicationRegistry &skil
         if (entry.status != SkillPublicationStatus::Published) {
             continue; // Revoked entries never (re-)enter memory here.
         }
-        const std::string seed = procedure_seed(entry);
+        const auto legacy_seed = legacy_procedure_seed(entry);
+        const auto seed = scoped_procedure_seed(legacy_seed, scope);
+        const LegacyMemoryAdd legacy{MutationId{learning_id_from_seed(legacy_seed + "|mutation")},
+                                     MemoryId{learning_id_from_seed(legacy_seed)}};
         MemoryRecord record;
         record.id = MemoryId{learning_id_from_seed(seed)};
         record.scope = scope;
@@ -394,16 +421,14 @@ WorkflowRuntime::sync_skill_procedure_index(const SkillPublicationRegistry &skil
         // discipline keeps unverified content conservative even though the
         // mutation now carries the sync event as evidence.
         record.confidence = 0.3F;
-        auto applied = memory->apply([&] {
-            MemoryMutation mutation;
-            mutation.id = MutationId{learning_id_from_seed(seed + "|mutation")};
-            mutation.type = MemoryMutationType::Add;
-            mutation.scope = scope;
-            mutation.proposed = record;
-            mutation.evidence = {append.event_id};
-            mutation.reason = MutationReasonCode::VerifiedEvent;
-            return mutation;
-        }());
+        MemoryMutation mutation;
+        mutation.id = MutationId{learning_id_from_seed(seed + "|mutation")};
+        mutation.type = MemoryMutationType::Add;
+        mutation.scope = scope;
+        mutation.proposed = std::move(record);
+        mutation.evidence = {append.event_id};
+        mutation.reason = MutationReasonCode::VerifiedEvent;
+        const auto applied = memory->apply_add_with_legacy_identity(mutation, legacy);
         if (!applied.has_value()) {
             ++report.failed;
             continue;
@@ -416,6 +441,91 @@ WorkflowRuntime::sync_skill_procedure_index(const SkillPublicationRegistry &skil
         }
     }
     return report;
+}
+
+Result<std::optional<MemoryRecord>> WorkflowRuntime::recall_skill_procedure(
+    const SkillPublicationRegistry &skills, std::string_view name,
+    const SkillProcedureAuthorizer &authorize, std::optional<Hash> expected_descriptor) const {
+    if (!is_valid_vocabulary_id(name))
+        return wiring_error(ErrorCode::InvalidArgument, "invalid skill name");
+
+    std::shared_ptr<IMemory> memory;
+    MemoryScope scope;
+    std::uint64_t revision = 0;
+    {
+        std::lock_guard lock(mutex_);
+        if (shut_down_)
+            return wiring_error(ErrorCode::Unavailable, "workflow runtime is shut down");
+        if (!learning_memory_)
+            return wiring_error(ErrorCode::InvalidState,
+                                "skill recall requires a learning context");
+        memory = learning_memory_;
+        scope = skill_learning_scope_locked();
+        revision = learning_revision_;
+    }
+    if (!procedure_access_allowed(authorize, scope, name))
+        return wiring_error(ErrorCode::PermissionDenied, "skill recall access denied");
+
+    const auto publication = skills.find(name);
+    if (!publication || publication->status != SkillPublicationStatus::Published ||
+        (expected_descriptor && publication->descriptor.digest != *expected_descriptor))
+        return std::optional<MemoryRecord>{};
+    const auto index = project_skill_procedure_index(std::span{&*publication, std::size_t{1}});
+    if (!index)
+        return index.error();
+    const auto &entry = index.value().entries.front();
+    const auto legacy_seed = legacy_procedure_seed(entry);
+    MemoryQuery query;
+    query.scopes = {scope};
+    query.kinds = std::vector{MemoryKind::Procedure};
+    query.record_id = MemoryId{learning_id_from_seed(scoped_procedure_seed(legacy_seed, scope))};
+    query.max_results = 1;
+    const auto started = std::chrono::steady_clock::now();
+    auto recalled = memory->query(query);
+    if (recalled && !recalled.value().quality.deadline_exceeded &&
+        recalled.value().records.empty()) {
+        query.deadline -= std::chrono::ceil<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - started);
+        if (query.deadline.count() > 0) {
+            query.record_id = MemoryId{learning_id_from_seed(legacy_seed)};
+            recalled = memory->query(query);
+        } else {
+            recalled.value().quality.deadline_exceeded = true;
+        }
+    }
+
+    if (!procedure_access_allowed(authorize, scope, name))
+        return wiring_error(ErrorCode::PermissionDenied, "skill recall access denied");
+    {
+        std::lock_guard lock(mutex_);
+        if (shut_down_)
+            return wiring_error(ErrorCode::Unavailable, "workflow runtime is shut down");
+        if (learning_revision_ != revision)
+            return wiring_error(ErrorCode::InvalidState, "skill recall learning context changed");
+    }
+    const auto current = skills.find(name);
+    if (!current || current->status != SkillPublicationStatus::Published ||
+        current->descriptor.digest != entry.descriptor_digest)
+        return std::optional<MemoryRecord>{};
+    if (!recalled)
+        return recalled.error();
+    if (recalled.value().quality.deadline_exceeded)
+        return wiring_error(ErrorCode::DeadlineExceeded, "skill recall query timed out", true);
+    auto &records = recalled.value().records;
+    if (records.empty())
+        return std::optional<MemoryRecord>{};
+    auto &record = records.front();
+    if (records.size() != 1 || record.id != *query.record_id || record.scope != scope ||
+        record.kind != MemoryKind::Procedure || record.source_namespace ||
+        record.statement != entry.statement)
+        return wiring_error(ErrorCode::DataLoss, "skill recall record does not match publication");
+    const auto now = std::chrono::system_clock::now();
+    if (record.status != MemoryStatus::Active || record.recorded_at > now ||
+        record.validity.valid_from > now ||
+        (record.validity.valid_until && *record.validity.valid_until <= now) ||
+        (record.expires_at && *record.expires_at <= now))
+        return std::optional<MemoryRecord>{};
+    return std::optional<MemoryRecord>{std::move(record)};
 }
 
 } // namespace mira

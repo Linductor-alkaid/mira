@@ -152,7 +152,9 @@ namespace {
         return decision;
     }
 
-    if (suggestion) {
+    // A suggestion can route a message, while task control comes from an explicit host input.
+    if (suggestion && suggestion->intent != RouteIntent::PauseTask &&
+        suggestion->intent != RouteIntent::CancelTask) {
         const auto &proposal = *suggestion;
         if (proposal.task_id) {
             const auto *target = find_task(state, *proposal.task_id);

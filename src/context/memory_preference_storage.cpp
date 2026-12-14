@@ -39,13 +39,14 @@ Result<void> MemoryAgentService::State::append_preference(const char *type,
 }
 
 Result<PreferenceProposal>
-MemoryAgentService::State::read_preference(const PreferenceEntry &entry) const {
+MemoryAgentService::State::read_preference(const PreferenceEntry &entry, bool for_erasure,
+                                           std::optional<ControlIngressId> expected_source) const {
     auto result = entry.proposal;
     if (closed(result.state))
         return result;
     // The frozen body is never reissued after its review/source window.
     // Terminal metadata remains useful without replaying old personal data.
-    if (Timestamp::now().wall >= result.expires_at) {
+    if (!for_erasure && Timestamp::now().wall >= result.expires_at) {
         if (result.state == PreferenceProposalState::Pending)
             result.state = PreferenceProposalState::Expired;
         return result;
@@ -70,6 +71,11 @@ MemoryAgentService::State::read_preference(const PreferenceEntry &entry) const {
         *id != result.id.to_string() || !statement || statement->size() > 4096 ||
         !memory_claim_key(*statement).keyed)
         return error(ErrorCode::DataLoss, "preference artifact is malformed");
+    if (expected_source) {
+        const auto *source = field(parsed.value(), "input_source_digest");
+        if (!source || *source != preference_source_digest(*expected_source).to_string())
+            return error(ErrorCode::NotFound, "referenced preference evidence is unavailable");
+    }
     result.statement = *statement;
     if (const auto *previous = parsed.value().find("previous")) {
         auto record = memory_record_from_json(*previous);
@@ -90,10 +96,10 @@ MemoryAgentService::State::read_preference(const PreferenceEntry &entry) const {
             return error(ErrorCode::DataLoss, "preference mutation is malformed");
         result.mutation = std::move(decoded).value();
         if (result.mutation->target.has_value() != result.previous.has_value() ||
-            (result.previous && (result.mutation->target != result.previous->id ||
-                                 result.mutation->expected_version != result.previous->version ||
-                                 memory_claim_key(result.previous->statement).key !=
-                                     memory_claim_key(result.statement).key)) ||
+            (result.previous &&
+             (result.mutation->target != result.previous->id ||
+              result.mutation->expected_version != result.previous->version ||
+              memory_claim_key(*result.previous).key != memory_claim_key(result.statement).key)) ||
             (result.applied && result.applied->record != result.mutation->proposed.id))
             return error(ErrorCode::DataLoss, "preference approval frame is inconsistent");
     } else if (result.state != PreferenceProposalState::NoChange)
@@ -101,22 +107,27 @@ MemoryAgentService::State::read_preference(const PreferenceEntry &entry) const {
     return result;
 }
 
+Result<void> MemoryAgentService::State::clean_preference_body(const PreferenceEntry &entry) {
+    if (!config.artifacts)
+        return error(ErrorCode::InvalidState, "preference cleanup requires artifacts");
+    const auto erased = config.artifacts->erase({entry.artifact.id, "preference-withdrawn"});
+    if (erased && erased.value().payload_erased)
+        return {};
+    if (!erased && erased.error().code == ErrorCode::NotFound) {
+        const auto remaining = config.artifacts->open(entry.artifact);
+        if (!remaining && remaining.error().code == ErrorCode::NotFound)
+            return {};
+    }
+    return error(ErrorCode::DataLoss, "preference artifact cleanup is pending");
+}
+
 Result<void> MemoryAgentService::State::clean_preference_bodies() {
     for (const auto &[id, entry] : preference_entries) {
         (void)id;
-        if (!closed(entry.proposal.state))
-            continue;
-        if (!config.artifacts)
-            return error(ErrorCode::InvalidState, "preference cleanup requires artifacts");
-        const auto erased = config.artifacts->erase({entry.artifact.id, "preference-withdrawn"});
-        if (erased && erased.value().payload_erased)
-            continue;
-        if (!erased && erased.error().code == ErrorCode::NotFound) {
-            const auto remaining = config.artifacts->open(entry.artifact);
-            if (!remaining && remaining.error().code == ErrorCode::NotFound)
-                continue;
+        if (closed(entry.proposal.state)) {
+            if (auto erased = clean_preference_body(entry); !erased)
+                return erased;
         }
-        return error(ErrorCode::DataLoss, "preference artifact cleanup is pending");
     }
     return {};
 }

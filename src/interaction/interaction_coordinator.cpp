@@ -54,6 +54,7 @@ InteractionCoordinator::~InteractionCoordinator() { shutdown(); }
 
 void InteractionCoordinator::set_event_store(std::shared_ptr<IEventStore> events,
                                              RuntimeId runtime) {
+    const std::lock_guard lock(impl_->event_binding_mutex);
     impl_->events = std::move(events);
     impl_->runtime_id = runtime;
 }
@@ -64,6 +65,10 @@ void InteractionCoordinator::set_input_ledger(std::shared_ptr<IInputLedger> ledg
 
 void InteractionCoordinator::set_environment_provider(EnvironmentProvider provider) {
     impl_->environment_provider = std::move(provider);
+}
+
+void InteractionCoordinator::set_new_task_session_provider(NewTaskSessionProvider provider) {
+    impl_->new_task_session_provider = std::move(provider);
 }
 
 void InteractionCoordinator::set_route_resolver(RouteResolver resolver) {
@@ -104,6 +109,8 @@ Result<void> InteractionCoordinator::initialize() {
         return make_error(ErrorCode::InvalidArgument, InteractionDomainCode::RecoveryUnavailable,
                           "recovery requires event, artifact and checkpoint stores");
     if (impl_->artifacts) {
+        if (const auto repaired = impl_->repair_memory_settlements(); !repaired)
+            return repaired.error();
         const auto restored = impl_->restore_registry();
         if (!restored)
             return restored.error();
@@ -421,6 +428,7 @@ Result<InputDisposition> InteractionCoordinator::submit_impl(InputEnvelope envel
         decision.intent == RouteIntent::NewTask || decision.intent == RouteIntent::ResumeTask;
     PrincipalTaskEntry candidate;
     std::shared_ptr<IEnvironment> recovered_environment;
+    std::shared_ptr<Impl::MemoryCompletion> memory_completion;
     if (new_task) {
         // Check all tracked bounds before opening runtime objects.
         if (state.tasks.size() >= impl_->config.max_tasks_per_principal)
@@ -489,11 +497,36 @@ Result<InputDisposition> InteractionCoordinator::submit_impl(InputEnvelope envel
 
     if (new_task) {
         auto session = recovered_environment ? std::optional<SessionId>{} : decision.session_id;
+        if (decision.intent == RouteIntent::NewTask && impl_->new_task_session_provider) {
+            try {
+                session = impl_->new_task_session_provider(envelope.principal);
+            } catch (...) {
+                return reject(make_error(ErrorCode::Unavailable,
+                                         InteractionDomainCode::NoSessionAvailable,
+                                         "the new task session provider failed"));
+            }
+            if (session) {
+                const auto current = impl_->runtime.session_snapshot(*session);
+                if (!current || current.value().state != SessionState::Autonomous)
+                    return reject(make_error(ErrorCode::InvalidState,
+                                             InteractionDomainCode::NoSessionAvailable,
+                                             "the selected session is not autonomous"));
+                const auto &owner = current.value().principal;
+                if (impl_->key_of(owner) != impl_->key_of(envelope.principal) ||
+                    owner.host_id != envelope.principal.host_id ||
+                    owner.identity_version != envelope.principal.identity_version)
+                    return reject(make_error(ErrorCode::PermissionDenied,
+                                             InteractionDomainCode::NoSessionAvailable,
+                                             "the selected session belongs to another principal"));
+            }
+        }
+        const bool new_session =
+            !session || std::ranges::find(state.sessions, *session) == state.sessions.end();
+        if (new_session && state.sessions.size() >= impl_->config.max_sessions_per_principal)
+            return reject(make_error(ErrorCode::ResourceExhausted,
+                                     InteractionDomainCode::RouteRejected,
+                                     "the principal has too many tracked sessions"));
         if (!session) {
-            if (state.sessions.size() >= impl_->config.max_sessions_per_principal)
-                return reject(make_error(ErrorCode::ResourceExhausted,
-                                         InteractionDomainCode::RouteRejected,
-                                         "the principal has too many tracked sessions"));
             if (!recovered_environment && !impl_->environment_provider)
                 return reject(make_error(ErrorCode::Unavailable,
                                          InteractionDomainCode::NoSessionAvailable,
@@ -521,13 +554,22 @@ Result<InputDisposition> InteractionCoordinator::submit_impl(InputEnvelope envel
             if (!applied)
                 return reject(applied.error());
             session = opened.value().id;
+        }
+        if (new_session) {
             std::lock_guard lock(impl_->mutex);
             impl_->registry[impl_->key_of(envelope.principal)].sessions.push_back(*session);
         }
         TaskSpec spec;
         spec.goal = candidate.goal;
         spec.user_constraints = candidate.constraints;
-        const auto submitted = impl_->runtime.submit_task(*session, spec);
+        if (impl_->artifacts && impl_->memory &&
+            impl_->memory->can_recover_settled_record(*impl_->events))
+            memory_completion = std::make_shared<Impl::MemoryCompletion>(entry);
+        const auto submitted = memory_completion
+                                   ? impl_->runtime.submit_task_with_settlement(
+                                         *session, std::move(spec),
+                                         impl_->make_memory_completion_recorder(memory_completion))
+                                   : impl_->runtime.submit_task(*session, std::move(spec));
         if (!submitted)
             return reject(submitted.error());
         const auto applied = wait_applied(submitted.value().command);
@@ -612,7 +654,9 @@ Result<InputDisposition> InteractionCoordinator::submit_impl(InputEnvelope envel
     disposition.session_id = candidate.session_id;
     disposition.task_id = candidate.task_id;
 
-    impl_->stage_memory(envelope, candidate);
+    impl_->stage_memory(envelope,
+                        clarification_answer ? std::nullopt : std::optional{entry.ingress_id},
+                        candidate, routed.value().context_ref, std::move(memory_completion));
 
     auto &queue = impl_->pending[candidate.task_id];
     const bool already_waiting = !queue.empty();

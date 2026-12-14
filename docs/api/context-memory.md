@@ -9,7 +9,8 @@
 > `mira/provider_continuation.hpp`、`mira/context_memory_supervisor.hpp`、
 > `mira/stateful_replay.hpp`、`mira/context_curator.hpp`、
 > `mira/context_working_context_promotion.hpp`、
-> `mira/context_working_context_fork.hpp`
+> `mira/context_working_context_fork.hpp`、
+> `mira/text_segmentation.hpp`
 
 M4 交付的有状态 Agent 基础：每次模型调用前构建有预算、可审计、不裁剪安全约束的
 Context；以带 scope、来源与有效期的长期 Memory 作为可选增强。
@@ -52,6 +53,8 @@ M36 补齐两个 Loop 共用的 Gateway 最终准入，以及宿主记忆服务�
   `compact(scope)`（保留期清扫，连带删除引用的 Artifact）/ `erase(ErasureRequest)`。
   隐私删除部分失败时整体保持 `ErasureResult` Pending 并 fail-closed 阻止该 scope 进入
   Context；审计只含 id/计数/原因，不含被删正文。
+- User/Session 记录可经 `erase_record(MemoryRecordErasureRequest)` 比对精确 scope、
+  记录版本和操作 ID，获得可续办的擦除回执。见[存储层逐记录擦除](durable-memory-host.md#存储层逐记录擦除)。
 - `get()` 按 scope 绑定：调用方声明目标 scope，scope 不符时返回空 optional，与
   「记录不存在」不可区分（返回 `ScopeDenied` 会让按 id 读取成为跨 scope 存在性
   预言机）。`get()` 不过滤生命周期——Tombstone 表示「不再参与检索」而非删除，
@@ -77,6 +80,22 @@ M36 补齐两个 Loop 共用的 Gateway 最终准入，以及宿主记忆服务�
   `memory_claim_key(statement).key` 比较，调用方用 `memory_normalize_claim_key()`
   归一化自己的主语。被 claim key 收窄的查询不再套用每 (scope, kind) 组的多样性上限。
   见 [DEC-061](../decisions/DEC-061-memory-claim-key.md)。
+- `MemoryQuery::record_id` 可在已授权的 scope 内按持久记录 ID 精确检索。SQLite 在构建
+  候选集时使用主键过滤，应用查询的状态、有效期参数和擦除屏障。与面向取证的 `get`
+  一样要求明确 scope。见 [DEC-134](../decisions/DEC-134-current-skill-procedure-recall.md)。
+- `IMemory::apply_add_with_legacy_identity` 接收带新身份的 `Add` 和对应旧记录、旧 mutation
+  ID。SQLite 在同一事务处理旧回执与新写入。默认实现提交旧身份以兼容已有后端。实现
+  此接口的自定义后端需遵守 [DEC-135](../decisions/DEC-135-scoped-skill-procedure-writes.md)
+  的归属、保留与幂等规则。
+- `MemoryQuery::recovery_lesson_key` 在一个当前授权 scope 内按工作流、IR 摘要和完整失败键
+  查已核验的 `RecoveryLesson`。SQLite schema 1.8 在裁剪候选前匹配这些字段。省略步骤
+  字段时匹配记录中相应的空值。见 [DEC-136](../decisions/DEC-136-exact-recovery-lesson-recall.md)。
+- `SkillEnvironment` 是供宿主使用的技能范围，允许 `Procedure`、`SkillHint` 和
+  `RecoveryLesson`。Memory 记录 schema 1.6 支持该范围，SQLite 沿用范围前导索引。
+  Memory 记录 schema 1.7 支持为推断关系保留前序发言作为补充证据。见
+  [DEC-161](../decisions/DEC-161-social-relationship-reference-evidence.md)。
+  宿主按 `skill_environment_scope` 生成的范围擦除，见
+  [DEC-139](../decisions/DEC-139-environment-scoped-skill-memory.md)。
 - 保留期清扫（设计 §16.4）：`IMemoryRetentionSweep::sweep(MemorySweepOptions)` 是存储
   所有者的跨 scope 入口，独立于每个方法都绑定 scope 的 `IMemory`。
   `MemorySweepOptions{max_records, max_versions, deadline}` 给出这一趟的上限；一趟在
@@ -127,16 +146,50 @@ M36 补齐两个 Loop 共用的 Gateway 最终准入，以及宿主记忆服务�
 
 `IMemory` 的 SQLite/WAL 参考后端（`SqliteMemoryStoreOptions`，含 `RetrievalWeights`）：
 
-- 混合检索三腿：exact（`exact_terms`，强制过滤）、FTS5（`text`，短语引用，操作符
-  注入被拒绝）、有界 cosine 向量腿（`index_embedding()` 维护，投影可重建）；合并
-  去重、多样性与 token packing。
+- 混合检索三腿：exact（`exact_terms`，强制过滤：声明的查询只返回逐字包含全部词
+  的记录，无论是否有记录满足）、FTS5（`text`，单元逐个加引号、以 OR 匹配并按 bm25
+  排序，操作符注入被拒绝；见[确定性文本原语](#text_segmentationhpp确定性文本原语)）、
+  有界 cosine 向量腿（`index_embedding()` 维护，投影可重建）；合并去重、多样性与
+  token packing。多词查询因此返回共享任一词或词组的记录，需要全词命中的调用方
+  使用 `exact_terms`。查询超过 128 个单元时只匹配一个子集，结果置 `degraded` 并在
+  `note` 中说明（[DEC-147](../decisions/DEC-147-lexical-segmentation-and-query-composition.md)）。
 - **融合模式**（DEC-112，默认经 DEC-113 修订）：`SqliteMemoryStoreOptions::fusion`
   默认 `ReciprocalRank` = weighted-RRF（FTS+cosine 排名投票，k=60，候选集内
   min-max 归一化）叠加先验项——词面序不被向量腿翻转，先验只做次级信号；无查询
-  向量时与词法序完全一致。`WeightedSum` 保留为显式 opt-in（历史加权混合形态）。
+  向量时保持词法腿的相关度顺序。`WeightedSum` 保留为显式 opt-in（历史加权混合
+  形态）：它把先验线性叠加，与 RRF 同序只在词法差距大于先验差距时成立。
   `RetrievalWeights`（含 `importance`，默认 0.0）经 options 配置。
 - **结构化元数据**（schema 1.3，纯加法迁移）：`MemoryRecord.labels`（≤16×64 字节，
   any-of 硬预过滤 `MemoryQuery::labels`）与 `importance`（[0,1] 中性默认 0.5）。
+- **社交画像字段**（SQLite schema 1.4，新增部分索引）：`MemoryQuery::social_attribute_field`
+  在单个授权 `SocialObject` scope 内按字段、有效时点和记录时点过滤，保留各条断言的
+  独立来源。使用方式见[宿主接入](durable-memory-host.md#社交画像字段)。
+- **社交关系断言**（SQLite schema 1.5，新增关系及端点索引）：
+  `MemoryQuery::social_relationship_predicate` 在一个已授权的有向关系 scope 内按谓词与
+  时点过滤。对象擦除会清理两端关系，端点处于待擦除时关系访问封闭。
+  见[宿主接入](durable-memory-host.md#社交关系断言)。
+- **社交环境擦除**（SQLite schema 1.6）：`social_environment_scope` 只用于整个环境的擦除，
+  按租户和环境读取画像及关系的清理目标。环境擦除待完成时范围内的画像与关系读写封闭。
+  见[擦除恢复](durable-memory-host.md#社交记忆擦除恢复)。
+- **结构化世界事实**（SQLite schema 1.7）：`lookup_world_fact` 按精确环境或应用 scope、
+  实体 ID 和属性定位观察，独立处理有效时间与记录时间。观察缺失、过期或歧义时返回
+  重新观察信号。见[宿主 API](durable-memory-host.md#世界事实的新鲜度)。
+- **词法索引文本**（SQLite schema 1.9）：`memory_fts` 行保存语句的索引文本，即
+  [确定性分词](#text_segmentationhpp确定性文本原语)产出的词与汉字单字。旧库打开时
+  按已索引的记录重建全部 FTS 行，记录本身不变。
+- **实际使用投影**（SQLite schema 1.11）：受信任宿主在模型调用返回后将 `MemoryUseReceipt`
+  传给 `record_memory_use()`。结果区分已入账、重复与跳过，操作超时后可以用原回执重试。
+  `memory_usage(scope, record, version)` 读取获准精确范围内的当前有效版本，返回次数与
+  最近使用时间。版本过期或范围不符时返回空，擦除封闭以错误报告。存活版本从零计数。
+  见 [DEC-187](../decisions/DEC-187-durable-memory-usage.md)。
+- **已确认重要性**（SQLite schema 1.12 起）：`memory_value(scope, record, version)` 在同一
+  读快照返回可选的确认值及其来源、使用次数与最近使用时间。确认值为空表示缺少证据支持的
+  评估，数值 `0` 是有效确认。世界事实使用[验证事件入口](durable-memory-host.md#确认世界事实的重要性)
+  的 `EventId`，schema 1.13 另支持[显式偏好意图](memory-agent.md#显式确认偏好重要性)的
+  `ControlIngressId`。交互宿主使用协调层的[当前工作授权读取](memory-agent.md#模型实际使用的记忆版本)。
+- **存储范围擦除**（SQLite schema 1.14）：`erase_scope()` 为已授权 User 或 Session 范围
+  持久登记操作、关闭待擦除范围并返回可重放的原计数。见
+  [整范围擦除回执](durable-memory-host.md#整范围擦除回执)。
 - **近重去重**（`near_dup_threshold`，store 默认关、接线器默认 0.85）：排序后
   top-64 内按查询身份嵌入余弦抑制过阈候选，`MemoryQueryQuality::dedup_suppressed`
   计数；无向量候选豁免，阈值按 embedder 实测标定。
@@ -200,8 +253,46 @@ endpoint 与 model 成对出现时生效，双腿皆缺被 `validate()` 拒绝�
   supervisor 既有路径（Deferrable / Interactive）；腿未接线时解析为
   `InvalidArgument`。250ms recall 路径不挂 rerank（DEC-112 纪律）；Layer 2 生产链
   整合另立维护轮。
-- 示例：`examples/hybrid_retrieval_host_consumer.cpp`（离线 scripted 全链：接线 →
-  repair → 语义 recall → Layer 2 rerank → 降级轮）。
+- 构建 `mira_hybrid_retrieval_host_consumer` 可运行离线示例，覆盖接线、索引修复、
+  改述查询将目标记忆排在首位、Layer 2 重排和 provider 失败降级。此前独立的 Embedding 示例已合入。
+  [混合检索示例](../../examples/hybrid_retrieval_host_consumer.cpp)
+
+## text_segmentation.hpp：确定性文本原语
+
+纯函数：无 locale、平台、词典或全局状态，同样的字节在每个平台上给出同样的结果。
+进程内词法腿与两个耐久 FTS5 索引共用这一份实现，所以口径一致（[DEC-147](../decisions/DEC-147-lexical-segmentation-and-query-composition.md)）。
+
+- `truncate_utf8(text, limit)`：不超过 `limit` 字节且止于码点边界的最长前缀。
+  有界副本不会把多字节字符切开；`limit` 不小于文本长度时原样返回。
+- `segment_lexically(text, units)`：把文本切成带类型的单元——`Word`（以空格分词的
+  文字的字母数字连续段，ASCII 字母折叠为小写）、`Character`（一个汉字或假名）、
+  `Bigram`（相邻两个汉字或假名）。分词前全角 ASCII 转半角，零宽字符与变体选择符
+  删除，非法 UTF-8 字节按分隔符处理。
+- `lexical_index_text(text)`：`IndexUnits` 以单个空格拼接，是耐久 FTS5 索引保存的
+  文本。
+
+| 单元集合 | 内容 | 用途 |
+| --- | --- | --- |
+| `IndexUnits` | 词 + 字 | 耐久 FTS5 索引保存的文本 |
+| `MatchUnits` | 词 + 字 + 相邻两字 | 组成查询的匹配表达式 |
+| `CoarseUnits` | 词 + 相邻两字；单字自成一段时取该字 | 集合与多重集合重叠：进程内词法腿、`TokenOverlapContextReranker` |
+
+```cpp
+const auto units = mira::segment_lexically("重启 docker 服务", mira::LexicalUnits::CoarseUnits);
+// units: "重启"、"docker"、"服务"
+const std::string indexed = mira::lexical_index_text("我想知道北京的天气怎么样");
+// indexed: "我 想 知 道 北 京 的 天 气 怎 么 样"
+const auto bounded = mira::truncate_utf8("北京x", 5); // "北"：切点落在"京"内部，回退到它的起点
+```
+
+不变量：
+
+- 单元按文本顺序产出；同一个起点先出字，后出以它开头的两字。
+- 没有单元是空的，或含空白、双引号：单元放进加引号的 FTS5 词项总是安全的。
+- 非 ASCII 字母的大小写与变音符号不在此归一化，`unicode61` 在 FTS5 一侧按自己的
+  规则处理。进程内腿与 FTS5 腿对带变音符的西文因此口径不同。
+- 不用空格分词的非 CJK 文字（如泰语）整段是一个词。
+- 函数不失败，也没有 Executor 路由：纯 CPU，每条记录微秒级。
 
 ## extraction_model_provider.hpp：记忆抽取的模型供给面（DEC-114）
 
@@ -270,6 +361,9 @@ int main() {
 它不拥有 Executor，不扩展 ILoopVerifier，也不自动将 Satisfied/done 转为事实。
 `VerifiedFactClaim` 必须有稳定 publication_id、task/两级 epoch、非空 key/value、
 ObservationRecorded 引用及载荷 SHA-256、verifier、有效区间（最长一天）。
+发布范围可选 Environment、Application、User 或 Session。Session 取当前租户与来源会话的
+`memory_session_scope`。默认结算 Record 将该观测写入同一范围，归类为 `EnvironmentFact`。
+该范围要求发布者和读取者支持 [DEC-263](../decisions/DEC-263-record-session-verified-task-observations.md)。
 
 宿主注入 IVerifiedFactLease：独立验证命题并持有任务、主体权限、scope、epoch 与
 取消/接管的保留门直到 append 完成。Core 验证元数据不能代替语义验证。取消必须
@@ -289,6 +383,11 @@ SQLite Memory/query，并验证文件重开幂等及取消/接管后的拒绝。
 实现对应语义和权限 authority；M30 自动记忆装配没有由此开启。
 
 ## memory_consolidation.hpp
+
+设备循环 `LoopSettled/Completed` 和会话循环 `ConversationSettled/Answered` 可产生
+以原事件为证据的 `Observed` Episode。结构化信封须与事件任务归属一致。历史平面
+`LoopSettled` 保留既有行为。`ConsolidationEntry::kind` 表示管线处置的候选类型。
+见 [DEC-158](../decisions/DEC-158-loop-settlement-memory.md)。
 
 Verified Event 到 Memory candidate 的确定性管道：
 
@@ -412,7 +511,8 @@ token/safety 准入归 Layer 0 `StandardContextManager`（语义组件无准入�
   `index_embedding` 语义——embedder 是供给方不是存储权威；供给失败只降级向量腿。
 - `IContextRetriever::retrieve(ContextQuery, RetrievalBudget)`：
   `InMemoryContextIndex` 参考实现为进程内三腿混合——exact（逐字子串、强制过滤）、
-  词法（token 覆盖率，FTS5 的进程内替身；耐久部署仍走 `IMemory` 三腿）、向量
+  词法（`CoarseUnits` 覆盖率，即词与相邻两字；FTS5 的进程内替身，与耐久索引
+  同一份分词实现；耐久部署仍走 `IMemory` 三腿）、向量
   （有界线性 cosine 扫描）。`MemoryQueryQuality` 复用：逐腿运行/降级、
   `index_lag`、`deadline_exceeded` 部分结果；查询与预算带 `top_k`/`token_budget`/
   `deadline`/`max_vector_scan` 上界（RULE-08）。
@@ -438,7 +538,8 @@ token/safety 准入归 Layer 0 `StandardContextManager`（语义组件无准入�
   截断到 `ContextRerankConfig::max_output`（默认 20）；空输入闭合空结果；错误
   表示「重排不可用」，调用方按设计降级为检索序 Top-K，无部分输出。
 - `TokenOverlapContextReranker` 确定性参考实现（无模型）：查询/候选文本按
-  Layer 1 同款 `[a-z0-9_]` 分词，重排分为查询 token 覆盖 F1 加 `exact_terms`
+  Layer 1 同款分词取 `CoarseUnits`（词与相邻两字，[DEC-147](../decisions/DEC-147-lexical-segmentation-and-query-composition.md)），重排分为
+  查询单元覆盖 F1 加 `exact_terms`
   逐条 verbatim 加成；`ContextRerankWeights`（默认 0.60/0.40）做集合内 min-max
   融合（全等集合取 0.5），同分保持检索序——融合不整替 Layer 1 排名语义。
   真实 cross-encoder 模型经供应链复核后作为宿主注入实现接入，Core 不携带。

@@ -24,6 +24,13 @@ namespace mira {
 // turn/tool cutoff. Zero finite limits keep their original meaning.
 enum class ConversationLimitMode : std::uint8_t { Finite, Continuous };
 
+// Identifies requests built with the loop's built-in System template.
+// Host suppliers must still match their own authorized task and session.
+[[nodiscard]] bool is_builtin_conversation_request(const ModelRequest &request) noexcept;
+
+using ConversationToolChoiceSelector =
+    std::function<Result<ToolChoice>(const ModelRequest &, const OperationContext &)>;
+
 // DEC-098: trusted host configuration, replacing the entire built-in System
 // text (including its tool-use suffix). Never populate from model/tool input.
 // Both text and template_id must contain non-whitespace. The ID becomes the
@@ -44,7 +51,7 @@ struct ConversationLoopConfig final {
     // (Continuous). A valid tool round starts a fresh episode.
     std::uint32_t max_recoveries = 2;
     std::chrono::milliseconds model_call_deadline{30'000};
-    // Whole-run budget for tool executions.
+    // Whole-run tool execution budget for explicitly Finite work.
     std::uint32_t max_tool_executions = 32;
     // Bounded continuations for a tolerated max_tokens cutoff (status
     // Incomplete, reason MaxOutputTokens), independent of max_recoveries:
@@ -140,6 +147,10 @@ struct ConversationLoopResult final {
     // a transformer or an empty history.
     std::uint64_t history_transforms = 0;
     std::uint64_t history_transform_degradations = 0;
+
+    // Durable ConversationSettled append, when the configured store confirms it.
+    // Consumers must still validate outcome and linked answer evidence.
+    std::optional<AppendReceipt> settlement_receipt{};
 };
 
 // Declared per-request bounds (RULE-08) for the supplied-input seam. Items
@@ -238,6 +249,9 @@ class ConversationLoop final {
     void set_tool_registry(std::shared_ptr<BuiltinToolRegistry> tools);
     // DEC-097: same fail-closed per-request selection contract as AgentLoop.
     void set_tool_selector(ToolSelector selector);
+    // Chooses a request policy after filtering its visible tools. The host
+    // may use the current history to release a forced choice on later turns.
+    void set_tool_choice_selector(ConversationToolChoiceSelector selector);
 
     // Attaches the optional supplied-input seam (DEC-053) and its per-request
     // bounds. Without a supplier, request assembly stays unchanged byte for
@@ -300,7 +314,7 @@ class ConversationLoop final {
     // and a moved-from loop only shares it, it never copies it.
     struct PendingUserMessages final {
         std::mutex mutex;
-        std::deque<std::string> messages;
+        std::deque<TextPart> messages;
     };
     [[nodiscard]] bool user_input_pending();
 
@@ -321,12 +335,11 @@ class ConversationLoop final {
 
     [[nodiscard]] Result<ModelRequest>
     build_request(const AgentLoopSpec &spec, const std::vector<ModelInputItem> &history,
-                  const std::string &feedback, const std::vector<std::string> &user_instructions,
-                  const SuppliedInput &supplied);
+                  const std::string &feedback, const std::vector<TextPart> &user_instructions,
+                  const SuppliedInput &supplied, const OperationContext &context);
     // Pops every pending user message, records UserMessageInjected events
     // and appends the texts to the standing instructions of this run.
-    void drain_user_messages(const AgentLoopSpec &spec,
-                             std::vector<std::string> &user_instructions);
+    void drain_user_messages(const AgentLoopSpec &spec, std::vector<TextPart> &user_instructions);
     // Resolves the seam once for the request being assembled (DEC-053):
     // validates and bounds the offered items, forces the untrusted envelope and
     // flattens the surviving parts. Never fails — supply errors and exceptions
@@ -341,8 +354,8 @@ class ConversationLoop final {
                             ConversationLoopResult &result, std::size_t protected_items);
     [[nodiscard]] Result<std::vector<ModelInputItem>>
     collect_continuation(const AgentLoopSpec &spec, const OperationContext &context, bool wait);
-    void emit(const AgentLoopSpec &spec, std::string type, JsonValue summary,
-              EventClass classification) const;
+    std::optional<AppendReceipt> emit(const AgentLoopSpec &spec, std::string type,
+                                      JsonValue summary, EventClass classification) const;
 
     ModelGateway &gateway_;
     ConversationLoopConfig config_;
@@ -351,6 +364,7 @@ class ConversationLoop final {
     SessionId session_;
     std::shared_ptr<BuiltinToolRegistry> tools_;
     ToolSelector tool_selector_;
+    ConversationToolChoiceSelector tool_choice_selector_;
     ModelInputSupplier input_supplier_;
     ModelInputIdentityProvider identity_provider_;
     HistoryTransformer history_transformer_;
