@@ -59,6 +59,8 @@ struct ManagedTurnReceipt final {
     // The process stopped or intake failed before it could confirm settlement.
     // Inspect the input ledger using delivery_id before intervening.
     bool needs_reconciliation = false;
+    // Independent of the confirmed send. Set for a settled memory write that did not finish.
+    std::optional<Error> memory_error = std::nullopt;
 };
 
 struct ConversationChannel final {
@@ -130,7 +132,7 @@ class ManagedConversation final {
     publish_follow_up(const ConversationRoute &, std::string_view text, const OperationContext &);
     [[nodiscard]] Result<ManagedTurnReceipt>
     dispatch(const ConversationRoute &, const ConversationReply &, const OperationContext &);
-    [[nodiscard]] Result<std::string> run_turn(const OperationContext &);
+    [[nodiscard]] Result<std::string> run_turn(const PrincipalContext &, const OperationContext &);
     [[nodiscard]] Result<TaskState> settle(const InputDisposition &, const OperationContext &,
                                            const Result<std::string> &answer);
 

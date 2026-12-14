@@ -105,3 +105,6 @@ kairo 轮询器提交任务，Mira 评估行动并复用普通回复的外发纪
 [DEC-284](../decisions/DEC-284-managed-conversation-owns-commitment-dispatch.md) 将到期调度、履约核验和
 恢复判定纳入 `ManagedConversation` 生命周期。`Mira::memory_host` 组装这些服务，宿主绑定渠道授权与
 传输以及部署依赖。普通收件和主动外发使用同一启动入口与外发回调。
+
+[DEC-285](../decisions/DEC-285-managed-conversation-memory.md) 让受管入站轮次直接消费 Coordinator 的记忆
+作业。读、用、写复用任务准入和结算证据。渠道回执可以独立表达已确认发送及记忆写回问题。

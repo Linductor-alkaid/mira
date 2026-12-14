@@ -3,6 +3,7 @@
 #include <mira/conversation_loop.hpp>
 #include <mira/interaction_coordinator.hpp>
 #include <mira/json.hpp>
+#include <mira/memory_agent.hpp>
 
 #include <kairo/executor.hpp>
 
@@ -98,6 +99,35 @@ bool valid_route(const ConversationRoute &route) {
            route.destination.size() <= 1024;
 }
 
+Result<void> await_memory_job(const InteractionCoordinator &coordinator,
+                              const PrincipalContext &principal, const OperationContext &context,
+                              MemoryAgentMode mode) try {
+    const auto status = coordinator.memory_status(principal, context.task);
+    if (!status)
+        return status.error();
+    if (status.value().error)
+        return *status.value().error;
+    if (!status.value().job)
+        return failure(ErrorCode::InvalidState, "memory job was not submitted");
+    const auto &future = status.value().job->result;
+    while (future.wait_for(20ms) != std::future_status::ready) {
+        if (context.cancelled())
+            return failure(ErrorCode::Cancelled, "memory wait was cancelled");
+        if (context.expired(Timestamp::now()))
+            return failure(ErrorCode::DeadlineExceeded, "memory job exceeded the wait deadline");
+    }
+    const auto &result = future.get();
+    if (!result)
+        return result.error();
+    if (result.value().mode != mode)
+        return failure(ErrorCode::InvalidState, "unexpected conversation memory job");
+    if (result.value().more_pending)
+        return failure(ErrorCode::Unavailable, "settled memory has pages pending recovery");
+    return {};
+} catch (...) {
+    return failure(ErrorCode::Unavailable, "conversation memory job failed");
+}
+
 } // namespace
 
 Result<ManagedTurnReceipt> ManagedConversation::receive(const ConversationMessage &message,
@@ -189,7 +219,7 @@ Result<ManagedTurnReceipt> ManagedConversation::receive(const ConversationMessag
                !task || task.value().epoch != context.task_epoch ||
                task.value().state != TaskState::Idle;
     };
-    auto answer = run_turn(turn_context);
+    auto answer = run_turn(route.principal, turn_context);
     if (answer && turn_context.cancelled())
         answer = failure(ErrorCode::Cancelled, "conversation turn lost admission");
     if (answer && turn_context.expired(Timestamp::now()))
@@ -221,10 +251,20 @@ Result<ManagedTurnReceipt> ManagedConversation::receive(const ConversationMessag
     if (send_context.cancelled_or_expired(Timestamp::now()))
         return no_send();
     try {
-        return executor_
-            .submit_auto(
-                [&] { return dispatch(route, {delivery_id, answer.value()}, send_context); })
-            .get();
+        auto sent = executor_
+                        .submit_auto([&] {
+                            return dispatch(route, {delivery_id, answer.value()}, send_context);
+                        })
+                        .get();
+        if (sent && coordinator_.managed_memory_service()) {
+            auto record_context = context;
+            record_context.deadline = std::min(*context.deadline, Timestamp::now().monotonic + 10s);
+            if (const auto recorded = await_memory_job(coordinator_, route.principal,
+                                                       record_context, MemoryAgentMode::Record);
+                !recorded)
+                sent.value().memory_error = recorded.error();
+        }
+        return sent;
     } catch (const kairo::CapacityExhaustedException &) {
         const auto saved = no_send();
         return saved ? with_id(failure(ErrorCode::ResourceExhausted,
@@ -324,8 +364,10 @@ Result<ManagedTurnReceipt> ManagedConversation::dispatch(const ConversationRoute
     return ManagedTurnReceipt{reply.delivery_id, delivery};
 }
 
-Result<std::string> ManagedConversation::run_turn(const OperationContext &context) {
-    ConversationLoop loop(gateway_);
+Result<std::string> ManagedConversation::run_turn(const PrincipalContext &principal,
+                                                  const OperationContext &context) {
+    const ConversationLoopConfig config;
+    ConversationLoop loop(gateway_, config);
     loop.set_event_store(events_, runtime_id_, context.session);
     const auto registered =
         coordinator_.register_sink(context.task, std::make_shared<ConversationLoopInputSink>(loop));
@@ -334,7 +376,44 @@ Result<std::string> ManagedConversation::run_turn(const OperationContext &contex
         try {
             const AgentLoopSpec spec{context.task, context.session, context.task_epoch,
                                      "Respond to the incoming message.", model_profile_};
-            auto outcome = executor_.submit_auto([&] { return loop.run(spec, context); }).get();
+            auto run = [&]() -> Result<ConversationLoopResult> {
+                const auto memory = coordinator_.managed_memory_service();
+                if (!memory)
+                    return executor_.submit_auto([&] { return loop.run(spec, context); }).get();
+                const auto recalled =
+                    await_memory_job(coordinator_, principal, context, MemoryAgentMode::Recall);
+                if (!recalled)
+                    return recalled.error();
+                std::vector<MemoryUseReceipt> uses;
+                uses.reserve(config.max_turns);
+                struct ResetGateway {
+                    ModelGateway &gateway;
+                    ~ResetGateway() {
+                        gateway.set_memory_use_sink({});
+                        gateway.set_context_supplier({});
+                    }
+                } reset{gateway_};
+                gateway_.set_context_supplier(memory->context_supplier());
+                gateway_.set_memory_use_sink([&](const MemoryUseReceipt &use) -> Result<void> {
+                    if (uses.size() == config.max_turns)
+                        return failure(ErrorCode::ResourceExhausted, "memory use buffer is full");
+                    uses.push_back(use);
+                    return {};
+                });
+                return executor_
+                    .submit_auto([&]() -> Result<ConversationLoopResult> {
+                        auto outcome = loop.run(spec, context);
+                        for (const auto &use : uses) {
+                            const auto saved =
+                                coordinator_.record_admitted_memory_use(principal, use, context);
+                            if (!saved)
+                                return saved.error();
+                        }
+                        return outcome;
+                    })
+                    .get();
+            };
+            auto outcome = run();
             if (!outcome)
                 result = outcome.error();
             else if (context.cancelled())

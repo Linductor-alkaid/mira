@@ -1,7 +1,7 @@
 # 受管文本收发
 
 > 状态：Active
-> 更新日期：2026-12-11
+> 更新日期：2026-12-14
 > 依据：[DEC-282](../decisions/DEC-282-managed-text-message-delivery.md)、[DEC-283](../decisions/DEC-283-shared-conversation-egress.md)、[DEC-284](../decisions/DEC-284-managed-conversation-owns-commitment-dispatch.md)
 
 常驻宿主链接 `Mira::memory_host` 并包含 `mira/managed_conversation.hpp`。在非 worker 线程调用
@@ -33,6 +33,16 @@ Coordinator 的会话与资源按现有准入规则装配。长期收件的消�
 同一 Agent、主体与渠道内，消息 ID 必须稳定且唯一。已有保留记录的重投先核对当前授权和原地址，
 再返回 `duplicate`，只读回执且不会重新建任务、调用模型或派发。`receive` 返回错误时，带有
 `operation_id` 的错误使用同一发送标识。重启后使用同一 Agent ID 和事件库。
+
+## 入站轮次记忆
+
+Coordinator 在启动前绑定 MemoryAgentService 时，受管入口等待本轮 Recall，按当前任务和记忆版本
+供给模型，并在任务结算前登记模型实际使用的记录。宿主只需装配记忆服务。这个模式由受管入口占用
+专用 Gateway 的上下文供给器和使用回执槽位。模型调用与记忆写入通过 kairo 推进。
+
+结算提交的 Record 作业在发送后最多等待 10 秒，并受轮次剩余期限约束。当前发送结果由 `delivery`
+报告。`memory_error` 单独报告写回失败、超时或剩余页。重复消息查询保存的发送状态，记忆补跑通过
+既有结算恢复路径完成。未配置记忆服务时可运行纯文本轮次。
 
 ## 到期承诺主动外发
 

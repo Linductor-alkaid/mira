@@ -148,3 +148,17 @@ ctest --test-dir build/debug -j 2 --output-on-failure \
 定向回归 5/5，公共头文件及安装包契约 2/2。文档、架构、平台边界和格式检查通过。进程用例覆盖
 零入站主动外发、重启去重、中断恢复、拒绝发送和周期履约。M37-08 继续跟踪默认记忆轮次迁移、宿主
 启动接线、异步收件和渠道对账。Mira Maintainers 在真实模型与独立授权的外部测试渠道就绪后补跑联验。
+
+### M37-08 受管轮次接入记忆
+
+2026-12-14，Linux Debug。按 [DEC-285](../decisions/DEC-285-managed-conversation-memory.md)，受管入口复用
+Coordinator 的记忆绑定，等待 Recall、登记实际使用并收取结算后的 Record 结果。进程用例用真实 SQLite
+和回环模型验证重启召回、去重和使用回执。注入写回失败后，仍确认已发回复并在重投时只返回原回执。
+
+```bash
+ctest --test-dir build/debug -j 8 --output-on-failure \
+  -R '^mira_(memory_chat_process|managed_conversation(_process)?|m36_memory_agent_lifecycle|m30_(coordinated_goal_dispatch|goal_dispatch_poller|settled_memory_recovery_poller)|public_headers|installed_consumer)_test$'
+```
+
+定向测试 9/9，文档、架构、平台边界、格式和 diff 检查通过。Mira Maintainers 继续迁移默认 CLI 的
+历史索引、社交工具和承诺记录。真实模型及生产渠道在测试配置与渠道账号可用后补跑。

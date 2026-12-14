@@ -874,6 +874,8 @@ void managed_text(ManagedConversation &conversation, const PrincipalContext &pri
             std::cerr << "reconcile " << result.value().delivery_id.to_string() << '\n';
         else if (result.value().delivery == ReplyDelivery::NotSent)
             std::cerr << "reply not sent\n";
+        if (result && result.value().memory_error)
+            std::cerr << "memory record: " << result.value().memory_error->safe_message << '\n';
     }
 }
 
