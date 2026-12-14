@@ -842,7 +842,9 @@ MemoryMutation recovery_lesson_fixture(const RecoveryLessonKey &address, const M
     add.id = recovery_lesson_mutation_id(lesson.recovered_run_id);
     add.scope = scope;
     add.evidence = {EventId::generate()};
-    add.proposed = recovery_lesson_to_memory_record(lesson, scope, add.evidence, now.wall);
+    add.proposed = recovery_lesson_to_memory_record(
+        lesson, scope, add.evidence,
+        std::chrono::time_point_cast<std::chrono::system_clock::duration>(now.wall));
     return add;
 }
 
@@ -991,7 +993,9 @@ int escalation_prioritizes_exact_recovery_and_shares_budget() {
     episode.id = workflow_episode_mutation_id(prior.run_id);
     episode.scope = scope;
     episode.evidence = {EventId::generate()};
-    episode.proposed = episode_to_memory_record(prior, scope, episode.evidence, now.wall);
+    episode.proposed = episode_to_memory_record(
+        prior, scope, episode.evidence,
+        std::chrono::time_point_cast<std::chrono::system_clock::duration>(now.wall));
     MIRA_CHECK(harness.store->apply(episode));
     const auto drive = [&](const WorkflowRunId &run) -> Result<WorkflowAgentContinuation> {
         auto context = drive_context();

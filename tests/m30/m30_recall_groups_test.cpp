@@ -1,5 +1,7 @@
 #include "m30_support.hpp"
 
+#include <string_view>
+
 namespace {
 using namespace mira;
 using namespace mira::testing;
@@ -144,10 +146,9 @@ int tagged_preferences_distinguish_authorized_scopes() {
                std::string::npos);
     MIRA_CHECK(block.find(R"("applies_to":"authorized-scope","scope":"user","scope_slot":2)") !=
                std::string::npos);
-    MIRA_CHECK(
-        block.find(
-            R"("verification":"verified","statement":"volume=\"normal\"\nonly during a demo")") !=
-        std::string::npos);
+    constexpr std::string_view escaped_statement =
+        R"("verification":"verified","statement":"volume=\"normal\"\nonly during a demo")";
+    MIRA_CHECK(block.find(escaped_statement) != std::string::npos);
     MIRA_CHECK(block.find(quoted) == std::string::npos);
     MIRA_CHECK(block.find(binding.principal.tenant_id.to_string()) == std::string::npos);
     MIRA_CHECK(block.find(other.user_id.to_string()) == std::string::npos);

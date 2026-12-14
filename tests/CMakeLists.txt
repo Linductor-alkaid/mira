@@ -162,7 +162,12 @@ if(TARGET mira_memory_chat AND Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMP
     add_test(NAME mira_memory_chat_process_test
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m30/memory_chat_process_test.py"
                 "$<TARGET_FILE:mira_memory_chat>")
+    # The CLI fixture launches dozens of processes and drains multiple scheduled
+    # scans. Allow for instrumented startup and Windows process creation costs.
     set_tests_properties(mira_memory_chat_process_test PROPERTIES LABELS "consumer;m30" TIMEOUT 90)
+    if(MIRA_ENABLE_TSAN OR WIN32)
+        set_tests_properties(mira_memory_chat_process_test PROPERTIES TIMEOUT 180)
+    endif()
     add_test(NAME mira_managed_conversation_process_test
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m37/managed_conversation_process_test.py"
                 "$<TARGET_FILE:mira_memory_chat>")

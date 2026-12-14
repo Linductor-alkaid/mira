@@ -153,6 +153,16 @@ TSAN 报告的两组访问均由 `walIndexWriteHdr` 写入，与另一连接的 
   Windows/MSVC 和完整远端矩阵由 Mira Maintainers 在对应 PR 保存同一提交的运行链接，
   不据本地结果关闭 M30-07。
 
+`0de4c4d` 的 [push](https://github.com/Linductor-alkaid/mira/actions/runs/49201927111)
+及 [PR](https://github.com/Linductor-alkaid/mira/actions/runs/49201966745) 已通过 Android 和
+quality。MSVC 继续编译时暴露代码页、宏字符串化及系统时钟精度差异。为 Mira 目标指定
+`/utf-8`，把转义样本移出断言宏并按 `system_clock::duration` 构造学习记录。上述 Linux
+Debug 环境重建后 `ctest --test-dir build/debug -R '^mira_(text_segmentation_contract|m13_learning_persistence|m30_preference_intent|m30_recall_groups)_test$' --output-on-failure`
+通过 4/4。PR 的 TSAN 在 CLI 测试仍有回环请求时达到 90 秒，TSAN 与 Windows 的多进程
+用例总预算改为 180 秒，单进程等待和断言不变。`cmake --build build/tsan --target mira_memory_chat`
+后 `setarch x86_64 -R ctest --test-dir build/tsan -R '^mira_memory_chat_process_test$' --output-on-failure`
+通过，用时 83.46 秒。MSVC 复验及最终矩阵继续由 Mira Maintainers 在 PR #133 取证。
+
 ### 2026-12-08 命令行宿主与真实模型首验
 
 Linux Debug 新增 [`mira_memory_chat`](../api/durable-memory-host.md#运行命令行记忆宿主)，按
