@@ -343,7 +343,9 @@ enum class GoalStoreOperation : std::uint8_t {
     ReadOccurrenceRecovery,
     UpdateOccurrenceRecovery,
     ReadOccurrenceHistory,
-    RecordOccurrenceContinuation
+    RecordOccurrenceContinuation,
+    ReadDelegationState,
+    SettleDelegation
 };
 
 struct GoalStoreAccess final {

@@ -177,6 +177,16 @@ build/debug/mira_memory_chat "$PWD/memory-chat-data" --forget-session-memory SES
 会话索引保留旧来源屏障，原始事件日志仍按自身保留策略管理。完成后用 `--new-session`
 启动另一会话继续对话。原 Session 范围保持封锁，DEC-156 的同范围新世代由 M30-09 交付。
 
+### 委托的状态与决定
+
+`goal_commitment_recording.hpp` 的 `delegation_snapshot(store, agent, owner)` 读取该个体在同一目标库中
+的决定版本和当前委托方的待办数量。授权器须允许两个集合的 `List` 和以个体 ID 为对象的
+`ReadDelegationState`。不要向交谈者显示内部版本。`settle_follow_up_decision` 另需
+`SettleDelegation`、原会话的当前授权以及接受时目标或计划的 `Create`。调用方确认送达后
+传入收件 Operation ID、结算事件和基于快照的 `FollowUpDecision`。`DelegationReceipt` 给出
+决定、来源、版本和可选的义务键。重放相同证据只返回原决定，不能凭回执重派执行。
+同一版本下待办数量变化也会拒绝旧决定。仅对决定序列和数量提供此检查，未覆盖同数量的内容修订。
+
 ### 保存并召回对话承诺
 
 启动普通对话后，Mira 可通过 `retain_commitment` 自主接纳一次性事项，或通过

@@ -63,6 +63,91 @@ bool settle(ConversationFixture &conversation, const std::shared_ptr<FileEventSt
     return result && result.value().outcome == ConversationOutcome::Answered;
 }
 
+int versioned_decisions() {
+    GoalFixture db(8, 8);
+    MIRA_CHECK(db.reopen());
+    MIRA_CHECK(db.update_database("DROP TABLE delegation_decisions; UPDATE store_meta SET "
+                                  "value='1.11' WHERE key='schema_version';"));
+    MIRA_CHECK(db.reopen());
+    auto events = std::make_shared<FileEventStore>(db.root / "events");
+    ConversationFixture conversation;
+    const auto agent = Id128::generate();
+    const GoalCommitmentBinding binding{conversation.runtime_, db.owner};
+    const auto snapshot = [&] { return delegation_snapshot(*db.store, agent, db.owner).value(); };
+    const auto original = snapshot();
+    MIRA_CHECK(original.revision == 0 && original.pending == 0 && original.active_plans == 0);
+    auto operation = conversation_context();
+    GoalCommitmentSource source;
+    const auto answer = [&]() {
+        conversation.spec_.task_id = TaskId::generate();
+        conversation.use_provider({text_response(std::string(kOneShot))});
+        operation = conversation_context();
+        operation.session = conversation.spec_.session_id;
+        operation.task = conversation.spec_.task_id;
+        operation.task_epoch = conversation.spec_.task_epoch;
+        auto loop = conversation.make_loop(ConversationLoopConfig{}, false);
+        loop.set_event_store(events, conversation.runtime_, operation.session);
+        const auto result = loop.run(conversation.spec_, operation);
+        if (!result || !result.value().settlement_receipt)
+            return false;
+        const auto &receipt = *result.value().settlement_receipt;
+        source = {receipt.session_sequence, receipt.event_id};
+        return true;
+    };
+    bool allowed = true;
+    FollowUpDecision decision{original, DelegationChoice::Accept, std::string(kOneShot), 24h};
+    const auto decide = [&] {
+        return settle_follow_up_decision(*db.store, *events, binding, source, decision, operation,
+                                         [&](const auto &, const auto &) { return allowed; });
+    };
+    MIRA_CHECK(answer());
+    decision.quote = "not in answer";
+    MIRA_CHECK(!decide());
+    decision.quote = kOneShot;
+    allowed = false;
+    MIRA_CHECK(!decide());
+    allowed = true;
+    MIRA_CHECK(db.reopen([](const auto &access) {
+        return access.operation != GoalStoreOperation::SettleDelegation;
+    }));
+    MIRA_CHECK(!decide() && snapshot() == original);
+    MIRA_CHECK(db.update_database("CREATE TRIGGER fail BEFORE INSERT ON delegation_decisions BEGIN "
+                                  "SELECT RAISE(ABORT,'fixture'); END;"));
+    MIRA_CHECK(db.reopen() && !decide() && snapshot() == original);
+    MIRA_CHECK(db.update_database("DROP TRIGGER fail;") && db.reopen());
+    const auto accepted = decide();
+    MIRA_CHECK(accepted && accepted.value().obligation && !accepted.value().replay);
+    const auto key = GoalKey{db.owner, *accepted.value().obligation};
+    MIRA_CHECK(db.store->read(key).value()->definition->source_event == accepted.value().answer);
+    MIRA_CHECK(db.reopen() && snapshot().revision == 1 && snapshot().pending == 1);
+    const auto replay = decide();
+    MIRA_CHECK(replay && replay.value().replay &&
+               replay.value().obligation == accepted.value().obligation);
+    decision.delay = 1h;
+    MIRA_CHECK(!decide());
+    MIRA_CHECK(!delegation_snapshot(*db.store, Id128::generate(), db.owner));
+    const auto peer = delegation_snapshot(*db.store, agent, {db.owner.tenant, UserId::generate()});
+    MIRA_CHECK(peer && peer.value().revision == 1 && peer.value().pending == 0);
+    MIRA_CHECK(answer());
+    const auto stale = decide();
+    MIRA_CHECK(!stale && stale.error().code == ErrorCode::StaleObservation);
+    decision.based_on = snapshot();
+    MIRA_CHECK(db.store->erase(key));
+    const auto changed = decide();
+    MIRA_CHECK(!changed && changed.error().code == ErrorCode::StaleObservation);
+    for (const auto choice : {DelegationChoice::Decline, DelegationChoice::Counter}) {
+        decision = {snapshot(), choice, std::string(kOneShot)};
+        const auto declined = decide();
+        MIRA_CHECK(declined && !declined.value().obligation && snapshot().pending == 0);
+        MIRA_CHECK(answer());
+    }
+    decision = {snapshot(), DelegationChoice::Accept, std::string(kOneShot), 1h, 12h};
+    const auto recurring = decide();
+    MIRA_CHECK(recurring && recurring.value().obligation && db.reopen());
+    MIRA_CHECK(snapshot().active_plans == 1 && snapshot().revision == 4 && snapshot().pending == 0);
+    return 0;
+}
+
 int consumes_commits_and_reopens_pages() {
     GoalFixture destination(8, 8);
     MIRA_CHECK(destination.reopen());
@@ -466,6 +551,7 @@ int main(int argc, char **argv) try {
         return verify_discovery_probe(root, mode == "verify-reopened");
     }
     MIRA_CHECK(argc == 1);
+    MIRA_CHECK(versioned_decisions() == 0);
     if (const auto result = consumes_commits_and_reopens_pages(); result != 0)
         return result;
     return poller_records_on_executor_and_drains();

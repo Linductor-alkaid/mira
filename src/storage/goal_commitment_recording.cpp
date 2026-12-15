@@ -331,6 +331,60 @@ Result<void> consume_settlement(SqliteGoalStore &goals, IEventStore &events,
 
 } // namespace
 
+Result<DelegationSnapshot> delegation_snapshot(SqliteGoalStore &store, Id128 agent,
+                                               GoalOwner owner) {
+    return storage::GoalCommitmentStoreAccess::snapshot(store, agent, owner);
+}
+
+Result<DelegationReceipt>
+settle_follow_up_decision(SqliteGoalStore &goals, const IEventStore &events,
+                          const GoalCommitmentBinding &binding, const GoalCommitmentSource &source,
+                          const FollowUpDecision &decision, const OperationContext &operation,
+                          const GoalCommitmentAuthorizer &authorize) try {
+    using namespace std::chrono_literals;
+    const auto &state = decision.based_on;
+    const bool accept = decision.choice == DelegationChoice::Accept;
+    if (!valid_source(binding, source, operation) || state.agent.is_nil() ||
+        state.owner != binding.owner || !valid_quote_size(decision.quote) ||
+        decision.choice > DelegationChoice::Counter || decision.delay < 0s ||
+        decision.interval < 0s || decision.delay > 8760h || decision.interval > 8760h ||
+        (accept ? decision.delay == 0s : decision.delay != 0s || decision.interval != 0s))
+        return commitment_error(ErrorCode::InvalidArgument, "invalid follow-up decision");
+    if (auto access = check_source_access(binding, operation, authorize); !access)
+        return access.error();
+    const auto answer = read_terminal_answer(events, binding, source, operation);
+    if (!answer)
+        return answer.error();
+    const auto &evidence = answer.value();
+    if (auto located = locate_quote(evidence.text, decision.quote, {}, true); !located)
+        return located.error();
+    std::vector<GoalCreationRequest> requests;
+    std::optional<RecurringPlanDefinition> plan;
+    if (accept) {
+        if (evidence.recorded_at > GoalTime::max() - decision.delay)
+            return commitment_error(ErrorCode::DataLoss, "follow-up time is out of range");
+        const auto first = evidence.recorded_at + decision.delay;
+        if (decision.interval != 0s)
+            plan =
+                RecurringPlanDefinition{decision.quote, evidence.event, first, decision.interval};
+        else
+            requests.push_back({storage::conversation_goal_key(binding.owner, evidence.event, 0),
+                                {GoalKind::Commitment,
+                                 decision.quote,
+                                 evidence.event,
+                                 evidence.recorded_at,
+                                 first,
+                                 {}}});
+    }
+    if (auto access = check_source_access(binding, operation, authorize); !access)
+        return access.error();
+    return storage::GoalCommitmentStoreAccess::decide(goals, decision, operation.operation,
+                                                      source.settlement_event, evidence.event,
+                                                      std::move(requests), std::move(plan));
+} catch (...) {
+    return commitment_error(ErrorCode::Internal, "follow-up decision settlement failed");
+}
+
 Result<GoalCreationReceipt> record_conversation_commitment(
     SqliteGoalStore &goals, const IEventStore &events, const GoalCommitmentBinding &binding,
     const GoalCommitmentSource &source, const GoalCommitmentCandidate &candidate,

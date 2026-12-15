@@ -47,6 +47,46 @@ struct GoalRecurringPlanCandidate final {
 using GoalCommitmentAuthorizer =
     std::function<bool(const GoalCommitmentBinding &, const OperationContext &)>;
 
+// DEC-292. One decision stream per agent. Never expose the global revision or
+// another principal's pending work to a conversational participant.
+struct DelegationSnapshot final {
+    Id128 agent;
+    GoalOwner owner;
+    std::uint64_t revision = 0;
+    std::uint64_t pending = 0;
+    std::uint64_t active_plans = 0;
+    friend bool operator==(const DelegationSnapshot &, const DelegationSnapshot &) = default;
+};
+
+enum class DelegationChoice : std::uint8_t { Accept, Decline, Counter };
+
+struct FollowUpDecision final {
+    DelegationSnapshot based_on;
+    DelegationChoice choice;
+    std::string quote;
+    std::chrono::seconds delay{};
+    std::chrono::seconds interval{}; // Zero for a single occurrence.
+};
+
+struct DelegationReceipt final {
+    OperationId operation;
+    EventId answer;
+    std::uint64_t revision;
+    DelegationChoice choice;
+    std::optional<Id128> obligation; // Goal or plan key, never a grant to execute.
+    bool replay;
+};
+
+[[nodiscard]] Result<DelegationSnapshot> delegation_snapshot(SqliteGoalStore &, Id128 agent,
+                                                             GoalOwner);
+
+// Only settle after confirmed delivery. Bind operation.operation to the durable
+// inbound receipt. The source authorizer must check the current channel grant.
+[[nodiscard]] Result<DelegationReceipt>
+settle_follow_up_decision(SqliteGoalStore &, const IEventStore &, const GoalCommitmentBinding &,
+                          const GoalCommitmentSource &, const FollowUpDecision &,
+                          const OperationContext &, const GoalCommitmentAuthorizer &);
+
 // The trusted host interprets the commitment and its dates, then runs this
 // bounded operation on its Executor. Uses the first commitment identity.
 [[nodiscard]] Result<GoalCreationReceipt> record_conversation_commitment(

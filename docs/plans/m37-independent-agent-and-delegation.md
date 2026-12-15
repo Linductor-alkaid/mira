@@ -313,3 +313,6 @@ Mirage Linux Release 149/149 通过，含私有 Xvfb。`tests/manual/unified_con
 
 - Linux Debug，`ctest --test-dir build/debug -R 'm30_goal_(occurrence_)?store_test'` 2/2。
   目标库迁移至 1.12，旧版恢复修复仅对 1.11 之前的库执行。保留旧目标和周期计划，决定表初始为空。
+- Linux Debug，`mira_m30_goal_commitment_consumer_test` 通过。1.11 重开、终答核对、权限拒绝、
+  决定落库时注入故障、重试与重放、跨主体计数隔离、旧决定版本、同版本待办数量变化、拒绝、
+  反提案及周期计划均有断言。当前快照只覆盖决定版本和待办计数，完整个体状态仍待验收。
