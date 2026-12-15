@@ -94,3 +94,5 @@ Mirage 私有桌面 Linux Debug 140/140，真实服务三档权限 19 页长文�
 
 2026-12-15，M40-06c `1568f7c`。Linux Debug 全量 246/246，格式（545 个文件）、架构、平台边界、SBOM 及文档检查通过。Mirage `0967f65`、`2eb13ad` 以 C++ 部署目录接入生产 `ModelLayer`，脚本模型与模拟桌面联验 47 项检查通过。独立 HTTP 服务返回两页签名覆盖的清单，只收到一次调用和一次会话删除。覆盖会话授权、撤权、断连、名称冒用及只读隔离。
 Mirage Linux Debug 私有桌面全量 141/141 通过。真实服务三档权限各 19 页、真实托盘权限与窗口激活通过，使用原生工具和回环模型。Mirage 维护者待部署配置与实际凭据就绪后补验第三方服务，M40-04 生产受管迁移待 M15-29。Mira Maintainers 继续跟踪 M40-06 的 stdio、独立 GET 订阅与续传以及 M40-07 的 Workflow 版本变化和替代工具。
+
+2026-12-15，M40-06 部署联验准备。独立回环夹具支持由 Mirage M15-29f 引入，避免复制协议和签名覆盖的两页内容。Linux Debug `mira_mcp_http_process_test` 和 `mira_managed_mcp_http_test` 2/2 通过。
