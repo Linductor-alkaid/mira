@@ -1,5 +1,6 @@
 #include "subagent_tool_session.hpp"
 #include "subagent_support.hpp"
+#include "tool_discovery.hpp"
 
 #include <mira/model_digest.hpp>
 
@@ -63,24 +64,7 @@ Result<void> ToolSession::initialize(const SubagentProfile &profile, SubagentRes
     }
     registry = std::make_shared<BuiltinToolRegistry>();
     for (const bool load_tool : {false, true}) {
-        BuiltinToolSpec spec;
-        spec.wire_name = load_tool ? "load_tools" : "discover_tools";
-        spec.description = load_tool
-                               ? "Select the tools needed for your delegated goal. Replaces the "
-                                 "active set; native schemas appear next turn. Only catalog names "
-                                 "are accepted. Side effects require checking their results."
-                               : "Discover tools for your delegated goal without asking the parent "
-                                 "for tool names. Browse descriptions with offset (16 per page); "
-                                 "query uses host semantic search when available, otherwise browse "
-                                 "and select by meaning. Then call load_tools with chosen names.";
-        spec.parameters_schema = JsonSchema{parse_json(load_tool ? R"({"type":"object",
-            "properties":{"names":{"type":"array","items":{"type":"string"},"maxItems":64}},
-            "required":["names"],"additionalProperties":false})"
-                                                                 : R"({"type":"object",
-            "properties":{"query":{"type":"string","maxLength":1024},
-            "offset":{"type":"integer","minimum":0,"maximum":4096}},
-            "additionalProperties":false})")
-                                                .value()};
+        auto spec = discovery::control(load_tool, max_active_);
         controls_.push_back(spec.tool_id);
         auto added = registry->register_tool(
             std::move(spec), [this, load_tool](const JsonValue &args, const OperationContext &ctx) {
@@ -138,39 +122,18 @@ Result<JsonValue> ToolSession::discover(const JsonValue &args, const OperationCo
         for (std::size_t i = 0; i < catalog_.size(); ++i)
             candidates.push_back(i);
     }
-    const auto *offset_value = args.find("offset");
-    const auto offset = offset_value ? static_cast<std::size_t>(*offset_value->as_number()) : 0;
-    const auto end = std::min(candidates.size(), std::min(offset, candidates.size()) + 16);
-    JsonValue::Array entries;
-    for (auto i = offset; i < end; ++i) {
-        const auto &spec = catalog_[candidates[i]].registration.spec;
-        entries.emplace_back(JsonValue::Object{{"name", spec.wire_name},
-                                               {"description", spec.description},
-                                               {"has_side_effects", spec.has_side_effects}});
-    }
-    return JsonValue{JsonValue::Object{
-        {"tools", std::move(entries)},
-        {"search_applied", searched},
-        {"total", static_cast<std::int64_t>(candidates.size())},
-        {"next_offset",
-         end < candidates.size() ? JsonValue{static_cast<std::int64_t>(end)} : JsonValue{}}}};
+    return discovery::page(args, candidates.size(), searched, [&](auto i) -> const auto & {
+        return catalog_[candidates[i]].registration.spec;
+    });
 }
 
 Result<JsonValue> ToolSession::load(const JsonValue &args, const OperationContext &) {
-    std::vector<std::size_t> indices;
-    for (const auto &name : *args.find("names")->as_array()) {
-        const auto found = std::find_if(catalog_.begin(), catalog_.end(), [&](const auto &tool) {
-            return tool.registration.spec.wire_name == *name.as_string();
-        });
-        if (found == catalog_.end())
-            return error(ErrorCode::NotFound, "selected tool is not in the child catalog");
-        const auto index = static_cast<std::size_t>(found - catalog_.begin());
-        if (std::find(indices.begin(), indices.end(), index) != indices.end())
-            return error(ErrorCode::InvalidArgument, "duplicate tool selection");
-        indices.push_back(index);
-    }
-    if (indices.size() > max_active_)
-        return error(ErrorCode::ResourceExhausted, "child active tool capacity exceeded");
+    auto resolved = discovery::resolve(args, catalog_, [](const auto &tool) -> const auto & {
+        return tool.registration.spec.wire_name;
+    });
+    if (!resolved)
+        return resolved.error();
+    const auto &indices = resolved.value();
     auto next = controls_;
     for (const auto index : indices) {
         const auto &spec = catalog_[index].registration.spec;

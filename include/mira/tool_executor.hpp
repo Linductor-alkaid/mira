@@ -96,6 +96,7 @@ class BuiltinToolRegistry final {
   private:
     friend class ConversationLoop;
     friend class ToolCatalog;
+    friend class ToolDiscovery;
     using ProposalHandler =
         std::function<Result<ToolExecutionRecord>(const ToolProposal &, const OperationContext &)>;
     using Handler = std::variant<BuiltinToolHandler, ProposalHandler>;

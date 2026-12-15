@@ -964,3 +964,12 @@ config.tools = mira::ManagedToolBinding{catalog.value(), authorize_tool};
 关闭时先停止接收和撤销连接，关闭会话并释放视图与目录，由外部所有者在 worker 之外执行 `executor.shutdown(true)`，
 之后再销毁传输。此入口尚未包含 stdio 或 Streamable HTTP 客户端。
 可运行示例见[模拟传输](../../tests/m40/mcp_fixture.hpp)和[混合目录测试](../../tests/m40/mcp_catalog_test.cpp)。
+
+### 按请求发现工具
+
+将 `catalog->view(environment, grant)` 返回的视图交给 `ConversationLoop` 或 `AgentLoop` 的 `set_tool_registry`，
+也可以通过 `ManagedConversationConfig.tools` 绑定。默认使用当前模型档案的工具数和上下文估算，预留当轮输出。
+能容纳时直接发送全部可见规格。超出时保留内建工具，加入 `discover_tools` 和 `load_tools`。
+前者可用 `query` 对名称和描述做子串匹配，分页按返回的 `next_offset` 继续。后者接受 `{"names":["read_status"]}`，
+替换下一轮的外部工具集合，空数组卸载。模型至少要能在内建工具之外容纳两个控制工具和一项外部工具。
+显式 `set_tool_selector` 全权选择本轮工具，选择失败时禁止回退。示例见[两种 Loop 的集成测试](../../tests/m40/loop_discovery_test.cpp)。

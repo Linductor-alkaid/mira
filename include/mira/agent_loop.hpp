@@ -178,8 +178,8 @@ class AgentLoop final {
     [[nodiscard]] Result<Observation>
     observe_once(const AgentLoopSpec &spec, const OperationContext &context, ObservationMode mode);
     [[nodiscard]] Result<ModelRequest>
-    build_request(const AgentLoopSpec &spec, const Observation &observation,
-                  const std::string &extra_instruction,
+    build_request(class ToolDiscovery &discovery, const AgentLoopSpec &spec,
+                  const Observation &observation, const std::string &extra_instruction,
                   const std::vector<TextPart> &user_instructions,
                   const std::vector<ToolExecutionRecord> &tool_results);
     void emit(const AgentLoopSpec &spec, std::string type, JsonValue summary,

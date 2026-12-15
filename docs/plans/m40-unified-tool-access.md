@@ -17,7 +17,7 @@
 - [ ] M40-04 Mirage 隔离联验，迁移现有宿主工具并验证平台授权、观察和验证行为。
 - [ ] M40-05 对话、环境、Workflow 和子任务按任务发现工具，验证大目录预算、主体隔离和恢复。
   - [x] M40-05a 全目录投影与原生、MCP 超过 64 项的实际调用。
-  - [ ] M40-05b 对话与环境 Loop 按模型预算分页发现、加载和重新授权。
+  - [x] M40-05b 对话与环境 Loop 按模型预算分页发现、加载和重新授权。
   - [ ] M40-05c 子任务独立授权与 Workflow 引用、恢复验证。
 - [x] M40-06a 外部 MCP 会话经签名准入后与原生工具共同投影，验证授权、离线失效和调度。
 - [ ] M40-06 MCP 配置、实际传输与调度，验证 stdio、Streamable HTTP、服务离线、取消、重连和关闭。
@@ -49,3 +49,5 @@ Mirage `9a3955d` 的 `tests/manual/unified_conversation_acceptance.py` 使用真
 MCP 使用 Mira 内模拟传输验收。M40-04 的生产受管入口迁移和 M40-06 的客户端联验仍待完成。
 
 2026-12-15，M40-05a Linux Debug。`mira_tool_catalog_test`、`mira_mcp_catalog_test`、`mira_m7_tool_module_exposure_test` 3/3 通过。原生和模拟 MCP 各以 65 项的单模块验证授权后调用、控制名冲突和断线，M7 单请求投影仍保留默认预算。
+
+2026-12-15，M40-05b Linux Debug。`mira_loop_discovery_test`、`mira_m3_tool_selection_test`、`mira_m35_subagent_tools_test`、`mira_managed_tools_test` 4/4 通过。连续对话和模拟环境各六次生成，140 项目录、模型上限 4 项，覆盖保留内建、分页和查询、加载被拒绝、按名加载、撤权丢弃结果、后续请求移除及共享视图无控制项残留。

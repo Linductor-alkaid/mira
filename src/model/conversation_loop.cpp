@@ -378,12 +378,10 @@ ConversationLoop::resolve_supplied_input(const AgentLoopSpec &spec) {
     return supplied;
 }
 
-Result<ModelRequest> ConversationLoop::build_request(const AgentLoopSpec &spec,
-                                                     const std::vector<ModelInputItem> &history,
-                                                     const std::string &feedback,
-                                                     const std::vector<TextPart> &user_instructions,
-                                                     const SuppliedInput &supplied,
-                                                     const OperationContext &context) {
+Result<ModelRequest> ConversationLoop::build_request(
+    ToolDiscovery &discovery, const AgentLoopSpec &spec, const std::vector<ModelInputItem> &history,
+    const std::string &feedback, const std::vector<TextPart> &user_instructions,
+    const SuppliedInput &supplied, const OperationContext &context) {
     ModelRequest request = loop_support::begin_model_request(spec, tools_.get());
 
     const bool continuous = config_.limit_mode == ConversationLimitMode::Continuous;
@@ -494,16 +492,11 @@ Result<ModelRequest> ConversationLoop::build_request(const AgentLoopSpec &spec,
         config_.system_prompt ? config_.system_prompt->template_digest.value_or(
                                     digest_string(config_.system_prompt->text))
                               : builtin_system_digest;
-    if (tool_selector_) {
-        const auto available = request.tools.size();
-        auto selected = loop_support::select_tools(spec, request, tool_selector_);
-        emit(spec, selected ? "ModelToolsSelected" : "ModelToolSelectionFailed",
-             loop_support::selection_detail(request, available, selected),
-             selected ? EventClass::State : EventClass::Diagnostic);
-        if (!selected) {
-            return selected.error();
-        }
-    }
+    auto selected = loop_support::prepare_tools(
+        spec, request, tool_selector_, discovery, gateway_.router(),
+        [&](auto type, auto detail, auto kind) { emit(spec, type, std::move(detail), kind); });
+    if (!selected)
+        return selected.error();
     if (tool_choice_selector_) {
         try {
             auto operation = context;
@@ -533,6 +526,7 @@ Result<ModelRequest> ConversationLoop::build_request(const AgentLoopSpec &spec,
 Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                                                      const OperationContext &context) {
     ConversationLoopResult result;
+    ToolDiscovery discovery(tools_.get());
     std::optional<AppendReceipt> terminal_answer;
     if (spec.goal.empty()) {
         return conversation_error(ErrorCode::InvalidArgument,
@@ -674,7 +668,8 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                 break;
             }
         }
-        auto request = build_request(spec, *replay, feedback, user_instructions, supplied, context);
+        auto request =
+            build_request(discovery, spec, *replay, feedback, user_instructions, supplied, context);
         if (!request) {
             result.outcome = ConversationOutcome::Failed;
             result.safe_summary = "request assembly failed: " + request.error().safe_message;
@@ -978,11 +973,12 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                 // synchronous forward-only traversal owns each proposal once;
                 // historical IDs need no registry tombstones or replay path.
                 const bool superseded = user_input_pending();
+                auto &target = discovery.target(proposal);
                 auto executed =
                     superseded   ? Result<ToolExecutionRecord>{loop_support::superseded_tool_result(
                                      proposal)}
-                    : continuous ? tools_->execute_loop_proposal(proposal, context)
-                                 : tools_->execute(proposal, context);
+                    : continuous ? target.execute_loop_proposal(proposal, context)
+                                 : target.execute(proposal, context);
                 if (!executed) {
                     abort = executed.error().code == ErrorCode::Cancelled
                                 ? ConversationOutcome::Cancelled

@@ -3,6 +3,7 @@
 // Internal to the model layer: small helpers shared by the device agent loop
 // and the conversational loop.
 
+#include "tool_discovery.hpp"
 #include <mira/agent_loop.hpp>
 #include <mira/event_store.hpp>
 #include <mira/model_contracts.hpp>
@@ -221,4 +222,21 @@ template <typename ToolRegistry>
     return JsonValue{std::move(detail)};
 }
 
+template <class Emit>
+Result<void> prepare_tools(const AgentLoopSpec &spec, ModelRequest &request,
+                           const ToolSelector &selector, ToolDiscovery &discovery,
+                           const ModelRouter &router, Emit emit) {
+    if (!selector && !discovery.available())
+        return {};
+    const auto available = request.tools.size();
+    auto selected = select_tools(spec, request, selector);
+    if (!selector) {
+        if (const auto profile = router.find(spec.profile_id))
+            selected = discovery.select(request, profile->capabilities.limits);
+    }
+    emit(selected ? "ModelToolsSelected" : "ModelToolSelectionFailed",
+         selection_detail(request, available, selected),
+         selected ? EventClass::State : EventClass::Diagnostic);
+    return selected;
+}
 } // namespace mira::loop_support

@@ -337,9 +337,10 @@ class ConversationLoop final {
     };
 
     [[nodiscard]] Result<ModelRequest>
-    build_request(const AgentLoopSpec &spec, const std::vector<ModelInputItem> &history,
-                  const std::string &feedback, const std::vector<TextPart> &user_instructions,
-                  const SuppliedInput &supplied, const OperationContext &context);
+    build_request(class ToolDiscovery &discovery, const AgentLoopSpec &spec,
+                  const std::vector<ModelInputItem> &history, const std::string &feedback,
+                  const std::vector<TextPart> &user_instructions, const SuppliedInput &supplied,
+                  const OperationContext &context);
     // Pops every pending user message, records UserMessageInjected events
     // and appends the texts to the standing instructions of this run.
     void drain_user_messages(const AgentLoopSpec &spec, std::vector<TextPart> &user_instructions);
