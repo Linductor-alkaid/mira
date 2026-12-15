@@ -413,6 +413,7 @@ set_target_properties(mira_android_adapter PROPERTIES EXPORT_NAME android_adapte
 
 # Portable socket HTTP/SSE transport adapter (POSIX sockets + Winsock).
 add_library(mira_net_transport
+    adapters/net/mcp_http_session.cpp
     adapters/net/socket_transport.cpp
 )
 add_library(Mira::net_transport ALIAS mira_net_transport)

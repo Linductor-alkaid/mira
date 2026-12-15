@@ -167,6 +167,19 @@ if(TARGET mira_mbedtls_transport)
     endif()
 endif()
 
+if(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
+    add_executable(mira_mcp_http_probe m40/mcp_http_test.cpp)
+    target_link_libraries(mira_mcp_http_probe PRIVATE Mira::net_transport kairo::kairo)
+    target_include_directories(mira_mcp_http_probe PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_include_directories(mira_mcp_http_probe SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/third_party/kairo/include")
+    mira_enable_warnings(mira_mcp_http_probe)
+    mira_enable_sanitizers(mira_mcp_http_probe)
+    add_test(NAME mira_mcp_http_process_test
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m40/mcp_http_process_test.py"
+                "$<TARGET_FILE:mira_mcp_http_probe>")
+    set_tests_properties(mira_mcp_http_process_test PROPERTIES LABELS "contract;m40" TIMEOUT 60)
+endif()
+
 if(TARGET mira_memory_chat AND Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
     add_test(NAME mira_memory_chat_process_test
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m30/memory_chat_process_test.py"

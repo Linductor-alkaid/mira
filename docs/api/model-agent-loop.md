@@ -962,8 +962,43 @@ config.tools = mira::ManagedToolBinding{catalog.value(), authorize_tool};
 
 传输须检查 `McpInvocationProbe`，能解除阻塞并在发送前复核平台授权。若共用 Executor，需为传输预留可运行的 worker。
 关闭时先停止接收和撤销连接，关闭会话并释放视图与目录，由外部所有者在 worker 之外执行 `executor.shutdown(true)`，
-之后再销毁传输。此入口尚未包含 stdio 或 Streamable HTTP 客户端。
+之后再销毁传输。
 可运行示例见[模拟传输](../../tests/m40/mcp_fixture.hpp)和[混合目录测试](../../tests/m40/mcp_catalog_test.cpp)。
+
+### 由 Mira 建立 MCP HTTP 会话
+
+链接 `Mira::net_transport` 并包含 `mira/adapters/net/mcp_http_session.hpp`。外部 owner 建立并启动
+`SocketHttpTransport`，提供 TLS 工厂和凭据解析器。以下片段在部署阶段运行，`session` 是 owner 的成员，
+`trust` 和 `options` 来自同一份可信部署配置。不要使用服务自报的签名者或让模型修改端点。
+
+```cpp
+mira::adapters::net::McpHttpConfig endpoint;
+endpoint.endpoint = "https://tools.example.org/mcp";
+endpoint.authorization = mira::SecretRef{"tools-credential"};
+endpoint.limits.allowed_hosts = {"tools.example.org"};
+auto opened = mira::adapters::net::McpHttpSession::connect(http, endpoint, context);
+if (!opened)
+    return opened.error();
+session = std::move(opened).value();
+auto catalog = mira::ToolCatalog::create(trust, modules, {session->source(executor, options)});
+if (!catalog) {
+    auto cleanup = session->close(context);
+    if (!cleanup)
+        return cleanup.error();
+    return catalog.error();
+}
+config.tools = mira::ManagedToolBinding{catalog.value(), authorize_tool};
+```
+
+每个连接建立一次共享目录。关闭时先停止新请求，调用 `session->revoke()`，收拢回合、执行视图和目录，
+再用有效的控制上下文调用 `session->close(context)` 并处理失败，最后关闭 HTTP 和 Executor。
+析构只做本地撤销。断线或服务端清单改变后重新执行以上部署步骤，用新会话重新准入，不复用旧视图或自动重做工具。
+
+当前支持 2025-11-25 的 POST JSON 和有限 SSE 响应，处理分页、会话 ID 和 DELETE。
+工具描述须符合 M7 子集。优先返回 `structuredContent` 对象，缺省时仅保留文本块的 `type`、`text`。
+不接收服务器主动请求，未提供独立 GET 监听或续传。仅在收到响应时感知断线和清单变化，
+部署方发现变化也应主动撤销。取消不会回滚已经发出的调用。禁用重定向，明文仅供显式允许私有地址、无代理和无凭据的 `127.0.0.1` 测试。
+参见[独立进程联验](../../tests/m40/mcp_http_test.cpp)。其中的模拟验签器仅用于测试。
 
 ### 按请求发现工具
 
