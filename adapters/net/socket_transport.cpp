@@ -289,6 +289,12 @@ Result<std::size_t> SocketHttpTransport::Exchange::write_all(
     std::size_t written = 0;
     const auto *bytes = reinterpret_cast<const std::byte *>(data.data());
     while (written < data.size()) {
+        if (cancelled && cancelled())
+            return transport_error(ModelDomainCode::ModelCancelled,
+                                   "exchange cancelled before write", false);
+        if (std::chrono::steady_clock::now() >= until)
+            return transport_error(ModelDomainCode::ModelDeadlineExceeded, "write deadline expired",
+                                   deadline_retryable);
         if (tls != nullptr) {
             bool want_read = false;
             bool want_write = false;
@@ -544,7 +550,7 @@ Result<HttpResponseInfo> SocketHttpTransport::execute(const HttpRequest &request
             return transport_error(ModelDomainCode::ModelResourceExhausted,
                                    "transport queue is full", true);
         }
-        queue_.push_back(std::move(job));
+        queue_.push_back(job);
     }
     work_available_.notify_all();
 
@@ -552,6 +558,25 @@ Result<HttpResponseInfo> SocketHttpTransport::execute(const HttpRequest &request
     // a lost worker so no caller can wait forever.
     const auto guard =
         std::chrono::steady_clock::now() + limits.deadlines.total + std::chrono::seconds(5);
+    // A queued operation has no worker yet to observe cancellation. Withdraw
+    // it before dispatch, without running a caller callback under mutex_.
+    const auto until = std::min(context.deadline.value_or(guard), guard);
+    while (future.wait_for(std::chrono::milliseconds{kPollSliceMs}) != std::future_status::ready) {
+        {
+            std::lock_guard lock(mutex_);
+            if (std::find(queue_.begin(), queue_.end(), job) == queue_.end())
+                break;
+        }
+        const bool cancelled = context.cancelled();
+        if (!cancelled && std::chrono::steady_clock::now() < until)
+            continue;
+        std::lock_guard lock(mutex_);
+        if (std::erase(queue_, job) == 0)
+            break;
+        return transport_error(cancelled ? ModelDomainCode::ModelCancelled
+                                         : ModelDomainCode::ModelDeadlineExceeded,
+                               "exchange withdrawn before dispatch", false);
+    }
     if (future.wait_until(guard) != std::future_status::ready) {
         return transport_error(ModelDomainCode::ModelDeadlineExceeded,
                                "transport settlement timed out", false);
@@ -638,6 +663,12 @@ namespace {
 
 Result<HttpResponseInfo> SocketHttpTransport::perform_exchange(Job &job, TransportTrace &trace) {
     const auto started_at = std::chrono::steady_clock::now();
+    if (job.cancelled && job.cancelled())
+        return transport_error(ModelDomainCode::ModelCancelled,
+                               "exchange cancelled before dispatch", false);
+    if (job.deadline && started_at >= *job.deadline)
+        return transport_error(ModelDomainCode::ModelDeadlineExceeded,
+                               "exchange expired before dispatch", false);
     auto total_deadline = started_at + job.limits.deadlines.total;
     if (job.deadline.has_value() && *job.deadline < total_deadline) {
         total_deadline = *job.deadline;
