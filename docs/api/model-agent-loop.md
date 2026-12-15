@@ -978,3 +978,6 @@ config.tools = mira::ManagedToolBinding{catalog.value(), authorize_tool};
 放入 `SubagentResources.tools`。子任务保留当前授权的只读模块条目，排除委派工具和宿主附加的内建工具。
 该用法不能与 `tool_catalog`、`authorize_tool` 或 `search_tools` 混用。需要副作用的子任务仍通过 `SubagentTool` 绑定验证器。
 示例见[子任务调用测试](../../tests/m35/m35_subagent_tools_test.cpp)。
+
+`WorkflowRuntime::set_tool_registry` 接收同样的任务视图。Workflow 通过 v1.1 `toolref:名称` 直接解析工具，
+无需预先调用发现工具。授权变化时应保留实时检查。参见[暂停和恢复测试](../../tests/m40/workflow_catalog_test.cpp)。

@@ -305,6 +305,8 @@ endfunction()
 
 mira_add_m9_test(mira_m9_execution_test m9/m9_execution_test.cpp)
 mira_add_m9_test(mira_m9_control_test m9/m9_control_test.cpp)
+mira_add_m9_test(mira_workflow_catalog_test m40/workflow_catalog_test.cpp)
+set_tests_properties(mira_workflow_catalog_test PROPERTIES LABELS "integration;m40")
 mira_add_m9_test(mira_m9_tools_test m9/m9_tools_test.cpp)
 
 # M4-17: long-task and memory benchmark harness. Asserts fidelity invariants;
