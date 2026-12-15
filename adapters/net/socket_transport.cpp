@@ -521,17 +521,6 @@ Result<HttpResponseInfo> SocketHttpTransport::execute(const HttpRequest &request
                                                       const OperationContext &context,
                                                       const HttpChunkCallback &on_chunk,
                                                       TransportTrace &trace) {
-    {
-        std::lock_guard lock(mutex_);
-        if (!started_ || stopping_) {
-            return transport_error(ModelDomainCode::ModelResourceExhausted,
-                                   "transport is not running", false);
-        }
-        if (queue_.size() >= config_.max_queued_exchanges) {
-            return transport_error(ModelDomainCode::ModelResourceExhausted,
-                                   "transport queue is full", true);
-        }
-    }
     if (context.cancelled()) {
         return transport_error(ModelDomainCode::ModelCancelled,
                                "exchange was cancelled before admission", false);
@@ -544,8 +533,17 @@ Result<HttpResponseInfo> SocketHttpTransport::execute(const HttpRequest &request
     job->on_chunk = on_chunk;
     const auto job_trace = job->trace;
     auto future = job->settlement.get_future();
+    // Admission and enqueue must be atomic with shutdown and competing producers.
     {
         std::lock_guard lock(mutex_);
+        if (!started_ || stopping_) {
+            return transport_error(ModelDomainCode::ModelResourceExhausted,
+                                   "transport is not running", false);
+        }
+        if (queue_.size() >= config_.max_queued_exchanges) {
+            return transport_error(ModelDomainCode::ModelResourceExhausted,
+                                   "transport queue is full", true);
+        }
         queue_.push_back(std::move(job));
     }
     work_available_.notify_all();

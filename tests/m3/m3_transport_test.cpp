@@ -605,6 +605,22 @@ int response_header_total_deadline_stays_non_retryable() {
     return 0;
 }
 
+int shutdown_during_admission_rejects_exchange() {
+    ExecutorFixture fixture;
+    SocketHttpTransport transport(fixture.executor(), nullptr);
+    MIRA_CHECK(transport.start());
+    auto context = make_context();
+    context.cancellation_requested = [&] {
+        transport.shutdown();
+        return false;
+    };
+    TransportTrace trace;
+    auto response = transport.execute({}, loopback_limits(), context, nullptr, trace);
+    MIRA_CHECK(!response && !trace.write_started);
+    MIRA_CHECK(transport.queued_exchanges() == 0);
+    return 0;
+}
+
 int https_without_tls_fails_closed() {
     ExecutorFixture fixture;
     auto secrets = std::make_shared<MapSecretResolver>();
@@ -628,6 +644,7 @@ int https_without_tls_fails_closed() {
 } // namespace
 
 int main() {
+    MIRA_CHECK(shutdown_during_admission_rejects_exchange() == 0);
     if (const int status = happy_path_sync_and_sse(); status != 0) {
         return status;
     }

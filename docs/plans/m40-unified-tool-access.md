@@ -71,3 +71,5 @@ Mirage `0968c39` 关闭依赖抓取并核验依赖锁，在隔离 HOME、XDG、X
 
 2026-12-15，M40-04c `5b39186` 全量 Linux Debug 243/243，架构、平台边界、SBOM 和文档检查通过。Mirage `cea29f6` 按任务构造桌面目录，`managed_desktop_tools_test` 的 36 项检查通过。跨轮旧观察未进入平台授权和输入，新观察作用域更新，重投不重复创建资源。
 Mirage 私有桌面 Linux Debug 140/140，真实服务三档权限 19 页长文与重启恢复、真实托盘权限与 X11 窗口激活验证通过。生产入口仍由 `ModelLayer` 装配 `ConversationLoop`。Mirage 维护者在 M15-29 迁移后补验受管生产生命周期，Windows、native frontend 和 AT-SPI 待对应环境补验。
+
+2026-12-15，M40-06b 前置修复。HTTP 队列在两次加锁之间可能已经关闭或达到容量。将检查和入队合并到同一临界区，取消探针仍在锁外。Linux Debug `mira_m3_transport_test` 通过，新增准入中关闭的确定性回归，确认没有遗留请求。
