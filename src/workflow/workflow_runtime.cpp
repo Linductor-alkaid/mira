@@ -2720,7 +2720,8 @@ Result<Observation> WorkflowRuntime::observe_for_verification(const RunRecord &r
     try {
         if (!environment)
             return workflow_error(ErrorCode::Unavailable, "verification environment unavailable");
-        auto capture = [environment, context, visual_required = run.visual_required]() -> Result<Observation> {
+        auto capture = [environment, context,
+                        visual_required = run.visual_required]() -> Result<Observation> {
             if (context.cancelled_or_expired(Timestamp::now()))
                 return workflow_error(context.cancelled() ? ErrorCode::Cancelled
                                                           : ErrorCode::DeadlineExceeded,
@@ -2898,8 +2899,8 @@ Result<WorkflowRunView> WorkflowRuntime::continue_run(RunRecord &run) {
         return failure.value();
     }
     if (!observed) {
-        if (auto failure = settle_terminal(run, WorkflowRunState::Failed,
-                                           "resume re-observation failed"))
+        if (auto failure =
+                settle_terminal(run, WorkflowRunState::Failed, "resume re-observation failed"))
             return failure.value();
         WorkflowRunResult result;
         result.run_id = run.view.run_id;

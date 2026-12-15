@@ -218,7 +218,7 @@ int takeover_case(std::shared_ptr<SceneEnvironment> scene, bool recover) {
     GatedTool gate;
     MIRA_CHECK(register_registration(*fixture.registry_, gate.registration()));
     auto workflow = scene ? std::make_unique<WorkflowRuntime>(fixture.executor_, *fixture.runtime_,
-                                                               fixture.session_id_, scene)
+                                                              fixture.session_id_, scene)
                           : fixture.make_workflow();
     if (scene) {
         workflow->set_event_store(fixture.events_);

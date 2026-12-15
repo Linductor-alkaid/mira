@@ -26,7 +26,9 @@ int main() {
     MIRA_CHECK(schedule_recognition(frame).recognize && !schedule_recognition(frame).allow_region);
     frame.fresh_requested = false;
     struct Entry {
-        struct { bool pending = false, identity_confirmed = true; } object;
+        struct {
+            bool pending = false, identity_confirmed = true;
+        } object;
     };
     struct Event {
         std::string kind;
@@ -34,7 +36,9 @@ int main() {
     };
     struct {
         bool objects_complete = true, recognition_deferred = false;
-        struct { bool active = false; } media;
+        struct {
+            bool active = false;
+        } media;
         std::vector<Entry> objects;
         std::vector<Event> events;
     } result;

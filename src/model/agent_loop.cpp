@@ -464,9 +464,10 @@ AgentLoop::build_request(const AgentLoopSpec &spec, const Observation &observati
                 scene.text += "\n[remaining observations omitted]";
                 break;
             }
-            auto line = to_json_string(JsonValue::Object{
-                {"kind", v.kind}, {"label", v.label},
-                {"bounds", JsonValue::Array{b.left, b.top, b.right, b.bottom}}});
+            auto line = to_json_string(
+                JsonValue::Object{{"kind", v.kind},
+                                  {"label", v.label},
+                                  {"bounds", JsonValue::Array{b.left, b.top, b.right, b.bottom}}});
             if (scene.text.size() + line.size() > 8192) {
                 scene.text += "\n[remaining observations omitted]";
                 break;

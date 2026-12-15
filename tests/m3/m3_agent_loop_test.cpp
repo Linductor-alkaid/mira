@@ -1,6 +1,6 @@
-#include "support/scene_environment.hpp"
 #include "support/action_dispatch_support.hpp"
 #include "support/m3_support.hpp"
+#include "support/scene_environment.hpp"
 
 #include "support/test.hpp"
 #include <kairo/executor.hpp>
@@ -195,7 +195,8 @@ int scene_only_loop() {
         LoopFixture fixture;
         fixture.activate();
         fixture.spec().profile_id = fixture.profile_->id;
-        fixture.transport_->enqueue_json(200,
+        fixture.transport_->enqueue_json(
+            200,
             R"({"id":"r2","status":"completed","model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"action\":\"done\",\"reason\":\"goal achieved\"}"}]}],"usage":{"input_tokens":8,"output_tokens":2}})");
         auto env = std::make_shared<SceneEnvironment>(fault);
         AgentLoop loop(env, *fixture.gateway_, AgentLoopConfig{1, 0});
