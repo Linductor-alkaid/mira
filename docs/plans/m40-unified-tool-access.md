@@ -1,9 +1,9 @@
 # M40 统一工具接入
 
-> 状态：In Progress  
-> 负责人：Mira Maintainers  
-> 所属计划：[实施总计划](mira-implementation-plan.md)  
-> 更新日期：2026-12-15  
+> 状态：In Progress
+> 负责人：Mira Maintainers
+> 所属计划：[实施总计划](mira-implementation-plan.md)
+> 更新日期：2026-12-15
 > 依据：[DEC-293](../decisions/DEC-293-unified-tool-access.md)、[工具模块设计](../design/tool_module_design.md)
 
 ## 范围和退出条件
@@ -16,6 +16,7 @@
 - [x] M40-03 统一入口调用外部工具，验证内建能力共存、撤权、重投与关闭。
 - [ ] M40-04 Mirage 隔离联验，迁移现有宿主工具并验证平台授权、观察和验证行为。
 - [ ] M40-05 对话、环境、Workflow 和子任务按任务发现工具，验证大目录预算、主体隔离和恢复。
+- [ ] M40-06a 外部 MCP 会话经签名准入后与原生工具共同投影，验证授权、离线失效和调度。
 - [ ] M40-06 MCP 配置、实际传输与调度，验证 stdio、Streamable HTTP、服务离线、取消、重连和关闭。
 - [ ] M40-07 工具经验及 Workflow 引用验证，覆盖版本变化、失败和替代工具。
 
@@ -29,3 +30,6 @@
 
 2026-12-15，M40-03，Linux Debug，`ctest --test-dir build/debug -R 'mira_managed_(tools|conversation)_test'` 2/2 通过。
 受管入口使用脚本模型及实际事件和存储服务。两次独立输入共四次生成，第一次工具成功并回传结果，重投不重做，第二次在模型响应期间撤权，未进入实现且下一次请求不暴露。覆盖启动冲突和关闭释放。
+
+2026-12-15，M40-04 第一批，Mira `77e9e7a` Linux Debug 240/240 通过，架构、平台边界、SBOM 和文档检查通过。
+Mirage `e47e2c6` 接入 `mirage.basic`，另用 `managed_desktop_tools_test` 从受管入口读取真实文件，标记出现在下次模型输入，重投未重复读取。只读视图拒绝完整权限轮的写提案，平台未收到调用。隔离系统 Portal 自动激活后，私有 Xvfb 和 D-Bus 全量 140/140 通过。剩余桌面原子工具和生产受管入口由 Mirage 维护者在 M15-29 生命周期接线后补验。

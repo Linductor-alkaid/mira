@@ -1,8 +1,8 @@
 # DEC-293 由 Mira 统一接纳外部工具并按任务授权
 
-> 状态：Accepted  
-> 日期：2026-12-15  
-> 负责人：Mira Maintainers  
+> 状态：Accepted
+> 日期：2026-12-15
+> 负责人：Mira Maintainers
 > 工作项：[M40](../plans/m40-unified-tool-access.md)
 
 [DEC-290](DEC-290-unified-agent-host.md) 的统一入口自行装配内建能力。宿主需要提供平台实现和当前授权，
@@ -16,3 +16,7 @@
 首批接入 HostProvided。后续 MCP 使用 [DEC-039](DEC-039-mcp-tool-module-admission.md) 的进程外身份和调度器，
 通用传输放在 Mira Adapter，宿主仍掌握凭据和进程许可。禁止通过原生回调伪装出已准入的 MCP 身份。
 跨任务发现、工具经验和 Workflow 引用均以当前可用性及授权为准。按 M40 逐项验证。
+
+## 复用已有 MCP 传输
+
+M40-06 先允许宿主提供已建立的 MCP 会话和清单。准入复用 M7 的进程外签名验证。任务视图将原始提案交给 `McpToolDispatcher`，保留操作身份和系统错误。断开或清单变化时，宿主永久撤销该会话的授权，新连接重新准入。外部 owner 保持传输和 Executor 存活至调用收拢。随 Mira 交付的客户端适配器、服务配置和真实传输联验另行实现。
