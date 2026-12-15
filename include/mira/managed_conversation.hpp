@@ -12,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 namespace kairo {
@@ -124,7 +125,12 @@ struct ManagedCommitmentBinding final {
 // External modules extend ordinary turns only. The authenticated route is
 // supplied by Mira. Null arguments query visibility, otherwise check the call.
 struct ManagedToolBinding final {
-    std::shared_ptr<const ToolCatalog> catalog;
+    // Factories run on the turn worker after deduplication. Assemble only, without
+    // platform actions. Capture task state by value in the returned handlers.
+    using Catalog = std::shared_ptr<const ToolCatalog>;
+    using Factory =
+        std::function<Result<Catalog>(const ConversationRoute &, const OperationContext &)>;
+    std::variant<Catalog, Factory> catalog;
     std::function<bool(const ConversationRoute &, std::string_view, const ModuleToolSpec &,
                        const JsonValue *)>
         authorize;
@@ -180,7 +186,7 @@ class ManagedConversation final {
     struct OwnedServices;
     [[nodiscard]] Result<void> close_owned_services();
     [[nodiscard]] Result<std::shared_ptr<BuiltinToolRegistry>>
-    turn_tools(const ConversationRoute &route) const;
+    turn_tools(const ConversationRoute &route, const OperationContext &context) const;
     struct Turn;
     [[nodiscard]] bool authorized(const ConversationRoute &) const noexcept;
     [[nodiscard]] SqliteGoalStore *commitment_records(const ConversationRoute &,

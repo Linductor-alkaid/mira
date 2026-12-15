@@ -588,7 +588,7 @@ Result<std::string> ManagedConversation::run_turn(const ConversationRoute &route
                                     static_cast<bool>(owned_));
                             }
                             std::optional<SocialTurn> social;
-                            auto view = turn_tools(route);
+                            auto view = turn_tools(route, context);
                             if (!view)
                                 return view.error();
                             auto registry = std::move(view).value();

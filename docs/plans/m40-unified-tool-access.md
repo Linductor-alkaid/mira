@@ -62,3 +62,8 @@ MCP 使用 Mira 内模拟传输验收。M40-04 的生产受管入口迁移和 M4
 2026-12-15，M40-05 全量验收。Mira `136d5b3` Linux Debug 构建后 `ctest --test-dir build/debug -j6 --output-on-failure` 243/243 通过。文档、架构、平台边界、SBOM 检查通过。
 Mirage `0968c39` 关闭依赖抓取并核验依赖锁，在隔离 HOME、XDG、Xvfb、Openbox 和 D-Bus 下 Linux Debug 140/140 通过。受管入口的 18 项检查覆盖 64、10、4 个工具槽位，每档重投后仅一次真实文件读取，观察和结果均回到会话。
 `tests/manual/unified_conversation_acceptance.py` 使用真实 Mirage 服务与回环模型，三种权限下均完整接收 19 页长文，重启恢复、只读访问和拒绝写入通过。生产 ModelLayer 仍使用逐轮执行视图，Mirage 维护者在 M15-29 接线后补验桌面动作、观察与验证，Windows 和 native frontend 待对应环境补跑。MCP 仍由 Mira Maintainers 在 M40-06 接入真实传输后补验。
+
+2026-12-15，M40-04 第二批，Mirage `ef4b3c7` 对接 Mira `136d5b3`，窗口、应用、视觉、OCR、受控输入和验证随基础工具一次准入。
+只读视图拒绝带 `interaction` 的截图请求，未进入平台授权。Linux Debug 私有桌面 140/140 通过。真实服务和托盘配回环模型，三档权限、19 页长文、重启恢复、X11 客户端激活和动作回执与焦点复核通过。
+
+2026-12-15，M40-04c，Linux Debug `mira_managed_tools_test` 与 `mira_managed_conversation_test` 2/2 通过。覆盖共享目录、按任务工厂、当轮状态释放、重投去重、路由撤权、工厂异常、空结果和保留名冲突。桌面跨轮观察待 Mirage M15-29c 联验。

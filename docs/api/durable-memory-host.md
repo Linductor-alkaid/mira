@@ -1755,3 +1755,19 @@ return mira::ManagedConversation::open(std::move(config), std::move(channel));
 
 [已有 MCP 会话](model-agent-loop.md#接入已有-mcp-会话)作为 `ToolCatalog::create` 的第三个参数，与原生模块共享
 `ManagedToolBinding` 和按路线授权的回调。停止连接时明确请求撤销，保持传输对象存活至 Executor 完成关闭。
+
+需要隔离每次桌面观察或验证回执时，使用同一绑定的 `Factory`。下面的 `desktop_module` 由平台适配器提供，
+其处理函数按值持有任务身份和本轮资源。`route`、`context` 的引用仅在工厂同步调用期间有效。
+
+```cpp
+mira::ManagedToolBinding::Factory make_catalog =
+    [trust] (const mira::ConversationRoute &route, const mira::OperationContext &context) {
+        auto module = desktop_module(route, context.task, context.session, context.task_epoch);
+        return mira::ToolCatalog::create(trust, {std::move(module)});
+    };
+config.tools = mira::ManagedToolBinding{std::move(make_catalog), authorize_tool};
+```
+
+工厂在任务工作单元内执行，每个新普通回合调用一次，无需宿主分派线程。只执行有界装配，不在工厂中调用平台动作。
+已处理消息的重投不创建目录。`open` 检查工厂非空，返回目录时校验保留名并再次检查任务有效性。空指针和异常均使该轮失败。
+新目录不共享操作记录或并发配额。需要跨任务限流或使用同一 MCP 连接时使用共享目录。

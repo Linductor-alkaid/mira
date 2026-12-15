@@ -19,6 +19,7 @@ struct Trial {
     int calls = 0;
     int rounds = 0;
     int checked_results = 0;
+    bool native_only = false;
 };
 
 class Provider final : public IModelProvider {
@@ -34,7 +35,7 @@ class Provider final : public IModelProvider {
             std::ranges::find(request.tools, "decide_follow_up", &ExposedToolSpec::wire_name);
         const auto remote =
             std::ranges::find(request.tools, "remote_read", &ExposedToolSpec::wire_name);
-        if (remote == request.tools.end())
+        if ((remote == request.tools.end()) != trial_.native_only)
             throw std::runtime_error("missing MCP tool");
         if (decide == request.tools.end())
             throw std::runtime_error("missing managed tool");
@@ -133,7 +134,8 @@ int main() {
     trust.verifier = &signer;
     config.tools->catalog =
         ToolCatalog::create(trust, {native_module(read)}, {server.source(executor)}).value();
-    std::weak_ptr<const ToolCatalog> lifetime = config.tools->catalog;
+    std::weak_ptr<const ToolCatalog> lifetime =
+        std::get<ManagedToolBinding::Catalog>(config.tools->catalog);
     auto opened = ManagedConversation::open(config, channel);
     MIRA_CHECK(opened);
     auto &conversation = *opened.value();
@@ -149,6 +151,64 @@ int main() {
     MIRA_CHECK(receive() && server.calls == 1 && trial.rounds == 6 && trial.checked_results == 3);
     MIRA_CHECK(receive().value().duplicate && server.calls == 1);
     MIRA_CHECK(deliveries == 3 && conversation.close() && lifetime.expired());
+    // A fresh turn owns its observation state. Redelivery cannot rebuild it.
+    trial.native_only = true;
+    trial.rounds = trial.checked_results = trial.calls = 0;
+    trial.granted = true;
+    std::atomic_bool route_allowed{true};
+    channel.authorize = [&](const auto &) { return route_allowed.load(); };
+    config.tools =
+        ManagedToolBinding{ManagedToolBinding::Factory{}, [](const auto &...) { return true; }};
+    MIRA_CHECK(!ManagedConversation::open(config, channel));
+    std::weak_ptr<TaskId> observed;
+    std::vector<TaskId> owners;
+    config.tools->authorize = [&](const auto &...) { return trial.granted.load(); };
+    config.tools->catalog =
+        [&](const ConversationRoute &who,
+            const OperationContext &ctx) -> Result<ManagedToolBinding::Catalog> {
+        if (who.principal.user_id != route.principal.user_id || ctx.session != config.session ||
+            ctx.task.is_nil() || !observed.expired())
+            throw std::runtime_error("invalid task identity or stale owner");
+        owners.push_back(ctx.task);
+        if (owners.size() == 3)
+            return ToolCatalog::create(native_trust(), {native_module(read, "deliver_follow_up")});
+        if (owners.size() == 4)
+            return ManagedToolBinding::Catalog{};
+        if (owners.size() == 5)
+            throw std::runtime_error("private factory failure");
+        if (owners.size() == 6)
+            route_allowed = false;
+        auto task = std::make_shared<TaskId>(ctx.task);
+        observed = task;
+        auto handler = [&, task,
+                        epoch = ctx.task_epoch](const JsonValue &args,
+                                                const OperationContext &call) -> Result<JsonValue> {
+            if (call.task != *task || call.task_epoch != epoch || call.session != config.session)
+                throw std::runtime_error("foreign tool caller");
+            return read(args, call);
+        };
+        return ToolCatalog::create(native_trust(), {native_module(std::move(handler))});
+    };
+    auto scoped = ManagedConversation::open(config, channel);
+    MIRA_CHECK(scoped && owners.empty());
+    const auto send = [&](const char *id) {
+        message.input_id = id;
+        return scoped.value()->receive(message, make_control_context());
+    };
+    MIRA_CHECK(send("four") && trial.calls == 1 && observed.expired());
+    MIRA_CHECK(send("four").value().duplicate && owners.size() == 1);
+    MIRA_CHECK(send("five") && trial.checked_results == 2 && observed.expired());
+    MIRA_CHECK(owners.size() == 2 && owners.front() != owners.back());
+    const auto collision = send("six");
+    MIRA_CHECK(!collision && collision.error().code == ErrorCode::AlreadyExists);
+    const auto missing = send("seven");
+    MIRA_CHECK(!missing && missing.error().code == ErrorCode::InvalidArgument);
+    const auto thrown = send("eight");
+    MIRA_CHECK(!thrown && thrown.error().safe_message == "task tool factory failed");
+    const auto revoked = send("nine");
+    MIRA_CHECK(!revoked && owners.size() == 6 && observed.expired());
+    MIRA_CHECK(trial.rounds == 4 && trial.calls == 1 && deliveries == 5);
+    MIRA_CHECK(scoped.value()->close());
     (void)executor.shutdown(true);
     return 0;
 }

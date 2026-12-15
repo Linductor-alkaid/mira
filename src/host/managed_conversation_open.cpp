@@ -16,12 +16,26 @@ namespace mira {
 namespace {
 using namespace std::chrono_literals;
 
-Error startup_error(ErrorCode code, const char *message) {
+Error binding_error(ErrorCode code, const char *message) {
     return {.code = code,
             .domain = "mira.managed-conversation",
             .safe_message = message,
             .diagnostic_artifact = {},
             .operation_id = {}};
+}
+
+Result<void> validate_catalog(const ManagedToolBinding::Catalog &catalog) {
+    if (!catalog)
+        return binding_error(ErrorCode::InvalidArgument, "missing tool catalog");
+    // Reserve conditional and follow-up names even on turns where absent.
+    for (const auto *name :
+         {"decide_follow_up", "deliver_follow_up", "retain_preference", "retain_social_preference",
+          "recall_social_preference", "retain_social_relationship", "recall_social_relationship",
+          "recall_social_neighbors", "recall_shared_mentors", "memory_propose_preference"}) {
+        if (catalog->contains(name))
+            return binding_error(ErrorCode::AlreadyExists, "external tool shadows a managed tool");
+    }
+    return {};
 }
 
 bool same_route(const ConversationRoute &candidate, const ConversationRoute &bound) {
@@ -57,10 +71,39 @@ struct ManagedConversation::OwnedServices final : host_detail::DurableServices {
 };
 
 Result<std::shared_ptr<BuiltinToolRegistry>>
-ManagedConversation::turn_tools(const ConversationRoute &route) const {
+ManagedConversation::turn_tools(const ConversationRoute &route,
+                                const OperationContext &context) const {
     if (!owned_ || !owned_->tools)
         return std::make_shared<BuiltinToolRegistry>();
-    return owned_->tools->catalog->view(
+    const auto &source = owned_->tools->catalog;
+    ManagedToolBinding::Catalog catalog;
+    if (auto *shared = std::get_if<ManagedToolBinding::Catalog>(&source)) {
+        catalog = *shared;
+    } else {
+        // The turn probe also checks live route authorization and task/session epochs.
+        const auto admitted = [&]() -> Result<void> {
+            if (context.cancelled_or_expired(Timestamp::now()))
+                return binding_error(context.cancelled() ? ErrorCode::Cancelled
+                                                         : ErrorCode::DeadlineExceeded,
+                                     "task tool admission interrupted");
+            return {};
+        };
+        if (auto ready = admitted(); !ready)
+            return ready.error();
+        try {
+            auto made = std::get<ManagedToolBinding::Factory>(source)(route, context);
+            if (!made)
+                return made.error();
+            catalog = std::move(made).value();
+        } catch (...) {
+            return binding_error(ErrorCode::Internal, "task tool factory failed");
+        }
+        if (auto ready = admitted(); !ready)
+            return ready.error();
+        if (auto valid = validate_catalog(catalog); !valid)
+            return valid.error();
+    }
+    return catalog->view(
         owned_->environment->capabilities(),
         [this, route](std::string_view module, const ModuleToolSpec &tool, const JsonValue *args) {
             return authorized(route) && owned_->tools->authorize(route, module, tool, args);
@@ -78,7 +121,7 @@ Result<void> DurableServices::initialize(kairo::Executor &executor,
     if (!recovered)
         return recovered.error();
     if (recovered.value().status != RecoveryStatus::Clean)
-        return startup_error(ErrorCode::DataLoss, "event store recovery requires attention");
+        return binding_error(ErrorCode::DataLoss, "event store recovery requires attention");
     SqliteMemoryStoreOptions memory_options;
     memory_options.path = root / "memory.db";
     auto opened_memory = SqliteMemoryStore::open(executor, memory_options);
@@ -133,7 +176,7 @@ Result<void> DurableServices::initialize(kairo::Executor &executor,
         if (!outcome)
             return outcome.error();
         if (outcome.value().status != SettlementStatus::Applied)
-            return outcome.value().error.value_or(startup_error(
+            return outcome.value().error.value_or(binding_error(
                 ErrorCode::Unavailable, "runtime did not open the conversation session"));
         coordinator->set_new_task_session_provider(
             [session](const PrincipalContext &) { return std::optional{session}; });
@@ -162,7 +205,7 @@ Result<void> DurableServices::close() {
     if (service)
         capture(service->close());
     if (const auto shutdown = runtime.finish_shutdown(); !shutdown.clean)
-        capture(startup_error(ErrorCode::Unavailable, "managed runtime did not shut down cleanly"));
+        capture(binding_error(ErrorCode::Unavailable, "managed runtime did not shut down cleanly"));
     if (index)
         capture(index->close());
     if (checkpoints)
@@ -221,34 +264,30 @@ ManagedConversation::open(ManagedConversationConfig config, ConversationChannel 
         route.channel.empty() || route.channel.size() > 128 || route.destination.empty() ||
         route.destination.size() > 1024 || !dialog_social::valid_reporter(config.reporter) ||
         !config.environment || !config.create_model || !channel.authorize || !channel.send)
-        return startup_error(ErrorCode::InvalidArgument,
+        return binding_error(ErrorCode::InvalidArgument,
                              "invalid durable conversation configuration");
     if (!config.executor.get_completion_status().is_running)
-        return startup_error(ErrorCode::InvalidState, "conversation executor is not running");
+        return binding_error(ErrorCode::InvalidState, "conversation executor is not running");
     std::error_code directory_error;
     if (!std::filesystem::is_directory(config.data_directory, directory_error))
-        return startup_error(ErrorCode::InvalidArgument,
+        return binding_error(ErrorCode::InvalidArgument,
                              "durable conversation needs an existing private directory");
 
     if (config.tools) {
-        if (!config.tools->catalog || !config.tools->authorize)
-            return startup_error(ErrorCode::InvalidArgument, "incomplete external tool binding");
-        // Reserve conditional and follow-up names even on turns where absent.
-        for (const auto *name :
-             {"decide_follow_up", "deliver_follow_up", "retain_preference",
-              "retain_social_preference", "recall_social_preference", "retain_social_relationship",
-              "recall_social_relationship", "recall_social_neighbors", "recall_shared_mentors",
-              "memory_propose_preference"}) {
-            if (config.tools->catalog->contains(name))
-                return startup_error(ErrorCode::AlreadyExists,
-                                     "external tool shadows a managed tool");
-        }
+        const auto &source = config.tools->catalog;
+        if (!config.tools->authorize || source.valueless_by_exception())
+            return binding_error(ErrorCode::InvalidArgument, "incomplete external tool binding");
+        if (const auto *catalog = std::get_if<ManagedToolBinding::Catalog>(&source)) {
+            if (auto valid = validate_catalog(*catalog); !valid)
+                return valid.error();
+        } else if (!std::get<ManagedToolBinding::Factory>(source))
+            return binding_error(ErrorCode::InvalidArgument, "missing task tool factory");
     }
     auto provider = config.create_model();
     if (!provider)
         return provider.error();
     if (!provider.value())
-        return startup_error(ErrorCode::InvalidArgument, "conversation model provider is missing");
+        return binding_error(ErrorCode::InvalidArgument, "conversation model provider is missing");
     if (const auto valid = provider.value()->profile().validate(); !valid)
         return valid.error();
     const auto profile = provider.value()->profile().id;
@@ -257,7 +296,7 @@ ManagedConversation::open(ManagedConversationConfig config, ConversationChannel 
         return model.error();
     auto due_provider = std::move(model).value();
     if (!due_provider || due_provider == provider.value() || due_provider->profile().id != profile)
-        return startup_error(ErrorCode::InvalidArgument,
+        return binding_error(ErrorCode::InvalidArgument,
                              "dispatch needs an independent provider for the conversation profile");
     if (const auto valid = due_provider->profile().validate(); !valid)
         return valid.error();
@@ -302,13 +341,13 @@ ManagedConversation::open(ManagedConversationConfig config, ConversationChannel 
     conversation.value()->owned_ = std::move(state);
     return conversation;
 } catch (const kairo::CapacityExhaustedException &) {
-    return startup_error(ErrorCode::ResourceExhausted,
+    return binding_error(ErrorCode::ResourceExhausted,
                          "executor rejected conversation startup work");
 } catch (const kairo::ExecutorStopping &) {
-    return startup_error(ErrorCode::Unavailable,
+    return binding_error(ErrorCode::Unavailable,
                          "executor is stopping during conversation startup");
 } catch (...) {
-    return startup_error(ErrorCode::Unavailable, "durable conversation could not start");
+    return binding_error(ErrorCode::Unavailable, "durable conversation could not start");
 }
 
 } // namespace mira
