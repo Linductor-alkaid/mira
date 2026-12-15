@@ -1066,3 +1066,9 @@ echo
 
 `WorkflowRuntime::set_tool_registry` 接收同样的任务视图。Workflow 通过 v1.1 `toolref:名称` 直接解析工具，
 无需预先调用发现工具。授权变化时应保留实时检查。参见[暂停和恢复测试](../../tests/m40/workflow_catalog_test.cpp)。
+
+### 在 Workflow 恢复时更换工具
+
+`set_tool_registry` 可以换入等价的任务视图。运行在派发前复核步骤绑定的 ID、版本、规格摘要和副作用标记。撤权、移除视图或换版会触发步骤失败和已有恢复策略。需要使用同名新版本时重新创建运行，让定义的引用兼容性检查重新生效。中断的写操作仍须先检查结果。
+
+需要在交互式运行中改用其他工具时，按 [DEC-024](../decisions/DEC-024-conversation-patch-execution.md) 使用 `patch_run`，`StepArguments` 的 `Set` 值包含替代工具的裸名称和完整实参。工具必须存在于当前授权视图，写操作要求步骤已声明验证谓词。原步骤没有验证谓词时可以选择只读工具。参见[目录恢复测试](../../tests/m40/workflow_catalog_test.cpp)。

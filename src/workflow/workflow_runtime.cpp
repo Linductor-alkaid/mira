@@ -129,6 +129,41 @@ Error make_runtime_error(WorkflowRuntimeError code, const std::string &detail) {
     return error;
 }
 
+// A run keeps only the admitted identity, never a grant or a handler.
+struct StepToolBinding {
+    std::string name;
+    ToolId id;
+    SemanticVersion version;
+    Hash digest;
+    bool side_effects;
+    friend bool operator==(const StepToolBinding &, const StepToolBinding &) = default;
+};
+
+Result<ExposedToolSpec> resolve_step_tool(const std::shared_ptr<BuiltinToolRegistry> &tools,
+                                          const WorkflowStep &step, const std::string &name,
+                                          std::optional<StepToolBinding> &binding) {
+    if (!tools)
+        return workflow_error(ErrorCode::InvalidState,
+                              "a tool registry is required to run tool_call steps");
+    for (const auto &tool : tools->exposed_tools()) {
+        if (tool.wire_name != name)
+            continue;
+        if (tool.has_side_effects && !step.verification)
+            return make_runtime_error(
+                WorkflowRuntimeError::VerificationRequired,
+                "side-effecting tool_call steps must declare a verification predicate (W-02)");
+        StepToolBinding current{name, tool.tool_id, tool.version, tool.spec_digest,
+                                tool.has_side_effects};
+        if (binding && *binding != current)
+            return make_runtime_error(WorkflowRuntimeError::ToolBindingInvalid,
+                                      "step tool changed after admission");
+        if (!binding)
+            binding = std::move(current);
+        return tool;
+    }
+    return workflow_error(ErrorCode::NotFound, "step tool is not registered");
+}
+
 [[nodiscard]] std::string bounded_summary(std::string summary) {
     if (summary.size() > kWorkflowEventMaxSummaryBytes) {
         summary.resize(kWorkflowEventMaxSummaryBytes);
@@ -281,6 +316,8 @@ struct WorkflowRuntime::RunRecord final {
     // Resolved ToolCall arguments per step index (binding applied at
     // admission); other kinds keep the raw arguments.
     std::vector<JsonValue> resolved_arguments;
+    std::vector<std::optional<StepToolBinding>> tool_bindings;
+    bool last_tool_had_side_effects = false;
     // Effective state maintained by the patch plane (DEC-024 §3).
     JsonValue effective_parameters;
     std::vector<std::string> skipped_steps;
@@ -937,11 +974,7 @@ Result<WorkflowRunView> WorkflowRuntime::create_run_locked(const WorkflowDefinit
     // Admission-time checks that need the registry run against the current
     // exposure; dispatch re-resolves the tool identity (DEC-015 snapshot
     // rules) and fails closed if the registry changed in between.
-    std::shared_ptr<BuiltinToolRegistry> tools;
-    {
-        std::lock_guard lock(mutex_);
-        tools = tools_;
-    }
+    const auto tools = tool_snapshot();
 
     // TR2 (DEC-040 §18.2): the tool-compatibility admission gate. It engages
     // only for dispatching policies, and only when a reference manifest is
@@ -969,6 +1002,7 @@ Result<WorkflowRunView> WorkflowRuntime::create_run_locked(const WorkflowDefinit
     }
 
     std::vector<JsonValue> resolved_arguments(definition.steps.size());
+    std::vector<std::optional<StepToolBinding>> tool_bindings(definition.steps.size());
     JsonValue context(JsonValue::Object{});
     if (const auto *values = bindings.value().values.as_object()) {
         for (const auto &member : *values) {
@@ -1033,23 +1067,9 @@ Result<WorkflowRunView> WorkflowRuntime::create_run_locked(const WorkflowDefinit
             resolved_arguments[index] = std::move(resolved.value());
             continue;
         }
-        if (!tools) {
-            return workflow_error(ErrorCode::InvalidState,
-                                  "a tool registry is required to run tool_call steps");
-        }
-        const auto exposed = tools->exposed_tools();
-        const auto tool =
-            std::find_if(exposed.begin(), exposed.end(), [&](const ExposedToolSpec &entry) {
-                return entry.wire_name == wire_name;
-            });
-        if (tool == exposed.end()) {
-            return workflow_error(ErrorCode::NotFound, "step tool is not registered");
-        }
-        if (tool->has_side_effects && !step.verification.has_value()) {
-            return make_runtime_error(WorkflowRuntimeError::VerificationRequired,
-                                      "side-effecting tool_call steps must declare a "
-                                      "verification predicate (W-02)");
-        }
+        if (auto checked = resolve_step_tool(tools, step, wire_name, tool_bindings[index]);
+            !checked)
+            return checked.error();
         resolved_arguments[index] = std::move(resolved.value());
     }
 
@@ -1085,6 +1105,7 @@ Result<WorkflowRunView> WorkflowRuntime::create_run_locked(const WorkflowDefinit
     record->definition = definition;
     record->bindings = bindings.value();
     record->resolved_arguments = std::move(resolved_arguments);
+    record->tool_bindings = std::move(tool_bindings);
     record->predicate_context = std::move(context);
     record->effective_parameters = record->bindings.values;
     record->task = submission.value().id;
@@ -1651,6 +1672,7 @@ WorkflowRunResult WorkflowRuntime::drive(RunRecord &run, const OperationContext 
 
         const std::size_t index = run.cursor;
         const WorkflowStep &step = run.definition.steps[index];
+        run.last_tool_had_side_effects = false;
 
         // Patch-plane skip (DEC-024 §3): skipped steps settle without
         // dispatch and the cursor advances.
@@ -1908,7 +1930,7 @@ bool WorkflowRuntime::handle_step_failure(RunRecord &run, const WorkflowStep &st
             ++run.retries[index];
             // A side effect may have happened before the failure: re-observe
             // before any redispatch (RULE-05; blind retries forbidden).
-            if (step.kind == WorkflowStepKind::ToolCall && step_tool_has_side_effects(run, index)) {
+            if (step.kind == WorkflowStepKind::ToolCall && run.last_tool_had_side_effects) {
                 OperationContext context;
                 context.session = session_;
                 context.task = run.task;
@@ -2057,26 +2079,15 @@ std::optional<Error> WorkflowRuntime::escalate_waiting_user(RunRecord &run,
     return std::nullopt;
 }
 
-bool WorkflowRuntime::step_tool_has_side_effects(const RunRecord &run, std::size_t index) const {
-    if (!tools_) {
-        return false;
-    }
-    const auto &arguments = run.resolved_arguments[index];
-    const auto *tool_member = arguments.find("tool");
-    if (tool_member == nullptr || !tool_member->is_string()) {
-        return false;
-    }
-    const auto exposed = tools_->exposed_tools();
-    const auto tool =
-        std::find_if(exposed.begin(), exposed.end(), [&](const ExposedToolSpec &entry) {
-            return entry.wire_name == *tool_member->as_string();
-        });
-    return tool != exposed.end() && tool->has_side_effects;
+std::shared_ptr<BuiltinToolRegistry> WorkflowRuntime::tool_snapshot() const {
+    std::lock_guard lock(mutex_);
+    return tools_;
 }
 
 Result<ToolExecutionRecord> WorkflowRuntime::dispatch_tool_invocation(
-    RunRecord &run, const ExposedToolSpec &tool, const JsonValue &input, const std::string &call_id,
-    const OperationContext &parent, const DriveFlags &flags, bool &cancelled,
+    RunRecord &run, const std::shared_ptr<BuiltinToolRegistry> &tools, const ExposedToolSpec &tool,
+    const JsonValue &input, const std::string &call_id, const OperationContext &parent,
+    const DriveFlags &flags, bool &cancelled,
     std::function<Result<void>(const OperationContext &)> preflight) {
     ToolProposal proposal;
     proposal.provider_call_id = ProviderToolCallId{call_id};
@@ -2097,7 +2108,6 @@ Result<ToolExecutionRecord> WorkflowRuntime::dispatch_tool_invocation(
         return flags.withdrawn.load(std::memory_order_relaxed) || (probe && probe());
     };
 
-    auto tools = tools_;
     std::future<Result<ToolExecutionRecord>> future;
     try {
         future = executor_.submit_auto(
@@ -2156,19 +2166,17 @@ Result<void> WorkflowRuntime::dispatch_step(RunRecord &run, const WorkflowStep &
     }
     const std::string wire_name = *resolved.find("tool")->as_string();
 
-    const auto exposed = tools_->exposed_tools();
-    const auto tool =
-        std::find_if(exposed.begin(), exposed.end(),
-                     [&](const ExposedToolSpec &entry) { return entry.wire_name == wire_name; });
-    if (tool == exposed.end()) {
-        return workflow_error(ErrorCode::NotFound, "step tool is not registered");
-    }
+    const auto tools = tool_snapshot();
+    const auto selected = resolve_step_tool(tools, step, wire_name, run.tool_bindings[index]);
+    if (!selected)
+        return selected.error();
+    const auto &tool = selected.value();
 
     const std::string call_id = "workflow:" + run.view.run_id.to_string() + ":" +
                                 step.id.to_string() + ":" + std::to_string(run.attempts[index]);
     OperationContext context = parent;
     context.step = step.id;
-    if (tool->has_side_effects) {
+    if (tool.has_side_effects) {
         if (!environment_)
             return workflow_error(ErrorCode::Unavailable, "verification environment unavailable");
         const auto visual = visual_available(environment_);
@@ -2178,8 +2186,9 @@ Result<void> WorkflowRuntime::dispatch_step(RunRecord &run, const WorkflowStep &
             return workflow_error(ErrorCode::Unavailable, "visual verification source lost");
         run.visual_required = visual.value();
     }
+    run.last_tool_had_side_effects = tool.has_side_effects;
     auto execution =
-        dispatch_tool_invocation(run, *tool, input, call_id, context, flags, cancelled);
+        dispatch_tool_invocation(run, tools, tool, input, call_id, context, flags, cancelled);
     if (cancelled) {
         return Result<void>{};
     }
@@ -2196,7 +2205,7 @@ Result<void> WorkflowRuntime::dispatch_step(RunRecord &run, const WorkflowStep &
         record.verification = "none";
         return Result<void>{};
     }
-    if (tool->has_side_effects) {
+    if (tool.has_side_effects) {
         // W-02: verify against a fresh observation after every side effect.
         if (!observe_for_verification(run, step, context).has_value()) {
             return make_runtime_error(WorkflowRuntimeError::VerifyFailed,
@@ -2560,11 +2569,12 @@ WorkflowRuntime::execute_navigate_step(RunRecord &run, const WorkflowStep &step,
     // 4. Per-edge execution: dispatch the action through the tool registry
     //    channel, then one arrival read (W-02). No blind redispatch
     //    (RULE-05); recovery hooks apply at the step level.
-    if (!tools_) {
+    const auto tools = tool_snapshot();
+    if (!tools) {
         return workflow_error(ErrorCode::InvalidState,
                               "a tool registry is required to dispatch navigation edges");
     }
-    const auto exposed = tools_->exposed_tools();
+    const auto exposed = tools->exposed_tools();
     const std::string attempt_tag = std::to_string(run.attempts[index]);
     JsonValue last_edge_result;
     for (const auto &edge_id : plan.value().transition_ids) {
@@ -2622,7 +2632,7 @@ WorkflowRuntime::execute_navigate_step(RunRecord &run, const WorkflowStep &step,
         call_id += edge_id;
         bool admitted = false;
         auto execution = dispatch_tool_invocation(
-            run, *tool, input, call_id, navigation, flags, cancelled,
+            run, tools, *tool, input, call_id, navigation, flags, cancelled,
             [this, revision, world, memory_valid_until, world_epoch,
              &admitted](const OperationContext &context) -> Result<void> {
                 if (auto checked =
@@ -2981,9 +2991,8 @@ Result<void> WorkflowRuntime::resolve_interrupted_step(RunRecord &run) {
         run.interrupted = false;
         return Result<void>{};
     }
-    const bool dispatches = workflow_policy_dispatches_side_effects(run.view.policy);
-    if (!dispatches || step.kind != WorkflowStepKind::ToolCall ||
-        !step_tool_has_side_effects(run, index)) {
+    // A policy change or registry removal cannot erase an in-flight side effect.
+    if (step.kind != WorkflowStepKind::ToolCall || !run.last_tool_had_side_effects) {
         // Nothing was dispatched (DryRun) or the tool is side-effect free:
         // re-executing the step is safe.
         run.interrupted = false;
@@ -3297,6 +3306,7 @@ std::optional<Error> WorkflowRuntime::apply_patch(RunRecord &run, const Workflow
     std::map<std::string, JsonValue> new_overrides;
     WorkflowParameterBindings new_bindings;
     std::vector<JsonValue> new_resolved;
+    std::vector<std::optional<StepToolBinding>> new_tools;
     {
         std::lock_guard lock(mutex_);
         if (is_terminal(run.view.state)) {
@@ -3311,6 +3321,7 @@ std::optional<Error> WorkflowRuntime::apply_patch(RunRecord &run, const Workflow
         new_overrides = run.argument_overrides;
         new_bindings = run.bindings;
         new_resolved = run.resolved_arguments;
+        new_tools = run.tool_bindings;
     }
 
     const auto step_of = [&](const std::string &path) -> const WorkflowStep * {
@@ -3321,28 +3332,34 @@ std::optional<Error> WorkflowRuntime::apply_patch(RunRecord &run, const Workflow
         }
         return nullptr;
     };
-    // Shape and registry validation shared by override sets and re-resolution.
-    const auto check_tool_arguments = [&](const JsonValue &arguments) -> std::optional<Error> {
-        const auto *tool_member = arguments.find("tool");
-        if (!arguments.is_object() || tool_member == nullptr || !tool_member->is_string() ||
-            tool_member->as_string()->empty()) {
+    // Validate the final, resolved arguments after applying the entire patch.
+    const auto check_tool_arguments = [&](std::size_t index,
+                                          JsonValue &arguments) -> std::optional<Error> {
+        // Explicit overrides name a bare tool. Only the original definition's
+        // references went through the compatibility gate at admission.
+        const auto *target = arguments.find("tool");
+        if (target && target->is_string() &&
+            target->as_string()->starts_with(kToolReferenceScheme) &&
+            new_overrides.contains(run.definition.steps[index].id.to_string()))
             return make_runtime_error(WorkflowRuntimeError::ToolBindingInvalid,
-                                      "patched tool_call arguments must be an object naming the "
-                                      "target tool in the reserved \"tool\" member");
-        }
+                                      "a tool override requires a bare wire name");
+        auto reference = resolve_tool_reference_member(run.definition, arguments);
+        if (!reference)
+            return reference.error();
+        if (reference.value())
+            arguments.set("tool", JsonValue{*reference.value()});
+        const auto *member = arguments.find("tool");
+        if (!member || !member->is_string() || member->as_string()->empty())
+            return make_runtime_error(WorkflowRuntimeError::ToolBindingInvalid,
+                                      "patched tool_call arguments must name a tool");
+        const auto &name = *member->as_string();
+        auto &binding = new_tools[index];
+        if (binding && binding->name != name)
+            binding.reset();
         if (workflow_policy_dispatches_side_effects(new_policy)) {
-            if (!tools) {
-                return workflow_error(ErrorCode::InvalidState,
-                                      "a tool registry is required to run tool_call steps");
-            }
-            const auto exposed = tools->exposed_tools();
-            const auto tool =
-                std::find_if(exposed.begin(), exposed.end(), [&](const ExposedToolSpec &entry) {
-                    return entry.wire_name == *tool_member->as_string();
-                });
-            if (tool == exposed.end()) {
-                return workflow_error(ErrorCode::NotFound, "step tool is not registered");
-            }
+            auto checked = resolve_step_tool(tools, run.definition.steps[index], name, binding);
+            if (!checked)
+                return checked.error();
         }
         return std::nullopt;
     };
@@ -3404,6 +3421,7 @@ std::optional<Error> WorkflowRuntime::apply_patch(RunRecord &run, const Workflow
         }
     }
 
+    std::vector<bool> changed_tools(run.definition.steps.size());
     // Parameter mutations first, then one rebinding pass (DEC-024 §3).
     bool parameters_changed = false;
     for (const auto &entry : entries) {
@@ -3466,9 +3484,7 @@ std::optional<Error> WorkflowRuntime::apply_patch(RunRecord &run, const Workflow
             if (!resolved.has_value()) {
                 return reject("resolve-failed", resolved.error());
             }
-            if (auto shape = check_tool_arguments(resolved.value()); shape.has_value()) {
-                return reject("tool-binding-invalid", shape.value());
-            }
+            changed_tools[index] = true;
             new_resolved[index] = std::move(resolved.value());
         }
     }
@@ -3497,9 +3513,7 @@ std::optional<Error> WorkflowRuntime::apply_patch(RunRecord &run, const Workflow
                 if (!resolved.has_value()) {
                     return reject("resolve-failed", resolved.error());
                 }
-                if (auto shape = check_tool_arguments(resolved.value()); shape.has_value()) {
-                    return reject("tool-binding-invalid", shape.value());
-                }
+                changed_tools[index] = true;
                 new_resolved[index] = std::move(resolved.value());
             } else if (step->kind == WorkflowStepKind::Navigate) {
                 // Stage E: fall back to the creation-resolved arguments.
@@ -3533,9 +3547,7 @@ std::optional<Error> WorkflowRuntime::apply_patch(RunRecord &run, const Workflow
                 }
             }
             if (step->kind == WorkflowStepKind::ToolCall) {
-                if (auto shape = check_tool_arguments(entry.value); shape.has_value()) {
-                    return reject("tool-binding-invalid", shape.value());
-                }
+                changed_tools[index] = true;
             }
             auto resolved = resolve_step_arguments(new_bindings, entry.value);
             if (!resolved.has_value()) {
@@ -3558,6 +3570,16 @@ std::optional<Error> WorkflowRuntime::apply_patch(RunRecord &run, const Workflow
         }
     }
 
+    const bool enabling = !workflow_policy_dispatches_side_effects(previous_policy) &&
+                          workflow_policy_dispatches_side_effects(new_policy);
+    for (std::size_t i = 0; i < new_resolved.size(); ++i) {
+        if (run.definition.steps[i].kind != WorkflowStepKind::ToolCall ||
+            (!enabling && !changed_tools[i]))
+            continue;
+        if (auto failure = check_tool_arguments(i, new_resolved[i]))
+            return reject("tool-binding-invalid", *failure);
+    }
+
     {
         std::lock_guard lock(mutex_);
         if (run.applied_patches.size() >= config_.max_applied_patches_per_run) {
@@ -3578,6 +3600,7 @@ std::optional<Error> WorkflowRuntime::apply_patch(RunRecord &run, const Workflow
         run.argument_overrides = std::move(new_overrides);
         run.bindings = std::move(new_bindings);
         run.resolved_arguments = std::move(new_resolved);
+        run.tool_bindings = std::move(new_tools);
         run.view.policy = new_policy;
         if (parameters_changed) {
             JsonValue refreshed(JsonValue::Object{});

@@ -796,7 +796,7 @@ class WorkflowRuntime final {
                                                               const std::string &reason);
     [[nodiscard]] std::optional<Error> escalate_waiting_user(RunRecord &run,
                                                              WorkflowDecisionRequest decision);
-    [[nodiscard]] bool step_tool_has_side_effects(const RunRecord &run, std::size_t index) const;
+    [[nodiscard]] std::shared_ptr<BuiltinToolRegistry> tool_snapshot() const;
     [[nodiscard]] Result<void> dispatch_step(RunRecord &run, const WorkflowStep &step,
                                              std::size_t index, const OperationContext &parent,
                                              const DriveFlags &flags, WorkflowStepRecord &record,
@@ -805,7 +805,8 @@ class WorkflowRuntime final {
     // edge actions (stage E): bounded submit_auto dispatch with the common
     // cancellation probe, deadline and error mapping.
     [[nodiscard]] Result<ToolExecutionRecord>
-    dispatch_tool_invocation(RunRecord &run, const ExposedToolSpec &tool, const JsonValue &input,
+    dispatch_tool_invocation(RunRecord &run, const std::shared_ptr<BuiltinToolRegistry> &tools,
+                             const ExposedToolSpec &tool, const JsonValue &input,
                              const std::string &call_id, const OperationContext &parent,
                              const DriveFlags &flags, bool &cancelled,
                              std::function<Result<void>(const OperationContext &)> preflight = {});
