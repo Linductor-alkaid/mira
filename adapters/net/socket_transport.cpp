@@ -527,10 +527,7 @@ Result<HttpResponseInfo> SocketHttpTransport::execute(const HttpRequest &request
                                                       const OperationContext &context,
                                                       const HttpChunkCallback &on_chunk,
                                                       TransportTrace &trace) {
-    if (context.cancelled()) {
-        return transport_error(ModelDomainCode::ModelCancelled,
-                               "exchange was cancelled before admission", false);
-    }
+    const bool cancelled_before_admission = context.cancelled();
     auto job = std::make_shared<Job>();
     job->request = request;
     job->limits = limits;
@@ -549,6 +546,10 @@ Result<HttpResponseInfo> SocketHttpTransport::execute(const HttpRequest &request
         if (queue_.size() >= config_.max_queued_exchanges) {
             return transport_error(ModelDomainCode::ModelResourceExhausted,
                                    "transport queue is full", true);
+        }
+        if (cancelled_before_admission) {
+            return transport_error(ModelDomainCode::ModelCancelled,
+                                   "exchange was cancelled before admission", false);
         }
         queue_.push_back(job);
     }

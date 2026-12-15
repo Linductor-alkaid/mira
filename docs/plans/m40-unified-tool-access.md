@@ -77,3 +77,5 @@ Mirage 私有桌面 Linux Debug 140/140，真实服务三档权限 19 页长文�
 2026-12-15，M40-06b 队列取消。单个 kairo I/O worker 占用期间，排队中的取消与超时请求均可在派发前退出，队列为空且未写出。worker 取出任务和 TLS 写入前也检查取消及期限。Linux Debug `mira_m3_transport_test` 通过。
 
 2026-12-15，M40-06b。Linux Debug `ctest --test-dir build/debug -R 'mira_(mcp_http_process|mcp_catalog|managed_tools|m7_tool_module_mcp)_test'` 4/4 通过。独立 Python 回环服务确认初始化、两页发现、重新验签、按实参授权、JSON 和有限 SSE、敏感元数据过滤、两类远端错误、取消与超时、会话删除及无状态连接。断线、404、ID 错配、清单变化撤销旧视图，同端点重连分配新 ID，之前的工具请求只发送一次。另覆盖重定向拒绝、异常注解、重复游标、版本和令牌错误。使用模拟签名验证器，未验证生产凭据、真实第三方服务或跨平台互通。Mira Maintainers 在部署配置及目标环境到位后补验。独立 GET 订阅、续传和 stdio 未实现，M40-06 保持开放。
+
+2026-12-15，首轮全量 243/244，`mira_m3_connection_policy_test` 检出同时关闭和取消时错误优先级倒置。保留锁外探针，锁内按停机、队列容量、取消顺序拒绝。未修改原断言，连接策略及 MCP 进程测试复跑 2/2 通过。
