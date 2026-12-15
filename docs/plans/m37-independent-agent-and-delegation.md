@@ -320,3 +320,7 @@ Mirage Linux Release 149/149 通过，含私有 Xvfb。`tests/manual/unified_con
   `ctest --test-dir build/debug -R 'managed_conversation|mira_memory_chat_process'` 3/3。
   扩展进程断言后重跑 `mira_memory_chat_process_test` 通过。拒绝、反提案未创建义务，重投一次的
   即时跟进仅执行一次，由决定关联已履约 Goal 和实际派发的 Runtime Task。普通工作的接纳仍待接线。
+- M37-08，Linux Debug，`ctest --test-dir build/debug -R 'managed_conversation|mira_m30_goal_commitment_consumer'` 3/3。
+  在送达后注入决定写入失败，移除故障并重启，同一交付 ID 仍提示待对账。成功结算后重启无误报。
+  两条路径均无新模型调用、回复或重复义务。覆盖拒绝读取和跨主体查询。此步只识别缺失回执，
+  未完成决定的授权补救和渠道侧不确定送达仍由 Mira Maintainers 在接入恢复流程后验证。

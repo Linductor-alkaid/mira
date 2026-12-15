@@ -80,6 +80,11 @@ struct DelegationReceipt final {
 [[nodiscard]] Result<DelegationSnapshot> delegation_snapshot(SqliteGoalStore &, Id128 agent,
                                                              GoalOwner);
 
+// Read-only reconciliation of an already delivered reply. This neither authorizes
+// later execution nor reveals another owner's decision or the agent's revision.
+[[nodiscard]] Result<bool> has_delegation_decision(SqliteGoalStore &, Id128 agent, GoalOwner,
+                                                   OperationId);
+
 // Only settle after confirmed delivery. Bind operation.operation to the durable
 // inbound receipt. The source authorizer must check the current channel grant.
 [[nodiscard]] Result<DelegationReceipt>

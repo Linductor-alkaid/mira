@@ -261,8 +261,8 @@ Result<void> ManagedConversation::start_commitments(ManagedCommitmentBinding bin
 }
 
 SqliteGoalStore *ManagedConversation::commitment_records(const ConversationRoute &route,
-                                                         SessionId session) const {
-    if (!commitments_ || commitments_->session != session)
+                                                         std::optional<SessionId> session) const {
+    if (!commitments_ || (session && commitments_->session != *session))
         return nullptr;
     const auto &bound = commitments_->route;
     if (route.channel != bound.channel || route.destination != bound.destination ||

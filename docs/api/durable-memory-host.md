@@ -193,6 +193,9 @@ build/debug/mira_memory_chat "$PWD/memory-chat-data" --forget-session-memory SES
 `counter`，`quote` 必须在交付的完整终答中唯一出现。接受时 `after_seconds` 为首次等待秒数，
 从终答事件计时，`interval_seconds` 为零表示一次性，正数表示固定周期。拒绝或提出其他条件时
 两个时间均填零，不创建任务。送达后 Mira 校验来源和状态，`commitment-record` 报告决定或错误。
+对带决定的已送达消息，重投会通过 `has_delegation_decision(store, agent, owner, operation)` 核对
+原决定（需要 `ReadDelegationState`）。缺少决定或无法核对时，`needs_reconciliation` 仍为真。
+终端输出 `reconcile` 和交付 ID。该查询不执行补发或代为接纳。
 见 [DEC-292](../decisions/DEC-292-versioned-delegation.md)。
 
 在同一私有目录重启并使用 `--new-session`，待处理的一次性承诺和活跃重复计划可作为低优先级上下文

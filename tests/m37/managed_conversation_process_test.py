@@ -23,6 +23,16 @@ def main(binary):
         requests.append(json.loads(body))
         reading = not requests[-1].get("tools")
         clipped = reading and b"CLIP_READING" in body
+        latest = requests[-1]["messages"][-1]
+        message = {"role": "assistant", "content": "reading notes" if reading else "fixture answer"}
+        finish = "length" if clipped else "stop"
+        if latest["role"] == "user" and "follow up later" in latest["content"]:
+            arguments = dict(choice="accept", quote="fixture answer", after_seconds=3600, interval_seconds=0)
+            message = {"role": "assistant", "content": None, "tool_calls": [{
+                "id": "call-1", "type": "function",
+                "function": {"name": "decide_follow_up", "arguments": json.dumps(arguments)},
+            }]}
+            finish = "tool_calls"
         response = json.dumps(
             {
                 "id": "fixture-reply",
@@ -31,8 +41,8 @@ def main(binary):
                 "choices": [
                     {
                         "index": 0,
-                        "message": {"role": "assistant", "content": "reading notes" if reading else "fixture answer"},
-                        "finish_reason": "length" if clipped else "stop",
+                        "message": message,
+                        "finish_reason": finish,
                     }
                 ],
                 "usage": {"prompt_tokens": 9, "completion_tokens": 2, "total_tokens": 11},
@@ -126,6 +136,30 @@ def main(binary):
             count = len(requests)
             replay = chat(legacy, "legacy message", 32000, framed=True)
             assert replay.returncode == 0 and not replay.stdout and len(requests) == count, replay.stderr
+
+            # Delivery is durable even if the separate decision transaction rolls back.
+            for fail in (True, False):
+                directory = state / ("rollback" if fail else "committed")
+                assert chat(directory, "hello", 32000).returncode == 0
+                if fail:
+                    with closing(sqlite3.connect(directory / "goals.db")) as db:
+                        db.execute("""CREATE TRIGGER reject_decision BEFORE INSERT ON delegation_decisions
+                                      BEGIN SELECT RAISE(ABORT, 'fixture'); END""")
+                first = chat(directory, "follow up later", 32000, framed=True)
+                assert first.returncode == 0 and first.stdout == "fixture answer\n", first.stderr
+                assert ("commitment-record rejected" if fail else "commitment-record goal=") in first.stderr, first.stderr
+                with closing(sqlite3.connect(directory / "goals.db")) as db:
+                    if fail:
+                        db.execute("DROP TRIGGER reject_decision")
+                count = len(requests)
+                replay = chat(directory, "follow up later", 32000, framed=True)
+                assert replay.returncode == 0 and not replay.stdout and len(requests) == count, replay.stderr
+                markers = [line for line in first.stderr.splitlines() if line.startswith("reconcile ")]
+                assert len(markers) == int(fail), first.stderr
+                assert markers == [line for line in replay.stderr.splitlines() if line.startswith("reconcile ")], replay.stderr
+                with closing(sqlite3.connect(directory / "goals.db")) as db:
+                    assert db.execute("SELECT count(*) FROM goals").fetchone() == (int(not fail),)
+                    assert db.execute("SELECT count(*) FROM delegation_decisions").fetchone() == (int(not fail),)
 
             expected_tools = requests[0]["tools"]
             assert len(expected_tools) == 7

@@ -15,6 +15,7 @@ struct StoredCommitments final {
 class GoalCommitmentStoreAccess final {
   public:
     static Result<DelegationSnapshot> snapshot(SqliteGoalStore &, Id128, GoalOwner);
+    static Result<bool> has_decision(SqliteGoalStore &, Id128, GoalOwner, OperationId);
     static Result<DelegationReceipt> decide(SqliteGoalStore &, const FollowUpDecision &,
                                             OperationId, EventId settlement, EventId answer,
                                             std::vector<GoalCreationRequest>,

@@ -247,6 +247,22 @@ Result<DelegationSnapshot> GoalCommitmentStoreAccess::snapshot(SqliteGoalStore &
         [agent, owner](sqlite3 *db) { return read_snapshot(db, agent, owner); });
 }
 
+Result<bool> GoalCommitmentStoreAccess::has_decision(SqliteGoalStore &store, Id128 agent,
+                                                     GoalOwner owner, OperationId operation) {
+    if (agent.is_nil() || !valid_owner(owner) || operation.is_nil())
+        return goal_error(ErrorCode::InvalidArgument, "invalid delegation lookup");
+    return store.impl_->run<bool>(
+        {owner, Resource::Goal, Operation::ReadDelegationState, agent},
+        [agent, owner, operation](sqlite3 *db) -> Result<bool> {
+            Statement row(db, "SELECT EXISTS(SELECT 1 FROM delegation_decisions WHERE "
+                              "tenant=?1 AND owner=?2 AND agent=?3 AND operation=?4)");
+            if (!row.valid() || !bind_key(row, {owner, agent}) ||
+                !bind_text(row, 4, operation.to_string()) || sqlite3_step(row.get()) != SQLITE_ROW)
+                return goal_error(ErrorCode::Internal, "delegation reconciliation failed");
+            return sqlite3_column_int(row.get(), 0) != 0;
+        });
+}
+
 Result<DelegationReceipt>
 GoalCommitmentStoreAccess::decide(SqliteGoalStore &store, const FollowUpDecision &decision,
                                   OperationId operation, EventId settlement, EventId answer,

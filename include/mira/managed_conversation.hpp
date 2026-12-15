@@ -64,7 +64,7 @@ struct ManagedTurnReceipt final {
     OperationId delivery_id;
     ReplyDelivery delivery = ReplyDelivery::NotSent;
     bool duplicate = false;
-    // The process stopped or intake failed before it could confirm settlement.
+    // Intake is incomplete or a delivered reply still lacks a confirmed decision.
     // Inspect the input ledger using delivery_id before intervening.
     bool needs_reconciliation = false;
     // Independent of the confirmed send. Set for a settled memory write that did not finish.
@@ -164,7 +164,8 @@ class ManagedConversation final {
     struct OwnedServices;
     [[nodiscard]] Result<void> close_owned_services();
     struct Turn;
-    [[nodiscard]] SqliteGoalStore *commitment_records(const ConversationRoute &, SessionId) const;
+    [[nodiscard]] SqliteGoalStore *commitment_records(const ConversationRoute &,
+                                                      std::optional<SessionId>) const;
     ManagedConversation(ManagedConversationServices, ConversationChannel);
     [[nodiscard]] Result<void> start_commitments(ManagedCommitmentBinding);
     [[nodiscard]] Result<bool> run_due_follow_up(const ConversationRoute &, std::string_view title,
@@ -172,8 +173,9 @@ class ManagedConversation final {
     [[nodiscard]] bool follow_up_current(const ConversationRoute &, const OperationContext &) const;
     [[nodiscard]] Result<ManagedTurnReceipt>
     publish_follow_up(const ConversationRoute &, std::string_view text, const OperationContext &);
-    [[nodiscard]] Result<ManagedTurnReceipt>
-    dispatch(const ConversationRoute &, const ConversationReply &, const OperationContext &);
+    [[nodiscard]] Result<ManagedTurnReceipt> dispatch(const ConversationRoute &,
+                                                      const ConversationReply &,
+                                                      const OperationContext &, bool has_decision);
     [[nodiscard]] Result<std::string> run_turn(const ConversationRoute &, std::string_view,
                                                const OperationContext &, Turn &);
     void record_turn(const ConversationRoute &, const TaskSnapshot &, const OperationContext &,

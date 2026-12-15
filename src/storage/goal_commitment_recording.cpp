@@ -331,6 +331,11 @@ Result<void> consume_settlement(SqliteGoalStore &goals, IEventStore &events,
 
 } // namespace
 
+Result<bool> has_delegation_decision(SqliteGoalStore &store, Id128 agent, GoalOwner owner,
+                                     OperationId operation) {
+    return storage::GoalCommitmentStoreAccess::has_decision(store, agent, owner, operation);
+}
+
 Result<DelegationSnapshot> delegation_snapshot(SqliteGoalStore &store, Id128 agent,
                                                GoalOwner owner) {
     return storage::GoalCommitmentStoreAccess::snapshot(store, agent, owner);

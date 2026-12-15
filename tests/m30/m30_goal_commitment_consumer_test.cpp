@@ -120,6 +120,19 @@ int versioned_decisions() {
     const auto key = GoalKey{db.owner, *accepted.value().obligation};
     MIRA_CHECK(db.store->read(key).value()->definition->source_event == accepted.value().answer);
     MIRA_CHECK(db.reopen() && snapshot().revision == 1 && snapshot().pending == 1);
+    const auto committed = [&] {
+        return has_delegation_decision(*db.store, agent, db.owner, operation.operation);
+    };
+    MIRA_CHECK(committed().value());
+    MIRA_CHECK(!has_delegation_decision(*db.store, agent, {db.owner.tenant, UserId::generate()},
+                                        operation.operation)
+                    .value());
+    MIRA_CHECK(!has_delegation_decision(*db.store, Id128::generate(), db.owner, operation.operation)
+                    .value());
+    MIRA_CHECK(db.reopen([](const auto &access) {
+        return access.operation != GoalStoreOperation::ReadDelegationState;
+    }));
+    MIRA_CHECK(!committed() && db.reopen());
     const auto replay = decide();
     MIRA_CHECK(replay && replay.value().replay &&
                replay.value().obligation == accepted.value().obligation);

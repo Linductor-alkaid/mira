@@ -20,6 +20,7 @@ using namespace std::chrono_literals;
 constexpr auto kReserved = "mira.conversation.receive-reserved.v1";
 constexpr auto kSending = "mira.conversation.send-started.v1";
 constexpr auto kDelivered = "mira.conversation.delivered.v1";
+constexpr auto kCheckDecision = "mira.delegation.check.v1";
 constexpr auto kNotSent = "mira.conversation.not-sent.v1";
 constexpr auto kUncertain = "mira.conversation.send-uncertain.v1";
 
@@ -60,8 +61,12 @@ Result<ManagedTurnReceipt> read_delivery(const EventPage &page, OperationId id,
         return invalid;
     if (events.size() == 2 || events[2].payload.type == kUncertain)
         return ManagedTurnReceipt{id, ReplyDelivery::Uncertain, true};
-    if (events[2].payload.type == kDelivered)
-        return ManagedTurnReceipt{id, ReplyDelivery::Delivered, true};
+    if (events[2].payload.type == kDelivered) {
+        const auto &marker = events[2].payload.data;
+        if (!marker.empty() && marker != kCheckDecision)
+            return invalid;
+        return ManagedTurnReceipt{id, ReplyDelivery::Delivered, true, marker == kCheckDecision};
+    }
     if (events[2].payload.type == kNotSent)
         return ManagedTurnReceipt{id, ReplyDelivery::NotSent, true};
     return invalid;
@@ -171,8 +176,24 @@ Result<ManagedTurnReceipt> ManagedConversation::receive(const ConversationMessag
     const auto page = events_->read({journal, {}, 3});
     if (!page)
         return page.error();
-    if (!page.value().events.empty())
-        return read_delivery(page.value(), delivery_id, destination);
+    if (!page.value().events.empty()) {
+        auto prior = read_delivery(page.value(), delivery_id, destination);
+        if (!prior || prior.value().delivery != ReplyDelivery::Delivered ||
+            !prior.value().needs_reconciliation)
+            return prior;
+        // The channel receipt and decision live in separate durable stores. A
+        // restart can fall on either side of the decision transaction.
+        if (auto *goals = commitment_records(route, std::nullopt)) {
+            const auto checked = has_delegation_decision(
+                *goals, agent_id_, {route.principal.tenant_id, route.principal.user_id},
+                delivery_id);
+            if (checked)
+                prior.value().needs_reconciliation = !checked.value();
+            else
+                prior.value().diagnostics.push_back(checked.error().safe_message);
+        }
+        return prior;
+    }
     const auto with_id = [&](Error error) {
         return with_delivery_id(std::move(error), delivery_id);
     };
@@ -278,7 +299,8 @@ Result<ManagedTurnReceipt> ManagedConversation::receive(const ConversationMessag
     try {
         auto sent = executor_
                         .submit_auto([&] {
-                            return dispatch(route, {delivery_id, answer.value()}, send_context);
+                            return dispatch(route, {delivery_id, answer.value()}, send_context,
+                                            turn_state.commitment.has_value());
                         })
                         .get();
         if (sent) {
@@ -358,12 +380,13 @@ Result<ManagedTurnReceipt> ManagedConversation::publish_follow_up(const Conversa
     if (const auto reserved = append_delivery(*events_, runtime_id_, id, kReserved, destination);
         !reserved)
         return with_delivery_id(reserved.error(), id);
-    return dispatch(route, {id, text, ConversationOutputKind::FollowUp}, context);
+    return dispatch(route, {id, text, ConversationOutputKind::FollowUp}, context, false);
 }
 
 Result<ManagedTurnReceipt> ManagedConversation::dispatch(const ConversationRoute &route,
                                                          const ConversationReply &reply,
-                                                         const OperationContext &context) {
+                                                         const OperationContext &context,
+                                                         bool has_decision) {
     const std::lock_guard dispatch_lock(channel_dispatch_);
     const auto append = [&](const char *type) {
         return append_delivery(*events_, runtime_id_, reply.delivery_id, type);
@@ -393,11 +416,14 @@ Result<ManagedTurnReceipt> ManagedConversation::dispatch(const ConversationRoute
         receipt = kNotSent;
     else
         delivery = ReplyDelivery::Uncertain;
-    if (const auto saved = append(receipt); !saved)
+    const bool check = has_decision && delivery == ReplyDelivery::Delivered;
+    if (const auto saved = append_delivery(*events_, runtime_id_, reply.delivery_id, receipt,
+                                           check ? kCheckDecision : "");
+        !saved)
         return with_delivery_id(
             failure(ErrorCode::ExecutionUncertain, "conversation send receipt was not saved"),
             reply.delivery_id);
-    return ManagedTurnReceipt{reply.delivery_id, delivery};
+    return ManagedTurnReceipt{reply.delivery_id, delivery, false, check};
 }
 
 namespace {
@@ -723,10 +749,10 @@ void ManagedConversation::record_turn(const ConversationRoute &route, const Task
                         {runtime_id_, {principal.tenant_id, principal.user_id}}, task,
                         *state.outcome, *state.commitment, context);
                     if (!saved) {
-                        receipt.needs_reconciliation = true;
                         state.diagnostics.push_back("commitment-record rejected: " +
                                                     saved.error().safe_message);
                     } else {
+                        receipt.needs_reconciliation = false;
                         const auto &decision = saved.value();
                         const auto detail =
                             decision.obligation
