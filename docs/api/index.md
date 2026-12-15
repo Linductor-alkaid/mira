@@ -23,7 +23,7 @@
 | 页面 | 头文件 | 职责 |
 | --- | --- | --- |
 | [核心契约与 Runtime](core-runtime.md) | `core_contracts.hpp`、`runtime.hpp`、`runtime_baseline.hpp`、`action_journal.hpp` | ID、时间戳、错误模型、三层状态机、命令/操作生命周期、动作日志 |
-| [环境与 Observation](environment-observation.md) | `environment.hpp`、`observation.hpp`、`coordinates.hpp`、`observation_pipeline.hpp`、`adapters/` | `IEnvironment` 契约、Observation 快照、坐标变换、Simulator/Android/Replay 适配器 |
+| [环境与 Observation](environment-observation.md) | `environment.hpp`、`observation.hpp`、`coordinates.hpp`、`observation_pipeline.hpp`、`perception_history.hpp`、`adapters/` | `IEnvironment` 契约、Observation 快照、坐标变换、Simulator/Android/Replay 适配器 |
 | [模型层与 Agent Loop](model-agent-loop.md) | `model_*.hpp`、`embedding_provider.hpp`、`reranker_provider.hpp`、`agent_loop.hpp`、`action_dispatcher.hpp`、`tool_executor.hpp`、`conversation_loop.hpp`、`conversation_log.hpp` | OpenAI-compatible Provider、路由/重试/熔断/预算网关、决策解析、离散闭环、Journal 输入派发、BuiltIn 工具边界、有限/持续会话循环、会话对话投影 |
 | [人格配置](model-agent-loop.md#宿主管理的人格dec-120)、[人格建议](model-agent-loop.md#从用户消息提交人格建议) | `agent_persona.hpp`、`agent_persona_suggestion.hpp` | 宿主管理的生效版本、Gateway 准入和带原文证据的待审建议 |
 | [六类记忆写入汇总](memory-agent.md#汇总六类写入结果)、[批量候选](memory-agent.md#按批处理六类候选) | `memory_recording_report.hpp`、`memory_recording_batch.hpp` | 类型化候选批处理、回执、幂等重放与入口错误 |

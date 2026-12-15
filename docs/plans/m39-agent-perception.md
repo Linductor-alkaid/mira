@@ -12,7 +12,7 @@
 
 - [x] `M39-01` 冻结装配、证据和权限边界，检查决策索引和文档链接。
 - [x] `M39-02` 在独立集成目标锁定 Mirador 并管理计算会话。验证单帧、连续、重置、无效配置和依赖边界。
-- [ ] `M39-03` Mirage 改用 Mira 的版本与会话，移除直接 pin 和重复构造。验证嵌套锁、桌面感知和停止路径。
+- [x] `M39-03` Mirage 改用 Mira 的版本与会话，移除直接 pin 和重复构造。验证嵌套锁、桌面感知和停止路径。
 - [ ] `M39-04` 迁移事件与关键帧保留，桌面采集和模型交付共用。验证过滤、容量、过期、ACK、代次和断档。
 - [ ] `M39-05` 迁移常驻调度和注意力，统一 Observation、WorldState、对话、AgentLoop 和 Workflow 的查询与验证。覆盖撤权、接管、恢复、动作后新鲜度和多消费者隔离。
 - [ ] `M39-06` 分级感知联验。相同任务对比采集、OCR、模型请求、视觉 Token、耗时及常驻资源，验证降级和误用过期证据。
@@ -27,3 +27,7 @@
 2026-12-15，M39-01，基于 `9ca116b` 核对 Mirage 正式服务装配和 Mirador `2a9f483` 的公开契约。文档检查使用 `python3 tools/check_docs.py .`。
 
 2026-12-15，M39-02，Linux Debug，`7598021` 后工作树。`Mira::perception_mirador` 提供构建树专用 `VisualSession::create({"screen"}, mirador::ContinuousPerceptionOptions{})`，串行 owner 使用 `compute()`、`continuous()`，换源调用 `reset_source()`。`mira_visual_session_test` 1/1，SBOM、架构与文档检查通过。安装包 Core 不要求 Mirador ABI。
+
+2026-12-15，M39-03，Mirage `d9dd305` 开发工作树消费 Mira `e26face`。离线嵌套锁正例和错误 pin 拒绝通过，Linux native-release 分层感知、连续采集、识别和消费 4/4 通过。
+
+2026-12-15，M39-04 库侧，Linux Debug `ctest --test-dir build/debug -L m39` 2/2 通过。含历史过滤、帧去重、弱引用释放、容量、迟到代次、断档及读取期限。宿主侧待联验。

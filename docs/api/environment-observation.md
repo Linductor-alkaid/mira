@@ -130,3 +130,20 @@ libpng ≥ 1.6。同步 `encode_rgba8_png` 接受从顶行开始的 straight-alp
 
 - [Observation、坐标与 Android Host ABI 设计](../design/observation_coordinate_android_host.md)
 - [DEC-005 Observation 坐标与宿主边界](../decisions/DEC-005-observation-coordinate-host-boundary.md)
+
+## 视觉工作记忆（DEC-291）
+
+`<mira/perception_history.hpp>` 的 `mira::perception::History<Event, Preview>` 由同一授权源的串行 owner 持有。适配器事件包含 `sequence`、`source_epoch`、`observed_at`、`kind`、`text`、`frame_id` 和矩形 `x/y/width/height`。不可变预览提供 `id` 和 `observed_at`，时间均为 `steady_clock`。不需要 Mirador 类型。
+
+```cpp
+mira::perception::History<Event, Preview> history;
+auto status = history.begin_sample(epoch, cumulative_drops, resync);
+if (status.accepted) {
+    history.append(std::move(events), preview, pixel_capacity, now);
+    auto view = history.snapshot();
+    // 仅在交付成功后确认实际送达的游标。多消费者先在上层汇总。
+    if (delivered(view)) history.acknowledge(view.newest, now);
+}
+```
+
+代次从 1 单调推进。换源清理旧记录，拒绝代次倒退。已确认同代的补充帧可直接 `append`。`focus` 过滤区域外一般事件，源重置及出现、消失等仍记录。事件预算为 256 条和 256 KiB，未读 120 秒或读取后 60 秒淘汰。最多保留 8 张各 1 MiB 的预览，另有采集后 120 秒硬上限。空闲期由 owner 调 `collect(now)`，`acknowledge_frame(id)` 提前释放预览。快照只提供弱引用。撤权时 `clear()` 并停止生产，既有副本由接收方负责撤销。历史内容不能作为当前输入目标或动作验证。
