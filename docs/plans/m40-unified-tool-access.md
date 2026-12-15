@@ -57,3 +57,7 @@ MCP 使用 Mira 内模拟传输验收。M40-04 的生产受管入口迁移和 M4
 2026-12-15，M40-05c Workflow 部分。Linux Debug `mira_workflow_catalog_test` 通过。140 项目录上，v1.1 `toolref:gate` 在已暂停的只读步骤恢复时重新解析，授权有效时重做并完成，撤权时失败且实现只进入过一次，拒绝新建运行。验证范围是进程内暂停恢复，未主张跨进程恢复加载状态。
 
 2026-12-15，M40-05b 小预算补验。Mirage 受管入口的 7 个内建工具超过 4 个可用槽位。将内建工具纳入按需发现后，Linux Debug M40-05b 四项测试 4/4 通过。新增 3 槽测试按原始 ID 加载并调用 `wait`，同一 Loop 下一任务重新选择。
+
+2026-12-15，M40-05 全量验收。Mira `136d5b3` Linux Debug 构建后 `ctest --test-dir build/debug -j6 --output-on-failure` 243/243 通过。文档、架构、平台边界、SBOM 检查通过。
+Mirage `0968c39` 关闭依赖抓取并核验依赖锁，在隔离 HOME、XDG、Xvfb、Openbox 和 D-Bus 下 Linux Debug 140/140 通过。受管入口的 18 项检查覆盖 64、10、4 个工具槽位，每档重投后仅一次真实文件读取，观察和结果均回到会话。
+`tests/manual/unified_conversation_acceptance.py` 使用真实 Mirage 服务与回环模型，三种权限下均完整接收 19 页长文，重启恢复、只读访问和拒绝写入通过。生产 ModelLayer 仍使用逐轮执行视图，Mirage 维护者在 M15-29 接线后补验桌面动作、观察与验证，Windows 和 native frontend 待对应环境补跑。MCP 仍由 Mira Maintainers 在 M40-06 接入真实传输后补验。
