@@ -316,3 +316,7 @@ Mirage Linux Release 149/149 通过，含私有 Xvfb。`tests/manual/unified_con
 - Linux Debug，`mira_m30_goal_commitment_consumer_test` 通过。1.11 重开、终答核对、权限拒绝、
   决定落库时注入故障、重试与重放、跨主体计数隔离、旧决定版本、同版本待办数量变化、拒绝、
   反提案及周期计划均有断言。当前快照只覆盖决定版本和待办计数，完整个体状态仍待验收。
+- 默认 `ManagedConversation` 将一次性和周期性工具合并为 `decide_follow_up`。Linux Debug
+  `ctest --test-dir build/debug -R 'managed_conversation|mira_memory_chat_process'` 3/3。
+  扩展进程断言后重跑 `mira_memory_chat_process_test` 通过。拒绝、反提案未创建义务，重投一次的
+  即时跟进仅执行一次，由决定关联已履约 Goal 和实际派发的 Runtime Task。普通工作的接纳仍待接线。

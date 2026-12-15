@@ -189,11 +189,11 @@ build/debug/mira_memory_chat "$PWD/memory-chat-data" --forget-session-memory SES
 
 ### 保存并召回对话承诺
 
-启动普通对话后，Mira 可通过 `retain_commitment` 自主接纳一次性事项，或通过
-`retain_recurring_commitment` 接纳固定间隔计划。工具接受拟写入终答的完整原句和首次等待秒数。
-固定间隔计划还需提供 `interval_seconds`。任务成功结算后，宿主验证
-原句确实出现在耐久终答中，并向 `goals.db` 写入归属、来源和到期时间。`commitment-record` 报告
-目标或计划及其来源事件 ID，或报告拒绝原因。
+默认对话用 `decide_follow_up` 对未来的文本跟进作出决定。`choice` 取 `accept`、`decline` 或
+`counter`，`quote` 必须在交付的完整终答中唯一出现。接受时 `after_seconds` 为首次等待秒数，
+从终答事件计时，`interval_seconds` 为零表示一次性，正数表示固定周期。拒绝或提出其他条件时
+两个时间均填零，不创建任务。送达后 Mira 校验来源和状态，`commitment-record` 报告决定或错误。
+见 [DEC-292](../decisions/DEC-292-versioned-delegation.md)。
 
 在同一私有目录重启并使用 `--new-session`，待处理的一次性承诺和活跃重复计划可作为低优先级上下文
 进入新对话。重复计划按 ID 读取前八条，提供当前定义、周期规则及下一次触发的 Unix 毫秒值。

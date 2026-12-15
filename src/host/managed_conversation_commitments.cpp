@@ -1,6 +1,7 @@
 #include "commitment_delivery_events.hpp"
 #include "dialog_social.hpp"
 #include <mira/coordinated_goal_recovery.hpp>
+#include <mira/goal_commitment_recording.hpp>
 #include <mira/managed_conversation.hpp>
 #include <mira/runtime.hpp>
 
@@ -197,13 +198,18 @@ Result<void> ManagedConversation::start_commitments(ManagedCommitmentBinding bin
     // only the operations used by the configured receive and dispatch paths.
     auto opened = SqliteGoalStore::open_authorized(
         executor_, {.path = binding.data_directory / "goals.db"},
-        [owner](const GoalStoreAccess &access) {
+        [owner, agent = agent_id_](const GoalStoreAccess &access) {
+            if (access.operation == GoalStoreOperation::ReadDelegationState ||
+                access.operation == GoalStoreOperation::SettleDelegation)
+                return access.owner == owner && access.id == agent;
             return access.owner == owner &&
                    (access.operation == GoalStoreOperation::Create ||
                     access.operation == GoalStoreOperation::List || allowed(access, owner));
         });
     if (!opened)
         return opened.error();
+    if (auto state = delegation_snapshot(*opened.value(), agent_id_, owner); !state)
+        return state.error();
     auto service = std::make_unique<CommitmentService>();
     service->store = std::move(opened).value();
     service->route = route;

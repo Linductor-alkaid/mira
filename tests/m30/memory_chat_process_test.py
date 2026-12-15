@@ -46,7 +46,10 @@ def main(binary):
     recurring_quote = 'I will remind you to check Elm-913 in two seconds and every six seconds after that.'
     recurring_delivery = 'Reminder: check Elm-913.'
     delivery = '17 × 23 = 391.'
+    negotiate = {'Please review it now.': 'decline', 'Can you send an update every minute?': 'counter'}
     commitment_selections = {
+        'Please review it now.': 'I cannot take on the review.',
+        'Can you send an update every minute?': 'Would hourly updates work?',
         accept_followup: accepted_quote,
         due_followup: due_quote,
         due_restart: restart_quote,
@@ -144,11 +147,10 @@ def main(binary):
         tool_names = {tool['function']['name'] for tool in body.get('tools', [])}
         if user in commitment_selections:
             schemas = {tool['function']['name']: tool['function'] for tool in body['tools']}
-            for name, fields in (('retain_commitment', {'quote', 'after_seconds'}),
-                                 ('retain_recurring_commitment', {'quote', 'after_seconds', 'interval_seconds'})):
-                function = schemas[name]
-                assert function['strict'] is True and function['parameters']['additionalProperties'] is False
-                assert set(function['parameters']['properties']) == set(function['parameters']['required']) == fields
+            fields = {'choice', 'quote', 'after_seconds', 'interval_seconds'}
+            function = schemas['decide_follow_up']
+            assert function['strict'] is True and function['parameters']['additionalProperties'] is False
+            assert set(function['parameters']['properties']) == set(function['parameters']['required']) == fields
         followup_tool = 'deliver_follow_up' in tool_names
         restarting = followup_tool and any(restart_quote in (item.get('content') or '')
                                             for item in body['messages'])
@@ -209,10 +211,12 @@ def main(binary):
                 arguments = dict(from_prior_name='', to_prior_name='', prior_quote='', effective_on='')
                 arguments.update(relationship_calls[user])
             elif user in commitment_selections:
-                tool = 'retain_recurring_commitment' if user == recurring_input else 'retain_commitment'
-                arguments = {'quote': commitment_selections[user],
+                tool = 'decide_follow_up'
+                arguments = {'choice': 'accept', 'interval_seconds': 0, 'quote': commitment_selections[user],
                              'after_seconds': 2 if user in (due_followup, due_restart, due_unavailable,
                                                             recurring_input) else 3600}
+                if user in negotiate:
+                    arguments.update(choice=negotiate[user], after_seconds=0)
                 if user == recurring_input:
                     arguments['interval_seconds'] = 6
             elif followup_tool and not unavailable:
@@ -233,7 +237,7 @@ def main(binary):
                     'function': {'name': tool, 'arguments': json.dumps(arguments)},
                 }]}
                 finish = 'tool_calls'
-        elif user in (accept_followup, due_followup, due_restart, due_unavailable, recurring_input):
+        elif user in negotiate or user in (accept_followup, due_followup, due_restart, due_unavailable, recurring_input):
             message['content'] += '\n' + commitment_selections[user]
         elif 'deliver_follow_up' in tool_names:
             message['content'] = followup_output
@@ -786,6 +790,12 @@ def main(binary):
 
         _, declined, _ = chat(goal_root, decline_followup + '\n')
         assert 'commitment-record' not in declined and not commitments(), declined
+        for prompt in negotiate:
+            chat(goal_root, prompt + '\n', expect_selection=True)
+        with closing(sqlite3.connect(goal_db)) as db:
+            assert db.execute('SELECT revision,choice,obligation FROM delegation_decisions '
+                              'ORDER BY revision').fetchall() == [(1, 1, None), (2, 2, None)]
+        assert not commitments()
         _, mismatched, _ = chat(goal_root, changed_mind + '\n', expect_selection=True)
         assert 'commitment-record rejected: commitment quote is outside the complete answer' in mismatched
         assert not commitments(), commitments()
@@ -975,6 +985,10 @@ def main(binary):
         assert 'submitted=1 started=1 fulfilled=1 failures=0' in live_log, live_log
         with closing(sqlite3.connect(live_root / 'goals.db')) as db:
             assert db.execute('SELECT title, state FROM goals').fetchall() == [(due_quote, 1)]
+            link, = db.execute('SELECT d.choice, g.state, r.task FROM delegation_decisions d '
+                               'JOIN goals g ON g.id=d.obligation AND g.source_event=d.answer '
+                               'JOIN goal_dispatches r ON r.goal_id=g.id').fetchall()
+            assert link[:2] == (0, 1) and link[2], link
 
         ordinary = Path(root) / 'ordinary-commitment'
         ordinary.mkdir()

@@ -8,60 +8,57 @@
 
 namespace mira::dialog_commitment {
 
-struct Selection final {
-    std::string quote;
-    std::chrono::seconds delay;
-    std::optional<std::chrono::seconds> interval;
-};
-
-inline BuiltinToolRegistration select(std::optional<Selection> &selected, bool recurring) {
+inline BuiltinToolRegistration select(std::optional<FollowUpDecision> &selected,
+                                      DelegationSnapshot snapshot) {
     BuiltinToolSpec spec;
-    spec.wire_name = recurring ? "retain_recurring_commitment" : "retain_commitment";
-    spec.description = recurring
-                           ? "Select a follow-up you independently accept at fixed intervals. "
-                             "Set interval_seconds to the time between follow-ups. "
-                           : "Select a one-time follow-up you independently accept. ";
-    spec.description += "Supply the exact sentence you will say in your final reply, including "
-                        "the action and timing. Set after_seconds to the delay from settlement "
-                        "to the first follow-up. Mira records your selection if your delivered "
-                        "reply matches. You may decline or skip recording.";
+    spec.wire_name = "decide_follow_up";
+    spec.description =
+        "Independently accept, decline or counter a request for a future text follow-up. "
+        "Quote the exact sentence you will deliver once in your final reply. For accept, "
+        "include the action and timing. Set after_seconds to a positive delay from the reply, "
+        "and interval_seconds to 0 for one-time or a positive fixed interval. For decline "
+        "or counter set both times to 0. Only an accepted and delivered match schedules work.";
     spec.has_side_effects = true;
     const JsonValue seconds =
-        JsonValue::Object{{"type", "integer"}, {"minimum", 1}, {"maximum", 31536000}};
+        JsonValue::Object{{"type", "integer"}, {"minimum", 0}, {"maximum", 31536000}};
     JsonValue::Object properties{
+        {"choice", JsonValue::Object{{"type", "string"},
+                                     {"enum", JsonValue::Array{"accept", "decline", "counter"}}}},
         {"quote", JsonValue::Object{{"type", "string"}, {"minLength", 1}, {"maxLength", 512}}},
-        {"after_seconds", seconds}};
-    JsonValue::Array required{"quote", "after_seconds"};
-    if (recurring) {
-        properties.emplace_back("interval_seconds", seconds);
-        required.emplace_back("interval_seconds");
-    }
-    spec.parameters_schema = {JsonValue::Object{{"type", "object"},
-                                                {"properties", std::move(properties)},
-                                                {"required", std::move(required)},
-                                                {"additionalProperties", false}}};
+        {"after_seconds", seconds},
+        {"interval_seconds", seconds}};
+    spec.parameters_schema = {JsonValue::Object{
+        {"type", "object"},
+        {"properties", std::move(properties)},
+        {"required", JsonValue::Array{"choice", "quote", "after_seconds", "interval_seconds"}},
+        {"additionalProperties", false}}};
     return {std::move(spec),
-            [&selected](const JsonValue &args, const OperationContext &) -> Result<JsonValue> {
+            [&selected, snapshot](const JsonValue &args,
+                                  const OperationContext &) -> Result<JsonValue> {
                 if (selected)
                     return JsonValue{JsonValue::Object{{"status", "already_selected"}}};
-                selected = Selection{
-                    *args.find("quote")->as_string(),
-                    std::chrono::seconds{*args.find("after_seconds")->as_integer()}, std::nullopt};
-                if (const auto *interval = args.find("interval_seconds"))
-                    selected->interval = std::chrono::seconds{*interval->as_integer()};
+                const auto &choice = *args.find("choice")->as_string();
+                const auto after = *args.find("after_seconds")->as_integer();
+                const auto interval = *args.find("interval_seconds")->as_integer();
+                if (choice == "accept" ? after == 0 : after != 0 || interval != 0)
+                    return JsonValue{JsonValue::Object{{"status", "invalid_timing"}}};
+                selected =
+                    FollowUpDecision{snapshot,
+                                     choice == "accept"    ? DelegationChoice::Accept
+                                     : choice == "counter" ? DelegationChoice::Counter
+                                                           : DelegationChoice::Decline,
+                                     *args.find("quote")->as_string(), std::chrono::seconds{after},
+                                     std::chrono::seconds{interval}};
                 return JsonValue{JsonValue::Object{{"status", "selected_for_settlement"}}};
             }};
 }
 
-struct Recorded final {
-    Id128 id;
-    EventId source;
-};
-
-inline Result<Recorded> record(SqliteGoalStore &goals, MiraRuntime &runtime, IEventStore &events,
-                               const GoalCommitmentBinding &binding, const TaskSnapshot &task,
-                               const ConversationLoopResult &result, const Selection &selection,
-                               const OperationContext &operation) {
+inline Result<DelegationReceipt> record(SqliteGoalStore &goals, MiraRuntime &runtime,
+                                        IEventStore &events, const GoalCommitmentBinding &binding,
+                                        const TaskSnapshot &task,
+                                        const ConversationLoopResult &result,
+                                        const FollowUpDecision &selection,
+                                        const OperationContext &operation) {
     if (!result.settlement_receipt) {
         Error error;
         error.code = ErrorCode::DataLoss;
@@ -80,23 +77,9 @@ inline Result<Recorded> record(SqliteGoalStore &goals, MiraRuntime &runtime, IEv
                current.value().state == TaskState::Completed;
     };
     const auto &receipt = *result.settlement_receipt;
-    const auto now = std::chrono::time_point_cast<std::chrono::milliseconds>(Timestamp::now().wall);
-    const GoalCommitmentSource source{receipt.session_sequence, receipt.event_id};
-    const auto first_at = now + selection.delay;
-    if (selection.interval) {
-        const auto plan = record_conversation_recurring_plan(
-            goals, events, binding, source, {selection.quote, first_at, *selection.interval},
-            operation, authorize);
-        if (!plan)
-            return plan.error();
-        return Recorded{plan.value().record.key.id, plan.value().record.definition->source_event};
-    }
-    const auto goal = record_conversation_commitment(goals, events, binding, source,
-                                                     {selection.quote, first_at, std::nullopt},
-                                                     operation, authorize);
-    if (!goal)
-        return goal.error();
-    return Recorded{goal.value().record.key.id, goal.value().record.definition->source_event};
+    return settle_follow_up_decision(goals, events, binding,
+                                     {receipt.session_sequence, receipt.event_id}, selection,
+                                     operation, authorize);
 }
 
 inline Result<std::optional<ContextItem>> recall_one_time(SqliteGoalStore &goals, GoalOwner owner) {

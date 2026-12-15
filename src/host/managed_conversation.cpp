@@ -137,7 +137,7 @@ Result<MemoryAgentResult> await_memory_job(const InteractionCoordinator &coordin
 
 struct ManagedConversation::Turn {
     std::optional<ConversationLoopResult> outcome;
-    std::optional<dialog_commitment::Selection> commitment;
+    std::optional<FollowUpDecision> commitment;
     std::vector<std::string> diagnostics;
 };
 
@@ -576,17 +576,19 @@ Result<std::string> ManagedConversation::run_turn(const ConversationRoute &route
                             }
                             std::vector<ContextItem> pending;
                             if (auto *goals = commitment_records(route, context.session)) {
-                                auto items = dialog_commitment::recall(
-                                    *goals, {principal.tenant_id, principal.user_id});
+                                auto snapshot = delegation_snapshot(
+                                    *goals, agent_id_, {principal.tenant_id, principal.user_id});
+                                if (!snapshot)
+                                    return snapshot.error();
+                                auto items =
+                                    dialog_commitment::recall(*goals, snapshot.value().owner);
                                 if (!items)
                                     return items.error();
                                 pending = std::move(items).value();
-                                for (const bool recurring : {false, true}) {
-                                    if (auto added = add(
-                                            dialog_commitment::select(state.commitment, recurring));
-                                        !added)
-                                        return added.error();
-                                }
+                                if (auto added = add(dialog_commitment::select(state.commitment,
+                                                                               snapshot.value()));
+                                    !added)
+                                    return added.error();
                             }
                             loop.set_tool_registry(std::move(registry));
                             std::vector<MemoryUseReceipt> uses;
@@ -720,12 +722,22 @@ void ManagedConversation::record_turn(const ConversationRoute &route, const Task
                         *goals, runtime_, *events_,
                         {runtime_id_, {principal.tenant_id, principal.user_id}}, task,
                         *state.outcome, *state.commitment, context);
-                    state.diagnostics.push_back(
-                        saved ? std::string("commitment-record ") +
-                                    (state.commitment->interval ? "plan=" : "goal=") +
-                                    saved.value().id.to_string() +
-                                    " source=" + saved.value().source.to_string()
-                              : "commitment-record rejected: " + saved.error().safe_message);
+                    if (!saved) {
+                        receipt.needs_reconciliation = true;
+                        state.diagnostics.push_back("commitment-record rejected: " +
+                                                    saved.error().safe_message);
+                    } else {
+                        const auto &decision = saved.value();
+                        const auto detail =
+                            decision.obligation
+                                ? std::string(state.commitment->interval.count() ? "plan="
+                                                                                 : "goal=") +
+                                      decision.obligation->to_string()
+                            : decision.choice == DelegationChoice::Counter ? "counter"
+                                                                           : "declined";
+                        state.diagnostics.push_back("commitment-record " + detail +
+                                                    " source=" + decision.answer.to_string());
+                    }
                 }
                 if (history_index_) {
                     const auto through = dialog_history::advance(*history_index_, *events_,

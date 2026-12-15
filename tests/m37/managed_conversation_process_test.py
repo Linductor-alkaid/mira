@@ -128,7 +128,7 @@ def main(binary):
             assert replay.returncode == 0 and not replay.stdout and len(requests) == count, replay.stderr
 
             expected_tools = requests[0]["tools"]
-            assert len(expected_tools) == 8
+            assert len(expected_tools) == 7
             for size in (4096, 4097, 65537, 134000):
                 directory = state / str(size)
                 message = "a" * (size - 6) + "末尾"
