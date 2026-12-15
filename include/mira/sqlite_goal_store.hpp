@@ -103,6 +103,7 @@ struct GoalDueQuery final {
     GoalTime cutoff;
     std::size_t limit = 32;
     std::optional<GoalDueCursor> after;
+    std::optional<GoalKind> kind = {};
 };
 
 struct GoalDuePage final {
@@ -166,6 +167,7 @@ struct GoalPendingFulfillmentQuery final {
     GoalOwner owner;
     std::size_t limit = 32;
     std::optional<Id128> after = {};
+    std::optional<GoalKind> kind = {};
 };
 
 struct GoalPendingFulfillmentPage final {
@@ -191,6 +193,7 @@ struct GoalListQuery final {
     std::optional<GoalState> state;
     std::size_t limit = 32;
     std::optional<Id128> after;
+    std::optional<GoalKind> kind = {};
 };
 
 struct GoalListPage final {

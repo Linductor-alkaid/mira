@@ -871,6 +871,14 @@ def main(binary):
                 stdout, stderr = out_path.read_text(encoding='utf-8'), err_path.read_text()
                 return stdout, stderr
 
+        # An earlier ordinary task shares the owner and even the title, but it must never
+        # be handed to the text delivery worker or consume its one-row page.
+        task_id = uuid.uuid4().hex
+        with closing(sqlite3.connect(goal_db)) as db:
+            db.execute('INSERT INTO goals(tenant,owner,id,state,revision,kind,title,source_event,created_at,due_at) '
+                       'SELECT tenant,owner,?,0,1,0,title,?,created_at-2000,created_at-1000 FROM goals WHERE id=?',
+                       (task_id, uuid.uuid4().hex, due_goal[0]))
+            db.commit()
         # The normal managed text host leaves stdin open without receiving a message.
         event_log = goal_root / 'events' / 'events.log'
         before_dispatch = event_log.stat().st_size
@@ -893,6 +901,7 @@ def main(binary):
         assert dispatch == (due_goal[0], delivered['operation'], delivered['session'],
                             delivered['task']), dispatch
         assert saved_goal in commitments(), commitments()
+        assert any(goal[:3] == (task_id, 0, 1) for goal in commitments())
         stdout, again_log = serve(stderr_marker='ready session=')
         assert not stdout and len(due_requests) == 2, (stdout, again_log)
         assert 'submitted=0 started=0 fulfilled=0 failures=0' in again_log, again_log

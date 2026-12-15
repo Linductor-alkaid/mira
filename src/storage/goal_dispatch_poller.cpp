@@ -202,7 +202,10 @@ struct GoalDispatchPoller::State final : std::enable_shared_from_this<State> {
             cursor.reset();
         scan_page(
             cursor, context, report,
-            [&] { return store->due_for_dispatch({owner, cutoff, options.page_size, cursor}); },
+            [&] {
+                return store->due_for_dispatch(
+                    {owner, cutoff, options.page_size, cursor, options.one_shot_kind});
+            },
             [](const GoalRecord &goal) {
                 return GoalDueCursor{*goal.definition->due_at, goal.key.id};
             },
@@ -316,7 +319,8 @@ struct GoalDispatchPoller::State final : std::enable_shared_from_this<State> {
         scan_page(
             fulfillment_cursor, context, report,
             [&] {
-                return store->pending_fulfillments({owner, options.page_size, fulfillment_cursor});
+                return store->pending_fulfillments(
+                    {owner, options.page_size, fulfillment_cursor, options.one_shot_kind});
             },
             [](const GoalDispatchKey &key) { return key.goal.id; },
             [&](const GoalDispatchKey &key) {
@@ -490,9 +494,10 @@ GoalDispatchPoller::start(kairo::Executor &executor, std::shared_ptr<SqliteGoalS
         (!submit && !submit_recurring && !options.completion_events &&
          !options.recover_occurrence && !options.reconcile_occurrence_completion) ||
         owner.tenant.is_nil() || owner.user.is_nil() || options.page_size == 0 ||
-        options.page_size > 128 || options.interval.count() <= 0 ||
-        options.interval > std::chrono::hours{1} || options.scan_timeout.count() <= 0 ||
-        options.scan_timeout > std::chrono::minutes{1})
+        options.page_size > 128 ||
+        (options.one_shot_kind && *options.one_shot_kind > GoalKind::Commitment) ||
+        options.interval.count() <= 0 || options.interval > std::chrono::hours{1} ||
+        options.scan_timeout.count() <= 0 || options.scan_timeout > std::chrono::minutes{1})
         return poll_error(ErrorCode::InvalidArgument, "invalid goal dispatch poller configuration");
     if ((options.publish_completion || options.recover_interrupted) && !options.completion_events)
         return poll_error(ErrorCode::InvalidArgument, "goal reconciliation needs an event store");

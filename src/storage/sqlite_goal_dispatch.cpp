@@ -29,10 +29,13 @@ read_pending_fulfillments(sqlite3 *db, const GoalPendingFulfillmentQuery &query)
     Statement rows(db, "SELECT g.id,g.revision,d.operation FROM goals g JOIN goal_dispatches d"
                        " ON d.tenant=g.tenant AND d.owner=g.owner AND d.goal_id=g.id"
                        " AND d.revision=g.revision WHERE g.tenant=?1 AND g.owner=?2 AND g.state=0"
-                       " AND g.id>?3 AND d.submitted_at IS NOT NULL ORDER BY g.id LIMIT ?4");
+                       " AND g.id>?3 AND d.submitted_at IS NOT NULL"
+                       " AND (?5 IS NULL OR g.kind=?5) ORDER BY g.id LIMIT ?4");
     const auto after = query.after ? query.after->to_string() : std::string{};
     if (!rows.valid() || !bind_owner(rows, query.owner) || !bind_text(rows, 3, after) ||
-        sqlite3_bind_int64(rows.get(), 4, static_cast<std::int64_t>(query.limit + 1)) != SQLITE_OK)
+        sqlite3_bind_int64(rows.get(), 4, static_cast<std::int64_t>(query.limit + 1)) !=
+            SQLITE_OK ||
+        (query.kind && sqlite3_bind_int(rows.get(), 5, static_cast<int>(*query.kind)) != SQLITE_OK))
         return goal_error(ErrorCode::Internal, "pending goal fulfillment query preparation failed");
     GoalPendingFulfillmentPage page;
     int step = SQLITE_OK;
@@ -471,7 +474,8 @@ Result<EventId> SqliteGoalStore::record_occurrence_completion(
 Result<GoalPendingFulfillmentPage>
 SqliteGoalStore::pending_fulfillments(const GoalPendingFulfillmentQuery &query) const {
     if (!valid_owner(query.owner) || query.limit == 0 || query.limit > 128 ||
-        (query.after && query.after->is_nil()))
+        (query.after && query.after->is_nil()) ||
+        (query.kind && *query.kind > GoalKind::Commitment))
         return goal_error(ErrorCode::InvalidArgument, "invalid pending fulfillment query");
     return impl_->run<GoalPendingFulfillmentPage>(
         {query.owner, GoalStoreResource::Goal, GoalStoreOperation::ReadPendingFulfillments, {}},

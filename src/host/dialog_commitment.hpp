@@ -83,7 +83,8 @@ inline Result<DelegationReceipt> record(SqliteGoalStore &goals, MiraRuntime &run
 }
 
 inline Result<std::optional<ContextItem>> recall_one_time(SqliteGoalStore &goals, GoalOwner owner) {
-    const auto page = goals.list({owner, GoalState::Pending, 8, std::nullopt});
+    const auto page =
+        goals.list({owner, GoalState::Pending, 8, std::nullopt, GoalKind::Commitment});
     if (!page)
         return page.error();
     if (page.value().records.empty())

@@ -218,6 +218,7 @@ Result<void> ManagedConversation::start_commitments(ManagedCommitmentBinding bin
     options.scan_timeout = 60s;
     options.page_size = 1;
     options.dispatch_recurring = true;
+    options.one_shot_kind = GoalKind::Commitment;
     options.start_task = [this, service = service.get(), &gateway = binding.gateway,
                           route](std::string_view title, const OperationContext &operation) {
         const auto result = run_due_follow_up(route, title, operation, gateway);

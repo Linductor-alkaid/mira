@@ -201,6 +201,10 @@ build/debug/mira_memory_chat "$PWD/memory-chat-data" --forget-session-memory SES
 终端输出 `reconcile` 和交付 ID。该查询不执行补发或代为接纳。
 到期派发和恢复时，`ConversationChannel::authorize` 会在后台对原路线再次求值。授权拒绝或异常
 阻止新派发，保留已有义务，派发错误由 `close()` 返回。
+`ManagedConversation` 在一次性目标的召回、派发和恢复时只读取 `GoalKind::Commitment`，
+普通任务仍计入当前委托方的负荷。通用派发器的 `one_shot_kind` 同时约束新工作和恢复扫描，
+默认覆盖全部一次性目标。`due`、`due_for_dispatch`、`list` 及 `pending_fulfillments`
+可用 `kind` 在分页前筛选，翻页时保留同一筛选条件。
 见 [DEC-292](../decisions/DEC-292-versioned-delegation.md)。
 
 在同一私有目录重启并使用 `--new-session`，待处理的一次性承诺和活跃重复计划可作为低优先级上下文
