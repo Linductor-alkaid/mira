@@ -308,3 +308,8 @@ Mirage Linux Release 149/149 通过，含私有 Xvfb。`tests/manual/unified_con
 2026-12-15，PR #134 Windows Debug 和 Release 的进程夹具使用 cp1252 写入中文失败。
 本地以 `LC_ALL=C PYTHONUTF8=0 PYTHONCOERCECLOCALE=0` 复现相同位置的编码错误。
 两个文本管道均显式使用 UTF-8 后原夹具在 ASCII 和常规环境通过。Windows 由 PR CI 复验。
+
+## M37-02/03/04 跟进委托验证（2026-12-15）
+
+- Linux Debug，`ctest --test-dir build/debug -R 'm30_goal_(occurrence_)?store_test'` 2/2。
+  目标库迁移至 1.12，旧版恢复修复仅对 1.11 之前的库执行。保留旧目标和周期计划，决定表初始为空。

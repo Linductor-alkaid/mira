@@ -790,11 +790,12 @@ Result<std::unique_ptr<SqliteGoalStore>> SqliteGoalStore::open_impl(kairo::Execu
         kGoalTable + kGoalIndexes + kRecurringSchema + kGoalHistorySchema + kCalendarSchema +
         storage::kGoalDispatchSchema + storage::kRecurringDispatchSchema +
         storage::kGoalContinuationSchema + storage::kOccurrenceRecoverySchema +
-        storage::kCommitmentReceiptSchema + storage::kOccurrenceContinuationSchema;
+        storage::kCommitmentReceiptSchema + storage::kOccurrenceContinuationSchema +
+        storage::kDelegationSchema;
     auto opened = storage::open_reference_store(
         db,
         {"goal-store",
-         {1, 11},
+         {1, 12},
          schema.c_str(),
          goal_error,
          [](sqlite3 *database, SchemaVersion previous) {
@@ -848,6 +849,10 @@ Result<std::unique_ptr<SqliteGoalStore>> SqliteGoalStore::open_impl(kairo::Execu
                      !migrated)
                      return migrated;
              }
+             if (auto migrated = storage::exec_sql(database, storage::kDelegationSchema); !migrated)
+                 return migrated;
+             if (previous.minor >= 11)
+                 return Result<void>{};
              return storage::exec_sql(database,
                                       "UPDATE recurring_occurrences SET recovery_closed=0"
                                       " WHERE dispatched_at IS NOT NULL AND recovery_closed=1;");

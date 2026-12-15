@@ -106,8 +106,8 @@ int recurring_dispatch_is_durable_and_advances_atomically() {
     MIRA_CHECK(closed && closed.value() && fixture.reopen());
     MIRA_CHECK(
         fixture.store->pending_occurrence_recoveries(fixture.owner, 1).value().records.empty());
-    MIRA_CHECK(
-        fixture.update_database("UPDATE store_meta SET value='1.10' WHERE key='schema_version';"));
+    MIRA_CHECK(fixture.update_database("DROP TABLE delegation_decisions; UPDATE store_meta SET "
+                                       "value='1.10' WHERE key='schema_version';"));
     MIRA_CHECK(fixture.reopen());
     const auto migrated = fixture.store->pending_occurrence_recoveries(fixture.owner, 1);
     MIRA_CHECK(migrated && migrated.value().records == std::vector{rebound});
@@ -126,7 +126,8 @@ int recurring_dispatch_is_durable_and_advances_atomically() {
     MIRA_CHECK(!fixture.store->record_occurrence_continuation(rebound, successor, next_task, 7));
     MIRA_CHECK(fixture.update_database(
         "UPDATE recurring_occurrences SET recovery_closed=1 WHERE source_task IS NOT NULL;"
-        " UPDATE store_meta SET value='1.9' WHERE key='schema_version';"));
+        " DROP TABLE delegation_decisions; UPDATE store_meta SET value='1.9' WHERE "
+        "key='schema_version';"));
     MIRA_CHECK(fixture.reopen());
     const auto continued_history = fixture.store->list_occurrence_history({plan});
     MIRA_CHECK(continued_history && continued_history.value().records.size() == 2 &&

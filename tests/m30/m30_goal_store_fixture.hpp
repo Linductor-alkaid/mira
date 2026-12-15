@@ -16,6 +16,7 @@ inline constexpr const char *kDropContinuationColumns =
     " ALTER TABLE goal_dispatches DROP COLUMN verification_sequence;";
 
 inline constexpr const char *kDropOccurrenceContinuation =
+    "DROP TABLE delegation_decisions;"
     "ALTER TABLE recurring_occurrences DROP COLUMN source_session;"
     " ALTER TABLE recurring_occurrences DROP COLUMN source_task;"
     " ALTER TABLE recurring_occurrences DROP COLUMN verification_sequence;";
