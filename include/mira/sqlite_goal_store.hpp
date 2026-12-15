@@ -436,6 +436,9 @@ class SqliteGoalStore final {
     [[nodiscard]] Result<std::optional<GoalRecord>>
     reconcile_dispatch_completion(const GoalDispatchKey &, IEventStore &, const OperationContext &);
     [[nodiscard]] Result<GoalListPage> list(const GoalListQuery &query) const;
+    // Owner-scoped, newest resolution first. Does not include unverified submissions.
+    [[nodiscard]] Result<std::vector<GoalRecord>> recent_fulfillments(GoalOwner, GoalKind,
+                                                                      std::size_t limit) const;
     [[nodiscard]] Result<void> erase(const GoalKey &key);
     [[nodiscard]] Result<GoalRecord> correct(const GoalKey &key, std::uint64_t expected_revision,
                                              GoalDefinition definition);

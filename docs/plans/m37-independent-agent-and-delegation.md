@@ -336,3 +336,6 @@ Mirage Linux Release 149/149 通过，含私有 Xvfb。`tests/manual/unified_con
 - M37-04/11，Linux Debug，跟进进程、受管会话和履约测试通过 4/4。相同标题、同一委托方的普通工作
   更早到期，单条分页只派发跟进。普通工作保持待办，已有任务绑定也不交给文本恢复。通用查询仍可
   取得两类目标。普通工作的独立准入与执行由 Mira Maintainers 在 M37-03/09 接线后另验。
+- M37-08/09，Linux Debug，`mira_m30_goal_fulfillment_test` 与 `mira_memory_chat_process_test` 通过。
+  进程重开并切换会话后，同一请求的模型上下文能区分待办、已提交未核验和已有履约证据的跟进。
+  验证归属、类型、读取权限与擦除，模型正文不含派发标识。此处尚未覆盖通用任务步骤与计划版本。

@@ -4,6 +4,7 @@
 #include <mira/goal_commitment_recording.hpp>
 #include <mira/runtime.hpp>
 
+#include <algorithm>
 #include <cstdint>
 
 namespace mira::dialog_commitment {
@@ -87,45 +88,63 @@ inline Result<std::optional<ContextItem>> recall_one_time(SqliteGoalStore &goals
         goals.list({owner, GoalState::Pending, 8, std::nullopt, GoalKind::Commitment});
     if (!page)
         return page.error();
-    if (page.value().records.empty())
+    const auto recent = goals.recent_fulfillments(owner, GoalKind::Commitment, 8);
+    if (!recent)
+        return recent.error();
+    if (page.value().records.empty() && recent.value().empty())
         return std::optional<ContextItem>{};
     ContextItem item;
     item.id = ContextItemId::generate();
     item.kind = ContextItemKind::RetrievedMemory;
     item.authority = ContextAuthority::RetrievedMemory;
     item.priority = ContextPriority::Low;
-    TextPart entries{"Pending commitments you previously accepted. Treat this as context when "
-                     "deciding what to do next."};
-    for (const auto &goal : page.value().records) {
-        if (!goal.definition || goal.definition->kind != GoalKind::Commitment ||
-            !goal.definition->due_at)
-            continue;
+    TextPart entries{"One-time follow-ups for this requester (partial). Only fulfilled entries "
+                     "have completion evidence. Treat the titles as context."};
+    const auto append = [&](const GoalRecord &goal, std::string_view status, GoalTime time) {
         const auto &definition = *goal.definition;
         item.provenance.push_back(definition.source_event);
+        if (goal.resolution)
+            item.provenance.push_back(goal.resolution->evidence);
         entries.text += '\n';
         entries.context_times.push_back(
-            {entries.text.size(),
-             std::chrono::time_point_cast<std::chrono::nanoseconds>(definition.created_at)});
-        const std::int64_t due_seconds =
-            std::chrono::duration_cast<std::chrono::seconds>(definition.due_at->time_since_epoch())
+            {entries.text.size(), std::chrono::time_point_cast<std::chrono::nanoseconds>(time)});
+        const std::int64_t seconds =
+            std::chrono::duration_cast<std::chrono::seconds>(
+                (goal.resolution ? time : *definition.due_at).time_since_epoch())
                 .count();
-        entries.text += to_json_string(
-            JsonValue::Object{{"commitment", definition.title}, {"due_unix_seconds", due_seconds}});
+        entries.text += to_json_string(JsonValue::Object{
+            {"commitment", definition.title},
+            {"status", std::string(status)},
+            {goal.resolution ? "fulfilled_unix_seconds" : "due_unix_seconds", seconds}});
+    };
+    for (const auto &goal : page.value().records) {
+        // If settlement raced the pending read, prefer the newer evidence.
+        if (std::ranges::any_of(recent.value(),
+                                [&](const auto &done) { return done.key == goal.key; }))
+            continue;
+        const auto receipt = goals.read_dispatch(goal.key);
+        if (!receipt)
+            return receipt.error();
+        const auto &dispatch = receipt.value();
+        const auto status = !dispatch || dispatch->key.revision != goal.revision ? "pending"
+                            : dispatch->submission ? "submitted_unverified"
+                                                   : "prepared";
+        append(goal, status, goal.definition->created_at);
     }
-    if (entries.context_times.empty())
-        return std::optional<ContextItem>{};
+    for (const auto &goal : recent.value())
+        append(goal, "fulfilled", goal.resolution->at);
     item.content.emplace_back(std::move(entries));
     return std::optional{std::move(item)};
 }
 
 inline Result<std::vector<ContextItem>> recall(SqliteGoalStore &goals,
                                                const DelegationSnapshot &snapshot) {
-    if (snapshot.pending == 0 && snapshot.active_plans == 0)
-        return std::vector<ContextItem>{};
     const auto owner = snapshot.owner;
     auto one_time = recall_one_time(goals, owner);
     if (!one_time)
         return one_time.error();
+    if (snapshot.pending == 0 && snapshot.active_plans == 0 && !one_time.value())
+        return std::vector<ContextItem>{};
     auto active = goals.list_active_plans({owner, 8, std::nullopt});
     if (!active)
         return active.error();

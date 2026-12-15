@@ -957,6 +957,26 @@ Result<GoalListPage> SqliteGoalStore::list(const GoalListQuery &query) const {
                                     [query](sqlite3 *db) { return list_goals(db, query); });
 }
 
+Result<std::vector<GoalRecord>> SqliteGoalStore::recent_fulfillments(GoalOwner owner, GoalKind kind,
+                                                                     std::size_t limit) const {
+    if (!valid_owner(owner) || kind > GoalKind::Commitment || limit == 0 || limit > 128)
+        return goal_error(ErrorCode::InvalidArgument, "invalid recent fulfillment query");
+    return impl_->run<std::vector<GoalRecord>>(
+        {owner, Resource::Goal, Operation::List, {}},
+        [owner, kind, limit](sqlite3 *db) -> Result<std::vector<GoalRecord>> {
+            const auto sql = std::string("SELECT ") + kColumns +
+                             " FROM goals WHERE tenant=?1 AND owner=?2 AND state=1 AND kind=?3"
+                             " ORDER BY resolved_at DESC,id LIMIT ?4";
+            Statement rows(db, sql.c_str());
+            if (!rows.valid() || !bind_owner(rows, owner) ||
+                sqlite3_bind_int(rows.get(), 3, static_cast<int>(kind)) != SQLITE_OK ||
+                sqlite3_bind_int64(rows.get(), 4, static_cast<std::int64_t>(limit)) != SQLITE_OK)
+                return goal_error(ErrorCode::Internal,
+                                  "recent fulfillment query preparation failed");
+            return decode_rows(rows, owner);
+        });
+}
+
 Result<void> SqliteGoalStore::erase(const GoalKey &key) {
     if (!valid_key(key))
         return goal_error(ErrorCode::InvalidArgument, "invalid goal erasure key");

@@ -74,7 +74,25 @@ int only_runtime_completion_can_fulfill_after_restart() {
     MIRA_CHECK(
         fixture.goals->fulfill_dispatch(dispatch.value(), *fixture.events).value().resolution ==
         fulfilled.value().resolution);
+    const auto recent = fixture.goals->recent_fulfillments(fixture.owner, GoalKind::Commitment, 1);
+    MIRA_CHECK(recent && recent.value().size() == 1 && recent.value().front().key == goal &&
+               recent.value().front().resolution == fulfilled.value().resolution);
+    MIRA_CHECK(fixture.goals
+                   ->recent_fulfillments({fixture.owner.tenant, UserId::generate()},
+                                         GoalKind::Commitment, 8)
+                   .value()
+                   .empty());
+    MIRA_CHECK(
+        fixture.goals->recent_fulfillments(fixture.owner, GoalKind::Task, 8).value().empty());
+    MIRA_CHECK(!fixture.goals->recent_fulfillments(fixture.owner, GoalKind::Commitment, 0));
+    MIRA_CHECK(fixture.reopen_goals([](const GoalStoreAccess &access) {
+        return access.operation != GoalStoreOperation::List;
+    }));
+    MIRA_CHECK(!fixture.goals->recent_fulfillments(fixture.owner, GoalKind::Commitment, 8));
+    MIRA_CHECK(fixture.reopen_goals());
     MIRA_CHECK(fixture.goals->erase(goal));
+    MIRA_CHECK(
+        fixture.goals->recent_fulfillments(fixture.owner, GoalKind::Commitment, 8).value().empty());
     MIRA_CHECK(!fixture.goals->fulfill_dispatch(dispatch.value(), *fixture.events));
     return 0;
 }

@@ -208,7 +208,11 @@ build/debug/mira_memory_chat "$PWD/memory-chat-data" --forget-session-memory SES
 见 [DEC-292](../decisions/DEC-292-versioned-delegation.md)。
 
 在同一私有目录重启并使用 `--new-session`，待处理的一次性承诺和活跃重复计划可作为低优先级上下文
-进入新对话。重复计划按 ID 读取前八条，提供当前定义、周期规则及下一次触发的 Unix 毫秒值。
+进入新对话。一次性跟进按 ID 读取前八条待办，按当前修订的派发回执区分 `pending`、`prepared`
+和 `submitted_unverified`。`recent_fulfillments(owner, kind, limit)` 按履约时间倒序返回已履约目标，
+需要 `List` 权限，范围为 1～128 条。对话取最近八条已履约跟进，标为 `fulfilled`，即使没有待办
+也可召回。证据事件和原始来源保留在上下文元数据，模型只看到跟进内容、状态和时间。
+重复计划按 ID 读取前八条，提供当前定义、周期规则及下一次触发的 Unix 毫秒值。
 目标归属按 tenant 和 user 绑定。`--forget-session-memory` 的清理范围为会话记忆和会话索引。
 见 [DEC-268](../decisions/DEC-268-record-cli-agent-selected-commitments.md)、
 [DEC-271](../decisions/DEC-271-cli-recurring-commitments.md) 和

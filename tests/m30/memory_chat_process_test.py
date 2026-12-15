@@ -915,6 +915,15 @@ def main(binary):
         declined_goal, = [goal for goal in commitments() if goal[3] == unavailable_quote]
         assert declined_goal[1:3] == (0, 1), declined_goal
 
+        _, _, progress_messages = chat(goal_root, 'Which follow-ups have you completed?\n', new_session=True)
+        progress, = [item['content'] for item in progress_messages
+                     if item['role'] == 'user' and 'One-time follow-ups for this requester' in item['content']]
+        records = [json.JSONDecoder().raw_decode(line[line.index('{'):])[0]
+                   for line in progress.splitlines() if '"commitment"' in line]
+        assert len(records) == 3, progress
+        assert {entry['commitment']: entry['status'] for entry in records} == {
+            due_quote: 'fulfilled', unavailable_quote: 'submitted_unverified', accepted_quote: 'pending'}, progress
+        assert all(identifier not in progress for identifier in (*dispatch, task_id)), progress
         chat(goal_root, due_restart + '\n', expect_selection=True)
         restart_goal, = [goal for goal in commitments() if goal[3] == restart_quote]
 
