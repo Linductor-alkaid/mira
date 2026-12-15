@@ -1,3 +1,4 @@
+#include "support/scene_environment.hpp"
 #include "support/action_dispatch_support.hpp"
 #include "support/m3_support.hpp"
 
@@ -187,6 +188,26 @@ class AndroidLikeEnvironment final : public IEnvironment {
     mutable std::mutex mutex_;
     std::vector<ObservationRequest> requests_;
 };
+
+int scene_only_loop() {
+    for (bool stale : {false, true}) {
+        LoopFixture fixture;
+        fixture.activate();
+        fixture.spec().profile_id = fixture.profile_->id;
+        fixture.transport_->enqueue_json(200,
+            R"({"id":"r2","status":"completed","model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"action\":\"done\",\"reason\":\"goal achieved\"}"}]}],"usage":{"input_tokens":8,"output_tokens":2}})");
+        auto env = std::make_shared<SceneEnvironment>(stale);
+        AgentLoop loop(env, *fixture.gateway_, AgentLoopConfig{1, 0});
+        InputCountVerifier verifier(*fixture.environment_, 0);
+        auto result = loop.run(fixture.spec(), loop_context(), verifier);
+        MIRA_CHECK(result && env->checks == 1);
+        MIRA_CHECK((result.value().outcome == LoopOutcome::Completed) == !stale);
+        const auto calls = fixture.transport_->recorded();
+        MIRA_CHECK(calls.size() == 1 && calls.front().body.find("Search") != std::string::npos);
+        MIRA_CHECK(calls.front().body.find("input_image") == std::string::npos);
+    }
+    return 0;
+}
 
 class ReceiptOverride final : public IEnvironment {
   public:
@@ -737,6 +758,8 @@ int retryable_deadline_recovery_inside_the_loop() {
 } // namespace
 
 int main() {
+    if (const auto status = scene_only_loop())
+        return status;
     if (const int status = input_gate_unknown_and_late_results(); status != 0) {
         return status;
     }

@@ -1,5 +1,5 @@
 #pragma once
-#include <mira/observation.hpp>
+#include <mira/environment.hpp>
 
 namespace mira::perception {
 
@@ -26,8 +26,50 @@ struct SceneStamp {
         return false;
     if (request.mode != ObservationMode::Full && request.mode != ObservationMode::Verification)
         return false;
-    if (request.mode == ObservationMode::Verification || request.max_age.count() == 0)
+    if (request.mode == ObservationMode::Verification && sample.captured <= started)
+        return false;
+    if (request.max_age.count() == 0)
         return sample.captured > started;
     return now - sample.captured <= request.max_age;
+}
+
+// Shared by exploration and workflow recovery. The adapter owns source
+// authorization. Consumers still check every supplied observation component.
+[[nodiscard]] inline Result<Observation> observe_scene(IEnvironment &environment,
+                                                       ObservationRequest request,
+                                                       const OperationContext &context) {
+    request.required.perception = 1;
+    auto result = environment.observe(request, context);
+    if (!result)
+        return result;
+    const auto now = Timestamp::now();
+    const auto reject = [](ErrorCode code) {
+        Error error;
+        error.code = code;
+        error.safe_message = "current perception evidence unavailable";
+        return error;
+    };
+    if (context.cancelled_or_expired(now))
+        return reject(context.expired(now) ? ErrorCode::DeadlineExceeded : ErrorCode::Cancelled);
+    const auto &observation = result.value();
+    const bool fresh_capture =
+        request.mode == ObservationMode::Verification || request.max_age.count() == 0;
+    // Zero means capture on this operation, not zero transport latency.
+    if (request.max_age.count() == 0)
+        request.max_age = std::chrono::ceil<std::chrono::milliseconds>(
+            now.monotonic - context.started_at.monotonic);
+    if (observation.session_id != context.session || !observation.environment_epoch ||
+        !evaluate_observation(observation, request, now).satisfies_request)
+        return reject(ErrorCode::InvalidObservation);
+    for (const auto &item : observation.perception) {
+        if (item.quality != ComponentQuality::Good || item.provenance.source.empty() ||
+            item.provenance.source != observation.perception.front().provenance.source ||
+            item.environment_epoch != observation.environment_epoch)
+            return reject(ErrorCode::InvalidObservation);
+        if (fresh_capture &&
+            item.capture.normalized_begin.monotonic <= context.started_at.monotonic)
+            return reject(ErrorCode::StaleObservation);
+    }
+    return result;
 }
 } // namespace mira::perception

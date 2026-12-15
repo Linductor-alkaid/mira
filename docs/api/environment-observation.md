@@ -165,3 +165,5 @@ if (auto reason = task.attention.poll(initial, current, task.start())) wake(reas
 ### 近期场景与动作后观察
 
 `<mira/resident_observation.hpp>` 提供 `perception::can_reuse(sample, live, request, started, now)`。在有效授权内投影场景，交付前再次从同一租约读取 `SceneStamp`。两次均须具备完整识别覆盖，来源、代次、原始帧序号、断档代次和原采集时刻一致。`started` 是本次观察起点，验证和零年龄请求只接受此后开始采集的帧。差分和局部请求需另行解析。`evaluate_observation` 同时检查聚合与各分量的原始时间，未来时间和倒置区间均失败。使用示例见[时间边界测试](../../tests/m39/resident_observation_test.cpp)。
+
+仅有感知源的环境可用 `perception::observe_scene`。AgentLoop 在无截图能力时使用这一接口，将识别标签与观察内几何作为不可信数据交给模型。返回值须通过会话、来源、代次、分量质量、时效和取消检查。零年龄表示在本次操作开始后采集，允许传输耗时。正年龄验证同时检查原采集起点和返回时年龄。见[无截图环境模拟](../../tests/support/scene_environment.hpp)。

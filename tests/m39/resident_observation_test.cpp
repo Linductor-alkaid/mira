@@ -32,6 +32,10 @@ int main() {
     MIRA_CHECK(!can_reuse(sample, sample, request, started, now.monotonic));
     sample.captured += 1ns;
     MIRA_CHECK(can_reuse(sample, sample, request, started, now.monotonic));
+    request.max_age = 100ms;
+    MIRA_CHECK(!can_reuse(sample, sample, request, started, now.monotonic));
+    request.max_age = 0ms;
+    MIRA_CHECK(can_reuse(sample, sample, request, started, now.monotonic));
     request.mode = ObservationMode::Full;
     request.max_age = 100ms;
     MIRA_CHECK(!can_reuse(sample, sample, request, started, now.monotonic));
