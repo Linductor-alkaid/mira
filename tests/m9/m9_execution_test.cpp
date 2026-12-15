@@ -65,12 +65,21 @@ int strict_run_completes_with_verification() {
 }
 
 int scene_verification_after_effect() {
-    for (bool stale : {false, true}) {
+    using Fault = SceneEnvironment::Fault;
+    for (auto fault : {Fault::None, Fault::Stale, Fault::Revoked}) {
         WorkflowFixture fixture;
         CountingTool effects;
         effects.side_effects = true;
-        MIRA_CHECK(register_registration(*fixture.registry_, effects.registration("actor", "sent")));
-        auto environment = std::make_shared<SceneEnvironment>(stale);
+        auto environment = std::make_shared<SceneEnvironment>(fault);
+        auto tool = effects.registration("actor", "sent");
+        if (fault == Fault::Revoked) {
+            tool.handler = [environment, send = tool.handler](const auto &args, const auto &ctx) {
+                auto sent = send(args, ctx);
+                environment->revoked = true;
+                return sent;
+            };
+        }
+        MIRA_CHECK(register_registration(*fixture.registry_, std::move(tool)));
         WorkflowRuntime workflow(fixture.executor_, *fixture.runtime_, fixture.session_id_,
                                  environment);
         workflow.set_event_store(fixture.events_);
@@ -82,9 +91,10 @@ int scene_verification_after_effect() {
         auto run = workflow.create_run(definition, JsonValue{JsonValue::Object{}}, std::nullopt);
         MIRA_CHECK(run);
         auto result = workflow.execute_run(run.value().run_id, drive_context());
-        MIRA_CHECK(result && effects.dispatches.load() == 1 && environment->checks == 1);
-        MIRA_CHECK(result.value().state == (stale ? WorkflowRunState::Failed
-                                                 : WorkflowRunState::Completed));
+        MIRA_CHECK(result && effects.dispatches.load() == 1);
+        MIRA_CHECK(environment->checks == (fault == Fault::Revoked ? 0 : 1));
+        MIRA_CHECK(result.value().state == (fault == Fault::None ? WorkflowRunState::Completed
+                                                                 : WorkflowRunState::Failed));
     }
     return 0;
 }

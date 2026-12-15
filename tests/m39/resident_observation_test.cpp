@@ -52,7 +52,7 @@ int main() {
     MIRA_CHECK(!evaluate_observation(observation, request, now).fresh_enough);
     capture.normalized_end.monotonic = now.monotonic + 1ns;
     MIRA_CHECK(!evaluate_observation(observation, request, now).fresh_enough);
-    testing::SceneEnvironment environment(false);
+    testing::SceneEnvironment environment;
     auto context = make_control_context();
     context.session = SessionId::generate();
     auto scene = observe_scene(environment, request, context);

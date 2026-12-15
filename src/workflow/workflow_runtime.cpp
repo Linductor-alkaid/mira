@@ -23,6 +23,17 @@ Error workflow_error(ErrorCode code, const std::string &message, bool retryable 
     return error;
 }
 
+Result<bool> visual_available(const std::shared_ptr<IEnvironment> &environment) {
+    if (!environment)
+        return false;
+    try {
+        const auto caps = environment->capabilities();
+        return caps.screen_capture || caps.perception_sources;
+    } catch (const std::exception &) {
+        return workflow_error(ErrorCode::Unavailable, "environment capabilities unavailable");
+    }
+}
+
 // Stable runtime domain codes (workflow_runtime_design §6; append-only).
 enum class WorkflowRuntimeError : std::int32_t {
     LoopBudgetExceeded = 1,
@@ -307,6 +318,8 @@ struct WorkflowRuntime::RunRecord final {
     // Agent-initiated runs start at 0; every skill-created child run is
     // parent+1 and the depth beyond max_skill_call_depth fails closed.
     std::uint32_t skill_depth = 0;
+    // Serial drive owns this requirement across retries and pause/resume.
+    bool visual_required = false;
     bool interrupted = false;
     bool drive_active = false;
     // Stage F: episode write marker (idempotency beyond the store's
@@ -1050,6 +1063,9 @@ Result<WorkflowRunView> WorkflowRuntime::create_run_locked(const WorkflowDefinit
         }
     }
 
+    const auto visual = visual_available(environment_);
+    if (!visual)
+        return visual.error();
     const std::string goal = "workflow:" + definition.name;
     auto submission =
         runtime_.submit_task(session_, TaskSpec{.goal = goal, .user_constraints = {}});
@@ -1065,6 +1081,7 @@ Result<WorkflowRunView> WorkflowRuntime::create_run_locked(const WorkflowDefinit
     }
 
     auto record = std::make_unique<RunRecord>();
+    record->visual_required = visual.value();
     record->definition = definition;
     record->bindings = bindings.value();
     record->resolved_arguments = std::move(resolved_arguments);
@@ -2151,6 +2168,16 @@ Result<void> WorkflowRuntime::dispatch_step(RunRecord &run, const WorkflowStep &
                                 step.id.to_string() + ":" + std::to_string(run.attempts[index]);
     OperationContext context = parent;
     context.step = step.id;
+    if (tool->has_side_effects) {
+        if (!environment_)
+            return workflow_error(ErrorCode::Unavailable, "verification environment unavailable");
+        const auto visual = visual_available(environment_);
+        if (!visual)
+            return visual.error();
+        if (run.visual_required && !visual.value())
+            return workflow_error(ErrorCode::Unavailable, "visual verification source lost");
+        run.visual_required = visual.value();
+    }
     auto execution =
         dispatch_tool_invocation(run, *tool, input, call_id, context, flags, cancelled);
     if (cancelled) {
@@ -2678,10 +2705,12 @@ WorkflowRuntime::execute_navigate_step(RunRecord &run, const WorkflowStep &step,
     }
 }
 
-Result<Observation> WorkflowRuntime::observe_for_verification(const RunRecord & /*run*/,
+Result<Observation> WorkflowRuntime::observe_for_verification(const RunRecord &run,
                                                               const WorkflowStep &step,
                                                               const OperationContext &parent) {
     OperationContext context = parent;
+    context.session = session_;
+    context.task = run.task;
     context.step = step.id;
     context.operation = OperationId::generate();
     context.started_at = Timestamp::now();
@@ -2689,7 +2718,9 @@ Result<Observation> WorkflowRuntime::observe_for_verification(const RunRecord & 
     context.deadline = std::min(parent.deadline.value_or(deadline), deadline);
     auto environment = environment_;
     try {
-        auto future = executor_.submit_auto([environment, context]() -> Result<Observation> {
+        if (!environment)
+            return workflow_error(ErrorCode::Unavailable, "verification environment unavailable");
+        auto capture = [environment, context, visual_required = run.visual_required]() -> Result<Observation> {
             if (context.cancelled_or_expired(Timestamp::now()))
                 return workflow_error(context.cancelled() ? ErrorCode::Cancelled
                                                           : ErrorCode::DeadlineExceeded,
@@ -2700,9 +2731,12 @@ Result<Observation> WorkflowRuntime::observe_for_verification(const RunRecord & 
             const auto caps = environment->capabilities();
             if (!caps.screen_capture && caps.perception_sources)
                 return perception::observe_scene(*environment, request, context);
+            if (visual_required && !caps.screen_capture)
+                return workflow_error(ErrorCode::Unavailable, "visual verification source lost");
             request.required.screen = caps.screen_capture;
             return environment->observe(request, context);
-        });
+        };
+        auto future = executor_.submit_auto(std::move(capture));
         return future.get();
     } catch (const std::exception &exception) {
         return workflow_error(ErrorCode::Internal, exception.what());

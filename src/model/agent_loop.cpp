@@ -610,6 +610,18 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
             break;
         }
         record.observation = observation.value().id;
+        const auto verify_current_source = [&]() -> Result<Observation> {
+            auto next = observe_once(spec, context, ObservationMode::Verification);
+            const auto &prior = observation.value();
+            if (!next || prior.screen || prior.perception.empty())
+                return next;
+            const auto &fresh = next.value();
+            if (fresh.perception.empty() || fresh.environment_epoch != prior.environment_epoch ||
+                fresh.perception.front().provenance.source !=
+                    prior.perception.front().provenance.source)
+                return loop_error(ErrorCode::StaleObservation, "perception source changed");
+            return next;
+        };
 
         // --- Reason / Plan -----------------------------------------------
         auto request =
@@ -851,7 +863,7 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
         }
         if (action == "done") {
             // Verify: the claim alone never settles the loop.
-            auto verify_observation = observe_once(spec, context, ObservationMode::Verification);
+            auto verify_observation = verify_current_source();
             if (verify_observation) {
                 const auto verdict = verifier.verify(verify_observation.value(), decision);
                 if (refresh_for_input()) {
@@ -973,7 +985,7 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
         }
 
         // --- Verify ------------------------------------------------------
-        auto verify_observation = observe_once(spec, context, ObservationMode::Verification);
+        auto verify_observation = verify_current_source();
         if (!verify_observation) {
             result.outcome = LoopOutcome::Failed;
             result.safe_summary = "verification observation failed";

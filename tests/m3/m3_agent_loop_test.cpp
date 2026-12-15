@@ -190,18 +190,19 @@ class AndroidLikeEnvironment final : public IEnvironment {
 };
 
 int scene_only_loop() {
-    for (bool stale : {false, true}) {
+    using Fault = SceneEnvironment::Fault;
+    for (auto fault : {Fault::None, Fault::Stale, Fault::Switched, Fault::Revoked}) {
         LoopFixture fixture;
         fixture.activate();
         fixture.spec().profile_id = fixture.profile_->id;
         fixture.transport_->enqueue_json(200,
             R"({"id":"r2","status":"completed","model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"action\":\"done\",\"reason\":\"goal achieved\"}"}]}],"usage":{"input_tokens":8,"output_tokens":2}})");
-        auto env = std::make_shared<SceneEnvironment>(stale);
+        auto env = std::make_shared<SceneEnvironment>(fault);
         AgentLoop loop(env, *fixture.gateway_, AgentLoopConfig{1, 0});
         InputCountVerifier verifier(*fixture.environment_, 0);
         auto result = loop.run(fixture.spec(), loop_context(), verifier);
-        MIRA_CHECK(result && env->checks == 1);
-        MIRA_CHECK((result.value().outcome == LoopOutcome::Completed) == !stale);
+        MIRA_CHECK(result && env->checks == (fault == Fault::Revoked ? 0 : 1));
+        MIRA_CHECK((result.value().outcome == LoopOutcome::Completed) == (fault == Fault::None));
         const auto calls = fixture.transport_->recorded();
         MIRA_CHECK(calls.size() == 1 && calls.front().body.find("Search") != std::string::npos);
         MIRA_CHECK(calls.front().body.find("input_image") == std::string::npos);
