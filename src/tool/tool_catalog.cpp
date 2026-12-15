@@ -192,8 +192,24 @@ Result<std::shared_ptr<const ToolCatalog>> ToolCatalog::create(ModuleTrustConfig
     }
     if (auto sealed = registry.seal(); !sealed)
         return sealed.error();
-    catalog->snapshot_ = registry.active_snapshot();
+    catalog->modules_ = registry.active_snapshot().modules;
     return std::shared_ptr<const ToolCatalog>(std::move(catalog));
+}
+
+Result<std::shared_ptr<const ToolCatalog>> ToolCatalog::combine(const ToolCatalog &other) const {
+    auto result = std::shared_ptr<ToolCatalog>(new ToolCatalog());
+    result->modules_ = modules_;
+    result->modules_.insert(result->modules_.end(), other.modules_.begin(), other.modules_.end());
+    std::ranges::sort(result->modules_, {}, &ModuleSnapshot::module_id);
+    if (std::ranges::adjacent_find(result->modules_, {}, &ModuleSnapshot::module_id) !=
+        result->modules_.end())
+        return make_module_error(ErrorCode::AlreadyExists, "duplicate catalog module");
+    result->bindings_ = bindings_;
+    for (const auto &[name, binding] : other.bindings_) {
+        if (!result->bindings_.emplace(name, binding).second)
+            return make_module_error(ErrorCode::AlreadyExists, "duplicate catalog tool");
+    }
+    return std::shared_ptr<const ToolCatalog>(std::move(result));
 }
 
 bool ToolCatalog::contains(std::string_view wire_name) const {
@@ -204,21 +220,22 @@ Result<std::shared_ptr<BuiltinToolRegistry>>
 ToolCatalog::view(const EnvironmentCapabilities &environment, ToolGrant grant) const {
     if (!grant)
         return make_module_error(ErrorCode::InvalidArgument, "missing task tool grant");
-    auto negotiated = negotiate_modules(snapshot_.modules, environment, CapabilityCatalog::core());
-    auto exposure = project_tool_exposure(snapshot_.generation, snapshot_.modules, negotiated,
-                                          catalog_request());
+    // Sealed catalogs activate each admitted module exactly once, with no
+    // transitions before projection. Combining them retains that generation.
+    const auto generation = modules_.size();
+    auto negotiated = negotiate_modules(modules_, environment, CapabilityCatalog::core());
+    auto exposure = project_tool_exposure(generation, modules_, negotiated, catalog_request());
     if (!exposure)
         return exposure.error();
     auto registry = std::make_shared<BuiltinToolRegistry>();
     auto scope = std::make_shared<const ToolGrant>(std::move(grant));
-    for (const auto &module : snapshot_.modules) {
+    for (const auto &module : modules_) {
         const auto &binding = bindings_.at(module.tools.front().name);
         if (!binding->remote ||
             std::ranges::find(exposure.value().modules, module.module_id,
                               &ExposureModuleBinding::module_id) == exposure.value().modules.end())
             continue;
-        if (auto ready = binding->remote->prepare(module, snapshot_.generation, environment,
-                                                  binding->limits);
+        if (auto ready = binding->remote->prepare(module, generation, environment, binding->limits);
             !ready)
             return ready.error();
     }

@@ -1770,4 +1770,16 @@ config.tools = mira::ManagedToolBinding{std::move(make_catalog), authorize_tool}
 
 工厂在任务工作单元内执行，每个新普通回合调用一次，无需宿主分派线程。只执行有界装配，不在工厂中调用平台动作。
 已处理消息的重投不创建目录。`open` 检查工厂非空，返回目录时校验保留名并再次检查任务有效性。空指针和异常均使该轮失败。
-新目录不共享操作记录或并发配额。需要跨任务限流或使用同一 MCP 连接时使用共享目录。
+独立创建的目录各自持有模块配额。要同时共享 MCP 连接和隔离当轮桌面状态，可在上述工厂中捕获部署目录 `shared`，
+将返回类型写为 `mira::Result<mira::ManagedToolBinding::Catalog>`，末尾使用以下代码。
+
+```cpp
+auto local = mira::ToolCatalog::create(trust, {std::move(module)});
+if (!local)
+    return local.error();
+return shared->combine(*local.value());
+```
+
+两个目录都须来自同一部署且已通过准入。组合拒绝相同模块 ID 或工具名，保留原绑定、模块配额和连接的撤销状态。
+环境协商、声明冲突和投影预算在全集上统一计算。每个视图独立授权和操作去重。不要为每个任务重复准入同一远端连接。
+示例见[受管工具联验](../../tests/m40/managed_tools_test.cpp)。

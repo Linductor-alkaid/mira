@@ -148,9 +148,24 @@ int main(int argc, char **argv) {
         remote = std::move(session).value();
     }
     auto source = remote ? remote->source(executor, fixture.admission) : fixture;
-    config.tools->catalog = ToolCatalog::create(trust, {native_module(read)}, {source}).value();
-    std::weak_ptr<const ToolCatalog> lifetime =
-        std::get<ManagedToolBinding::Catalog>(config.tools->catalog);
+    std::weak_ptr<const ToolCatalog> lifetime;
+    int assemblies = 0;
+    if (remote) {
+        auto shared = ToolCatalog::create(trust, {}, {source}).value();
+        lifetime = shared;
+        config.tools->catalog =
+            [&, shared](const ConversationRoute &,
+                        const OperationContext &) -> Result<ManagedToolBinding::Catalog> {
+            ++assemblies;
+            auto local = ToolCatalog::create(native_trust(), {native_module(read)});
+            if (!local)
+                return local.error();
+            return shared->combine(*local.value());
+        };
+    } else {
+        config.tools->catalog = ToolCatalog::create(trust, {native_module(read)}, {source}).value();
+        lifetime = std::get<ManagedToolBinding::Catalog>(config.tools->catalog);
+    }
     auto opened = ManagedConversation::open(config, channel);
     MIRA_CHECK(opened);
     auto &conversation = *opened.value();
@@ -166,6 +181,7 @@ int main(int argc, char **argv) {
     MIRA_CHECK(receive() && trial.rounds == 6 && trial.checked_results == 3);
     MIRA_CHECK(receive().value().duplicate && trial.rounds == 6);
     MIRA_CHECK(server.calls == (remote ? 0 : 1));
+    MIRA_CHECK(assemblies == (remote ? 3 : 0));
     MIRA_CHECK(deliveries == 3 && conversation.close() && lifetime.expired());
     if (remote) {
         MIRA_CHECK(remote->close(make_control_context()));

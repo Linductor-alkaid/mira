@@ -48,8 +48,31 @@ int main() {
     };
     auto first = catalog->view({}, grant).value();
     auto second = catalog->view({}, grant).value();
+    auto deployment = ToolCatalog::create(trust, {}, {source}).value();
+    auto desktop = ToolCatalog::create(trust, {local}).value();
+    auto duplicate_id =
+        ToolCatalog::create(trust, {native_module(local.handlers.begin()->second, "other_read")})
+            .value();
+    auto duplicate_name =
+        ToolCatalog::create(trust, {native_module(local.handlers.begin()->second, "remote_read")})
+            .value();
+    MIRA_CHECK(!desktop->combine(*duplicate_id));
+    MIRA_CHECK(!deployment->combine(*duplicate_name));
+    auto conflicting = local;
+    conflicting.manifest.conflicts_with = {"fixture.mcp"};
+    auto blocked = ToolCatalog::create(trust, {conflicting}).value();
+    auto blocked_view = deployment->combine(*blocked).value()->view({}, grant);
+    MIRA_CHECK(blocked_view && blocked_view.value()->exposed_tools().empty());
+    auto combined = deployment->combine(*desktop).value();
+    auto opposite = desktop->combine(*deployment).value();
+    auto combined_view = combined->view({}, grant).value();
+    auto opposite_view = opposite->view({}, grant).value();
+    MIRA_CHECK(
+        combined->view({}, [](const auto &...) { return false; }).value()->exposed_tools().empty());
     auto tools = first->exposed_tools();
     MIRA_CHECK(tools.size() == 2 && tools[1].wire_name == "remote_read");
+    MIRA_CHECK(combined_view->exposed_tools()[1].tool_id == tools[1].tool_id);
+    MIRA_CHECK(opposite_view->exposed_tools()[1].tool_id == tools[1].tool_id);
     ToolProposal proposal;
     proposal.operation_id = OperationId::generate();
     proposal.provider_call_id = ProviderToolCallId{"call-one"};
@@ -83,11 +106,23 @@ int main() {
     context.cancellation_requested = [] { return true; };
     MIRA_CHECK(!call() && server.calls == 2);
     context.cancellation_requested = {};
+    limited = false;
+    server.during = [&] {
+        auto other = proposal;
+        other.operation_id = OperationId::generate();
+        auto busy = opposite_view->execute(other, context);
+        limited = !busy && busy.error().code == ErrorCode::ResourceExhausted;
+    };
+    proposal.operation_id = OperationId::generate();
+    MIRA_CHECK(!combined_view->execute(proposal, context).value().failed && limited &&
+               server.calls == 3);
     server.during = [&] { server.connection.request_stop(); };
     auto revoked = call();
-    MIRA_CHECK((!revoked || revoked.value().failed) && server.calls == 3);
+    MIRA_CHECK((!revoked || revoked.value().failed) && server.calls == 4);
+    MIRA_CHECK(combined_view->exposed_tools().size() == 1 &&
+               opposite_view->exposed_tools().size() == 1);
     MIRA_CHECK(first->exposed_tools().size() == 1 && second->exposed_tools().size() == 1);
-    MIRA_CHECK(call().value().failed && server.calls == 3);
+    MIRA_CHECK(call().value().failed && server.calls == 4);
     MIRA_CHECK(!ToolCatalog::create(trust, {}, {source}));
     MIRA_CHECK(catalog->view({}, grant).value()->exposed_tools().front().wire_name ==
                "read_status");

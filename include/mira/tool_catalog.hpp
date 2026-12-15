@@ -44,6 +44,11 @@ class ToolCatalog final {
     create(ModuleTrustConfig trust, std::vector<HostToolModule> modules,
            std::vector<McpToolSource> servers = {});
 
+    // Combine two admitted catalogs in the same deployment. Bindings retain their
+    // original quotas and revocation state. Grants belong only to each new view.
+    [[nodiscard]] Result<std::shared_ptr<const ToolCatalog>>
+    combine(const ToolCatalog &other) const;
+
     [[nodiscard]] Result<std::shared_ptr<BuiltinToolRegistry>>
     view(const EnvironmentCapabilities &environment, ToolGrant grant) const;
 
@@ -52,7 +57,7 @@ class ToolCatalog final {
   private:
     ToolCatalog() = default;
     struct Binding;
-    RegistrySnapshot snapshot_;
+    std::vector<ModuleSnapshot> modules_;
     std::map<std::string, std::shared_ptr<const Binding>, std::less<>> bindings_;
 };
 
