@@ -161,3 +161,7 @@ if (auto reason = task.attention.poll(initial, current, task.start())) wake(reas
 ```
 
 每次只投影来源快照的副本。`attention.region/object/objects` 调整任务关注范围，断档、换源或目标版本变化使关注失效。绑定的模型来源由调用者鉴权。`acknowledge(current, cursor, offered_newest, epoch, gap)` 在交付成功后使用实际发送的水位和代次，`acknowledge_frame(projected, id)` 仅隐藏本消费者已读预览。撤权时停止租约，恢复后从新授权的快照重新附着。
+
+### 近期场景与动作后观察
+
+`<mira/resident_observation.hpp>` 提供 `perception::can_reuse(sample, live, request, started, now)`。在有效授权内投影场景，交付前再次从同一租约读取 `SceneStamp`。两次均须具备完整识别覆盖，来源、代次、原始帧序号、断档代次和原采集时刻一致。`started` 是本次观察起点，验证和零年龄请求只接受此后开始采集的帧。差分和局部请求需另行解析。`evaluate_observation` 同时检查聚合与各分量的原始时间，未来时间和倒置区间均失败。使用示例见[时间边界测试](../../tests/m39/resident_observation_test.cpp)。

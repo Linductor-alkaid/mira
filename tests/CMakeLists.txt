@@ -13,6 +13,7 @@ function(mira_add_test name source label)
     set_tests_properties(${name} PROPERTIES LABELS "${label}" TIMEOUT 90)
 endfunction()
 
+mira_add_test(mira_resident_observation_test m39/resident_observation_test.cpp "contract;m39")
 mira_add_test(mira_perception_consumer_test m39/perception_consumer_test.cpp "contract;m39")
 mira_add_test(mira_perception_history_test m39/perception_history_test.cpp "contract;m39")
 mira_add_test(mira_visual_session_test m39/visual_session_test.cpp "contract;m39")

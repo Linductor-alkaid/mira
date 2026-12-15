@@ -230,6 +230,7 @@ Result<Observation> AgentLoop::observe_once(const AgentLoopSpec & /*spec*/,
     request.max_age = config_.observation_max_age;
     OperationContext observe_context = context;
     observe_context.operation = OperationId::generate();
+    observe_context.started_at = Timestamp::now();
     return environment_->observe(request, observe_context);
 }
 

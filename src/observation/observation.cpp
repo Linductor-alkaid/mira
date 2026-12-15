@@ -350,9 +350,20 @@ ObservationEvaluation evaluate_observation(const Observation &observation,
         evaluation.effective_atomicity = ObservationAtomicity::NonAtomic;
     }
 
-    const auto age = std::chrono::duration_cast<std::chrono::milliseconds>(
-        now.monotonic - observation.aggregate_span.normalized_end.monotonic);
-    evaluation.fresh_enough = age >= std::chrono::milliseconds::zero() && age <= request.max_age;
+    // A fresh aggregate timestamp cannot renew an older cached component.
+    const auto fresh = [&](const CaptureSpan &span) {
+        const auto end = span.normalized_end.monotonic;
+        return span.normalized_begin.monotonic <= end && end <= now.monotonic &&
+               now.monotonic - end <= request.max_age;
+    };
+    evaluation.fresh_enough =
+        fresh(observation.aggregate_span) &&
+        (!observation.screen || fresh(observation.screen->capture)) &&
+        (!observation.structure || fresh(observation.structure->capture)) &&
+        (!observation.foreground || fresh(observation.foreground->capture)) &&
+        (!observation.device || fresh(observation.device->capture)) &&
+        std::all_of(observation.perception.begin(), observation.perception.end(),
+                    [&](const auto &item) { return fresh(item.capture); });
 
     const auto check = [&](bool required, bool present, std::string_view name) {
         if (required && !present) {

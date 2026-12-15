@@ -1,0 +1,50 @@
+#include "support/test.hpp"
+#include <mira/resident_observation.hpp>
+
+int main() {
+    using namespace std::chrono_literals;
+    using namespace mira;
+    using namespace mira::perception;
+    Timestamp now;
+    now.monotonic += 5s;
+    const auto started = now.monotonic - 500ms;
+    ObservationRequest request;
+    request.required.perception = 1;
+    SceneStamp sample{"source", 1, 8, 0, started, true};
+    MIRA_CHECK(can_reuse(sample, sample, request, started, now.monotonic));
+    for (int n = 0; n < 6; ++n) {
+        auto live = sample;
+        if (n == 0)
+            live.complete = false;
+        if (n == 1)
+            ++live.epoch;
+        if (n == 2)
+            ++live.sequence;
+        if (n == 3)
+            ++live.gap;
+        if (n == 4)
+            live.source = "other";
+        if (n == 5)
+            live.captured += 1ns;
+        MIRA_CHECK(!can_reuse(sample, live, request, started, now.monotonic));
+    }
+    request.mode = ObservationMode::Verification;
+    MIRA_CHECK(!can_reuse(sample, sample, request, started, now.monotonic));
+    sample.captured += 1ns;
+    MIRA_CHECK(can_reuse(sample, sample, request, started, now.monotonic));
+    request.mode = ObservationMode::Full;
+    request.max_age = 100ms;
+    MIRA_CHECK(!can_reuse(sample, sample, request, started, now.monotonic));
+    Observation observation;
+    auto &span = observation.aggregate_span;
+    span.normalized_begin = span.normalized_end = now;
+    auto &capture = observation.perception.emplace_back().capture;
+    capture = span;
+    MIRA_CHECK(evaluate_observation(observation, request, now).satisfies_request);
+    capture.normalized_end.monotonic -= 100ms + 1ns;
+    capture.normalized_begin = capture.normalized_end;
+    MIRA_CHECK(!evaluate_observation(observation, request, now).fresh_enough);
+    capture.normalized_end.monotonic = now.monotonic + 1ns;
+    MIRA_CHECK(!evaluate_observation(observation, request, now).fresh_enough);
+    return 0;
+}
