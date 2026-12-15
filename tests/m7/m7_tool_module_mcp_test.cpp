@@ -250,10 +250,12 @@ class ProbePollingTransport final : public IMcpToolTransport {
 // abandon paths.
 class SleepTransport final : public IMcpToolTransport {
   public:
+    std::atomic<bool> entered{false};
     explicit SleepTransport(std::chrono::milliseconds duration) : duration_(duration) {}
 
     Result<JsonValue> invoke(const std::string &, const JsonValue &,
                              const McpInvocationProbe &) override {
+        entered.store(true, std::memory_order_release);
         std::this_thread::sleep_for(duration_);
         return JsonValue{JsonValue::Object{{"slept", JsonValue{std::int64_t{1}}}}};
     }
@@ -1639,9 +1641,8 @@ int g3_gate_parity_with_builtin() {
         MIRA_CHECK(parity("engine error", valid, plain, failing));
     }
     // 9. Cancellation -> Cancelled error result on both (never a record). The
-    // builtin handler observes the cancelled context directly; the MCP side
-    // needs a probe-honoring transport so the stop flag reaches it before the
-    // value returns.
+    // builtin handler observes the cancelled context directly. The MCP side
+    // rejects it before scheduling the transport.
     {
         const OperationContext cancelled = cancelled_context();
         const Verdict builtin = run_builtin(spec, valid, cancelled, ok_transport);
@@ -1913,9 +1914,9 @@ int g4_inflight_and_immediate_cancellation() {
         MIRA_CHECK(stats.in_flight == 0);
         MIRA_CHECK(stats.pending == 0);
     }
-    // Pre-cancelled context: same verdict through the same surface.
+    // Pre-cancelled context: even a non-cooperative transport never runs.
     {
-        ProbePollingTransport transport;
+        SleepTransport transport(std::chrono::milliseconds(1));
         const ToolProposal proposal =
             make_proposal(spec, json_or_abort(R"json({"x":6})json"), "call_cancel_now");
         auto outcome =
@@ -1923,6 +1924,8 @@ int g4_inflight_and_immediate_cancellation() {
         MIRA_CHECK(failed_with(outcome, ErrorCode::Cancelled));
         MIRA_CHECK(failed_in_tool_executor_domain(outcome));
         const McpDispatcherStats stats = dispatcher.value()->stats();
+        MIRA_CHECK(!transport.entered.load());
+        MIRA_CHECK(stats.dispatched == 1);
         MIRA_CHECK(stats.cancelled == 2);
         MIRA_CHECK(stats.in_flight == 0);
         MIRA_CHECK(stats.pending == 0);
@@ -1983,11 +1986,12 @@ int g4_cancel_grace_exhaustion_and_close_drain() {
     auto dispatcher = McpToolDispatcher::make(single_exposure(spec), limits);
     MIRA_CHECK(dispatcher.has_value());
 
-    // Cancelled caller + transport that never observes the probe: the grace
+    // Cancel only once the non-cooperative transport has started: the grace
     // expires, execute() returns Cancelled, close() drains the leftover.
     SleepTransport transport(std::chrono::milliseconds{300});
     const ToolProposal proposal = make_proposal(spec, json_or_abort(R"json({"x":8})json"));
-    auto outcome = dispatcher.value()->execute(proposal, cancelled_context(), executor, transport);
+    auto outcome = dispatcher.value()->execute(proposal, cancelled_context(&transport.entered),
+                                               executor, transport);
     MIRA_CHECK(failed_with(outcome, ErrorCode::Cancelled));
     MIRA_CHECK(failed_in_tool_executor_domain(outcome));
 

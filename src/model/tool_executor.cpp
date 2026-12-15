@@ -81,7 +81,7 @@ Result<void> BuiltinToolRegistry::register_tool(BuiltinToolSpec spec, BuiltinToo
                   std::move(handler));
 }
 
-Result<void> BuiltinToolRegistry::insert(ExposedToolSpec spec, BuiltinToolHandler handler,
+Result<void> BuiltinToolRegistry::insert(ExposedToolSpec spec, Handler handler,
                                          std::function<bool()> visible) {
     const std::lock_guard lock(mutex_);
     for (const auto &entry : tools_) {
@@ -142,7 +142,7 @@ Result<ToolExecutionRecord> BuiltinToolRegistry::execute_impl(const ToolProposal
                                                               const OperationContext &context,
                                                               bool retain_dispatch) {
     ExposedToolSpec spec;
-    BuiltinToolHandler handler;
+    Handler handler;
     {
         const std::lock_guard lock(mutex_);
         const auto found =
@@ -180,7 +180,9 @@ Result<ToolExecutionRecord> BuiltinToolRegistry::execute_impl(const ToolProposal
 
     Result<JsonValue> outcome(Error{});
     try {
-        outcome = handler(proposal.arguments, context);
+        if (const auto *dispatch = std::get_if<ProposalHandler>(&handler))
+            return (*dispatch)(proposal, context);
+        outcome = std::get<BuiltinToolHandler>(handler)(proposal.arguments, context);
     } catch (...) {
         return failed_record(proposal, "tool handler raised an exception");
     }

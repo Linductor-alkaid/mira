@@ -939,3 +939,28 @@ ThinkingPart、usage、终态验证或工具执行。ConversationLoop 通过现�
 `grant(module_id, member, args)` 的空指针表示可见性检查，非空表示实际参数，执行前及交回结果前复核。
 回调需有界、线程安全，宿主负责资源隔离和实际副作用验证。视图共享模块并发额度，单个结果同时受模块字节上限和桥接上限约束。
 样例见 [目录测试](../../tests/m40/tool_catalog_test.cpp) 和 [模块构造](../../tests/m40/host_tool_fixture.hpp)。
+
+## 接入已有 MCP 会话
+
+宿主已建立 MCP 连接时，将该连接的 `McpServerListing`、带签名和资源限额的 `McpAdmissionOptions`、
+`IMcpToolTransport` 实现及撤销令牌传给同一个目录。凭据留在传输适配器。以下变量由连接所有者持有。
+
+```cpp
+std::stop_source generation;
+trust.trusted_out_of_process_signers = {trusted_signer};
+trust.verifier = &verifier;
+mira::McpToolSource source{listing, options, executor, transport, generation.get_token()};
+auto catalog = mira::ToolCatalog::create(std::move(trust), std::move(modules), {source});
+if (!catalog)
+    return catalog.error();
+config.tools = mira::ManagedToolBinding{catalog.value(), authorize_tool};
+```
+
+签名者白名单从部署配置读取。`verifier` 必须对清单摘要验证签名，调用 `create` 时保持有效。
+`generation` 随连接保存。断线、清单变化或关闭时调用 `generation.request_stop()`，旧视图停止暴露该连接，
+拒绝新调用并丢弃迟到结果。重连需新令牌和重新准入。撤销不回滚已发送的请求。
+
+传输须检查 `McpInvocationProbe`，能解除阻塞并在发送前复核平台授权。若共用 Executor，需为传输预留可运行的 worker。
+关闭时先停止接收和撤销连接，关闭会话并释放视图与目录，由外部所有者在 worker 之外执行 `executor.shutdown(true)`，
+之后再销毁传输。此入口尚未包含 stdio 或 Streamable HTTP 客户端。
+可运行示例见[模拟传输](../../tests/m40/mcp_fixture.hpp)和[混合目录测试](../../tests/m40/mcp_catalog_test.cpp)。

@@ -14,6 +14,7 @@ function(mira_add_test name source label)
 endfunction()
 
 mira_add_test(mira_tool_catalog_test m40/tool_catalog_test.cpp "contract;m40")
+mira_add_test(mira_mcp_catalog_test m40/mcp_catalog_test.cpp "contract;m40")
 mira_add_test(mira_resident_observation_test m39/resident_observation_test.cpp "contract;m39")
 mira_add_test(mira_perception_consumer_test m39/perception_consumer_test.cpp "contract;m39")
 mira_add_test(mira_perception_history_test m39/perception_history_test.cpp "contract;m39")

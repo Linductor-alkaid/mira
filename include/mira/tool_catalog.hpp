@@ -1,7 +1,7 @@
 #pragma once
 
 #include <mira/tool_executor.hpp>
-#include <mira/tool_module_registry.hpp>
+#include <mira/tool_module_mcp.hpp>
 
 #include <functional>
 #include <map>
@@ -19,6 +19,17 @@ struct HostToolModule final {
     std::map<std::string, BuiltinToolHandler> handlers;
 };
 
+// The owner supplies an already connected, single-generation transport and
+// keeps it alive until executor shutdown. Request stop on disconnect or any
+// listing change. A replacement connection needs fresh admission.
+struct McpToolSource final {
+    McpServerListing listing;
+    McpAdmissionOptions admission;
+    kairo::Executor &executor;
+    IMcpToolTransport &transport;
+    std::stop_token session;
+};
+
 // Bind the authenticated scope when creating a view. A null argument pointer asks
 // about disclosure, a non-null pointer about this specific validated invocation.
 // Probes must be bounded and thread-safe. Exceptions deny access.
@@ -30,7 +41,8 @@ using ToolGrant = std::function<bool(std::string_view module, const ModuleToolSp
 class ToolCatalog final {
   public:
     [[nodiscard]] static Result<std::shared_ptr<const ToolCatalog>>
-    create(ModuleTrustConfig trust, std::vector<HostToolModule> modules);
+    create(ModuleTrustConfig trust, std::vector<HostToolModule> modules,
+           std::vector<McpToolSource> servers = {});
 
     [[nodiscard]] Result<std::shared_ptr<BuiltinToolRegistry>>
     view(const EnvironmentCapabilities &environment, ToolGrant grant) const;

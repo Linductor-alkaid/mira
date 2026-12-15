@@ -1752,3 +1752,6 @@ return mira::ManagedConversation::open(std::move(config), std::move(channel));
 授权函数必须线程安全、有界，权限撤销或异常应拒绝。参数指针仅在回调期间有效。`open` 拒绝不完整的绑定或与受管工具冲突的名称。
 普通回合按当前环境重新投影。模型提出调用后再次核查授权，拒绝时不进入实现。撤权不能撤回已经发生的副作用。
 未提供外部来源时默认内建能力不变。到期跟进仍使用独立的交付工具。完整示例见[受管工具测试](../../tests/m40/managed_tools_test.cpp)。
+
+[已有 MCP 会话](model-agent-loop.md#接入已有-mcp-会话)作为 `ToolCatalog::create` 的第三个参数，与原生模块共享
+`ManagedToolBinding` 和按路线授权的回调。停止连接时明确请求撤销，保持传输对象存活至 Executor 完成关闭。

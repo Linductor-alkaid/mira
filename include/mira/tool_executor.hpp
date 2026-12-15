@@ -12,6 +12,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_set>
+#include <variant>
 #include <vector>
 
 namespace mira {
@@ -64,8 +65,8 @@ using BuiltinToolHandler =
 // path enforces at-most-once dispatch per OperationId (W-02); the private
 // continuous-loop path relies on its forward-only request ownership below.
 // Model-attributable failures (invalid arguments, handler error) come back as
-// failed ToolExecutionRecords so the loop can feed them to the model; only
-// cancellation propagates as a Result error.
+// failed ToolExecutionRecords for the model. Cancellation and MCP dispatcher
+// infrastructure errors propagate as Result errors.
 class BuiltinToolRegistry final {
   public:
     BuiltinToolRegistry() = default;
@@ -80,6 +81,7 @@ class BuiltinToolRegistry final {
     // Deterministic snapshot (sorted by wire_name) for ModelRequest.tools.
     [[nodiscard]] std::vector<ExposedToolSpec> exposed_tools() const;
 
+    // Registered count, including entries currently hidden by authorization.
     [[nodiscard]] std::size_t size() const;
     // Legacy direct-dispatch tombstones; continuous-loop dispatch uses its
     // private, forward-only request ownership instead of retaining old IDs.
@@ -94,7 +96,10 @@ class BuiltinToolRegistry final {
   private:
     friend class ConversationLoop;
     friend class ToolCatalog;
-    [[nodiscard]] Result<void> insert(ExposedToolSpec spec, BuiltinToolHandler handler,
+    using ProposalHandler =
+        std::function<Result<ToolExecutionRecord>(const ToolProposal &, const OperationContext &)>;
+    using Handler = std::variant<BuiltinToolHandler, ProposalHandler>;
+    [[nodiscard]] Result<void> insert(ExposedToolSpec spec, Handler handler,
                                       std::function<bool()> visible = {});
     // Only the synchronous forward-only loop may use this path: proposals
     // must come from one fresh gateway request and are visited exactly once.
@@ -106,7 +111,7 @@ class BuiltinToolRegistry final {
                                                            bool retain_dispatch);
     struct Entry final {
         ExposedToolSpec spec;
-        BuiltinToolHandler handler;
+        Handler handler;
         std::function<bool()> visible;
     };
 

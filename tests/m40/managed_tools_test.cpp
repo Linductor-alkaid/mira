@@ -1,5 +1,6 @@
 #include "host_tool_fixture.hpp"
 #include "m28/m28_support.hpp"
+#include "mcp_fixture.hpp"
 #include "support/harness_support.hpp"
 #include "support/m3_support.hpp"
 #include "support/test.hpp"
@@ -31,11 +32,20 @@ class Provider final : public IModelProvider {
             std::ranges::find(request.tools, "read_status", &ExposedToolSpec::wire_name);
         const auto decide =
             std::ranges::find(request.tools, "decide_follow_up", &ExposedToolSpec::wire_name);
+        const auto remote =
+            std::ranges::find(request.tools, "remote_read", &ExposedToolSpec::wire_name);
+        if (remote == request.tools.end())
+            throw std::runtime_error("missing MCP tool");
         if (decide == request.tools.end())
             throw std::runtime_error("missing managed tool");
         auto response = text_response("done");
         const int round = ++trial_.rounds;
-        if (round == 1 || round == 3) {
+        if (round == 5) {
+            BuiltinToolSpec spec;
+            spec.tool_id = remote->tool_id;
+            spec.wire_name = remote->wire_name;
+            response = tool_call_response(spec, "{}", "remote-1");
+        } else if (round == 1 || round == 3) {
             if (read == request.tools.end())
                 throw std::runtime_error("missing desktop tool");
             BuiltinToolSpec spec;
@@ -51,7 +61,8 @@ class Provider final : public IModelProvider {
                 for (const auto &part : item.content) {
                     if (const auto *result = std::get_if<ToolResultPart>(&part)) {
                         if ((round == 2 && !result->failed && result->result.find("ready")) ||
-                            (round == 4 && result->failed))
+                            (round == 4 && result->failed) ||
+                            (round == 6 && !result->failed && result->result.find("remote")))
                             ++trial_.checked_results;
                     }
                 }
@@ -78,6 +89,8 @@ int main() {
     } root;
     std::filesystem::create_directory(root.path);
     Trial trial;
+    FixtureServer server;
+    FixtureSigner signer;
     kairo::Executor executor;
     MIRA_CHECK(executor.initialize(kairo::ExecutorConfig{}));
     auto profile = std::make_shared<ModelProfile>(
@@ -106,14 +119,20 @@ int main() {
     };
     config.tools = ManagedToolBinding{};
     MIRA_CHECK(!ManagedConversation::open(config, channel));
-    config.tools->authorize = [&](const ConversationRoute &who, auto, const auto &, const auto *) {
+    config.tools->authorize = [&](const ConversationRoute &who, auto id, const auto &,
+                                  const auto *) {
         return who.principal.user_id == route.principal.user_id &&
-               who.destination == route.destination && trial.granted.load();
+               who.destination == route.destination &&
+               (id == "fixture.mcp" || trial.granted.load());
     };
     config.tools->catalog =
         ToolCatalog::create(native_trust(), {native_module(read, "deliver_follow_up")}).value();
     MIRA_CHECK(!ManagedConversation::open(config, channel));
-    config.tools->catalog = ToolCatalog::create(native_trust(), {native_module(read)}).value();
+    auto trust = native_trust();
+    trust.trusted_out_of_process_signers = {"fixture"};
+    trust.verifier = &signer;
+    config.tools->catalog =
+        ToolCatalog::create(trust, {native_module(read)}, {server.source(executor)}).value();
     std::weak_ptr<const ToolCatalog> lifetime = config.tools->catalog;
     auto opened = ManagedConversation::open(config, channel);
     MIRA_CHECK(opened);
@@ -126,7 +145,10 @@ int main() {
     MIRA_CHECK(receive().value().duplicate && trial.rounds == 2 && trial.calls == 1);
     message.input_id = "two";
     MIRA_CHECK(receive() && trial.calls == 1 && trial.checked_results == 2 && trial.rounds == 4);
-    MIRA_CHECK(deliveries == 2 && conversation.close() && lifetime.expired());
+    message.input_id = "three";
+    MIRA_CHECK(receive() && server.calls == 1 && trial.rounds == 6 && trial.checked_results == 3);
+    MIRA_CHECK(receive().value().duplicate && server.calls == 1);
+    MIRA_CHECK(deliveries == 3 && conversation.close() && lifetime.expired());
     (void)executor.shutdown(true);
     return 0;
 }

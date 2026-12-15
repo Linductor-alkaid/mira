@@ -415,3 +415,14 @@ deadline 超时）→ failed `ToolExecutionRecord`；取消 → `Cancelled` 错�
 - [工具模组设计](tool_module_design.md)（§5/§6/§7/§8/§9/§10 为上位语义）
 - [M7 计划](../plans/m7-tools-evaluation-platform-v1.md)（MCP 阶段工作项与门禁）
 - [威胁模型与确认协议](../security/threat_model_and_confirmation.md)
+
+## 15. 受管目录接入
+
+依据 [DEC-293](../decisions/DEC-293-unified-tool-access.md)，M40-06a 接收宿主已建立的一代连接。
+`McpModuleAdmission` 校验清单并经 Registry 信任策略准入。一个目录内每个远端模块首次通过环境协商时创建一个
+`McpToolDispatcher`，按该模块完整投影固定身份，所有视图共享其并发和待回收额度。调度器接收原提案并保留系统错误。
+独立调度器自行记录操作 ID。目录调用由任务注册表或严格前进的会话循环保证去重，连接上无需跨任务保留操作 ID。
+
+宿主在断线、清单变化和关闭时请求停止该代连接。目录检查可见性、实参权限和回传权限，调度器在提交前检查取消，
+worker 在进入传输前检查停止和期限。传输持续检查 probe，实际发送仍由适配器把关。撤权可能与已发送的操作并发，
+调用方不能据此推断外部操作未发生。新一代需要重新验签和建表。参见[接入与关闭顺序](../api/model-agent-loop.md#接入已有-mcp-会话)。
