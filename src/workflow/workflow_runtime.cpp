@@ -2891,18 +2891,23 @@ Result<WorkflowRunView> WorkflowRuntime::continue_run(RunRecord &run) {
     if (!run.definition.steps.empty()) {
         anchor = run.definition.steps[std::min(run.cursor, run.definition.steps.size() - 1)];
     }
-    if (!observe_for_verification(run, anchor, context).has_value()) {
-        static_cast<void>(
-            settle_terminal(run, WorkflowRunState::Failed, "resume re-observation failed"));
-        std::lock_guard lock(mutex_);
-        return run.view;
-    }
-
-    // Running comes first: the frozen table has no Paused -> Failed edge, so
-    // a resume that cannot recover its interrupted step settles Failed from
-    // Running (the re-observation above already ran under its safety rules).
+    const auto observed = observe_for_verification(run, anchor, context);
+    // Paused has no direct edge to Failed. Complete the observation before
+    // transitioning, and settle any failure before admitting another drive.
     if (auto failure = commit_transition(run, WorkflowRunState::Running); failure.has_value()) {
         return failure.value();
+    }
+    if (!observed) {
+        if (auto failure = settle_terminal(run, WorkflowRunState::Failed,
+                                           "resume re-observation failed"))
+            return failure.value();
+        WorkflowRunResult result;
+        result.run_id = run.view.run_id;
+        assemble_result(run, result);
+        std::lock_guard lock(mutex_);
+        run.drive_future = {};
+        run.result = std::move(result);
+        return run.view;
     }
     if (run.interrupted) {
         if (auto resolution = resolve_interrupted_step(run); !resolution.has_value()) {
