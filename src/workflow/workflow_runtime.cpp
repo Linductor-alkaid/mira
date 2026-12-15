@@ -1,3 +1,4 @@
+#include <mira/resident_observation.hpp>
 #include <mira/workflow_runtime.hpp>
 
 #include <kairo/executor.hpp>
@@ -2684,15 +2685,24 @@ Result<Observation> WorkflowRuntime::observe_for_verification(const RunRecord & 
     context.step = step.id;
     context.operation = OperationId::generate();
     context.started_at = Timestamp::now();
-    context.deadline = std::chrono::steady_clock::now() + config_.step_deadline;
-    context.cancellation_requested = nullptr;
+    const auto deadline = context.started_at.monotonic + config_.step_deadline;
+    context.deadline = std::min(parent.deadline.value_or(deadline), deadline);
     auto environment = environment_;
-    auto future = executor_.submit_auto([environment, context] {
-        ObservationRequest request;
-        request.max_age = std::chrono::milliseconds(0);
-        return environment->observe(request, context);
-    });
     try {
+        auto future = executor_.submit_auto([environment, context]() -> Result<Observation> {
+            if (context.cancelled_or_expired(Timestamp::now()))
+                return workflow_error(context.cancelled() ? ErrorCode::Cancelled
+                                                          : ErrorCode::DeadlineExceeded,
+                                      "verification interrupted before capture");
+            ObservationRequest request;
+            request.mode = ObservationMode::Verification;
+            request.max_age = std::chrono::milliseconds(0);
+            const auto caps = environment->capabilities();
+            if (!caps.screen_capture && caps.perception_sources)
+                return perception::observe_scene(*environment, request, context);
+            request.required.screen = caps.screen_capture;
+            return environment->observe(request, context);
+        });
         return future.get();
     } catch (const std::exception &exception) {
         return workflow_error(ErrorCode::Internal, exception.what());
