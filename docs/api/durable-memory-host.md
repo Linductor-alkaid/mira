@@ -194,8 +194,10 @@ build/debug/mira_memory_chat "$PWD/memory-chat-data" --forget-session-memory SES
 `counter`，`quote` 必须在交付的完整终答中唯一出现。接受时 `after_seconds` 为首次等待秒数，
 从终答事件计时，`interval_seconds` 为零表示一次性，正数表示固定周期。拒绝或提出其他条件时
 两个时间均填零，不创建任务。送达后 Mira 校验来源和状态，`commitment-record` 报告决定或错误。
-对带决定的已送达消息，重投会通过 `has_delegation_decision(store, agent, owner, operation)` 核对
-原决定（需要 `ReadDelegationState`）。缺少决定或无法核对时，`needs_reconciliation` 仍为真。
+对带决定的已送达消息，重投会通过 `read_delegation_outcome(store, agent, owner, operation)` 核对
+原决定和来源回执（需要 `ReadDelegationState`）。首次与重投的 `ManagedTurnReceipt::delegation`
+给出相同的决定、可选义务 ID 和是否为周期计划，不表示任务已履约或可以执行。
+缺少决定或无法核对时，`delegation` 为空，`needs_reconciliation` 仍为真。
 终端输出 `reconcile` 和交付 ID。该查询不执行补发或代为接纳。
 到期派发和恢复时，`ConversationChannel::authorize` 会在后台对原路线再次求值。授权拒绝或异常
 阻止新派发，保留已有义务，派发错误由 `close()` 返回。

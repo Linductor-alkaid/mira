@@ -116,18 +116,18 @@ int versioned_decisions() {
     MIRA_CHECK(db.reopen() && !decide() && snapshot() == original);
     MIRA_CHECK(db.update_database("DROP TRIGGER fail;") && db.reopen());
     const auto accepted = decide();
-    MIRA_CHECK(accepted && accepted.value().obligation && !accepted.value().replay);
-    const auto key = GoalKey{db.owner, *accepted.value().obligation};
+    MIRA_CHECK(accepted && accepted.value().outcome.obligation && !accepted.value().replay);
+    const auto key = GoalKey{db.owner, *accepted.value().outcome.obligation};
     MIRA_CHECK(db.store->read(key).value()->definition->source_event == accepted.value().answer);
     MIRA_CHECK(db.reopen() && snapshot().revision == 1 && snapshot().pending == 1);
     const auto committed = [&] {
-        return has_delegation_decision(*db.store, agent, db.owner, operation.operation);
+        return read_delegation_outcome(*db.store, agent, db.owner, operation.operation);
     };
-    MIRA_CHECK(committed().value());
-    MIRA_CHECK(!has_delegation_decision(*db.store, agent, {db.owner.tenant, UserId::generate()},
+    MIRA_CHECK(committed().value() == accepted.value().outcome);
+    MIRA_CHECK(!read_delegation_outcome(*db.store, agent, {db.owner.tenant, UserId::generate()},
                                         operation.operation)
                     .value());
-    MIRA_CHECK(!has_delegation_decision(*db.store, Id128::generate(), db.owner, operation.operation)
+    MIRA_CHECK(!read_delegation_outcome(*db.store, Id128::generate(), db.owner, operation.operation)
                     .value());
     MIRA_CHECK(db.reopen([](const auto &access) {
         return access.operation != GoalStoreOperation::ReadDelegationState;
@@ -135,7 +135,7 @@ int versioned_decisions() {
     MIRA_CHECK(!committed() && db.reopen());
     const auto replay = decide();
     MIRA_CHECK(replay && replay.value().replay &&
-               replay.value().obligation == accepted.value().obligation);
+               replay.value().outcome.obligation == accepted.value().outcome.obligation);
     decision.delay = 1h;
     MIRA_CHECK(!decide());
     MIRA_CHECK(!delegation_snapshot(*db.store, Id128::generate(), db.owner));
@@ -159,16 +159,26 @@ int versioned_decisions() {
     for (const auto choice : {DelegationChoice::Decline, DelegationChoice::Counter}) {
         decision = {snapshot(), choice, std::string(kOneShot)};
         const auto declined = decide();
-        MIRA_CHECK(declined && !declined.value().obligation && snapshot().pending == 0);
+        MIRA_CHECK(declined && !declined.value().outcome.obligation && snapshot().pending == 0);
+        MIRA_CHECK(committed().value() == declined.value().outcome);
         MIRA_CHECK(answer());
     }
     decision = {snapshot(), DelegationChoice::Accept, std::string(kOneShot), 1h, 12h};
     const auto recurring = decide();
-    MIRA_CHECK(recurring && recurring.value().obligation && db.reopen());
+    MIRA_CHECK(recurring && recurring.value().outcome.obligation && db.reopen());
+    MIRA_CHECK(recurring.value().outcome.recurring &&
+               committed().value() == recurring.value().outcome);
     MIRA_CHECK(snapshot().active_plans == 1 && snapshot().revision == 4 && snapshot().pending == 0);
+    MIRA_CHECK(db.update_database("UPDATE goal_commitment_receipts SET plan=0 WHERE plan=1;") &&
+               db.reopen());
+    const auto damaged = committed();
+    MIRA_CHECK(!damaged && damaged.error().code == ErrorCode::DataLoss);
+    MIRA_CHECK(db.update_database("UPDATE goal_commitment_receipts SET plan=1 WHERE answer='" +
+                                  recurring.value().answer.to_string() + "';") &&
+               db.reopen());
     decision.based_on = snapshot();
     MIRA_CHECK(db.reopen() && snapshot() == decision.based_on && answer());
-    const GoalKey plan{db.owner, *recurring.value().obligation};
+    const GoalKey plan{db.owner, *recurring.value().outcome.obligation};
     const auto next = *db.store->read_plan(plan).value()->next_at;
     MIRA_CHECK(db.store->record_occurrence({plan, 1, next}, next));
     MIRA_CHECK(snapshot().active_plans == 1 && snapshot().revision == 4);

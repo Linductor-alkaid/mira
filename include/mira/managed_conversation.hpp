@@ -1,6 +1,7 @@
 #pragma once
 
 #include <mira/agent_persona.hpp>
+#include <mira/delegation.hpp>
 #include <mira/model_contracts.hpp>
 #include <mira/security.hpp>
 
@@ -71,6 +72,8 @@ struct ManagedTurnReceipt final {
     std::optional<Error> memory_error = std::nullopt;
     // Safe operator diagnostics for this execution. Redelivery does not replay them.
     std::vector<std::string> diagnostics{};
+    // Present on both first receipt and redelivery after a confirmed decision.
+    std::optional<DelegationOutcome> delegation = std::nullopt;
 };
 
 struct ConversationChannel final {

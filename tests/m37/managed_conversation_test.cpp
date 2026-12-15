@@ -5,6 +5,7 @@
 #include <mira/managed_conversation.hpp>
 #include <mira/sqlite_goal_store.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <stdexcept>
 
@@ -195,6 +196,37 @@ void run() {
     const auto stopped = receive();
     check(!stopped && sends == 5, "executor shutdown blocks new work");
 }
+
+class FollowUpProvider final : public IModelProvider {
+  public:
+    explicit FollowUpProvider(std::shared_ptr<const ModelProfile> profile)
+        : profile_(std::move(profile)) {}
+
+    const ModelProfile &profile() const override { return *profile_; }
+    Result<ModelResponse> infer(const ModelRequest &request, const OperationContext &context,
+                                const ProviderInferOptions &options) override {
+        auto response = text_response("fixture reply");
+        if (!selected_) {
+            const auto tool =
+                std::ranges::find(request.tools, "decide_follow_up", &ExposedToolSpec::wire_name);
+            check(tool != request.tools.end(), "managed follow-up decision is available");
+            BuiltinToolSpec spec;
+            spec.tool_id = tool->tool_id;
+            spec.wire_name = tool->wire_name;
+            response = tool_call_response(
+                spec,
+                R"({"choice":"accept","quote":"fixture reply","after_seconds":3600,"interval_seconds":0})");
+            selected_ = true;
+        }
+        return RecordingProvider(profile_, std::vector{std::move(response)})
+            .infer(request, context, options);
+    }
+
+  private:
+    std::shared_ptr<const ModelProfile> profile_;
+    bool selected_ = false;
+};
+
 void owned_conversation() {
     struct PrivateDirectory {
         std::filesystem::path path = std::filesystem::temp_directory_path() /
@@ -221,8 +253,7 @@ void owned_conversation() {
         .environment = std::make_shared<test::FakeEnvironment>(),
         .create_model = [&]() -> Result<std::shared_ptr<IModelProvider>> {
             ++creates;
-            std::shared_ptr<IModelProvider> model = std::make_shared<RecordingProvider>(
-                profile, std::vector{text_response("fixture reply")});
+            std::shared_ptr<IModelProvider> model = std::make_shared<FollowUpProvider>(profile);
             inbound_model = model;
             return model;
         }};
@@ -260,6 +291,10 @@ void owned_conversation() {
     const auto first = take(turn->receive(message, make_control_context()));
     check(first.delivery == ReplyDelivery::Delivered && !first.memory_error && sends == 1,
           "default composition delivers a durably recorded turn");
+    check(!first.needs_reconciliation && first.delegation &&
+              first.delegation->choice == DelegationChoice::Accept &&
+              first.delegation->obligation && !first.delegation->recurring,
+          "accepted turn exposes its one-time obligation");
     check(turn->close() && turn->close() && inbound_model.expired(),
           "close releases owned resources and is idempotent");
     check(executor.submit_auto([] { return 7; }).get() == 7,
@@ -268,6 +303,8 @@ void owned_conversation() {
     const auto repeated = take(reopened->receive(message, make_control_context()));
     check(repeated.duplicate && repeated.delivery_id == first.delivery_id && sends == 1,
           "reopening owned services keeps the durable delivery identity");
+    check(!repeated.needs_reconciliation && repeated.delegation == first.delegation,
+          "reopening returns the original settled decision and obligation");
     check(static_cast<bool>(reopened->close()), "close reopened owned conversation");
     // A revoked route must block preparation of an existing due obligation, even
     // when no new inbound message is received after reopening the directory.

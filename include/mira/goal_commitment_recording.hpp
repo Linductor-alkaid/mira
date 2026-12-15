@@ -1,5 +1,6 @@
 #pragma once
 
+#include <mira/delegation.hpp>
 #include <mira/environment.hpp>
 #include <mira/event_store.hpp>
 #include <mira/sqlite_goal_store.hpp>
@@ -59,8 +60,6 @@ struct DelegationSnapshot final {
     friend bool operator==(const DelegationSnapshot &, const DelegationSnapshot &) = default;
 };
 
-enum class DelegationChoice : std::uint8_t { Accept, Decline, Counter };
-
 struct FollowUpDecision final {
     DelegationSnapshot based_on;
     DelegationChoice choice;
@@ -73,8 +72,7 @@ struct DelegationReceipt final {
     OperationId operation;
     EventId answer;
     std::uint64_t revision;
-    DelegationChoice choice;
-    std::optional<Id128> obligation; // Goal or plan key, never a grant to execute.
+    DelegationOutcome outcome;
     bool replay;
 };
 
@@ -83,8 +81,8 @@ struct DelegationReceipt final {
 
 // Read-only reconciliation of an already delivered reply. This neither authorizes
 // later execution nor reveals another owner's decision or the agent's revision.
-[[nodiscard]] Result<bool> has_delegation_decision(SqliteGoalStore &, Id128 agent, GoalOwner,
-                                                   OperationId);
+[[nodiscard]] Result<std::optional<DelegationOutcome>>
+read_delegation_outcome(SqliteGoalStore &, Id128 agent, GoalOwner, OperationId);
 
 // Only settle after confirmed delivery. Bind operation.operation to the durable
 // inbound receipt. The source authorizer must check the current channel grant.

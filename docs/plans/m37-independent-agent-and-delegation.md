@@ -331,3 +331,5 @@ Mirage Linux Release 149/149 通过，含私有 Xvfb。`tests/manual/unified_con
   在有隔离模型配置后验证。
 - M37-04，Linux Debug，`mira_managed_conversation_test` 连续通过 5 次。带已有到期义务重开，
   无收件时由派发器复核渠道授权。拒绝和授权器异常均返回权限错误，不分配派发身份、不发送，保留原待办。
+- M37-03/08，Linux Debug，受管会话、进程和承诺存储测试通过 3/3。动态注册的工具完成接纳后，
+  首次回执和重开后的重投回执包含相同决定和义务标识。周期来源回执损坏返回 `DataLoss`。

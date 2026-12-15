@@ -184,12 +184,13 @@ Result<ManagedTurnReceipt> ManagedConversation::receive(const ConversationMessag
         // The channel receipt and decision live in separate durable stores. A
         // restart can fall on either side of the decision transaction.
         if (auto *goals = commitment_records(route, std::nullopt)) {
-            const auto checked = has_delegation_decision(
+            const auto checked = read_delegation_outcome(
                 *goals, agent_id_, {route.principal.tenant_id, route.principal.user_id},
                 delivery_id);
-            if (checked)
+            if (checked) {
+                prior.value().delegation = checked.value();
                 prior.value().needs_reconciliation = !checked.value();
-            else
+            } else
                 prior.value().diagnostics.push_back(checked.error().safe_message);
         }
         return prior;
@@ -752,13 +753,14 @@ void ManagedConversation::record_turn(const ConversationRoute &route, const Task
                     } else {
                         receipt.needs_reconciliation = false;
                         const auto &decision = saved.value();
+                        receipt.delegation = decision.outcome;
+                        const auto &outcome = decision.outcome;
                         const auto detail =
-                            decision.obligation
-                                ? std::string(state.commitment->interval.count() ? "plan="
-                                                                                 : "goal=") +
-                                      decision.obligation->to_string()
-                            : decision.choice == DelegationChoice::Counter ? "counter"
-                                                                           : "declined";
+                            outcome.obligation
+                                ? std::string(outcome.recurring ? "plan=" : "goal=") +
+                                      outcome.obligation->to_string()
+                            : outcome.choice == DelegationChoice::Counter ? "counter"
+                                                                          : "declined";
                         state.diagnostics.push_back("commitment-record " + detail +
                                                     " source=" + decision.answer.to_string());
                     }

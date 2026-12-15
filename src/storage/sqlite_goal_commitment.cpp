@@ -253,19 +253,48 @@ Result<DelegationSnapshot> GoalCommitmentStoreAccess::snapshot(SqliteGoalStore &
         [agent, owner](sqlite3 *db) { return read_snapshot(db, agent, owner); });
 }
 
-Result<bool> GoalCommitmentStoreAccess::has_decision(SqliteGoalStore &store, Id128 agent,
-                                                     GoalOwner owner, OperationId operation) {
+Result<std::optional<DelegationOutcome>>
+GoalCommitmentStoreAccess::read_outcome(SqliteGoalStore &store, Id128 agent, GoalOwner owner,
+                                        OperationId operation) {
     if (agent.is_nil() || !valid_owner(owner) || operation.is_nil())
         return goal_error(ErrorCode::InvalidArgument, "invalid delegation lookup");
-    return store.impl_->run<bool>(
+    using Outcome = std::optional<DelegationOutcome>;
+    return store.impl_->run<Outcome>(
         {owner, Resource::Goal, Operation::ReadDelegationState, agent},
-        [agent, owner, operation](sqlite3 *db) -> Result<bool> {
-            Statement row(db, "SELECT EXISTS(SELECT 1 FROM delegation_decisions WHERE "
-                              "tenant=?1 AND owner=?2 AND agent=?3 AND operation=?4)");
+        [agent, owner, operation](sqlite3 *db) -> Result<Outcome> {
+            Statement row(db, "SELECT answer,choice,obligation FROM delegation_decisions WHERE "
+                              "tenant=?1 AND owner=?2 AND agent=?3 AND operation=?4");
             if (!row.valid() || !bind_key(row, {owner, agent}) ||
-                !bind_text(row, 4, operation.to_string()) || sqlite3_step(row.get()) != SQLITE_ROW)
+                !bind_text(row, 4, operation.to_string()))
+                return goal_error(ErrorCode::Internal, "delegation lookup preparation failed");
+            const auto step = sqlite3_step(row.get());
+            if (step == SQLITE_DONE)
+                return Outcome{};
+            if (step != SQLITE_ROW)
                 return goal_error(ErrorCode::Internal, "delegation reconciliation failed");
-            return sqlite3_column_int(row.get(), 0) != 0;
+            const auto answer = EventId::parse(column_text(row, 0));
+            const auto choice = sqlite3_column_int64(row.get(), 1);
+            if (!answer || answer->is_nil() ||
+                sqlite3_column_type(row.get(), 1) != SQLITE_INTEGER || choice < 0 ||
+                choice > static_cast<int>(DelegationChoice::Counter))
+                return goal_error(ErrorCode::DataLoss, "invalid delegation decision");
+            const auto source = read_receipt(db, owner, *answer);
+            if (!source)
+                return source.error();
+            const bool accepted = choice == static_cast<int>(DelegationChoice::Accept);
+            if (!source.value() ||
+                source.value()->goals + source.value()->plan != static_cast<std::size_t>(accepted))
+                return goal_error(ErrorCode::DataLoss, "delegation source receipt disagrees");
+            DelegationOutcome outcome{
+                static_cast<DelegationChoice>(choice), {}, source.value()->plan};
+            if (accepted)
+                outcome.obligation = outcome.recurring
+                                         ? conversation_plan_key(owner, *answer).id
+                                         : conversation_goal_key(owner, *answer, 0).id;
+            if (outcome.obligation ? column_text(row, 2) != outcome.obligation->to_string()
+                                   : sqlite3_column_type(row.get(), 2) != SQLITE_NULL)
+                return goal_error(ErrorCode::DataLoss, "delegation obligation disagrees");
+            return Outcome{outcome};
         });
 }
 
@@ -295,11 +324,12 @@ GoalCommitmentStoreAccess::decide(SqliteGoalStore &store, const FollowUpDecision
             Transaction transaction(db);
             if (!transaction.valid())
                 return goal_error(ErrorCode::Unavailable, "delegation transaction unavailable");
-            DelegationReceipt receipt{operation, answer, base.revision + 1, choice, {}, false};
+            DelegationReceipt receipt{
+                operation, answer, base.revision + 1, {choice, {}, plan.has_value()}, false};
             if (plan)
-                receipt.obligation = conversation_plan_key(owner, answer).id;
+                receipt.outcome.obligation = conversation_plan_key(owner, answer).id;
             else if (!requests.empty())
-                receipt.obligation = requests.front().key.id;
+                receipt.outcome.obligation = requests.front().key.id;
             const auto bind = [&](Statement &row) {
                 return row.valid() && bind_key(row, {owner, answer.value}) &&
                        bind_text(row, 4, base.agent.to_string()) &&
@@ -309,7 +339,8 @@ GoalCommitmentStoreAccess::decide(SqliteGoalStore &store, const FollowUpDecision
                        sqlite3_bind_int(row.get(), 8, static_cast<int>(choice)) == SQLITE_OK &&
                        bind_revision(row, 9, base.pending) &&
                        bind_revision(row, 10, base.active_plans) && bind_text(row, 11, terms) &&
-                       (!receipt.obligation || bind_text(row, 12, receipt.obligation->to_string()));
+                       (!receipt.outcome.obligation ||
+                        bind_text(row, 12, receipt.outcome.obligation->to_string()));
             };
             Statement match(db, "SELECT tenant=?1 AND owner=?2 AND answer=?3 AND agent=?4 AND "
                                 "operation=?5 AND settlement=?6"
