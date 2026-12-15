@@ -522,3 +522,10 @@ Procedure 写入接线）；§8 投影消费者的「Workflow 准入」自此由
 - [威胁模型与权限确认协议](../security/threat_model_and_confirmation.md)
 - [MCP 准入设计](mcp_tool_admission_design.md)（DEC-039 落地规范）
 - [Mira 实施总计划](../plans/mira-implementation-plan.md)
+
+## 受管入口的工具目录
+
+按 [DEC-293](../decisions/DEC-293-unified-tool-access.md)，部署期按独立信任配置验证模块和实现的一一对应，
+共享已激活快照。每个任务重新协商环境并投影，执行视图持有自己的调用记录。每次生成检查当前可见性，
+调用时再检查渠道、工具权限、参数和取消状态。宿主负责在实际副作用边界再次核实授权及验证结果。
+既有执行器继续负责参数校验、操作去重和失败回执。集成范围见 [M40](../plans/m40-unified-tool-access.md)。

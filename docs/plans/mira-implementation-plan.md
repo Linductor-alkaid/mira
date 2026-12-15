@@ -2,7 +2,9 @@
 
 > 状态：In Progress
 > 负责人：Mira Maintainers
-> 更新日期：2026-12-14
+> 更新日期：2026-12-15
+
+2026-12-15：[M40](m40-unified-tool-access.md) 先交付统一入口的外部工具接入，供 M37 和 M38 使用。
 
 2026-12-14：M30 受管会话与记忆增量已合入 `master`（`5a89480`），其余验收沿用
 [M30 矩阵](m30-memory-acceptance.md)。[DEC-288](../decisions/DEC-288-task-execution-strategy.md)
@@ -553,6 +555,7 @@ M5/M6 的交付项（本地 OCR/检测/任务 ONNX 感知、连续轨迹与摇�
 | [M37](m37-independent-agent-and-delegation.md) | 独立个体决策、委托及社交经济实验。[DEC-202](../decisions/DEC-202-outward-and-task-conversations.md) 冻结对外会话与任务会话，按 DEC-288 逐步选择执行方式 | M28/M29 基础可复用；状态与委托先于 M32/M33 实验接线；综合验收消费 M30～M33 | 隔离实验与参考宿主，后续按通道接入生产 | In Progress |
 | [M38](m38-incremental-workflow-learning.md) | 从任务尝试增量更新学习草稿，跨重启接收指导、再探索、验证和发布 | M11～M14、M27；受管联验依赖 M37-08/09/11 | 离线参考宿主学习闭环 | Planned |
 | [M39](m39-agent-perception.md) | 统一常驻感知、视觉工作记忆及跨路径证据 | M27、M37，供 M38 使用 | Mirage 联验 | In Progress |
+| [M40](m40-unified-tool-access.md) | 统一工具接入、发现和授权 | M7、M35、M37 | 原生宿主与 MCP 分阶段联验 | In Progress |
 
 ### 4.1 当前状态复核与后续入口（2026-09-09）
 
@@ -1620,6 +1623,7 @@ M4–M7 的范围、稳定工作项、Executor 路由、测试矩阵、风险、
 | [DEC-290](../decisions/DEC-290-unified-agent-host.md) | 个体自主装配、统一对话与长期连续性 | Accepted | M37-02/04/08/10/11/12 |
 | [DEC-291](../decisions/DEC-291-agent-perception.md) | Mira 管理视觉感知和工作记忆，Core 保持解耦 | Accepted | M39 |
 | [DEC-292](../decisions/DEC-292-versioned-delegation.md) | 受管委托按个体状态版本结算 | Accepted | M37-02/03/04/08 |
+| [DEC-293](../decisions/DEC-293-unified-tool-access.md) | 外部工具统一接纳与任务授权 | Accepted | M40 |
 
 “Accepted”表示架构方向已生效，不表示对应实现工作项已经完成。具体实现仍由里程碑复选框和
 验证记录证明。DEC-006 与 DEC-009 的架构方向保留；其落地里程碑（M5、M7）分别被 DEC-011
