@@ -12,6 +12,14 @@
 
 namespace mira::perception {
 
+// Source filtering and consumer attention must agree on lifecycle events.
+template <class Event, class Region> bool relevant(const Event &e, const Region &r) {
+    return e.kind == "appeared" || e.kind == "disappeared" || e.kind == "source_reset" ||
+           e.kind == "observed_unconfirmed" ||
+           (e.x < r.x + r.width && r.x < e.x + e.width && e.y < r.y + r.height &&
+            r.y < e.y + e.height);
+}
+
 // One serial owner per authorized source. Event and Preview are adapter value
 // types. Snapshots contain historical evidence only, never input authority.
 template <class Event, class Preview> class History {
@@ -36,13 +44,6 @@ template <class Event, class Preview> class History {
     std::uint64_t gap_generation_ = 0;
     bool resync_ = false, active_ = false;
 
-    bool relevant(const Event &e) const {
-        if (!focus_ || e.kind == "appeared" || e.kind == "disappeared" ||
-            e.kind == "source_reset" || e.kind == "observed_unconfirmed")
-            return true;
-        return e.x < focus_->x + focus_->width && focus_->x < e.x + e.width &&
-               e.y < focus_->y + focus_->height && focus_->y < e.y + e.height;
-    }
     std::size_t journal_bytes() const {
         std::size_t n = 0;
         for (const auto &e : entries_)
@@ -132,7 +133,7 @@ template <class Event, class Preview> class History {
         for (auto &e : events) {
             if (e.source_epoch && e.source_epoch != epoch_)
                 continue;
-            if (!relevant(e)) {
+            if (focus_ && !relevant(e, *focus_)) {
                 ++filtered_;
                 continue;
             }

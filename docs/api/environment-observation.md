@@ -147,3 +147,17 @@ if (status.accepted) {
 ```
 
 代次从 1 单调推进。换源清理旧记录，拒绝代次倒退。已确认同代的补充帧可直接 `append`。`focus` 过滤区域外一般事件，源重置及出现、消失等仍记录。事件预算为 256 条和 256 KiB，未读 120 秒或读取后 60 秒淘汰。最多保留 8 张各 1 MiB 的预览，另有采集后 120 秒硬上限。空闲期由 owner 调 `collect(now)`，`acknowledge_frame(id)` 提前释放预览。快照只提供弱引用。撤权时 `clear()` 并停止生产，既有副本由接收方负责撤销。历史内容不能作为当前输入目标或动作验证。
+
+### 常驻源的多个消费者
+
+`<mira/perception_consumer.hpp>` 的 `Consumer<Adapter>` 由单个任务串行持有。`Adapter` 提供 `View`、`Target`、`State` 值类型及 `gap(view)` 和 `unavailable(view)`。场景、对象和事件的最小适配示例见 [双消费者测试](../../tests/m39/perception_consumer_test.cpp)。
+
+```cpp
+mira::perception::Consumer<Adapter> task(initial);
+auto current = read_authorized_snapshot();
+task.project(current);
+if (task.needs_sync(current)) request_resync();
+if (auto reason = task.attention.poll(initial, current, task.start())) wake(reason);
+```
+
+每次只投影来源快照的副本。`attention.region/object/objects` 调整任务关注范围，断档、换源或目标版本变化使关注失效。绑定的模型来源由调用者鉴权。`acknowledge(current, cursor, offered_newest, epoch, gap)` 在交付成功后使用实际发送的水位和代次，`acknowledge_frame(projected, id)` 仅隐藏本消费者已读预览。撤权时停止租约，恢复后从新授权的快照重新附着。
