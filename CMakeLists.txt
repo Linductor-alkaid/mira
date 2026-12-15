@@ -468,6 +468,10 @@ if(MIRA_WITH_OPENSSL AND UNIX AND NOT ANDROID)
         add_library(mira_openssl_transport
             adapters/net/openssl_tls.cpp
         )
+        if(OPENSSL_VERSION VERSION_GREATER_EQUAL "1.1.1")
+            target_sources(mira_openssl_transport PRIVATE adapters/net/openssl_module_verifier.cpp)
+            target_compile_definitions(mira_openssl_transport PUBLIC MIRA_HAS_ED25519_VERIFIER=1)
+        endif()
         add_library(Mira::openssl_transport ALIAS mira_openssl_transport)
         target_include_directories(mira_openssl_transport
             PUBLIC
@@ -476,7 +480,7 @@ if(MIRA_WITH_OPENSSL AND UNIX AND NOT ANDROID)
         )
         target_link_libraries(mira_openssl_transport
             PUBLIC Mira::core
-            PRIVATE OpenSSL::SSL kairo::kairo
+            PRIVATE OpenSSL::SSL OpenSSL::Crypto kairo::kairo
         )
         target_include_directories(mira_openssl_transport SYSTEM PRIVATE
             "${CMAKE_CURRENT_SOURCE_DIR}/third_party/kairo/include"

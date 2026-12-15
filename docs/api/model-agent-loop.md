@@ -1000,6 +1000,29 @@ config.tools = mira::ManagedToolBinding{catalog.value(), authorize_tool};
 部署方发现变化也应主动撤销。取消不会回滚已经发出的调用。禁用重定向，明文仅供显式允许私有地址、无代理和无凭据的 `127.0.0.1` 测试。
 参见[独立进程联验](../../tests/m40/mcp_http_test.cpp)。其中的模拟验签器仅用于测试。
 
+### 固定公钥验证进程外清单
+
+当链接 `Mira::openssl_transport` 且定义了 `MIRA_HAS_ED25519_VERIFIER` 时，可以包含
+`mira/adapters/net/openssl_module_verifier.hpp` 并使用 `OpenSslModuleVerifier`。
+部署方从可信来源获得签名者、公钥、经审核的端点和离线签名。公钥为原始 32 字节，签名为 64 字节，均用带填充的标准 Base64。
+
+```cpp
+using Verifier = mira::adapters::net::OpenSslModuleVerifier;
+Verifier verifier(Verifier::PublicKeys{{signer, public_key_base64}});
+trust.trusted_out_of_process_signers = {signer};
+trust.verifier = &verifier;
+options.signer = signer;
+options.signature_algorithm = "ed25519";
+options.signature = signature_base64;
+auto catalog = mira::ToolCatalog::create(trust, modules, {session->source(executor, options)});
+```
+
+离线审批时先用 `convert_mcp_listing_to_module` 转换审核过的清单和准入选项。转换要求签名字段非空，计算待签消息时可填占位文本。
+对 `tool_module_unsigned_manifest_digest(manifest).bytes` 的 32 字节用 Ed25519 一次签名，勿转成十六进制文本或再次哈希。
+签名者、算法、工具描述和资源预算都参与摘要，实际签名字段排除在外。端点及凭据由部署方单独绑定。
+保持验证器存活到准入结束。没有该适配器时需提供部署方自己的验证器。
+[受管调用示例](../../tests/m40/managed_tools_test.cpp)使用离线签名联验整个发现和调用过程。
+
 ### 按请求发现工具
 
 将 `catalog->view(environment, grant)` 返回的视图交给 `ConversationLoop` 或 `AgentLoop` 的 `set_tool_registry`，

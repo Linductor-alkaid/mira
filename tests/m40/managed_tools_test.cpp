@@ -1,11 +1,13 @@
 #include "host_tool_fixture.hpp"
 #include "m28/m28_support.hpp"
 #include "mcp_fixture.hpp"
+#include "signed_listing.hpp"
 #include "support/harness_support.hpp"
 #include "support/m3_support.hpp"
 #include "support/test.hpp"
 
 #include <mira/adapters/net/mcp_http_session.hpp>
+#include <mira/adapters/net/openssl_module_verifier.hpp>
 #include <mira/adapters/net/socket_transport.hpp>
 #include <mira/managed_conversation.hpp>
 
@@ -148,6 +150,21 @@ int main(int argc, char **argv) {
         remote = std::move(session).value();
     }
     auto source = remote ? remote->source(executor, fixture.admission) : fixture;
+#ifdef MIRA_HAS_ED25519_VERIFIER
+    adapters::net::OpenSslModuleVerifier verifier(
+        adapters::net::OpenSslModuleVerifier::PublicKeys{{"fixture", listing_public_key}});
+    if (remote) {
+        trust.verifier = &verifier;
+        source.admission.signature_algorithm = "ed25519";
+        source.admission.signature = listing_signature;
+        auto changed = source;
+        changed.listing.tools.front().description += "!";
+        MIRA_CHECK(!ToolCatalog::create(trust, {}, {changed}));
+        auto forged = source;
+        forged.admission.signature[0] = 'd';
+        MIRA_CHECK(!ToolCatalog::create(trust, {}, {forged}));
+    }
+#endif
     std::weak_ptr<const ToolCatalog> lifetime;
     int assemblies = 0;
     if (remote) {

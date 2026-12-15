@@ -921,6 +921,13 @@ mira_add_m28_test(mira_m28_context_ownership_test m28/m28_context_ownership_test
 mira_add_m28_test(mira_m28_lifecycle_test m28/m28_lifecycle_test.cpp)
 mira_add_m28_test(mira_managed_tools_test m40/managed_tools_test.cpp)
 target_link_libraries(mira_managed_tools_test PRIVATE Mira::memory_host Mira::net_transport)
+if(TARGET mira_openssl_transport)
+    target_link_libraries(mira_managed_tools_test PRIVATE Mira::openssl_transport)
+    if(OPENSSL_VERSION VERSION_GREATER_EQUAL "1.1.1")
+        mira_add_test(mira_openssl_module_verifier_test m40/openssl_module_verifier_test.cpp "contract;m40")
+        target_link_libraries(mira_openssl_module_verifier_test PRIVATE Mira::openssl_transport)
+    endif()
+endif()
 if(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
     add_test(NAME mira_managed_mcp_http_test
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m40/mcp_http_process_test.py"

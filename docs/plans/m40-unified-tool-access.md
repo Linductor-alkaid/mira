@@ -89,3 +89,5 @@ Mirage 私有桌面 Linux Debug 140/140，真实服务三档权限 19 页长文�
 2026-12-15，M40-04d Mira 侧。Linux Debug `mira_mcp_catalog_test`、`mira_managed_tools_test` 和 `mira_managed_mcp_http_test` 3/3 通过。不同组合顺序保持身份，拒绝名称和模块冲突，声明冲突按全集协商，视图授权独立。两份组合中的同一远端模块共享并发限制，撤销同时生效。受管入口三次独立装配只建立一次 HTTP 会话，重投不重复装配。
 
 2026-12-15，M40-04d `f3214f7`。Linux Debug 245/245，架构、平台边界、SBOM、文档检查通过。Mirage `86b7eef` 组合会话文件目录和任务桌面目录，43 项检查通过。撤权后不再投影 `read`，窗口工具身份稳定，旧观察未进入平台授权。私有桌面 140/140，真实服务三档权限各 19 页、托盘权限及窗口激活通过。生产受管迁移仍由 Mirage 维护者在 M15-29 接线后补验。
+
+2026-12-15，M40-06c 局部验收。Linux Debug OpenSSL 3.0.13，`mira_openssl_module_verifier_test`、`mira_managed_tools_test` 和 `mira_managed_mcp_http_test` 3/3 通过。独立离线签名覆盖两页工具，受管 HTTP 会话只使用固定公钥。描述变更、错误公钥、未知签名者、错误算法、签名和摘要篡改、非规范 Base64 均被拒绝。测试私钥未持久化。
