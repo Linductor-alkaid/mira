@@ -363,6 +363,91 @@ parse_rate_limit_headers(const std::vector<std::pair<std::string, std::string>> 
     return metadata;
 }
 
+Result<void> append_output_and_tools(JsonValue::Object &root, const ModelRequest &request,
+                                     const ModelProfile &profile, OpenAIWire wire) {
+    switch (request.output_contract.mode) {
+    case OutputMode::StrictJsonSchema:
+    case OutputMode::JsonObject: {
+        if (request.output_contract.mode == OutputMode::StrictJsonSchema &&
+            !profile.capabilities.strict_json_schema.supported) {
+            return make_model_error(ModelDomainCode::CapabilityMismatch,
+                                    "profile does not support strict json schema output");
+        }
+        JsonValue::Object format;
+        format.emplace_back("type", request.output_contract.mode == OutputMode::StrictJsonSchema
+                                        ? "json_schema"
+                                        : "json_object");
+        if (request.output_contract.mode == OutputMode::StrictJsonSchema) {
+            JsonValue::Object schema_format;
+            schema_format.emplace_back("name", "decision");
+            schema_format.emplace_back("strict", true);
+            schema_format.emplace_back("schema", request.output_contract.schema.root);
+            format.emplace_back("json_schema", std::move(schema_format));
+        }
+        if (wire == OpenAIWire::Chat)
+            root.emplace_back("response_format", std::move(format));
+        else
+            root.emplace_back("text", JsonValue::Object{{"format", std::move(format)}});
+        break;
+    }
+    case OutputMode::StrictFunctionTool:
+    case OutputMode::Text:
+        // Tool-driven and text modes declare no response format.
+        break;
+    }
+
+    if (!request.tools.empty()) {
+        if (!profile.capabilities.function_tools.supported) {
+            return make_model_error(ModelDomainCode::CapabilityMismatch,
+                                    "profile does not support function tools");
+        }
+        // Chat wraps function fields. Responses places them next to the type.
+        const auto function = [wire](const ExposedToolSpec &tool, bool declaration) {
+            JsonValue::Object object;
+            object.emplace_back("type", "function");
+            JsonValue::Object nested;
+            auto &fields = wire == OpenAIWire::Chat ? nested : object;
+            fields.emplace_back("name", tool.wire_name);
+            if (declaration) {
+                fields.emplace_back("description", tool.description);
+                fields.emplace_back("parameters", tool.parameters_schema.root);
+                fields.emplace_back("strict", true);
+            }
+            if (wire == OpenAIWire::Chat)
+                object.emplace_back("function", std::move(nested));
+            return object;
+        };
+        JsonValue::Array tools;
+        for (const auto &tool : request.tools)
+            tools.emplace_back(function(tool, true));
+        root.emplace_back("tools", std::move(tools));
+        switch (request.tool_choice.mode) {
+        case ToolChoiceMode::Auto:
+            root.emplace_back("tool_choice", "auto");
+            break;
+        case ToolChoiceMode::None:
+            root.emplace_back("tool_choice", "none");
+            break;
+        case ToolChoiceMode::Required:
+            root.emplace_back("tool_choice", "required");
+            break;
+        case ToolChoiceMode::Named: {
+            const auto found = std::find_if(
+                request.tools.begin(), request.tools.end(), [&](const ExposedToolSpec &tool) {
+                    return tool.tool_id == request.tool_choice.required_tool;
+                });
+            if (found == request.tools.end()) {
+                return make_model_error(ModelDomainCode::InvalidModelRequest,
+                                        "named tool choice was not exposed");
+            }
+            root.emplace_back("tool_choice", function(*found, false));
+            break;
+        }
+        }
+    }
+    return {};
+}
+
 // ---------------------------------------------------------------------------
 // openai.chat-completions.v1
 // ---------------------------------------------------------------------------
@@ -520,81 +605,8 @@ Result<JsonValue> ChatCompletionsV1Mapper::encode_request(const ModelRequest &re
     }
     root.emplace_back("messages", std::move(messages));
 
-    switch (request.output_contract.mode) {
-    case OutputMode::StrictJsonSchema:
-    case OutputMode::JsonObject: {
-        if (request.output_contract.mode == OutputMode::StrictJsonSchema &&
-            !profile.capabilities.strict_json_schema.supported) {
-            return make_model_error(ModelDomainCode::CapabilityMismatch,
-                                    "profile does not support strict json schema output");
-        }
-        JsonValue::Object format;
-        format.emplace_back("type", request.output_contract.mode == OutputMode::StrictJsonSchema
-                                        ? "json_schema"
-                                        : "json_object");
-        if (request.output_contract.mode == OutputMode::StrictJsonSchema) {
-            JsonValue::Object schema_format;
-            schema_format.emplace_back("name", "decision");
-            schema_format.emplace_back("strict", true);
-            schema_format.emplace_back("schema", request.output_contract.schema.root);
-            format.emplace_back("json_schema", std::move(schema_format));
-        }
-        root.emplace_back("response_format", std::move(format));
-        break;
-    }
-    case OutputMode::StrictFunctionTool:
-    case OutputMode::Text:
-        // Tool-driven and text modes declare no response format.
-        break;
-    }
-
-    if (!request.tools.empty()) {
-        if (!profile.capabilities.function_tools.supported) {
-            return make_model_error(ModelDomainCode::CapabilityMismatch,
-                                    "profile does not support function tools");
-        }
-        JsonValue::Array tools;
-        for (const auto &tool : request.tools) {
-            JsonValue::Object function;
-            function.emplace_back("name", tool.wire_name);
-            function.emplace_back("description", tool.description);
-            function.emplace_back("parameters", tool.parameters_schema.root);
-            function.emplace_back("strict", true);
-            JsonValue::Object tool_json;
-            tool_json.emplace_back("type", "function");
-            tool_json.emplace_back("function", std::move(function));
-            tools.emplace_back(std::move(tool_json));
-        }
-        root.emplace_back("tools", std::move(tools));
-        switch (request.tool_choice.mode) {
-        case ToolChoiceMode::Auto:
-            root.emplace_back("tool_choice", "auto");
-            break;
-        case ToolChoiceMode::None:
-            root.emplace_back("tool_choice", "none");
-            break;
-        case ToolChoiceMode::Required:
-            root.emplace_back("tool_choice", "required");
-            break;
-        case ToolChoiceMode::Named: {
-            const auto found = std::find_if(
-                request.tools.begin(), request.tools.end(), [&](const ExposedToolSpec &tool) {
-                    return tool.tool_id == request.tool_choice.required_tool;
-                });
-            if (found == request.tools.end()) {
-                return make_model_error(ModelDomainCode::InvalidModelRequest,
-                                        "named tool choice was not exposed");
-            }
-            JsonValue::Object function;
-            function.emplace_back("name", found->wire_name);
-            JsonValue::Object choice;
-            choice.emplace_back("type", "function");
-            choice.emplace_back("function", std::move(function));
-            root.emplace_back("tool_choice", std::move(choice));
-            break;
-        }
-        }
-    }
+    if (auto encoded = append_output_and_tools(root, request, profile, OpenAIWire::Chat); !encoded)
+        return encoded.error();
 
     if (request.generation.max_output_tokens.has_value()) {
         root.emplace_back("max_completion_tokens",

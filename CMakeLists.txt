@@ -65,6 +65,20 @@ endif()
 # Pinned SQLite amalgamation backing the durable state stores (M4-06/M4-09).
 add_subdirectory(third_party/sqlite)
 
+# DEC-291: a build-tree integration, separate from the installed Core ABI.
+set(MIRADOR_BUILD_TESTS OFF)
+set(MIRADOR_BUILD_BENCHMARKS OFF)
+set(MIRADOR_BUILD_EXAMPLES OFF)
+add_subdirectory(third_party/mirador EXCLUDE_FROM_ALL)
+add_library(mira_perception_mirador STATIC adapters/mirador/visual_session.cpp)
+add_library(Mira::perception_mirador ALIAS mira_perception_mirador)
+target_include_directories(mira_perception_mirador PUBLIC
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/adapters/mirador/include>")
+target_link_libraries(mira_perception_mirador PUBLIC mirador::fusion)
+target_compile_features(mira_perception_mirador PUBLIC cxx_std_20)
+mira_enable_warnings(mira_perception_mirador)
+mira_enable_sanitizers(mira_perception_mirador)
+
 if(MIRA_ENABLE_ASAN)
     target_compile_options(kairo PRIVATE -fsanitize=address -fno-omit-frame-pointer)
     target_link_options(kairo PRIVATE -fsanitize=address)
@@ -154,6 +168,7 @@ add_library(mira_core
     src/support/task_state.cpp
     src/support/text_segmentation.cpp
     src/temporal/temporal_policy.cpp
+    src/worldstate/scene_world.cpp
     src/worldstate/world_state.cpp
     src/worldstate/world_state_wire.cpp
     src/model/model_contracts.cpp
@@ -572,6 +587,7 @@ if(TARGET mira_mbedtls_transport)
     add_executable(mira_memory_chat examples/memory_chat.cpp)
     target_link_libraries(mira_memory_chat PRIVATE Mira::memory_host Mira::simulator_adapter
         Mira::net_transport Mira::mbedtls_transport kairo::kairo)
+    target_include_directories(mira_memory_chat PRIVATE ${PROJECT_SOURCE_DIR}/src/host)
     target_include_directories(mira_memory_chat SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/kairo/include)
     mira_enable_warnings(mira_memory_chat)
     mira_enable_sanitizers(mira_memory_chat)

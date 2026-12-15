@@ -23,6 +23,11 @@
       "requires": ["core", "workflow", "state_store", "kairo"]
     },
     {
+      "id": "perception_mirador",
+      "roots": ["adapters/mirador", "include/mira/adapters/mirador"],
+      "requires": ["core", "mirador"]
+    },
+    {
       "id": "simulator_adapter",
       "roots": ["adapters/simulator", "include/mira/adapters/simulator"],
       "requires": ["core"]
@@ -59,6 +64,7 @@
         "sqlite",
         "mbedtls",
         "openssl",
+        "perception_mirador",
         "simulator_adapter",
         "android_adapter",
         "net_transport",
@@ -70,6 +76,7 @@
     }
   ],
   "external_modules": {
+    "mirador": { "headers": ["mirador/"] },
     "kairo": { "headers": ["kairo/"] },
     "sqlite": { "headers": ["sqlite3.h", "sqlite3ext.h"] },
     "mbedtls": { "headers": ["mbedtls/", "psa/", "test/test_certs.h"] },

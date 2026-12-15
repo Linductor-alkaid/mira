@@ -2,13 +2,13 @@
 
 > 状态：Active
 > 更新日期：2026-12-14
-> 依据：[DEC-282](../decisions/DEC-282-managed-text-message-delivery.md)、[DEC-283](../decisions/DEC-283-shared-conversation-egress.md)、[DEC-284](../decisions/DEC-284-managed-conversation-owns-commitment-dispatch.md)、[DEC-286](../decisions/DEC-286-managed-dialog-turn.md)、[DEC-287](../decisions/DEC-287-managed-conversation-open.md)
+> 依据：[DEC-282](../decisions/DEC-282-managed-text-message-delivery.md)、[DEC-283](../decisions/DEC-283-shared-conversation-egress.md)、[DEC-284](../decisions/DEC-284-managed-conversation-owns-commitment-dispatch.md)、[DEC-286](../decisions/DEC-286-managed-dialog-turn.md)、[DEC-287](../decisions/DEC-287-managed-conversation-open.md)、[DEC-290](../decisions/DEC-290-unified-agent-host.md)
 
 常驻文本宿主链接 `Mira::memory_host`，在非 worker 线程调用 `ManagedConversation::open(config, channel)`。
 配置包含已初始化的 kairo Executor、现有私有目录、稳定的 Agent ID 与 Session ID、认证后的路由、环境和
 模型 Provider 工厂，可附带报告者、时区及人格配置。Mira 在目录内装配事件库、检查点、工件、历史索引、
 记忆和社交存储，启动 Runtime、Coordinator、Gateway 与承诺服务。一个实例接纳配置的单一路由。
-凭据和模型传输由宿主提供。配置启用到期调度时，工厂在启动阶段创建两个独立 Provider，使用相同的
+凭据和模型传输由宿主提供。工厂在启动阶段创建两个独立 Provider，使用相同的
 Profile ID。单个 Provider 的诊断状态留在对应的 Gateway 中。
 
 宿主调用 `receive(message, context)` 交付已认证输入。退出时 `close()` 停止承诺调度并回收默认装配的
@@ -54,12 +54,32 @@ Profile ID。单个 Provider 的诊断状态留在对应的 Gateway 中。
 社交查询和选择工具，核对原始发言来源，在轮次有效且模型产出终答时提交所选偏好和关系。
 `diagnostics` 提供本轮可安全展示的索引、社交和承诺诊断。重复投递只读取持久的投递状态。
 
+## 上下文与连续性
+
+`open` 根据已注册模型的 `max_context_tokens` 选择历史候选。Gateway 对每次请求核算当前输入、
+工具、系统提示、输出预留和安全余量。路由按当次生成校验模型上限，账本按任务累计消耗。
+对话和到期外发每次最多申请 1024 个输出 token，模型支持的上限更低时按该上限申请。
+
+首轮单条纯文本优先整条发送。当本地上下文准入报告必需内容超窗时，受管入口按 UTF-8 边界
+分段。每次阅读只处理前面的滚动笔记和下一段原文，沿用授权检查，不提供工具。Mira 记录
+`ConversationInputRead` 事件，包含原文摘要、字节范围、请求 ID 和笔记摘要。所有分段成功后，
+重新提交带笔记、可见历史候选和常规工具的对话请求。笔记是有损的模型输出，不能用作用户原话
+或授权。引文核验仍回到 `UserMessageInjected` 原始事件。`ConversationLoop` 的有限和连续模式均自动处理首轮单条排队文本。
+
+首次分段前，Mira 按原文长度和窗口一次计算阅读请求数与输出额度，长文可能产生多次计费。
+有限模式按任务累计，连续模式保留逐请求额度和有限阅读页数。两者都受截止时间约束。重试不会刷新额度。取消、记账失败、分段输出不完整、预算用尽或最终请求仍然
+超窗时返回失败诊断，不用部分笔记交付答复。远端拒绝请求不会触发本地分段。
+
+索引只负责定位。选中带截断标记的历史用户消息时，Mira 按会话、序号、事件 ID 和角色回查来源，
+在候选预算内恢复原文。换用小窗口时，过长原文保留带截断标记的首尾片段。原文不可用时保留已有标记。检索键、队列、事件单页、网络传输和
+结构化字段各有资源边界。删除、撤权和不同主体的私聊隔离优先于连续性。
+
 ## 承诺记录与到期外发
 
 `open` 使用配置中的路由和会话启动承诺服务。定制部署通过 `ManagedCommitmentBinding` 提供已授权的
 路由、已打开的会话、数据目录、恢复用 Checkpoint 和 Environment，以及独立于收件的模型 Gateway。Mira 在匹配绑定的轮次召回待履行承诺，并装配单次和周期承诺工具。工具调用先选择候选，
-Mira 在任务完成且渠道确认发送后，用持久的终答凭据核验引文再写入目标库。`dispatch_due` 控制到期调度，
-默认启用，关闭时可只收录承诺。两条路径共用一个独占目标库。关闭时先停止调度，再关闭承诺库。
+Mira 在任务完成且渠道确认发送后，用持久的终答凭据核验引文再写入目标库。收件和到期调度共用一个独占目标库。
+升级时移除 `ManagedConversationConfig` 与 `ManagedCommitmentBinding` 的 `dispatch_due` 字段。关闭时先停止调度，再关闭承诺库。
 
 回复回执与承诺写入是两次持久操作。进程若在收到发送确认后、写入承诺前中断，重投可查发送回执。
 承诺写入恢复仍有待接入。
@@ -72,12 +92,13 @@ Mira 核验目标任务、会话主体和任务世代，评估承诺，并通过
 ## 运行 CLI 参考宿主
 
 使用与[命令行记忆宿主](durable-memory-host.md#运行命令行记忆宿主)相同的模型环境变量。
-普通聊天与 `--managed-text` 共用入站轮次。使用 `--managed-text` 时，输入格式为消息 ID、制表符、消息正文，并同时启动到期检查。进程保持运行时，即使 stdin
+普通聊天自动生成消息 ID。`--message-ids` 从每行读取消息 ID、制表符和正文。
+两种格式都启动到期检查，单条输入失败后仍可继续收件，关闭时以非零状态报告失败。进程保持运行时，即使 stdin
 没有新消息，也能把已接纳承诺的结果送到 stdout。普通回复使用原来的纯文本行，到期承诺按
 `--serve-commitments` 的格式输出含 `operation`、`session`、`task` 和 `message` 的 JSON 行。
 
 ```bash
-printf 'msg-1\t你好\n' | build/debug/mira_memory_chat PRIVATE_DATA_DIRECTORY --managed-text
+printf 'msg-1\t你好\n' | build/debug/mira_memory_chat PRIVATE_DATA_DIRECTORY --message-ids
 ```
 
 向同一数据目录和入口再次提交 `msg-1` 可查收件状态。对于已交付消息，CLI 不再写入 stdout。

@@ -23,11 +23,11 @@ constexpr auto kDelivered = "mira.conversation.delivered.v1";
 constexpr auto kNotSent = "mira.conversation.not-sent.v1";
 constexpr auto kUncertain = "mira.conversation.send-uncertain.v1";
 
-Error failure(ErrorCode code, const char *message, bool retryable = false) {
+Error failure(ErrorCode code, std::string message, bool retryable = false) {
     return {.code = code,
             .domain = "mira.managed-conversation",
             .retryable = retryable,
-            .safe_message = message,
+            .safe_message = std::move(message),
             .diagnostic_artifact = {},
             .operation_id = {}};
 }
@@ -151,8 +151,8 @@ Result<ManagedTurnReceipt> ManagedConversation::receive(const ConversationMessag
         return failure(ErrorCode::InvalidState, "managed conversation is closed");
     const ConversationRoute route{message.principal, message.channel, message.destination};
     if (!valid_route(route) || message.input_id.empty() || message.input_id.size() > 256 ||
-        message.text.empty() || message.text.size() > 64 * 1024 || agent_id_.is_nil() || !events_ ||
-        !channel_.authorize || !channel_.send)
+        message.text.empty() || agent_id_.is_nil() || !events_ || !channel_.authorize ||
+        !channel_.send)
         return failure(ErrorCode::InvalidArgument, "invalid managed conversation input or channel");
     const auto now = Timestamp::now();
     const auto deadline = now.monotonic + 90s;
@@ -337,8 +337,8 @@ Result<ManagedTurnReceipt> ManagedConversation::publish_follow_up(const Conversa
                                                                   std::string_view text,
                                                                   const OperationContext &context) {
     const std::unique_lock publication(follow_up_admission_);
-    if (!valid_route(route) || text.empty() || text.size() > 64 * 1024 || agent_id_.is_nil() ||
-        context.operation.is_nil() || !events_ || !channel_.authorize || !channel_.send)
+    if (!valid_route(route) || text.empty() || agent_id_.is_nil() || context.operation.is_nil() ||
+        !events_ || !channel_.authorize || !channel_.send)
         return failure(ErrorCode::InvalidArgument, "invalid managed conversation follow-up");
     if (!authorized(channel_, route))
         return failure(ErrorCode::PermissionDenied, "managed conversation route is not authorized");
@@ -523,8 +523,13 @@ Result<std::string> ManagedConversation::run_turn(const ConversationRoute &route
     const auto &principal = route.principal;
     ConversationLoopConfig config;
     config.model_call_deadline = 60s;
-    const bool social_enabled = social_ && message.size() <= 4096;
-    if (social_enabled)
+    const auto profile = gateway_.router().find(model_profile_);
+    if (!profile)
+        return failure(ErrorCode::InvalidArgument, "conversation profile is unavailable");
+    const auto &limits = profile->capabilities.limits;
+    config.max_output_tokens_per_turn =
+        std::min(config.max_output_tokens_per_turn, limits.max_output_tokens);
+    if (social_)
         config.system_prompt = dialog_social::conversation_prompt();
     ConversationLoop loop(gateway_, config);
     loop.set_event_store(events_, runtime_id_, context.session);
@@ -552,7 +557,9 @@ Result<std::string> ManagedConversation::run_turn(const ConversationRoute &route
                                 (void)dialog_history::advance(*history_index_, *events_, principal,
                                                               context);
                                 history = dialog_history::recall(
-                                    *history_index_, *events_, principal, context.session, message);
+                                    *history_index_, *events_, principal, context.session, message,
+                                    limits.max_context_tokens, config.max_output_tokens_per_turn,
+                                    static_cast<bool>(owned_));
                             }
                             std::optional<SocialTurn> social;
                             auto registry = std::make_shared<BuiltinToolRegistry>();
@@ -560,7 +567,7 @@ Result<std::string> ManagedConversation::run_turn(const ConversationRoute &route
                                 return registry->register_tool(std::move(tool.spec),
                                                                std::move(tool.handler));
                             };
-                            if (social_enabled) {
+                            if (social_) {
                                 social.emplace(*social_, principal, message);
                                 for (auto &tool : social->tools(message, history)) {
                                     if (auto added = add(std::move(tool)); !added)
@@ -608,6 +615,15 @@ Result<std::string> ManagedConversation::run_turn(const ConversationRoute &route
                                         if (!supplied)
                                             return supplied.error();
                                         auto &model = supplied.value();
+                                        // Read only the requested segment, retaining revocation
+                                        // probes.
+                                        if (!request.input.empty() &&
+                                            request.input.front().provenance.source ==
+                                                "mira.conversation.read.v1") {
+                                            model.candidates.clear();
+                                            model.memory_candidates.clear();
+                                            return supplied;
+                                        }
                                         model.prepend_history = static_cast<bool>(history_index_);
                                         model.candidates.insert(model.candidates.end(),
                                                                 history.items.begin(),
@@ -664,7 +680,8 @@ Result<std::string> ManagedConversation::run_turn(const ConversationRoute &route
                                                state.diagnostics);
                             if (!answered)
                                 return failure(ErrorCode::Unavailable,
-                                               "conversation did not produce an answer");
+                                               "conversation did not produce an answer: " +
+                                                   outcome.value().safe_summary);
                             state.outcome = std::move(outcome).value();
                             return state.outcome->answer;
                         })

@@ -416,7 +416,8 @@ Result<EventSlicePage> MemoryEventStore::read_slice(const EventSliceQuery &query
          *query.recorded_from >= *query.recorded_before) ||
         (query.through_sequence && query.after_sequence > *query.through_sequence) ||
         query.limit == 0 || query.limit > 1024 || query.scan_limit == 0 ||
-        query.scan_limit > 4096 || query.byte_limit == 0 || query.byte_limit > 64 * 1024 * 1024) {
+        query.scan_limit > 4096 || query.byte_limit == 0 ||
+        query.byte_limit > EventSliceQuery::max_byte_limit) {
         return error(ErrorCode::InvalidArgument, "invalid indexed event query");
     }
 

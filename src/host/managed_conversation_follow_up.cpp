@@ -4,6 +4,8 @@
 #include <mira/conversation_loop.hpp>
 #include <mira/runtime.hpp>
 
+#include <algorithm>
+
 namespace mira {
 namespace {
 
@@ -44,6 +46,11 @@ Result<bool> ManagedConversation::run_due_follow_up(const ConversationRoute &rou
         return dispatch_error(ErrorCode::Cancelled, "follow-up lost its task admission");
     ConversationLoopConfig config;
     config.model_call_deadline = 60s;
+    const auto profile = gateway.router().find(model_profile_);
+    if (!profile)
+        return dispatch_error(ErrorCode::InvalidArgument, "conversation profile is unavailable");
+    config.max_output_tokens_per_turn =
+        std::min(config.max_output_tokens_per_turn, profile->capabilities.limits.max_output_tokens);
     config.system_prompt = ConversationSystemPrompt{
         "Decide whether to carry out a due commitment you previously accepted. This host can "
         "deliver a text follow-up to the original caller. Only deliver if your text itself "

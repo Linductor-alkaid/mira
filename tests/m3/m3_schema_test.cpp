@@ -139,6 +139,15 @@ int decision_parse_outcomes() {
     incomplete.requested_model = "m";
     MIRA_CHECK(parse_decision(request, incomplete).outcome == DecisionParseOutcome::Incomplete);
 
+    incomplete.output.emplace_back(RefusalOutput{});
+    MIRA_CHECK(parse_decision(request, incomplete).outcome == DecisionParseOutcome::Refused);
+    MessageOutput message;
+    message.content.emplace_back(OutputRefusalPart{});
+    incomplete.output = {message};
+    MIRA_CHECK(parse_decision(request, incomplete).outcome == DecisionParseOutcome::Refused);
+    incomplete.status = ModelCompletionStatus::Completed;
+    MIRA_CHECK(parse_decision(request, incomplete).outcome == DecisionParseOutcome::Refused);
+
     ModelResponse filtered;
     filtered.contract_version = SchemaVersion{1, 0};
     filtered.status = ModelCompletionStatus::ContentFiltered;

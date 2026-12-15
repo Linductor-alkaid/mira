@@ -460,6 +460,8 @@ def main(binary):
 
         identity_path = data_root / 'principal'
         original_identity = identity_path.read_text()
+        agent_id = (data_root / 'agent-id').read_text().strip()
+        assert agent_id not in original_identity.splitlines()
         tenant, user, host = original_identity.splitlines()
         other_identity = f'{tenant}\n{uuid.uuid4().hex}\n{host}\n'
         identity_path.write_text(other_identity)
@@ -472,6 +474,7 @@ def main(binary):
         assert other[2] != current[2] and other[3] == 'Italian', other
         _, _, other_messages = chat(data_root, language_question + '\n', new_session=True, expect_selection=True)
         assert [row['value'] for row in profile(other_messages)] == ['Italian'], other_messages
+        assert (data_root / 'agent-id').read_text().strip() == agent_id
         identity_path.write_text(original_identity)
 
         def erase():
@@ -820,7 +823,7 @@ def main(binary):
                 out_path = Path(logs) / 'out'
                 err_path = Path(logs) / 'err'
                 with out_path.open('wb') as out, err_path.open('wb') as err, \
-                        subprocess.Popen([binary, str(directory), mode],
+                        subprocess.Popen([binary, str(directory)] + ([mode] if mode else []),
                                          env=environment, stdin=subprocess.PIPE, stdout=out,
                                          stderr=err) as process:
                     if interrupt:
@@ -861,7 +864,7 @@ def main(binary):
         # The normal managed text host leaves stdin open without receiving a message.
         event_log = goal_root / 'events' / 'events.log'
         before_dispatch = event_log.stat().st_size
-        stdout, dispatch_log = serve(mode='--managed-text')
+        stdout, dispatch_log = serve(mode='--message-ids')
         assert stdout, dispatch_log
         delivered = json.loads(stdout)
         assert delivered['message'] == delivery, delivered
@@ -964,7 +967,7 @@ def main(binary):
         live_root = Path(root) / 'live-commitment'
         live_root.mkdir()
         prompt = f'live-1\t{due_followup}\n'
-        stdout, live_log = serve(live_root, mode='--managed-text', inbound=prompt * 2)
+        stdout, live_log = serve(live_root, mode='--message-ids', inbound=prompt * 2)
         fixture_reply, reply, follow_up = stdout.strip().splitlines()
         assert fixture_reply == 'Fixture answer.' and reply == due_quote, stdout
         assert json.loads(follow_up)['message'] == delivery, stdout
@@ -972,6 +975,14 @@ def main(binary):
         assert 'submitted=1 started=1 fulfilled=1 failures=0' in live_log, live_log
         with closing(sqlite3.connect(live_root / 'goals.db')) as db:
             assert db.execute('SELECT title, state FROM goals').fetchall() == [(due_quote, 1)]
+
+        ordinary = Path(root) / 'ordinary-commitment'
+        ordinary.mkdir()
+        stdout, live_log = serve(ordinary, mode=None, inbound=due_followup + '\n')
+        fixture_reply, reply, follow_up = stdout.strip().splitlines()
+        assert fixture_reply == 'Fixture answer.' and reply == due_quote, stdout
+        assert json.loads(follow_up)['message'] == delivery, stdout
+        assert 'submitted=1 started=1 fulfilled=1 failures=0' in live_log, live_log
 
         task_root = Path(root) / 'file-task'
         task_root.mkdir()

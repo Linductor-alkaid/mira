@@ -364,7 +364,7 @@ Result<EventEnvelope> read_anchor(SessionId session, const IEventStore &source,
     query.after_sequence = sequence - 1;
     query.through_sequence = sequence;
     query.limit = 1;
-    query.byte_limit = 64 * 1024 * 1024;
+    query.byte_limit = EventSliceQuery::max_byte_limit;
     auto page = source.read_slice(query);
     if (!page)
         return page.error();
@@ -900,7 +900,8 @@ SqliteConversationIndex::open(kairo::Executor &executor, SqliteConversationIndex
         options.max_segments == 0 || options.max_segments > 100000 ||
         options.max_erasure_barriers == 0 || options.max_erasure_barriers > 65536 ||
         options.max_source_events == 0 || options.max_source_events > 65536 ||
-        options.max_source_bytes == 0 || options.max_source_bytes > 64 * 1024 * 1024 ||
+        options.max_source_bytes == 0 ||
+        options.max_source_bytes > EventSliceQuery::max_byte_limit ||
         options.max_pending_requests == 0 || options.max_pending_requests > 256 ||
         options.operation_timeout.count() <= 0 ||
         options.operation_timeout > std::chrono::minutes(10) ||

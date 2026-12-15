@@ -6,6 +6,7 @@
 // without touching the host's executor.
 
 #include "support/m9_support.hpp"
+#include "support/scene_environment.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -212,11 +213,17 @@ int cancel_is_idempotent_and_isolates_late_completions() {
     return 0;
 }
 
-int takeover_suspends_and_release_resumes() {
+int takeover_case(std::shared_ptr<SceneEnvironment> scene, bool recover) {
     WorkflowFixture fixture;
     GatedTool gate;
     MIRA_CHECK(register_registration(*fixture.registry_, gate.registration()));
-    auto workflow = fixture.make_workflow();
+    auto workflow = scene ? std::make_unique<WorkflowRuntime>(fixture.executor_, *fixture.runtime_,
+                                                              fixture.session_id_, scene)
+                          : fixture.make_workflow();
+    if (scene) {
+        workflow->set_event_store(fixture.events_);
+        workflow->set_tool_registry(fixture.registry_);
+    }
 
     auto definition = base_definition("takeover-flow");
     definition.steps = {tool_step("gate", std::nullopt), tool_step("gate", std::nullopt)};
@@ -252,7 +259,24 @@ int takeover_suspends_and_release_resumes() {
     MIRA_CHECK(resumed.has_value());
     const auto result = workflow->wait_run(created.value().run_id, std::chrono::seconds(10));
     MIRA_CHECK(result.has_value());
-    MIRA_CHECK(result.value().state == WorkflowRunState::Completed);
+    if (scene)
+        MIRA_CHECK(scene->checks == 1);
+    if (recover) {
+        MIRA_CHECK(result.value().state == WorkflowRunState::Completed);
+    } else {
+        MIRA_CHECK(resumed.value().state == WorkflowRunState::Failed);
+        MIRA_CHECK(result.value().state == WorkflowRunState::Failed);
+        MIRA_CHECK(gate.entries.load() == 1);
+        MIRA_CHECK(!workflow->resume_run(created.value().run_id));
+    }
+    return 0;
+}
+
+int takeover_suspends_and_release_resumes() {
+    MIRA_CHECK(takeover_case({}, true) == 0);
+    MIRA_CHECK(takeover_case(std::make_shared<SceneEnvironment>(), true) == 0);
+    MIRA_CHECK(takeover_case(std::make_shared<SceneEnvironment>(SceneEnvironment::Fault::Stale),
+                             false) == 0);
     return 0;
 }
 

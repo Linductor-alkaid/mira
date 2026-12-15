@@ -192,6 +192,7 @@ class SpeakerPreferences {
         query.task_id = context.task;
         query.event_type = "UserMessageInjected";
         query.limit = 2;
+        query.byte_limit = EventSliceQuery::max_byte_limit;
         const auto page = events.read_slice(query);
         if (!page)
             return page.error();

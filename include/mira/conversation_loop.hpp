@@ -141,6 +141,9 @@ struct ConversationLoopResult final {
     // run ended, so hosts classify the terminal state without reading the
     // safe_summary text.
     std::optional<IncompleteReason> terminal_incomplete_reason;
+    // Last text fragment on output-limit exhaustion. Display evidence only,
+    // never the answer, a tool proposal or part of a diagnostic event.
+    std::string terminal_partial_text;
     // Requests whose tool-history replay came from the host compaction seam
     // (DEC-088 follow-up), and requests where the seam degraded to the raw
     // replay (Error, exception, empty or invalid result). Both zero without
@@ -301,7 +304,7 @@ class ConversationLoop final {
     // AgentLoop::enqueue_user_message: the queue is bounded, the overflow
     // rejects the enqueue with ResourceExhausted, and the messages are
     // drained at turn boundaries and stay in context for the rest of the
-    // run. Text is stored and replayed into model requests verbatim: hosts
+    // run. The original is recorded even for segmented reading. Hosts
     // must apply their own redaction policy before enqueueing.
     [[nodiscard]] Result<void> enqueue_user_message(std::string message);
 

@@ -88,11 +88,33 @@ int responses_request_golden() {
     request.tool_choice.required_tool = request.tools[0].tool_id;
     auto with_tools = mapper.encode_request(request, profile, false, artifacts);
     MIRA_CHECK(with_tools.has_value());
-    const auto tool_text = to_json_string(with_tools.value());
-    MIRA_CHECK(tool_text.find("\"name\":\"lookup\"") != std::string::npos);
-    MIRA_CHECK(tool_text.find("\"tool_choice\"") != std::string::npos);
-    MIRA_CHECK(tool_text.find("\"name\":\"lookup\"") != std::string::npos);
-    MIRA_CHECK(tool_text.find("\"type\":\"function\"") != std::string::npos);
+    const auto chat_profile =
+        make_profile(ProtocolDialect::OpenAIChatCompletionsV1, "https://api.test");
+    ChatCompletionsV1Mapper chat;
+    const auto chat_wire = chat.encode_request(request, chat_profile, false, artifacts);
+    MIRA_CHECK(chat_wire.has_value());
+    const auto &flat = with_tools.value();
+    const auto &nested = chat_wire.value();
+    MIRA_CHECK(flat.find("text") && flat.find("text")->find("format") &&
+               nested.find("response_format"));
+    MIRA_CHECK(canonical_json_string(*flat.find("text")->find("format")) ==
+               canonical_json_string(*nested.find("response_format")));
+    MIRA_CHECK(flat.find("tools") && nested.find("tools") && flat.find("tool_choice") &&
+               nested.find("tool_choice"));
+    MIRA_CHECK(to_json_string(*flat.find("tool_choice")) ==
+               R"({"type":"function","name":"lookup"})");
+    MIRA_CHECK(to_json_string(*nested.find("tool_choice")) ==
+               R"({"type":"function","function":{"name":"lookup"}})");
+    MIRA_CHECK(
+        to_json_string(*flat.find("tools")) ==
+        R"([{"type":"function","name":"lookup","description":"finds things","parameters":{"type":"object"},"strict":true}])");
+    MIRA_CHECK(
+        to_json_string(*nested.find("tools")) ==
+        R"([{"type":"function","function":{"name":"lookup","description":"finds things","parameters":{"type":"object"},"strict":true}}])");
+    auto missing = request;
+    missing.tool_choice.required_tool = ToolId::generate();
+    MIRA_CHECK(!mapper.encode_request(missing, profile, false, artifacts));
+    MIRA_CHECK(!chat.encode_request(missing, chat_profile, false, artifacts));
 
     // Unsupported generation parameters fail closed before sending.
     request.generation.seed = 42;

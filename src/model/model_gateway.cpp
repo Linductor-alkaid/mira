@@ -285,7 +285,14 @@ Result<ModelCallOutcome> ModelGateway::infer(const ModelRequest &original_reques
     query.required_tools = request.tools.size();
     query.needs_sse = options.stream;
     query.max_sensitivity = max_request_sensitivity(request);
-    query.budget = &request.budget;
+    // A finite loop reserves a cumulative task budget. Only this generation
+    // needs to fit the profile. The ledger still enforces the full task limits.
+    auto per_call = request.budget;
+    if (per_call.scope == ModelBudgetScope::Task) {
+        per_call.max_input_tokens = 0; // Actual request checked by admit_model_request.
+        per_call.max_output_tokens = request.generation.max_output_tokens.value_or(0);
+    }
+    query.budget = &per_call;
     query.data_policy = &request.data_policy;
 
     // Candidate profiles in registration order; the first that satisfies

@@ -70,8 +70,8 @@ storage::read_social_message_source(const IEventStore &events,
     query.through_sequence = source.message.sequence;
     query.limit = 1;
     query.scan_limit = 1;
-    // The conversation event wraps the original text in JSON, including escapes.
-    query.byte_limit = kMaxSocialMessageTextBytes * 6 + 1024;
+    // Read one complete durable event, including JSON escapes.
+    query.byte_limit = EventSliceQuery::max_byte_limit;
     auto page = events.read_slice(query);
     if (!page)
         return page.error();
@@ -97,7 +97,7 @@ storage::read_social_message_source(const IEventStore &events,
         return source_error(ErrorCode::UnsupportedCapability,
                             "social inference needs a message text event");
     }
-    if (text.size() > kMaxSocialMessageTextBytes)
+    if (event.payload.type == kSocialMessageTextEvent && text.size() > kMaxSocialMessageTextBytes)
         return source_error(ErrorCode::ResourceExhausted, "social message exceeds text budget");
     return SocialMessageSource{std::move(text), event.timestamp, event.timestamp_origin};
 }

@@ -93,3 +93,21 @@
   世界视图映射
 - 测试矩阵：`tests/m27/`（词表 fail-closed + 投影契约/重建/淘汰/wire/
   错误域，35 用例，label `integration;m27`）
+
+## 常驻场景的只读投影
+
+[M39](../plans/m39-agent-perception.md) 在仅提供感知源的环境中使用以下顺序。
+
+```cpp
+#include <mira/resident_observation.hpp>
+#include <mira/scene_world.hpp>
+
+mira::Result<mira::WorldState> read_scene(mira::IEnvironment &env,
+                                          const mira::OperationContext &context) {
+    auto sample = mira::perception::observe_scene(env, {}, context);
+    if (!sample) return sample.error();
+    return mira::perception::project_scene(sample.value());
+}
+```
+
+调用方为本次请求设置 `context.started_at`、会话和截止时间。授权和时效检查由环境与 `observe_scene` 完成。`project_scene` 要求同来源、同采集区间、同代次和同空间，接受 1 至 256 个唯一证据，按输入顺序从空状态投影。实体保留来源类别、几何和证据摘要。OCR 原文只在本次观察及模型输入中使用，按不可信内容处理。该投影不会覆盖会话前台状态，也不生成可跨帧使用的目标句柄。

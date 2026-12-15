@@ -1,3 +1,4 @@
+#include "support/scene_environment.hpp"
 // M9-04/05/06: the Strict and DryRun execution closed loops over the frozen
 // workflow contracts — step dispatch through the BuiltIn boundary, W-02
 // observation-before-verification, precondition skips, bounded loops,
@@ -60,6 +61,42 @@ int strict_run_completes_with_verification() {
     MIRA_CHECK(std::count(types.begin(), types.end(), "WorkflowStepStarted") == 3);
     MIRA_CHECK(std::count(types.begin(), types.end(), "WorkflowStepSettled") == 3);
     MIRA_CHECK(std::count(types.begin(), types.end(), "WorkflowRunSettled") == 1);
+    return 0;
+}
+
+int scene_verification_after_effect() {
+    using Fault = SceneEnvironment::Fault;
+    for (auto fault : {Fault::None, Fault::Stale, Fault::Revoked}) {
+        WorkflowFixture fixture;
+        CountingTool effects;
+        effects.side_effects = true;
+        auto environment = std::make_shared<SceneEnvironment>(fault);
+        auto tool = effects.registration("actor", "sent");
+        if (fault == Fault::Revoked) {
+            tool.handler = [environment, send = tool.handler](const auto &args, const auto &ctx) {
+                auto sent = send(args, ctx);
+                environment->revoked = true;
+                return sent;
+            };
+        }
+        MIRA_CHECK(register_registration(*fixture.registry_, std::move(tool)));
+        WorkflowRuntime workflow(fixture.executor_, *fixture.runtime_, fixture.session_id_,
+                                 environment);
+        workflow.set_event_store(fixture.events_);
+        workflow.set_tool_registry(fixture.registry_);
+        auto definition = base_definition("scene-check");
+        auto step = tool_step("actor", std::nullopt);
+        step.verification =
+            step_result_predicate(step.id, WorkflowPredicateOp::Eq, JsonValue{"sent"});
+        definition.steps = {step};
+        auto run = workflow.create_run(definition, JsonValue{JsonValue::Object{}}, std::nullopt);
+        MIRA_CHECK(run);
+        auto result = workflow.execute_run(run.value().run_id, drive_context());
+        MIRA_CHECK(result && effects.dispatches.load() == 1);
+        MIRA_CHECK(environment->checks == (fault == Fault::Revoked ? 0 : 1));
+        MIRA_CHECK(result.value().state ==
+                   (fault == Fault::None ? WorkflowRunState::Completed : WorkflowRunState::Failed));
+    }
     return 0;
 }
 
@@ -506,6 +543,7 @@ int run_table_capacity_is_bounded() {
 int main() {
     int (*const scenarios[])() = {
         strict_run_completes_with_verification,
+        scene_verification_after_effect,
         precondition_skips_steps,
         bounded_loop_exits_through_precondition,
         bounded_loop_budget_fails_closed,

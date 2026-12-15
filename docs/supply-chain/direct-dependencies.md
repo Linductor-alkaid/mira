@@ -1,14 +1,19 @@
 # Mira 直接依赖与许可证
 
 > 状态：Active
-> 更新日期：2026-11-11
+> 更新日期：2026-12-15
 > 适用范围：Mira 可构建目标的直接第三方依赖
 
 | 依赖 | 固定版本 | 来源 | 许可证 | 许可证文件 |
 | --- | --- | --- | --- | --- |
+| Mirador | `2a9f4830f4727498ed4cbad568a1d3ec357ece7e` | git submodule | MIT | [LICENSE](../../third_party/mirador/LICENSE) |
 | kairo | `10e870bcb94b109a1a1f32eab8ef0d3d9f01055b`（`v0.7.4`，上游正式 release：含 v0.7.1/v0.7.2、分主体在途份额 admission（PR #223/#224）、`TaskResult`/`submit_task_result` 与空 `cpu_affinity` 默认 OS 自由调度，见 [DEC-073](../decisions/DEC-073-kairo-master-pin-subject-quota.md)、[DEC-110](../decisions/DEC-110-kairo-pin-v0.7.4-release.md)） | git submodule | MIT | [`third_party/kairo/LICENSE`](../../third_party/kairo/LICENSE) |
 | Mbed TLS | `068ff080b369adfac81509f9b57b2afabaf82dc5`（`v3.6.7`，3.6 LTS；framework `dde0c4a`） | recursive git submodule | Apache-2.0（从双许可证中选择） | [`third_party/mbedtls/LICENSE`](../../third_party/mbedtls/LICENSE) |
 | SQLite | `3.53.4`（amalgamation `3530400`，archive SHA-256 `1e71ddf9…e87d`） | vendored source archive | Public Domain | [`third_party/sqlite/LICENSE.md`](../../third_party/sqlite/LICENSE.md) |
+
+### Mirador（M39）
+
+2026-12-15，首次引入 Mirage 已消费的 MIT 版本，保留许可证。使用 fusion 及其计算依赖。嵌套 googletest 仅上游测试使用，关闭其测试、示例和基准。默认不拉取推理模型运行库。宿主的 ncnn 集成仍遵守独立供应链审计。
 
 ### SQLite（M4 vendored 依赖）
 

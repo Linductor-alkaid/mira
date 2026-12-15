@@ -98,6 +98,7 @@ struct EventPage final {
 // The caller authorizes the exact session before reading. Sequence bounds
 // apply to that session even when filtering by task, type, or wall time.
 struct EventSliceQuery final {
+    static constexpr std::size_t max_byte_limit = 64 * 1024 * 1024;
     SessionId session_id;
     std::optional<TaskId> task_id;
     std::optional<std::string> event_type;

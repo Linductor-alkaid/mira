@@ -69,7 +69,7 @@ flowchart TB
     core -.->|"承载全部并发"| exec
 ```
 
-整个运行时以安装包形式消费：`find_package(Mira 0.1 CONFIG REQUIRED)`
+以下运行时目标通过安装包消费：`find_package(Mira 0.1 CONFIG REQUIRED)`
 
 | 目标 | 职责 |
 | --- | --- |
@@ -82,7 +82,11 @@ flowchart TB
 | `Mira::openssl_transport` | 可选 OpenSSL TLS 通道（Unix、找到 OpenSSL 时构建） |
 | `Mira::mbedtls_transport` | 固定版本 Mbed TLS 跨平台 TLS 通道 |
 
-公共 API（`include/mira/` 下约 70 个头文件）建立在一组稳定约定上：跨边界不抛异常的
+构建树目标 `Mira::perception_mirador` 按来源管理视觉会话。随包安装的
+`mira/perception_history.hpp` 管理近期事件和预览的保留期限，无需引入 Mirador。
+见 [DEC-291](docs/decisions/DEC-291-agent-perception.md)。
+
+公共 API（`include/mira/` 下的头文件）建立在一组稳定约定上：跨边界不抛异常的
 `Result<T>` 错误模型、强类型 128 位 ID、协作式取消、终态幂等、显式 schema 版本化。
 核心契约包括 `IEnvironment`、`IModelProvider`、`IMemory`、`IEventStore`、
 `ICheckpointStore`、`IContextCurator`、`IPolicyRuntime`、`ITlsChannel` 等。
@@ -126,7 +130,7 @@ CI 全矩阵 **24/24 全绿**。
 
 ## 快速开始
 
-要求：C++20 编译器、CMake ≥ 3.20、Ninja。kairo、Mbed TLS 与 SQLite 以 pinned
+要求：C++20 编译器、CMake ≥ 3.20、Ninja。kairo、Mirador、Mbed TLS 与 SQLite 以 pinned
 submodule/vendored 方式提供，无需系统安装。
 
 ```bash
@@ -198,7 +202,8 @@ target_link_libraries(my_app PRIVATE
 
 | 库 | 版本 | 许可证 | 提供方式 |
 | --- | --- | --- | --- |
-| [kairo](third_party/kairo) | 0.6.0 | MIT | git submodule |
+| [Mirador](third_party/mirador) | `2a9f483` | MIT | git submodule |
+| [kairo](third_party/kairo) | 0.7.4 | MIT | git submodule |
 | [Mbed TLS](third_party/mbedtls) | 3.6.7（3.6 LTS） | Apache-2.0（选用） | git submodule |
 | [SQLite](third_party/sqlite) | 3.53.4 | Public Domain | vendored amalgamation |
 

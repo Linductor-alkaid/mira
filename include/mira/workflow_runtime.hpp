@@ -835,7 +835,6 @@ class WorkflowRuntime final {
     // carrier task, re-observes, commits Running and launches the drive.
     [[nodiscard]] Result<WorkflowRunView> continue_run(RunRecord &run);
     [[nodiscard]] WorkflowRunState run_state(const RunRecord &run) const;
-    [[nodiscard]] JsonValue predicate_context_copy(const RunRecord &run) const;
 
     kairo::Executor &executor_;
     MiraRuntime &runtime_;

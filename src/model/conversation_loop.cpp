@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "continuous_conversation_support.hpp"
+#include "conversation_reading.hpp"
 #include "loop_support.hpp"
 
 namespace mira {
@@ -24,26 +25,7 @@ namespace {
     return error;
 }
 
-// The concatenated assistant text of one response; empty when the response
-// carries no message text at all.
-[[nodiscard]] std::string assistant_text(const ModelResponse &response) {
-    std::string text;
-    for (const auto &item : response.output) {
-        if (const auto *message = std::get_if<MessageOutput>(&item)) {
-            for (const auto &part : message->content) {
-                if (const auto *output = std::get_if<OutputTextPart>(&part)) {
-                    if (!output->text.empty()) {
-                        if (!text.empty()) {
-                            text += '\n';
-                        }
-                        text += output->text;
-                    }
-                }
-            }
-        }
-    }
-    return text;
-}
+using conversation_reading::assistant_text;
 
 [[nodiscard]] bool carries_tool_calls(const ModelResponse &response) {
     return std::any_of(
@@ -583,9 +565,11 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
     // The standing user instructions of this run: the queued messages are
     // drained at the turn boundary and stay in context afterwards.
     std::vector<TextPart> user_instructions;
+    std::optional<ModelBudget> reading_budget;
     std::uint64_t tool_executions = 0;
     std::size_t protected_items = 0;
     std::uint32_t output_continuations = 0;
+    std::string previous_call_error;
     std::uint32_t recovery_streak = 0;
     const auto can_recover = [&] {
         return continuous ? recovery_streak < config_.max_recoveries
@@ -696,6 +680,8 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
             result.safe_summary = "request assembly failed: " + request.error().safe_message;
             break;
         }
+        if (reading_budget)
+            request.value().budget = *reading_budget;
         feedback.clear();
         record.model_request = request.value().request_id;
 
@@ -724,6 +710,30 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
         infer_options.include_current_time = true;
         infer_options.replace_default_conversation_system_with_persona = !config_.system_prompt;
         auto call = gateway_.infer(request.value(), model_context, infer_options);
+        if (!call && result.total_turns == 1 && user_instructions.size() == 1 &&
+            supplied.parts.empty() && history.empty() &&
+            conversation_reading::overflow(call.error())) {
+            auto notes = conversation_reading::read(
+                gateway_, spec, request.value(), model_context, user_instructions.front().text,
+                [&](JsonValue page) {
+                    // Page progress is diagnostic, never a delivery or action receipt.
+                    return loop_support::emit_loop_event(events_, runtime_, session_, spec,
+                                                         "ConversationInputRead", std::move(page),
+                                                         EventClass::State, Durability::Buffered);
+                });
+            if (!notes) {
+                result.outcome = notes.error().code == ErrorCode::Cancelled
+                                     ? ConversationOutcome::Cancelled
+                                     : ConversationOutcome::Failed;
+                result.safe_summary = "segmented reading failed: " + notes.error().safe_message;
+                break;
+            }
+            reading_budget = std::move(notes.value().budget);
+            user_instructions.front().text = std::move(notes.value().notes);
+            record.note = "read oversized input in full before rebuilding";
+            retain_turn(std::move(record));
+            continue;
+        }
         if (!call) {
             if (call.error().code == ErrorCode::Cancelled) {
                 result.outcome = ConversationOutcome::Cancelled;
@@ -732,14 +742,19 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
             }
             if (loop_support::recoverable_model_failure(call.error()) && can_recover()) {
                 record_recovery();
-                record.note = "model failure; recovering: " + call.error().safe_message;
+                previous_call_error = call.error().safe_message;
+                record.note = "model failure; recovering: " + previous_call_error;
                 retain_turn(std::move(record));
                 continue;
             }
             result.outcome = ConversationOutcome::Failed;
             result.safe_summary = "model call failed: " + call.error().safe_message;
+            // A circuit opening on retry must not hide the transport failure.
+            if (!previous_call_error.empty() && previous_call_error != call.error().safe_message)
+                result.safe_summary += " (previous attempt: " + previous_call_error + ")";
             break;
         }
+        previous_call_error.clear();
         auto outcome = std::move(call).value();
 
         result.last_usage = outcome.response.usage;
@@ -877,6 +892,8 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
             // recovery-exhaustion settle below reports a different cause and
             // stays empty.
             result.terminal_incomplete_reason = IncompleteReason::MaxOutputTokens;
+            if (!carries_tool_calls(outcome.response))
+                result.terminal_partial_text = partial_text;
             retain_turn(std::move(record));
             break;
         }

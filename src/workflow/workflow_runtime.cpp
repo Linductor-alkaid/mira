@@ -1,3 +1,4 @@
+#include <mira/resident_observation.hpp>
 #include <mira/workflow_runtime.hpp>
 
 #include <kairo/executor.hpp>
@@ -20,6 +21,17 @@ Error workflow_error(ErrorCode code, const std::string &message, bool retryable 
     error.safe_message = message;
     error.retryable = retryable;
     return error;
+}
+
+Result<bool> visual_available(const std::shared_ptr<IEnvironment> &environment) {
+    if (!environment)
+        return false;
+    try {
+        const auto caps = environment->capabilities();
+        return caps.screen_capture || caps.perception_sources;
+    } catch (const std::exception &) {
+        return workflow_error(ErrorCode::Unavailable, "environment capabilities unavailable");
+    }
 }
 
 // Stable runtime domain codes (workflow_runtime_design §6; append-only).
@@ -306,6 +318,8 @@ struct WorkflowRuntime::RunRecord final {
     // Agent-initiated runs start at 0; every skill-created child run is
     // parent+1 and the depth beyond max_skill_call_depth fails closed.
     std::uint32_t skill_depth = 0;
+    // Serial drive owns this requirement across retries and pause/resume.
+    bool visual_required = false;
     bool interrupted = false;
     bool drive_active = false;
     // Stage F: episode write marker (idempotency beyond the store's
@@ -1049,6 +1063,9 @@ Result<WorkflowRunView> WorkflowRuntime::create_run_locked(const WorkflowDefinit
         }
     }
 
+    const auto visual = visual_available(environment_);
+    if (!visual)
+        return visual.error();
     const std::string goal = "workflow:" + definition.name;
     auto submission =
         runtime_.submit_task(session_, TaskSpec{.goal = goal, .user_constraints = {}});
@@ -1064,6 +1081,7 @@ Result<WorkflowRunView> WorkflowRuntime::create_run_locked(const WorkflowDefinit
     }
 
     auto record = std::make_unique<RunRecord>();
+    record->visual_required = visual.value();
     record->definition = definition;
     record->bindings = bindings.value();
     record->resolved_arguments = std::move(resolved_arguments);
@@ -1483,11 +1501,6 @@ void WorkflowRuntime::emit_publish_rejected(const WorkflowId &workflow_id,
     event.ir_digest = ir_digest;
     event.reason_code = reason_code;
     append_event(TaskId{}, to_event_payload(event));
-}
-
-JsonValue WorkflowRuntime::predicate_context_copy(const RunRecord &run) const {
-    std::lock_guard lock(mutex_);
-    return run.predicate_context;
 }
 
 // One withdrawal poll: publish withdrawal and re-arm, or stop the chain.
@@ -2155,6 +2168,16 @@ Result<void> WorkflowRuntime::dispatch_step(RunRecord &run, const WorkflowStep &
                                 step.id.to_string() + ":" + std::to_string(run.attempts[index]);
     OperationContext context = parent;
     context.step = step.id;
+    if (tool->has_side_effects) {
+        if (!environment_)
+            return workflow_error(ErrorCode::Unavailable, "verification environment unavailable");
+        const auto visual = visual_available(environment_);
+        if (!visual)
+            return visual.error();
+        if (run.visual_required && !visual.value())
+            return workflow_error(ErrorCode::Unavailable, "visual verification source lost");
+        run.visual_required = visual.value();
+    }
     auto execution =
         dispatch_tool_invocation(run, *tool, input, call_id, context, flags, cancelled);
     if (cancelled) {
@@ -2682,22 +2705,39 @@ WorkflowRuntime::execute_navigate_step(RunRecord &run, const WorkflowStep &step,
     }
 }
 
-Result<Observation> WorkflowRuntime::observe_for_verification(const RunRecord & /*run*/,
+Result<Observation> WorkflowRuntime::observe_for_verification(const RunRecord &run,
                                                               const WorkflowStep &step,
                                                               const OperationContext &parent) {
     OperationContext context = parent;
+    context.session = session_;
+    context.task = run.task;
     context.step = step.id;
     context.operation = OperationId::generate();
     context.started_at = Timestamp::now();
-    context.deadline = std::chrono::steady_clock::now() + config_.step_deadline;
-    context.cancellation_requested = nullptr;
+    const auto deadline = context.started_at.monotonic + config_.step_deadline;
+    context.deadline = std::min(parent.deadline.value_or(deadline), deadline);
     auto environment = environment_;
-    auto future = executor_.submit_auto([environment, context] {
-        ObservationRequest request;
-        request.max_age = std::chrono::milliseconds(0);
-        return environment->observe(request, context);
-    });
     try {
+        if (!environment)
+            return workflow_error(ErrorCode::Unavailable, "verification environment unavailable");
+        auto capture = [environment, context,
+                        visual_required = run.visual_required]() -> Result<Observation> {
+            if (context.cancelled_or_expired(Timestamp::now()))
+                return workflow_error(context.cancelled() ? ErrorCode::Cancelled
+                                                          : ErrorCode::DeadlineExceeded,
+                                      "verification interrupted before capture");
+            ObservationRequest request;
+            request.mode = ObservationMode::Verification;
+            request.max_age = std::chrono::milliseconds(0);
+            const auto caps = environment->capabilities();
+            if (!caps.screen_capture && caps.perception_sources)
+                return perception::observe_scene(*environment, request, context);
+            if (visual_required && !caps.screen_capture)
+                return workflow_error(ErrorCode::Unavailable, "visual verification source lost");
+            request.required.screen = caps.screen_capture;
+            return environment->observe(request, context);
+        };
+        auto future = executor_.submit_auto(std::move(capture));
         return future.get();
     } catch (const std::exception &exception) {
         return workflow_error(ErrorCode::Internal, exception.what());
@@ -2852,18 +2892,23 @@ Result<WorkflowRunView> WorkflowRuntime::continue_run(RunRecord &run) {
     if (!run.definition.steps.empty()) {
         anchor = run.definition.steps[std::min(run.cursor, run.definition.steps.size() - 1)];
     }
-    if (!observe_for_verification(run, anchor, context).has_value()) {
-        static_cast<void>(
-            settle_terminal(run, WorkflowRunState::Failed, "resume re-observation failed"));
-        std::lock_guard lock(mutex_);
-        return run.view;
-    }
-
-    // Running comes first: the frozen table has no Paused -> Failed edge, so
-    // a resume that cannot recover its interrupted step settles Failed from
-    // Running (the re-observation above already ran under its safety rules).
+    const auto observed = observe_for_verification(run, anchor, context);
+    // Paused has no direct edge to Failed. Complete the observation before
+    // transitioning, and settle any failure before admitting another drive.
     if (auto failure = commit_transition(run, WorkflowRunState::Running); failure.has_value()) {
         return failure.value();
+    }
+    if (!observed) {
+        if (auto failure =
+                settle_terminal(run, WorkflowRunState::Failed, "resume re-observation failed"))
+            return failure.value();
+        WorkflowRunResult result;
+        result.run_id = run.view.run_id;
+        assemble_result(run, result);
+        std::lock_guard lock(mutex_);
+        run.drive_future = {};
+        run.result = std::move(result);
+        return run.view;
     }
     if (run.interrupted) {
         if (auto resolution = resolve_interrupted_step(run); !resolution.has_value()) {

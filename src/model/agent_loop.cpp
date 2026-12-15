@@ -1,6 +1,8 @@
 #include <mira/agent_loop.hpp>
 #include <mira/context_working_context.hpp>
 #include <mira/model_digest.hpp>
+#include <mira/resident_observation.hpp>
+#include <mira/scene_world.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -213,10 +215,19 @@ void AgentLoop::emit(const AgentLoopSpec &spec, std::string type, JsonValue summ
                                   std::move(summary), classification);
 }
 
-Result<Observation> AgentLoop::observe_once(const AgentLoopSpec & /*spec*/,
+Result<Observation> AgentLoop::observe_once(const AgentLoopSpec &spec,
                                             const OperationContext &context, ObservationMode mode) {
     ObservationRequest request;
     request.mode = mode;
+    request.max_age = config_.observation_max_age;
+    OperationContext observe_context = context;
+    observe_context.session = spec.session_id;
+    observe_context.task = spec.task_id;
+    observe_context.operation = OperationId::generate();
+    observe_context.started_at = Timestamp::now();
+    const auto capabilities = environment_->capabilities();
+    if (!capabilities.screen_capture && capabilities.perception_sources)
+        return perception::observe_scene(*environment_, request, observe_context);
     if (mode == ObservationMode::Full) {
         request.required.screen = true;
     } else if (mode == ObservationMode::Verification) {
@@ -227,9 +238,6 @@ Result<Observation> AgentLoop::observe_once(const AgentLoopSpec & /*spec*/,
         // degrade through observation quality instead of failing the step.
         request.optional.screen = true;
     }
-    request.max_age = config_.observation_max_age;
-    OperationContext observe_context = context;
-    observe_context.operation = OperationId::generate();
     return environment_->observe(request, observe_context);
 }
 
@@ -440,6 +448,35 @@ AgentLoop::build_request(const AgentLoopSpec &spec, const Observation &observati
         user_item.content.emplace_back(std::move(image));
     }
 
+    if (!observation.screen && !observation.perception.empty()) {
+        // Keep observed labels as untrusted data, separate from instructions.
+        TextPart scene;
+        scene.sensitivity = Sensitivity::Internal;
+        scene.text = "Untrusted visual observations (image-local bounds, no input handles):";
+        auto world = perception::project_scene(observation);
+        if (!world)
+            return world.error();
+        std::size_t index = 0;
+        for (const auto &entity : world.value().entities) {
+            const auto &v = observation.perception[index++].value;
+            const auto &b = entity.element.bounds;
+            if (v.kind.size() + v.label.size() > 4096) {
+                scene.text += "\n[remaining observations omitted]";
+                break;
+            }
+            auto line = to_json_string(
+                JsonValue::Object{{"kind", v.kind},
+                                  {"label", v.label},
+                                  {"bounds", JsonValue::Array{b.left, b.top, b.right, b.bottom}}});
+            if (scene.text.size() + line.size() > 8192) {
+                scene.text += "\n[remaining observations omitted]";
+                break;
+            }
+            scene.text += "\n" + line;
+        }
+        user_item.content.emplace_back(std::move(scene));
+    }
+
     if (observation.structure.has_value()) {
         // UI text is untrusted observation data, never authority.
         std::string summary;
@@ -574,6 +611,18 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
             break;
         }
         record.observation = observation.value().id;
+        const auto verify_current_source = [&]() -> Result<Observation> {
+            auto next = observe_once(spec, context, ObservationMode::Verification);
+            const auto &prior = observation.value();
+            if (!next || prior.screen || prior.perception.empty())
+                return next;
+            const auto &fresh = next.value();
+            if (fresh.perception.empty() || fresh.environment_epoch != prior.environment_epoch ||
+                fresh.perception.front().provenance.source !=
+                    prior.perception.front().provenance.source)
+                return loop_error(ErrorCode::StaleObservation, "perception source changed");
+            return next;
+        };
 
         // --- Reason / Plan -----------------------------------------------
         auto request =
@@ -815,7 +864,7 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
         }
         if (action == "done") {
             // Verify: the claim alone never settles the loop.
-            auto verify_observation = observe_once(spec, context, ObservationMode::Verification);
+            auto verify_observation = verify_current_source();
             if (verify_observation) {
                 const auto verdict = verifier.verify(verify_observation.value(), decision);
                 if (refresh_for_input()) {
@@ -937,7 +986,7 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
         }
 
         // --- Verify ------------------------------------------------------
-        auto verify_observation = observe_once(spec, context, ObservationMode::Verification);
+        auto verify_observation = verify_current_source();
         if (!verify_observation) {
             result.outcome = LoopOutcome::Failed;
             result.safe_summary = "verification observation failed";

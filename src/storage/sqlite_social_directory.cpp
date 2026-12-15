@@ -977,6 +977,7 @@ Result<SocialMessageEvidence> SqliteSocialDirectory::index_message(
     query.through_sequence = message.sequence;
     query.limit = 1;
     query.scan_limit = 1;
+    query.byte_limit = EventSliceQuery::max_byte_limit;
     const auto found = events.read_slice(query);
     if (!found)
         return found.error();

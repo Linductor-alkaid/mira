@@ -185,8 +185,7 @@ Result<ManagedConversationShutdown> ManagedConversation::close() {
 
 Result<void> ManagedConversation::start_commitments(ManagedCommitmentBinding binding) {
     const auto &route = binding.route;
-    if ((binding.dispatch_due &&
-         (&binding.gateway == &gateway_ || !binding.checkpoints || !binding.environment)) ||
+    if (&binding.gateway == &gateway_ || !binding.checkpoints || !binding.environment ||
         binding.session.is_nil() || binding.data_directory.empty() || route.channel.empty() ||
         route.channel.size() > 128 || route.destination.empty() ||
         route.destination.size() > 1024 || route.principal.tenant_id.is_nil() ||
@@ -198,10 +197,10 @@ Result<void> ManagedConversation::start_commitments(ManagedCommitmentBinding bin
     // only the operations used by the configured receive and dispatch paths.
     auto opened = SqliteGoalStore::open_authorized(
         executor_, {.path = binding.data_directory / "goals.db"},
-        [owner, dispatch = binding.dispatch_due](const GoalStoreAccess &access) {
-            return access.owner == owner && (access.operation == GoalStoreOperation::Create ||
-                                             access.operation == GoalStoreOperation::List ||
-                                             (dispatch && allowed(access, owner)));
+        [owner](const GoalStoreAccess &access) {
+            return access.owner == owner &&
+                   (access.operation == GoalStoreOperation::Create ||
+                    access.operation == GoalStoreOperation::List || allowed(access, owner));
         });
     if (!opened)
         return opened.error();
@@ -209,10 +208,6 @@ Result<void> ManagedConversation::start_commitments(ManagedCommitmentBinding bin
     service->store = std::move(opened).value();
     service->route = route;
     service->session = binding.session;
-    if (!binding.dispatch_due) {
-        commitments_ = std::move(service);
-        return {};
-    }
     CoordinatedGoalDispatchOptions options;
     options.scan_timeout = 60s;
     options.page_size = 1;

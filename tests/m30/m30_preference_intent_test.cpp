@@ -24,7 +24,8 @@ int grounds_only_supported_preferences_from_the_current_message() {
     const std::string long_quote(257, 'x');
     MIRA_CHECK(!ground_social_preference(long_quote, "preferred_reply_style", long_quote));
     MIRA_CHECK(!ground_social_preference(message, "preferred_reply_style", ""));
-    MIRA_CHECK(!ground_social_preference(std::string(4097, 'x'), "preferred_reply_style", "x"));
+    MIRA_CHECK(ground_social_preference(std::string(4097, 'x') + "concise", "preferred_reply_style",
+                                        "concise"));
     return 0;
 }
 
