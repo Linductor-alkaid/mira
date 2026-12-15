@@ -543,6 +543,11 @@ if(MIRA_WITH_MBEDTLS)
     )
 endif()
 
+add_executable(mira_mcp_digest examples/mcp_digest.cpp)
+target_link_libraries(mira_mcp_digest PRIVATE Mira::net_transport)
+mira_enable_warnings(mira_mcp_digest)
+mira_enable_sanitizers(mira_mcp_digest)
+
 add_executable(mira_minimal_consumer examples/minimal_consumer.cpp)
 # The TR0 (DEC-040) reference closure lives in the workflow library: the
 # consumer links it transitively but never touches the Executor API.

@@ -99,3 +99,5 @@ Mirage Linux Debug 私有桌面全量 141/141 通过。真实服务三档权限�
 2026-12-15，M40-06 部署联验准备。独立回环夹具支持由 Mirage M15-29f 引入，避免复制协议和签名覆盖的两页内容。Linux Debug `mira_mcp_http_process_test` 和 `mira_managed_mcp_http_test` 2/2 通过。
 
 2026-12-15，`affcd3c` 和 Mirage `f3e786a`，Linux Debug 全量 246/246 和 142/142。Mirage M15-29f 的 `--mcp-config` 在真实服务验证会话名单、验签、实参调用、回环模型结果、阻塞关停与取消经验恢复。未使用真实第三方服务或生产凭据，部署互通待对应环境可用后由维护者补验。
+
+2026-12-15，M40-06d 局部验收。`mira_mcp_digest_test`、`mira_mcp_http_process_test`、`mira_managed_mcp_http_test` 3/3。离线摘要与已签名的两页固定清单一致，删除成员、变更描述或预算后不同。重复工具、无效注解、分页对象和错误并发值均拒绝。架构、平台边界、格式 546 文件、SBOM 及文档检查通过。

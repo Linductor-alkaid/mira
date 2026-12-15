@@ -6,6 +6,10 @@
 namespace mira::adapters::net {
 class SocketHttpTransport;
 
+// Decode one tools/list entry for live discovery or offline manifest review.
+// Admission and signature verification are separate steps.
+[[nodiscard]] Result<McpToolDescriptor> parse_mcp_tool_descriptor(const JsonValue &entry);
+
 struct McpHttpConfig final {
     std::string endpoint;
     std::optional<SecretRef> authorization;

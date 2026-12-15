@@ -1023,6 +1023,33 @@ auto catalog = mira::ToolCatalog::create(trust, modules, {session->source(execut
 保持验证器存活到准入结束。没有该适配器时需提供部署方自己的验证器。
 [受管调用示例](../../tests/m40/managed_tools_test.cpp)使用离线签名联验整个发现和调用过程。
 
+### 在命令行准备离线签名
+
+`mira_mcp_digest` 复用 HTTP 适配器的 `parse_mcp_tool_descriptor` 和 M7 转换器。将审核过的各页 `result.tools` 数组按发现顺序拼成一个 JSON 数组，保存为 `tools.json`。命令不访问服务器，无法判断是否遗漏分页。实际发现的清单必须与离线审批内容匹配。
+
+```json
+[
+  {"name":"remote_read","description":"Read status",
+   "inputSchema":{"type":"object","additionalProperties":false},
+   "annotations":{"readOnlyHint":true}}
+]
+```
+
+依次指定模块 ID、签名者、并发上限、结果字节上限和文件路径。命令使用模块版本 `1.0.0`。以下 Linux 示例使用 OpenSSL 3、`xxd` 和已有的 Ed25519 私钥 `signer.pem`。先将命令输出还原为 32 字节再签名。私钥留在离线审批环境。
+
+```bash
+set -euo pipefail
+cmake --build build/debug --target mira_mcp_digest
+build/debug/mira_mcp_digest office.status office 1 4096 tools.json | xxd -r -p > digest.bin
+test "$(wc -c < digest.bin)" -eq 32
+openssl pkeyutl -sign -rawin -inkey signer.pem -in digest.bin | openssl base64 -A
+echo
+openssl pkey -in signer.pem -pubout -outform DER | tail -c 32 | openssl base64 -A
+echo
+```
+
+第一行 Base64 是签名，第二行是 Ed25519 原始公钥。仅对确认类型为 Ed25519 的密钥使用上述原始公钥提取方式。部署者应独立核对公钥和端点。签名只覆盖转换器使用的内容，包括工具名、描述、输入规格、风险映射和模块预算。服务器其他字段不会因此获得信任。
+
 ### 按请求发现工具
 
 将 `catalog->view(environment, grant)` 返回的视图交给 `ConversationLoop` 或 `AgentLoop` 的 `set_tool_registry`，

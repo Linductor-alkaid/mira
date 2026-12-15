@@ -168,6 +168,10 @@ if(TARGET mira_mbedtls_transport)
 endif()
 
 if(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
+    add_test(NAME mira_mcp_digest_test
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m40/mcp_digest_test.py"
+                "$<TARGET_FILE:mira_mcp_digest>")
+    set_tests_properties(mira_mcp_digest_test PROPERTIES LABELS "contract;m40" TIMEOUT 30)
     add_executable(mira_mcp_http_probe m40/mcp_http_test.cpp)
     target_link_libraries(mira_mcp_http_probe PRIVATE Mira::net_transport kairo::kairo)
     target_include_directories(mira_mcp_http_probe PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")

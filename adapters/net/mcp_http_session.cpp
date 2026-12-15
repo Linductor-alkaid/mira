@@ -97,7 +97,9 @@ Result<JsonValue> decode(std::string_view body, std::string_view media, std::str
     return std::move(*result);
 }
 
-Result<McpToolDescriptor> descriptor(const JsonValue &entry) {
+} // namespace
+
+Result<McpToolDescriptor> parse_mcp_tool_descriptor(const JsonValue &entry) {
     const auto *name = text(entry, "name");
     const auto *description = text(entry, "description");
     const auto *schema = entry.find("inputSchema");
@@ -122,7 +124,6 @@ Result<McpToolDescriptor> descriptor(const JsonValue &entry) {
     }
     return tool;
 }
-} // namespace
 
 McpHttpSession::McpHttpSession(SocketHttpTransport &http, McpHttpConfig config)
     : http_(http), config_(std::move(config)) {
@@ -262,7 +263,7 @@ Result<void> McpHttpSession::discover(const OperationContext &context) {
         for (const auto &entry : *tools->as_array()) {
             if (listing_.tools.size() >= kDefaultMcpAdmissionLimits.max_descriptors)
                 return failure(ErrorCode::ResourceExhausted, "MCP tool limit exceeded");
-            auto tool = descriptor(entry);
+            auto tool = parse_mcp_tool_descriptor(entry);
             if (!tool)
                 return tool.error();
             listing_.tools.push_back(std::move(tool).value());
