@@ -329,3 +329,5 @@ Mirage Linux Release 149/149 通过，含私有 Xvfb。`tests/manual/unified_con
   当前委托方有工作时，模型收到负荷总数。固定回环模型对同样请求在空闲时接受，重开后有一项待办时
   给出反提案，数据库只含一项义务。这项对照验证状态接线，真实模型选择质量由 Mira Maintainers
   在有隔离模型配置后验证。
+- M37-04，Linux Debug，`mira_managed_conversation_test` 连续通过 5 次。带已有到期义务重开，
+  无收件时由派发器复核渠道授权。拒绝和授权器异常均返回权限错误，不分配派发身份、不发送，保留原待办。

@@ -72,14 +72,6 @@ Result<ManagedTurnReceipt> read_delivery(const EventPage &page, OperationId id,
     return invalid;
 }
 
-bool authorized(const ConversationChannel &channel, const ConversationRoute &route) {
-    try {
-        return channel.authorize(route);
-    } catch (...) {
-        return false;
-    }
-}
-
 Result<void> append_delivery(IEventStore &events, RuntimeId runtime, OperationId id,
                              const char *type, std::string data = {}) {
     const AppendRequest request{EventId::generate(),
@@ -140,6 +132,14 @@ Result<MemoryAgentResult> await_memory_job(const InteractionCoordinator &coordin
 
 } // namespace
 
+bool ManagedConversation::authorized(const ConversationRoute &route) const noexcept {
+    try {
+        return channel_.authorize(route);
+    } catch (...) {
+        return false;
+    }
+}
+
 struct ManagedConversation::Turn {
     std::optional<ConversationLoopResult> outcome;
     std::optional<FollowUpDecision> commitment;
@@ -165,7 +165,7 @@ Result<ManagedTurnReceipt> ManagedConversation::receive(const ConversationMessag
         return failure(ErrorCode::Cancelled, "managed conversation was cancelled");
     if (caller.expired(now))
         return failure(ErrorCode::DeadlineExceeded, "managed conversation deadline elapsed");
-    if (!authorized(channel_, route))
+    if (!authorized(route))
         return failure(ErrorCode::PermissionDenied, "managed conversation route is not authorized");
 
     const auto key = turn_identity("mira.managed-conversation.v1", agent_id_, route.principal,
@@ -254,8 +254,7 @@ Result<ManagedTurnReceipt> ManagedConversation::receive(const ConversationMessag
     }
     auto turn_context = context;
     turn_context.cancellation_requested = [&] {
-        if (runtime_.state() != RuntimeState::Running || context.cancelled() ||
-            !authorized(channel_, route))
+        if (runtime_.state() != RuntimeState::Running || context.cancelled() || !authorized(route))
             return true;
         const auto session = runtime_.session_snapshot(context.session);
         const auto task = runtime_.task_snapshot(context.task);
@@ -289,7 +288,7 @@ Result<ManagedTurnReceipt> ManagedConversation::receive(const ConversationMessag
                session.value().state == SessionState::Autonomous &&
                session.value().environment_epoch == initial_session.value().environment_epoch &&
                task && task.value().state == TaskState::Completed &&
-               task.value().epoch == context.task_epoch + 1 && authorized(channel_, route);
+               task.value().epoch == context.task_epoch + 1 && authorized(route);
     };
     auto send_context = context;
     send_context.task_epoch = context.task_epoch + 1;
@@ -341,7 +340,7 @@ bool ManagedConversation::follow_up_current(const ConversationRoute &route,
                                             const OperationContext &context) const {
     if (!valid_route(route) || !events_ || !channel_.authorize || !channel_.send ||
         agent_id_.is_nil() || context.operation.is_nil() || context.cancelled() ||
-        runtime_.state() != RuntimeState::Running || !authorized(channel_, route))
+        runtime_.state() != RuntimeState::Running || !authorized(route))
         return false;
     const auto session = runtime_.session_snapshot(context.session);
     const auto task = runtime_.task_snapshot(context.task);
@@ -362,7 +361,7 @@ Result<ManagedTurnReceipt> ManagedConversation::publish_follow_up(const Conversa
     if (!valid_route(route) || text.empty() || agent_id_.is_nil() || context.operation.is_nil() ||
         !events_ || !channel_.authorize || !channel_.send)
         return failure(ErrorCode::InvalidArgument, "invalid managed conversation follow-up");
-    if (!authorized(channel_, route))
+    if (!authorized(route))
         return failure(ErrorCode::PermissionDenied, "managed conversation route is not authorized");
     // A due operation reserves its first route, including the channel. Moving
     // the adapter to another channel cannot create a new delivery for that operation.
@@ -392,7 +391,7 @@ Result<ManagedTurnReceipt> ManagedConversation::dispatch(const ConversationRoute
         return append_delivery(*events_, runtime_id_, reply.delivery_id, type);
     };
     const auto permitted = [&] {
-        return !context.cancelled_or_expired(Timestamp::now()) && authorized(channel_, route);
+        return !context.cancelled_or_expired(Timestamp::now()) && authorized(route);
     };
     if (!permitted()) {
         if (const auto saved = append(kNotSent); !saved)

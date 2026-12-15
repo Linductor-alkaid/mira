@@ -251,7 +251,12 @@ Result<void> ManagedConversation::start_commitments(ManagedCommitmentBinding bin
     options.recover_interrupted = std::move(recovery);
     auto poller = start_coordinated_goal_dispatch(
         executor_, service->store, owner, runtime_, coordinator_, binding.session, events_,
-        [principal](const OperationContext &) -> Result<PrincipalContext> { return principal; },
+        [this, route](const OperationContext &) -> Result<PrincipalContext> {
+            if (!authorized(route))
+                return dispatch_error(ErrorCode::PermissionDenied,
+                                      "commitment route authorization denied");
+            return route.principal;
+        },
         std::move(options));
     if (!poller)
         return poller.error();

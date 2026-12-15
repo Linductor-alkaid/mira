@@ -75,7 +75,7 @@ struct ManagedTurnReceipt final {
 
 struct ConversationChannel final {
     // A bounded thread-safe probe of current permission to use the bound route.
-    // Called on ingress, during the turn, and again on the dispatch worker.
+    // Checked on ingress, during the turn, at due task admission and on delivery.
     std::function<bool(const ConversationRoute &)> authorize;
     // Called on a kairo worker. The adapter must honor the context, revalidate
     // the bound route at the point of dispatch, and return Uncertain if it
@@ -164,6 +164,7 @@ class ManagedConversation final {
     struct OwnedServices;
     [[nodiscard]] Result<void> close_owned_services();
     struct Turn;
+    [[nodiscard]] bool authorized(const ConversationRoute &) const noexcept;
     [[nodiscard]] SqliteGoalStore *commitment_records(const ConversationRoute &,
                                                       std::optional<SessionId>) const;
     ManagedConversation(ManagedConversationServices, ConversationChannel);

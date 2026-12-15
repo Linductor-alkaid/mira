@@ -3,6 +3,7 @@
 #include "support/m3_support.hpp"
 
 #include <mira/managed_conversation.hpp>
+#include <mira/sqlite_goal_store.hpp>
 
 #include <atomic>
 #include <stdexcept>
@@ -268,6 +269,38 @@ void owned_conversation() {
     check(repeated.duplicate && repeated.delivery_id == first.delivery_id && sends == 1,
           "reopening owned services keeps the durable delivery identity");
     check(static_cast<bool>(reopened->close()), "close reopened owned conversation");
+    // A revoked route must block preparation of an existing due obligation, even
+    // when no new inbound message is received after reopening the directory.
+    const GoalKey key{{route.principal.tenant_id, route.principal.user_id}, Id128::generate()};
+    auto goals = take(SqliteGoalStore::open(executor, {.path = root.path / "goals.db"}));
+    const auto now = std::chrono::floor<std::chrono::milliseconds>(Timestamp::now().wall);
+    take(goals->create(
+        key, {GoalKind::Commitment, "follow up", EventId::generate(), now - 1h, now - 1min, {}}));
+    check(goals->close().has_value(), "release preexisting commitment");
+    goals.reset();
+    for (const bool throws : {false, true}) {
+        std::promise<void> checked;
+        std::atomic<bool> observed{false};
+        channel.authorize = [&](const ConversationRoute &) {
+            if (!observed.exchange(true))
+                checked.set_value();
+            if (throws)
+                throw std::runtime_error("fixture route probe failed");
+            return false;
+        };
+        auto denied = take(ManagedConversation::open(config, channel));
+        check(checked.get_future().wait_for(5s) == std::future_status::ready,
+              "background dispatch checks the live grant");
+        const auto closed = denied->close();
+        check(!closed && closed.error().code == ErrorCode::PermissionDenied && sends == 1,
+              "route rejection is visible and does not send");
+        goals = take(SqliteGoalStore::open(executor, {.path = root.path / "goals.db"}));
+        check(!take(goals->read_dispatch(key)) &&
+                  take(goals->read(key))->state == GoalState::Pending,
+              "withdrawn grant leaves an unprepared, pending obligation");
+        check(goals->close().has_value(), "release checked obligation");
+        goals.reset();
+    }
     (void)executor.shutdown(true);
 }
 } // namespace

@@ -197,6 +197,8 @@ build/debug/mira_memory_chat "$PWD/memory-chat-data" --forget-session-memory SES
 对带决定的已送达消息，重投会通过 `has_delegation_decision(store, agent, owner, operation)` 核对
 原决定（需要 `ReadDelegationState`）。缺少决定或无法核对时，`needs_reconciliation` 仍为真。
 终端输出 `reconcile` 和交付 ID。该查询不执行补发或代为接纳。
+到期派发和恢复时，`ConversationChannel::authorize` 会在后台对原路线再次求值。授权拒绝或异常
+阻止新派发，保留已有义务，派发错误由 `close()` 返回。
 见 [DEC-292](../decisions/DEC-292-versioned-delegation.md)。
 
 在同一私有目录重启并使用 `--new-session`，待处理的一次性承诺和活跃重复计划可作为低优先级上下文
