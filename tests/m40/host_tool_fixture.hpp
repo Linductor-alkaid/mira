@@ -27,4 +27,12 @@ inline HostToolModule native_module(BuiltinToolHandler handler, std::string name
     source.handlers.emplace(std::move(name), std::move(handler));
     return source;
 }
+inline void expand_module(HostToolModule &source, std::size_t count = 65) {
+    while (source.manifest.tools.size() < count) {
+        auto member = source.manifest.tools.front();
+        member.name = "extra_" + std::to_string(source.manifest.tools.size());
+        source.handlers.emplace(member.name, source.handlers.begin()->second);
+        source.manifest.tools.push_back(std::move(member));
+    }
+}
 } // namespace mira::testing

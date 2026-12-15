@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <limits>
 #include <mutex>
 #include <utility>
 
@@ -14,6 +15,12 @@ namespace mira {
 using tool_module_support::make_module_error;
 
 namespace {
+// The projection's hard limits still apply. Never omit an entire module just
+// because it would not fit in one model request.
+ToolExposureRequest catalog_request() { return {{}, std::numeric_limits<std::size_t>::max()}; }
+bool reserved(std::string_view name) {
+    return name == "discover_tools" || name == "load_tools" || is_known_hosted_tool_name(name);
+}
 // One dispatcher per admitted connection, including across concurrent views.
 // Its first eligible view pins this module's complete, negotiated exposure.
 struct Remote {
@@ -33,7 +40,7 @@ struct Remote {
             return {};
         const std::span<const ModuleSnapshot> one{&module, 1};
         auto verdict = negotiate_modules(one, environment, CapabilityCatalog::core());
-        auto exposure = project_tool_exposure(generation, one, verdict);
+        auto exposure = project_tool_exposure(generation, one, verdict, catalog_request());
         if (!exposure)
             return exposure.error();
         McpDispatchLimits budget;
@@ -151,8 +158,7 @@ Result<std::shared_ptr<const ToolCatalog>> ToolCatalog::create(ModuleTrustConfig
         auto active = std::make_shared<std::atomic_uint32_t>(0);
         for (auto &member : source.manifest.tools) {
             auto handler = source.handlers.find(member.name);
-            if (handler == source.handlers.end() || !handler->second ||
-                is_known_hosted_tool_name(member.name))
+            if (handler == source.handlers.end() || !handler->second || reserved(member.name))
                 return make_module_error(ErrorCode::InvalidArgument, "invalid module tool binding");
             catalog->bindings_.emplace(handler->first,
                                        std::make_shared<Binding>(Binding{id,
@@ -177,7 +183,7 @@ Result<std::shared_ptr<const ToolCatalog>> ToolCatalog::create(ModuleTrustConfig
             return activated.error();
         const auto &manifest = registry.find(id)->manifest;
         for (const auto &member : manifest.tools) {
-            if (is_known_hosted_tool_name(member.name) || catalog->contains(member.name))
+            if (reserved(member.name) || catalog->contains(member.name))
                 return make_module_error(ErrorCode::AlreadyExists, "MCP tool name collision");
             catalog->bindings_.emplace(
                 member.name,
@@ -199,7 +205,8 @@ ToolCatalog::view(const EnvironmentCapabilities &environment, ToolGrant grant) c
     if (!grant)
         return make_module_error(ErrorCode::InvalidArgument, "missing task tool grant");
     auto negotiated = negotiate_modules(snapshot_.modules, environment, CapabilityCatalog::core());
-    auto exposure = project_tool_exposure(snapshot_.generation, snapshot_.modules, negotiated);
+    auto exposure = project_tool_exposure(snapshot_.generation, snapshot_.modules, negotiated,
+                                          catalog_request());
     if (!exposure)
         return exposure.error();
     auto registry = std::make_shared<BuiltinToolRegistry>();

@@ -38,6 +38,9 @@ int main() {
     auto both = trust;
     both.host_provided_allowlist.push_back("fixture.other");
     MIRA_CHECK(!ToolCatalog::create(both, {source, bad}));
+    MIRA_CHECK(!ToolCatalog::create(
+        trust, {native_module(source.handlers.begin()->second, "load_tools")}));
+    expand_module(source);
     source.manifest.required_capabilities = {"env.screen.capture"};
     auto built = ToolCatalog::create(trust, {source});
     MIRA_CHECK(built);

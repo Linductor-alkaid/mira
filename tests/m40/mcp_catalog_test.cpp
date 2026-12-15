@@ -28,6 +28,14 @@ int main() {
     auto collision = source;
     collision.listing.tools[0].name = "read_status";
     MIRA_CHECK(!ToolCatalog::create(trust, {local}, {collision}));
+    auto reserved = source;
+    reserved.listing.tools.front().name = "discover_tools";
+    MIRA_CHECK(!ToolCatalog::create(trust, {}, {reserved}));
+    for (int i = 0; i < 64; ++i) {
+        auto descriptor = source.listing.tools.front();
+        descriptor.name = "remote_" + std::to_string(i);
+        source.listing.tools.push_back(std::move(descriptor));
+    }
     auto built = ToolCatalog::create(trust, {local}, {source});
     if (!built)
         std::cerr << built.error().safe_message << '\n';
