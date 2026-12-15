@@ -290,3 +290,8 @@ Mirage Linux Release 149/149 通过，含私有 Xvfb。`tests/manual/unified_con
 检索预算约束。此前夹具的托管社会记忆及主动交付结果不计入正式宿主验收。Mira 与 Mirage 维护者
 待产品具备可信多主体身份、可投递渠道及独立生命周期后补验。真实模型、用户桌面与 Windows
 验证待目标环境和授权账号可用后由 Mirage 维护者补跑。
+
+2026-12-15，PR #134 静态分析复验。分段阅读先判定响应完整性，再更新笔记并拒绝空白结果，
+移除条件内赋值。clang-tidy 18 对 `conversation_loop.cpp` 检查通过。Linux Debug 的
+`mira_m3_conversation_loop_test`、`mira_managed_conversation_process_test` 和
+`mira_managed_conversation_test` 通过 3/3，覆盖长文逐页读取和拒绝不完整响应。

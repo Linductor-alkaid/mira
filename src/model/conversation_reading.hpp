@@ -118,10 +118,11 @@ Result<Reading> read(ModelGateway &gateway, const AgentLoopSpec &spec, const Mod
             return call.error();
         }
         const auto &outcome = call.value();
-        if (!outcome.admitted || outcome.response.status != ModelCompletionStatus::Completed ||
-            outcome.parse.outcome != DecisionParseOutcome::NoExecutableOutput ||
-            (notes = assistant_text(outcome.response)).find_first_not_of(" \t\r\n") ==
-                std::string::npos)
+        const bool complete = outcome.admitted &&
+                              outcome.response.status == ModelCompletionStatus::Completed &&
+                              outcome.parse.outcome == DecisionParseOutcome::NoExecutableOutput;
+        notes = complete ? assistant_text(outcome.response) : std::string{};
+        if (notes.find_first_not_of(" \t\r\n") == std::string::npos)
             return make_context_error(ContextDomainCode::InvalidItem,
                                       "incomplete reading response");
         if (!emit(JsonValue::Object{{"digest", digest},
