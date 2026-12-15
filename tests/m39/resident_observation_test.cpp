@@ -1,5 +1,6 @@
 #include "support/scene_environment.hpp"
 #include "support/test.hpp"
+#include <mira/recognition_schedule.hpp>
 #include <mira/resident_observation.hpp>
 #include <mira/scene_world.hpp>
 
@@ -10,6 +11,22 @@ int main() {
     Timestamp now;
     now.monotonic += 5s;
     const auto started = now.monotonic - 500ms;
+    RecognitionSignals frame{now.monotonic, std::nullopt, 1s};
+    MIRA_CHECK(schedule_recognition(frame).recognize);
+    frame.recognized = started;
+    MIRA_CHECK(!schedule_recognition(frame).recognize);
+    frame.changed = true;
+    MIRA_CHECK(schedule_recognition(frame).allow_region);
+    frame.media_only = true;
+    MIRA_CHECK(!schedule_recognition(frame).recognize);
+    frame.tracking_uncertain = true;
+    MIRA_CHECK(schedule_recognition(frame).recognize && !schedule_recognition(frame).allow_region);
+    frame.tracking_uncertain = false;
+    frame.fresh_requested = true;
+    MIRA_CHECK(schedule_recognition(frame).recognize && !schedule_recognition(frame).allow_region);
+    frame.fresh_requested = false;
+    frame.captured = started + 1s;
+    MIRA_CHECK(schedule_recognition(frame).recognize);
     ObservationRequest request;
     request.required.perception = 1;
     SceneStamp sample{"source", 1, 8, 0, started, true};
