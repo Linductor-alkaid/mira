@@ -18,8 +18,7 @@
 //     settlement or drain; failing stores disclose through audit events
 //     without un-settling terminals.
 
-#include "m40/host_tool_fixture.hpp"
-#include "support/m13_support.hpp"
+#include "support/workflow_persistence.hpp"
 
 #include <mira/event_store.hpp>
 #include <mira/sqlite_memory_store.hpp>
@@ -32,7 +31,6 @@
 #include <iostream>
 #include <memory>
 #include <optional>
-#include <random>
 #include <string>
 #include <thread>
 #include <utility>
@@ -46,111 +44,11 @@ namespace {
 using namespace mira;
 using namespace mira::testing;
 
-[[nodiscard]] std::filesystem::path temp_dir(const std::string &tag) {
-    auto base = std::filesystem::temp_directory_path();
-    std::random_device device;
-    auto path = base / ("mira-mnt25-" + tag + "-" + std::to_string(device()));
-    std::filesystem::create_directories(path);
-    return path;
-}
-
 [[nodiscard]] std::uint64_t wall_ms(const Timestamp &timestamp) {
     return static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::milliseconds>(timestamp.wall.time_since_epoch())
             .count());
 }
-
-// ---------------------------------------------------------------------------
-// Owner stack: executor + MiraRuntime + FileEventStore + SqliteMemoryStore +
-// WorkflowRuntime, with the documented shutdown order in close().
-// ---------------------------------------------------------------------------
-
-struct PersistenceHarness final {
-    std::filesystem::path root;
-    kairo::Executor executor;
-    std::unique_ptr<MiraRuntime> runtime;
-    std::shared_ptr<SimulatorEnvironment> environment;
-    std::shared_ptr<BuiltinToolRegistry> registry;
-    std::shared_ptr<FileEventStore> events;
-    SessionId session{};
-    std::unique_ptr<WorkflowRuntime> workflow;
-    std::shared_ptr<SqliteMemoryStore> store;
-
-    explicit PersistenceHarness(std::filesystem::path root_dir) : root(std::move(root_dir)) {
-        kairo::ExecutorConfig executor_config;
-        executor_config.min_threads = 4;
-        executor_config.max_threads = 4;
-        executor_config.queue_capacity = 64;
-        if (!executor.initialize(executor_config)) {
-            std::cerr << "executor initialize failed\n";
-            std::abort();
-        }
-        runtime = std::make_unique<MiraRuntime>(RuntimeConfig{2, 16, 64});
-        if (!runtime->initialize().has_value()) {
-            std::cerr << "runtime initialize failed\n";
-            std::abort();
-        }
-        environment = std::make_shared<SimulatorEnvironment>(SimulatorSetup::single_display());
-        const auto opened = runtime->open_session(environment);
-        if (!opened.has_value()) {
-            std::cerr << "open_session failed\n";
-            std::abort();
-        }
-        if (!opened.value().command.outcome(std::chrono::seconds(2)).has_value()) {
-            std::cerr << "session open outcome failed\n";
-            std::abort();
-        }
-        session = opened.value().id;
-        registry = std::make_shared<BuiltinToolRegistry>();
-        events = std::make_shared<FileEventStore>(this->root / "events");
-        SqliteMemoryStoreOptions options;
-        options.path = this->root / "learning.db";
-        auto opened_store = SqliteMemoryStore::open(executor, options);
-        if (!opened_store.has_value()) {
-            std::cerr << "sqlite memory store open failed: " << opened_store.error().safe_message
-                      << '\n';
-            std::abort();
-        }
-        store = std::move(opened_store).value();
-        workflow = std::make_unique<WorkflowRuntime>(executor, *runtime, session, environment,
-                                                     WorkflowRuntimeConfig{});
-        workflow->set_event_store(events);
-        workflow->set_tool_registry(registry);
-        if (!workflow->set_learning_context(store, learning_scope()).has_value()) {
-            std::cerr << "set_learning_context failed\n";
-            std::abort();
-        }
-    }
-
-    void close() {
-        if (workflow) {
-            static_cast<void>(workflow->shutdown());
-            workflow.reset();
-        }
-        if (store) {
-            if (!store->close().has_value()) {
-                std::cerr << "sqlite memory store close failed\n";
-                std::abort();
-            }
-            store.reset();
-        }
-        if (runtime) {
-            const auto shutdown = runtime->request_shutdown();
-            if (shutdown.has_value()) {
-                static_cast<void>(shutdown.value().outcome(std::chrono::seconds(5)));
-            }
-            static_cast<void>(runtime->finish_shutdown());
-            runtime.reset();
-        }
-        if (executor.shutdown(true) != kairo::ShutdownResult::Completed) {
-            std::cerr << "executor shutdown did not complete\n";
-            std::abort();
-        }
-    }
-
-    PersistenceHarness(const PersistenceHarness &) = delete;
-    PersistenceHarness &operator=(const PersistenceHarness &) = delete;
-};
 
 // ---------------------------------------------------------------------------
 // The driving scenario shared by the persistence and rebuild evidence groups:
@@ -1131,127 +1029,6 @@ int environment_learning_isolates_writes_and_rejects_stale_runs() {
     return 0;
 }
 
-// M40-07b. Rebuild every owner between attempts. Only the workflow definition
-// and the host's audit expectations survive outside the SQLite store.
-int catalog_recovery_survives_restart_and_rechecks_grants() {
-    const auto root = temp_dir("catalog-recovery");
-    auto definition = base_definition("catalog-learning");
-    definition.schema_version = {1, 1};
-    definition.default_policy = WorkflowPolicy::Recoverable;
-    definition.steps = {tool_step("toolref:primary", std::nullopt)};
-    auto &step = definition.steps.front();
-    step.name = "lookup";
-    step.arguments = parse_json(R"({"tool":"toolref:primary"})").value();
-    WorkflowPatchEntry replace;
-    replace.target = WorkflowPatchTarget::StepArguments;
-    replace.op = WorkflowPatchOp::Set;
-    replace.path = step.id.to_string();
-    replace.value = parse_json(R"({"tool":"backup"})").value();
-    const auto patch_id = WorkflowPatchId::generate();
-    std::string failed_run, recovered_run;
-    std::atomic<int> primary_calls{0}, backup_calls{0};
-    enum class Attempt { Fail, Recover, Revoked };
-    const auto drive = [&](PersistenceHarness &harness, Attempt attempt) -> int {
-        auto source = native_module(
-            [&](const auto &, const auto &) -> Result<JsonValue> {
-                ++primary_calls;
-                Error error;
-                error.code = ErrorCode::PlatformError;
-                error.domain = "mira.test";
-                error.safe_message = "primary unavailable";
-                return error;
-            },
-            "primary");
-        auto backup = source.manifest.tools.front();
-        backup.name = "backup";
-        source.manifest.tools.push_back(backup);
-        source.handlers.emplace("backup", [&](const auto &, const auto &) -> Result<JsonValue> {
-            ++backup_calls;
-            return JsonValue{JsonValue::Object{{"ok", true}}};
-        });
-        const auto catalog = ToolCatalog::create(native_trust(), {source});
-        MIRA_CHECK(catalog);
-        const auto allowed = std::make_shared<std::atomic_bool>(true);
-        const auto view = catalog.value()->view({}, [allowed](auto, const auto &member, auto *) {
-            return member.name == "primary" || allowed->load();
-        });
-        MIRA_CHECK(view);
-        auto &workflow = *harness.workflow;
-        workflow.set_tool_registry(view.value());
-        const bool strict = attempt == Attempt::Fail;
-        const auto run = workflow.create_run(
-            definition, JsonValue{}, strict ? WorkflowPolicy::Strict : WorkflowPolicy::Recoverable);
-        MIRA_CHECK(run);
-        const auto id = run.value().run_id;
-        auto context = drive_context();
-        context.session = harness.session;
-        const auto result = workflow.execute_run(id, context);
-        MIRA_CHECK(result);
-        if (strict) {
-            MIRA_CHECK(result.value().state == WorkflowRunState::Failed);
-            failed_run = id.to_string();
-            return 0;
-        }
-        MIRA_CHECK(result.value().state == WorkflowRunState::WaitingAgent);
-        const auto continuation = workflow.agent_continuation(id);
-        MIRA_CHECK(continuation);
-        bool found_failure = false, found_recovery = false;
-        for (const auto &record : continuation.value().relevant_lessons) {
-            MIRA_CHECK(record.statement.find("backup") == std::string::npos);
-            MIRA_CHECK(record.statement.find("primary unavailable") == std::string::npos);
-            const auto json = parse_json(record.statement);
-            MIRA_CHECK(json);
-            if (record.kind == MemoryKind::Episode) {
-                const auto episode = workflow_episode_from_json(json.value());
-                MIRA_CHECK(episode);
-                found_failure |=
-                    episode.value().run_id == failed_run && episode.value().outcome == "failed";
-            } else if (record.kind == MemoryKind::RecoveryLesson) {
-                const auto lesson = recovery_lesson_from_json(json.value());
-                MIRA_CHECK(lesson && lesson.value().recovered_run_id == recovered_run);
-                MIRA_CHECK(lesson.value().recovery.size() == 1);
-                const auto &action = lesson.value().recovery.front();
-                MIRA_CHECK(action.patch_id == patch_id.to_string());
-                MIRA_CHECK(action.patch_digest ==
-                           workflow_patch_digest(patch_id, {replace}).to_string());
-                MIRA_CHECK(action.targets == std::vector<std::string>{"step_arguments"});
-                found_recovery = true;
-            }
-        }
-        MIRA_CHECK(found_failure);
-        MIRA_CHECK(found_recovery == (attempt == Attempt::Revoked));
-        if (attempt == Attempt::Revoked) {
-            // Revoke after retrieval, with the same live view that admitted the run.
-            MIRA_CHECK(view.value()->exposed_tools().size() == 2);
-            allowed->store(false);
-            const auto rejected = workflow.patch_run(id, WorkflowPatchId::generate(), {replace});
-            MIRA_CHECK(!rejected && rejected.error().code == ErrorCode::NotFound);
-            MIRA_CHECK(workflow.run_snapshot(id).value().state == WorkflowRunState::WaitingAgent);
-            MIRA_CHECK(workflow.cancel_run(id));
-            return 0;
-        }
-        const auto patched = workflow.patch_run(id, patch_id, {replace});
-        MIRA_CHECK(patched && patched.value().applied);
-        MIRA_CHECK(workflow.resume_run(id));
-        const auto settled = workflow.wait_run(id, std::chrono::seconds(5));
-        MIRA_CHECK(settled && settled.value().state == WorkflowRunState::Completed);
-        MIRA_CHECK(backup_calls.load() == 1);
-        MIRA_CHECK(workflow.record_recovery_lesson(id));
-        recovered_run = id.to_string();
-        return 0;
-    };
-    for (const auto attempt : {Attempt::Fail, Attempt::Recover, Attempt::Revoked}) {
-        PersistenceHarness harness(root);
-        const int status = drive(harness, attempt);
-        harness.close();
-        MIRA_CHECK(status == 0);
-    }
-    MIRA_CHECK(primary_calls.load() == 3 && backup_calls.load() == 1);
-    std::error_code ignored;
-    std::filesystem::remove_all(root, ignored);
-    return 0;
-}
-
 } // namespace
 
 int main() {
@@ -1260,8 +1037,7 @@ int main() {
          slow_store_keeps_cancel_closed, slow_store_keeps_shutdown_drain_clean,
          failing_store_keeps_cancel_and_shutdown_closed, exact_recovery_recall_after_sqlite_upgrade,
          escalation_prioritizes_exact_recovery_and_shares_budget,
-         environment_learning_isolates_writes_and_rejects_stale_runs,
-         catalog_recovery_survives_restart_and_rechecks_grants});
+         environment_learning_isolates_writes_and_rejects_stale_runs});
     for (const auto scenario : scenarios) {
         if (const int code = scenario(); code != 0) {
             return code;

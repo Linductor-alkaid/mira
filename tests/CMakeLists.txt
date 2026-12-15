@@ -524,6 +524,10 @@ mira_add_m13_persistence_test(mira_m13_learning_persistence_test
     m13/m13_learning_persistence_test.cpp)
 target_link_libraries(mira_m13_learning_persistence_test PRIVATE Mira::sqlite3)
 
+mira_add_m13_persistence_test(mira_workflow_catalog_learning_test
+    m40/workflow_catalog_learning_test.cpp)
+set_property(TEST mira_workflow_catalog_learning_test APPEND PROPERTY LABELS m40)
+
 # M14 (DEC-031): the recovery orchestrator lives in Mira::workflow; its tests
 # also assemble a ModelGateway over a scripted provider.
 function(mira_add_m14_test name source)
