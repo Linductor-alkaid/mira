@@ -784,6 +784,11 @@ Result<ToolModuleManifest> parse_tool_module_manifest(const JsonValue &json,
     return manifest;
 }
 
+Result<ToolModuleManifest> validate_tool_module_manifest(const ToolModuleManifest &manifest,
+                                                         const CapabilityCatalog &catalog) {
+    return parse_tool_module_manifest(tool_module_manifest_to_json(manifest, true), catalog);
+}
+
 Hash tool_module_manifest_digest(const ToolModuleManifest &manifest) {
     return canonical_json_digest(
         tool_module_manifest_to_json(manifest, /*include_signature=*/true));

@@ -930,3 +930,12 @@ summary-only redacted 内容不提供。没有公开思考时只有清空，不�
 完整快照；该片段 API 与 sink 快照语义不同。丢弃旧内容是呈现预算，不改变规范
 ThinkingPart、usage、终态验证或工具执行。ConversationLoop 通过现有
 `config.inference` 透传此回调。预览不持久化，不进入 Memory，不具备决策权威。
+
+## 原生工具目录
+
+`<mira/tool_catalog.hpp>` 提供 `ToolCatalog::create(trust, modules)`。部署时在 `ModuleTrustConfig::host_provided_allowlist`
+明确授权模块 ID。每个 `HostToolModule` 提供 `HostProvided` 清单及成员名到 `BuiltinToolHandler` 的一一映射。
+传入 `view(environment.capabilities(), grant)` 获取任务专用注册表，供 `set_tool_registry` 使用。
+`grant(module_id, member, args)` 的空指针表示可见性检查，非空表示实际参数，执行前及交回结果前复核。
+回调需有界、线程安全，宿主负责资源隔离和实际副作用验证。视图共享模块并发额度，单个结果同时受模块字节上限和桥接上限约束。
+样例见 [目录测试](../../tests/m40/tool_catalog_test.cpp) 和 [模块构造](../../tests/m40/host_tool_fixture.hpp)。

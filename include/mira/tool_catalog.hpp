@@ -1,0 +1,47 @@
+#pragma once
+
+#include <mira/tool_executor.hpp>
+#include <mira/tool_module_registry.hpp>
+
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace mira {
+
+// Deployment input. Each manifest member must have exactly one named implementation.
+// Implementations and any shared captured state must be safe across task views.
+struct HostToolModule final {
+    ToolModuleManifest manifest;
+    std::map<std::string, BuiltinToolHandler> handlers;
+};
+
+// Bind the authenticated scope when creating a view. A null argument pointer asks
+// about disclosure, a non-null pointer about this specific validated invocation.
+// Probes must be bounded and thread-safe. Exceptions deny access.
+using ToolGrant = std::function<bool(std::string_view module, const ModuleToolSpec &tool,
+                                     const JsonValue *arguments)>;
+
+// A deployment snapshot, shared across tasks. Each view has its own operation
+// ledger. The caller can add task-local builtins before attaching it to a loop.
+class ToolCatalog final {
+  public:
+    [[nodiscard]] static Result<std::shared_ptr<const ToolCatalog>>
+    create(ModuleTrustConfig trust, std::vector<HostToolModule> modules);
+
+    [[nodiscard]] Result<std::shared_ptr<BuiltinToolRegistry>>
+    view(const EnvironmentCapabilities &environment, ToolGrant grant) const;
+
+    [[nodiscard]] bool contains(std::string_view wire_name) const;
+
+  private:
+    ToolCatalog() = default;
+    struct Binding;
+    RegistrySnapshot snapshot_;
+    std::map<std::string, std::shared_ptr<const Binding>, std::less<>> bindings_;
+};
+
+} // namespace mira

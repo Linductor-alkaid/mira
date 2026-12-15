@@ -201,6 +201,10 @@ inline constexpr ToolModuleLimits kDefaultToolModuleLimits{};
 parse_tool_module_manifest(const JsonValue &json, const CapabilityCatalog &catalog,
                            const ToolModuleLimits &limits = kDefaultToolModuleLimits);
 
+// Revalidate native, programmatically constructed manifests through the same parser.
+[[nodiscard]] Result<ToolModuleManifest>
+validate_tool_module_manifest(const ToolModuleManifest &manifest, const CapabilityCatalog &catalog);
+
 // Canonical digest over the validated manifest structure (not the raw input
 // bytes), so semantically identical manifests digest identically regardless
 // of input key order or whitespace. The digest covers the signature fields as

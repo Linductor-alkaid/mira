@@ -93,6 +93,9 @@ class BuiltinToolRegistry final {
 
   private:
     friend class ConversationLoop;
+    friend class ToolCatalog;
+    [[nodiscard]] Result<void> insert(ExposedToolSpec spec, BuiltinToolHandler handler,
+                                      std::function<bool()> visible = {});
     // Only the synchronous forward-only loop may use this path: proposals
     // must come from one fresh gateway request and are visited exactly once.
     // No proposal is accepted from a caller, persisted or replayed by run().
@@ -102,12 +105,13 @@ class BuiltinToolRegistry final {
                                                            const OperationContext &context,
                                                            bool retain_dispatch);
     struct Entry final {
-        BuiltinToolSpec spec;
+        ExposedToolSpec spec;
         BuiltinToolHandler handler;
+        std::function<bool()> visible;
     };
 
     mutable std::mutex mutex_;
-    std::vector<Entry> tools_; // Sorted by wire_name.
+    std::vector<std::shared_ptr<const Entry>> tools_; // Sorted by wire_name.
     std::unordered_set<OperationId, OperationIdHash> dispatched_;
 };
 
