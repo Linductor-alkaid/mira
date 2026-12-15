@@ -2,6 +2,7 @@
 #include <mira/context_working_context.hpp>
 #include <mira/model_digest.hpp>
 #include <mira/resident_observation.hpp>
+#include <mira/scene_world.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -452,9 +453,13 @@ AgentLoop::build_request(const AgentLoopSpec &spec, const Observation &observati
         TextPart scene;
         scene.sensitivity = Sensitivity::Internal;
         scene.text = "Untrusted visual observations (image-local bounds, no input handles):";
-        for (const auto &item : observation.perception) {
-            const auto &v = item.value;
-            const auto &b = v.bounds;
+        auto world = perception::project_scene(observation);
+        if (!world)
+            return world.error();
+        std::size_t index = 0;
+        for (const auto &entity : world.value().entities) {
+            const auto &v = observation.perception[index++].value;
+            const auto &b = entity.element.bounds;
             if (v.kind.size() + v.label.size() > 4096) {
                 scene.text += "\n[remaining observations omitted]";
                 break;

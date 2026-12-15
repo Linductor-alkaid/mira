@@ -1,5 +1,7 @@
+#include "support/scene_environment.hpp"
 #include "support/test.hpp"
 #include <mira/resident_observation.hpp>
+#include <mira/scene_world.hpp>
 
 int main() {
     using namespace std::chrono_literals;
@@ -50,5 +52,32 @@ int main() {
     MIRA_CHECK(!evaluate_observation(observation, request, now).fresh_enough);
     capture.normalized_end.monotonic = now.monotonic + 1ns;
     MIRA_CHECK(!evaluate_observation(observation, request, now).fresh_enough);
+    testing::SceneEnvironment environment(false);
+    auto context = make_control_context();
+    context.session = SessionId::generate();
+    auto scene = observe_scene(environment, request, context);
+    MIRA_CHECK(scene);
+    auto world = project_scene(scene.value());
+    MIRA_CHECK(world && world.value().entities.size() == 1);
+    const auto &entity = world.value().entities.front();
+    MIRA_CHECK(entity.element.source == ElementSource::Ocr && !entity.stale);
+    MIRA_CHECK(entity.element.observation_id == scene.value().id);
+    MIRA_CHECK(entity.element.stable_hint.hint.empty());
+    MIRA_CHECK(world.value().to_json().find("Search") == std::string::npos);
+    auto replay = project_scene(scene.value());
+    MIRA_CHECK(replay && world.value().digest() == replay.value().digest());
+    auto &items = scene.value().perception;
+    items.push_back(items.front());
+    MIRA_CHECK(!project_scene(scene.value()));
+    items.back().value.label = "Other";
+    MIRA_CHECK(!project_scene(scene.value()));
+    items.back().value.id = EvidenceId::generate();
+    auto pair = project_scene(scene.value());
+    MIRA_CHECK(pair && pair.value().entities.size() == 2);
+    items.back().capture.normalized_end.monotonic += 1ns;
+    MIRA_CHECK(!project_scene(scene.value()));
+    items.back().capture = items.front().capture;
+    items.back().provenance.source = "other";
+    MIRA_CHECK(!project_scene(scene.value()));
     return 0;
 }

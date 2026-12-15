@@ -24,6 +24,8 @@ class SceneEnvironment final : public IEnvironment {
         item.environment_epoch = 3;
         item.provenance.source = "desk";
         item.capture = span;
+        item.value.id = EvidenceId::generate();
+        item.value.space = CoordinateSpaceId::generate();
         item.value.kind = "ocr.text";
         item.value.label = "Search";
         item.value.bounds = {1, 2, 5, 9};

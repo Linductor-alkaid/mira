@@ -168,6 +168,7 @@ add_library(mira_core
     src/support/task_state.cpp
     src/support/text_segmentation.cpp
     src/temporal/temporal_policy.cpp
+    src/worldstate/scene_world.cpp
     src/worldstate/world_state.cpp
     src/worldstate/world_state_wire.cpp
     src/model/model_contracts.cpp
