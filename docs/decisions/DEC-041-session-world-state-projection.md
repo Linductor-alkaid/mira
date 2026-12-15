@@ -1,5 +1,7 @@
 # DEC-041：会话 World State 投影——Runtime 当前环境认知的共享表示
 
+> 2026-12-15 修订：[DEC-291](DEC-291-agent-perception.md) 将感知装配和工作记忆归入 Mira 独立模块。Core 的证据与依赖边界继续有效。
+
 > 状态：Accepted（方向冻结；首阶段已由 [M27](../plans/m27-world-state-projection-core.md)
 > 立项并跑前冻结（2026-09-28，词表前置
 > [DEC-046](DEC-046-entity-vocabulary-alignment.md)）并已交付关闭（`Completed`，
