@@ -295,3 +295,7 @@ Mirage Linux Release 149/149 通过，含私有 Xvfb。`tests/manual/unified_con
 移除条件内赋值。clang-tidy 18 对 `conversation_loop.cpp` 检查通过。Linux Debug 的
 `mira_m3_conversation_loop_test`、`mira_managed_conversation_process_test` 和
 `mira_managed_conversation_test` 通过 3/3，覆盖长文逐页读取和拒绝不完整响应。
+
+2026-12-15，PR #134 Windows Debug 和 Release 的进程夹具使用 cp1252 写入中文失败。
+本地以 `LC_ALL=C PYTHONUTF8=0 PYTHONCOERCECLOCALE=0` 复现相同位置的编码错误。
+两个文本管道均显式使用 UTF-8 后原夹具在 ASCII 和常规环境通过。Windows 由 PR CI 复验。

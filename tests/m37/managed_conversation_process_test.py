@@ -57,7 +57,7 @@ def main(binary):
                 output = subprocess.run(
                     [binary, str(state), "--message-ids"],
                     input=text,
-                    text=True,
+                    encoding="utf-8",
                     capture_output=True,
                     env=env,
                     timeout=20,
@@ -108,7 +108,7 @@ def main(binary):
                 directory.mkdir(exist_ok=True)
                 return subprocess.run(
                     [binary, str(directory)] + (["--message-ids"] if framed else []),
-                    input=("id-1\t" if framed else "") + text + "\n", text=True,
+                    input=("id-1\t" if framed else "") + text + "\n", encoding="utf-8",
                     capture_output=True, timeout=20,
                     env=dict(env, MIRA_MEMORY_CONTEXT_TOKENS=str(window),
                              MIRA_MEMORY_MAX_OUTPUT_TOKENS=str(output)),
