@@ -74,7 +74,7 @@ flowchart TB
     core -.->|"owns all concurrency"| exec
 ```
 
-Everything is consumed as one installable package: `find_package(Mira 0.1 CONFIG REQUIRED)`
+The following targets are available from the installed package: `find_package(Mira 0.1 CONFIG REQUIRED)`
 
 | Target | Purpose |
 | --- | --- |
@@ -87,7 +87,11 @@ Everything is consumed as one installable package: `find_package(Mira 0.1 CONFIG
 | `Mira::openssl_transport` | Optional OpenSSL TLS channel (Unix, where OpenSSL is found) |
 | `Mira::mbedtls_transport` | Cross-platform TLS channel on pinned Mbed TLS |
 
-The public API (~70 headers under `include/mira/`) is built on a small set of
+The build-tree target `Mira::perception_mirador` owns per-source visual sessions.
+The installed header `mira/perception_history.hpp` manages recent events and preview
+lifetimes without requiring Mirador. See [DEC-291](docs/decisions/DEC-291-agent-perception.md).
+
+The public API (headers under `include/mira/`) is built on a small set of
 stable conventions: a `Result<T>` error model with no exceptions across the
 boundary, strongly-typed 128-bit IDs, collaborative cancellation, terminal-state
 idempotency, and explicit schema versioning. Key contracts include
@@ -212,7 +216,7 @@ with the same local validation and bounded generation
 
 ## Getting started
 
-Requirements: a C++20 compiler, CMake ≥ 3.20, Ninja. Executor, Mbed TLS, and
+Requirements: a C++20 compiler, CMake ≥ 3.20, Ninja. kairo, Mirador, Mbed TLS, and
 SQLite are provided as pinned submodules/vendored sources — nothing to install.
 
 ```bash
@@ -288,7 +292,8 @@ Documentation is mostly in Chinese:
 
 | Library | Version | License | Provision |
 | --- | --- | --- | --- |
-| [kairo](third_party/kairo) | 0.6.0 | MIT | git submodule |
+| [Mirador](third_party/mirador) | `2a9f483` | MIT | git submodule |
+| [kairo](third_party/kairo) | 0.7.4 | MIT | git submodule |
 | [Mbed TLS](third_party/mbedtls) | 3.6.7 (3.6 LTS) | Apache-2.0 (chosen) | git submodule |
 | [SQLite](third_party/sqlite) | 3.53.4 | Public domain | vendored amalgamation |
 
