@@ -5,6 +5,24 @@
 
 namespace mira::perception {
 
+// An identity can already be stable while its changed text still needs a
+// second observation. Only full recognition results drive this follow-up.
+template <class Sample> [[nodiscard]] bool needs_confirmation(const Sample &sample) {
+    if (!sample.objects_complete || sample.recognition_deferred)
+        return false;
+    for (const auto &entry : sample.objects)
+        if (entry.object.pending || !entry.object.identity_confirmed)
+            return true;
+    for (const auto &event : sample.events) {
+        if (event.kind == "observed_unconfirmed")
+            return true;
+        if (!sample.objects.empty() && event.kind == "visual_region_changed" &&
+            !event.temporal_keyframe && !sample.media.active)
+            return true;
+    }
+    return false;
+}
+
 // One decision per captured frame. Only a cumulative change can be
 // narrowed to a region by the adapter. A fresh request needs a full scan.
 struct RecognitionSignals {

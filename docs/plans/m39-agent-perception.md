@@ -57,3 +57,5 @@
 2026-12-15，M39-05c，Linux Debug M9 执行和控制 2/2 通过。接管释放后先重新观察。新帧允许恢复，旧帧经合法转换收敛至 Failed，`resume_run` 和 `wait_run` 结果一致，后续步骤未派发，再次恢复被拒绝。
 
 2026-12-15，M39-05c，Mirage `75bfc6e` 在同一模拟常驻源联验只读对话租约、WorldState、AgentLoop 和工作流。Linux Mira `de579d8` 全量 238/238，Mirage 工作树全量 149/149，独立状态服务三组权限均读取 19 页。核查发现 5 秒识别周期可能超过 3 秒动作验证预算。`mira/recognition_schedule.hpp` 提供 `schedule_recognition`，统一首帧、过期、跟踪、媒体抑制、区域候选和新鲜整帧请求。`ctest --test-dir build/debug -L m39` 4/4 通过。
+
+2026-12-15，M39-06，Mirage `be221a8` 记录了真实权重回放失败。已知身份的文字变化在第一帧尚未达到确认窗口，分层识别等待下次定时刷新，错过中间状态。`needs_confirmation` 依据完整结果中的待确认对象、新出现事件和非媒体区域变化决定是否追加确认。未完成投影、媒体关键帧及无对象的纯区域变化不触发该补充策略。Linux Debug `ctest --test-dir build/debug -L m39` 4/4 通过。待联验相同权重和时序。

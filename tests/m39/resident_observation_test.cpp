@@ -25,6 +25,38 @@ int main() {
     frame.fresh_requested = true;
     MIRA_CHECK(schedule_recognition(frame).recognize && !schedule_recognition(frame).allow_region);
     frame.fresh_requested = false;
+    struct Entry {
+        struct { bool pending = false, identity_confirmed = true; } object;
+    };
+    struct Event {
+        std::string kind;
+        bool temporal_keyframe = false;
+    };
+    struct {
+        bool objects_complete = true, recognition_deferred = false;
+        struct { bool active = false; } media;
+        std::vector<Entry> objects;
+        std::vector<Event> events;
+    } result;
+    result.events.push_back({"observed_unconfirmed"});
+    MIRA_CHECK(needs_confirmation(result));
+    result.events.front().kind = "visual_region_changed";
+    MIRA_CHECK(!needs_confirmation(result));
+    result.objects.emplace_back();
+    frame.confirming = needs_confirmation(result);
+    MIRA_CHECK(schedule_recognition(frame).recognize && !schedule_recognition(frame).allow_region);
+    result.media.active = true;
+    MIRA_CHECK(!needs_confirmation(result));
+    result.media.active = false;
+    result.events.front().temporal_keyframe = true;
+    MIRA_CHECK(!needs_confirmation(result));
+    result.events.clear();
+    MIRA_CHECK(!needs_confirmation(result));
+    result.objects.front().object.pending = true;
+    MIRA_CHECK(needs_confirmation(result));
+    result.objects_complete = false;
+    MIRA_CHECK(!needs_confirmation(result));
+    frame.confirming = false;
     frame.captured = started + 1s;
     MIRA_CHECK(schedule_recognition(frame).recognize);
     ObservationRequest request;
