@@ -38,3 +38,9 @@ Mirage `e47e2c6` 接入 `mirage.basic`，另用 `managed_desktop_tools_test` 从
 模拟验签器和传输覆盖缺少信任、拒签、名称冲突、跨视图并发限制和操作去重、提交前取消、断线及迟到结果丢弃。
 受管入口三次输入共六次生成，撤销原生工具后仍能调用获授权的远端工具，重投不重复执行。未验证真实网络与进程，
 由 Mira Maintainers 在 M40-06 完成客户端适配后补验 stdio 和 Streamable HTTP。
+
+2026-12-15，Mira `9ecc7c8`，`cmake --build build/debug -j7`、`ctest --test-dir build/debug -j6 --output-on-failure` 全量 241/241 通过。架构、平台边界、SBOM、文档检查通过。
+Mirage `1bfa7f3` 核对依赖锁和嵌套版本后，Linux Debug 私有桌面回归 140/140 通过，不含 native frontend。
+Mirage `9a3955d` 的 `tests/manual/unified_conversation_acceptance.py` 使用真实服务和回环模型，在同一会话切换权限。
+默认轮收到写入拒绝且文件未创建，只读轮模型收到临时文件内容，关闭桌面访问后无基础工具。该服务验证的是原生模块，
+MCP 使用 Mira 内模拟传输验收。M40-04 的生产受管入口迁移和 M40-06 的客户端联验仍待完成。
