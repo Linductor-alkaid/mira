@@ -1,3 +1,5 @@
+#include "model_dialect_internal.hpp"
+
 #include <mira/model_digest.hpp>
 #include <mira/model_schema.hpp>
 #include <mira/text_segmentation.hpp>
@@ -334,6 +336,14 @@ std::vector<SchemaViolation> validate_instance_against_schema(const JsonValue &i
 
 DecisionParseResult parse_decision(const ModelRequest &request, const ModelResponse &response) {
     DecisionParseResult result;
+    // Providers can return a refusal alongside a length stop. Never ask for a
+    // continuation or admit a tool proposal from that response.
+    if ((response.status == ModelCompletionStatus::Incomplete ||
+         response.status == ModelCompletionStatus::Completed) &&
+        carries_refusal(response.output)) {
+        result.outcome = DecisionParseOutcome::Refused;
+        return result;
+    }
     switch (response.status) {
     case ModelCompletionStatus::Refused:
         result.outcome = DecisionParseOutcome::Refused;

@@ -108,11 +108,11 @@ void drain_user_messages(std::mutex &mutex, std::deque<TextPart> &messages,
 // {task_id, task_epoch, detail} bound to the loop's runtime/session identity.
 // Best-effort by contract: a missing or failing event store never disturbs
 // the decision path.
-inline std::optional<AppendReceipt> emit_loop_event(const std::shared_ptr<IEventStore> &events,
-                                                    const RuntimeId &runtime,
-                                                    const SessionId &session,
-                                                    const AgentLoopSpec &spec, std::string type,
-                                                    JsonValue summary, EventClass classification) {
+inline std::optional<AppendReceipt>
+emit_loop_event(const std::shared_ptr<IEventStore> &events, const RuntimeId &runtime,
+                const SessionId &session, const AgentLoopSpec &spec, std::string type,
+                JsonValue summary, EventClass classification,
+                Durability required = Durability::ProcessCrash) {
     if (events == nullptr) {
         return std::nullopt;
     }
@@ -121,6 +121,7 @@ inline std::optional<AppendReceipt> emit_loop_event(const std::shared_ptr<IEvent
     envelope.emplace_back("task_epoch", static_cast<std::int64_t>(spec.task_epoch));
     envelope.emplace_back("detail", std::move(summary));
     AppendRequest append;
+    append.required = required;
     append.event_id = EventId::generate();
     append.runtime_id = runtime;
     append.session_id = session;
@@ -130,8 +131,10 @@ inline std::optional<AppendReceipt> emit_loop_event(const std::shared_ptr<IEvent
     const auto appended = events->append(append);
     if (!appended || appended.value().event_id != append.event_id ||
         appended.value().session_sequence == 0 ||
-        (appended.value().achieved != Durability::ProcessCrash &&
-         appended.value().achieved != Durability::PowerLoss))
+        (appended.value().achieved != required &&
+         appended.value().achieved != Durability::PowerLoss &&
+         !(required == Durability::Buffered &&
+           appended.value().achieved == Durability::ProcessCrash)))
         return std::nullopt;
     return appended.value();
 }

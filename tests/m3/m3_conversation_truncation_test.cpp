@@ -53,9 +53,10 @@ struct SettledFacts final {
 
 int output_limit_exhaustion_reports_the_terminal_reason() {
     ConversationFixture fixture;
-    fixture.use_provider({incomplete_response(IncompleteReason::MaxOutputTokens, ""),
-                          incomplete_response(IncompleteReason::MaxOutputTokens, ""),
-                          incomplete_response(IncompleteReason::MaxOutputTokens, "")});
+    fixture.use_provider(
+        {incomplete_response(IncompleteReason::MaxOutputTokens, ""),
+         incomplete_response(IncompleteReason::MaxOutputTokens, ""),
+         incomplete_response(IncompleteReason::MaxOutputTokens, "final fragment")});
     auto loop = fixture.make_loop(ConversationLoopConfig{});
     const auto result = loop.run(fixture.spec_, conversation_context());
     MIRA_CHECK(result.has_value());
@@ -64,6 +65,7 @@ int output_limit_exhaustion_reports_the_terminal_reason() {
     // The structured reason replaces the summary text anchor.
     MIRA_CHECK(result.value().terminal_incomplete_reason == IncompleteReason::MaxOutputTokens);
 
+    MIRA_CHECK(result.value().terminal_partial_text == "final fragment");
     const auto facts = settled_facts(fixture);
     MIRA_CHECK(facts.has_counter);
     MIRA_CHECK(facts.continuations == 2);

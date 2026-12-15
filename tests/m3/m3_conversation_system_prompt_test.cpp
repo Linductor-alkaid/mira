@@ -45,6 +45,30 @@ bool matches_host(const ModelRequest &request, const ConversationLoopConfig &con
                          [](const auto &item) { return item.role == ModelRole::System; }) == 1;
 }
 
+int continuous_reading_with_buffered_progress() {
+    ConversationFixture fixture;
+    fixture.profile_->capabilities.limits.max_context_tokens = 32000;
+    fixture.use_provider(std::vector<ModelResponse>(24, text_response("notes")));
+    ConversationLoopConfig config;
+    config.limit_mode = ConversationLimitMode::Continuous;
+    config.max_output_tokens_per_turn = 512;
+    auto loop = fixture.make_loop(config);
+    MIRA_CHECK(loop.enqueue_user_message(std::string(200000, 'x')));
+    auto result = loop.run(fixture.spec_, conversation_context());
+    MIRA_CHECK(result && result.value().outcome == ConversationOutcome::Answered);
+    const auto &requests = fixture.provider_->requests();
+    MIRA_CHECK(requests.size() > 2 && is_builtin_conversation_request(requests.back()));
+    for (const auto &request : requests) {
+        MIRA_CHECK(request.budget.scope == ModelBudgetScope::Request);
+        MIRA_CHECK(request.budget.max_requests == 1);
+        if (&request != &requests.back()) {
+            MIRA_CHECK(!is_builtin_conversation_request(request));
+            MIRA_CHECK(request.tools.empty());
+        }
+    }
+    return 0;
+}
+
 int recognizes_builtin_conversation_requests() {
     MIRA_CHECK(!is_builtin_conversation_request(ModelRequest{}));
     for (const auto mode : {ConversationLimitMode::Finite, ConversationLimitMode::Continuous}) {
@@ -317,9 +341,10 @@ int main() {
     if (const auto result = recognizes_builtin_conversation_requests(); result != 0)
         return result;
     for (const auto test :
-         {builtin_default_frames_mira_as_independent, host_prompt_with_dynamic_tools,
-          discovery_can_expose_a_new_tool_next_turn, invalid_config_rejected_before_callbacks,
-          recovery_retry_and_cancellation, host_prompt_does_not_grant_unselected_tools}) {
+         {continuous_reading_with_buffered_progress, builtin_default_frames_mira_as_independent,
+          host_prompt_with_dynamic_tools, discovery_can_expose_a_new_tool_next_turn,
+          invalid_config_rejected_before_callbacks, recovery_retry_and_cancellation,
+          host_prompt_does_not_grant_unselected_tools}) {
         if (const auto code = test(); code != 0) {
             return code;
         }

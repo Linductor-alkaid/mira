@@ -569,6 +569,7 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
     std::uint64_t tool_executions = 0;
     std::size_t protected_items = 0;
     std::uint32_t output_continuations = 0;
+    std::string previous_call_error;
     std::uint32_t recovery_streak = 0;
     const auto can_recover = [&] {
         return continuous ? recovery_streak < config_.max_recoveries
@@ -715,7 +716,10 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
             auto notes = conversation_reading::read(
                 gateway_, spec, request.value(), model_context, user_instructions.front().text,
                 [&](JsonValue page) {
-                    return emit(spec, "ConversationInputRead", std::move(page), EventClass::State);
+                    // Page progress is diagnostic, never a delivery or action receipt.
+                    return loop_support::emit_loop_event(events_, runtime_, session_, spec,
+                                                         "ConversationInputRead", std::move(page),
+                                                         EventClass::State, Durability::Buffered);
                 });
             if (!notes) {
                 result.outcome = notes.error().code == ErrorCode::Cancelled
@@ -738,14 +742,19 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
             }
             if (loop_support::recoverable_model_failure(call.error()) && can_recover()) {
                 record_recovery();
-                record.note = "model failure; recovering: " + call.error().safe_message;
+                previous_call_error = call.error().safe_message;
+                record.note = "model failure; recovering: " + previous_call_error;
                 retain_turn(std::move(record));
                 continue;
             }
             result.outcome = ConversationOutcome::Failed;
             result.safe_summary = "model call failed: " + call.error().safe_message;
+            // A circuit opening on retry must not hide the transport failure.
+            if (!previous_call_error.empty() && previous_call_error != call.error().safe_message)
+                result.safe_summary += " (previous attempt: " + previous_call_error + ")";
             break;
         }
+        previous_call_error.clear();
         auto outcome = std::move(call).value();
 
         result.last_usage = outcome.response.usage;
@@ -883,6 +892,8 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
             // recovery-exhaustion settle below reports a different cause and
             // stays empty.
             result.terminal_incomplete_reason = IncompleteReason::MaxOutputTokens;
+            if (!carries_tool_calls(outcome.response))
+                result.terminal_partial_text = partial_text;
             retain_turn(std::move(record));
             break;
         }

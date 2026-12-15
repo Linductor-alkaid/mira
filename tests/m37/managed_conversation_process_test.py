@@ -13,6 +13,9 @@ from wsgiref.simple_server import make_server
 
 
 def main(binary):
+    with tempfile.TemporaryDirectory() as state:
+        old = subprocess.run([binary, state, "--managed-text"], input=b"", capture_output=True)
+        assert old.returncode == 2 and b"--message-ids" in old.stderr
     requests = []
 
     def model(environ, start_response):
