@@ -24,6 +24,10 @@ inline constexpr std::size_t kMaxThinkingBytes = 4ULL * 1024ULL * 1024ULL;
 [[nodiscard]] bool carries_refusal(const std::vector<ModelOutputItem> &output);
 
 // Encode-stage gates and artifact rendering shared by the OpenAI mappers.
+enum class OpenAIWire { Chat, Responses };
+[[nodiscard]] Result<void> append_output_and_tools(JsonValue::Object &root,
+                                                   const ModelRequest &request,
+                                                   const ModelProfile &profile, OpenAIWire wire);
 [[nodiscard]] Result<void> gate_generation_options(const ModelProfile &profile,
                                                    const ModelGenerationOptions &generation);
 [[nodiscard]] Result<void> require_image_media_type(const ArtifactRef &reference);

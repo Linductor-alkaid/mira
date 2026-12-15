@@ -266,7 +266,7 @@ std::string ModelProfile::request_path() const {
 
 std::string ModelProfile::endpoint_url() const { return endpoint_origin + request_path(); }
 
-std::string ModelProfile::endpoint_host() const {
+std::string model_detail::endpoint_host(const std::string &endpoint_origin) {
     const auto scheme = endpoint_origin.find("://");
     if (scheme == std::string::npos) {
         return {};
@@ -281,6 +281,10 @@ std::string ModelProfile::endpoint_host() const {
     const auto end = endpoint_origin.find_first_of(":/", begin);
     return endpoint_origin.substr(begin,
                                   end == std::string::npos ? std::string::npos : end - begin);
+}
+
+std::string ModelProfile::endpoint_host() const {
+    return model_detail::endpoint_host(endpoint_origin);
 }
 
 JsonValue ModelProfile::manifest_to_json() const {

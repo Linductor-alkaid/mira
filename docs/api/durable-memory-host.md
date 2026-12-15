@@ -76,7 +76,7 @@ Gateway 的上下文供给。工具对话可用 `is_builtin_conversation_request
 ### 运行命令行记忆宿主
 
 `mira_memory_chat` 可使用 OpenAI-compatible Chat Completions 模型验证上述对话链路。
-普通文本与 `--managed-text` 共用受管文本收发入口，详见[受管文本收发](managed-conversation.md#运行-cli-参考宿主)。
+普通文本与带消息 ID 的输入共用受管文本收发和主动履约入口，详见[受管文本收发](managed-conversation.md#运行-cli-参考宿主)。
 使用 `MIRA_WITH_MBEDTLS=ON` 构建该目标，为一个本地用户创建独占目录并配置模型。
 
 ```sh
@@ -88,6 +88,17 @@ MIRA_MEMORY_MODEL='your-model' \
 MIRA_MEMORY_CA_FILE='/etc/ssl/certs/ca-certificates.crt' \
   build/debug/mira_memory_chat "$PWD/memory-chat-data"
 ```
+
+将 `MIRA_MEMORY_CONTEXT_TOKENS` 和 `MIRA_MEMORY_MAX_OUTPUT_TOKENS` 配置为服务实际支持的正整数。
+未配置时沿用 ModelProfile 的 128000 和 16384。示例没有自动探测远端窗口或精确分词器，
+默认按每字节一个 token 保守估算。每次请求按实际申请的输出量预留，并计入工具和提示成本。
+普通输入和 `--message-ids` 共享[受管对话上下文策略](managed-conversation.md#上下文与连续性)。
+单条纯文本超窗时先逐段阅读，再带着笔记、历史和工具回答。笔记可能遗漏细节，完整原文留在事件库中。
+阅读消耗同一任务的时间和请求预算。中断或预算不足时明确失败。
+
+`agent-id` 保存当前目录的稳定投递身份，`principal` 标识当前交谈对象及宿主。新目录独立生成两者。
+旧目录升级时应先以原主体打开一次，首次迁移沿用原用户 UUID 以识别已投递消息。备份和恢复时
+保留这两个文件。`agent-persona.json` 仍提供独立的人格配置。更换交谈对象不会重写 `agent-id`。
 
 `MIRA_MEMORY_API_PREFIX` 默认为 `/v1`。回环兼容服务可用 `http://127.0.0.1:<port>` 和
 占位 key `local`。只有一个进程应使用同一数据目录。目录保存身份、当前会话、事件、工件、
@@ -558,8 +569,9 @@ auto participants = directory->resolve_message_participants(environment, message
 入站适配器可在完成 `index_message` 后调用 `infer_social_message_mentions`。
 `kSocialMessageTextEvent` 标识正文为纯文本的事件。传入本次消息的 `OperationContext`
 和授权环境后，入口先从当前正文匹配环境内的已知别名。传入 `nullptr` 可直接只查正文。
-配置获准的模型时，模型可结合前六个事件位置中已索引的同会话消息补充引用。每条正文
-最多 4096 字节，推断复用同一取消请求和截止时间。
+配置获准的模型时，模型可结合前六个事件位置中已索引的同会话消息补充引用。独立的 `kSocialMessageTextEvent`
+适配器限制每条正文最多 4096 字节。受管对话用 `UserMessageInjected` 回查原始发言，工具可用性
+不受此限制。推断复用同一取消请求和截止时间。
 
 ```cpp
 auto inferred = executor.submit_auto([&] {
@@ -613,7 +625,7 @@ auto matching = memory.query(query);
 宿主可用 `extract_social_preference` 从当轮正文取得交流语言或回答风格的原文值。选择保留后，
 受信宿主以 `record_self_reported_message_attributes` 提交带精确原文摘录的发言者自述。
 自然表达由 Mira 自行选择字段及引文。`ground_social_preference` 只接受 `preferred_language`
-和 `preferred_reply_style`，要求引文来自当前正文，且非空白、至多 256 字节，正文至多 4096 字节。
+和 `preferred_reply_style`，要求引文来自当前正文，且非空白、至多 256 字节。受管轮次在持久的完整正文中核对引文。
 宿主在成功结算后用 `record_inferred_message_attributes` 提交选中的引文，保留 `Inferred` 和
 `Unverified` 标记。身份绑定来自宿主的受信入口。
 对话宿主可通过同一环境和账号的 `recall_account_attribute` 读取字段并提供可选社交上下文。

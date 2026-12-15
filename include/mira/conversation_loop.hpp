@@ -301,7 +301,7 @@ class ConversationLoop final {
     // AgentLoop::enqueue_user_message: the queue is bounded, the overflow
     // rejects the enqueue with ResourceExhausted, and the messages are
     // drained at turn boundaries and stay in context for the rest of the
-    // run. Text is stored and replayed into model requests verbatim: hosts
+    // run. The original is recorded even for segmented reading. Hosts
     // must apply their own redaction policy before enqueueing.
     [[nodiscard]] Result<void> enqueue_user_message(std::string message);
 

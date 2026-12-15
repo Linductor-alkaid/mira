@@ -218,13 +218,17 @@ InteractionCoordinator::lookup_task_admission(const PrincipalContext &principal,
                                               const OperationContext &context) const {
     if (const auto ready = check_admission_context(context); !ready)
         return ready.error();
-    const std::unique_lock lock(impl_->submit_mutex, std::try_to_lock);
-    if (!lock.owns_lock())
-        return admission_busy();
-    if (const auto access = impl_->check_task_admission_access(principal, operation); !access)
-        return access.error();
-    return read_admission(*impl_->events, principal, operation,
-                          admission_location(principal, operation), context);
+    // Reconciliation reads only the durable ledger. As with the recorder factory,
+    // snapshot its binding independently of concurrent input and release before I/O.
+    std::shared_ptr<IEventStore> events;
+    {
+        const std::lock_guard lock(impl_->event_binding_mutex);
+        if (const auto access = impl_->check_task_admission_access(principal, operation); !access)
+            return access.error();
+        events = impl_->events;
+    }
+    return read_admission(*events, principal, operation, admission_location(principal, operation),
+                          context);
 }
 
 Result<TaskAdmissionRecorder>

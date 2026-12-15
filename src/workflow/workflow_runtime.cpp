@@ -1485,11 +1485,6 @@ void WorkflowRuntime::emit_publish_rejected(const WorkflowId &workflow_id,
     append_event(TaskId{}, to_event_payload(event));
 }
 
-JsonValue WorkflowRuntime::predicate_context_copy(const RunRecord &run) const {
-    std::lock_guard lock(mutex_);
-    return run.predicate_context;
-}
-
 // One withdrawal poll: publish withdrawal and re-arm, or stop the chain.
 // Re-arming happens under the monitor mutex so the drive's exit guard can
 // take the chain (stopping + move out) atomically against the reschedule.

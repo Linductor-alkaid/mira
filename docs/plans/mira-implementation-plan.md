@@ -1616,6 +1616,7 @@ M4–M7 的范围、稳定工作项、Executor 路由、测试矩阵、风险、
 | [DEC-048](../decisions/DEC-048-kairo-0.6.0-migration.md) | 随附并发库升级 kairo v0.6.0（上游 Executor 更名 + 兼容层清理窗口；submodule `third_party/kairo`、全树 `kairo::`/`<kairo/...>` 迁移、6 处 API 适配；吸收 0.5.2/0.5.3 评审修复；Scheduling Runtime 暂不接入；EXE-20260922-001 不随升级关闭） | Accepted | [维护轮 2026-10（kairo 迁移）](maintenance-2026-10-kairo-migration.md) |
 | [DEC-288](../decisions/DEC-288-task-execution-strategy.md) | 对外会话调度任务，任务会话按步骤选择执行方式 | Accepted | M37-08/09/11 |
 | [DEC-289](../decisions/DEC-289-incremental-workflow-learning.md) | 从每次尝试增量学习 Workflow | Accepted | M38 |
+| [DEC-290](../decisions/DEC-290-unified-agent-host.md) | 个体自主装配、统一对话与长期连续性 | Accepted | M37-02/04/08/10/11/12 |
 
 “Accepted”表示架构方向已生效，不表示对应实现工作项已经完成。具体实现仍由里程碑复选框和
 验证记录证明。DEC-006 与 DEC-009 的架构方向保留；其落地里程碑（M5、M7）分别被 DEC-011

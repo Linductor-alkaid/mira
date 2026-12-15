@@ -4,7 +4,7 @@
 > 负责人：Mira Maintainers；生产接线及通道验收由各宿主集成者共同负责
 > 所属计划：[Mira 实施总计划](mira-implementation-plan.md)
 > 依据：[DEC-196](../decisions/DEC-196-agent-owned-decisions-and-social-participation.md)、[DEC-195](../decisions/DEC-195-autonomous-memory-and-data-erasure.md)、[DEC-202](../decisions/DEC-202-outward-and-task-conversations.md)、
-> [DEC-288](../decisions/DEC-288-task-execution-strategy.md)
+> [DEC-288](../decisions/DEC-288-task-execution-strategy.md)、[DEC-290](../decisions/DEC-290-unified-agent-host.md)
 > 更新日期：2026-12-14
 > 发布边界：先交付可重复的隔离实验和宿主参考接线，再逐项验收生产通道
 
@@ -61,11 +61,17 @@ Mira 是实验中的行动主体。外部参与者提供消息、约定、环境
       WorkflowRuntime 记录，验收依赖推进、核验完成、重规划与恢复，并让 Mira 查询当前版本及证据。
 - [ ] `M37-10` 实现对外会话逐轮上下文选择及遗忘。联合近期相关交谈、任务状态、六类记忆和当前授权，
       按模型总窗口 20%～50% 的常见目标控制输入占用。验收主题切换、回到旧主题、撤权、供给器续接与超额诊断。
+      M37-12 已覆盖首轮长文和历史回读。跨模型连续多轮的召回质量及撤权后排除仍需验收。
 - [ ] `M37-11` 按 [DEC-288](../decisions/DEC-288-task-execution-strategy.md) 接通任务步骤的执行选择。
       依赖 M37-08/09 的接纳回执与版本化进度。按[会话验收矩阵](../design/outward-and-task-conversations.md#5-实现验收)
       验证完整匹配、局部复用、环境探索和工具调用。执行中可对话，切换时保持逻辑任务与原 Run
       的关联。覆盖策略拒绝、超时、重启对账、接管及迟到结果。向 [M38](m38-incremental-workflow-learning.md)
       提供有来源的尝试记录，选路本身不依赖学习系统先交付。
+
+- [x] `M37-12` 按 [DEC-290](../decisions/DEC-290-unified-agent-host.md) 统一终端基础能力、
+      宿主装配及资源回收。验收默认输入主动派发、长消息工具一致性、模型窗口准入、
+      首轮分段阅读、离线管理、两种模型协议的工具与格式映射复用和无调用内部代码清理。
+      跨主体连续性另由 M37-02/08 验收。
 
 ## 4. 风险、依赖与验证记录
 
@@ -103,7 +109,7 @@ ctest --test-dir build/asan -j 4 --output-on-failure \
 
 2026-12-11，Linux Debug。按 [DEC-282](../decisions/DEC-282-managed-text-message-delivery.md) 将
 收件去重、普通文本任务准入、模型执行、轮次结算、外发和回执贯通。命令行适配器使用
-[`--managed-text`](../api/managed-conversation.md#运行-cli-参考宿主)。
+[`--message-ids`](../api/managed-conversation.md#运行-cli-参考宿主)。
 
 - `ctest --test-dir build/debug --output-on-failure -R '^mira_managed_conversation(_process)?_test$'`
   两项通过。行为测试验证渠道和主体隔离、地址绑定、收件／发送事件写入失败、发送结果不确定、
@@ -172,7 +178,7 @@ ctest --test-dir build/debug -j 8 --output-on-failure \
 ### M37-08 受管轮次接管历史、社交与承诺记录
 
 2026-12-14，Linux Debug。按 [DEC-286](../decisions/DEC-286-managed-dialog-turn.md)，默认 CLI 和
-`--managed-text` 共用同一受管轮次，Mira 内部推进会话索引、装配社交工具并核验新承诺。进程用例使用
+`--message-ids` 共用同一受管轮次，Mira 内部推进会话索引、装配社交工具并核验新承诺。进程用例使用
 真实 SQLite 和回环模型。覆盖重启召回、社交出处与遗忘、单次与周期履约、文件核验，以及同一受管实例
 录入承诺后无后续输入仍能一次外发。重投同一入站 ID 只产生一次承诺记录。
 
@@ -185,7 +191,7 @@ Mira Maintainers 在测试模型与独立授权的外部渠道就绪后补跑联
 ### M37-08 持久文本会话默认装配
 
 2026-12-14，Linux Debug。按 [DEC-287](../decisions/DEC-287-managed-conversation-open.md)，普通 CLI、
-`--managed-text` 和 `--serve-commitments` 使用 `ManagedConversation::open`。Mira 负责默认服务的
+`--message-ids` 和 `--serve-commitments` 使用 `ManagedConversation::open`。Mira 负责默认服务的
 装配与关闭。宿主保有认证路由、会话身份、模型连接与外部 Executor 的所有权。
 
 受管入口测试覆盖外部 Executor 未启动、两个 Gateway 误用同一 Provider、部分存储启动失败后重开、
@@ -208,3 +214,65 @@ ctest --test-dir build/debug -j 6 --output-on-failure \
 2026-12-14，确认任务接纳、步骤选路和切换时的动作租约边界。文档和静态检查通过，命令及结果见
 [M38 验证记录](m38-incremental-workflow-learning.md#验证记录)。M37-11 尚未实现。Mira Maintainers
 在 M37-08/09 接纳与进度契约就绪、步骤调度接通后执行[会话验收矩阵](../design/outward-and-task-conversations.md#5-实现验收)。
+
+### M37-12 统一对话能力与模型窗口
+
+2026-12-14，基于 `fd4a632` 的 `feat/unified-agent-host` 工作树。Linux x86_64 Debug，GCC 13.3.0，
+kairo v0.7.4，mbedTLS 3.6.7，OpenSSL 开启，PNG 关闭。终端使用模拟器、临时目录、真实 SQLite 和
+回环 HTTP 模型夹具。按 [DEC-290](../decisions/DEC-290-unified-agent-host.md) 调整后核对以下行为。
+
+- 普通输入和显式 ID 输入均可在无后续入站时履约。验证重复消息、旧身份迁移、重启补派、周期任务、
+  外发回执、私有偏好隔离与跨主体稳定 Agent ID。读接纳台账时先在绑定锁内取得事件库引用，
+  避免到期查询与入站互斥造成虚假繁忙。文件检查、离线擦除和对话共用持久服务的初始化和关闭。
+- 4096、4097、65537 和 134000 字节的普通文本在 256000 窗口均提供相同的八个工具，重开目录可见原文。
+  切换至 32000 窗口和 512 输出上限后，历史保留带标记的首尾。路由只比较单次生成和模型上限。
+- 长文回归曾复现最终请求遗漏前轮指示、累计请求上限不足。修正候选预算和阅读额度后，
+  300009 字节中文在 32000 窗口下分成超过 15 页，拼接请求逐字节匹配原文。阅读页不带工具，
+  最终请求带前轮指示和原有工具。重启切换至 512000 窗口可取回完整原文。第二页截断时无答复。
+- 三种模型配置复用端点主机名解析。Chat Completions 与 Responses 的工具声明、选择和格式校验共用，
+  相同输入逐项核对各自的嵌套格式与未暴露工具拒绝。移除无调用的内部 `last_insert_rowid` 包装与
+  `WorkflowRuntime::predicate_context_copy`。保留供 SDK、回放和恢复使用的独立接口。
+
+```bash
+cmake --build build/debug -j 7
+ctest --test-dir build/debug -j 6 --output-on-failure
+cmake --build build/debug --target format-check
+python3 tools/check_architecture.py .
+python3 tools/check_platform_boundary.py
+python3 tools/check_docs.py .
+git diff --check
+```
+
+中间一次全量测试与重新链接 CLI 同时发生，进程测试启动时遇到 `PermissionError`。顺序完成构建和
+测试后，最终全量 234/234 通过。格式检查 519 个文件通过。架构检查沿用 16 条存量基线，无新增违规。
+平台边界、文档与 diff 检查通过。
+
+真实模型对长文细节的保留率、并发多路由联验和其他平台运行未验证。回环夹具只检查请求和交付行为。
+Mira Maintainers 在测试模型、独立授权的外部渠道与目标平台可用后补跑对应测试，持续状态、并发收件和
+跨轮召回质量按 M37-02/08/10 跟踪。
+
+#### Mirage 宿主隔离验证（2026-12-15）
+
+按 [DEC-290](../decisions/DEC-290-unified-agent-host.md) 在 Linux x86_64、GCC 13.3、Release 下对照
+Mirage `f83a647` 工作树快照。使用独立配置、状态目录和 Unix socket，通过 `session.chat` 访问真实
+`mirage-service`，回环 HTTP 模型按脚本返回结果。仅快照关闭依赖拉取与锁检查，关闭原生前端、
+预览及视觉模型。选跑 `runtime_service_test`、工作流恢复（host/service）、IPC（协议及 golden）、
+持久化、对话预算和桌面上下文共 8 项，另含 2 项测试环境准备与清理。
+
+- 原依赖 `a70f10a` 的 `runtime_service_test` 连续 3 次通过。换入本工作树后 7/8 项业务测试通过，
+  `scenario_mira_dialog_memory` 首跑及 3 次复跑均失败。改造前的 Mira `fd4a632` 同样失败。
+  同会话发送带标记文本，切至 Agent 和重启后再次请求 Agent 时，模型请求均缺少标记，切回普通聊天可见。
+- Mirage `DialogRecallScope` 按首项来源精确匹配。`complete_harness_turn` 传入 `system.v1`，当前
+  Mira 使用 `system.continuous.v2`。只在副本改正该值后，切换和重启均可召回，选跑 10/10 通过。
+  此对照仅定位原因。宿主应避免依赖内部提示模板版本。
+- 原样宿主两条入口均可发送 16384 字节，16385 字节即被拒绝，模型调用为零。服务与持久化有独立的
+  16 KiB 限制。单独在测试副本将两处预算放宽到 1 MiB，接入 `ManagedConversation::open`。
+  两种入口各测 4096、4097、16384、16385、65537、134000 字节，模型收到完整原文和相同的八个工具。
+- 夹具配置 32000 上下文和 512 输出额度。300009 字节中文分 19 页，拼接与原文一致，最终请求带前轮
+  指示和工具。重启切换 512000 窗口可读完整原文。第二页模拟截断时明确失败，无部分答复。
+  合成主体 A/B/A 在新会话中的偏好召回依次为有、无、有。停服后重启，无新入站也能向测试文件履约，
+  再次重启未观察到重复交付。独立目录重放四组 IPC 脚本，结果一致。
+
+上述宿主调整仅存在于隔离夹具。Mirage 的正式接入、超出 IPC 帧的输入、真实模型语义、桌面工具、
+界面推送和并发多用户鉴权未验收。Mira 与 Mirage Maintainers 在正式接通统一入口、分段传输、
+独立授权渠道及测试模型后补跑。原宿主工作树及依赖锁保持不变。

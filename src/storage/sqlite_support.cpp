@@ -265,10 +265,6 @@ Result<void> exec_sql(sqlite3 *database, const char *sql) {
     return Result<void>{};
 }
 
-Result<std::int64_t> last_insert_rowid(sqlite3 *database) noexcept {
-    return sqlite3_last_insert_rowid(database);
-}
-
 Result<std::optional<std::string>> meta_read(sqlite3 *database, const std::string &key) {
     Statement statement(database, "SELECT value FROM store_meta WHERE key = ?1");
     if (!statement.valid()) {

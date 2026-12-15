@@ -23,9 +23,7 @@ inline constexpr std::string_view kContinuousConversationSystem =
     "mira.conversation-loop.system.continuous.v2";
 
 inline bool is_conversation_system(std::string_view source) {
-    return source == kConversationSystem || source == kContinuousConversationSystem ||
-           source == "mira.conversation-loop.system.v1" ||
-           source == "mira.conversation-loop.system.continuous.v1";
+    return source == kConversationSystem || source == kContinuousConversationSystem;
 }
 
 inline bool violates_tool_choice(const ToolChoice &choice, const ModelCallOutcome &outcome) {

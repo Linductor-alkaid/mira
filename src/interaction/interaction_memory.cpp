@@ -73,8 +73,7 @@ void InteractionCoordinator::Impl::stage_memory(
     binding.work.session_id = task.session_id;
     binding.work.task_epoch = snapshot.value().epoch;
     binding.work.goal = task.goal;
-    if (input.content.size() <= kMaxMemoryIntentInputBytes)
-        binding.input_source = ingress;
+    binding.input_source = ingress;
     binding.user_constraints = task.constraints;
     binding.environment_epoch = snapshot.value().environment_epoch;
     binding.scopes = {memory_user_scope(input.principal),

@@ -113,7 +113,6 @@ struct ManagedCommitmentBinding final {
     std::shared_ptr<IEnvironment> environment;
     // Independent from the receive gateway so due work can run during a turn.
     ModelGateway &gateway;
-    bool dispatch_due = true;
 };
 
 // Default composition for one authenticated route and one durable session.
@@ -130,7 +129,6 @@ struct ManagedConversationConfig final {
     std::string reporter = "local";
     std::chrono::minutes time_offset{};
     std::optional<AgentPersonaConfiguration> persona = std::nullopt;
-    bool dispatch_due = true;
 };
 
 struct ManagedConversationShutdown final {

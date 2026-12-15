@@ -204,7 +204,7 @@ class InteractionCoordinator::Impl final {
                                                            OperationId) const;
     [[nodiscard]] Result<LedgerEntry> finish_clarification(const LedgerEntry &,
                                                            const LedgerEntry &);
-    static constexpr std::size_t kMaxMemoryIntentInputBytes = 4096;
+    static constexpr std::size_t kMaxMemoryStatementBytes = 4096;
     static constexpr std::size_t kMaxMemoryIntentInputIdBytes = 256;
     static constexpr std::size_t kMaxMemoryIntentHistory = 8;
     struct MemoryCompletion final {

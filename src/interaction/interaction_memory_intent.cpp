@@ -262,9 +262,8 @@ Result<std::optional<Command>> parse_command(std::string_view input) {
     return reported_preference(input);
 }
 
-Result<void> validate_intent_source(ControlIngressId ingress, std::string_view text,
-                                    const OperationContext &operation, std::size_t max_bytes) {
-    if (ingress.is_nil() || text.size() > max_bytes || !operation.deadline)
+Result<void> validate_intent_source(ControlIngressId ingress, const OperationContext &operation) {
+    if (ingress.is_nil() || !operation.deadline)
         return intent_error(ErrorCode::InvalidArgument, "memory intent source is invalid");
     if (operation.cancelled())
         return intent_error(ErrorCode::Cancelled, "memory intent preparation was cancelled");
@@ -296,8 +295,6 @@ std::optional<std::string_view> social_preference_field(std::string_view key) no
 }
 
 std::optional<SocialPreferenceEvidence> extract_social_preference(std::string_view message) {
-    if (message.size() > 4096)
-        return std::nullopt;
     const auto parsed = parse_command(message);
     if (!parsed || !parsed.value())
         return std::nullopt;
@@ -325,8 +322,8 @@ std::optional<SocialPreferenceEvidence> extract_social_preference(std::string_vi
 std::optional<SocialPreferenceEvidence>
 ground_social_preference(std::string_view message, std::string_view field, std::string_view quote) {
     if ((field != "preferred_language" && field != "preferred_reply_style") ||
-        message.size() > 4096 || message.find('\0') != std::string_view::npos ||
-        quote.size() > 256 || quote.find_first_not_of(" \t\r\n") == std::string_view::npos ||
+        message.find('\0') != std::string_view::npos || quote.size() > 256 ||
+        quote.find_first_not_of(" \t\r\n") == std::string_view::npos ||
         message.find(quote) == std::string_view::npos)
         return std::nullopt;
     return SocialPreferenceEvidence{std::string(field), std::string(quote)};
@@ -357,9 +354,7 @@ Result<std::optional<PreparedMemoryIntent>>
 InteractionCoordinator::prepare_memory_intent(const PrincipalContext &principal,
                                               ControlIngressId ingress, std::string_view text,
                                               const OperationContext &operation) const try {
-    if (auto source =
-            validate_intent_source(ingress, text, operation, Impl::kMaxMemoryIntentInputBytes);
-        !source)
+    if (auto source = validate_intent_source(ingress, operation); !source)
         return source.error();
 
     std::shared_ptr<MemoryAgentService> service;
@@ -460,7 +455,7 @@ InteractionCoordinator::prepare_memory_intent(const PrincipalContext &principal,
         if (command.intent == Intent::ReportPreference ||
             command.intent == Intent::ReportPreferenceChange)
             statement = std::string(command.key) + '=' + statement;
-        if (statement.size() > Impl::kMaxMemoryIntentInputBytes)
+        if (statement.size() > Impl::kMaxMemoryStatementBytes)
             return intent_error(ErrorCode::InvalidArgument,
                                 "preference statement exceeds its bound");
         auto prepared = service->prepare_preference_intent(
@@ -535,9 +530,7 @@ InteractionCoordinator::prepare_memory_intent_with_model(const PrincipalContext 
 Result<PreferenceIntentRequest> InteractionCoordinator::prepare_interpreted_preference(
     const PrincipalContext &principal, ControlIngressId ingress, std::string_view text,
     const InterpretedPreference &interpretation, const OperationContext &operation) const try {
-    if (auto source =
-            validate_intent_source(ingress, text, operation, Impl::kMaxMemoryIntentInputBytes);
-        !source)
+    if (auto source = validate_intent_source(ingress, operation); !source)
         return source.error();
     std::shared_ptr<MemoryAgentService> service;
     const auto content = digest_string(text);
@@ -572,7 +565,7 @@ Result<PreferenceIntentRequest> InteractionCoordinator::prepare_interpreted_pref
     if (!value)
         return value.error();
     statement.append(value.value());
-    if (statement.size() > Impl::kMaxMemoryIntentInputBytes)
+    if (statement.size() > Impl::kMaxMemoryStatementBytes)
         return intent_error(ErrorCode::InvalidArgument, "preference statement exceeds its bound");
     std::string_view previous;
     if (interpretation.previous_value) {

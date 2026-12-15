@@ -139,7 +139,6 @@ class Transaction final {
 };
 
 [[nodiscard]] Result<void> exec_sql(sqlite3 *database, const char *sql);
-[[nodiscard]] Result<std::int64_t> last_insert_rowid(sqlite3 *database) noexcept;
 
 // store_meta helpers: one row per key, values are plain text.
 [[nodiscard]] Result<std::optional<std::string>> meta_read(sqlite3 *database,

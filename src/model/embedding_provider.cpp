@@ -8,6 +8,7 @@
 #include <cmath>
 #include <utility>
 
+#include "model_profile_internal.hpp"
 #include "retrieval_http.hpp"
 
 namespace mira {
@@ -137,20 +138,7 @@ Result<void> EmbeddingProfile::validate() const {
 }
 
 std::string EmbeddingProfile::endpoint_host() const {
-    const auto scheme = endpoint_origin.find("://");
-    if (scheme == std::string::npos) {
-        return {};
-    }
-    const auto begin = scheme + 3;
-    if (begin < endpoint_origin.size() && endpoint_origin[begin] == '[') {
-        const auto bracket = endpoint_origin.find(']', begin + 1);
-        return bracket == std::string::npos
-                   ? std::string{}
-                   : endpoint_origin.substr(begin + 1, bracket - begin - 1);
-    }
-    const auto end = endpoint_origin.find_first_of(":/", begin);
-    return endpoint_origin.substr(begin,
-                                  end == std::string::npos ? std::string::npos : end - begin);
+    return model_detail::endpoint_host(endpoint_origin);
 }
 
 std::string EmbeddingProfile::canonical_descriptor() const {

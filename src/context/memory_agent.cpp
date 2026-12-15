@@ -53,7 +53,7 @@ Result<void> MemoryAgentService::State::validate() const {
         config.max_jobs == 0 || config.max_jobs > 256 || config.max_records == 0 ||
         config.max_records > 64 || config.max_events == 0 || config.max_events > 1024 ||
         config.max_history_items == 0 || config.max_history_items > 254 ||
-        config.max_source_bytes == 0 || config.max_source_bytes > 1024 * 1024 ||
+        config.max_source_bytes == 0 || config.max_source_bytes > EventSliceQuery::max_byte_limit ||
         config.max_result_bytes == 0 || config.max_result_bytes > 64 * 1024 ||
         config.timeout.count() <= 0 || config.timeout > std::chrono::minutes(10) ||
         config.cache_ttl.count() <= 0 || config.cache_ttl > std::chrono::minutes(10) ||

@@ -224,8 +224,7 @@ void owned_conversation() {
                 profile, std::vector{text_response("fixture reply")});
             inbound_model = model;
             return model;
-        },
-        .dispatch_due = false};
+        }};
     ConversationChannel channel{
         [](const ConversationRoute &) { return true; },
         [&](const ConversationRoute &, const ConversationReply &, const OperationContext &) {
@@ -239,7 +238,6 @@ void owned_conversation() {
 
     auto shared_model = config.create_model();
     auto dispatch = config;
-    dispatch.dispatch_due = true;
     dispatch.create_model = [&] { return shared_model; };
     const auto shared = ManagedConversation::open(dispatch, channel);
     check(!shared && shared.error().code == ErrorCode::InvalidArgument,
