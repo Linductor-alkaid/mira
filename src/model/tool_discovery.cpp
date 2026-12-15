@@ -83,16 +83,24 @@ Result<void> ToolDiscovery::select(ModelRequest &request, const ProfileLimits &l
             active.push_back(spec);
         return true;
     });
-    if (request.tools.size() + 3 > count)
+    if (count < 3)
         return discovery::failure(ErrorCode::ResourceExhausted,
                                   "profile lacks tool discovery slots");
     if (!controls_.size()) {
-        for (bool load : {false, true}) {
-            auto spec = discovery::control(load, count - request.tools.size() - 2);
-            if (std::ranges::find(request.tools, spec.wire_name, &ExposedToolSpec::wire_name) !=
-                request.tools.end())
+        for (const auto &spec : request.tools) {
+            if (spec.wire_name == "discover_tools" || spec.wire_name == "load_tools")
                 return discovery::failure(ErrorCode::AlreadyExists,
                                           "discovery control name collision");
+        }
+        // A small model may have fewer slots than the managed builtins alone.
+        // Keep the same dispatch identities and make those tools loadable too.
+        if (request.tools.size() + 3 > count) {
+            for (const auto &spec : request.tools)
+                members_.insert(spec.tool_id);
+            request.tools.clear();
+        }
+        for (bool load : {false, true}) {
+            auto spec = discovery::control(load, count - request.tools.size() - 2);
             auto added = controls_.register_tool(std::move(spec),
                                                  [this, load](const auto &args, const auto &ctx) {
                                                      return invoke(load, args, ctx);

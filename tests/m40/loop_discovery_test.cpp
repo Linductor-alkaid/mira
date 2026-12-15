@@ -19,6 +19,35 @@ bool has(const ModelRequest &request, std::string name) {
     return std::ranges::find(request.tools, name, &ExposedToolSpec::wire_name) !=
            request.tools.end();
 }
+int compact_profile() {
+    ConversationFixture f;
+    f.profile_->capabilities.limits.max_tools_per_request = 3;
+    auto probe = std::make_shared<SubagentProbe>();
+    probe->resolve_tool_names = true;
+    probe->script = {call("load_tools", R"({"names":["wait"]})", "a"),
+                     call("wait", R"({"duration_ms":0})", "b"), text_response("first"),
+                     text_response("second")};
+    f.gateway_->register_provider(std::make_shared<SubagentProbeProvider>(*f.profile_, probe));
+    auto module =
+        native_module([](const auto &, const auto &) -> Result<JsonValue> { return Error{}; });
+    expand_module(module, 4);
+    auto catalog = ToolCatalog::create(native_trust(), {module}).value();
+    auto view = catalog->view({}, [](auto, auto &, auto *) { return true; }).value();
+    auto wait = make_wait_tool();
+    MIRA_CHECK(view->register_tool(wait.spec, wait.handler));
+    auto loop = f.make_loop({});
+    loop.set_tool_registry(view);
+    MIRA_CHECK(loop.run(f.spec_, conversation_context()).value().answer == "first");
+    f.spec_.task_id = TaskId::generate();
+    f.admission_->activate(f.spec_.task_id, f.spec_.task_epoch);
+    MIRA_CHECK(loop.run(f.spec_, conversation_context()).value().answer == "second");
+    const auto requests = probe->recorded();
+    MIRA_CHECK(requests.size() == 4 && requests[0].tools.size() == 2);
+    MIRA_CHECK(has(requests[1], "wait") && requests[1].tools.back().tool_id == wait.spec.tool_id);
+    MIRA_CHECK(!has(requests[3], "wait") && requests[3].tools.size() == 2);
+    return 0;
+}
+
 int exercise(bool device) {
     ConversationFixture f;
     auto probe = std::make_shared<SubagentProbe>();
@@ -87,6 +116,7 @@ int exercise(bool device) {
 }
 } // namespace
 int main() {
+    MIRA_CHECK(compact_profile() == 0);
     MIRA_CHECK(exercise(false) == 0);
     return exercise(true);
 }

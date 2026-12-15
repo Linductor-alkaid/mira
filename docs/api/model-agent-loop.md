@@ -969,9 +969,9 @@ config.tools = mira::ManagedToolBinding{catalog.value(), authorize_tool};
 
 将 `catalog->view(environment, grant)` 返回的视图交给 `ConversationLoop` 或 `AgentLoop` 的 `set_tool_registry`，
 也可以通过 `ManagedConversationConfig.tools` 绑定。默认使用当前模型档案的工具数和上下文估算，预留当轮输出。
-能容纳时直接发送全部可见规格。超出时保留内建工具，加入 `discover_tools` 和 `load_tools`。
+能容纳时直接发送全部可见规格。超出时优先保留内建工具，加入 `discover_tools` 和 `load_tools`。
 前者可用 `query` 对名称和描述做子串匹配，分页按返回的 `next_offset` 继续。后者接受 `{"names":["read_status"]}`，
-替换下一轮的外部工具集合，空数组卸载。模型至少要能在内建工具之外容纳两个控制工具和一项外部工具。
+替换下一轮的外部工具集合，空数组卸载。模型至少要能容纳两个控制工具和一项加载工具。槽位紧张时内建工具也通过同一目录按需加载。
 显式 `set_tool_selector` 全权选择本轮工具，选择失败时禁止回退。示例见[两种 Loop 的集成测试](../../tests/m40/loop_discovery_test.cpp)。
 
 子任务在 `SubagentToolAccess::Discover` 下可由 `create_resources` 为当前子任务创建独立的 `catalog->view`，
