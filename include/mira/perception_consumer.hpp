@@ -138,8 +138,8 @@ template <class Adapter> class TaskAttention {
             !std::isfinite(event.height) || event.width <= 0 || event.height <= 0)
             return true;
         const auto overlaps = [&](const Region &r) {
-            return event.x < std::int64_t(r.x) + r.width &&
-                   event.y < std::int64_t(r.y) + r.height && event.x + event.width > r.x &&
+            return event.x < static_cast<double>(r.x) + r.width &&
+                   event.y < static_cast<double>(r.y) + r.height && event.x + event.width > r.x &&
                    event.y + event.height > r.y;
         };
         bool deferred = false;

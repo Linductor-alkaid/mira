@@ -78,6 +78,24 @@ int main() {
     MIRA_CHECK(a.attention.poll(source, left, 1) != nullptr);
     MIRA_CHECK(a.acknowledge(source, 2, 1, 1, 0) == Receipt::invalid_cursor);
     MIRA_CHECK(a.attention.objects({Target{}}, source));
+    Target secondary;
+    secondary.object.object_id = 2;
+    secondary.wake = false;
+    Row second;
+    second.object.id = 2;
+    second.object.bounds.x = 20;
+    source.scene->updated.push_back(second);
+    MIRA_CHECK(a.attention.objects({Target{}, secondary}, source));
+    Event movement;
+    movement.kind = "position_or_appearance_changed";
+    movement.entity = 2;
+    movement.x = 10;
+    movement.y = 9.5;
+    MIRA_CHECK(!a.attention.wakes(movement)); // Touches the right edge only.
+    movement.x = 9.5;
+    MIRA_CHECK(a.attention.wakes(movement));
+    movement.y = 10;
+    MIRA_CHECK(!a.attention.wakes(movement));
     ++source.gaps;
     MIRA_CHECK(a.acknowledge(source, 2, 2, 1, 0) == Receipt::source_gap);
     MIRA_CHECK(a.acknowledge(source, 2, 2, 1, 1) == Receipt::accepted);
