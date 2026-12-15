@@ -1619,6 +1619,7 @@ M4–M7 的范围、稳定工作项、Executor 路由、测试矩阵、风险、
 | [DEC-289](../decisions/DEC-289-incremental-workflow-learning.md) | 从每次尝试增量学习 Workflow | Accepted | M38 |
 | [DEC-290](../decisions/DEC-290-unified-agent-host.md) | 个体自主装配、统一对话与长期连续性 | Accepted | M37-02/04/08/10/11/12 |
 | [DEC-291](../decisions/DEC-291-agent-perception.md) | Mira 管理视觉感知和工作记忆，Core 保持解耦 | Accepted | M39 |
+| [DEC-292](../decisions/DEC-292-versioned-delegation.md) | 受管委托按个体状态版本结算 | Accepted | M37-02/03/04/08 |
 
 “Accepted”表示架构方向已生效，不表示对应实现工作项已经完成。具体实现仍由里程碑复选框和
 验证记录证明。DEC-006 与 DEC-009 的架构方向保留；其落地里程碑（M5、M7）分别被 DEC-011
