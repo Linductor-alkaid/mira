@@ -145,6 +145,14 @@ int versioned_decisions() {
     const auto stale = decide();
     MIRA_CHECK(!stale && stale.error().code == ErrorCode::StaleObservation);
     decision.based_on = snapshot();
+    auto replacement = *db.store->read(key).value()->definition;
+    replacement.source_event = EventId::generate();
+    *replacement.due_at += 1h;
+    MIRA_CHECK(db.store->correct(key, 1, replacement));
+    MIRA_CHECK(snapshot().pending == decision.based_on.pending);
+    const auto corrected = decide();
+    MIRA_CHECK(!corrected && corrected.error().code == ErrorCode::StaleObservation);
+    decision.based_on = snapshot();
     MIRA_CHECK(db.store->erase(key));
     const auto changed = decide();
     MIRA_CHECK(!changed && changed.error().code == ErrorCode::StaleObservation);
@@ -158,6 +166,14 @@ int versioned_decisions() {
     const auto recurring = decide();
     MIRA_CHECK(recurring && recurring.value().obligation && db.reopen());
     MIRA_CHECK(snapshot().active_plans == 1 && snapshot().revision == 4 && snapshot().pending == 0);
+    decision.based_on = snapshot();
+    MIRA_CHECK(db.reopen() && snapshot() == decision.based_on && answer());
+    const GoalKey plan{db.owner, *recurring.value().obligation};
+    const auto next = *db.store->read_plan(plan).value()->next_at;
+    MIRA_CHECK(db.store->record_occurrence({plan, 1, next}, next));
+    MIRA_CHECK(snapshot().active_plans == 1 && snapshot().revision == 4);
+    const auto advanced = decide();
+    MIRA_CHECK(!advanced && advanced.error().code == ErrorCode::StaleObservation);
     return 0;
 }
 

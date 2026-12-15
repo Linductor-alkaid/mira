@@ -23,11 +23,16 @@ def main(binary):
         requests.append(json.loads(body))
         reading = not requests[-1].get("tools")
         clipped = reading and b"CLIP_READING" in body
-        latest = requests[-1]["messages"][-1]
+        messages = requests[-1]["messages"]
+        latest = next((item for item in reversed(messages) if item["role"] == "user" and
+                       item["content"].startswith("Request: Answer the user message.\n")), None)
         message = {"role": "assistant", "content": "reading notes" if reading else "fixture answer"}
         finish = "length" if clipped else "stop"
-        if latest["role"] == "user" and "follow up later" in latest["content"]:
+        if (latest and "follow up later" in latest["content"] and
+                not any(item["role"] == "tool" for item in messages)):
             arguments = dict(choice="accept", quote="fixture answer", after_seconds=3600, interval_seconds=0)
+            if any("pending goals=1, active recurring plans=0" in (m.get("content") or "") for m in messages):
+                arguments.update(choice="counter", after_seconds=0)
             message = {"role": "assistant", "content": None, "tool_calls": [{
                 "id": "call-1", "type": "function",
                 "function": {"name": "decide_follow_up", "arguments": json.dumps(arguments)},
@@ -160,6 +165,15 @@ def main(binary):
                 with closing(sqlite3.connect(directory / "goals.db")) as db:
                     assert db.execute("SELECT count(*) FROM goals").fetchone() == (int(not fail),)
                     assert db.execute("SELECT count(*) FROM delegation_decisions").fetchone() == (int(not fail),)
+
+            # The same request with a new input ID now sees the first obligation.
+            # This controlled model counters only when it sees the workload summary.
+            busy = chat(state / "committed", "follow up later", 32000)
+            assert busy.returncode == 0 and "commitment-record counter" in busy.stderr, busy.stderr
+            with closing(sqlite3.connect(state / "committed" / "goals.db")) as db:
+                assert db.execute("SELECT choice, pending FROM delegation_decisions ORDER BY revision").fetchall() == [
+                    (0, 0), (2, 1)]
+                assert db.execute("SELECT count(*) FROM goals").fetchone() == (1,)
 
             expected_tools = requests[0]["tools"]
             assert len(expected_tools) == 7

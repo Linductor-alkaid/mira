@@ -55,6 +55,7 @@ struct DelegationSnapshot final {
     std::uint64_t revision = 0;
     std::uint64_t pending = 0;
     std::uint64_t active_plans = 0;
+    Sha256Digest workload_digest{};
     friend bool operator==(const DelegationSnapshot &, const DelegationSnapshot &) = default;
 };
 

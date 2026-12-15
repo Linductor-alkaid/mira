@@ -117,7 +117,11 @@ inline Result<std::optional<ContextItem>> recall_one_time(SqliteGoalStore &goals
     return std::optional{std::move(item)};
 }
 
-inline Result<std::vector<ContextItem>> recall(SqliteGoalStore &goals, GoalOwner owner) {
+inline Result<std::vector<ContextItem>> recall(SqliteGoalStore &goals,
+                                               const DelegationSnapshot &snapshot) {
+    if (snapshot.pending == 0 && snapshot.active_plans == 0)
+        return std::vector<ContextItem>{};
+    const auto owner = snapshot.owner;
     auto one_time = recall_one_time(goals, owner);
     if (!one_time)
         return one_time.error();
@@ -125,6 +129,16 @@ inline Result<std::vector<ContextItem>> recall(SqliteGoalStore &goals, GoalOwner
     if (!active)
         return active.error();
     std::vector<ContextItem> items;
+    ContextItem load;
+    load.id = ContextItemId::generate();
+    load.kind = ContextItemKind::RetrievedMemory;
+    load.authority = ContextAuthority::RetrievedMemory;
+    load.priority = ContextPriority::High;
+    load.content.emplace_back(
+        TextPart{"Current workload for this requester (details may be partial): pending goals=" +
+                 std::to_string(snapshot.pending) +
+                 ", active recurring plans=" + std::to_string(snapshot.active_plans) + "."});
+    items.push_back(std::move(load));
     if (one_time.value())
         items.push_back(std::move(*one_time.value()));
     if (active.value().records.empty())

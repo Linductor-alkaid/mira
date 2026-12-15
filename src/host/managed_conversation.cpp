@@ -606,8 +606,7 @@ Result<std::string> ManagedConversation::run_turn(const ConversationRoute &route
                                     *goals, agent_id_, {principal.tenant_id, principal.user_id});
                                 if (!snapshot)
                                     return snapshot.error();
-                                auto items =
-                                    dialog_commitment::recall(*goals, snapshot.value().owner);
+                                auto items = dialog_commitment::recall(*goals, snapshot.value());
                                 if (!items)
                                     return items.error();
                                 pending = std::move(items).value();

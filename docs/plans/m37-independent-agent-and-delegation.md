@@ -324,3 +324,8 @@ Mirage Linux Release 149/149 通过，含私有 Xvfb。`tests/manual/unified_con
   在送达后注入决定写入失败，移除故障并重启，同一交付 ID 仍提示待对账。成功结算后重启无误报。
   两条路径均无新模型调用、回复或重复义务。覆盖拒绝读取和跨主体查询。此步只识别缺失回执，
   未完成决定的授权补救和渠道侧不确定送达仍由 Mira Maintainers 在接入恢复流程后验证。
+- M37-02，Linux Debug，`mira_m30_goal_commitment_consumer_test` 和 `mira_managed_conversation_process_test`
+  通过 2/2。快照增加排序后的负荷摘要，重开稳定，同数量的期限修订和周期推进会拒绝旧决定。
+  当前委托方有工作时，模型收到负荷总数。固定回环模型对同样请求在空闲时接受，重开后有一项待办时
+  给出反提案，数据库只含一项义务。这项对照验证状态接线，真实模型选择质量由 Mira Maintainers
+  在有隔离模型配置后验证。

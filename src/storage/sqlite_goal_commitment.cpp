@@ -213,10 +213,14 @@ namespace {
 Result<DelegationSnapshot> read_snapshot(sqlite3 *db, Id128 agent, GoalOwner owner) {
     Statement row(
         db,
-        "SELECT (SELECT coalesce(max(revision),0) FROM delegation_decisions WHERE agent=?3),"
-        " (SELECT count(*) FROM goals WHERE tenant=?1 AND owner=?2 AND state=0),"
-        " (SELECT count(*) FROM recurring_plans WHERE tenant=?1 AND owner=?2 AND state=0),"
-        " EXISTS(SELECT 1 FROM delegation_decisions WHERE tenant=?1 AND owner=?2 AND agent<>?3)");
+        "WITH pending AS (SELECT count(*) n,group_concat(id||'/'||revision ORDER BY id) versions"
+        " FROM goals WHERE tenant=?1 AND owner=?2 AND state=0),"
+        " active AS (SELECT count(*) n,group_concat(id||'/'||revision||'/'||coalesce(next_at,'-')"
+        " ORDER BY id) versions FROM recurring_plans WHERE tenant=?1 AND owner=?2 AND state=0)"
+        " SELECT (SELECT coalesce(max(revision),0) FROM delegation_decisions WHERE agent=?3),"
+        " pending.n,active.n,"
+        " EXISTS(SELECT 1 FROM delegation_decisions WHERE tenant=?1 AND owner=?2 AND agent<>?3),"
+        " coalesce(pending.versions,'')||'|'||coalesce(active.versions,'') FROM pending,active");
     if (!row.valid() || !bind_key(row, {owner, agent}) || sqlite3_step(row.get()) != SQLITE_ROW)
         return goal_error(ErrorCode::Internal, "delegation snapshot unavailable");
     if (sqlite3_column_int(row.get(), 3))
@@ -225,10 +229,12 @@ Result<DelegationSnapshot> read_snapshot(sqlite3 *db, Id128 agent, GoalOwner own
         if (sqlite3_column_type(row.get(), column) != SQLITE_INTEGER ||
             sqlite3_column_int64(row.get(), column) < 0)
             return goal_error(ErrorCode::DataLoss, "invalid delegation state");
-    return DelegationSnapshot{agent, owner,
+    return DelegationSnapshot{agent,
+                              owner,
                               static_cast<std::uint64_t>(sqlite3_column_int64(row.get(), 0)),
                               static_cast<std::uint64_t>(sqlite3_column_int64(row.get(), 1)),
-                              static_cast<std::uint64_t>(sqlite3_column_int64(row.get(), 2))};
+                              static_cast<std::uint64_t>(sqlite3_column_int64(row.get(), 2)),
+                              digest_string(column_text(row, 4))};
 }
 
 auto decision_access(GoalOwner owner, Id128 agent) {
@@ -273,7 +279,8 @@ GoalCommitmentStoreAccess::decide(SqliteGoalStore &store, const FollowUpDecision
     if (auto valid = validate_requests(owner, answer, requests, plan); !valid)
         return valid.error();
     const auto terms =
-        digest_string(std::to_string(decision.delay.count()) + "/" +
+        digest_string(base.workload_digest.to_string() + "/" +
+                      std::to_string(decision.delay.count()) + "/" +
                       std::to_string(decision.interval.count()) + "/" + decision.quote)
             .to_string();
     const auto choice = decision.choice;

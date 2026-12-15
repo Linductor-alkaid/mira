@@ -185,7 +185,8 @@ build/debug/mira_memory_chat "$PWD/memory-chat-data" --forget-session-memory SES
 `SettleDelegation`、原会话的当前授权以及接受时目标或计划的 `Create`。调用方确认送达后
 传入收件 Operation ID、结算事件和基于快照的 `FollowUpDecision`。`DelegationReceipt` 给出
 决定、来源、版本和可选的义务键。重放相同证据只返回原决定，不能凭回执重派执行。
-同一版本下待办数量变化也会拒绝旧决定。仅对决定序列和数量提供此检查，未覆盖同数量的内容修订。
+即使决定版本与总数不变，待办修订、替换和周期下次触发时间变化也会使旧快照失效。
+对话可见当前委托方的负荷总数，明细仍受上下文预算约束。内部 `workload_digest` 不进入提示。
 
 ### 保存并召回对话承诺
 
