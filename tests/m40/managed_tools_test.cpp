@@ -5,6 +5,8 @@
 #include "support/m3_support.hpp"
 #include "support/test.hpp"
 
+#include <mira/adapters/net/mcp_http_session.hpp>
+#include <mira/adapters/net/socket_transport.hpp>
 #include <mira/managed_conversation.hpp>
 
 #include <algorithm>
@@ -79,7 +81,7 @@ class Provider final : public IModelProvider {
 };
 } // namespace
 
-int main() {
+int main(int argc, char **argv) {
     struct Directory {
         std::filesystem::path path =
             std::filesystem::temp_directory_path() / Id128::generate().to_string();
@@ -132,8 +134,21 @@ int main() {
     auto trust = native_trust();
     trust.trusted_out_of_process_signers = {"fixture"};
     trust.verifier = &signer;
-    config.tools->catalog =
-        ToolCatalog::create(trust, {native_module(read)}, {server.source(executor)}).value();
+    adapters::net::SocketHttpTransport http(executor, nullptr);
+    std::unique_ptr<adapters::net::McpHttpSession> remote;
+    auto fixture = server.source(executor);
+    if (argc == 2) {
+        MIRA_CHECK(http.start());
+        adapters::net::McpHttpConfig endpoint;
+        endpoint.endpoint = argv[1];
+        endpoint.limits.allow_private_endpoints = true;
+        auto session =
+            adapters::net::McpHttpSession::connect(http, endpoint, make_control_context());
+        MIRA_CHECK(session);
+        remote = std::move(session).value();
+    }
+    auto source = remote ? remote->source(executor, fixture.admission) : fixture;
+    config.tools->catalog = ToolCatalog::create(trust, {native_module(read)}, {source}).value();
     std::weak_ptr<const ToolCatalog> lifetime =
         std::get<ManagedToolBinding::Catalog>(config.tools->catalog);
     auto opened = ManagedConversation::open(config, channel);
@@ -148,9 +163,14 @@ int main() {
     message.input_id = "two";
     MIRA_CHECK(receive() && trial.calls == 1 && trial.checked_results == 2 && trial.rounds == 4);
     message.input_id = "three";
-    MIRA_CHECK(receive() && server.calls == 1 && trial.rounds == 6 && trial.checked_results == 3);
-    MIRA_CHECK(receive().value().duplicate && server.calls == 1);
+    MIRA_CHECK(receive() && trial.rounds == 6 && trial.checked_results == 3);
+    MIRA_CHECK(receive().value().duplicate && trial.rounds == 6);
+    MIRA_CHECK(server.calls == (remote ? 0 : 1));
     MIRA_CHECK(deliveries == 3 && conversation.close() && lifetime.expired());
+    if (remote) {
+        MIRA_CHECK(remote->close(make_control_context()));
+        http.shutdown();
+    }
     // A fresh turn owns its observation state. Redelivery cannot rebuild it.
     trial.native_only = true;
     trial.rounds = trial.checked_results = trial.calls = 0;

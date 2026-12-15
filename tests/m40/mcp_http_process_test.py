@@ -118,13 +118,19 @@ class Server(http.server.HTTPServer):
 
 with Server(('127.0.0.1', 0), Handler) as server:
     server.timeout = 0.1
-    with subprocess.Popen([sys.argv[1], f'http://127.0.0.1:{server.server_port}']) as process:
+    endpoint = f'http://127.0.0.1:{server.server_port}'
+    managed = sys.argv[2:] == ['managed']
+    with subprocess.Popen([sys.argv[1], endpoint + ('/managed' if managed else '')]) as process:
         deadline = time.monotonic() + 45
         while process.poll() is None and time.monotonic() < deadline:
             server.handle_request()
         if process.poll() is None:
             process.kill()
         assert process.wait() == 0 and not failures, requests
+if managed:
+    assert requests['/managed'] == ['initialize', 'notifications/initialized', 'tools/list',
+                                    'tools/list', 'tools/call', 'delete'], requests
+    sys.exit(0)
 assert '/forbidden' not in requests and generations['/drop'] == 2
 for path in ('/ok', '/drop', '/expired', '/mismatch', '/changed', '/stateless'):
     assert requests[path].count('tools/call') == (6 if path == '/ok' else 1), requests

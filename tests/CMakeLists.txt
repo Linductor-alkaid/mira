@@ -920,7 +920,13 @@ mira_add_m28_test(mira_m28_result_association_test m28/m28_result_association_te
 mira_add_m28_test(mira_m28_context_ownership_test m28/m28_context_ownership_test.cpp)
 mira_add_m28_test(mira_m28_lifecycle_test m28/m28_lifecycle_test.cpp)
 mira_add_m28_test(mira_managed_tools_test m40/managed_tools_test.cpp)
-target_link_libraries(mira_managed_tools_test PRIVATE Mira::memory_host)
+target_link_libraries(mira_managed_tools_test PRIVATE Mira::memory_host Mira::net_transport)
+if(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
+    add_test(NAME mira_managed_mcp_http_test
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m40/mcp_http_process_test.py"
+                "$<TARGET_FILE:mira_managed_tools_test>" managed)
+    set_tests_properties(mira_managed_mcp_http_test PROPERTIES LABELS "integration;m40" TIMEOUT 60)
+endif()
 set_tests_properties(mira_managed_tools_test PROPERTIES LABELS "integration;m40")
 mira_add_m28_test(mira_managed_conversation_test m37/managed_conversation_test.cpp)
 target_link_libraries(mira_managed_conversation_test PRIVATE Mira::memory_host)

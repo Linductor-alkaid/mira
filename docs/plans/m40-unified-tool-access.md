@@ -79,3 +79,5 @@ Mirage 私有桌面 Linux Debug 140/140，真实服务三档权限 19 页长文�
 2026-12-15，M40-06b。Linux Debug `ctest --test-dir build/debug -R 'mira_(mcp_http_process|mcp_catalog|managed_tools|m7_tool_module_mcp)_test'` 4/4 通过。独立 Python 回环服务确认初始化、两页发现、重新验签、按实参授权、JSON 和有限 SSE、敏感元数据过滤、两类远端错误、取消与超时、会话删除及无状态连接。断线、404、ID 错配、清单变化撤销旧视图，同端点重连分配新 ID，之前的工具请求只发送一次。另覆盖重定向拒绝、异常注解、重复游标、版本和令牌错误。使用模拟签名验证器，未验证生产凭据、真实第三方服务或跨平台互通。Mira Maintainers 在部署配置及目标环境到位后补验。独立 GET 订阅、续传和 stdio 未实现，M40-06 保持开放。
 
 2026-12-15，首轮全量 243/244，`mira_m3_connection_policy_test` 检出同时关闭和取消时错误优先级倒置。保留锁外探针，锁内按停机、队列容量、取消顺序拒绝。未修改原断言，连接策略及 MCP 进程测试复跑 2/2 通过。
+
+2026-12-15，Mira `b787f75` 全量 244/244 通过。补充 `mira_managed_mcp_http_test`，复用原受管入口和脚本模型，将模拟传输替换为回环 HTTP。原生工具成功及撤权后，第三次输入发起远端调用，第六次模型请求收到 `remote` 结果。重投未调用模型，独立服务只收到一次 `tools/call`，关闭收到一次 DELETE。受管工具、HTTP 传输和受管 HTTP 联验 3/3 通过。
