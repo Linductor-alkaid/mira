@@ -4,3 +4,6 @@
 [submodule "third_party/kairo"]
 	path = third_party/kairo
 	url = https://github.com/Linductor-alkaid/kairo.git
+[submodule "third_party/mirador"]
+	path = third_party/mirador
+	url = https://github.com/Linductor-alkaid/mirador.git

@@ -28,6 +28,8 @@ policy 文件并同步本文的规则目录描述，禁止在 AGENTS.md、技能
 | `global` | 全局预算：`max_file_lines`、`forbid_cycles` |
 | `exceptions` | 带理由与可选 `expires`（ISO 日期）的例外；过期例外使检查失败 |
 
+[DEC-291](../decisions/DEC-291-agent-perception.md) 将 Mirador 头族限制在独立感知适配器中，构建树集成头随该目标提供，不进入 Core 安装接口。
+
 当前模块地图与依赖方向：
 
 ```

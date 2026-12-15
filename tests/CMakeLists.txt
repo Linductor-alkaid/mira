@@ -13,6 +13,8 @@ function(mira_add_test name source label)
     set_tests_properties(${name} PROPERTIES LABELS "${label}" TIMEOUT 90)
 endfunction()
 
+mira_add_test(mira_visual_session_test m39/visual_session_test.cpp "contract;m39")
+target_link_libraries(mira_visual_session_test PRIVATE Mira::perception_mirador)
 mira_add_test(mira_unit_test unit/baseline_support_test.cpp unit)
 mira_add_test(mira_m36_context_admission_test m36/m36_context_admission_test.cpp "contract;m36")
 mira_add_test(mira_m36_memory_agent_test m36/m36_memory_agent_test.cpp "contract;m36")

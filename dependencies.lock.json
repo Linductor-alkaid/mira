@@ -48,6 +48,21 @@
           "sha256": "ac9645e5c9ff0cf176efdd6e75cb5e98f46295d38e02db5c4d208826a39ab4be"
         }
       ]
+    },
+    {
+      "name": "mirador",
+      "source": "https://github.com/Linductor-alkaid/mirador.git",
+      "path": "third_party/mirador",
+      "version": "2a9f4830f4727498ed4cbad568a1d3ec357ece7e",
+      "commit": "2a9f4830f4727498ed4cbad568a1d3ec357ece7e",
+      "license": "MIT",
+      "license_file": "third_party/mirador/LICENSE",
+      "transitive_submodules": [
+        {
+          "name": "third_party/googletest",
+          "commit": "063de7e9578f82b369302001269680b4b1553359"
+        }
+      ]
     }
   ]
 }

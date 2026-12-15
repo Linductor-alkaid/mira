@@ -65,6 +65,20 @@ endif()
 # Pinned SQLite amalgamation backing the durable state stores (M4-06/M4-09).
 add_subdirectory(third_party/sqlite)
 
+# DEC-291: a build-tree integration, separate from the installed Core ABI.
+set(MIRADOR_BUILD_TESTS OFF)
+set(MIRADOR_BUILD_BENCHMARKS OFF)
+set(MIRADOR_BUILD_EXAMPLES OFF)
+add_subdirectory(third_party/mirador EXCLUDE_FROM_ALL)
+add_library(mira_perception_mirador STATIC adapters/mirador/visual_session.cpp)
+add_library(Mira::perception_mirador ALIAS mira_perception_mirador)
+target_include_directories(mira_perception_mirador PUBLIC
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/adapters/mirador/include>")
+target_link_libraries(mira_perception_mirador PUBLIC mirador::fusion)
+target_compile_features(mira_perception_mirador PUBLIC cxx_std_20)
+mira_enable_warnings(mira_perception_mirador)
+mira_enable_sanitizers(mira_perception_mirador)
+
 if(MIRA_ENABLE_ASAN)
     target_compile_options(kairo PRIVATE -fsanitize=address -fno-omit-frame-pointer)
     target_link_options(kairo PRIVATE -fsanitize=address)

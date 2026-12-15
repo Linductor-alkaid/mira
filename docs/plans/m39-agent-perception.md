@@ -11,7 +11,7 @@
 目标是让探索、验证和学习共用有来源的视觉证据。首个交付点是 Mirage 消费同一版本的 Mira 感知实现。通用模型训练、平台驱动与 M38 的发布流程不在本计划内。
 
 - [x] `M39-01` 冻结装配、证据和权限边界，检查决策索引和文档链接。
-- [ ] `M39-02` 在独立集成目标锁定 Mirador 并管理计算会话。验证单帧、连续、重置、无效配置和依赖边界。
+- [x] `M39-02` 在独立集成目标锁定 Mirador 并管理计算会话。验证单帧、连续、重置、无效配置和依赖边界。
 - [ ] `M39-03` Mirage 改用 Mira 的版本与会话，移除直接 pin 和重复构造。验证嵌套锁、桌面感知和停止路径。
 - [ ] `M39-04` 迁移事件与关键帧保留，桌面采集和模型交付共用。验证过滤、容量、过期、ACK、代次和断档。
 - [ ] `M39-05` 迁移常驻调度和注意力，统一 Observation、WorldState、对话、AgentLoop 和 Workflow 的查询与验证。覆盖撤权、接管、恢复、动作后新鲜度和多消费者隔离。
@@ -25,3 +25,5 @@
 ## 验证记录
 
 2026-12-15，M39-01，基于 `9ca116b` 核对 Mirage 正式服务装配和 Mirador `2a9f483` 的公开契约。文档检查使用 `python3 tools/check_docs.py .`。
+
+2026-12-15，M39-02，Linux Debug，`7598021` 后工作树。`Mira::perception_mirador` 提供构建树专用 `VisualSession::create({"screen"}, mirador::ContinuousPerceptionOptions{})`，串行 owner 使用 `compute()`、`continuous()`，换源调用 `reset_source()`。`mira_visual_session_test` 1/1，SBOM、架构与文档检查通过。安装包 Core 不要求 Mirador ABI。
