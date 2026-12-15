@@ -339,3 +339,15 @@ Mirage Linux Release 149/149 通过，含私有 Xvfb。`tests/manual/unified_con
 - M37-08/09，Linux Debug，`mira_m30_goal_fulfillment_test` 与 `mira_memory_chat_process_test` 通过。
   进程重开并切换会话后，同一请求的模型上下文能区分待办、已提交未核验和已有履约证据的跟进。
   验证归属、类型、读取权限与擦除，模型正文不含派发标识。此处尚未覆盖通用任务步骤与计划版本。
+
+### 跟进委托阶段复验（2026-12-15）
+
+基于 `a7718ea` 的 Linux Debug 构建通过。`ctest --test-dir build/debug -j8 --output-on-failure`
+通过 238/238。`architecture-check`、`docs-check`、`platform-boundary-check`、`format-check`
+以及 `git diff a7718ea --check` 通过。阶段覆盖默认受管会话、终端进程、回环模型、实际 SQLite
+存储和 Runtime 调度。M37-02/03/04/08/09/11 保持进行中。
+
+Mira Maintainers 在普通工作具备验收条件、资源范围及独立执行路径后补验普通委托。
+当前 Mirage 产品使用 `ConversationLoop`，本步未改动其消费接口。Mira 与 Mirage Maintainers
+待 M39-05d 接通任务调度后，在隔离桌面验证 Workflow、环境探索和视觉回流。真实模型验证
+待隔离配置可用，其他平台构建与测试待相应 CI 环境复验。
