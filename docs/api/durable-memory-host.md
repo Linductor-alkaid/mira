@@ -1734,3 +1734,21 @@ checkpoint/WAL、vacuum、备份保留和索引重建屏障必须分别结算。
 持久会话片段索引的范围与证据见 [M30-12 验收](../plans/m30-memory-acceptance.md#history-conversation-index)。
 其他上下文资产、事件后端选择和规模基准由[存储维护计划](../plans/maintenance-2026-11-memory-storage.md)追踪。
 旧 JSON 导入仍待冻结。本示例的 checkpoint 持久化限于任务恢复。
+
+## 从统一入口提供原生工具
+
+宿主按[原生工具目录](model-agent-loop.md#原生工具目录)准备清单和处理函数，在 `open` 之前配置。
+`trust` 来自部署许可，`modules` 为已配置的 `HostToolModule`，`authorize_tool` 由渠道适配器提供。
+
+```cpp
+auto catalog = mira::ToolCatalog::create(std::move(trust), std::move(modules));
+if (!catalog)
+    return catalog.error();
+config.tools = mira::ManagedToolBinding{catalog.value(), authorize_tool};
+return mira::ManagedConversation::open(std::move(config), std::move(channel));
+```
+
+`authorize_tool(route, module_id, member, args)` 对绑定路线检查工具可见性和具体调用授权。
+授权函数必须线程安全、有界，权限撤销或异常应拒绝。参数指针仅在回调期间有效。`open` 拒绝不完整的绑定或与受管工具冲突的名称。
+普通回合按当前环境重新投影。模型提出调用后再次核查授权，拒绝时不进入实现。撤权不能撤回已经发生的副作用。
+未提供外部来源时默认内建能力不变。到期跟进仍使用独立的交付工具。完整示例见[受管工具测试](../../tests/m40/managed_tools_test.cpp)。

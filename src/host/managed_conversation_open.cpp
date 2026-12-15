@@ -8,6 +8,7 @@
 #include <mira/model_provider.hpp>
 #include <mira/sqlite_conversation_index.hpp>
 #include <mira/state_store.hpp>
+#include <mira/tool_catalog.hpp>
 
 #include <kairo/executor.hpp>
 
@@ -50,7 +51,21 @@ std::unique_ptr<ModelGateway> host_detail::make_gateway(kairo::Executor &executo
     return gateway;
 }
 
-struct ManagedConversation::OwnedServices final : host_detail::DurableServices {};
+struct ManagedConversation::OwnedServices final : host_detail::DurableServices {
+    std::optional<ManagedToolBinding> tools;
+    std::shared_ptr<IEnvironment> environment;
+};
+
+Result<std::shared_ptr<BuiltinToolRegistry>>
+ManagedConversation::turn_tools(const ConversationRoute &route) const {
+    if (!owned_ || !owned_->tools)
+        return std::make_shared<BuiltinToolRegistry>();
+    return owned_->tools->catalog->view(
+        owned_->environment->capabilities(),
+        [this, route](std::string_view module, const ModuleToolSpec &tool, const JsonValue *args) {
+            return authorized(route) && owned_->tools->authorize(route, module, tool, args);
+        });
+}
 
 namespace host_detail {
 Result<void> DurableServices::initialize(kairo::Executor &executor,
@@ -215,6 +230,20 @@ ManagedConversation::open(ManagedConversationConfig config, ConversationChannel 
         return startup_error(ErrorCode::InvalidArgument,
                              "durable conversation needs an existing private directory");
 
+    if (config.tools) {
+        if (!config.tools->catalog || !config.tools->authorize)
+            return startup_error(ErrorCode::InvalidArgument, "incomplete external tool binding");
+        // Reserve conditional and follow-up names even on turns where absent.
+        for (const auto *name :
+             {"decide_follow_up", "deliver_follow_up", "retain_preference",
+              "retain_social_preference", "recall_social_preference", "retain_social_relationship",
+              "recall_social_relationship", "recall_social_neighbors", "recall_shared_mentors",
+              "memory_propose_preference"}) {
+            if (config.tools->catalog->contains(name))
+                return startup_error(ErrorCode::AlreadyExists,
+                                     "external tool shadows a managed tool");
+        }
+    }
     auto provider = config.create_model();
     if (!provider)
         return provider.error();
@@ -245,6 +274,9 @@ ManagedConversation::open(ManagedConversationConfig config, ConversationChannel 
         if (!bound)
             return bound.error();
     }
+    state->tools = std::move(config.tools);
+    if (state->tools)
+        state->environment = config.environment;
     const auto session = config.session;
     if (auto initialized =
             state->initialize(executor, root, principal, session, config.environment);

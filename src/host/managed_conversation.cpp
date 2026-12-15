@@ -588,7 +588,10 @@ Result<std::string> ManagedConversation::run_turn(const ConversationRoute &route
                                     static_cast<bool>(owned_));
                             }
                             std::optional<SocialTurn> social;
-                            auto registry = std::make_shared<BuiltinToolRegistry>();
+                            auto view = turn_tools(route);
+                            if (!view)
+                                return view.error();
+                            auto registry = std::move(view).value();
                             auto add = [&](BuiltinToolRegistration tool) {
                                 return registry->register_tool(std::move(tool.spec),
                                                                std::move(tool.handler));

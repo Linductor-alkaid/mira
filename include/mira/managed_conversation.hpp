@@ -20,6 +20,9 @@ class Executor;
 
 namespace mira {
 
+class BuiltinToolRegistry;
+class ToolCatalog;
+struct ModuleToolSpec;
 class ICheckpointStore;
 class IEnvironment;
 class IEventStore;
@@ -118,6 +121,15 @@ struct ManagedCommitmentBinding final {
     ModelGateway &gateway;
 };
 
+// External modules extend ordinary turns only. The authenticated route is
+// supplied by Mira. Null arguments query visibility, otherwise check the call.
+struct ManagedToolBinding final {
+    std::shared_ptr<const ToolCatalog> catalog;
+    std::function<bool(const ConversationRoute &, std::string_view, const ModuleToolSpec &,
+                       const JsonValue *)>
+        authorize;
+};
+
 // Default composition for one authenticated route and one durable session.
 struct ManagedConversationConfig final {
     kairo::Executor &executor;
@@ -132,6 +144,7 @@ struct ManagedConversationConfig final {
     std::string reporter = "local";
     std::chrono::minutes time_offset{};
     std::optional<AgentPersonaConfiguration> persona = std::nullopt;
+    std::optional<ManagedToolBinding> tools = std::nullopt;
 };
 
 struct ManagedConversationShutdown final {
@@ -166,6 +179,8 @@ class ManagedConversation final {
     struct CommitmentService;
     struct OwnedServices;
     [[nodiscard]] Result<void> close_owned_services();
+    [[nodiscard]] Result<std::shared_ptr<BuiltinToolRegistry>>
+    turn_tools(const ConversationRoute &route) const;
     struct Turn;
     [[nodiscard]] bool authorized(const ConversationRoute &) const noexcept;
     [[nodiscard]] SqliteGoalStore *commitment_records(const ConversationRoute &,
