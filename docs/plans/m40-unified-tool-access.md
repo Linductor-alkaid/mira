@@ -51,3 +51,5 @@ MCP 使用 Mira 内模拟传输验收。M40-04 的生产受管入口迁移和 M4
 2026-12-15，M40-05a Linux Debug。`mira_tool_catalog_test`、`mira_mcp_catalog_test`、`mira_m7_tool_module_exposure_test` 3/3 通过。原生和模拟 MCP 各以 65 项的单模块验证授权后调用、控制名冲突和断线，M7 单请求投影仍保留默认预算。
 
 2026-12-15，M40-05b Linux Debug。`mira_loop_discovery_test`、`mira_m3_tool_selection_test`、`mira_m35_subagent_tools_test`、`mira_managed_tools_test` 4/4 通过。连续对话和模拟环境各六次生成，140 项目录、模型上限 4 项，覆盖保留内建、分页和查询、加载被拒绝、按名加载、撤权丢弃结果、后续请求移除及共享视图无控制项残留。
+
+2026-12-15，M40-05c 子任务部分。Linux Debug 重跑 M40-05b 四项测试 4/4 通过。140 项目录的子任务实际加载和调用保留 ID、规格摘要，拒绝写工具、隐藏项和额外内建项，原有副作用验证仍通过。

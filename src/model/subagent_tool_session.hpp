@@ -1,5 +1,6 @@
 #pragma once
 
+#include "tool_discovery.hpp"
 #include <mira/subagent.hpp>
 
 namespace mira::subagent_support {
@@ -27,7 +28,7 @@ class ToolSession final {
     AgentLoopSpec child_;
     std::shared_ptr<IEventStore> events_;
     RuntimeId runtime_;
-    std::size_t max_active_ = 16;
+    std::unique_ptr<ToolDiscovery> directory_;
     std::vector<ToolId> controls_;
     [[nodiscard]] Result<JsonValue> discover(const JsonValue &, const OperationContext &);
     [[nodiscard]] Result<JsonValue> load(const JsonValue &, const OperationContext &);

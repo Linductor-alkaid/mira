@@ -973,3 +973,8 @@ config.tools = mira::ManagedToolBinding{catalog.value(), authorize_tool};
 前者可用 `query` 对名称和描述做子串匹配，分页按返回的 `next_offset` 继续。后者接受 `{"names":["read_status"]}`，
 替换下一轮的外部工具集合，空数组卸载。模型至少要能在内建工具之外容纳两个控制工具和一项外部工具。
 显式 `set_tool_selector` 全权选择本轮工具，选择失败时禁止回退。示例见[两种 Loop 的集成测试](../../tests/m40/loop_discovery_test.cpp)。
+
+子任务在 `SubagentToolAccess::Discover` 下可由 `create_resources` 为当前子任务创建独立的 `catalog->view`，
+放入 `SubagentResources.tools`。子任务保留当前授权的只读模块条目，排除委派工具和宿主附加的内建工具。
+该用法不能与 `tool_catalog`、`authorize_tool` 或 `search_tools` 混用。需要副作用的子任务仍通过 `SubagentTool` 绑定验证器。
+示例见[子任务调用测试](../../tests/m35/m35_subagent_tools_test.cpp)。

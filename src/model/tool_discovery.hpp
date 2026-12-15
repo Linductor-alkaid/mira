@@ -63,8 +63,12 @@ Result<std::vector<std::size_t>> resolve(const JsonValue &args, const Catalog &c
 // Owned by one synchronous run. Control handlers never enter the shared view.
 class ToolDiscovery final {
   public:
+    // Share immutable entries, including the proposal handler and live grant.
+    static std::shared_ptr<BuiltinToolRegistry> child_view(const BuiltinToolRegistry &source);
     explicit ToolDiscovery(BuiltinToolRegistry *registry);
     bool available() const { return !members_.empty(); }
+    Result<JsonValue> invoke(bool load, const JsonValue &args, const OperationContext &context);
+    const std::vector<ToolId> &selected() const { return selected_; }
     Result<void> select(ModelRequest &request, const ProfileLimits &limits);
     BuiltinToolRegistry &target(const ToolProposal &proposal);
 
@@ -73,7 +77,6 @@ class ToolDiscovery final {
     std::set<ToolId> members_;
     std::vector<ToolId> selected_;
     BuiltinToolRegistry controls_;
-    std::uint64_t remaining_ = 0;
-    Result<JsonValue> invoke(bool load, const JsonValue &args, const OperationContext &context);
+    std::uint64_t remaining_ = UINT64_MAX;
 };
 } // namespace mira

@@ -32,6 +32,18 @@ BuiltinToolSpec control(bool load, std::size_t capacity) {
 }
 } // namespace discovery
 
+std::shared_ptr<BuiltinToolRegistry> ToolDiscovery::child_view(const BuiltinToolRegistry &source) {
+    auto view = std::make_shared<BuiltinToolRegistry>();
+    const std::lock_guard lock(source.mutex_);
+    for (const auto &entry : source.tools_) {
+        const auto &name = entry->spec.wire_name;
+        if (entry->visible && !entry->spec.has_side_effects && name != "spawn_agent" &&
+            name != "get_agent" && name != "cancel_agent")
+            view->tools_.push_back(entry);
+    }
+    return view;
+}
+
 ToolDiscovery::ToolDiscovery(BuiltinToolRegistry *registry) : registry_(registry) {
     if (!registry)
         return;

@@ -1,6 +1,5 @@
 #include "subagent_tool_session.hpp"
 #include "subagent_support.hpp"
-#include "tool_discovery.hpp"
 
 #include <mira/model_digest.hpp>
 
@@ -36,7 +35,9 @@ Result<void> ToolSession::initialize(const SubagentProfile &profile, SubagentRes
         }
         return {};
     }
-    if (resources.tools || !profile.allowed_tools.empty() || resources.tool_catalog.size() > 4096)
+    if (!profile.allowed_tools.empty() || resources.tool_catalog.size() > 4096 ||
+        (resources.tools &&
+         (!resources.tool_catalog.empty() || resources.authorize_tool || resources.search_tools)))
         return error(ErrorCode::InvalidArgument, "invalid child discovery catalog");
     catalog_ = std::move(resources.tool_catalog);
     authorize_ = std::move(resources.authorize_tool);
@@ -44,8 +45,8 @@ Result<void> ToolSession::initialize(const SubagentProfile &profile, SubagentRes
     child_ = child;
     events_ = std::move(events);
     runtime_ = runtime;
-    max_active_ = std::min(profile.max_active_tools,
-                           profile.model.capabilities.limits.max_tools_per_request - 2);
+    const auto max_active = std::min(profile.max_active_tools,
+                                     profile.model.capabilities.limits.max_tools_per_request - 2);
     // Validate the entire pinned catalog before exposing any entry. The
     // temporary registry checks IDs, aliases, handlers and supported schemas.
     BuiltinToolRegistry validation;
@@ -62,9 +63,16 @@ Result<void> ToolSession::initialize(const SubagentProfile &profile, SubagentRes
         if (auto valid = validation.register_tool(tool.spec, tool.handler); !valid)
             return error(ErrorCode::InvalidArgument, "child catalog registration rejected");
     }
-    registry = std::make_shared<BuiltinToolRegistry>();
+    if (resources.tools) {
+        registry = ToolDiscovery::child_view(*resources.tools);
+        if (!registry->size())
+            return error(ErrorCode::PermissionDenied, "no read-only catalog entries for child");
+        directory_ = std::make_unique<ToolDiscovery>(registry.get());
+    } else {
+        registry = std::make_shared<BuiltinToolRegistry>();
+    }
     for (const bool load_tool : {false, true}) {
-        auto spec = discovery::control(load_tool, max_active_);
+        auto spec = discovery::control(load_tool, max_active);
         controls_.push_back(spec.tool_id);
         auto added = registry->register_tool(
             std::move(spec), [this, load_tool](const JsonValue &args, const OperationContext &ctx) {
@@ -72,6 +80,15 @@ Result<void> ToolSession::initialize(const SubagentProfile &profile, SubagentRes
                     return Result<JsonValue>{interrupted(ctx)};
                 if (fatal)
                     return Result<JsonValue>{*fatal};
+                if (directory_) {
+                    auto result = directory_->invoke(load_tool, args, ctx);
+                    if (result && load_tool) {
+                        selected = controls_;
+                        const auto &ids = directory_->selected();
+                        selected.insert(selected.end(), ids.begin(), ids.end());
+                    }
+                    return result;
+                }
                 return load_tool ? load(args, ctx) : discover(args, ctx);
             });
         if (!added)
