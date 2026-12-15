@@ -5,7 +5,7 @@
 > 所属计划：[Mira 实施总计划](mira-implementation-plan.md)
 > 依据：[DEC-196](../decisions/DEC-196-agent-owned-decisions-and-social-participation.md)、[DEC-195](../decisions/DEC-195-autonomous-memory-and-data-erasure.md)、[DEC-202](../decisions/DEC-202-outward-and-task-conversations.md)、
 > [DEC-288](../decisions/DEC-288-task-execution-strategy.md)、[DEC-290](../decisions/DEC-290-unified-agent-host.md)
-> 更新日期：2026-12-14
+> 更新日期：2026-12-15
 > 发布边界：先交付可重复的隔离实验和宿主参考接线，再逐项验收生产通道
 
 ## 1. 实验与交付顺序
@@ -276,3 +276,17 @@ Mirage `f83a647` 工作树快照。使用独立配置、状态目录和 Unix soc
 上述宿主调整仅存在于隔离夹具。Mirage 的正式接入、超出 IPC 帧的输入、真实模型语义、桌面工具、
 界面推送和并发多用户鉴权未验收。Mira 与 Mirage Maintainers 在正式接通统一入口、分段传输、
 独立授权渠道及测试模型后补跑。原宿主工作树及依赖锁保持不变。
+
+### 2026-12-15 M37-12 正式宿主迁移复验
+
+继上述隔离实验，Mirage M15-27 已在正式仓库消费 Mira `26ae70d` 和 `b7fd364`，删除分离的
+模型调用入口与 IPC `agent` 字段。三种桌面权限共享连续对话、历史和长文处理。阅读进度允许缓冲，
+拒绝优先于续写，截断失败的正文单独保留。Linux Debug 234/234、架构、平台、文档及格式检查通过。
+Mirage Linux Release 149/149 通过，含私有 Xvfb。`tests/manual/unified_conversation_acceptance.py`
+启动真实服务和回环模型，验证权限切换、重启后同会话召回与不同会话隔离。三种权限下 70006 字节均
+一次发送，300015 字节中文在 32000 窗口分 19 页，逐页拼回与重启读取均为原文。
+
+本轮消费 `ConversationLoop`。Mirage 使用原生历史与工具，仍有 1 MiB IPC 帧、8 MiB 会话文件和
+检索预算约束。此前夹具的托管社会记忆及主动交付结果不计入正式宿主验收。Mira 与 Mirage 维护者
+待产品具备可信多主体身份、可投递渠道及独立生命周期后补验。真实模型、用户桌面与 Windows
+验证待目标环境和授权账号可用后由 Mirage 维护者补跑。
