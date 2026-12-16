@@ -7,6 +7,7 @@
 2026-12-16，[M40-04o22 至 o23](m40-unified-tool-access.md) 在 Mirage 隔离 Workflow 与工具经验，验证清除当前档案用户记忆和重启重投。
 2026-12-16，[M40-04o24](m40-unified-tool-access.md) 在 Mirage 验证对话视图按轮固定获准工具名称，撤权即时生效，新授权在下一轮重新投影并核对模型别名。
 2026-12-16，[M40-04o25](m40-unified-tool-access.md) 已验证受管单轮执行的 SocialDirectory 绑定，宿主只提供已认证主体与持久目录，画像写入仍由 Mira 决定。
+2026-12-16，[M40-04o26](m40-unified-tool-access.md) 在 Mirage 生产持久轮次验证社交工具、跨档案隔离和成对擦除恢复。Linux Debug 两仓全量分别通过 250/250、149/149。
 
 2026-12-16，[M40-04o20 至 o21](m40-unified-tool-access.md) 统一原生与 MCP 的保留名，在 Mirage 验证了跨发现页的模型别名冲突及独立 Workflow 授权。
 
