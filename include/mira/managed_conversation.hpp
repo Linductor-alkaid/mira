@@ -102,6 +102,10 @@ struct ManagedSocialBinding final {
     SqliteMemoryStore &store;
     std::string reporter = "local";
     std::chrono::minutes time_offset{};
+    // Only for a local profile with its own tenant, user and host. Exclusive access required.
+    // Returns true if permanently disabled, finishing any partially erased pair on startup.
+    [[nodiscard]] Result<bool> recover_local_erasure(const PrincipalContext &) const;
+    [[nodiscard]] Result<void> erase_local_profile(const PrincipalContext &) const;
 };
 
 struct ManagedConversationServices final {

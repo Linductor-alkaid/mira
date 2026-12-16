@@ -606,6 +606,36 @@ Result<ConversationLoopResult> execute_bound_turn(ConversationLoop &loop,
 }
 } // namespace
 
+Result<bool> ManagedSocialBinding::recover_local_erasure(const PrincipalContext &principal) const {
+    const auto speaker =
+        directory.environment_erased(dialog_social::speaker_environment(principal));
+    if (!speaker)
+        return speaker.error();
+    const auto relations =
+        directory.environment_erased(dialog_social::relationship_environment(principal));
+    if (!relations)
+        return relations.error();
+    if (speaker.value() == relations.value())
+        return speaker.value();
+    const auto pending = speaker.value() ? dialog_social::relationship_environment(principal)
+                                         : dialog_social::speaker_environment(principal);
+    if (auto erased = directory.erase_environment(pending); !erased)
+        return erased.error();
+    return true;
+}
+
+Result<void> ManagedSocialBinding::erase_local_profile(const PrincipalContext &principal) const {
+    const auto disabled = recover_local_erasure(principal);
+    if (!disabled)
+        return disabled.error();
+    if (disabled.value())
+        return {};
+    if (auto erased = directory.erase_environment(dialog_social::speaker_environment(principal));
+        !erased)
+        return erased.error();
+    return directory.erase_environment(dialog_social::relationship_environment(principal));
+}
+
 Result<ConversationLoopResult>
 ManagedConversation::execute_turn(ModelGateway &gateway, ManagedTurnExecution turn,
                                   std::string message, const OperationContext &context) try {

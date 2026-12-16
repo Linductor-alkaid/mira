@@ -471,6 +471,16 @@ int embedded_social_turn() {
     MIRA_CHECK(!rejected && rejected.error().code == ErrorCode::InvalidArgument);
     MIRA_CHECK(invalid_fixture.provider_->requests().empty());
     MIRA_CHECK(!invalid_fixture.gateway_->has_context_supplier());
+    auto active = binding.recover_local_erasure(storage.principal);
+    MIRA_CHECK(active && !active.value());
+    // Simulate interruption after the speaker fence but before the relationship fence.
+    MIRA_CHECK(directory->erase_environment(environment));
+    auto disabled = binding.recover_local_erasure(storage.principal);
+    MIRA_CHECK(disabled && disabled.value() && binding.erase_local_profile(storage.principal));
+    auto other = storage.principal;
+    other.tenant_id = TenantId::generate();
+    active = binding.recover_local_erasure(other);
+    MIRA_CHECK(active && !active.value());
     MIRA_CHECK(directory->close());
     return 0;
 }

@@ -181,3 +181,5 @@ return mira::ManagedConversation::execute_turn(gateway, std::move(turn), message
 `social` 与 `social_principal` 同时提供。Mira 按轮次创建工具视图，宿主注册表不会持有本轮的保留或召回回调。回答成功且选择保留时，必须能从 `events` 按 `event_session`、运行实例、任务和代次唯一核对当轮 `UserMessageInjected` 原文。历史只提供问答时不支持依据早轮代词保留关系。证据失败只报告诊断，不重发模型请求。
 
 提供 `social` 或 `record_memory_use` 时必须配置非阻塞、无异常的 `diagnostic_sink`，并保持 Gateway 的使用回执槽空闲。Gateway 最多缓存 `config.max_turns` 份回执，超额报告诊断。模型返回后在当前 worker 上按获准记录引用拆分回执，社交记录写回配对存储，其余交由 `record_memory_use` 核对保存。未提供这两项时可沿用已有 Gateway 接收器。诊断只供受信的本地处理，不能向公共日志复制标识符。
+
+本地独占档案可以在停止读写后调用 `binding.erase_local_profile(verified_principal)` 永久清除并禁用发言者和关系环境。仅适用于租户与宿主标识由该档案独占的情形。配对目录每次打开后先执行 `binding.recover_local_erasure(verified_principal)`。失败时阻止访问，返回 `true` 时不再绑定社交工具。此操作不清除产品日志或 User 偏好。

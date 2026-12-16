@@ -116,15 +116,21 @@ retain_social_preference(std::string_view message,
             }};
 }
 
+inline SocialEnvironmentKey speaker_environment(const PrincipalContext &principal) {
+    return {principal.tenant_id, principal.host_id.value};
+}
+inline SocialEnvironmentKey relationship_environment(const PrincipalContext &principal) {
+    return {principal.tenant_id, principal.user_id.value};
+}
+
 class SpeakerPreferences {
   public:
     SpeakerPreferences(SqliteSocialDirectory &directory, SqliteMemoryStore &store,
                        const PrincipalContext &speaker, const std::string &reporter,
                        std::chrono::minutes time_offset)
-        : directory_(directory), store_(store),
-          environment_{speaker.tenant_id, speaker.host_id.value},
+        : directory_(directory), store_(store), environment_(speaker_environment(speaker)),
           account_{account_namespace("local-cli", reporter), speaker.user_id.value},
-          relationships(directory, store, {speaker.tenant_id, speaker.user_id.value},
+          relationships(directory, store, relationship_environment(speaker),
                         {account_namespace("local-cli-relationship-speaker", reporter),
                          speaker.host_id.value},
                         {"local-cli-relationship-agent", speaker.host_id.value}, reporter,
