@@ -106,10 +106,15 @@ int embedded_turn() {
     ManagedTurnExecution turn{
         fixture.spec_, {}, fixture.events_, fixture.runtime_, SessionId::generate(), tools.value()};
     const auto hidden = std::string(5000, 'x') + "password=blocked" + std::string(5000, 'x');
-    std::vector<SettledConversationTurn> journal{{1, "火星任务的发射窗口", "mars-only"},
+    const auto filler = std::string(6100, 'x');
+    const auto question = filler + " 火星任务的发射窗口 mars-only " + filler;
+    const auto answer = filler + " 火星任务已确认 launch-only " + filler;
+    std::vector<SettledConversationTurn> journal{{1, question, answer},
                                                  {2, "木星观测的最佳时段", "jupiter-only"},
-                                                 {3, "火星任务的口令", hidden}};
-    for (std::uint64_t i = 4; i < 54; ++i)
+                                                 {3, "火星任务的口令", hidden},
+                                                 {4, hidden, "火星任务的暗号"},
+                                                 {5, "记录火星任务", "short-only"}};
+    for (std::uint64_t i = 6; i < 56; ++i)
         journal.push_back({i, "filler", "recent-only"});
     turn.settled_history = journal;
     turn.supply = [&](const auto &) -> Result<std::vector<ModelInputItem>> {
@@ -151,9 +156,14 @@ int embedded_turn() {
     MIRA_CHECK(!fixture.gateway_->has_context_supplier());
     const auto prompt = fixture.provider_->request_text(0);
     MIRA_CHECK(prompt.find("mars-only") != std::string::npos);
+    MIRA_CHECK(prompt.find("launch-only") != std::string::npos);
+    MIRA_CHECK(prompt.find(filler) == std::string::npos);
     MIRA_CHECK(prompt.find("jupiter-only") == std::string::npos);
     MIRA_CHECK(prompt.find("recent-only") == std::string::npos);
     MIRA_CHECK(prompt.find("口令") == std::string::npos);
+    MIRA_CHECK(prompt.find("暗号") == std::string::npos);
+    MIRA_CHECK(prompt.find("short-only") != std::string::npos);
+    MIRA_CHECK(prompt.find("launch-only") < prompt.find("short-only"));
     return 0;
 }
 } // namespace

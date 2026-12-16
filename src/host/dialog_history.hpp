@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <set>
 #include <stdexcept>
 #include <utility>
 
@@ -144,6 +145,46 @@ inline History recall(SqliteConversationIndex &index, const IEventStore &events,
     return history;
 }
 
+// Score overlapping UTF-8 windows by the same distinct query units as the
+// lexical index. Keep the original head/tail projection on ties and misses.
+inline std::string passage(std::string_view text, std::size_t limit,
+                           const std::set<std::string> &terms, const OperationContext &context) {
+    constexpr std::string_view marker = "\n[truncated]\n";
+    auto best = ends(text, limit, marker);
+    if (text.size() <= limit || terms.empty() || limit <= 2 * marker.size() + 8)
+        return best;
+    const auto coverage = [&](std::string_view sample) {
+        std::set<std::string> hits;
+        for (auto &unit : segment_lexically(sample, LexicalUnits::CoarseUnits))
+            if (terms.contains(unit.text))
+                hits.insert(std::move(unit.text));
+        return hits.size();
+    };
+    auto score = coverage(best);
+    const auto room = limit - 2 * marker.size();
+    bool skipped = false;
+    while (score < terms.size() && !text.empty()) {
+        if (context.cancelled_or_expired(Timestamp::now()))
+            return {};
+        const auto part = truncate_utf8(text, room);
+        const auto step = truncate_utf8(part, room / 2).size();
+        if (!step)
+            break;
+        if (const auto hits = coverage(part); hits > score) {
+            score = hits;
+            best = skipped ? marker : std::string_view{};
+            best.append(part);
+            if (part.size() < text.size())
+                best.append(marker);
+        }
+        if (part.size() == text.size())
+            break;
+        text.remove_prefix(step);
+        skipped = true;
+    }
+    return best;
+}
+
 // Product journals have no Mira event IDs. Rank whole pairs with the native
 // index and keep the projection local to this authenticated turn.
 inline Result<std::vector<ContextItem>> recall_settled(const ManagedTurnExecution &turn,
@@ -156,6 +197,12 @@ inline Result<std::vector<ContextItem>> recall_settled(const ManagedTurnExecutio
     const ContextIndexPolicy policy;
     const auto part_bytes =
         (policy.max_asset_text_bytes - std::string_view("user: \nassistant: ").size()) / 2;
+    ContextQuery query;
+    query.session = turn.event_session;
+    query.text = ends(message, 4096, " ");
+    std::set<std::string> terms;
+    for (auto &unit : segment_lexically(query.text, LexicalUnits::CoarseUnits))
+        terms.insert(std::move(unit.text));
     InMemoryContextIndex index(policy);
     std::optional<ContextAssetId> previous;
     std::size_t offset = 0;
@@ -171,16 +218,18 @@ inline Result<std::vector<ContextItem>> recall_settled(const ManagedTurnExecutio
         const ConversationEntry pair[] = {
             {Kind::UserMessage,
              {},
-             ends(entry.user_text, part_bytes, "\n[truncated]\n"),
+             passage(entry.user_text, part_bytes, terms, context),
              {},
              entry.sequence},
             {reply.empty() ? Kind::LoopOutcome : Kind::AssistantSpeech,
              {},
              reply.empty()
                  ? (entry.reply_text ? "previous turn had no answer" : "previous turn failed")
-                 : ends(reply, part_bytes, "\n[truncated]\n"),
+                 : passage(reply, part_bytes, terms, context),
              {},
              entry.sequence}};
+        if (context.cancelled_or_expired(Timestamp::now()))
+            return std::vector<ContextItem>{};
         auto segments = segment_conversation(
             turn.event_session, pair,
             {.window_entries = 2, .max_segment_bytes = policy.max_asset_text_bytes}, offset);
@@ -201,9 +250,6 @@ inline Result<std::vector<ContextItem>> recall_settled(const ManagedTurnExecutio
     std::vector<ContextItem> items;
     if (!index.size())
         return items;
-    ContextQuery query;
-    query.session = turn.event_session;
-    query.text = ends(message, 4096, " ");
     const auto pool = std::min<std::size_t>(index.size(), 512);
     auto result = index.retrieve(
         query, {.top_k = pool, .token_budget = pool * (policy.max_asset_text_bytes / 4 + 8)});
