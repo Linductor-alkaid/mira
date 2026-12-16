@@ -92,6 +92,7 @@
         "pthread.h",
         "fcntl.h",
         "poll.h",
+        "spawn.h",
         "netdb.h",
         "dlfcn.h",
         "termios.h"
