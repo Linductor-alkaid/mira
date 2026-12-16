@@ -117,3 +117,5 @@ Mirage Linux Debug 私有桌面全量 141/141 通过。真实服务三档权限�
 ### 2026-12-16 受管单轮执行
 
 M40-04e 在 Linux Debug 下通过 `mira_m3_{anthropic,sse,conversation_loop}_test` 3/3。解析次序错误返回专用码。测试覆盖单次降级、未开启流式、恢复额度为零、同文案其他错误和重复协议失败。工具派发后的生产联验随 M40-04f 记录。
+
+M40-04f 的 Mira 侧通过 `mira_managed_{tools,mcp_http,conversation}_test` 3/3。已接纳任务在 worker 内运行，身份不匹配、取消和超时在观察前拒绝。校验部署冲突、缺失授权、保留名、工厂空返回、重投及实际 HTTP 工具。Mirage 的生产联验待补。

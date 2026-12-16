@@ -1,7 +1,7 @@
 # 受管文本收发
 
 > 状态：Active
-> 更新日期：2026-12-14
+> 更新日期：2026-12-16
 > 依据：[DEC-282](../decisions/DEC-282-managed-text-message-delivery.md)、[DEC-283](../decisions/DEC-283-shared-conversation-egress.md)、[DEC-284](../decisions/DEC-284-managed-conversation-owns-commitment-dispatch.md)、[DEC-286](../decisions/DEC-286-managed-dialog-turn.md)、[DEC-287](../decisions/DEC-287-managed-conversation-open.md)、[DEC-290](../decisions/DEC-290-unified-agent-host.md)
 
 常驻文本宿主链接 `Mira::memory_host`，在非 worker 线程调用 `ManagedConversation::open(config, channel)`。
@@ -102,3 +102,18 @@ printf 'msg-1\t你好\n' | build/debug/mira_memory_chat PRIVATE_DATA_DIRECTORY -
 ```
 
 向同一数据目录和入口再次提交 `msg-1` 可查收件状态。对于已交付消息，CLI 不再写入 stdout。
+
+## 已接纳的嵌入任务（M40-04f）
+
+在宿主已经完成输入接纳、任务分配和渠道去重时，可在该任务的 kairo worker 上调用 `ManagedConversation::execute_turn`。执行不提交第二个会话任务，不开启新的持久服务。`receive` 仍是完整收发入口，两者共用单轮绑定校验与执行。任务、会话和 epoch 必须与 `OperationContext` 一致。事件会话可指向稳定的产品日志。每轮独立传入工具视图、观察供应、复用身份和历史转换。返回后由宿主核对平台回执并完成投递。
+
+```cpp
+// local 和 shared 至少提供一个已准入的目录。没有扩展时传入空的 BuiltinToolRegistry。
+auto view = mira::ManagedConversation::project_tools(local, shared, capabilities, grant);
+if (!view) return view.error();
+mira::ManagedTurnExecution turn{spec, config, events, runtime, journal, std::move(view).value()};
+turn.supply = observe;
+return mira::ManagedConversation::execute_turn(gateway, std::move(turn), message, context);
+```
+
+投影拒绝覆盖受管工具名、目录冲突和缺失授权。部署者在 `grant` 内按已认证的会话检查披露与实参。不得从模型输入构造授权或复用上一轮捕获的桌面状态。

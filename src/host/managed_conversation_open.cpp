@@ -71,6 +71,23 @@ struct ManagedConversation::OwnedServices final : host_detail::DurableServices {
 };
 
 Result<std::shared_ptr<BuiltinToolRegistry>>
+ManagedConversation::project_tools(ManagedToolBinding::Catalog local,
+                                   ManagedToolBinding::Catalog shared,
+                                   const EnvironmentCapabilities &environment, ToolGrant grant) {
+    if (shared && local) {
+        auto combined = shared->combine(*local);
+        if (!combined)
+            return combined.error();
+        local = std::move(combined).value();
+    } else if (shared) {
+        local = std::move(shared);
+    }
+    if (auto valid = validate_catalog(local); !valid)
+        return valid.error();
+    return local->view(environment, std::move(grant));
+}
+
+Result<std::shared_ptr<BuiltinToolRegistry>>
 ManagedConversation::turn_tools(const ConversationRoute &route,
                                 const OperationContext &context) const {
     if (!owned_ || !owned_->tools)
@@ -100,11 +117,9 @@ ManagedConversation::turn_tools(const ConversationRoute &route,
         }
         if (auto ready = admitted(); !ready)
             return ready.error();
-        if (auto valid = validate_catalog(catalog); !valid)
-            return valid.error();
     }
-    return catalog->view(
-        owned_->environment->capabilities(),
+    return project_tools(
+        std::move(catalog), {}, owned_->environment->capabilities(),
         [this, route](std::string_view module, const ModuleToolSpec &tool, const JsonValue *args) {
             return authorized(route) && owned_->tools->authorize(route, module, tool, args);
         });

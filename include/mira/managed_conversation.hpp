@@ -1,9 +1,11 @@
 #pragma once
 
 #include <mira/agent_persona.hpp>
+#include <mira/conversation_loop.hpp>
 #include <mira/delegation.hpp>
 #include <mira/model_contracts.hpp>
 #include <mira/security.hpp>
+#include <mira/tool_catalog.hpp>
 
 #include <filesystem>
 #include <functional>
@@ -163,6 +165,20 @@ struct ManagedConversationShutdown final {
     std::size_t declined = 0;
 };
 
+// Worker-local bindings. The event session may be a product journal distinct
+// from the task's execution session. Nothing is retained after execute_turn.
+struct ManagedTurnExecution final {
+    AgentLoopSpec spec;
+    ConversationLoopConfig config;
+    std::shared_ptr<IEventStore> events;
+    RuntimeId runtime;
+    SessionId event_session;
+    std::shared_ptr<BuiltinToolRegistry> tools;
+    ModelInputSupplier supply{};
+    ModelInputIdentityProvider identity{};
+    HistoryTransformer history{};
+};
+
 // One external owner per agent and journal. Reuse the same agent_id across
 // restarts and keep the borrowed services alive until close returns.
 class ManagedConversation final {
@@ -174,6 +190,17 @@ class ManagedConversation final {
         start(ManagedConversationServices, ConversationChannel,
               std::optional<ManagedCommitmentBinding> = std::nullopt);
     ~ManagedConversation();
+
+    // For embedded owners that have already admitted a task. Runs inline on
+    // its kairo worker. The owner remains responsible for intake and delivery.
+    [[nodiscard]] static Result<ConversationLoopResult> execute_turn(ModelGateway &,
+                                                                     ManagedTurnExecution,
+                                                                     std::string message,
+                                                                     const OperationContext &);
+    // Project admitted catalogs under the same reserved names as open().
+    [[nodiscard]] static Result<std::shared_ptr<BuiltinToolRegistry>>
+    project_tools(ManagedToolBinding::Catalog local, ManagedToolBinding::Catalog shared,
+                  const EnvironmentCapabilities &, ToolGrant);
 
     // Waits for one bounded turn. Call from a non-worker thread.
     [[nodiscard]] Result<ManagedTurnReceipt> receive(const ConversationMessage &,

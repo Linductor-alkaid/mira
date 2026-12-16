@@ -2,6 +2,7 @@
 #include "m28/m28_support.hpp"
 #include "mcp_fixture.hpp"
 #include "signed_listing.hpp"
+#include "support/conversation_loop_support.hpp"
 #include "support/harness_support.hpp"
 #include "support/m3_support.hpp"
 #include "support/test.hpp"
@@ -81,9 +82,63 @@ class Provider final : public IModelProvider {
     std::shared_ptr<const ModelProfile> profile_;
     Trial &trial_;
 };
+int embedded_turn() {
+    ConversationFixture fixture;
+    fixture.use_provider({text_response("done")});
+    auto ctx = conversation_context();
+    ctx.task = fixture.spec_.task_id;
+    ctx.session = fixture.spec_.session_id;
+    ctx.task_epoch = fixture.spec_.task_epoch;
+    fixture.admission_->activate(ctx.task, ctx.task_epoch);
+    auto allow = [](auto, const auto &, const auto *) { return true; };
+    const auto read = [](const auto &, const auto &) -> Result<JsonValue> {
+        return JsonValue{JsonValue::Object{}};
+    };
+    const auto local = ToolCatalog::create(native_trust(), {native_module(read)}).value();
+    const auto reserved =
+        ToolCatalog::create(native_trust(), {native_module(read, "decide_follow_up")}).value();
+    MIRA_CHECK(!ManagedConversation::project_tools({}, reserved, {}, allow));
+    MIRA_CHECK(!ManagedConversation::project_tools(local, local, {}, allow));
+    MIRA_CHECK(!ManagedConversation::project_tools(local, {}, {}, {}));
+    auto tools = ManagedConversation::project_tools(local, {}, {}, allow);
+    MIRA_CHECK(tools);
+    int observations = 0;
+    ManagedTurnExecution turn{
+        fixture.spec_, {}, fixture.events_, fixture.runtime_, SessionId::generate(), tools.value()};
+    turn.supply = [&](const auto &) -> Result<std::vector<ModelInputItem>> {
+        ++observations;
+        return std::vector<ModelInputItem>{};
+    };
+    const auto execute = [&] {
+        return fixture.executor_
+            .submit_auto([&] {
+                return ManagedConversation::execute_turn(*fixture.gateway_, turn, "hello", ctx);
+            })
+            .get();
+    };
+    ++ctx.task_epoch;
+    auto stale = execute();
+    MIRA_CHECK(!stale && stale.error().code == ErrorCode::InvalidArgument);
+    --ctx.task_epoch;
+    ctx.cancellation_requested = [] { return true; };
+    auto cancelled = execute();
+    MIRA_CHECK(!cancelled && cancelled.error().code == ErrorCode::Cancelled);
+    ctx.cancellation_requested = {};
+    ctx.deadline = Timestamp::now().monotonic;
+    auto expired = execute();
+    MIRA_CHECK(!expired && expired.error().code == ErrorCode::DeadlineExceeded);
+    MIRA_CHECK(observations == 0 && fixture.provider_->requests().empty());
+    ctx.deadline.reset();
+    const auto result = execute();
+    MIRA_CHECK(result && result.value().answer == "done" && observations == 1);
+    MIRA_CHECK(fixture.provider_->requests().front().tools.size() == 1);
+    return 0;
+}
 } // namespace
 
 int main(int argc, char **argv) {
+    if (auto code = embedded_turn())
+        return code;
     struct Directory {
         std::filesystem::path path =
             std::filesystem::temp_directory_path() / Id128::generate().to_string();

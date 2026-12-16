@@ -543,6 +543,40 @@ struct SocialTurn {
 
 } // namespace
 
+namespace {
+// The coordinator delivers its pending input through a sink before recall.
+// Embedded tasks supply their authenticated message directly instead.
+Result<ConversationLoopResult> execute_bound_turn(ConversationLoop &loop, ManagedTurnExecution turn,
+                                                  const OperationContext &context) try {
+    if (context.task.is_nil() || context.session.is_nil() || turn.spec.task_id != context.task ||
+        turn.spec.session_id != context.session || turn.spec.task_epoch != context.task_epoch ||
+        !turn.events || turn.runtime.is_nil() || turn.event_session.is_nil() || !turn.tools)
+        return failure(ErrorCode::InvalidArgument, "invalid conversation task binding");
+    if (context.cancelled())
+        return failure(ErrorCode::Cancelled, "conversation task was cancelled");
+    if (context.expired(Timestamp::now()))
+        return failure(ErrorCode::DeadlineExceeded, "conversation deadline elapsed");
+    loop.set_event_store(std::move(turn.events), turn.runtime, turn.event_session);
+    loop.set_tool_registry(std::move(turn.tools));
+    loop.set_model_input_supplier(std::move(turn.supply));
+    loop.set_model_input_identity(std::move(turn.identity));
+    loop.set_history_transformer(std::move(turn.history));
+    return loop.run(turn.spec, context);
+} catch (...) {
+    return failure(ErrorCode::Internal, "conversation task failed");
+}
+} // namespace
+
+Result<ConversationLoopResult> ManagedConversation::execute_turn(ModelGateway &gateway,
+                                                                 ManagedTurnExecution turn,
+                                                                 std::string message,
+                                                                 const OperationContext &context) {
+    ConversationLoop loop(gateway, turn.config);
+    if (auto queued = loop.enqueue_user_message(std::move(message)); !queued)
+        return queued.error();
+    return execute_bound_turn(loop, std::move(turn), context);
+}
+
 Result<std::string> ManagedConversation::run_turn(const ConversationRoute &route,
                                                   std::string_view message,
                                                   const OperationContext &context, Turn &state) {
@@ -558,7 +592,6 @@ Result<std::string> ManagedConversation::run_turn(const ConversationRoute &route
     if (social_)
         config.system_prompt = dialog_social::conversation_prompt();
     ConversationLoop loop(gateway_, config);
-    loop.set_event_store(events_, runtime_id_, context.session);
     const auto registered =
         coordinator_.register_sink(context.task, std::make_shared<ConversationLoopInputSink>(loop));
     auto result = Result<std::string>{failure(ErrorCode::Internal, "conversation task failed")};
@@ -618,7 +651,6 @@ Result<std::string> ManagedConversation::run_turn(const ConversationRoute &route
                                     !added)
                                     return added.error();
                             }
-                            loop.set_tool_registry(std::move(registry));
                             std::vector<MemoryUseReceipt> uses;
                             uses.reserve(config.max_turns);
                             const bool bind_context =
@@ -684,7 +716,11 @@ Result<std::string> ManagedConversation::run_turn(const ConversationRoute &route
                             const AgentLoopSpec spec{context.task, context.session,
                                                      context.task_epoch, "Answer the user message.",
                                                      model_profile_};
-                            auto outcome = loop.run(spec, context);
+                            auto outcome =
+                                execute_bound_turn(loop,
+                                                   {spec, config, events_, runtime_id_,
+                                                    context.session, std::move(registry)},
+                                                   context);
                             if (!outcome)
                                 return outcome.error();
                             if (context.cancelled())
