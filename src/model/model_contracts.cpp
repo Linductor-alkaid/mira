@@ -430,6 +430,8 @@ std::string model_domain_code_name(ModelDomainCode code) {
         return "TransportFailed";
     case ModelDomainCode::ProtocolViolation:
         return "ProtocolViolation";
+    case ModelDomainCode::StreamLifecycleViolation:
+        return "StreamLifecycleViolation";
     case ModelDomainCode::ResponseTooLarge:
         return "ResponseTooLarge";
     case ModelDomainCode::ModelRefused:
@@ -492,6 +494,7 @@ Error make_model_error(ModelDomainCode code, std::string safe_message, bool retr
         error.code = ErrorCode::Unavailable;
         break;
     case ModelDomainCode::ProtocolViolation:
+    case ModelDomainCode::StreamLifecycleViolation:
         error.code = ErrorCode::DataLoss;
         break;
     case ModelDomainCode::ResponseTooLarge:

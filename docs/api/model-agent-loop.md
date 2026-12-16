@@ -1072,3 +1072,8 @@ echo
 `set_tool_registry` 可以换入等价的任务视图。运行在派发前复核步骤绑定的 ID、版本、规格摘要和副作用标记。撤权、移除视图或换版会触发步骤失败和已有恢复策略。需要使用同名新版本时重新创建运行，让定义的引用兼容性检查重新生效。中断的写操作仍须先检查结果。
 
 需要在交互式运行中改用其他工具时，按 [DEC-024](../decisions/DEC-024-conversation-patch-execution.md) 使用 `patch_run`，`StepArguments` 的 `Set` 值包含替代工具的裸名称和完整实参。工具必须存在于当前授权视图，写操作要求步骤已声明验证谓词。原步骤没有验证谓词时可以选择只读工具。参见[目录恢复测试](../../tests/m40/workflow_catalog_test.cpp)。
+
+### 对话流式恢复（M40-04e）
+
+Messages 的流生命周期及累积解析预算错误返回 `ModelDomainCode::StreamLifecycleViolation`（`DataLoss`）。
+`ConversationLoop` 在尚未开始工具批次且请求开启流式时，可以消耗一次剩余恢复额度关闭流式和预览回调，在原任务内重新组装请求。模型步数、截止时间和工具记录继续累计。其他 `ProtocolViolation`、已关闭的流和工具批次后的同类错误均不触发该恢复。自定义 Provider 需要返回结构化错误，宿主无需解析诊断文本或重新提交任务。

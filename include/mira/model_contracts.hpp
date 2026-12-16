@@ -418,6 +418,7 @@ enum class ModelDomainCode : std::int32_t {
     ModelCancelled = 18,
     ModelDeadlineExceeded = 19,
     ModelResourceExhausted = 20,
+    StreamLifecycleViolation = 21,
 };
 
 [[nodiscard]] std::string model_domain_code_name(ModelDomainCode code);

@@ -563,6 +563,10 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
     std::uint64_t tool_executions = 0;
     std::size_t protected_items = 0;
     std::uint32_t output_continuations = 0;
+    auto infer_options = config_.inference;
+    infer_options.include_current_time = true;
+    infer_options.replace_default_conversation_system_with_persona = !config_.system_prompt;
+    bool tool_batch_started = false;
     std::string previous_call_error;
     std::uint32_t recovery_streak = 0;
     const auto can_recover = [&] {
@@ -701,9 +705,6 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                 break;
             continue;
         }
-        auto infer_options = config_.inference;
-        infer_options.include_current_time = true;
-        infer_options.replace_default_conversation_system_with_persona = !config_.system_prompt;
         auto call = gateway_.infer(request.value(), model_context, infer_options);
         if (!call && result.total_turns == 1 && user_instructions.size() == 1 &&
             supplied.parts.empty() && history.empty() &&
@@ -735,7 +736,9 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                 result.safe_summary = "model call was cancelled";
                 break;
             }
-            if (loop_support::recoverable_model_failure(call.error()) && can_recover()) {
+            if (can_recover() && (loop_support::recoverable_model_failure(call.error()) ||
+                                  (!tool_batch_started &&
+                                   loop_support::downgrade_stream(call.error(), infer_options)))) {
                 record_recovery();
                 previous_call_error = call.error().safe_message;
                 record.note = "model failure; recovering: " + previous_call_error;
@@ -920,6 +923,7 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                     break;
                 continue;
             }
+            tool_batch_started = true;
             const auto history_start = history.size();
             const bool carries_thinking = std::any_of(
                 outcome.response.output.begin(), outcome.response.output.end(),
