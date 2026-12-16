@@ -191,9 +191,8 @@ int embedded_turn() {
         return JsonValue{JsonValue::Object{}};
     };
     const auto local = ToolCatalog::create(native_trust(), {native_module(read)}).value();
-    const auto reserved =
-        ToolCatalog::create(native_trust(), {native_module(read, "decide_follow_up")}).value();
-    MIRA_CHECK(!ManagedConversation::project_tools({}, reserved, {}, allow));
+    MIRA_CHECK(!ToolCatalog::create(native_trust(), {native_module(read, "decide_follow_up")}));
+    MIRA_CHECK(!ManagedConversation::project_tools({}, {}, {}, allow));
     MIRA_CHECK(!ManagedConversation::project_tools(local, local, {}, allow));
     MIRA_CHECK(!ManagedConversation::project_tools(local, {}, {}, {}));
     auto tools = ManagedConversation::project_tools(local, {}, {}, allow);
@@ -351,8 +350,8 @@ int main(int argc, char **argv) {
                who.destination == route.destination &&
                (id == "fixture.mcp" || trial.granted.load());
     };
-    config.tools->catalog =
-        ToolCatalog::create(native_trust(), {native_module(read, "deliver_follow_up")}).value();
+    MIRA_CHECK(!ToolCatalog::create(native_trust(), {native_module(read, "deliver_follow_up")}));
+    config.tools->catalog = ManagedToolBinding::Catalog{};
     MIRA_CHECK(!ManagedConversation::open(config, channel));
     auto trust = native_trust();
     trust.trusted_out_of_process_signers = {"fixture"};

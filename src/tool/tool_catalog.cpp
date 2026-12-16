@@ -14,13 +14,45 @@
 namespace mira {
 using tool_module_support::make_module_error;
 
+bool ToolCatalog::reserved_name(std::string_view name) {
+    // A control remains reserved when absent, inaccessible or on a different discovery page.
+    static constexpr std::string_view controls[] = {"discover_tools",
+                                                    "load_tools",
+                                                    "wait",
+                                                    "spawn_agent",
+                                                    "get_agent",
+                                                    "cancel_agent",
+                                                    "memory_start",
+                                                    "memory_result",
+                                                    "memory_cancel",
+                                                    "memory_propose_preference",
+                                                    "decide_follow_up",
+                                                    "deliver_follow_up",
+                                                    "retain_preference",
+                                                    "retain_social_preference",
+                                                    "recall_social_preference",
+                                                    "retain_social_relationship",
+                                                    "recall_social_relationship",
+                                                    "recall_social_neighbors",
+                                                    "recall_shared_mentors",
+                                                    "run_workflow",
+                                                    "patch_workflow",
+                                                    "pause_workflow",
+                                                    "resume_workflow",
+                                                    "cancel_workflow",
+                                                    "request_user_input"};
+    if (is_known_hosted_tool_name(name))
+        return true;
+    std::string alias(name);
+    std::ranges::replace_if(alias, [](char c) { return c == '.' || c == '-'; }, '_');
+    return std::ranges::find(controls, alias) != std::end(controls) ||
+           is_known_hosted_tool_name(alias);
+}
+
 namespace {
 // The projection's hard limits still apply. Never omit an entire module just
 // because it would not fit in one model request.
 ToolExposureRequest catalog_request() { return {{}, std::numeric_limits<std::size_t>::max()}; }
-bool reserved(std::string_view name) {
-    return name == "discover_tools" || name == "load_tools" || is_known_hosted_tool_name(name);
-}
 // One dispatcher per admitted connection, including across concurrent views.
 // Its first eligible view pins this module's complete, negotiated exposure.
 struct Remote {
@@ -158,7 +190,9 @@ Result<std::shared_ptr<const ToolCatalog>> ToolCatalog::create(ModuleTrustConfig
         auto active = std::make_shared<std::atomic_uint32_t>(0);
         for (auto &member : source.manifest.tools) {
             auto handler = source.handlers.find(member.name);
-            if (handler == source.handlers.end() || !handler->second || reserved(member.name))
+            if (reserved_name(member.name))
+                return make_module_error(ErrorCode::AlreadyExists, "reserved module tool name");
+            if (handler == source.handlers.end() || !handler->second)
                 return make_module_error(ErrorCode::InvalidArgument, "invalid module tool binding");
             catalog->bindings_.emplace(handler->first,
                                        std::make_shared<Binding>(Binding{id,
@@ -183,7 +217,7 @@ Result<std::shared_ptr<const ToolCatalog>> ToolCatalog::create(ModuleTrustConfig
             return activated.error();
         const auto &manifest = registry.find(id)->manifest;
         for (const auto &member : manifest.tools) {
-            if (reserved(member.name) || catalog->contains(member.name))
+            if (reserved_name(member.name) || catalog->contains(member.name))
                 return make_module_error(ErrorCode::AlreadyExists, "MCP tool name collision");
             catalog->bindings_.emplace(
                 member.name,

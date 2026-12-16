@@ -40,6 +40,10 @@ using ToolGrant = std::function<bool(std::string_view module, const ModuleToolSp
 // ledger. The caller can add task-local builtins before attaching it to a loop.
 class ToolCatalog final {
   public:
+    // Check the entire external listing before signing, including hidden members.
+    // Includes common model aliases that fold dots and hyphens to underscores.
+    [[nodiscard]] static bool reserved_name(std::string_view name);
+
     [[nodiscard]] static Result<std::shared_ptr<const ToolCatalog>>
     create(ModuleTrustConfig trust, std::vector<HostToolModule> modules,
            std::vector<McpToolSource> servers = {});

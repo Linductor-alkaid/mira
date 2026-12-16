@@ -28,9 +28,43 @@ int main() {
     auto collision = source;
     collision.listing.tools[0].name = "read_status";
     MIRA_CHECK(!ToolCatalog::create(trust, {local}, {collision}));
-    auto reserved = source;
-    reserved.listing.tools.front().name = "discover_tools";
-    MIRA_CHECK(!ToolCatalog::create(trust, {}, {reserved}));
+    for (const auto *name : {"spawn_agent",
+                             "get_agent",
+                             "cancel_agent",
+                             "discover_tools",
+                             "load_tools",
+                             "wait",
+                             "memory_start",
+                             "memory_result",
+                             "memory_cancel",
+                             "memory_propose_preference",
+                             "decide_follow_up",
+                             "deliver_follow_up",
+                             "retain_preference",
+                             "retain_social_preference",
+                             "recall_social_preference",
+                             "retain_social_relationship",
+                             "recall_social_relationship",
+                             "recall_social_neighbors",
+                             "recall_shared_mentors",
+                             "run_workflow",
+                             "patch_workflow",
+                             "pause_workflow",
+                             "resume_workflow",
+                             "cancel_workflow",
+                             "request_user_input",
+                             "decide.follow-up",
+                             "memory-start",
+                             "web.search"}) {
+        auto reserved = source;
+        reserved.listing.tools.push_back(reserved.listing.tools.front());
+        reserved.listing.tools.back().name = name;
+        auto remote = ToolCatalog::create(trust, {local}, {reserved});
+        MIRA_CHECK(!remote && remote.error().code == ErrorCode::AlreadyExists);
+        auto native =
+            ToolCatalog::create(trust, {native_module(local.handlers.begin()->second, name)});
+        MIRA_CHECK(!native && native.error().code == ErrorCode::AlreadyExists);
+    }
     for (int i = 0; i < 64; ++i) {
         auto descriptor = source.listing.tools.front();
         descriptor.name = "remote_" + std::to_string(i);

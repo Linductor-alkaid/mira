@@ -933,6 +933,8 @@ ThinkingPart、usage、终态验证或工具执行。ConversationLoop 通过现�
 
 ## 原生工具目录
 
+部署前可用 `ToolCatalog::reserved_name(name)` 检查外部工具名。`ToolCatalog::create` 对原生和 MCP 的全部成员执行同一检查，包括隐藏成员。等待、发现、子任务、记忆、受管对话、Workflow、人工输入和提供商托管工具名均保留。点号和连字符转成下划线后也要检查。例如 `decide.follow-up` 会映射为 `decide_follow_up`，请在工具来源改名并重新审批。离线 `mira_mcp_digest` 遇到保留名会失败且不输出摘要。
+
 `<mira/tool_catalog.hpp>` 提供 `ToolCatalog::create(trust, modules)`。部署时在 `ModuleTrustConfig::host_provided_allowlist`
 明确授权模块 ID。每个 `HostToolModule` 提供 `HostProvided` 清单及成员名到 `BuiltinToolHandler` 的一一映射。
 传入 `view(environment.capabilities(), grant)` 获取任务专用注册表，供 `set_tool_registry` 使用。

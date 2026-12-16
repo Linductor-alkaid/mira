@@ -28,20 +28,6 @@ Error binding_error(ErrorCode code, const char *message) {
             .operation_id = {}};
 }
 
-Result<void> validate_catalog(const ManagedToolBinding::Catalog &catalog) {
-    if (!catalog)
-        return binding_error(ErrorCode::InvalidArgument, "missing tool catalog");
-    // Reserve conditional and follow-up names even on turns where absent.
-    for (const auto *name :
-         {"decide_follow_up", "deliver_follow_up", "retain_preference", "retain_social_preference",
-          "recall_social_preference", "retain_social_relationship", "recall_social_relationship",
-          "recall_social_neighbors", "recall_shared_mentors", "memory_propose_preference"}) {
-        if (catalog->contains(name))
-            return binding_error(ErrorCode::AlreadyExists, "external tool shadows a managed tool");
-    }
-    return {};
-}
-
 bool same_route(const ConversationRoute &candidate, const ConversationRoute &bound) {
     return candidate.principal.tenant_id == bound.principal.tenant_id &&
            candidate.principal.user_id == bound.principal.user_id &&
@@ -81,8 +67,8 @@ ManagedConversation::project_tools(ManagedToolBinding::Catalog local,
     } else if (shared) {
         local = std::move(shared);
     }
-    if (auto valid = validate_catalog(local); !valid)
-        return valid.error();
+    if (!local)
+        return binding_error(ErrorCode::InvalidArgument, "missing tool catalog");
     return local->view(environment, std::move(grant));
 }
 
@@ -362,8 +348,8 @@ ManagedConversation::open(ManagedConversationConfig config, ConversationChannel 
         if (!config.tools->authorize || source.valueless_by_exception())
             return binding_error(ErrorCode::InvalidArgument, "incomplete external tool binding");
         if (const auto *catalog = std::get_if<ManagedToolBinding::Catalog>(&source)) {
-            if (auto valid = validate_catalog(*catalog); !valid)
-                return valid.error();
+            if (!*catalog)
+                return binding_error(ErrorCode::InvalidArgument, "missing tool catalog");
         } else if (!std::get<ManagedToolBinding::Factory>(source))
             return binding_error(ErrorCode::InvalidArgument, "missing task tool factory");
     }

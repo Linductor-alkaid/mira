@@ -30,6 +30,8 @@ with tempfile.TemporaryDirectory() as root:
     assert digest(tools, size='4097') != expected
     assert digest(tools[:1]) != expected
     assert digest([dict(tools[0], description='changed'), tools[1]]) != expected
+    for name in ('wait', 'deliver-follow.up', 'spawn_agent', 'run_workflow', 'web.search'):
+        digest([dict(tools[0], name=name), tools[1]], reject=True)
     for invalid in ([], tools * 2, {'tools': tools, 'nextCursor': 'private'},
                     [dict(tools[0], annotations={'readOnlyHint': 'private'})]):
         digest(invalid, reject=True)

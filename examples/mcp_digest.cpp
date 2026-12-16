@@ -1,5 +1,7 @@
 #include <mira/adapters/net/mcp_client_session.hpp>
 
+#include <mira/tool_catalog.hpp>
+
 #include <charconv>
 #include <fstream>
 #include <iostream>
@@ -31,7 +33,7 @@ bool read_tools(const char *path, mira::McpServerListing &listing) {
         return false;
     for (const auto &entry : tools) {
         auto tool = mira::adapters::net::parse_mcp_tool_descriptor(entry);
-        if (!tool)
+        if (!tool || mira::ToolCatalog::reserved_name(tool.value().name))
             return false;
         listing.tools.push_back(std::move(tool).value());
     }
