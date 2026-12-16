@@ -4,6 +4,8 @@
 > 负责人：Mira Maintainers
 > 更新日期：2026-12-16
 
+2026-12-16，[M40-04o16](m40-unified-tool-access.md) 已验证嵌入轮次可同时使用受管记忆与工具历史，并核对预算、撤权与分段阅读。
+
 2026-12-16，[M40-04o15](m40-unified-tool-access.md) 在 Mirage 绑定本地档案主体，验证共用学习库时的工具经验隔离与重启恢复。
 
 2026-12-16，[M40-04o14](m40-unified-tool-access.md) 修复 Mirage 共享执行会话下命令输出跨历史读取与配额混用。
