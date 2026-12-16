@@ -297,6 +297,7 @@ int main() {
     MIRA_CHECK(session.value().command.outcome(2s));
     MIRA_CHECK(runtime.session_snapshot(session.value().id).value().state ==
                mira::SessionState::Autonomous);
+    MIRA_CHECK(!runtime.submit_task(mira::TaskSpec{.goal = "unbound", .user_constraints = {}}));
     auto task = runtime.submit_task(session.value().id,
                                     mira::TaskSpec{.goal = "goal", .user_constraints = {}});
     MIRA_CHECK(task);
@@ -328,6 +329,38 @@ int main() {
     MIRA_CHECK(shutdown && shutdown.value().outcome(2s));
     MIRA_CHECK(runtime.finish_shutdown().clean);
     MIRA_CHECK(runtime.state() == mira::RuntimeState::Stopped);
+
+    mira::MiraRuntime desktop({1, 8, 32});
+    const auto display = [] {
+        return std::make_shared<mira::adapters::simulator::SimulatorEnvironment>(
+            mira::adapters::simulator::SimulatorSetup::single_display());
+    };
+    MIRA_CHECK(!desktop.initialize(nullptr, 2s));
+    MIRA_CHECK(!desktop.initialize(display(), 0ms));
+    const auto bound = desktop.initialize(display(), 2s, principal);
+    MIRA_CHECK(bound && !desktop.initialize(display(), 2s));
+    MIRA_CHECK(desktop.session_snapshot(bound.value()).value().principal.user_id ==
+               principal.user_id);
+    const auto other = desktop.open_session(display());
+    MIRA_CHECK(other && other.value().command.outcome(2s));
+    const mira::TaskSpec goal{.goal = "desktop goal", .user_constraints = {}};
+    const auto first_input = desktop.submit_task(goal);
+    MIRA_CHECK(first_input && first_input.value().command.outcome(2s));
+    MIRA_CHECK(desktop.task_snapshot(first_input.value().id).value().session_id == bound.value());
+    MIRA_CHECK(desktop.request_human_takeover(bound.value()).value().outcome(2s));
+    const auto blocked = desktop.submit_task(goal);
+    MIRA_CHECK(blocked && blocked.value().command.outcome(2s).value().status ==
+                              mira::SettlementStatus::Failed);
+    MIRA_CHECK(desktop.release_human_takeover(bound.value()).value().outcome(2s));
+    const auto next = desktop.submit_task(goal);
+    MIRA_CHECK(next && next.value().command.outcome(2s));
+    MIRA_CHECK(first_input.value().id != next.value().id);
+    MIRA_CHECK(desktop.task_snapshot(next.value().id).value().session_id == bound.value());
+    MIRA_CHECK(desktop.close_session(bound.value()).value().outcome(2s));
+    const auto closed = desktop.submit_task(goal);
+    MIRA_CHECK(closed &&
+               closed.value().command.outcome(2s).value().status == mira::SettlementStatus::Failed);
+    MIRA_CHECK(desktop.finish_shutdown().clean && !desktop.submit_task(goal));
 
     mira::Observation recorded;
     recorded.id = mira::ObservationId::generate();

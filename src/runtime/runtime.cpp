@@ -171,6 +171,7 @@ class MiraRuntime::Impl final {
     std::atomic<std::uint64_t> control_sequence{0};
 
     mutable std::mutex records_mutex;
+    std::optional<SessionId> environment_session; // Fixed once, guarded by records_mutex.
     std::unordered_map<SessionId, SessionRecord, StrongIdHash<SessionId>> sessions;
     std::unordered_map<TaskId, TaskRecord, StrongIdHash<TaskId>> tasks;
     std::unordered_map<OperationId, OperationRecord, StrongIdHash<OperationId>> operations;
@@ -620,6 +621,44 @@ Result<void> MiraRuntime::initialize() {
     if (failure)
         return *failure;
     return Result<void>{};
+}
+
+Result<SessionId> MiraRuntime::initialize(std::shared_ptr<IEnvironment> environment,
+                                          std::chrono::milliseconds command_wait,
+                                          PrincipalContext principal) {
+    if (!environment || command_wait <= std::chrono::milliseconds::zero())
+        return make_error(ErrorCode::InvalidArgument,
+                          "environment and positive command wait required");
+    if (auto initialized = initialize(); !initialized)
+        return initialized.error();
+    const auto opened = open_session(std::move(environment), {.principal = std::move(principal)});
+    const auto fail = [this](Error error) -> Result<SessionId> {
+        if (!finish_shutdown().clean)
+            return make_error(ErrorCode::Internal, "environment binding and shutdown failed");
+        return error;
+    };
+    if (!opened)
+        return fail(opened.error());
+    const auto applied = opened.value().command.outcome(command_wait);
+    if (!applied)
+        return fail(applied.error());
+    if (applied.value().status != SettlementStatus::Applied)
+        return fail(applied.value().error.value_or(
+            make_error(ErrorCode::InvalidState, "environment binding failed")));
+    std::lock_guard lock(impl_->records_mutex);
+    impl_->environment_session = opened.value().id;
+    return opened.value().id;
+}
+
+Result<TaskSubmission> MiraRuntime::submit_task(TaskSpec task) {
+    std::optional<SessionId> bound;
+    {
+        std::lock_guard lock(impl_->records_mutex);
+        bound = impl_->environment_session;
+    }
+    if (!bound)
+        return make_error(ErrorCode::InvalidState, "runtime has no bound environment");
+    return submit_task(*bound, std::move(task));
 }
 
 Result<SessionSubmission> MiraRuntime::open_session(std::shared_ptr<IEnvironment> environment,

@@ -1,8 +1,8 @@
 # Mira 宿主接口审计
 
 > 状态：Active
-> 更新日期：2026-12-14
-> 工作项：M37-08、M37-12、MNT-202612-CONS-05
+> 更新日期：2026-12-16
+> 工作项：M37-08、M37-12、M40-04i、MNT-202612-CONS-05
 > 决策：[DEC-284](../decisions/DEC-284-managed-conversation-owns-commitment-dispatch.md)、[DEC-290](../decisions/DEC-290-unified-agent-host.md)
 
 ## 安装面与常用入口
@@ -13,9 +13,11 @@
 常驻对话路径的调用数和安装面分别记录。
 
 常驻文本从 [`Mira::memory_host`](managed-conversation.md) 接入，调用 `open`、`receive`、`close`，
-提供 `authorize` 和 `send`。普通宿主传入私有目录、会话身份、外部 Executor、环境和模型 Provider 工厂。
-Mira 装配 Runtime、Coordinator、Gateway 和持久层。到期工作独立于入站调用。默认启动时工厂需提供两个使用同一 Profile ID 的独立 Provider。
+提供 `authorize` 和 `send`。普通宿主传入私有目录、稳定 Agent 身份、认证路由集合、外部 Executor、环境和模型 Provider 工厂。
+Mira 装配 Runtime、Coordinator、Gateway 和持久层。到期工作独立于入站调用。工厂提供一个入站 Provider，每个主体的到期工作各用一个独立的同 Profile Provider。
 终端所有输入格式都走同一个 `receive`。外部消息 ID 只用于重投识别。
+
+单环境嵌入可参考[最小宿主](../../examples/minimal_consumer.cpp)。由外部 owner 调用 `MiraRuntime::initialize(environment, command_wait, principal)`，成功后发布实例。`submit_task(TaskSpec)` 分配独立任务，必须检查命令结算。初始化返回的内部身份可供 Workflow 和接管使用。无绑定、接管中和绑定关闭后的提交无法执行，其他会话不会被自动选用。停机仍由 owner 调用 `finish_shutdown()` 并检查报告。该低层接纳仅供已授权的执行目标使用，保留上层消息的认证和重投检查。
 
 ## 按消费者核对
 
