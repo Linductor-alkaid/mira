@@ -268,6 +268,12 @@ int main(int argc, char **argv) {
     auto receive = [&] { return conversation.receive(message, make_control_context()); };
     MIRA_CHECK(receive() && trial.calls == 1 && trial.checked_results == 1);
     MIRA_CHECK(receive().value().duplicate && trial.rounds == 2 && trial.calls == 1);
+    message.text = "check a different status";
+    const auto conflict = receive();
+    MIRA_CHECK(!conflict && conflict.error().code == ErrorCode::AlreadyExists);
+    MIRA_CHECK(trial.rounds == 2 && trial.calls == 1 && deliveries == 1);
+    message.text = "check status";
+    MIRA_CHECK(receive().value().duplicate);
     message.input_id = "two";
     MIRA_CHECK(receive() && trial.calls == 1 && trial.checked_results == 2 && trial.rounds == 4);
     message.input_id = "three";

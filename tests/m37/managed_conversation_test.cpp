@@ -87,7 +87,7 @@ void run() {
     auto turn = make_turn(journal);
     ConversationMessage message{m28::make_principal(), "first", "terminal", "route", "hello"};
     auto receive = [&] { return turn->receive(message, make_control_context()); };
-    journal->reject = "mira.conversation.receive-reserved.v1";
+    journal->reject = "mira.conversation.receive-reserved.v2";
     check(!receive() && sends == 0 && host.ledger_event_types().empty(),
           "an unconfirmed reservation blocks intake before creating work");
     journal->reject.clear();
@@ -107,10 +107,31 @@ void run() {
     check(repeated.duplicate && repeated.delivery == ReplyDelivery::Delivered &&
               repeated.delivery_id == first.delivery_id && sends == 1,
           "redelivery reads the original receipt");
+    auto old = std::make_shared<FaultStore>();
+    const auto stream = SessionId{first.delivery_id.value};
+    const auto original = take(journal->read({stream, {}, 3}));
+    check(original.events.size() == 3 && original.events.front().payload.data.size() == 128 &&
+              original.events.front().payload.data.find(message.text) == std::string::npos,
+          "the reservation only stores the two digests");
+    for (const auto &event : original.events) {
+        auto payload = event.payload;
+        if (payload.type == "mira.conversation.receive-reserved.v2") {
+            payload.type = "mira.conversation.receive-reserved.v1";
+            payload.data = digest_string(message.destination).to_string();
+        }
+        take(old->append({event.event_id, event.runtime_id, stream, {}, payload}));
+    }
+    auto legacy = make_turn(old);
+    const auto prior = take(legacy->receive(message, make_control_context()));
+    check(prior.duplicate && prior.delivery_id == first.delivery_id && sends == 1,
+          "read v1 receipts without admitting a new turn");
+    take(legacy->close());
+    message.text += "!";
     message.destination = "different route";
     auto conflict = receive();
     check(!conflict && conflict.error().code == ErrorCode::PermissionDenied && sends == 1,
           "redelivery cannot move the bound route");
+    message.text = "hello";
     message.channel = "other-channel";
     check(take(receive()).delivery_id != first.delivery_id && sends == 2,
           "channels have distinct idempotency scopes");
@@ -299,6 +320,11 @@ void owned_conversation() {
     check(executor.submit_auto([] { return 7; }).get() == 7,
           "closing the conversation leaves the borrowed executor usable");
     auto reopened = take(ManagedConversation::open(config, channel));
+    message.text += " ";
+    const auto conflict = reopened->receive(message, make_control_context());
+    check(!conflict && conflict.error().code == ErrorCode::AlreadyExists && sends == 1,
+          "reopening rejects changed text even if it only differs by whitespace");
+    message.text.pop_back();
     const auto repeated = take(reopened->receive(message, make_control_context()));
     check(repeated.duplicate && repeated.delivery_id == first.delivery_id && sends == 1,
           "reopening owned services keeps the durable delivery identity");

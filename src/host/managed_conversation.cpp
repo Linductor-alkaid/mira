@@ -18,6 +18,7 @@ namespace {
 
 using namespace std::chrono_literals;
 constexpr auto kReserved = "mira.conversation.receive-reserved.v1";
+constexpr auto kInputReserved = "mira.conversation.receive-reserved.v2";
 constexpr auto kSending = "mira.conversation.send-started.v1";
 constexpr auto kDelivered = "mira.conversation.delivered.v1";
 constexpr auto kCheckDecision = "mira.delegation.check.v1";
@@ -45,14 +46,29 @@ Id128 turn_identity(std::string_view source, Id128 agent, const PrincipalContext
     return Id128{key};
 }
 
+// The journal key must not depend on the body: changed text with the same ID
+// is a conflict, never a new operation. Hash the unbounded body without copying it.
+std::string input_fingerprint(OperationId id, std::string_view text) {
+    return digest_string(id.to_string() + digest_string(text).to_string()).to_string();
+}
+
 Result<ManagedTurnReceipt> read_delivery(const EventPage &page, OperationId id,
-                                         const std::string &destination_digest) {
+                                         std::string_view destination_digest,
+                                         std::optional<std::string_view> text = std::nullopt) {
     const auto &events = page.events;
     auto invalid = failure(ErrorCode::DataLoss, "invalid managed conversation journal");
-    if (page.has_more || events.empty() || events.front().payload.type != kReserved)
+    if (page.has_more || events.empty())
         return invalid;
-    if (events.front().payload.data != destination_digest)
+    const auto &reservation = events.front().payload;
+    const std::string_view data = reservation.data;
+    const bool bound = reservation.type == kInputReserved;
+    if (bound ? !text || data.size() != 128 || !digest_from_hex(data.substr(64))
+              : reservation.type != kReserved || data.size() != 64)
+        return invalid;
+    if (data.substr(0, 64) != destination_digest)
         return failure(ErrorCode::PermissionDenied, "message already belongs to another route");
+    if (bound && data.substr(64) != input_fingerprint(id, *text))
+        return failure(ErrorCode::AlreadyExists, "message ID already used for different text");
     if (events.size() == 1)
         return ManagedTurnReceipt{id, ReplyDelivery::NotSent, true, true};
     if (events.size() == 2 && events[1].payload.type == kNotSent)
@@ -177,7 +193,7 @@ Result<ManagedTurnReceipt> ManagedConversation::receive(const ConversationMessag
     if (!page)
         return page.error();
     if (!page.value().events.empty()) {
-        auto prior = read_delivery(page.value(), delivery_id, destination);
+        auto prior = read_delivery(page.value(), delivery_id, destination, message.text);
         if (!prior || prior.value().delivery != ReplyDelivery::Delivered ||
             !prior.value().needs_reconciliation)
             return prior;
@@ -206,7 +222,9 @@ Result<ManagedTurnReceipt> ManagedConversation::receive(const ConversationMessag
             return with_id(saved.error());
         return ManagedTurnReceipt{delivery_id, ReplyDelivery::NotSent};
     };
-    if (const auto reserved = append(kReserved, destination); !reserved)
+    if (const auto reserved =
+            append(kInputReserved, destination + input_fingerprint(delivery_id, message.text));
+        !reserved)
         return with_id(reserved.error());
 
     InputEnvelope envelope;
