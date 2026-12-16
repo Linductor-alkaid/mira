@@ -32,6 +32,10 @@ Observe -> Reason -> Plan -> Act -> Verify
 - **API-first model layer.** OpenAI-compatible providers behind `IModelProvider`;
   model output is parsed and validated into structured decisions before anything
   reaches the environment.
+- **One tool catalog.** [Native tools](docs/api/model-agent-loop.md#原生工具目录),
+  [MCP over HTTP](docs/api/model-agent-loop.md#由-mira-建立-mcp-http-会话), and
+  [Linux stdio servers](docs/api/model-agent-loop.md#由-mira-建立-mcp-stdio-会话)
+  share discovery and per-task authorization. Approve local executables separately.
 
 ## Architecture
 

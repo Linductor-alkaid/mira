@@ -4,12 +4,12 @@
 > [DEC-039](../decisions/DEC-039-mcp-tool-module-admission.md)；实现载体为
 > [M7](../plans/m7-tools-evaluation-platform-v1.md) 的 MCP 准入阶段；本文代码片段均为
 > 契约草案，签名以实现为准）  
-> 版本：1.0  
-> 更新日期：2026-09-20  
+> 版本：1.1
+> 更新日期：2026-12-16
 > 负责人：Mira Maintainers  
 > 适用范围：MCP Server tool 经统一 descriptor 进入 Tool 模组体系的 Core 侧契约
-> （转换、准入、会话生命周期映射、执行适配）；不覆盖 MCP client 传输实现与
-> server 生命周期管理（宿主/Adapter 职责）  
+> （转换、准入、会话生命周期映射、执行适配）。第 15 至 17 节补充
+> [M40](../plans/m40-unified-tool-access.md) 的会话装配及 Adapter 传输边界。
 > 上位设计：[工具模组设计](tool_module_design.md)、
 > [Agent Harness 与 Workflow 架构设计](agent_harness_and_workflow_architecture.md)  
 > 决策依据：[DEC-039](../decisions/DEC-039-mcp-tool-module-admission.md)、

@@ -4,9 +4,9 @@
 > 负责人：Mira Maintainers
 > 更新日期：2026-12-16
 
-2026-12-16，[M40-06e](m40-unified-tool-access.md) 已在 Mirage 验证 Linux stdio 工具部署。下一步补齐 HTTP SSE 回复续传和独立通知。
+2026-12-16，[M40-06](m40-unified-tool-access.md) 已在 Mirage 隔离验证 Linux stdio 工具部署、HTTP SSE 回复续传和独立清单通知。
 
-2026-12-16，[M40-04e/f/g](m40-unified-tool-access.md) 已将受管单轮执行、工具目录合并和流式恢复接入 Mirage 生产会话。Mirage 已验证历史保留范围内的消息去重、超时回执查询和中断后防重放。持久收发迁移和 MCP 其余传输能力继续跟踪。
+2026-12-16，[M40-04e/f/g](m40-unified-tool-access.md) 已将受管单轮执行、工具目录合并和流式恢复接入 Mirage 生产会话。Mirage 已验证历史保留范围内的消息去重、超时回执查询和中断后防重放。M40-04 继续跟踪 Mirage 生产持久收发、记忆、承诺和关闭迁移。
 
 2026-12-15：[M40](m40-unified-tool-access.md) 先交付统一入口的外部工具接入，供 M37 和 M38 使用。
 
@@ -1612,7 +1612,7 @@ M4–M7 的范围、稳定工作项、Executor 路由、测试矩阵、风险、
 | [DEC-036](../decisions/DEC-036-consolidation-model-supply.md) | 语义固化与 Working Context 的模型供给口径（可用源模型，不要求专用小模型；部分修订 DEC-032/DEC-035） | Accepted | M17–M20（历史证据保留，不追溯改写） |
 | [DEC-037](../decisions/DEC-037-temporal-policy.md) | Temporal Policy——高频条件策略的经验固化方向（Issue #50；统一 Policy 抽象，Stage T1–T6） | Accepted（方向；Stage T1 已由 [M26](m26-temporal-policy-stage-t1.md) 交付关闭（PR #70，`Completed`）；T2/T3/T6 受 DEC-011 门禁） | M26（Stage T1）；T2–T6 逐阶段另行立项 |
 | [DEC-038](../decisions/DEC-038-unified-behavior-trace.md) | 统一 Behavior Trace——执行轨迹的三层语义投影（Issue #55/#56；L0 事件/L1 语义行为/L2 narrative，承接 DEC-026 §4 轨迹抽取非目标） | Accepted（方向；实现未开始） | M38 先消费学习所需的 L1 子集，完整 L1/L2 另行立项。词表沿用 [DEC-046](../decisions/DEC-046-entity-vocabulary-alignment.md) |
-| [DEC-039](../decisions/DEC-039-mcp-tool-module-admission.md) | MCP 工具模组准入——部署时注册的外部 Tool 来源（Issue #56；部分修订 DEC-009 备选方案第 5 条） | Accepted（方向；实现未开始） | M7 重定义已由 [DEC-042](../decisions/DEC-042-m7-scope-redefinition.md) 完成；实现随 M7 的 MCP 阶段（TM0–TM2 之后）立项 |
+| [DEC-039](../decisions/DEC-039-mcp-tool-module-admission.md) | MCP 工具模组准入——部署时注册的外部 Tool 来源（Issue #56；部分修订 DEC-009 备选方案第 5 条） | Accepted | M7 已交付清单准入，[M40](m40-unified-tool-access.md) 接入 HTTP 和 Linux stdio 客户端 |
 | [DEC-040](../decisions/DEC-040-tool-reference-and-skill-layer.md) | Tool 稳定引用、兼容状态与 Skill 层级（Issue #55/#56；引用钉住/跟随、`Runnable/Degraded/Invalid` 投影、Skill=暴露为 Tool 的 Workflow） | Accepted（方向；首阶段 TR0 稳定引用与兼容投影已由 [M7](m7-tools-evaluation-platform-v1.md) TR0 交付关闭（引用语法 v1 随该阶段冻结）；TR1 Skill 生命周期随后续阶段立项） | M7 模组体系落地后随其后阶段另行立项（[DEC-042](../decisions/DEC-042-m7-scope-redefinition.md)） |
 | [DEC-041](../decisions/DEC-041-session-world-state-projection.md) | 会话 World State 投影——Runtime 当前环境认知的共享表示（Issue #55；纯函数更新、事件确定性重建、消费者只读） | Accepted（方向；首阶段已由 [M27](m27-world-state-projection-core.md) 立项并跑前冻结（词表前置 [DEC-046](../decisions/DEC-046-entity-vocabulary-alignment.md)）并已交付关闭（`Completed`，[PR #71](https://github.com/Linductor-alkaid/mira/pull/71)）） | M27（首阶段）；消费接线与 Runtime/Session 集成逐阶段另行立项 |
 | [DEC-042](../decisions/DEC-042-m7-scope-redefinition.md) | M7 范围重定义——Tool 模组体系分阶段落地（`MNT-202609-30` 交付物；原 `M7-01`–`M7-28` 迁移映射，推迟项保持 DEC-011 证据门禁） | Accepted | M7（TM0 起） |
