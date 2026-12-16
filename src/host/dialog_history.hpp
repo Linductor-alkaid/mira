@@ -141,7 +141,13 @@ inline History recall(SqliteConversationIndex &index, const IEventStore &events,
                 continue;
             for (auto &turn : candidate.turns) {
                 const bool truncated = turn.text.ends_with("\n[truncated]");
-                if ((turn.recorded_at != WallTimePoint{} && !(expand && truncated)) ||
+                // The index retains rendered tool calls for inspection. Only replay
+                // actual speech, even for an older index with complete timestamps.
+                const bool assistant = turn.kind == ConversationEntry::Kind::AssistantSpeech;
+                const auto indexed_bytes = turn.text.size();
+                if (assistant)
+                    turn.text.clear();
+                if ((!assistant && turn.recorded_at != WallTimePoint{} && !(expand && truncated)) ||
                     turn.session_sequence == 0)
                     continue;
                 EventSliceQuery source;
@@ -153,13 +159,24 @@ inline History recall(SqliteConversationIndex &index, const IEventStore &events,
                 source.scan_limit = 1;
                 const auto page = events.read_slice(source);
                 if (!page || page.value().events.size() != 1 ||
+                    page.value().events.front().session_id != session ||
+                    page.value().events.front().session_sequence != turn.session_sequence ||
                     page.value().events.front().event_id != turn.origin)
                     continue;
                 const auto original = project_conversation_entry(page.value().events.front());
                 if (!original || !original.value() || original.value()->kind != turn.kind)
                     continue;
                 turn.recorded_at = original.value()->recorded_at.wall;
-                if (expand && truncated && turn.kind == ConversationEntry::Kind::UserMessage) {
+                if (assistant) {
+                    constexpr std::string_view prefix = "assistant: ";
+                    const auto &speech = original.value()->spoken_text;
+                    if (!speech.empty() && indexed_bytes > prefix.size()) {
+                        auto line = ends(speech, indexed_bytes - prefix.size(), "\n[truncated]\n");
+                        if (!line.empty())
+                            turn.text = std::string(prefix) + line;
+                    }
+                } else if (expand && truncated &&
+                           turn.kind == ConversationEntry::Kind::UserMessage) {
                     const auto &full = original.value()->text;
                     constexpr std::string_view prefix = "user: ";
                     if (cost < turn.text.size() || !turn.text.starts_with(prefix))
@@ -175,6 +192,10 @@ inline History recall(SqliteConversationIndex &index, const IEventStore &events,
                     cost = other + turn.text.size();
                 }
             }
+            std::erase_if(candidate.turns, [](const auto &turn) { return turn.text.empty(); });
+            // An empty list would fall back to the raw segment in the generic converter.
+            if (candidate.turns.empty())
+                continue;
             auto replay = context_items_from_candidate(candidate);
             for (const auto &turn : candidate.turns) {
                 if (turn.kind == ConversationEntry::Kind::UserMessage)

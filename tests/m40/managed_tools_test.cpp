@@ -45,8 +45,22 @@ class Provider final : public IModelProvider {
             throw std::runtime_error("missing MCP tool");
         if (decide == request.tools.end())
             throw std::runtime_error("missing managed tool");
-        auto response = text_response("done");
+        auto response = text_response("status-answer-425");
         const int round = ++trial_.rounds;
+        if (round == 3 || round == 5) {
+            bool heard = false, narrated = false;
+            for (const auto &item : request.input)
+                for (const auto &part : item.content)
+                    if (const auto *text = std::get_if<TextPart>(&part)) {
+                        if (text->text.find("tool call read_status") != std::string::npos)
+                            throw std::runtime_error("historical tool arguments in prompt");
+                        heard |= text->text.find("status-answer-425") != std::string::npos;
+                        narrated |=
+                            text->text.find("tool call is a phrase-426") != std::string::npos;
+                    }
+            if (!heard || !narrated)
+                throw std::runtime_error("missing prior answer");
+        }
         if (round == 5) {
             BuiltinToolSpec spec;
             spec.tool_id = remote->tool_id;
@@ -59,6 +73,11 @@ class Provider final : public IModelProvider {
             spec.tool_id = read->tool_id;
             spec.wire_name = read->wire_name;
             response = tool_call_response(spec, "{}");
+            if (round == 1) {
+                auto narration = text_response("tool call is a phrase-426");
+                response.output.insert(response.output.begin(),
+                                       std::move(narration.output.front()));
+            }
             if (round == 3)
                 trial_.granted = false;
         } else {
