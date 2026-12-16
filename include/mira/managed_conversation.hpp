@@ -192,6 +192,13 @@ struct ManagedTurnExecution final {
     std::function<std::optional<ConversationToolExperience>(EventId)> tool_experience{};
     // Borrowed, already bound to this task. Read only the admitted recall cache.
     const MemoryAgentService *memory = nullptr;
+    // Optional authenticated social binding. Mira owns tool selection, evidence checks and
+    // persistence. The host supplies only the verified principal and paired stores.
+    std::optional<ManagedSocialBinding> social = std::nullopt;
+    std::optional<PrincipalContext> social_principal = std::nullopt;
+    // Receives bounded diagnostics from social settlement. It runs on the turn worker and must
+    // not block or throw.
+    std::function<void(std::string)> diagnostic_sink{};
 };
 
 // One external owner per agent and journal. Reuse the same agent_id across
