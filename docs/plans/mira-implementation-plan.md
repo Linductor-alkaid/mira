@@ -4,6 +4,8 @@
 > 负责人：Mira Maintainers
 > 更新日期：2026-12-16
 
+2026-12-16，[M40-04o1](m40-unified-tool-access.md) 已在 Mirage 生产入口联验。Mira 在宿主保存消息并发布回执后放行工具。存储结果未知时保留记录供核对。生产历史、记忆和承诺迁移继续由 M40-04o 跟踪。
+
 2026-12-16，[M40-04l/m/n/p](m40-unified-tool-access.md) 已验证默认入口工具崩溃恢复及消息正文冲突、工作流桌面工具准入和独立授权的 MCP 只读调用。M40-04o 继续核对生产持久收件。
 
 2026-12-16，[M40-06](m40-unified-tool-access.md) 已在 Mirage 隔离验证 Linux stdio 工具部署、HTTP SSE 回复续传和独立清单通知。
