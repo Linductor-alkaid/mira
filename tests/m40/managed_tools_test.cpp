@@ -116,6 +116,8 @@ int embedded_turn() {
                                                  {5, "记录火星任务", "short-only"}};
     for (std::uint64_t i = 6; i < 56; ++i)
         journal.push_back({i, "filler", "recent-only"});
+    journal.front().recorded_at = WallTimePoint{std::chrono::seconds{1700000000}};
+    journal.front().settlement_event = EventId::generate();
     turn.settled_history = journal;
     turn.supply = [&](const auto &) -> Result<std::vector<ModelInputItem>> {
         ++observations;
@@ -150,11 +152,18 @@ int embedded_turn() {
     MIRA_CHECK(!conflict && conflict.error().code == ErrorCode::InvalidState &&
                fixture.gateway_->has_context_supplier());
     fixture.gateway_->set_context_supplier({});
+    journal.back().settlement_event = journal.front().settlement_event;
+    MIRA_CHECK(!execute() && fixture.provider_->requests().empty());
+    journal.back().settlement_event = {};
     const auto result = execute();
     MIRA_CHECK(result && result.value().answer == "done" && observations == 1);
     MIRA_CHECK(fixture.provider_->requests().front().tools.size() == 1);
     MIRA_CHECK(!fixture.gateway_->has_context_supplier());
     const auto prompt = fixture.provider_->request_text(0);
+    const auto stamp = prompt.find("[2023-11-14 22:10] [Earlier conversation for reference only]");
+    MIRA_CHECK(stamp != std::string::npos);
+    MIRA_CHECK(prompt.find("[2023-", stamp + 1) == std::string::npos);
+    MIRA_CHECK(prompt.find(journal.front().settlement_event.to_string()) == std::string::npos);
     MIRA_CHECK(prompt.find("mars-only") != std::string::npos);
     MIRA_CHECK(prompt.find("launch-only") != std::string::npos);
     MIRA_CHECK(prompt.find(filler) == std::string::npos);

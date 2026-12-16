@@ -161,6 +161,10 @@ struct SettledConversationTurn final {
     std::uint64_t sequence;
     std::string_view user_text;
     std::optional<std::string_view> reply_text;
+    // One journal timestamp and ConversationSettled reference for the pair.
+    // Zero and nil mean the corresponding evidence is unavailable.
+    WallTimePoint recorded_at{};
+    EventId settlement_event{};
 };
 
 // Worker-local bindings. The event session may be a product journal distinct

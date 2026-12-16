@@ -185,8 +185,8 @@ inline std::string passage(std::string_view text, std::size_t limit,
     return best;
 }
 
-// Product journals have no Mira event IDs. Rank whole pairs with the native
-// index and keep the projection local to this authenticated turn.
+// Rank whole pairs locally. A settlement identifies the pair even when
+// earlier journal entries have been evicted and segment offsets change.
 inline Result<std::vector<ContextItem>> recall_settled(const ManagedTurnExecution &turn,
                                                        std::string_view message,
                                                        const OperationContext &context,
@@ -206,9 +206,13 @@ inline Result<std::vector<ContextItem>> recall_settled(const ManagedTurnExecutio
     InMemoryContextIndex index(policy);
     std::optional<ContextAssetId> previous;
     std::size_t offset = 0;
+    std::set<EventId> settlements;
     for (const auto &entry : turn.settled_history) {
         if (context.cancelled_or_expired(Timestamp::now()))
             return std::vector<ContextItem>{};
+        if (!entry.settlement_event.is_nil() && !settlements.insert(entry.settlement_event).second)
+            return make_context_error(ContextDomainCode::InvalidItem,
+                                      "duplicate conversation settlement");
         previous.reset();
         const auto reply = entry.reply_text.value_or("");
         if (entry.user_text.empty() ||
@@ -217,16 +221,16 @@ inline Result<std::vector<ContextItem>> recall_settled(const ManagedTurnExecutio
             continue;
         const ConversationEntry pair[] = {
             {Kind::UserMessage,
-             {},
+             {.wall = entry.recorded_at},
              passage(entry.user_text, part_bytes, terms, context),
-             {},
+             entry.settlement_event,
              entry.sequence},
             {reply.empty() ? Kind::LoopOutcome : Kind::AssistantSpeech,
              {},
              reply.empty()
                  ? (entry.reply_text ? "previous turn had no answer" : "previous turn failed")
                  : passage(reply, part_bytes, terms, context),
-             {},
+             entry.settlement_event,
              entry.sequence}};
         if (context.cancelled_or_expired(Timestamp::now()))
             return std::vector<ContextItem>{};
@@ -239,6 +243,12 @@ inline Result<std::vector<ContextItem>> recall_settled(const ManagedTurnExecutio
         auto &segment = segments.value().front();
         ContextIndexAsset asset;
         asset.id = segment.asset_id;
+        if (!entry.settlement_event.is_nil()) {
+            asset.id = context_asset_id_from_seed("mira.conversation.settlement|" +
+                                                  turn.event_session.to_string() + "|" +
+                                                  entry.settlement_event.to_string());
+            asset.source_events.push_back(entry.settlement_event);
+        }
         asset.session = turn.event_session;
         asset.text = std::move(segment.text);
         asset.entries = std::move(segment.entries);
@@ -282,6 +292,7 @@ inline Result<std::vector<ContextItem>> recall_settled(const ManagedTurnExecutio
         auto replay = context_items_from_candidate(candidate);
         std::get<TextPart>(replay.front().content.front()).text.insert(0, prefix);
         for (auto &item : replay) {
+            std::erase(item.provenance, EventId{});
             item.sequence = items.size();
             items.push_back(std::move(item));
         }
