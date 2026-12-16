@@ -2,7 +2,7 @@
 
 > 状态：Active
 > 更新日期：2026-12-16
-> 依据：[DEC-282](../decisions/DEC-282-managed-text-message-delivery.md)、[DEC-283](../decisions/DEC-283-shared-conversation-egress.md)、[DEC-284](../decisions/DEC-284-managed-conversation-owns-commitment-dispatch.md)、[DEC-286](../decisions/DEC-286-managed-dialog-turn.md)、[DEC-287](../decisions/DEC-287-managed-conversation-open.md)、[DEC-290](../decisions/DEC-290-unified-agent-host.md)
+> 依据：[DEC-282](../decisions/DEC-282-managed-text-message-delivery.md)、[DEC-283](../decisions/DEC-283-shared-conversation-egress.md)、[DEC-284](../decisions/DEC-284-managed-conversation-owns-commitment-dispatch.md)、[DEC-286](../decisions/DEC-286-managed-dialog-turn.md)、[DEC-287](../decisions/DEC-287-managed-conversation-open.md)、[DEC-290](../decisions/DEC-290-unified-agent-host.md)、[DEC-293](../decisions/DEC-293-unified-tool-access.md)
 
 常驻文本宿主链接 `Mira::memory_host`，在非 worker 线程调用 `ManagedConversation::open(config, channel)`。
 配置包含已初始化的 kairo Executor、现有私有目录、稳定 Agent ID、同租户认证路由 `routes`、环境和模型 Provider 工厂，可附带报告者、时区、人格和工具。每个主体登记一个可回送的地址。空集、重复主体、跨租户配置在启动前被拒绝。每个私有目录由一个 Agent 独占。
@@ -190,7 +190,7 @@ return mira::ManagedConversation::execute_turn(gateway, std::move(turn), message
 
 ### 嵌入式跟进
 
-`open_follow_ups` 只启动到期调度，使用独立私有目录、稳定主体和渠道。每条路由创建一个独立模型实例。这个 owner 拒绝 `receive`，不打开普通会话、记忆库或社交目录。宿主先停止嵌入轮次，再关闭 owner，最后关闭共享 Executor。
+`open_follow_ups` 只启动到期调度，使用独立私有目录、稳定主体和渠道。调度路由的主体需要任务接纳权限（默认 `mira.interaction.input`）。这项权限限于该路由，不要求桌面或外部工具权限。每条路由创建一个独立模型实例。这个 owner 拒绝 `receive`，不打开普通会话、记忆库或社交目录。宿主先停止嵌入轮次，再关闭 owner，最后关闭共享 Executor。
 
 ```cpp
 std::shared_ptr<const mira::PendingFollowUp> pending;

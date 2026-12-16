@@ -3,13 +3,14 @@
 > 状态：Active（TM0/TM1/TM2 已实现：TM0 契约与协商 2026-09-16 交付，TM1 Registry
 > 生命周期 2026-09-19 交付，TM2 LLM 暴露投影 2026-09-19 交付，MCP 准入阶段
 > （DEC-039）2026-09-20 交付，均见
-> [M7](../plans/m7-tools-evaluation-platform-v1.md)；其余后续阶段为规范草案）  
-> 版本：1.4  
-> 更新日期：2026-09-20  
+> [M7](../plans/m7-tools-evaluation-platform-v1.md)。统一工具目录、按任务发现和 MCP 客户端见
+> [M40](../plans/m40-unified-tool-access.md) 的 Linux 验收范围。其余后续阶段为规范草案）
+> 版本：1.5
+> 更新日期：2026-12-16
 > 适用范围：ToolModule manifest、Capability 目录与协商、ModuleRegistry、双消费者投影  
 > 上位设计：[Mira Runtime 设计](mira_runtime_design.md)  
 > 决策依据：[DEC-009](../decisions/DEC-009-tool-module-boundary.md)、
-> [DEC-039](../decisions/DEC-039-mcp-tool-module-admission.md)
+> [DEC-039](../decisions/DEC-039-mcp-tool-module-admission.md)、[DEC-293](../decisions/DEC-293-unified-tool-access.md)
 
 ## 1. 背景、目标与非目标
 
@@ -556,3 +557,9 @@ Procedure 写入接线）；§8 投影消费者的「Workflow 准入」自此由
 [M40-04o19](../plans/m40-unified-tool-access.md) 在 Mirage 的持久历史中保留已核对的 `UserMessageInjected` 事件 ID。宿主将当前档案、历史、任务、输入及结算事件和正文摘要一起计算绑定摘要。Mira 选中历史问答并请求工具经验时，宿主重新核对该绑定。冲突只阻止工具经验进入上下文，原问答仍由历史授权控制。诊断裁剪不移除绑定，删除历史时随轮次删除。旧记录不能补建发言来源。
 
 [M40-04o20](../plans/m40-unified-tool-access.md) 将跨 Loop 的内建名冲突检查放在 `ToolCatalog::create`。任意原生或 MCP 成员使用保留名或与其冲突的点号、连字符别名，整份目录拒绝。`ToolCatalog::reserved_name` 供部署者和离线摘要工具预检。条件内建工具无需每轮重新枚举保留名。模型适配器仍需核对供应商映射的唯一性。
+
+### 嵌入轮次与到期任务
+
+按 [DEC-293](../decisions/DEC-293-unified-tool-access.md) 和 [M40-04o28](../plans/m40-unified-tool-access.md)，宿主为可持久交付的轮次绑定独立的到期调度服务及授权路由。Mira 将 `decide_follow_up` 纳入本轮工具和上下文预算，保管模型选择。宿主保存成功的原问答后，用本轮任务和结算证据[确认交付](../api/managed-conversation.md#嵌入式跟进)。Mira 复核身份、正文、路由和目标负载版本，按操作标识去重。
+
+到期任务只暴露 `deliver_follow_up`。它使用独立模型实例，沿原路由交付，宿主按投递标识去重。任务不继承前台工具目录、桌面观察或文件权限。Mirage 仅为本地档案的默认历史提供此路由。更换档案或默认历史标识后，旧目标不会转投到新历史。

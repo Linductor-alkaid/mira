@@ -5,7 +5,7 @@
 > 所属计划：[Mira 实施总计划](mira-implementation-plan.md)
 > 依据：[DEC-196](../decisions/DEC-196-agent-owned-decisions-and-social-participation.md)、[DEC-195](../decisions/DEC-195-autonomous-memory-and-data-erasure.md)、[DEC-202](../decisions/DEC-202-outward-and-task-conversations.md)、
 > [DEC-288](../decisions/DEC-288-task-execution-strategy.md)、[DEC-290](../decisions/DEC-290-unified-agent-host.md)
-> 更新日期：2026-12-15
+> 更新日期：2026-12-16
 > 发布边界：先交付可重复的隔离实验和宿主参考接线，再逐项验收生产通道
 
 ## 1. 实验与交付顺序
@@ -196,6 +196,10 @@ ctest --test-dir build/debug -j 8 --output-on-failure \
 
 Mira Maintainers 在测试模型与独立授权的外部渠道就绪后补跑联验。启动资源装配收敛、异步收件、
 已交付答复后的承诺写入恢复和渠道对账继续按 M37-08 跟踪。
+
+### M37-08 嵌入式交付对账边界
+
+2026-12-16，[M40-04o28](m40-unified-tool-access.md) 已在 Mirage 验证保存失败不登记目标、已登记目标重启恢复和重投去重。产品回答保存后、目标登记前中断仍可能丢失内存中的待确认选择。重新提交原消息只返回原回执。M37-08 继续跟踪跨库对账。验收需在两次写入之间中断进程，重启后核对原路由、原答复与授权，证明恢复时不会重放工具、重复登记或重复投递。
 
 ### M37-08 持久文本会话默认装配
 

@@ -4,6 +4,8 @@
 > 负责人：Mira Maintainers
 > 更新日期：2026-12-16
 
+2026-12-16，[M40 统一工具接入](m40-unified-tool-access.md) 完成。原生与 MCP 工具已在 Mirage 桌面和持久入口联验。默认历史的承诺在回复保存后确认，到期任务独立投递。跨库中断恢复由 [M37-08](m37-independent-agent-and-delegation.md) 跟踪。
+
 2026-12-16，[M40-04o27](m40-unified-tool-access.md) Mirage 生产服务按 Mira 本轮工具清单生成提示，核算输出与历史压缩预算。
 
 2026-12-16，[M40-04o22 至 o23](m40-unified-tool-access.md) 在 Mirage 隔离 Workflow 与工具经验，验证清除当前档案用户记忆和重启重投。
@@ -594,7 +596,7 @@ M5/M6 的交付项（本地 OCR/检测/任务 ONNX 感知、连续轨迹与摇�
 | [M37](m37-independent-agent-and-delegation.md) | 独立个体决策、委托及社交经济实验。[DEC-202](../decisions/DEC-202-outward-and-task-conversations.md) 冻结对外会话与任务会话，按 DEC-288 逐步选择执行方式 | M28/M29 基础可复用；状态与委托先于 M32/M33 实验接线；综合验收消费 M30～M33 | 隔离实验与参考宿主，后续按通道接入生产 | In Progress |
 | [M38](m38-incremental-workflow-learning.md) | 从任务尝试增量更新学习草稿，跨重启接收指导、再探索、验证和发布 | M11～M14、M27；受管联验依赖 M37-08/09/11 | 离线参考宿主学习闭环 | Planned |
 | [M39](m39-agent-perception.md) | 统一常驻感知、视觉工作记忆及跨路径证据 | M27、M37，供 M38 使用 | Mirage 联验 | In Progress |
-| [M40](m40-unified-tool-access.md) | 统一工具接入、发现和授权 | M7、M35、M37 | 原生宿主与 MCP 分阶段联验 | In Progress |
+| [M40](m40-unified-tool-access.md) | 统一工具接入、发现和授权 | M7、M35、M37 | 原生宿主与 MCP 分阶段联验 | Completed |
 
 ### 4.1 当前状态复核与后续入口（2026-09-09）
 
