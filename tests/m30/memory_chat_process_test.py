@@ -1022,6 +1022,13 @@ def main(binary):
         task_root.mkdir()
         inspected = Path(root) / 'inspection.bin'
         inspected.write_bytes(b'x' * 7319)
+        # A workflow id or digest can contain the digit sequence by chance.
+        # Strip only complete opaque hex tokens, keeping facts and paths visible.
+        def contains_size(text):
+            return '7319' in re.sub(r'\b(?:[0-9a-f]{32}|[0-9a-f]{64})\b', '', text)
+
+        assert contains_size('file.size_bytes.observed=7319')
+        assert not contains_size('id=' + 'a' * 28 + '7319')
         _, task_log, tool_messages = chat(task_root, first_inspection + '\n', file=inspected)
         assert '7319' in next(item['content'] for item in tool_messages if item['role'] == 'tool')
         publication = re.search(r'file-observation event=([0-9a-f]+)', task_log)
@@ -1043,7 +1050,7 @@ def main(binary):
             procedure, hint = skills
             assert procedure[2] == 'procedure' and hint[2] == 'skill-hint', skills
             assert hint[0] == retained_hint[1] and 'filesystem metadata' in hint[3], skills
-            assert all('7319' not in row[3] and str(inspected) not in row[3] for row in skills)
+            assert all(not contains_size(row[3]) and str(inspected) not in row[3] for row in skills), skills
             assert db.execute('SELECT count(*) FROM memory_provenance WHERE record_id = ?',
                               (hint[0],)).fetchone() == (1,)
         question = 'What file size in bytes was observed?\n'
@@ -1130,7 +1137,7 @@ def main(binary):
             assert db.execute('SELECT count(*) FROM conversation_erasures').fetchone() == (1,)
         assert not session_path.exists()
         _, fresh_log, fresh_messages = chat(task_root, question)
-        assert all('7319' not in item['content'] for item in fresh_messages), fresh_messages
+        assert all(not contains_size(item['content']) for item in fresh_messages), fresh_messages
         assert f'record={record}' not in fresh_log, fresh_log
         other_session = session_path.read_text().strip()
         rejected = erase_session(other_session, operation[1])
