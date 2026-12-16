@@ -11,6 +11,18 @@
 
 namespace mira::host_detail {
 
+struct SessionBinding {
+    ConversationRoute route;
+    SessionId session;
+    // Recovery requires a fresh dispatch lease after every restart.
+    SessionId dispatch{};
+    std::unique_ptr<ModelGateway> due_gateway{};
+};
+
+Result<SessionId> conversation_session(const std::filesystem::path &, const PrincipalContext &,
+                                       bool require_existing = false);
+Result<void> retire_session(const std::filesystem::path &, const PrincipalContext &, SessionId);
+
 // Shared by ManagedConversation and offline maintenance. The external executor
 // outlives this owner. Resuming erasure does not reopen a deleted session.
 struct DurableServices {
@@ -18,7 +30,7 @@ struct DurableServices {
     MiraRuntime runtime;
     AgentPersonaCatalog personas;
     std::unique_ptr<ModelGateway> gateway;
-    std::unique_ptr<ModelGateway> due_gateway;
+    std::vector<SessionBinding> bindings;
     std::shared_ptr<FileEventStore> events;
     std::shared_ptr<SqliteMemoryStore> memory;
     std::unique_ptr<SqliteSocialDirectory> social;
@@ -30,7 +42,6 @@ struct DurableServices {
 
     ~DurableServices();
     Result<void> initialize(kairo::Executor &, const std::filesystem::path &,
-                            const PrincipalContext &, SessionId,
                             const std::shared_ptr<IEnvironment> &);
     Result<void> close();
     Result<void> bind_persona(TenantId, AgentPersonaConfiguration);
@@ -39,3 +50,10 @@ struct DurableServices {
 std::unique_ptr<ModelGateway> make_gateway(kairo::Executor &, std::shared_ptr<IModelProvider>,
                                            std::chrono::minutes);
 } // namespace mira::host_detail
+
+namespace mira {
+struct ManagedConversation::OwnedServices final : host_detail::DurableServices {
+    std::optional<ManagedToolBinding> tools;
+    std::shared_ptr<IEnvironment> environment;
+};
+} // namespace mira

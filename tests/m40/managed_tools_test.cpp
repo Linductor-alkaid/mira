@@ -166,8 +166,7 @@ int main(int argc, char **argv) {
         .executor = executor,
         .data_directory = root.path,
         .agent_id = Id128::generate(),
-        .route = route,
-        .session = SessionId::generate(),
+        .routes = {route},
         .environment = std::make_shared<test::FakeEnvironment>(),
         .create_model = [&]() -> Result<std::shared_ptr<IModelProvider>> {
             return std::shared_ptr<IModelProvider>(std::make_shared<Provider>(profile, trial));
@@ -274,7 +273,7 @@ int main(int argc, char **argv) {
     config.tools->catalog =
         [&](const ConversationRoute &who,
             const OperationContext &ctx) -> Result<ManagedToolBinding::Catalog> {
-        if (who.principal.user_id != route.principal.user_id || ctx.session != config.session ||
+        if (who.principal.user_id != route.principal.user_id || ctx.session.is_nil() ||
             ctx.task.is_nil() || !observed.expired())
             throw std::runtime_error("invalid task identity or stale owner");
         owners.push_back(ctx.task);
@@ -288,10 +287,10 @@ int main(int argc, char **argv) {
             route_allowed = false;
         auto task = std::make_shared<TaskId>(ctx.task);
         observed = task;
-        auto handler = [&, task,
-                        epoch = ctx.task_epoch](const JsonValue &args,
-                                                const OperationContext &call) -> Result<JsonValue> {
-            if (call.task != *task || call.task_epoch != epoch || call.session != config.session)
+        auto handler = [&, task, epoch = ctx.task_epoch,
+                        session = ctx.session](const JsonValue &args,
+                                               const OperationContext &call) -> Result<JsonValue> {
+            if (call.task != *task || call.task_epoch != epoch || call.session != session)
                 throw std::runtime_error("foreign tool caller");
             return read(args, call);
         };

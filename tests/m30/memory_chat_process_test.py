@@ -271,7 +271,9 @@ def main(binary):
                  expect_model=True, expect_selection=False, reporter="local"):
             args = [binary, str(directory)]
             if new_session:
-                args.append('--new-session')
+                # Exercise long-term recall with a cold history in this isolated fixture.
+                for binding in directory.glob('session-*'):
+                    binding.unlink()
             if file is not None:
                 args.extend(['--inspect-file', str(file)])
             request_count = len(requests)
@@ -902,7 +904,7 @@ def main(binary):
                             delivered['task']), dispatch
         assert saved_goal in commitments(), commitments()
         assert any(goal[:3] == (task_id, 0, 1) for goal in commitments())
-        stdout, again_log = serve(stderr_marker='ready session=')
+        stdout, again_log = serve(stderr_marker='commitment-dispatch ready')
         assert not stdout and len(due_requests) == 2, (stdout, again_log)
         assert 'submitted=0 started=0 fulfilled=0 failures=0' in again_log, again_log
         fulfilled_goal, = [goal for goal in commitments() if goal[0] == due_goal[0]]
@@ -945,7 +947,7 @@ def main(binary):
         assert all(old != new for old, new in zip(original_binding, new_binding)), new_binding
         restarted_goal, = [goal for goal in commitments() if goal[0] == restart_goal[0]]
         assert restarted_goal[1:3] == (1, 2), restarted_goal
-        stdout, idle_log = serve(stderr_marker='ready session=')
+        stdout, idle_log = serve(stderr_marker='commitment-dispatch ready')
         assert not stdout and 'fulfilled=0 failures=0 continued=0' in idle_log, idle_log
         assert declined_goal in commitments() and restarted_goal in commitments()
 
@@ -1126,8 +1128,8 @@ def main(binary):
             assert not db.execute('SELECT id FROM conversation_segments WHERE owner = ?',
                                   (projection[0],)).fetchall()
             assert db.execute('SELECT count(*) FROM conversation_erasures').fetchone() == (1,)
-        chat(task_root, question, expect_failure=True, expect_model=False)
-        _, fresh_log, fresh_messages = chat(task_root, question, new_session=True)
+        assert not session_path.exists()
+        _, fresh_log, fresh_messages = chat(task_root, question)
         assert all('7319' not in item['content'] for item in fresh_messages), fresh_messages
         assert f'record={record}' not in fresh_log, fresh_log
         other_session = session_path.read_text().strip()

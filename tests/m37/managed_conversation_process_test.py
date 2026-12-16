@@ -79,7 +79,7 @@ def main(binary):
                     check=False,
                 )
                 diagnostics = [line for line in output.stderr.splitlines()
-                               if not line.startswith(("commitment-dispatch ready session=", "conversation-index ",
+                               if not line.startswith(("commitment-dispatch ready", "conversation-index ",
                                                        "social-message ", "memory-record ",
                                                        "memory-use ", "memory-value "))
                                and not line.startswith("commitment-dispatch submitted=0 started=0 fulfilled=0 failures=0 continued=0 completed-occurrences=0")]

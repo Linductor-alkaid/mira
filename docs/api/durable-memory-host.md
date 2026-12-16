@@ -105,7 +105,7 @@ MIRA_MEMORY_CA_FILE='/etc/ssl/certs/ca-certificates.crt' \
 检查点、会话索引和长期记忆。每个非空输入行在当前会话创建新 Task。结束输入后以同一目录
 再次启动，即可从该会话已索引的片段续聊。Mira 保留最多三个近期片段，同时用当前问题在该会话内
 检索一个相关历史片段，未命中时用第四个近期片段补足。片段按资产 ID 去重，合计受同一检索预算
-限制，Gateway 按原始发言顺序和角色插入当前消息之前。启动时加 `--new-session` 切换到新会话。
+限制，Gateway 按原始发言顺序和角色插入当前消息之前。Mira 自行恢复当前主体的历史，终端不提供切换会话参数。
 从旧版示例升级时，首次运行会建立当前会话。旧 User 偏好可以通过原键擦除。
 
 模型请求包含当前时分和 UTC 偏移。CLI 默认使用 UTC，设置 `MIRA_MEMORY_TIME_OFFSET_MINUTES=480`
@@ -125,7 +125,7 @@ MIRA_MEMORY_CA_FILE='/etc/ssl/certs/ca-certificates.crt' \
 
 有配置时，Gateway 通过当前 Task、Session 和 epoch 绑定读取该版本，在模型请求中组装为
 独立的 System 项。空目录沿用默认会话提示。无效配置会在发送任何模型请求前报错。文件
-在下一次启动时重读，`--new-session` 可用同一人格开始新的会话。Mira 自主形成人格并持久化
+在下一次启动时重读。Mira 自主形成人格并持久化
 自我修订的路径由 M37-02/04 交付。参见[人格准入决策](../decisions/DEC-120-agent-persona-admission.md)。
 
 配置支持函数工具调用的模型。输入 `我更喜欢用中文交流。` 时，Mira 从当前输入准备偏好证据，
@@ -136,7 +136,7 @@ MIRA_MEMORY_CA_FILE='/etc/ssl/certs/ca-certificates.crt' \
 固定句式的记录标记为自述，模型解读的记录标记为未验证推断。Mira 为已注入轮次的普通消息自动登记
 发言者。标准错误中的 `social-message` 提供源事件 ID 和稳定发言对象 ID。目录保存事件位置和摘要，
 画像证据复用原始 `UserMessageInjected` 事件。
-使用 `--new-session` 重启后发送普通问题，Mira 从同一发言者的精确字段查询结果中选取最新记录，
+重启后发送普通问题，Mira 从同一发言者的精确字段查询结果中选取最新记录，
 经 Gateway 进入可选上下文。
 是否参考由 Mira 根据当轮交互决定。
 
@@ -158,7 +158,7 @@ build/debug/mira_memory_chat "$PWD/memory-chat-data" --forget-preference answer.
 ```
 
 `social-preference-erasure` 逐条报告该字段断言的记录 ID 和状态。`preference-erasure` 报告既有
-User 事务的结果，无记录时显示 `status=not-found`。用 `--new-session` 再次发问可验证长期召回。
+User 事务的结果，无记录时显示 `status=not-found`。重启后再次发问可验证长期召回。
 历史对话和来源事件按各自的保留契约处理。对话中的自然语言遗忘表达仍由
 Mira 处理。见 [独立数据擦除契约](memory-agent.md#宿主数据擦除与结算状态)。
 
@@ -174,8 +174,7 @@ build/debug/mira_memory_chat "$PWD/memory-chat-data" --forget-session-memory SES
 ```
 
 回执报告当前 Session 记忆记录和版本的删除计数，以及会话索引是否已擦除。
-会话索引保留旧来源屏障，原始事件日志仍按自身保留策略管理。完成后用 `--new-session`
-启动另一会话继续对话。原 Session 范围保持封锁，DEC-156 的同范围新世代由 M30-09 交付。
+会话索引保留旧来源屏障，原始事件日志仍按自身保留策略管理。完成后 Mira 解除对应的活动绑定，下次输入自动使用新会话。重查旧擦除回执不会解除新绑定。原 Session 范围保持封锁，DEC-156 的同范围新世代由 M30-09 交付。
 
 ### 委托的状态与决定
 
@@ -207,7 +206,7 @@ build/debug/mira_memory_chat "$PWD/memory-chat-data" --forget-session-memory SES
 可用 `kind` 在分页前筛选，翻页时保留同一筛选条件。
 见 [DEC-292](../decisions/DEC-292-versioned-delegation.md)。
 
-在同一私有目录重启并使用 `--new-session`，待处理的一次性承诺和活跃重复计划可作为低优先级上下文
+在同一私有目录重启，待处理的一次性承诺和活跃重复计划可作为低优先级上下文
 进入新对话。一次性跟进按 ID 读取前八条待办，按当前修订的派发回执区分 `pending`、`prepared`
 和 `submitted_unverified`。`recent_fulfillments(owner, kind, limit)` 按履约时间倒序返回已履约目标，
 需要 `List` 权限，范围为 1～128 条。对话取最近八条已履约跟进，标为 `fulfilled`，即使没有待办
@@ -256,8 +255,7 @@ printf '%s\n' 'What file size in bytes was previously observed?' | \
 
 宿主用 `ObservationRecorded` 和 `TaskFactVerified` 保存证据，协调层在结算时触发 Record。
 `file-observation` 报告验证事件 ID。后续相关提问通过 Recall 读取仍有效的同会话观测，
-`memory-use` 报告实际入模的记录 ID 和版本。示例只在一小时内提供该次历史观测。再用
-`--new-session` 可验证会话隔离。详见 [DEC-263](../decisions/DEC-263-record-session-verified-task-observations.md)。
+`memory-use` 报告实际入模的记录 ID 和版本。示例只在一小时内提供该次历史观测。使用另一个认证主体可验证会话隔离。详见 [DEC-263](../decisions/DEC-263-record-session-verified-task-observations.md)。
 
 ### 验证技能记忆
 

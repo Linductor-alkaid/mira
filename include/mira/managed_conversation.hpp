@@ -114,16 +114,6 @@ struct ManagedConversationServices final {
     std::optional<ManagedSocialBinding> social = std::nullopt;
 };
 
-struct ManagedCommitmentBinding final {
-    ConversationRoute route;
-    SessionId session;
-    std::filesystem::path data_directory;
-    std::shared_ptr<ICheckpointStore> checkpoints;
-    std::shared_ptr<IEnvironment> environment;
-    // Independent from the receive gateway so due work can run during a turn.
-    ModelGateway &gateway;
-};
-
 // External modules extend ordinary turns only. The authenticated route is
 // supplied by Mira. Null arguments query visibility, otherwise check the call.
 struct ManagedToolBinding final {
@@ -138,13 +128,12 @@ struct ManagedToolBinding final {
         authorize;
 };
 
-// Default composition for one authenticated route and one durable session.
+// One agent and tenant. Register one authenticated reply route per principal.
 struct ManagedConversationConfig final {
     kairo::Executor &executor;
     std::filesystem::path data_directory;
     Id128 agent_id;
-    ConversationRoute route;
-    SessionId session;
+    std::vector<ConversationRoute> routes;
     std::shared_ptr<IEnvironment> environment;
     // Returns a fresh provider on each call. Dispatch and intake can use it concurrently
     // through separate instances. Each instance must expose the same profile ID.
@@ -187,8 +176,7 @@ class ManagedConversation final {
     [[nodiscard]] static Result<std::unique_ptr<ManagedConversation>>
         open(ManagedConversationConfig, ConversationChannel);
     [[nodiscard]] static Result<std::unique_ptr<ManagedConversation>>
-        start(ManagedConversationServices, ConversationChannel,
-              std::optional<ManagedCommitmentBinding> = std::nullopt);
+        start(ManagedConversationServices, ConversationChannel);
     ~ManagedConversation();
 
     // For embedded owners that have already admitted a task. Runs inline on
@@ -219,7 +207,8 @@ class ManagedConversation final {
     [[nodiscard]] SqliteGoalStore *commitment_records(const ConversationRoute &,
                                                       std::optional<SessionId>) const;
     ManagedConversation(ManagedConversationServices, ConversationChannel);
-    [[nodiscard]] Result<void> start_commitments(ManagedCommitmentBinding);
+    [[nodiscard]] Result<void> start_commitments(const std::filesystem::path &);
+    [[nodiscard]] Result<void> start_dispatch(const ConversationRoute &, SessionId, ModelGateway &);
     [[nodiscard]] Result<bool> run_due_follow_up(const ConversationRoute &, std::string_view title,
                                                  const OperationContext &, ModelGateway &);
     [[nodiscard]] bool follow_up_current(const ConversationRoute &, const OperationContext &) const;

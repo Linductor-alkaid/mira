@@ -12,6 +12,10 @@
 
 #include <kairo/executor.hpp>
 
+#include <algorithm>
+#include <fstream>
+#include <set>
+
 namespace mira {
 namespace {
 using namespace std::chrono_literals;
@@ -64,11 +68,6 @@ std::unique_ptr<ModelGateway> host_detail::make_gateway(kairo::Executor &executo
     gateway->register_provider(std::move(provider));
     return gateway;
 }
-
-struct ManagedConversation::OwnedServices final : host_detail::DurableServices {
-    std::optional<ManagedToolBinding> tools;
-    std::shared_ptr<IEnvironment> environment;
-};
 
 Result<std::shared_ptr<BuiltinToolRegistry>>
 ManagedConversation::project_tools(ManagedToolBinding::Catalog local,
@@ -126,9 +125,55 @@ ManagedConversation::turn_tools(const ConversationRoute &route,
 }
 
 namespace host_detail {
+namespace {
+std::filesystem::path session_path(const std::filesystem::path &root,
+                                   const PrincipalContext &owner) {
+    return root / ("session-" + owner.tenant_id.to_string() + "-" + owner.user_id.to_string());
+}
+} // namespace
+
+Result<SessionId> conversation_session(const std::filesystem::path &root,
+                                       const PrincipalContext &owner, bool require_existing) {
+    const auto path = session_path(root, owner);
+    std::error_code error;
+    if (std::filesystem::exists(path, error)) {
+        std::ifstream input(path);
+        std::string value;
+        input.width(34);
+        input >> value;
+        const auto id = SessionId::parse(value);
+        if (!id || id->is_nil() || !(input >> std::ws).eof() || input.bad())
+            return binding_error(ErrorCode::DataLoss, "invalid stored conversation identity");
+        return *id;
+    }
+    if (error)
+        return binding_error(ErrorCode::Unavailable, "cannot check conversation identity");
+    if (require_existing)
+        return binding_error(ErrorCode::NotFound, "no current conversation to erase");
+    const auto id = SessionId::generate();
+    std::ofstream output(path);
+    output << id.to_string() << '\n';
+    output.close();
+    if (!output.good())
+        return binding_error(ErrorCode::Unavailable, "cannot save conversation identity");
+    return id;
+}
+
+Result<void> retire_session(const std::filesystem::path &root, const PrincipalContext &owner,
+                            SessionId erased) {
+    const auto current = conversation_session(root, owner, true);
+    if (!current && current.error().code != ErrorCode::NotFound)
+        return current.error();
+    if (current && current.value() == erased) {
+        std::error_code error;
+        if (!std::filesystem::remove(session_path(root, owner), error))
+            return binding_error(ErrorCode::Unavailable, "cannot retire erased conversation");
+    }
+    return {};
+}
+
 Result<void> DurableServices::initialize(kairo::Executor &executor,
                                          const std::filesystem::path &root,
-                                         const PrincipalContext &principal, SessionId session,
                                          const std::shared_ptr<IEnvironment> &environment) {
 
     events = std::make_shared<FileEventStore>(root / "events");
@@ -183,18 +228,32 @@ Result<void> DurableServices::initialize(kairo::Executor &executor,
     if (auto bound = coordinator->set_memory_service(service); !bound)
         return bound.error();
     if (environment) {
-        const auto opened =
-            runtime.open_session(environment, {.principal = principal, .stable_id = session});
-        if (!opened)
-            return opened.error();
-        const auto outcome = opened.value().command.outcome(10s);
-        if (!outcome)
-            return outcome.error();
-        if (outcome.value().status != SettlementStatus::Applied)
-            return outcome.value().error.value_or(binding_error(
-                ErrorCode::Unavailable, "runtime did not open the conversation session"));
+        for (const auto &binding : bindings) {
+            const auto &principal = binding.route.principal;
+            for (const auto session : {binding.session, binding.dispatch}) {
+                if (session.is_nil())
+                    continue;
+                const auto opened = runtime.open_session(
+                    environment, {.principal = principal, .stable_id = session});
+                if (!opened)
+                    return opened.error();
+                const auto outcome = opened.value().command.outcome(10s);
+                if (!outcome)
+                    return outcome.error();
+                if (outcome.value().status != SettlementStatus::Applied)
+                    return outcome.value().error.value_or(binding_error(
+                        ErrorCode::Unavailable, "runtime did not open the conversation session"));
+            }
+        }
         coordinator->set_new_task_session_provider(
-            [session](const PrincipalContext &) { return std::optional{session}; });
+            [this](const PrincipalContext &who) -> std::optional<SessionId> {
+                for (const auto &binding : bindings) {
+                    const auto &principal = binding.route.principal;
+                    if (who.tenant_id == principal.tenant_id && who.user_id == principal.user_id)
+                        return binding.session;
+                }
+                return std::nullopt;
+            });
     }
     return coordinator->initialize();
 }
@@ -253,8 +312,9 @@ Result<void> DurableServices::bind_persona(TenantId tenant, AgentPersonaConfigur
             }}};
     };
     gateway->set_persona_supplier(supplier);
-    if (due_gateway)
-        due_gateway->set_persona_supplier(supplier);
+    for (auto &binding : bindings)
+        if (binding.due_gateway)
+            binding.due_gateway->set_persona_supplier(supplier);
     return {};
 }
 } // namespace host_detail
@@ -266,21 +326,29 @@ Result<void> ManagedConversation::close_owned_services() {
     history_index_.reset();
     social_.reset();
     events_.reset();
+    channel_ = {};
     owned_.reset();
     return result;
 }
 
 Result<std::unique_ptr<ManagedConversation>>
 ManagedConversation::open(ManagedConversationConfig config, ConversationChannel channel) try {
-    const auto &route = config.route;
-    const auto &principal = route.principal;
-    if (config.agent_id.is_nil() || config.session.is_nil() || config.data_directory.empty() ||
-        principal.tenant_id.is_nil() || principal.user_id.is_nil() || principal.host_id.is_nil() ||
-        route.channel.empty() || route.channel.size() > 128 || route.destination.empty() ||
-        route.destination.size() > 1024 || !dialog_social::valid_reporter(config.reporter) ||
-        !config.environment || !config.create_model || !channel.authorize || !channel.send)
+    if (config.agent_id.is_nil() || config.routes.empty() || config.data_directory.empty() ||
+        !dialog_social::valid_reporter(config.reporter) || !config.environment ||
+        !config.create_model || !channel.authorize || !channel.send)
         return binding_error(ErrorCode::InvalidArgument,
                              "invalid durable conversation configuration");
+    const auto tenant = config.routes.front().principal.tenant_id;
+    std::set<UserId> users;
+    for (const auto &route : config.routes) {
+        const auto &principal = route.principal;
+        if (tenant.is_nil() || principal.tenant_id != tenant || principal.user_id.is_nil() ||
+            principal.host_id.is_nil() || !users.insert(principal.user_id).second ||
+            route.channel.empty() || route.channel.size() > 128 || route.destination.empty() ||
+            route.destination.size() > 1024)
+            return binding_error(ErrorCode::InvalidArgument,
+                                 "invalid or ambiguous conversation route");
+    }
     if (!config.executor.get_completion_status().is_running)
         return binding_error(ErrorCode::InvalidState, "conversation executor is not running");
     std::error_code directory_error;
@@ -306,54 +374,61 @@ ManagedConversation::open(ManagedConversationConfig config, ConversationChannel 
     if (const auto valid = provider.value()->profile().validate(); !valid)
         return valid.error();
     const auto profile = provider.value()->profile().id;
-    auto model = config.create_model();
-    if (!model)
-        return model.error();
-    auto due_provider = std::move(model).value();
-    if (!due_provider || due_provider == provider.value() || due_provider->profile().id != profile)
-        return binding_error(ErrorCode::InvalidArgument,
-                             "dispatch needs an independent provider for the conversation profile");
-    if (const auto valid = due_provider->profile().validate(); !valid)
-        return valid.error();
-
     auto state = std::make_shared<OwnedServices>();
     auto &executor = config.executor;
     const auto &root = config.data_directory;
+    std::set<IModelProvider *> providers{provider.value().get()};
     state->gateway =
         host_detail::make_gateway(executor, std::move(provider).value(), config.time_offset);
-    state->due_gateway =
-        host_detail::make_gateway(executor, std::move(due_provider), config.time_offset);
+    for (auto &route : config.routes) {
+        auto model = config.create_model();
+        if (!model)
+            return model.error();
+        auto due = std::move(model).value();
+        if (!due || !providers.insert(due.get()).second || due->profile().id != profile)
+            return binding_error(
+                ErrorCode::InvalidArgument,
+                "dispatch needs an independent provider for the conversation profile");
+        if (const auto valid = due->profile().validate(); !valid)
+            return valid.error();
+
+        auto session = host_detail::conversation_session(root, route.principal);
+        if (!session)
+            return session.error();
+        state->bindings.push_back(
+            {std::move(route), session.value(), SessionId::generate(),
+             host_detail::make_gateway(executor, std::move(due), config.time_offset)});
+    }
     if (config.persona) {
-        const auto bound = state->bind_persona(principal.tenant_id, std::move(*config.persona));
+        const auto bound = state->bind_persona(tenant, std::move(*config.persona));
         if (!bound)
             return bound.error();
     }
     state->tools = std::move(config.tools);
-    if (state->tools)
-        state->environment = config.environment;
-    const auto session = config.session;
-    if (auto initialized =
-            state->initialize(executor, root, principal, session, config.environment);
-        !initialized)
+    state->environment = std::move(config.environment);
+    if (auto initialized = state->initialize(executor, root, state->environment); !initialized)
         return initialized.error();
     auto &coordinator = *state->coordinator;
     const auto runtime_id = state->runtime_id;
 
-    channel.authorize = [bound = route, authorize = std::move(channel.authorize)](
-                            const ConversationRoute &candidate) {
-        return same_route(candidate, bound) && authorize(candidate);
-    };
+    channel.authorize =
+        [state, authorize = std::move(channel.authorize)](const ConversationRoute &candidate) {
+            return std::ranges::any_of(
+                       state->bindings,
+                       [&](const auto &bound) { return same_route(candidate, bound.route); }) &&
+                   authorize(candidate);
+        };
     auto conversation =
         start({executor, state->runtime, coordinator, *state->gateway, state->events, runtime_id,
                config.agent_id, profile, state->index,
                ManagedSocialBinding{*state->social, *state->memory, std::move(config.reporter),
                                     config.time_offset}},
-              std::move(channel),
-              ManagedCommitmentBinding{route, session, root, state->checkpoints,
-                                       std::move(config.environment), *state->due_gateway});
+              std::move(channel));
     if (!conversation)
         return conversation.error();
     conversation.value()->owned_ = std::move(state);
+    if (auto started = conversation.value()->start_commitments(root); !started)
+        return started.error();
     return conversation;
 } catch (const kairo::CapacityExhaustedException &) {
     return binding_error(ErrorCode::ResourceExhausted,

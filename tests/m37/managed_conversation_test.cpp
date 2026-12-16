@@ -248,8 +248,7 @@ void owned_conversation() {
         .executor = executor,
         .data_directory = root.path,
         .agent_id = Id128::generate(),
-        .route = route,
-        .session = SessionId::generate(),
+        .routes = {route},
         .environment = std::make_shared<test::FakeEnvironment>(),
         .create_model = [&]() -> Result<std::shared_ptr<IModelProvider>> {
             ++creates;
@@ -306,6 +305,71 @@ void owned_conversation() {
     check(!repeated.needs_reconciliation && repeated.delegation == first.delegation,
           "reopening returns the original settled decision and obligation");
     check(static_cast<bool>(reopened->close()), "close reopened owned conversation");
+    auto multi = config;
+    multi.routes.push_back(route);
+    check(!ManagedConversation::open(multi, channel), "reject ambiguous user binding");
+    auto &other = multi.routes.back();
+    other.principal.user_id = UserId::generate();
+    other.principal.tenant_id = TenantId::generate();
+    check(!ManagedConversation::open(multi, channel), "reject another tenant");
+    other.principal.tenant_id = route.principal.tenant_id;
+    other.destination = "second";
+    std::vector<std::shared_ptr<RecordingProvider>> models;
+    multi.create_model = [&]() -> Result<std::shared_ptr<IModelProvider>> {
+        models.push_back(std::make_shared<RecordingProvider>(
+            profile, std::vector<ModelResponse>(4, text_response("ok"))));
+        return std::shared_ptr<IModelProvider>(models.back());
+    };
+    std::vector<SessionId> sessions;
+    std::vector<UserId> recipients;
+    ConversationChannel inbox{
+        [](const auto &) { return true; },
+        [&](const ConversationRoute &recipient, const auto &, const OperationContext &ctx) {
+            sessions.push_back(ctx.session);
+            recipients.push_back(recipient.principal.user_id);
+            return ReplyDelivery::Delivered;
+        }};
+    auto shared_inbox = take(ManagedConversation::open(multi, inbox));
+    ConversationMessage alice{route.principal, "shared-id", route.channel, route.destination,
+                              "private-alice-749"};
+    ConversationMessage bob{other.principal, "shared-id", other.channel, other.destination,
+                            "private-bob-823"};
+    const auto a = take(shared_inbox->receive(alice, make_control_context()));
+    const auto b = take(shared_inbox->receive(bob, make_control_context()));
+    check(!a.duplicate && !b.duplicate && a.delivery_id != b.delivery_id && sessions.size() == 2 &&
+              sessions[0] != sessions[1] && recipients[0] == alice.principal.user_id &&
+              recipients[1] == bob.principal.user_id,
+          "same input ID is scoped by principal");
+    check(models.size() == 3 && models[0]->requests().size() == 2 &&
+              models[0]->request_text(1).find(alice.text) == std::string::npos,
+          "one input gateway keeps private prompts isolated");
+    bob.destination = alice.destination;
+    check(!shared_inbox->receive(bob, make_control_context()), "deny another user's destination");
+    bob.destination = "second";
+    check(shared_inbox->close().has_value(), "close both routes");
+    std::ranges::reverse(multi.routes);
+    models.clear();
+    shared_inbox = take(ManagedConversation::open(multi, inbox));
+    check(take(shared_inbox->receive(bob, make_control_context())).duplicate &&
+              models.front()->requests().empty(),
+          "redelivery stays read-only after route reordering");
+    for (auto who : {alice, bob}) {
+        who.input_id = "recall";
+        who.text = "repeat my private note";
+        check(take(shared_inbox->receive(who, make_control_context())).delivery ==
+                  ReplyDelivery::Delivered,
+              "deliver recalled turn");
+    }
+    check(sessions.size() == 4 && sessions[0] == sessions[2] && sessions[1] == sessions[3],
+          "restart restores each internal session independently of route order");
+    const auto first_prompt = models.front()->request_text(0);
+    const auto second_prompt = models.front()->request_text(1);
+    check(first_prompt.find(alice.text) != std::string::npos &&
+              first_prompt.find(bob.text) == std::string::npos &&
+              second_prompt.find(bob.text) != std::string::npos &&
+              second_prompt.find(alice.text) == std::string::npos,
+          "only the sender's private history reaches the model after restart");
+    check(shared_inbox->close().has_value(), "stop both dispatchers before closing storage");
     // A revoked route must block preparation of an existing due obligation, even
     // when no new inbound message is received after reopening the directory.
     const GoalKey key{{route.principal.tenant_id, route.principal.user_id}, Id128::generate()};

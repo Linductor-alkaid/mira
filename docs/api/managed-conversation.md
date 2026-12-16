@@ -5,16 +5,11 @@
 > 依据：[DEC-282](../decisions/DEC-282-managed-text-message-delivery.md)、[DEC-283](../decisions/DEC-283-shared-conversation-egress.md)、[DEC-284](../decisions/DEC-284-managed-conversation-owns-commitment-dispatch.md)、[DEC-286](../decisions/DEC-286-managed-dialog-turn.md)、[DEC-287](../decisions/DEC-287-managed-conversation-open.md)、[DEC-290](../decisions/DEC-290-unified-agent-host.md)
 
 常驻文本宿主链接 `Mira::memory_host`，在非 worker 线程调用 `ManagedConversation::open(config, channel)`。
-配置包含已初始化的 kairo Executor、现有私有目录、稳定的 Agent ID 与 Session ID、认证后的路由、环境和
-模型 Provider 工厂，可附带报告者、时区及人格配置。Mira 在目录内装配事件库、检查点、工件、历史索引、
-记忆和社交存储，启动 Runtime、Coordinator、Gateway 与承诺服务。一个实例接纳配置的单一路由。
-凭据和模型传输由宿主提供。工厂在启动阶段创建两个独立 Provider，使用相同的
-Profile ID。单个 Provider 的诊断状态留在对应的 Gateway 中。
+配置包含已初始化的 kairo Executor、现有私有目录、稳定 Agent ID、同租户认证路由 `routes`、环境和模型 Provider 工厂，可附带报告者、时区、人格和工具。每个主体登记一个可回送的地址。空集、重复主体、跨租户配置在启动前被拒绝。每个私有目录由一个 Agent 独占。
 
-宿主调用 `receive(message, context)` 交付已认证输入。退出时 `close()` 停止承诺调度并回收默认装配的
-服务，随后由外部 owner 回收 Executor 和适配器。定制部署使用 `start(services, channel, commitment)`
-绑定自己装配的 Runtime、Coordinator、Gateway 和支持 `ProcessCrash` 的事件库。定制部署省略
-`commitment` 时只处理入站轮次。
+宿主向同一个 `receive(message, context)` 交付所有普通输入。消息只携带主体、稳定消息 ID、渠道、回复地址和正文。窗口和历史视图由宿主管理。Mira 按主体恢复内部连续性，为每轮创建 Task，独立管理承诺执行与恢复。宿主升级时将 `.route = route` 改为 `.routes = {route}` 并移除 `.session`。原终端目录中的 `session-<tenant>-<user>` 文件由 Mira 继续使用，标识损坏时报告错误。禁止手动替换该文件或将私有回送地址改绑给其他人。
+
+所有路由共用一个入站 Gateway、Runtime、Coordinator、事件库、记忆、社交存储、索引和目标库。工厂创建一个入站 Provider 和每条路由一个独立到期 Provider，均须返回相同 Profile ID。退出时 `close()` 停止各路由调度，回收默认服务，随后由外部 owner 回收 Executor 和适配器。低层 `start(services, channel)` 供预装配测试与嵌入使用，只处理入站轮次。
 
 每次调用传入已认证主体、稳定消息 ID、渠道、非敏感的绑定地址与文本。宿主实现 `authorize` 和
 `send`。两个回调接收同一类 `ConversationRoute`，只包含主体、渠道和地址。`authorize` 是可跨
@@ -76,10 +71,7 @@ Profile ID。单个 Provider 的诊断状态留在对应的 Gateway 中。
 
 ## 承诺记录与到期外发
 
-`open` 使用配置中的路由和会话启动承诺服务。定制部署通过 `ManagedCommitmentBinding` 提供已授权的
-路由、已打开的会话、数据目录、恢复用 Checkpoint 和 Environment，以及独立于收件的模型 Gateway。Mira 在匹配绑定的轮次召回待履行承诺，并装配单次和周期承诺工具。工具调用先选择候选，
-Mira 在任务完成且渠道确认发送后，用持久的终答凭据核验引文再写入目标库。收件和到期调度共用一个独占目标库。
-升级时移除 `ManagedConversationConfig` 与 `ManagedCommitmentBinding` 的 `dispatch_due` 字段。关闭时先停止调度，再关闭承诺库。
+`open` 按主体启动承诺服务，Mira 每次启动为到期派发创建新的执行会话，保证中断恢复能区分两代执行。普通轮次按当前主体召回待履行承诺，并装配单次和周期承诺工具。工具调用先选择候选，Mira 在任务完成且渠道确认发送后，用持久的终答凭据核验引文再写入目标库。收件和到期调度共用一个独占目标库。关闭先停止全部调度，再关闭目标库。移除宿主传入的 `ManagedCommitmentBinding`。
 
 回复回执与承诺写入是两次持久操作。进程若在收到发送确认后、写入承诺前中断，重投可查发送回执。
 承诺写入恢复仍有待接入。
