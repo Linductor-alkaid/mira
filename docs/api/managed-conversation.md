@@ -164,5 +164,6 @@ return mira::ManagedConversation::execute_turn(gateway, std::move(turn), message
 
 `SettledConversationTurn` 的 `recorded_at` 是产品记录时间，`settlement_event` 引用整轮 `ConversationSettled`。两者独立可缺省，分别用零时间和空 ID 表示。Mira 按上下文时间策略在问答开头标注一次近似时间，用日志会话和结算 ID 派生稳定的召回条目标识。同一次调用中非空结算 ID 必须唯一，否则在调用模型前返回错误。
 
+`ManagedTurnExecution::tool_experience` 可按已授权的结算 ID 返回 `ConversationToolExperience`。每轮只查排名最高且带来源的一条已选问答。相同索引文本保留最新来源。供应器应在当前 worker 同步有界地核对原任务和历史，证据不足时返回 `std::nullopt`。Mira 仅在次数为正且剩余预算充足时附加执行次数与 Loop 状态。该状态不证明外部效果或交付。
 
 非空快照在独占的 Gateway 上使用空闲的上下文供应槽，已有供应器时返回 `InvalidState` 并保留原绑定。选择只供当前任务的内置对话请求使用，退出即清空。持久 `receive` 使用 Mira 自己的记忆与会话索引，不需要宿主传入快照。召回的历史只供参考，不恢复旧任务或授权。

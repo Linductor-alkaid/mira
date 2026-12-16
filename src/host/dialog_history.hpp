@@ -212,15 +212,16 @@ inline Result<std::vector<ContextItem>> recall_settled(const ManagedTurnExecutio
         terms.insert(std::move(unit.text));
     InMemoryContextIndex index(policy);
     std::optional<ContextAssetId> previous;
-    std::size_t offset = 0;
     std::set<EventId> settlements;
-    for (const auto &entry : turn.settled_history) {
+    // Retrieval keeps the first copy of identical text. Keep the latest
+    // settlement even if earlier questions and answers were byte-identical.
+    for (auto i = turn.settled_history.size(); i > 0; --i) {
+        const auto &entry = turn.settled_history[i - 1];
         if (context.cancelled_or_expired(Timestamp::now()))
             return std::vector<ContextItem>{};
         if (!entry.settlement_event.is_nil() && !settlements.insert(entry.settlement_event).second)
             return make_context_error(ContextDomainCode::InvalidItem,
                                       "duplicate conversation settlement");
-        previous.reset();
         const auto reply = entry.reply_text.value_or("");
         if (entry.user_text.empty() ||
             matches_content_marker(entry.user_text, policy.forbidden_markers) ||
@@ -243,10 +244,9 @@ inline Result<std::vector<ContextItem>> recall_settled(const ManagedTurnExecutio
             return std::vector<ContextItem>{};
         auto segments = segment_conversation(
             turn.event_session, pair,
-            {.window_entries = 2, .max_segment_bytes = policy.max_asset_text_bytes}, offset);
+            {.window_entries = 2, .max_segment_bytes = policy.max_asset_text_bytes}, (i - 1) * 2);
         if (!segments)
             return segments.error();
-        offset += 2;
         auto &segment = segments.value().front();
         ContextIndexAsset asset;
         asset.id = segment.asset_id;
@@ -262,7 +262,8 @@ inline Result<std::vector<ContextItem>> recall_settled(const ManagedTurnExecutio
         asset.through_event_sequence = entry.sequence;
         if (auto added = index.upsert_asset(asset); !added)
             return added.error();
-        previous = asset.id;
+        if (i == turn.settled_history.size())
+            previous = asset.id;
     }
     std::vector<ContextItem> items;
     if (!index.size())
@@ -295,10 +296,31 @@ inline Result<std::vector<ContextItem>> recall_settled(const ManagedTurnExecutio
         slots -= candidate.turns.size();
         return false;
     });
+    EventId source;
+    std::string note;
+    if (turn.tool_experience && remaining && !context.cancelled_or_expired(Timestamp::now())) {
+        const auto ranked = std::ranges::find_if(
+            matches, [](const auto &candidate) { return candidate.source_events.size() == 1; });
+        if (ranked != matches.end()) {
+            source = ranked->source_events.front();
+            const auto observed = turn.tool_experience(source);
+            if (observed && observed->tool_calls) {
+                note = "[Recorded tool calls: " + std::to_string(observed->tool_calls) +
+                       ". Loop outcome: " + conversation_outcome_name(observed->outcome) +
+                       ". External effects require separate verification.]\n";
+                if (note.size() > remaining)
+                    note.clear();
+            }
+        }
+    }
     std::ranges::sort(matches, {}, &ContextCandidate::through_event_sequence);
     for (const auto &candidate : matches) {
         auto replay = context_items_from_candidate(candidate);
-        std::get<TextPart>(replay.front().content.front()).text.insert(0, prefix(candidate));
+        auto &text = std::get<TextPart>(replay.front().content.front()).text;
+        if (!note.empty() && candidate.source_events.size() == 1 &&
+            candidate.source_events.front() == source)
+            text.insert(0, note);
+        text.insert(0, prefix(candidate));
         for (auto &item : replay) {
             // A failure merges the request and its outcome into one user item.
             item.provenance = candidate.source_events;

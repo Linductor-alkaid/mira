@@ -167,6 +167,12 @@ struct SettledConversationTurn final {
     EventId settlement_event{};
 };
 
+// Observed execution counters. No tool payload, authorization or delivery claim.
+struct ConversationToolExperience final {
+    ConversationOutcome outcome;
+    std::uint64_t tool_calls;
+};
+
 // Worker-local bindings. The event session may be a product journal distinct
 // from the task's execution session. Nothing is retained after execute_turn.
 struct ManagedTurnExecution final {
@@ -181,6 +187,8 @@ struct ManagedTurnExecution final {
     HistoryTransformer history{};
     // Nonempty snapshots require exclusive use of the gateway's free supplier slot.
     std::span<const SettledConversationTurn> settled_history{};
+    // At most one bounded lookup per turn, scoped to the selected settlement.
+    std::function<std::optional<ConversationToolExperience>(EventId)> tool_experience{};
 };
 
 // One external owner per agent and journal. Reuse the same agent_id across

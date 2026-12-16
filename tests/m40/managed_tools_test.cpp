@@ -120,7 +120,18 @@ int embedded_turn() {
     journal.push_back({57, "火星任务的空回复 empty-only", ""});
     journal.front().recorded_at = WallTimePoint{std::chrono::seconds{1700000000}};
     journal.front().settlement_event = EventId::generate();
+
+    journal[1].settlement_event = EventId::generate();
+    journal[2].settlement_event = EventId::generate();
+    journal.insert(journal.begin(), {1, question, answer, {}, EventId::generate()});
+    for (std::size_t i = 0; i < journal.size(); ++i)
+        journal[i].sequence = i + 1;
     turn.settled_history = journal;
+    std::vector<EventId> lookups;
+    turn.tool_experience = [&](EventId event) {
+        lookups.push_back(event);
+        return ConversationToolExperience{ConversationOutcome::Answered, 3};
+    };
     turn.supply = [&](const auto &) -> Result<std::vector<ModelInputItem>> {
         ++observations;
         return std::vector<ModelInputItem>{};
@@ -166,6 +177,9 @@ int embedded_turn() {
     MIRA_CHECK(stamp != std::string::npos);
     MIRA_CHECK(prompt.find("[2023-", stamp + 1) == std::string::npos);
     MIRA_CHECK(prompt.find(journal.front().settlement_event.to_string()) == std::string::npos);
+    MIRA_CHECK(lookups.size() == 1 && lookups.front() == journal[1].settlement_event);
+    MIRA_CHECK(prompt.find("[Recorded tool calls: 3. Loop outcome: Answered.") <
+               prompt.find("mars-only"));
     MIRA_CHECK(prompt.find("mars-only") != std::string::npos);
     MIRA_CHECK(prompt.find("launch-only") != std::string::npos);
     MIRA_CHECK(prompt.find(filler) == std::string::npos);
