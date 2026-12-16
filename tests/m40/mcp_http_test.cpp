@@ -31,8 +31,11 @@ int exercise(const std::string &base, kairo::Executor &executor, SocketHttpTrans
     bool granted = true;
     int attempts = 0;
     for (std::string path :
-         {"/ok", "/drop", "/drop", "/expired", "/mismatch", "/changed", "/stateless"}) {
+         {"/ok", "/drop", "/drop", "/expired", "/mismatch", "/changed", "/stateless", "/resume",
+          "/resume-eof", "/resume-id", "/resume-session", "/resume-loop", "/resume-bad",
+          "/resume-change", "/resume-limit", "/resume-cancel"}) {
         config.endpoint = base + path;
+        config.limits.max_response_bytes = path == "/resume-limit" ? 1080 : 8192;
         auto opened = McpHttpSession::connect(http, config, context);
         if (!opened)
             std::cerr << path << " " << opened.error().safe_message << '\n';
@@ -72,8 +75,16 @@ int exercise(const std::string &base, kairo::Executor &executor, SocketHttpTrans
         granted = false;
         MIRA_CHECK(call().value().failed);
         granted = true;
+        if (path == "/resume-cancel")
+            context.deadline = std::chrono::steady_clock::now() + 300ms;
         auto result = call();
-        if (path == "/ok" || path == "/stateless" || (path == "/drop" && ++attempts == 2)) {
+        context.deadline.reset();
+        if (path == "/resume-cancel") {
+            MIRA_CHECK(!result || result.value().failed);
+            client.revoke();
+        }
+        if (path == "/resume" || path == "/resume-eof" || path == "/ok" || path == "/stateless" ||
+            (path == "/drop" && ++attempts == 2)) {
             MIRA_CHECK(result && !result.value().failed && result.value().result.find("remote"));
             MIRA_CHECK(!view->execute(proposal, context));
             if (path == "/ok") {

@@ -147,13 +147,14 @@ Result<std::vector<SseMessage>> SseFramingParser::process_line(const std::string
 }
 
 Result<std::vector<SseMessage>> SseFramingParser::dispatch() {
-    if (pending_event_.empty() && pending_data_.empty()) {
+    if (pending_event_.empty() && pending_data_.empty() &&
+        !(limits_.emit_cursor_events && pending_id_)) {
         return std::vector<SseMessage>{};
     }
     SseMessage message;
     message.event = pending_event_;
     message.data = std::exchange(pending_data_, {});
-    message.id = std::move(pending_id_);
+    message.id = std::exchange(pending_id_, std::nullopt);
     message.retry_ms = pending_retry_ms_;
     pending_event_.clear();
     pending_retry_ms_.reset();

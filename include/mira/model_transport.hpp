@@ -70,6 +70,8 @@ struct TransportTrace final {
     bool write_started = false;
     bool write_completed = false;
     bool headers_received = false;
+    // Read failure or premature EOF, never a framing or response limit violation.
+    bool body_interrupted = false;
 };
 
 // Receives raw body bytes as they arrive. Called on the transport worker

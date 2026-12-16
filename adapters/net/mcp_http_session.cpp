@@ -27,29 +27,61 @@ bool allowed(const McpHttpConfig &config) {
              authority.find_first_not_of("0123456789", port + 1) == std::string_view::npos));
 }
 
-// Accept a single matching response. Never surface remote instructions, error
-// messages or metadata through diagnostics. Unknown requests fail closed.
-Result<JsonValue> decode(std::string_view body, std::string_view media, std::string_view id) {
+struct Response {
+    int status = 0;
+    std::string session;
+    std::string media;
+    std::string body;
+
+    bool read_headers(const HttpResponseInfo &info) {
+        for (const auto &[key, value] : info.headers) {
+            if (key == "mcp-session-id") {
+                if (!session.empty() || !visible(value))
+                    return false;
+                session = value;
+            } else if (key == "content-type") {
+                if (!media.empty())
+                    return false;
+                media = value.substr(0, value.find(';'));
+                if (media.empty())
+                    return false;
+                for (auto &c : media)
+                    if (c >= 'A' && c <= 'Z')
+                        c = static_cast<char>(c + 'a' - 'A');
+            } else if (key == "mcp-protocol-version" && value != protocol)
+                return false;
+        }
+        status = info.status;
+        return true;
+    }
+    static bool visible(std::string_view s) {
+        return !s.empty() && std::all_of(s.begin(), s.end(),
+                                         [](unsigned char c) { return c >= 0x21 && c <= 0x7e; });
+    }
+};
+
+// Only blank-line-terminated events advance the cursor. A fragmented final
+// event is discarded on resume, never interpreted as a completed RPC reply.
+struct ReplyStream {
     std::optional<JsonValue> reply;
-    auto accept = [&](std::string_view data) { return mcp::accept(data, id, reply); };
-    if (media == "application/json") {
-        if (!accept(body))
-            return invalid();
-    } else if (media == "text/event-stream") {
-        SseFramingParser parser;
+    std::string cursor;
+    bool consume(std::string_view body, std::string_view id) {
+        SseFramingParser parser({.emit_cursor_events = true});
         auto messages = parser.feed(body);
         if (!messages)
-            return invalid();
-        for (const auto &message : messages.value())
-            if (!message.data.empty() && !accept(message.data))
-                return invalid();
+            return false;
+        for (const auto &message : messages.value()) {
+            if (message.id)
+                cursor = *message.id;
+            if (!message.data.empty() && !accept(message.data, id, reply))
+                return false;
+        }
+        if (!reply)
+            return true;
         auto tail = parser.finish();
-        if (!tail || !tail.value().empty())
-            return invalid();
-    } else
-        return invalid();
-    return finish(std::move(reply));
-}
+        return tail && tail.value().empty();
+    }
+};
 } // namespace
 McpHttpSession::McpHttpSession(SocketHttpTransport &http, McpHttpConfig config)
     : http_(http), config_(std::move(config)) {
@@ -93,54 +125,60 @@ Result<JsonValue> McpHttpSession::exchange(std::string payload, std::string id, 
     auto req = request(initializing);
     req.headers.emplace_back("Content-Type", "application/json");
     req.body = std::move(payload);
-    auto body = std::make_shared<std::string>();
-    TransportTrace trace;
-    if (context.cancelled())
-        return failure(ErrorCode::Cancelled, "MCP request cancelled");
-    if (context.expired(Timestamp::now()))
-        return failure(ErrorCode::DeadlineExceeded, "MCP deadline expired");
-    auto info = http_.execute(
-        req, config_.limits, context, [body](std::string_view bytes) { body->append(bytes); },
-        trace);
-    if (context.cancelled())
-        return failure(ErrorCode::Cancelled, "MCP request cancelled");
-    if (context.expired(Timestamp::now()))
-        return failure(ErrorCode::DeadlineExceeded, "MCP deadline expired");
-    if (!info) {
-        // Queue backpressure does not invalidate the listing. A truncated
-        // response or a stopped transport can no longer attest its generation.
-        if (!http_.running() || trace.write_started ||
-            info.error().code != ErrorCode::ResourceExhausted)
-            revoke();
-        return failure(info.error().code, "MCP HTTP exchange failed");
-    }
-    std::string media;
-    bool has_session = false;
-    for (const auto &[key, value] : info.value().headers) {
-        if (key == "mcp-session-id") {
-            if (has_session || value.empty() ||
-                !std::all_of(value.begin(), value.end(),
-                             [](unsigned char c) { return c >= 0x21 && c <= 0x7e; }))
-                return invalid();
-            has_session = true;
-            if (initializing && info.value().status == 200)
-                session_id_ = value;
-            else if (session_id_ != value)
-                return invalid();
-        } else if (key == "content-type") {
-            if (!media.empty() || value.empty())
-                return invalid();
-            media = value.substr(0, value.find(';'));
-            for (auto &c : media)
-                if (c >= 'A' && c <= 'Z')
-                    c = static_cast<char>(c + ('a' - 'A'));
+    auto limits = config_.limits;
+    auto bounded = context;
+    auto end = std::chrono::steady_clock::now() + limits.deadlines.total;
+    bounded.deadline = std::min(end, context.deadline.value_or(end));
+    for (bool resumed = false;; resumed = true) {
+        if (bounded.cancelled())
+            return failure(ErrorCode::Cancelled, "MCP request cancelled");
+        if (bounded.expired(Timestamp::now()))
+            return failure(ErrorCode::DeadlineExceeded, "MCP deadline expired");
+        auto response = std::make_shared<Response>();
+        TransportTrace trace;
+        auto info = http_.execute_stream(
+            req, limits, bounded,
+            [response](const HttpResponseInfo &head) { response->read_headers(head); },
+            [response](std::string_view bytes) { response->body.append(bytes); }, trace);
+        if (bounded.cancelled())
+            return failure(ErrorCode::Cancelled, "MCP request cancelled");
+        if (bounded.expired(Timestamp::now()))
+            return failure(ErrorCode::DeadlineExceeded, "MCP deadline expired");
+        if (!info && !trace.body_interrupted) {
+            if (resumed || !http_.running() || trace.write_started ||
+                info.error().code != ErrorCode::ResourceExhausted)
+                revoke();
+            return failure(info.error().code, "MCP HTTP exchange failed");
         }
+        if (!response->status)
+            return invalid();
+        if (initializing && response->status == 200 && info)
+            session_id_ = response->session;
+        else if (!response->session.empty() && response->session != session_id_)
+            return invalid();
+        if (notification && info && response->status == 202 && response->body.empty())
+            return JsonValue{JsonValue::Object{}};
+        if (notification || response->status != 200)
+            return failure(ErrorCode::Unavailable, "MCP HTTP status rejected");
+        ReplyStream stream;
+        if (response->media == "application/json" && info && !resumed) {
+            if (!accept(response->body, id, stream.reply))
+                return invalid();
+            return finish(std::move(stream.reply));
+        }
+        if (response->media != "text/event-stream" || !stream.consume(response->body, id))
+            return invalid();
+        if (stream.reply)
+            return info ? finish(std::move(stream.reply)) : invalid();
+        if (initializing || resumed || !Response::visible(stream.cursor) ||
+            stream.cursor.size() > 1024 || response->body.size() >= limits.max_response_bytes)
+            return invalid();
+        limits.max_response_bytes -= response->body.size();
+        req = request(false);
+        req.method = "GET";
+        req.headers.emplace_back("Accept", "text/event-stream");
+        req.headers.emplace_back("Last-Event-ID", std::move(stream.cursor));
     }
-    if (notification && info.value().status == 202 && body->empty())
-        return JsonValue{JsonValue::Object{}};
-    if (notification || info.value().status != 200)
-        return failure(ErrorCode::Unavailable, "MCP HTTP status rejected");
-    return decode(*body, media, id);
 }
 
 Result<void> McpHttpSession::close(const OperationContext &context) {

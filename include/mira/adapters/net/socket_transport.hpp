@@ -56,6 +56,13 @@ class SocketHttpTransport final : public IHttpTransport {
                                      const HttpChunkCallback &on_chunk,
                                      TransportTrace &trace) override;
 
+    // Final hop only. The callback runs on the I/O worker before any body bytes.
+    using HeaderCallback = std::function<void(const HttpResponseInfo &)>;
+    Result<HttpResponseInfo>
+    execute_stream(const HttpRequest &request, const TransportLimits &limits,
+                   const OperationContext &context, const HeaderCallback &on_headers,
+                   const HttpChunkCallback &on_chunk, TransportTrace &trace);
+
     // Internal exchange state shared between the transport implementation
     // units. UrlParts is the validated endpoint of one hop; Exchange owns
     // exactly one connected socket for the duration of one request/response.
@@ -104,6 +111,7 @@ class SocketHttpTransport final : public IHttpTransport {
         TransportLimits limits;
         std::function<bool()> cancelled;
         std::optional<std::chrono::steady_clock::time_point> deadline;
+        HeaderCallback on_headers;
         HttpChunkCallback on_chunk;
         std::promise<Result<HttpResponseInfo>> settlement;
         std::uint32_t redirects_followed = 0;

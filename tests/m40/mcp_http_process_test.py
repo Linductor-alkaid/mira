@@ -10,6 +10,8 @@ VERSION = '2025-11-25'
 requests = collections.defaultdict(list)
 failures = []
 generations = collections.Counter()
+resumes = {}
+resume_paths = ('/resume', '/resume-eof', '/resume-id', '/resume-session', '/resume-loop', '/resume-bad', '/resume-change', '/resume-limit', '/resume-cancel')
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -36,6 +38,27 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.check_session()
         requests[self.path].append('delete')
         self.respond(405 if self.path == '/changed' else 204)
+
+    def do_GET(self):
+        self.check_session()
+        assert self.headers.get_all('Accept') == ['text/event-stream']
+        assert self.headers.get_all('Last-Event-ID') == ['page:2']
+        assert self.path in resumes
+        requests[self.path].append('resume')
+        reply = resumes.pop(self.path)
+        if self.path == '/resume-cancel':
+            self.connection.settimeout(2)
+            assert self.connection.recv(1) == b''
+            return
+        if self.path == '/resume-id':
+            reply['id'] = 'other'
+        extra = {'Mcp-Session-Id': 'wrong'} if self.path == '/resume-session' else {}
+        data = f'data: {json.dumps(reply)}\n\n'
+        if self.path == '/resume-loop':
+            data = 'id: 3\ndata:\n\n'
+        if self.path == '/resume-limit':
+            data = ':' + 'x' * 950 + '\n' + data
+        self.respond(200, data.encode(), 'text/event-stream', **extra)
 
     def do_POST(self):
         assert self.headers['Content-Type'] == 'application/json'
@@ -91,6 +114,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if self.path == '/mismatch':
                     reply['id'] = 'other'
                 reply['result'] = {'content': [], 'structuredContent': {'remote': True}}
+                if self.path in resume_paths:
+                    data = b'id: page:2\ndata:\n\n'
+                    if self.path == '/resume-bad':
+                        data = b'id: unsafe\tvalue\ndata:\n\n'
+                    elif self.path == '/resume-change':
+                        data += b'data: {"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n\n'
+                    else:
+                        resumes[self.path] = reply
+                    data += b'id: unfinished\ndata: {"jsonrpc":'
+                    if self.path == '/resume-eof':
+                        self.send_response(200)
+                        self.send_header('Content-Type', 'text/event-stream')
+                        self.send_header('Content-Length', str(len(data)+50))
+                        self.end_headers()
+                        self.wfile.write(data)
+                        return
+                    return self.respond(200, data, 'text/event-stream')
                 if count == 2 or self.path == '/changed':
                     reply['result'] = {'content': [{'type': 'text', 'text': 'hello', '_meta': {'note': 'PRIVATE'}}]}
                     event = 'notifications/tools/list_changed' if self.path == '/changed' else 'notifications/progress'
@@ -133,6 +173,7 @@ if __name__ == '__main__':
                                         'tools/list', 'tools/call', 'delete'], requests
         sys.exit(0)
     assert '/forbidden' not in requests and generations['/drop'] == 2
-    for path in ('/ok', '/drop', '/expired', '/mismatch', '/changed', '/stateless'):
+    assert not resumes, resumes
+    for path in resume_paths + ('/ok', '/drop', '/expired', '/mismatch', '/changed', '/stateless'):
         assert requests[path].count('tools/call') == (6 if path == '/ok' else 1), requests
         assert requests[path].count('delete') == (0 if path == '/stateless' else 1), requests

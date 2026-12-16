@@ -434,7 +434,13 @@ class SocketHttpTransport::Worker final : public kairo::IBlockingIoWorker {
 };
 
 void SocketHttpTransport::run_job(Job &job) {
-    auto result = perform_exchange(job, *job.trace);
+    auto result = [&]() -> Result<HttpResponseInfo> {
+        try {
+            return perform_exchange(job, *job.trace);
+        } catch (...) {
+            return transport_error(ModelDomainCode::TransportFailed, "HTTP exchange failed", false);
+        }
+    }();
     try {
         job.settlement.set_value(std::move(result));
     } catch (...) {
@@ -527,12 +533,19 @@ Result<HttpResponseInfo> SocketHttpTransport::execute(const HttpRequest &request
                                                       const OperationContext &context,
                                                       const HttpChunkCallback &on_chunk,
                                                       TransportTrace &trace) {
+    return execute_stream(request, limits, context, {}, on_chunk, trace);
+}
+
+Result<HttpResponseInfo> SocketHttpTransport::execute_stream(
+    const HttpRequest &request, const TransportLimits &limits, const OperationContext &context,
+    const HeaderCallback &on_headers, const HttpChunkCallback &on_chunk, TransportTrace &trace) {
     const bool cancelled_before_admission = context.cancelled();
     auto job = std::make_shared<Job>();
     job->request = request;
     job->limits = limits;
     job->cancelled = context.cancellation_requested;
     job->deadline = context.deadline;
+    job->on_headers = on_headers;
     job->on_chunk = on_chunk;
     const auto job_trace = job->trace;
     auto future = job->settlement.get_future();
@@ -586,6 +599,7 @@ Result<HttpResponseInfo> SocketHttpTransport::execute(const HttpRequest &request
     trace.write_started = trace.write_started || job_trace->write_started;
     trace.write_completed = trace.write_completed || job_trace->write_completed;
     trace.headers_received = trace.headers_received || job_trace->headers_received;
+    trace.body_interrupted |= job_trace->body_interrupted;
     return result;
 }
 
@@ -972,7 +986,9 @@ Result<HttpResponseInfo> SocketHttpTransport::finish_exchange(
     }
     request_text += "Content-Length: " + std::to_string(job.request.body.size()) + "\r\n";
     request_text += job.request.keep_alive ? "Connection: keep-alive\r\n" : "Connection: close\r\n";
-    request_text += "Accept: application/json, text/event-stream\r\n";
+    if (std::none_of(job.request.headers.begin(), job.request.headers.end(),
+                     [](const auto &h) { return lowercase_name(h.first) == "accept"; }))
+        request_text += "Accept: application/json, text/event-stream\r\n";
     // Credentials follow redirects only within the original origin.
     if (authorization.has_value() && !cross_origin) {
         request_text += (job.request.credential_scheme == HttpCredentialScheme::ApiKey
@@ -1118,6 +1134,8 @@ Result<HttpResponseInfo> SocketHttpTransport::finish_exchange(
         return perform_exchange(job, trace);
     }
 
+    if (job.on_headers)
+        job.on_headers(HttpResponseInfo{status, headers, 0, job.redirects_followed});
     std::uint64_t body_bytes = 0;
     const auto deliver = [&](std::string_view data) -> Result<void> {
         body_bytes += data.size();
@@ -1138,6 +1156,7 @@ Result<HttpResponseInfo> SocketHttpTransport::finish_exchange(
         auto received = exchange.read_some(chunk.data(), chunk.size(), read_deadline, job.cancelled,
                                            read_deadline < total_deadline);
         if (!received) {
+            trace.body_interrupted = true;
             return received.error();
         }
         if (received.value() == 0) {
@@ -1158,6 +1177,7 @@ Result<HttpResponseInfo> SocketHttpTransport::finish_exchange(
                     return more.error();
                 }
                 if (!more.value()) {
+                    trace.body_interrupted = true;
                     return transport_error(ModelDomainCode::ProtocolViolation,
                                            "chunked body ended mid-chunk", false);
                 }
@@ -1184,6 +1204,7 @@ Result<HttpResponseInfo> SocketHttpTransport::finish_exchange(
                     return more.error();
                 }
                 if (!more.value()) {
+                    trace.body_interrupted = true;
                     return transport_error(ModelDomainCode::ProtocolViolation,
                                            "chunked body ended mid-chunk", false);
                 }
@@ -1219,6 +1240,7 @@ Result<HttpResponseInfo> SocketHttpTransport::finish_exchange(
                 return more.error();
             }
             if (!more.value()) {
+                trace.body_interrupted = true;
                 return transport_error(ModelDomainCode::ProtocolViolation,
                                        "connection closed before the full body arrived", false);
             }
