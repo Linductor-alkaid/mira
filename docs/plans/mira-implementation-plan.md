@@ -4,6 +4,8 @@
 > 负责人：Mira Maintainers
 > 更新日期：2026-12-16
 
+2026-12-16，[M40-04l/m](m40-unified-tool-access.md) 已验证默认入口工具崩溃恢复及消息正文冲突。继续核对 Workflow 桌面工具准入和生产收件接线。
+
 2026-12-16，[M40-06](m40-unified-tool-access.md) 已在 Mirage 隔离验证 Linux stdio 工具部署、HTTP SSE 回复续传和独立清单通知。
 
 2026-12-16，[M40-04e/f/g](m40-unified-tool-access.md) 已将受管单轮执行、工具目录合并和流式恢复接入 Mirage 生产会话。Mirage 已验证历史保留范围内的消息去重、超时回执查询和中断后防重放。M40-04 继续跟踪 Mirage 生产持久收发、记忆、承诺和关闭迁移。
