@@ -14,6 +14,56 @@
 
 namespace mira::dialog_history {
 
+// Keep the service's current/refreshable probes on segment reads, but never
+// pass unrelated memory or its local use references to the reading model.
+inline Result<ModelContextSnapshot> request_memory(const ModelContextSupplier &supply,
+                                                   const ModelRequest &request,
+                                                   const OperationContext &operation,
+                                                   bool include) {
+    if (!supply)
+        return ModelContextSnapshot{};
+    auto snapshot = supply(request, operation);
+    if (snapshot && !include) {
+        snapshot.value().candidates.clear();
+        snapshot.value().memory_candidates.clear();
+    }
+    return snapshot;
+}
+
+// Each settled pair starts with User. A failed turn has no Assistant item.
+// Keep memory and its receipts together, then fit complete pairs newest first.
+inline void append_settled(ModelContextSnapshot &snapshot, std::span<const ContextItem> history,
+                           const ModelContextAdmissionConfig &limits) {
+    const auto &cached = snapshot.candidates;
+    if (cached.size() >= limits.max_candidate_items || history.empty())
+        return;
+    auto slots = limits.max_candidate_items - cached.size();
+    auto bytes = limits.max_candidate_bytes;
+    const auto fits = [&](const ContextItem &item) {
+        for (const auto &part : item.content) {
+            const auto *text = std::get_if<TextPart>(&part);
+            if (!text || text->text.size() > bytes)
+                return false;
+            bytes -= text->text.size();
+        }
+        return true;
+    };
+    if (!std::ranges::all_of(cached, fits))
+        return;
+    auto begin = history.size();
+    while (begin) {
+        const std::size_t count = history[begin - 1].wire_role == ModelRole::Assistant ? 2 : 1;
+        if (count > begin || count > slots ||
+            !std::ranges::all_of(history.subspan(begin - count, count), fits))
+            break;
+        slots -= count;
+        begin -= count;
+    }
+    snapshot.prepend_history = true;
+    const auto selected = history.subspan(begin);
+    snapshot.candidates.insert(snapshot.candidates.end(), selected.begin(), selected.end());
+}
+
 struct History {
     std::vector<ContextItem> items;
     std::vector<ConversationSegmentEntry> user_turns;

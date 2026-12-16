@@ -33,6 +33,7 @@ class IEventStore;
 class IModelProvider;
 class InteractionCoordinator;
 class MiraRuntime;
+class MemoryAgentService;
 class ModelGateway;
 class SqliteConversationIndex;
 class SqliteGoalStore;
@@ -189,6 +190,8 @@ struct ManagedTurnExecution final {
     std::span<const SettledConversationTurn> settled_history{};
     // At most one bounded lookup per turn, scoped to the selected settlement.
     std::function<std::optional<ConversationToolExperience>(EventId)> tool_experience{};
+    // Borrowed, already bound to this task. Read only the admitted recall cache.
+    const MemoryAgentService *memory = nullptr;
 };
 
 // One external owner per agent and journal. Reuse the same agent_id across

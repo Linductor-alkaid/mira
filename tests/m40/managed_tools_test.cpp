@@ -1,5 +1,6 @@
 #include "host_tool_fixture.hpp"
 #include "m28/m28_support.hpp"
+#include "m30/m30_support.hpp"
 #include "mcp_fixture.hpp"
 #include "signed_listing.hpp"
 #include "support/conversation_loop_support.hpp"
@@ -82,6 +83,82 @@ class Provider final : public IModelProvider {
     std::shared_ptr<const ModelProfile> profile_;
     Trial &trial_;
 };
+int embedded_memory(std::size_t slots, bool segmented) {
+    ModelGatewayConfig gateway;
+    gateway.context_admission.max_candidate_items = slots;
+    ConversationFixture fixture(ProtocolDialect::OpenAIResponsesV1, gateway);
+    fixture.profile_->capabilities.limits.max_context_tokens = 32000;
+    if (segmented)
+        fixture.use_provider(std::vector<ModelResponse>(24, text_response("notes")));
+    else
+        fixture.use_provider({tool_call_response(fixture.echo_spec_, R"({"message":"current"})"),
+                              text_response("done")});
+    fixture.admission_->activate(fixture.spec_.task_id, fixture.spec_.task_epoch);
+    MemoryAgentFixture store;
+    store.start();
+    auto binding = store.binding();
+    binding.work = fixture.spec_;
+    binding.scopes = {memory_user_scope(store.principal)};
+    MIRA_CHECK(store.service->bind(binding));
+    MIRA_CHECK(approve_preference(*store.memory, binding.scopes.front(), "volume=memory-only"));
+    auto context = memory_context(binding.work);
+    MemoryAgentRequest query;
+    query.task = context.task;
+    query.query = "volume";
+    auto recall = store.service->submit(query, context);
+    MIRA_CHECK(recall && recall.value().result.wait_for(3s) == std::future_status::ready);
+    MIRA_CHECK(recall.value().result.get());
+    const SettledConversationTurn pair{
+        1, "volume earlier-question", "earlier-answer", {}, EventId::generate()};
+    ManagedTurnExecution turn{fixture.spec_,         {},
+                              fixture.events_,       fixture.runtime_,
+                              SessionId::generate(), fixture.registry_};
+    turn.memory = store.service.get();
+    turn.settled_history = std::span{&pair, 1};
+    turn.config.limit_mode = ConversationLimitMode::Continuous;
+    turn.config.max_output_tokens_per_turn = 512;
+    turn.tool_experience = [](EventId) {
+        return ConversationToolExperience{ConversationOutcome::Answered, 2};
+    };
+    std::vector<MemoryUseReceipt> uses;
+    fixture.gateway_->set_memory_use_sink([&](const auto &use) -> Result<void> {
+        uses.push_back(use);
+        return {};
+    });
+    const auto run = [&] {
+        return fixture.executor_
+            .submit_auto([&] {
+                return ManagedConversation::execute_turn(
+                    *fixture.gateway_, turn, segmented ? std::string(200000, 'x') : "volume",
+                    context);
+            })
+            .get();
+    };
+    const auto result = run();
+    MIRA_CHECK(result && result.value().outcome == ConversationOutcome::Answered);
+    const auto count = fixture.provider_->requests().size();
+    MIRA_CHECK(segmented ? count > 2 : count == 2);
+    MIRA_CHECK(fixture.seen_arguments().size() == (segmented ? 0U : 1U));
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto text = fixture.provider_->request_text(i);
+        const bool final = !segmented || i + 1 == count;
+        const bool history = final && slots >= 3;
+        MIRA_CHECK((text.find("memory-only") != std::string::npos) == final);
+        MIRA_CHECK((text.find("earlier-question") != std::string::npos) == history);
+        MIRA_CHECK((text.find("earlier-answer") != std::string::npos) == history);
+        MIRA_CHECK((text.find("Recorded tool calls: 2") != std::string::npos) == history);
+    }
+    const auto receipts = segmented ? 1U : 2U;
+    MIRA_CHECK(uses.size() == receipts && uses.front().records.size() == 1);
+    MIRA_CHECK(!fixture.gateway_->has_context_supplier());
+    MIRA_CHECK(store.service->revoke(context.task));
+    const auto revoked = run();
+    MIRA_CHECK(!revoked || revoked.value().outcome != ConversationOutcome::Answered);
+    MIRA_CHECK(fixture.provider_->requests().size() == count && uses.size() == receipts);
+    MIRA_CHECK(!fixture.gateway_->has_context_supplier());
+    return 0;
+}
+
 int embedded_turn() {
     ConversationFixture fixture;
     fixture.use_provider({text_response("done")});
@@ -202,6 +279,12 @@ int embedded_turn() {
 } // namespace
 
 int main(int argc, char **argv) {
+    if (auto code = embedded_memory(3, true))
+        return code;
+    if (auto code = embedded_memory(3, false))
+        return code;
+    if (auto code = embedded_memory(2, false))
+        return code;
     if (auto code = embedded_turn())
         return code;
     struct Directory {

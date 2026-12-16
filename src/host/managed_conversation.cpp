@@ -601,7 +601,7 @@ ManagedConversation::execute_turn(ModelGateway &gateway, ManagedTurnExecution tu
                 bound->set_context_supplier({});
         }
     } reset;
-    if (!turn.settled_history.empty()) {
+    if (turn.memory || !turn.settled_history.empty()) {
         if (auto valid = validate_turn(turn, context); !valid)
             return valid.error();
         if (gateway.has_context_supplier())
@@ -615,17 +615,24 @@ ManagedConversation::execute_turn(ModelGateway &gateway, ManagedTurnExecution tu
         if (!selected)
             return selected.error();
         gateway.set_context_supplier(
-            [task = context.task, items = std::move(selected).value()](
+            [task = context.task, items = std::move(selected).value(),
+             limits = gateway.context_admission(),
+             supply = turn.memory ? turn.memory->context_supplier() : ModelContextSupplier{}](
                 const ModelRequest &request,
                 const OperationContext &operation) -> Result<ModelContextSnapshot> {
-                ModelContextSnapshot snapshot;
-                if (request.task_id == task && is_builtin_conversation_request(request)) {
-                    snapshot.candidates = items;
-                    snapshot.prepend_history = true;
-                    snapshot.current = [operation] {
-                        return !operation.cancelled_or_expired(Timestamp::now());
-                    };
-                }
+                if (request.task_id != task)
+                    return ModelContextSnapshot{};
+                const bool include = is_builtin_conversation_request(request);
+                auto snapshot = dialog_history::request_memory(supply, request, operation, include);
+                if (!snapshot)
+                    return snapshot.error();
+                auto &model = snapshot.value();
+                if (include)
+                    dialog_history::append_settled(model, items, limits);
+                model.current = [operation, current = std::move(model.current)] {
+                    return !operation.cancelled_or_expired(Timestamp::now()) &&
+                           (!current || current());
+                };
                 return snapshot;
             });
         reset.bound = &gateway;
@@ -733,20 +740,15 @@ Result<std::string> ManagedConversation::run_turn(const ConversationRoute &route
                                         const ModelRequest &request,
                                         const OperationContext &operation)
                                         -> Result<ModelContextSnapshot> {
-                                        auto supplied = supply ? supply(request, operation)
-                                                               : ModelContextSnapshot{};
-                                        if (!supplied)
-                                            return supplied.error();
-                                        auto &model = supplied.value();
-                                        // Read only the requested segment, retaining revocation
-                                        // probes.
-                                        if (!request.input.empty() &&
-                                            request.input.front().provenance.source ==
-                                                "mira.conversation.read.v1") {
-                                            model.candidates.clear();
-                                            model.memory_candidates.clear();
+                                        const bool include =
+                                            !request.input.empty() &&
+                                            request.input.front().provenance.source !=
+                                                "mira.conversation.read.v1";
+                                        auto supplied = dialog_history::request_memory(
+                                            supply, request, operation, include);
+                                        if (!supplied || !include)
                                             return supplied;
-                                        }
+                                        auto &model = supplied.value();
                                         model.prepend_history = static_cast<bool>(history_index_);
                                         model.candidates.insert(model.candidates.end(),
                                                                 history.items.begin(),

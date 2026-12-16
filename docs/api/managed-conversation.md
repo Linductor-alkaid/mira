@@ -152,6 +152,7 @@ if (!view) return view.error();
 mira::ManagedTurnExecution turn{spec, config, events, runtime, journal, std::move(view).value()};
 turn.supply = observe;
 turn.settled_history = authorized_turns; // std::span<const mira::SettledConversationTurn>
+turn.memory = bound_memory; // const mira::MemoryAgentService *，已绑定当前任务并完成召回
 return mira::ManagedConversation::execute_turn(gateway, std::move(turn), message, context);
 ```
 
@@ -169,4 +170,6 @@ return mira::ManagedConversation::execute_turn(gateway, std::move(turn), message
 
 `ManagedTurnExecution::tool_experience` 可按已授权的结算 ID 返回 `ConversationToolExperience`。每轮只查排名最高且带来源的一条已选问答。相同索引文本保留最新来源。供应器应在当前 worker 同步有界地核对原任务和历史，证据不足时返回 `std::nullopt`。Mira 仅在次数为正且剩余预算充足时附加执行次数与 Loop 状态。该状态不证明外部效果或交付。
 
-非空快照在独占的 Gateway 上使用空闲的上下文供应槽，已有供应器时返回 `InvalidState` 并保留原绑定。选择只供当前任务的内置对话请求使用，退出即清空。持久 `receive` 使用 Mira 自己的记忆与会话索引，不需要宿主传入快照。召回的历史只供参考，不恢复旧任务或授权。
+`memory` 借用到本轮返回，缺省为空。调用方在执行前绑定获准的主体与作用域，完成召回，在任务结束时按原有生命周期收回绑定。执行中仅读取快照，保留版本、撤权探针和 Gateway 上已配置的记忆使用回执接收器。分段阅读不附加记忆或问答。可选候选额度优先保留已召回记忆，再从已选历史末尾向前保留完整问答。
+
+传入记忆服务或非空历史时，Mira 在独占的 Gateway 上使用空闲的上下文供应槽，已有供应器时返回 `InvalidState` 并保留原绑定。选择只供当前任务的内置对话请求使用，退出即清空。持久 `receive` 使用 Mira 自己的记忆与会话索引，不需要宿主传入快照。召回的历史只供参考，不恢复旧任务或授权。
