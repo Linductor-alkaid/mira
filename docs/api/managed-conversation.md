@@ -187,3 +187,20 @@ return mira::ManagedConversation::execute_turn(gateway, std::move(turn), message
 ### 嵌入宿主的工具提示与预算
 
 `execute_turn` 完成注册后同步调用 `ManagedTurnExecution::prepare_presentation`。例如，宿主可遍历 `view.tools` 估算已装配工具的开销，按模型窗口收紧 `view.max_output_tokens`，将剩余预算用于 `view.history`，并在 `view.goal` 中追加平台能力说明。视图仅在回调中有效。返回错误、提高输出上限或将其设为零都会拒绝启动模型。注册表按轮隔离，后续授权检查与按请求发现仍生效。提示只描述能力，具体调用必须以当次模型请求实际提供的工具为准。
+
+### 嵌入式跟进
+
+`open_follow_ups` 只启动到期调度，使用独立私有目录、稳定主体和渠道。每条路由创建一个独立模型实例。这个 owner 拒绝 `receive`，不打开普通会话、记忆库或社交目录。宿主先停止嵌入轮次，再关闭 owner，最后关闭共享 Executor。
+
+```cpp
+std::shared_ptr<const mira::PendingFollowUp> pending;
+turn.follow_up.emplace(*owner, route, pending);
+auto reply = mira::ManagedConversation::execute_turn(gateway, std::move(turn), text, op);
+// 仅当任务成功且产品历史已保存完整问答后，在 worker 上确认。
+if (pending && saved) {
+    auto outcome = owner->confirm_follow_up(*pending, persisted_turn, op.task);
+    // 失败需提示运营方核对，不能重新执行原轮次。
+}
+```
+
+`persisted_turn` 来自已交付的产品轮次，包含正序号、输入、原回答、落盘时间和 `settlement_event`。`ConversationLoopResult` 的两个事件 ID 仅供关联，`settlement_receipt` 仍要求持久写入。待确认对象只保留本轮选择、标识和摘要。确认时复核当前路由、任务、事件和问答，按落盘时间计算到期时间。重复确认返回同一结果。未确认对象随进程消失，产品保存与目标入库之间中断需要对账。已入库承诺由既有调度器恢复。

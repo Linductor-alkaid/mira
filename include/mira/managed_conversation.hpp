@@ -24,6 +24,8 @@ class Executor;
 
 namespace mira {
 
+class ManagedConversation;
+struct PendingFollowUp;
 struct MemoryUseReceipt;
 class BuiltinToolRegistry;
 class ToolCatalog;
@@ -188,6 +190,13 @@ struct ManagedTurnPresentation final {
     HistoryTransformer &history;
 };
 
+// The owner outlives the embedded turn. Pending selections contain no borrowed services.
+struct ManagedFollowUpBinding final {
+    ManagedConversation &owner;
+    ConversationRoute route;
+    std::shared_ptr<const PendingFollowUp> &pending;
+};
+
 // Worker-local bindings. The event session may be a product journal distinct
 // from the task's execution session. Nothing is retained after execute_turn.
 struct ManagedTurnExecution final {
@@ -218,6 +227,7 @@ struct ManagedTurnExecution final {
     std::function<void(std::string)> diagnostic_sink{};
     // Prepare platform guidance and history budgets. May only lower the output bound.
     std::function<Result<void>(ManagedTurnPresentation)> prepare_presentation{};
+    std::optional<ManagedFollowUpBinding> follow_up = std::nullopt;
 };
 
 // One external owner per agent and journal. Reuse the same agent_id across
@@ -227,6 +237,12 @@ class ManagedConversation final {
     // Opens and owns the default durable services. Call from a non-worker thread.
     [[nodiscard]] static Result<std::unique_ptr<ManagedConversation>>
         open(ManagedConversationConfig, ConversationChannel);
+    // Dispatch only. No intake session, social directory or history index.
+    [[nodiscard]] static Result<std::unique_ptr<ManagedConversation>>
+        open_follow_ups(ManagedConversationConfig, ConversationChannel);
+    // Trusted adapter: only after successful task completion and durable delivery.
+    [[nodiscard]] Result<DelegationOutcome>
+    confirm_follow_up(const PendingFollowUp &, const SettledConversationTurn &, TaskId task);
     [[nodiscard]] static Result<std::unique_ptr<ManagedConversation>>
         start(ManagedConversationServices, ConversationChannel);
     ~ManagedConversation();
@@ -279,6 +295,8 @@ class ManagedConversation final {
     [[nodiscard]] Result<ManagedConversationShutdown> close();
 
   private:
+    static Result<std::unique_ptr<ManagedConversation>>
+    open_owned(ManagedConversationConfig, ConversationChannel, bool dispatch_only);
     struct CommitmentService;
     struct OwnedServices;
     [[nodiscard]] Result<void> close_owned_services();
@@ -318,6 +336,7 @@ class ManagedConversation final {
     ConversationChannel channel_;
     std::shared_ptr<SqliteConversationIndex> history_index_;
     std::optional<ManagedSocialBinding> social_;
+    bool dispatch_only_ = false;
     std::mutex admission_;
     std::mutex follow_up_admission_;
     std::mutex channel_dispatch_;

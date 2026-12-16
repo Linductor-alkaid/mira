@@ -342,11 +342,13 @@ Result<DelegationSnapshot> delegation_snapshot(SqliteGoalStore &store, Id128 age
     return storage::GoalCommitmentStoreAccess::snapshot(store, agent, owner);
 }
 
+namespace {
+template <class ReadAnswer>
 Result<DelegationReceipt>
-settle_follow_up_decision(SqliteGoalStore &goals, const IEventStore &events,
-                          const GoalCommitmentBinding &binding, const GoalCommitmentSource &source,
-                          const FollowUpDecision &decision, const OperationContext &operation,
-                          const GoalCommitmentAuthorizer &authorize) try {
+settle_decision(SqliteGoalStore &goals, const GoalCommitmentBinding &binding,
+                const GoalCommitmentSource &source, const FollowUpDecision &decision,
+                const OperationContext &operation, const GoalCommitmentAuthorizer &authorize,
+                ReadAnswer read_answer) try {
     using namespace std::chrono_literals;
     const auto &state = decision.based_on;
     const bool accept = decision.choice == DelegationChoice::Accept;
@@ -358,7 +360,7 @@ settle_follow_up_decision(SqliteGoalStore &goals, const IEventStore &events,
         return commitment_error(ErrorCode::InvalidArgument, "invalid follow-up decision");
     if (auto access = check_source_access(binding, operation, authorize); !access)
         return access.error();
-    const auto answer = read_terminal_answer(events, binding, source, operation);
+    const auto answer = read_answer();
     if (!answer)
         return answer.error();
     const auto &evidence = answer.value();
@@ -389,6 +391,33 @@ settle_follow_up_decision(SqliteGoalStore &goals, const IEventStore &events,
                                                       std::move(requests), std::move(plan));
 } catch (...) {
     return commitment_error(ErrorCode::Internal, "follow-up decision settlement failed");
+}
+
+} // namespace
+
+Result<DelegationReceipt>
+settle_follow_up_decision(SqliteGoalStore &goals, const IEventStore &events,
+                          const GoalCommitmentBinding &binding, const GoalCommitmentSource &source,
+                          const FollowUpDecision &decision, const OperationContext &operation,
+                          const GoalCommitmentAuthorizer &authorize) {
+    return settle_decision(goals, binding, source, decision, operation, authorize, [&] {
+        return read_terminal_answer(events, binding, source, operation);
+    });
+}
+
+Result<DelegationReceipt>
+DeliveredFollowUp::settle(SqliteGoalStore &goals, const GoalCommitmentBinding &binding,
+                          const GoalCommitmentSource &source, const FollowUpDecision &decision,
+                          const OperationContext &operation,
+                          const GoalCommitmentAuthorizer &authorize, EventId answer,
+                          GoalTime recorded_at, std::string_view text) {
+    return settle_decision(
+        goals, binding, source, decision, operation, authorize, [&]() -> Result<TerminalAnswer> {
+            if (answer.is_nil() || answer == source.settlement_event || recorded_at <= GoalTime{})
+                return commitment_error(ErrorCode::InvalidArgument,
+                                        "invalid product reply evidence");
+            return TerminalAnswer{answer, recorded_at, std::string(text)};
+        });
 }
 
 Result<GoalCreationReceipt> record_conversation_commitment(

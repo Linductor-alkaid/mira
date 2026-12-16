@@ -84,6 +84,17 @@ struct DelegationReceipt final {
 [[nodiscard]] Result<std::optional<DelegationOutcome>>
 read_delegation_outcome(SqliteGoalStore &, Id128 agent, GoalOwner, OperationId);
 
+// Embedded product journals attest delivery instead of persisting loop payloads.
+// Only the managed owner can submit the model's original selection.
+class DeliveredFollowUp final {
+    friend class ManagedConversation;
+    static Result<DelegationReceipt> settle(SqliteGoalStore &, const GoalCommitmentBinding &,
+                                            const GoalCommitmentSource &, const FollowUpDecision &,
+                                            const OperationContext &,
+                                            const GoalCommitmentAuthorizer &, EventId answer,
+                                            GoalTime recorded_at, std::string_view text);
+};
+
 // Only settle after confirmed delivery. Bind operation.operation to the durable
 // inbound receipt. The source authorizer must check the current channel grant.
 [[nodiscard]] Result<DelegationReceipt>

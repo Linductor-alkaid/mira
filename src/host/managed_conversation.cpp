@@ -168,6 +168,8 @@ Result<ManagedTurnReceipt> ManagedConversation::receive(const ConversationMessag
     const std::unique_lock turn(admission_, std::try_to_lock);
     if (!turn.owns_lock())
         return failure(ErrorCode::ResourceExhausted, "managed conversation is busy", true);
+    if (dispatch_only_)
+        return failure(ErrorCode::InvalidState, "follow-up dispatch has no inbox");
     if (shutdown_)
         return failure(ErrorCode::InvalidState, "managed conversation is closed");
     const ConversationRoute route{message.principal, message.channel, message.destination};
@@ -636,11 +638,59 @@ Result<void> ManagedSocialBinding::erase_local_profile(const PrincipalContext &p
     return directory.erase_environment(dialog_social::relationship_environment(principal));
 }
 
+struct PendingFollowUp final {
+    ConversationRoute route;
+    RuntimeId runtime;
+    SessionId session;
+    TaskId task;
+    std::uint64_t epoch;
+    OperationId operation;
+    EventId answer;
+    EventId settlement;
+    Sha256Digest input_digest;
+    Sha256Digest reply_digest;
+    FollowUpDecision decision;
+};
+
+Result<DelegationOutcome>
+ManagedConversation::confirm_follow_up(const PendingFollowUp &pending,
+                                       const SettledConversationTurn &saved, TaskId task) {
+    const std::lock_guard lock(admission_);
+    if (shutdown_ || !dispatch_only_ || !authorized(pending.route))
+        return failure(ErrorCode::PermissionDenied, "follow-up route unavailable");
+    auto *goals = commitment_records(pending.route, {});
+    if (!goals || pending.decision.based_on.agent != agent_id_ || task != pending.task ||
+        saved.settlement_event != pending.settlement || !saved.reply_text ||
+        digest_string(saved.user_text) != pending.input_digest ||
+        digest_string(*saved.reply_text) != pending.reply_digest)
+        return failure(ErrorCode::InvalidArgument, "follow-up receipt does not match turn");
+    OperationContext op;
+    op.session = pending.session;
+    op.task = task;
+    op.task_epoch = pending.epoch;
+    op.operation = pending.operation;
+    op.started_at = Timestamp::now();
+    op.deadline = op.started_at.monotonic + 10s;
+    const auto settled = DeliveredFollowUp::settle(
+        *goals, {pending.runtime, pending.decision.based_on.owner},
+        {saved.sequence, saved.settlement_event}, pending.decision, op,
+        [&](const auto &, const auto &) { return authorized(pending.route); }, pending.answer,
+        std::chrono::time_point_cast<std::chrono::milliseconds>(saved.recorded_at),
+        *saved.reply_text);
+    if (!settled)
+        return settled.error();
+    return settled.value().outcome;
+}
+
 Result<ConversationLoopResult>
 ManagedConversation::execute_turn(ModelGateway &gateway, ManagedTurnExecution turn,
                                   std::string message, const OperationContext &context) try {
+    if (turn.follow_up)
+        turn.follow_up->pending.reset();
     if (auto valid = validate_turn(turn, context); !valid)
         return valid.error();
+    std::optional<FollowUpDecision> decision;
+    std::vector<ContextItem> pending;
     std::optional<SocialTurn> social;
     std::vector<MemoryUseReceipt> uses;
     bool overflow = false;
@@ -668,7 +718,7 @@ ManagedConversation::execute_turn(ModelGateway &gateway, ManagedTurnExecution tu
         });
         reset.usage = true;
     }
-    if (turn.social || turn.prepare_presentation) {
+    if (turn.social || turn.prepare_presentation || turn.follow_up) {
         // Only immutable entries are shared. Never publish stack-bound callbacks to the host.
         auto local = std::make_shared<BuiltinToolRegistry>();
         {
@@ -686,6 +736,33 @@ ManagedConversation::execute_turn(ModelGateway &gateway, ManagedTurnExecution tu
                 return added.error();
         }
     }
+    if (turn.follow_up) {
+        auto &[owner, route, output] = *turn.follow_up;
+        const auto &p = route.principal;
+        const auto &speaker = turn.social_principal;
+        if (context.operation.is_nil() ||
+            (speaker &&
+             (speaker->user_id != p.user_id || speaker->tenant_id != p.tenant_id ||
+              speaker->host_id != p.host_id || speaker->identity_version != p.identity_version)))
+            return failure(ErrorCode::InvalidArgument, "invalid follow-up identity");
+        const std::lock_guard lock(owner.admission_);
+        if (owner.shutdown_ || !owner.dispatch_only_ || !owner.authorized(route))
+            return failure(ErrorCode::PermissionDenied, "follow-up route unavailable");
+        auto *goals = owner.commitment_records(route, {});
+        if (!goals)
+            return failure(ErrorCode::InvalidState, "missing follow-up service");
+        auto snapshot = delegation_snapshot(*goals, owner.agent_id_, {p.tenant_id, p.user_id});
+        if (!snapshot)
+            return snapshot.error();
+        auto items = dialog_commitment::recall(*goals, snapshot.value());
+        if (!items)
+            return items.error();
+        pending = std::move(items).value();
+        auto tool = dialog_commitment::select(decision, snapshot.value());
+        if (auto added = turn.tools->register_tool(std::move(tool.spec), std::move(tool.handler));
+            !added)
+            return added.error();
+    }
     if (turn.prepare_presentation) {
         const auto tools = turn.tools->exposed_tools();
         auto &output = turn.config.max_output_tokens_per_turn;
@@ -699,7 +776,8 @@ ManagedConversation::execute_turn(ModelGateway &gateway, ManagedTurnExecution tu
             return valid.error();
     }
     const auto *social_turn = social ? &*social : nullptr;
-    if (turn.memory || !turn.settled_history.empty() || social_turn != nullptr) {
+    if (turn.memory || !turn.settled_history.empty() || social_turn != nullptr ||
+        !pending.empty()) {
         if (gateway.has_context_supplier())
             return failure(ErrorCode::InvalidState, "conversation context already bound");
         const auto profile = gateway.router().find(turn.spec.profile_id);
@@ -714,6 +792,7 @@ ManagedConversation::execute_turn(ModelGateway &gateway, ManagedTurnExecution tu
             [task = context.task, items = std::move(selected).value(),
              limits = gateway.context_admission(),
              supply = turn.memory ? turn.memory->context_supplier() : ModelContextSupplier{},
+             pending = std::move(pending),
              social_turn](const ModelRequest &request,
                           const OperationContext &operation) -> Result<ModelContextSnapshot> {
                 if (request.task_id != task)
@@ -725,6 +804,7 @@ ManagedConversation::execute_turn(ModelGateway &gateway, ManagedTurnExecution tu
                 auto &model = snapshot.value();
                 if (include) {
                     dialog_history::append_settled(model, items, limits);
+                    model.candidates.insert(model.candidates.end(), pending.begin(), pending.end());
                     if (social_turn) {
                         const auto &extra = social_turn->context;
                         model.candidates.insert(model.candidates.end(), extra.candidates.begin(),
@@ -744,10 +824,22 @@ ManagedConversation::execute_turn(ModelGateway &gateway, ManagedTurnExecution tu
     }
     ConversationLoop loop(gateway, turn.config);
     // Retention tools borrow the current message until settlement.
-    if (auto queued = loop.enqueue_user_message(social ? std::string(message) : std::move(message));
+    if (auto queued = loop.enqueue_user_message(social || turn.follow_up ? std::string(message)
+                                                                         : std::move(message));
         !queued)
         return queued.error();
     auto result = execute_bound_turn(loop, std::move(turn), context);
+    if (turn.follow_up && decision && result &&
+        result.value().outcome == ConversationOutcome::Answered && !result.value().answer.empty() &&
+        !context.cancelled_or_expired(Timestamp::now())) {
+        const auto &reply = result.value();
+        if (reply.answer_event.is_nil() || reply.settlement_event.is_nil())
+            return failure(ErrorCode::DataLoss, "follow-up event correlation unavailable");
+        turn.follow_up->pending = std::make_shared<PendingFollowUp>(PendingFollowUp{
+            turn.follow_up->route, turn.runtime, turn.event_session, context.task,
+            context.task_epoch, context.operation, reply.answer_event, reply.settlement_event,
+            digest_string(message), digest_string(reply.answer), std::move(*decision)});
+    }
     if (overflow)
         turn.diagnostic_sink("memory use buffer is full");
     const ModelContextSnapshot empty;

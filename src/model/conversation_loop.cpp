@@ -159,10 +159,11 @@ void ConversationLoop::drain_user_messages(const AgentLoopSpec &spec,
 }
 
 std::optional<AppendReceipt> ConversationLoop::emit(const AgentLoopSpec &spec, std::string type,
-                                                    JsonValue summary,
-                                                    EventClass classification) const {
+                                                    JsonValue summary, EventClass classification,
+                                                    EventId *correlation) const {
     return loop_support::emit_loop_event(events_, runtime_, session_, spec, std::move(type),
-                                         std::move(summary), classification);
+                                         std::move(summary), classification,
+                                         Durability::ProcessCrash, correlation);
 }
 
 std::optional<std::vector<ModelInputItem>> ConversationLoop::apply_history_transform(
@@ -1098,7 +1099,7 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
             // record it as such before it moves into the run result.
             terminal_answer =
                 emit(spec, "AssistantSpeech", assistant_speech_payload(record.turn, answer, {}),
-                     EventClass::State);
+                     EventClass::State, &result.answer_event);
             retain_turn(std::move(record));
             result.outcome = ConversationOutcome::Answered;
             result.answer = std::move(answer);
@@ -1187,8 +1188,8 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
         settled.emplace_back("answer_sequence",
                              continuous_support::event_counter(terminal_answer->session_sequence));
     }
-    result.settlement_receipt =
-        emit(spec, "ConversationSettled", JsonValue{std::move(settled)}, EventClass::State);
+    result.settlement_receipt = emit(spec, "ConversationSettled", JsonValue{std::move(settled)},
+                                     EventClass::State, &result.settlement_event);
 
     return result;
 }

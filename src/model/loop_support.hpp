@@ -125,7 +125,7 @@ inline std::optional<AppendReceipt>
 emit_loop_event(const std::shared_ptr<IEventStore> &events, const RuntimeId &runtime,
                 const SessionId &session, const AgentLoopSpec &spec, std::string type,
                 JsonValue summary, EventClass classification,
-                Durability required = Durability::ProcessCrash) {
+                Durability required = Durability::ProcessCrash, EventId *correlation = nullptr) {
     if (events == nullptr) {
         return std::nullopt;
     }
@@ -142,6 +142,9 @@ emit_loop_event(const std::shared_ptr<IEventStore> &events, const RuntimeId &run
     append.payload = EventPayload{std::move(type), to_json_string(JsonValue(std::move(envelope))),
                                   classification};
     const auto appended = events->append(append);
+    if (correlation && appended && appended.value().event_id == append.event_id &&
+        appended.value().session_sequence != 0)
+        *correlation = append.event_id;
     if (!appended || appended.value().event_id != append.event_id ||
         appended.value().session_sequence == 0 ||
         (appended.value().achieved != required &&

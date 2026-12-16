@@ -160,7 +160,8 @@ Result<void> retire_session(const std::filesystem::path &root, const PrincipalCo
 
 Result<void> DurableServices::initialize(kairo::Executor &executor,
                                          const std::filesystem::path &root,
-                                         const std::shared_ptr<IEnvironment> &environment) {
+                                         const std::shared_ptr<IEnvironment> &environment,
+                                         bool dispatch_only) {
 
     events = std::make_shared<FileEventStore>(root / "events");
     const auto recovered = events->recover({});
@@ -168,52 +169,56 @@ Result<void> DurableServices::initialize(kairo::Executor &executor,
         return recovered.error();
     if (recovered.value().status != RecoveryStatus::Clean)
         return binding_error(ErrorCode::DataLoss, "event store recovery requires attention");
-    SqliteMemoryStoreOptions memory_options;
-    memory_options.path = root / "memory.db";
-    auto opened_memory = SqliteMemoryStore::open(executor, memory_options);
-    if (!opened_memory)
-        return opened_memory.error();
-    memory = std::move(opened_memory).value();
-    SqliteSocialDirectoryOptions social_options;
-    social_options.path = root / "social.db";
-    auto opened_social = SqliteSocialDirectory::open(executor, social_options, memory);
-    if (!opened_social)
-        return opened_social.error();
-    social = std::move(opened_social).value();
     auto opened_checkpoints =
         SqliteCheckpointStore::open(executor, {.path = root / "checkpoints.db"});
     if (!opened_checkpoints)
         return opened_checkpoints.error();
     checkpoints = std::move(opened_checkpoints).value();
-    SqliteConversationIndexOptions index_options;
-    index_options.max_source_bytes = EventSliceQuery::max_byte_limit;
-    index_options.path = root / "conversation.db";
-    auto opened_index = SqliteConversationIndex::open(executor, index_options);
-    if (!opened_index)
-        return opened_index.error();
-    index = std::move(opened_index).value();
     MemoryAgentConfig memory_config;
-    memory_config.conversation_index = index;
-    memory_config.durable_record_pages = true;
-    memory_config.max_source_bytes = EventSliceQuery::max_byte_limit;
-    memory_config.recall_groups = {{{MemoryKind::Episode}, 4, 4096},
-                                   {{MemoryKind::EnvironmentFact}, 4, 4096}};
     memory_config.artifacts = std::make_shared<FileArtifactStore>(root / "artifacts");
-    service = std::make_shared<MemoryAgentService>(executor, memory, events, runtime_id,
-                                                   MemoryAgentProcessor{}, memory_config);
+    if (!dispatch_only) {
+        SqliteMemoryStoreOptions memory_options;
+        memory_options.path = root / "memory.db";
+        auto opened_memory = SqliteMemoryStore::open(executor, memory_options);
+        if (!opened_memory)
+            return opened_memory.error();
+        memory = std::move(opened_memory).value();
+        SqliteSocialDirectoryOptions social_options;
+        social_options.path = root / "social.db";
+        auto opened_social = SqliteSocialDirectory::open(executor, social_options, memory);
+        if (!opened_social)
+            return opened_social.error();
+        social = std::move(opened_social).value();
+        SqliteConversationIndexOptions index_options;
+        index_options.max_source_bytes = EventSliceQuery::max_byte_limit;
+        index_options.path = root / "conversation.db";
+        auto opened_index = SqliteConversationIndex::open(executor, index_options);
+        if (!opened_index)
+            return opened_index.error();
+        index = std::move(opened_index).value();
+        memory_config.conversation_index = index;
+        memory_config.durable_record_pages = true;
+        memory_config.max_source_bytes = EventSliceQuery::max_byte_limit;
+        memory_config.recall_groups = {{{MemoryKind::Episode}, 4, 4096},
+                                       {{MemoryKind::EnvironmentFact}, 4, 4096}};
+        service = std::make_shared<MemoryAgentService>(executor, memory, events, runtime_id,
+                                                       MemoryAgentProcessor{}, memory_config);
+    }
 
     if (auto initialized = runtime.initialize(); !initialized)
         return initialized.error();
     CoordinatorConfig config;
-    config.archive_settled_turns = true;
+    config.archive_settled_turns = !dispatch_only;
     // Recovery must also open artifacts recorded under a previous, larger model.
     config.max_recovery_artifact_bytes = EventSliceQuery::max_byte_limit;
     coordinator = std::make_unique<InteractionCoordinator>(config, runtime, executor);
 
     coordinator->set_event_store(events, runtime_id);
     coordinator->set_recovery_stores(memory_config.artifacts, checkpoints);
-    if (auto bound = coordinator->set_memory_service(service); !bound)
-        return bound.error();
+    if (service) {
+        if (auto bound = coordinator->set_memory_service(service); !bound)
+            return bound.error();
+    }
     if (environment) {
         for (const auto &binding : bindings) {
             const auto &principal = binding.route.principal;
@@ -232,15 +237,17 @@ Result<void> DurableServices::initialize(kairo::Executor &executor,
                         ErrorCode::Unavailable, "runtime did not open the conversation session"));
             }
         }
-        coordinator->set_new_task_session_provider(
-            [this](const PrincipalContext &who) -> std::optional<SessionId> {
-                for (const auto &binding : bindings) {
-                    const auto &principal = binding.route.principal;
-                    if (who.tenant_id == principal.tenant_id && who.user_id == principal.user_id)
-                        return binding.session;
-                }
-                return std::nullopt;
-            });
+        if (!dispatch_only)
+            coordinator->set_new_task_session_provider(
+                [this](const PrincipalContext &who) -> std::optional<SessionId> {
+                    for (const auto &binding : bindings) {
+                        const auto &principal = binding.route.principal;
+                        if (who.tenant_id == principal.tenant_id &&
+                            who.user_id == principal.user_id)
+                            return binding.session;
+                    }
+                    return std::nullopt;
+                });
     }
     return coordinator->initialize();
 }
@@ -319,7 +326,22 @@ Result<void> ManagedConversation::close_owned_services() {
 }
 
 Result<std::unique_ptr<ManagedConversation>>
-ManagedConversation::open(ManagedConversationConfig config, ConversationChannel channel) try {
+ManagedConversation::open(ManagedConversationConfig config, ConversationChannel channel) {
+    return open_owned(std::move(config), std::move(channel), false);
+}
+
+Result<std::unique_ptr<ManagedConversation>>
+ManagedConversation::open_follow_ups(ManagedConversationConfig config,
+                                     ConversationChannel channel) {
+    if (config.tools || config.persona)
+        return binding_error(ErrorCode::InvalidArgument,
+                             "dispatch cannot bind intake tools or persona");
+    return open_owned(std::move(config), std::move(channel), true);
+}
+
+Result<std::unique_ptr<ManagedConversation>>
+ManagedConversation::open_owned(ManagedConversationConfig config, ConversationChannel channel,
+                                bool dispatch_only) try {
     if (config.agent_id.is_nil() || config.routes.empty() || config.data_directory.empty() ||
         !dialog_social::valid_reporter(config.reporter) || !config.environment ||
         !config.create_model || !channel.authorize || !channel.send)
@@ -364,11 +386,15 @@ ManagedConversation::open(ManagedConversationConfig config, ConversationChannel 
     auto state = std::make_shared<OwnedServices>();
     auto &executor = config.executor;
     const auto &root = config.data_directory;
-    std::set<IModelProvider *> providers{provider.value().get()};
-    state->gateway =
-        host_detail::make_gateway(executor, std::move(provider).value(), config.time_offset);
+    std::set<IModelProvider *> providers;
+    if (!dispatch_only) {
+        providers.insert(provider.value().get());
+        state->gateway =
+            host_detail::make_gateway(executor, std::move(provider).value(), config.time_offset);
+    }
     for (auto &route : config.routes) {
-        auto model = config.create_model();
+        auto model =
+            dispatch_only && state->bindings.empty() ? std::move(provider) : config.create_model();
         if (!model)
             return model.error();
         auto due = std::move(model).value();
@@ -379,7 +405,8 @@ ManagedConversation::open(ManagedConversationConfig config, ConversationChannel 
         if (const auto valid = due->profile().validate(); !valid)
             return valid.error();
 
-        auto session = host_detail::conversation_session(root, route.principal);
+        auto session = dispatch_only ? Result<SessionId>{SessionId{}}
+                                     : host_detail::conversation_session(root, route.principal);
         if (!session)
             return session.error();
         state->bindings.push_back(
@@ -393,7 +420,8 @@ ManagedConversation::open(ManagedConversationConfig config, ConversationChannel 
     }
     state->tools = std::move(config.tools);
     state->environment = std::move(config.environment);
-    if (auto initialized = state->initialize(executor, root, state->environment); !initialized)
+    if (auto initialized = state->initialize(executor, root, state->environment, dispatch_only);
+        !initialized)
         return initialized.error();
     auto &coordinator = *state->coordinator;
     const auto runtime_id = state->runtime_id;
@@ -405,14 +433,17 @@ ManagedConversation::open(ManagedConversationConfig config, ConversationChannel 
                        [&](const auto &bound) { return same_route(candidate, bound.route); }) &&
                    authorize(candidate);
         };
-    auto conversation =
-        start({executor, state->runtime, coordinator, *state->gateway, state->events, runtime_id,
-               config.agent_id, profile, state->index,
-               ManagedSocialBinding{*state->social, *state->memory, std::move(config.reporter),
-                                    config.time_offset}},
-              std::move(channel));
+    auto &gateway = dispatch_only ? *state->bindings.front().due_gateway : *state->gateway;
+    ManagedConversationServices services{executor,        state->runtime, coordinator,
+                                         gateway,         state->events,  runtime_id,
+                                         config.agent_id, profile,        state->index};
+    if (!dispatch_only)
+        services.social.emplace(*state->social, *state->memory, std::move(config.reporter),
+                                config.time_offset);
+    auto conversation = start(std::move(services), std::move(channel));
     if (!conversation)
         return conversation.error();
+    conversation.value()->dispatch_only_ = dispatch_only;
     conversation.value()->owned_ = std::move(state);
     if (auto started = conversation.value()->start_commitments(root); !started)
         return started.error();

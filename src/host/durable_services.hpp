@@ -42,7 +42,7 @@ struct DurableServices {
 
     ~DurableServices();
     Result<void> initialize(kairo::Executor &, const std::filesystem::path &,
-                            const std::shared_ptr<IEnvironment> &);
+                            const std::shared_ptr<IEnvironment> &, bool dispatch_only = false);
     Result<void> close();
     Result<void> bind_persona(TenantId, AgentPersonaConfiguration);
 };

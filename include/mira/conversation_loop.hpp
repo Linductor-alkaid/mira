@@ -154,6 +154,9 @@ struct ConversationLoopResult final {
     // Durable ConversationSettled append, when the configured store confirms it.
     // Consumers must still validate outcome and linked answer evidence.
     std::optional<AppendReceipt> settlement_receipt{};
+    // Correlation only. Even a buffered store can acknowledge these IDs.
+    EventId answer_event{};
+    EventId settlement_event{};
 };
 
 // Declared per-request bounds (RULE-08) for the supplied-input seam. Items
@@ -359,7 +362,8 @@ class ConversationLoop final {
     [[nodiscard]] Result<std::vector<ModelInputItem>>
     collect_continuation(const AgentLoopSpec &spec, const OperationContext &context, bool wait);
     std::optional<AppendReceipt> emit(const AgentLoopSpec &spec, std::string type,
-                                      JsonValue summary, EventClass classification) const;
+                                      JsonValue summary, EventClass classification,
+                                      EventId *correlation = nullptr) const;
 
     ModelGateway &gateway_;
     ConversationLoopConfig config_;

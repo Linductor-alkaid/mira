@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <kairo/comm.hpp>
 
 namespace {
 using namespace mira;
@@ -512,6 +513,121 @@ int embedded_social_turn() {
     return 0;
 }
 
+class CommitmentProvider final : public IModelProvider {
+  public:
+    CommitmentProvider(std::shared_ptr<ModelProfile> profile, bool due)
+        : profile_(std::move(profile)), due_(due) {}
+    const ModelProfile &profile() const override { return *profile_; }
+    Result<ModelResponse> infer(const ModelRequest &request, const OperationContext &,
+                                const ProviderInferOptions &) override {
+        const auto tool =
+            std::ranges::find(request.tools, due_ ? "deliver_follow_up" : "decide_follow_up",
+                              &ExposedToolSpec::wire_name);
+        if (tool == request.tools.end() || (due_ && request.tools.size() != 1))
+            throw std::runtime_error("incorrect commitment tool projection");
+        auto response = text_response(due_ ? "Time to rest" : "I will remind you in two seconds.");
+        if (calls_++ == 0) {
+            BuiltinToolSpec spec;
+            spec.tool_id = tool->tool_id;
+            spec.wire_name = tool->wire_name;
+            response = tool_call_response(
+                spec,
+                due_
+                    ? R"({"message":"Time to rest"})"
+                    : R"({"choice":"accept","quote":"I will remind you in two seconds.","after_seconds":2,"interval_seconds":0})",
+                "follow-up");
+        }
+        response.request_id = request.request_id;
+        response.operation_id = request.operation_id;
+        response.profile_id = request.profile_id;
+        return response;
+    }
+
+  private:
+    std::shared_ptr<ModelProfile> profile_;
+    bool due_;
+    int calls_ = 0;
+};
+
+int embedded_follow_up(const std::filesystem::path &root, kairo::Executor &executor,
+                       const ConversationRoute &route) {
+    ConversationFixture fixture;
+    fixture.gateway_->register_provider(
+        std::make_shared<CommitmentProvider>(fixture.profile_, false));
+    auto op = conversation_context();
+    op.task = fixture.spec_.task_id;
+    op.session = fixture.spec_.session_id;
+    op.task_epoch = fixture.spec_.task_epoch;
+    fixture.admission_->activate(op.task, op.task_epoch);
+    std::filesystem::create_directory(root);
+    std::atomic_bool granted{true};
+    std::atomic_uint64_t deliveries{0};
+    kairo::comm::PhaseGate sent{"embedded-follow-up"};
+    ConversationChannel channel{[&](const auto &) { return granted.load(); },
+                                [&](const auto &, const ConversationReply &reply, const auto &) {
+                                    if (reply.kind != ConversationOutputKind::FollowUp ||
+                                        reply.text != "Time to rest")
+                                        return ReplyDelivery::NotSent;
+                                    (void)sent.advance_to(++deliveries);
+                                    return ReplyDelivery::Delivered;
+                                }};
+    ManagedConversationConfig config{
+        .executor = executor,
+        .data_directory = root,
+        .agent_id = Id128::generate(),
+        .routes = {route},
+        .environment = std::make_shared<test::FakeEnvironment>(),
+        .create_model = [&]() -> Result<std::shared_ptr<IModelProvider>> {
+            return std::shared_ptr<IModelProvider>(
+                std::make_shared<CommitmentProvider>(fixture.profile_, true));
+        }};
+    auto service = ManagedConversation::open_follow_ups(config, channel);
+    MIRA_CHECK(service);
+    auto owner = std::move(service).value();
+    MIRA_CHECK(!owner->receive({}, op));
+    MIRA_CHECK(!std::filesystem::exists(root / "memory.db") &&
+               !std::filesystem::exists(root / "conversation.db"));
+    std::shared_ptr<const PendingFollowUp> ticket;
+    ManagedTurnExecution turn{fixture.spec_,         {},
+                              fixture.events_,       fixture.runtime_,
+                              SessionId::generate(), fixture.registry_};
+    turn.follow_up.emplace(*owner, route, ticket);
+    const auto answer =
+        fixture.executor_
+            .submit_auto([&] {
+                return ManagedConversation::execute_turn(*fixture.gateway_, turn, "Remind me", op);
+            })
+            .get();
+    MIRA_CHECK(answer && ticket && !answer.value().settlement_receipt);
+    MIRA_CHECK(fixture.registry_->size() == 1);
+    SettledConversationTurn receipt{
+        1, "Remind me", {}, Timestamp::now().wall, answer.value().settlement_event};
+    MIRA_CHECK(!owner->confirm_follow_up(*ticket, receipt, op.task));
+    receipt.reply_text = "Changed";
+    MIRA_CHECK(!owner->confirm_follow_up(*ticket, receipt, op.task));
+    receipt.reply_text = answer.value().answer;
+    MIRA_CHECK(!owner->confirm_follow_up(*ticket, receipt, TaskId::generate()));
+    granted = false;
+    MIRA_CHECK(!owner->confirm_follow_up(*ticket, receipt, op.task));
+    granted = true;
+    MIRA_CHECK(!sent.wait_for(1, std::chrono::seconds{3}));
+    receipt.recorded_at = Timestamp::now().wall;
+    const auto saved = owner->confirm_follow_up(*ticket, receipt, op.task);
+    MIRA_CHECK(saved && saved.value().obligation);
+    MIRA_CHECK(owner->close());
+    MIRA_CHECK(!owner->confirm_follow_up(*ticket, receipt, op.task));
+    owner.reset();
+    auto reopened = ManagedConversation::open_follow_ups(config, channel);
+    MIRA_CHECK(reopened);
+    const auto duplicate = reopened.value()->confirm_follow_up(*ticket, receipt, op.task);
+    MIRA_CHECK(duplicate && duplicate.value() == saved.value());
+    MIRA_CHECK(sent.wait_for(1, std::chrono::seconds{10}));
+    MIRA_CHECK(!sent.wait_for(2, std::chrono::seconds{2}));
+    auto closed = reopened.value()->close();
+    MIRA_CHECK(closed && closed.value().fulfilled == 1 && deliveries == 1);
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -542,6 +658,8 @@ int main(int argc, char **argv) {
     auto profile = std::make_shared<ModelProfile>(
         make_profile(ProtocolDialect::OpenAIChatCompletionsV1, "https://fixture.example"));
     const ConversationRoute route{m28::make_principal(), "terminal", "private"};
+    if (auto code = embedded_follow_up(root.path / "follow-up", executor, route))
+        return code;
     int deliveries = 0;
     ConversationChannel channel{[](const auto &) { return true; },
                                 [&](const auto &, const auto &, const auto &) {
