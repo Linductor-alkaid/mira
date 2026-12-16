@@ -190,6 +190,25 @@ class ManagedConversation final {
         start(ManagedConversationServices, ConversationChannel);
     ~ManagedConversation();
 
+    // A borrowed view over one authorized inbox. Options are opaque canonical
+    // values from the original submission, independent of current model defaults.
+    struct TurnContent {
+        std::string_view text;
+        std::string_view authorization;
+        std::string_view generation;
+        std::string_view replaces;
+        bool operator==(const TurnContent &) const = default;
+    };
+    struct RetainedInput {
+        std::string_view input_id;
+        TurnContent content;
+    };
+    // Lookup only when retry is absent. A successful empty result is the only
+    // miss. Keep the same serialized snapshot through receipt selection/admission.
+    [[nodiscard]] static Result<std::optional<std::size_t>>
+    resolve_turn(std::string_view input_id, std::optional<TurnContent> retry, std::size_t count,
+                 const std::function<RetainedInput(std::size_t)> &read);
+
     // Serialized embedded intake after authorization and receipt lookup. Stage
     // queues a cancellable kairo task and retains its future. The worker must
     // acquire the single-use permit before any model or tool call. Persist

@@ -99,7 +99,25 @@ printf 'msg-1\t你好\n' | build/debug/mira_memory_chat PRIVATE_DATA_DIRECTORY -
 
 向同一数据目录和入口再次提交 `msg-1` 可查收件状态。对于已交付消息，CLI 不再写入 stdout。
 
-## 嵌入式收件（M40-04o1）
+## 嵌入式收件（M40-04o1、M40-04o4）
+
+在同一串行入口中选择已授权历史，再调用 `resolve_turn`。回执查询传 `std::nullopt`，提交时传本次正文和规范化的请求选项。读取器借用历史中的原值，底层字符串在调用期间必须有效。查询到回执或完成接纳前保持历史选择和写入顺序稳定。
+
+```cpp
+using Conversation = mira::ManagedConversation;
+const auto result = Conversation::resolve_turn(message.id, retry, history.size(),
+    [&] (std::size_t i) {
+        const auto &item = history[i];
+        return Conversation::RetainedInput{item.id,
+            {item.text, item.authorization, item.generation, item.replaces}};
+    });
+if (!result) return reject(result.error());
+if (result.value()) return reply(history[*result.value()].receipt);
+if (!retry) return missing_receipt();
+// 只有新提交且历史中没有该 ID 时继续接纳。
+```
+
+无消息 ID 的旧记录不参与匹配。同 ID 改动任一请求字段返回 `AlreadyExists`。重复记录返回 `DataLoss`，读取异常返回 `Unavailable`，均须停止派发。去重范围限于当前授权历史保留的记录。
 
 需要即时回执与异步预览的宿主，在串行入口核对授权和原消息回执后，仅对新消息调用 `admit_turn`。三个回调须有界。`stage` 将许可交给可取消的 kairo worker，保存句柄和 future 后返回，不能同步等待许可。以下示例中 `owner` 在关停时取消任务并消费 future，`owner.stage` 在提交被拒时返回 `false`。
 

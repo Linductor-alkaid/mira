@@ -4,7 +4,45 @@
 #include <mira/managed_conversation.hpp>
 #include <stdexcept>
 
+namespace {
+int check_receipt_lookup() {
+    using Conversation = mira::ManagedConversation;
+    using Content = Conversation::TurnContent;
+    using Input = Conversation::RetainedInput;
+    const std::string long_text(1024 * 1024, 'a');
+    const Content original{long_text, "read", "low", "previous"};
+    const Input inbox[] = {{"", original}, {"id", original}, {"other", original}, {"id", original}};
+    const auto read = [&](std::size_t i) { return inbox[i]; };
+    const auto missing = Conversation::resolve_turn("new", original, 3, read);
+    MIRA_CHECK(missing && !missing.value());
+    const auto lookup = Conversation::resolve_turn("id", std::nullopt, 3, read);
+    MIRA_CHECK(lookup && lookup.value() == 1);
+    const auto retry = Conversation::resolve_turn("id", original, 3, read);
+    MIRA_CHECK(retry && retry.value() == 1);
+    for (const auto field :
+         {&Content::text, &Content::authorization, &Content::generation, &Content::replaces}) {
+        auto changed = original;
+        changed.*field = "different";
+        const auto rejected = Conversation::resolve_turn("id", changed, 3, read);
+        MIRA_CHECK(!rejected && rejected.error().code == mira::ErrorCode::AlreadyExists);
+    }
+    const auto duplicate = Conversation::resolve_turn("id", original, 4, read);
+    MIRA_CHECK(!duplicate && duplicate.error().code == mira::ErrorCode::DataLoss);
+    MIRA_CHECK(!Conversation::resolve_turn("", original, 1, read));
+    MIRA_CHECK(!Conversation::resolve_turn("id", original, 0, {}));
+    const auto failed = Conversation::resolve_turn("id", original, 3, [&](std::size_t i) {
+        if (i == 2)
+            throw std::runtime_error("sensitive");
+        return read(i);
+    });
+    MIRA_CHECK(!failed && failed.error().code == mira::ErrorCode::Unavailable &&
+               failed.error().safe_message.find("sensitive") == std::string::npos);
+    return 0;
+}
+} // namespace
+
 int main() {
+    MIRA_CHECK(check_receipt_lookup() == 0);
     using namespace mira;
     using Storage = ManagedConversation::TurnPersistence;
     using Permit = ManagedConversation::TurnPermit;

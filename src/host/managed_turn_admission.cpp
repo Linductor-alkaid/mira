@@ -4,18 +4,46 @@
 #include <kairo/comm/phase_gate.hpp>
 
 namespace mira {
+namespace {
+Error failure(ErrorCode code, const char *summary) {
+    return Error{.code = code,
+                 .domain = "mira.managed-conversation",
+                 .retryable = false,
+                 .safe_message = summary,
+                 .diagnostic_artifact = {},
+                 .operation_id = {}};
+}
+} // namespace
+
+Result<std::optional<std::size_t>>
+ManagedConversation::resolve_turn(std::string_view input_id, std::optional<TurnContent> retry,
+                                  std::size_t count,
+                                  const std::function<RetainedInput(std::size_t)> &read) {
+    if (input_id.empty() || !read)
+        return failure(ErrorCode::InvalidArgument, "missing input identity or receipt reader");
+    std::optional<std::size_t> match;
+    bool conflict = false;
+    try {
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto prior = read(i);
+            if (prior.input_id != input_id)
+                continue;
+            if (match)
+                return failure(ErrorCode::DataLoss, "ambiguous conversation receipt");
+            match = i;
+            conflict = retry && *retry != prior.content;
+        }
+    } catch (...) {
+        return failure(ErrorCode::Unavailable, "conversation receipt lookup failed");
+    }
+    if (conflict)
+        return failure(ErrorCode::AlreadyExists, "message ID already used for different input");
+    return match;
+}
 
 Result<void> ManagedConversation::admit_turn(const std::function<bool(TurnPermit)> &stage,
                                              const std::function<TurnPersistence()> &persist,
                                              const std::function<void()> &acknowledge) {
-    const auto failure = [](ErrorCode code, const char *summary) {
-        return Error{.code = code,
-                     .domain = "mira.managed-conversation",
-                     .retryable = false,
-                     .safe_message = summary,
-                     .diagnostic_artifact = {},
-                     .operation_id = {}};
-    };
     if (!stage || !persist || !acknowledge)
         return failure(ErrorCode::InvalidArgument, "missing conversation admission callback");
 
