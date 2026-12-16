@@ -551,3 +551,7 @@ cancel_work 先向 Runtime 提交取消，再撤销记忆绑定；close 封闭 o
 同步 revoke/revise 以关闭全部后台写入权限。关闭顺序：停止前台生产者 → coordinator
 close → service close → Runtime shutdown → 关闭存储及外部 Executor。不要在自动
 接线期间自行修改同一绑定的 revision；冲突会明确报告 stale acknowledgement。
+
+## 单轮入口的归档策略
+
+`CoordinatorConfig::archive_settled_turns` 默认关闭，保留显式恢复历史工作的能力。仅专用的单轮收件服务启用，示例见[受管入口](managed-conversation.md#轮次归档)。归档后 `principal_state` 不再返回该任务，旧任务 ID 不再用于显式路由。输入账本和交付回执仍各自遵循原有保留策略。

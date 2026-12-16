@@ -3,6 +3,8 @@
 #include <mira/agent_loop.hpp>
 #include <mira/conversation_loop.hpp>
 
+#include <algorithm>
+
 namespace mira {
 namespace {
 using interaction_support::bound_text;
@@ -231,6 +233,23 @@ Result<InputDisposition> InteractionCoordinator::record_settlement(std::string_v
     if (entry.task_id && entry.stage == InputStage::TaskSettled &&
         original.stage != InputStage::TaskSettled)
         impl_->settle_memory(*entry.task_id, entry.settled_memory);
+    if (terminal_snapshot && entry.task_id && impl_->archived_turn(entry) &&
+        !impl_->pending.contains(*entry.task_id) && !impl_->uncertain.contains(*entry.task_id) &&
+        !impl_->sinks.contains(*entry.task_id)) {
+        std::lock_guard lock(impl_->mutex);
+        const auto owner = impl_->registry.find({entry.tenant_id, entry.user_id});
+        if (owner != impl_->registry.end()) {
+            const auto removed = std::erase_if(owner->second.tasks, [&](const auto &task) {
+                return task.task_id == *entry.task_id && task.input_ids.size() == 1 &&
+                       task.input_ids.front() == entry.input_id;
+            });
+            if (removed) {
+                const auto work = impl_->memory_works.find(*entry.task_id);
+                if (work != impl_->memory_works.end())
+                    work->second.archived = true;
+            }
+        }
+    }
     return disposition;
 }
 

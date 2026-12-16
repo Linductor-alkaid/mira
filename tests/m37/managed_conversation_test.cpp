@@ -317,7 +317,7 @@ void owned_conversation() {
     std::vector<std::shared_ptr<RecordingProvider>> models;
     multi.create_model = [&]() -> Result<std::shared_ptr<IModelProvider>> {
         models.push_back(std::make_shared<RecordingProvider>(
-            profile, std::vector<ModelResponse>(4, text_response("ok"))));
+            profile, std::vector<ModelResponse>(74, text_response("ok"))));
         return std::shared_ptr<IModelProvider>(models.back());
     };
     std::vector<SessionId> sessions;
@@ -370,6 +370,31 @@ void owned_conversation() {
               second_prompt.find(alice.text) == std::string::npos,
           "only the sender's private history reaches the model after restart");
     check(shared_inbox->close().has_value(), "stop both dispatchers before closing storage");
+    models.clear();
+    shared_inbox = take(ManagedConversation::open(multi, inbox));
+    auto follow = bob;
+    for (int i = 0; i < 66; ++i) {
+        follow.input_id = "long-dialog-" + std::to_string(i);
+        follow.text = "interlude " + std::to_string(i);
+        const auto received = take(shared_inbox->receive(follow, make_control_context()));
+        check(received.delivery == ReplyDelivery::Delivered && !received.memory_error &&
+                  sessions.back() == sessions[1],
+              "settled turns do not exhaust active task slots");
+    }
+    check(shared_inbox->close().has_value(), "close after long dialog");
+    models.clear();
+    shared_inbox = take(ManagedConversation::open(multi, inbox));
+    check(take(shared_inbox->receive(bob, make_control_context())).duplicate &&
+              models.front()->requests().empty(),
+          "archived turn retains delivery receipt");
+    follow.input_id = "back-to-note";
+    follow.text = "what was the private-bob note?";
+    check(take(shared_inbox->receive(follow, make_control_context())).delivery ==
+                  ReplyDelivery::Delivered &&
+              models.front()->request_text(0).find(bob.text) != std::string::npos &&
+              models.front()->request_text(0).find(alice.text) == std::string::npos,
+          "restart recalls an older topic without exposing another sender");
+    check(shared_inbox->close().has_value(), "close after archived recall");
     // A revoked route must block preparation of an existing due obligation, even
     // when no new inbound message is received after reopening the directory.
     const GoalKey key{{route.principal.tenant_id, route.principal.user_id}, Id128::generate()};

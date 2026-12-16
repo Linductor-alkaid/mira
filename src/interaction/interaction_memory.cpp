@@ -47,6 +47,29 @@ void InteractionCoordinator::Impl::stage_memory(
     std::shared_ptr<MemoryCompletion> completion) {
     if (!memory)
         return;
+    // Record is consumed after settlement. On the next intake, release only
+    // drained bindings without pending approvals. Slow jobs keep their slots.
+    if (config.archive_settled_turns) {
+        std::erase_if(memory_works, [&](const auto &entry) {
+            const auto &previous = entry.second;
+            const auto &job = previous.status.job;
+            if (!previous.archived || !previous.settled_for_recording ||
+                previous.recovered_for_batch || !job ||
+                job->result.wait_for(std::chrono::seconds{0}) != std::future_status::ready)
+                return false;
+            try {
+                const auto &result = job->result.get();
+                if (!result || result.value().more_pending ||
+                    !result.value().consolidation.pending_approval.empty())
+                    return false;
+            } catch (...) {
+                // The receipt reports Record failures. Preserve the binding for recovery.
+                return false;
+            }
+            const auto released = memory->release_work(entry.first);
+            return released || released.error().code == ErrorCode::NotFound;
+        });
+    }
     auto &work = memory_works[task.task_id];
     if (completion)
         work.completion = std::move(completion);

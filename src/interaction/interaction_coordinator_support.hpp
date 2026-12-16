@@ -39,6 +39,12 @@ class InteractionCoordinator::Impl final {
         return state;
     }
 
+    [[nodiscard]] bool archived_turn(const LedgerEntry &entry) const {
+        return config.archive_settled_turns && entry.stage == InputStage::TaskSettled &&
+               entry.intent == RouteIntent::NewTask &&
+               entry.delivery == InputDeliveryState::Delivered;
+    }
+
     // The runtime owns the task state; the registry only caches it. The
     // cached state is refreshed from the runtime before it is read, so a
     // terminal task is never routed to again (DEC-068 R2).
@@ -264,6 +270,7 @@ class InteractionCoordinator::Impl final {
         MemoryLifecycleStatus status;
         bool settled_for_recording = false;
         bool recovered_for_batch = false;
+        bool archived = false;
         std::optional<ArtifactDescriptor> context_ref;
         std::shared_ptr<MemoryCompletion> completion;
         Sha256Digest input_digest;

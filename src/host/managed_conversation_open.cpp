@@ -219,6 +219,7 @@ Result<void> DurableServices::initialize(kairo::Executor &executor,
     if (auto initialized = runtime.initialize(); !initialized)
         return initialized.error();
     CoordinatorConfig config;
+    config.archive_settled_turns = true;
     // Recovery must also open artifacts recorded under a previous, larger model.
     config.max_recovery_artifact_bytes = EventSliceQuery::max_byte_limit;
     coordinator = std::make_unique<InteractionCoordinator>(config, runtime, executor);
