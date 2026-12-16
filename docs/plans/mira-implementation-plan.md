@@ -4,6 +4,8 @@
 > 负责人：Mira Maintainers
 > 更新日期：2026-12-16
 
+2026-12-16，[M40-04o20 至 o21](m40-unified-tool-access.md) 统一原生与 MCP 的保留名，在 Mirage 验证了跨发现页的模型别名冲突及独立 Workflow 授权。
+
 2026-12-16，[M40-04o19](m40-unified-tool-access.md) 在 Mirage 生产工具对话保留输入来源，核对重启、来源冲突、诊断裁剪与删除。
 
 2026-12-16，[M40-04o18](m40-unified-tool-access.md) 修复工具审计参数混入历史发言，在 Mirage 受管对话验证文件引文拒绝、发言者偏好召回与撤权重投。
