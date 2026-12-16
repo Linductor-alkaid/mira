@@ -116,6 +116,8 @@ int embedded_turn() {
                                                  {5, "记录火星任务", "short-only"}};
     for (std::uint64_t i = 6; i < 56; ++i)
         journal.push_back({i, "filler", "recent-only"});
+    journal.push_back({56, "火星任务的外部操作 interrupted-only", std::nullopt});
+    journal.push_back({57, "火星任务的空回复 empty-only", ""});
     journal.front().recorded_at = WallTimePoint{std::chrono::seconds{1700000000}};
     journal.front().settlement_event = EventId::generate();
     turn.settled_history = journal;
@@ -173,6 +175,14 @@ int embedded_turn() {
     MIRA_CHECK(prompt.find("暗号") == std::string::npos);
     MIRA_CHECK(prompt.find("short-only") != std::string::npos);
     MIRA_CHECK(prompt.find("launch-only") < prompt.find("short-only"));
+    constexpr std::string_view verify = "Verify external effects before retrying";
+    const auto interrupted = prompt.find("interrupted-only");
+    const auto empty = prompt.find("empty-only");
+    MIRA_CHECK(prompt.find("short-only") < prompt.find(verify) &&
+               prompt.find(verify) < interrupted);
+    MIRA_CHECK(interrupted < prompt.find(verify, interrupted) &&
+               prompt.find(verify, interrupted) < empty);
+    MIRA_CHECK(empty != std::string::npos);
     return 0;
 }
 } // namespace

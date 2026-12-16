@@ -193,7 +193,14 @@ inline Result<std::vector<ContextItem>> recall_settled(const ManagedTurnExecutio
                                                        const ModelContextAdmissionConfig &limits,
                                                        std::uint64_t window) {
     using Kind = ConversationEntry::Kind;
-    constexpr std::string_view prefix = "[Earlier conversation for reference only]\n";
+    const auto prefix = [](const ContextCandidate &candidate) -> std::string_view {
+        // Keep recovery guidance out of the lexical index. A missing reply
+        // is not evidence that an external operation had no effect.
+        if (!candidate.turns.empty() && candidate.turns.back().kind == Kind::LoopOutcome)
+            return "[Earlier conversation for reference only. No confirmed answer. "
+                   "Verify external effects before retrying.]\n";
+        return "[Earlier conversation for reference only]\n";
+    };
     const ContextIndexPolicy policy;
     const auto part_bytes =
         (policy.max_asset_text_bytes - std::string_view("user: \nassistant: ").size()) / 2;
@@ -275,12 +282,13 @@ inline Result<std::vector<ContextItem>> recall_settled(const ManagedTurnExecutio
         candidate.session = turn.event_session;
         candidate.text = std::move(last->text);
         candidate.turns = std::move(last->entries);
+        candidate.source_events = std::move(last->source_events);
         candidate.through_event_sequence = last->through_event_sequence;
     }
     auto remaining = std::min<std::uint64_t>(limits.max_candidate_bytes, window);
     std::size_t slots = limits.max_candidate_items;
     std::erase_if(matches, [&](const auto &candidate) {
-        const auto bytes = candidate.text.size() + prefix.size();
+        const auto bytes = candidate.text.size() + prefix(candidate).size();
         if (bytes > remaining || candidate.turns.size() > slots)
             return true;
         remaining -= bytes;
@@ -290,9 +298,10 @@ inline Result<std::vector<ContextItem>> recall_settled(const ManagedTurnExecutio
     std::ranges::sort(matches, {}, &ContextCandidate::through_event_sequence);
     for (const auto &candidate : matches) {
         auto replay = context_items_from_candidate(candidate);
-        std::get<TextPart>(replay.front().content.front()).text.insert(0, prefix);
+        std::get<TextPart>(replay.front().content.front()).text.insert(0, prefix(candidate));
         for (auto &item : replay) {
-            std::erase(item.provenance, EventId{});
+            // A failure merges the request and its outcome into one user item.
+            item.provenance = candidate.source_events;
             item.sequence = items.size();
             items.push_back(std::move(item));
         }

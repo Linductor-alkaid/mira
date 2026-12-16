@@ -160,6 +160,8 @@ return mira::ManagedConversation::execute_turn(gateway, std::move(turn), message
 
 `settled_history` 只借用本次调用有效的已授权产品历史。宿主按日志序号升序提供已经结算的用户消息和可选回复，失败轮次的回复为 `std::nullopt`。Mira 在裁剪前按完整问答检查敏感标记，用内置词法检索选择相关轮次。对过长的历史提问和回复，分别检查重叠的 UTF-8 片段。覆盖更多查询词的片段优先，平分时保留原有首尾摘要。每轮只索引一组问答，不重放原始工具结果。无命中时仅考虑紧邻的合法轮次。模型窗口和 `ModelGateway::context_admission()` 限定候选，Gateway 按实际请求做最终准入。片段的裁剪不会更改用户本次输入或产品原文。
 
+若选中的历史轮次失败或回复为空，Mira 会提示模型在重试前先核实外部动作的结果。提示计入上下文预算，不参与检索排序。新消息仍可能触发工具调用。原消息重投应由宿主返回既有回执。
+
 `SettledConversationTurn` 的 `recorded_at` 是产品记录时间，`settlement_event` 引用整轮 `ConversationSettled`。两者独立可缺省，分别用零时间和空 ID 表示。Mira 按上下文时间策略在问答开头标注一次近似时间，用日志会话和结算 ID 派生稳定的召回条目标识。同一次调用中非空结算 ID 必须唯一，否则在调用模型前返回错误。
 
 
