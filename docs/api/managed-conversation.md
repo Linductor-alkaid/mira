@@ -99,6 +99,26 @@ printf 'msg-1\t你好\n' | build/debug/mira_memory_chat PRIVATE_DATA_DIRECTORY -
 
 向同一数据目录和入口再次提交 `msg-1` 可查收件状态。对于已交付消息，CLI 不再写入 stdout。
 
+## 嵌入式收件（M40-04o1）
+
+需要即时回执与异步预览的宿主，在串行入口核对授权和原消息回执后，仅对新消息调用 `admit_turn`。三个回调须有界。`stage` 将许可交给可取消的 kairo worker，保存句柄和 future 后返回，不能同步等待许可。以下示例中 `owner` 在关停时取消任务并消费 future，`owner.stage` 在提交被拒时返回 `false`。
+
+```cpp
+using Conversation = mira::ManagedConversation;
+return Conversation::admit_turn(
+    [&] (Conversation::TurnPermit permit) {
+        return owner.stage([permit = std::move(permit), turn] (kairo::StopToken stop) {
+            if (permit(turn->context(stop))) turn->execute();
+        });
+    },
+    [&] { return store.save_input_and_receipt(message); }, // Conversation::TurnPersistence
+    [&] { channel.publish_pending_and_ack(message); });
+```
+
+`Accepted` 表示存储满足部署承诺，关闭持久化时只保证进程内有效。仅在确认未写入时返回 `NotWritten`。写入结果未知时返回 `Uncertain`。写入异常、结果未知或回执发布异常均返回 `ExecutionUncertain`，保留消息供对账。上述失败均不会放行。仅提交失败或确认未写入时允许回滚新记录。
+
+回执发布后才允许调用 `execute_turn`。接纳成功只表示已发布回执，客户端可能尚未收到，任务也可能取消。许可仅能领取一次，取消或过期后其副本同样失效。宿主负责结算取消、失败及成功的任务。重投查询原消息状态，禁止直接重新执行。
+
 ## 已接纳的嵌入任务（M40-04f）
 
 在宿主已经完成输入接纳、任务分配和渠道去重时，可在该任务的 kairo worker 上调用 `ManagedConversation::execute_turn`。执行不提交第二个会话任务，不开启新的持久服务。`receive` 仍是完整收发入口，两者共用单轮绑定校验与执行。任务、会话和 epoch 必须与 `OperationContext` 一致。事件会话可指向稳定的产品日志。每轮独立传入工具视图、观察供应、复用身份和历史转换。返回后由宿主核对平台回执并完成投递。

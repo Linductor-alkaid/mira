@@ -320,6 +320,7 @@ set_target_properties(mira_state_store PROPERTIES EXPORT_NAME state_store)
 add_library(mira_memory_host
     src/host/durable_memory_recovery_host.cpp
     src/host/managed_conversation.cpp
+    src/host/managed_turn_admission.cpp
     src/host/managed_conversation_open.cpp
     src/host/managed_conversation_commitments.cpp
     src/host/managed_conversation_follow_up.cpp

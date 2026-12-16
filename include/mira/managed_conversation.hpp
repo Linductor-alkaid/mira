@@ -190,6 +190,17 @@ class ManagedConversation final {
         start(ManagedConversationServices, ConversationChannel);
     ~ManagedConversation();
 
+    // Serialized embedded intake after authorization and receipt lookup. Stage
+    // queues a cancellable kairo task and retains its future. The worker must
+    // acquire the single-use permit before any model or tool call. Persist
+    // returns NotWritten only for a confirmed non-write. ExecutionUncertain requires
+    // reconciliation of the original message, never automatic resubmission.
+    enum class TurnPersistence { Accepted, NotWritten, Uncertain };
+    using TurnPermit = std::function<bool(const OperationContext &)>;
+    [[nodiscard]] static Result<void> admit_turn(const std::function<bool(TurnPermit)> &stage,
+                                                 const std::function<TurnPersistence()> &persist,
+                                                 const std::function<void()> &acknowledge);
+
     // For embedded owners that have already admitted a task. Runs inline on
     // its kairo worker. The owner remains responsible for intake and delivery.
     [[nodiscard]] static Result<ConversationLoopResult> execute_turn(ModelGateway &,
