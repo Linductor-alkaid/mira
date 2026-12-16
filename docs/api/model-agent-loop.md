@@ -1077,3 +1077,21 @@ echo
 
 Messages 的流生命周期及累积解析预算错误返回 `ModelDomainCode::StreamLifecycleViolation`（`DataLoss`）。
 `ConversationLoop` 在尚未开始工具批次且请求开启流式时，可以消耗一次剩余恢复额度关闭流式和预览回调，在原任务内重新组装请求。模型步数、截止时间和工具记录继续累计。其他 `ProtocolViolation`、已关闭的流和工具批次后的同类错误均不触发该恢复。自定义 Provider 需要返回结构化错误，宿主无需解析诊断文本或重新提交任务。
+
+### 由 Mira 建立 MCP stdio 会话
+
+链接 `Mira::net_transport`，包含 `<mira/adapters/net/mcp_stdio_session.hpp>`。Linux 构建检测到可关闭继承描述符的进程启动接口时公开 `MIRA_HAS_MCP_STDIO`。仅传入由部署者独立批准的可信程序与非敏感参数。程序以宿主的系统权限运行，继承工作目录，使用空环境，标准错误定向到空设备。进程许可独立于发现后核对的签名。
+
+```cpp
+#ifdef MIRA_HAS_MCP_STDIO
+using namespace mira::adapters::net;
+McpStdioConfig server{"/opt/example/bin/status-mcp", {"--stdio"}};
+auto opened = McpStdioSession::connect(executor, server, context);
+if (!opened) return opened.error();
+auto &connection = *opened.value();
+// 与 HTTP 相同，交给 ToolCatalog::create 进行验签。
+auto source = connection.source(executor, admission);
+#endif
+```
+
+每代一个 kairo I/O worker，每次只接受一个交换，建议清单声明 `max_concurrent=1`。逐行读取 JSON，单帧受 `JsonLimits` 文档预算约束。初始化和每次调用默认分别有 30 秒总预算，调用方可设置更短期限。断线、清单变化、在途取消或超时会停用整个连接。由外部 owner 调用 `revoke()`，排空视图和目录，再 `close(context)`，最后关闭 Executor。关闭会回收进程，即使调用上下文已取消。重连需创建新会话并重新验签。避免循环重连，已停止 worker 的注册信息保留到 Executor 关闭。

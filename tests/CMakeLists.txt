@@ -172,6 +172,18 @@ if(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m40/mcp_digest_test.py"
                 "$<TARGET_FILE:mira_mcp_digest>")
     set_tests_properties(mira_mcp_digest_test PROPERTIES LABELS "contract;m40" TIMEOUT 30)
+    if(MIRA_HAS_MCP_STDIO)
+        add_executable(mira_mcp_stdio_probe m40/mcp_stdio_test.cpp)
+        target_link_libraries(mira_mcp_stdio_probe PRIVATE Mira::net_transport kairo::kairo)
+        target_include_directories(mira_mcp_stdio_probe PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+        target_include_directories(mira_mcp_stdio_probe SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/third_party/kairo/include")
+        mira_enable_warnings(mira_mcp_stdio_probe)
+        mira_enable_sanitizers(mira_mcp_stdio_probe)
+        add_test(NAME mira_mcp_stdio_process_test COMMAND mira_mcp_stdio_probe
+            "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m40/mcp_stdio_server.py")
+        set_tests_properties(mira_mcp_stdio_process_test PROPERTIES LABELS "contract;m40"
+            ENVIRONMENT "MCP_SECRET=PRIVATE" TIMEOUT 30)
+    endif()
     add_executable(mira_mcp_http_probe m40/mcp_http_test.cpp)
     target_link_libraries(mira_mcp_http_probe PRIVATE Mira::net_transport kairo::kairo)
     target_include_directories(mira_mcp_http_probe PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")

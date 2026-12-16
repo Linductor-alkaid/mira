@@ -417,6 +417,14 @@ add_library(mira_net_transport
     adapters/net/mcp_http_session.cpp
     adapters/net/socket_transport.cpp
 )
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    include(CheckCXXSymbolExists)
+    check_cxx_symbol_exists(posix_spawn_file_actions_addclosefrom_np "spawn.h" MIRA_HAS_MCP_STDIO)
+    if(MIRA_HAS_MCP_STDIO)
+        target_sources(mira_net_transport PRIVATE adapters/net/mcp_stdio_session.cpp)
+        target_compile_definitions(mira_net_transport PUBLIC MIRA_HAS_MCP_STDIO=1)
+    endif()
+endif()
 add_library(Mira::net_transport ALIAS mira_net_transport)
 target_include_directories(mira_net_transport
     PUBLIC
