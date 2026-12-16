@@ -546,8 +546,7 @@ struct SocialTurn {
 namespace {
 // The coordinator delivers its pending input through a sink before recall.
 // Embedded tasks supply their authenticated message directly instead.
-Result<ConversationLoopResult> execute_bound_turn(ConversationLoop &loop, ManagedTurnExecution turn,
-                                                  const OperationContext &context) try {
+Result<void> validate_turn(const ManagedTurnExecution &turn, const OperationContext &context) {
     if (context.task.is_nil() || context.session.is_nil() || turn.spec.task_id != context.task ||
         turn.spec.session_id != context.session || turn.spec.task_epoch != context.task_epoch ||
         !turn.events || turn.runtime.is_nil() || turn.event_session.is_nil() || !turn.tools)
@@ -556,6 +555,13 @@ Result<ConversationLoopResult> execute_bound_turn(ConversationLoop &loop, Manage
         return failure(ErrorCode::Cancelled, "conversation task was cancelled");
     if (context.expired(Timestamp::now()))
         return failure(ErrorCode::DeadlineExceeded, "conversation deadline elapsed");
+    return {};
+}
+
+Result<ConversationLoopResult> execute_bound_turn(ConversationLoop &loop, ManagedTurnExecution turn,
+                                                  const OperationContext &context) try {
+    if (auto valid = validate_turn(turn, context); !valid)
+        return valid.error();
     loop.set_event_store(std::move(turn.events), turn.runtime, turn.event_session);
     loop.set_tool_registry(std::move(turn.tools));
     loop.set_model_input_supplier(std::move(turn.supply));
@@ -567,14 +573,51 @@ Result<ConversationLoopResult> execute_bound_turn(ConversationLoop &loop, Manage
 }
 } // namespace
 
-Result<ConversationLoopResult> ManagedConversation::execute_turn(ModelGateway &gateway,
-                                                                 ManagedTurnExecution turn,
-                                                                 std::string message,
-                                                                 const OperationContext &context) {
+Result<ConversationLoopResult>
+ManagedConversation::execute_turn(ModelGateway &gateway, ManagedTurnExecution turn,
+                                  std::string message, const OperationContext &context) try {
+    struct ResetHistory {
+        ModelGateway *bound = nullptr;
+        ~ResetHistory() {
+            if (bound)
+                bound->set_context_supplier({});
+        }
+    } reset;
+    if (!turn.settled_history.empty()) {
+        if (auto valid = validate_turn(turn, context); !valid)
+            return valid.error();
+        if (gateway.has_context_supplier())
+            return failure(ErrorCode::InvalidState, "conversation context already bound");
+        const auto profile = gateway.router().find(turn.spec.profile_id);
+        if (!profile)
+            return failure(ErrorCode::NotFound, "conversation profile unavailable");
+        auto selected =
+            dialog_history::recall_settled(turn, message, context, gateway.context_admission(),
+                                           profile->capabilities.limits.max_context_tokens);
+        if (!selected)
+            return selected.error();
+        gateway.set_context_supplier(
+            [task = context.task, items = std::move(selected).value()](
+                const ModelRequest &request,
+                const OperationContext &operation) -> Result<ModelContextSnapshot> {
+                ModelContextSnapshot snapshot;
+                if (request.task_id == task && is_builtin_conversation_request(request)) {
+                    snapshot.candidates = items;
+                    snapshot.prepend_history = true;
+                    snapshot.current = [operation] {
+                        return !operation.cancelled_or_expired(Timestamp::now());
+                    };
+                }
+                return snapshot;
+            });
+        reset.bound = &gateway;
+    }
     ConversationLoop loop(gateway, turn.config);
     if (auto queued = loop.enqueue_user_message(std::move(message)); !queued)
         return queued.error();
     return execute_bound_turn(loop, std::move(turn), context);
+} catch (...) {
+    return failure(ErrorCode::Internal, "embedded conversation failed");
 }
 
 Result<std::string> ManagedConversation::run_turn(const ConversationRoute &route,

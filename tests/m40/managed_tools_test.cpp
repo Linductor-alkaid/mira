@@ -105,6 +105,13 @@ int embedded_turn() {
     int observations = 0;
     ManagedTurnExecution turn{
         fixture.spec_, {}, fixture.events_, fixture.runtime_, SessionId::generate(), tools.value()};
+    const auto hidden = std::string(5000, 'x') + "password=blocked" + std::string(5000, 'x');
+    std::vector<SettledConversationTurn> journal{{1, "火星任务的发射窗口", "mars-only"},
+                                                 {2, "木星观测的最佳时段", "jupiter-only"},
+                                                 {3, "火星任务的口令", hidden}};
+    for (std::uint64_t i = 4; i < 54; ++i)
+        journal.push_back({i, "filler", "recent-only"});
+    turn.settled_history = journal;
     turn.supply = [&](const auto &) -> Result<std::vector<ModelInputItem>> {
         ++observations;
         return std::vector<ModelInputItem>{};
@@ -112,7 +119,8 @@ int embedded_turn() {
     const auto execute = [&] {
         return fixture.executor_
             .submit_auto([&] {
-                return ManagedConversation::execute_turn(*fixture.gateway_, turn, "hello", ctx);
+                return ManagedConversation::execute_turn(*fixture.gateway_, turn, "再查火星任务",
+                                                         ctx);
             })
             .get();
     };
@@ -129,9 +137,23 @@ int embedded_turn() {
     MIRA_CHECK(!expired && expired.error().code == ErrorCode::DeadlineExceeded);
     MIRA_CHECK(observations == 0 && fixture.provider_->requests().empty());
     ctx.deadline.reset();
+    fixture.gateway_->set_context_supplier(
+        [](const auto &, const auto &) -> Result<ModelContextSnapshot> {
+            return ModelContextSnapshot{};
+        });
+    auto conflict = execute();
+    MIRA_CHECK(!conflict && conflict.error().code == ErrorCode::InvalidState &&
+               fixture.gateway_->has_context_supplier());
+    fixture.gateway_->set_context_supplier({});
     const auto result = execute();
     MIRA_CHECK(result && result.value().answer == "done" && observations == 1);
     MIRA_CHECK(fixture.provider_->requests().front().tools.size() == 1);
+    MIRA_CHECK(!fixture.gateway_->has_context_supplier());
+    const auto prompt = fixture.provider_->request_text(0);
+    MIRA_CHECK(prompt.find("mars-only") != std::string::npos);
+    MIRA_CHECK(prompt.find("jupiter-only") == std::string::npos);
+    MIRA_CHECK(prompt.find("recent-only") == std::string::npos);
+    MIRA_CHECK(prompt.find("口令") == std::string::npos);
     return 0;
 }
 } // namespace

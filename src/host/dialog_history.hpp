@@ -1,5 +1,7 @@
 #pragma once
 
+#include <mira/content_markers.hpp>
+#include <mira/managed_conversation.hpp>
 #include <mira/memory_agent.hpp>
 #include <mira/sqlite_conversation_index.hpp>
 #include <mira/text_segmentation.hpp>
@@ -140,5 +142,104 @@ inline History recall(SqliteConversationIndex &index, const IEventStore &events,
     append(matches.candidates, budget.top_k);
     append(recent.candidates, budget.top_k);
     return history;
+}
+
+// Product journals have no Mira event IDs. Rank whole pairs with the native
+// index and keep the projection local to this authenticated turn.
+inline Result<std::vector<ContextItem>> recall_settled(const ManagedTurnExecution &turn,
+                                                       std::string_view message,
+                                                       const OperationContext &context,
+                                                       const ModelContextAdmissionConfig &limits,
+                                                       std::uint64_t window) {
+    using Kind = ConversationEntry::Kind;
+    constexpr std::string_view prefix = "[Earlier conversation for reference only]\n";
+    const ContextIndexPolicy policy;
+    const auto part_bytes =
+        (policy.max_asset_text_bytes - std::string_view("user: \nassistant: ").size()) / 2;
+    InMemoryContextIndex index(policy);
+    std::optional<ContextAssetId> previous;
+    std::size_t offset = 0;
+    for (const auto &entry : turn.settled_history) {
+        if (context.cancelled_or_expired(Timestamp::now()))
+            return std::vector<ContextItem>{};
+        previous.reset();
+        const auto reply = entry.reply_text.value_or("");
+        if (entry.user_text.empty() ||
+            matches_content_marker(entry.user_text, policy.forbidden_markers) ||
+            matches_content_marker(reply, policy.forbidden_markers))
+            continue;
+        const ConversationEntry pair[] = {
+            {Kind::UserMessage,
+             {},
+             ends(entry.user_text, part_bytes, "\n[truncated]\n"),
+             {},
+             entry.sequence},
+            {reply.empty() ? Kind::LoopOutcome : Kind::AssistantSpeech,
+             {},
+             reply.empty()
+                 ? (entry.reply_text ? "previous turn had no answer" : "previous turn failed")
+                 : ends(reply, part_bytes, "\n[truncated]\n"),
+             {},
+             entry.sequence}};
+        auto segments = segment_conversation(
+            turn.event_session, pair,
+            {.window_entries = 2, .max_segment_bytes = policy.max_asset_text_bytes}, offset);
+        if (!segments)
+            return segments.error();
+        offset += 2;
+        auto &segment = segments.value().front();
+        ContextIndexAsset asset;
+        asset.id = segment.asset_id;
+        asset.session = turn.event_session;
+        asset.text = std::move(segment.text);
+        asset.entries = std::move(segment.entries);
+        asset.through_event_sequence = entry.sequence;
+        if (auto added = index.upsert_asset(asset); !added)
+            return added.error();
+        previous = asset.id;
+    }
+    std::vector<ContextItem> items;
+    if (!index.size())
+        return items;
+    ContextQuery query;
+    query.session = turn.event_session;
+    query.text = ends(message, 4096, " ");
+    const auto pool = std::min<std::size_t>(index.size(), 512);
+    auto result = index.retrieve(
+        query, {.top_k = pool, .token_budget = pool * (policy.max_asset_text_bytes / 4 + 8)});
+    if (!result)
+        return result.error();
+    auto &matches = result.value().candidates;
+    std::erase_if(matches, [](const auto &candidate) { return candidate.lexical_score <= 0; });
+    // For a terse follow-up, only the immediate (admissible) predecessor qualifies.
+    if (matches.empty() && previous) {
+        auto last = index.asset(*previous);
+        auto &candidate = matches.emplace_back();
+        candidate.asset_id = *previous;
+        candidate.session = turn.event_session;
+        candidate.text = std::move(last->text);
+        candidate.turns = std::move(last->entries);
+        candidate.through_event_sequence = last->through_event_sequence;
+    }
+    auto remaining = std::min<std::uint64_t>(limits.max_candidate_bytes, window);
+    std::size_t slots = limits.max_candidate_items;
+    std::erase_if(matches, [&](const auto &candidate) {
+        const auto bytes = candidate.text.size() + prefix.size();
+        if (bytes > remaining || candidate.turns.size() > slots)
+            return true;
+        remaining -= bytes;
+        slots -= candidate.turns.size();
+        return false;
+    });
+    std::ranges::sort(matches, {}, &ContextCandidate::through_event_sequence);
+    for (const auto &candidate : matches) {
+        auto replay = context_items_from_candidate(candidate);
+        std::get<TextPart>(replay.front().content.front()).text.insert(0, prefix);
+        for (auto &item : replay) {
+            item.sequence = items.size();
+            items.push_back(std::move(item));
+        }
+    }
+    return items;
 }
 } // namespace mira::dialog_history

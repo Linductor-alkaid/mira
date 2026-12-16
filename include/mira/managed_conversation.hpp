@@ -12,6 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -154,6 +155,14 @@ struct ManagedConversationShutdown final {
     std::size_t declined = 0;
 };
 
+// A borrowed, authorized journal entry in chronological order. A missing reply
+// denotes a failed turn. Sequence belongs to the journal, not the event store.
+struct SettledConversationTurn final {
+    std::uint64_t sequence;
+    std::string_view user_text;
+    std::optional<std::string_view> reply_text;
+};
+
 // Worker-local bindings. The event session may be a product journal distinct
 // from the task's execution session. Nothing is retained after execute_turn.
 struct ManagedTurnExecution final {
@@ -166,6 +175,8 @@ struct ManagedTurnExecution final {
     ModelInputSupplier supply{};
     ModelInputIdentityProvider identity{};
     HistoryTransformer history{};
+    // Nonempty snapshots require exclusive use of the gateway's free supplier slot.
+    std::span<const SettledConversationTurn> settled_history{};
 };
 
 // One external owner per agent and journal. Reuse the same agent_id across
