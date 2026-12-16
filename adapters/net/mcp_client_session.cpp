@@ -112,9 +112,17 @@ Result<void> McpClientSession::discover(const OperationContext &context) {
     if (!info || !text(*info, "name") || !text(*info, "version") || !caps || !caps->find("tools") ||
         !caps->find("tools")->is_object())
         return invalid();
+    const auto *changed = caps->find("tools")->find("listChanged");
+    if (changed && !changed->is_boolean())
+        return invalid();
     auto ack = post("notifications/initialized", Object{}, context);
     if (!ack)
         return ack.error();
+    if (changed && *changed->as_boolean()) {
+        auto watch = watch_tools(context);
+        if (!watch)
+            return watch.error();
+    }
     std::set<std::string> cursors;
     Object params;
     std::size_t remaining = JsonLimits{}.max_document_bytes;

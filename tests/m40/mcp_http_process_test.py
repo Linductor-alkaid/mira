@@ -11,6 +11,8 @@ requests = collections.defaultdict(list)
 failures = []
 generations = collections.Counter()
 resumes = {}
+streams = {}
+watches = collections.Counter()
 resume_paths = ('/resume', '/resume-eof', '/resume-id', '/resume-session', '/resume-loop', '/resume-bad', '/resume-change', '/resume-limit', '/resume-cancel')
 
 
@@ -36,12 +38,47 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         self.check_session()
+        if self.path in streams:
+            with streams.pop(self.path) as stream:
+                stream.settimeout(1)
+                assert stream.recv(1) == b''
         requests[self.path].append('delete')
         self.respond(405 if self.path == '/changed' else 204)
 
     def do_GET(self):
+        if self.path == '/exception':
+            return self.respond(200,b'data: example\n\n','text/event-stream')
+        if self.path.startswith('/signal/'):
+            target = self.path[len('/signal'):]
+            stream = streams[target]
+            if target == '/watch-drop':
+                streams.pop(target).close()
+            elif target == '/watch-invalid':
+                stream.sendall(b'data: {"jsonrpc":"2.0","id":"1","result":{}}\n\n')
+            else:
+                stream.sendall(b'data: {"jsonrpc":"2.0","method":"notifications/tools/')
+                stream.sendall(b'list_changed"}\n\n')
+            return self.respond(204)
         self.check_session()
         assert self.headers.get_all('Accept') == ['text/event-stream']
+        if self.path.startswith('/watch'):
+            assert 'Last-Event-ID' not in self.headers
+            assert requests[self.path] == ['initialize', 'notifications/initialized']
+            watches[self.path] += 1
+            if self.path == '/watch-405':
+                return self.respond(405)
+            if self.path == '/watch-media':
+                return self.respond(200)
+            if self.path == '/watch-stall':
+                self.connection.settimeout(2)
+                assert self.connection.recv(1) == b''
+                return
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.end_headers()
+            self.wfile.write(b'data: {"jsonrpc":"2.0","method":"notifications/message"}\n\n')
+            streams[self.path] = self.connection
+            return
         assert self.headers.get_all('Last-Event-ID') == ['page:2']
         assert self.path in resumes
         requests[self.path].append('resume')
@@ -89,6 +126,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             reply['result'] = {'protocolVersion': 'old' if self.path == '/version' else VERSION,
                                'capabilities': {'tools': {}}, 'instructions': 'PRIVATE',
                                'serverInfo': {'name': 'fixture', 'version': '1'}}
+            if self.path.startswith('/watch'):
+                reply['result']['capabilities']['tools']['listChanged'] = True
         else:
             self.check_session()
             if method == 'notifications/initialized':
@@ -108,6 +147,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 assert method == 'tools/call' and params == {'name': 'remote_read', 'arguments': {}}
                 count = events.count(method)
                 if self.path == '/drop' and generations[self.path] == 1:
+                    return
+                if self.path == '/watch-active':
+                    streams[self.path].sendall(b'data: {"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n\n')
+                    self.connection.settimeout(2)
+                    assert self.connection.recv(1) == b''
                     return
                 if self.path == '/expired':
                     return self.respond(404)
@@ -151,6 +195,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 class Server(http.server.HTTPServer):
+    def shutdown_request(self, request):
+        # Keep SSE sockets open while this single-threaded fixture handles POST.
+        if request not in streams.values():
+            super().shutdown_request(request)
+
     def handle_error(self, request, client_address):
         failures.append(client_address)
         super().handle_error(request, client_address)
@@ -174,6 +223,12 @@ if __name__ == '__main__':
         sys.exit(0)
     assert '/forbidden' not in requests and generations['/drop'] == 2
     assert not resumes, resumes
+    assert not watches['/watch-full'] and not watches['/watch-rejected']
+    for path in ('/watch', '/watch-405', '/watch-invalid', '/watch-drop', '/watch-close', '/watch-timeout', '/watch-active'):
+        assert watches[path] == 1 and requests[path].count('tools/call') == 1, requests
+        assert requests[path][-1] == 'delete'
+    assert set(streams) == {'/watch-shutdown'}
+    streams.pop('/watch-shutdown').close()
     for path in resume_paths + ('/ok', '/drop', '/expired', '/mismatch', '/changed', '/stateless'):
         assert requests[path].count('tools/call') == (6 if path == '/ok' else 1), requests
         assert requests[path].count('delete') == (0 if path == '/stateless' else 1), requests

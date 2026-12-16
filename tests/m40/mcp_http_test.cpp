@@ -15,12 +15,16 @@ int exercise(const std::string &base, kairo::Executor &executor, SocketHttpTrans
     config.limits.deadlines.total = 4s;
     MIRA_CHECK(!McpHttpSession::connect(http, config, context));
     config.limits.allow_private_endpoints = true;
-    for (const auto *path :
-         {"/version", "/cycle", "/annotation", "/redirect", "/wrongid", "/badtoken"}) {
+    for (const auto *path : {"/version", "/cycle", "/annotation", "/redirect", "/wrongid",
+                             "/badtoken", "/watch-media"}) {
         config.endpoint = base + path;
         auto failed = McpHttpSession::connect(http, config, context);
         MIRA_CHECK(!failed);
     }
+    config.endpoint = base + "/watch-stall";
+    context.deadline = std::chrono::steady_clock::now() + 300ms;
+    MIRA_CHECK(!McpHttpSession::connect(http, config, context));
+    context.deadline.reset();
     FixtureSigner signer;
     ModuleTrustConfig trust;
     trust.trusted_out_of_process_signers = {"fixture"};
@@ -30,12 +34,15 @@ int exercise(const std::string &base, kairo::Executor &executor, SocketHttpTrans
     std::shared_ptr<BuiltinToolRegistry> previous;
     bool granted = true;
     int attempts = 0;
-    for (std::string path :
-         {"/ok", "/drop", "/drop", "/expired", "/mismatch", "/changed", "/stateless", "/resume",
-          "/resume-eof", "/resume-id", "/resume-session", "/resume-loop", "/resume-bad",
-          "/resume-change", "/resume-limit", "/resume-cancel"}) {
+    for (std::string path : {"/ok",          "/drop",          "/drop",           "/expired",
+                             "/mismatch",    "/changed",       "/stateless",      "/resume",
+                             "/resume-eof",  "/resume-id",     "/resume-session", "/resume-loop",
+                             "/resume-bad",  "/resume-change", "/resume-limit",   "/resume-cancel",
+                             "/watch",       "/watch-405",     "/watch-invalid",  "/watch-drop",
+                             "/watch-close", "/watch-timeout", "/watch-active"}) {
         config.endpoint = base + path;
         config.limits.max_response_bytes = path == "/resume-limit" ? 1080 : 8192;
+        config.limits.deadlines.idle_read = path == "/watch-timeout" ? 500ms : 3s;
         auto opened = McpHttpSession::connect(http, config, context);
         if (!opened)
             std::cerr << path << " " << opened.error().safe_message << '\n';
@@ -83,10 +90,32 @@ int exercise(const std::string &base, kairo::Executor &executor, SocketHttpTrans
             MIRA_CHECK(!result || result.value().failed);
             client.revoke();
         }
-        if (path == "/resume" || path == "/resume-eof" || path == "/ok" || path == "/stateless" ||
+        if ((path.starts_with("/watch") && path != "/watch-active") || path == "/resume" ||
+            path == "/resume-eof" || path == "/ok" || path == "/stateless" ||
             (path == "/drop" && ++attempts == 2)) {
             MIRA_CHECK(result && !result.value().failed && result.value().result.find("remote"));
             MIRA_CHECK(!view->execute(proposal, context));
+            if (path == "/watch-close") {
+                auto competing = config;
+                competing.endpoint = base + "/watch-full";
+                MIRA_CHECK(!McpHttpSession::connect(http, competing, context));
+                MIRA_CHECK(!source.session.stop_requested());
+            }
+            if (path == "/watch" || path == "/watch-invalid" || path == "/watch-drop" ||
+                path == "/watch-timeout") {
+                std::promise<void> stopped;
+                auto signal = stopped.get_future();
+                std::stop_callback observed(source.session, [&] { stopped.set_value(); });
+                if (path != "/watch-timeout") {
+                    HttpRequest notify;
+                    notify.url = base + "/signal" + path;
+                    notify.method = "GET";
+                    TransportTrace trace;
+                    MIRA_CHECK(http.execute(notify, config.limits, context, {}, trace));
+                }
+                MIRA_CHECK(signal.wait_for(2s) == std::future_status::ready);
+                signal.get();
+            }
             if (path == "/ok") {
                 auto sse = call();
                 MIRA_CHECK(sse && !sse.value().failed && sse.value().result.find("content"));
@@ -120,7 +149,23 @@ int exercise(const std::string &base, kairo::Executor &executor, SocketHttpTrans
         MIRA_CHECK(client.close(context) && client.close(context));
         previous = view;
     }
+    std::stop_source live;
+    HttpRequest stream;
+    stream.url = base + "/exception";
+    stream.method = "GET";
+    bool failed = false;
+    auto subscription = http.subscribe(
+        stream, config.limits, live.get_token(), {},
+        [](std::string_view) { throw std::runtime_error("broken stream callback"); },
+        [&](const Result<HttpResponseInfo> &result) { failed = !result; });
+    MIRA_CHECK(subscription && !subscription.value().get() && failed);
+    config.endpoint = base + "/watch-shutdown";
+    auto watching = McpHttpSession::connect(http, config, context);
+    MIRA_CHECK(watching);
+    auto token = watching.value()->source(executor, options).session;
     http.shutdown();
+    MIRA_CHECK(token.stop_requested());
+    MIRA_CHECK(!watching.value()->close(context));
     MIRA_CHECK(!McpHttpSession::connect(http, config, context));
     return 0;
 }
@@ -128,7 +173,14 @@ int main(int argc, char **argv) {
     MIRA_CHECK(argc == 2);
     kairo::Executor executor;
     MIRA_CHECK(executor.initialize(kairo::ExecutorConfig{}));
-    SocketHttpTransport http(executor, nullptr);
+    SocketHttpTransport single(executor, nullptr);
+    MIRA_CHECK(single.start());
+    McpHttpConfig config;
+    config.endpoint = std::string(argv[1]) + "/watch-rejected";
+    config.limits.allow_private_endpoints = true;
+    MIRA_CHECK(!McpHttpSession::connect(single, config, make_control_context()));
+    single.shutdown();
+    SocketHttpTransport http(executor, nullptr, nullptr, {"mcp-pair", 2});
     MIRA_CHECK(http.start());
     auto result = exercise(argv[1], executor, http);
     http.shutdown();

@@ -21,6 +21,8 @@ class McpClientSession : private IMcpToolTransport {
     std::stop_source stop_;
 
   private:
+    // Duplex transports already receive notifications on the main channel.
+    virtual Result<void> watch_tools(const OperationContext &) { return {}; }
     virtual Result<JsonValue> exchange(std::string body, std::string id, bool initializing,
                                        const OperationContext &context) = 0;
     Result<JsonValue> invoke(const std::string &name, const JsonValue &arguments,

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <future>
 #include <mira/adapters/net/mcp_client_session.hpp>
 #include <mira/model_transport.hpp>
 
@@ -27,6 +28,9 @@ class McpHttpSession final : public McpClientSession {
   private:
     McpHttpSession(SocketHttpTransport &http, McpHttpConfig config);
     HttpRequest request(bool initializing) const;
+    HttpRequest events() const;
+    Result<void> watch_tools(const OperationContext &context) override;
+    std::future<Result<HttpResponseInfo>> listener_;
     Result<JsonValue> exchange(std::string body, std::string id, bool initializing,
                                const OperationContext &context) override;
 

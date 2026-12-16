@@ -412,6 +412,9 @@ class SocketHttpTransport::Worker final : public kairo::IBlockingIoWorker {
                 job = owner_.queue_.front();
                 owner_.queue_.pop_front();
             }
+            job->cancelled = [stop_token, cancel = std::move(job->cancelled)] {
+                return stop_token.stop_requested() || (cancel && cancel());
+            };
             owner_.run_job(*job);
         }
         // Settle everything left so no caller waits past its guard timeout.
@@ -421,9 +424,9 @@ class SocketHttpTransport::Worker final : public kairo::IBlockingIoWorker {
             remaining.swap(owner_.queue_);
         }
         for (auto &job : remaining) {
-            job->settlement.set_value(
-                transport_error(ModelDomainCode::ModelCancelled,
-                                "transport shut down before the exchange started", false));
+            owner_.settle(*job, transport_error(ModelDomainCode::ModelCancelled,
+                                                "transport shut down before the exchange started",
+                                                false));
         }
     }
 
@@ -441,6 +444,22 @@ void SocketHttpTransport::run_job(Job &job) {
             return transport_error(ModelDomainCode::TransportFailed, "HTTP exchange failed", false);
         }
     }();
+    settle(job, std::move(result));
+}
+
+void SocketHttpTransport::settle(Job &job, Result<HttpResponseInfo> result) {
+    if (job.on_end) {
+        {
+            std::lock_guard lock(mutex_);
+            --subscriptions_;
+        }
+        try {
+            job.on_end(result);
+        } catch (...) {
+            result =
+                transport_error(ModelDomainCode::TransportFailed, "stream callback failed", false);
+        }
+    }
     try {
         job.settlement.set_value(std::move(result));
     } catch (...) {
@@ -528,27 +547,8 @@ std::size_t SocketHttpTransport::queued_exchanges() const {
     return queue_.size();
 }
 
-Result<HttpResponseInfo> SocketHttpTransport::execute(const HttpRequest &request,
-                                                      const TransportLimits &limits,
-                                                      const OperationContext &context,
-                                                      const HttpChunkCallback &on_chunk,
-                                                      TransportTrace &trace) {
-    return execute_stream(request, limits, context, {}, on_chunk, trace);
-}
-
-Result<HttpResponseInfo> SocketHttpTransport::execute_stream(
-    const HttpRequest &request, const TransportLimits &limits, const OperationContext &context,
-    const HeaderCallback &on_headers, const HttpChunkCallback &on_chunk, TransportTrace &trace) {
-    const bool cancelled_before_admission = context.cancelled();
-    auto job = std::make_shared<Job>();
-    job->request = request;
-    job->limits = limits;
-    job->cancelled = context.cancellation_requested;
-    job->deadline = context.deadline;
-    job->on_headers = on_headers;
-    job->on_chunk = on_chunk;
-    const auto job_trace = job->trace;
-    auto future = job->settlement.get_future();
+Result<void> SocketHttpTransport::enqueue(const std::shared_ptr<Job> &job) {
+    const bool cancelled_before_admission = job->cancelled && job->cancelled();
     // Admission and enqueue must be atomic with shutdown and competing producers.
     {
         std::lock_guard lock(mutex_);
@@ -564,9 +564,59 @@ Result<HttpResponseInfo> SocketHttpTransport::execute_stream(
             return transport_error(ModelDomainCode::ModelCancelled,
                                    "exchange was cancelled before admission", false);
         }
+        if (job->on_end && subscriptions_ + 1 >= active_workers_)
+            return transport_error(ModelDomainCode::ModelResourceExhausted,
+                                   "no spare stream worker", false);
         queue_.push_back(job);
+        if (job->on_end)
+            ++subscriptions_;
     }
     work_available_.notify_all();
+
+    return {};
+}
+
+Result<SocketHttpTransport::Subscription>
+SocketHttpTransport::subscribe(HttpRequest request, TransportLimits limits, std::stop_token stop,
+                               HeaderCallback on_headers, HttpChunkCallback on_chunk,
+                               EndCallback on_end) {
+    if (request.method != "GET" || !request.body.empty() || !stop.stop_possible() || !on_end)
+        return transport_error(ModelDomainCode::ProtocolViolation, "invalid stream request", false);
+    auto job = std::make_shared<Job>();
+    job->request = std::move(request);
+    job->limits = std::move(limits);
+    job->cancelled = [stop] { return stop.stop_requested(); };
+    job->on_headers = std::move(on_headers);
+    job->on_chunk = std::move(on_chunk);
+    job->on_end = std::move(on_end);
+    auto future = job->settlement.get_future();
+    if (auto submitted = enqueue(job); !submitted)
+        return submitted.error();
+    return future;
+}
+
+Result<HttpResponseInfo> SocketHttpTransport::execute(const HttpRequest &request,
+                                                      const TransportLimits &limits,
+                                                      const OperationContext &context,
+                                                      const HttpChunkCallback &on_chunk,
+                                                      TransportTrace &trace) {
+    return execute_stream(request, limits, context, {}, on_chunk, trace);
+}
+
+Result<HttpResponseInfo> SocketHttpTransport::execute_stream(
+    const HttpRequest &request, const TransportLimits &limits, const OperationContext &context,
+    const HeaderCallback &on_headers, const HttpChunkCallback &on_chunk, TransportTrace &trace) {
+    auto job = std::make_shared<Job>();
+    job->request = request;
+    job->limits = limits;
+    job->cancelled = context.cancellation_requested;
+    job->deadline = context.deadline;
+    job->on_headers = on_headers;
+    job->on_chunk = on_chunk;
+    const auto job_trace = job->trace;
+    auto future = job->settlement.get_future();
+    if (auto submitted = enqueue(job); !submitted)
+        return submitted.error();
 
     // Workers enforce staged deadlines; this outer bound only guards against
     // a lost worker so no caller can wait forever.
@@ -1136,6 +1186,8 @@ Result<HttpResponseInfo> SocketHttpTransport::finish_exchange(
 
     if (job.on_headers)
         job.on_headers(HttpResponseInfo{status, headers, 0, job.redirects_followed});
+    if (job.on_end && status == 200)
+        total_deadline = std::chrono::steady_clock::time_point::max();
     std::uint64_t body_bytes = 0;
     const auto deliver = [&](std::string_view data) -> Result<void> {
         body_bytes += data.size();

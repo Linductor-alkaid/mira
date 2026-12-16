@@ -82,6 +82,55 @@ struct ReplyStream {
         return tail && tail.value().empty();
     }
 };
+
+// State is owned by the transport callbacks, never by a borrowed session.
+// All callbacks for a subscription run serially on the same worker.
+struct Notifications {
+    explicit Notifications(std::stop_source source) : stop(std::move(source)) {}
+    std::stop_source stop;
+    SseFramingParser parser;
+    std::promise<bool> ready;
+    bool announced = false;
+    bool unsupported = false;
+
+    void headers(const HttpResponseInfo &head, const std::string &session) {
+        Response response;
+        if (!response.read_headers(head) ||
+            (!response.session.empty() && response.session != session) ||
+            (head.status != 405 && (head.status != 200 || response.media != "text/event-stream"))) {
+            stop.request_stop();
+            return;
+        }
+        unsupported = head.status == 405;
+        if (!unsupported) {
+            ready.set_value(true);
+            announced = true;
+        }
+    }
+    void chunk(std::string_view chunk) {
+        if (unsupported || stop.stop_requested())
+            return;
+        auto messages = parser.feed(chunk);
+        if (messages) {
+            std::optional<JsonValue> unexpected;
+            for (const auto &message : messages.value()) {
+                if (!message.data.empty() &&
+                    (!accept(message.data, {}, unexpected) || unexpected)) {
+                    stop.request_stop();
+                    return;
+                }
+            }
+        } else
+            stop.request_stop();
+    }
+    void ended(const Result<HttpResponseInfo> &result) {
+        const bool fallback = unsupported && result && !stop.stop_requested();
+        if (!fallback)
+            stop.request_stop();
+        if (!announced)
+            ready.set_value(fallback);
+    }
+};
 } // namespace
 McpHttpSession::McpHttpSession(SocketHttpTransport &http, McpHttpConfig config)
     : http_(http), config_(std::move(config)) {
@@ -119,6 +168,37 @@ HttpRequest McpHttpSession::request(bool initializing) const {
     return req;
 }
 
+HttpRequest McpHttpSession::events() const {
+    auto req = request(false);
+    req.method = "GET";
+    req.headers.emplace_back("Accept", "text/event-stream");
+    return req;
+}
+
+Result<void> McpHttpSession::watch_tools(const OperationContext &context) {
+    auto stream = std::make_shared<Notifications>(stop_);
+    auto ready = stream->ready.get_future();
+    auto pending = http_.subscribe(
+        events(), config_.limits, stop_.get_token(),
+        [stream, session = session_id_](const HttpResponseInfo &head) {
+            stream->headers(head, session);
+        },
+        [stream](std::string_view bytes) { stream->chunk(bytes); },
+        [stream](const Result<HttpResponseInfo> &result) { stream->ended(result); });
+    if (!pending)
+        return failure(pending.error().code, "MCP listener rejected");
+    listener_ = std::move(pending).value();
+    while (ready.wait_for(std::chrono::milliseconds{20}) != std::future_status::ready) {
+        if (context.cancelled())
+            return failure(ErrorCode::Cancelled, "MCP listener cancelled");
+        if (context.expired(Timestamp::now()))
+            return failure(ErrorCode::DeadlineExceeded, "MCP listener expired");
+    }
+    if (!ready.get() || stop_.stop_requested())
+        return failure(ErrorCode::Unavailable, "MCP listener unavailable");
+    return {};
+}
+
 Result<JsonValue> McpHttpSession::exchange(std::string payload, std::string id, bool initializing,
                                            const OperationContext &context) {
     const bool notification = id.empty();
@@ -127,6 +207,10 @@ Result<JsonValue> McpHttpSession::exchange(std::string payload, std::string id, 
     req.body = std::move(payload);
     auto limits = config_.limits;
     auto bounded = context;
+    bounded.cancellation_requested = [token = stop_.get_token(),
+                                      cancel = context.cancellation_requested] {
+        return token.stop_requested() || (cancel && cancel());
+    };
     auto end = std::chrono::steady_clock::now() + limits.deadlines.total;
     bounded.deadline = std::min(end, context.deadline.value_or(end));
     for (bool resumed = false;; resumed = true) {
@@ -174,15 +258,24 @@ Result<JsonValue> McpHttpSession::exchange(std::string payload, std::string id, 
             stream.cursor.size() > 1024 || response->body.size() >= limits.max_response_bytes)
             return invalid();
         limits.max_response_bytes -= response->body.size();
-        req = request(false);
-        req.method = "GET";
-        req.headers.emplace_back("Accept", "text/event-stream");
+        req = events();
         req.headers.emplace_back("Last-Event-ID", std::move(stream.cursor));
     }
 }
 
 Result<void> McpHttpSession::close(const OperationContext &context) {
     revoke();
+    if (listener_.valid()) {
+        const auto end = std::chrono::steady_clock::now() + config_.limits.deadlines.total;
+        while (listener_.wait_for(std::chrono::milliseconds{20}) != std::future_status::ready) {
+            if (context.cancelled())
+                return failure(ErrorCode::Cancelled, "MCP close cancelled");
+            if (context.expired(Timestamp::now()) || std::chrono::steady_clock::now() >= end)
+                return failure(ErrorCode::DeadlineExceeded, "MCP listener drain expired");
+        }
+        // The end callback already revoked the generation on transport failure.
+        (void)listener_.get();
+    }
     if (closed_ || session_id_.empty())
         return {};
     if (context.cancelled())
