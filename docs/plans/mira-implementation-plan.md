@@ -2,7 +2,9 @@
 
 > 状态：In Progress
 > 负责人：Mira Maintainers
-> 更新日期：2026-12-15
+> 更新日期：2026-12-16
+
+2026-12-16，[M40-04e/f](m40-unified-tool-access.md) 已将受管单轮执行、工具目录合并和流式恢复接入 Mirage 生产会话。持久收发迁移和 MCP 其余传输能力继续跟踪。
 
 2026-12-15：[M40](m40-unified-tool-access.md) 先交付统一入口的外部工具接入，供 M37 和 M38 使用。
 
