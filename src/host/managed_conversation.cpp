@@ -668,7 +668,7 @@ ManagedConversation::execute_turn(ModelGateway &gateway, ManagedTurnExecution tu
         });
         reset.usage = true;
     }
-    if (turn.social) {
+    if (turn.social || turn.prepare_presentation) {
         // Only immutable entries are shared. Never publish stack-bound callbacks to the host.
         auto local = std::make_shared<BuiltinToolRegistry>();
         {
@@ -676,6 +676,8 @@ ManagedConversation::execute_turn(ModelGateway &gateway, ManagedTurnExecution tu
             local->tools_ = turn.tools->tools_;
         }
         turn.tools = std::move(local);
+    }
+    if (turn.social) {
         social.emplace(*turn.social, *turn.social_principal, message);
         dialog_history::History empty_history;
         for (auto &tool : social->tools(message, empty_history)) {
@@ -683,6 +685,18 @@ ManagedConversation::execute_turn(ModelGateway &gateway, ManagedTurnExecution tu
             if (!added)
                 return added.error();
         }
+    }
+    if (turn.prepare_presentation) {
+        const auto tools = turn.tools->exposed_tools();
+        auto &output = turn.config.max_output_tokens_per_turn;
+        const auto ceiling = output;
+        if (auto ready = turn.prepare_presentation({tools, turn.spec.goal, output, turn.history});
+            !ready)
+            return ready.error();
+        if (output == 0 || output > ceiling)
+            return failure(ErrorCode::InvalidArgument, "invalid conversation output budget");
+        if (auto valid = validate_turn(turn, context); !valid)
+            return valid.error();
     }
     const auto *social_turn = social ? &*social : nullptr;
     if (turn.memory || !turn.settled_history.empty() || social_turn != nullptr) {

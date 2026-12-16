@@ -179,6 +179,15 @@ struct ConversationToolExperience final {
     std::uint64_t tool_calls;
 };
 
+// Borrowed for a single synchronous call after managed tools have been registered.
+// Discovery may expose a smaller selection on individual requests.
+struct ManagedTurnPresentation final {
+    std::span<const ExposedToolSpec> tools;
+    std::string &goal;
+    std::uint64_t &max_output_tokens;
+    HistoryTransformer &history;
+};
+
 // Worker-local bindings. The event session may be a product journal distinct
 // from the task's execution session. Nothing is retained after execute_turn.
 struct ManagedTurnExecution final {
@@ -207,6 +216,8 @@ struct ManagedTurnExecution final {
     // Receives bounded diagnostics from social settlement. It runs on the turn worker and must
     // not block or throw.
     std::function<void(std::string)> diagnostic_sink{};
+    // Prepare platform guidance and history budgets. May only lower the output bound.
+    std::function<Result<void>(ManagedTurnPresentation)> prepare_presentation{};
 };
 
 // One external owner per agent and journal. Reuse the same agent_id across

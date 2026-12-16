@@ -374,12 +374,39 @@ int embedded_social_turn() {
     std::vector<std::string> diagnostics;
     turn.diagnostic_sink = [&](std::string value) { diagnostics.push_back(std::move(value)); };
 
-    const auto result = fixture.executor_
-                            .submit_auto([&] {
-                                return ManagedConversation::execute_turn(*fixture.gateway_, turn,
-                                                                         "请用中文回复", context);
-                            })
-                            .get();
+    const auto execute = [&] {
+        return fixture.executor_
+            .submit_auto([&] {
+                return ManagedConversation::execute_turn(*fixture.gateway_, turn, "请用中文回复",
+                                                         context);
+            })
+            .get();
+    };
+    turn.prepare_presentation = [](ManagedTurnPresentation view) -> Result<void> {
+        ++view.max_output_tokens;
+        return {};
+    };
+    auto rejected_budget = execute();
+    MIRA_CHECK(!rejected_budget && rejected_budget.error().code == ErrorCode::InvalidArgument);
+    MIRA_CHECK(!fixture.gateway_->has_memory_use_sink() &&
+               !fixture.gateway_->has_context_supplier());
+    int preparations = 0;
+    turn.prepare_presentation = [&](ManagedTurnPresentation view) -> Result<void> {
+        if (view.tools.size() != original_size + 6 ||
+            std::ranges::find(view.tools, "retain_social_preference",
+                              &ExposedToolSpec::wire_name) == view.tools.end()) {
+            Error error;
+            error.code = ErrorCode::Internal;
+            return error;
+        }
+        ++preparations;
+        view.goal = "Use the assembled tools";
+        view.max_output_tokens = 512;
+        return {};
+    };
+    const auto result = execute();
+    MIRA_CHECK(preparations == 1);
+    turn.prepare_presentation = {};
     MIRA_CHECK(result && result.value().outcome == ConversationOutcome::Answered);
     MIRA_CHECK(std::ranges::any_of(diagnostics, [](const std::string &value) {
         return value.find("social-preference field=preferred_reply_style applied=1") !=

@@ -183,3 +183,7 @@ return mira::ManagedConversation::execute_turn(gateway, std::move(turn), message
 提供 `social` 或 `record_memory_use` 时必须配置非阻塞、无异常的 `diagnostic_sink`，并保持 Gateway 的使用回执槽空闲。Gateway 最多缓存 `config.max_turns` 份回执，超额报告诊断。模型返回后在当前 worker 上按获准记录引用拆分回执，社交记录写回配对存储，其余交由 `record_memory_use` 核对保存。未提供这两项时可沿用已有 Gateway 接收器。诊断只供受信的本地处理，不能向公共日志复制标识符。
 
 本地独占档案可以在停止读写后调用 `binding.erase_local_profile(verified_principal)` 永久清除并禁用发言者和关系环境。仅适用于租户与宿主标识由该档案独占的情形。配对目录每次打开后先执行 `binding.recover_local_erasure(verified_principal)`。失败时阻止访问，返回 `true` 时不再绑定社交工具。此操作不清除产品日志或 User 偏好。
+
+### 嵌入宿主的工具提示与预算
+
+`execute_turn` 完成注册后同步调用 `ManagedTurnExecution::prepare_presentation`。例如，宿主可遍历 `view.tools` 估算已装配工具的开销，按模型窗口收紧 `view.max_output_tokens`，将剩余预算用于 `view.history`，并在 `view.goal` 中追加平台能力说明。视图仅在回调中有效。返回错误、提高输出上限或将其设为零都会拒绝启动模型。注册表按轮隔离，后续授权检查与按请求发现仍生效。提示只描述能力，具体调用必须以当次模型请求实际提供的工具为准。
