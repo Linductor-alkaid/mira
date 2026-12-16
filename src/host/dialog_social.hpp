@@ -205,7 +205,14 @@ class SpeakerPreferences {
         if (page.value().has_more || page.value().events.size() != 1)
             return unavailable();
         const auto &event = page.value().events.front();
-        if (event.runtime_id != runtime_id || event.payload.classification != EventClass::State)
+        const auto payload = parse_json(event.payload.data);
+        const auto *task = payload ? payload.value().find("task_id") : nullptr;
+        const auto *epoch = payload ? payload.value().find("task_epoch") : nullptr;
+        if (event.runtime_id != runtime_id || event.session_id != context.session ||
+            event.task_id != context.task || event.payload.type != "UserMessageInjected" || !task ||
+            !task->as_string() || *task->as_string() != context.task.to_string() || !epoch ||
+            epoch->as_integer() != static_cast<std::int64_t>(context.task_epoch) ||
+            event.payload.classification != EventClass::State)
             return unavailable();
         const auto entry = project_conversation_entry(event);
         if (!entry)

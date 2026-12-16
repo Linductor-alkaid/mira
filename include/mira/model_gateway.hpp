@@ -143,6 +143,7 @@ class ModelGateway final {
         return config_.context_admission;
     }
     // Configure before infer(). A bounded host callback, with no I/O or reentry.
+    [[nodiscard]] bool has_memory_use_sink() const noexcept { return bool(memory_use_sink_); }
     void set_memory_use_sink(std::function<Result<void>(const MemoryUseReceipt &)> sink);
     // Configure before infer(). Supplies only from current authenticated
     // task bindings and an already loaded host-owned catalog.

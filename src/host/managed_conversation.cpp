@@ -446,10 +446,7 @@ Result<ManagedTurnReceipt> ManagedConversation::dispatch(const ConversationRoute
 
 namespace {
 
-Result<void> record_use(InteractionCoordinator &coordinator, const PrincipalContext &principal,
-                        const ModelContextSnapshot &social, SqliteMemoryStore *social_store,
-                        const MemoryUseReceipt &receipt, const OperationContext &context,
-                        std::vector<std::string> &diagnostics) {
+auto split_use(const ModelContextSnapshot &social, const MemoryUseReceipt &receipt) {
     auto work = receipt;
     auto advisory = receipt;
     const auto social_ref = [&](const auto &ref) {
@@ -459,6 +456,14 @@ Result<void> record_use(InteractionCoordinator &coordinator, const PrincipalCont
     };
     std::erase_if(work.records, social_ref);
     std::erase_if(advisory.records, [&](const auto &ref) { return !social_ref(ref); });
+    return std::pair{std::move(work), std::move(advisory)};
+}
+
+Result<void> record_use(InteractionCoordinator &coordinator, const PrincipalContext &principal,
+                        const ModelContextSnapshot &social, SqliteMemoryStore *social_store,
+                        const MemoryUseReceipt &receipt, const OperationContext &context,
+                        std::vector<std::string> &diagnostics) {
+    auto [work, advisory] = split_use(social, receipt);
     if (!work.records.empty()) {
         const auto saved = coordinator.record_admitted_memory_use(principal, work, context);
         if (!saved)
@@ -572,6 +577,12 @@ Result<void> validate_turn(const ManagedTurnExecution &turn, const OperationCont
     if (turn.social.has_value() != turn.social_principal.has_value())
         return failure(ErrorCode::InvalidArgument,
                        "social execution requires a bound principal and stores");
+    if (turn.social_principal &&
+        (turn.social_principal->tenant_id.is_nil() || turn.social_principal->user_id.is_nil() ||
+         turn.social_principal->host_id.is_nil()))
+        return failure(ErrorCode::InvalidArgument, "missing social identity");
+    if ((turn.social || turn.record_memory_use) && !turn.diagnostic_sink)
+        return failure(ErrorCode::InvalidArgument, "missing conversation diagnostic sink");
     if (context.cancelled())
         return failure(ErrorCode::Cancelled, "conversation task was cancelled");
     if (context.expired(Timestamp::now()))
@@ -579,11 +590,12 @@ Result<void> validate_turn(const ManagedTurnExecution &turn, const OperationCont
     return {};
 }
 
-Result<ConversationLoopResult> execute_bound_turn(ConversationLoop &loop, ManagedTurnExecution turn,
+Result<ConversationLoopResult> execute_bound_turn(ConversationLoop &loop,
+                                                  ManagedTurnExecution &&turn,
                                                   const OperationContext &context) try {
     if (auto valid = validate_turn(turn, context); !valid)
         return valid.error();
-    loop.set_event_store(std::move(turn.events), turn.runtime, turn.event_session);
+    loop.set_event_store(turn.events, turn.runtime, turn.event_session);
     loop.set_tool_registry(std::move(turn.tools));
     loop.set_model_input_supplier(std::move(turn.supply));
     loop.set_model_input_identity(std::move(turn.identity));
@@ -597,21 +609,43 @@ Result<ConversationLoopResult> execute_bound_turn(ConversationLoop &loop, Manage
 Result<ConversationLoopResult>
 ManagedConversation::execute_turn(ModelGateway &gateway, ManagedTurnExecution turn,
                                   std::string message, const OperationContext &context) try {
-    struct ResetHistory {
-        ModelGateway *bound = nullptr;
-        ~ResetHistory() {
-            if (bound)
-                bound->set_context_supplier({});
-        }
-    } reset;
     if (auto valid = validate_turn(turn, context); !valid)
         return valid.error();
-    auto event_store = turn.events;
-    const auto runtime = turn.runtime;
-    auto diagnostic_sink = turn.diagnostic_sink;
-    const std::string social_message = message;
     std::optional<SocialTurn> social;
+    std::vector<MemoryUseReceipt> uses;
+    bool overflow = false;
+    struct ResetBindings {
+        ModelGateway &gateway;
+        bool history = false;
+        bool usage = false;
+        ~ResetBindings() {
+            if (history)
+                gateway.set_context_supplier({});
+            if (usage)
+                gateway.set_memory_use_sink({});
+        }
+    } reset{gateway};
+    if (turn.social || turn.record_memory_use) {
+        if (gateway.has_memory_use_sink())
+            return failure(ErrorCode::InvalidState, "conversation usage sink already bound");
+        gateway.set_memory_use_sink([&](const MemoryUseReceipt &use) -> Result<void> {
+            if (uses.size() >= turn.config.max_turns) {
+                overflow = true;
+                return failure(ErrorCode::ResourceExhausted, "memory use buffer is full");
+            }
+            uses.push_back(use);
+            return {};
+        });
+        reset.usage = true;
+    }
     if (turn.social) {
+        // Only immutable entries are shared. Never publish stack-bound callbacks to the host.
+        auto local = std::make_shared<BuiltinToolRegistry>();
+        {
+            const std::lock_guard lock(turn.tools->mutex_);
+            local->tools_ = turn.tools->tools_;
+        }
+        turn.tools = std::move(local);
         social.emplace(*turn.social, *turn.social_principal, message);
         dialog_history::History empty_history;
         for (auto &tool : social->tools(message, empty_history)) {
@@ -636,9 +670,8 @@ ManagedConversation::execute_turn(ModelGateway &gateway, ManagedTurnExecution tu
             [task = context.task, items = std::move(selected).value(),
              limits = gateway.context_admission(),
              supply = turn.memory ? turn.memory->context_supplier() : ModelContextSupplier{},
-             social_turn](
-                const ModelRequest &request,
-                const OperationContext &operation) -> Result<ModelContextSnapshot> {
+             social_turn](const ModelRequest &request,
+                          const OperationContext &operation) -> Result<ModelContextSnapshot> {
                 if (request.task_id != task)
                     return ModelContextSnapshot{};
                 const bool include = is_builtin_conversation_request(request);
@@ -663,22 +696,38 @@ ManagedConversation::execute_turn(ModelGateway &gateway, ManagedTurnExecution tu
                 };
                 return snapshot;
             });
-        reset.bound = &gateway;
+        reset.history = true;
     }
     ConversationLoop loop(gateway, turn.config);
-    if (auto queued = loop.enqueue_user_message(std::move(message)); !queued)
+    // Retention tools borrow the current message until settlement.
+    if (auto queued = loop.enqueue_user_message(social ? std::string(message) : std::move(message));
+        !queued)
         return queued.error();
-    const auto result = execute_bound_turn(loop, std::move(turn), context);
-    if (social) {
-        const bool answered = result && result.value().outcome == ConversationOutcome::Answered &&
-                              !result.value().answer.empty();
+    auto result = execute_bound_turn(loop, std::move(turn), context);
+    if (overflow)
+        turn.diagnostic_sink("memory use buffer is full");
+    const ModelContextSnapshot empty;
+    auto usage_context = context;
+    if (!usage_context.deadline)
+        usage_context.deadline = Timestamp::now().monotonic + 2s;
+    for (const auto &use : uses) {
+        auto [work, advisory] = split_use(social ? social->context : empty, use);
+        if (!work.records.empty() && (!turn.record_memory_use || !turn.record_memory_use(work)))
+            turn.diagnostic_sink("memory usage write failed");
+        if (!advisory.records.empty() &&
+            !turn.social->store.record_memory_use(advisory, usage_context, [&] {
+                return !usage_context.cancelled_or_expired(Timestamp::now());
+            }))
+            turn.diagnostic_sink("social memory usage write failed");
+    }
+    if (social && (social->selected || social->inferred || social->relationship) && result &&
+        result.value().outcome == ConversationOutcome::Answered && !result.value().answer.empty()) {
+        auto evidence = context;
+        evidence.session = turn.event_session;
         std::vector<std::string> diagnostics;
-        social->retain(*event_store, runtime, context, social_message, answered, diagnostics);
-        // The moved execution object owns the sink only after execute_bound_turn returns, so
-        // retain the callback before moving the object into the loop.
+        social->retain(*turn.events, turn.runtime, evidence, message, true, diagnostics);
         for (auto &diagnostic : diagnostics)
-            if (diagnostic_sink)
-                diagnostic_sink(std::move(diagnostic));
+            turn.diagnostic_sink(std::move(diagnostic));
     }
     return result;
 } catch (...) {

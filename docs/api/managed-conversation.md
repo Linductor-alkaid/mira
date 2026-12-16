@@ -153,6 +153,10 @@ mira::ManagedTurnExecution turn{spec, config, events, runtime, journal, std::mov
 turn.supply = observe;
 turn.settled_history = authorized_turns; // std::span<const mira::SettledConversationTurn>
 turn.memory = bound_memory; // const mira::MemoryAgentService *，已绑定当前任务并完成召回
+turn.social.emplace(directory, paired_memory_store, "local");
+turn.social_principal = verified_principal;
+turn.record_memory_use = save_authorized_user_receipt;
+turn.diagnostic_sink = record_private_diagnostic;
 return mira::ManagedConversation::execute_turn(gateway, std::move(turn), message, context);
 ```
 
@@ -173,3 +177,7 @@ return mira::ManagedConversation::execute_turn(gateway, std::move(turn), message
 `memory` 借用到本轮返回，缺省为空。调用方在执行前绑定获准的主体与作用域，完成召回，在任务结束时按原有生命周期收回绑定。执行中仅读取快照，保留版本、撤权探针和 Gateway 上已配置的记忆使用回执接收器。分段阅读不附加记忆或问答。可选候选额度优先保留已召回记忆，再从已选历史末尾向前保留完整问答。
 
 传入记忆服务或非空历史时，Mira 在独占的 Gateway 上使用空闲的上下文供应槽，已有供应器时返回 `InvalidState` 并保留原绑定。选择只供当前任务的内置对话请求使用，退出即清空。持久 `receive` 使用 Mira 自己的记忆与会话索引，不需要宿主传入快照。召回的历史只供参考，不恢复旧任务或授权。
+
+`social` 与 `social_principal` 同时提供。Mira 按轮次创建工具视图，宿主注册表不会持有本轮的保留或召回回调。回答成功且选择保留时，必须能从 `events` 按 `event_session`、运行实例、任务和代次唯一核对当轮 `UserMessageInjected` 原文。历史只提供问答时不支持依据早轮代词保留关系。证据失败只报告诊断，不重发模型请求。
+
+提供 `social` 或 `record_memory_use` 时必须配置非阻塞、无异常的 `diagnostic_sink`，并保持 Gateway 的使用回执槽空闲。Gateway 最多缓存 `config.max_turns` 份回执，超额报告诊断。模型返回后在当前 worker 上按获准记录引用拆分回执，社交记录写回配对存储，其余交由 `record_memory_use` 核对保存。未提供这两项时可沿用已有 Gateway 接收器。诊断只供受信的本地处理，不能向公共日志复制标识符。

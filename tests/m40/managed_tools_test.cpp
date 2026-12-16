@@ -32,19 +32,19 @@ struct Trial {
 
 class SocialProvider final : public IModelProvider {
   public:
-    explicit SocialProvider(std::shared_ptr<const ModelProfile> profile)
-        : profile_(std::move(profile)) {}
+    explicit SocialProvider(std::shared_ptr<const ModelProfile> profile, bool recall = false)
+        : profile_(std::move(profile)), recall_(recall) {}
 
     const ModelProfile &profile() const override { return *profile_; }
 
     Result<ModelResponse> infer(const ModelRequest &request, const OperationContext &context,
                                 const ProviderInferOptions &) override {
         if (context.cancelled())
-            return make_model_error(ModelDomainCode::ModelCancelled,
-                                    "social provider cancelled", false, request.operation_id);
-        const auto retain =
-            std::ranges::find(request.tools, "retain_social_preference",
-                               &ExposedToolSpec::wire_name);
+            return make_model_error(ModelDomainCode::ModelCancelled, "social provider cancelled",
+                                    false, request.operation_id);
+        const auto retain = std::ranges::find(
+            request.tools, recall_ ? "recall_social_preference" : "retain_social_preference",
+            &ExposedToolSpec::wire_name);
         ModelResponse response;
         if (calls_++ == 0) {
             if (retain == request.tools.end())
@@ -53,7 +53,9 @@ class SocialProvider final : public IModelProvider {
             spec.tool_id = retain->tool_id;
             spec.wire_name = retain->wire_name;
             response = tool_call_response(
-                spec, R"({"field":"preferred_reply_style","quote":"请用中文回复"})",
+                spec,
+                recall_ ? R"({"field":"preferred_reply_style"})"
+                        : R"({"field":"preferred_reply_style","quote":"请用中文回复"})",
                 "social-retain");
         } else {
             response = text_response("已记住");
@@ -66,6 +68,7 @@ class SocialProvider final : public IModelProvider {
 
   private:
     std::shared_ptr<const ModelProfile> profile_;
+    bool recall_;
     std::size_t calls_ = 0;
 };
 
@@ -337,8 +340,7 @@ int embedded_turn() {
 }
 int embedded_social_turn() {
     ConversationFixture fixture;
-    fixture.gateway_->register_provider(
-        std::make_shared<SocialProvider>(fixture.profile_));
+    fixture.gateway_->register_provider(std::make_shared<SocialProvider>(fixture.profile_));
     auto context = conversation_context();
     context.task = fixture.spec_.task_id;
     context.session = fixture.spec_.session_id;
@@ -358,13 +360,15 @@ int embedded_social_turn() {
     MemoryAgentFixture storage;
     storage.principal.host_id = HostInstanceId::generate();
     storage.start();
-    auto opened = SqliteSocialDirectory::open(
-        storage.executor, {.path = root / "social.sqlite"}, storage.memory);
+    auto opened = SqliteSocialDirectory::open(storage.executor, {.path = root / "social.sqlite"},
+                                              storage.memory);
     MIRA_CHECK(opened);
     auto directory = std::move(opened).value();
     ManagedSocialBinding binding{*directory, *storage.memory, "local", {}};
-    ManagedTurnExecution turn{fixture.spec_, {}, fixture.events_, fixture.runtime_,
-                              fixture.spec_.session_id, fixture.registry_};
+    ManagedTurnExecution turn{fixture.spec_,         {},
+                              fixture.events_,       fixture.runtime_,
+                              SessionId::generate(), fixture.registry_};
+    const auto original_size = turn.tools->size();
     turn.social.emplace(binding);
     turn.social_principal = storage.principal;
     std::vector<std::string> diagnostics;
@@ -372,25 +376,75 @@ int embedded_social_turn() {
 
     const auto result = fixture.executor_
                             .submit_auto([&] {
-                                return ManagedConversation::execute_turn(
-                                    *fixture.gateway_, turn, "请用中文回复", context);
+                                return ManagedConversation::execute_turn(*fixture.gateway_, turn,
+                                                                         "请用中文回复", context);
                             })
                             .get();
     MIRA_CHECK(result && result.value().outcome == ConversationOutcome::Answered);
-    MIRA_CHECK(std::ranges::any_of(
-        diagnostics, [](const std::string &value) {
-            return value.find("social-preference field=preferred_reply_style applied=1") !=
-                   std::string::npos;
-        }));
+    MIRA_CHECK(std::ranges::any_of(diagnostics, [](const std::string &value) {
+        return value.find("social-preference field=preferred_reply_style applied=1") !=
+               std::string::npos;
+    }));
+    MIRA_CHECK(turn.tools->size() == original_size);
+    MIRA_CHECK(!fixture.gateway_->has_context_supplier() &&
+               !fixture.gateway_->has_memory_use_sink());
     const SocialEnvironmentKey environment{storage.principal.tenant_id,
                                            storage.principal.host_id.value};
     const SocialAccountKey account{"local-cli", storage.principal.user_id.value};
-    auto recalled = directory->recall_account_attribute(environment, account,
-                                                         "preferred_reply_style");
-    MIRA_CHECK(recalled && recalled.value() &&
-               !recalled.value()->assertions.records.empty());
+    auto recalled =
+        directory->recall_account_attribute(environment, account, "preferred_reply_style");
+    MIRA_CHECK(recalled && recalled.value() && !recalled.value()->assertions.records.empty());
     MIRA_CHECK(recalled.value()->assertions.records.front().statement.find("中文") !=
                std::string::npos);
+
+    const auto &record = recalled.value()->assertions.records.front();
+    for (const bool recall : {true, false}) {
+        ConversationFixture next;
+        next.gateway_->register_provider(std::make_shared<SocialProvider>(next.profile_, recall));
+        auto operation = conversation_context();
+        operation.task = next.spec_.task_id;
+        operation.session = next.spec_.session_id;
+        operation.task_epoch = next.spec_.task_epoch;
+        next.admission_->activate(operation.task, operation.task_epoch);
+        auto follow = turn;
+        follow.spec = next.spec_;
+        follow.events = next.events_;
+        follow.runtime = next.runtime_;
+        follow.tools = next.registry_;
+        bool ordinary = false;
+        follow.record_memory_use = [&](const auto &) -> Result<void> {
+            ordinary = true;
+            return {};
+        };
+        diagnostics.clear();
+        if (!recall) {
+            // A second source for this task must invalidate attribution even on model success.
+            MIRA_CHECK(follow.events->append(
+                {.event_id = EventId::generate(),
+                 .runtime_id = follow.runtime,
+                 .session_id = follow.event_session,
+                 .task_id = operation.task,
+                 .payload = {"UserMessageInjected", "{}", EventClass::State}}));
+        }
+        const auto answer =
+            next.executor_
+                .submit_auto([&] {
+                    return ManagedConversation::execute_turn(
+                        *next.gateway_, follow, recall ? "回复偏好" : "请用中文回复", operation);
+                })
+                .get();
+        MIRA_CHECK(answer && answer.value().outcome == ConversationOutcome::Answered && !ordinary);
+        if (recall) {
+            const auto usage =
+                storage.memory->memory_usage(record.scope, record.id, record.version);
+            MIRA_CHECK(usage && usage.value() && usage.value()->use_count == 1);
+            MIRA_CHECK(diagnostics.empty());
+        } else {
+            MIRA_CHECK(diagnostics.size() == 1 &&
+                       diagnostics.front().starts_with("social message attribution failed") &&
+                       diagnostics.front().find("中文") == std::string::npos);
+        }
+    }
 
     ConversationFixture invalid_fixture;
     invalid_fixture.use_provider({text_response("unused")});
@@ -400,16 +454,20 @@ int embedded_social_turn() {
     invalid_context.task_epoch = invalid_fixture.spec_.task_epoch;
     invalid_fixture.admission_->activate(invalid_context.task, invalid_context.task_epoch);
     auto invalid_tools = invalid_fixture.registry_;
-    ManagedTurnExecution invalid{invalid_fixture.spec_, {}, invalid_fixture.events_,
-                                 invalid_fixture.runtime_, invalid_fixture.spec_.session_id,
+    ManagedTurnExecution invalid{invalid_fixture.spec_,
+                                 {},
+                                 invalid_fixture.events_,
+                                 invalid_fixture.runtime_,
+                                 invalid_fixture.spec_.session_id,
                                  invalid_tools};
     invalid.social.emplace(binding);
-    const auto rejected = invalid_fixture.executor_
-                              .submit_auto([&] {
-                                  return ManagedConversation::execute_turn(
-                                      *invalid_fixture.gateway_, invalid, "不会执行", invalid_context);
-                              })
-                              .get();
+    const auto rejected =
+        invalid_fixture.executor_
+            .submit_auto([&] {
+                return ManagedConversation::execute_turn(*invalid_fixture.gateway_, invalid,
+                                                         "不会执行", invalid_context);
+            })
+            .get();
     MIRA_CHECK(!rejected && rejected.error().code == ErrorCode::InvalidArgument);
     MIRA_CHECK(invalid_fixture.provider_->requests().empty());
     MIRA_CHECK(!invalid_fixture.gateway_->has_context_supplier());

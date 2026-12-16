@@ -24,6 +24,7 @@ class Executor;
 
 namespace mira {
 
+struct MemoryUseReceipt;
 class BuiltinToolRegistry;
 class ToolCatalog;
 struct ModuleToolSpec;
@@ -196,6 +197,9 @@ struct ManagedTurnExecution final {
     // persistence. The host supplies only the verified principal and paired stores.
     std::optional<ManagedSocialBinding> social = std::nullopt;
     std::optional<PrincipalContext> social_principal = std::nullopt;
+    // Ordinary admitted records only. Called after the model loop, outside the gateway sink.
+    // This callback and social bindings require an unbound sink and diagnostic_sink.
+    std::function<Result<void>(const MemoryUseReceipt &)> record_memory_use{};
     // Receives bounded diagnostics from social settlement. It runs on the turn worker and must
     // not block or throw.
     std::function<void(std::string)> diagnostic_sink{};
