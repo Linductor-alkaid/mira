@@ -4,6 +4,8 @@
 > 负责人：Mira Maintainers
 > 更新日期：2026-12-16
 
+2026-12-16，[M40-04o4/o5](m40-unified-tool-access.md) 已联验 Mirage 生产工具回执。Mira 统一核对消息重投和冲突，Mirage 在保存终态后发布回复，保存未确认时保留核对依据。
+
 2026-12-16，[M40-04o3](m40-unified-tool-access.md) 已联验 Mirage 工具任务在执行前取消。关闭历史时释放根任务，服务退出时结算保留的回执。
 
 2026-12-16，[M40-04o2](m40-unified-tool-access.md) 已在 Mirage 联验工具经验和接纳回执共用根任务 ID。重投保留已有轮次，旧记录的独立 ID 仍可查询。
