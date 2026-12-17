@@ -61,6 +61,32 @@ int conversation_stream_options_are_forwarded() {
     return 0;
 }
 
+int stream_fallback_respects_budget_and_error_identity() {
+    const auto violation = make_model_error(ModelDomainCode::StreamLifecycleViolation, "broken");
+    const auto unrelated = make_model_error(ModelDomainCode::ProtocolViolation,
+                                            "invalid Messages SSE lifecycle or budget");
+    for (int scenario = 0; scenario < 5; ++scenario) {
+        ConversationFixture fixture;
+        ConversationLoopConfig config;
+        config.inference.stream = scenario != 1;
+        if (scenario == 2)
+            config.max_recoveries = 0;
+        std::vector<Error> failures{scenario == 3 ? unrelated : violation};
+        if (scenario == 4)
+            failures.push_back(violation);
+        fixture.use_flaky_provider(failures, {text_response("recovered")});
+        auto loop = fixture.make_loop(config);
+        auto result = loop.run(fixture.spec_, conversation_context());
+        const auto attempts = scenario == 0 || scenario == 4 ? 2U : 1U;
+        MIRA_CHECK(result && fixture.flaky_infer_calls() == attempts);
+        MIRA_CHECK(result.value().total_turns == attempts);
+        MIRA_CHECK(result.value().recoveries == attempts - 1);
+        MIRA_CHECK(result.value().outcome ==
+                   (scenario == 0 ? ConversationOutcome::Answered : ConversationOutcome::Failed));
+    }
+    return 0;
+}
+
 int plain_text_answer_settles_immediately() {
     ConversationFixture fixture;
     fixture.use_provider({text_response("the answer is 42")});
@@ -981,6 +1007,8 @@ int continuation_budget_exhaustion_settles_output_limit() {
 }
 
 int main() {
+    if (const int code = stream_fallback_respects_budget_and_error_identity(); code != 0)
+        return code;
     if (signed_thinking_replayed_before_tool_results())
         return 1;
     if (chat_reasoning_stays_observability_only_in_tool_rounds())

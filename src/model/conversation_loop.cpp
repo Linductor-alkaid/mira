@@ -159,10 +159,11 @@ void ConversationLoop::drain_user_messages(const AgentLoopSpec &spec,
 }
 
 std::optional<AppendReceipt> ConversationLoop::emit(const AgentLoopSpec &spec, std::string type,
-                                                    JsonValue summary,
-                                                    EventClass classification) const {
+                                                    JsonValue summary, EventClass classification,
+                                                    EventId *correlation) const {
     return loop_support::emit_loop_event(events_, runtime_, session_, spec, std::move(type),
-                                         std::move(summary), classification);
+                                         std::move(summary), classification,
+                                         Durability::ProcessCrash, correlation);
 }
 
 std::optional<std::vector<ModelInputItem>> ConversationLoop::apply_history_transform(
@@ -378,12 +379,10 @@ ConversationLoop::resolve_supplied_input(const AgentLoopSpec &spec) {
     return supplied;
 }
 
-Result<ModelRequest> ConversationLoop::build_request(const AgentLoopSpec &spec,
-                                                     const std::vector<ModelInputItem> &history,
-                                                     const std::string &feedback,
-                                                     const std::vector<TextPart> &user_instructions,
-                                                     const SuppliedInput &supplied,
-                                                     const OperationContext &context) {
+Result<ModelRequest> ConversationLoop::build_request(
+    ToolDiscovery &discovery, const AgentLoopSpec &spec, const std::vector<ModelInputItem> &history,
+    const std::string &feedback, const std::vector<TextPart> &user_instructions,
+    const SuppliedInput &supplied, const OperationContext &context) {
     ModelRequest request = loop_support::begin_model_request(spec, tools_.get());
 
     const bool continuous = config_.limit_mode == ConversationLimitMode::Continuous;
@@ -494,16 +493,11 @@ Result<ModelRequest> ConversationLoop::build_request(const AgentLoopSpec &spec,
         config_.system_prompt ? config_.system_prompt->template_digest.value_or(
                                     digest_string(config_.system_prompt->text))
                               : builtin_system_digest;
-    if (tool_selector_) {
-        const auto available = request.tools.size();
-        auto selected = loop_support::select_tools(spec, request, tool_selector_);
-        emit(spec, selected ? "ModelToolsSelected" : "ModelToolSelectionFailed",
-             loop_support::selection_detail(request, available, selected),
-             selected ? EventClass::State : EventClass::Diagnostic);
-        if (!selected) {
-            return selected.error();
-        }
-    }
+    auto selected = loop_support::prepare_tools(
+        spec, request, tool_selector_, discovery, gateway_.router(),
+        [&](auto type, auto detail, auto kind) { emit(spec, type, std::move(detail), kind); });
+    if (!selected)
+        return selected.error();
     if (tool_choice_selector_) {
         try {
             auto operation = context;
@@ -533,6 +527,7 @@ Result<ModelRequest> ConversationLoop::build_request(const AgentLoopSpec &spec,
 Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                                                      const OperationContext &context) {
     ConversationLoopResult result;
+    ToolDiscovery discovery(tools_.get());
     std::optional<AppendReceipt> terminal_answer;
     if (spec.goal.empty()) {
         return conversation_error(ErrorCode::InvalidArgument,
@@ -569,6 +564,10 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
     std::uint64_t tool_executions = 0;
     std::size_t protected_items = 0;
     std::uint32_t output_continuations = 0;
+    auto infer_options = config_.inference;
+    infer_options.include_current_time = true;
+    infer_options.replace_default_conversation_system_with_persona = !config_.system_prompt;
+    bool tool_batch_started = false;
     std::string previous_call_error;
     std::uint32_t recovery_streak = 0;
     const auto can_recover = [&] {
@@ -674,7 +673,8 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                 break;
             }
         }
-        auto request = build_request(spec, *replay, feedback, user_instructions, supplied, context);
+        auto request =
+            build_request(discovery, spec, *replay, feedback, user_instructions, supplied, context);
         if (!request) {
             result.outcome = ConversationOutcome::Failed;
             result.safe_summary = "request assembly failed: " + request.error().safe_message;
@@ -706,9 +706,6 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                 break;
             continue;
         }
-        auto infer_options = config_.inference;
-        infer_options.include_current_time = true;
-        infer_options.replace_default_conversation_system_with_persona = !config_.system_prompt;
         auto call = gateway_.infer(request.value(), model_context, infer_options);
         if (!call && result.total_turns == 1 && user_instructions.size() == 1 &&
             supplied.parts.empty() && history.empty() &&
@@ -740,7 +737,9 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                 result.safe_summary = "model call was cancelled";
                 break;
             }
-            if (loop_support::recoverable_model_failure(call.error()) && can_recover()) {
+            if (can_recover() && (loop_support::recoverable_model_failure(call.error()) ||
+                                  (!tool_batch_started &&
+                                   loop_support::downgrade_stream(call.error(), infer_options)))) {
                 record_recovery();
                 previous_call_error = call.error().safe_message;
                 record.note = "model failure; recovering: " + previous_call_error;
@@ -925,6 +924,7 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                     break;
                 continue;
             }
+            tool_batch_started = true;
             const auto history_start = history.size();
             const bool carries_thinking = std::any_of(
                 outcome.response.output.begin(), outcome.response.output.end(),
@@ -978,11 +978,12 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                 // synchronous forward-only traversal owns each proposal once;
                 // historical IDs need no registry tombstones or replay path.
                 const bool superseded = user_input_pending();
+                auto &target = discovery.target(proposal);
                 auto executed =
                     superseded   ? Result<ToolExecutionRecord>{loop_support::superseded_tool_result(
                                      proposal)}
-                    : continuous ? tools_->execute_loop_proposal(proposal, context)
-                                 : tools_->execute(proposal, context);
+                    : continuous ? target.execute_loop_proposal(proposal, context)
+                                 : target.execute(proposal, context);
                 if (!executed) {
                     abort = executed.error().code == ErrorCode::Cancelled
                                 ? ConversationOutcome::Cancelled
@@ -1098,7 +1099,7 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
             // record it as such before it moves into the run result.
             terminal_answer =
                 emit(spec, "AssistantSpeech", assistant_speech_payload(record.turn, answer, {}),
-                     EventClass::State);
+                     EventClass::State, &result.answer_event);
             retain_turn(std::move(record));
             result.outcome = ConversationOutcome::Answered;
             result.answer = std::move(answer);
@@ -1187,8 +1188,8 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
         settled.emplace_back("answer_sequence",
                              continuous_support::event_counter(terminal_answer->session_sequence));
     }
-    result.settlement_receipt =
-        emit(spec, "ConversationSettled", JsonValue{std::move(settled)}, EventClass::State);
+    result.settlement_receipt = emit(spec, "ConversationSettled", JsonValue{std::move(settled)},
+                                     EventClass::State, &result.settlement_event);
 
     return result;
 }

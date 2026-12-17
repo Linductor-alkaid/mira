@@ -142,27 +142,6 @@ std::optional<AgentPersonaConfiguration> load_persona(const std::filesystem::pat
     return take(read_agent_persona_config(input), "read agent persona");
 }
 
-SessionId active_session(const std::filesystem::path &root, const PrincipalContext &owner,
-                         bool start_new, bool require_existing) {
-    const auto path =
-        root / ("session-" + owner.tenant_id.to_string() + "-" + owner.user_id.to_string());
-    if (!start_new && std::filesystem::exists(path)) {
-        std::ifstream input(path);
-        std::string value;
-        input >> value;
-        const auto id = SessionId::parse(value);
-        require(id && !id->is_nil(), "invalid local session ID");
-        return *id;
-    }
-    require(!require_existing, "no current session to erase");
-    const auto id = SessionId::generate();
-    std::ofstream output(path);
-    output << id.to_string() << '\n';
-    output.close();
-    require(output.good(), "cannot save local session ID");
-    return id;
-}
-
 MemoryAgentResult await_memory(InteractionCoordinator &coordinator,
                                const PrincipalContext &principal, TaskId task,
                                MemoryAgentMode mode) {
@@ -591,9 +570,8 @@ ChatModel connect_model(kairo::Executor &executor) {
 }
 
 void run_managed_dialog(kairo::Executor &executor, const std::filesystem::path &root,
-                        const PrincipalContext &principal, Id128 agent_id, SessionId session,
-                        std::string reporter, std::chrono::minutes time_offset, bool serve_only,
-                        bool uses_message_ids) {
+                        const PrincipalContext &principal, Id128 agent_id, std::string reporter,
+                        std::chrono::minutes time_offset, bool serve_only, bool uses_message_ids) {
     auto persona = load_persona(root);
     const auto model = connect_model(executor);
     const ConversationRoute route{principal, "terminal", "stdout"};
@@ -610,8 +588,7 @@ void run_managed_dialog(kairo::Executor &executor, const std::filesystem::path &
                  {.executor = executor,
                   .data_directory = root,
                   .agent_id = agent_id,
-                  .route = route,
-                  .session = session,
+                  .routes = {route},
                   .environment = std::make_shared<adapters::simulator::SimulatorEnvironment>(),
                   .create_model = [&model]() -> Result<std::shared_ptr<IModelProvider>> {
                       return model.provider();
@@ -638,7 +615,7 @@ void run_managed_dialog(kairo::Executor &executor, const std::filesystem::path &
                       return std::cout ? ReplyDelivery::Delivered : ReplyDelivery::Uncertain;
                   }}),
              "start managed conversation");
-    std::cerr << "commitment-dispatch ready session=" << session.to_string() << '\n';
+    std::cerr << "commitment-dispatch ready" << '\n';
     bool success = true;
     if (!serve_only) {
         success = receive_lines(*conversation, principal, uses_message_ids);
@@ -655,7 +632,7 @@ void run_managed_dialog(kairo::Executor &executor, const std::filesystem::path &
     require(success, "one or more conversation inputs failed");
 }
 
-void run(kairo::Executor &executor, const std::filesystem::path &root, bool start_new,
+void run(kairo::Executor &executor, const std::filesystem::path &root,
          const std::optional<std::string> &forget_key,
          const std::optional<SessionMemoryErasure> &forget_session,
          const std::optional<std::filesystem::path> &inspect_path, bool serve_only,
@@ -669,22 +646,22 @@ void run(kairo::Executor &executor, const std::filesystem::path &root, bool star
         reporter = "local";
     require(dialog_social::valid_reporter(reporter), "invalid MIRA_MEMORY_SPEAKER");
     if (!inspect_path && !forget_key && !forget_session) {
-        const auto session =
-            serve_only ? SessionId::generate() : active_session(root, principal, start_new, false);
-        run_managed_dialog(executor, root, principal, agent_id, session, std::move(reporter),
-                           time_offset, serve_only, uses_message_ids);
+        run_managed_dialog(executor, root, principal, agent_id, std::move(reporter), time_offset,
+                           serve_only, uses_message_ids);
         return;
     }
     host_detail::DurableServices services;
     const bool resume_erasure = forget_session && !forget_session->operation.is_nil();
     const auto session =
-        resume_erasure ? forget_session->session
-                       : active_session(root, principal, start_new, forget_session.has_value());
+        resume_erasure
+            ? forget_session->session
+            : take(host_detail::conversation_session(root, principal, forget_session.has_value()),
+                   "open conversation identity");
     std::shared_ptr<IEnvironment> environment;
     if (!resume_erasure)
         environment = std::make_shared<adapters::simulator::SimulatorEnvironment>();
-    take(services.initialize(executor, root, principal, session, environment),
-         "open durable services");
+    services.bindings.push_back({{principal, {}, {}}, session});
+    take(services.initialize(executor, root, environment), "open durable services");
     auto &runtime = services.runtime;
     auto &coordinator = *services.coordinator;
     auto &service = services.service;
@@ -692,10 +669,12 @@ void run(kairo::Executor &executor, const std::filesystem::path &root, bool star
     auto &directory = services.social;
     std::exception_ptr error;
     try {
-        if (forget_session)
+        if (forget_session) {
             forget_session_memory(executor, runtime, coordinator, *service, principal, session,
                                   forget_session->operation);
-        else if (forget_key) {
+            take(host_detail::retire_session(root, principal, session),
+                 "retire erased conversation");
+        } else if (forget_key) {
             if (const auto field = social_preference_field(*forget_key))
                 executor
                     .submit_auto([&] {
@@ -724,7 +703,6 @@ void run(kairo::Executor &executor, const std::filesystem::path &root, bool star
 } // namespace
 
 int main(int argc, char **argv) {
-    const bool start_new = argc == 3 && std::string_view(argv[2]) == "--new-session";
     const bool uses_message_ids = argc == 3 && std::string_view(argv[2]) == "--message-ids";
     const bool serve_only = argc == 3 && std::string_view(argv[2]) == "--serve-commitments";
     std::optional<std::string> forget_key;
@@ -744,13 +722,12 @@ int main(int argc, char **argv) {
                 forget_session = SessionMemoryErasure{*session, *operation};
         }
     }
-    if (argc != 2 && !start_new && !forget_key && !forget_session && !inspect_path && !serve_only &&
+    if (argc != 2 && !forget_key && !forget_session && !inspect_path && !serve_only &&
         !uses_message_ids) {
-        std::cerr
-            << "Usage: mira_memory_chat PRIVATE_DATA_DIRECTORY "
-               "[--new-session | --message-ids | --serve-commitments | --forget-preference KEY | "
-               "--inspect-file PATH | "
-               "--forget-session-memory [SESSION OPERATION]]\n";
+        std::cerr << "Usage: mira_memory_chat PRIVATE_DATA_DIRECTORY "
+                     "[--message-ids | --serve-commitments | --forget-preference KEY | "
+                     "--inspect-file PATH | "
+                     "--forget-session-memory [SESSION OPERATION]]\n";
         return 2;
     }
     kairo::Executor executor;
@@ -763,8 +740,7 @@ int main(int argc, char **argv) {
     try {
         const std::filesystem::path root(argv[1]);
         require(std::filesystem::is_directory(root), "create a private data directory first");
-        run(executor, root, start_new, forget_key, forget_session, inspect_path, serve_only,
-            uses_message_ids);
+        run(executor, root, forget_key, forget_session, inspect_path, serve_only, uses_message_ids);
     } catch (const std::exception &error) {
         std::cerr << "memory chat: " << error.what() << '\n';
         code = 1;

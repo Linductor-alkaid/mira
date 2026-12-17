@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <future>
+#include <kairo/stop_token.hpp>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -213,11 +214,13 @@ class McpInvocationProbe final {
 
     // flag and deadline are owned by the dispatcher's invocation slot.
     explicit McpInvocationProbe(std::shared_ptr<const std::atomic<bool>> stop_flag,
-                                std::optional<std::chrono::steady_clock::time_point> deadline)
-        : flag_(std::move(stop_flag)), deadline_(deadline) {}
+                                std::optional<std::chrono::steady_clock::time_point> deadline,
+                                kairo::StopToken session = {})
+        : flag_(std::move(stop_flag)), deadline_(deadline), session_(std::move(session)) {}
 
     [[nodiscard]] bool stop_requested() const noexcept {
-        return flag_ != nullptr && flag_->load(std::memory_order_acquire);
+        return session_.stop_requested() ||
+               (flag_ != nullptr && flag_->load(std::memory_order_acquire));
     }
 
     [[nodiscard]] bool deadline_expired() const noexcept {
@@ -227,6 +230,7 @@ class McpInvocationProbe final {
   private:
     std::shared_ptr<const std::atomic<bool>> flag_;
     std::optional<std::chrono::steady_clock::time_point> deadline_;
+    kairo::StopToken session_;
 };
 
 // Host-implemented boundary for the out-of-process call: the actual MCP
@@ -319,6 +323,14 @@ class McpToolDispatcher final {
     [[nodiscard]] McpDispatcherStats stats() const;
 
   private:
+    friend class ToolCatalog;
+    // Catalog views already own the task-local operation ledger. Only the
+    // standalone entry point retains operation IDs in the dispatcher.
+    [[nodiscard]] Result<ToolExecutionRecord> execute_impl(const ToolProposal &proposal,
+                                                           const OperationContext &context,
+                                                           kairo::Executor &executor,
+                                                           IMcpToolTransport &transport,
+                                                           const kairo::StopToken *session);
     McpToolDispatcher(ToolExposure exposure, McpDispatchLimits limits);
 
     struct Impl;

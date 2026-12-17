@@ -116,6 +116,40 @@ int invalid_group_layouts_fail_before_work() {
     return 0;
 }
 
+int automatic_preferences_require_current_user_confirmation() {
+    MemoryAgentFixture fixture;
+    MemoryAgentConfig config;
+    config.recall_groups = {{{MemoryKind::Preference}, 4, 4096, true}};
+    std::vector<std::string> seen;
+    fixture.start(
+        [&](const MemoryAgentInput &input,
+            const OperationContext &) -> Result<MemoryAgentProposal> {
+            for (const auto &record : input.records)
+                seen.push_back(record.statement);
+            return MemoryAgentProposal{};
+        },
+        config);
+    auto binding = fixture.binding("unrelated");
+    auto other = binding.principal;
+    other.user_id = UserId::generate();
+    const auto user = memory_user_scope(binding.principal);
+    binding.scopes = {user, memory_user_scope(other)};
+    MIRA_CHECK(fixture.service->bind(binding));
+    MIRA_CHECK(seed(*fixture.memory, user, MemoryKind::Preference, "volume=verified"));
+    MIRA_CHECK(approve_preference(*fixture.memory, binding.scopes.back(), "volume=foreign"));
+    MIRA_CHECK(approve_preference(*fixture.memory, user, "style=approved"));
+    MemoryAgentRequest request;
+    request.task = binding.work.task_id;
+    const auto job = fixture.service->submit(request, memory_context(binding.work));
+    MIRA_CHECK(job && job.value().result.wait_for(3s) == std::future_status::ready);
+    const auto &result = job.value().result.get();
+    MIRA_CHECK(result && result.value().candidates.size() == 1);
+    MIRA_CHECK(seen == std::vector<std::string>{"style=approved"});
+    MIRA_CHECK(result.value().memory_candidates.size() == 1 &&
+               result.value().memory_candidates.front().records.size() == 1);
+    return 0;
+}
+
 int tagged_preferences_distinguish_authorized_scopes() {
     MemoryAgentFixture fixture;
     fixture.start();
@@ -187,6 +221,8 @@ int an_oversized_preference_leaves_other_memories_available() {
 
 int main() {
     if (auto result = recall_groups_keep_independent_limits_and_scope(); result != 0)
+        return result;
+    if (auto result = automatic_preferences_require_current_user_confirmation(); result != 0)
         return result;
     if (auto result = tagged_preferences_distinguish_authorized_scopes(); result != 0)
         return result;

@@ -1,3 +1,4 @@
+#include "m40/host_tool_fixture.hpp"
 #include "support/subagent_test_support.hpp"
 #include "support/test.hpp"
 
@@ -105,6 +106,48 @@ struct Scenario final {
     }
     bool run() { return start() && finish(); }
 };
+
+int child_catalog_is_scoped_and_read_only() {
+    Scenario s;
+    s.catalog.clear();
+    auto source = native_module([&](const auto &, const auto &) -> Result<JsonValue> {
+        ++s.executions;
+        return JsonValue{JsonValue::Object{{"child_result", true}}};
+    });
+    expand_module(source, 140);
+    source.manifest.tools[1].side_effect = ActionRisk::R1ReversibleLow;
+    auto catalog = ToolCatalog::create(native_trust(), {source}).value();
+    auto view =
+        catalog->view({}, [](auto, const auto &tool, auto *) { return tool.name != "extra_2"; })
+            .value();
+    auto wait = make_wait_tool();
+    MIRA_CHECK(view->register_tool(wait.spec, wait.handler));
+    s.profile = subagent_profile(s.probe, view);
+    s.profile.tool_access = SubagentToolAccess::Discover;
+    s.profile.conversation.max_turns = 10;
+    s.probe->script = {call("discover_tools", "{}"),
+                       call("load_tools", R"({"names":["extra_1"]})"),
+                       call("load_tools", R"({"names":["extra_2"]})"),
+                       call("load_tools", R"({"names":["wait"]})"),
+                       call("load_tools", R"({"names":["read_status"]})"),
+                       call("read_status", "{}"),
+                       text_response("done")};
+    MIRA_CHECK(s.run());
+    MIRA_CHECK(s.snapshot.status == SubagentStatus::Answered && s.executions == 1);
+    const auto requests = s.probe->recorded();
+    MIRA_CHECK(requests.size() == 7 && requests[5].tools.size() == 3);
+    for (std::size_t i = 0; i < 5; ++i)
+        MIRA_CHECK(requests[i].tools.size() == 2);
+    auto exposed = view->exposed_tools();
+    const auto original = std::ranges::find(exposed, "read_status", &ExposedToolSpec::wire_name);
+    MIRA_CHECK(original != exposed.end());
+    MIRA_CHECK(requests[5].tools.back().tool_id == original->tool_id);
+    MIRA_CHECK(requests[5].tools.back().spec_digest == original->spec_digest);
+    MIRA_CHECK(to_json_string(model_request_to_json(requests.back())).find("child_result") !=
+               std::string::npos);
+    MIRA_CHECK(view->size() == 141);
+    return 0;
+}
 
 int child_discovers_executes_and_verifies_without_parent_tool_list() {
     Scenario s;
@@ -396,7 +439,8 @@ int weak_audit_acknowledgement_prevents_dispatch() {
 
 int main() {
     for (const auto test :
-         {child_discovers_executes_and_verifies_without_parent_tool_list,
+         {child_catalog_is_scoped_and_read_only,
+          child_discovers_executes_and_verifies_without_parent_tool_list,
           effect_denial_failure_and_uncertainty, discovery_and_selection_boundaries,
           side_effect_cancellation_deadline_takeover_and_shutdown,
           weak_audit_acknowledgement_prevents_dispatch,

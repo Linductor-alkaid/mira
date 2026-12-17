@@ -12,6 +12,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_set>
+#include <variant>
 #include <vector>
 
 namespace mira {
@@ -64,8 +65,8 @@ using BuiltinToolHandler =
 // path enforces at-most-once dispatch per OperationId (W-02); the private
 // continuous-loop path relies on its forward-only request ownership below.
 // Model-attributable failures (invalid arguments, handler error) come back as
-// failed ToolExecutionRecords so the loop can feed them to the model; only
-// cancellation propagates as a Result error.
+// failed ToolExecutionRecords for the model. Cancellation and MCP dispatcher
+// infrastructure errors propagate as Result errors.
 class BuiltinToolRegistry final {
   public:
     BuiltinToolRegistry() = default;
@@ -80,6 +81,7 @@ class BuiltinToolRegistry final {
     // Deterministic snapshot (sorted by wire_name) for ModelRequest.tools.
     [[nodiscard]] std::vector<ExposedToolSpec> exposed_tools() const;
 
+    // Registered count, including entries currently hidden by authorization.
     [[nodiscard]] std::size_t size() const;
     // Legacy direct-dispatch tombstones; continuous-loop dispatch uses its
     // private, forward-only request ownership instead of retaining old IDs.
@@ -92,7 +94,15 @@ class BuiltinToolRegistry final {
                                                       const OperationContext &context);
 
   private:
+    friend class ManagedConversation;
     friend class ConversationLoop;
+    friend class ToolCatalog;
+    friend class ToolDiscovery;
+    using ProposalHandler =
+        std::function<Result<ToolExecutionRecord>(const ToolProposal &, const OperationContext &)>;
+    using Handler = std::variant<BuiltinToolHandler, ProposalHandler>;
+    [[nodiscard]] Result<void> insert(ExposedToolSpec spec, Handler handler,
+                                      std::function<bool()> visible = {});
     // Only the synchronous forward-only loop may use this path: proposals
     // must come from one fresh gateway request and are visited exactly once.
     // No proposal is accepted from a caller, persisted or replayed by run().
@@ -102,12 +112,13 @@ class BuiltinToolRegistry final {
                                                            const OperationContext &context,
                                                            bool retain_dispatch);
     struct Entry final {
-        BuiltinToolSpec spec;
-        BuiltinToolHandler handler;
+        ExposedToolSpec spec;
+        Handler handler;
+        std::function<bool()> visible;
     };
 
     mutable std::mutex mutex_;
-    std::vector<Entry> tools_; // Sorted by wire_name.
+    std::vector<std::shared_ptr<const Entry>> tools_; // Sorted by wire_name.
     std::unordered_set<OperationId, OperationIdHash> dispatched_;
 };
 

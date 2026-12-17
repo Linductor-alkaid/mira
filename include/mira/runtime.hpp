@@ -115,6 +115,14 @@ class MiraRuntime final {
     MiraRuntime &operator=(const MiraRuntime &) = delete;
 
     Result<void> initialize();
+    // Single-environment embedding. The external owner waits for setup before
+    // publishing the runtime. The returned identity is for supervision and
+    // workflow binding. Failed setup after executor startup drains the runtime.
+    Result<SessionId> initialize(std::shared_ptr<IEnvironment> environment,
+                                 std::chrono::milliseconds command_wait,
+                                 PrincipalContext principal = {});
+    // Requires the above binding. Never infers a session from open sessions.
+    Result<TaskSubmission> submit_task(TaskSpec task);
     Result<SessionSubmission> open_session(std::shared_ptr<IEnvironment> environment,
                                            SessionConfig config = {});
     Result<TaskSubmission> submit_task(SessionId session_id, TaskSpec task);

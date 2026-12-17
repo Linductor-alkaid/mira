@@ -119,13 +119,13 @@ Result<void> validate_requests(const GoalOwner &owner, EventId answer,
 Result<StoredCommitments> apply(sqlite3 *db, const SqliteGoalStoreOptions &options,
                                 const GoalOwner &owner, EventId answer,
                                 std::vector<GoalCreationRequest> requests,
-                                std::optional<RecurringPlanDefinition> plan, const auto &allows) {
-    Transaction transaction(db);
-    if (!transaction.valid())
-        return goal_error(ErrorCode::Unavailable, "commitment transaction unavailable");
+                                std::optional<RecurringPlanDefinition> plan, const auto &allows,
+                                bool allow_replay) {
     const auto prior = read_receipt(db, owner, answer);
     if (!prior)
         return prior.error();
+    if (prior.value() && !allow_replay)
+        return goal_error(ErrorCode::AlreadyExists, "answer already classified");
     if (prior.value())
         return replay(db, owner, answer, *prior.value(), allows);
     for (const auto &goal : requests) {
@@ -155,8 +155,6 @@ Result<StoredCommitments> apply(sqlite3 *db, const SqliteGoalStoreOptions &optio
     }
     if (auto saved = write_receipt(db, owner, answer, {requests.size(), plan.has_value()}); !saved)
         return saved.error();
-    if (auto committed = transaction.commit(); !committed)
-        return committed.error();
     return result;
 }
 } // namespace
@@ -194,12 +192,197 @@ GoalCommitmentStoreAccess::commit(SqliteGoalStore &store, const GoalOwner &owner
     if (auto valid = validate_requests(owner, answer, requests, plan); !valid)
         return valid.error();
     auto *impl = store.impl_.get();
-    return impl->channel.run<StoredCommitments>([impl, owner, answer,
-                                                 requests = std::move(requests),
-                                                 plan = std::move(plan)](sqlite3 *db) mutable {
-        return apply(db, impl->options, owner, answer, std::move(requests), std::move(plan),
-                     [impl](const auto &access) { return impl->allows(access); });
-    });
+    return impl->channel.run<StoredCommitments>(
+        [impl, owner, answer, requests = std::move(requests),
+         plan = std::move(plan)](sqlite3 *db) mutable -> Result<StoredCommitments> {
+            Transaction transaction(db);
+            if (!transaction.valid())
+                return goal_error(ErrorCode::Unavailable, "commitment transaction unavailable");
+            auto result = apply(
+                db, impl->options, owner, answer, std::move(requests), std::move(plan),
+                [impl](const auto &access) { return impl->allows(access); }, true);
+            if (!result)
+                return result.error();
+            if (auto committed = transaction.commit(); !committed)
+                return committed.error();
+            return result;
+        });
+}
+
+namespace {
+Result<DelegationSnapshot> read_snapshot(sqlite3 *db, Id128 agent, GoalOwner owner) {
+    Statement row(
+        db,
+        "WITH pending AS (SELECT count(*) n,group_concat(id||'/'||revision ORDER BY id) versions"
+        " FROM goals WHERE tenant=?1 AND owner=?2 AND state=0),"
+        " active AS (SELECT count(*) n,group_concat(id||'/'||revision||'/'||coalesce(next_at,'-')"
+        " ORDER BY id) versions FROM recurring_plans WHERE tenant=?1 AND owner=?2 AND state=0)"
+        " SELECT (SELECT coalesce(max(revision),0) FROM delegation_decisions WHERE agent=?3),"
+        " pending.n,active.n,"
+        " EXISTS(SELECT 1 FROM delegation_decisions WHERE tenant=?1 AND owner=?2 AND agent<>?3),"
+        " coalesce(pending.versions,'')||'|'||coalesce(active.versions,'') FROM pending,active");
+    if (!row.valid() || !bind_key(row, {owner, agent}) || sqlite3_step(row.get()) != SQLITE_ROW)
+        return goal_error(ErrorCode::Internal, "delegation snapshot unavailable");
+    if (sqlite3_column_int(row.get(), 3))
+        return goal_error(ErrorCode::PermissionDenied, "delegation owner belongs to another agent");
+    for (int column = 0; column < 3; ++column)
+        if (sqlite3_column_type(row.get(), column) != SQLITE_INTEGER ||
+            sqlite3_column_int64(row.get(), column) < 0)
+            return goal_error(ErrorCode::DataLoss, "invalid delegation state");
+    return DelegationSnapshot{agent,
+                              owner,
+                              static_cast<std::uint64_t>(sqlite3_column_int64(row.get(), 0)),
+                              static_cast<std::uint64_t>(sqlite3_column_int64(row.get(), 1)),
+                              static_cast<std::uint64_t>(sqlite3_column_int64(row.get(), 2)),
+                              digest_string(column_text(row, 4))};
+}
+
+auto decision_access(GoalOwner owner, Id128 agent) {
+    return std::array{GoalStoreAccess{owner, Resource::Goal, Operation::ReadDelegationState, agent},
+                      GoalStoreAccess{owner, Resource::Goal, Operation::List, {}},
+                      GoalStoreAccess{owner, Resource::RecurringPlan, Operation::List, {}}};
+}
+} // namespace
+
+Result<DelegationSnapshot> GoalCommitmentStoreAccess::snapshot(SqliteGoalStore &store, Id128 agent,
+                                                               GoalOwner owner) {
+    if (agent.is_nil() || !valid_owner(owner))
+        return goal_error(ErrorCode::InvalidArgument, "invalid delegation identity");
+    return store.impl_->run_for_accesses<DelegationSnapshot>(
+        decision_access(owner, agent),
+        [agent, owner](sqlite3 *db) { return read_snapshot(db, agent, owner); });
+}
+
+Result<std::optional<DelegationOutcome>>
+GoalCommitmentStoreAccess::read_outcome(SqliteGoalStore &store, Id128 agent, GoalOwner owner,
+                                        OperationId operation) {
+    if (agent.is_nil() || !valid_owner(owner) || operation.is_nil())
+        return goal_error(ErrorCode::InvalidArgument, "invalid delegation lookup");
+    using Outcome = std::optional<DelegationOutcome>;
+    return store.impl_->run<Outcome>(
+        {owner, Resource::Goal, Operation::ReadDelegationState, agent},
+        [agent, owner, operation](sqlite3 *db) -> Result<Outcome> {
+            Statement row(db, "SELECT answer,choice,obligation FROM delegation_decisions WHERE "
+                              "tenant=?1 AND owner=?2 AND agent=?3 AND operation=?4");
+            if (!row.valid() || !bind_key(row, {owner, agent}) ||
+                !bind_text(row, 4, operation.to_string()))
+                return goal_error(ErrorCode::Internal, "delegation lookup preparation failed");
+            const auto step = sqlite3_step(row.get());
+            if (step == SQLITE_DONE)
+                return Outcome{};
+            if (step != SQLITE_ROW)
+                return goal_error(ErrorCode::Internal, "delegation reconciliation failed");
+            const auto answer = EventId::parse(column_text(row, 0));
+            const auto choice = sqlite3_column_int64(row.get(), 1);
+            if (!answer || answer->is_nil() ||
+                sqlite3_column_type(row.get(), 1) != SQLITE_INTEGER || choice < 0 ||
+                choice > static_cast<int>(DelegationChoice::Counter))
+                return goal_error(ErrorCode::DataLoss, "invalid delegation decision");
+            const auto source = read_receipt(db, owner, *answer);
+            if (!source)
+                return source.error();
+            const bool accepted = choice == static_cast<int>(DelegationChoice::Accept);
+            if (!source.value() ||
+                source.value()->goals + source.value()->plan != static_cast<std::size_t>(accepted))
+                return goal_error(ErrorCode::DataLoss, "delegation source receipt disagrees");
+            DelegationOutcome outcome{
+                static_cast<DelegationChoice>(choice), {}, source.value()->plan};
+            if (accepted)
+                outcome.obligation = outcome.recurring
+                                         ? conversation_plan_key(owner, *answer).id
+                                         : conversation_goal_key(owner, *answer, 0).id;
+            if (outcome.obligation ? column_text(row, 2) != outcome.obligation->to_string()
+                                   : sqlite3_column_type(row.get(), 2) != SQLITE_NULL)
+                return goal_error(ErrorCode::DataLoss, "delegation obligation disagrees");
+            return Outcome{outcome};
+        });
+}
+
+Result<DelegationReceipt>
+GoalCommitmentStoreAccess::decide(SqliteGoalStore &store, const FollowUpDecision &decision,
+                                  OperationId operation, EventId settlement, EventId answer,
+                                  std::vector<GoalCreationRequest> requests,
+                                  std::optional<RecurringPlanDefinition> plan) {
+    const auto &base = decision.based_on;
+    const auto owner = base.owner;
+    if (auto valid = validate_requests(owner, answer, requests, plan); !valid)
+        return valid.error();
+    const auto terms =
+        digest_string(base.workload_digest.to_string() + "/" +
+                      std::to_string(decision.delay.count()) + "/" +
+                      std::to_string(decision.interval.count()) + "/" + decision.quote)
+            .to_string();
+    const auto choice = decision.choice;
+    auto *impl = store.impl_.get();
+    return impl->run_for_accesses<DelegationReceipt>(
+        decision_access(owner, base.agent),
+        [impl, base, owner, operation, answer, settlement, choice, terms,
+         requests = std::move(requests),
+         plan = std::move(plan)](sqlite3 *db) mutable -> Result<DelegationReceipt> {
+            if (!impl->allows({owner, Resource::Goal, Operation::SettleDelegation, base.agent}))
+                return goal_error(ErrorCode::PermissionDenied, "delegation settlement denied");
+            Transaction transaction(db);
+            if (!transaction.valid())
+                return goal_error(ErrorCode::Unavailable, "delegation transaction unavailable");
+            DelegationReceipt receipt{
+                operation, answer, base.revision + 1, {choice, {}, plan.has_value()}, false};
+            if (plan)
+                receipt.outcome.obligation = conversation_plan_key(owner, answer).id;
+            else if (!requests.empty())
+                receipt.outcome.obligation = requests.front().key.id;
+            const auto bind = [&](Statement &row) {
+                return row.valid() && bind_key(row, {owner, answer.value}) &&
+                       bind_text(row, 4, base.agent.to_string()) &&
+                       bind_text(row, 5, operation.to_string()) &&
+                       bind_text(row, 6, settlement.to_string()) &&
+                       bind_revision(row, 7, receipt.revision) &&
+                       sqlite3_bind_int(row.get(), 8, static_cast<int>(choice)) == SQLITE_OK &&
+                       bind_revision(row, 9, base.pending) &&
+                       bind_revision(row, 10, base.active_plans) && bind_text(row, 11, terms) &&
+                       (!receipt.outcome.obligation ||
+                        bind_text(row, 12, receipt.outcome.obligation->to_string()));
+            };
+            Statement match(db, "SELECT tenant=?1 AND owner=?2 AND answer=?3 AND agent=?4 AND "
+                                "operation=?5 AND settlement=?6"
+                                " AND revision=?7 AND choice=?8 AND pending=?9 AND "
+                                "active_plans=?10 AND terms_digest=?11 AND obligation IS ?12"
+                                " FROM delegation_decisions WHERE (tenant=?1 AND owner=?2 AND "
+                                "answer=?3) OR (agent=?4 AND operation=?5)");
+            if (!bind(match))
+                return goal_error(ErrorCode::Internal, "delegation lookup preparation failed");
+            const auto step = sqlite3_step(match.get());
+            if (step == SQLITE_ROW) {
+                if (!sqlite3_column_int(match.get(), 0))
+                    return goal_error(ErrorCode::AlreadyExists,
+                                      "delegation source conflicts with prior decision");
+                receipt.replay = true;
+                return receipt;
+            }
+            if (step != SQLITE_DONE)
+                return goal_error(ErrorCode::Internal, "delegation lookup failed");
+            const auto current = read_snapshot(db, base.agent, owner);
+            if (!current)
+                return current.error();
+            if (current.value() != base)
+                return goal_error(ErrorCode::StaleObservation,
+                                  "delegation state changed during evaluation");
+            auto saved = apply(
+                db, impl->options, owner, answer, std::move(requests), std::move(plan),
+                [impl](const auto &access) { return impl->allows(access); }, false);
+            if (!saved)
+                return saved.error();
+            Statement insert(db,
+                             "INSERT INTO "
+                             "delegation_decisions(tenant,owner,answer,agent,operation,settlement,"
+                             "revision,choice,pending,active_plans,terms_digest,obligation)"
+                             " VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)");
+            if (!bind(insert) || sqlite3_step(insert.get()) != SQLITE_DONE ||
+                sqlite3_changes(db) != 1)
+                return goal_error(ErrorCode::Internal, "delegation decision write failed");
+            if (auto committed = transaction.commit(); !committed)
+                return committed.error();
+            return receipt;
+        });
 }
 
 } // namespace mira::storage

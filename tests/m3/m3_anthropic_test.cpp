@@ -284,7 +284,10 @@ int streams() {
     MIRA_CHECK(eof.feed(start));
     MIRA_CHECK(!eof.finish());
     AnthropicMessagesSseParser ordering(r, p);
-    MIRA_CHECK(!ordering.feed(event("message_stop", R"({"type":"message_stop"})")));
+    const auto out_of_order = ordering.feed(event("message_stop", R"({"type":"message_stop"})"));
+    MIRA_CHECK(!out_of_order &&
+               out_of_order.error().domain_code ==
+                   static_cast<std::int32_t>(ModelDomainCode::StreamLifecycleViolation));
     auto limits = SseStreamLimits{};
     limits.max_accumulated_text_bytes = 1;
     AnthropicMessagesSseParser budget(r, p, limits);

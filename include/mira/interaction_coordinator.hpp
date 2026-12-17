@@ -546,6 +546,9 @@ struct CoordinatorConfig final {
     std::size_t max_recovery_candidate_bytes = 64 * 1024;
     std::chrono::seconds recovery_permit_ttl{60};
     RecoveryPolicy recovery_policy{};
+    // Dedicated single-turn inboxes keep settled work in the ledger and history
+    // only. General coordinators retain it for explicit recovery and controls.
+    bool archive_settled_turns = false;
 };
 
 // Process-local lifecycle receipt, not a durable input stage. A submitted

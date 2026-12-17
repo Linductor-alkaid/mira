@@ -356,6 +356,12 @@ submit_mcp_invocation(kairo::Executor &executor, IMcpToolTransport &transport,
     auto task = [&transport, wire_name = std::move(wire_name), arguments = std::move(arguments),
                  probe = std::move(probe)]() mutable -> Result<JsonValue> {
         try {
+            if (probe.stop_requested())
+                return make_execution_error(ErrorCode::Cancelled,
+                                            "MCP invocation cancelled before dispatch");
+            if (probe.deadline_expired())
+                return make_execution_error(ErrorCode::DeadlineExceeded,
+                                            "MCP invocation expired before dispatch");
             return transport.invoke(wire_name, arguments, probe);
         } catch (const std::exception &) {
             return make_execution_error(ErrorCode::Internal, "mcp transport raised an exception");
@@ -485,6 +491,14 @@ Result<ToolExecutionRecord> McpToolDispatcher::execute(const ToolProposal &propo
                                                        const OperationContext &context,
                                                        kairo::Executor &executor,
                                                        IMcpToolTransport &transport) {
+    return execute_impl(proposal, context, executor, transport, nullptr);
+}
+
+Result<ToolExecutionRecord> McpToolDispatcher::execute_impl(const ToolProposal &proposal,
+                                                            const OperationContext &context,
+                                                            kairo::Executor &executor,
+                                                            IMcpToolTransport &transport,
+                                                            const kairo::StopToken *session) {
     const auto started = std::chrono::steady_clock::now();
     const auto hard_deadline = started + impl_->limits.max_invocation_duration;
     std::optional<std::chrono::steady_clock::time_point> effective_deadline = hard_deadline;
@@ -515,7 +529,7 @@ Result<ToolExecutionRecord> McpToolDispatcher::execute(const ToolProposal &propo
             return make_execution_error(ErrorCode::InvalidState,
                                         "tool identity no longer matches the pinned exposure");
         }
-        if (impl_->dispatched.find(proposal.operation_id) != impl_->dispatched.end()) {
+        if (!session && impl_->dispatched.find(proposal.operation_id) != impl_->dispatched.end()) {
             ++impl_->stats.identity_rejections;
             return make_execution_error(ErrorCode::AlreadyExists,
                                         "operation was already dispatched; at most once per "
@@ -531,7 +545,8 @@ Result<ToolExecutionRecord> McpToolDispatcher::execute(const ToolProposal &propo
             return make_execution_error(ErrorCode::ResourceExhausted,
                                         "abandoned invocation backlog limit reached");
         }
-        impl_->dispatched.insert(proposal.operation_id);
+        if (!session)
+            impl_->dispatched.insert(proposal.operation_id);
         impl_->active.push_back(slot);
         spec = &*found;
     }
@@ -545,18 +560,31 @@ Result<ToolExecutionRecord> McpToolDispatcher::execute(const ToolProposal &propo
         summary << "arguments failed schema validation at " << violations.front().path << " ("
                 << violations.front().keyword << "): " << violations.front().message;
         const std::lock_guard lock(impl_->mutex);
-        impl_->dispatched.erase(proposal.operation_id);
+        if (!session)
+            impl_->dispatched.erase(proposal.operation_id);
         impl_->drop_slot_locked(slot);
         ++impl_->stats.failed_records;
         return failed_record(proposal, truncate_text(summary.str(), 512));
     }
 
+    if (context.cancelled() || (session && session->stop_requested())) {
+        const std::lock_guard lock(impl_->mutex);
+        if (!session)
+            impl_->dispatched.erase(proposal.operation_id);
+        impl_->drop_slot_locked(slot);
+        ++impl_->stats.cancelled;
+        return make_execution_error(ErrorCode::Cancelled,
+                                    "MCP invocation cancelled before submission");
+    }
+
     auto submission =
         submit_mcp_invocation(executor, transport, proposal.wire_name, proposal.arguments,
-                              McpInvocationProbe(slot->stop, effective_deadline));
+                              McpInvocationProbe(slot->stop, effective_deadline,
+                                                 session ? *session : kairo::StopToken{}));
     if (!submission.has_value()) {
         const std::lock_guard lock(impl_->mutex);
-        impl_->dispatched.erase(proposal.operation_id);
+        if (!session)
+            impl_->dispatched.erase(proposal.operation_id);
         impl_->drop_slot_locked(slot);
         ++impl_->stats.submission_rejections;
         return submission.error();
@@ -578,7 +606,7 @@ Result<ToolExecutionRecord> McpToolDispatcher::execute(const ToolProposal &propo
     while (true) {
         const auto now = std::chrono::steady_clock::now();
         if (!abandoning) {
-            if (context.cancelled()) {
+            if (context.cancelled() || (session && session->stop_requested())) {
                 slot->stop->store(true, std::memory_order_release);
                 abandoning = true;
                 grace_until = now + impl_->limits.cancellation_grace;

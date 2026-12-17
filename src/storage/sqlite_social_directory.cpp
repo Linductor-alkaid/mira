@@ -2,6 +2,7 @@
 
 #include "social_message_source.hpp"
 #include "sqlite_social_aliases.hpp"
+#include "sqlite_social_schema.hpp"
 #include "sqlite_store_open.hpp"
 
 #include <mira/content_markers.hpp>
@@ -27,36 +28,6 @@ using storage::social_aliases::valid_environment;
 using Aliases = std::map<std::string, std::string>;
 
 constexpr std::size_t kMaxAliases = 16;
-constexpr const char *kErasureSchema =
-    "CREATE TABLE social_erasure_pending(slot INTEGER PRIMARY KEY CHECK(slot=1),"
-    " tenant TEXT NOT NULL, environment TEXT NOT NULL, object TEXT);";
-constexpr const char *kAccountsSchema =
-    "CREATE TABLE social_accounts(scope TEXT NOT NULL,account_key TEXT NOT NULL,"
-    " object TEXT,source_event TEXT,CHECK((object IS NULL)=(source_event IS NULL)),"
-    " PRIMARY KEY(scope,account_key));"
-    "CREATE INDEX social_accounts_by_object ON social_accounts(scope,object)"
-    " WHERE object IS NOT NULL;";
-constexpr const char *kMessagesSchema =
-    "CREATE TABLE social_messages(scope TEXT NOT NULL,event_key TEXT NOT NULL,"
-    " session TEXT,sequence INTEGER,event TEXT,object TEXT,source TEXT,account_key TEXT,integrity "
-    "TEXT,"
-    " CHECK((object IS NULL)=(session IS NULL) AND (object IS NULL)=(sequence IS NULL)"
-    " AND (object IS NULL)=(event IS NULL) AND (object IS NULL)=(source IS NULL)"
-    " AND (object IS NULL)=(account_key IS NULL) AND (object IS NULL)=(integrity IS NULL)"
-    " AND (sequence IS NULL OR sequence>0)),"
-    " PRIMARY KEY(scope,event_key),UNIQUE(scope,session,sequence));"
-    "CREATE INDEX social_messages_by_object ON social_messages(scope,object)"
-    " WHERE object IS NOT NULL;";
-constexpr const char *kSchema =
-    "CREATE TABLE store_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);"
-    "CREATE TABLE social_environments(scope TEXT PRIMARY KEY,erased INTEGER NOT NULL"
-    " CHECK(erased IN (0,1)));"
-    "CREATE TABLE social_objects(scope TEXT NOT NULL,object TEXT NOT NULL,"
-    " revision INTEGER NOT NULL CHECK(revision>=0),PRIMARY KEY(scope,object));"
-    "CREATE TABLE social_aliases(scope TEXT NOT NULL,name_key TEXT NOT NULL,"
-    " object TEXT NOT NULL,display TEXT NOT NULL,PRIMARY KEY(scope,name_key,object));"
-    "CREATE INDEX social_aliases_by_object ON social_aliases(scope,object,name_key);";
-
 Error profile_write_busy() {
     auto error =
         directory_error(ErrorCode::ResourceExhausted, "social profile write boundary is busy");
@@ -744,6 +715,7 @@ SqliteSocialDirectory::open(kairo::Executor &executor, SqliteSocialDirectoryOpti
     db_options.path = options.path;
     db_options.exclusive_owner = true;
     db_options.busy_timeout = std::min(options.operation_timeout, std::chrono::milliseconds{5000});
+    using namespace storage::social_schema;
     const std::string schema =
         std::string(kSchema) + kErasureSchema + kAccountsSchema + kMessagesSchema;
     auto opened = storage::open_reference_store(
@@ -1176,6 +1148,17 @@ Result<void> SqliteSocialDirectory::erase_object(const SocialObjectKey &key) {
     if (!valid_environment(key.environment) || key.object.is_nil())
         return directory_error(ErrorCode::InvalidArgument, "invalid social object erasure target");
     return impl_->erase({key.environment, key.object});
+}
+
+Result<bool> SqliteSocialDirectory::environment_erased(const SocialEnvironmentKey &key) const {
+    if (!valid_environment(key))
+        return directory_error(ErrorCode::InvalidArgument, "invalid social environment");
+    return impl_->run<bool>([scope = scope_key(key)](sqlite3 *db) -> Result<bool> {
+        auto row = read_integer(db, "SELECT erased FROM social_environments WHERE scope=?1", scope);
+        if (!row)
+            return row.error();
+        return row.value() == 1;
+    });
 }
 
 Result<void> SqliteSocialDirectory::erase_environment(const SocialEnvironmentKey &key) {

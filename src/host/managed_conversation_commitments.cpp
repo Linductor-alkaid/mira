@@ -1,6 +1,9 @@
 #include "commitment_delivery_events.hpp"
 #include "dialog_social.hpp"
+#include "durable_services.hpp"
+#include <algorithm>
 #include <mira/coordinated_goal_recovery.hpp>
+#include <mira/goal_commitment_recording.hpp>
 #include <mira/managed_conversation.hpp>
 #include <mira/runtime.hpp>
 
@@ -113,11 +116,9 @@ Result<WallTimePoint> verify_delivery(OperationId operation, const EventEnvelope
 } // namespace
 
 struct ManagedConversation::CommitmentService final {
-    ConversationRoute route;
-    SessionId session;
     std::shared_ptr<SqliteGoalStore> store;
     std::atomic_size_t declined{0};
-    std::unique_ptr<GoalDispatchPoller> poller;
+    std::vector<std::unique_ptr<GoalDispatchPoller>> pollers;
 };
 
 ManagedConversation::ManagedConversation(ManagedConversationServices services,
@@ -131,19 +132,13 @@ ManagedConversation::ManagedConversation(ManagedConversationServices services,
 ManagedConversation::~ManagedConversation() { (void)close(); }
 
 Result<std::unique_ptr<ManagedConversation>>
-ManagedConversation::start(ManagedConversationServices services, ConversationChannel channel,
-                           std::optional<ManagedCommitmentBinding> commitment) {
+ManagedConversation::start(ManagedConversationServices services, ConversationChannel channel) {
     if (!services.events || services.runtime_id.is_nil() || services.agent_id.is_nil() ||
         !channel.authorize || !channel.send ||
         (services.social && !dialog_social::valid_reporter(services.social->reporter)))
         return dispatch_error(ErrorCode::InvalidArgument, "invalid managed conversation services");
     auto conversation = std::unique_ptr<ManagedConversation>(
         new ManagedConversation(std::move(services), std::move(channel)));
-    if (commitment) {
-        auto started = conversation->start_commitments(std::move(*commitment));
-        if (!started)
-            return started.error();
-    }
     return conversation;
 }
 
@@ -155,24 +150,23 @@ Result<ManagedConversationShutdown> ManagedConversation::close() {
     std::optional<Error> error;
     if (commitments_) {
         auto &service = *commitments_;
-        Result<void> stopped;
-        std::optional<Error> dispatch_failure;
-        if (service.poller) {
-            stopped = service.poller->close();
-            const auto status = service.poller->status();
-            receipt = {status.submitted,       status.started,   status.fulfilled,
-                       status.failures,        status.continued, status.completed_occurrences,
-                       service.declined.load()};
-            dispatch_failure = status.last_error;
+        for (auto &poller : service.pollers) {
+            const auto stopped = poller->close();
+            const auto status = poller->status();
+            receipt.submitted += status.submitted;
+            receipt.started += status.started;
+            receipt.fulfilled += status.fulfilled;
+            receipt.failures += status.failures;
+            receipt.continued += status.continued;
+            receipt.completed_occurrences += status.completed_occurrences;
+            if (!error)
+                error = stopped ? status.last_error : std::optional{stopped.error()};
         }
+        receipt.declined = service.declined.load();
         const auto closed = service.store->close();
         commitments_.reset();
-        if (!stopped)
-            error = stopped.error();
-        else if (!closed)
+        if (!closed && !error)
             error = closed.error();
-        else
-            error = std::move(dispatch_failure);
     }
     const auto closed = close_owned_services();
     if (error)
@@ -183,36 +177,48 @@ Result<ManagedConversationShutdown> ManagedConversation::close() {
     return receipt;
 }
 
-Result<void> ManagedConversation::start_commitments(ManagedCommitmentBinding binding) {
-    const auto &route = binding.route;
-    if (&binding.gateway == &gateway_ || !binding.checkpoints || !binding.environment ||
-        binding.session.is_nil() || binding.data_directory.empty() || route.channel.empty() ||
-        route.channel.size() > 128 || route.destination.empty() ||
-        route.destination.size() > 1024 || route.principal.tenant_id.is_nil() ||
-        route.principal.user_id.is_nil())
-        return dispatch_error(ErrorCode::InvalidArgument, "invalid managed commitment binding");
-    const auto &principal = route.principal;
-    const GoalOwner owner{principal.tenant_id, principal.user_id};
-    // SQLite goals.db has one exclusive owner. Keep the store private and enable
-    // only the operations used by the configured receive and dispatch paths.
+Result<void> ManagedConversation::start_commitments(const std::filesystem::path &root) {
+    std::vector<GoalOwner> owners;
+    for (const auto &binding : owned_->bindings)
+        owners.push_back({binding.route.principal.tenant_id, binding.route.principal.user_id});
     auto opened = SqliteGoalStore::open_authorized(
-        executor_, {.path = binding.data_directory / "goals.db"},
-        [owner](const GoalStoreAccess &access) {
-            return access.owner == owner &&
-                   (access.operation == GoalStoreOperation::Create ||
-                    access.operation == GoalStoreOperation::List || allowed(access, owner));
+        executor_, {.path = root / "goals.db"},
+        [owners, agent = agent_id_](const GoalStoreAccess &access) {
+            const auto owner = std::ranges::find(owners, access.owner);
+            if (owner == owners.end())
+                return false;
+            if (access.operation == GoalStoreOperation::ReadDelegationState ||
+                access.operation == GoalStoreOperation::SettleDelegation)
+                return access.id == agent;
+            return access.operation == GoalStoreOperation::Create ||
+                   access.operation == GoalStoreOperation::List || allowed(access, *owner);
         });
     if (!opened)
         return opened.error();
     auto service = std::make_unique<CommitmentService>();
     service->store = std::move(opened).value();
-    service->route = route;
-    service->session = binding.session;
+    service->pollers.reserve(owners.size());
+    commitments_ = std::move(service);
+    for (const auto &owner : owners)
+        if (auto state = delegation_snapshot(*commitments_->store, agent_id_, owner); !state)
+            return state.error();
+    for (const auto &binding : owned_->bindings) {
+        auto started = start_dispatch(binding.route, binding.dispatch, *binding.due_gateway);
+        if (!started)
+            return started.error();
+    }
+    return {};
+}
+
+Result<void> ManagedConversation::start_dispatch(const ConversationRoute &route, SessionId session,
+                                                 ModelGateway &gateway) {
+    const GoalOwner owner{route.principal.tenant_id, route.principal.user_id};
     CoordinatedGoalDispatchOptions options;
     options.scan_timeout = 60s;
     options.page_size = 1;
     options.dispatch_recurring = true;
-    options.start_task = [this, service = service.get(), &gateway = binding.gateway,
+    options.one_shot_kind = GoalKind::Commitment;
+    options.start_task = [this, service = commitments_.get(), &gateway,
                           route](std::string_view title, const OperationContext &operation) {
         const auto result = run_due_follow_up(route, title, operation, gateway);
         if (result && result.value()) {
@@ -236,36 +242,38 @@ Result<void> ManagedConversation::start_commitments(ManagedCommitmentBinding bin
     options.verify_occurrence_completion_source = verify;
     auto recovery = std::make_shared<CoordinatedGoalAutomaticRecovery>();
     recovery->runtime = runtime_id_;
-    recovery->checkpoints = std::move(binding.checkpoints);
-    recovery->environment = std::move(binding.environment);
+    recovery->checkpoints = owned_->checkpoints;
+    recovery->environment = owned_->environment;
     recovery->can_restart_evaluation = [events = events_](const GoalDispatchReceipt &dispatch,
                                                           const OperationContext &operation) {
         return can_restart_evaluation(*events, dispatch, operation);
     };
     options.recover_interrupted = std::move(recovery);
     auto poller = start_coordinated_goal_dispatch(
-        executor_, service->store, owner, runtime_, coordinator_, binding.session, events_,
-        [principal](const OperationContext &) -> Result<PrincipalContext> { return principal; },
+        executor_, commitments_->store, owner, runtime_, coordinator_, session, events_,
+        [this, route](const OperationContext &) -> Result<PrincipalContext> {
+            if (!authorized(route))
+                return dispatch_error(ErrorCode::PermissionDenied,
+                                      "commitment route authorization denied");
+            return route.principal;
+        },
         std::move(options));
     if (!poller)
         return poller.error();
-    service->poller = std::move(poller).value();
-    commitments_ = std::move(service);
+    commitments_->pollers.push_back(std::move(poller).value());
     return {};
 }
 
 SqliteGoalStore *ManagedConversation::commitment_records(const ConversationRoute &route,
-                                                         SessionId session) const {
-    if (!commitments_ || commitments_->session != session)
+                                                         std::optional<SessionId> session) const {
+    if (!commitments_)
         return nullptr;
-    const auto &bound = commitments_->route;
-    if (route.channel != bound.channel || route.destination != bound.destination ||
-        route.principal.tenant_id != bound.principal.tenant_id ||
-        route.principal.user_id != bound.principal.user_id ||
-        route.principal.host_id != bound.principal.host_id ||
-        route.principal.identity_version != bound.principal.identity_version)
-        return nullptr;
-    return commitments_->store.get();
+    for (const auto &binding : owned_->bindings)
+        if (binding.route.principal.user_id == route.principal.user_id &&
+            binding.route.principal.tenant_id == route.principal.tenant_id &&
+            (!session || binding.session == *session))
+            return commitments_->store.get();
+    return nullptr;
 }
 
 } // namespace mira

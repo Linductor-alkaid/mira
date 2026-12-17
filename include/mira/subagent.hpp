@@ -100,8 +100,9 @@ struct SubagentProfile final {
     ConversationLoopConfig conversation;
     // StaticReadOnly: empty = none, unknown/effect/delegation tools reject.
     std::vector<ToolId> allowed_tools;
-    // Discover: no allowed_tools or resources.tools; the child discovers and
-    // selects from resources.tool_catalog, including verified side effects.
+    // Discover: leave allowed_tools empty. Supply either a child-scoped catalog
+    // view in resources.tools (read-only module entries) or resources.tool_catalog
+    // with explicit authorizers and effect verification.
     SubagentToolAccess tool_access = SubagentToolAccess::StaticReadOnly;
     std::size_t max_active_tools = 16; // Discover: 1..64, plus two directory tools.
     SubagentResourceFactory create_resources;

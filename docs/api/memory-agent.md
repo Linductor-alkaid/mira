@@ -120,7 +120,7 @@ config.recall_groups = {
 ```
 
 仅含 `MemoryKind::Preference` 的组可设置 `current_user_preferences = true`。首轮查询在绑定中
-明确获准的当前 User scope 内读取活跃偏好，无需输入词命中。该组使用原来的数量、字节、标签和
+明确获准的当前 User scope 内读取活跃偏好，无需输入词命中。核对整页作用域后，只有 `HumanConfirmed` 记录能进入处理器、候选和使用回执。该组使用原来的数量、字节、标签和
 敏感度边界，Gateway 继续按 DEC-185 将偏好作为可选参考准入。模型追加查询跳过该组。其他组和
 未启用此选项的宿主沿用关键词与相关性召回。
 

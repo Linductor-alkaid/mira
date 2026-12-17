@@ -3,6 +3,7 @@
 // Internal to the model layer: small helpers shared by the device agent loop
 // and the conversational loop.
 
+#include "tool_discovery.hpp"
 #include <mira/agent_loop.hpp>
 #include <mira/event_store.hpp>
 #include <mira/model_contracts.hpp>
@@ -75,6 +76,18 @@ inline bool violates_tool_choice(const ToolChoice &choice, const ModelCallOutcom
            error.domain_code == static_cast<std::int32_t>(ModelDomainCode::ModelDeadlineExceeded);
 }
 
+// Consume the one stream fallback in this run. The caller has already checked
+// that no tool batch has started and that a recovery is still funded.
+[[nodiscard]] inline bool downgrade_stream(const Error &error, InferOptions &options) {
+    if (!options.stream || error.domain != "mira.model" ||
+        error.domain_code != static_cast<std::int32_t>(ModelDomainCode::StreamLifecycleViolation))
+        return false;
+    options.stream = false;
+    options.preview_sink = {};
+    options.thinking_preview_sink = {};
+    return true;
+}
+
 [[nodiscard]] inline Result<void>
 enqueue_user_message(std::mutex &mutex, std::deque<TextPart> &messages, std::size_t limit,
                      std::string message, Error (*make_error)(ErrorCode, std::string)) {
@@ -112,7 +125,7 @@ inline std::optional<AppendReceipt>
 emit_loop_event(const std::shared_ptr<IEventStore> &events, const RuntimeId &runtime,
                 const SessionId &session, const AgentLoopSpec &spec, std::string type,
                 JsonValue summary, EventClass classification,
-                Durability required = Durability::ProcessCrash) {
+                Durability required = Durability::ProcessCrash, EventId *correlation = nullptr) {
     if (events == nullptr) {
         return std::nullopt;
     }
@@ -129,6 +142,9 @@ emit_loop_event(const std::shared_ptr<IEventStore> &events, const RuntimeId &run
     append.payload = EventPayload{std::move(type), to_json_string(JsonValue(std::move(envelope))),
                                   classification};
     const auto appended = events->append(append);
+    if (correlation && appended && appended.value().event_id == append.event_id &&
+        appended.value().session_sequence != 0)
+        *correlation = append.event_id;
     if (!appended || appended.value().event_id != append.event_id ||
         appended.value().session_sequence == 0 ||
         (appended.value().achieved != required &&
@@ -221,4 +237,21 @@ template <typename ToolRegistry>
     return JsonValue{std::move(detail)};
 }
 
+template <class Emit>
+Result<void> prepare_tools(const AgentLoopSpec &spec, ModelRequest &request,
+                           const ToolSelector &selector, ToolDiscovery &discovery,
+                           const ModelRouter &router, Emit emit) {
+    if (!selector && !discovery.available())
+        return {};
+    const auto available = request.tools.size();
+    auto selected = select_tools(spec, request, selector);
+    if (!selector) {
+        if (const auto profile = router.find(spec.profile_id))
+            selected = discovery.select(request, profile->capabilities.limits);
+    }
+    emit(selected ? "ModelToolsSelected" : "ModelToolSelectionFailed",
+         selection_detail(request, available, selected),
+         selected ? EventClass::State : EventClass::Diagnostic);
+    return selected;
+}
 } // namespace mira::loop_support

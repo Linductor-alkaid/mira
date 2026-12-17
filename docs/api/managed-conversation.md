@@ -1,20 +1,15 @@
 # 受管文本收发
 
 > 状态：Active
-> 更新日期：2026-12-14
-> 依据：[DEC-282](../decisions/DEC-282-managed-text-message-delivery.md)、[DEC-283](../decisions/DEC-283-shared-conversation-egress.md)、[DEC-284](../decisions/DEC-284-managed-conversation-owns-commitment-dispatch.md)、[DEC-286](../decisions/DEC-286-managed-dialog-turn.md)、[DEC-287](../decisions/DEC-287-managed-conversation-open.md)、[DEC-290](../decisions/DEC-290-unified-agent-host.md)
+> 更新日期：2026-12-16
+> 依据：[DEC-282](../decisions/DEC-282-managed-text-message-delivery.md)、[DEC-283](../decisions/DEC-283-shared-conversation-egress.md)、[DEC-284](../decisions/DEC-284-managed-conversation-owns-commitment-dispatch.md)、[DEC-286](../decisions/DEC-286-managed-dialog-turn.md)、[DEC-287](../decisions/DEC-287-managed-conversation-open.md)、[DEC-290](../decisions/DEC-290-unified-agent-host.md)、[DEC-293](../decisions/DEC-293-unified-tool-access.md)
 
 常驻文本宿主链接 `Mira::memory_host`，在非 worker 线程调用 `ManagedConversation::open(config, channel)`。
-配置包含已初始化的 kairo Executor、现有私有目录、稳定的 Agent ID 与 Session ID、认证后的路由、环境和
-模型 Provider 工厂，可附带报告者、时区及人格配置。Mira 在目录内装配事件库、检查点、工件、历史索引、
-记忆和社交存储，启动 Runtime、Coordinator、Gateway 与承诺服务。一个实例接纳配置的单一路由。
-凭据和模型传输由宿主提供。工厂在启动阶段创建两个独立 Provider，使用相同的
-Profile ID。单个 Provider 的诊断状态留在对应的 Gateway 中。
+配置包含已初始化的 kairo Executor、现有私有目录、稳定 Agent ID、同租户认证路由 `routes`、环境和模型 Provider 工厂，可附带报告者、时区、人格和工具。每个主体登记一个可回送的地址。空集、重复主体、跨租户配置在启动前被拒绝。每个私有目录由一个 Agent 独占。
 
-宿主调用 `receive(message, context)` 交付已认证输入。退出时 `close()` 停止承诺调度并回收默认装配的
-服务，随后由外部 owner 回收 Executor 和适配器。定制部署使用 `start(services, channel, commitment)`
-绑定自己装配的 Runtime、Coordinator、Gateway 和支持 `ProcessCrash` 的事件库。定制部署省略
-`commitment` 时只处理入站轮次。
+宿主向同一个 `receive(message, context)` 交付所有普通输入。消息只携带主体、稳定消息 ID、渠道、回复地址和正文。窗口和历史视图由宿主管理。Mira 按主体恢复内部连续性，为每轮创建 Task，独立管理承诺执行与恢复。宿主升级时将 `.route = route` 改为 `.routes = {route}` 并移除 `.session`。原终端目录中的 `session-<tenant>-<user>` 文件由 Mira 继续使用，标识损坏时报告错误。禁止手动替换该文件或将私有回送地址改绑给其他人。
+
+所有路由共用一个入站 Gateway、Runtime、Coordinator、事件库、记忆、社交存储、索引和目标库。工厂创建一个入站 Provider 和每条路由一个独立到期 Provider，均须返回相同 Profile ID。退出时 `close()` 停止各路由调度，回收默认服务，随后由外部 owner 回收 Executor 和适配器。低层 `start(services, channel)` 供预装配测试与嵌入使用，只处理入站轮次。
 
 每次调用传入已认证主体、稳定消息 ID、渠道、非敏感的绑定地址与文本。宿主实现 `authorize` 和
 `send`。两个回调接收同一类 `ConversationRoute`，只包含主体、渠道和地址。`authorize` 是可跨
@@ -36,8 +31,12 @@ Profile ID。单个 Provider 的诊断状态留在对应的 Gateway 中。
 | `ExecutionUncertain` | 当前发送回执未落盘，错误携带发送 ID。可重投以读取持久状态 |
 
 同一 Agent、主体与渠道内，消息 ID 必须稳定且唯一。已有保留记录的重投先核对当前授权和原地址，
-再返回 `duplicate`，只读回执且不会重新建任务、调用模型或派发。`receive` 返回错误时，带有
+再核对正文。新记录按原始字节比较，同一 ID 改动正文（包括空白）返回 `AlreadyExists`，请为新消息生成独立 ID。旧版 `receive-reserved.v1` 不含正文校验值，只能核对授权与地址。重投通过后返回 `duplicate`，只读回执且不会重新建任务、调用模型或派发。`receive` 返回错误时，带有
 `operation_id` 的错误使用同一发送标识。重启后使用同一 Agent ID 和事件库。
+
+## 轮次归档
+
+`open` 使用专用协调器。单轮新任务交付给循环、Runtime 确认终态、输入账本完成结算且无待交付内容后，协调器释放该轮的路由名额。重启时同样跳过已归档的单输入任务。下一轮接纳时回收完成写回且没有剩余页或待审批项的记忆绑定。重投仍查原回执，历史与记忆仍按原作用域检索。账本、未结算工作和待审批项仍有资源上限。
 
 ## 入站轮次记忆
 
@@ -76,10 +75,7 @@ Profile ID。单个 Provider 的诊断状态留在对应的 Gateway 中。
 
 ## 承诺记录与到期外发
 
-`open` 使用配置中的路由和会话启动承诺服务。定制部署通过 `ManagedCommitmentBinding` 提供已授权的
-路由、已打开的会话、数据目录、恢复用 Checkpoint 和 Environment，以及独立于收件的模型 Gateway。Mira 在匹配绑定的轮次召回待履行承诺，并装配单次和周期承诺工具。工具调用先选择候选，
-Mira 在任务完成且渠道确认发送后，用持久的终答凭据核验引文再写入目标库。收件和到期调度共用一个独占目标库。
-升级时移除 `ManagedConversationConfig` 与 `ManagedCommitmentBinding` 的 `dispatch_due` 字段。关闭时先停止调度，再关闭承诺库。
+`open` 按主体启动承诺服务，Mira 每次启动为到期派发创建新的执行会话，保证中断恢复能区分两代执行。普通轮次按当前主体召回待履行承诺，并装配单次和周期承诺工具。工具调用先选择候选，Mira 在任务完成且渠道确认发送后，用持久的终答凭据核验引文再写入目标库。收件和到期调度共用一个独占目标库。关闭先停止全部调度，再关闭目标库。移除宿主传入的 `ManagedCommitmentBinding`。
 
 回复回执与承诺写入是两次持久操作。进程若在收到发送确认后、写入承诺前中断，重投可查发送回执。
 承诺写入恢复仍有待接入。
@@ -102,3 +98,109 @@ printf 'msg-1\t你好\n' | build/debug/mira_memory_chat PRIVATE_DATA_DIRECTORY -
 ```
 
 向同一数据目录和入口再次提交 `msg-1` 可查收件状态。对于已交付消息，CLI 不再写入 stdout。
+
+## 嵌入式收件（M40-04o1、M40-04o4）
+
+在同一串行入口中选择已授权历史，再调用 `resolve_turn`。回执查询传 `std::nullopt`，提交时传本次正文和规范化的请求选项。读取器借用历史中的原值，底层字符串在调用期间必须有效。查询到回执或完成接纳前保持历史选择和写入顺序稳定。
+
+```cpp
+using Conversation = mira::ManagedConversation;
+const auto result = Conversation::resolve_turn(message.id, retry, history.size(),
+    [&] (std::size_t i) {
+        const auto &item = history[i];
+        return Conversation::RetainedInput{item.id,
+            {item.text, item.authorization, item.generation, item.replaces}};
+    });
+if (!result) return reject(result.error());
+if (result.value()) return reply(history[*result.value()].receipt);
+if (!retry) return missing_receipt();
+// 只有新提交且历史中没有该 ID 时继续接纳。
+```
+
+无消息 ID 的旧记录不参与匹配。同 ID 改动任一请求字段返回 `AlreadyExists`。重复记录返回 `DataLoss`，读取异常返回 `Unavailable`，均须停止派发。去重范围限于当前授权历史保留的记录。
+
+需要即时回执与异步预览的宿主，在串行入口核对授权和原消息回执后，仅对新消息调用 `admit_turn`。三个回调须有界。`stage` 将许可交给可取消的 kairo worker，保存句柄和 future 后返回，不能同步等待许可。以下示例中 `owner` 在关停时取消任务并消费 future，`owner.stage` 在提交被拒时返回 `false`。
+
+```cpp
+using Conversation = mira::ManagedConversation;
+return Conversation::admit_turn(
+    [&] (Conversation::TurnPermit permit) {
+        return owner.stage([permit = std::move(permit), turn] (kairo::StopToken stop) {
+            if (permit(turn->context(stop))) turn->execute();
+        });
+    },
+    [&] { return store.save_input_and_receipt(message); }, // Conversation::TurnPersistence
+    [&] { channel.publish_pending_and_ack(message); });
+```
+
+`Accepted` 表示存储满足部署承诺，关闭持久化时只保证进程内有效。仅在确认未写入时返回 `NotWritten`。写入结果未知时返回 `Uncertain`。写入异常、结果未知或回执发布异常均返回 `ExecutionUncertain`，保留消息供对账。上述失败均不会放行。仅提交失败或确认未写入时允许回滚新记录。
+
+回执发布后才允许调用 `execute_turn`。接纳成功只表示已发布回执，客户端可能尚未收到，任务也可能取消。许可仅能领取一次，取消或过期后其副本同样失效。宿主负责结算取消、失败及成功的任务。重投查询原消息状态，禁止直接重新执行。
+
+每个输入对应一个根任务时，回执可直接保留根任务 ID。重投仍按已授权范围与消息 ID 查询，保留已有回执的标识。kairo 返回 `RequestedBeforeStart` 时，任务函数不会运行。宿主须在串行入口取消已接纳的根任务，结算仍保留的回执并消费 future。已回滚的接纳不能再结算。已启动的任务通过停止令牌协作退出。服务关闭时先停止接纳并通知所有驱动退出，等待结算后再关闭工作流学习存储与工具连接。
+
+启用持久化的渠道应在终态保存后才对外确认结果。保存时历史查询仍可读取在途记录。若工具已运行且结果保存失败或持久性未知，须保留原消息回执并告知用户核实实际影响。已接纳的消息不能因交付失败再次调度。此规则也适用于进程退出后的恢复。
+
+## 已接纳的嵌入任务（M40-04f）
+
+在宿主已经完成输入接纳、任务分配和渠道去重时，可在该任务的 kairo worker 上调用 `ManagedConversation::execute_turn`。执行不提交第二个会话任务，不开启新的持久服务。`receive` 仍是完整收发入口，两者共用单轮绑定校验与执行。任务、会话和 epoch 必须与 `OperationContext` 一致。事件会话可指向稳定的产品日志。每轮独立传入工具视图、观察供应、复用身份和历史转换。返回后由宿主核对平台回执并完成投递。
+
+```cpp
+// local 和 shared 至少提供一个已准入的目录。没有扩展时传入空的 BuiltinToolRegistry。
+auto view = mira::ManagedConversation::project_tools(local, shared, capabilities, grant);
+if (!view) return view.error();
+mira::ManagedTurnExecution turn{spec, config, events, runtime, journal, std::move(view).value()};
+turn.supply = observe;
+turn.settled_history = authorized_turns; // std::span<const mira::SettledConversationTurn>
+turn.memory = bound_memory; // const mira::MemoryAgentService *，已绑定当前任务并完成召回
+turn.social.emplace(directory, paired_memory_store, "local");
+turn.social_principal = verified_principal;
+turn.record_memory_use = save_authorized_user_receipt;
+turn.diagnostic_sink = record_private_diagnostic;
+return mira::ManagedConversation::execute_turn(gateway, std::move(turn), message, context);
+```
+
+投影拒绝覆盖受管工具名、目录冲突和缺失授权。部署者在 `grant` 内按已认证的会话检查披露与实参。不得从模型输入构造授权或复用上一轮捕获的桌面状态。
+共享执行会话可以服务多份产品历史。工具输出引用及其保留配额应绑定本轮已授权的历史。宿主从可信路由取得范围，模型提供的引用只在该范围内查找。
+
+
+`settled_history` 只借用本次调用有效的已授权产品历史。宿主按日志序号升序提供已经结算的用户消息和可选回复，失败轮次的回复为 `std::nullopt`。Mira 在裁剪前按完整问答检查敏感标记，用内置词法检索选择相关轮次。对过长的历史提问和回复，分别检查重叠的 UTF-8 片段。覆盖更多查询词的片段优先，平分时保留原有首尾摘要。每轮只索引一组问答，不重放原始工具结果。无命中时仅考虑紧邻的合法轮次。模型窗口和 `ModelGateway::context_admission()` 限定候选，Gateway 按实际请求做最终准入。片段的裁剪不会更改用户本次输入或产品原文。
+
+若选中的历史轮次失败或回复为空，Mira 会提示模型在重试前先核实外部动作的结果。提示计入上下文预算，不参与检索排序。新消息仍可能触发工具调用。原消息重投应由宿主返回既有回执。
+
+`SettledConversationTurn` 的 `recorded_at` 是产品记录时间，`settlement_event` 引用整轮 `ConversationSettled`。两者独立可缺省，分别用零时间和空 ID 表示。Mira 按上下文时间策略在问答开头标注一次近似时间，用日志会话和结算 ID 派生稳定的召回条目标识。同一次调用中非空结算 ID 必须唯一，否则在调用模型前返回错误。
+
+嵌入宿主可在 `MiraRuntime::initialize` 传入 `PrincipalContext`，从 `session_snapshot` 核对绑定。工具经验供应器需要显式绑定到获准的主体。`execute_turn` 不会从操作上下文推断用户。执行会话、产品历史和消息标识各有生命周期，都不能替代认证。
+
+`ManagedTurnExecution::tool_experience` 可按已授权的结算 ID 返回 `ConversationToolExperience`。每轮只查排名最高且带来源的一条已选问答。相同索引文本保留最新来源。供应器应在当前 worker 同步有界地核对原任务和历史，证据不足时返回 `std::nullopt`。Mira 仅在次数为正且剩余预算充足时附加执行次数与 Loop 状态。该状态不证明外部效果或交付。
+
+`memory` 借用到本轮返回，缺省为空。调用方在执行前绑定获准的主体与作用域，完成召回，在任务结束时按原有生命周期收回绑定。执行中仅读取快照，保留版本、撤权探针和 Gateway 上已配置的记忆使用回执接收器。分段阅读不附加记忆或问答。可选候选额度优先保留已召回记忆，再从已选历史末尾向前保留完整问答。
+
+传入记忆服务或非空历史时，Mira 在独占的 Gateway 上使用空闲的上下文供应槽，已有供应器时返回 `InvalidState` 并保留原绑定。选择只供当前任务的内置对话请求使用，退出即清空。持久 `receive` 使用 Mira 自己的记忆与会话索引，不需要宿主传入快照。召回的历史只供参考，不恢复旧任务或授权。
+
+`social` 与 `social_principal` 同时提供。Mira 按轮次创建工具视图，宿主注册表不会持有本轮的保留或召回回调。回答成功且选择保留时，必须能从 `events` 按 `event_session`、运行实例、任务和代次唯一核对当轮 `UserMessageInjected` 原文。历史只提供问答时不支持依据早轮代词保留关系。证据失败只报告诊断，不重发模型请求。
+
+提供 `social` 或 `record_memory_use` 时必须配置非阻塞、无异常的 `diagnostic_sink`，并保持 Gateway 的使用回执槽空闲。Gateway 最多缓存 `config.max_turns` 份回执，超额报告诊断。模型返回后在当前 worker 上按获准记录引用拆分回执，社交记录写回配对存储，其余交由 `record_memory_use` 核对保存。未提供这两项时可沿用已有 Gateway 接收器。诊断只供受信的本地处理，不能向公共日志复制标识符。
+
+本地独占档案可以在停止读写后调用 `binding.erase_local_profile(verified_principal)` 永久清除并禁用发言者和关系环境。仅适用于租户与宿主标识由该档案独占的情形。配对目录每次打开后先执行 `binding.recover_local_erasure(verified_principal)`。失败时阻止访问，返回 `true` 时不再绑定社交工具。此操作不清除产品日志或 User 偏好。
+
+### 嵌入宿主的工具提示与预算
+
+`execute_turn` 完成注册后同步调用 `ManagedTurnExecution::prepare_presentation`。例如，宿主可遍历 `view.tools` 估算已装配工具的开销，按模型窗口收紧 `view.max_output_tokens`，将剩余预算用于 `view.history`，并在 `view.goal` 中追加平台能力说明。视图仅在回调中有效。返回错误、提高输出上限或将其设为零都会拒绝启动模型。注册表按轮隔离，后续授权检查与按请求发现仍生效。提示只描述能力，具体调用必须以当次模型请求实际提供的工具为准。
+
+### 嵌入式跟进
+
+`open_follow_ups` 只启动到期调度，使用独立私有目录、稳定主体和渠道。调度路由的主体需要任务接纳权限（默认 `mira.interaction.input`）。这项权限限于该路由，不要求桌面或外部工具权限。每条路由创建一个独立模型实例。这个 owner 拒绝 `receive`，不打开普通会话、记忆库或社交目录。宿主先停止嵌入轮次，再关闭 owner，最后关闭共享 Executor。
+
+```cpp
+std::shared_ptr<const mira::PendingFollowUp> pending;
+turn.follow_up.emplace(*owner, route, pending);
+auto reply = mira::ManagedConversation::execute_turn(gateway, std::move(turn), text, op);
+// 仅当任务成功且产品历史已保存完整问答后，在 worker 上确认。
+if (pending && saved) {
+    auto outcome = owner->confirm_follow_up(*pending, persisted_turn, op.task);
+    // 失败需提示运营方核对，不能重新执行原轮次。
+}
+```
+
+`persisted_turn` 来自已交付的产品轮次，包含正序号、输入、原回答、落盘时间和 `settlement_event`。`ConversationLoopResult` 的两个事件 ID 仅供关联，`settlement_receipt` 仍要求持久写入。待确认对象只保留本轮选择、标识和摘要。确认时复核当前路由、任务、事件和问答，按落盘时间计算到期时间。重复确认返回同一结果。未确认对象随进程消失，产品保存与目标入库之间中断需要对账。已入库承诺由既有调度器恢复。

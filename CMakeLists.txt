@@ -204,10 +204,12 @@ add_library(mira_core
     src/model/subagent.cpp
     src/model/subagent_child.cpp
     src/model/subagent_tool_session.cpp
+    src/model/tool_discovery.cpp
     src/model/subagent_tools.cpp
     src/tool/tool_module.cpp
     src/tool/tool_module_registry.cpp
     src/tool/tool_module_exposure.cpp
+    src/tool/tool_catalog.cpp
     src/tool/tool_module_mcp.cpp
 )
 add_library(Mira::core ALIAS mira_core)
@@ -318,6 +320,7 @@ set_target_properties(mira_state_store PROPERTIES EXPORT_NAME state_store)
 add_library(mira_memory_host
     src/host/durable_memory_recovery_host.cpp
     src/host/managed_conversation.cpp
+    src/host/managed_turn_admission.cpp
     src/host/managed_conversation_open.cpp
     src/host/managed_conversation_commitments.cpp
     src/host/managed_conversation_follow_up.cpp
@@ -339,9 +342,9 @@ target_include_directories(mira_core
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
-target_link_libraries(mira_core PRIVATE kairo::kairo)
-target_include_directories(mira_core SYSTEM PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/kairo/include"
+target_link_libraries(mira_core PUBLIC kairo::kairo)
+target_include_directories(mira_core SYSTEM PUBLIC
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/third_party/kairo/include>"
 )
 target_compile_features(mira_core PUBLIC cxx_std_20)
 mira_enable_warnings(mira_core)
@@ -411,8 +414,18 @@ set_target_properties(mira_android_adapter PROPERTIES EXPORT_NAME android_adapte
 
 # Portable socket HTTP/SSE transport adapter (POSIX sockets + Winsock).
 add_library(mira_net_transport
+    adapters/net/mcp_client_session.cpp
+    adapters/net/mcp_http_session.cpp
     adapters/net/socket_transport.cpp
 )
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    include(CheckCXXSymbolExists)
+    check_cxx_symbol_exists(posix_spawn_file_actions_addclosefrom_np "spawn.h" MIRA_HAS_MCP_STDIO)
+    if(MIRA_HAS_MCP_STDIO)
+        target_sources(mira_net_transport PRIVATE adapters/net/mcp_stdio_session.cpp)
+        target_compile_definitions(mira_net_transport PUBLIC MIRA_HAS_MCP_STDIO=1)
+    endif()
+endif()
 add_library(Mira::net_transport ALIAS mira_net_transport)
 target_include_directories(mira_net_transport
     PUBLIC
@@ -465,6 +478,10 @@ if(MIRA_WITH_OPENSSL AND UNIX AND NOT ANDROID)
         add_library(mira_openssl_transport
             adapters/net/openssl_tls.cpp
         )
+        if(OPENSSL_VERSION VERSION_GREATER_EQUAL "1.1.1")
+            target_sources(mira_openssl_transport PRIVATE adapters/net/openssl_module_verifier.cpp)
+            target_compile_definitions(mira_openssl_transport PUBLIC MIRA_HAS_ED25519_VERIFIER=1)
+        endif()
         add_library(Mira::openssl_transport ALIAS mira_openssl_transport)
         target_include_directories(mira_openssl_transport
             PUBLIC
@@ -473,7 +490,7 @@ if(MIRA_WITH_OPENSSL AND UNIX AND NOT ANDROID)
         )
         target_link_libraries(mira_openssl_transport
             PUBLIC Mira::core
-            PRIVATE OpenSSL::SSL kairo::kairo
+            PRIVATE OpenSSL::SSL OpenSSL::Crypto kairo::kairo
         )
         target_include_directories(mira_openssl_transport SYSTEM PRIVATE
             "${CMAKE_CURRENT_SOURCE_DIR}/third_party/kairo/include"
@@ -535,6 +552,11 @@ if(MIRA_WITH_MBEDTLS)
         WINDOWS_EXPORT_ALL_SYMBOLS ON
     )
 endif()
+
+add_executable(mira_mcp_digest examples/mcp_digest.cpp)
+target_link_libraries(mira_mcp_digest PRIVATE Mira::net_transport)
+mira_enable_warnings(mira_mcp_digest)
+mira_enable_sanitizers(mira_mcp_digest)
 
 add_executable(mira_minimal_consumer examples/minimal_consumer.cpp)
 # The TR0 (DEC-040) reference closure lives in the workflow library: the

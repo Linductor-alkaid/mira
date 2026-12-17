@@ -21,6 +21,8 @@ foreach(HEADER IN ITEMS
         mira/memory_agent.hpp
         mira/extraction_model_provider.hpp
         mira/social_mention_inference.hpp
+        mira/tool_module_mcp.hpp
+        mira/tool_catalog.hpp
         mira/managed_conversation.hpp
         mira/goal_dispatch_poller.hpp
         mira/embedding_math.hpp
@@ -53,10 +55,9 @@ foreach(HEADER IN ITEMS
     file(WRITE "${SOURCE_FILE}" "#include <${HEADER}>\nint main() { return 0; }\n")
     add_executable("header_${TARGET_NAME}" "${SOURCE_FILE}")
     target_include_directories("header_${TARGET_NAME}" PRIVATE "${MIRA_INCLUDE_DIR}")
-    # The net transport headers reference Executor worker types in their
-    # public surface, so their minimal consumer needs the Executor headers
-    # exactly like an installed Mira::net_transport consumer does.
-    if(HEADER MATCHES "adapters/net/" AND KAIRO_INCLUDE_DIR)
+    # Mirror the public worker and cancellation types in the network and MCP APIs.
+    # Keep other headers independently compilable without the kairo include path.
+    if(HEADER MATCHES "^mira/(adapters/net/|tool_module_mcp[.]hpp$|tool_catalog[.]hpp$|managed_conversation[.]hpp$)")
         target_include_directories("header_${TARGET_NAME}" SYSTEM PRIVATE
             "${KAIRO_INCLUDE_DIR}")
     endif()

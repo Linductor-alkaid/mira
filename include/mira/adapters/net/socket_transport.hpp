@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <deque>
 #include <future>
+#include <kairo/stop_token.hpp>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -55,6 +56,22 @@ class SocketHttpTransport final : public IHttpTransport {
                                      const OperationContext &context,
                                      const HttpChunkCallback &on_chunk,
                                      TransportTrace &trace) override;
+
+    // Final hop only. The callback runs on the I/O worker before any body bytes.
+    using HeaderCallback = std::function<void(const HttpResponseInfo &)>;
+    Result<HttpResponseInfo>
+    execute_stream(const HttpRequest &request, const TransportLimits &limits,
+                   const OperationContext &context, const HeaderCallback &on_headers,
+                   const HttpChunkCallback &on_chunk, TransportTrace &trace);
+
+    // Long-lived GET. Reserve at least one worker for ordinary exchanges.
+    // After HTTP 200, idle-read and byte limits remain active until stopped.
+    // on_end runs once before settlement, including shutdown before dispatch.
+    using EndCallback = std::function<void(const Result<HttpResponseInfo> &)>;
+    using Subscription = std::future<Result<HttpResponseInfo>>;
+    [[nodiscard]] Result<Subscription> subscribe(HttpRequest request, TransportLimits limits,
+                                                 kairo::StopToken stop, HeaderCallback on_headers,
+                                                 HttpChunkCallback on_chunk, EndCallback on_end);
 
     // Internal exchange state shared between the transport implementation
     // units. UrlParts is the validated endpoint of one hop; Exchange owns
@@ -104,6 +121,8 @@ class SocketHttpTransport final : public IHttpTransport {
         TransportLimits limits;
         std::function<bool()> cancelled;
         std::optional<std::chrono::steady_clock::time_point> deadline;
+        EndCallback on_end;
+        HeaderCallback on_headers;
         HttpChunkCallback on_chunk;
         std::promise<Result<HttpResponseInfo>> settlement;
         std::uint32_t redirects_followed = 0;
@@ -114,6 +133,8 @@ class SocketHttpTransport final : public IHttpTransport {
     };
     class Worker;
 
+    Result<void> enqueue(const std::shared_ptr<Job> &job);
+    void settle(Job &job, Result<HttpResponseInfo> result);
     void run_job(Job &job);
     [[nodiscard]] Result<HttpResponseInfo> perform_exchange(Job &job, TransportTrace &trace);
     [[nodiscard]] Result<HttpResponseInfo>
@@ -133,6 +154,7 @@ class SocketHttpTransport final : public IHttpTransport {
     std::deque<std::shared_ptr<Job>> queue_;
     bool stopping_ = false;
     std::size_t active_workers_ = 0;
+    std::size_t subscriptions_ = 0;
     std::vector<kairo::WorkerHandle> handles_;
     bool started_ = false;
 };

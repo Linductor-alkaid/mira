@@ -9,7 +9,7 @@
 namespace mira {
 namespace {
 Error invalid() {
-    return make_model_error(ModelDomainCode::ProtocolViolation,
+    return make_model_error(ModelDomainCode::StreamLifecycleViolation,
                             "invalid Messages SSE lifecycle or budget");
 }
 const std::string *string(const JsonValue &object, const char *key) {

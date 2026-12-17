@@ -2,8 +2,8 @@
 
 > 状态：Accepted（方向冻结；MCP 准入阶段由
 > [M7](../plans/m7-tools-evaluation-platform-v1.md) 承载并于 2026-09-20 交付关闭
-> （专项设计 [MCP 准入设计](../design/mcp_tool_admission_design.md)）；其余范围
-> 实现未开始）
+> （专项设计 [MCP 准入设计](../design/mcp_tool_admission_design.md)）。
+> [DEC-293](DEC-293-unified-tool-access.md) 及 [M40](../plans/m40-unified-tool-access.md) 补充实际客户端与宿主接入）
 > 日期：2026-09-15
 > 决策人：Mira Maintainers
 > 需求来源：[Issue #56](https://github.com/Linductor-alkaid/mira/issues/56)

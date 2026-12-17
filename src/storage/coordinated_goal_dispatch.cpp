@@ -500,7 +500,8 @@ Result<std::unique_ptr<GoalDispatchPoller>> start_coordinated_goal_dispatch(
     GoalDispatchPollerOptions options{.interval = limits.interval,
                                       .scan_timeout = limits.scan_timeout,
                                       .page_size = limits.page_size,
-                                      .completion_events = scan_one_shot ? events : nullptr};
+                                      .completion_events = scan_one_shot ? events : nullptr,
+                                      .one_shot_kind = limits.one_shot_kind};
     if (scan_one_shot && limits.find_completion_source) {
         options.publish_completion =
             [host, store, events, find = std::move(limits.find_completion_source),

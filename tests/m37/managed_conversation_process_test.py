@@ -23,6 +23,21 @@ def main(binary):
         requests.append(json.loads(body))
         reading = not requests[-1].get("tools")
         clipped = reading and b"CLIP_READING" in body
+        messages = requests[-1]["messages"]
+        latest = next((item for item in reversed(messages) if item["role"] == "user" and
+                       item["content"].startswith("Request: Answer the user message.\n")), None)
+        message = {"role": "assistant", "content": "reading notes" if reading else "fixture answer"}
+        finish = "length" if clipped else "stop"
+        if (latest and "follow up later" in latest["content"] and
+                not any(item["role"] == "tool" for item in messages)):
+            arguments = dict(choice="accept", quote="fixture answer", after_seconds=3600, interval_seconds=0)
+            if any("pending goals=1, active recurring plans=0" in (m.get("content") or "") for m in messages):
+                arguments.update(choice="counter", after_seconds=0)
+            message = {"role": "assistant", "content": None, "tool_calls": [{
+                "id": "call-1", "type": "function",
+                "function": {"name": "decide_follow_up", "arguments": json.dumps(arguments)},
+            }]}
+            finish = "tool_calls"
         response = json.dumps(
             {
                 "id": "fixture-reply",
@@ -31,8 +46,8 @@ def main(binary):
                 "choices": [
                     {
                         "index": 0,
-                        "message": {"role": "assistant", "content": "reading notes" if reading else "fixture answer"},
-                        "finish_reason": "length" if clipped else "stop",
+                        "message": message,
+                        "finish_reason": finish,
                     }
                 ],
                 "usage": {"prompt_tokens": 9, "completion_tokens": 2, "total_tokens": 11},
@@ -64,7 +79,7 @@ def main(binary):
                     check=False,
                 )
                 diagnostics = [line for line in output.stderr.splitlines()
-                               if not line.startswith(("commitment-dispatch ready session=", "conversation-index ",
+                               if not line.startswith(("commitment-dispatch ready", "conversation-index ",
                                                        "social-message ", "memory-record ",
                                                        "memory-use ", "memory-value "))
                                and not line.startswith("commitment-dispatch submitted=0 started=0 fulfilled=0 failures=0 continued=0 completed-occurrences=0")]
@@ -127,8 +142,41 @@ def main(binary):
             replay = chat(legacy, "legacy message", 32000, framed=True)
             assert replay.returncode == 0 and not replay.stdout and len(requests) == count, replay.stderr
 
+            # Delivery is durable even if the separate decision transaction rolls back.
+            for fail in (True, False):
+                directory = state / ("rollback" if fail else "committed")
+                assert chat(directory, "hello", 32000).returncode == 0
+                if fail:
+                    with closing(sqlite3.connect(directory / "goals.db")) as db:
+                        db.execute("""CREATE TRIGGER reject_decision BEFORE INSERT ON delegation_decisions
+                                      BEGIN SELECT RAISE(ABORT, 'fixture'); END""")
+                first = chat(directory, "follow up later", 32000, framed=True)
+                assert first.returncode == 0 and first.stdout == "fixture answer\n", first.stderr
+                assert ("commitment-record rejected" if fail else "commitment-record goal=") in first.stderr, first.stderr
+                with closing(sqlite3.connect(directory / "goals.db")) as db:
+                    if fail:
+                        db.execute("DROP TRIGGER reject_decision")
+                count = len(requests)
+                replay = chat(directory, "follow up later", 32000, framed=True)
+                assert replay.returncode == 0 and not replay.stdout and len(requests) == count, replay.stderr
+                markers = [line for line in first.stderr.splitlines() if line.startswith("reconcile ")]
+                assert len(markers) == int(fail), first.stderr
+                assert markers == [line for line in replay.stderr.splitlines() if line.startswith("reconcile ")], replay.stderr
+                with closing(sqlite3.connect(directory / "goals.db")) as db:
+                    assert db.execute("SELECT count(*) FROM goals").fetchone() == (int(not fail),)
+                    assert db.execute("SELECT count(*) FROM delegation_decisions").fetchone() == (int(not fail),)
+
+            # The same request with a new input ID now sees the first obligation.
+            # This controlled model counters only when it sees the workload summary.
+            busy = chat(state / "committed", "follow up later", 32000)
+            assert busy.returncode == 0 and "commitment-record counter" in busy.stderr, busy.stderr
+            with closing(sqlite3.connect(state / "committed" / "goals.db")) as db:
+                assert db.execute("SELECT choice, pending FROM delegation_decisions ORDER BY revision").fetchall() == [
+                    (0, 0), (2, 1)]
+                assert db.execute("SELECT count(*) FROM goals").fetchone() == (1,)
+
             expected_tools = requests[0]["tools"]
-            assert len(expected_tools) == 8
+            assert len(expected_tools) == 7
             for size in (4096, 4097, 65537, 134000):
                 directory = state / str(size)
                 message = "a" * (size - 6) + "末尾"

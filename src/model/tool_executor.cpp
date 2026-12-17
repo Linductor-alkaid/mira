@@ -74,37 +74,45 @@ Result<void> BuiltinToolRegistry::register_tool(BuiltinToolSpec spec, BuiltinToo
                               gate.error().safe_message);
     }
 
+    const auto digest = canonical_json_digest(spec_to_json(spec));
+    return insert({spec.tool_id, spec.version, std::move(spec.wire_name),
+                   std::move(spec.description), std::move(spec.parameters_schema), digest,
+                   spec.has_side_effects},
+                  std::move(handler));
+}
+
+Result<void> BuiltinToolRegistry::insert(ExposedToolSpec spec, Handler handler,
+                                         std::function<bool()> visible) {
     const std::lock_guard lock(mutex_);
     for (const auto &entry : tools_) {
-        if (entry.spec.wire_name == spec.wire_name) {
+        if (entry->spec.wire_name == spec.wire_name) {
             return tool_error(ErrorCode::AlreadyExists,
                               "wire_name already registered: " + spec.wire_name);
         }
-        if (entry.spec.tool_id == spec.tool_id) {
+        if (entry->spec.tool_id == spec.tool_id) {
             return tool_error(ErrorCode::AlreadyExists, "tool id already registered");
         }
     }
     auto position = std::lower_bound(
         tools_.begin(), tools_.end(), spec.wire_name,
-        [](const Entry &entry, const std::string &name) { return entry.spec.wire_name < name; });
-    tools_.insert(position, Entry{std::move(spec), std::move(handler)});
+        [](const auto &entry, const std::string &name) { return entry->spec.wire_name < name; });
+    tools_.insert(position, std::make_shared<const Entry>(
+                                Entry{std::move(spec), std::move(handler), std::move(visible)}));
     return Result<void>{};
 }
 
 std::vector<ExposedToolSpec> BuiltinToolRegistry::exposed_tools() const {
-    const std::lock_guard lock(mutex_);
+    // Probes may call back into the host. Never invoke one under the registry lock.
+    decltype(tools_) snapshot;
+    {
+        const std::lock_guard lock(mutex_);
+        snapshot = tools_;
+    }
     std::vector<ExposedToolSpec> exposed;
-    exposed.reserve(tools_.size());
-    for (const auto &entry : tools_) {
-        ExposedToolSpec tool;
-        tool.tool_id = entry.spec.tool_id;
-        tool.version = entry.spec.version;
-        tool.wire_name = entry.spec.wire_name;
-        tool.description = entry.spec.description;
-        tool.parameters_schema = entry.spec.parameters_schema;
-        tool.has_side_effects = entry.spec.has_side_effects;
-        tool.spec_digest = canonical_json_digest(spec_to_json(entry.spec));
-        exposed.push_back(std::move(tool));
+    exposed.reserve(snapshot.size());
+    for (const auto &entry : snapshot) {
+        if (!entry->visible || entry->visible())
+            exposed.push_back(entry->spec);
     }
     return exposed;
 }
@@ -133,13 +141,13 @@ BuiltinToolRegistry::execute_loop_proposal(const ToolProposal &proposal,
 Result<ToolExecutionRecord> BuiltinToolRegistry::execute_impl(const ToolProposal &proposal,
                                                               const OperationContext &context,
                                                               bool retain_dispatch) {
-    BuiltinToolSpec spec;
-    BuiltinToolHandler handler;
+    ExposedToolSpec spec;
+    Handler handler;
     {
         const std::lock_guard lock(mutex_);
         const auto found =
-            std::find_if(tools_.begin(), tools_.end(), [&proposal](const Entry &entry) {
-                return entry.spec.tool_id == proposal.tool_id;
+            std::find_if(tools_.begin(), tools_.end(), [&proposal](const auto &entry) {
+                return entry->spec.tool_id == proposal.tool_id;
             });
         if (found == tools_.end()) {
             return tool_error(ErrorCode::NotFound, "tool was not registered");
@@ -147,9 +155,9 @@ Result<ToolExecutionRecord> BuiltinToolRegistry::execute_impl(const ToolProposal
         // Identity must still match the snapshot the producing request exposed;
         // a registry mutated mid-run fails closed instead of executing a tool
         // the model never saw in this shape.
-        if (found->spec.wire_name != proposal.wire_name ||
-            found->spec.version != proposal.tool_version ||
-            found->spec.has_side_effects != proposal.has_side_effects) {
+        if ((*found)->spec.wire_name != proposal.wire_name ||
+            (*found)->spec.version != proposal.tool_version ||
+            (*found)->spec.has_side_effects != proposal.has_side_effects) {
             return tool_error(ErrorCode::InvalidState,
                               "tool identity no longer matches the exposed snapshot");
         }
@@ -157,8 +165,8 @@ Result<ToolExecutionRecord> BuiltinToolRegistry::execute_impl(const ToolProposal
             return tool_error(ErrorCode::AlreadyExists,
                               "operation was already dispatched; at most once per operation");
         }
-        spec = found->spec;
-        handler = found->handler;
+        spec = (*found)->spec;
+        handler = (*found)->handler;
     }
 
     const auto violations =
@@ -172,7 +180,9 @@ Result<ToolExecutionRecord> BuiltinToolRegistry::execute_impl(const ToolProposal
 
     Result<JsonValue> outcome(Error{});
     try {
-        outcome = handler(proposal.arguments, context);
+        if (const auto *dispatch = std::get_if<ProposalHandler>(&handler))
+            return (*dispatch)(proposal, context);
+        outcome = std::get<BuiltinToolHandler>(handler)(proposal.arguments, context);
     } catch (...) {
         return failed_record(proposal, "tool handler raised an exception");
     }

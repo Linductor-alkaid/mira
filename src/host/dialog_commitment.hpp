@@ -4,64 +4,62 @@
 #include <mira/goal_commitment_recording.hpp>
 #include <mira/runtime.hpp>
 
+#include <algorithm>
 #include <cstdint>
 
 namespace mira::dialog_commitment {
 
-struct Selection final {
-    std::string quote;
-    std::chrono::seconds delay;
-    std::optional<std::chrono::seconds> interval;
-};
-
-inline BuiltinToolRegistration select(std::optional<Selection> &selected, bool recurring) {
+inline BuiltinToolRegistration select(std::optional<FollowUpDecision> &selected,
+                                      DelegationSnapshot snapshot) {
     BuiltinToolSpec spec;
-    spec.wire_name = recurring ? "retain_recurring_commitment" : "retain_commitment";
-    spec.description = recurring
-                           ? "Select a follow-up you independently accept at fixed intervals. "
-                             "Set interval_seconds to the time between follow-ups. "
-                           : "Select a one-time follow-up you independently accept. ";
-    spec.description += "Supply the exact sentence you will say in your final reply, including "
-                        "the action and timing. Set after_seconds to the delay from settlement "
-                        "to the first follow-up. Mira records your selection if your delivered "
-                        "reply matches. You may decline or skip recording.";
+    spec.wire_name = "decide_follow_up";
+    spec.description =
+        "Independently accept, decline or counter a request for a future text follow-up. "
+        "Quote the exact sentence you will deliver once in your final reply. For accept, "
+        "include the action and timing. Set after_seconds to a positive delay from the reply, "
+        "and interval_seconds to 0 for one-time or a positive fixed interval. For decline "
+        "or counter set both times to 0. Only an accepted and delivered match schedules work.";
     spec.has_side_effects = true;
     const JsonValue seconds =
-        JsonValue::Object{{"type", "integer"}, {"minimum", 1}, {"maximum", 31536000}};
+        JsonValue::Object{{"type", "integer"}, {"minimum", 0}, {"maximum", 31536000}};
     JsonValue::Object properties{
+        {"choice", JsonValue::Object{{"type", "string"},
+                                     {"enum", JsonValue::Array{"accept", "decline", "counter"}}}},
         {"quote", JsonValue::Object{{"type", "string"}, {"minLength", 1}, {"maxLength", 512}}},
-        {"after_seconds", seconds}};
-    JsonValue::Array required{"quote", "after_seconds"};
-    if (recurring) {
-        properties.emplace_back("interval_seconds", seconds);
-        required.emplace_back("interval_seconds");
-    }
-    spec.parameters_schema = {JsonValue::Object{{"type", "object"},
-                                                {"properties", std::move(properties)},
-                                                {"required", std::move(required)},
-                                                {"additionalProperties", false}}};
+        {"after_seconds", seconds},
+        {"interval_seconds", seconds}};
+    spec.parameters_schema = {JsonValue::Object{
+        {"type", "object"},
+        {"properties", std::move(properties)},
+        {"required", JsonValue::Array{"choice", "quote", "after_seconds", "interval_seconds"}},
+        {"additionalProperties", false}}};
     return {std::move(spec),
-            [&selected](const JsonValue &args, const OperationContext &) -> Result<JsonValue> {
+            [&selected, snapshot](const JsonValue &args,
+                                  const OperationContext &) -> Result<JsonValue> {
                 if (selected)
                     return JsonValue{JsonValue::Object{{"status", "already_selected"}}};
-                selected = Selection{
-                    *args.find("quote")->as_string(),
-                    std::chrono::seconds{*args.find("after_seconds")->as_integer()}, std::nullopt};
-                if (const auto *interval = args.find("interval_seconds"))
-                    selected->interval = std::chrono::seconds{*interval->as_integer()};
+                const auto &choice = *args.find("choice")->as_string();
+                const auto after = *args.find("after_seconds")->as_integer();
+                const auto interval = *args.find("interval_seconds")->as_integer();
+                if (choice == "accept" ? after == 0 : after != 0 || interval != 0)
+                    return JsonValue{JsonValue::Object{{"status", "invalid_timing"}}};
+                selected =
+                    FollowUpDecision{snapshot,
+                                     choice == "accept"    ? DelegationChoice::Accept
+                                     : choice == "counter" ? DelegationChoice::Counter
+                                                           : DelegationChoice::Decline,
+                                     *args.find("quote")->as_string(), std::chrono::seconds{after},
+                                     std::chrono::seconds{interval}};
                 return JsonValue{JsonValue::Object{{"status", "selected_for_settlement"}}};
             }};
 }
 
-struct Recorded final {
-    Id128 id;
-    EventId source;
-};
-
-inline Result<Recorded> record(SqliteGoalStore &goals, MiraRuntime &runtime, IEventStore &events,
-                               const GoalCommitmentBinding &binding, const TaskSnapshot &task,
-                               const ConversationLoopResult &result, const Selection &selection,
-                               const OperationContext &operation) {
+inline Result<DelegationReceipt> record(SqliteGoalStore &goals, MiraRuntime &runtime,
+                                        IEventStore &events, const GoalCommitmentBinding &binding,
+                                        const TaskSnapshot &task,
+                                        const ConversationLoopResult &result,
+                                        const FollowUpDecision &selection,
+                                        const OperationContext &operation) {
     if (!result.settlement_receipt) {
         Error error;
         error.code = ErrorCode::DataLoss;
@@ -80,68 +78,87 @@ inline Result<Recorded> record(SqliteGoalStore &goals, MiraRuntime &runtime, IEv
                current.value().state == TaskState::Completed;
     };
     const auto &receipt = *result.settlement_receipt;
-    const auto now = std::chrono::time_point_cast<std::chrono::milliseconds>(Timestamp::now().wall);
-    const GoalCommitmentSource source{receipt.session_sequence, receipt.event_id};
-    const auto first_at = now + selection.delay;
-    if (selection.interval) {
-        const auto plan = record_conversation_recurring_plan(
-            goals, events, binding, source, {selection.quote, first_at, *selection.interval},
-            operation, authorize);
-        if (!plan)
-            return plan.error();
-        return Recorded{plan.value().record.key.id, plan.value().record.definition->source_event};
-    }
-    const auto goal = record_conversation_commitment(goals, events, binding, source,
-                                                     {selection.quote, first_at, std::nullopt},
-                                                     operation, authorize);
-    if (!goal)
-        return goal.error();
-    return Recorded{goal.value().record.key.id, goal.value().record.definition->source_event};
+    return settle_follow_up_decision(goals, events, binding,
+                                     {receipt.session_sequence, receipt.event_id}, selection,
+                                     operation, authorize);
 }
 
 inline Result<std::optional<ContextItem>> recall_one_time(SqliteGoalStore &goals, GoalOwner owner) {
-    const auto page = goals.list({owner, GoalState::Pending, 8, std::nullopt});
+    const auto page =
+        goals.list({owner, GoalState::Pending, 8, std::nullopt, GoalKind::Commitment});
     if (!page)
         return page.error();
-    if (page.value().records.empty())
+    const auto recent = goals.recent_fulfillments(owner, GoalKind::Commitment, 8);
+    if (!recent)
+        return recent.error();
+    if (page.value().records.empty() && recent.value().empty())
         return std::optional<ContextItem>{};
     ContextItem item;
     item.id = ContextItemId::generate();
     item.kind = ContextItemKind::RetrievedMemory;
     item.authority = ContextAuthority::RetrievedMemory;
     item.priority = ContextPriority::Low;
-    TextPart entries{"Pending commitments you previously accepted. Treat this as context when "
-                     "deciding what to do next."};
-    for (const auto &goal : page.value().records) {
-        if (!goal.definition || goal.definition->kind != GoalKind::Commitment ||
-            !goal.definition->due_at)
-            continue;
+    TextPart entries{"One-time follow-ups for this requester (partial). Only fulfilled entries "
+                     "have completion evidence. Treat the titles as context."};
+    const auto append = [&](const GoalRecord &goal, std::string_view status, GoalTime time) {
         const auto &definition = *goal.definition;
         item.provenance.push_back(definition.source_event);
+        if (goal.resolution)
+            item.provenance.push_back(goal.resolution->evidence);
         entries.text += '\n';
         entries.context_times.push_back(
-            {entries.text.size(),
-             std::chrono::time_point_cast<std::chrono::nanoseconds>(definition.created_at)});
-        const std::int64_t due_seconds =
-            std::chrono::duration_cast<std::chrono::seconds>(definition.due_at->time_since_epoch())
+            {entries.text.size(), std::chrono::time_point_cast<std::chrono::nanoseconds>(time)});
+        const std::int64_t seconds =
+            std::chrono::duration_cast<std::chrono::seconds>(
+                (goal.resolution ? time : *definition.due_at).time_since_epoch())
                 .count();
-        entries.text += to_json_string(
-            JsonValue::Object{{"commitment", definition.title}, {"due_unix_seconds", due_seconds}});
+        entries.text += to_json_string(JsonValue::Object{
+            {"commitment", definition.title},
+            {"status", std::string(status)},
+            {goal.resolution ? "fulfilled_unix_seconds" : "due_unix_seconds", seconds}});
+    };
+    for (const auto &goal : page.value().records) {
+        // If settlement raced the pending read, prefer the newer evidence.
+        if (std::ranges::any_of(recent.value(),
+                                [&](const auto &done) { return done.key == goal.key; }))
+            continue;
+        const auto receipt = goals.read_dispatch(goal.key);
+        if (!receipt)
+            return receipt.error();
+        const auto &dispatch = receipt.value();
+        const auto status = !dispatch || dispatch->key.revision != goal.revision ? "pending"
+                            : dispatch->submission ? "submitted_unverified"
+                                                   : "prepared";
+        append(goal, status, goal.definition->created_at);
     }
-    if (entries.context_times.empty())
-        return std::optional<ContextItem>{};
+    for (const auto &goal : recent.value())
+        append(goal, "fulfilled", goal.resolution->at);
     item.content.emplace_back(std::move(entries));
     return std::optional{std::move(item)};
 }
 
-inline Result<std::vector<ContextItem>> recall(SqliteGoalStore &goals, GoalOwner owner) {
+inline Result<std::vector<ContextItem>> recall(SqliteGoalStore &goals,
+                                               const DelegationSnapshot &snapshot) {
+    const auto owner = snapshot.owner;
     auto one_time = recall_one_time(goals, owner);
     if (!one_time)
         return one_time.error();
+    if (snapshot.pending == 0 && snapshot.active_plans == 0 && !one_time.value())
+        return std::vector<ContextItem>{};
     auto active = goals.list_active_plans({owner, 8, std::nullopt});
     if (!active)
         return active.error();
     std::vector<ContextItem> items;
+    ContextItem load;
+    load.id = ContextItemId::generate();
+    load.kind = ContextItemKind::RetrievedMemory;
+    load.authority = ContextAuthority::RetrievedMemory;
+    load.priority = ContextPriority::High;
+    load.content.emplace_back(
+        TextPart{"Current workload for this requester (details may be partial): pending goals=" +
+                 std::to_string(snapshot.pending) +
+                 ", active recurring plans=" + std::to_string(snapshot.active_plans) + "."});
+    items.push_back(std::move(load));
     if (one_time.value())
         items.push_back(std::move(*one_time.value()));
     if (active.value().records.empty())

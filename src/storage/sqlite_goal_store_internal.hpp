@@ -39,6 +39,16 @@ inline constexpr const char *kOccurrenceRecoverySchema =
     " (tenant,owner,plan_id,revision,scheduled_at)"
     " WHERE dispatched_at IS NOT NULL AND recovery_closed=0;";
 
+inline constexpr const char *kDelegationSchema =
+    "CREATE TABLE delegation_decisions(agent TEXT NOT NULL,revision INTEGER NOT NULL "
+    "CHECK(revision>0),"
+    " tenant TEXT NOT NULL,owner TEXT NOT NULL,operation TEXT NOT NULL,answer TEXT NOT NULL,"
+    " settlement TEXT NOT NULL,choice INTEGER NOT NULL CHECK(choice BETWEEN 0 AND 2),"
+    " pending INTEGER NOT NULL,active_plans INTEGER NOT NULL,terms_digest TEXT NOT NULL,"
+    " obligation TEXT,PRIMARY KEY(agent,revision),UNIQUE(tenant,owner,answer),"
+    " UNIQUE(agent,operation),CHECK((choice=0)=(obligation IS NOT NULL)));"
+    "CREATE INDEX delegation_owner ON delegation_decisions(tenant,owner,agent);";
+
 inline constexpr const char *kCommitmentReceiptSchema =
     "CREATE TABLE goal_commitment_receipts(tenant TEXT NOT NULL,owner TEXT NOT NULL,"
     " answer TEXT NOT NULL,goals INTEGER NOT NULL CHECK(goals BETWEEN 0 AND 8),"

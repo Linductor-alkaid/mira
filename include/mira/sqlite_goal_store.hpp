@@ -103,6 +103,7 @@ struct GoalDueQuery final {
     GoalTime cutoff;
     std::size_t limit = 32;
     std::optional<GoalDueCursor> after;
+    std::optional<GoalKind> kind = {};
 };
 
 struct GoalDuePage final {
@@ -166,6 +167,7 @@ struct GoalPendingFulfillmentQuery final {
     GoalOwner owner;
     std::size_t limit = 32;
     std::optional<Id128> after = {};
+    std::optional<GoalKind> kind = {};
 };
 
 struct GoalPendingFulfillmentPage final {
@@ -191,6 +193,7 @@ struct GoalListQuery final {
     std::optional<GoalState> state;
     std::size_t limit = 32;
     std::optional<Id128> after;
+    std::optional<GoalKind> kind = {};
 };
 
 struct GoalListPage final {
@@ -343,7 +346,9 @@ enum class GoalStoreOperation : std::uint8_t {
     ReadOccurrenceRecovery,
     UpdateOccurrenceRecovery,
     ReadOccurrenceHistory,
-    RecordOccurrenceContinuation
+    RecordOccurrenceContinuation,
+    ReadDelegationState,
+    SettleDelegation
 };
 
 struct GoalStoreAccess final {
@@ -431,6 +436,9 @@ class SqliteGoalStore final {
     [[nodiscard]] Result<std::optional<GoalRecord>>
     reconcile_dispatch_completion(const GoalDispatchKey &, IEventStore &, const OperationContext &);
     [[nodiscard]] Result<GoalListPage> list(const GoalListQuery &query) const;
+    // Owner-scoped, newest resolution first. Does not include unverified submissions.
+    [[nodiscard]] Result<std::vector<GoalRecord>> recent_fulfillments(GoalOwner, GoalKind,
+                                                                      std::size_t limit) const;
     [[nodiscard]] Result<void> erase(const GoalKey &key);
     [[nodiscard]] Result<GoalRecord> correct(const GoalKey &key, std::uint64_t expected_revision,
                                              GoalDefinition definition);

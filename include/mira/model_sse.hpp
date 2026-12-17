@@ -34,6 +34,7 @@ struct SseFramingLimits final {
     std::size_t max_event_data_bytes = 1024 * 1024;
     std::size_t max_events = 20'000;
     std::size_t max_total_bytes = 32ULL * 1024ULL * 1024ULL;
+    bool emit_cursor_events = false; // Empty MCP priming events carry a resume ID.
 };
 
 // Incremental framer over arbitrary network chunks. Any fragmentation of

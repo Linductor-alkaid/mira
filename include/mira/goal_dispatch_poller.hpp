@@ -68,6 +68,8 @@ struct GoalDispatchPollerOptions final {
     // Takes precedence over start_task for recurring work.
     RecurringGoalDispatchTaskStarter start_occurrence = {};
     GoalOccurrenceCompletionReconciler reconcile_occurrence_completion = {};
+    // Applied before pagination to both due and already submitted one-shot goals.
+    std::optional<GoalKind> one_shot_kind = {};
 };
 
 struct GoalDispatchPollerStatus final {
@@ -148,6 +150,8 @@ struct CoordinatedGoalDispatchOptions final {
     GoalOccurrenceCompletionVerifier verify_occurrence_completion_source = {};
     // Scan only existing recurring bindings, with the configured recovery callbacks.
     bool recover_recurring_only = false;
+    // Applied before pagination to both due and already submitted one-shot goals.
+    std::optional<GoalKind> one_shot_kind = {};
 };
 
 [[nodiscard]] Result<std::unique_ptr<GoalDispatchPoller>>

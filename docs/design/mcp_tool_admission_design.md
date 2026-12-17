@@ -4,12 +4,12 @@
 > [DEC-039](../decisions/DEC-039-mcp-tool-module-admission.md)；实现载体为
 > [M7](../plans/m7-tools-evaluation-platform-v1.md) 的 MCP 准入阶段；本文代码片段均为
 > 契约草案，签名以实现为准）  
-> 版本：1.0  
-> 更新日期：2026-09-20  
+> 版本：1.1
+> 更新日期：2026-12-16
 > 负责人：Mira Maintainers  
 > 适用范围：MCP Server tool 经统一 descriptor 进入 Tool 模组体系的 Core 侧契约
-> （转换、准入、会话生命周期映射、执行适配）；不覆盖 MCP client 传输实现与
-> server 生命周期管理（宿主/Adapter 职责）  
+> （转换、准入、会话生命周期映射、执行适配）。第 15 至 17 节补充
+> [M40](../plans/m40-unified-tool-access.md) 的会话装配及 Adapter 传输边界。
 > 上位设计：[工具模组设计](tool_module_design.md)、
 > [Agent Harness 与 Workflow 架构设计](agent_harness_and_workflow_architecture.md)  
 > 决策依据：[DEC-039](../decisions/DEC-039-mcp-tool-module-admission.md)、
@@ -415,3 +415,24 @@ deadline 超时）→ failed `ToolExecutionRecord`；取消 → `Cancelled` 错�
 - [工具模组设计](tool_module_design.md)（§5/§6/§7/§8/§9/§10 为上位语义）
 - [M7 计划](../plans/m7-tools-evaluation-platform-v1.md)（MCP 阶段工作项与门禁）
 - [威胁模型与确认协议](../security/threat_model_and_confirmation.md)
+
+## 15. 受管目录接入
+
+依据 [DEC-293](../decisions/DEC-293-unified-tool-access.md)，M40-06a 接收宿主已建立的一代连接。
+`McpModuleAdmission` 校验清单并经 Registry 信任策略准入。一个目录内每个远端模块首次通过环境协商时创建一个
+`McpToolDispatcher`，按该模块完整投影固定身份，所有视图共享其并发和待回收额度。调度器接收原提案并保留系统错误。
+独立调度器自行记录操作 ID。目录调用由任务注册表或严格前进的会话循环保证去重，连接上无需跨任务保留操作 ID。
+
+连接所有者持有 `kairo::StopSource`，将 `kairo::StopToken` 交给目录与传输。`Mira::core` 公开传递已有的 kairo 依赖，Android NDK r26 使用其可移植实现。
+
+宿主在断线、清单变化和关闭时请求停止该代连接。目录检查可见性、实参权限和回传权限，调度器在提交前检查取消，
+worker 在进入传输前检查停止和期限。传输持续检查 probe，实际发送仍由适配器把关。撤权可能与已发送的操作并发，
+调用方不能据此推断外部操作未发生。新一代需要重新验签和建表。参见[接入与关闭顺序](../api/model-agent-loop.md#接入已有-mcp-会话)。
+
+## 16. 本地进程会话
+
+M40-06e 按 DEC-293 将 JSON-RPC 的请求封装、响应匹配、发现与结果过滤放在 Adapter 的 `McpClientSession`。HTTP 的头部与 SSE 分帧、stdio 的换行分帧各自处理。stdio 在一个 worker 内串行操作标准流，逐次检查取消、总时限及字节预算。拒绝非预期响应、服务端请求和清单变化。停止先关闭输入，宽限期后终止仍存活的进程并回收。外部 owner 先撤销并排空目录，再关闭传输，最后关闭 Executor。
+
+## 17. HTTP SSE 的两种 GET
+
+M40-06f/g 遵循 DEC-293。请求回复的 GET 携带 `Last-Event-ID`，只接收原请求的结果。断流前未完成的事件不能更新游标。独立 GET 不带请求 ID，在 kairo 管理的传输上增量解析，拒绝任何响应或服务端请求。两者均校验响应类型、会话和版本，使用同一端点及凭据策略，独立 GET 不得占用最后一个业务 worker。关闭先撤销，收拢通知和调用，再 DELETE。

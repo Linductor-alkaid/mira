@@ -418,6 +418,15 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
                     record.sensitivity == Sensitivity::Secret)
                     return error(ErrorCode::PermissionDenied,
                                  "memory store returned unauthorized data");
+            }
+            // Automatic preferences reach the processor without a lexical match.
+            // Check the full page's ACL first, then admit only human evidence.
+            auto &records = queried.value().records;
+            if (group.current_user_preferences)
+                std::erase_if(records, [](const auto &record) {
+                    return record.verification != MemoryVerification::HumanConfirmed;
+                });
+            for (const auto &record : records) {
                 if (record.expires_at)
                     cache_until = std::min(cache_until, *record.expires_at);
                 if (record.validity.valid_until)
@@ -425,7 +434,7 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
             }
             result.degraded |= queried.value().quality.degraded ||
                                (grouped && std::chrono::steady_clock::now() >= cutoff);
-            consume(std::move(queried.value().records));
+            consume(std::move(records));
         }
         return interrupted();
     };

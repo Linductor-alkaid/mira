@@ -317,7 +317,7 @@ Result<std::vector<GoalRecord>> decode_rows(Statement &rows, const GoalOwner &ow
 
 bool valid_due_query(const GoalDueQuery &query) {
     return valid_owner(query.owner) && valid_time(query.cutoff) && query.limit > 0 &&
-           query.limit <= 128 &&
+           query.limit <= 128 && (!query.kind || *query.kind <= GoalKind::Commitment) &&
            (!query.after || (valid_time(query.after->due_at) &&
                              query.after->due_at <= query.cutoff && !query.after->goal.is_nil()));
 }
@@ -326,6 +326,8 @@ Result<GoalDuePage> read_due(sqlite3 *db, const GoalDueQuery &query, bool for_di
     auto sql = std::string("SELECT ") + kColumns +
                " FROM goals WHERE tenant=?1 AND owner=?2 AND state=0 AND due_at<=?3"
                " AND (expires_at IS NULL OR expires_at>?3) AND (due_at,id)>(?4,?5)";
+    if (query.kind)
+        sql += " AND kind=?7";
     if (for_dispatch)
         sql += " AND NOT EXISTS (SELECT 1 FROM goal_dispatches d WHERE d.tenant=goals.tenant"
                " AND d.owner=goals.owner AND d.goal_id=goals.id"
@@ -335,7 +337,9 @@ Result<GoalDuePage> read_due(sqlite3 *db, const GoalDueQuery &query, bool for_di
     if (!rows.valid() || !bind_owner(rows, query.owner) || !bind_time(rows, 3, query.cutoff) ||
         !bind_time(rows, 4, query.after ? query.after->due_at : GoalTime{}) ||
         !bind_text(rows, 5, query.after ? query.after->goal.to_string() : std::string{}) ||
-        sqlite3_bind_int64(rows.get(), 6, static_cast<std::int64_t>(query.limit + 1)) != SQLITE_OK)
+        sqlite3_bind_int64(rows.get(), 6, static_cast<std::int64_t>(query.limit + 1)) !=
+            SQLITE_OK ||
+        (query.kind && sqlite3_bind_int(rows.get(), 7, static_cast<int>(*query.kind)) != SQLITE_OK))
         return goal_error(ErrorCode::Internal, "due query preparation failed");
     auto records = decode_rows(rows, query.owner);
     if (!records)
@@ -359,12 +363,16 @@ Result<GoalListPage> list_goals(sqlite3 *db, const GoalListQuery &query) {
         std::string("SELECT ") + kColumns + " FROM goals WHERE tenant=?1 AND owner=?2 AND id>?3";
     if (query.state)
         sql += " AND state=?5";
+    if (query.kind)
+        sql += " AND kind=?6";
     sql += " ORDER BY id LIMIT ?4";
     Statement rows(db, sql.c_str());
     if (!rows.valid() || !bind_owner(rows, query.owner) ||
         !bind_text(rows, 3, query.after ? query.after->to_string() : std::string{}) ||
         sqlite3_bind_int64(rows.get(), 4, static_cast<std::int64_t>(query.limit + 1)) !=
             SQLITE_OK ||
+        (query.kind &&
+         sqlite3_bind_int(rows.get(), 6, static_cast<int>(*query.kind)) != SQLITE_OK) ||
         (query.state &&
          sqlite3_bind_int(rows.get(), 5, static_cast<int>(*query.state)) != SQLITE_OK))
         return goal_error(ErrorCode::Internal, "goal list preparation failed");
@@ -790,11 +798,12 @@ Result<std::unique_ptr<SqliteGoalStore>> SqliteGoalStore::open_impl(kairo::Execu
         kGoalTable + kGoalIndexes + kRecurringSchema + kGoalHistorySchema + kCalendarSchema +
         storage::kGoalDispatchSchema + storage::kRecurringDispatchSchema +
         storage::kGoalContinuationSchema + storage::kOccurrenceRecoverySchema +
-        storage::kCommitmentReceiptSchema + storage::kOccurrenceContinuationSchema;
+        storage::kCommitmentReceiptSchema + storage::kOccurrenceContinuationSchema +
+        storage::kDelegationSchema;
     auto opened = storage::open_reference_store(
         db,
         {"goal-store",
-         {1, 11},
+         {1, 12},
          schema.c_str(),
          goal_error,
          [](sqlite3 *database, SchemaVersion previous) {
@@ -848,6 +857,10 @@ Result<std::unique_ptr<SqliteGoalStore>> SqliteGoalStore::open_impl(kairo::Execu
                      !migrated)
                      return migrated;
              }
+             if (auto migrated = storage::exec_sql(database, storage::kDelegationSchema); !migrated)
+                 return migrated;
+             if (previous.minor >= 11)
+                 return Result<void>{};
              return storage::exec_sql(database,
                                       "UPDATE recurring_occurrences SET recovery_closed=0"
                                       " WHERE dispatched_at IS NOT NULL AND recovery_closed=1;");
@@ -936,10 +949,32 @@ Result<GoalDuePage> SqliteGoalStore::due_for_dispatch(const GoalDueQuery &query)
 
 Result<GoalListPage> SqliteGoalStore::list(const GoalListQuery &query) const {
     if (!valid_owner(query.owner) || query.limit == 0 || query.limit > 128 ||
-        (query.after && query.after->is_nil()) || (query.state && *query.state > GoalState::Erased))
+        (query.after && query.after->is_nil()) ||
+        (query.state && *query.state > GoalState::Erased) ||
+        (query.kind && *query.kind > GoalKind::Commitment))
         return goal_error(ErrorCode::InvalidArgument, "invalid goal list query");
     return impl_->run<GoalListPage>({query.owner, Resource::Goal, Operation::List, {}},
                                     [query](sqlite3 *db) { return list_goals(db, query); });
+}
+
+Result<std::vector<GoalRecord>> SqliteGoalStore::recent_fulfillments(GoalOwner owner, GoalKind kind,
+                                                                     std::size_t limit) const {
+    if (!valid_owner(owner) || kind > GoalKind::Commitment || limit == 0 || limit > 128)
+        return goal_error(ErrorCode::InvalidArgument, "invalid recent fulfillment query");
+    return impl_->run<std::vector<GoalRecord>>(
+        {owner, Resource::Goal, Operation::List, {}},
+        [owner, kind, limit](sqlite3 *db) -> Result<std::vector<GoalRecord>> {
+            const auto sql = std::string("SELECT ") + kColumns +
+                             " FROM goals WHERE tenant=?1 AND owner=?2 AND state=1 AND kind=?3"
+                             " ORDER BY resolved_at DESC,id LIMIT ?4";
+            Statement rows(db, sql.c_str());
+            if (!rows.valid() || !bind_owner(rows, owner) ||
+                sqlite3_bind_int(rows.get(), 3, static_cast<int>(kind)) != SQLITE_OK ||
+                sqlite3_bind_int64(rows.get(), 4, static_cast<std::int64_t>(limit)) != SQLITE_OK)
+                return goal_error(ErrorCode::Internal,
+                                  "recent fulfillment query preparation failed");
+            return decode_rows(rows, owner);
+        });
 }
 
 Result<void> SqliteGoalStore::erase(const GoalKey &key) {

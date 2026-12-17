@@ -930,3 +930,171 @@ summary-only redacted 内容不提供。没有公开思考时只有清空，不�
 完整快照；该片段 API 与 sink 快照语义不同。丢弃旧内容是呈现预算，不改变规范
 ThinkingPart、usage、终态验证或工具执行。ConversationLoop 通过现有
 `config.inference` 透传此回调。预览不持久化，不进入 Memory，不具备决策权威。
+
+## 原生工具目录
+
+部署前可用 `ToolCatalog::reserved_name(name)` 检查外部工具名。`ToolCatalog::create` 对原生和 MCP 的全部成员执行同一检查，包括隐藏成员。等待、发现、子任务、记忆、受管对话、Workflow、人工输入和提供商托管工具名均保留。点号和连字符转成下划线后也要检查。例如 `decide.follow-up` 会映射为 `decide_follow_up`，请在工具来源改名并重新审批。离线 `mira_mcp_digest` 遇到保留名会失败且不输出摘要。
+
+`<mira/tool_catalog.hpp>` 提供 `ToolCatalog::create(trust, modules)`。部署时在 `ModuleTrustConfig::host_provided_allowlist`
+明确授权模块 ID。每个 `HostToolModule` 提供 `HostProvided` 清单及成员名到 `BuiltinToolHandler` 的一一映射。
+传入 `view(environment.capabilities(), grant)` 获取任务专用注册表，供 `set_tool_registry` 使用。
+`grant(module_id, member, args)` 的空指针表示可见性检查，非空表示实际参数，执行前及交回结果前复核。
+回调需有界、线程安全，宿主负责资源隔离和实际副作用验证。视图共享模块并发额度，单个结果同时受模块字节上限和桥接上限约束。
+样例见 [目录测试](../../tests/m40/tool_catalog_test.cpp) 和 [模块构造](../../tests/m40/host_tool_fixture.hpp)。
+
+## 接入已有 MCP 会话
+
+宿主已建立 MCP 连接时，将该连接的 `McpServerListing`、带签名和资源限额的 `McpAdmissionOptions`、
+`IMcpToolTransport` 实现及撤销令牌传给同一个目录。凭据留在传输适配器。以下变量由连接所有者持有。
+
+```cpp
+kairo::StopSource generation;
+trust.trusted_out_of_process_signers = {trusted_signer};
+trust.verifier = &verifier;
+mira::McpToolSource source{listing, options, executor, transport, generation.get_token()};
+auto catalog = mira::ToolCatalog::create(std::move(trust), std::move(modules), {source});
+if (!catalog)
+    return catalog.error();
+config.tools = mira::ManagedToolBinding{catalog.value(), authorize_tool};
+```
+
+签名者白名单从部署配置读取。`verifier` 必须对清单摘要验证签名，调用 `create` 时保持有效。
+`generation` 随连接保存。断线、清单变化或关闭时调用 `generation.request_stop()`，旧视图停止暴露该连接，
+拒绝新调用并丢弃迟到结果。重连需新令牌和重新准入。撤销不回滚已发送的请求。
+
+传输须检查 `McpInvocationProbe`，能解除阻塞并在发送前复核平台授权。若共用 Executor，需为传输预留可运行的 worker。
+关闭时先停止接收和撤销连接，关闭会话并释放视图与目录，由外部所有者在 worker 之外执行 `executor.shutdown(true)`，
+之后再销毁传输。
+可运行示例见[模拟传输](../../tests/m40/mcp_fixture.hpp)和[混合目录测试](../../tests/m40/mcp_catalog_test.cpp)。
+
+### 由 Mira 建立 MCP HTTP 会话
+
+链接 `Mira::net_transport` 并包含 `mira/adapters/net/mcp_http_session.hpp`。外部 owner 建立并启动
+`SocketHttpTransport`，提供 TLS 工厂和凭据解析器。以下片段在部署阶段运行，`session` 是 owner 的成员，
+`trust` 和 `options` 来自同一份可信部署配置。不要使用服务自报的签名者或让模型修改端点。
+
+```cpp
+mira::adapters::net::McpHttpConfig endpoint;
+endpoint.endpoint = "https://tools.example.org/mcp";
+endpoint.authorization = mira::SecretRef{"tools-credential"};
+endpoint.limits.allowed_hosts = {"tools.example.org"};
+auto opened = mira::adapters::net::McpHttpSession::connect(http, endpoint, context);
+if (!opened)
+    return opened.error();
+session = std::move(opened).value();
+auto catalog = mira::ToolCatalog::create(trust, modules, {session->source(executor, options)});
+if (!catalog) {
+    auto cleanup = session->close(context);
+    if (!cleanup)
+        return cleanup.error();
+    return catalog.error();
+}
+config.tools = mira::ManagedToolBinding{catalog.value(), authorize_tool};
+```
+
+每个连接建立一次共享目录。关闭时先停止新请求，调用 `session->revoke()`，收拢回合、执行视图和目录，
+再用有效的控制上下文调用 `session->close(context)` 并处理失败，最后关闭 HTTP 和 Executor。
+析构只做本地撤销。断线或服务端清单改变后重新执行以上部署步骤，用新会话重新准入，不复用旧视图或自动重做工具。
+
+当前支持 2025-11-25 的 POST JSON 和有限 SSE 响应，处理分页、会话 ID 和 DELETE。
+工具描述须符合 M7 子集。优先返回 `structuredContent` 对象，缺省时仅保留文本块的 `type`、`text`。
+初始化之后，若 SSE 回复在结果到达前中断，且最后一个完整事件提供可用游标，Mira 只通过带 `Last-Event-ID` 的 GET 续取一次。沿用原调用的会话、截止时间和剩余字节预算，不重发工具 POST。游标限 1 到 1024 字节的可见 ASCII。无有效游标、第二次中断或回复不匹配时撤销该代。
+服务声明 `capabilities.tools.listChanged` 为真时，Mira 在列举前建立独立 GET。每个监听占一个阻塞 I/O worker，须另留至少一个给业务请求，例如 `SocketTransportConfig{"mcp-io", 2}`。容量不足时拒绝连接。服务返回 405 时仅处理带内通知。其他情况下监听断线、空闲超时、超出响应或事件预算、清单变化和未经请求的回复均撤销旧目录。监听建立后按 `idle_read` 限制相邻数据间隔，服务需要及时发送心跳。关闭会排空监听再删除会话。
+不接收服务器主动请求。部署方发现变化也应主动撤销。取消不会回滚已经发出的调用。禁用重定向，明文仅供显式允许私有地址、无代理和无凭据的 `127.0.0.1` 测试。
+参见[独立进程联验](../../tests/m40/mcp_http_test.cpp)。其中的模拟验签器仅用于测试。
+
+### 固定公钥验证进程外清单
+
+当链接 `Mira::openssl_transport` 且定义了 `MIRA_HAS_ED25519_VERIFIER` 时，可以包含
+`mira/adapters/net/openssl_module_verifier.hpp` 并使用 `OpenSslModuleVerifier`。
+部署方从可信来源获得签名者、公钥、经审核的端点和离线签名。公钥为原始 32 字节，签名为 64 字节，均用带填充的标准 Base64。
+
+```cpp
+using Verifier = mira::adapters::net::OpenSslModuleVerifier;
+Verifier verifier(Verifier::PublicKeys{{signer, public_key_base64}});
+trust.trusted_out_of_process_signers = {signer};
+trust.verifier = &verifier;
+options.signer = signer;
+options.signature_algorithm = "ed25519";
+options.signature = signature_base64;
+auto catalog = mira::ToolCatalog::create(trust, modules, {session->source(executor, options)});
+```
+
+离线审批时先用 `convert_mcp_listing_to_module` 转换审核过的清单和准入选项。转换要求签名字段非空，计算待签消息时可填占位文本。
+对 `tool_module_unsigned_manifest_digest(manifest).bytes` 的 32 字节用 Ed25519 一次签名，勿转成十六进制文本或再次哈希。
+签名者、算法、工具描述和资源预算都参与摘要，实际签名字段排除在外。端点及凭据由部署方单独绑定。
+保持验证器存活到准入结束。没有该适配器时需提供部署方自己的验证器。
+[受管调用示例](../../tests/m40/managed_tools_test.cpp)使用离线签名联验整个发现和调用过程。
+
+### 在命令行准备离线签名
+
+`mira_mcp_digest` 复用 HTTP 适配器的 `parse_mcp_tool_descriptor` 和 M7 转换器。将审核过的各页 `result.tools` 数组按发现顺序拼成一个 JSON 数组，保存为 `tools.json`。命令不访问服务器，无法判断是否遗漏分页。实际发现的清单必须与离线审批内容匹配。
+
+```json
+[
+  {"name":"remote_read","description":"Read status",
+   "inputSchema":{"type":"object","additionalProperties":false},
+   "annotations":{"readOnlyHint":true}}
+]
+```
+
+依次指定模块 ID、签名者、并发上限、结果字节上限和文件路径。命令使用模块版本 `1.0.0`。以下 Linux 示例使用 OpenSSL 3、`xxd` 和已有的 Ed25519 私钥 `signer.pem`。先将命令输出还原为 32 字节再签名。私钥留在离线审批环境。
+
+```bash
+set -euo pipefail
+cmake --build build/debug --target mira_mcp_digest
+build/debug/mira_mcp_digest office.status office 1 4096 tools.json | xxd -r -p > digest.bin
+test "$(wc -c < digest.bin)" -eq 32
+openssl pkeyutl -sign -rawin -inkey signer.pem -in digest.bin | openssl base64 -A
+echo
+openssl pkey -in signer.pem -pubout -outform DER | tail -c 32 | openssl base64 -A
+echo
+```
+
+第一行 Base64 是签名，第二行是 Ed25519 原始公钥。仅对确认类型为 Ed25519 的密钥使用上述原始公钥提取方式。部署者应独立核对公钥和端点。签名只覆盖转换器使用的内容，包括工具名、描述、输入规格、风险映射和模块预算。服务器其他字段不会因此获得信任。
+
+### 按请求发现工具
+
+将 `catalog->view(environment, grant)` 返回的视图交给 `ConversationLoop` 或 `AgentLoop` 的 `set_tool_registry`，
+也可以通过 `ManagedConversationConfig.tools` 绑定。默认使用当前模型档案的工具数和上下文估算，预留当轮输出。
+能容纳时直接发送全部可见规格。超出时优先保留内建工具，加入 `discover_tools` 和 `load_tools`。
+前者可用 `query` 对名称和描述做子串匹配，分页按返回的 `next_offset` 继续。后者接受 `{"names":["read_status"]}`，
+替换下一轮的外部工具集合，空数组卸载。模型至少要能容纳两个控制工具和一项加载工具。槽位紧张时内建工具也通过同一目录按需加载。
+显式 `set_tool_selector` 全权选择本轮工具，选择失败时禁止回退。示例见[两种 Loop 的集成测试](../../tests/m40/loop_discovery_test.cpp)。
+
+子任务在 `SubagentToolAccess::Discover` 下可由 `create_resources` 为当前子任务创建独立的 `catalog->view`，
+放入 `SubagentResources.tools`。子任务保留当前授权的只读模块条目，排除委派工具和宿主附加的内建工具。
+该用法不能与 `tool_catalog`、`authorize_tool` 或 `search_tools` 混用。需要副作用的子任务仍通过 `SubagentTool` 绑定验证器。
+示例见[子任务调用测试](../../tests/m35/m35_subagent_tools_test.cpp)。
+
+`WorkflowRuntime::set_tool_registry` 接收同样的任务视图。Workflow 通过 v1.1 `toolref:名称` 直接解析工具，
+无需预先调用发现工具。授权变化时应保留实时检查。参见[暂停和恢复测试](../../tests/m40/workflow_catalog_test.cpp)。
+
+### 在 Workflow 恢复时更换工具
+
+`set_tool_registry` 可以换入等价的任务视图。运行在派发前复核步骤绑定的 ID、版本、规格摘要和副作用标记。撤权、移除视图或换版会触发步骤失败和已有恢复策略。需要使用同名新版本时重新创建运行，让定义的引用兼容性检查重新生效。中断的写操作仍须先检查结果。
+
+需要在交互式运行中改用其他工具时，按 [DEC-024](../decisions/DEC-024-conversation-patch-execution.md) 使用 `patch_run`，`StepArguments` 的 `Set` 值包含替代工具的裸名称和完整实参。工具必须存在于当前授权视图，写操作要求步骤已声明验证谓词。原步骤没有验证谓词时可以选择只读工具。参见[目录恢复测试](../../tests/m40/workflow_catalog_test.cpp)。
+
+### 对话流式恢复（M40-04e）
+
+Messages 的流生命周期及累积解析预算错误返回 `ModelDomainCode::StreamLifecycleViolation`（`DataLoss`）。
+`ConversationLoop` 在尚未开始工具批次且请求开启流式时，可以消耗一次剩余恢复额度关闭流式和预览回调，在原任务内重新组装请求。模型步数、截止时间和工具记录继续累计。其他 `ProtocolViolation`、已关闭的流和工具批次后的同类错误均不触发该恢复。自定义 Provider 需要返回结构化错误，宿主无需解析诊断文本或重新提交任务。
+
+### 由 Mira 建立 MCP stdio 会话
+
+链接 `Mira::net_transport`，包含 `<mira/adapters/net/mcp_stdio_session.hpp>`。Linux 构建检测到可关闭继承描述符的进程启动接口时公开 `MIRA_HAS_MCP_STDIO`。仅传入由部署者独立批准的可信程序与非敏感参数。程序以宿主的系统权限运行，继承工作目录，使用空环境，标准错误定向到空设备。进程许可独立于发现后核对的签名。
+
+```cpp
+#ifdef MIRA_HAS_MCP_STDIO
+using namespace mira::adapters::net;
+McpStdioConfig server{"/opt/example/bin/status-mcp", {"--stdio"}};
+auto opened = McpStdioSession::connect(executor, server, context);
+if (!opened) return opened.error();
+auto &connection = *opened.value();
+// 与 HTTP 相同，交给 ToolCatalog::create 进行验签。
+auto source = connection.source(executor, admission);
+#endif
+```
+
+每代一个 kairo I/O worker，每次只接受一个交换，建议清单声明 `max_concurrent=1`。逐行读取 JSON，单帧受 `JsonLimits` 文档预算约束。初始化和每次调用默认分别有 30 秒总预算，调用方可设置更短期限。断线、清单变化、在途取消或超时会停用整个连接。由外部 owner 调用 `revoke()`，排空视图和目录，再 `close(context)`，最后关闭 Executor。关闭会回收进程，即使调用上下文已取消。重连需创建新会话并重新验签。避免循环重连，已停止 worker 的注册信息保留到 Executor 关闭。

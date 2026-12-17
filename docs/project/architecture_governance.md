@@ -130,3 +130,5 @@ CI 的 `quality` job 在 `Format, docs, supply chain` 步骤中与其他检查�
 （契约测试）+ `examples/minimal_consumer.cpp`（用法示例）。
 
 新模块进入 policy 时按第 6 节登记，并沿用本节标准交付首个契约。
+
+M40-06e 按 [DEC-293](../decisions/DEC-293-unified-tool-access.md) 将本地进程启动头归入既有 POSIX 外部模块，沿用平台依赖检查。Core 不获得新的平台权限。

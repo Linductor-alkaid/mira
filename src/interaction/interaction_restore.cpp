@@ -49,10 +49,18 @@ Result<void> InteractionCoordinator::Impl::restore_registry() {
         return all.error();
     if (all.value().size() > config.max_ledger_entries)
         return recovery_error(ErrorCode::ResourceExhausted, "recovery index exceeds its bound");
+    std::unordered_map<TaskId, std::size_t, StrongIdHash<TaskId>> inputs;
+    if (config.archive_settled_turns) {
+        for (const auto &entry : all.value())
+            if (entry.task_id && effective(entry))
+                ++inputs[*entry.task_id];
+    }
     std::unordered_map<PrincipalKey, PrincipalEntry, PrincipalKeyHash> restored;
     for (const auto &entry : all.value()) {
         if (!entry.task_id || !entry.session_id || !effective(entry) || entry.tenant_id.is_nil() ||
             entry.user_id.is_nil())
+            continue;
+        if (archived_turn(entry) && inputs.at(*entry.task_id) == 1)
             continue;
         const PrincipalKey owner{entry.tenant_id, entry.user_id};
         auto &principal = restored[owner];

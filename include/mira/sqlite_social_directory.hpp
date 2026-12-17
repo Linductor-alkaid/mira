@@ -240,6 +240,8 @@ class SqliteSocialDirectory final {
     [[nodiscard]] Result<void> close() noexcept;
 
   private:
+    friend struct ManagedSocialBinding;
+    [[nodiscard]] Result<bool> environment_erased(const SocialEnvironmentKey &) const;
     friend Result<SocialMessageRelationshipReport> infer_and_record_social_message_relationships(
         SqliteSocialDirectory &, const IEventStore &, IModelProvider &,
         const SocialEnvironmentKey &, const SocialMessageLocator &, std::span<const std::string>,

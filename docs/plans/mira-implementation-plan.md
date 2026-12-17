@@ -2,7 +2,50 @@
 
 > 状态：In Progress
 > 负责人：Mira Maintainers
-> 更新日期：2026-12-14
+> 更新日期：2026-12-16
+
+2026-12-16，[M40 统一工具接入](m40-unified-tool-access.md) 完成。原生与 MCP 工具已在 Mirage 桌面和持久入口联验。默认历史的承诺在回复保存后确认，到期任务独立投递。跨库中断恢复由 [M37-08](m37-independent-agent-and-delegation.md) 跟踪。
+
+2026-12-16，[M40-04o27](m40-unified-tool-access.md) Mirage 生产服务按 Mira 本轮工具清单生成提示，核算输出与历史压缩预算。
+
+2026-12-16，[M40-04o22 至 o23](m40-unified-tool-access.md) 在 Mirage 隔离 Workflow 与工具经验，验证清除当前档案用户记忆和重启重投。
+2026-12-16，[M40-04o24](m40-unified-tool-access.md) 在 Mirage 验证对话视图按轮固定获准工具名称，撤权即时生效，新授权在下一轮重新投影并核对模型别名。
+2026-12-16，[M40-04o25](m40-unified-tool-access.md) 已验证受管单轮执行的 SocialDirectory 绑定，宿主只提供已认证主体与持久目录，画像写入仍由 Mira 决定。
+2026-12-16，[M40-04o26](m40-unified-tool-access.md) 在 Mirage 生产持久轮次验证社交工具、跨档案隔离和成对擦除恢复。Linux Debug 两仓全量分别通过 250/250、149/149。
+
+2026-12-16，[M40-04o20 至 o21](m40-unified-tool-access.md) 统一原生与 MCP 的保留名，在 Mirage 验证了跨发现页的模型别名冲突及独立 Workflow 授权。
+
+2026-12-16，[M40-04o19](m40-unified-tool-access.md) 在 Mirage 生产工具对话保留输入来源，核对重启、来源冲突、诊断裁剪与删除。
+
+2026-12-16，[M40-04o18](m40-unified-tool-access.md) 修复工具审计参数混入历史发言，在 Mirage 受管对话验证文件引文拒绝、发言者偏好召回与撤权重投。
+
+2026-12-16，[M40-04o17](m40-unified-tool-access.md) 已在 Mirage 生产工具对话验证当前档案的已确认偏好召回、使用回执、撤权重启和档案隔离。
+
+2026-12-16，[M40-04o16](m40-unified-tool-access.md) 已验证嵌入轮次可同时使用受管记忆与工具历史，并核对预算、撤权与分段阅读。
+
+2026-12-16，[M40-04o15](m40-unified-tool-access.md) 在 Mirage 绑定本地档案主体，验证共用学习库时的工具经验隔离与重启恢复。
+
+2026-12-16，[M40-04o14](m40-unified-tool-access.md) 修复 Mirage 共享执行会话下命令输出跨历史读取与配额混用。
+
+2026-12-16，[M40-04o9 至 o13](m40-unified-tool-access.md) 在 Mirage 生产入口验证了长历史检索、结算来源保留、中断提示和撤权后的工具执行经验召回。受管入口验证了到期跟进的核销与重投。
+
+2026-12-16，[M40-04o6 至 o8](m40-unified-tool-access.md) 已联验受管入口的文件读取、记忆、承诺及撤权后的到期跟进。Mirage 生产服务在终态保存期间拒绝迟到的取消请求，回执仍可查询。
+
+2026-12-16，[M40-04o4/o5](m40-unified-tool-access.md) 已联验 Mirage 生产工具回执。Mira 统一核对消息重投和冲突，Mirage 在保存终态后发布回复，保存未确认时保留核对依据。
+
+2026-12-16，[M40-04o3](m40-unified-tool-access.md) 已联验 Mirage 工具任务在执行前取消。关闭历史时释放根任务，服务退出时结算保留的回执。
+
+2026-12-16，[M40-04o2](m40-unified-tool-access.md) 已在 Mirage 联验工具经验和接纳回执共用根任务 ID。重投保留已有轮次，旧记录的独立 ID 仍可查询。
+
+2026-12-16，[M40-04o1](m40-unified-tool-access.md) 已在 Mirage 生产入口联验。Mira 在宿主保存消息并发布回执后放行工具。存储结果未知时保留记录供核对。生产历史、记忆和承诺迁移继续由 M40-04o 跟踪。
+
+2026-12-16，[M40-04l/m/n/p](m40-unified-tool-access.md) 已验证默认入口工具崩溃恢复及消息正文冲突、工作流桌面工具准入和独立授权的 MCP 只读调用。M40-04o 继续核对生产持久收件。
+
+2026-12-16，[M40-06](m40-unified-tool-access.md) 已在 Mirage 隔离验证 Linux stdio 工具部署、HTTP SSE 回复续传和独立清单通知。
+
+2026-12-16，[M40-04e/f/g](m40-unified-tool-access.md) 已将受管单轮执行、工具目录合并和流式恢复接入 Mirage 生产会话。Mirage 已验证历史保留范围内的消息去重、超时回执查询和中断后防重放。M40-04 继续跟踪 Mirage 生产持久收发、记忆、承诺和关闭迁移。
+
+2026-12-15：[M40](m40-unified-tool-access.md) 先交付统一入口的外部工具接入，供 M37 和 M38 使用。
 
 2026-12-14：M30 受管会话与记忆增量已合入 `master`（`5a89480`），其余验收沿用
 [M30 矩阵](m30-memory-acceptance.md)。[DEC-288](../decisions/DEC-288-task-execution-strategy.md)
@@ -553,6 +596,7 @@ M5/M6 的交付项（本地 OCR/检测/任务 ONNX 感知、连续轨迹与摇�
 | [M37](m37-independent-agent-and-delegation.md) | 独立个体决策、委托及社交经济实验。[DEC-202](../decisions/DEC-202-outward-and-task-conversations.md) 冻结对外会话与任务会话，按 DEC-288 逐步选择执行方式 | M28/M29 基础可复用；状态与委托先于 M32/M33 实验接线；综合验收消费 M30～M33 | 隔离实验与参考宿主，后续按通道接入生产 | In Progress |
 | [M38](m38-incremental-workflow-learning.md) | 从任务尝试增量更新学习草稿，跨重启接收指导、再探索、验证和发布 | M11～M14、M27；受管联验依赖 M37-08/09/11 | 离线参考宿主学习闭环 | Planned |
 | [M39](m39-agent-perception.md) | 统一常驻感知、视觉工作记忆及跨路径证据 | M27、M37，供 M38 使用 | Mirage 联验 | In Progress |
+| [M40](m40-unified-tool-access.md) | 统一工具接入、发现和授权 | M7、M35、M37 | 原生宿主与 MCP 分阶段联验 | Completed |
 
 ### 4.1 当前状态复核与后续入口（2026-09-09）
 
@@ -1605,7 +1649,7 @@ M4–M7 的范围、稳定工作项、Executor 路由、测试矩阵、风险、
 | [DEC-036](../decisions/DEC-036-consolidation-model-supply.md) | 语义固化与 Working Context 的模型供给口径（可用源模型，不要求专用小模型；部分修订 DEC-032/DEC-035） | Accepted | M17–M20（历史证据保留，不追溯改写） |
 | [DEC-037](../decisions/DEC-037-temporal-policy.md) | Temporal Policy——高频条件策略的经验固化方向（Issue #50；统一 Policy 抽象，Stage T1–T6） | Accepted（方向；Stage T1 已由 [M26](m26-temporal-policy-stage-t1.md) 交付关闭（PR #70，`Completed`）；T2/T3/T6 受 DEC-011 门禁） | M26（Stage T1）；T2–T6 逐阶段另行立项 |
 | [DEC-038](../decisions/DEC-038-unified-behavior-trace.md) | 统一 Behavior Trace——执行轨迹的三层语义投影（Issue #55/#56；L0 事件/L1 语义行为/L2 narrative，承接 DEC-026 §4 轨迹抽取非目标） | Accepted（方向；实现未开始） | M38 先消费学习所需的 L1 子集，完整 L1/L2 另行立项。词表沿用 [DEC-046](../decisions/DEC-046-entity-vocabulary-alignment.md) |
-| [DEC-039](../decisions/DEC-039-mcp-tool-module-admission.md) | MCP 工具模组准入——部署时注册的外部 Tool 来源（Issue #56；部分修订 DEC-009 备选方案第 5 条） | Accepted（方向；实现未开始） | M7 重定义已由 [DEC-042](../decisions/DEC-042-m7-scope-redefinition.md) 完成；实现随 M7 的 MCP 阶段（TM0–TM2 之后）立项 |
+| [DEC-039](../decisions/DEC-039-mcp-tool-module-admission.md) | MCP 工具模组准入——部署时注册的外部 Tool 来源（Issue #56；部分修订 DEC-009 备选方案第 5 条） | Accepted | M7 已交付清单准入，[M40](m40-unified-tool-access.md) 接入 HTTP 和 Linux stdio 客户端 |
 | [DEC-040](../decisions/DEC-040-tool-reference-and-skill-layer.md) | Tool 稳定引用、兼容状态与 Skill 层级（Issue #55/#56；引用钉住/跟随、`Runnable/Degraded/Invalid` 投影、Skill=暴露为 Tool 的 Workflow） | Accepted（方向；首阶段 TR0 稳定引用与兼容投影已由 [M7](m7-tools-evaluation-platform-v1.md) TR0 交付关闭（引用语法 v1 随该阶段冻结）；TR1 Skill 生命周期随后续阶段立项） | M7 模组体系落地后随其后阶段另行立项（[DEC-042](../decisions/DEC-042-m7-scope-redefinition.md)） |
 | [DEC-041](../decisions/DEC-041-session-world-state-projection.md) | 会话 World State 投影——Runtime 当前环境认知的共享表示（Issue #55；纯函数更新、事件确定性重建、消费者只读） | Accepted（方向；首阶段已由 [M27](m27-world-state-projection-core.md) 立项并跑前冻结（词表前置 [DEC-046](../decisions/DEC-046-entity-vocabulary-alignment.md)）并已交付关闭（`Completed`，[PR #71](https://github.com/Linductor-alkaid/mira/pull/71)）） | M27（首阶段）；消费接线与 Runtime/Session 集成逐阶段另行立项 |
 | [DEC-042](../decisions/DEC-042-m7-scope-redefinition.md) | M7 范围重定义——Tool 模组体系分阶段落地（`MNT-202609-30` 交付物；原 `M7-01`–`M7-28` 迁移映射，推迟项保持 DEC-011 证据门禁） | Accepted | M7（TM0 起） |
@@ -1619,6 +1663,8 @@ M4–M7 的范围、稳定工作项、Executor 路由、测试矩阵、风险、
 | [DEC-289](../decisions/DEC-289-incremental-workflow-learning.md) | 从每次尝试增量学习 Workflow | Accepted | M38 |
 | [DEC-290](../decisions/DEC-290-unified-agent-host.md) | 个体自主装配、统一对话与长期连续性 | Accepted | M37-02/04/08/10/11/12 |
 | [DEC-291](../decisions/DEC-291-agent-perception.md) | Mira 管理视觉感知和工作记忆，Core 保持解耦 | Accepted | M39 |
+| [DEC-292](../decisions/DEC-292-versioned-delegation.md) | 受管委托按个体状态版本结算 | Accepted | M37-02/03/04/08 |
+| [DEC-293](../decisions/DEC-293-unified-tool-access.md) | 外部工具统一接纳与任务授权 | Accepted | M40 |
 
 “Accepted”表示架构方向已生效，不表示对应实现工作项已经完成。具体实现仍由里程碑复选框和
 验证记录证明。DEC-006 与 DEC-009 的架构方向保留；其落地里程碑（M5、M7）分别被 DEC-011

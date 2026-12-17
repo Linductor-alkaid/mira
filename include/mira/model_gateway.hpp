@@ -138,7 +138,12 @@ class ModelGateway final {
     void set_admission_gate(std::shared_ptr<const TaskAdmissionGate> gate);
     // Configure before infer(); bounded cache read, no blocking/model calls.
     void set_context_supplier(ModelContextSupplier supplier);
+    [[nodiscard]] bool has_context_supplier() const noexcept { return bool(context_supplier_); }
+    [[nodiscard]] const ModelContextAdmissionConfig &context_admission() const noexcept {
+        return config_.context_admission;
+    }
     // Configure before infer(). A bounded host callback, with no I/O or reentry.
+    [[nodiscard]] bool has_memory_use_sink() const noexcept { return bool(memory_use_sink_); }
     void set_memory_use_sink(std::function<Result<void>(const MemoryUseReceipt &)> sink);
     // Configure before infer(). Supplies only from current authenticated
     // task bindings and an already loaded host-owned catalog.

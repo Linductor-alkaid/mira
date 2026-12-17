@@ -13,6 +13,8 @@ function(mira_add_test name source label)
     set_tests_properties(${name} PROPERTIES LABELS "${label}" TIMEOUT 90)
 endfunction()
 
+mira_add_test(mira_tool_catalog_test m40/tool_catalog_test.cpp "contract;m40")
+mira_add_test(mira_mcp_catalog_test m40/mcp_catalog_test.cpp "contract;m40")
 mira_add_test(mira_resident_observation_test m39/resident_observation_test.cpp "contract;m39")
 mira_add_test(mira_perception_consumer_test m39/perception_consumer_test.cpp "contract;m39")
 mira_add_test(mira_perception_history_test m39/perception_history_test.cpp "contract;m39")
@@ -112,6 +114,8 @@ mira_add_m3_test(mira_m3_gateway_test m3/m3_gateway_test.cpp)
 mira_add_m3_test(mira_m3_agent_loop_test m3/m3_agent_loop_test.cpp)
 mira_add_m3_test(mira_m3_tool_executor_test m3/m3_tool_executor_test.cpp)
 mira_add_m3_test(mira_m3_tool_loop_test m3/m3_tool_loop_test.cpp)
+mira_add_m3_test(mira_loop_discovery_test m40/loop_discovery_test.cpp)
+set_tests_properties(mira_loop_discovery_test PROPERTIES LABELS "integration;m40")
 mira_add_m3_test(mira_m3_continuous_conversation_test m3/m3_continuous_conversation_test.cpp)
 mira_add_m3_test(mira_m3_conversation_loop_test m3/m3_conversation_loop_test.cpp)
 mira_add_m3_test(mira_m3_assistant_speech_test m3/m3_assistant_speech_test.cpp)
@@ -161,6 +165,35 @@ if(TARGET mira_mbedtls_transport)
         # TSAN still covers the client adapter against the OpenSSL server fixture.
         set_tests_properties(mira_m3_mbedtls_portable_test PROPERTIES DISABLED TRUE)
     endif()
+endif()
+
+if(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
+    add_test(NAME mira_mcp_digest_test
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m40/mcp_digest_test.py"
+                "$<TARGET_FILE:mira_mcp_digest>")
+    set_tests_properties(mira_mcp_digest_test PROPERTIES LABELS "contract;m40" TIMEOUT 30)
+    if(MIRA_HAS_MCP_STDIO)
+        add_executable(mira_mcp_stdio_probe m40/mcp_stdio_test.cpp)
+        target_link_libraries(mira_mcp_stdio_probe PRIVATE Mira::net_transport kairo::kairo)
+        target_include_directories(mira_mcp_stdio_probe PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+        target_include_directories(mira_mcp_stdio_probe SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/third_party/kairo/include")
+        mira_enable_warnings(mira_mcp_stdio_probe)
+        mira_enable_sanitizers(mira_mcp_stdio_probe)
+        add_test(NAME mira_mcp_stdio_process_test COMMAND mira_mcp_stdio_probe
+            "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m40/mcp_stdio_server.py")
+        set_tests_properties(mira_mcp_stdio_process_test PROPERTIES LABELS "contract;m40"
+            ENVIRONMENT "MCP_SECRET=PRIVATE" TIMEOUT 30)
+    endif()
+    add_executable(mira_mcp_http_probe m40/mcp_http_test.cpp)
+    target_link_libraries(mira_mcp_http_probe PRIVATE Mira::net_transport kairo::kairo)
+    target_include_directories(mira_mcp_http_probe PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_include_directories(mira_mcp_http_probe SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/third_party/kairo/include")
+    mira_enable_warnings(mira_mcp_http_probe)
+    mira_enable_sanitizers(mira_mcp_http_probe)
+    add_test(NAME mira_mcp_http_process_test
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m40/mcp_http_process_test.py"
+                "$<TARGET_FILE:mira_mcp_http_probe>")
+    set_tests_properties(mira_mcp_http_process_test PROPERTIES LABELS "contract;m40" TIMEOUT 60)
 endif()
 
 if(TARGET mira_memory_chat AND Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
@@ -301,6 +334,8 @@ endfunction()
 
 mira_add_m9_test(mira_m9_execution_test m9/m9_execution_test.cpp)
 mira_add_m9_test(mira_m9_control_test m9/m9_control_test.cpp)
+mira_add_m9_test(mira_workflow_catalog_test m40/workflow_catalog_test.cpp)
+set_tests_properties(mira_workflow_catalog_test PROPERTIES LABELS "integration;m40")
 mira_add_m9_test(mira_m9_tools_test m9/m9_tools_test.cpp)
 
 # M4-17: long-task and memory benchmark harness. Asserts fidelity invariants;
@@ -500,6 +535,10 @@ endfunction()
 mira_add_m13_persistence_test(mira_m13_learning_persistence_test
     m13/m13_learning_persistence_test.cpp)
 target_link_libraries(mira_m13_learning_persistence_test PRIVATE Mira::sqlite3)
+
+mira_add_m13_persistence_test(mira_workflow_catalog_learning_test
+    m40/workflow_catalog_learning_test.cpp)
+set_property(TEST mira_workflow_catalog_learning_test APPEND PROPERTY LABELS m40)
 
 # M14 (DEC-031): the recovery orchestrator lives in Mira::workflow; its tests
 # also assemble a ModelGateway over a scripted provider.
@@ -900,6 +939,25 @@ mira_add_m28_test(mira_m28_routing_test m28/m28_routing_test.cpp)
 mira_add_m28_test(mira_m28_result_association_test m28/m28_result_association_test.cpp)
 mira_add_m28_test(mira_m28_context_ownership_test m28/m28_context_ownership_test.cpp)
 mira_add_m28_test(mira_m28_lifecycle_test m28/m28_lifecycle_test.cpp)
+mira_add_m28_test(mira_managed_turn_admission_test m40/managed_turn_admission_test.cpp)
+target_link_libraries(mira_managed_turn_admission_test PRIVATE Mira::memory_host)
+set_tests_properties(mira_managed_turn_admission_test PROPERTIES LABELS "integration;m40" TIMEOUT 30)
+mira_add_m28_test(mira_managed_tools_test m40/managed_tools_test.cpp)
+target_link_libraries(mira_managed_tools_test PRIVATE Mira::memory_host Mira::net_transport)
+if(TARGET mira_openssl_transport)
+    target_link_libraries(mira_managed_tools_test PRIVATE Mira::openssl_transport)
+    if(OPENSSL_VERSION VERSION_GREATER_EQUAL "1.1.1")
+        mira_add_test(mira_openssl_module_verifier_test m40/openssl_module_verifier_test.cpp "contract;m40")
+        target_link_libraries(mira_openssl_module_verifier_test PRIVATE Mira::openssl_transport)
+    endif()
+endif()
+if(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
+    add_test(NAME mira_managed_mcp_http_test
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m40/mcp_http_process_test.py"
+                "$<TARGET_FILE:mira_managed_tools_test>" managed)
+    set_tests_properties(mira_managed_mcp_http_test PROPERTIES LABELS "integration;m40" TIMEOUT 60)
+endif()
+set_tests_properties(mira_managed_tools_test PROPERTIES LABELS "integration;m40")
 mira_add_m28_test(mira_managed_conversation_test m37/managed_conversation_test.cpp)
 target_link_libraries(mira_managed_conversation_test PRIVATE Mira::memory_host)
 set_tests_properties(mira_managed_conversation_test PROPERTIES LABELS "integration;m37")

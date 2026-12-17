@@ -1,6 +1,6 @@
 #pragma once
 
-#include <mira/sqlite_goal_store.hpp>
+#include <mira/goal_commitment_recording.hpp>
 
 namespace mira::storage {
 
@@ -14,6 +14,13 @@ struct StoredCommitments final {
 
 class GoalCommitmentStoreAccess final {
   public:
+    static Result<DelegationSnapshot> snapshot(SqliteGoalStore &, Id128, GoalOwner);
+    static Result<std::optional<DelegationOutcome>> read_outcome(SqliteGoalStore &, Id128,
+                                                                 GoalOwner, OperationId);
+    static Result<DelegationReceipt> decide(SqliteGoalStore &, const FollowUpDecision &,
+                                            OperationId, EventId settlement, EventId answer,
+                                            std::vector<GoalCreationRequest>,
+                                            std::optional<RecurringPlanDefinition>);
     [[nodiscard]] static Result<std::optional<StoredCommitments>>
     read(SqliteGoalStore &, const GoalOwner &, EventId answer);
     [[nodiscard]] static Result<StoredCommitments> commit(SqliteGoalStore &, const GoalOwner &,

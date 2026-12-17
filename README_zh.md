@@ -28,6 +28,10 @@ Observe -> Reason -> Plan -> Act -> Verify
   路径都由内置的 [kairo](third_party/kairo) 管理，Mira 自研代码不创建私有线程。
 - **API-first 模型层。** 通过 `IModelProvider` 接入 OpenAI-compatible 服务；模型输出
   先解析、验证为结构化决策，才会触达环境。
+- **统一工具目录。** [原生工具](docs/api/model-agent-loop.md#原生工具目录)、
+  [HTTP MCP](docs/api/model-agent-loop.md#由-mira-建立-mcp-http-会话) 和
+  [Linux stdio MCP](docs/api/model-agent-loop.md#由-mira-建立-mcp-stdio-会话)
+  共用工具发现和任务授权。启动本地程序需另行批准。
 
 ## 架构
 

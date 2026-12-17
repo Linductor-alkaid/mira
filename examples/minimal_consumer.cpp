@@ -1,4 +1,5 @@
 #include <mira/adapters/simulator/simulator_environment.hpp>
+#include <mira/runtime.hpp>
 #include <mira/runtime_baseline.hpp>
 #include <mira/tool_module.hpp>
 #include <mira/tool_module_exposure.hpp>
@@ -11,6 +12,7 @@
 #include <mira/workflow_ir.hpp>
 
 #include <chrono>
+#include <memory>
 #include <vector>
 
 int main() {
@@ -33,6 +35,22 @@ int main() {
     if (!receipt.has_value() || receipt.value().status != mira::ExecutionStatus::Completed) {
         return 2;
     }
+
+    // Embedded task admission. The runtime owns the execution session.
+    mira::MiraRuntime embedded;
+    const auto wait = std::chrono::seconds(2);
+    if (!embedded.initialize(std::make_shared<mira::adapters::simulator::SimulatorEnvironment>(
+                                 mira::adapters::simulator::SimulatorSetup::single_display()),
+                             wait))
+        return 3;
+    const auto task =
+        embedded.submit_task(mira::TaskSpec{.goal = "observe", .user_constraints = {}});
+    if (!task)
+        return 4;
+    const auto admitted = task.value().command.outcome(wait);
+    const auto stopped = embedded.finish_shutdown();
+    if (!admitted || admitted.value().status != mira::SettlementStatus::Applied || !stopped.clean)
+        return 5;
 
     mira::RuntimeBaseline runtime;
     if (!runtime.initialize()) {

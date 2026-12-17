@@ -105,7 +105,7 @@ MIRA_MEMORY_CA_FILE='/etc/ssl/certs/ca-certificates.crt' \
 检查点、会话索引和长期记忆。每个非空输入行在当前会话创建新 Task。结束输入后以同一目录
 再次启动，即可从该会话已索引的片段续聊。Mira 保留最多三个近期片段，同时用当前问题在该会话内
 检索一个相关历史片段，未命中时用第四个近期片段补足。片段按资产 ID 去重，合计受同一检索预算
-限制，Gateway 按原始发言顺序和角色插入当前消息之前。启动时加 `--new-session` 切换到新会话。
+限制，Gateway 按原始发言顺序和角色插入当前消息之前。Mira 自行恢复当前主体的历史，终端不提供切换会话参数。
 从旧版示例升级时，首次运行会建立当前会话。旧 User 偏好可以通过原键擦除。
 
 模型请求包含当前时分和 UTC 偏移。CLI 默认使用 UTC，设置 `MIRA_MEMORY_TIME_OFFSET_MINUTES=480`
@@ -125,7 +125,7 @@ MIRA_MEMORY_CA_FILE='/etc/ssl/certs/ca-certificates.crt' \
 
 有配置时，Gateway 通过当前 Task、Session 和 epoch 绑定读取该版本，在模型请求中组装为
 独立的 System 项。空目录沿用默认会话提示。无效配置会在发送任何模型请求前报错。文件
-在下一次启动时重读，`--new-session` 可用同一人格开始新的会话。Mira 自主形成人格并持久化
+在下一次启动时重读。Mira 自主形成人格并持久化
 自我修订的路径由 M37-02/04 交付。参见[人格准入决策](../decisions/DEC-120-agent-persona-admission.md)。
 
 配置支持函数工具调用的模型。输入 `我更喜欢用中文交流。` 时，Mira 从当前输入准备偏好证据，
@@ -136,7 +136,7 @@ MIRA_MEMORY_CA_FILE='/etc/ssl/certs/ca-certificates.crt' \
 固定句式的记录标记为自述，模型解读的记录标记为未验证推断。Mira 为已注入轮次的普通消息自动登记
 发言者。标准错误中的 `social-message` 提供源事件 ID 和稳定发言对象 ID。目录保存事件位置和摘要，
 画像证据复用原始 `UserMessageInjected` 事件。
-使用 `--new-session` 重启后发送普通问题，Mira 从同一发言者的精确字段查询结果中选取最新记录，
+重启后发送普通问题，Mira 从同一发言者的精确字段查询结果中选取最新记录，
 经 Gateway 进入可选上下文。
 是否参考由 Mira 根据当轮交互决定。
 
@@ -158,7 +158,7 @@ build/debug/mira_memory_chat "$PWD/memory-chat-data" --forget-preference answer.
 ```
 
 `social-preference-erasure` 逐条报告该字段断言的记录 ID 和状态。`preference-erasure` 报告既有
-User 事务的结果，无记录时显示 `status=not-found`。用 `--new-session` 再次发问可验证长期召回。
+User 事务的结果，无记录时显示 `status=not-found`。重启后再次发问可验证长期召回。
 历史对话和来源事件按各自的保留契约处理。对话中的自然语言遗忘表达仍由
 Mira 处理。见 [独立数据擦除契约](memory-agent.md#宿主数据擦除与结算状态)。
 
@@ -174,19 +174,44 @@ build/debug/mira_memory_chat "$PWD/memory-chat-data" --forget-session-memory SES
 ```
 
 回执报告当前 Session 记忆记录和版本的删除计数，以及会话索引是否已擦除。
-会话索引保留旧来源屏障，原始事件日志仍按自身保留策略管理。完成后用 `--new-session`
-启动另一会话继续对话。原 Session 范围保持封锁，DEC-156 的同范围新世代由 M30-09 交付。
+会话索引保留旧来源屏障，原始事件日志仍按自身保留策略管理。完成后 Mira 解除对应的活动绑定，下次输入自动使用新会话。重查旧擦除回执不会解除新绑定。原 Session 范围保持封锁，DEC-156 的同范围新世代由 M30-09 交付。
+
+### 委托的状态与决定
+
+`goal_commitment_recording.hpp` 的 `delegation_snapshot(store, agent, owner)` 读取该个体在同一目标库中
+的决定版本和当前委托方的待办数量。授权器须允许两个集合的 `List` 和以个体 ID 为对象的
+`ReadDelegationState`。不要向交谈者显示内部版本。`settle_follow_up_decision` 另需
+`SettleDelegation`、原会话的当前授权以及接受时目标或计划的 `Create`。调用方确认送达后
+传入收件 Operation ID、结算事件和基于快照的 `FollowUpDecision`。`DelegationReceipt` 给出
+决定、来源、版本和可选的义务键。重放相同证据只返回原决定，不能凭回执重派执行。
+即使决定版本与总数不变，待办修订、替换和周期下次触发时间变化也会使旧快照失效。
+对话可见当前委托方的负荷总数，明细仍受上下文预算约束。内部 `workload_digest` 不进入提示。
 
 ### 保存并召回对话承诺
 
-启动普通对话后，Mira 可通过 `retain_commitment` 自主接纳一次性事项，或通过
-`retain_recurring_commitment` 接纳固定间隔计划。工具接受拟写入终答的完整原句和首次等待秒数。
-固定间隔计划还需提供 `interval_seconds`。任务成功结算后，宿主验证
-原句确实出现在耐久终答中，并向 `goals.db` 写入归属、来源和到期时间。`commitment-record` 报告
-目标或计划及其来源事件 ID，或报告拒绝原因。
+默认对话用 `decide_follow_up` 对未来的文本跟进作出决定。`choice` 取 `accept`、`decline` 或
+`counter`，`quote` 必须在交付的完整终答中唯一出现。接受时 `after_seconds` 为首次等待秒数，
+从终答事件计时，`interval_seconds` 为零表示一次性，正数表示固定周期。拒绝或提出其他条件时
+两个时间均填零，不创建任务。送达后 Mira 校验来源和状态，`commitment-record` 报告决定或错误。
+对带决定的已送达消息，重投会通过 `read_delegation_outcome(store, agent, owner, operation)` 核对
+原决定和来源回执（需要 `ReadDelegationState`）。首次与重投的 `ManagedTurnReceipt::delegation`
+给出相同的决定、可选义务 ID 和是否为周期计划，不表示任务已履约或可以执行。
+缺少决定或无法核对时，`delegation` 为空，`needs_reconciliation` 仍为真。
+终端输出 `reconcile` 和交付 ID。该查询不执行补发或代为接纳。
+到期派发和恢复时，`ConversationChannel::authorize` 会在后台对原路线再次求值。授权拒绝或异常
+阻止新派发，保留已有义务，派发错误由 `close()` 返回。
+`ManagedConversation` 在一次性目标的召回、派发和恢复时只读取 `GoalKind::Commitment`，
+普通任务仍计入当前委托方的负荷。通用派发器的 `one_shot_kind` 同时约束新工作和恢复扫描，
+默认覆盖全部一次性目标。`due`、`due_for_dispatch`、`list` 及 `pending_fulfillments`
+可用 `kind` 在分页前筛选，翻页时保留同一筛选条件。
+见 [DEC-292](../decisions/DEC-292-versioned-delegation.md)。
 
-在同一私有目录重启并使用 `--new-session`，待处理的一次性承诺和活跃重复计划可作为低优先级上下文
-进入新对话。重复计划按 ID 读取前八条，提供当前定义、周期规则及下一次触发的 Unix 毫秒值。
+在同一私有目录重启，待处理的一次性承诺和活跃重复计划可作为低优先级上下文
+进入新对话。一次性跟进按 ID 读取前八条待办，按当前修订的派发回执区分 `pending`、`prepared`
+和 `submitted_unverified`。`recent_fulfillments(owner, kind, limit)` 按履约时间倒序返回已履约目标，
+需要 `List` 权限，范围为 1～128 条。对话取最近八条已履约跟进，标为 `fulfilled`，即使没有待办
+也可召回。证据事件和原始来源保留在上下文元数据，模型只看到跟进内容、状态和时间。
+重复计划按 ID 读取前八条，提供当前定义、周期规则及下一次触发的 Unix 毫秒值。
 目标归属按 tenant 和 user 绑定。`--forget-session-memory` 的清理范围为会话记忆和会话索引。
 见 [DEC-268](../decisions/DEC-268-record-cli-agent-selected-commitments.md)、
 [DEC-271](../decisions/DEC-271-cli-recurring-commitments.md) 和
@@ -230,8 +255,7 @@ printf '%s\n' 'What file size in bytes was previously observed?' | \
 
 宿主用 `ObservationRecorded` 和 `TaskFactVerified` 保存证据，协调层在结算时触发 Record。
 `file-observation` 报告验证事件 ID。后续相关提问通过 Recall 读取仍有效的同会话观测，
-`memory-use` 报告实际入模的记录 ID 和版本。示例只在一小时内提供该次历史观测。再用
-`--new-session` 可验证会话隔离。详见 [DEC-263](../decisions/DEC-263-record-session-verified-task-observations.md)。
+`memory-use` 报告实际入模的记录 ID 和版本。示例只在一小时内提供该次历史观测。使用另一个认证主体可验证会话隔离。详见 [DEC-263](../decisions/DEC-263-record-session-verified-task-observations.md)。
 
 ### 验证技能记忆
 
@@ -1708,3 +1732,52 @@ checkpoint/WAL、vacuum、备份保留和索引重建屏障必须分别结算。
 持久会话片段索引的范围与证据见 [M30-12 验收](../plans/m30-memory-acceptance.md#history-conversation-index)。
 其他上下文资产、事件后端选择和规模基准由[存储维护计划](../plans/maintenance-2026-11-memory-storage.md)追踪。
 旧 JSON 导入仍待冻结。本示例的 checkpoint 持久化限于任务恢复。
+
+## 从统一入口提供原生工具
+
+宿主按[原生工具目录](model-agent-loop.md#原生工具目录)准备清单和处理函数，在 `open` 之前配置。
+`trust` 来自部署许可，`modules` 为已配置的 `HostToolModule`，`authorize_tool` 由渠道适配器提供。
+
+```cpp
+auto catalog = mira::ToolCatalog::create(std::move(trust), std::move(modules));
+if (!catalog)
+    return catalog.error();
+config.tools = mira::ManagedToolBinding{catalog.value(), authorize_tool};
+return mira::ManagedConversation::open(std::move(config), std::move(channel));
+```
+
+`authorize_tool(route, module_id, member, args)` 对绑定路线检查工具可见性和具体调用授权。
+授权函数必须线程安全、有界，权限撤销或异常应拒绝。参数指针仅在回调期间有效。`open` 拒绝不完整的绑定或与受管工具冲突的名称。
+普通回合按当前环境重新投影。模型提出调用后再次核查授权，拒绝时不进入实现。撤权不能撤回已经发生的副作用。
+未提供外部来源时默认内建能力不变。到期跟进仍使用独立的交付工具。完整示例见[受管工具测试](../../tests/m40/managed_tools_test.cpp)。
+
+[已有 MCP 会话](model-agent-loop.md#接入已有-mcp-会话)作为 `ToolCatalog::create` 的第三个参数，与原生模块共享
+`ManagedToolBinding` 和按路线授权的回调。停止连接时明确请求撤销，保持传输对象存活至 Executor 完成关闭。
+
+需要隔离每次桌面观察或验证回执时，使用同一绑定的 `Factory`。下面的 `desktop_module` 由平台适配器提供，
+其处理函数按值持有任务身份和本轮资源。`route`、`context` 的引用仅在工厂同步调用期间有效。
+
+```cpp
+mira::ManagedToolBinding::Factory make_catalog =
+    [trust] (const mira::ConversationRoute &route, const mira::OperationContext &context) {
+        auto module = desktop_module(route, context.task, context.session, context.task_epoch);
+        return mira::ToolCatalog::create(trust, {std::move(module)});
+    };
+config.tools = mira::ManagedToolBinding{std::move(make_catalog), authorize_tool};
+```
+
+工厂在任务工作单元内执行，每个新普通回合调用一次，无需宿主分派线程。只执行有界装配，不在工厂中调用平台动作。
+已处理消息的重投不创建目录。`open` 检查工厂非空，返回目录时校验保留名并再次检查任务有效性。空指针和异常均使该轮失败。
+独立创建的目录各自持有模块配额。要同时共享 MCP 连接和隔离当轮桌面状态，可在上述工厂中捕获部署目录 `shared`，
+将返回类型写为 `mira::Result<mira::ManagedToolBinding::Catalog>`，末尾使用以下代码。
+
+```cpp
+auto local = mira::ToolCatalog::create(trust, {std::move(module)});
+if (!local)
+    return local.error();
+return shared->combine(*local.value());
+```
+
+两个目录都须来自同一部署且已通过准入。组合拒绝相同模块 ID 或工具名，保留原绑定、模块配额和连接的撤销状态。
+环境协商、声明冲突和投影预算在全集上统一计算。每个视图独立授权和操作去重。不要为每个任务重复准入同一远端连接。
+示例见[受管工具联验](../../tests/m40/managed_tools_test.cpp)。

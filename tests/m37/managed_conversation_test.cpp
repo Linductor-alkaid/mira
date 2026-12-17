@@ -3,7 +3,9 @@
 #include "support/m3_support.hpp"
 
 #include <mira/managed_conversation.hpp>
+#include <mira/sqlite_goal_store.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <stdexcept>
 
@@ -85,7 +87,7 @@ void run() {
     auto turn = make_turn(journal);
     ConversationMessage message{m28::make_principal(), "first", "terminal", "route", "hello"};
     auto receive = [&] { return turn->receive(message, make_control_context()); };
-    journal->reject = "mira.conversation.receive-reserved.v1";
+    journal->reject = "mira.conversation.receive-reserved.v2";
     check(!receive() && sends == 0 && host.ledger_event_types().empty(),
           "an unconfirmed reservation blocks intake before creating work");
     journal->reject.clear();
@@ -105,10 +107,31 @@ void run() {
     check(repeated.duplicate && repeated.delivery == ReplyDelivery::Delivered &&
               repeated.delivery_id == first.delivery_id && sends == 1,
           "redelivery reads the original receipt");
+    auto old = std::make_shared<FaultStore>();
+    const auto stream = SessionId{first.delivery_id.value};
+    const auto original = take(journal->read({stream, {}, 3}));
+    check(original.events.size() == 3 && original.events.front().payload.data.size() == 128 &&
+              original.events.front().payload.data.find(message.text) == std::string::npos,
+          "the reservation only stores the two digests");
+    for (const auto &event : original.events) {
+        auto payload = event.payload;
+        if (payload.type == "mira.conversation.receive-reserved.v2") {
+            payload.type = "mira.conversation.receive-reserved.v1";
+            payload.data = digest_string(message.destination).to_string();
+        }
+        take(old->append({event.event_id, event.runtime_id, stream, {}, payload}));
+    }
+    auto legacy = make_turn(old);
+    const auto prior = take(legacy->receive(message, make_control_context()));
+    check(prior.duplicate && prior.delivery_id == first.delivery_id && sends == 1,
+          "read v1 receipts without admitting a new turn");
+    take(legacy->close());
+    message.text += "!";
     message.destination = "different route";
     auto conflict = receive();
     check(!conflict && conflict.error().code == ErrorCode::PermissionDenied && sends == 1,
           "redelivery cannot move the bound route");
+    message.text = "hello";
     message.channel = "other-channel";
     check(take(receive()).delivery_id != first.delivery_id && sends == 2,
           "channels have distinct idempotency scopes");
@@ -194,6 +217,37 @@ void run() {
     const auto stopped = receive();
     check(!stopped && sends == 5, "executor shutdown blocks new work");
 }
+
+class FollowUpProvider final : public IModelProvider {
+  public:
+    explicit FollowUpProvider(std::shared_ptr<const ModelProfile> profile)
+        : profile_(std::move(profile)) {}
+
+    const ModelProfile &profile() const override { return *profile_; }
+    Result<ModelResponse> infer(const ModelRequest &request, const OperationContext &context,
+                                const ProviderInferOptions &options) override {
+        auto response = text_response("fixture reply");
+        if (!selected_) {
+            const auto tool =
+                std::ranges::find(request.tools, "decide_follow_up", &ExposedToolSpec::wire_name);
+            check(tool != request.tools.end(), "managed follow-up decision is available");
+            BuiltinToolSpec spec;
+            spec.tool_id = tool->tool_id;
+            spec.wire_name = tool->wire_name;
+            response = tool_call_response(
+                spec,
+                R"({"choice":"accept","quote":"fixture reply","after_seconds":3600,"interval_seconds":0})");
+            selected_ = true;
+        }
+        return RecordingProvider(profile_, std::vector{std::move(response)})
+            .infer(request, context, options);
+    }
+
+  private:
+    std::shared_ptr<const ModelProfile> profile_;
+    bool selected_ = false;
+};
+
 void owned_conversation() {
     struct PrivateDirectory {
         std::filesystem::path path = std::filesystem::temp_directory_path() /
@@ -215,13 +269,11 @@ void owned_conversation() {
         .executor = executor,
         .data_directory = root.path,
         .agent_id = Id128::generate(),
-        .route = route,
-        .session = SessionId::generate(),
+        .routes = {route},
         .environment = std::make_shared<test::FakeEnvironment>(),
         .create_model = [&]() -> Result<std::shared_ptr<IModelProvider>> {
             ++creates;
-            std::shared_ptr<IModelProvider> model = std::make_shared<RecordingProvider>(
-                profile, std::vector{text_response("fixture reply")});
+            std::shared_ptr<IModelProvider> model = std::make_shared<FollowUpProvider>(profile);
             inbound_model = model;
             return model;
         }};
@@ -259,15 +311,148 @@ void owned_conversation() {
     const auto first = take(turn->receive(message, make_control_context()));
     check(first.delivery == ReplyDelivery::Delivered && !first.memory_error && sends == 1,
           "default composition delivers a durably recorded turn");
+    check(!first.needs_reconciliation && first.delegation &&
+              first.delegation->choice == DelegationChoice::Accept &&
+              first.delegation->obligation && !first.delegation->recurring,
+          "accepted turn exposes its one-time obligation");
     check(turn->close() && turn->close() && inbound_model.expired(),
           "close releases owned resources and is idempotent");
     check(executor.submit_auto([] { return 7; }).get() == 7,
           "closing the conversation leaves the borrowed executor usable");
     auto reopened = take(ManagedConversation::open(config, channel));
+    message.text += " ";
+    const auto conflict = reopened->receive(message, make_control_context());
+    check(!conflict && conflict.error().code == ErrorCode::AlreadyExists && sends == 1,
+          "reopening rejects changed text even if it only differs by whitespace");
+    message.text.pop_back();
     const auto repeated = take(reopened->receive(message, make_control_context()));
     check(repeated.duplicate && repeated.delivery_id == first.delivery_id && sends == 1,
           "reopening owned services keeps the durable delivery identity");
+    check(!repeated.needs_reconciliation && repeated.delegation == first.delegation,
+          "reopening returns the original settled decision and obligation");
     check(static_cast<bool>(reopened->close()), "close reopened owned conversation");
+    auto multi = config;
+    multi.routes.push_back(route);
+    check(!ManagedConversation::open(multi, channel), "reject ambiguous user binding");
+    auto &other = multi.routes.back();
+    other.principal.user_id = UserId::generate();
+    other.principal.tenant_id = TenantId::generate();
+    check(!ManagedConversation::open(multi, channel), "reject another tenant");
+    other.principal.tenant_id = route.principal.tenant_id;
+    other.destination = "second";
+    std::vector<std::shared_ptr<RecordingProvider>> models;
+    multi.create_model = [&]() -> Result<std::shared_ptr<IModelProvider>> {
+        models.push_back(std::make_shared<RecordingProvider>(
+            profile, std::vector<ModelResponse>(74, text_response("ok"))));
+        return std::shared_ptr<IModelProvider>(models.back());
+    };
+    std::vector<SessionId> sessions;
+    std::vector<UserId> recipients;
+    ConversationChannel inbox{
+        [](const auto &) { return true; },
+        [&](const ConversationRoute &recipient, const auto &, const OperationContext &ctx) {
+            sessions.push_back(ctx.session);
+            recipients.push_back(recipient.principal.user_id);
+            return ReplyDelivery::Delivered;
+        }};
+    auto shared_inbox = take(ManagedConversation::open(multi, inbox));
+    ConversationMessage alice{route.principal, "shared-id", route.channel, route.destination,
+                              "private-alice-749"};
+    ConversationMessage bob{other.principal, "shared-id", other.channel, other.destination,
+                            "private-bob-823"};
+    const auto a = take(shared_inbox->receive(alice, make_control_context()));
+    const auto b = take(shared_inbox->receive(bob, make_control_context()));
+    check(!a.duplicate && !b.duplicate && a.delivery_id != b.delivery_id && sessions.size() == 2 &&
+              sessions[0] != sessions[1] && recipients[0] == alice.principal.user_id &&
+              recipients[1] == bob.principal.user_id,
+          "same input ID is scoped by principal");
+    check(models.size() == 3 && models[0]->requests().size() == 2 &&
+              models[0]->request_text(1).find(alice.text) == std::string::npos,
+          "one input gateway keeps private prompts isolated");
+    bob.destination = alice.destination;
+    check(!shared_inbox->receive(bob, make_control_context()), "deny another user's destination");
+    bob.destination = "second";
+    check(shared_inbox->close().has_value(), "close both routes");
+    std::ranges::reverse(multi.routes);
+    models.clear();
+    shared_inbox = take(ManagedConversation::open(multi, inbox));
+    check(take(shared_inbox->receive(bob, make_control_context())).duplicate &&
+              models.front()->requests().empty(),
+          "redelivery stays read-only after route reordering");
+    for (auto who : {alice, bob}) {
+        who.input_id = "recall";
+        who.text = "repeat my private note";
+        check(take(shared_inbox->receive(who, make_control_context())).delivery ==
+                  ReplyDelivery::Delivered,
+              "deliver recalled turn");
+    }
+    check(sessions.size() == 4 && sessions[0] == sessions[2] && sessions[1] == sessions[3],
+          "restart restores each internal session independently of route order");
+    const auto first_prompt = models.front()->request_text(0);
+    const auto second_prompt = models.front()->request_text(1);
+    check(first_prompt.find(alice.text) != std::string::npos &&
+              first_prompt.find(bob.text) == std::string::npos &&
+              second_prompt.find(bob.text) != std::string::npos &&
+              second_prompt.find(alice.text) == std::string::npos,
+          "only the sender's private history reaches the model after restart");
+    check(shared_inbox->close().has_value(), "stop both dispatchers before closing storage");
+    models.clear();
+    shared_inbox = take(ManagedConversation::open(multi, inbox));
+    auto follow = bob;
+    for (int i = 0; i < 66; ++i) {
+        follow.input_id = "long-dialog-" + std::to_string(i);
+        follow.text = "interlude " + std::to_string(i);
+        const auto received = take(shared_inbox->receive(follow, make_control_context()));
+        check(received.delivery == ReplyDelivery::Delivered && !received.memory_error &&
+                  sessions.back() == sessions[1],
+              "settled turns do not exhaust active task slots");
+    }
+    check(shared_inbox->close().has_value(), "close after long dialog");
+    models.clear();
+    shared_inbox = take(ManagedConversation::open(multi, inbox));
+    check(take(shared_inbox->receive(bob, make_control_context())).duplicate &&
+              models.front()->requests().empty(),
+          "archived turn retains delivery receipt");
+    follow.input_id = "back-to-note";
+    follow.text = "what was the private-bob note?";
+    check(take(shared_inbox->receive(follow, make_control_context())).delivery ==
+                  ReplyDelivery::Delivered &&
+              models.front()->request_text(0).find(bob.text) != std::string::npos &&
+              models.front()->request_text(0).find(alice.text) == std::string::npos,
+          "restart recalls an older topic without exposing another sender");
+    check(shared_inbox->close().has_value(), "close after archived recall");
+    // A revoked route must block preparation of an existing due obligation, even
+    // when no new inbound message is received after reopening the directory.
+    const GoalKey key{{route.principal.tenant_id, route.principal.user_id}, Id128::generate()};
+    auto goals = take(SqliteGoalStore::open(executor, {.path = root.path / "goals.db"}));
+    const auto now = std::chrono::floor<std::chrono::milliseconds>(Timestamp::now().wall);
+    take(goals->create(
+        key, {GoalKind::Commitment, "follow up", EventId::generate(), now - 1h, now - 1min, {}}));
+    check(goals->close().has_value(), "release preexisting commitment");
+    goals.reset();
+    for (const bool throws : {false, true}) {
+        std::promise<void> checked;
+        std::atomic<bool> observed{false};
+        channel.authorize = [&](const ConversationRoute &) {
+            if (!observed.exchange(true))
+                checked.set_value();
+            if (throws)
+                throw std::runtime_error("fixture route probe failed");
+            return false;
+        };
+        auto denied = take(ManagedConversation::open(config, channel));
+        check(checked.get_future().wait_for(5s) == std::future_status::ready,
+              "background dispatch checks the live grant");
+        const auto closed = denied->close();
+        check(!closed && closed.error().code == ErrorCode::PermissionDenied && sends == 1,
+              "route rejection is visible and does not send");
+        goals = take(SqliteGoalStore::open(executor, {.path = root.path / "goals.db"}));
+        check(!take(goals->read_dispatch(key)) &&
+                  take(goals->read(key))->state == GoalState::Pending,
+              "withdrawn grant leaves an unprepared, pending obligation");
+        check(goals->close().has_value(), "release checked obligation");
+        goals.reset();
+    }
     (void)executor.shutdown(true);
 }
 } // namespace

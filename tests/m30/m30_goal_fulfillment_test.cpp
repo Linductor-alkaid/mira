@@ -74,7 +74,25 @@ int only_runtime_completion_can_fulfill_after_restart() {
     MIRA_CHECK(
         fixture.goals->fulfill_dispatch(dispatch.value(), *fixture.events).value().resolution ==
         fulfilled.value().resolution);
+    const auto recent = fixture.goals->recent_fulfillments(fixture.owner, GoalKind::Commitment, 1);
+    MIRA_CHECK(recent && recent.value().size() == 1 && recent.value().front().key == goal &&
+               recent.value().front().resolution == fulfilled.value().resolution);
+    MIRA_CHECK(fixture.goals
+                   ->recent_fulfillments({fixture.owner.tenant, UserId::generate()},
+                                         GoalKind::Commitment, 8)
+                   .value()
+                   .empty());
+    MIRA_CHECK(
+        fixture.goals->recent_fulfillments(fixture.owner, GoalKind::Task, 8).value().empty());
+    MIRA_CHECK(!fixture.goals->recent_fulfillments(fixture.owner, GoalKind::Commitment, 0));
+    MIRA_CHECK(fixture.reopen_goals([](const GoalStoreAccess &access) {
+        return access.operation != GoalStoreOperation::List;
+    }));
+    MIRA_CHECK(!fixture.goals->recent_fulfillments(fixture.owner, GoalKind::Commitment, 8));
+    MIRA_CHECK(fixture.reopen_goals());
     MIRA_CHECK(fixture.goals->erase(goal));
+    MIRA_CHECK(
+        fixture.goals->recent_fulfillments(fixture.owner, GoalKind::Commitment, 8).value().empty());
     MIRA_CHECK(!fixture.goals->fulfill_dispatch(dispatch.value(), *fixture.events));
     return 0;
 }
@@ -423,6 +441,31 @@ int poller_reconciles_existing_receipts_after_restart() {
     MIRA_CHECK(
         fixture.goals->settle(prepared_only, 1, {GoalState::Cancelled, EventId::generate(), now}));
 
+    const auto ordinary = ordered_goal(fixture.owner, 5);
+    MIRA_CHECK(fixture.goals->create(
+        ordinary,
+        {GoalKind::Task, "Review once due", EventId::generate(), now - 1h, now - 2min, {}}));
+    const auto tasks =
+        fixture.goals->list({fixture.owner, GoalState::Pending, 1, {}, GoalKind::Task});
+    MIRA_CHECK(tasks && !tasks.value().next && tasks.value().records.size() == 1 &&
+               tasks.value().records.front().key == ordinary);
+    const auto scoped =
+        fixture.goals->due_for_dispatch({fixture.owner, now, 1, {}, GoalKind::Commitment});
+    MIRA_CHECK(scoped && !scoped.value().next && scoped.value().records.size() == 1 &&
+               scoped.value().records.front().key == due_for_dispatch);
+    const auto prepared = fixture.goals->prepare_dispatch(ordinary, 1, now);
+    MIRA_CHECK(prepared &&
+               fixture.goals->record_dispatch_submission(
+                   prepared.value().key, {SessionId::generate(), TaskId::generate(), now}));
+    const auto submitted =
+        fixture.goals->pending_fulfillments({fixture.owner, 1, {}, GoalKind::Task});
+    MIRA_CHECK(submitted && !submitted.value().next &&
+               submitted.value().records == std::vector{prepared.value().key});
+    const auto invalid = static_cast<GoalKind>(2);
+    MIRA_CHECK(!fixture.goals->pending_fulfillments({fixture.owner, 1, {}, invalid}));
+    MIRA_CHECK(!fixture.goals->due_for_dispatch({fixture.owner, now, 1, {}, invalid}));
+    MIRA_CHECK(!fixture.goals->list({fixture.owner, {}, 1, {}, invalid}));
+
     MIRA_CHECK(fixture.host.coordinator_->close());
     fixture.host.coordinator_.reset();
     fixture.events.reset();
@@ -437,10 +480,11 @@ int poller_reconciles_existing_receipts_after_restart() {
     }));
     MIRA_CHECK(fixture.wait_for([&] { return now_ms() >= expires; }));
     GoalDispatchPollerOptions options{10ms, 2s, 1, fixture.events};
+    options.one_shot_kind = GoalKind::Commitment;
     std::atomic<std::size_t> unnecessary_publications{0};
     options.publish_completion = [&](const GoalDispatchKey &key, const GoalDispatchSubmission &,
                                      const OperationContext &) -> Result<bool> {
-        if (key.goal == completed)
+        if (key.goal == completed || key.goal == ordinary)
             ++unnecessary_publications;
         return false;
     };

@@ -343,8 +343,8 @@ std::optional<ModelInputItem> AgentLoop::build_working_context_block(const Agent
 }
 
 Result<ModelRequest>
-AgentLoop::build_request(const AgentLoopSpec &spec, const Observation &observation,
-                         const std::string &extra_instruction,
+AgentLoop::build_request(ToolDiscovery &discovery, const AgentLoopSpec &spec,
+                         const Observation &observation, const std::string &extra_instruction,
                          const std::vector<TextPart> &user_instructions,
                          const std::vector<ToolExecutionRecord> &tool_results) {
     const auto schema = agent_decision_schema();
@@ -535,22 +535,18 @@ AgentLoop::build_request(const AgentLoopSpec &spec, const Observation &observati
     request.prompt_provenance.system_template_digest = digest_string("mira.agent-loop.system.v1");
     request.prompt_provenance.decision_schema_digest =
         request.output_contract.canonical_schema_digest;
-    if (tool_selector_) {
-        const auto available = request.tools.size();
-        auto selected = loop_support::select_tools(spec, request, tool_selector_);
-        emit(spec, selected ? "ModelToolsSelected" : "ModelToolSelectionFailed",
-             loop_support::selection_detail(request, available, selected),
-             selected ? EventClass::State : EventClass::Diagnostic);
-        if (!selected) {
-            return selected.error();
-        }
-    }
+    auto selected = loop_support::prepare_tools(
+        spec, request, tool_selector_, discovery, gateway_.router(),
+        [&](auto type, auto detail, auto kind) { emit(spec, type, std::move(detail), kind); });
+    if (!selected)
+        return selected.error();
     return request;
 }
 
 Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const OperationContext &context,
                                        ILoopVerifier &verifier) {
     AgentLoopResult result;
+    ToolDiscovery discovery(tools_.get());
     if (spec.goal.empty()) {
         return loop_error(ErrorCode::InvalidArgument, "loop goal must not be empty");
     }
@@ -625,8 +621,8 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
         };
 
         // --- Reason / Plan -----------------------------------------------
-        auto request =
-            build_request(spec, observation.value(), feedback, user_instructions, tool_results);
+        auto request = build_request(discovery, spec, observation.value(), feedback,
+                                     user_instructions, tool_results);
         if (!request) {
             result.outcome = LoopOutcome::Failed;
             result.safe_summary = "request assembly failed";
@@ -783,10 +779,11 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
                     break;
                 }
                 const bool superseded = user_input_pending();
+                auto &target = discovery.target(proposal);
                 auto executed =
                     superseded ? Result<ToolExecutionRecord>{loop_support::superseded_tool_result(
                                      proposal)}
-                               : tools_->execute(proposal, context);
+                               : target.execute(proposal, context);
                 if (!executed) {
                     abort = executed.error().code == ErrorCode::Cancelled ? LoopOutcome::Cancelled
                                                                           : LoopOutcome::Failed;

@@ -5,7 +5,7 @@
 > 所属计划：[Mira 实施总计划](mira-implementation-plan.md)
 > 依据：[DEC-196](../decisions/DEC-196-agent-owned-decisions-and-social-participation.md)、[DEC-195](../decisions/DEC-195-autonomous-memory-and-data-erasure.md)、[DEC-202](../decisions/DEC-202-outward-and-task-conversations.md)、
 > [DEC-288](../decisions/DEC-288-task-execution-strategy.md)、[DEC-290](../decisions/DEC-290-unified-agent-host.md)
-> 更新日期：2026-12-15
+> 更新日期：2026-12-16
 > 发布边界：先交付可重复的隔离实验和宿主参考接线，再逐项验收生产通道
 
 ## 1. 实验与交付顺序
@@ -22,6 +22,15 @@ Mira 是实验中的行动主体。外部参与者提供消息、约定、环境
 [对外会话与任务会话设计](../design/outward-and-task-conversations.md)按 M37-08/09 接通收件、
 决策与进度，结合 M32-09 验收执行中投递。M37-10 使用 M30 的分类记忆和 M31 的价值信号
 组成每轮上下文。M37-07 的综合实验覆盖这条链路。
+
+### 近期实施顺序（2026-12-15）
+
+1. M37-02/03/04 先交付状态与委托接纳基础。按 [DEC-292](../decisions/DEC-292-versioned-delegation.md)
+   在一次性与周期性跟进上验证决定与实际履约关联，随后扩展普通工作。
+2. M37-08/09/11 接通对外会话、独立任务进度和逐步选路。同步冻结 M38-02，使用 M39-05d
+   在 Mirage 隔离验证同一任务内的 Workflow、环境探索和视觉回流。
+3. M38-03～09 交付失败草稿、指导重开、验证发布与复用，M37-10 验证上下文连续性。
+4. 接续 M32/M33、M39-06/07，再做 M37-05～07 综合实验。各项仍按独立证据验收。
 
 ## 2. 已实现路径的调整
 
@@ -188,6 +197,10 @@ ctest --test-dir build/debug -j 8 --output-on-failure \
 Mira Maintainers 在测试模型与独立授权的外部渠道就绪后补跑联验。启动资源装配收敛、异步收件、
 已交付答复后的承诺写入恢复和渠道对账继续按 M37-08 跟踪。
 
+### M37-08 嵌入式交付对账边界
+
+2026-12-16，[M40-04o28](m40-unified-tool-access.md) 已在 Mirage 验证保存失败不登记目标、已登记目标重启恢复和重投去重。产品回答保存后、目标登记前中断仍可能丢失内存中的待确认选择。重新提交原消息只返回原回执。M37-08 继续跟踪跨库对账。验收需在两次写入之间中断进程，重启后核对原路由、原答复与授权，证明恢复时不会重放工具、重复登记或重复投递。
+
 ### M37-08 持久文本会话默认装配
 
 2026-12-14，Linux Debug。按 [DEC-287](../decisions/DEC-287-managed-conversation-open.md)，普通 CLI、
@@ -299,3 +312,46 @@ Mirage Linux Release 149/149 通过，含私有 Xvfb。`tests/manual/unified_con
 2026-12-15，PR #134 Windows Debug 和 Release 的进程夹具使用 cp1252 写入中文失败。
 本地以 `LC_ALL=C PYTHONUTF8=0 PYTHONCOERCECLOCALE=0` 复现相同位置的编码错误。
 两个文本管道均显式使用 UTF-8 后原夹具在 ASCII 和常规环境通过。Windows 由 PR CI 复验。
+
+## M37-02/03/04 跟进委托验证（2026-12-15）
+
+- Linux Debug，`ctest --test-dir build/debug -R 'm30_goal_(occurrence_)?store_test'` 2/2。
+  目标库迁移至 1.12，旧版恢复修复仅对 1.11 之前的库执行。保留旧目标和周期计划，决定表初始为空。
+- Linux Debug，`mira_m30_goal_commitment_consumer_test` 通过。1.11 重开、终答核对、权限拒绝、
+  决定落库时注入故障、重试与重放、跨主体计数隔离、旧决定版本、同版本待办数量变化、拒绝、
+  反提案及周期计划均有断言。当前快照只覆盖决定版本和待办计数，完整个体状态仍待验收。
+- 默认 `ManagedConversation` 将一次性和周期性工具合并为 `decide_follow_up`。Linux Debug
+  `ctest --test-dir build/debug -R 'managed_conversation|mira_memory_chat_process'` 3/3。
+  扩展进程断言后重跑 `mira_memory_chat_process_test` 通过。拒绝、反提案未创建义务，重投一次的
+  即时跟进仅执行一次，由决定关联已履约 Goal 和实际派发的 Runtime Task。普通工作的接纳仍待接线。
+- M37-08，Linux Debug，`ctest --test-dir build/debug -R 'managed_conversation|mira_m30_goal_commitment_consumer'` 3/3。
+  在送达后注入决定写入失败，移除故障并重启，同一交付 ID 仍提示待对账。成功结算后重启无误报。
+  两条路径均无新模型调用、回复或重复义务。覆盖拒绝读取和跨主体查询。此步只识别缺失回执，
+  未完成决定的授权补救和渠道侧不确定送达仍由 Mira Maintainers 在接入恢复流程后验证。
+- M37-02，Linux Debug，`mira_m30_goal_commitment_consumer_test` 和 `mira_managed_conversation_process_test`
+  通过 2/2。快照增加排序后的负荷摘要，重开稳定，同数量的期限修订和周期推进会拒绝旧决定。
+  当前委托方有工作时，模型收到负荷总数。固定回环模型对同样请求在空闲时接受，重开后有一项待办时
+  给出反提案，数据库只含一项义务。这项对照验证状态接线，真实模型选择质量由 Mira Maintainers
+  在有隔离模型配置后验证。
+- M37-04，Linux Debug，`mira_managed_conversation_test` 连续通过 5 次。带已有到期义务重开，
+  无收件时由派发器复核渠道授权。拒绝和授权器异常均返回权限错误，不分配派发身份、不发送，保留原待办。
+- M37-03/08，Linux Debug，受管会话、进程和承诺存储测试通过 3/3。动态注册的工具完成接纳后，
+  首次回执和重开后的重投回执包含相同决定和义务标识。周期来源回执损坏返回 `DataLoss`。
+- M37-04/11，Linux Debug，跟进进程、受管会话和履约测试通过 4/4。相同标题、同一委托方的普通工作
+  更早到期，单条分页只派发跟进。普通工作保持待办，已有任务绑定也不交给文本恢复。通用查询仍可
+  取得两类目标。普通工作的独立准入与执行由 Mira Maintainers 在 M37-03/09 接线后另验。
+- M37-08/09，Linux Debug，`mira_m30_goal_fulfillment_test` 与 `mira_memory_chat_process_test` 通过。
+  进程重开并切换会话后，同一请求的模型上下文能区分待办、已提交未核验和已有履约证据的跟进。
+  验证归属、类型、读取权限与擦除，模型正文不含派发标识。此处尚未覆盖通用任务步骤与计划版本。
+
+### 跟进委托阶段复验（2026-12-15）
+
+基于 `a7718ea` 的 Linux Debug 构建通过。`ctest --test-dir build/debug -j8 --output-on-failure`
+通过 238/238。`architecture-check`、`docs-check`、`platform-boundary-check`、`format-check`
+以及 `git diff a7718ea --check` 通过。阶段覆盖默认受管会话、终端进程、回环模型、实际 SQLite
+存储和 Runtime 调度。M37-02/03/04/08/09/11 保持进行中。
+
+Mira Maintainers 在普通工作具备验收条件、资源范围及独立执行路径后补验普通委托。
+当前 Mirage 产品使用 `ConversationLoop`，本步未改动其消费接口。Mira 与 Mirage Maintainers
+待 M39-05d 接通任务调度后，在隔离桌面验证 Workflow、环境探索和视觉回流。真实模型验证
+待隔离配置可用，其他平台构建与测试待相应 CI 环境复验。

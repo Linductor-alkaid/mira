@@ -46,7 +46,10 @@ def main(binary):
     recurring_quote = 'I will remind you to check Elm-913 in two seconds and every six seconds after that.'
     recurring_delivery = 'Reminder: check Elm-913.'
     delivery = '17 × 23 = 391.'
+    negotiate = {'Please review it now.': 'decline', 'Can you send an update every minute?': 'counter'}
     commitment_selections = {
+        'Please review it now.': 'I cannot take on the review.',
+        'Can you send an update every minute?': 'Would hourly updates work?',
         accept_followup: accepted_quote,
         due_followup: due_quote,
         due_restart: restart_quote,
@@ -144,11 +147,10 @@ def main(binary):
         tool_names = {tool['function']['name'] for tool in body.get('tools', [])}
         if user in commitment_selections:
             schemas = {tool['function']['name']: tool['function'] for tool in body['tools']}
-            for name, fields in (('retain_commitment', {'quote', 'after_seconds'}),
-                                 ('retain_recurring_commitment', {'quote', 'after_seconds', 'interval_seconds'})):
-                function = schemas[name]
-                assert function['strict'] is True and function['parameters']['additionalProperties'] is False
-                assert set(function['parameters']['properties']) == set(function['parameters']['required']) == fields
+            fields = {'choice', 'quote', 'after_seconds', 'interval_seconds'}
+            function = schemas['decide_follow_up']
+            assert function['strict'] is True and function['parameters']['additionalProperties'] is False
+            assert set(function['parameters']['properties']) == set(function['parameters']['required']) == fields
         followup_tool = 'deliver_follow_up' in tool_names
         restarting = followup_tool and any(restart_quote in (item.get('content') or '')
                                             for item in body['messages'])
@@ -209,10 +211,12 @@ def main(binary):
                 arguments = dict(from_prior_name='', to_prior_name='', prior_quote='', effective_on='')
                 arguments.update(relationship_calls[user])
             elif user in commitment_selections:
-                tool = 'retain_recurring_commitment' if user == recurring_input else 'retain_commitment'
-                arguments = {'quote': commitment_selections[user],
+                tool = 'decide_follow_up'
+                arguments = {'choice': 'accept', 'interval_seconds': 0, 'quote': commitment_selections[user],
                              'after_seconds': 2 if user in (due_followup, due_restart, due_unavailable,
                                                             recurring_input) else 3600}
+                if user in negotiate:
+                    arguments.update(choice=negotiate[user], after_seconds=0)
                 if user == recurring_input:
                     arguments['interval_seconds'] = 6
             elif followup_tool and not unavailable:
@@ -233,7 +237,7 @@ def main(binary):
                     'function': {'name': tool, 'arguments': json.dumps(arguments)},
                 }]}
                 finish = 'tool_calls'
-        elif user in (accept_followup, due_followup, due_restart, due_unavailable, recurring_input):
+        elif user in negotiate or user in (accept_followup, due_followup, due_restart, due_unavailable, recurring_input):
             message['content'] += '\n' + commitment_selections[user]
         elif 'deliver_follow_up' in tool_names:
             message['content'] = followup_output
@@ -267,7 +271,9 @@ def main(binary):
                  expect_model=True, expect_selection=False, reporter="local"):
             args = [binary, str(directory)]
             if new_session:
-                args.append('--new-session')
+                # Exercise long-term recall with a cold history in this isolated fixture.
+                for binding in directory.glob('session-*'):
+                    binding.unlink()
             if file is not None:
                 args.extend(['--inspect-file', str(file)])
             request_count = len(requests)
@@ -786,6 +792,12 @@ def main(binary):
 
         _, declined, _ = chat(goal_root, decline_followup + '\n')
         assert 'commitment-record' not in declined and not commitments(), declined
+        for prompt in negotiate:
+            chat(goal_root, prompt + '\n', expect_selection=True)
+        with closing(sqlite3.connect(goal_db)) as db:
+            assert db.execute('SELECT revision,choice,obligation FROM delegation_decisions '
+                              'ORDER BY revision').fetchall() == [(1, 1, None), (2, 2, None)]
+        assert not commitments()
         _, mismatched, _ = chat(goal_root, changed_mind + '\n', expect_selection=True)
         assert 'commitment-record rejected: commitment quote is outside the complete answer' in mismatched
         assert not commitments(), commitments()
@@ -861,6 +873,14 @@ def main(binary):
                 stdout, stderr = out_path.read_text(encoding='utf-8'), err_path.read_text()
                 return stdout, stderr
 
+        # An earlier ordinary task shares the owner and even the title, but it must never
+        # be handed to the text delivery worker or consume its one-row page.
+        task_id = uuid.uuid4().hex
+        with closing(sqlite3.connect(goal_db)) as db:
+            db.execute('INSERT INTO goals(tenant,owner,id,state,revision,kind,title,source_event,created_at,due_at) '
+                       'SELECT tenant,owner,?,0,1,0,title,?,created_at-2000,created_at-1000 FROM goals WHERE id=?',
+                       (task_id, uuid.uuid4().hex, due_goal[0]))
+            db.commit()
         # The normal managed text host leaves stdin open without receiving a message.
         event_log = goal_root / 'events' / 'events.log'
         before_dispatch = event_log.stat().st_size
@@ -883,7 +903,8 @@ def main(binary):
         assert dispatch == (due_goal[0], delivered['operation'], delivered['session'],
                             delivered['task']), dispatch
         assert saved_goal in commitments(), commitments()
-        stdout, again_log = serve(stderr_marker='ready session=')
+        assert any(goal[:3] == (task_id, 0, 1) for goal in commitments())
+        stdout, again_log = serve(stderr_marker='commitment-dispatch ready')
         assert not stdout and len(due_requests) == 2, (stdout, again_log)
         assert 'submitted=0 started=0 fulfilled=0 failures=0' in again_log, again_log
         fulfilled_goal, = [goal for goal in commitments() if goal[0] == due_goal[0]]
@@ -896,6 +917,15 @@ def main(binary):
         declined_goal, = [goal for goal in commitments() if goal[3] == unavailable_quote]
         assert declined_goal[1:3] == (0, 1), declined_goal
 
+        _, _, progress_messages = chat(goal_root, 'Which follow-ups have you completed?\n', new_session=True)
+        progress, = [item['content'] for item in progress_messages
+                     if item['role'] == 'user' and 'One-time follow-ups for this requester' in item['content']]
+        records = [json.JSONDecoder().raw_decode(line[line.index('{'):])[0]
+                   for line in progress.splitlines() if '"commitment"' in line]
+        assert len(records) == 3, progress
+        assert {entry['commitment']: entry['status'] for entry in records} == {
+            due_quote: 'fulfilled', unavailable_quote: 'submitted_unverified', accepted_quote: 'pending'}, progress
+        assert all(identifier not in progress for identifier in (*dispatch, task_id)), progress
         chat(goal_root, due_restart + '\n', expect_selection=True)
         restart_goal, = [goal for goal in commitments() if goal[3] == restart_quote]
 
@@ -917,7 +947,7 @@ def main(binary):
         assert all(old != new for old, new in zip(original_binding, new_binding)), new_binding
         restarted_goal, = [goal for goal in commitments() if goal[0] == restart_goal[0]]
         assert restarted_goal[1:3] == (1, 2), restarted_goal
-        stdout, idle_log = serve(stderr_marker='ready session=')
+        stdout, idle_log = serve(stderr_marker='commitment-dispatch ready')
         assert not stdout and 'fulfilled=0 failures=0 continued=0' in idle_log, idle_log
         assert declined_goal in commitments() and restarted_goal in commitments()
 
@@ -975,6 +1005,10 @@ def main(binary):
         assert 'submitted=1 started=1 fulfilled=1 failures=0' in live_log, live_log
         with closing(sqlite3.connect(live_root / 'goals.db')) as db:
             assert db.execute('SELECT title, state FROM goals').fetchall() == [(due_quote, 1)]
+            link, = db.execute('SELECT d.choice, g.state, r.task FROM delegation_decisions d '
+                               'JOIN goals g ON g.id=d.obligation AND g.source_event=d.answer '
+                               'JOIN goal_dispatches r ON r.goal_id=g.id').fetchall()
+            assert link[:2] == (0, 1) and link[2], link
 
         ordinary = Path(root) / 'ordinary-commitment'
         ordinary.mkdir()
@@ -988,6 +1022,13 @@ def main(binary):
         task_root.mkdir()
         inspected = Path(root) / 'inspection.bin'
         inspected.write_bytes(b'x' * 7319)
+        # A workflow id or digest can contain the digit sequence by chance.
+        # Strip only complete opaque hex tokens, keeping facts and paths visible.
+        def contains_size(text):
+            return '7319' in re.sub(r'\b(?:[0-9a-f]{32}|[0-9a-f]{64})\b', '', text)
+
+        assert contains_size('file.size_bytes.observed=7319')
+        assert not contains_size('id=' + 'a' * 28 + '7319')
         _, task_log, tool_messages = chat(task_root, first_inspection + '\n', file=inspected)
         assert '7319' in next(item['content'] for item in tool_messages if item['role'] == 'tool')
         publication = re.search(r'file-observation event=([0-9a-f]+)', task_log)
@@ -1009,7 +1050,7 @@ def main(binary):
             procedure, hint = skills
             assert procedure[2] == 'procedure' and hint[2] == 'skill-hint', skills
             assert hint[0] == retained_hint[1] and 'filesystem metadata' in hint[3], skills
-            assert all('7319' not in row[3] and str(inspected) not in row[3] for row in skills)
+            assert all(not contains_size(row[3]) and str(inspected) not in row[3] for row in skills), skills
             assert db.execute('SELECT count(*) FROM memory_provenance WHERE record_id = ?',
                               (hint[0],)).fetchone() == (1,)
         question = 'What file size in bytes was observed?\n'
@@ -1094,9 +1135,9 @@ def main(binary):
             assert not db.execute('SELECT id FROM conversation_segments WHERE owner = ?',
                                   (projection[0],)).fetchall()
             assert db.execute('SELECT count(*) FROM conversation_erasures').fetchone() == (1,)
-        chat(task_root, question, expect_failure=True, expect_model=False)
-        _, fresh_log, fresh_messages = chat(task_root, question, new_session=True)
-        assert all('7319' not in item['content'] for item in fresh_messages), fresh_messages
+        assert not session_path.exists()
+        _, fresh_log, fresh_messages = chat(task_root, question)
+        assert all(not contains_size(item['content']) for item in fresh_messages), fresh_messages
         assert f'record={record}' not in fresh_log, fresh_log
         other_session = session_path.read_text().strip()
         rejected = erase_session(other_session, operation[1])

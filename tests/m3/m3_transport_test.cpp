@@ -605,6 +605,60 @@ int response_header_total_deadline_stays_non_retryable() {
     return 0;
 }
 
+int queued_exchange_can_be_withdrawn() {
+    using namespace std::chrono_literals;
+    struct Gate final : ISecretResolver {
+        std::promise<void> entered;
+        std::promise<void> release;
+        Result<std::string> resolve(const SecretRef &) override {
+            entered.set_value();
+            (void)release.get_future().wait_for(3s);
+            return Error{};
+        }
+    };
+    ExecutorFixture fixture;
+    auto gate = std::make_shared<Gate>();
+    SocketHttpTransport transport(fixture.executor(), gate);
+    MIRA_CHECK(transport.start());
+    auto held = fixture.executor().submit_auto([&] {
+        HttpRequest request;
+        request.authorization = SecretRef{"gate"};
+        TransportTrace trace;
+        return transport.execute(request, loopback_limits(), make_context(), nullptr, trace);
+    });
+    auto ready = gate->entered.get_future().wait_for(2s);
+    TransportTrace trace;
+    auto cancel = make_context([&] { return transport.queued_exchanges() != 0; });
+    auto withdrawn = transport.execute({}, loopback_limits(), cancel, nullptr, trace);
+    auto deadline = make_context();
+    deadline.deadline = std::chrono::steady_clock::now() + 50ms;
+    auto expired = transport.execute({}, loopback_limits(), deadline, nullptr, trace);
+    gate->release.set_value();
+    auto first = held.get();
+    MIRA_CHECK(ready == std::future_status::ready && !first);
+    MIRA_CHECK(!withdrawn && withdrawn.error().code == ErrorCode::Cancelled);
+    MIRA_CHECK(!expired && expired.error().code == ErrorCode::DeadlineExceeded);
+    MIRA_CHECK(transport.queued_exchanges() == 0 && !trace.write_started);
+    transport.shutdown();
+    return 0;
+}
+
+int shutdown_during_admission_rejects_exchange() {
+    ExecutorFixture fixture;
+    SocketHttpTransport transport(fixture.executor(), nullptr);
+    MIRA_CHECK(transport.start());
+    auto context = make_context();
+    context.cancellation_requested = [&] {
+        transport.shutdown();
+        return false;
+    };
+    TransportTrace trace;
+    auto response = transport.execute({}, loopback_limits(), context, nullptr, trace);
+    MIRA_CHECK(!response && !trace.write_started);
+    MIRA_CHECK(transport.queued_exchanges() == 0);
+    return 0;
+}
+
 int https_without_tls_fails_closed() {
     ExecutorFixture fixture;
     auto secrets = std::make_shared<MapSecretResolver>();
@@ -628,6 +682,8 @@ int https_without_tls_fails_closed() {
 } // namespace
 
 int main() {
+    MIRA_CHECK(queued_exchange_can_be_withdrawn() == 0);
+    MIRA_CHECK(shutdown_during_admission_rejects_exchange() == 0);
     if (const int status = happy_path_sync_and_sse(); status != 0) {
         return status;
     }

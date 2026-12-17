@@ -1,5 +1,6 @@
 #pragma once
 
+#include <mira/delegation.hpp>
 #include <mira/environment.hpp>
 #include <mira/event_store.hpp>
 #include <mira/sqlite_goal_store.hpp>
@@ -46,6 +47,60 @@ struct GoalRecurringPlanCandidate final {
 // authorized SqliteGoalStore separately guards creation on its worker.
 using GoalCommitmentAuthorizer =
     std::function<bool(const GoalCommitmentBinding &, const OperationContext &)>;
+
+// DEC-292. One decision stream per agent. Never expose the global revision or
+// another principal's pending work to a conversational participant.
+struct DelegationSnapshot final {
+    Id128 agent;
+    GoalOwner owner;
+    std::uint64_t revision = 0;
+    std::uint64_t pending = 0;
+    std::uint64_t active_plans = 0;
+    Sha256Digest workload_digest{};
+    friend bool operator==(const DelegationSnapshot &, const DelegationSnapshot &) = default;
+};
+
+struct FollowUpDecision final {
+    DelegationSnapshot based_on;
+    DelegationChoice choice;
+    std::string quote;
+    std::chrono::seconds delay{};
+    std::chrono::seconds interval{}; // Zero for a single occurrence.
+};
+
+struct DelegationReceipt final {
+    OperationId operation;
+    EventId answer;
+    std::uint64_t revision;
+    DelegationOutcome outcome;
+    bool replay;
+};
+
+[[nodiscard]] Result<DelegationSnapshot> delegation_snapshot(SqliteGoalStore &, Id128 agent,
+                                                             GoalOwner);
+
+// Read-only reconciliation of an already delivered reply. This neither authorizes
+// later execution nor reveals another owner's decision or the agent's revision.
+[[nodiscard]] Result<std::optional<DelegationOutcome>>
+read_delegation_outcome(SqliteGoalStore &, Id128 agent, GoalOwner, OperationId);
+
+// Embedded product journals attest delivery instead of persisting loop payloads.
+// Only the managed owner can submit the model's original selection.
+class DeliveredFollowUp final {
+    friend class ManagedConversation;
+    static Result<DelegationReceipt> settle(SqliteGoalStore &, const GoalCommitmentBinding &,
+                                            const GoalCommitmentSource &, const FollowUpDecision &,
+                                            const OperationContext &,
+                                            const GoalCommitmentAuthorizer &, EventId answer,
+                                            GoalTime recorded_at, std::string_view text);
+};
+
+// Only settle after confirmed delivery. Bind operation.operation to the durable
+// inbound receipt. The source authorizer must check the current channel grant.
+[[nodiscard]] Result<DelegationReceipt>
+settle_follow_up_decision(SqliteGoalStore &, const IEventStore &, const GoalCommitmentBinding &,
+                          const GoalCommitmentSource &, const FollowUpDecision &,
+                          const OperationContext &, const GoalCommitmentAuthorizer &);
 
 // The trusted host interprets the commitment and its dates, then runs this
 // bounded operation on its Executor. Uses the first commitment identity.

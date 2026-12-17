@@ -3,13 +3,14 @@
 > 状态：Active（TM0/TM1/TM2 已实现：TM0 契约与协商 2026-09-16 交付，TM1 Registry
 > 生命周期 2026-09-19 交付，TM2 LLM 暴露投影 2026-09-19 交付，MCP 准入阶段
 > （DEC-039）2026-09-20 交付，均见
-> [M7](../plans/m7-tools-evaluation-platform-v1.md)；其余后续阶段为规范草案）  
-> 版本：1.4  
-> 更新日期：2026-09-20  
+> [M7](../plans/m7-tools-evaluation-platform-v1.md)。统一工具目录、按任务发现和 MCP 客户端见
+> [M40](../plans/m40-unified-tool-access.md) 的 Linux 验收范围。其余后续阶段为规范草案）
+> 版本：1.5
+> 更新日期：2026-12-16
 > 适用范围：ToolModule manifest、Capability 目录与协商、ModuleRegistry、双消费者投影  
 > 上位设计：[Mira Runtime 设计](mira_runtime_design.md)  
 > 决策依据：[DEC-009](../decisions/DEC-009-tool-module-boundary.md)、
-> [DEC-039](../decisions/DEC-039-mcp-tool-module-admission.md)
+> [DEC-039](../decisions/DEC-039-mcp-tool-module-admission.md)、[DEC-293](../decisions/DEC-293-unified-tool-access.md)
 
 ## 1. 背景、目标与非目标
 
@@ -522,3 +523,43 @@ Procedure 写入接线）；§8 投影消费者的「Workflow 准入」自此由
 - [威胁模型与权限确认协议](../security/threat_model_and_confirmation.md)
 - [MCP 准入设计](mcp_tool_admission_design.md)（DEC-039 落地规范）
 - [Mira 实施总计划](../plans/mira-implementation-plan.md)
+
+## 受管入口的工具目录
+
+按 [DEC-293](../decisions/DEC-293-unified-tool-access.md)，部署期按独立信任配置验证模块和实现的一一对应，
+共享已激活快照。每个任务重新协商环境并投影，执行视图持有自己的调用记录。每次生成检查当前可见性，
+调用时再检查渠道、工具权限、参数和取消状态。宿主负责在实际副作用边界再次核实授权及验证结果。
+既有执行器继续负责参数校验、操作去重和失败回执。集成范围见 [M40](../plans/m40-unified-tool-access.md)。
+
+[已有 MCP 会话](mcp_tool_admission_design.md#15-受管目录接入)和宿主原生模块在同一个 Registry 中准入、封存，
+名称冲突导致构建失败。视图保留工具身份和原始提案，原生处理函数接收已校验参数，进程外调用经 M7 调度器提交。
+`exposed_tools()` 反映当前可见性，`size()` 仅表示登记数。会话撤销不会影响同一目录中的其他模块。
+
+### M40 任务视图与请求快照
+
+[DEC-293](../decisions/DEC-293-unified-tool-access.md) 的目录投影沿用 M7 硬上限。请求选择发生在授权之后，
+按成员加载不改变模块可用性。`ToolDiscovery` 随每次 `run` 创建，控制处理函数与共享目录分离，
+加载只保存工具 ID。下一次请求重新读取视图并去除不可见项。执行仍使用原始工具提案和原视图的权限、
+并发与去重检查。上下文估算复用 `estimate_input_tokens` 并计入工具名与描述，最终请求仍受 Gateway 和供应商限制。
+
+嵌入任务可借用已绑定本轮的受管记忆服务。每次模型请求重新检查缓存有效性，工具调用前后均使用相同任务身份。记忆与工具经验共用候选额度，完整问答按剩余额度装入，分段阅读保留撤权检查。见[受管入口](../api/managed-conversation.md)。
+
+使用 `current_user_preferences` 自动召回偏好时，由 Mira 在调用记忆处理器之前核对当前用户和人工确认证据。不同任务的工具授权独立检查，偏好不携带授权。
+
+### Workflow 运行期间的工具变化
+
+按 [DEC-293](../decisions/DEC-293-unified-tool-access.md) 保存每步获准的工具身份，不为整个运行持有旧目录。恢复时先按上次尝试的风险处理未确认的副作用，再在当前视图中匹配身份。新版本可在新运行重新准入。显式替换步骤工具的补丁执行与首次绑定相同的验证要求，普通实参变更不接受同名工具换版。
+
+### 跨轮回放与工具证据
+
+[M40-04o18](../plans/m40-unified-tool-access.md) 将受管入口的助手历史与工具审计显示分离。索引可包含调用参数，向模型回放前按事件核实实际发言。纯工具调用不生成助手发言。画像提取只核对当前发言者输入，工具返回内容不能单独支持发言者归因。
+
+[M40-04o19](../plans/m40-unified-tool-access.md) 在 Mirage 的持久历史中保留已核对的 `UserMessageInjected` 事件 ID。宿主将当前档案、历史、任务、输入及结算事件和正文摘要一起计算绑定摘要。Mira 选中历史问答并请求工具经验时，宿主重新核对该绑定。冲突只阻止工具经验进入上下文，原问答仍由历史授权控制。诊断裁剪不移除绑定，删除历史时随轮次删除。旧记录不能补建发言来源。
+
+[M40-04o20](../plans/m40-unified-tool-access.md) 将跨 Loop 的内建名冲突检查放在 `ToolCatalog::create`。任意原生或 MCP 成员使用保留名或与其冲突的点号、连字符别名，整份目录拒绝。`ToolCatalog::reserved_name` 供部署者和离线摘要工具预检。条件内建工具无需每轮重新枚举保留名。模型适配器仍需核对供应商映射的唯一性。
+
+### 嵌入轮次与到期任务
+
+按 [DEC-293](../decisions/DEC-293-unified-tool-access.md) 和 [M40-04o28](../plans/m40-unified-tool-access.md)，宿主为可持久交付的轮次绑定独立的到期调度服务及授权路由。Mira 将 `decide_follow_up` 纳入本轮工具和上下文预算，保管模型选择。宿主保存成功的原问答后，用本轮任务和结算证据[确认交付](../api/managed-conversation.md#嵌入式跟进)。Mira 复核身份、正文、路由和目标负载版本，按操作标识去重。
+
+到期任务只暴露 `deliver_follow_up`。它使用独立模型实例，沿原路由交付，宿主按投递标识去重。任务不继承前台工具目录、桌面观察或文件权限。Mirage 仅为本地档案的默认历史提供此路由。更换档案或默认历史标识后，旧目标不会转投到新历史。
