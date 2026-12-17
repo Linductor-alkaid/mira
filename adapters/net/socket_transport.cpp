@@ -577,7 +577,7 @@ Result<void> SocketHttpTransport::enqueue(const std::shared_ptr<Job> &job) {
 }
 
 Result<SocketHttpTransport::Subscription>
-SocketHttpTransport::subscribe(HttpRequest request, TransportLimits limits, std::stop_token stop,
+SocketHttpTransport::subscribe(HttpRequest request, TransportLimits limits, kairo::StopToken stop,
                                HeaderCallback on_headers, HttpChunkCallback on_chunk,
                                EndCallback on_end) {
     if (request.method != "GET" || !request.body.empty() || !stop.stop_possible() || !on_end)

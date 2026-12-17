@@ -13,9 +13,9 @@
 #include <cstdint>
 #include <deque>
 #include <future>
+#include <kairo/stop_token.hpp>
 #include <memory>
 #include <mutex>
-#include <stop_token>
 #include <string>
 #include <vector>
 
@@ -70,7 +70,7 @@ class SocketHttpTransport final : public IHttpTransport {
     using EndCallback = std::function<void(const Result<HttpResponseInfo> &)>;
     using Subscription = std::future<Result<HttpResponseInfo>>;
     [[nodiscard]] Result<Subscription> subscribe(HttpRequest request, TransportLimits limits,
-                                                 std::stop_token stop, HeaderCallback on_headers,
+                                                 kairo::StopToken stop, HeaderCallback on_headers,
                                                  HttpChunkCallback on_chunk, EndCallback on_end);
 
     // Internal exchange state shared between the transport implementation

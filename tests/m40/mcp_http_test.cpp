@@ -149,7 +149,7 @@ int exercise(const std::string &base, kairo::Executor &executor, SocketHttpTrans
         MIRA_CHECK(client.close(context) && client.close(context));
         previous = view;
     }
-    std::stop_source live;
+    kairo::StopSource live;
     HttpRequest stream;
     stream.url = base + "/exception";
     stream.method = "GET";

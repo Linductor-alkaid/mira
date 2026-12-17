@@ -58,7 +58,7 @@ ToolExposureRequest catalog_request() { return {{}, std::numeric_limits<std::siz
 struct Remote {
     kairo::Executor &executor;
     IMcpToolTransport &transport;
-    std::stop_token session;
+    kairo::StopToken session;
     std::mutex mutex;
     std::unique_ptr<McpToolDispatcher> dispatcher;
 

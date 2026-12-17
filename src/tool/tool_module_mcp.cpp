@@ -498,7 +498,7 @@ Result<ToolExecutionRecord> McpToolDispatcher::execute_impl(const ToolProposal &
                                                             const OperationContext &context,
                                                             kairo::Executor &executor,
                                                             IMcpToolTransport &transport,
-                                                            const std::stop_token *session) {
+                                                            const kairo::StopToken *session) {
     const auto started = std::chrono::steady_clock::now();
     const auto hard_deadline = started + impl_->limits.max_invocation_duration;
     std::optional<std::chrono::steady_clock::time_point> effective_deadline = hard_deadline;
@@ -577,9 +577,10 @@ Result<ToolExecutionRecord> McpToolDispatcher::execute_impl(const ToolProposal &
                                     "MCP invocation cancelled before submission");
     }
 
-    auto submission = submit_mcp_invocation(
-        executor, transport, proposal.wire_name, proposal.arguments,
-        McpInvocationProbe(slot->stop, effective_deadline, session ? *session : std::stop_token{}));
+    auto submission =
+        submit_mcp_invocation(executor, transport, proposal.wire_name, proposal.arguments,
+                              McpInvocationProbe(slot->stop, effective_deadline,
+                                                 session ? *session : kairo::StopToken{}));
     if (!submission.has_value()) {
         const std::lock_guard lock(impl_->mutex);
         if (!session)

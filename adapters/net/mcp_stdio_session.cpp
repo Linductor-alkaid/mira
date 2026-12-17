@@ -132,12 +132,12 @@ struct McpStdioSession::State final {
                 s->run(token);
         }
     };
-    explicit State(std::stop_source source) : stop(std::move(source)) {}
+    explicit State(kairo::StopSource source) : stop(std::move(source)) {}
     ~State() {
         if (wake >= 0)
             ::close(wake);
     }
-    std::stop_source stop;
+    kairo::StopSource stop;
     int wake = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     kairo::WorkerHandle worker;
     McpStdioConfig config;

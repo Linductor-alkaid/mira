@@ -18,7 +18,7 @@ class McpClientSession : private IMcpToolTransport {
 
   protected:
     Result<void> discover(const OperationContext &context);
-    std::stop_source stop_;
+    kairo::StopSource stop_;
 
   private:
     // Duplex transports already receive notifications on the main channel.

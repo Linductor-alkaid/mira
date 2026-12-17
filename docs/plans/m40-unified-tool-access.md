@@ -296,3 +296,7 @@ Mira `3209d0b`，Mirage `4229a71` 及桌面脚本 `14a2fad`。Linux x86_64、GCC
 | M40-07 | 失败经验跨重启保留，工作流工具版本、替代与恢复风险复核 |
 
 产品日志和目标库分别提交，已保存答复与目标登记之间中断的恢复由 [M37-08](m37-independent-agent-and-delegation.md) 跟踪。本次未执行 Windows、真实云模型和第三方 MCP 联验。两仓维护者待目标 runner、已授权服务与测试凭据就绪后补验。本记录限本地 Linux 验收，未执行远端 CI 或发布。
+
+### M40-06 跨平台复验（2026-12-17）
+
+PR #135 首轮在 Android NDK 26.3.11579264 缺少 `<stop_token>` 时编译失败。按 DEC-293 复用 kairo 的停止源和令牌，`Mira::core` 同步传递其头文件依赖。在本地重跑 CI 的 Android arm64 与 x86_64 Release 构建及安装后消费者交叉链接均通过。Linux Debug MCP 和目录专项 6/6 通过。未在 Android 设备运行，设备验证由维护者在目标设备可用时补跑。

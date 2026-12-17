@@ -86,8 +86,8 @@ struct ReplyStream {
 // State is owned by the transport callbacks, never by a borrowed session.
 // All callbacks for a subscription run serially on the same worker.
 struct Notifications {
-    explicit Notifications(std::stop_source source) : stop(std::move(source)) {}
-    std::stop_source stop;
+    explicit Notifications(kairo::StopSource source) : stop(std::move(source)) {}
+    kairo::StopSource stop;
     SseFramingParser parser;
     std::promise<bool> ready;
     bool announced = false;

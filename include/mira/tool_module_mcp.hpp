@@ -14,8 +14,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <future>
+#include <kairo/stop_token.hpp>
 #include <memory>
-#include <stop_token>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -215,7 +215,7 @@ class McpInvocationProbe final {
     // flag and deadline are owned by the dispatcher's invocation slot.
     explicit McpInvocationProbe(std::shared_ptr<const std::atomic<bool>> stop_flag,
                                 std::optional<std::chrono::steady_clock::time_point> deadline,
-                                std::stop_token session = {})
+                                kairo::StopToken session = {})
         : flag_(std::move(stop_flag)), deadline_(deadline), session_(std::move(session)) {}
 
     [[nodiscard]] bool stop_requested() const noexcept {
@@ -230,7 +230,7 @@ class McpInvocationProbe final {
   private:
     std::shared_ptr<const std::atomic<bool>> flag_;
     std::optional<std::chrono::steady_clock::time_point> deadline_;
-    std::stop_token session_;
+    kairo::StopToken session_;
 };
 
 // Host-implemented boundary for the out-of-process call: the actual MCP
@@ -330,7 +330,7 @@ class McpToolDispatcher final {
                                                            const OperationContext &context,
                                                            kairo::Executor &executor,
                                                            IMcpToolTransport &transport,
-                                                           const std::stop_token *session);
+                                                           const kairo::StopToken *session);
     McpToolDispatcher(ToolExposure exposure, McpDispatchLimits limits);
 
     struct Impl;

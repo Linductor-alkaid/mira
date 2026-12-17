@@ -342,9 +342,9 @@ target_include_directories(mira_core
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
-target_link_libraries(mira_core PRIVATE kairo::kairo)
-target_include_directories(mira_core SYSTEM PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/kairo/include"
+target_link_libraries(mira_core PUBLIC kairo::kairo)
+target_include_directories(mira_core SYSTEM PUBLIC
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/third_party/kairo/include>"
 )
 target_compile_features(mira_core PUBLIC cxx_std_20)
 mira_enable_warnings(mira_core)

@@ -948,7 +948,7 @@ ThinkingPart、usage、终态验证或工具执行。ConversationLoop 通过现�
 `IMcpToolTransport` 实现及撤销令牌传给同一个目录。凭据留在传输适配器。以下变量由连接所有者持有。
 
 ```cpp
-std::stop_source generation;
+kairo::StopSource generation;
 trust.trusted_out_of_process_signers = {trusted_signer};
 trust.verifier = &verifier;
 mira::McpToolSource source{listing, options, executor, transport, generation.get_token()};

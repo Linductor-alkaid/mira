@@ -11,7 +11,7 @@ struct FixtureSigner final : IModuleSignatureVerifier {
     }
 };
 struct FixtureServer final : IMcpToolTransport {
-    std::stop_source connection;
+    kairo::StopSource connection;
     std::atomic_int calls{0};
     std::function<void()> during;
     Result<JsonValue> invoke(const std::string &name, const JsonValue &,

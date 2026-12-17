@@ -27,7 +27,7 @@ struct McpToolSource final {
     McpAdmissionOptions admission;
     kairo::Executor &executor;
     IMcpToolTransport &transport;
-    std::stop_token session;
+    kairo::StopToken session;
 };
 
 // Bind the authenticated scope when creating a view. A null argument pointer asks
