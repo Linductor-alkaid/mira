@@ -157,9 +157,9 @@ class MiraRuntime::Impl final {
     explicit Impl(RuntimeConfig runtime_config)
         : config(runtime_config), runtime_id(RuntimeId::generate()) {}
 
+    kairo::Executor executor;
     RuntimeConfig config;
     RuntimeId runtime_id;
-    kairo::Executor executor;
     kairo::SerialExecutionContext control_context;
     RuntimeStateCell runtime_state;
     std::mutex admission_mutex;

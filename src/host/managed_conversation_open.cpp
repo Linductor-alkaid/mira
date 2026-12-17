@@ -389,12 +389,10 @@ ManagedConversation::open_owned(ManagedConversationConfig config, ConversationCh
     std::set<IModelProvider *> providers;
     if (!dispatch_only) {
         providers.insert(provider.value().get());
-        state->gateway =
-            host_detail::make_gateway(executor, std::move(provider).value(), config.time_offset);
+        state->gateway = host_detail::make_gateway(executor, provider.value(), config.time_offset);
     }
     for (auto &route : config.routes) {
-        auto model =
-            dispatch_only && state->bindings.empty() ? std::move(provider) : config.create_model();
+        auto model = dispatch_only && state->bindings.empty() ? provider : config.create_model();
         if (!model)
             return model.error();
         auto due = std::move(model).value();

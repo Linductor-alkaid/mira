@@ -593,7 +593,7 @@ Result<void> validate_turn(const ManagedTurnExecution &turn, const OperationCont
 }
 
 Result<ConversationLoopResult> execute_bound_turn(ConversationLoop &loop,
-                                                  ManagedTurnExecution &&turn,
+                                                  ManagedTurnExecution &turn,
                                                   const OperationContext &context) try {
     if (auto valid = validate_turn(turn, context); !valid)
         return valid.error();
@@ -824,11 +824,14 @@ ManagedConversation::execute_turn(ModelGateway &gateway, ManagedTurnExecution tu
     }
     ConversationLoop loop(gateway, turn.config);
     // Retention tools borrow the current message until settlement.
-    if (auto queued = loop.enqueue_user_message(social || turn.follow_up ? std::string(message)
-                                                                         : std::move(message));
-        !queued)
+    std::string queued_message;
+    if (social || turn.follow_up)
+        queued_message = message;
+    else
+        queued_message.swap(message);
+    if (auto queued = loop.enqueue_user_message(std::move(queued_message)); !queued)
         return queued.error();
-    auto result = execute_bound_turn(loop, std::move(turn), context);
+    auto result = execute_bound_turn(loop, turn, context);
     if (turn.follow_up && decision && result &&
         result.value().outcome == ConversationOutcome::Answered && !result.value().answer.empty() &&
         !context.cancelled_or_expired(Timestamp::now())) {
@@ -1004,11 +1007,10 @@ Result<std::string> ManagedConversation::run_turn(const ConversationRoute &route
                             const AgentLoopSpec spec{context.task, context.session,
                                                      context.task_epoch, "Answer the user message.",
                                                      model_profile_};
-                            auto outcome =
-                                execute_bound_turn(loop,
-                                                   {spec, config, events_, runtime_id_,
-                                                    context.session, std::move(registry)},
-                                                   context);
+                            ManagedTurnExecution bound{
+                                spec,        config,          events_,
+                                runtime_id_, context.session, std::move(registry)};
+                            auto outcome = execute_bound_turn(loop, bound, context);
                             if (!outcome)
                                 return outcome.error();
                             if (context.cancelled())
