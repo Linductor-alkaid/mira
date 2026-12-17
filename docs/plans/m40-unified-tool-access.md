@@ -306,3 +306,5 @@ PR #135 首轮在 Android NDK 26.3.11579264 缺少 `<stop_token>` 时编译失�
 按 DEC-293 保留交付结算所需的轮次元数据、原文和模型引用。调整 Runtime 私有成员布局。clang-tidy 18.1.8 对 `runtime.cpp`、`managed_conversation.cpp` 和 `managed_conversation_open.cpp` 复查通过。Linux Debug 生命周期 1/1，受管工具、MCP HTTP 与对话专项 3/3 通过。
 
 PR #135 的 GCC Debug 首轮在 `m30_world_fact_test.cpp` 首次分页断言失败。同提交的 push 任务通过。本地保留原断言，`ctest --test-dir build/debug -R '^mira_m30_world_fact_test$' --repeat until-fail:50 --output-on-failure` 连续通过 50 次。原因未确定，再现时由 Mira 维护者采集分页错误和游标位置。远端矩阵以 PR 最新提交的 CI 结果为准。
+
+M40-06 公共头复验。`4044302` 的独立头检查工程仍只向网络适配器提供 kairo 路径，导致 `managed_conversation.hpp` 间接引用停止令牌时编译失败。已按公开依赖补齐受影响的三个头，并单独编译 `tool_module_mcp.hpp`、`tool_catalog.hpp`。Linux Debug `mira_public_headers_test` 和 `mira_installed_consumer_test` 通过 2/2。仅变更测试和验收文档，Mirage 继续锁定 `4044302`。
