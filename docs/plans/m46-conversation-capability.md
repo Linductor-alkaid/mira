@@ -21,7 +21,7 @@ M46 开始 B03：在 Mira 自身的唯一 `open + receive` 服务内，逐步验
 | 工作项 | 状态 | 交付及最低门槛 | 依据 |
 | --- | --- | --- | --- |
 | `M46-01` | Completed | Chat Completions 同步与 SSE 同时接受 `reasoning`、`reasoning_content`；按对象/流中首次非空别名锁定，只生成一个 `ThinkingPart`，共享既有思考预算；增加协议单测、API 文档和验证证据 | 能力收敛 §5、DEC-305、MIRA-20261208-001 |
-| `M46-02` | Planned | 以唯一 `open + receive` 跑受限模型轮次，验证上下文、工具反馈、对外核权、渠道回执与终态证据；不接 Mirage | B03、S01/S03/S04/S10/S11 |
+| `M46-02` | Completed | 以唯一 `open + receive` 跑受限模型轮次，验证上下文、工具反馈、对外核权、渠道回执与终态证据；不接 Mirage | B03、S01/S03/S04/S10/S11 |
 | `M46-03` | Planned | 验证已送达后记忆写入中断与重开补缺，区分未写、已写和不明，不重复对外动作 | B02/B03、DEC-302/304 |
 
 ## 3. M46-01 冻结：Chat Completions 思考字段归一化
@@ -53,7 +53,40 @@ shutdown 路径。SSE 的取消、终端、预算和迟到结果继续由既有 
 - 命令：针对性构建并运行上述测试，运行 `check_docs.py`、`check_architecture.py`、格式和全量
   Debug CTest；真实 Qwen/vLLM 端点仍标记未执行，不能以 fixture 代替。
 
-## 4. 决策记录
+## 4. M46-02 冻结：唯一 `open + receive` 的受限对话轮次
+
+### 4.1 已验证闭环
+
+- `TurnEngine::open` 只创建一个受管对话服务；测试不调用 Mirage、旧装配或第二对话入口。
+- `receive` 接受一条稳定 `input_id` 后，模型请求携带原始外部消息；模型选择 `read_status` 后，受信工具执行一次并返回 `{"status":"ready"}`。
+- 同一任务上下文的下一次模型请求携带规范化 `ToolResultPart`，模型随后生成 `status accepted`，渠道只收到一次已送达回复。
+- 已确认终态的相同输入再次 `receive` 只返回 `duplicate`，不再次调用模型、不再次执行工具、不再次发送渠道副作用。
+- 路由授权撤销后，新输入在入口核权阶段被拒绝，既不调用模型、不执行工具，也不发送渠道回复；关闭后不再接受新输入。
+
+### 4.2 所有权与证据
+
+- 模型上下文和工具反馈由 Mira 的 `ConversationLoop`/`TurnEngine` 组装；测试只观察 `ModelRequest` 中的原始文本、任务 ID 和 `ToolResultPart`，没有在宿主侧拼接第二份上下文。
+- 工具准入由 `ManagedToolBinding::authorize` 统一判定，外部渠道准入由 `ConversationChannel::authorize` 在受理前判定；渠道回执由 `ConversationChannel::send` 返回并进入 `ManagedTurnReceipt`。
+- 终态证据由 `ManagedTurnReceipt` 的 `Delivered`/`duplicate`/`needs_reconciliation` 组合和关闭后的 `InvalidState` 拒绝提供；测试不把“模型返回成功”当作对外送达证明。
+- 测试使用共享 trace 记录模型请求，以证明两个模型轮次属于同一个 `task_id`，并以工具调用计数和渠道发送计数证明没有重复副作用。
+
+### 4.3 范围与未执行项
+
+- 该切片只证明 Core 内部受限闭环和 fixture provider 的结构化语义，不证明真实供应商端点、平台渠道或 Mirage 接入。
+- `MIRA-20261208-001` 仍保持 `Open`：真实 Qwen/vLLM 的同步、SSE、思考开关、预览、用量和终态仍需原报告宿主复验。
+- 未新增线程、定时器、恢复器、宿主上下文拼接或兼容入口；所有工作仍由既有 Kairo/TurnEngine 生命周期管理。
+
+### 4.4 最小验证集
+
+- `tests/m46/m46_restricted_conversation_test.cpp`：唯一 `open + receive`、模型上下文、受信工具反馈、渠道核权、送达回执、重复投递和关闭拒绝。
+- 命令：
+
+```text
+cmake --build build/debug -j 8 --target mira_m46_restricted_conversation_test
+ctest --test-dir build/debug -R '^mira_m46_restricted_conversation_test$' --output-on-failure
+```
+
+## 5. 决策记录
 
 | 决策点 | 选择 | 被否备选 | 依据 |
 | --- | --- | --- | --- |
@@ -64,10 +97,13 @@ shutdown 路径。SSE 的取消、终端、预算和迟到结果继续由既有 
 | Executor 路由 | 无异步路径；复用调用方已有 Executor 生命周期 | 新线程、定时器或第二调度器 | 根 AGENTS.md |
 | 依赖登记 | 无新增跨模块依赖 | 刷新架构基线 | architecture policy |
 
-## 5. 实施记录
+## 6. 实施记录
 
 - 2026-12-21：M45 完成 B02，Debug 全量 CTest 233/233 通过；推送提交 `74850a8` 到
   `origin/refactor/architecture-convergence`。
 - 2026-12-21：启动并完成 M46-01：同步与 SSE 方言层接受 `reasoning`/`reasoning_content`，按首个非空别名锁定并去重；新增 M3 方言和 SSE 测试，更新 API 与能力文档。真实部署复验未执行。
 - 2026-12-21：M46-01 定向验证通过：`cmake --build build/debug -j 8 --target mira_m3_dialect_test mira_m3_sse_test`、
   `ctest --test-dir build/debug -R '^(mira_m3_dialect_test|mira_m3_sse_test)$' --output-on-failure`。
+
+- 2026-12-21：完成 M46-02：新增 `mira_m46_restricted_conversation_test`，在 Mira 唯一 `open + receive` 路径中验证模型上下文、工具反馈、路由核权、渠道送达、去重终态和关闭拒绝；未接入 Mirage。
+- 2026-12-21：M46-02 定向验证通过：`cmake --build build/debug -j 8 --target mira_m46_restricted_conversation_test`、`ctest --test-dir build/debug -R '^mira_m46_restricted_conversation_test$' --output-on-failure`（1/1）。
