@@ -17,11 +17,11 @@
 | [x] `M44-01` | 撤独立时序规则引擎、公开头、规则学习及专测。保留现场投影、事件和模拟器验证，见 §3 | [资产 §1D、§4–5](../design/asset-convergence.md) |
 | [x] `M44-02` | 移交最小示例及安装消费者中的必要行为断言，撤 RuntimeBaseline 及最小示例。保留直接验证 Kairo 拒绝、取消、唤醒与回收的用例，不误删服务运行时 | [资产 §1D、§4](../design/asset-convergence.md)、[生命周期测试](../../tests/integration/executor_lifecycle_test.cpp) |
 | [x] `M44-03` | 逐项核对行为验证去向，再撤其余 16 个独立示例（与 02 共 17 个）。`memory_chat` 只保留完整接线，撤 `--inspect-file` 自组循环；`mcp_digest` 仅作离线摘要，不联网、不授予执行权 | [资产 §1B、§4–5](../design/asset-convergence.md) |
-| [ ] `M44-04` | 先保留中断、失权与输入验证，再撤旧 Android 桥、ABI 和专用构建测试。保留通用交叉构建，两个架构最终均须通过 06 | [资产 §1C、§5](../design/asset-convergence.md) |
+| [x] `M44-04` | 先保留中断、失权与输入验证，再撤旧 Android 桥、ABI 和专用构建测试。保留通用交叉构建，两个架构最终均须通过 06 | [资产 §1C、§5](../design/asset-convergence.md) |
 | [ ] `M44-05` | 冻结并收窄宿主声明及传递头：完整 `open + receive`、必要的控制查询及适配契约；同步两种示例、包版本与消费工程。不得暴露可独立装配的实现 | [入口 §3–4](../design/conversation-cutover.md)、[资产 §1A、§4](../design/asset-convergence.md) |
 | [ ] `M44-06` | 干净源码及安装消费先正向编译链接，再逐项验证七个旧操作、循环、恢复器、流程运行器、可写库及基线运行时因声明不可见失败。核对头自包含、运行库、可选配置、关闭示例与测试、Android 双架构链接 | [资产 §5](../design/asset-convergence.md)、[安装测试](../../tests/cmake/RunInstalledConsumer.cmake)、[交叉链接](../../tests/cmake/RunAndroidConsumerLink.cmake) |
 
-全部工作项和对应门禁通过才关闭 B01。04–06 在动各自代码前另冻结契约清单、依赖、具体命令与反例。若旧消费者依赖待删契约，须同时调整消费者，不以缺头、缺库或关闭测试冒充负例通过。尚无新版承接的必要验证不能随旧目标消失。
+全部工作项和对应门禁通过才关闭 B01。05–06 在动各自代码前另冻结契约清单、依赖、具体命令与反例。若旧消费者依赖待删契约，须同时调整消费者，不以缺头、缺库或关闭测试冒充负例通过。尚无新版承接的必要验证不能随旧目标消失。
 
 ## 3. M44-01 冻结：撤独立时序规则引擎
 
@@ -264,7 +264,7 @@ git diff --check 1eab175 f519223
 
 ## 9. M44-04 冻结：撤旧 Android 桥，保留平台构建
 
-状态：In Progress。基准 `18312d5`。按[资产 §1C、§4–5](../design/asset-convergence.md)及 [DEC-307](../decisions/DEC-307-asset-convergence.md)移交通用行为验证，再删 `adapters/android/`、`include/mira/adapters/android/`、专测与假宿主。旧 Miracle 失去链接能力，其他仓外调用未知。不改平台应用、模拟器、Mirador、通用工具链或部署数据。
+状态：Completed。基准 `18312d5`。按[资产 §1C、§4–5](../design/asset-convergence.md)及 [DEC-307](../decisions/DEC-307-asset-convergence.md)移交通用行为验证，再删 `adapters/android/`、`include/mira/adapters/android/`、专测与假宿主。旧 Miracle 失去链接能力，其他仓外调用未知。不改平台应用、模拟器、Mirador、通用工具链或部署数据。
 
 **契约**（[DEC-002](../decisions/DEC-002-public-contract-versioning.md)）：撤 `Mira::android_adapter`、`AndroidHostAdapter`、dispatcher 和 Host ABI v1（含 `mira.host.tree.v1`、回调、错误码和租约）；旧代码在配置、编译或链接时失败，不保留运行时错误桩、别名、迁移或回退。不改 `IEnvironment`、`InputEvent`、通用错误和事件格式，不发布 SDK；包版本及消费面归 05。
 
@@ -279,10 +279,10 @@ git diff --check 1eab175 f519223
 
 | 门禁 | 最小阅读集与验收条件 |
 | --- | --- |
-| [ ] G1 | 删前及删后运行[通用环境](../../tests/contract/environment_contract_test.cpp)、[模拟器](../../tests/m2/m2_simulator_scenario_test.cpp)、[管线](../../tests/m2/m2_observation_pipeline_test.cpp)、[动作派发](../../tests/m3/m3_action_dispatch_test.cpp)：覆盖取消、中断、结构失权、单独撤销派发资格、无效输入零派发、时长保留和不确定回执 |
-| [ ] G2 | [构建](../../CMakeLists.txt)、[头检查](../../tests/headers/CMakeLists.txt)、安装消费通过，目标、CTest、头及导出无旧桥 |
-| [ ] G3 | [CI](../../.github/workflows/ci.yml)保留两架构，按[交叉消费脚本](../../tests/cmake/RunAndroidConsumerLink.cmake)从空安装前缀链接当前消费者，无旧桥；不代表设备运行或 06 新版消费验证 |
-| [ ] G4 | 同步 API、平台矩阵及历史引用，复验 M41–43、文档、架构、平台边界和差异 |
+| [x] G1 | 删前及删后运行[通用环境](../../tests/contract/environment_contract_test.cpp)、[模拟器](../../tests/m2/m2_simulator_scenario_test.cpp)、[管线](../../tests/m2/m2_observation_pipeline_test.cpp)、[动作派发](../../tests/m3/m3_action_dispatch_test.cpp)：覆盖取消、中断、结构失权、单独撤销派发资格、无效输入零派发、时长保留和不确定回执 |
+| [x] G2 | [构建](../../CMakeLists.txt)、[头检查](../../tests/headers/CMakeLists.txt)、安装消费通过，目标、CTest、头及导出无旧桥 |
+| [x] G3 | [CI](../../.github/workflows/ci.yml)保留两架构，按[交叉消费脚本](../../tests/cmake/RunAndroidConsumerLink.cmake)从空安装前缀链接当前消费者，无旧桥；不代表设备运行或 06 新版消费验证 |
+| [x] G4 | 同步 API、平台矩阵及历史引用，复验 M41–43、文档、架构、平台边界和差异 |
 
 在仓库根目录运行；先在 §7 配置上执行 G1 通用部分，删桥后重配并复跑全段。交叉脚本重建各 preset 专用的 `-install` 和 `-consumer` 目录。
 
@@ -327,3 +327,44 @@ python3 tools/check_architecture.py .
 python3 tools/check_platform_boundary.py .
 git diff --check
 ```
+
+## 10. 2026-12-21 · M44-04 实施与验收记录
+
+基准 `18312d5`，实施提交 `39790b7`。删前运行 §9 八项通用测试及旧桥专测 **9/9**；删后 Linux Debug 按 §9 **10/10**，另跑下方 M3 闭环 **1/1**，均无跳过。两次运行有重叠，不累计为独立场景。复用既有构建目录，安装及消费者目录由测试脚本清空重建。Linux 环境同 §4；Android 使用 NDK 26.3.11579264、API 24、Release、Ninja。
+
+- **G1 通用行为。** [环境契约](../../tests/contract/environment_contract_test.cpp#L59)保留零和显式时长，错误坐标前即便有合法动作也整批拒绝；重复中断及取消后观察与输入均不新增记录。[管线](../../tests/m2/m2_observation_pipeline_test.cpp#L238)覆盖在途取消，[生命周期](../../tests/contract/runtime_lifecycle_test.cpp#L200)验证释放失败不报正常关闭。[模拟器](../../tests/m2/m2_simulator_scenario_test.cpp#L336)从可读结构切到注入失权：可选项缺失仍有画面并标明降级，必需项失败，不能复用旧树。该模拟器将组件失败归为缺失，未模拟系统权限回调。[派发](../../tests/m3/m3_action_dispatch_test.cpp#L227)增加仅撤权、不取消且代次不变的情形，执行次数和持有租约均为零；同文件第 260 行起验证不确定结果须复核、不重发。[闭环](../../tests/m3/m3_agent_loop_test.cpp#L142)保留问题 #23 的严格观察请求约束，不依赖旧桥。
+- **G1 裁撤边界。** `18312d5:tests/m2/m2_android_host_abi_test.cpp` 的 ABI 生命周期、重复和未知回调、超大载荷、帧与树租约计数、桥内制品注入与容量、假宿主 60,000 ms 上限均随其实现退出。继续验证[代次、帧制品和显示目标](../../tests/m2/m2_simulator_scenario_test.cpp#L299)。未把旧协议、设备上限或租约模型移入 Core。
+- **G2 安装面。** 旧构建和测试目标不再列出。源码及 Linux 安装头先正向编译模拟器，再逐个包含旧三头，六次均因指定头不存在而失败。三个安装前缀各有 127 个 Mira `.hpp`；Linux 导出 9 个、Android 各 8 个 `Mira::` 目标。均含模拟器、无旧桥目录、库、导出或符号。未用增量构建目录中的旧产物判断安装内容。
+- **G3 交叉验证。** [交叉消费](../../tests/cmake/RunAndroidConsumerLink.cmake)两次通过；`file` 确认为 Android AArch64、x86-64 ELF。仅链接当前消费者，未启动设备或服务。旧 Miracle 不再可直接链接，未改任何外部仓库。
+- **G4 复验。** M41–43 通过（M43：8 批、15 场景、35 项需求，仅规划），文档、平台边界、格式、Git 差异通过；架构 10 模块、16 个存量项、0 新增、0 失效，未刷新基线。旧桥两实现 1,455 行、三头 605 行，共撤 **2,060** 行；另撤专测和假宿主 1,334 行。含通用断言、注释、构建、CI 及策略等非文档差异共增 67、删 3,470，净减 3,403 物理行。
+
+补充复现（§9 后，Linux Bash）：
+
+```bash
+set -eo pipefail
+b=build/debug
+cmake --build "$b" -j 6 --target mira_m3_agent_loop_test
+ctest --test-dir "$b" -R '^mira_m3_agent_loop_test$' --no-tests=error --output-on-failure
+clang-format --dry-run --Werror tests/contract/environment_contract_test.cpp tests/m2/m2_simulator_scenario_test.cpp \
+  tests/m3/m3_{action_dispatch,agent_loop}_test.cpp include/mira/environment.hpp src/model/agent_loop.cpp
+git diff --no-renames --numstat 18312d5 39790b7 -- .github CMakeLists.txt examples tests include src adapters tools |
+  awk '{a+=$1;b+=$2}END{print a,b,b-a}'
+for inc in include "$b/consumer-check/prefix/include"; do
+  printf '#include <mira/adapters/simulator/simulator_environment.hpp>\n' | c++ -std=c++20 -I"$inc" -x c++ -fsyntax-only -
+  for h in host_abi.h host_dispatcher.hpp android_host_adapter.hpp; do
+    if printf '#include <mira/adapters/android/%s>\n' "$h" | LC_ALL=C c++ -std=c++20 -I"$inc" -x c++ -fsyntax-only - 2>"$b/m44-04-include.log"; then exit 1; fi
+    grep -F "mira/adapters/android/$h: No such file or directory" "$b/m44-04-include.log"
+  done
+done
+for prefix in "$b/consumer-check/prefix" build/android-{arm64,x86_64}-release-install; do
+  echo "$prefix"
+  grep -c '^add_library(Mira::' "$prefix/lib/cmake/Mira/MiraTargets.cmake"
+  find "$prefix/include/mira" -name '*.hpp' | wc -l
+  nm -C "$prefix"/lib/libmira_*.{a,so} > "$b/m44-04-symbols.txt"
+  grep -Fq 'SimulatorEnvironment::observe' "$b/m44-04-symbols.txt"
+  if grep -E 'mira_android_host_|AndroidHostAdapter|HostDispatcherBridge|mira::adapters::android::' "$b/m44-04-symbols.txt"; then exit 1; fi
+done
+file build/android-{arm64,x86_64}-release-consumer/mira_installed_consumer
+```
+
+本次未跑全量、Windows、消毒器、干净构建矩阵或设备运行。Mira Maintainers 在 05 冻结并交付新版声明后按 06 重新验证源码及安装消费、反例与双架构链接；全量回归按 B07 执行。设备权限、观察、输入及资源释放须由平台维护者在 Mirage 成熟、Miracle 重建并具备隔离设备后另验，不沿用旧桥证据。
