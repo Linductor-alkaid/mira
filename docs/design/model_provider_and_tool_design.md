@@ -1,8 +1,8 @@
 # Mira Model Provider 与 Tool 扩展设计
 
 > 状态：Active  
-> 版本：1.4
-> 更新日期：2026-11-09
+> 版本：1.5
+> 更新日期：2026-12-21
 > 适用范围：外部 LLM/VLM、OpenAI-compatible 协议、路由、预算、Tool registry 与隔离  
 > 上位设计：[Mira Runtime 设计](mira_runtime_design.md)  
 > 协议细化：[LLM API 协议设计](llm-api-protocol-design.md)  
@@ -95,9 +95,8 @@ redirect、目标和 proxy 分别受 SSRF/allowlist policy；remote upload artif
 - cancel 必须关闭/取消 transport 等待并最终结算 operation；若 SDK 无取消，放入可中断 blocking
   boundary 或判定不适用。
 - Executor queued timeout 不是网络 deadline。
-- 只在没有向对端产生计费/请求或具有 provider idempotency key 且策略允许时自动 transport retry。
-- 429/5xx 尊重 `Retry-After`，有总次数/时间/费用预算，不跨 Task deadline。
-- 完整响应丢失但可能计费不是环境副作用；可重试与否由 cost/recovery policy 决定并记录旧 request。
+- 按 [DEC-305](../decisions/DEC-305-capability-convergence.md)，仅监督器可在本次明确未写出、错误可重试且授权、次数、时间、预算与熔断均允许时同源重试。
+- 写后 429/5xx、断流或不明结果保留核算依据，不因 `Retry-After` 或循环恢复重发。
 - structured output 修复最多有界次数；修复是新 request，计入 token/cost budget。
 
 ## 5. Model Router 与预算
@@ -112,9 +111,7 @@ Router 输入：任务需要的 text/vision/schema capability、敏感等级、�
 - estimated/actual monetary cost。
 - wall/deadline 和 retry/repair 次数。
 
-预估超过 hard budget 在发送前拒绝。实际 usage 超预估触发后续 admission/circuit，不撤销已经发生的
-费用。Provider fallback 只有在数据政策、地域、capability 和授权均满足时允许；模型质量偏好必须由
-可验证 eval profile 决定。
+以上为目标分层。当前网关只对指定来源执行 Task 与 Request 准入，不自行切换 Provider。每笔独立预留，Task 累计已用与未结；实际超用影响后续准入，不撤销已发生费用。详见[核算边界](../api/model-price-host.md)。
 
 ## 6. Provider 状态与降级
 
@@ -248,7 +245,7 @@ latency、sandbox/exit、idempotency 和 Verification。敏感 argument/result �
 - 两个 OpenAI-compatible dialect 分别维护 fixtures：text/image/structured/tool/stream/error/usage；
   不复用预期结果掩盖协议差异。
 - connect/TLS/read/total timeout、cancel、partial stream、oversize、malformed JSON。
-- rate-limit bounded retry、repair budget、fallback data policy、circuit transition。
+- 写后限流不重发、repair budget、指定来源授权、circuit transition。
 - Provider capability 与真实请求行为一致；opaque state 丢失可由 Event/Checkpoint 恢复。
 - unknown terminal/output、stream duplicate/gap/EOF、refusal/incomplete/content filter 和 ambiguous
   completion 均 fail closed。
@@ -288,7 +285,7 @@ loop envelope；不复制 schema 或输入。
 取消、Human Takeover 和 shutdown 继续受现有准入边界约束。
 
 canonical 数量上界仍为 128；profile 的 max_tools_per_request 默认 64，允许 0..128。
-Gateway 以 RouteQuery.required_tools 过滤候选（包括 fallback），provider 在上传前
+Gateway 以 RouteQuery.required_tools 校验指定来源，provider 在上传前
 校验，所有 mapper 同步/SSE 编码再校验。直接 canonical 校验保留独立安全上界。
 超限错误提供实际数量/限额和配置选择器的指引，不暴露工具参数或凭据。
 迁移与公开示例见 [API](../api/model-agent-loop.md)。本轮只验证 Linux 离线链路，

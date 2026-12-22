@@ -703,7 +703,7 @@ int admission_rejection_prevents_actions() {
     return 0;
 }
 
-int rate_limit_recovery_inside_the_loop() {
+int rate_limit_is_not_replayed_by_the_loop() {
     LoopFixture fixture;
     fixture.activate();
     fixture.spec().profile_id = fixture.profile_->id;
@@ -722,8 +722,9 @@ int rate_limit_recovery_inside_the_loop() {
     InputCountVerifier verifier(*fixture.environment_, 0);
     auto result = loop.run(fixture.spec(), loop_context(), verifier);
     MIRA_CHECK(result.has_value());
-    MIRA_CHECK(result.value().outcome == LoopOutcome::Completed);
-    MIRA_CHECK(fixture.transport_->recorded().size() == 2);
+    MIRA_CHECK(result.value().outcome == LoopOutcome::Failed);
+    MIRA_CHECK(fixture.transport_->recorded().size() == 1);
+    MIRA_CHECK(fixture.environment_->executed_inputs().empty());
     return 0;
 }
 
@@ -790,7 +791,7 @@ int main() {
     if (const int status = admission_rejection_prevents_actions(); status != 0) {
         return status;
     }
-    if (const int status = rate_limit_recovery_inside_the_loop(); status != 0) {
+    if (const int status = rate_limit_is_not_replayed_by_the_loop(); status != 0) {
         return status;
     }
     if (const int status = retryable_deadline_recovery_inside_the_loop(); status != 0) {

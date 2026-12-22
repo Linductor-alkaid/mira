@@ -65,37 +65,6 @@ inline bool violates_tool_choice(const ToolChoice &choice, const ModelCallOutcom
     return record;
 }
 
-// Rate limits, overload, transport failures and network-stage deadline hints
-// are recoverable within a bounded recovery budget; permission, policy and
-// request-shape failures are not. The deadline code only recovers when the
-// transport marked the stall retryable — whole-operation and total-budget
-// deadlines stay non-retryable. Kept in one place so both loops classify
-// identically.
-[[nodiscard]] inline bool recoverable_model_failure(const Error &error) {
-    if (!error.retryable) {
-        return false;
-    }
-    if (error.domain != "mira.model") {
-        return true;
-    }
-    return error.domain_code == static_cast<std::int32_t>(ModelDomainCode::RateLimited) ||
-           error.domain_code == static_cast<std::int32_t>(ModelDomainCode::ProviderOverloaded) ||
-           error.domain_code == static_cast<std::int32_t>(ModelDomainCode::TransportFailed) ||
-           error.domain_code == static_cast<std::int32_t>(ModelDomainCode::ModelDeadlineExceeded);
-}
-
-// Consume the one stream fallback in this run. The caller has already checked
-// that no tool batch has started and that a recovery is still funded.
-[[nodiscard]] inline bool downgrade_stream(const Error &error, InferOptions &options) {
-    if (!options.stream || error.domain != "mira.model" ||
-        error.domain_code != static_cast<std::int32_t>(ModelDomainCode::StreamLifecycleViolation))
-        return false;
-    options.stream = false;
-    options.preview_sink = {};
-    options.thinking_preview_sink = {};
-    return true;
-}
-
 [[nodiscard]] inline Result<void>
 enqueue_user_message(std::mutex &mutex, std::deque<TextPart> &messages, std::size_t limit,
                      std::string message, Error (*make_error)(ErrorCode, std::string)) {

@@ -25,7 +25,8 @@ class IModelProvider {
     [[nodiscard]] virtual Result<ModelResponse> infer(const ModelRequest &request,
                                                       const OperationContext &context,
                                                       const ProviderInferOptions &options) = 0;
-    // Diagnostics from the most recent call; defaults report an empty trace.
+    // Only a matching request_id and confirmed_unwritten with no write/response
+    // evidence can prove a failed call was not sent. The default is unknown.
     [[nodiscard]] virtual const TransportTrace &last_trace() const;
     [[nodiscard]] virtual const SseStreamStats &last_sse_stats() const;
     [[nodiscard]] virtual std::optional<std::chrono::milliseconds> last_retry_after_hint() const;

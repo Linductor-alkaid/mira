@@ -567,8 +567,6 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
     auto infer_options = config_.inference;
     infer_options.include_current_time = true;
     infer_options.replace_default_conversation_system_with_persona = !config_.system_prompt;
-    bool tool_batch_started = false;
-    std::string previous_call_error;
     std::uint32_t recovery_streak = 0;
     const auto can_recover = [&] {
         return continuous ? recovery_streak < config_.max_recoveries
@@ -737,23 +735,10 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                 result.safe_summary = "model call was cancelled";
                 break;
             }
-            if (can_recover() && (loop_support::recoverable_model_failure(call.error()) ||
-                                  (!tool_batch_started &&
-                                   loop_support::downgrade_stream(call.error(), infer_options)))) {
-                record_recovery();
-                previous_call_error = call.error().safe_message;
-                record.note = "model failure; recovering: " + previous_call_error;
-                retain_turn(std::move(record));
-                continue;
-            }
             result.outcome = ConversationOutcome::Failed;
             result.safe_summary = "model call failed: " + call.error().safe_message;
-            // A circuit opening on retry must not hide the transport failure.
-            if (!previous_call_error.empty() && previous_call_error != call.error().safe_message)
-                result.safe_summary += " (previous attempt: " + previous_call_error + ")";
             break;
         }
-        previous_call_error.clear();
         auto outcome = std::move(call).value();
 
         result.last_usage = outcome.response.usage;
@@ -924,7 +909,6 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                     break;
                 continue;
             }
-            tool_batch_started = true;
             const auto history_start = history.size();
             const bool carries_thinking = std::any_of(
                 outcome.response.output.begin(), outcome.response.output.end(),

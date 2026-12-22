@@ -201,3 +201,32 @@ ctest --test-dir build/debug -R '^mira_m46_restricted_conversation_test$' --outp
 - `cmake --build build/debug -j8`、`ctest --test-dir build/debug -j4 --output-on-failure`：234/234 通过。`ctest --test-dir build/debug -R 'm46_(public|work_crash)' --repeat until-fail:10 --output-on-failure -j3`：三项各连续通过 10 次。`python3 tools/check_docs.py .`、`python3 tools/check_architecture.py .`、`git diff --check` 通过，未刷新基线。
 
 **未验与后续**：M46-04 与 B03 仍在进行。用量留存不等于成本已结清；Mira Maintainers 下一步从同一原件补齐模型逐笔核算、未决操作核对，再验证更正与当前授权约束下的工具和答复交接、必记恢复与受理名额释放。真实 Qwen/vLLM（`MIRA-20261208-001` 仍为 Open）、生产渠道与 Mirage 联验须待受限端点、渠道及宿主接线就绪后由 Mira Maintainers 与原报告宿主补跑。Android 非本批宿主，待 Mirage 成熟后另行适配验证。
+
+## 10. M46-04 第三切片冻结：指定来源与逐次核算
+
+依据 [DEC-305](../decisions/DEC-305-capability-convergence.md) 和[能力收敛 §4.3、§5](../design/capability-convergence.md)。
+收紧网关和公开工作路径；不开放商业报价配置、供应商远端查单、其他来源发现或宿主调度接口。无报价不代表免费，
+设置费用上限但无法估价则在派发前拒绝。公开服务仍只允许一次交接，不开放交付。
+
+| 决策点 | 选择 | 被否备选 | 依据 |
+| --- | --- | --- | --- |
+| 状态所有者 | BudgetLedger 按实际请求号持有本次增量；Task 已花加未结，Request 仅限本笔 | 按累计余额释放、宿主重算 | DEC-305 |
+| 命令路径 | 按请求指定的 profile 核能力、上下文和价；仅监督器允许确定未发的有限同源重试 | 按候选顺序重发、已写后按 Retry-After 重发 | 能力收敛 §4 |
+| 派生视图 | 原件同一 usage 字段保存尝试身份、预留及结果；私有库换版拒旧，进度不含正文和账单 | 新增会话或第二份账本 | DEC-302/305 |
+| 时序及契约 | TransportTrace 明示本次确定未写，缺证/矛盾/异常不释放；迟到核账不采信，重开不重发未决 | 空 trace 推定未发、超时当取消成功 | DEC-305 |
+| Executor 路由 | 沿用串行工作、Kairo 阻塞 I/O 和单写者，关停顺序同 §9；撤无依据的延时重试 | 新调度器及后台查单 | DEC-302 |
+| 依赖 | core、net adapter、memory_host、state_store 沿已有方向，无新增边 | 存储层解释模型协议 | 架构治理 |
+
+门禁：`tests/m3/m3_supervisor_budget_test.cpp`、`m3_gateway_test.cpp`、`m3_gateway_settlement_test.cpp` 核对
+两笔隔离、累计额度、异价来源、拒绝、写前和写后失败；`tests/m46/m46_public_work_test.cpp`、`work_crash_test.py`
+核对原件、撤权、未发和在途重开。全量 Linux Debug、文档、架构与差异检查。
+
+### 第三切片验证（2026-12-21，Linux Debug，基准 `389d02e`）
+
+- [账本反例](../../tests/m3/m3_supervisor_budget_test.cpp)：先在原实现追加用例，第一笔缺少用量，第二笔确定未发并释放，`ledger.reserved(task2).requests == 1` 失败（实际为 0）。改为按实际请求号消费本笔增量后通过；另核对重复释放、超额、计数饱和，以及请求限额与任务累计限额的区别。
+- [异价与撤权](../../tests/m3/m3_gateway_settlement_test.cpp)：离线两来源分别估价 11、83 微美元，指定后者、上限 20 时两者调用均为 0；限价而无报价也不派发。上限 22 时第一笔用量缺失，第二笔确定未写且撤权，两次调用后仍预留输入 3、输出 4、请求 1、费用 11。恢复授权但限额降至 21 后没有第三次调用。[网关](../../tests/m3/m3_gateway_test.cpp)只允许有本次未写证据的有限同源重试，不因写后失败自动换源或重发。
+- 首轮全量 6 项失败。恢复工具超限的数量与上限诊断、为 Workflow 恢复关联逻辑请求号和实际尝试号；按新契约修正断流、选源、工具重试、连续轮次和上下文准入用例。`ctest --test-dir build/debug -j4 -R 'm3_(gateway|supervisor_budget|tool_selection|conversation_loop|agent_loop|conversation_input_supply|conversation_system_prompt)|m46_(public|work_crash)' --output-on-failure`：11/11 通过。
+- [公开服务](../../tests/m46/m46_public_work_test.cpp)：交接前撤权不调用模型；交接后仅匹配的明确未写记录判为 `unsent`，空记录、其他请求的记录或写入证据矛盾均保留 `pending`。重开重投不新增调用，新件独立推进，两件合计调用两次，无交付。[进程中断探针](../../tests/m46/work_crash_test.py)核对原操作号、实际请求号、来源摘要和预留；新件为 `responded`，输出用量 5，费用未知仍为 `null`。拒绝旧库 2.0 且不改写；交换核算记录、篡改阶段和操作号均拒启。
+- `cmake --build build/debug -j9`、`ctest --test-dir build/debug -j4 --output-on-failure`：234/234 通过。`ctest --test-dir build/debug -R 'm46_(public|work_crash)' --repeat until-fail:10 --output-on-failure -j3`：三项各连续通过 10 次。`python3 tools/check_docs.py .`、`python3 tools/check_architecture.py .`、`git diff --check` 通过，未刷新基线。
+
+**未验与后续**：M46-04 与 B03 仍在进行。原件记录不能替代供应商查单，`responded` 也不保证费用已结清。Mira Maintainers 后续需补未决操作查证、更正与当前授权约束、五项基础工具、交付防重、必记恢复和收件名额释放。尚无受限端点、供应商账单和宿主接线，真实 Qwen/vLLM（`MIRA-20261208-001` 仍 Open）、真实报价账单、渠道及 Mirage 联验待条件就绪后由 Mira Maintainers 与原报告宿主补跑。Android 非本批宿主，待 Mirage 成熟后另验。

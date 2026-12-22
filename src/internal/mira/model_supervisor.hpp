@@ -24,9 +24,8 @@ enum class RequestStage : std::uint8_t {
 };
 
 enum class RetryAction : std::uint8_t {
-    RetryNow,   // Safe to resend immediately (stage + error allow it).
-    RetryAfter, // Retryable, but honour the computed delay first.
-    GiveUp,     // Not retryable at this stage, or budgets exhausted.
+    RetryNow, // Safe to resend immediately (stage + error allow it).
+    GiveUp,   // Not retryable at this stage, or budgets exhausted.
 };
 
 struct RetryBudget final {
@@ -34,16 +33,11 @@ struct RetryBudget final {
     std::uint32_t max_attempts = 2;
     std::chrono::milliseconds total_budget{10'000};
     std::chrono::milliseconds elapsed{0};
-    // Cap applied to server-provided Retry-After values.
-    std::chrono::milliseconds retry_after_cap{30'000};
 };
 
 struct RetryDecision final {
     RetryAction action = RetryAction::GiveUp;
-    std::chrono::milliseconds delay{0};
     std::string reason;
-    // True when this failure transitioned the circuit to open.
-    bool circuit_opened = false;
 };
 
 // Health states per design model_provider §6. Health only affects routing
@@ -93,21 +87,14 @@ class ProviderCircuit final {
     bool probe_in_flight_ = false;
 };
 
-// Pure, table-driven retry evaluation (design LLM API §10.2). The caller
-// executes delays through Executor timers; this type never sleeps.
+// DEC-305: a server reply is never evidence of a pre-write failure.
 class ProviderSupervisor final {
   public:
     // `retryable` is the mechanism hint from the model error; the stage and
     // budgets make the final decision.
-    [[nodiscard]] RetryDecision
-    evaluate(const Error &failure, RequestStage stage,
-             const std::optional<std::chrono::milliseconds> &retry_after, const RetryBudget &budget,
-             const ProviderCircuit &circuit) const;
+    [[nodiscard]] RetryDecision evaluate(const Error &failure, RequestStage stage,
+                                         const RetryBudget &budget,
+                                         const ProviderCircuit &circuit) const;
 };
-
-// Classifies the request stage from a transport failure, given whether the
-// request body had started (or finished) leaving the process.
-[[nodiscard]] RequestStage classify_stage(bool write_started, bool write_completed,
-                                          bool stream_ended_without_terminal);
 
 } // namespace mira

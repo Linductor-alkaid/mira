@@ -72,6 +72,11 @@ struct TransportTrace final {
     bool headers_received = false;
     // Read failure or premature EOF, never a framing or response limit violation.
     bool body_interrupted = false;
+    // Set only after the transport has settled without sending any bytes.
+    // A default trace or a timeout waiting for settlement proves nothing.
+    bool confirmed_unwritten = false;
+    // Bound by the provider, never inferred from the most recent call alone.
+    ModelRequestId request_id{};
 };
 
 // Receives raw body bytes as they arrive. Called on the transport worker

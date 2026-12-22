@@ -80,9 +80,11 @@ class ConversationFixture final {
 
     // A provider whose first calls fail with scripted errors (for gateway
     // give-up paths) before serving the scripted responses.
-    void use_flaky_provider(std::vector<Error> failures, std::vector<ModelResponse> script) {
+    void use_flaky_provider(std::vector<Error> failures, std::vector<ModelResponse> script,
+                            bool unwritten = false) {
         provider_ = nullptr;
         flaky_ = std::make_shared<FlakyProvider>(profile_, std::move(failures), std::move(script));
+        flaky_->trace.confirmed_unwritten = unwritten;
         gateway_->register_provider(flaky_);
     }
 
@@ -141,6 +143,7 @@ class ConversationFixture final {
             }
             const std::lock_guard lock(mutex_);
             if (failure_cursor_ < failures_.size()) {
+                trace.request_id = request.request_id;
                 return failures_[failure_cursor_++];
             }
             if (script_cursor_ >= script_.size()) {
@@ -154,6 +157,8 @@ class ConversationFixture final {
             return response;
         }
 
+        TransportTrace trace;
+        const TransportTrace &last_trace() const override { return trace; }
         // Total infer invocations, i.e. requests the provider received,
         // including every gateway-level retry attempt.
         [[nodiscard]] std::size_t calls() const { return calls_.load(); }

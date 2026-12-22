@@ -295,375 +295,308 @@ Result<ModelCallOutcome> ModelGateway::infer(const ModelRequest &original_reques
     query.budget = &per_call;
     query.data_policy = &request.data_policy;
 
-    // Candidate profiles in registration order; the first that satisfies
-    // the query is primary and later ones are fallback candidates. A
-    // fallback is a new RouteDecision: only retryable failures may switch,
-    // never ambiguous completions, policy or admission rejections.
-    std::vector<std::shared_ptr<IModelProvider>> candidates;
-    std::vector<AdmittedModelRequest> prepared_requests;
-    std::optional<Error> context_failure;
-    const auto context_now = Timestamp::now().wall;
+    // Registration is not authority to change the selected source (DEC-305).
+    const auto selected = router_.find(request.profile_id);
+    const auto found =
+        std::find_if(providers_.begin(), providers_.end(), [&](const auto &candidate) {
+            return candidate->profile().id == request.profile_id;
+        });
+    if (!selected || !selected->validate() || found == providers_.end() ||
+        (*found)->profile().profile_digest() != selected->profile_digest())
+        return make_model_error(ModelDomainCode::CapabilityMismatch,
+                                "requested model profile is not available for this request", false,
+                                request.operation_id);
+    if (auto mismatches = profile_mismatches(*selected, query); !mismatches.empty()) {
+        std::string reason = "requested model profile rejected the request";
+        for (const auto &mismatch : mismatches)
+            reason += "; " + mismatch;
+        return make_model_error(ModelDomainCode::CapabilityMismatch, std::move(reason), false,
+                                request.operation_id);
+    }
+    const auto provider = *found;
+    const auto &profile = *selected;
     auto admission_config = config_.context_admission;
     admission_config.include_current_time |= options.include_current_time;
-    for (const auto &profile : router_.profiles()) {
-        if (!profile_mismatches(*profile, query).empty()) {
-            continue;
-        }
-        const auto provider =
-            std::find_if(providers_.begin(), providers_.end(), [&](const auto &candidate) {
-                return candidate->profile().id == profile->id;
-            });
-        if (provider != providers_.end()) {
-            auto prepared =
-                admit_model_request(request, (*provider)->profile(),
-                                    context.session.is_nil() ? session_ : context.session, snapshot,
-                                    admission_config, context_now);
-            if (!prepared) {
-                context_failure = prepared.error();
-                emit(request, "ModelContextRejected",
-                     JsonValue::Object{{"profile_id", profile->id.to_string()},
-                                       {"domain_code", prepared.error().domain_code}},
-                     EventClass::Diagnostic);
-                continue;
-            }
-            candidates.push_back(*provider);
-            prepared_requests.push_back(std::move(prepared).value());
-        }
+    std::optional<ModelRequest> bounded;
+    if (!request.generation.max_output_tokens && request.budget.max_output_tokens) {
+        bounded = request;
+        bounded->generation.max_output_tokens = std::min(
+            profile.capabilities.limits.max_output_tokens, request.budget.max_output_tokens);
     }
-    if (candidates.empty()) {
-        if (context_failure)
-            return *context_failure;
-        auto route = router_.route(query);
-        return route.error();
+    auto prepared = admit_model_request(bounded ? *bounded : request, profile,
+                                        context.session.is_nil() ? session_ : context.session,
+                                        snapshot, admission_config, Timestamp::now().wall);
+    if (!prepared) {
+        emit(request, "ModelContextRejected",
+             JsonValue::Object{{"profile_id", profile.id.to_string()},
+                               {"domain_code", prepared.error().domain_code}},
+             EventClass::Diagnostic);
+        return prepared.error();
     }
-    const auto selected = std::make_shared<ModelProfile>(candidates.front()->profile());
-
-    // Budget reservation with a conservative estimate before any bytes move.
+    ModelCallOutcome outcome;
+    outcome.route.selected_profile = profile.id;
+    outcome.route.dialect = profile.dialect;
+    outcome.route.profile_digest = profile.profile_digest();
+    outcome.route.evidence = query.min_evidence;
+    outcome.context_admission = std::move(prepared.value().context);
     BudgetEstimate estimate;
-    estimate.input_tokens = 0;
-    for (const auto &prepared : prepared_requests)
-        estimate.input_tokens =
-            std::max(estimate.input_tokens, estimate_input_tokens(prepared.request));
-    std::uint64_t estimated_output = request.generation.max_output_tokens.value_or(
-        selected->capabilities.limits.max_output_tokens);
-    if (request.budget.max_output_tokens != 0 &&
-        estimated_output > request.budget.max_output_tokens) {
-        estimated_output = request.budget.max_output_tokens;
-    }
-    estimate.output_tokens = estimated_output;
-    const auto priced = ledger_.prices().lookup(
-        selected->model_selector,
-        request.budget.currency.empty() ? std::string("USD") : request.budget.currency,
-        std::chrono::system_clock::now());
-    if (priced.has_value()) {
-        estimate.cost_micros = (estimate.input_tokens * priced->input_micros_per_mtok +
-                                estimate.output_tokens * priced->output_micros_per_mtok + 999'999) /
-                               1'000'000;
-        estimate.currency = priced->currency;
-    } else if (config_.require_known_price) {
-        return make_model_error(ModelDomainCode::ModelResourceExhausted,
-                                "price table has no entry for the model and unknown costs are "
-                                "rejected by policy",
-                                false, request.operation_id);
-    }
-    auto reservation = ledger_.reserve(request.task_id, request.budget, estimate);
-    if (!reservation) {
-        return reservation.error();
-    }
-
-    emit(request, "ModelRequestPrepared",
-         JsonValue::Object{
-             {"profile_digest", selected->profile_digest().to_string()},
-             {"estimated_input_tokens", static_cast<std::int64_t>(estimate.input_tokens)},
-             {"estimated_output_tokens", static_cast<std::int64_t>(estimate.output_tokens)},
-             {"priced", JsonValue(priced.has_value())},
-             {"candidate_profiles", static_cast<std::int64_t>(candidates.size())}},
-         EventClass::Diagnostic);
-
+    estimate.input_tokens = estimate_input_tokens(prepared.value().request);
+    estimate.output_tokens = prepared.value().request.generation.max_output_tokens.value_or(
+        profile.capabilities.limits.max_output_tokens);
+    estimate.currency = request.budget.currency.empty() ? "USD" : request.budget.currency;
     ProviderSupervisor supervisor;
     const auto attempt_started = std::chrono::steady_clock::now();
-    Error last_failure =
-        make_model_error(ModelDomainCode::CapabilityMismatch, "no candidate profile executed",
-                         false, request.operation_id);
     std::uint32_t total_attempts = 0;
-
-    for (std::size_t candidate_index = 0; candidate_index < candidates.size(); ++candidate_index) {
-        const auto provider = candidates[candidate_index];
-        const auto &profile = provider->profile();
-        ModelCallOutcome outcome;
-        outcome.route.selected_profile = profile.id;
-        outcome.route.dialect = profile.dialect;
-        outcome.route.profile_digest = profile.profile_digest();
-        outcome.route.evidence = query.min_evidence;
-        outcome.reservation = reservation.value();
-        outcome.context_admission = prepared_requests[candidate_index].context;
-
-        for (std::uint32_t attempt = 1;; ++attempt) {
-            if (!context_current() || context.cancelled_or_expired(Timestamp::now()) ||
-                !persona_valid()) {
-                (void)ledger_.release(request.task_id, reservation.value());
-                if (context_refreshable()) {
-                    outcome.admitted = false;
-                    outcome.attempts = total_attempts;
-                    outcome.context_refreshable = true;
-                    outcome.rejection_reason = "context revision requires a fresh request";
-                    return outcome;
-                }
-                return make_model_error(ModelDomainCode::ModelCancelled,
-                                        "model context was interrupted before dispatch", false,
-                                        request.operation_id);
+    for (std::uint32_t attempt = 1;; ++attempt) {
+        if (!context_current() || context.cancelled_or_expired(Timestamp::now()) ||
+            !persona_valid() ||
+            (admission_ && !admission_->admit(request.task_id, request.task_epoch))) {
+            if (context_refreshable()) {
+                outcome.admitted = false;
+                outcome.attempts = total_attempts;
+                outcome.context_refreshable = true;
+                outcome.rejection_reason = "context revision requires a fresh request";
+                return outcome;
             }
-            ModelRequest attempt_request = prepared_requests[candidate_index].request;
-            attempt_request.request_id = ModelRequestId::generate();
+            return make_model_error(ModelDomainCode::ModelCancelled,
+                                    "model context was interrupted before dispatch", false,
+                                    request.operation_id);
+        }
+        if (provider->profile().id != profile.id ||
+            provider->profile().profile_digest() != outcome.route.profile_digest)
+            return make_model_error(ModelDomainCode::CapabilityMismatch, "model binding changed",
+                                    false, request.operation_id);
+        const auto priced = ledger_.prices().lookup(profile.model_selector, estimate.currency,
+                                                    std::chrono::system_clock::now());
+        estimate.priced = priced.has_value();
+        if (!priced && config_.require_known_price)
+            return make_model_error(ModelDomainCode::ModelResourceExhausted,
+                                    "model price is required", false, request.operation_id);
+        estimate.cost_micros = priced ? estimate_cost(*priced, estimate) : 0;
+        ModelRequest attempt_request = prepared.value().request;
+        auto reservation = ledger_.reserve(request.task_id, request.budget, estimate);
+        if (!reservation)
+            return reservation.error();
+        outcome.reservation = reservation.value();
+        attempt_request.request_id = reservation.value().request_id;
+        emit(attempt_request, "ModelRequestPrepared",
+             JsonValue::Object{
+                 {"logical_request_id", request.request_id.to_string()},
+                 {"profile_digest", outcome.route.profile_digest.to_string()},
+                 {"estimated_input_tokens", static_cast<std::int64_t>(estimate.input_tokens)},
+                 {"estimated_output_tokens", static_cast<std::int64_t>(estimate.output_tokens)},
+                 {"priced", estimate.priced},
+                 {"estimated_cost_micros",
+                  priced ? JsonValue(std::to_string(estimate.cost_micros)) : JsonValue{}}},
+             EventClass::Diagnostic);
+        emit(attempt_request, "ModelContextAdmitted",
+             JsonValue::Object{
+                 {"selection_digest", outcome.context_admission->selection_digest.to_string()},
+                 {"estimated_tokens", outcome.context_admission->total_estimate.upper_bound},
+                 {"input_budget", outcome.context_admission->budget.input_budget_tokens},
+                 {"dropped_items",
+                  static_cast<std::int64_t>(outcome.context_admission->budget.dropped_items)},
+                 {"quality",
+                  token_count_quality_name(outcome.context_admission->total_estimate.quality)}},
+             EventClass::Diagnostic);
 
-            emit(attempt_request, "ModelContextAdmitted",
-                 JsonValue::Object{
-                     {"selection_digest", outcome.context_admission->selection_digest.to_string()},
-                     {"estimated_tokens", outcome.context_admission->total_estimate.upper_bound},
-                     {"input_budget", outcome.context_admission->budget.input_budget_tokens},
-                     {"dropped_items",
-                      static_cast<std::int64_t>(outcome.context_admission->budget.dropped_items)},
-                     {"quality",
-                      token_count_quality_name(outcome.context_admission->total_estimate.quality)}},
-                 EventClass::Diagnostic);
-
-            ProviderInferOptions provider_options;
-            provider_options.stream = options.stream;
-            provider_options.preview_sink = options.preview_sink;
-            provider_options.thinking_preview_sink = options.thinking_preview_sink;
-            provider_options.capture_raw_response = options.capture_raw_response;
-            if (persona && options.preview_sink) {
-                provider_options.preview_sink = [binding = *persona, sink = options.preview_sink](
-                                                    const ModelRequestId &id,
-                                                    const UnvalidatedModelPreview &preview) {
+        ProviderInferOptions provider_options;
+        provider_options.stream = options.stream;
+        provider_options.preview_sink = options.preview_sink;
+        provider_options.thinking_preview_sink = options.thinking_preview_sink;
+        provider_options.capture_raw_response = options.capture_raw_response;
+        if (persona && options.preview_sink) {
+            provider_options.preview_sink = [binding = *persona, sink = options.preview_sink](
+                                                const ModelRequestId &id,
+                                                const UnvalidatedModelPreview &preview) {
+                if (persona_current(binding))
+                    sink(id, preview);
+            };
+        }
+        if (persona && options.thinking_preview_sink) {
+            provider_options.thinking_preview_sink =
+                [binding = *persona, sink = options.thinking_preview_sink](
+                    const ModelRequestId &id, const UnvalidatedModelThinkingPreview &preview) {
                     if (persona_current(binding))
                         sink(id, preview);
                 };
-            }
-            if (persona && options.thinking_preview_sink) {
-                provider_options.thinking_preview_sink =
-                    [binding = *persona, sink = options.thinking_preview_sink](
-                        const ModelRequestId &id, const UnvalidatedModelThinkingPreview &preview) {
-                        if (persona_current(binding))
-                            sink(id, preview);
-                    };
-            }
-            std::optional<std::uint64_t> circuit_attempt;
-            {
-                const std::lock_guard lock(circuit_mutex_);
-                auto &entry =
-                    circuits_.try_emplace(profile.id, config_.circuit_config).first->second;
-                circuit_attempt = entry.begin_request();
-            }
-            if (!circuit_attempt) {
-                last_failure = make_model_error(ModelDomainCode::ProviderOverloaded,
-                                                "provider circuit is open or probing", false,
-                                                request.operation_id);
-                break;
-            }
-            auto response = [&]() -> Result<ModelResponse> {
-                if (!persona_valid())
-                    return make_model_error(ModelDomainCode::ModelCancelled,
-                                            "persona binding expired before dispatch", false,
-                                            request.operation_id);
-                outcome.attempts = ++total_attempts;
-                try {
-                    return provider->infer(attempt_request, context, provider_options);
-                } catch (...) {
-                    Error error;
-                    error.code = ErrorCode::Internal;
-                    error.domain = "mira.model.gateway";
-                    error.safe_message = "model provider raised an exception";
-                    error.operation_id = request.operation_id;
-                    return error;
-                }
-            }();
-            const bool cancelled =
-                context.cancelled() ||
-                (!response && response.error().code == ErrorCode::Cancelled) ||
-                (response && response.value().status == ModelCompletionStatus::Cancelled);
-            const auto circuit = [&] {
-                const std::lock_guard lock(circuit_mutex_);
-                auto &entry = circuits_.at(profile.id);
-                entry.finish_request(*circuit_attempt, cancelled
-                                                           ? std::optional<bool>{}
-                                                           : std::optional<bool>{bool(response)});
-                return entry;
-            }();
-            if (response) {
-                outcome.response = std::move(response).value();
-                try {
-                    outcome.sse_stats = provider->last_sse_stats();
-                } catch (...) {
-                    outcome.sse_stats = {};
-                }
-                outcome.wire_request_digest = model_request_canonical_digest(attempt_request);
-
-                auto settlement = ledger_.reconcile(
-                    request.task_id, request.budget, outcome.response.usage,
-                    outcome.response.resolved_model.value_or(selected->model_selector));
-                if (settlement) {
-                    outcome.settlement = std::move(settlement).value();
-                }
-
-                outcome.parse = parse_decision(attempt_request, outcome.response);
-                if (outcome.parse.outcome == DecisionParseOutcome::ToolProposals) {
-                    auto batch = resolve_tool_calls(attempt_request, outcome.response);
-                    if (!batch) {
-                        outcome.parse.outcome = DecisionParseOutcome::Ambiguous;
-                        outcome.parse.safe_summary = batch.error().safe_message;
-                    } else {
-                        outcome.tool_proposals = std::move(batch).value();
-                    }
-                }
-                const bool current_work =
-                    context_current() && (admission_ == nullptr ||
-                                          admission_->admit(request.task_id, request.task_epoch));
-                const bool current_persona = persona_valid();
-                if (!current_work || !current_persona) {
-                    // The response settles as a late diagnostic; no decision or
-                    // action follows from it.
-                    outcome.admitted = false;
-                    outcome.context_refreshable = current_persona && context_refreshable();
-                    outcome.rejection_reason = "task epoch or lifecycle rejected the completion";
-                    if (!current_persona) {
-                        outcome.rejection_reason = "persona binding rejected the completion";
-                        outcome.response.output.clear();
-                        outcome.response.continuation.reset();
-                        outcome.response.protected_raw_response.reset();
-                        outcome.parse = {};
-                        outcome.tool_proposals.reset();
-                    }
-                }
-                JsonValue::Object response_audit{
-                    {"attempts", static_cast<std::int64_t>(outcome.attempts)},
-                    {"admitted", outcome.admitted},
-                    {"context_refreshable", outcome.context_refreshable},
-                    {"parse_outcome", static_cast<std::int64_t>(outcome.parse.outcome)},
-                    {"settlement_quality", static_cast<std::int64_t>(outcome.settlement.quality)}};
-                const auto &records = prepared_requests[candidate_index].selected_memory;
-                const auto now = Timestamp::now();
-                const bool provider_accepted =
-                    outcome.response.status == ModelCompletionStatus::Completed ||
-                    (outcome.response.status == ModelCompletionStatus::Incomplete &&
-                     outcome.response.incomplete_reason == IncompleteReason::MaxOutputTokens);
-                if (outcome.admitted && provider_accepted && !records.empty() &&
-                    !context.cancelled_or_expired(now)) {
-                    outcome.memory_use =
-                        MemoryUseReceipt{request.request_id,
-                                         attempt_request.request_id,
-                                         request.task_id,
-                                         attempt_request.prompt_provenance.context_selection_digest,
-                                         now.wall,
-                                         records,
-                                         context.session,
-                                         request.task_epoch};
-                    response_audit.emplace_back("memory_use_records", records.size());
-                    if (memory_use_sink_) {
-                        try {
-                            auto reported = memory_use_sink_(*outcome.memory_use);
-                            if (!reported)
-                                outcome.memory_use_report_error = reported.error();
-                        } catch (...) {
-                            outcome.memory_use_report_error = Error{};
-                            outcome.memory_use_report_error->code = ErrorCode::Unavailable;
-                            outcome.memory_use_report_error->domain = "mira.model.gateway";
-                            outcome.memory_use_report_error->safe_message =
-                                "memory use sink failed";
-                        }
-                        if (outcome.memory_use_report_error)
-                            response_audit.emplace_back("memory_use_report_failed", true);
-                    }
-                }
-                emit(request, "ModelResponseReceived", JsonValue{std::move(response_audit)},
-                     EventClass::State);
-                return outcome;
-            }
-
-            auto failure = response.error();
-            RequestStage stage = RequestStage::LocalRejection;
-            std::optional<std::chrono::milliseconds> retry_after;
+        }
+        std::optional<std::uint64_t> circuit_attempt;
+        {
+            const std::lock_guard lock(circuit_mutex_);
+            auto &entry = circuits_.try_emplace(profile.id, config_.circuit_config).first->second;
+            circuit_attempt = entry.begin_request();
+        }
+        if (!circuit_attempt) {
+            if (auto released = ledger_.release(request.task_id, attempt_request.request_id);
+                !released)
+                return released.error();
+            return make_model_error(ModelDomainCode::ProviderOverloaded,
+                                    "provider circuit is open or probing", false,
+                                    request.operation_id);
+        }
+        bool dispatched = false;
+        bool threw = false;
+        auto response = [&]() -> Result<ModelResponse> {
+            if (!persona_valid() || context.cancelled_or_expired(Timestamp::now()))
+                return make_model_error(ModelDomainCode::ModelCancelled,
+                                        "persona binding expired before dispatch", false,
+                                        request.operation_id);
+            outcome.attempts = ++total_attempts;
             try {
-                stage = classify_provider_stage(provider->last_trace(), failure);
-                retry_after = provider->last_retry_after_hint();
+                dispatched = true;
+                auto reply = provider->infer(attempt_request, context, provider_options);
+                if (reply && (reply.value().request_id != attempt_request.request_id ||
+                              reply.value().operation_id != request.operation_id ||
+                              reply.value().profile_id != profile.id))
+                    return make_model_error(ModelDomainCode::AmbiguousCompletion,
+                                            "unmatched model response", false,
+                                            request.operation_id);
+                return reply;
             } catch (...) {
-                stage = RequestStage::LocalRejection;
+                threw = true;
+                Error error;
+                error.code = ErrorCode::Internal;
+                error.domain = "mira.model.gateway";
+                error.safe_message = "model provider raised an exception";
+                error.operation_id = request.operation_id;
+                return error;
+            }
+        }();
+        const bool cancelled =
+            context.cancelled() || (!response && response.error().code == ErrorCode::Cancelled) ||
+            (response && response.value().status == ModelCompletionStatus::Cancelled);
+        const auto circuit = [&] {
+            const std::lock_guard lock(circuit_mutex_);
+            auto &entry = circuits_.at(profile.id);
+            entry.finish_request(*circuit_attempt, cancelled ? std::optional<bool>{}
+                                                             : std::optional<bool>{bool(response)});
+            return entry;
+        }();
+        if (response) {
+            outcome.response = std::move(response).value();
+            try {
+                outcome.sse_stats = provider->last_sse_stats();
+            } catch (...) {
+                outcome.sse_stats = {};
             }
             outcome.wire_request_digest = model_request_canonical_digest(attempt_request);
 
-            emit(request, "ModelAttemptFailed",
-                 JsonValue::Object{
-                     {"code", domain_code_text(failure)},
-                     {"stage", std::string(stage == RequestStage::PreWriteFailure ? "pre-write"
-                                                                                  : "post-write")},
-                     {"attempt", static_cast<std::int64_t>(attempt)},
-                     {"total_attempts", static_cast<std::int64_t>(total_attempts)}},
-                 EventClass::Diagnostic);
+            auto settlement = ledger_.reconcile(
+                request.task_id, attempt_request.request_id, outcome.response.usage,
+                outcome.response.resolved_model.value_or(selected->model_selector));
+            if (!settlement)
+                return settlement.error();
+            outcome.settlement = std::move(settlement).value();
 
-            RetryBudget budget = config_.retry_budget;
-            budget.attempts_used = attempt;
-            budget.elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::steady_clock::now() - attempt_started);
-            const auto decision = supervisor.evaluate(failure, stage, retry_after, budget, circuit);
-            if (decision.action == RetryAction::GiveUp) {
-                // Bounded provider fallback: only retryable, non-ambiguous
-                // failures may switch profiles, and only while candidates and
-                // the retry time budget remain.
-                const bool ambiguous =
-                    failure.domain == "mira.model" &&
-                    failure.domain_code ==
-                        static_cast<std::int32_t>(ModelDomainCode::AmbiguousCompletion);
-                const bool fallback_eligible =
-                    failure.retryable && !ambiguous && failure.code != ErrorCode::Cancelled &&
-                    candidate_index + 1 < candidates.size() &&
-                    std::chrono::duration_cast<std::chrono::milliseconds>(
-                        std::chrono::steady_clock::now() - attempt_started) <
-                        config_.retry_budget.total_budget;
-                last_failure = failure;
-                if (fallback_eligible) {
-                    emit(request, "ModelProfileFallback",
-                         JsonValue::Object{{"failed_profile", profile.id.to_string()},
-                                           {"code", domain_code_text(failure)}},
-                         EventClass::Diagnostic);
-                    break; // Try the next candidate profile.
+            outcome.parse = parse_decision(attempt_request, outcome.response);
+            if (outcome.parse.outcome == DecisionParseOutcome::ToolProposals) {
+                auto batch = resolve_tool_calls(attempt_request, outcome.response);
+                if (!batch) {
+                    outcome.parse.outcome = DecisionParseOutcome::Ambiguous;
+                    outcome.parse.safe_summary = batch.error().safe_message;
+                } else {
+                    outcome.tool_proposals = std::move(batch).value();
                 }
-                // Reservations for calls that never completed are released.
-                // Ambiguous completions may still have been billed, so only the
-                // cost part of the reservation stays held for audit.
-                BudgetReservation to_release = reservation.value();
-                if (ambiguous) {
-                    // Keep only the cost part held; tokens and request count are
-                    // released so later admissions are not blocked.
-                    to_release.cost_micros = 0;
-                }
-                (void)ledger_.release(request.task_id, to_release);
-                // The original stable error is returned untouched; the retry
-                // context is already recorded as an event.
-                return failure;
             }
-            if (decision.action == RetryAction::RetryAfter && decision.delay.count() > 0) {
-                // Retry pacing runs through an Executor timer so shutdown and
-                // cancellation can interrupt the wait.
-                auto sleeper = executor_.submit_delayed(
-                    static_cast<std::int64_t>(decision.delay.count()), [] {});
-                if (sleeper.future.valid()) {
+            const bool current_work =
+                !cancelled && !context.cancelled_or_expired(Timestamp::now()) &&
+                context_current() &&
+                (admission_ == nullptr || admission_->admit(request.task_id, request.task_epoch));
+            const bool current_persona = persona_valid();
+            if (!current_work || !current_persona) {
+                // The response settles as a late diagnostic; no decision or
+                // action follows from it.
+                outcome.admitted = false;
+                outcome.context_refreshable = current_persona && context_refreshable();
+                outcome.rejection_reason = "task epoch or lifecycle rejected the completion";
+                if (!current_persona) {
+                    outcome.rejection_reason = "persona binding rejected the completion";
+                    outcome.response.output.clear();
+                    outcome.response.continuation.reset();
+                    outcome.response.protected_raw_response.reset();
+                    outcome.parse = {};
+                    outcome.tool_proposals.reset();
+                }
+            }
+            JsonValue::Object response_audit{
+                {"attempts", static_cast<std::int64_t>(outcome.attempts)},
+                {"admitted", outcome.admitted},
+                {"context_refreshable", outcome.context_refreshable},
+                {"parse_outcome", static_cast<std::int64_t>(outcome.parse.outcome)},
+                {"settlement_quality", static_cast<std::int64_t>(outcome.settlement.quality)}};
+            const auto &records = prepared.value().selected_memory;
+            const auto now = Timestamp::now();
+            const bool provider_accepted =
+                outcome.response.status == ModelCompletionStatus::Completed ||
+                (outcome.response.status == ModelCompletionStatus::Incomplete &&
+                 outcome.response.incomplete_reason == IncompleteReason::MaxOutputTokens);
+            if (outcome.admitted && provider_accepted && !records.empty() &&
+                !context.cancelled_or_expired(now)) {
+                outcome.memory_use = MemoryUseReceipt{
+                    request.request_id, attempt_request.request_id,
+                    request.task_id,    attempt_request.prompt_provenance.context_selection_digest,
+                    now.wall,           records,
+                    context.session,    request.task_epoch};
+                response_audit.emplace_back("memory_use_records", records.size());
+                if (memory_use_sink_) {
                     try {
-                        sleeper.future.get();
+                        auto reported = memory_use_sink_(*outcome.memory_use);
+                        if (!reported)
+                            outcome.memory_use_report_error = reported.error();
                     } catch (...) {
-                        // Timer cancellation ends the wait; the loop re-checks.
+                        outcome.memory_use_report_error = Error{};
+                        outcome.memory_use_report_error->code = ErrorCode::Unavailable;
+                        outcome.memory_use_report_error->domain = "mira.model.gateway";
+                        outcome.memory_use_report_error->safe_message = "memory use sink failed";
                     }
+                    if (outcome.memory_use_report_error)
+                        response_audit.emplace_back("memory_use_report_failed", true);
                 }
-                if (context.cancelled()) {
-                    (void)ledger_.release(request.task_id, reservation.value());
-                    return make_model_error(ModelDomainCode::ModelCancelled,
-                                            "model call was cancelled during retry backoff", false,
-                                            request.operation_id);
-                }
+            }
+            emit(attempt_request, "ModelResponseReceived", JsonValue{std::move(response_audit)},
+                 EventClass::State);
+            return outcome;
+        }
+
+        auto failure = response.error();
+        RequestStage stage =
+            dispatched ? RequestStage::AwaitingResponse : RequestStage::LocalRejection;
+        if (dispatched && !threw) {
+            try {
+                const auto &trace = provider->last_trace();
+                if (trace.request_id == attempt_request.request_id)
+                    stage = classify_provider_stage(trace, failure);
+            } catch (...) {
+                // No evidence of non-dispatch. Keep this attempt held.
             }
         }
+        const bool unsent =
+            stage == RequestStage::PreWriteFailure || stage == RequestStage::LocalRejection;
+        if (unsent) {
+            auto released = ledger_.release(request.task_id, attempt_request.request_id);
+            if (!released)
+                return released.error();
+        } else {
+            auto held = ledger_.reconcile(request.task_id, attempt_request.request_id, {},
+                                          profile.model_selector);
+            if (!held)
+                return held.error();
+        }
+        emit(attempt_request, "ModelAttemptFailed",
+             JsonValue::Object{{"code", domain_code_text(failure)},
+                               {"stage", std::string(unsent ? "pre-write" : "sent-or-unknown")},
+                               {"attempt", static_cast<std::int64_t>(attempt)},
+                               {"total_attempts", static_cast<std::int64_t>(total_attempts)}},
+             EventClass::Diagnostic);
+        RetryBudget budget = config_.retry_budget;
+        budget.attempts_used = attempt;
+        budget.elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - attempt_started);
+        if (cancelled ||
+            supervisor.evaluate(failure, stage, budget, circuit).action == RetryAction::GiveUp)
+            return failure;
     }
-    (void)ledger_.release(request.task_id, reservation.value());
-    return last_failure;
 }
 
 } // namespace mira

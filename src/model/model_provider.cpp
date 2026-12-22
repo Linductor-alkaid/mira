@@ -109,17 +109,15 @@ std::optional<std::chrono::milliseconds> IModelProvider::last_retry_after_hint()
 }
 
 RequestStage classify_provider_stage(const TransportTrace &trace, const Error &failure) {
-    if (trace.headers_received) {
+    if (trace.body_interrupted)
+        return RequestStage::StreamBroken;
+    if (trace.write_started && !trace.write_completed && !trace.headers_received)
+        return RequestStage::PartialWrite;
+    if (!trace.confirmed_unwritten || trace.headers_received || trace.write_completed ||
+        failure.code == ErrorCode::ExecutionUncertain ||
+        (failure.domain == "mira.model" &&
+         failure.domain_code == static_cast<std::int32_t>(ModelDomainCode::AmbiguousCompletion)))
         return RequestStage::AwaitingResponse;
-    }
-    if (trace.write_completed || trace.write_started) {
-        // Bytes left the process: the remote may have received the request.
-        return RequestStage::AwaitingResponse;
-    }
-    if (failure.domain == "mira.model" &&
-        failure.domain_code == static_cast<std::int32_t>(ModelDomainCode::AmbiguousCompletion)) {
-        return RequestStage::AwaitingResponse;
-    }
     return RequestStage::PreWriteFailure;
 }
 
@@ -152,6 +150,8 @@ Result<ModelResponse> OpenAiCompatibleProvider::infer(const ModelRequest &reques
     // Early configuration/encoding rejection must not inherit a prior call's
     // write trace or Retry-After hint and look like an ambiguous remote outcome.
     last_trace_ = TransportTrace{};
+    last_trace_.request_id = request.request_id;
+    last_trace_.confirmed_unwritten = true;
     last_headers_.clear();
     if (auto gate = validate_model_tool_limit(request, *profile_); !gate) {
         return gate.error();
@@ -183,6 +183,7 @@ Result<ModelResponse> OpenAiCompatibleProvider::infer(const ModelRequest &reques
                 if (source == nullptr || bound_artifacts.remote_file_id(*source).has_value()) {
                     continue;
                 }
+                last_trace_.confirmed_unwritten = false;
                 auto uploaded =
                     remote_files_->upload(*source, display_name, request.data_policy, context);
                 if (!uploaded) {
@@ -222,7 +223,14 @@ Result<ModelResponse> OpenAiCompatibleProvider::infer(const ModelRequest &reques
         http.headers.emplace_back("anthropic-version", "2023-06-01");
     }
 
+    const bool local_only = last_trace_.confirmed_unwritten;
+    last_trace_.confirmed_unwritten = false;
     TransportTrace trace;
+    auto finish_trace = [&](bool received) {
+        last_trace_ = trace;
+        last_trace_.request_id = request.request_id;
+        last_trace_.confirmed_unwritten &= local_only && !received;
+    };
 
     if (options.stream) {
         auto consume = [&](auto &parser) -> Result<ModelResponse> {
@@ -285,7 +293,7 @@ Result<ModelResponse> OpenAiCompatibleProvider::infer(const ModelRequest &reques
                     publish();
                 },
                 trace);
-            last_trace_ = trace;
+            finish_trace(bool(info));
             if (info)
                 last_headers_ = info.value().headers;
             sse_stats_ = parser.stats();
@@ -331,7 +339,7 @@ Result<ModelResponse> OpenAiCompatibleProvider::infer(const ModelRequest &reques
     auto info = transport_->execute(
         http, limits_from_profile(*profile_, request), context,
         [&](std::string_view chunk) { raw.append(chunk.data(), chunk.size()); }, trace);
-    last_trace_ = trace;
+    finish_trace(bool(info));
     if (info) {
         last_headers_ = info.value().headers;
     }

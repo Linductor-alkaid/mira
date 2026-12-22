@@ -33,7 +33,7 @@ auto registered = coordinator.register_sink(spec.task_id, sink);
 ```
 
 ModelGateway 始终执行最终 Layer 0 准入，即使没有设置 supplier；supplier 本身只能读取
-有界缓存。每个实际 provider/fallback 单独核算完整请求，结果的 context_admission 含预算
+有界缓存。按指定的 provider 核算完整请求，不自动换源，结果的 context_admission 含预算
 和 per-item 审计，派发携带 context_selection_digest。工具无法装下或保护集合超限时明确
 失败；不会静默裁掉 selected tools、用户要求或工具结果。
 

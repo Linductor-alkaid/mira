@@ -20,6 +20,7 @@ const InboundMessage first{{route, "1"}, "first original", {}};
 const InboundMessage second{{route, "2"}, "second original", first.input};
 HostWait wait() { return {Clock::now() + 5s, {}}; }
 
+enum class Evidence { Normal, Unwritten, Empty, Stale, Contradictory };
 class Model final : public IModelProvider {
   public:
     const ModelProfile &profile() const override { return profile_; }
@@ -28,12 +29,26 @@ class Model final : public IModelProvider {
         ++calls;
         if (!ctx.deadline || ctx.operation != request.operation_id || !request.tools.empty())
             invalid = true;
+        if (evidence != Evidence::Normal) {
+            trace = {};
+            if (evidence != Evidence::Empty) {
+                trace.request_id =
+                    evidence == Evidence::Stale ? ModelRequestId::generate() : request.request_id;
+                trace.confirmed_unwritten = true;
+                trace.write_started = evidence == Evidence::Contradictory;
+            }
+            return make_model_error(ModelDomainCode::ModelDeadlineExceeded, "fixture timeout", true,
+                                    request.operation_id);
+        }
         auto response = run(request, ctx);
         response.request_id = request.request_id;
         response.operation_id = request.operation_id;
         response.profile_id = request.profile_id;
         return response;
     }
+    const TransportTrace &last_trace() const override { return trace; }
+    TransportTrace trace;
+    Evidence evidence = Evidence::Normal;
     void set_timeout(std::chrono::milliseconds timeout) { profile_.deadlines.total = timeout; }
     std::atomic<int> calls{0};
     std::atomic<bool> invalid{false};
@@ -206,6 +221,31 @@ int restart(kairo::Executor &executor) {
     MIRA_CHECK(f.model->calls == 2 && !f.effects);
     return 0;
 }
+int dispatch_evidence(kairo::Executor &executor) {
+    for (const auto evidence :
+         {Evidence::Unwritten, Evidence::Empty, Evidence::Stale, Evidence::Contradictory}) {
+        Fixture f;
+        f.model->evidence = evidence;
+        auto service = ManagedConversation::open(f.config(executor));
+        MIRA_CHECK(service);
+        const auto id = service.value()->receive(first, wait()).acceptance;
+        const bool unsent = evidence == Evidence::Unwritten;
+        const auto phase = unsent ? TaskState::Failed : TaskState::Recovering;
+        MIRA_CHECK(id && until(*service.value(), *id, phase));
+        auto report = service.value()->close(wait()).value();
+        MIRA_CHECK(report.pending_effects.size() == (unsent ? 0U : 1U) && f.model->calls == 1);
+        f.model->evidence = Evidence::Normal;
+        auto reopened = ManagedConversation::open(f.config(executor));
+        MIRA_CHECK(reopened && reopened.value()->receive(first, wait()).acceptance == id);
+        MIRA_CHECK(until(*reopened.value(), *id, phase));
+        auto next = reopened.value()->receive(second, wait()).acceptance;
+        MIRA_CHECK(next && until(*reopened.value(), *next, TaskState::Verifying));
+        MIRA_CHECK(reopened.value()->close(wait()).value().pending_effects ==
+                   report.pending_effects);
+        MIRA_CHECK(f.model->calls == 2 && !f.effects);
+    }
+    return 0;
+}
 int incomplete(kairo::Executor &executor) {
     Fixture f;
     f.model->run = [](const ModelRequest &, const OperationContext &) {
@@ -279,7 +319,9 @@ int crash_probe(kairo::Executor &executor, const char *directory, bool crash) {
     config.data_directory = directory;
     config.agent_id = *Id128::parse("11111111111111111111111111111111");
     if (crash) {
-        f.model->run = [](const ModelRequest &, const OperationContext &ctx) -> ModelResponse {
+        f.model->run = [](const ModelRequest &request,
+                          const OperationContext &ctx) -> ModelResponse {
+            std::cerr << request.request_id.to_string() << std::endl;
             std::cout << ctx.operation.to_string() << std::endl;
             std::_Exit(42);
         };
@@ -313,6 +355,7 @@ int main(int argc, char **argv) {
     }
     MIRA_CHECK(busy(executor) == 0);
     MIRA_CHECK(restart(executor) == 0);
+    MIRA_CHECK(dispatch_evidence(executor) == 0);
     MIRA_CHECK(incomplete(executor) == 0);
     MIRA_CHECK(deadline(executor) == 0);
     MIRA_CHECK(cancellation(executor) == 0);

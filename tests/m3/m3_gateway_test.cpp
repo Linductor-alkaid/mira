@@ -164,7 +164,7 @@ int unadmitted_epochs_produce_no_decisions() {
     return 0;
 }
 
-int retry_after_rate_limit_then_success() {
+int rate_limit_is_not_unsent() {
     GatewayFixture fixture;
     fixture.admission_->activate(fixture.task_, 1);
 
@@ -178,10 +178,10 @@ int retry_after_rate_limit_then_success() {
         R"({"id":"r2","status":"completed","model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"action\":\"home\",\"reason\":\"r\"}"}]}],"usage":{"input_tokens":2,"output_tokens":2}})");
 
     auto outcome = fixture.gateway_->infer(fixture.request(), plain_context());
-    MIRA_CHECK(outcome.has_value());
-    MIRA_CHECK(outcome.value().attempts == 2);
-    MIRA_CHECK(outcome.value().parse.outcome == DecisionParseOutcome::Decision);
-    MIRA_CHECK(fixture.transport_->recorded().size() == 2);
+    MIRA_CHECK(!outcome &&
+               outcome.error().domain_code == static_cast<int>(ModelDomainCode::RateLimited));
+    MIRA_CHECK(fixture.transport_->recorded().size() == 1);
+    MIRA_CHECK(fixture.gateway_->ledger().reserved(fixture.task_).requests == 1);
     return 0;
 }
 
@@ -189,13 +189,15 @@ int circuit_opens_after_repeated_postwrite_failures() {
     GatewayFixture fixture;
     fixture.admission_->activate(fixture.task_, 1);
 
+    auto request = fixture.request();
+    request.generation.max_output_tokens = 500; // Room for three holds and a circuit rejection.
     // Post-write ambiguous completions do not auto-retry and count as
     // failures toward the circuit.
     for (int index = 0; index < 3; ++index) {
         MockStep drop;
         drop.drop_after_chunks = true;
         fixture.transport_->enqueue(std::move(drop));
-        auto failed = fixture.gateway_->infer(fixture.request(), plain_context());
+        auto failed = fixture.gateway_->infer(request, plain_context());
         MIRA_CHECK(!failed.has_value());
         MIRA_CHECK(failed.error().domain_code ==
                    static_cast<std::int32_t>(ModelDomainCode::AmbiguousCompletion));
@@ -204,10 +206,11 @@ int circuit_opens_after_repeated_postwrite_failures() {
 
     fixture.transport_->enqueue_json(
         200, R"({"id":"r","status":"completed","model":"m","output":[],"usage":{}})");
-    auto blocked = fixture.gateway_->infer(fixture.request(), plain_context());
+    auto blocked = fixture.gateway_->infer(request, plain_context());
     MIRA_CHECK(!blocked.has_value());
     MIRA_CHECK(blocked.error().domain_code ==
                static_cast<std::int32_t>(ModelDomainCode::ProviderOverloaded));
+    MIRA_CHECK(fixture.gateway_->ledger().reserved(fixture.task_).requests == 3);
     // The circuit blocked before reaching the transport.
     MIRA_CHECK(fixture.transport_->recorded().size() == 3);
     return 0;
@@ -227,7 +230,9 @@ int capability_and_budget_gates() {
     gateway.register_provider(std::make_shared<OpenAiCompatibleProvider>(
         imageless, fixture.transport_, std::make_shared<NullArtifactSource>()));
     gateway.set_admission_gate(fixture.admission_);
-    auto mismatch = gateway.infer(fixture.request(true), plain_context());
+    auto image = fixture.request(true);
+    image.profile_id = imageless->id;
+    auto mismatch = gateway.infer(image, plain_context());
     MIRA_CHECK(!mismatch.has_value());
     MIRA_CHECK(mismatch.error().domain_code ==
                static_cast<std::int32_t>(ModelDomainCode::CapabilityMismatch));
@@ -270,7 +275,7 @@ int events_carry_no_prompt_or_secret_content() {
     return 0;
 }
 
-int bounded_provider_fallback() {
+int only_explicit_profile_is_used() {
     GatewayFixture fixture;
     fixture.admission_->activate(fixture.task_, 1);
     auto events = std::make_shared<MemoryEventStore>();
@@ -286,29 +291,43 @@ int bounded_provider_fallback() {
     fixture.gateway_->register_provider(std::make_shared<OpenAiCompatibleProvider>(
         backup_profile, backup_transport, std::make_shared<NullArtifactSource>()));
 
-    // The primary fails with a retryable pre-write transport failure that
-    // exhausts its retry budget; the backup serves a valid decision.
-    for (int index = 0; index < 3; ++index) {
-        MockStep step;
-        step.failure = make_model_error(ModelDomainCode::TransportFailed, "dns", true);
-        fixture.transport_->enqueue(std::move(step));
-    }
+    // Only the selected source is allowed, irrespective of registration order.
+    auto unbound = fixture.request();
+    unbound.profile_id = ModelProfileId::generate();
+    MIRA_CHECK(!fixture.gateway_->infer(unbound, plain_context()));
+    auto orphan = std::make_shared<ModelProfile>(*fixture.profile_);
+    orphan->id = unbound.profile_id;
+    fixture.gateway_->mutable_router().register_profile(orphan);
+    MIRA_CHECK(!fixture.gateway_->infer(unbound, plain_context()));
+    MockStep failure;
+    failure.pre_write = true;
+    failure.failure = make_model_error(ModelDomainCode::TransportFailed, "dns", true);
+    backup_transport->enqueue(failure);
     backup_transport->enqueue_json(
         200,
         R"({"id":"r","status":"completed","model":"backup-model","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"action\":\"back\",\"reason\":\"fallback\"}"}]}],"usage":{"input_tokens":2,"output_tokens":1}})");
 
-    auto outcome = fixture.gateway_->infer(fixture.request(), plain_context());
+    auto selected = fixture.request();
+    selected.profile_id = backup_profile->id;
+    auto outcome = fixture.gateway_->infer(selected, plain_context());
+    MIRA_CHECK(fixture.transport_->recorded().empty());
     MIRA_CHECK(outcome.has_value());
     MIRA_CHECK(outcome.value().parse.outcome == DecisionParseOutcome::Decision);
     MIRA_CHECK(outcome.value().route.selected_profile == backup_profile->id);
-    MIRA_CHECK(backup_transport->recorded().size() == 1);
+    MIRA_CHECK(backup_transport->recorded().size() == 2);
     const auto calls = fixture.transport_->recorded().size() + backup_transport->recorded().size();
-    MIRA_CHECK(calls > 1);
+    MIRA_CHECK(calls == 2);
     MIRA_CHECK(outcome.value().attempts == calls);
     auto page = events->read({session, std::nullopt, 100});
     MIRA_CHECK(page);
     std::size_t responses = 0;
+    std::vector<std::string> attempts_sent;
     for (const auto &event : page.value().events) {
+        if (event.payload.type == "ModelRequestPrepared") {
+            auto record = parse_json(event.payload.data);
+            MIRA_CHECK(record);
+            attempts_sent.push_back(*record.value().find("request_id")->as_string());
+        }
         if (event.payload.type == "ModelResponseReceived") {
             auto payload = parse_json(event.payload.data);
             MIRA_CHECK(payload);
@@ -321,10 +340,12 @@ int bounded_provider_fallback() {
         }
     }
     MIRA_CHECK(responses == 1);
+    MIRA_CHECK(attempts_sent.size() == 2 && attempts_sent[0] != attempts_sent[1]);
+    MIRA_CHECK(attempts_sent[1] == outcome.value().response.request_id.to_string());
     return 0;
 }
 
-int exhausted_fallback_and_open_circuits_count_only_calls() {
+int no_fallback_on_exhaustion_or_open_circuit() {
     ModelGatewayConfig config;
     config.retry_budget.max_attempts = 1;
     config.circuit_config.consecutive_failures_to_open = 1;
@@ -340,13 +361,14 @@ int exhausted_fallback_and_open_circuits_count_only_calls() {
     fixture.gateway_->register_provider(std::make_shared<OpenAiCompatibleProvider>(
         backup, transport, std::make_shared<NullArtifactSource>()));
     MockStep failed;
+    failed.pre_write = true;
     failed.failure = make_model_error(ModelDomainCode::TransportFailed, "dns", true);
     fixture.transport_->enqueue(failed);
     transport->enqueue(failed);
     auto exhausted = fixture.gateway_->infer(fixture.request(), plain_context());
     MIRA_CHECK(!exhausted);
     MIRA_CHECK(fixture.transport_->recorded().size() == 1);
-    MIRA_CHECK(transport->recorded().size() == 1);
+    MIRA_CHECK(transport->recorded().empty());
     auto page = events->read({session, std::nullopt, 100});
     MIRA_CHECK(page);
     std::size_t failures = 0;
@@ -361,13 +383,14 @@ int exhausted_fallback_and_open_circuits_count_only_calls() {
             MIRA_CHECK(total->as_number() == static_cast<double>(++failures));
         }
     }
-    MIRA_CHECK(failures == 2);
-    // Both candidates are now open. Skipping them emits no attempt failure
-    // and performs no additional provider invocation.
+    MIRA_CHECK(failures == 1);
+    MIRA_CHECK(fixture.gateway_->ledger().reserved(fixture.task_).requests == 0);
+    // The selected circuit is open; the other is still healthy. Skipping them emits no attempt
+    // failure and performs no additional provider invocation.
     auto skipped = fixture.gateway_->infer(fixture.request(), plain_context());
     MIRA_CHECK(!skipped);
     MIRA_CHECK(fixture.transport_->recorded().size() == 1);
-    MIRA_CHECK(transport->recorded().size() == 1);
+    MIRA_CHECK(transport->recorded().empty());
     auto after = events->read({session, page.value().events.back().session_sequence, 100});
     MIRA_CHECK(after);
     for (const auto &event : after.value().events) {
@@ -479,10 +502,10 @@ int untrusted_text_never_gains_prompt_authority() {
 } // namespace
 
 int main() {
-    if (const int status = exhausted_fallback_and_open_circuits_count_only_calls(); status != 0) {
+    if (const int status = no_fallback_on_exhaustion_or_open_circuit(); status != 0) {
         return status;
     }
-    if (const int status = bounded_provider_fallback(); status != 0) {
+    if (const int status = only_explicit_profile_is_used(); status != 0) {
         return status;
     }
     if (const int status = untrusted_text_never_gains_prompt_authority(); status != 0) {
@@ -494,7 +517,7 @@ int main() {
     if (const int status = unadmitted_epochs_produce_no_decisions(); status != 0) {
         return status;
     }
-    if (const int status = retry_after_rate_limit_then_success(); status != 0) {
+    if (const int status = rate_limit_is_not_unsent(); status != 0) {
         return status;
     }
     if (const int status = circuit_opens_after_repeated_postwrite_failures(); status != 0) {

@@ -299,9 +299,9 @@ int recovery_retry_and_cancellation() {
             return Result<std::vector<ToolId>>{std::vector<ToolId>{}};
         });
         const auto result = loop.run(fixture.spec_, conversation_context());
-        MIRA_CHECK(result && result.value().outcome == ConversationOutcome::Answered && valid);
-        MIRA_CHECK(selections == (gateway_retry ? 1U : 2U));
-        MIRA_CHECK(result.value().recoveries == (gateway_retry ? 0U : 1U));
+        MIRA_CHECK(result && result.value().outcome == ConversationOutcome::Failed && valid);
+        MIRA_CHECK(selections == 1 && fixture.flaky_infer_calls() == 1);
+        MIRA_CHECK(result.value().recoveries == 0);
     }
     for (const bool pre_cancel : {false, true}) {
         ConversationFixture fixture;

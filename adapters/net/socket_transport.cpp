@@ -606,6 +606,7 @@ Result<HttpResponseInfo> SocketHttpTransport::execute(const HttpRequest &request
 Result<HttpResponseInfo> SocketHttpTransport::execute_stream(
     const HttpRequest &request, const TransportLimits &limits, const OperationContext &context,
     const HeaderCallback &on_headers, const HttpChunkCallback &on_chunk, TransportTrace &trace) {
+    trace.confirmed_unwritten = false;
     auto job = std::make_shared<Job>();
     job->request = request;
     job->limits = limits;
@@ -615,8 +616,10 @@ Result<HttpResponseInfo> SocketHttpTransport::execute_stream(
     job->on_chunk = on_chunk;
     const auto job_trace = job->trace;
     auto future = job->settlement.get_future();
-    if (auto submitted = enqueue(job); !submitted)
+    if (auto submitted = enqueue(job); !submitted) {
+        trace.confirmed_unwritten = !trace.write_started;
         return submitted.error();
+    }
 
     // Workers enforce staged deadlines; this outer bound only guards against
     // a lost worker so no caller can wait forever.
@@ -637,6 +640,7 @@ Result<HttpResponseInfo> SocketHttpTransport::execute_stream(
         std::lock_guard lock(mutex_);
         if (std::erase(queue_, job) == 0)
             break;
+        trace.confirmed_unwritten = !trace.write_started;
         return transport_error(cancelled ? ModelDomainCode::ModelCancelled
                                          : ModelDomainCode::ModelDeadlineExceeded,
                                "exchange withdrawn before dispatch", false);
@@ -650,6 +654,7 @@ Result<HttpResponseInfo> SocketHttpTransport::execute_stream(
     trace.write_completed = trace.write_completed || job_trace->write_completed;
     trace.headers_received = trace.headers_received || job_trace->headers_received;
     trace.body_interrupted |= job_trace->body_interrupted;
+    trace.confirmed_unwritten = !result && !trace.write_started;
     return result;
 }
 

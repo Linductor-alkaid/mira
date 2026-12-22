@@ -23,21 +23,38 @@ with tempfile.TemporaryDirectory() as root:
     with db:
         interrupted, completed = db.execute(
             'SELECT phase, operation, draft, usage FROM intake ORDER BY sequence').fetchall()
-        if interrupted != ('Reasoning', lost.stdout.strip(), '', ''):
+        if interrupted[:3] != ('Reasoning', lost.stdout.strip(), ''):
             raise SystemExit('recovery rewrote an uncertain model operation')
+        pending, settled = json.loads(interrupted[3]), json.loads(completed[3])
+        if (pending['status'] != 'pending' or pending['request'] != lost.stderr.strip() or
+                pending['output'] is not None or pending['request'] == settled['request']):
+            raise SystemExit('lost or reused actual provider attempt')
+        for entry in (pending, settled):
+            if (not entry['profile_digest'] or entry['reserved_requests'] != '1' or
+                    int(entry['reserved_input']) <= 0 or int(entry['reserved_output']) <= 0 or
+                    entry['cost_micros'] is not None or entry['reserved_cost_micros'] is not None):
+                raise SystemExit('lost source, reservation or unknown price')
         if (completed[0] != 'Verifying' or completed[2] != 'private draft' or
-                json.loads(completed[3])['output'] != '5'):
+                settled['status'] != 'responded' or settled['output'] != '5'):
             raise SystemExit('missing private draft or usage evidence')
-        db.execute("UPDATE store_meta SET value = '1.0' WHERE key = 'schema_version'")
+        db.execute("UPDATE store_meta SET value = '2.0' WHERE key = 'schema_version'")
     db.close()
     old = run('recover')
     if old.returncode != 1 or 'check failed: service' not in old.stderr:
         raise SystemExit(f'old schema accepted: {old!r}')
     db = sqlite3.connect(Path(root) / 'intake.db')
     with db:
-        if db.execute("SELECT value FROM store_meta WHERE key = 'schema_version'").fetchone() != ('1.0',):
+        if db.execute("SELECT value FROM store_meta WHERE key = 'schema_version'").fetchone() != ('2.0',):
             raise SystemExit('old schema version was overwritten')
-        db.execute("UPDATE store_meta SET value = '2.0' WHERE key = 'schema_version'")
+        db.execute("UPDATE store_meta SET value = '3.0' WHERE key = 'schema_version'")
+        db.execute("UPDATE intake SET usage = ? WHERE phase = 'Reasoning'", (completed[3],))
+    db.close()
+    damaged = run('recover')
+    if damaged.returncode != 1 or 'check failed: service' not in damaged.stderr:
+        raise SystemExit(f'swapped accounting binding accepted: {damaged!r}')
+    db = sqlite3.connect(Path(root) / 'intake.db')
+    with db:
+        db.execute("UPDATE intake SET usage = ? WHERE phase = 'Reasoning'", (interrupted[3],))
         db.execute("UPDATE intake SET phase = 'Idle', operation = '' WHERE phase = 'Reasoning'")
     db.close()
     damaged = run('recover')

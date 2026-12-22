@@ -12,15 +12,30 @@ Error failure(ErrorCode code, const char *message) {
     error.safe_message = message;
     return error;
 }
-std::string usage_record(const ModelUsage &usage) {
+// Project the gateway's actual reservation onto the original. This service
+// has no price source: absent prices and actual charges must stay null.
+std::string usage_record(const BudgetReservation &reservation, const Hash &source,
+                         const char *status, const ModelUsage &usage = {},
+                         const std::optional<std::string> &resolved = {}) {
     auto count = [](const std::optional<std::uint64_t> &value) {
         return value ? JsonValue(std::to_string(*value)) : JsonValue{};
     };
-    return to_json_string(JsonValue::Object{{"input", count(usage.input_tokens)},
-                                            {"output", count(usage.output_tokens)},
-                                            {"cached", count(usage.cached_input_tokens)},
-                                            {"reasoning", count(usage.reasoning_tokens)},
-                                            {"quality", static_cast<std::int64_t>(usage.quality)}});
+    return to_json_string(JsonValue::Object{
+        {"request", reservation.request_id.to_string()},
+        {"profile_digest", source.to_string()},
+        {"resolved_digest",
+         resolved ? JsonValue(digest_string(*resolved).to_string()) : JsonValue{}},
+        {"status", status},
+        {"reserved_input", count(reservation.input_tokens)},
+        {"reserved_output", count(reservation.output_tokens)},
+        {"reserved_requests", count(reservation.requests)},
+        {"reserved_cost_micros", JsonValue{}},
+        {"cost_micros", JsonValue{}},
+        {"input", count(usage.input_tokens)},
+        {"output", count(usage.output_tokens)},
+        {"cached", count(usage.cached_input_tokens)},
+        {"reasoning", count(usage.reasoning_tokens)},
+        {"quality", static_cast<std::int64_t>(usage.quality)}});
 }
 
 // The loop assigns its own operation and the gateway assigns the wire request.
@@ -29,15 +44,25 @@ std::string usage_record(const ModelUsage &usage) {
 class Attempt final : public IModelProvider {
   public:
     Attempt(const ServiceConfig &config, SqliteIntake &store, const IntakeWork &item,
-            const HostRoute &route, std::shared_ptr<IModelProvider> provider)
-        : config_(config), store_(store), item_(item), route_(route),
+            const HostRoute &route, const BudgetLedger &ledger,
+            std::shared_ptr<IModelProvider> provider)
+        : config_(config), store_(store), item_(item), route_(route), ledger_(ledger),
           provider_(std::move(provider)) {}
     const ModelProfile &profile() const override { return provider_->profile(); }
+    const TransportTrace &last_trace() const override { return trace_; }
     Result<ModelResponse> infer(const ModelRequest &request, const OperationContext &context,
                                 const ProviderInferOptions &options) override {
         if (!operation.is_nil() || error || context.cancelled_or_expired(Timestamp::now()))
             return failure(ErrorCode::Cancelled, "model attempt not admitted");
-        auto recorded = store_.transition(item_, TaskState::Reasoning, request.operation_id);
+        trace_.request_id = request.request_id;
+        trace_.confirmed_unwritten = true;
+        const auto *reservation = ledger_.pending(request.task_id, request.request_id);
+        if (!reservation || reservation->priced)
+            return failure(ErrorCode::InvalidState, "unexpected model reservation");
+        const auto source = profile().profile_digest();
+        usage = usage_record(*reservation, source, "pending");
+        auto recorded =
+            store_.transition(item_, TaskState::Reasoning, request.operation_id, {}, usage);
         if (!recorded) {
             error = recorded.error();
             return *error;
@@ -46,21 +71,32 @@ class Attempt final : public IModelProvider {
         if (!permitted(config_, route_, HostAccess::Infer) ||
             context.cancelled_or_expired(Timestamp::now()))
             return failure(ErrorCode::Cancelled, "model permission withdrawn");
+        trace_.confirmed_unwritten = false;
         dispatched = true;
         auto response = provider_->infer(request, context, options);
         if (response && response.value().operation_id == operation &&
             response.value().request_id == request.request_id &&
             response.value().profile_id == request.profile_id) {
-            usage = usage_record(response.value().usage);
+            usage = usage_record(*reservation, source, "responded", response.value().usage,
+                                 response.value().resolved_model);
             matched = true;
             complete = response.value().status == ModelCompletionStatus::Completed;
         } else if (response) {
             return failure(ErrorCode::ExecutionUncertain, "unmatched model response");
+        } else {
+            trace_ = provider_->last_trace();
+            if (trace_.request_id == request.request_id &&
+                classify_provider_stage(trace_, response.error()) ==
+                    RequestStage::PreWriteFailure) {
+                usage = usage_record(*reservation, source, "unsent");
+                unsent = true;
+            }
         }
         return response;
     }
     OperationId operation;
     bool dispatched = false;
+    bool unsent = false;
     bool matched = false;
     bool complete = false;
     std::string usage;
@@ -71,6 +107,8 @@ class Attempt final : public IModelProvider {
     SqliteIntake &store_;
     const IntakeWork &item_;
     const HostRoute &route_;
+    const BudgetLedger &ledger_;
+    TransportTrace trace_;
     std::shared_ptr<IModelProvider> provider_;
 };
 
@@ -80,22 +118,22 @@ Result<void> process(const ServiceConfig &config, SqliteIntake &store, const Int
     if (!input)
         return input.error();
     const auto &route = input.value().route;
+    std::optional<ModelGateway> gateway;
     std::shared_ptr<Attempt> attempt;
     std::string draft;
     try {
         if (permitted(config, route, HostAccess::Infer) && !stop.stop_requested()) {
             auto supplied = config.create_model();
             if (supplied && supplied.value()) {
-                attempt = std::make_shared<Attempt>(config, store, item, route,
-                                                    std::move(supplied.value()));
-                auto profile = std::make_shared<ModelProfile>(attempt->profile());
+                auto profile = std::make_shared<ModelProfile>(supplied.value()->profile());
                 ModelRouter router;
                 router.register_profile(profile);
                 ModelGatewayConfig limits;
                 limits.retry_budget.max_attempts = 1;
-                ModelGateway gateway(config.executor, std::move(router), nullptr, PriceTable{},
-                                     limits);
-                gateway.register_provider(attempt);
+                gateway.emplace(config.executor, std::move(router), nullptr, PriceTable{}, limits);
+                attempt = std::make_shared<Attempt>(config, store, item, route, gateway->ledger(),
+                                                    std::move(supplied.value()));
+                gateway->register_provider(attempt);
                 ConversationLoopConfig bounds;
                 bounds.model_call_deadline =
                     std::min(bounds.model_call_deadline, profile->deadlines.total);
@@ -103,7 +141,7 @@ Result<void> process(const ServiceConfig &config, SqliteIntake &store, const Int
                 bounds.max_recoveries = bounds.max_output_continuations =
                     bounds.max_tool_executions = 0;
                 bounds.allow_segmented_reading = false;
-                ConversationLoop loop(gateway, bounds);
+                ConversationLoop loop(*gateway, bounds);
                 AgentLoopSpec spec{TaskId{item.work}, SessionId::generate(), 1, input.value().text,
                                    profile->id};
                 OperationContext context{spec.session_id,
@@ -136,8 +174,9 @@ Result<void> process(const ServiceConfig &config, SqliteIntake &store, const Int
             return {};
         return store.transition(item, TaskState::Paused, operation);
     }
-    if (!attempt->matched)
-        return store.transition(item, TaskState::Recovering, attempt->operation);
+    if (!attempt->matched && !attempt->unsent)
+        return store.transition(item, TaskState::Recovering, attempt->operation, {},
+                                std::move(attempt->usage));
     const auto state = draft.empty() ? TaskState::Failed : TaskState::Verifying;
     return store.transition(item, state, attempt->operation, std::move(draft),
                             std::move(attempt->usage));

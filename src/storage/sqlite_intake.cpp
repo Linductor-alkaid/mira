@@ -75,7 +75,7 @@ Result<IntakeWork> decode(sqlite3_stmt *row) {
         (!unstarted && state != TaskState::Reasoning && state != TaskState::Recovering &&
          state != TaskState::Verifying && state != TaskState::Failed) ||
         (unstarted ? !op.empty() : (!operation || operation->is_nil())) ||
-        (state == TaskState::Verifying) != !draft.empty() ||
+        unstarted != column(row, 9).empty() || (state == TaskState::Verifying) != !draft.empty() ||
         work_digest(column(row, 5), phase, op, draft, column(row, 9)) != column(row, 10))
         return failure(ErrorCode::DataLoss, "intake original or binding is damaged");
     return IntakeWork{sqlite3_column_int64(row, 11), *acceptance, *work, std::move(original),
@@ -115,7 +115,7 @@ class SqliteIntake::Impl final {
                            "intake requires a new private directory");
         };
         auto opened =
-            open_reference_store(db, {kind.c_str(), {2, 0}, schema, failure, reject_migration});
+            open_reference_store(db, {kind.c_str(), {3, 0}, schema, failure, reject_migration});
         if (!opened)
             return opened.error();
         database = std::move(opened.value().database);
@@ -245,6 +245,7 @@ class SqliteIntake::Impl final {
             (!begin && state != TaskState::Paused &&
              (!settle || (state != TaskState::Recovering && state != TaskState::Failed &&
                           state != TaskState::Verifying))) ||
+            ((state == TaskState::Paused) != usage.empty()) ||
             ((state == TaskState::Verifying) != !draft.empty()))
             return failure(ErrorCode::InvalidState, "invalid work transition");
         auto *db = database.get();

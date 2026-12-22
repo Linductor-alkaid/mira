@@ -87,24 +87,9 @@ bool ProviderCircuit::admits_requests(Clock::time_point now) const noexcept {
     return !probe_in_flight_;
 }
 
-RequestStage classify_stage(bool write_started, bool write_completed,
-                            bool stream_ended_without_terminal) {
-    if (stream_ended_without_terminal) {
-        return RequestStage::StreamBroken;
-    }
-    if (write_completed) {
-        return RequestStage::AwaitingResponse;
-    }
-    if (write_started) {
-        return RequestStage::PartialWrite;
-    }
-    return RequestStage::PreWriteFailure;
-}
-
-RetryDecision
-ProviderSupervisor::evaluate(const Error &failure, RequestStage stage,
-                             const std::optional<std::chrono::milliseconds> &retry_after,
-                             const RetryBudget &budget, const ProviderCircuit &circuit) const {
+RetryDecision ProviderSupervisor::evaluate(const Error &failure, RequestStage stage,
+                                           const RetryBudget &budget,
+                                           const ProviderCircuit &circuit) const {
     RetryDecision decision;
 
     // Budgets first: no retry beyond attempts, time or circuit admission.
@@ -149,36 +134,9 @@ ProviderSupervisor::evaluate(const Error &failure, RequestStage stage,
     case RequestStage::PartialWrite:
     case RequestStage::AwaitingResponse:
     case RequestStage::StreamBroken:
-        if (same_domain(failure, ModelDomainCode::RateLimited) ||
-            same_domain(failure, ModelDomainCode::ProviderOverloaded)) {
-            break; // Honour Retry-After below.
-        }
-        decision.action = RetryAction::GiveUp;
-        decision.reason = "request bytes left the process; resend requires idempotency evidence";
+        decision.reason = "request bytes left or dispatch status unknown";
         return decision;
     }
-
-    // Rate limits and explicit overload: bounded, server-paced retry.
-    if (retry_after.has_value()) {
-        decision.delay = std::min(*retry_after, budget.retry_after_cap);
-        // A delay beyond the remaining budget is not waited out.
-        if (budget.elapsed + decision.delay > budget.total_budget) {
-            decision.action = RetryAction::GiveUp;
-            decision.reason = "retry-after delay exceeds the retry budget";
-            return decision;
-        }
-        decision.action = RetryAction::RetryAfter;
-        decision.reason = "retryable after the server-provided delay";
-        return decision;
-    }
-    decision.delay = std::chrono::milliseconds(250) * (1U << std::min(budget.attempts_used, 4U));
-    if (budget.elapsed + decision.delay > budget.total_budget) {
-        decision.action = RetryAction::GiveUp;
-        decision.reason = "backoff delay exceeds the retry budget";
-        return decision;
-    }
-    decision.action = RetryAction::RetryAfter;
-    decision.reason = "retryable with bounded backoff";
     return decision;
 }
 

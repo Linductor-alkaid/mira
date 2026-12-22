@@ -4,8 +4,8 @@
 // artifact -> supply -> next-request ImagePart closure, exactly-once
 // resolution per assembled request, no cross-turn accumulation, the
 // per-item validation drop matrix, item/byte budgets, supplier error and
-// exception degradation, invalid options degradation, recovery-retry
-// re-resolution, the pre-cancelled path, the no-image-capability route
+// exception degradation, invalid options degradation, pre-write retry
+// reuse, the pre-cancelled path, the no-image-capability route
 // failure, the Messages-dialect ImageDetail constraint and the DEC-088
 // input-reuse identity annotation.
 
@@ -571,16 +571,11 @@ int invalid_supply_options_degrade_visibly() {
 }
 
 // ---------------------------------------------------------------------------
-// 11. Recovery retries re-resolve the seam: the retry never silently loses
-// the image.
-// ---------------------------------------------------------------------------
-
-int recovery_retry_re_resolves_and_replays_image() {
+// 11. A proven pre-write retry reuses the admitted image, not a new observation.
+int prewrite_retry_reuses_the_same_image() {
     SupplyFixture fixture;
-    fixture.use_flaky_provider(
-        {make_model_error(ModelDomainCode::RateLimited, "rate limited", true, std::nullopt),
-         make_model_error(ModelDomainCode::RateLimited, "rate limited", true, std::nullopt)},
-        {text_response("recovered with the image")});
+    fixture.use_flaky_provider({make_model_error(ModelDomainCode::TransportFailed, "dns", true)},
+                               {text_response("recovered with the image")});
     auto published = fixture.publish_image(kScreenshotBytes);
     MIRA_CHECK(published.has_value());
     const auto reference = ref_from(published.value());
@@ -595,16 +590,14 @@ int recovery_retry_re_resolves_and_replays_image() {
     MIRA_CHECK(result.has_value());
     MIRA_CHECK(result.value().outcome == ConversationOutcome::Answered);
     MIRA_CHECK(result.value().answer == "recovered with the image");
-    MIRA_CHECK(result.value().recoveries == 1);
-    MIRA_CHECK(result.value().supplied_input_items == 2);
+    MIRA_CHECK(result.value().recoveries == 0);
+    MIRA_CHECK(result.value().supplied_input_items == 1);
     MIRA_CHECK(result.value().supply_degradations == 0);
-    MIRA_CHECK(resolve_calls == 2);
+    MIRA_CHECK(resolve_calls == 1);
 
-    // Every dispatched attempt — the failed turn, its gateway retry and the
-    // recovery turn — carried the same supplied image reference.
     MIRA_CHECK(fixture.flaky_ != nullptr);
     const auto attempts = fixture.flaky_->requests();
-    MIRA_CHECK(attempts.size() == 3);
+    MIRA_CHECK(attempts.size() == 2);
     for (const auto &attempt : attempts) {
         MIRA_CHECK(count_image_parts(attempt) == 1);
         const auto *user = primary_user_item(attempt);
@@ -613,9 +606,8 @@ int recovery_retry_re_resolves_and_replays_image() {
         MIRA_CHECK(image != nullptr && image->source.id == reference.id);
     }
     const auto supplied = supplied_events(fixture);
-    MIRA_CHECK(supplied.size() == 2);
+    MIRA_CHECK(supplied.size() == 1);
     MIRA_CHECK(int_field(supplied[0], "accepted_items") == 1);
-    MIRA_CHECK(int_field(supplied[1], "accepted_items") == 1);
     return 0;
 }
 
@@ -807,7 +799,7 @@ int main() {
     if (const int code = invalid_supply_options_degrade_visibly(); code != 0) {
         return code;
     }
-    if (const int code = recovery_retry_re_resolves_and_replays_image(); code != 0) {
+    if (const int code = prewrite_retry_reuses_the_same_image(); code != 0) {
         return code;
     }
     if (const int code = pre_cancelled_context_never_resolves_or_calls_model(); code != 0) {

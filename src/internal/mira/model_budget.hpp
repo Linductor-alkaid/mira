@@ -49,7 +49,7 @@ struct BudgetEstimate final {
     std::uint32_t requests = 1;
     std::uint64_t cost_micros = 0;
     std::string currency = "USD";
-    UsageQuality quality = UsageQuality::Estimated;
+    bool priced = false;
 };
 
 struct BudgetReservation final {
@@ -57,7 +57,12 @@ struct BudgetReservation final {
     std::uint64_t output_tokens = 0;
     std::uint64_t requests = 0;
     std::uint64_t cost_micros = 0;
+    ModelRequestId request_id{}; // Nil only for an aggregate.
+    bool priced = false;
 };
+
+// Same per-category rounding for admission and settlement.
+[[nodiscard]] std::uint64_t estimate_cost(const PriceEntry &price, const BudgetEstimate &estimate);
 
 enum class ReconciliationQuality : std::uint8_t {
     Reconciled,   // Provider usage priced against the table.
@@ -73,7 +78,6 @@ struct BudgetSettlement final {
     std::uint64_t output_tokens = 0;
     // True when the reservation could not be fully released.
     bool reserved_remainder = false;
-    std::string note;
 };
 
 // Per-task budget ledger. Reservations are upper bounds taken before
@@ -88,13 +92,14 @@ class BudgetLedger final {
     // cumulative unresolved reservations remain tracked with saturating totals.
     [[nodiscard]] Result<BudgetReservation> reserve(const TaskId &task, const ModelBudget &budget,
                                                     const BudgetEstimate &estimate);
-    [[nodiscard]] Result<BudgetSettlement> reconcile(const TaskId &task, const ModelBudget &budget,
+    [[nodiscard]] Result<BudgetSettlement> reconcile(const TaskId &task, ModelRequestId request,
                                                      const ModelUsage &reported_usage,
                                                      const std::string &model);
-    // Releases a reservation for a call that never produced a response.
-    // Ambiguous completions keep their reservation (billing may have
-    // happened); the caller decides based on the failure class.
-    [[nodiscard]] Result<void> release(const TaskId &task, const BudgetReservation &reservation);
+    // Only an active attempt proven unsent can be released. Settlement consumes
+    // that identity even if some amount must stay held for audit.
+    [[nodiscard]] Result<void> release(const TaskId &task, ModelRequestId request);
+    [[nodiscard]] const BudgetReservation *pending(const TaskId &task,
+                                                   ModelRequestId request) const;
     [[nodiscard]] const PriceTable &prices() const noexcept { return prices_; }
     [[nodiscard]] BudgetReservation reserved(const TaskId &task) const;
     [[nodiscard]] std::uint64_t spent_micros(const TaskId &task) const;
@@ -103,8 +108,11 @@ class BudgetLedger final {
 
   private:
     struct Account final {
-        BudgetReservation reserved;
-        std::uint64_t spent_micros = 0;
+        std::map<ModelRequestId, BudgetReservation> active;
+        BudgetReservation unresolved;
+        BudgetReservation spent;
+        std::string currency;
+        bool unknown_price = false;
         bool closed = false;
     };
 

@@ -62,8 +62,8 @@ auto receipt = submit_agent_persona_suggestion(*events, source, exact_quote, quo
 宿主按实际结果验证。见 [DEC-168](../decisions/DEC-168-continuous-host-tool-and-persona-controls.md)。
 
 M36/DEC-101 在工具选择后由 Gateway 对完整请求执行 Layer 0 准入。原始角色和协议
-不重写，选中的工具不能被静默裁掉；可选记忆/摘要仅为低权限候选。每个 fallback
-单独按实际 profile 重算，selection_digest 进入 provenance，codec 保持其 round-trip。
+不重写，选中的工具不能被静默裁掉；可选记忆/摘要仅为低权限候选。按请求指定的
+profile 准入，不自动换源，selection_digest 进入 provenance，codec 保持其 round-trip。
 供给、版本、错误和预算估算边界见[记忆代理与最终准入](memory-agent.md)。
 
 `AgentLoop` 与 `ConversationLoop` 共用 `ToolSelector` 和 `set_tool_selector()`。
@@ -108,7 +108,7 @@ envelope。成功还包含 `selected_tool_ids` 与 `tool_snapshot_digest`，失�
 的同步/SSE 编码校验。默认 64；允许 0..128（0 表示不暴露新工具），更大的 profile
 配置无效。`kModelMaxToolsPerRequest` 是 canonical 安全上界 128。超限诊断带实际
 数量与上限。`RouteQuery::required_tools` 为实际数量（直接使用 router 的宿主应填写），
-gateway 自动设置；路由只在容量足够的 profile 中选择，fallback 同样受限。历史
+gateway 自动设置；指定 profile 容量不足就拒绝。历史
 tool call/result 仍要求 function_tools 协议能力，但不占当前请求的暴露数量。
 
 迁移：原先默认 profile 下发送 65..128 个工具的宿主，需显式配置更大限额，或通过
@@ -318,27 +318,22 @@ route -> provider -> retry/circuit 监督 -> 预算结算 -> 本地决策解析�
   wire digest、SSE 统计与 `admitted` 标志——三层成功（传输接受/规范响应/语义决策）
   严格分离，任何一层不能冒充下一层。
 - `ModelCallOutcome::attempts` 与 `ModelResponseReceived.detail.attempts` 为一次
-  infer 跨候选累计的 provider 调用次数；跳过熔断候选不计数。失败事件的 `attempt`
-  保留候选内次数，新增 `total_attempts` 便于在全部失败时诊断累计次数
-  （[DEC-074](../decisions/DEC-074-journal-ack-and-gateway-attempt-accounting.md)）。
+  infer 对指定来源实际调用的次数。熔断拦截不计调用。`ModelRequestPrepared` 的 `request_id` 是本次预留和
+  Provider 的实际尝试号；`detail.logical_request_id` 关联原请求。重试重新预留并分配新尝试号。
 - `TaskAdmissionGate`：epoch 与生命周期准入由协调者（而非 provider）决定；成功响应
   先按 usage 结算，再问 gate。迟到响应可有费用且 admitted=false，宿主不得继续消费
   其任务输出。测试与无协调者循环可用 `SimpleAdmissionGate`。
 
 ## 监督、预算、解析与流
 
-- `model_supervisor.hpp`：`RequestStage` 分类（`classify_stage()`）驱动重试表
-  （`RetryBudget`/`RetryAction`）；`ProviderCircuit`（`CircuitState`）提供熔断。
-  达到失败阈值时开启，以单调时钟计算 `cooldown`。期满后只准入一个半开探针，
-  成功达到所设阈值后关闭、失败重新冷却，取消释放探针。Gateway 按 profile 单独接纳并尝试
-  合格的 fallback。熔断跳过不消耗一次 provider 调用。
-- `model_budget.hpp`：`PriceTable` + `estimate_input_tokens()` 预估、
-  `BudgetReservation`/`BudgetSettlement`/`BudgetLedger` 结算。库的
-  `ModelGatewayConfig::require_known_price` 默认 **false**；严格宿主须显式设 true。
-  允许未知价格不表示免费，须结合 settlement quality 与实际 ledger 余额显示。
-  单 profile 装配、完整/缺失/partial usage、取消与迟到结算见
-  [网关结算测试](model-price-host.md)。Task scope 限制未核销预留，不是累计账单
-  硬限额；多候选费用、resolved model 与审计边界同见该指南。
+- [DEC-305](../decisions/DEC-305-capability-convergence.md)：Gateway 只接纳请求指定且与 Provider 摘要相符的 profile；
+  缺失、不合规、熔断或上下文放不下均不换源。`ProviderCircuit` 按来源计失败，冷却后一次只放一个探针。
+- `classify_provider_stage()` 与 `ProviderSupervisor` 统一决定传输重试。失败须有本次 `TransportTrace` 的
+  `request_id` 和 `confirmed_unwritten`，无矛盾证据且允许重试，次数、时间、熔断和当前授权均允许才重试同源。
+  无追踪、等待结算超时、写后 429/5xx、断流或异常不重发。`Retry-After` 只作诊断。公开工作只允许一次交接。
+- `BudgetLedger` 在每次派发前按实际来源从 `PriceTable` 估价。`Task` 看已花、未结和本次增量；`Request` 仅限本次。
+  `require_known_price` 默认 false，但有金额上限仍要求能估价。未知金额不是零；缺失用量保留本次预留，部分用量只抵本笔。
+  估算不保证实际账单上限，见[网关结算测试](model-price-host.md)。
 - `model_schema.hpp`：`gate_schema_subset()` 限制请求携带的 JSON Schema 子集；
   `parse_decision()` 把响应文本解析为 `DecisionCandidate`（`DecisionParseOutcome`），
   配合 `RepairPolicy`/`RepairBudget` 做有界修复。原始模型文本永远不能直接触发平台输入。
@@ -1076,10 +1071,10 @@ echo
 
 需要在交互式运行中改用其他工具时，按 [DEC-024](../decisions/DEC-024-conversation-patch-execution.md) 使用 `patch_run`，`StepArguments` 的 `Set` 值包含替代工具的裸名称和完整实参。工具必须存在于当前授权视图，写操作要求步骤已声明验证谓词。原步骤没有验证谓词时可以选择只读工具。参见[目录恢复测试](../../tests/m40/workflow_catalog_test.cpp)。
 
-### 对话流式恢复（M40-04e）
+### 对话流式失败（M46-04）
 
-Messages 的流生命周期及累积解析预算错误返回 `ModelDomainCode::StreamLifecycleViolation`（`DataLoss`）。
-`ConversationLoop` 在尚未开始工具批次且请求开启流式时，可以消耗一次剩余恢复额度关闭流式和预览回调，在原任务内重新组装请求。模型步数、截止时间和工具记录继续累计。其他 `ProtocolViolation`、已关闭的流和工具批次后的同类错误均不触发该恢复。自定义 Provider 需要返回结构化错误，宿主无需解析诊断文本或重新提交任务。
+Messages 流生命周期或累积解析超限仍返回 `ModelDomainCode::StreamLifecycleViolation`（`DataLoss`）。
+循环不再把流式失败改为非流式重发，也不在网关放弃后自行重试。已获得匹配响应后的语义修复、续写属新请求，另受各自预算限制。
 
 ### 由 Mira 建立 MCP stdio 会话
 

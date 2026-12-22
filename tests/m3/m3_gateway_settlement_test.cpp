@@ -38,6 +38,9 @@ PriceTable fixture_prices() {
     entry.version = 7;
     entry.source = "offline-fixture-not-a-supplier-quote";
     PriceTable prices;
+    prices.add(entry);
+    entry.model = "other-priced-model";
+    entry.output_micros_per_mtok *= 10;
     prices.add(std::move(entry));
     return prices;
 }
@@ -55,10 +58,22 @@ class FixtureProvider final : public IModelProvider {
         profile_.capabilities.text = {true, CapabilityEvidence::FixtureVerified, "offline only"};
         profile_.default_data_policy.store = false;
     }
+    void select_other() { profile_.model_selector = "other-priced-model"; }
+    bool reject_unwritten = false;
+    bool revoke = false;
     const ModelProfile &profile() const override { return profile_; }
     Result<ModelResponse> infer(const ModelRequest &request, const OperationContext &context,
                                 const ProviderInferOptions &) override {
         ++calls;
+        trace_ = {};
+        if (reject_unwritten) {
+            trace_.request_id = request.request_id;
+            trace_.confirmed_unwritten = true;
+            if (revoke)
+                gate_->deactivate(request.task_id);
+            return make_model_error(ModelDomainCode::TransportFailed, "connect failed", true,
+                                    request.operation_id);
+        }
         // A real provider must check cancellation before moving any bytes.
         if (context.cancelled())
             return make_model_error(ModelDomainCode::ModelCancelled, "cancelled before write",
@@ -135,6 +150,61 @@ bool check(bool condition, const char *name) {
     return condition;
 }
 
+bool multiple_attempts(kairo::Executor &executor) {
+    auto gate = std::make_shared<SimpleAdmissionGate>();
+    auto first = std::make_shared<FixtureProvider>(Scenario::Missing, gate);
+    auto other = std::make_shared<FixtureProvider>(Scenario::Known, gate);
+    other->select_other();
+    ModelRouter router;
+    router.register_profile(std::make_shared<ModelProfile>(first->profile()));
+    router.register_profile(std::make_shared<ModelProfile>(other->profile()));
+    ModelGateway gateway(executor, router, nullptr, fixture_prices());
+    gateway.register_provider(first);
+    gateway.register_provider(other);
+    gateway.set_admission_gate(gate);
+    auto request = request_for(other->profile());
+    gate->activate(request.task_id, request.task_epoch);
+    OperationContext context;
+    context.task = request.task_id;
+    context.task_epoch = request.task_epoch;
+    auto call = [&](ModelGateway &target) {
+        request.request_id = ModelRequestId::generate();
+        context.operation = request.operation_id = OperationId::generate();
+        return executor.submit_auto([&] { return target.infer(request, context); }).get();
+    };
+    auto expensive = call(gateway);
+    if (!check(!expensive && expensive.error().code == ErrorCode::ResourceExhausted &&
+                   !first->calls && !other->calls,
+               "selected source price"))
+        return false;
+    ModelGateway no_prices(executor, router, nullptr, PriceTable{});
+    no_prices.register_provider(first);
+    request.profile_id = first->profile().id;
+    if (!check(!call(no_prices) && !first->calls, "unknown price with monetary cap"))
+        return false;
+    request.budget.max_requests = 2;
+    request.budget.max_output_tokens = 8;
+    request.budget.max_total_cost_micros = 22;
+    auto missing = call(gateway);
+    if (!check(missing && missing.value().settlement.quality == ReconciliationQuality::MissingUsage,
+               "first hold"))
+        return false;
+    first->reject_unwritten = first->revoke = true;
+    auto revoked = call(gateway);
+    auto held = gateway.ledger().reserved(request.task_id);
+    if (!check(!revoked && revoked.error().code == ErrorCode::Cancelled && first->calls == 2 &&
+                   held.requests == 1 && held.input_tokens == 3 && held.output_tokens == 4 &&
+                   held.cost_micros == 11,
+               "second release and retry revocation"))
+        return false;
+    gate->activate(request.task_id, request.task_epoch);
+    request.budget.max_total_cost_micros = 21;
+    auto refused = call(gateway);
+    return check(!refused && refused.error().code == ErrorCode::ResourceExhausted &&
+                     first->calls == 2 && !other->calls,
+                 "held cost enforced");
+}
+
 bool run_case(kairo::Executor &executor, Scenario scenario, const char *name) {
     auto gate = std::make_shared<SimpleAdmissionGate>();
     auto provider = std::make_shared<FixtureProvider>(scenario, gate);
@@ -154,6 +224,8 @@ bool run_case(kairo::Executor &executor, Scenario scenario, const char *name) {
     gateway.set_event_store(events, RuntimeId::generate(), session);
     auto request = request_for(provider->profile());
     gate->activate(request.task_id, request.task_epoch);
+    if (scenario == Scenario::UnknownAllowed)
+        request.budget.max_total_cost_micros = 0;
     if (scenario == Scenario::CostRejected)
         request.budget.max_total_cost_micros = 10; // Fixture estimate costs 11.
     if (scenario == Scenario::AdmissionRejected)
@@ -188,8 +260,10 @@ bool run_case(kairo::Executor &executor, Scenario scenario, const char *name) {
             !check(provider->calls ==
                        (rejected || scenario == Scenario::CancelBeforeWrite ? 0U : 1U),
                    name) ||
-            !check(spent == 0 && held.requests == 0 && held.input_tokens == 0 &&
-                       held.output_tokens == 0 &&
+            !check(spent == 0 &&
+                       held.requests == (scenario == Scenario::AmbiguousCancelled ? 1U : 0U) &&
+                       held.input_tokens == (scenario == Scenario::AmbiguousCancelled ? 3U : 0U) &&
+                       held.output_tokens == (scenario == Scenario::AmbiguousCancelled ? 4U : 0U) &&
                        held.cost_micros == (scenario == Scenario::AmbiguousCancelled ? 11U : 0U),
                    name))
             return false;
@@ -212,11 +286,11 @@ bool run_case(kairo::Executor &executor, Scenario scenario, const char *name) {
                    name))
             return false;
         if (!check(spent == (missing || unknown ? 0U : (partial ? 3U : 11U)), name) ||
-            !check(held.requests == (missing || unknown ? 1U : 0U) &&
-                       held.input_tokens == (missing || unknown ? 3U : 0U) &&
-                       held.output_tokens == (missing || unknown || partial ? 4U : 0U) &&
+            !check(held.requests == (missing ? 1U : 0U) &&
+                       held.input_tokens == (missing ? 3U : 0U) &&
+                       held.output_tokens == (missing || partial ? 4U : 0U) &&
                        held.cost_micros ==
-                           (unpriced ? 0U : (missing || unknown || partial ? 11U : 0U)),
+                           (unpriced ? 0U : (missing || unknown ? 11U : (partial ? 8U : 0U))),
                    name))
             return false;
         // Consume the same safe event metadata a host can expose to diagnostics.
@@ -258,6 +332,7 @@ int main() {
         return 1;
     bool ok = true;
     try {
+        ok = multiple_attempts(executor);
         const auto price = fixture_prices().lookup("fixture-priced-model", "USD", {});
         if (!check(price && price->version == 7 &&
                        price->source == "offline-fixture-not-a-supplier-quote",

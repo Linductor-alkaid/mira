@@ -652,14 +652,6 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
                 result.safe_summary = "model call was cancelled";
                 break;
             }
-            if (loop_support::recoverable_model_failure(call.error()) &&
-                result.recoveries < config_.max_recoveries_per_step) {
-                ++result.recoveries;
-                record.phase = StepPhase::Recovering;
-                record.note = "model failure; recovering: " + call.error().safe_message;
-                result.steps.push_back(std::move(record));
-                continue;
-            }
             result.outcome = LoopOutcome::Failed;
             result.safe_summary = "model call failed: " + call.error().safe_message;
             break;

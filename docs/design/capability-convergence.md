@@ -1,8 +1,8 @@
 # 能力收敛：谁能执行，如何知道已经执行过
 
-> 状态：Accepted · 版本：1.0 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Accepted · 版本：1.1 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
-> 工作项：[M43-05](../plans/m43-convergence-plan.md) · 决策：[DEC-305](../decisions/DEC-305-capability-convergence.md)（仅规划，未授权实施）
+> 工作项：[M43-05](../plans/m43-convergence-plan.md) · 决策：[DEC-305](../decisions/DEC-305-capability-convergence.md)（M43 规划；实施进度见 §6）
 >
 > 已确认依据：[基线 I-03、I-04、T-01 至 T-05](product-requirements.md)、[能力与效果 §2–7](capability-effects.md)、[运行](runtime-convergence.md)、[任务](task-convergence.md)、[记忆](memory-convergence.md)
 
@@ -110,7 +110,7 @@ Mirage `apps/service/host.cpp:223,745–753,805–816` 有平台与配置限制�
 
 运行协调持有 Kairo 句柄，有限核验走 `submit_auto` 并消费结果，长期阻塞用可唤醒 worker，连续输入走实时或低延迟路径。背压、拒绝、超时、异常和取消按所处阶段报告；先停生产、协作取消、回收控制与 worker、结清有限任务，再由外部非 worker 所有者关闭。诊断不留凭据、原始思考、敏感参数或正文，回放不执行真实动作或计费请求。
 
-## 5. 受限验收方案（未运行）
+## 5. 受限验收方案（M43 冻结）
 
 获实施授权后，先在 `open` 前隔离对象、渠道、数据、工具和设备。Mira Maintainers 从 `open + receive` 接可控适配器验证，再与 Mirage 集成者联验新版。失败停相关操作、修新版并复跑，不接旧版。以下测试是阅读起点，不是通过证据。
 
@@ -122,3 +122,14 @@ Mirage `apps/service/host.cpp:223,745–753,805–816` 有平台与配置限制�
 | [网关](../../tests/m3/m3_gateway_test.cpp)、[预算](../../tests/m3/m3_supervisor_budget_test.cpp#L197)、[传输](../../tests/m3/m3_transport_test.cpp)：同源列表和推理、临时地址、跳转、第一笔未明第二笔失败、不同价候选 | 授权和凭据不扩散；不按注册顺序换源。若余量允许第二笔，失败后第一笔仍在；否则根本不发第二笔。已花与预留不能重复花用 |
 | [同步](../../tests/m3/m3_dialect_test.cpp)、[SSE](../../tests/m3/m3_sse_test.cpp)、[预览](../../tests/m3/m3_thinking_preview_test.cpp)：两键单独、互换、空值先到；跨块 `reasoning:A`、镜像 `reasoning_content:AB`、`reasoning:B` | 结果只有一个 `ThinkingPart`，示例为 `AB`；独立预览无镜像。分别在选键累积层测 4 MiB 和多一字节（超限 `ProtocolViolation`），在线路层另测单串、整包、流事件与预览上限，不能放宽通用限制使测试通过 |
 | [截断](../../tests/m3/m3_conversation_truncation_test.cpp)：反馈样本、空正文正常结束、合法工具调用、半包断流 | 原样本识别思考且报告截断无答复，非截断空答另报。完整提案另核权，残缺提案零执行。原报告宿主在对应部署分别复验同步与流式、开关两态，核对用量与状态后再评是否关闭台账 |
+
+## 6. 实施边界（2026-12-21）
+
+§1–2 的行号与反例描述审查时的版本，不是现行网关行为。[M46](../plans/m46-conversation-capability.md) 中，
+思考别名已做离线验证；[网关](../../src/model/model_gateway.cpp)改为只用指定来源，按每次实际尝试向
+[账本](../../src/model/model_budget.cpp)取增量和新请求号。只有本次未写出的肯定证据才可释放失败预留，
+仅监督器能批准有限同源重试。写后无响应不与已响应但缺用量混为一类：前者还需要查证是否完成，后者只缺核算依据。
+
+[公开工作](../../src/host/host_work.cpp)只允许一次模型交接。实际操作、请求、来源摘要和预留与原件绑定，
+不再用空追踪推定未发；未知金额保留空值。重开不重发未决操作，也不能借此确认供应商账单。
+来源目录联验、远端查证、工具交接和渠道交付不在本切片，§5 不作为整体验收通过的声明。

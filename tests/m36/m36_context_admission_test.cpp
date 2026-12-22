@@ -187,7 +187,7 @@ int overflow_and_elevated_candidates_never_dispatch() {
     return 0;
 }
 
-int fallback_uses_actual_profile_and_stale_completion_is_rejected() {
+int explicit_source_and_stale_completion_is_rejected() {
     ConversationFixture fixture;
     fixture.profile_->capabilities.limits.max_context_tokens = 128;
     fixture.use_provider({text_response("wrong profile")});
@@ -206,8 +206,11 @@ int fallback_uses_actual_profile_and_stale_completion_is_rejected() {
         });
     fallback->on_after_response(0, [&] { current = false; });
     fixture.admission_->activate(fixture.spec_.task_id, 1);
-    auto result =
-        fixture.gateway_->infer(memory_request(fixture.spec_), memory_context(fixture.spec_));
+    auto request = memory_request(fixture.spec_);
+    MIRA_CHECK(!fixture.gateway_->infer(request, memory_context(fixture.spec_)));
+    MIRA_CHECK(fixture.provider_->requests().empty() && fallback->requests().empty());
+    request.profile_id = fallback_profile->id;
+    auto result = fixture.gateway_->infer(request, memory_context(fixture.spec_));
     if (!result)
         std::cerr << result.error().safe_message << '\n';
     MIRA_CHECK(result && !result.value().admitted);
@@ -266,7 +269,8 @@ int reports_only_memory_used_by_the_accepted_attempt() {
         return {};
     });
     fallback->on_after_response(2, [&] { current = false; });
-    const auto request = memory_request(fixture.spec_);
+    auto request = memory_request(fixture.spec_);
+    request.profile_id = fallback_profile->id;
     const auto run = [&] {
         return fixture.gateway_->infer(request, memory_context(fixture.spec_));
     };
@@ -464,5 +468,5 @@ int main() {
         return 1;
     if (reports_only_memory_used_by_the_accepted_attempt())
         return 1;
-    return fallback_uses_actual_profile_and_stale_completion_is_rejected();
+    return explicit_source_and_stale_completion_is_rejected();
 }

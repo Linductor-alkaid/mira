@@ -2,6 +2,7 @@
 #include "support/test.hpp"
 
 #include <mira/model_budget.hpp>
+#include <mira/model_provider.hpp>
 #include <mira/model_supervisor.hpp>
 
 #include <limits>
@@ -32,52 +33,36 @@ int retry_table_covers_request_stages() {
 
     // Pre-write retryable failures are safe to resend immediately.
     auto prewrite = supervisor.evaluate(transport_failure(true), RequestStage::PreWriteFailure,
-                                        std::nullopt, budget, circuit);
+                                        budget, circuit);
     MIRA_CHECK(prewrite.action == RetryAction::RetryNow);
 
     // Pre-write non-retryable failures stop.
     auto fatal = supervisor.evaluate(transport_failure(false), RequestStage::PreWriteFailure,
-                                     std::nullopt, budget, circuit);
+                                     budget, circuit);
     MIRA_CHECK(fatal.action == RetryAction::GiveUp);
 
     // Post-write transport failures are ambiguous; no blind resend.
     auto postwrite = supervisor.evaluate(transport_failure(true), RequestStage::AwaitingResponse,
-                                         std::nullopt, budget, circuit);
+                                         budget, circuit);
     MIRA_CHECK(postwrite.action == RetryAction::GiveUp);
 
     // Explicitly ambiguous completions stop even with retries left.
     auto ambiguous_decision =
-        supervisor.evaluate(ambiguous(), RequestStage::StreamBroken, std::nullopt, budget, circuit);
+        supervisor.evaluate(ambiguous(), RequestStage::StreamBroken, budget, circuit);
     MIRA_CHECK(ambiguous_decision.action == RetryAction::GiveUp);
 
-    // Rate limits honour Retry-After within the cap and budget.
-    auto with_delay = supervisor.evaluate(rate_limited(), RequestStage::AwaitingResponse,
-                                          std::chrono::milliseconds{500}, budget, circuit);
-    MIRA_CHECK(with_delay.action == RetryAction::RetryAfter);
-    MIRA_CHECK(with_delay.delay == std::chrono::milliseconds{500});
-
-    // A Retry-After beyond the budget stops instead of stalling.
-    RetryBudget tight;
-    tight.max_attempts = 3;
-    tight.total_budget = std::chrono::milliseconds{1'000};
-    auto beyond = supervisor.evaluate(rate_limited(), RequestStage::AwaitingResponse,
-                                      std::chrono::milliseconds{5'000}, tight, circuit);
-    MIRA_CHECK(beyond.action == RetryAction::GiveUp);
-
-    // Retry-After caps apply to absurd server values.
-    RetryBudget capped;
-    capped.max_attempts = 5;
-    capped.retry_after_cap = std::chrono::milliseconds{1'000};
-    auto capped_decision = supervisor.evaluate(rate_limited(), RequestStage::AwaitingResponse,
-                                               std::chrono::milliseconds{60'000}, capped, circuit);
-    MIRA_CHECK(capped_decision.delay == std::chrono::milliseconds{1'000});
-
-    // Attempt budgets stop retries regardless of stage.
+    // A 429 or 503 proves the server received a request, not that it was unsent.
+    for (const auto &error :
+         {rate_limited(), make_model_error(ModelDomainCode::ProviderOverloaded, "busy", true)})
+        MIRA_CHECK(
+            supervisor.evaluate(error, RequestStage::AwaitingResponse, budget, circuit).action ==
+            RetryAction::GiveUp);
     RetryBudget exhausted;
-    exhausted.attempts_used = 3;
-    auto spent = supervisor.evaluate(rate_limited(), RequestStage::AwaitingResponse,
-                                     std::chrono::milliseconds{10}, exhausted, circuit);
-    MIRA_CHECK(spent.action == RetryAction::GiveUp);
+    exhausted.attempts_used = exhausted.max_attempts;
+    MIRA_CHECK(
+        supervisor
+            .evaluate(transport_failure(true), RequestStage::PreWriteFailure, exhausted, circuit)
+            .action == RetryAction::GiveUp);
 
     // Open circuits reject everything.
     ProviderCircuit open;
@@ -86,8 +71,7 @@ int retry_table_covers_request_stages() {
     }
     MIRA_CHECK(open.state() == CircuitState::OpenCircuit);
     MIRA_CHECK(!open.admits_requests());
-    auto blocked = supervisor.evaluate(rate_limited(), RequestStage::PreWriteFailure, std::nullopt,
-                                       budget, open);
+    auto blocked = supervisor.evaluate(rate_limited(), RequestStage::PreWriteFailure, budget, open);
     MIRA_CHECK(blocked.action == RetryAction::GiveUp);
     return 0;
 }
@@ -106,8 +90,8 @@ int deadline_failures_follow_the_stage_table() {
 
     // Pre-write deadline stalls (DNS/connect/TLS) are transient: the
     // retryable hint admits an immediate resend because no bytes left.
-    auto prewrite = supervisor.evaluate(deadline_failure(true), RequestStage::PreWriteFailure,
-                                        std::nullopt, budget, circuit);
+    auto prewrite =
+        supervisor.evaluate(deadline_failure(true), RequestStage::PreWriteFailure, budget, circuit);
     MIRA_CHECK(prewrite.action == RetryAction::RetryNow);
 
     // Post-write stages stay conservative: request bytes already left the
@@ -115,8 +99,7 @@ int deadline_failures_follow_the_stage_table() {
     // resend that could double-bill the request.
     for (const auto stage :
          {RequestStage::PartialWrite, RequestStage::AwaitingResponse, RequestStage::StreamBroken}) {
-        const auto decision =
-            supervisor.evaluate(deadline_failure(true), stage, std::nullopt, budget, circuit);
+        const auto decision = supervisor.evaluate(deadline_failure(true), stage, budget, circuit);
         MIRA_CHECK(decision.action == RetryAction::GiveUp);
         MIRA_CHECK(decision.reason.find("request bytes left") != std::string::npos);
     }
@@ -124,7 +107,7 @@ int deadline_failures_follow_the_stage_table() {
     // Whole-operation and total-budget deadlines are not marked retryable
     // and are never admitted, not even before the write.
     const auto fatal = supervisor.evaluate(deadline_failure(false), RequestStage::PreWriteFailure,
-                                           std::nullopt, budget, circuit);
+                                           budget, circuit);
     MIRA_CHECK(fatal.action == RetryAction::GiveUp);
     MIRA_CHECK(fatal.reason.find("not marked retryable") != std::string::npos);
     return 0;
@@ -172,10 +155,17 @@ int circuit_state_machine() {
     probing.finish_request(*second, true);
     MIRA_CHECK(probing.state() == CircuitState::Healthy);
     MIRA_CHECK(circuit_state_name(CircuitState::OpenCircuit) == "OpenCircuit");
-    MIRA_CHECK(classify_stage(false, false, false) == RequestStage::PreWriteFailure);
-    MIRA_CHECK(classify_stage(false, false, true) == RequestStage::StreamBroken);
-    MIRA_CHECK(classify_stage(true, false, false) == RequestStage::PartialWrite);
-    MIRA_CHECK(classify_stage(true, true, false) == RequestStage::AwaitingResponse);
+    const auto failure = make_model_error(ModelDomainCode::TransportFailed, "connect", true);
+    TransportTrace trace;
+    MIRA_CHECK(classify_provider_stage(trace, failure) == RequestStage::AwaitingResponse);
+    trace.confirmed_unwritten = true;
+    MIRA_CHECK(classify_provider_stage(trace, failure) == RequestStage::PreWriteFailure);
+    trace.write_started = true;
+    MIRA_CHECK(classify_provider_stage(trace, failure) == RequestStage::PartialWrite);
+    trace.write_completed = true;
+    MIRA_CHECK(classify_provider_stage(trace, failure) == RequestStage::AwaitingResponse);
+    trace.body_interrupted = true;
+    MIRA_CHECK(classify_provider_stage(trace, failure) == RequestStage::StreamBroken);
     return 0;
 }
 
@@ -208,6 +198,7 @@ int budget_reservation_and_reconciliation() {
 
     BudgetLedger ledger(prices);
     BudgetEstimate estimate;
+    estimate.priced = true;
     estimate.input_tokens = 300;
     estimate.output_tokens = 60;
     estimate.requests = 1;
@@ -222,45 +213,87 @@ int budget_reservation_and_reconciliation() {
     MIRA_CHECK(!over.has_value());
 
     // Provider-reported usage reconciles and releases the reservation.
-    auto settled = ledger.reconcile(
-        task, budget, usage(300, 50, 100, UsageQuality::ProviderReported), "test-model");
+    auto settled =
+        ledger.reconcile(task, reserved.value().request_id,
+                         usage(300, 50, 100, UsageQuality::ProviderReported), "test-model");
     MIRA_CHECK(settled.has_value());
     MIRA_CHECK(settled.value().quality == ReconciliationQuality::Reconciled);
     // cost = 300*1 + 50*2 - 100*(1 - 0.1) = 300 + 100 - 90 = 310 micros.
     MIRA_CHECK(settled.value().reconciled_cost_micros == 310);
     MIRA_CHECK(ledger.spent_micros(task) == 310);
 
+    MIRA_CHECK(ledger.reserved(task).cost_micros == 1000);
+    MIRA_CHECK(ledger.reserved(task).output_tokens == 120);
+    MIRA_CHECK(!ledger.reserve(task, budget, estimate)); // spent request still counts
+    MIRA_CHECK(!ledger.reconcile(task, reserved.value().request_id, {}, "test-model"));
+    MIRA_CHECK(!ledger.release(task, reserved.value().request_id));
     // Missing usage keeps the reservation and flags an audit.
     const auto task2 = TaskId::generate();
-    (void)ledger.reserve(task2, budget, estimate);
+    auto id2 = ledger.reserve(task2, budget, estimate).value().request_id;
     auto missing = ledger.reconcile(
-        task2, budget, usage(std::nullopt, std::nullopt, std::nullopt, UsageQuality::Missing),
+        task2, id2, usage(std::nullopt, std::nullopt, std::nullopt, UsageQuality::Missing),
         "test-model");
     MIRA_CHECK(missing.value().quality == ReconciliationQuality::MissingUsage);
     MIRA_CHECK(missing.value().reserved_remainder);
 
+    auto second = ledger.reserve(task2, budget, estimate);
+    MIRA_CHECK(second && ledger.release(task2, second.value().request_id));
+    MIRA_CHECK(ledger.reserved(task2).requests == 1);
+    MIRA_CHECK(ledger.reserved(task2).cost_micros == 500);
+
+    MIRA_CHECK(!ledger.release(task2, second.value().request_id));
+    MIRA_CHECK(!ledger.release(task2, id2));
+    auto overrun = ledger.reserve(task2, budget, estimate);
+    MIRA_CHECK(overrun && ledger.reconcile(task2, overrun.value().request_id,
+                                           usage(450, 80, 0, UsageQuality::Exact), "test-model"));
+    MIRA_CHECK(ledger.reserved(task2).input_tokens == 300 &&
+               ledger.reserved(task2).cost_micros == 500);
+    MIRA_CHECK(!ledger.reserve(task2, budget, estimate)); // 450 + 300 + 300 > 1000
+    auto money = budget;
+    money.max_input_tokens = 0;
+    money.max_total_cost_micros = 1609;
+    MIRA_CHECK(!ledger.reserve(task2, money, estimate)); // 610 + 500 + 500
+    money.max_total_cost_micros = 1610;
+    MIRA_CHECK(ledger.reserve(task2, money, estimate));
     // Partial usage stays partially reserved.
     const auto task3 = TaskId::generate();
-    (void)ledger.reserve(task3, budget, estimate);
+    auto id3 = ledger.reserve(task3, budget, estimate).value().request_id;
     auto partial = ledger.reconcile(
-        task3, budget, usage(std::nullopt, 20, std::nullopt, UsageQuality::Partial), "test-model");
+        task3, id3, usage(std::nullopt, 20, std::nullopt, UsageQuality::Partial), "test-model");
     MIRA_CHECK(partial.value().quality == ReconciliationQuality::PartialUsage);
 
+    MIRA_CHECK(ledger.reserved(task3).cost_micros == 460 && ledger.spent_micros(task3) == 40);
     // Unknown price: usage known, cost unknown; never a fake zero.
     const auto task4 = TaskId::generate();
-    (void)ledger.reserve(task4, budget, estimate);
+    auto id4 = ledger.reserve(task4, budget, estimate).value().request_id;
     auto unknown_price = ledger.reconcile(
-        task4, budget, usage(10, 5, std::nullopt, UsageQuality::ProviderReported), "mystery-model");
+        task4, id4, usage(10, 5, std::nullopt, UsageQuality::ProviderReported), "mystery-model");
     MIRA_CHECK(unknown_price.value().quality == ReconciliationQuality::UnknownPrice);
     MIRA_CHECK(unknown_price.value().reconciled_cost_micros == 0);
 
+    MIRA_CHECK(!ledger.reserve(task4, budget, estimate));
     // Inconsistent counters (cached > input) degrade to partial.
     const auto task5 = TaskId::generate();
-    (void)ledger.reserve(task5, budget, estimate);
+    auto id5 = ledger.reserve(task5, budget, estimate).value().request_id;
     auto inconsistent = ledger.reconcile(
-        task5, budget, usage(10, 5, 999, UsageQuality::ProviderReported), "test-model");
+        task5, id5, usage(10, 5, 999, UsageQuality::ProviderReported), "test-model");
     MIRA_CHECK(inconsistent.value().quality == ReconciliationQuality::PartialUsage);
 
+    // Subsets must not introduce a second rounding charge.
+    PriceEntry fraction = entry;
+    fraction.input_micros_per_mtok = fraction.output_micros_per_mtok = 200'000;
+    fraction.reasoning_micros_per_mtok = 100'000;
+    prices.add(fraction);
+    BudgetLedger small(prices);
+    auto split = usage(2, 2, 1, UsageQuality::Exact);
+    split.reasoning_tokens = 1;
+    auto id = small.reserve(task, budget, estimate).value().request_id;
+    MIRA_CHECK(small.reconcile(task, id, split, "test-model").value().reconciled_cost_micros == 2);
+    BudgetEstimate extreme;
+    extreme.input_tokens = std::numeric_limits<std::uint64_t>::max();
+    MIRA_CHECK(estimate_cost(entry, extreme) == extreme.input_tokens);
+    extreme.output_tokens = extreme.input_tokens;
+    MIRA_CHECK(estimate_cost(entry, extreme) == extreme.input_tokens);
     // Price lookup honours effective windows and versions.
     PriceEntry newer = entry;
     newer.version = 2;
@@ -302,13 +335,16 @@ int request_scoped_budget_and_overflow() {
     budget.max_output_tokens = 20;
     budget.max_total_cost_micros = 100;
     BudgetEstimate estimate;
+    estimate.priced = true;
     estimate.input_tokens = 100;
     estimate.output_tokens = 20;
     estimate.cost_micros = 100;
+    ModelRequestId last;
     for (int count = 0; count < 300; ++count) {
         const auto reserved = ledger.reserve(task, budget, estimate);
         MIRA_CHECK(reserved && reserved.value().requests == 1);
         MIRA_CHECK(reserved.value().output_tokens == 20);
+        last = reserved.value().request_id;
     }
     MIRA_CHECK(ledger.reserved(task).requests == 300);
     const auto before = ledger.reserved(task);
@@ -326,7 +362,7 @@ int request_scoped_budget_and_overflow() {
     }
     MIRA_CHECK(ledger.reserved(task).requests == before.requests);
     // A failed request releases only its own reservation, not old unknown holds.
-    MIRA_CHECK(ledger.release(task, BudgetReservation{100, 20, 1, 100}));
+    MIRA_CHECK(ledger.release(task, last));
     MIRA_CHECK(ledger.reserved(task).requests == 299);
     budget.scope = ModelBudgetScope::Task;
     MIRA_CHECK(!ledger.reserve(task, budget, estimate));

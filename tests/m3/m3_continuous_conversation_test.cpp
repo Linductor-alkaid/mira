@@ -49,6 +49,8 @@ void seed_rounds(ConversationFixture &fixture, std::size_t rounds) {
                                                "call-" + std::to_string(index)));
     }
     responses.push_back(text_response("finished"));
+    for (auto &response : responses)
+        response.usage = {}; // Exercise a genuine unresolved hold on every round.
     fixture.use_provider(std::move(responses));
 }
 

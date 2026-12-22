@@ -59,7 +59,7 @@ struct ModelCallOutcome final {
     BudgetSettlement settlement;
     Hash wire_request_digest{};
     SseStreamStats sse_stats;
-    // Total provider infer() calls across all candidate profiles in this
+    // Total provider infer() calls for the designated profile in this
     // gateway invocation. Skipped open circuits do not count.
     std::uint32_t attempts = 1;
     // True when the response was rejected by admission instead of settling.
@@ -160,11 +160,6 @@ class ModelGateway final {
     [[nodiscard]] ModelRouter &mutable_router() noexcept { return router_; }
 
   private:
-    [[nodiscard]] Result<ModelCallOutcome> run_one_attempt(const ModelRequest &request,
-                                                           const OperationContext &context,
-                                                           const InferOptions &options,
-                                                           const ModelProfile &profile,
-                                                           IModelProvider &provider);
     void emit(const ModelRequest &request, std::string type, JsonValue summary,
               EventClass classification) const;
 

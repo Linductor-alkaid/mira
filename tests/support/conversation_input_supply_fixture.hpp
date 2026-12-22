@@ -323,7 +323,10 @@ class SupplyFixture final {
             }
             const std::lock_guard lock(mutex_);
             requests_.push_back(request);
+            trace_ = {};
             if (failure_cursor_ < failures_.size()) {
+                trace_.request_id = request.request_id;
+                trace_.confirmed_unwritten = true;
                 return failures_[failure_cursor_++];
             }
             if (script_cursor_ >= script_.size()) {
@@ -345,6 +348,8 @@ class SupplyFixture final {
       private:
         std::shared_ptr<const ModelProfile> profile_;
         mutable std::mutex mutex_;
+        const TransportTrace &last_trace() const override { return trace_; }
+        TransportTrace trace_;
         std::vector<Error> failures_;
         std::vector<ModelResponse> script_;
         std::vector<ModelRequest> requests_;

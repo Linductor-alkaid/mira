@@ -148,6 +148,7 @@ class MockHttpTransport final : public IHttpTransport {
         if (step.failure.has_value()) {
             // Pre-write failures leave nothing on the wire; post-write ones
             // are ambiguous. The script controls which via retryable hints.
+            trace.confirmed_unwritten = step.pre_write;
             if (!step.pre_write) {
                 trace.write_started = true;
                 trace.write_completed = true;

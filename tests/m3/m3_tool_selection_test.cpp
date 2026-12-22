@@ -292,8 +292,8 @@ int mapper_and_provider_limits() {
 
 int retry_reuses_selection() {
     ConversationFixture fixture;
-    auto retry = make_model_error(ModelDomainCode::RateLimited, "retry", true);
-    fixture.use_flaky_provider({retry}, {text_response("done")});
+    auto retry = make_model_error(ModelDomainCode::TransportFailed, "connect failed", true);
+    fixture.use_flaky_provider({retry}, {text_response("done")}, true);
     auto loop = fixture.make_loop({});
     std::size_t calls = 0;
     loop.set_tool_selector(
@@ -310,8 +310,8 @@ int recovery_reselects() {
     ModelGatewayConfig gateway_config;
     gateway_config.retry_budget.max_attempts = 1;
     ConversationFixture fixture(ProtocolDialect::OpenAIResponsesV1, gateway_config);
-    auto retry = make_model_error(ModelDomainCode::RateLimited, "recover", true);
-    fixture.use_flaky_provider({retry}, {text_response("done")});
+    // An accepted but empty answer is a new semantic turn, not transport replay.
+    fixture.use_provider({text_response(""), text_response("done")});
     auto loop = fixture.make_loop({});
     std::size_t calls = 0;
     loop.set_tool_selector(

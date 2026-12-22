@@ -61,7 +61,7 @@ int conversation_stream_options_are_forwarded() {
     return 0;
 }
 
-int stream_fallback_respects_budget_and_error_identity() {
+int stream_failure_never_triggers_implicit_replay() {
     const auto violation = make_model_error(ModelDomainCode::StreamLifecycleViolation, "broken");
     const auto unrelated = make_model_error(ModelDomainCode::ProtocolViolation,
                                             "invalid Messages SSE lifecycle or budget");
@@ -77,12 +77,9 @@ int stream_fallback_respects_budget_and_error_identity() {
         fixture.use_flaky_provider(failures, {text_response("recovered")});
         auto loop = fixture.make_loop(config);
         auto result = loop.run(fixture.spec_, conversation_context());
-        const auto attempts = scenario == 0 || scenario == 4 ? 2U : 1U;
-        MIRA_CHECK(result && fixture.flaky_infer_calls() == attempts);
-        MIRA_CHECK(result.value().total_turns == attempts);
-        MIRA_CHECK(result.value().recoveries == attempts - 1);
-        MIRA_CHECK(result.value().outcome ==
-                   (scenario == 0 ? ConversationOutcome::Answered : ConversationOutcome::Failed));
+        MIRA_CHECK(result && fixture.flaky_infer_calls() == 1);
+        MIRA_CHECK(result.value().total_turns == 1 && result.value().recoveries == 0);
+        MIRA_CHECK(result.value().outcome == ConversationOutcome::Failed);
     }
     return 0;
 }
@@ -457,49 +454,22 @@ int empty_goal_is_rejected() {
     return 0;
 }
 
-int recoverable_model_failures_settle_after_retry() {
-    // Recovery that succeeds: the gateway exhausts its own retry budget
-    // (two consecutive rate limits) and the loop spends one recovery before
-    // the text answer settles.
-    {
+int no_loop_retry_without_unsent_evidence() {
+    for (auto code : {ModelDomainCode::RateLimited, ModelDomainCode::ProviderOverloaded,
+                      ModelDomainCode::TransportFailed}) {
         ConversationFixture fixture;
-        fixture.use_flaky_provider(
-            {make_model_error(ModelDomainCode::RateLimited, "rate limited", true, std::nullopt),
-             make_model_error(ModelDomainCode::RateLimited, "rate limited", true, std::nullopt)},
-            {text_response("recovered answer")});
+        fixture.use_flaky_provider({make_model_error(code, "no trace", true)},
+                                   {text_response("must not run")});
         auto loop = fixture.make_loop(ConversationLoopConfig{});
         const auto result = loop.run(fixture.spec_, conversation_context());
-        MIRA_CHECK(result.has_value());
-        MIRA_CHECK(result.value().outcome == ConversationOutcome::Answered);
-        MIRA_CHECK(result.value().answer == "recovered answer");
-        MIRA_CHECK(result.value().recoveries == 1);
-    }
-    // Recovery budget exhausted: repeated give-ups settle Failed.
-    {
-        ConversationFixture fixture;
-        std::vector<Error> failures;
-        for (int index = 0; index < 8; ++index) {
-            failures.push_back(
-                make_model_error(ModelDomainCode::RateLimited, "rate limited", true, std::nullopt));
-        }
-        fixture.use_flaky_provider(std::move(failures), {text_response("never reached")});
-        ConversationLoopConfig config;
-        config.max_recoveries = 1;
-        auto loop = fixture.make_loop(config);
-        const auto result = loop.run(fixture.spec_, conversation_context());
-        MIRA_CHECK(result.has_value());
-        MIRA_CHECK(result.value().outcome == ConversationOutcome::Failed);
-        MIRA_CHECK(result.value().recoveries == 1);
+        MIRA_CHECK(result && result.value().outcome == ConversationOutcome::Failed);
+        MIRA_CHECK(result.value().recoveries == 0 && fixture.flaky_infer_calls() == 1);
         MIRA_CHECK(result.value().safe_summary.find("model call failed") != std::string::npos);
     }
     return 0;
 }
 
-int retryable_deadline_failure_recovers_in_the_loop() {
-    // A retryable network-stage deadline hint is admitted to the loop's
-    // bounded recovery: with the gateway retry budget capped at one attempt
-    // the first call fails through to the loop, the loop spends one
-    // recovery, and the second request answers.
+int gateway_give_up_is_final() {
     ModelGatewayConfig gateway_config;
     gateway_config.retry_budget.max_attempts = 1;
     ConversationFixture fixture(ProtocolDialect::OpenAIResponsesV1, gateway_config);
@@ -509,12 +479,8 @@ int retryable_deadline_failure_recovers_in_the_loop() {
     auto loop = fixture.make_loop(ConversationLoopConfig{});
     const auto result = loop.run(fixture.spec_, conversation_context());
     MIRA_CHECK(result.has_value());
-    MIRA_CHECK(result.value().outcome == ConversationOutcome::Answered);
-    MIRA_CHECK(result.value().answer == "deadline recovered answer");
-    MIRA_CHECK(result.value().recoveries == 1);
-    // Exactly the failed attempt plus the recovery request reached the
-    // provider: no hidden extra attempts inside the gateway.
-    MIRA_CHECK(fixture.flaky_infer_calls() == 2);
+    MIRA_CHECK(result.value().outcome == ConversationOutcome::Failed);
+    MIRA_CHECK(result.value().recoveries == 0 && fixture.flaky_infer_calls() == 1);
     return 0;
 }
 
@@ -1007,7 +973,7 @@ int continuation_budget_exhaustion_settles_output_limit() {
 }
 
 int main() {
-    if (const int code = stream_fallback_respects_budget_and_error_identity(); code != 0)
+    if (const int code = stream_failure_never_triggers_implicit_replay(); code != 0)
         return code;
     if (signed_thinking_replayed_before_tool_results())
         return 1;
@@ -1072,10 +1038,10 @@ int main() {
     if (const int code = empty_goal_is_rejected(); code != 0) {
         return code;
     }
-    if (const int code = recoverable_model_failures_settle_after_retry(); code != 0) {
+    if (const int code = no_loop_retry_without_unsent_evidence(); code != 0) {
         return code;
     }
-    if (const int code = retryable_deadline_failure_recovers_in_the_loop(); code != 0) {
+    if (const int code = gateway_give_up_is_final(); code != 0) {
         return code;
     }
     if (const int code = non_retryable_deadline_failure_fails_closed(); code != 0) {
