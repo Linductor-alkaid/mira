@@ -16,12 +16,12 @@
 | --- | --- | --- |
 | [x] `M44-01` | 撤独立时序规则引擎、公开头、规则学习及专测。保留现场投影、事件和模拟器验证，见 §3 | [资产 §1D、§4–5](../design/asset-convergence.md) |
 | [x] `M44-02` | 移交最小示例及安装消费者中的必要行为断言，撤 RuntimeBaseline 及最小示例。保留直接验证 Kairo 拒绝、取消、唤醒与回收的用例，不误删服务运行时 | [资产 §1D、§4](../design/asset-convergence.md)、[生命周期测试](../../tests/integration/executor_lifecycle_test.cpp) |
-| [ ] `M44-03` | 逐项核对行为验证去向，再撤其余 16 个独立示例（与 02 共 17 个）。`memory_chat` 只保留完整接线，撤 `--inspect-file` 自组循环；`mcp_digest` 仅作离线摘要，不联网、不授予执行权 | [资产 §1B、§4–5](../design/asset-convergence.md) |
+| [x] `M44-03` | 逐项核对行为验证去向，再撤其余 16 个独立示例（与 02 共 17 个）。`memory_chat` 只保留完整接线，撤 `--inspect-file` 自组循环；`mcp_digest` 仅作离线摘要，不联网、不授予执行权 | [资产 §1B、§4–5](../design/asset-convergence.md) |
 | [ ] `M44-04` | 先保留中断、失权与输入验证，再撤旧 Android 桥、ABI 和专用构建测试。保留通用交叉构建，两个架构最终均须通过 06 | [资产 §1C、§5](../design/asset-convergence.md) |
 | [ ] `M44-05` | 冻结并收窄宿主声明及传递头：完整 `open + receive`、必要的控制查询及适配契约；同步两种示例、包版本与消费工程。不得暴露可独立装配的实现 | [入口 §3–4](../design/conversation-cutover.md)、[资产 §1A、§4](../design/asset-convergence.md) |
 | [ ] `M44-06` | 干净源码及安装消费先正向编译链接，再逐项验证七个旧操作、循环、恢复器、流程运行器、可写库及基线运行时因声明不可见失败。核对头自包含、运行库、可选配置、关闭示例与测试、Android 双架构链接 | [资产 §5](../design/asset-convergence.md)、[安装测试](../../tests/cmake/RunInstalledConsumer.cmake)、[交叉链接](../../tests/cmake/RunAndroidConsumerLink.cmake) |
 
-全部工作项和对应门禁通过才关闭 B01。03–06 在动各自代码前另冻结契约清单、依赖、具体命令与反例。若旧消费者依赖待删契约，须同时调整消费者，不以缺头、缺库或关闭测试冒充负例通过。尚无新版承接的必要验证不能随旧目标消失。
+全部工作项和对应门禁通过才关闭 B01。04–06 在动各自代码前另冻结契约清单、依赖、具体命令与反例。若旧消费者依赖待删契约，须同时调整消费者，不以缺头、缺库或关闭测试冒充负例通过。尚无新版承接的必要验证不能随旧目标消失。
 
 ## 3. M44-01 冻结：撤独立时序规则引擎
 
@@ -172,7 +172,7 @@ ctest --test-dir build/debug -R '^mira_(executor_integration|stress)_test$' --re
 
 ## 7. M44-03 冻结：只保留完整服务接线与离线摘要
 
-状态：In Progress。基准 `1eab175`，依据[资产 §1B、§4–5](../design/asset-convergence.md)、[入口 §3–4](../design/conversation-cutover.md)和 [DEC-307](../decisions/DEC-307-asset-convergence.md)。只裁示例、构建消费及相关验证；不修改服务实现、存储 schema 或既有错误码。宿主 SDK 声明与包版本留 05。原示例目标直接消失，不做转发。终端只接收目录及可选 `--message-ids`；旧选项应在打开目录前退出 2。MCP 清单解析失败不输出摘要，不连接、注册或授权。
+状态：Completed。基准 `1eab175`，依据[资产 §1B、§4–5](../design/asset-convergence.md)、[入口 §3–4](../design/conversation-cutover.md)和 [DEC-307](../decisions/DEC-307-asset-convergence.md)。只裁示例、构建消费及相关验证；不修改服务实现、存储 schema 或既有错误码。宿主 SDK 声明与包版本留 05。原示例目标直接消失，不做转发。终端只接收目录及可选 `--message-ids`；旧选项应在打开目录前退出 2。MCP 清单解析失败不输出摘要，不连接、注册或授权。
 
 | 决策点 | 选择 | 被否备选 | 依据 |
 | --- | --- | --- | --- |
@@ -206,10 +206,10 @@ ctest --test-dir build/debug -R '^mira_(executor_integration|stress)_test$' --re
 
 | 门禁 | 最小阅读集与验收条件 |
 | --- | --- |
-| [ ] G1 | 上表测试通过；源目标、CTest 和[安装消费](../../tests/consumer/CMakeLists.txt)均无旧示例，保留安装主程序及交叉链接 |
-| [ ] G2 | [终端](../../examples/memory_chat.cpp)无私有包含、独立运行或管理权限；[M37](../../tests/m37/managed_conversation_process_test.py)验证旧命令无副作用拒绝、重启防重；[M30](../../tests/m30/memory_chat_process_test.py)验证隔离、普通及零输入履约。仅临时目录、模拟器、回环假模型，不接真实服务 |
-| [ ] G3 | [离线摘要](../../tests/m40/mcp_digest_test.py)正反例、[技能提示](../../tests/m30/m30_skill_hint_source_test.cpp)、记录擦除和作用域测试通过；不承诺旧 CLI 端到端功能 |
-| [ ] G4 | 文档、架构、差异检查与 §4 历史复验通过；不代替 05–06 的公开声明及平台矩阵 |
+| [x] G1 | 上表测试通过；源目标、CTest 和[安装消费](../../tests/consumer/CMakeLists.txt)均无旧示例，保留安装主程序及交叉链接 |
+| [x] G2 | [终端](../../examples/memory_chat.cpp)无私有包含、独立运行或管理权限；[M37](../../tests/m37/managed_conversation_process_test.py)验证旧命令无副作用拒绝、重启防重；[M30](../../tests/m30/memory_chat_process_test.py)验证隔离、普通及零输入履约。仅临时目录、模拟器、回环假模型，不接真实服务 |
+| [x] G3 | [离线摘要](../../tests/m40/mcp_digest_test.py)正反例、[技能提示](../../tests/m30/m30_skill_hint_source_test.cpp)、记录擦除和作用域测试通过；不承诺旧 CLI 端到端功能 |
+| [x] G4 | 文档、架构、差异检查与 §4 历史复验通过；不代替 05–06 的公开声明及平台矩阵 |
 
 复用 §5 Linux Debug 配置，在仓库根目录运行：
 
@@ -237,3 +237,27 @@ python3 tools/check_docs.py .
 python3 tools/check_architecture.py .
 git diff --check
 ```
+
+## 8. 2026-12-21 · M44-03 实施与验收记录
+
+基准 `1eab175`，实施提交 `f519223`。环境同 §4，按 §7 复用 Linux Debug 目录增量构建，开启 Werror、OpenSSL 和 Mbed TLS，关闭 PNG。定向 CTest **38/38** 通过，无跳过。此次未改 `src/`、`include/` 或第三方。示例、测试、CMake 与 CI 增 528、删 5,750，净减 5,222 物理行（含注释和空行；按下方命令统计），不是生产代码减量。
+
+- G1：原 16 个独立示例与 5 个辅助头退出示例目录，旧目标、CTest 和安装三例均未再注册；安装主程序构建、运行通过。新 [M4 探针](../../tests/m4/m4_restart_probe.cpp)由 CMake 在独占目录启动四次，核对重复写读、隔离和回收。[网关结算](../../tests/m3/m3_gateway_settlement_test.cpp)核对 12 个场景；[生命周期](../../tests/contract/runtime_lifecycle_test.cpp#L176)核对容量拒绝、等待超时后仍可回收。以上三个目标另各连续通过 10 次。
+- G2：[打开](../../examples/memory_chat.cpp#L259)、[收件](../../examples/memory_chat.cpp#L158)、[关闭](../../examples/memory_chat.cpp#L292)只有一条服务路径。M37 验证六种旧调用形式均返回 2、无标准输出、目录保持为空；单缺任一身份文件不补建、不请求模型，同一消息重投不再发送。M30 以回环假模型验证普通及带 ID 输入、零入站到期履约、隔离、中断续办与重复派发防护。
+- G3：保留的 [MCP 摘要](../../examples/mcp_digest.cpp#L44)无需修改。M40 校验固定摘要、参数及清单变化、无效输入拒绝且无摘要输出。技能提示来源、记录擦除与作用域测试通过；撤掉的是独立 CLI 装配，不是底层行为。旧命令的端到端操作不再支持。
+- G4：§4 的 M41–M43 历史复验、文档链接和围栏、架构（11 模块、16 既有抑制、0 过时）、平台边界、下列格式与差异检查均通过。未刷新架构基线。
+
+补充命令：
+
+```bash
+set -eo pipefail
+git diff --no-renames --numstat 1eab175 f519223 -- .github CMakeLists.txt examples tests | awk '{a+=$1;b+=$2}END{print a,b,b-a}'
+ctest --test-dir build/debug -R '^mira_(runtime_lifecycle|m3_gateway_settlement|m4_restart)_test$' --repeat until-fail:10 --no-tests=error --output-on-failure
+if git grep -nE '(_host_consumer|stateful_consumer|journaled_action_consumer|memory_chat_(file|skill)\.hpp|memory_use_handoff\.hpp|journaled_simulator_host\.hpp|subagent_host_support\.hpp)' -- .github CMakeLists.txt tests examples; then exit 1; fi
+if grep -nE 'src/host|DurableServices|ConversationLoop|AgentLoop|mira\.memory\.manage|--(forget-|inspect-file|serve-commitments)' examples/memory_chat.cpp; then exit 1; fi
+clang-format --dry-run --Werror examples/memory_chat.cpp tests/m3/m3_gateway_settlement_test.cpp tests/m4/m4_restart_probe.cpp
+python3 tools/check_platform_boundary.py .
+git diff --check 1eab175 f519223
+```
+
+仅验收 03，不代表公开 SDK 已封闭。未运行全量、实机、真实模型、跨平台或性能验证。Mira Maintainers 下一项按 04 先移交 Android 必要验证再撤旧桥；05 收窄声明后按 06 另验干净构建、安装和 Android 双架构链接，服务运行另按 B03、B07 隔离验证。
