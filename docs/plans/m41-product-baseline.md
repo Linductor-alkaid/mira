@@ -49,7 +49,7 @@
 | 13 | [安全契约](../../include/mira/security.hpp#L74) | T-01、T-02、P-03 | 权限管理归 Mira，设备限制留平台；未接通用策略与独立确认器不作为保留目标 |
 | 14 | [编码与数值](../../include/mira/json.hpp) | R-03、I-05 | 统一编码、版本和摘要语义，原操作身份不得漂移 |
 | 15 | [记忆存储](../../src/storage/sqlite_memory_store.cpp) | R-02、R-03、M-06 | 保留事务、单写与背压；不把超时解释为未写，不延续生产测试开关 |
-| 16 | [M2](m2-observation-simulator-android-host.md)、[Android 旧接口](../../include/mira/adapters/android/host_abi.h) | P-04 | 按修订整体退役专用桥，保留通用平台边界、模拟器和跨平台验证 |
+| 16 | [M2](m2-observation-simulator-android-host.md)、Android 旧接口（`99fea7e6:include/mira/adapters/android/host_abi.h`） | P-04 | 按修订整体退役专用桥，保留通用平台边界、模拟器和跨平台验证 |
 | 17 | [MCP 接纳](../decisions/DEC-039-mcp-tool-module-admission.md) | T-01、T-03 | 保留两种传输，发现不等于审查；不维持独立注册表事件入口 |
 | 18 | [对话偏好](../decisions/DEC-267-admit-host-dialog-preference-evidence.md) | P-02、M-01、M-03 | 延续社交画像归属，按有效时间、来源和纠错区分当前值 |
 | 19 | [世界状态](../design/world_state_projection_design.md)、[导航](../../src/workflow/workflow_navigation.cpp#L755) | W-01、W-02、W-05 | 长期环境图不代替现场证据，不依赖宿主独立扫描 |

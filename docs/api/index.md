@@ -12,6 +12,7 @@
 **破坏性变更**：[M44-01](../plans/m44-public-contract-and-retirement.md) 移除 `mira/temporal_policy.hpp` 和独立规则引擎。
 [旧 API](temporal-policy.md) 只供查阅。M44-02 移除 `mira/runtime_baseline.hpp`、`RuntimeBaseline` 及最小示例。
 M44-03 移除其余 16 个独立示例，终端只接受数据目录和可选的 `--message-ids`。
+M44-04 移除旧 Android 适配器及 Host ABI，保留 Android 交叉构建。
 不提供兼容入口。其余模块尚在收敛，本页不是新版宿主声明清单。
 
 ## 模块地图
@@ -28,7 +29,7 @@ M44-03 移除其余 16 个独立示例，终端只接受数据目录和可选的
 | 页面 | 头文件 | 职责 |
 | --- | --- | --- |
 | [核心契约与 Runtime](core-runtime.md) | `core_contracts.hpp`、`runtime.hpp`、`action_journal.hpp` | ID、时间戳、错误模型、三层状态机、命令/操作生命周期、动作日志 |
-| [环境与 Observation](environment-observation.md) | `environment.hpp`、`observation.hpp`、`coordinates.hpp`、`observation_pipeline.hpp`、`perception_history.hpp`、`adapters/` | `IEnvironment` 契约、Observation 快照、坐标变换、Simulator/Android/Replay 适配器 |
+| [环境与 Observation](environment-observation.md) | `environment.hpp`、`observation.hpp`、`coordinates.hpp`、`observation_pipeline.hpp`、`perception_history.hpp`、`adapters/` | `IEnvironment` 契约、Observation 快照、坐标变换、Simulator/Replay 适配器 |
 | [模型层与 Agent Loop](model-agent-loop.md) | `model_*.hpp`、`embedding_provider.hpp`、`reranker_provider.hpp`、`agent_loop.hpp`、`action_dispatcher.hpp`、`tool_executor.hpp`、`conversation_loop.hpp`、`conversation_log.hpp` | OpenAI-compatible Provider、路由/重试/熔断/预算网关、决策解析、离散闭环、Journal 输入派发、BuiltIn 工具边界、有限/持续会话循环、会话对话投影 |
 | [人格配置](model-agent-loop.md#宿主管理的人格dec-120)、[人格建议](model-agent-loop.md#从用户消息提交人格建议) | `agent_persona.hpp`、`agent_persona_suggestion.hpp` | 宿主管理的生效版本、Gateway 准入和带原文证据的待审建议 |
 | [六类记忆写入汇总](memory-agent.md#汇总六类写入结果)、[批量候选](memory-agent.md#按批处理六类候选) | `memory_recording_report.hpp`、`memory_recording_batch.hpp` | 类型化候选批处理、回执、幂等重放与入口错误 |
@@ -114,7 +115,7 @@ target_link_libraries(my_app PRIVATE Mira::core Mira::state_store)
 ```
 
 常用导出目标包括 `Mira::memory_host`、`Mira::core`、`Mira::workflow`、`Mira::state_store`、
-`Mira::simulator_adapter`、`Mira::android_adapter` 和 `Mira::net_transport`。图片与 TLS 适配器按
+`Mira::simulator_adapter` 和 `Mira::net_transport`。图片与 TLS 适配器按
 构建选项导出。`MiraConfig` 自动解析 `kairo 0.6` 与 `Threads` 依赖。
 当前为 0.x（`SameMajorVersion`），无 API 稳定性承诺；消费方应钉住安装版本。
 

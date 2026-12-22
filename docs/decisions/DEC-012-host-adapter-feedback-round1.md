@@ -4,7 +4,8 @@
 > 日期：2026-09-06
 > 负责人：Mira Maintainers
 > 冻结里程碑：M4 后维护轮（[维护计划](../plans/maintenance-2026-09-host-abi-feedback.md)）
-> 替代/被替代：无（补充 [DEC-005](DEC-005-observation-coordinate-host-boundary.md) 的 Host 边界细节）
+> 关联：补充 [DEC-005](DEC-005-observation-coordinate-host-boundary.md) 的 Host 边界细节。
+> 替代/被替代：2026-12-21 起，旧 Android 桥相关条款由 [DEC-307](DEC-307-asset-convergence.md) 替代，通用 `InputEvent.duration_ms` 与 x86_64 交叉构建保留。
 
 ## 背景与问题
 

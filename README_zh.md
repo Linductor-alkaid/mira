@@ -16,7 +16,7 @@
 ---
 
 Mira 是一个用于构建自主 Agent 的运行时：感知环境、用 LLM/VLM 推理、执行动作并
-验证结果——可以跑在桌面进程、模拟器或真实 Android 设备上。运行闭环是显式的：
+通过环境适配器验证结果。运行闭环是显式的：
 
 ```
 Observe -> Reason -> Plan -> Act -> Verify
@@ -54,7 +54,6 @@ flowchart TB
 
     subgraph adapters["Platform Adapter"]
         sim["Simulator"]
-        android["Android Host"]
     end
 
     subgraph transports["传输层"]
@@ -80,7 +79,6 @@ flowchart TB
 | `Mira::workflow` | Workflow 契约与运行时：执行、介入 patch、轨迹编译、导航、学习、恢复 |
 | `Mira::state_store` | SQLite/WAL 参考持久化后端（Checkpoint 与 Memory） |
 | `Mira::simulator_adapter` | `IEnvironment` 参考实现（模拟设备） |
-| `Mira::android_adapter` | Android Host Adapter 与 dispatcher（Host ABI 边界） |
 | `Mira::net_transport` | 可移植 socket HTTP/SSE 传输（POSIX + Winsock，支持代理） |
 | `Mira::openssl_transport` | 可选 OpenSSL TLS 通道（Unix、找到 OpenSSL 时构建） |
 | `Mira::mbedtls_transport` | 固定版本 Mbed TLS 跨平台 TLS 通道 |
@@ -141,8 +139,9 @@ cmake --build --preset debug
 ctest --test-dir build/debug --output-on-failure
 ```
 
-Windows 使用 `windows-debug` / `windows-release` preset；Android arm64 交叉构建使用
-`android-arm64-release` / `android-x86_64-release`（构建验证）。常用 CMake 选项：
+Windows 使用 `windows-debug` / `windows-release` preset；Android 交叉构建使用
+`android-arm64-release` / `android-x86_64-release`（仅验证构建与链接）。
+[M44-04](docs/plans/m44-public-contract-and-retirement.md) 已移除旧 Android 宿主桥和 C ABI。常用 CMake 选项：
 `MIRA_BUILD_TESTS`、`MIRA_WITH_OPENSSL`、`MIRA_WITH_MBEDTLS`、`MIRA_ENABLE_CLANG_TIDY`。
 
 ### 安装与外部消费
@@ -163,7 +162,7 @@ target_link_libraries(my_app PRIVATE
 )
 ```
 
-可选目标：`Mira::workflow`、`Mira::android_adapter`、`Mira::net_transport`、
+可选目标：`Mira::workflow`、`Mira::net_transport`、
 `Mira::openssl_transport`、`Mira::mbedtls_transport`。安装消费路径在 CI 中持续验证。
 
 ## 示例

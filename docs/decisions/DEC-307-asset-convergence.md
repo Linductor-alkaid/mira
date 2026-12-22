@@ -31,3 +31,5 @@
 2026-12-21：[M44-02](../plans/m44-public-contract-and-retirement.md) 实施第 1 条中的基线裁撤。破坏性删除 `runtime_baseline.hpp` 的 `RuntimeBaseline` 及全部 `Baseline*` 声明、实现和最小示例；不提供别名或基线命令转换。没有持久化格式变更。`MiraRuntime`、Kairo 和模拟器留作内部实现与行为验证，非新增宿主入口。
 
 2026-12-21：[M44-03](../plans/m44-public-contract-and-retirement.md) 实施第 1 条的示例裁撤。移除其余 16 个独立目标和安装三例，终端不再提供 `--inspect-file`、两种手动遗忘命令或 `--serve-commitments`；保持标准输入打开即可无入站履约。原目录身份不完整不再以人的 UUID 补 Agent ID。仅保留 `--message-ids` 输入格式选项。`mcp_digest` 是离线清单工具，不赋予调用资格。
+
+2026-12-21：[M44-04](../plans/m44-public-contract-and-retirement.md) 实施旧 Android 桥裁撤，替代 [DEC-005](DEC-005-observation-coordinate-host-boundary.md)、[DEC-012](DEC-012-host-adapter-feedback-round1.md)、[DEC-013](DEC-013-transport-export-and-image-media.md) 中旧桥专属条款，不撤通用输入时长、帧元数据或传输能力。撤 Host ABI v1、适配器、分发器、安装导出、专用假宿主及测试；按 [DEC-043](DEC-043-architecture-policy-and-baseline.md) 同步撤 `android_adapter` 登记与 tests 依赖边，不刷新基线。保留通用环境和派发行为验证、NDK 两架构交叉构建与安装消费，不以旧 Miracle 兼容或实机运行作为本批交付。

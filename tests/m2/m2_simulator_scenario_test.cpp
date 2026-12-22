@@ -333,6 +333,30 @@ int check_mid_capture_invalidation_and_failures() {
     return 0;
 }
 
+int check_structure_permission_loss() {
+    SimulatorEnvironment environment{SimulatorSetup::single_display()};
+    ObservationRequest request;
+    request.required.screen = true;
+    request.optional.structure = true;
+    const auto before = environment.observe(request, context());
+    MIRA_CHECK(before && before.value().structure.has_value());
+
+    SimulatorComponentPlan denied;
+    denied.failure_code = ErrorCode::PermissionDenied;
+    environment.set_component_plans({}, denied);
+    const auto degraded = environment.observe(request, context());
+    MIRA_CHECK(degraded && degraded.value().screen.has_value());
+    MIRA_CHECK(!degraded.value().structure.has_value());
+    MIRA_CHECK(!degraded.value().quality.degradations.empty());
+
+    request.optional.structure = false;
+    request.required.structure = true;
+    const auto refused = environment.observe(request, context());
+    MIRA_CHECK(!refused && refused.error().code == ErrorCode::InvalidObservation);
+    MIRA_CHECK(environment.observation_count() == 2);
+    return 0;
+}
+
 int check_frame_artifact_survives_publication() {
     SimulatorEnvironment environment{SimulatorSetup::single_display()};
     const auto observation = environment.observe(full_request(), context());
@@ -396,6 +420,8 @@ int main() {
     if (const int code = check_observation_atomicity_and_skew(); code != 0)
         return code;
     if (const int code = check_mid_capture_invalidation_and_failures(); code != 0)
+        return code;
+    if (const int code = check_structure_permission_loss(); code != 0)
         return code;
     if (const int code = check_frame_artifact_survives_publication(); code != 0)
         return code;

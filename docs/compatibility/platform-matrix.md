@@ -1,8 +1,8 @@
 # Mira 平台构建与 Adapter 兼容性矩阵
 
 > 状态：Active
-> 版本：0.8
-> 更新日期：2026-09-09
+> 版本：0.9
+> 更新日期：2026-12-21
 > 适用范围：Mira Core、构建组合和 Platform Adapter 发布门禁
 
 ## 1. 证据等级
@@ -17,13 +17,16 @@
 
 ## 2. 当前矩阵
 
-| 目标 | 编译组合 | Core/Simulator/Host Adapter 证据 | 真实平台能力 | 运行门禁 |
+| 目标 | 编译组合 | 通用库构建证据 | 真实平台能力 | 运行门禁 |
 | --- | --- | --- | --- | --- |
 | Linux x86_64 | GCC 13、Clang 18；`debug`/`release`/sanitizer | `Build verified`（M0，Ubuntu 24.04） | `Planned`（`adapters/linux`，M7） | Linux GCC/Clang CI |
 | Windows x64 | MSVC、Visual Studio 17 2022；`windows-debug`/`windows-release` | `Build verified`（CI run [`33578613423`](https://github.com/Linductor-alkaid/mira/actions/runs/33578613423)，Debug/Release） | `Planned`（`adapters/windows`，M7） | Windows configure/build/test CI |
-| Android arm64-v8a | NDK 26.3.11579264，API 24；`android-arm64-release` | `Build verified`（CI run 33303882772，`mira_core` 与 `mira_simulator_adapter`；`mira_android_adapter` 于 CI run
-[`33322113637`](https://github.com/Linductor-alkaid/mira/actions/runs/33322113637) 复验） | `Boundary checked`（M2 冻结 Host ABI 与 Adapter，fake host 契约验证；screen 真机路径由 miracle P1 外部证据验证，见 [android-host-abi.md](android-host-abi.md)） | Android NDK configure/build CI；真机/模拟器由 M7 |
-| Android x86_64 | NDK 26.3.11579264，API 24；`android-x86_64-release`（2026-09-06 新增，DEC-012/GitHub #9） | `Build verified`（CI run [`34014586674`](https://github.com/Linductor-alkaid/mira/actions/runs/34014586674)：core/simulator/android_adapter/两个 transport/state_store/stateful_consumer） | `Planned`（模拟器 instrumented 冒烟依赖 miracle `POST-02`） | Android NDK configure/build CI |
+| Android arm64-v8a | NDK 26.3.11579264，API 24；`android-arm64-release` | `Build verified`（[M44-04](../plans/m44-public-contract-and-retirement.md) 本地交叉构建与安装链接） | 未验证设备运行 | NDK 构建、安装、链接 |
+| Android x86_64 | NDK 26.3.11579264，API 24；`android-x86_64-release` | `Build verified`（[M44-04](../plans/m44-public-contract-and-retirement.md) 本地交叉构建与安装链接） | 未验证设备运行 | NDK 构建、安装、链接 |
+
+旧 Android 桥已撤。[arm64 旧桥 CI](https://github.com/Linductor-alkaid/mira/actions/runs/33322113637)、
+[x86_64 旧组合 CI](https://github.com/Linductor-alkaid/mira/actions/runs/34014586674) 和
+[原 Miracle 截屏证据](android-host-abi.md) 均不适用于当前设备接入。
 
 ### M3 传输 Adapter
 
@@ -100,15 +103,18 @@ cmake --build --preset windows-debug
 ctest --preset windows-debug --output-on-failure
 ```
 
-Android（设置 `ANDROID_NDK_HOME` 或 `ANDROID_NDK_ROOT`）：
+Android（设置 `ANDROID_NDK_HOME` 或 `ANDROID_NDK_ROOT`；脚本会重建各 preset 对应的 `-install` 和 `-consumer` 目录）：
 
 ```sh
-cmake --preset android-arm64-release
-cmake --build --preset android-arm64-release --target mira_core mira_simulator_adapter mira_android_adapter mira_net_transport mira_mbedtls_transport
-
-# x86_64（模拟器回归路径，2026-09-06 新增）
-cmake --preset android-x86_64-release
-cmake --build --preset android-x86_64-release --target mira_core mira_simulator_adapter mira_android_adapter mira_net_transport mira_mbedtls_transport
+set -e
+for arch in arm64 x86_64; do
+  p=android-$arch-release
+  cmake --preset "$p"
+  cmake --build --preset "$p" --target mira_core mira_workflow mira_memory_host mira_simulator_adapter \
+    mira_net_transport mira_mbedtls_transport mira_state_store
+  cmake -DSOURCE_DIR="$PWD" -DPROJECT_BUILD_DIR="$PWD/build/$p" \
+    -DTOOLCHAIN_FILE="$PWD/cmake/toolchains/android-$arch.cmake" -P tests/cmake/RunAndroidConsumerLink.cmake
+done
 ```
 
 Android toolchain 不把 SDK/NDK 路径写入仓库；CI 使用 `ANDROID_NDK_VERSION=26.3.11579264`，

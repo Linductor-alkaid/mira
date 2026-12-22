@@ -139,14 +139,12 @@ class InputCountVerifier final : public ILoopVerifier {
     std::size_t required_;
 };
 
-// Reproduces the Android host adapter's observe contract: fail closed when a
-// request declares neither screen nor structure. The simulator tolerates
-// zero-component requests, so without this wrapper a component-less
-// verification request stays green in loop tests and only fails on the
-// real-device host (issue #23).
-class AndroidLikeEnvironment final : public IEnvironment {
+// Unlike the simulator, a screen/tree-only host rejects an observation
+// request with neither component. Keep this regression independent of the
+// retired Android bridge that exposed it (issue #23).
+class ScreenTreeEnvironment final : public IEnvironment {
   public:
-    explicit AndroidLikeEnvironment(std::shared_ptr<IEnvironment> inner)
+    explicit ScreenTreeEnvironment(std::shared_ptr<IEnvironment> inner)
         : inner_(std::move(inner)) {}
 
     EnvironmentCapabilities capabilities() const override { return inner_->capabilities(); }
@@ -162,7 +160,7 @@ class AndroidLikeEnvironment final : public IEnvironment {
         if (!screen_requested && !structure_requested) {
             Error error;
             error.code = ErrorCode::UnsupportedCapability;
-            error.domain = "mira.test.android-like";
+            error.domain = "mira.test.screen-tree";
             error.safe_message = "the host adapter only captures screen and structure components";
             return error;
         }
@@ -347,8 +345,8 @@ int verification_observation_declares_components() {
         200,
         R"({"id":"r2","status":"completed","model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"action\":\"done\",\"reason\":\"goal achieved\"}"}]}],"usage":{"input_tokens":8,"output_tokens":2}})");
 
-    const auto android_like = std::make_shared<AndroidLikeEnvironment>(fixture.environment_);
-    AgentLoop loop(android_like, *fixture.gateway_, AgentLoopConfig{8, 1});
+    const auto screen_tree = std::make_shared<ScreenTreeEnvironment>(fixture.environment_);
+    AgentLoop loop(screen_tree, *fixture.gateway_, AgentLoopConfig{8, 1});
     wire_scripted_action_dispatch(loop, fixture.spec().session_id);
     InputCountVerifier verifier(*fixture.environment_, 1);
     auto result = loop.run(fixture.spec(), loop_context(), verifier);
@@ -363,7 +361,7 @@ int verification_observation_declares_components() {
     MIRA_CHECK(result.value().outcome == LoopOutcome::Completed);
 
     std::size_t verification_requests = 0;
-    for (const auto &request : android_like->requests()) {
+    for (const auto &request : screen_tree->requests()) {
         if (request.mode == ObservationMode::Full) {
             MIRA_CHECK(request.required.screen);
             continue;

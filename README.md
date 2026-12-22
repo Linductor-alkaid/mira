@@ -16,8 +16,8 @@
 ---
 
 Mira is a runtime for building autonomous agents that perceive an environment,
-reason with an LLM/VLM, act, and verify the outcome — on a desktop process, a
-simulated device, or a real Android phone. The runtime loop is explicit:
+reason with an LLM/VLM, act, and verify the outcome through an environment
+adapter. The runtime loop is explicit:
 
 ```
 Observe -> Reason -> Plan -> Act -> Verify
@@ -59,7 +59,6 @@ flowchart TB
 
     subgraph adapters["Platform adapters"]
         sim["Simulator"]
-        android["Android host"]
     end
 
     subgraph transports["Transports"]
@@ -85,7 +84,6 @@ The following targets are available from the installed package: `find_package(Mi
 | `Mira::workflow` | Workflow contracts and runtime: execution, interruption patches, trajectory compilation, navigation, learning, recovery |
 | `Mira::state_store` | SQLite/WAL reference persistence for checkpoints and memory |
 | `Mira::simulator_adapter` | Reference `IEnvironment` implementation (simulated device) |
-| `Mira::android_adapter` | Android host adapter and dispatcher (Host ABI boundary) |
 | `Mira::net_transport` | Portable socket HTTP/SSE transport (POSIX + Winsock, proxy-aware) |
 | `Mira::openssl_transport` | Optional OpenSSL TLS channel (Unix, where OpenSSL is found) |
 | `Mira::mbedtls_transport` | Cross-platform TLS channel on pinned Mbed TLS |
@@ -228,9 +226,10 @@ cmake --build --preset debug
 ctest --test-dir build/debug --output-on-failure
 ```
 
-Windows uses the `windows-debug` / `windows-release` presets; Android arm64
-cross-builds use `android-arm64-release` / `android-x86_64-release` (build
-verification). Common CMake options: `MIRA_BUILD_TESTS`, `MIRA_WITH_OPENSSL`,
+Windows uses the `windows-debug` / `windows-release` presets; Android
+cross-builds use `android-arm64-release` / `android-x86_64-release` (build and
+link checks only). The old Android host adapter and C ABI were removed in
+[M44-04](docs/plans/m44-public-contract-and-retirement.md). Common CMake options: `MIRA_BUILD_TESTS`, `MIRA_WITH_OPENSSL`,
 `MIRA_WITH_MBEDTLS`, `MIRA_ENABLE_CLANG_TIDY`.
 
 ### Install & consume
@@ -251,7 +250,7 @@ target_link_libraries(my_app PRIVATE
 )
 ```
 
-Optional targets: `Mira::workflow`, `Mira::android_adapter`, `Mira::net_transport`,
+Optional targets: `Mira::workflow`, `Mira::net_transport`,
 `Mira::openssl_transport`, `Mira::mbedtls_transport`. The installed-consumer path
 is exercised continuously in CI.
 

@@ -363,23 +363,6 @@ mira_enable_sanitizers(mira_m4_stateful_benchmark)
 add_test(NAME mira_m4_stateful_benchmark COMMAND mira_m4_stateful_benchmark)
 set_tests_properties(mira_m4_stateful_benchmark PROPERTIES LABELS "benchmark;m4" TIMEOUT 900)
 
-add_executable(mira_m2_android_host_test
-    m2/m2_android_host_abi_test.cpp
-    support/fake_android_host.cpp
-)
-target_link_libraries(mira_m2_android_host_test PRIVATE
-    Mira::core Mira::android_adapter Mira::simulator_adapter kairo::kairo)
-target_include_directories(mira_m2_android_host_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-target_include_directories(mira_m2_android_host_test SYSTEM PRIVATE
-    "${PROJECT_SOURCE_DIR}/third_party/kairo/include")
-mira_enable_warnings(mira_m2_android_host_test)
-if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-    target_compile_options(mira_m2_android_host_test PRIVATE -Wno-deprecated-declarations)
-endif()
-mira_enable_sanitizers(mira_m2_android_host_test)
-add_test(NAME mira_m2_android_host_test COMMAND mira_m2_android_host_test)
-set_tests_properties(mira_m2_android_host_test PROPERTIES LABELS "contract;m2" TIMEOUT 90)
-
 add_test(
     NAME mira_public_headers_test
     COMMAND "${CMAKE_COMMAND}"

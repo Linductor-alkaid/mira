@@ -2,7 +2,7 @@
 
 > 状态：Active
 > 版本：1.0
-> 更新日期：2026-12-08
+> 更新日期：2026-12-21
 > 适用范围：模块依赖方向、include 卫生、文件规模预算、公共契约交付标准
 > 上位决策：[DEC-043](../decisions/DEC-043-architecture-policy-and-baseline.md)
 
@@ -33,13 +33,13 @@ policy 文件并同步本文的规则目录描述，禁止在 AGENTS.md、技能
 当前模块地图与依赖方向：
 
 ```
-examples ──> core <── workflow          tests ──> 全部模块（验证面）
-             ^  ^                        ^
-             │  └── state_store          │
-             └──── simulator_adapter     │
-.android_adapter ─┘ .net_transport ──────┘
-examples ──> memory_host ──> workflow + state_store + core + kairo
+tests ──> 全部模块（验证面）
+examples ──> memory_host + core + simulator_adapter + net_transport + kairo
+memory_host ──> workflow + state_store + core + kairo
+workflow / state_store / simulator_adapter / perception_mirador / png_adapter / net_transport ──> core
 ```
+
+[DEC-307](../decisions/DEC-307-asset-convergence.md) 撤旧 Android 桥模块及专属测试依赖。Android 仍是交叉构建目标，不是 Core 的平台依赖。
 
 约束要点（由检查器强制）：
 

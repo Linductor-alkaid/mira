@@ -34,7 +34,7 @@ Mira `99fea7e6`；下文 Mirage 路径相对 `b160389f`，Miracle 路径相对 `
 
 1. **没安装，确实有调用。** Mirador 桥（`99fea7e6:CMakeLists.txt:68`）只提供构建树头路径。[VisualSession](../../adapters/mirador/visual_session.cpp#L10)校验同源，重置时先重建计算会话，再通知连续观察失效。Mirage `integration/mirador/CMakeLists.txt:47` 链接它，`src/visual_session_host.cpp:318,428–437,1670`（同目录下）重置、读取来源代次并创建会话。它不是另一套对话会话。
 2. **已安装，不能证明真实设备成功。** [模拟器观察](../../adapters/simulator/simulator_environment.cpp#L259)检查取消，可在采集中注入代次变化；[执行与中断](../../adapters/simulator/simulator_environment.cpp#L631)检查输入和显示器，记录序列并返回模拟回执。它适合验证适配行为，不能代替实机验证焦点、权限和结果。
-3. **旧桥已接线，仍按 P-04 退出。** [Android 观察和输入](../../adapters/android/android_host_adapter.cpp#L658)（658、807）和[分发、取消](../../adapters/android/host_dispatcher.cpp#L429)（429、487）沿用 [Host ABI](../../include/mira/adapters/android/host_abi.h)。Miracle `app/src/main/cpp/CMakeLists.txt:30` 链接旧桥，`host_abi_impl.cpp:515–565` 提供符号，`loop_runtime.cpp:1262,1390` 创建适配器和自己的 AgentLoop。`app/src/main/java/dev/linductor/miracle/host/` 下 `ScreenCaptureProvider.kt:127` 取帧，`InputDispatcher.kt:305,350,389` 发手势、系统动作、读无障碍树。后者说明平台需求，不说明旧桥须保留，也未证明两个仓库当前能互编或已实现完整识别。
+3. **旧桥已接线，仍按 P-04 退出。** Android 观察和输入（`99fea7e6:adapters/android/android_host_adapter.cpp:658,807`）和分发、取消（`99fea7e6:adapters/android/host_dispatcher.cpp:429,487`）沿用 Host ABI（`99fea7e6:include/mira/adapters/android/host_abi.h`）。Miracle `app/src/main/cpp/CMakeLists.txt:30` 链接旧桥，`host_abi_impl.cpp:515–565` 提供符号，`loop_runtime.cpp:1262,1390` 创建适配器和自己的 AgentLoop。`app/src/main/java/dev/linductor/miracle/host/` 下 `ScreenCaptureProvider.kt:127` 取帧，`InputDispatcher.kt:305,350,389` 发手势、系统动作、读无障碍树。后者说明平台需求，不说明旧桥须保留，也未证明两个仓库当前能互编或已实现完整识别。
 
 ### D. 两个独立运行时与一个真实依赖
 
@@ -48,7 +48,7 @@ Mira `99fea7e6`；下文 Mirage 路径相对 `b160389f`，Miracle 路径相对 `
 | --- | --- |
 | 删除安装目录里的循环头 | 服务头仍引用它，正向消费者可能先坏掉；若保留头只删导出别名，源码接入和传递链接仍可绕开服务 |
 | 只保留能在源码树编过的示例 | 私有头可能掩盖安装包缺件；相反，直接拿旧安装测试验收新版，会把刻意撤掉的编排入口当回归 |
-| 撤 Android 目录，不改构建和验证 | [CI](../../.github/workflows/ci.yml#L101)仍点名旧桥与 `mira_stateful_consumer`；[头检查](../../tests/headers/CMakeLists.txt#L39)和[专用测试](../../tests/CMakeLists.txt#L357)仍依赖旧桥。不能因此关闭整条 Android 验证 |
+| 撤 Android 目录，不改构建和验证 | 基准 `99fea7e6` 的 `.github/workflows/ci.yml:101` 点名旧桥与 `mira_stateful_consumer`；`tests/headers/CMakeLists.txt:39` 和 `tests/CMakeLists.txt:357` 仍依赖旧桥。不能因此关闭整条 Android 验证 |
 | 以“旧版不用”为由删除全部恢复与旧身份逻辑 | [工作恢复](../../src/interaction/interaction_recovery.cpp#L69)和[目标续办](../../src/storage/coordinated_goal_recovery.cpp#L207)都依赖 RecoveryPlanner；而[旧身份写入](../../src/workflow/tool_runtime_wiring.cpp#L411)的调用来自发布派生的技能记忆，两者并非同一问题 |
 
 ## 3. 计量与处置决定
@@ -81,7 +81,7 @@ Mira `99fea7e6`；下文 Mirage 路径相对 `b160389f`，Miracle 路径相对 `
 
 1. **先明确允许的宿主调用。** 完整服务 `open + receive`，必要的观察、查询、控制、关闭，以及来源、模型、工具、环境、传输、渠道回执和外部 Kairo 所有者接入。适配器提供事实和最终操作，不获任务、效果或准入裁决权。人工 Workflow 定义仍能提交，不暴露另启运行的方法。对照[入口 §3](conversation-cutover.md)与[能力 §4](capability-convergence.md)。
 2. **再分开公共声明与内部实现。** 将循环、任务派发、恢复、可写存储、流程运行器移出宿主可用的头及其传递引用，公开类型不携带可反向取得这些对象的句柄。源码目标与安装目标共用同一份受支持契约；不用示例私有路径补件。保留分库和静态链接必需的依赖，必要的实现目标不承诺为独立 SDK。不是防止能任意改源码的人访问内部文件。版本规则遵循 [DEC-002](../decisions/DEC-002-public-contract-versioning.md) 和 DEC-301，不靠同主版本匹配假装兼容。
-3. **移走旧验证依赖，不移走行为要求。** 重写安装消费者和两种示例；把仍有价值的输入中断、原操作防重、上下文隔离和关停场景转到新版路径。例如基准版本的 `tests/m27/m27_entity_vocabulary_test.cpp:186,200` 既有九种规则事件断言，也有[观察证据校验](../../tests/m27/m27_entity_vocabulary_test.cpp#L166)，撤前者不应丢掉后者。撤其余示例目标、RuntimeBaseline 和独立时序引擎。同步清理 Android 桥专属导出、测试及 CI 目标，保留平台构建和行为验证。实施前按[治理规则](../project/architecture_governance.md)评审[模块登记](../../tools/architecture-policy.json#L36)、头清单和依赖，更新 API 手册与示例；本次不改策略或刷新基线。
+3. **移走旧验证依赖，不移走行为要求。** 重写安装消费者和两种示例；把仍有价值的输入中断、原操作防重、上下文隔离和关停场景转到新版路径。例如基准版本的 `tests/m27/m27_entity_vocabulary_test.cpp:186,200` 既有九种规则事件断言，也有[观察证据校验](../../tests/m27/m27_entity_vocabulary_test.cpp#L166)，撤前者不应丢掉后者。撤其余示例目标、RuntimeBaseline 和独立时序引擎。同步清理 Android 桥专属导出、测试及 CI 目标，保留平台构建和行为验证。实施前按[治理规则](../project/architecture_governance.md)评审[模块登记](../../tools/architecture-policy.json)、头清单和依赖，更新 API 手册与示例；本次不改策略或刷新基线。
 4. **保留真实资源边界。** 平台持有采集与最终输入，Mira 核验来源、当前授权、资源代次和真实结果；接管后停止相关动作，恢复必先重看。按[运行收敛 §4](runtime-convergence.md)由外部所有者管理 Kairo；有限步骤 `submit_auto` 并消费结果，阻塞采集用可唤醒 worker，周期工作用 timer，低延迟控制用对应实时或低延迟能力。停生产、协作取消、回收在途工作、结清有限任务，再由外部非 worker 关闭。先验证 Mira，再适配 Mirage；Miracle 等 Mirage 成熟后按新入口重建，不移植旧循环。
 
 ## 5. 受限验收方案（未运行）

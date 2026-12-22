@@ -232,7 +232,7 @@ Result<Observation> AgentLoop::observe_once(const AgentLoopSpec &spec,
         request.required.screen = true;
     } else if (mode == ObservationMode::Verification) {
         // Verification evidence must be declared, not implied: fail-closed
-        // hosts (e.g. the Android adapter) reject component-less requests,
+        // hosts reject component-less requests,
         // and a zero-component observe would fail every post-action and
         // done-claim check. The screen is best effort — capture failures
         // degrade through observation quality instead of failing the step.

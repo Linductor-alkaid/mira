@@ -211,7 +211,7 @@ ctest --test-dir build/debug -R '^mira_(executor_integration|stress)_test$' --re
 | [x] G3 | [离线摘要](../../tests/m40/mcp_digest_test.py)正反例、[技能提示](../../tests/m30/m30_skill_hint_source_test.cpp)、记录擦除和作用域测试通过；不承诺旧 CLI 端到端功能 |
 | [x] G4 | 文档、架构、差异检查与 §4 历史复验通过；不代替 05–06 的公开声明及平台矩阵 |
 
-复用 §5 Linux Debug 配置，在仓库根目录运行：
+复用 §5 Linux Debug 配置，在仓库根目录运行（历史命令对应 `f519223`；04 后不再构建旧桥）：
 
 ```bash
 set -eo pipefail
@@ -261,3 +261,69 @@ git diff --check 1eab175 f519223
 ```
 
 仅验收 03，不代表公开 SDK 已封闭。未运行全量、实机、真实模型、跨平台或性能验证。Mira Maintainers 下一项按 04 先移交 Android 必要验证再撤旧桥；05 收窄声明后按 06 另验干净构建、安装和 Android 双架构链接，服务运行另按 B03、B07 隔离验证。
+
+## 9. M44-04 冻结：撤旧 Android 桥，保留平台构建
+
+状态：In Progress。基准 `18312d5`。按[资产 §1C、§4–5](../design/asset-convergence.md)及 [DEC-307](../decisions/DEC-307-asset-convergence.md)移交通用行为验证，再删 `adapters/android/`、`include/mira/adapters/android/`、专测与假宿主。旧 Miracle 失去链接能力，其他仓外调用未知。不改平台应用、模拟器、Mirador、通用工具链或部署数据。
+
+**契约**（[DEC-002](../decisions/DEC-002-public-contract-versioning.md)）：撤 `Mira::android_adapter`、`AndroidHostAdapter`、dispatcher 和 Host ABI v1（含 `mira.host.tree.v1`、回调、错误码和租约）；旧代码在配置、编译或链接时失败，不保留运行时错误桩、别名、迁移或回退。不改 `IEnvironment`、`InputEvent`、通用错误和事件格式，不发布 SDK；包版本及消费面归 05。
+
+| 决策点 | 选择 | 被否备选 | 依据 |
+| --- | --- | --- | --- |
+| 状态所有者 | 随桥移除回调表、帧和树租约、桥内制品缓存 | 不移入 Core 或模拟器 | 资产 §1C |
+| 命令路径 | 继续由通用动作派发检查资格，平台最终输入留给未来宿主 | 不提供兼容分发器 | 资产 §5 |
+| 派生视图 | 移除桥统计，保留观察质量、代次与动作日志 | 不伪造旧宿主统计 | 资产 §4 |
+| 时序/幂等 | 验证取消、重复中断、派发前撤权、不确定回执不自动重发 | 不将中断等同永久撤权 | 资产 §5 |
+| Executor 路由 | 删除桥的等待、关停和回调路径；沿用 Kairo 观察管线测试 | 不新增任务或替代 worker | DEC-307 |
+| 依赖登记 | 撤策略中的旧模块与 tests 到它的边，同步治理图 | 不改基线、预算或引入新依赖 | [治理 §2–4](../project/architecture_governance.md) |
+
+| 门禁 | 最小阅读集与验收条件 |
+| --- | --- |
+| [ ] G1 | 删前及删后运行[通用环境](../../tests/contract/environment_contract_test.cpp)、[模拟器](../../tests/m2/m2_simulator_scenario_test.cpp)、[管线](../../tests/m2/m2_observation_pipeline_test.cpp)、[动作派发](../../tests/m3/m3_action_dispatch_test.cpp)：覆盖取消、中断、结构失权、单独撤销派发资格、无效输入零派发、时长保留和不确定回执 |
+| [ ] G2 | [构建](../../CMakeLists.txt)、[头检查](../../tests/headers/CMakeLists.txt)、安装消费通过，目标、CTest、头及导出无旧桥 |
+| [ ] G3 | [CI](../../.github/workflows/ci.yml)保留两架构，按[交叉消费脚本](../../tests/cmake/RunAndroidConsumerLink.cmake)从空安装前缀链接当前消费者，无旧桥；不代表设备运行或 06 新版消费验证 |
+| [ ] G4 | 同步 API、平台矩阵及历史引用，复验 M41–43、文档、架构、平台边界和差异 |
+
+在仓库根目录运行；先在 §7 配置上执行 G1 通用部分，删桥后重配并复跑全段。交叉脚本重建各 preset 专用的 `-install` 和 `-consumer` 目录。
+
+```bash
+set -eo pipefail
+b=build/debug
+cmake -S . -B "$b" -DCMAKE_BUILD_TYPE=Debug -DMIRA_BUILD_TESTS=ON -DMIRA_WARNINGS_AS_ERRORS=ON \
+  -DMIRA_WITH_PNG=OFF -DMIRA_WITH_OPENSSL=ON -DMIRA_WITH_MBEDTLS=ON
+cases=(contract runtime_lifecycle m1_core m1_action_journal m2_{observation,simulator,pipeline} m3_action_dispatch)
+targets=(); for t in "${cases[@]}"; do targets+=("mira_${t}_test"); done
+cmake --build "$b" -j 6 --target "${targets[@]}" mira_workflow mira_memory_host mira_simulator_adapter \
+  mira_state_store mira_net_transport mira_mbedtls_transport mira_openssl_transport
+cases+=(public_headers installed_consumer)
+pattern=$(IFS='|'; echo "${cases[*]}")
+ctest --test-dir "$b" -R "^mira_($pattern)_test$" --no-tests=error --output-on-failure
+cmake --build "$b" --target help > "$b/m44-04-targets.txt"
+ctest --test-dir "$b" -N >> "$b/m44-04-targets.txt"
+if grep -E 'mira_(m2_android_host_test|android_adapter)' "$b/m44-04-targets.txt"; then exit 1; fi
+test ! -e include/mira/adapters/android
+test ! -e adapters/android
+export ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-$HOME/Android/Sdk/ndk/26.3.11579264}
+for arch in arm64 x86_64; do
+  p=android-$arch-release
+  cmake --preset "$p"
+  cmake --build --preset "$p" -j 6 --target mira_core mira_workflow mira_memory_host mira_simulator_adapter \
+    mira_net_transport mira_mbedtls_transport mira_state_store
+  cmake -DSOURCE_DIR="$PWD" -DPROJECT_BUILD_DIR="$PWD/build/$p" \
+    -DTOOLCHAIN_FILE="$PWD/cmake/toolchains/android-$arch.cmake" -P tests/cmake/RunAndroidConsumerLink.cmake
+done
+for prefix in "$b/consumer-check/prefix" build/android-{arm64,x86_64}-release-install; do
+  test -f "$prefix/include/mira/environment.hpp"
+  test ! -e "$prefix/include/mira/adapters/android"
+  test -z "$(find "$prefix" -name '*mira_android_adapter*')"
+  grep -rFq 'Mira::simulator_adapter' "$prefix/lib/cmake/Mira"
+  if grep -rE 'android_adapter|mira_android_' "$prefix/lib/cmake/Mira"; then exit 1; fi
+done
+for f in docs/plans/m{41-product-baseline,42-target-architecture,43-convergence-plan}.md; do
+  sed -n '/^```bash$/,/^```$/p' "$f" | sed '1d;$d' | bash -e
+done
+python3 tools/check_docs.py .
+python3 tools/check_architecture.py .
+python3 tools/check_platform_boundary.py .
+git diff --check
+```

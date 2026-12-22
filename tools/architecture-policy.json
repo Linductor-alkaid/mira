@@ -33,11 +33,6 @@
       "requires": ["core"]
     },
     {
-      "id": "android_adapter",
-      "roots": ["adapters/android", "include/mira/adapters/android"],
-      "requires": ["core", "kairo"]
-    },
-    {
       "id": "png_adapter",
       "roots": ["adapters/image", "include/mira/adapters/image"],
       "requires": ["core", "libpng"]
@@ -66,7 +61,6 @@
         "openssl",
         "perception_mirador",
         "simulator_adapter",
-        "android_adapter",
         "net_transport",
         "png_adapter",
         "libpng",

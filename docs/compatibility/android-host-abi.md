@@ -1,8 +1,8 @@
 # Android Host ABI v1 兼容性记录
 
-> 状态：Active
+> 状态：Superseded（2026-12-21，[DEC-307](../decisions/DEC-307-asset-convergence.md) 撤旧桥。下文只记录历史契约与证据，不能用于当前版本。）
 > 版本：1.2
-> 更新日期：2026-09-06
+> 更新日期：2026-12-21
 > 适用范围：`include/mira/adapters/android/host_abi.h`、Native Android Adapter 与 Android Host 之间的版本化 C ABI
 > 上位设计：[Observation、坐标与 Android Host ABI 设计](../design/observation_coordinate_android_host.md)、
 > [DEC-005](../decisions/DEC-005-observation-coordinate-host-boundary.md)、

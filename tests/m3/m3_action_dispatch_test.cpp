@@ -225,7 +225,7 @@ int pre_dispatch_failures_never_input() {
 }
 
 int withdrawal_during_start_revalidates() {
-    for (int scenario = 0; scenario < 4; ++scenario) {
+    for (int scenario = 0; scenario < 5; ++scenario) {
         Fixture fixture;
         fixture.store->after = [&](const AppendRequest &request) {
             if (request.payload.type != "ActionDispatchStarted") {
@@ -239,8 +239,11 @@ int withdrawal_during_start_revalidates() {
                 ++fixture.epoch;
             } else if (scenario == 2) {
                 fixture.context.deadline = Timestamp::now().monotonic;
-            } else {
+            } else if (scenario == 3) {
                 fixture.throw_validate = true;
+            } else {
+                // Withdrawal alone must stop input, even without cancellation or epoch change.
+                fixture.admitted = false;
             }
         };
         auto dispatcher = fixture.dispatcher();

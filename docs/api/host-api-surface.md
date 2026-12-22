@@ -2,13 +2,13 @@
 
 > 状态：Active
 > 更新日期：2026-12-21
-> 工作项：M37-08、M37-12、M40-04i、MNT-202612-CONS-05、M44-03
+> 工作项：M37-08、M37-12、M40-04i、MNT-202612-CONS-05、M44-04
 > 决策：[DEC-284](../decisions/DEC-284-managed-conversation-owns-commitment-dispatch.md)、[DEC-290](../decisions/DEC-290-unified-agent-host.md)、[DEC-307](../decisions/DEC-307-asset-convergence.md)
 
 ## 安装面与常用入口
 
-M44-03 开发树有 129 个 `include/mira` 下的 `.hpp` 文件。顶层 116 个、适配器 11 个、`detail` 2 个。
-[CMake 安装规则](../../CMakeLists.txt) 复制整棵 `include/`。Linux Debug 构建导出 10 个 `Mira::`
+M44-04 开发树有 127 个 `include/mira` 下的 `.hpp` 文件。顶层 116 个、适配器 9 个、`detail` 2 个。
+[CMake 安装规则](../../CMakeLists.txt) 复制整棵 `include/`。Linux Debug 构建导出 9 个 `Mira::`
 目标，包括 SQLite 链接依赖。PNG 和 TLS 选项会改变导出列表。头文件数用于度量安装面，
 常驻对话路径的调用数和安装面分别记录。
 
@@ -28,7 +28,7 @@ Mira 装配 Runtime、Coordinator、Gateway 和持久层。到期工作独立于
 | `InteractionCoordinator`、`ConversationLoop`、`MemoryAgentService` | [交互恢复测试](../../tests/m29/m29_restart_replay_test.cpp)验证内部重启行为。 | 服务装配历史、社交、承诺和记忆写回，终端没有独立文件技能与遗忘命令。 |
 | `DurableMemoryRecoveryHost`、状态库与 Workflow | [持久恢复](../../src/host/durable_memory_recovery_host.cpp)与[流程执行测试](../../tests/m9/m9_execution_test.cpp)。 | 普通会话通过 `open` 装配，不提供独立 IR 示例。 |
 | `MiraRuntime`、kairo | [生命周期测试](../../tests/contract/runtime_lifecycle_test.cpp)验证命令拒绝、等待和关闭。 | kairo 由外部 owner 管理，常驻入口收到已初始化的实例。低层声明不代表新版宿主契约。 |
-| `IEnvironment`、模型 Provider、适配器与工具注册 | [终端](../../examples/memory_chat.cpp) 为模型配置 Socket、TLS 与 Provider。[Android 适配器](../../include/mira/adapters/android/android_host_adapter.hpp) 接入设备观察与输入。 | 设备能力、凭据、渠道和部署策略属于外部输入。各部署相同的超时传播、能力校验、路由与任务状态收敛到 Mira。 |
+| `IEnvironment`、模型 Provider、适配器与工具注册 | [终端](../../examples/memory_chat.cpp) 为模型配置 Socket、TLS 与 Provider。[模拟器](../../include/mira/adapters/simulator/simulator_environment.hpp) 提供离线观察与输入。旧 Android 桥已撤，NDK 链接不代表设备接入。 | 设备能力、凭据、渠道和部署策略属于外部输入。各部署相同的超时传播、能力校验、路由与任务状态收敛到 Mira。 |
 
 ## M37-08 后续顺序
 

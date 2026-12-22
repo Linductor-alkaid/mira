@@ -35,8 +35,6 @@ foreach(HEADER IN ITEMS
         mira/replay.hpp
         mira/runtime.hpp
         mira/adapters/simulator/simulator_environment.hpp
-        mira/adapters/android/host_dispatcher.hpp
-        mira/adapters/android/android_host_adapter.hpp
         mira/adapters/net/mbedtls_tls.hpp
         mira/adapters/net/openssl_tls.hpp
         mira/adapters/net/socket_transport.hpp

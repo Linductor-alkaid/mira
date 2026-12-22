@@ -59,18 +59,30 @@ int check_capabilities_and_execute() {
     mira::InputSequence sequence;
     sequence.events.push_back(mira::InputEvent{"tap", "0.5,0.5"});
     sequence.events.push_back(mira::InputEvent{"type", "redacted fixture"});
+    sequence.events.push_back(mira::InputEvent{"long_press", "0.5,0.5", 3000});
+    sequence.events.push_back(mira::InputEvent{"swipe", "0.1,0.2,0.3,0.4", 1500});
+    sequence.events.push_back(mira::InputEvent{"long_press", "0.2,0.2"});
     const auto receipt = environment.execute(sequence, request_context());
     MIRA_CHECK(receipt.has_value());
     MIRA_CHECK(receipt.value().status == mira::ExecutionStatus::Completed);
     MIRA_CHECK(!receipt.value().safe_message.empty());
-    MIRA_CHECK(environment.executed_inputs().size() == 1);
+    MIRA_CHECK(!receipt.value().side_effect_may_have_occurred);
+    const auto history = environment.executed_inputs();
+    MIRA_CHECK(history.size() == 1);
+    const auto &events = history.front().events;
+    MIRA_CHECK(events.size() == 5);
+    MIRA_CHECK(events[2].duration_ms == 3000);
+    MIRA_CHECK(events[3].duration_ms == 1500);
+    MIRA_CHECK(events[4].duration_ms == 0);
 
-    // Malformed canonical coordinates are rejected, never guessed.
+    // Reject the whole batch, including the valid prefix, before dispatch.
     mira::InputSequence malformed;
+    malformed.events.push_back(mira::InputEvent{"home", ""});
     malformed.events.push_back(mira::InputEvent{"tap", "2.5"});
     const auto refused = environment.execute(malformed, request_context());
     MIRA_CHECK(!refused.has_value());
     MIRA_CHECK(refused.error().code == ErrorCode::InvalidArgument);
+    MIRA_CHECK(environment.executed_inputs().size() == 1);
     return 0;
 }
 
@@ -90,6 +102,13 @@ int check_interrupt_and_cancellation() {
     const auto observed = environment.observe(request, context);
     MIRA_CHECK(!observed.has_value());
     MIRA_CHECK(observed.error().code == ErrorCode::Cancelled);
+    MIRA_CHECK(environment.observation_count() == 0);
+    mira::InputSequence input;
+    input.events.push_back(mira::InputEvent{"home", ""});
+    const auto refused = environment.execute(input, context);
+    MIRA_CHECK(!refused && refused.error().code == ErrorCode::Cancelled);
+    MIRA_CHECK(environment.executed_inputs().empty());
+    MIRA_CHECK(environment.interrupted());
     return 0;
 }
 
