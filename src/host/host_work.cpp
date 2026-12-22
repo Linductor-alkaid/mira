@@ -2,6 +2,7 @@
 #include <mira/conversation_loop.hpp>
 
 #include <algorithm>
+#include <charconv>
 
 namespace mira::host {
 namespace {
@@ -112,12 +113,113 @@ class Attempt final : public IModelProvider {
     std::shared_ptr<IModelProvider> provider_;
 };
 
+// Rebuild only the original reservation. Do not estimate against today's model
+// or create another budget entry for an attempt that already exists.
+struct PendingAttempt {
+    BudgetReservation reservation;
+    Hash source;
+};
+std::optional<PendingAttempt> pending_attempt(const std::string &record) {
+    auto parsed = parse_json(record);
+    if (!parsed)
+        return {};
+    auto field = [&](const char *key) -> std::string_view {
+        const auto *value = parsed.value().find(key);
+        return value && value->as_string() ? std::string_view(*value->as_string())
+                                           : std::string_view{};
+    };
+    auto count = [&](const char *key, std::uint64_t &out) {
+        const auto text = field(key);
+        if (text.empty())
+            return false;
+        const auto end = text.data() + text.size();
+        const auto result = std::from_chars(text.data(), end, out);
+        return result.ec == std::errc{} && result.ptr == end;
+    };
+    BudgetReservation reservation;
+    const auto request = ModelRequestId::parse(field("request"));
+    const auto source = digest_from_hex(field("profile_digest"));
+    if (!request || request->is_nil() || !source ||
+        !count("reserved_input", reservation.input_tokens) ||
+        !count("reserved_output", reservation.output_tokens))
+        return {};
+    reservation.request_id = *request;
+    reservation.requests = 1;
+    if (usage_record(reservation, *source, "pending") != record)
+        return {};
+    return PendingAttempt{reservation, *source};
+}
+
+Result<void> reconcile(const ServiceConfig &config, SqliteIntake &store, const IntakeWork &item,
+                       const HostRoute &route, kairo::StopToken stop) {
+    const auto pending = pending_attempt(item.usage);
+    if (!pending)
+        return failure(ErrorCode::DataLoss, "invalid pending model attempt");
+    if (!permitted(config, route, HostAccess::ReconcileModel) || stop.stop_requested())
+        return {};
+    const auto request = pending->reservation.request_id;
+    ModelAttemptReceipt receipt;
+    try {
+        auto supplied = config.create_model();
+        if (!supplied || !supplied.value())
+            return {};
+        auto &provider = *supplied.value();
+        const auto &profile = provider.profile();
+        if (profile.profile_digest() != pending->source)
+            return {};
+        const auto timeout =
+            std::min(ConversationLoopConfig{}.model_call_deadline, profile.deadlines.total);
+        OperationContext context{SessionId::generate(),
+                                 TaskId{item.work},
+                                 StepId::generate(),
+                                 item.operation,
+                                 1,
+                                 Timestamp::now(),
+                                 std::chrono::steady_clock::now() + timeout,
+                                 [stop] { return stop.stop_requested(); }};
+        if (!permitted(config, route, HostAccess::ReconcileModel) ||
+            context.cancelled_or_expired(Timestamp::now()))
+            return {};
+        receipt = provider.lookup_attempt(request, context);
+        if (context.cancelled_or_expired(Timestamp::now()) ||
+            provider.profile().profile_digest() != pending->source)
+            return {};
+    } catch (...) {
+        // A failed lookup leaves the original operation visible as Recovering.
+        return {};
+    }
+    if (receipt.request_id != request || receipt.operation_id != item.operation ||
+        receipt.profile_digest != pending->source)
+        return {};
+    const auto &usage = receipt.usage;
+    const bool unsent = receipt.state == ModelAttemptState::Unsent;
+    if (unsent) {
+        if (receipt.resolved_model || usage.quality != UsageQuality::Missing ||
+            usage.input_tokens || usage.output_tokens || usage.cached_input_tokens ||
+            usage.reasoning_tokens)
+            return {};
+    } else if (receipt.state != ModelAttemptState::Responded ||
+               usage.quality > UsageQuality::Missing ||
+               (usage.input_tokens && usage.cached_input_tokens > usage.input_tokens) ||
+               (usage.output_tokens && usage.reasoning_tokens > usage.output_tokens)) {
+        return {};
+    }
+    // The original turn is gone. Terminal evidence resolves only the handoff;
+    // it cannot revive the answer, grant another attempt or settle a price.
+    return store.transition(item, TaskState::Failed, item.operation, {},
+                            usage_record(pending->reservation, pending->source,
+                                         unsent ? "unsent" : "responded", usage,
+                                         receipt.resolved_model));
+}
+
 Result<void> process(const ServiceConfig &config, SqliteIntake &store, const IntakeWork &item,
                      kairo::StopToken stop) {
     auto input = unpack(item);
     if (!input)
         return input.error();
     const auto &route = input.value().route;
+    if (item.state == TaskState::Recovering || item.state == TaskState::Reasoning)
+        return reconcile(config, store, item, route, stop);
     std::optional<ModelGateway> gateway;
     std::shared_ptr<Attempt> attempt;
     std::string draft;

@@ -46,6 +46,20 @@ class Model final : public IModelProvider {
         response.profile_id = request.profile_id;
         return response;
     }
+    ModelAttemptReceipt lookup_attempt(ModelRequestId id, const OperationContext &ctx) override {
+        ++lookups;
+        if (!ctx.deadline || ctx.operation.is_nil() || id.is_nil())
+            invalid = true;
+        return lookup ? lookup(id, ctx) : IModelProvider::lookup_attempt(id, ctx);
+    }
+    ModelAttemptReceipt proof(ModelRequestId id, const OperationContext &ctx) const {
+        return {ModelAttemptState::Unsent, ctx.operation, id, profile_.profile_digest(), {}, {}};
+    }
+    void fixed_profile() {
+        profile_.id = *ModelProfileId::parse("22222222222222222222222222222222");
+    }
+    std::function<ModelAttemptReceipt(ModelRequestId, const OperationContext &)> lookup;
+    std::atomic<int> lookups{0};
     const TransportTrace &last_trace() const override { return trace; }
     TransportTrace trace;
     Evidence evidence = Evidence::Normal;
@@ -246,6 +260,150 @@ int dispatch_evidence(kairo::Executor &executor) {
     }
     return 0;
 }
+int reconcile_attempts(kairo::Executor &executor) {
+    Fixture f;
+    f.model->evidence = Evidence::Empty;
+    auto initial = ManagedConversation::open(f.config(executor));
+    MIRA_CHECK(initial);
+    std::vector<Id128> ids;
+    for (int i = 0; i < 9; ++i) {
+        InboundMessage input{{route, std::to_string(i + 1)}, "first original", {}};
+        auto id = initial.value()->receive(input, wait()).acceptance;
+        MIRA_CHECK(id && until(*initial.value(), *id, TaskState::Recovering));
+        ids.push_back(*id);
+    }
+    auto original = initial.value()->close(wait()).value().pending_effects;
+    MIRA_CHECK(original.size() == ids.size() && !f.model->lookups && f.model->calls == 9);
+    // Two positive receipts surround unrelated, mismatched and contradictory
+    // evidence. Removing the last pending operation for each would lose a debt.
+    std::size_t seen = 0;
+    f.model->lookup = [&](ModelRequestId id, const OperationContext &ctx) {
+        const auto index = seen++;
+        if (ctx.operation != original.at(index))
+            f.model->invalid = true;
+        auto reply = f.model->proof(id, ctx);
+        switch (index) {
+        case 0:
+            break;
+        case 1:
+            reply.request_id = ModelRequestId::generate();
+            break;
+        case 2:
+            reply.operation_id = original.front();
+            break;
+        case 3:
+            reply.profile_digest = {};
+            break;
+        case 4:
+            reply.usage.input_tokens = 0;
+            break;
+        case 5:
+            throw std::runtime_error("lookup failed");
+        case 6:
+            reply.state = ModelAttemptState::Unknown;
+            break;
+        case 7:
+            reply.state = ModelAttemptState::Responded;
+            reply.usage.output_tokens = 2;
+            reply.usage.reasoning_tokens = 3;
+            break;
+        case 8:
+            reply.state = ModelAttemptState::Responded;
+            break;
+        }
+        return reply;
+    };
+    auto config = f.config(executor);
+    config.channel.authorized = [](const HostRoute &, HostAccess access) {
+        return access == HostAccess::ReconcileModel || access == HostAccess::Inspect ||
+               access == HostAccess::Receive;
+    };
+    auto reopened = ManagedConversation::open(std::move(config));
+    MIRA_CHECK(reopened && until(*reopened.value(), ids.back(), TaskState::Failed));
+    MIRA_CHECK(until(*reopened.value(), ids.front(), TaskState::Failed));
+    MIRA_CHECK(reopened.value()->receive(first, wait()).acceptance == ids.front());
+    original.pop_back();
+    original.erase(original.begin());
+    MIRA_CHECK(reopened.value()->close(wait()).value().pending_effects == original);
+    MIRA_CHECK(f.model->lookups == 9 && !f.model->invalid && f.model->calls == 9);
+    f.model->lookup = [&](ModelRequestId id, const OperationContext &ctx) {
+        return f.model->proof(id, ctx);
+    };
+    auto final = ManagedConversation::open(f.config(executor));
+    MIRA_CHECK(final && until(*final.value(), ids[7], TaskState::Failed));
+    MIRA_CHECK(final.value()->close(wait()).value().pending_effects.empty());
+    MIRA_CHECK(f.model->lookups == 16 && f.model->calls == 9 && !f.effects);
+    return 0;
+}
+
+int lookup_guard(kairo::Executor &executor) {
+    enum class Guard { Denied, Revoked, SourceChanged, Expired };
+    for (auto mode : {Guard::Denied, Guard::Revoked, Guard::SourceChanged, Guard::Expired}) {
+        Fixture f;
+        f.model->evidence = Evidence::Empty;
+        if (mode == Guard::Expired)
+            f.model->set_timeout(100ms);
+        auto initial = ManagedConversation::open(f.config(executor));
+        MIRA_CHECK(initial);
+        auto id = initial.value()->receive(first, wait()).acceptance;
+        MIRA_CHECK(id && until(*initial.value(), *id, TaskState::Recovering));
+        auto original = initial.value()->close(wait()).value().pending_effects;
+        auto config = f.config(executor);
+        int checks = 0;
+        config.channel.authorized = [&](const HostRoute &, HostAccess access) {
+            if (access != HostAccess::ReconcileModel)
+                return access != HostAccess::Infer;
+            ++checks;
+            return mode != Guard::Denied && (mode != Guard::Revoked || checks == 1);
+        };
+        if (mode == Guard::SourceChanged)
+            f.model->set_timeout(2s); // same profile id, different snapshot
+        std::promise<void> timeout;
+        f.model->lookup = [&](ModelRequestId request, const OperationContext &ctx) {
+            timeout.get_future().wait_until(*ctx.deadline);
+            return f.model->proof(request, ctx);
+        };
+        auto reopened = ManagedConversation::open(std::move(config));
+        MIRA_CHECK(reopened);
+        auto next = reopened.value()->receive(second, wait()).acceptance;
+        MIRA_CHECK(next && until(*reopened.value(), *next, TaskState::Paused));
+        MIRA_CHECK(until(*reopened.value(), *id, TaskState::Recovering));
+        MIRA_CHECK(reopened.value()->close(wait()).value().pending_effects == original);
+        MIRA_CHECK(checks == (mode == Guard::Denied || mode == Guard::SourceChanged ? 1 : 2));
+        MIRA_CHECK(f.factories == (mode == Guard::Denied ? 1 : 2) &&
+                   f.model->lookups == (mode == Guard::Expired ? 1 : 0));
+        MIRA_CHECK(!f.effects && f.model->calls == 1);
+    }
+    return 0;
+}
+
+int lookup_close(kairo::Executor &executor) {
+    Fixture f;
+    f.model->evidence = Evidence::Empty;
+    auto initial = ManagedConversation::open(f.config(executor));
+    MIRA_CHECK(initial);
+    auto id = initial.value()->receive(first, wait()).acceptance;
+    MIRA_CHECK(id && until(*initial.value(), *id, TaskState::Recovering));
+    auto original = initial.value()->close(wait()).value().pending_effects;
+    std::promise<void> entered, release;
+    f.model->lookup = [&](ModelRequestId request, const OperationContext &ctx) {
+        entered.set_value();
+        if (release.get_future().wait_for(5s) != std::future_status::ready || !ctx.cancelled())
+            f.model->invalid = true;
+        return f.model->proof(request, ctx);
+    };
+    auto reopened = ManagedConversation::open(f.config(executor));
+    MIRA_CHECK(reopened && entered.get_future().wait_for(2s) == std::future_status::ready);
+    MIRA_CHECK(reopened.value()->receive(second, wait()).acceptance);
+    MIRA_CHECK(reopened.value()->receive(first, wait()).acceptance == id);
+    MIRA_CHECK(until(*reopened.value(), *id, TaskState::Recovering));
+    MIRA_CHECK(reopened.value()->close({Clock::now() + 10ms, {}}).value().state ==
+               CloseState::Draining);
+    release.set_value();
+    MIRA_CHECK(reopened.value()->close(wait()).value().pending_effects == original);
+    MIRA_CHECK(!f.model->invalid && f.model->calls == 1 && f.model->lookups == 1 && !f.effects);
+    return 0;
+}
 int incomplete(kairo::Executor &executor) {
     Fixture f;
     f.model->run = [](const ModelRequest &, const OperationContext &) {
@@ -312,12 +470,29 @@ int cancellation(kairo::Executor &executor) {
     return 0;
 }
 // The child exits inside the actual provider, before the response can be recorded.
-int crash_probe(kairo::Executor &executor, const char *directory, bool crash) {
+int crash_probe(kairo::Executor &executor, const char *directory, std::string_view mode) {
+    const bool crash = mode == "crash";
+    const bool settle = mode == "settle";
+    const bool settled = mode == "settled";
     Fixture f;
     auto config = f.config(executor);
     std::filesystem::remove(f.root); // _Exit bypasses fixture cleanup.
     config.data_directory = directory;
     config.agent_id = *Id128::parse("11111111111111111111111111111111");
+    f.model->fixed_profile();
+    if (settle) {
+        f.model->lookup = [&](ModelRequestId id, const OperationContext &ctx) {
+            std::cerr << id.to_string() << std::endl;
+            std::cout << ctx.operation.to_string() << std::endl;
+            auto proof = f.model->proof(id, ctx);
+            proof.state = ModelAttemptState::Responded;
+            proof.usage.input_tokens = 3;
+            proof.usage.output_tokens = 7;
+            proof.usage.quality = UsageQuality::ProviderReported;
+            proof.resolved_model = "fixture-private-model";
+            return proof;
+        };
+    }
     if (crash) {
         f.model->run = [](const ModelRequest &request,
                           const OperationContext &ctx) -> ModelResponse {
@@ -331,6 +506,12 @@ int crash_probe(kairo::Executor &executor, const char *directory, bool crash) {
     auto &api = *service.value();
     auto receipt = api.receive(first, wait());
     MIRA_CHECK(receipt.acceptance);
+    if (settle || settled) {
+        MIRA_CHECK(until(api, *receipt.acceptance, TaskState::Failed));
+        MIRA_CHECK(api.close(wait()).value().state == CloseState::Closed);
+        MIRA_CHECK(f.model->lookups == (settle ? 1 : 0) && !f.model->calls && !f.effects);
+        return 0;
+    }
     MIRA_CHECK(until(api, *receipt.acceptance, TaskState::Recovering));
     MIRA_CHECK(!crash);
     const auto next = api.receive(second, wait());
@@ -349,13 +530,16 @@ int main(int argc, char **argv) {
     config.min_threads = config.max_threads = 1;
     MIRA_CHECK(executor.initialize(config));
     if (argc == 3) {
-        const int result = crash_probe(executor, argv[2], std::string_view(argv[1]) == "crash");
+        const int result = crash_probe(executor, argv[2], argv[1]);
         MIRA_CHECK(executor.shutdown(true) == kairo::ShutdownResult::Completed);
         return result;
     }
     MIRA_CHECK(busy(executor) == 0);
     MIRA_CHECK(restart(executor) == 0);
     MIRA_CHECK(dispatch_evidence(executor) == 0);
+    MIRA_CHECK(reconcile_attempts(executor) == 0);
+    MIRA_CHECK(lookup_guard(executor) == 0);
+    MIRA_CHECK(lookup_close(executor) == 0);
     MIRA_CHECK(incomplete(executor) == 0);
     MIRA_CHECK(deadline(executor) == 0);
     MIRA_CHECK(cancellation(executor) == 0);

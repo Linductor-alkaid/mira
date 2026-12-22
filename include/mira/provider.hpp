@@ -16,6 +16,18 @@ struct ProviderInferOptions final {
     ModelThinkingPreviewSink thinking_preview_sink{};
 };
 
+// Evidence for a prior attempt, never a new answer or permission to retry.
+// Unsent requires positive proof that the attempt ended before transmission.
+enum class ModelAttemptState { Unknown, Unsent, Responded };
+struct ModelAttemptReceipt final {
+    ModelAttemptState state = ModelAttemptState::Unknown;
+    OperationId operation_id;
+    ModelRequestId request_id;
+    Hash profile_digest{};
+    ModelUsage usage;
+    std::optional<std::string> resolved_model;
+};
+
 // One configured provider endpoint. Implementations own no lifecycle beyond
 // the injected transport; they never advance task state.
 class IModelProvider {
@@ -25,6 +37,12 @@ class IModelProvider {
     [[nodiscard]] virtual Result<ModelResponse> infer(const ModelRequest &request,
                                                       const OperationContext &context,
                                                       const ProviderInferOptions &options) = 0;
+    // Read-only lookup of context.operation and the actual request. Never infer,
+    // upload, or enqueue. Honor cancellation and deadline. No record is Unknown.
+    [[nodiscard]] virtual ModelAttemptReceipt lookup_attempt(ModelRequestId,
+                                                             const OperationContext &) {
+        return {};
+    }
     // Only a matching request_id and confirmed_unwritten with no write/response
     // evidence can prove a failed call was not sent. The default is unknown.
     [[nodiscard]] virtual const TransportTrace &last_trace() const;

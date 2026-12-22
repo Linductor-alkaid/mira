@@ -19,6 +19,8 @@ struct IntakeWork final {
     Id128 work;
     std::string original;
     TaskState state = TaskState::Idle;
+    OperationId operation{};
+    std::string usage;
 };
 
 // One serial owner of durable intake. A missing original means lookup only.
@@ -33,6 +35,8 @@ class SqliteIntake final {
                                               std::optional<std::string> original);
     Result<std::future<Result<IntakeWork>>> progress(Id128 acceptance);
     Result<std::optional<IntakeWork>> next(std::int64_t after);
+    // The scan includes unfinished operations for lookup only. A matching
+    // recovered operation can move to Failed (accounting, no live answer).
     // Idle/Paused -> Reasoning before provider handoff. Only the matching operation
     // can settle. Paused means proven not dispatched; Recovering is never retried.
     Result<void> transition(const IntakeWork &, TaskState, OperationId = {}, std::string draft = {},

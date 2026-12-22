@@ -257,6 +257,7 @@ Core 协议适配器，实现记忆向量腿的 `IEmbeddingProvider`（DEC-111�
 - `IModelProvider`：`profile()` + `infer(request, context, options)`；实现不拥有超出
   注入 transport 的生命周期，也从不推进任务状态。`ProviderInferOptions` 控制流式与
   原始响应捕获（写入受保护 Artifact 并挂引用）。
+- `lookup_attempt(request_id, context)` 只核对曾交接的模型请求，默认未知。参见[模型尝试查证](#模型尝试查证)。
 - `OpenAiCompatibleProvider`：三个固定方言（Responses / Chat Completions / Messages）的具体实现；
   一个实例服务一个 profile，方言回退从不发生在单次操作内。
 - `IHttpTransport` + `HttpRequest`/`TransportLimits`/`TransportTrace`/`TlsOptions`：
@@ -1093,3 +1094,18 @@ auto source = connection.source(executor, admission);
 ```
 
 每代一个 kairo I/O worker，每次只接受一个交换，建议清单声明 `max_concurrent=1`。逐行读取 JSON，单帧受 `JsonLimits` 文档预算约束。初始化和每次调用默认分别有 30 秒总预算，调用方可设置更短期限。断线、清单变化、在途取消或超时会停用整个连接。由外部 owner 调用 `revoke()`，排空视图和目录，再 `close(context)`，最后关闭 Executor。关闭会回收进程，即使调用上下文已取消。重连需创建新会话并重新验签。避免循环重连，已停止 worker 的注册信息保留到 Executor 关闭。
+
+## 模型尝试查证
+
+[M46-04](../plans/m46-conversation-capability.md) 的只读路径使用 [IModelProvider](../../include/mira/provider.hpp) 的 `lookup_attempt`，不是另一种 `infer`。仅当受信适配器能从原操作、实际请求和来源快照定位可靠的终局证据时才覆写。以下 `read_receipt` 代表适配器已有的只读凭据来源，**不是** Mira 内置函数或供应商通用协议。
+
+```cpp
+mira::ModelAttemptReceipt lookup_attempt(mira::ModelRequestId request,
+                                        const mira::OperationContext &ctx) override {
+    if (ctx.cancelled_or_expired(mira::Timestamp::now())) return {};
+    auto receipt = read_receipt(ctx.operation, request, ctx);
+    return receipt.value_or(mira::ModelAttemptReceipt{});
+}
+```
+
+查询须服从协作取消和期限，不得上传、发起新推理、重试原调用或凭查询参数伪造回执。回执中的 `operation_id`、`request_id` 和 `profile_digest` 应来自原尝试。`Unsent` 要求肯定未发且不可能稍后发出，不得附带用量或实际模型。`Responded` 代表有终局响应，可附 `usage` 和 `resolved_model`，不是答复或费用承诺。仅知排队、已发送、查无记录或无法证明均返回 `Unknown`。默认实现及 `make_chat_provider` 不做网络查询。新增虚方法后需重编所有适配器。见[受理与授权](managed-conversation.md)及[受控 Provider 示例](../../tests/m46/m46_public_work_test.cpp)。

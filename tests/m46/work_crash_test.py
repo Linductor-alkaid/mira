@@ -55,7 +55,27 @@ with tempfile.TemporaryDirectory() as root:
     db = sqlite3.connect(Path(root) / 'intake.db')
     with db:
         db.execute("UPDATE intake SET usage = ? WHERE phase = 'Reasoning'", (interrupted[3],))
-        db.execute("UPDATE intake SET phase = 'Idle', operation = '' WHERE phase = 'Reasoning'")
+    db.close()
+    proof = run('settle')
+    if proof.returncode != 0 or proof.stdout != lost.stdout or proof.stderr != lost.stderr:
+        raise SystemExit(f'lookup did not bind the original operation and attempt: {proof!r}')
+    again = run('settled')
+    if again.returncode != 0:
+        raise SystemExit(f'settled attempt queried or inferred twice: {again!r}')
+    db = sqlite3.connect(Path(root) / 'intake.db')
+    with db:
+        resolved, other = db.execute(
+            'SELECT phase, operation, draft, usage FROM intake ORDER BY sequence').fetchall()
+        if resolved[:3] != ('Failed', lost.stdout.strip(), '') or other != completed:
+            raise SystemExit('late evidence revived a draft or changed unrelated work')
+        record = json.loads(resolved[3])
+        if (record['status'] != 'responded' or record['input'] != '3' or record['output'] != '7'
+                or not record['resolved_digest'] or 'fixture-private-model' in resolved[3]
+                or any(record[key] != pending[key] for key in ('profile_digest', 'request',
+                    'reserved_input', 'reserved_output', 'reserved_requests',
+                    'reserved_cost_micros', 'cost_micros'))):
+            raise SystemExit('reconciliation lost reservation or model evidence')
+        db.execute("UPDATE intake SET phase = 'Idle', operation = '' WHERE phase = 'Failed'")
     db.close()
     damaged = run('recover')
     if damaged.returncode != 1 or 'check failed: service' not in damaged.stderr:

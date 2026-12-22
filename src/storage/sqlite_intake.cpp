@@ -3,6 +3,8 @@
 #include <mira/digest.hpp>
 #include <mira/sqlite_intake.hpp>
 
+#include <algorithm>
+
 namespace mira {
 namespace {
 using namespace storage;
@@ -78,8 +80,9 @@ Result<IntakeWork> decode(sqlite3_stmt *row) {
         unstarted != column(row, 9).empty() || (state == TaskState::Verifying) != !draft.empty() ||
         work_digest(column(row, 5), phase, op, draft, column(row, 9)) != column(row, 10))
         return failure(ErrorCode::DataLoss, "intake original or binding is damaged");
-    return IntakeWork{sqlite3_column_int64(row, 11), *acceptance, *work, std::move(original),
-                      *state};
+    return IntakeWork{
+        sqlite3_column_int64(row, 11),     *acceptance,   *work, std::move(original), *state,
+        operation.value_or(OperationId{}), column(row, 9)};
 }
 } // namespace
 
@@ -137,7 +140,7 @@ class SqliteIntake::Impl final {
                     return item.error();
                 if (item.value().state == TaskState::Reasoning ||
                     item.value().state == TaskState::Recovering)
-                    unresolved.push_back(*OperationId::parse(column(scan.get(), 7)));
+                    unresolved.push_back(item.value().operation);
                 ++pending;
             }
             if (step != SQLITE_DONE)
@@ -215,7 +218,8 @@ class SqliteIntake::Impl final {
         const auto sql =
             std::string(select_work) +
             (acceptance.is_nil()
-                 ? "WHERE sequence>?1 AND phase IN ('Idle','Paused') ORDER BY sequence LIMIT 1"
+                 ? "WHERE sequence>?1 AND phase IN ('Idle','Paused','Reasoning','Recovering') "
+                   "ORDER BY sequence LIMIT 1"
                  : "WHERE acceptance=?1");
         Statement query(database.get(), sql.c_str());
         auto *stmt = query.get();
@@ -230,7 +234,10 @@ class SqliteIntake::Impl final {
         auto item = decode(stmt);
         if (!item)
             return item.error();
-        if (item.value().state == TaskState::Reasoning && column(stmt, 7) != active.to_string())
+        // Only progress projects an abandoned Reasoning row as Recovering. The
+        // worker needs the exact persisted phase for a conditional update.
+        if (!acceptance.is_nil() && item.value().state == TaskState::Reasoning &&
+            item.value().operation != active)
             item.value().state = TaskState::Recovering;
         return std::optional<IntakeWork>{std::move(item.value())};
     }
@@ -239,34 +246,43 @@ class SqliteIntake::Impl final {
                          const std::string &draft, const std::string &usage) {
         if (uncertain)
             return failure(ErrorCode::ExecutionUncertain, "reopen to check work");
+        const bool recovery =
+            item.state == TaskState::Reasoning || item.state == TaskState::Recovering;
         const bool begin = state == TaskState::Reasoning;
         const bool settle = !begin && !op.is_nil();
-        if ((begin && (op.is_nil() || !active.is_nil())) || (settle && op != active) ||
-            (!begin && state != TaskState::Paused &&
-             (!settle || (state != TaskState::Recovering && state != TaskState::Failed &&
-                          state != TaskState::Verifying))) ||
-            ((state == TaskState::Paused) != usage.empty()) ||
-            ((state == TaskState::Verifying) != !draft.empty()))
+        if (recovery) {
+            if (!active.is_nil() || op.is_nil() || item.operation != op ||
+                state != TaskState::Failed || std::ranges::find(unresolved, op) == unresolved.end())
+                return failure(ErrorCode::InvalidState, "invalid recovered operation");
+        } else if ((item.state != TaskState::Idle && item.state != TaskState::Paused) ||
+                   (begin && (op.is_nil() || !active.is_nil())) || (settle && op != active) ||
+                   (!begin && state != TaskState::Paused &&
+                    (!settle || (state != TaskState::Recovering && state != TaskState::Failed &&
+                                 state != TaskState::Verifying))))
             return failure(ErrorCode::InvalidState, "invalid work transition");
+        if (((state == TaskState::Paused) != usage.empty()) ||
+            ((state == TaskState::Verifying) != !draft.empty()))
+            return failure(ErrorCode::InvalidState, "invalid work evidence");
         auto *db = database.get();
         const auto work = item.work.to_string();
         const std::string phase(task_state_name(state));
         const auto operation = state == TaskState::Paused ? std::string{} : op.to_string();
         const auto previous = settle ? op.to_string() : std::string{};
+        const auto from = settle && !recovery ? TaskState::Reasoning : item.state;
         Transaction tx(db);
         if (!tx.valid())
             return failure(ErrorCode::Unavailable, "cannot begin work update");
         Statement update(
             db, "UPDATE intake SET phase=?1,operation=?2,draft=?3,usage=?4,work_checksum=?5 "
-                "WHERE work=?6 AND operation=?7 AND phase=?8");
+                "WHERE work=?6 AND operation=?7 AND phase=?8 AND (?9 IS NULL OR usage=?9)");
         auto *stmt = update.get();
         if (!stmt || !bind_text(stmt, 1, phase) || !bind_text(stmt, 2, operation) ||
             !bind_text(stmt, 3, draft) || !bind_text(stmt, 4, usage) ||
             !bind_text(stmt, 5, work_digest(work, phase, operation, draft, usage)) ||
             !bind_text(stmt, 6, work) || !bind_text(stmt, 7, previous) ||
-            !bind_text(stmt, 8,
-                       std::string(task_state_name(settle ? TaskState::Reasoning : item.state))) ||
-            sqlite3_step(stmt) != SQLITE_DONE || sqlite3_changes(db) != 1)
+            !bind_text(stmt, 8, std::string(task_state_name(from))) ||
+            (recovery && !bind_text(stmt, 9, item.usage)) || sqlite3_step(stmt) != SQLITE_DONE ||
+            sqlite3_changes(db) != 1)
             return failure(ErrorCode::Unavailable, "cannot advance work");
         if (begin)
             unresolved.push_back(op);
@@ -279,7 +295,7 @@ class SqliteIntake::Impl final {
         if (settle) {
             active = {};
             if (state != TaskState::Recovering)
-                unresolved.pop_back();
+                std::erase(unresolved, op);
         }
         return {};
     }

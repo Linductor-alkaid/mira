@@ -15,7 +15,7 @@ M46 开始 B03：在 Mira 自身的唯一 `open + receive` 服务内，逐步验
 
 **接入状态（2026-12-21 核对）**：[生产目标](../../CMakeLists.txt) `mira_memory_host` 已将
 [公开服务](../../src/host/host_service.cpp)接至 [state_store 持久收件](../../src/storage/sqlite_intake.cpp)。
-除收件、查证、关闭与重开外，[内部工作](../../src/host/host_work.cpp)可在明确授权后从原件生成私有草稿并提供进度；不交付、不派发业务任务。
+除收件、查证、关闭与重开时的未决模型尝试核对外，[内部工作](../../src/host/host_work.cpp)可在明确授权后从原件生成私有草稿并提供进度；不交付、不派发业务任务。
 [测试目标](../../tests/CMakeLists.txt#L3) `mira_turn_fixture` 才编译下述 `TurnEngine`；M46-02/03 的完成仅指内部行为，
 不表示 B03 已退出。不可将同步整轮返回包装成可靠受理回执。
 
@@ -230,3 +230,28 @@ ctest --test-dir build/debug -R '^mira_m46_restricted_conversation_test$' --outp
 - `cmake --build build/debug -j9`、`ctest --test-dir build/debug -j4 --output-on-failure`：234/234 通过。`ctest --test-dir build/debug -R 'm46_(public|work_crash)' --repeat until-fail:10 --output-on-failure -j3`：三项各连续通过 10 次。`python3 tools/check_docs.py .`、`python3 tools/check_architecture.py .`、`git diff --check` 通过，未刷新基线。
 
 **未验与后续**：M46-04 与 B03 仍在进行。原件记录不能替代供应商查单，`responded` 也不保证费用已结清。Mira Maintainers 后续需补未决操作查证、更正与当前授权约束、五项基础工具、交付防重、必记恢复和收件名额释放。尚无受限端点、供应商账单和宿主接线，真实 Qwen/vLLM（`MIRA-20261208-001` 仍 Open）、真实报价账单、渠道及 Mirage 联验待条件就绪后由 Mira Maintainers 与原报告宿主补跑。Android 非本批宿主，待 Mirage 成熟后另验。
+
+## 11. M46-04 第四切片冻结：未决模型操作只读查证
+
+依据 [DEC-302](../decisions/DEC-302-runtime-convergence.md)、[DEC-305](../decisions/DEC-305-capability-convergence.md) 和[效果查证 §3](../design/capability-effects.md)。只核对尚无终局证据的实际模型尝试，不准入新推理、答复、工具或收费查询。不是对供应商接口可用性的承诺。
+
+| 决策点 | 选择 | 被否备选 | 依据 |
+| --- | --- | --- | --- |
+| 所有权 | 原件内既有预留和尝试身份不变，单写者按旧阶段、操作号和记录条件结算 | 新账本、按队尾消除未决 | DEC-302/305 |
+| 命令路径 | 重开扫描每笔至多查一次；独立 `ReconcileModel` 许可，同一 Provider 配置只读核对 | 宿主驱动、用渠道查模型、重新推理探测 | 效果 §3 |
+| 视图 | 未查清仍为 `Recovering`；确定未发或有终局响应仅补证，工作无可用答复为 `Failed` | 将迟到结果恢复为草稿、把响应当费用结清 | DEC-305 |
+| 时序与幂等 | 无匹配来源、操作或尝试，权限不足、矛盾、超时、异常、查无记录均保持未决；已结清不再查 | 用查无记录证明未发、重投触发查询 | 效果 §3 |
+| Executor | 沿用原 Kairo 工作读取者、协作取消和期限；存储不等 Provider | 新轮询器或后台调度器 | DEC-302 |
+| 依赖与契约 | `IModelProvider` 增加默认未知的只读核对，适配器重编；不增加模块依赖、收件格式或宿主入口 | 通用 HTTP 猜测供应商协议、存储解释模型结果 | DEC-305 |
+
+门禁：公开工作与进程中断测试核对缺证、错配、授权变化、部分结算、关停及再开，断言实际查证、推理与渠道调用次数；全量 Linux Debug、架构、文档和差异检查。
+
+### 第四切片验证（2026-12-21，Linux Debug，基准 `720efdc`）
+
+- [公开工作测试](../../tests/m46/m46_public_work_test.cpp)：9 次推理产生 9 笔未决。首次重开只授权查证、不授权推理，查 9 笔，只有首尾两笔分别证实未发、已响应但缺用量。请求号、操作号或配置摘要错配、未发却带零用量、异常、未知和推理用量超过输出总量的 7 笔保留原操作号。再次重开仅查这 7 笔，累计查证 16 次、推理仍为 9 次、渠道调用 0 次。
+- 同一测试覆盖工厂前拒权、查询前撤权、同 ID 配置改变和超期返回，均不消除未决。查证阻塞时仍可收件、核对重投和查看进度；关闭先返回 `Draining`，协作取消后不采纳迟到凭据。
+- [进程中断测试](../../tests/m46/work_crash_test.py)：Provider 接手后进程以 42 退出。首次重开缺证保持 `pending`，另一件独立生成草稿。取得证据后重开用原操作号与请求号查 1 次，补输入 3、输出 7，实际模型仅存摘要，保留原预留和未知金额；原工作为 `Failed`、无草稿，另一件不变。再开查证 0 次；补证与再开均未推理或调用渠道。旧库、交换核算记录及篡改阶段和操作号仍拒启。
+- 首编测试索引触发 `-Werror=sign-conversion`，改为 `std::size_t` 后构建通过。`ctest --test-dir build/debug -R 'm46_(public_work|work_crash)' --output-on-failure -j2`：2/2 通过。首轮全量仅 `mira_docs_test` 失败，文档检查误将示例 Lambda 捕获和参数识别为链接；已调整示例间距，未改检查器。
+- `cmake --build build/debug -j9` 通过。修正示例后重跑 `ctest --test-dir build/debug -j4 --output-on-failure`：234/234 通过。`ctest --test-dir build/debug -R 'm46_(public|work_crash)' --repeat until-fail:10 --output-on-failure -j3`：三项各连续通过 10 次。`python3 tools/check_docs.py .`、`python3 tools/check_architecture.py .`、`git diff --check` 通过，未刷新架构基线。
+
+**未验与后续**：M46-04 与 B03 仍在进行。内置 Chat Provider 没有供应商查单实现，查证不代表费用结清。缺少受限端点、供应商查证接口与报价账单、生产渠道和宿主接线；真实 Qwen/vLLM（`MIRA-20261208-001` 仍 Open）、供应商查证与账单、渠道及 Mirage 联验均未执行，待条件就绪后由 Mira Maintainers 与原报告宿主补跑。Android 非本批宿主，待 Mirage 成熟后另行适配验证。下一步核对更正、当前授权与动作交接的先后关系，再接五项基础工具（`exec/read/write/edit/grep`）、渠道交付防重、必记恢复和收件名额释放。

@@ -55,8 +55,18 @@ struct IntakeReceipt final {
 };
 
 // Infer permits submitting this route's text to the configured model source.
+// ReconcileModel permits only checking a prior model attempt without its text.
 // Authorize explicitly, not by a default-allow branch. Calls may be concurrent.
-enum class HostAccess { Unknown, Receive, Send, Inspect, Control, DefineWorkflow, Infer };
+enum class HostAccess {
+    Unknown,
+    Receive,
+    Send,
+    Inspect,
+    Control,
+    DefineWorkflow,
+    Infer,
+    ReconcileModel
+};
 enum class DeliveryState { Unknown, NotSent, Delivered, Uncertain };
 
 // Revalidate permission at handoff. A lookup must not send again.
