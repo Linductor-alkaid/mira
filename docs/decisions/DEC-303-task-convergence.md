@@ -34,7 +34,8 @@ M47-02 的首个实现切片只把到期执行送入 `TurnEngine::execute_turn`�
 M47-02 的第二个实现切片在 Mira 内部引入 `ManagedTaskResult`，把已受理到期任务的终态区分为
 `Completed`、`Cancelled`、`Failed` 和 `Uncertain`，并记录失败/不确定发生在对话、交付、结算或取消阶段。
 `GoalDispatchTaskStarter` 仍只承担“已消费还是跳过”的通用布尔边界，不能把这个布尔值当作任务成功；任务在返回前已经由
-`MiraRuntime` 完成终态结算。当前这只是任务结果语义的收敛，不宣称普通 `open + receive` 已经自动获得环境观察和目标验证。
+`MiraRuntime` 完成终态结算。即使模型 profile、工具投影、工具注册或评估事件持久化在正式循环前失败，也必须通过同一结算边界记录
+`Failed`/`Cancelled`/`Uncertain`，不能直接返回而遗留活动任务。当前这只是任务结果语义的收敛，不宣称普通 `open + receive` 已经自动获得环境观察和目标验证。
 
 ## 备选方案
 

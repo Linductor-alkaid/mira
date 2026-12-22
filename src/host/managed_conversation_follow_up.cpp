@@ -42,13 +42,51 @@ TurnEngine::run_admitted_task(const ConversationRoute &route, std::string_view t
                               const OperationContext &caller, ModelGateway &gateway) {
     auto operation = caller;
     operation.cancellation_requested = [&] { return !follow_up_current(route, caller); };
-    if (operation.cancelled_or_expired(Timestamp::now()))
-        return dispatch_error(ErrorCode::Cancelled, "follow-up lost its task admission");
+
+    const auto finish = [this, &operation](ManagedTaskResult result) -> Result<ManagedTaskResult> {
+        const auto command = result.terminal_state == TaskState::Cancelled
+                                 ? runtime_.cancel_task(operation.task)
+                                 : runtime_.complete_task(operation.task,
+                                                          {result.terminal_state, result.error});
+        if (!command)
+            return command.error();
+        const auto settled = command.value().outcome(10s);
+        if (!settled)
+            return settled.error();
+        if (settled.value().error)
+            return *settled.value().error;
+        if (settled.value().status != SettlementStatus::Applied || !settled.value().task ||
+            settled.value().task->state != result.terminal_state)
+            return dispatch_error(ErrorCode::InvalidState, "runtime did not settle follow-up task");
+        return result;
+    };
+    const auto finish_failure = [&](Error error,
+                                    ManagedTaskStage stage) -> Result<ManagedTaskResult> {
+        ManagedTaskResult result;
+        result.terminal_state = error.code == ErrorCode::Cancelled ? TaskState::Cancelled
+                                                                    : TaskState::Failed;
+        result.status = result.terminal_state == TaskState::Cancelled
+                            ? ManagedTaskStatus::Cancelled
+                            : (error.code == ErrorCode::ExecutionUncertain
+                                   ? ManagedTaskStatus::Uncertain
+                                   : ManagedTaskStatus::Failed);
+        result.stage = stage;
+        result.error = std::move(error);
+        return finish(std::move(result));
+    };
+
+    if (operation.cancelled_or_expired(Timestamp::now())) {
+        const auto code = operation.cancelled() ? ErrorCode::Cancelled : ErrorCode::DeadlineExceeded;
+        return finish_failure(dispatch_error(code, "follow-up lost its task admission"),
+                              ManagedTaskStage::Cancellation);
+    }
     ConversationLoopConfig config;
     config.model_call_deadline = 60s;
     const auto profile = gateway.router().find(model_profile_);
     if (!profile)
-        return dispatch_error(ErrorCode::InvalidArgument, "conversation profile is unavailable");
+        return finish_failure(
+            dispatch_error(ErrorCode::InvalidArgument, "conversation profile is unavailable"),
+            ManagedTaskStage::Conversation);
     config.max_output_tokens_per_turn =
         std::min(config.max_output_tokens_per_turn, profile->capabilities.limits.max_output_tokens);
     config.system_prompt = ConversationSystemPrompt{
@@ -61,7 +99,7 @@ TurnEngine::run_admitted_task(const ConversationRoute &route, std::string_view t
     std::optional<std::string> delivery;
     auto tools = turn_tools(route, operation);
     if (!tools)
-        return tools.error();
+        return finish_failure(tools.error(), ManagedTaskStage::Conversation);
     auto registry = std::move(tools).value();
     BuiltinToolSpec tool;
     tool.wire_name = "deliver_follow_up";
@@ -78,8 +116,9 @@ TurnEngine::run_admitted_task(const ConversationRoute &route, std::string_view t
     if (std::ranges::any_of(existing, [](const auto &entry) {
             return entry.wire_name == "deliver_follow_up";
         }))
-        return dispatch_error(ErrorCode::AlreadyExists,
-                              "task tool catalog already owns deliver_follow_up");
+        return finish_failure(dispatch_error(ErrorCode::AlreadyExists,
+                                             "task tool catalog already owns deliver_follow_up"),
+                              ManagedTaskStage::Conversation);
     auto registered = registry->register_tool(
         std::move(tool),
         [&delivery](const JsonValue &arguments, const OperationContext &) -> Result<JsonValue> {
@@ -91,14 +130,14 @@ TurnEngine::run_admitted_task(const ConversationRoute &route, std::string_view t
             return JsonValue{JsonValue::Object{{"status", "selected_for_settlement"}}};
         });
     if (!registered)
-        return registered.error();
+        return finish_failure(registered.error(), ManagedTaskStage::Conversation);
     ManagedTurnExecution execution{{operation.task, operation.session, operation.task_epoch,
                                     "Evaluate the due commitment.", model_profile_},
                                    std::move(config), events_, runtime_id_, operation.session,
                                    std::move(registry)};
     if (auto started = journal(*events_, runtime_id_, operation, detail::kEvaluationStarted);
         !started)
-        return started.error();
+        return finish_failure(started.error(), ManagedTaskStage::Settlement);
     const auto result = execute_turn(gateway, std::move(execution),
                                      "Previously accepted commitment: " + std::string(title),
                                      operation);
@@ -182,19 +221,6 @@ TurnEngine::run_admitted_task(const ConversationRoute &route, std::string_view t
         }
     }
 
-    const auto command = terminal == TaskState::Cancelled
-                             ? runtime_.cancel_task(operation.task)
-                             : runtime_.complete_task(operation.task, {terminal, failure});
-    if (!command)
-        return command.error();
-    const auto settled = command.value().outcome(10s);
-    if (!settled)
-        return settled.error();
-    if (settled.value().error)
-        return *settled.value().error;
-    if (settled.value().status != SettlementStatus::Applied || !settled.value().task ||
-        settled.value().task->state != terminal)
-        return dispatch_error(ErrorCode::InvalidState, "runtime did not settle follow-up task");
-    return task_result;
+    return finish(std::move(task_result));
 }
 } // namespace mira
