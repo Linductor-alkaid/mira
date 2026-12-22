@@ -330,9 +330,13 @@ Result<std::unique_ptr<TurnEngine>> TurnEngine::open(TurnEngineConfig config,
 
 Result<std::unique_ptr<TurnEngine>> TurnEngine::open_follow_ups(TurnEngineConfig config,
                                                                 ConversationChannel channel) {
-    if (config.tools || config.persona)
+    // Dispatch has no inbox and therefore cannot bind persona or intake-only state,
+    // but its admitted task must use the same authorized tool catalog as an ordinary
+    // task.  Tool projection remains per-task and is still gated by the route and
+    // OperationContext in turn_tools().
+    if (config.persona)
         return binding_error(ErrorCode::InvalidArgument,
-                             "dispatch cannot bind intake tools or persona");
+                             "dispatch cannot bind persona");
     return open_owned(std::move(config), std::move(channel), true);
 }
 

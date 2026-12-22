@@ -22,7 +22,7 @@
 ## 设计与决策依据
 
 - [任务收敛](../design/task-convergence.md) §2–4：明确决定建约，撤事后分类和独立宿主编排。
-- [DEC-303](../decisions/DEC-303-task-convergence.md)：不从终答文字猜测是否应安排。
+- [DEC-303](../decisions/DEC-303-task-convergence.md)：不从终答文字猜测是否应安排；到期执行逐步收敛到统一任务推进。
 - [实施顺序](../design/implementation-sequence.md) §2：B04 依赖 B03，先移除历史旁路再合并任务推进。
 - 根 `AGENTS.md`：所有异步与生命周期仍由 Kairo Executor 管理；本切片不新增异步设施。
 
@@ -64,6 +64,7 @@
 ## 验证记录
 
 - 2026-12-21：冻结 M47-01；仅 Mira Core，未接 Mirage/Miracle。
-- 2026-12-21：启动 M47-02 首个切片；`run_due_follow_up` 已移除，`GoalDispatchPoller` 交给 `TurnEngine::run_admitted_task`，并复用 `TurnEngine::execute_turn` 的统一受管执行边界；验证/工具授权仍待后续切片收敛。
+- 2026-12-21：启动 M47-02 首个切片；`run_due_follow_up` 已移除，`GoalDispatchPoller` 交给 `TurnEngine::run_admitted_task`，并复用 `TurnEngine::execute_turn` 的统一受管执行边界。
+- 2026-12-21：完成工具准入与交付证据切片；`open_follow_ups` 允许受管工具目录，`run_admitted_task` 通过 `turn_tools` 按当前任务和路由授权投影工具，并保留 `deliver_follow_up` 作为对外交付选择工具。最终回答文本不再作为交付完成判据；环境观察、目标验证和通用任务结算仍未完成。
 - 2026-12-21：`cmake --build build/debug -j 8` 通过。
 - 2026-12-21：`cmake --build build/debug -j 8` 通过；全量 `ctest --test-dir build/debug -j 4 --output-on-failure` 通过（230/230）；`python3 tools/check_docs.py .`、`python3 tools/check_architecture.py .` 和 `git diff --check` 通过。

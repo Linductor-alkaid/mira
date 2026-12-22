@@ -3,6 +3,7 @@
 #include "commitment_delivery_events.hpp"
 #include <mira/conversation_loop.hpp>
 #include <mira/runtime.hpp>
+#include <mira/tool_executor.hpp>
 
 #include <algorithm>
 
@@ -50,15 +51,17 @@ Result<bool> TurnEngine::run_admitted_task(const ConversationRoute &route, std::
     config.max_output_tokens_per_turn =
         std::min(config.max_output_tokens_per_turn, profile->capabilities.limits.max_output_tokens);
     config.system_prompt = ConversationSystemPrompt{
-        "Decide whether to carry out a due commitment you previously accepted. This host can "
-        "deliver a text follow-up to the original caller. Only deliver if your text itself "
-        "performs the promised follow-up, such as giving a reminder or a calculation. If the "
-        "commitment requires an unavailable capability, or you decide against proceeding, "
-        "reply without calling deliver_follow_up. To deliver, call deliver_follow_up with your "
-        "message and then repeat that exact message as your entire final answer.",
-        "memory-chat-due-commitment-v1"};
+        "Re-evaluate the due commitment and carry out the work using the tools available in "
+        "this task. You may decline or cancel when the commitment is no longer appropriate or "
+        "the required capability is unavailable. A follow-up is complete only after you select "
+        "the exact externally deliverable message with deliver_follow_up; the durable delivery "
+        "receipt, not the wording of your final model answer, is the completion evidence.",
+        "memory-chat-due-commitment-v2"};
     std::optional<std::string> delivery;
-    auto registry = std::make_shared<BuiltinToolRegistry>();
+    auto tools = turn_tools(route, operation);
+    if (!tools)
+        return tools.error();
+    auto registry = std::move(tools).value();
     BuiltinToolSpec tool;
     tool.wire_name = "deliver_follow_up";
     tool.description = "Select the exact text to deliver if this task settles successfully.";
@@ -70,6 +73,12 @@ Result<bool> TurnEngine::run_admitted_task(const ConversationRoute &route, std::
                                                                        {"maxLength", 512}}}}},
         {"required", JsonValue::Array{"message"}},
         {"additionalProperties", false}}};
+    const auto existing = registry->exposed_tools();
+    if (std::ranges::any_of(existing, [](const auto &entry) {
+            return entry.wire_name == "deliver_follow_up";
+        }))
+        return dispatch_error(ErrorCode::AlreadyExists,
+                              "task tool catalog already owns deliver_follow_up");
     auto registered = registry->register_tool(
         std::move(tool),
         [&delivery](const JsonValue &arguments, const OperationContext &) -> Result<JsonValue> {
@@ -103,8 +112,9 @@ Result<bool> TurnEngine::run_admitted_task(const ConversationRoute &route, std::
         failure = result.error();
     } else if (result.value().outcome != ConversationOutcome::Answered) {
         failure = dispatch_error(ErrorCode::Unavailable, result.value().safe_summary);
-    } else if (*delivery != result.value().answer || !result.value().settlement_receipt) {
-        failure = dispatch_error(ErrorCode::DataLoss, "follow-up did not match its settled answer");
+    } else if (!result.value().settlement_receipt) {
+        failure = dispatch_error(ErrorCode::DataLoss,
+                                 "follow-up selection has no durable conversation settlement");
     } else if (operation.expired(Timestamp::now())) {
         failure = dispatch_error(ErrorCode::DeadlineExceeded, "follow-up delivery expired");
     } else {

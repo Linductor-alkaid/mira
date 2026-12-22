@@ -521,7 +521,9 @@ class CommitmentProvider final : public IModelProvider {
         const auto tool =
             std::ranges::find(request.tools, due_ ? "deliver_follow_up" : "decide_follow_up",
                               &ExposedToolSpec::wire_name);
-        if (tool == request.tools.end() || (due_ && request.tools.size() != 1))
+        const auto task_read =
+            std::ranges::find(request.tools, "read_status", &ExposedToolSpec::wire_name);
+        if (tool == request.tools.end() || (due_ && task_read == request.tools.end()))
             throw std::runtime_error("incorrect commitment tool projection");
         auto response = text_response(due_ ? "Time to rest" : "I will remind you in two seconds.");
         if (calls_++ == 0) {
@@ -560,6 +562,7 @@ int embedded_follow_up(const std::filesystem::path &root, kairo::Executor &execu
     std::filesystem::create_directory(root);
     std::atomic_bool granted{true};
     std::atomic_uint64_t deliveries{0};
+    std::atomic_uint64_t task_tool_admissions{0};
     kairo::comm::PhaseGate sent{"embedded-follow-up"};
     ConversationChannel channel{[&](const auto &) { return granted.load(); },
                                 [&](const auto &, const ConversationReply &reply, const auto &) {
@@ -569,6 +572,11 @@ int embedded_follow_up(const std::filesystem::path &root, kairo::Executor &execu
                                     (void)sent.advance_to(++deliveries);
                                     return ReplyDelivery::Delivered;
                                 }};
+    const auto read = [](const auto &, const auto &) -> Result<JsonValue> {
+        return JsonValue{JsonValue::Object{{"status", "ok"}}};
+    };
+    auto task_catalog = ToolCatalog::create(native_trust(), {native_module(read)});
+    MIRA_CHECK(task_catalog);
     TurnEngineConfig config{.executor = executor,
                             .data_directory = root,
                             .agent_id = Id128::generate(),
@@ -577,7 +585,13 @@ int embedded_follow_up(const std::filesystem::path &root, kairo::Executor &execu
                             .create_model = [&]() -> Result<std::shared_ptr<IModelProvider>> {
                                 return std::shared_ptr<IModelProvider>(
                                     std::make_shared<CommitmentProvider>(fixture.profile_, true));
-                            }};
+                            },
+                            .tools = ManagedToolBinding{
+                                std::move(task_catalog).value(),
+                                [&](const auto &, std::string_view, const auto &, const auto *) {
+                                    ++task_tool_admissions;
+                                    return granted.load();
+                                }}};
     auto service = TurnEngine::open_follow_ups(config, channel);
     MIRA_CHECK(service);
     auto owner = std::move(service).value();
