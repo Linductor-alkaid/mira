@@ -2,6 +2,7 @@
 include_directories("${PROJECT_SOURCE_DIR}/src/internal")
 add_library(mira_turn_fixture STATIC
     ../src/host/managed_conversation.cpp
+    ../src/host/managed_conversation_memory.cpp
     ../src/host/managed_turn_admission.cpp
     ../src/host/managed_conversation_open.cpp
     ../src/host/managed_conversation_commitments.cpp

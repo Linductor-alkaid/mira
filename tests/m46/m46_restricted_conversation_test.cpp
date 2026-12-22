@@ -2,6 +2,7 @@
 #include "m40/host_tool_fixture.hpp"
 #include "support/harness_support.hpp"
 
+#include <mira/event_store.hpp>
 #include <mira/turn_engine.hpp>
 
 #include <atomic>
@@ -177,9 +178,10 @@ void run() {
                                 "read the current status"};
     const auto first = take(conversation->receive(message, make_control_context()));
     check(first.delivery == ReplyDelivery::Delivered && !first.duplicate &&
-              !first.needs_reconciliation && !first.memory_error && delivered.size() == 1 &&
+              !first.needs_reconciliation && !first.memory_error &&
+              first.memory_write == MemoryWriteState::Written && delivered.size() == 1 &&
               delivered.front() == "status accepted",
-          "open plus receive settles one delivered turn");
+          "open plus receive settles one delivered turn and records memory");
     check(tool_calls == 1, "the model tool call executes exactly once");
 
     std::vector<ModelRequest> requests;
@@ -218,11 +220,35 @@ void run() {
           "route revocation prevents a new autonomous turn and external delivery");
 
     route_allowed = true;
+    message.input_id = "restricted-1";
+    message.text = "read the current status";
+
+    // Simulate a process stop after external delivery and before the durable
+    // memory receipt. The old reply journal is extended with only the pending
+    // memory marker; the next open must repair memory without sending again.
     const auto closed = conversation->close();
     check(closed.has_value(), "close drains the unique conversation service");
-    const auto after_close = conversation->receive(message, make_control_context());
-    check(!after_close && after_close.error().code == ErrorCode::InvalidState,
-          "closed conversation rejects new input");
+    FileEventStore events(root.path / "events");
+    const auto pending =
+        events.append({EventId::generate(),
+                       RuntimeId::generate(),
+                       SessionId{first.delivery_id.value},
+                       {},
+                       {"mira.conversation.memory-pending.v1", {}, EventClass::Critical}});
+    check(pending.has_value(), "append the simulated post-delivery memory boundary");
+
+    const auto reopened = take(TurnEngine::open(config, channel));
+    const auto repaired = take(reopened->receive(message, make_control_context()));
+    check(repaired.duplicate && repaired.delivery == ReplyDelivery::Delivered &&
+              repaired.memory_write == MemoryWriteState::Written && !repaired.memory_error &&
+              delivered.size() == 1,
+          "reopen repairs pending memory without repeating external delivery");
+    {
+        const std::lock_guard lock(trace->mutex);
+        check(trace->requests.size() == 2, "memory repair does not call the model again");
+    }
+    const auto after_close = reopened->close();
+    check(after_close.has_value(), "reopened conversation closes cleanly");
     (void)executor.shutdown(true);
 }
 } // namespace

@@ -1,6 +1,7 @@
 #include "dialog_commitment.hpp"
 #include "dialog_history.hpp"
 #include "dialog_social.hpp"
+#include <mira/managed_conversation_memory.hpp>
 
 #include <mira/turn_engine.hpp>
 
@@ -24,6 +25,10 @@ constexpr auto kDelivered = "mira.conversation.delivered.v1";
 constexpr auto kCheckDecision = "mira.delegation.check.v1";
 constexpr auto kNotSent = "mira.conversation.not-sent.v1";
 constexpr auto kUncertain = "mira.conversation.send-uncertain.v1";
+constexpr auto kMemoryPending = "mira.conversation.memory-pending.v1";
+constexpr auto kMemoryWritten = "mira.conversation.memory-written.v1";
+constexpr auto kMemoryNotWritten = "mira.conversation.memory-not-written.v1";
+constexpr auto kMemoryUncertain = "mira.conversation.memory-uncertain.v1";
 
 Error failure(ErrorCode code, std::string message, bool retryable = false) {
     return {.code = code,
@@ -71,21 +76,48 @@ Result<ManagedTurnReceipt> read_delivery(const EventPage &page, OperationId id,
         return failure(ErrorCode::AlreadyExists, "message ID already used for different text");
     if (events.size() == 1)
         return ManagedTurnReceipt{id, ReplyDelivery::NotSent, true, true};
-    if (events.size() == 2 && events[1].payload.type == kNotSent)
+    if (events[1].payload.type == kNotSent)
         return ManagedTurnReceipt{id, ReplyDelivery::NotSent, true};
     if (events[1].payload.type != kSending)
         return invalid;
     if (events.size() == 2 || events[2].payload.type == kUncertain)
         return ManagedTurnReceipt{id, ReplyDelivery::Uncertain, true};
-    if (events[2].payload.type == kDelivered) {
-        const auto &marker = events[2].payload.data;
-        if (!marker.empty() && marker != kCheckDecision)
-            return invalid;
-        return ManagedTurnReceipt{id, ReplyDelivery::Delivered, true, marker == kCheckDecision};
-    }
     if (events[2].payload.type == kNotSent)
         return ManagedTurnReceipt{id, ReplyDelivery::NotSent, true};
-    return invalid;
+    if (events[2].payload.type != kDelivered)
+        return invalid;
+    const auto &marker = events[2].payload.data;
+    if (!marker.empty() && marker != kCheckDecision)
+        return invalid;
+
+    const bool delegation_reconciliation_pending = marker == kCheckDecision;
+    ManagedTurnReceipt receipt{id, ReplyDelivery::Delivered, true,
+                               delegation_reconciliation_pending};
+    for (std::size_t index = 3; index < events.size(); ++index) {
+        const auto type = events[index].payload.type;
+        if (type == kMemoryPending) {
+            receipt.memory_write = MemoryWriteState::Unknown;
+            receipt.memory_reconciliation_pending = true;
+            receipt.needs_reconciliation = true;
+        } else if (type == kMemoryUncertain) {
+            receipt.memory_write = MemoryWriteState::Unknown;
+            receipt.memory_reconciliation_pending = false;
+            receipt.needs_reconciliation = delegation_reconciliation_pending;
+        } else if (type == kMemoryNotWritten) {
+            receipt.memory_write = MemoryWriteState::NotWritten;
+            receipt.memory_reconciliation_pending = true;
+            receipt.needs_reconciliation = true;
+            receipt.memory_error.reset();
+        } else if (type == kMemoryWritten) {
+            receipt.memory_write = MemoryWriteState::Written;
+            receipt.memory_reconciliation_pending = false;
+            receipt.needs_reconciliation = delegation_reconciliation_pending;
+            receipt.memory_error.reset();
+        } else {
+            return invalid;
+        }
+    }
+    return receipt;
 }
 
 Result<void> append_delivery(IEventStore &events, RuntimeId runtime, OperationId id,
@@ -114,36 +146,6 @@ bool valid_route(const ConversationRoute &route) {
     return !route.principal.tenant_id.is_nil() && !route.principal.user_id.is_nil() &&
            !route.channel.empty() && route.channel.size() <= 128 && !route.destination.empty() &&
            route.destination.size() <= 1024;
-}
-
-Result<MemoryAgentResult> await_memory_job(const InteractionCoordinator &coordinator,
-                                           const PrincipalContext &principal,
-                                           const OperationContext &context,
-                                           MemoryAgentMode mode) try {
-    const auto status = coordinator.memory_status(principal, context.task);
-    if (!status)
-        return status.error();
-    if (status.value().error)
-        return *status.value().error;
-    if (!status.value().job)
-        return failure(ErrorCode::InvalidState, "memory job was not submitted");
-    const auto &future = status.value().job->result;
-    while (future.wait_for(20ms) != std::future_status::ready) {
-        if (context.cancelled())
-            return failure(ErrorCode::Cancelled, "memory wait was cancelled");
-        if (context.expired(Timestamp::now()))
-            return failure(ErrorCode::DeadlineExceeded, "memory job exceeded the wait deadline");
-    }
-    const auto &result = future.get();
-    if (!result)
-        return result.error();
-    if (result.value().mode != mode)
-        return failure(ErrorCode::InvalidState, "unexpected conversation memory job");
-    if (result.value().more_pending)
-        return failure(ErrorCode::Unavailable, "settled memory has pages pending recovery");
-    return result.value();
-} catch (...) {
-    return failure(ErrorCode::Unavailable, "conversation memory job failed");
 }
 
 } // namespace
@@ -191,14 +193,27 @@ Result<ManagedTurnReceipt> TurnEngine::receive(const ConversationMessage &messag
     const SessionId journal{key};
     const OperationId delivery_id{key};
     const auto destination = digest_string(message.destination).to_string();
-    const auto page = events_->read({journal, {}, 3});
+    const auto page = events_->read({journal, {}, 8});
     if (!page)
         return page.error();
     if (!page.value().events.empty()) {
         auto prior = read_delivery(page.value(), delivery_id, destination, message.text);
         if (!prior || prior.value().delivery != ReplyDelivery::Delivered ||
-            !prior.value().needs_reconciliation)
+            (!prior.value().needs_reconciliation && !prior.value().memory_reconciliation_pending))
             return prior;
+        // The channel receipt, decision and memory write live in separate durable
+        // stores. A restart can fall on either side of any transaction. Memory
+        // repair is allowed here, but this path never calls the channel again.
+        if (coordinator_.managed_memory_service() && prior.value().memory_reconciliation_pending &&
+            prior.value().memory_write != MemoryWriteState::Written) {
+            prior.value().memory_reconciliation_pending = false;
+            prior.value().memory_write = MemoryWriteState::Unknown;
+            auto repaired = reconcile_memory(route, delivery_id, caller, prior.value());
+            if (repaired)
+                prior = std::move(repaired);
+            else
+                prior.value().memory_error = repaired.error();
+        }
         // The channel receipt and decision live in separate durable stores. A
         // restart can fall on either side of the decision transaction.
         if (auto *goals = commitment_records(route, std::nullopt)) {
@@ -330,17 +345,42 @@ Result<ManagedTurnReceipt> TurnEngine::receive(const ConversationMessage &messag
             sent.value().diagnostics = std::move(turn_state.diagnostics);
         }
         if (sent && coordinator_.managed_memory_service()) {
-            auto record_context = context;
-            record_context.deadline = std::min(*context.deadline, Timestamp::now().monotonic + 10s);
-            if (const auto recorded = await_memory_job(coordinator_, route.principal,
-                                                       record_context, MemoryAgentMode::Record);
-                !recorded)
-                sent.value().memory_error = recorded.error();
-            else if (history_index_)
-                sent.value().diagnostics.push_back(
-                    "memory-record session=" + context.session.to_string() +
-                    " through=" + std::to_string(recorded.value().through_event_sequence) +
-                    " applied=" + std::to_string(recorded.value().recording_counts().applied));
+            sent.value().memory_write = MemoryWriteState::Unknown;
+            sent.value().memory_reconciliation_pending = true;
+            if (const auto pending = append(kMemoryPending); !pending) {
+                sent.value().memory_error = pending.error();
+            } else {
+                auto record_context = context;
+                record_context.deadline =
+                    std::min(*context.deadline, Timestamp::now().monotonic + 10s);
+                if (const auto recorded = host_detail::await_memory_job(
+                        coordinator_, route.principal, record_context, MemoryAgentMode::Record);
+                    !recorded) {
+                    sent.value().memory_error = recorded.error();
+                    const auto marker = recorded.error().code == ErrorCode::InvalidState
+                                            ? kMemoryNotWritten
+                                            : kMemoryUncertain;
+                    if (const auto saved = append(marker); !saved)
+                        sent.value().memory_error = saved.error();
+                    if (marker == kMemoryNotWritten) {
+                        sent.value().memory_write = MemoryWriteState::NotWritten;
+                    } else {
+                        sent.value().memory_reconciliation_pending = false;
+                    }
+                } else {
+                    if (const auto saved = append(kMemoryWritten); !saved)
+                        sent.value().memory_error = saved.error();
+                    else {
+                        sent.value().memory_write = MemoryWriteState::Written;
+                        sent.value().memory_reconciliation_pending = false;
+                    }
+                    if (history_index_)
+                        sent.value().diagnostics.push_back(
+                            "memory-record session=" + context.session.to_string() + " through=" +
+                            std::to_string(recorded.value().through_event_sequence) + " applied=" +
+                            std::to_string(recorded.value().recording_counts().applied));
+                }
+            }
         }
         return sent;
     } catch (const kairo::CapacityExhaustedException &) {
@@ -681,7 +721,6 @@ Result<DelegationOutcome> TurnEngine::confirm_follow_up(const PendingFollowUp &p
         return settled.error();
     return settled.value().outcome;
 }
-
 Result<ConversationLoopResult> TurnEngine::execute_turn(ModelGateway &gateway,
                                                         ManagedTurnExecution turn,
                                                         std::string message,
@@ -873,7 +912,6 @@ Result<ConversationLoopResult> TurnEngine::execute_turn(ModelGateway &gateway,
 } catch (...) {
     return failure(ErrorCode::Internal, "embedded conversation failed");
 }
-
 Result<std::string> TurnEngine::run_turn(const ConversationRoute &route, std::string_view message,
                                          const OperationContext &context, Turn &state) {
     const auto &principal = route.principal;
@@ -896,8 +934,8 @@ Result<std::string> TurnEngine::run_turn(const ConversationRoute &route, std::st
             const auto memory = coordinator_.managed_memory_service();
             Result<MemoryAgentResult> recalled = MemoryAgentResult{};
             if (memory)
-                recalled =
-                    await_memory_job(coordinator_, principal, context, MemoryAgentMode::Recall);
+                recalled = host_detail::await_memory_job(coordinator_, principal, context,
+                                                         MemoryAgentMode::Recall);
             if (!recalled) {
                 result = recalled.error();
             } else {
@@ -1059,7 +1097,6 @@ Result<std::string> TurnEngine::run_turn(const ConversationRoute &route, std::st
         return removed.error();
     return result;
 }
-
 void TurnEngine::record_turn(const ConversationRoute &route, const TaskSnapshot &task,
                              const OperationContext &context, ManagedTurnReceipt &receipt,
                              Turn &state) {
@@ -1107,7 +1144,6 @@ void TurnEngine::record_turn(const ConversationRoute &route, const TaskSnapshot 
         state.diagnostics.push_back("conversation post-settlement work did not finish");
     }
 }
-
 Result<TaskState> TurnEngine::settle(const InputDisposition &input, const OperationContext &context,
                                      const Result<std::string> &answer) {
     const auto snapshot = runtime_.task_snapshot(context.task);
@@ -1161,5 +1197,4 @@ Result<TaskState> TurnEngine::settle(const InputDisposition &input, const Operat
         return answer_record.error();
     return terminal;
 }
-
 } // namespace mira

@@ -66,6 +66,8 @@ enum class ConversationOutputKind { Reply, FollowUp };
 
 enum class ReplyDelivery { NotSent, Delivered, Uncertain };
 
+enum class MemoryWriteState { NotRequired, NotWritten, Written, Unknown };
+
 struct ConversationReply final {
     OperationId delivery_id;
     std::string_view text;
@@ -81,6 +83,12 @@ struct ManagedTurnReceipt final {
     bool needs_reconciliation = false;
     // Independent of the confirmed send. Set for a settled memory write that did not finish.
     std::optional<Error> memory_error = std::nullopt;
+    // Durable post-delivery memory state. Unknown never authorizes a second send.
+    MemoryWriteState memory_write = MemoryWriteState::NotRequired;
+    // A pending/not-written marker asks the next reopened receipt to attempt one
+    // internal repair. Unknown without this flag remains observable but is not a
+    // reason to repeat recovery on every redelivery.
+    bool memory_reconciliation_pending = false;
     // Safe operator diagnostics for this execution. Redelivery does not replay them.
     std::vector<std::string> diagnostics{};
     // Present on both first receipt and redelivery after a confirmed decision.
@@ -319,6 +327,9 @@ class TurnEngine final {
                                                       const OperationContext &, bool has_decision);
     [[nodiscard]] Result<std::string> run_turn(const ConversationRoute &, std::string_view,
                                                const OperationContext &, Turn &);
+    [[nodiscard]] Result<ManagedTurnReceipt> reconcile_memory(const ConversationRoute &,
+                                                              OperationId, const OperationContext &,
+                                                              ManagedTurnReceipt);
     void record_turn(const ConversationRoute &, const TaskSnapshot &, const OperationContext &,
                      ManagedTurnReceipt &receipt, Turn &);
     [[nodiscard]] Result<TaskState> settle(const InputDisposition &, const OperationContext &,
