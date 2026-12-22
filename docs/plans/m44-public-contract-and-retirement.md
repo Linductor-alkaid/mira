@@ -18,10 +18,10 @@
 | [x] `M44-02` | 移交最小示例及安装消费者中的必要行为断言，撤 RuntimeBaseline 及最小示例。保留直接验证 Kairo 拒绝、取消、唤醒与回收的用例，不误删服务运行时 | [资产 §1D、§4](../design/asset-convergence.md)、[生命周期测试](../../tests/integration/executor_lifecycle_test.cpp) |
 | [x] `M44-03` | 逐项核对行为验证去向，再撤其余 16 个独立示例（与 02 共 17 个）。`memory_chat` 只保留完整接线，撤 `--inspect-file` 自组循环；`mcp_digest` 仅作离线摘要，不联网、不授予执行权 | [资产 §1B、§4–5](../design/asset-convergence.md) |
 | [x] `M44-04` | 先保留中断、失权与输入验证，再撤旧 Android 桥、ABI 和专用构建测试。保留通用交叉构建，两个架构最终均须通过 06 | [资产 §1C、§5](../design/asset-convergence.md) |
-| [ ] `M44-05` | 冻结并收窄宿主声明及传递头：完整 `open + receive`、必要的控制查询及适配契约；同步两种示例、包版本与消费工程。不得暴露可独立装配的实现 | [入口 §3–4](../design/conversation-cutover.md)、[资产 §1A、§4](../design/asset-convergence.md) |
+| [x] `M44-05` | 冻结并收窄宿主声明及传递头：完整 `open + receive`、必要的控制查询及适配契约；同步两种示例、包版本与消费工程。不得暴露可独立装配的实现 | [入口 §3–4](../design/conversation-cutover.md)、[资产 §1A、§4](../design/asset-convergence.md) |
 | [ ] `M44-06` | 干净源码及安装消费先正向编译链接，再逐项验证七个旧操作、循环、恢复器、流程运行器、可写库及基线运行时因声明不可见失败。核对头自包含、运行库、可选配置、关闭示例与测试、Android 双架构链接 | [资产 §5](../design/asset-convergence.md)、[安装测试](../../tests/cmake/RunInstalledConsumer.cmake)、[交叉链接](../../tests/cmake/RunAndroidConsumerLink.cmake) |
 
-全部工作项和对应门禁通过才关闭 B01。05–06 在动各自代码前另冻结契约清单、依赖、具体命令与反例。若旧消费者依赖待删契约，须同时调整消费者，不以缺头、缺库或关闭测试冒充负例通过。尚无新版承接的必要验证不能随旧目标消失。
+全部工作项和对应门禁通过才关闭 B01。06 在修改代码前另冻结契约清单、依赖、具体命令与反例。若旧消费者依赖待删契约，须同时调整消费者，不以缺头、缺库或关闭测试冒充负例通过。尚无新版承接的必要验证不能随旧目标消失。
 
 ## 3. M44-01 冻结：撤独立时序规则引擎
 
@@ -371,7 +371,7 @@ file build/android-{arm64,x86_64}-release-consumer/mira_installed_consumer
 
 ## 11. M44-05 冻结：唯一宿主声明和适配面
 
-状态：In Progress。基准 `b94b27f`。按[资产 §4–5](../design/asset-convergence.md)、[入口 §3–4](../design/conversation-cutover.md)、[收件 §2–3](../design/host-intake.md)、[控制 §3–4](../design/runtime-lifecycle.md)和 [B01](../design/implementation-sequence.md) 收窄 127 个安装头及其传递引用。只验契约，禁止用旧循环兑现新版收件。
+状态：Completed。基准 `b94b27f`。按[资产 §4–5](../design/asset-convergence.md)、[入口 §3–4](../design/conversation-cutover.md)、[收件 §2–3](../design/host-intake.md)、[控制 §3–4](../design/runtime-lifecycle.md)和 [B01](../design/implementation-sequence.md) 收窄 127 个安装头及其传递引用。只验契约，禁止用旧循环兑现新版收件。
 
 **契约**（DEC-002、301、307、308）：C++20 包 1.0.0，源码破坏性替换，精确版本匹配，不承诺 ABI。不改事件、持久化及 Workflow IR schema，不迁移、不回退。宿主向 `ManagedConversation::open` 提交部署范围、外部 Kairo、认证与渠道、环境、模型、工具和预算；`receive` 唯一收件，区分可靠受理、拒绝、写入不明。只读核对与观察、控制、提交人工流程定义和关闭不能带入新对话。B01 `open` 显式返回 `UnsupportedCapability`，不触碰数据或启动工作；B02–B07 分批验证运行语义，不发布中间 SDK。离线 MCP 只输出摘要。
 
@@ -386,10 +386,10 @@ file build/android-{arm64,x86_64}-release-consumer/mira_installed_consumer
 
 | 门禁 | 最小阅读集与反例 | 通过条件 |
 | --- | --- | --- |
-| [ ] G1 | `include/mira`、`tests/headers`、`tests/consumer` | 全部公开头独立编译，消费仅凭公开路径链接；无效版本不能匹配 |
-| [ ] G2 | `examples`、`tests/m40/mcp_digest_test.py` | 终端只接新入口；摘要不授权，保留拒绝用例 |
-| [ ] G3 | `tests/m37`、`tests/m40`、旧安装消费者 | 原进程和内部持久化、流程、模拟器、传输行为有测试承接，不对外分发测试装配 |
-| [ ] G4 | CMake、策略、决策、手册 | 安装头与源码一致、文档和静态门禁通过；干净双消费反例矩阵属 06 |
+| [x] G1 | `include/mira`、`tests/headers`、`tests/consumer` | 全部公开头独立编译，消费仅凭公开路径链接；无效版本不能匹配 |
+| [x] G2 | `examples`、`tests/m40/mcp_digest_test.py` | 终端只接新入口；摘要不授权，保留拒绝用例 |
+| [x] G3 | `tests/m37`、`tests/m40`、旧安装消费者 | 原进程和内部持久化、流程、模拟器、传输行为有测试承接，不对外分发测试装配 |
+| [x] G4 | CMake、策略、决策、手册 | 安装头与源码一致、文档和静态门禁通过；干净双消费反例矩阵属 06 |
 
 ```bash
 set -eo pipefail
@@ -411,3 +411,32 @@ python3 tools/check_architecture.py .
 python3 tools/check_platform_boundary.py .
 git diff --check
 ```
+
+## 12. 2026-12-21 · M44-05 实施与验收记录
+
+基准 `b94b27f`，实施提交 `6c2dde5`。Linux x86_64，GCC 13.3.0、CMake 3.28.3（Unix Makefiles）、Kairo `10e870b`、Mirador `2a9f483`、Mbed TLS `068ff08`。复用 Debug 构建，测试、示例、警告即错误、OpenSSL 和 Mbed TLS 开，PNG 及消毒器关。按 §11 **13/13**；另跑完整构建和 CTest **231/231**，无跳过。两组有重叠，不相加。旧行为仅用隔离夹具、模拟器与本地脚本端点，不连接真实模型或渠道。
+
+- **G1 声明与消费。** [清单](../../tests/headers/CMakeLists.txt#L9)逐头独立编译；源码和重建的安装前缀均为 **20** 个 Mira 头，逐文件相同。原 127 个中 112 个转入私有目录，补 5 个公开头；减少的是外部可见面，不等于删除 107 个实现。[消费工程](../../tests/consumer/CMakeLists.txt)精确匹配 1.0.0、拒绝 0.1；[调用端](../../tests/consumer/main.cpp)编译实例操作，验证模拟器、传输和无效配置。安装导出不含私有路径和测试装配。
+- **G2 唯一入口。** [声明](../../include/mira/managed_conversation.hpp#L127)只允许通过 `open` 建立服务、`receive` 收件。[实现](../../src/host/host_service.cpp)返回 `UnsupportedCapability`；消费者验证未调回调。[终端进程](../../tests/contract/host_entry_test.py)普通输入和带 ID 输入均明确拒绝启动，旧 `--inspect-file` 参数被拒，退出时无输出正文、临时目录仍为空。[离线摘要](../../adapters/net/mcp_digest.cpp)与[拒绝用例](../../tests/m40/mcp_digest_test.py)通过；不赋予执行权限。
+- **G3 行为移交。** [内部组件](../../tests/contract/internal_components_test.cpp)承接旧消费者中存储、恢复和流程等行为。两项历史进程回归改用[本地夹具](../../tests/m37/chat_fixture.cpp)，不再充当新版消费者。`libmira_memory_host.a` 只有 `durable_memory_recovery_host.cpp.o`、`host_service.cpp.o`；五个旧整轮编译单元仅进[测试库](../../tests/CMakeLists.txt#L3)。首次全量 228/231：M25 编排和 M27 实体词表、世界状态扫描仍读旧头位置。只更新[循环](../../tests/m25/m25_host_orchestration_test.cpp#L79)和[世界状态](../../tests/m27/m27_support.hpp#L335)读取路径及注释，保留原断言，复跑通过。
+- **G4 治理。** 修正单文件根未被遍历、非适配头一律判为 Core 的问题；纳入公开、内部和 Mirador 构建树头。[路径反例](../../tests/tools/architecture_paths_test.py) 2/2。架构 10 模块、16 个存量项、0 新增、0 失效，不刷新基线。M41–43 规划检查、文档、平台边界、依赖锁与 SBOM、变更 C++ 文件格式和 Git 差异检查通过。
+
+补充复现（Linux Bash，§11 配置后，两个 CTest 命令组须串行，避免同时重建安装前缀）：
+
+```bash
+set -eo pipefail
+b=build/debug
+cmake --build "$b" -j 8
+ctest --test-dir "$b" -j 4 --output-on-failure
+p="$b/consumer-check/prefix"
+test "$(find "$p/include/mira" -type f | wc -l)" -eq 20
+diff -r include/mira "$p/include/mira"
+ar t "$b/libmira_memory_host.a"
+test -d "$p/lib/cmake/Mira"
+if grep -RE 'src/internal|turn_fixture|chat_fixture' "$p/lib/cmake/Mira"; then exit 1; fi
+python3 tests/tools/architecture_paths_test.py
+python3 tools/check_sbom.py .
+git diff --name-only --diff-filter=AMR b94b27f 6c2dde5 -- '*.hpp' '*.cpp' | xargs clang-format --dry-run --Werror
+```
+
+**未验与责任。** M44 仍在进行。Mira Maintainers 在 06 冻结后再跑干净源码和安装双消费、逐项旧操作及类型反例、可选配置、关闭示例和测试、Android 双架构链接；04 结果不替代本次变更后的复验。B01 禁止启动新版服务，不证明持久受理、交付、防重、恢复或关闭已运行。Mira Maintainers 从 B02 起在隔离环境验证运行语义（含关闭超时、出错、继续回收），B07 复验完整服务；真实宿主和设备不在本项范围，不发布 SDK。
