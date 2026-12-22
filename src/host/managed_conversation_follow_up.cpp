@@ -131,8 +131,11 @@ TurnEngine::run_admitted_task(const ConversationRoute &route, std::string_view t
         });
     if (!registered)
         return finish_failure(registered.error(), ManagedTaskStage::Conversation);
+    // The stored goal is the task objective. Do not replace it with a generic
+    // "evaluate commitment" label: the agent must receive the actual work
+    // target independently of the delivery mechanism.
     ManagedTurnExecution execution{{operation.task, operation.session, operation.task_epoch,
-                                    "Evaluate the due commitment.", model_profile_},
+                                    std::string(title), model_profile_},
                                    std::move(config), events_, runtime_id_, operation.session,
                                    std::move(registry)};
     if (auto started = journal(*events_, runtime_id_, operation, detail::kEvaluationStarted);

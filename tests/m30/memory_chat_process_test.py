@@ -163,6 +163,11 @@ def main(binary):
             return []
         if followup_tool:
             assert tool_names == {'deliver_follow_up'}, body
+            expected_goal = (recurring_quote if recurring else restart_quote if restarting else
+                             unavailable_quote if unavailable else due_quote)
+            assert any(item['role'] == 'user' and
+                       ('Request: ' + expected_goal) in (item.get('content') or '')
+                       for item in body['messages']), body
             if unavailable:
                 message['content'] = 'I cannot inspect the sealed report from this host.'
             elif recurring:

@@ -32,7 +32,8 @@
 - [ ] `M47-02` 让到期工作进入统一任务推进和验证，撤 `run_due_follow_up` 的专用文本循环。
   - [x] 首个切片：到期任务改用 `TurnEngine::execute_turn` 共享的受管对话执行边界，不再自行装配第二个 `ConversationLoop`。
   - [x] 第二个切片：到期任务的模型、工具、事件或准入准备失败也必须经 Mira 统一结算，不能留下已领取但未结算的 Runtime task。
-  - [ ] 后续切片：把到期任务的工作目标、工具授权、观察/验证和交付结算纳入统一任务推进，不再以文本跟进专用逻辑作为任务完成判据。
+  - [x] 第三个切片：把目标存储中的实际工作目标传入受管轮次的 `AgentLoopSpec.goal`，不再用泛化的“评估承诺”标签替代任务目标。
+  - [ ] 后续切片：把到期任务的工具授权、观察/验证和交付结算纳入统一任务推进，不再以文本跟进专用逻辑作为任务完成判据。
 - [ ] `M47-03` 验证父执行与一层子工作交接，区分“已领取”和“已用于判断”。
 
 ## 决策与冻结回答
@@ -67,6 +68,8 @@
 - 2026-12-21：冻结 M47-01；仅 Mira Core，未接 Mirage/Miracle。
 - 2026-12-21：启动 M47-02 首个切片；`run_due_follow_up` 已移除，`GoalDispatchPoller` 交给 `TurnEngine::run_admitted_task`，并复用 `TurnEngine::execute_turn` 的统一受管执行边界。
 - 2026-12-21：补齐到期任务的早期失败结算；模型 profile、工具目录、工具注册和评估事件写入失败现在都走 `ManagedTaskResult` 的统一 Runtime 终态，不再在准备阶段直接返回而遗留活动任务。
+- 2026-12-21：把到期目标的持久文本传入 `AgentLoopSpec.goal`；到期任务不再以泛化的“评估承诺”作为模型目标，后续仍需补齐环境观察、目标验证和交付效果语义。
+- 2026-12-21：目标传递切片验证；`cmake --build build/debug -j 8`、到期对话进程测试（1/1）与文档测试（1/1）通过，`check_docs`、`check_architecture` 和 `git diff --check` 通过。
 - 2026-12-21：完成工具准入与交付证据切片；`open_follow_ups` 允许受管工具目录，`run_admitted_task` 通过 `turn_tools` 按当前任务和路由授权投影工具，并保留 `deliver_follow_up` 作为对外交付选择工具。最终回答文本不再作为交付完成判据；环境观察、目标验证和通用任务结算仍未完成。
 - 2026-12-21：完成任务结果语义切片；`run_admitted_task` 在 Mira 内部返回 `ManagedTaskResult`，区分
   `Completed`、`Cancelled`、`Failed`、`Uncertain` 及对话/交付/结算/取消阶段；通用派发布尔值仅表示已消费，
