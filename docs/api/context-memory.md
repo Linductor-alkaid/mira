@@ -253,9 +253,7 @@ endpoint 与 model 成对出现时生效，双腿皆缺被 `validate()` 拒绝�
   supervisor 既有路径（Deferrable / Interactive）；腿未接线时解析为
   `InvalidArgument`。250ms recall 路径不挂 rerank（DEC-112 纪律）；Layer 2 生产链
   整合另立维护轮。
-- 构建 `mira_hybrid_retrieval_host_consumer` 可运行离线示例，覆盖接线、索引修复、
-  改述查询将目标记忆排在首位、Layer 2 重排和 provider 失败降级。此前独立的 Embedding 示例已合入。
-  [混合检索示例](../../examples/hybrid_retrieval_host_consumer.cpp)
+- 内部验证：[混合召回接线](../../tests/m4/m4_hybrid_wiring_test.cpp)及[重排](../../tests/m18/m18_context_rerank_test.cpp)。
 
 ## text_segmentation.hpp：确定性文本原语
 
@@ -318,8 +316,7 @@ HumanConfirmed 剥离、注入标记、claim-key 冲突、审批闸门）单源�
   返回 `make_model_memory_agent` 装配的 `MemoryAgentProcessor`（每次调用在共享
   transport 上新建 provider），覆盖 MemoryAgentService Record/Compress 路径。
 - **无默认行为翻转**：无模型路径原样保留且仍是缺省；模型供给是宿主 opt-in。
-- 示例：`examples/extraction_supply_host_consumer.cpp`（离线 scripted 全链：wire →
-  consolidate → 确定性 Applied + 模型 Preference PendingApproval → 审批 → 降级轮）。
+- 抽取供给的内部验证见 [M4 测试](../../tests/m4/m4_extraction_supply_test.cpp)。
 
 ## content_markers.hpp
 
@@ -377,10 +374,8 @@ append 后；重试必须复用原 ID 与内容，不能换 ID。异常摘要不
 MemoryConsolidator 对新记录要求精确 scope 和当前有效期，仍使用既有审批/ACL；
 无期限旧记录兼容不意味着得到新保证。Checkpoint 2.0 的期限与旧 reader 隔离、
 C++ 消费者重编译要求见[迁移说明](../compatibility/verified-fact-v1-and-checkpoint-v2.md)。
-可编译正向消费路径见[离线原生事实宿主](../../examples/verified_fact_host_consumer.cpp)：
-simulator 实际 screen width → 稳定证据 → lease → durable event → checkpoint →
-SQLite Memory/query，并验证文件重开幂等及取消/接管后的拒绝。生产宿主必须自行
-实现对应语义和权限 authority；M30 自动记忆装配没有由此开启。
+事实校验见[契约测试](../../tests/contract/verified_fact_test.cpp)，固化和检查点重开见
+[进程测试](../../tests/m4/m4_restart_probe.cpp)。测试夹具不是生产授权策略。
 
 ## memory_consolidation.hpp
 
@@ -419,9 +414,7 @@ Verified Event 到 Memory candidate 的确定性管道：
   `candidates_truncated` 报告 `max_candidates_per_run` 超限数量（不再静默丢弃）；
   `ConsolidationEntry.incumbent` 标识该条目作用的在位主张。
 
-Checkpoint/检索输入经 StandardContextManager 装配并被 provider 消费的独立参考见
-[Context 离线宿主](offline-composition-hosts.md#context边界由宿主显式传递)。该组合
-不自动安装到两个 Loop，也不改变 M25 seam 或 M30 的装配归属。
+上下文管理与检索的内部验证见[离线验证索引](offline-composition-hosts.md)。
 
 FileEventStore v1 恢复出的 UnavailableLegacy flat fact/Completed episode 批次会被
 MemoryConsolidator 明确拒绝，不将缺失时间回填为 now；带持久化验证时间的新事实
@@ -469,7 +462,7 @@ Context/Memory 操作的 Executor 监督者（M4-16）：
 - `begin_shutdown()` 返回 `SupervisorShutdownReport`（含 `critical_drain_complete`），
   按固定顺序停 producer、结算 Critical、回收 worker；`SupervisorToken` 是可移植的
   取消令牌。
-- 完整示例见 [`examples/stateful_agent_consumer.cpp`](../../examples/stateful_agent_consumer.cpp)。
+- 独立进程验证见 [M4 重启测试](../../tests/m4/m4_restart.cmake)。
 
 ## context_retrieval.hpp：Layer 1 检索召回（M17，DEC-032 Stage B）
 
@@ -782,9 +775,7 @@ W1–W5 产物的 Runtime 生产消费者：`AgentLoop` 快照供给缝（契约
 经 `context_items_from_working_context` 的既有 Layer 0 转换消费当前会话**已提交**
 快照（身份对齐门槛 + 有界渲染 + 失败降级，未注入零漂移）；写侧纪律全部归上述
 既有管线（curation/commit/merge），缝不绕过、不豁免、不新增写路径。W3 信号、
-W4 晋升与 W5 fork/merge 的宿主显式调用序由参考宿主
-`examples/working_context_host_consumer.cpp` 示范；本手册 W3/W4/W5 节的语义
-零改动。
+W4 晋升与 W5 fork/merge 的内部编排见 [M25 测试](../../tests/m25/m25_host_orchestration_test.cpp)。
 
 ## stateful_replay.hpp：AnalysisReplay
 
@@ -799,5 +790,4 @@ Network/Tool/Input 能力，不加载真实 Provider continuation。
 - [Stateful agent beta 发布说明](../releases/stateful-agent-beta.md)
 - [DEC-045](../decisions/DEC-045-agent-loop-working-context-seam.md)、
   [M25：宿主集成轮](../plans/m25-host-integration-round.md)、
-  [参考宿主示例](../../examples/working_context_host_consumer.cpp)
-  （`mira_working_context_host_consumer`，consumer 门禁离线可跑）
+  [工作上下文集成测试](../../tests/integration/working_context_host_test.cpp)

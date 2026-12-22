@@ -32,8 +32,7 @@ Gateway 按完整请求预算准入人格的 Internal System 项。当前人格�
 清除旧的远端续接状态。失效后停止转发新的预览，迟到完成只保留诊断和用量。已经发出
 的请求及已经传给 UI 的预览由其外部生命周期管理。审计记录版本与提示摘要。
 
-可运行接线见[记忆宿主示例](../../examples/memory_agent_host_consumer.cpp)，其中两个已绑定
-工作在同一 Gateway 分别使用初始与新激活版本。
+终端人格配置加载见[受管终端](../../examples/memory_chat.cpp)。
 
 文件宿主可以将已定位的配置流交给 `read_agent_persona_config`，再用本地租户和返回的
 Agent ID 在目录激活版本。配置格式见[命令行记忆宿主](durable-memory-host.md#运行命令行记忆宿主)。
@@ -338,7 +337,7 @@ route -> provider -> retry/circuit 监督 -> 预算结算 -> 本地决策解析�
   `ModelGatewayConfig::require_known_price` 默认 **false**；严格宿主须显式设 true。
   允许未知价格不表示免费，须结合 settlement quality 与实际 ledger 余额显示。
   单 profile 装配、完整/缺失/partial usage、取消与迟到结算见
-  [可运行价格宿主](model-price-host.md)。Task scope 限制未核销预留，不是累计账单
+  [网关结算测试](model-price-host.md)。Task scope 限制未核销预留，不是累计账单
   硬限额；多候选费用、resolved model 与审计边界同见该指南。
 - `model_schema.hpp`：`gate_schema_subset()` 限制请求携带的 JSON Schema 子集；
   `parse_decision()` 把响应文本解析为 `DecisionCandidate`（`DecisionParseOutcome`），
@@ -437,8 +436,7 @@ Unknown/Dispatched/side-effect flag 写 uncertain，未知/执行异常或错误
 本轮，不自动重发。取消/到期后的迟到结果不能让本轮进入 Completed。关键日志写入错误
 传播给调用方，主循环返回 Failed/Cancelled；普通 Observer/诊断 append 不承担提交门槛。
 
-迁移参考：[离线耐久派发宿主](../../examples/journaled_action_consumer.cpp) 展示
-FileEventStore、资源租约、Executor future 与恢复；仅操作 Simulator，不证明真实平台
+耐久派发的内部验证见[动作日志测试](../../tests/m1/m1_action_journal_test.cpp)，不证明真实平台
 Takeover 或断电保证。完整职责与兼容性见
 [DEC-075](../decisions/DEC-075-agent-loop-journaled-input-dispatch.md)。
 
@@ -507,8 +505,8 @@ loop.set_working_context_supplier(
   `WorkingContextSeamDegraded` 诊断事件（异常文本不进入事件面），循环继续，
   下一步恢复注入；空 store（空 optional）是正常空态，零条目零诊断。
 - **零自动化**：Loop 不发 W3 信号、不触发晋升、不调用 fork/merge——W3/W4/W5
-  全部宿主显式编排（[Context 与 Memory API](context-memory.md) 对应节；参考
-  宿主 `examples/working_context_host_consumer.cpp` 示范完整调用序）。
+  需要显式编排（[Context 与 Memory API](context-memory.md) 对应节；
+  [内部集成测试](../../tests/integration/working_context_host_test.cpp)）。
 
 ## conversation_loop.hpp：无观察对话循环（DEC-047）
 

@@ -14,8 +14,12 @@ from wsgiref.simple_server import make_server
 
 def main(binary):
     with tempfile.TemporaryDirectory() as state:
-        old = subprocess.run([binary, state, "--managed-text"], input=b"", capture_output=True)
-        assert old.returncode == 2 and b"--message-ids" in old.stderr
+        for args in (["--managed-text"], ["--serve-commitments"], ["--inspect-file", "file"],
+                     ["--forget-preference", "answer.style"], ["--forget-session-memory"],
+                     ["--forget-session-memory", "1" * 32, "2" * 32]):
+            old = subprocess.run([binary, state, *args], input=b"", capture_output=True, timeout=5)
+            assert old.returncode == 2 and b"--message-ids" in old.stderr and not old.stdout, old
+            assert not list(Path(state).iterdir()), args
     requests = []
 
     def model(environ, start_response):
@@ -129,18 +133,23 @@ def main(binary):
                              MIRA_MEMORY_MAX_OUTPUT_TOKENS=str(output)),
                 )
 
-            # Legacy directories keyed deliveries by the original principal's user UUID.
-            legacy = state / "legacy"
-            legacy.mkdir()
-            principal = (state / "principal").read_text()
-            (legacy / "principal").write_text(principal)
-            first = chat(legacy, "legacy message", 32000, framed=True)
+            # A missing identity must not silently change the delivery key on restart.
+            identity = state / "identity"
+            first = chat(identity, "same message", 32000, framed=True)
             assert first.returncode == 0 and first.stdout == "fixture answer\n", first.stderr
-            assert (legacy / "agent-id").read_text().strip() == principal.splitlines()[1]
-            (legacy / "agent-id").unlink()
+            agent = (identity / "agent-id").read_text()
+            assert agent.strip() != (identity / "principal").read_text().splitlines()[1]
             count = len(requests)
-            replay = chat(legacy, "legacy message", 32000, framed=True)
+            replay = chat(identity, "same message", 32000, framed=True)
             assert replay.returncode == 0 and not replay.stdout and len(requests) == count, replay.stderr
+            for name in ("agent-id", "principal"):
+                path = identity / name
+                saved = path.read_text()
+                path.unlink()
+                failed = chat(identity, "same message", 32000, framed=True)
+                assert failed.returncode == 1 and "incomplete local identity" in failed.stderr, failed
+                assert not path.exists() and not failed.stdout and len(requests) == count
+                path.write_text(saved)
 
             # Delivery is durable even if the separate decision transaction rolls back.
             for fail in (True, False):

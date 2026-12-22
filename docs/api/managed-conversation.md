@@ -1,7 +1,7 @@
 # 受管文本收发
 
 > 状态：Active
-> 更新日期：2026-12-16
+> 更新日期：2026-12-21
 > 依据：[DEC-282](../decisions/DEC-282-managed-text-message-delivery.md)、[DEC-283](../decisions/DEC-283-shared-conversation-egress.md)、[DEC-284](../decisions/DEC-284-managed-conversation-owns-commitment-dispatch.md)、[DEC-286](../decisions/DEC-286-managed-dialog-turn.md)、[DEC-287](../decisions/DEC-287-managed-conversation-open.md)、[DEC-290](../decisions/DEC-290-unified-agent-host.md)、[DEC-293](../decisions/DEC-293-unified-tool-access.md)
 
 常驻文本宿主链接 `Mira::memory_host`，在非 worker 线程调用 `ManagedConversation::open(config, channel)`。
@@ -90,8 +90,8 @@ Mira 核验目标任务、会话主体和任务世代，评估承诺，并通过
 使用与[命令行记忆宿主](durable-memory-host.md#运行命令行记忆宿主)相同的模型环境变量。
 普通聊天自动生成消息 ID。`--message-ids` 从每行读取消息 ID、制表符和正文。
 两种格式都启动到期检查，单条输入失败后仍可继续收件，关闭时以非零状态报告失败。进程保持运行时，即使 stdin
-没有新消息，也能把已接纳承诺的结果送到 stdout。普通回复使用原来的纯文本行，到期承诺按
-`--serve-commitments` 的格式输出含 `operation`、`session`、`task` 和 `message` 的 JSON 行。
+没有新消息，也能把已接纳承诺的结果送到 stdout。普通回复使用纯文本行，到期承诺输出含
+`operation`、`session`、`task` 和 `message` 的 JSON 行。除数据目录外只接受 `--message-ids`，无需专用派发模式。
 
 ```bash
 printf 'msg-1\t你好\n' | build/debug/mira_memory_chat PRIVATE_DATA_DIRECTORY --message-ids

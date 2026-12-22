@@ -74,7 +74,7 @@ FTS 与 vector 的候选 ID 集合必须来自同一次已完成 ACL、生命周
   求交。exact-only 查询不生成该参数，不改变 schema、写入或异步生命周期。
   新增 `mira_m4_memory_scope_budget_test`，回放到修复前的 `1bc162e` 时，外 scope FTS、
   敏感内容 FTS 和外 scope 向量三组断言均失败；恢复修复后通过。
-- [示例](../../examples/stateful_agent_consumer.cpp)改用 FileEventStore，从提交的
+- 示例（`1eab175:examples/stateful_agent_consumer.cpp`）改用 FileEventStore，从提交的
   envelope 派生记忆，独立进程 seed/inspect/seed/inspect 验证 SQLite FTS、scope、
   checkpoint 摘要与正常关闭恢复。显式目录保留数据；默认 smoke 只清理独占临时目录。
 

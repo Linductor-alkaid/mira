@@ -131,7 +131,7 @@ ModelRequest request_for(const ModelProfile &profile) {
 
 bool check(bool condition, const char *name) {
     if (!condition)
-        std::cerr << "price host validation failed: " << name << '\n';
+        std::cerr << "gateway settlement validation failed: " << name << '\n';
     return condition;
 }
 
@@ -246,36 +246,6 @@ bool run_case(kairo::Executor &executor, Scenario scenario, const char *name) {
                    name))
             return false;
     }
-    const bool known_total =
-        result && result.value().settlement.quality == ReconciliationQuality::Reconciled;
-    std::string cost = "unknown";
-    std::string quality = "AmbiguousCompletion";
-    if (rejected || scenario == Scenario::CancelBeforeWrite) {
-        cost = rejected ? "not-dispatched" : "not-sent";
-        quality = "Rejected";
-    } else if (result) {
-        switch (result.value().settlement.quality) {
-        case ReconciliationQuality::Reconciled:
-            quality = "Reconciled";
-            cost = std::to_string(spent) + " micro USD";
-            break;
-        case ReconciliationQuality::MissingUsage:
-            quality = "MissingUsage";
-            break;
-        case ReconciliationQuality::PartialUsage:
-            quality = "PartialUsage";
-            cost = "partial";
-            break;
-        case ReconciliationQuality::UnknownPrice:
-            quality = "UnknownPrice";
-            break;
-        }
-    }
-    std::cout << name << ": quality=" << quality << " cost=" << cost << " reported_spent=" << spent
-              << " reserved_cost=" << held.cost_micros << " reserved_input=" << held.input_tokens
-              << " reserved_output=" << held.output_tokens << " reserved_requests=" << held.requests
-              << " audit=" << (!rejected && !known_total && scenario != Scenario::CancelBeforeWrite)
-              << '\n';
     return true;
 }
 } // namespace
@@ -307,7 +277,6 @@ int main() {
             {Scenario::LateSuccess, "cancel-late-success"},
             {Scenario::LateMissing, "cancel-late-usage-missing"},
             {Scenario::AmbiguousCancelled, "cancel-ambiguous"}};
-        std::cout << "OFFLINE FIXTURE PRICES; no supplier quote or network billing\n";
         for (const auto &[scenario, name] : cases) {
             if (!ok)
                 break;
@@ -317,7 +286,7 @@ int main() {
             }
         }
     } catch (...) {
-        std::cerr << "price host task or submission failed\n";
+        std::cerr << "gateway settlement task or submission failed\n";
         ok = false;
     }
     if (executor.shutdown(true) != kairo::ShutdownResult::Completed)

@@ -426,7 +426,7 @@ safe context 引用的数据。
 ## 16. 关联文档
 
 [DEC-086](../decisions/DEC-086-offline-composition-hosts.md) 的
-[离线恢复宿主](../api/offline-composition-hosts.md#recovery规划输出控制下一步行为)
+旧离线恢复宿主（`1eab175:examples/recovery_planner_host_consumer.cpp`）
 把 FileEventStore/SQLite cache 的重开规划接到新的只读观察；未证实时保留 pending/pin，
 不发清除状态的 VerificationResult，不重发输入。样板依赖 03 的 Linux 契约证据，
 不能替代 OS 强杀/断电、平台中断门禁。BUG-20261106-001 后续按 DEC-087 修复新

@@ -109,6 +109,7 @@ mira_add_m3_test(mira_m3_connection_policy_test m3/m3_connection_policy_test.cpp
 
 mira_add_m3_test(mira_m3_private_endpoint_test m3/m3_private_endpoint_test.cpp)
 mira_add_m3_test(mira_m3_gateway_test m3/m3_gateway_test.cpp)
+mira_add_m3_test(mira_m3_gateway_settlement_test m3/m3_gateway_settlement_test.cpp)
 mira_add_m3_test(mira_m3_agent_loop_test m3/m3_agent_loop_test.cpp)
 mira_add_m3_test(mira_m3_tool_executor_test m3/m3_tool_executor_test.cpp)
 mira_add_m3_test(mira_m3_tool_loop_test m3/m3_tool_loop_test.cpp)
@@ -277,6 +278,15 @@ mira_add_m4_store_test(mira_m4_consolidation_test m4/m4_consolidation_test.cpp)
 mira_add_m4_store_test(mira_m4_extraction_supply_test m4/m4_extraction_supply_test.cpp)
 mira_add_m4_store_test(mira_m4_write_evolution_test m4/m4_write_evolution_test.cpp)
 mira_add_m4_store_test(mira_m4_stateful_replay_test m4/m4_stateful_replay_test.cpp)
+add_executable(mira_m4_restart_probe m4/m4_restart_probe.cpp)
+target_link_libraries(mira_m4_restart_probe PRIVATE Mira::state_store kairo::kairo)
+mira_enable_warnings(mira_m4_restart_probe)
+mira_enable_sanitizers(mira_m4_restart_probe)
+add_test(NAME mira_m4_restart_test COMMAND "${CMAKE_COMMAND}"
+    -DPROBE=$<TARGET_FILE:mira_m4_restart_probe>
+    -DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/m4/m4_restart.cmake")
+set_tests_properties(mira_m4_restart_test PROPERTIES LABELS "integration;m4" TIMEOUT 300)
 mira_add_m4_store_test(mira_m4_fusion_eval_test m4/m4_fusion_eval.cpp)
 mira_add_m4_store_test(mira_m4_memory_embedding_test m4/m4_memory_embedding_test.cpp)
 mira_add_m4_store_test(mira_m4_hybrid_wiring_test m4/m4_hybrid_wiring_test.cpp)
@@ -810,8 +820,8 @@ mira_add_m24_test(mira_m24_fork_merge_eval m24/m24_fork_merge_eval.cpp)
 # rendering, degradation) and the explicit host orchestration of the W3/W4/W5
 # surfaces over the existing pipelines. Gates HI-G1..G4 live in the
 # tests/m25/ contract/lifecycle matrix (IVA-owned), HI-G5 in
-# tests/integration/working_context_host_test.cpp and HI-G6 in
-# examples/working_context_host_consumer.cpp (label consumer). The compile
+# tests/integration/working_context_host_test.cpp. The former standalone
+# consumer (HI-G6) was retired in M44-03. The compile
 # definition below anchors the symbol-level zero-automation scan at the
 # product sources.
 # ---------------------------------------------------------------------------

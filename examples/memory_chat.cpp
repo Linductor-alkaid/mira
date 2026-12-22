@@ -1,39 +1,30 @@
-#include "dialog_social.hpp"
-#include "durable_services.hpp"
-#include "memory_chat_skill.hpp"
-#include "memory_use_handoff.hpp"
-
 #include <mira/adapters/net/mbedtls_tls.hpp>
 #include <mira/adapters/net/socket_transport.hpp>
 #include <mira/adapters/simulator/simulator_environment.hpp>
 #include <mira/agent_persona.hpp>
-#include <mira/conversation_log.hpp>
-#include <mira/interaction_coordinator.hpp>
+#include <mira/environment.hpp>
+#include <mira/json.hpp>
 #include <mira/managed_conversation.hpp>
-#include <mira/memory_agent.hpp>
 #include <mira/model_provider.hpp>
-#include <mira/social_profile.hpp>
-#include <mira/sqlite_conversation_index.hpp>
-#include <mira/sqlite_memory_store.hpp>
-#include <mira/sqlite_social_directory.hpp>
-#include <mira/state_store.hpp>
-#include <mira/text_segmentation.hpp>
 
 #include <kairo/executor.hpp>
 
-#include <algorithm>
 #include <charconv>
+#include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <fstream>
-#include <future>
 #include <iostream>
-#include <iterator>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 #include <type_traits>
+#include <utility>
 
 namespace {
 using namespace mira;
@@ -79,12 +70,10 @@ class ChatSecret final : public ISecretResolver {
     std::string key_;
 };
 
-Id128 local_agent(const std::filesystem::path &root, const PrincipalContext &principal,
-                  bool legacy) {
+Id128 local_agent(const std::filesystem::path &root) {
     const auto path = root / "agent-id";
     if (!std::filesystem::exists(path)) {
-        // Legacy journals used the original user's UUID in the agent slot.
-        const auto id = legacy ? principal.user_id.value : Id128::generate();
+        const auto id = Id128::generate();
         std::ofstream output(path);
         output << id.to_string() << '\n';
         output.close();
@@ -128,8 +117,6 @@ PrincipalContext local_principal(const std::filesystem::path &root) {
     grant.version = 1;
     grant.capability = "mira.interaction.input";
     principal.grants.push_back(grant);
-    grant.capability = "mira.memory.manage";
-    principal.grants.push_back(grant);
     return principal;
 }
 
@@ -140,321 +127,6 @@ std::optional<AgentPersonaConfiguration> load_persona(const std::filesystem::pat
     std::ifstream input(path, std::ios::binary);
     require(input.is_open(), "cannot open agent persona");
     return take(read_agent_persona_config(input), "read agent persona");
-}
-
-MemoryAgentResult await_memory(InteractionCoordinator &coordinator,
-                               const PrincipalContext &principal, TaskId task,
-                               MemoryAgentMode mode) {
-    const auto status = take(coordinator.memory_status(principal, task), "memory status");
-    if (status.error)
-        take(Result<void>{*status.error}, "memory status");
-    require(status.job && status.job->result.wait_for(35s) == std::future_status::ready,
-            "memory job did not finish");
-    auto result = take(status.job->result.get(), "memory job");
-    require(result.mode == mode, "unexpected memory job mode");
-    return result;
-}
-
-void erase_social_preference(SqliteSocialDirectory &directory, SqliteMemoryStore &store,
-                             const PrincipalContext &speaker, const std::string &reporter,
-                             std::string_view field) {
-    const SocialEnvironmentKey environment{speaker.tenant_id, speaker.host_id.value};
-    const SocialAccountKey account{dialog_social::account_namespace("local-cli", reporter),
-                                   speaker.user_id.value};
-    for (;;) {
-        const auto recalled =
-            take(directory.recall_account_attribute(environment, account, std::string(field), 64),
-                 "recall speaker preference");
-        if (!recalled || recalled->assertions.records.empty())
-            return;
-        for (const auto &record : recalled->assertions.records) {
-            const auto receipt = take(store.erase_record({OperationId::generate(), record.scope,
-                                                          record.id, record.version}),
-                                      "erase social preference");
-            require(receipt.erasure.status == ErasureStatus::Complete,
-                    "social preference erasure is pending");
-            std::cout << "social-preference-erasure field=" << field
-                      << " record=" << record.id.to_string() << " status=Complete\n";
-        }
-    }
-}
-
-void settle_task(MiraRuntime &runtime, TaskId task, TaskState terminal) {
-    auto completion = take(runtime.complete_task(task, {terminal, std::nullopt}), "complete task");
-    const auto outcome = take(completion.outcome(10s), "wait for task completion");
-    require(outcome.status == SettlementStatus::Applied && outcome.task &&
-                outcome.task->state == terminal,
-            "runtime did not settle task");
-}
-
-OperationContext memory_management_context(SessionId session) {
-    auto context = make_control_context();
-    context.session = session;
-    context.deadline = std::chrono::steady_clock::now() + 30s;
-    return context;
-}
-
-template <class Erase>
-void manage_memory(kairo::Executor &executor, MiraRuntime &runtime, MemoryAgentService &memory,
-                   const PrincipalContext &principal, SessionId session, MemoryScope scope,
-                   const char *goal, Erase erase) {
-    const auto work = take(runtime.submit_task(session, {goal, {}}), "open data management task");
-    require(take(work.command.outcome(10s), "wait for data management task").status ==
-                SettlementStatus::Applied,
-            "runtime did not open the data management task");
-    const auto task = take(runtime.task_snapshot(work.id), "read data management task");
-    MemoryWorkBinding binding;
-    binding.principal = principal;
-    binding.work = {task.id, session, task.epoch, goal, {}};
-    binding.scopes = {scope};
-    binding.environment_epoch = task.environment_epoch;
-    binding.request_current = [&runtime, task] {
-        const auto current = runtime.task_snapshot(task.id);
-        return current && current.value().epoch == task.epoch &&
-               !is_terminal(current.value().state);
-    };
-    take(memory.bind(std::move(binding)), "bind data management task");
-    auto context = memory_management_context(session);
-    context.task = task.id;
-    context.task_epoch = task.epoch;
-    std::exception_ptr failure;
-    try {
-        executor.submit_auto([&] { erase(context); }).get();
-    } catch (...) {
-        failure = std::current_exception();
-    }
-    settle_task(runtime, task.id, failure ? TaskState::Failed : TaskState::Completed);
-    take(memory.retire(task.id), "retire data management task");
-    take(memory.release_work(task.id), "release data management task");
-    if (failure)
-        std::rethrow_exception(failure);
-}
-
-void forget_preference(kairo::Executor &executor, MiraRuntime &runtime,
-                       InteractionCoordinator &coordinator, MemoryAgentService &memory,
-                       const PrincipalContext &principal, SessionId session, std::string key) {
-    manage_memory(
-        executor, runtime, memory, principal, session, memory_user_scope(principal),
-        "Erase a user preference", [&](const OperationContext &context) {
-            const auto target =
-                take(coordinator.resolve_memory_target(
-                         principal, {MemoryScopeKind::User, MemoryKind::Preference, key}, context),
-                     "resolve preference to erase");
-            if (!target) {
-                std::cout << "preference-erasure status=not-found\n";
-                return;
-            }
-            const MemoryForgetRequest request{OperationId::generate(), MemoryScopeKind::User,
-                                              target->record, target->version};
-            std::cout << "preference-erasure operation=" << request.operation.to_string()
-                      << " record=" << request.record.to_string()
-                      << " version=" << request.expected_version << std::flush;
-            const auto receipt = coordinator.submit_forget_intent(principal, request, context);
-            if (!receipt) {
-                std::cout << " status=failed\n";
-                take(Result<void>{receipt.error()}, "erase preference");
-            }
-            const auto &erasure = receipt.value().erasure;
-            std::cout << " status=" << erasure_status_name(erasure.status)
-                      << " records=" << erasure.counts.records_removed
-                      << " versions=" << erasure.counts.versions_removed << '\n';
-            require(erasure.status == ErasureStatus::Complete, "preference erasure is pending");
-        });
-}
-
-struct SessionMemoryErasure {
-    // Present together when resuming a previously registered operation.
-    SessionId session;
-    OperationId operation;
-};
-
-void forget_session_memory(kairo::Executor &executor, MiraRuntime &runtime,
-                           InteractionCoordinator &coordinator, MemoryAgentService &memory,
-                           const PrincipalContext &principal, SessionId session,
-                           OperationId resume) {
-    const bool resuming = !resume.is_nil();
-    const MemoryScopeForgetRequest request{
-        resuming ? resume : OperationId::generate(), MemoryScopeKind::Session, {}};
-    const auto erase = [&](const OperationContext &context) {
-        std::cout << "session-memory-erasure session=" << session.to_string()
-                  << " operation=" << request.operation.to_string() << std::endl;
-        const auto receipt =
-            take(coordinator.submit_scope_forget_intent(principal, request, context),
-                 "erase session memory");
-        const auto &erasure = receipt.storage.erasure;
-        std::cout << "status=" << erasure_status_name(erasure.status)
-                  << " records=" << erasure.counts.records_removed
-                  << " versions=" << erasure.counts.versions_removed << " conversation-index="
-                  << (receipt.conversation_index_erased ? "erased" : "absent") << '\n';
-        require(erasure.status == ErasureStatus::Complete, "session memory erasure is pending");
-    };
-    if (resuming) {
-        const auto context = memory_management_context(session);
-        executor.submit_auto([&] { erase(context); }).get();
-    } else {
-        manage_memory(executor, runtime, memory, principal, session,
-                      memory_session_scope(principal, session), "Erase session memory", erase);
-    }
-}
-
-void record_memory_use(InteractionCoordinator &coordinator, IMemory &store,
-                       const PrincipalContext &principal, const ModelContextSnapshot &skill,
-                       const MemoryUseReceipt &receipt, const OperationContext &context) {
-    auto host = receipt;
-    auto work = receipt;
-    const auto includes = [](const ModelContextSnapshot &context_snapshot,
-                             const MemoryUseReference &ref) {
-        return std::ranges::any_of(context_snapshot.memory_candidates, [&](const auto &candidate) {
-            return std::ranges::find(candidate.records, ref) != candidate.records.end();
-        });
-    };
-    const auto host_supplied = [&](const MemoryUseReference &ref) { return includes(skill, ref); };
-    std::erase_if(work.records, host_supplied);
-    std::erase_if(host.records, [&](const auto &ref) { return !host_supplied(ref); });
-    if (!work.records.empty())
-        take(coordinator.record_admitted_memory_use(principal, work, context),
-             "record work memory use");
-    if (!host.records.empty())
-        take(store.record_memory_use(
-                 host, context, [&] { return !context.cancelled_or_expired(Timestamp::now()); }),
-             "record host-supplied memory use");
-}
-
-void inspect_file(kairo::Executor &executor, MiraRuntime &runtime,
-                  InteractionCoordinator &coordinator, MemoryAgentService &memory,
-                  ModelGateway &gateway, const ModelProfile &profile,
-                  const PrincipalContext &principal, const std::shared_ptr<FileEventStore> &events,
-                  RuntimeId runtime_id, const std::filesystem::path &inspect_path,
-                  const std::shared_ptr<IEnvironment> &environment,
-                  const std::shared_ptr<IMemory> &store) {
-    const auto supply_memory = memory.context_supplier();
-    std::string message;
-    while (std::getline(std::cin, message)) {
-        if (message.empty())
-            continue;
-        InputEnvelope envelope;
-        envelope.principal = principal;
-        envelope.input_id = Id128::generate().to_string();
-        envelope.content = message;
-        envelope.requested_intent = RouteIntent::NewTask;
-        const auto input = take(coordinator.submit_input(std::move(envelope)), "submit input");
-        require(input.stage == InputStage::Routed && input.session_id && input.task_id,
-                "input was not routed");
-        const auto session = *input.session_id;
-        const auto task = *input.task_id;
-        const auto snapshot = take(runtime.task_snapshot(task), "read task");
-        std::optional<EventId> file_observation;
-        ConversationLoopConfig loop_config;
-        loop_config.model_call_deadline = 60s;
-        ConversationLoop loop(gateway, loop_config);
-        auto registry = std::make_shared<BuiltinToolRegistry>();
-        memory_chat_file::InspectionSkill skill(executor, runtime, snapshot, environment, principal,
-                                                events, runtime_id);
-        const auto skill_memory =
-            take(executor.submit_auto([&] { return skill.initialize(inspect_path, store); }).get(),
-                 "initialize file inspection skill");
-        auto tool = skill.inspection_tool(file_observation);
-        take(registry->register_tool(std::move(tool.spec), std::move(tool.handler)),
-             "register file inspection tool");
-        loop.set_tool_registry(registry);
-        loop.set_event_store(events, runtime_id, session);
-        take(coordinator.register_sink(task, std::make_shared<ConversationLoopInputSink>(loop)),
-             "register conversation sink");
-        (void)await_memory(coordinator, principal, task, MemoryAgentMode::Recall);
-        auto context = make_control_context();
-        context.task = task;
-        context.session = session;
-        context.task_epoch = snapshot.epoch;
-        context.deadline = std::chrono::steady_clock::now() + 30s;
-        gateway.set_context_supplier(
-            [supply_memory,
-             &skill_memory](const ModelRequest &request,
-                            const OperationContext &operation) -> Result<ModelContextSnapshot> {
-                auto supplied = supply_memory(request, operation);
-                if (!supplied)
-                    return supplied.error();
-                auto &model = supplied.value();
-                model.candidates.insert(model.candidates.end(), skill_memory.candidates.begin(),
-                                        skill_memory.candidates.end());
-                model.memory_candidates.insert(model.memory_candidates.end(),
-                                               skill_memory.memory_candidates.begin(),
-                                               skill_memory.memory_candidates.end());
-                return supplied;
-            });
-        context.deadline = std::chrono::steady_clock::now() + 90s;
-        const AgentLoopSpec spec{task, session, snapshot.epoch, "Answer the user message.",
-                                 profile.id};
-        auto [outcome,
-              memory_uses] = example::collect_memory_use(gateway, loop_config.max_turns, [&] {
-            try {
-                auto result = executor.submit_auto([&] { return loop.run(spec, context); }).get();
-                gateway.set_context_supplier(supply_memory);
-                return result;
-            } catch (...) {
-                gateway.set_context_supplier(supply_memory);
-                throw;
-            }
-        });
-        const auto result = take(std::move(outcome), "run conversation");
-        const bool inspected = file_observation.has_value();
-        const auto terminal = result.outcome == ConversationOutcome::Answered && inspected
-                                  ? TaskState::Completed
-                                  : TaskState::Failed;
-        if (terminal == TaskState::Completed) {
-            std::cout << result.answer << '\n' << std::flush;
-            take(coordinator.record_answer(input.input_id, "Conversation answered"),
-                 "record answer");
-        } else {
-            if (!inspected)
-                std::cerr << "file inspection did not produce a verified observation\n";
-            std::cerr << "conversation " << conversation_outcome_name(result.outcome) << ": "
-                      << result.safe_summary << '\n';
-        }
-        context.deadline = std::chrono::steady_clock::now() + 30s;
-        gateway.set_persona_supplier({});
-        if (!memory_uses.empty()) {
-            executor
-                .submit_auto([&] {
-                    for (const auto &receipt : memory_uses) {
-                        record_memory_use(coordinator, *store, principal, skill_memory, receipt,
-                                          context);
-                        for (const auto &ref : receipt.records)
-                            std::cerr << "memory-use request=" << receipt.request.to_string()
-                                      << " scope=" << ref.scope_digest.to_string()
-                                      << " record=" << ref.record.to_string()
-                                      << " version=" << ref.version << '\n';
-                    }
-                })
-                .get();
-        }
-        take(coordinator.unregister_sink(task), "unregister conversation sink");
-        settle_task(runtime, task, terminal);
-        take(coordinator.record_settlement(input.input_id, terminal), "record settlement");
-        if (terminal == TaskState::Completed) {
-            std::cerr << "file-skill-run run=" << skill.run()->to_string() << '\n';
-            if (skill.retain_selected()) {
-                const auto report =
-                    executor.submit_auto([&] { return skill.retain(context); }).get();
-                if (report) {
-                    const auto counts = report.value().consolidation.recording_counts();
-                    std::cerr << "skill-memory record=" << report.value().record.to_string()
-                              << " applied=" << counts.applied << '\n';
-                } else {
-                    std::cerr << "skill-memory: " << report.error().safe_message << '\n';
-                }
-            }
-        }
-        const auto recorded = await_memory(coordinator, principal, task, MemoryAgentMode::Record);
-        std::cerr << "memory-record session=" << session.to_string()
-                  << " through=" << recorded.through_event_sequence
-                  << " applied=" << recorded.recording_counts().applied << '\n';
-        if (file_observation)
-            std::cerr << "file-observation event=" << file_observation->to_string() << '\n';
-        if (terminal != TaskState::Completed)
-            throw std::runtime_error("conversation task failed");
-        return;
-    }
-    throw std::runtime_error("provide one file inspection instruction on stdin");
 }
 
 std::chrono::minutes load_time_offset() {
@@ -571,7 +243,7 @@ ChatModel connect_model(kairo::Executor &executor) {
 
 void run_managed_dialog(kairo::Executor &executor, const std::filesystem::path &root,
                         const PrincipalContext &principal, Id128 agent_id, std::string reporter,
-                        std::chrono::minutes time_offset, bool serve_only, bool uses_message_ids) {
+                        std::chrono::minutes time_offset, bool uses_message_ids) {
     auto persona = load_persona(root);
     const auto model = connect_model(executor);
     const ConversationRoute route{principal, "terminal", "stdout"};
@@ -616,13 +288,7 @@ void run_managed_dialog(kairo::Executor &executor, const std::filesystem::path &
                   }}),
              "start managed conversation");
     std::cerr << "commitment-dispatch ready" << '\n';
-    bool success = true;
-    if (!serve_only) {
-        success = receive_lines(*conversation, principal, uses_message_ids);
-    } else {
-        std::string shutdown;
-        std::getline(std::cin, shutdown);
-    }
+    const bool success = receive_lines(*conversation, principal, uses_message_ids);
     const auto status = take(conversation->close(), "close managed conversation");
     std::cerr << "commitment-dispatch submitted=" << status.submitted
               << " started=" << status.started << " fulfilled=" << status.fulfilled
@@ -632,102 +298,12 @@ void run_managed_dialog(kairo::Executor &executor, const std::filesystem::path &
     require(success, "one or more conversation inputs failed");
 }
 
-void run(kairo::Executor &executor, const std::filesystem::path &root,
-         const std::optional<std::string> &forget_key,
-         const std::optional<SessionMemoryErasure> &forget_session,
-         const std::optional<std::filesystem::path> &inspect_path, bool serve_only,
-         bool uses_message_ids) {
-    const auto time_offset = load_time_offset();
-    const bool existing = std::filesystem::exists(root / "principal");
-    const auto principal = local_principal(root);
-    const auto agent_id = local_agent(root, principal, existing);
-    auto reporter = setting("MIRA_MEMORY_SPEAKER");
-    if (reporter.empty())
-        reporter = "local";
-    require(dialog_social::valid_reporter(reporter), "invalid MIRA_MEMORY_SPEAKER");
-    if (!inspect_path && !forget_key && !forget_session) {
-        run_managed_dialog(executor, root, principal, agent_id, std::move(reporter), time_offset,
-                           serve_only, uses_message_ids);
-        return;
-    }
-    host_detail::DurableServices services;
-    const bool resume_erasure = forget_session && !forget_session->operation.is_nil();
-    const auto session =
-        resume_erasure
-            ? forget_session->session
-            : take(host_detail::conversation_session(root, principal, forget_session.has_value()),
-                   "open conversation identity");
-    std::shared_ptr<IEnvironment> environment;
-    if (!resume_erasure)
-        environment = std::make_shared<adapters::simulator::SimulatorEnvironment>();
-    services.bindings.push_back({{principal, {}, {}}, session});
-    take(services.initialize(executor, root, environment), "open durable services");
-    auto &runtime = services.runtime;
-    auto &coordinator = *services.coordinator;
-    auto &service = services.service;
-    auto &memory = services.memory;
-    auto &directory = services.social;
-    std::exception_ptr error;
-    try {
-        if (forget_session) {
-            forget_session_memory(executor, runtime, coordinator, *service, principal, session,
-                                  forget_session->operation);
-            take(host_detail::retire_session(root, principal, session),
-                 "retire erased conversation");
-        } else if (forget_key) {
-            if (const auto field = social_preference_field(*forget_key))
-                executor
-                    .submit_auto([&] {
-                        erase_social_preference(*directory, *memory, principal, reporter, *field);
-                    })
-                    .get();
-            forget_preference(executor, runtime, coordinator, *service, principal, session,
-                              *forget_key);
-        } else {
-            const auto model = connect_model(executor);
-            services.gateway = host_detail::make_gateway(executor, model.provider(), time_offset);
-            if (auto persona = load_persona(root))
-                take(services.bind_persona(principal.tenant_id, std::move(*persona)),
-                     "activate agent persona");
-            inspect_file(executor, runtime, coordinator, *service, *services.gateway,
-                         *model.profile, principal, services.events, services.runtime_id,
-                         *inspect_path, environment, memory);
-        }
-    } catch (...) {
-        error = std::current_exception();
-    }
-    take(services.close(), "close durable services");
-    if (error)
-        std::rethrow_exception(error);
-}
 } // namespace
 
 int main(int argc, char **argv) {
     const bool uses_message_ids = argc == 3 && std::string_view(argv[2]) == "--message-ids";
-    const bool serve_only = argc == 3 && std::string_view(argv[2]) == "--serve-commitments";
-    std::optional<std::string> forget_key;
-    if (argc == 4 && std::string_view(argv[2]) == "--forget-preference" && argv[3][0] != '\0')
-        forget_key = argv[3];
-    std::optional<std::filesystem::path> inspect_path;
-    if (argc == 4 && std::string_view(argv[2]) == "--inspect-file" && argv[3][0] != '\0')
-        inspect_path = argv[3];
-    std::optional<SessionMemoryErasure> forget_session;
-    if ((argc == 3 || argc == 5) && std::string_view(argv[2]) == "--forget-session-memory") {
-        if (argc == 3) {
-            forget_session.emplace();
-        } else {
-            const auto session = SessionId::parse(argv[3]);
-            const auto operation = OperationId::parse(argv[4]);
-            if (session && !session->is_nil() && operation && !operation->is_nil())
-                forget_session = SessionMemoryErasure{*session, *operation};
-        }
-    }
-    if (argc != 2 && !forget_key && !forget_session && !inspect_path && !serve_only &&
-        !uses_message_ids) {
-        std::cerr << "Usage: mira_memory_chat PRIVATE_DATA_DIRECTORY "
-                     "[--message-ids | --serve-commitments | --forget-preference KEY | "
-                     "--inspect-file PATH | "
-                     "--forget-session-memory [SESSION OPERATION]]\n";
+    if (argc != 2 && !uses_message_ids) {
+        std::cerr << "Usage: mira_memory_chat PRIVATE_DATA_DIRECTORY [--message-ids]\n";
         return 2;
     }
     kairo::Executor executor;
@@ -740,11 +316,23 @@ int main(int argc, char **argv) {
     try {
         const std::filesystem::path root(argv[1]);
         require(std::filesystem::is_directory(root), "create a private data directory first");
-        run(executor, root, forget_key, forget_session, inspect_path, serve_only, uses_message_ids);
+        require(std::filesystem::exists(root / "principal") ==
+                    std::filesystem::exists(root / "agent-id"),
+                "incomplete local identity");
+        const auto principal = local_principal(root);
+        const auto agent_id = local_agent(root);
+        auto reporter = setting("MIRA_MEMORY_SPEAKER");
+        if (reporter.empty())
+            reporter = "local";
+        run_managed_dialog(executor, root, principal, agent_id, std::move(reporter),
+                           load_time_offset(), uses_message_ids);
     } catch (const std::exception &error) {
         std::cerr << "memory chat: " << error.what() << '\n';
         code = 1;
     }
-    (void)executor.shutdown(true);
+    if (executor.shutdown(true) != kairo::ShutdownResult::Completed) {
+        std::cerr << "memory chat: executor shutdown failed\n";
+        return 1;
+    }
     return code;
 }

@@ -169,3 +169,71 @@ ctest --test-dir build/debug -R '^mira_(executor_integration|stress)_test$' --re
 ```
 
 本次仅验收 02 的撤除和行为移交，未跑全量、跨平台、实机、TSAN 或性能验证，不据此推断性能或并发安全。Mira Maintainers 在 05 收窄声明后按 06 验证干净构建与安装矩阵；服务运行在隔离真实效果后按 B03、B07 验证。下一项为 M44-03。
+
+## 7. M44-03 冻结：只保留完整服务接线与离线摘要
+
+状态：In Progress。基准 `1eab175`，依据[资产 §1B、§4–5](../design/asset-convergence.md)、[入口 §3–4](../design/conversation-cutover.md)和 [DEC-307](../decisions/DEC-307-asset-convergence.md)。只裁示例、构建消费及相关验证；不修改服务实现、存储 schema 或既有错误码。宿主 SDK 声明与包版本留 05。原示例目标直接消失，不做转发。终端只接收目录及可选 `--message-ids`；旧选项应在打开目录前退出 2。MCP 清单解析失败不输出摘要，不连接、注册或授权。
+
+| 决策点 | 选择 | 被否备选 | 依据 |
+| --- | --- | --- | --- |
+| 状态所有者 | CLI 仅提供本机身份、配置、通道；记忆和任务归完整服务 | 不自开存储或代行擦除，不以人代替 Agent 身份 | 资产 §4、入口 §3 |
+| 命令路径 | `ManagedConversation::open` → `receive` → `close`，零输入仍由同一服务推进 | 不另启检查文件的循环、派发模式或遗忘命令 | DEC-301、307 |
+| 派生视图 | 输出回复、回执诊断；摘要只读本地 JSON | 不把摘要当准入结论或复制工作状态 | 资产 §1B |
+| 时序/幂等 | 保留原消息 ID、迟到拒绝、超时及重启防重；缺失已绑定身份时拒绝而非换键 | 不在终端重试发件或模拟恢复 | 入口 §4 |
+| Executor 路由 | 沿用外部 Kairo、受管关闭和传输回收；测试消费已有任务结果，最后主线程关闭 | 不增异步路径或宿主轮询器 | 资产 §4 |
+| 依赖登记 | 撤 `src/host` 私有包含、旧目标及安装三例；复用 M3、M4 测试依赖 | 不引入新生产边，不改架构基线 | [治理](../project/architecture_governance.md) |
+
+下表按 `1eab175:examples/` 源文件核对，省略 `_host_consumer.cpp` 后缀（另列全名者除外）。保留行为断言，不要求旧装配本身继续可运行。
+
+| 原示例 | 需保留的行为与测试去向 |
+| --- | --- |
+| `stateful_agent_consumer.cpp` | 事件、检查点与记忆跨进程重复写读、隔离和关闭移入 [M4 重启测试](../../tests/m4/m4_restart.cmake)；[回放](../../tests/m4/m4_stateful_replay_test.cpp) |
+| `workflow_runtime` | [M9 执行](../../tests/m9/m9_execution_test.cpp)及控制，不保留宿主启动 IR |
+| `context_assembly` | [检索](../../tests/m17/m17_context_retrieval_test.cpp)、[上下文管理](../../tests/m4/m4_context_manager_test.cpp)与 M36 准入 |
+| `recovery_planner` | [恢复规划](../../tests/m4/m4_recovery_test.cpp)、[动作日志](../../tests/m1/m1_action_journal_test.cpp)不重发 |
+| `memory_agent` | [M36](../../tests/m36/m36_memory_agent_test.cpp)事实、作用域和生命周期 |
+| `reranker` | [Provider](../../tests/m3/m3_reranker_provider_test.cpp)和 [M18](../../tests/m18/m18_context_rerank_test.cpp)排序、失败降级 |
+| `hybrid_retrieval` | [M4 混合召回接线](../../tests/m4/m4_hybrid_wiring_test.cpp)及 M18 |
+| `extraction_supply` | [M4 抽取供给](../../tests/m4/m4_extraction_supply_test.cpp)及合并策略 |
+| `interaction_recovery` | [M29 重启](../../tests/m29/m29_restart_replay_test.cpp)、澄清和恢复验证 |
+| `subagent` | [M34 委派](../../tests/m34/m34_subagent_test.cpp)及子任务回收 |
+| `subagent_tool` | [M35 工具](../../tests/m35/m35_subagent_tools_test.cpp)选择、调用与结果 |
+| `runtime_scheduling` | [正式生命周期](../../tests/contract/runtime_lifecycle_test.cpp)补满队列普通拒绝、等待超时与回收；不保留宿主统计副本 |
+| `model_price` | [M3 预算](../../tests/m3/m3_supervisor_budget_test.cpp)之外保留[网关 12 场景](../../tests/m3/m3_gateway_settlement_test.cpp)，含迟到扣费、事件和未知预留 |
+| `working_context` | [M25](../../tests/m25/m25_host_orchestration_test.cpp)与[集成测试](../../tests/integration/working_context_host_test.cpp)验证快照和编排 |
+| `verified_fact` | [事实契约](../../tests/contract/verified_fact_test.cpp)及 M4 固化、检查点 |
+| `journaled_action_consumer.cpp` | [M1](../../tests/m1/m1_action_journal_test.cpp)派发、复核和重复操作防护 |
+
+| 门禁 | 最小阅读集与验收条件 |
+| --- | --- |
+| [ ] G1 | 上表测试通过；源目标、CTest 和[安装消费](../../tests/consumer/CMakeLists.txt)均无旧示例，保留安装主程序及交叉链接 |
+| [ ] G2 | [终端](../../examples/memory_chat.cpp)无私有包含、独立运行或管理权限；[M37](../../tests/m37/managed_conversation_process_test.py)验证旧命令无副作用拒绝、重启防重；[M30](../../tests/m30/memory_chat_process_test.py)验证隔离、普通及零输入履约。仅临时目录、模拟器、回环假模型，不接真实服务 |
+| [ ] G3 | [离线摘要](../../tests/m40/mcp_digest_test.py)正反例、[技能提示](../../tests/m30/m30_skill_hint_source_test.cpp)、记录擦除和作用域测试通过；不承诺旧 CLI 端到端功能 |
+| [ ] G4 | 文档、架构、差异检查与 §4 历史复验通过；不代替 05–06 的公开声明及平台矩阵 |
+
+复用 §5 Linux Debug 配置，在仓库根目录运行：
+
+```bash
+set -eo pipefail
+b=build/debug
+cmake -S . -B "$b" -DCMAKE_BUILD_TYPE=Debug -DMIRA_BUILD_TESTS=ON -DMIRA_WARNINGS_AS_ERRORS=ON \
+  -DMIRA_WITH_PNG=OFF -DMIRA_WITH_OPENSSL=ON -DMIRA_WITH_MBEDTLS=ON
+cases=(runtime_lifecycle verified_fact m1_action_journal m3_{gateway,gateway_settlement,supervisor_budget,reranker_provider} \
+  m4_{stateful_replay,context_manager,recovery,hybrid_wiring,extraction_supply,consolidation} m9_{execution,control} \
+  m17_context_retrieval m18_context_rerank m25_{host_orchestration,loop_seam} working_context_host \
+  m29_{restart_replay,clarification_recovery,recovery_verification} m30_{record_erasure,scope_forget,skill_hint_source} \
+  m34_{subagent,subagent_lifecycle} m35_subagent_tools m36_{memory_agent,memory_agent_lifecycle,context_admission} managed_conversation)
+targets=(); for t in "${cases[@]}"; do targets+=("mira_${t}_test"); done
+cmake --build "$b" -j 6 --target "${targets[@]}" mira_m4_restart_probe mira_memory_chat mira_mcp_digest \
+  mira_android_adapter mira_openssl_transport
+cases+=(m4_restart installed_consumer memory_chat_process managed_conversation_process mcp_digest)
+pattern=$(IFS='|'; echo "${cases[*]}")
+TMPDIR=$(mktemp -d) ctest --test-dir "$b" -R "^mira_($pattern)_test$" --no-tests=error --output-on-failure
+cmake --build "$b" --target help > "$b/m44-03-targets.txt"
+ctest --test-dir "$b" -N >> "$b/m44-03-targets.txt"
+if grep -E 'mira_.*_host_consumer|mira_(stateful|journaled_action)_consumer' "$b/m44-03-targets.txt"; then exit 1; fi
+test "$(ls examples)" = $'mcp_digest.cpp\nmemory_chat.cpp'
+python3 tools/check_docs.py .
+python3 tools/check_architecture.py .
+git diff --check
+```

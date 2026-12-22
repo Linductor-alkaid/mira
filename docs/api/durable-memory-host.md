@@ -1,15 +1,16 @@
 # 持久记忆宿主接入
 
 > 状态：Active
-> 更新日期：2026-12-11
+> 更新日期：2026-12-21
 > 关联：[存储研究](../design/memory-storage-reference-study.md)、
 > [记忆代理 API](memory-agent.md)、[存储维护计划](../plans/maintenance-2026-11-memory-storage.md)
 
 ## 数据分别存在哪里
 
-Mira 不会因为宿主保存了聊天事件就自动启用长期记忆。需要显式装配以下 owner：
+终端通过[完整服务](managed-conversation.md)接入。以下列出服务内部的存储分工；后文低层接口说明
+用于核对现有实现，不要求宿主自行组装循环、补记、恢复或清理，也不承诺这些接口将继续作为 SDK 导出。
 
-| 能力 | 实现与宿主责任 |
+| 能力 | 实现与职责 |
 | --- | --- |
 | 事件事实源 | `FileEventStore(data_root / "events")`，文件是 `events/events.log`；先持久事件，再推进投影 |
 | 长期记忆 | `SqliteMemoryStore::open(executor, options)`，设置稳定的 `options.path`；通过 consolidation/promotion 写入 |
@@ -23,56 +24,11 @@ Mira 不会因为宿主保存了聊天事件就自动启用长期记忆。需要
 
 ### 接入普通对话和任务
 
-宿主启动时打开持久事件、记忆、检查点和工件存储。用同一事件库创建 `MemoryAgentService`，配置
-持久页面消费所需的 `MemoryAgentConfig::durable_record_pages` 与工件库，在协调器初始化前调用
-`set_event_store`、`set_recovery_stores` 和 `set_memory_service`。配置 `ModelGateway` 的长期记忆
-供给。已有的工作上下文和会话历史应与之一起供给。配置真实模型处理器时使用现有
-`make_model_memory_agent`，保留确定性取证和既有写入校验。
-
-普通消息通过 `InteractionCoordinator::submit_input` 接纳。宿主使用原来的 `ConversationLoop` 或
-`AgentLoop` 执行并注册对应的 input sink。循环和协调器写同一个事件库，宿主将答案和真实任务结果
-交给协调器结算。已确认输入触发 Recall，已结算事件触发 Record。Recall 完成后，在后续获准模型
-请求上核对记忆候选和准入回执。默认自动 Record 写原 Session scope，跨 Session 的偏好通过有出处的
-偏好意图路径写到 User scope。需要后台推进跨重启消费时，装配下述恢复宿主。
-
-仓内的 CLI 与离线验收程序在单次串行 Loop 期间收集有界回执，Loop 返回后通过同一工作的授权
-和上下文登记。CLI 在登记前按原归属处理它供给的社交和技能记忆。
-[回执接线示例](../../examples/memory_use_handoff.hpp) ·
-[DEC-209](../decisions/DEC-209-authorized-memory-use-recording.md)
-
-保留数据根目录和稳定主体，正常关闭并重启一次。对同一获准 Session 验证自动记录的结果，对新
-Session 验证当前 User 偏好。使用宿主独立入口完成擦除并检查回执，再发起模型请求验证可见性。
-具体接口见[协调层生命周期](interaction-coordinator.md#m30-memory-lifecycle)，真实宿主取证要求见
-[M30 现场验收](../plans/m30-memory-acceptance.md#production-memory-lifecycle)。
-
-### 接入宿主自有对话循环
-
-使用宿主自己的对话 driver 时，在宿主接纳成功终态后调用
-`append_answered_conversation(events, runtime, settlement, context)`。由宿主授权并提供原 Session、
-Task 和 epoch，结算事件 ID 需稳定。调用成功返回可跨进程恢复的回执。用相同的 Session、Task、
-epoch 及已结算工作绑定提交 Memory Agent Record，写入获准的 Session scope。普通和工具对话
-都可使用此入口。已经由 `ConversationLoop` 向同一事件库提交 `ConversationSettled` 的工作直接
-消费该事件，每次结算只登记一次。事件只包含归属和成功结果，宿主会话库继续保存发言正文。
-
-下一轮输入接纳后，宿主在当前授权范围内执行 Recall，再把候选和 `memory_candidates` 一起交给
-Gateway 的上下文供给。工具对话可用 `is_builtin_conversation_request` 识别有限和 Continuous
-内置请求。宿主仍需核对所属任务、会话和当前取消状态。实际使用以 Gateway 的 `MemoryUseReceipt`
-为准。关闭宿主时先停止输入并回收对话 driver，再关闭记忆 owner 与其存储，最后关闭 Executor。
-见 [DEC-264](../decisions/DEC-264-admit-host-conversation-settlements.md)。
-
-### 删除宿主会话的记忆
-
-在独立的产品删除入口核对当前会话的授权，等待已接纳的对话及其结算写入结束。绑定带有精确
-`mira.memory.manage` 授权的管理工作，调用 `MemoryAgentService::forget_scope`，消费联合完成
-回执。使用同一操作 ID 续办该次擦除。产品会话仍需继续使用时，在擦除完成后用
-`append_conversation_memory_reset` 持久记录新的记忆 Session ID。宿主按产品会话串行处理重置
-和输入准入。
-
-每次 Recall 与 Record 前用 `conversation_memory_session` 解析当前的记忆 Session。首次使用
-产品 Session ID。重置后的新输入使用新 ID，已擦除的旧范围保留原有屏障。停止使用已退役的结算
-和来源，产品会话自己的历史由宿主清理。`session.delete` 成功回执需要两边都完成。
-见 [DEC-265](../decisions/DEC-265-reset-external-dialog-memory-sessions.md)。
-
+[终端](../../examples/memory_chat.cpp)通过 `ManagedConversation::open` 提供私有目录、稳定身份、认证路线、
+模型工厂、环境和通道。普通文本统一由 `receive` 接纳，历史、工具、记忆与到期派发由 Mira 装配。
+宿主核对送达结果和轮次诊断，停止收件后调用 `close` 并检查结果，最后关闭外部 Executor。
+终端不提供自组循环、切换记忆会话、手工擦除或文件技能入口。验证见
+[进程测试](../../tests/m30/memory_chat_process_test.py)和[收件防重测试](../../tests/m37/managed_conversation_process_test.py)。
 ### 运行命令行记忆宿主
 
 `mira_memory_chat` 可使用 OpenAI-compatible Chat Completions 模型验证上述对话链路。
@@ -97,8 +53,8 @@ MIRA_MEMORY_CA_FILE='/etc/ssl/certs/ca-certificates.crt' \
 阅读消耗同一任务的时间和请求预算。中断或预算不足时明确失败。
 
 `agent-id` 保存当前目录的稳定投递身份，`principal` 标识当前交谈对象及宿主。新目录独立生成两者。
-旧目录升级时应先以原主体打开一次，首次迁移沿用原用户 UUID 以识别已投递消息。备份和恢复时
-保留这两个文件。`agent-persona.json` 仍提供独立的人格配置。更换交谈对象不会重写 `agent-id`。
+两者必须一起保存。仅一个文件存在时启动失败，不从交谈者 UUID 推导投递身份，也不迁移旧目录。
+`agent-persona.json` 提供独立的人格配置。更换交谈对象不会重写 `agent-id`。
 
 `MIRA_MEMORY_API_PREFIX` 默认为 `/v1`。回环兼容服务可用 `http://127.0.0.1:<port>` 和
 占位 key `local`。只有一个进程应使用同一数据目录。目录保存身份、当前会话、事件、工件、
@@ -106,7 +62,6 @@ MIRA_MEMORY_CA_FILE='/etc/ssl/certs/ca-certificates.crt' \
 再次启动，即可从该会话已索引的片段续聊。Mira 保留最多三个近期片段，同时用当前问题在该会话内
 检索一个相关历史片段，未命中时用第四个近期片段补足。片段按资产 ID 去重，合计受同一检索预算
 限制，Gateway 按原始发言顺序和角色插入当前消息之前。Mira 自行恢复当前主体的历史，终端不提供切换会话参数。
-从旧版示例升级时，首次运行会建立当前会话。旧 User 偏好可以通过原键擦除。
 
 模型请求包含当前时分和 UTC 偏移。CLI 默认使用 UTC，设置 `MIRA_MEMORY_TIME_OFFSET_MINUTES=480`
 可使用 UTC+08:00。同一小时内的历史消息和有时间属性的记忆采用五分钟粒度的相对时间。
@@ -144,37 +99,10 @@ MIRA_MEMORY_CA_FILE='/etc/ssl/certs/ca-certificates.crt' \
 Mira 选中的偏好写入，`memory-use` 列出实际准入的记录和版本，`conversation-index` 和
 `memory-record` 分别报告会话索引水位和写入计数。对当前任务召回的 User 和 Session 记录，Mira
 在入账后、任务结算前经协调层读取精确版本。`memory-value` 报告持久使用次数，有确认值时也报告
-`confirmed-importance`。受控提供的社交画像和技能继续由各自的范围入账。
+`confirmed-importance`。
 见 [DEC-261](../decisions/DEC-261-run-persistent-memory-chat.md)、
 [DEC-262](../decisions/DEC-262-reopen-owned-conversation-sessions.md) 和
 [DEC-267](../decisions/DEC-267-admit-host-dialog-preference-evidence.md)。
-
-在同一独占目录执行以下命令可擦除当前发言者的交流语言画像，以及该键的既有 User 记录。
-命令使用本地宿主归属和当前授权，
-可在无模型配置时运行。
-
-```sh
-build/debug/mira_memory_chat "$PWD/memory-chat-data" --forget-preference answer.language
-```
-
-`social-preference-erasure` 逐条报告该字段断言的记录 ID 和状态。`preference-erasure` 报告既有
-User 事务的结果，无记录时显示 `status=not-found`。重启后再次发问可验证长期召回。
-历史对话和来源事件按各自的保留契约处理。对话中的自然语言遗忘表达仍由
-Mira 处理。见 [独立数据擦除契约](memory-agent.md#宿主数据擦除与结算状态)。
-
-### 擦除当前会话的记忆
-
-在同一独占目录执行整会话记忆擦除。操作者保留标准输出里的 `session` 和 `operation`。
-进程重启后可用同一对 ID 续办已登记的操作或重取完成回执。当前会话选择仅影响首次提交。
-这两种调用均可在无模型配置时运行。
-
-```sh
-build/debug/mira_memory_chat "$PWD/memory-chat-data" --forget-session-memory
-build/debug/mira_memory_chat "$PWD/memory-chat-data" --forget-session-memory SESSION OPERATION
-```
-
-回执报告当前 Session 记忆记录和版本的删除计数，以及会话索引是否已擦除。
-会话索引保留旧来源屏障，原始事件日志仍按自身保留策略管理。完成后 Mira 解除对应的活动绑定，下次输入自动使用新会话。重查旧擦除回执不会解除新绑定。原 Session 范围保持封锁，DEC-156 的同范围新世代由 M30-09 交付。
 
 ### 委托的状态与决定
 
@@ -212,62 +140,32 @@ build/debug/mira_memory_chat "$PWD/memory-chat-data" --forget-session-memory SES
 需要 `List` 权限，范围为 1～128 条。对话取最近八条已履约跟进，标为 `fulfilled`，即使没有待办
 也可召回。证据事件和原始来源保留在上下文元数据，模型只看到跟进内容、状态和时间。
 重复计划按 ID 读取前八条，提供当前定义、周期规则及下一次触发的 Unix 毫秒值。
-目标归属按 tenant 和 user 绑定。`--forget-session-memory` 的清理范围为会话记忆和会话索引。
+目标归属按 tenant 和 user 绑定。
 见 [DEC-268](../decisions/DEC-268-record-cli-agent-selected-commitments.md)、
 [DEC-271](../decisions/DEC-271-cli-recurring-commitments.md) 和
 [DEC-272](../decisions/DEC-272-recall-active-recurring-plans.md)。
 
 ### 运行 CLI 到期承诺
 
-普通对话退出后，用相同的模型设置和私有目录启动常驻入口。目录由此进程独占。保持 stdin 开放，
-输入任意一行或关闭 stdin 后宿主有序退出。
+使用相同的模型设置和私有目录启动普通终端，保持 stdin 开放即可，无需输入消息。
+每个非空输入行仍按普通对话处理，关闭 stdin 后有序退出。目录由此进程独占。
 
 ```bash
-build/debug/mira_memory_chat "$PWD/memory-chat-data" --serve-commitments
+build/debug/mira_memory_chat "$PWD/memory-chat-data"
 ```
 
 Kairo 每秒安排一次扫描，协调器在当前主体的自主会话下登记到期目标的任务和派发回执。Mira 用配置的
 模型和人格评估承诺，可以选择调用 `deliver_follow_up`。可交付的任务限于文本本身即可完成的事项，
-例如提醒或计算结果。宿主核对所选内容与已结算终答一致后，向 stdout 输出带 `operation`、`session`、
-`task` 和 `message` 的 JSON 行。宿主在输出成功后持久记录交付回执，Runtime 再写入可信完成事件。
+例如提醒或计算结果。Mira 核对所选内容与已结算终答一致后，终端向 stdout 输出带 `operation`、`session`、
+`task` 和 `message` 的 JSON 行。Mira 根据通道回执持久记录交付，再写入可信完成事件。
 扫描消费完成证据，将一次性目标标为 `Fulfilled`，或完成重复计划中该次触发的对账。正常退出后
 重新启动，后续触发仍沿原定间隔执行。关闭时 stderr 给出 `submitted`、`started`、`fulfilled`、
 `failures`、`continued` 和 `completed-occurrences`。
 
-模型跳过交付时，宿主取消执行任务，一次性目标保留为 `Pending`。`--serve-commitments` 每次启动打开新的
-自主会话。前一个进程退出后，派发器可以重新评估此前仍处于模型评估阶段的承诺，成功接手计入
+未完成交付时区分拒绝、待核对和可继续的工作，不能仅凭发送意图判为完成。
+前一个进程退出后，派发器可以重新评估此前仍处于模型评估阶段的承诺，成功接手计入
 `continued`。已有持久交付回执时，派发器恢复兑现。若进程在进入交付后、回执写入前退出，目标保持
 待兑现，派发器保留原任务绑定。见 [DEC-269](../decisions/DEC-269-restart-interrupted-commitment-evaluation.md)。
-
-### 验证真实任务的自动记忆
-
-`--inspect-file PATH` 在当前会话执行一轮只读检查，需要支持函数工具的模型和一行用户输入。
-操作者指定普通文件。模型调用 `inspect_file_size` 执行宿主发布的只读 Workflow 技能，工具参数
-不包含路径。工具结果及文件观测证据仅包含字节数。缺失文件、无有效观测或任务无法完成时，
-命令以失败退出。
-
-```sh
-printf '%s\n' 'Call inspect_file_size on the selected file and reply only ACK.' | \
-  build/debug/mira_memory_chat "$PWD/memory-chat-data" --inspect-file "$PWD/sample.bin"
-printf '%s\n' 'What file size in bytes was previously observed?' | \
-  build/debug/mira_memory_chat "$PWD/memory-chat-data"
-```
-
-宿主用 `ObservationRecorded` 和 `TaskFactVerified` 保存证据，协调层在结算时触发 Record。
-`file-observation` 报告验证事件 ID。后续相关提问通过 Recall 读取仍有效的同会话观测，
-`memory-use` 报告实际入模的记录 ID 和版本。示例只在一小时内提供该次历史观测。使用另一个认证主体可验证会话隔离。详见 [DEC-263](../decisions/DEC-263-record-session-verified-task-observations.md)。
-
-### 验证技能记忆
-
-`--inspect-file` 在发布验证后同步 `Procedure`，并启用技能子 run 的持久结算来源。模型可以在调用
-`inspect_file_size` 时设置可选的 `retain_method: true`。工具与任务均成功结算后，宿主基于该子 run
-写入一条 `SkillHint`。提示描述已观察到的测量方法，文件路径、正文和观测字节数都不进入技能记录。
-
-重启后选定文件再次执行 `--inspect-file`。宿主在同步当前发布投影之前检索同一工作环境、当前描述符
-的已存 `Procedure` 和可用提示，向 Gateway 提供低优先级候选。模型可自主参考这些候选，新的字节数
-来自当次工具调用。`file-skill-run` 打印技能 run ID，`skill-memory` 打印提示的写入结果，`memory-use`
-报告实际准入的版本。普通对话没有这组技能候选。工作环境由独占目录的 tenant 和 host 标识，技能
-记录随环境保存。`--forget-session-memory` 擦除的范围仍为 Session 中的文件观测和对话索引。
 
 ### 装配持久记忆恢复宿主
 
@@ -1668,15 +1566,13 @@ auto goals = SqliteGoalStore::open_authorized(executor, options, check_current_g
 
 ## 离线运行与独立进程恢复
 
-[stateful_agent_consumer.cpp](../../examples/stateful_agent_consumer.cpp)使用公开接口，
-不调用真实模型。固定 ID 仅是示例夹具，不能复制为生产用户身份。
+[M4 内部进程测试](../../tests/m4/m4_restart.cmake)只在独占临时目录中运行
+[测试程序](../../tests/m4/m4_restart_probe.cpp)，不调用真实模型，也不作为宿主分发。
 
 ```bash
 cmake --preset debug
-cmake --build build/debug --target mira_stateful_consumer -j 4
-build/debug/mira_stateful_consumer seed /tmp/mira-durable-demo
-build/debug/mira_stateful_consumer inspect /tmp/mira-durable-demo
-ctest --test-dir build/debug -R '^mira_stateful_consumer(_restart)?_test$' --output-on-failure
+cmake --build build/debug --target mira_m4_restart_probe -j 4
+ctest --test-dir build/debug -R '^mira_m4_restart_test$' --output-on-failure
 ```
 
 `seed` 先向 FileEventStore 写入已核验事实，再读回真实 envelope 进行 consolidation，
@@ -1688,18 +1584,13 @@ ctest --test-dir build/debug -R '^mira_stateful_consumer(_restart)?_test$' --out
 - SQLite checkpoint 保留 goal 与已核验事实，事件全量重建的 projection digest 一致。
 - 数据库和 `events.log` 继续存在，重复 `seed` 不增加同 claim 的记忆。
 
-`mira_stateful_consumer_restart_test`通过四个独立进程依次执行 seed/inspect/seed/inspect。
+`mira_m4_restart_test` 通过四个独立进程依次执行 seed/inspect/seed/inspect，结束后删除临时目录。
 它证明正常关闭后的跨进程恢复与重复投影，不代表已验证强杀、断电或真实模型正确率。
-无参数模式使用并清理独占临时目录；传入目录（包括单参数兼容模式）会保留数据，
-由调用方管理。示例 inspect 不执行 projection repair，但数据库 open 仍可能创建文件或
-执行显式 schema 迁移，不是取证用的只读工具。
 
 ## 服务接线与运行诊断
 
-交互宿主可以把同一个 SQLite `IMemory` 和持久 EventStore 注入 `MemoryAgentService`，
-再交给 Coordinator/Gateway 使用，见
-[memory_agent_host_consumer.cpp](../../examples/memory_agent_host_consumer.cpp)。该例演示
-任务 scope 与纠正失效；其进程内状态和临时目录并不构成部署恢复方案。
+记忆代理内部行为见 [M36 测试](../../tests/m36/m36_memory_agent_test.cpp)。
+终端只消费完整服务的回执和诊断，不自行创建第二个记忆服务。
 
 区分三种操作：
 

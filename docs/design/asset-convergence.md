@@ -16,21 +16,23 @@ Mira `99fea7e6`；下文 Mirage 路径相对 `b160389f`，Miracle 路径相对 `
 
 ### A. 安装与源码是两条暴露路径
 
-- [安装清单](../../CMakeLists.txt#L821)导出 Core、状态库、Workflow、完整装配、模拟器、Android、网络七个主目标及 SQLite，按构建条件追加 PNG、OpenSSL、Mbed TLS。[第 857 行](../../CMakeLists.txt#L857)无条件安装 `include/`；[包配置](../../cmake/MiraConfig.cmake.in#L3)查找 Kairo、Threads 和条件 PNG。**头存在不保证对应库存在。**
-- [服务目标](../../CMakeLists.txt#L329)公开链接 Workflow 和状态库，两者再链接 Core（[252](../../CMakeLists.txt#L252)、[302](../../CMakeLists.txt#L302)）。[服务头](../../include/mira/managed_conversation.hpp#L4)直接包含 [ConversationLoop](../../include/mira/conversation_loop.hpp#L3)，后者包含可[构造并运行的 AgentLoop](../../include/mira/agent_loop.hpp#L144)。仅沿字面 `#include` 递归计入自身已有 **43 个 Mira 头**；这是依赖范围，不是 43 个入口。
-- [安装消费者](../../tests/consumer/CMakeLists.txt#L8)主程序没有直接列 Workflow 或状态库，却能写出[自开存储并传入服务](../../tests/consumer/main.cpp#L120)、[直接创建流程和请求恢复](../../tests/consumer/main.cpp#L892)的调用。另有[三种装配](../../tests/consumer/CMakeLists.txt#L25)要求独立消费内部库；[安装验证脚本](../../tests/cmake/RunInstalledConsumer.cmake#L59)还会运行它们。这是旧契约的验证目标，不是生产调用证明。
-- Mirage `CMakeLists.txt:66–70` 关闭测试、以 `add_subdirectory` 引入 Mira `4044302c`，本次核对的四棵源码树和根构建文件与 `99fea7e6` 一致。`integration/mira/CMakeLists.txt:63–97` 分别链接四个库；`runtime/mira_host/src/mira_host.cpp:565` 直接创建 WorkflowRuntime。[构建路径](../../CMakeLists.txt#L340)公开整个 `include`。Mirage 还在 `runtime/update/CMakeLists.txt:48–53` 用 Core 与网络目标；收窄编排权限不意味着更新功能不再需要 JSON 或传输。
+- 安装清单（`99fea7e6:CMakeLists.txt:821`）导出 Core、状态库、Workflow、完整装配、模拟器、Android、网络七个主目标及 SQLite，按构建条件追加 PNG、OpenSSL、Mbed TLS。第 857 行（`99fea7e6:CMakeLists.txt:857`）无条件安装 `include/`；[包配置](../../cmake/MiraConfig.cmake.in#L3)查找 Kairo、Threads 和条件 PNG。**头存在不保证对应库存在。**
+- 服务目标（`99fea7e6:CMakeLists.txt:329`）公开链接 Workflow 和状态库，两者再链接 Core（252（`99fea7e6:CMakeLists.txt:252`）、302（`99fea7e6:CMakeLists.txt:302`））。[服务头](../../include/mira/managed_conversation.hpp#L4)直接包含 [ConversationLoop](../../include/mira/conversation_loop.hpp#L3)，后者包含可[构造并运行的 AgentLoop](../../include/mira/agent_loop.hpp#L144)。仅沿字面 `#include` 递归计入自身已有 **43 个 Mira 头**；这是依赖范围，不是 43 个入口。
+- 安装消费者（`99fea7e6:tests/consumer/CMakeLists.txt:8`）主程序没有直接列 Workflow 或状态库，却能写出[自开存储并传入服务](../../tests/consumer/main.cpp#L120)、[直接创建流程和请求恢复](../../tests/consumer/main.cpp#L892)的调用。另有三种装配（`99fea7e6:tests/consumer/CMakeLists.txt:25`）要求独立消费内部库；安装验证脚本（`99fea7e6:tests/cmake/RunInstalledConsumer.cmake:59`）还会运行它们。这是旧契约的验证目标，不是生产调用证明。
+- Mirage `CMakeLists.txt:66–70` 关闭测试、以 `add_subdirectory` 引入 Mira `4044302c`，本次核对的四棵源码树和根构建文件与 `99fea7e6` 一致。`integration/mira/CMakeLists.txt:63–97` 分别链接四个库；`runtime/mira_host/src/mira_host.cpp:565` 直接创建 WorkflowRuntime。构建路径（`99fea7e6:CMakeLists.txt:340`）公开整个 `include`。Mirage 还在 `runtime/update/CMakeLists.txt:48–53` 用 Core 与网络目标；收窄编排权限不意味着更新功能不再需要 JSON 或传输。
 
 ### B. 示例、安装测试和产品能力不是一回事
 
-- [根构建 556–774](../../CMakeLists.txt#L556)有 19 个示例程序（含 `foreach` 展开的三个）。18 个定义不受测试开关约束，另一个 `memory_chat` 取决于 Mbed TLS 目标；没有一个列在上述安装目标内。定义目标不等于 Mirage 构建或运行它们。
-- `memory_chat` [打开完整服务](../../examples/memory_chat.cpp#L587)并[收件](../../examples/memory_chat.cpp#L486)，但也[引入私有装配头](../../examples/memory_chat.cpp#L1)，由[构建配置](../../CMakeLists.txt#L612)添加 `src/host`，还解析[遗忘等命令](../../examples/memory_chat.cpp#L707)。不能直接拿它证明仅凭公开包可以使用完整服务。
-- **同一示例内还有一条旧入口。** `--inspect-file` 使[普通服务分支](../../examples/memory_chat.cpp#L648)不成立，转到[文件检查](../../examples/memory_chat.cpp#L694)。它[直接提交输入、自己构造 ConversationLoop](../../examples/memory_chat.cpp#L340)，[发布 Workflow 并注册技能](../../examples/memory_chat_skill.hpp#L73)，随后[自行运行循环](../../examples/memory_chat.cpp#L390)。这是条件可达的旧装配，恰好横跨 01 和 06 的两项撤销。保留普通接线用途，不保留该分支；文件读取仍可经统一工具完成。
-- [`mcp_digest`](../../examples/mcp_digest.cpp#L44)读取本地清单、填写占位签名、转换并打印未签名摘要，没有连接服务器或批准工具。[另一个示例](../../examples/workflow_runtime_host_consumer.cpp#L20)自行开会话，随后[创建并启动流程](../../examples/workflow_runtime_host_consumer.cpp#L79)。这些用途不应共同定义宿主契约。
+> 实施更新：[M44-03](../plans/m44-public-contract-and-retirement.md) 后，[示例目录](../../examples/)仅保留受管终端和离线摘要。安装消费者不再构建三种独立装配。以下为原基准，不是现行接线。
+
+- 根构建 556–774（`99fea7e6:CMakeLists.txt:556`）有 19 个示例程序（含 `foreach` 展开的三个）。18 个定义不受测试开关约束，另一个 `memory_chat` 取决于 Mbed TLS 目标；没有一个列在上述安装目标内。定义目标不等于 Mirage 构建或运行它们。
+- `memory_chat` 打开完整服务（`99fea7e6:examples/memory_chat.cpp:587`）并收件（`99fea7e6:examples/memory_chat.cpp:486`），但也引入私有装配头（`99fea7e6:examples/memory_chat.cpp:1`），由构建配置（`99fea7e6:CMakeLists.txt:612`）添加 `src/host`，还解析遗忘等命令（`99fea7e6:examples/memory_chat.cpp:707`）。不能直接拿它证明仅凭公开包可以使用完整服务。
+- **同一示例内还有一条旧入口。** `--inspect-file` 使普通服务分支（`99fea7e6:examples/memory_chat.cpp:648`）不成立，转到文件检查（`99fea7e6:examples/memory_chat.cpp:694`）。它直接提交输入、自己构造 ConversationLoop（`99fea7e6:examples/memory_chat.cpp:340`），发布 Workflow 并注册技能（`99fea7e6:examples/memory_chat_skill.hpp:73`），随后自行运行循环（`99fea7e6:examples/memory_chat.cpp:390`）。这是条件可达的旧装配，恰好横跨 01 和 06 的两项撤销。保留普通接线用途，不保留该分支；文件读取仍可经统一工具完成。
+- [`mcp_digest`](../../examples/mcp_digest.cpp#L44)读取本地清单、填写占位签名、转换并打印未签名摘要，没有连接服务器或批准工具。另一个示例（`99fea7e6:examples/workflow_runtime_host_consumer.cpp:20`）自行开会话，随后创建并启动流程（`99fea7e6:examples/workflow_runtime_host_consumer.cpp:79`）。这些用途不应共同定义宿主契约。
 
 ### C. 平台能力的三个反例
 
-1. **没安装，确实有调用。** [Mirador 桥](../../CMakeLists.txt#L68)只提供构建树头路径。[VisualSession](../../adapters/mirador/visual_session.cpp#L10)校验同源，重置时先重建计算会话，再通知连续观察失效。Mirage `integration/mirador/CMakeLists.txt:47` 链接它，`src/visual_session_host.cpp:318,428–437,1670`（同目录下）重置、读取来源代次并创建会话。它不是另一套对话会话。
+1. **没安装，确实有调用。** Mirador 桥（`99fea7e6:CMakeLists.txt:68`）只提供构建树头路径。[VisualSession](../../adapters/mirador/visual_session.cpp#L10)校验同源，重置时先重建计算会话，再通知连续观察失效。Mirage `integration/mirador/CMakeLists.txt:47` 链接它，`src/visual_session_host.cpp:318,428–437,1670`（同目录下）重置、读取来源代次并创建会话。它不是另一套对话会话。
 2. **已安装，不能证明真实设备成功。** [模拟器观察](../../adapters/simulator/simulator_environment.cpp#L259)检查取消，可在采集中注入代次变化；[执行与中断](../../adapters/simulator/simulator_environment.cpp#L631)检查输入和显示器，记录序列并返回模拟回执。它适合验证适配行为，不能代替实机验证焦点、权限和结果。
 3. **旧桥已接线，仍按 P-04 退出。** [Android 观察和输入](../../adapters/android/android_host_adapter.cpp#L658)（658、807）和[分发、取消](../../adapters/android/host_dispatcher.cpp#L429)（429、487）沿用 [Host ABI](../../include/mira/adapters/android/host_abi.h)。Miracle `app/src/main/cpp/CMakeLists.txt:30` 链接旧桥，`host_abi_impl.cpp:515–565` 提供符号，`loop_runtime.cpp:1262,1390` 创建适配器和自己的 AgentLoop。`app/src/main/java/dev/linductor/miracle/host/` 下 `ScreenCaptureProvider.kt:127` 取帧，`InputDispatcher.kt:305,350,389` 发手势、系统动作、读无障碍树。后者说明平台需求，不说明旧桥须保留，也未证明两个仓库当前能互编或已实现完整识别。
 
@@ -68,7 +70,7 @@ Mira `99fea7e6`；下文 Mirage 路径相对 `b160389f`，Miracle 路径相对 `
 | 07 旧 Android 桥 §1C | 2／1,455 | REMOVE 桥、ABI、导出及专属假宿主验证，旧 Miracle 无法按原方式链接。保留跨编译与通用取消、失权、输入验证 | 高／高 |
 | 07 模拟器 §1C | 1／878 | KEEP 可操作平台适配器与受限验证，非纯测试桩 | 高／中 |
 | 07 Mirador 桥 §1C | 2／73 | KEEP 源绑定和重置，不把平台识别类型引入 Core；错删会破坏 Mirage 连续观察接线 | 高／高 |
-| 05、07 [网络](../../CMakeLists.txt#L478)、[图像](../../adapters/image/png.cpp#L1)及协议支持 | 6／576 | KEEP 按配置提供编解码、校验及安全传输；缺能力如实报告，不能降级为不安全传输 | 高／高 |
+| 05、07 网络（`99fea7e6:CMakeLists.txt:478`）、[图像](../../adapters/image/png.cpp#L1)及协议支持 | 6／576 | KEEP 按配置提供编解码、校验及安全传输；缺能力如实报告，不能降级为不安全传输 | 高／高 |
 | 07 安装头 §1A（服务头已计 01） | 131／22,210 | SIMPLIFY 逐项列出宿主允许使用的声明；含已定退出的基线头 100、规则头 390、已定退出的 Android 三头 605 行。不可一律删除其余头 | 高／高 |
 | 07 两种接线示例与辅助头 §1B | 5／1,198 | SIMPLIFY 仅保留完整服务接线及离线摘要用途，撤私有装配和越权管理。共享的 `memory_use_handoff.hpp` 在此计一次，不要求保留文件 | 高／中 |
 | 07 其余 17 个示例及两个辅助头 §1B | 19／4,834 | REMOVE 独立装配示范目标，保留仍有需求的行为验证，不再提供分步运行教学 | 中／中 |
@@ -88,7 +90,7 @@ Mira `99fea7e6`；下文 Mirage 路径相对 `b160389f`，Miracle 路径相对 `
 
 | 验证与最小阅读集 | 通过条件 |
 | --- | --- |
-| [安装脚本](../../tests/cmake/RunInstalledConsumer.cmake#L45)、[消费工程](../../tests/consumer/CMakeLists.txt#L4)、§1A | 干净前缀 `find_package` 与干净源码子项目都只用公开依赖，能开完整服务、收件、观察、取消、关闭并重开。逐配置核对可选能力、头自包含、链接依赖和运行库；关闭示例与测试仍可用 |
-| 正向先通过，再逐个编译反例，参照[旧消费者](../../tests/consumer/main.cpp#L150)和[旧流程示例](../../examples/workflow_runtime_host_consumer.cpp#L79) | 两种接入都不能仅凭公开头直接构造循环、恢复器、流程运行器、可写状态库、基线运行时或调用七项旧操作；检查失败确因声明不可见而非缺依赖。另查 Mirage 没有私加内部头路径或直接链接装配实现 |
+| 安装脚本（`99fea7e6:tests/cmake/RunInstalledConsumer.cmake:45`）、消费工程（`99fea7e6:tests/consumer/CMakeLists.txt:4`）、§1A | 干净前缀 `find_package` 与干净源码子项目都只用公开依赖，能开完整服务、收件、观察、取消、关闭并重开。逐配置核对可选能力、头自包含、链接依赖和运行库；关闭示例与测试仍可用 |
+| 正向先通过，再逐个编译反例，参照[旧消费者](../../tests/consumer/main.cpp#L150)和旧流程示例（`99fea7e6:examples/workflow_runtime_host_consumer.cpp:79`） | 两种接入都不能仅凭公开头直接构造循环、恢复器、流程运行器、可写状态库、基线运行时或调用七项旧操作；检查失败确因声明不可见而非缺依赖。另查 Mirage 没有私加内部头路径或直接链接装配实现 |
 | [模拟器](../../tests/m2/m2_simulator_scenario_test.cpp)、[场景](../../tests/m27/m27_world_state_test.cpp)、旧规则（§1D 基准版本）、§1C–D | 无旧引擎仍能处理无图识别项、拒绝混源与过时代次；中断、接管、恢复重看、动作结果不明均可区分。离线摘要不联网、不赋权。旧专属测试只用于辨别差异，不作为新版通过条件 |
 | [Android 链接](../../tests/cmake/RunAndroidConsumerLink.cmake#L42)、[CI](../../.github/workflows/ci.yml#L64)、§1C | 两个 Android 目标架构 均用新版消费者完成交叉构建和链接，无旧桥符号；另跑可用平台行为用例。交叉链接不是实机验证。Mirage 集成者再验证真实换源、占用释放、坐标和回执，在固定硬件上另测时延；未来 Miracle 重建时由平台维护者另验设备权限、图像、无障碍与输入 |

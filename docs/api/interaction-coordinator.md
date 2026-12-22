@@ -180,8 +180,8 @@ class IUserInputSink {
 
 初始化前调用 `set_recovery_stores(artifacts, checkpoints)` 开启恢复。两个 store 都必须
 提供，同时要有 EventStore。未配置时保留原显式运行模式，进程内澄清可回收，跨重启
-正文恢复明确不可用；只绑定一个 store 不会静默降级。建议消费
-[完整离线宿主示例](../../examples/interaction_recovery_host_consumer.cpp)。
+正文恢复明确不可用；只绑定一个 store 不会静默降级。内部验证见
+[交互恢复测试](../../tests/m29/m29_restart_replay_test.cpp)。
 
 正文和工作快照为 Sensitive、版本化 JSON Artifact，账本只保存引用、摘要与关联。
 默认单个 Artifact 128 KiB、输入 ID/回复引用 256 字节、附件引用至多 64 个；恢复扫描

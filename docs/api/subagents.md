@@ -13,7 +13,7 @@
 先注册所有 profile，再将 `tools()` 返回的注册项加入父 BuiltinToolRegistry；调用
 `tools()` 会冻结 profile 目录，并把可选名称枚举与描述放入 spawn 工具 schema。
 配置完父 loop 后转移给 `start_parent()`；返回的 shared_future 必须消费。
-完整离线可运行代码见[宿主示例](../../examples/subagent_host_consumer.cpp)。
+委派的内部验证见 [M34 测试](../../tests/m34/m34_subagent_test.cpp)。
 
 ```cpp
 mira::SubagentCoordinator owner(executor, parent_spec, events, artifacts, runtime_id);
@@ -227,4 +227,4 @@ profile.create_resources = [model] (const mira::AgentLoopSpec &child,
 缺少终结记录的 DispatchStarted 需要宿主对账；恢复只读检查，不自动派发。若效果已经
 发生但终态日志写失败，父收到 effects_uncertain=true，不能据 Failed/Cancelled 重发。
 
-完整可运行示例：[自主发布宿主](../../examples/subagent_tool_host_consumer.cpp)，通过独立文件读取验证写入，使用 FileEventStore 保存派发证据。
+子任务工具选择、调用与结果的内部验证见 [M35 测试](../../tests/m35/m35_subagent_tools_test.cpp)。

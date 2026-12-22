@@ -34,7 +34,7 @@ Mira `99fea7e6`，Mirage `b160389f`（下文宿主路径相对该仓）。只查
 2. [标准输入输出 51–71、263–294](../../adapters/net/mcp_stdio_session.cpp#L51)涉及实际启动进程、Kairo worker 和发现；[HTTP 140–156](../../adapters/net/mcp_http_session.cpp#L140)也先发现。
    [字段读取 57–80](../../adapters/net/mcp_client_session.cpp#L57)取服务端提示，[风险转换 100–162](../../src/tool/tool_module_mcp.cpp#L100)允许上调而不允许下调风险。
    [校验信任 86–160](../../src/tool/tool_module_registry.cpp#L86)与签名不能证明已观察到实际全部副作用。这里未见源码阅读或隔离执行结论。
-3. [mira_mcp_digest 构建目标](../../CMakeLists.txt#L556)的 [main 44–70](../../examples/mcp_digest.cpp#L44)读本地列表，转换清单并输出待签摘要，不连接服务器、不给任务授权、不调工具。它是离线部署辅助，既不是产品的统一入口，也不构成第三方效果审查。
+3. mira_mcp_digest 构建目标（`99fea7e6:CMakeLists.txt:556`）的 [main 44–70](../../examples/mcp_digest.cpp#L44)读本地列表，转换清单并输出待签摘要，不连接服务器、不给任务授权、不调工具。它是离线部署辅助，既不是产品的统一入口，也不构成第三方效果审查。
 
 ### C. 三种“重复”不能混用
 

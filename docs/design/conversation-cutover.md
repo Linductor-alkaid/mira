@@ -18,7 +18,7 @@ Mira `99fea7e6`；以下 `R`、`L`、`D` 分别指 Mirage `b160389f` 的 `runtim
 
 | 路径 | 谁掌握事实 | 可达性与证据 |
 | --- | --- | --- |
-| Mira 完整服务 | `open` 接通记忆、社交、历史和承诺；`receive` 查交付日志、按 `NewTask` 提交、运行、发送并等待记忆工作 | [装配](../../src/host/managed_conversation_open.cpp#L179)、[启动承诺](../../src/host/managed_conversation_open.cpp#L441)、[收件](../../src/host/managed_conversation.cpp#L165)、[发送与记忆](../../src/host/managed_conversation.cpp#L319)。[memory_chat](../../examples/memory_chat.cpp#L587) 的[普通输入](../../examples/memory_chat.cpp#L486)调用该路；[仅等待模式](../../examples/memory_chat.cpp#L620)也用同一 `open`。[构建有条件](../../CMakeLists.txt#L608)。不是 Mirage 的普通消息路径 |
+| Mira 完整服务 | `open` 接通记忆、社交、历史和承诺；`receive` 查交付日志、按 `NewTask` 提交、运行、发送并等待记忆工作 | [装配](../../src/host/managed_conversation_open.cpp#L179)、[启动承诺](../../src/host/managed_conversation_open.cpp#L441)、[收件](../../src/host/managed_conversation.cpp#L165)、[发送与记忆](../../src/host/managed_conversation.cpp#L319)。memory_chat（`99fea7e6:examples/memory_chat.cpp:587`） 的普通输入（`99fea7e6:examples/memory_chat.cpp:486`）调用该路；仅等待模式（`99fea7e6:examples/memory_chat.cpp:620`）也用同一 `open`。构建有条件（`99fea7e6:CMakeLists.txt:608`）。不是 Mirage 的普通消息路径 |
 | Mirage 普通对话 | IPC → 按宿主会话查留存轮次 → 宿主建任务并暂存 → 执行器先排任务，等持久化与确认 → `complete_turn` → Mira 的 `execute_turn` → 宿主写终态 | `R:1756–1760,2992–3037,3046–3050,3130–3172,3178–3265,425–436,250–273`；`L:1721–1744,1853–1879`。宿主提供历史、观察、预算和部分记忆绑定。普通消息并非直接调用完整服务，也不是宿主另写了模型循环 |
 | Mirage 到期服务 | 有存储、环境、模型、身份和非空默认历史等条件才尝试单开。普通轮次仅默认历史绑定；终态保存成功等条件成立后由宿主确认。到期消息另写本机记录 | `R:728–791,3240–3245,427–428,261–272,666–714`。缺条件时 `start_follow_ups` 可返回 `true` 而没有实例。Mira [派发模式拒绝收件](../../src/host/managed_conversation.cpp#L171)，它不是第二个聊天窗口 |
 
@@ -46,7 +46,7 @@ Mira `99fea7e6`；以下 `R`、`L`、`D` 分别指 Mirage `b160389f` 的 `runtim
 
 ## 3. 处置结论：退役公开调用方式，不等同删除实现
 
-[构建目标](../../CMakeLists.txt#L320)中的五个 `managed*.cpp` 共 2,163 行，加[安装](../../CMakeLists.txt#L857)的
+构建目标（`99fea7e6:CMakeLists.txt:320`）中的五个 `managed*.cpp` 共 2,163 行，加安装（`99fea7e6:CMakeLists.txt:857`）的
 [公开头](../../include/mira/managed_conversation.hpp#L235) 347 行，共 **2,510 物理行**（含注释、空行）。仅作本组直接审查范围，
 不计共享头、其他模块、Mirage、示例及测试。下表按首尾均含的代码区间计数，存在交叉，不能相加估算减量。
 置信度针对去向，风险针对移除或替换错误造成的损失。现行类有十个公开操作（不计析构）；新版中以下七个退出宿主编排面，
@@ -61,8 +61,8 @@ Mira `99fea7e6`；以下 `R`、`L`、`D` 分别指 Mirage `b160389f` 的 `runtim
 | MERGE `execute_turn` 与内部 `run_turn` 的绑定；撤公开单轮执行 | [686–874](../../src/host/managed_conversation.cpp#L686) 189 行、[876–1061](../../src/host/managed_conversation.cpp#L876) 186 行，均调[同一执行点](../../src/host/managed_conversation.cpp#L595) | 两处组装不等于两份循环实现。不得删掉平台图像供应、预览与工具反馈；历史、预算、记忆和任务身份不再由宿主拼装。共用推进方式由 M43-03 核验 | 高／高 |
 | MERGE `open_follow_ups`、`confirm_follow_up` 至唯一服务内部 | [333–340](../../src/host/managed_conversation_open.cpp#L333) 8 行、[655–683](../../src/host/managed_conversation.cpp#L655) 29 行；[180–211](../../src/host/managed_conversation_commitments.cpp#L180) 32 行 | `open` 已启动到期服务。去掉独立 owner 与宿主确认，不删无输入履约、交付核对、期次去重 | 高／高 |
 | MERGE `project_tools` 至统一工具管理，撤对话类公开投影 | [59–73](../../src/host/managed_conversation_open.cpp#L59) 15 行；[内部复用](../../src/host/managed_conversation_open.cpp#L106)；`D:1568,1791` | 宿主只提交有权限依据的能力。不能失去目录合并、可见性和真实调用核权。平台能力按新契约提供 | 高／高 |
-| KEEP `memory_chat` 的唯一入口验证用途 | [473–506](../../examples/memory_chat.cpp#L473) 34 行、[572–621](../../examples/memory_chat.cpp#L572) 50 行 | 示例随收件语义改写，不是第二个现役宿主；不据此保留示例所有管理功能。终端输出不能替代 Mirage 的持久交付证据 | 高／低 |
-| UNKNOWN 仓外消费者和存量状态 | [安装规则](../../CMakeLists.txt#L857) 1 行、`R:743–749` 7 行仅能证明有公开分发、目录按身份派生 | 实际使用量、有效承诺和未核对记录数未知。维护者明确旧版不在支持范围，不以调查、适配或接续为新版前置条件 | 低／高 |
+| KEEP `memory_chat` 的唯一入口验证用途 | 473–506（`99fea7e6:examples/memory_chat.cpp:473`） 34 行、572–621（`99fea7e6:examples/memory_chat.cpp:572`） 50 行 | 示例随收件语义改写，不是第二个现役宿主；不据此保留示例所有管理功能。终端输出不能替代 Mirage 的持久交付证据 | 高／低 |
+| UNKNOWN 仓外消费者和存量状态 | 安装规则（`99fea7e6:CMakeLists.txt:857`） 1 行、`R:743–749` 7 行仅能证明有公开分发、目录按身份派生 | 实际使用量、有效承诺和未核对记录数未知。维护者明确旧版不在支持范围，不以调查、适配或接续为新版前置条件 | 低／高 |
 
 ## 4. 新版实施顺序与受限验证
 

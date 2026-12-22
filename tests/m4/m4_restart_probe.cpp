@@ -1,6 +1,3 @@
-// Offline durable-state composition. seed and inspect can run in separate
-// processes against a host-owned directory; only the no-argument smoke run
-// owns and removes its temporary directory. No external model is called.
 #include <mira/context_memory_supervisor.hpp>
 #include <mira/event_store.hpp>
 #include <mira/json.hpp>
@@ -11,7 +8,6 @@
 #include <mira/task_checkpoint.hpp>
 
 #include <filesystem>
-#include <iostream>
 #include <string_view>
 
 #include <kairo/executor.hpp>
@@ -19,8 +15,7 @@
 namespace {
 using namespace mira;
 
-// Fixture identities only. Real hosts persist authenticated Principal/Session
-// identities and derive authorized scopes; external chat IDs are not grants.
+// Fixed identities allow the four test processes to share an isolated store.
 const auto session = *SessionId::parse("00fba3e97a204203a007674ec9ca3001");
 const auto task = *TaskId::parse("00fba3e97a204203a007674ec9ca3002");
 const auto runtime = *RuntimeId::parse("00fba3e97a204203a007674ec9ca3003");
@@ -129,34 +124,15 @@ int run(const std::filesystem::path &root, bool write) {
     }
     const auto stopped = executor.shutdown(true);
     passed = passed && stopped == kairo::ShutdownResult::Completed;
-    std::cout << (passed ? "stateful agent example: OK\n" : "stateful agent example: failed\n");
     return passed ? 0 : 1;
 }
 } // namespace
 
 int main(int argc, char **argv) {
-    if (argc == 3 &&
-        (std::string_view{argv[1]} == "seed" || std::string_view{argv[1]} == "inspect")) {
-        const std::filesystem::path root{argv[2]};
-        if (root.empty())
-            return 2;
-        std::filesystem::create_directories(root);
-        return run(root, std::string_view{argv[1]} == "seed");
-    }
-    if (argc > 2) {
-        std::cerr
-            << "usage: mira_stateful_consumer [directory | seed directory | inspect directory]\n";
+    if (argc != 3 || !std::filesystem::is_directory(argv[2]))
         return 2;
-    }
-    const bool temporary = argc == 1;
-    const auto root = temporary ? std::filesystem::temp_directory_path() /
-                                      ("mira-stateful-" + Id128::generate().to_string())
-                                : std::filesystem::path{argv[1]};
-    std::filesystem::create_directories(root);
-    auto code = run(root, true);
-    if (code == 0)
-        code = run(root, false);
-    if (temporary)
-        std::filesystem::remove_all(root);
-    return code;
+    const std::string_view mode{argv[1]};
+    if (mode != "seed" && mode != "inspect")
+        return 2;
+    return run(argv[2], mode == "seed");
 }

@@ -11,7 +11,8 @@
 
 **破坏性变更**：[M44-01](../plans/m44-public-contract-and-retirement.md) 移除 `mira/temporal_policy.hpp` 和独立规则引擎。
 [旧 API](temporal-policy.md) 只供查阅。M44-02 移除 `mira/runtime_baseline.hpp`、`RuntimeBaseline` 及最小示例。
-两者均不提供兼容入口。其余模块尚在收敛，本页不是新版宿主声明清单。
+M44-03 移除其余 16 个独立示例，终端只接受数据目录和可选的 `--message-ids`。
+不提供兼容入口。其余模块尚在收敛，本页不是新版宿主声明清单。
 
 ## 模块地图
 
@@ -61,14 +62,9 @@
 
 ## 通用约定
 
-模型价格的显式注入、known/unknown 与取消结算的可运行参考见
-[价格与预算宿主](model-price-host.md)。
-
-路由累计值、命令拒绝和当前未决数的消费边界见
-[Runtime 调度诊断宿主](runtime-scheduling-host.md)。
-
-Workflow 终态、Layer 0 请求与持久化恢复规划的实际下游消费见
-[三个离线组合宿主](offline-composition-hosts.md)。
+独立装配示例已撤，以下是内部验证，不是额外的产品入口：
+[价格与预算结算](model-price-host.md)、[Runtime 命令拒绝与等待](runtime-scheduling-host.md)、
+[Workflow、上下文与恢复](offline-composition-hosts.md)。
 
 ### 错误模型
 
@@ -127,8 +123,6 @@ target_link_libraries(my_app PRIVATE Mira::core Mira::state_store)
 当前开发树中的消费与验证路径：
 
 - [模拟器契约](../../tests/contract/environment_contract_test.cpp)和[运行时顺序测试](../../tests/stress/runtime_ordering_stress_test.cpp)验证内部行为，不是宿主入口。
-- [`examples/stateful_agent_consumer.cpp`](../../examples/stateful_agent_consumer.cpp)：
-  durable Checkpoint 与 Memory、确定性 consolidation、supervised 调度与关闭、
-  分析回放；`seed/inspect <directory>` 验证独立进程恢复，显式目录保留数据，见
-  [持久记忆宿主接入](durable-memory-host.md)。
+- [受管终端](../../examples/memory_chat.cpp)：[文本收发与主动履约](managed-conversation.md)。
+- [离线摘要](../../examples/mcp_digest.cpp)：仅核对本地清单，不授予工具执行权。
 - [`tests/consumer/`](../../tests/consumer/)：安装包最小外部消费者。

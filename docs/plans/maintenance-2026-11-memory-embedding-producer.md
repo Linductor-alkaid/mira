@@ -209,7 +209,7 @@
 - 前置：可用 OpenAI-compatible `/v1/embeddings` 端点 API key（如 SiliconFlow
   `BAAI/bge-m3`），仅注入环境变量，不入库不入文档。
 - 网络：`export https_proxy=http://127.0.0.1:7897`（本机固定代理端口）。
-- 命令：参照[混合检索示例](../../examples/hybrid_retrieval_host_consumer.cpp)用真实 transport
+- 命令：参照混合检索示例（`1eab175:examples/hybrid_retrieval_host_consumer.cpp`）用真实 transport
   执行一轮 embed、index 和 recall，核对向量维度、usage 和凭据脱敏。
 - 结果：⬜ 未执行（负责人：Mira Maintainers；条件：用户提供 key）。
 

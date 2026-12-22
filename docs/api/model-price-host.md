@@ -1,24 +1,20 @@
-# 模型价格与预算的离线宿主
+# 模型价格与预算的内部验证
 
-> 状态：Active
-> 版本：1.0
-> 更新日期：2026-11-06
-> 负责人：Mira Maintainers
-> 依据：[DEC-084](../decisions/DEC-084-model-price-reference-host.md)、MNT-202611-07
+> 状态：Active · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+>
+> [M44-03](../plans/m44-public-contract-and-retirement.md) 撤销 [DEC-084](../decisions/DEC-084-model-price-reference-host.md) 中的独立示例目标，保留网关结算验证。
 
 ## 构建与消费
 
-[model_price_host_consumer.cpp](../../examples/model_price_host_consumer.cpp) 只使用公开
-Core API，使用自有 IModelProvider fixture，不访问网络、不加载凭据、不操作设备。
+[M3 网关结算测试](../../tests/m3/m3_gateway_settlement_test.cpp)使用本地 Provider 夹具，
+不访问网络、不加载凭据、不操作设备。以下命令使用已开启测试的 Debug 构建目录。
 
 ```bash
-cmake --preset debug
-cmake --build build/debug --target mira_model_price_host_consumer -j 4
-ctest --test-dir build/debug -R '^mira_model_price_host_consumer_test$' --output-on-failure
-./build/debug/mira_model_price_host_consumer
+cmake --build build/debug --target mira_m3_gateway_settlement_test -j 4
+ctest --test-dir build/debug -R '^mira_m3_gateway_settlement_test$' --no-tests=error --output-on-failure
 ```
 
-输出首行明确标注 OFFLINE FIXTURE PRICES。人工 model `fixture-priced-model`、USD、
+人工 model `fixture-priced-model`、USD、
 entry version=7、epoch 生效时间和 fixture source 只是测试数据，不是任何真实模型
 价格。PriceEntry 单位是 **每百万 token 的 micro currency units**；本例 input 为
 1,000,000、output 为 2,000,000，即每个 input/output token 分别为 1/2 micro USD。
@@ -29,7 +25,7 @@ Provider fixture 返回相同的 3/4 usage，已知价格场景最终核算 11�
 
 ```cpp
 mira::ModelGatewayConfig policy;
-policy.require_known_price = true; // 本宿主选择；库默认值仍是 false。
+policy.require_known_price = true; // 测试选择；库默认值仍是 false。
 policy.retry_budget.max_attempts = 1;
 mira::ModelGateway gateway(executor, router, nullptr, prices, policy);
 ```
@@ -46,7 +42,7 @@ PriceTable lookup 匹配 model、currency、effective_from；输入必须由宿�
 
 ## 十二个可执行场景
 
-| 场景 | 宿主必须消费的结果 |
+| 场景 | 内部断言 |
 | --- | --- |
 | known | Reconciled；spent=11，实际 reservation 余额归零 |
 | unknown rejected | ResourceExhausted；零 provider 调用 |
@@ -67,9 +63,9 @@ ModelResponseReceived.detail.settlement_quality，断言事件和结果一致；
 
 ## 所有权与实际限制
 
-Gateway 的 infer/ledger/circuit 由宿主串行消费；样板每个场景使用独立 task、单
+Gateway 的 infer/ledger/circuit 由调用方串行消费；测试每个场景使用独立 task、单
 profile、一次 infer，使用外部 kairo owner 提交并 get future 后读取 ledger，最后
-从主线程 shutdown(true)。生产宿主须串行化自己的入口并持久化未决审计记录，不能
+从主线程 shutdown(true)。实际结算需串行访问并持久化未决审计记录，不能
 把销毁内存 Gateway 当成账单已结清。
 
 reserved_remainder 表示本次结算未能完全核销的质量，不是整个账户余额快照。实际

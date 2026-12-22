@@ -42,7 +42,7 @@ Observe -> Reason -> Plan -> Act -> Verify
 Input actions in `AgentLoop` require a host-supplied `JournaledActionDispatcher`
 with a durable event store and an action lease policy. Missing wiring fails
 before input dispatch. See the [migration contract](docs/api/model-agent-loop.md)
-and the [offline host example](examples/journaled_action_consumer.cpp).
+and the [action journal tests](tests/m1/m1_action_journal_test.cpp).
 
 ```mermaid
 flowchart TB
@@ -259,8 +259,8 @@ is exercised continuously in CI.
 
 | Example | What it shows |
 | --- | --- |
-| [`stateful_agent_consumer.cpp`](examples/stateful_agent_consumer.cpp) | File events + SQLite checkpoint/memory, deterministic consolidation, cross-process seed/inspect, supervised shutdown ([guide](docs/api/durable-memory-host.md)) |
-| [`working_context_host_consumer.cpp`](examples/working_context_host_consumer.cpp) | Reference host wiring the working-context supply seam: auto-curation signals, memory promotion, subagent fork/merge |
+| [`memory_chat.cpp`](examples/memory_chat.cpp) | Managed text input and autonomous follow-ups via one service (requires Mbed TLS; [guide](docs/api/managed-conversation.md)) |
+| [`mcp_digest.cpp`](examples/mcp_digest.cpp) | Compute an unsigned digest from a local tool manifest without connecting to a server or approving tools |
 
 ## Platform support
 
@@ -313,7 +313,7 @@ Verified-fact host migration: `VerifiedFactPublisher` requires explicit native e
 trusted host lease. Checkpoint documents now use schema 2.0 with fact validity intervals;
 rebuild C++ consumers and upgrade readers before enabling the new producer. See the
 [protocol migration](docs/compatibility/verified-fact-v1-and-checkpoint-v2.md) and
-[offline host example](examples/verified_fact_host_consumer.cpp).
+[verified fact contract tests](tests/contract/verified_fact_test.cpp).
 
 The [offline price host](docs/api/model-price-host.md) demonstrates explicit fixture pricing,
 unknown-cost policy and cancellation settlement. Its artificial rates are not supplier quotes.

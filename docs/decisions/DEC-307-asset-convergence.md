@@ -6,7 +6,7 @@
 
 ## 背景与问题
 
-[DEC-301](DEC-301-conversation-cutover.md) 已确定唯一服务和旧版退出。现行[服务头](../../include/mira/managed_conversation.hpp#L4)仍引入可直接调用的循环，[安装测试](../../tests/consumer/CMakeLists.txt#L25)还要求三种独立装配。Mirage 直接使用源码。另有两套编入 Core 的运行时并非完整服务所必需，证据及判断边界见[资产收敛 §1–3](../design/asset-convergence.md)。
+[DEC-301](DEC-301-conversation-cutover.md) 已确定唯一服务和旧版退出。现行[服务头](../../include/mira/managed_conversation.hpp#L4)仍引入可直接调用的循环，安装测试（`99fea7e6:tests/consumer/CMakeLists.txt:25`）还要求三种独立装配。Mirage 直接使用源码。另有两套编入 Core 的运行时并非完整服务所必需，证据及判断边界见[资产收敛 §1–3](../design/asset-convergence.md)。
 
 ## 决策
 
@@ -29,3 +29,5 @@
 2026-12-21：[M44-01](../plans/m44-public-contract-and-retirement.md) 获授权实施第 2 条。破坏性删除 `temporal_policy.hpp` 全部声明及 `mira.policy.*.v1` 规则与事件，不提供替代入口，不重用 schema 名。保留 Workflow 事件族和观察输入校验，不改变其版本。
 
 2026-12-21：[M44-02](../plans/m44-public-contract-and-retirement.md) 实施第 1 条中的基线裁撤。破坏性删除 `runtime_baseline.hpp` 的 `RuntimeBaseline` 及全部 `Baseline*` 声明、实现和最小示例；不提供别名或基线命令转换。没有持久化格式变更。`MiraRuntime`、Kairo 和模拟器留作内部实现与行为验证，非新增宿主入口。
+
+2026-12-21：[M44-03](../plans/m44-public-contract-and-retirement.md) 实施第 1 条的示例裁撤。移除其余 16 个独立目标和安装三例，终端不再提供 `--inspect-file`、两种手动遗忘命令或 `--serve-commitments`；保持标准输入打开即可无入站履约。原目录身份不完整不再以人的 UUID 补 Agent ID。仅保留 `--message-ids` 输入格式选项。`mcp_digest` 是离线清单工具，不赋予调用资格。

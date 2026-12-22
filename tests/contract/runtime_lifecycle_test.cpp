@@ -173,6 +173,10 @@ int rejected_shutdown_still_settles_tasks() {
         MIRA_CHECK(pause);
         queued.push_back(pause.value());
     }
+    const auto overflow = runtime.pause_task(task.value().id);
+    MIRA_CHECK(!overflow && overflow.error().code == ErrorCode::ResourceExhausted);
+    const auto timed_out = blocking.value().outcome(1ms);
+    MIRA_CHECK(!timed_out && timed_out.error().code == ErrorCode::DeadlineExceeded);
     auto shutdown = runtime.request_shutdown();
     MIRA_CHECK(!shutdown && shutdown.error().code == ErrorCode::ResourceExhausted);
     MIRA_CHECK(runtime.state() == RuntimeState::Stopping);

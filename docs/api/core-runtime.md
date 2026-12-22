@@ -169,9 +169,8 @@ int main() {
 
 Runtime 控制命令走 submit_on_with_handle，当前不经过路由计数。容量拒绝、停止
 准入拒绝或业务回调异常时，这些字段仍可全为零；宿主必须同时消费入口 Result、
-CommandHandle receipt/outcome 和 ShutdownReport。可构建的
-[调度诊断宿主](runtime-scheduling-host.md) 在独立 kairo 任务中采样，展示原始路由
-累计值、宿主范围拒绝计数和有界 handle 的当前未决数；输出不进入控制回调。
+CommandHandle receipt/outcome 和 ShutdownReport。命令拒绝、超时和回收见
+[内部生命周期验证](runtime-scheduling-host.md)。
 
 ## action_journal.hpp：ActionJournal
 

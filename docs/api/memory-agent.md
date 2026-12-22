@@ -1,7 +1,7 @@
 # 记忆代理与完整请求准入
 
 > 状态：Active
-> 更新日期：2026-11-30
+> 更新日期：2026-12-21
 > 头文件：`mira/memory_agent.hpp`、`mira/model_context_admission.hpp`
 > 契约：[DEC-101](../decisions/DEC-101-memory-agent-context-admission.md)、
 > [DEC-107](../decisions/DEC-107-interaction-memory-lifecycle.md)、
@@ -14,7 +14,7 @@
 
 宿主先认证 PrincipalContext、确定工作归属与 scope allowlist，再 bind。服务验证 tenant
 一致性，allowlist 的完整授权仍是可信宿主责任。以下片段展示显式绑定，依赖由宿主创建并保持
-存活。协调层自动接线见[离线示例](../../examples/memory_agent_host_consumer.cpp)。
+存活。受管接线见[完整服务](managed-conversation.md)。
 
 ```cpp
 MemoryAgentConfig config;
@@ -89,7 +89,7 @@ gateway.set_memory_use_sink(remember_use);
 `coordinator.record_admitted_memory_use(principal, receipt, operation)`。它复核当前授权、
 原工作、Session、任务世代及精确范围，再交给存储 worker。SQLite 在事务提交前复核授权和
 期限，失败时回滚。相同回执可在仍有效的同一工作下复投，使用原去重键。端到端接线见
-[宿主示例](../../examples/memory_agent_host_consumer.cpp)和
+[受管对话实现](../../src/host/managed_conversation.cpp)和
 [DEC-209](../decisions/DEC-209-authorized-memory-use-recording.md)。
 
 宿主在 Executor 有限作业内用
@@ -452,13 +452,8 @@ scope erase 与重开会清理关联提案 Artifact，包括已批准回执的�
 再走 `prepare_interpreted_preference`。空候选返回空结果，虚构或多处命中的引句返回
 `InvalidModelOutput`。见 [DEC-208](../decisions/DEC-208-model-preference-interpretation.md)。
 
-[宿主示例](../../examples/memory_agent_host_consumer.cpp) 通过
-`InteractionCoordinator::set_memory_service` 接通已接纳输入。示例使用固定模型响应生成
-待审提案，由独立审批调用写入 User 范围，随后在新工作中召回。正常会话的 Gateway 请求同时
-保留当前轮的要求和带归属的偏好参考，并将实际装载的版本交给 SQLite 记录使用情况。
-构建 `mira_memory_agent_host_consumer` 后，可运行 `mira_memory_agent_host_consumer_test`
-验证链路。
-
+[普通对话进程测试](../../tests/m30/memory_chat_process_test.py)验证通过受管入口记录、纠正并召回偏好。
+[记忆代理测试](../../tests/m36/m36_memory_agent_test.cpp)核对内部行为，不再另行构建记忆宿主。
 回复纠正也支持 `correct this preference: detailed`。宿主在 `InputEnvelope::reply_to` 指定
 原输入 ID。原输入须已确认投递，且与当前回复同租户、同主体、同任务、同会话。找不到已应用、
 带来源证据的原提案时返回 `NotFound`。宿主未启用恢复存储时，以匹配的已应用提案确认投递。
@@ -499,8 +494,8 @@ const MemoryScopeForgetRequest request{OperationId::generate(), MemoryScopeKind:
 auto receipt = coordinator.submit_scope_forget_intent(principal, request, operation);
 ```
 
-自有对话循环的受信宿主可直接调用 `MemoryAgentService::forget_scope`，沿用相同的授权、工作
-绑定和回执规则。参见[宿主会话删除接线](durable-memory-host.md#删除宿主会话的记忆)。
+低层 `MemoryAgentService::forget_scope` 仍受授权、工作绑定和回执规则约束。
+[作用域测试](../../tests/m30/m30_scope_forget_test.cpp)验证此行为；受管终端不提供手工擦除命令。
 
 调用在 Executor 有限作业内执行并消费结果。保存原请求，用它查询状态或续办。
 历史上已经登记且带输入来源的操作继续使用原请求，当前授权和精确作用域仍须匹配。

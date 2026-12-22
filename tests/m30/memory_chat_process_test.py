@@ -58,9 +58,6 @@ def main(binary):
         changed_mind: 'I will check the Rosehip-314 report in one hour.',
         failed_followup: 'I will check the Chive-214 report in one hour.',
     }
-    first_inspection = 'Measure file size. Answer only ACK.'
-    failed_inspection = 'Measure file size.'
-    rejected_recall = 'What file size did you observe? Simulate a rejected provider request.'
     select_inputs = {save_input, correction_input, other_input, interrupted_input}
     quote = 'The "key points" format helps me keep track.'
     natural_input = f'For our conversations, dense walls of text tend to lose me. {quote}'
@@ -78,7 +75,7 @@ def main(binary):
                     'to_mention': 'Pavo-628', 'predicate': 'mentors'}
     pair_question = 'What is the relationship between Pavo-628 and Neris-417?'
     self_question = 'What relationship have I described between us?'
-    inactive_preference = 'What reply style do I prefer now?'
+
     relationship_lookups = {
         pair_question: {'first_kind': 'named', 'first_name': 'Pavo-628', 'second_kind': 'named',
                         'second_name': 'Neris-417', 'predicate': 'mentors'},
@@ -185,7 +182,7 @@ def main(binary):
             elif user in natural_calls:
                 tool = 'retain_social_preference'
                 arguments = {'field': 'preferred_reply_style', 'quote': natural_calls[user]}
-            elif user in (style_question, language_question, inactive_preference) or user.startswith('The other account is '):
+            elif user in (style_question, language_question) or user.startswith('The other account is '):
                 assert 'recall_social_preference' in tool_names, body
                 tool = 'recall_social_preference'
                 arguments = {'field': 'preferred_language' if user == language_question else 'preferred_reply_style'}
@@ -222,9 +219,6 @@ def main(binary):
             elif followup_tool and not unavailable:
                 tool = 'deliver_follow_up'
                 arguments = {'message': followup_output}
-            elif 'inspect_file_size' in tool_names:
-                tool = 'inspect_file_size'
-                arguments = {'retain_method': user in (first_inspection, failed_inspection)}
             if tool:
                 if tool in ('retain_social_relationship', 'recall_social_relationship'):
                     function = next(item['function'] for item in body['tools']
@@ -244,9 +238,6 @@ def main(binary):
         elif user in (interrupted_input, fail_natural, failed_followup):
             message = {'role': 'assistant', 'content': None}
             finish = 'content_filter'
-        if user == rejected_recall:
-            start_response('400 Bad Request', [('Content-Type', 'application/json')])
-            return [b'{"error":{"message":"Rejected by fixture"}}']
         response = json.dumps({
             'id': 'chatcmpl-fixture',
             'object': 'chat.completion',
@@ -267,15 +258,13 @@ def main(binary):
         data_root = Path(root) / 'principal-one'
         data_root.mkdir()
 
-        def chat(directory, message, new_session=False, file=None, expect_failure=False,
+        def chat(directory, message, new_session=False, expect_failure=False,
                  expect_model=True, expect_selection=False, reporter="local"):
             args = [binary, str(directory)]
             if new_session:
                 # Exercise long-term recall with a cold history in this isolated fixture.
                 for binding in directory.glob('session-*'):
                     binding.unlink()
-            if file is not None:
-                args.extend(['--inspect-file', str(file)])
             request_count = len(requests)
             with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err, \
                     subprocess.Popen(args, env=dict(environment, MIRA_MEMORY_SPEAKER=reporter),
@@ -296,12 +285,11 @@ def main(binary):
                 stdout, stderr = out.read().decode(), err.read().decode()
                 assert process.returncode == int(expect_failure), (stdout, stderr)
                 if not expect_failure:
-                    expected_applied = 2 if file is not None else 1
-                    assert 'Fixture answer.' in stdout and f'applied={expected_applied}' in stderr, (stdout, stderr)
+                    assert 'Fixture answer.' in stdout and 'applied=1' in stderr, (stdout, stderr)
                 if not expect_model:
                     assert len(requests) == request_count, 'request reached the model'
                     return stdout, stderr, []
-                expected_requests = 2 if file is not None or expect_selection else 1
+                expected_requests = 2 if expect_selection else 1
                 assert len(requests) == request_count + expected_requests, (stderr, requests[request_count:])
                 assert requests[-1][0] == '/v1/chat/completions', requests
                 return stdout, stderr, requests[-1][1]['messages']
@@ -482,22 +470,6 @@ def main(binary):
         assert [row['value'] for row in profile(other_messages)] == ['Italian'], other_messages
         assert (data_root / 'agent-id').read_text().strip() == agent_id
         identity_path.write_text(original_identity)
-
-        def erase():
-            local_environment = {key: value for key, value in os.environ.items()
-                                 if not key.startswith('MIRA_MEMORY_')}
-            result = subprocess.run([binary, str(data_root), '--forget-preference', 'answer.style'],
-                                    env=local_environment, stdin=subprocess.DEVNULL,
-                                    capture_output=True, text=True, timeout=15)
-            assert result.returncode == 0, (result.stdout, result.stderr)
-            return result.stdout
-
-        erased = erase()
-        assert all(f'record={record[0]} status=Complete' in erased for record in (old, current)), erased
-        assert 'status=not-found' in erase() and preferences() == [other]
-        _, after_erasure, after_messages = chat(data_root, inactive_preference + '\n', new_session=True, expect_selection=True)
-        assert not profile(after_messages) and f'record={current[0]}' not in after_erasure
-
 
         natural_root = Path(root) / 'natural-preferences'
         natural_root.mkdir()
@@ -827,7 +799,7 @@ def main(binary):
         assert f'commitment-record goal={due_goal[0]}' in due_record, due_record
 
         def serve(directory=goal_root, *, stderr_marker=None, interrupt=False,
-                  mode="--serve-commitments", wait_for_evaluation=False, inbound=None):
+                  mode=None, wait_for_evaluation=False, inbound=None):
             nonlocal dispatch_to_interrupt
             event_path = directory / 'events' / 'events.log'
             prior_events_size = event_path.stat().st_size if event_path.exists() else 0
@@ -1012,141 +984,11 @@ def main(binary):
 
         ordinary = Path(root) / 'ordinary-commitment'
         ordinary.mkdir()
-        stdout, live_log = serve(ordinary, mode=None, inbound=due_followup + '\n')
+        stdout, live_log = serve(ordinary, inbound=due_followup + '\n')
         fixture_reply, reply, follow_up = stdout.strip().splitlines()
         assert fixture_reply == 'Fixture answer.' and reply == due_quote, stdout
         assert json.loads(follow_up)['message'] == delivery, stdout
         assert 'submitted=1 started=1 fulfilled=1 failures=0' in live_log, live_log
-
-        task_root = Path(root) / 'file-task'
-        task_root.mkdir()
-        inspected = Path(root) / 'inspection.bin'
-        inspected.write_bytes(b'x' * 7319)
-        # A workflow id or digest can contain the digit sequence by chance.
-        # Strip only complete opaque hex tokens, keeping facts and paths visible.
-        def contains_size(text):
-            return '7319' in re.sub(r'\b(?:[0-9a-f]{32}|[0-9a-f]{64})\b', '', text)
-
-        assert contains_size('file.size_bytes.observed=7319')
-        assert not contains_size('id=' + 'a' * 28 + '7319')
-        _, task_log, tool_messages = chat(task_root, first_inspection + '\n', file=inspected)
-        assert '7319' in next(item['content'] for item in tool_messages if item['role'] == 'tool')
-        publication = re.search(r'file-observation event=([0-9a-f]+)', task_log)
-        skill_run = re.search(r'file-skill-run run=([0-9a-f]{32})', task_log)
-        retained_hint = re.search(r'skill-memory record=([0-9a-f]{32}) applied=1', task_log)
-        assert publication and skill_run and retained_hint, task_log
-        assert all('Optional observed skill hint' not in (item.get('content') or '') for item in tool_messages)
-        with closing(sqlite3.connect(task_root / 'memory.db')) as db:
-            records = db.execute('''SELECT id, version, statement, verification FROM memory_records
-                WHERE scope_kind = 'session' AND kind = 'environment-fact' ''').fetchall()
-            assert len(records) == 1, records
-            record, version, statement, verification = records[0]
-            assert (statement, verification) == ('file.size_bytes.observed=7319', 'verified'), records
-            origins = db.execute('SELECT event_id FROM memory_provenance WHERE record_id = ?',
-                                 (record,)).fetchall()
-            assert len(origins) == 2 and (publication[1],) in origins, origins
-            skills = db.execute("SELECT id, version, kind, statement FROM memory_records "
-                                "WHERE scope_kind = 'skill-environment' ORDER BY kind").fetchall()
-            procedure, hint = skills
-            assert procedure[2] == 'procedure' and hint[2] == 'skill-hint', skills
-            assert hint[0] == retained_hint[1] and 'filesystem metadata' in hint[3], skills
-            assert all(not contains_size(row[3]) and str(inspected) not in row[3] for row in skills), skills
-            assert db.execute('SELECT count(*) FROM memory_provenance WHERE record_id = ?',
-                              (hint[0],)).fetchone() == (1,)
-        question = 'What file size in bytes was observed?\n'
-        def usage():
-            with closing(sqlite3.connect(task_root / 'memory.db')) as db:
-                value = db.execute('SELECT version, use_count FROM memory_usage WHERE record_id = ?',
-                                   (record,)).fetchone()
-                requests = db.execute('SELECT request_id FROM memory_use_requests '
-                                      'WHERE record_id = ? AND version = ?', (record, version)).fetchall()
-                return value, len(requests)
-
-        assert usage() == (None, 0), usage()
-        _, rejected, rejected_messages = chat(task_root, rejected_recall + '\n', expect_failure=True)
-        assert any(statement in item['content'] for item in rejected_messages), rejected_messages
-        assert f'record={record}' not in rejected and usage() == (None, 0), rejected
-
-        for count in (1, 2):
-            _, recalled, recalled_messages = chat(task_root, question)
-            assert any(statement in item['content'] for item in recalled_messages), recalled_messages
-            expected = f'memory-value record={record} version={version} use-count={count}'
-            assert expected in recalled.splitlines(), recalled
-            assert usage() == ((version, count), count), usage()
-        assert all(item['role'] != 'tool' for item in recalled_messages), recalled_messages
-        assert all(hint[3] not in (item.get('content') or '') and procedure[3] not in (item.get('content') or '')
-                   for item in recalled_messages), recalled_messages
-        inspected.unlink()
-        _, failed, _ = chat(task_root, failed_inspection + '\n', file=inspected, expect_failure=True)
-        assert 'file-skill-run' not in failed and 'skill-memory record=' not in failed, failed
-        assert 'file inspection did not produce a verified observation' in failed, failed
-        assert 'file-observation event=' not in failed, failed
-        with closing(sqlite3.connect(task_root / 'memory.db')) as db:
-            assert db.execute("SELECT id FROM memory_records WHERE kind = 'environment-fact'").fetchall() == [(record,)]
-
-
-        inspected.write_bytes(b'new' * 23)
-        _, restarted, restarted_messages = chat(task_root, 'Measure this file again.\n', file=inspected)
-        assert f'run={skill_run[1]}' not in restarted and 'file-skill-run run=' in restarted, restarted
-        assert 'skill-memory record=' not in restarted, restarted
-        assert json.loads(next(item['content'] for item in restarted_messages if item['role'] == 'tool'))['result'] == {
-            'size_bytes': 69}, restarted_messages
-        for remembered in (procedure, hint):
-            assert any(remembered[3] in (item.get('content') or '') for item in restarted_messages), restarted_messages
-            assert f'record={remembered[0]} version={remembered[1]}' in restarted, restarted
-        with closing(sqlite3.connect(task_root / 'memory.db')) as db:
-            assert db.execute("SELECT count(*) FROM memory_records WHERE kind = 'skill-hint'").fetchone() == (1,)
-            for remembered in (procedure, hint):
-                assert db.execute('SELECT use_count FROM memory_usage WHERE record_id = ?',
-                                  (remembered[0],)).fetchone()[0] > 0
-        foreign_root = Path(root) / 'other-file-task'
-        foreign_root.mkdir()
-        _, _, foreign_messages = chat(foreign_root, 'Measure a local file.\n', file=inspected)
-        assert all(hint[3] not in (item.get('content') or '') and procedure[3] not in (item.get('content') or '')
-                   for item in foreign_messages), foreign_messages
-        assert all(statement not in (item.get('content') or '') for item in foreign_messages), foreign_messages
-
-        # Erase the session that owns the verified file observation and history.
-        # The separate control entry accepts no dialogue and opens no model transport.
-        session_path = next(task_root.glob('session-*'))
-        first_session = session_path.read_text().strip()
-        local_environment = {key: value for key, value in os.environ.items()
-                             if not key.startswith('MIRA_MEMORY_')}
-
-        def erase_session(*args):
-            return subprocess.run([binary, str(task_root), '--forget-session-memory', *args],
-                                  env=local_environment, stdin=subprocess.DEVNULL,
-                                  capture_output=True, text=True, timeout=15)
-
-        erased = erase_session()
-        assert erased.returncode == 0, (erased.stdout, erased.stderr)
-        operation = re.search(fr'session={first_session} operation=([0-9a-f]{{32}})', erased.stdout)
-        assert operation and 'status=Complete' in erased.stdout and \
-            'conversation-index=erased' in erased.stdout, erased.stdout
-        assert usage() == (None, 0), usage()
-        with closing(sqlite3.connect(task_root / 'memory.db')) as db:
-            assert not db.execute('SELECT id FROM memory_records WHERE id = ?', (record,)).fetchall()
-            assert not db.execute('SELECT version FROM memory_versions WHERE record_id = ?',
-                                  (record,)).fetchall()
-        with closing(sqlite3.connect(task_root / 'conversation.db')) as db:
-            projection = db.execute('SELECT owner, entries, anchor FROM conversation_sessions '
-                                    'WHERE session = ?', (first_session,)).fetchone()
-            assert projection and projection[1:] == (0, ''), projection
-            assert not db.execute('SELECT id FROM conversation_segments WHERE owner = ?',
-                                  (projection[0],)).fetchall()
-            assert db.execute('SELECT count(*) FROM conversation_erasures').fetchone() == (1,)
-        assert not session_path.exists()
-        _, fresh_log, fresh_messages = chat(task_root, question)
-        assert all(not contains_size(item['content']) for item in fresh_messages), fresh_messages
-        assert f'record={record}' not in fresh_log, fresh_log
-        other_session = session_path.read_text().strip()
-        rejected = erase_session(other_session, operation[1])
-        assert rejected.returncode == 1, (rejected.stdout, rejected.stderr)
-        assert 'status=Complete' not in rejected.stdout, rejected.stdout
-        replayed = erase_session(first_session, operation[1])
-        assert replayed.returncode == 0 and replayed.stdout == erased.stdout, \
-            (replayed.stdout, replayed.stderr)
-        assert session_path.read_text().strip() == other_session
 
 
 if __name__ == '__main__':
