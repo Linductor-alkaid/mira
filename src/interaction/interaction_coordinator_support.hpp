@@ -6,7 +6,6 @@
 #include <kairo/executor.hpp>
 
 #include <atomic>
-#include <future>
 #include <mutex>
 #include <unordered_map>
 #include <utility>
@@ -21,8 +20,8 @@ class InteractionCoordinator::Impl final {
     };
 
     Impl(CoordinatorConfig coordinator_config, MiraRuntime &runtime_ref,
-         kairo::Executor &executor_ref)
-        : config(std::move(coordinator_config)), runtime(runtime_ref), executor(executor_ref) {}
+         kairo::Executor & /*executor_ref*/)
+        : config(std::move(coordinator_config)), runtime(runtime_ref) {}
 
     [[nodiscard]] PrincipalKey key_of(const PrincipalContext &principal) const {
         return PrincipalKey{principal.tenant_id, principal.user_id};
@@ -98,40 +97,16 @@ class InteractionCoordinator::Impl final {
         }
     }
 
-    // Pure finite work captures values only: a timeout cannot write a stale
-    // context or dereference a destroyed coordinator (DEC-102).
+    // Context assembly is bounded pure formatting over a value snapshot. It
+    // runs inline so admission never occupies an Executor worker while waiting
+    // for another worker from the same pool (M45-01 / DEC-302).
     [[nodiscard]] Result<std::string> prepare_context(PrincipalTaskEntry task) {
-        drain_retired();
-        if (late_failure)
-            return *late_failure;
-        if (stopping.load(std::memory_order_acquire) ||
-            retired_futures.size() >= config.max_retired_preparations) {
+        if (stopping.load(std::memory_order_acquire)) {
             return interaction_error(ErrorCode::ResourceExhausted,
                                      InteractionDomainCode::ExecutorRejected,
-                                     "context preparation is closed or at capacity");
+                                     "context preparation is closed");
         }
-        try {
-            auto future =
-                executor.submit_auto([task = std::move(task)] { return assemble_context(task); });
-            if (future.wait_for(config.command_timeout) != std::future_status::ready) {
-                retired_futures.push_back(std::move(future));
-                return interaction_error(ErrorCode::DeadlineExceeded,
-                                         InteractionDomainCode::RuntimeCommandTimeout,
-                                         "context preparation did not settle in time", true);
-            }
-            return future.get();
-        } catch (const kairo::CapacityExhaustedException &) {
-            return interaction_error(ErrorCode::ResourceExhausted,
-                                     InteractionDomainCode::ExecutorRejected,
-                                     "the executor has no capacity for context preparation", true);
-        } catch (const kairo::ExecutorStopping &) {
-            return interaction_error(ErrorCode::Unavailable,
-                                     InteractionDomainCode::ExecutorRejected,
-                                     "the executor is stopping");
-        } catch (...) {
-            return interaction_error(ErrorCode::Internal, InteractionDomainCode::ExecutorRejected,
-                                     "context preparation failed");
-        }
+        return assemble_context(task);
     }
 
     // The context block of one work item: the goal, the latest user
@@ -150,28 +125,6 @@ class InteractionCoordinator::Impl final {
             }
         }
         return block;
-    }
-
-    void consume(std::future<std::string> &future) {
-        try {
-            (void)future.get();
-        } catch (...) {
-            late_failure =
-                interaction_error(ErrorCode::Internal, InteractionDomainCode::ExecutorRejected,
-                                  "a retired context preparation failed");
-        }
-    }
-
-    void drain_retired() {
-        auto it = retired_futures.begin();
-        while (it != retired_futures.end()) {
-            if (it->wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
-                ++it;
-                continue;
-            }
-            consume(*it);
-            it = retired_futures.erase(it);
-        }
     }
 
     // Called under submit_mutex. Only successful prefixes leave the queue.
@@ -294,7 +247,6 @@ class InteractionCoordinator::Impl final {
 
     CoordinatorConfig config;
     MiraRuntime &runtime;
-    kairo::Executor &executor;
     // Protects the event binding for recorder factories independently of input serialization.
     mutable std::mutex event_binding_mutex;
     std::shared_ptr<IEventStore> events;
@@ -309,14 +261,11 @@ class InteractionCoordinator::Impl final {
     std::unordered_map<TaskId, RecoveryPermit, StrongIdHash<TaskId>> recovery_permits;
 
     mutable std::mutex mutex;
-    // Serializes the coordinator's own submissions: the registry, the pending
-    // deliveries and the retired futures have one writer.
+    // Serializes the coordinator's own submissions and pending deliveries.
     std::mutex submit_mutex;
     std::unordered_map<PrincipalKey, PrincipalEntry, PrincipalKeyHash> registry;
     std::unordered_map<TaskId, std::shared_ptr<IUserInputSink>, StrongIdHash<TaskId>> sinks;
     std::unordered_map<TaskId, std::vector<InputEnvelope>, StrongIdHash<TaskId>> pending;
-    std::vector<std::future<std::string>> retired_futures;
-    std::optional<Error> late_failure;
     std::unordered_map<TaskId, Error, StrongIdHash<TaskId>> uncertain;
     std::atomic<bool> stopping{false};
     std::atomic<bool> initialized{false};

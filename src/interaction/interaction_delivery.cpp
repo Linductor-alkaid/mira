@@ -309,14 +309,7 @@ Result<void> InteractionCoordinator::close() {
     impl_->pending.clear();
     impl_->clarification_inputs.clear();
     impl_->recovery_permits.clear();
-    // Each retired job is finite pure computation. Keep the Executor alive
-    // until these futures settle; none can call back into this object.
-    for (auto &future : impl_->retired_futures)
-        impl_->consume(future);
-    impl_->retired_futures.clear();
     impl_->initialized = false;
-    if (impl_->late_failure)
-        return *impl_->late_failure;
     return Result<void>{};
 }
 

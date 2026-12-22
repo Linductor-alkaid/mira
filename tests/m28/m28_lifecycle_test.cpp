@@ -68,29 +68,24 @@ int run() {
         }
     }
 
-    // --- a refused submission is visible ----------------------------------
+    // --- pure admission does not depend on the injected pool --------------
     {
         CoordinatorFixture fixture;
         if (!fixture.start()) {
             return 1;
         }
         const auto principal = make_principal();
-        // The executor stops under the coordinator: the context preparation
-        // can no longer be submitted and the input must fail visibly.
+        // Context assembly is bounded pure formatting and no longer submits a
+        // same-pool preparation task. Stopping the injected executor therefore
+        // must not turn a valid input into a fake admission rejection.
         (void)fixture.executor_.shutdown(true);
-        const auto refused =
+        const auto admitted =
             fixture.submit(fixture.envelope("input-1", "open the report", principal));
-        if (!refused) {
+        if (!admitted) {
             return 1;
         }
-        if (refused.value().stage != InputStage::Rejected) {
-            std::cerr << "a refused submission must be an explicit rejection\n";
-            return 1;
-        }
-        if (!refused.value().error.has_value()) {
-            return 1;
-        }
-        if (refused.value().error.value().domain != std::string(kInteractionErrorDomain)) {
+        if (admitted.value().stage != InputStage::Routed) {
+            std::cerr << "pure admission must remain routable without the injected pool\n";
             return 1;
         }
     }

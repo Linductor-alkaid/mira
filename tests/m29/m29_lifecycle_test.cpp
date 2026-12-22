@@ -4,12 +4,9 @@ using namespace mira;
 using namespace mira::m28;
 
 int main() {
-    // Queue pressure causes a bounded wait failure; a late preparation owns
-    // values only and close consumes its future before releasing the owner.
-    CoordinatorConfig config;
-    config.command_timeout = std::chrono::milliseconds(10);
-    config.max_retired_preparations = 1;
-    CoordinatorFixture host(config);
+    // A full worker pool must not block admission on pure context assembly.
+    // The two blockers occupy every worker in this deliberately tiny pool.
+    CoordinatorFixture host;
     MIRA_CHECK(host.start());
     std::promise<void> release;
     const auto gate = release.get_future().share();
@@ -25,23 +22,17 @@ int main() {
         entered_two.set_value();
         gate.wait();
     });
-    // Always release the test blockers before an assertion can return.
     const bool ready = one_ready.wait_for(std::chrono::seconds(2)) == std::future_status::ready &&
                        two_ready.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
     const auto principal = make_principal();
-    const auto timed_out = host.submit(host.envelope("timeout", "bounded preparation", principal));
-    const auto full = host.submit(host.envelope("full", "bounded retirement", principal));
+    const auto admitted = host.submit(host.envelope("saturated", "bounded preparation", principal));
     release.set_value();
     first.get();
     second.get();
     MIRA_CHECK(ready);
-    MIRA_CHECK(timed_out && timed_out.value().stage == InputStage::Rejected);
-    MIRA_CHECK(timed_out.value().error->domain_code ==
-               static_cast<std::int32_t>(InteractionDomainCode::RuntimeCommandTimeout));
-    MIRA_CHECK(full && full.value().error->domain_code ==
-                           static_cast<std::int32_t>(InteractionDomainCode::ExecutorRejected));
+    MIRA_CHECK(admitted && admitted.value().stage == InputStage::Routed);
+    MIRA_CHECK(admitted.value().task_id.has_value());
     MIRA_CHECK(host.coordinator_->close());
-    MIRA_CHECK(host.coordinator_->principal_state(principal).value().tasks.empty());
 
     CoordinatorFixture failures;
     MIRA_CHECK(failures.start());

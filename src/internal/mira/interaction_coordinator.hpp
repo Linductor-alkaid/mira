@@ -540,7 +540,6 @@ struct CoordinatorConfig final {
     // The bounded number of inputs waiting for a sink of their task.
     std::size_t max_pending_deliveries = 256;
     std::size_t max_inputs_per_task = 4096;
-    std::size_t max_retired_preparations = 16;
     std::size_t max_recovery_artifact_bytes = 128 * 1024;
     std::size_t max_replay_page = 64;
     std::size_t max_recovery_candidate_bytes = 64 * 1024;
