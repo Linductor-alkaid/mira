@@ -219,7 +219,7 @@ if(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
         add_test(NAME mira_host_entry_test
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/contract/host_entry_test.py"
                     "$<TARGET_FILE:mira_memory_chat>")
-        set_tests_properties(mira_host_entry_test PROPERTIES LABELS "consumer;m44" TIMEOUT 40)
+        set_tests_properties(mira_host_entry_test PROPERTIES LABELS "consumer;m44;m46" TIMEOUT 40)
     endif()
     add_executable(mira_chat_fixture m37/chat_fixture.cpp)
     target_link_libraries(mira_chat_fixture PRIVATE mira_turn_fixture Mira::simulator_adapter
@@ -972,6 +972,10 @@ endfunction()
 mira_add_m45_test(mira_m45_reliability_test m45/m45_reliability_test.cpp)
 mira_add_m45_test(mira_m45_runtime_convergence_test m45/m45_runtime_convergence_test.cpp)
 target_link_libraries(mira_m45_runtime_convergence_test PRIVATE Mira::simulator_adapter)
+
+# M46-04: public service only, no TurnEngine fixture.
+mira_add_test(mira_m46_public_intake_test m46/m46_public_intake_test.cpp "integration;m46")
+target_link_libraries(mira_m46_public_intake_test PRIVATE Mira::memory_host)
 
 # M46-02: internal TurnEngine fixture, not the public persistent intake service.
 mira_add_m28_test(mira_m46_restricted_conversation_test m46/m46_restricted_conversation_test.cpp)

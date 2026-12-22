@@ -13,8 +13,9 @@ M46 开始 B03：在 Mira 自身的唯一 `open + receive` 服务内，逐步验
 工具反馈、对外效果核权、渠道回执、必记和重开语义。当前只推进不依赖 Mirage 的 Core/模型协议切片，
 不接入 Mirage，不维护旧入口、双入口、兼容层或回退版本。
 
-**接入状态（2026-12-21 核对）**：[生产目标](../../CMakeLists.txt#L316) `mira_memory_host` 只编译
-[host_service.cpp](../../src/host/host_service.cpp)，`ManagedConversation::open` 返回 `UnsupportedCapability`。
+**接入状态（2026-12-21 核对）**：[生产目标](../../CMakeLists.txt) `mira_memory_host` 已将
+[公开服务](../../src/host/host_service.cpp)接至 [state_store 持久收件](../../src/storage/sqlite_intake.cpp)。
+可收件、查证、关闭与重开，原件尚不推进工作。
 [测试目标](../../tests/CMakeLists.txt#L3) `mira_turn_fixture` 才编译下述 `TurnEngine`；M46-02/03 的完成仅指内部行为，
 不表示 B03 已退出。不可将同步整轮返回包装成可靠受理回执。
 
@@ -28,7 +29,7 @@ M46 开始 B03：在 Mira 自身的唯一 `open + receive` 服务内，逐步验
 | `M46-01` | Completed | Chat Completions 同步与 SSE 同时接受 `reasoning`、`reasoning_content`；按对象/流中首次非空别名锁定，只生成一个 `ThinkingPart`，共享既有思考预算；增加协议单测、API 文档和验证证据 | 能力收敛 §5、DEC-305、MIRA-20261208-001 |
 | `M46-02` | Completed | 以内部 `TurnEngine::open + receive` 跑受限模型轮次，验证上下文、工具反馈、对外核权、渠道回执与终态证据；不接 Mirage | B03、S01/S03/S04/S10/S11 |
 | `M46-03` | Completed | 已送达回执追加记忆 pending/written/not-written/uncertain 状态；重开只补记忆、不重发、不重跑模型或工具 | B02/B03、DEC-302/304 |
-| `M46-04` | Pending | 从公开服务验证持久受理、重开与原操作防重，核对五项基础工具、模型核算及 B03 场景；不得以内部测试替代 | B03、DEC-301/302/305 |
+| `M46-04` | In Progress | 从公开服务验证持久受理、重开与原操作防重，核对五项基础工具、模型核算及 B03 场景；不得以内部测试替代 | B03、DEC-301/302/305 |
 
 ## 3. M46-01 冻结：Chat Completions 思考字段归一化
 
@@ -142,4 +143,33 @@ ctest --test-dir build/debug -R '^mira_m46_restricted_conversation_test$' --outp
 - 2026-12-21：完成 M46-03：增加送达后记忆 pending/written/not-written/uncertain 状态及重开补记；验证补记不重复渠道、模型或工具副作用。
 - 2026-12-21：M46-03 定向验证通过：`cmake --build build/debug -j 8 --target mira_m46_restricted_conversation_test`、`ctest --test-dir build/debug -R '^mira_m46_restricted_conversation_test$' --output-on-failure`（1/1）。
 
-- 2026-12-21：核对生产链接与测试接线，新增 M46-04。公开持久受理及重开联验未执行，原因是公开 `open` 尚未实现；由 Mira Maintainers 接通可靠受理、工作推进与效果查证后，从公开头和生产目标重新验证 B03。
+- 2026-12-21：核对生产链接与测试接线，新增 M46-04。当时公开 `open` 仍拒绝启动，后续接入证据见 §8。
+
+## 8. M46-04 第一切片冻结：公开受理和核对
+
+依据[收件 §2–3](../design/host-intake.md)、[生命周期 §2–4](../design/runtime-lifecycle.md)和
+[DEC-302](../decisions/DEC-302-runtime-convergence.md)。限定私有新目录与测试路由；本切片不交接效果，
+不启动推理或任务，进度查询明确报 `UnsupportedCapability`。M46-04 和 B03 不因收件通过而退出。
+
+| 决策点 | 选择 | 被否备选 | 依据 |
+| --- | --- | --- | --- |
+| 状态所有者 | state_store 单事务持有原件、受理号及顺序 | 分写原件和预约、再投旧账本 | DEC-302 |
+| 命令路径 | 唯一公开 open、receive、inspect、close；沿用开发契约 | 包装同步整轮 | DEC-301 |
+| 派生视图 | 查证读原件并校验绑定；无授权不揭示存在性 | 独立索引裁决受理 | 收件 §2 |
+| 时序/幂等 | 身份先查重再判容量；提交后才受理，入队后停等按原件核对 | 过期回收未结、超时宣告未写 | 收件 §3 |
+| Executor 路由 | 借用外部 Kairo 的 StoreChannel，关闭封口后排空，超时继续同一次关闭 | 自建 worker、关全池 | 生命周期 §2–4 |
+| 依赖登记 | memory_host → state_store → SQLite/Kairo，沿用现有 policy | Core 引入平台或 SQL | 架构治理 |
+
+门禁：`tests/m46/m46_public_intake_test.cpp` 只链接生产库，验证幂等、隔离、背压、异常、停等、
+未决、关闭及重开；安装消费者验证无效启动及有效收件；终端按原 ID 跨进程复验；另跑全量 Debug、文档和架构检查。
+
+### 第一切片验证（2026-12-21，Linux Debug，基准 `72c85a6`）
+
+- [公开服务测试](../../tests/m46/m46_public_intake_test.cpp)：并发同件只产生一个受理号；同号改文、改址、改引用拒绝，跨渠道不合并。满载仍可查重，降限重开不删原件。96 KiB 预算下大件未获受理，重开查无原件后提高预算才受理。
+- 授权拒绝与异常、写入排队后停等再查、授权期间并发关闭及回调内关闭、重复关闭、目录独占、错误部署、执行器停止后拒绝启动通过。未开放接管、工作查询或外部效果；不把拒绝接管算作接管成功。
+- [终端进程](../../tests/contract/host_entry_test.py)：收到回执后强杀，重开同号返回同一受理号，改文拒绝；篡改原件后启动失败。[安装消费者](../../tests/consumer/main.cpp)从公开头验证收件、查证和关闭，不调用模型。
+- `cmake --build build/debug -j 8`、`ctest --test-dir build/debug -j 4 --output-on-failure`：232/232 通过。`python3 tools/check_docs.py .`、`python3 tools/check_architecture.py .`、`git diff --check` 通过，未刷新基线。
+
+**未验与后续**：没有输入分类和工作推进，受理名额不会自动释放。Mira Maintainers 须从同一条未结原件接续工作，
+补齐原操作查证、模型核算、五项基础工具、交付及必记，再从公开服务复验 B03。真实 Qwen/vLLM 与 Mirage
+联验须待受限渠道、端点和宿主接线就绪；Android 非本批宿主，待 Mirage 成熟后再适配验证。以上均未执行。

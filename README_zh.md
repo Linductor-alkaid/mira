@@ -15,8 +15,8 @@
 
 ---
 
-> **M44：仅供编译链接，不是可运行的 SDK。** [新版服务](docs/api/managed-conversation.md)只有 `open + receive` 一个对话入口。
-> `open` 当前明确返回 `UnsupportedCapability`。不接旧循环、不迁移旧数据。
+> **M46-04：仅供受限收件验证，未发布 SDK。** [新版服务](docs/api/managed-conversation.md)只有 `open + receive` 一个对话入口。
+> 原件和受理号可跨重启核对，`inspect` 查收件，`close` 排空写入。尚不答复、不执行动作、不推进后台工作。仅用新的私有测试目录，不接旧循环、不迁移旧数据。
 
 Mira 是一个用于构建自主 Agent 的运行时：感知环境、用 LLM/VLM 推理、执行动作并
 通过环境适配器验证结果。运行闭环是显式的：
@@ -161,7 +161,7 @@ target_link_libraries(my_app PRIVATE Mira::memory_host Mira::simulator_adapter)
 
 | 示例 | 演示内容 |
 | --- | --- |
-| [`memory_chat.cpp`](examples/memory_chat.cpp) | 唯一入口接线，B01 验证拒绝启动（需 Mbed TLS；[接入手册](docs/api/managed-conversation.md)） |
+| [`memory_chat.cpp`](examples/memory_chat.cpp) | 唯一入口持久收件与核对，不生成答复（需 Mbed TLS；[接入手册](docs/api/managed-conversation.md)） |
 | [`mcp_digest.cpp`](examples/mcp_digest.cpp) | 从本地工具清单计算未签名摘要，不连接服务或批准工具 |
 
 ## 平台支持

@@ -23,7 +23,7 @@
 
 ## M47-02 当前实现边界
 
-以下为内部 `mira_turn_fixture` 的行为。公开 `open` 仍按 DEC-301 拒绝启动。
+以下为内部 `mira_turn_fixture` 的行为。[M46-04](../plans/m46-conversation-capability.md) 的公开服务仅接通收件与核对，未派发任务。
 
 有副作用的到期工具必须先持久记录 `ToolEffectIntent`，再以同一操作 ID 调用。仅在返回后记录 `ToolExecuted` 会漏掉工具
 已经执行、结果尚未记录的中断窗口。没有持久回执不调用；存在预留时，即使没有结果事件也不自动从头重跑。

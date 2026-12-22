@@ -1,12 +1,12 @@
 # Mira API 手册
 
 > 状态：Active
-> 版本：M44-05 · 1.0.0 开发契约（非发布版）
+> 版本：M46-04 · 1.0.0 开发契约（非发布版）
 > 更新日期：2026-12-21
 > 适用范围：`include/mira/` 全部公共头文件与随包安装的 CMake 目标
 
 当前宿主只接[唯一服务](managed-conversation.md)，具体头文件和适配器见[宿主接口清单](host-api-surface.md)。
-**B01 不启动新版服务**：`open` 返回 `UnsupportedCapability`，不执行收件或交付。旧版 0.1 装配不兼容，不回退。
+**M46-04 仅开放受限收件**：`open`、`receive`、`inspect`、`close` 可用，尚不推进工作或交付。旧版 0.1 装配不兼容，不回退。
 
 **破坏性变更**：[M44-01](../plans/m44-public-contract-and-retirement.md) 移除 `mira/temporal_policy.hpp` 和独立规则引擎。
 [旧 API](temporal-policy.md) 只供查阅。M44-02 移除 `mira/runtime_baseline.hpp`、`RuntimeBaseline` 及最小示例。
@@ -117,6 +117,6 @@ target_link_libraries(my_app PRIVATE Mira::memory_host)
 当前开发树中的消费与验证路径：
 
 - [模拟器契约](../../tests/contract/environment_contract_test.cpp)和[运行时顺序测试](../../tests/stress/runtime_ordering_stress_test.cpp)验证内部行为，不是宿主入口。
-- [受管终端](../../examples/memory_chat.cpp)：[唯一入口接线与拒绝启动](managed-conversation.md)。
+- [受管终端](../../examples/memory_chat.cpp)：[持久收件与重开核对](managed-conversation.md)。
 - [离线摘要](../../examples/mcp_digest.cpp)：仅核对本地清单，不授予工具执行权。
 - [`tests/consumer/`](../../tests/consumer/)：安装包最小外部消费者。

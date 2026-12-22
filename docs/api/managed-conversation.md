@@ -2,9 +2,11 @@
 
 > 状态：Active · 版本：1.0.0 开发契约 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
-> 工作项：[M44-05](../plans/m44-public-contract-and-retirement.md) · 依据：[DEC-301](../decisions/DEC-301-conversation-cutover.md)、[DEC-307](../decisions/DEC-307-asset-convergence.md)
+> 工作项：[M44-05](../plans/m44-public-contract-and-retirement.md)、[M46-04](../plans/m46-conversation-capability.md) · 依据：[DEC-301](../decisions/DEC-301-conversation-cutover.md)、[DEC-307](../decisions/DEC-307-asset-convergence.md)
 
-**B01 只能编译、链接和验证拒绝启动。** 当前 [`open`](../../src/host/host_service.cpp) 固定返回 `ErrorCode::UnsupportedCapability`，不打开数据目录、不调用宿主回调、不创建服务或启动工作。以下是[公开声明](../../include/mira/managed_conversation.hpp)约定的使用方式，**不是**已通过的运行验收。旧版签名已撤，不迁移旧数据、不回退到独立循环。仅使用隔离的测试目录。
+**M46-04 只开放持久收件。** [公开实现](../../src/host/host_service.cpp)支持 `open`、`receive`、`inspect` 和 `close`。
+已受理的输入保留在私有目录中，重开后仍可核对；**没有后台消费，不会答复、调用工具、创建任务或整理记忆**。
+只使用隔离的新测试目录，不迁移旧数据，不回退到旧循环。其余[公开声明](../../include/mira/managed_conversation.hpp)是目标契约，不是可用能力。
 
 ## 宿主交给 Mira 什么
 
@@ -18,9 +20,17 @@
 | `tools` | `HostTool` 提供名称、说明、参数、资源、代次和调用回调。声明不等于获准执行；Mira 负责准入与派发 |
 | `memory_bytes`、`pending_inputs`、`changed` | 文件字节预算、待处理输入容量和可选变化通知。通知仅提醒重新查询，不表示受理或送达；不得阻塞回调 |
 
+### 当前启动条件
+
+- 指定已存在的私有目录、非空部署 ID、至少一条路由、完整渠道回调、环境、模型工厂和两个正数预算。当前只调用 `authorized`，不创建模型、不发出 `changed` 通知。授权与停止回调由调用者同步执行，应快速返回且可并发调用。
+- `open` 在 Kairo 存储 worker 上独占打开 `intake.db`，核对部署并逐件校验未结原件。同库并行启动、部署身份不符或原件绑定损坏均拒绝启动。库内含原文，宿主须保护整个目录。
+- `memory_bytes` 限制当前收件库及其配套文件的字节占用，必须留出事务空间。`pending_inputs` 限制未分类输入数，不限制事件或历史条数。达到待处理上限后拒绝新件；重投、查证仍可用，降低上限也不会删除已收原件。当前不会自动释放这些名额。
+
 ## 收件与核对
 
 `receive(InboundMessage, HostWait)` 是唯一消息入口。`InputReference` 携带路由和来源内稳定的输入 ID；消息另含正文和可选原件引用。更正使用新 ID，可引用旧件。宿主不能指定会话、任务模式、历史或如何记忆。等待使用单调时钟期限和可选停止信号，停止等待不等于取消已受理工作。
+
+来源、渠道、目的地、输入 ID 均为 1–256 字节的 UTF-8 字符串，不含 NUL；引用也遵守此限制。正文为 1–65536 字节的 UTF-8。路由必须已配置，收件和查证按 `Receive`、`Inspect` 分别核权，未授权不透露是否已有记录。
 
 | `IntakeReceipt.state` | 宿主如何处理 |
 | --- | --- |
@@ -30,9 +40,13 @@
 
 `Unknown` 是未指定值，不是第四种业务结论，不能当成功。详见[收件 §2–3](../design/host-intake.md)。
 
-答复和主动交付共用 `HostChannel.send`。交接时重验权限，按 `OperationContext.operation` 区分效果；明确未发、已送达及结果不明分别为 `NotSent`、`Delivered`、`Uncertain`。`lookup` 只查原操作，不重发。宿主不能把 `receive` 返回值再作为答复发送。
+写入队列接单后若停止等待，原写入仍会结清；同一实例的 `inspect` 排在它之后。查证核对的是路由与 ID，不比较这次尝试的正文。若提交结果本身不明，服务暂停写入和查证；关闭并以原目录、原部署重开后再查。不要用新 ID 绕过核对。
 
 ## 同一服务的其他操作
+
+**当前行为**：`close` 先停止收件。有在途调用或等待中断时可返回 `Draining`，保留依赖并再次调用 `close`，直到 `Closed`；此时 `pending_work` 表示已知未分类输入数，不代表写入不明的输入一定未收。`control` 明确拒绝，`progress`、`history`、`inspect_control` 和 `define_workflow` 返回 `UnsupportedCapability`。
+
+**后续目标契约**：答复和主动交付共用 `HostChannel.send`。交接时重验权限，按 `OperationContext.operation` 区分效果；明确未发、已送达及结果不明分别为 `NotSent`、`Delivered`、`Uncertain`。`lookup` 只查原操作，不重发。宿主不能把 `receive` 返回值再作为答复发送。
 
 | 操作 | 边界 |
 | --- | --- |
@@ -45,6 +59,6 @@
 
 ## 终端接线示例
 
-启用 `MIRA_BUILD_EXAMPLES` 和 `MIRA_WITH_MBEDTLS` 构建 [`mira_memory_chat`](../../examples/memory_chat.cpp)。指定已存在的私有目录与稳定的非空 `MIRA_MEMORY_AGENT_ID`（32 位十六进制），使用 `mira_memory_chat PRIVATE_DATA_DIRECTORY [--message-ids]`。当前应报告服务不可用并退出，不请求模型、不写入目录。见[拒绝启动测试](../../tests/contract/host_entry_test.py)。
+启用 `MIRA_BUILD_EXAMPLES` 和 `MIRA_WITH_MBEDTLS` 构建 [`mira_memory_chat`](../../examples/memory_chat.cpp)。指定已存在的私有目录与稳定的非空 `MIRA_MEMORY_AGENT_ID`（32 位十六进制），使用 `mira_memory_chat PRIVATE_DATA_DIRECTORY [--message-ids]`。示例预算为 64 MiB、16 个待处理输入。`stderr` 打印 `accepted: <受理号>`，关闭后打印 `pending inputs: <数量>`；`stdout` 不输出答复。见[强杀重开测试](../../tests/contract/host_entry_test.py)。
 
-示例展示两种输入格式而非两个入口：普通行生成 ID，`--message-ids` 使用 `ID<TAB>正文` 以便按原件核对。终端写入不能证明持久送达，故返回 `Uncertain`。模型工厂延迟读取 `MIRA_MEMORY_ENDPOINT_ORIGIN`、`MIRA_MEMORY_MODEL`、`MIRA_MEMORY_API_KEY`；HTTPS 还需 `MIRA_MEMORY_CA_FILE`，回环 HTTP 仅限占位密钥 `local`。可选 `MIRA_MEMORY_API_PREFIX`、`MIRA_MEMORY_CONTEXT_TOKENS`、`MIRA_MEMORY_MAX_OUTPUT_TOKENS`。这些设置不能启用 B01 服务。
+示例展示两种输入格式而非两个入口：普通行生成 ID，`--message-ids` 使用 `ID<TAB>正文` 以便按原件核对。重投时应选带 ID 的格式，并保持 ID、正文不变；普通行无法跨进程复用生成的 ID。当前不需要模型凭据，配置模型也不会触发推理。

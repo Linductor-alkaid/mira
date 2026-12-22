@@ -122,8 +122,8 @@ struct CloseReport final {
     std::vector<OperationId> pending_effects;
 };
 
-// Sole owner-created persistent service. B01 links this contract only; open fails
-// closed until the new runtime can guarantee durable intake and reconciliation.
+// Sole owner-created persistent service. Restricted B03 builds support durable
+// intake and inspection only. Acceptance does not imply dispatch or delivery.
 class ManagedConversation {
   public:
     ManagedConversation(const ManagedConversation &) = delete;

@@ -156,6 +156,7 @@ bool run_managed_dialog(kairo::Executor &executor, const std::filesystem::path &
                   .pending_inputs = 16,
                   .changed = {}}),
              "open persistent service");
+    std::cerr << "Restricted intake only; no replies or actions will be dispatched.\n";
     bool success = true;
     std::string line;
     while (std::getline(std::cin, line)) {
@@ -171,15 +172,21 @@ bool run_managed_dialog(kairo::Executor &executor, const std::filesystem::path &
                                                               : Id128::generate().to_string()};
         const auto receipt = service->receive(
             {input, uses_message_ids ? line.substr(separator + 1) : line, {}}, wait_limit());
-        if (receipt.state == IntakeState::Accepted)
+        if (receipt.state == IntakeState::Accepted) {
+            std::cerr << "accepted: " << receipt.acceptance->to_string() << '\n';
             continue;
+        }
         if (receipt.state == IntakeState::Rejected) {
             std::cerr << "input rejected\n";
         } else {
             const auto checked = service->inspect(input, wait_limit());
-            if (checked && checked.value().state == IntakeState::Accepted)
-                continue;
-            std::cerr << "intake unresolved; do not resend under a new ID\n";
+            if (checked && checked.value().state == IntakeState::Accepted) {
+                // inspect verifies the identity, not the body of this attempt.
+                std::cerr << "existing receipt: " << checked.value().acceptance->to_string()
+                          << "; verify the original message\n";
+            } else {
+                std::cerr << "intake unresolved; do not resend under a new ID\n";
+            }
         }
         success = false;
     }
@@ -194,6 +201,7 @@ bool run_managed_dialog(kairo::Executor &executor, const std::filesystem::path &
             std::cerr << "pending effects: " << closed.pending_effects.size() << '\n';
         else
             require(closed.state == CloseState::Closed, "shutdown incomplete");
+        std::cerr << "pending inputs: " << closed.pending_work << '\n';
         return success;
     }
 }

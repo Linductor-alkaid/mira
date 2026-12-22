@@ -11,7 +11,7 @@
 
 ## 当前实现边界（M47-02）
 
-以下只在[内部测试目标](../../tests/CMakeLists.txt#L3)中接线。[公开 `open`](../../src/host/host_service.cpp) 仍拒绝启动。
+以下只在[内部测试目标](../../tests/CMakeLists.txt#L3)中接线。[公开服务](../../src/host/host_service.cpp) 已可持久收件和核对，未派发任务。
 `GoalDispatchPoller` 领取到期工作后，`TurnEngine::run_admitted_task` 将持久目标文本作为 `AgentLoopSpec.goal`，
 按任务与路由核权投影工具，复用 `execute_turn`。准备失败也要结算 Runtime task；`ManagedTaskResult` 区分成功、取消、
 失败和不确定，外层布尔值只表示是否已消费。当前 `Completed` 仍基于交付，不足以声称一般任务已验证。

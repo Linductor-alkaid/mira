@@ -15,8 +15,8 @@
 
 ---
 
-> **M44 is a compile/link contract, not a runnable SDK.** The [new service](docs/api/managed-conversation.md) has one conversation entry: `open + receive`.
-> `open` currently returns `UnsupportedCapability`. There is no fallback to the old loop or data migration.
+> **M46-04: restricted intake only, not a released SDK.** The [new service](docs/api/managed-conversation.md) has one conversation entry: `open + receive`.
+> Inputs persist across restarts. Use `inspect` to check receipts and `close` to drain writes. No replies, actions or background work run yet. Use a fresh private test directory; there is no legacy fallback or migration.
 
 Mira is a runtime for building autonomous agents that perceive an environment,
 reason with an LLM/VLM, act, and verify the outcome through an environment
@@ -246,7 +246,7 @@ target_link_libraries(my_app PRIVATE Mira::memory_host Mira::simulator_adapter)
 
 | Example | What it shows |
 | --- | --- |
-| [`memory_chat.cpp`](examples/memory_chat.cpp) | Service wiring and explicit startup refusal in B01 (requires Mbed TLS; [guide](docs/api/managed-conversation.md)) |
+| [`memory_chat.cpp`](examples/memory_chat.cpp) | Durable intake and receipt checks, no model replies (requires Mbed TLS; [guide](docs/api/managed-conversation.md)) |
 | [`mcp_digest.cpp`](examples/mcp_digest.cpp) | Compute an unsigned digest from a local tool manifest without connecting to a server or approving tools |
 
 ## Platform support

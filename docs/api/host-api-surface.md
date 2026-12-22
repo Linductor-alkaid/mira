@@ -2,9 +2,9 @@
 
 > 状态：Active · 版本：1.0.0 开发契约 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
-> 工作项：[M44-05、06](../plans/m44-public-contract-and-retirement.md) · 决策：[DEC-301](../decisions/DEC-301-conversation-cutover.md)、[DEC-307](../decisions/DEC-307-asset-convergence.md)
+> 工作项：[M44-05、06](../plans/m44-public-contract-and-retirement.md)、[M46-04](../plans/m46-conversation-capability.md) · 决策：[DEC-301](../decisions/DEC-301-conversation-cutover.md)、[DEC-307](../decisions/DEC-307-asset-convergence.md)
 
-宿主只从[完整服务](managed-conversation.md)接入。**当前只验声明和链接，`open` 拒绝启动，未发布 SDK。** 版本 1.0.0 标识破坏性替换，不承诺旧 API、ABI 或数据兼容。安装到空前缀，不要覆盖旧包而留下已撤头文件。
+宿主只从[唯一服务](managed-conversation.md)接入。**已接通持久收件、核对和关闭，不执行对话，未发布 SDK。** 版本 1.0.0 标识破坏性替换，不承诺旧 API、ABI 或数据兼容。安装到空前缀，不要覆盖旧包而留下已撤头文件。
 
 ```cmake
 find_package(Mira 1.0.0 EXACT CONFIG REQUIRED)
@@ -26,7 +26,7 @@ target_link_libraries(my_app PRIVATE Mira::memory_host)
 - `Mira::memory_host` 是服务目标。`Mira::core`、`Mira::state_store`、`Mira::workflow` 等保留链接关系，不是可另装的循环、可写库或流程运行 SDK。`Mira::perception_mirador` 为构建树视觉桥。
 - 按需链接 `Mira::simulator_adapter`、`Mira::net_transport`，以及启用时的 `Mira::openssl_transport`、`Mira::mbedtls_transport`、`Mira::png_adapter`。宿主显式使用 Kairo 时链接 `kairo::kairo`。协议与凭据留在适配器。
 - `src/internal/mira/` 只在仓内实现与测试私有路径可见。宿主不添加该路径。旧整轮装配仅在[测试构建](../../tests/CMakeLists.txt)生成夹具，既不安装也不链接进服务与示例。不能用夹具进程通过证明新版已能收件。
-- [消费工程](../../tests/consumer/)验证公开接线、拒绝启动和适配器；旧消费者中的内部行为由[组件回归](../../tests/contract/internal_components_test.cpp)承接。[终端](../../examples/memory_chat.cpp)和[离线摘要](../../examples/mcp_digest.cpp)均不依赖私有头。[独立消费矩阵](../../tests/consumer/check_contract.py)在 Linux 用源码子项目和空安装前缀分别编译链接，随后逐项检查旧声明不可见。
+- [消费工程](../../tests/consumer/)验证无效配置拒绝、持久受理、查证、关闭和适配器；旧消费者中的内部行为由[组件回归](../../tests/contract/internal_components_test.cpp)承接。[终端](../../examples/memory_chat.cpp)和[离线摘要](../../examples/mcp_digest.cpp)均不依赖私有头。[独立消费矩阵](../../tests/consumer/check_contract.py)在 Linux 用源码子项目和空安装前缀分别编译链接，随后逐项检查旧声明不可见。
 
 ## 安装依赖
 
