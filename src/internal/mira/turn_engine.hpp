@@ -74,6 +74,31 @@ struct ConversationReply final {
     ConversationOutputKind kind = ConversationOutputKind::Reply;
 };
 
+enum class ManagedTaskStatus : std::uint8_t {
+    Completed,
+    Cancelled,
+    Failed,
+    Uncertain,
+};
+
+enum class ManagedTaskStage : std::uint8_t {
+    Conversation,
+    Delivery,
+    Settlement,
+    Cancellation,
+};
+
+// Typed result for a task admitted by the durable dispatcher. The generic
+// GoalDispatchTaskStarter boundary still returns bool (accepted vs skipped),
+// while the Mira-owned turn boundary keeps the terminal reason and stage.
+struct ManagedTaskResult final {
+    TaskState terminal_state = TaskState::Failed;
+    ManagedTaskStatus status = ManagedTaskStatus::Failed;
+    ManagedTaskStage stage = ManagedTaskStage::Conversation;
+    std::optional<Error> error = std::nullopt;
+    std::optional<OperationId> delivery_id = std::nullopt;
+};
+
 struct ManagedTurnReceipt final {
     OperationId delivery_id;
     ReplyDelivery delivery = ReplyDelivery::NotSent;
@@ -317,8 +342,9 @@ class TurnEngine final {
     TurnEngine(TurnEngineServices, ConversationChannel);
     [[nodiscard]] Result<void> start_commitments(const std::filesystem::path &);
     [[nodiscard]] Result<void> start_dispatch(const ConversationRoute &, SessionId, ModelGateway &);
-    [[nodiscard]] Result<bool> run_admitted_task(const ConversationRoute &, std::string_view title,
-                                               const OperationContext &, ModelGateway &);
+    [[nodiscard]] Result<ManagedTaskResult>
+    run_admitted_task(const ConversationRoute &, std::string_view title, const OperationContext &,
+                      ModelGateway &);
     [[nodiscard]] bool follow_up_current(const ConversationRoute &, const OperationContext &) const;
     [[nodiscard]] Result<ManagedTurnReceipt>
     publish_follow_up(const ConversationRoute &, std::string_view text, const OperationContext &);

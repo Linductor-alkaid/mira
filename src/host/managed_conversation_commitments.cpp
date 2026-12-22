@@ -218,14 +218,18 @@ Result<void> TurnEngine::start_dispatch(const ConversationRoute &route, SessionI
     options.dispatch_recurring = true;
     options.one_shot_kind = GoalKind::Commitment;
     options.start_task = [this, service = commitments_.get(), &gateway,
-                          route](std::string_view title, const OperationContext &operation) {
+                          route](std::string_view title, const OperationContext &operation)
+                              -> Result<bool> {
         const auto result = run_admitted_task(route, title, operation, gateway);
-        if (result && result.value()) {
-            const auto task = runtime_.task_snapshot(operation.task);
-            if (task && task.value().state == TaskState::Cancelled && !operation.cancelled())
-                ++service->declined;
-        }
-        return result;
+        if (result && result.value().status == ManagedTaskStatus::Cancelled &&
+            !operation.cancelled())
+            ++service->declined;
+        if (!result)
+            return result.error();
+        // The generic dispatch boundary reports that the admitted task was
+        // consumed. A terminal task failure is not a reason to pretend it was
+        // skipped; Mira has already settled the task before returning here.
+        return true;
     };
     const auto locate = [events = events_](const auto &, const GoalDispatchSubmission &submission,
                                            const OperationContext &) {

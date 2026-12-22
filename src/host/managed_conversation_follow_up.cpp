@@ -37,8 +37,9 @@ Result<void> journal(IEventStore &events, RuntimeId runtime, const OperationCont
 
 using namespace std::chrono_literals;
 
-Result<bool> TurnEngine::run_admitted_task(const ConversationRoute &route, std::string_view title,
-                                           const OperationContext &caller, ModelGateway &gateway) {
+Result<ManagedTaskResult>
+TurnEngine::run_admitted_task(const ConversationRoute &route, std::string_view title,
+                              const OperationContext &caller, ModelGateway &gateway) {
     auto operation = caller;
     operation.cancellation_requested = [&] { return !follow_up_current(route, caller); };
     if (operation.cancelled_or_expired(Timestamp::now()))
@@ -101,22 +102,39 @@ Result<bool> TurnEngine::run_admitted_task(const ConversationRoute &route, std::
     const auto result = execute_turn(gateway, std::move(execution),
                                      "Previously accepted commitment: " + std::string(title),
                                      operation);
-    auto terminal = TaskState::Failed;
+    ManagedTaskResult task_result;
+    auto &terminal = task_result.terminal_state;
+    auto &failure = task_result.error;
     bool ready_to_deliver = false;
-    std::optional<Error> failure;
     const bool declined =
         result && result.value().outcome == ConversationOutcome::Answered && !delivery;
-    if (operation.cancelled() || declined) {
+    if (operation.cancelled()) {
         terminal = TaskState::Cancelled;
+        task_result.status = ManagedTaskStatus::Cancelled;
+        task_result.stage = ManagedTaskStage::Cancellation;
+    } else if (declined) {
+        terminal = TaskState::Cancelled;
+        task_result.status = ManagedTaskStatus::Cancelled;
+        task_result.stage = ManagedTaskStage::Conversation;
     } else if (!result) {
         failure = result.error();
+        task_result.status = failure->code == ErrorCode::ExecutionUncertain
+                                 ? ManagedTaskStatus::Uncertain
+                                 : ManagedTaskStatus::Failed;
+        task_result.stage = ManagedTaskStage::Conversation;
     } else if (result.value().outcome != ConversationOutcome::Answered) {
         failure = dispatch_error(ErrorCode::Unavailable, result.value().safe_summary);
+        task_result.status = ManagedTaskStatus::Failed;
+        task_result.stage = ManagedTaskStage::Conversation;
     } else if (!result.value().settlement_receipt) {
         failure = dispatch_error(ErrorCode::DataLoss,
                                  "follow-up selection has no durable conversation settlement");
+        task_result.status = ManagedTaskStatus::Failed;
+        task_result.stage = ManagedTaskStage::Settlement;
     } else if (operation.expired(Timestamp::now())) {
         failure = dispatch_error(ErrorCode::DeadlineExceeded, "follow-up delivery expired");
+        task_result.status = ManagedTaskStatus::Failed;
+        task_result.stage = ManagedTaskStage::Delivery;
     } else {
         ready_to_deliver = true;
     }
@@ -127,26 +145,40 @@ Result<bool> TurnEngine::run_admitted_task(const ConversationRoute &route, std::
             ready_to_deliver = false;
             terminal = TaskState::Failed;
             failure = closed.error();
+            task_result.status = ManagedTaskStatus::Failed;
+            task_result.stage = ManagedTaskStage::Settlement;
         }
     } else {
         ready_to_deliver = false;
     }
     if (ready_to_deliver) {
         const auto sent = publish_follow_up(route, *delivery, operation);
+        task_result.stage = ManagedTaskStage::Delivery;
         if (!sent) {
             failure = sent.error();
+            task_result.status = failure->code == ErrorCode::ExecutionUncertain
+                                     ? ManagedTaskStatus::Uncertain
+                                     : ManagedTaskStatus::Failed;
         } else if (sent.value().delivery == ReplyDelivery::Delivered) {
+            task_result.delivery_id = sent.value().delivery_id;
             const auto delivered = journal(*events_, runtime_id_, operation, detail::kDelivered);
-            if (delivered)
+            if (delivered) {
                 terminal = TaskState::Completed;
-            else
+                task_result.status = ManagedTaskStatus::Completed;
+            } else {
                 failure = delivered.error();
+                task_result.status = ManagedTaskStatus::Uncertain;
+            }
         } else {
+            task_result.delivery_id = sent.value().delivery_id;
             failure = dispatch_error(sent.value().delivery == ReplyDelivery::Uncertain
                                          ? ErrorCode::ExecutionUncertain
                                          : ErrorCode::Unavailable,
                                      "follow-up delivery has no confirmed receipt");
             failure->operation_id = sent.value().delivery_id;
+            task_result.status = sent.value().delivery == ReplyDelivery::Uncertain
+                                     ? ManagedTaskStatus::Uncertain
+                                     : ManagedTaskStatus::Failed;
         }
     }
 
@@ -163,9 +195,6 @@ Result<bool> TurnEngine::run_admitted_task(const ConversationRoute &route, std::
     if (settled.value().status != SettlementStatus::Applied || !settled.value().task ||
         settled.value().task->state != terminal)
         return dispatch_error(ErrorCode::InvalidState, "runtime did not settle follow-up task");
-    if (failure) {
-        return *failure;
-    }
-    return true;
+    return task_result;
 }
 } // namespace mira

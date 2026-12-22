@@ -66,5 +66,8 @@
 - 2026-12-21：冻结 M47-01；仅 Mira Core，未接 Mirage/Miracle。
 - 2026-12-21：启动 M47-02 首个切片；`run_due_follow_up` 已移除，`GoalDispatchPoller` 交给 `TurnEngine::run_admitted_task`，并复用 `TurnEngine::execute_turn` 的统一受管执行边界。
 - 2026-12-21：完成工具准入与交付证据切片；`open_follow_ups` 允许受管工具目录，`run_admitted_task` 通过 `turn_tools` 按当前任务和路由授权投影工具，并保留 `deliver_follow_up` 作为对外交付选择工具。最终回答文本不再作为交付完成判据；环境观察、目标验证和通用任务结算仍未完成。
+- 2026-12-21：完成任务结果语义切片；`run_admitted_task` 在 Mira 内部返回 `ManagedTaskResult`，区分
+  `Completed`、`Cancelled`、`Failed`、`Uncertain` 及对话/交付/结算/取消阶段；通用派发布尔值仅表示已消费，
+  不再被解释为任务成功。环境观察、目标验证和普通任务的完整终态统一仍未完成。
 - 2026-12-21：`cmake --build build/debug -j 8` 通过。
 - 2026-12-21：`cmake --build build/debug -j 8` 通过；全量 `ctest --test-dir build/debug -j 4 --output-on-failure` 通过（230/230）；`python3 tools/check_docs.py .`、`python3 tools/check_architecture.py .` 和 `git diff --check` 通过。
