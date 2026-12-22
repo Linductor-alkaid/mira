@@ -973,10 +973,14 @@ mira_add_m45_test(mira_m45_reliability_test m45/m45_reliability_test.cpp)
 mira_add_m45_test(mira_m45_runtime_convergence_test m45/m45_runtime_convergence_test.cpp)
 target_link_libraries(mira_m45_runtime_convergence_test PRIVATE Mira::simulator_adapter)
 
-# M46-02: the unique Mira open+receive service closes one restricted model/tool/delivery round.
+# M46-02: internal TurnEngine fixture, not the public persistent intake service.
 mira_add_m28_test(mira_m46_restricted_conversation_test m46/m46_restricted_conversation_test.cpp)
 target_link_libraries(mira_m46_restricted_conversation_test PRIVATE mira_turn_fixture)
 set_tests_properties(mira_m46_restricted_conversation_test PROPERTIES LABELS "integration;m46" TIMEOUT 120)
+
+mira_add_test(mira_m47_task_effect_test m47/m47_task_effect_test.cpp "integration;m47")
+target_link_libraries(mira_m47_task_effect_test PRIVATE mira_turn_fixture)
+target_include_directories(mira_m47_task_effect_test PRIVATE "${PROJECT_SOURCE_DIR}/src/host")
 
 # M30 / DEC-107: principal scopes and automatic interaction memory work.
 foreach(mira_m30_case scope_binding lifecycle recording lifecycle_faults recall_groups event_slices conversation_index conversation_index_lexical social_directory social_profile social_relationship social_erasure_recovery social_inference

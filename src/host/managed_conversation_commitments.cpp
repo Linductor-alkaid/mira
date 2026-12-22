@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <mira/coordinated_goal_recovery.hpp>
 #include <mira/goal_commitment_recording.hpp>
+#include <mira/json.hpp>
 #include <mira/runtime.hpp>
 #include <mira/turn_engine.hpp>
 
@@ -53,11 +54,10 @@ Error dispatch_error(ErrorCode code, std::string message) {
     return error;
 }
 
-using mira::detail::kDelivered;
-using mira::detail::kEvaluationStarted;
+} // namespace
 
-Result<bool> can_restart_evaluation(IEventStore &events, const GoalDispatchReceipt &dispatch,
-                                    const OperationContext &) {
+Result<bool> detail::can_restart_evaluation(IEventStore &events,
+                                            const GoalDispatchReceipt &dispatch) {
     if (!dispatch.submission)
         return false;
     const auto &submitted = *dispatch.submission;
@@ -74,23 +74,32 @@ Result<bool> can_restart_evaluation(IEventStore &events, const GoalDispatchRecei
         history.front().payload.type != kEvaluationStarted ||
         history.front().payload.data != dispatch.key.operation.to_string())
         return false;
-    // This loop's only tool selects text in memory. All other event types need
-    // their own evidence before the task can run again.
+    // ToolEffectIntent (including a crash before ToolExecuted), publication and
+    // unknown events all require reconciliation, never a fresh execution.
     for (std::size_t i = 1; i < history.size(); ++i) {
         const auto &type = history[i].payload.type;
+        if (type == "ToolExecuted") {
+            const auto data = parse_json(history[i].payload.data);
+            const auto *record = data ? data.value().find("detail") : nullptr;
+            const auto *effects = record ? record->find("has_side_effects") : nullptr;
+            if (!effects || effects->as_boolean() != false)
+                return false;
+            continue;
+        }
         if (type != "UserMessageInjected" && type != "ConversationSystemPromptSelected" &&
-            type != "AssistantSpeech" && type != "ToolExecuted" && type != "ConversationSettled")
+            type != "AssistantSpeech" && type != "ConversationSettled")
             return false;
     }
     return true;
 }
 
+namespace {
 Result<std::optional<GoalDispatchCompletionSource>>
 find_delivery(IEventStore &events, const GoalDispatchSubmission &submitted) {
     EventSliceQuery query;
     query.session_id = submitted.session;
     query.task_id = submitted.task;
-    query.event_type = kDelivered;
+    query.event_type = detail::kDelivered;
     query.limit = 2;
     query.scan_limit = 4096;
     const auto page = events.read_slice(query);
@@ -107,7 +116,8 @@ find_delivery(IEventStore &events, const GoalDispatchSubmission &submitted) {
 }
 
 Result<WallTimePoint> verify_delivery(OperationId operation, const EventEnvelope &event) {
-    if (event.payload.type != kDelivered || event.payload.classification != EventClass::Critical ||
+    if (event.payload.type != detail::kDelivered ||
+        event.payload.classification != EventClass::Critical ||
         event.payload.data != operation.to_string())
         return dispatch_error(ErrorCode::DataLoss, "commitment delivery receipt disagrees");
     return event.timestamp.wall;
@@ -248,8 +258,8 @@ Result<void> TurnEngine::start_dispatch(const ConversationRoute &route, SessionI
     recovery->checkpoints = owned_->checkpoints;
     recovery->environment = owned_->environment;
     recovery->can_restart_evaluation = [events = events_](const GoalDispatchReceipt &dispatch,
-                                                          const OperationContext &operation) {
-        return can_restart_evaluation(*events, dispatch, operation);
+                                                          const OperationContext &) {
+        return detail::can_restart_evaluation(*events, dispatch);
     };
     options.recover_interrupted = std::move(recovery);
     auto poller = start_coordinated_goal_dispatch(

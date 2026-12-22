@@ -6,7 +6,7 @@
 
 ## 背景与问题
 
-[DEC-297](DEC-297-task-handoff.md) 已确定四角色、父执行和交接原则。现行[完整入口](../design/task-convergence.md)中，
+[DEC-297](DEC-297-task-handoff.md) 已确定四角色、父执行和交接原则。审查时的[完整入口](../design/task-convergence.md)中，
 一轮 `Completed` 先于实际发送，`delegation` 记录承诺决定；[到期循环](../../src/host/managed_conversation_follow_up.cpp#L55)
 以交付文字履约。另有[历史分类建约](../../src/storage/goal_commitment_recording.cpp#L303)与独立宿主任务驱动，
 不能直接用现有终态、模型答复或宿主排队结果报告进度。
@@ -23,13 +23,20 @@
 
 ## M47-02 当前实现边界
 
+以下为内部 `mira_turn_fixture` 的行为。公开 `open` 仍按 DEC-301 拒绝启动。
+
+有副作用的到期工具必须先持久记录 `ToolEffectIntent`，再以同一操作 ID 调用。仅在返回后记录 `ToolExecuted` 会漏掉工具
+已经执行、结果尚未记录的中断窗口。没有持久回执不调用；存在预留时，即使没有结果事件也不自动从头重跑。
+一次性任务只有在事件前缀完整且没有任何可能的外部效果时才可重启评估。复用现有事件日志，不另设派发表。
+这会保守阻止预留后尚未调用就中断的工作；按原操作查证仍待实现。周期期次不走一次性任务的重启判断。
+
 M47-02 的首个实现切片只把到期执行送入 `TurnEngine::execute_turn`，并让 `open_follow_ups` 复用与普通任务相同的
 受管工具目录投影。`deliver_follow_up` 仍是对外交付选择工具，但不再是到期任务唯一可见的工具；工具是否可见和可调用
 由当前 `ConversationRoute`、`OperationContext` 与受管目录授权共同决定。
 
 交付结算不再要求模型最终回答逐字复制工具参数。模型选择的消息只是候选交付内容，只有持久化会话结算、渠道送达回执
-以及 `CommitmentDelivered` 事件共同形成完成证据。到期轮次现在把持久目标文本直接传入 `AgentLoopSpec.goal`，避免用泛化的“评估承诺”标签丢失实际工作目标；
-环境观察、执行结果验证和一般任务终态仍属于后续 M47-02 切片，
+以及 `CommitmentDelivered` 事件共同形成交付证据。到期轮次现在把持久目标文本直接传入 `AgentLoopSpec.goal`，避免用泛化的“评估承诺”标签丢失实际工作目标；
+按目标获取必要观察、执行结果验证和一般任务终态仍属于后续 M47-02 切片，不对简单提醒强制采集设备信息；
 本实现不把“模型说了什么”或“工具调用成功”单独当作目标完成。
 
 M47-02 的第二个实现切片在 Mira 内部引入 `ManagedTaskResult`，把已受理到期任务的终态区分为
@@ -53,4 +60,4 @@ M47-02 的第二个实现切片在 Mira 内部引入 `ManagedTaskResult`，把�
 ## 验证方式与关联工作项
 
 [M43-03](../plans/m43-convergence-plan.md) 按[任务收敛 §5](../design/task-convergence.md)检查无输入推进、改约、
-中断补记、父子交接、报表履约和宿主旁路。维护者已确认裁撤规划，未授权实施，未验证产品行为。
+中断补记、父子交接、报表履约和宿主旁路。[M47](../plans/m47-task-convergence.md) 已开始内部实现，公开服务及真实平台行为尚未验证。

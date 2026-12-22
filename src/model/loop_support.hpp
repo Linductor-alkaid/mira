@@ -45,6 +45,14 @@ inline bool violates_tool_choice(const ToolChoice &choice, const ModelCallOutcom
                                });
 }
 
+// Keep the operation identity identical on both sides of the dispatch boundary.
+[[nodiscard]] inline JsonValue::Object tool_event_detail(const ToolProposal &proposal) {
+    return {{"wire_name", proposal.wire_name},
+            {"operation_id", proposal.operation_id.to_string()},
+            {"has_side_effects", proposal.has_side_effects},
+            {"arguments_digest", proposal.arguments_digest.to_string()}};
+}
+
 // Close native call/result groups without executing proposals overtaken by
 // a user correction. This is a failure receipt, never an execution receipt.
 [[nodiscard]] inline ToolExecutionRecord superseded_tool_result(const ToolProposal &proposal) {
@@ -119,8 +127,8 @@ void drain_user_messages(std::mutex &mutex, std::deque<TextPart> &messages,
 
 // Appends one loop event envelope shared by both loop implementations:
 // {task_id, task_epoch, detail} bound to the loop's runtime/session identity.
-// Best-effort by contract: a missing or failing event store never disturbs
-// the decision path.
+// Diagnostic callers may ignore a missing receipt; operations requiring
+// durability must fail closed before dispatch.
 inline std::optional<AppendReceipt>
 emit_loop_event(const std::shared_ptr<IEventStore> &events, const RuntimeId &runtime,
                 const SessionId &session, const AgentLoopSpec &spec, std::string type,

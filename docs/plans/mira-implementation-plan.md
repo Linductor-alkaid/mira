@@ -34,7 +34,8 @@ M44 已完成 6/6：01 撤独立时序规则引擎，02 移交生命周期与顺
 05 已将公开头从 127 个收窄为 20 个，统一 `open + receive`、查询控制与适配契约，旧整轮装配仅作测试。1.0.0 为开发契约，`open` 明确拒绝启动。
 06 已通过关闭测试与示例的源码和安装消费（可选适配器全开、全关），72 个声明反例、Android 双架构交叉链接及 Linux Debug 231/231。
 [M45](m45-runtime-coordination.md) 已完成 B02：M45-01 移除收件路径中纯上下文组装对同一 Executor 的同步等待，M45-02 验证原件/账本关联与交接最小凭据，M45-03 验证取消、拒绝、异常、超时、关闭与 Human Takeover 的收敛；未切换 Mirage。Linux Debug 全量 CTest 233/233 通过。
-[M46](m46-conversation-capability.md) 已完成 B03 的 M46-01 至 M46-03：Chat Completions `reasoning`/`reasoning_content` 双字段归一化、Mira 唯一 `open + receive` 受限闭环，以及已送达后的记忆结算与重开补缺；补记路径不重发、不重跑模型或工具。仅推进 Mira Core 路径，真实 Qwen/vLLM 端点和 Mirage 联调仍未执行。
+[M46](m46-conversation-capability.md) 已验证 Chat Completions 思考字段归一化，以及内部 `TurnEngine` 的受限对话和重开补记。B03 尚未退出：[公开服务](../../src/host/host_service.cpp)仍拒绝启动，内部测试不证明可靠受理已接通。真实 Qwen/vLLM 端点和 Mirage 联调未执行。
+[M47](m47-task-convergence.md) 正在准备 B04：已撤事后分类建约，内部到期任务复用受管轮次，并阻止有副作用的一次性任务在效果未明时自动从头重跑。目标验证、父子工作交接和公开入口联验未完成。
 本文原 v1 边界和以下实施记录保留历史语境，不自动成为新阶段范围。
 
 2026-12-16，[M40 统一工具接入](m40-unified-tool-access.md) 完成。原生与 MCP 工具已在 Mirage 桌面和持久入口联验。默认历史的承诺在回复保存后确认，到期任务独立投递。跨库中断恢复由 [M37-08](m37-independent-agent-and-delegation.md) 跟踪。

@@ -3,12 +3,12 @@
 > 状态：In Progress
 > 负责人：Mira Maintainers
 > 所属计划：[Mira 实施总计划](mira-implementation-plan.md)
-> 前置：M46（B03）
+> 前置：M46（B03 尚未退出；当前仅做内部准备，不验收 B04）
 > 更新日期：2026-12-21
 
 ## 目标
 
-进入 B04，先把“从已结算文字事后猜测承诺”的旧设施从 Mira 生产构建中移除，确保任务安排只能来自 Mira 在唯一 `open + receive` 处理过程中形成的明确 `FollowUpDecision`。到期派发继续保留，但后续将改由统一任务推进完成目标核验与交付，而不是继续扩大旧的独立文本循环。
+为 B04 做内部准备，先把“从已结算文字事后猜测承诺”的旧设施从 Mira 生产构建中移除，确保任务安排只能来自 Mira 在唯一 `open + receive` 处理过程中形成的明确 `FollowUpDecision`。到期派发继续保留，但后续将改由统一任务推进完成目标核验与交付，而不是继续扩大旧的独立文本循环。
 
 ## 范围与非目标
 
@@ -34,6 +34,7 @@
   - [x] 第二个切片：到期任务的模型、工具、事件或准入准备失败也必须经 Mira 统一结算，不能留下已领取但未结算的 Runtime task。
   - [x] 第三个切片：把目标存储中的实际工作目标传入受管轮次的 `AgentLoopSpec.goal`，不再用泛化的“评估承诺”标签替代任务目标。
   - [x] 第四个切片：为已领取任务的准备阶段失败增加独立的 `Preparation` 结果阶段，区分准入/工具装配失败与实际对话失败。
+  - [x] 第五个切片：有副作用的到期工具调用前持久预留，重启一次性任务时不重跑可能已生效的操作。
   - [ ] 后续切片：把到期任务的工具授权、观察/验证和交付结算纳入统一任务推进，不再以文本跟进专用逻辑作为任务完成判据。
 - [ ] `M47-03` 验证父执行与一层子工作交接，区分“已领取”和“已用于判断”。
 
@@ -44,22 +45,22 @@
 | 承诺来源 | 仅接受 `FollowUpDecision` 在唯一对话处理中的明确决定 | 从历史终答文本分类出承诺 | DEC-303 |
 | 状态所有者 | 目标/周期计划存储与 Mira 任务推进 | 恢复宿主复制一份待处理状态 | 任务收敛 §2–4 |
 | 删除边界 | 删除无生产调用方的 classifier/poller/recovery host；保留 goal store 和 dispatch 数据面 | 保留旧接口等待未来接线 | 用户确认：没有接口的不保留 |
-| 时序/幂等 | 不新增路径；沿用现有明确决定的来源事件、幂等键和 Executor 生命周期 | 另起恢复线程或双入口 | DEC-302、根 AGENTS.md |
+| 时序/幂等 | 复用事件日志，先持久记录工具操作，再调用；效果不明禁止自动重跑 | 另起恢复线程或双入口 | DEC-302、根 AGENTS.md |
 | Executor 路由 | 无新增异步工作；剩余到期派发继续使用 Kairo timer/worker | 私有 timer 或 fire-and-forget | 根 AGENTS.md |
 | 依赖登记 | 不新增跨模块依赖 | 刷新架构基线 | architecture policy |
 
 ## 验收与退出条件
 
 - [x] 源码、CMake 和安装文档不再提供事后 classifier/poller/recovery-host 入口。
-- [x] 明确安排记录、到期派发数据面和现有唯一对话测试继续构建并通过。
-- [ ] M47-02/M47-03 完成并补充任务交接行为证据后关闭 M47。
+- [x] 明确安排记录、到期派发数据面和内部对话测试继续构建并通过。
+- [ ] [M46](m46-conversation-capability.md) 公开服务接通并通过 B03，M47-02/M47-03 完成并补充任务交接行为证据后关闭 M47。
 
 ## 实施记录
 
 - 删除 `GoalCommitmentClassifier`、`GoalCommitmentPoller`、`advance_conversation_commitments`
   及模型分类器；删除其专用测试和 kill matrix。
 - 删除 `DurableMemoryRecoveryHost`、`MemoryRecoveryHost` 及其独立 CMake/安装装配；
-  `mira_memory_host` 目标保留，因为它仍承载唯一 `ManagedConversation::open + receive` 服务。
+  `mira_memory_host` 只保留公开契约，`open` 仍返回 `UnsupportedCapability`。下述受管轮次仅编入 `mira_turn_fixture`。
 - 保留 `settle_follow_up_decision`、`record_conversation_commitment(s)`、
   `record_conversation_recurring_plan`、目标/计划存储、到期读取与协调派发数据面。
 - 删除边界不接 Mirage/Miracle，不迁移旧数据，不维护双入口或回退路径。
@@ -79,3 +80,17 @@
 - 2026-12-21：`cmake --build build/debug -j 8` 通过。
 - 2026-12-21：`cmake --build build/debug -j 8` 通过；全量 `ctest --test-dir build/debug -j 4 --output-on-failure` 通过（230/230）；`python3 tools/check_docs.py .`、`python3 tools/check_architecture.py .` 和 `git diff --check` 通过。
 - 2026-12-21：在早期失败结算修改后的最终工作树重新验证；`cmake --build build/debug -j 8` 通过，全量 `ctest --test-dir build/debug -j 4 --output-on-failure` 通过（230/230），`python3 tools/check_docs.py .`、`python3 tools/check_architecture.py .` 和 `git diff --check` 通过。
+- 2026-12-21：核对生产与测试目标后，将公开 `open + receive` 联验明确归还 M46-04。M47-02 仅为内部实现；
+  [到期任务](../../src/host/managed_conversation_follow_up.cpp)启用工具操作预留，选择待发文字不产生外部效果。
+  [恢复判断](../../src/host/managed_conversation_commitments.cpp)拒绝预留后未查明效果、未知事件和不明确的工具记录。
+  不新增无条件设备采集。原操作查证、一般目标验证、M47-03 及 Mirage 联验均未执行，由 Mira Maintainers 在相应接线后补验。
+- 2026-12-21：第五个切片的聚焦验证通过（5/5：`mira_m47_task_effect_test`、`mira_m3_conversation_loop_test`、
+  `mira_managed_tools_test`、`mira_m46_restricted_conversation_test`、`mira_memory_chat_process_test`）。随后补测：
+  - [工具中断边界](../../tests/m47/m47_task_effect_test.cpp)：持久级别不足或写预留时取消，工具执行 0 次；
+    在 handler 内检查中断前缀，重开文件再核对操作 ID；只读允许重启，副作用不明或记录畸形不重启。
+    预留中断用事件前缀模拟，不等于真实外部工具崩溃或断电实验。
+  - [受管工具](../../tests/m40/managed_tools_test.cpp#L563)：重开内部到期服务，经目录执行一次可改变状态的工具、投递一次，
+    文件中恰有一份预留且操作 ID 与工具收到的一致。补测单独运行通过（1/1）。
+  - [进程场景](../../tests/m30/memory_chat_process_test.py#L870)：仅选择文字无外部工具预留；验证发送与回执的先后，保留选择后中断重开的单次交付检查。
+- 2026-12-21：补测后 Linux Debug `cmake --build build/debug -j 8` 与 `ctest --test-dir build/debug -j 4 --output-on-failure` 全量通过（231/231）。
+  `python3 tools/check_docs.py .`、`python3 tools/check_architecture.py .`、变更行 clang-format 及 `git diff --check` 通过。仅内部路径，M47-02 不关闭。

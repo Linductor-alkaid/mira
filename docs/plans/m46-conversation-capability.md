@@ -13,6 +13,11 @@ M46 开始 B03：在 Mira 自身的唯一 `open + receive` 服务内，逐步验
 工具反馈、对外效果核权、渠道回执、必记和重开语义。当前只推进不依赖 Mirage 的 Core/模型协议切片，
 不接入 Mirage，不维护旧入口、双入口、兼容层或回退版本。
 
+**接入状态（2026-12-21 核对）**：[生产目标](../../CMakeLists.txt#L316) `mira_memory_host` 只编译
+[host_service.cpp](../../src/host/host_service.cpp)，`ManagedConversation::open` 返回 `UnsupportedCapability`。
+[测试目标](../../tests/CMakeLists.txt#L3) `mira_turn_fixture` 才编译下述 `TurnEngine`；M46-02/03 的完成仅指内部行为，
+不表示 B03 已退出。不可将同步整轮返回包装成可靠受理回执。
+
 本阶段不把模型思考当作答复，不把协议别名修复误报为真实部署已复验；`MIRA-20261208-001`
 的生产部署验证仍需原报告宿主配合，直到同步、SSE、思考开关、预览、用量与终态均有证据前保持 Open。
 
@@ -21,8 +26,9 @@ M46 开始 B03：在 Mira 自身的唯一 `open + receive` 服务内，逐步验
 | 工作项 | 状态 | 交付及最低门槛 | 依据 |
 | --- | --- | --- | --- |
 | `M46-01` | Completed | Chat Completions 同步与 SSE 同时接受 `reasoning`、`reasoning_content`；按对象/流中首次非空别名锁定，只生成一个 `ThinkingPart`，共享既有思考预算；增加协议单测、API 文档和验证证据 | 能力收敛 §5、DEC-305、MIRA-20261208-001 |
-| `M46-02` | Completed | 以唯一 `open + receive` 跑受限模型轮次，验证上下文、工具反馈、对外核权、渠道回执与终态证据；不接 Mirage | B03、S01/S03/S04/S10/S11 |
+| `M46-02` | Completed | 以内部 `TurnEngine::open + receive` 跑受限模型轮次，验证上下文、工具反馈、对外核权、渠道回执与终态证据；不接 Mirage | B03、S01/S03/S04/S10/S11 |
 | `M46-03` | Completed | 已送达回执追加记忆 pending/written/not-written/uncertain 状态；重开只补记忆、不重发、不重跑模型或工具 | B02/B03、DEC-302/304 |
+| `M46-04` | Pending | 从公开服务验证持久受理、重开与原操作防重，核对五项基础工具、模型核算及 B03 场景；不得以内部测试替代 | B03、DEC-301/302/305 |
 
 ## 3. M46-01 冻结：Chat Completions 思考字段归一化
 
@@ -53,7 +59,7 @@ shutdown 路径。SSE 的取消、终端、预算和迟到结果继续由既有 
 - 命令：针对性构建并运行上述测试，运行 `check_docs.py`、`check_architecture.py`、格式和全量
   Debug CTest；真实 Qwen/vLLM 端点仍标记未执行，不能以 fixture 代替。
 
-## 4. M46-02 冻结：唯一 `open + receive` 的受限对话轮次
+## 4. M46-02 冻结：内部 `TurnEngine` 的受限对话轮次
 
 ### 4.1 已验证闭环
 
@@ -78,7 +84,7 @@ shutdown 路径。SSE 的取消、终端、预算和迟到结果继续由既有 
 
 ### 4.4 最小验证集
 
-- `tests/m46/m46_restricted_conversation_test.cpp`：唯一 `open + receive`、模型上下文、受信工具反馈、渠道核权、送达回执、重复投递和关闭拒绝。
+- `tests/m46/m46_restricted_conversation_test.cpp`：内部 `TurnEngine::open + receive`、模型上下文、受信工具反馈、渠道核权、送达回执、重复投递和关闭拒绝。
 - 命令：
 
 ```text
@@ -92,7 +98,7 @@ ctest --test-dir build/debug -R '^mira_m46_restricted_conversation_test$' --outp
 
 - 对外回复送达后先追加 `mira.conversation.memory-pending.v1`，再等待现有 MemoryAgent 的 Record 工作；成功追加 `memory-written`，确定未写追加 `memory-not-written`，无法判断追加 `memory-uncertain`。
 - `ManagedTurnReceipt::memory_write` 明确区分 `NotRequired`、`NotWritten`、`Written` 和 `Unknown`；记忆状态独立于渠道送达状态，未知状态不允许再次发送。
-- 重开时读取同一 `open + receive` 对话日志。如果回复已经 `Delivered` 且记忆状态不是 `Written`，只调用 `InteractionCoordinator::continue_settled_memory` 补齐既有结算工作；该路径不调用渠道、不重新调用模型、不重新执行工具。
+- 重开时读取同一 `TurnEngine` 对话日志。如果回复已经 `Delivered` 且记忆状态不是 `Written`，只调用 `InteractionCoordinator::continue_settled_memory` 补齐既有结算工作；该路径不调用渠道、不重新调用模型、不重新执行工具。
 - 记忆修复成功后追加 `memory-written`，后续重复输入只返回终态回执；补记失败保留 `Delivered` 和记忆错误，等待后续可观察的修复，而不改变外部副作用。
 
 ### 5.2 实现边界与风险
@@ -130,8 +136,10 @@ ctest --test-dir build/debug -R '^mira_m46_restricted_conversation_test$' --outp
 - 2026-12-21：M46-01 定向验证通过：`cmake --build build/debug -j 8 --target mira_m3_dialect_test mira_m3_sse_test`、
   `ctest --test-dir build/debug -R '^(mira_m3_dialect_test|mira_m3_sse_test)$' --output-on-failure`。
 
-- 2026-12-21：完成 M46-02：新增 `mira_m46_restricted_conversation_test`，在 Mira 唯一 `open + receive` 路径中验证模型上下文、工具反馈、路由核权、渠道送达、去重终态和关闭拒绝；未接入 Mirage。
+- 2026-12-21：完成 M46-02：新增 `mira_m46_restricted_conversation_test`，在内部 `TurnEngine::open + receive` 路径中验证模型上下文、工具反馈、路由核权、渠道送达、去重终态和关闭拒绝；未接入 Mirage。
 - 2026-12-21：M46-02 定向验证通过：`cmake --build build/debug -j 8 --target mira_m46_restricted_conversation_test`、`ctest --test-dir build/debug -R '^mira_m46_restricted_conversation_test$' --output-on-failure`（1/1）。
 
 - 2026-12-21：完成 M46-03：增加送达后记忆 pending/written/not-written/uncertain 状态及重开补记；验证补记不重复渠道、模型或工具副作用。
 - 2026-12-21：M46-03 定向验证通过：`cmake --build build/debug -j 8 --target mira_m46_restricted_conversation_test`、`ctest --test-dir build/debug -R '^mira_m46_restricted_conversation_test$' --output-on-failure`（1/1）。
+
+- 2026-12-21：核对生产链接与测试接线，新增 M46-04。公开持久受理及重开联验未执行，原因是公开 `open` 尚未实现；由 Mira Maintainers 接通可靠受理、工作推进与效果查证后，从公开头和生产目标重新验证 B03。

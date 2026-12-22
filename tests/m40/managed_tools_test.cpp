@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <atomic>
 #include <kairo/comm.hpp>
+#include <mutex>
 
 namespace {
 using namespace mira;
@@ -526,7 +527,17 @@ class CommitmentProvider final : public IModelProvider {
         if (tool == request.tools.end() || (due_ && task_read == request.tools.end()))
             throw std::runtime_error("incorrect commitment tool projection");
         auto response = text_response(due_ ? "Time to rest" : "I will remind you in two seconds.");
-        if (calls_++ == 0) {
+        const auto round = calls_++;
+        if (due_ && round == 0) {
+            const auto write =
+                std::ranges::find(request.tools, "write_status", &ExposedToolSpec::wire_name);
+            if (write == request.tools.end() || !write->has_side_effects)
+                throw std::runtime_error("missing task effect metadata");
+            BuiltinToolSpec spec;
+            spec.tool_id = write->tool_id;
+            spec.wire_name = write->wire_name;
+            response = tool_call_response(spec, "{}", "write-status");
+        } else if (round == (due_ ? 1 : 0)) {
             BuiltinToolSpec spec;
             spec.tool_id = tool->tool_id;
             spec.wire_name = tool->wire_name;
@@ -575,7 +586,20 @@ int embedded_follow_up(const std::filesystem::path &root, kairo::Executor &execu
     const auto read = [](const auto &, const auto &) -> Result<JsonValue> {
         return JsonValue{JsonValue::Object{{"status", "ok"}}};
     };
-    auto task_catalog = ToolCatalog::create(native_trust(), {native_module(read)});
+    std::mutex writes_mutex;
+    std::vector<std::pair<SessionId, OperationId>> writes;
+    auto module = native_module(read);
+    auto write = module.manifest.tools.front();
+    write.name = "write_status";
+    write.description = "Update the reminder status";
+    write.side_effect = ActionRisk::R1ReversibleLow;
+    module.manifest.tools.push_back(write);
+    module.handlers.emplace(write.name, [&](const JsonValue &, const OperationContext &context) {
+        const std::lock_guard lock(writes_mutex);
+        writes.emplace_back(context.session, context.operation);
+        return JsonValue{JsonValue::Object{{"status", "updated"}}};
+    });
+    auto task_catalog = ToolCatalog::create(native_trust(), {std::move(module)});
     MIRA_CHECK(task_catalog);
     TurnEngineConfig config{.executor = executor,
                             .data_directory = root,
@@ -635,6 +659,19 @@ int embedded_follow_up(const std::filesystem::path &root, kairo::Executor &execu
     MIRA_CHECK(!sent.wait_for(2, std::chrono::seconds{2}));
     auto closed = reopened.value()->close();
     MIRA_CHECK(closed && closed.value().fulfilled == 1 && deliveries == 1);
+    reopened.value().reset();
+    const std::lock_guard lock(writes_mutex);
+    MIRA_CHECK(task_tool_admissions > 0 && writes.size() == 1);
+    FileEventStore events(root / "events");
+    EventSliceQuery query;
+    query.session_id = writes.front().first;
+    query.event_type = "ToolEffectIntent";
+    const auto intents = events.read_slice(query);
+    MIRA_CHECK(intents && !intents.value().has_more && intents.value().events.size() == 1);
+    const auto data = parse_json(intents.value().events.front().payload.data);
+    const auto *detail = data ? data.value().find("detail") : nullptr;
+    const auto *id = detail ? detail->find("operation_id") : nullptr;
+    MIRA_CHECK(id && id->as_string() && *id->as_string() == writes.front().second.to_string());
     return 0;
 }
 

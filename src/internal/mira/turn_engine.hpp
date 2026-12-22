@@ -157,7 +157,7 @@ struct TurnEngineServices final {
     std::optional<ManagedSocialBinding> social = std::nullopt;
 };
 
-// External modules extend ordinary turns only. The authenticated route is
+// External modules extend ordinary and due turns. The authenticated route is
 // supplied by Mira. Null arguments query visibility, otherwise check the call.
 struct ManagedToolBinding final {
     // Factories run on the turn worker after deduplication. Assemble only, without

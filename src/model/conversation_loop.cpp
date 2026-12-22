@@ -965,25 +965,45 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
             // the status the loop observed, so the replay prefix shows what
             // the assistant uttered even across a later abort.
             std::vector<SpeechCallRecord> speech_calls;
+            const auto interrupted = [&] {
+                const bool cancelled = context.cancelled();
+                if (!cancelled && !context.expired(Timestamp::now()))
+                    return false;
+                abort = cancelled ? ConversationOutcome::Cancelled : ConversationOutcome::Failed;
+                abort_summary = cancelled ? "cancellation requested during tool execution"
+                                          : "conversation deadline expired during tool execution";
+                return true;
+            };
             for (const auto &proposal : outcome.tool_proposals->proposals) {
-                if (context.cancelled_or_expired(Timestamp::now())) {
-                    abort = context.cancelled() ? ConversationOutcome::Cancelled
-                                                : ConversationOutcome::Failed;
-                    abort_summary = context.cancelled()
-                                        ? "cancellation requested during tool execution"
-                                        : "conversation deadline expired during tool execution";
+                if (interrupted())
                     break;
+                auto detail = loop_support::tool_event_detail(proposal);
+                auto &speech_call = speech_calls.emplace_back(
+                    proposal.wire_name, to_json_string(proposal.arguments),
+                    proposal.arguments_digest.to_string(), "not_executed");
+                std::optional<OperationContext> effect;
+                bool superseded = user_input_pending();
+                if (!superseded && config_.require_durable_tool_intent &&
+                    proposal.has_side_effects) {
+                    if (!emit(spec, "ToolEffectIntent", detail, EventClass::Critical)) {
+                        abort = ConversationOutcome::Failed;
+                        abort_summary = "tool effect intent was not durably recorded";
+                        break;
+                    }
+                    effect = context;
+                    effect->operation = proposal.operation_id;
+                    // Admission may change while the store persists the operation.
+                    if (interrupted())
+                        break;
+                    superseded = user_input_pending();
                 }
-                // A fresh gateway request derives fresh operation IDs. This
-                // synchronous forward-only traversal owns each proposal once;
-                // historical IDs need no registry tombstones or replay path.
-                const bool superseded = user_input_pending();
+                const auto &invocation = effect ? *effect : context;
                 auto &target = discovery.target(proposal);
                 auto executed =
                     superseded   ? Result<ToolExecutionRecord>{loop_support::superseded_tool_result(
                                      proposal)}
-                    : continuous ? target.execute_loop_proposal(proposal, context)
-                                 : target.execute(proposal, context);
+                    : continuous ? target.execute_loop_proposal(proposal, invocation)
+                                 : target.execute(proposal, invocation);
                 if (!executed) {
                     abort = executed.error().code == ErrorCode::Cancelled
                                 ? ConversationOutcome::Cancelled
@@ -992,38 +1012,25 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                         executed.error().code == ErrorCode::Cancelled
                             ? "tool execution was cancelled"
                             : "tool execution rejected: " + executed.error().safe_message;
-                    speech_calls.push_back(
-                        SpeechCallRecord{proposal.wire_name, to_json_string(proposal.arguments),
-                                         proposal.arguments_digest.to_string(), "not_executed"});
                     break;
                 }
                 if (!superseded)
                     continuous_support::add_counter(tool_executions);
                 result.tool_executions = tool_executions;
-                emit(spec, superseded ? "ToolSkipped" : "ToolExecuted",
-                     JsonValue::Object{{"wire_name", proposal.wire_name},
-                                       {"operation_id", proposal.operation_id.to_string()},
-                                       {"failed", executed.value().failed},
-                                       {"arguments_digest", proposal.arguments_digest.to_string()}},
+                detail.emplace_back("failed", executed.value().failed);
+                emit(spec, superseded ? "ToolSkipped" : "ToolExecuted", std::move(detail),
                      EventClass::State);
-                speech_calls.push_back(SpeechCallRecord{proposal.wire_name,
-                                                        to_json_string(proposal.arguments),
-                                                        proposal.arguments_digest.to_string(),
-                                                        superseded                ? "skipped"
-                                                        : executed.value().failed ? "failed"
-                                                                                  : "executed"});
+                speech_call.status = superseded                ? "skipped"
+                                     : executed.value().failed ? "failed"
+                                                               : "executed";
                 if (!record.summary.empty()) {
                     record.summary += ";";
                 }
                 record.summary += "tool:" + proposal.wire_name;
-                // The canonical round trip: echo the call, then carry the
-                // result — the provider pairs them by call id.
                 if (!thinking_replay)
                     history.push_back(make_tool_call_item(proposal));
                 history.push_back(make_tool_result_item(executed.value()));
             }
-            // DEC-104: one speech event per turn, after the round closed so
-            // the statuses are final.
             emit(spec, "AssistantSpeech",
                  assistant_speech_payload(record.turn, assistant_text(outcome.response),
                                           speech_calls),
@@ -1044,13 +1051,7 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
             continue;
         }
 
-        // Text modes: a plain text answer is the terminal state; there is no
-        // device verification and no forced decision JSON (DEC-047).
-        // DEC-066: an incomplete output is never an answer. The provider says
-        // the reply did not finish, so its text is a fragment - a filtered or
-        // context-cut reply included. Reporting that fragment as the terminal
-        // answer would present unfinished output as a completed answer, so an
-        // incomplete response takes the recovery path below instead.
+        // DEC-047/066: only a complete text answer can settle a text turn.
         auto answer = parse_outcome == DecisionParseOutcome::Incomplete
                           ? std::string{}
                           : assistant_text(outcome.response);

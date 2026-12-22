@@ -82,6 +82,7 @@ TurnEngine::run_admitted_task(const ConversationRoute &route, std::string_view t
     }
     ConversationLoopConfig config;
     config.model_call_deadline = 60s;
+    config.require_durable_tool_intent = true;
     const auto profile = gateway.router().find(model_profile_);
     if (!profile)
         return finish_failure(
@@ -104,7 +105,8 @@ TurnEngine::run_admitted_task(const ConversationRoute &route, std::string_view t
     BuiltinToolSpec tool;
     tool.wire_name = "deliver_follow_up";
     tool.description = "Select the exact text to deliver if this task settles successfully.";
-    tool.has_side_effects = true;
+    // Select a candidate in memory. The actual send has its own durable handoff.
+    tool.has_side_effects = false;
     tool.parameters_schema = {JsonValue::Object{
         {"type", "object"},
         {"properties", JsonValue::Object{{"message", JsonValue::Object{{"type", "string"},

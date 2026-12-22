@@ -82,6 +82,8 @@ struct ConversationLoopConfig final {
     // Present configuration is validated before callbacks or request assembly;
     // invalid values fail run() with InvalidArgument, never fall back.
     std::optional<ConversationSystemPrompt> system_prompt{};
+    // Restartable work must not dispatch an effect without a crash-durable intent.
+    bool require_durable_tool_intent = false;
 };
 
 enum class ConversationOutcome : std::uint8_t {

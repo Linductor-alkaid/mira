@@ -798,11 +798,9 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
                 if (executed.value().failed) {
                     ++failures;
                 }
-                emit(spec, superseded ? "ToolSkipped" : "ToolExecuted",
-                     JsonValue::Object{{"wire_name", proposal.wire_name},
-                                       {"operation_id", proposal.operation_id.to_string()},
-                                       {"failed", executed.value().failed},
-                                       {"arguments_digest", proposal.arguments_digest.to_string()}},
+                auto detail = loop_support::tool_event_detail(proposal);
+                detail.emplace_back("failed", executed.value().failed);
+                emit(spec, superseded ? "ToolSkipped" : "ToolExecuted", std::move(detail),
                      EventClass::State);
                 if (!record.action_summary.empty()) {
                     record.action_summary += ";";

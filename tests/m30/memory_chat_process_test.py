@@ -870,7 +870,11 @@ def main(binary):
                        if line.startswith('E2 ')]
         assert event_types.count('mira.conversation.send-started.v1') == 1, event_types
         assert event_types.count('mira.conversation.delivered.v1') == 1, event_types
-        assert (event_types.index('mira.conversation.send-started.v1') <
+        assert 'ToolEffectIntent' not in event_types, event_types
+        assert event_types.count('ToolExecuted') == 1, event_types
+        assert (event_types.index('CommitmentEvaluationStarted') <
+                event_types.index('ToolExecuted') <
+                event_types.index('mira.conversation.send-started.v1') <
                 event_types.index('mira.conversation.delivered.v1') <
                 event_types.index('CommitmentDelivered')), event_types
         assert len(due_requests) == 2 and min(due_requests) >= due_goal[6], due_requests
