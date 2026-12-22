@@ -1,6 +1,6 @@
 # M45：运行协调与可靠收件的首个实施切片
 
-> 状态：In Progress · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Done · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
 > 所属：[实施总计划](mira-implementation-plan.md) · 前置：[M44](m44-public-contract-and-retirement.md) 已完成 · 发布点：Mira 内部受限验证，不接 Mirage。
 
@@ -16,9 +16,9 @@ M45 启动 B02 的实施。首个切片只处理收件路径中已确认的执�
 | --- | --- | --- |
 | `M45-01` | 移除 `prepare_context` 的同池同步等待；保留有界上下文内容、错误语义和收件串行化；小池所有 worker 被占用时，新收件不因上下文组装等待而超时或遗留未消费 future | Done |
 | `M45-02` | 在内部可控边界验证原件写入前后中断、交接前核权与最小必记依据 | Done |
-| `M45-03` | 验证取消、提交拒绝、异常、超时、关闭和 Human Takeover 的收敛；确认未回收不能重开 | Planned |
+| `M45-03` | 验证取消、提交拒绝、异常、超时、关闭和 Human Takeover 的收敛；确认未回收不能重开 | Done |
 
-本批关闭条件：M45-01 的生产实现、针对性测试、文档和代码格式检查通过；不得以扩大线程数、静默重试、第二执行器或新持久队列替代。
+本批关闭条件：M45-01、M45-02、M45-03 的生产路径审查、针对性测试、文档、架构和代码格式检查通过；不得以扩大线程数、静默重试、第二执行器或新持久队列替代。
 
 ## 3. M45-01 冻结
 
@@ -115,11 +115,37 @@ ctest --test-dir build/debug -R 'mira_m45_reliability_test|mira_m29_ledger_atomi
 | 最小必记依据 | 目标与写入凭据同成立；缺必要来源则不发布 `settled_memory` | 先推进游标，之后异步猜测缺项 | 记忆连续性 §2–3 |
 | 执行资源 | 复用现有 Kairo 管理的 settlement / recovery 工作 | 新增恢复线程、队列或定时器 | 根 AGENTS.md、M45-01 |
 
+## 5.6 M45-03 冻结：运行控制收敛与不可重开
+
+M45-03 复用 Runtime 已有的控制命令、任务 epoch、Executor 提交回执和外部 finalizer，
+不新增取消器、关闭协调器、接管状态所有者或第二执行器。验收将六类边界固定为可观察结果：
+
+- **取消**：任务进入 `Cancelled` 后，既有 operation 的迟到完成只能成为 `NoOp/StaleObservation`，
+  不能把任务重新打开或重新派发。
+- **提交拒绝**：Executor 队列饱和时，提交立即返回 `ResourceExhausted`；不得把拒绝伪装成已排队，
+  其余已登记命令仍由外部 finalizer 消费并结算。
+- **异常**：环境释放抛出的异常转换为安全的 `Internal` 失败，不能泄露私有细节，也不能报告
+  `ShutdownReport.clean=true`。
+- **超时**：`CommandHandle::outcome` 的等待超时只表示调用方等待期限结束，不终止在途回调；释放
+  依赖后仍由同一次外部收尾完成，不与旧工作重叠重开。
+- **关闭**：进入 `Stopping` 后关闭新命令、session 和 operation 准入；已登记任务收敛为
+  `Cancelled`，最终 `shutdown(true)` 仅由外部 owner 执行。
+- **Human Takeover**：接管先令 session 停止发放 lease、任务进入 `SuspendedForTakeover` 并递增
+  epoch，再调用 `IEnvironment::interrupt`；接管期间新的 operation 被拒绝，迟到结果失效。释放后
+  session 进入 `Autonomous`、环境代次递增、任务回到 `Observing`，宿主必须重新观察后才能继续。
+
+最低证据由 `tests/m45/m45_runtime_convergence_test.cpp` 提供，并与既有
+`tests/contract/runtime_lifecycle_test.cpp` 的关闭竞态、失败释放、持久交接和最终化回归互相对照。
+测试覆盖取消后迟到完成、接管/释放与重新观察、队列拒绝、命令等待超时、关闭期间的准入封锁、
+释放异常和终态不可重新初始化；不以 timeout 作为停止或成功的替代证明。
+
 ## 6. 实施记录
 
 - 2026-12-21：冻结 M45-02，确认原件写入、账本关联、交接前核权与最小必记依据复用既有路径；未新增恢复设施。
 - 2026-12-21：完成 M45-02：新增 `mira_m45_reliability_test`，覆盖原件提交前失败、提交后回执不明、账本写入后回执不明、重建关联、重复受理和交接最小凭据拒绝；未新增生产恢复设施。
 - 2026-12-21：验证 M45-02 通过：`cmake --build build/debug -j 8 --target mira_m45_reliability_test`、`ctest --test-dir build/debug -R '^mira_m45_reliability_test$' --output-on-failure`、`git diff --check`；涉及 `tests/m45/m45_reliability_test.cpp` 与 `tests/CMakeLists.txt`。
+- 2026-12-21：完成 M45-03：新增 `mira_m45_runtime_convergence_test`，覆盖取消后迟到回执、Human Takeover 交接、提交拒绝、等待超时、关闭封锁、释放异常和不可重新初始化；复用既有 Runtime 控制路径，未新增并发或恢复设施。
+- 2026-12-21：验证 M45-03 通过：`cmake --build build/debug -j 8 --target mira_m45_runtime_convergence_test`、`ctest --test-dir build/debug -R '^mira_m45_runtime_convergence_test$' --output-on-failure`。
 - 2026-12-21：冻结 M45-01，确认生产路径和小池回归条件。
 - 2026-12-21：完成 M45-01：`prepare_context` 改为直接调用有界纯函数 `assemble_context`，删除同池提交/同步等待、退休 future 和相关容量配置；同步更新 M28 旧拒绝断言为新契约，并保留 M29 小池饱和回归。
 - 2026-12-21：验证通过：`cmake --build build/debug -j 8`、`mira_m28_lifecycle_test`、`mira_m29_lifecycle_test`、`ctest --test-dir build/debug -j 4 --output-on-failure`（231/231）、`python3 tools/check_docs.py .`、`python3 tools/check_architecture.py .`、涉及文件 `clang-format --dry-run --Werror`、`git diff --check`。
