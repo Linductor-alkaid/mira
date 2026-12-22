@@ -2,6 +2,7 @@
 #include "support/test.hpp"
 
 #include <mira/model_digest.hpp>
+#include <mira/model_router.hpp>
 
 #include <algorithm>
 #include <array>

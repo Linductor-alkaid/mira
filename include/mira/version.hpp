@@ -10,6 +10,6 @@ struct Version final {
     std::uint16_t patch;
 };
 
-inline constexpr Version kVersion{0, 1, 0};
+inline constexpr Version kVersion{1, 0, 0};
 
 } // namespace mira

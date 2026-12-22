@@ -75,7 +75,7 @@ DEC-038/DEC-041/DEC-046 关联回填。
   `PolicyWorldView` 局部契约不改写，`entity_key` 映射规则随 T2+ 消费立项冻结
   （[实体词表设计](../design/entity_vocabulary_design.md) §3）。
 - **投影不是授权来源**（RULE-09 延伸，DEC-041 §决策 6）：`Believed` 状态不构成
-  [PolicyEngine](../../include/mira/security.hpp)（DEC-004）输入以外的任何授权
+  [PolicyEngine](../../src/internal/mira/security.hpp)（DEC-004）输入以外的任何授权
   依据，不提供 capability/permission 语义出口；任何真实副作用仍经既有
   capability/freshness/权限校验。本阶段无动作路径，本条为消费接线阶段的绑定
   约束，随其进入测试面。

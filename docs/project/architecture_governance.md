@@ -1,7 +1,7 @@
 # Mira 架构治理
 
 > 状态：Active
-> 版本：1.0
+> 版本：1.1
 > 更新日期：2026-12-21
 > 适用范围：模块依赖方向、include 卫生、文件规模预算、公共契约交付标准
 > 上位决策：[DEC-043](../decisions/DEC-043-architecture-policy-and-baseline.md)
@@ -41,18 +41,18 @@ workflow / state_store / simulator_adapter / perception_mirador / png_adapter / 
 
 [DEC-307](../decisions/DEC-307-asset-convergence.md) 撤旧 Android 桥模块及专属测试依赖。Android 仍是交叉构建目标，不是 Core 的平台依赖。
 
+[M44-05](../plans/m44-public-contract-and-retirement.md) 按 DEC-307 将共享实现契约移至 `src/internal/mira`，按原模块归属登记子路径。仅仓内库和测试可用这些尖括号头；宿主和示例只能使用 `include/mira`。检查器按实际文件路径和最长登记前缀解析两种搜索路径，单文件根与目录根遵循相同规则。
+
 约束要点（由检查器强制）：
 
 - Core（`include/mira` 顶层与 `src`）不得依赖任何 Adapter、Workflow、存储实现
   或平台头；平台头例外已由 `tools/check_platform_boundary.py` 单独把关。
-- Adapter 与 Workflow 只能依赖 Core 的公共头（`include/mira/...`），不得用
+- Adapter 与 Workflow 只能依赖 Core 的公共头和仓内共享契约，不得用
   相对路径伸进其他模块的私有源码。
-- 持久记忆宿主通过 Workflow 和 State Store 的公共契约装配消费者。参见
+- 持久记忆宿主通过 Workflow 和 State Store 的仓内契约装配消费者。参见
   [DEC-246](../decisions/DEC-246-compose-durable-memory-recovery-host.md)。
-- 受管对话在 `memory_host` 中使用 kairo 和 State Store 完成承诺派发。示例调用受管对话入口，见
-  [DEC-284](../decisions/DEC-284-managed-conversation-owns-commitment-dispatch.md)。
-- 对话示例宿主通过网络适配器公共头装配 Socket 和 TLS，以真实请求验证记忆链路。见
-  [DEC-261](../decisions/DEC-261-run-persistent-memory-chat.md)。
+- 完整对话契约归 `memory_host`。B01 仅验证终端接线与拒绝启动。旧承诺和本地脚本模型链路
+  由非安装测试夹具承接，不作为新版宿主行为，见 [DEC-301](../decisions/DEC-301-conversation-cutover.md)。
 - 新增跨模块依赖前先在 policy 中登记 `requires`，再写 include。
 
 ## 3. 规则目录

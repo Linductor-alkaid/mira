@@ -2,7 +2,7 @@
 
 #include <mira/coordinates.hpp>
 #include <mira/core_contracts.hpp>
-#include <mira/event_store.hpp>
+#include <mira/digest.hpp>
 
 #include <chrono>
 #include <cstdint>

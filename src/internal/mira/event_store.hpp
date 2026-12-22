@@ -1,6 +1,7 @@
 #pragma once
 
 #include <mira/core_contracts.hpp>
+#include <mira/digest.hpp>
 
 #include <array>
 #include <cstddef>
@@ -19,20 +20,6 @@ using SessionSequence = std::uint64_t;
 using TaskSequence = std::uint64_t;
 using ControlSequence = std::uint64_t;
 using DurableSequence = std::uint64_t;
-
-struct Sha256Digest final {
-    std::array<std::uint8_t, 32> bytes{};
-    friend constexpr bool operator==(const Sha256Digest &, const Sha256Digest &) noexcept = default;
-    [[nodiscard]] std::string to_string() const;
-};
-
-// Parses 64 lowercase-or-uppercase hex characters; nullopt on any other input.
-[[nodiscard]] std::optional<Sha256Digest> digest_from_hex(std::string_view text) noexcept;
-
-[[nodiscard]] Sha256Digest digest_bytes(std::span<const std::byte> bytes) noexcept;
-[[nodiscard]] inline Sha256Digest digest_string(std::string_view value) noexcept {
-    return digest_bytes(std::as_bytes(std::span(value.data(), value.size())));
-}
 
 enum class Durability : std::uint8_t { Buffered, ProcessCrash, PowerLoss };
 enum class EventClass : std::uint8_t { Critical, State, Diagnostic };

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(Mira VERSION 0.1.0 LANGUAGES CXX)
+project(Mira VERSION 1.0.0 LANGUAGES CXX)
 
 if(ANDROID)
     if(NOT CMAKE_ANDROID_ARCH_ABI MATCHES "^(arm64-v8a|x86_64)$")
@@ -317,11 +317,7 @@ set_target_properties(mira_state_store PROPERTIES EXPORT_NAME state_store)
 
 add_library(mira_memory_host
     src/host/durable_memory_recovery_host.cpp
-    src/host/managed_conversation.cpp
-    src/host/managed_turn_admission.cpp
-    src/host/managed_conversation_open.cpp
-    src/host/managed_conversation_commitments.cpp
-    src/host/managed_conversation_follow_up.cpp
+    src/host/host_service.cpp
 )
 add_library(Mira::memory_host ALIAS mira_memory_host)
 target_link_libraries(mira_memory_host PUBLIC Mira::workflow Mira::state_store PRIVATE kairo::kairo)
@@ -384,6 +380,7 @@ set_target_properties(mira_simulator_adapter PROPERTIES EXPORT_NAME simulator_ad
 
 # Portable socket HTTP/SSE transport adapter (POSIX sockets + Winsock).
 add_library(mira_net_transport
+    adapters/net/mcp_digest.cpp
     adapters/net/mcp_client_session.cpp
     adapters/net/mcp_http_session.cpp
     adapters/net/socket_transport.cpp
@@ -523,17 +520,28 @@ if(MIRA_WITH_MBEDTLS)
     )
 endif()
 
-add_executable(mira_mcp_digest examples/mcp_digest.cpp)
-target_link_libraries(mira_mcp_digest PRIVATE Mira::net_transport)
-mira_enable_warnings(mira_mcp_digest)
-mira_enable_sanitizers(mira_mcp_digest)
+# Private cross-library declarations are never part of the build/install interface.
+foreach(lib IN ITEMS mira_core mira_memory_host mira_workflow mira_state_store mira_simulator_adapter
+                     mira_net_transport mira_png_adapter mira_openssl_transport mira_mbedtls_transport)
+    if(TARGET ${lib})
+        target_include_directories(${lib} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/internal")
+    endif()
+endforeach()
 
-if(TARGET mira_mbedtls_transport)
-    add_executable(mira_memory_chat examples/memory_chat.cpp)
-    target_link_libraries(mira_memory_chat PRIVATE Mira::memory_host Mira::simulator_adapter
-        Mira::net_transport Mira::mbedtls_transport kairo::kairo)
-    mira_enable_warnings(mira_memory_chat)
-    mira_enable_sanitizers(mira_memory_chat)
+option(MIRA_BUILD_EXAMPLES "Build Mira host and offline examples" ON)
+if(MIRA_BUILD_EXAMPLES)
+    add_executable(mira_mcp_digest examples/mcp_digest.cpp)
+    target_link_libraries(mira_mcp_digest PRIVATE Mira::net_transport)
+    mira_enable_warnings(mira_mcp_digest)
+    mira_enable_sanitizers(mira_mcp_digest)
+
+    if(TARGET mira_mbedtls_transport)
+        add_executable(mira_memory_chat examples/memory_chat.cpp)
+        target_link_libraries(mira_memory_chat PRIVATE Mira::memory_host Mira::simulator_adapter
+            Mira::net_transport Mira::mbedtls_transport kairo::kairo)
+        mira_enable_warnings(mira_memory_chat)
+        mira_enable_sanitizers(mira_memory_chat)
+    endif()
 endif()
 
 find_package(Python3 COMPONENTS Interpreter QUIET)
@@ -631,7 +639,7 @@ configure_package_config_file(
 write_basic_package_version_file(
     "${CMAKE_CURRENT_BINARY_DIR}/MiraConfigVersion.cmake"
     VERSION ${PROJECT_VERSION}
-    COMPATIBILITY SameMajorVersion
+    COMPATIBILITY ExactVersion
 )
 install(FILES
     "${CMAKE_CURRENT_BINARY_DIR}/MiraConfig.cmake"

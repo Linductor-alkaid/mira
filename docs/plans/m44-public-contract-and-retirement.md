@@ -111,7 +111,7 @@ done
 | --- | --- | --- | --- |
 | 状态所有者 | 仅撤演示命令表与独立执行器；正式任务仍归 MiraRuntime | 不把演示状态迁入服务 | 资产 §1D |
 | 命令路径 | 以正式任务和操作完成命令验证顺序 | 不保留转发旧命令的门面 | DEC-307 第 1 条 |
-| 派生视图 | 消费正式 receipt、outcome、快照和关闭报告 | 不再计算演示状态计数 | [Runtime](../../include/mira/runtime.hpp) |
+| 派生视图 | 消费正式 receipt、outcome、快照和关闭报告 | 不再计算演示状态计数 | [Runtime](../../src/internal/mira/runtime.hpp) |
 | 时序/幂等 | 按提交顺序检查控制序号，迟到完成不得改写终态 | 不以等待成功或计时替代断言 | [结算实现](../../src/runtime/runtime.cpp) |
 | Executor 路由 | 复用正式串行路径与 Kairo 集成测试，显式消费结果 | 不增调度器、后台任务或故障命令 | [集成测试](../../tests/integration/executor_lifecycle_test.cpp) |
 | 依赖登记 | 减 Core 源、公开头和示例；压力测试用既有模拟器依赖 | 不改模块边、预算或历史基线 | [架构治理](../project/architecture_governance.md) |
@@ -243,7 +243,7 @@ git diff --check
 基准 `1eab175`，实施提交 `f519223`。环境同 §4，按 §7 复用 Linux Debug 目录增量构建，开启 Werror、OpenSSL 和 Mbed TLS，关闭 PNG。定向 CTest **38/38** 通过，无跳过。此次未改 `src/`、`include/` 或第三方。示例、测试、CMake 与 CI 增 528、删 5,750，净减 5,222 物理行（含注释和空行；按下方命令统计），不是生产代码减量。
 
 - G1：原 16 个独立示例与 5 个辅助头退出示例目录，旧目标、CTest 和安装三例均未再注册；安装主程序构建、运行通过。新 [M4 探针](../../tests/m4/m4_restart_probe.cpp)由 CMake 在独占目录启动四次，核对重复写读、隔离和回收。[网关结算](../../tests/m3/m3_gateway_settlement_test.cpp)核对 12 个场景；[生命周期](../../tests/contract/runtime_lifecycle_test.cpp#L176)核对容量拒绝、等待超时后仍可回收。以上三个目标另各连续通过 10 次。
-- G2：[打开](../../examples/memory_chat.cpp#L259)、[收件](../../examples/memory_chat.cpp#L158)、[关闭](../../examples/memory_chat.cpp#L292)只有一条服务路径。M37 验证六种旧调用形式均返回 2、无标准输出、目录保持为空；单缺任一身份文件不补建、不请求模型，同一消息重投不再发送。M30 以回环假模型验证普通及带 ID 输入、零入站到期履约、隔离、中断续办与重复派发防护。
+- G2：打开（`b94b27f:examples/memory_chat.cpp:259`）、收件（`b94b27f:examples/memory_chat.cpp:158`）、关闭（`b94b27f:examples/memory_chat.cpp:292`）只有一条服务路径。M37 验证六种旧调用形式均返回 2、无标准输出、目录保持为空；单缺任一身份文件不补建、不请求模型，同一消息重投不再发送。M30 以回环假模型验证普通及带 ID 输入、零入站到期履约、隔离、中断续办与重复派发防护。
 - G3：保留的 [MCP 摘要](../../examples/mcp_digest.cpp#L44)无需修改。M40 校验固定摘要、参数及清单变化、无效输入拒绝且无摘要输出。技能提示来源、记录擦除与作用域测试通过；撤掉的是独立 CLI 装配，不是底层行为。旧命令的端到端操作不再支持。
 - G4：§4 的 M41–M43 历史复验、文档链接和围栏、架构（11 模块、16 既有抑制、0 过时）、平台边界、下列格式与差异检查均通过。未刷新架构基线。
 
@@ -368,3 +368,46 @@ file build/android-{arm64,x86_64}-release-consumer/mira_installed_consumer
 ```
 
 本次未跑全量、Windows、消毒器、干净构建矩阵或设备运行。Mira Maintainers 在 05 冻结并交付新版声明后按 06 重新验证源码及安装消费、反例与双架构链接；全量回归按 B07 执行。设备权限、观察、输入及资源释放须由平台维护者在 Mirage 成熟、Miracle 重建并具备隔离设备后另验，不沿用旧桥证据。
+
+## 11. M44-05 冻结：唯一宿主声明和适配面
+
+状态：In Progress。基准 `b94b27f`。按[资产 §4–5](../design/asset-convergence.md)、[入口 §3–4](../design/conversation-cutover.md)、[收件 §2–3](../design/host-intake.md)、[控制 §3–4](../design/runtime-lifecycle.md)和 [B01](../design/implementation-sequence.md) 收窄 127 个安装头及其传递引用。只验契约，禁止用旧循环兑现新版收件。
+
+**契约**（DEC-002、301、307、308）：C++20 包 1.0.0，源码破坏性替换，精确版本匹配，不承诺 ABI。不改事件、持久化及 Workflow IR schema，不迁移、不回退。宿主向 `ManagedConversation::open` 提交部署范围、外部 Kairo、认证与渠道、环境、模型、工具和预算；`receive` 唯一收件，区分可靠受理、拒绝、写入不明。只读核对与观察、控制、提交人工流程定义和关闭不能带入新对话。B01 `open` 显式返回 `UnsupportedCapability`，不触碰数据或启动工作；B02–B07 分批验证运行语义，不发布中间 SDK。离线 MCP 只输出摘要。
+
+| 决策点 | 选择 | 被否备选 | 依据 |
+| --- | --- | --- | --- |
+| 状态所有者 | Mira 负责收件、工作、授权、效果与记忆，宿主提供事实 | 公开可写库或调度器会留下第二写者 | 收件 §2 |
+| 命令路径 | 仅 `open + receive`；控制与定义提交分别建模 | 不以旧同步整轮包装新回执 | 入口 §3 |
+| 派生视图 | 原输入核对、工作进度、历史和通知分离 | 不用通知或预览冒充送达 | 收件 §2–3 |
+| 时序/幂等 | 来源、渠道及稳定 ID 核对；操作 ID 与控制代次独立；等待超时不撤回 | 不换号重发或让旧释放解除接管 | 控制 §3 |
+| Executor 路由 | 仅借用已初始化 Executor，宿主在回收后关闭；本项不派发 | 不增线程、定时器或内部 owner | DEC-308 |
+| 依赖登记 | 私有共享声明归 `src/internal`，网络与宿主仍归各自模块，不新增边、外部头族或预算 | 不按安装路径过滤后继续向源码消费暴露实现 | DEC-307 |
+
+| 门禁 | 最小阅读集与反例 | 通过条件 |
+| --- | --- | --- |
+| [ ] G1 | `include/mira`、`tests/headers`、`tests/consumer` | 全部公开头独立编译，消费仅凭公开路径链接；无效版本不能匹配 |
+| [ ] G2 | `examples`、`tests/m40/mcp_digest_test.py` | 终端只接新入口；摘要不授权，保留拒绝用例 |
+| [ ] G3 | `tests/m37`、`tests/m40`、旧安装消费者 | 原进程和内部持久化、流程、模拟器、传输行为有测试承接，不对外分发测试装配 |
+| [ ] G4 | CMake、策略、决策、手册 | 安装头与源码一致、文档和静态门禁通过；干净双消费反例矩阵属 06 |
+
+```bash
+set -eo pipefail
+b=build/debug
+cmake -S . -B "$b" -DCMAKE_BUILD_TYPE=Debug -DMIRA_BUILD_TESTS=ON -DMIRA_WARNINGS_AS_ERRORS=ON \
+  -DMIRA_WITH_PNG=OFF -DMIRA_WITH_OPENSSL=ON -DMIRA_WITH_MBEDTLS=ON
+cases=(managed_conversation managed_tools managed_turn_admission internal_components m2_simulator m4_store_open m9_execution)
+targets=(); for t in "${cases[@]}"; do targets+=("mira_${t}_test"); done
+cmake --build "$b" -j 8 --target "${targets[@]}" mira_memory_chat mira_mcp_digest mira_chat_fixture mira_openssl_transport
+cases+=(host_entry memory_chat_process managed_conversation_process mcp_digest public_headers installed_consumer)
+pattern=$(IFS='|'; echo "${cases[*]}")
+ctest --test-dir "$b" -R "^mira_($pattern)_test$" --no-tests=error --output-on-failure
+diff -r include/mira "$b/consumer-check/prefix/include/mira"
+for f in docs/plans/m{41-product-baseline,42-target-architecture,43-convergence-plan}.md; do
+  sed -n '/^```bash$/,/^```$/p' "$f" | sed '1d;$d' | bash -e
+done
+python3 tools/check_docs.py .
+python3 tools/check_architecture.py .
+python3 tools/check_platform_boundary.py .
+git diff --check
+```

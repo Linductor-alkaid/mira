@@ -8,7 +8,7 @@
     "component": {
       "type": "library",
       "name": "mira",
-      "version": "0.1.0"
+      "version": "1.0.0"
     }
   },
   "components": [

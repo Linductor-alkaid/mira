@@ -138,7 +138,7 @@ struct AutonomousIntent final {
 
 - **AU1（三分类闭集）** 自主行为按 **允许 / 需确认 / 禁止** 三类判定，
   与用户任务**同源**（同一 `PolicyEngine` 与 `ConfirmationAuthority`，
-  [`include/mira/security.hpp`](../../include/mira/security.hpp)）。
+  [`include/mira/security.hpp`](../../src/internal/mira/security.hpp)）。
 - **AU2（需确认可挂起）** 「需确认」类**必须**有一个**可挂起等待用户授权**的中断点；
   等待期间任务**不推进**、lease **不持有**、预算**不消耗**。
 - **AU3（禁止一律拒绝）** 「禁止」类**无论用户是否在线**都拒绝，
@@ -187,7 +187,7 @@ Mira 自行决定是否发起联系。Core 对已决定的外部发言逐项核�
 - **B2（日界与时区显式）** 「每日」配额必须声明**日界与时区**，
   不得依赖未声明的本地时区。窗口滚动与日历日的选择**必须**显式。
 - **B3（预留—结算）** 沿 `BudgetLedger` 的预留—结算模式
-  （[`include/mira/model_budget.hpp:79-113`](../../include/mira/model_budget.hpp#L79)）：
+  （[`include/mira/model_budget.hpp:79-113`](../../src/internal/mira/model_budget.hpp#L79)）：
   执行前预留，执行后结算；未结算的预留**保留**，不当零消耗清掉。
 - **B4（拒绝与豁免可审计）** 超预算的拒绝与优先级豁免**必须**产生可审计事件，
   豁免**必须**带理由。

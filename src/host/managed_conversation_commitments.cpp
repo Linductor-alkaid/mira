@@ -4,8 +4,8 @@
 #include <algorithm>
 #include <mira/coordinated_goal_recovery.hpp>
 #include <mira/goal_commitment_recording.hpp>
-#include <mira/managed_conversation.hpp>
 #include <mira/runtime.hpp>
+#include <mira/turn_engine.hpp>
 
 #include <atomic>
 
@@ -115,38 +115,37 @@ Result<WallTimePoint> verify_delivery(OperationId operation, const EventEnvelope
 
 } // namespace
 
-struct ManagedConversation::CommitmentService final {
+struct TurnEngine::CommitmentService final {
     std::shared_ptr<SqliteGoalStore> store;
     std::atomic_size_t declined{0};
     std::vector<std::unique_ptr<GoalDispatchPoller>> pollers;
 };
 
-ManagedConversation::ManagedConversation(ManagedConversationServices services,
-                                         ConversationChannel channel)
+TurnEngine::TurnEngine(TurnEngineServices services, ConversationChannel channel)
     : executor_(services.executor), runtime_(services.runtime), coordinator_(services.coordinator),
       gateway_(services.gateway), events_(std::move(services.events)),
       runtime_id_(services.runtime_id), agent_id_(services.agent_id),
       model_profile_(services.model_profile), channel_(std::move(channel)),
       history_index_(std::move(services.history_index)), social_(std::move(services.social)) {}
 
-ManagedConversation::~ManagedConversation() { (void)close(); }
+TurnEngine::~TurnEngine() { (void)close(); }
 
-Result<std::unique_ptr<ManagedConversation>>
-ManagedConversation::start(ManagedConversationServices services, ConversationChannel channel) {
+Result<std::unique_ptr<TurnEngine>> TurnEngine::start(TurnEngineServices services,
+                                                      ConversationChannel channel) {
     if (!services.events || services.runtime_id.is_nil() || services.agent_id.is_nil() ||
         !channel.authorize || !channel.send ||
         (services.social && !dialog_social::valid_reporter(services.social->reporter)))
         return dispatch_error(ErrorCode::InvalidArgument, "invalid managed conversation services");
-    auto conversation = std::unique_ptr<ManagedConversation>(
-        new ManagedConversation(std::move(services), std::move(channel)));
+    auto conversation =
+        std::unique_ptr<TurnEngine>(new TurnEngine(std::move(services), std::move(channel)));
     return conversation;
 }
 
-Result<ManagedConversationShutdown> ManagedConversation::close() {
+Result<TurnEngineShutdown> TurnEngine::close() {
     const std::lock_guard lock(admission_);
     if (shutdown_)
         return *shutdown_;
-    ManagedConversationShutdown receipt;
+    TurnEngineShutdown receipt;
     std::optional<Error> error;
     if (commitments_) {
         auto &service = *commitments_;
@@ -177,7 +176,7 @@ Result<ManagedConversationShutdown> ManagedConversation::close() {
     return receipt;
 }
 
-Result<void> ManagedConversation::start_commitments(const std::filesystem::path &root) {
+Result<void> TurnEngine::start_commitments(const std::filesystem::path &root) {
     std::vector<GoalOwner> owners;
     for (const auto &binding : owned_->bindings)
         owners.push_back({binding.route.principal.tenant_id, binding.route.principal.user_id});
@@ -210,8 +209,8 @@ Result<void> ManagedConversation::start_commitments(const std::filesystem::path 
     return {};
 }
 
-Result<void> ManagedConversation::start_dispatch(const ConversationRoute &route, SessionId session,
-                                                 ModelGateway &gateway) {
+Result<void> TurnEngine::start_dispatch(const ConversationRoute &route, SessionId session,
+                                        ModelGateway &gateway) {
     const GoalOwner owner{route.principal.tenant_id, route.principal.user_id};
     CoordinatedGoalDispatchOptions options;
     options.scan_timeout = 60s;
@@ -264,8 +263,8 @@ Result<void> ManagedConversation::start_dispatch(const ConversationRoute &route,
     return {};
 }
 
-SqliteGoalStore *ManagedConversation::commitment_records(const ConversationRoute &route,
-                                                         std::optional<SessionId> session) const {
+SqliteGoalStore *TurnEngine::commitment_records(const ConversationRoute &route,
+                                                std::optional<SessionId> session) const {
     if (!commitments_)
         return nullptr;
     for (const auto &binding : owned_->bindings)

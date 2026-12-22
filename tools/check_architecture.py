@@ -49,8 +49,7 @@ uchar.h wchar.h wctype.h
 
 RULE_HINTS = {
     "module-dependency": "declare the dependency in the source module's "
-    "`requires`, or remove the edge (cross-module code depends on public "
-    "headers under include/mira only)",
+    "`requires`, or remove the edge",
     "deep-import": "include the public header under include/mira instead of "
     "another module's private source",
     "unregistered-include": "register the external header family in "
@@ -115,25 +114,6 @@ def module_for_path(policy: dict, relpath: str) -> str | None:
     return best[1] if best else None
 
 
-def public_module_for_include(policy: dict, include: str) -> str | None:
-    """Resolve an <mira/...> include to the owning module.
-
-    Adapter public headers live under include/mira/adapters/<name>/; the owner
-    is whichever module declared that root in the policy (ids do not follow a
-    naming template, e.g. net -> net_transport).
-    """
-    parts = PurePosixPath(include).parts
-    if parts and parts[0] == "mira":
-        rest = parts[1:]
-        if len(rest) >= 2 and rest[0] == "adapters":
-            declared = f"include/mira/adapters/{rest[1]}"
-            for module in policy["modules"]:
-                if declared in module["roots"]:
-                    return module["id"]
-        return "core"
-    return None
-
-
 def external_module_for_include(policy: dict, include: str) -> str | None:
     for ext_id, spec in policy["external_modules"].items():
         for prefix in spec["headers"]:
@@ -153,7 +133,8 @@ def iter_source_files(root: Path, policy: dict):
             if not base.exists():
                 continue
             depth = len(PurePosixPath(module_root).parts)
-            for path in base.rglob("*"):
+            paths = (base,) if base.is_file() else base.rglob("*")
+            for path in paths:
                 if path.suffix not in SOURCE_SUFFIXES:
                     continue
                 if skip_parts & set(path.relative_to(root).parts):
@@ -178,14 +159,14 @@ def parse_includes(text: str):
 
 
 def resolve_external_target(
-    policy: dict, include: str
+    policy: dict, include: str, header_owners: dict[str, str]
 ) -> tuple[str | None, str | None]:
     """Classify an angle include -> (internal module, external module).
 
     Returns (None, None) for std headers. Raises nothing; unknown externals are
     reported by the caller as `unregistered-include`.
     """
-    internal = public_module_for_include(policy, include)
+    internal = header_owners.get(include)
     if internal is not None:
         return internal, None
     if "/" not in include and "." not in include:
@@ -238,7 +219,17 @@ def check(root: Path, policy: dict) -> list[dict]:
     module_edges: dict[str, set[str]] = {}
     known_ids = {m["id"] for m in policy["modules"]}
 
-    for owner, path in iter_source_files(root, policy):
+    sources = list(iter_source_files(root, policy))
+    # Keep the same module ownership for a header and for its angle includes.
+    header_owners = {}
+    for owner, path in sources:
+        relative = path.relative_to(root).as_posix()
+        # The build-only visual adapter has its own include/mira directory.
+        for prefix in ("include/", "src/internal/", "adapters/mirador/include/"):
+            if relative.startswith(prefix + "mira/"):
+                header_owners[relative.removeprefix(prefix)] = owner
+
+    for owner, path in sources:
         relpath = path.relative_to(root).as_posix()
         text = path.read_text(encoding="utf-8", errors="replace")
 
@@ -258,7 +249,7 @@ def check(root: Path, policy: dict) -> list[dict]:
         for line_number, include, quoted in parse_includes(text):
             if quoted:
                 continue
-            internal, external = resolve_external_target(policy, include)
+            internal, external = resolve_external_target(policy, include, header_owners)
             if internal == "<unregistered>" or external == "<unregistered>":
                 violations.append(
                     {

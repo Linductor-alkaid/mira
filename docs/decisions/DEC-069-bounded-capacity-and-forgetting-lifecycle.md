@@ -27,17 +27,17 @@
 
 | 数据层 | 现有上限 | 位置 | 上限的**真实语义** |
 | --- | --- | --- | --- |
-| EventStore（内存） | `max_events = 100'000` | [`include/mira/event_store.hpp:116`](../../include/mira/event_store.hpp#L116) | 只约束**内存索引**；满时 `ResourceExhausted`，**拒绝而非淘汰** |
-| EventStore（文件） | 同上 | [`include/mira/event_store.hpp:136`](../../include/mira/event_store.hpp#L136) | **磁盘 `events.log` 无上限**（永不截断）。`max_events` 只约束**内存索引**；索引满时 `memory.append` 返回 `ResourceExhausted`，`FileEventStore::append` 随即把 store **永久置 `read_only`** 并返回 `DataLoss`（[`src/storage/event_store.cpp:392-397`](../../src/storage/event_store.cpp#L392-L397)）——而该事件此前**已 durable 写入日志** |
-| ArtifactStore（内存） | `max_total_bytes = 256MB`、单件 `max_bytes = 16MB` | [`include/mira/artifact_store.hpp:71,126`](../../include/mira/artifact_store.hpp#L71) | 拒绝而非淘汰 |
-| ArtifactStore（文件） | `max_total_bytes = 2GB` | [`include/mira/artifact_store.hpp:142`](../../include/mira/artifact_store.hpp#L142) | 约束的是**内存副本**（[`src/storage/artifact_store.cpp:290-291`](../../src/storage/artifact_store.cpp#L290)）；磁盘对象在内存提交失败时会被删除（`:352-357`），但 **`manifest.log` 每次提交追加且擦除不删 manifest 行**（`:358-366`、`:418-447`）、**`tombstones/` 每件一文件**，二者无上限；启动时**全量载入内存**（`:203-287`） |
-| Memory store（SQLite） | `keep_versions_per_record = 2`、`purge_horizon`、`max_vector_scan = 1'024`、`max_per_scope_kind = 3` | [`include/mira/sqlite_memory_store.hpp:16-34`](../../include/mira/sqlite_memory_store.hpp#L16) | **全部是单次操作上限**；`validate()` 里**没有** `max_records`/`max_bytes`（[`src/storage/sqlite_memory_store.cpp:279-292`](../../src/storage/sqlite_memory_store.cpp#L279-L292)） |
-| Checkpoint store | `max_checkpoints_per_task = 64` | [`include/mira/state_store.hpp:40`](../../include/mira/state_store.hpp#L40) | **每 task** 上限；**task 总数无上限** |
-| TaskCheckpoint 内容 | `max_recent_actions=16` 等 5 项 | [`include/mira/task_checkpoint.hpp:135-140`](../../include/mira/task_checkpoint.hpp#L135-L140) | 单对象内容上限 |
-| ActionJournal | 无 | [`include/mira/action_journal.hpp:38-58`](../../include/mira/action_journal.hpp#L38) | 进程内 `unordered_map` 无界 |
-| Conversation/Working Context store | 每 session 8 条环形 | [`include/mira/context_working_context.hpp:197`](../../include/mira/context_working_context.hpp#L197) | **每 session** 上限；**session 总数无上限**；纯内存 |
-| `ContinuationCache` | 无 | [`include/mira/provider_continuation.hpp:91-99`](../../include/mira/provider_continuation.hpp#L91) | 无 size 上限；`invalidate_all` 只打标记不删 |
-| WorldState 投影 | `max_entities=128`、`max_recent_changes=64` | [`include/mira/world_state.hpp:87-88`](../../include/mira/world_state.hpp#L87) | **全仓唯一的价值驱动淘汰**（见下） |
+| EventStore（内存） | `max_events = 100'000` | [`include/mira/event_store.hpp:116`](../../src/internal/mira/event_store.hpp#L116) | 只约束**内存索引**；满时 `ResourceExhausted`，**拒绝而非淘汰** |
+| EventStore（文件） | 同上 | [`include/mira/event_store.hpp:136`](../../src/internal/mira/event_store.hpp#L136) | **磁盘 `events.log` 无上限**（永不截断）。`max_events` 只约束**内存索引**；索引满时 `memory.append` 返回 `ResourceExhausted`，`FileEventStore::append` 随即把 store **永久置 `read_only`** 并返回 `DataLoss`（[`src/storage/event_store.cpp:392-397`](../../src/storage/event_store.cpp#L392-L397)）——而该事件此前**已 durable 写入日志** |
+| ArtifactStore（内存） | `max_total_bytes = 256MB`、单件 `max_bytes = 16MB` | [`include/mira/artifact_store.hpp:71,126`](../../src/internal/mira/artifact_store.hpp#L71) | 拒绝而非淘汰 |
+| ArtifactStore（文件） | `max_total_bytes = 2GB` | [`include/mira/artifact_store.hpp:142`](../../src/internal/mira/artifact_store.hpp#L142) | 约束的是**内存副本**（[`src/storage/artifact_store.cpp:290-291`](../../src/storage/artifact_store.cpp#L290)）；磁盘对象在内存提交失败时会被删除（`:352-357`），但 **`manifest.log` 每次提交追加且擦除不删 manifest 行**（`:358-366`、`:418-447`）、**`tombstones/` 每件一文件**，二者无上限；启动时**全量载入内存**（`:203-287`） |
+| Memory store（SQLite） | `keep_versions_per_record = 2`、`purge_horizon`、`max_vector_scan = 1'024`、`max_per_scope_kind = 3` | [`include/mira/sqlite_memory_store.hpp:16-34`](../../src/internal/mira/sqlite_memory_store.hpp#L16) | **全部是单次操作上限**；`validate()` 里**没有** `max_records`/`max_bytes`（[`src/storage/sqlite_memory_store.cpp:279-292`](../../src/storage/sqlite_memory_store.cpp#L279-L292)） |
+| Checkpoint store | `max_checkpoints_per_task = 64` | [`include/mira/state_store.hpp:40`](../../src/internal/mira/state_store.hpp#L40) | **每 task** 上限；**task 总数无上限** |
+| TaskCheckpoint 内容 | `max_recent_actions=16` 等 5 项 | [`include/mira/task_checkpoint.hpp:135-140`](../../src/internal/mira/task_checkpoint.hpp#L135-L140) | 单对象内容上限 |
+| ActionJournal | 无 | [`include/mira/action_journal.hpp:38-58`](../../src/internal/mira/action_journal.hpp#L38) | 进程内 `unordered_map` 无界 |
+| Conversation/Working Context store | 每 session 8 条环形 | [`include/mira/context_working_context.hpp:197`](../../src/internal/mira/context_working_context.hpp#L197) | **每 session** 上限；**session 总数无上限**；纯内存 |
+| `ContinuationCache` | 无 | [`include/mira/provider_continuation.hpp:91-99`](../../src/internal/mira/provider_continuation.hpp#L91) | 无 size 上限；`invalidate_all` 只打标记不删 |
+| WorldState 投影 | `max_entities=128`、`max_recent_changes=64` | [`include/mira/world_state.hpp:87-88`](../../src/internal/mira/world_state.hpp#L87) | **全仓唯一的价值驱动淘汰**（见下） |
 
 **完全没有上限的 append-only 层**：
 
@@ -65,7 +65,7 @@ Phase 1 `ORDER BY expires_at`（最早的先清）、Phase 3 `ORDER BY updated_a
 （最老的先清）
 （[`src/storage/sqlite_memory_store.cpp:1799`](../../src/storage/sqlite_memory_store.cpp#L1799)、
 `:1856`）。它**不读** `confidence`、`verification`、`sensitivity`、命中次数或最近访问时间；
-`MemoryRecord`（[`include/mira/memory_contracts.hpp:157-183`](../../include/mira/memory_contracts.hpp#L157)）
+`MemoryRecord`（[`include/mira/memory_contracts.hpp:157-183`](../../src/internal/mira/memory_contracts.hpp#L157)）
 里**根本没有** `accessed_at` / `hit_count` 字段。
 per-kind TTL 表（[`src/context/memory_contracts.cpp:306-354`](../../src/context/memory_contracts.cpp#L306)）
 是**静态常量**（7d/30d/90d/180d），与重要度、命中频率无关。
@@ -73,7 +73,7 @@ per-kind TTL 表（[`src/context/memory_contracts.cpp:306-354`](../../src/contex
 > **因此 issue #111 §6 的第一条在当前代码里成立且比预想更尖锐**：
 > 现在的「遗忘」**就是** TTL 到期即物理删除，与召回排序**完全解耦**；
 > 一条 `HumanConfirmed`、被频繁命中的记录，只要 kind 的 TTL 到了就会被删。
-> 召回降权（`RetrievalWeights`，[`include/mira/sqlite_memory_store.hpp:41-48`](../../include/mira/sqlite_memory_store.hpp#L41)）
+> 召回降权（`RetrievalWeights`，[`include/mira/sqlite_memory_store.hpp:41-48`](../../src/internal/mira/sqlite_memory_store.hpp#L41)）
 > 与遗忘是两条互不相干的路径，**没有任何一层在做「价值驱动的分层淘汰」**。
 
 **会话退出完全没有存储语义**：`MiraRuntime::close_session`
@@ -87,7 +87,7 @@ per-kind TTL 表（[`src/context/memory_contracts.cpp:306-354`](../../src/contex
 （[Context 与 Memory 设计 §17](../design/context_and_memory_design.md)），
 但 `src/` 中**没有任何 `submit_periodic` 调用**；
 `ContextMemorySupervisor::schedule_global_retention_sweep`
-（[`include/mira/context_memory_supervisor.hpp:189`](../../include/mira/context_memory_supervisor.hpp#L189)）
+（[`include/mira/context_memory_supervisor.hpp:189`](../../src/internal/mira/context_memory_supervisor.hpp#L189)）
 只返回一个 future，**全仓无生产调用点**（`examples/` 里的宿主只 open store，从不调
 `compact`/`sweep`）。
 
@@ -99,9 +99,9 @@ Mira 现有两套「预算」，**互不相干**：
   **单次模型请求**的 token 预算：`ContextLimits{context_window_tokens=128000,
   reserved_output_tokens=16384, safety_margin_tokens=1024, trim_watermark=0.70,
   checkpoint_watermark=0.85, hard_watermark=0.95}`
-  （[`include/mira/context_contracts.hpp:47-64`](../../include/mira/context_contracts.hpp#L47)）。
+  （[`include/mira/context_contracts.hpp:47-64`](../../src/internal/mira/context_contracts.hpp#L47)）。
   Layer 0 是**单次请求**的纯函数
-  （[`include/mira/context_manager.hpp:105-116`](../../include/mira/context_manager.hpp#L105)），
+  （[`include/mira/context_manager.hpp:105-116`](../../src/internal/mira/context_manager.hpp#L105)），
   **不跨任务、不跨主体、不跨请求**。
 - **容量预算**（本决策引入）是**持久化与驻留资源**的总量上限，跨数据层、跨时间。
 
@@ -112,7 +112,7 @@ issue #111 §6 否定「请求 token 上限不能证明持久化总量有界」�
 
 | # | 缺口 | 层级 |
 | --- | --- | --- |
-| C1 | 无跨数据层的**统一总量准入**：每个 store 各有各的上限，加起来没有上界；无 `CapacityExceeded` 错误码（[`include/mira/memory_contracts.hpp:431-440`](../../include/mira/memory_contracts.hpp#L431)） | P0 |
+| C1 | 无跨数据层的**统一总量准入**：每个 store 各有各的上限，加起来没有上界；无 `CapacityExceeded` 错误码（[`include/mira/memory_contracts.hpp:431-440`](../../src/internal/mira/memory_contracts.hpp#L431)） | P0 |
 | C2 | `memory_mutations` 幂等台账**永不回收**（compact/sweep/erase 都不碰它） | P0 |
 | C3 | `memory_erasure_log` / `memory_provenance` / `memory_scope_holds` 无上限 | P0 |
 | C4 | EventStore 磁盘日志无上限 + 索引满后**永久只读** | P0 |
@@ -280,7 +280,7 @@ struct CapacityBudget final {
 - **F2（冻结的淘汰序先例）** 仓库已有唯一正确的价值驱动淘汰先例：
   WorldState 的冻结淘汰序 `stale-first → earliest last_seen_at → lowest confidence →
   ElementRef canonical JSON 升序`
-  （[`include/mira/world_state.hpp:331-340`](../../include/mira/world_state.hpp#L331)）。
+  （[`include/mira/world_state.hpp:331-340`](../../src/internal/mira/world_state.hpp#L331)）。
   M31 的记忆层淘汰序**应当沿用同一形状**（稳定、可重放、无随机），并同样冻结。
 - **F3（失败安全顺序）** 采用「**先验证并可靠提交摘要，再清理旧内容**」。
   摘要未验证或未可靠提交时**不得**清理原文。
@@ -402,7 +402,7 @@ Managed ──► Executable ──► Converging ──► Archivable ──►
 「数据是否落盘」。不允许「先接纳、后超限」，也不允许「先落盘、后拒绝」。
 
 冻结的实现纪律（沿用 `BudgetLedger` 的预留—结算模式，
-[`include/mira/model_budget.hpp:79-113`](../../include/mira/model_budget.hpp#L79)）：
+[`include/mira/model_budget.hpp:79-113`](../../src/internal/mira/model_budget.hpp#L79)）：
 
 - 接纳前**预留**（reserve），落盘后**结算**（reconcile）；未结算的预留**保留**，
   不被当作零消耗清掉。

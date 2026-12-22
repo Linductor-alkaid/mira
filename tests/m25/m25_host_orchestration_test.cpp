@@ -76,11 +76,11 @@ using namespace mira::testing;
 
 int loop_sources_carry_zero_orchestration_symbols() {
     const std::string source_dir = M25_SOURCE_DIR;
-    const std::string header = source_dir + "/include/mira/agent_loop.hpp";
+    const std::string header = source_dir + "/src/internal/mira/agent_loop.hpp";
     const std::string implementation = source_dir + "/src/model/agent_loop.cpp";
 
     // Positive control: the frozen seam contract must be present in the
-    // public header, or the scan below proves nothing.
+    // internal header, or the scan below proves nothing.
     const char *seam_contract[] = {"WorkingContextSeamOptions", "WorkingContextSupplier",
                                    "set_working_context_supplier"};
     for (const auto *token : seam_contract) {

@@ -1,6 +1,8 @@
 # 持久记忆宿主接入
 
-> 状态：Active
+> **历史资料（0.1，2026-12-21 由 M44-05 收窄宿主接口）**：以下装配、头文件和命令行不再是宿主接口。新开发契约见[唯一宿主服务](managed-conversation.md)，B01 不启动服务。
+
+> 状态：Superseded
 > 更新日期：2026-12-21
 > 关联：[存储研究](../design/memory-storage-reference-study.md)、
 > [记忆代理 API](memory-agent.md)、[存储维护计划](../plans/maintenance-2026-11-memory-storage.md)
@@ -32,7 +34,7 @@
 ### 运行命令行记忆宿主
 
 `mira_memory_chat` 可使用 OpenAI-compatible Chat Completions 模型验证上述对话链路。
-普通文本与带消息 ID 的输入共用受管文本收发和主动履约入口，详见[受管文本收发](managed-conversation.md#运行-cli-参考宿主)。
+普通文本与带消息 ID 的输入共用受管文本收发和主动履约入口，详见受管文本收发（`b94b27f:docs/api/managed-conversation.md#运行-cli-参考宿主`）。
 使用 `MIRA_WITH_MBEDTLS=ON` 构建该目标，为一个本地用户创建独占目录并配置模型。
 
 ```sh
@@ -48,7 +50,7 @@ MIRA_MEMORY_CA_FILE='/etc/ssl/certs/ca-certificates.crt' \
 将 `MIRA_MEMORY_CONTEXT_TOKENS` 和 `MIRA_MEMORY_MAX_OUTPUT_TOKENS` 配置为服务实际支持的正整数。
 未配置时沿用 ModelProfile 的 128000 和 16384。示例没有自动探测远端窗口或精确分词器，
 默认按每字节一个 token 保守估算。每次请求按实际申请的输出量预留，并计入工具和提示成本。
-普通输入和 `--message-ids` 共享[受管对话上下文策略](managed-conversation.md#上下文与连续性)。
+普通输入和 `--message-ids` 共享受管对话上下文策略（`b94b27f:docs/api/managed-conversation.md#上下文与连续性`）。
 单条纯文本超窗时先逐段阅读，再带着笔记、历史和工具回答。笔记可能遗漏细节，完整原文留在事件库中。
 阅读消耗同一任务的时间和请求预算。中断或预算不足时明确失败。
 

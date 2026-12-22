@@ -14,10 +14,10 @@
 
 | 现有代码 | 能沿用什么，缺什么 |
 | --- | --- |
-| [消息与回执](../../include/mira/managed_conversation.hpp#L49)已有来源、消息 ID、渠道、目的地和正文；[receive](../../include/mira/managed_conversation.hpp#L291)等待一轮，回执含交付、委托和记忆结果 | 保留输入要素。收件时后三者可能尚不存在，不能用 `NotSent` 代替“刚收到” |
+| 消息与回执（`99fea7e6:include/mira/managed_conversation.hpp:49`）已有来源、消息 ID、渠道、目的地和正文；receive（`99fea7e6:include/mira/managed_conversation.hpp:291`）等待一轮，回执含交付、委托和记忆结果 | 保留输入要素。收件时后三者可能尚不存在，不能用 `NotSent` 代替“刚收到” |
 | [整轮互斥](../../src/host/managed_conversation.cpp#L165)忙时拒绝；[输入日志与交付共用键](../../src/host/managed_conversation.cpp#L189)，[先预约摘要再指定 NewTask](../../src/host/managed_conversation.cpp#L227) | 摘要可用于核对，但不能恢复正文。更正可能不创建任务，一条消息也可能引起多次操作 |
 | [装配恢复存储](../../src/host/managed_conversation_open.cpp#L217)、[保存输入再登记引用](../../src/interaction/interaction_artifacts.cpp#L103)、[分步准入](../../src/host/managed_turn_admission.cpp#L44)分别存在 | 可复用受控原件、账本、已写／未写／不明的区分。不能据此断言完整入口已支持忙时可续收件，也不把暂存回调交给宿主 |
-| [dispatch](../../src/host/managed_conversation.cpp#L406)持有发送锁，先记 `kSending`，再复核权限并调用 `send`；[渠道契约](../../include/mira/managed_conversation.hpp#L90)要求派发时再核权 | 保留动作前记录和未知结果。发送锁不定义新收件与最后交接的先后；`kSending` 后仍可能根本未调用渠道 |
+| [dispatch](../../src/host/managed_conversation.cpp#L406)持有发送锁，先记 `kSending`，再复核权限并调用 `send`；渠道契约（`99fea7e6:include/mira/managed_conversation.hpp:90`）要求派发时再核权 | 保留动作前记录和未知结果。发送锁不定义新收件与最后交接的先后；`kSending` 后仍可能根本未调用渠道 |
 
 ## 2. Mirage 只交消息，不交一轮执行
 

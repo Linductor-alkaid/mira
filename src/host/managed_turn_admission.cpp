@@ -1,4 +1,4 @@
-#include <mira/managed_conversation.hpp>
+#include <mira/turn_engine.hpp>
 
 #include <atomic>
 #include <kairo/comm/phase_gate.hpp>
@@ -16,9 +16,8 @@ Error failure(ErrorCode code, const char *summary) {
 } // namespace
 
 Result<std::optional<std::size_t>>
-ManagedConversation::resolve_turn(std::string_view input_id, std::optional<TurnContent> retry,
-                                  std::size_t count,
-                                  const std::function<RetainedInput(std::size_t)> &read) {
+TurnEngine::resolve_turn(std::string_view input_id, std::optional<TurnContent> retry,
+                         std::size_t count, const std::function<RetainedInput(std::size_t)> &read) {
     if (input_id.empty() || !read)
         return failure(ErrorCode::InvalidArgument, "missing input identity or receipt reader");
     std::optional<std::size_t> match;
@@ -41,9 +40,9 @@ ManagedConversation::resolve_turn(std::string_view input_id, std::optional<TurnC
     return match;
 }
 
-Result<void> ManagedConversation::admit_turn(const std::function<bool(TurnPermit)> &stage,
-                                             const std::function<TurnPersistence()> &persist,
-                                             const std::function<void()> &acknowledge) {
+Result<void> TurnEngine::admit_turn(const std::function<bool(TurnPermit)> &stage,
+                                    const std::function<TurnPersistence()> &persist,
+                                    const std::function<void()> &acknowledge) {
     if (!stage || !persist || !acknowledge)
         return failure(ErrorCode::InvalidArgument, "missing conversation admission callback");
 

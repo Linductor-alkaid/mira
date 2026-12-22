@@ -94,7 +94,7 @@ class BuiltinToolRegistry final {
                                                       const OperationContext &context);
 
   private:
-    friend class ManagedConversation;
+    friend class TurnEngine;
     friend class ConversationLoop;
     friend class ToolCatalog;
     friend class ToolDiscovery;

@@ -15,6 +15,9 @@
 
 ---
 
+> **M44-05 is a compile/link contract, not a runnable SDK.** The [new service](docs/api/managed-conversation.md) has one conversation entry: `open + receive`.
+> `open` currently returns `UnsupportedCapability`. There is no fallback to the old loop or data migration.
+
 Mira is a runtime for building autonomous agents that perceive an environment,
 reason with an LLM/VLM, act, and verify the outcome through an environment
 adapter. The runtime loop is explicit:
@@ -39,10 +42,8 @@ Observe -> Reason -> Plan -> Act -> Verify
 
 ## Architecture
 
-Input actions in `AgentLoop` require a host-supplied `JournaledActionDispatcher`
-with a durable event store and an action lease policy. Missing wiring fails
-before input dispatch. See the [migration contract](docs/api/model-agent-loop.md)
-and the [action journal tests](tests/m1/m1_action_journal_test.cpp).
+Hosts provide environment, model, tool and channel adapters. Mira owns orchestration and state.
+The diagram shows internal modules, not a recipe for assembling a loop. See the [host surface](docs/api/host-api-surface.md).
 
 ```mermaid
 flowchart TB
@@ -69,37 +70,28 @@ flowchart TB
     store["state_store<br/>SQLite/WAL checkpoint & memory"]
     exec["kairo<br/>async · timers · I/O · lifecycle"]
 
-    app -->|"find_package(Mira)"| core
+    app --> service["Mira::memory_host"]
+    service --> core
     core -->|"contracts"| adapters
     model --> transports
     core --> store
     core -.->|"owns all concurrency"| exec
 ```
 
-The following targets are available from the installed package: `find_package(Mira 0.1 CONFIG REQUIRED)`
+Host target and adapters (`find_package(Mira 1.0.0 EXACT CONFIG REQUIRED)`):
 
 | Target | Purpose |
 | --- | --- |
-| `Mira::core` | Agent runtime: state machine, observation, event/checkpoint stores, safety, context & memory, model gateway, tool modules, world state |
-| `Mira::workflow` | Workflow contracts and runtime: execution, interruption patches, trajectory compilation, navigation, learning, recovery |
-| `Mira::state_store` | SQLite/WAL reference persistence for checkpoints and memory |
+| `Mira::memory_host` | Single service contract for intake, inspection, controls, workflow definitions and close |
 | `Mira::simulator_adapter` | Reference `IEnvironment` implementation (simulated device) |
 | `Mira::net_transport` | Portable socket HTTP/SSE transport (POSIX + Winsock, proxy-aware) |
 | `Mira::openssl_transport` | Optional OpenSSL TLS channel (Unix, where OpenSSL is found) |
 | `Mira::mbedtls_transport` | Cross-platform TLS channel on pinned Mbed TLS |
 
-The build-tree target `Mira::perception_mirador` owns per-source visual sessions.
-The installed header `mira/perception_history.hpp` manages recent events and preview
-lifetimes without requiring Mirador. See [DEC-291](docs/decisions/DEC-291-agent-perception.md).
+`Mira::core`, `Mira::state_store` and `Mira::workflow` are link dependencies, not standalone SDKs.
+The visual bridge is build-tree only. Perception history is internal.
 
-The public API (headers under `include/mira/`) is built on a small set of
-stable conventions: a `Result<T>` error model with no exceptions across the
-boundary, strongly-typed 128-bit IDs, collaborative cancellation, terminal-state
-idempotency, and explicit schema versioning. Key contracts include
-`IEnvironment`, `IModelProvider`, `IMemory`, `IEventStore`, `ICheckpointStore`,
-`IContextCurator`, `IPolicyRuntime`, and `ITlsChannel`.
-
-## Highlights
+## Internal capabilities (not acceptance of the new service)
 
 - **Explicit agent state machine** — each loop phase is a bounded, observable,
   interruptible work unit. Every task records ordered, versionable events;
@@ -122,6 +114,8 @@ idempotency, and explicit schema versioning. Key contracts include
   distinguishes recorded results from real side effects.
 
 ## Project status
+
+See the [implementation plan](docs/plans/mira-implementation-plan.md) for current progress. The following notes predate the cutover.
 
 All implementation milestones **M0–M27** of the
 [implementation plan](docs/plans/mira-implementation-plan.md) are delivered, and
@@ -229,7 +223,7 @@ ctest --test-dir build/debug --output-on-failure
 Windows uses the `windows-debug` / `windows-release` presets; Android
 cross-builds use `android-arm64-release` / `android-x86_64-release` (build and
 link checks only). The old Android host adapter and C ABI were removed in
-[M44-04](docs/plans/m44-public-contract-and-retirement.md). Common CMake options: `MIRA_BUILD_TESTS`, `MIRA_WITH_OPENSSL`,
+[M44-04](docs/plans/m44-public-contract-and-retirement.md). Common CMake options: `MIRA_BUILD_EXAMPLES`, `MIRA_BUILD_TESTS`, `MIRA_WITH_OPENSSL`,
 `MIRA_WITH_MBEDTLS`, `MIRA_ENABLE_CLANG_TIDY`.
 
 ### Install & consume
@@ -240,25 +234,16 @@ cmake --install build/release --prefix /path/to/install
 ```
 
 ```cmake
-find_package(Mira 0.1 CONFIG REQUIRED)   # resolves executor + Threads for you
-
+find_package(Mira 1.0.0 EXACT CONFIG REQUIRED)
 add_executable(my_app main.cpp)
-target_link_libraries(my_app PRIVATE
-    Mira::core                 # contracts, state machine, model gateway, loop
-    Mira::state_store          # SQLite/WAL checkpoint & memory reference backend
-    Mira::simulator_adapter    # Simulator reference environment
-)
+target_link_libraries(my_app PRIVATE Mira::memory_host Mira::simulator_adapter)
 ```
-
-Optional targets: `Mira::workflow`, `Mira::net_transport`,
-`Mira::openssl_transport`, `Mira::mbedtls_transport`. The installed-consumer path
-is exercised continuously in CI.
 
 ## Examples
 
 | Example | What it shows |
 | --- | --- |
-| [`memory_chat.cpp`](examples/memory_chat.cpp) | Managed text input and autonomous follow-ups via one service (requires Mbed TLS; [guide](docs/api/managed-conversation.md)) |
+| [`memory_chat.cpp`](examples/memory_chat.cpp) | Service wiring and explicit startup refusal in B01 (requires Mbed TLS; [guide](docs/api/managed-conversation.md)) |
 | [`mcp_digest.cpp`](examples/mcp_digest.cpp) | Compute an unsigned digest from a local tool manifest without connecting to a server or approving tools |
 
 ## Platform support
@@ -277,7 +262,7 @@ Details and transport/provider interoperability:
 
 Documentation is mostly in Chinese:
 
-- [API manual](docs/api/index.md) — per-module reference of the public headers
+- [API manual](docs/api/index.md) — host contract and historical module notes
 - [Runtime design](docs/design/mira_runtime_design.md) — architecture, state machine, context/memory, protocols
 - [Implementation plan](docs/plans/mira-implementation-plan.md) — milestones, status, verification evidence
 - [Decision records](docs/decisions/DEC-001-runtime-executor-ownership.md) — from DEC-001 to DEC-046
@@ -307,6 +292,8 @@ Mira is licensed under the [GNU Affero General Public License v3.0](LICENSE).
 
 Third-party dependencies under `third_party/` remain under their own licenses
 (listed above) and are not subject to this repository's license.
+
+## Historical integration notes (not applicable to 1.0.0)
 
 Verified-fact host migration: `VerifiedFactPublisher` requires explicit native evidence and a
 trusted host lease. Checkpoint documents now use schema 2.0 with fact validity intervals;

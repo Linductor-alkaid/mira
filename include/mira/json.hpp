@@ -1,7 +1,7 @@
 #pragma once
 
 #include <mira/core_contracts.hpp>
-#include <mira/event_store.hpp>
+#include <mira/digest.hpp>
 
 #include <cstddef>
 #include <cstdint>

@@ -6,7 +6,7 @@
 
 ## 背景与问题
 
-[DEC-301](DEC-301-conversation-cutover.md) 已确定唯一服务和旧版退出。现行[服务头](../../include/mira/managed_conversation.hpp#L4)仍引入可直接调用的循环，安装测试（`99fea7e6:tests/consumer/CMakeLists.txt:25`）还要求三种独立装配。Mirage 直接使用源码。另有两套编入 Core 的运行时并非完整服务所必需，证据及判断边界见[资产收敛 §1–3](../design/asset-convergence.md)。
+[DEC-301](DEC-301-conversation-cutover.md) 已确定唯一服务和旧版退出。现行服务头（`99fea7e6:include/mira/managed_conversation.hpp:4`）仍引入可直接调用的循环，安装测试（`99fea7e6:tests/consumer/CMakeLists.txt:25`）还要求三种独立装配。Mirage 直接使用源码。另有两套编入 Core 的运行时并非完整服务所必需，证据及判断边界见[资产收敛 §1–3](../design/asset-convergence.md)。
 
 ## 决策
 
@@ -33,3 +33,5 @@
 2026-12-21：[M44-03](../plans/m44-public-contract-and-retirement.md) 实施第 1 条的示例裁撤。移除其余 16 个独立目标和安装三例，终端不再提供 `--inspect-file`、两种手动遗忘命令或 `--serve-commitments`；保持标准输入打开即可无入站履约。原目录身份不完整不再以人的 UUID 补 Agent ID。仅保留 `--message-ids` 输入格式选项。`mcp_digest` 是离线清单工具，不赋予调用资格。
 
 2026-12-21：[M44-04](../plans/m44-public-contract-and-retirement.md) 实施旧 Android 桥裁撤，替代 [DEC-005](DEC-005-observation-coordinate-host-boundary.md)、[DEC-012](DEC-012-host-adapter-feedback-round1.md)、[DEC-013](DEC-013-transport-export-and-image-media.md) 中旧桥专属条款，不撤通用输入时长、帧元数据或传输能力。撤 Host ABI v1、适配器、分发器、安装导出、专用假宿主及测试；按 [DEC-043](DEC-043-architecture-policy-and-baseline.md) 同步撤 `android_adapter` 登记与 tests 依赖边，不刷新基线。保留通用环境和派发行为验证、NDK 两架构交叉构建与安装消费，不以旧 Miracle 兼容或实机运行作为本批交付。
+
+2026-12-21：[M44-05](../plans/m44-public-contract-and-retirement.md) 将共享内部头收至 `src/internal/mira`，仅仓内实现和测试加私有搜索路径。按原有模块归属登记其中的网络和宿主头，检查器按实际搜索路径和最长前缀识别单文件归属，避免将宿主头误判为 Core；不添加依赖边、不刷新基线。旧整轮装配仅作非安装的行为验证夹具，不链接到新服务。保留静态分库；公开摘要、敏感度、模型适配、人工 Workflow 定义，不公开可写库、路由装配或运行器。安装和源码共用 `include/mira`，不依赖隐藏宏。

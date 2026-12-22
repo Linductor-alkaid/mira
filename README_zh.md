@@ -15,6 +15,9 @@
 
 ---
 
+> **M44-05：仅供编译链接，不是可运行的 SDK。** [新版服务](docs/api/managed-conversation.md)只有 `open + receive` 一个对话入口。
+> `open` 当前明确返回 `UnsupportedCapability`。不接旧循环、不迁移旧数据。
+
 Mira 是一个用于构建自主 Agent 的运行时：感知环境、用 LLM/VLM 推理、执行动作并
 通过环境适配器验证结果。运行闭环是显式的：
 
@@ -35,9 +38,8 @@ Observe -> Reason -> Plan -> Act -> Verify
 
 ## 架构
 
-`AgentLoop` 输入动作必须装配宿主提供的 `JournaledActionDispatcher`、耐久事件存储与
-动作租约策略；缺少装配时在派发前失败。迁移方式见[模型层 API](docs/api/model-agent-loop.md)，
-内部验证见[动作日志测试](tests/m1/m1_action_journal_test.cpp)。
+宿主提供环境、模型、工具和渠道；Mira 负责调度与状态。下图展示内部模块依赖，
+不要求宿主自行装配闭环。见[宿主接口清单](docs/api/host-api-surface.md)。
 
 ```mermaid
 flowchart TB
@@ -64,35 +66,28 @@ flowchart TB
     store["state_store<br/>SQLite/WAL Checkpoint 与 Memory"]
     exec["kairo<br/>异步 · 定时 · I/O · 生命周期"]
 
-    app -->|"find_package(Mira)"| core
+    app --> service["Mira::memory_host"]
+    service --> core
     core -->|"契约"| adapters
     model --> transports
     core --> store
     core -.->|"承载全部并发"| exec
 ```
 
-以下运行时目标通过安装包消费：`find_package(Mira 0.1 CONFIG REQUIRED)`
+宿主目标和适配器（`find_package(Mira 1.0.0 EXACT CONFIG REQUIRED)`）：
 
 | 目标 | 职责 |
 | --- | --- |
-| `Mira::core` | Agent 运行时：状态机、Observation、事件/Checkpoint 存储、安全、Context 与 Memory、模型网关、Tool 模组、World State |
-| `Mira::workflow` | Workflow 契约与运行时：执行、介入 patch、轨迹编译、导航、学习、恢复 |
-| `Mira::state_store` | SQLite/WAL 参考持久化后端（Checkpoint 与 Memory） |
+| `Mira::memory_host` | 唯一服务契约：收件、核对、查询、控制、提交人工流程定义、关闭 |
 | `Mira::simulator_adapter` | `IEnvironment` 参考实现（模拟设备） |
 | `Mira::net_transport` | 可移植 socket HTTP/SSE 传输（POSIX + Winsock，支持代理） |
 | `Mira::openssl_transport` | 可选 OpenSSL TLS 通道（Unix、找到 OpenSSL 时构建） |
 | `Mira::mbedtls_transport` | 固定版本 Mbed TLS 跨平台 TLS 通道 |
 
-构建树目标 `Mira::perception_mirador` 按来源管理视觉会话。随包安装的
-`mira/perception_history.hpp` 管理近期事件和预览的保留期限，无需引入 Mirador。
-见 [DEC-291](docs/decisions/DEC-291-agent-perception.md)。
+`Mira::core`、`Mira::state_store` 和 `Mira::workflow` 是链接依赖，不是独立 SDK。
+视觉桥仅供构建树使用，感知历史是内部实现。
 
-公共 API（`include/mira/` 下的头文件）建立在一组稳定约定上：跨边界不抛异常的
-`Result<T>` 错误模型、强类型 128 位 ID、协作式取消、终态幂等、显式 schema 版本化。
-核心契约包括 `IEnvironment`、`IModelProvider`、`IMemory`、`IEventStore`、
-`ICheckpointStore`、`IContextCurator`、`IPolicyRuntime`、`ITlsChannel` 等。
-
-## 能力亮点
+## 内部能力（非新版服务验收）
 
 - **显式 Agent 状态机** —— 闭环每一步都是有界、可观测、可中断的工作单元。每个
   Task 记录有序、可版本化的事件；终态幂等，迟到的模型响应无法让已取消的任务复活。
@@ -108,6 +103,8 @@ flowchart TB
   区分已记录结果与真实副作用。
 
 ## 项目状态
+
+当前进度见[实施总计划](docs/plans/mira-implementation-plan.md)。以下为重构前的历史记录。
 
 [实施总计划](docs/plans/mira-implementation-plan.md)的全部实现里程碑
 **M0–M27 已交付**，CI 全矩阵通过（Linux GCC/Clang、Windows MSVC、Android NDK
@@ -142,7 +139,7 @@ ctest --test-dir build/debug --output-on-failure
 Windows 使用 `windows-debug` / `windows-release` preset；Android 交叉构建使用
 `android-arm64-release` / `android-x86_64-release`（仅验证构建与链接）。
 [M44-04](docs/plans/m44-public-contract-and-retirement.md) 已移除旧 Android 宿主桥和 C ABI。常用 CMake 选项：
-`MIRA_BUILD_TESTS`、`MIRA_WITH_OPENSSL`、`MIRA_WITH_MBEDTLS`、`MIRA_ENABLE_CLANG_TIDY`。
+`MIRA_BUILD_EXAMPLES`、`MIRA_BUILD_TESTS`、`MIRA_WITH_OPENSSL`、`MIRA_WITH_MBEDTLS`、`MIRA_ENABLE_CLANG_TIDY`。
 
 ### 安装与外部消费
 
@@ -152,24 +149,16 @@ cmake --install build/release --prefix /path/to/install
 ```
 
 ```cmake
-find_package(Mira 0.1 CONFIG REQUIRED)   # 自动解析 executor 与 Threads 依赖
-
+find_package(Mira 1.0.0 EXACT CONFIG REQUIRED)
 add_executable(my_app main.cpp)
-target_link_libraries(my_app PRIVATE
-    Mira::core                 # 契约、状态机、模型网关、闭环
-    Mira::state_store          # SQLite/WAL Checkpoint 与 Memory 参考后端
-    Mira::simulator_adapter    # Simulator 参考环境
-)
+target_link_libraries(my_app PRIVATE Mira::memory_host Mira::simulator_adapter)
 ```
-
-可选目标：`Mira::workflow`、`Mira::net_transport`、
-`Mira::openssl_transport`、`Mira::mbedtls_transport`。安装消费路径在 CI 中持续验证。
 
 ## 示例
 
 | 示例 | 演示内容 |
 | --- | --- |
-| [`memory_chat.cpp`](examples/memory_chat.cpp) | 同一完整服务接收文本并主动履约（需 Mbed TLS；[接入手册](docs/api/managed-conversation.md)） |
+| [`memory_chat.cpp`](examples/memory_chat.cpp) | 唯一入口接线，B01 验证拒绝启动（需 Mbed TLS；[接入手册](docs/api/managed-conversation.md)） |
 | [`mcp_digest.cpp`](examples/mcp_digest.cpp) | 从本地工具清单计算未签名摘要，不连接服务或批准工具 |
 
 ## 平台支持
@@ -186,7 +175,7 @@ target_link_libraries(my_app PRIVATE
 
 ## 文档
 
-- [API 手册](docs/api/index.md) —— 公共头文件逐模块参考
+- [API 手册](docs/api/index.md) —— 公开契约与历史模块资料
 - [运行时设计](docs/design/mira_runtime_design.md) —— 架构、状态机、Context/Memory、协议
 - [实施总计划](docs/plans/mira-implementation-plan.md) —— 里程碑、状态与验证证据
 - [决策记录](docs/decisions/DEC-001-runtime-executor-ownership.md) —— 从 DEC-001 到 DEC-046
@@ -214,6 +203,8 @@ SBOM 维护在
 Mira 以 [GNU Affero General Public License v3.0](LICENSE) 发布。
 
 `third_party/` 下的第三方依赖保留其自身许可证（见上表），不受本仓库许可证约束。
+
+## 历史接线记录（不适用于 1.0.0）
 
 显式事实宿主迁移：VerifiedFactPublisher 要求原生证据与受信宿主 lease；Checkpoint
 文档升级为含事实有效区间的 2.0。启用前升级读取器并重编译 C++ 消费者，详见

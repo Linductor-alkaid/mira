@@ -46,8 +46,8 @@
 
 ## M43-01 规划冻结（Accepted）
 
-核对[公开操作](../../include/mira/managed_conversation.hpp#L235)、[宿主入口 §2–5](../design/host-intake.md)及
-[受限验证 §4](../design/conversation-cutover.md)。旧用法参照[安装消费者](../../tests/consumer/main.cpp#L150)、
+核对公开操作（`99fea7e6:include/mira/managed_conversation.hpp:235`）、[宿主入口 §2–5](../design/host-intake.md)及
+[受限验证 §4](../design/conversation-cutover.md)。旧用法参照安装消费者（`99fea7e6:tests/consumer/main.cpp:150`）、
 [模型实例](../../tests/m37/managed_conversation_test.cpp#L291)、[分步准入](../../tests/m40/managed_turn_admission_test.cpp#L61)、
 [到期确认](../../tests/m40/managed_tools_test.cpp#L584)与[完整工具](../../tests/m40/managed_tools_test.cpp#L744)。
 这些是以后改写测试的起点，不能证明新契约已可运行。

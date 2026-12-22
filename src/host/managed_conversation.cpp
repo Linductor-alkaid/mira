@@ -2,7 +2,7 @@
 #include "dialog_history.hpp"
 #include "dialog_social.hpp"
 
-#include <mira/managed_conversation.hpp>
+#include <mira/turn_engine.hpp>
 
 #include <mira/conversation_loop.hpp>
 #include <mira/interaction_coordinator.hpp>
@@ -148,7 +148,7 @@ Result<MemoryAgentResult> await_memory_job(const InteractionCoordinator &coordin
 
 } // namespace
 
-bool ManagedConversation::authorized(const ConversationRoute &route) const noexcept {
+bool TurnEngine::authorized(const ConversationRoute &route) const noexcept {
     try {
         return channel_.authorize(route);
     } catch (...) {
@@ -156,14 +156,14 @@ bool ManagedConversation::authorized(const ConversationRoute &route) const noexc
     }
 }
 
-struct ManagedConversation::Turn {
+struct TurnEngine::Turn {
     std::optional<ConversationLoopResult> outcome;
     std::optional<FollowUpDecision> commitment;
     std::vector<std::string> diagnostics;
 };
 
-Result<ManagedTurnReceipt> ManagedConversation::receive(const ConversationMessage &message,
-                                                        const OperationContext &caller) {
+Result<ManagedTurnReceipt> TurnEngine::receive(const ConversationMessage &message,
+                                               const OperationContext &caller) {
     // Holding this lock also serializes Gateway use and read/append of the journal.
     const std::unique_lock turn(admission_, std::try_to_lock);
     if (!turn.owns_lock())
@@ -357,8 +357,8 @@ Result<ManagedTurnReceipt> ManagedConversation::receive(const ConversationMessag
     }
 }
 
-bool ManagedConversation::follow_up_current(const ConversationRoute &route,
-                                            const OperationContext &context) const {
+bool TurnEngine::follow_up_current(const ConversationRoute &route,
+                                   const OperationContext &context) const {
     if (!valid_route(route) || !events_ || !channel_.authorize || !channel_.send ||
         agent_id_.is_nil() || context.operation.is_nil() || context.cancelled() ||
         runtime_.state() != RuntimeState::Running || !authorized(route))
@@ -375,9 +375,9 @@ bool ManagedConversation::follow_up_current(const ConversationRoute &route,
            task.value().epoch == context.task_epoch && task.value().state == TaskState::Idle;
 }
 
-Result<ManagedTurnReceipt> ManagedConversation::publish_follow_up(const ConversationRoute &route,
-                                                                  std::string_view text,
-                                                                  const OperationContext &context) {
+Result<ManagedTurnReceipt> TurnEngine::publish_follow_up(const ConversationRoute &route,
+                                                         std::string_view text,
+                                                         const OperationContext &context) {
     const std::unique_lock publication(follow_up_admission_);
     if (!valid_route(route) || text.empty() || agent_id_.is_nil() || context.operation.is_nil() ||
         !events_ || !channel_.authorize || !channel_.send)
@@ -403,10 +403,10 @@ Result<ManagedTurnReceipt> ManagedConversation::publish_follow_up(const Conversa
     return dispatch(route, {id, text, ConversationOutputKind::FollowUp}, context, false);
 }
 
-Result<ManagedTurnReceipt> ManagedConversation::dispatch(const ConversationRoute &route,
-                                                         const ConversationReply &reply,
-                                                         const OperationContext &context,
-                                                         bool has_decision) {
+Result<ManagedTurnReceipt> TurnEngine::dispatch(const ConversationRoute &route,
+                                                const ConversationReply &reply,
+                                                const OperationContext &context,
+                                                bool has_decision) {
     const std::lock_guard dispatch_lock(channel_dispatch_);
     const auto append = [&](const char *type) {
         return append_delivery(*events_, runtime_id_, reply.delivery_id, type);
@@ -652,9 +652,9 @@ struct PendingFollowUp final {
     FollowUpDecision decision;
 };
 
-Result<DelegationOutcome>
-ManagedConversation::confirm_follow_up(const PendingFollowUp &pending,
-                                       const SettledConversationTurn &saved, TaskId task) {
+Result<DelegationOutcome> TurnEngine::confirm_follow_up(const PendingFollowUp &pending,
+                                                        const SettledConversationTurn &saved,
+                                                        TaskId task) {
     const std::lock_guard lock(admission_);
     if (shutdown_ || !dispatch_only_ || !authorized(pending.route))
         return failure(ErrorCode::PermissionDenied, "follow-up route unavailable");
@@ -682,9 +682,10 @@ ManagedConversation::confirm_follow_up(const PendingFollowUp &pending,
     return settled.value().outcome;
 }
 
-Result<ConversationLoopResult>
-ManagedConversation::execute_turn(ModelGateway &gateway, ManagedTurnExecution turn,
-                                  std::string message, const OperationContext &context) try {
+Result<ConversationLoopResult> TurnEngine::execute_turn(ModelGateway &gateway,
+                                                        ManagedTurnExecution turn,
+                                                        std::string message,
+                                                        const OperationContext &context) try {
     if (turn.follow_up)
         turn.follow_up->pending.reset();
     if (auto valid = validate_turn(turn, context); !valid)
@@ -873,9 +874,8 @@ ManagedConversation::execute_turn(ModelGateway &gateway, ManagedTurnExecution tu
     return failure(ErrorCode::Internal, "embedded conversation failed");
 }
 
-Result<std::string> ManagedConversation::run_turn(const ConversationRoute &route,
-                                                  std::string_view message,
-                                                  const OperationContext &context, Turn &state) {
+Result<std::string> TurnEngine::run_turn(const ConversationRoute &route, std::string_view message,
+                                         const OperationContext &context, Turn &state) {
     const auto &principal = route.principal;
     ConversationLoopConfig config;
     config.model_call_deadline = 60s;
@@ -1060,9 +1060,9 @@ Result<std::string> ManagedConversation::run_turn(const ConversationRoute &route
     return result;
 }
 
-void ManagedConversation::record_turn(const ConversationRoute &route, const TaskSnapshot &task,
-                                      const OperationContext &context, ManagedTurnReceipt &receipt,
-                                      Turn &state) {
+void TurnEngine::record_turn(const ConversationRoute &route, const TaskSnapshot &task,
+                             const OperationContext &context, ManagedTurnReceipt &receipt,
+                             Turn &state) {
     auto *goals = commitment_records(route, context.session);
     if (!history_index_ && !(goals && state.commitment))
         return;
@@ -1108,9 +1108,8 @@ void ManagedConversation::record_turn(const ConversationRoute &route, const Task
     }
 }
 
-Result<TaskState> ManagedConversation::settle(const InputDisposition &input,
-                                              const OperationContext &context,
-                                              const Result<std::string> &answer) {
+Result<TaskState> TurnEngine::settle(const InputDisposition &input, const OperationContext &context,
+                                     const Result<std::string> &answer) {
     const auto snapshot = runtime_.task_snapshot(context.task);
     if (!snapshot)
         return snapshot.error();

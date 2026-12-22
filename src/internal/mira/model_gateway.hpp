@@ -5,8 +5,8 @@
 #include <mira/model_budget.hpp>
 #include <mira/model_context_admission.hpp>
 #include <mira/model_contracts.hpp>
-#include <mira/model_profile.hpp>
 #include <mira/model_provider.hpp>
+#include <mira/model_router.hpp>
 #include <mira/model_schema.hpp>
 #include <mira/model_supervisor.hpp>
 #include <mira/model_tool.hpp>

@@ -46,7 +46,7 @@
 | 10 | [工作上下文](../design/context_curator_design.md)、[使用回执](../decisions/DEC-209-authorized-memory-use-recording.md) | I-05、M-04 | 区分检索、入模、交付和披露，回执不替代检索续期 |
 | 11 | [思考输出](../decisions/DEC-052-dialect-thinking-output.md)、[厂商配置](../decisions/DEC-090-profile-extra-body.md) | T-04、T-05 | 补审：保留独立预览与预算；双字段兼容仍开放，不把思考当正文 |
 | 12 | [私有模型端点](maintenance-2026-11-private-model-endpoints.md) | T-04 | 按获准模型源共享许可；保留 Mbed TLS 可选适配，Mirage 目前用 OpenSSL |
-| 13 | [安全契约](../../include/mira/security.hpp#L74) | T-01、T-02、P-03 | 权限管理归 Mira，设备限制留平台；未接通用策略与独立确认器不作为保留目标 |
+| 13 | [安全契约](../../src/internal/mira/security.hpp#L74) | T-01、T-02、P-03 | 权限管理归 Mira，设备限制留平台；未接通用策略与独立确认器不作为保留目标 |
 | 14 | [编码与数值](../../include/mira/json.hpp) | R-03、I-05 | 统一编码、版本和摘要语义，原操作身份不得漂移 |
 | 15 | [记忆存储](../../src/storage/sqlite_memory_store.cpp) | R-02、R-03、M-06 | 保留事务、单写与背压；不把超时解释为未写，不延续生产测试开关 |
 | 16 | [M2](m2-observation-simulator-android-host.md)、Android 旧接口（`99fea7e6:include/mira/adapters/android/host_abi.h`） | P-04 | 按修订整体退役专用桥，保留通用平台边界、模拟器和跨平台验证 |
@@ -63,7 +63,7 @@
 ### 容易误读的历史条款
 
 - **默认已经不等于并列，但仍不等于唯一。** DEC-290 在 2026-12-16 已修订 DEC-287 的会话选择权。
-  [公开声明](../../include/mira/managed_conversation.hpp#L235)仍有 `start`、`open_follow_ups`、
+  公开声明（`99fea7e6:include/mira/managed_conversation.hpp:235`）仍有 `start`、`open_follow_ups`、
   `admit_turn`、`execute_turn`。目标是收回职责，不是让两个服务同时推进同一件事。
   [旧装配](../../src/host/managed_conversation.cpp#L825)和[持久路径](../../src/host/managed_conversation.cpp#L890)
   已能共用对话循环；仅共用这个类不构成完整验收。

@@ -28,16 +28,16 @@ parser、枚举或 digest。以下“保留”表示接口、字段和枚举值�
 
 | 报告点名项 | 契约与实际依据 | 处置 |
 | --- | --- | --- |
-| `parse_workflow_publish_rejected` | [workflow_events.hpp](../../include/mira/workflow_events.hpp) 的公开发布审计 reader；与对应 writer 成对 | 保留；新增正常、错误 type/schema、未知字段契约用例及安装后宿主消费，不为制造 src 引用而自动启用 |
-| `checkpoint_trigger_name` / `recovery_action_name` | [task_checkpoint.hpp](../../include/mira/task_checkpoint.hpp)、[task_recovery.hpp](../../include/mira/task_recovery.hpp) 为宿主解释触发和恢复决策 | 保留；测试六个 trigger、四个 action 的名称与 Unknown fallback；安装消费者实际读取 |
+| `parse_workflow_publish_rejected` | [workflow_events.hpp](../../src/internal/mira/workflow_events.hpp) 的公开发布审计 reader；与对应 writer 成对 | 保留；新增正常、错误 type/schema、未知字段契约用例及安装后宿主消费，不为制造 src 引用而自动启用 |
+| `checkpoint_trigger_name` / `recovery_action_name` | [task_checkpoint.hpp](../../src/internal/mira/task_checkpoint.hpp)、[task_recovery.hpp](../../src/internal/mira/task_recovery.hpp) 为宿主解释触发和恢复决策 | 保留；测试六个 trigger、四个 action 的名称与 Unknown fallback；安装消费者实际读取 |
 | `CoordinateSpace` / `CoordinateSpaceKind` | [coordinates.hpp](../../include/mira/coordinates.hpp) 明确多显示器、窗口、帧、UI node 与 ROI 的宿主词汇，不仅是当前 Adapter 的输出子集 | 保留；当前为八个具体空间加 Unknown，修正报告旧数量。逐个原始字节验证解析；未知值是 UnsupportedVersion，不压缩枚举或伪填平台数据 |
-| `DecisionSource::StrictToolCall` | [model_schema.hpp](../../include/mira/model_schema.hpp) 的公开结构化决策来源标签 | 保留编号 1；没有当前解析生产点不等于可删除，不强行把 ToolProposals 标成该来源 |
+| `DecisionSource::StrictToolCall` | [model_schema.hpp](../../src/internal/mira/model_schema.hpp) 的公开结构化决策来源标签 | 保留编号 1；没有当前解析生产点不等于可删除，不强行把 ToolProposals 标成该来源 |
 | `ErrorCode::ConfirmationRequired` | [安全 API](../api/security.md) 已定义须人工确认的结果语义，PolicyEngine 自身可通过 decision variant 表达 | 保留编号 16；不要求所有公共错误枚举都在 Core 发射 |
 | `OperationState::CompletionReceived` | [core_contracts.hpp](../../include/mira/core_contracts.hpp) 的公开操作状态词汇；当前 Runtime 可直接结算 Settled | 保留编号 4；不为了消费枚举而引入无业务意义的中间状态或迟到 completion 复活路径 |
 | `ClockSyncQuality::Synced` | [observation.hpp](../../include/mira/observation.hpp) 的时钟质量声明，由能证明同一 clock domain 的 Adapter 提供 | 保留编号 0；不把未知/估算时钟伪标成 Synced |
-| `wire_request_digest` / `prompt_digest` / `tool_snapshot_digest` / `decision_digest` / `data_policy_digest` | [model_digest.hpp](../../include/mira/model_digest.hpp) 定义不同摘要域、secret/volatile 排除与 provenance；[canonical 测试](../../tests/m3/m3_canonical_test.cpp) 和 [dialect 测试](../../tests/m3/m3_dialect_test.cpp) 消费相关契约 | 保留；它们与 `model_request_canonical_digest` 的输入与排除规则不同，不是同一函数的死别名 |
-| `scheduling_metrics` / `SchedulingMetricsSnapshot` | [runtime.hpp](../../include/mira/runtime.hpp) 的十三项累计计数快照，MNT-202611-08 负责宿主诊断样板 | 保留；本轮不代替 08 的过载/关闭/异常出口验收 |
-| `schedule_global_retention_sweep` | [context_memory_supervisor.hpp](../../include/mira/context_memory_supervisor.hpp) 的受 Executor 管理入口；M31-09 承接清扫宿主与生命周期 | 保留；专项测试和宿主装配由 M31/12 核对，不宣称本轮已补齐 |
+| `wire_request_digest` / `prompt_digest` / `tool_snapshot_digest` / `decision_digest` / `data_policy_digest` | [model_digest.hpp](../../src/internal/mira/model_digest.hpp) 定义不同摘要域、secret/volatile 排除与 provenance；[canonical 测试](../../tests/m3/m3_canonical_test.cpp) 和 [dialect 测试](../../tests/m3/m3_dialect_test.cpp) 消费相关契约 | 保留；它们与 `model_request_canonical_digest` 的输入与排除规则不同，不是同一函数的死别名 |
+| `scheduling_metrics` / `SchedulingMetricsSnapshot` | [runtime.hpp](../../src/internal/mira/runtime.hpp) 的十三项累计计数快照，MNT-202611-08 负责宿主诊断样板 | 保留；本轮不代替 08 的过载/关闭/异常出口验收 |
+| `schedule_global_retention_sweep` | [context_memory_supervisor.hpp](../../src/internal/mira/context_memory_supervisor.hpp) 的受 Executor 管理入口；M31-09 承接清扫宿主与生命周期 | 保留；专项测试和宿主装配由 M31/12 核对，不宣称本轮已补齐 |
 | `masked_regions` / `FrameMaskReason` | Observation 覆盖质量与隐私遮蔽的可选平台供给，不是每个平台必有非空输出 | 保留；由 12 记录实际 Adapter 能力与后续立项条件，不构造伪遮蔽区域 |
 | `IArtifactSource` / `capture_raw_response` | [模型 API](../api/model-agent-loop.md) 的显式捕获开关与源，涉及脱敏、访问和保留 | 保留 opt-in；由 12 收口，不在复用治理中默认开启原始响应捕获 |
 

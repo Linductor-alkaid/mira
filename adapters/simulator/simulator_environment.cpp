@@ -1,5 +1,6 @@
 #include <mira/adapters/simulator/simulator_environment.hpp>
 
+#include <mira/artifact_store.hpp>
 #include <mira/observation_pipeline.hpp>
 
 #include <algorithm>

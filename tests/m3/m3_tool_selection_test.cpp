@@ -3,6 +3,7 @@
 
 #include <mira/adapters/simulator/simulator_environment.hpp>
 #include <mira/model_dialect.hpp>
+#include <mira/model_router.hpp>
 #include <mira/model_upload.hpp>
 
 #include <algorithm>

@@ -1,10 +1,12 @@
 # 安装契约与其余资产：宿主能接入什么，不能另装什么
 
-> 状态：Accepted · 版本：1.0 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Accepted · 版本：1.1 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
 > 工作项：[M43-07](../plans/m43-convergence-plan.md) · 决策：[DEC-307](../decisions/DEC-307-asset-convergence.md)
 >
 > 依据：[P-03、P-04、R](product-requirements.md)、[入口裁撤](conversation-cutover.md)、[生命周期 §5](runtime-lifecycle.md)、[流程收敛](workflow-convergence.md)
+
+**M44-05 更新**：以下审计保留原快照。现行[宿主声明](../api/host-api-surface.md)已收窄；[服务入口](../api/managed-conversation.md)尚不启动。
 
 **只删除七个旧对话操作，宿主还能自己组装 Agent 吗？能。** 当前安装包把循环和内部装配一并交付，Mirage 又直接用源码构建。
 维护者确认两边都只支持完整服务和必要的接入契约。判断平台代码是否保留，要看它提供了什么观察、控制或回执，而不是看它是否随包安装。
@@ -17,8 +19,8 @@ Mira `99fea7e6`；下文 Mirage 路径相对 `b160389f`，Miracle 路径相对 `
 ### A. 安装与源码是两条暴露路径
 
 - 安装清单（`99fea7e6:CMakeLists.txt:821`）导出 Core、状态库、Workflow、完整装配、模拟器、Android、网络七个主目标及 SQLite，按构建条件追加 PNG、OpenSSL、Mbed TLS。第 857 行（`99fea7e6:CMakeLists.txt:857`）无条件安装 `include/`；[包配置](../../cmake/MiraConfig.cmake.in#L3)查找 Kairo、Threads 和条件 PNG。**头存在不保证对应库存在。**
-- 服务目标（`99fea7e6:CMakeLists.txt:329`）公开链接 Workflow 和状态库，两者再链接 Core（252（`99fea7e6:CMakeLists.txt:252`）、302（`99fea7e6:CMakeLists.txt:302`））。[服务头](../../include/mira/managed_conversation.hpp#L4)直接包含 [ConversationLoop](../../include/mira/conversation_loop.hpp#L3)，后者包含可[构造并运行的 AgentLoop](../../include/mira/agent_loop.hpp#L144)。仅沿字面 `#include` 递归计入自身已有 **43 个 Mira 头**；这是依赖范围，不是 43 个入口。
-- 安装消费者（`99fea7e6:tests/consumer/CMakeLists.txt:8`）主程序没有直接列 Workflow 或状态库，却能写出[自开存储并传入服务](../../tests/consumer/main.cpp#L120)、[直接创建流程和请求恢复](../../tests/consumer/main.cpp#L892)的调用。另有三种装配（`99fea7e6:tests/consumer/CMakeLists.txt:25`）要求独立消费内部库；安装验证脚本（`99fea7e6:tests/cmake/RunInstalledConsumer.cmake:59`）还会运行它们。这是旧契约的验证目标，不是生产调用证明。
+- 服务目标（`99fea7e6:CMakeLists.txt:329`）公开链接 Workflow 和状态库，两者再链接 Core（252（`99fea7e6:CMakeLists.txt:252`）、302（`99fea7e6:CMakeLists.txt:302`））。服务头（`99fea7e6:include/mira/managed_conversation.hpp:4`）直接包含 [ConversationLoop](../../src/internal/mira/conversation_loop.hpp#L3)，后者包含可[构造并运行的 AgentLoop](../../src/internal/mira/agent_loop.hpp#L144)。仅沿字面 `#include` 递归计入自身已有 **43 个 Mira 头**；这是依赖范围，不是 43 个入口。
+- 安装消费者（`99fea7e6:tests/consumer/CMakeLists.txt:8`）主程序没有直接列 Workflow 或状态库，却能写出自开存储并传入服务（`99fea7e6:tests/consumer/main.cpp:120`）、直接创建流程和请求恢复（`99fea7e6:tests/consumer/main.cpp:892`）的调用。另有三种装配（`99fea7e6:tests/consumer/CMakeLists.txt:25`）要求独立消费内部库；安装验证脚本（`99fea7e6:tests/cmake/RunInstalledConsumer.cmake:59`）还会运行它们。这是旧契约的验证目标，不是生产调用证明。
 - Mirage `CMakeLists.txt:66–70` 关闭测试、以 `add_subdirectory` 引入 Mira `4044302c`，本次核对的四棵源码树和根构建文件与 `99fea7e6` 一致。`integration/mira/CMakeLists.txt:63–97` 分别链接四个库；`runtime/mira_host/src/mira_host.cpp:565` 直接创建 WorkflowRuntime。构建路径（`99fea7e6:CMakeLists.txt:340`）公开整个 `include`。Mirage 还在 `runtime/update/CMakeLists.txt:48–53` 用 Core 与网络目标；收窄编排权限不意味着更新功能不再需要 JSON 或传输。
 
 ### B. 示例、安装测试和产品能力不是一回事
@@ -91,6 +93,6 @@ Mira `99fea7e6`；下文 Mirage 路径相对 `b160389f`，Miracle 路径相对 `
 | 验证与最小阅读集 | 通过条件 |
 | --- | --- |
 | 安装脚本（`99fea7e6:tests/cmake/RunInstalledConsumer.cmake:45`）、消费工程（`99fea7e6:tests/consumer/CMakeLists.txt:4`）、§1A | 干净前缀 `find_package` 与干净源码子项目都只用公开依赖，能开完整服务、收件、观察、取消、关闭并重开。逐配置核对可选能力、头自包含、链接依赖和运行库；关闭示例与测试仍可用 |
-| 正向先通过，再逐个编译反例，参照[旧消费者](../../tests/consumer/main.cpp#L150)和旧流程示例（`99fea7e6:examples/workflow_runtime_host_consumer.cpp:79`） | 两种接入都不能仅凭公开头直接构造循环、恢复器、流程运行器、可写状态库、基线运行时或调用七项旧操作；检查失败确因声明不可见而非缺依赖。另查 Mirage 没有私加内部头路径或直接链接装配实现 |
+| 正向先通过，再逐个编译反例，参照旧消费者（`99fea7e6:tests/consumer/main.cpp:150`）和旧流程示例（`99fea7e6:examples/workflow_runtime_host_consumer.cpp:79`） | 两种接入都不能仅凭公开头直接构造循环、恢复器、流程运行器、可写状态库、基线运行时或调用七项旧操作；检查失败确因声明不可见而非缺依赖。另查 Mirage 没有私加内部头路径或直接链接装配实现 |
 | [模拟器](../../tests/m2/m2_simulator_scenario_test.cpp)、[场景](../../tests/m27/m27_world_state_test.cpp)、旧规则（§1D 基准版本）、§1C–D | 无旧引擎仍能处理无图识别项、拒绝混源与过时代次；中断、接管、恢复重看、动作结果不明均可区分。离线摘要不联网、不赋权。旧专属测试只用于辨别差异，不作为新版通过条件 |
 | [Android 链接](../../tests/cmake/RunAndroidConsumerLink.cmake#L42)、[CI](../../.github/workflows/ci.yml#L64)、§1C | 两个 Android 目标架构 均用新版消费者完成交叉构建和链接，无旧桥符号；另跑可用平台行为用例。交叉链接不是实机验证。Mirage 集成者再验证真实换源、占用释放、坐标和回执，在固定硬件上另测时延；未来 Miracle 重建时由平台维护者另验设备权限、图像、无障碍与输入 |

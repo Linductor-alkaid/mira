@@ -1,21 +1,23 @@
 # Mira API 手册
 
 > 状态：Active
-> 版本：M44 开发中（非发布版；原手册对应 `Mira 0.1` 安装包）
+> 版本：M44-05 · 1.0.0 开发契约（非发布版）
 > 更新日期：2026-12-21
 > 适用范围：`include/mira/` 全部公共头文件与随包安装的 CMake 目标
 
-本手册按模块描述 Mira 的公共 API。实现细节、设计动机和状态机推导见
-[设计文档](../design/mira_runtime_design.md)；能力声明与证据见
-[发布说明](../releases/stateful-agent-beta.md)。
+当前宿主只接[唯一服务](managed-conversation.md)，具体头文件和适配器见[宿主接口清单](host-api-surface.md)。
+**B01 不启动新版服务**：`open` 返回 `UnsupportedCapability`，不执行收件或交付。旧版 0.1 装配不兼容，不回退。
 
 **破坏性变更**：[M44-01](../plans/m44-public-contract-and-retirement.md) 移除 `mira/temporal_policy.hpp` 和独立规则引擎。
 [旧 API](temporal-policy.md) 只供查阅。M44-02 移除 `mira/runtime_baseline.hpp`、`RuntimeBaseline` 及最小示例。
 M44-03 移除其余 16 个独立示例，终端只接受数据目录和可选的 `--message-ids`。
 M44-04 移除旧 Android 适配器及 Host ABI，保留 Android 交叉构建。
-不提供兼容入口。其余模块尚在收敛，本页不是新版宿主声明清单。
+M44-05 将安装头从 127 个收窄为 20 个。源码与安装消费均不应添加内部头路径。
 
-## 模块地图
+## 模块地图（内部实现与历史资料）
+
+以下模块页保留原版本的实现说明和验证背景。旧版宿主装配、头文件名与示例不再构成外部接口；
+不可据此直接创建运行时、持久化库或调度器。
 
 受管记忆代理、完整请求预算准入、纠正/删除失效和关闭见
 [记忆代理与最终准入](memory-agent.md)（M36/M30，DEC-101/107/109）。
@@ -55,11 +57,7 @@ M44-04 移除旧 Android 适配器及 Host ABI，保留 Android 交叉构建。
 | [Context 与 Memory](context-memory.md) | `context_contracts.hpp`、`context_manager.hpp`、`context_retrieval.hpp`、`embedding_math.hpp`、`content_markers.hpp`、`verified_fact.hpp`、`memory_contracts.hpp`、`sqlite_memory_store.hpp`、`memory_consolidation.hpp`、`memory_embedding.hpp`、`provider_continuation.hpp`、`context_memory_supervisor.hpp`、`stateful_replay.hpp`、`context_curator.hpp` | 上下文预算与装配、Layer 1 检索召回（M17）、共享向量数值边界、长期记忆、consolidation、Provider continuation、supervisor、Working Context Curator（M21）与分析回放 |
 | [安全与权限](security.md) | `security.hpp` | Principal、能力授权、风险分级、PolicyEngine、Human Confirmation、脱敏 |
 | [交互协调层](interaction-coordinator.md) | `interaction_coordinator.hpp` | 主体级统一输入入口：输入信封与阶段、幂等台账、确定性路由裁决、Loop 输入汇、上下文归属、`mira.interaction.*.v1` 事件族（M28 / M29 / M30，DEC-068/102/106/107；含澄清回收、只读回补、恢复许可、P3 候选与记忆生命周期） |
-| [受管文本收发](managed-conversation.md) | `managed_conversation.hpp` | 已认证收件、模型执行、任务结算、主动外发和生命周期（M37，DEC-282、DEC-284） |
 | [World State 投影](world-state.md) | `world_state.hpp` | 会话世界状态确定性投影：前台/页面 `Believed`/`Stale`/`Unknown` 三态假设、有界存活实体表与变化环、六类输入 + 八个纯函数算子 + `rebuild_world_state` 重放重建、`mira.worldstate.v1` wire 与 `mira.world_state` 八码错误域（M27，DEC-041/DEC-046） |
-
-普通常驻宿主从 [受管文本收发](managed-conversation.md) 接入。需要自定义调度、存储或平台集成时，
-参阅对应模块手册。各入口的实际消费者和收敛判断见 [宿主接口审计](host-api-surface.md)。
 
 ## 通用约定
 
@@ -69,7 +67,7 @@ M44-04 移除旧 Android 适配器及 Host ABI，保留 Android 交叉构建。
 
 ### 错误模型
 
-所有可失败操作返回 `Result<T>`（`core_contracts.hpp`）：
+通用错误结果使用 `Result<T>`（`core_contracts.hpp`）：
 
 - `Result<T>` 持有值或 `Error`，二选一；`has_value()` / `operator bool` 判别，
   `value()` / `error()` 取用。
@@ -110,20 +108,18 @@ M44-04 移除旧 Android 适配器及 Host ABI，保留 Android 交叉构建。
 ### CMake 消费
 
 ```cmake
-find_package(Mira 0.1 CONFIG REQUIRED)
-target_link_libraries(my_app PRIVATE Mira::core Mira::state_store)
+find_package(Mira 1.0.0 EXACT CONFIG REQUIRED)
+target_link_libraries(my_app PRIVATE Mira::memory_host)
 ```
 
-常用导出目标包括 `Mira::memory_host`、`Mira::core`、`Mira::workflow`、`Mira::state_store`、
-`Mira::simulator_adapter` 和 `Mira::net_transport`。图片与 TLS 适配器按
-构建选项导出。`MiraConfig` 自动解析 `kairo 0.6` 与 `Threads` 依赖。
-当前为 0.x（`SameMajorVersion`），无 API 稳定性承诺；消费方应钉住安装版本。
+`MiraConfig` 自动解析 `kairo 0.6` 与 `Threads` 依赖。分库链接依赖不是独立 SDK；
+以空前缀精确匹配开发包版本，不承诺 ABI 兼容。
 
 ## 使用示例
 
 当前开发树中的消费与验证路径：
 
 - [模拟器契约](../../tests/contract/environment_contract_test.cpp)和[运行时顺序测试](../../tests/stress/runtime_ordering_stress_test.cpp)验证内部行为，不是宿主入口。
-- [受管终端](../../examples/memory_chat.cpp)：[文本收发与主动履约](managed-conversation.md)。
+- [受管终端](../../examples/memory_chat.cpp)：[唯一入口接线与拒绝启动](managed-conversation.md)。
 - [离线摘要](../../examples/mcp_digest.cpp)：仅核对本地清单，不授予工具执行权。
 - [`tests/consumer/`](../../tests/consumer/)：安装包最小外部消费者。

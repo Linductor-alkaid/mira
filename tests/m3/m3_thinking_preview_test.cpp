@@ -2,6 +2,7 @@
 #include "support/test.hpp"
 
 #include <kairo/executor.hpp>
+#include <mira/model_router.hpp>
 #include <mira/model_sse.hpp>
 #include <stdexcept>
 #include <string>

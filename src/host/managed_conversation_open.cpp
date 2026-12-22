@@ -3,12 +3,12 @@
 
 #include <mira/artifact_store.hpp>
 #include <mira/interaction_coordinator.hpp>
-#include <mira/managed_conversation.hpp>
 #include <mira/model_gateway.hpp>
 #include <mira/model_provider.hpp>
 #include <mira/sqlite_conversation_index.hpp>
 #include <mira/state_store.hpp>
 #include <mira/tool_catalog.hpp>
+#include <mira/turn_engine.hpp>
 
 #include <kairo/executor.hpp>
 
@@ -56,9 +56,8 @@ std::unique_ptr<ModelGateway> host_detail::make_gateway(kairo::Executor &executo
 }
 
 Result<std::shared_ptr<BuiltinToolRegistry>>
-ManagedConversation::project_tools(ManagedToolBinding::Catalog local,
-                                   ManagedToolBinding::Catalog shared,
-                                   const EnvironmentCapabilities &environment, ToolGrant grant) {
+TurnEngine::project_tools(ManagedToolBinding::Catalog local, ManagedToolBinding::Catalog shared,
+                          const EnvironmentCapabilities &environment, ToolGrant grant) {
     if (shared && local) {
         auto combined = shared->combine(*local);
         if (!combined)
@@ -73,8 +72,7 @@ ManagedConversation::project_tools(ManagedToolBinding::Catalog local,
 }
 
 Result<std::shared_ptr<BuiltinToolRegistry>>
-ManagedConversation::turn_tools(const ConversationRoute &route,
-                                const OperationContext &context) const {
+TurnEngine::turn_tools(const ConversationRoute &route, const OperationContext &context) const {
     if (!owned_ || !owned_->tools)
         return std::make_shared<BuiltinToolRegistry>();
     const auto &source = owned_->tools->catalog;
@@ -313,7 +311,7 @@ Result<void> DurableServices::bind_persona(TenantId tenant, AgentPersonaConfigur
 }
 } // namespace host_detail
 
-Result<void> ManagedConversation::close_owned_services() {
+Result<void> TurnEngine::close_owned_services() {
     if (!owned_)
         return {};
     const auto result = owned_->close();
@@ -325,23 +323,22 @@ Result<void> ManagedConversation::close_owned_services() {
     return result;
 }
 
-Result<std::unique_ptr<ManagedConversation>>
-ManagedConversation::open(ManagedConversationConfig config, ConversationChannel channel) {
+Result<std::unique_ptr<TurnEngine>> TurnEngine::open(TurnEngineConfig config,
+                                                     ConversationChannel channel) {
     return open_owned(std::move(config), std::move(channel), false);
 }
 
-Result<std::unique_ptr<ManagedConversation>>
-ManagedConversation::open_follow_ups(ManagedConversationConfig config,
-                                     ConversationChannel channel) {
+Result<std::unique_ptr<TurnEngine>> TurnEngine::open_follow_ups(TurnEngineConfig config,
+                                                                ConversationChannel channel) {
     if (config.tools || config.persona)
         return binding_error(ErrorCode::InvalidArgument,
                              "dispatch cannot bind intake tools or persona");
     return open_owned(std::move(config), std::move(channel), true);
 }
 
-Result<std::unique_ptr<ManagedConversation>>
-ManagedConversation::open_owned(ManagedConversationConfig config, ConversationChannel channel,
-                                bool dispatch_only) try {
+Result<std::unique_ptr<TurnEngine>> TurnEngine::open_owned(TurnEngineConfig config,
+                                                           ConversationChannel channel,
+                                                           bool dispatch_only) try {
     if (config.agent_id.is_nil() || config.routes.empty() || config.data_directory.empty() ||
         !dialog_social::valid_reporter(config.reporter) || !config.environment ||
         !config.create_model || !channel.authorize || !channel.send)
@@ -432,9 +429,9 @@ ManagedConversation::open_owned(ManagedConversationConfig config, ConversationCh
                    authorize(candidate);
         };
     auto &gateway = dispatch_only ? *state->bindings.front().due_gateway : *state->gateway;
-    ManagedConversationServices services{executor,        state->runtime, coordinator,
-                                         gateway,         state->events,  runtime_id,
-                                         config.agent_id, profile,        state->index};
+    TurnEngineServices services{executor,        state->runtime, coordinator,
+                                gateway,         state->events,  runtime_id,
+                                config.agent_id, profile,        state->index};
     if (!dispatch_only)
         services.social.emplace(*state->social, *state->memory, std::move(config.reporter),
                                 config.time_offset);

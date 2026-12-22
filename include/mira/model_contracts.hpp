@@ -1,10 +1,10 @@
 #pragma once
 
-#include <mira/artifact_store.hpp>
 #include <mira/core_contracts.hpp>
 #include <mira/environment.hpp>
 #include <mira/json.hpp>
 #include <mira/observation.hpp>
+#include <mira/sensitivity.hpp>
 
 #include <chrono>
 #include <cstddef>

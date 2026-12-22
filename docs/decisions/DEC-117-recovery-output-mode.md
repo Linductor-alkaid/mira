@@ -29,4 +29,4 @@ repair budget 处理，没有未经验证的桌面动作。
 ## 关联
 
 [M14](../plans/m14-recovery-orchestration.md)、
-[恢复 API](../../include/mira/workflow_recovery.hpp)。
+[恢复 API](../../src/internal/mira/workflow_recovery.hpp)。

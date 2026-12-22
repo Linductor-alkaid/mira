@@ -19,24 +19,24 @@ Mira 侧**已有**注意力管理的全部原语，只有**协议层缺失**：
 | 已有 | 位置 |
 | --- | --- |
 | Task 状态机含 `Pausing`/`Paused`/`TakeoverSettling`/`SuspendedForTakeover` | [`include/mira/core_contracts.hpp:300-337`](../../include/mira/core_contracts.hpp#L300) |
-| `pause_task` / `resume_task`（协作式挂起与恢复） | [`include/mira/runtime.hpp:100-101`](../../include/mira/runtime.hpp#L100) |
-| `request_human_takeover` / `release_human_takeover`（挂起 + 环境纪元推进） | [`include/mira/runtime.hpp:115-116`](../../include/mira/runtime.hpp#L115) |
+| `pause_task` / `resume_task`（协作式挂起与恢复） | [`include/mira/runtime.hpp:100-101`](../../src/internal/mira/runtime.hpp#L100) |
+| `request_human_takeover` / `release_human_takeover`（挂起 + 环境纪元推进） | [`include/mira/runtime.hpp:115-116`](../../src/internal/mira/runtime.hpp#L115) |
 | `ActionLease`（Session 级唯一 active lease，绑定 task + epoch） | [核心契约设计 §9](../design/core_contracts_and_state_machine.md) |
 | epoch 递增使在途操作结算为 stale | [`src/runtime/runtime.cpp:710-721`](../../src/runtime/runtime.cpp#L710) |
-| `TaskCheckpoint` / `CheckpointBuilder` / `ICheckpointStore` | [`include/mira/task_checkpoint.hpp:81,149,172`](../../include/mira/task_checkpoint.hpp#L81) |
-| `RecoveryAction`/`RecoveryOutcome`/`RecoveryPolicy`（按任务规划恢复） | [`include/mira/task_recovery.hpp:16,25,39`](../../include/mira/task_recovery.hpp#L16) |
+| `TaskCheckpoint` / `CheckpointBuilder` / `ICheckpointStore` | [`include/mira/task_checkpoint.hpp:81,149,172`](../../src/internal/mira/task_checkpoint.hpp#L81) |
+| `RecoveryAction`/`RecoveryOutcome`/`RecoveryPolicy`（按任务规划恢复） | [`include/mira/task_recovery.hpp:16,25,39`](../../src/internal/mira/task_recovery.hpp#L16) |
 
 **完全缺失**：
 
 | # | 缺口 | 证据 |
 | --- | --- | --- |
-| A1 | **没有任何优先级概念**。`core_contracts.hpp` 中 `Priority` 零命中；`TaskSpec` 只有 `goal` | [`include/mira/runtime.hpp:24-26`](../../include/mira/runtime.hpp#L24) |
+| A1 | **没有任何优先级概念**。`core_contracts.hpp` 中 `Priority` 零命中；`TaskSpec` 只有 `goal` | [`include/mira/runtime.hpp:24-26`](../../src/internal/mira/runtime.hpp#L24) |
 | A2 | **没有可中断性（interruptibility）的确定性判定**。现有 `pause_task` 会等待在途操作结算，但**没有**公开谓词让调用方预判「此刻能否抢占」 | 核心契约设计 §6.3 |
 | A3 | **没有焦点（focus）概念**，也没有焦点变更事件 | 全仓无 `Focus` 类型 |
 | A4 | **没有安全切换协议**。五阶段（Prepare→Suspend→Release→Commit→Resume）、每阶段超时、回滚目标、崩溃后如何识别中断的切换，均未定义 | — |
 | A5 | **租约与焦点的耦合关系未冻结**。现有 lease 是 **Session 级唯一**，焦点是**跨 Session 概念**（一个主体可有多会话多任务） | 核心契约设计 §9 |
-| A6 | **`TaskCheckpoint` 缺 `held_resources` 与「执行中步骤」语义**；挂起时强制保存检查点的入口不存在 | [`include/mira/task_checkpoint.hpp:81-110`](../../include/mira/task_checkpoint.hpp#L81) |
-| A7 | **`resume_task` 只回到 `Observing`**，不支持从暂停点的执行级续跑；恢复会重置观察上下文 | [`include/mira/runtime.hpp:101`](../../include/mira/runtime.hpp#L101) |
+| A6 | **`TaskCheckpoint` 缺 `held_resources` 与「执行中步骤」语义**；挂起时强制保存检查点的入口不存在 | [`include/mira/task_checkpoint.hpp:81-110`](../../src/internal/mira/task_checkpoint.hpp#L81) |
+| A7 | **`resume_task` 只回到 `Observing`**，不支持从暂停点的执行级续跑；恢复会重置观察上下文 | [`include/mira/runtime.hpp:101`](../../src/internal/mira/runtime.hpp#L101) |
 
 ### 职责边界（DEC-196 修订）
 

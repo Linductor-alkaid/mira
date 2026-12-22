@@ -30,7 +30,7 @@ Mira 已有子代理的上下文隔离基础，尚缺模型可调用、由明确
 
 ### 2.1 已有基础
 
-- [M24 公共接口](../../include/mira/context_working_context_fork.hpp)提供
+- [M24 公共接口](../../src/internal/mira/context_working_context_fork.hpp)提供
   `fork_working_context`、`working_context_delta_from_fork` 和
   `merge_working_context_delta`。这些都是确定性投影函数，不创建会话、不执行模型、
   不启动后台工作，也不直接写 store。fork 继承的是 Working Context 快照，不是
@@ -39,7 +39,7 @@ Mira 已有子代理的上下文隔离基础，尚缺模型可调用、由明确
   创建 child Session/Task，构造自己的 gateway、admission 和 AgentLoop，消费子链、
   产生 delta 并合并。这证明基础可以接线；它不是模型可调用的委派 API，也没有提供
   通用的后台子任务管理器。
-- [MiraRuntime](../../include/mira/runtime.hpp)已有 Session、Task、取消、接管和关闭；
+- [MiraRuntime](../../src/internal/mira/runtime.hpp)已有 Session、Task、取消、接管和关闭；
   [DEC-097](../decisions/DEC-097-per-request-tool-selection.md)已有每请求工具选择。
   PR #120 提供宿主 system 模板配置，能用于描述子角色，但角色提示不能代替执行设施。
 
@@ -50,7 +50,7 @@ Mira 已有子代理的上下文隔离基础，尚缺模型可调用、由明确
 
 尤其是 [ConversationLoop](../../src/model/conversation_loop.cpp)：`run()` 的工具历史
 是局部变量；无工具文本结算为 `Answered` 并退出。Continuous 取消累计次数上限，
-仍以文本回答终止。[用户消息入队](../../include/mira/conversation_loop.hpp)仅在活跃
+仍以文本回答终止。[用户消息入队](../../src/internal/mira/conversation_loop.hpp)仅在活跃
 run 的轮边界抽取，不能自动恢复已退出 run 的私有历史，也不会唤醒结束后的父会话。
 
 由此推断：把 `spawn_agent` 注册成工具再调用一次 `enqueue_user_message()`，不足以
@@ -171,8 +171,8 @@ shutdown、等待 tracked work 并关闭自己持有的 child runtimes，清理�
    应区分父模型一轮结束、等待子结果和任务真正完成；父任务被取消后，迟到结果只能
    记录或供显式新任务读取，不应重新启动旧任务。结果通知本身也不应自动合并 M24
    delta；合并继续走已有校验/提交管线。
-2. **并发所有权和共享状态**：[ModelGateway](../../include/mira/model_gateway.hpp)
-   含 circuit、provider 诊断和事件 session 绑定；[BudgetLedger](../../include/mira/model_budget.hpp)
+2. **并发所有权和共享状态**：[ModelGateway](../../src/internal/mira/model_gateway.hpp)
+   含 circuit、provider 诊断和事件 session 绑定；[BudgetLedger](../../src/internal/mira/model_budget.hpp)
    按 TaskId 记账，未见这里给出并发共用及根子聚合预算契约。不能把一个 gateway 无
    约束地交给多个 child 并行 infer。首期可由宿主为每个 child 构造隔离依赖，或经
    明确串行 owner 访问；总预算仍须单独设计，不能因隔离而绕过父限额。

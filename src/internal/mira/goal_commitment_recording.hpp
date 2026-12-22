@@ -87,7 +87,7 @@ read_delegation_outcome(SqliteGoalStore &, Id128 agent, GoalOwner, OperationId);
 // Embedded product journals attest delivery instead of persisting loop payloads.
 // Only the managed owner can submit the model's original selection.
 class DeliveredFollowUp final {
-    friend class ManagedConversation;
+    friend class TurnEngine;
     static Result<DelegationReceipt> settle(SqliteGoalStore &, const GoalCommitmentBinding &,
                                             const GoalCommitmentSource &, const FollowUpDecision &,
                                             const OperationContext &,

@@ -19,7 +19,7 @@
     },
     {
       "id": "memory_host",
-      "roots": ["src/host", "include/mira/managed_conversation.hpp"],
+      "roots": ["src/host", "include/mira/managed_conversation.hpp", "src/internal/mira/turn_engine.hpp"],
       "requires": ["core", "workflow", "state_store", "kairo"]
     },
     {
@@ -39,7 +39,7 @@
     },
     {
       "id": "net_transport",
-      "roots": ["adapters/net", "include/mira/adapters/net"],
+      "roots": ["adapters/net", "include/mira/adapters/net", "src/internal/mira/adapters/net"],
       "requires": ["core", "kairo", "mbedtls", "openssl", "platform_posix", "platform_windows"]
     },
     {

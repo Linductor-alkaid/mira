@@ -329,10 +329,10 @@ template <typename T> int expect_ok(const Result<T> &result, const char *what) {
 }
 
 // Header face scan (WS-G1 reverse assertions / WS-G5 read-only face): the
-// public header must not carry the given tokens at all.
+// internal header must not carry the given tokens at all.
 inline int assert_header_absent(const std::initializer_list<std::string_view> &tokens,
                                 const char *what) {
-    std::ifstream in(std::string(M27_SOURCE_DIR) + "/include/mira/world_state.hpp");
+    std::ifstream in(std::string(M27_SOURCE_DIR) + "/src/internal/mira/world_state.hpp");
     if (!in) {
         std::cerr << "m27: " << what << ": cannot open world_state.hpp\n";
         return 1;

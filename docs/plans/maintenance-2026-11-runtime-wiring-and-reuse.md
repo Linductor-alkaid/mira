@@ -76,10 +76,10 @@ WorldState、Temporal Policy、Security、流式与 continuation 的全面集成
 | 报告条目 | 本轮证据与校正 | 处置 |
 | --- | --- | --- |
 | ActionJournal 未进入主循环 | [AgentLoop](../../src/model/agent_loop.cpp) 发 `ActionDispatched` 后直接执行；[ActionJournal](../../src/storage/action_journal.cpp) 在 src/examples/adapters 无构造点；DEC-003 要求动作前 durable start | P0，01–03；不是可以任选退役的接口 |
-| TaskFactVerified 断供 | src 仅有 [checkpoint 消费](../../src/storage/checkpoint_store.cpp) 与 [consolidation 消费](../../src/context/memory_consolidation.cpp)，示例手造事件；[ILoopVerifier](../../include/mira/agent_loop.hpp) 只返回 Verdict，没有事实 key/value/provenance | P1，04；不能把 `VerificationResult` 改名作为修复 |
+| TaskFactVerified 断供 | src 仅有 [checkpoint 消费](../../src/storage/checkpoint_store.cpp) 与 [consolidation 消费](../../src/context/memory_consolidation.cpp)，示例手造事件；[ILoopVerifier](../../src/internal/mira/agent_loop.hpp) 只返回 Verdict，没有事实 key/value/provenance | P1，04；不能把 `VerificationResult` 改名作为修复 |
 | 所有 verified_facts 恒空、记忆通道全死 | 上述结论仅能限定在未注入事实事件的路径；Working Context 晋升等入口独立存在 | 不推广为全系统结论；04 与 M30-03 对接 |
 | attempts 无效 | [gateway](../../src/model/model_gateway.cpp) 连续写 `++total_attempts` 与 `attempt`，累计值被覆盖 | P1，05；先明确跨候选计数契约 |
-| 空 PriceTable 等于零成本 | [model_budget.hpp](../../include/mira/model_budget.hpp) 明确缺项为 unknown、不是 zero；gateway 有拒绝未知价格策略 | P1，07；配置与说明缺口，不预设记账实现错误 |
+| 空 PriceTable 等于零成本 | [model_budget.hpp](../../src/internal/mira/model_budget.hpp) 明确缺项为 unknown、不是 zero；gateway 有拒绝未知价格策略 | P1，07；配置与说明缺口，不预设记账实现错误 |
 | 余弦零向量语义分叉 | [context 检索](../../src/context/context_retrieval.cpp) 返回 0，[memory store](../../src/storage/sqlite_memory_store.cpp) 返回 -1 | P2，09；确认过滤/排序影响后再统一，不直接替换常量 |
 | SQLite open 重复 | 两个 store 均有打开、schema 检查与初始化编排；具体可抽取范围及行为等价性还需实现前逐项核对 | P2，10；保留 store 特有 schema 和错误域 |
 | 无仓库消费者的公开能力可删 | `scheduling_metrics`、解析器、digest、枚举等属于潜在下游契约 | 08、11；先审计公开性与兼容性 |

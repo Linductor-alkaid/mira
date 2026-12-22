@@ -74,7 +74,7 @@
 - [DEC-068](../decisions/DEC-068-interaction-coordinator-and-principal-input-entry.md)——
   输出阶段与归属语义；协调层是 owner。
 - [安全与权限契约](../design/mira_runtime_design.md) 与
-  [`include/mira/security.hpp`](../../include/mira/security.hpp)——
+  [`include/mira/security.hpp`](../../src/internal/mira/security.hpp)——
   `PolicyEngine`、`ConfirmationAuthority`、`PrincipalContext`。
 - [DeepSeek Super-agent 参考研究](../design/superagent_reference_study.md)
   （`M33-03`/`M33-04`/`M33-08` 的机制输入：主动工作的"仅记录不执行"观察模式、

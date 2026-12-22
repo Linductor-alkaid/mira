@@ -26,7 +26,7 @@ Mira `99fea7e6`，宿主 Mirage `b160389f`（宿主路径均相对该仓）。�
 
 ### B. 有向图和现场观察各有一部分
 
-- [AppModel](../../include/mira/workflow_navigation.hpp#L100)描述状态、带方向的转移、条件、动作、成本及置信记录。[规划](../../src/workflow/workflow_navigation.cpp#L749)按加权成本搜索，起终相同返回零条边，限制查边数和路径长度。
+- [AppModel](../../src/internal/mira/workflow_navigation.hpp#L100)描述状态、带方向的转移、条件、动作、成本及置信记录。[规划](../../src/workflow/workflow_navigation.cpp#L749)按加权成本搜索，起终相同返回零条边，限制查边数和路径长度。
   [导航入口](../../src/workflow/workflow_runtime.cpp#L2519)禁止需 Agent 的边，目标必须已声明。没有到目标的完整路径时，[搜索返回错误](../../src/workflow/workflow_navigation.cpp#L849)，不会自动给探索者选择一个有用的已知中间点。
 - [世界事实分支](../../src/workflow/workflow_runtime.cpp#L2460)可为起点提供依据，[到达读取](../../src/workflow/workflow_runtime.cpp#L2657)按分支重新观察或调用读屏回调，比较目标状态 ID。[结果回写](../../src/workflow/workflow_runtime.cpp#L2285)针对已有边更新置信并记录事件，不能据此认定探索能独立增加新边或持久保存整张图。
 - [普通工具](../../src/workflow/workflow_runtime.cpp#L140)有副作用须声明验证条件。[执行后](../../src/workflow/workflow_runtime.cpp#L2187)把工具结果写进 `step_result`，另取[验证观察](../../src/workflow/workflow_runtime.cpp#L2718)却只检查返回是否成功；[条件上下文](../../src/workflow/workflow_runtime.cpp#L2230)来自原有值和可选读屏回调，不直接使用这次返回的观察内容。不能把“有观察、有条件”当成“条件核对了那次观察”。
@@ -34,7 +34,7 @@ Mira `99fea7e6`，宿主 Mirage `b160389f`（宿主路径均相对该仓）。�
 
 ### C. 嵌套经技能发布和工具调用再回到流程
 
-[步骤种类](../../include/mira/workflow_ir.hpp#L86)只有工具、导航、验证和控制。Mirage `runtime/mira_host/src/mira_host.cpp:674–788,806–854` 从工具名识别 `workflow.<id>`，检查环和依赖是否激活，发布流程、构造技能描述并注册工具，别名再指向最新发布目标。别名保守标记有副作用，内部处理成功后对外只返回 `true`。
+[步骤种类](../../src/internal/mira/workflow_ir.hpp#L86)只有工具、导航、验证和控制。Mirage `runtime/mira_host/src/mira_host.cpp:674–788,806–854` 从工具名识别 `workflow.<id>`，检查环和依赖是否激活，发布流程、构造技能描述并注册工具，别名再指向最新发布目标。别名保守标记有副作用，内部处理成功后对外只返回 `true`。
 
 [工具引用提取](../../src/workflow/tool_reference.cpp#L507)只枚举直接 `ToolCall`，[技能表面效果](../../src/workflow/tool_skill.cpp#L190)由引用表汇总，不能覆盖动态选中的导航边。[技能处理器](../../src/workflow/tool_runtime_wiring.cpp#L258)查发布身份、深度与取消，同步驱动子运行；成功只返回运行号、状态、摘要。子运行[未传策略覆盖](../../src/workflow/tool_runtime_wiring.cpp#L352)，采用[子定义默认策略](../../src/workflow/workflow_runtime.cpp#L963)。
 
@@ -42,7 +42,7 @@ Mira `99fea7e6`，宿主 Mirage `b160389f`（宿主路径均相对该仓）。�
 
 ### D. 失败后谁在决定下一步
 
-[五个策略值](../../include/mira/workflow_ir.hpp#L20)同时表达运行方式与失败处置。[失败钩子](../../src/workflow/workflow_runtime.cpp#L1910)可重试、跳转或升级；之后按策略等待人工、等待 Agent 或终止。对有副作用的工具，重试分支要求再观察成功，但该分支未判断原操作是否已经生效。[暂停续办](../../src/workflow/workflow_runtime.cpp#L2995)另有判断，对部分中断工具重算验证条件，不能代替重试分支的核对。
+[五个策略值](../../src/internal/mira/workflow_ir.hpp#L20)同时表达运行方式与失败处置。[失败钩子](../../src/workflow/workflow_runtime.cpp#L1910)可重试、跳转或升级；之后按策略等待人工、等待 Agent 或终止。对有副作用的工具，重试分支要求再观察成功，但该分支未判断原操作是否已经生效。[暂停续办](../../src/workflow/workflow_runtime.cpp#L2995)另有判断，对部分中断工具重算验证条件，不能代替重试分支的核对。
 
 [恢复请求](../../src/workflow/workflow_recovery.cpp#L964)专门组装 `ModelRequest`，禁止工具调用，交给模型网关，[修正时可再请求](../../src/workflow/workflow_recovery.cpp#L1126)。Mirage `runtime/service/src/runtime_service.cpp:1817`、`runtime/service/src/workflow_recovery_control.cpp:38–111` 单独管理恢复请求。**这是额外模型请求路径，不是另一套完整 AgentLoop，也不是每次失败必经。** [流程命令](../../src/workflow/workflow_tools.cpp#L325)另列运行、补丁、暂停、恢复和取消；[现有断点](../../src/workflow/workflow_runtime.cpp#L3816)有可复用信息。
 
@@ -61,7 +61,7 @@ Mira `99fea7e6`，宿主 Mirage `b160389f`（宿主路径均相对该仓）。�
 | 起点读数稳定为 A，唯一候选 A→B→C；第二边要求 `screen_state:current == B` | [一次构造上下文](../../src/workflow/workflow_runtime.cpp#L2535)，[所有边共用它](../../src/workflow/workflow_navigation.cpp#L825)。搜索时 A 不等于 B，整段被挡；拆开到 B 再搜则可走 | 搜索可推算候选起点；派发必须用当下真实 B。不能把尚未到达当作永远不能到达 |
 | 仅把第二边改为要求 A | A 反而满足。到达 B 更新了快照，但[逐边派发](../../src/workflow/workflow_runtime.cpp#L2569)检查取消、限额、权限与有效期，没有按 B 重查边条件。其他条件满足时可能多做第二个动作 | 合步和分步都不得在 B 执行要求 A 的动作；证明 B 的观察仍有效就直接复用 |
 | 最多两边，A→X→B 各成本 1，A→B 成本 3，B→C 成本 1，查边额度充足 | [按成本出队](../../src/workflow/workflow_navigation.cpp#L490)，[只按状态标记已处理，再查长度](../../src/workflow/workflow_navigation.cpp#L803)。便宜的 B 已耗尽两步，却挡住能抵达 C 的另一个 B | 同一现场还要比较剩余步数。只有成本不高且可用步数不少的候选才能排除另一个，否则保留；仍限制总搜索量 |
-| 已绑定子定义默认 `DryRun`，外层实跑只检验别名结果为 `true`，其他检查通过 | §1C 的子演练可 `Completed`，别名抹掉实做与演练差别。虽有[子经历](../../src/workflow/workflow_runtime.cpp#L512)和[提示来源](../../src/workflow/workflow_runtime.cpp#L3109)保护，仍不能据布尔值判定父目标达成 | 内层只检查不能满足真实导出，父级也不得记一次真实成功。Mirage 新文档允许两种策略但[默认值](../../include/mira/workflow_ir.hpp#L141)是 Strict，不能据此说所有流程都会误报 |
+| 已绑定子定义默认 `DryRun`，外层实跑只检验别名结果为 `true`，其他检查通过 | §1C 的子演练可 `Completed`，别名抹掉实做与演练差别。虽有[子经历](../../src/workflow/workflow_runtime.cpp#L512)和[提示来源](../../src/workflow/workflow_runtime.cpp#L3109)保护，仍不能据布尔值判定父目标达成 | 内层只检查不能满足真实导出，父级也不得记一次真实成功。Mirage 新文档允许两种策略但[默认值](../../src/internal/mira/workflow_ir.hpp#L141)是 Strict，不能据此说所有流程都会误报 |
 | 点击后回包丢失，观察成功但文件是否生成仍不明 | §1D 的 `Retry` 可再次尝试；§1B 的验证也可能只检查[结果存在](../../src/workflow/workflow_ir.cpp#L1139)。均不能证明文件内容 | 原操作已生效则沿用，未明只查证，确定未发且重新获准才可再做；不能靠换步骤或换执行者重发 |
 
 ## 3. 裁撤决定与影响

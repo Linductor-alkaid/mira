@@ -11,9 +11,9 @@
 #include <mira/adapters/net/mcp_http_session.hpp>
 #include <mira/adapters/net/openssl_module_verifier.hpp>
 #include <mira/adapters/net/socket_transport.hpp>
-#include <mira/managed_conversation.hpp>
 #include <mira/social_identity.hpp>
 #include <mira/sqlite_social_directory.hpp>
+#include <mira/turn_engine.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -192,9 +192,9 @@ int embedded_memory(std::size_t slots, bool segmented) {
     const auto run = [&] {
         return fixture.executor_
             .submit_auto([&] {
-                return ManagedConversation::execute_turn(
-                    *fixture.gateway_, turn, segmented ? std::string(200000, 'x') : "volume",
-                    context);
+                return TurnEngine::execute_turn(*fixture.gateway_, turn,
+                                                segmented ? std::string(200000, 'x') : "volume",
+                                                context);
             })
             .get();
     };
@@ -237,10 +237,10 @@ int embedded_turn() {
     };
     const auto local = ToolCatalog::create(native_trust(), {native_module(read)}).value();
     MIRA_CHECK(!ToolCatalog::create(native_trust(), {native_module(read, "decide_follow_up")}));
-    MIRA_CHECK(!ManagedConversation::project_tools({}, {}, {}, allow));
-    MIRA_CHECK(!ManagedConversation::project_tools(local, local, {}, allow));
-    MIRA_CHECK(!ManagedConversation::project_tools(local, {}, {}, {}));
-    auto tools = ManagedConversation::project_tools(local, {}, {}, allow);
+    MIRA_CHECK(!TurnEngine::project_tools({}, {}, {}, allow));
+    MIRA_CHECK(!TurnEngine::project_tools(local, local, {}, allow));
+    MIRA_CHECK(!TurnEngine::project_tools(local, {}, {}, {}));
+    auto tools = TurnEngine::project_tools(local, {}, {}, allow);
     MIRA_CHECK(tools);
     int observations = 0;
     ManagedTurnExecution turn{
@@ -279,8 +279,7 @@ int embedded_turn() {
     const auto execute = [&] {
         return fixture.executor_
             .submit_auto([&] {
-                return ManagedConversation::execute_turn(*fixture.gateway_, turn, "再查火星任务",
-                                                         ctx);
+                return TurnEngine::execute_turn(*fixture.gateway_, turn, "再查火星任务", ctx);
             })
             .get();
     };
@@ -378,8 +377,7 @@ int embedded_social_turn() {
     const auto execute = [&] {
         return fixture.executor_
             .submit_auto([&] {
-                return ManagedConversation::execute_turn(*fixture.gateway_, turn, "请用中文回复",
-                                                         context);
+                return TurnEngine::execute_turn(*fixture.gateway_, turn, "请用中文回复", context);
             })
             .get();
     };
@@ -457,7 +455,7 @@ int embedded_social_turn() {
         const auto answer =
             next.executor_
                 .submit_auto([&] {
-                    return ManagedConversation::execute_turn(
+                    return TurnEngine::execute_turn(
                         *next.gateway_, follow, recall ? "回复偏好" : "请用中文回复", operation);
                 })
                 .get();
@@ -492,8 +490,8 @@ int embedded_social_turn() {
     const auto rejected =
         invalid_fixture.executor_
             .submit_auto([&] {
-                return ManagedConversation::execute_turn(*invalid_fixture.gateway_, invalid,
-                                                         "不会执行", invalid_context);
+                return TurnEngine::execute_turn(*invalid_fixture.gateway_, invalid, "不会执行",
+                                                invalid_context);
             })
             .get();
     MIRA_CHECK(!rejected && rejected.error().code == ErrorCode::InvalidArgument);
@@ -571,17 +569,16 @@ int embedded_follow_up(const std::filesystem::path &root, kairo::Executor &execu
                                     (void)sent.advance_to(++deliveries);
                                     return ReplyDelivery::Delivered;
                                 }};
-    ManagedConversationConfig config{
-        .executor = executor,
-        .data_directory = root,
-        .agent_id = Id128::generate(),
-        .routes = {route},
-        .environment = std::make_shared<test::FakeEnvironment>(),
-        .create_model = [&]() -> Result<std::shared_ptr<IModelProvider>> {
-            return std::shared_ptr<IModelProvider>(
-                std::make_shared<CommitmentProvider>(fixture.profile_, true));
-        }};
-    auto service = ManagedConversation::open_follow_ups(config, channel);
+    TurnEngineConfig config{.executor = executor,
+                            .data_directory = root,
+                            .agent_id = Id128::generate(),
+                            .routes = {route},
+                            .environment = std::make_shared<test::FakeEnvironment>(),
+                            .create_model = [&]() -> Result<std::shared_ptr<IModelProvider>> {
+                                return std::shared_ptr<IModelProvider>(
+                                    std::make_shared<CommitmentProvider>(fixture.profile_, true));
+                            }};
+    auto service = TurnEngine::open_follow_ups(config, channel);
     MIRA_CHECK(service);
     auto owner = std::move(service).value();
     MIRA_CHECK(!owner->receive({}, op));
@@ -594,9 +591,8 @@ int embedded_follow_up(const std::filesystem::path &root, kairo::Executor &execu
     turn.follow_up.emplace(*owner, route, ticket);
     const auto answer =
         fixture.executor_
-            .submit_auto([&] {
-                return ManagedConversation::execute_turn(*fixture.gateway_, turn, "Remind me", op);
-            })
+            .submit_auto(
+                [&] { return TurnEngine::execute_turn(*fixture.gateway_, turn, "Remind me", op); })
             .get();
     MIRA_CHECK(answer && ticket && !answer.value().settlement_receipt);
     MIRA_CHECK(fixture.registry_->size() == 1);
@@ -617,7 +613,7 @@ int embedded_follow_up(const std::filesystem::path &root, kairo::Executor &execu
     MIRA_CHECK(owner->close());
     MIRA_CHECK(!owner->confirm_follow_up(*ticket, receipt, op.task));
     owner.reset();
-    auto reopened = ManagedConversation::open_follow_ups(config, channel);
+    auto reopened = TurnEngine::open_follow_ups(config, channel);
     MIRA_CHECK(reopened);
     const auto duplicate = reopened.value()->confirm_follow_up(*ticket, receipt, op.task);
     MIRA_CHECK(duplicate && duplicate.value() == saved.value());
@@ -666,22 +662,22 @@ int main(int argc, char **argv) {
                                     ++deliveries;
                                     return ReplyDelivery::Delivered;
                                 }};
-    ManagedConversationConfig config{
-        .executor = executor,
-        .data_directory = root.path,
-        .agent_id = Id128::generate(),
-        .routes = {route},
-        .environment = std::make_shared<test::FakeEnvironment>(),
-        .create_model = [&]() -> Result<std::shared_ptr<IModelProvider>> {
-            return std::shared_ptr<IModelProvider>(std::make_shared<Provider>(profile, trial));
-        }};
+    TurnEngineConfig config{.executor = executor,
+                            .data_directory = root.path,
+                            .agent_id = Id128::generate(),
+                            .routes = {route},
+                            .environment = std::make_shared<test::FakeEnvironment>(),
+                            .create_model = [&]() -> Result<std::shared_ptr<IModelProvider>> {
+                                return std::shared_ptr<IModelProvider>(
+                                    std::make_shared<Provider>(profile, trial));
+                            }};
     BuiltinToolHandler read = [&](const JsonValue &,
                                   const OperationContext &) -> Result<JsonValue> {
         ++trial.calls;
         return JsonValue{JsonValue::Object{{"ready", true}}};
     };
     config.tools = ManagedToolBinding{};
-    MIRA_CHECK(!ManagedConversation::open(config, channel));
+    MIRA_CHECK(!TurnEngine::open(config, channel));
     config.tools->authorize = [&](const ConversationRoute &who, auto id, const auto &,
                                   const auto *) {
         return who.principal.user_id == route.principal.user_id &&
@@ -690,7 +686,7 @@ int main(int argc, char **argv) {
     };
     MIRA_CHECK(!ToolCatalog::create(native_trust(), {native_module(read, "deliver_follow_up")}));
     config.tools->catalog = ManagedToolBinding::Catalog{};
-    MIRA_CHECK(!ManagedConversation::open(config, channel));
+    MIRA_CHECK(!TurnEngine::open(config, channel));
     auto trust = native_trust();
     trust.trusted_out_of_process_signers = {"fixture"};
     trust.verifier = &signer;
@@ -741,7 +737,7 @@ int main(int argc, char **argv) {
         config.tools->catalog = ToolCatalog::create(trust, {native_module(read)}, {source}).value();
         lifetime = std::get<ManagedToolBinding::Catalog>(config.tools->catalog);
     }
-    auto opened = ManagedConversation::open(config, channel);
+    auto opened = TurnEngine::open(config, channel);
     MIRA_CHECK(opened);
     auto &conversation = *opened.value();
     config.tools.reset();
@@ -776,7 +772,7 @@ int main(int argc, char **argv) {
     channel.authorize = [&](const auto &) { return route_allowed.load(); };
     config.tools =
         ManagedToolBinding{ManagedToolBinding::Factory{}, [](const auto &...) { return true; }};
-    MIRA_CHECK(!ManagedConversation::open(config, channel));
+    MIRA_CHECK(!TurnEngine::open(config, channel));
     std::weak_ptr<TaskId> observed;
     std::vector<TaskId> owners;
     config.tools->authorize = [&](const auto &...) { return trial.granted.load(); };
@@ -806,7 +802,7 @@ int main(int argc, char **argv) {
         };
         return ToolCatalog::create(native_trust(), {native_module(std::move(handler))});
     };
-    auto scoped = ManagedConversation::open(config, channel);
+    auto scoped = TurnEngine::open(config, channel);
     MIRA_CHECK(scoped && owners.empty());
     const auto send = [&](const char *id) {
         message.input_id = id;

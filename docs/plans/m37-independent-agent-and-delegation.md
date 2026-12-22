@@ -122,7 +122,7 @@ ctest --test-dir build/asan -j 4 --output-on-failure \
 
 2026-12-11，Linux Debug。按 [DEC-282](../decisions/DEC-282-managed-text-message-delivery.md) 将
 收件去重、普通文本任务准入、模型执行、轮次结算、外发和回执贯通。命令行适配器使用
-[`--message-ids`](../api/managed-conversation.md#运行-cli-参考宿主)。
+`--message-ids`（`b94b27f:docs/api/managed-conversation.md#运行-cli-参考宿主`）。
 
 - `ctest --test-dir build/debug --output-on-failure -R '^mira_managed_conversation(_process)?_test$'`
   两项通过。行为测试验证渠道和主体隔离、地址绑定、收件／发送事件写入失败、发送结果不确定、

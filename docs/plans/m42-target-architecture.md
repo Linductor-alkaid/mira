@@ -151,7 +151,7 @@
 
 ### 2026-12-21 · M42-05 送审
 
-- [能力设计 0.1](../design/capability-effects.md)与 DEC-299 送审时待确认。对照[渠道契约](../../include/mira/managed_conversation.hpp#L90)、
+- [能力设计 0.1](../design/capability-effects.md)与 DEC-299 送审时待确认。对照渠道契约（`99fea7e6:include/mira/managed_conversation.hpp:90`）、
   [发送](../../src/host/managed_conversation.cpp#L406)与 Mirage `b160389f` 跟进交付、文件、模型及连续观察路径。
   尚不能证明现有适配器可在最后交接时与收件暂缓同序，列为相关副作用接入前的阻塞项。走读内层外发、
   确认中撤权、跨路线未决、分段缺口及双键截断。`MIRA-20261208-001` 仍为 `Open`。

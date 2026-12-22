@@ -1221,7 +1221,7 @@ consumer 交叉链接门禁，合并提交 CI 12/12 通过，两 ABI 均实际�
 
 24. M28 首阶段实现交付（2026-10-29）：把 DEC-068 的冻结面落成可编译的公开契约
     与可执行的门禁。新增公开头
-    [`include/mira/interaction_coordinator.hpp`](../../include/mira/interaction_coordinator.hpp)
+    [`include/mira/interaction_coordinator.hpp`](../../src/internal/mira/interaction_coordinator.hpp)
     与 `src/interaction/`（`interaction_events.cpp` / `input_ledger.cpp` /
     `interaction_coordinator.cpp`，落在 `core` 模块 roots 内，**policy 零差异**）：
     主体级统一输入入口 `submit_input(InputEnvelope) → InputDisposition`；闭集五阶段

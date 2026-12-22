@@ -560,6 +560,6 @@ Procedure 写入接线）；§8 投影消费者的「Workflow 准入」自此由
 
 ### 嵌入轮次与到期任务
 
-按 [DEC-293](../decisions/DEC-293-unified-tool-access.md) 和 [M40-04o28](../plans/m40-unified-tool-access.md)，宿主为可持久交付的轮次绑定独立的到期调度服务及授权路由。Mira 将 `decide_follow_up` 纳入本轮工具和上下文预算，保管模型选择。宿主保存成功的原问答后，用本轮任务和结算证据[确认交付](../api/managed-conversation.md#嵌入式跟进)。Mira 复核身份、正文、路由和目标负载版本，按操作标识去重。
+按 [DEC-293](../decisions/DEC-293-unified-tool-access.md) 和 [M40-04o28](../plans/m40-unified-tool-access.md)，宿主为可持久交付的轮次绑定独立的到期调度服务及授权路由。Mira 将 `decide_follow_up` 纳入本轮工具和上下文预算，保管模型选择。宿主保存成功的原问答后，用本轮任务和结算证据确认交付（`b94b27f:docs/api/managed-conversation.md#嵌入式跟进`）。Mira 复核身份、正文、路由和目标负载版本，按操作标识去重。
 
 到期任务只暴露 `deliver_follow_up`。它使用独立模型实例，沿原路由交付，宿主按投递标识去重。任务不继承前台工具目录、桌面观察或文件权限。Mirage 仅为本地档案的默认历史提供此路由。更换档案或默认历史标识后，旧目标不会转投到新历史。

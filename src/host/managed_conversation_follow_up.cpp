@@ -1,4 +1,4 @@
-#include <mira/managed_conversation.hpp>
+#include <mira/turn_engine.hpp>
 
 #include "commitment_delivery_events.hpp"
 #include <mira/conversation_loop.hpp>
@@ -36,10 +36,8 @@ Result<void> journal(IEventStore &events, RuntimeId runtime, const OperationCont
 
 using namespace std::chrono_literals;
 
-Result<bool> ManagedConversation::run_due_follow_up(const ConversationRoute &route,
-                                                    std::string_view title,
-                                                    const OperationContext &caller,
-                                                    ModelGateway &gateway) {
+Result<bool> TurnEngine::run_due_follow_up(const ConversationRoute &route, std::string_view title,
+                                           const OperationContext &caller, ModelGateway &gateway) {
     auto operation = caller;
     operation.cancellation_requested = [&] { return !follow_up_current(route, caller); };
     if (operation.cancelled_or_expired(Timestamp::now()))

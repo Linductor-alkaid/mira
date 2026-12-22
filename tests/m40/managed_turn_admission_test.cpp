@@ -1,12 +1,12 @@
 #include "support/test.hpp"
 #include <atomic>
 #include <kairo/executor.hpp>
-#include <mira/managed_conversation.hpp>
+#include <mira/turn_engine.hpp>
 #include <stdexcept>
 
 namespace {
 int check_receipt_lookup() {
-    using Conversation = mira::ManagedConversation;
+    using Conversation = mira::TurnEngine;
     using Content = Conversation::TurnContent;
     using Input = Conversation::RetainedInput;
     const std::string long_text(1024 * 1024, 'a');
@@ -44,8 +44,8 @@ int check_receipt_lookup() {
 int main() {
     MIRA_CHECK(check_receipt_lookup() == 0);
     using namespace mira;
-    using Storage = ManagedConversation::TurnPersistence;
-    using Permit = ManagedConversation::TurnPermit;
+    using Storage = TurnEngine::TurnPersistence;
+    using Permit = TurnEngine::TurnPermit;
     using namespace std::chrono_literals;
     kairo::Executor executor;
     MIRA_CHECK(executor.initialize(kairo::ExecutorConfig{}));
@@ -58,7 +58,7 @@ int main() {
         std::atomic_int calls{0};
         kairo::TaskSubmission<void> task;
         Permit retained;
-        const auto result = ManagedConversation::admit_turn(
+        const auto result = TurnEngine::admit_turn(
             [&](Permit permit) {
                 retained = permit;
                 if (scenario == "rejected")
@@ -122,13 +122,13 @@ int main() {
         }
         MIRA_CHECK(!retained(make_control_context()));
     }
-    MIRA_CHECK(!ManagedConversation::admit_turn({}, {}, {}));
+    MIRA_CHECK(!TurnEngine::admit_turn({}, {}, {}));
     // Cancel a worker that has actually entered the wait during persistence.
     std::promise<void> waiting;
     auto entered = waiting.get_future();
     kairo::TaskSubmission<bool> driver;
     bool cancelled = false;
-    auto result = ManagedConversation::admit_turn(
+    auto result = TurnEngine::admit_turn(
         [&](Permit permit) {
             driver = executor.submit_cancellable([&, permit](kairo::StopToken stop) {
                 auto context = make_control_context();

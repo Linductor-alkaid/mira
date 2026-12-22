@@ -1,8 +1,19 @@
 cmake_minimum_required(VERSION 3.20)
 project(MiraInstalledConsumer LANGUAGES CXX)
 
-find_package(Mira 0.1 CONFIG REQUIRED)
-find_package(kairo 0.6 CONFIG REQUIRED)
+if(MIRA_SOURCE_DIR)
+    add_subdirectory("${MIRA_SOURCE_DIR}" mira)
+else()
+    find_package(Mira 1.0.0 EXACT CONFIG REQUIRED)
+    find_package(kairo 0.6 CONFIG REQUIRED)
+    function(check_retired_version)
+        find_package(Mira 0.1 QUIET CONFIG PATHS "${Mira_DIR}" NO_DEFAULT_PATH)
+        if(Mira_FOUND)
+            message(FATAL_ERROR "Retired Mira 0.1 unexpectedly matches the new package")
+        endif()
+    endfunction()
+    check_retired_version()
+endif()
 
 add_executable(mira_installed_consumer main.cpp)
 target_link_libraries(mira_installed_consumer PRIVATE

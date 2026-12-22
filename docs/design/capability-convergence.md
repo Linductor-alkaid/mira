@@ -45,7 +45,7 @@ Mira `99fea7e6`，Mirage `b160389f`（下文宿主路径相对该仓）。只查
 | 同一工作换路 | [提案 ID 41–52](../../src/model/model_tool.cpp#L41)含请求号、调用号、工具及参数摘要；[每次模型尝试 416–417](../../src/model/model_gateway.cpp#L416)生成新请求号。[流程 2169–2178](../../src/workflow/workflow_runtime.cpp#L2169)另按运行、步骤和尝试构造调用号。这些标识能定位一次提案，不能单独关联同一期工作的原始交付。 |
 
 [原生与远端调用 117–162](../../src/tool/tool_catalog.cpp#L117)都在真实调用后再检查取消、权限和结果。相反，[动作派发 90–151](../../src/model/action_dispatcher.cpp#L90)在调用前记开始，异常或效果不明留证并尝试释放输入。
-[对话交付 406–444](../../src/host/managed_conversation.cpp#L406)持锁跨越记录、发送和回执，保留未决；[渠道 90–99](../../include/mira/managed_conversation.hpp#L90)没有独立查原操作的接口。
+[对话交付 406–444](../../src/host/managed_conversation.cpp#L406)持锁跨越记录、发送和回执，保留未决；渠道 90–99（`99fea7e6:include/mira/managed_conversation.hpp:90`）没有独立查原操作的接口。
 Mirage `runtime/service/src/runtime_service.cpp:666–714` 只处理跟进：比对有限列表内 ID 与内容，持久化后更新列表并发布事件，列表满时可移出旧项。不能推论所有渠道都可事后查询。
 
 ### D. 五项内建工具的实际边界
@@ -80,7 +80,7 @@ Mirage `apps/service/host.cpp:223,745–753,805–816` 有平台与配置限制�
 | --- | --- |
 | 同步 | [728–774](../../src/model/model_dialect.cpp#L728)先标记输出截断，但 `null` 不生成正文，只找 `reasoning_content`。因此无输出时在 [825–829](../../src/model/model_dialect.cpp#L825)直接报 `ProtocolViolation`，尚未返回该响应及用量。不能把这条路径写成必然进入空答复恢复。 |
 | 对应的合法 SSE（含结束标记） | [105–116](../../src/model/model_chat_sse.cpp#L105)丢失 `delta.reasoning`，独立预览也收不到它。[175–207](../../src/model/model_chat_sse.cpp#L175)重组时却给 `content` 写入空字符串，同步解码会产生空文本项。[决策解析 354–356](../../src/model/model_schema.cpp#L354)先判截断；若进入[对话 828–896](../../src/model/conversation_loop.cpp#L828)，走专用续写预算而非[普通空答复反馈 1113–1146](../../src/model/conversation_loop.cpp#L1113)。缺 `[DONE]` 另报完成不明。 |
-| 限额 | [思考上限](../../src/model/model_dialect_internal.hpp#L14)和[默认流累积](../../include/mira/model_sse.hpp#L78)为 4 MiB。但[同步 690](../../src/model/model_dialect.cpp#L690)和[流事件 52](../../src/model/model_chat_sse.cpp#L52)均用[默认 JSON 限制](../../include/mira/json.hpp#L159)：文档 4 MiB、单串 1 MiB；[字符串解析 185–195](../../src/support/json.cpp#L185)在识别结束引号前就查上限。流合并后还要再解析一次。不能承诺 4 MiB 思考可端到端通过。 |
+| 限额 | [思考上限](../../src/model/model_dialect_internal.hpp#L14)和[默认流累积](../../src/internal/mira/model_sse.hpp#L78)为 4 MiB。但[同步 690](../../src/model/model_dialect.cpp#L690)和[流事件 52](../../src/model/model_chat_sse.cpp#L52)均用[默认 JSON 限制](../../include/mira/json.hpp#L159)：文档 4 MiB、单串 1 MiB；[字符串解析 185–195](../../src/support/json.cpp#L185)在识别结束引号前就查上限。流合并后还要再解析一次。不能承诺 4 MiB 思考可端到端通过。 |
 
 **推断。** 只改同步解析无法找回已被流解析丢弃的字段；只改流也不能修同步。两者都修后，思考仍不是答案。原环境开关 `extra_body.chat_template_kwargs.enable_thinking=false` 只是临时规避，不是所有部署的前提。
 

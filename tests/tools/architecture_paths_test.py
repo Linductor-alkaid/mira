@@ -14,6 +14,28 @@ spec.loader.exec_module(architecture)
 
 
 class ArchitecturePathsTest(unittest.TestCase):
+    def test_host_header_ownership_in_both_include_trees(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            headers = ["include/mira/service.hpp", "src/internal/mira/engine.hpp"]
+            for name in headers:
+                path = root / name
+                path.parent.mkdir(parents=True)
+                path.write_text("#include <kairo/executor.hpp>\n", encoding="utf-8")
+            (root / "src/core.cpp").write_text(
+                "#include <mira/service.hpp>\n#include <mira/engine.hpp>\n", encoding="utf-8")
+            policy = {
+                "modules": [
+                    {"id": "core", "roots": ["include/mira", "src"], "requires": []},
+                    {"id": "host", "roots": headers, "requires": ["kairo"]},
+                ],
+                "external_modules": {"kairo": {"headers": ["kairo/"]}},
+                "global": {},
+            }
+            violations = architecture.check(root, policy)
+            self.assertEqual([(v["file"], v["line"], v["detail"]) for v in violations],
+                             [("src/core.cpp", 1, "host"), ("src/core.cpp", 2, "host")])
+
     def test_parent_names_do_not_exclude_checkout(self):
         for parent in ("ordinary", "third_party", "build"):
             with self.subTest(parent=parent), tempfile.TemporaryDirectory() as directory:

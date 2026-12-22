@@ -2,8 +2,8 @@
 #include "support/harness_support.hpp"
 #include "support/m3_support.hpp"
 
-#include <mira/managed_conversation.hpp>
 #include <mira/sqlite_goal_store.hpp>
+#include <mira/turn_engine.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -79,10 +79,9 @@ void run() {
             return delivery;
         }};
     auto make_turn = [&](const std::shared_ptr<IEventStore> &store) {
-        return take(
-            ManagedConversation::start({host.executor_, *host.runtime_, *host.coordinator_, gateway,
-                                        store, RuntimeId::generate(), agent, profile->id},
-                                       channel));
+        return take(TurnEngine::start({host.executor_, *host.runtime_, *host.coordinator_, gateway,
+                                       store, RuntimeId::generate(), agent, profile->id},
+                                      channel));
     };
     auto turn = make_turn(journal);
     ConversationMessage message{m28::make_principal(), "first", "terminal", "route", "hello"};
@@ -265,25 +264,25 @@ void owned_conversation() {
     std::size_t sends = 0;
     std::weak_ptr<IModelProvider> inbound_model;
     const ConversationRoute route{m28::make_principal(), "terminal", "private"};
-    ManagedConversationConfig config{
-        .executor = executor,
-        .data_directory = root.path,
-        .agent_id = Id128::generate(),
-        .routes = {route},
-        .environment = std::make_shared<test::FakeEnvironment>(),
-        .create_model = [&]() -> Result<std::shared_ptr<IModelProvider>> {
-            ++creates;
-            std::shared_ptr<IModelProvider> model = std::make_shared<FollowUpProvider>(profile);
-            inbound_model = model;
-            return model;
-        }};
+    TurnEngineConfig config{.executor = executor,
+                            .data_directory = root.path,
+                            .agent_id = Id128::generate(),
+                            .routes = {route},
+                            .environment = std::make_shared<test::FakeEnvironment>(),
+                            .create_model = [&]() -> Result<std::shared_ptr<IModelProvider>> {
+                                ++creates;
+                                std::shared_ptr<IModelProvider> model =
+                                    std::make_shared<FollowUpProvider>(profile);
+                                inbound_model = model;
+                                return model;
+                            }};
     ConversationChannel channel{
         [](const ConversationRoute &) { return true; },
         [&](const ConversationRoute &, const ConversationReply &, const OperationContext &) {
             ++sends;
             return ReplyDelivery::Delivered;
         }};
-    const auto inactive = ManagedConversation::open(config, channel);
+    const auto inactive = TurnEngine::open(config, channel);
     check(!inactive && inactive.error().code == ErrorCode::InvalidState && creates == 0,
           "owned startup requires an initialized external executor");
     check(static_cast<bool>(executor.initialize(kairo::ExecutorConfig{})), "start test executor");
@@ -291,7 +290,7 @@ void owned_conversation() {
     auto shared_model = config.create_model();
     auto dispatch = config;
     dispatch.create_model = [&] { return shared_model; };
-    const auto shared = ManagedConversation::open(dispatch, channel);
+    const auto shared = TurnEngine::open(dispatch, channel);
     check(!shared && shared.error().code == ErrorCode::InvalidArgument,
           "intake and dispatch cannot race on the same provider diagnostics");
     shared_model = std::shared_ptr<IModelProvider>{};
@@ -299,10 +298,10 @@ void owned_conversation() {
     // Fail after opening the memory, social and checkpoint workers. A clean
     // retry on the same database paths proves the partial owner released them.
     std::filesystem::create_directory(root.path / "conversation.db");
-    check(!ManagedConversation::open(config, channel) && inbound_model.expired(),
+    check(!TurnEngine::open(config, channel) && inbound_model.expired(),
           "failed index startup releases the partial owner");
     std::filesystem::remove(root.path / "conversation.db");
-    auto turn = take(ManagedConversation::open(config, channel));
+    auto turn = take(TurnEngine::open(config, channel));
     ConversationMessage message{route.principal, "one", route.channel, "another", "hello"};
     auto blocked = turn->receive(message, make_control_context());
     check(!blocked && blocked.error().code == ErrorCode::PermissionDenied && sends == 0,
@@ -319,7 +318,7 @@ void owned_conversation() {
           "close releases owned resources and is idempotent");
     check(executor.submit_auto([] { return 7; }).get() == 7,
           "closing the conversation leaves the borrowed executor usable");
-    auto reopened = take(ManagedConversation::open(config, channel));
+    auto reopened = take(TurnEngine::open(config, channel));
     message.text += " ";
     const auto conflict = reopened->receive(message, make_control_context());
     check(!conflict && conflict.error().code == ErrorCode::AlreadyExists && sends == 1,
@@ -333,11 +332,11 @@ void owned_conversation() {
     check(static_cast<bool>(reopened->close()), "close reopened owned conversation");
     auto multi = config;
     multi.routes.push_back(route);
-    check(!ManagedConversation::open(multi, channel), "reject ambiguous user binding");
+    check(!TurnEngine::open(multi, channel), "reject ambiguous user binding");
     auto &other = multi.routes.back();
     other.principal.user_id = UserId::generate();
     other.principal.tenant_id = TenantId::generate();
-    check(!ManagedConversation::open(multi, channel), "reject another tenant");
+    check(!TurnEngine::open(multi, channel), "reject another tenant");
     other.principal.tenant_id = route.principal.tenant_id;
     other.destination = "second";
     std::vector<std::shared_ptr<RecordingProvider>> models;
@@ -355,7 +354,7 @@ void owned_conversation() {
             recipients.push_back(recipient.principal.user_id);
             return ReplyDelivery::Delivered;
         }};
-    auto shared_inbox = take(ManagedConversation::open(multi, inbox));
+    auto shared_inbox = take(TurnEngine::open(multi, inbox));
     ConversationMessage alice{route.principal, "shared-id", route.channel, route.destination,
                               "private-alice-749"};
     ConversationMessage bob{other.principal, "shared-id", other.channel, other.destination,
@@ -375,7 +374,7 @@ void owned_conversation() {
     check(shared_inbox->close().has_value(), "close both routes");
     std::ranges::reverse(multi.routes);
     models.clear();
-    shared_inbox = take(ManagedConversation::open(multi, inbox));
+    shared_inbox = take(TurnEngine::open(multi, inbox));
     check(take(shared_inbox->receive(bob, make_control_context())).duplicate &&
               models.front()->requests().empty(),
           "redelivery stays read-only after route reordering");
@@ -397,7 +396,7 @@ void owned_conversation() {
           "only the sender's private history reaches the model after restart");
     check(shared_inbox->close().has_value(), "stop both dispatchers before closing storage");
     models.clear();
-    shared_inbox = take(ManagedConversation::open(multi, inbox));
+    shared_inbox = take(TurnEngine::open(multi, inbox));
     auto follow = bob;
     for (int i = 0; i < 66; ++i) {
         follow.input_id = "long-dialog-" + std::to_string(i);
@@ -409,7 +408,7 @@ void owned_conversation() {
     }
     check(shared_inbox->close().has_value(), "close after long dialog");
     models.clear();
-    shared_inbox = take(ManagedConversation::open(multi, inbox));
+    shared_inbox = take(TurnEngine::open(multi, inbox));
     check(take(shared_inbox->receive(bob, make_control_context())).duplicate &&
               models.front()->requests().empty(),
           "archived turn retains delivery receipt");
@@ -440,7 +439,7 @@ void owned_conversation() {
                 throw std::runtime_error("fixture route probe failed");
             return false;
         };
-        auto denied = take(ManagedConversation::open(config, channel));
+        auto denied = take(TurnEngine::open(config, channel));
         check(checked.get_future().wait_for(5s) == std::future_status::ready,
               "background dispatch checks the live grant");
         const auto closed = denied->close();

@@ -71,7 +71,7 @@ FileEventStore 在写入前检查事件条数和可选的日志字节预算。�
   `FileArtifactStore.manifest.log` 与 `tombstones/`、输入台账（DEC-068）、
   主体注册表投影、`ContinuationCache`、`ActionJournal` 驻留状态。
 - 价值字段与**冻结淘汰序**（沿 WorldState 既有淘汰序形状，
-  [`include/mira/world_state.hpp:331-340`](../../include/mira/world_state.hpp#L331)）。
+  [`include/mira/world_state.hpp:331-340`](../../src/internal/mira/world_state.hpp#L331)）。
 - SQLite 空间回收能力：`auto_vacuum=INCREMENTAL` + 定期 `incremental_vacuum`
   + WAL checkpoint 策略——**否则「回收」在磁盘上不可证明**。
 - EventStore 磁盘日志分段与归档段回收；解除「内存索引满 → store 永久 `read_only` +

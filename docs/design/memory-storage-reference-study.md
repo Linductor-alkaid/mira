@@ -30,8 +30,8 @@ SQLite 内保存部分 JSON 快照是合理做法：关键是 ACL、身份、水
 | 关键词与向量 | 同库 FTS5、embedding BLOB、`OpenAiCompatibleEmbeddingProvider`（DEC-111）与 repair；RRF 融合模式 + `OpenAiCompatibleReranker`（DEC-112，/v1/rerank） | 余弦仍是有界扫描、无 ANN；RRF/去重阈值默认关或宿主 opt-in；中文分词与查询组合已由 DEC-147 修复 |
 | 任务恢复 | [SqliteCheckpointStore](../../src/storage/sqlite_checkpoint_store.cpp)，水位与投影摘要 | 任务 checkpoint 不等于 Conversation checkpoint 或 Working Context 的持久后端 |
 | 会话段/流程回合/恢复教训资产 | [InMemoryContextIndex](../../src/context/context_retrieval.cpp)，来源事件与确定性 ID | 仅进程内；重启要重建，没有对应 SQLite 资产索引 |
-| 会话 checkpoint / Working Context | [consolidation](../../include/mira/context_consolidation.hpp)、[snapshot](../../include/mira/context_working_context.hpp) 契约及内存参考 store | 不可因为有任务 SQLite checkpoint 就声称所有 Warm 状态已持久 |
-| 记忆服务与压缩 | [MemoryAgentService](../../include/mira/memory_agent.hpp)，IMemory 注入、Artifact 引用、删除屏障 | 宿主仍负责持久 artifact/event/memory 的装配、稳定身份和关闭；没有通用 Layer 4 压缩器 |
+| 会话 checkpoint / Working Context | [consolidation](../../src/internal/mira/context_consolidation.hpp)、[snapshot](../../src/internal/mira/context_working_context.hpp) 契约及内存参考 store | 不可因为有任务 SQLite checkpoint 就声称所有 Warm 状态已持久 |
+| 记忆服务与压缩 | [MemoryAgentService](../../src/internal/mira/memory_agent.hpp)，IMemory 注入、Artifact 引用、删除屏障 | 宿主仍负责持久 artifact/event/memory 的装配、稳定身份和关闭；没有通用 Layer 4 压缩器 |
 
 两个应分别处理的查询问题：
 

@@ -1,13 +1,13 @@
 #pragma once
 
 #include <mira/interaction_coordinator.hpp>
-#include <mira/managed_conversation.hpp>
 #include <mira/memory_agent.hpp>
 #include <mira/model_gateway.hpp>
 #include <mira/sqlite_conversation_index.hpp>
 #include <mira/sqlite_memory_store.hpp>
 #include <mira/sqlite_social_directory.hpp>
 #include <mira/state_store.hpp>
+#include <mira/turn_engine.hpp>
 
 namespace mira::host_detail {
 
@@ -23,7 +23,7 @@ Result<SessionId> conversation_session(const std::filesystem::path &, const Prin
                                        bool require_existing = false);
 Result<void> retire_session(const std::filesystem::path &, const PrincipalContext &, SessionId);
 
-// Shared by ManagedConversation and offline maintenance. The external executor
+// Shared by TurnEngine and offline maintenance. The external executor
 // outlives this owner. Resuming erasure does not reopen a deleted session.
 struct DurableServices {
     RuntimeId runtime_id = RuntimeId::generate();
@@ -52,7 +52,7 @@ std::unique_ptr<ModelGateway> make_gateway(kairo::Executor &, std::shared_ptr<IM
 } // namespace mira::host_detail
 
 namespace mira {
-struct ManagedConversation::OwnedServices final : host_detail::DurableServices {
+struct TurnEngine::OwnedServices final : host_detail::DurableServices {
     std::optional<ManagedToolBinding> tools;
     std::shared_ptr<IEnvironment> environment;
 };

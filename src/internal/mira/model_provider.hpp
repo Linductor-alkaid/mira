@@ -1,12 +1,15 @@
 #pragma once
 
+#include <mira/artifact_store.hpp>
 #include <mira/model_contracts.hpp>
 #include <mira/model_dialect.hpp>
 #include <mira/model_profile.hpp>
+#include <mira/model_router.hpp>
 #include <mira/model_sse.hpp>
 #include <mira/model_supervisor.hpp>
 #include <mira/model_transport.hpp>
 #include <mira/model_upload.hpp>
+#include <mira/provider.hpp>
 
 #include <memory>
 #include <optional>
@@ -14,31 +17,6 @@
 #include <vector>
 
 namespace mira {
-
-struct ProviderInferOptions final {
-    // Model SSE uses HttpRequest::keep_alive=true; ordinary requests use close.
-    bool stream = false;
-    // Writes the raw terminal payload to a protected artifact and attaches
-    // the reference to the response (design LLM API §13.2/§15).
-    bool capture_raw_response = false;
-    ModelPreviewSink preview_sink{};
-    ModelThinkingPreviewSink thinking_preview_sink{};
-};
-
-// One configured provider endpoint. Implementations own no lifecycle beyond
-// the injected transport; they never advance task state.
-class IModelProvider {
-  public:
-    virtual ~IModelProvider() = default;
-    [[nodiscard]] virtual const ModelProfile &profile() const = 0;
-    [[nodiscard]] virtual Result<ModelResponse> infer(const ModelRequest &request,
-                                                      const OperationContext &context,
-                                                      const ProviderInferOptions &options) = 0;
-    // Diagnostics from the most recent call; defaults report an empty trace.
-    [[nodiscard]] virtual const TransportTrace &last_trace() const;
-    [[nodiscard]] virtual const SseStreamStats &last_sse_stats() const;
-    [[nodiscard]] virtual std::optional<std::chrono::milliseconds> last_retry_after_hint() const;
-};
 
 // OpenAI-compatible endpoint over the three fixed M3 dialects. Each instance
 // serves exactly one profile; dialect fallback inside one operation never

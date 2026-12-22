@@ -1,10 +1,10 @@
 #pragma once
 
 #include <mira/content_markers.hpp>
-#include <mira/managed_conversation.hpp>
 #include <mira/memory_agent.hpp>
 #include <mira/sqlite_conversation_index.hpp>
 #include <mira/text_segmentation.hpp>
+#include <mira/turn_engine.hpp>
 
 #include <algorithm>
 #include <iterator>

@@ -1,11 +1,13 @@
 # 交互协调层
 
+> **历史资料（0.1，2026-12-21 由 M44-05 收窄宿主接口）**：以下装配、头文件和命令行不再是宿主接口。新开发契约见[唯一宿主服务](managed-conversation.md)，B01 不启动服务。
+
 > 头文件：`mira/interaction_coordinator.hpp`
 > 里程碑：M28 / M29 / M30（[DEC-068](../decisions/DEC-068-interaction-coordinator-and-principal-input-entry.md)、
 > [DEC-102](../decisions/DEC-102-interaction-input-arbitration-and-delivery.md)、
 > [DEC-106](../decisions/DEC-106-interaction-durable-recovery.md)、
 > [DEC-107](../decisions/DEC-107-interaction-memory-lifecycle.md)）
-> 状态：Active（M29 已验收；M30 生命周期增量的证据见里程碑）
+> 状态：Superseded（M29 已验收；M30 生命周期增量的证据见里程碑）
 
 设计依据见[交互输入归属与投递](../design/interaction-input-delivery.md)。
 
@@ -554,4 +556,4 @@ close → service close → Runtime shutdown → 关闭存储及外部 Executor�
 
 ## 单轮入口的归档策略
 
-`CoordinatorConfig::archive_settled_turns` 默认关闭，保留显式恢复历史工作的能力。仅专用的单轮收件服务启用，示例见[受管入口](managed-conversation.md#轮次归档)。归档后 `principal_state` 不再返回该任务，旧任务 ID 不再用于显式路由。输入账本和交付回执仍各自遵循原有保留策略。
+`CoordinatorConfig::archive_settled_turns` 默认关闭，保留显式恢复历史工作的能力。仅专用的单轮收件服务启用，示例见受管入口（`b94b27f:docs/api/managed-conversation.md#轮次归档`）。归档后 `principal_state` 不再返回该任务，旧任务 ID 不再用于显式路由。输入账本和交付回执仍各自遵循原有保留策略。

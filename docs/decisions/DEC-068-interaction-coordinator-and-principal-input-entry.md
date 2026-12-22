@@ -19,33 +19,33 @@
 
 Mira 的公开控制面目前以「调用方已经知道要开哪个会话、要提交哪个会话下的任务」为前提。
 
-**Runtime 面**（[`include/mira/runtime.hpp:89-130`](../../include/mira/runtime.hpp#L89-L130)）：
+**Runtime 面**（[`include/mira/runtime.hpp:89-130`](../../src/internal/mira/runtime.hpp#L89-L130)）：
 
 - `open_session(std::shared_ptr<IEnvironment>, SessionConfig)`、
   `submit_task(SessionId, TaskSpec)` 与 pause/resume/cancel/takeover/close
   —— **全部公开方法的寻址键都是 `TaskId` 或 `SessionId`**，
   没有任何方法接受或返回 principal / user / tenant。
 - `TaskSpec` 只有一个字段 `goal`
-  （[`include/mira/runtime.hpp:24-26`](../../include/mira/runtime.hpp#L24-L26)）——
+  （[`include/mira/runtime.hpp:24-26`](../../src/internal/mira/runtime.hpp#L24-L26)）——
   没有承载「用户补充的约束」的槽位。
 - **没有会话/任务枚举面**：`session_snapshot` / `task_snapshot` 都需要先有 ID；
   没有任何接口能回答「这个主体名下现在有哪些会话和任务」。
 - 内部 `sessions` / `tasks` / `operations` 是**纯内存 map**
   （[`src/runtime/runtime.cpp:143-147`](../../src/runtime/runtime.cpp#L143-L147)），
   **进程退出即丢**；恢复路径是**按任务**走 `RecoveryPlanner`
-  （[`include/mira/task_recovery.hpp:48-64`](../../include/mira/task_recovery.hpp#L48-L64)），
+  （[`include/mira/task_recovery.hpp:48-64`](../../src/internal/mira/task_recovery.hpp#L48-L64)），
   **不是**按会话重建。
 
 **Loop 面**：
 
 - `AgentLoop::enqueue_user_message(std::string message)`
-  （[`include/mira/agent_loop.hpp:156`](../../include/mira/agent_loop.hpp#L156)）向**调用方已经选定的**
+  （[`include/mira/agent_loop.hpp:156`](../../src/internal/mira/agent_loop.hpp#L156)）向**调用方已经选定的**
   loop 注入消息；它没有 input id，因此重试与断线重连场景下无法在 Loop 之前拦截重复投递。
   该队列有界（`max_pending_user_messages = 16`，
-  [`include/mira/agent_loop.hpp:74`](../../include/mira/agent_loop.hpp#L74)）且溢出返回
+  [`include/mira/agent_loop.hpp:74`](../../src/internal/mira/agent_loop.hpp#L74)）且溢出返回
   `ResourceExhausted` 而非静默丢弃——这是协调层要复用的背压范式。
 - **`ConversationLoop` 完全没有用户消息入队通道**：
-  [`include/mira/conversation_loop.hpp:200-297`](../../include/mira/conversation_loop.hpp#L200-L297)
+  [`include/mira/conversation_loop.hpp:200-297`](../../src/internal/mira/conversation_loop.hpp#L200-L297)
   只暴露 `set_model_input_supplier`（宿主每轮主动供图，带 `AgentLoopSpec`）、
   `set_model_input_identity`、`set_history_transformer` 与 `run`，
   **没有** `enqueue_user_message` 或任何等价入口。而 continuous 模式
@@ -56,11 +56,11 @@ Mira 的公开控制面目前以「调用方已经知道要开哪个会话、要
 
 - 主体身份**已经存在**：`PrincipalContext{tenant_id, user_id, host_id, auth_strength,
   authenticated_at, grants, identity_version}`
-  （[`include/mira/security.hpp:45-53`](../../include/mira/security.hpp#L45-L53)），
+  （[`include/mira/security.hpp:45-53`](../../src/internal/mira/security.hpp#L45-L53)），
   `UserId`/`TenantId`/`HostInstanceId` 是既有强类型 ID
   （[`include/mira/core_contracts.hpp:135-137`](../../include/mira/core_contracts.hpp#L135-L137)）。
   但它今天的身份是**会话的属性**——由 `SessionConfig` 承载
-  （[`include/mira/runtime.hpp:20-22`](../../include/mira/runtime.hpp#L20-L22)），
+  （[`include/mira/runtime.hpp:20-22`](../../src/internal/mira/runtime.hpp#L20-L22)），
   在 `open_session` 时绑定，而不是**输入入口的身份**。
 - `ControlIngressId`
   （[`include/mira/core_contracts.hpp:138`](../../include/mira/core_contracts.hpp#L138)）
@@ -118,7 +118,7 @@ Context / Memory / EventStore / ArtifactStore
 ```
 
 **协调层不实现第二套状态机。** 所有 Session/Task 的状态变化仍然只经
-`MiraRuntime` 的既有命令面发生（[`include/mira/runtime.hpp:97-120`](../../include/mira/runtime.hpp#L97-L120)）。
+`MiraRuntime` 的既有命令面发生（[`include/mira/runtime.hpp:97-120`](../../src/internal/mira/runtime.hpp#L97-L120)）。
 协调层是这些命令的**编排者**，不是替代者。既有命令的三阶段协议
 （`Submitted → Accepted/Rejected → Settled`，
 [核心契约设计 §5](../design/core_contracts_and_state_machine.md)）与
@@ -143,9 +143,9 @@ Context / Memory / EventStore / ArtifactStore
 协调层**不得**直接调用 Executor singleton。
 
 > **依赖注入约定**：`MiraRuntime` **不暴露** `kairo::Executor&`
-> （[`include/mira/runtime.hpp:89-130`](../../include/mira/runtime.hpp#L89-L130) 只暴露
+> （[`include/mira/runtime.hpp:89-130`](../../src/internal/mira/runtime.hpp#L89-L130) 只暴露
 > `RuntimeConfig`），因此协调层必须**显式注入** Executor 引用。
-> 沿用 `WorkflowRuntime` 的既有做法（[`include/mira/workflow_runtime.hpp:228`](../../include/mira/workflow_runtime.hpp#L228)）。
+> 沿用 `WorkflowRuntime` 的既有做法（[`include/mira/workflow_runtime.hpp:228`](../../src/internal/mira/workflow_runtime.hpp#L228)）。
 
 ### 2. 主体身份复用 `PrincipalContext`；注册表键为 `(TenantId, UserId)`
 
@@ -225,7 +225,7 @@ class IInputLedger {
 **存储所有者级的窄接口**，不并入 `IMemory`。
 
 - 不并入 `IMemory`：`IMemory` 的每个方法都绑定一个 scope
-  （[`include/mira/memory_contracts.hpp:381`](../../include/mira/memory_contracts.hpp#L381)），
+  （[`include/mira/memory_contracts.hpp:381`](../../src/internal/mira/memory_contracts.hpp#L381)），
   而输入台账是**主体级、跨会话、跨重启**的——它回答「这个 input id 之前发生过什么」，
   不是「这个 scope 里有哪些记忆」。
 - 不并入 `IMemoryRetentionSweep`：清扫按保留期回收已到期数据；台账按**幂等窗口**保留
@@ -316,7 +316,7 @@ struct RoutingDecision final {
   是 Loop 侧消费该选择的唯一通道。
 
 > **作用域澄清（新增）**：Layer 0 是**单次请求**的纯函数
-> （[`include/mira/context_manager.hpp:105-116`](../../include/mira/context_manager.hpp#L105-L116)
+> （[`include/mira/context_manager.hpp:105-116`](../../src/internal/mira/context_manager.hpp#L105-L116)
 > 明写「pure functions of the request」），**不跨任务、不跨主体、不跨请求**。
 > issue #111 §3「复用 Layer 0 的最终准入」成立，但**不等于** Layer 0 已经具备
 > 跨任务的预算准入——那属于 DEC-069 的容量预算，二者不可混谈。
@@ -329,7 +329,7 @@ struct RoutingDecision final {
   **不得**看起来像是在回答用户刚发出的另一句话（issue #111 §5）。
 - 输入口在执行任务、等待工具或等待某个澄清时**持续可用**；新输入的接纳有界且可观察
   （经 Executor 队列容量与 `SchedulingMetricsSnapshot` 的拒绝计数，
-  [`include/mira/runtime.hpp:41-55`](../../include/mira/runtime.hpp#L41-L55)）。
+  [`include/mira/runtime.hpp:41-55`](../../src/internal/mira/runtime.hpp#L41-L55)）。
 
 **事件面版本化约定（新增，冻结）**：
 
@@ -381,7 +381,7 @@ struct RoutingDecision final {
   工具装配全部拉进协调层，扩大耦合面，并绕过 M25 已冻结的薄缝形态。
   后续若需要，**须另立上位决策**。
 - **把主体标识加进 `AgentLoopSpec`**：**暂不采纳**。`AgentLoopSpec`
-  （[`include/mira/agent_loop.hpp:95-101`](../../include/mira/agent_loop.hpp#L95-L101)）
+  （[`include/mira/agent_loop.hpp:95-101`](../../src/internal/mira/agent_loop.hpp#L95-L101)）
   今天是全仓统一的**任务帧身份三元组**，被三个供给缝与事件面共用。若主体要进入
   身份门控口径，**加在 `AgentLoopSpec` 上比改各 supplier 签名更一致**；
   但这是公开契约的 minor 版本变更（DEC-002），且首阶段的主体门控

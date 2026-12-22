@@ -74,7 +74,7 @@ M34 适用于“查一下过去相关决策”这类**父任务内按需工作**
 
 [ConversationLoop::build_request](../../src/model/conversation_loop.cpp) 直接装配 System、
 User envelope 和 history，再经 tool selector 交 gateway；当前该文件没有调用
-`IContextManager::prepare`。[HistoryTransformer](../../include/mira/conversation_loop.hpp)
+`IContextManager::prepare`。[HistoryTransformer](../../src/internal/mira/conversation_loop.hpp)
 只看工具/会话 replay，看不到完整 system、goal、常驻用户指令、供给 parts 和最终工具 schema。
 Continuous 模式会提交有效变换后的 history，失败退回 raw replay，再做容量检查。
 

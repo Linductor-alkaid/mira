@@ -66,7 +66,7 @@
   [DEC-021](../decisions/DEC-021-workflow-tool-channel.md) 纪律——工具标记不构成
   对下游动作的授权豁免。
 - **规则产出不是授权来源**（RULE-09 延伸，DEC-037 决策 5）：`ReactiveRule` 触发
-  不构成 [PolicyEngine](../../include/mira/security.hpp)（DEC-004）豁免——任何
+  不构成 [PolicyEngine](../../src/internal/mira/security.hpp)（DEC-004）豁免——任何
   真实副作用仍经既有 capability/freshness/权限校验。T1 无真实副作用，本条为
   T2+/T6 集成的绑定约束，随集成阶段进入测试面。
 - **术语边界（消歧注记）**：本阶段的 Temporal Policy 与既有

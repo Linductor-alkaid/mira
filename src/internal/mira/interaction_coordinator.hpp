@@ -792,7 +792,7 @@ class InteractionCoordinator final {
 
   private:
     friend class SettledMemoryRecovery;
-    friend class ManagedConversation;
+    friend class TurnEngine;
     [[nodiscard]] std::shared_ptr<MemoryAgentService> managed_memory_service() const;
     [[nodiscard]] Result<InputDisposition> submit_impl(InputEnvelope, bool resume);
     class Impl;

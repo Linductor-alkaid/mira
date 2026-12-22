@@ -1,4 +1,4 @@
-#include <mira/model_profile.hpp>
+#include <mira/model_router.hpp>
 
 #include "model_profile_internal.hpp"
 

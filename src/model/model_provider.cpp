@@ -12,6 +12,21 @@
 #include <vector>
 
 namespace mira {
+
+Result<std::shared_ptr<IModelProvider>>
+make_chat_provider(std::shared_ptr<const ModelProfile> profile,
+                   std::shared_ptr<IHttpTransport> transport) {
+    if (!profile || !transport) {
+        Error error;
+        error.code = ErrorCode::InvalidArgument;
+        error.safe_message = "model profile and transport required";
+        return error;
+    }
+    if (auto valid = profile->validate(); !valid)
+        return valid.error();
+    return std::shared_ptr<IModelProvider>{std::make_shared<OpenAiCompatibleProvider>(
+        std::move(profile), std::move(transport), nullptr)};
+}
 namespace {
 
 class BoundArtifactSource final : public IArtifactSource {

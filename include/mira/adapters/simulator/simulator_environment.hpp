@@ -1,7 +1,7 @@
 #pragma once
 
-#include <mira/artifact_store.hpp>
 #include <mira/environment.hpp>
+#include <span>
 
 #include <array>
 #include <cstdint>

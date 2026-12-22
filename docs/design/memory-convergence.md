@@ -74,7 +74,7 @@
 | [在线投影 251、重建 292、332](../../src/interaction/interaction_memory_settlement.cpp#L251) | 分别跳过在线更新、过期候选及读取事件后已过期的原输入 |
 | [发现 382、410](../../src/interaction/interaction_memory.cpp#L382)和[续办 511–518](../../src/interaction/interaction_memory.cpp#L511) | 扫描前后两次过滤，即使已知任务也会明确拒绝续办 |
 
-[默认窗口 529](../../include/mira/interaction_coordinator.hpp#L529)为 24 小时，[普通收件 181](../../src/host/managed_conversation.cpp#L181)有 90 秒期限。
+[默认窗口 529](../../src/internal/mira/interaction_coordinator.hpp#L529)为 24 小时，[普通收件 181](../../src/host/managed_conversation.cpp#L181)有 90 秒期限。
 **推断：** 对普通轮次更直接的反例是送达后断电、隔天重开。跨窗才完成是通用完成回调的边界例，不声称普通轮次正常能跑一天。
 只改最后一处既找不回被跳过的工作，也不能补建从未保存的依据。
 
@@ -91,13 +91,13 @@
   **推断：** 已返回但被裁掉的命中会漏计；只改生成回执的位置也不会自动改变上述到期判断。世界事实的业务有效期不能随遗忘续期一起延长。
 - **遗忘。** [单项 459–496](../../src/context/memory_agent_forget.cpp#L459)及[范围 210–267](../../src/context/memory_agent_scope_forget.cpp#L210)有准备与完成记录，后者可清会话索引；
   [索引 1037–1072](../../src/storage/sqlite_conversation_index.cpp#L1037)按范围封锁、删除分段。[附件可擦 515](../../src/storage/artifact_store.cpp#L515)，
-  但 [IEventStore 156–166](../../include/mira/event_store.hpp#L156)未提供单项载荷擦除，§1 的正文仍有另一条读取路径。
+  但 [IEventStore 156–166](../../src/internal/mira/event_store.hpp#L156)未提供单项载荷擦除，§1 的正文仍有另一条读取路径。
   **推断：** 禁止重建某个范围不等于事件正文已清；也不能拿整个会话封锁来代替一次自然遗忘。
-- **容量。** [事件默认 196](../../include/mira/event_store.hpp#L196)为 100,000 条，[追加 629–652](../../src/storage/event_store.cpp#L629)可按条拒绝；
-  [索引默认 19–26](../../include/mira/sqlite_conversation_index.hpp#L19)为 128 会话、4096 分段，[写入 607–626](../../src/storage/sqlite_conversation_index.cpp#L607)检查累计数量。
-  [工作和作业各 64](../../include/mira/memory_agent.hpp#L275)则不同：[下一次准入 50–71](../../src/interaction/interaction_memory.cpp#L50)会释放合格绑定，失败等情况保留。
+- **容量。** [事件默认 196](../../src/internal/mira/event_store.hpp#L196)为 100,000 条，[追加 629–652](../../src/storage/event_store.cpp#L629)可按条拒绝；
+  [索引默认 19–26](../../src/internal/mira/sqlite_conversation_index.hpp#L19)为 128 会话、4096 分段，[写入 607–626](../../src/storage/sqlite_conversation_index.cpp#L607)检查累计数量。
+  [工作和作业各 64](../../src/internal/mira/memory_agent.hpp#L275)则不同：[下一次准入 50–71](../../src/interaction/interaction_memory.cpp#L50)会释放合格绑定，失败等情况保留。
   这是在用资源限制，不是只能记 64 件事；未结工作长期占槽仍有挤占风险。
-- **字节。** §1 打开 `memory.db` 仅指定路径；[预算默认零 87](../../include/mira/sqlite_memory_store.hpp#L87)，[打开 3056](../../src/storage/sqlite_memory_store.cpp#L3056)非零才创建
+- **字节。** §1 打开 `memory.db` 仅指定路径；[预算默认零 87](../../src/internal/mira/sqlite_memory_store.hpp#L87)，[打开 3056](../../src/storage/sqlite_memory_store.cpp#L3056)非零才创建
   [主库及三个伴随文件的计量 254–271](../../src/storage/memory_capacity_vfs.cpp#L254)。[已有重要性写入 3327、3361](../../src/storage/sqlite_memory_store.cpp#L3327)针对世界事实和偏好。
   **推断：** 即使打开该预算，也未覆盖其他历史文件；现有过期清扫和分值字段均不能证明全局低分优先清至 70%。
 

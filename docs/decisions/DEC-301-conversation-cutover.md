@@ -6,7 +6,7 @@
 
 ## 背景与问题
 
-[DEC-296](DEC-296-host-intake.md) 已明确唯一入口与收件语义。[现有公开面](../../include/mira/managed_conversation.hpp#L235)
+[DEC-296](DEC-296-host-intake.md) 已明确唯一入口与收件语义。现有公开面（`99fea7e6:include/mira/managed_conversation.hpp:235`）
 还支持借用服务、宿主分步执行和独立到期派发。Mirage 的固定依赖及三条调用路径仅用作[现状证据](../design/conversation-cutover.md)。
 维护者明确：旧版完全弃用，新版先在有限环境验证，不直接上线；即使尚未写入任何新事实，也不退回旧版。
 
@@ -38,3 +38,7 @@
 
 [M43-01](../plans/m43-convergence-plan.md) 按[入口差异 §3–4](../design/conversation-cutover.md)核对新版安装面、受限环境与失败复验；
 M43-08 汇总各批次条件。本次仅确认规划，不代表已改接口、已完成联验或已获实施授权。
+
+## M44-05 实施边界（2026-12-21）
+
+按 DEC-002 对破坏性变更提升包主版本至 1.0.0，精确匹配，不发布 B01 包。以[宿主契约](../api/managed-conversation.md)取代旧签名；`open` 在新版运行协调就绪前明确拒绝启动，不借用旧同步调用、不构造可用实例。收件、查询、控制、关闭均为同一实例的契约，不新增 wire schema。拒绝启动不是运行验收；B02–B07 须替换此边界并分别补足行为证据。

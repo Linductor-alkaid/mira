@@ -5,56 +5,43 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-foreach(HEADER IN ITEMS
-        mira/version.hpp
-        mira/environment.hpp
-        mira/core_contracts.hpp
-        mira/coordinates.hpp
-        mira/observation.hpp
-        mira/observation_pipeline.hpp
-        mira/event_store.hpp
-        mira/action_journal.hpp
-        mira/verified_fact.hpp
-        mira/content_markers.hpp
-        mira/model_context_admission.hpp
-        mira/memory_agent.hpp
-        mira/extraction_model_provider.hpp
-        mira/social_mention_inference.hpp
-        mira/tool_module_mcp.hpp
-        mira/tool_catalog.hpp
-        mira/managed_conversation.hpp
-        mira/goal_dispatch_poller.hpp
-        mira/embedding_math.hpp
-        mira/embedding_provider.hpp
-        mira/reranker_provider.hpp
-        mira/hybrid_retrieval_wiring.hpp
-        mira/action_dispatcher.hpp
-        mira/artifact_store.hpp
-        mira/security.hpp
-        mira/text_segmentation.hpp
-        mira/replay.hpp
-        mira/runtime.hpp
-        mira/adapters/simulator/simulator_environment.hpp
-        mira/adapters/net/mbedtls_tls.hpp
-        mira/adapters/net/openssl_tls.hpp
-        mira/adapters/net/socket_transport.hpp
-        mira/workflow_ir.hpp
-        mira/workflow_run.hpp
-        mira/workflow_versioning.hpp
-        mira/workflow_events.hpp
-        mira/workflow_tools.hpp
-        mira/workflow_compiler.hpp
-        mira/workflow_runtime.hpp
-        mira/workflow_recovery.hpp)
+# Reviewed host surface, also catch unlisted public headers added by accident.
+set(PUBLIC_HEADERS
+    mira/adapters/image/png.hpp
+    mira/adapters/net/mbedtls_tls.hpp
+    mira/adapters/net/mcp_digest.hpp
+    mira/adapters/net/openssl_tls.hpp
+    mira/adapters/net/socket_transport.hpp
+    mira/adapters/simulator/simulator_environment.hpp
+    mira/coordinates.hpp
+    mira/core_contracts.hpp
+    mira/digest.hpp
+    mira/environment.hpp
+    mira/json.hpp
+    mira/managed_conversation.hpp
+    mira/model_contracts.hpp
+    mira/model_preview.hpp
+    mira/model_profile.hpp
+    mira/model_transport.hpp
+    mira/observation.hpp
+    mira/provider.hpp
+    mira/sensitivity.hpp
+    mira/version.hpp
+)
+file(GLOB_RECURSE DISTRIBUTED RELATIVE "${MIRA_INCLUDE_DIR}" "${MIRA_INCLUDE_DIR}/mira/*")
+list(SORT PUBLIC_HEADERS)
+list(SORT DISTRIBUTED)
+if(NOT "${PUBLIC_HEADERS}" STREQUAL "${DISTRIBUTED}")
+    message(FATAL_ERROR "Unexpected host header inventory: ${DISTRIBUTED}")
+endif()
+foreach(HEADER IN LISTS PUBLIC_HEADERS)
     string(REPLACE "/" "_" TARGET_NAME "${HEADER}")
     string(REPLACE "." "_" TARGET_NAME "${TARGET_NAME}")
     set(SOURCE_FILE "${CMAKE_CURRENT_BINARY_DIR}/${TARGET_NAME}.cpp")
     file(WRITE "${SOURCE_FILE}" "#include <${HEADER}>\nint main() { return 0; }\n")
     add_executable("header_${TARGET_NAME}" "${SOURCE_FILE}")
     target_include_directories("header_${TARGET_NAME}" PRIVATE "${MIRA_INCLUDE_DIR}")
-    # Mirror the public worker and cancellation types in the network and MCP APIs.
-    # Keep other headers independently compilable without the kairo include path.
-    if(HEADER MATCHES "^mira/(adapters/net/|tool_module_mcp[.]hpp$|tool_catalog[.]hpp$|managed_conversation[.]hpp$)")
+    if(HEADER STREQUAL "mira/adapters/net/socket_transport.hpp")
         target_include_directories("header_${TARGET_NAME}" SYSTEM PRIVATE
             "${KAIRO_INCLUDE_DIR}")
     endif()
