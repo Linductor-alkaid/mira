@@ -6,6 +6,10 @@
 > 工作项：M30-05、M30-38
 > 依据：[DEC-140](DEC-140-source-account-identity.md)、[DEC-185](DEC-185-advisory-preference-recall.md)、[DEC-266](DEC-266-autonomous-agent-decisions.md)
 
+**2026-12-21 新阶段适用范围**（[DEC-294](DEC-294-product-baseline.md)）：
+`M-01`、`M-05` 延续发言者偏好归属社交画像。
+旧 `User` 数据的审核与擦除责任不构成并行写入或召回路径，存量处置需另行确认。
+
 ## 决策
 
 外部消息中发言者陈述的偏好属于该发言者的社交画像。宿主从受信入口取得环境和来源账号，

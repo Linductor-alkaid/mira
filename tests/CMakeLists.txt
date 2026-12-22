@@ -45,9 +45,7 @@ mira_add_test(mira_contract_test contract/environment_contract_test.cpp contract
 mira_add_test(mira_text_segmentation_contract_test contract/text_segmentation_contract_test.cpp
     contract)
 mira_add_test(mira_executor_integration_test integration/executor_lifecycle_test.cpp integration)
-mira_add_test(mira_replay_test replay/deterministic_replay_test.cpp replay)
 mira_add_test(mira_stress_test stress/runtime_ordering_stress_test.cpp stress)
-mira_add_test(mira_benchmark_smoke benchmark/control_plane_benchmark.cpp benchmark)
 mira_add_test(mira_m1_core_test m1/m1_core_test.cpp contract)
 mira_add_test(mira_m1_action_journal_test m1/m1_action_journal_test.cpp "contract;m1")
 add_executable(mira_m1_journal_crash_probe m1/m1_journal_crash_probe.cpp)
@@ -133,6 +131,7 @@ mira_add_m3_test(mira_m3_conversation_input_supply_test m3/m3_conversation_input
 mira_add_m3_test(mira_m3_conversation_input_reuse_test m3/m3_conversation_input_reuse_test.cpp)
 mira_add_m3_test(mira_m3_conversation_history_transform_test m3/m3_conversation_history_transform_test.cpp)
 mira_add_m3_test(mira_m3_replay_test m3/m3_replay_test.cpp)
+set_property(TEST mira_m3_replay_test APPEND PROPERTY LABELS replay)
 mira_add_m3_test(mira_m3_upload_test m3/m3_upload_test.cpp)
 mira_add_test(mira_agent_harness_test integration/agent_harness_test.cpp integration)
 
@@ -837,40 +836,6 @@ mira_add_m25_test(mira_m25_loop_seam_test m25/m25_loop_seam_test.cpp)
 mira_add_m25_test(mira_m25_host_orchestration_test m25/m25_host_orchestration_test.cpp)
 
 # ---------------------------------------------------------------------------
-# M26 (DEC-037 Stage T1): the temporal-policy conditional-strategy minimal
-# deterministic closed loop - TemporalHistory bounded ring, ReactiveRule
-# schema v1 (mira.policy.rule.v1), ReactivePolicyRuntime step/lifecycle and
-# the induce -> adopt -> test -> promote -> replay evidence pipeline over a
-# frozen synthetic dataset. Gates T1-G1..G3 live in the tests/m26/
-# contract/lifecycle matrix (IVA-owned; split by the architecture
-# max-file-lines budget along the M24 precedent), T1-G4/G5 in the eval
-# harness with the pinned dataset digest and byte-identical pipeline
-# replays (M16-M20 convention). Labels integration;m26, TIMEOUT 120.
-# ---------------------------------------------------------------------------
-
-function(mira_add_m26_test name source)
-    add_executable(${name} ${source})
-    target_link_libraries(${name} PRIVATE Mira::core kairo::kairo)
-    target_include_directories(${name} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-    target_include_directories(${name} SYSTEM PRIVATE
-        "${PROJECT_SOURCE_DIR}/third_party/kairo/include")
-    mira_enable_warnings(${name})
-    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-        target_compile_options(${name} PRIVATE -Wno-deprecated-declarations)
-    endif()
-    mira_enable_sanitizers(${name})
-    add_test(NAME ${name} COMMAND ${name})
-    set_tests_properties(${name} PROPERTIES LABELS "integration;m26" TIMEOUT 120)
-endfunction()
-
-mira_add_m26_test(mira_m26_temporal_policy_test m26/m26_temporal_policy_test.cpp)
-# The gate matrix is split by responsibility across two translation units;
-# both link into the single target and the case table in
-# m26_temporal_policy_test.cpp drives all cases.
-target_sources(mira_m26_temporal_policy_test PRIVATE m26/m26_lifecycle.cpp)
-mira_add_m26_test(mira_m26_temporal_policy_eval m26/m26_temporal_policy_eval.cpp)
-
-# ---------------------------------------------------------------------------
 # M27 (DEC-041 first stage): the session World State projection core - the
 # entity-vocabulary catalog consistency and fail-closed matrix (WS-G1), the
 # purity/operator/capacity/fail-closed matrix (WS-G2/G4/G5) and the
@@ -1059,8 +1024,7 @@ mira_add_test(mira_m30_persona_test m30/m30_persona_test.cpp "contract;m30")
 # ---------------------------------------------------------------------------
 # M7 (DEC-009 Stage TM0): the tool module contract layer - governed capability
 # catalog, fail-closed manifest parsing and deterministic negotiation. Pure
-# computation over caller-supplied data; gates M7-TM0-G1..G5 live in the test,
-# G6 in examples/minimal_consumer.cpp.
+# computation over caller-supplied data; gates M7-TM0-G1..G5 live in the test.
 # TM1 (registry lifecycle, DEC-009/DEC-042): origin trust, state machine,
 # tombstone, negotiation trigger hooks and the Executor-routed deploy
 # verification path; gates M7-TM1-G1..G6.

@@ -999,8 +999,11 @@ int g3_consistency_fail_closed_matrix() {
 int g3_empty_projection_is_defined() {
     // Empty active set + empty negotiation: a legal empty view with a defined
     // digest (the M3 empty-allowlist path; design section 14).
-    auto projected =
-        project_tool_exposure(70, std::span<const ModuleSnapshot>{}, ModuleNegotiationResult{});
+    const std::vector<ModuleSnapshot> active;
+    const auto negotiation =
+        negotiate_modules(active, EnvironmentCapabilities{}, CapabilityCatalog::core());
+    MIRA_CHECK(negotiation.modules.empty());
+    auto projected = project_tool_exposure(70, active, negotiation);
     MIRA_CHECK(projected.has_value());
     const ToolExposure &exposure = projected.value();
     MIRA_CHECK(exposure.tools.empty());

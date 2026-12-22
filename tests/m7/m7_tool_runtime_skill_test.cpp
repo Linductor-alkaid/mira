@@ -1081,13 +1081,10 @@ int m30_skill_hint_uses_completed_skill_evidence() {
 }
 
 // ---------------------------------------------------------------------------
-// G6: consumer closure surface (M7-TR2-G6; consumer binary run via ctest)
+// G6: internal contract coverage (M7-TR2-G6)
 // ---------------------------------------------------------------------------
 
 int g6_public_surface_closure() {
-    // The new public vocabulary is self-describing and the degraded event
-    // round trip is usable from a standalone TU (the full closure runs as the
-    // mira_minimal_consumer test).
     MIRA_CHECK(kWorkflowToolRefsSchema == "mira.workflow.tool_refs.v1");
     MIRA_CHECK(kWorkflowToolCompatSchema == "mira.workflow.tool_compat.v1");
     MIRA_CHECK(kToolReferenceScheme == "toolref:");

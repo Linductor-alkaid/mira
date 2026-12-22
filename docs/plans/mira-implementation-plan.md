@@ -2,7 +2,35 @@
 
 > 状态：In Progress
 > 负责人：Mira Maintainers
-> 更新日期：2026-12-16
+> 更新日期：2026-12-21
+
+**当前阶段：架构收敛与产品重构。** 2026-12-21 维护者审查通过[产品需求基线 1.0](../design/product-requirements.md)，
+[M41](m41-product-baseline.md) 完成。[M42](m42-target-architecture.md) 六组目标设计已全部确认并冻结：
+[目标架构与状态所有权](../design/target-architecture.md)、
+[唯一宿主入口与收件顺序](../design/host-intake.md)、[角色、任务和执行交接](../design/task-handoff.md)、
+[记忆、历史与未结工作](../design/memory-continuity.md)、[能力、权限与效果](../design/capability-effects.md)及
+[生命周期、依赖与整体复核](../design/runtime-lifecycle.md)。启动即在既有授权内自主运行，桌面有人使用时让出，空闲后自动续办。
+[M43](m43-convergence-plan.md) 八组规划已全部确认，存量差异、裁撤顺序与受限验证方案评议完成。
+第一组[对话入口与 Mirage 装配](../design/conversation-cutover.md)已确认：[DEC-301](../decisions/DEC-301-conversation-cutover.md)
+明确弃用旧版，不做兼容、迁移或版本回退；新版先受限验证，问题在新版修复。
+第二组[收件与运行收敛](../design/runtime-convergence.md)及 [DEC-302](../decisions/DEC-302-runtime-convergence.md) 已确认：
+合并受理判断，交付按操作留证；统一运行协调，先消除占池等待再移除私有执行器生命周期。
+第三组[任务收敛](../design/task-convergence.md)及 [DEC-303](../decisions/DEC-303-task-convergence.md) 已确认：
+按明确决定安排工作，撤历史分类自动建约、到期专用文本循环和 Mirage 独立任务编排。
+第四组[记忆收敛](../design/memory-convergence.md)及 [DEC-304](../decisions/DEC-304-memory-convergence.md) 已确认：
+彻底删除 User 专属偏好与 Mirage 单独偏好服务，撤宿主拼接历史和分类恢复编排；保留社会取证，统一推进未结事项。
+第五组[能力收敛](../design/capability-convergence.md)及 [DEC-305](../decisions/DEC-305-capability-convergence.md) 已确认：
+按原操作核权与防重后撤两套局部派发表，撤宿主会话裁决和模型隐式换源，逐笔核算消耗；分别验收思考别名及截断。
+第六组[流程收敛](../design/workflow-convergence.md)及 [DEC-306](../decisions/DEC-306-workflow-convergence.md) 已确认：
+有向图逐边核对现场，原任务内直接嵌套，撤流程转技能别名、旧策略选择与失败钩子。
+第七组[安装契约与其余资产](../design/asset-convergence.md)及 [DEC-307](../decisions/DEC-307-asset-convergence.md) 已确认：
+源码与安装包提供同一宿主契约，保留模拟器、视觉桥与跨平台验证，撤独立装配示例、基线运行时和独立时序规则引擎。
+第八组[分批实施与受限验证](../design/implementation-sequence.md)及 [DEC-308](../decisions/DEC-308-implementation-sequence.md) 已确认：
+先验证受理、效果和回收，再扩展任务、记忆和流程；Mira 完整复验后才接入 Mirage。
+[M44](m44-public-contract-and-retirement.md) 已获授权，范围为 B01 新版公共契约与旧资产裁撤；不发布中间 SDK。
+M44 已完成 2/6：01 撤独立时序规则引擎，02 移交生命周期与顺序验证，撤 RuntimeBaseline 和最小示例。
+下一项 03 核对行为验证去向后撤其余 16 个独立示例，撤 `memory_chat` 的 `--inspect-file` 自组循环，`mcp_digest` 仅作离线摘要。
+本文原 v1 边界和以下实施记录保留历史语境，不自动成为新阶段范围。
 
 2026-12-16，[M40 统一工具接入](m40-unified-tool-access.md) 完成。原生与 MCP 工具已在 Mirage 桌面和持久入口联验。默认历史的承诺在回复保存后确认，到期任务独立投递。跨库中断恢复由 [M37-08](m37-independent-agent-and-delegation.md) 跟踪。
 
@@ -597,6 +625,10 @@ M5/M6 的交付项（本地 OCR/检测/任务 ONNX 感知、连续轨迹与摇�
 | [M38](m38-incremental-workflow-learning.md) | 从任务尝试增量更新学习草稿，跨重启接收指导、再探索、验证和发布 | M11～M14、M27；受管联验依赖 M37-08/09/11 | 离线参考宿主学习闭环 | Planned |
 | [M39](m39-agent-perception.md) | 统一常驻感知、视觉工作记忆及跨路径证据 | M27、M37，供 M38 使用 | Mirage 联验 | In Progress |
 | [M40](m40-unified-tool-access.md) | 统一工具接入、发现和授权 | M7、M35、M37 | 原生宿主与 MCP 分阶段联验 | Completed |
+| [M41](m41-product-baseline.md) | 架构收敛与产品重构：产品需求重新固化 | 四阶段审计确认 | 需求基线 1.0，不发布二进制 | Completed |
+| [M42](m42-target-architecture.md) | 架构收敛与产品重构：目标架构与职责所有权设计 | M41 | 目标架构设计冻结，不发布二进制 | Completed |
+| [M43](m43-convergence-plan.md) | 架构收敛与产品重构：存量差异、裁撤与实施规划 | M42 | 八批实施顺序与受限验证方案已确认，不发布二进制 | Completed |
+| [M44](m44-public-contract-and-retirement.md) | 架构收敛与产品重构：新版公共契约与旧资产裁撤（B01） | M43 | 源码和安装包的唯一宿主契约编译链接验收，不发布中间 SDK | In Progress |
 
 ### 4.1 当前状态复核与后续入口（2026-09-09）
 
@@ -1647,7 +1679,7 @@ M4–M7 的范围、稳定工作项、Executor 路由、测试矩阵、风险、
 | [DEC-033](../decisions/DEC-033-hybrid-visual-grounding.md) | Android 混合视觉 Grounding 管线（Issue #25；统一区域契约、事件驱动调度、许可约束） | Accepted（方向；实现受 DEC-011 证据门禁约束） | 保持 `MNT-202609-27` 证据门禁（DEC-042 不解锁；随证据另行立项） |
 | [DEC-034](../decisions/DEC-034-minimal-eval-profile.md) | 离散动作与 Workflow 最小评估 Profile v1（四臂对照、17 case、跑前冻结口径与阈值） | Accepted（规范冻结；harness 实现归 `MNT-202609-29`） | 阶段 F 后续（`MNT-202609-28` 产出） |
 | [DEC-036](../decisions/DEC-036-consolidation-model-supply.md) | 语义固化与 Working Context 的模型供给口径（可用源模型，不要求专用小模型；部分修订 DEC-032/DEC-035） | Accepted | M17–M20（历史证据保留，不追溯改写） |
-| [DEC-037](../decisions/DEC-037-temporal-policy.md) | Temporal Policy——高频条件策略的经验固化方向（Issue #50；统一 Policy 抽象，Stage T1–T6） | Accepted（方向；Stage T1 已由 [M26](m26-temporal-policy-stage-t1.md) 交付关闭（PR #70，`Completed`）；T2/T3/T6 受 DEC-011 门禁） | M26（Stage T1）；T2–T6 逐阶段另行立项 |
+| [DEC-037](../decisions/DEC-037-temporal-policy.md) | Temporal Policy 独立时序规则引擎 | Superseded by [DEC-307](../decisions/DEC-307-asset-convergence.md) | M26 历史交付；M44-01 撤销 |
 | [DEC-038](../decisions/DEC-038-unified-behavior-trace.md) | 统一 Behavior Trace——执行轨迹的三层语义投影（Issue #55/#56；L0 事件/L1 语义行为/L2 narrative，承接 DEC-026 §4 轨迹抽取非目标） | Accepted（方向；实现未开始） | M38 先消费学习所需的 L1 子集，完整 L1/L2 另行立项。词表沿用 [DEC-046](../decisions/DEC-046-entity-vocabulary-alignment.md) |
 | [DEC-039](../decisions/DEC-039-mcp-tool-module-admission.md) | MCP 工具模组准入——部署时注册的外部 Tool 来源（Issue #56；部分修订 DEC-009 备选方案第 5 条） | Accepted | M7 已交付清单准入，[M40](m40-unified-tool-access.md) 接入 HTTP 和 Linux stdio 客户端 |
 | [DEC-040](../decisions/DEC-040-tool-reference-and-skill-layer.md) | Tool 稳定引用、兼容状态与 Skill 层级（Issue #55/#56；引用钉住/跟随、`Runnable/Degraded/Invalid` 投影、Skill=暴露为 Tool 的 Workflow） | Accepted（方向；首阶段 TR0 稳定引用与兼容投影已由 [M7](m7-tools-evaluation-platform-v1.md) TR0 交付关闭（引用语法 v1 随该阶段冻结）；TR1 Skill 生命周期随后续阶段立项） | M7 模组体系落地后随其后阶段另行立项（[DEC-042](../decisions/DEC-042-m7-scope-redefinition.md)） |
@@ -1656,7 +1688,7 @@ M4–M7 的范围、稳定工作项、Executor 路由、测试矩阵、风险、
 | [DEC-043](../decisions/DEC-043-architecture-policy-and-baseline.md) | 机器可检查的架构策略、基线与契约四件套交付标准（`MNT-202609-35`–`38`；policy 单一来源 + CI 门禁 + 基线渐进治理 + 术语表 + 阶段冻结协议） | Accepted | 维护轮（2026-09 第五轮起持续生效） |
 | [DEC-044](../decisions/DEC-044-multi-agent-context-fork-boundary.md) | 多 Agent 工作流场景与 Subagent 上下文隔离边界（Issue #48；Stage W5：subagent = Agent Harness 控制平面内父会话旁的子 Session、fork = 子会话基线 + schema 1.2 溯源、机械确定性 merge policy、W3/W4 共存边界；Workflow fork 保持 DEC-019 扩展位） | Accepted（方向；实现由 [M24](m24-context-curator-stage-w5.md) 承载） | M24（Stage W5） |
 | [DEC-045](../decisions/DEC-045-agent-loop-working-context-seam.md) | Agent Loop 的 Working Context 快照供给缝与宿主编排边界（宿主集成轮：可选供给依赖 + `build_request` 经 Layer 0 转换注入已提交快照（身份对齐/有界/降级）；Loop 零自动化，W3/W4/W5 宿主显式编排；自动 fork-merge/自动晋升/模型介导合并须各自上位决策） | Accepted（实现已由 [M25](m25-host-integration-round.md) 交付关闭，PR #69） | M25（宿主集成轮） |
-| [DEC-046](../decisions/DEC-046-entity-vocabulary-alignment.md) | 跨投影实体词表对齐——ElementRef / App Model state_id / toolref / L0 事件引用的共享词表 v1（DEC-038/DEC-041 共同立项前置；四组既有契约实体集为基线，Memory `subject_id` 与 T1 `entity_key` 以映射规则登记；词表唯一承载 [实体词表设计](../design/entity_vocabulary_design.md)） | Accepted | M27 |
+| [DEC-046](../decisions/DEC-046-entity-vocabulary-alignment.md) | 跨投影实体词表对齐——ElementRef / App Model state_id / toolref / L0 事件引用的共享词表 v1（DEC-038/DEC-041 共同立项前置；四组既有契约实体集为基线，词表唯一承载 [实体词表设计](../design/entity_vocabulary_design.md)） | Accepted（独立规则事件部分由 DEC-307 替代） | M27、M44-01 |
 | [DEC-047](../decisions/DEC-047-conversational-loop-and-canonical-tool-parts.md) | 无观察对话循环与规范工具回填契约（Issue #73 / MIRA-20261004-001；`ToolCallPart`/`ToolResultPart` + `make_tool_*_item` 进 `ModelRequest.input`、两 dialect 原生线格式、`parse_decision` Text 模式工具提案语义、公开 `ConversationLoop` 文本回答终态；AgentLoop 设备闭环语义不变） | Accepted | [维护轮 2026-10](maintenance-2026-10-mirage-feedback-round2.md) |
 | [DEC-048](../decisions/DEC-048-kairo-0.6.0-migration.md) | 随附并发库升级 kairo v0.6.0（上游 Executor 更名 + 兼容层清理窗口；submodule `third_party/kairo`、全树 `kairo::`/`<kairo/...>` 迁移、6 处 API 适配；吸收 0.5.2/0.5.3 评审修复；Scheduling Runtime 暂不接入；EXE-20260922-001 不随升级关闭） | Accepted | [维护轮 2026-10（kairo 迁移）](maintenance-2026-10-kairo-migration.md) |
 | [DEC-288](../decisions/DEC-288-task-execution-strategy.md) | 对外会话调度任务，任务会话按步骤选择执行方式 | Accepted | M37-08/09/11 |
@@ -1665,6 +1697,21 @@ M4–M7 的范围、稳定工作项、Executor 路由、测试矩阵、风险、
 | [DEC-291](../decisions/DEC-291-agent-perception.md) | Mira 管理视觉感知和工作记忆，Core 保持解耦 | Accepted | M39 |
 | [DEC-292](../decisions/DEC-292-versioned-delegation.md) | 受管委托按个体状态版本结算 | Accepted | M37-02/03/04/08 |
 | [DEC-293](../decisions/DEC-293-unified-tool-access.md) | 外部工具统一接纳与任务授权 | Accepted | M40 |
+| [DEC-294](../decisions/DEC-294-product-baseline.md) | 以可观察行为作为架构收敛的产品基线 | Accepted | M41 |
+| [DEC-295](../decisions/DEC-295-state-ownership.md) | 按事实归属划分写入权，角色共用执行机制 | Accepted | M42-01 |
+| [DEC-296](../decisions/DEC-296-host-intake.md) | 唯一入口返回收件结果，相关动作与受理排定先后 | Accepted | M42-02 |
+| [DEC-297](../decisions/DEC-297-task-handoff.md) | 任务角色持续负责，父执行有界，流程失败交回原任务 | Accepted | M42-03 |
+| [DEC-298](../decisions/DEC-298-memory-continuity.md) | 按事项控制记忆可见性，按原事实续接未结工作 | Accepted | M42-04 |
+| [DEC-299](../decisions/DEC-299-capability-effects.md) | 统一能力核权与效果核对，按真实操作交接 | Accepted | M42-05 |
+| [DEC-300](../decisions/DEC-300-runtime-lifecycle.md) | 外部持有执行器，按资源接管，按实际回收结清服务 | Accepted | M42-06 |
+| [DEC-301](../decisions/DEC-301-conversation-cutover.md) | 弃用旧版，仅验证新版，问题在新版修复 | Accepted | M43-01 |
+| [DEC-302](../decisions/DEC-302-runtime-convergence.md) | 合并收件判断，保留交付证据和串行控制 | Accepted | M43-02 |
+| [DEC-303](../decisions/DEC-303-task-convergence.md) | 显式安排工作，到期与当下任务共用推进和验证 | Accepted | M43-03 |
+| [DEC-304](../decisions/DEC-304-memory-convergence.md) | 撤宿主历史与分类恢复编排，按事项核对来源和进度 | Accepted | M43-04 |
+| [DEC-305](../decisions/DEC-305-capability-convergence.md) | 撤会话工具裁决与平行防重表，取消模型隐式换源 | Accepted | M43-05 |
+| [DEC-306](../decisions/DEC-306-workflow-convergence.md) | 直接嵌套流程，逐边验真，失败只交回原任务 | Accepted | M43-06 |
+| [DEC-307](../decisions/DEC-307-asset-convergence.md) | 收窄宿主契约，保留平台能力，撤独立装配与时序规则引擎 | Accepted | M43-07 |
+| [DEC-308](../decisions/DEC-308-implementation-sequence.md) | 先验证受理与效果，再扩大新版验证范围 | Accepted | M43-08 |
 
 “Accepted”表示架构方向已生效，不表示对应实现工作项已经完成。具体实现仍由里程碑复选框和
 验证记录证明。DEC-006 与 DEC-009 的架构方向保留；其落地里程碑（M5、M7）分别被 DEC-011

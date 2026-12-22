@@ -1831,14 +1831,10 @@ int g5_dec015_execution_gate_combination() {
 }
 
 // ---------------------------------------------------------------------------
-// G6: consumer closure surface (M7-TR0-G6; consumer binary run via ctest)
+// G6: internal contract coverage (M7-TR0-G6)
 // ---------------------------------------------------------------------------
 
 int g6_public_surface_closure() {
-    // The header closes over its own vocabulary: constants, mode/status name
-    // closures, default limits and the full extract->project->admit chain are
-    // usable from a standalone TU (examples/minimal_consumer.cpp links the
-    // same surface; its TR0 closure runs as the mira_minimal_consumer test).
     MIRA_CHECK(kToolReferenceScheme == "toolref:");
     MIRA_CHECK(kWorkflowToolRefsSchema == "mira.workflow.tool_refs.v1");
     MIRA_CHECK(kWorkflowToolCompatSchema == "mira.workflow.tool_compat.v1");

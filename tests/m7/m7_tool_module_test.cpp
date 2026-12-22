@@ -1030,6 +1030,5 @@ int main(int argc, char **argv) {
     if (boundedness_limits_and_degenerate_paths() != 0) {
         return 1;
     }
-    // G6 (consumer closure) lives in examples/minimal_consumer.cpp.
     return 0;
 }

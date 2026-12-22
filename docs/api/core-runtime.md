@@ -1,6 +1,6 @@
 # 核心契约与 Runtime
 
-> 头文件：`mira/core_contracts.hpp`、`mira/runtime.hpp`、`mira/runtime_baseline.hpp`、
+> 头文件：`mira/core_contracts.hpp`、`mira/runtime.hpp`、
 > `mira/action_journal.hpp`
 
 ## core_contracts.hpp：值类型、错误与三层状态机
@@ -172,13 +172,6 @@ Runtime 控制命令走 submit_on_with_handle，当前不经过路由计数。�
 CommandHandle receipt/outcome 和 ShutdownReport。可构建的
 [调度诊断宿主](runtime-scheduling-host.md) 在独立 kairo 任务中采样，展示原始路由
 累计值、宿主范围拒绝计数和有界 handle 的当前未决数；输出不进入控制回调。
-
-## runtime_baseline.hpp：RuntimeBaseline
-
-M0 交付的最小命令循环基线，用于在完整 Runtime 语义就绪前验证 Executor 集成与命令
-结算路径。`submit(BaselineCommand)` / `wait(id, timeout)` / `request_shutdown()` /
-`finish_shutdown()`；`BaselineResultCode` 与 `BaselineRuntimeState` 是其专用枚举。新代码
-应优先使用 `MiraRuntime`，Baseline 保留用于最小依赖的生命周期验证。
 
 ## action_journal.hpp：ActionJournal
 

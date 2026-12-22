@@ -1,7 +1,5 @@
 #include "support/test.hpp"
 
-#include <mira/runtime_baseline.hpp>
-
 #include <kairo/executor.hpp>
 
 #include <atomic>
@@ -11,6 +9,8 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
+#include <string_view>
 #include <thread>
 
 namespace {
@@ -45,70 +45,7 @@ class BlockingProbe final : public kairo::IBlockingIoWorker {
 int main() {
     using namespace std::chrono_literals;
 
-    // The upstream facade now provides non-blocking serial dispatch for a
-    // small multi-worker pool.
-    mira::RuntimeBaseline multi_worker({2, 2, 8});
-    MIRA_CHECK(multi_worker.initialize());
-    MIRA_CHECK(multi_worker.request_shutdown());
-    multi_worker.finish_shutdown();
-
-    // Native Executor admission is now authoritative; the baseline exposes
-    // the same in-flight count after each settled command.
-    mira::RuntimeBaseline bounded({1, 1, 1});
-    MIRA_CHECK(bounded.initialize());
-    MIRA_CHECK(bounded.submit({10, 10, 0, mira::BaselineCommandKind::Command}).admitted);
-    MIRA_CHECK(bounded.wait(10, 2s).code == mira::BaselineResultCode::Applied);
-    MIRA_CHECK(bounded.status().in_flight == 0);
-    MIRA_CHECK(bounded.submit({11, 11, 0, mira::BaselineCommandKind::Command}).admitted);
-    MIRA_CHECK(bounded.wait(11, 2s).code == mira::BaselineResultCode::Applied);
-    MIRA_CHECK(bounded.request_shutdown());
-    bounded.finish_shutdown();
-
-    mira::RuntimeBaseline runtime({1, 2, 8});
-    MIRA_CHECK(runtime.initialize());
-
-    MIRA_CHECK(runtime.submit({1, 9, 0, mira::BaselineCommandKind::Command}).admitted);
-    MIRA_CHECK(runtime.wait(1, 2s).code == mira::BaselineResultCode::Applied);
-
-    MIRA_CHECK(runtime.submit({2, 9, 0, mira::BaselineCommandKind::DiagnosticFailure}).admitted);
-    MIRA_CHECK(runtime.wait(2, 2s).code == mira::BaselineResultCode::Failed);
-
-    // Every admitted command settles promptly regardless of where the
-    // cancellation lands: before start (queued -> Cancelled), while running
-    // (cooperative token; the command still applies), or after completion
-    // (idempotent Applied). Hitting the queued window through this facade
-    // depends on worker dequeue timing -- an idle worker wins the race, so a
-    // loop that must observe the queued window flakes on fast machines.
-    // Only the interleaving-independent settlement contract is asserted here;
-    // the queued-cancellation mechanism itself is proven deterministically in
-    // the dedicated executor section at the end of this file.
-    for (std::uint64_t attempt = 0; attempt < 64; ++attempt) {
-        const auto command_id = 100 + attempt;
-        MIRA_CHECK(
-            runtime.submit({command_id, 1000 + attempt, 0, mira::BaselineCommandKind::Command})
-                .admitted);
-        const auto cancel = runtime.cancel(command_id);
-        MIRA_CHECK(cancel.code == mira::BaselineResultCode::Cancelled ||
-                   cancel.code == mira::BaselineResultCode::Applied);
-        const auto result = runtime.wait(command_id, 2s);
-        MIRA_CHECK(result.code == mira::BaselineResultCode::Applied ||
-                   result.code == mira::BaselineResultCode::Cancelled);
-    }
-    // Observed command ids are retired: a late cancellation reports NotFound
-    // instead of resurrecting terminal state.
-    MIRA_CHECK(runtime.cancel(2).code == mira::BaselineResultCode::NotFound);
-
-    MIRA_CHECK(runtime.request_shutdown());
-    const auto rejected = runtime.submit({999, 1, 0, mira::BaselineCommandKind::Command});
-    MIRA_CHECK(!rejected.admitted);
-    MIRA_CHECK(rejected.rejection.has_value());
-    runtime.finish_shutdown();
-    const auto status = runtime.status();
-    MIRA_CHECK(status.state == mira::BaselineRuntimeState::Stopped);
-    MIRA_CHECK(status.in_flight == 0);
-    MIRA_CHECK(status.unobserved_results == 0);
-
-    // A closed context settles a future with an explicit stopping error.
+    // Hold the only admission slot until the competing submission has been made.
     kairo::Executor direct_executor;
     kairo::ExecutorConfig direct_config;
     direct_config.min_threads = 1;
@@ -122,6 +59,8 @@ int main() {
     auto admission_blocker =
         direct_executor.submit([&admission_release_future] { admission_release_future.wait(); });
     auto capacity_rejection = direct_executor.submit([] { return 2; });
+    admission_release.set_value();
+    admission_blocker.get();
     MIRA_CHECK(capacity_rejection.wait_for(2s) == std::future_status::ready);
     bool saw_capacity = false;
     try {
@@ -130,8 +69,19 @@ int main() {
         saw_capacity = true;
     }
     MIRA_CHECK(saw_capacity);
-    admission_release.set_value();
-    admission_blocker.get();
+    MIRA_CHECK(direct_executor.get_in_flight_submissions() == 0);
+
+    // An exception must settle the future and release the slot for reuse.
+    auto failure = direct_executor.submit_auto([] { throw std::runtime_error("probe"); });
+    bool saw_failure = false;
+    try {
+        failure.get();
+    } catch (const std::runtime_error &error) {
+        saw_failure = std::string_view{error.what()} == "probe";
+    }
+    MIRA_CHECK(saw_failure);
+    auto recovered = direct_executor.submit_auto([] { return 3; });
+    MIRA_CHECK(recovered.get() == 3);
     MIRA_CHECK(direct_executor.get_in_flight_submissions() == 0);
 
     kairo::SerialExecutionContext stopped_context;
@@ -158,6 +108,7 @@ int main() {
     auto worker = direct_executor.start_worker(std::move(worker_spec));
     MIRA_CHECK(worker.started());
     MIRA_CHECK(worker_started_future.wait_for(2s) == std::future_status::ready);
+    worker_started_future.get();
     worker.request_stop();
     worker.stop();
     MIRA_CHECK(!worker.status().is_running);
@@ -190,11 +141,8 @@ int main() {
     MIRA_CHECK(saw_timer_cancelled);
     MIRA_CHECK(direct_executor.shutdown(true) == kairo::ShutdownResult::Completed);
 
-    // Queued cancellation, deterministically: the occupier pins the only
-    // worker, so the victim is provably still queued when the cancel request
-    // lands. The executor contract then guarantees the victim never runs and
-    // its future settles with TaskCancelled -- the same semantics the runtime
-    // baseline maps to a Cancelled command result.
+    // Pin the only worker until both cancellation requests have landed. This
+    // distinguishes cooperative stop from cancellation before dispatch.
     kairo::Executor queued_cancel_executor;
     kairo::ExecutorConfig queued_cancel_config;
     queued_cancel_config.min_threads = 1;
@@ -207,17 +155,29 @@ int main() {
     auto occupier_started_future = occupier_started.get_future().share();
     std::promise<void> occupier_release;
     auto occupier_release_future = occupier_release.get_future().share();
-    auto occupier = queued_cancel_executor.submit_with_handle([&] {
+    auto occupier = queued_cancel_executor.submit_cancellable([&](kairo::StopToken stop) {
         occupier_started.set_value();
-        occupier_release_future.wait();
+        return occupier_release_future.wait_for(5s) == std::future_status::ready &&
+               stop.stop_requested();
     });
-    MIRA_CHECK(occupier_started_future.wait_for(2s) == std::future_status::ready);
+    const auto started = occupier_started_future.wait_for(2s);
+    if (started != std::future_status::ready) {
+        occupier_release.set_value();
+        static_cast<void>(occupier.future.get());
+        MIRA_CHECK(started == std::future_status::ready);
+    }
+    occupier_started_future.get();
 
     auto victim = queued_cancel_executor.submit_with_handle([] { return 1; });
-    MIRA_CHECK(queued_cancel_executor.request_task_cancel(victim.handle).result ==
-               kairo::TaskCancellationResult::RequestedBeforeStart);
+    const auto queued = queued_cancel_executor.request_task_cancel(victim.handle);
+    const auto running = queued_cancel_executor.request_task_cancel(occupier.handle);
     occupier_release.set_value();
     MIRA_CHECK(occupier.future.wait_for(2s) == std::future_status::ready);
+    MIRA_CHECK(occupier.future.get());
+    MIRA_CHECK(running.result == kairo::TaskCancellationResult::RequestedRunning);
+    MIRA_CHECK(queued.result == kairo::TaskCancellationResult::RequestedBeforeStart);
+    MIRA_CHECK(queued_cancel_executor.request_task_cancel(occupier.handle).result ==
+               kairo::TaskCancellationResult::AlreadyCompleted);
     bool victim_cancelled = false;
     try {
         MIRA_CHECK(victim.future.wait_for(2s) == std::future_status::ready);

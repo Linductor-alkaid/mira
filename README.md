@@ -54,7 +54,6 @@ flowchart TB
         model["Model gateway<br/>OpenAI-compatible"]
         wf["Workflow runtime"]
         ctx["Context intelligence<br/>& memory"]
-        tp["Temporal policy"]
         ws["World state"]
     end
 
@@ -82,7 +81,7 @@ The following targets are available from the installed package: `find_package(Mi
 
 | Target | Purpose |
 | --- | --- |
-| `Mira::core` | Agent runtime: state machine, observation, event/checkpoint stores, safety, context & memory, model gateway, tool modules, temporal policy, world state |
+| `Mira::core` | Agent runtime: state machine, observation, event/checkpoint stores, safety, context & memory, model gateway, tool modules, world state |
 | `Mira::workflow` | Workflow contracts and runtime: execution, interruption patches, trajectory compilation, navigation, learning, recovery |
 | `Mira::state_store` | SQLite/WAL reference persistence for checkpoints and memory |
 | `Mira::simulator_adapter` | Reference `IEnvironment` implementation (simulated device) |
@@ -118,8 +117,7 @@ idempotency, and explicit schema versioning. Key contracts include
   layers; working-context snapshots with watermark/event-count auto-curation;
   memory promotion under a verified-only discipline; subagent fork/merge with
   schema-tracked provenance.
-- **Temporal policy & world state** — reactive conditional rules over event
-  history with deterministic rule induction; a bounded world-state projection
+- **World state** — a bounded projection of the observed environment
   (`Believed` / `Stale` / `Unknown` assumptions) that can be rebuilt by replay.
 - **Safety & reproducibility** — permission gates, secret redaction in logs,
   observer callbacks isolated from the critical path, and replay that
@@ -261,7 +259,6 @@ is exercised continuously in CI.
 
 | Example | What it shows |
 | --- | --- |
-| [`minimal_consumer.cpp`](examples/minimal_consumer.cpp) | Simulator observation, discrete input, runtime lifecycle, tool-module contract smoke |
 | [`stateful_agent_consumer.cpp`](examples/stateful_agent_consumer.cpp) | File events + SQLite checkpoint/memory, deterministic consolidation, cross-process seed/inspect, supervised shutdown ([guide](docs/api/durable-memory-host.md)) |
 | [`working_context_host_consumer.cpp`](examples/working_context_host_consumer.cpp) | Reference host wiring the working-context supply seam: auto-curation signals, memory promotion, subagent fork/merge |
 

@@ -2,10 +2,14 @@
 
 > 状态：Planned
 > 版本：0.1
-> 更新日期：2026-12-14
+> 更新日期：2026-12-21
 > 负责人：Mira Maintainers
 > 依据：[DEC-288](../decisions/DEC-288-task-execution-strategy.md)、[DEC-289](../decisions/DEC-289-incremental-workflow-learning.md)
 > 落地：[M38](../plans/m38-incremental-workflow-learning.md)
+
+**2026-12-21 新阶段适用范围**（[DEC-294](../decisions/DEC-294-product-baseline.md)）：
+`W-01` 至 `W-03` 保留探索中核验的转移，
+不要求每次探索生成持久流程草稿。下文是原 [M38](../plans/m38-incremental-workflow-learning.md) 方案。
 
 ## 1. 目标与边界
 

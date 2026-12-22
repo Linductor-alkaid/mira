@@ -8,7 +8,6 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 foreach(HEADER IN ITEMS
         mira/version.hpp
         mira/environment.hpp
-        mira/runtime_baseline.hpp
         mira/core_contracts.hpp
         mira/coordinates.hpp
         mira/observation.hpp

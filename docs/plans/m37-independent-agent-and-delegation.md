@@ -5,8 +5,12 @@
 > 所属计划：[Mira 实施总计划](mira-implementation-plan.md)
 > 依据：[DEC-196](../decisions/DEC-196-agent-owned-decisions-and-social-participation.md)、[DEC-195](../decisions/DEC-195-autonomous-memory-and-data-erasure.md)、[DEC-202](../decisions/DEC-202-outward-and-task-conversations.md)、
 > [DEC-288](../decisions/DEC-288-task-execution-strategy.md)、[DEC-290](../decisions/DEC-290-unified-agent-host.md)
-> 更新日期：2026-12-16
+> 更新日期：2026-12-21
 > 发布边界：先交付可重复的隔离实验和宿主参考接线，再逐项验收生产通道
+
+**2026-12-21 新阶段适用范围**（[DEC-294](../decisions/DEC-294-product-baseline.md)）：
+`P-03`、`I-03`、`W-06` 将任务调度和失败交接归于 Mira。
+下列宿主接线及实验记录保留原范围，不作为新阶段的分工依据。
 
 ## 1. 实验与交付顺序
 

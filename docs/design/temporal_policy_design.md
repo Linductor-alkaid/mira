@@ -1,8 +1,8 @@
 # Mira Temporal Policy 设计（连续环境高频条件策略）
 
-> 状态：Active（方向冻结；实现未开始）
+> 状态：Superseded（[DEC-307](../decisions/DEC-307-asset-convergence.md) 撤销该方向；[M44-01](../plans/m44-public-contract-and-retirement.md) 移除 M26 交付的独立引擎。下文为历史设计。）
 > 版本：0.1
-> 更新日期：2026-09-14
+> 更新日期：2026-12-21
 > 负责人：Mira Maintainers
 > 需求来源：[Issue #50](https://github.com/Linductor-alkaid/mira/issues/50)
 > 决策依据：[DEC-037](../decisions/DEC-037-temporal-policy.md)

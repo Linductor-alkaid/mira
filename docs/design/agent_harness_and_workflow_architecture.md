@@ -879,7 +879,6 @@ Procedure 索引由[阶段 F 后续计划](../plans/maintenance-2026-09-post-sta
   [Context 与 Memory 架构设计](context_and_memory_design.md)、
   [Context Intelligence 设计](context_intelligence_design.md)、
   [视觉 Grounding 设计](visual_grounding_design.md)、
-  [Temporal Policy 设计](temporal_policy_design.md)、
   [工具模组设计](tool_module_design.md)
 - 计划：[Mira 实施总计划](../plans/mira-implementation-plan.md)
 - 规范：[项目管理与文档规范](../project/project_management_and_documentation.md)、

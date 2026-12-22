@@ -4,6 +4,10 @@
 > 日期：2026-12-14
 > 工作项：M37-08、MNT-202612-CONS-05
 
+**2026-12-21 新阶段适用范围**（[DEC-294](DEC-294-product-baseline.md)）：
+`P-03` 在 [DEC-290](DEC-290-unified-agent-host.md) 收回会话选择权的基础上，
+将默认装配收窄为唯一的 `open` + `receive`。下文的 `start` 等旧装配不是新产品入口。
+
 普通文本宿主通过 `ManagedConversation::open` 提交私有数据目录、会话与渠道身份、外部 Executor、
 环境和已配置的模型 Provider。Mira 使用现有文件布局连接事件、检查点、工件、会话索引、社交和记忆存储，
 并负责 Runtime、Coordinator、Gateway 及承诺服务的启动和逆序关闭。宿主负责会话 ID 选择、凭据、

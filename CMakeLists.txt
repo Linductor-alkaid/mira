@@ -93,7 +93,6 @@ if(MIRA_ENABLE_TSAN)
 endif()
 
 add_library(mira_core
-    src/runtime/runtime_baseline.cpp
     src/runtime/runtime.cpp
     src/runtime/task_recovery.cpp
     src/runtime/verified_fact.cpp
@@ -167,7 +166,6 @@ add_library(mira_core
     src/support/periodic_recovery_timer.cpp
     src/support/task_state.cpp
     src/support/text_segmentation.cpp
-    src/temporal/temporal_policy.cpp
     src/worldstate/scene_world.cpp
     src/worldstate/world_state.cpp
     src/worldstate/world_state_wire.cpp
@@ -557,20 +555,6 @@ add_executable(mira_mcp_digest examples/mcp_digest.cpp)
 target_link_libraries(mira_mcp_digest PRIVATE Mira::net_transport)
 mira_enable_warnings(mira_mcp_digest)
 mira_enable_sanitizers(mira_mcp_digest)
-
-add_executable(mira_minimal_consumer examples/minimal_consumer.cpp)
-# The TR0 (DEC-040) reference closure lives in the workflow library: the
-# consumer links it transitively but never touches the Executor API.
-target_link_libraries(mira_minimal_consumer PRIVATE
-    Mira::core Mira::simulator_adapter Mira::workflow)
-mira_enable_warnings(mira_minimal_consumer)
-mira_enable_sanitizers(mira_minimal_consumer)
-# M7-TM0-G6: the minimal consumer exercises the tool module contract closure
-# (exit code 7 on failure) alongside its baseline smoke path.
-if(MIRA_BUILD_TESTS)
-    add_test(NAME mira_minimal_consumer_test COMMAND mira_minimal_consumer)
-    set_tests_properties(mira_minimal_consumer_test PROPERTIES LABELS "consumer" TIMEOUT 60)
-endif()
 
 # Stateful agent beta example (M4-18): durable stores are in-tree targets.
 add_executable(mira_stateful_consumer examples/stateful_agent_consumer.cpp)

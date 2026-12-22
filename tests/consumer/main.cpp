@@ -3,7 +3,6 @@
 #include <mira/content_markers.hpp>
 #include <mira/durable_memory_recovery_host.hpp>
 #include <mira/managed_conversation.hpp>
-#include <mira/runtime_baseline.hpp>
 #include <mira/sqlite_memory_store.hpp>
 #include <mira/state_store.hpp>
 #include <mira/task_checkpoint.hpp>
@@ -85,22 +84,6 @@ int main() {
     const auto observation = environment.observe(request, context);
     if (!observation.has_value() || !observation.value().screen.has_value()) {
         return 1;
-    }
-    mira::RuntimeBaseline runtime;
-    if (!runtime.initialize()) {
-        return 2;
-    }
-    const auto submission = runtime.submit({1, 1, 0, mira::BaselineCommandKind::Command});
-    if (!submission.admitted) {
-        return 3;
-    }
-    const auto result = runtime.wait(1, std::chrono::seconds(2));
-    if (!runtime.request_shutdown()) {
-        return 5;
-    }
-    runtime.finish_shutdown();
-    if (result.code != mira::BaselineResultCode::Applied) {
-        return 4;
     }
 
     // Durable state stores: the installed package must export Mira::state_store

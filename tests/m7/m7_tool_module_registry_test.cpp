@@ -502,6 +502,9 @@ int g1_lifecycle_happy_path_and_events() {
     ModuleRegistry registry{CapabilityCatalog::core(), builtin_trust_for({alpha}), &store,
                             test_runtime_id(), test_session_id()};
 
+    MIRA_CHECK(!registry.sealed() && !registry.closed());
+    MIRA_CHECK(registry.active_snapshot().generation == 0);
+
     // register: Discovered -> Verified.
     auto registered = registry.register_module(alpha);
     MIRA_CHECK(registered.has_value());
@@ -899,6 +902,7 @@ int g2_unsigned_digest_properties() {
 }
 
 int g2_verify_module_trust_matrix() {
+    MIRA_CHECK(!verify_module_trust(ToolModuleManifest{}, ModuleTrustConfig{}).trusted);
     const ToolModuleManifest builtin =
         fixture_manifest("acme.reg.builtin", "builtin_read", ToolModuleOrigin::BuiltIn);
     const ToolModuleManifest hosted = fixture_manifest(

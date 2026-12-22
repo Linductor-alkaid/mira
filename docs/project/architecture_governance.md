@@ -123,11 +123,12 @@ CI 的 `quality` job 在 `Format, docs, supply chain` 步骤中与其他检查�
 | 不变量文档 | [`docs/api/`](../api/index.md) 对应页面 | 记录类型表达不了的语义：状态转换表、幂等边界、失败语义、线程与 Executor 路由约束 |
 | 契约测试 | `tests/contract/` | 冻结公共语义：状态转换合法性、终态幂等、fail-closed 校验，不测实现细节 |
 
-四件不全的契约不得宣告完成（对应根 `AGENTS.md` 完成定义）。现有参照实现：
+四件不全的契约不得宣告完成（对应根 `AGENTS.md` 完成定义）。以环境契约为例：
 `environment.hpp`（契约头）+
 [`environment-observation.md`](../api/environment-observation.md)（不变量文档）+
 [`environment_contract_test.cpp`](../../tests/contract/environment_contract_test.cpp)
-（契约测试）+ `examples/minimal_consumer.cpp`（用法示例）。
+（契约测试）。原独立示例已按 [DEC-307](../decisions/DEC-307-asset-convergence.md) 撤销。
+[模拟器用例](../../tests/m2/m2_simulator_scenario_test.cpp)只作内部行为验证，不是宿主装配示例。
 
 新模块进入 policy 时按第 6 节登记，并沿用本节标准交付首个契约。
 

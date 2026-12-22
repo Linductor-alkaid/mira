@@ -7,6 +7,10 @@
 > 修订范围：[DEC-038](DEC-038-unified-behavior-trace.md) 第 3 条中失败及中间轨迹的用途。
 > [DEC-025](DEC-025-success-trajectory-compilation-and-publish-gate.md) 的成功轨迹契约和发布门禁继续生效。
 
+**2026-12-21 新阶段适用范围**（[DEC-294](DEC-294-product-baseline.md)）：
+`W-01` 至 `W-03` 保留已核验的环境转移，不按每次尝试自动创建流程草稿。
+Agent 在成功且有重复需要时提取流程，人可预先搭建；发布不作为调用前提。
+
 ## 背景与问题
 
 一次探索可能已经核验六步，却在第七步受阻。只保留最终失败摘要会丢失可复用的路径、

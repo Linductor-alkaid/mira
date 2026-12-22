@@ -7,6 +7,10 @@
 > 关联决策：细化 [DEC-014](DEC-014-agent-harness-workflow-dual-plane.md) 第 2、3 条与
 > [DEC-202](DEC-202-outward-and-task-conversations.md) 第 1～3 条，保留两者的分层与生命周期。
 
+**2026-12-21 新阶段适用范围**（[DEC-294](DEC-294-product-baseline.md)）：
+`P-03`、`I-03`、`W-06` 保留按步骤选路和交接核验，
+由 Mira 内部编排。第 3、5 条中的宿主编排、双循环和宿主显式处理恢复不再是目标要求。
+
 ## 背景与问题
 
 当前受管文本入口为一轮输入创建任务并驱动 `ConversationLoop`。宿主还可以单独启动

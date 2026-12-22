@@ -2,8 +2,8 @@
 
 > 状态：Active（冻结承载；v1 条目与等价规则随 [M27](../plans/m27-world-state-projection-core.md)
 > 立项跑前冻结）
-> 版本：1.0
-> 更新日期：2026-09-28
+> 版本：1.0（原冻结版）；2026-12-21 按 [DEC-307](../decisions/DEC-307-asset-convergence.md) 标注独立规则族退出，存续事件的 wire 版本不变。
+> 更新日期：2026-12-21
 > 负责人：Mira Maintainers
 > 上位决策：[DEC-046](../decisions/DEC-046-entity-vocabulary-alignment.md)（收录范围
 > 与效力）、[DEC-002](../decisions/DEC-002-public-contract-versioning.md)（版本化）
@@ -64,8 +64,8 @@
 
 `mira.workflow` 事件族的引用目录由两层构成，**两层都在本表冻结**（此前仓库中
 schema 名散落于各 `to_event_payload` 内联字符串、无逐名清单，本表即其单一冻结
-承载；`mira.policy.*.v1` 九类已由 [M26](../plans/m26-temporal-policy-stage-t1.md)
-§4.4 事件表逐名冻结，本表回指）：
+承载）。[M26](../plans/m26-temporal-policy-stage-t1.md) §4.4 的九类 `mira.policy.*.v1` 事件随独立引擎退出，
+不再参与当前引用目录；`WorkflowPolicySwitched` 仍是 Workflow 事件。
 
 **(a) 类型名闭集**——`is_workflow_event_type`（声明
 `include/mira/workflow_events.hpp:28`、闭集
@@ -101,7 +101,7 @@ schema 名散落于各 `to_event_payload` 内联字符串、无逐名清单，�
 
 | 项 | 冻结值 |
 | --- | --- |
-| 引用目录 | 上表 (a)+(b) 与 `mira.policy.*.v1` T1 子集九类（`include/mira/temporal_policy.hpp:228-242`，逐类精确名见 [M26](../plans/m26-temporal-policy-stage-t1.md) §4.4 事件表） |
+| 引用目录 | 上表 (a)+(b) 共同定义的 20 个 Workflow 事件 |
 | 定位形态 | （schema 名，`EventEnvelope` 信封定位）二元组；信封含 `event_id`、`runtime_id`/`session_id`/`session_sequence` 帧（`include/mira/event_store.hpp:48-60`） |
 | 有效性域 | EventStore 事实源（`RULE-07`/[DEC-003](../decisions/DEC-003-event-sourced-persistence.md)）；引用必须可经事件重放定位 |
 | 等价规则 | schema 名与信封定位均相等为同一源事件 |
@@ -118,11 +118,7 @@ schema 名散落于各 `to_event_payload` 内联字符串、无逐名清单，�
   （`include/mira/memory_contracts.hpp:37-52`）。subject_id 是记忆访问控制域，
   不是环境实体身份；`MemoryRecord.provenance` 以 `EventId` 引用 2.4 族
   （:84-104），记忆域对环境实体的引用经 provenance 溯源，不需要第二身份。
-- **Temporal Policy `entity_key`**（`include/mira/temporal_policy.hpp:124-135`，
-  [M26](../plans/m26-temporal-policy-stage-t1.md) §4.2 阶段局部标识）：T1 契约
-  不改写；T2+ Temporal Policy 消费 World State 时经**显式映射函数**把投影实体引用
-  （2.1/2.2）映射为 `entity_key` 供给，映射规则随该消费立项冻结并回登本表；
-  禁止反向把 `entity_key` 提升为跨投影身份。
+- **历史例外**：已撤销的 `entity_key` 仅是旧规则的局部标识，不是加法候选，禁止提升为跨投影身份。
 - **`WorkflowTrajectoryStep`**（`include/mira/workflow_compiler.hpp:46-59`）：契约
   不含环境实体引用字段，不承载词表；[DEC-038](../decisions/DEC-038-unified-behavior-trace.md)
   §决策 3 的抽取编排产出该契约即可，不为其改 schema。
@@ -137,7 +133,7 @@ schema 名散落于各 `to_event_payload` 内联字符串、无逐名清单，�
   [术语表](../project/glossary.md)同步 → 消费方契约与测试同步。
 - 目录条目（2.4 类型名闭集与 schema 名清单）的加法扩展同时受各自事件族的既有
   版本化纪律约束（`mira.workflow` 事件族的类型名闭集函数
-  `is_workflow_event_type`、`mira.policy.*.v1` 事件表），本表登记
+  `is_workflow_event_type`），本表登记
   不替代其自身门禁。
 
 ## 5. 消费者与冻结点
@@ -147,7 +143,6 @@ schema 名散落于各 `to_event_payload` 内联字符串、无逐名清单，�
 | DEC-041 World State 首阶段 | 2.1、2.2、2.3、2.4 | [M27](../plans/m27-world-state-projection-core.md)（2026-09-28 立项跑前冻结，门禁 `WS-G1` 词表目录一致性） |
 | DEC-038 L1/L2 首阶段 | 2.1、2.2、2.3、2.4 | 首阶段里程碑尚未立项（不预分配编号）；其门禁必须引用本表且不得定义第二套引用形态 |
 | DEC-040 资产层（TR0 已交付） | 2.3 | 引用语法的权威冻结面在 [Tool 引用与 Skill 设计](tool_reference_and_skill_design.md) §4，本表只登记对齐关系，不改写其定义 |
-| Temporal Policy T2+（消费投影时） | 2.1/2.2 → `entity_key` 显式映射 | 随该消费立项冻结（§3） |
 
 ## 6. 已知限制
 
@@ -165,14 +160,13 @@ schema 名散落于各 `to_event_payload` 内联字符串、无逐名清单，�
 - 词表目录一致性（两层断言）：**(a) 类型名闭集**——`is_workflow_event_type`
   对 §2.4 表 20 个 CamelCase 类型名逐一接受、闭集外名拒绝；**(b) schema 名
   清单**——§2.4 表 20 个 wire schema 名逐一经各事件序列化产物（`schema` 成员）
-  精确断言（M26 T1-G1 事件表断言同型），`mira.policy.*.v1` 九类经
-  `policy_event_schema_name` 比对。词表 §2.1 校验拒绝路径（关键字段缺失/零值）、
+  精确断言。词表 §2.1 校验拒绝路径（关键字段缺失/零值）、
   §2.2 空 `state_id`/`app_id` 拒绝经投影输入路径覆盖；§2.3 冒烟由链接
   `Mira::workflow` 的测试目标调用权威 `parse_tool_reference` 断言登记一致
   （接受/拒绝样例；非复刻实现，权威解析矩阵仍在 M7 TR0 既有测试）。随
   [M27](../plans/m27-world-state-projection-core.md) 门禁 `WS-G1` 在
   `tests/m27/` 落地。
-- 后续消费方（DEC-038 首阶段、T2+ 映射）各自门禁引用本表并覆盖其新增形态的
+- 后续消费方（DEC-038 首阶段）各自门禁引用本表并覆盖其新增形态的
   接受/拒绝路径。
 
 ## 8. 关联决策、计划与文档

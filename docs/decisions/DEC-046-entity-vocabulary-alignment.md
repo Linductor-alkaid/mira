@@ -1,6 +1,6 @@
 # DEC-046：跨投影实体词表对齐——ElementRef / App Model state_id / toolref / L0 事件引用的共享词表 v1
 
-> 状态：Accepted
+> 状态：Accepted（2026-12-21 起独立规则事件 `mira.policy.*.v1` 和未来 `entity_key` 映射计划由 [DEC-307](DEC-307-asset-convergence.md) 替代；其余约束有效。）
 > 日期：2026-09-28
 > 决策人：Mira Maintainers
 > 需求来源：[DEC-038](DEC-038-unified-behavior-trace.md) §影响与风险与

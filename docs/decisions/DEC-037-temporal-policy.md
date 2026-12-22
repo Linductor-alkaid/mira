@@ -2,8 +2,7 @@
 
 > 2026-12-15 修订：[DEC-291](DEC-291-agent-perception.md) 将感知装配和工作记忆归入 Mira 独立模块。Core 的证据与依赖边界继续有效。
 
-> 状态：Accepted（方向冻结；Stage T1 已由 [M26](../plans/m26-temporal-policy-stage-t1.md)
-> 承载并交付关闭（2026-09-24，[PR #70](https://github.com/Linductor-alkaid/mira/pull/70)）；T2–T6 逐阶段另行立项）
+> 状态：Superseded（2026-12-21，由 [DEC-307](DEC-307-asset-convergence.md) 替代。下文为历史决策，[M26](../plans/m26-temporal-policy-stage-t1.md) 交付记录保留。）
 > 日期：2026-09-14
 > 决策人：Mira Maintainers
 > 需求来源：[Issue #50](https://github.com/Linductor-alkaid/mira/issues/50)

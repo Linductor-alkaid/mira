@@ -2188,14 +2188,10 @@ int g5_combination_chain_tr0_tr1() {
 }
 
 // ---------------------------------------------------------------------------
-// G6: consumer closure surface (M7-TR1-G6; consumer binary run via ctest)
+// G6: internal contract coverage (M7-TR1-G6)
 // ---------------------------------------------------------------------------
 
 int g6_public_surface_closure() {
-    // The header closes over its own vocabulary: schemas, status names, limits
-    // and the full derive -> publish -> project -> rebuild chain are usable
-    // from a standalone TU (examples/minimal_consumer.cpp links the same
-    // surface; its TR1 closure runs as the mira_minimal_consumer test).
     MIRA_CHECK(kSkillDescriptorSchema == "mira.skill.descriptor.v1");
     MIRA_CHECK(kSkillPublicationEventSchema == "mira.skill.publication.v1");
     MIRA_CHECK(kSkillProcedureIndexSchema == "mira.skill.procedure_index.v1");

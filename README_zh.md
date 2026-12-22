@@ -49,7 +49,6 @@ flowchart TB
         model["模型网关<br/>OpenAI-compatible"]
         wf["Workflow 运行时"]
         ctx["Context Intelligence<br/>与 Memory"]
-        tp["Temporal Policy"]
         ws["World State"]
     end
 
@@ -77,7 +76,7 @@ flowchart TB
 
 | 目标 | 职责 |
 | --- | --- |
-| `Mira::core` | Agent 运行时：状态机、Observation、事件/Checkpoint 存储、安全、Context 与 Memory、模型网关、Tool 模组、Temporal Policy、World State |
+| `Mira::core` | Agent 运行时：状态机、Observation、事件/Checkpoint 存储、安全、Context 与 Memory、模型网关、Tool 模组、World State |
 | `Mira::workflow` | Workflow 契约与运行时：执行、介入 patch、轨迹编译、导航、学习、恢复 |
 | `Mira::state_store` | SQLite/WAL 参考持久化后端（Checkpoint 与 Memory） |
 | `Mira::simulator_adapter` | `IEnvironment` 参考实现（模拟设备） |
@@ -106,9 +105,7 @@ flowchart TB
 - **Context Intelligence** —— 检索、重排、语义固化三层；Working Context 快照带
   watermark/事件数双轴自动 curation；Memory Promotion 遵循"仅已验证内容"纪律；
   Subagent fork/merge 带 schema 级溯源。
-- **Temporal Policy 与 World State** —— 基于事件历史的反应式条件策略与确定性规则
-  归纳；有界 World State 投影（`Believed` / `Stale` / `Unknown` 三态假设），支持
-  重放重建。
+- **World State** —— 有界环境投影（`Believed` / `Stale` / `Unknown` 三态假设），支持重放重建。
 - **安全与可复现** —— 权限门禁、日志脱敏、Observer 回调与关键路径隔离、Replay
   区分已记录结果与真实副作用。
 
@@ -173,7 +170,6 @@ target_link_libraries(my_app PRIVATE
 
 | 示例 | 演示内容 |
 | --- | --- |
-| [`minimal_consumer.cpp`](examples/minimal_consumer.cpp) | Simulator 观察与离散输入、Runtime 生命周期、Tool 模组契约冒烟 |
 | [`stateful_agent_consumer.cpp`](examples/stateful_agent_consumer.cpp) | 持久 Checkpoint + Memory、确定性 consolidation、supervised 关闭、分析回放 |
 | [`working_context_host_consumer.cpp`](examples/working_context_host_consumer.cpp) | 参考宿主：Working Context 快照供给缝、自动 curation 信号、Memory Promotion、Subagent fork/merge |
 

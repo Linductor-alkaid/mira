@@ -1,13 +1,17 @@
 # Mira API 手册
 
 > 状态：Active
-> 版本：0.1.0（对应 `Mira 0.1` 安装包）
-> 更新日期：2026-11-25（确定性文本原语 `text_segmentation.hpp`；文件日志 v2 时间来源、Checkpoint 2.0 与离线宿主）
+> 版本：M44 开发中（非发布版；原手册对应 `Mira 0.1` 安装包）
+> 更新日期：2026-12-21
 > 适用范围：`include/mira/` 全部公共头文件与随包安装的 CMake 目标
 
 本手册按模块描述 Mira 的公共 API。实现细节、设计动机和状态机推导见
 [设计文档](../design/mira_runtime_design.md)；能力声明与证据见
 [发布说明](../releases/stateful-agent-beta.md)。
+
+**破坏性变更**：[M44-01](../plans/m44-public-contract-and-retirement.md) 移除 `mira/temporal_policy.hpp` 和独立规则引擎。
+[旧 API](temporal-policy.md) 只供查阅。M44-02 移除 `mira/runtime_baseline.hpp`、`RuntimeBaseline` 及最小示例。
+两者均不提供兼容入口。其余模块尚在收敛，本页不是新版宿主声明清单。
 
 ## 模块地图
 
@@ -22,7 +26,7 @@
 
 | 页面 | 头文件 | 职责 |
 | --- | --- | --- |
-| [核心契约与 Runtime](core-runtime.md) | `core_contracts.hpp`、`runtime.hpp`、`runtime_baseline.hpp`、`action_journal.hpp` | ID、时间戳、错误模型、三层状态机、命令/操作生命周期、动作日志 |
+| [核心契约与 Runtime](core-runtime.md) | `core_contracts.hpp`、`runtime.hpp`、`action_journal.hpp` | ID、时间戳、错误模型、三层状态机、命令/操作生命周期、动作日志 |
 | [环境与 Observation](environment-observation.md) | `environment.hpp`、`observation.hpp`、`coordinates.hpp`、`observation_pipeline.hpp`、`perception_history.hpp`、`adapters/` | `IEnvironment` 契约、Observation 快照、坐标变换、Simulator/Android/Replay 适配器 |
 | [模型层与 Agent Loop](model-agent-loop.md) | `model_*.hpp`、`embedding_provider.hpp`、`reranker_provider.hpp`、`agent_loop.hpp`、`action_dispatcher.hpp`、`tool_executor.hpp`、`conversation_loop.hpp`、`conversation_log.hpp` | OpenAI-compatible Provider、路由/重试/熔断/预算网关、决策解析、离散闭环、Journal 输入派发、BuiltIn 工具边界、有限/持续会话循环、会话对话投影 |
 | [人格配置](model-agent-loop.md#宿主管理的人格dec-120)、[人格建议](model-agent-loop.md#从用户消息提交人格建议) | `agent_persona.hpp`、`agent_persona_suggestion.hpp` | 宿主管理的生效版本、Gateway 准入和带原文证据的待审建议 |
@@ -50,7 +54,6 @@
 | [安全与权限](security.md) | `security.hpp` | Principal、能力授权、风险分级、PolicyEngine、Human Confirmation、脱敏 |
 | [交互协调层](interaction-coordinator.md) | `interaction_coordinator.hpp` | 主体级统一输入入口：输入信封与阶段、幂等台账、确定性路由裁决、Loop 输入汇、上下文归属、`mira.interaction.*.v1` 事件族（M28 / M29 / M30，DEC-068/102/106/107；含澄清回收、只读回补、恢复许可、P3 候选与记忆生命周期） |
 | [受管文本收发](managed-conversation.md) | `managed_conversation.hpp` | 已认证收件、模型执行、任务结算、主动外发和生命周期（M37，DEC-282、DEC-284） |
-| [Temporal Policy](temporal-policy.md) | `temporal_policy.hpp` | `TemporalHistory` 有界观测环、`ReactiveRule` schema v1（`mira.policy.rule.v1`）、`ReactivePolicyRuntime` 确定性评估与宿主显式归纳/采纳/测试/晋升生命周期（M26，DEC-037 Stage T1） |
 | [World State 投影](world-state.md) | `world_state.hpp` | 会话世界状态确定性投影：前台/页面 `Believed`/`Stale`/`Unknown` 三态假设、有界存活实体表与变化环、六类输入 + 八个纯函数算子 + `rebuild_world_state` 重放重建、`mira.worldstate.v1` wire 与 `mira.world_state` 八码错误域（M27，DEC-041/DEC-046） |
 
 普通常驻宿主从 [受管文本收发](managed-conversation.md) 接入。需要自定义调度、存储或平台集成时，
@@ -121,10 +124,9 @@ target_link_libraries(my_app PRIVATE Mira::core Mira::state_store)
 
 ## 使用示例
 
-仓库内提供两个编译进 CI 的示例：
+当前开发树中的消费与验证路径：
 
-- [`examples/minimal_consumer.cpp`](../../examples/minimal_consumer.cpp)：Simulator 观察
-  与离散输入、`RuntimeBaseline` 生命周期。
+- [模拟器契约](../../tests/contract/environment_contract_test.cpp)和[运行时顺序测试](../../tests/stress/runtime_ordering_stress_test.cpp)验证内部行为，不是宿主入口。
 - [`examples/stateful_agent_consumer.cpp`](../../examples/stateful_agent_consumer.cpp)：
   durable Checkpoint 与 Memory、确定性 consolidation、supervised 调度与关闭、
   分析回放；`seed/inspect <directory>` 验证独立进程恢复，显式目录保留数据，见

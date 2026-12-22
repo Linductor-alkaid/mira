@@ -1,6 +1,6 @@
 # Temporal Policy
 
-> 头文件：`mira/temporal_policy.hpp`
+> **历史 API，已移除。** 2026-12-21 [M44-01](../plans/m44-public-contract-and-retirement.md) 按 [DEC-307](../decisions/DEC-307-asset-convergence.md) 撤掉 `mira/temporal_policy.hpp`、独立规则执行与学习接口。下文仅描述 `99fea7e6` 的契约，不能用于当前版本。
 
 条件策略的确定性最小闭环（[DEC-037](../decisions/DEC-037-temporal-policy.md)，
 [M26 里程碑](../plans/m26-temporal-policy-stage-t1.md) §4 为正式契约冻结面）：

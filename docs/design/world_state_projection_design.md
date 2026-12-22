@@ -5,7 +5,7 @@
 > `Completed`）——草案与冻结面不一致处以 M27 §4 为准，实现取舍与偏差清单见
 > M27 §9 第五/六次验证记录与本文 §12 实现注记）
 > 版本：0.1
-> 更新日期：2026-09-28
+> 更新日期：2026-12-21
 > 负责人：Mira Maintainers
 > 上位决策：[DEC-041](../decisions/DEC-041-session-world-state-projection.md)
 > （方向与边界）、[DEC-046](../decisions/DEC-046-entity-vocabulary-alignment.md)
@@ -37,8 +37,7 @@ WorldState 投影（纯函数核：值类型 + 更新算子 + rebuild）      �
         │ 只读
         ├─ Context（DEC-032/035 输入源之一）      （消费接线随其立项）
         ├─ Recovery（DEC-031 续跑上下文）          （消费接线随其立项）
-        ├─ Workflow 导航（DEC-028 会话侧对应物）   （消费接线随其立项）
-        └─ Temporal Policy（DEC-037 T2+，经词表映射，词表设计 §3）
+        └─ Workflow 导航（DEC-028 会话侧对应物）   （消费接线随其立项）
 ```
 
 - **投影核**（首阶段交付）：`WorldState` 值类型 + 更新算子（纯函数）+
@@ -60,9 +59,7 @@ WorldState 投影（纯函数核：值类型 + 更新算子 + rebuild）      �
 3. **最近状态变化环**：有界变化条目（种类闭集 + 源事件摘要 digest + 有界摘要），
    大内容以稳定引用承载、不在条目内复制。
 
-字段命名与 wire 形态以 M27 §4 冻结面为准（本节为草案，沿
-[Temporal Policy 设计](temporal_policy_design.md) §4 前注「字段命名以届时契约为准」
-同一安排）。
+字段命名与 wire 形态以 M27 §4 冻结面为准。
 
 ## 4. 更新语义
 
@@ -93,8 +90,7 @@ WorldState 投影（纯函数核：值类型 + 更新算子 + rebuild）      �
 - **Behavior Trace（DEC-038）**：并列投影、互不隶属，都从 L0 重建（DEC-038 §决策 5）；
   两者经 [实体词表](entity_vocabulary_design.md) 对齐，Trace 不维护 believed 状态、
   World State 不承载行为历史。DEC-038 首阶段随后立项并引用同一词表。
-- **Temporal Policy**：T1 的 `PolicyWorldView` 是局部契约（[M26](../plans/m26-temporal-policy-stage-t1.md)
-  §4.2）；T2+ 消费投影时经词表 §3 显式映射，本设计不预承诺映射契约。
+- 按 [DEC-307](../decisions/DEC-307-asset-convergence.md)，不再为独立时序引擎规划映射接口。
 - **授权与安全**：World State 只是数据，不提升权限、不构成动作授权
   （authority 在 [DEC-004](../decisions/DEC-004-security-authority-confirmation.md)
   门禁与 `W-05`/`W-06` 路径）；`believed`/`Stale`/`Unknown` 的假设性在类型与
@@ -120,7 +116,7 @@ WorldState 投影（纯函数核：值类型 + 更新算子 + rebuild）      �
 - wire 反序列化：DEC-002 reader 纪律——当前/上一 major 读取、未知更新 major 拒绝、
   未知字段 fail closed。
 - 错误域沿 `mira.*` 点分惯例与显式 int32 枚举 + 稳定名映射先例
-  （`ContextDomainCode`/`mira.temporal_policy` 同构）；逐码触发条件随 M27 §4 冻结。
+  （与 `ContextDomainCode` 同构）；逐码触发条件随 M27 §4 冻结。
 
 ## 8. 安全、隐私与可观测性
 
@@ -147,7 +143,7 @@ WorldState 投影（纯函数核：值类型 + 更新算子 + rebuild）      �
   投影核——值类型 + 更新算子 + 重建 + 淘汰 + 错误域 + wire schema；门禁
   `WS-G1`–`WS-G7`（`tests/m27/`），全部确定性断言，无平台、无感知、无模型依赖。
 - **消费接线（后续立项）**：Runtime/Session 生命周期集成、观察热路径增量更新、
-  事件留痕、消费者（Context/Recovery/导航/Temporal Policy T2+）接线、checkpoint/
+  事件留痕、消费者（Context/Recovery/导航）接线、checkpoint/
   恢复矩阵——各自里程碑文件冻结，本设计不预分配编号。
 - 测试策略：词表目录一致性 + fail-closed 负向矩阵、更新算子正负矩阵、重建与
   增量终态 digest 一致、淘汰可重放、wire 往返与 DEC-002 版本策略、错误域逐码
@@ -165,8 +161,7 @@ WorldState 投影（纯函数核：值类型 + 更新算子 + rebuild）      �
   [DEC-033](../decisions/DEC-033-hybrid-visual-grounding.md)（观察与识别边界）、
   [DEC-038](../decisions/DEC-038-unified-behavior-trace.md)（并列投影）
 - [M27](../plans/m27-world-state-projection-core.md)（首阶段立项与正式契约冻结面）
-- [Temporal Policy 设计](temporal_policy_design.md) §16（`PolicyWorldView` 局部
-  契约与词表对齐注记）、[术语表](../project/glossary.md)（World State 词条）
+- [术语表](../project/glossary.md)（World State 词条）
 
 ## 12. 实现注记（首阶段交付后回填，2026-09-28）
 

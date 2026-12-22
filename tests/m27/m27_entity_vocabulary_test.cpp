@@ -7,21 +7,20 @@
 //   - §2.4 layer (b): the 20 frozen mira.workflow.<kebab>.v1 schema names are
 //     produced exactly by each event's serialization artifact (the "schema"
 //     member of the to_event_payload data JSON), one-to-one with the type
-//     names; the nine mira.policy.*.v1 names match policy_event_schema_name;
+//     names;
 //   - §2.1: ElementRef evidence with a nil observation_id or an invalid space
 //     is rejected on the projection input path (VocabularyViolation);
 //   - §2.2: empty state_id/app_id inputs are rejected (VocabularyViolation);
 //   - §2.3: the authority parser parse_tool_reference (workflow module) drives
 //     the accept/reject smoke while the core keeps the frozen registry-level
 //     check only (non-empty, <= 256 bytes) - core does not replicate syntax;
-//   - §3 reverse face: MemoryScope.subject_id / TemporalPolicy entity_key are
+//   - §3 reverse face: MemoryScope.subject_id and entity_key are
 //     not in the catalog and the projection input closed set has no
 //     entity_key-shaped alternative (compile-face + header scan).
 
 #include "m27_support.hpp"
 
 #include <mira/json.hpp>
-#include <mira/temporal_policy.hpp>
 #include <mira/tool_reference.hpp>
 #include <mira/workflow_events.hpp>
 
@@ -115,25 +114,6 @@ inline const WorkflowCatalogEntry kWorkflowCatalog[] = {
     }
 }
 
-// Frozen §2.4 mira.policy.*.v1 subset (nine; names per the M26 §4.4 event
-// table, referenced back by the vocabulary design).
-struct PolicyCatalogEntry final {
-    PolicyEventType type;
-    std::string_view schema;
-};
-
-inline const PolicyCatalogEntry kPolicyCatalog[] = {
-    {PolicyEventType::PolicyActivated, "mira.policy.policy-activated.v1"},
-    {PolicyEventType::PolicyDeactivated, "mira.policy.policy-deactivated.v1"},
-    {PolicyEventType::RuleCandidateInduced, "mira.policy.rule-candidate-induced.v1"},
-    {PolicyEventType::RuleTestingResulted, "mira.policy.rule-testing-resulted.v1"},
-    {PolicyEventType::RulePromoted, "mira.policy.rule-promoted.v1"},
-    {PolicyEventType::RuleDemoted, "mira.policy.rule-demoted.v1"},
-    {PolicyEventType::RuleConflicted, "mira.policy.rule-conflicted.v1"},
-    {PolicyEventType::RuleTriggered, "mira.policy.rule-triggered.v1"},
-    {PolicyEventType::PolicyEscalatedToAgent, "mira.policy.policy-escalated-to-agent.v1"},
-};
-
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -176,20 +156,6 @@ int workflow_schema_catalog_twenty() {
         ++seen;
     }
     MIRA_CHECK(seen == 20);
-    return 0;
-}
-
-// ---------------------------------------------------------------------------
-// §2.4: the nine mira.policy.*.v1 names via policy_event_schema_name.
-// ---------------------------------------------------------------------------
-
-int policy_schema_nine_exact() {
-    int seen = 0;
-    for (const auto &entry : kPolicyCatalog) {
-        MIRA_CHECK(policy_event_schema_name(entry.type) == entry.schema);
-        ++seen;
-    }
-    MIRA_CHECK(seen == 9);
     return 0;
 }
 
@@ -347,7 +313,6 @@ int main() {
     } cases[] = {
         {"workflow_type_closed_set_twenty", mira::m27::workflow_type_closed_set_twenty},
         {"workflow_schema_catalog_twenty", mira::m27::workflow_schema_catalog_twenty},
-        {"policy_schema_nine_exact", mira::m27::policy_schema_nine_exact},
         {"element_ref_fail_closed_on_input_path", mira::m27::element_ref_fail_closed_on_input_path},
         {"page_identity_empty_ids_rejected", mira::m27::page_identity_empty_ids_rejected},
         {"tool_ref_authority_and_registry_split", mira::m27::tool_ref_authority_and_registry_split},

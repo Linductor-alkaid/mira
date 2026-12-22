@@ -8,6 +8,10 @@
 > 留白的「Agent 侧续跑编排」与 [DEC-030](DEC-030-learning-loop-runtime-semantics.md) §3
 > 「lesson 采纳属 Agent Harness 编排」；不改变二者已冻结语义）
 
+**2026-12-21 新阶段适用范围**（[DEC-294](DEC-294-product-baseline.md)）：
+`I-03`、`W-06` 要求失败交回原任务，按需使用共用 AgentLoop。
+不再强制独立恢复模型请求；交接仍须核对已生效动作和当前权限。
+
 ## 背景与问题
 
 M10/M13 交付后，失败驱动的升级把 Run 停在 `WaitingAgent`、载体 Task 停在 `Recovering`，

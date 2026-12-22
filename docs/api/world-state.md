@@ -89,10 +89,9 @@
   §9 验证记录）
 - 词表承载：[实体词表设计](../design/entity_vocabulary_design.md)
   （[DEC-046](../decisions/DEC-046-entity-vocabulary-alignment.md)）
-- 消费锚点：DEC-038 首阶段（行为轨迹，引用同一词表）、Temporal Policy T2+
-  世界视图映射
+- 消费锚点：DEC-038 首阶段（行为轨迹，引用同一词表）
 - 测试矩阵：`tests/m27/`（词表 fail-closed + 投影契约/重建/淘汰/wire/
-  错误域，35 用例，label `integration;m27`）
+  错误域，34 用例，label `integration;m27`）
 
 ## 常驻场景的只读投影
 
