@@ -82,6 +82,7 @@ enum class ManagedTaskStatus : std::uint8_t {
 };
 
 enum class ManagedTaskStage : std::uint8_t {
+    Preparation,
     Conversation,
     Delivery,
     Settlement,

@@ -86,7 +86,7 @@ TurnEngine::run_admitted_task(const ConversationRoute &route, std::string_view t
     if (!profile)
         return finish_failure(
             dispatch_error(ErrorCode::InvalidArgument, "conversation profile is unavailable"),
-            ManagedTaskStage::Conversation);
+            ManagedTaskStage::Preparation);
     config.max_output_tokens_per_turn =
         std::min(config.max_output_tokens_per_turn, profile->capabilities.limits.max_output_tokens);
     config.system_prompt = ConversationSystemPrompt{
@@ -99,7 +99,7 @@ TurnEngine::run_admitted_task(const ConversationRoute &route, std::string_view t
     std::optional<std::string> delivery;
     auto tools = turn_tools(route, operation);
     if (!tools)
-        return finish_failure(tools.error(), ManagedTaskStage::Conversation);
+        return finish_failure(tools.error(), ManagedTaskStage::Preparation);
     auto registry = std::move(tools).value();
     BuiltinToolSpec tool;
     tool.wire_name = "deliver_follow_up";
@@ -118,7 +118,7 @@ TurnEngine::run_admitted_task(const ConversationRoute &route, std::string_view t
         }))
         return finish_failure(dispatch_error(ErrorCode::AlreadyExists,
                                              "task tool catalog already owns deliver_follow_up"),
-                              ManagedTaskStage::Conversation);
+                              ManagedTaskStage::Preparation);
     auto registered = registry->register_tool(
         std::move(tool),
         [&delivery](const JsonValue &arguments, const OperationContext &) -> Result<JsonValue> {
@@ -130,7 +130,7 @@ TurnEngine::run_admitted_task(const ConversationRoute &route, std::string_view t
             return JsonValue{JsonValue::Object{{"status", "selected_for_settlement"}}};
         });
     if (!registered)
-        return finish_failure(registered.error(), ManagedTaskStage::Conversation);
+        return finish_failure(registered.error(), ManagedTaskStage::Preparation);
     // The stored goal is the task objective. Do not replace it with a generic
     // "evaluate commitment" label: the agent must receive the actual work
     // target independently of the delivery mechanism.
