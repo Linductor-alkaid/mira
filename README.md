@@ -15,7 +15,7 @@
 
 ---
 
-> **M44-05 is a compile/link contract, not a runnable SDK.** The [new service](docs/api/managed-conversation.md) has one conversation entry: `open + receive`.
+> **M44 is a compile/link contract, not a runnable SDK.** The [new service](docs/api/managed-conversation.md) has one conversation entry: `open + receive`.
 > `open` currently returns `UnsupportedCapability`. There is no fallback to the old loop or data migration.
 
 Mira is a runtime for building autonomous agents that perceive an environment,
@@ -224,11 +224,14 @@ Windows uses the `windows-debug` / `windows-release` presets; Android
 cross-builds use `android-arm64-release` / `android-x86_64-release` (build and
 link checks only). The old Android host adapter and C ABI were removed in
 [M44-04](docs/plans/m44-public-contract-and-retirement.md). Common CMake options: `MIRA_BUILD_EXAMPLES`, `MIRA_BUILD_TESTS`, `MIRA_WITH_OPENSSL`,
-`MIRA_WITH_MBEDTLS`, `MIRA_ENABLE_CLANG_TIDY`.
+`MIRA_WITH_MBEDTLS`, `MIRA_WITH_PNG`, `MIRA_ENABLE_CLANG_TIDY`.
 
 ### Install & consume
 
+Use an empty prefix. See [host dependencies](docs/api/host-api-surface.md) for optional OpenSSL, PNG and Mbed TLS requirements.
+
 ```bash
+cmake --preset release
 cmake --build --preset release
 cmake --install build/release --prefix /path/to/install
 ```

@@ -609,7 +609,14 @@ if(TARGET mira_png_adapter)
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 endif()
+# Only a built static adapter exports LINK_ONLY references to OpenSSL.
+# MIRA_WITH_OPENSSL may be ON even when discovery or the platform skips it.
+set(MIRA_PACKAGE_NEEDS_OPENSSL OFF)
 if(TARGET mira_openssl_transport)
+    get_target_property(_mira_openssl_type mira_openssl_transport TYPE)
+    if(_mira_openssl_type STREQUAL "STATIC_LIBRARY")
+        set(MIRA_PACKAGE_NEEDS_OPENSSL ON)
+    endif()
     install(TARGETS mira_openssl_transport
         EXPORT MiraTargets
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}

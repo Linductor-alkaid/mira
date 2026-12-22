@@ -15,7 +15,7 @@
 
 ---
 
-> **M44-05：仅供编译链接，不是可运行的 SDK。** [新版服务](docs/api/managed-conversation.md)只有 `open + receive` 一个对话入口。
+> **M44：仅供编译链接，不是可运行的 SDK。** [新版服务](docs/api/managed-conversation.md)只有 `open + receive` 一个对话入口。
 > `open` 当前明确返回 `UnsupportedCapability`。不接旧循环、不迁移旧数据。
 
 Mira 是一个用于构建自主 Agent 的运行时：感知环境、用 LLM/VLM 推理、执行动作并
@@ -139,11 +139,14 @@ ctest --test-dir build/debug --output-on-failure
 Windows 使用 `windows-debug` / `windows-release` preset；Android 交叉构建使用
 `android-arm64-release` / `android-x86_64-release`（仅验证构建与链接）。
 [M44-04](docs/plans/m44-public-contract-and-retirement.md) 已移除旧 Android 宿主桥和 C ABI。常用 CMake 选项：
-`MIRA_BUILD_EXAMPLES`、`MIRA_BUILD_TESTS`、`MIRA_WITH_OPENSSL`、`MIRA_WITH_MBEDTLS`、`MIRA_ENABLE_CLANG_TIDY`。
+`MIRA_BUILD_EXAMPLES`、`MIRA_BUILD_TESTS`、`MIRA_WITH_OPENSSL`、`MIRA_WITH_MBEDTLS`、`MIRA_WITH_PNG`、`MIRA_ENABLE_CLANG_TIDY`。
 
 ### 安装与外部消费
 
+使用空安装前缀。OpenSSL、PNG 与 Mbed TLS 的构建和运行依赖见[宿主接口清单](docs/api/host-api-surface.md)。
+
 ```bash
+cmake --preset release
 cmake --build --preset release
 cmake --install build/release --prefix /path/to/install
 ```

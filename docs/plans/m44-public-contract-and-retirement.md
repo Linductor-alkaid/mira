@@ -440,3 +440,46 @@ git diff --name-only --diff-filter=AMR b94b27f 6c2dde5 -- '*.hpp' '*.cpp' | xarg
 ```
 
 **未验与责任。** M44 仍在进行。Mira Maintainers 在 06 冻结后再跑干净源码和安装双消费、逐项旧操作及类型反例、可选配置、关闭示例和测试、Android 双架构链接；04 结果不替代本次变更后的复验。B01 禁止启动新版服务，不证明持久受理、交付、防重、恢复或关闭已运行。Mira Maintainers 从 B02 起在隔离环境验证运行语义（含关闭超时、出错、继续回收），B07 复验完整服务；真实宿主和设备不在本项范围，不发布 SDK。
+
+## 13. M44-06 冻结：独立消费与声明边界
+
+状态：In Progress。基准 `e9f7339`。依据[资产 §4–5](../design/asset-convergence.md)、[对话切换 §3–4](../design/conversation-cutover.md)及[实施顺序 §2](../design/implementation-sequence.md)。本项只验 B01 的公开编译、链接及停用边界；不启动服务、不把编译通过当作运行证明。
+
+**契约。** 版本仍为 1.0.0，类型仍为 §11 的 20 个头、`ManagedConversation` 与宿主适配契约；无新 schema；`open` 仍返回 `UnsupportedCapability`，旧声明必须不可见；源码和安装消费者只获相同的公开权限。按 DEC-307 保留实际导出目标的链接依赖，不要求消费者手动补库。
+
+| 决策点 | 选择 | 被否备选 | 依据 |
+| --- | --- | --- | --- |
+| 状态所有者 | 各配置独占构建、安装和消费目录 | 不复用带历史文件的前缀 | 资产 §5 |
+| 命令路径 | 同一 [main.cpp](../../tests/consumer/main.cpp) 分别走源码子项目与 EXACT 包 | 不另建宿主或直接链接内部实现 | 对话切换 §4 |
+| 派生视图 | 从真实消费编译参数派生反例，按实建目标解析依赖 | 不能只查文件名或开关 | DEC-307 |
+| 时序/幂等 | 每配置先正例后逐项负例，重跑用新目录；无业务事件、去重、取消或 deadline 变化 | 任意失败不算通过 | 资产 §5 |
+| Executor 路由 | 沿用消费者外部持有 Kairo、先停传输后关闭；无新增异步任务 | 不新增运行设施 | §11 |
+| 依赖登记 | 仅 tests 消费工程与既有 CMake 包，运行模块、头族、策略、基线不变 | 不扩大 include 路径或改第三方 | DEC-307 |
+
+- [ ] G1：Linux 干净源码、安装双消费，PNG/OpenSSL/Mbed TLS 全开与全关，关闭示例和测试；核对 [20 头](../../tests/headers/CMakeLists.txt)自包含、依赖、运行库、正例与拒绝启动。
+- [ ] G2：以上四种接入均用全体公开头单测 `start`、`resolve_turn`、`admit_turn`、`execute_turn`、`open_follow_ups`、`confirm_follow_up`、`project_tools`；单测 `AgentLoop`、`ConversationLoop`、`MiraRuntime`、`RecoveryPlanner`、`DurableMemoryRecoveryHost`、`WorkflowRecoveryOrchestrator`、`WorkflowRuntime`、`SqliteCheckpointStore`、`SqliteMemoryStore`、`RuntimeBaseline`、`TurnEngine`。只接受对应名字缺失诊断。
+- [ ] G3：[Android 安装消费](../../tests/cmake/RunAndroidConsumerLink.cmake)双架构交叉链接，检查 ELF、运行库依赖及无旧桥符号，不执行。
+- [ ] G4：相关 Debug 测试、规划、架构、文档、平台、SBOM、格式及差异检查。
+
+复现（仓库根目录，Linux Bash，NDK r26d，构建目录必须是新的）：
+
+```bash
+set -eo pipefail
+export ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-$HOME/Android/Sdk/ndk/26.3.11579264}
+mkdir -p build
+root=$(mktemp -d "$PWD/build/m44-06.XXXXXX")
+for arch in arm64 x86_64; do
+  b="$root/android-$arch"
+  cmake --preset android-$arch-release -B "$b" -DMIRA_BUILD_EXAMPLES=OFF -DMIRA_BUILD_TESTS=OFF
+  cmake --build "$b" -j 10 --target mira_core mira_workflow mira_memory_host mira_simulator_adapter mira_net_transport mira_mbedtls_transport mira_state_store
+  cmake -DSOURCE_DIR="$PWD" -DPROJECT_BUILD_DIR="$b" -DTOOLCHAIN_FILE="$PWD/cmake/toolchains/android-$arch.cmake" -P tests/cmake/RunAndroidConsumerLink.cmake
+  p="$b-install"; exe="$b-consumer/mira_installed_consumer"
+  file "$exe"; readelf -d "$exe" | grep NEEDED
+  diff -r include/mira "$p/include/mira"
+  if grep -rE 'src/internal|turn_fixture|chat_fixture|android_adapter|mira_android_|Mira::openssl_transport' "$p/lib/cmake/Mira"; then exit 1; fi
+  nm -C "$p"/lib/libmira_*.{a,so} > "$b.nm"
+  if grep -E 'mira_android_host_|AndroidHostAdapter|HostDispatcherBridge|mira::adapters::android::' "$b.nm"; then exit 1; fi
+  nm -C "$exe" | grep -E 'exercise\(|ManagedConversation::open\('
+done
+python3 tests/consumer/check_contract.py "$root/linux" 10
+```

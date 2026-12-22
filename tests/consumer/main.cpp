@@ -8,6 +8,13 @@
 #include <mira/adapters/net/mbedtls_tls.hpp>
 #endif
 
+#ifdef MIRA_CONSUMER_HAS_OPENSSL
+#include <mira/adapters/net/openssl_tls.hpp>
+#endif
+#ifdef MIRA_CONSUMER_HAS_PNG
+#include <mira/adapters/image/png.hpp>
+#endif
+
 #include <kairo/executor.hpp>
 
 #include <chrono>
@@ -64,6 +71,17 @@ int check_package(kairo::Executor &executor) {
     if (tls.initialize())
         return 4;
 #endif
+#ifdef MIRA_CONSUMER_HAS_OPENSSL
+    adapters::net::OpenSslTlsChannelFactory openssl{"/nonexistent/mira-consumer-ca.pem"};
+    if (openssl.initialize())
+        return 10;
+#endif
+#ifdef MIRA_CONSUMER_HAS_PNG
+    const std::byte pixel[4]{};
+    const auto png = adapters::image::encode_rgba8_png(pixel, 1, 1, 4, 4096);
+    if (!png || png.value().empty())
+        return 11;
+#endif
     const auto invalid = make_chat_provider(nullptr, transport);
     if (invalid || invalid.error().code != ErrorCode::InvalidArgument)
         return 9;
@@ -106,7 +124,9 @@ int check_package(kairo::Executor &executor) {
 } // namespace
 
 int main() {
-    (void)&exercise;
+    // Keep all instance references in the link even in optimized builds, without calling them.
+    auto *volatile witness = &exercise;
+    (void)witness;
     kairo::Executor executor;
     if (!executor.initialize(kairo::ExecutorConfig{}))
         return 7;

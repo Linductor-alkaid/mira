@@ -19,15 +19,25 @@ add_executable(mira_installed_consumer main.cpp)
 target_link_libraries(mira_installed_consumer PRIVATE
     Mira::memory_host Mira::simulator_adapter Mira::net_transport
     kairo::kairo)
+if(TARGET Mira::png_adapter)
+    target_link_libraries(mira_installed_consumer PRIVATE Mira::png_adapter)
+    target_compile_definitions(mira_installed_consumer PRIVATE MIRA_CONSUMER_HAS_PNG)
+endif()
+if(TARGET Mira::openssl_transport)
+    target_link_libraries(mira_installed_consumer PRIVATE Mira::openssl_transport)
+    target_compile_definitions(mira_installed_consumer PRIVATE MIRA_CONSUMER_HAS_OPENSSL)
+endif()
 if(TARGET Mira::mbedtls_transport)
     target_link_libraries(mira_installed_consumer PRIVATE Mira::mbedtls_transport)
     target_compile_definitions(mira_installed_consumer PRIVATE MIRA_CONSUMER_HAS_MBEDTLS)
     # Mira::mbedtls_transport is a shared library; Windows consumers need its
     # DLL next to the executable at runtime (installed packages have no
     # build-tree PATH injection).
-    add_custom_command(TARGET mira_installed_consumer POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                $<TARGET_FILE:Mira::mbedtls_transport>
-                $<TARGET_FILE_DIR:mira_installed_consumer>)
+    if(WIN32)
+        add_custom_command(TARGET mira_installed_consumer POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    $<TARGET_FILE:Mira::mbedtls_transport>
+                    $<TARGET_FILE_DIR:mira_installed_consumer>)
+    endif()
 endif()
 target_compile_features(mira_installed_consumer PRIVATE cxx_std_20)

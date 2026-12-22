@@ -1,9 +1,7 @@
-# Cross-links the installed Mira package into tests/consumer with an Android
-# toolchain (MNT-202609-22, BUG-20260909-001). Link-only by design: the gate
-# proves every Workflow source file cross-compiles and that the installed
-# package closes over Mira::workflow, executor and the durable stores. Running
-# the consumer on a device stays out of scope and is tracked separately
-# (MNT-202609-27).
+# Cross-link the same public host contract as native consumers. Installation
+# requires all exported libraries, including Workflow, without giving the host
+# a second assembly path. Link only; device execution is out of scope
+# (MNT-202609-22, BUG-20260909-001, MNT-202609-27).
 #
 # Inputs: SOURCE_DIR, PROJECT_BUILD_DIR, TOOLCHAIN_FILE and the optional
 # CONSUMER_BUILD_DIR (defaults to "${PROJECT_BUILD_DIR}-consumer").
