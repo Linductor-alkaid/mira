@@ -15,7 +15,7 @@ M45 启动 B02 的实施。首个切片只处理收件路径中已确认的执�
 | 工作项 | 交付及最低门槛 | 状态 |
 | --- | --- | --- |
 | `M45-01` | 移除 `prepare_context` 的同池同步等待；保留有界上下文内容、错误语义和收件串行化；小池所有 worker 被占用时，新收件不因上下文组装等待而超时或遗留未消费 future | Done |
-| `M45-02` | 在内部可控边界验证原件写入前后中断、交接前核权与最小必记依据 | In Progress |
+| `M45-02` | 在内部可控边界验证原件写入前后中断、交接前核权与最小必记依据 | Done |
 | `M45-03` | 验证取消、提交拒绝、异常、超时、关闭和 Human Takeover 的收敛；确认未回收不能重开 | Planned |
 
 本批关闭条件：M45-01 的生产实现、针对性测试、文档和代码格式检查通过；不得以扩大线程数、静默重试、第二执行器或新持久队列替代。
@@ -118,6 +118,8 @@ ctest --test-dir build/debug -R 'mira_m45_reliability_test|mira_m29_ledger_atomi
 ## 6. 实施记录
 
 - 2026-12-21：冻结 M45-02，确认原件写入、账本关联、交接前核权与最小必记依据复用既有路径；未新增恢复设施。
+- 2026-12-21：完成 M45-02：新增 `mira_m45_reliability_test`，覆盖原件提交前失败、提交后回执不明、账本写入后回执不明、重建关联、重复受理和交接最小凭据拒绝；未新增生产恢复设施。
+- 2026-12-21：验证 M45-02 通过：`cmake --build build/debug -j 8 --target mira_m45_reliability_test`、`ctest --test-dir build/debug -R '^mira_m45_reliability_test$' --output-on-failure`、`git diff --check`；涉及 `tests/m45/m45_reliability_test.cpp` 与 `tests/CMakeLists.txt`。
 - 2026-12-21：冻结 M45-01，确认生产路径和小池回归条件。
 - 2026-12-21：完成 M45-01：`prepare_context` 改为直接调用有界纯函数 `assemble_context`，删除同池提交/同步等待、退休 future 和相关容量配置；同步更新 M28 旧拒绝断言为新契约，并保留 M29 小池饱和回归。
 - 2026-12-21：验证通过：`cmake --build build/debug -j 8`、`mira_m28_lifecycle_test`、`mira_m29_lifecycle_test`、`ctest --test-dir build/debug -j 4 --output-on-failure`（231/231）、`python3 tools/check_docs.py .`、`python3 tools/check_architecture.py .`、涉及文件 `clang-format --dry-run --Werror`、`git diff --check`。

@@ -964,6 +964,11 @@ mira_add_m29_test(mira_m29_restart_replay_test m29/m29_restart_replay_test.cpp)
 mira_add_m29_test(mira_m29_recovery_verification_test m29/m29_recovery_verification_test.cpp)
 mira_add_m29_test(mira_m29_recovery_faults_test m29/m29_recovery_faults_test.cpp)
 mira_add_m29_test(mira_m29_recovery_lifecycle_test m29/m29_recovery_lifecycle_test.cpp)
+function(mira_add_m45_test name source)
+    mira_add_m28_test(${name} ${source})
+    set_tests_properties(${name} PROPERTIES LABELS "integration;m45" TIMEOUT 120)
+endfunction()
+mira_add_m45_test(mira_m45_reliability_test m45/m45_reliability_test.cpp)
 
 # M30 / DEC-107: principal scopes and automatic interaction memory work.
 foreach(mira_m30_case scope_binding lifecycle recording lifecycle_faults recall_groups event_slices conversation_index conversation_index_lexical social_directory social_profile social_relationship social_erasure_recovery social_inference
