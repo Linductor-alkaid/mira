@@ -8,7 +8,7 @@
 
 **收到“每周一发已核对的报表”后，答复、登记、到期启动、核对完成、报表送达是五件不同的事。**
 当前完整入口能安排未来发一段文字，但没有把这份约定接到导出和核对上。已确认让到期工作与当下工作共用任务推进，
-不再为提醒、子工作和宿主脚本分别保留一套决定任务是否完成的机制。
+不再为提醒、子工作和宿主脚本分别保留一套决定任务是否完成的机制。M47-02 的首个切片已经让到期任务复用同一受管对话执行边界；任务目标、工具授权、环境观察与完成核验仍未声称已经统一。
 
 ## 1. 静态事实：沿现有入口看可达边界
 
@@ -30,7 +30,7 @@
 | ① 明确选择，完整入口可达 | [选择 12–54](../../src/host/dialog_commitment.hpp#L12)传选择、引文、延迟和固定间隔秒数；[结算 346–397](../../src/storage/goal_commitment_recording.cpp#L346)核对引文，接受要求正延迟，创建一次目标或固定间隔计划。[重投 197–214](../../src/host/managed_conversation.cpp#L197)在已送达待核时查询结果，未查到仍待核，这个分支不依据原决定补登记。 |
 | ② 事后分类，已移除 | M47 删除没有 Mira 生产调用方的 `GoalCommitmentPoller`、模型分类器和恢复宿主。承诺不再从历史终答文本推断，只能在唯一 `open + receive` 过程中形成明确 `FollowUpDecision`，再由 `settle_follow_up_decision` 记录。 |
 | ③ 到期派发，`open` 即启动 | [启动 446](../../src/host/managed_conversation_open.cpp#L446)后[按绑定配置 205–260](../../src/host/managed_conversation_commitments.cpp#L205) `GoalDispatchPoller`，一次目标筛 `Commitment`，也处理周期计划。[周期启动 115–122](../../src/storage/goal_dispatch_poller.cpp#L115)在未指定专门启动函数时复用 `start_task`。[耐久准入 439–469](../../src/storage/coordinated_goal_dispatch.cpp#L439)提交任务并循环等命令结果。它处理已有工作，不从历史推断新承诺。 |
-| ④ 该入口实际能做什么 | [到期执行 39–101](../../src/host/managed_conversation_follow_up.cpp#L39)把约定标题作为用户消息送入新对话循环，局部工具表仅有 `deliver_follow_up`，先选文本。[103–158](../../src/host/managed_conversation_follow_up.cpp#L103)没有选文的正常答复按取消处理；选文需与终答相同，经 `publish_follow_up` 确认送达并记证才完成。一次、周期均[绑定送达证据 231–242](../../src/host/managed_conversation_commitments.cpp#L231)。没有在这条路径开放导出、核对或一般任务执行。 |
+| ④ 该入口实际能做什么 | [到期执行 39–101](../../src/host/managed_conversation_follow_up.cpp#L39)由 `TurnEngine::run_admitted_task` 把约定标题作为任务输入，并复用 `TurnEngine::execute_turn` 的受管对话执行边界；局部工具表仍仅有 `deliver_follow_up`，先选文本。[103–158](../../src/host/managed_conversation_follow_up.cpp#L103)没有选文的正常答复按取消处理；选文需与终答相同，经 `publish_follow_up` 确认送达并记证才完成。一次、周期均[绑定送达证据 231–242](../../src/host/managed_conversation_commitments.cpp#L231)。没有在这条路径开放导出、核对或一般任务执行。 |
 
 **恢复有代码不等于已经接通。** ③只给自动恢复提供[重启评估检查 243–251](../../src/host/managed_conversation_commitments.cpp#L243)及运行依赖。
 [一次任务 200–226](../../src/storage/coordinated_goal_dispatch.cpp#L200)尝试重新交接未启动的工作；有该检查但未重新交接即返回，不继续下方通用验证。

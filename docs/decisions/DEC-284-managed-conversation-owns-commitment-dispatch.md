@@ -11,7 +11,7 @@
 中断恢复。`close` 停止派发并在释放 SQLite 之前等待扫描退出。关闭结果汇总派发诊断。
 
 渠道授权和真实派发取决于部署，继续由宿主提供。承诺绑定包含接收地址与恢复所需的会话、数据目录、
-Checkpoint、Environment 和独立 Gateway。单次扫描、履约查询及 `run_due_follow_up` 都属于内部执行。
+Checkpoint、Environment 和独立 Gateway。单次扫描、履约查询及 `run_admitted_task` 都属于内部执行。
 对已有 Goal store 或自定义执行器进行组合的消费者仍可使用通用派发 API。
 
 复用现有 memory_host 层可以维持 Core 与 SQLite 的依赖方向，并沿用已导出的 CMake 目标。示例新增目标

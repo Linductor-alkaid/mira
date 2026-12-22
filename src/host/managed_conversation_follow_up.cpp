@@ -36,7 +36,7 @@ Result<void> journal(IEventStore &events, RuntimeId runtime, const OperationCont
 
 using namespace std::chrono_literals;
 
-Result<bool> TurnEngine::run_due_follow_up(const ConversationRoute &route, std::string_view title,
+Result<bool> TurnEngine::run_admitted_task(const ConversationRoute &route, std::string_view title,
                                            const OperationContext &caller, ModelGateway &gateway) {
     auto operation = caller;
     operation.cancellation_requested = [&] { return !follow_up_current(route, caller); };
@@ -57,8 +57,6 @@ Result<bool> TurnEngine::run_due_follow_up(const ConversationRoute &route, std::
         "reply without calling deliver_follow_up. To deliver, call deliver_follow_up with your "
         "message and then repeat that exact message as your entire final answer.",
         "memory-chat-due-commitment-v1"};
-    ConversationLoop loop(gateway, std::move(config));
-    loop.set_event_store(events_, runtime_id_, operation.session);
     std::optional<std::string> delivery;
     auto registry = std::make_shared<BuiltinToolRegistry>();
     BuiltinToolSpec tool;
@@ -84,17 +82,16 @@ Result<bool> TurnEngine::run_due_follow_up(const ConversationRoute &route, std::
         });
     if (!registered)
         return registered.error();
-    loop.set_tool_registry(std::move(registry));
-    auto offered =
-        loop.enqueue_user_message("Previously accepted commitment: " + std::string(title));
-    if (!offered)
-        return offered.error();
+    ManagedTurnExecution execution{{operation.task, operation.session, operation.task_epoch,
+                                    "Evaluate the due commitment.", model_profile_},
+                                   std::move(config), events_, runtime_id_, operation.session,
+                                   std::move(registry)};
     if (auto started = journal(*events_, runtime_id_, operation, detail::kEvaluationStarted);
         !started)
         return started.error();
-    const auto result = loop.run({operation.task, operation.session, operation.task_epoch,
-                                  "Evaluate the due commitment.", model_profile_},
-                                 operation);
+    const auto result = execute_turn(gateway, std::move(execution),
+                                     "Previously accepted commitment: " + std::string(title),
+                                     operation);
     auto terminal = TaskState::Failed;
     bool ready_to_deliver = false;
     std::optional<Error> failure;

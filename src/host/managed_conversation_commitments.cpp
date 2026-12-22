@@ -219,7 +219,7 @@ Result<void> TurnEngine::start_dispatch(const ConversationRoute &route, SessionI
     options.one_shot_kind = GoalKind::Commitment;
     options.start_task = [this, service = commitments_.get(), &gateway,
                           route](std::string_view title, const OperationContext &operation) {
-        const auto result = run_due_follow_up(route, title, operation, gateway);
+        const auto result = run_admitted_task(route, title, operation, gateway);
         if (result && result.value()) {
             const auto task = runtime_.task_snapshot(operation.task);
             if (task && task.value().state == TaskState::Cancelled && !operation.cancelled())

@@ -30,6 +30,8 @@
 
 - [x] `M47-01` 移除没有 Mira 生产调用方的事后承诺分类器、轮询器和恢复宿主；保留明确安排的记录与到期派发数据面。
 - [ ] `M47-02` 让到期工作进入统一任务推进和验证，撤 `run_due_follow_up` 的专用文本循环。
+  - [x] 首个切片：到期任务改用 `TurnEngine::execute_turn` 共享的受管对话执行边界，不再自行装配第二个 `ConversationLoop`。
+  - [ ] 后续切片：把到期任务的工作目标、工具授权、观察/验证和交付结算纳入统一任务推进，不再以文本跟进专用逻辑作为任务完成判据。
 - [ ] `M47-03` 验证父执行与一层子工作交接，区分“已领取”和“已用于判断”。
 
 ## 决策与冻结回答
@@ -62,5 +64,6 @@
 ## 验证记录
 
 - 2026-12-21：冻结 M47-01；仅 Mira Core，未接 Mirage/Miracle。
+- 2026-12-21：启动 M47-02 首个切片；`run_due_follow_up` 已移除，`GoalDispatchPoller` 交给 `TurnEngine::run_admitted_task`，并复用 `TurnEngine::execute_turn` 的统一受管执行边界；验证/工具授权仍待后续切片收敛。
 - 2026-12-21：`cmake --build build/debug -j 8` 通过。
 - 2026-12-21：`cmake --build build/debug -j 8` 通过；全量 `ctest --test-dir build/debug -j 4 --output-on-failure` 通过（230/230）；`python3 tools/check_docs.py .`、`python3 tools/check_architecture.py .` 和 `git diff --check` 通过。

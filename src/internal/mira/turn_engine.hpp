@@ -317,8 +317,8 @@ class TurnEngine final {
     TurnEngine(TurnEngineServices, ConversationChannel);
     [[nodiscard]] Result<void> start_commitments(const std::filesystem::path &);
     [[nodiscard]] Result<void> start_dispatch(const ConversationRoute &, SessionId, ModelGateway &);
-    [[nodiscard]] Result<bool> run_due_follow_up(const ConversationRoute &, std::string_view title,
-                                                 const OperationContext &, ModelGateway &);
+    [[nodiscard]] Result<bool> run_admitted_task(const ConversationRoute &, std::string_view title,
+                                               const OperationContext &, ModelGateway &);
     [[nodiscard]] bool follow_up_current(const ConversationRoute &, const OperationContext &) const;
     [[nodiscard]] Result<ManagedTurnReceipt>
     publish_follow_up(const ConversationRoute &, std::string_view text, const OperationContext &);
