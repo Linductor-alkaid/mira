@@ -1,7 +1,7 @@
 # Mira 平台构建与 Adapter 兼容性矩阵
 
 > 状态：Active
-> 版本：0.9
+> 版本：0.10
 > 更新日期：2026-12-21
 > 适用范围：Mira Core、构建组合和 Platform Adapter 发布门禁
 
@@ -21,8 +21,10 @@
 | --- | --- | --- | --- | --- |
 | Linux x86_64 | GCC 13、Clang 18；`debug`/`release`/sanitizer | `Build verified`（M0，Ubuntu 24.04） | `Planned`（`adapters/linux`，M7） | Linux GCC/Clang CI |
 | Windows x64 | MSVC、Visual Studio 17 2022；`windows-debug`/`windows-release` | `Build verified`（CI run [`33578613423`](https://github.com/Linductor-alkaid/mira/actions/runs/33578613423)，Debug/Release） | `Planned`（`adapters/windows`，M7） | Windows configure/build/test CI |
-| Android arm64-v8a | NDK 26.3.11579264，API 24；`android-arm64-release` | `Build verified`（[M44-04](../plans/m44-public-contract-and-retirement.md) 本地交叉构建与安装链接） | 未验证设备运行 | NDK 构建、安装、链接 |
-| Android x86_64 | NDK 26.3.11579264，API 24；`android-x86_64-release` | `Build verified`（[M44-04](../plans/m44-public-contract-and-retirement.md) 本地交叉构建与安装链接） | 未验证设备运行 | NDK 构建、安装、链接 |
+| Android arm64-v8a | NDK 26.3.11579264，API 24；`android-arm64-release` | `Build verified`（[M44-06](../plans/m44-public-contract-and-retirement.md) 新契约交叉构建与安装链接） | 未验证设备运行 | NDK 构建、安装、链接 |
+| Android x86_64 | NDK 26.3.11579264，API 24；`android-x86_64-release` | `Build verified`（[M44-06](../plans/m44-public-contract-and-retirement.md) 新契约交叉构建与安装链接） | 未验证设备运行 | NDK 构建、安装、链接 |
+
+[M44-06 §14](../plans/m44-public-contract-and-retirement.md) 在 Ubuntu 24.04 x86_64、GCC 13.3 Debug 验证了 1.0.0 开发契约：PNG、OpenSSL、Mbed TLS 全开与全关的源码和安装消费者均通过。Android 两架构只验交叉链接；未以历史 Windows 或 Workflow 证据认定新服务可以运行。
 
 旧 Android 桥已撤。[arm64 旧桥 CI](https://github.com/Linductor-alkaid/mira/actions/runs/33322113637)、
 [x86_64 旧组合 CI](https://github.com/Linductor-alkaid/mira/actions/runs/34014586674) 和
@@ -52,7 +54,7 @@ blocking-I/O worker 的唯一连接（单 writer、有界请求通道、WAL）�
 网络传输头文件（`mira/adapters/net/{socket_transport,mbedtls_tls,openssl_tls}.hpp`）
 自 2026-09-06（DEC-013/GitHub #14）随 `include/` 安装导出；安装消费者测试
 （`mira_installed_consumer_test`）以 `find_package(Mira)` 构造 `SocketHttpTransport`
-（start/shutdown）与 `MbedTlsChannelFactory`（缺 CA fail closed）验证包外可用性。
+（start/shutdown）；目标存在时再验证 `MbedTlsChannelFactory` 和 `OpenSslTlsChannelFactory` 对错误 CA 路径的拒绝。
 
 跨平台 TLS、proxy、CA bundle 和 fail-closed 语义见
 [DEC-010](../decisions/DEC-010-cross-platform-tls-proxy-upload.md)。未配置 TLS 工厂时 https 端点在

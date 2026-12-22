@@ -1,6 +1,6 @@
 # M44：新版公共契约与旧资产裁撤
 
-> 状态：In Progress · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Completed · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
 > 所属：[实施总计划](mira-implementation-plan.md) · 前置：[M43](m43-convergence-plan.md) 已完成 · 发布点：内部编译链接验收，不发布中间 SDK。
 
@@ -19,9 +19,9 @@
 | [x] `M44-03` | 逐项核对行为验证去向，再撤其余 16 个独立示例（与 02 共 17 个）。`memory_chat` 只保留完整接线，撤 `--inspect-file` 自组循环；`mcp_digest` 仅作离线摘要，不联网、不授予执行权 | [资产 §1B、§4–5](../design/asset-convergence.md) |
 | [x] `M44-04` | 先保留中断、失权与输入验证，再撤旧 Android 桥、ABI 和专用构建测试。保留通用交叉构建，两个架构最终均须通过 06 | [资产 §1C、§5](../design/asset-convergence.md) |
 | [x] `M44-05` | 冻结并收窄宿主声明及传递头：完整 `open + receive`、必要的控制查询及适配契约；同步两种示例、包版本与消费工程。不得暴露可独立装配的实现 | [入口 §3–4](../design/conversation-cutover.md)、[资产 §1A、§4](../design/asset-convergence.md) |
-| [ ] `M44-06` | 干净源码及安装消费先正向编译链接，再逐项验证七个旧操作、循环、恢复器、流程运行器、可写库及基线运行时因声明不可见失败。核对头自包含、运行库、可选配置、关闭示例与测试、Android 双架构链接 | [资产 §5](../design/asset-convergence.md)、[安装测试](../../tests/cmake/RunInstalledConsumer.cmake)、[交叉链接](../../tests/cmake/RunAndroidConsumerLink.cmake) |
+| [x] `M44-06` | 干净源码及安装消费先正向编译链接，再逐项验证七个旧操作、循环、恢复器、流程运行器、可写库及基线运行时因声明不可见失败。核对头自包含、运行库、可选配置、关闭示例与测试、Android 双架构链接 | [资产 §5](../design/asset-convergence.md)、[安装测试](../../tests/cmake/RunInstalledConsumer.cmake)、[交叉链接](../../tests/cmake/RunAndroidConsumerLink.cmake) |
 
-全部工作项和对应门禁通过才关闭 B01。06 在修改代码前另冻结契约清单、依赖、具体命令与反例。若旧消费者依赖待删契约，须同时调整消费者，不以缺头、缺库或关闭测试冒充负例通过。尚无新版承接的必要验证不能随旧目标消失。
+全部工作项和对应门禁通过才关闭 B01。06 的契约清单、依赖、具体命令与反例见 §13，验收见 §14。若旧消费者依赖待删契约，须同时调整消费者，不以缺头、缺库或关闭测试冒充负例通过。尚无新版承接的必要验证不能随旧目标消失。
 
 ## 3. M44-01 冻结：撤独立时序规则引擎
 
@@ -443,7 +443,7 @@ git diff --name-only --diff-filter=AMR b94b27f 6c2dde5 -- '*.hpp' '*.cpp' | xarg
 
 ## 13. M44-06 冻结：独立消费与声明边界
 
-状态：In Progress。基准 `e9f7339`。依据[资产 §4–5](../design/asset-convergence.md)、[对话切换 §3–4](../design/conversation-cutover.md)及[实施顺序 §2](../design/implementation-sequence.md)。本项只验 B01 的公开编译、链接及停用边界；不启动服务、不把编译通过当作运行证明。
+状态：Completed。基准 `e9f7339`。依据[资产 §4–5](../design/asset-convergence.md)、[对话切换 §3–4](../design/conversation-cutover.md)及[实施顺序 §2](../design/implementation-sequence.md)。本项只验 B01 的公开编译、链接及停用边界；不启动服务、不把编译通过当作运行证明。
 
 **契约。** 版本仍为 1.0.0，类型仍为 §11 的 20 个头、`ManagedConversation` 与宿主适配契约；无新 schema；`open` 仍返回 `UnsupportedCapability`，旧声明必须不可见；源码和安装消费者只获相同的公开权限。按 DEC-307 保留实际导出目标的链接依赖，不要求消费者手动补库。
 
@@ -456,10 +456,10 @@ git diff --name-only --diff-filter=AMR b94b27f 6c2dde5 -- '*.hpp' '*.cpp' | xarg
 | Executor 路由 | 沿用消费者外部持有 Kairo、先停传输后关闭；无新增异步任务 | 不新增运行设施 | §11 |
 | 依赖登记 | 仅 tests 消费工程与既有 CMake 包，运行模块、头族、策略、基线不变 | 不扩大 include 路径或改第三方 | DEC-307 |
 
-- [ ] G1：Linux 干净源码、安装双消费，PNG/OpenSSL/Mbed TLS 全开与全关，关闭示例和测试；核对 [20 头](../../tests/headers/CMakeLists.txt)自包含、依赖、运行库、正例与拒绝启动。
-- [ ] G2：以上四种接入均用全体公开头单测 `start`、`resolve_turn`、`admit_turn`、`execute_turn`、`open_follow_ups`、`confirm_follow_up`、`project_tools`；单测 `AgentLoop`、`ConversationLoop`、`MiraRuntime`、`RecoveryPlanner`、`DurableMemoryRecoveryHost`、`WorkflowRecoveryOrchestrator`、`WorkflowRuntime`、`SqliteCheckpointStore`、`SqliteMemoryStore`、`RuntimeBaseline`、`TurnEngine`。只接受对应名字缺失诊断。
-- [ ] G3：[Android 安装消费](../../tests/cmake/RunAndroidConsumerLink.cmake)双架构交叉链接，检查 ELF、运行库依赖及无旧桥符号，不执行。
-- [ ] G4：相关 Debug 测试、规划、架构、文档、平台、SBOM、格式及差异检查。
+- [x] G1：Linux 干净源码、安装双消费，PNG/OpenSSL/Mbed TLS 全开与全关，关闭示例和测试；核对 [20 头](../../tests/headers/CMakeLists.txt)自包含、依赖、运行库、正例与拒绝启动。
+- [x] G2：以上四种接入均用全体公开头单测 `start`、`resolve_turn`、`admit_turn`、`execute_turn`、`open_follow_ups`、`confirm_follow_up`、`project_tools`；单测 `AgentLoop`、`ConversationLoop`、`MiraRuntime`、`RecoveryPlanner`、`DurableMemoryRecoveryHost`、`WorkflowRecoveryOrchestrator`、`WorkflowRuntime`、`SqliteCheckpointStore`、`SqliteMemoryStore`、`RuntimeBaseline`、`TurnEngine`。只接受对应名字缺失诊断。
+- [x] G3：[Android 安装消费](../../tests/cmake/RunAndroidConsumerLink.cmake)双架构交叉链接，检查 ELF、运行库依赖及无旧桥符号，不执行。
+- [x] G4：相关 Debug 测试、规划、架构、文档、平台、SBOM、格式及差异检查。
 
 复现（仓库根目录，Linux Bash，NDK r26d，构建目录必须是新的）：
 
@@ -483,3 +483,49 @@ for arch in arm64 x86_64; do
 done
 python3 tests/consumer/check_contract.py "$root/linux" 10
 ```
+
+## 14. 2026-12-21 · M44-06 实施与验收记录
+
+基准 `e9f7339`，实施提交 `c5c26ff`。**M44 六项与 B01 退出条件全部通过，关闭本批。** 源码和安装接入提供相同的对话契约，所查旧声明均不可见；这不证明已能对话。`open` 仍明确拒绝启动，不发布 SDK，不切换宿主。
+
+环境：Ubuntu 24.04 x86_64，GCC 13.3.0、CMake 3.28.3、Ninja 1.13.2，Kairo `10e870b`、Mirador `2a9f483`、Mbed TLS `068ff08`、SQLite 3.53.4。§13 的 Linux 独立工程为 Debug `-g0`，测试、示例关。只用本地模拟器、错误 CA 路径和单像素图，不发真实模型请求或平台动作。
+
+| 门禁 | 结果与证据 |
+| --- | --- |
+| G1 正向 | [消费矩阵](../../tests/consumer/check_contract.py) **4/4**：PNG、OpenSSL、Mbed TLS 全开与全关各建一个干净源码子项目，再分别安装到新前缀并在新工程 `find_package`。各次均编译、链接并运行[消费者](../../tests/consumer/main.cpp)，覆盖模拟器、传输启动关闭、服务拒绝且未调用宿主回调。两前缀与源码的 20 头内容一致，四次逐头独立编译链接 **80/80**。安装消费者只用本前缀头，无内部路径。全开 `ldd` 解析到对应构建或安装目录的 Mbed TLS 适配器及系统 libssl、libpng，全关无三库，均无缺失库。 |
+| G2 反向 | **72/72**：每次用 `main.cpp` 实际编译参数包含所有公开头，先编译 `ServiceConfig` 和 `receive`，再分开编译 §13 各个名字。28 次旧操作均报指定名字不是 `ManagedConversation` 成员，44 次类型均报指定名字不是 `mira` 类型。只接受单条对应错误；缺头、缺库、私有或重载歧义均不算。故意把 `receive`、`ServiceConfig` 当作反例，两次均被检查器拒绝。 |
+| G3 Android | NDK 26.3.11579264，Clang 17.0.2，API 24、Release，测试和示例关。两份全新构建在包修复后均重新配置、构建和安装链接 **2/2**。`file` 为 AArch64、x86-64，解释器均为 `/system/bin/linker64`，ELF 均依赖 `libmira_mbedtls_transport.so`。`nm` 可见 `open` 和实例接口验证函数，安装库无 §13 所列旧桥符号，导出无旧桥、内部路径和 OpenSSL 目标。头与源码相同。 |
+| G4 回归 | Linux Debug 复用 `build/debug`，测试、示例、警告即错误、两种 TLS 开，PNG 和消毒器关。全量 CTest **231/231**，无跳过，含宿主入口、安装消费者、头自包含与平台通用行为。M41–43 规划、文档、平台边界、锁与 SBOM、格式、Git 检查通过。架构路径测试 **2/2**；10 模块，16 项存量，0 新增、0 失效。 |
+
+**发现和修复。** 基准安装包仅链接 `Mira::openssl_transport` 就会在生成消费工程时报告 `OpenSSL::SSL` 目标不存在。原消费者未链接该目标。静态库的私有依赖进入了导出的链接接口；[构建规则](../../CMakeLists.txt)现在根据实际静态目标生成[包依赖](../../cmake/MiraConfig.cmake.in)，同一探针已通过。全开验证 OpenSSL 3.0.13、libpng 1.6.43；全关额外禁止发现两依赖仍能构建运行。另在 Linux 请求 OpenSSL 但禁止发现时，仅验证配置不导出该适配器、包内查找条件为关。Android 同样不会因此引入宿主 OpenSSL。
+
+补充复现（接 §13，`root` 沿用上述临时目录）：
+
+```bash
+set -eo pipefail
+cmake -S tests/consumer -B "$root/blocked-deps" -G Ninja -DCMAKE_PREFIX_PATH="$root/linux/minimal/prefix" \
+  -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=TRUE -DCMAKE_DISABLE_FIND_PACKAGE_PNG=TRUE
+cmake --build "$root/blocked-deps" -j 2
+"$root/blocked-deps/mira_installed_consumer"
+cmake -S tests/consumer -B "$root/skip-openssl" -G Ninja -DMIRA_SOURCE_DIR="$PWD" -DMIRA_BUILD_TESTS=OFF \
+  -DMIRA_BUILD_EXAMPLES=OFF -DMIRA_WITH_PNG=OFF -DMIRA_WITH_OPENSSL=ON -DMIRA_WITH_MBEDTLS=OFF -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON
+tail -10 "$root/skip-openssl/mira/MiraConfig.cmake"
+if grep -F 'MIRA_CONSUMER_HAS_OPENSSL' "$root/skip-openssl/build.ninja"; then exit 1; fi
+b=build/debug
+cmake -S . -B "$b" -DCMAKE_BUILD_TYPE=Debug -DMIRA_BUILD_TESTS=ON -DMIRA_BUILD_EXAMPLES=ON \
+  -DMIRA_WARNINGS_AS_ERRORS=ON -DMIRA_WITH_PNG=OFF -DMIRA_WITH_OPENSSL=ON -DMIRA_WITH_MBEDTLS=ON
+cmake --build "$b" -j 8
+ctest --test-dir "$b" -j 4 --output-on-failure
+for f in docs/plans/m{41-product-baseline,42-target-architecture,43-convergence-plan}.md; do
+  sed -n '/^```bash$/,/^```$/p' "$f" | sed '1d;$d' | bash -e
+done
+python3 tools/check_docs.py .
+python3 tools/check_architecture.py .
+python3 tools/check_platform_boundary.py .
+python3 tests/tools/architecture_paths_test.py
+python3 tools/check_sbom.py .
+clang-format --dry-run --Werror tests/consumer/main.cpp
+git diff --check e9f7339
+```
+
+**未验与责任。** 本批不含 Windows 复跑（本机 Linux，新组合由 Mira Maintainers 在 Windows CI 验证）、Android 设备运行（未来 Miracle 重建后由平台维护者验证）或新版运行语义。Mira Maintainers 待 B02 获准后在隔离环境推进可靠受理、效果交接、恢复与关闭，B03 验单轮，B07 完整复验。只读核对 Mirage `b160389`：构建脚本未见 `src/internal`，但 `integration/mira/CMakeLists.txt:68–72` 仍直接链接流程和状态库，`integration/mira/src/model_layer.cpp:1878`、`desktop_atom_toolset.cpp:1568,1791` 仍调用已撤的 `execute_turn`、`project_tools`。不是新版可用性证据。B08 由 Mirage 集成者在 B07 通过后改接并复验，不为旧宿主重新开放装配。

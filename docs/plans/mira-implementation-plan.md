@@ -27,12 +27,13 @@
 源码与安装包提供同一宿主契约，保留模拟器、视觉桥与跨平台验证，撤独立装配示例、基线运行时和独立时序规则引擎。
 第八组[分批实施与受限验证](../design/implementation-sequence.md)及 [DEC-308](../decisions/DEC-308-implementation-sequence.md) 已确认：
 先验证受理、效果和回收，再扩展任务、记忆和流程；Mira 完整复验后才接入 Mirage。
-[M44](m44-public-contract-and-retirement.md) 已获授权，范围为 B01 新版公共契约与旧资产裁撤；不发布中间 SDK。
-M44 已完成 5/6：01 撤独立时序规则引擎，02 移交生命周期与顺序验证，撤 RuntimeBaseline 和最小示例。
+[M44](m44-public-contract-and-retirement.md) 已完成 B01 新版公共契约与旧资产裁撤；不发布中间 SDK。
+M44 已完成 6/6：01 撤独立时序规则引擎，02 移交生命周期与顺序验证，撤 RuntimeBaseline 和最小示例。
 03 已撤其余 16 个独立示例，`memory_chat` 只接完整服务，`mcp_digest` 仅作离线摘要。
 04 已保留中断、失权与输入验证，撤旧 Android 桥与 ABI，两架构 NDK 安装消费链接通过（非设备运行）。
 05 已将公开头从 127 个收窄为 20 个，统一 `open + receive`、查询控制与适配契约，旧整轮装配仅作测试。1.0.0 为开发契约，`open` 明确拒绝启动。
-下一项 06 验证干净源码及安装双消费、旧操作与类型不可见性、可选配置、关闭示例与测试后的消费，以及 Android 两架构链接。
+06 已通过关闭测试与示例的源码和安装消费（可选适配器全开、全关），72 个声明反例、Android 双架构交叉链接及 Linux Debug 231/231。
+下一批 B02（[运行协调](../design/implementation-sequence.md)）尚未启动；未切换 Mirage。
 本文原 v1 边界和以下实施记录保留历史语境，不自动成为新阶段范围。
 
 2026-12-16，[M40 统一工具接入](m40-unified-tool-access.md) 完成。原生与 MCP 工具已在 Mirage 桌面和持久入口联验。默认历史的承诺在回复保存后确认，到期任务独立投递。跨库中断恢复由 [M37-08](m37-independent-agent-and-delegation.md) 跟踪。
