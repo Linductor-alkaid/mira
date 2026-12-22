@@ -761,8 +761,22 @@ Result<ModelResponse> ChatCompletionsV1Mapper::decode_response(const ModelReques
         part.text = *content->as_string();
         output_message.content.emplace_back(std::move(part));
     }
-    if (const auto *reasoning = message->find("reasoning_content");
-        reasoning != nullptr && reasoning->is_string() && !reasoning->as_string()->empty()) {
+    // Chat Completions providers use both `reasoning_content` (legacy/vLLM
+    // deployments) and `reasoning` (for example, newer Qwen templates).  The
+    // JSON object preserves member order, so select the first non-empty string
+    // and ignore its alias thereafter.  This keeps one canonical ThinkingPart
+    // and one budget charge when a provider mirrors both fields.
+    const JsonValue *reasoning = nullptr;
+    if (const auto *object = message->as_object()) {
+        for (const auto &[key, value] : *object) {
+            if ((key == "reasoning_content" || key == "reasoning") && value.is_string() &&
+                !value.as_string()->empty()) {
+                reasoning = &value;
+                break;
+            }
+        }
+    }
+    if (reasoning != nullptr) {
         if (reasoning->as_string()->size() > kMaxThinkingBytes) {
             return make_model_error(ModelDomainCode::ProtocolViolation,
                                     "reasoning content exceeds the thinking budget");

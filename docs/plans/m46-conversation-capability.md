@@ -1,0 +1,73 @@
+# M46：B03 受限对话与能力收敛
+
+> 状态：In Progress · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+>
+> 所属：[实施总计划](mira-implementation-plan.md) · 前置：[M45](m45-runtime-coordination.md) 已完成 · 批次：B03
+>
+> 设计依据：[能力收敛](../design/capability-convergence.md)、[运行收敛](../design/runtime-convergence.md)、
+> [分批实施与受限验证](../design/implementation-sequence.md) 及 [DEC-305](../decisions/DEC-305-capability-convergence.md)。
+
+## 1. 目标与边界
+
+M46 开始 B03：在 Mira 自身的唯一 `open + receive` 服务内，逐步验证一次受限对话的模型输出、
+工具反馈、对外效果核权、渠道回执、必记和重开语义。当前只推进不依赖 Mirage 的 Core/模型协议切片，
+不接入 Mirage，不维护旧入口、双入口、兼容层或回退版本。
+
+本阶段不把模型思考当作答复，不把协议别名修复误报为真实部署已复验；`MIRA-20261208-001`
+的生产部署验证仍需原报告宿主配合，直到同步、SSE、思考开关、预览、用量与终态均有证据前保持 Open。
+
+## 2. 工作项与退出条件
+
+| 工作项 | 状态 | 交付及最低门槛 | 依据 |
+| --- | --- | --- | --- |
+| `M46-01` | Completed | Chat Completions 同步与 SSE 同时接受 `reasoning`、`reasoning_content`；按对象/流中首次非空别名锁定，只生成一个 `ThinkingPart`，共享既有思考预算；增加协议单测、API 文档和验证证据 | 能力收敛 §5、DEC-305、MIRA-20261208-001 |
+| `M46-02` | Planned | 以唯一 `open + receive` 跑受限模型轮次，验证上下文、工具反馈、对外核权、渠道回执与终态证据；不接 Mirage | B03、S01/S03/S04/S10/S11 |
+| `M46-03` | Planned | 验证已送达后记忆写入中断与重开补缺，区分未写、已写和不明，不重复对外动作 | B02/B03、DEC-302/304 |
+
+## 3. M46-01 冻结：Chat Completions 思考字段归一化
+
+### 3.1 行为
+
+- 非流式 `message` 和流式 `delta` 均识别 `reasoning` 与 `reasoning_content`。
+- 对同一对象，按 JSON 成员插入顺序选择第一个非空字符串；空值、`null` 和缺失值不锁定别名。
+- SSE 在首个非空思考增量出现后锁定别名；后续镜像别名完全忽略，不能重复预览、预算或输出。
+- 最终仍只生成一个非权威、不可回放为权威历史的 `ThinkingPart`；正文、工具调用、finish reason 和既有错误语义不变。
+- 思考超过既有预算仍以 `ProtocolViolation` 失败闭合；`reasoning` 解析不会把 `finish_reason: length` 变成正文。
+
+### 3.2 所有权、契约与依赖
+
+- 状态所有者是 Chat Completions 方言解码器和 SSE 解析器；宿主不再根据供应商字段自行修正。
+- 不增加公开类型、工具准入、模型换源或会话入口；复用现有 `ThinkingPart`、预算和预览路径。
+- 只修改 `src/model` 与内部 SSE 头，不新增跨模块依赖，不修改 `tools/architecture-policy.json`。
+
+### 3.3 时序、取消与生命周期
+
+该切片是同步/流式响应归约的有界纯解析工作，不创建 Executor 任务、线程、定时器、句柄或新的
+shutdown 路径。SSE 的取消、终端、预算和迟到结果继续由既有 Provider/Runtime 负责；别名锁定只在
+当前响应实例内有效，不跨请求持久化。
+
+### 3.4 最小验证集
+
+- `tests/m3/m3_dialect_test.cpp`：同步 `reasoning`、双字段去重、空首字段后回退到别名。
+- `tests/m3/m3_sse_test.cpp`：流式 `reasoning`、跨增量镜像去重、思考预览与终态归约。
+- 命令：针对性构建并运行上述测试，运行 `check_docs.py`、`check_architecture.py`、格式和全量
+  Debug CTest；真实 Qwen/vLLM 端点仍标记未执行，不能以 fixture 代替。
+
+## 4. 决策记录
+
+| 决策点 | 选择 | 被否备选 | 依据 |
+| --- | --- | --- | --- |
+| 状态所有者 | 方言同步解码器与 SSE 解析器 | 宿主识别字段或维护第二套思考状态 | DEC-305、能力收敛 §5 |
+| 命令路径 | 复用现有解码/归约路径 | 新增供应商专用适配器或宿主分支 | 唯一入口与 Core 解耦 |
+| 派生视图 | 从首个非空别名即时派生一个 ThinkingPart 和预览 | 双字段各自产生输出 | `JsonValue::Object` 保留成员顺序、共享预算 |
+| 时序/幂等 | 首次非空别名锁定，镜像字段忽略；请求间不共享 | 按固定字段名优先或每块换源 | MIRA-20261208-001 期望语义 |
+| Executor 路由 | 无异步路径；复用调用方已有 Executor 生命周期 | 新线程、定时器或第二调度器 | 根 AGENTS.md |
+| 依赖登记 | 无新增跨模块依赖 | 刷新架构基线 | architecture policy |
+
+## 5. 实施记录
+
+- 2026-12-21：M45 完成 B02，Debug 全量 CTest 233/233 通过；推送提交 `74850a8` 到
+  `origin/refactor/architecture-convergence`。
+- 2026-12-21：启动并完成 M46-01：同步与 SSE 方言层接受 `reasoning`/`reasoning_content`，按首个非空别名锁定并去重；新增 M3 方言和 SSE 测试，更新 API 与能力文档。真实部署复验未执行。
+- 2026-12-21：M46-01 定向验证通过：`cmake --build build/debug -j 8 --target mira_m3_dialect_test mira_m3_sse_test`、
+  `ctest --test-dir build/debug -R '^(mira_m3_dialect_test|mira_m3_sse_test)$' --output-on-failure`。

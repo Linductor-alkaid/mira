@@ -556,6 +556,41 @@ int reasoning_maps_to_bounded_thinking() {
         MIRA_CHECK(std::get_if<ThinkingPart>(&reasoning_only.value().output[0]) != nullptr);
         MIRA_CHECK(std::get_if<UnknownOutput>(&reasoning_only.value().output[0]) == nullptr);
 
+        // Qwen/vLLM Chat Completions responses may use `reasoning`.  When both
+        // aliases are present, the first non-empty member wins and yields one
+        // bounded ThinkingPart rather than duplicated thinking.
+        wire.body = R"({
+            "id": "chat_r6", "model": "m",
+            "choices": [{"message": {"role": "assistant", "content": "x",
+                                     "reasoning": "qwen reasoning",
+                                     "reasoning_content": "mirror"},
+                         "finish_reason": "stop"}],
+            "usage": {}
+        })";
+        auto reasoning_alias = mapper.decode_response(request, chat_profile, wire);
+        MIRA_CHECK(reasoning_alias.has_value());
+        MIRA_CHECK(reasoning_alias.value().output.size() == 2);
+        const auto *alias_thinking = std::get_if<ThinkingPart>(&reasoning_alias.value().output[0]);
+        MIRA_CHECK(alias_thinking != nullptr && alias_thinking->text == "qwen reasoning");
+        MIRA_CHECK(std::get_if<MessageOutput>(&reasoning_alias.value().output[1]) != nullptr);
+
+        // An empty first alias does not block a later non-empty alias.
+        wire.body = R"({
+            "id": "chat_r6b", "model": "m",
+            "choices": [{"message": {"role": "assistant", "content": "x",
+                                     "reasoning_content": "",
+                                     "reasoning": "qwen reasoning"},
+                         "finish_reason": "stop"}],
+            "usage": {}
+        })";
+        auto empty_then_alias = mapper.decode_response(request, chat_profile, wire);
+        MIRA_CHECK(empty_then_alias.has_value());
+        MIRA_CHECK(empty_then_alias.value().output.size() == 2);
+        const auto *empty_alias_thinking =
+            std::get_if<ThinkingPart>(&empty_then_alias.value().output[0]);
+        MIRA_CHECK(empty_alias_thinking != nullptr &&
+                   empty_alias_thinking->text == "qwen reasoning");
+
         // Empty or missing reasoning_content stays absent; non-string values
         // are treated as absent too (pre-change behavior is preserved).
         wire.body = R"({

@@ -105,10 +105,34 @@ Result<void> ChatCompletionsSseParser::reduce(const SseMessage &message) {
     const auto old_size = text_.size();
     const auto old_reasoning_size = reasoning_.size();
     if (!append(text_, delta->find("content"), limits_.max_accumulated_text_bytes) ||
-        !append(refusal_, delta->find("refusal"), limits_.max_accumulated_text_bytes) ||
-        // Reasoning increments stay out of the answer preview (DEC-051/052)
-        // and never count as text deltas. The opt-in channel is separate.
-        !append(reasoning_, delta->find("reasoning_content"), limits_.max_accumulated_text_bytes))
+        !append(refusal_, delta->find("refusal"), limits_.max_accumulated_text_bytes))
+        return invalid("chat SSE text exceeds budget or has invalid type");
+
+    // Providers use either `reasoning_content` or `reasoning`.  Lock the
+    // stream to the first non-empty alias observed, so mirrored fields do not
+    // duplicate thinking bytes or produce a second ThinkingPart at reduction.
+    const JsonValue *reasoning_delta = nullptr;
+    if (const auto *object = delta->as_object()) {
+        for (const auto &[key, value] : *object) {
+            if (key != "reasoning_content" && key != "reasoning")
+                continue;
+            // Once an alias has supplied reasoning, the other alias is a
+            // mirror and is ignored completely, including its type.
+            if (!reasoning_key_.empty() && key != reasoning_key_)
+                continue;
+            if (!value.is_null() && !value.is_string())
+                return invalid("chat SSE reasoning must be a string");
+            if (value.is_string() && !value.as_string()->empty()) {
+                if (reasoning_key_.empty())
+                    reasoning_key_ = key;
+                reasoning_delta = &value;
+                break;
+            }
+        }
+    }
+    if (reasoning_delta == nullptr && !reasoning_key_.empty())
+        reasoning_delta = delta->find(reasoning_key_);
+    if (!append(reasoning_, reasoning_delta, limits_.max_accumulated_text_bytes))
         return invalid("chat SSE text exceeds budget or has invalid type");
     thinking_preview_drops_ += detail::append_thinking_preview(
         thinking_preview_, std::string_view(reasoning_).substr(old_reasoning_size),

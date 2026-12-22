@@ -419,6 +419,24 @@ int chat_reasoning_stream_maps_to_thinking() {
         MIRA_CHECK(std::get_if<UnknownOutput>(&result.value().output[1]) == nullptr);
     }
 
+    // The Qwen/vLLM alias is accepted in streaming mode as well.  Once one
+    // alias is selected, a mirrored alias is ignored across later deltas.
+    {
+        const auto alias_stream =
+            chat_chunk(R"({"role":"assistant","reasoning":"qwen "})") +
+            chat_chunk(R"({"reasoning_content":"mirror","reasoning":"thinking"})") +
+            chat_chunk(R"({"content":"answer"})") + chat_chunk("{}", "\"stop\"") +
+            "data: [DONE]\n\n";
+        ChatCompletionsSseParser parser(request, profile);
+        MIRA_CHECK(parser.feed(alias_stream));
+        MIRA_CHECK(parser.take_thinking_preview().text == "qwen thinking");
+        auto result = parser.finish();
+        MIRA_CHECK(result);
+        MIRA_CHECK(result.value().output.size() == 2);
+        const auto *thinking = std::get_if<ThinkingPart>(&result.value().output[0]);
+        MIRA_CHECK(thinking != nullptr && thinking->text == "qwen thinking");
+    }
+
     // Reasoning bytes share the accumulated-text budget and fail closed when
     // exceeded; non-string reasoning deltas are protocol violations.
     {

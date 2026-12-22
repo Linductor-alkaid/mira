@@ -148,9 +148,11 @@
   预留。目标是逐次记录已知消耗、估计与未知，累计约束同一工作；未知不记成零，也不把预留冒充实付。
   无法保证预算时暂停新尝试。确定未发才可在许可和预算内有限重试；已发不明不盲重试，默认不跨供应商重发。
 
-**响应。** `MIRA-20261208-001` 仍为 `Open`。[同步](../../src/model/model_dialect.cpp#L764)和
-[服务器发送事件（SSE）增量](../../src/model/model_chat_sse.cpp#L105)只取 `reasoning_content`。流结束时
-[重组并调用同步解码](../../src/model/model_chat_sse.cpp#L179)，此时已经丢弃的 `reasoning` 不能靠只改同步端找回。
+**响应。** `MIRA-20261208-001` 仍为 `Open`，但解析器缺口已在 M46-01 修复：
+[同步](../../src/model/model_dialect.cpp#L764)和[服务器发送事件（SSE）增量](../../src/model/model_chat_sse.cpp#L105)
+都接受 `reasoning` 与 `reasoning_content`，按首个非空字段锁定并只产生一个 `ThinkingPart`。流结束时
+[重组并调用同步解码](../../src/model/model_chat_sse.cpp#L179)仍复用同一选键规则；真实 Qwen/vLLM 部署的
+同步、流式、思考开关、预览、用量与终态复验尚未完成。
 [对象表示](../../include/mira/json.hpp#L27)与[解析](../../src/support/json.cpp#L131)保留成员插入顺序，可在两个
 入口共用选键规则，不按固定键名优先或先转为无序映射。
 

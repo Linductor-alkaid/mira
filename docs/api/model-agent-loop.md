@@ -893,12 +893,14 @@ between_tools 暂不提供。其他方言显式拒绝 thinking；旧契约读取
 Chat Completions 与 Responses 把模型思考输出映射为与 Messages 同语义的有界
 ThinkingPart，消除"开启思考无效果"的静默降级：
 
-- Chat Completions 非流式：`message.reasoning_content`（非空）→ `ThinkingPart`
-  （signature 恒为空、redacted=false），位于 MessageOutput 之前；越界思考文本按
+- Chat Completions 非流式：`message.reasoning` 或 `message.reasoning_content` 的首个非空
+  字符串 → `ThinkingPart`（signature 恒为空、redacted=false），位于 MessageOutput 之前；
+  JSON 成员顺序决定“先到”字段，镜像字段只保留一个输出。越界思考文本按
   ProtocolViolation 失败闭合、不静默截断（JSON 解析层 1 MiB 字符串上限先行失败，
   方言层 4 MiB 预算为纵深防御）。原 UnknownOutput 摘要回退删除。
-- Chat Completions 流式：`delta.reasoning_content` 受累积文本预算约束，不进入
-  正文预览、不计入 text_deltas；终态归约复用非流式解码。
+- Chat Completions 流式：`delta.reasoning` 与 `delta.reasoning_content` 均可用；首个非空
+  别名锁定后，后续镜像字段忽略。思考受累积文本预算约束，不进入正文预览、不计入
+  text_deltas；终态归约复用非流式解码。
 - Responses 终态（同步与 SSE 共用）：`reasoning` item 的 `content[]` 中
   `reasoning_text` → `ThinkingPart{redacted=false}`；无原始内容时 `summary[]` 中
   `summary_text` 按 redacted 语义保留摘要（`redacted=true`）；两者皆无（如仅

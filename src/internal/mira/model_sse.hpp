@@ -165,7 +165,7 @@ class ChatCompletionsSseParser final {
     SseStreamStats stats_;
     std::string thinking_preview_;
     std::size_t thinking_preview_drops_ = 0;
-    std::string id_, model_, text_, refusal_, reasoning_, finish_reason_, preview_;
+    std::string id_, model_, text_, refusal_, reasoning_, reasoning_key_, finish_reason_, preview_;
     std::map<std::int64_t, ToolFragments> tools_;
     std::size_t argument_bytes_ = 0;
     std::size_t pending_preview_drops_ = 0;
