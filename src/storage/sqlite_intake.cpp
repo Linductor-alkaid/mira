@@ -4,6 +4,9 @@
 #include <mira/sqlite_intake.hpp>
 
 #include <algorithm>
+#include <limits>
+#include <mutex>
+#include <utility>
 
 namespace mira {
 namespace {
@@ -13,6 +16,7 @@ CREATE TABLE store_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE intake(
     sequence INTEGER PRIMARY KEY,
     identity TEXT NOT NULL UNIQUE,
+    scope TEXT NOT NULL,
     destination TEXT NOT NULL,
     original TEXT NOT NULL,
     acceptance TEXT NOT NULL UNIQUE,
@@ -24,6 +28,7 @@ CREATE TABLE intake(
     usage TEXT NOT NULL,
     work_checksum TEXT NOT NULL
 );
+CREATE INDEX intake_scope ON intake(scope, sequence);
 )sql";
 Error failure(ErrorCode code, std::string message) {
     return store_error(code, "mira.intake", 0, std::move(message));
@@ -40,17 +45,22 @@ std::string column(sqlite3_stmt *stmt, int index) {
             static_cast<std::size_t>(sqlite3_column_bytes(stmt, index))};
 }
 std::string checksum(const std::string &key, const std::string &destination,
-                     const std::string &original, const std::string &id, const std::string &work) {
-    // Both routing components are fixed-width digests. The original is private.
-    return digest_string(key + destination + id + work + original).to_string();
+                     const std::string &original, const std::string &id, const std::string &work,
+                     const std::string &scope, std::int64_t sequence) {
+    // The fixed-width digests and order bind the newer-input predicate too.
+    return digest_string(key + destination + scope + id + work + std::to_string(sequence) + ":" +
+                         original)
+        .to_string();
 }
 std::optional<Id128> checked_id(sqlite3_stmt *row, const std::string &key,
                                 const std::string &destination, const std::string &original) {
     const auto id = column(row, 2);
     const auto parsed = Id128::parse(id);
-    if (key.size() != 64 || destination.size() != 64 || original.empty() || !parsed ||
-        parsed->is_nil() ||
-        checksum(key, destination, original, id, column(row, 5)) != column(row, 3))
+    const auto scope = column(row, 12);
+    const auto sequence = sqlite3_column_int64(row, 11);
+    if (scope.size() != 64 || sequence < 1 || key.size() != 64 || destination.size() != 64 ||
+        original.empty() || !parsed || parsed->is_nil() ||
+        checksum(key, destination, original, id, column(row, 5), scope, sequence) != column(row, 3))
         return {};
     return parsed;
 }
@@ -62,7 +72,9 @@ std::string work_digest(const std::string &work, const std::string &phase,
         .to_string();
 }
 constexpr auto select_work = "SELECT destination,original,acceptance,checksum,identity,work,"
-                             "phase,operation,draft,usage,work_checksum,sequence FROM intake ";
+                             "phase,operation,draft,usage,work_checksum,sequence,scope,"
+                             "EXISTS(SELECT 1 FROM intake AS n WHERE n.scope=intake.scope "
+                             "AND n.sequence>intake.sequence) FROM intake ";
 Result<IntakeWork> decode(sqlite3_stmt *row) {
     auto original = column(row, 1);
     auto acceptance = checked_id(row, column(row, 4), column(row, 0), original);
@@ -80,9 +92,15 @@ Result<IntakeWork> decode(sqlite3_stmt *row) {
         unstarted != column(row, 9).empty() || (state == TaskState::Verifying) != !draft.empty() ||
         work_digest(column(row, 5), phase, op, draft, column(row, 9)) != column(row, 10))
         return failure(ErrorCode::DataLoss, "intake original or binding is damaged");
-    return IntakeWork{
-        sqlite3_column_int64(row, 11),     *acceptance,   *work, std::move(original), *state,
-        operation.value_or(OperationId{}), column(row, 9)};
+    return IntakeWork{sqlite3_column_int64(row, 11),
+                      *acceptance,
+                      *work,
+                      std::move(original),
+                      *state,
+                      operation.value_or(OperationId{}),
+                      column(row, 9),
+                      column(row, 12),
+                      sqlite3_column_int(row, 13) != 0};
 }
 } // namespace
 
@@ -97,6 +115,20 @@ class SqliteIntake::Impl final {
     std::function<void()> wake;
     std::vector<OperationId> unresolved;
     OperationId active;
+    std::int64_t last_sequence = 0;
+    // Only the single work reader prepares an attempt. Availability is volatile:
+    // a crash leaves the persisted preparation unresolved, never a fresh grant.
+    std::string active_scope;
+    std::mutex handoff;
+    OperationId available;
+    bool stopped = false;
+    bool take(OperationId op) {
+        std::lock_guard lock(handoff);
+        if (stopped || op.is_nil() || available != op)
+            return false;
+        available = {};
+        return true;
+    }
     std::unique_ptr<StoreChannel> writer;
 
     Result<void> recover(const std::filesystem::path &path, Id128 agent, std::uint64_t bytes) {
@@ -118,7 +150,7 @@ class SqliteIntake::Impl final {
                            "intake requires a new private directory");
         };
         auto opened =
-            open_reference_store(db, {kind.c_str(), {3, 0}, schema, failure, reject_migration});
+            open_reference_store(db, {kind.c_str(), {4, 0}, schema, failure, reject_migration});
         if (!opened)
             return opened.error();
         database = std::move(opened.value().database);
@@ -141,6 +173,7 @@ class SqliteIntake::Impl final {
                 if (item.value().state == TaskState::Reasoning ||
                     item.value().state == TaskState::Recovering)
                     unresolved.push_back(item.value().operation);
+                last_sequence = item.value().sequence;
                 ++pending;
             }
             if (step != SQLITE_DONE)
@@ -150,12 +183,12 @@ class SqliteIntake::Impl final {
     }
 
     Result<Id128> resolve(const std::string &key, const std::string &destination,
-                          const std::optional<std::string> &original) {
+                          const std::string &scope, const std::optional<std::string> &original) {
         auto *db = database.get();
         if (uncertain || !sqlite3_get_autocommit(db))
             return failure(ErrorCode::ExecutionUncertain, "reopen to check the intake transaction");
-        Statement read(db, "SELECT destination,original,acceptance,checksum,identity,work FROM "
-                           "intake WHERE identity=?1");
+        const auto sql = std::string(select_work) + "WHERE identity=?1";
+        Statement read(db, sql.c_str());
         if (!read.valid() || !bind_text(read.get(), 1, key))
             return failure(ErrorCode::Unavailable, "cannot read intake");
         const int step = sqlite3_step(read.get());
@@ -175,9 +208,10 @@ class SqliteIntake::Impl final {
             return failure(ErrorCode::Unavailable, "cannot check intake");
         if (!original)
             return failure(ErrorCode::NotFound, "input not found");
-        if (pending >= capacity)
+        if (pending >= capacity || last_sequence == std::numeric_limits<std::int64_t>::max())
             return failure(ErrorCode::ResourceExhausted, "pending intake is full");
 
+        const auto sequence = last_sequence + 1;
         const auto acceptance = Id128::generate();
         const auto id = acceptance.to_string();
         const auto work = Id128::generate().to_string();
@@ -186,18 +220,32 @@ class SqliteIntake::Impl final {
             return failure(ErrorCode::Unavailable, "cannot begin intake");
         Statement insert(db, "INSERT INTO "
                              "intake(identity,destination,original,acceptance,checksum,work,phase,"
-                             "operation,draft,usage,work_checksum) "
-                             "VALUES(?1,?2,?3,?4,?5,?6,'Idle','','','',?7)");
+                             "operation,draft,usage,work_checksum,scope,sequence) "
+                             "VALUES(?1,?2,?3,?4,?5,?6,'Idle','','','',?7,?8,?9)");
         auto *stmt = insert.get();
         if (!stmt || !bind_text(stmt, 1, key) || !bind_text(stmt, 2, destination) ||
             !bind_text(stmt, 3, *original) || !bind_text(stmt, 4, id) ||
-            !bind_text(stmt, 5, checksum(key, destination, *original, id, work)) ||
+            !bind_text(stmt, 5, checksum(key, destination, *original, id, work, scope, sequence)) ||
             !bind_text(stmt, 6, work) ||
             !bind_text(stmt, 7, work_digest(work, "Idle", "", "", "")) ||
-            sqlite3_step(stmt) != SQLITE_DONE)
+            !bind_text(stmt, 8, scope) || sqlite3_bind_int64(stmt, 9, sequence) != SQLITE_OK)
+            return failure(ErrorCode::Unavailable, "cannot prepare intake original");
+        // Linearize against the adapter, not its later network response. Never
+        // hold this mutex across SQLite, authorization or any provider code.
+        OperationId withheld;
+        if (scope == active_scope) {
+            std::lock_guard lock(handoff);
+            withheld = std::exchange(available, OperationId{});
+        }
+        if (sqlite3_step(stmt) != SQLITE_DONE) {
+            if (!withheld.is_nil()) {
+                std::lock_guard lock(handoff);
+                available = withheld;
+            }
             return failure(budget->rejected() ? ErrorCode::ResourceExhausted
                                               : ErrorCode::Unavailable,
                            "cannot store intake original");
+        }
         // A failed commit cannot justify a second write, even if rollback appears to work.
         uncertain = true;
         try {
@@ -207,6 +255,7 @@ class SqliteIntake::Impl final {
             return failure(ErrorCode::ExecutionUncertain, "intake commit status unavailable");
         }
         ++pending;
+        last_sequence = sequence;
         uncertain = false;
         wake(); // The caller may already have abandoned its receipt.
         return acceptance;
@@ -263,6 +312,18 @@ class SqliteIntake::Impl final {
         if (((state == TaskState::Paused) != usage.empty()) ||
             ((state == TaskState::Verifying) != !draft.empty()))
             return failure(ErrorCode::InvalidState, "invalid work evidence");
+        if (begin) {
+            // Re-read on the serial writer: a correction could have arrived
+            // between the reader scan and model preparation.
+            auto current = read(item.acceptance, 0);
+            if (!current)
+                return current.error();
+            if (!current.value() || current.value()->work != item.work)
+                return failure(ErrorCode::DataLoss, "work binding lost");
+            if (current.value()->held)
+                return failure(ErrorCode::Cancelled, "newer input holds work");
+            active_scope = current.value()->scope;
+        }
         auto *db = database.get();
         const auto work = item.work.to_string();
         const std::string phase(task_state_name(state));
@@ -290,10 +351,18 @@ class SqliteIntake::Impl final {
         if (!tx.commit())
             return failure(ErrorCode::ExecutionUncertain, "work commit needs reconciliation");
         uncertain = false;
-        if (begin)
+        if (begin) {
             active = op;
+            std::lock_guard lock(handoff);
+            available = op;
+        }
         if (settle) {
             active = {};
+            active_scope.clear();
+            {
+                std::lock_guard lock(handoff);
+                available = {};
+            }
             if (state != TaskState::Recovering)
                 std::erase(unresolved, op);
         }
@@ -330,13 +399,14 @@ SqliteIntake::open(kairo::Executor &executor, const std::filesystem::path &path,
 }
 
 Result<std::future<Result<Id128>>> SqliteIntake::submit(std::string key, std::string destination,
+                                                        std::string scope,
                                                         std::optional<std::string> original) {
-    return impl_->writer->enqueue<Id128>([owner = impl_.get(), key = std::move(key),
-                                          destination = std::move(destination),
-                                          original = std::move(original)](sqlite3 *) {
-        owner->budget->reset_rejection();
-        return owner->resolve(key, destination, original);
-    });
+    return impl_->writer->enqueue<Id128>(
+        [owner = impl_.get(), key = std::move(key), destination = std::move(destination),
+         scope = std::move(scope), original = std::move(original)](sqlite3 *) {
+            owner->budget->reset_rejection();
+            return owner->resolve(key, destination, scope, original);
+        });
 }
 
 Result<std::future<Result<IntakeWork>>> SqliteIntake::progress(Id128 acceptance) {
@@ -362,6 +432,11 @@ Result<void> SqliteIntake::transition(const IntakeWork &item, TaskState state,
             return owner->advance(item, state, operation, draft, usage);
         },
         StoreChannel::Timeout::HoldStarted);
+}
+bool SqliteIntake::take(OperationId op) { return impl_->take(op); }
+void SqliteIntake::stop_handoffs() {
+    std::lock_guard lock(impl_->handoff);
+    impl_->stopped = true;
 }
 const std::vector<OperationId> &SqliteIntake::unresolved() const { return impl_->unresolved; }
 

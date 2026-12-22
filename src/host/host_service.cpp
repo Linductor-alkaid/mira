@@ -61,8 +61,10 @@ class ManagedConversation::Service final : public ManagedConversation {
     }
     ~Service() override {
         // Destruction by the external owner also covers an abandoned close wait.
-        if (worker_.started() && !joined_)
+        if (worker_.started() && !joined_) {
+            intake_->stop_handoffs();
             worker_.stop();
+        }
     }
 
     IntakeReceipt receive(const InboundMessage &message, const HostWait &wait) override {
@@ -118,7 +120,8 @@ class ManagedConversation::Service final : public ManagedConversation {
             return input.error();
         if (route != input.value().route)
             return failure(ErrorCode::NotFound, "work not found");
-        return std::vector<WorkView>{{found.value().work, 1, found.value().state, {}}};
+        return std::vector<WorkView>{
+            {found.value().work, 1, found.value().state, {}, found.value().held}};
     }
     Result<HistoryPage> history(const HostRoute &, std::string_view,
                                 const HostWait &) const override {
@@ -139,6 +142,7 @@ class ManagedConversation::Service final : public ManagedConversation {
     Result<CloseReport> close(const HostWait &wait) override {
         std::unique_lock lock(mutex_);
         if (!closing_) {
+            intake_->stop_handoffs();
             closing_ = true;
             worker_.request_stop();
         }
@@ -222,13 +226,15 @@ class ManagedConversation::Service final : public ManagedConversation {
                                                    route.channel, input.input_id})
                 .to_string();
         const auto destination = digest_string(route.destination).to_string();
+        const auto scope =
+            canonical_json_digest(JsonValue::Array{route.source, route.channel}).to_string();
         if (auto error = interrupted(wait))
             return *error;
         auto queued = [&]() -> Result<std::future<Result<Id128>>> {
             std::lock_guard lock(mutex_);
             if (closing_)
                 return failure(ErrorCode::InvalidState, "intake closed");
-            return intake_->submit(key, destination, std::move(original));
+            return intake_->submit(key, destination, scope, std::move(original));
         }();
         if (!queued)
             return queued.error();

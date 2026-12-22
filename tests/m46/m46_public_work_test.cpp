@@ -24,6 +24,21 @@ enum class Evidence { Normal, Unwritten, Empty, Stale, Contradictory };
 class Model final : public IModelProvider {
   public:
     const ModelProfile &profile() const override { return profile_; }
+    std::function<void(const OperationContext &)> before_take;
+    bool refuse = false;
+    Result<ModelResponse> accept(ModelOffer &offer, const OperationContext &ctx,
+                                 const ProviderInferOptions &options) override {
+        if (refuse)
+            return IModelProvider::accept(offer, ctx, options);
+        if (before_take)
+            before_take(ctx);
+        const auto *request = offer.take();
+        if (offer.take())
+            invalid = true;
+        if (!request)
+            return text_response("not a real response");
+        return infer(*request, ctx, options);
+    }
     Result<ModelResponse> infer(const ModelRequest &request, const OperationContext &ctx,
                                 const ProviderInferOptions &) override {
         ++calls;
@@ -123,6 +138,205 @@ std::optional<WorkView> until(ManagedConversation &api, Id128 acceptance, TaskSt
     }
     return {};
 }
+int correction_during_check(kairo::Executor &executor, bool builtin) {
+    Fixture f;
+    auto config = f.config(executor);
+    auto transport = std::make_shared<MockHttpTransport>(nullptr);
+    if (builtin) {
+        auto profile = std::make_shared<ModelProfile>(f.model->profile());
+        transport->enqueue_json(
+            200,
+            R"({"choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]})");
+        config.create_model = [profile, transport] {
+            return make_chat_provider(profile, transport);
+        };
+    }
+    std::promise<void> checking, release;
+    auto gate = release.get_future();
+    int checks = 0;
+    config.channel.authorized = [&](const HostRoute &, HostAccess access) {
+        if (access == HostAccess::Infer && ++checks == 2) {
+            checking.set_value();
+            if (gate.wait_for(5s) != std::future_status::ready)
+                f.model->invalid = true;
+        }
+        return true;
+    };
+    auto service = ManagedConversation::open(std::move(config));
+    MIRA_CHECK(service);
+    auto &api = *service.value();
+    auto old = api.receive(first, wait()).acceptance;
+    MIRA_CHECK(old && checking.get_future().wait_for(2s) == std::future_status::ready);
+    auto correction = api.receive(second, wait()).acceptance;
+    release.set_value();
+    MIRA_CHECK(correction);
+    auto latest = until(api, *correction, TaskState::Verifying);
+    MIRA_CHECK(latest && !latest->held_by_newer_input);
+    if (builtin) {
+        auto requests = transport->recorded();
+        MIRA_CHECK(requests.size() == 1 &&
+                   requests.front().body.find(second.text) != std::string::npos &&
+                   requests.front().body.find(first.text) == std::string::npos);
+    } else {
+        MIRA_CHECK(f.model->calls == 1);
+    }
+    auto held = until(api, *old, TaskState::Paused);
+    MIRA_CHECK(held && held->held_by_newer_input);
+    MIRA_CHECK(api.close(wait()).value().pending_effects.empty());
+    f.factories = 0;
+    auto reopened = ManagedConversation::open(f.config(executor));
+    MIRA_CHECK(reopened && reopened.value()->receive(first, wait()).acceptance == old);
+    auto next = reopened.value()->receive({{route, "3"}, "third", {}}, wait()).acceptance;
+    MIRA_CHECK(next && until(*reopened.value(), *next, TaskState::Verifying));
+    auto same = until(*reopened.value(), *old, TaskState::Paused);
+    MIRA_CHECK(same && same->held_by_newer_input && same->work == held->work);
+    MIRA_CHECK(reopened.value()->close(wait()).value().pending_effects.empty() && f.factories == 1);
+    MIRA_CHECK(!f.model->invalid && !f.effects);
+    return 0;
+}
+int corrections_before_handoff(kairo::Executor &executor) {
+    for (bool in_factory : {true, false}) {
+        Fixture f;
+        auto config = f.config(executor);
+        auto moved = second;
+        moved.input.route.destination = "other-device";
+        moved.refers_to.reset();
+        config.routes.push_back(moved.input.route);
+        const InboundMessage latest{{route, "3"}, "last original", {}};
+        std::promise<void> entered, release;
+        auto gate = release.get_future();
+        int offers = 0;
+        auto block = [&] {
+            entered.set_value();
+            if (gate.wait_for(5s) != std::future_status::ready)
+                f.model->invalid = true;
+        };
+        config.create_model = [&]() -> Result<std::shared_ptr<IModelProvider>> {
+            if (++f.factories == 1 && in_factory)
+                block();
+            return std::shared_ptr<IModelProvider>(f.model);
+        };
+        f.model->before_take = [&](const OperationContext &) {
+            if (++offers == 1 && !in_factory)
+                block();
+        };
+        auto service = ManagedConversation::open(std::move(config));
+        MIRA_CHECK(service);
+        auto &api = *service.value();
+        auto old = api.receive(first, wait()).acceptance;
+        MIRA_CHECK(old && entered.get_future().wait_for(2s) == std::future_status::ready);
+        auto middle = api.receive(moved, wait()).acceptance;
+        auto last = api.receive(latest, wait()).acceptance;
+        release.set_value();
+        MIRA_CHECK(middle && last && until(api, *last, TaskState::Verifying));
+        auto a = until(api, *old, TaskState::Paused);
+        auto b = until(api, *middle, TaskState::Paused, moved.input.route);
+        MIRA_CHECK(a && a->held_by_newer_input && b && b->held_by_newer_input);
+        MIRA_CHECK(!api.progress(route, *middle, wait()));
+        MIRA_CHECK(api.close(wait()).value().pending_effects.empty());
+        MIRA_CHECK(f.factories == 2 && offers == (in_factory ? 1 : 2));
+        MIRA_CHECK(f.model->calls == 1 && !f.model->invalid && !f.effects);
+    }
+    return 0;
+}
+int unrelated_inputs(kairo::Executor &executor) {
+    Fixture f;
+    auto config = f.config(executor);
+    auto stranger = second, separate = second;
+    stranger.input.route.source = "other";
+    separate.input.route.channel = "other";
+    config.routes.push_back(stranger.input.route);
+    config.routes.push_back(separate.input.route);
+    config.pending_inputs = 3;
+    std::promise<void> entered, release;
+    auto gate = release.get_future();
+    f.model->before_take = [&](const OperationContext &) {
+        if (f.factories == 1) {
+            entered.set_value();
+            if (gate.wait_for(5s) != std::future_status::ready)
+                f.model->invalid = true;
+        }
+    };
+    auto service = ManagedConversation::open(std::move(config));
+    MIRA_CHECK(service);
+    auto &api = *service.value();
+    auto old = api.receive(first, wait()).acceptance;
+    MIRA_CHECK(old && entered.get_future().wait_for(2s) == std::future_status::ready);
+    auto conflict = first;
+    conflict.text = "different";
+    MIRA_CHECK(api.receive(first, wait()).acceptance == old);
+    auto duplicate = api.receive(conflict, wait());
+    MIRA_CHECK(duplicate.reason && duplicate.reason->code == ErrorCode::AlreadyExists);
+    auto a = api.receive(stranger, wait()).acceptance;
+    auto b = api.receive(separate, wait()).acceptance;
+    auto full = api.receive(second, wait());
+    MIRA_CHECK(full.reason && full.reason->code == ErrorCode::ResourceExhausted);
+    release.set_value();
+    auto view = until(api, *old, TaskState::Verifying);
+    MIRA_CHECK(view && !view->held_by_newer_input);
+    MIRA_CHECK(a && until(api, *a, TaskState::Verifying, stranger.input.route));
+    MIRA_CHECK(b && until(api, *b, TaskState::Verifying, separate.input.route));
+    MIRA_CHECK(api.close(wait()).value().pending_effects.empty());
+    MIRA_CHECK(f.model->calls == 3 && !f.model->invalid && !f.effects);
+    return 0;
+}
+int refused_offers(kairo::Executor &executor) {
+    enum class Cause { Unsupported, Revoked, Profile, Exception, Expired, Closing };
+    for (auto cause : {Cause::Unsupported, Cause::Revoked, Cause::Profile, Cause::Exception,
+                       Cause::Expired, Cause::Closing}) {
+        Fixture f;
+        auto config = f.config(executor);
+        ManagedConversation *api = nullptr;
+        bool offered = false;
+        std::promise<CloseState> stopped;
+        f.model->refuse = cause == Cause::Unsupported;
+        if (cause == Cause::Expired)
+            f.model->set_timeout(250ms);
+        f.model->before_take = [&](const OperationContext &ctx) {
+            offered = true;
+            if (cause == Cause::Expired) {
+                std::promise<void> never;
+                if (ctx.deadline && *ctx.deadline <= Clock::now() + 250ms)
+                    never.get_future().wait_until(*ctx.deadline);
+                else
+                    f.model->invalid = true;
+            }
+            if (cause == Cause::Exception)
+                throw std::runtime_error("before take");
+            if (cause == Cause::Closing)
+                stopped.set_value(api->close(wait()).value().state);
+        };
+        config.channel.authorized = [&](const HostRoute &, HostAccess access) {
+            if (access != HostAccess::Infer || !offered)
+                return true;
+            if (cause == Cause::Profile)
+                f.model->set_timeout(5s);
+            return cause != Cause::Revoked;
+        };
+        auto service = ManagedConversation::open(std::move(config));
+        MIRA_CHECK(service);
+        api = service.value().get();
+        auto id = api->receive(first, wait()).acceptance;
+        MIRA_CHECK(id);
+        if (cause == Cause::Closing) {
+            auto state = stopped.get_future();
+            MIRA_CHECK(state.wait_for(2s) == std::future_status::ready &&
+                       state.get() == CloseState::Draining);
+        } else {
+            auto paused = until(*api, *id, TaskState::Paused);
+            MIRA_CHECK(paused && !paused->held_by_newer_input);
+        }
+        MIRA_CHECK(api->close(wait()).value().pending_effects.empty());
+        MIRA_CHECK(!f.model->calls && !f.model->invalid && offered == !f.model->refuse);
+        f.model->before_take = {};
+        f.model->refuse = false;
+        auto reopened = ManagedConversation::open(f.config(executor));
+        MIRA_CHECK(reopened && until(*reopened.value(), *id, TaskState::Verifying));
+        MIRA_CHECK(reopened.value()->close(wait()).value().pending_effects.empty());
+        MIRA_CHECK(f.model->calls == 1 && !f.model->lookups && !f.effects);
+    }
+    return 0;
+}
 int busy(kairo::Executor &executor) {
     Fixture f;
     std::promise<void> entered, release;
@@ -157,9 +371,11 @@ int busy(kairo::Executor &executor) {
     MIRA_CHECK(entered.get_future().wait_for(3s) == std::future_status::ready);
     const auto id = *api.inspect(first.input, wait()).value().acceptance;
     const auto running = until(api, id, TaskState::Reasoning);
-    MIRA_CHECK(running);
+    MIRA_CHECK(running && !running->held_by_newer_input);
     const auto next = api.receive(second, wait());
     MIRA_CHECK(next.acceptance && until(api, *next.acceptance, TaskState::Idle));
+    auto already_taken = until(api, id, TaskState::Reasoning);
+    MIRA_CHECK(already_taken && already_taken->held_by_newer_input);
     MIRA_CHECK(api.receive(first, wait()).acceptance == id && f.model->calls == 1);
     MIRA_CHECK(api.control(route,
                            {OperationId::generate(), ControlKind::TakeOver, {}, "desktop", 1},
@@ -167,13 +383,13 @@ int busy(kairo::Executor &executor) {
                    .state == ControlState::Rejected);
     release.set_value();
     auto held = until(api, id, TaskState::Verifying);
-    MIRA_CHECK(held && held->work == running->work);
+    MIRA_CHECK(held && held->held_by_newer_input && held->work == running->work);
     MIRA_CHECK(until(api, *next.acceptance, TaskState::Failed));
     MIRA_CHECK(api.close(wait()).value().state == CloseState::Closed);
     auto reopened = ManagedConversation::open(f.config(executor));
     MIRA_CHECK(reopened && reopened.value()->receive(first, wait()).acceptance == id);
     auto same = until(*reopened.value(), id, TaskState::Verifying);
-    MIRA_CHECK(same && same->work == held->work);
+    MIRA_CHECK(same && same->held_by_newer_input && same->work == held->work);
     MIRA_CHECK(reopened.value()->close(wait()).value().pending_work == 2);
     MIRA_CHECK(f.model->calls == 2 && !f.model->invalid && !f.effects);
     return 0;
@@ -203,32 +419,36 @@ int restart(kairo::Executor &executor) {
     MIRA_CHECK(isolated.value()->close(wait()).value().pending_effects.empty());
     MIRA_CHECK(f.factories == 2 && f.model->calls == 1);
     f.model->calls = 0;
-    auto broken = f.config(executor);
+    auto independent = second;
+    independent.input.route.channel = "separate";
+    auto restored = f.config(executor);
+    restored.routes.push_back(independent.input.route);
+    auto broken = restored;
     broken.create_model = []() -> Result<std::shared_ptr<IModelProvider>> {
         throw std::runtime_error("secret");
     };
     auto unavailable = ManagedConversation::open(std::move(broken));
     MIRA_CHECK(unavailable);
-    auto second_id = *unavailable.value()->receive(second, wait()).acceptance;
-    MIRA_CHECK(until(*unavailable.value(), second_id, TaskState::Paused));
+    auto second_id = *unavailable.value()->receive(independent, wait()).acceptance;
+    MIRA_CHECK(until(*unavailable.value(), second_id, TaskState::Paused, independent.input.route));
     MIRA_CHECK(unavailable.value()->close(wait()).value().pending_effects.empty());
     f.model->run = [&](const ModelRequest &, const OperationContext &) {
         if (f.model->calls == 1)
             throw std::runtime_error("unknown handoff");
         return text_response("done");
     };
-    auto active = ManagedConversation::open(f.config(executor));
+    auto active = ManagedConversation::open(restored);
     MIRA_CHECK(active);
     auto unknown = until(*active.value(), id, TaskState::Recovering);
     MIRA_CHECK(unknown && unknown->work == paused->work);
-    MIRA_CHECK(until(*active.value(), second_id, TaskState::Verifying));
+    MIRA_CHECK(until(*active.value(), second_id, TaskState::Verifying, independent.input.route));
     auto report = active.value()->close(wait()).value();
     MIRA_CHECK(report.state == CloseState::ClosedWithPendingEffects &&
                report.pending_effects.size() == 1);
     MIRA_CHECK(!report.pending_effects.front().is_nil() &&
                report.pending_effects.front().value != id &&
                report.pending_effects.front().value != paused->work);
-    auto check = ManagedConversation::open(f.config(executor));
+    auto check = ManagedConversation::open(std::move(restored));
     MIRA_CHECK(check && check.value()->receive(first, wait()).acceptance == id);
     MIRA_CHECK(until(*check.value(), id, TaskState::Recovering));
     MIRA_CHECK(check.value()->close(wait()).value().pending_effects == report.pending_effects);
@@ -534,6 +754,11 @@ int main(int argc, char **argv) {
         MIRA_CHECK(executor.shutdown(true) == kairo::ShutdownResult::Completed);
         return result;
     }
+    MIRA_CHECK(correction_during_check(executor, false) == 0);
+    MIRA_CHECK(correction_during_check(executor, true) == 0);
+    MIRA_CHECK(corrections_before_handoff(executor) == 0);
+    MIRA_CHECK(unrelated_inputs(executor) == 0);
+    MIRA_CHECK(refused_offers(executor) == 0);
     MIRA_CHECK(busy(executor) == 0);
     MIRA_CHECK(restart(executor) == 0);
     MIRA_CHECK(dispatch_evidence(executor) == 0);

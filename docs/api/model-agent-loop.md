@@ -257,6 +257,7 @@ Core 协议适配器，实现记忆向量腿的 `IEmbeddingProvider`（DEC-111�
 - `IModelProvider`：`profile()` + `infer(request, context, options)`；实现不拥有超出
   注入 transport 的生命周期，也从不推进任务状态。`ProviderInferOptions` 控制流式与
   原始响应捕获（写入受保护 Artifact 并挂引用）。
+- [受管模型交接](#受管模型交接)走 `accept(offer, context, options)`，不向尚未接手的 Provider 暴露请求。
 - `lookup_attempt(request_id, context)` 只核对曾交接的模型请求，默认未知。参见[模型尝试查证](#模型尝试查证)。
 - `OpenAiCompatibleProvider`：三个固定方言（Responses / Chat Completions / Messages）的具体实现；
   一个实例服务一个 profile，方言回退从不发生在单次操作内。
@@ -1094,6 +1095,25 @@ auto source = connection.source(executor, admission);
 ```
 
 每代一个 kairo I/O worker，每次只接受一个交换，建议清单声明 `max_concurrent=1`。逐行读取 JSON，单帧受 `JsonLimits` 文档预算约束。初始化和每次调用默认分别有 30 秒总预算，调用方可设置更短期限。断线、清单变化、在途取消或超时会停用整个连接。由外部 owner 调用 `revoke()`，排空视图和目录，再 `close(context)`，最后关闭 Executor。关闭会回收进程，即使调用上下文已取消。重连需创建新会话并重新验签。避免循环重连，已停止 worker 的注册信息保留到 Executor 关闭。
+
+## 受管模型交接
+
+[唯一宿主服务](managed-conversation.md)不直接把正文传给自定义 Provider 的 `infer`。适配器须重编并显式覆写 [IModelProvider::accept](../../include/mira/provider.hpp)，否则默认拒收，不回落到 `infer`。下面适用于能同步承担一次确定请求的实现，如[内置适配器](../../src/model/model_provider.cpp)。
+
+```cpp
+mira::Result<mira::ModelResponse> accept(mira::ModelOffer &offer,
+                                        const mira::OperationContext &context,
+                                        const mira::ProviderInferOptions &options) override {
+    if (const auto *request = offer.take())
+        return infer(*request, context, options);
+    mira::Error error;
+    error.code = mira::ErrorCode::Cancelled;
+    error.safe_message = "model request withheld";
+    return error;
+}
+```
+
+只在 `accept` 的调用线程和调用期内借用 `offer` 和请求。准备就绪才取件；第一次尝试即耗尽，空指针表示未交接，不能发送。不得缓存、排队后另取或异步持有。成功取件即承担原操作，不能重试、改用另一来源或声称尚未交接。此时还不证明网络已写出；异常或超时未获确证时保留原号核对。普通内部网关直接使用 `infer` 不构成宿主对话入口。
 
 ## 模型尝试查证
 

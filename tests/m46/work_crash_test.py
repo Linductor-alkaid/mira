@@ -37,16 +37,16 @@ with tempfile.TemporaryDirectory() as root:
         if (completed[0] != 'Verifying' or completed[2] != 'private draft' or
                 settled['status'] != 'responded' or settled['output'] != '5'):
             raise SystemExit('missing private draft or usage evidence')
-        db.execute("UPDATE store_meta SET value = '2.0' WHERE key = 'schema_version'")
+        db.execute("UPDATE store_meta SET value = '3.0' WHERE key = 'schema_version'")
     db.close()
     old = run('recover')
     if old.returncode != 1 or 'check failed: service' not in old.stderr:
         raise SystemExit(f'old schema accepted: {old!r}')
     db = sqlite3.connect(Path(root) / 'intake.db')
     with db:
-        if db.execute("SELECT value FROM store_meta WHERE key = 'schema_version'").fetchone() != ('2.0',):
+        if db.execute("SELECT value FROM store_meta WHERE key = 'schema_version'").fetchone() != ('3.0',):
             raise SystemExit('old schema version was overwritten')
-        db.execute("UPDATE store_meta SET value = '3.0' WHERE key = 'schema_version'")
+        db.execute("UPDATE store_meta SET value = '4.0' WHERE key = 'schema_version'")
         db.execute("UPDATE intake SET usage = ? WHERE phase = 'Reasoning'", (completed[3],))
     db.close()
     damaged = run('recover')
@@ -62,6 +62,19 @@ with tempfile.TemporaryDirectory() as root:
     again = run('settled')
     if again.returncode != 0:
         raise SystemExit(f'settled attempt queried or inferred twice: {again!r}')
+    for field, replacement in [('scope', '0' * 64), ('sequence', 10)]:
+        db = sqlite3.connect(Path(root) / 'intake.db')
+        with db:
+            original, = db.execute(f"SELECT {field} FROM intake WHERE phase = 'Failed'").fetchone()
+            db.execute(f"UPDATE intake SET {field} = ? WHERE phase = 'Failed'", (replacement,))
+        db.close()
+        damaged = run('settled')
+        if damaged.returncode != 1 or 'check failed: service' not in damaged.stderr:
+            raise SystemExit(f'corrupt {field} binding accepted: {damaged!r}')
+        db = sqlite3.connect(Path(root) / 'intake.db')
+        with db:
+            db.execute(f"UPDATE intake SET {field} = ? WHERE phase = 'Failed'", (original,))
+        db.close()
     db = sqlite3.connect(Path(root) / 'intake.db')
     with db:
         resolved, other = db.execute(

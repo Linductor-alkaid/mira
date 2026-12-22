@@ -35,6 +35,9 @@ class OpenAiCompatibleProvider final : public IModelProvider {
                                               const OperationContext &context,
                                               const ProviderInferOptions &options) override;
 
+    [[nodiscard]] Result<ModelResponse> accept(ModelOffer &, const OperationContext &,
+                                               const ProviderInferOptions &) override;
+
     // Diagnostics from the last call (test surface).
     [[nodiscard]] const TransportTrace &last_trace() const noexcept override { return last_trace_; }
     [[nodiscard]] const SseStreamStats &last_sse_stats() const noexcept override {

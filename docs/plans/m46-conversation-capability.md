@@ -16,6 +16,7 @@ M46 开始 B03：在 Mira 自身的唯一 `open + receive` 服务内，逐步验
 **接入状态（2026-12-21 核对）**：[生产目标](../../CMakeLists.txt) `mira_memory_host` 已将
 [公开服务](../../src/host/host_service.cpp)接至 [state_store 持久收件](../../src/storage/sqlite_intake.cpp)。
 除收件、查证、关闭与重开时的未决模型尝试核对外，[内部工作](../../src/host/host_work.cpp)可在明确授权后从原件生成私有草稿并提供进度；不交付、不派发业务任务。
+同一认证来源和渠道的未分类新件可暂缓尚未交出的旧模型请求；先交接的操作仍核对原号。见 §12。
 [测试目标](../../tests/CMakeLists.txt#L3) `mira_turn_fixture` 才编译下述 `TurnEngine`；M46-02/03 的完成仅指内部行为，
 不表示 B03 已退出。不可将同步整轮返回包装成可靠受理回执。
 
@@ -255,3 +256,30 @@ ctest --test-dir build/debug -R '^mira_m46_restricted_conversation_test$' --outp
 - `cmake --build build/debug -j9` 通过。修正示例后重跑 `ctest --test-dir build/debug -j4 --output-on-failure`：234/234 通过。`ctest --test-dir build/debug -R 'm46_(public|work_crash)' --repeat until-fail:10 --output-on-failure -j3`：三项各连续通过 10 次。`python3 tools/check_docs.py .`、`python3 tools/check_architecture.py .`、`git diff --check` 通过，未刷新架构基线。
 
 **未验与后续**：M46-04 与 B03 仍在进行。内置 Chat Provider 没有供应商查单实现，查证不代表费用结清。缺少受限端点、供应商查证接口与报价账单、生产渠道和宿主接线；真实 Qwen/vLLM（`MIRA-20261208-001` 仍 Open）、供应商查证与账单、渠道及 Mirage 联验均未执行，待条件就绪后由 Mira Maintainers 与原报告宿主补跑。Android 非本批宿主，待 Mirage 成熟后另行适配验证。下一步核对更正、当前授权与动作交接的先后关系，再接五项基础工具（`exec/read/write/edit/grep`）、渠道交付防重、必记恢复和收件名额释放。
+
+## 12. M46-04 第五切片冻结：未分类新件与模型交接排序
+
+依据 [DEC-296](../decisions/DEC-296-host-intake.md)、[DEC-305](../decisions/DEC-305-capability-convergence.md)、[收件 §4](../design/host-intake.md)与[效果 §3](../design/capability-effects.md)。只推进单次私有文本推理；不分类、不按关键词撤约，不开放工具和渠道。
+
+| 决策点 | 选择 | 被否备选 | 依据 |
+| --- | --- | --- | --- |
+| 状态所有者 | 写者按原件顺序和认证来源、渠道索引找更新输入，格式 4.0 拒旧 | 另存一份暂缓清单、让宿主传任务号 | DEC-296/302 |
+| 命令路径 | 受信模型适配器在接手时取确定请求，复核当前路由许可、期限与一次资格 | 预检后直接传正文，或持锁调用模型 | DEC-305 |
+| 派生视图 | 在 `progress` 区分更新输入暂缓和工作阶段，不返回新件或草稿正文 | 把所有暂停都当作撤销 | 收件 §4 |
+| 时序与幂等 | 新件先占用则旧件暂缓，确定未写释放，已接手仅核原操作；核对不受暂缓阻挡 | 引用赋权、重开清除限制 | 效果 §3 |
+| Executor 与依赖 | 沿用单个 Kairo 工作读取者、SQLite 单写者；适配器重编 | 新线程、轮询器或新增依赖 | DEC-302 |
+
+门禁：先复现核权中收件，再用公开服务核对两种次序、重投、冲突、不同身份、拒收、撤权、关闭及重开；进程中断探针核对顺序与范围绑定；全量 Linux Debug、文档、架构与差异检查。
+
+### 第五切片验证（2026-12-21，Linux Debug，基准 `7310825`）
+
+环境：Linux x86_64、GCC 13.3、CMake 3.28.3、Kairo 0.7.4、SQLite 3.53.4；`build/debug` 开启测试、示例、OpenSSL 和 mbedTLS，关闭 PNG 和 sanitizer。公开工作测试使用单普通线程的 Kairo、模拟环境、自定义 Provider 及内置 Chat Completions 适配器配模拟 HTTP 传输。
+
+- **先复现**：仅加入[公开工作测试](../../tests/m46/m46_public_work_test.cpp)的 `correction_during_check`，让第二次 `Infer` 核权等待同来源更正受理，再放行。运行 `ctest --test-dir build/debug -R m46_public_work --output-on-failure`，旧实现未满足 `f.model->calls == 1`。修正交接后，自定义 Provider 仅推理新件；内置适配器只发出一份模拟 HTTP 请求，含新正文、不含旧正文。
+- **新件在先**：分别在工厂和取件前阻塞，连续再受理两件（含无引用、换目的地）。前两件均 `Paused` 且 `held_by_newer_input=true`，仅末件推理。重投和重开不恢复被暂缓的资格。不同来源或渠道引用旧件、同号重投、冲突与收件名额用尽不阻止原件；三件独立工作各推理一次。
+- **接手在先**：`busy` 验证新件在旧件推理期间仍可受理，旧件先为 `Reasoning` 后为 `Verifying`，暂缓标志在两个阶段和重开后都可见。原操作不重跑，渠道零调用。修正后首轮 `restart` 因同范围后件暂缓旧件而未进入预期的 `Recovering`；已让该独立恢复场景改用另一渠道，保留原操作的中断查证断言。
+- **接手失败**：默认拒收、取件前撤权、核权中配置变化、异常、过期、关闭均未推理且关闭无未决，重开允许后只推理一次、无需查单。二次取件得不到请求，未取件返回的假答复不采纳。[进程中断测试](../../tests/m46/work_crash_test.py)继续按原号查证，不受后来输入阻挡；旧格式 `3.0`、分别篡改范围或顺序均拒启。
+- `cmake --build build/debug -j9` 通过；`ctest --test-dir build/debug -R 'm46_(public|work_crash)' --repeat until-fail:10 --output-on-failure -j3` 三项各连续通过 10 次。
+- `ctest --test-dir build/debug -j4 --output-on-failure`：234/234 通过，71.80 秒。`python3 tools/check_docs.py .`、`python3 tools/check_architecture.py .`、本次 C++ 文件的 `clang-format --dry-run --Werror`、`git diff --check` 通过，未刷新架构基线。
+
+**限制与后续**：M46-04 与 B03 仍在进行。没有业务分类和跨渠道关联，无法自动解除同范围无关消息的暂缓；不保证外部权限变更与取件原子同步。尚未在写入失败与取件精确重叠的窗口注入 SQLite 故障，不能把名额拒收等同于该场景；由 Mira Maintainers 在具备可控故障注入条件后补验。缺少受限端点、供应商查证接口与报价账单、生产渠道和宿主接线，真实 Qwen/vLLM（`MIRA-20261208-001` 仍 Open）、查单与账单、渠道及 Mirage 联验待条件就绪后由 Mira Maintainers 与原报告宿主补跑。Android 非本批宿主，待 Mirage 成熟后另验。下一步按计划核对五项基础工具 `exec/read/write/edit/grep`，后续仍需渠道交付防重、必记恢复和收件名额释放。

@@ -94,6 +94,9 @@ struct WorkView final {
     std::uint64_t generation = 0;
     TaskState state{};
     std::string visible_result;
+    // A newer unclassified input in the same authenticated scope. Not a
+    // cancellation, a disclosure of the new message, or permission to act.
+    bool held_by_newer_input = false;
 };
 struct HistoryPage final {
     std::vector<std::string> entries;

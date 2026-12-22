@@ -65,16 +65,16 @@ class Attempt final : public IModelProvider {
         auto recorded =
             store_.transition(item_, TaskState::Reasoning, request.operation_id, {}, usage);
         if (!recorded) {
+            if (recorded.error().code == ErrorCode::Cancelled)
+                return recorded.error(); // already held before preparation
             error = recorded.error();
             return *error;
         }
         operation = request.operation_id;
-        if (!permitted(config_, route_, HostAccess::Infer) ||
-            context.cancelled_or_expired(Timestamp::now()))
-            return failure(ErrorCode::Cancelled, "model permission withdrawn");
-        trace_.confirmed_unwritten = false;
-        dispatched = true;
-        auto response = provider_->infer(request, context, options);
+        Offer offer{*this, request, context, source};
+        auto response = provider_->accept(offer, context, options);
+        if (!dispatched)
+            return failure(ErrorCode::Cancelled, "model request not taken");
         if (response && response.value().operation_id == operation &&
             response.value().request_id == request.request_id &&
             response.value().profile_id == request.profile_id) {
@@ -104,6 +104,35 @@ class Attempt final : public IModelProvider {
     std::optional<Error> error;
 
   private:
+    // The adapter receives no request until it takes responsibility. Even a
+    // rejected take consumes this offer: no retry after a change of authority.
+    class Offer final : public ModelOffer {
+      public:
+        Offer(Attempt &owner, const ModelRequest &request, const OperationContext &context,
+              Hash source)
+            : owner_(owner), request_(request), context_(context), source_(source) {}
+        const ModelRequest *take() override {
+            if (tried_)
+                return nullptr;
+            tried_ = true;
+            if (context_.cancelled_or_expired(Timestamp::now()) ||
+                !permitted(owner_.config_, owner_.route_, HostAccess::Infer) ||
+                owner_.profile().profile_digest() != source_ ||
+                context_.cancelled_or_expired(Timestamp::now()) ||
+                !owner_.store_.take(request_.operation_id))
+                return nullptr;
+            owner_.dispatched = true;
+            owner_.trace_.confirmed_unwritten = false;
+            return &request_;
+        }
+
+      private:
+        Attempt &owner_;
+        const ModelRequest &request_;
+        const OperationContext &context_;
+        Hash source_;
+        bool tried_ = false;
+    };
     const ServiceConfig &config_;
     SqliteIntake &store_;
     const IntakeWork &item_;
@@ -224,7 +253,7 @@ Result<void> process(const ServiceConfig &config, SqliteIntake &store, const Int
     std::shared_ptr<Attempt> attempt;
     std::string draft;
     try {
-        if (permitted(config, route, HostAccess::Infer) && !stop.stop_requested()) {
+        if (!item.held && permitted(config, route, HostAccess::Infer) && !stop.stop_requested()) {
             auto supplied = config.create_model();
             if (supplied && supplied.value()) {
                 auto profile = std::make_shared<ModelProfile>(supplied.value()->profile());

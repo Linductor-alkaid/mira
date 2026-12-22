@@ -21,6 +21,8 @@ struct IntakeWork final {
     TaskState state = TaskState::Idle;
     OperationId operation{};
     std::string usage;
+    std::string scope;
+    bool held = false;
 };
 
 // One serial owner of durable intake. A missing original means lookup only.
@@ -32,6 +34,7 @@ class SqliteIntake final {
                                                       std::function<void()> wake);
     ~SqliteIntake();
     Result<std::future<Result<Id128>>> submit(std::string identity, std::string destination,
+                                              std::string scope,
                                               std::optional<std::string> original);
     Result<std::future<Result<IntakeWork>>> progress(Id128 acceptance);
     Result<std::optional<IntakeWork>> next(std::int64_t after);
@@ -41,6 +44,9 @@ class SqliteIntake final {
     // can settle. Paused means proven not dispatched; Recovering is never retried.
     Result<void> transition(const IntakeWork &, TaskState, OperationId = {}, std::string draft = {},
                             std::string usage = {});
+    // Only the active operation can be taken, once, directly by its adapter.
+    [[nodiscard]] bool take(OperationId);
+    void stop_handoffs();
     Result<std::size_t> close_until(std::chrono::steady_clock::time_point);
     // Read only after the writer drained.
     const std::vector<OperationId> &unresolved() const;
