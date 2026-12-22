@@ -14,9 +14,14 @@
 namespace mira {
 using tool_module_support::make_module_error;
 
-bool ToolCatalog::reserved_name(std::string_view name) {
+bool ExternalToolNames::insert(std::string_view name) {
     // A control remains reserved when absent, inaccessible or on a different discovery page.
-    static constexpr std::string_view controls[] = {"discover_tools",
+    static constexpr std::string_view controls[] = {"exec",
+                                                    "read",
+                                                    "write",
+                                                    "edit",
+                                                    "grep",
+                                                    "discover_tools",
                                                     "load_tools",
                                                     "wait",
                                                     "spawn_agent",
@@ -41,12 +46,9 @@ bool ToolCatalog::reserved_name(std::string_view name) {
                                                     "resume_workflow",
                                                     "cancel_workflow",
                                                     "request_user_input"};
-    if (is_known_hosted_tool_name(name))
-        return true;
-    std::string alias(name);
-    std::ranges::replace_if(alias, [](char c) { return c == '.' || c == '-'; }, '_');
-    return std::ranges::find(controls, alias) != std::end(controls) ||
-           is_known_hosted_tool_name(alias);
+    auto key = tool_name_key(name);
+    return std::ranges::find(controls, key) == std::end(controls) &&
+           !is_known_hosted_tool_name(key) && keys_.insert(std::move(key)).second;
 }
 
 namespace {
@@ -171,6 +173,7 @@ Result<std::shared_ptr<const ToolCatalog>> ToolCatalog::create(ModuleTrustConfig
     const auto &capabilities = CapabilityCatalog::core();
     ModuleRegistry registry(capabilities, std::move(trust));
     auto catalog = std::shared_ptr<ToolCatalog>(new ToolCatalog());
+    ExternalToolNames names;
     for (auto &source : modules) {
         if (source.manifest.origin != ToolModuleOrigin::HostProvided)
             return make_module_error(ErrorCode::InvalidArgument,
@@ -190,8 +193,8 @@ Result<std::shared_ptr<const ToolCatalog>> ToolCatalog::create(ModuleTrustConfig
         auto active = std::make_shared<std::atomic_uint32_t>(0);
         for (auto &member : source.manifest.tools) {
             auto handler = source.handlers.find(member.name);
-            if (reserved_name(member.name))
-                return make_module_error(ErrorCode::AlreadyExists, "reserved module tool name");
+            if (!names.insert(member.name))
+                return make_module_error(ErrorCode::AlreadyExists, "module tool name collision");
             if (handler == source.handlers.end() || !handler->second)
                 return make_module_error(ErrorCode::InvalidArgument, "invalid module tool binding");
             catalog->bindings_.emplace(handler->first,
@@ -217,7 +220,7 @@ Result<std::shared_ptr<const ToolCatalog>> ToolCatalog::create(ModuleTrustConfig
             return activated.error();
         const auto &manifest = registry.find(id)->manifest;
         for (const auto &member : manifest.tools) {
-            if (reserved_name(member.name) || catalog->contains(member.name))
+            if (!names.insert(member.name))
                 return make_module_error(ErrorCode::AlreadyExists, "MCP tool name collision");
             catalog->bindings_.emplace(
                 member.name,
@@ -238,10 +241,13 @@ Result<std::shared_ptr<const ToolCatalog>> ToolCatalog::combine(const ToolCatalo
     if (std::ranges::adjacent_find(result->modules_, {}, &ModuleSnapshot::module_id) !=
         result->modules_.end())
         return make_module_error(ErrorCode::AlreadyExists, "duplicate catalog module");
-    result->bindings_ = bindings_;
-    for (const auto &[name, binding] : other.bindings_) {
-        if (!result->bindings_.emplace(name, binding).second)
-            return make_module_error(ErrorCode::AlreadyExists, "duplicate catalog tool");
+    ExternalToolNames names;
+    for (const auto *catalog : {this, &other}) {
+        for (const auto &[name, binding] : catalog->bindings_) {
+            if (!names.insert(name))
+                return make_module_error(ErrorCode::AlreadyExists, "catalog tool name collision");
+            result->bindings_.emplace(name, binding);
+        }
     }
     return std::shared_ptr<const ToolCatalog>(std::move(result));
 }

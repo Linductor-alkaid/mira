@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -649,18 +650,15 @@ Result<void> validate_model_request(const ModelRequest &request) {
                               " exceeds limit=" + std::to_string(kModelMaxToolsPerRequest) +
                               "; configure a per-request tool selector");
     }
+    std::set<std::string> names;
+    std::set<ToolId> ids;
     for (const auto &tool : request.tools) {
         if (tool.tool_id.value.is_nil() || tool.wire_name.empty() ||
             !tool.parameters_schema.valid()) {
             return contract_error("exposed tool requires an id, wire name and parameter schema");
         }
-    }
-    for (std::size_t outer = 0; outer < request.tools.size(); ++outer) {
-        for (std::size_t inner = outer + 1; inner < request.tools.size(); ++inner) {
-            if (request.tools[outer].wire_name == request.tools[inner].wire_name) {
-                return contract_error("exposed tool wire names must be unique per request");
-            }
-        }
+        if (!names.insert(tool_name_key(tool.wire_name)).second || !ids.insert(tool.tool_id).second)
+            return contract_error("exposed tool aliases and ids must be unique per request");
     }
     if (request.tool_choice.mode == ToolChoiceMode::Required && request.tools.empty()) {
         return contract_error("required tool choice needs at least one exposed tool");

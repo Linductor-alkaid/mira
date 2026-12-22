@@ -138,6 +138,29 @@ int duplicate_call_ids_collapse_or_reject() {
     MIRA_CHECK(conflict.error().domain_code ==
                static_cast<std::int32_t>(ModelDomainCode::ProtocolViolation));
 
+    // Equal arguments do not make a second, independently exposed tool a retry.
+    auto other = request.tools.front();
+    other.tool_id = ToolId::generate();
+    other.wire_name = "lookup_other";
+    request.tools.push_back(other);
+    auto switched = response;
+    switched.output[1] = call_response(request, "dup", R"({"a":1})", other.wire_name).output[0];
+    auto rejected = resolve_tool_calls(request, switched);
+    MIRA_CHECK(!rejected && rejected.error().domain_code ==
+                                static_cast<std::int32_t>(ModelDomainCode::ProtocolViolation));
+    std::get<ToolCallOutput>(switched.output[1]).provider_call_id.value = "independent";
+    MIRA_CHECK(resolve_tool_calls(request, switched).value().proposals.size() == 2);
+
+    request.output_contract.mode = OutputMode::Text;
+    MIRA_CHECK(validate_model_request(request));
+    request.tools[1].tool_id = tool_id;
+    MIRA_CHECK(!validate_model_request(request));
+    request.tools[1] = other;
+    request.tools[0].wire_name = "lookup.other";
+    MIRA_CHECK(!validate_model_request(request));
+    request.tools.pop_back();
+    request.tools.front().wire_name = "lookup";
+
     // Batch limits apply.
     ModelResponse many;
     many.contract_version = SchemaVersion{1, 0};

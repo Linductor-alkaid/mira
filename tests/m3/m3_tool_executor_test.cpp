@@ -90,6 +90,9 @@ int register_rejects_bad_specs() {
 
     auto clash = number_tool_spec(ToolId::generate());
     MIRA_CHECK(!registry.register_tool(clash, double_handler()));
+    for (const auto *alias : {"double.number", "double-number", "web.search", "computer_use"})
+        MIRA_CHECK(
+            !registry.register_tool(number_tool_spec(ToolId::generate(), alias), double_handler()));
     MIRA_CHECK(registry.size() == 1);
 
     auto sorted = registry.exposed_tools();

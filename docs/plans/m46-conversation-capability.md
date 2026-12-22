@@ -17,6 +17,7 @@ M46 开始 B03：在 Mira 自身的唯一 `open + receive` 服务内，逐步验
 [公开服务](../../src/host/host_service.cpp)接至 [state_store 持久收件](../../src/storage/sqlite_intake.cpp)。
 除收件、查证、关闭与重开时的未决模型尝试核对外，[内部工作](../../src/host/host_work.cpp)可在明确授权后从原件生成私有草稿并提供进度；不交付、不派发业务任务。
 同一认证来源和渠道的未分类新件可暂缓尚未交出的旧模型请求；先交接的操作仍核对原号。见 §12。
+公开服务开库前拒绝非空工具配置；目录与模型提案已校验名称和身份，未接通工具执行。见 §13。
 [测试目标](../../tests/CMakeLists.txt#L3) `mira_turn_fixture` 才编译下述 `TurnEngine`；M46-02/03 的完成仅指内部行为，
 不表示 B03 已退出。不可将同步整轮返回包装成可靠受理回执。
 
@@ -283,3 +284,28 @@ ctest --test-dir build/debug -R '^mira_m46_restricted_conversation_test$' --outp
 - `ctest --test-dir build/debug -j4 --output-on-failure`：234/234 通过，71.80 秒。`python3 tools/check_docs.py .`、`python3 tools/check_architecture.py .`、本次 C++ 文件的 `clang-format --dry-run --Werror`、`git diff --check` 通过，未刷新架构基线。
 
 **限制与后续**：M46-04 与 B03 仍在进行。没有业务分类和跨渠道关联，无法自动解除同范围无关消息的暂缓；不保证外部权限变更与取件原子同步。尚未在写入失败与取件精确重叠的窗口注入 SQLite 故障，不能把名额拒收等同于该场景；由 Mira Maintainers 在具备可控故障注入条件后补验。缺少受限端点、供应商查证接口与报价账单、生产渠道和宿主接线，真实 Qwen/vLLM（`MIRA-20261208-001` 仍 Open）、查单与账单、渠道及 Mirage 联验待条件就绪后由 Mira Maintainers 与原报告宿主补跑。Android 非本批宿主，待 Mirage 成熟后另验。下一步按计划核对五项基础工具 `exec/read/write/edit/grep`，后续仍需渠道交付防重、必记恢复和收件名额释放。
+
+## 13. M46-04 第六切片冻结：基础工具名称与提案身份
+
+依据 [DEC-305](../decisions/DEC-305-capability-convergence.md)、[T-01/T-02](../design/product-requirements.md)和[能力收敛 §5–6](../design/capability-convergence.md)。先消除外部占名、静默忽略配置和同号跨工具误折叠，不改变单次模型工作或启用副作用。
+
+| 决策点 | 选择 | 被否备选 |
+| --- | --- | --- |
+| 状态与命令 | 一次装配内核对全量别名，`open` 先拒冲突，再明确拒绝尚不支持的非空配置 | 只检查首屏、静默丢弃、另存别名目录 |
+| 派生视图 | 统一碰撞规则，保留原名与签名，五项名不属供应商托管工具 | 自动改名、注册不可执行占位工具 |
+| 时序与幂等 | 在打开库与恢复前拒绝；同一响应中只有同号同工具同参可折叠 | 先执行一部分、仅按参数去重 |
+| Executor 与依赖 | 同步配置与提案校验，无新任务、依赖或库格式 | 新增派发通道或独立状态所有者 |
+
+门禁：先复现公开配置和提案问题，核对原生/MCP 跨页与合并、离线摘要、内建注册和请求身份、网关整批拒绝，再跑 Linux Debug 全量及文档、架构、格式和差异检查。
+
+### 第六切片验证（2026-12-21，Linux Debug，基准 `b7ac641`）
+
+环境：Linux x86_64、GCC 13.3、CMake 3.28.3、Kairo 0.7.4、SQLite 3.53.4；`build/debug` 开启测试、示例、OpenSSL 和 mbedTLS，关闭 PNG 和 sanitizer。使用临时私有目录、可控 Provider、模拟环境及测试 MCP 服务。
+
+- **先复现**：在原实现加入回归用例，`ctest --test-dir build/debug -R 'm46_public_intake|m3_tool(_loop|_executor)?_test|mcp_(catalog|digest)_test' -j3 --output-on-failure` 为 0/6。`open` 和目录未拒绝 `exec`，离线工具照常输出摘要，注册表允许 `double.number` 和 `double_number` 并存，同号同参换工具未报协议错误且已有处理器被调用。
+- **公开服务**：[收件测试](../../tests/m46/m46_public_intake_test.cpp)核对五项名、控制与托管别名、批内重复和普通非空清单，分别拒绝且目录保持为空。[工作测试](../../tests/m46/m46_public_work_test.cpp)核对已有待恢复输入时，冲突部署不增加工厂调用；正文夹带未曝光的 `exec` 时工作为 `Failed`，重开不重发，渠道零调用。
+- **目录及离线工具**：[原生与 MCP](../../tests/m40/mcp_catalog_test.cpp)核对第 65 个成员、跨来源及合并时的冲突，拒绝期间 MCP 调用为零。[离线摘要](../../tests/m40/mcp_digest_test.py)核对保留名、分隔符与数字首字符碰撞时不输出，既有合法样本摘要不变。[发现测试](../../tests/m40/loop_discovery_test.cpp)在三个槽位、四个工具时拒绝 `load.tools`，未发模型请求。
+- **内部注册与派发**：[注册表](../../tests/m3/m3_tool_executor_test.cpp)和[请求与提案](../../tests/m3/m3_tool_test.cpp)核对别名、ID 和同号冲突；不同号同参保留两个提案。[内部 AgentLoop](../../tests/m3/m3_tool_loop_test.cpp)经网关验证同号同工具同参执行一次，同号跨工具整批零执行。不是公开服务已能执行工具的证据。
+- `cmake --build build/debug -j9` 通过；`ctest --test-dir build/debug -R 'm46_(public|work_crash)|m3_tool(_loop|_executor)?_test|mcp_(catalog|digest)_test|^mira_(tool_catalog|loop_discovery)_test$' -j3 --repeat until-fail:10 --output-on-failure` 十项各连续通过 10 次。全量 `ctest --test-dir build/debug -j4 --output-on-failure`：234/234 通过，67.28 秒。`python3 tools/check_docs.py .`、`python3 tools/check_architecture.py .`、变更 C++ 文件的 `clang-format --dry-run --Werror` 和 `git diff --check` 通过，未刷新基线。
+
+**限制与后续**：M46-04/B03 仍在进行。名称检查不证明实际工具效果或平台可用，也不承担供应商名称文法校验。下一步按[效果 §4](../design/capability-effects.md)核对工作权限、资源身份、版本与实际观察范围，验证局部编辑不能获得整写资格。五项工具的真实操作、条件提交、外部工具副作用审查与结果回流尚未接线；由 Mira Maintainers 在受限平台操作与审核路径就绪后补验。真实 Qwen/vLLM（`MIRA-20261208-001` 仍 Open）、供应商查单与账单、渠道交付及 Mirage 联验待端点、凭据和宿主接线就绪后由 Mira Maintainers 与原报告宿主补跑。Android 非本批宿主。

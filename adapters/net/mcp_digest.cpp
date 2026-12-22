@@ -19,9 +19,10 @@ Result<Sha256Digest> mcp_manifest_digest(std::string_view module, std::string_vi
     if (tools.empty() || tools.size() > kDefaultMcpAdmissionLimits.max_descriptors)
         return invalid;
     McpServerListing listing;
+    ExternalToolNames names;
     for (const auto &entry : tools) {
         auto tool = parse_mcp_tool_descriptor(entry);
-        if (!tool || ToolCatalog::reserved_name(tool.value().name))
+        if (!tool || !names.insert(tool.value().name))
             return invalid;
         listing.tools.push_back(std::move(tool).value());
     }

@@ -407,6 +407,12 @@ int restart(kairo::Executor &executor) {
     auto paused = until(*denied.value(), id, TaskState::Paused);
     MIRA_CHECK(paused && checks == 2 && f.model->calls == 0);
     MIRA_CHECK(denied.value()->close(wait()).value().pending_effects.empty());
+    // A bad tool deployment must not start recovery of an otherwise authorized input.
+    auto conflict = f.config(executor);
+    conflict.tools.emplace_back().name = "exec";
+    auto rejected = ManagedConversation::open(std::move(conflict));
+    MIRA_CHECK(!rejected && rejected.error().code == ErrorCode::AlreadyExists);
+    MIRA_CHECK(f.factories == 1 && f.model->calls == 0 && !f.effects);
     auto removed = f.config(executor);
     removed.routes.front().source = "someone-else";
     auto isolated = ManagedConversation::open(std::move(removed));
@@ -624,6 +630,31 @@ int lookup_close(kairo::Executor &executor) {
     MIRA_CHECK(!f.model->invalid && f.model->calls == 1 && f.model->lookups == 1 && !f.effects);
     return 0;
 }
+int unexposed_tool(kairo::Executor &executor) {
+    Fixture f;
+    f.model->run = [](const ModelRequest &, const OperationContext &) {
+        auto response = text_response("not a draft");
+        ToolCallOutput call;
+        call.provider_call_id.value = "unrequested";
+        call.tool_id = ToolId::generate();
+        call.provider_name = "exec";
+        call.arguments = JsonValue::Object{};
+        call.arguments_digest = digest_string("{}");
+        response.output.emplace_back(std::move(call));
+        return response;
+    };
+    auto opened = ManagedConversation::open(f.config(executor));
+    MIRA_CHECK(opened);
+    const auto receipt = opened.value()->receive(first, wait());
+    MIRA_CHECK(receipt.acceptance &&
+               until(*opened.value(), *receipt.acceptance, TaskState::Failed));
+    MIRA_CHECK(opened.value()->close(wait()).value().pending_effects.empty());
+    auto reopened = ManagedConversation::open(f.config(executor));
+    MIRA_CHECK(reopened && until(*reopened.value(), *receipt.acceptance, TaskState::Failed));
+    MIRA_CHECK(reopened.value()->close(wait()).value().pending_effects.empty());
+    MIRA_CHECK(!f.model->invalid && f.model->calls == 1 && !f.effects);
+    return 0;
+}
 int incomplete(kairo::Executor &executor) {
     Fixture f;
     f.model->run = [](const ModelRequest &, const OperationContext &) {
@@ -765,6 +796,7 @@ int main(int argc, char **argv) {
     MIRA_CHECK(reconcile_attempts(executor) == 0);
     MIRA_CHECK(lookup_guard(executor) == 0);
     MIRA_CHECK(lookup_close(executor) == 0);
+    MIRA_CHECK(unexposed_tool(executor) == 0);
     MIRA_CHECK(incomplete(executor) == 0);
     MIRA_CHECK(deadline(executor) == 0);
     MIRA_CHECK(cancellation(executor) == 0);

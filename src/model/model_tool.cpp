@@ -20,6 +20,17 @@ namespace {
 
 } // namespace
 
+std::string tool_name_key(std::string_view name) {
+    std::string key(name);
+    std::ranges::replace_if(key, [](char c) { return c == '.' || c == '-'; }, '_');
+    if (!key.empty()) {
+        const char c = key.front();
+        if (!(('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')))
+            key.insert(0, "tool_");
+    }
+    return key;
+}
+
 bool is_known_hosted_tool_name(std::string_view wire_name) {
     static const std::array<std::string_view, 12> kHosted = {
         "web_search",
@@ -27,7 +38,7 @@ bool is_known_hosted_tool_name(std::string_view wire_name) {
         "file_search",
         "code_interpreter",
         "computer_use_preview",
-        "computer-use",
+        "computer_use",
         "mcp",
         "bash",
         "shell",
@@ -35,7 +46,7 @@ bool is_known_hosted_tool_name(std::string_view wire_name) {
         "image_generation",
         "canvas",
     };
-    return std::find(kHosted.begin(), kHosted.end(), wire_name) != kHosted.end();
+    return std::ranges::find(kHosted, tool_name_key(wire_name)) != kHosted.end();
 }
 
 OperationId derive_tool_operation_id(const ModelRequestId &request_id,
@@ -101,21 +112,23 @@ Result<ToolProposalBatch> resolve_tool_calls(const ModelRequest &request,
                                 "tool arguments digest does not match the payload");
         }
 
-        // Duplicate call IDs: identical digest collapses, differing digest is a
-        // protocol violation rather than a "best guess" pick.
+        // A provider call ID cannot switch tools, even with identical arguments.
         const auto existing = std::find_if(
             batch.proposals.begin(), batch.proposals.end(), [&](const ToolProposal &proposal) {
                 return proposal.provider_call_id == call->provider_call_id;
             });
         if (existing != batch.proposals.end()) {
-            if (existing->arguments_digest == digest) {
+            if (existing->tool_id == exposed->tool_id &&
+                existing->wire_name == exposed->wire_name &&
+                existing->tool_version == exposed->version &&
+                existing->arguments_digest == digest) {
                 existing->deduplicated = true;
                 batch.diagnostics.push_back(
                     ToolBridgeDiagnostic{call->provider_call_id, "duplicate call collapsed"});
                 continue;
             }
             return bridge_error(ModelDomainCode::ProtocolViolation,
-                                "duplicate tool call id carries different arguments");
+                                "duplicate tool call id carries a different tool or arguments");
         }
 
         ToolProposal proposal;

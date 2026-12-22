@@ -1,5 +1,6 @@
 #include "host_work.hpp"
 #include <mira/managed_conversation.hpp>
+#include <mira/tool_catalog.hpp>
 
 #include <algorithm>
 #include <mutex>
@@ -281,6 +282,14 @@ Result<std::unique_ptr<ManagedConversation>> ManagedConversation::open(ServiceCo
         !config.environment || !config.create_model || !config.memory_bytes ||
         !config.pending_inputs)
         return failure(ErrorCode::InvalidArgument, "invalid persistent service configuration");
+    // No recovery or worker may start with a partially accepted deployment.
+    if (!config.tools.empty()) {
+        ExternalToolNames names;
+        for (const auto &tool : config.tools)
+            if (!names.insert(tool.name))
+                return failure(ErrorCode::AlreadyExists, "host tool name collision");
+        return unavailable();
+    }
     auto signal = std::make_shared<host::WorkSignal>();
     auto intake = SqliteIntake::open(config.executor, config.data_directory / "intake.db",
                                      config.agent_id, config.memory_bytes, config.pending_inputs,

@@ -83,11 +83,11 @@ Result<void> BuiltinToolRegistry::register_tool(BuiltinToolSpec spec, BuiltinToo
 
 Result<void> BuiltinToolRegistry::insert(ExposedToolSpec spec, Handler handler,
                                          std::function<bool()> visible) {
+    const auto key = tool_name_key(spec.wire_name);
     const std::lock_guard lock(mutex_);
     for (const auto &entry : tools_) {
-        if (entry->spec.wire_name == spec.wire_name) {
-            return tool_error(ErrorCode::AlreadyExists,
-                              "wire_name already registered: " + spec.wire_name);
+        if (tool_name_key(entry->spec.wire_name) == key) {
+            return tool_error(ErrorCode::AlreadyExists, "tool name or alias already registered");
         }
         if (entry->spec.tool_id == spec.tool_id) {
             return tool_error(ErrorCode::AlreadyExists, "tool id already registered");

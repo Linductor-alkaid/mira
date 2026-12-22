@@ -88,7 +88,8 @@ Result<void> ToolDiscovery::select(ModelRequest &request, const ProfileLimits &l
                                   "profile lacks tool discovery slots");
     if (!controls_.size()) {
         for (const auto &spec : request.tools) {
-            if (spec.wire_name == "discover_tools" || spec.wire_name == "load_tools")
+            const auto key = tool_name_key(spec.wire_name);
+            if (key == "discover_tools" || key == "load_tools")
                 return discovery::failure(ErrorCode::AlreadyExists,
                                           "discovery control name collision");
         }

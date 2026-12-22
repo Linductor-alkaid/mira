@@ -47,6 +47,9 @@ struct ToolProposalBatch final {
     [[nodiscard]] bool empty() const noexcept { return proposals.empty(); }
 };
 
+// Collision key only: never rewrite the signed name or dispatch by this key.
+[[nodiscard]] std::string tool_name_key(std::string_view name);
+
 // Hosted tool names that Mira must fail closed on in M3: the profile allowlist
 // is empty, so any call to one of these (or any name not exposed by the
 // request) is a protocol violation, never a capability.
@@ -54,8 +57,8 @@ struct ToolProposalBatch final {
 
 // Resolves provider tool calls against the tools exposed by the request.
 // Fails closed on unknown/hosted names, unresolved IDs, duplicate call IDs
-// with conflicting arguments, oversize arguments and batches over the limit.
-// Duplicate calls with identical digests are collapsed and recorded.
+// with conflicting identities or arguments, oversize arguments and batches
+// over the limit. Only repeats of the same call are collapsed and recorded.
 [[nodiscard]] Result<ToolProposalBatch>
 resolve_tool_calls(const ModelRequest &request, const ModelResponse &response,
                    const ToolBridgeLimits &limits = kDefaultToolBridgeLimits);

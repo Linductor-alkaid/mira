@@ -453,7 +453,7 @@ loop.set_tool_registry(registry);
 
 - `BuiltinToolSpec`：ToolId、版本、wire_name（不得与宿主供应商工具名冲突）、描述、
   参数 JSON Schema（须过 `gate_schema_subset`）、副作用声明。注册表按 wire_name 排序
-  生成确定性 `ExposedToolSpec` 快照进入 `ModelRequest.tools`。
+  生成确定性 `ExposedToolSpec` 快照进入 `ModelRequest.tools`。内部注册和单次请求均要求 ToolId 和[名称碰撞键](#原生工具目录)分别唯一。
 - 执行 fail closed：未注册工具、与暴露快照不一致的身份（运行中被篡改）、重复
   `OperationId`（至多一次派发）拒绝；参数经本地 schema 校验。模型可修复的失败
   （参数不合规、处理函数错误）以 `failed` 的 `ToolExecutionRecord` 回填下一轮请求；
@@ -538,7 +538,8 @@ auto result = loop.run(AgentLoopSpec{task, session, epoch, goal, profile_id}, co
   每轮生成限额与实际 profile 输出限额匹配，整环预算算术溢出在请求派发前拒绝。
   显式持续模式见下节；取消、准入拒绝和终态回答阻止新工具派发。
 - 无注册表时工具提案 fail closed（`Failed`："tool proposals require a tool registry"）；
-  桥接拒绝（调用未暴露的工具、重复 call id 冲突）同样 fail closed 并透传桥接诊断。
+  桥接拒绝（调用未暴露的工具、重复 call id 冲突）时整批不派发，并透传诊断。
+  同一响应内，只有调用号、工具 ID、原名、版本与参数摘要相同才折叠。相同参数换工具但沿用调用号报 `ProtocolViolation`；不同调用号保留独立提案。这不是跨请求的效果防重。
 - `enqueue_user_message(text)`（M28/DEC-068 §4.4）：与
   `AgentLoop::enqueue_user_message` **对称**的有界入队通道——同样的有界队列、同样
   的 `ResourceExhausted` 溢出语义、同样的线程安全纪律。消息在**轮边界**抽取，
@@ -930,7 +931,9 @@ ThinkingPart、usage、终态验证或工具执行。ConversationLoop 通过现�
 
 ## 原生工具目录
 
-部署前可用 `ToolCatalog::reserved_name(name)` 检查外部工具名。`ToolCatalog::create` 对原生和 MCP 的全部成员执行同一检查，包括隐藏成员。等待、发现、子任务、记忆、受管对话、Workflow、人工输入和提供商托管工具名均保留。点号和连字符转成下划线后也要检查。例如 `decide.follow-up` 会映射为 `decide_follow_up`，请在工具来源改名并重新审批。离线 `mira_mcp_digest` 遇到保留名会失败且不输出摘要。
+以下为内部组件，不是[公开服务](managed-conversation.md)的另一种装配方式。`ToolCatalog::create` 和 `combine` 在过滤或分页前检查原生及 MCP 的全部成员。`exec/read/write/edit/grep`、等待、发现、子任务、记忆、受管对话、Workflow、人工输入和供应商托管名均保留。离线 `mira_mcp_digest` 遇到保留名或清单内碰撞时失败且不输出摘要。
+
+名称碰撞键保留大小写，将点号和连字符换成下划线，非空且不以 ASCII 字母开头时加 `tool_`。例如 `decide.follow-up` 与控制名 `decide_follow_up` 冲突，`1.status` 与 `tool_1_status` 也不能共存。碰撞键只用于拒绝歧义，不改签名或派发目标；返回的工具名仍须精确匹配请求原名。
 
 `<mira/tool_catalog.hpp>` 提供 `ToolCatalog::create(trust, modules)`。部署时在 `ModuleTrustConfig::host_provided_allowlist`
 明确授权模块 ID。每个 `HostToolModule` 提供 `HostProvided` 清单及成员名到 `BuiltinToolHandler` 的一一映射。

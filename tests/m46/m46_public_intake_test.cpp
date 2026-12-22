@@ -52,6 +52,36 @@ struct Fixture {
     }
 };
 
+int tool_configuration(kairo::Executor &executor) {
+    Fixture fixture;
+    auto declaration = [&](std::string name) {
+        return HostTool{std::move(name),
+                        "status",
+                        {JsonValue::Object{{"type", "object"}}},
+                        "private-resource",
+                        1,
+                        [&](const JsonValue &, const OperationContext &) -> Result<JsonValue> {
+                            ++fixture.effects;
+                            return JsonValue{};
+                        }};
+    };
+    for (const auto *name : {"exec", "read", "write", "edit", "grep", "spawn.agent", "computer_use",
+                             "read-status", "read.status", "read_status"}) {
+        auto config = fixture.config(executor);
+        config.tools.push_back(declaration("read_status"));
+        config.tools.push_back(declaration(name));
+        auto opened = ManagedConversation::open(std::move(config));
+        MIRA_CHECK(!opened && opened.error().code == ErrorCode::AlreadyExists);
+        MIRA_CHECK(std::filesystem::is_empty(fixture.root));
+    }
+    auto config = fixture.config(executor);
+    config.tools.push_back(declaration("read_status"));
+    auto unsupported = ManagedConversation::open(std::move(config));
+    MIRA_CHECK(!unsupported && unsupported.error().code == ErrorCode::UnsupportedCapability);
+    MIRA_CHECK(std::filesystem::is_empty(fixture.root) && fixture.effects == 0);
+    return 0;
+}
+
 int receipts(kairo::Executor &executor) {
     Fixture fixture;
     auto service = ManagedConversation::open(fixture.config(executor));
@@ -252,6 +282,7 @@ int main() {
     kairo::ExecutorConfig config;
     config.min_threads = config.max_threads = 2;
     MIRA_CHECK(executor.initialize(config));
+    MIRA_CHECK(tool_configuration(executor) == 0);
     MIRA_CHECK(receipts(executor) == 0);
     MIRA_CHECK(permissions_and_wait(executor) == 0);
     MIRA_CHECK(file_budget(executor) == 0);

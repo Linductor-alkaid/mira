@@ -116,6 +116,35 @@ int tool_round_trips_through_the_loop() {
     return 0;
 }
 
+int repeated_call_identity(bool conflict) {
+    ToolLoopFixture fixture;
+    int calls = 0;
+    auto handler = [&](const JsonValue &, const OperationContext &) -> Result<JsonValue> {
+        ++calls;
+        return JsonValue{JsonValue::Object{}};
+    };
+    auto first = fixture.wait_spec();
+    first.tool_id = ToolId::generate();
+    first.wire_name = "first";
+    auto second = first;
+    second.tool_id = ToolId::generate();
+    second.wire_name = "second";
+    MIRA_CHECK(fixture.registry_->register_tool(first, handler));
+    MIRA_CHECK(fixture.registry_->register_tool(second, handler));
+    const std::string args = R"({"duration_ms":20})";
+    auto response = tool_call_response(first, args);
+    response.output.push_back(tool_call_response(conflict ? second : first, args).output.front());
+    fixture.use_provider({response, text_response(R"({"action":"done","reason":"ok"})")});
+    ModelDoneVerifier verifier;
+    auto loop = fixture.make_loop(AgentLoopConfig{});
+    auto result = loop->run(fixture.spec_, plain_loop_context(), verifier);
+    MIRA_CHECK(calls == (conflict ? 0 : 1));
+    MIRA_CHECK(result &&
+               result.value().outcome == (conflict ? LoopOutcome::Failed : LoopOutcome::Completed));
+    MIRA_CHECK(fixture.provider_->requests().size() == (conflict ? 1U : 2U));
+    return 0;
+}
+
 int tool_proposals_without_registry_fail_closed() {
     ToolLoopFixture fixture;
     fixture.use_provider({
@@ -239,6 +268,8 @@ int conversation_events_without_tools() {
 } // namespace
 
 int main() {
+    MIRA_CHECK(repeated_call_identity(true) == 0);
+    MIRA_CHECK(repeated_call_identity(false) == 0);
     if (const int code = tool_round_trips_through_the_loop(); code != 0) {
         return code;
     }

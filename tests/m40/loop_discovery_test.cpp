@@ -19,6 +19,28 @@ bool has(const ModelRequest &request, std::string name) {
     return std::ranges::find(request.tools, name, &ExposedToolSpec::wire_name) !=
            request.tools.end();
 }
+int control_alias() {
+    ConversationFixture f;
+    f.profile_->capabilities.limits.max_tools_per_request = 3;
+    auto probe = std::make_shared<SubagentProbe>();
+    probe->script = {text_response("unexpected")};
+    f.gateway_->register_provider(std::make_shared<SubagentProbeProvider>(*f.profile_, probe));
+    auto view = std::make_shared<BuiltinToolRegistry>();
+    for (const auto *name : {"one", "two", "three", "load.tools"}) {
+        auto tool = make_wait_tool();
+        tool.spec.wire_name = name;
+        MIRA_CHECK(view->register_tool(tool.spec, tool.handler));
+    }
+    auto loop = f.make_loop({});
+    loop.set_tool_registry(view);
+    auto result = loop.run(f.spec_, conversation_context());
+    MIRA_CHECK(result && result.value().outcome == ConversationOutcome::Failed);
+    MIRA_CHECK(result.value().safe_summary.find("discovery control name collision") !=
+               std::string::npos);
+    MIRA_CHECK(probe->recorded().empty());
+    return 0;
+}
+
 int compact_profile() {
     ConversationFixture f;
     f.profile_->capabilities.limits.max_tools_per_request = 3;
@@ -116,6 +138,7 @@ int exercise(bool device) {
 }
 } // namespace
 int main() {
+    MIRA_CHECK(control_alias() == 0);
     MIRA_CHECK(compact_profile() == 0);
     MIRA_CHECK(exercise(false) == 0);
     return exercise(true);

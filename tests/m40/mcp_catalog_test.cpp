@@ -28,7 +28,13 @@ int main() {
     auto collision = source;
     collision.listing.tools[0].name = "read_status";
     MIRA_CHECK(!ToolCatalog::create(trust, {local}, {collision}));
-    for (const auto *name : {"spawn_agent",
+    for (const auto *name : {"exec",
+                             "read",
+                             "write",
+                             "edit",
+                             "grep",
+                             "computer.use",
+                             "spawn_agent",
                              "get_agent",
                              "cancel_agent",
                              "discover_tools",
@@ -70,6 +76,21 @@ int main() {
         descriptor.name = "remote_" + std::to_string(i);
         source.listing.tools.push_back(std::move(descriptor));
     }
+    // Collision on the last member, even when the first page is unambiguous.
+    for (const auto *alias : {"read.status", "read-status", "remote.read", "grep"}) {
+        auto hidden = source;
+        hidden.listing.tools.back().name = alias;
+        auto denied = ToolCatalog::create(trust, {local}, {hidden});
+        MIRA_CHECK(!denied && denied.error().code == ErrorCode::AlreadyExists);
+    }
+    auto left = ToolCatalog::create(trust, {local});
+    auto right = source;
+    right.listing.tools.back().name = "read-status";
+    auto remote = ToolCatalog::create(trust, {}, {right});
+    MIRA_CHECK(left && remote);
+    auto merged = left.value()->combine(*remote.value());
+    MIRA_CHECK(!merged && merged.error().code == ErrorCode::AlreadyExists);
+    MIRA_CHECK(server.calls == 0);
     auto built = ToolCatalog::create(trust, {local}, {source});
     if (!built)
         std::cerr << built.error().safe_message << '\n';

@@ -17,12 +17,13 @@
 | `executor`、`data_directory`、`agent_id` | 借用已初始化的执行器，指定独占私有目录与稳定的 Mira 身份。不是对话窗口或联系人身份 |
 | `routes`、`channel` | `HostRoute` 绑定认证来源、渠道和目的地。适配器按当前权限核对 `HostAccess`，凭据不进消息。不能用显示名、消息内容或原件引用证明身份 |
 | `environment`、`create_model` | 交付 `IEnvironment` 与返回 `IModelProvider` 的工厂。可用 `make_chat_provider` 绑定配置和传输，不向宿主开放路由器或可写存储 |
-| `tools` | `HostTool` 提供名称、说明、参数、资源、代次和调用回调。声明不等于获准执行；Mira 负责准入与派发 |
+| `tools` | 受限版只接受 `.tools = {}`，见[示例](../../examples/memory_chat.cpp)。非空清单会拒绝启动，不会静默忽略 |
 | `memory_bytes`、`pending_inputs`、`changed` | 文件字节预算、待处理输入容量和可选变化通知。通知仅提醒重新查询，不表示受理或送达；不得阻塞回调 |
 
 ### 当前启动条件
 
 - 指定已存在的私有目录、非空部署 ID、至少一条路由、完整渠道回调、环境、模型工厂和两个正数预算。授权回调可能由调用线程与后台 worker 并发调用，须快速返回；停止回调也必须有界。当前不发出 `changed` 通知。
+- `open` 在开库和恢复前核对整批 `HostTool` 名称。占用 `exec/read/write/edit/grep`、内部控制名或供应商托管名，以及批内重名或[别名碰撞](model-agent-loop.md#原生工具目录)，均返回 `AlreadyExists`。其他非空清单返回 `UnsupportedCapability`。五项名称为 Mira 保留，并不表示工具已开放。
 - 从空目录开始；仅重开本切片的 `4.0` 收件库，拒绝升级旧库。恢复未交接工作或核对未决尝试时，`open` 返回前就可能调用授权回调和模型工厂。应先备好依赖，工厂须有界，模型须响应取消及期限。
 - `open` 在 Kairo 存储 worker 上独占打开 `intake.db`，核对部署并逐件校验未结原件。同库并行启动、部署身份不符或原件绑定损坏均拒绝启动。库内含原文、私有草稿和用量记录，宿主须保护整个目录。
 - `memory_bytes` 限制当前收件库及其配套文件的字节占用，必须留出事务空间。`pending_inputs` 限制未分类输入数，不限制事件或历史条数。达到待处理上限后拒绝新件；重投、查证仍可用，降低上限也不会删除已收原件。当前不会自动释放这些名额。

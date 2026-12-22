@@ -151,7 +151,7 @@ bool run_managed_dialog(kairo::Executor &executor, const std::filesystem::path &
                               }},
                   .environment = std::make_shared<adapters::simulator::SimulatorEnvironment>(),
                   .create_model = [&executor] { return connect_model(executor); },
-                  .tools = {},
+                  .tools = {}, // Restricted service: do not register host tools.
                   .memory_bytes = 64 * 1024 * 1024,
                   .pending_inputs = 16,
                   .changed = {}}),

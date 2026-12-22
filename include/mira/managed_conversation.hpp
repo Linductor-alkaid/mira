@@ -113,6 +113,8 @@ struct ServiceConfig final {
     // Bounded factory, called on a Kairo worker (also during startup recovery).
     // The provider must honor OperationContext cancellation and deadlines.
     std::function<Result<std::shared_ptr<IModelProvider>>()> create_model;
+    // Restricted service: must be empty. Reserved or colliding declarations
+    // fail with AlreadyExists; other nonempty lists with UnsupportedCapability.
     std::vector<HostTool> tools;
     std::uint64_t memory_bytes = 0;
     std::size_t pending_inputs = 0;
