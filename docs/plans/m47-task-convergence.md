@@ -60,7 +60,7 @@
 - 删除 `GoalCommitmentClassifier`、`GoalCommitmentPoller`、`advance_conversation_commitments`
   及模型分类器；删除其专用测试和 kill matrix。
 - 删除 `DurableMemoryRecoveryHost`、`MemoryRecoveryHost` 及其独立 CMake/安装装配；
-  `mira_memory_host` 在 [M46-04](m46-conversation-capability.md) 中已可持久收件和核对，未派发任务。下述受管轮次仅编入 `mira_turn_fixture`。
+  `mira_memory_host` 在 [M46-04](m46-conversation-capability.md) 中已可持久收件、核对并在授权后生成私有草稿，未派发业务任务。下述受管轮次仅编入 `mira_turn_fixture`。
 - 保留 `settle_follow_up_decision`、`record_conversation_commitment(s)`、
   `record_conversation_recurring_plan`、目标/计划存储、到期读取与协调派发数据面。
 - 删除边界不接 Mirage/Miracle，不迁移旧数据，不维护双入口或回退路径。

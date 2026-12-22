@@ -976,6 +976,14 @@ target_link_libraries(mira_m45_runtime_convergence_test PRIVATE Mira::simulator_
 # M46-04: public service only, no TurnEngine fixture.
 mira_add_test(mira_m46_public_intake_test m46/m46_public_intake_test.cpp "integration;m46")
 target_link_libraries(mira_m46_public_intake_test PRIVATE Mira::memory_host)
+mira_add_test(mira_m46_public_work_test m46/m46_public_work_test.cpp "integration;m46")
+target_link_libraries(mira_m46_public_work_test PRIVATE Mira::memory_host)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME mira_m46_work_crash_test
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m46/work_crash_test.py"
+            $<TARGET_FILE:mira_m46_public_work_test>)
+    set_tests_properties(mira_m46_work_crash_test PROPERTIES LABELS "integration;m46" TIMEOUT 40)
+endif()
 
 # M46-02: internal TurnEngine fixture, not the public persistent intake service.
 mira_add_m28_test(mira_m46_restricted_conversation_test m46/m46_restricted_conversation_test.cpp)

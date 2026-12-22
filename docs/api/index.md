@@ -6,7 +6,7 @@
 > 适用范围：`include/mira/` 全部公共头文件与随包安装的 CMake 目标
 
 当前宿主只接[唯一服务](managed-conversation.md)，具体头文件和适配器见[宿主接口清单](host-api-surface.md)。
-**M46-04 仅开放受限收件**：`open`、`receive`、`inspect`、`close` 可用，尚不推进工作或交付。旧版 0.1 装配不兼容，不回退。
+**M46-04 受限验证**：`open`、`receive`、`inspect`、`progress`、`close` 可用；明确授权 `Infer` 后可生成私有草稿，尚不交付。旧版 0.1 装配不兼容，不回退。
 
 **破坏性变更**：[M44-01](../plans/m44-public-contract-and-retirement.md) 移除 `mira/temporal_policy.hpp` 和独立规则引擎。
 [旧 API](temporal-policy.md) 只供查阅。M44-02 移除 `mira/runtime_baseline.hpp`、`RuntimeBaseline` 及最小示例。

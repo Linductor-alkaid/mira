@@ -84,6 +84,8 @@ struct ConversationLoopConfig final {
     std::optional<ConversationSystemPrompt> system_prompt{};
     // Restartable work must not dispatch an effect without a crash-durable intent.
     bool require_durable_tool_intent = false;
+    // A restricted single-attempt service cannot authorize auxiliary page calls.
+    bool allow_segmented_reading = true;
 };
 
 enum class ConversationOutcome : std::uint8_t {

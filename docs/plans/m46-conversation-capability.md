@@ -15,7 +15,7 @@ M46 开始 B03：在 Mira 自身的唯一 `open + receive` 服务内，逐步验
 
 **接入状态（2026-12-21 核对）**：[生产目标](../../CMakeLists.txt) `mira_memory_host` 已将
 [公开服务](../../src/host/host_service.cpp)接至 [state_store 持久收件](../../src/storage/sqlite_intake.cpp)。
-可收件、查证、关闭与重开，原件尚不推进工作。
+除收件、查证、关闭与重开外，[内部工作](../../src/host/host_work.cpp)可在明确授权后从原件生成私有草稿并提供进度；不交付、不派发业务任务。
 [测试目标](../../tests/CMakeLists.txt#L3) `mira_turn_fixture` 才编译下述 `TurnEngine`；M46-02/03 的完成仅指内部行为，
 不表示 B03 已退出。不可将同步整轮返回包装成可靠受理回执。
 
@@ -173,3 +173,31 @@ ctest --test-dir build/debug -R '^mira_m46_restricted_conversation_test$' --outp
 **未验与后续**：没有输入分类和工作推进，受理名额不会自动释放。Mira Maintainers 须从同一条未结原件接续工作，
 补齐原操作查证、模型核算、五项基础工具、交付及必记，再从公开服务复验 B03。真实 Qwen/vLLM 与 Mirage
 联验须待受限渠道、端点和宿主接线就绪；Android 非本批宿主，待 Mirage 成熟后再适配验证。以上均未执行。
+
+## 9. M46-04 第二切片冻结：原件驱动的受限文本推理
+
+按[收件 §2–4](../design/host-intake.md)、[能力收敛 §5](../design/capability-convergence.md)和
+[生命周期 §2–4](../design/runtime-lifecycle.md)，只推进非交付的文本工作。公开契约新增 `HostAccess::Infer`
+以明确哪些路由的正文可交给配置的模型；沿用 `progress`、`WorkView` 和 `CloseReport`，不增加入口。
+私有库换版，用空目录验证，不迁移。非目标：业务任务分类、更正裁决、工具、发送、补记、核算结清和释放受理名额。
+
+| 决策点 | 选择 | 被否备选 | 依据 |
+| --- | --- | --- | --- |
+| 状态所有者 | 工作号和阶段随原件持久化；仅有一名消费者 | 第二份可独立确认的队列 | DEC-302 |
+| 命令路径 | 提交和启动唤醒，取原件，复用 ConversationLoop 和 ModelGateway；推理前复核路由 | 宿主轮询驱动、旧整轮装配 | DEC-301/305 |
+| 派生视图 | 受理号、精确路由及 Inspect 核对工作阶段；不显示候选正文 | 暴露未交付结果 | 收件 §2 |
+| 时序/幂等 | 单次实际推理前先记操作；未交接可重开接续，未决只核对，迟到不采信 | 超时或重投触发重发 | DEC-305 |
+| Executor 路由 | 借用 Kairo 独立阻塞 worker；封口、协作取消、回收，再排空写者 | 有限池等待自身、持库锁调模型 | DEC-302 |
+| 依赖登记 | memory_host 复用 core、state_store 与 Kairo，私有存储不引用宿主契约 | 新增依赖边或刷新基线 | 架构治理 |
+
+门禁：`tests/m46/m46_public_intake_test.cpp`、`tests/m46/m46_public_work_test.cpp`、安装消费者和终端，
+覆盖阻塞时收件、核权隔离、未发接续、失败/未决不重发、关闭、无接管和无交付；全量 Debug、文档与架构检查。
+
+### 第二切片验证（2026-12-21，Linux Debug，基准 `7dbd1e9`）
+
+- [公开工作测试](../../tests/m46/m46_public_work_test.cpp)只接生产服务和受控 Provider。Kairo 有限池仅一槽：调用者放弃回执后仍从原件推理；模型阻塞时第二件仍能受理。重投不增加调用；仅思考、截断、超期、关闭后迟到均不形成草稿。交接前撤权、重开撤路由、工厂异常均未把正文交给模型；未交接原件可在条件恢复后重开接续。回调内关闭先返回 `Draining`，外部所有者完成回收。接管仍明确拒绝，未验证实际资源接管。
+- [中断探针](../../tests/m46/work_crash_test.py)在 Provider 接手后、响应写回前退出进程。重开显示 `Recovering`，关闭报告保留同一操作号；下一件独立生成草稿并写入用量。旧库版本拒绝且不改写，篡改在途阶段及操作号也拒绝启动。
+- [收件与权限](../../tests/m46/m46_public_intake_test.cpp)、[安装消费者](../../tests/consumer/main.cpp)验证 `progress` 的工作身份、权限和路由隔离；[终端进程](../../tests/contract/host_entry_test.py)仍不授予 `Infer`。无工具或渠道交付。
+- `cmake --build build/debug -j8`、`ctest --test-dir build/debug -j4 --output-on-failure`：234/234 通过。`ctest --test-dir build/debug -R 'm46_(public|work_crash)' --repeat until-fail:10 --output-on-failure -j3`：三项各连续通过 10 次。`python3 tools/check_docs.py .`、`python3 tools/check_architecture.py .`、`git diff --check` 通过，未刷新基线。
+
+**未验与后续**：M46-04 与 B03 仍在进行。用量留存不等于成本已结清；Mira Maintainers 下一步从同一原件补齐模型逐笔核算、未决操作核对，再验证更正与当前授权约束下的工具和答复交接、必记恢复与受理名额释放。真实 Qwen/vLLM（`MIRA-20261208-001` 仍为 Open）、生产渠道与 Mirage 联验须待受限端点、渠道及宿主接线就绪后由 Mira Maintainers 与原报告宿主补跑。Android 非本批宿主，待 Mirage 成熟后另行适配验证。

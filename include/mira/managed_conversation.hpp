@@ -54,7 +54,9 @@ struct IntakeReceipt final {
     std::optional<Error> reason;
 };
 
-enum class HostAccess { Unknown, Receive, Send, Inspect, Control, DefineWorkflow };
+// Infer permits submitting this route's text to the configured model source.
+// Authorize explicitly, not by a default-allow branch. Calls may be concurrent.
+enum class HostAccess { Unknown, Receive, Send, Inspect, Control, DefineWorkflow, Infer };
 enum class DeliveryState { Unknown, NotSent, Delivered, Uncertain };
 
 // Revalidate permission at handoff. A lookup must not send again.
@@ -75,6 +77,8 @@ struct HostTool final {
     std::function<Result<JsonValue>(const JsonValue &, const OperationContext &)> invoke;
 };
 
+// In the restricted service Verifying means private draft, not delivered text.
+// Recovering requires reconciliation; querying never causes another dispatch.
 struct WorkView final {
     Id128 work;
     std::uint64_t generation = 0;
@@ -93,6 +97,8 @@ struct ServiceConfig final {
     std::vector<HostRoute> routes;
     HostChannel channel;
     std::shared_ptr<IEnvironment> environment;
+    // Bounded factory, called on a Kairo worker (also during startup recovery).
+    // The provider must honor OperationContext cancellation and deadlines.
     std::function<Result<std::shared_ptr<IModelProvider>>()> create_model;
     std::vector<HostTool> tools;
     std::uint64_t memory_bytes = 0;
@@ -123,7 +129,7 @@ struct CloseReport final {
 };
 
 // Sole owner-created persistent service. Restricted B03 builds support durable
-// intake and inspection only. Acceptance does not imply dispatch or delivery.
+// intake, inspection and authorized private drafting. Acceptance is not delivery.
 class ManagedConversation {
   public:
     ManagedConversation(const ManagedConversation &) = delete;

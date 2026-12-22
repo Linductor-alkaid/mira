@@ -4,8 +4,8 @@
 >
 > 工作项：[M44-05](../plans/m44-public-contract-and-retirement.md)、[M46-04](../plans/m46-conversation-capability.md) · 依据：[DEC-301](../decisions/DEC-301-conversation-cutover.md)、[DEC-307](../decisions/DEC-307-asset-convergence.md)
 
-**M46-04 只开放持久收件。** [公开实现](../../src/host/host_service.cpp)支持 `open`、`receive`、`inspect` 和 `close`。
-已受理的输入保留在私有目录中，重开后仍可核对；**没有后台消费，不会答复、调用工具、创建任务或整理记忆**。
+**M46-04 开放持久收件和受限文本推理。** [公开实现](../../src/host/host_service.cpp)支持 `open`、`receive`、`inspect`、`progress` 和 `close`。
+已受理的输入保留在私有目录中。只有明确授权模型处理的路由才可生成私有草稿；**不发送答复、不调用工具、不创建业务任务、不整理记忆**。
 只使用隔离的新测试目录，不迁移旧数据，不回退到旧循环。其余[公开声明](../../include/mira/managed_conversation.hpp)是目标契约，不是可用能力。
 
 ## 宿主交给 Mira 什么
@@ -22,8 +22,9 @@
 
 ### 当前启动条件
 
-- 指定已存在的私有目录、非空部署 ID、至少一条路由、完整渠道回调、环境、模型工厂和两个正数预算。当前只调用 `authorized`，不创建模型、不发出 `changed` 通知。授权与停止回调由调用者同步执行，应快速返回且可并发调用。
-- `open` 在 Kairo 存储 worker 上独占打开 `intake.db`，核对部署并逐件校验未结原件。同库并行启动、部署身份不符或原件绑定损坏均拒绝启动。库内含原文，宿主须保护整个目录。
+- 指定已存在的私有目录、非空部署 ID、至少一条路由、完整渠道回调、环境、模型工厂和两个正数预算。授权回调可能由调用线程与后台 worker 并发调用，须快速返回；停止回调也必须有界。当前不发出 `changed` 通知。
+- 从空目录开始；仅重开本切片的 `2.0` 收件库，拒绝升级旧库。恢复未交接工作时，`open` 返回前就可能调用授权回调和模型工厂。应先备好依赖，工厂须有界，模型须响应取消及期限。
+- `open` 在 Kairo 存储 worker 上独占打开 `intake.db`，核对部署并逐件校验未结原件。同库并行启动、部署身份不符或原件绑定损坏均拒绝启动。库内含原文、私有草稿和用量记录，宿主须保护整个目录。
 - `memory_bytes` 限制当前收件库及其配套文件的字节占用，必须留出事务空间。`pending_inputs` 限制未分类输入数，不限制事件或历史条数。达到待处理上限后拒绝新件；重投、查证仍可用，降低上限也不会删除已收原件。当前不会自动释放这些名额。
 
 ## 收件与核对
@@ -42,9 +43,28 @@
 
 写入队列接单后若停止等待，原写入仍会结清；同一实例的 `inspect` 排在它之后。查证核对的是路由与 ID，不比较这次尝试的正文。若提交结果本身不明，服务暂停写入和查证；关闭并以原目录、原部署重开后再查。不要用新 ID 绕过核对。
 
+## 授权、进度与重开
+
+`HostAccess::Infer` 表示允许将这条路由的正文交给配置的模型，不能从 `Receive`、`Inspect` 或 `Send` 推导。授权回调应逐项放行，未知值拒绝。仅验证收件时务必拒绝 `Infer`；不要用无条件返回真的回调。撤销许可不能撤回已交给模型的正文。
+
+[内部工作](../../src/host/host_work.cpp)在启动和新件提交后按收件顺序推进。创建模型前及实际调用前均核对当前路由和 `Infer`。每件只取自身正文，不拼入引用原件、历史或工具；未实现更正裁决。最多交给一个模型一次，不续写、不切源。协作期限取 30 秒与配置 `deadlines.total` 的较小值，不是强制中断。阻塞期间仍可收件。
+
+`progress(route, acceptance, wait)` 要求 `Inspect`，且来源、渠道、目的地完全一致。当前每件对应一条 `WorkView`，工作号与受理号不同，代次为 1，`visible_result` 为空。查询和重复收件都不会驱动工作。若后台存储或工作读取失败，查询返回错误，须关闭并重开核对。
+
+| 阶段 | 当前含义与重开行为 |
+| --- | --- |
+| `Idle` | 原件与工作已关联，尚未处理；重开继续 |
+| `Paused` | 未交给模型，例如缺少授权或工厂不可用；重开按当时配置再判断 |
+| `Reasoning` | 实际操作号已写入，尚未结清；不证明模型已经收到 |
+| `Verifying` | 有匹配、完整、未过期的私有文本草稿；不表示验证通过或已送达 |
+| `Failed` | 收到匹配响应但没有可用草稿，例如只有思考、文本被截断或响应迟到；不重试 |
+| `Recovering` | 交接结果不明，包括重开时仍在 `Reasoning` 的操作；保留原号，不自动重发，当前尚不能查清模型端结果 |
+
 ## 同一服务的其他操作
 
-**当前行为**：`close` 先停止收件。有在途调用或等待中断时可返回 `Draining`，保留依赖并再次调用 `close`，直到 `Closed`；此时 `pending_work` 表示已知未分类输入数，不代表写入不明的输入一定未收。`control` 明确拒绝，`progress`、`history`、`inspect_control` 和 `define_workflow` 返回 `UnsupportedCapability`。
+`close` 先封口并请求协作取消，回收模型工作后排空写者。有在途调用、回调内请求关闭或等待中断时可返回 `Draining`，由外部所有者保留依赖并再次调用 `close`，直到 `Closed` 或 `ClosedWithPendingEffects`。后者列出未决模型操作号，不是再次调用的许可。两种关闭结果中的 `pending_work` 均表示已知未分类输入数，不代表写入不明的输入一定未收。不要在回调内销毁服务。
+
+`control` 明确拒绝，`history`、`inspect_control` 和 `define_workflow` 返回 `UnsupportedCapability`。
 
 **后续目标契约**：答复和主动交付共用 `HostChannel.send`。交接时重验权限，按 `OperationContext.operation` 区分效果；明确未发、已送达及结果不明分别为 `NotSent`、`Delivered`、`Uncertain`。`lookup` 只查原操作，不重发。宿主不能把 `receive` 返回值再作为答复发送。
 
@@ -61,4 +81,4 @@
 
 启用 `MIRA_BUILD_EXAMPLES` 和 `MIRA_WITH_MBEDTLS` 构建 [`mira_memory_chat`](../../examples/memory_chat.cpp)。指定已存在的私有目录与稳定的非空 `MIRA_MEMORY_AGENT_ID`（32 位十六进制），使用 `mira_memory_chat PRIVATE_DATA_DIRECTORY [--message-ids]`。示例预算为 64 MiB、16 个待处理输入。`stderr` 打印 `accepted: <受理号>`，关闭后打印 `pending inputs: <数量>`；`stdout` 不输出答复。见[强杀重开测试](../../tests/contract/host_entry_test.py)。
 
-示例展示两种输入格式而非两个入口：普通行生成 ID，`--message-ids` 使用 `ID<TAB>正文` 以便按原件核对。重投时应选带 ID 的格式，并保持 ID、正文不变；普通行无法跨进程复用生成的 ID。当前不需要模型凭据，配置模型也不会触发推理。
+示例展示两种输入格式而非两个入口：普通行生成 ID，`--message-ids` 使用 `ID<TAB>正文` 以便按原件核对。重投时应选带 ID 的格式，并保持 ID、正文不变；普通行无法跨进程复用生成的 ID。本示例未授权 `Infer`，无需模型凭据，配置模型也不会触发推理。

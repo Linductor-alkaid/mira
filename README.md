@@ -15,8 +15,8 @@
 
 ---
 
-> **M46-04: restricted intake only, not a released SDK.** The [new service](docs/api/managed-conversation.md) has one conversation entry: `open + receive`.
-> Inputs persist across restarts. Use `inspect` to check receipts and `close` to drain writes. No replies, actions or background work run yet. Use a fresh private test directory; there is no legacy fallback or migration.
+> **M46-04: restricted intake and private drafting, not a released SDK.** The [new service](docs/api/managed-conversation.md) has one conversation entry: `open + receive`.
+> Inputs persist across restarts. With explicit `Infer` permission, Mira can call the configured model once per input. `progress` shows status, not draft text. No replies or tool calls are dispatched. Use a fresh private test directory; there is no legacy fallback or migration.
 
 Mira is a runtime for building autonomous agents that perceive an environment,
 reason with an LLM/VLM, act, and verify the outcome through an environment

@@ -1,0 +1,234 @@
+#include "host_work.hpp"
+#include <mira/conversation_loop.hpp>
+
+#include <algorithm>
+
+namespace mira::host {
+namespace {
+Error failure(ErrorCode code, const char *message) {
+    Error error;
+    error.code = code;
+    error.domain = "mira.conversation.work";
+    error.safe_message = message;
+    return error;
+}
+std::string usage_record(const ModelUsage &usage) {
+    auto count = [](const std::optional<std::uint64_t> &value) {
+        return value ? JsonValue(std::to_string(*value)) : JsonValue{};
+    };
+    return to_json_string(JsonValue::Object{{"input", count(usage.input_tokens)},
+                                            {"output", count(usage.output_tokens)},
+                                            {"cached", count(usage.cached_input_tokens)},
+                                            {"reasoning", count(usage.reasoning_tokens)},
+                                            {"quality", static_cast<std::int64_t>(usage.quality)}});
+}
+
+// The loop assigns its own operation and the gateway assigns the wire request.
+// Bind at that boundary, not to an earlier speculative ID. Even a loop fallback
+// cannot issue a second call with this work's permission.
+class Attempt final : public IModelProvider {
+  public:
+    Attempt(const ServiceConfig &config, SqliteIntake &store, const IntakeWork &item,
+            const HostRoute &route, std::shared_ptr<IModelProvider> provider)
+        : config_(config), store_(store), item_(item), route_(route),
+          provider_(std::move(provider)) {}
+    const ModelProfile &profile() const override { return provider_->profile(); }
+    Result<ModelResponse> infer(const ModelRequest &request, const OperationContext &context,
+                                const ProviderInferOptions &options) override {
+        if (!operation.is_nil() || error || context.cancelled_or_expired(Timestamp::now()))
+            return failure(ErrorCode::Cancelled, "model attempt not admitted");
+        auto recorded = store_.transition(item_, TaskState::Reasoning, request.operation_id);
+        if (!recorded) {
+            error = recorded.error();
+            return *error;
+        }
+        operation = request.operation_id;
+        if (!permitted(config_, route_, HostAccess::Infer) ||
+            context.cancelled_or_expired(Timestamp::now()))
+            return failure(ErrorCode::Cancelled, "model permission withdrawn");
+        dispatched = true;
+        auto response = provider_->infer(request, context, options);
+        if (response && response.value().operation_id == operation &&
+            response.value().request_id == request.request_id &&
+            response.value().profile_id == request.profile_id) {
+            usage = usage_record(response.value().usage);
+            matched = true;
+            complete = response.value().status == ModelCompletionStatus::Completed;
+        } else if (response) {
+            return failure(ErrorCode::ExecutionUncertain, "unmatched model response");
+        }
+        return response;
+    }
+    OperationId operation;
+    bool dispatched = false;
+    bool matched = false;
+    bool complete = false;
+    std::string usage;
+    std::optional<Error> error;
+
+  private:
+    const ServiceConfig &config_;
+    SqliteIntake &store_;
+    const IntakeWork &item_;
+    const HostRoute &route_;
+    std::shared_ptr<IModelProvider> provider_;
+};
+
+Result<void> process(const ServiceConfig &config, SqliteIntake &store, const IntakeWork &item,
+                     kairo::StopToken stop) {
+    auto input = unpack(item);
+    if (!input)
+        return input.error();
+    const auto &route = input.value().route;
+    std::shared_ptr<Attempt> attempt;
+    std::string draft;
+    try {
+        if (permitted(config, route, HostAccess::Infer) && !stop.stop_requested()) {
+            auto supplied = config.create_model();
+            if (supplied && supplied.value()) {
+                attempt = std::make_shared<Attempt>(config, store, item, route,
+                                                    std::move(supplied.value()));
+                auto profile = std::make_shared<ModelProfile>(attempt->profile());
+                ModelRouter router;
+                router.register_profile(profile);
+                ModelGatewayConfig limits;
+                limits.retry_budget.max_attempts = 1;
+                ModelGateway gateway(config.executor, std::move(router), nullptr, PriceTable{},
+                                     limits);
+                gateway.register_provider(attempt);
+                ConversationLoopConfig bounds;
+                bounds.model_call_deadline =
+                    std::min(bounds.model_call_deadline, profile->deadlines.total);
+                bounds.max_turns = 1;
+                bounds.max_recoveries = bounds.max_output_continuations =
+                    bounds.max_tool_executions = 0;
+                bounds.allow_segmented_reading = false;
+                ConversationLoop loop(gateway, bounds);
+                AgentLoopSpec spec{TaskId{item.work}, SessionId::generate(), 1, input.value().text,
+                                   profile->id};
+                OperationContext context{spec.session_id,
+                                         spec.task_id,
+                                         StepId::generate(),
+                                         OperationId::generate(),
+                                         spec.task_epoch,
+                                         Timestamp::now(),
+                                         std::chrono::steady_clock::now() +
+                                             bounds.model_call_deadline,
+                                         [stop] { return stop.stop_requested(); }};
+                auto result = loop.run(spec, context);
+                if (attempt->complete && result &&
+                    result.value().outcome == ConversationOutcome::Answered &&
+                    !context.cancelled_or_expired(Timestamp::now()) &&
+                    result.value().answer.size() <= 65536)
+                    draft = std::move(result.value().answer);
+            }
+        }
+    } catch (...) {
+        // Factory/profile failures are pre-dispatch. Once handed off we need a
+        // matching response, never an exception string or a guessed retry.
+        draft.clear();
+    }
+    if (attempt && attempt->error)
+        return *attempt->error;
+    if (!attempt || !attempt->dispatched) {
+        const auto operation = attempt ? attempt->operation : OperationId{};
+        if (operation.is_nil() && item.state == TaskState::Paused)
+            return {};
+        return store.transition(item, TaskState::Paused, operation);
+    }
+    if (!attempt->matched)
+        return store.transition(item, TaskState::Recovering, attempt->operation);
+    const auto state = draft.empty() ? TaskState::Failed : TaskState::Verifying;
+    return store.transition(item, state, attempt->operation, std::move(draft),
+                            std::move(attempt->usage));
+}
+
+class WorkReader final : public kairo::IBlockingIoWorker {
+  public:
+    WorkReader(const ServiceConfig &config, SqliteIntake &store, std::shared_ptr<WorkSignal> signal)
+        : config_(config), store_(store), signal_(std::move(signal)) {}
+    void wakeup() noexcept override { signal_->notify(); }
+    void run(kairo::StopToken stop) override {
+        auto &signal = *signal_;
+        std::optional<Error> error;
+        try {
+            std::unique_lock lock(signal.mutex);
+            signal.worker = std::this_thread::get_id();
+            std::int64_t cursor = 0;
+            while (!stop.stop_requested() && !error) {
+                signal.cv.wait(lock, [&] { return signal.ready || stop.stop_requested(); });
+                signal.ready = false;
+                lock.unlock();
+                while (!stop.stop_requested()) {
+                    auto next = store_.next(cursor);
+                    if (!next) {
+                        error = next.error();
+                        break;
+                    }
+                    if (!next.value() || stop.stop_requested())
+                        break;
+                    const auto &item = *next.value();
+                    auto advanced = process(config_, store_, item, stop);
+                    if (!advanced) {
+                        error = advanced.error();
+                        break;
+                    }
+                    cursor = item.sequence;
+                }
+                lock.lock();
+            }
+        } catch (...) {
+            error = failure(ErrorCode::Internal, "conversation worker failed");
+        }
+        {
+            std::lock_guard lock(signal.mutex);
+            signal.failure = std::move(error);
+            signal.done = true;
+        }
+        signal.cv.notify_all();
+    }
+
+  private:
+    const ServiceConfig &config_;
+    SqliteIntake &store_;
+    std::shared_ptr<WorkSignal> signal_;
+};
+} // namespace
+
+bool permitted(const ServiceConfig &config, const HostRoute &route, HostAccess access) {
+    try {
+        return std::ranges::find(config.routes, route) != config.routes.end() &&
+               config.channel.authorized(route, access);
+    } catch (...) {
+        return false;
+    }
+}
+Result<WorkInput> unpack(const IntakeWork &item) {
+    const auto parsed = parse_json(item.original);
+    const auto *input = parsed ? parsed.value().find("input") : nullptr;
+    const auto *text = parsed ? parsed.value().find("text") : nullptr;
+    auto field = [input](const char *key) -> const std::string * {
+        const auto *value = input ? input->find(key) : nullptr;
+        return value ? value->as_string() : nullptr;
+    };
+    auto *source = field("source");
+    auto *channel = field("channel");
+    auto *destination = field("destination");
+    if (!source || !channel || !destination || !text || !text->as_string())
+        return failure(ErrorCode::DataLoss, "invalid work binding");
+    return WorkInput{{*source, *channel, *destination}, *text->as_string()};
+}
+void WorkSignal::notify() noexcept {
+    std::lock_guard lock(mutex);
+    ready = true;
+    cv.notify_one();
+}
+kairo::WorkerHandle start_work(const ServiceConfig &config, SqliteIntake &store,
+                               std::shared_ptr<WorkSignal> signal) {
+    kairo::BlockingWorkerSpec spec;
+    spec.name = "mira-work-" + Id128::generate().to_string();
+    spec.config.thread_name = "mira-work";
+    spec.worker = std::make_unique<WorkReader>(config, store, std::move(signal));
+    return config.executor.start_worker(std::move(spec));
+}
+} // namespace mira::host

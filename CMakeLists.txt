@@ -316,6 +316,7 @@ set_target_properties(mira_state_store PROPERTIES EXPORT_NAME state_store)
 
 add_library(mira_memory_host
     src/host/host_service.cpp
+    src/host/host_work.cpp
 )
 add_library(Mira::memory_host ALIAS mira_memory_host)
 target_link_libraries(mira_memory_host PUBLIC Mira::workflow Mira::state_store PRIVATE kairo::kairo)

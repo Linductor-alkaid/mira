@@ -29,7 +29,9 @@ struct Fixture {
                 .data_directory = root,
                 .agent_id = agent,
                 .routes = {route, other, moved},
-                .channel = {[](const HostRoute &, HostAccess) { return true; },
+                .channel = {[](const HostRoute &, HostAccess access) {
+                                return access != HostAccess::Infer;
+                            },
                             [this](const HostRoute &, std::string_view, const OperationContext &) {
                                 ++effects;
                                 return DeliveryState::Delivered;
@@ -89,8 +91,18 @@ int receipts(kairo::Executor &executor) {
     MIRA_CHECK(api.receive({{route, "2"}, "new", {}}, wait()).reason->code ==
                ErrorCode::ResourceExhausted);
     MIRA_CHECK(api.receive(first, wait()).acceptance == original.acceptance);
-    MIRA_CHECK(api.progress(route, *original.acceptance, wait()).error().code ==
-               ErrorCode::UnsupportedCapability);
+    const auto progress = api.progress(route, *original.acceptance, wait());
+    MIRA_CHECK(progress && progress.value().size() == 1 &&
+               progress.value()[0].work != *original.acceptance);
+    MIRA_CHECK(api.progress(other, *original.acceptance, wait()).error().code ==
+               ErrorCode::NotFound);
+    MIRA_CHECK(api.progress(moved, *original.acceptance, wait()).error().code ==
+               ErrorCode::NotFound);
+    MIRA_CHECK(api.progress(route, {}, wait()).error().code == ErrorCode::InvalidArgument);
+    MIRA_CHECK(api.progress(route, *original.acceptance, stop).error().code ==
+               ErrorCode::Cancelled);
+    MIRA_CHECK(api.progress(route, *original.acceptance, {}).error().code ==
+               ErrorCode::DeadlineExceeded);
     const auto takeover = api.control(
         route, {OperationId::generate(), ControlKind::TakeOver, {}, "desktop", 1}, wait());
     MIRA_CHECK(takeover.state == ControlState::Rejected &&
@@ -120,12 +132,12 @@ int receipts(kairo::Executor &executor) {
 int permissions_and_wait(kairo::Executor &executor) {
     Fixture fixture;
     auto config = fixture.config(executor);
-    bool authorized = true;
-    bool fault = false;
-    config.channel.authorized = [&](const HostRoute &, HostAccess) {
+    std::atomic<bool> authorized = true;
+    std::atomic<bool> fault = false;
+    config.channel.authorized = [&](const HostRoute &, HostAccess access) {
         if (fault)
             throw std::runtime_error("secret");
-        return authorized;
+        return authorized.load() && access != HostAccess::Infer;
     };
     auto opened = ManagedConversation::open(std::move(config));
     MIRA_CHECK(opened);
@@ -140,6 +152,10 @@ int permissions_and_wait(kairo::Executor &executor) {
     MIRA_CHECK(found && found.value().state == IntakeState::Accepted);
     MIRA_CHECK(api.receive(first, wait()).acceptance == found.value().acceptance);
     authorized = false;
+    MIRA_CHECK(api.progress(route, *found.value().acceptance, wait()).error().code ==
+               ErrorCode::PermissionDenied);
+    MIRA_CHECK(api.progress(route, Id128::generate(), wait()).error().code ==
+               ErrorCode::PermissionDenied);
     MIRA_CHECK(api.inspect(first.input, wait()).error().code == ErrorCode::PermissionDenied);
     MIRA_CHECK(api.inspect({route, "absent"}, wait()).error().code == ErrorCode::PermissionDenied);
     MIRA_CHECK(!api.receive(first, wait()).acceptance);

@@ -1,5 +1,5 @@
+#include "host_work.hpp"
 #include <mira/managed_conversation.hpp>
-#include <mira/sqlite_intake.hpp>
 
 #include <algorithm>
 #include <mutex>
@@ -16,8 +16,7 @@ Error failure(ErrorCode code, const char *message) {
     return result;
 }
 Error unavailable() {
-    return failure(ErrorCode::UnsupportedCapability,
-                   "intake only: work dispatch and effects are disabled");
+    return failure(ErrorCode::UnsupportedCapability, "restricted service: capability disabled");
 }
 std::optional<Error> interrupted(const HostWait &wait) {
     if (Clock::now() >= wait.deadline)
@@ -53,8 +52,18 @@ JsonValue reference(const InputReference &input) {
 
 class ManagedConversation::Service final : public ManagedConversation {
   public:
-    Service(ServiceConfig config, std::unique_ptr<SqliteIntake> intake)
-        : config_(std::move(config)), intake_(std::move(intake)) {}
+    Service(ServiceConfig config, std::unique_ptr<SqliteIntake> intake,
+            std::shared_ptr<host::WorkSignal> signal)
+        : config_(std::move(config)), intake_(std::move(intake)), signal_(std::move(signal)) {}
+    bool start() {
+        worker_ = host::start_work(config_, *intake_, signal_);
+        return worker_.started();
+    }
+    ~Service() override {
+        // Destruction by the external owner also covers an abandoned close wait.
+        if (worker_.started() && !joined_)
+            worker_.stop();
+    }
 
     IntakeReceipt receive(const InboundMessage &message, const HostWait &wait) override {
         const auto &input = message.input;
@@ -73,9 +82,43 @@ class ManagedConversation::Service final : public ManagedConversation {
             return result.error();
         return IntakeReceipt{input, IntakeState::Accepted, result.value(), {}};
     }
-    Result<std::vector<WorkView>> progress(const HostRoute &, Id128,
-                                           const HostWait &) const override {
-        return unavailable();
+    Result<std::vector<WorkView>> progress(const HostRoute &route, Id128 acceptance,
+                                           const HostWait &wait) const override {
+        {
+            std::lock_guard lock(mutex_);
+            if (closing_)
+                return failure(ErrorCode::InvalidState, "service closed");
+            ++active_;
+        }
+        Call call{*this};
+        if (auto error = interrupted(wait))
+            return *error;
+        if (!valid_route(route) || acceptance.is_nil())
+            return failure(ErrorCode::InvalidArgument, "invalid work lookup");
+        if (!host::permitted(config_, route, HostAccess::Inspect))
+            return failure(ErrorCode::PermissionDenied, "route not authorized");
+        {
+            std::lock_guard lock(signal_->mutex);
+            if (signal_->failure)
+                return *signal_->failure;
+        }
+        auto queued = [&]() -> Result<std::future<Result<IntakeWork>>> {
+            std::lock_guard lock(mutex_);
+            if (closing_)
+                return failure(ErrorCode::InvalidState, "service closed");
+            return intake_->progress(acceptance);
+        }();
+        if (!queued)
+            return queued.error();
+        auto found = await(queued.value(), wait, false);
+        if (!found)
+            return found.error();
+        auto input = host::unpack(found.value());
+        if (!input)
+            return input.error();
+        if (route != input.value().route)
+            return failure(ErrorCode::NotFound, "work not found");
+        return std::vector<WorkView>{{found.value().work, 1, found.value().state, {}}};
     }
     Result<HistoryPage> history(const HostRoute &, std::string_view,
                                 const HostWait &) const override {
@@ -95,7 +138,10 @@ class ManagedConversation::Service final : public ManagedConversation {
     }
     Result<CloseReport> close(const HostWait &wait) override {
         std::unique_lock lock(mutex_);
-        closing_ = true;
+        if (!closing_) {
+            closing_ = true;
+            worker_.request_stop();
+        }
         // A callback may itself request closure. Never wait for its own return.
         if (active_)
             return CloseReport{CloseState::Draining, active_, {}};
@@ -108,16 +154,29 @@ class ManagedConversation::Service final : public ManagedConversation {
             if (stopped)
                 return CloseReport{CloseState::Draining, active_, {}};
             const auto until = std::min(wait.deadline, Clock::now() + 5ms);
+            if (!joined_) {
+                std::unique_lock work_lock(signal_->mutex);
+                if (signal_->worker == std::this_thread::get_id() && !signal_->done)
+                    return CloseReport{CloseState::Draining, 1, {}};
+                if (!signal_->cv.wait_until(work_lock, until, [this] { return signal_->done; }))
+                    continue;
+                work_lock.unlock();
+                worker_.stop();
+                joined_ = true;
+            }
             const auto drained = intake_->close_until(until);
             if (!drained) {
                 if (drained.error().code == ErrorCode::DeadlineExceeded)
                     continue;
                 return drained.error();
             }
-            pending_ = drained.value();
+            report_.pending_work = drained.value();
+            report_.pending_effects = intake_->unresolved();
+            report_.state = report_.pending_effects.empty() ? CloseState::Closed
+                                                            : CloseState::ClosedWithPendingEffects;
             intake_.reset();
         }
-        return CloseReport{CloseState::Closed, pending_, {}};
+        return report_;
     }
 
   private:
@@ -144,15 +203,8 @@ class ManagedConversation::Service final : public ManagedConversation {
         if (!valid_reference(input))
             return failure(ErrorCode::InvalidArgument, "invalid input identity");
         const auto &route = input.route;
-        try {
-            if (std::find(config_.routes.begin(), config_.routes.end(), route) ==
-                    config_.routes.end() ||
-                !config_.channel.authorized(route,
-                                            message ? HostAccess::Receive : HostAccess::Inspect))
-                return failure(ErrorCode::PermissionDenied, "route not authorized");
-        } catch (...) {
-            return failure(ErrorCode::PermissionDenied, "route authorization failed");
-        }
+        if (!host::permitted(config_, route, message ? HostAccess::Receive : HostAccess::Inspect))
+            return failure(ErrorCode::PermissionDenied, "route not authorized");
         std::optional<std::string> original;
         if (message) {
             if (message->text.empty() || message->text.size() > 64 * 1024 ||
@@ -180,12 +232,15 @@ class ManagedConversation::Service final : public ManagedConversation {
         }();
         if (!queued)
             return queued.error();
+        return await(queued.value(), wait, message != nullptr);
+    }
+    template <typename T>
+    static Result<T> await(std::future<Result<T>> &result, const HostWait &wait, bool writing) {
         // Once admitted to the writer, a lost wait is not evidence of rollback.
         // A later inspect queues behind this operation on the very same writer.
-        auto &result = queued.value();
         for (;;) {
             if (auto error = interrupted(wait)) {
-                if (!message)
+                if (!writing)
                     return *error;
                 return failure(ErrorCode::ExecutionUncertain,
                                "intake wait ended; inspect original input");
@@ -204,7 +259,10 @@ class ManagedConversation::Service final : public ManagedConversation {
     std::unique_ptr<SqliteIntake> intake_;
     mutable std::mutex mutex_;
     mutable std::size_t active_ = 0;
-    std::size_t pending_ = 0;
+    std::shared_ptr<host::WorkSignal> signal_;
+    kairo::WorkerHandle worker_;
+    CloseReport report_;
+    bool joined_ = false;
     bool closing_ = false;
 };
 
@@ -217,11 +275,16 @@ Result<std::unique_ptr<ManagedConversation>> ManagedConversation::open(ServiceCo
         !config.environment || !config.create_model || !config.memory_bytes ||
         !config.pending_inputs)
         return failure(ErrorCode::InvalidArgument, "invalid persistent service configuration");
+    auto signal = std::make_shared<host::WorkSignal>();
     auto intake = SqliteIntake::open(config.executor, config.data_directory / "intake.db",
-                                     config.agent_id, config.memory_bytes, config.pending_inputs);
+                                     config.agent_id, config.memory_bytes, config.pending_inputs,
+                                     [signal] { signal->notify(); });
     if (!intake)
         return intake.error();
-    return std::unique_ptr<ManagedConversation>(
-        new Service(std::move(config), std::move(intake.value())));
+    auto service =
+        std::make_unique<Service>(std::move(config), std::move(intake.value()), std::move(signal));
+    if (!service->start())
+        return failure(ErrorCode::Unavailable, "conversation worker rejected");
+    return std::unique_ptr<ManagedConversation>(std::move(service));
 }
 } // namespace mira

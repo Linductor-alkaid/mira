@@ -134,10 +134,12 @@ int check_package(kairo::Executor &executor) {
     const InboundMessage message{{route, "sample"}, "hello", {}};
     const auto receipt = service.value()->receive(message, wait);
     const auto checked = service.value()->inspect(message.input, wait);
+    const auto work = service.value()->progress(route, receipt.acceptance.value_or(Id128{}), wait);
     const auto closed = service.value()->close(wait);
     service.value().reset();
     std::filesystem::remove_all(root);
-    if (called || receipt.state != IntakeState::Accepted || !receipt.acceptance || !checked ||
+    if (!work || work.value().size() != 1 || work.value().front().work == receipt.acceptance ||
+        called || receipt.state != IntakeState::Accepted || !receipt.acceptance || !checked ||
         checked.value().acceptance != receipt.acceptance || !closed ||
         closed.value().state != CloseState::Closed || closed.value().pending_work != 1)
         return 14;

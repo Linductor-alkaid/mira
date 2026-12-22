@@ -707,8 +707,8 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
             continue;
         }
         auto call = gateway_.infer(request.value(), model_context, infer_options);
-        if (!call && result.total_turns == 1 && user_instructions.size() == 1 &&
-            supplied.parts.empty() && history.empty() &&
+        if (!call && config_.allow_segmented_reading && result.total_turns == 1 &&
+            user_instructions.size() == 1 && supplied.parts.empty() && history.empty() &&
             conversation_reading::overflow(call.error())) {
             auto notes = conversation_reading::read(
                 gateway_, spec, request.value(), model_context, user_instructions.front().text,
