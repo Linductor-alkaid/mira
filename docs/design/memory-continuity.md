@@ -19,7 +19,7 @@
 | [整理写入](../../src/context/memory_agent_jobs.cpp#L670)在[保存页游标](../../src/context/memory_agent_jobs.cpp#L698)之前；[恢复](../../src/context/memory_agent_record.cpp#L129)读出已处理位置和快照 | 旧位置不能证明目标未写；页处理完也不能单独证明某一事项齐全 |
 | [模型网关](../../src/model/model_gateway.cpp#L544)按入选记录、响应状态与准入结果形成使用回执；[对话路径](../../src/host/managed_conversation.cpp#L998)先缓存，再于执行后记录 | 该回执无法覆盖检索已返回、但因上下文预算未入模的命中 |
 | [偏好意图](../../src/context/memory_preference.cpp#L77)取 `memory_user_scope`；[社会属性](../../src/context/social_profile.cpp#L191)按对象、字段、来源建立断言 | 两种身份并不天然等价，不能从旧 `User` 反推发言对象 |
-| [组合恢复](../../src/workflow/memory_recovery_host.cpp#L43)分别启动补记、技能提示和世界事实轮询；[外层装配](../../src/host/durable_memory_recovery_host.cpp#L16)还启动承诺发现 | 有不同的核验规则，不等于每种都要由宿主启动独立轮询 |
+| [组合恢复](../plans/m47-task-convergence.md#M47-01)分别启动补记、技能提示和世界事实轮询；[外层装配](../plans/m47-task-convergence.md#M47-01)还启动承诺发现 | 有不同的核验规则，不等于每种都要由宿主启动独立轮询 |
 | [擦除记录](../../src/storage/sqlite_memory_record_erasure.hpp#L85)区分待处理和完成；[容量统计](../../src/storage/memory_capacity_vfs.cpp#L254)覆盖主库及三个伴随文件 | 单库回执不能证明同源原文已清完；该库的字节数也不必然等于全部长期记忆的占用 |
 
 以下是目标设计，未改变生产接线。保留原操作查证、分项写入凭据和清理进度；不以现有类或数据库划分职责。

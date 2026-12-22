@@ -15,7 +15,7 @@ FEATURES = ('PNG', 'OPENSSL', 'MBEDTLS')
 OPERATIONS = ('start', 'resolve_turn', 'admit_turn', 'execute_turn', 'open_follow_ups',
               'confirm_follow_up', 'project_tools')
 TYPES = ('AgentLoop', 'ConversationLoop', 'MiraRuntime', 'RecoveryPlanner',
-         'DurableMemoryRecoveryHost', 'WorkflowRecoveryOrchestrator', 'WorkflowRuntime',
+ 'WorkflowRecoveryOrchestrator', 'WorkflowRuntime',
          'SqliteCheckpointStore', 'SqliteMemoryStore', 'RuntimeBaseline', 'TurnEngine')
 
 

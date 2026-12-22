@@ -169,95 +169,17 @@ Kairo 每秒安排一次扫描，协调器在当前主体的自主会话下登�
 `continued`。已有持久交付回执时，派发器恢复兑现。若进程在进入交付后、回执写入前退出，目标保持
 待兑现，派发器保留原任务绑定。见 [DEC-269](../decisions/DEC-269-restart-interrupted-commitment-evaluation.md)。
 
-### 装配持久记忆恢复宿主
+### 已移除的外部恢复宿主装配
 
-应用链接 `Mira::memory_host` 后，可通过 `durable_memory_recovery_host.hpp` 一起启动结算 Record、
-技能提示、世界事实和对话承诺。协调器、WorkflowRuntime、目标库和长期记忆库由宿主初始化。
-四条路径使用同一个持久事件库和 Executor。承诺配置提供目标归属、原会话和原任务的当前授权、
-分类器及可选的页观察器。来源发现可限于指定的 Runtime，也可将绑定中的 Runtime 留空。
+M47 起不再提供 `DurableMemoryRecoveryHost`、`MemoryRecoveryHost` 或其安装头。宿主不得自行
+装配结算 Record、技能提示、世界事实或对话承诺的独立周期消费者，也不得通过恢复宿主启用
+到期派发。唯一的 `ManagedConversation::open` 服务由 Mira 内部拥有记忆维护、任务推进、
+生命周期和关闭顺序；`Mira::memory_host` 仍然存在，但它只表示唯一对话服务目标，不表示
+一个可供宿主拼装恢复器的入口。
 
-```cpp
-auto commitment = GoalCommitmentHostRecoveryConfig{
-    .binding = {{}, goal_owner},
-    .authorize = authorize_commitment_source,
-    .classify = make_model_goal_commitment_classifier(executor, model_config),
-};
-auto recovery = DurableMemoryRecoveryHost::start(
-    executor, coordinator, workflow, *events, *memory_store, skills, *goals,
-    {record_config, skill_config, world_config, std::move(commitment)});
-if (!recovery)
-    return recovery.error();
-// At shutdown, the external owner checks close before releasing dependencies.
-if (auto closed = recovery.value()->close(); !closed)
-    return closed.error();
-```
-
-`status().memory` 返回原三路的状态，`status().commitment` 返回承诺扫描的状态。每条路径独立推进。
-装配失败会回收已启动的消费者。关闭先尝试排空承诺消费者，再尝试排空其他路径。即使关闭超时，
-宿主也须保留依赖并重试，直至全部排空。见 [DEC-246](../decisions/DEC-246-compose-durable-memory-recovery-host.md)。
-
-### 恢复多项世界事实
-
-宿主可在 `DurableMemoryRecoveryConfig::additional_world` 中配置其他世界事实映射。
-每项映射提供来源事实键、目标属性、来源授权及写入租约。配置为固定会话或自动发现会话，
-可以在同一宿主混用。`status().memory.world` 返回主要映射的状态，
-`status().memory.additional_world` 按配置顺序返回其他状态。启动时检查同一游标的覆盖范围
-是否重叠。各项映射使用现有持久游标，关闭时按启动顺序的反向排空。
-使用 `MemoryRecoveryHost::start` 单独装配时，可通过最后一个参数传入其他映射。
-见 [DEC-249](../decisions/DEC-249-recover-multiple-world-fact-mappings.md)。
-
-### 启用到期任务派发
-
-`start_with_dispatch` 为同一宿主启用协调层派发。宿主持有并传入共享的事件库和目标库，将同一事件库
-配置给协调器。派发范围取自 `config.commitment.binding.owner`。宿主绑定已打开的自主会话，指定
-当前常驻授权的提供器，以及接收任务的启动回调。来源会话与执行会话可分别配置。
-
-```cpp
-auto recovery = DurableMemoryRecoveryHost::start_with_dispatch(
-    executor, coordinator, workflow, events, *memory_store, skills, goals,
-    std::move(recovery_config),
-    {.runtime = runtime,
-     .session = autonomous_session,
-     .authorize = current_dispatch_principal,
-     .options = {.start_task = launch_admitted_task}});
-```
-
-启动回调在派发回执持久化后收到任务及其世代，负责执行并发布完成证据。`status().dispatch` 提供
-派发的扫描、提交、启动、兑现和错误状态。通过 `start` 启动且未装配派发器时该字段为空。派发关闭等待执行中的扫描回调
-协作退出，`close(timeout_per_path)` 的超时预算分别适用于每个恢复消费者。宿主的 `close` 依次关闭派发及恢复，
-外部 owner 在全部排空后释放依赖。见 [DEC-247](../decisions/DEC-247-dispatch-due-commitments-from-memory-host.md)。
-
-重复计划启用 `dispatch_recurring` 后，可在 `CoordinatedGoalDispatchOptions` 中指定
-`start_occurrence(title, receipt, context)`。组合宿主仍需配置 `start_task` 来启动一次性任务。
-首次派发和空任务流重新交付均传入启动时的持久回执。宿主可将 `receipt.key` 用于完成证据查询，
-其中的计划版本和触发时间也可用于区分同名计划或同一计划的多次触发。省略该回调时沿用
-`start_task`。带源核验检查点的续跑使用 `start_occurrence_continuation`。见
-[DEC-256](../decisions/DEC-256-deliver-recurring-occurrence-receipts-to-host.md)。
-
-`start_with_dispatch` 也接受 `.options = {.recover_recurring_only = true}`，可在重启后对账已有
-重复触发。仅对账时可以省略 `start_task`，并绑定处于人工接管的已打开会话。执行重新交付或
-续跑时仍需相应启动回调和自主会话。见[仅恢复已有重复触发](#仅恢复已有重复触发)。
-
-### 装配三条周期恢复路径
-
-宿主可通过 `memory_recovery_host.hpp` 启动结算 Record、技能提示和世界事实的周期恢复。
-应用还需链接 `Mira::workflow`。宿主先完成协调器和 WorkflowRuntime 的配置，再传入三类
-配置，分别提供当前授权、适用的存储和相应回调。
-
-```cpp
-auto recovery = MemoryRecoveryHost::start(executor, coordinator, workflow, *events, *memory_store,
-                                         skills, record_config, skill_config, world_config);
-if (!recovery)
-    return recovery.error();
-auto status = recovery.value()->status();
-// The external owner drains the three pollers before closing their dependencies.
-auto closed = recovery.value()->close();
-```
-
-三个消费者各自推进持久进度，`status()` 分别返回各自的扫描和错误。启动中途失败时，已启动
-消费者随本次装配回收。`close()` 尝试排空全部消费者，每条路径使用各自的等待时限。关闭失败
-后保留依赖，外部宿主再次关闭后再结束 Runtime 与存储。见
-[DEC-228](../decisions/DEC-228-host-memory-recovery-composition.md)。
+到期目标、重复计划和派发数据面仍保留在 `SqliteGoalStore` 与相关协调接口中；后续由 Mira
+内部统一任务推进接管。旧装配的删除边界与证据见
+[M47：任务推进收敛](../plans/m47-task-convergence.md)。
 
 ### 有界 SQLite 文件
 
@@ -976,71 +898,15 @@ auto recorded = record_conversation_commitments(*goals, *events, binding, source
 已登记项的原顺序与原定义，可在其后追加新项。任一项授权、容量或身份冲突时整批失败，
 已存记录保持当前状态。见 [DEC-165](../decisions/DEC-165-batched-conversation-commitments.md)。
 
-### 周期消费会话承诺
+### 已移除的终答事后分类
 
-宿主可为已授权的会话启动 `GoalCommitmentPoller`。来源授权回调先收到只有会话的扫描上下文，
-然后收到结算所属的原任务和世代。分类器只接收授权通过的完整终答，可返回最多八条一次性承诺、
-一个重复计划，或空分类。未成功、缺失终答引用或正文截断的结算会被跳过。
+M47 起不再提供 `GoalCommitmentPoller`、`advance_conversation_commitments` 或
+`make_model_goal_commitment_classifier`。Mira 不会从已结算终答文本事后猜测承诺，也不会为
+此另起模型分类请求、游标或周期轮询器。
 
-```cpp
-auto consumer = GoalCommitmentPoller::start(executor, *goals, *events, session_id, binding,
-                                           check_current_source_access, classify_commitments,
-                                           observe_commitment_page);
-// Check startup and close the poller before closing its stores or the Executor.
-```
-
-宿主也可在 Executor 作业中调用 `advance_conversation_commitments` 手动推进一页。传入会话、
-操作 ID 和截止时间，任务 ID 留空，世代为零。每个来源绑定由一个消费者推进。重开后使用原
-Runtime、会话和归属。目标库 schema 1.8 将一次性承诺、重复计划与终答回执在同一事务提交，
-空分类也保留回执。整页处理成功后才提交游标。重试仍复核原来源授权，已有回执的终答跳过分类，
-只返回仍处于初始版本且当前允许创建的目标和计划。已擦除、纠正或结算的记录可随页推进。
-升级前没有回执的记录继续沿用既有创建冲突规则。`max_commitment_receipts` 限制目标库的
-回执总量，触顶时未处理的终答返回 `ResourceExhausted` 并保留原游标。见
-[DEC-241](../decisions/DEC-241-consume-conversation-commitments-from-settlements.md) 和
-[DEC-244](../decisions/DEC-244-commit-conversation-goals-with-receipts.md)。
-
-宿主也可以从 `ConversationSettled` 的事件索引发现来源会话，示例中的空 Runtime 允许扫描
-原日志中的多个 Runtime。回调收到目录条目的原 Runtime 和会话，逐条核对目标归属和当前访问权。
-每轮访问数由 `source_limit` 控制，每会话最多推进一页，再轮询其余来源。重启后读取原有游标。
-见 [DEC-242](../decisions/DEC-242-discover-conversation-commitment-sources.md)。
-
-```cpp
-auto consumer = GoalCommitmentPoller::start_discovering(
-    executor, *goals, *events, GoalCommitmentBinding{{}, owner},
-    check_current_source_access, classify_commitments, observe_commitment_page);
-```
-
-### 模型分类对话承诺
-
-`goal_commitment_model.hpp` 提供 `make_model_goal_commitment_classifier`。配置支持严格 JSON 的
-模型 profile 和按次创建 Provider 的工厂，即可把分类器传给会话消费者。来源授权还须覆盖向该
-Provider 提交终答的权限。模型请求只携带完整终答和原记录时间，工具及远端留存选项均关闭。
-
-```cpp
-auto classify = make_model_goal_commitment_classifier(
-    executor, GoalCommitmentModelConfig{commitment_profile, create_commitment_provider, 2048});
-auto consumer = GoalCommitmentPoller::start_discovering(
-    executor, *goals, *events, GoalCommitmentBinding{{}, owner},
-    authorize_commitment_model_input, std::move(classify), observe_commitment_page);
-```
-
-模型用逐字摘录提出一次性承诺和固定间隔计划。时间可用 UTC 或自原终答起算的秒数。宿主给
-`GoalCommitmentModelConfig::calendar_zone` 设置可信的 `GoalCalendarRule` 快照后，分类器也可提议每日或
-每周的本地时分。模型只收到时区名称，宿主规则的版本、偏移和转换随计划持久化。分类器用提议的
-时分和星期填充规则，从终答记录时间起计算首次触发。使用原固定间隔契约时，省略 `calendar_zone`。
-
-```cpp
-GoalCommitmentModelConfig config{commitment_profile, create_commitment_provider, 2048};
-config.calendar_zone = authorized_time_zone_rules;
-auto classify = make_model_goal_commitment_classifier(executor, std::move(config));
-```
-
-单条终答最多入库一个重复计划。空分类正常推进游标。结构、摘录或时间校验失败时返回
-`InvalidModelOutput`。日历快照无法覆盖首次触发时返回 `Unavailable`，宿主可以用覆盖该终答的
-新快照重新装配分类器。两种失败均保留待处理页。已有终答回执时直接复用写入结果，尚无回执时
-可重新分类。见
-[DEC-243](../decisions/DEC-243-interpret-conversation-commitments-with-model.md) 和
-[DEC-245](../decisions/DEC-245-interpret-local-calendar-commitments.md)。
+承诺只能在唯一 `open + receive` 处理过程中由 Mira 形成明确的
+`FollowUpDecision`，并在确认交付后通过 `settle_follow_up_decision` 记录；已确认的目标和
+重复计划记录、到期读取及派发数据面仍保留。
 
 ### 纠正与提醒回执
 

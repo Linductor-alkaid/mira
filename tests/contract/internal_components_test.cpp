@@ -1,6 +1,6 @@
 #include <mira/adapters/simulator/simulator_environment.hpp>
 #include <mira/content_markers.hpp>
-#include <mira/durable_memory_recovery_host.hpp>
+#include <mira/interaction_coordinator.hpp>
 #include <mira/sqlite_memory_store.hpp>
 #include <mira/state_store.hpp>
 #include <mira/task_checkpoint.hpp>
@@ -105,22 +105,9 @@ int main() {
             return 8;
         }
 
-        mira::SqliteGoalStoreOptions goal_options;
-        goal_options.path = root / "consumer-goals.db";
-        auto goal_store = mira::SqliteGoalStore::open(store_exec, goal_options);
-        if (!goal_store)
-            return 88;
         {
             mira::MiraRuntime host_runtime;
             mira::InteractionCoordinator coordinator({}, host_runtime, store_exec);
-            mira::WorkflowRuntime workflow(store_exec, host_runtime, {}, {});
-            mira::SkillPublicationRegistry skills;
-            const auto recovery = mira::DurableMemoryRecoveryHost::start(
-                store_exec, coordinator, workflow, clock_store, *memory_store.value(), skills,
-                *goal_store.value(), {});
-            if (recovery || recovery.error().code != mira::ErrorCode::InvalidArgument)
-                return 89;
-
             mira::ModelGateway gateway{store_exec, mira::ModelRouter{}, nullptr, mira::PriceTable{},
                                        mira::ModelGatewayConfig{}};
             const auto conversation = mira::TurnEngine::start(
@@ -138,10 +125,6 @@ int main() {
             if (!conversation || !conversation.value()->close())
                 return 91;
         }
-        if (!goal_store.value()->close())
-            return 90;
-        goal_store.value().reset();
-
         (void)memory_store.value()->close();
         (void)checkpoint_store.value()->close();
         std::filesystem::remove_all(root, fs_error);

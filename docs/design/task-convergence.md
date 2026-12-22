@@ -28,7 +28,7 @@
 | 路径 | 代码事实与边界 |
 | --- | --- |
 | ① 明确选择，完整入口可达 | [选择 12–54](../../src/host/dialog_commitment.hpp#L12)传选择、引文、延迟和固定间隔秒数；[结算 346–397](../../src/storage/goal_commitment_recording.cpp#L346)核对引文，接受要求正延迟，创建一次目标或固定间隔计划。[重投 197–214](../../src/host/managed_conversation.cpp#L197)在已送达待核时查询结果，未查到仍待核，这个分支不依据原决定补登记。 |
-| ② 事后分类，需另装配 | [旧恢复宿主 12–28](../../src/host/durable_memory_recovery_host.cpp#L12)启动 `GoalCommitmentPoller`。它[分页读 `ConversationSettled` 490–529](../../src/storage/goal_commitment_recording.cpp#L490)，[找到终答后 273–329](../../src/storage/goal_commitment_recording.cpp#L273)先查已有记录，没有才调用注入的分类器，并可提交新目标、计划。可选[模型分类器 303–344](../../src/storage/goal_commitment_model.cpp#L303)另发请求，支持[当地分钟、星期与规则校验 158–174](../../src/storage/goal_commitment_model.cpp#L158)。未见完整入口或 Mirage 启动这条发现路径；不是两个分类器在每轮同时执行。 |
+| ② 事后分类，已移除 | M47 删除没有 Mira 生产调用方的 `GoalCommitmentPoller`、模型分类器和恢复宿主。承诺不再从历史终答文本推断，只能在唯一 `open + receive` 过程中形成明确 `FollowUpDecision`，再由 `settle_follow_up_decision` 记录。 |
 | ③ 到期派发，`open` 即启动 | [启动 446](../../src/host/managed_conversation_open.cpp#L446)后[按绑定配置 205–260](../../src/host/managed_conversation_commitments.cpp#L205) `GoalDispatchPoller`，一次目标筛 `Commitment`，也处理周期计划。[周期启动 115–122](../../src/storage/goal_dispatch_poller.cpp#L115)在未指定专门启动函数时复用 `start_task`。[耐久准入 439–469](../../src/storage/coordinated_goal_dispatch.cpp#L439)提交任务并循环等命令结果。它处理已有工作，不从历史推断新承诺。 |
 | ④ 该入口实际能做什么 | [到期执行 39–101](../../src/host/managed_conversation_follow_up.cpp#L39)把约定标题作为用户消息送入新对话循环，局部工具表仅有 `deliver_follow_up`，先选文本。[103–158](../../src/host/managed_conversation_follow_up.cpp#L103)没有选文的正常答复按取消处理；选文需与终答相同，经 `publish_follow_up` 确认送达并记证才完成。一次、周期均[绑定送达证据 231–242](../../src/host/managed_conversation_commitments.cpp#L231)。没有在这条路径开放导出、核对或一般任务执行。 |
 
@@ -91,5 +91,5 @@ Mirage `apps/cli/main.cpp:801–832` 接受目标和 `--read`、`--exec` 等步�
 | 流程内层验证失败，原操作可能已生效；同时子工作返回 | 原任务仅接手一次，查明前不重做。必要结果经判断才能完成；更换执行方式不刷新预算 |
 | Mirage 旧提交请求；新任务派发被拒或执行抛错 | 旧请求不能启动脚本；新版受理事实仍在，阻塞或失败可查，未发与效果不明分开处理 |
 
-旧测试阅读起点：[承诺消费](../../tests/m30/m30_goal_commitment_consumer_test.cpp#L52)、[期次](../../tests/m30/m30_goal_occurrence_store_test.cpp#L26)、
+旧测试阅读起点：承诺消费旧测试（已随 M47 删除）、[期次](../../tests/m30/m30_goal_occurrence_store_test.cpp#L26)、
 [子执行](../../tests/m34/m34_subagent_test.cpp#L159)、[旧确认](../../tests/m40/managed_tools_test.cpp#L584)。这些不是新版端到端验证。

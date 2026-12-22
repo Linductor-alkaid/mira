@@ -235,7 +235,6 @@ add_library(mira_workflow
     src/workflow/workflow_recovery_memory.cpp
     src/workflow/workflow_skill_hint.cpp
     src/workflow/skill_hint_recovery_poller.cpp
-    src/workflow/memory_recovery_host.cpp
     src/workflow/workflow_recovery.cpp
     src/workflow/tool_reference.cpp
     src/workflow/tool_skill.cpp
@@ -279,7 +278,6 @@ add_library(mira_state_store
     src/storage/social_message_inference.cpp
     src/storage/dialog_relationships.cpp
     src/storage/goal_commitment_recording.cpp
-    src/storage/goal_commitment_model.cpp
     src/storage/sqlite_goal_commitment.cpp
     src/storage/sqlite_goal_store.cpp
     src/storage/sqlite_goal_plan_query.cpp
@@ -316,7 +314,6 @@ mira_enable_sanitizers(mira_state_store)
 set_target_properties(mira_state_store PROPERTIES EXPORT_NAME state_store)
 
 add_library(mira_memory_host
-    src/host/durable_memory_recovery_host.cpp
     src/host/host_service.cpp
 )
 add_library(Mira::memory_host ALIAS mira_memory_host)
