@@ -1,6 +1,6 @@
 # 验证事实 v1 与 Checkpoint 2.0 迁移
 
-> 状态：Active
+> 状态：历史检查点兼容约定已由 [DEC-303](../decisions/DEC-303-task-convergence.md) 替代；当前只读写私有 3.0，以下 2.0 迁移说明不再适用。
 > 版本：1.0
 > 更新日期：2026-11-06
 > 负责人：Mira Maintainers

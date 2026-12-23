@@ -238,7 +238,12 @@ class ReceiptOverride final : public IEnvironment {
 };
 
 int input_gate_unknown_and_late_results() {
-    for (int scenario = 0; scenario < 4; ++scenario) {
+    struct InvalidVerifier final : ILoopVerifier {
+        Verdict verify(const Observation &, const DecisionCandidate &) override {
+            return Verdict::Invalid;
+        }
+    } invalid;
+    for (int scenario = 0; scenario < 5; ++scenario) {
         LoopFixture fixture;
         fixture.activate();
         fixture.spec().profile_id = fixture.profile_->id;
@@ -252,8 +257,9 @@ int input_gate_unknown_and_late_results() {
         environment->status = scenario == 2 ? ExecutionStatus::Rejected : ExecutionStatus::Unknown;
         environment->uncertain = scenario == 2;
         bool cancelled = false;
-        if (scenario == 3) {
+        if (scenario >= 3)
             environment->status = ExecutionStatus::Completed;
+        if (scenario == 3) {
             environment->after_execute = [&] { cancelled = true; };
         }
         AgentLoop loop(environment, *fixture.gateway_, AgentLoopConfig{4, 1});
@@ -264,19 +270,21 @@ int input_gate_unknown_and_late_results() {
             wire_scripted_action_dispatch(loop, fixture.spec().session_id, events, runtime);
         }
         NeverSatisfied verifier;
-        auto result = loop.run(fixture.spec(), loop_context([&] { return cancelled; }), verifier);
+        ILoopVerifier &check = scenario == 4 ? static_cast<ILoopVerifier &>(invalid) : verifier;
+        auto result = loop.run(fixture.spec(), loop_context([&] { return cancelled; }), check);
         MIRA_CHECK(result);
         MIRA_CHECK(result.value().outcome ==
                    (scenario == 3 ? LoopOutcome::Cancelled : LoopOutcome::Failed));
         MIRA_CHECK(fixture.environment_->executed_inputs().size() == (scenario == 0 ? 0U : 1U));
         MIRA_CHECK(fixture.transport_->recorded().size() == 1);
-        if (scenario == 1 || scenario == 2) {
+        if (scenario == 1 || scenario == 2 || scenario == 4) {
             MemoryCheckpointStore checkpoints;
             RecoveryPlanner planner(*events, checkpoints);
             auto recovery =
                 planner.plan(fixture.spec().task_id, fixture.spec().session_id, Timestamp::now());
-            MIRA_CHECK(recovery && recovery.value().checkpoint->verification_pending);
-            MIRA_CHECK(recovery.value().pending_side_effects.size() == 1);
+            MIRA_CHECK(recovery && recovery.value().checkpoint->pending_actions.size() == 1);
+            MIRA_CHECK(recovery.value().checkpoint->pending_actions.front().status ==
+                       (scenario == 4 ? ExecutionStatus::Completed : ExecutionStatus::Unknown));
             MIRA_CHECK(recovery.value().action == RecoveryAction::AlreadyTerminal);
         }
     }
@@ -297,7 +305,10 @@ int successful_two_step_loop() {
         R"({"id":"r2","status":"completed","model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"action\":\"done\",\"reason\":\"goal achieved\"}"}]}],"usage":{"input_tokens":8,"output_tokens":2}})");
 
     AgentLoop loop(fixture.environment_, *fixture.gateway_, AgentLoopConfig{8, 1});
-    wire_scripted_action_dispatch(loop, fixture.spec().session_id);
+    auto events = std::make_shared<MemoryEventStore>();
+    const auto runtime = RuntimeId::generate();
+    loop.set_event_store(events, runtime, fixture.spec().session_id);
+    wire_scripted_action_dispatch(loop, fixture.spec().session_id, events, runtime);
     InputCountVerifier verifier(*fixture.environment_, 1);
     auto result = loop.run(fixture.spec(), loop_context(), verifier);
     if (!result.has_value() || result.value().outcome != LoopOutcome::Completed) {
@@ -310,6 +321,11 @@ int successful_two_step_loop() {
     MIRA_CHECK(result.has_value());
     MIRA_CHECK(result.value().outcome == LoopOutcome::Completed);
     MIRA_CHECK(result.value().steps.size() >= 2);
+    MemoryCheckpointStore checkpoints;
+    auto recovery = RecoveryPlanner(*events, checkpoints)
+                        .plan(fixture.spec().task_id, fixture.spec().session_id, Timestamp::now());
+    MIRA_CHECK(recovery && recovery.value().checkpoint->recent_actions.size() == 1);
+    MIRA_CHECK(recovery.value().checkpoint->pending_actions.empty());
     MIRA_CHECK(fixture.environment_->executed_inputs().size() == 1);
     MIRA_CHECK(fixture.environment_->executed_inputs()[0].events[0].kind == "tap");
     MIRA_CHECK(fixture.transport_->recorded().size() == 2);

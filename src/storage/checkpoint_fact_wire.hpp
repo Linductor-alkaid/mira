@@ -59,11 +59,10 @@ namespace mira::checkpoint_wire {
     return fact;
 }
 
-[[nodiscard]] inline bool fact_validity_valid(const VerifiedFact &fact, SchemaVersion schema) {
+[[nodiscard]] inline bool fact_validity_valid(const VerifiedFact &fact) {
     return fact.valid_from.has_value() == fact.valid_until.has_value() &&
-           (!fact.valid_from ||
-            (schema.major >= 2 && fact.valid_from->time_since_epoch().count() > 0 &&
-             *fact.valid_until > *fact.valid_from));
+           (!fact.valid_from || (fact.valid_from->time_since_epoch().count() > 0 &&
+                                 *fact.valid_until > *fact.valid_from));
 }
 
 } // namespace mira::checkpoint_wire

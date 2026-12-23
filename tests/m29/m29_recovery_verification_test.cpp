@@ -27,10 +27,13 @@ int main() {
                 principal, task, host.core.environment_, recovery_context());
             MIRA_CHECK(observed && observed.value().observation &&
                        !observed.value().ready_for_new_task);
-            MIRA_CHECK(observed.value().recovery.checkpoint->verification_pending);
+            const auto &pending = observed.value().recovery.checkpoint->pending_actions;
+            MIRA_CHECK(pending.size() == 1 &&
+                       pending.front().status ==
+                           (completed ? ExecutionStatus::Completed : ExecutionStatus::Unknown));
             const auto still_pinned = RecoveryPlanner(*host.events, *host.checkpoints)
                                           .plan(task, session, Timestamp::now());
-            MIRA_CHECK(still_pinned && still_pinned.value().checkpoint->verification_pending);
+            MIRA_CHECK(still_pinned && still_pinned.value().checkpoint->pending_actions == pending);
             MIRA_CHECK(host.core.environment_->executed_event_count() == 0);
             const auto denied = host.coordinator().submit_input(
                 host.input("before-verify", "continue", principal, task));
@@ -40,12 +43,11 @@ int main() {
                 principal, task, host.core.environment_, recovery_context(),
                 [&](const WorkRecoveryReport &report, const Observation &,
                     const OperationContext &) -> Result<bool> {
-                    verified = report.recovery.checkpoint->verification_pending;
+                    verified = report.recovery.checkpoint->pending_actions == pending;
                     return true;
                 });
             MIRA_CHECK(recovered && recovered.value().ready_for_new_task && verified);
-            MIRA_CHECK(recovered.value().recovery.pending_side_effects.empty());
-            MIRA_CHECK(!recovered.value().recovery.checkpoint->verification_pending);
+            MIRA_CHECK(recovered.value().recovery.checkpoint->pending_actions.empty());
             const auto resumed = host.coordinator().submit_input(
                 host.input("after-verify", "finish using the verified state", principal, task));
             MIRA_CHECK(resumed && resumed.value().stage == InputStage::Routed &&

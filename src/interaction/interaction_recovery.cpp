@@ -146,9 +146,8 @@ Result<WorkRecoveryReport> InteractionCoordinator::recover_work(
         current.value().durable_sequence != watermark.value())
         return recovery_error(ErrorCode::InvalidState, "recovery observation commit was overtaken",
                               InteractionDomainCode::RecoveryStale);
-    const bool needs_verification = report.input_delivery_uncertain ||
-                                    report.recovery.checkpoint->verification_pending ||
-                                    !report.recovery.pending_side_effects.empty();
+    const bool needs_verification =
+        report.input_delivery_uncertain || !report.recovery.checkpoint->pending_actions.empty();
     if (needs_verification) {
         if (!verifier)
             return report; // Observation alone does not resolve any uncertainty.
@@ -172,7 +171,7 @@ Result<WorkRecoveryReport> InteractionCoordinator::recover_work(
                                   "task events changed during recovery verification",
                                   InteractionDomainCode::RecoveryStale);
         JsonValue::Array resolved;
-        for (const auto &effect : report.recovery.pending_side_effects)
+        for (const auto &effect : report.recovery.checkpoint->pending_actions)
             resolved.emplace_back(effect.action_id.to_string());
         watermark = impl_->append_task_event(
             task, work.session_id, "RecoveryVerificationResult",
@@ -201,8 +200,7 @@ Result<WorkRecoveryReport> InteractionCoordinator::recover_work(
          current.value().checkpoint->recovery_verification_sequence != watermark.value()))
         return recovery_error(ErrorCode::InvalidState, "recovery verification commit was overtaken",
                               InteractionDomainCode::RecoveryStale);
-    if (!current.value().checkpoint || current.value().checkpoint->verification_pending ||
-        !current.value().pending_side_effects.empty())
+    if (!current.value().checkpoint || !current.value().checkpoint->pending_actions.empty())
         return report;
     if (auto saved = impl_->checkpoints->put(*current.value().checkpoint); !saved)
         return saved.error();

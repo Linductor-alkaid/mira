@@ -47,8 +47,8 @@ std::filesystem::path temp_dir() {
     fact.key = "volume";
     fact.value = "10";
     checkpoint.verified_facts.push_back(fact);
-    checkpoint.uncertain_side_effects.push_back(
-        UncertainSideEffect{ActionId::generate(), "tap", "receipt missing", {EventId::generate()}});
+    checkpoint.pending_actions.push_back(
+        PendingAction{ActionId::generate(), "tap", "receipt missing", {EventId::generate()}});
     return checkpoint;
 }
 
@@ -77,7 +77,7 @@ int open_put_latest_roundtrip() {
         MIRA_CHECK(latest.value()->goal_statement == "persist the goal");
         MIRA_CHECK(latest.value()->constraints.size() == 1);
         MIRA_CHECK(latest.value()->constraints.front().safety);
-        MIRA_CHECK(latest.value()->uncertain_side_effects.size() == 1);
+        MIRA_CHECK(latest.value()->pending_actions.size() == 1);
 
         auto capped = store.value()->latest_at_or_before(task, 15);
         MIRA_CHECK(capped.has_value() && capped.value().has_value());

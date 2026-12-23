@@ -2,6 +2,7 @@
 
 #include <mira/context_contracts.hpp>
 #include <mira/core_contracts.hpp>
+#include <mira/environment.hpp>
 #include <mira/event_store.hpp>
 #include <mira/json.hpp>
 
@@ -21,7 +22,7 @@ namespace mira {
 // Task checkpoint contracts (M4-01/M4-05)
 // ---------------------------------------------------------------------------
 
-[[nodiscard]] constexpr SchemaVersion checkpoint_schema_current() noexcept { return {2, 0}; }
+[[nodiscard]] constexpr SchemaVersion checkpoint_schema_current() noexcept { return {3, 0}; }
 
 struct CheckpointConstraint final {
     std::string key;
@@ -34,7 +35,7 @@ struct VerifiedFact final {
     std::string key;
     std::string value;
     std::vector<EventId> provenance;
-    // Legacy 1.x facts have no validity interval. New facts carry both bounds;
+    // Time-bound facts carry both bounds;
     // consumers of stored snapshots must check valid_at before using a fact.
     std::optional<WallTimePoint> valid_from = std::nullopt;
     std::optional<WallTimePoint> valid_until = std::nullopt;
@@ -62,12 +63,13 @@ struct UnresolvedIssue final {
 
 // Pinned projection field: recovery must Observe/Verify these actions before
 // any new autonomous action may be dispatched.
-struct UncertainSideEffect final {
+struct PendingAction final {
     ActionId action_id;
     std::string action_kind;
     std::string reason;
     std::vector<EventId> provenance;
-    friend bool operator==(const UncertainSideEffect &, const UncertainSideEffect &) = default;
+    ExecutionStatus status = ExecutionStatus::Unknown;
+    friend bool operator==(const PendingAction &, const PendingAction &) = default;
 };
 
 struct CheckpointActionSummary final {
@@ -100,18 +102,16 @@ struct TaskCheckpoint final {
     std::vector<CompletedStep> completed_steps;
     std::vector<PendingObjective> pending_objectives;
     std::vector<UnresolvedIssue> unresolved_issues;
-    std::vector<UncertainSideEffect> uncertain_side_effects;
+    std::vector<PendingAction> pending_actions;
     std::optional<CheckpointObservationRef> current_observation;
     std::vector<CheckpointActionSummary> recent_actions;
-    // An action completed but no VerificationResult event followed it yet.
-    bool verification_pending = false;
     std::optional<TaskState> terminal_state;
     // Optional model-assisted narrative; never authoritative for state,
     // constraints or side-effect facts and excluded from the projection digest.
     std::optional<std::string> narrative_summary;
     SchemaVersion schema_version = checkpoint_schema_current();
     // Durable witness of an accepted guarded recovery verification. Zero is
-    // legacy/no witness and is omitted from JSON/digests for compatibility.
+    // no witness and is omitted from JSON/digests.
     std::uint64_t recovery_verification_sequence = 0;
 
     [[nodiscard]] Result<void> validate() const;
@@ -159,7 +159,7 @@ inline constexpr std::string_view kRecordSettlementSourceEvent =
 // TaskObjectiveAdded/Completed, TaskIssueRaised/Resolved, TaskStateChanged,
 // kRecordSettlementSourceEvent,
 // TaskEpochAdvanced, EnvironmentEpochChanged, ObservationRecorded,
-// ActionDispatched, VerificationResult, LoopSettled, and versioned guarded
+// VerificationResult (action_id and verdict), LoopSettled, and versioned guarded
 // RecoveryObservationRecorded/RecoveryVerificationResult. ActionJournal pipe
 // payloads: ActionPrepared, ActionDispatchStarted, ActionReceipt,
 // ActionExecutionUncertain. Preparation never marks verification pending.

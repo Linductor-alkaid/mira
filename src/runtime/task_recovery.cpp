@@ -131,11 +131,8 @@ Result<RecoveryOutcome> RecoveryPlanner::plan_impl(TaskId task, SessionId sessio
     }
     std::optional<TaskCheckpoint> base = std::move(stored).value();
     if (base.has_value()) {
-        const auto schema =
-            validate_schema_version(base->schema_version, policy_.max_supported_schema);
-        if (!schema) {
-            return schema.error();
-        }
+        if (auto valid = base->validate(); !valid)
+            return valid.error();
         // A checkpoint from another session is not a valid projection base.
         if (base->session_id != session || base->task_id != task) {
             return recovery_error(ErrorCode::InvalidState,
@@ -154,27 +151,25 @@ Result<RecoveryOutcome> RecoveryPlanner::plan_impl(TaskId task, SessionId sessio
     if (auto active = check_context(context); !active)
         return active.error();
     RecoveryOutcome outcome;
-    outcome.checkpoint = built.checkpoint;
     outcome.durable_sequence = durable_sequence;
     outcome.task_epoch = built.checkpoint.task_epoch;
     outcome.environment_epoch = built.checkpoint.environment_epoch;
     outcome.stats = built.stats;
-    outcome.pending_side_effects = built.checkpoint.uncertain_side_effects;
+    outcome.checkpoint = std::move(built.checkpoint);
+    const auto &checkpoint = *outcome.checkpoint;
 
-    if (built.checkpoint.terminal_state.has_value()) {
+    if (checkpoint.terminal_state.has_value()) {
         // The durable log already settled this task. A late model response or
         // action completion must never revive it.
         outcome.action = RecoveryAction::AlreadyTerminal;
         return outcome;
     }
-    if (!outcome.pending_side_effects.empty()) {
-        // Uncertain side effects are resolved by observing and verifying the
-        // environment, never by re-dispatching the action.
-        outcome.action = RecoveryAction::ResumeObserving;
-        return outcome;
-    }
-    outcome.action = built.checkpoint.verification_pending ? RecoveryAction::ResumeVerifying
-                                                           : RecoveryAction::ResumeObserving;
+    const auto &pending = checkpoint.pending_actions;
+    const bool uncertain = std::ranges::any_of(pending, [](const PendingAction &action) {
+        return action.status == ExecutionStatus::Unknown;
+    });
+    outcome.action = pending.empty() || uncertain ? RecoveryAction::ResumeObserving
+                                                  : RecoveryAction::ResumeVerifying;
     return outcome;
 }
 

@@ -112,17 +112,23 @@ using checkpoint_wire::fact_to_json;
     return issue;
 }
 
-[[nodiscard]] JsonValue side_effect_to_json(const UncertainSideEffect &effect) {
+[[nodiscard]] JsonValue pending_action_to_json(const PendingAction &effect) {
     JsonValue::Object object;
     object.emplace_back("action_id", effect.action_id.to_string());
     object.emplace_back("action_kind", effect.action_kind);
+    object.emplace_back("status", static_cast<std::int64_t>(effect.status));
     object.emplace_back("reason", effect.reason);
     object.emplace_back("provenance", event_ids_to_json(effect.provenance));
     return JsonValue(std::move(object));
 }
 
-[[nodiscard]] UncertainSideEffect side_effect_from(const JsonValue &json) {
-    UncertainSideEffect effect;
+[[nodiscard]] PendingAction pending_action_from(const JsonValue &json) {
+    PendingAction effect;
+    const auto *status = json.find("status");
+    if (!status || !status->is_integer() || *status->as_integer() < 0 ||
+        *status->as_integer() > static_cast<int>(ExecutionStatus::Unknown))
+        return {};
+    effect.status = static_cast<ExecutionStatus>(*status->as_integer());
     if (const auto *id = json.find("action_id"); id != nullptr && id->is_string()) {
         if (auto parsed = ActionId::parse(*id->as_string()); parsed) {
             effect.action_id = *parsed;
@@ -436,20 +442,25 @@ void apply_json_event(TaskCheckpoint &checkpoint, const CheckpointBuilder::Confi
         }
         reference.sequence = event.session_sequence;
         checkpoint.current_observation = reference;
-    } else if (type == "ActionDispatched") {
-        const auto *action = require_string("action");
-        if (action == nullptr) {
+    } else if (type == "VerificationResult") {
+        const auto *id = require_string("action_id");
+        const auto action = id ? ActionId::parse(*id) : std::nullopt;
+        const auto *verdict = require_string("verdict");
+        if (!action || action->is_nil() || !verdict ||
+            (*verdict != "satisfied" && *verdict != "not-satisfied")) {
             ++stats.malformed;
             return;
         }
-        apply_recent_action(checkpoint, config, ActionId{}, *action, "dispatched",
-                            event.session_sequence);
-        checkpoint.verification_pending = true;
-    } else if (type == "VerificationResult") {
-        // Any verification observes the environment after dispatched actions:
-        // pending verification and recorded uncertainty are settled.
-        checkpoint.verification_pending = false;
-        checkpoint.uncertain_side_effects.clear();
+        auto &pending = checkpoint.pending_actions;
+        const auto found = std::ranges::find(pending, *action, &PendingAction::action_id);
+        if (found == pending.end()) {
+            ++stats.stale_skipped;
+            return;
+        }
+        // A negative goal check only settles a known completed input. It cannot
+        // tell whether an unacknowledged action actually reached the device.
+        if (*verdict == "satisfied" || found->status == ExecutionStatus::Completed)
+            pending.erase(found);
     } else if (type == "LoopSettled") {
         const auto *outcome = require_string("outcome");
         if (outcome == nullptr) {
@@ -478,36 +489,51 @@ void apply_event(TaskCheckpoint &checkpoint, const CheckpointBuilder::Config &co
     if (type == "ActionPrepared" || type == "ActionDispatchStarted" || type == "ActionReceipt" ||
         type == "ActionExecutionUncertain") {
         const auto parsed = journal_internal::parse(event.payload.data);
-        if (!parsed || event.task_id != parsed->task_id) {
+        if (!parsed || event.task_id != parsed->task_id ||
+            event.session_id != checkpoint.session_id ||
+            event.payload.classification == EventClass::Diagnostic) {
             ++stats.malformed;
             return;
         }
         checkpoint.task_epoch = std::max(checkpoint.task_epoch, parsed->task_epoch);
         checkpoint.environment_epoch =
             std::max(checkpoint.environment_epoch, parsed->environment_epoch);
-        if (type == "ActionPrepared") {
-            // Preparation records identity/epochs, not an attempted input.
-        } else if (type == "ActionDispatchStarted") {
+        auto &pending = checkpoint.pending_actions;
+        const auto found = std::ranges::find(pending, parsed->action_id, &PendingAction::action_id);
+        if (type == "ActionDispatchStarted") {
             apply_recent_action(checkpoint, config, parsed->action_id, parsed->target.type,
                                 "dispatched", event.session_sequence);
-            checkpoint.verification_pending = true;
+            if (found == pending.end())
+                pending.push_back({parsed->action_id,
+                                   parsed->target.type,
+                                   {},
+                                   {event.event_id},
+                                   ExecutionStatus::Dispatched});
         } else if (type == "ActionReceipt") {
-            apply_recent_action(checkpoint, config, parsed->action_id, parsed->target.type,
-                                "receipt", event.session_sequence);
-        } else {
-            UncertainSideEffect effect;
-            effect.action_id = parsed->action_id;
-            effect.action_kind = parsed->target.type;
-            effect.reason = parsed->suffix.empty() ? "execution uncertain" : parsed->suffix;
-            effect.provenance = {event.event_id};
-            const auto existing = std::find_if(checkpoint.uncertain_side_effects.begin(),
-                                               checkpoint.uncertain_side_effects.end(),
-                                               [&effect](const UncertainSideEffect &candidate) {
-                                                   return candidate.action_id == effect.action_id;
-                                               });
-            if (existing == checkpoint.uncertain_side_effects.end()) {
-                checkpoint.uncertain_side_effects.push_back(std::move(effect));
+            if (found == pending.end() ||
+                (parsed->suffix != "completed" && parsed->suffix != "rejected")) {
+                ++stats.malformed;
+                return;
             }
+            apply_recent_action(checkpoint, config, parsed->action_id, parsed->target.type,
+                                parsed->suffix, event.session_sequence);
+            if (parsed->suffix == "rejected") {
+                pending.erase(found);
+            } else {
+                found->status = ExecutionStatus::Completed;
+                found->reason.clear();
+                found->provenance = {event.event_id};
+            }
+        } else if (type == "ActionExecutionUncertain") {
+            PendingAction action{parsed->action_id,
+                                 parsed->target.type,
+                                 parsed->suffix.empty() ? "execution uncertain" : parsed->suffix,
+                                 {event.event_id},
+                                 ExecutionStatus::Unknown};
+            if (found == pending.end())
+                pending.push_back(std::move(action));
+            else
+                *found = std::move(action);
         }
         ++stats.applied;
         return;
@@ -518,40 +544,40 @@ void apply_event(TaskCheckpoint &checkpoint, const CheckpointBuilder::Config &co
         return;
     }
     const JsonValue *body = &payload.value();
-    // Loop producers wrap their details in a task/epoch envelope, whereas
-    // legacy host events use flat JSON. Accept both without mistaking an
-    // unrelated nested payload for an authoritative task result.
-    if (type == "ActionDispatched" || type == "VerificationResult" || type == "LoopSettled") {
-        if (const auto *detail = body->find("detail"); detail != nullptr) {
-            const auto *task = body->find("task_id");
-            const auto *epoch = body->find("task_epoch");
-            if (!detail->is_object() || task == nullptr || !task->is_string() || !event.task_id ||
-                *task->as_string() != event.task_id->to_string() || epoch == nullptr ||
-                !epoch->is_integer() || *epoch->as_integer() < 0) {
-                ++stats.malformed;
-                return;
-            }
-            const auto value = static_cast<std::uint64_t>(*epoch->as_integer());
-            if (value < checkpoint.task_epoch) {
-                ++stats.stale_skipped;
-                return;
-            }
-            checkpoint.task_epoch = value;
-            body = detail;
+    // Only the loop's task-bound envelope can verify a journaled action.
+    const auto *detail = body->find("detail");
+    if (type == "VerificationResult" || (type == "LoopSettled" && detail)) {
+        const auto *task = body->find("task_id");
+        const auto *epoch = body->find("task_epoch");
+        if (!detail || !detail->is_object() || !task || !task->is_string() ||
+            event.task_id != checkpoint.task_id || event.session_id != checkpoint.session_id ||
+            event.payload.classification == EventClass::Diagnostic ||
+            *task->as_string() != checkpoint.task_id.to_string() || !epoch ||
+            !epoch->is_integer() || *epoch->as_integer() < 0) {
+            ++stats.malformed;
+            return;
         }
+        const auto value = static_cast<std::uint64_t>(*epoch->as_integer());
+        if (value < checkpoint.task_epoch ||
+            (type == "VerificationResult" && value != checkpoint.task_epoch)) {
+            ++stats.stale_skipped;
+            return;
+        }
+        checkpoint.task_epoch = value;
+        body = detail;
     }
     const auto rejected_before = stats.malformed + stats.stale_skipped + stats.ignored;
     apply_json_event(checkpoint, config, type, *body, event, stats);
     // JSON vocabulary events that reach this point and were not counted as
     // malformed or ignored are applied.
-    const bool counted =
-        type == "TaskGoalSet" || type == "TaskConstraintAdded" || type == "TaskConstraintRemoved" ||
-        type == "TaskFactVerified" || type == "TaskStepCompleted" || type == "TaskObjectiveAdded" ||
-        type == "TaskObjectiveCompleted" || type == "TaskIssueRaised" ||
-        type == "TaskIssueResolved" || type == "TaskStateChanged" ||
-        type == kRecordSettlementSourceEvent || type == "TaskEpochAdvanced" ||
-        type == "EnvironmentEpochChanged" || type == "ObservationRecorded" ||
-        type == "ActionDispatched" || type == "VerificationResult" || type == "LoopSettled";
+    const bool counted = type == "TaskGoalSet" || type == "TaskConstraintAdded" ||
+                         type == "TaskConstraintRemoved" || type == "TaskFactVerified" ||
+                         type == "TaskStepCompleted" || type == "TaskObjectiveAdded" ||
+                         type == "TaskObjectiveCompleted" || type == "TaskIssueRaised" ||
+                         type == "TaskIssueResolved" || type == "TaskStateChanged" ||
+                         type == kRecordSettlementSourceEvent || type == "TaskEpochAdvanced" ||
+                         type == "EnvironmentEpochChanged" || type == "ObservationRecorded" ||
+                         type == "VerificationResult" || type == "LoopSettled";
     if (counted && rejected_before == stats.malformed + stats.stale_skipped + stats.ignored) {
         ++stats.applied;
     }
@@ -564,18 +590,22 @@ void apply_event(TaskCheckpoint &checkpoint, const CheckpointBuilder::Config &co
 // ---------------------------------------------------------------------------
 
 Result<void> TaskCheckpoint::validate() const {
-    const auto schema = validate_schema_version(schema_version, checkpoint_schema_current());
-    if (!schema) {
-        return schema.error();
-    }
+    if (schema_version != checkpoint_schema_current())
+        return checkpoint_error(ErrorCode::UnsupportedVersion, "unsupported checkpoint schema");
     if (id.is_nil() || task_id.is_nil() || session_id.is_nil()) {
         return checkpoint_error(ErrorCode::InvalidArgument, "checkpoint ids must be non-nil");
     }
     if (constraints.size() > 1024 || verified_facts.size() > 4096 ||
         completed_steps.size() > 8192 || pending_objectives.size() > 2048 ||
-        unresolved_issues.size() > 2048 || uncertain_side_effects.size() > 4096 ||
+        unresolved_issues.size() > 2048 || pending_actions.size() > 4096 ||
         recent_actions.size() > 128) {
         return checkpoint_error(ErrorCode::InvalidArgument, "checkpoint vector exceeds bounds");
+    }
+    std::unordered_set<ActionId, StrongIdHash<ActionId>> ids;
+    for (const auto &action : pending_actions) {
+        if (action.action_id.is_nil() || !ids.insert(action.action_id).second ||
+            action.status == ExecutionStatus::Rejected || action.status > ExecutionStatus::Unknown)
+            return checkpoint_error(ErrorCode::InvalidArgument, "invalid pending action");
     }
     if (terminal_state.has_value() && !is_terminal(*terminal_state)) {
         return checkpoint_error(ErrorCode::InvalidArgument,
@@ -591,7 +621,7 @@ Result<void> TaskCheckpoint::validate() const {
         return checkpoint_error(ErrorCode::InvalidArgument,
                                 "recovery verification witness exceeds the checkpoint watermark");
     for (const auto &fact : verified_facts) {
-        if (!checkpoint_wire::fact_validity_valid(fact, schema_version)) {
+        if (!checkpoint_wire::fact_validity_valid(fact)) {
             return checkpoint_error(ErrorCode::InvalidArgument,
                                     "checkpoint fact validity is invalid");
         }
@@ -599,81 +629,13 @@ Result<void> TaskCheckpoint::validate() const {
     return Result<void>{};
 }
 
-Hash TaskCheckpoint::projection_digest() const {
-    JsonValue::Object object;
-    object.emplace_back("schema_version",
-                        JsonValue::Object{
-                            {"major", static_cast<std::int64_t>(schema_version.major)},
-                            {"minor", static_cast<std::int64_t>(schema_version.minor)},
-                        });
-    object.emplace_back("task_id", task_id.to_string());
-    object.emplace_back("session_id", session_id.to_string());
-    object.emplace_back("task_epoch", static_cast<std::int64_t>(task_epoch));
-    object.emplace_back("environment_epoch", static_cast<std::int64_t>(environment_epoch));
-    object.emplace_back("through_event_sequence",
-                        static_cast<std::int64_t>(through_event_sequence));
-    if (recovery_verification_sequence != 0)
-        object.emplace_back("recovery_verification_sequence",
-                            static_cast<std::int64_t>(recovery_verification_sequence));
-    object.emplace_back("goal_statement", goal_statement);
-    if (success_criterion.has_value()) {
-        object.emplace_back("success_criterion", *success_criterion);
-    }
-    JsonValue::Array constraint_entries;
-    for (const auto &constraint : this->constraints) {
-        constraint_entries.emplace_back(constraint_to_json(constraint));
-    }
-    object.emplace_back("constraints", JsonValue(std::move(constraint_entries)));
-    JsonValue::Array facts;
-    for (const auto &fact : verified_facts) {
-        facts.emplace_back(fact_to_json(fact));
-    }
-    object.emplace_back("verified_facts", JsonValue(std::move(facts)));
-    JsonValue::Array steps;
-    for (const auto &step : completed_steps) {
-        steps.emplace_back(step_to_json(step));
-    }
-    object.emplace_back("completed_steps", JsonValue(std::move(steps)));
-    JsonValue::Array objectives;
-    for (const auto &objective : pending_objectives) {
-        objectives.emplace_back(objective_to_json(objective));
-    }
-    object.emplace_back("pending_objectives", JsonValue(std::move(objectives)));
-    JsonValue::Array issues;
-    for (const auto &issue : unresolved_issues) {
-        issues.emplace_back(issue_to_json(issue));
-    }
-    object.emplace_back("unresolved_issues", JsonValue(std::move(issues)));
-    JsonValue::Array effects;
-    for (const auto &effect : uncertain_side_effects) {
-        effects.emplace_back(side_effect_to_json(effect));
-    }
-    object.emplace_back("uncertain_side_effects", JsonValue(std::move(effects)));
-    if (current_observation.has_value()) {
-        object.emplace_back("current_observation", observation_ref_to_json(*current_observation));
-    }
-    JsonValue::Array actions;
-    for (const auto &summary : recent_actions) {
-        actions.emplace_back(action_summary_to_json(summary));
-    }
-    object.emplace_back("recent_actions", JsonValue(std::move(actions)));
-    object.emplace_back("verification_pending", verification_pending);
-    if (terminal_state.has_value()) {
-        object.emplace_back(
-            "terminal_state",
-            std::string{task_state_name(is_terminal(*terminal_state) ? *terminal_state
-                                                                     : TaskState::Failed)});
-    }
-    return canonical_json_digest(JsonValue(std::move(object)));
-}
-
-JsonValue checkpoint_to_json(const TaskCheckpoint &checkpoint) {
+namespace {
+JsonValue::Object projection(const TaskCheckpoint &checkpoint) {
     JsonValue::Object object;
     object.emplace_back(
         "schema_version",
         JsonValue::Object{{"major", static_cast<std::int64_t>(checkpoint.schema_version.major)},
                           {"minor", static_cast<std::int64_t>(checkpoint.schema_version.minor)}});
-    object.emplace_back("id", checkpoint.id.to_string());
     object.emplace_back("task_id", checkpoint.task_id.to_string());
     object.emplace_back("session_id", checkpoint.session_id.to_string());
     object.emplace_back("task_epoch", static_cast<std::int64_t>(checkpoint.task_epoch));
@@ -684,14 +646,6 @@ JsonValue checkpoint_to_json(const TaskCheckpoint &checkpoint) {
     if (checkpoint.recovery_verification_sequence != 0)
         object.emplace_back("recovery_verification_sequence",
                             static_cast<std::int64_t>(checkpoint.recovery_verification_sequence));
-    object.emplace_back("created_at", wall_nanos(checkpoint.created_at));
-    // nanoseconds::rep is `long long` on some libc++ targets while JsonValue
-    // pins int64_t; cast explicitly so pair construction stays unambiguous.
-    object.emplace_back(
-        "created_at_monotonic",
-        JsonValue(static_cast<std::int64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                                checkpoint.created_at.monotonic.time_since_epoch())
-                                                .count())));
     object.emplace_back("goal_statement", checkpoint.goal_statement);
     if (checkpoint.success_criterion.has_value()) {
         object.emplace_back("success_criterion", *checkpoint.success_criterion);
@@ -722,10 +676,10 @@ JsonValue checkpoint_to_json(const TaskCheckpoint &checkpoint) {
     }
     object.emplace_back("unresolved_issues", JsonValue(std::move(issues)));
     JsonValue::Array effects;
-    for (const auto &effect : checkpoint.uncertain_side_effects) {
-        effects.emplace_back(side_effect_to_json(effect));
+    for (const auto &effect : checkpoint.pending_actions) {
+        effects.emplace_back(pending_action_to_json(effect));
     }
-    object.emplace_back("uncertain_side_effects", JsonValue(std::move(effects)));
+    object.emplace_back("pending_actions", JsonValue(std::move(effects)));
     if (checkpoint.current_observation.has_value()) {
         object.emplace_back("current_observation",
                             observation_ref_to_json(*checkpoint.current_observation));
@@ -735,7 +689,6 @@ JsonValue checkpoint_to_json(const TaskCheckpoint &checkpoint) {
         actions.emplace_back(action_summary_to_json(summary));
     }
     object.emplace_back("recent_actions", JsonValue(std::move(actions)));
-    object.emplace_back("verification_pending", checkpoint.verification_pending);
     if (checkpoint.terminal_state.has_value()) {
         // Preserve the legacy fallback for unvalidated in-memory checkpoints.
         object.emplace_back("terminal_state",
@@ -743,6 +696,25 @@ JsonValue checkpoint_to_json(const TaskCheckpoint &checkpoint) {
                                                             ? *checkpoint.terminal_state
                                                             : TaskState::Failed)});
     }
+    return object;
+}
+} // namespace
+
+Hash TaskCheckpoint::projection_digest() const {
+    return canonical_json_digest(JsonValue(projection(*this)));
+}
+
+JsonValue checkpoint_to_json(const TaskCheckpoint &checkpoint) {
+    auto object = projection(checkpoint);
+    object.emplace_back("id", checkpoint.id.to_string());
+    object.emplace_back("created_at", wall_nanos(checkpoint.created_at));
+    // nanoseconds::rep is `long long` on some libc++ targets while JsonValue
+    // pins int64_t; cast explicitly so pair construction stays unambiguous.
+    object.emplace_back(
+        "created_at_monotonic",
+        JsonValue(static_cast<std::int64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                checkpoint.created_at.monotonic.time_since_epoch())
+                                                .count())));
     if (checkpoint.narrative_summary.has_value()) {
         object.emplace_back("narrative_summary", *checkpoint.narrative_summary);
     }
@@ -755,20 +727,11 @@ Result<TaskCheckpoint> checkpoint_from_json(const JsonValue &json) {
     }
     TaskCheckpoint checkpoint;
     const auto *schema = json.find("schema_version");
-    if (schema != nullptr && schema->is_object()) {
-        const auto *major = schema->find("major");
-        const auto *minor = schema->find("minor");
-        if (major != nullptr && major->is_integer() && minor != nullptr && minor->is_integer()) {
-            checkpoint.schema_version =
-                SchemaVersion{static_cast<std::uint16_t>(major->as_integer().value()),
-                              static_cast<std::uint16_t>(minor->as_integer().value())};
-        }
-        const auto supported =
-            validate_schema_version(checkpoint.schema_version, checkpoint_schema_current());
-        if (!supported) {
-            return supported.error();
-        }
-    }
+    const auto *major = schema ? schema->find("major") : nullptr;
+    const auto *minor = schema ? schema->find("minor") : nullptr;
+    if (!major || major->as_integer() != checkpoint.schema_version.major || !minor ||
+        minor->as_integer() != checkpoint.schema_version.minor)
+        return checkpoint_error(ErrorCode::UnsupportedVersion, "unsupported checkpoint schema");
     const auto *id = json.find("id");
     if (id == nullptr || !id->is_string()) {
         return checkpoint_error(ErrorCode::InvalidArgument, "checkpoint requires an id");
@@ -835,16 +798,16 @@ Result<TaskCheckpoint> checkpoint_from_json(const JsonValue &json) {
     read_array("completed_steps", step_from, checkpoint.completed_steps);
     read_array("pending_objectives", objective_from, checkpoint.pending_objectives);
     read_array("unresolved_issues", issue_from, checkpoint.unresolved_issues);
-    read_array("uncertain_side_effects", side_effect_from, checkpoint.uncertain_side_effects);
+    read_array("pending_actions", pending_action_from, checkpoint.pending_actions);
     read_array("recent_actions", action_summary_from, checkpoint.recent_actions);
     if (const auto *observation = json.find("current_observation");
         observation != nullptr && observation->is_object()) {
         checkpoint.current_observation = observation_ref_from(*observation);
     }
-    if (const auto *pending = json.find("verification_pending");
-        pending != nullptr && pending->is_boolean()) {
-        checkpoint.verification_pending = pending->as_boolean().value();
-    }
+    const auto *pending = json.find("pending_actions");
+    if (!pending || !pending->is_array() ||
+        pending->as_array()->size() != checkpoint.pending_actions.size())
+        return checkpoint_error(ErrorCode::InvalidArgument, "invalid pending actions");
     if (const auto *terminal = json.find("terminal_state");
         terminal != nullptr && terminal->is_string()) {
         checkpoint.terminal_state = task_state_from_name(*terminal->as_string());
@@ -853,12 +816,8 @@ Result<TaskCheckpoint> checkpoint_from_json(const JsonValue &json) {
         narrative != nullptr && narrative->is_string()) {
         checkpoint.narrative_summary = *narrative->as_string();
     }
-    for (const auto &fact : checkpoint.verified_facts) {
-        if (!checkpoint_wire::fact_validity_valid(fact, checkpoint.schema_version)) {
-            return checkpoint_error(ErrorCode::InvalidArgument,
-                                    "checkpoint fact validity is invalid");
-        }
-    }
+    if (const auto valid = checkpoint.validate(); !valid)
+        return valid.error();
     return checkpoint;
 }
 

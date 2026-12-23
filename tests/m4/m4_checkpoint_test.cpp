@@ -73,6 +73,13 @@ int canonical_state_names_reach_checkpoint_recovery() {
     return 0;
 }
 
+JsonValue verification(TaskId task, ActionId action, std::string verdict) {
+    return JsonValue::Object{{"task_id", task.to_string()},
+                             {"task_epoch", 2},
+                             {"detail", JsonValue::Object{{"action_id", action.to_string()},
+                                                          {"verdict", std::move(verdict)}}}};
+}
+
 int reducer_folds_the_full_vocabulary() {
     const auto runtime = RuntimeId::generate();
     const auto session = SessionId::generate();
@@ -81,11 +88,7 @@ int reducer_folds_the_full_vocabulary() {
     const auto action = ActionId::generate();
     log.add_pipe("ActionDispatchStarted", pipe_payload(task, action, 2, 6));
     log.add_pipe("ActionExecutionUncertain", pipe_payload(task, action, 2, 6, "transport lost"));
-    log.add("ActionDispatched",
-            JsonValue::Object{{"step", 1},
-                              {"action", "tap(0.5,0.5)"},
-                              {"decision_digest", digest_string("d").to_string()}});
-    log.add("VerificationResult", JsonValue::Object{{"step", 1}, {"verdict", "not-satisfied"}});
+    log.add("VerificationResult", verification(task, action, "satisfied"));
     log.add("TaskIssueResolved", JsonValue::Object{{"issue", "button occluded"}});
     log.add("TaskObjectiveCompleted", JsonValue::Object{{"objective", "navigate to settings"}});
     log.add("LoopSettled", JsonValue::Object{{"outcome", "Completed"}, {"steps", 1}});
@@ -109,8 +112,8 @@ int reducer_folds_the_full_vocabulary() {
     MIRA_CHECK(checkpoint.environment_epoch == 6);
     MIRA_CHECK(checkpoint.current_observation.has_value());
     // The uncertain side effect was settled by the later VerificationResult.
-    MIRA_CHECK(checkpoint.uncertain_side_effects.empty());
-    MIRA_CHECK(checkpoint.recent_actions.size() == 2);
+    MIRA_CHECK(checkpoint.pending_actions.empty());
+    MIRA_CHECK(checkpoint.recent_actions.size() == 1);
     MIRA_CHECK(checkpoint.terminal_state == std::optional<TaskState>(TaskState::Completed));
     MIRA_CHECK(checkpoint.through_event_sequence ==
                static_cast<std::uint64_t>(log.envelopes().size()));
@@ -129,16 +132,85 @@ int reducer_keeps_uncertain_side_effects_pinned() {
     const auto action = ActionId::generate();
     log.add_pipe("ActionDispatchStarted", pipe_payload(task, action, 2, 6));
     log.add_pipe("ActionExecutionUncertain", pipe_payload(task, action, 2, 6, "lost receipt"));
-    // No VerificationResult follows: the uncertainty stays pinned.
+    // A later successful action must not resolve an earlier lost receipt.
+    const auto other = ActionId::generate();
+    log.add_pipe("ActionDispatchStarted", pipe_payload(task, other, 2, 6));
+    log.add_pipe("ActionReceipt", pipe_payload(task, other, 2, 6, "completed"));
+    log.add("VerificationResult", verification(task, other, "satisfied"));
     log.add("TaskStateChanged", JsonValue::Object{{"from", "Acting"}, {"to", "Verifying"}});
 
-    CheckpointBuilder builder;
+    CheckpointBuilder builder({.max_recent_actions = 0});
     auto built = builder.build(std::nullopt, log.envelopes(), Timestamp::now());
-    MIRA_CHECK(built.checkpoint.uncertain_side_effects.size() == 1);
-    MIRA_CHECK(built.checkpoint.uncertain_side_effects.front().action_id == action);
-    MIRA_CHECK(built.checkpoint.uncertain_side_effects.front().reason == "lost receipt");
-    MIRA_CHECK(built.checkpoint.verification_pending);
+    MIRA_CHECK(built.checkpoint.pending_actions.size() == 1);
+    MIRA_CHECK(built.checkpoint.pending_actions.front().action_id == action);
+    MIRA_CHECK(built.checkpoint.pending_actions.front().reason == "lost receipt");
+    MIRA_CHECK(built.checkpoint.pending_actions.front().status == ExecutionStatus::Unknown);
+    auto restored = checkpoint_from_json(checkpoint_to_json(built.checkpoint));
+    MIRA_CHECK(restored);
+    log.add("VerificationResult", verification(task, action, "not-satisfied"));
+    log.add("VerificationResult", verification(task, other, "satisfied"));
+    auto no_id = verification(task, action, "satisfied");
+    no_id.set("detail", JsonValue::Object{{"verdict", "satisfied"}});
+    log.add("VerificationResult", no_id);
+    log.add("VerificationResult", verification(task, action, "satisfied"), EventClass::Diagnostic);
+    log.add("VerificationResult",
+            JsonValue::Object{{"action_id", action.to_string()}, {"verdict", "satisfied"}});
+    log.add("VerificationResult", verification(task, action, "invalid"));
+    const auto completed = ActionId::generate();
+    log.add_pipe("ActionDispatchStarted", pipe_payload(task, completed, 2, 6));
+    log.add_pipe("ActionReceipt", pipe_payload(task, completed, 2, 6, "completed"));
+    log.add("VerificationResult", verification(task, completed, "not-satisfied"));
+    auto pinned = builder.build(restored.value(), log.envelopes(), Timestamp::now());
+    MIRA_CHECK(pinned.stats.malformed == 4);
+    MIRA_CHECK(pinned.checkpoint.pending_actions == built.checkpoint.pending_actions);
+    log.add("VerificationResult", verification(task, action, "satisfied"));
+    auto resolved = builder.build(pinned.checkpoint, log.envelopes(), Timestamp::now());
+    MIRA_CHECK(resolved.checkpoint.pending_actions.empty());
+    auto full = builder.build(std::nullopt, log.envelopes(), Timestamp::now());
+    MIRA_CHECK(full.checkpoint.projection_digest() == resolved.checkpoint.projection_digest());
     MIRA_CHECK(!built.checkpoint.terminal_state.has_value());
+    return 0;
+}
+
+int recovery_must_name_every_pending_action() {
+    const auto task = TaskId::generate();
+    TaskEventLog history(RuntimeId::generate(), SessionId::generate(), task);
+    const auto started = ActionId::generate();
+    const auto completed = ActionId::generate();
+    const auto unknown = ActionId::generate();
+    for (auto action : {started, completed, unknown})
+        history.add_pipe("ActionDispatchStarted", pipe_payload(task, action, 2, 6));
+    history.add_pipe("ActionReceipt", pipe_payload(task, completed, 2, 6, "completed"));
+    history.add_pipe("ActionExecutionUncertain", pipe_payload(task, unknown, 2, 6, "lost receipt"));
+    const auto observation = ObservationId::generate().to_string();
+    const auto digest = digest_string("frame").to_string();
+    history.add("RecoveryObservationRecorded",
+                JsonValue::Object{{"schema", "mira.interaction.recovery-observation.v1"},
+                                  {"expected_through_event_sequence",
+                                   history.envelopes().back().session_sequence},
+                                  {"observation_id", observation},
+                                  {"digest", digest}});
+    const auto verify = [&](JsonValue::Array ids) {
+        auto log = history;
+        log.add("RecoveryVerificationResult",
+                JsonValue::Object{{"schema", "mira.interaction.recovery-verification.v1"},
+                                  {"expected_through_event_sequence",
+                                   history.envelopes().back().session_sequence},
+                                  {"observation_id", observation},
+                                  {"observation_digest", digest},
+                                  {"verdict", "satisfied"},
+                                  {"resolved_actions", std::move(ids)}});
+        return CheckpointBuilder{}.build(std::nullopt, log.envelopes(), Timestamp::now());
+    };
+    // Naming only the explicit uncertainty used to clear the entire task.
+    const auto partial = verify({unknown.to_string()});
+    MIRA_CHECK(partial.stats.malformed == 1 && partial.checkpoint.pending_actions.size() == 3);
+    const auto duplicate = verify({unknown.to_string(), started.to_string(), started.to_string()});
+    MIRA_CHECK(duplicate.stats.malformed == 1 && duplicate.checkpoint.pending_actions.size() == 3);
+    const auto full = verify({unknown.to_string(), started.to_string(), completed.to_string()});
+    MIRA_CHECK(full.stats.malformed == 0 && full.checkpoint.pending_actions.empty());
+    MIRA_CHECK(full.checkpoint.recovery_verification_sequence ==
+               full.checkpoint.through_event_sequence);
     return 0;
 }
 
@@ -336,11 +408,14 @@ int loop_envelopes_preserve_identity_and_epoch() {
         const auto session = SessionId::generate();
         const auto task = TaskId::generate();
         auto log = seeded_log(runtime, session, task);
-        log.add_pipe("ActionDispatchStarted", pipe_payload(task, ActionId::generate(), 2, 6));
+        const auto action = ActionId::generate();
+        log.add_pipe("ActionDispatchStarted", pipe_payload(task, action, 2, 6));
         const auto frame_task = scenario == 1 ? TaskId::generate() : task;
         const auto epoch = scenario == 2 ? 1 : (scenario == 3 ? -1 : 2);
-        JsonValue detail = scenario == 4 ? JsonValue("invalid")
-                                         : JsonValue(JsonValue::Object{{"verdict", "satisfied"}});
+        JsonValue detail = scenario == 4
+                               ? JsonValue("invalid")
+                               : JsonValue(JsonValue::Object{{"action_id", action.to_string()},
+                                                             {"verdict", "satisfied"}});
         log.add("VerificationResult", JsonValue::Object{{"task_id", frame_task.to_string()},
                                                         {"task_epoch", epoch},
                                                         {"detail", detail}});
@@ -352,7 +427,7 @@ int loop_envelopes_preserve_identity_and_epoch() {
                                                                  {"outcome", "Completed"}})}});
         CheckpointBuilder builder;
         auto built = builder.build(std::nullopt, log.envelopes(), Timestamp::now());
-        MIRA_CHECK(built.checkpoint.verification_pending == (scenario != 0));
+        MIRA_CHECK(built.checkpoint.pending_actions.empty() == (scenario == 0));
         MIRA_CHECK(built.checkpoint.terminal_state.has_value() == (scenario == 0));
         MIRA_CHECK(built.checkpoint.task_epoch == 2);
         if (scenario == 2) {
@@ -402,6 +477,7 @@ int main() {
     if (reducer_keeps_uncertain_side_effects_pinned() != 0) {
         return 1;
     }
+    MIRA_CHECK(recovery_must_name_every_pending_action() == 0);
     if (reducer_skips_unknown_malformed_and_foreign_events() != 0) {
         return 1;
     }

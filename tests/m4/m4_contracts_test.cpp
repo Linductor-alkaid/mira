@@ -177,11 +177,10 @@ int checkpoint_json_round_trip_and_degrade() {
     checkpoint.constraints.push_back(
         CheckpointConstraint{"no-typing", "never type secrets", true, {EventId::generate()}});
     checkpoint.verified_facts.push_back(VerifiedFact{"app", "com.settings", {}});
-    checkpoint.uncertain_side_effects.push_back(
-        UncertainSideEffect{ActionId::generate(), "tap", "transport lost", {}});
+    checkpoint.pending_actions.push_back(
+        PendingAction{ActionId::generate(), "tap", "transport lost", {}});
     checkpoint.recent_actions.push_back(
         CheckpointActionSummary{ActionId::generate(), "tap", "dispatched", 11});
-    checkpoint.verification_pending = true;
     checkpoint.narrative_summary = "optional narrative";
     MIRA_CHECK(checkpoint.validate().has_value());
 
@@ -192,8 +191,7 @@ int checkpoint_json_round_trip_and_degrade() {
     MIRA_CHECK(parsed.value().goal_statement == checkpoint.goal_statement);
     MIRA_CHECK(parsed.value().constraints.size() == 1);
     MIRA_CHECK(parsed.value().constraints.front().safety);
-    MIRA_CHECK(parsed.value().uncertain_side_effects.size() == 1);
-    MIRA_CHECK(parsed.value().verification_pending);
+    MIRA_CHECK(parsed.value().pending_actions == checkpoint.pending_actions);
     MIRA_CHECK(parsed.value().narrative_summary.has_value());
     MIRA_CHECK(parsed.value().projection_digest() == checkpoint.projection_digest());
 
@@ -209,7 +207,15 @@ int checkpoint_json_round_trip_and_degrade() {
     MIRA_CHECK(narrated.projection_digest() == checkpoint.projection_digest());
 
     TaskCheckpoint bad_schema = checkpoint;
-    bad_schema.schema_version = SchemaVersion{3, 0};
+    bad_schema.schema_version = SchemaVersion{2, 0};
+    MIRA_CHECK(!checkpoint_from_json(checkpoint_to_json(bad_schema)));
+    auto duplicate = checkpoint;
+    duplicate.pending_actions.push_back(checkpoint.pending_actions.front());
+    MIRA_CHECK(!checkpoint_from_json(checkpoint_to_json(duplicate)));
+    auto rejected = checkpoint;
+    rejected.pending_actions.front().status = ExecutionStatus::Rejected;
+    MIRA_CHECK(!checkpoint_from_json(checkpoint_to_json(rejected)));
+    bad_schema.schema_version = SchemaVersion{4, 0};
     MIRA_CHECK(!bad_schema.validate().has_value());
     MIRA_CHECK(!checkpoint_from_json(checkpoint_to_json(bad_schema)).has_value());
 

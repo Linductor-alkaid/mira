@@ -117,7 +117,7 @@ int lifecycle_and_stale_permits() {
                                  static_cast<std::int32_t>(InteractionDomainCode::RecoveryStale));
         const auto pinned =
             RecoveryPlanner(*host.events, *host.checkpoints).plan(task, session, Timestamp::now());
-        MIRA_CHECK(pinned && pinned.value().pending_side_effects.size() == 2);
+        MIRA_CHECK(pinned && pinned.value().checkpoint->pending_actions.size() == 2);
         MIRA_CHECK(environment->inner.executed_event_count() == 0);
     }
     {

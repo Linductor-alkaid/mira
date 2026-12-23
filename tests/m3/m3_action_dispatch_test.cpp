@@ -174,8 +174,16 @@ int normal_dispatch_order_and_redaction() {
     MIRA_CHECK(page);
     for (const auto &event : page.value().events) {
         MIRA_CHECK(event.task_id == fixture.context.task);
+        MIRA_CHECK(event.payload.data.starts_with(result.value().action_id.to_string() + "|"));
         MIRA_CHECK(event.payload.data.find("sensitive") == std::string::npos);
     }
+    Fixture rejected;
+    rejected.environment.receipt.status = ExecutionStatus::Rejected;
+    const auto denied =
+        rejected.dispatcher()->dispatch(rejected.environment, rejected.input, rejected.context, 7);
+    MIRA_CHECK(denied && denied.value().status == ExecutionStatus::Rejected);
+    auto recovery = rejected.recovery();
+    MIRA_CHECK(recovery && recovery.value().checkpoint->pending_actions.empty());
     return 0;
 }
 
@@ -250,7 +258,7 @@ int withdrawal_during_start_revalidates() {
         auto result = dispatcher->dispatch(fixture.environment, fixture.input, fixture.context, 7);
         MIRA_CHECK(!result && fixture.environment.calls == 0 && fixture.environment.held == 0);
         auto recovery = fixture.recovery();
-        MIRA_CHECK(recovery && recovery.value().checkpoint->verification_pending);
+        MIRA_CHECK(recovery && recovery.value().checkpoint->pending_actions.size() == 1);
         MIRA_CHECK(recovery.value().action == RecoveryAction::ResumeVerifying ||
                    recovery.value().action == RecoveryAction::ResumeObserving);
     }
@@ -298,7 +306,7 @@ int execution_and_result_failures_keep_uncertainty() {
         }
         auto recovery = fixture.recovery();
         MIRA_CHECK(recovery && recovery.value().action == RecoveryAction::ResumeObserving);
-        MIRA_CHECK(recovery.value().pending_side_effects.size() == 1);
+        MIRA_CHECK(recovery.value().checkpoint->pending_actions.size() == 1);
         MIRA_CHECK(fixture.environment.calls == 1);
     }
     return 0;

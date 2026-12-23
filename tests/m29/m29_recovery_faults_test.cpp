@@ -215,8 +215,7 @@ int reducer_guards_the_commit_window() {
                        static_cast<std::int32_t>(InteractionDomainCode::RecoveryStale));
         RecoveryPlanner planner(*host.events, *host.checkpoints);
         const auto pinned = planner.plan(task, session, Timestamp::now());
-        MIRA_CHECK(pinned && pinned.value().pending_side_effects.size() == 2);
-        MIRA_CHECK(pinned.value().checkpoint->verification_pending);
+        MIRA_CHECK(pinned && pinned.value().checkpoint->pending_actions.size() == 2);
         MIRA_CHECK(host.checkpoints->put(*pinned.value().checkpoint));
         const auto verified = host.coordinator().recover_work(
             principal, task, host.core.environment_, recovery_context(),

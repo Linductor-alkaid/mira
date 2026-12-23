@@ -127,9 +127,13 @@ int write(const std::filesystem::path &root, const std::string &stage) {
     input.events.push_back({"back", "", 0});
     auto result = dispatcher.dispatch(environment, input, context, 7);
     if (result && stage == "terminal") {
-        for (const auto &payload :
-             {EventPayload{"VerificationResult", "{\"verdict\":\"satisfied\"}"},
-              EventPayload{"LoopSettled", "{\"outcome\":\"Completed\"}"}}) {
+        const auto verified = to_json_string(JsonValue::Object{
+            {"task_id", task.to_string()},
+            {"task_epoch", 2},
+            {"detail", JsonValue::Object{{"verdict", "satisfied"},
+                                         {"action_id", result.value().action_id.to_string()}}}});
+        for (const auto &payload : {EventPayload{"VerificationResult", verified},
+                                    EventPayload{"LoopSettled", "{\"outcome\":\"Completed\"}"}}) {
             if (!store->append({EventId::generate(), runtime, session, task, payload})) {
                 return 1;
             }
@@ -164,7 +168,9 @@ int verify(const std::filesystem::path &root, const std::string &stage) {
             count(root) != (executed ? 1 : 0)) {
             return 3;
         }
-        if (stage == "after_uncertain" && recovered.value().pending_side_effects.size() != 1) {
+        if ((stage == "terminal" && !recovered.value().checkpoint->pending_actions.empty()) ||
+            (stage == "after_uncertain" &&
+             recovered.value().checkpoint->pending_actions.size() != 1)) {
             return 4;
         }
     }

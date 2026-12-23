@@ -372,8 +372,7 @@ append 后；重试必须复用原 ID 与内容，不能换 ID。异常摘要不
 
 `parse_published_task_fact` 只读严格 v1，`PublishedTaskFact::valid_at` 检查期限。
 MemoryConsolidator 对新记录要求精确 scope 和当前有效期，仍使用既有审批/ACL；
-无期限旧记录兼容不意味着得到新保证。Checkpoint 2.0 的期限与旧 reader 隔离、
-C++ 消费者重编译要求见[迁移说明](../compatibility/verified-fact-v1-and-checkpoint-v2.md)。
+无期限旧记录兼容不意味着得到新保证。私有检查点只接受 3.0，见[恢复投影](events-recovery.md)。
 事实校验见[契约测试](../../tests/contract/verified_fact_test.cpp)，固化和检查点重开见
 [进程测试](../../tests/m4/m4_restart_probe.cpp)。测试夹具不是生产授权策略。
 

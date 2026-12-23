@@ -1,15 +1,15 @@
 # Journaled Input Dispatch 设计
 
 > 状态：Active
-> 版本：1.1
-> 更新日期：2026-11-06
+> 版本：1.2
+> 更新日期：2026-12-21
 > 负责人：Mira Maintainers
 > 依据：[DEC-075](../decisions/DEC-075-agent-loop-journaled-input-dispatch.md)
 
 ## 1. 目标与模块
 
-将 AgentLoop 编译后输入接入 DEC-003 副作用日志。公开头
-`mira/action_dispatcher.hpp` 属 Core，依赖公共 environment/action_journal/event_store，
+将 AgentLoop 编译后输入接入 DEC-003 副作用日志。内部头
+`src/internal/mira/action_dispatcher.hpp` 属 Core，依赖 environment/action_journal/event_store，
 实现位于 `src/model/action_dispatcher.cpp`；不依赖 Adapter、Workflow 或 SQLite。
 模型原文不能越过 compile/validate 边界。工具副作用和连续控制的完整覆盖仍属后续范围。
 
@@ -43,10 +43,10 @@ execute 异常/错误同样 uncertain，不重试。receipt 写入失败仍保�
 Unknown/Dispatched/side_effect flag 一律 uncertain；Loop Verify 未证实即结束本轮。
 终态幂等仍由 Runtime/Checkpoint/RecoveryPlanner 保证，不在派发器重开任务。
 
-新派发路径只由 journal 的 start/receipt 表达动作，避免重复计入 recent_actions。旧 ActionDispatched 的 reducer 读回保持兼容。JSON 与 pipe 的旧 reducer 输入仍
-保持有效。普通 Loop 诊断可能丢失时 journal 的 start 仍能令恢复 verification_pending。
-Reducer 对 Loop 的 task_id/task_epoch/detail envelope 校验身份与 epoch 后展开，
-同时接受旧 flat JSON。未知副作用且目标未证实时不发清除 pin 的 VerificationResult。
+按 [DEC-303](../decisions/DEC-303-task-convergence.md)，只由 journal 记录派发，撤旧 ActionDispatched 投影。
+receipt 只写 completed 或 rejected，不保存平台说明。Dispatcher 返回日志动作号与归一后的结果。
+普通 VerificationResult 只读循环 task_id/task_epoch/detail 信封，detail 必须包含 action_id 与 verdict。
+验证缺失或无效时，待核动作仍保留。恢复不从 recent_actions 推断，见[任务收敛](task-convergence.md)。
 保留/删除与 Journal 内存上限由 M31 承接；本设计不放宽未决动作保护。
 
 ## 4. 并发、取消与关闭

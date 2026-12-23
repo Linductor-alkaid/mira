@@ -1,6 +1,6 @@
 # 任务收敛：谁承接工作，什么才算做完
 
-> 状态：Accepted · 版本：1.2 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Accepted · 版本：1.3 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
 > 工作项：[M43-03](../plans/m43-convergence-plan.md) · 决策：[DEC-303](../decisions/DEC-303-task-convergence.md)
 >
@@ -16,6 +16,18 @@
 **M47-02a 只处理登记到接手之间的失败。** [协调派发](../../src/storage/coordinated_goal_dispatch.cpp)复用一次性、周期、续跑的同一交接。仅在配置了启动回调时，登记后才交接执行；扫描在登记中停止也要结算，不能再启动。回调拒接报 `Unavailable`，抛异常报 `ExecutionUncertain`，明确返回的错误保留原原因。未配置启动的纯准入不变。
 
 [Runtime](../../src/runtime/runtime.cpp) 在串行命令写入时检查任务仍在等待启动且没有待确认的完成记录。取消结算为 `Cancelled`，其余拒接为 `Failed`，迟到拒接不改写任务。扫描最多等 1 秒确认命令结果；提交被拒或结算失败要报告，未确认不当作已结算。原派发回执不变，不能由启动失败推出目标完成、对外效果未发生或允许重做。重开后的原操作查证另验。
+
+**M47-02b 只核对已派发的环境输入。** 例如动作 A 丢了回执，随后动作 B 验证成功，重开后仍须看到 A。不能用任务级的“已验证”覆盖两次输入。由[派发器](../../src/model/action_dispatcher.cpp)返回日志原号和已记录的执行状态，[循环](../../src/model/agent_loop.cpp)在重新观察后用原号提交验证；验证无效则停止，不把无效当成目标未达到再执行。
+
+| 日志事实 | [检查点](../../src/storage/checkpoint_store.cpp)中该动作的处理 |
+| --- | --- |
+| 只准备，或明确无效果地拒绝 | 不留下待核项 |
+| 已写派发开始，未取得结果 | 保留 `Dispatched`，不代表平台一定收到 |
+| 已完成输入 | 保留 `Completed` 到有效验证；即使目标未达到也可结束这一步，不等于完成任务 |
+| 效果未知（含平台只确认收到） | 保留 `Unknown`；普通验证未满足不能消除不确定性 |
+| 对应动作验证满足 | 只移除该动作，不确认其他动作、任务履约或交付 |
+
+[即时恢复](../../src/interaction/interaction_recovery.cpp)和[到期恢复](../../src/storage/coordinated_goal_recovery.cpp)都读取 `checkpoint.pending_actions`，不另存副本，也不从最近动作摘要推导。[恢复验证](../../src/storage/checkpoint_recovery_guard.hpp)仍要求同一事件前缀、当前观察和完整动作号集合。终态不重启任务。这里没有加入外部系统的效果查询器，也不表明正式任务角色已接通。
 
 ## 1. 静态事实：审查时的入口与后续变化
 

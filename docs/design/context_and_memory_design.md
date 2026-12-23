@@ -1,8 +1,8 @@
 # Mira Context 与 Memory 架构设计
 
 > 状态：Active  
-> 版本：0.9
-> 更新日期：2026-11-25
+> 版本：0.10
+> 更新日期：2026-12-21
 > 上位设计：[Mira Runtime 设计](mira_runtime_design.md)  
 > 上下文智能扩展：长会话语义压缩方向（Retrieve/Rerank/Consolidate/Compress 与
 > Hot/Warm/Cold 生命周期）由 [Context Intelligence 设计](context_intelligence_design.md)
@@ -354,7 +354,7 @@ struct TaskCheckpoint {
     std::vector<CompletedStep> completed_steps;
     std::vector<PendingObjective> pending_objectives;
     std::vector<UnresolvedIssue> unresolved_issues;
-    std::vector<UncertainSideEffect> uncertain_side_effects;
+    std::vector<PendingAction> pending_actions;
     std::optional<ObservationRef> current_observation;
     std::vector<ActionSummary> recent_actions;
     std::vector<MemoryRef> relevant_memories;
@@ -362,7 +362,7 @@ struct TaskCheckpoint {
 };
 ```
 
-`uncertain_side_effects` 是 pinned 字段。恢复时只要存在未解决的副作用，就必须先 Observe/Verify，
+`pending_actions` 是 pinned 字段。恢复时只要存在未解决的副作用，就必须先 Observe/Verify，
 不能根据摘要重新执行 Action。
 
 ### 7.5 MemoryRecord
@@ -654,8 +654,8 @@ Context 六处简单 ErrorCode 工厂仅共用私有字段构造，错误 domain
 Core 不把哈希、模型 done 或无事实内容的 Satisfied 视为语义证明。新事件采用嵌套
 claim 的 v1 schema，旧 flat 事件保持受信宿主兼容语义，不从旧格式推导新保证。
 
-Checkpoint 2.0 保存事实的可选有效区间，并在增量/基底重建按 now 清理；旧 1.x
-读取保持，无期限旧事实不伪造期限。旧 reader 拒绝 2.0，C++ 消费者须重编译。
+私有 Checkpoint 3.0 保存事实的可选有效区间，并在增量/基底重建按 now 清理；
+不迁移旧版投影。待核动作按原动作号保留，见[任务收敛](task-convergence.md)。
 Memory 对新记录精确匹配 scope、检查期限，再进入原固化管线，User/Preference 审批
 不变。Session 范围的原生观测沿同一写入规则产生 EnvironmentFact，由所属会话的结算 Record 消费。
 见 [DEC-263](../decisions/DEC-263-record-session-verified-task-observations.md)。

@@ -228,10 +228,7 @@ int verify_pending_effects(Host &host, const CoordinatedGoalRecoveryHost &servic
     MIRA_CHECK(partial && partial.value().recovery.checkpoint);
     const auto &projection = *partial.value().recovery.checkpoint;
     MIRA_CHECK(projection.current_observation && projection.recovery_verification_sequence == 0);
-    MIRA_CHECK(projection.verification_pending ==
-               initial.recovery.checkpoint->verification_pending);
-    MIRA_CHECK(partial.value().recovery.pending_side_effects.size() ==
-               initial.recovery.pending_side_effects.size());
+    MIRA_CHECK(projection.pending_actions == initial.recovery.checkpoint->pending_actions);
 
     const auto verified = verify(
         [&](const auto &report, const auto &context) -> Result<bool> {
@@ -243,12 +240,9 @@ int verify_pending_effects(Host &host, const CoordinatedGoalRecoveryHost &servic
             if (context.session != task.session || context.task != task.task ||
                 context.task_epoch != initial.recovery.task_epoch)
                 return Host::error("fixture verifier lost its task identity");
-            if (report.recovery.pending_side_effects.size() !=
-                initial.recovery.pending_side_effects.size())
+            if (report.recovery.checkpoint->pending_actions !=
+                initial.recovery.checkpoint->pending_actions)
                 return Host::error("fixture verifier lost its pending actions");
-            if (!report.recovery.pending_side_effects.empty() &&
-                report.recovery.pending_side_effects.front().action_id != ActionId{fixture_id(4)})
-                return Host::error("fixture verifier lost its pending action identity");
             return true;
         },
         authorize);
@@ -261,7 +255,7 @@ int verify_pending_effects(Host &host, const CoordinatedGoalRecoveryHost &servic
                    verified.value().observation->id);
     MIRA_CHECK(outcome.durable_sequence > partial.value().recovery.durable_sequence &&
                outcome.checkpoint->recovery_verification_sequence == outcome.durable_sequence);
-    MIRA_CHECK(!outcome.checkpoint->verification_pending && outcome.pending_side_effects.empty());
+    MIRA_CHECK(outcome.checkpoint->pending_actions.empty());
     return 0;
 }
 
@@ -358,8 +352,7 @@ int verify_task_history(Host &host, const std::filesystem::path &root,
         MIRA_CHECK(projection.recovery_verification_sequence == report.recovery.durable_sequence);
         MIRA_CHECK(projection.recovery_verification_sequence >
                    projection.current_observation->sequence);
-        MIRA_CHECK(!projection.verification_pending &&
-                   report.recovery.pending_side_effects.empty());
+        MIRA_CHECK(projection.pending_actions.empty());
         if (const int result = continue_and_complete(host, services, original,
                                                      projection.recovery_verification_sequence);
             result != 0)
@@ -373,10 +366,11 @@ int verify_task_history(Host &host, const std::filesystem::path &root,
                    report.recovery.checkpoint->goal_statement == "Deliver the archive");
         MIRA_CHECK(report.recovery.action ==
                    (uncertain ? RecoveryAction::ResumeObserving : RecoveryAction::ResumeVerifying));
-        MIRA_CHECK(report.recovery.pending_side_effects.size() == (uncertain ? 1u : 0u));
-        if (uncertain)
-            MIRA_CHECK(report.recovery.pending_side_effects.front().action_id ==
-                       ActionId{fixture_id(4)});
+        const auto &projection = *report.recovery.checkpoint;
+        MIRA_CHECK(projection.pending_actions.size() == 1);
+        MIRA_CHECK(projection.pending_actions.front().action_id == ActionId{fixture_id(4)});
+        MIRA_CHECK(projection.pending_actions.front().status ==
+                   (uncertain ? ExecutionStatus::Unknown : ExecutionStatus::Dispatched));
         const auto too_early = host.fixture.executor_
                                    .submit_auto([&] {
                                        auto context = make_control_context();
@@ -423,13 +417,13 @@ int verify_automatic_recovery(Host &host, const std::filesystem::path &root,
         const auto &checkpoint = report.recovery.checkpoint;
         if ((redelivery && !successor_has_history) || report.dispatch != original ||
             context.task != original.submission->task || !report.observation ||
-            !report.observation->screen || !checkpoint || !checkpoint->verification_pending ||
+            !report.observation->screen || !checkpoint || checkpoint->pending_actions.empty() ||
             checkpoint->recent_actions.size() != 1 ||
             checkpoint->recent_actions.front().action_id != expected_action ||
             !host.environment->executed_inputs().empty())
             return Host::error("automatic recovery lost the original verification binding");
-        const auto &effects = report.recovery.pending_side_effects;
-        if (!redelivery && (effects.size() != 1 || effects.front().action_id != expected_action))
+        const auto &effects = report.recovery.checkpoint->pending_actions;
+        if (effects.size() != 1 || effects.front().action_id != expected_action)
             return Host::error("automatic recovery lost the original effect");
         ++observations;
         return satisfied.load();
@@ -804,7 +798,7 @@ int poll_occurrence_continuation(Host &host, const std::filesystem::path &root,
     if (automatic) {
         recovery->verification_components = {.screen = true};
         recovery->verify_occurrence = [&](const auto &report, const auto &context) -> Result<bool> {
-            const auto &effects = report.recovery.pending_side_effects;
+            const auto &effects = report.recovery.checkpoint->pending_actions;
             if (report.dispatch != previous || context.operation != previous.key.operation ||
                 context.session != previous.submission->session ||
                 context.task != previous.submission->task || !report.observation ||
@@ -959,8 +953,9 @@ int verify_occurrence_history(Host &host, const std::filesystem::path &root,
     };
     const auto premature = try_continue();
     MIRA_CHECK(!premature && premature.error().code == ErrorCode::InvalidState);
-    MIRA_CHECK(report.recovery.pending_side_effects.size() == 1 &&
-               report.recovery.pending_side_effects.front().action_id == ActionId{fixture_id(4)});
+    MIRA_CHECK(report.recovery.checkpoint->pending_actions.size() == 1 &&
+               report.recovery.checkpoint->pending_actions.front().action_id ==
+                   ActionId{fixture_id(4)});
     const auto second = evaluate(dispatch.key, host.principal);
     MIRA_CHECK(second && second.value().observation &&
                second.value().observation->id != report.observation->id &&

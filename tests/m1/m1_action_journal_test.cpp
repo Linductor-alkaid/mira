@@ -154,9 +154,8 @@ int full_intent_binding_and_input_validation() {
     CheckpointBuilder reducer;
     const auto built = reducer.build(std::nullopt, page.value().events, Timestamp::now());
     MIRA_CHECK(built.stats.malformed == 0);
-    MIRA_CHECK(built.checkpoint.uncertain_side_effects.size() == 1);
-    MIRA_CHECK(built.checkpoint.uncertain_side_effects.front().reason ==
-               "legacy|tail is preserved");
+    MIRA_CHECK(built.checkpoint.pending_actions.size() == 1);
+    MIRA_CHECK(built.checkpoint.pending_actions.front().reason == "legacy|tail is preserved");
     return 0;
 }
 
@@ -177,7 +176,8 @@ int paginated_recovery_is_complete_and_bounded() {
                                      TaskId::generate(),
                                      {"diagnostic", data, EventClass::Diagnostic}}));
     MIRA_CHECK(writer.dispatch_started(action));
-    MIRA_CHECK(writer.receipt(action, ExecutionReceipt{}));
+    MIRA_CHECK(!writer.receipt(action, ExecutionReceipt{}));
+    MIRA_CHECK(writer.receipt(action, ExecutionReceipt{ExecutionStatus::Completed, false, 0, {}}));
     auto last = store.backing.read({action.session_id, std::nullopt, 10});
     MIRA_CHECK(last);
     const auto last_id = last.value().events.back().event_id;
@@ -201,7 +201,7 @@ int paginated_recovery_is_complete_and_bounded() {
     auto exhausted = limited.recover(action);
     MIRA_CHECK(!exhausted && exhausted.error().code == ErrorCode::ResourceExhausted);
     MemoryCheckpointStore checkpoints;
-    RecoveryPlanner planner(store, checkpoints, {checkpoint_schema_current(), 4});
+    RecoveryPlanner planner(store, checkpoints, {.max_events_scanned = 4});
     const auto plan = planner.plan(action.task_id, action.session_id, Timestamp::now());
     MIRA_CHECK(!plan && plan.error().code == ErrorCode::ResourceExhausted);
     ActionJournal invalid(action.runtime_id, store, {0, 5});
@@ -268,7 +268,7 @@ int malformed_and_conflicting_history_is_rejected() {
             auto page = store.read({action.session_id, std::nullopt, 10});
             CheckpointBuilder reducer;
             const auto built = reducer.build(std::nullopt, page.value().events, Timestamp::now());
-            MIRA_CHECK(!built.checkpoint.verification_pending);
+            MIRA_CHECK(built.checkpoint.pending_actions.empty());
             MIRA_CHECK(built.stats.malformed > 0);
         }
     }
@@ -319,7 +319,8 @@ int acknowledgements_gate_phase_changes() {
                     return journal.dispatch_started(action);
                 }
                 if (type == "ActionReceipt") {
-                    return journal.receipt(action, ExecutionReceipt{});
+                    return journal.receipt(
+                        action, ExecutionReceipt{ExecutionStatus::Completed, false, 0, {}});
                 }
                 return journal.execution_uncertain(action, "unknown");
             };
@@ -390,7 +391,9 @@ int durable_start_survives_store_reopen() {
     RecoveryPlanner planner(reopened, checkpoints);
     const auto recovery = planner.plan(action.task_id, action.session_id, Timestamp::now());
     MIRA_CHECK(recovery && recovery.value().checkpoint);
-    MIRA_CHECK(recovery.value().checkpoint->verification_pending);
+    const auto &pending = recovery.value().checkpoint->pending_actions;
+    MIRA_CHECK(pending.size() == 1 && pending.front().action_id == action.action_id);
+    MIRA_CHECK(pending.front().status == ExecutionStatus::Dispatched);
     MIRA_CHECK(recovery.value().action == RecoveryAction::ResumeVerifying);
     // Recovery only reads facts; it cannot dispatch real input.
     const auto page = reopened.read({action.session_id, std::nullopt, 100});

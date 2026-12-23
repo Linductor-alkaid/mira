@@ -167,7 +167,7 @@ struct Fixture final {
     MIRA_CHECK(final_plan.value().checkpoint->goal_statement == "long haul goal");
     MIRA_CHECK(final_plan.value().checkpoint->constraints.size() == 1);
     MIRA_CHECK(final_plan.value().checkpoint->constraints.front().safety);
-    MIRA_CHECK(final_plan.value().checkpoint->uncertain_side_effects.size() == 1);
+    MIRA_CHECK(final_plan.value().checkpoint->pending_actions.size() == 1);
     MIRA_CHECK(final_plan.value().action == RecoveryAction::ResumeObserving ||
                final_plan.value().action == RecoveryAction::ResumeVerifying);
     // Repeated side effects: the recovery plan re-executes nothing.

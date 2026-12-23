@@ -945,9 +945,6 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
         }
         tool_results.clear();
         record.phase = StepPhase::Acted;
-        const bool execution_uncertain = receipt.value().side_effect_may_have_occurred ||
-                                         (receipt.value().status != ExecutionStatus::Completed &&
-                                          receipt.value().status != ExecutionStatus::Rejected);
         if (context.cancelled_or_expired(Timestamp::now())) {
             result.outcome = context.cancelled() ? LoopOutcome::Cancelled : LoopOutcome::Failed;
             result.safe_summary =
@@ -955,7 +952,7 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
             result.steps.push_back(std::move(record));
             break;
         }
-        if (receipt.value().status == ExecutionStatus::Rejected && !execution_uncertain) {
+        if (receipt.value().status == ExecutionStatus::Rejected) {
             if (result.recoveries < config_.max_recoveries_per_step) {
                 ++result.recoveries;
                 record.note = "action rejected; recovering";
@@ -968,6 +965,7 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
             result.steps.push_back(std::move(record));
             break;
         }
+        const bool execution_uncertain = receipt.value().status == ExecutionStatus::Unknown;
         if (execution_uncertain) {
             record.note = "uncertain side effect; verifying instead of resending";
         }
@@ -990,18 +988,19 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
             result.steps.push_back(std::move(record));
             break;
         }
-        if (execution_uncertain && verdict != ILoopVerifier::Verdict::Satisfied) {
-            // A goal-level disagreement cannot resolve an uncertain side
-            // effect. Keep the journal pin; do not emit VerificationResult,
-            // whose reducer semantics would otherwise clear all uncertainty.
+        if (verdict == ILoopVerifier::Verdict::Invalid ||
+            (execution_uncertain && verdict != ILoopVerifier::Verdict::Satisfied)) {
             result.outcome = LoopOutcome::Failed;
-            result.safe_summary = "uncertain action was not verified; host recovery required";
+            result.safe_summary = execution_uncertain
+                                      ? "uncertain action was not verified; recovery required"
+                                      : "verifier rejected the decision as invalid";
             result.steps.push_back(std::move(record));
             break;
         }
         record.phase = StepPhase::Verified;
         emit(spec, "VerificationResult",
              JsonValue::Object{{"step", static_cast<std::int64_t>(step)},
+                               {"action_id", receipt.value().action_id.to_string()},
                                {"verdict", verdict == ILoopVerifier::Verdict::Satisfied
                                                ? "satisfied"
                                                : "not-satisfied"}},

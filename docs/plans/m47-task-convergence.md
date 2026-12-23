@@ -21,6 +21,8 @@ M47-01 只处理历史事后分类/恢复装配：
 
 M47-02a 只修复内部派发已登记、执行未接手时的任务结算。复用原派发和 Runtime，不新建角色替身、宿主入口或独立调度器。
 
+M47-02b 只收敛环境输入的核验和重开投影，不替代真实任务执行、外部效果查证或交付。
+
 ## 设计与决策依据
 
 - [任务收敛](../design/task-convergence.md) §2–4：明确决定建约，撤事后分类和独立宿主编排。
@@ -33,6 +35,7 @@ M47-02a 只修复内部派发已登记、执行未接手时的任务结算。复
 - [x] `M47-01` 移除没有 Mira 生产调用方的事后承诺分类器、轮询器和恢复宿主；保留明确安排的记录与到期派发数据面。
 - [ ] `M47-02` 当下与到期工作共用真实任务执行，验证准备失败结算、真实目标、原操作效果和交付。旧 `TurnEngine` 的五个切片撤销进度认定，不在该路径上续做。[M46-05 §28](m46-conversation-capability.md) 已清除该装配及其专测，不恢复旧专用循环。
   - [x] `M47-02a` Completed：按 DEC-303，在已登记且配置启动的任务上统一处理拒绝、异常和取消。验证原绑定、无假完成、迟到失败不覆盖已推进任务。只覆盖实时 Runtime 启动交接，不用测试回调代替正式角色、目标验证或重开查证。
+  - [x] `M47-02b` Completed：普通验证按原动作号生效；即时及到期恢复共用一份待核动作，覆盖只写开始、已完成未验证、结果未知和明确拒绝。
 - [ ] `M47-03` 验证父执行与一层子工作交接，区分“已领取”和“已用于判断”。
 
 ## 决策与冻结回答
@@ -74,6 +77,15 @@ M47-02a 只修复内部派发已登记、执行未接手时的任务结算。复
 - Linux x86_64、GCC 13.3、CMake 3.28.3、Debug。`cmake --build build/debug -j9` 通过；`ctest --test-dir build/debug -R 'mira_runtime_lifecycle_test|mira_m30_coordinated_goal' --repeat until-fail:3 --output-on-failure` 三项各连续通过 3 次。最终全量 `ctest --test-dir build/debug -j4 --output-on-failure` 通过（224/224）。
 - `python3 tools/check_architecture.py .`（原基线 16 项，新增 0）、`python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .`、变更 C++ 文件 `clang-format --dry-run --Werror`、`git diff --check` 通过。
 - 局限：结算命令被拒或超时只报告错误或未确认，不新建重试队列。本次未验证真实角色共用任务推进、原操作跨进程查证、目标核验及外部交付。由 Mira Maintainers 在 M47-02 真实执行接线后补验，入口与 Mirage 分别待 B03、B08，不据本切片解除阻塞。
+
+## M47-02b 实施与验证（2026-12-21）
+
+- 复现：[检查点测试](../../tests/m4/m4_checkpoint_test.cpp) 先写 A 丢回执、再写 B 成功。修改前 `ctest --test-dir build/debug -R '^mira_m4_checkpoint_test$' --output-on-failure` 在应保留 1 项处失败。现在即使最近动作摘要容量为零，B 也不能清除 A；覆盖错误或缺失动作号、无效验证、未满足、重复结果、诊断事件和增量重建。恢复时同时有三种待核状态，少报或重复列号均不能结清，完整集合不要求排序。
+- [派发](../../src/model/action_dispatcher.cpp)返回日志原号，[循环测试](../../tests/m3/m3_agent_loop_test.cpp)验证无效时仅输入一次且仍待核。明确拒绝不留未决；[检查点](../../src/storage/checkpoint_store.cpp)合并摘要和序列化的字段生成，私有 v3 不读旧版。未新增宿主接口、调度、存储表或执行线路。
+- [即时恢复](../../tests/m29/m29_recovery_verification_test.cpp)核对已完成和结果未知两种动作在观察、验证前后的身份；[到期进程探针](../../tests/m30/m30_coordinated_goal_crash_probe.cpp)检查仅派发开始和结果未知的原动作在重开后仍可见；[输入进程探针](../../tests/m1/m1_journal_crash_probe.cpp)核对带号验证后的终态不再待核，重开不重发。
+- Linux x86_64、GCC 13.3、CMake 3.28.3、Debug。`cmake --build build/debug -j10` 通过。`ctest --test-dir build/debug -R 'mira_m1_.*journal|mira_m3_(agent_loop|action_dispatch)|mira_m4_(checkpoint|recovery|contracts|sqlite_checkpoint)|mira_m29_recovery|mira_m30_coordinated_goal|verified_fact|internal_components' --output-on-failure -j4` 通过（16/16）。
+- `ctest --test-dir build/debug -j4 --output-on-failure` 全量通过（224/224）。`python3 tools/check_architecture.py .`（存量 16，新增 0）、`python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .`、变更 C++ 文件 `clang-format --dry-run --Werror`、`git diff --check` 通过。
+- 未验：恢复回调能否查明真实外部效果、正式角色共用任务执行、目标完成和对外交付。由 Mira Maintainers 在 M47-02 接入真实执行后补验；唯一入口与 Mirage 分别待 B03、B08。测试不作为正式接线证据。
 
 ## 验证记录（历史）
 

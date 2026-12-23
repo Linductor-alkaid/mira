@@ -23,6 +23,12 @@ class IActionDispatchLease {
 using ActionLeaseAcquirer = std::function<Result<std::unique_ptr<IActionDispatchLease>>(
     const ActionIntent &, const OperationContext &)>;
 
+// Journal identity and the disposition actually recorded, not the platform's free text.
+struct JournaledActionResult final {
+    ActionId action_id;
+    ExecutionStatus status;
+};
+
 // Synchronous bounded protocol, invoked by an Executor-managed loop. Owns
 // the injected store, never an Executor or a background worker. Each dispatch
 // owns a one-action journal, so local journal state does not grow per session.
@@ -33,10 +39,10 @@ class JournaledActionDispatcher final {
     JournaledActionDispatcher(RuntimeId runtime, SessionId session,
                               std::shared_ptr<IEventStore> events, ActionLeaseAcquirer acquire);
 
-    [[nodiscard]] Result<ExecutionReceipt> dispatch(IEnvironment &environment,
-                                                    const InputSequence &input,
-                                                    const OperationContext &context,
-                                                    EnvironmentEpoch observed_epoch);
+    [[nodiscard]] Result<JournaledActionResult> dispatch(IEnvironment &environment,
+                                                         const InputSequence &input,
+                                                         const OperationContext &context,
+                                                         EnvironmentEpoch observed_epoch);
 
   private:
     RuntimeId runtime_;

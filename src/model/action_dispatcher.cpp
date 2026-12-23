@@ -34,10 +34,10 @@ JournaledActionDispatcher::JournaledActionDispatcher(RuntimeId runtime, SessionI
     : runtime_(runtime), session_(session), events_(std::move(events)),
       acquire_(std::move(acquire)) {}
 
-Result<ExecutionReceipt> JournaledActionDispatcher::dispatch(IEnvironment &environment,
-                                                             const InputSequence &input,
-                                                             const OperationContext &context,
-                                                             EnvironmentEpoch observed_epoch) {
+Result<JournaledActionResult> JournaledActionDispatcher::dispatch(IEnvironment &environment,
+                                                                  const InputSequence &input,
+                                                                  const OperationContext &context,
+                                                                  EnvironmentEpoch observed_epoch) {
     if (!events_ || !acquire_) {
         return dispatch_error(ErrorCode::InvalidState,
                               "action dispatcher requires store and lease acquirer");
@@ -152,10 +152,7 @@ Result<ExecutionReceipt> JournaledActionDispatcher::dispatch(IEnvironment &envir
             return released.error();
         }
     } else {
-        auto summary = execution;
-        summary.safe_message =
-            execution.status == ExecutionStatus::Rejected ? "rejected" : "completed";
-        recorded = journal.receipt(intent, summary);
+        recorded = journal.receipt(intent, execution);
     }
     if (!recorded) {
         // A receipt append failure cannot be treated as successful execution.
@@ -164,6 +161,7 @@ Result<ExecutionReceipt> JournaledActionDispatcher::dispatch(IEnvironment &envir
         (void)journal.execution_uncertain(intent, "execution result could not be committed");
         return recorded.error();
     }
-    return receipt;
+    return JournaledActionResult{intent.action_id,
+                                 unknown ? ExecutionStatus::Unknown : execution.status};
 }
 } // namespace mira

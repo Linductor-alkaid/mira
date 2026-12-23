@@ -39,7 +39,7 @@ int main() {
     mira::VerifiedFactPublisher missing_authority({}, {}, {}, nullptr, {});
     const auto no_fact = missing_authority.publish({}, mira::make_control_context());
     if (no_fact || no_fact.error().code != mira::ErrorCode::InvalidState ||
-        mira::checkpoint_schema_current().major != 2)
+        mira::checkpoint_schema_current().major != 3)
         return 86;
 
     mira::WorkflowPublishRejectedEvent publication;

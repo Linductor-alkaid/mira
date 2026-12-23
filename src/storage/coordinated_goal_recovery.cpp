@@ -260,8 +260,7 @@ Result<Report> verify_recovery(const CoordinatedGoalRecoveryHost &host, RuntimeI
         return evaluation.error();
     auto report = std::move(evaluation).value();
     if (!report.observation || !report.recovery.checkpoint ||
-        (!report.recovery.checkpoint->verification_pending &&
-         report.recovery.pending_side_effects.empty()))
+        report.recovery.checkpoint->pending_actions.empty())
         return report;
 
     const auto &submission = *report.dispatch.submission;
@@ -327,7 +326,7 @@ Result<Report> verify_recovery(const CoordinatedGoalRecoveryHost &host, RuntimeI
         return confirmed.error();
 
     JsonValue::Array resolved;
-    for (const auto &effect : report.recovery.pending_side_effects)
+    for (const auto &effect : report.recovery.checkpoint->pending_actions)
         resolved.emplace_back(effect.action_id.to_string());
     const auto witness = append_recovery_event(
         host.events, runtime_id, context, observed.value(), "RecoveryVerificationResult",
@@ -345,8 +344,7 @@ Result<Report> verify_recovery(const CoordinatedGoalRecoveryHost &host, RuntimeI
     if (settled.value().durable_sequence != witness.value() ||
         settled.value().stats.malformed != 0 || !settled.value().checkpoint ||
         settled.value().checkpoint->recovery_verification_sequence != witness.value() ||
-        settled.value().checkpoint->verification_pending ||
-        !settled.value().pending_side_effects.empty())
+        !settled.value().checkpoint->pending_actions.empty())
         return recovery_error(ErrorCode::InvalidState, "goal recovery verification was overtaken");
     if (auto confirmed = confirm_current_dispatch(host, report.dispatch, owner, read_dispatch,
                                                   authorize, context);
@@ -402,7 +400,7 @@ verify_coordinated_occurrence_recovery(const CoordinatedGoalRecoveryHost &host,
 
 bool storage::has_current_verification(const RecoveryOutcome &outcome) {
     return outcome.action == RecoveryAction::ResumeObserving && outcome.checkpoint &&
-           outcome.pending_side_effects.empty() && !outcome.checkpoint->verification_pending &&
+           outcome.checkpoint->pending_actions.empty() &&
            outcome.checkpoint->recovery_verification_sequence != 0 &&
            outcome.checkpoint->recovery_verification_sequence == outcome.durable_sequence;
 }

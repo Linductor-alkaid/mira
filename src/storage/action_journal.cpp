@@ -100,12 +100,14 @@ Result<AppendReceipt> ActionJournal::receipt(const ActionIntent &intent,
     }
     if (found->second.state.phase == ActionJournalPhase::Receipt)
         return found->second.state.last_receipt.value();
-    if (!journal_internal::safe_text(execution.safe_message, 4096, false)) {
-        return journal_error(ErrorCode::InvalidArgument, "action receipt summary is invalid");
-    }
-    auto result =
-        append(intent, "ActionReceipt", journal_internal::encode(intent, execution.safe_message),
-               EventClass::State, Durability::ProcessCrash);
+    if (execution.side_effect_may_have_occurred ||
+        (execution.status != ExecutionStatus::Completed &&
+         execution.status != ExecutionStatus::Rejected))
+        return journal_error(ErrorCode::InvalidArgument,
+                             "uncertain input requires an uncertainty record");
+    const auto status = execution.status == ExecutionStatus::Rejected ? "rejected" : "completed";
+    auto result = append(intent, "ActionReceipt", journal_internal::encode(intent, status),
+                         EventClass::State, Durability::ProcessCrash);
     if (!result)
         return result.error();
     found->second.state.phase = ActionJournalPhase::Receipt;

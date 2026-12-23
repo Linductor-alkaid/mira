@@ -175,7 +175,7 @@ int positive_identity_expiry_and_compatibility() {
     auto built = builder.build(std::nullopt, events, Timestamp::now());
     MIRA_CHECK(built.checkpoint.verified_facts.size() == 1);
     MIRA_CHECK(built.checkpoint.verified_facts.front().provenance.size() == 2);
-    MIRA_CHECK(built.checkpoint.schema_version == SchemaVersion(2, 0));
+    MIRA_CHECK(built.checkpoint.schema_version == SchemaVersion(3, 0));
     auto restored = checkpoint_from_json(checkpoint_to_json(built.checkpoint));
     MIRA_CHECK(restored && restored.value().verified_facts == built.checkpoint.verified_facts);
     auto future = Timestamp::now();
@@ -191,7 +191,7 @@ int positive_identity_expiry_and_compatibility() {
     MIRA_CHECK(!old.validate());
     old.verified_facts.front().valid_from.reset();
     old.verified_facts.front().valid_until.reset();
-    MIRA_CHECK(old.validate() && checkpoint_from_json(checkpoint_to_json(old)));
+    MIRA_CHECK(!checkpoint_from_json(checkpoint_to_json(old)));
     auto late = events.back();
     auto terminated = built.checkpoint;
     terminated.terminal_state = TaskState::Cancelled;

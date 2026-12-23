@@ -53,16 +53,15 @@ inline GuardResult apply(TaskCheckpoint &checkpoint, const EventEnvelope &event,
             checkpoint.current_observation->digest != *observation_digest || !verdict ||
             !verdict->is_string() || *verdict->as_string() != "satisfied" || !resolved ||
             !resolved->is_array() ||
-            resolved->as_array()->size() != checkpoint.uncertain_side_effects.size())
+            resolved->as_array()->size() != checkpoint.pending_actions.size())
             return malformed();
         std::set<std::string> actions;
-        for (const auto &effect : checkpoint.uncertain_side_effects)
+        for (const auto &effect : checkpoint.pending_actions)
             actions.insert(effect.action_id.to_string());
         for (const auto &value : *resolved->as_array())
             if (!value.is_string() || actions.erase(*value.as_string()) != 1)
                 return malformed();
-        checkpoint.verification_pending = false;
-        checkpoint.uncertain_side_effects.clear();
+        checkpoint.pending_actions.clear();
         checkpoint.recovery_verification_sequence = event.session_sequence;
     }
     ++stats.applied;

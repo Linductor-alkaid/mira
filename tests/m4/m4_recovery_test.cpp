@@ -89,9 +89,10 @@ int uncertain_side_effects_resume_to_observe_first() {
     auto outcome = planner.plan(task, session, Timestamp::now());
     MIRA_CHECK(outcome.has_value());
     MIRA_CHECK(outcome.value().action == RecoveryAction::ResumeObserving);
-    MIRA_CHECK(outcome.value().pending_side_effects.size() == 1);
-    MIRA_CHECK(outcome.value().pending_side_effects.front().action_id == action);
-    MIRA_CHECK(outcome.value().checkpoint->uncertain_side_effects.size() == 1);
+    MIRA_CHECK(outcome.value().checkpoint->pending_actions.size() == 1);
+    MIRA_CHECK(outcome.value().checkpoint->pending_actions.front().action_id == action);
+    MIRA_CHECK(outcome.value().checkpoint->pending_actions.front().status ==
+               ExecutionStatus::Unknown);
     return 0;
 }
 
@@ -116,7 +117,9 @@ int awaiting_verification_resumes_to_verifying() {
     auto outcome = planner.plan(task, session, Timestamp::now());
     MIRA_CHECK(outcome.has_value());
     MIRA_CHECK(outcome.value().action == RecoveryAction::ResumeVerifying);
-    MIRA_CHECK(outcome.value().pending_side_effects.empty());
+    const auto &pending = outcome.value().checkpoint->pending_actions;
+    MIRA_CHECK(pending.size() == 1 && pending.front().action_id == action);
+    MIRA_CHECK(pending.front().status == ExecutionStatus::Completed);
     return 0;
 }
 

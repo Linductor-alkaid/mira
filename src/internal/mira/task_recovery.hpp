@@ -17,7 +17,7 @@ struct OperationContext;
 
 enum class RecoveryAction : std::uint8_t {
     ResumeObserving, // Default non-terminal resume state.
-    ResumeVerifying, // An action completed but verification never ran.
+    ResumeVerifying, // Dispatch started or completed without verification.
     AlreadyTerminal, // The durable log already settled the task; never revive.
     NoState,         // No checkpoint and no events for the task.
 };
@@ -32,15 +32,10 @@ struct RecoveryOutcome final {
     std::uint64_t durable_sequence = 0;
     std::uint64_t task_epoch = 0;
     std::uint64_t environment_epoch = 0;
-    // Pinned side effects that must be Observe/Verify-resolved before any new
-    // autonomous action may be dispatched.
-    std::vector<UncertainSideEffect> pending_side_effects;
     ReducerStats stats;
 };
 
 struct RecoveryPolicy final {
-    // Newest compatible schema the planner accepts (current major or older).
-    SchemaVersion max_supported_schema = checkpoint_schema_current();
     // All scanned session events count, including events of other tasks.
     std::uint64_t max_events_scanned = 1'000'000;
 };

@@ -94,20 +94,18 @@ Replay 侧 Provider（`model_replay.hpp`）共同保证：回放只返回录制�
 
 ## task_checkpoint.hpp
 
-当前文档 schema 为 2.0，兼容读取旧 1.x。VerifiedFact 的可选 valid_from/valid_until
-必须成对；新事实缓存消费者须检查 valid_at，Builder 在重建时按 now 清除过期事实。
-旧 reader 对 2.0 返回 UnsupportedVersion。字段布局扩展要求下游与库一起重编译；
-SQLite 容器 schema 不变，迁移与回退约束见
-[事实与 Checkpoint 迁移](../compatibility/verified-fact-v1-and-checkpoint-v2.md)。
+任务检查点与恢复是 Mira 内部实现，不是宿主装配接口。按 [DEC-303](../decisions/DEC-303-task-convergence.md)，
+私有检查点仅接受 3.0，不迁移旧投影；SQLite 容器 schema 不变。VerifiedFact 的可选 valid_from/valid_until
+必须成对；事实缓存消费者须检查 valid_at，Builder 在重建时按 now 清除过期事实。
 
-`checkpoint_trigger_name()` 与 `recovery_action_name()`（task_recovery.hpp）是宿主
+`checkpoint_trigger_name()` 与 `recovery_action_name()`（task_recovery.hpp）是内部
 诊断契约，分别解释 checkpoint 触发与恢复下一步；无效枚举返回 `Unknown`。
 它们不发起任务、恢复或真实副作用，保留公开名称不依赖仓库内部是否打印日志。
 保留依据与编号兼容性见[公开契约审计](../compatibility/2026-11-public-contract-audit.md)。
 
 - `TaskCheckpoint`：确定性恢复投影——Goal、`CheckpointConstraint`、`VerifiedFact`、
-  `CompletedStep`、`PendingObjective`、`UnresolvedIssue`、`UncertainSideEffect`（未决
-  副作用 pinned，恢复后必须先 Observe/Verify）与 `through_event_sequence` 锚点。
+  `CompletedStep`、`PendingObjective`、`UnresolvedIssue`、`PendingAction`（待核动作，
+  保留原 action_id、状态、原因和事件来源）与 `through_event_sequence` 锚点。
   `checkpoint_to_json()` / `checkpoint_from_json()` 提供版本化序列化。
 - `ICheckpointStore`：`put()` / `latest()` / `latest_at_or_before(task, max_sequence)`
   （恢复只选择不超过 durable sequence 的检查点）/ `count()` / `erase_task()`。
@@ -116,8 +114,9 @@ SQLite 容器 schema 不变，迁移与回退约束见
 
 ## task_recovery.hpp
 
-`ActionPrepared` 的合法 pipe 只更新 checkpoint 身份/epoch 元数据，不设置
-`verification_pending`，也不误计为 malformed。journal 与 reducer 的 pipe 解析规则
+`ActionPrepared` 只更新身份/epoch，`ActionDispatchStarted` 才登记待核动作。普通 `VerificationResult`
+按当前任务、世代和原 `action_id` 生效。`RecoveryOutcome` 只通过 `checkpoint->pending_actions`
+提供待核集合，见[任务收敛](../design/task-convergence.md)。journal 与 reducer 的 pipe 解析规则
 共享，尾部含 `|` 的不确定性说明完整保留（DEC-076）。
 
 崩溃恢复规划（M4-08）：
@@ -132,8 +131,8 @@ SQLite 容器 schema 不变，迁移与回退约束见
   旧 reducer 对新类型保守忽略。详细宿主接线见[交互协调层](interaction-coordinator.md)。
 - `RecoveryPlanner(events, checkpoints, policy).plan(task, session, now)` 返回
   `RecoveryOutcome`。
-- `RecoveryAction`：`ResumeObserving`（默认非终态恢复点）、`ResumeVerifying`（动作完成
-  但验证未跑）、`AlreadyTerminal`（durable 日志已终结，绝不复活）、`NoState`。
+- `RecoveryAction`：`ResumeObserving`（默认非终态恢复点）、`ResumeVerifying`（已开始或已完成输入
+  但待核，且无明确未知结果）、`AlreadyTerminal`（durable 日志已终结，绝不复活）、`NoState`。
 - 恢复语义：非终态任务只恢复到 Observing/Verifying；未决副作用不重发；终态幂等。
 - `RecoveryPolicy::max_events_scanned` 计入所有扫描的会话事件（含其他任务），必须为
   正数。超限返回 `ResourceExhausted`；跨会话、非递增或无进展的页返回 `DataLoss`，
