@@ -1,6 +1,6 @@
 # 持续会话循环
 
-> 状态：Active
+> 状态：历史设计。有限/持续分流、次数限制和耗尽终态已由 [DEC-303 M47-02e](../decisions/DEC-303-task-convergence.md) 取代。
 > 版本：1.3
 > 更新日期：2026-11-09
 > 适用范围：ConversationLoop 的显式 Continuous 模式

@@ -161,19 +161,18 @@ int duplicate_call_ids_collapse_or_reject() {
     request.tools.pop_back();
     request.tools.front().wire_name = "lookup";
 
-    // Batch limits apply.
+    // Every distinct call is preserved, including beyond the former batch cap.
     ModelResponse many;
     many.contract_version = SchemaVersion{1, 0};
     many.requested_model = "m";
     many.status = ModelCompletionStatus::Completed;
     many.usage.quality = UsageQuality::Missing;
-    ToolBridgeLimits limits;
-    limits.max_calls_per_response = 4;
-    for (int index = 0; index < 5; ++index) {
+    for (int index = 0; index < 40; ++index) {
         many.output.push_back(std::get<ToolCallOutput>(
             call_response(request, "c" + std::to_string(index), "{}").output[0]));
     }
-    MIRA_CHECK(!resolve_tool_calls(request, many, limits).has_value());
+    const auto batch = resolve_tool_calls(request, many);
+    MIRA_CHECK(batch && batch.value().proposals.size() == 40);
     return 0;
 }
 

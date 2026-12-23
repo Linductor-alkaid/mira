@@ -1,8 +1,8 @@
 // ConversationLoop tests (DEC-047, issue #73 / MIRA-20261004-001): the
 // no-observation conversational loop over a scripted gateway — plain text
 // answers, canonical tool round trips riding ToolCallPart/ToolResultPart,
-// fail-closed refusal/registry/budget paths, cancellation, recovery budgets
-// and turn limits. The same file pins the parse_decision Text-mode semantics
+// refusal, missing registry, cancellation and recoverable feedback.
+// The same file pins the parse_decision Text-mode semantics
 // and the contract/wire-encoding shape of the new canonical tool parts.
 
 #include "support/harness_support.hpp"
@@ -66,12 +66,10 @@ int stream_failure_never_triggers_implicit_replay() {
     const auto violation = make_model_error(ModelDomainCode::StreamLifecycleViolation, "broken");
     const auto unrelated = make_model_error(ModelDomainCode::ProtocolViolation,
                                             "invalid Messages SSE lifecycle or budget");
-    for (int scenario = 0; scenario < 5; ++scenario) {
+    for (int scenario : {0, 1, 3, 4}) {
         ConversationFixture fixture;
         ConversationLoopConfig config;
         config.inference.stream = scenario != 1;
-        if (scenario == 2)
-            config.max_recoveries = 0;
         std::vector<Error> failures{scenario == 3 ? unrelated : violation};
         if (scenario == 4)
             failures.push_back(violation);
@@ -260,11 +258,6 @@ int tool_round_trip_replays_canonical_parts() {
 }
 
 int default_config_routes_against_default_profile_limits() {
-    // F2 regression pin: the shipped ConversationLoopConfig defaults must
-    // produce requests whose whole-run output envelope (per-turn tokens x
-    // turns+recoveries+1) stays under the profile's default output limit, so
-    // a plain default-config run routes and answers instead of failing the
-    // route query.
     ConversationFixture fixture;
     fixture.use_provider({text_response("routed with defaults")});
     MIRA_CHECK(fixture.profile_->capabilities.limits.max_output_tokens == 16'384);
@@ -287,7 +280,7 @@ int tool_proposals_without_registry_fail_closed() {
     MIRA_CHECK(result.has_value());
     MIRA_CHECK(result.value().outcome == ConversationOutcome::Failed);
     // Acceptance (issue #73): the failure names the missing registry, fails
-    // on the first model call and spends no recovery budget.
+    // on the first model call without issuing a recovery request.
     MIRA_CHECK(result.value().safe_summary.find("tool registry") != std::string::npos);
     MIRA_CHECK(fixture.provider_->requests().size() == 1);
     MIRA_CHECK(result.value().turns.size() == 1);
@@ -300,20 +293,18 @@ int tool_proposals_without_registry_fail_closed() {
     return 0;
 }
 
-int tool_execution_budget_is_enforced() {
+int tools_continue_until_answer() {
     ConversationFixture fixture;
-    fixture.use_provider({
-        tool_call_response(fixture.echo_spec(), R"json({"message": "one"})json", "call-1"),
-        tool_call_response(fixture.echo_spec(), R"json({"message": "two"})json", "call-2"),
-    });
+    fixture.use_provider(
+        {tool_call_response(fixture.echo_spec(), R"json({"message": "one"})json", "call-1"),
+         tool_call_response(fixture.echo_spec(), R"json({"message": "two"})json", "call-2"),
+         text_response("finished")});
     ConversationLoopConfig config;
-    config.max_tool_executions = 1;
     auto loop = fixture.make_loop(config);
     const auto result = loop.run(fixture.spec_, conversation_context());
     MIRA_CHECK(result.has_value());
-    MIRA_CHECK(result.value().outcome == ConversationOutcome::Failed);
-    MIRA_CHECK(result.value().safe_summary.find("tool execution budget") != std::string::npos);
-    MIRA_CHECK(fixture.seen_arguments().size() == 1);
+    MIRA_CHECK(result.value().answer == "finished");
+    MIRA_CHECK(fixture.seen_arguments().size() == 2);
     return 0;
 }
 
@@ -351,7 +342,6 @@ int cancellation_precedes_input_refresh() {
     ConversationFixture fixture;
     fixture.use_provider({text_response("obsolete answer")});
     ConversationLoopConfig config;
-    config.max_recoveries = 0;
     auto loop = fixture.make_loop(config);
     std::atomic<bool> cancelled{false};
     fixture.provider_->on_after_response(0, [&] {
@@ -420,18 +410,16 @@ int admission_rejection_settles_cancelled() {
     return 0;
 }
 
-int empty_answer_recovers_then_fails_closed() {
+int empty_answers_recover_until_answer() {
     ConversationFixture fixture;
-    fixture.use_provider({text_response(""), text_response("")});
+    fixture.use_provider({text_response(""), text_response(""), text_response("ok")});
     ConversationLoopConfig config;
-    config.max_recoveries = 1;
     auto loop = fixture.make_loop(config);
     const auto result = loop.run(fixture.spec_, conversation_context());
     MIRA_CHECK(result.has_value());
-    MIRA_CHECK(result.value().outcome == ConversationOutcome::Failed);
-    MIRA_CHECK(result.value().recoveries == 1);
-    MIRA_CHECK(result.value().turns.size() == 2);
-    MIRA_CHECK(result.value().safe_summary.find("no answer text") != std::string::npos);
+    MIRA_CHECK(result.value().answer == "ok");
+    MIRA_CHECK(result.value().recoveries == 2);
+    MIRA_CHECK(result.value().turns.size() == 3);
     // The recovery retry carried explicit feedback asking for text.
     const auto second_text = fixture.provider_->request_text(1);
     MIRA_CHECK(second_text.find("The previous reply carried no answer text") != std::string::npos);
@@ -454,7 +442,6 @@ int truncated_reply_recovers_with_short_answer_guidance() {
     truncated.usage.quality = UsageQuality::ProviderReported;
     fixture.use_provider({truncated, text_response("已打开最推荐的美食视频。")});
     ConversationLoopConfig config;
-    config.max_recoveries = 1;
     auto loop = fixture.make_loop(config);
     const auto result = loop.run(fixture.spec_, conversation_context());
     MIRA_CHECK(result.has_value());
@@ -465,42 +452,6 @@ int truncated_reply_recovers_with_short_answer_guidance() {
     MIRA_CHECK(second_text.find("did not complete") != std::string::npos);
     MIRA_CHECK(second_text.find("output-token limit") == std::string::npos);
     MIRA_CHECK(second_text.find("concise plain-text") != std::string::npos);
-    return 0;
-}
-
-int turn_budget_exhaustion_settles_max_turns() {
-    ConversationFixture fixture;
-    fixture.use_provider({
-        tool_call_response(fixture.echo_spec(), R"json({"message": "one"})json", "call-1"),
-        tool_call_response(fixture.echo_spec(), R"json({"message": "two"})json", "call-2"),
-    });
-    ConversationLoopConfig config;
-    config.max_turns = 2;
-    auto loop = fixture.make_loop(config);
-    const auto result = loop.run(fixture.spec_, conversation_context());
-    MIRA_CHECK(result.has_value());
-    MIRA_CHECK(result.value().outcome == ConversationOutcome::MaxTurns);
-    MIRA_CHECK(result.value().turns.size() == 2);
-    MIRA_CHECK(result.value().safe_summary.find("turn budget exhausted") != std::string::npos);
-    MIRA_CHECK(fixture.seen_arguments().size() == 2);
-    return 0;
-}
-
-int text_only_turn_budget_exhaustion_settles_max_turns() {
-    ConversationFixture fixture;
-    // Two empty answers burn both recoveries inside two turns; the turn
-    // budget then expires before a terminal answer (text-only variant that
-    // does not depend on the tool round-trip path).
-    fixture.use_provider({text_response(""), text_response("")});
-    ConversationLoopConfig config;
-    config.max_turns = 2;
-    auto loop = fixture.make_loop(config);
-    const auto result = loop.run(fixture.spec_, conversation_context());
-    MIRA_CHECK(result.has_value());
-    MIRA_CHECK(result.value().outcome == ConversationOutcome::MaxTurns);
-    MIRA_CHECK(result.value().turns.size() == 2);
-    MIRA_CHECK(result.value().recoveries == 2);
-    MIRA_CHECK(result.value().safe_summary.find("turn budget exhausted") != std::string::npos);
     return 0;
 }
 
@@ -1017,21 +968,17 @@ int deliberation_only_truncation_asks_for_short_text() {
     return 0;
 }
 
-int continuation_budget_exhaustion_settles_output_limit() {
+int output_cutoffs_continue_until_answer() {
     ConversationFixture fixture;
     fixture.use_provider({incomplete_response(IncompleteReason::MaxOutputTokens, ""),
                           incomplete_response(IncompleteReason::MaxOutputTokens, ""),
-                          incomplete_response(IncompleteReason::MaxOutputTokens, "")});
+                          incomplete_response(IncompleteReason::MaxOutputTokens, ""),
+                          text_response("ok")});
     auto loop = fixture.make_loop(ConversationLoopConfig{});
     const auto result = loop.run(fixture.spec_, conversation_context());
     MIRA_CHECK(result.has_value());
-    MIRA_CHECK(result.value().outcome == ConversationOutcome::Failed);
-    MIRA_CHECK(result.value().output_continuations == 2);
-    MIRA_CHECK(result.value().safe_summary.find("output-limit continuation budget exhausted") !=
-               std::string::npos);
-    // DEC-065: the terminal truncation reason is a structured fact, not a
-    // text anchor (the full matrix lives in m3_conversation_truncation_test).
-    MIRA_CHECK(result.value().terminal_incomplete_reason == IncompleteReason::MaxOutputTokens);
+    MIRA_CHECK(result.value().answer == "ok");
+    MIRA_CHECK(result.value().output_continuations == 3);
     return 0;
 }
 
@@ -1058,7 +1005,7 @@ int main() {
     if (const int code = tool_proposals_without_registry_fail_closed(); code != 0) {
         return code;
     }
-    if (const int code = tool_execution_budget_is_enforced(); code != 0) {
+    if (const int code = tools_continue_until_answer(); code != 0) {
         return code;
     }
     if (const int code = refusal_fails_closed(); code != 0) {
@@ -1073,7 +1020,7 @@ int main() {
     if (const int code = admission_rejection_settles_cancelled(); code != 0) {
         return code;
     }
-    if (const int code = empty_answer_recovers_then_fails_closed(); code != 0) {
+    if (const int code = empty_answers_recover_until_answer(); code != 0) {
         return code;
     }
     if (const int code = truncated_text_continues_from_the_cut(); code != 0) {
@@ -1088,16 +1035,10 @@ int main() {
     if (const int code = deliberation_only_truncation_asks_for_short_text(); code != 0) {
         return code;
     }
-    if (const int code = continuation_budget_exhaustion_settles_output_limit(); code != 0) {
+    if (const int code = output_cutoffs_continue_until_answer(); code != 0) {
         return code;
     }
     if (const int code = truncated_reply_recovers_with_short_answer_guidance(); code != 0) {
-        return code;
-    }
-    if (const int code = text_only_turn_budget_exhaustion_settles_max_turns(); code != 0) {
-        return code;
-    }
-    if (const int code = turn_budget_exhaustion_settles_max_turns(); code != 0) {
         return code;
     }
     if (const int code = empty_goal_is_rejected(); code != 0) {

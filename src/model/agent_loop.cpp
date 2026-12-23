@@ -93,8 +93,6 @@ std::string loop_outcome_name(LoopOutcome outcome) {
         return "Failed";
     case LoopOutcome::Cancelled:
         return "Cancelled";
-    case LoopOutcome::MaxSteps:
-        return "MaxSteps";
     }
     return "Failed";
 }
@@ -389,8 +387,8 @@ AgentLoop::build_request(ToolDiscovery &discovery, const AgentLoopSpec &spec,
     }
 
     // Tool results are untrusted external data: labeled by provenance source,
-    // never promoted to system authority (RULE-09). Bounded per record and in
-    // total so a chatty tool cannot crowd out the observation.
+    // never promoted to system authority (RULE-09). Let actual context admission
+    // decide whether the batch fits rather than silently losing receipts.
     std::optional<ModelInputItem> tool_item;
     if (!tool_results.empty()) {
         std::string joined;
@@ -400,16 +398,7 @@ AgentLoop::build_request(ToolDiscovery &discovery, const AgentLoopSpec &spec,
             if (record.failed) {
                 line += " failed: " + record.safe_error_summary;
             } else {
-                auto serialized = to_json_string(record.result);
-                if (serialized.size() > 2048) {
-                    serialized.resize(2048);
-                    serialized += " [truncated]";
-                }
-                line += " returned: " + serialized;
-            }
-            if (joined.size() + line.size() > 8192) {
-                joined += " [further tool results truncated]";
-                break;
+                line += " returned: " + to_json_string(record.result);
             }
             if (!joined.empty()) {
                 joined += "\n";
@@ -523,13 +512,6 @@ AgentLoop::build_request(ToolDiscovery &discovery, const AgentLoopSpec &spec,
     request.output_contract.schema = schema;
     request.output_contract.canonical_schema_digest = canonical_json_digest(schema.root);
 
-    // Per-step generation bound plus the whole-loop envelope: the gateway
-    // ledger accumulates per task, so the request budget must describe the
-    // remaining loop capacity, not a single step.
-    request.generation.max_output_tokens = 512;
-    request.budget.max_output_tokens = 512ULL * (static_cast<std::uint64_t>(config_.max_steps) +
-                                                 config_.max_recoveries_per_step + 1);
-    request.budget.max_requests = config_.max_steps + config_.max_recoveries_per_step + 1;
     request.data_policy.store = false;
     request.prompt_provenance.system_template_digest = digest_string("mira.agent-loop.system.v1");
     request.prompt_provenance.decision_schema_digest =
@@ -549,22 +531,15 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
     if (spec.goal.empty()) {
         return loop_error(ErrorCode::InvalidArgument, "loop goal must not be empty");
     }
-    // Exhausting the step budget is the default terminal; every early exit
-    // assigns a specific outcome before leaving the loop.
-    result.outcome = LoopOutcome::MaxSteps;
-
     constexpr RepairPolicy repair_policy{};
     std::string feedback;
     // Standing user follow-ups (drained at step boundaries) and the tool
     // results of the previous round, both carried into the next request.
     std::vector<TextPart> user_instructions;
     std::vector<ToolExecutionRecord> tool_results;
-    std::uint64_t tool_executions = 0;
 
-    for (std::uint32_t step = 1; step <= config_.max_steps; ++step) {
-        if (loop_support::stopped(context, result))
-            break;
-
+    while (!loop_support::stopped(context, result)) {
+        const auto step = result.steps.size() + 1;
         drain_user_messages(spec, user_instructions);
 
         LoopStepRecord record;
@@ -572,16 +547,8 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
         const auto refresh_if_needed = [&](bool stale_context = false) {
             if (!stale_context && !user_input_pending())
                 return false;
-            if (result.recoveries >= config_.max_recoveries_per_step) {
-                result.outcome = LoopOutcome::Failed;
-                result.safe_summary = "user input refresh budget exhausted";
-            } else {
-                ++result.recoveries;
-                record.phase = StepPhase::Recovering;
-                record.note = stale_context
-                                  ? "context changed; observing again before reasoning"
-                                  : "new user input; discard old decision and observe again";
-            }
+            loop_support::record_refresh(result, record.note, stale_context);
+            record.phase = StepPhase::Recovering;
             result.steps.push_back(std::move(record));
             return true;
         };
@@ -589,8 +556,7 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
         // --- Observe -----------------------------------------------------
         auto observation = observe_once(spec, context, ObservationMode::Full);
         if (!observation) {
-            if (observation.error().retryable &&
-                result.recoveries < config_.max_recoveries_per_step) {
+            if (observation.error().retryable) {
                 ++result.recoveries;
                 record.phase = StepPhase::Recovering;
                 record.note = "observation failed; recovering";
@@ -620,7 +586,7 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
                                      user_instructions, tool_results);
         if (!request) {
             result.outcome = LoopOutcome::Failed;
-            result.safe_summary = "request assembly failed";
+            result.safe_summary = "request assembly failed: " + request.error().safe_message;
             break;
         }
         feedback.clear();
@@ -630,24 +596,19 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
             loop_support::model_context(context, request.value(), config_.model_call_deadline);
         if (loop_support::stopped(model_context, result))
             break;
-        if (refresh_if_needed()) {
-            if (result.outcome == LoopOutcome::Failed)
-                break;
+        if (refresh_if_needed())
             continue;
-        }
 
         const auto infer = [&](const ModelRequest &input) {
             return gateway_.infer(input, model_context, {.include_current_time = true});
         };
         auto call = infer(request.value());
         // Repair changes the request ID, not the operation or its deadline.
-        const RepairBudget budget{result.repairs};
         bool repairing = false;
         if (call && call.value().admitted &&
-            call.value().parse.outcome == DecisionParseOutcome::Malformed &&
-            !budget.exhausted(repair_policy)) {
-            auto repair = build_schema_repair_request(request.value(), call.value().parse,
-                                                      repair_policy, budget);
+            call.value().parse.outcome == DecisionParseOutcome::Malformed) {
+            auto repair =
+                build_schema_repair_request(request.value(), call.value().parse, repair_policy);
             if (!repair) {
                 result.outcome = LoopOutcome::Failed;
                 result.safe_summary = "repair assembly failed: " + repair.error().safe_message;
@@ -661,8 +622,7 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
                 call = infer(repair.value());
             }
         }
-        if (loop_support::model_stopped(
-                model_context, call, result.recoveries < config_.max_recoveries_per_step, result)) {
+        if (loop_support::model_stopped(model_context, call, result)) {
             if (call && call.value().admitted) {
                 record.phase = StepPhase::Reasoned;
                 result.steps.push_back(std::move(record));
@@ -670,11 +630,8 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
             break;
         }
         const auto &outcome = call.value();
-        if (refresh_if_needed(!outcome.admitted)) {
-            if (result.outcome == LoopOutcome::Failed)
-                break;
+        if (refresh_if_needed(!outcome.admitted))
             continue;
-        }
         record.phase = StepPhase::Reasoned;
         // A repair can supply a decision, not introduce a tool dispatch.
         const auto parse_outcome =
@@ -682,21 +639,17 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
                 ? DecisionParseOutcome::Malformed
                 : outcome.parse.outcome;
         if (parse_outcome == DecisionParseOutcome::ToolProposals) {
-            const loop_support::ToolBatch batch{discovery, outcome.tool_proposals, tool_executions,
-                                                config_.max_tool_executions};
+            std::uint64_t tool_executions = 0;
+            const loop_support::ToolBatch batch{discovery, outcome.tool_proposals, tool_executions};
             if (const auto *reason = batch.rejection()) {
                 result.outcome = LoopOutcome::Failed;
                 result.safe_summary = reason;
                 result.steps.push_back(std::move(record));
                 break;
             }
-            if (refresh_if_needed()) {
-                if (result.outcome == LoopOutcome::Failed)
-                    break;
+            if (refresh_if_needed())
                 continue;
-            }
             tool_results.clear();
-            const auto before = tool_executions;
             std::uint32_t failures = 0;
             auto executed = batch.execute(
                 context, record.action_summary, [&] { return user_input_pending(); },
@@ -717,7 +670,7 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
                 result.steps.push_back(std::move(record));
                 break;
             }
-            record.note = "executed " + std::to_string(tool_executions - before) + " of " +
+            record.note = "executed " + std::to_string(tool_executions) + " of " +
                           std::to_string(tool_results.size()) + " tool proposal(s)" +
                           (failures > 0 ? ", " + std::to_string(failures) + " failed" : "");
             result.steps.push_back(std::move(record));
@@ -732,21 +685,14 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
         }
         if (parse_outcome != DecisionParseOutcome::Decision) {
             // Incomplete or still-malformed output: recover with feedback.
-            if (result.recoveries < config_.max_recoveries_per_step) {
-                ++result.recoveries;
-                record.phase = StepPhase::Recovering;
-                record.note = "incomplete or malformed decision; recovering";
-                result.steps.push_back(std::move(record));
-                feedback = "The previous decision was incomplete or invalid; produce a complete "
-                           "decision object.";
-                continue;
-            }
-            result.outcome = LoopOutcome::Failed;
-            result.safe_summary = "decision remained malformed after repair budget";
+            ++result.recoveries;
+            record.phase = StepPhase::Recovering;
+            record.note = "incomplete or malformed decision; recovering";
             result.steps.push_back(std::move(record));
-            break;
+            feedback = "The previous decision was incomplete or invalid; produce a complete "
+                       "decision object.";
+            continue;
         }
-
         const auto decision = outcome.parse.decision.value();
         record.decision_digest = decision.decision_digest_field;
         const auto action = decision_string(decision.value, "action").value_or("fail");
@@ -770,11 +716,8 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
                     result.steps.push_back(std::move(record));
                     break;
                 }
-                if (refresh_if_needed()) {
-                    if (result.outcome == LoopOutcome::Failed)
-                        break;
+                if (refresh_if_needed())
                     continue;
-                }
                 if (verdict == ILoopVerifier::Verdict::Satisfied) {
                     record.phase = StepPhase::Verified;
                     record.action_summary = "done";
@@ -807,23 +750,15 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
             // is semantically repairable: the compile error is a static,
             // safe-to-quote diagnosis, so the next request carries it as
             // feedback instead of settling the whole loop (issue #21).
-            if (result.recoveries < config_.max_recoveries_per_step) {
-                ++result.recoveries;
-                record.phase = StepPhase::Recovering;
-                record.note =
-                    "decision compile failed; recovering: " + sequence.error().safe_message;
-                result.steps.push_back(std::move(record));
-                feedback = "The previous decision did not compile to an action: " +
-                           sequence.error().safe_message +
-                           ". Resubmit the decision with every required parameter "
-                           "for the chosen action (coordinates in [0,1], type text).";
-                continue;
-            }
-            result.outcome = LoopOutcome::Failed;
-            result.safe_summary =
-                "decision did not compile to a discrete action: " + sequence.error().safe_message;
+            ++result.recoveries;
+            record.phase = StepPhase::Recovering;
+            record.note = "decision compile failed; recovering: " + sequence.error().safe_message;
             result.steps.push_back(std::move(record));
-            break;
+            feedback = "The previous decision did not compile to an action: " +
+                       sequence.error().safe_message +
+                       ". Resubmit the decision with every required parameter "
+                       "for the chosen action (coordinates in [0,1], type text).";
+            continue;
         }
         record.action_summary = summarize_action(sequence.value());
 
@@ -838,11 +773,8 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
             result.steps.push_back(std::move(record));
             break;
         }
-        if (refresh_if_needed()) {
-            if (result.outcome == LoopOutcome::Failed)
-                break;
+        if (refresh_if_needed())
             continue;
-        }
         auto receipt = action_dispatcher_->dispatch(*environment_, sequence.value(), action_context,
                                                     observation.value().environment_epoch);
         if (!receipt) {
@@ -862,17 +794,11 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
             break;
         }
         if (receipt.value().status == ExecutionStatus::Rejected) {
-            if (result.recoveries < config_.max_recoveries_per_step) {
-                ++result.recoveries;
-                record.note = "action rejected; recovering";
-                result.steps.push_back(std::move(record));
-                feedback = "The previous action was rejected by the platform.";
-                continue;
-            }
-            result.outcome = LoopOutcome::Failed;
-            result.safe_summary = "action rejected and recovery budget exhausted";
+            ++result.recoveries;
+            record.note = "action rejected; recovering";
             result.steps.push_back(std::move(record));
-            break;
+            feedback = "The previous action was rejected by the platform.";
+            continue;
         }
         const bool execution_uncertain = receipt.value().status == ExecutionStatus::Unknown;
         if (execution_uncertain) {
@@ -922,9 +848,6 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
         result.steps.push_back(std::move(record));
     }
 
-    if (result.outcome == LoopOutcome::MaxSteps && result.safe_summary.empty()) {
-        result.safe_summary = "step budget exhausted before verification";
-    }
     emit(spec, "LoopSettled",
          JsonValue::Object{{"outcome", loop_outcome_name(result.outcome)},
                            {"steps", static_cast<std::int64_t>(result.steps.size())},

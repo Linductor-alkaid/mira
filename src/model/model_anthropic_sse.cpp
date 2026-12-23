@@ -19,10 +19,8 @@ const std::string *string(const JsonValue &object, const char *key) {
 /// A provider-reported stream `error` event is a provider-side failure, never
 /// a host-facing protocol violation: the stream shape is exactly what the
 /// provider documented for out-of-band failures. Classify the documented
-/// Anthropic error types into the domain codes the loop recovery whitelist
-/// admits (retryable) or their matching fatal codes (client mistakes), so a
-/// transient provider outage recovers in place under the loop's bounded
-/// recovery budget instead of failing the whole conversation turn.
+/// Anthropic error types for gateway supervision. The loop does not retry
+/// an abandoned request.
 Error provider_error(const JsonValue &body) {
     const auto *payload = body.find("error");
     const auto *type_name = payload ? string(*payload, "type") : nullptr;

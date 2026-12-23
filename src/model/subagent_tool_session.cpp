@@ -45,8 +45,7 @@ Result<void> ToolSession::initialize(const SubagentProfile &profile, SubagentRes
     child_ = child;
     events_ = std::move(events);
     runtime_ = runtime;
-    const auto max_active = std::min(profile.max_active_tools,
-                                     profile.model.capabilities.limits.max_tools_per_request - 2);
+    const auto max_active = profile.model.capabilities.limits.max_tools_per_request - 2;
     // Validate the entire pinned catalog before exposing any entry. The
     // temporary registry checks IDs, aliases, handlers and supported schemas.
     BuiltinToolRegistry validation;
@@ -96,22 +95,6 @@ Result<void> ToolSession::initialize(const SubagentProfile &profile, SubagentRes
     }
     selected = controls_;
     return {};
-}
-
-Result<std::vector<ToolId>> ToolSession::select(const ModelRequest &request,
-                                                std::uint64_t max_input) const {
-    if (fatal)
-        return *fatal;
-    auto projected = request;
-    std::erase_if(projected.tools, [&](const auto &tool) {
-        return std::find(selected.begin(), selected.end(), tool.tool_id) == selected.end();
-    });
-    if (projected.tools.size() != selected.size())
-        return error(ErrorCode::PermissionDenied, "child selected tool identity changed");
-    if (estimate_input_tokens(projected) > max_input)
-        return error(ErrorCode::ResourceExhausted,
-                     "child input estimate exceeds its request quota");
-    return selected;
 }
 
 Result<JsonValue> ToolSession::discover(const JsonValue &args, const OperationContext &context) {

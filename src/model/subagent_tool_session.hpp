@@ -17,8 +17,6 @@ class ToolSession final {
     [[nodiscard]] Result<void> initialize(const SubagentProfile &profile,
                                           SubagentResources &resources, const AgentLoopSpec &child,
                                           std::shared_ptr<IEventStore> events, RuntimeId runtime);
-    [[nodiscard]] Result<std::vector<ToolId>> select(const ModelRequest &request,
-                                                     std::uint64_t max_input) const;
 
   private:
     std::vector<SubagentTool> catalog_;

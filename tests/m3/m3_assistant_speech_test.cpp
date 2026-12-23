@@ -200,10 +200,9 @@ int speech_statuses_cover_failed() {
 }
 
 int correction_closes_the_batch_without_dispatching_the_remaining_call() {
-    for (auto mode : {ConversationLimitMode::Finite, ConversationLimitMode::Continuous}) {
+    {
         ConversationFixture fixture;
         ConversationLoopConfig config;
-        config.limit_mode = mode;
         auto loop = fixture.make_loop(config);
         auto first = tool_spec("correct");
         MIRA_CHECK(fixture.registry_->register_tool(
@@ -235,6 +234,39 @@ int correction_closes_the_batch_without_dispatching_the_remaining_call() {
                     closed = receipt->failed && receipt->result.find("executed") &&
                              receipt->result.find("executed")->as_boolean() == false;
         MIRA_CHECK(closed);
+    }
+    return 0;
+}
+
+int stop_after_last_tool_preserves_its_receipt() {
+    for (bool cancel : {false, true}) {
+        ConversationFixture fixture;
+        ConversationLoopConfig config;
+        auto loop = fixture.make_loop(config);
+        bool cancelled = false;
+        auto context = conversation_context([&] { return cancelled; });
+        auto tool = tool_spec("last");
+        MIRA_CHECK(fixture.registry_->register_tool(
+            tool, [&](const JsonValue &, const OperationContext &) -> Result<JsonValue> {
+                if (cancel)
+                    cancelled = true;
+                else
+                    context.deadline = Timestamp::now().monotonic;
+                return JsonValue{true};
+            }));
+        fixture.use_provider({tool_call_response(tool, R"({"message":"x"})")});
+        const auto result = loop.run(fixture.spec_, context);
+        MIRA_CHECK(result && result.value().outcome == (cancel ? ConversationOutcome::Cancelled
+                                                               : ConversationOutcome::Failed));
+        MIRA_CHECK(result.value().total_turns == 1 && result.value().tool_executions == 1);
+        MIRA_CHECK(fixture.provider_->requests().size() == 1 && result.value().answer.empty());
+        const auto speeches = speech_details(*fixture.events_, fixture.spec_.session_id);
+        MIRA_CHECK(speeches.size() == 1);
+        const auto *calls = speeches.front().find("tool_calls");
+        MIRA_CHECK(calls && calls->as_array() && calls->as_array()->size() == 1);
+        MIRA_CHECK(*calls->as_array()->front().find("status")->as_string() == "executed");
+        const auto types = session_event_types(*fixture.events_, fixture.spec_.session_id);
+        MIRA_CHECK(std::count(types.begin(), types.end(), "ConversationSettled") == 1);
     }
     return 0;
 }
@@ -290,9 +322,8 @@ int unspoken_outputs_emit_nothing() {
     };
     MIRA_CHECK(run_without_speech({refused_response()}, ConversationLoopConfig{}) == 0);
     MIRA_CHECK(run_without_speech({content_filtered_response()}, ConversationLoopConfig{}) == 0);
-    ConversationLoopConfig one_recovery;
-    one_recovery.max_recoveries = 1;
-    MIRA_CHECK(run_without_speech({text_response(""), text_response("")}, one_recovery) == 0);
+    MIRA_CHECK(run_without_speech({text_response(""), text_response(""), refused_response()}, {}) ==
+               0);
     // Tool calls against tools the request never exposed downgrade to the
     // Ambiguous terminal; the batch is dropped without a speech event.
     BuiltinToolSpec ghost;
@@ -303,14 +334,11 @@ int unspoken_outputs_emit_nothing() {
     return 0;
 }
 
-int continuous_mode_emits_speech_before_turn_record() {
+int emits_speech_before_turn_record() {
     ConversationFixture fixture;
     fixture.use_provider(
         {tool_call_response(fixture.echo_spec(), R"({"message":"ping"})"), text_response("done")});
     ConversationLoopConfig config;
-    config.limit_mode = ConversationLimitMode::Continuous;
-    config.max_turns = 0;
-    config.max_tool_executions = 0;
     auto loop = fixture.make_loop(config);
     const auto result = loop.run(fixture.spec_, conversation_context());
     MIRA_CHECK(result && result.value().outcome == ConversationOutcome::Answered);
@@ -353,6 +381,7 @@ int chat_wire_keeps_goal_and_instruction_lines() {
 } // namespace
 
 int main() {
+    MIRA_CHECK(stop_after_last_tool_preserves_its_receipt() == 0);
     MIRA_CHECK(correction_closes_the_batch_without_dispatching_the_remaining_call() == 0);
     if (const int status = tool_round_and_terminal_answer_each_emit_one_speech(); status != 0) {
         return status;
@@ -369,7 +398,7 @@ int main() {
     if (const int status = unspoken_outputs_emit_nothing(); status != 0) {
         return status;
     }
-    if (const int status = continuous_mode_emits_speech_before_turn_record(); status != 0) {
+    if (const int status = emits_speech_before_turn_record(); status != 0) {
         return status;
     }
     return chat_wire_keeps_goal_and_instruction_lines();

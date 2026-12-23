@@ -67,20 +67,10 @@ Result<ToolProposalBatch> resolve_tool_calls(const ModelRequest &request,
                                              const ModelResponse &response,
                                              const ToolBridgeLimits &limits) {
     ToolProposalBatch batch;
-    std::vector<const ToolCallOutput *> calls;
     for (const auto &item : response.output) {
-        if (const auto *call = std::get_if<ToolCallOutput>(&item)) {
-            calls.push_back(call);
-        }
-    }
-    if (calls.empty()) {
-        return batch;
-    }
-    if (calls.size() > limits.max_calls_per_response) {
-        return bridge_error(ModelDomainCode::ProtocolViolation,
-                            "tool call batch exceeds the per-response limit");
-    }
-    for (const auto *call : calls) {
+        const auto *call = std::get_if<ToolCallOutput>(&item);
+        if (!call)
+            continue;
         const auto exposed = std::find_if(
             request.tools.begin(), request.tools.end(),
             [&](const ExposedToolSpec &tool) { return tool.wire_name == call->provider_name; });

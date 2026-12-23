@@ -34,18 +34,12 @@ ConversationLoop::collect_continuation(const AgentLoopSpec &spec, const Operatio
     if (!supplied) {
         return fail(supplied.error().code, "continuation source failed");
     }
-    if (supplied.value().size() > 16) {
-        return fail(ErrorCode::ResourceExhausted, "continuation item capacity exceeded");
-    }
     std::size_t bytes = 0;
-    for (const auto &text : supplied.value()) {
-        if (text.empty() || text.size() > 64 * 1024 - bytes) {
-            return fail(ErrorCode::ResourceExhausted, "continuation byte capacity exceeded");
-        }
-        bytes += text.size();
-    }
     std::vector<ModelInputItem> items;
     for (auto &text : supplied.value()) {
+        if (text.empty())
+            return fail(ErrorCode::InvalidArgument, "empty continuation item");
+        bytes += text.size();
         ModelInputItem item;
         item.role = ModelRole::User;
         item.authority = Sensitivity::Internal;

@@ -75,7 +75,6 @@ struct ModelCallOutcome final {
 struct ModelGatewayConfig final {
     RetryBudget retry_budget{};
     CircuitConfig circuit_config{};
-    RepairPolicy repair_policy{};
     // When true, a missing price entry rejects the reservation instead of
     // proceeding with an unknown cost.
     bool require_known_price = false;
@@ -175,7 +174,6 @@ class ModelGateway final {
     std::shared_ptr<IEventStore> events_;
     RuntimeId runtime_;
     SessionId session_;
-    RepairPolicy repair_policy_;
     ModelContextSupplier context_supplier_;
     std::function<Result<void>(const MemoryUseReceipt &)> memory_use_sink_;
     AgentPersonaSupplier persona_supplier_;

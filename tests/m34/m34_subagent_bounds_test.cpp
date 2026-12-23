@@ -5,8 +5,8 @@ namespace {
 using namespace mira;
 using namespace mira::testing;
 
-int cumulative_and_capacity_admission() {
-    for (int mode = 0; mode < 6; ++mode) {
+int concurrent_capacity_admission() {
+    for (int mode = 0; mode < 2; ++mode) {
         ConversationFixture fixture;
         auto log = std::make_shared<SubagentTestLog>();
         auto parent_probe = std::make_shared<SubagentProbe>();
@@ -18,18 +18,8 @@ int cumulative_and_capacity_admission() {
         SubagentConfig config;
         if (mode == 0)
             config.max_active = 1;
-        if (mode == 1) {
-            config.max_children = 1;
-            config.max_active = 1;
-        }
-        if (mode == 2)
+        else
             config.max_pending_results = 1;
-        if (mode == 3)
-            config.max_model_requests = 4;
-        if (mode == 4)
-            config.max_input_tokens = 4 * 16'384;
-        if (mode == 5)
-            config.max_output_tokens = 4 * 128;
         SubagentCoordinator owner(fixture.executor_, fixture.spec_, log,
                                   std::make_shared<MemoryArtifactStore>(), fixture.runtime_,
                                   config);
@@ -41,8 +31,8 @@ int cumulative_and_capacity_admission() {
         wrong.task = TaskId::generate();
         MIRA_CHECK(!owner.spawn("reader", "foreign", wrong));
         MIRA_CHECK(!owner.spawn("missing", "task", caller));
-        MIRA_CHECK(!owner.spawn("reader", std::string(17 * 1024, 'a'), caller));
-        const auto first = owner.spawn("reader", "one", caller);
+        MIRA_CHECK(!owner.spawn("reader", "", caller));
+        const auto first = owner.spawn("reader", std::string(17 * 1024, 'a'), caller);
         MIRA_CHECK(first && child_probe->wait_entered());
         const auto second = owner.spawn("reader", "two", caller);
         MIRA_CHECK(!second && second.error().code == ErrorCode::ResourceExhausted);
@@ -52,6 +42,40 @@ int cumulative_and_capacity_admission() {
         MIRA_CHECK(started.value().get());
         MIRA_CHECK(owner.close());
     }
+    return 0;
+}
+
+int claimed_slots_can_be_reused_without_a_lifetime_limit() {
+    ConversationFixture fixture;
+    auto log = std::make_shared<SubagentTestLog>();
+    auto probe = std::make_shared<SubagentProbe>();
+    SubagentCoordinator owner(fixture.executor_, fixture.spec_, log,
+                              std::make_shared<MemoryArtifactStore>(), fixture.runtime_,
+                              {.max_active = 1, .max_pending_results = 1});
+    MIRA_CHECK(owner.register_profile(subagent_profile(probe)));
+    auto spawn = owner.tools().front();
+    // Synchronize the scripted provider with settlement so the real parent
+    // collects exactly one result before issuing its next delegation.
+    std::size_t issued = 0;
+    MIRA_CHECK(fixture.registry_->register_tool(
+        spawn.spec, [&](const auto &args, const auto &context) -> Result<JsonValue> {
+            auto result = spawn.handler(args, context);
+            if (result && !log->wait("SubagentSettled", ++issued))
+                return Error{};
+            return result;
+        }));
+    std::vector<ModelResponse> script;
+    for (int i = 0; i < 20; ++i)
+        script.push_back(tool_call_response(spawn.spec, R"({"profile":"reader","prompt":"read"})",
+                                            "spawn-" + std::to_string(i)));
+    script.push_back(text_response("done"));
+    fixture.use_provider(std::move(script));
+    const auto started = owner.start_parent(subagent_parent(fixture), conversation_context());
+    MIRA_CHECK(started && started.value().wait_for(10s) == std::future_status::ready);
+    const auto result = started.value().get();
+    MIRA_CHECK(result && result.value().answer == "done");
+    MIRA_CHECK(log->count("SubagentResultClaimed") == 20 && probe->recorded().size() == 20);
+    MIRA_CHECK(owner.close());
     return 0;
 }
 
@@ -113,15 +137,18 @@ int child_tool_and_profile_boundaries() {
     return 0;
 }
 
-int input_quota_and_artifact_failure_are_visible() {
-    for (const bool input_quota : {false, true}) {
+int delegated_progress_and_artifact_failure() {
+    for (const bool has_storage : {false, true}) {
         ConversationFixture fixture;
         auto log = std::make_shared<SubagentTestLog>();
         auto probe = std::make_shared<SubagentProbe>();
-        auto artifacts = std::make_shared<MemoryArtifactStore>(input_quota ? 1024 : 1);
+        const std::string answer(50 * 1024, 'x');
+        auto artifacts = std::make_shared<MemoryArtifactStore>(has_storage ? answer.size() : 1);
         auto profile = subagent_profile(probe);
-        if (input_quota)
-            profile.max_input_tokens_per_request = 1;
+        if (has_storage) {
+            probe->script.assign(20, text_response(""));
+            probe->script.push_back(text_response(answer));
+        }
         SubagentCoordinator owner(fixture.executor_, fixture.spec_, log, artifacts,
                                   fixture.runtime_);
         MIRA_CHECK(owner.register_profile(std::move(profile)));
@@ -133,9 +160,19 @@ int input_quota_and_artifact_failure_are_visible() {
         MIRA_CHECK(started && started.value().wait_for(3s) == std::future_status::ready);
         MIRA_CHECK(started.value().get());
         const auto handle = spawned_handle(*log, fixture.spec_.session_id);
-        MIRA_CHECK(handle && owner.get(*handle).value().status == SubagentStatus::Failed);
-        if (input_quota)
-            MIRA_CHECK(probe->recorded().empty());
+        MIRA_CHECK(handle && owner.get(*handle).value().status ==
+                                 (has_storage ? SubagentStatus::Answered : SubagentStatus::Failed));
+        if (has_storage) {
+            MIRA_CHECK(owner.get(*handle).value().answer == answer);
+            const auto parent_requests = fixture.provider_->requests();
+            MIRA_CHECK(fixture.provider_->request_text(parent_requests.size() - 1).find(answer) !=
+                       std::string::npos);
+            const auto requests = probe->recorded();
+            MIRA_CHECK(requests.size() == 21);
+            for (const auto &request : requests)
+                MIRA_CHECK(request.budget.max_requests == 0 &&
+                           !request.generation.max_output_tokens);
+        }
         MIRA_CHECK(owner.close());
     }
     return 0;
@@ -192,9 +229,10 @@ int structured_output_validation_and_explicit_supply() {
 } // namespace
 
 int main() {
-    for (const auto test : {cumulative_and_capacity_admission, child_tool_and_profile_boundaries,
-                            input_quota_and_artifact_failure_are_visible,
-                            structured_output_validation_and_explicit_supply}) {
+    for (const auto test :
+         {concurrent_capacity_admission, claimed_slots_can_be_reused_without_a_lifetime_limit,
+          child_tool_and_profile_boundaries, delegated_progress_and_artifact_failure,
+          structured_output_validation_and_explicit_supply}) {
         if (const auto result = test(); result != 0)
             return result;
     }

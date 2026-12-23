@@ -61,14 +61,13 @@ ToolDiscovery::ToolDiscovery(BuiltinToolRegistry *registry) : registry_(registry
 }
 
 Result<ToolExecutionRecord> ToolDiscovery::execute(const ToolProposal &proposal,
-                                                   const OperationContext &context,
-                                                   bool continuous) {
+                                                   const OperationContext &context) {
     auto *target = registry_;
     if (controls_.size() &&
         (proposal.wire_name == "load_tools" || proposal.wire_name == "discover_tools"))
         target = &controls_;
-    // Continuous runs own fresh gateway proposals and visit each exactly once (DEC-056).
-    return target->execute_impl(proposal, context, !continuous);
+    // Loops own fresh gateway proposals and visit each exactly once (DEC-056).
+    return target->execute_impl(proposal, context, false);
 }
 
 namespace {
@@ -81,7 +80,7 @@ std::uint64_t input_cost(const ModelRequest &request) {
 } // namespace
 
 Result<void> ToolDiscovery::select(ModelRequest &request, const ProfileLimits &limits) {
-    const auto output = request.generation.max_output_tokens.value_or(0);
+    const auto output = request.generation.max_output_tokens.value_or(limits.max_output_tokens);
     const auto input = limits.max_context_tokens - std::min(output, limits.max_context_tokens);
     const auto count = limits.max_tools_per_request;
     if (!controls_.size() && request.tools.size() <= count && input_cost(request) <= input)

@@ -596,7 +596,7 @@ struct AgentScript final {
     InputCountVerifier counter(*fixture.environment_, script.expected_inputs);
     NeverSatisfied never;
     // A Completed oracle means "the environment proves the goal", so the
-    // counter verifier applies; bounded-failure oracles (Failed/MaxSteps)
+    // counter verifier applies; failure oracles (Failed)
     // use the never-satisfied verifier so the budget path is under test.
     ILoopVerifier &verifier = script.expected_outcome == LoopOutcome::Completed
                                   ? static_cast<ILoopVerifier &>(counter)
@@ -684,7 +684,7 @@ struct AgentScript final {
         cancelled->store(true);
         provider->release();
     });
-    AgentLoop loop(fixture.environment_, *fixture.gateway_, AgentLoopConfig{4, 1});
+    AgentLoop loop(fixture.environment_, *fixture.gateway_, AgentLoopConfig{});
     const auto runtime = RuntimeId::generate();
     loop.set_event_store(fixture.events_, runtime, fixture.session_id_);
     wire_scripted_action_dispatch(loop, fixture.session_id_, fixture.events_, runtime);
@@ -1343,10 +1343,10 @@ struct CaseDef final {
     cases.push_back({"EVP1-R4", 'R', CaseKind::Agent, {Arm::A}, r4, {}});
 
     AgentScript r5;
-    r5.config.max_steps = 2;
     r5.decisions = {agent_decision("tap", 0.5, 0.5), agent_decision("tap", 0.6, 0.6)};
+    r5.decisions.push_back(agent_decision("fail", 0, 0));
     r5.expected_inputs = 2;
-    r5.expected_outcome = LoopOutcome::MaxSteps;
+    r5.expected_outcome = LoopOutcome::Failed;
     cases.push_back({"EVP1-R5", 'R', CaseKind::Agent, {Arm::A}, r5, {}});
 
     AgentScript r6;
@@ -1482,7 +1482,6 @@ struct CaseDef final {
         {"EVP1-F2", 'F', CaseKind::ShutdownProbe, {Arm::A, Arm::B, Arm::C, Arm::D}, {}, {}});
 
     AgentScript f3a;
-    f3a.config.max_steps = 2;
     f3a.decisions = {"not a decision", "still not a decision"};
     f3a.expected_inputs = 0;
     f3a.expected_outcome = LoopOutcome::Failed;

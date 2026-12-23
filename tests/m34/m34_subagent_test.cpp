@@ -119,15 +119,13 @@ int multiple_children_progress_without_default_pool_workers() {
     return 0;
 }
 
-int child_failure_and_late_success_are_structured() {
-    for (int mode = 0; mode < 3; ++mode) {
+int child_failures_are_structured() {
+    for (int mode = 0; mode < 2; ++mode) {
         ConversationFixture fixture;
         auto log = std::make_shared<SubagentTestLog>();
         auto probe = std::make_shared<SubagentProbe>();
         probe->throws = mode == 0;
         probe->fails = mode == 1;
-        if (mode == 2)
-            probe->script = {text_response(std::string(20'000, 'x'))};
         SubagentCoordinator owner(fixture.executor_, fixture.spec_, log,
                                   std::make_shared<MemoryArtifactStore>(), fixture.runtime_);
         MIRA_CHECK(owner.register_profile(subagent_profile(probe)));
@@ -157,9 +155,9 @@ int child_failure_and_late_success_are_structured() {
 } // namespace
 
 int main() {
-    for (const auto test : {child_result_wakes_parent_and_preserves_history,
-                            multiple_children_progress_without_default_pool_workers,
-                            child_failure_and_late_success_are_structured}) {
+    for (const auto test :
+         {child_result_wakes_parent_and_preserves_history,
+          multiple_children_progress_without_default_pool_workers, child_failures_are_structured}) {
         if (const auto result = test(); result != 0)
             return result;
     }

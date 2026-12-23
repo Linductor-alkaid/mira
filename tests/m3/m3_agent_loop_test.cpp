@@ -197,7 +197,7 @@ int scene_only_loop() {
             200,
             R"({"id":"r2","status":"completed","model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"action\":\"done\",\"reason\":\"goal achieved\"}"}]}],"usage":{"input_tokens":8,"output_tokens":2}})");
         auto env = std::make_shared<SceneEnvironment>(fault);
-        AgentLoop loop(env, *fixture.gateway_, AgentLoopConfig{1, 0});
+        AgentLoop loop(env, *fixture.gateway_, AgentLoopConfig{});
         InputCountVerifier verifier(*fixture.environment_, 0);
         auto result = loop.run(fixture.spec(), loop_context(), verifier);
         MIRA_CHECK(result && env->checks == (fault == Fault::Revoked ? 0 : 1));
@@ -262,7 +262,7 @@ int input_gate_unknown_and_late_results() {
         if (scenario == 3) {
             environment->after_execute = [&] { cancelled = true; };
         }
-        AgentLoop loop(environment, *fixture.gateway_, AgentLoopConfig{4, 1});
+        AgentLoop loop(environment, *fixture.gateway_, AgentLoopConfig{});
         auto events = std::make_shared<MemoryEventStore>();
         const auto runtime = RuntimeId::generate();
         loop.set_event_store(events, runtime, fixture.spec().session_id);
@@ -304,7 +304,7 @@ int successful_two_step_loop() {
         200,
         R"({"id":"r2","status":"completed","model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"action\":\"done\",\"reason\":\"goal achieved\"}"}]}],"usage":{"input_tokens":8,"output_tokens":2}})");
 
-    AgentLoop loop(fixture.environment_, *fixture.gateway_, AgentLoopConfig{8, 1});
+    AgentLoop loop(fixture.environment_, *fixture.gateway_, AgentLoopConfig{});
     auto events = std::make_shared<MemoryEventStore>();
     const auto runtime = RuntimeId::generate();
     loop.set_event_store(events, runtime, fixture.spec().session_id);
@@ -362,7 +362,7 @@ int verification_observation_declares_components() {
         R"({"id":"r2","status":"completed","model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"action\":\"done\",\"reason\":\"goal achieved\"}"}]}],"usage":{"input_tokens":8,"output_tokens":2}})");
 
     const auto screen_tree = std::make_shared<ScreenTreeEnvironment>(fixture.environment_);
-    AgentLoop loop(screen_tree, *fixture.gateway_, AgentLoopConfig{8, 1});
+    AgentLoop loop(screen_tree, *fixture.gateway_, AgentLoopConfig{});
     wire_scripted_action_dispatch(loop, fixture.spec().session_id);
     InputCountVerifier verifier(*fixture.environment_, 1);
     auto result = loop.run(fixture.spec(), loop_context(), verifier);
@@ -402,7 +402,7 @@ int refused_and_failed_paths() {
         fixture.transport_->enqueue_json(
             200,
             R"({"id":"r","status":"completed","model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"refusal","refusal":"no"}]}],"usage":{}})");
-        AgentLoop loop(fixture.environment_, *fixture.gateway_, AgentLoopConfig{4, 1});
+        AgentLoop loop(fixture.environment_, *fixture.gateway_, AgentLoopConfig{});
         wire_scripted_action_dispatch(loop, fixture.spec().session_id);
         ModelDoneVerifier verifier;
         auto result = loop.run(fixture.spec(), loop_context(), verifier);
@@ -418,7 +418,7 @@ int refused_and_failed_paths() {
         fixture.transport_->enqueue_json(
             200,
             R"({"id":"r","status":"completed","model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"action\":\"fail\",\"reason\":\"impossible\"}"}]}],"usage":{}})");
-        AgentLoop loop(fixture.environment_, *fixture.gateway_, AgentLoopConfig{4, 1});
+        AgentLoop loop(fixture.environment_, *fixture.gateway_, AgentLoopConfig{});
         wire_scripted_action_dispatch(loop, fixture.spec().session_id);
         ModelDoneVerifier verifier;
         auto result = loop.run(fixture.spec(), loop_context(), verifier);
@@ -429,46 +429,47 @@ int refused_and_failed_paths() {
         LoopFixture fixture;
         fixture.activate();
         fixture.spec().profile_id = fixture.profile_->id;
-        // Incomplete output, no recovery left after the budget.
         MockStep step;
         step.status = 200;
         step.body =
             R"({"id":"r","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[],"usage":{}})";
-        fixture.transport_->enqueue(std::move(step));
-        fixture.transport_->enqueue(std::move(step));
-        AgentLoopConfig config;
-        config.max_steps = 2;
-        config.max_recoveries_per_step = 1;
-        AgentLoop loop(fixture.environment_, *fixture.gateway_, config);
+        for (int n = 0; n < 5; ++n)
+            fixture.transport_->enqueue(step);
+        fixture.transport_->enqueue_json(
+            200,
+            R"({"id":"r3","status":"completed","model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"action\":\"done\",\"reason\":\"now\"}"}]}],"usage":{}})");
+        AgentLoop loop(fixture.environment_, *fixture.gateway_);
         wire_scripted_action_dispatch(loop, fixture.spec().session_id);
         ModelDoneVerifier verifier;
         auto result = loop.run(fixture.spec(), loop_context(), verifier);
-        MIRA_CHECK(result.value().outcome == LoopOutcome::Failed);
+        MIRA_CHECK(result && result.value().outcome == LoopOutcome::Completed);
+        MIRA_CHECK(result.value().recoveries == 5);
     }
     return 0;
 }
 
-int malformed_decision_triggers_bounded_repair() {
+int malformed_decisions_can_be_repaired_on_later_steps() {
     LoopFixture fixture;
     fixture.activate();
     fixture.spec().profile_id = fixture.profile_->id;
-    // First response is completed but schema-invalid; the repair request
-    // yields a valid decision.
-    fixture.transport_->enqueue_json(
-        200,
-        R"({"id":"r1","status":"completed","model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"action\":\"detonate\",\"reason\":\"typo\"}"}]}],"usage":{"input_tokens":5,"output_tokens":2}})");
+    // The first repair is itself malformed. On the next step a fresh repair succeeds.
+    for (int i = 0; i < 3; ++i) {
+        fixture.transport_->enqueue_json(
+            200,
+            R"({"id":"r1","status":"completed","model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"action\":\"detonate\",\"reason\":\"typo\"}"}]}],"usage":{"input_tokens":5,"output_tokens":2}})");
+    }
     fixture.transport_->enqueue_json(
         200,
         R"({"id":"r2","status":"completed","model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"action\":\"done\",\"reason\":\"repaired\"}"}]}],"usage":{"input_tokens":5,"output_tokens":2}})");
 
-    AgentLoop loop(fixture.environment_, *fixture.gateway_, AgentLoopConfig{4, 1});
+    AgentLoop loop(fixture.environment_, *fixture.gateway_, AgentLoopConfig{});
     wire_scripted_action_dispatch(loop, fixture.spec().session_id);
     InputCountVerifier verifier(*fixture.environment_, 0);
     auto result = loop.run(fixture.spec(), loop_context(), verifier);
     MIRA_CHECK(result.has_value());
     MIRA_CHECK(result.value().outcome == LoopOutcome::Completed);
-    MIRA_CHECK(result.value().repairs == 1);
-    MIRA_CHECK(fixture.transport_->recorded().size() == 2);
+    MIRA_CHECK(result.value().repairs == 2 && result.value().recoveries == 1);
+    MIRA_CHECK(fixture.transport_->recorded().size() == 4);
     // The repair request quotes a validation summary, not the raw output.
     MIRA_CHECK(fixture.transport_->recorded()[1].body.find("detonate") == std::string::npos);
     return 0;
@@ -495,7 +496,7 @@ int param_missing_decision_recovers_with_feedback() {
             200,
             R"({"id":"r3","status":"completed","model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"action\":\"done\",\"reason\":\"goal achieved\"}"}]}],"usage":{"input_tokens":8,"output_tokens":2}})");
 
-        AgentLoop loop(fixture.environment_, *fixture.gateway_, AgentLoopConfig{6, 1});
+        AgentLoop loop(fixture.environment_, *fixture.gateway_, AgentLoopConfig{});
         wire_scripted_action_dispatch(loop, fixture.spec().session_id);
         InputCountVerifier verifier(*fixture.environment_, 1);
         auto result = loop.run(fixture.spec(), loop_context(), verifier);
@@ -519,44 +520,26 @@ int param_missing_decision_recovers_with_feedback() {
                        "swipe requires four canonical coordinates") != std::string::npos);
     }
     {
-        // No recovery budget: the compile failure stays a terminal Failed
-        // and nothing is dispatched.
         LoopFixture fixture;
         fixture.activate();
         fixture.spec().profile_id = fixture.profile_->id;
-        fixture.transport_->enqueue_json(
-            200,
-            R"({"id":"r1","status":"completed","model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"action\": \"swipe\", \"reason\": \"no coordinates\"}"}]}],"usage":{"input_tokens":8,"output_tokens":4}})");
-        AgentLoop loop(fixture.environment_, *fixture.gateway_, AgentLoopConfig{4, 0});
-        wire_scripted_action_dispatch(loop, fixture.spec().session_id);
-        ModelDoneVerifier verifier;
-        auto result = loop.run(fixture.spec(), loop_context(), verifier);
-        MIRA_CHECK(result.has_value());
-        MIRA_CHECK(result.value().outcome == LoopOutcome::Failed);
-        MIRA_CHECK(result.value().safe_summary.find("did not compile") != std::string::npos);
-        MIRA_CHECK(fixture.environment_->executed_inputs().empty());
-        MIRA_CHECK(fixture.transport_->recorded().size() == 1);
-    }
-    {
-        // Persistently missing parameters exhaust the recovery budget and
-        // settle as Failed after exactly one feedback retry.
-        LoopFixture fixture;
-        fixture.activate();
-        fixture.spec().profile_id = fixture.profile_->id;
-        for (int index = 0; index < 2; ++index) {
+        for (int index = 0; index < 5; ++index) {
             fixture.transport_->enqueue_json(
                 200,
                 R"({"id":"r","status":"completed","model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"action\": \"swipe\", \"reason\": \"still no coordinates\"}"}]}],"usage":{"input_tokens":8,"output_tokens":4}})");
         }
-        AgentLoop loop(fixture.environment_, *fixture.gateway_, AgentLoopConfig{4, 1});
+        fixture.transport_->enqueue_json(
+            200,
+            R"({"id":"r3","status":"completed","model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"action\":\"done\",\"reason\":\"now\"}"}]}],"usage":{}})");
+        AgentLoop loop(fixture.environment_, *fixture.gateway_);
         wire_scripted_action_dispatch(loop, fixture.spec().session_id);
         ModelDoneVerifier verifier;
         auto result = loop.run(fixture.spec(), loop_context(), verifier);
         MIRA_CHECK(result.has_value());
-        MIRA_CHECK(result.value().outcome == LoopOutcome::Failed);
-        MIRA_CHECK(result.value().recoveries == 1);
+        MIRA_CHECK(result.value().outcome == LoopOutcome::Completed);
+        MIRA_CHECK(result.value().recoveries == 5);
         MIRA_CHECK(fixture.environment_->executed_inputs().empty());
-        MIRA_CHECK(fixture.transport_->recorded().size() == 2);
+        MIRA_CHECK(fixture.transport_->recorded().size() == 6);
     }
     return 0;
 }
@@ -600,24 +583,25 @@ int artifact_reference_digest_is_enforced() {
     return 0;
 }
 
-int max_steps_and_verification_disagreement() {
+int verification_not_step_count_ends_work() {
     {
         LoopFixture fixture;
         fixture.activate();
         fixture.spec().profile_id = fixture.profile_->id;
-        for (int index = 0; index < 3; ++index) {
+        for (int index = 0; index < 20; ++index) {
             fixture.transport_->enqueue_json(
                 200,
                 R"({"id":"r","status":"completed","model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"action\":\"swipe\",\"x\":0.1,\"y\":0.1,\"end_x\":0.2,\"end_y\":0.2,\"reason\":\"r\"}"}]}],"usage":{}})");
         }
-        AgentLoopConfig config;
-        config.max_steps = 3;
-        AgentLoop loop(fixture.environment_, *fixture.gateway_, config);
+        fixture.transport_->enqueue_json(
+            200,
+            R"({"id":"r3","status":"completed","model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"action\":\"done\",\"reason\":\"now\"}"}]}],"usage":{}})");
+        AgentLoop loop(fixture.environment_, *fixture.gateway_);
         wire_scripted_action_dispatch(loop, fixture.spec().session_id);
-        NeverSatisfied verifier;
+        ModelDoneVerifier verifier;
         auto result = loop.run(fixture.spec(), loop_context(), verifier);
-        MIRA_CHECK(result.value().outcome == LoopOutcome::MaxSteps);
-        MIRA_CHECK(fixture.environment_->executed_inputs().size() == 3);
+        MIRA_CHECK(result && result.value().outcome == LoopOutcome::Completed);
+        MIRA_CHECK(fixture.environment_->executed_inputs().size() == 20);
     }
     {
         // The model claims done; verification disagrees; the loop continues
@@ -648,7 +632,7 @@ int max_steps_and_verification_disagreement() {
           private:
             int done_claims_ = 0;
         };
-        AgentLoop loop(fixture.environment_, *fixture.gateway_, AgentLoopConfig{6, 1});
+        AgentLoop loop(fixture.environment_, *fixture.gateway_, AgentLoopConfig{});
         wire_scripted_action_dispatch(loop, fixture.spec().session_id);
         OnceVerifier verifier;
         auto result = loop.run(fixture.spec(), loop_context(), verifier);
@@ -688,7 +672,7 @@ int cancellation_stops_before_next_action() {
     };
 
     CancelAfterFirstAction verifier(cancel);
-    AgentLoop loop(fixture.environment_, *fixture.gateway_, AgentLoopConfig{6, 1});
+    AgentLoop loop(fixture.environment_, *fixture.gateway_, AgentLoopConfig{});
     wire_scripted_action_dispatch(loop, fixture.spec().session_id);
     auto context = loop_context([&cancel] { return cancel.load(); });
     auto result = loop.run(fixture.spec(), context, verifier);
@@ -706,7 +690,7 @@ int admission_rejection_prevents_actions() {
     fixture.transport_->enqueue_json(
         200,
         R"({"id":"r","status":"completed","model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"action\":\"tap\",\"x\":0.5,\"y\":0.5,\"reason\":\"r\"}"}]}],"usage":{}})");
-    AgentLoop loop(fixture.environment_, *fixture.gateway_, AgentLoopConfig{4, 1});
+    AgentLoop loop(fixture.environment_, *fixture.gateway_, AgentLoopConfig{});
     wire_scripted_action_dispatch(loop, fixture.spec().session_id);
     ModelDoneVerifier verifier;
     auto result = loop.run(fixture.spec(), loop_context(), verifier);
@@ -733,7 +717,7 @@ int rate_limit_is_not_replayed_by_the_loop() {
         200,
         R"({"id":"r","status":"completed","model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"action\":\"done\",\"reason\":\"after retry\"}"}]}],"usage":{"input_tokens":3,"output_tokens":2}})");
 
-    AgentLoop loop(fixture.environment_, *fixture.gateway_, AgentLoopConfig{4, 2});
+    AgentLoop loop(fixture.environment_, *fixture.gateway_, AgentLoopConfig{});
     wire_scripted_action_dispatch(loop, fixture.spec().session_id);
     InputCountVerifier verifier(*fixture.environment_, 0);
     auto result = loop.run(fixture.spec(), loop_context(), verifier);
@@ -761,7 +745,7 @@ int retryable_deadline_recovery_inside_the_loop() {
         200,
         R"({"id":"r","status":"completed","model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"action\":\"done\",\"reason\":\"after retry\"}"}]}],"usage":{"input_tokens":3,"output_tokens":2}})");
 
-    AgentLoop loop(fixture.environment_, *fixture.gateway_, AgentLoopConfig{4, 2});
+    AgentLoop loop(fixture.environment_, *fixture.gateway_, AgentLoopConfig{});
     wire_scripted_action_dispatch(loop, fixture.spec().session_id);
     InputCountVerifier verifier(*fixture.environment_, 0);
     auto result = loop.run(fixture.spec(), loop_context(), verifier);
@@ -789,7 +773,7 @@ int main() {
     if (const int status = refused_and_failed_paths(); status != 0) {
         return status;
     }
-    if (const int status = malformed_decision_triggers_bounded_repair(); status != 0) {
+    if (const int status = malformed_decisions_can_be_repaired_on_later_steps(); status != 0) {
         return status;
     }
     if (const int status = param_missing_decision_recovers_with_feedback(); status != 0) {
@@ -798,7 +782,7 @@ int main() {
     if (const int status = artifact_reference_digest_is_enforced(); status != 0) {
         return status;
     }
-    if (const int status = max_steps_and_verification_disagreement(); status != 0) {
+    if (const int status = verification_not_step_count_ends_work(); status != 0) {
         return status;
     }
     if (const int status = cancellation_stops_before_next_action(); status != 0) {

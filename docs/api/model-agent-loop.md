@@ -56,7 +56,7 @@ auto receipt = submit_agent_persona_suggestion(*events, source, exact_quote, quo
 `ConversationLoop::set_tool_choice_selector` 在本轮工具筛选后调用宿主选择器。对于工具即
 发声通道的宿主，可在待执行轮设置 `Required` 或 `Named`，观察工具结果后再恢复 `Auto`。
 选择器留空时默认 `Auto`。请求选择的工具必须可见，提供者返回不符合选择的响应进入既有
-恢复路径，不据此执行工具或结算为已答复。Continuous 保留合法工具往返，任务完成仍由
+恢复路径，不据此执行工具或结算为已答复。循环保留合法工具往返，任务完成仍由
 宿主按实际结果验证。见 [DEC-168](../decisions/DEC-168-continuous-host-tool-and-persona-controls.md)。
 
 M36/DEC-101 在工具选择后由 Gateway 对完整请求执行 Layer 0 准入。原始角色和协议
@@ -334,7 +334,7 @@ route -> provider -> retry/circuit 监督 -> 预算结算 -> 本地决策解析�
   估算不保证实际账单上限，见[网关结算测试](model-price-host.md)。
 - `model_schema.hpp`：`gate_schema_subset()` 限制请求携带的 JSON Schema 子集；
   `parse_decision()` 把响应文本解析为 `DecisionCandidate`（`DecisionParseOutcome`），
-  配合 `RepairPolicy`/`RepairBudget` 做有界修复。原始模型文本永远不能直接触发平台输入。
+  `RepairPolicy` 控制修复诊断的摘要长度，不记录可用次数。原始模型文本永远不能直接触发平台输入。
   `OutputMode::Text` 下携带工具调用的响应解析为 `ToolProposals`（评注文本不构成终态）；
   纯文本回答不产生 decision（[DEC-047](../decisions/DEC-047-conversational-loop-and-canonical-tool-parts.md)）。
 - `model_sse.hpp`：`SseFramingParser`（带 `SseFramingLimits` 的帧解析）与
@@ -371,13 +371,13 @@ route -> provider -> retry/circuit 监督 -> 预算结算 -> 本地决策解析�
   恢复路径，片段不进答案。
 - 拒绝的原因以**有界摘要**表达（Chat 与 Messages 用固定摘要），不回显供应商原文。
 
-## 内部循环的模型调用边界（M47-02d）
+## 内部循环的模型调用边界（M47-02d/e）
 
 下面的 `AgentLoop` 和 `ConversationLoop` 是 Core 内部实现，示例不表示宿主可以另装对话服务。唯一产品入口的接线状态见 [DEC-321](../decisions/DEC-321-real-service-dependencies.md)。
 
 - 取消返回 `Cancelled`，到期返回 `Failed`。模型调用的截止时间不得晚于任务截止时间。
-- 网关放弃、供应商返回 `Failed`、拒绝或过滤都不能通过新消息或语义恢复重发。网关拒收的结果只有在 `context_refreshable` 且还有恢复预算时才重建输入，否则按 `Cancelled` 结算。重建时一并处理已到达的更正。
-- 环境循环每次运行最多发起一次决策格式修复。修复有新的 `ModelRequestId`，沿用该步绝对期限和相同的终止判断；只接受修好的决策，不派发修复回复中的工具。
+- 网关放弃、供应商返回 `Failed`、拒绝或过滤都不能通过新消息或语义恢复重发。网关拒收的结果只有在 `context_refreshable` 时才重建输入，否则按 `Cancelled` 结算。重建时一并处理已到达的更正。
+- 环境循环可针对本次畸形决策请求格式修复，后续步骤不受此前修复次数影响。修复使用新的 `ModelRequestId`，沿用该步绝对期限和终止判断；只接受修好的决策，不派发修复回复中的工具。
 
 ## agent_loop.hpp：离散闭环
 
@@ -391,20 +391,17 @@ auto result = loop.run(AgentLoopSpec{task, session, epoch, goal, profile_id},
                        context, verifier);
 ```
 
-- `AgentLoopConfig`：`max_steps`、每步恢复上限、模型调用 deadline、观察新鲜度期望、
-  单次运行工具执行预算 `max_tool_executions`、用户消息队列上限
-  `max_pending_user_messages`。
+- `AgentLoopConfig`：单次模型调用期限、观察新鲜度期望、待处理消息队列容量 `max_pending_user_messages`。
 - 每次迭代是有界工作单元；取消、准入拒绝和终态在任何新动作派发前停止循环。
 - `ILoopVerifier::verify(fresh_observation, decision)`：完成后必须对新观察验证，
   模型自称"done"永远不够（`Verdict::Satisfied/NotSatisfied/Invalid`）。
-- `AgentLoopResult`：`LoopOutcome`（`Completed/Failed/Cancelled/MaxSteps`）+ 逐步
+- `AgentLoopResult`：`LoopOutcome`（`Completed/Failed/Cancelled`）+ 逐步
   `LoopStepRecord`（观察、请求、决策 digest、动作摘要、验证结果）。
 - `compile_discrete_action(decision)`：把已验证决策编译为 `InputSequence`；坐标必须
   是规范 `[0, 1]`，越界 fail closed。`agent_decision_schema()` 是闭环标准决策 schema，
   其 digest 随每个请求记录。schema 不做动作参数条件必填（wire 关键字兼容边界，见
   [维护计划](../plans/maintenance-2026-09-decision-compile-repair.md)）：通过 schema 但
-  缺参数的决策在 compile 失败，循环在 `max_recoveries_per_step` 预算内把编译诊断
-  （静态安全字符串）作为下一轮请求 feedback 重试，预算耗尽才终态 `Failed`。
+  缺参数的决策在 compile 失败，循环把安全的静态诊断作为下一轮反馈，不因累计次数结束任务。
 - 图像 wire 媒体类型（[DEC-013](../decisions/DEC-013-transport-export-and-image-media.md)）：
   `build_request` 的截图 `ArtifactRef`（media type / byte size）来自
   `ScreenFrameDescriptor.payload_*`（工件发布时的 store 记录），不假设原始帧布局——
@@ -458,15 +455,15 @@ loop.set_tool_registry(registry);
 - `BuiltinToolSpec`：ToolId、版本、wire_name（不得与宿主供应商工具名冲突）、描述、
   参数 JSON Schema（须过 `gate_schema_subset`）、副作用声明。注册表按 wire_name 排序
   生成确定性 `ExposedToolSpec` 快照进入 `ModelRequest.tools`。内部注册和单次请求均要求 ToolId 和[名称碰撞键](#原生工具目录)分别唯一。
-- 未注册工具、与暴露快照不一致的身份会被拒绝。直接调用注册表和有限运行会拒绝同一注册表已派发的
-  `OperationId`；持续对话只向前遍历新请求已去重的提案，不长期保留派发号（[DEC-056](../decisions/DEC-056-continuous-conversation-loop.md)）。
+- 未注册工具、与暴露快照不一致的身份会被拒绝。直接调用注册表仍拒绝已派发的
+  `OperationId`；内部循环只向前遍历新请求已去重的提案，不长期保留派发号。
   参数经本地 schema 校验。模型可修复的失败
   （参数不合规、处理函数错误）以 `failed` 的 `ToolExecutionRecord` 回填下一轮请求；
   取消传播为 `Cancelled` 错误。
 - 处理函数在循环占用的 Executor 任务内联执行：必须有界、轮询取消、不得抛出。
   `wait` 工具硬上限 10 秒，切片睡眠轮询取消。
 - 处理函数的 `context.operation` 是当前 `ToolProposal.operation_id`，不是外层运行号。子工作授权、派发和效果验证沿用同一编号。
-- 两个循环都先检查整批容量，超限时一项也不派发。环境和有限对话按运行累计，持续对话按 `max_tools_per_turn` 限制单轮。
+- 两个循环共用工具批次执行，不按提案数量拒绝整批。
   每项派发前检查取消和截止时间；批中收到更正时，剩余项发 `ToolSkipped`，不计执行次数。
   环境循环回填未执行原因；对话循环回填 `failed=true`、结果含 `executed=false` 的原生回执。
 - 注册表返回记录后发 `ToolExecuted`（wire_name、operation_id、failed、参数摘要 digest），不携带原始参数或结果载荷。
@@ -475,9 +472,8 @@ loop.set_tool_registry(registry);
 ## agent_loop.hpp：工具分支与用户消息
 
 - 挂接注册表后，模型 ToolProposals 逐个执行、结果以
-  `mira.agent-loop.tool-result.v1` 来源的输入项回填下一轮（每条 2 KiB、总量 8 KiB
-  截断）；未挂接注册表时工具提案 fail closed，循环终态 `Failed`。单次运行执行数超过
-  `max_tool_executions` 终态 `Failed`（RULE-08）。
+  `mira.agent-loop.tool-result.v1` 来源的输入项完整回填下一轮，按实际模型窗口准入，不按固定字节截断回执；
+  未挂接注册表时工具提案 fail closed，循环终态 `Failed`。
 - `enqueue_user_message(text)`（[DEC-016](../decisions/DEC-016-conversation-events-and-user-messages.md)）：
   线程安全、有界队列；消息在步边界取出、发 `UserMessageInjected` 事件（文本、字节数、
   digest），并作为常驻指令进入本轮及后续每轮请求（provenance
@@ -542,10 +538,8 @@ auto result = loop.run(AgentLoopSpec{task, session, epoch, goal, profile_id}, co
   [conversation_log.hpp](#conversation_loghpp会话对话投影)。
 - 工具往返以规范 `ToolCallPart`/`ToolResultPart` 进入后续每轮请求（call 回显 + 结果
   成对追加），供应商侧保持原生 function_call/function_call_output 语义。
-- 默认 `ConversationLimitMode::Finite` 保留 `max_turns`（耗尽为 `MaxTurns`）、
-  `max_tool_executions`、恢复/续写次数和原整环预算包络；有限配置的 0 不表示不限。
-  每轮生成限额与实际 profile 输出限额匹配，整环预算算术溢出在请求派发前拒绝。
-  显式持续模式见下节；取消、准入拒绝和终态回答阻止新工具派发。
+- 只有一种推进方式。轮数、工具调用数、恢复与续写次数只作诊断，不构成停止条件。
+  取消、不可刷新的准入拒绝和终态回答阻止新工具派发。
 - 无注册表时工具提案 fail closed（`Failed`："tool proposals require a tool registry"）；
   桥接拒绝（调用未暴露的工具、重复 call id 冲突）时整批不派发，并透传诊断。
   同一响应内，只有调用号、工具 ID、原名、版本与参数摘要相同才折叠。相同参数换工具但沿用调用号报 `ProtocolViolation`；不同调用号保留独立提案。这不是跨请求的效果防重。
@@ -615,44 +609,13 @@ sensitivity 均固定为 Internal。只接受可信宿主配置；goal、用户�
 覆盖提示不强制模型遵从，也不改变无工具文本结束为 `Answered` 的解析规则。
 `answer` 是否外发由宿主决定，工具送达/副作用仍须宿主验证。C++ 消费者须重编译。
 
-### 终态截断原因（DEC-065 / DEC-066，mira#100）
+### 不完整输出（M47-02e）
 
-终态失败若由**不完整输出**造成，携带结构化的终态原因，宿主不必解析 `safe_summary`
-文案（[DEC-065](../decisions/DEC-065-conversation-terminal-truncation-reason.md)、
-[DEC-066](../decisions/DEC-066-conversation-incomplete-output-is-not-an-answer.md)）：
-
-```cpp
-// 续写预算耗尽（被容忍的 max_tokens 截断用尽续写额度）：
-// result.terminal_incomplete_reason == mira::IncompleteReason::MaxOutputTokens
-// 恢复预算耗尽（供应商报告的不完整输出）：
-//   == mira::IncompleteReason::ContextWindow / Other（供应商报告什么就是什么）
-// 供应商未报告原因 / 其余终态（Answered / MaxTurns / Cancelled / 其它 Failed）：
-//   为空。
-if (result.terminal_incomplete_reason == mira::IncompleteReason::MaxOutputTokens) {
-    // 本次以「输出上限耗尽」结束
-}
-```
-
-- **置位口径**：终态失败由不完整输出造成时，字段携带**供应商为该不完整输出报告的
-  原因**——续写预算耗尽是 `MaxOutputTokens`，恢复预算耗尽是供应商报告的
-  `ContextWindow`/`Other`；供应商**没有**报告原因时留空（不臆造）。工具预算、拒绝、
-  准入拒绝、请求装配失败、取消与 deadline 等其它 `Failed` 终态**一律为空**，不误报。
-- **不完整输出不是答案**（DEC-066）：供应商声明「没有说完」的响应（`status ==
-  "incomplete"`）永远不作为终态答案——它携带的部分文本不进入 `result.answer`，也不
-  进入 tool-history 回放。循环改走既有恢复路径（带显式反馈重试），恢复预算耗尽后
-  fail closed 并带上原因。
-- **与 `output_continuations` 的口径差**：计数是**过程中**被容忍的截断次数（截断后续写
-  成功并答出的运行计数同样为正）；`terminal_incomplete_reason` 是**终态**原因。判终态看
-  字段，看过程看计数。
-- **事件面**：`ConversationSettled` 载荷带两个增量键，事件订阅方不持有 loop 结果也能
-  读到终态语义——
-  - `output_continuations`（int64，**始终存在**）：整 run 累计的被容忍截断次数；
-  - `incomplete_reason`（string，**仅终态截断时存在**）：`incomplete_reason_name()` 的
-    稳定名（如 `max_output_tokens`、`context_window`）。**键缺省**表示本次终态不是
-    不完整输出造成的，消费方按键存在判定。
-- **两种 limit mode 一致**：Continuous 的续写额度按连续截断段计算（完整工具轮后重置），
-  终态字段与累计计数的口径不变。
-- 事件 schema 本轮只做增量键扩展，未新增事件类型。
+不完整输出不是答案。`MaxOutputTokens` 触发续写，其他不完整输出按供应商提供的原因反馈。
+部分文本不会成为 `result.answer`，不派发未完成的工具提案。`output_continuations`
+记录过程中的截断续写次数，不限次数，也不因耗尽次数返回失败或部分答案。
+对话终态只有 `Answered`、`Cancelled`、`Failed`。若供应商一直返回可恢复输出，
+循环可能一直继续，仍逐轮响应外部取消和截止时间。
 
 ### 逐轮多模态输入供给缝（DEC-053，mira#85）
 
@@ -732,45 +695,27 @@ loop.set_model_input_identity(supply_input_identity);  // run() 前接线一次
   `reuse_count`、`reuse_annotated`；`ConversationLoopResult` 以
   `supplied_input_reuse_annotations` 累计全程。未接线时请求装配逐字节不变。
 
-### 持续模式（DEC-056，MIRA-20261015-002）
+### 推进、历史与诊断（[M47-02e](../decisions/DEC-303-task-convergence.md)）
 
 ```cpp
 mira::ConversationLoopConfig config;
-config.limit_mode = mira::ConversationLimitMode::Continuous;
-config.max_history_items = 128;
-config.max_history_bytes = 2 * 1024 * 1024;
-config.max_retained_turns = 64;
-config.max_tools_per_turn = 32;
+config.max_retained_turns = 64;  // 仅限制最近诊断记录，不影响模型输入或任务推进
 mira::ConversationLoop loop(gateway, config);
-// 在 run 前接入宿主 compactor；必须保留最近完整轮与任务进度。
-loop.set_history_transformer(compact_history);
+loop.set_history_transformer(compact_history);  // 可选
 ```
-
-持续模式忽略累计 max_turns/max_tool_executions，仍保留单次模型 deadline、每批
-工具容量、恢复与输出续写上限。Continuous 的恢复/续写额度按连续失败/截断段
-计算，完整工具轮后重置；累计 recoveries/output_continuations 仅作饱和 uint64
-统计，Finite 仍按整任务额度。没有 compactor 时可运行短任务，历史满后明确
-Failed（`history capacity exhausted after compaction`）；不静默删除事实或重启任务。
 
 内置 System 提示由 Mira 自行决定接下哪些请求。接下目标后，只要工作可以推进，就继续行动、
 复核工具结果并在重复动作前检查其是否已生效。拒绝新请求、完成已接目标或遇到具体阻塞时
 使用纯文本终答。绑定人格或显式宿主 System
 提示可以提供相应通道的终答约定，见 [DEC-168](../decisions/DEC-168-continuous-host-tool-and-persona-controls.md)。
 
-每请求 budget scope=Request、max_requests=1、max_output_tokens=每轮输出上限，
-不再乘累计轮次。Request scope 属 **model contract 2.0**，旧 reader 拒绝该 major，
-新 reader 接受 1.x/2.x；有限模式仍发 1.0 且默认 scope 不序列化，canonical digest
-保持兼容。显式 Request 准入比较本次估计，Task（默认）比较任务未结算预约。
-未知 usage/价格保留账面残余与既有诊断；请求模式不提供整任务花费上限，宿主须
-明确选择并管理产品策略。关闭账本仍拒绝请求；累计账目饱和而不回绕。
+Harness 不向请求设置累计或逐轮配额，不指定生成长度。网关按 profile 的实际输出容量为
+上下文留位。独立网关调用仍可显式使用 Request 或 Task 预算。未设配额时，用量统计饱和
+不会拒绝后续请求；未知 usage 仍不能记作零费用。
 
-成功压缩提交到 loop-owned history，下一轮不会重建旧历史。连续模式额外校验
-User/Assistant、call/result 完整配对和最近原始轮逐字段不变（包括签名 thinking）；
-失败仍发 HistoryTransformDegraded 并回退，之后检查容量。宿主负责摘要质量、
-目标/约束和已执行事实归档。`max_history_items` 为 1～254（保留两个请求条目），
-`max_history_bytes` 为 canonical input 数组的序列化字节，不含像素，不等于 RSS。
-检查点是压缩之后、下一次派发之前；一轮新增最多 max_tools_per_turn（1～32）
-个工具，临时响应/回调分配继续由其输入边界管理。
+有效压缩结果提交到循环历史，校验 User/Assistant、调用与结果配对及最近完整轮不变
+（包括签名 thinking）。变换失败发 `HistoryTransformDegraded` 并回退。没有压缩器时
+不按累计条数或字节终止，也不静默删事实。请求仍可能超出实际模型窗口或协议载荷容量。
 
 `total_turns` 与 tool/supply/history 累计计数为饱和 uint64；`turns` 仅存最近
 max_retained_turns 个记录，旧记录计入 turn_records_dropped，每轮先发
@@ -778,19 +723,16 @@ ConversationTurnRecorded。宿主仍须为事件存储制定保留策略；事�
 best-effort 契约。retained_history_items/bytes 是最近一次请求前的 retained
 history 状态，便于检测存量；终态 answer 和失败原因单独返回。
 
-持续路径不向工具注册表永久登记 operation 墓碑：其私有入口仅允许同步向前的
-ConversationLoop 消费新 gateway 请求的桥接结果，没有外部/恢复提案入口，桥接
-去重和每轮一次遍历共同保证不重复派发。公开 execute 保留原 operation 去重，
-retained_dispatch_count 可核对其存量。未来持久恢复或异步续派不能复用私有入口。
+两个循环都只同步遍历新网关请求的桥接结果，不向注册表永久登记操作号。桥接去重与
+每批一次遍历不能替代跨请求或持久恢复的效果查证。直接调用 `execute` 保留原操作号去重，
+`retained_dispatch_count` 可核对其存量。
 loop 不拥有 worker；宿主通过 kairo 启动/取消并消费 future，最终由外部 owner
 shutdown。取消/期限在回调之后、响应之后和每个工具前复核。
 
 ### 工具历史压缩缝（DEC-088 后续）
 
-ConversationLoop 持有规范化工具往返历史（ToolCallPart/ToolResultPart 条目）并逐轮
-原样回放；上下文管理是宿主职责（`StandardContextManager` 只对"持有全部候选内容的
-一方"可用），而宿主读不到该回放。`set_history_transformer` 补一条可选的宿主压缩缝：
-每轮装配时把完整 history 交给宿主变换，以返回列表替代本轮回放。
+ConversationLoop 持有规范工具往返历史（ToolCallPart/ToolResultPart）。可选的
+`set_history_transformer` 在组装请求时取得完整历史，校验通过后更新后续回放。
 
 ```cpp
 // 宿主侧实现示例：只压缩工具往返段，assistant 文本原样保留（角色保真）。
@@ -805,9 +747,7 @@ loop.set_history_transformer(compact_history);  // run() 前接线一次
 ```
 
 - **解析时机与纪律**：与供给缝同拍——每轮 `build_request` 前恰一次（history 非空
-  才调用）、有界、不阻塞、run() 调用者 worker 上同步执行；返回值只替代本轮请求的
-  回放。Finite 模式不改写 loop 自有 history；Continuous 按上节提交有效结果，
-  并保护最近完整轮。
+  才调用）、有界、不阻塞、run() 调用者 worker 上同步执行；按上节提交结果并保护最近完整轮。
 - **协议契约**：返回条目 role 仅限 `User`/`Assistant`，且工具调用仍须与其结果按
   执行顺序配对——供应商侧多轮工具语义依赖它。宿主须自行保证：被压缩决策拆散的
   调用/结果对要整对收缩（Layer 0 的 checkpoint 水位按单条丢弃 P5 条目，不保配对）。
@@ -880,7 +820,7 @@ outcome 不可读时返回 `mira.conversation` / `DataLoss`；其他事件不解
 
 `AnthropicMessagesV1Mapper`及`ProtocolDialect::AnthropicMessagesV1`使用`anthropic.messages.v1`，`request_path()`将`/messages`追加到api_prefix；官方API设`/v1`，MiniMax兼容API设`/anthropic/v1`。Provider仍为`OpenAiCompatibleProvider`（保留原公开类名），实例内无方言回退。`HttpRequest::credential_scheme`默认Bearer；Messages选择ApiKey，经SecretRef在transport内生成x-api-key，另加anthropic-version:2023-06-01。应用不得把Key放入普通headers；transport拒绝x-api-key/authorization与换行注入，跨origin重定向剥离凭据。
 
-文本、Auto细节内联图片、普通client工具、工具结果可表达；`max_output_tokens`必须明确且非零。seed、service_tier、continuation、store=true、非Text输出/文件和未知内容显式拒绝。M3-21 初版不支持 reasoning_effort / thinking；DEC-051 增量的当前契约见下节。`AnthropicMessagesSseParser`复用有界framer/preview，要求message_start、block start/delta/stop、message_delta及唯一message_stop；EOF无终态为AmbiguousCompletion，工具JSON在block stop时完整解析。usage的已知计数须非负且不回退，额外metadata保留兼容性；input_tokens加上cache read/creation后进入上下文用量。
+文本、Auto细节内联图片、普通client工具、工具结果可表达；必填的 `max_tokens` 优先取显式非零的 `max_output_tokens`，未指定时取 profile 的输出容量。seed、service_tier、continuation、store=true、非Text输出/文件和未知内容显式拒绝。M3-21 初版不支持 reasoning_effort / thinking；DEC-051 增量的当前契约见下节。`AnthropicMessagesSseParser`复用有界framer/preview，要求message_start、block start/delta/stop、message_delta及唯一message_stop；EOF无终态为AmbiguousCompletion，工具JSON在block stop时完整解析。usage的已知计数须非负且不回退，额外metadata保留兼容性；input_tokens加上cache read/creation后进入上下文用量。
 
 测试`mira_m3_anthropic_test`包括所有双片切点、逐字节工具、错误/越界/EOF、真实socket认证及注入拒绝。`mira_m3_messages_probe`仅在显式私有环境变量MIRA_MESSAGES_PROBE=1时发起一次付费请求，Key经环境引用读取，图片仅用公开合成夹具；默认不属于ctest且拒绝运行。
 
@@ -1089,7 +1029,7 @@ echo
 ### 对话流式失败（M46-04）
 
 Messages 流生命周期或累积解析超限仍返回 `ModelDomainCode::StreamLifecycleViolation`（`DataLoss`）。
-循环不再把流式失败改为非流式重发，也不在网关放弃后自行重试。已获得匹配响应后的语义修复、续写属新请求，另受各自预算限制。
+循环不再把流式失败改为非流式重发，也不在网关放弃后自行重试。已获得匹配响应后的语义修复、续写属新请求，不按累计次数终止。
 
 ### 由 Mira 建立 MCP stdio 会话
 

@@ -1,8 +1,8 @@
 # Mira 目标架构：谁能改变哪一项事实
 
-> 状态：Accepted · 版本：1.2 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Accepted · 版本：1.3 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
-> 范围：[M42-01](../plans/m42-target-architecture.md) · 依据：[产品需求基线 1.3](product-requirements.md)、[DEC-294](../decisions/DEC-294-product-baseline.md) · 决策：[DEC-295](../decisions/DEC-295-state-ownership.md)、[DEC-316](../decisions/DEC-316-external-timeline.md)、[DEC-317](../decisions/DEC-317-role-context-and-action.md)
+> 范围：[M42-01](../plans/m42-target-architecture.md) · 依据：[产品需求基线 1.4](product-requirements.md)、[DEC-294](../decisions/DEC-294-product-baseline.md) · 决策：[DEC-295](../decisions/DEC-295-state-ownership.md)、[DEC-316](../decisions/DEC-316-external-timeline.md)、[DEC-317](../decisions/DEC-317-role-context-and-action.md)
 
 甲让 Mira 每周一发报表。Mira 已经回复“好”，但周一还没到。**这时有一条已经说过的话，
 可能有一个已经生效的安排，却不需要有一个从现在运行到下周的父智能体。** 周一发送完毕后，
@@ -82,7 +82,7 @@ Mirage ── open + receive ──→ 运行协调（受理）──→ 对外�
 | Mira 当前的行动意向与范围 | 意向与约定 | 决策智能体给出指导，对外智能体据此自主行动；能力执行不再裁决意图 | I-03、T-01 |
 | 逻辑任务、当次执行代次、计划位置、子结果采纳、完成及取消 | 任务推进 | 角色选路；Workflow 和子执行只报告本次进度。旧代次可补证，不能重启父任务 | G-04、G-05、W-06 |
 | 工具资格、调用消耗、观察覆盖范围、实际操作及其回执核对 | 能力执行 | 统一检查原生、MCP、嵌套调用。对外角色独占社会行为的发起权，平台负责最终操作 | T-01、T-02、T-03、I-04 |
-| 模型请求尝试、使用量与协议结果 | 能力执行中的模型适配路径 | 任务给出预算上限并读取消耗，不另计一份用量；预览不能变成交付历史 | T-04、T-05 |
+| 模型请求尝试、使用量与协议结果 | 能力执行中的模型适配路径 | 任务读取消耗，不另设账本或工作预算（[DEC-303](../decisions/DEC-303-task-convergence.md)）；预览不能变成交付历史 | T-04、T-05 |
 | 选记、分项完整性、来源、时态、命中续期、遗忘和容量 | 记忆与知识 | 记忆角色提交选记、评分与整理结果；上下文和历史索引只读合格结果，不另存可复活原文的历史 | I-05、M-01、M-02、M-03、M-04、M-05、M-06、M-07 |
 | 长期环境图、可复用方法与流程定义的版本 | 记忆与知识 | 任务提交验证证据或使用人工定义；当下观察来自能力执行，本次路径与嵌套位置属于任务 | W-01、W-02、W-03、W-04、W-05 |
 | 事实顺序与耐久回执 | 现有事件和存储机制 | 各所有者提交各自的事实，观察、索引与回放只读；存储不另作业务裁决 | R-03 |

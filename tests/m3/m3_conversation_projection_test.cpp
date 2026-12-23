@@ -115,7 +115,7 @@ int both_settlements_and_optional_counters() {
         R"({"detail":{"outcome":"Failed","turns":1,"total_turns":9223372036854775807,"recoveries":2,"tool_executions":4}})")));
     MIRA_CHECK(store.append(event(
         session, "ConversationSettled",
-        R"({"detail":{"outcome":"MaxTurns","turns":null,"total_turns":"bad","recoveries":false,"tool_executions":{}}})")));
+        R"({"detail":{"outcome":"Failed","turns":null,"total_turns":"bad","recoveries":false,"tool_executions":{}}})")));
     // The selected session is isolated from a malformed recognized event elsewhere.
     MIRA_CHECK(store.append(event(SessionId::generate(), "ConversationSettled", "{bad")));
     const auto view = build_conversation_view(store, session);
@@ -128,7 +128,7 @@ int both_settlements_and_optional_counters() {
     MIRA_CHECK(view.value()[2].text ==
                "loop settled: Failed (turns 1, total_turns 9223372036854775807, recoveries 2, "
                "tool_executions 4)");
-    MIRA_CHECK(view.value()[3].text == "loop settled: MaxTurns");
+    MIRA_CHECK(view.value()[3].text == "loop settled: Failed");
     return 0;
 }
 

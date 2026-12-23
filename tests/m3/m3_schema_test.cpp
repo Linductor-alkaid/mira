@@ -162,14 +162,13 @@ int decision_parse_outcomes() {
     return 0;
 }
 
-int repair_policy_is_bounded() {
+int repair_request_is_fresh_and_sanitized() {
     const auto request = decision_request("");
     auto failure = parse_decision(request, testing::text_response("not json"));
     MIRA_CHECK(failure.outcome == DecisionParseOutcome::Malformed);
 
-    const RepairPolicy policy{1, 512};
-    RepairBudget budget;
-    auto repair = build_schema_repair_request(request, failure, policy, budget);
+    const RepairPolicy policy{512};
+    auto repair = build_schema_repair_request(request, failure, policy);
     MIRA_CHECK(repair.has_value());
     MIRA_CHECK(repair.value().request_id != request.request_id);
     MIRA_CHECK(repair.value().input.size() == request.input.size() + 1);
@@ -183,8 +182,8 @@ int repair_policy_is_bounded() {
     MIRA_CHECK(repair.value().output_contract.canonical_schema_digest ==
                request.output_contract.canonical_schema_digest);
 
-    budget.attempts_used = 1;
-    MIRA_CHECK(!build_schema_repair_request(request, failure, policy, budget).has_value());
+    auto second = build_schema_repair_request(request, failure, policy);
+    MIRA_CHECK(second && second.value().request_id != repair.value().request_id);
     return 0;
 }
 
@@ -200,7 +199,7 @@ int main() {
     if (const int status = decision_parse_outcomes(); status != 0) {
         return status;
     }
-    if (const int status = repair_policy_is_bounded(); status != 0) {
+    if (const int status = repair_request_is_fresh_and_sanitized(); status != 0) {
         return status;
     }
     return 0;

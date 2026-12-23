@@ -1,7 +1,6 @@
 #include "subagent_support.hpp"
 
 #include <algorithm>
-#include <limits>
 
 namespace mira {
 using subagent_support::error;
@@ -27,13 +26,8 @@ std::string subagent_status_name(SubagentStatus status) {
 Result<void> SubagentCoordinator::State::validate() const {
     if (parent.session_id.is_nil() || parent.task_id.is_nil() || parent.task_epoch == 0 ||
         parent.goal.empty() || runtime.is_nil() || !events || !artifacts ||
-        config.max_active == 0 || config.max_active > 16 || config.max_children == 0 ||
-        config.max_children > 64 || config.max_active > config.max_children ||
-        config.max_pending_results == 0 || config.max_pending_results > 64 ||
-        config.max_prompt_bytes == 0 || config.max_prompt_bytes > 64 * 1024 ||
-        config.max_result_bytes == 0 || config.max_result_bytes > 16 * 1024 ||
-        config.max_model_requests == 0 || config.max_input_tokens == 0 ||
-        config.max_output_tokens == 0) {
+        config.max_active == 0 || config.max_active > 16 || config.max_pending_results == 0 ||
+        config.max_pending_results > 64) {
         return error(ErrorCode::InvalidArgument, "invalid subagent coordinator configuration");
     }
     return {};
@@ -94,15 +88,8 @@ Result<void> SubagentCoordinator::register_profile(SubagentProfile profile) {
     auto &s = *state_;
     if (auto valid = s.validate(); !valid)
         return valid;
-    const auto &c = profile.conversation;
     if (profile.name.empty() || profile.name.size() > 64 || profile.description.size() > 1024 ||
         !profile.create_resources || !profile.model.validate() ||
-        c.limit_mode != ConversationLimitMode::Finite || c.max_turns == 0 || c.max_turns > 64 ||
-        c.max_output_tokens_per_turn == 0 || c.max_output_tokens_per_turn > 16 * 1024 ||
-        c.max_recoveries > 8 || c.max_output_continuations > 8 || profile.timeout.count() <= 0 ||
-        profile.timeout > std::chrono::minutes(10) || profile.max_input_tokens_per_request == 0 ||
-        profile.max_input_tokens_per_request > 1024 * 1024 || profile.allowed_tools.size() > 128 ||
-        profile.max_active_tools == 0 || profile.max_active_tools > 64 ||
         (profile.tool_access != SubagentToolAccess::StaticReadOnly &&
          profile.tool_access != SubagentToolAccess::Discover) ||
         (profile.tool_access == SubagentToolAccess::Discover &&
@@ -145,28 +132,18 @@ Result<SubagentHandle> SubagentCoordinator::State::spawn(const std::string &name
     const auto found = profiles.find(name);
     if (found == profiles.end())
         return error(ErrorCode::NotFound, "subagent profile is not registered");
-    if (prompt.empty() || prompt.size() > config.max_prompt_bytes) {
-        return error(ErrorCode::ResourceExhausted, "subagent prompt capacity exceeded");
+    if (prompt.empty()) {
+        return error(ErrorCode::InvalidArgument, "subagent prompt is empty");
     }
     const auto active =
         std::count_if(children.begin(), children.end(), [](const auto &c) { return !c->done; });
     const auto pending = std::count_if(children.begin(), children.end(),
                                        [](const auto &c) { return !c->snapshot.claimed; });
-    if (children.size() >= config.max_children ||
-        static_cast<std::size_t>(active) >= config.max_active ||
+    if (static_cast<std::size_t>(active) >= config.max_active ||
         static_cast<std::size_t>(pending) >= config.max_pending_results) {
         return error(ErrorCode::ResourceExhausted, "subagent execution/result capacity exceeded");
     }
     const auto &profile = *found->second;
-    const auto turns = static_cast<std::uint64_t>(profile.conversation.max_turns);
-    const auto inputs = turns * profile.max_input_tokens_per_request;
-    const auto outputs = turns * profile.conversation.max_output_tokens_per_turn;
-    if (turns > config.max_model_requests - reserved_requests ||
-        inputs > config.max_input_tokens - reserved_inputs ||
-        outputs > config.max_output_tokens - reserved_outputs) {
-        return error(ErrorCode::ResourceExhausted,
-                     "subagent cumulative delegation budget exceeded");
-    }
     auto child = std::make_shared<Child>();
     child->snapshot.handle = {SessionId::generate(), TaskId::generate(), OperationId::generate()};
     child->snapshot.profile = name;
@@ -180,12 +157,7 @@ Result<SubagentHandle> SubagentCoordinator::State::spawn(const std::string &name
     child->context.task_epoch = child->spec.task_epoch;
     child->context.operation = child->snapshot.handle.execution_id;
     child->context.started_at = Timestamp::now();
-    const auto limit = std::chrono::steady_clock::now() + profile.timeout;
-    child->context.deadline = caller.deadline ? std::min(*caller.deadline, limit) : limit;
     children.push_back(child);
-    reserved_requests += turns;
-    reserved_inputs += inputs;
-    reserved_outputs += outputs;
     if (auto stored = emit("SubagentSpawned", &child->snapshot); !stored) {
         child->done = true;
         child->snapshot.claimed = true;

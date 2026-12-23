@@ -95,9 +95,7 @@ ModelGateway::ModelGateway(kairo::Executor &executor, ModelRouter router,
                            std::shared_ptr<IArtifactSource> artifacts, PriceTable prices,
                            ModelGatewayConfig config)
     : executor_(executor), router_(std::move(router)), artifacts_(std::move(artifacts)),
-      config_(config), ledger_(std::move(prices)) {
-    repair_policy_ = config.repair_policy;
-}
+      config_(config), ledger_(std::move(prices)) {}
 
 void ModelGateway::register_provider(std::shared_ptr<IModelProvider> provider) {
     if (provider == nullptr) {
@@ -285,7 +283,7 @@ Result<ModelCallOutcome> ModelGateway::infer(const ModelRequest &original_reques
     query.required_tools = request.tools.size();
     query.needs_sse = options.stream;
     query.max_sensitivity = max_request_sensitivity(request);
-    // A finite loop reserves a cumulative task budget. Only this generation
+    // A caller may specify a cumulative task budget. Only this generation
     // needs to fit the profile. The ledger still enforces the full task limits.
     auto per_call = request.budget;
     if (per_call.scope == ModelBudgetScope::Task) {

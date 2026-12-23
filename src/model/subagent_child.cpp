@@ -25,39 +25,26 @@ void SubagentCoordinator::State::settle(const std::shared_ptr<Child> &child, Sub
         } else
             structured = std::move(parsed).value();
     }
-    if (structured && to_json_string(*structured).size() > 32 * 1024) {
-        status = SubagentStatus::Failed;
-        answer.clear();
-        structured.reset();
-        summary = "child structured result encoding capacity exceeded";
-    }
     if (status == SubagentStatus::Answered) {
-        if (answer.size() > config.max_result_bytes ||
-            to_json_string(JsonValue{answer}).size() > 32 * 1024) {
+        try {
+            ArtifactWriteSpec spec;
+            spec.media_type = "text/plain; charset=utf-8";
+            spec.encoding = ArtifactEncoding::Utf8;
+            spec.sensitivity = Sensitivity::Sensitive;
+            spec.content_schema = {1, 0};
+            spec.max_bytes = answer.size();
+            auto writer = artifacts->begin(spec);
+            if (writer && writer.value().write(answer.data(), answer.size())) {
+                auto committed = artifacts->commit(writer.value());
+                if (committed)
+                    artifact = committed.value();
+            }
+        } catch (...) { /* A failed artifact is explicit below; no raw error text. */
+        }
+        if (!artifact) {
             status = SubagentStatus::Failed;
             answer.clear();
-            summary = "child result capacity exceeded";
-        } else {
-            try {
-                ArtifactWriteSpec spec;
-                spec.media_type = "text/plain; charset=utf-8";
-                spec.encoding = ArtifactEncoding::Utf8;
-                spec.sensitivity = Sensitivity::Sensitive;
-                spec.content_schema = {1, 0};
-                spec.max_bytes = config.max_result_bytes;
-                auto writer = artifacts->begin(spec);
-                if (writer && writer.value().write(answer.data(), answer.size())) {
-                    auto committed = artifacts->commit(writer.value());
-                    if (committed)
-                        artifact = committed.value();
-                }
-            } catch (...) { /* A failed artifact is explicit below; no raw error text. */
-            }
-            if (!artifact) {
-                status = SubagentStatus::Failed;
-                answer.clear();
-                summary = "child result artifact could not be stored";
-            }
+            summary = "child result artifact could not be stored";
         }
     }
     const std::lock_guard lock(mutex);
@@ -136,10 +123,8 @@ void SubagentCoordinator::State::run_child(const std::shared_ptr<Child> &child,
                             ModelRouter router;
                             router.register_profile(
                                 std::make_shared<const ModelProfile>(profile.model));
-                            ModelGatewayConfig gateway_config;
-                            gateway_config.retry_budget.max_attempts = 1;
                             ModelGateway gateway(executor, std::move(router), resources.artifacts,
-                                                 PriceTable{}, gateway_config);
+                                                 PriceTable{});
                             gateway.register_provider(
                                 std::shared_ptr<IModelProvider>(std::move(resources.provider)));
                             gateway.set_event_store(events, runtime, child->spec.session_id);
@@ -150,10 +135,13 @@ void SubagentCoordinator::State::run_child(const std::shared_ptr<Child> &child,
                             loop.set_event_store(events, runtime, child->spec.session_id);
                             loop.set_tool_registry(tools.registry);
                             loop.set_model_input_supplier(std::move(resources.input_supplier));
-                            loop.set_tool_selector([&profile, &tools](const AgentLoopSpec &,
-                                                                      const ModelRequest &request) {
-                                return tools.select(request, profile.max_input_tokens_per_request);
-                            });
+                            loop.set_tool_selector(
+                                [&tools](const AgentLoopSpec &,
+                                         const ModelRequest &) -> Result<std::vector<ToolId>> {
+                                    if (tools.fatal)
+                                        return *tools.fatal;
+                                    return tools.selected;
+                                });
                             auto result = loop.run(child->spec, context);
                             if (tools.fatal) {
                                 summary = tools.fatal->safe_message;
@@ -226,12 +214,11 @@ SubagentCoordinator::State::collect(const AgentLoopSpec &spec, const OperationCo
     if (audit_error)
         return *audit_error;
     std::vector<std::string> input;
-    std::size_t bytes = 0;
     for (const auto &child : children) {
         if (!child->done || child->snapshot.claimed)
             continue;
         const auto &snapshot = child->snapshot;
-        const auto text = to_json_string(JsonValue{JsonValue::Object{
+        auto text = to_json_string(JsonValue{JsonValue::Object{
             {"kind", "subagent-result"},
             {"schema_version", 1},
             {"child_session_id", snapshot.handle.session_id.to_string()},
@@ -243,22 +230,13 @@ SubagentCoordinator::State::collect(const AgentLoopSpec &spec, const OperationCo
             {"verified_effects", static_cast<std::int64_t>(snapshot.verified_effects)},
             {"effects_uncertain", snapshot.effects_uncertain},
             {"structured", snapshot.structured.value_or(JsonValue{})}}});
-        if (text.size() > 48 * 1024) {
-            return error(ErrorCode::ResourceExhausted,
-                         "child result encoding exceeds continuation capacity");
-        }
-        if (text.size() > 48 * 1024 - bytes)
-            break;
         child->snapshot.claimed = true;
         if (auto stored = emit("SubagentResultClaimed", &child->snapshot); !stored) {
             child->snapshot.claimed = false;
             audit_error = stored.error();
             return stored.error();
         }
-        input.push_back(text);
-        bytes += text.size();
-        if (input.size() == 16)
-            break;
+        input.push_back(std::move(text));
     }
     if (wait && input.empty() && !active())
         accepting = false;

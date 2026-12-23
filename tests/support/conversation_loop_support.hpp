@@ -35,11 +35,6 @@ class ConversationFixture final {
         executor_config.queue_capacity = 32;
         executor_.initialize(executor_config);
         profile_ = std::make_shared<ModelProfile>(make_profile(dialect, "https://api.test"));
-        // The profile keeps its default output limit (16384): the loop's
-        // whole-run envelope (per-turn tokens x allowed requests) is compared
-        // against it by the router, and the shipped defaults (1024 x 15) must
-        // route. default_config_routes_against_default_profile_limits pins
-        // that contract explicitly.
         router_.register_profile(profile_);
         gateway_ = std::make_unique<ModelGateway>(executor_, router_, nullptr, PriceTable{},
                                                   gateway_config);

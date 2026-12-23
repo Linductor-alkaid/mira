@@ -60,8 +60,6 @@ class Observations final {
             return failure("limit is too small for the next character");
         const auto end = start + slice.size();
         const std::lock_guard lock(mutex_);
-        if (pending_.size() >= kDefaultToolBridgeLimits.max_calls_per_response)
-            return failure("too many undelivered reads", ErrorCode::ResourceExhausted);
         JsonValue result{JsonValue::Object{{"sample", ++sample_},
                                            {"text", std::string(slice)},
                                            {"offset", start},

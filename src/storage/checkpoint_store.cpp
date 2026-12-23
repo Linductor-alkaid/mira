@@ -470,7 +470,7 @@ void apply_json_event(TaskCheckpoint &checkpoint, const CheckpointBuilder::Confi
         std::optional<TaskState> terminal;
         if (*outcome == "Completed") {
             terminal = TaskState::Completed;
-        } else if (*outcome == "Failed" || *outcome == "MaxSteps") {
+        } else if (*outcome == "Failed") {
             terminal = TaskState::Failed;
         } else if (*outcome == "Cancelled") {
             terminal = TaskState::Cancelled;

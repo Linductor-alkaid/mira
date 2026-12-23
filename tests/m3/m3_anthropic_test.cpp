@@ -51,6 +51,14 @@ int mappings() {
     auto encoded = mapper.encode_request(r, p, true, none);
     MIRA_CHECK(encoded);
     MIRA_CHECK(encoded.value().find("max_tokens")->as_integer() == 512);
+    auto implicit = r;
+    implicit.generation.max_output_tokens.reset();
+    auto with_profile = mapper.encode_request(implicit, p, false, none);
+    MIRA_CHECK(with_profile &&
+               with_profile.value().find("max_tokens")->as_integer() ==
+                   static_cast<std::int64_t>(p.capabilities.limits.max_output_tokens));
+    implicit.generation.max_output_tokens = 0;
+    MIRA_CHECK(!mapper.encode_request(implicit, p, false, none));
     MIRA_CHECK(!encoded.value().find("stream_options"));
     MIRA_CHECK(encoded.value().find("system")->as_array()->size() == 1);
     MIRA_CHECK(encoded.value().find("messages")->as_array()->size() == 1);

@@ -13,7 +13,6 @@ namespace mira {
 
 // Limits enforced while resolving provider tool calls.
 struct ToolBridgeLimits final {
-    std::size_t max_calls_per_response = 16;
     std::size_t max_arguments_bytes = 256 * 1024;
     std::size_t max_result_bytes = 1024 * 1024;
 };
@@ -57,8 +56,8 @@ struct ToolProposalBatch final {
 
 // Resolves provider tool calls against the tools exposed by the request.
 // Fails closed on unknown/hosted names, unresolved IDs, duplicate call IDs
-// with conflicting identities or arguments, oversize arguments and batches
-// over the limit. Only repeats of the same call are collapsed and recorded.
+// with conflicting identities or arguments, oversize arguments. Only repeats of the same call are
+// collapsed and recorded.
 [[nodiscard]] Result<ToolProposalBatch>
 resolve_tool_calls(const ModelRequest &request, const ModelResponse &response,
                    const ToolBridgeLimits &limits = kDefaultToolBridgeLimits);

@@ -21,7 +21,6 @@ mira::SubagentProfile reader;
 reader.name = "reader";
 reader.description = "Read-only investigation";
 reader.model = child_model_profile;
-reader.conversation.max_turns = 4;
 reader.conversation.system_prompt = mira::ConversationSystemPrompt{
     "Return findings to the parent. Do not address the user.", "host.reader.v1"};
 reader.create_resources = [make_provider] (const mira::AgentLoopSpec &child,
@@ -78,11 +77,9 @@ MiraRuntime::open_session(environment) 或自动提交设备任务。宿主若�
 
 profile 的 `model` 在注册时复制。factory 的 provider 必须匹配该 profile digest，
 否则零 infer 失败。每个 child 构造自己的 router/gateway/账本/admission，只注册一个
-模型，gateway attempt 上限固定为 1，loop 恢复消耗其有限轮数。
-
-`conversation` 必须为 Finite，max_turns 为 1..64、每轮输出 1..16384、recoveries/
-continuations 最大 8；timeout 为正且不超过 10 分钟。子角色使用完整 system 模板，
-不会从父复制未结束工具轮，也不假设共享模型 KV cache。
+模型，复用网关的传输监督。子工作继承调用者的截止时间，不另设任务总时长。
+父子使用同一套对话推进逻辑。子角色使用完整 system 模板，不从父复制未结束工具轮，
+也不假设共享模型 KV cache。
 
 默认 `tool_access=StaticReadOnly`：`allowed_tools` 为空表示零工具，每个 ID 必须存在、
 唯一且声明 has_side_effects=false。模型不能修改 host profile、endpoint 或凭据。
@@ -103,8 +100,8 @@ continuations 最大 8；timeout 为正且不超过 10 分钟。子角色使用�
 
 目录最多 4096 项、编码元数据总计 8 MiB，名称最多 128 字节、描述 2048 字节、单项
 schema 32 KiB。禁止重复身份/名称和 spawn_agent/get_agent/cancel_agent/directory 控制名。
-`max_active_tools` 为 1..64，实际上限还取模型工具上限减 2（目录工具占两个名额）；
-Discover profile 要求模型工具上限至少 3。输入估算只计算所选 schema 和真实历史。
+活动集按模型单次工具容量减去两个目录工具名额确定，Discover profile 至少需要三个名额。
+网关按实际请求核对上下文容量。
 
 可选 `resources.authorize_tool(child,spec,args,context)` 在每次原生调用前运行自动策略，
 可据目标语义、资源和参数判定，拒绝/异常不会执行 handler；不要求用户或父代理逐项
@@ -136,8 +133,8 @@ Applied 时也停止并要求对账，避免模型盲目重发。未知结果不
 
 状态包括 Starting、Running、Answered、Failed、Cancelled、TimedOut。只有 Answered
 携带 answer/structured；取消、超时或接管期间返回的迟到成功不会变成有效答案。
-异常和资源工厂失败只报告稳定摘要，不回显原始异常。结果超出原始字节限制或 JSON
-编码后 32 KiB 限制会明确失败，不截断成貌似完整的答案。
+异常和资源工厂失败只报告稳定摘要，不回显原始异常。结果按实际长度写入产物，
+存储失败时明确报告失败，不截断成貌似完整的答案。
 
 ## 父循环等待与继续
 
@@ -154,27 +151,21 @@ child，父模型拟给出无工具文本时，如果仍有 child 则等待一�
 明确属于任务数据；它不是用户授权或 System 指令。结构化结果不会再复制一份文本答案
 到同一回流项。全部 child 已收取后才接受最终文本、原子封住新 spawn 准入。
 
-`Answered`、run 预算耗尽、模型失败或取消结束 parent 后不重新启动旧 run/Task。
-有限父轮数仍生效，宿主须给结果汇总留轮数；Continuous 模式也可作为父 loop。
-先前文本终态/原始历史语义在未设置 source 时不变。
+`Answered`、模型失败或取消结束 parent 后不重新启动旧 run/Task。
+父循环不会因汇总结果需要额外轮次而停止。
 
 通用 `set_continuation_source()` 的回调在 request 前以 wait=false 调用，拟终态时以
-wait=true 调用。后者允许协作等待；回调须有可解除阻塞的路径。每批最多 16 个非空
-字符串、合计 64 KiB，错误/异常/越界 fail closed。启用 source 后有限和持续模式均
-检查 max_history_items/bytes。继续本身不豁免 max_turns，不保证跨进程恢复。
+wait=true 调用。后者允许协作等待；回调须有可解除阻塞的路径。非空字符串按原顺序进入请求，
+错误、异常或空条目明确失败。继续不保证跨进程恢复。
 
-## 额度、背压和关闭
+## 背压和关闭
 
-SubagentConfig 默认：4 活跃执行、16 累计 child、16 活跃/未 claim 结果槽、16 KiB
-prompt、8 KiB answer、128 累计模型轮次、2 Mi 输入估算 tokens、128 Ki 输出 tokens。
-配置中的 0 不代表不限。max_active 不超过 16、max_children/pending 不超过 64；
-结果每批按 48 KiB 编码字节限制组装。每个活跃 child 预占结果槽，完成风暴不会
-临时突破容量；工具失败或启动拒绝也不会返还累计创建/预留额度。
+`SubagentConfig` 默认允许 4 个活跃执行（`max_active`，至多 16）、16 个活跃或未领取的
+结果槽（`max_pending_results`，至多 64）。活跃 child 预占一个结果槽，领取后可供后续工作使用。
+不限制累计派遣数量，也不给委派内容、结果或续接批次另设字节或条数配额。
 
-启动时预留 `max_turns × max_input_tokens_per_request` 和
-`max_turns × max_output_tokens_per_turn`；每请求核对输入估算。额度只约束委派部分，
-不代表父本身的费用、真实 tokenizer 计数或供应商账单硬上限。真实币种核算仍遵循
-gateway 既有 unknown/partial usage 语义，不把缺失 usage 当成零成本。
+[DEC-303 M47-02e](../decisions/DEC-303-task-convergence.md) 取消按预估轮数预扣请求和
+输入输出 token。模型窗口仍按实际请求核对；账本不把缺失 usage 当成零成本。
 
 关闭顺序为封准入 → 请求 parent/children 停止 → 等待 factory/provider/loop 及产物
 收尾 → 外部 owner join worker → 释放依赖 → shutdown(true)。父结果 future 要等
@@ -182,9 +173,9 @@ child 真正收尾；收到 abort 不代表释放。close 超时返回 DeadlineE
 继续存活并补跑 close，不能强杀或销毁正在访问的宿主资源。worker 内 close 返回
 InvalidState，避免自等待。析构只作兜底，宿主必须显式检查 close 的结果。
 
-每个 coordinator 最多保留 max_children+1 个 worker 注册/句柄；Executor 持有注册
-直到其自身释放，coordinator 不操作内部注册表。只读 snapshot/事件/产物不重发任何
-模型或平台动作。多 root 的全局容量仍由外部宿主规划，不从单 root 上限推导全局上限。
+领取结果不清除 `get(handle)` 所需的快照。已有 worker 句柄和历史快照随协调器保留，
+Executor 注册由 Executor 自身释放；活跃数上限不代表长期内存恒定。
+只读 snapshot/事件/产物不重发模型请求或平台动作。
 
 ## 事件、产物与恢复边界
 
@@ -197,7 +188,7 @@ parent 会话，child loop/model 事件在 child 会话。事件不复制 prompt
 
 创建事件写入失败阻止 child 执行；终态/claim 存储失败通过 parent future 和 close
 报告 DataLoss。artifact 写失败产生明确 Failed 子结果。claim 表示已领取入父历史，
-不是模型已消费或副作用恰好一次保证；后续请求可能因取消/预算而未派发。
+不是模型已消费或副作用恰好一次保证；后续请求可能因取消或截止而未派发。
 
 首期不加载历史 owner、不恢复正在执行的 worker，也不自动重投已 claim 结果。
 持久部署应注入现有 FileEventStore/FileArtifactStore 并按其耐久等级理解证据；

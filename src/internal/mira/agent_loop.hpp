@@ -30,7 +30,6 @@ enum class LoopOutcome : std::uint8_t {
     Completed, // Goal verified against a fresh observation.
     Failed,    // Non-recoverable failure or the model declared failure.
     Cancelled, // Cancellation or admission rejection.
-    MaxSteps,  // Step budget exhausted before verification.
 };
 
 [[nodiscard]] std::string loop_outcome_name(LoopOutcome outcome);
@@ -44,7 +43,7 @@ enum class StepPhase : std::uint8_t {
 };
 
 struct LoopStepRecord final {
-    std::uint32_t step = 0;
+    std::uint64_t step = 0;
     StepPhase phase = StepPhase::Observed;
     ObservationId observation;
     ModelRequestId model_request;
@@ -58,20 +57,14 @@ struct AgentLoopResult final {
     LoopOutcome outcome = LoopOutcome::Failed;
     std::vector<LoopStepRecord> steps;
     std::string safe_summary;
-    std::uint32_t recoveries = 0;
-    std::uint32_t repairs = 0;
+    std::uint64_t recoveries = 0;
+    std::uint64_t repairs = 0;
 };
 
 struct AgentLoopConfig final {
-    std::uint32_t max_steps = 16;
-    // Bounded retries for recoverable observation/model failures per step.
-    std::uint32_t max_recoveries_per_step = 1;
     std::chrono::milliseconds model_call_deadline{30'000};
     // Observation freshness expectations for verification captures.
     std::chrono::milliseconds observation_max_age{2'000};
-    // Whole-run budget for tool executions (RULE-08); exhausting it settles
-    // the loop as Failed instead of queuing unbounded work.
-    std::uint32_t max_tool_executions = 32;
     // Bounded user-message queue; overflow rejects the enqueue.
     std::size_t max_pending_user_messages = 16;
 };

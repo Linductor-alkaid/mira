@@ -27,6 +27,8 @@ M47-02c 只合并现有环境和对话循环中的工具批次执行，并让子
 
 M47-02d 收敛现有循环的模型调用期限、停止与刷新判断。格式修复不再绕开网关失败和拒绝终态，不另建模型调用或任务入口。
 
+M47-02e 移除 Harness 工作预算。模型和存储容量、调用者停止、单次 I/O 期限、并发背压及效果核验不属于任务工作预算。
+
 ## 设计与决策依据
 
 - [任务收敛](../design/task-convergence.md) §2–4：明确决定建约，撤事后分类和独立宿主编排。
@@ -40,8 +42,9 @@ M47-02d 收敛现有循环的模型调用期限、停止与刷新判断。格式
 - [ ] `M47-02` 当下与到期工作共用真实任务执行，验证准备失败结算、真实目标、原操作效果和交付。旧 `TurnEngine` 的五个切片撤销进度认定，不在该路径上续做。[M46-05 §28](m46-conversation-capability.md) 已清除该装配及其专测，不恢复旧专用循环。
   - [x] `M47-02a` Completed：按 DEC-303，在已登记且配置启动的任务上统一处理拒绝、异常和取消。验证原绑定、无假完成、迟到失败不覆盖已推进任务。只覆盖实时 Runtime 启动交接，不用测试回调代替正式角色、目标验证或重开查证。
   - [x] `M47-02b` Completed：普通验证按原动作号生效；即时及到期恢复共用一份待核动作，覆盖只写开始、已完成未验证、结果未知和明确拒绝。
-  - [x] `M47-02c` Completed：共用整批预算、逐项停止、插话与回执处理，按原提案号关联子工作授权、派发和核验。
+  - [x] `M47-02c` Completed：共用批次执行、逐项停止、插话与回执处理，按原提案号关联子工作授权、派发和核验。
   - [x] `M47-02d` Completed：环境与对话共用模型调用期限、终止与刷新判断。修复遇到网关错误或明确拒绝时不再重发，取消优先于新消息刷新。
+  - [x] `M47-02e` Completed：取消环境、对话与委派循环的工作配额，计数只作诊断；不维护有限与持续两种路径。
 - [ ] `M47-03` 验证父执行与一层子工作交接，区分“已领取”和“已用于判断”。
 
 ## 决策与冻结回答
@@ -108,6 +111,17 @@ M47-02d 收敛现有循环的模型调用期限、停止与刷新判断。格式
 - Linux x86_64、GCC 13.3、CMake 3.28.3、Debug。`cmake --build build/debug -j10` 通过；`ctest --test-dir build/debug -j4 -R 'mira_m3_(agent_loop|tool_loop|conversation|continuous|assistant_speech|gateway|schema)|mira_m3[45]_subagent|agent_harness' --output-on-failure` 通过（19/19）。原 DEC-067 的过滤回归现与供应商失败共用 `terminal_provider_status_never_requests_another_answer`。
 - `ctest --test-dir build/debug -j4 --output-on-failure` 全量通过（224/224）。`python3 tools/check_architecture.py .`（存量 16，新增 0）、`python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .`、变更 C++ 文件 `clang-format --dry-run --Werror`、`git diff --check` 通过。
 - 未验：没有正式角色接线，不能通过本轮证明即时、到期和自主工作由同一任务推进，也未验证实际外部效果和交付。由 Mira Maintainers 在 M47-02 接线后补验，父子交接待 M47-03；入口和 Mirage 分别待 B03、B08。
+
+## M47-02e 实施与验证（2026-12-21）
+
+- [环境循环](../../src/model/agent_loop.cpp)与[对话循环](../../src/model/conversation_loop.cpp)不再按步骤、轮次、单批或累计工具数、恢复、续写、历史长度或阅读页数结算。移除按轮预扣模型请求和 token、框架指定的生成长度、配额耗尽终态及有限/持续分流。保留原操作回执、取消、更正、目标核验及明确失败语义。独立网关显式限额与协议容量不变。
+- [子工作](../../src/model/subagent.cpp)不另设任务总期限或累计派遣额度。[结果回流](../../src/model/subagent_child.cpp)不再预设内容和编码大小；产物存储失败仍失败。[续接](../../tests/m34/m34_continuation_test.cpp)验证同批超过 16 项和 64 KiB；[委派](../../tests/m34/m34_subagent_bounds_test.cpp)验证单槽重用 20 次、连续 20 次空输出后完整交回 50 KiB 结果。
+- [环境推进](../../tests/m3/m3_agent_loop_test.cpp)、[工具回执](../../tests/m3/m3_tool_loop_test.cpp)、[对话](../../tests/m3/m3_continuous_conversation_test.cpp)覆盖 20 次动作、40 轮工具、单批 40 次调用、大回执末项、长历史与 1024 轮压缩。保留主动取消、拒绝和不完整工具调用不派发的检查。
+- 首轮定向暴露 Messages 编码缺必填 `max_tokens`，改由[方言](../../src/model/model_anthropic.cpp)取模型档案的输出容量。首轮全量 220/224，修正模型窗口留位、已撤双模式及工具历史条数预期；[文件工具回归](../../tests/m46/m46_basic_tools_test.cpp)按实际进入请求的原文验证覆盖资格，压缩器不得改写最近完整轮，局部读取仍不授权整文件覆盖。
+- 移除委派内容配额后，原本预期拒绝 17 KiB 委派与 20,000 字节结果的两项测试失败。改验长委派可达、空委派拒绝、大结果完整进入父请求以及存储失败仍可见。
+- Linux x86_64、GCC 13.3、CMake 3.28.3、Debug。`cmake --build build/debug -j10` 通过；`ctest --test-dir build/debug -j4 --timeout 90 -R 'mira_m3_(agent_loop|tool_loop|tool_selection|conversation|continuous|assistant_speech|gateway|schema|tool_test|anthropic|supervisor_budget)|mira_m3[45]_(subagent|continuation)|mira_m29_(loop|restart_replay)|agent_harness|loop_discovery|mira_m30_persona|mira_m36_memory_agent_model|mira_m46_basic_tools' --output-on-failure` 通过（30/30）。
+- `ctest --test-dir build/debug -j4 --timeout 90 --output-on-failure` 全量通过（224/224）。`python3 tools/check_architecture.py .`（存量 16，新增 0）、`python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .`、变更 C++ 文件 `clang-format --dry-run --Werror`、`git diff --check` 通过。90 秒是测试运行器的超时，不是 Mira 的工作期限。
+- 未验：使用脚本模型与模拟环境，未接正式角色、公开入口或真实服务和平台；未做长期驻留资源测试，环境步骤、已领取子工作快照仍可能随工作量增长。由 Mira Maintainers 在 M47-02/03 接线及目标服务、平台可用后补验真实交接、长期运行和外部效果，入口与 Mirage 分别待 B03、B08。此次不关闭 M47-02、M47-03 或 B04。
 
 ## 验证记录（历史）
 

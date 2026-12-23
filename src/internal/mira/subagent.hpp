@@ -41,7 +41,7 @@ struct SubagentSnapshot final {
     SubagentHandle handle;
     std::string profile;
     SubagentStatus status = SubagentStatus::Starting;
-    // Bounded result, only populated for Answered. Not a user-facing utterance.
+    // Result, only populated for Answered. Not a user-facing utterance.
     std::string answer;
     std::string safe_summary;
     std::optional<JsonValue> structured;
@@ -104,26 +104,14 @@ struct SubagentProfile final {
     // view in resources.tools (read-only module entries) or resources.tool_catalog
     // with explicit authorizers and effect verification.
     SubagentToolAccess tool_access = SubagentToolAccess::StaticReadOnly;
-    std::size_t max_active_tools = 16; // Discover: 1..64, plus two directory tools.
     SubagentResourceFactory create_resources;
     std::optional<JsonSchema> output_schema;
-    std::chrono::milliseconds timeout{60'000};
-    std::uint64_t max_input_tokens_per_request = 16'384;
 };
 
 struct SubagentConfig final {
     std::size_t max_active = 4;
-    std::size_t max_children = 16;
     // One result slot is reserved for every active/unclaimed child.
     std::size_t max_pending_results = 16;
-    std::size_t max_prompt_bytes = 16 * 1024;
-    std::size_t max_result_bytes = 8 * 1024;
-    // Cumulative reserved ceilings, never refunded (including failures).
-    // Inputs use Mira's estimate, outputs the requested generation ceiling;
-    // these are delegation quotas, not a provider billing guarantee.
-    std::uint64_t max_model_requests = 128;
-    std::uint64_t max_input_tokens = 2 * 1024 * 1024;
-    std::uint64_t max_output_tokens = 128 * 1024;
 };
 
 // DEC-099/M34: single-root Harness owner. It creates ordinary no-observation

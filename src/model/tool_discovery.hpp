@@ -71,8 +71,8 @@ class ToolDiscovery final {
     const std::vector<ToolId> &selected() const { return selected_; }
     Result<void> select(ModelRequest &request, const ProfileLimits &limits);
     bool has_registry() const { return registry_ != nullptr; }
-    [[nodiscard]] Result<ToolExecutionRecord>
-    execute(const ToolProposal &proposal, const OperationContext &context, bool continuous);
+    [[nodiscard]] Result<ToolExecutionRecord> execute(const ToolProposal &proposal,
+                                                      const OperationContext &context);
 
   private:
     BuiltinToolRegistry *registry_;

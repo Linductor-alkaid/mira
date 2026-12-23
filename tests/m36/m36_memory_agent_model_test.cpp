@@ -127,8 +127,6 @@ int main_agent_delegates_and_continues_with_loaded_memory() {
     gateway.register_provider(provider);
     gateway.set_context_supplier(fixture.service->context_supplier());
     ConversationLoopConfig config;
-    config.max_turns = 4;
-    config.max_recoveries = 0;
     ConversationLoop loop(gateway, config);
     loop.set_tool_registry(registry);
     loop.set_history_transformer(fixture.service->history_transformer(binding.work.task_id));

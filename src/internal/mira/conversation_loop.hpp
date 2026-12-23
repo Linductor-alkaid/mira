@@ -19,11 +19,6 @@
 
 namespace mira {
 
-// DEC-056: Finite preserves the original whole-run limits; Continuous opts
-// into request-level budgets and bounded retained state, without an accumulated
-// turn/tool cutoff. Zero finite limits keep their original meaning.
-enum class ConversationLimitMode : std::uint8_t { Finite, Continuous };
-
 // Identifies requests built with the loop's built-in System template.
 // Host suppliers must still match their own authorized task and session.
 [[nodiscard]] bool is_builtin_conversation_request(const ModelRequest &request) noexcept;
@@ -45,40 +40,17 @@ struct ConversationSystemPrompt final {
 };
 
 struct ConversationLoopConfig final {
-    // Whole-run bound on model turns; exhausting it settles as MaxTurns.
-    std::uint32_t max_turns = 12;
-    // Bounded retries per run (Finite) or consecutive failure episode
-    // (Continuous). A valid tool round starts a fresh episode.
-    std::uint32_t max_recoveries = 2;
     std::chrono::milliseconds model_call_deadline{30'000};
-    // Whole-run tool execution budget for explicitly Finite work.
-    std::uint32_t max_tool_executions = 32;
-    // Bounded continuations for a tolerated max_tokens cutoff (status
-    // Incomplete, reason MaxOutputTokens), independent of max_recoveries:
-    // the partial protocol-allowed text is kept in the history and the model
-    // is asked to continue from the cut; a reply cut off mid tool call is
-    // discarded unexecuted. In Continuous, a valid tool round resets this
-    // episode budget. After the budget is spent the run settles Failed
-    // with an explicit output-limit summary instead of regenerating.
-    std::uint32_t max_output_continuations = 2;
-    // Per-turn generation bound.
-    std::uint64_t max_output_tokens_per_turn = 1024;
     std::optional<ReasoningEffort> reasoning_effort{};
     std::optional<ThinkingMode> thinking{};
     InferOptions inference{};
-    ConversationLimitMode limit_mode = ConversationLimitMode::Finite;
-    // Continuous-only active bounds, never accumulated task limits. History
-    // is checked after compaction, before the next model dispatch. Bytes mean
-    // the serialized canonical input array, not RSS or artifact payloads.
-    std::size_t max_history_items = 128;
-    std::size_t max_history_bytes = 2 * 1024 * 1024;
+    // Recent diagnostics only. Eviction never stops work or removes model input.
     std::size_t max_retained_turns = 64;
-    std::uint32_t max_tools_per_turn = 32;
     // Bounded user-message queue (M28/DEC-068 §4.4): the symmetric
     // counterpart of AgentLoop::max_pending_user_messages. Overflow rejects
     // the enqueue with ResourceExhausted instead of dropping the message.
     std::size_t max_pending_user_messages = 16;
-    // Empty optional preserves the built-in v1 prompt and its legacy digest.
+    // Empty optional selects the built-in prompt and its template digest.
     // Present configuration is validated before callbacks or request assembly;
     // invalid values fail run() with InvalidArgument, never fall back.
     std::optional<ConversationSystemPrompt> system_prompt{};
@@ -88,7 +60,6 @@ enum class ConversationOutcome : std::uint8_t {
     Answered,  // The model produced a terminal text answer.
     Failed,    // Non-recoverable failure, refusal or filtering.
     Cancelled, // Cancellation or admission rejection.
-    MaxTurns,  // Turn budget exhausted before a terminal answer.
 };
 
 [[nodiscard]] std::string conversation_outcome_name(ConversationOutcome outcome);
@@ -102,7 +73,7 @@ struct ConversationTurnRecord final {
 
 struct ConversationLoopResult final {
     ConversationOutcome outcome = ConversationOutcome::Failed;
-    // Complete in Finite mode; recent bounded window in Continuous mode.
+    // Recent diagnostic window; total_turns counts all rounds.
     std::vector<ConversationTurnRecord> turns;
     std::uint64_t total_turns = 0;
     std::uint64_t turn_records_dropped = 0;
@@ -124,26 +95,8 @@ struct ConversationLoopResult final {
     // identity with reuse_count >= 2 on an image-bearing supply. Zero without
     // an identity provider or without qualifying supplies.
     std::uint64_t supplied_input_reuse_annotations = 0;
-    // Bounded max_tokens continuations spent by this run (DEC follow-up to
-    // MIRA-20261009-002); zero without a tolerated cutoff.
+    // Provider output cutoffs followed by a continuation.
     std::uint64_t output_continuations = 0;
-    // Terminal truncation reason (MIRA-20261022-001 / DEC-065, amended by
-    // DEC-066): the reason the provider reported for the incomplete output
-    // that ended the run. It is set on the two terminal failures caused by an
-    // incomplete model output - the continuation budget being exhausted
-    // (MaxOutputTokens) and the recovery budget being exhausted after an
-    // incomplete reply (ContextWindow/Other, or whichever reason the provider
-    // reported). Every other terminal - Answered, MaxTurns, Cancelled and
-    // Failed for any other cause (tool budget, refusal, admission) - leaves it
-    // empty, and so does an incomplete output whose provider reported no
-    // reason. The counter above reports every tolerated cutoff of the run,
-    // including those the model recovered from; this field reports why the
-    // run ended, so hosts classify the terminal state without reading the
-    // safe_summary text.
-    std::optional<IncompleteReason> terminal_incomplete_reason;
-    // Last text fragment on output-limit exhaustion. Display evidence only,
-    // never the answer, a tool proposal or part of a diagnostic event.
-    std::string terminal_partial_text;
     // Requests whose tool-history replay came from the host compaction seam
     // (DEC-088 follow-up), and requests where the seam degraded to the raw
     // replay (Error, exception, empty or invalid result). Both zero without
@@ -207,21 +160,9 @@ using ModelInputIdentityProvider =
     std::function<std::optional<InputReuseMeta>(const AgentLoopSpec &)>;
 
 // Optional host compaction seam over the canonical tool-history replay
-// (DEC-088 history-compaction follow-up to the DEC-053 seam; downstream
-// ledger MIRA-20261014-006). The loop owns the round-trip history and
-// replays it verbatim into every request, so a host that wants watermark
-// compaction, reference replacement or summarization can never see it
-// today. With a transformer wired, the loop hands the full canonical
-// history to the callback once per assembled request (after tool rounds
-// complete, before build_request, on the run() caller's worker — bounded
-// and free of blocking work, like ModelInputSupplier) and replays the
-// returned list instead. The callback receives the loop's own items and
-// must return provider-valid conversation items: User/Assistant roles
-// only, tool calls still paired with their results in execution order.
-// Any failure shape degrades to the raw replay with a visible event —
-// an Error return, an empty result, a structurally invalid list (System
-// role or empty content) or an exception never block the loop. Without
-// the transformer, request assembly stays unchanged byte for byte.
+// Optional synchronous compaction before request assembly. Commit valid
+// User/Assistant history with complete tool pairs and the latest round intact.
+// On error or invalid output, emit a diagnostic and keep the original history.
 using HistoryTransformer =
     std::function<Result<std::vector<ModelInputItem>>(const std::vector<ModelInputItem> &history)>;
 
@@ -229,14 +170,14 @@ using HistoryTransformer =
 // Called before each request (wait=false) and before accepting terminal text
 // (wait=true). The latter may wait cooperatively on the caller's managed I/O
 // worker for outstanding work. Empty means no continuation. Errors/exceptions
-// fail closed. At most 16 nonempty strings / 64 KiB per call; the loop fixes
+// fail closed. Each item must be nonempty. The loop fixes
 // User role, Internal authority and provenance. Configure before run().
 using ConversationContinuationSource = std::function<Result<std::vector<std::string>>(
     const AgentLoopSpec &, const OperationContext &, bool wait)>;
 
 // The no-observation conversational loop (DEC-047): model -> tool proposal ->
-// execute -> result -> model, driven over the same ModelGateway, admission and
-// budget contracts as the device agent loop. There is no environment, no
+// execute -> result -> model, driven over the same ModelGateway and admission
+// contracts as the device agent loop. There is no environment, no
 // observation and no device verification: a plain text answer is the terminal
 // state. Tool rounds ride the canonical ToolCallPart/ToolResultPart items, so
 // providers see native function_call/function_call_output semantics instead of
@@ -294,7 +235,7 @@ class ConversationLoop final {
     // the seam can rewrite or shrink the replay, never block the loop or
     // strip its history silently. Wire once before run(), like the other
     // setters.
-    // Continuous mode commits valid transformed history for subsequent turns.
+    // The loop commits valid transformed history for subsequent turns.
     // It additionally validates complete call/result groups and an unchanged
     // latest-round suffix, including signed thinking. On degradation the raw
     // history remains; exceeding its active capacity fails visibly.

@@ -30,10 +30,13 @@ Result<JsonValue> AnthropicMessagesV1Mapper::encode_request(const ModelRequest &
         return make_model_error(ModelDomainCode::CapabilityMismatch,
                                 "extra_body requires Chat Completions mapper");
     }
+    // Messages requires max_tokens on the wire. Without a caller override use
+    // the same physical output window as context admission, not a loop quota.
+    const auto output_limit = request.generation.max_output_tokens.value_or(
+        profile.capabilities.limits.max_output_tokens);
     if (request.output_contract.mode != OutputMode::Text || request.generation.seed ||
         request.generation.service_tier || request.data_policy.organization ||
-        request.data_policy.project || !request.generation.max_output_tokens ||
-        *request.generation.max_output_tokens == 0)
+        request.data_policy.project || output_limit == 0 || output_limit > INT64_MAX)
         return unsupported();
     // DEC-105: the Messages dialect has no seed field, so a decoding default
     // fails closed even when a profile's generation policy claims otherwise;
@@ -122,9 +125,8 @@ Result<JsonValue> AnthropicMessagesV1Mapper::encode_request(const ModelRequest &
     auto common = ChatCompletionsV1Mapper{}.encode_request(translated, profile, stream, artifacts);
     if (!common)
         return common.error();
-    JsonValue::Object root{
-        {"model", profile.model_selector},
-        {"max_tokens", static_cast<std::int64_t>(*request.generation.max_output_tokens)}};
+    JsonValue::Object root{{"model", profile.model_selector},
+                           {"max_tokens", static_cast<std::int64_t>(output_limit)}};
     for (const char *key : {"temperature", "top_p", "stream"})
         if (const auto *field = common.value().find(key))
             root.emplace_back(key, *field);

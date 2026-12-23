@@ -376,7 +376,11 @@ int request_scoped_budget_and_overflow() {
     large.input_tokens = std::numeric_limits<std::uint64_t>::max();
     const auto huge_task = TaskId::generate();
     MIRA_CHECK(huge.reserve(huge_task, unlimited, large));
-    MIRA_CHECK(!huge.reserve(huge_task, unlimited, large));
+    // Accounting saturates, but only an explicit quota may reject more work.
+    MIRA_CHECK(huge.reserve(huge_task, unlimited, large));
+    auto limited = unlimited;
+    limited.max_input_tokens = large.input_tokens;
+    MIRA_CHECK(!huge.reserve(huge_task, limited, large));
     unlimited.scope = ModelBudgetScope::Request;
     unlimited.max_requests = 1;
     unlimited.max_output_tokens = 1;

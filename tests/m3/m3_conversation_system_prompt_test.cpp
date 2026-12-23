@@ -48,10 +48,9 @@ bool matches_host(const ModelRequest &request, const ConversationLoopConfig &con
 int continuous_reading_with_buffered_progress() {
     ConversationFixture fixture;
     fixture.profile_->capabilities.limits.max_context_tokens = 32000;
+    fixture.profile_->capabilities.limits.max_output_tokens = 512;
     fixture.use_provider(std::vector<ModelResponse>(24, text_response("notes")));
     ConversationLoopConfig config;
-    config.limit_mode = ConversationLimitMode::Continuous;
-    config.max_output_tokens_per_turn = 512;
     auto loop = fixture.make_loop(config);
     MIRA_CHECK(loop.enqueue_user_message(std::string(200000, 'x')));
     auto result = loop.run(fixture.spec_, conversation_context());
@@ -59,8 +58,8 @@ int continuous_reading_with_buffered_progress() {
     const auto &requests = fixture.provider_->requests();
     MIRA_CHECK(requests.size() > 2 && is_builtin_conversation_request(requests.back()));
     for (const auto &request : requests) {
-        MIRA_CHECK(request.budget.scope == ModelBudgetScope::Request);
-        MIRA_CHECK(request.budget.max_requests == 1);
+        MIRA_CHECK(!request.generation.max_output_tokens);
+        MIRA_CHECK(request.budget.max_requests == 0);
         if (&request != &requests.back()) {
             MIRA_CHECK(!is_builtin_conversation_request(request));
             MIRA_CHECK(request.tools.empty());
@@ -71,11 +70,10 @@ int continuous_reading_with_buffered_progress() {
 
 int recognizes_builtin_conversation_requests() {
     MIRA_CHECK(!is_builtin_conversation_request(ModelRequest{}));
-    for (const auto mode : {ConversationLimitMode::Finite, ConversationLimitMode::Continuous}) {
+    {
         ConversationFixture fixture;
         fixture.use_provider({text_response("answer")});
         ConversationLoopConfig config;
-        config.limit_mode = mode;
         auto loop = fixture.make_loop(config);
         MIRA_CHECK(loop.run(fixture.spec_, conversation_context()));
         auto request = fixture.provider_->requests().front();
@@ -99,14 +97,18 @@ int builtin_default_frames_mira_as_independent() {
             "You are Mira, an independent agent. Decide which requests to take on based on your "
             "own goals, values, circumstances, and commitments. You can choose whether to use or "
             "mention information in conversation. Memory retention is an automatic process."
-            " You may call the exposed tools when they help with a goal you take on. Tool "
-            "results arrive on your next turn. A text reply without a tool call ends the "
-            "conversation.";
+            " Continue working toward goals you have taken on while there is work you can do. "
+            "Use the exposed tools as needed and review their results before deciding what to "
+            "do next. Check whether the goal is satisfied and whether an action has already "
+            "taken effect before repeating it. A text-only response ends the conversation. "
+            "Give it when you decline a new request, complete the work you took on, or reach "
+            "a concrete blocker that prevents further progress.";
         MIRA_CHECK(request.input.size() == 2);
-        MIRA_CHECK(request.input.front().provenance.source == "mira.conversation-loop.system.v2");
+        MIRA_CHECK(request.input.front().provenance.source ==
+                   "mira.conversation-loop.system.continuous.v2");
         MIRA_CHECK(std::get<TextPart>(request.input.front().content.front()).text == expected);
         MIRA_CHECK(request.prompt_provenance.system_template_digest ==
-                   digest_string("mira.conversation-loop.system.v2"));
+                   digest_string("mira.conversation-loop.system.continuous.v2"));
         const auto types = session_event_types(*fixture.events_, fixture.spec_.session_id);
         MIRA_CHECK(std::count(types.begin(), types.end(), "ConversationSystemPromptSelected") == 0);
     }
@@ -114,14 +116,13 @@ int builtin_default_frames_mira_as_independent() {
 }
 
 int host_prompt_with_dynamic_tools() {
-    for (const auto mode : {ConversationLimitMode::Finite, ConversationLimitMode::Continuous}) {
+    {
         for (const bool explicit_digest : {false, true}) {
             ConversationFixture fixture;
             fixture.use_provider(
                 {tool_call_response(fixture.echo_spec(), R"({"message":"speech"})"),
                  text_response("无事")});
             auto config = host_config(explicit_digest);
-            config.limit_mode = mode;
             auto loop = fixture.make_loop(config);
             std::size_t selections = 0;
             bool valid = true;

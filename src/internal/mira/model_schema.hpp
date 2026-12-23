@@ -103,19 +103,11 @@ struct DecisionParseResult final {
                                                  const ModelResponse &response);
 
 // ---------------------------------------------------------------------------
-// Bounded repair policy
+// Repair diagnostics
 // ---------------------------------------------------------------------------
 
 struct RepairPolicy final {
-    std::uint32_t max_attempts = 1;
     std::size_t max_error_summary_bytes = 2048;
-};
-
-struct RepairBudget final {
-    std::uint32_t attempts_used = 0;
-    [[nodiscard]] bool exhausted(const RepairPolicy &policy) const noexcept {
-        return attempts_used >= policy.max_attempts;
-    }
 };
 
 // Builds the follow-up repair request for a Completed-but-malformed response.
@@ -123,7 +115,6 @@ struct RepairBudget final {
 // bounded, redacted validation summary; it never embeds raw model output.
 [[nodiscard]] Result<ModelRequest> build_schema_repair_request(const ModelRequest &original,
                                                                const DecisionParseResult &failure,
-                                                               const RepairPolicy &policy,
-                                                               const RepairBudget &budget);
+                                                               const RepairPolicy &policy);
 
 } // namespace mira

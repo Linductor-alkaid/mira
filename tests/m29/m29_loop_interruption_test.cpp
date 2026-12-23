@@ -8,7 +8,7 @@ using namespace mira::testing;
 
 namespace {
 int correction_during_inference() {
-    for (int mode : {0, 1, 2, 3}) {
+    for (int mode : {0, 1, 2}) {
         CoordinatorFixture host;
         MIRA_CHECK(host.start());
         const auto principal = make_principal();
@@ -29,8 +29,6 @@ int correction_during_inference() {
             script.insert(script.begin(), text_response("malformed"));
         model.use_provider(script);
         ConversationLoopConfig config;
-        if (mode == 3)
-            config.max_recoveries = 0;
         auto conversation = model.make_loop(config, false);
         AgentLoop agent(host.environment_, *model.gateway_);
         wire_scripted_action_dispatch(agent, model.spec_.session_id);
@@ -57,19 +55,13 @@ int correction_during_inference() {
         } else {
             const auto result = conversation.run(model.spec_, context);
             MIRA_CHECK(result);
-            if (mode == 3) {
-                MIRA_CHECK(result.value().outcome == ConversationOutcome::Failed);
-                MIRA_CHECK(result.value().answer.empty());
-            } else
-                MIRA_CHECK(result.value().answer == "corrected answer");
+            MIRA_CHECK(result.value().answer == "corrected answer");
         }
         MIRA_CHECK(corrected);
         const auto calls = model.provider_->requests();
-        MIRA_CHECK(calls.size() == (mode == 3 ? 1U : repair ? 3U : 2U));
-        if (mode != 3)
-            MIRA_CHECK(
-                model.provider_->request_text(calls.size() - 1).find("use the corrected goal") !=
-                std::string::npos);
+        MIRA_CHECK(calls.size() == (repair ? 3U : 2U));
+        MIRA_CHECK(model.provider_->request_text(calls.size() - 1).find("use the corrected goal") !=
+                   std::string::npos);
     }
     return 0;
 }

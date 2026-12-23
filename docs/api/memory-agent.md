@@ -225,7 +225,7 @@ const auto batch = record_memory_batch(owners, candidates, operation);
 ## 修订、删除与关闭
 
 current 失效但 refreshable 为真、且 Runtime 仍接纳同一 task/epoch 时，Gateway 报告
-context_refreshable。两个 Loop 在原恢复预算内重建请求，设备 Loop 重新观察；取消、
+context_refreshable。两个 Loop 在仍可推进时重建请求，设备 Loop 重新观察；取消、
 接管、终态、删除或投递未完成均不可刷新。schema repair 也遵守此检查。
 schema repair 保留原来的 policy、goal、观察与未消费工具结果，再附加有界校验摘要，
 不引入原始无效模型输出，也不剥掉任务框架来逃避预算。

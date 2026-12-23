@@ -249,6 +249,8 @@ int edits() {
 }
 
 int delivery_and_identity() {
+    // A transform cannot replace the most recent receipt. Check the input
+    // actually delivered to the model before allowing the overwrite.
     Fixture altered;
     MIRA_CHECK(altered.run({read_file("full"), write("w")}, [](auto history) {
         for (auto &item : history)
@@ -258,25 +260,31 @@ int delivery_and_identity() {
                     r->result = JsonValue("summary");
         return history;
     }));
-    MIRA_CHECK(altered.receipt("w").failed && altered.commits == 0);
-    // Same bytes and range, different revision. Keeping the first result in
-    // history cannot acknowledge the second if it is replaced by a summary.
+    const auto &delivered =
+        std::get<ToolResultPart>(altered.requests[1].input.back().content.front());
+    MIRA_CHECK(delivered.result.find("text") &&
+               *delivered.result.find("text")->as_string() == "abcdef");
+    MIRA_CHECK(!altered.receipt("w").failed && altered.commits == 1);
+    // Same bytes, different revision: a read in this batch cannot qualify
+    // a write until the model receives the new sample on the next turn.
     Fixture repeated;
     repeated.ops.exec = [&](auto, auto, const auto &) {
         repeated.file->revision.version = "v2";
         return CommandOutput{};
     };
+    auto batch = read_file("two");
+    batch.output.push_back(write("premature").output.front());
     MIRA_CHECK(repeated.run({read_file("one"), call("exec", R"({"command":"touch f"})", "touch"),
-                             read_file("two"), write("overwrite")},
-                            [](auto history) {
-                                for (auto &item : history)
-                                    for (auto &part : item.content)
-                                        if (auto *r = std::get_if<ToolResultPart>(&part);
-                                            r && r->provider_call_id.value == "two")
-                                            r->result = JsonValue("summary");
-                                return history;
-                            }));
-    MIRA_CHECK(repeated.receipt("overwrite").failed && repeated.commits == 0);
+                             std::move(batch), write("overwrite")}));
+    MIRA_CHECK(repeated.receipt("premature").failed && !repeated.receipt("overwrite").failed &&
+               repeated.commits == 1);
+    Fixture many;
+    auto reads = read_file("first");
+    for (int i = 1; i < 20; ++i)
+        reads.output.push_back(read_file(std::to_string(i)).output.front());
+    MIRA_CHECK(many.run({std::move(reads), write("after-reads")}));
+    MIRA_CHECK(!many.receipt("19").failed && !many.receipt("after-reads").failed &&
+               many.commits == 1);
     Fixture rebound;
     rebound.ops.snapshot = [&](auto, const auto &) {
         if (++rebound.snapshots == 2)

@@ -5,7 +5,6 @@
 #include <mira/model_digest.hpp>
 
 #include <algorithm>
-#include <limits>
 #include <set>
 #include <string>
 #include <utility>
@@ -85,8 +84,6 @@ std::string conversation_outcome_name(ConversationOutcome outcome) {
         return "Failed";
     case ConversationOutcome::Cancelled:
         return "Cancelled";
-    case ConversationOutcome::MaxTurns:
-        return "MaxTurns";
     }
     return "Failed";
 }
@@ -202,10 +199,9 @@ std::optional<std::vector<ModelInputItem>> ConversationLoop::apply_history_trans
             }
         }
     }
-    if (reason.empty() && config_.limit_mode == ConversationLimitMode::Continuous &&
-        (!continuous_support::complete_protocol(transformed.value()) ||
-         !continuous_support::protected_tail_matches(history, transformed.value(),
-                                                     protected_items))) {
+    if (reason.empty() && (!continuous_support::complete_protocol(transformed.value()) ||
+                           !continuous_support::protected_tail_matches(history, transformed.value(),
+                                                                       protected_items))) {
         reason = "invalid-continuous-history";
     }
     if (!reason.empty()) {
@@ -386,11 +382,9 @@ Result<ModelRequest> ConversationLoop::build_request(
     const SuppliedInput &supplied, const OperationContext &context) {
     ModelRequest request = loop_support::begin_model_request(spec, tools_.get());
 
-    const bool continuous = config_.limit_mode == ConversationLimitMode::Continuous;
     ModelInputItem system_item;
     system_item.role = ModelRole::System;
-    system_item.provenance.source = continuous ? loop_support::kContinuousConversationSystem
-                                               : loop_support::kConversationSystem;
+    system_item.provenance.source = loop_support::kConversationSystem;
     const auto builtin_system_digest = digest_string(system_item.provenance.source);
     system_item.authority = Sensitivity::Internal;
     TextPart system_text;
@@ -402,20 +396,13 @@ Result<ModelRequest> ConversationLoop::build_request(
             "You are Mira, an independent agent. Decide which requests to take on based on your "
             "own goals, values, circumstances, and commitments. You can choose whether to use or "
             "mention information in conversation. Memory retention is an automatic process.";
-        if (continuous) {
-            system_text.text +=
-                " Continue working toward goals you have taken on while there is work you can do. "
-                "Use the exposed tools as needed and review their results before deciding what to "
-                "do next. Check whether the goal is satisfied and whether an action has already "
-                "taken effect before repeating it. A text-only response ends the conversation. "
-                "Give it when you decline a new request, complete the work you took on, or reach "
-                "a concrete blocker that prevents further progress.";
-        } else {
-            system_text.text +=
-                " You may call the exposed tools when they help with a goal you take on. Tool "
-                "results arrive on your next turn. A text reply without a tool call ends the "
-                "conversation.";
-        }
+        system_text.text +=
+            " Continue working toward goals you have taken on while there is work you can do. "
+            "Use the exposed tools as needed and review their results before deciding what to "
+            "do next. Check whether the goal is satisfied and whether an action has already "
+            "taken effect before repeating it. A text-only response ends the conversation. "
+            "Give it when you decline a new request, complete the work you took on, or reach "
+            "a concrete blocker that prevents further progress.";
     }
     system_text.sensitivity = Sensitivity::Internal;
     system_item.content.emplace_back(std::move(system_text));
@@ -468,27 +455,8 @@ Result<ModelRequest> ConversationLoop::build_request(
     request.input.insert(request.input.end(), history.begin(), history.end());
 
     request.output_contract.mode = OutputMode::Text;
-    request.generation.max_output_tokens = config_.max_output_tokens_per_turn;
     request.generation.reasoning_effort = config_.reasoning_effort;
     request.generation.thinking = config_.thinking;
-    if (config_.limit_mode == ConversationLimitMode::Continuous) {
-        // v1 readers must reject rather than silently reinterpret scope.
-        request.contract_version = SchemaVersion{2, 0};
-        request.budget.scope = ModelBudgetScope::Request;
-        request.budget.max_output_tokens = config_.max_output_tokens_per_turn;
-        request.budget.max_requests = 1;
-    } else {
-        const std::uint64_t requests =
-            static_cast<std::uint64_t>(config_.max_turns) + config_.max_recoveries + 1;
-        if (requests > std::numeric_limits<std::uint32_t>::max() ||
-            config_.max_output_tokens_per_turn >
-                std::numeric_limits<std::uint64_t>::max() / requests) {
-            return conversation_error(ErrorCode::InvalidArgument,
-                                      "finite budget envelope would overflow");
-        }
-        request.budget.max_output_tokens = config_.max_output_tokens_per_turn * requests;
-        request.budget.max_requests = static_cast<std::uint32_t>(requests);
-    }
     request.data_policy.store = false;
     request.prompt_provenance.system_template_digest =
         config_.system_prompt ? config_.system_prompt->template_digest.value_or(
@@ -542,17 +510,8 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
         return conversation_error(ErrorCode::InvalidArgument,
                                   "invalid conversation system prompt configuration");
     }
-    const bool continuous = config_.limit_mode == ConversationLimitMode::Continuous;
-    if ((config_.limit_mode != ConversationLimitMode::Finite && !continuous) ||
-        config_.max_output_tokens_per_turn == 0 || config_.model_call_deadline.count() <= 0 ||
-        (continuous && (config_.max_history_items == 0 || config_.max_history_items > 254 ||
-                        config_.max_history_bytes == 0 || config_.max_retained_turns == 0 ||
-                        config_.max_tools_per_turn == 0 || config_.max_tools_per_turn > 32))) {
-        return conversation_error(ErrorCode::InvalidArgument, "invalid conversation active bounds");
-    }
-    // Exhausting the turn budget is the default terminal; every early exit
-    // assigns a specific outcome before leaving the loop.
-    result.outcome = ConversationOutcome::MaxTurns;
+    if (config_.model_call_deadline.count() <= 0 || config_.max_retained_turns == 0)
+        return conversation_error(ErrorCode::InvalidArgument, "invalid conversation configuration");
 
     // Canonical tool round-trip items of the whole run, replayed into every
     // request so providers see native multi-turn tool semantics.
@@ -561,56 +520,33 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
     // The standing user instructions of this run: the queued messages are
     // drained at the turn boundary and stay in context afterwards.
     std::vector<TextPart> user_instructions;
-    std::optional<ModelBudget> reading_budget;
     std::size_t protected_items = 0;
-    std::uint32_t output_continuations = 0;
     auto infer_options = config_.inference;
     infer_options.include_current_time = true;
     infer_options.replace_default_conversation_system_with_persona = !config_.system_prompt;
-    std::uint32_t recovery_streak = 0;
-    const auto can_recover = [&] {
-        return continuous ? recovery_streak < config_.max_recoveries
-                          : result.recoveries < config_.max_recoveries;
-    };
-    const auto record_recovery = [&] {
-        continuous_support::add_counter(result.recoveries);
-        if (continuous)
-            ++recovery_streak;
-    };
 
     const auto retain_turn = [&](ConversationTurnRecord record) {
-        if (continuous) {
-            emit(spec, "ConversationTurnRecorded",
-                 JsonValue::Object{{"turn", continuous_support::event_counter(record.turn)},
-                                   {"model_request", record.model_request.to_string()},
-                                   {"summary", record.summary}},
-                 EventClass::State);
-            record.summary = continuous_support::bounded_text(std::move(record.summary), 4096);
-            record.note = continuous_support::bounded_text(std::move(record.note), 1024);
-            if (result.turns.size() == config_.max_retained_turns) {
-                result.turns.erase(result.turns.begin());
-                continuous_support::add_counter(result.turn_records_dropped);
-            }
+        emit(spec, "ConversationTurnRecorded",
+             JsonValue::Object{{"turn", continuous_support::event_counter(record.turn)},
+                               {"model_request", record.model_request.to_string()},
+                               {"summary", record.summary}},
+             EventClass::State);
+        record.summary = continuous_support::bounded_text(std::move(record.summary), 4096);
+        record.note = continuous_support::bounded_text(std::move(record.note), 1024);
+        if (result.turns.size() == config_.max_retained_turns) {
+            result.turns.erase(result.turns.begin());
+            continuous_support::add_counter(result.turn_records_dropped);
         }
         result.turns.push_back(std::move(record));
     };
-    while (continuous || result.total_turns < config_.max_turns) {
-        if (loop_support::stopped(context, result))
-            break;
+    while (!loop_support::stopped(context, result)) {
         continuous_support::add_counter(result.total_turns);
         ConversationTurnRecord record;
         record.turn = result.total_turns;
         const auto refresh_if_needed = [&](bool stale_context = false) {
             if (!stale_context && !user_input_pending())
                 return false;
-            if (can_recover()) {
-                record_recovery();
-                record.note = stale_context ? "context changed; rebuilding from current state"
-                                            : "new user input; discard old completion and rebuild";
-            } else {
-                result.outcome = ConversationOutcome::Failed;
-                result.safe_summary = "user input refresh budget exhausted";
-            }
+            loop_support::record_refresh(result, record.note, stale_context);
             retain_turn(std::move(record));
             return true;
         };
@@ -641,37 +577,18 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
         continuous_support::add_counter(result.supplied_input_reuse_annotations,
                                         supplied.annotate_reuse ? 1U : 0U);
 
-        // Finite keeps legacy request-only transforms. Continuous commits a
-        // validated compacted replay so raw settled history cannot accumulate.
-        auto transformed = apply_history_transform(spec, history, result, protected_items);
-        const auto *replay = &history;
-        if (transformed) {
-            if (continuous) {
-                history = std::move(*transformed);
-            } else {
-                replay = &*transformed;
-            }
-        }
-        if (continuous || continuation_source_) {
-            result.retained_history_items = history.size();
-            result.retained_history_bytes =
-                to_json_string(continuous_support::input_json(history)).size();
-            if (history.size() > config_.max_history_items ||
-                result.retained_history_bytes > config_.max_history_bytes) {
-                result.outcome = ConversationOutcome::Failed;
-                result.safe_summary = "history capacity exhausted after compaction";
-                break;
-            }
-        }
+        if (auto transformed = apply_history_transform(spec, history, result, protected_items))
+            history = std::move(*transformed);
+        result.retained_history_items = history.size();
+        result.retained_history_bytes =
+            to_json_string(continuous_support::input_json(history)).size();
         auto request =
-            build_request(discovery, spec, *replay, feedback, user_instructions, supplied, context);
+            build_request(discovery, spec, history, feedback, user_instructions, supplied, context);
         if (!request) {
             result.outcome = ConversationOutcome::Failed;
             result.safe_summary = "request assembly failed: " + request.error().safe_message;
             break;
         }
-        if (reading_budget)
-            request.value().budget = *reading_budget;
         feedback.clear();
         record.model_request = request.value().request_id;
 
@@ -679,18 +596,15 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
             loop_support::model_context(context, request.value(), config_.model_call_deadline);
         if (loop_support::stopped(model_context, result))
             break;
-        if (refresh_if_needed()) {
-            if (result.outcome == ConversationOutcome::Failed)
-                break;
+        if (refresh_if_needed())
             continue;
-        }
         auto call = gateway_.infer(request.value(), model_context, infer_options);
         if (!call && result.total_turns == 1 && user_instructions.size() == 1 &&
             supplied.parts.empty() && history.empty() &&
             conversation_reading::overflow(call.error())) {
             auto notes = conversation_reading::read(
-                gateway_, spec, request.value(), model_context, user_instructions.front().text,
-                [&](JsonValue page) {
+                gateway_, spec, request.value(), context, config_.model_call_deadline,
+                user_instructions.front().text, [&](JsonValue page) {
                     // Page progress is diagnostic, never a delivery or action receipt.
                     return loop_support::emit_loop_event(events_, runtime_, session_, spec,
                                                          "ConversationInputRead", std::move(page),
@@ -703,39 +617,30 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                 result.safe_summary = "segmented reading failed: " + notes.error().safe_message;
                 break;
             }
-            reading_budget = std::move(notes.value().budget);
-            user_instructions.front().text = std::move(notes.value().notes);
+            user_instructions.front().text = std::move(notes.value());
             record.note = "read oversized input in full before rebuilding";
             retain_turn(std::move(record));
             continue;
         }
         if (call)
             result.last_usage = call.value().response.usage;
-        if (loop_support::model_stopped(model_context, call, can_recover(), result)) {
+        if (loop_support::model_stopped(model_context, call, result)) {
             if (call && call.value().admitted)
                 retain_turn(std::move(record));
             break;
         }
         const auto &outcome = call.value();
-        if (refresh_if_needed(!outcome.admitted)) {
-            if (result.outcome == ConversationOutcome::Failed)
-                break;
+        if (refresh_if_needed(!outcome.admitted))
             continue;
-        }
         if (tools_ && tools_->acknowledge_reads_)
             tools_->acknowledge_reads_(request.value().input, context);
         const auto parse_outcome = outcome.parse.outcome;
         if (loop_support::violates_tool_choice(request.value().tool_choice, outcome)) {
             record.note = "provider did not honor the requested tool choice";
             retain_turn(std::move(record));
-            if (can_recover()) {
-                record_recovery();
-                feedback = "Continue the task using the tool choice in the current request.";
-                continue;
-            }
-            result.outcome = ConversationOutcome::Failed;
-            result.safe_summary = "provider did not honor tool choice after recovery";
-            break;
+            continuous_support::add_counter(result.recoveries);
+            feedback = "Continue the task using the tool choice in the current request.";
+            continue;
         }
         if (parse_outcome == DecisionParseOutcome::Ambiguous) {
             // Tool-bridge rejections (calls against tools that were not
@@ -752,99 +657,70 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
             retain_turn(std::move(record));
             break;
         }
-        // DEC follow-up to MIRA-20261009-002: a tolerated max_tokens cutoff
-        // is settled by bounded continuation, not regeneration. The partial
-        // protocol-allowed text is kept in the history so the model continues
-        // from the cut; a reply cut off mid tool call is discarded unexecuted
-        // (an Incomplete response never yields proposals, so nothing can
-        // execute from it). Independent of the recovery budget; after it is
-        // spent the run settles with an explicit output-limit summary.
+        // Continue from visible text; incomplete tool calls are never dispatched.
         if (parse_outcome == DecisionParseOutcome::Incomplete &&
             outcome.response.incomplete_reason == IncompleteReason::MaxOutputTokens) {
             const auto partial_text = assistant_text(outcome.response);
-            if (output_continuations < config_.max_output_continuations) {
-
-                ++output_continuations;
-                continuous_support::add_counter(result.output_continuations);
-                if (!partial_text.empty()) {
-                    ModelInputItem assistant;
-                    assistant.role = ModelRole::Assistant;
-                    TextPart kept;
-                    kept.text = partial_text;
-                    assistant.content.emplace_back(std::move(kept));
-                    history.push_back(std::move(assistant));
-                    protected_items = 1;
-                    record.note = "output truncated by the token budget; continuing";
-                    retain_turn(std::move(record));
-                    // DEC-088: anchor the continuation at the cut so the model
-                    // resumes the exact tail instead of re-deriving it. The
-                    // cut lands on raw bytes, so drop any dangling UTF-8
-                    // continuation bytes before the anchor travels in
-                    // feedback - a sliced code point would corrupt the next
-                    // request on multi-byte scripts.
-                    constexpr std::size_t kAnchorChars = 50;
-                    std::string anchor =
-                        partial_text.size() > kAnchorChars
-                            ? partial_text.substr(partial_text.size() - kAnchorChars)
-                            : partial_text;
-                    std::size_t begin = 0;
-                    while (begin < anchor.size() &&
-                           (static_cast<unsigned char>(anchor[begin]) & 0xC0) == 0x80) {
-                        ++begin;
-                    }
-                    anchor.erase(0, begin);
-                    feedback =
-                        "Your previous reply was cut off by the output-token limit. Continue "
-                        "from: \"" +
-                        anchor +
-                        "\" — do not repeat what you already wrote, just continue and finish.";
-                } else if (carries_tool_calls(outcome.response)) {
-                    record.note = "tool call cut off by the token budget; discarded unexecuted";
-                    retain_turn(std::move(record));
-                    feedback = "Your previous reply was cut off by the output-token limit while "
-                               "writing a tool call. The incomplete call was discarded and NOT "
-                               "executed. Either re-issue that tool call with compact arguments, "
-                               "or reply with concise plain text stating the current result or "
-                               "the blocking limitation.";
-                } else {
-                    record.note = "deliberation-only output truncated; asking for short text";
-                    retain_turn(std::move(record));
-                    feedback = "Your previous reply was cut off by the output-token limit during "
-                               "internal deliberation before any visible content. Skip lengthy "
-                               "deliberation and reply with a concise plain-text response "
-                               "stating the current result or the blocking limitation.";
+            continuous_support::add_counter(result.output_continuations);
+            if (!partial_text.empty()) {
+                ModelInputItem assistant;
+                assistant.role = ModelRole::Assistant;
+                TextPart kept;
+                kept.text = partial_text;
+                assistant.content.emplace_back(std::move(kept));
+                history.push_back(std::move(assistant));
+                protected_items = 1;
+                record.note = "output truncated by the token budget; continuing";
+                retain_turn(std::move(record));
+                // DEC-088: anchor the continuation at the cut so the model
+                // resumes the exact tail instead of re-deriving it. The
+                // cut lands on raw bytes, so drop any dangling UTF-8
+                // continuation bytes before the anchor travels in
+                // feedback - a sliced code point would corrupt the next
+                // request on multi-byte scripts.
+                constexpr std::size_t kAnchorChars = 50;
+                std::string anchor = partial_text.size() > kAnchorChars
+                                         ? partial_text.substr(partial_text.size() - kAnchorChars)
+                                         : partial_text;
+                std::size_t begin = 0;
+                while (begin < anchor.size() &&
+                       (static_cast<unsigned char>(anchor[begin]) & 0xC0) == 0x80) {
+                    ++begin;
                 }
-                continue;
+                anchor.erase(0, begin);
+                feedback = "Your previous reply was cut off by the output-token limit. Continue "
+                           "from: \"" +
+                           anchor +
+                           "\" — do not repeat what you already wrote, just continue and finish.";
+            } else if (carries_tool_calls(outcome.response)) {
+                record.note = "tool call cut off by the token budget; discarded unexecuted";
+                retain_turn(std::move(record));
+                feedback = "Your previous reply was cut off by the output-token limit while "
+                           "writing a tool call. The incomplete call was discarded and NOT "
+                           "executed. Either re-issue that tool call with compact arguments, "
+                           "or reply with concise plain text stating the current result or "
+                           "the blocking limitation.";
+            } else {
+                record.note = "deliberation-only output truncated; asking for short text";
+                retain_turn(std::move(record));
+                feedback = "Your previous reply was cut off by the output-token limit during "
+                           "internal deliberation before any visible content. Skip lengthy "
+                           "deliberation and reply with a concise plain-text response "
+                           "stating the current result or the blocking limitation.";
             }
-            result.outcome = ConversationOutcome::Failed;
-            result.safe_summary =
-                "output-limit continuation budget exhausted; the reply was truncated at the "
-                "per-call output limit";
-            // DEC-065 / MIRA-20261022-001: the terminal truncation reason is a
-            // structured fact, not a text anchor. Only this settle sets it; the
-            // recovery-exhaustion settle below reports a different cause and
-            // stays empty.
-            result.terminal_incomplete_reason = IncompleteReason::MaxOutputTokens;
-            if (!carries_tool_calls(outcome.response))
-                result.terminal_partial_text = partial_text;
-            retain_turn(std::move(record));
-            break;
+            continue;
         }
         if (parse_outcome == DecisionParseOutcome::ToolProposals) {
-            const loop_support::ToolBatch batch{
-                discovery, outcome.tool_proposals, result.tool_executions,
-                continuous ? config_.max_tools_per_turn : config_.max_tool_executions, continuous};
+            const loop_support::ToolBatch batch{discovery, outcome.tool_proposals,
+                                                result.tool_executions};
             if (const auto *reason = batch.rejection()) {
                 result.outcome = ConversationOutcome::Failed;
                 result.safe_summary = reason;
                 retain_turn(std::move(record));
                 break;
             }
-            if (refresh_if_needed()) {
-                if (result.outcome == ConversationOutcome::Failed)
-                    break;
+            if (refresh_if_needed())
                 continue;
-            }
             const auto history_start = history.size();
             const bool carries_thinking = std::any_of(
                 outcome.response.output.begin(), outcome.response.output.end(),
@@ -870,8 +746,7 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                     } else if (const auto *tool_call = std::get_if<ToolCallOutput>(&item)) {
                         // Mirror the bridge's identical-call collapse in the
                         // signed assistant group so every call has one result.
-                        if (!continuous ||
-                            echoed_calls.insert(tool_call->provider_call_id.value).second)
+                        if (echoed_calls.insert(tool_call->provider_call_id.value).second)
                             assistant.content.emplace_back(
                                 ToolCallPart{tool_call->provider_call_id, tool_call->provider_name,
                                              tool_call->arguments, tool_call->arguments_digest});
@@ -914,10 +789,6 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                 result.safe_summary = executed.error().safe_message;
                 retain_turn(std::move(record));
                 break;
-            }
-            if (continuous) {
-                recovery_streak = 0;
-                output_continuations = 0;
             }
             protected_items = history.size() - history_start;
             record.note = "executed tool round; awaiting model continuation";
@@ -964,11 +835,8 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                     continue;
                 }
             }
-            if (refresh_if_needed()) {
-                if (result.outcome == ConversationOutcome::Failed)
-                    break;
+            if (refresh_if_needed())
                 continue;
-            }
             record.summary = "answer";
             // DEC-104: the terminal answer is the assistant's own speech;
             // record it as such before it moves into the run result.
@@ -981,66 +849,37 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
             result.safe_summary = "model returned a terminal text answer";
             break;
         }
-        // No usable output (empty text, incomplete or unusable shapes):
-        // recover once with explicit feedback, then fail closed.
-        if (can_recover()) {
-            record_recovery();
-            // MaxOutputTokens cutoffs never reach this block: they settle by
-            // bounded continuation above. What is left here is an empty or
-            // otherwise unusable reply, or a cutoff the provider attributed
-            // to something other than the output limit (ContextWindow/Other,
-            // or no reason at all). The guidance names the cause the provider
-            // actually reported - claiming an output-token limit it never
-            // reported would send the retry after the wrong problem.
-            if (parse_outcome == DecisionParseOutcome::Incomplete) {
-                const auto reason = outcome.response.incomplete_reason;
-                if (reason.has_value() && *reason == IncompleteReason::ContextWindow) {
-                    record.note = "output incomplete (context window); recovering";
-                    retain_turn(std::move(record));
-                    feedback = "Your previous reply did not complete because the context "
-                               "window was exhausted. Reply with a concise plain-text "
-                               "response only: no tool calls, no long deliberation, and no "
-                               "repetition of earlier content — state the current result or "
-                               "the blocking limitation in a few sentences.";
-                } else {
-                    record.note = reason.has_value()
-                                      ? "output incomplete (" + incomplete_reason_name(*reason) +
-                                            "); recovering"
-                                      : "output incomplete; recovering";
-                    retain_turn(std::move(record));
-                    feedback = "Your previous reply did not complete before it was cut "
-                               "off. Reply again with a concise plain-text response only: "
-                               "no tool calls and no long deliberation — state the current "
-                               "result or the blocking limitation in a few sentences.";
-                }
-            } else {
-                record.note = "no usable answer text; recovering";
+        // Give the model feedback about the actual cause, not a presumed output limit.
+        continuous_support::add_counter(result.recoveries);
+        if (parse_outcome == DecisionParseOutcome::Incomplete) {
+            const auto reason = outcome.response.incomplete_reason;
+            if (reason.has_value() && *reason == IncompleteReason::ContextWindow) {
+                record.note = "output incomplete (context window); recovering";
                 retain_turn(std::move(record));
-                feedback = "The previous reply carried no answer text. Answer the request "
-                           "directly with text.";
+                feedback = "Your previous reply did not complete because the context "
+                           "window was exhausted. Reply with a concise plain-text "
+                           "response only: no tool calls, no long deliberation, and no "
+                           "repetition of earlier content — state the current result or "
+                           "the blocking limitation in a few sentences.";
+            } else {
+                record.note =
+                    reason.has_value()
+                        ? "output incomplete (" + incomplete_reason_name(*reason) + "); recovering"
+                        : "output incomplete; recovering";
+                retain_turn(std::move(record));
+                feedback = "Your previous reply did not complete before it was cut "
+                           "off. Reply again with a concise plain-text response only: "
+                           "no tool calls and no long deliberation — state the current "
+                           "result or the blocking limitation in a few sentences.";
             }
-            continue;
+        } else {
+            record.note = "no usable answer text; recovering";
+            retain_turn(std::move(record));
+            feedback = "The previous reply carried no answer text. Answer the request "
+                       "directly with text.";
         }
-        result.outcome = ConversationOutcome::Failed;
-        // DEC-066: the terminal failure of an incomplete output carries the
-        // reason the provider reported, so the new failure class stays
-        // observable instead of collapsing into an unexplained Failed. A
-        // provider that reported no reason leaves the field empty.
-        if (parse_outcome == DecisionParseOutcome::Incomplete &&
-            outcome.response.incomplete_reason.has_value()) {
-            result.terminal_incomplete_reason = outcome.response.incomplete_reason;
-        }
-        result.safe_summary = parse_outcome == DecisionParseOutcome::Incomplete
-                                  ? "model output remained incomplete after recovery budget"
-                                  : "model output carried no answer text";
-        retain_turn(std::move(record));
-        break;
     }
 
-    if (result.outcome == ConversationOutcome::MaxTurns && result.safe_summary.empty()) {
-        result.safe_summary = "turn budget exhausted before a final answer";
-    }
-    // Settlement retains truncation evidence even for event-only consumers.
     JsonValue::Object settled{
         {"outcome", conversation_outcome_name(result.outcome)},
         {"turns", static_cast<std::int64_t>(result.turns.size())},
@@ -1049,10 +888,6 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
         {"tool_executions", continuous_support::event_counter(result.tool_executions)},
         {"turn_records_dropped", continuous_support::event_counter(result.turn_records_dropped)},
         {"output_continuations", continuous_support::event_counter(result.output_continuations)}};
-    if (result.terminal_incomplete_reason.has_value()) {
-        settled.emplace_back("incomplete_reason",
-                             incomplete_reason_name(*result.terminal_incomplete_reason));
-    }
     if (terminal_answer) {
         settled.emplace_back("answer_event", terminal_answer->event_id.to_string());
         settled.emplace_back("answer_sequence",

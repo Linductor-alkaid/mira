@@ -122,11 +122,14 @@ Result<BudgetReservation> BudgetLedger::reserve(const TaskId &task, const ModelB
                return !pair.second.priced;
            })))))
         return budget_error("cannot enforce a cost limit without a price");
-    const auto held = cumulative ? reserved(task) : BudgetReservation{};
+    // No quota: accounting still records holds, but admission need not scan them.
+    const bool limited = budget.max_input_tokens || budget.max_output_tokens ||
+                         budget.max_requests || budget.max_total_cost_micros;
+    const auto held = cumulative && limited ? reserved(task) : BudgetReservation{};
     const auto spent = cumulative ? account.spent : BudgetReservation{};
     const auto fits = [](Count limit, Count used, Count pending, Count delta) {
         if (!limit)
-            limit = maximum;
+            return true;
         return used <= limit && pending <= limit - used && delta <= limit - used - pending;
     };
     if (!fits(budget.max_input_tokens, spent.input_tokens, held.input_tokens,

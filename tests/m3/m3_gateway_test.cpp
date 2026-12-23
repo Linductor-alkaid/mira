@@ -465,7 +465,7 @@ int untrusted_text_never_gains_prompt_authority() {
     OfflineReplayEnvironment environment(std::move(observations), {}, EnvironmentCapabilities{});
     AgentLoop loop(
         std::shared_ptr<IEnvironment>(static_cast<IEnvironment *>(&environment), [](auto *) {}),
-        *fixture.gateway_, AgentLoopConfig{4, 1});
+        *fixture.gateway_, AgentLoopConfig{});
     ModelDoneVerifier verifier;
     OperationContext context;
     context.operation = OperationId::generate();

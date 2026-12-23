@@ -22,12 +22,11 @@
 #include <vector>
 
 namespace mira::loop_support {
-inline constexpr std::string_view kConversationSystem = "mira.conversation-loop.system.v2";
-inline constexpr std::string_view kContinuousConversationSystem =
+inline constexpr std::string_view kConversationSystem =
     "mira.conversation-loop.system.continuous.v2";
 
 inline bool is_conversation_system(std::string_view source) {
-    return source == kConversationSystem || source == kContinuousConversationSystem;
+    return source == kConversationSystem;
 }
 
 [[nodiscard]] inline OperationContext model_context(OperationContext context,
@@ -50,11 +49,16 @@ inline bool is_conversation_system(std::string_view source) {
     return true;
 }
 
+inline void record_refresh(auto &result, std::string &note, bool stale_context) {
+    ++result.recoveries;
+    note = stale_context ? "context changed; rebuilding from current state"
+                         : "new user input; discard old output and rebuild";
+}
+
 // A pending correction can invalidate a usable response, never revive a
 // terminal call. Only the gateway knows whether a rejected context can refresh.
 [[nodiscard]] inline bool model_stopped(const OperationContext &context,
-                                        const Result<ModelCallOutcome> &call, bool can_refresh,
-                                        auto &result) {
+                                        const Result<ModelCallOutcome> &call, auto &result) {
     using Outcome = decltype(result.outcome);
     if (stopped(context, result))
         return true;
@@ -67,7 +71,7 @@ inline bool is_conversation_system(std::string_view source) {
     }
     const auto &outcome = call.value();
     if (!outcome.admitted) {
-        if (outcome.context_refreshable && can_refresh)
+        if (outcome.context_refreshable)
             return false;
         result.outcome = Outcome::Cancelled;
         result.safe_summary = outcome.rejection_reason;
@@ -129,18 +133,11 @@ struct ToolBatch final {
     ToolDiscovery &discovery;
     const std::optional<ToolProposalBatch> &batch;
     std::uint64_t &executions;
-    std::uint32_t limit;
-    bool continuous = false;
-
     [[nodiscard]] const char *rejection() const {
         if (!discovery.has_registry())
             return "tool proposals require a tool registry; none is attached";
         if (!batch || batch->empty())
             return "tool proposal batch carried no executable proposal";
-        const auto used = continuous ? 0 : executions;
-        if (used > limit || batch->proposals.size() > limit - used)
-            return continuous ? "per-turn tool capacity exhausted"
-                              : "tool execution budget exhausted";
         return nullptr;
     }
 
@@ -158,7 +155,7 @@ struct ToolBatch final {
             }
             const bool skipped = pending();
             auto record = skipped ? Result<ToolExecutionRecord>{superseded_tool_result(proposal)}
-                                  : discovery.execute(proposal, context, continuous);
+                                  : discovery.execute(proposal, context);
             if (!record) {
                 feedback(proposal, nullptr, false);
                 auto error = record.error();

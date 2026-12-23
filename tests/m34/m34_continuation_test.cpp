@@ -7,8 +7,8 @@ namespace {
 using namespace mira;
 using namespace mira::testing;
 
-int source_failure_and_capacity_fail_closed() {
-    for (int mode = 0; mode < 5; ++mode) {
+int source_failures_are_visible() {
+    for (int mode = 0; mode < 3; ++mode) {
         ConversationFixture fixture;
         fixture.use_provider({text_response("must not run")});
         auto loop = fixture.make_loop({});
@@ -23,12 +23,8 @@ int source_failure_and_capacity_fail_closed() {
                 error.safe_message = "private";
                 return error;
             }
-            case 2:
-                return std::vector<std::string>(17, "a");
-            case 3:
-                return std::vector<std::string>{""};
             default:
-                return std::vector<std::string>{std::string(65 * 1024, 'a')};
+                return std::vector<std::string>{""};
             }
         });
         const auto result = loop.run(fixture.spec_, conversation_context());
@@ -39,12 +35,32 @@ int source_failure_and_capacity_fail_closed() {
     return 0;
 }
 
-int source_envelope_and_finite_capacity() {
-    for (const auto mode : {ConversationLimitMode::Finite, ConversationLimitMode::Continuous}) {
+int large_batch_reaches_the_parent() {
+    ConversationFixture fixture;
+    fixture.use_provider({text_response("final")});
+    auto loop = fixture.make_loop({});
+    loop.set_continuation_source([](const AgentLoopSpec &, const OperationContext &,
+                                    bool wait) -> Result<std::vector<std::string>> {
+        if (wait)
+            return std::vector<std::string>{};
+        std::vector<std::string> batch(17, std::string(4096, 'a'));
+        batch.back() = "last result";
+        return batch;
+    });
+    const auto result = loop.run(fixture.spec_, conversation_context());
+    MIRA_CHECK(result && result.value().answer == "final");
+    const auto requests = fixture.provider_->requests();
+    MIRA_CHECK(requests.size() == 1 && requests.front().input.size() == 19);
+    MIRA_CHECK(std::get<TextPart>(requests.front().input.back().content.front())
+                   .text.ends_with("last result"));
+    return 0;
+}
+
+int source_envelope() {
+    {
         ConversationFixture fixture;
         fixture.use_provider({text_response("provisional"), text_response("final")});
         ConversationLoopConfig config;
-        config.limit_mode = mode;
         auto loop = fixture.make_loop(config);
         int finals = 0;
         loop.set_continuation_source(
@@ -62,23 +78,14 @@ int source_envelope_and_finite_capacity() {
         MIRA_CHECK(requests[1].input[3].role == ModelRole::User);
         MIRA_CHECK(requests[1].input[3].authority == Sensitivity::Internal);
     }
-    ConversationFixture fixture;
-    fixture.use_provider({text_response("must not run")});
-    ConversationLoopConfig config;
-    config.max_history_items = 1;
-    auto loop = fixture.make_loop(config);
-    loop.set_continuation_source([](const AgentLoopSpec &, const OperationContext &, bool) {
-        return Result<std::vector<std::string>>{std::vector<std::string>{"one", "two"}};
-    });
-    const auto result = loop.run(fixture.spec_, conversation_context());
-    MIRA_CHECK(result && result.value().outcome == ConversationOutcome::Failed);
-    MIRA_CHECK(fixture.provider_->requests().empty());
     return 0;
 }
 } // namespace
 
 int main() {
-    if (const auto result = source_failure_and_capacity_fail_closed(); result != 0)
+    if (const auto result = source_failures_are_visible(); result != 0)
         return result;
-    return source_envelope_and_finite_capacity();
+    if (const auto result = large_batch_reaches_the_parent(); result != 0)
+        return result;
+    return source_envelope();
 }

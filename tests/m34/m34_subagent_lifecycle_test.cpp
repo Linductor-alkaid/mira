@@ -6,7 +6,7 @@ using namespace mira;
 using namespace mira::testing;
 
 int cancellation_deadlines_takeover_and_executor_shutdown() {
-    for (int mode = 0; mode < 6; ++mode) {
+    for (int mode = 0; mode < 5; ++mode) {
         ConversationFixture fixture;
         auto log = std::make_shared<SubagentTestLog>();
         auto probe = std::make_shared<SubagentProbe>();
@@ -14,8 +14,6 @@ int cancellation_deadlines_takeover_and_executor_shutdown() {
         SubagentCoordinator owner(fixture.executor_, fixture.spec_, log,
                                   std::make_shared<MemoryArtifactStore>(), fixture.runtime_);
         auto profile = subagent_profile(probe);
-        if (mode == 4)
-            profile.timeout = 300ms;
         MIRA_CHECK(owner.register_profile(std::move(profile)));
         const auto tools = register_subagent_tools(owner, *fixture.registry_);
         fixture.use_provider(
@@ -34,17 +32,16 @@ int cancellation_deadlines_takeover_and_executor_shutdown() {
             owner.request_cancel();
         if (mode == 2)
             owner.request_human_takeover();
-        if (mode == 5)
+        if (mode == 4)
             (void)fixture.executor_.shutdown(true);
         MIRA_CHECK(started.value().wait_for(3s) == std::future_status::ready);
         const auto result = started.value().get();
         MIRA_CHECK(result);
         const auto snapshot = owner.get(*handle);
         MIRA_CHECK(snapshot && snapshot.value().answer.empty());
-        MIRA_CHECK(snapshot.value().status ==
-                       (mode == 4 ? SubagentStatus::TimedOut : SubagentStatus::Cancelled) ||
+        MIRA_CHECK(snapshot.value().status == SubagentStatus::Cancelled ||
                    (mode == 3 && snapshot.value().status == SubagentStatus::TimedOut));
-        if (mode == 0 || mode == 4)
+        if (mode == 0)
             MIRA_CHECK(result.value().outcome == ConversationOutcome::Answered);
         else
             MIRA_CHECK(result.value().outcome != ConversationOutcome::Answered);

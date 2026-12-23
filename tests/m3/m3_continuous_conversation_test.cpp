@@ -18,12 +18,8 @@ namespace {
 using namespace mira;
 using namespace mira::testing;
 
-ConversationLoopConfig continuous_config() {
+ConversationLoopConfig small_diagnostic_window() {
     ConversationLoopConfig config;
-    config.limit_mode = ConversationLimitMode::Continuous;
-    config.max_turns = 0;
-    config.max_tool_executions = 0;
-    config.max_history_items = 8;
     config.max_retained_turns = 4;
     return config;
 }
@@ -57,8 +53,7 @@ void seed_rounds(ConversationFixture &fixture, std::size_t rounds) {
 int long_run_compacts_owned_history_and_retains_recent_records() {
     ConversationFixture fixture;
     seed_rounds(fixture, 1024);
-    auto config = continuous_config();
-    config.max_output_tokens_per_turn = 16'384;
+    auto config = small_diagnostic_window();
     auto loop = fixture.make_loop(config);
     std::size_t max_seen_items = 0;
     loop.set_history_transformer([&](const auto &history) {
@@ -88,8 +83,8 @@ int long_run_compacts_owned_history_and_retains_recent_records() {
                instructions.find("before repeating it") != std::string::npos);
     for (const auto &request : requests) {
         MIRA_CHECK(request.task_id == fixture.spec_.task_id && request.task_epoch == 1);
-        MIRA_CHECK(request.budget.scope == ModelBudgetScope::Request);
-        MIRA_CHECK(request.budget.max_requests == 1 && request.budget.max_output_tokens == 16'384);
+        MIRA_CHECK(!request.generation.max_output_tokens);
+        MIRA_CHECK(request.budget.max_requests == 0 && request.budget.max_output_tokens == 0);
         MIRA_CHECK(request.input.size() <= 5);
         MIRA_CHECK(validate_model_request(request));
     }
@@ -102,9 +97,15 @@ int long_run_compacts_owned_history_and_retains_recent_records() {
 int budget_scope_codec_and_validation() {
     ConversationFixture fixture;
     fixture.use_provider({text_response("done")});
-    auto loop = fixture.make_loop(continuous_config());
+    auto loop = fixture.make_loop(small_diagnostic_window());
     MIRA_CHECK(loop.run(fixture.spec_, conversation_context()));
     auto request = fixture.provider_->requests().front();
+    // Exercise the standalone gateway contract, not a loop-injected budget.
+    request.contract_version = SchemaVersion{2, 0};
+    request.budget.scope = ModelBudgetScope::Request;
+    request.budget.max_requests = 1;
+    request.budget.max_output_tokens = 16384;
+    request.generation.max_output_tokens = 16384;
     auto encoded = model_request_to_json(request);
     const auto restored = model_request_from_json(encoded);
     MIRA_CHECK(restored && restored.value().budget.scope == ModelBudgetScope::Request);
@@ -130,45 +131,25 @@ int budget_scope_codec_and_validation() {
     return 0;
 }
 
-int finite_zero_and_limits_remain_explicit() {
-    for (const bool zero_turn : {true, false}) {
-        ConversationFixture fixture;
-        seed_rounds(fixture, 2);
-        ConversationLoopConfig config;
-        if (zero_turn)
-            config.max_turns = 0;
-        else
-            config.max_tool_executions = 0;
-        auto loop = fixture.make_loop(config);
-        const auto result = loop.run(fixture.spec_, conversation_context());
-        MIRA_CHECK(result);
-        MIRA_CHECK(result.value().outcome ==
-                   (zero_turn ? ConversationOutcome::MaxTurns : ConversationOutcome::Failed));
-        MIRA_CHECK(fixture.seen_arguments().empty());
-        MIRA_CHECK(fixture.provider_->requests().size() == (zero_turn ? 0 : 1));
-    }
+int default_loop_keeps_working_without_compaction() {
     ConversationFixture fixture;
-    seed_rounds(fixture, 3);
-    ConversationLoopConfig config;
-    config.max_turns = 2;
-    auto loop = fixture.make_loop(config);
+    seed_rounds(fixture, 65);
+    auto loop = fixture.make_loop({});
     const auto result = loop.run(fixture.spec_, conversation_context());
-    MIRA_CHECK(result && result.value().outcome == ConversationOutcome::MaxTurns);
-    MIRA_CHECK(result.value().total_turns == 2 && result.value().tool_executions == 2);
-    MIRA_CHECK(fixture.registry_->retained_dispatch_count() == 2);
+    MIRA_CHECK(result && result.value().answer == "finished");
+    MIRA_CHECK(result.value().total_turns == 66 && result.value().tool_executions == 65);
+    MIRA_CHECK(result.value().retained_history_items == 130);
+    MIRA_CHECK(fixture.registry_->retained_dispatch_count() == 0);
     return 0;
 }
 
-int history_capacity_and_transform_degradation_are_visible() {
-    for (const int shape : {0, 1, 2, 3, 4, 5, 6}) {
+int invalid_transforms_preserve_history() {
+    for (const int shape : {0, 1, 2, 3, 4, 5}) {
         ConversationFixture fixture;
         seed_rounds(fixture, 5);
-        auto config = continuous_config();
-        config.max_history_items = 2;
-        if (shape == 6)
-            config.max_history_bytes = 1;
+        auto config = small_diagnostic_window();
         auto loop = fixture.make_loop(config);
-        if (shape != 0 && shape != 6) {
+        if (shape != 0) {
             loop.set_history_transformer(
                 [shape](const auto &history) -> Result<std::vector<ModelInputItem>> {
                     if (shape == 1)
@@ -184,12 +165,11 @@ int history_capacity_and_transform_degradation_are_visible() {
                 });
         }
         const auto result = loop.run(fixture.spec_, conversation_context());
-        MIRA_CHECK(result && result.value().outcome == ConversationOutcome::Failed);
-        MIRA_CHECK(result.value().safe_summary == "history capacity exhausted after compaction");
-        MIRA_CHECK(fixture.seen_arguments().size() == (shape == 6 ? 0 : 2));
-        MIRA_CHECK(fixture.provider_->requests().size() == (shape == 6 ? 0 : 2));
-        if (shape > 0 && shape < 6)
-            MIRA_CHECK(result.value().history_transform_degradations == 2);
+        MIRA_CHECK(result && result.value().answer == "finished");
+        MIRA_CHECK(result.value().retained_history_items == 10);
+        MIRA_CHECK(fixture.seen_arguments().size() == 5);
+        MIRA_CHECK(fixture.provider_->requests().size() == 6);
+        MIRA_CHECK(result.value().history_transform_degradations == (shape == 0 ? 0U : 5U));
     }
     return 0;
 }
@@ -207,7 +187,7 @@ int batched_signed_thinking_and_recent_round_are_preserved() {
     round.output.push_back(second.output.front());
     round.output.push_back(second.output.front()); // bridge collapses identical duplicate
     fixture.use_provider({round, round, text_response("done")});
-    auto loop = fixture.make_loop(continuous_config());
+    auto loop = fixture.make_loop(small_diagnostic_window());
     loop.set_history_transformer([](const auto &history) -> Result<std::vector<ModelInputItem>> {
         if (history.size() <= 3)
             return history;
@@ -229,19 +209,19 @@ int batched_signed_thinking_and_recent_round_are_preserved() {
     return 0;
 }
 
-int per_round_capacity_rejects_entire_batch() {
+int large_batch_is_dispatched_and_fed_back() {
     ConversationFixture fixture;
-    auto round = tool_call_response(fixture.echo_spec(), R"({"message":"a"})", "call-a");
-    const auto other = tool_call_response(fixture.echo_spec(), R"({"message":"b"})", "call-b");
-    round.output.push_back(other.output.front());
-    fixture.use_provider({round});
-    auto config = continuous_config();
-    config.max_tools_per_turn = 1;
-    auto loop = fixture.make_loop(config);
+    auto round = tool_call_response(fixture.echo_spec(), R"({"message":"first"})", "first");
+    for (int i = 1; i < 40; ++i)
+        round.output.push_back(tool_call_response(fixture.echo_spec(), R"({"message":"more"})",
+                                                  "call-" + std::to_string(i))
+                                   .output.front());
+    fixture.use_provider({round, text_response("done")});
+    auto loop = fixture.make_loop({});
     const auto result = loop.run(fixture.spec_, conversation_context());
-    MIRA_CHECK(result && result.value().outcome == ConversationOutcome::Failed);
-    MIRA_CHECK(result.value().safe_summary == "per-turn tool capacity exhausted");
-    MIRA_CHECK(fixture.seen_arguments().empty());
+    MIRA_CHECK(result && result.value().answer == "done");
+    MIRA_CHECK(fixture.seen_arguments().size() == 40);
+    MIRA_CHECK(result.value().retained_history_items == 80);
     return 0;
 }
 
@@ -249,7 +229,7 @@ int cancellation_deadline_and_late_admission_never_dispatch() {
     for (const int path : {0, 1, 2, 3}) {
         ConversationFixture fixture;
         seed_rounds(fixture, 2);
-        auto config = continuous_config();
+        auto config = small_diagnostic_window();
         bool cancelled = path == 0;
         auto context = conversation_context([&] { return cancelled; });
         if (path == 1)
@@ -289,14 +269,14 @@ int cancellation_between_tools_and_executor_shutdown() {
     const auto other = tool_call_response(fixture.echo_spec(), R"({"message":"b"})", "echo-b");
     round.output.push_back(other.output.front());
     fixture.use_provider({round});
-    auto loop = fixture.make_loop(continuous_config());
+    auto loop = fixture.make_loop(small_diagnostic_window());
     const auto result = loop.run(fixture.spec_, conversation_context([&] { return cancelled; }));
     MIRA_CHECK(result && result.value().outcome == ConversationOutcome::Cancelled);
     MIRA_CHECK(result.value().tool_executions == 1 && fixture.seen_arguments().empty());
 
     ConversationFixture async_fixture;
     seed_rounds(async_fixture, 20);
-    auto async_loop = async_fixture.make_loop(continuous_config());
+    auto async_loop = async_fixture.make_loop(small_diagnostic_window());
     std::promise<void> entered;
     auto entered_future = entered.get_future();
     std::promise<void> release;
@@ -323,17 +303,17 @@ int cancellation_between_tools_and_executor_shutdown() {
     return 0;
 }
 
-int recovery_output_limit_and_tool_errors_remain_bounded() {
+int recoverable_output_and_explicit_failures_are_distinct() {
     for (const int path : {0, 1, 2, 3}) {
         ConversationFixture fixture;
-        auto config = continuous_config();
+        auto config = small_diagnostic_window();
         if (path <= 1) {
             auto response = text_response(path == 0 ? "" : "partial");
             if (path == 1) {
                 response.status = ModelCompletionStatus::Incomplete;
                 response.incomplete_reason = IncompleteReason::MaxOutputTokens;
             }
-            fixture.use_provider({response, response, response, text_response("never")});
+            fixture.use_provider({response, response, response, text_response("done")});
         } else if (path == 2) {
             // Invalid arguments are an executed failed record, then visible to
             // the next model; no hidden retry by the dispatch path.
@@ -347,15 +327,11 @@ int recovery_output_limit_and_tool_errors_remain_bounded() {
         auto loop = fixture.make_loop(config);
         const auto result = loop.run(fixture.spec_, conversation_context());
         MIRA_CHECK(result);
-        if (path == 0) {
-            MIRA_CHECK(result.value().outcome == ConversationOutcome::Failed &&
-                       result.value().recoveries == 2);
-            MIRA_CHECK(fixture.provider_->requests().size() == 3);
-        } else if (path == 1) {
-            MIRA_CHECK(result.value().outcome == ConversationOutcome::Failed &&
-                       result.value().output_continuations == 2);
-            MIRA_CHECK(result.value().safe_summary.find("output-limit") != std::string::npos);
-            MIRA_CHECK(fixture.provider_->requests().size() == 3);
+        if (path <= 1) {
+            MIRA_CHECK(result.value().outcome == ConversationOutcome::Answered);
+            MIRA_CHECK(
+                (path == 0 ? result.value().recoveries : result.value().output_continuations) == 3);
+            MIRA_CHECK(fixture.provider_->requests().size() == 4);
         } else if (path == 2) {
             MIRA_CHECK(result.value().outcome == ConversationOutcome::Answered &&
                        result.value().tool_executions == 1);
@@ -372,7 +348,7 @@ int recovery_output_limit_and_tool_errors_remain_bounded() {
     return 0;
 }
 
-int successful_tool_round_resets_failure_and_continuation_episodes() {
+int diagnostic_counts_span_tool_rounds() {
     for (const bool cutoff : {false, true}) {
         ConversationFixture fixture;
         std::vector<ModelResponse> responses;
@@ -388,51 +364,25 @@ int successful_tool_round_resets_failure_and_continuation_episodes() {
         }
         responses.push_back(text_response("done"));
         fixture.use_provider(responses);
-        auto config = continuous_config();
-        config.max_recoveries = 1;
-        config.max_output_continuations = 1;
-        config.max_history_items = 32;
+        auto config = small_diagnostic_window();
         auto loop = fixture.make_loop(config);
         const auto result = loop.run(fixture.spec_, conversation_context());
         MIRA_CHECK(result && result.value().outcome == ConversationOutcome::Answered);
         MIRA_CHECK(result.value().total_turns == 9 && result.value().tool_executions == 4);
         MIRA_CHECK((cutoff ? result.value().output_continuations : result.value().recoveries) == 4);
-
-        ConversationFixture finite;
-        // Rebind the tool IDs to the finite fixture's registry.
-        for (std::size_t index = 1; index < responses.size(); index += 2)
-            responses[index] = tool_call_response(finite.echo_spec(), R"({"message":"progress"})",
-                                                  "call-" + std::to_string(index));
-        finite.use_provider(responses);
-        config.limit_mode = ConversationLimitMode::Finite;
-        config.max_turns = 12;
-        config.max_tool_executions = 32;
-        auto finite_loop = finite.make_loop(config);
-        const auto stopped = finite_loop.run(finite.spec_, conversation_context());
-        MIRA_CHECK(stopped && stopped.value().outcome == ConversationOutcome::Failed);
-        MIRA_CHECK(stopped.value().tool_executions == 1);
     }
     return 0;
 }
 
-int invalid_config_and_finite_envelope_overflow_fail_before_dispatch() {
-    for (const int path : {0, 1, 2, 3}) {
+int invalid_config_fails_before_dispatch() {
+    for (const int path : {0, 1}) {
         ConversationFixture fixture;
         fixture.use_provider({text_response("never")});
-        auto config = continuous_config();
+        auto config = small_diagnostic_window();
         if (path == 0)
             config.max_retained_turns = 0;
-        if (path == 1)
-            config.max_history_items = 255;
-        if (path == 2) {
-            config.limit_mode = ConversationLimitMode::Finite;
-            config.max_turns = std::numeric_limits<std::uint32_t>::max();
-        }
-        if (path == 3) {
-            config.limit_mode = ConversationLimitMode::Finite;
-            config.max_turns = 2;
-            config.max_output_tokens_per_turn = std::numeric_limits<std::uint64_t>::max();
-        }
+        else
+            config.model_call_deadline = std::chrono::milliseconds{0};
         auto loop = fixture.make_loop(config);
         const auto result = loop.run(fixture.spec_, conversation_context());
         MIRA_CHECK(!result || result.value().outcome == ConversationOutcome::Failed);
@@ -447,7 +397,7 @@ int host_tool_choice_recovers_and_releases_on_progress() {
         {text_response("not delivered"),
          tool_call_response(fixture.echo_spec(), R"({"message":"delivered"})", "say"),
          text_response("finished")});
-    auto loop = fixture.make_loop(continuous_config());
+    auto loop = fixture.make_loop(small_diagnostic_window());
     loop.set_tool_choice_selector([](const ModelRequest &request, const OperationContext &) {
         for (const auto &item : request.input)
             for (const auto &part : item.content)
@@ -467,7 +417,7 @@ int host_tool_choice_recovers_and_releases_on_progress() {
     for (const auto mode : {ToolChoiceMode::Required, ToolChoiceMode::Named}) {
         ConversationFixture invalid;
         invalid.use_provider({text_response("never called")});
-        auto rejected = invalid.make_loop(continuous_config(), mode == ToolChoiceMode::Named);
+        auto rejected = invalid.make_loop(small_diagnostic_window(), mode == ToolChoiceMode::Named);
         rejected.set_tool_choice_selector([mode](const ModelRequest &, const OperationContext &) {
             return ToolChoice{mode, mode == ToolChoiceMode::Named ? ToolId::generate() : ToolId{}};
         });
@@ -481,18 +431,17 @@ int host_tool_choice_recovers_and_releases_on_progress() {
 } // namespace
 
 int main() {
-    for (const auto test : {budget_scope_codec_and_validation,
-                            long_run_compacts_owned_history_and_retains_recent_records,
-                            finite_zero_and_limits_remain_explicit,
-                            history_capacity_and_transform_degradation_are_visible,
-                            batched_signed_thinking_and_recent_round_are_preserved,
-                            per_round_capacity_rejects_entire_batch,
-                            cancellation_deadline_and_late_admission_never_dispatch,
-                            cancellation_between_tools_and_executor_shutdown,
-                            recovery_output_limit_and_tool_errors_remain_bounded,
-                            successful_tool_round_resets_failure_and_continuation_episodes,
-                            invalid_config_and_finite_envelope_overflow_fail_before_dispatch,
-                            host_tool_choice_recovers_and_releases_on_progress}) {
+    for (const auto test :
+         {budget_scope_codec_and_validation,
+          long_run_compacts_owned_history_and_retains_recent_records,
+          default_loop_keeps_working_without_compaction, invalid_transforms_preserve_history,
+          batched_signed_thinking_and_recent_round_are_preserved,
+          large_batch_is_dispatched_and_fed_back,
+          cancellation_deadline_and_late_admission_never_dispatch,
+          cancellation_between_tools_and_executor_shutdown,
+          recoverable_output_and_explicit_failures_are_distinct, diagnostic_counts_span_tool_rounds,
+          invalid_config_fails_before_dispatch,
+          host_tool_choice_recovers_and_releases_on_progress}) {
         if (const int code = test(); code != 0)
             return code;
     }

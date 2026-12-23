@@ -121,7 +121,6 @@ int correction_during_repair() {
         fixture.use_provider(
             {text_response(R"({"action":"detonate","reason":"bad"})"), done, done});
         AgentLoopConfig config;
-        config.max_recoveries_per_step = cancel ? 0 : 1;
         auto loop = fixture.make_loop(config);
         std::atomic<bool> cancelled{false};
         auto context = plain_loop_context();
@@ -208,12 +207,16 @@ int tool_round_trips_through_the_loop() {
 }
 
 int tool_batch_stops_at_the_next_dispatch_boundary() {
-    enum class Interrupt { Deadline, Cancel, Correction, Budget, None };
-    for (auto mode : {Interrupt::Deadline, Interrupt::Cancel, Interrupt::Correction,
-                      Interrupt::Budget, Interrupt::None}) {
+    enum class Interrupt { Deadline, Cancel, Correction, None };
+    struct Case {
+        Interrupt mode;
+        bool last = false;
+    };
+    for (auto [mode, last] :
+         {Case{Interrupt::Deadline}, Case{Interrupt::Cancel}, Case{Interrupt::Correction},
+          Case{Interrupt::None}, Case{Interrupt::Deadline, true}, Case{Interrupt::Cancel, true}}) {
         ToolLoopFixture fixture;
         AgentLoopConfig config;
-        config.max_tool_executions = mode == Interrupt::Budget ? 1 : 2;
         auto loop = fixture.make_loop(config);
         auto context = plain_loop_context();
         bool cancelled = false;
@@ -236,14 +239,13 @@ int tool_batch_stops_at_the_next_dispatch_boundary() {
             }));
         const std::string args = R"({"duration_ms":1})";
         auto batch = tool_call_response(tool, args);
-        batch.output.push_back(tool_call_response(tool, args, "call-2").output.front());
+        if (!last)
+            batch.output.push_back(tool_call_response(tool, args, "call-2").output.front());
         fixture.use_provider({batch, text_response(R"({"action":"done","reason":"ok"})")});
         ModelDoneVerifier verifier;
         const auto result = loop->run(fixture.spec_, context, verifier);
         MIRA_CHECK(result);
-        MIRA_CHECK(calls.size() == (mode == Interrupt::Budget ? 0U
-                                    : mode == Interrupt::None ? 2U
-                                                              : 1U));
+        MIRA_CHECK(calls.size() == (mode == Interrupt::None ? 2U : 1U));
         const bool continued = mode == Interrupt::Correction || mode == Interrupt::None;
         MIRA_CHECK(result.value().outcome == (continued                   ? LoopOutcome::Completed
                                               : mode == Interrupt::Cancel ? LoopOutcome::Cancelled
@@ -268,6 +270,12 @@ int tool_batch_stops_at_the_next_dispatch_boundary() {
             MIRA_CHECK(*detail.find("detail")->find("operation_id")->as_string() ==
                        calls[executed].to_string());
             ++executed;
+        }
+        if (last) {
+            MIRA_CHECK(result.value().steps.size() == 1);
+            MIRA_CHECK(result.value().steps.front().action_summary == "tool:record");
+            MIRA_CHECK(result.value().safe_summary ==
+                       (mode == Interrupt::Cancel ? "cancellation requested" : "deadline expired"));
         }
         MIRA_CHECK(executed == calls.size() &&
                    skipped == (mode == Interrupt::Correction ? 1U : 0U));
@@ -340,20 +348,45 @@ int failed_tool_results_feed_back_to_the_model() {
     return 0;
 }
 
-int tool_execution_budget_is_enforced() {
+int receipts_reach_the_model_without_loop_truncation() {
     ToolLoopFixture fixture;
-    fixture.use_provider({
-        tool_call_response(fixture.wait_spec(), R"json({"duration_ms": 10})json", "call-1"),
-        tool_call_response(fixture.wait_spec(), R"json({"duration_ms": 10})json", "call-2"),
-    });
-    AgentLoopConfig config;
-    config.max_tool_executions = 1;
+    auto tool = fixture.wait_spec();
+    tool.tool_id = ToolId::generate();
+    tool.wire_name = "read_report";
+    MIRA_CHECK(
+        fixture.registry_->register_tool(tool, [](const auto &, const auto &) -> Result<JsonValue> {
+            return JsonValue{std::string(3000, 'a') + "end-of-report"};
+        }));
+    auto batch = tool_call_response(tool, R"({"duration_ms":1})", "first");
+    for (const auto *id : {"second", "third", "fourth"})
+        batch.output.push_back(tool_call_response(tool, R"({"duration_ms":1})", id).output.front());
+    fixture.use_provider({std::move(batch), text_response(R"({"action":"done","reason":"ok"})")});
     ModelDoneVerifier verifier;
-    auto loop = fixture.make_loop(config);
+    auto loop = fixture.make_loop({});
     const auto result = loop->run(fixture.spec_, plain_loop_context(), verifier);
-    MIRA_CHECK(result);
-    MIRA_CHECK(result.value().outcome == LoopOutcome::Failed);
-    MIRA_CHECK(result.value().safe_summary.find("budget exhausted") != std::string::npos);
+    MIRA_CHECK(result && result.value().outcome == LoopOutcome::Completed);
+    const auto feedback = fixture.provider_->request_text(1);
+    const auto last = feedback.find("call fourth");
+    MIRA_CHECK(last != std::string::npos &&
+               feedback.find("end-of-report", last) != std::string::npos);
+    return 0;
+}
+
+int tool_work_continues_until_verified() {
+    ToolLoopFixture fixture;
+    std::vector<ModelResponse> script;
+    for (int i = 0; i < 40; ++i)
+        script.push_back(tool_call_response(fixture.wait_spec(), R"({"duration_ms":1})",
+                                            "call-" + std::to_string(i)));
+    script.push_back(text_response(R"({"action":"done","reason":"ok"})"));
+    fixture.use_provider(std::move(script));
+    ModelDoneVerifier verifier;
+    auto loop = fixture.make_loop({});
+    const auto result = loop->run(fixture.spec_, plain_loop_context(), verifier);
+    MIRA_CHECK(result && result.value().outcome == LoopOutcome::Completed);
+    MIRA_CHECK(result.value().steps.size() == 41);
+    for (const auto &request : fixture.provider_->requests())
+        MIRA_CHECK(!request.generation.max_output_tokens && request.budget.max_requests == 0);
     return 0;
 }
 
@@ -427,6 +460,7 @@ int conversation_events_without_tools() {
 } // namespace
 
 int main() {
+    MIRA_CHECK(receipts_reach_the_model_without_loop_truncation() == 0);
     MIRA_CHECK(repair_failure_does_not_restart_reasoning() == 0);
     MIRA_CHECK(correction_during_repair() == 0);
     MIRA_CHECK(repair_keeps_the_step_deadline_and_cannot_dispatch_tools() == 0);
@@ -443,7 +477,7 @@ int main() {
     if (const int code = failed_tool_results_feed_back_to_the_model(); code != 0) {
         return code;
     }
-    if (const int code = tool_execution_budget_is_enforced(); code != 0) {
+    if (const int code = tool_work_continues_until_verified(); code != 0) {
         return code;
     }
     if (const int code = user_messages_inject_at_step_boundaries(); code != 0) {

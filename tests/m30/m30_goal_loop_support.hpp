@@ -57,7 +57,7 @@ run_goal_loop(kairo::Executor &executor,
     gateway.set_admission_gate(admission);
     gateway.set_event_store(events, runtime, task.session_id);
 
-    AgentLoop loop(environment, gateway, {.max_steps = 1, .max_recoveries_per_step = 0});
+    AgentLoop loop(environment, gateway);
     loop.set_event_store(events, runtime, task.session_id);
     wire_scripted_action_dispatch(loop, task.session_id, events, runtime);
     for (const auto &constraint : task.user_constraints) {

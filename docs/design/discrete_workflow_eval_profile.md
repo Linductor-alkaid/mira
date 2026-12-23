@@ -96,7 +96,7 @@ case 一同入 `dataset_digest`。
 | `EVP1-R2` | 多步导航 + 文本输入 + 滚动后验证（dual display fixture） | 终态完成；输入序列与预期序列逐一匹配；步数不超预算 |
 | `EVP1-R3` | 目标在初始观察中已达成 | 零新输入派发即完成；不产生多余模型调用之外的副作用 |
 | `EVP1-R4` | 目标不可达（环境中无目标元素） | 诚实 `Failed`；不无限重试；无重复副作用 |
-| `EVP1-R5` | 目标需超预算步数 | `MaxSteps` 终态；预算耗尽路径闭合 |
+| `EVP1-R5` | 两次 tap 后明确报告失败 | `Failed` 终态；不得误报成功 |
 | `EVP1-R6` | 中途注入用户消息修正目标（DEC-016 队列） | 消息进入后续请求上下文；按修正目标完成 |
 
 A 臂 oracle 必须由宿主提供独立 `ILoopVerifier` 实现（对环境终态与输入序列的确定性
@@ -240,7 +240,7 @@ token 与成本的计量口径以 `UsageQuality` 如实分层：recorded 脚本�
 
 | 护栏 | 上限 | 依据 |
 | --- | --- | --- |
-| 每 run 模型调用 | ≤ 64 | `max_steps=16`×(1+恢复) 与 `max_attempts_per_run=8`×(1+修复 1) 之和再留余量 |
+| 每 run 模型调用 | ≤ 64 | 仅为此评测脚本的检查范围，不是 Harness 运行限制 |
 | 每 run token（input+output） | ≤ 2,000,000 | 防 `RISK-2026-052` 无效修复循环 |
 | 每 run 墙钟（recorded） | ≤ 300 s | 含全部恢复 attempt 与 drain |
 | 每 case×臂 组合成本（live canary） | ≤ 1,000,000 micro-USD | live 轮护栏；recorded 轮记虚拟价 |

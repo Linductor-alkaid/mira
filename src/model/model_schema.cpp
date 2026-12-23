@@ -447,11 +447,7 @@ DecisionParseResult parse_decision(const ModelRequest &request, const ModelRespo
 
 Result<ModelRequest> build_schema_repair_request(const ModelRequest &original,
                                                  const DecisionParseResult &failure,
-                                                 const RepairPolicy &policy,
-                                                 const RepairBudget &budget) {
-    if (budget.exhausted(policy)) {
-        return schema_error("schema repair budget is exhausted");
-    }
+                                                 const RepairPolicy &policy) {
     if (failure.outcome != DecisionParseOutcome::Malformed) {
         return schema_error("repair is only applicable to malformed structured output");
     }
@@ -466,7 +462,6 @@ Result<ModelRequest> build_schema_repair_request(const ModelRequest &original,
     // schema itself; raw model output is never embedded.
     JsonValue::Object summary;
     summary.emplace_back("repair_of_request", original.request_id.to_string());
-    summary.emplace_back("attempt", static_cast<std::int64_t>(budget.attempts_used + 1));
     JsonValue::Array violations;
     for (const auto &violation : failure.violations) {
         if (violations.size() >= 16) {

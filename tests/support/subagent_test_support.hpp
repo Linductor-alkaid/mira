@@ -144,9 +144,6 @@ inline SubagentProfile subagent_profile(const std::shared_ptr<SubagentProbe> &pr
     SubagentProfile profile;
     profile.name = "reader";
     profile.model = make_profile(ProtocolDialect::OpenAIResponsesV1, "https://api.test");
-    profile.conversation.max_turns = 4;
-    profile.conversation.max_recoveries = 0;
-    profile.conversation.max_output_tokens_per_turn = 128;
     profile.conversation.system_prompt = ConversationSystemPrompt{
         "You are a delegated reader. Return findings to your parent; do not speak to the user.",
         "test.child.system.v1"};

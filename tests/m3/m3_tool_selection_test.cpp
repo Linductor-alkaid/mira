@@ -43,7 +43,7 @@ int dynamic_selection_and_history() {
         ++calls;
         context_ok = context_ok && spec.session_id == fixture.spec_.session_id &&
                      request.task_id == spec.task_id && request.tools.size() == 174 &&
-                     request.input.size() >= 2 && request.generation.max_output_tokens.has_value();
+                     request.input.size() >= 2 && !request.generation.max_output_tokens.has_value();
         if (calls == 1) {
             return std::vector<ToolId>{fixture.echo_spec().tool_id};
         }
@@ -330,7 +330,6 @@ int continuous_selection_and_empty_registry() {
     fixture.profile_->capabilities.limits.max_tools_per_request = 0;
     fixture.use_provider({text_response("done")});
     ConversationLoopConfig config;
-    config.limit_mode = ConversationLimitMode::Continuous;
     auto loop = fixture.make_loop(config, false);
     std::size_t calls = 0;
     bool empty_catalog = false;

@@ -108,7 +108,7 @@ int main() {
             MIRA_CHECK(minimum);
             profile.capabilities.limits.max_context_tokens =
                 minimum.value().context.total_estimate.upper_bound +
-                base.generation.max_output_tokens.value() +
+                profile.capabilities.limits.max_output_tokens +
                 ConservativeTokenCounter{}.estimate_assembly_overhead(0, 0) + 1;
             ModelContextSnapshot optional;
             optional.candidates = candidates.value();

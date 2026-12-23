@@ -112,7 +112,6 @@ int exercise(bool device) {
         MIRA_CHECK(result && result.value().outcome == LoopOutcome::Completed);
     } else {
         ConversationLoopConfig config;
-        config.limit_mode = ConversationLimitMode::Continuous;
         auto loop = f.make_loop(config);
         loop.set_tool_registry(view);
         auto result = loop.run(f.spec_, conversation_context());

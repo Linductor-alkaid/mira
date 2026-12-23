@@ -75,9 +75,6 @@ struct SubagentCoordinator::State final : std::enable_shared_from_this<State> {
     bool parent_done = false;
     bool closed = false;
     std::atomic<bool> cancelled{false};
-    std::uint64_t reserved_requests = 0;
-    std::uint64_t reserved_inputs = 0;
-    std::uint64_t reserved_outputs = 0;
     std::shared_future<Result<ConversationLoopResult>> parent_result;
     std::optional<Error> audit_error;
 
