@@ -1,4 +1,5 @@
 #include "host_work.hpp"
+#include <mira/basic_tools.hpp>
 #include <mira/conversation_loop.hpp>
 
 #include <algorithm>
@@ -39,9 +40,8 @@ std::string usage_record(const BudgetReservation &reservation, const Hash &sourc
         {"quality", static_cast<std::int64_t>(usage.quality)}});
 }
 
-// The loop assigns its own operation and the gateway assigns the wire request.
-// Bind at that boundary, not to an earlier speculative ID. Even a loop fallback
-// cannot issue a second call with this work's permission.
+// The loop assigns operations and the gateway assigns wire requests. Only a
+// completed command can grant one further attempt, with its own reservation.
 class Attempt final : public IModelProvider {
   public:
     Attempt(const ServiceConfig &config, SqliteIntake &store, const IntakeWork &item,
@@ -49,38 +49,72 @@ class Attempt final : public IModelProvider {
             std::shared_ptr<IModelProvider> provider)
         : config_(config), store_(store), item_(item), route_(route), ledger_(ledger),
           provider_(std::move(provider)) {}
+    Result<CommandOutput> execute(std::string_view command, std::string_view cwd,
+                                  const OperationContext &context) {
+        if (error || stage != Stage::First || !complete ||
+            context.cancelled_or_expired(Timestamp::now()))
+            return failure(ErrorCode::Cancelled, "command not admitted");
+        const auto args =
+            digest_string(to_json_string(JsonValue::Array{std::string(command), std::string(cwd)}))
+                .to_string();
+        auto evidence = [&](const char *status, const CommandExit *receipt = nullptr) {
+            JsonValue::Object record{
+                {"tool", "exec"}, {"arguments_digest", args}, {"status", status}};
+            if (receipt) {
+                record.emplace_back("exit_code", receipt->exit_code);
+                record.emplace_back("output_digest", digest_string(receipt->output).to_string());
+                record.emplace_back("truncated", receipt->truncated);
+            }
+            return to_json_string(record);
+        };
+        auto prepared = prepare(Stage::Command, context.operation, evidence);
+        if (!prepared)
+            return prepared.error();
+        PlatformOffer offer(*this, {command, cwd}, context);
+        auto reply = config_.execute_command(route_, offer, context);
+        if (handoff != Handoff::Pending || !reply || reply.value().operation != operation)
+            return failure(ErrorCode::Cancelled, "command has no matching receipt");
+        auto &receipt = reply.value();
+        if (receipt.output.size() > BasicToolOperations::max_output_bytes ||
+            !parse_json(to_json_string(receipt.output)))
+            return failure(ErrorCode::Cancelled, "invalid command receipt");
+        usage = evidence("exited", &receipt);
+        handoff = Handoff::Settled;
+        return CommandOutput{receipt.exit_code, std::move(receipt.output), receipt.truncated};
+    }
     const ModelProfile &profile() const override { return provider_->profile(); }
     const TransportTrace &last_trace() const override { return trace_; }
     Result<ModelResponse> infer(const ModelRequest &request, const OperationContext &context,
                                 const ProviderInferOptions &options) override {
-        if (!operation.is_nil() || error || context.cancelled_or_expired(Timestamp::now()))
+        const bool feedback = stage == Stage::Command && handoff == Handoff::Settled;
+        if ((!operation.is_nil() && !feedback) || error ||
+            context.cancelled_or_expired(Timestamp::now()))
             return failure(ErrorCode::Cancelled, "model attempt not admitted");
+        trace_ = {};
         trace_.request_id = request.request_id;
         trace_.confirmed_unwritten = true;
         const auto *reservation = ledger_.pending(request.task_id, request.request_id);
         if (!reservation || reservation->priced)
             return failure(ErrorCode::InvalidState, "unexpected model reservation");
         const auto source = profile().profile_digest();
-        usage = usage_record(*reservation, source, "pending");
+        if (feedback && source != original_source_)
+            return failure(ErrorCode::Cancelled, "model source changed before feedback");
+        original_source_ = source;
         auto recorded =
-            store_.transition(item_, TaskState::Reasoning, request.operation_id, {}, usage);
-        if (!recorded) {
-            if (recorded.error().code == ErrorCode::Cancelled)
-                return recorded.error(); // already held before preparation
-            error = recorded.error();
-            return *error;
-        }
-        operation = request.operation_id;
+            prepare(feedback ? Stage::Feedback : Stage::First, request.operation_id,
+                    [&](const char *status) { return usage_record(*reservation, source, status); });
+        if (!recorded)
+            return recorded.error();
         Offer offer{*this, request, context, source};
         auto response = provider_->accept(offer, context, options);
-        if (!dispatched)
+        if (handoff == Handoff::NotTaken)
             return failure(ErrorCode::Cancelled, "model request not taken");
         if (response && response.value().operation_id == operation &&
             response.value().request_id == request.request_id &&
             response.value().profile_id == request.profile_id) {
             usage = usage_record(*reservation, source, "responded", response.value().usage,
                                  response.value().resolved_model);
-            matched = true;
+            handoff = Handoff::Settled;
             complete = response.value().status == ModelCompletionStatus::Completed;
         } else if (response) {
             return failure(ErrorCode::ExecutionUncertain, "unmatched model response");
@@ -90,20 +124,80 @@ class Attempt final : public IModelProvider {
                 classify_provider_stage(trace_, response.error()) ==
                     RequestStage::PreWriteFailure) {
                 usage = usage_record(*reservation, source, "unsent");
-                unsent = true;
+                handoff = Handoff::Settled;
             }
         }
         return response;
     }
-    OperationId operation;
-    bool dispatched = false;
-    bool unsent = false;
-    bool matched = false;
+    Result<void> finish(std::string draft) {
+        if (error)
+            return *error;
+        if (handoff == Handoff::NotTaken && stage == Stage::First) {
+            if (operation.is_nil() && item_.state == TaskState::Paused)
+                return {};
+            return store_.transition(item_, TaskState::Paused, operation);
+        }
+        if (handoff == Handoff::Pending)
+            return store_.transition(item_, TaskState::Recovering, operation, {}, std::move(usage));
+        // A refused later offer cannot turn the original into fresh work.
+        if (handoff == Handoff::NotTaken)
+            return store_.transition(item_, TaskState::Failed, operation, {}, std::move(refused_));
+        const auto state = draft.empty() ? TaskState::Failed : TaskState::Verifying;
+        return store_.transition(item_, state, operation, std::move(draft), std::move(usage));
+    }
     bool complete = false;
-    std::string usage;
-    std::optional<Error> error;
 
   private:
+    enum class Stage { First, Command, Feedback };
+    Stage stage = Stage::First;
+    enum class Handoff { NotTaken, Pending, Settled };
+    Handoff handoff = Handoff::NotTaken;
+    OperationId operation;
+    std::string usage;
+    std::optional<Error> error;
+    Hash original_source_{};
+    std::string refused_;
+    Result<void> prepare(Stage next, OperationId id, const auto &record) {
+        auto pending = record("pending");
+        if (next != Stage::First)
+            refused_ = record("not_taken");
+        const auto state = next == Stage::Command ? TaskState::Acting : TaskState::Reasoning;
+        auto recorded = store_.transition(item_, state, id, {}, pending, {operation, usage});
+        if (!recorded) {
+            if (recorded.error().code != ErrorCode::Cancelled)
+                error = recorded.error();
+            return recorded.error();
+        }
+        stage = next;
+        operation = id;
+        usage = std::move(pending);
+        handoff = Handoff::NotTaken;
+        complete = false;
+        return {};
+    }
+    class PlatformOffer final : public CommandOffer {
+      public:
+        PlatformOffer(Attempt &owner, CommandRequest request, const OperationContext &context)
+            : owner_(owner), request_(request), context_(context) {}
+        const CommandRequest *take() override {
+            if (tried_)
+                return nullptr;
+            tried_ = true;
+            if (context_.cancelled_or_expired(Timestamp::now()) ||
+                !permitted(owner_.config_, owner_.route_, HostAccess::ExecuteCommand) ||
+                context_.cancelled_or_expired(Timestamp::now()) ||
+                !owner_.store_.take(context_.operation))
+                return nullptr;
+            owner_.handoff = Handoff::Pending;
+            return &request_;
+        }
+
+      private:
+        Attempt &owner_;
+        CommandRequest request_;
+        const OperationContext &context_;
+        bool tried_ = false;
+    };
     // The adapter receives no request until it takes responsibility. Even a
     // rejected take consumes this offer: no retry after a change of authority.
     class Offer final : public ModelOffer {
@@ -117,11 +211,13 @@ class Attempt final : public IModelProvider {
             tried_ = true;
             if (context_.cancelled_or_expired(Timestamp::now()) ||
                 !permitted(owner_.config_, owner_.route_, HostAccess::Infer) ||
+                (owner_.stage == Stage::Feedback &&
+                 !permitted(owner_.config_, owner_.route_, HostAccess::ExecuteCommand)) ||
                 owner_.profile().profile_digest() != source_ ||
                 context_.cancelled_or_expired(Timestamp::now()) ||
                 !owner_.store_.take(request_.operation_id))
                 return nullptr;
-            owner_.dispatched = true;
+            owner_.handoff = Handoff::Pending;
             owner_.trace_.confirmed_unwritten = false;
             return &request_;
         }
@@ -268,9 +364,13 @@ Result<void> process(const ServiceConfig &config, SqliteIntake &store, const Int
                 ConversationLoopConfig bounds;
                 bounds.model_call_deadline =
                     std::min(bounds.model_call_deadline, profile->deadlines.total);
-                bounds.max_turns = 1;
-                bounds.max_recoveries = bounds.max_output_continuations =
-                    bounds.max_tool_executions = 0;
+                const bool commands = config.execute_command &&
+                                      profile->capabilities.function_tools.supported &&
+                                      profile->capabilities.limits.max_tools_per_request > 0 &&
+                                      permitted(config, route, HostAccess::ExecuteCommand);
+                bounds.max_turns = commands ? 2 : 1;
+                bounds.max_tool_executions = commands ? 1 : 0;
+                bounds.max_recoveries = bounds.max_output_continuations = 0;
                 bounds.allow_segmented_reading = false;
                 ConversationLoop loop(*gateway, bounds);
                 AgentLoopSpec spec{TaskId{item.work}, SessionId::generate(), 1, input.value().text,
@@ -284,6 +384,17 @@ Result<void> process(const ServiceConfig &config, SqliteIntake &store, const Int
                                          std::chrono::steady_clock::now() +
                                              bounds.model_call_deadline,
                                          [stop] { return stop.stop_requested(); }};
+                if (commands) {
+                    auto view = std::make_shared<BuiltinToolRegistry>();
+                    BasicToolOperations ops;
+                    ops.exec = [attempt](auto command, auto cwd, const auto &ctx) {
+                        return attempt->execute(command, cwd, ctx);
+                    };
+                    auto bound = std::move(ops).bind(*view, context);
+                    if (!bound)
+                        return bound.error();
+                    loop.set_tool_registry(std::move(view));
+                }
                 auto result = loop.run(spec, context);
                 if (attempt->complete && result &&
                     result.value().outcome == ConversationOutcome::Answered &&
@@ -297,20 +408,11 @@ Result<void> process(const ServiceConfig &config, SqliteIntake &store, const Int
         // matching response, never an exception string or a guessed retry.
         draft.clear();
     }
-    if (attempt && attempt->error)
-        return *attempt->error;
-    if (!attempt || !attempt->dispatched) {
-        const auto operation = attempt ? attempt->operation : OperationId{};
-        if (operation.is_nil() && item.state == TaskState::Paused)
-            return {};
-        return store.transition(item, TaskState::Paused, operation);
-    }
-    if (!attempt->matched && !attempt->unsent)
-        return store.transition(item, TaskState::Recovering, attempt->operation, {},
-                                std::move(attempt->usage));
-    const auto state = draft.empty() ? TaskState::Failed : TaskState::Verifying;
-    return store.transition(item, state, attempt->operation, std::move(draft),
-                            std::move(attempt->usage));
+    if (attempt)
+        return attempt->finish(std::move(draft));
+    if (item.state == TaskState::Paused)
+        return {};
+    return store.transition(item, TaskState::Paused);
 }
 
 class WorkReader final : public kairo::IBlockingIoWorker {

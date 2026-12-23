@@ -154,7 +154,8 @@ bool run_managed_dialog(kairo::Executor &executor, const std::filesystem::path &
                   .tools = {}, // Restricted service: do not register host tools.
                   .memory_bytes = 64 * 1024 * 1024,
                   .pending_inputs = 16,
-                  .changed = {}}),
+                  .changed = {},
+                  .execute_command = {}}), // This intake example has no platform command adapter.
              "open persistent service");
     std::cerr << "Restricted intake only; no replies or actions will be dispatched.\n";
     bool success = true;

@@ -65,7 +65,8 @@ enum class HostAccess {
     Control,
     DefineWorkflow,
     Infer,
-    ReconcileModel
+    ReconcileModel,
+    ExecuteCommand // current route may use the platform and return output to this model
 };
 enum class DeliveryState { Unknown, NotSent, Delivered, Uncertain };
 
@@ -75,6 +76,24 @@ struct HostChannel final {
     std::function<DeliveryState(const HostRoute &, std::string_view, const OperationContext &)>
         send;
     std::function<DeliveryState(const HostRoute &, OperationId, const HostWait &)> lookup;
+};
+
+// A trusted platform adapter takes responsibility synchronously. All views
+// expire on return. A receipt confirms process exit, not the intended effect.
+struct CommandRequest final {
+    std::string_view command;
+    std::string_view cwd;
+};
+class CommandOffer {
+  public:
+    virtual ~CommandOffer() = default;
+    [[nodiscard]] virtual const CommandRequest *take() = 0;
+};
+struct CommandExit final {
+    OperationId operation;
+    int exit_code;
+    std::string output; // at most 8192 UTF-8 bytes
+    bool truncated = false;
 };
 
 // Declarations are evidence, not authority. Mira owns admission and dispatch.
@@ -120,6 +139,10 @@ struct ServiceConfig final {
     std::size_t pending_inputs = 0;
     // A wake-up hint only, never proof of receipt or delivery.
     std::function<void()> changed;
+    // Supply only for a trusted, bounded platform. Recheck actual resources,
+    // respect cancellation/deadline and never execute without a successful take.
+    std::function<Result<CommandExit>(const HostRoute &, CommandOffer &, const OperationContext &)>
+        execute_command{};
 };
 
 enum class ControlKind { Unknown, CancelWork, TakeOver, Release };

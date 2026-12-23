@@ -26,6 +26,7 @@ class Model final : public IModelProvider {
     const ModelProfile &profile() const override { return profile_; }
     std::function<void(const OperationContext &)> before_take;
     bool refuse = false;
+    bool commands = false;
     Result<ModelResponse> accept(ModelOffer &offer, const OperationContext &ctx,
                                  const ProviderInferOptions &options) override {
         if (refuse)
@@ -42,7 +43,9 @@ class Model final : public IModelProvider {
     Result<ModelResponse> infer(const ModelRequest &request, const OperationContext &ctx,
                                 const ProviderInferOptions &) override {
         ++calls;
-        if (!ctx.deadline || ctx.operation != request.operation_id || !request.tools.empty())
+        if (!ctx.deadline || ctx.operation != request.operation_id ||
+            (commands ? request.tools.size() != 1 || request.tools.front().wire_name != "exec"
+                      : !request.tools.empty()))
             invalid = true;
         if (evidence != Evidence::Normal) {
             trace = {};
@@ -70,6 +73,7 @@ class Model final : public IModelProvider {
     ModelAttemptReceipt proof(ModelRequestId id, const OperationContext &ctx) const {
         return {ModelAttemptState::Unsent, ctx.operation, id, profile_.profile_digest(), {}, {}};
     }
+    void text_only() { profile_.capabilities.function_tools.supported = false; }
     void fixed_profile() {
         profile_.id = *ModelProfileId::parse("22222222222222222222222222222222");
     }
@@ -630,6 +634,206 @@ int lookup_close(kairo::Executor &executor) {
     MIRA_CHECK(!f.model->invalid && f.model->calls == 1 && f.model->lookups == 1 && !f.effects);
     return 0;
 }
+ModelResponse propose(const ModelRequest &request) {
+    auto response = text_response("");
+    response.output.clear();
+    ToolCallOutput call;
+    call.provider_call_id.value = "command-1";
+    call.tool_id = request.tools.at(0).tool_id;
+    call.provider_name = "exec";
+    call.arguments = JsonValue::Object{{"command", "fixture-private-command"}, {"cwd", "dir"}};
+    call.arguments_digest = digest_string(to_json_string(call.arguments));
+    response.output.emplace_back(std::move(call));
+    return response;
+}
+
+bool feedback(const ModelRequest &request) {
+    for (const auto &item : request.input)
+        for (const auto &part : item.content)
+            if (const auto *r = std::get_if<ToolResultPart>(&part)) {
+                const auto *output = r->result.find("output");
+                const auto *code = r->result.find("exit_code");
+                return !r->failed && r->provider_call_id.value == "command-1" && output &&
+                       output->as_string() && *output->as_string() == "fixture-private-output" &&
+                       code && code->as_integer() && *code->as_integer() == 7;
+            }
+    return false;
+}
+
+enum class Scenario {
+    Normal,
+    Repeat,
+    Reject,
+    Revoke,
+    Wrong,
+    Oversize,
+    InvalidText,
+    Throw,
+    RefuseFeedback,
+    RevokeFeedback,
+    Unsent
+};
+int commands(kairo::Executor &executor) {
+    // Absence of a suitable model or route must not break plain text turns.
+    for (bool text_only : {true, false}) {
+        Fixture f;
+        auto config = f.config(executor);
+        if (text_only)
+            f.model->text_only();
+        config.channel.authorized = [text_only](const HostRoute &, HostAccess access) {
+            return text_only || access != HostAccess::ExecuteCommand;
+        };
+        config.execute_command = [&](const HostRoute &, CommandOffer &,
+                                     const OperationContext &) -> Result<CommandExit> {
+            f.model->invalid = true;
+            return Error{};
+        };
+        auto service = ManagedConversation::open(std::move(config));
+        MIRA_CHECK(service);
+        auto id = service.value()->receive(first, wait()).acceptance;
+        MIRA_CHECK(id && until(*service.value(), *id, TaskState::Verifying));
+        MIRA_CHECK(service.value()->close(wait()).value().state == CloseState::Closed);
+        MIRA_CHECK(!f.model->invalid && f.model->calls == 1);
+    }
+    for (auto scenario :
+         {Scenario::Normal, Scenario::Repeat, Scenario::Reject, Scenario::Revoke, Scenario::Wrong,
+          Scenario::Oversize, Scenario::InvalidText, Scenario::Throw, Scenario::RefuseFeedback,
+          Scenario::RevokeFeedback, Scenario::Unsent}) {
+        Fixture f;
+        auto config = f.config(executor);
+        std::atomic<bool> authorized = true;
+        std::atomic<int> taken = 0;
+        ModelRequestId initial;
+        OperationId first_op, command_op;
+        f.model->commands = true;
+        f.model->run = [&](const ModelRequest &request, const OperationContext &ctx) {
+            if (f.model->calls == 1) {
+                initial = request.request_id;
+                first_op = ctx.operation;
+                return propose(request);
+            }
+            if (!feedback(request) || request.request_id == initial || ctx.operation == first_op ||
+                ctx.operation == command_op)
+                f.model->invalid = true;
+            return scenario == Scenario::Repeat ? propose(request) : text_response("after command");
+        };
+        config.channel.authorized = [&](const HostRoute &, HostAccess access) {
+            return access != HostAccess::ExecuteCommand || authorized.load();
+        };
+        config.execute_command = [&](const HostRoute &r, CommandOffer &offer,
+                                     const OperationContext &ctx) -> Result<CommandExit> {
+            if (scenario == Scenario::Revoke)
+                authorized = false;
+            if (scenario == Scenario::Reject)
+                return CommandExit{ctx.operation, 0, "fake"};
+            const auto *command = offer.take();
+            if (offer.take() || !ctx.deadline || r != route || ctx.operation == first_op)
+                f.model->invalid = true;
+            if (!command)
+                return Error{};
+            if (command->cwd != "dir" || command->command != "fixture-private-command")
+                f.model->invalid = true;
+            ++taken;
+            command_op = ctx.operation;
+            if (scenario == Scenario::Oversize)
+                return CommandExit{ctx.operation, 0, std::string(8193, 'b')};
+            if (scenario == Scenario::InvalidText)
+                return CommandExit{ctx.operation, 0, "\xff"};
+            if (scenario == Scenario::Throw)
+                throw std::runtime_error("private error");
+            if (scenario == Scenario::RevokeFeedback)
+                authorized = false;
+            if (scenario == Scenario::RefuseFeedback)
+                f.model->refuse = true;
+            if (scenario == Scenario::Unsent)
+                f.model->evidence = Evidence::Unwritten;
+            return CommandExit{scenario == Scenario::Wrong ? OperationId::generate()
+                                                           : ctx.operation,
+                               7, "fixture-private-output"};
+        };
+        auto opened = ManagedConversation::open(config);
+        MIRA_CHECK(opened);
+        const auto id = opened.value()->receive(first, wait()).acceptance;
+        const bool uncertain = scenario == Scenario::Wrong || scenario == Scenario::Throw ||
+                               scenario == Scenario::Oversize || scenario == Scenario::InvalidText;
+        const bool refused = scenario == Scenario::Reject || scenario == Scenario::Revoke;
+        const bool two = scenario == Scenario::Normal || scenario == Scenario::Repeat ||
+                         scenario == Scenario::Unsent;
+        const auto expected = uncertain                      ? TaskState::Recovering
+                              : scenario == Scenario::Normal ? TaskState::Verifying
+                                                             : TaskState::Failed;
+        MIRA_CHECK(id && until(*opened.value(), *id, expected));
+        MIRA_CHECK(opened.value()->receive(first, wait()).acceptance == id);
+        auto closed = opened.value()->close(wait()).value();
+        MIRA_CHECK(closed.pending_effects.size() == (uncertain ? 1u : 0u));
+        if (uncertain)
+            MIRA_CHECK(closed.pending_effects.front() == command_op);
+        authorized = true;
+        auto reopened = ManagedConversation::open(config);
+        MIRA_CHECK(reopened && until(*reopened.value(), *id, expected));
+        MIRA_CHECK(reopened.value()->close(wait()).value().pending_effects ==
+                   closed.pending_effects);
+        MIRA_CHECK(!f.model->invalid && f.model->calls == (two ? 2 : 1) &&
+                   taken == (refused ? 0 : 1) && !f.model->lookups && !f.effects);
+    }
+    return 0;
+}
+
+// An input or close may win before the platform takes the command or after it
+// has taken responsibility. In neither case may the result leave for the model.
+int command_races(kairo::Executor &executor) {
+    for (bool closing : {false, true})
+        for (bool late : {false, true}) {
+            Fixture f;
+            auto config = f.config(executor);
+            f.model->commands = true;
+            f.model->run = [&](const ModelRequest &request, const OperationContext &) {
+                if (f.model->calls == 1)
+                    return propose(request);
+                if (feedback(request))
+                    f.model->invalid = true;
+                return text_response("other work");
+            };
+            std::promise<void> entered, release;
+            auto gate = release.get_future();
+            std::atomic<int> taken = 0;
+            config.execute_command = [&](const HostRoute &, CommandOffer &offer,
+                                         const OperationContext &ctx) {
+                if (late && offer.take())
+                    ++taken;
+                entered.set_value();
+                if (gate.wait_for(5s) != std::future_status::ready || (closing && !ctx.cancelled()))
+                    f.model->invalid = true;
+                if (!late && offer.take())
+                    ++taken;
+                return CommandExit{ctx.operation, 7, "fixture-private-output"};
+            };
+            auto opened = ManagedConversation::open(config);
+            MIRA_CHECK(opened);
+            auto &api = *opened.value();
+            auto id = api.receive(first, wait()).acceptance;
+            MIRA_CHECK(id && entered.get_future().wait_for(2s) == std::future_status::ready);
+            MIRA_CHECK(until(api, *id, TaskState::Acting));
+            std::optional<Id128> other;
+            if (closing) {
+                MIRA_CHECK(api.close({Clock::now() + 10ms, {}}).value().state ==
+                           CloseState::Draining);
+            } else {
+                other = api.receive(second, wait()).acceptance;
+                MIRA_CHECK(other);
+            }
+            release.set_value();
+            if (other)
+                MIRA_CHECK(until(api, *other, TaskState::Verifying));
+            MIRA_CHECK(api.close(wait()).value().state == CloseState::Closed);
+            auto reopened = ManagedConversation::open(config);
+            MIRA_CHECK(reopened && until(*reopened.value(), *id, TaskState::Failed));
+            MIRA_CHECK(reopened.value()->close(wait()).value().state == CloseState::Closed);
+            MIRA_CHECK(!f.model->invalid && taken == (late ? 1 : 0) &&
+                       f.model->calls == (closing ? 1 : 2));
+        }
+    return 0;
+}
 int unexposed_tool(kairo::Executor &executor) {
     Fixture f;
     f.model->run = [](const ModelRequest &, const OperationContext &) {
@@ -731,6 +935,39 @@ int crash_probe(kairo::Executor &executor, const char *directory, std::string_vi
     config.data_directory = directory;
     config.agent_id = *Id128::parse("11111111111111111111111111111111");
     f.model->fixed_profile();
+    const bool platform = mode == "crash-command";
+    const bool feedback_crash = mode == "crash-feedback";
+    const bool success = mode == "command-ok";
+    const bool pending_command = mode == "command-pending";
+    if (platform || feedback_crash || success || pending_command) {
+        f.model->commands = true;
+        config.execute_command = [&](const HostRoute &, CommandOffer &offer,
+                                     const OperationContext &ctx) {
+            if (!offer.take() || pending_command)
+                std::_Exit(40);
+            if (platform) {
+                std::cout << ctx.operation.to_string() << std::endl;
+                std::_Exit(43);
+            }
+            return CommandExit{ctx.operation, 7, "fixture-private-output"};
+        };
+        f.model->run = [&](const ModelRequest &request, const OperationContext &ctx) {
+            if (pending_command)
+                std::_Exit(41);
+            if (f.model->calls == 1)
+                return propose(request);
+            if (!feedback(request))
+                std::_Exit(44);
+            if (feedback_crash) {
+                std::cout << ctx.operation.to_string() << std::endl;
+                std::cerr << request.request_id.to_string() << std::endl;
+                std::_Exit(45);
+            }
+            auto answer = text_response("command draft");
+            answer.usage.output_tokens = 8;
+            return answer;
+        };
+    }
     if (settle) {
         f.model->lookup = [&](ModelRequestId id, const OperationContext &ctx) {
             std::cerr << id.to_string() << std::endl;
@@ -757,6 +994,19 @@ int crash_probe(kairo::Executor &executor, const char *directory, std::string_vi
     auto &api = *service.value();
     auto receipt = api.receive(first, wait());
     MIRA_CHECK(receipt.acceptance);
+    if (success) {
+        MIRA_CHECK(until(api, *receipt.acceptance, TaskState::Verifying));
+        MIRA_CHECK(api.close(wait()).value().state == CloseState::Closed);
+        MIRA_CHECK(f.model->calls == 2 && !f.model->invalid);
+        return 0;
+    }
+    if (pending_command) {
+        MIRA_CHECK(until(api, *receipt.acceptance, TaskState::Recovering));
+        auto report = api.close(wait()).value();
+        MIRA_CHECK(report.pending_effects.size() == 1 && !f.factories && !f.model->lookups);
+        std::cout << report.pending_effects.front().to_string() << std::endl;
+        return 0;
+    }
     if (settle || settled) {
         MIRA_CHECK(until(api, *receipt.acceptance, TaskState::Failed));
         MIRA_CHECK(api.close(wait()).value().state == CloseState::Closed);
@@ -796,6 +1046,8 @@ int main(int argc, char **argv) {
     MIRA_CHECK(reconcile_attempts(executor) == 0);
     MIRA_CHECK(lookup_guard(executor) == 0);
     MIRA_CHECK(lookup_close(executor) == 0);
+    MIRA_CHECK(commands(executor) == 0);
+    MIRA_CHECK(command_races(executor) == 0);
     MIRA_CHECK(unexposed_tool(executor) == 0);
     MIRA_CHECK(incomplete(executor) == 0);
     MIRA_CHECK(deadline(executor) == 0);

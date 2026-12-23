@@ -4,7 +4,7 @@
 >
 > 工作项：[M44-05、06](../plans/m44-public-contract-and-retirement.md)、[M46-04](../plans/m46-conversation-capability.md) · 决策：[DEC-301](../decisions/DEC-301-conversation-cutover.md)、[DEC-307](../decisions/DEC-307-asset-convergence.md)
 
-宿主只从[唯一服务](managed-conversation.md)接入。**已接通持久收件、核对、授权后的私有草稿、进度和关闭；不交付答复，未发布 SDK。** 版本 1.0.0 标识破坏性替换，不承诺旧 API、ABI 或数据兼容。安装到空前缀，不要覆盖旧包而留下已撤头文件。
+宿主只从[唯一服务](managed-conversation.md)接入。**已接通持久收件、核对、授权后的私有草稿、受信平台命令交接、进度和关闭；不交付答复，未发布 SDK。** 版本 1.0.0 标识破坏性替换，不承诺旧 API、ABI 或数据兼容。安装到空前缀，不要覆盖旧包而留下已撤头文件。
 
 ```cmake
 find_package(Mira 1.0.0 EXACT CONFIG REQUIRED)
@@ -15,7 +15,7 @@ target_link_libraries(my_app PRIVATE Mira::memory_host)
 
 | 职责 | 头文件 | 宿主可做什么 |
 | --- | --- | --- |
-| 完整服务（1） | `managed_conversation.hpp` | `open + receive`；核对收件、查询进度和历史、控制、提交人工流程定义、关闭 |
+| 完整服务（1） | `managed_conversation.hpp` | `open + receive`；可提供 `execute_command` 平台操作；核对收件、查询进度和历史、控制、提交人工流程定义、关闭 |
 | 公共值（6） | `core_contracts.hpp`、`version.hpp`、`digest.hpp`、`sensitivity.hpp`、`json.hpp`、`coordinates.hpp` | ID、错误、时间、状态值、摘要、敏感度、数据和坐标。能识别状态不代表能驱动对应运行时 |
 | 平台与观察（3） | `environment.hpp`、`observation.hpp`、`adapters/simulator/simulator_environment.hpp` | 提供环境、观察、最终动作与模拟器，不负责派发任务 |
 | 模型（5） | `provider.hpp`、`model_contracts.hpp`、`model_profile.hpp`、`model_preview.hpp`、`model_transport.hpp` | 注入模型、配置、传输和预览；不组装推理循环，预览不能触发动作 |

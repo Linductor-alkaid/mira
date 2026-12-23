@@ -23,6 +23,12 @@ struct IntakeWork final {
     std::string usage;
     std::string scope;
     bool held = false;
+    std::string prior; // sealed operation records in order, one JSON object per line
+};
+
+struct SealedOperation final {
+    OperationId operation;
+    std::string evidence;
 };
 
 // One serial owner of durable intake. A missing original means lookup only.
@@ -40,10 +46,10 @@ class SqliteIntake final {
     Result<std::optional<IntakeWork>> next(std::int64_t after);
     // The scan includes unfinished operations for lookup only. A matching
     // recovered operation can move to Failed (accounting, no live answer).
-    // Idle/Paused -> Reasoning before provider handoff. Only the matching operation
-    // can settle. Paused means proven not dispatched; Recovering is never retried.
+    // Seal the current operation in the same commit that prepares the next.
+    // Only a first, untaken offer may return to Paused.
     Result<void> transition(const IntakeWork &, TaskState, OperationId = {}, std::string draft = {},
-                            std::string usage = {});
+                            std::string usage = {}, SealedOperation previous = {});
     // Only the active operation can be taken, once, directly by its adapter.
     [[nodiscard]] bool take(OperationId);
     void stop_handoffs();

@@ -1,4 +1,4 @@
-"""Provider handoff survives process loss; a new input still makes progress."""
+"""Model and command handoffs survive process loss without reissuing work."""
 
 import json
 from pathlib import Path
@@ -9,14 +9,15 @@ import sys
 import tempfile
 
 
-with tempfile.TemporaryDirectory() as root:
-    def run(mode):
-        return subprocess.run([sys.argv[1], mode, root], timeout=10, capture_output=True, text=True)
+def run(root, mode):
+    return subprocess.run([sys.argv[1], mode, root], timeout=10, capture_output=True, text=True)
 
-    lost = run('crash')
+
+with tempfile.TemporaryDirectory() as root:
+    lost = run(root, 'crash')
     if lost.returncode != 42 or not re.fullmatch(r'[0-9a-f]{32}\n', lost.stdout):
         raise SystemExit(f'provider never took the operation: {lost!r}')
-    recovered = run('recover')
+    recovered = run(root, 'recover')
     if recovered.returncode != 0 or recovered.stdout != lost.stdout:
         raise SystemExit(f'recovery lost the original operation: {recovered!r}')
     db = sqlite3.connect(Path(root) / 'intake.db')
@@ -37,29 +38,29 @@ with tempfile.TemporaryDirectory() as root:
         if (completed[0] != 'Verifying' or completed[2] != 'private draft' or
                 settled['status'] != 'responded' or settled['output'] != '5'):
             raise SystemExit('missing private draft or usage evidence')
-        db.execute("UPDATE store_meta SET value = '3.0' WHERE key = 'schema_version'")
+        db.execute("UPDATE store_meta SET value = '4.0' WHERE key = 'schema_version'")
     db.close()
-    old = run('recover')
+    old = run(root, 'recover')
     if old.returncode != 1 or 'check failed: service' not in old.stderr:
         raise SystemExit(f'old schema accepted: {old!r}')
     db = sqlite3.connect(Path(root) / 'intake.db')
     with db:
-        if db.execute("SELECT value FROM store_meta WHERE key = 'schema_version'").fetchone() != ('3.0',):
+        if db.execute("SELECT value FROM store_meta WHERE key = 'schema_version'").fetchone() != ('4.0',):
             raise SystemExit('old schema version was overwritten')
-        db.execute("UPDATE store_meta SET value = '4.0' WHERE key = 'schema_version'")
+        db.execute("UPDATE store_meta SET value = '5.0' WHERE key = 'schema_version'")
         db.execute("UPDATE intake SET usage = ? WHERE phase = 'Reasoning'", (completed[3],))
     db.close()
-    damaged = run('recover')
+    damaged = run(root, 'recover')
     if damaged.returncode != 1 or 'check failed: service' not in damaged.stderr:
         raise SystemExit(f'swapped accounting binding accepted: {damaged!r}')
     db = sqlite3.connect(Path(root) / 'intake.db')
     with db:
         db.execute("UPDATE intake SET usage = ? WHERE phase = 'Reasoning'", (interrupted[3],))
     db.close()
-    proof = run('settle')
+    proof = run(root, 'settle')
     if proof.returncode != 0 or proof.stdout != lost.stdout or proof.stderr != lost.stderr:
         raise SystemExit(f'lookup did not bind the original operation and attempt: {proof!r}')
-    again = run('settled')
+    again = run(root, 'settled')
     if again.returncode != 0:
         raise SystemExit(f'settled attempt queried or inferred twice: {again!r}')
     for field, replacement in [('scope', '0' * 64), ('sequence', 10)]:
@@ -68,7 +69,7 @@ with tempfile.TemporaryDirectory() as root:
             original, = db.execute(f"SELECT {field} FROM intake WHERE phase = 'Failed'").fetchone()
             db.execute(f"UPDATE intake SET {field} = ? WHERE phase = 'Failed'", (replacement,))
         db.close()
-        damaged = run('settled')
+        damaged = run(root, 'settled')
         if damaged.returncode != 1 or 'check failed: service' not in damaged.stderr:
             raise SystemExit(f'corrupt {field} binding accepted: {damaged!r}')
         db = sqlite3.connect(Path(root) / 'intake.db')
@@ -90,6 +91,66 @@ with tempfile.TemporaryDirectory() as root:
             raise SystemExit('reconciliation lost reservation or model evidence')
         db.execute("UPDATE intake SET phase = 'Idle', operation = '' WHERE phase = 'Failed'")
     db.close()
-    damaged = run('recover')
+    damaged = run(root, 'recover')
     if damaged.returncode != 1 or 'check failed: service' not in damaged.stderr:
         raise SystemExit(f'corrupt dispatch binding accepted: {damaged!r}')
+
+
+# Each run starts a fresh service. Keep the same input ID through the crash,
+# redelivery, and lookup. Only the unfinished *model* operation is queryable.
+for mode, code in [('crash-command', 43), ('crash-feedback', 45), ('command-ok', 0)]:
+    with tempfile.TemporaryDirectory() as root:
+        result = run(root, mode)
+        if result.returncode != code:
+            raise SystemExit(f'{mode} did not reach the expected handoff: {result!r}')
+        db = sqlite3.connect(Path(root) / 'intake.db')
+        phase, op, draft, usage, prior = db.execute(
+            'SELECT phase, operation, draft, usage, prior FROM intake').fetchone()
+        db.close()
+        if 'fixture-private' in prior + usage:
+            raise SystemExit('command inputs or outputs leaked into evidence')
+        records = [json.loads(line) for line in prior.splitlines()]
+        records.append({'operation': op, 'evidence': json.loads(usage)})
+        if len({r['operation'] for r in records}) != len(records):
+            raise SystemExit('operation id was reused')
+        first, command, *follow = [r['evidence'] for r in records]
+        if (first['status'] != 'responded' or first['output'] != '5' or
+                command['tool'] != 'exec' or not command['arguments_digest']):
+            raise SystemExit('lost original reservation or command binding')
+        if mode == 'crash-command':
+            if (follow or command['status'] != 'pending' or phase != 'Acting' or draft or
+                    op != result.stdout.strip()):
+                raise SystemExit('invalid interrupted command')
+            for _ in range(2):
+                pending = run(root, 'command-pending')
+                if pending.returncode or pending.stdout != result.stdout:
+                    raise SystemExit(f'reissued or lost a command: {pending!r}')
+            continue
+        last, = follow
+        if (command['status'] != 'exited' or command['exit_code'] != 7 or
+                not command['output_digest'] or last['request'] == first['request'] or
+                last['profile_digest'] != first['profile_digest'] or
+                last['reserved_requests'] != '1' or int(last['reserved_input']) <= 0):
+            raise SystemExit('missing command receipt or independent feedback reservation')
+        if mode == 'crash-feedback':
+            if (phase != 'Reasoning' or draft or op != result.stdout.strip() or
+                    last['status'] != 'pending' or result.stderr.strip() != last['request']):
+                raise SystemExit('wrong pending feedback attempt')
+            proof = run(root, 'settle')
+            if proof.returncode or proof.stdout != result.stdout or proof.stderr != result.stderr:
+                raise SystemExit(f'wrong operation reconciled: {proof!r}')
+            db = sqlite3.connect(Path(root) / 'intake.db')
+            updated, evidence = db.execute('SELECT prior, usage FROM intake').fetchone()
+            db.close()
+            if updated != prior or json.loads(evidence)['output'] != '7':
+                raise SystemExit('reconciliation overwrote earlier accounting')
+        elif (phase != 'Verifying' or draft != 'command draft' or
+              last['status'] != 'responded' or last['output'] != '8'):
+            raise SystemExit('lost final response or usage')
+        db = sqlite3.connect(Path(root) / 'intake.db')
+        with db:
+            db.execute("UPDATE intake SET prior = ''")
+        db.close()
+        damaged = run(root, 'settled')
+        if damaged.returncode != 1 or 'check failed: service' not in damaged.stderr:
+            raise SystemExit(f'discarded prior operations accepted: {damaged!r}')
