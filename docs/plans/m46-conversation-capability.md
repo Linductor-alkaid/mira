@@ -15,9 +15,9 @@ M46 开始 B03：在 Mira 自身的唯一 `open + receive` 服务内，逐步验
 
 **接入状态（2026-12-21 核对）**：[生产目标](../../CMakeLists.txt) `mira_memory_host` 已将
 [公开服务](../../src/host/host_service.cpp)接至 [state_store 持久收件](../../src/storage/sqlite_intake.cpp)。
-除收件、查证、关闭与重开时的未决模型尝试核对外，[内部工作](../../src/host/host_work.cpp)可从原件推理并提供进度。§23 已替换 §19 的自动答复：普通正文不发言，仅由 `send_message` 明确选择目标并触发一次交接，重开只读查证。§20 已接通已送达答复必记与未结收件名额释放。尚未接通对外智能体的统一时间序列（§21）或业务任务派发。
+除收件、查证、关闭与重开时的未决模型尝试核对外，[内部工作](../../src/host/host_work.cpp)可从原件推理并提供进度。§23 已替换 §19 的自动答复：普通正文不发言，§24 已撤销固定工具，显式调用宿主定义的通信工具才触发交接，重开只读查证。§20 已接通已送达答复必记与未结收件名额释放。尚未接通对外智能体的统一时间序列（§21）或业务任务派发。
 同一认证来源和渠道的未分类新件可暂缓尚未交出的旧模型请求；先交接的操作仍核对原号。见 §12。§17 验证经额外授权的同路由关系判断，明确无关的输入逐件解除限制，不重做已交接操作。§18 验证按需裁决补充、调整和撤回：拒绝只解除一条限制，接受撤回只取消从未交接的原件。
-公开服务开库前拒绝非空外部工具声明。§13 保留名称，§14 按 [DEC-309](../decisions/DEC-309-basic-tool-choice.md) 验证内部五工具及自由选路。§15 接通受信平台命令和同源反馈，§16 接通文件快照和条件提交，均使用受控适配器验证。
+公开服务允许受信宿主定义通信工具，不接受未经验证的第三方工具。§13 保留名称，§14 按 [DEC-309](../decisions/DEC-309-basic-tool-choice.md) 验证内部五工具及自由选路。§15 接通受信平台命令和同源反馈，§16 接通文件快照和条件提交，均使用受控适配器验证。
 [测试目标](../../tests/CMakeLists.txt#L3) `mira_turn_fixture` 才编译下述 `TurnEngine`；M46-02/03 的完成仅指内部行为，
 不表示 B03 已退出。不可将同步整轮返回包装成可靠受理回执。
 
@@ -31,7 +31,7 @@ M46 开始 B03：在 Mira 自身的唯一 `open + receive` 服务内，逐步验
 | `M46-01` | Completed | Chat Completions 同步与 SSE 同时接受 `reasoning`、`reasoning_content`；按对象/流中首次非空别名锁定，只生成一个 `ThinkingPart`，共享既有思考预算；增加协议单测、API 文档和验证证据 | 能力收敛 §5、DEC-305、MIRA-20261208-001 |
 | `M46-02` | Completed | 以内部 `TurnEngine::open + receive` 跑受限模型轮次，验证上下文、工具反馈、对外核权、渠道回执与终态证据；不接 Mirage | B03、S01/S03/S04/S10/S11 |
 | `M46-03` | Completed | 已送达回执追加记忆 pending/written/not-written/uncertain 状态；重开只补记忆、不重发、不重跑模型或工具 | B02/B03、DEC-302/304 |
-| `M46-04` | In Progress | 从公开服务验证持久受理、重开与原操作防重，验证纯文本不发送、显式行动交付、跨来源对外消息时序、五项基础工具、模型核算及 B03 场景；不得以内部测试替代 | B03、DEC-301/302/305/309/310/311/312/313/314/315/316/317/318 |
+| `M46-04` | In Progress | 从公开服务验证持久受理、重开与原操作防重，验证纯文本不发送、显式行动交付、跨来源对外消息时序、五项基础工具、模型核算及 B03 场景；不得以内部测试替代 | B03、DEC-301/302/305/309/310/311/312/313/314/315/316/317/318/319 |
 
 ## 3. M46-01 冻结：Chat Completions 思考字段归一化
 
@@ -448,9 +448,9 @@ ctest --test-dir build/debug -R '^mira_m46_restricted_conversation_test$' --outp
 
 ## 23. M46-04 显式发送与不发言结案（2026-12-21）
 
-**§22 的发送行为已切换，B03 仍在进行。** [DEC-318](../decisions/DEC-318-explicit-send.md) 取代自动原路答复，没有双路径。`Send` 描述渠道能力，不指示 Mira 应该发言。没有增加逐条决策、审批或宿主调度。
+**§22 的发送行为已切换，B03 仍在进行。** 本节记录 `0d56ac2`，固定工具已由 §24 撤销。 [DEC-318](../decisions/DEC-318-explicit-send.md) 取代自动原路答复，没有双路径。`Send` 描述渠道能力，不指示 Mira 应该发言。没有增加逐条决策、审批或宿主调度。
 
-- [对外轮次](../../src/host/host_work.cpp#L806)将来信端点作为信息提供，依照同一目录暴露 [send_message](../../src/host/host_work.cpp#L191)。关系比较和裁决仍只处理结构化判断，回到普通轮次可照常使用工具。助手正文不成为渠道输入。
+- [对外轮次](../../src/host/host_work.cpp#L806)将来信端点作为信息提供，当时依照同一目录暴露 `send_message`。关系比较和裁决仍只处理结构化判断，回到普通轮次可照常使用工具。助手正文不成为渠道输入。
 - [循环](../../src/model/conversation_loop.cpp#L1036)在选中末笔发送后以 `ToolHandoff` 退出，不多跑一轮模型。它不是送达证明。[实际交接](../../src/host/host_work.cpp#L464)沿用工具操作号，保存指定端点和正文，按回执结算。重开[按所存目标查证](../../src/host/host_work.cpp#L758)，不依赖来信人或当前端点顺序。
 - [写者](../../src/storage/sqlite_intake.cpp#L488)让普通正文以 `Completed`、无 `delivery` 结案，不留待发草稿、立即释放名额。只有[已确认送达](../../src/storage/sqlite_intake.cpp#L541)才补记经历。私有格式 `10.0` 拒旧，须用新目录。宿主接线和参数示例见[公开契约](../api/managed-conversation.md#答复交接与查证)。
 
@@ -463,3 +463,19 @@ ctest --test-dir build/debug -R '^mira_m46_restricted_conversation_test$' --outp
 - `python3 tools/check_docs.py .`、`python3 tools/check_architecture.py .`（存量 16，不刷新）、`python3 tools/check_platform_boundary.py .`、`clang-format --dry-run --Werror $(git diff HEAD --name-only | grep -E '(cpp|hpp)$')` 和 `git diff --cached --check` 通过。
 
 **边界与下一步**：当前每件仅有一个末笔发送位置，未验证多次行动或无输入主动发言。下一步按 §21 接入统一交往时序；四角色分开维护上下文及决策指导按 B04/S01 验证，六类记忆整理按 B05 验证。没有生产端点、凭据及已接线的真实适配器：Mira Maintainers 待 Mirage 接入后补验渠道交付与查单、供应商查证和文件提交原子性；与原报告宿主在 Qwen/vLLM 部署可用时复验 `MIRA-20261208-001`（仍 Open）。Android 不在本批范围，待 Mirage 成熟后由维护者另验。
+
+## 24. M46-04 环境工具由宿主定义（2026-12-21）
+
+**B03 仍在进行。** [DEC-319](../decisions/DEC-319-environment-tools.md) 修订 §23 的工具来源。渠道可发送不代表存在通信工具；普通正文仍不交付。Core 不新增工具，不规定动作名、参数或联系人列表。
+
+- [宿主定义](../../include/mira/managed_conversation.hpp#L144)沿用 `ServiceConfig.tools`。本批仅接通受信宿主将参数映射为实际文本交付的路径。[启动检查](../../src/host/host_service.cpp#L288)在开库前核对配置；[只收件示例](../../examples/memory_chat.cpp)不提供发送或查证回调。接口变化与接线示例见[公开契约](../api/managed-conversation.md#答复交接与查证)。
+- [内部装配](../../src/host/host_work.cpp#L194)按注册 ID 识别末笔行动，与五项基础工具共用原有目录和循环。[无工具及普通正文](../../tests/m46/m46_public_delivery_test.cpp#L40)验证不发送、不记为送达；[共用目录](../../tests/m46/m46_public_delivery_test.cpp#L67)验证单槽保留 `exec`、多槽发现和加载宿主自定义工具。
+- [中断查证](../../tests/m46/m46_public_delivery_test.cpp#L532)和[经历补记](../../tests/m46/m46_public_delivery_test.cpp#L447)验证重开无需注册原工具，按已存操作和实际目标查证，不重发、不重复记为送达。
+
+**验收证据**：基于 `0d56ac2` 的本节工作树，环境同 §23，使用脚本 Provider、受控宿主和真实临时私有库。
+
+- `cmake --build build/debug -j9` 通过；`ctest --test-dir build/debug -R 'm46_(public|work_crash|basic_tools)' -j3 --output-on-failure --repeat until-fail:10` 七项各十次通过（38.84 秒）。
+- `ctest --test-dir build/debug -j4 --output-on-failure` 238/238 通过（61.00 秒）。
+- `python3 tools/check_docs.py .`、`python3 tools/check_architecture.py .`（存量 16，不刷新）、`python3 tools/check_platform_boundary.py .`、`clang-format --dry-run --Werror $(git diff HEAD --name-only | grep -E '(cpp|hpp)$')` 和 `git diff --cached --check` 通过。
+
+**边界与下一步**：仍限每件一次末笔文本交付，不代表已支持任意环境工具、Mira 自建工具或第三方工具自主验证。下一步按 §21 接入统一交往时序，角色协作归 B04，六类记忆整理归 B05。缺少生产端点、凭据及真实适配器，Mira Maintainers 待 Mirage 接线后补验渠道交付与查证、平台和供应商行为；`MIRA-20261208-001` 仍 Open，待原报告宿主提供 Qwen/vLLM 部署复验。Android 不在本批范围。

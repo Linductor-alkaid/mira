@@ -14,6 +14,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -89,8 +90,8 @@ struct ConversationLoopConfig final {
     // One finite task can span several roles. Bound the shared ledger without
     // granting extra turns or recoveries to this particular role.
     std::optional<std::uint32_t> finite_task_requests{};
-    // A successful handoff to this tool ends the loop without another model call.
-    std::optional<ToolId> terminal_tool{};
+    // A successful handoff to any of these tools ends the loop without another model call.
+    std::set<ToolId> terminal_tools{};
 };
 
 enum class ConversationOutcome : std::uint8_t {

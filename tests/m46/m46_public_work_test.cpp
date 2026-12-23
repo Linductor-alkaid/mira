@@ -291,7 +291,7 @@ int restart(kairo::Executor &executor) {
     auto collision = f.config(executor);
     collision.tools.emplace_back().name = "send_message";
     rejected = ManagedConversation::open(std::move(collision));
-    MIRA_CHECK(!rejected && rejected.error().code == ErrorCode::AlreadyExists);
+    MIRA_CHECK(!rejected && rejected.error().code == ErrorCode::UnsupportedCapability);
     auto removed = f.config(executor);
     removed.routes.front().source = "someone-else";
     auto isolated = ManagedConversation::open(std::move(removed));

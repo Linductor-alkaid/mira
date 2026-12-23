@@ -54,16 +54,8 @@ struct Fixture {
 
 int tool_configuration(kairo::Executor &executor) {
     Fixture fixture;
-    auto declaration = [&](std::string name) {
-        return HostTool{std::move(name),
-                        "status",
-                        {JsonValue::Object{{"type", "object"}}},
-                        "private-resource",
-                        1,
-                        [&](const JsonValue &, const OperationContext &) -> Result<JsonValue> {
-                            ++fixture.effects;
-                            return JsonValue{};
-                        }};
+    auto declaration = [](std::string name) {
+        return HostTool{std::move(name), "status", {JsonValue::Object{{"type", "object"}}}, {}};
     };
     for (const auto *name : {"exec", "read", "write", "edit", "grep", "spawn.agent", "computer_use",
                              "read-status", "read.status", "read_status"}) {
@@ -76,9 +68,24 @@ int tool_configuration(kairo::Executor &executor) {
     }
     auto config = fixture.config(executor);
     config.tools.push_back(declaration("read_status"));
-    auto unsupported = ManagedConversation::open(std::move(config));
+    auto unsupported = ManagedConversation::open(config);
     MIRA_CHECK(!unsupported && unsupported.error().code == ErrorCode::UnsupportedCapability);
+    auto &tool = config.tools.front();
+    tool.prepare_delivery = [&](const JsonValue &) -> Result<OutboundMessage> {
+        ++fixture.effects;
+        return OutboundMessage{route, "hello"};
+    };
+    tool.name = "send_message"; // No Core reservation for a host-chosen name.
+    tool.parameters = {};
+    MIRA_CHECK(ManagedConversation::open(config).error().code == ErrorCode::InvalidArgument);
+    tool.parameters = {JsonValue::Object{{"type", "object"}}};
+    config.channel.send = {};
+    MIRA_CHECK(ManagedConversation::open(config).error().code == ErrorCode::InvalidArgument);
     MIRA_CHECK(std::filesystem::is_empty(fixture.root) && fixture.effects == 0);
+    config.tools.clear();
+    config.channel.lookup = {};
+    auto intake = ManagedConversation::open(config);
+    MIRA_CHECK(intake && intake.value()->close(wait()));
     return 0;
 }
 

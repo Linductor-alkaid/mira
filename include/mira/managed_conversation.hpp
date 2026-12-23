@@ -141,14 +141,19 @@ struct FileCommitReceipt final {
     std::optional<FileRevision> revision; // nullopt ONLY for a confirmed no-write conflict
 };
 
-// Declarations are evidence, not authority. Mira owns admission and dispatch.
+struct OutboundMessage final {
+    HostRoute target;
+    std::string text;
+};
+
+// Trusted host definitions, not third-party tool declarations. The current
+// service supports text delivery. Map validated arguments synchronously and
+// without effects; only HostChannel::send may take the prepared message.
 struct HostTool final {
     std::string name;
     std::string description;
     JsonSchema parameters;
-    std::string resource;
-    std::uint64_t generation = 0;
-    std::function<Result<JsonValue>(const JsonValue &, const OperationContext &)> invoke;
+    std::function<Result<OutboundMessage>(const JsonValue &)> prepare_delivery;
 };
 
 // Only confirmed replies require an experience. Recorded does not imply scoring.
@@ -185,8 +190,8 @@ struct ServiceConfig final {
     // Bounded factory, called on a Kairo worker (also during startup recovery).
     // The provider must honor OperationContext cancellation and deadlines.
     std::function<Result<std::shared_ptr<IModelProvider>>()> create_model;
-    // Restricted service: must be empty. Reserved or colliding declarations
-    // fail with AlreadyExists; other nonempty lists with UnsupportedCapability.
+    // Optional environment tools. Send availability never creates a tool.
+    // Providing tools requires both channel.send and channel.lookup.
     std::vector<HostTool> tools;
     std::uint64_t memory_bytes = 0;
     // Unsettled inputs, not retained originals. A delivered reply holds its

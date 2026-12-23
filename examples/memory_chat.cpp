@@ -15,7 +15,6 @@
 #include <filesystem>
 #include <iostream>
 #include <memory>
-#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -128,16 +127,6 @@ bool run_managed_dialog(kairo::Executor &executor, const std::filesystem::path &
         return route == terminal &&
                (access == HostAccess::Receive || access == HostAccess::Inspect);
     };
-    std::mutex output;
-    auto send = [&](const HostRoute &, DeliveryOffer &offer, const OperationContext &context) {
-        const std::lock_guard lock(output);
-        const auto *request = offer.take();
-        if (!request)
-            return DeliveryReceipt{};
-        std::cout << request->text << '\n' << std::flush;
-        // A successful write is not a durable channel receipt.
-        return DeliveryReceipt{context.operation, request->binding, DeliveryState::Uncertain};
-    };
 
     auto service =
         take(ManagedConversation::open(
@@ -145,13 +134,10 @@ bool run_managed_dialog(kairo::Executor &executor, const std::filesystem::path &
                   .data_directory = root,
                   .agent_id = *agent,
                   .routes = {terminal},
-                  .channel = {authorize, send,
-                              [](const HostRoute &, OperationId, const HostWait &) {
-                                  return DeliveryReceipt{};
-                              }},
+                  .channel = {authorize, {}, {}},
                   .environment = std::make_shared<adapters::simulator::SimulatorEnvironment>(),
                   .create_model = [&executor] { return connect_model(executor); },
-                  .tools = {}, // Restricted service: do not register host tools.
+                  .tools = {}, // Intake only; no environment actions.
                   .memory_bytes = 64 * 1024 * 1024,
                   .pending_inputs = 16,
                   .changed = {},

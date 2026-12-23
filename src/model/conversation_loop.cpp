@@ -531,7 +531,7 @@ Result<ModelRequest> ConversationLoop::build_request(
 Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                                                      const OperationContext &context) {
     ConversationLoopResult result;
-    ToolDiscovery discovery(tools_.get());
+    ToolDiscovery discovery(tools_.get(), config_.terminal_tools);
     std::optional<AppendReceipt> terminal_answer;
     if (spec.goal.empty()) {
         return conversation_error(ErrorCode::InvalidArgument,
@@ -902,9 +902,8 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
             }
             const auto &batch = outcome.tool_proposals->proposals;
             const auto batch_size = batch.size();
-            if (config_.terminal_tool &&
-                std::any_of(batch.begin(), batch.end() - 1, [&](const auto &entry) {
-                    return entry.tool_id == config_.terminal_tool;
+            if (std::any_of(batch.begin(), batch.end() - 1, [&](const auto &entry) {
+                    return config_.terminal_tools.contains(entry.tool_id);
                 })) {
                 result.outcome = ConversationOutcome::Failed;
                 result.safe_summary = "terminal action must be last in a tool batch";
@@ -979,28 +978,30 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                 if (interrupted())
                     break;
                 auto detail = loop_support::tool_event_detail(proposal);
+                const bool terminal = config_.terminal_tools.contains(proposal.tool_id);
                 auto &speech_call = speech_calls.emplace_back(
                     proposal.wire_name,
-                    is_runtime_tool(proposal.wire_name) ? "[redacted]"
-                                                        : to_json_string(proposal.arguments),
+                    terminal || is_basic_tool(proposal.wire_name)
+                        ? "[redacted]"
+                        : to_json_string(proposal.arguments),
                     proposal.arguments_digest.to_string(), "not_executed");
-                std::optional<OperationContext> effect;
+                const bool durable =
+                    config_.require_durable_tool_intent && proposal.has_side_effects;
                 bool superseded = user_input_pending();
-                if (!superseded && config_.require_durable_tool_intent &&
-                    proposal.has_side_effects) {
+                if (!superseded && durable) {
                     if (!emit(spec, "ToolEffectIntent", detail, EventClass::Critical)) {
                         stop_outcome = ConversationOutcome::Failed;
                         stop_summary = "tool effect intent was not durably recorded";
                         break;
                     }
-                    effect = context;
-                    effect->operation = proposal.operation_id;
                     // Admission may change while the store persists the operation.
                     if (interrupted())
                         break;
                     superseded = user_input_pending();
                 }
-                const auto &invocation = effect ? *effect : context;
+                auto invocation = context;
+                if (terminal || durable)
+                    invocation.operation = proposal.operation_id;
                 auto &target = discovery.target(proposal);
                 auto executed =
                     superseded   ? Result<ToolExecutionRecord>{loop_support::superseded_tool_result(
@@ -1033,8 +1034,7 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                 if (!thinking_replay)
                     history.push_back(make_tool_call_item(proposal));
                 history.push_back(make_tool_result_item(executed.value()));
-                if (proposal.tool_id == config_.terminal_tool && !superseded &&
-                    !executed.value().failed)
+                if (terminal && !superseded && !executed.value().failed)
                     stop_outcome = ConversationOutcome::ToolHandoff;
             }
             emit(spec, "AssistantSpeech",

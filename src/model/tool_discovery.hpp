@@ -65,7 +65,7 @@ class ToolDiscovery final {
   public:
     // Share immutable entries, including the proposal handler and live grant.
     static std::shared_ptr<BuiltinToolRegistry> child_view(const BuiltinToolRegistry &source);
-    explicit ToolDiscovery(BuiltinToolRegistry *registry);
+    explicit ToolDiscovery(BuiltinToolRegistry *registry, const std::set<ToolId> &additional = {});
     bool available() const { return control_collision_ || !members_.empty(); }
     Result<JsonValue> invoke(bool load, const JsonValue &args, const OperationContext &context);
     const std::vector<ToolId> &selected() const { return selected_; }

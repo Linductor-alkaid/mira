@@ -183,7 +183,7 @@ Result<ToolExecutionRecord> BuiltinToolRegistry::execute_impl(const ToolProposal
     try {
         if (const auto *dispatch = std::get_if<ProposalHandler>(&handler))
             return (*dispatch)(proposal, context);
-        if (is_runtime_tool(proposal.wire_name)) {
+        if (is_basic_tool(proposal.wire_name)) {
             auto invocation = context;
             invocation.operation = proposal.operation_id;
             outcome = std::get<BuiltinToolHandler>(handler)(proposal.arguments, invocation);

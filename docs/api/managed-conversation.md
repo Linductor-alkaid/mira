@@ -5,7 +5,7 @@
 > 工作项：[M44-05](../plans/m44-public-contract-and-retirement.md)、[M46-04](../plans/m46-conversation-capability.md) · 依据：[DEC-301](../decisions/DEC-301-conversation-cutover.md)、[DEC-307](../decisions/DEC-307-asset-convergence.md)
 
 **M46-04 开放持久收件、受限推理、输入关系判断与更正裁决、平台命令与文件交接、答复交接与查证、已送达答复必记。** [公开实现](../../src/host/host_service.cpp)支持 `open`、`receive`、`inspect`、`progress` 和 `close`。
-已受理的输入保留在私有目录中。`Infer` 允许提交模型处理。**模型写出“好”，不会有人收到。** 只有显式调用 `send_message` 才会尝试发送，接收方由调用指定，不限于来信方。
+已受理的输入保留在私有目录中。`Infer` 允许提交模型处理。**模型写出“好”，不会有人收到。** 只有显式调用宿主提供的通信工具才会尝试发送，接收方由调用指定，不限于来信方。
 普通正文只结束本件处理，不保存为待发草稿。尚未接入统一交往时序、完整角色协作、业务任务派发或六类记忆的整理和评分。
 
 只使用隔离的新测试目录，不迁移旧数据，不回退到旧循环。其余[公开声明](../../include/mira/managed_conversation.hpp)是目标契约，不是可用能力。
@@ -21,15 +21,15 @@
 | `environment`、`create_model` | 交付 `IEnvironment` 与返回 `IModelProvider` 的工厂。可用 `make_chat_provider` 绑定配置和传输，不向宿主开放路由器或可写存储 |
 | `execute_command` | 受信平台能力。当前工作具备命令能力时，Mira 自动提供 `exec`；不经过外部工具声明 |
 | `snapshot_file`、`commit_file` | 受信平台按路径提供一致文本快照，可选提供原子条件提交。仅配提交而未配快照时，开库前返回 `InvalidArgument` |
-| `tools` | 受限版只接受 `.tools = {}`，见[示例](../../examples/memory_chat.cpp)。非空清单会拒绝启动，不会静默忽略 |
+| `tools` | 可选。宿主定义当前环境的工具；本批只接通[文本交付](#答复交接与查证)。[只收件示例](../../examples/memory_chat.cpp)不配置工具或发送回调 |
 | `memory_bytes`、`pending_inputs`、`changed` | 文件字节预算、待处理输入容量和可选变化通知。通知仅提醒重新查询，不表示受理或送达；不得阻塞回调 |
 
 ### 当前启动条件
 
-- 指定已存在的私有目录、非空部署 ID、至少一条路由、完整渠道回调、环境、模型工厂和两个正数预算。授权回调可能由调用线程与后台 worker 并发调用，须快速返回；停止回调也必须有界。当前不发出 `changed` 通知。
-- `open` 在开库和恢复前核对整批 `HostTool` 名称。占用 `exec/read/write/edit/grep`、内部控制名或供应商托管名，以及批内重名或[别名碰撞](model-agent-loop.md#原生工具目录)，均返回 `AlreadyExists`。其他非空清单返回 `UnsupportedCapability`。五项名称为 Mira 保留，并不表示工具已开放。
+- 指定已存在的私有目录、非空部署 ID、至少一条路由、渠道授权回调、环境、模型工厂和两个正数预算。授权回调可能由调用线程与后台 worker 并发调用，须快速返回；停止回调也必须有界。当前不发出 `changed` 通知。
+- `open` 在开库和恢复前核对整批 `HostTool` 名称。占用 `exec/read/write/edit/grep`、内部控制名或供应商托管名，以及批内重名或[别名碰撞](model-agent-loop.md#原生工具目录)，均返回 `AlreadyExists`。仅声明名称和参数而没有受信 `prepare_delivery` 的工具返回 `UnsupportedCapability`。名称或说明为空、参数 schema 无效、配置工具但缺少 `channel.send` 或 `channel.lookup` 时返回 `InvalidArgument`。只核对旧交付可单独提供 `lookup`。
 - 从空目录开始；仅重开本切片的 `10.0` 收件库，拒绝升级旧库。恢复未交接工作或核对未决尝试时，`open` 返回前就可能调用授权回调、模型工厂、平台操作和渠道回调。应先备好依赖，工厂须有界，模型和平台须响应取消及期限。
-- `open` 在 Kairo 存储 worker 上独占打开 `intake.db`，核对部署，逐件校验保留的原件及其与已记答复经历的对应关系。同库并行启动、部署身份不符或原件绑定损坏均拒绝启动。库内含原文、显式发送的目标和正文和用量记录，宿主须保护整个目录。
+- `open` 在 Kairo 存储 worker 上独占打开 `intake.db`，核对部署，逐件校验保留的原件及其与已记答复经历的对应关系。同库并行启动、部署身份不符或原件绑定损坏均拒绝启动。库内含原文、显式发送的目标、正文及用量记录，宿主须保护整个目录。
 - `memory_bytes` 限制当前收件库及其配套文件的字节占用，必须留出事务空间。`pending_inputs` 限制已受理但未结清的输入数，不限制事件或历史条数。达到待处理上限后拒绝新件；重投、查证仍可用，降低上限也不会删除已收原件。见[名额释放规则](#答复必记与收件名额)。
 
 ## 收件与核对
@@ -105,13 +105,21 @@
 
 ### 答复交接与查证
 
-有可用 `Send` 端点且模型支持函数工具时，Mira 在同一工具目录中提供 `send_message`。例如，甲来信后，Mira 可以选择以下工具参数联系乙：
+按 [DEC-319](../decisions/DEC-319-environment-tools.md)，`Send` 表示渠道当前可用，不会生成工具、列出联系人或指示模型回复。宿主决定模型看到的名称、说明和参数。`HostTool` 已移除未接线的 `resource/generation/invoke`，宿主须重编。下面的名称和参数只属于这个示例，`desk` 是宿主已配置的 `HostRoute`：
 
-```json
-{"source":"contact-b","channel":"chat","destination":"device-b","text":"好"}
+```cpp
+config.tools.push_back({
+    "notify_desk", "Notify the desk. Call last.",
+    JsonSchema{parse_json(R"({"type":"object","properties":{"note":{"type":"string"}},
+                              "required":["note"],"additionalProperties":false})").value()},
+    [desk] (const JsonValue &args) -> Result<OutboundMessage> {
+        return OutboundMessage{desk, *args.find("note")->as_string()};
+    }});
 ```
 
-前三个字段一起指定 `routes` 中的实际端点，须与工具描述提供的目标一致。目标无效不回落到来信人。`text` 是唯一交付正文（UTF-8、无 NUL、1–65536 字节）。助手附带的文字、思考、关系判断和工具结果均不会自动转发。当前每件只有一个末笔交付位置：发送须是工具批的最后一项，否则执行前拒绝整批。成功选定发送后本轮结束，不再请求模型起草答复。
+Mira 按 schema 校验模型参数后，调用宿主的 `prepare_delivery`。它只做有界、同步、无副作用的转换，不能自行发送。目标也可以根据工具参数解析，见[测试宿主](../../tests/m46/m46_public_delivery_test.cpp)。结果中的 `target` 必须是 `routes` 内可发送的实际端点，目标无效不回落到来信人；`text` 是唯一交付正文（UTF-8、无 NUL、1–65536 字节）。重开查证和补记不需要原工具。第三方工具的自主验证和 Mira 自建工具尚未接通。
+
+助手附带的文字、思考、关系判断和工具结果均不会自动转发。当前每件只有一个末笔交付位置：发送须是工具批的最后一项，否则执行前拒绝整批。成功选定发送后本轮结束，不再请求模型起草答复。
 
 1. **准备**：Mira 封存上一笔操作证据，持久保存实际目标、正文、工具提案操作号和绑定摘要，才调用 `send(route, offer, context)`。不把 `receive` 的回执当作答复，`progress` 不另给正文。`WorkView.delivery` 为空表示未准备渠道交接。
 2. **接手**：适配器准备好承担该次发送时，在回调内同步调用一次 `offer.take()`。Mira 核对目标端点的 `Send` 可用性、期限、关闭和更新输入，不重查先前命令或文件权限。返回空指针必须停止。成功时 `DeliveryRequest` 的 `text`、`binding` 只在回调内可用，渠道须将不透明摘要和 `context.operation` 一起留作查证依据。不得提前取件后排队等待再次决定。回调须响应协作取消与截止时间，不保留借用对象。
@@ -187,7 +195,7 @@ config.commit_file = [&] (const mira::HostRoute &route, mira::FileCommitOffer &o
 - **快照**：`SnapshotReceipt{ctx.operation, file}` 的 `file` 为空仅表示已确认不存在。读失败返回错误，不能冒充可新建。`TextSnapshot` 为至多 1 MiB 的一致 UTF-8 文本，`FileRevision` 的对象和版本标识各 1–256 字节。不同内容不能复用同一对象版本，包括经命令或其他进程改动的情况。
 - **观察**：`read` 按 UTF-8 字节边界取页，每页至多 8192 字节。只有在后续模型请求中确认的原生读取结果才算已读，同批 `read` 不能立即为 `write` 提供依据。`grep` 只做单文件字面检索，不计入已读。局部 `edit` 需要已读唯一匹配范围，`all=true` 或覆盖已有文件的 `write` 需要同一版本完整无缺口的读取。预检和编辑本身不扩大观察范围。模型工具参数另受 256 KiB 上限约束。
 - **提交**：预检与提交单独取件。平台须原子比较对象和版本，`expected` 为空时仅限仍不存在才新建。`FileCommitReceipt{ctx.operation, revision}` 成功时返回新版本；空版本仅表示确认未写的冲突，可向模型反馈。取件后异常、错号或版本无效按未决处理，不重写。无法保证原子性就只提供快照。证据只记操作关联、状态和摘要，不存路径、对象名或正文；这不保护原件、工具反馈或发送正文中的敏感内容。
-- **受限规模**：模型支持函数工具时，快照提供 `read/grep`，可提交则再提供 `edit/write`。至少三个槽位时支持发现与加载。槽位不足三个时按 `send_message`、`exec` 顺序放入可用工具；两者都没有且有两个槽位时提供只读两项。每件工具调用预算为有文件工具时八次，否则有命令时一次、无命令时零次；提供发送时另加一次。发现与加载计入总数，命令仍至多一次。普通推理上限为工具预算加一，关系判断与裁决另计。见[文件用例](../../tests/m46/m46_public_files_test.cpp)和[中断重开](../../tests/m46/work_crash_test.py)。
+- **受限规模**：模型支持函数工具时，快照提供 `read/grep`，可提交则再提供 `edit/write`。至少三个槽位时支持发现与加载。不足三个槽位时保留可用的 `exec`；无命令且有两个槽位时可提供只读两项。剩余槽位按宿主配置顺序装入环境工具。每件工具调用预算为有文件工具时八次，否则有命令时一次、无命令时零次；提供通信工具时另加一次。没有文件工具且工具数超出可分页的模型槽位时，另留两次发现与加载。发现与加载计入总数，命令仍至多一次。普通推理上限为工具预算加一，关系判断与裁决另计。见[文件用例](../../tests/m46/m46_public_files_test.cpp)和[中断重开](../../tests/m46/work_crash_test.py)。
 
 ### 未决模型尝试怎么核对
 

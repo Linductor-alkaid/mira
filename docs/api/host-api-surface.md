@@ -15,7 +15,7 @@ target_link_libraries(my_app PRIVATE Mira::memory_host)
 
 | 职责 | 头文件 | 宿主可做什么 |
 | --- | --- | --- |
-| 完整服务（1） | `managed_conversation.hpp` | `open + receive`；可授权 `CompareInputs` 并提供命令、文件快照与条件提交适配器；核对收件、查询进度和历史、控制、提交人工流程定义、关闭 |
+| 完整服务（1） | `managed_conversation.hpp` | `open + receive`；可授权 `CompareInputs`，提供命令、文件快照与条件提交适配器，按环境定义[通信工具](managed-conversation.md#答复交接与查证)；核对收件、查询进度和历史、控制、提交人工流程定义、关闭 |
 | 公共值（6） | `core_contracts.hpp`、`version.hpp`、`digest.hpp`、`sensitivity.hpp`、`json.hpp`、`coordinates.hpp` | ID、错误、时间、状态值、摘要、敏感度、数据和坐标。能识别状态不代表能驱动对应运行时 |
 | 平台与观察（3） | `environment.hpp`、`observation.hpp`、`adapters/simulator/simulator_environment.hpp` | 提供环境、观察、最终动作与模拟器，不负责派发任务 |
 | 模型（5） | `provider.hpp`、`model_contracts.hpp`、`model_profile.hpp`、`model_preview.hpp`、`model_transport.hpp` | 注入模型、配置、传输和预览；不组装推理循环，预览不能触发动作 |

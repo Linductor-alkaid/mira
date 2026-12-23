@@ -7,16 +7,26 @@ using namespace mira::testing::public_work;
 
 const HostRoute other_route{"another", "remote", "other-device"};
 
+// Only this fixture knows its address book and model-facing parameter names.
+HostTool notes() {
+    return {"post_note", "Post a note to this desk or the annex. Call last.",
+            JsonSchema{parse_json(R"({"type":"object","properties":{
+                "annex":{"type":"boolean"},"note":{"type":"string"}},
+                "required":["annex","note"],"additionalProperties":false})")
+                           .value()},
+            [](const JsonValue &args) -> Result<OutboundMessage> {
+                return OutboundMessage{*args.find("annex")->as_boolean() ? other_route : route,
+                                       *args.find("note")->as_string()};
+            }};
+}
+
 ModelResponse send_to(const ModelRequest &request, const HostRoute &target, std::string body) {
     auto response = text_response("internal note, not the message");
     ToolCallOutput call;
     call.provider_call_id.value = "send-1";
     call.tool_id = request.tools.back().tool_id;
-    call.provider_name = "send_message";
-    call.arguments = JsonValue::Object{{"source", target.source},
-                                       {"channel", target.channel},
-                                       {"destination", target.destination},
-                                       {"text", std::move(body)}};
+    call.provider_name = "post_note";
+    call.arguments = JsonValue::Object{{"annex", target == other_route}, {"note", std::move(body)}};
     call.arguments_digest = digest_string(to_json_string(call.arguments));
     response.output.emplace_back(std::move(call));
     return response;
@@ -32,9 +42,14 @@ int internal_text(kairo::Executor &executor) {
     auto cfg = f.config(executor);
     cfg.pending_inputs = 1;
     cfg.channel.authorized = direct;
-    f.model->sending = true;
     f.model->run = [](const auto &, const auto &) { return text_response("好"); };
     for (const auto &message : {first, second}) {
+        // A writable channel alone must not supply any tools. Then repeat
+        // with a host tool available: text is still not an action.
+        if (message.input.input_id == second.input.input_id) {
+            f.model->sending = true;
+            cfg.tools = {notes()};
+        }
         auto service = ManagedConversation::open(cfg);
         MIRA_CHECK(service);
         auto &api = *service.value();
@@ -46,6 +61,70 @@ int internal_text(kairo::Executor &executor) {
         MIRA_CHECK(api.close(wait()).value().pending_work == 0);
     }
     MIRA_CHECK(f.model->calls == 2 && !f.effects && !f.model->invalid);
+    return 0;
+}
+
+int environment_catalog(kairo::Executor &executor) {
+    for (bool page : {false, true}) {
+        Fixture f;
+        auto cfg = f.config(executor);
+        cfg.channel.authorized = [](const auto &r, HostAccess access) {
+            return direct(r, access) || access == HostAccess::ExecuteCommand;
+        };
+        cfg.execute_command = [&](const auto &, CommandOffer &,
+                                  const auto &) -> Result<CommandExit> {
+            ++f.effects;
+            return Error{};
+        };
+        cfg.tools = {notes()};
+        if (!page) {
+            // The sole slot stays available to exec, even with a delivery tool.
+            f.model->slots(1);
+            f.model->commands = true;
+        } else {
+            f.model->slots(3);
+            f.model->custom_catalog = true; // custom catalog checks below
+            cfg.tools.push_back({"ring",
+                                 "Notify the desk. Call last.",
+                                 {JsonValue::Object{{"type", "object"}}},
+                                 [](const JsonValue &) -> Result<OutboundMessage> {
+                                     return OutboundMessage{route, "bell"};
+                                 }});
+            cfg.tools.push_back(notes());
+            cfg.tools.back().name = "another_note";
+            f.model->run = [&](const ModelRequest &req, const auto &) {
+                const auto step = f.model->calls.load();
+                const auto name = step == 1 ? "discover_tools" : step == 2 ? "load_tools" : "ring";
+                auto response = text_response("");
+                response.output.clear();
+                ToolCallOutput call;
+                call.provider_call_id.value = std::to_string(step);
+                call.provider_name = name;
+                for (const auto &tool : req.tools)
+                    if (tool.wire_name == name)
+                        call.tool_id = tool.tool_id;
+                call.arguments = parse_json(step == 2 ? R"({"names":["ring"]})" : "{}").value();
+                call.arguments_digest = digest_string(to_json_string(call.arguments));
+                response.output.emplace_back(std::move(call));
+                return response;
+            };
+            cfg.channel.send = [&](const auto &target, DeliveryOffer &offer, const auto &ctx) {
+                ++f.effects;
+                auto *body = offer.take();
+                if (!body || target != route || body->text != "bell")
+                    f.model->invalid = true;
+                return DeliveryReceipt{ctx.operation, body ? body->binding : Sha256Digest{},
+                                       DeliveryState::Delivered};
+            };
+        }
+        auto service = ManagedConversation::open(cfg);
+        MIRA_CHECK(service);
+        auto id = service.value()->receive(first, wait()).acceptance;
+        MIRA_CHECK(id && until(*service.value(), *id, TaskState::Completed));
+        MIRA_CHECK(service.value()->close(wait()).value().pending_work == 0);
+        MIRA_CHECK(f.effects == (page ? 1 : 0) && f.model->calls == (page ? 3 : 1) &&
+                   !f.model->invalid);
+    }
     return 0;
 }
 
@@ -62,6 +141,7 @@ int invalid_action(kairo::Executor &executor) {
             return CommandExit{};
         };
         f.model->commands = f.model->sending = true;
+        cfg.tools = {notes()};
         f.model->run = [&](const ModelRequest &request, const auto &) {
             if (f.model->calls > 1)
                 return text_response("do not send");
@@ -104,6 +184,7 @@ int outcomes(kairo::Executor &executor) {
         Fixture f;
         auto cfg = f.config(executor);
         f.model->sending = true;
+        cfg.tools = {notes()};
         f.model->run = [&](const auto &request, const auto &) {
             return f.model->calls == 1 ? send_to(request, route, "好") : text_response("no send");
         };
@@ -164,7 +245,7 @@ int outcomes(kairo::Executor &executor) {
             if (scenario == Case::NewAfter)
                 correct();
             enabled = false;
-            f.model->sending = false;
+
             if (scenario == Case::Lost)
                 throw std::runtime_error("lost receipt");
             return DeliveryReceipt{
@@ -221,6 +302,7 @@ int replies(kairo::Executor &executor) {
         };
         f.model->commands = true;
         f.model->sending = true;
+        cfg.tools = {notes()};
         f.model->run = [&](const ModelRequest &request, const auto &) {
             if (f.model->calls == 1)
                 return propose(request);
@@ -259,6 +341,7 @@ int mixed(kairo::Executor &executor) {
     auto cfg = f.config(executor);
     cfg.channel.authorized = direct;
     f.model->sending = true;
+    cfg.tools = {notes()};
     f.model->run = [](const auto &, const auto &) {
         auto result = text_response("not a standalone reply");
         std::get<MessageOutput>(result.output.front())
@@ -283,6 +366,7 @@ int reviewed(kairo::Executor &executor) {
     MIRA_CHECK(old && until(*original.value(), *old, TaskState::Completed));
     MIRA_CHECK(original.value()->close(wait()));
     f.model->sending = true;
+    cfg.tools = {notes()};
     cfg.channel.authorized = [](const auto &r, HostAccess a) {
         return direct(r, a) || a == HostAccess::CompareInputs;
     };
@@ -319,6 +403,7 @@ int single_slot(kairo::Executor &executor) {
     cfg.pending_inputs = 1;
     cfg.channel.authorized = direct;
     f.model->sending = true;
+    cfg.tools = {notes()};
     f.model->run = [](const auto &req, const auto &) { return send_to(req, route, "好"); };
     cfg.channel.send = [&](const auto &, DeliveryOffer &offer, const auto &ctx) {
         const auto *body = offer.take();
@@ -374,6 +459,8 @@ int memory_probe(kairo::Executor &executor, std::string_view mode, const char *r
     };
     f.model->commands = true;
     f.model->sending = true;
+    if (live)
+        cfg.tools = {notes()};
     f.model->run = [&](const ModelRequest &request, const auto &) {
         if (f.model->calls == 1)
             return propose(request);
@@ -452,6 +539,8 @@ int probe(kairo::Executor &executor, std::string_view mode, const char *root,
     cfg.routes = crash ? std::vector<HostRoute>{route, other_route}
                        : std::vector<HostRoute>{other_route, route};
     f.model->sending = true;
+    if (crash)
+        cfg.tools = {notes()};
     f.model->run = [](const auto &req, const auto &) { return send_to(req, other_route, "好"); };
     std::atomic<bool> lookup = mode != "denied";
     cfg.channel.authorized = [&](const auto &r, HostAccess a) {
@@ -528,6 +617,7 @@ int main(int argc, char **argv) {
         }
     } else {
         MIRA_CHECK(internal_text(executor) == 0);
+        MIRA_CHECK(environment_catalog(executor) == 0);
         MIRA_CHECK(invalid_action(executor) == 0);
         MIRA_CHECK(outcomes(executor) == 0);
         MIRA_CHECK(replies(executor) == 0);

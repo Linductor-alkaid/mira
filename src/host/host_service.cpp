@@ -1,5 +1,6 @@
 #include "host_work.hpp"
 #include <mira/managed_conversation.hpp>
+#include <mira/model_schema.hpp>
 #include <mira/tool_catalog.hpp>
 
 #include <algorithm>
@@ -289,9 +290,9 @@ Result<std::unique_ptr<ManagedConversation>> ManagedConversation::open(ServiceCo
     if (config.agent_id.is_nil() || config.data_directory.empty() ||
         !std::filesystem::is_directory(config.data_directory, ec) || config.routes.empty() ||
         !std::all_of(config.routes.begin(), config.routes.end(), valid_route) ||
-        !config.channel.authorized || !config.channel.send || !config.channel.lookup ||
-        !config.environment || !config.create_model || !config.memory_bytes ||
-        !config.pending_inputs || (config.commit_file && !config.snapshot_file))
+        !config.channel.authorized || !config.environment || !config.create_model ||
+        !config.memory_bytes || !config.pending_inputs ||
+        (config.commit_file && !config.snapshot_file))
         return failure(ErrorCode::InvalidArgument, "invalid persistent service configuration");
     // No recovery or worker may start with a partially accepted deployment.
     if (!config.tools.empty()) {
@@ -299,7 +300,15 @@ Result<std::unique_ptr<ManagedConversation>> ManagedConversation::open(ServiceCo
         for (const auto &tool : config.tools)
             if (!names.insert(tool.name))
                 return failure(ErrorCode::AlreadyExists, "host tool name collision");
-        return unavailable();
+        for (const auto &tool : config.tools) {
+            if (!tool.prepare_delivery)
+                return unavailable();
+            if (tool.name.empty() || tool.description.empty() || !tool.parameters.valid() ||
+                !gate_schema_subset(tool.parameters))
+                return failure(ErrorCode::InvalidArgument, "invalid host tool definition");
+        }
+        if (!config.channel.send || !config.channel.lookup)
+            return failure(ErrorCode::InvalidArgument, "missing delivery adapter");
     }
     auto signal = std::make_shared<host::WorkSignal>();
     auto intake = SqliteIntake::open(config.executor, config.data_directory / "intake.db",

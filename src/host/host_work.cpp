@@ -189,34 +189,29 @@ std::optional<HostRoute> read_endpoint(const JsonValue &value) {
 // The tool selects an explicit, terminal action. Only the channel receipt
 // can establish delivery; the loop's handoff is not a receipt.
 struct Outbound {
-    HostRoute target;
-    std::string text;
+    OutboundMessage message;
     OperationId operation;
-    Result<void> bind(BuiltinToolRegistry &view, ToolId id, JsonValue::Array targets) {
+    Result<void> bind(BuiltinToolRegistry &view, ConversationLoopConfig &bounds,
+                      const ServiceConfig &config, const HostTool &definition) {
         BuiltinToolSpec tool;
-        tool.tool_id = id;
-        tool.wire_name = "send_message";
-        tool.description = "Send text to one endpoint. This ends the turn; call last. Choose the "
-                           "exact source, channel and destination from: " +
-                           to_json_string(targets);
+        tool.wire_name = definition.name;
+        tool.description = definition.description;
         tool.has_side_effects = true;
-        tool.parameters_schema = JsonSchema{parse_json(R"({"type":"object","properties":{
-            "source":{"type":"string"},"channel":{"type":"string"},"destination":{"type":"string"},
-            "text":{"type":"string","minLength":1}},
-            "required":["source","channel","destination","text"],"additionalProperties":false})")
-                                                .value()};
+        tool.parameters_schema = definition.parameters;
+        bounds.terminal_tools.insert(tool.tool_id);
         return view.register_tool(
             std::move(tool),
-            [this, targets = std::move(targets)](const JsonValue &args,
-                                                 const OperationContext &ctx) -> Result<JsonValue> {
-                auto chosen = read_endpoint(args);
-                const auto &body = *args.find("text")->as_string();
-                if (!chosen || std::ranges::find(targets, endpoint(*chosen)) == targets.end() ||
-                    body.empty() || body.size() > 65536 || body.find('\0') != std::string::npos ||
+            [this, &config, &definition](const JsonValue &args,
+                                         const OperationContext &ctx) -> Result<JsonValue> {
+                auto prepared = definition.prepare_delivery(args);
+                if (!prepared)
+                    return prepared.error();
+                const auto &body = prepared.value().text;
+                if (!permitted(config, prepared.value().target, HostAccess::Send) || body.empty() ||
+                    body.size() > 65536 || body.find('\0') != std::string::npos ||
                     !parse_json(to_json_string(body)))
-                    return failure(ErrorCode::InvalidArgument, "invalid send target or text");
-                target = std::move(*chosen);
-                text = body;
+                    return failure(ErrorCode::InvalidArgument, "invalid delivery target or text");
+                message = std::move(prepared.value());
                 operation = ctx.operation;
                 return JsonValue{true};
             });
@@ -467,8 +462,8 @@ class Attempt final : public IModelProvider {
         context.operation = action.operation;
         context.step = StepId::generate();
         context.started_at = Timestamp::now();
-        auto outbound = to_json_string(
-            JsonValue::Object{{"target", endpoint(action.target)}, {"text", action.text}});
+        auto outbound = to_json_string(JsonValue::Object{
+            {"target", endpoint(action.message.target)}, {"text", action.message.text}});
         const auto binding = digest_string(to_json_string(JsonValue::Array{
             config_.agent_id.to_string(), context.operation.to_string(), outbound}));
         const auto hex = binding.to_string();
@@ -480,12 +475,12 @@ class Attempt final : public IModelProvider {
             return prepared;
         }
         handoff = Handoff::NotTaken;
-        AdapterOffer<DeliveryRequest> offer(*this, {action.text, binding}, context,
-                                            HostAccess::Send, action.target);
+        AdapterOffer<DeliveryRequest> offer(*this, {action.message.text, binding}, context,
+                                            HostAccess::Send, action.message.target);
         DeliveryReceipt receipt;
         try {
             if (!context.cancelled_or_expired(Timestamp::now()))
-                receipt = config_.channel.send(action.target, offer, context);
+                receipt = config_.channel.send(action.message.target, offer, context);
         } catch (...) {
             // A throw after take cannot prove the channel did not deliver.
         }
@@ -734,8 +729,8 @@ Result<void> reconcile_delivery(const ServiceConfig &config, SqliteIntake &store
     HostWait wait{Clock::now() + std::chrono::seconds(30),
                   [stop] { return stop.stop_requested(); }};
     auto allowed = [&] {
-        return permitted(config, route, HostAccess::ReconcileDelivery) && !stop.stop_requested() &&
-               Clock::now() < wait.deadline;
+        return config.channel.lookup && permitted(config, route, HostAccess::ReconcileDelivery) &&
+               !stop.stop_requested() && Clock::now() < wait.deadline;
     };
     if (!allowed())
         return {};
@@ -798,26 +793,23 @@ Result<void> process(const ServiceConfig &config, SqliteIntake &store, const Int
                     tools && config.snapshot_file && permitted(config, route, HostAccess::ReadFile);
                 const bool commit =
                     read && config.commit_file && permitted(config, route, HostAccess::CommitFile);
-                JsonValue::Array targets;
-                if (tools)
-                    for (const auto &target : config.routes)
-                        if (permitted(config, target, HostAccess::Send))
-                            targets.push_back(endpoint(target));
-                const bool send = !targets.empty();
-                const bool commands = tools && (!send || slots >= 2) && config.execute_command &&
+                const bool commands = tools && config.execute_command &&
                                       permitted(config, route, HostAccess::ExecuteCommand);
-                // With fewer than three slots the profile cannot page tools.
-                const bool files = read && (slots >= 3 || (!commands && !send && slots >= 2));
-                bounds.max_tool_executions = (files ? 8u : commands ? 1u : 0u) + send;
+                // Below three slots there is no paging. Keep exec when available.
+                const bool files = read && (slots >= 3 || (!commands && slots >= 2));
+                const auto count = !tools       ? 0u
+                                   : slots >= 3 ? config.tools.size()
+                                                : std::min(config.tools.size(),
+                                                           slots - commands - (files ? 2u : 0u));
+                bounds.max_tool_executions = (files ? 8u : commands ? 1u : 0u) + (count != 0);
+                if (count && slots >= 3 && !files && count + commands > slots)
+                    bounds.max_tool_executions += 2; // discover and load
                 bounds.max_turns = bounds.max_tool_executions + 1;
                 bounds.system_prompt = ConversationSystemPrompt{
                     "You are Mira, an independent agent. Decide how to act. Ordinary text stays "
-                    "internal and ends this turn. To contact someone, explicitly call send_message "
-                    "if available. Incoming endpoint: " +
+                    "internal and ends this turn. Incoming endpoint: " +
                         to_json_string(endpoint(route)),
-                    "mira.external.v1"};
-                if (send)
-                    bounds.terminal_tool = ToolId::generate();
+                    "mira.external.v2"};
                 bounds.max_recoveries = bounds.max_output_continuations = 0;
                 bounds.allow_segmented_reading = false;
                 AgentLoopSpec spec{TaskId{item.work}, SessionId::generate(), 1, input.value().text,
@@ -839,9 +831,9 @@ Result<void> process(const ServiceConfig &config, SqliteIntake &store, const Int
                         !attempt->review(*gateway, bounds, spec, context, comparison.value()))
                         return attempt->finish(false);
                 }
-                ConversationLoop loop(*gateway, bounds);
+                std::shared_ptr<BuiltinToolRegistry> view;
                 if (bounds.max_tool_executions > 0) {
-                    auto view = std::make_shared<BuiltinToolRegistry>();
+                    view = std::make_shared<BuiltinToolRegistry>();
                     BasicToolOperations ops;
                     if (commands)
                         ops.exec = [attempt](auto command, auto cwd, const auto &ctx) {
@@ -857,16 +849,17 @@ Result<void> process(const ServiceConfig &config, SqliteIntake &store, const Int
                             return attempt->commit(path, expected, content, ctx);
                         };
                     auto bound = std::move(ops).bind(*view, context);
-                    if (bound && send)
-                        bound = action.bind(*view, *bounds.terminal_tool, std::move(targets));
+                    for (std::size_t i = 0; bound && i < count; ++i)
+                        bound = action.bind(*view, bounds, config, config.tools[i]);
                     if (!bound) {
                         // A preceding comparison must not be left in flight.
                         if (auto settled = attempt->finish(false); !settled)
                             return settled;
                         return bound.error();
                     }
-                    loop.set_tool_registry(std::move(view));
                 }
+                ConversationLoop loop(*gateway, bounds);
+                loop.set_tool_registry(std::move(view));
                 auto result = loop.run(spec, context);
                 selected = result && result.value().outcome == ConversationOutcome::ToolHandoff;
                 answered = attempt->complete && result &&

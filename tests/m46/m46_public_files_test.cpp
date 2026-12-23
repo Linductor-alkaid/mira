@@ -70,7 +70,7 @@ struct Files : Fixture {
     }
     ServiceConfig setup(kairo::Executor &executor, std::vector<Step> steps, bool exec = false) {
         script = std::move(steps);
-        model->files = true;
+        model->custom_catalog = true;
         model->run = [this](const ModelRequest &request, const OperationContext &ctx) {
             check(route, ctx);
             return propose(request, static_cast<std::size_t>(model->calls - 1));

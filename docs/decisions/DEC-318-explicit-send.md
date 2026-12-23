@@ -3,6 +3,8 @@
 > 状态：Accepted · 日期：2026-12-21 · 负责人：Mira Maintainers
 >
 > 依据：[DEC-317](DEC-317-role-context-and-action.md)、[M46-04 §22](../plans/m46-conversation-capability.md)。
+>
+> 修订：[DEC-319](DEC-319-environment-tools.md) 撤销下文的固定工具和名称，保留显式交接与不发言结案。
 
 ## 决定
 
