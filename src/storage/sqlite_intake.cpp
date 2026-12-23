@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <utility>
 
@@ -30,6 +31,12 @@ CREATE TABLE intake(
     relations TEXT NOT NULL DEFAULT '{}' CHECK(json_type(relations)='object'),
     work_checksum TEXT NOT NULL
 );
+CREATE TABLE reply_experience(
+    operation TEXT PRIMARY KEY NOT NULL,
+    work TEXT NOT NULL UNIQUE REFERENCES intake(work),
+    binding TEXT NOT NULL,
+    recorded_ms INTEGER NOT NULL CHECK(typeof(recorded_ms)='integer' AND recorded_ms>0)
+) WITHOUT ROWID;
 CREATE INDEX intake_scope ON intake(scope, sequence);
 CREATE INDEX intake_waiting ON intake(sequence) WHERE phase='Waiting';
 )sql";
@@ -70,10 +77,10 @@ std::optional<Id128> checked_id(sqlite3_stmt *row, const std::string &key,
 std::string work_digest(const std::string &work, const std::string &phase,
                         const std::string &operation, const std::string &draft,
                         const std::string &usage, const std::string &prior = {},
-                        const std::string &relations = "{}") {
+                        const std::string &relations = "{}", std::int64_t recorded_ms = 0) {
     return digest_string(work + phase + ":" + operation + ":" + digest_string(draft).to_string() +
                          digest_string(prior).to_string() + digest_string(relations).to_string() +
-                         usage)
+                         usage + ":" + std::to_string(recorded_ms))
         .to_string();
 }
 constexpr auto select_work =
@@ -82,18 +89,22 @@ constexpr auto select_work =
     "EXISTS(SELECT 1 FROM intake AS n WHERE n.scope=intake.scope "
     "AND n.sequence>intake.sequence AND "
     "json_extract(n.relations,'$.'||intake.work||'.effect') IS NOT 'release') "
-    "AS held,prior,relations FROM intake ";
+    "AS held,prior,relations,"
+    "(SELECT recorded_ms FROM reply_experience AS e WHERE e.operation=intake.operation "
+    "AND e.work=intake.work AND e.binding=intake.usage) FROM intake ";
 Result<IntakeWork> decode(sqlite3_stmt *row) {
     auto original = column(row, 1);
     auto acceptance = checked_id(row, column(row, 4), column(row, 0), original);
     auto work = Id128::parse(column(row, 5));
     const auto phase = column(row, 6);
-    const bool delivery = phase == "Sending" || phase == "Delivered" || phase == "NotSent";
-    const auto state = task_state_from_name(phase == "Waiting"     ? "Paused"
-                                            : phase == "Sending"   ? "Acting"
-                                            : phase == "Delivered" ? "Completed"
-                                            : phase == "NotSent"   ? "Failed"
-                                                                   : phase);
+    const bool confirmed = phase == "Remembering" || phase == "Delivered";
+    const bool delivery = phase == "Sending" || confirmed || phase == "NotSent";
+    const auto recorded_ms = sqlite3_column_int64(row, 16);
+    const auto state = task_state_from_name(phase == "Waiting"   ? "Paused"
+                                            : phase == "Sending" ? "Acting"
+                                            : confirmed          ? "Completed"
+                                            : phase == "NotSent" ? "Failed"
+                                                                 : phase);
     const auto op = column(row, 7);
     auto draft = column(row, 8);
     const auto operation = OperationId::parse(op);
@@ -102,6 +113,7 @@ Result<IntakeWork> decode(sqlite3_stmt *row) {
     if (!acceptance || !work || work->is_nil() || *work == *acceptance ||
         (unstarted && !column(row, 14).empty()) ||
         (column(row, 15) != "{}" && column(row, 14).empty()) ||
+        ((phase == "Delivered") != (recorded_ms > 0)) ||
         (delivery && (column(row, 14).empty() || !digest_from_hex(column(row, 9)))) ||
         (!unstarted && !delivery && state != TaskState::Observing && state != TaskState::Acting &&
          state != TaskState::Reasoning && state != TaskState::Recovering &&
@@ -110,7 +122,7 @@ Result<IntakeWork> decode(sqlite3_stmt *row) {
         unstarted != column(row, 9).empty() ||
         (delivery || state == TaskState::Verifying) != !draft.empty() ||
         work_digest(column(row, 5), phase, op, draft, column(row, 9), column(row, 14),
-                    column(row, 15)) != column(row, 10))
+                    column(row, 15), recorded_ms) != column(row, 10))
         return failure(ErrorCode::DataLoss, "intake original or binding is damaged");
     return IntakeWork{sqlite3_column_int64(row, 11),
                       *acceptance,
@@ -125,7 +137,8 @@ Result<IntakeWork> decode(sqlite3_stmt *row) {
                       phase == "Waiting",
                       delivery,
                       column(row, 15),
-                      delivery ? std::move(draft) : std::string{}};
+                      delivery ? std::move(draft) : std::string{},
+                      phase == "Remembering"};
 }
 } // namespace
 
@@ -139,6 +152,8 @@ class SqliteIntake::Impl final {
     bool uncertain = false;
     std::function<void()> wake;
     std::vector<OperationId> unresolved;
+    // Per-open diagnostics only, bounded by pending work. Never used for discovery.
+    std::map<std::int64_t, ErrorCode> memory_errors;
     OperationId active;
     std::int64_t last_sequence = 0;
     // Only the single work reader prepares an attempt. Availability is volatile:
@@ -175,7 +190,7 @@ class SqliteIntake::Impl final {
                            "intake requires a new private directory");
         };
         auto opened =
-            open_reference_store(db, {kind.c_str(), {8, 0}, schema, failure, reject_migration});
+            open_reference_store(db, {kind.c_str(), {9, 0}, schema, failure, reject_migration});
         if (!opened)
             return opened.error();
         database = std::move(opened.value().database);
@@ -184,8 +199,9 @@ class SqliteIntake::Impl final {
             !exec_sql(connection, "PRAGMA synchronous=FULL"))
             return failure(ErrorCode::Unavailable, "durable intake requires a writable WAL");
         {
-            // Validate every unclassified original, including those beyond a newly
-            // reduced admission limit. Never treat a damaged binding as a new input.
+            // Retained evidence is not a pending slot. Check both directions of
+            // the experience binding, including after a reduced admission limit.
+            sqlite3_int64 recorded = 0;
             const auto sql = std::string(select_work) + "ORDER BY sequence";
             Statement scan(connection, sql.c_str());
             if (!scan.valid())
@@ -200,10 +216,19 @@ class SqliteIntake::Impl final {
                     item.value().state == TaskState::Recovering)
                     unresolved.push_back(item.value().operation);
                 last_sequence = item.value().sequence;
-                ++pending;
+                const auto state = item.value().state;
+                if (state == TaskState::Completed && !item.value().reply_pending)
+                    ++recorded;
+                else if (state != TaskState::Cancelled && state != TaskState::Failed &&
+                         state != TaskState::Observing) // abandoned read-only snapshot
+                    ++pending;
             }
             if (step != SQLITE_DONE)
                 return failure(ErrorCode::DataLoss, "pending intake scan incomplete");
+            Statement count(connection, "SELECT count(*) FROM reply_experience");
+            if (!count.valid() || sqlite3_step(count.get()) != SQLITE_ROW ||
+                sqlite3_column_int64(count.get(), 0) != recorded)
+                return failure(ErrorCode::DataLoss, "unmatched reply experience");
         }
         return {};
     }
@@ -321,7 +346,7 @@ class SqliteIntake::Impl final {
         std::string sql(select_work);
         if (acceptance.is_nil()) {
             sql += "WHERE sequence>?1 AND phase IN "
-                   "('Idle','Paused','Reasoning','Recovering','Sending') "
+                   "('Idle','Paused','Reasoning','Recovering','Sending','Remembering') "
                    "UNION ALL ";
             sql += select_work;
             sql += "WHERE phase='Waiting' AND NOT held ORDER BY sequence LIMIT 1";
@@ -346,7 +371,8 @@ class SqliteIntake::Impl final {
 
     // Within the publishing transaction, apply only explicit cancellations of
     // older, never handed off originals. The writer does not interpret intent.
-    Result<void> cancel_originals(const IntakeWork &row) {
+    Result<std::size_t> cancel_originals(const IntakeWork &row) {
+        std::size_t cancelled = 0;
         auto *db = database.get();
         Statement targets(
             db, "SELECT key FROM json_each(?1) WHERE json_extract(value,'$.effect')='cancel'");
@@ -368,10 +394,11 @@ class SqliteIntake::Impl final {
                 !bind_text(stmt, 5, row.work.to_string()) || sqlite3_step(stmt) != SQLITE_DONE ||
                 sqlite3_changes(db) != 1)
                 return failure(ErrorCode::Unavailable, "cannot cancel original work");
+            ++cancelled;
         }
         if (step != SQLITE_DONE)
             return failure(ErrorCode::Unavailable, "cannot enumerate work cancellations");
-        return {};
+        return cancelled;
     }
 
     Result<void> advance(const IntakeWork &item, TaskState state, OperationId op, std::string draft,
@@ -449,7 +476,7 @@ class SqliteIntake::Impl final {
         const bool lost_effect = from == TaskState::Acting && state == TaskState::Recovering;
         const std::string phase(
             sending || (row.delivery && lost_effect) ? "Sending"
-            : row.delivery      ? (state == TaskState::Completed ? "Delivered" : "NotSent")
+            : row.delivery      ? (state == TaskState::Completed ? "Remembering" : "NotSent")
             : pause && row.held ? "Waiting"
                                 : task_state_name(lost_effect ? TaskState::Acting : state));
         const auto operation = pause ? std::string{} : op.to_string();
@@ -457,9 +484,12 @@ class SqliteIntake::Impl final {
         Transaction tx(db);
         if (!tx.valid())
             return failure(ErrorCode::Unavailable, "cannot begin work update");
+        std::size_t released = state == TaskState::Failed ? 1 : 0;
         if (!seal.relations.empty()) {
-            if (auto result = cancel_originals(row); !result)
-                return result;
+            auto cancelled = cancel_originals(row);
+            if (!cancelled)
+                return cancelled.error();
+            released += cancelled.value();
         }
         Statement update(
             db, "UPDATE intake SET "
@@ -486,6 +516,7 @@ class SqliteIntake::Impl final {
         if (!tx.commit())
             return failure(ErrorCode::ExecutionUncertain, "work commit needs reconciliation");
         uncertain = false;
+        pending -= released;
         if (begin) {
             if (rotate)
                 std::erase(unresolved, active);
@@ -505,6 +536,58 @@ class SqliteIntake::Impl final {
                 std::erase(unresolved, op);
         }
         return {};
+    }
+
+    // The channel fact has already committed. Publish one typed experience by
+    // reference to its immutable source; no second copy of the conversation.
+    Result<void> publish(const IntakeWork &row) {
+        auto *db = database.get();
+        budget->reset_rejection();
+        Transaction tx(db);
+        const auto work = row.work.to_string();
+        const auto op = row.operation.to_string();
+        const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::system_clock::now().time_since_epoch())
+                             .count();
+        Statement insert(db, "INSERT INTO reply_experience(operation,work,binding,recorded_ms) "
+                             "VALUES(?1,?2,?3,?4)");
+        Statement finish(db, "UPDATE intake SET phase='Delivered',work_checksum=?1 "
+                             "WHERE work=?2 AND operation=?3 AND phase='Remembering'");
+        auto *stmt = insert.get();
+        if (!tx.valid() || !stmt || !finish.valid() || !bind_text(stmt, 1, op) ||
+            !bind_text(stmt, 2, work) || !bind_text(stmt, 3, row.usage) ||
+            sqlite3_bind_int64(stmt, 4, now) != SQLITE_OK || sqlite3_step(stmt) != SQLITE_DONE ||
+            sqlite3_changes(db) != 1 ||
+            !bind_text(finish.get(), 1,
+                       work_digest(work, "Delivered", op, row.draft, row.usage, row.prior,
+                                   row.relations, now)) ||
+            !bind_text(finish.get(), 2, work) || !bind_text(finish.get(), 3, op) ||
+            sqlite3_step(finish.get()) != SQLITE_DONE || sqlite3_changes(db) != 1)
+            return failure(budget->rejected() ? ErrorCode::ResourceExhausted
+                                              : ErrorCode::Unavailable,
+                           "reply experience pending");
+        uncertain = true;
+        if (!tx.commit())
+            return failure(ErrorCode::ExecutionUncertain, "reopen to check reply experience");
+        uncertain = false;
+        --pending;
+        return {};
+    }
+
+    Result<void> remember(Id128 acceptance, OperationId op) {
+        auto item = read(acceptance, 0);
+        if (!item)
+            return item.error();
+        if (!item.value() || !item.value()->reply_pending || item.value()->operation != op)
+            return failure(ErrorCode::DataLoss, "missing confirmed reply");
+        auto result = publish(*item.value());
+        // A known rollback is visible as Delivered + Pending. Do not spin or
+        // stop unrelated work. An uncertain commit requires owner recovery.
+        if (!result && !uncertain && sqlite3_get_autocommit(database.get())) {
+            memory_errors.emplace(item.value()->sequence, result.error().code);
+            return {};
+        }
+        return result;
     }
 };
 
@@ -557,6 +640,11 @@ Result<std::future<Result<IntakeWork>>> SqliteIntake::progress(Id128 acceptance)
                 return failure(ErrorCode::NotFound, "work not found");
             // Only the public view projects abandoned preparations as unresolved.
             auto &row = *item.value();
+            if (row.reply_pending) {
+                const auto problem = owner->memory_errors.find(row.sequence);
+                if (problem != owner->memory_errors.end())
+                    row.reply_memory_error = problem->second;
+            }
             // No platform effect or model attempt is outstanding for a lost
             // read-only snapshot. The old loop cannot resume it on reopen.
             if (row.state == TaskState::Observing && row.operation != owner->active)
@@ -581,7 +669,18 @@ Result<void> SqliteIntake::transition(const IntakeWork &item, TaskState state,
     return impl_->writer->run<void>(
         [owner = impl_.get(), item, state, operation, draft = std::move(draft),
          usage = std::move(usage), previous = std::move(previous)](sqlite3 *) mutable {
-            return owner->advance(item, state, operation, std::move(draft), usage, previous);
+            auto advanced =
+                owner->advance(item, state, operation, std::move(draft), usage, previous);
+            if (!advanced || state != TaskState::Completed)
+                return advanced;
+            return owner->remember(item.acceptance, operation);
+        },
+        StoreChannel::Timeout::HoldStarted);
+}
+Result<void> SqliteIntake::record_reply(const IntakeWork &item) {
+    return impl_->writer->run<void>(
+        [owner = impl_.get(), id = item.acceptance, op = item.operation](sqlite3 *) {
+            return owner->remember(id, op);
         },
         StoreChannel::Timeout::HoldStarted);
 }

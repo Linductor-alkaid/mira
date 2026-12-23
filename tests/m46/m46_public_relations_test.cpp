@@ -414,7 +414,10 @@ int withdrawals(kairo::Executor &executor) {
                           : scenario == Case::Superseded || scenario == Case::Decline ? 4
                           : valid                                                     ? 3
                                                                                       : 2;
-        MIRA_CHECK(api.close(wait()).value().pending_effects.empty());
+        const auto closed = api.close(wait()).value();
+        MIRA_CHECK(closed.pending_effects.empty());
+        if (scenario == Case::Accept)
+            MIRA_CHECK(closed.pending_work == 1);
         MIRA_CHECK(!f.model->invalid && !f.effects && f.model->calls == calls);
         allowed = true;
         auto again = ManagedConversation::open(cfg);
@@ -422,7 +425,9 @@ int withdrawals(kairo::Executor &executor) {
         auto same = until(*again.value(), *id, expected);
         MIRA_CHECK(same && same->work == old->work &&
                    same->held_by_newer_input == old->held_by_newer_input);
-        MIRA_CHECK(again.value()->close(wait()).value().pending_effects.empty());
+        const auto restarted = again.value()->close(wait()).value();
+        MIRA_CHECK(restarted.pending_effects.empty() &&
+                   restarted.pending_work == closed.pending_work);
         MIRA_CHECK(f.model->calls == calls && !f.effects);
     }
     return 0;

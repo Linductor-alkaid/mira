@@ -4,7 +4,7 @@
 >
 > 工作项：[M44-05、06](../plans/m44-public-contract-and-retirement.md)、[M46-04](../plans/m46-conversation-capability.md) · 决策：[DEC-301](../decisions/DEC-301-conversation-cutover.md)、[DEC-307](../decisions/DEC-307-asset-convergence.md)
 
-宿主只从[唯一服务](managed-conversation.md)接入。**已接通持久收件、核对、授权后的私有草稿与同路由输入关系判断、受信平台命令与文件交接、答复交接与查证、进度和关闭；未发布 SDK。** 版本 1.0.0 标识破坏性替换，不承诺旧 API、ABI 或数据兼容。安装到空前缀，不要覆盖旧包而留下已撤头文件。
+宿主只从[唯一服务](managed-conversation.md)接入。**已接通持久收件、核对、授权后的私有草稿与同路由输入关系判断、受信平台命令与文件交接、答复交接与查证、已送达答复必记、进度和关闭；未发布 SDK。** 版本 1.0.0 标识破坏性替换，不承诺旧 API、ABI 或数据兼容。安装到空前缀，不要覆盖旧包而留下已撤头文件。
 
 ```cmake
 find_package(Mira 1.0.0 EXACT CONFIG REQUIRED)

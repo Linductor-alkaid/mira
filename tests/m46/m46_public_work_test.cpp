@@ -263,7 +263,7 @@ int busy(kairo::Executor &executor) {
     MIRA_CHECK(reopened && reopened.value()->receive(first, wait()).acceptance == id);
     auto same = until(*reopened.value(), id, TaskState::Verifying);
     MIRA_CHECK(same && same->held_by_newer_input && same->work == held->work);
-    MIRA_CHECK(reopened.value()->close(wait()).value().pending_work == 2);
+    MIRA_CHECK(reopened.value()->close(wait()).value().pending_work == 1);
     MIRA_CHECK(f.model->calls == 2 && !f.model->invalid && !f.effects);
     return 0;
 }
@@ -771,7 +771,7 @@ int cancellation(kairo::Executor &executor) {
     MIRA_CHECK(api->close(wait()).value().state == CloseState::Closed && cancelled);
     auto reopened = ManagedConversation::open(f.config(executor));
     MIRA_CHECK(reopened && until(*reopened.value(), id, TaskState::Failed));
-    MIRA_CHECK(reopened.value()->close(wait()).value().pending_work == 1);
+    MIRA_CHECK(reopened.value()->close(wait()).value().pending_work == 0);
     MIRA_CHECK(f.model->calls == 1 && !f.effects);
     return 0;
 }

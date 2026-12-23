@@ -38,16 +38,16 @@ with tempfile.TemporaryDirectory() as root:
         if (completed[0] != 'Verifying' or completed[2] != 'private draft' or
                 settled['status'] != 'responded' or settled['output'] != '5'):
             raise SystemExit('missing private draft or usage evidence')
-        db.execute("UPDATE store_meta SET value = '7.0' WHERE key = 'schema_version'")
+        db.execute("UPDATE store_meta SET value = '8.0' WHERE key = 'schema_version'")
     db.close()
     old = run(root, 'recover')
     if old.returncode != 1 or 'check failed: service' not in old.stderr:
         raise SystemExit(f'old schema accepted: {old!r}')
     db = sqlite3.connect(Path(root) / 'intake.db')
     with db:
-        if db.execute("SELECT value FROM store_meta WHERE key = 'schema_version'").fetchone() != ('7.0',):
+        if db.execute("SELECT value FROM store_meta WHERE key = 'schema_version'").fetchone() != ('8.0',):
             raise SystemExit('old schema version was overwritten')
-        db.execute("UPDATE store_meta SET value = '8.0' WHERE key = 'schema_version'")
+        db.execute("UPDATE store_meta SET value = '9.0' WHERE key = 'schema_version'")
         db.execute("UPDATE intake SET usage = ? WHERE phase = 'Reasoning'", (completed[3],))
     db.close()
     damaged = run(root, 'recover')
@@ -301,3 +301,66 @@ for crash, outcome in [('before', None), ('after', 'positive'), ('after', 'negat
             again = delivery(root, 'settled')
             if again.returncode or again.stdout:
                 raise SystemExit(f'repeated a completed delivery: {again!r}')
+
+
+def experiences(root):
+    db = sqlite3.connect(Path(root) / 'intake.db')
+    try:
+        return db.execute('SELECT e.operation, e.binding, e.recorded_ms, i.original, i.draft '
+                          'FROM reply_experience AS e JOIN intake AS i ON i.work=e.work '
+                          'AND i.operation=e.operation AND i.usage=e.binding').fetchall()
+    finally:
+        db.close()
+
+
+# Fail the second half of publication, after the target row was inserted.
+# Delivery itself must be durable; neither a partial experience nor a freed
+# slot may survive. No new input or channel permission on subsequent opens.
+with tempfile.TemporaryDirectory() as root:
+    created = delivery(root, 'init', 'memory')
+    if created.returncode:
+        raise SystemExit(f'cannot prepare memory boundary: {created!r}')
+    db = sqlite3.connect(Path(root) / 'intake.db')
+    with db:
+        db.execute("CREATE TRIGGER block_memory BEFORE UPDATE OF phase ON intake "
+                   "WHEN NEW.phase='Delivered' AND EXISTS(SELECT 1 FROM reply_experience "
+                   "WHERE operation=NEW.operation) BEGIN SELECT RAISE(ABORT,'blocked'); END")
+    db.close()
+    live = delivery(root, 'confirm', 'memory')
+    if live.returncode != 56:
+        raise SystemExit(f'did not stop after delivery and rollback: {live!r}')
+    op, proof = live.stdout.split()
+    row = delivery_row(root)
+    if row[:4] != ('Remembering', op, 'final reply', proof) or experiences(root):
+        raise SystemExit('incomplete experience visible or original delivery missing')
+    if len(row[4].splitlines()) != 3 or 'fixture-private-output' in row[4]:
+        raise SystemExit('lost tool feedback sequence or copied its private output')
+    blocked = delivery(root, 'blocked', 'memory')
+    if blocked.returncode or blocked.stdout or delivery_row(root) != row or experiences(root):
+        raise SystemExit(f'blocked memory changed original operation: {blocked!r}')
+    db = sqlite3.connect(Path(root) / 'intake.db')
+    with db:
+        db.execute('DROP TRIGGER block_memory')
+    db.close()
+    repair = delivery(root, 'repair', 'memory')
+    recorded = experiences(root)
+    if (repair.returncode or repair.stdout or delivery_row(root) != ('Delivered', *row[1:])
+            or len(recorded) != 1):
+        raise SystemExit(f'failed to finish just the original experience: {repair!r}')
+    operation, binding, recorded_ms, original, answer = recorded[0]
+    source = json.loads(original)
+    if ((operation, binding, answer) != (op, proof, 'final reply') or recorded_ms <= 0 or
+            source['input'] != {'source': 'someone', 'channel': 'local',
+                                'destination': 'device', 'input_id': '1'} or
+            source['text'] != 'first original'):
+        raise SystemExit('experience not bound to its actual recipient and answer')
+    again = delivery(root, 'repair', 'memory')
+    if again.returncode or again.stdout or experiences(root) != recorded:
+        raise SystemExit(f'settled reply was processed again: {again!r}')
+    db = sqlite3.connect(Path(root) / 'intake.db')
+    with db:
+        db.execute('DELETE FROM reply_experience')
+    db.close()
+    broken = delivery(root, 'repair', 'memory')
+    if broken.returncode != 1 or 'check failed: service' not in broken.stderr or experiences(root):
+        raise SystemExit(f'missing committed experience silently re-created: {broken!r}')

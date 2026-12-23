@@ -309,6 +309,7 @@ int probe(kairo::Executor &executor, std::string_view mode, const char *root) {
         MIRA_CHECK(until(*api.value(), *id, pending ? TaskState::Recovering : TaskState::Failed));
         auto report = api.value()->close(wait()).value();
         MIRA_CHECK(!f.factories && !f.snapshots && !f.writes && !f.model->lookups);
+        MIRA_CHECK(report.pending_work == (pending ? 1u : 0u));
         MIRA_CHECK(report.pending_effects.size() == (pending ? 1u : 0u));
         if (pending)
             std::cout << report.pending_effects.front().to_string() << std::endl;

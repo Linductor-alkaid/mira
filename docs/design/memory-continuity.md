@@ -1,6 +1,6 @@
 # Mira 记忆、历史与未结工作
 
-> 状态：Accepted · 版本：1.0 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Accepted · 版本：1.1 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
 > 范围：[M42-04](../plans/m42-target-architecture.md) · 依据：[产品基线 §2–4](product-requirements.md)、[状态所有权](target-architecture.md)、[收件](host-intake.md)、[执行交接](task-handoff.md) · 决策：[DEC-298](../decisions/DEC-298-memory-continuity.md)
 
@@ -9,6 +9,8 @@
 如果之后只擦除偏好，提醒仍要生效，但不能从原话、摘要或未完成的记忆工作中找回口味。
 
 ## 1. 从现有代码能确认什么
+
+**当前受限实现（[M46-04 §20](../plans/m46-conversation-capability.md)）**：[收件库](../../src/storage/sqlite_intake.cpp)按送达操作保存一条答复经历，引用原工作中的对象、输入和最终答复，不再复制正文。送达已确认而经历未写成时，[工作读取者](../../src/host/host_work.cpp)重开只续办本地记录，不依赖重投或去重期限判断。当前尚无去重过期清理，未实测跨期；不代表承诺登记、六类记忆整理、检索或遗忘已接通。见 [DEC-315](../decisions/DEC-315-reply-experience.md)。
 
 以下是 `99fea7e6` 的静态证据。右列标明证据的限度，不推定 Mirage 已运行所有可选路径。
 

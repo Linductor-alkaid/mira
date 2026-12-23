@@ -139,7 +139,8 @@ int check_package(kairo::Executor &executor) {
     service.value().reset();
     std::filesystem::remove_all(root);
     if (!work || work.value().size() != 1 || work.value().front().work == receipt.acceptance ||
-        called || receipt.state != IntakeState::Accepted || !receipt.acceptance || !checked ||
+        work.value().front().reply_memory != ReplyMemoryState::None || called ||
+        receipt.state != IntakeState::Accepted || !receipt.acceptance || !checked ||
         checked.value().acceptance != receipt.acceptance || !closed ||
         closed.value().state != CloseState::Closed || closed.value().pending_work != 1)
         return 14;

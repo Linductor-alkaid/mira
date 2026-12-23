@@ -112,6 +112,7 @@ int outcomes(kairo::Executor &executor) {
             }
         }
         auto report = api->close(wait()).value();
+        MIRA_CHECK(report.pending_work == static_cast<std::size_t>(pending || newer));
         MIRA_CHECK(report.pending_effects.size() == (pending ? 1u : 0u));
         MIRA_CHECK(!pending || report.pending_effects.front() == op);
         enabled = true;
@@ -121,8 +122,11 @@ int outcomes(kairo::Executor &executor) {
         MIRA_CHECK(view && view->delivery == (negative  ? DeliveryState::NotSent
                                               : pending ? DeliveryState::Uncertain
                                                         : DeliveryState::Delivered));
-        MIRA_CHECK(reopened.value()->close(wait()).value().pending_effects ==
-                   report.pending_effects);
+        MIRA_CHECK(view->reply_memory ==
+                   (negative || pending ? ReplyMemoryState::None : ReplyMemoryState::Recorded));
+        auto reopened_report = reopened.value()->close(wait()).value();
+        MIRA_CHECK(reopened_report.pending_effects == report.pending_effects &&
+                   reopened_report.pending_work == report.pending_work);
         MIRA_CHECK(f.effects == 1 && f.model->calls == (newer ? 2 : 1) && !f.model->invalid &&
                    !f.model->lookups);
     }
@@ -229,6 +233,130 @@ int reviewed(kairo::Executor &executor) {
     return 0;
 }
 
+int single_slot(kairo::Executor &executor) {
+    Fixture f;
+    auto cfg = f.config(executor);
+    cfg.pending_inputs = 1;
+    cfg.channel.authorized = direct;
+    cfg.channel.send = [&](const auto &, DeliveryOffer &offer, const auto &ctx) {
+        const auto *body = offer.take();
+        if (!body)
+            return DeliveryReceipt{};
+        ++f.effects;
+        return DeliveryReceipt{ctx.operation, body->binding,
+                               f.effects == 2 ? DeliveryState::NotSent : DeliveryState::Delivered};
+    };
+    auto service = ManagedConversation::open(cfg);
+    MIRA_CHECK(service);
+    auto &api = *service.value();
+    auto id = api.receive(first, wait()).acceptance;
+    MIRA_CHECK(id);
+    auto view = until(api, *id, TaskState::Completed);
+    MIRA_CHECK(view && view->reply_memory == ReplyMemoryState::Recorded);
+    auto next = api.receive(second, wait()).acceptance;
+    MIRA_CHECK(next);
+    view = until(api, *next, TaskState::Failed);
+    MIRA_CHECK(view && view->delivery == DeliveryState::NotSent);
+    auto third = first;
+    third.input.input_id = "3";
+    auto last = api.receive(third, wait()).acceptance;
+    MIRA_CHECK(last);
+    view = until(api, *last, TaskState::Completed);
+    MIRA_CHECK(view && view->reply_memory == ReplyMemoryState::Recorded);
+    MIRA_CHECK(api.receive(first, wait()).acceptance == id);
+    auto changed = first;
+    changed.text = "changed";
+    auto conflict = api.receive(changed, wait());
+    MIRA_CHECK(conflict.reason && conflict.reason->code == ErrorCode::AlreadyExists);
+    MIRA_CHECK(api.close(wait()).value().pending_work == 0);
+    auto again = ManagedConversation::open(cfg);
+    MIRA_CHECK(again && again.value()->receive(first, wait()).acceptance == id);
+    MIRA_CHECK(again.value()->close(wait()).value().pending_work == 0);
+    MIRA_CHECK(f.effects == 3 && f.model->calls == 3 && !f.model->invalid);
+    return 0;
+}
+
+// Run with a real storage fault between inserting the experience and sealing it.
+int memory_probe(kairo::Executor &executor, std::string_view mode, const char *root) {
+    Fixture f;
+    auto cfg = f.config(executor);
+    cfg.data_directory = root;
+    cfg.agent_id = *Id128::parse("11111111111111111111111111111111");
+    cfg.pending_inputs = 1;
+    const bool live = mode == "confirm";
+    cfg.channel.authorized = [&](const auto &r, HostAccess access) {
+        return live ? direct(r, access) || access == HostAccess::ExecuteCommand
+                    : access == HostAccess::Inspect;
+    };
+    f.model->commands = true;
+    f.model->run = [&](const ModelRequest &request, const auto &) {
+        if (f.model->calls == 1)
+            return propose(request);
+        if (!feedback(request))
+            f.model->invalid = true;
+        return text_response("final reply");
+    };
+    cfg.execute_command = [&](const auto &, CommandOffer &offer,
+                              const auto &ctx) -> Result<CommandExit> {
+        if (!live || !offer.take())
+            std::_Exit(1);
+        ++f.effects;
+        return CommandExit{ctx.operation, 7, "fixture-private-output"};
+    };
+    cfg.channel.send = [&](const auto &, DeliveryOffer &offer, const auto &ctx) {
+        const auto *body = offer.take();
+        if (!body || !live)
+            std::_Exit(1);
+        ++f.effects;
+        std::cout << ctx.operation.to_string() << ' ' << body->binding.to_string() << std::endl;
+        return DeliveryReceipt{ctx.operation, body->binding, DeliveryState::Delivered};
+    };
+    auto service = ManagedConversation::open(cfg);
+    MIRA_CHECK(service);
+    auto &api = *service.value();
+    if (mode == "init") {
+        MIRA_CHECK(api.close(wait()).value().pending_work == 0);
+        return 0;
+    }
+    if (live) {
+        auto id = api.receive(first, wait()).acceptance;
+        MIRA_CHECK(id);
+        auto view = until(api, *id, TaskState::Completed);
+        MIRA_CHECK(view && view->delivery == DeliveryState::Delivered &&
+                   view->reply_memory == ReplyMemoryState::Pending &&
+                   view->reply_memory_error == ErrorCode::Unavailable);
+        auto full = api.receive(second, wait());
+        MIRA_CHECK(full.reason && full.reason->code == ErrorCode::ResourceExhausted);
+        MIRA_CHECK(api.receive(first, wait()).acceptance == id && f.effects == 2 &&
+                   f.model->calls == 2 && !f.model->invalid);
+        std::_Exit(56);
+    }
+    // Inspect only; no input or repeat delivery can wake the worker.
+    auto checked = api.inspect(first.input, wait());
+    MIRA_CHECK(checked && checked.value().acceptance);
+    const bool blocked = mode == "blocked";
+    const auto limit = wait();
+    for (;;) {
+        auto result = api.progress(route, *checked.value().acceptance, limit);
+        MIRA_CHECK(result && result.value().size() == 1);
+        const auto &view = result.value().front();
+        MIRA_CHECK(view.delivery == DeliveryState::Delivered && view.visible_result.empty());
+        if (blocked && view.reply_memory_error == ErrorCode::Unavailable) {
+            MIRA_CHECK(view.reply_memory == ReplyMemoryState::Pending);
+            break;
+        }
+        if (!blocked && view.reply_memory == ReplyMemoryState::Recorded) {
+            MIRA_CHECK(!view.reply_memory_error);
+            break;
+        }
+        MIRA_CHECK(Clock::now() < limit.deadline);
+    }
+    auto report = api.close(wait()).value();
+    MIRA_CHECK(report.pending_work == (blocked ? 1u : 0u) && report.pending_effects.empty());
+    MIRA_CHECK(!f.factories && !f.model->calls && !f.effects && !f.model->lookups);
+    return 0;
+}
+
 int probe(kairo::Executor &executor, std::string_view mode, const char *root,
           std::string_view proof) {
     Fixture f;
@@ -286,6 +414,8 @@ int probe(kairo::Executor &executor, std::string_view mode, const char *root,
                       : mode == "negative" ? TaskState::Failed
                                            : TaskState::Completed);
     MIRA_CHECK(view && view->held_by_newer_input);
+    MIRA_CHECK(view->reply_memory == (resolved && mode != "negative" ? ReplyMemoryState::Recorded
+                                                                     : ReplyMemoryState::None));
     auto report = service.value()->close(wait()).value();
     MIRA_CHECK(report.pending_effects.empty() == resolved);
     MIRA_CHECK(f.effects == (mode == "denied" || mode == "settled" ? 0 : 1));
@@ -299,12 +429,17 @@ int main(int argc, char **argv) {
     config.min_threads = config.max_threads = 1;
     MIRA_CHECK(executor.initialize(config));
     if (argc == 4) {
-        MIRA_CHECK(probe(executor, argv[1], argv[2], argv[3]) == 0);
+        if (std::string_view(argv[3]) == "memory") {
+            MIRA_CHECK(memory_probe(executor, argv[1], argv[2]) == 0);
+        } else {
+            MIRA_CHECK(probe(executor, argv[1], argv[2], argv[3]) == 0);
+        }
     } else {
         MIRA_CHECK(outcomes(executor) == 0);
         MIRA_CHECK(replies(executor) == 0);
         MIRA_CHECK(mixed(executor) == 0);
         MIRA_CHECK(reviewed(executor) == 0);
+        MIRA_CHECK(single_slot(executor) == 0);
     }
     MIRA_CHECK(executor.shutdown(true) == kairo::ShutdownResult::Completed);
     return 0;

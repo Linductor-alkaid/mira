@@ -150,6 +150,9 @@ struct HostTool final {
     std::function<Result<JsonValue>(const JsonValue &, const OperationContext &)> invoke;
 };
 
+// Only confirmed replies require an experience. Recorded does not imply scoring.
+enum class ReplyMemoryState { None, Pending, Recorded };
+
 // In the restricted service Verifying means private draft, not delivered text.
 // Recovering requires reconciliation; querying never causes another dispatch.
 struct WorkView final {
@@ -162,6 +165,9 @@ struct WorkView final {
     bool held_by_newer_input = false;
     // Absent without a delivery attempt. Completed confirms delivery only.
     std::optional<DeliveryState> delivery{};
+    ReplyMemoryState reply_memory = ReplyMemoryState::None;
+    // Diagnostic for a known failed write during this open, never a resend request.
+    std::optional<ErrorCode> reply_memory_error{};
 };
 struct HistoryPage final {
     std::vector<std::string> entries;
@@ -182,6 +188,8 @@ struct ServiceConfig final {
     // fail with AlreadyExists; other nonempty lists with UnsupportedCapability.
     std::vector<HostTool> tools;
     std::uint64_t memory_bytes = 0;
+    // Unsettled inputs, not retained originals. A delivered reply holds its
+    // slot until the corresponding experience has been committed.
     std::size_t pending_inputs = 0;
     // A wake-up hint only, never proof of receipt or delivery.
     std::function<void()> changed;

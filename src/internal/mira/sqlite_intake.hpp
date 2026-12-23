@@ -23,11 +23,13 @@ struct IntakeWork final {
     std::string usage;
     std::string scope;
     bool held = false;
-    std::string prior;     // sealed operation records in order, one JSON object per line
-    bool waiting = false;  // paused solely by a newer input, eligible for a targeted revisit
-    bool delivery = false; // current operation belongs to the outbound channel
-    std::string relations; // work-bound judgments made by this input, never a global release
-    std::string draft;     // retained for channel settlement, never a lookup argument
+    std::string prior;          // sealed operation records in order, one JSON object per line
+    bool waiting = false;       // paused solely by a newer input, eligible for a targeted revisit
+    bool delivery = false;      // current operation belongs to the outbound channel
+    std::string relations;      // work-bound judgments made by this input, never a global release
+    std::string draft;          // retained for channel settlement, never a lookup argument
+    bool reply_pending = false; // confirmed delivery without its experience
+    std::optional<ErrorCode> reply_memory_error{};
 };
 
 struct SealedOperation final {
@@ -57,6 +59,8 @@ class SqliteIntake final {
     // Only a first, untaken offer may return to Paused.
     Result<void> transition(const IntakeWork &, TaskState, OperationId = {}, std::string draft = {},
                             std::string usage = {}, SealedOperation previous = {});
+    // Restart only: finish a confirmed reply without contacting any adapter.
+    Result<void> record_reply(const IntakeWork &);
     // Only the active operation can be taken, once, directly by its adapter.
     [[nodiscard]] bool take(OperationId);
     void stop_handoffs();

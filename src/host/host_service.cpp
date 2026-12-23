@@ -124,6 +124,10 @@ class ManagedConversation::Service final : public ManagedConversation {
         const auto &row = found.value();
         WorkView view{row.work, 1, row.state, {}, row.held};
         if (row.delivery) {
+            if (row.state == TaskState::Completed)
+                view.reply_memory =
+                    row.reply_pending ? ReplyMemoryState::Pending : ReplyMemoryState::Recorded;
+            view.reply_memory_error = row.reply_memory_error;
             view.delivery = row.state == TaskState::Completed    ? DeliveryState::Delivered
                             : row.state == TaskState::Failed     ? DeliveryState::NotSent
                             : row.state == TaskState::Recovering ? DeliveryState::Uncertain

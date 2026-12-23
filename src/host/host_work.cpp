@@ -708,6 +708,8 @@ Result<void> reconcile_delivery(const ServiceConfig &config, SqliteIntake &store
 
 Result<void> process(const ServiceConfig &config, SqliteIntake &store, const IntakeWork &item,
                      kairo::StopToken stop) {
+    if (item.reply_pending)
+        return store.record_reply(item);
     auto input = unpack(item);
     if (!input)
         return input.error();
