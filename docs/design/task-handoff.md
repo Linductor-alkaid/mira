@@ -14,11 +14,11 @@
 
 | 可以核对的实现 | 对本组的启示 |
 | --- | --- |
-| [持久对话](../../src/host/managed_conversation.cpp#L890)构造 `ConversationLoop`；[送达后登记](../../src/host/managed_conversation.cpp#L1072)填写 `receipt.delegation`。[派遣子工作](../../src/model/subagent.cpp#L130)另行验证父会话、任务和代次 | 委托决定不是派遣凭证。不能因收到了 `delegation` 就展示“子智能体正在工作” |
+| 持久对话（`99fea7e6:src/host/managed_conversation.cpp:890`）构造 `ConversationLoop`；送达后登记（`99fea7e6:src/host/managed_conversation.cpp:1072`）填写 `receipt.delegation`。[派遣子工作](../../src/model/subagent.cpp#L130)另行验证父会话、任务和代次 | 委托决定不是派遣凭证。不能因收到了 `delegation` 就展示“子智能体正在工作” |
 | [对话循环](../../src/model/conversation_loop.cpp#L709)和[环境循环](../../src/model/agent_loop.cpp#L648)分别发起推理。[父执行](../../src/model/subagent.cpp#L283)接收 `ConversationLoop`，[子执行](../../src/model/subagent_child.cpp#L149)也构造它 | 现有循环有各自的入口；目标是统一推进语义，不指定保留哪个旧类，也不要求每次推理都截图 |
 | [领取](../../src/model/subagent_child.cpp#L197)设 `claimed`，而[父循环](../../src/model/conversation_loop.cpp#L1058)可把结果加入历史后才进入下一轮；[预算耗尽](../../src/model/conversation_loop.cpp#L1166)另有出口 | 子结果已经交给父执行，并不能证明它被用于判断。保留[父结束时停止并等待子工作](../../src/model/subagent.cpp#L340)的责任 |
 | [流程续接信息](../../src/workflow/workflow_runtime.cpp#L3827)包含历史、失败、步骤与代次；[独立恢复编排器](../../src/workflow/workflow_recovery.cpp#L1000)构造专用输出契约、禁用工具并单独调用 `gateway_.infer` | 旧路径确有额外请求。保留断点证据，不让另一套请求成为探索前置条件；不能据此推断每次失败都走该路径 |
-| [到期处理](../../src/host/managed_conversation_follow_up.cpp#L55)提示限定为向原对象交付文本 | 文本提醒可以直接履行，导出、核对再发送则要进入普通任务，不能用“已经替你处理”作为完成证据 |
+| 到期处理（`99fea7e6:src/host/managed_conversation_follow_up.cpp:55`）提示限定为向原对象交付文本 | 文本提醒可以直接履行，导出、核对再发送则要进入普通任务，不能用“已经替你处理”作为完成证据 |
 
 ## 2. 四种角色怎样协作（I-03）
 

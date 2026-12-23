@@ -17,9 +17,9 @@
 
 | 容易作出的假设 | 可核对的代码事实 | 对设计的约束 |
 | --- | --- | --- |
-| 一个 `receive` 就等于实现了忙时收件 | [入口](../../src/host/managed_conversation.cpp#L165)用 `try_to_lock`，失败返回忙；同一作用域内还要[推理](../../src/host/managed_conversation.cpp#L288)、[等待发送及记忆工作](../../src/host/managed_conversation.cpp#L320)。另有[分步准入](../../src/host/managed_turn_admission.cpp#L44)区分未写、已写与不明 | 沿用受理结果的区分，不让整轮推理占用收件资格，也不把分步协调交给宿主（`P-03`、`I-01`） |
-| 已能定时派发就等于能完成一般工作 | [现有派发](../../src/host/managed_conversation_commitments.cpp#L213)启用周期处理，单次筛选 `Commitment`，回调进入 [run_admitted_task](../../src/host/managed_conversation_follow_up.cpp#L57)，选择要交付的文本 | 保留期次与核验。到期决定何时重新检查，导出文件等实际步骤由普通任务执行（`G-02`） |
-| 有送达回执就等于已登记、已记忆 | [重投分支](../../src/host/managed_conversation.cpp#L197)另查委托决定；[登记](../../src/host/managed_conversation.cpp#L1072)和[记忆工作](../../src/host/managed_conversation.cpp#L332)各有失败出口。[补记游标](../../src/context/memory_agent_record.cpp#L129)还可单独恢复 | 分别核对交付、登记和记忆，不能用一次成功或一个输入去重窗口取代三者（`I-04`、`M-02`） |
+| 一个 `receive` 就等于实现了忙时收件 | 入口（`99fea7e6:src/host/managed_conversation.cpp:165`）用 `try_to_lock`，失败返回忙；同一作用域内还要推理（`99fea7e6:src/host/managed_conversation.cpp:288`）、等待发送及记忆工作（`99fea7e6:src/host/managed_conversation.cpp:320`）。另有分步准入（`99fea7e6:src/host/managed_turn_admission.cpp:44`）区分未写、已写与不明 | 沿用受理结果的区分，不让整轮推理占用收件资格，也不把分步协调交给宿主（`P-03`、`I-01`） |
+| 已能定时派发就等于能完成一般工作 | 现有派发（`99fea7e6:src/host/managed_conversation_commitments.cpp:213`）启用周期处理，单次筛选 `Commitment`，回调进入 run_admitted_task（`99fea7e6:src/host/managed_conversation_follow_up.cpp:57`），选择要交付的文本 | 保留期次与核验。到期决定何时重新检查，导出文件等实际步骤由普通任务执行（`G-02`） |
+| 有送达回执就等于已登记、已记忆 | 重投分支（`99fea7e6:src/host/managed_conversation.cpp:197`）另查委托决定；登记（`99fea7e6:src/host/managed_conversation.cpp:1072`）和记忆工作（`99fea7e6:src/host/managed_conversation.cpp:332`）各有失败出口。[补记游标](../../src/context/memory_agent_record.cpp#L129)还可单独恢复 | 分别核对交付、登记和记忆，不能用一次成功或一个输入去重窗口取代三者（`I-04`、`M-02`） |
 
 ## 2. 一个服务，四种角色，五项职责
 

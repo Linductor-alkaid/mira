@@ -18,7 +18,7 @@
 | --- | --- |
 | [工具目录](../../src/tool/tool_catalog.cpp#L193)检查保留名、活动连接、清单和名称冲突；[调用前后](../../src/tool/tool_catalog.cpp#L109)核权，调用后也可能只返回取消或拒绝 | 清单被接受不证明已审清副作用；调用方拿不到结果不证明操作没发生 |
 | [工具执行](../../src/model/tool_executor.cpp#L130)比较身份、版本、效果标志和参数；两条入口对 `retain_dispatch` 传值不同。[流程](../../src/workflow/workflow_runtime.cpp#L2170)复核绑定，[调用](../../src/workflow/workflow_runtime.cpp#L2127)经工具执行器 | 可复用绑定和参数核验。单个注册表内的集合不能证明换入口、换代次或重启后不会重做 |
-| 渠道契约（`99fea7e6:include/mira/managed_conversation.hpp:90`）要求实际派发时复核路由；[实现](../../src/host/managed_conversation.cpp#L406)持 `channel_dispatch_` 写 `kSending`、再检查、调用 `send`、保存回执。[平台动作](../../src/model/action_dispatcher.cpp#L90)有动作前记录和异常未决处理 | 未见与新收件暂缓共同排序的不可撤回交接点。`send` 无独立原操作查证接口。动作前记录仍须保留 |
+| 渠道契约（`99fea7e6:include/mira/managed_conversation.hpp:90`）要求实际派发时复核路由；实现（`99fea7e6:src/host/managed_conversation.cpp:406`）持 `channel_dispatch_` 写 `kSending`、再检查、调用 `send`、保存回执。[平台动作](../../src/model/action_dispatcher.cpp#L90)有动作前记录和异常未决处理 | 未见与新收件暂缓共同排序的不可撤回交接点。`send` 无独立原操作查证接口。动作前记录仍须保留 |
 | Mirage `runtime/service/src/runtime_service.cpp:666–714` 的 `deliver_follow_up` 比对有限记录中的投递 ID 和内容，持久化后更新列表、发布事件并返回 `Delivered` | 只说明旧跟进路径的判据。列表会淘汰，不能证明永久可查、实际已读，也不能外推到所有答复或外部渠道 |
 | Mirage `integration/mira/src/basic_agent_toolset.cpp:289–315,537–545,603–618` 区分局部与全文读取，但 `edit` 只要 `applied` 就调用 `remember_full`；`write` 据完整标志与摘要选择替换 | Linux `platform/linux/src/linux_file_actions.cpp:1225–1237` 对单次匹配只要求覆盖该范围，对全部替换要求全文。局部修改可把新版带入整文件替换分支；不表示必然能越过其他平台检查 |
 | Mirage `integration/mirador/src/continuous_image_observation.cpp:382–397` 按对象代次、帧序号、观察与新鲜状态标记所见内容 | 可用来判断观察资格，不自动证明某次操作在此帧前生效。目标达成还要按任务条件验证 |

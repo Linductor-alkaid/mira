@@ -36,11 +36,6 @@ InteractionCoordinator::set_memory_service(std::shared_ptr<MemoryAgentService> m
     return {};
 }
 
-std::shared_ptr<MemoryAgentService> InteractionCoordinator::managed_memory_service() const {
-    const std::lock_guard serialize(impl_->submit_mutex);
-    return impl_->memory;
-}
-
 void InteractionCoordinator::Impl::stage_memory(
     const InputEnvelope &input, std::optional<ControlIngressId> ingress,
     const PrincipalTaskEntry &task, const std::optional<ArtifactDescriptor> &context_ref,

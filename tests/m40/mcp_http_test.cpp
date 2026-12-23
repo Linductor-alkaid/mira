@@ -1,4 +1,8 @@
 #include "mcp_fixture.hpp"
+#ifdef MIRA_HAS_ED25519_VERIFIER
+#include "signed_listing.hpp"
+#include <mira/adapters/net/openssl_module_verifier.hpp>
+#endif
 #include "support/test.hpp"
 #include <mira/adapters/net/mcp_http_session.hpp>
 #include <mira/adapters/net/socket_transport.hpp>
@@ -50,6 +54,23 @@ int exercise(const std::string &base, kairo::Executor &executor, SocketHttpTrans
         auto &client = *connections.emplace_back(std::move(opened).value());
         auto source = client.source(executor, options);
         MIRA_CHECK(source.listing.tools.size() == 2);
+#ifdef MIRA_HAS_ED25519_VERIFIER
+        if (path == "/ok") {
+            OpenSslModuleVerifier verifier(
+                OpenSslModuleVerifier::PublicKeys{{"fixture", listing_public_key}});
+            auto signed_trust = trust;
+            signed_trust.verifier = &verifier;
+            auto listing = source;
+            listing.admission.signature_algorithm = "ed25519";
+            listing.admission.signature = listing_signature;
+            MIRA_CHECK(ToolCatalog::create(signed_trust, {}, {listing}));
+            auto changed = listing;
+            changed.listing.tools.front().description += "!";
+            MIRA_CHECK(!ToolCatalog::create(signed_trust, {}, {changed}));
+            listing.admission.signature[0] = 'd';
+            MIRA_CHECK(!ToolCatalog::create(signed_trust, {}, {listing}));
+        }
+#endif
         signer.accept = false;
         MIRA_CHECK(!ToolCatalog::create(trust, {}, {source}));
         signer.accept = true;

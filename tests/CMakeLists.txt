@@ -1,17 +1,5 @@
 # Internal regression fixtures are not dependencies of the installed SDK or examples.
 include_directories("${PROJECT_SOURCE_DIR}/src/internal")
-add_library(mira_turn_fixture STATIC
-    ../src/host/managed_conversation.cpp
-    ../src/host/managed_conversation_memory.cpp
-    ../src/host/managed_turn_admission.cpp
-    ../src/host/managed_conversation_open.cpp
-    ../src/host/managed_conversation_commitments.cpp
-    ../src/host/managed_conversation_follow_up.cpp
-)
-target_link_libraries(mira_turn_fixture PUBLIC Mira::memory_host)
-mira_enable_warnings(mira_turn_fixture)
-mira_enable_sanitizers(mira_turn_fixture)
-
 function(mira_add_test name source label)
     add_executable(${name} ${source})
     target_link_libraries(${name} PRIVATE Mira::core Mira::simulator_adapter kairo::kairo)
@@ -35,7 +23,7 @@ mira_add_test(mira_perception_history_test m39/perception_history_test.cpp "cont
 mira_add_test(mira_visual_session_test m39/visual_session_test.cpp "contract;m39")
 target_link_libraries(mira_visual_session_test PRIVATE Mira::perception_mirador)
 mira_add_test(mira_internal_components_test contract/internal_components_test.cpp contract)
-target_link_libraries(mira_internal_components_test PRIVATE mira_turn_fixture)
+target_link_libraries(mira_internal_components_test PRIVATE Mira::workflow Mira::state_store)
 mira_add_test(mira_unit_test unit/baseline_support_test.cpp unit)
 mira_add_test(mira_m36_context_admission_test m36/m36_context_admission_test.cpp "contract;m36")
 mira_add_test(mira_m36_memory_agent_test m36/m36_memory_agent_test.cpp "contract;m36")
@@ -204,6 +192,9 @@ if(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
     endif()
     add_executable(mira_mcp_http_probe m40/mcp_http_test.cpp)
     target_link_libraries(mira_mcp_http_probe PRIVATE Mira::net_transport kairo::kairo)
+    if(TARGET mira_openssl_transport)
+        target_link_libraries(mira_mcp_http_probe PRIVATE Mira::openssl_transport)
+    endif()
     target_include_directories(mira_mcp_http_probe PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_include_directories(mira_mcp_http_probe SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/third_party/kairo/include")
     mira_enable_warnings(mira_mcp_http_probe)
@@ -214,31 +205,11 @@ if(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
     set_tests_properties(mira_mcp_http_process_test PROPERTIES LABELS "contract;m40" TIMEOUT 60)
 endif()
 
-if(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
-    if(TARGET mira_memory_chat)
-        add_test(NAME mira_host_entry_test
-            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/contract/host_entry_test.py"
-                    "$<TARGET_FILE:mira_memory_chat>")
-        set_tests_properties(mira_host_entry_test PROPERTIES LABELS "consumer;m44;m46" TIMEOUT 40)
-    endif()
-    add_executable(mira_chat_fixture m37/chat_fixture.cpp)
-    target_link_libraries(mira_chat_fixture PRIVATE mira_turn_fixture Mira::simulator_adapter
-        Mira::net_transport kairo::kairo)
-    mira_enable_warnings(mira_chat_fixture)
-    mira_enable_sanitizers(mira_chat_fixture)
-    add_test(NAME mira_memory_chat_process_test
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m30/memory_chat_process_test.py"
-                "$<TARGET_FILE:mira_chat_fixture>")
-    # The CLI fixture launches dozens of processes and drains multiple scheduled
-    # scans. Allow for instrumented startup and Windows process creation costs.
-    set_tests_properties(mira_memory_chat_process_test PROPERTIES LABELS "integration;m30" TIMEOUT 90)
-    if(MIRA_ENABLE_TSAN OR WIN32)
-        set_tests_properties(mira_memory_chat_process_test PROPERTIES TIMEOUT 180)
-    endif()
-    add_test(NAME mira_managed_conversation_process_test
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m37/managed_conversation_process_test.py"
-                "$<TARGET_FILE:mira_chat_fixture>")
-    set_tests_properties(mira_managed_conversation_process_test PROPERTIES LABELS "integration;m37" TIMEOUT 60)
+if(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING AND TARGET mira_memory_chat)
+    add_test(NAME mira_host_entry_test
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/contract/host_entry_test.py"
+                "$<TARGET_FILE:mira_memory_chat>")
+    set_tests_properties(mira_host_entry_test PROPERTIES LABELS "consumer;m44;m46" TIMEOUT 40)
 endif()
 
 if(TARGET mira_mbedtls_transport)
@@ -926,28 +897,10 @@ mira_add_m28_test(mira_m28_routing_test m28/m28_routing_test.cpp)
 mira_add_m28_test(mira_m28_result_association_test m28/m28_result_association_test.cpp)
 mira_add_m28_test(mira_m28_context_ownership_test m28/m28_context_ownership_test.cpp)
 mira_add_m28_test(mira_m28_lifecycle_test m28/m28_lifecycle_test.cpp)
-mira_add_m28_test(mira_managed_turn_admission_test m40/managed_turn_admission_test.cpp)
-target_link_libraries(mira_managed_turn_admission_test PRIVATE mira_turn_fixture)
-set_tests_properties(mira_managed_turn_admission_test PROPERTIES LABELS "integration;m40" TIMEOUT 30)
-mira_add_m28_test(mira_managed_tools_test m40/managed_tools_test.cpp)
-target_link_libraries(mira_managed_tools_test PRIVATE mira_turn_fixture Mira::net_transport)
-if(TARGET mira_openssl_transport)
-    target_link_libraries(mira_managed_tools_test PRIVATE Mira::openssl_transport)
-    if(OPENSSL_VERSION VERSION_GREATER_EQUAL "1.1.1")
-        mira_add_test(mira_openssl_module_verifier_test m40/openssl_module_verifier_test.cpp "contract;m40")
-        target_link_libraries(mira_openssl_module_verifier_test PRIVATE Mira::openssl_transport)
-    endif()
+if(TARGET mira_openssl_transport AND OPENSSL_VERSION VERSION_GREATER_EQUAL "1.1.1")
+    mira_add_test(mira_openssl_module_verifier_test m40/openssl_module_verifier_test.cpp "contract;m40")
+    target_link_libraries(mira_openssl_module_verifier_test PRIVATE Mira::openssl_transport)
 endif()
-if(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
-    add_test(NAME mira_managed_mcp_http_test
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m40/mcp_http_process_test.py"
-                "$<TARGET_FILE:mira_managed_tools_test>" managed)
-    set_tests_properties(mira_managed_mcp_http_test PROPERTIES LABELS "integration;m40" TIMEOUT 60)
-endif()
-set_tests_properties(mira_managed_tools_test PROPERTIES LABELS "integration;m40")
-mira_add_m28_test(mira_managed_conversation_test m37/managed_conversation_test.cpp)
-target_link_libraries(mira_managed_conversation_test PRIVATE mira_turn_fixture)
-set_tests_properties(mira_managed_conversation_test PROPERTIES LABELS "integration;m37")
 
 # M29 / DEC-102: deterministic ownership, durable transitions, reliable
 # delivery and user correction at model/action boundaries.
@@ -973,36 +926,8 @@ mira_add_m45_test(mira_m45_reliability_test m45/m45_reliability_test.cpp)
 mira_add_m45_test(mira_m45_runtime_convergence_test m45/m45_runtime_convergence_test.cpp)
 target_link_libraries(mira_m45_runtime_convergence_test PRIVATE Mira::simulator_adapter)
 
-# M46-04: internal conversation loop with controlled platform operations.
+# M46: internal conversation loop with controlled platform operations.
 mira_add_test(mira_m46_basic_tools_test m46/m46_basic_tools_test.cpp "integration;m46")
-
-# M46-04: public service only, no TurnEngine fixture.
-mira_add_test(mira_m46_public_intake_test m46/m46_public_intake_test.cpp "integration;m46")
-target_link_libraries(mira_m46_public_intake_test PRIVATE Mira::memory_host)
-mira_add_test(mira_m46_public_work_test m46/m46_public_work_test.cpp "integration;m46")
-target_link_libraries(mira_m46_public_work_test PRIVATE Mira::memory_host)
-mira_add_test(mira_m46_public_relations_test m46/m46_public_relations_test.cpp "integration;m46")
-target_link_libraries(mira_m46_public_relations_test PRIVATE Mira::memory_host)
-mira_add_test(mira_m46_public_delivery_test m46/m46_public_delivery_test.cpp "integration;m46")
-target_link_libraries(mira_m46_public_delivery_test PRIVATE Mira::memory_host)
-mira_add_test(mira_m46_public_files_test m46/m46_public_files_test.cpp "integration;m46")
-target_link_libraries(mira_m46_public_files_test PRIVATE Mira::memory_host)
-if(Python3_Interpreter_FOUND)
-    add_test(NAME mira_m46_work_crash_test
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m46/work_crash_test.py"
-            $<TARGET_FILE:mira_m46_public_work_test> $<TARGET_FILE:mira_m46_public_files_test>
-            $<TARGET_FILE:mira_m46_public_relations_test> $<TARGET_FILE:mira_m46_public_delivery_test>)
-    set_tests_properties(mira_m46_work_crash_test PROPERTIES LABELS "integration;m46" TIMEOUT 40)
-endif()
-
-# M46-02: internal TurnEngine fixture, not the public persistent intake service.
-mira_add_m28_test(mira_m46_restricted_conversation_test m46/m46_restricted_conversation_test.cpp)
-target_link_libraries(mira_m46_restricted_conversation_test PRIVATE mira_turn_fixture)
-set_tests_properties(mira_m46_restricted_conversation_test PROPERTIES LABELS "integration;m46" TIMEOUT 120)
-
-mira_add_test(mira_m47_task_effect_test m47/m47_task_effect_test.cpp "integration;m47")
-target_link_libraries(mira_m47_task_effect_test PRIVATE mira_turn_fixture)
-target_include_directories(mira_m47_task_effect_test PRIVATE "${PROJECT_SOURCE_DIR}/src/host")
 
 # M30 / DEC-107: principal scopes and automatic interaction memory work.
 foreach(mira_m30_case scope_binding lifecycle recording lifecycle_faults recall_groups event_slices conversation_index conversation_index_lexical social_directory social_profile social_relationship social_erasure_recovery social_inference

@@ -410,10 +410,6 @@ void StoreChannel::set_paused(bool paused) {
 }
 
 Result<void> StoreChannel::close() noexcept {
-    return close_until(std::chrono::steady_clock::now() + std::chrono::seconds(10));
-}
-
-Result<void> StoreChannel::close_until(std::chrono::steady_clock::time_point deadline) noexcept {
     try {
         {
             std::lock_guard lock(shared_->mutex);
@@ -425,8 +421,8 @@ Result<void> StoreChannel::close_until(std::chrono::steady_clock::time_point dea
             handle_->request_stop();
         }
         std::unique_lock lock(shared_->mutex);
-        const bool drained =
-            shared_->done_cv.wait_until(lock, deadline, [this] { return shared_->worker_done; });
+        const bool drained = shared_->done_cv.wait_for(lock, std::chrono::seconds(10),
+                                                       [this] { return shared_->worker_done; });
         if (!drained) {
             return reject("store worker did not settle during close", ErrorCode::DeadlineExceeded);
         }

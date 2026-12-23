@@ -213,7 +213,7 @@ struct Work {
         const auto &path = field(args, "path");
         if (path.find('\0') != std::string_view::npos)
             return failure("invalid path");
-        auto fetched = operations.snapshot({name, path, canonical_json_digest(args)}, context);
+        auto fetched = operations.snapshot(path, context);
         if (!fetched)
             return fetched.error();
         if (auto ok = check_stop(context); !ok)

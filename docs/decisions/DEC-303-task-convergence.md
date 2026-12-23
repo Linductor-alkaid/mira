@@ -7,7 +7,7 @@
 ## 背景与问题
 
 [DEC-297](DEC-297-task-handoff.md) 已确定四角色、父执行和交接原则。审查时的[完整入口](../design/task-convergence.md)中，
-一轮 `Completed` 先于实际发送，`delegation` 记录承诺决定；[到期循环](../../src/host/managed_conversation_follow_up.cpp#L55)
+一轮 `Completed` 先于实际发送，`delegation` 记录承诺决定；到期循环（`99fea7e6:src/host/managed_conversation_follow_up.cpp:55`）
 以交付文字履约。另有[历史分类建约](../../src/storage/goal_commitment_recording.cpp#L303)与独立宿主任务驱动，
 不能直接用现有终态、模型答复或宿主排队结果报告进度。
 
@@ -25,7 +25,7 @@
 
 按 [DEC-321](DEC-321-real-service-dependencies.md) 撤销下述测试装配的进度认定，保留明确建约、统一推进和效果防重要求。
 
-以下为内部 `mira_turn_fixture` 的行为。[M46-04](../plans/m46-conversation-capability.md) 的公开服务可收件、核对并在授权后生成私有草稿，未派发业务任务。
+以下仅记录清除前的 `mira_turn_fixture` 行为。当时的公开服务没有派发业务任务。[M46-05](../plans/m46-conversation-capability.md) 已删除这两条线路。
 
 有副作用的到期工具必须先持久记录 `ToolEffectIntent`，再以同一操作 ID 调用。仅在返回后记录 `ToolExecuted` 会漏掉工具
 已经执行、结果尚未记录的中断窗口。没有持久回执不调用；存在预留时，即使没有结果事件也不自动从头重跑。

@@ -222,12 +222,6 @@ class StoreChannel final {
     template <typename T, typename Op>
     [[nodiscard]] Result<T> run(Op op, Timeout timeout = Timeout::Return);
 
-    // Split submission from waiting for callers with a per-request deadline.
-    // The queued operation must own all arguments, even if its waiter leaves.
-    template <typename T, typename Op>
-    [[nodiscard]] Result<std::future<Result<T>>>
-    enqueue(Op op, std::shared_ptr<std::atomic<bool>> claim = {});
-
     // Maintenance seam: the worker holds queued work until unpaused. Admission
     // keeps working, so pausing is how tests and maintenance observe the
     // bounded queue instead of racing on timing.
@@ -236,7 +230,6 @@ class StoreChannel final {
     // Stops admission, wakes the worker, drains accepted work and joins it.
     // Idempotent; must be called from a non-worker thread.
     Result<void> close() noexcept;
-    Result<void> close_until(std::chrono::steady_clock::time_point deadline) noexcept;
 
     [[nodiscard]] bool closed() const noexcept;
     // Queued-but-not-executed request count (backpressure observability).
@@ -275,24 +268,10 @@ template <typename T, typename Op>
 // no std::function hop on this path (avoids its heap-backed storage and the
 // analyzer false positives that come with opaque functor ownership).
 template <typename T, typename Op> Result<T> StoreChannel::run(Op op, Timeout timeout) {
-    const auto claim =
-        timeout == Timeout::HoldStarted ? std::make_shared<std::atomic<bool>>(true) : nullptr;
-    auto queued = enqueue<T>(std::move(op), claim);
-    if (!queued)
-        return queued.error();
-    auto &future = queued.value();
-    if (future.wait_for(config_.operation_timeout) != std::future_status::ready &&
-        (!claim || claim->exchange(false))) {
-        return channel_error("store operation timed out", ErrorCode::DeadlineExceeded);
-    }
-    return future.get();
-}
-
-template <typename T, typename Op>
-Result<std::future<Result<T>>> StoreChannel::enqueue(Op op,
-                                                     std::shared_ptr<std::atomic<bool>> claim) {
     std::promise<Result<T>> promise;
     auto future = promise.get_future();
+    const auto claim =
+        timeout == Timeout::HoldStarted ? std::make_shared<std::atomic<bool>>(true) : nullptr;
     {
         std::lock_guard lock(shared_->mutex);
         if (std::this_thread::get_id() == shared_->worker_thread) {
@@ -318,7 +297,11 @@ Result<std::future<Result<T>>> StoreChannel::enqueue(Op op,
                 }));
     }
     shared_->work_cv.notify_one();
-    return future;
+    if (future.wait_for(config_.operation_timeout) != std::future_status::ready &&
+        (!claim || claim->exchange(false))) {
+        return channel_error("store operation timed out", ErrorCode::DeadlineExceeded);
+    }
+    return future.get();
 }
 
 // Shared error helper for store implementations.

@@ -416,7 +416,7 @@ int successful_tool_round_resets_failure_and_continuation_episodes() {
 }
 
 int invalid_config_and_finite_envelope_overflow_fail_before_dispatch() {
-    for (const int path : {0, 1, 2, 3, 4}) {
+    for (const int path : {0, 1, 2, 3}) {
         ConversationFixture fixture;
         fixture.use_provider({text_response("never")});
         auto config = continuous_config();
@@ -432,11 +432,6 @@ int invalid_config_and_finite_envelope_overflow_fail_before_dispatch() {
             config.limit_mode = ConversationLimitMode::Finite;
             config.max_turns = 2;
             config.max_output_tokens_per_turn = std::numeric_limits<std::uint64_t>::max();
-        }
-        if (path == 4) {
-            config.limit_mode = ConversationLimitMode::Finite;
-            config.max_turns = 1;
-            config.finite_task_requests = 0;
         }
         auto loop = fixture.make_loop(config);
         const auto result = loop.run(fixture.spec_, conversation_context());

@@ -37,8 +37,6 @@ struct ModelContextSnapshot final {
     bool prepend_history = false;
     // Metadata paired with optional RetrievedMemory items. It stays local.
     std::vector<MemoryUseCandidate> memory_candidates{};
-    // The current original may precede other messages already received.
-    std::optional<std::uint64_t> external_sequence{};
 };
 using ModelContextSupplier =
     std::function<Result<ModelContextSnapshot>(const ModelRequest &, const OperationContext &)>;
@@ -63,7 +61,7 @@ struct AdmittedModelRequest final {
 
 // Accounts for the entire selected request and output/schema overhead using
 // Layer 0. Original messages (including native tool/thinking replay) retain
-// their exact envelope/order and are protected. Optional P3/P4/P5 text remains
+// their exact envelope/order and are protected. Optional P3/P4 text remains
 // User/Public data. Tool truncation fails closed, never silently changes the
 // caller's selected tools. Called separately for each provider profile.
 [[nodiscard]] Result<AdmittedModelRequest>

@@ -7,7 +7,7 @@
 ## 背景与问题
 
 [DEC-294](DEC-294-product-baseline.md) 要求忙时仍能收件、更正能阻止未提交的旧动作。
-原接口（`99fea7e6:include/mira/managed_conversation.hpp:291`）等待一轮；[原实现](../../src/host/managed_conversation.cpp#L165)
+原接口（`99fea7e6:include/mira/managed_conversation.hpp:291`）等待一轮；原实现（`99fea7e6:src/host/managed_conversation.cpp:165`）
 整轮互斥。仅删掉锁，仍可能在最后一次检查和真正交接之间收到更正。
 
 ## 决策

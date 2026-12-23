@@ -10,33 +10,16 @@
 
 ## 1. 现状与差异
 
-**M46-04 临时实现（待撤）**。下述专库、比较、裁决、交付与补记是 `0cb17c0` 的接线记录，不是正式方案，见 [DEC-321](../decisions/DEC-321-real-service-dependencies.md)。
-
-[公开服务](../../src/host/host_service.cpp)核权后，交给[单一写者](../../src/storage/sqlite_intake.cpp)。
-在部署独占的 `intake.db` 中，原件、身份、认证范围摘要、目的地、受理号、顺序及校验摘要在同一事务内落库；
-查证和写入排在同一 Kairo worker 上，重开校验未结原件后才收件。损坏时拒绝启动，提交结果不明时停止继续写入，
-关闭重开后按原身份核对。随原件提交的工作号只标识内部文本处理，不是业务任务。独立的
-[工作读取者](../../src/host/host_work.cpp)在启动或新件提交后按序扫描，未交接的原件按当前路由复核推理许可。
-实际模型操作号及[网关](../../src/model/model_gateway.cpp)同一次预留的请求号、来源摘要、输入与输出估计、次数先随原件落库（私有格式 `11.0`，拒旧）。首笔交接前撤权退回 `Paused`，清除未使用的操作和预留；已交接而明确未写出记 `unsent`，匹配响应记 `responded` 并保存用量。其余保留 `pending`。重开时有独立查证许可才向原配置的 Provider 只读查原尝试，不重新推理；无可靠结果则不改写。核清后只补交接证据，不产生答复。记录与工作、阶段、操作和显式发送内容共同校验；状态是交接证据，不是供应商账单。
-
-模型请求、平台命令、文件快照、条件提交和渠道答复均在取件时复核权限，与新收件排定先后。更晚的同认证来源、同渠道输入在判断前都是潜在更正，包括未附引用和换目的地的消息。不同来源的引用不能暂缓别人的工作。先交接的操作不回滚。
-
-[DEC-312](../decisions/DEC-312-input-relations.md) 和 [DEC-313](../decisions/DEC-313-input-decisions.md) 接通 §4 的同路由部分。经额外授权，工作读取者用同一循环比较有限候选，明确的补充、调整和撤回再由临时裁决请求逐项判断。每件保存自己的关系、决定及对旧件的影响；写者只施加这些结果，不从外来分类推测决定。明确无关或拒绝提议只解除本件限制，全部限制解除后才重新考虑未交接的暂缓件。接受撤回只取消尚未交接的原件；接受调整或补充先挡住旧方案，不改写业务承诺。比较和裁决本身不用工具，发布裁决与准备普通推理同事务。对外轮次照常提供工具。尚无跨渠道身份绑定、窗口外消歧或无输入触发的主动发言。见[受限边界](../api/managed-conversation.md#输入关系判断)。
-
-[DEC-318](../decisions/DEC-318-explicit-send.md) 取消原路自动答复。普通文本以 `Completed` 结案，释放名额，不进入发送或补记。按 [DEC-319](../decisions/DEC-319-environment-tools.md)，宿主提供环境工具。仅显式调用才触发交接，`Send` 不会生成工具。准备时在原件上封存上一笔操作，写入实际目标、正文、工具操作号和绑定部署与此次行动的摘要。`Sending` 是准备记录，不是送达证明。渠道调用 `take()` 才能拿到正文；更正或关闭先赢则不给正文。接手后只按原号和摘要结算 `Delivered` 或 `NotSent`。无取件序号说明未交出正文；有序号仅证明交接位置已提交，进程仍可能在返回正文前中断。重开有独立许可才按已存目标查渠道，既不提供正文或期望摘要，也不重做推理、工具或发送。见[答复交接与查证](../api/managed-conversation.md#答复交接与查证)。
-
-[DEC-320](../decisions/DEC-320-external-order.md) 让同一串行写者在受理来信和渠道取件时分配递增序号。取件序号写回原操作，纳入原件校验；写入失败不交正文。重开从两种序号的最大值继续。重投、回执和经历写入不占新位置。交往快照直接合并原件和 `Remembering`、`Delivered` 的交付正文；未决和确定未发留下的空位不对模型可见。序号表示本地先后，不是远端阅读时间。
-
-[DEC-315](../decisions/DEC-315-reply-experience.md) 区分送达和记成。匹配送达回执先提交 `Remembering`，清除渠道未决；写者再用一笔事务插入经历并把原件改为 `Delivered`。两阶段都向宿主报告已送达。后者提交才释放该件名额。重开按原件阶段重建未结计数，核对经历绑定，由原工作读取者续办待记；不删除结清原件，不按去重周期清理。见[答复必记与收件名额](../api/managed-conversation.md#答复必记与收件名额)。
+按 [DEC-321](../decisions/DEC-321-real-service-dependencies.md)，[M46-05](../plans/m46-conversation-capability.md) 已删除临时收件库、同路由比较与裁决、专用交接和补记。[`open`](../../src/host/host_service.cpp) 固定返回 `UnsupportedCapability`，不受理输入。真实角色、任务与记忆接线前不补另一条收件路径。
 
 以下为 `99fea7e6` 的静态路径。第 2–5 节是维护者确认的目标语义，不是已发布 API，也不推断 Mirage 的实际接线。
 
 | 现有代码 | 能沿用什么，缺什么 |
 | --- | --- |
 | 消息与回执（`99fea7e6:include/mira/managed_conversation.hpp:49`）已有来源、消息 ID、渠道、目的地和正文；receive（`99fea7e6:include/mira/managed_conversation.hpp:291`）等待一轮，回执含交付、委托和记忆结果 | 保留输入要素。收件时后三者可能尚不存在，不能用 `NotSent` 代替“刚收到” |
-| [整轮互斥](../../src/host/managed_conversation.cpp#L165)忙时拒绝；[输入日志与交付共用键](../../src/host/managed_conversation.cpp#L189)，[先预约摘要再指定 NewTask](../../src/host/managed_conversation.cpp#L227) | 摘要可用于核对，但不能恢复正文。更正可能不创建任务，一条消息也可能引起多次操作 |
-| [装配恢复存储](../../src/host/managed_conversation_open.cpp#L217)、[保存输入再登记引用](../../src/interaction/interaction_artifacts.cpp#L103)、[分步准入](../../src/host/managed_turn_admission.cpp#L44)分别存在 | 可复用受控原件、账本、已写／未写／不明的区分。不能据此断言完整入口已支持忙时可续收件，也不把暂存回调交给宿主 |
-| [dispatch](../../src/host/managed_conversation.cpp#L406)持有发送锁，先记 `kSending`，再复核权限并调用 `send`；渠道契约（`99fea7e6:include/mira/managed_conversation.hpp:90`）要求派发时再核权 | 保留动作前记录和未知结果。发送锁不定义新收件与最后交接的先后；`kSending` 后仍可能根本未调用渠道 |
+| 整轮互斥（`99fea7e6:src/host/managed_conversation.cpp:165`）忙时拒绝；输入日志与交付共用键（`99fea7e6:src/host/managed_conversation.cpp:189`），先预约摘要再指定 NewTask（`99fea7e6:src/host/managed_conversation.cpp:227`） | 摘要可用于核对，但不能恢复正文。更正可能不创建任务，一条消息也可能引起多次操作 |
+| 装配恢复存储（`99fea7e6:src/host/managed_conversation_open.cpp:217`）、[保存输入再登记引用](../../src/interaction/interaction_artifacts.cpp#L103)、分步准入（`99fea7e6:src/host/managed_turn_admission.cpp:44`）分别存在 | 可复用受控原件、账本、已写／未写／不明的区分。不能据此断言完整入口已支持忙时可续收件，也不把暂存回调交给宿主 |
+| dispatch（`99fea7e6:src/host/managed_conversation.cpp:406`）持有发送锁，先记 `kSending`，再复核权限并调用 `send`；渠道契约（`99fea7e6:include/mira/managed_conversation.hpp:90`）要求派发时再核权 | 保留动作前记录和未知结果。发送锁不定义新收件与最后交接的先后；`kSending` 后仍可能根本未调用渠道 |
 
 ## 2. Mirage 只交消息，不交一轮执行
 

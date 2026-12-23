@@ -88,8 +88,8 @@ gateway.set_memory_use_sink(remember_use);
 交互宿主可在 Gateway 返回后调用
 `coordinator.record_admitted_memory_use(principal, receipt, operation)`。它复核当前授权、
 原工作、Session、任务世代及精确范围，再交给存储 worker。SQLite 在事务提交前复核授权和
-期限，失败时回滚。相同回执可在仍有效的同一工作下复投，使用原去重键。端到端接线见
-[受管对话实现](../../src/host/managed_conversation.cpp)和
+期限，失败时回滚。相同回执可在仍有效的同一工作下复投，使用原去重键。已撤的历史接线见
+受管对话实现（`99fea7e6:src/host/managed_conversation.cpp`）和
 [DEC-209](../decisions/DEC-209-authorized-memory-use-recording.md)。
 
 宿主在 Executor 有限作业内用
@@ -452,7 +452,7 @@ scope erase 与重开会清理关联提案 Artifact，包括已批准回执的�
 再走 `prepare_interpreted_preference`。空候选返回空结果，虚构或多处命中的引句返回
 `InvalidModelOutput`。见 [DEC-208](../decisions/DEC-208-model-preference-interpretation.md)。
 
-[普通对话进程测试](../../tests/m30/memory_chat_process_test.py)验证通过受管入口记录、纠正并召回偏好。
+普通对话进程测试（`99fea7e6:tests/m30/memory_chat_process_test.py`）是已撤夹具的历史记录。记录、纠正与召回偏好仍须通过正式入口复验。
 [记忆代理测试](../../tests/m36/m36_memory_agent_test.cpp)核对内部行为，不再另行构建记忆宿主。
 回复纠正也支持 `correct this preference: detailed`。宿主在 `InputEnvelope::reply_to` 指定
 原输入 ID。原输入须已确认投递，且与当前回复同租户、同主体、同任务、同会话。找不到已应用、

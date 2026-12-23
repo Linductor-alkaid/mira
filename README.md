@@ -15,7 +15,7 @@
 
 ---
 
-> **[M46 / B03](docs/plans/m46-conversation-capability.md) is blocked.** `open + receive` remains the only conversation entry. The current build still contains a temporary implementation scheduled for removal. It is not a supported integration target. The service needs the actual agent, task and memory components before validation. No SDK release or legacy fallback.
+> **[M46 / B03](docs/plans/m46-conversation-capability.md) is blocked.** `open + receive` remains the only conversation entry. The temporary implementation and legacy test engine have been removed. `open` returns `UnsupportedCapability` without starting work. The service needs the actual agent, task and memory components before validation. No SDK release or legacy fallback.
 
 Mira is a runtime for building autonomous agents that perceive an environment,
 reason with an LLM/VLM, act, and verify the outcome through an environment
@@ -245,7 +245,7 @@ target_link_libraries(my_app PRIVATE Mira::memory_host Mira::simulator_adapter)
 
 | Example | What it shows |
 | --- | --- |
-| [`memory_chat.cpp`](examples/memory_chat.cpp) | Durable intake and receipt checks, no model replies (requires Mbed TLS; [guide](docs/api/managed-conversation.md)) |
+| [`memory_chat.cpp`](examples/memory_chat.cpp) | Contract example: startup reports unavailable (requires Mbed TLS; [guide](docs/api/managed-conversation.md)) |
 | [`mcp_digest.cpp`](examples/mcp_digest.cpp) | Compute an unsigned digest from a local tool manifest without connecting to a server or approving tools |
 
 ## Platform support

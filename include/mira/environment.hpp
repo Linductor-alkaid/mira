@@ -12,19 +12,6 @@
 
 namespace mira {
 
-// Platform facts, not model-supplied path aliases. A revision must never be reused
-// for different contents, including changes made outside the file tools.
-struct FileRevision final {
-    std::string object;
-    std::string version;
-    bool operator==(const FileRevision &) const = default;
-};
-
-struct TextSnapshot final {
-    FileRevision revision;
-    std::string text;
-};
-
 // ---------------------------------------------------------------------------
 // Input contracts
 // ---------------------------------------------------------------------------

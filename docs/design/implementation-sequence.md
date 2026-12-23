@@ -13,9 +13,9 @@
 | 代码事实 | 对顺序的推断 |
 | --- | --- |
 | [安装消费者](../../tests/consumer/CMakeLists.txt#L25)依赖独立装配，公开头（`99fea7e6:include/mira/managed_conversation.hpp:4`）传递引入循环；[Mirage 用源码](asset-convergence.md) | 先定两种消费方式共同允许的声明。若正向样例都不能链接，旧调用编译失败不能证明旁路已撤 |
-| [启动](../../src/host/managed_conversation_open.cpp#L446)可在返回前[激活派发](../../src/host/managed_conversation_commitments.cpp#L205)；[整轮锁](../../src/host/managed_conversation.cpp#L165)跨过[推理](../../src/host/managed_conversation.cpp#L288) | 隔离必须先于 `open`；换函数名不解决忙时更正。先验证受理和最终交接的顺序，再扩大操作范围 |
-| [交付后处理](../../src/host/managed_conversation.cpp#L319)、[目标登记](../../src/host/managed_conversation.cpp#L1072)、[记忆进度](../../src/context/memory_agent_record.cpp#L129)各自可能中断 | 原操作与分项依据先于不可逆动作；不必等完整评分和清扫策略确定才能验证补记 |
-| [到期路径](../../src/host/managed_conversation_follow_up.cpp#L57)以文本为中心；[流程恢复](../../src/workflow/workflow_recovery.cpp#L1000)另有请求 | 先证明一般任务能续办、交还资源且不重做，再接到期任务和流程失败。不能把同一任务拆成多套循环 |
+| 启动（`99fea7e6:src/host/managed_conversation_open.cpp:446`）可在返回前激活派发（`99fea7e6:src/host/managed_conversation_commitments.cpp:205`）；整轮锁（`99fea7e6:src/host/managed_conversation.cpp:165`）跨过推理（`99fea7e6:src/host/managed_conversation.cpp:288`） | 隔离必须先于 `open`；换函数名不解决忙时更正。先验证受理和最终交接的顺序，再扩大操作范围 |
+| 交付后处理（`99fea7e6:src/host/managed_conversation.cpp:319`）、目标登记（`99fea7e6:src/host/managed_conversation.cpp:1072`）、[记忆进度](../../src/context/memory_agent_record.cpp#L129)各自可能中断 | 原操作与分项依据先于不可逆动作；不必等完整评分和清扫策略确定才能验证补记 |
+| 到期路径（`99fea7e6:src/host/managed_conversation_follow_up.cpp:57`）以文本为中心；[流程恢复](../../src/workflow/workflow_recovery.cpp#L1000)另有请求 | 先证明一般任务能续办、交还资源且不重做，再接到期任务和流程失败。不能把同一任务拆成多套循环 |
 
 沿用[唯一写入权 §3](target-architecture.md)：运行协调答受理与资源，意向与约定答安排，任务推进答进度，能力执行答效果，记忆与知识答完整性与可见性。四个角色共用 AgentLoop，批次不是新模块、存储或常驻进程。
 

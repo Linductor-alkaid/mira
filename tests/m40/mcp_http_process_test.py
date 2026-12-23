@@ -209,18 +209,13 @@ if __name__ == '__main__':
     with Server(('127.0.0.1', 0), Handler) as server:
         server.timeout = 0.1
         endpoint = f'http://127.0.0.1:{server.server_port}'
-        managed = sys.argv[2:] == ['managed']
-        with subprocess.Popen([sys.argv[1], endpoint + ('/managed' if managed else '')]) as process:
+        with subprocess.Popen([sys.argv[1], endpoint]) as process:
             deadline = time.monotonic() + 45
             while process.poll() is None and time.monotonic() < deadline:
                 server.handle_request()
             if process.poll() is None:
                 process.kill()
             assert process.wait() == 0 and not failures, requests
-    if managed:
-        assert requests['/managed'] == ['initialize', 'notifications/initialized', 'tools/list',
-                                        'tools/list', 'tools/call', 'delete'], requests
-        sys.exit(0)
     assert '/forbidden' not in requests and generations['/drop'] == 2
     assert not resumes, resumes
     assert not watches['/watch-full'] and not watches['/watch-rejected']

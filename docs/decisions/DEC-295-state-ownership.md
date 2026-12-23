@@ -8,8 +8,8 @@
 
 [DEC-294](DEC-294-product-baseline.md) 已确认唯一对话服务、消息路径上的三种角色与专责记忆角色，
 但没有规定谁能改变一份约定、一项任务或一次交付的状态。
-[现有入口](../../src/host/managed_conversation.cpp#L165)把收件和整轮执行
-串行化，而[送达后的登记](../../src/host/managed_conversation.cpp#L1063)与记忆仍可分别失败。
+现有入口（`99fea7e6:src/host/managed_conversation.cpp:165`）把收件和整轮执行
+串行化，而送达后的登记（`99fea7e6:src/host/managed_conversation.cpp:1063`）与记忆仍可分别失败。
 若以会话或角色为单位复制整套进度，重启时将无法仅凭某个角色的“已完成”判断还要做什么。
 
 ## 决策

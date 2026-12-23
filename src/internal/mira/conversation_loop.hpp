@@ -14,7 +14,6 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <set>
 #include <string>
 #include <vector>
 
@@ -83,23 +82,13 @@ struct ConversationLoopConfig final {
     // Present configuration is validated before callbacks or request assembly;
     // invalid values fail run() with InvalidArgument, never fall back.
     std::optional<ConversationSystemPrompt> system_prompt{};
-    // Restartable work must not dispatch an effect without a crash-durable intent.
-    bool require_durable_tool_intent = false;
-    // A restricted single-attempt service cannot authorize auxiliary page calls.
-    bool allow_segmented_reading = true;
-    // One finite task can span several roles. Bound the shared ledger without
-    // granting extra turns or recoveries to this particular role.
-    std::optional<std::uint32_t> finite_task_requests{};
-    // A successful handoff to any of these tools ends the loop without another model call.
-    std::set<ToolId> terminal_tools{};
 };
 
 enum class ConversationOutcome : std::uint8_t {
-    ToolHandoff, // The owner takes over the selected terminal action.
-    Answered,    // The model produced a terminal text answer.
-    Failed,      // Non-recoverable failure, refusal or filtering.
-    Cancelled,   // Cancellation or admission rejection.
-    MaxTurns,    // Turn budget exhausted before a terminal answer.
+    Answered,  // The model produced a terminal text answer.
+    Failed,    // Non-recoverable failure, refusal or filtering.
+    Cancelled, // Cancellation or admission rejection.
+    MaxTurns,  // Turn budget exhausted before a terminal answer.
 };
 
 [[nodiscard]] std::string conversation_outcome_name(ConversationOutcome outcome);

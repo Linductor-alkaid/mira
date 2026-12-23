@@ -65,7 +65,7 @@
 - **默认已经不等于并列，但仍不等于唯一。** DEC-290 在 2026-12-16 已修订 DEC-287 的会话选择权。
   公开声明（`99fea7e6:include/mira/managed_conversation.hpp:235`）仍有 `start`、`open_follow_ups`、
   `admit_turn`、`execute_turn`。目标是收回职责，不是让两个服务同时推进同一件事。
-  [旧装配](../../src/host/managed_conversation.cpp#L825)和[持久路径](../../src/host/managed_conversation.cpp#L890)
+  旧装配（`99fea7e6:src/host/managed_conversation.cpp:825`）和持久路径（`99fea7e6:src/host/managed_conversation.cpp:890`）
   已能共用对话循环；仅共用这个类不构成完整验收。
 - **六类记忆不等于六份历史。** 延续 [DEC-119](../decisions/DEC-119-six-memory-systems.md) 的分类和
   DEC-267 的归属。旧 `User` 记录的审核与擦除责任不意味着继续为它建立产品写入、召回或迁移通道。

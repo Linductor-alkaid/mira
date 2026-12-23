@@ -50,6 +50,40 @@ std::optional<AnswerEvidence> settle_answer(MemoryAgentFixture &fixture, std::st
         *id};
 }
 
+int explicit_decision_requires_recorded_answer() {
+    MemoryAgentFixture fixture;
+    const std::string quote = "I will check the report";
+    const auto evidence = settle_answer(fixture, quote + ".");
+    MIRA_CHECK(evidence);
+    SqliteGoalStoreOptions options;
+    options.path = fixture.root / "goals.db";
+    auto goals = SqliteGoalStore::open(fixture.executor, options);
+    MIRA_CHECK(goals);
+    const auto &owner = evidence->binding.owner;
+    const auto state = delegation_snapshot(*goals.value(), Id128::generate(), owner);
+    MIRA_CHECK(state);
+    const FollowUpDecision decision{state.value(), DelegationChoice::Accept, quote, 1h};
+    const auto settle = [&](GoalCommitmentSource source) {
+        return fixture.executor
+            .submit_auto([&] {
+                return settle_follow_up_decision(
+                    *goals.value(), *fixture.events, evidence->binding, source, decision,
+                    evidence->operation,
+                    [&](const auto &binding, const auto &) { return binding.owner == owner; });
+            })
+            .get();
+    };
+    MIRA_CHECK(!settle({evidence->source.settlement_sequence, EventId::generate()}));
+    const auto first = settle(evidence->source);
+    MIRA_CHECK(first && !first.value().replay && first.value().answer == evidence->answer &&
+               first.value().outcome.obligation);
+    const auto replay = settle(evidence->source);
+    MIRA_CHECK(replay && replay.value().replay && replay.value().outcome == first.value().outcome);
+    const auto records = goals.value()->list({owner, {}, 4, {}});
+    MIRA_CHECK(records && records.value().records.size() == 1);
+    return 0;
+}
+
 int fixed_plan_retains_progress_and_authorization() {
     MemoryAgentFixture fixture;
     const std::string quote = "I will check the report every twelve hours";
@@ -180,6 +214,8 @@ int calendar_plan_coexists_with_one_time_goal() {
 } // namespace
 
 int main() {
+    if (const int result = explicit_decision_requires_recorded_answer(); result != 0)
+        return result;
     if (const int result = fixed_plan_retains_progress_and_authorization(); result != 0)
         return result;
     return calendar_plan_coexists_with_one_time_goal();

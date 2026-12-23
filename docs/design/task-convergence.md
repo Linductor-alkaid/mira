@@ -9,22 +9,9 @@
 **收到“每周一发已核对的报表”后，答复、登记、到期启动、核对完成、报表送达是五件不同的事。**
 到期工作与当下工作应共用任务推进。提醒的交付可以是目标本身，但报表还需导出和核对；不能从一句答复推断这些步骤已完成。
 
-## M47-02 旧测试装配（待撤）
+## M47-02 的执行边界（2026-12-21）
 
-按 [DEC-321](../decisions/DEC-321-real-service-dependencies.md) 撤销下述实现的进度认定。保留目标核验、失败结算和效果防重要求，不继承旧交付判据或重启白名单。
-
-以下只在[内部测试目标](../../tests/CMakeLists.txt#L3)中接线。[公开服务](../../src/host/host_service.cpp) 已可持久收件和核对，未派发任务。
-`GoalDispatchPoller` 领取到期工作后，`TurnEngine::run_admitted_task` 将持久目标文本作为 `AgentLoopSpec.goal`，
-按任务与路由核权投影工具，复用 `execute_turn`。准备失败也要结算 Runtime task；`ManagedTaskResult` 区分成功、取消、
-失败和不确定，外层布尔值只表示是否已消费。当前 `Completed` 仍基于交付，不足以声称一般任务已验证。
-
-- **调用之前**：可能改变外部状态的工具先写 `ToolEffectIntent`，持久级别至少为 `ProcessCrash`。记录工具名、操作 ID、
-  副作用标志与参数摘要，不写入该事件的参数原文。持久化后复核取消与期限，工具收到的是预留的操作 ID，而非任务准入 ID。
-- **中断之后**：[一次性任务续办](../../src/host/managed_conversation_commitments.cpp)只允许完整的无副作用前缀。
-  `ToolExecuted` 必须明确标明 `has_side_effects=false`。出现预留、发送、未知事件或记录不完整则不自动从头重跑。
-  `deliver_follow_up` 仅选择候选文字，真正的交付仍走单独的发送与回执记录。周期期次有独立的恢复判断，不套用这份白名单。
-- **尚缺**：按原操作查证效果、按目标核验结果、统一普通任务终态。到期派发只传递目标文本，不表达设备观察需求；
-  不给每条提醒强制截图，也不把前置观察、工具返回或送达回执当成一般工作目标达成的证据。
+[M46-05](../plans/m46-conversation-capability.md) 已撤 `TurnEngine` 及到期工作的旧测试装配，不再把这些切片计入 B04。原反例见 [M47](../plans/m47-task-convergence.md)。保留明确决定结算、目标与周期计划、到期读取和恢复数据结构。即时与到期任务仍须共用真实推进，按原操作核对效果；没有可用的公开入口。
 
 ## 1. 静态事实：审查时的入口与后续变化
 
@@ -33,22 +20,22 @@
 
 ### A. 一次答复与一次派遣
 
-- **已接线。** [新输入 227–261](../../src/host/managed_conversation.cpp#L227)要求 `NewTask`；[执行 288–325](../../src/host/managed_conversation.cpp#L288)先结算，要求 `Completed` 才尝试发送。
-  [主轮次 876–949](../../src/host/managed_conversation.cpp#L876)装配 `ConversationLoop`。满足条件时，[送达后 1072–1094](../../src/host/managed_conversation.cpp#L1072)把承诺决定写入 `receipt.delegation`，内容可以是接受、拒绝或还价，未在此启动子工作。
+- **已接线。** 新输入 227–261（`99fea7e6:src/host/managed_conversation.cpp:227`）要求 `NewTask`；执行 288–325（`99fea7e6:src/host/managed_conversation.cpp:288`）先结算，要求 `Completed` 才尝试发送。
+  主轮次 876–949（`99fea7e6:src/host/managed_conversation.cpp:876`）装配 `ConversationLoop`。满足条件时，送达后 1072–1094（`99fea7e6:src/host/managed_conversation.cpp:1072`）把承诺决定写入 `receipt.delegation`，内容可以是接受、拒绝或还价，未在此启动子工作。
 - **两套推进均已实现。** [对话 527、709](../../src/model/conversation_loop.cpp#L527)与[环境 546、648](../../src/model/agent_loop.cpp#L546)各自组织推理；后者还[核验目标及动作后新观察 864–885、982–993](../../src/model/agent_loop.cpp#L864)。环境循环有显式装配示例（`99fea7e6:examples/working_context_host_consumer.cpp:388`），并非普通答复的必经步骤。
 - **子工作须另装配。** 示例（`99fea7e6:examples/subagent_host_consumer.cpp:67`）和工具示例（`99fea7e6:examples/subagent_tool_host_consumer.cpp:102`）创建 `SubagentCoordinator`。[父执行 283–365](../../src/model/subagent.cpp#L283)接收已构造的对话循环，启动受管 worker；[派遣 130–214](../../src/model/subagent.cpp#L130)检查父身份、代次和限额，另启子工作。[子执行 149–161](../../src/model/subagent_child.cpp#L149)另装配对话循环，[工具视图 21–69](../../src/model/subagent_tool_session.cpp#L21)限制只读范围。完整入口及所查 Mirage 生产路径未见这套父子装配，不能说收到委托就派了子智能体。
-- **记忆处理不等于记忆角色已参与判断。** [完整装配 198–205](../../src/host/managed_conversation_open.cpp#L198)传空 `MemoryAgentProcessor{}`；[作业 541–542、631](../../src/context/memory_agent_jobs.cpp#L541)按是否有处理器分支。另有[模型处理器 312–314、350](../../src/context/memory_agent_model.cpp#L312)。不能从工厂存在推断完整入口已调用它，也不能说没有记忆写入。具体职责归 M43-04。
+- **记忆处理不等于记忆角色已参与判断。** 完整装配 198–205（`99fea7e6:src/host/managed_conversation_open.cpp:198`）传空 `MemoryAgentProcessor{}`；[作业 541–542、631](../../src/context/memory_agent_jobs.cpp#L541)按是否有处理器分支。另有[模型处理器 312–314、350](../../src/context/memory_agent_model.cpp#L312)。不能从工厂存在推断完整入口已调用它，也不能说没有记忆写入。具体职责归 M43-04。
 
-### B. 建约与到期派发（按 M47 内部接线更新）
+### B. 建约与到期派发（历史对照，①③④ 的整轮装配已撤）
 
 | 路径 | 代码事实与边界 |
 | --- | --- |
-| ① 明确选择，内部轮次可达 | [选择 12–54](../../src/host/dialog_commitment.hpp#L12)传选择、引文、延迟和固定间隔秒数；[结算 346–397](../../src/storage/goal_commitment_recording.cpp#L346)核对引文，接受要求正延迟，创建一次目标或固定间隔计划。[重投 197–214](../../src/host/managed_conversation.cpp#L197)在已送达待核时查询结果，未查到仍待核，这个分支不依据原决定补登记。 |
-| ② 事后分类，已移除 | M47 删除没有 Mira 生产调用方的 `GoalCommitmentPoller`、模型分类器和恢复宿主。承诺不再从历史终答文本推断，只能在唯一 `open + receive` 过程中形成明确 `FollowUpDecision`，再由 `settle_follow_up_decision` 记录。 |
-| ③ 到期派发，内部 `TurnEngine` 启动 | [启动 447](../../src/host/managed_conversation_open.cpp#L447)后[按绑定配置 205–260](../../src/host/managed_conversation_commitments.cpp#L205) `GoalDispatchPoller`，一次目标筛 `Commitment`，也处理周期计划。[周期启动 115–122](../../src/storage/goal_dispatch_poller.cpp#L115)在未指定专门启动函数时复用 `start_task`。[耐久准入 439–469](../../src/storage/coordinated_goal_dispatch.cpp#L439)提交任务并循环等命令结果。它处理已有工作，不从历史推断新承诺。 |
-| ④ 到期工作和交付 | [到期执行](../../src/host/managed_conversation_follow_up.cpp#L84)按授权投影受管工具，另加 `deliver_follow_up` 选择候选文字。没有选文的正常答复按取消处理；选文不必与终答相同。[发送与记证](../../src/host/managed_conversation_follow_up.cpp#L199)之后可确认交付。一次、周期均[绑定送达证据](../../src/host/managed_conversation_commitments.cpp#L252)，未核验一般工作目标。 |
+| ① 明确选择，内部轮次可达 | 选择 12–54（`0cb17c0:src/host/dialog_commitment.hpp:12`）传选择、引文、延迟和固定间隔秒数；[结算 346–397](../../src/storage/goal_commitment_recording.cpp#L346)核对引文，接受要求正延迟，创建一次目标或固定间隔计划。重投 197–214（`0cb17c0:src/host/managed_conversation.cpp:197`）在已送达待核时查询结果，未查到仍待核，这个分支不依据原决定补登记。 |
+| ② 事后分类，已移除 | M47 删除没有 Mira 生产调用方的 `GoalCommitmentPoller`、模型分类器和恢复宿主。承诺不再从历史终答文本推断，目标是由智能体形成明确 `FollowUpDecision`，再由 `settle_follow_up_decision` 记录。 |
+| ③ 到期派发，内部 `TurnEngine` 启动 | 启动 447（`0cb17c0:src/host/managed_conversation_open.cpp:447`）后按绑定配置 205–260（`0cb17c0:src/host/managed_conversation_commitments.cpp:205`） `GoalDispatchPoller`，一次目标筛 `Commitment`，也处理周期计划。[周期启动 115–122](../../src/storage/goal_dispatch_poller.cpp#L115)在未指定专门启动函数时复用 `start_task`。[耐久准入 439–469](../../src/storage/coordinated_goal_dispatch.cpp#L439)提交任务并循环等命令结果。它处理已有工作，不从历史推断新承诺。 |
+| ④ 到期工作和交付 | 到期执行（`0cb17c0:src/host/managed_conversation_follow_up.cpp:84`）按授权投影受管工具，另加 `deliver_follow_up` 选择候选文字。没有选文的正常答复按取消处理；选文不必与终答相同。发送与记证（`0cb17c0:src/host/managed_conversation_follow_up.cpp:199`）之后可确认交付。一次、周期均绑定送达证据（`0cb17c0:src/host/managed_conversation_commitments.cpp:252`），未核验一般工作目标。 |
 
-**恢复有代码不等于已经接通。** ③只给自动恢复提供[重启评估检查](../../src/host/managed_conversation_commitments.cpp#L260)及运行依赖。
+**恢复有代码不等于已经接通。** ③只给自动恢复提供重启评估检查（`0cb17c0:src/host/managed_conversation_commitments.cpp:260`）及运行依赖。
 [一次任务 200–226](../../src/storage/coordinated_goal_dispatch.cpp#L200)尝试重新交接未启动的工作；有该检查但未重新交接即返回，不继续下方通用验证。
 [已启动周期工作 268–274](../../src/storage/coordinated_goal_dispatch.cpp#L268)缺 `verify_occurrence` 或 `start_occurrence_continuation` 就返回 `false`。
 这限定的是两条续接分支，不代表已有送达查证、未启动核对均不可用。
@@ -108,4 +95,4 @@ Mirage `apps/cli/main.cpp:801–832` 接受目标和 `--read`、`--exec` 等步�
 | Mirage 旧提交请求；新任务派发被拒或执行抛错 | 旧请求不能启动脚本；新版受理事实仍在，阻塞或失败可查，未发与效果不明分开处理 |
 
 旧测试阅读起点：承诺消费旧测试（已随 M47 删除）、[期次](../../tests/m30/m30_goal_occurrence_store_test.cpp#L26)、
-[子执行](../../tests/m34/m34_subagent_test.cpp#L159)、[旧确认](../../tests/m40/managed_tools_test.cpp#L584)。这些不是新版端到端验证。
+[子执行](../../tests/m34/m34_subagent_test.cpp#L159)、旧确认（`0cb17c0:tests/m40/managed_tools_test.cpp:584`）。这些不是新版端到端验证。

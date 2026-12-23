@@ -79,8 +79,6 @@ struct SpeechCallRecord final {
 
 std::string conversation_outcome_name(ConversationOutcome outcome) {
     switch (outcome) {
-    case ConversationOutcome::ToolHandoff:
-        return "ToolHandoff";
     case ConversationOutcome::Answered:
         return "Answered";
     case ConversationOutcome::Failed:
@@ -481,13 +479,12 @@ Result<ModelRequest> ConversationLoop::build_request(
         request.budget.max_requests = 1;
     } else {
         const std::uint64_t requests =
-            config_.finite_task_requests
-                ? *config_.finite_task_requests
-                : static_cast<std::uint64_t>(config_.max_turns) + config_.max_recoveries + 1;
-        if (!requests || requests > std::numeric_limits<std::uint32_t>::max() ||
+            static_cast<std::uint64_t>(config_.max_turns) + config_.max_recoveries + 1;
+        if (requests > std::numeric_limits<std::uint32_t>::max() ||
             config_.max_output_tokens_per_turn >
                 std::numeric_limits<std::uint64_t>::max() / requests) {
-            return conversation_error(ErrorCode::InvalidArgument, "invalid finite budget envelope");
+            return conversation_error(ErrorCode::InvalidArgument,
+                                      "finite budget envelope would overflow");
         }
         request.budget.max_output_tokens = config_.max_output_tokens_per_turn * requests;
         request.budget.max_requests = static_cast<std::uint32_t>(requests);
@@ -531,7 +528,7 @@ Result<ModelRequest> ConversationLoop::build_request(
 Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                                                      const OperationContext &context) {
     ConversationLoopResult result;
-    ToolDiscovery discovery(tools_.get(), config_.terminal_tools);
+    ToolDiscovery discovery(tools_.get());
     std::optional<AppendReceipt> terminal_answer;
     if (spec.goal.empty()) {
         return conversation_error(ErrorCode::InvalidArgument,
@@ -709,8 +706,8 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
             continue;
         }
         auto call = gateway_.infer(request.value(), model_context, infer_options);
-        if (!call && config_.allow_segmented_reading && result.total_turns == 1 &&
-            user_instructions.size() == 1 && supplied.parts.empty() && history.empty() &&
+        if (!call && result.total_turns == 1 && user_instructions.size() == 1 &&
+            supplied.parts.empty() && history.empty() &&
             conversation_reading::overflow(call.error())) {
             auto notes = conversation_reading::read(
                 gateway_, spec, request.value(), model_context, user_instructions.front().text,
@@ -900,16 +897,7 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                 retain_turn(std::move(record));
                 break;
             }
-            const auto &batch = outcome.tool_proposals->proposals;
-            const auto batch_size = batch.size();
-            if (std::any_of(batch.begin(), batch.end() - 1, [&](const auto &entry) {
-                    return config_.terminal_tools.contains(entry.tool_id);
-                })) {
-                result.outcome = ConversationOutcome::Failed;
-                result.safe_summary = "terminal action must be last in a tool batch";
-                retain_turn(std::move(record));
-                break;
-            }
+            const auto batch_size = outcome.tool_proposals->proposals.size();
             if ((continuous && batch_size > config_.max_tools_per_turn) ||
                 (!continuous && (tool_executions > config_.max_tool_executions ||
                                  batch_size > config_.max_tool_executions - tool_executions))) {
@@ -964,50 +952,29 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
             // the status the loop observed, so the replay prefix shows what
             // the assistant uttered even across a later abort.
             std::vector<SpeechCallRecord> speech_calls;
-            const auto interrupted = [&] {
-                const bool cancelled = context.cancelled();
-                if (!cancelled && !context.expired(Timestamp::now()))
-                    return false;
-                stop_outcome =
-                    cancelled ? ConversationOutcome::Cancelled : ConversationOutcome::Failed;
-                stop_summary = cancelled ? "cancellation requested during tool execution"
-                                         : "conversation deadline expired during tool execution";
-                return true;
-            };
             for (const auto &proposal : outcome.tool_proposals->proposals) {
-                if (interrupted())
+                const bool cancelled = context.cancelled();
+                if (cancelled || context.expired(Timestamp::now())) {
+                    stop_outcome =
+                        cancelled ? ConversationOutcome::Cancelled : ConversationOutcome::Failed;
+                    stop_summary = cancelled
+                                       ? "cancellation requested during tool execution"
+                                       : "conversation deadline expired during tool execution";
                     break;
+                }
                 auto detail = loop_support::tool_event_detail(proposal);
-                const bool terminal = config_.terminal_tools.contains(proposal.tool_id);
                 auto &speech_call = speech_calls.emplace_back(
                     proposal.wire_name,
-                    terminal || is_basic_tool(proposal.wire_name)
-                        ? "[redacted]"
-                        : to_json_string(proposal.arguments),
+                    is_basic_tool(proposal.wire_name) ? "[redacted]"
+                                                      : to_json_string(proposal.arguments),
                     proposal.arguments_digest.to_string(), "not_executed");
-                const bool durable =
-                    config_.require_durable_tool_intent && proposal.has_side_effects;
-                bool superseded = user_input_pending();
-                if (!superseded && durable) {
-                    if (!emit(spec, "ToolEffectIntent", detail, EventClass::Critical)) {
-                        stop_outcome = ConversationOutcome::Failed;
-                        stop_summary = "tool effect intent was not durably recorded";
-                        break;
-                    }
-                    // Admission may change while the store persists the operation.
-                    if (interrupted())
-                        break;
-                    superseded = user_input_pending();
-                }
-                auto invocation = context;
-                if (terminal || durable)
-                    invocation.operation = proposal.operation_id;
+                const bool superseded = user_input_pending();
                 auto &target = discovery.target(proposal);
                 auto executed =
                     superseded   ? Result<ToolExecutionRecord>{loop_support::superseded_tool_result(
                                      proposal)}
-                    : continuous ? target.execute_loop_proposal(proposal, invocation)
-                                 : target.execute(proposal, invocation);
+                    : continuous ? target.execute_loop_proposal(proposal, context)
+                                 : target.execute(proposal, context);
                 if (!executed) {
                     stop_outcome = executed.error().code == ErrorCode::Cancelled
                                        ? ConversationOutcome::Cancelled
@@ -1034,8 +1001,6 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                 if (!thinking_replay)
                     history.push_back(make_tool_call_item(proposal));
                 history.push_back(make_tool_result_item(executed.value()));
-                if (terminal && !superseded && !executed.value().failed)
-                    stop_outcome = ConversationOutcome::ToolHandoff;
             }
             emit(spec, "AssistantSpeech",
                  assistant_speech_payload(record.turn, assistant_text(outcome.response),

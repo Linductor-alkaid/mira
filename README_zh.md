@@ -15,7 +15,7 @@
 
 ---
 
-> **[M46 / B03](docs/plans/m46-conversation-capability.md) 阻塞。** `open + receive` 仍是唯一对话入口。当前构建中的临时实现待清除，不作为宿主接入依据。待真实智能体、任务与记忆接线后再验收，不发布中间 SDK，不回退旧版。
+> **[M46 / B03](docs/plans/m46-conversation-capability.md) 阻塞。** `open + receive` 仍是唯一对话入口。临时实现和旧测试引擎已移除，`open` 返回 `UnsupportedCapability`，不启动工作。待真实智能体、任务与记忆接线后再验收，不发布中间 SDK，不回退旧版。
 
 Mira 是一个用于构建自主 Agent 的运行时：感知环境、用 LLM/VLM 推理、执行动作并
 通过环境适配器验证结果。运行闭环是显式的：
@@ -160,7 +160,7 @@ target_link_libraries(my_app PRIVATE Mira::memory_host Mira::simulator_adapter)
 
 | 示例 | 演示内容 |
 | --- | --- |
-| [`memory_chat.cpp`](examples/memory_chat.cpp) | 唯一入口持久收件与核对，不生成答复（需 Mbed TLS；[接入手册](docs/api/managed-conversation.md)） |
+| [`memory_chat.cpp`](examples/memory_chat.cpp) | 唯一入口契约示例，当前明确拒绝启动（需 Mbed TLS；[接入手册](docs/api/managed-conversation.md)） |
 | [`mcp_digest.cpp`](examples/mcp_digest.cpp) | 从本地工具清单计算未签名摘要，不连接服务或批准工具 |
 
 ## 平台支持

@@ -36,7 +36,7 @@
 [M43-02](../plans/m43-convergence-plan.md) 以[运行收敛 §5](../design/runtime-convergence.md)的中断、重建、交接、
 满载、桌面接管与回放反例作为后续验证依据。维护者确认规划，未实施或验证产品行为。
 
-> 按 [DEC-321](DEC-321-real-service-dependencies.md)，以下 M46-04 附记中的临时装配待撤。保留可靠受理、交接及关闭语义，不沿用专库和读取者。
+> 按 [DEC-321](DEC-321-real-service-dependencies.md)，以下 M46-04 附记中的临时装配已撤。保留可靠受理、交接及关闭语义，不沿用专库和读取者。
 
 ## M46-04：公开收件的物理边界（2026-12-21）
 

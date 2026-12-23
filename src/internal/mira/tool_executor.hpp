@@ -94,7 +94,6 @@ class BuiltinToolRegistry final {
                                                       const OperationContext &context);
 
   private:
-    friend class TurnEngine;
     friend class ConversationLoop;
     friend struct BasicToolOperations;
     // Installed once before publishing a work-scoped registry. Only a successful

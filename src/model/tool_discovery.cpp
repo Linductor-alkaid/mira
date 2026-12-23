@@ -45,8 +45,7 @@ std::shared_ptr<BuiltinToolRegistry> ToolDiscovery::child_view(const BuiltinTool
     return view;
 }
 
-ToolDiscovery::ToolDiscovery(BuiltinToolRegistry *registry, const std::set<ToolId> &additional)
-    : registry_(registry), members_(additional) {
+ToolDiscovery::ToolDiscovery(BuiltinToolRegistry *registry) : registry_(registry) {
     if (!registry)
         return;
     const std::lock_guard lock(registry->mutex_);

@@ -19,7 +19,7 @@
     },
     {
       "id": "memory_host",
-      "roots": ["src/host", "include/mira/managed_conversation.hpp", "src/internal/mira/turn_engine.hpp"],
+      "roots": ["src/host", "include/mira/managed_conversation.hpp"],
       "requires": ["core", "workflow", "state_store", "kairo"]
     },
     {

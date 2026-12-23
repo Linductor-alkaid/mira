@@ -32,8 +32,6 @@ Gateway 按完整请求预算准入人格的 Internal System 项。当前人格�
 清除旧的远端续接状态。失效后停止转发新的预览，迟到完成只保留诊断和用量。已经发出
 的请求及已经传给 UI 的预览由其外部生命周期管理。审计记录版本与提示摘要。
 
-终端人格配置加载见[受管终端](../../examples/memory_chat.cpp)。
-
 文件宿主可以将已定位的配置流交给 `read_agent_persona_config`，再用本地租户和返回的
 Agent ID 在目录激活版本。配置格式见[命令行记忆宿主](durable-memory-host.md#运行命令行记忆宿主)。
 
@@ -257,8 +255,6 @@ Core 协议适配器，实现记忆向量腿的 `IEmbeddingProvider`（DEC-111�
 - `IModelProvider`：`profile()` + `infer(request, context, options)`；实现不拥有超出
   注入 transport 的生命周期，也从不推进任务状态。`ProviderInferOptions` 控制流式与
   原始响应捕获（写入受保护 Artifact 并挂引用）。
-- [受管模型交接](#受管模型交接)走 `accept(offer, context, options)`，不向尚未接手的 Provider 暴露请求。
-- `lookup_attempt(request_id, context)` 只核对曾交接的模型请求，默认未知。参见[模型尝试查证](#模型尝试查证)。
 - `OpenAiCompatibleProvider`：三个固定方言（Responses / Chat Completions / Messages）的具体实现；
   一个实例服务一个 profile，方言回退从不发生在单次操作内。
 - `IHttpTransport` + `HttpRequest`/`TransportLimits`/`TransportTrace`/`TlsOptions`：
@@ -332,7 +328,7 @@ route -> provider -> retry/circuit 监督 -> 预算结算 -> 本地决策解析�
   缺失、不合规、熔断或上下文放不下均不换源。`ProviderCircuit` 按来源计失败，冷却后一次只放一个探针。
 - `classify_provider_stage()` 与 `ProviderSupervisor` 统一决定传输重试。失败须有本次 `TransportTrace` 的
   `request_id` 和 `confirmed_unwritten`，无矛盾证据且允许重试，次数、时间、熔断和当前授权均允许才重试同源。
-  无追踪、等待结算超时、写后 429/5xx、断流或异常不重发。`Retry-After` 只作诊断。公开工作对每笔请求只允许一次交接。每轮[工具反馈](managed-conversation.md#文件快照与条件提交)使用新的模型请求，不是重试。
+  无追踪、等待结算超时、写后 429/5xx、断流或异常不重发。`Retry-After` 只作诊断。每轮工具反馈使用新的模型请求，不是重试。
 - `BudgetLedger` 在每次派发前按实际来源从 `PriceTable` 估价。`Task` 看已花、未结和本次增量；`Request` 仅限本次。
   `require_known_price` 默认 false，但有金额上限仍要求能估价。未知金额不是零；缺失用量保留本次预留，部分用量只抵本笔。
   估算不保证实际账单上限，见[网关结算测试](model-price-host.md)。
@@ -934,7 +930,7 @@ ThinkingPart、usage、终态验证或工具执行。ConversationLoop 通过现�
 
 以下为内部组件，不是[公开服务](managed-conversation.md)的另一种装配方式。`ToolCatalog::create` 和 `combine` 在过滤或分页前检查原生及 MCP 的全部成员。`exec/read/write/edit/grep`、等待、发现、子任务、记忆、受管对话、Workflow、人工输入和供应商托管名均保留。离线 `mira_mcp_digest` 遇到保留名或清单内碰撞时失败且不输出摘要。
 
-名称碰撞键保留大小写，将点号和连字符换成下划线，非空且不以 ASCII 字母开头时加 `tool_`。例如 `decide.follow-up` 与控制名 `decide_follow_up` 冲突，`1.status` 与 `tool_1_status` 也不能共存。碰撞键只用于拒绝歧义，不改签名或派发目标；返回的工具名仍须精确匹配请求原名。
+名称碰撞键保留大小写，将点号和连字符换成下划线，非空且不以 ASCII 字母开头时加 `tool_`。例如 `decide.follow-up` 与保留名 `decide_follow_up` 冲突（保留名称不表示该工具仍在运行），`1.status` 与 `tool_1_status` 也不能共存。碰撞键只用于拒绝歧义，不改签名或派发目标；返回的工具名仍须精确匹配请求原名。
 
 `<mira/tool_catalog.hpp>` 提供 `ToolCatalog::create(trust, modules)`。部署时在 `ModuleTrustConfig::host_provided_allowlist`
 明确授权模块 ID。每个 `HostToolModule` 提供 `HostProvided` 清单及成员名到 `BuiltinToolHandler` 的一一映射。
@@ -1025,7 +1021,7 @@ auto catalog = mira::ToolCatalog::create(trust, modules, {session->source(execut
 对 `tool_module_unsigned_manifest_digest(manifest).bytes` 的 32 字节用 Ed25519 一次签名，勿转成十六进制文本或再次哈希。
 签名者、算法、工具描述和资源预算都参与摘要，实际签名字段排除在外。端点及凭据由部署方单独绑定。
 保持验证器存活到准入结束。没有该适配器时需提供部署方自己的验证器。
-[受管调用示例](../../tests/m40/managed_tools_test.cpp)使用离线签名联验整个发现和调用过程。
+启用 OpenSSL 时，[HTTP 目录测试](../../tests/m40/mcp_http_test.cpp)核验离线签名，并检查清单或签名被改动时拒绝准入。
 
 ### 在命令行准备离线签名
 
@@ -1056,8 +1052,8 @@ echo
 
 ### 按请求发现工具
 
-将 `catalog->view(environment, grant)` 返回的视图交给 `ConversationLoop` 或 `AgentLoop` 的 `set_tool_registry`，
-也可以通过 `ManagedConversationConfig.tools` 绑定。默认使用当前模型档案的工具数和上下文估算，预留当轮输出。
+将 `catalog->view(environment, grant)` 返回的视图交给 `ConversationLoop` 或 `AgentLoop` 的 `set_tool_registry`。
+默认使用当前模型档案的工具数和上下文估算，预留当轮输出。
 能容纳时直接发送全部可见规格。超出时优先保留内建工具，加入 `discover_tools` 和 `load_tools`。
 前者可用 `query` 对名称和描述做子串匹配，分页按返回的 `next_offset` 继续。后者接受 `{"names":["read_status"]}`，
 替换下一轮的外部工具集合，空数组卸载。模型至少要能容纳两个控制工具和一项加载工具。槽位紧张时内建工具也通过同一目录按需加载。
@@ -1099,37 +1095,3 @@ auto source = connection.source(executor, admission);
 ```
 
 每代一个 kairo I/O worker，每次只接受一个交换，建议清单声明 `max_concurrent=1`。逐行读取 JSON，单帧受 `JsonLimits` 文档预算约束。初始化和每次调用默认分别有 30 秒总预算，调用方可设置更短期限。断线、清单变化、在途取消或超时会停用整个连接。由外部 owner 调用 `revoke()`，排空视图和目录，再 `close(context)`，最后关闭 Executor。关闭会回收进程，即使调用上下文已取消。重连需创建新会话并重新验签。避免循环重连，已停止 worker 的注册信息保留到 Executor 关闭。
-
-## 受管模型交接
-
-[唯一宿主服务](managed-conversation.md)不直接把正文传给自定义 Provider 的 `infer`。适配器须重编并显式覆写 [IModelProvider::accept](../../include/mira/provider.hpp)，否则默认拒收，不回落到 `infer`。下面适用于能同步承担一次确定请求的实现，如[内置适配器](../../src/model/model_provider.cpp)。
-
-```cpp
-mira::Result<mira::ModelResponse> accept(mira::ModelOffer &offer,
-                                        const mira::OperationContext &context,
-                                        const mira::ProviderInferOptions &options) override {
-    if (const auto *request = offer.take())
-        return infer(*request, context, options);
-    mira::Error error;
-    error.code = mira::ErrorCode::Cancelled;
-    error.safe_message = "model request withheld";
-    return error;
-}
-```
-
-只在 `accept` 的调用线程和调用期内借用 `offer` 和请求。准备就绪才取件；第一次尝试即耗尽，空指针表示未交接，不能发送。不得缓存、排队后另取或异步持有。成功取件即承担原操作，不能重试、改用另一来源或声称尚未交接。此时还不证明网络已写出；异常或超时未获确证时保留原号核对。普通内部网关直接使用 `infer` 不构成宿主对话入口。
-
-## 模型尝试查证
-
-[M46-04](../plans/m46-conversation-capability.md) 的只读查证路径已列入清除清单，不作为适配要求。现存临时实现使用 [IModelProvider](../../include/mira/provider.hpp) 的 `lookup_attempt`，不是另一种 `infer`。仅当受信适配器能从原操作、实际请求和来源快照定位可靠的终局证据时才覆写。以下 `read_receipt` 代表适配器已有的只读凭据来源，**不是** Mira 内置函数或供应商通用协议。
-
-```cpp
-mira::ModelAttemptReceipt lookup_attempt(mira::ModelRequestId request,
-                                        const mira::OperationContext &ctx) override {
-    if (ctx.cancelled_or_expired(mira::Timestamp::now())) return {};
-    auto receipt = read_receipt(ctx.operation, request, ctx);
-    return receipt.value_or(mira::ModelAttemptReceipt{});
-}
-```
-
-查询须服从协作取消和期限，不得上传、发起新推理、重试原调用或凭查询参数伪造回执。回执中的 `operation_id`、`request_id` 和 `profile_digest` 应来自原尝试。`Unsent` 要求肯定未发且不可能稍后发出，不得附带用量或实际模型。`Responded` 代表有终局响应，可附 `usage` 和 `resolved_model`，不是答复或费用承诺。仅知排队、已发送、查无记录或无法证明均返回 `Unknown`。默认实现及 `make_chat_provider` 不做网络查询。新增虚方法后需重编所有适配器。见[受理与授权](managed-conversation.md)及[受控 Provider 示例](../../tests/m46/m46_public_work_test.cpp)。

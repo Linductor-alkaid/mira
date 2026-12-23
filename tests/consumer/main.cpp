@@ -25,7 +25,7 @@ namespace {
 using namespace mira;
 static_assert(kVersion.major == 1 && kVersion.minor == 0 && kVersion.patch == 0);
 
-// Positive compile/link witness for the instance interface.
+// Positive compile/link witness for the instance interface. The service is not available yet.
 void exercise(ManagedConversation &service, const HostRoute &route) {
     const HostWait wait{std::chrono::steady_clock::now() + std::chrono::seconds(1), {}};
     InboundMessage message{{route, "channel-id"}, "hello", {}};
@@ -98,13 +98,13 @@ int check_package(kairo::Executor &executor) {
                         called = true;
                         return false;
                     },
-                    [&](const HostRoute &, DeliveryOffer &, const OperationContext &) {
+                    [&](const HostRoute &, std::string_view, const OperationContext &) {
                         called = true;
-                        return DeliveryReceipt{};
+                        return DeliveryState::NotSent;
                     },
                     [&](const HostRoute &, OperationId, const HostWait &) {
                         called = true;
-                        return DeliveryReceipt{};
+                        return DeliveryState::Uncertain;
                     }},
         .environment = environment,
         .create_model =
@@ -116,34 +116,9 @@ int check_package(kairo::Executor &executor) {
         .memory_bytes = 1024 * 1024,
         .pending_inputs = 1,
         .changed = [&] { called = true; }};
-    const auto opened = ManagedConversation::open(config);
-    if (opened || called || opened.error().code != ErrorCode::InvalidArgument)
+    const auto opened = ManagedConversation::open(std::move(config));
+    if (opened || called || opened.error().code != ErrorCode::UnsupportedCapability)
         return 6;
-    const auto root = std::filesystem::temp_directory_path() / Id128::generate().to_string();
-    if (!std::filesystem::create_directory(root))
-        return 12;
-    config.data_directory = root;
-    config.channel.authorized = [route](const HostRoute &candidate, HostAccess access) {
-        return candidate == route &&
-               (access == HostAccess::Receive || access == HostAccess::Inspect);
-    };
-    auto service = ManagedConversation::open(std::move(config));
-    if (!service)
-        return 13;
-    const HostWait wait{std::chrono::steady_clock::now() + std::chrono::seconds(5), {}};
-    const InboundMessage message{{route, "sample"}, "hello", {}};
-    const auto receipt = service.value()->receive(message, wait);
-    const auto checked = service.value()->inspect(message.input, wait);
-    const auto work = service.value()->progress(route, receipt.acceptance.value_or(Id128{}), wait);
-    const auto closed = service.value()->close(wait);
-    service.value().reset();
-    std::filesystem::remove_all(root);
-    if (!work || work.value().size() != 1 || work.value().front().work == receipt.acceptance ||
-        work.value().front().reply_memory != ReplyMemoryState::None || called ||
-        receipt.state != IntakeState::Accepted || !receipt.acceptance || !checked ||
-        checked.value().acceptance != receipt.acceptance || !closed ||
-        closed.value().state != CloseState::Closed || closed.value().pending_work != 1)
-        return 14;
     return 0;
 }
 } // namespace

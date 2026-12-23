@@ -8,7 +8,7 @@
 
 ## 背景与问题
 
-[现有启动](../../src/host/managed_conversation_open.cpp#L446)在返回前就能启动派发；[回复后的记忆工作](../../src/host/managed_conversation.cpp#L332)还可能单独失败。按评议顺序先换宿主、后做效果核对与补记，会把重复交付风险带入联验。只改安装包也约束不了源码接入，见 [DEC-307](DEC-307-asset-convergence.md)。
+现有启动（`99fea7e6:src/host/managed_conversation_open.cpp:446`）在返回前就能启动派发；回复后的记忆工作（`99fea7e6:src/host/managed_conversation.cpp:332`）还可能单独失败。按评议顺序先换宿主、后做效果核对与补记，会把重复交付风险带入联验。只改安装包也约束不了源码接入，见 [DEC-307](DEC-307-asset-convergence.md)。
 
 ## 决策
 

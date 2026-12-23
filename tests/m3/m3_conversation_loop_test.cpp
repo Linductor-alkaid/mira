@@ -92,6 +92,8 @@ int plain_text_answer_settles_immediately() {
     MIRA_CHECK(result.has_value());
     MIRA_CHECK(result.value().outcome == ConversationOutcome::Answered);
     MIRA_CHECK(result.value().answer == "the answer is 42");
+    // Buffered evidence can correlate events, not confirm durable settlement.
+    MIRA_CHECK(!result.value().settlement_event.is_nil() && !result.value().settlement_receipt);
     MIRA_CHECK(result.value().turns.size() == 1);
     MIRA_CHECK(result.value().turns.front().summary == "answer");
     MIRA_CHECK(result.value().recoveries == 0);
@@ -237,7 +239,21 @@ int tool_round_trip_replays_canonical_parts() {
     MIRA_CHECK(to_json_string(*echoed) == to_json_string(arguments.value()));
 
     const auto types = session_event_types(*fixture.events_, fixture.spec_.session_id);
-    MIRA_CHECK(std::find(types.begin(), types.end(), "ToolExecuted") != types.end());
+    MIRA_CHECK(std::count(types.begin(), types.end(), "ToolExecuted") == 1);
+    const auto page = fixture.events_->read({fixture.spec_.session_id, std::nullopt});
+    MIRA_CHECK(page);
+    for (const auto &event : page.value().events) {
+        if (event.payload.type != "ToolExecuted")
+            continue;
+        MIRA_CHECK(event.payload.data.find("ping") == std::string::npos);
+        const auto data = parse_json(event.payload.data);
+        const auto *detail = data ? data.value().find("detail") : nullptr;
+        MIRA_CHECK(detail && detail->find("has_side_effects") &&
+                   detail->find("has_side_effects")->as_boolean() ==
+                       fixture.echo_spec().has_side_effects);
+        const auto *id = detail->find("operation_id");
+        MIRA_CHECK(id && id->as_string() && !id->as_string()->empty());
+    }
     MIRA_CHECK(!types.empty() && types.back() == "ConversationSettled");
     return 0;
 }

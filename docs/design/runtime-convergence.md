@@ -16,11 +16,11 @@
 
 | 路径 | 代码证据与接线范围 |
 | --- | --- |
-| ① 对话层 | [收件 165–174、189–201、227–237](../../src/host/managed_conversation.cpp#L165) 取得整轮锁后才查重。相同派生键用于交付日志、操作和下层输入 ID。先写 `kInputReserved`（目的地与正文摘要），再传正文并指定 `NewTask`。已有日志先走[交付读取 55–84](../../src/host/managed_conversation.cpp#L55)，仅预约时返回 `NotSent`、重复、待核对，不再进入下层收件。 |
-| ② 原件与受理 | [装配 161–178、208–217](../../src/host/managed_conversation_open.cpp#L161) 接入事件、原件和检查点存储。[原件 31–64、67–124](../../src/interaction/interaction_artifacts.cpp#L67) 对有权限的新件检查大小、保存原件，再将引用交给 `admit_recoverable`，追加结果不明则保留原件。已有 ID 直接交账本；[账本 220–240、265–271、297–330](../../src/interaction/input_ledger.cpp#L220) 要求进程崩溃耐久性，写入不明后限制继续写；同 ID 检查租户、主体和有效期，不比较正文与目的地。 |
-| ③ 执行与发送 | [协调器 130–160、239–269、553–578](../../src/interaction/interaction_coordinator.cpp#L130) 持提交锁受理，再等命令结果；受理出错可映射成 `Rejected`，建任务或等待失败也可走拒绝分支。[623–645、661–678](../../src/interaction/interaction_coordinator.cpp#L623) 写路由后更新注册表和待投队列。[对话 319–334、406–447](../../src/host/managed_conversation.cpp#L319) 等有限工作结果；发送另持锁，写 `kSending` 后仍可能因核权不通过而不调 `send`。调用抛错或回执写失败可为不明。 |
+| ① 对话层 | 收件 165–174、189–201、227–237（`99fea7e6:src/host/managed_conversation.cpp:165`） 取得整轮锁后才查重。相同派生键用于交付日志、操作和下层输入 ID。先写 `kInputReserved`（目的地与正文摘要），再传正文并指定 `NewTask`。已有日志先走交付读取 55–84（`99fea7e6:src/host/managed_conversation.cpp:55`），仅预约时返回 `NotSent`、重复、待核对，不再进入下层收件。 |
+| ② 原件与受理 | 装配 161–178、208–217（`99fea7e6:src/host/managed_conversation_open.cpp:161`） 接入事件、原件和检查点存储。[原件 31–64、67–124](../../src/interaction/interaction_artifacts.cpp#L67) 对有权限的新件检查大小、保存原件，再将引用交给 `admit_recoverable`，追加结果不明则保留原件。已有 ID 直接交账本；[账本 220–240、265–271、297–330](../../src/interaction/input_ledger.cpp#L220) 要求进程崩溃耐久性，写入不明后限制继续写；同 ID 检查租户、主体和有效期，不比较正文与目的地。 |
+| ③ 执行与发送 | [协调器 130–160、239–269、553–578](../../src/interaction/interaction_coordinator.cpp#L130) 持提交锁受理，再等命令结果；受理出错可映射成 `Rejected`，建任务或等待失败也可走拒绝分支。[623–645、661–678](../../src/interaction/interaction_coordinator.cpp#L623) 写路由后更新注册表和待投队列。对话 319–334、406–447（`99fea7e6:src/host/managed_conversation.cpp:319`） 等有限工作结果；发送另持锁，写 `kSending` 后仍可能因核权不通过而不调 `send`。调用抛错或回执写失败可为不明。 |
 | ④ 启动与恢复 | [初始化 87–116](../../src/interaction/interaction_coordinator.cpp#L87) 重建账本，修复记忆结算并恢复历史视图，不重建活动任务。[恢复 149–155、167–208](../../src/interaction/interaction_restore.cpp#L167) 排除过期输入、可能已投递及不能直接续办的历史工作，重新使用当前身份。`resume_input`、`reclaim_expired` 在本次检索范围仅见定义；不等于启动自动调用。另有[满时内联回收 331–345](../../src/interaction/input_ledger.cpp#L331)，不能据前述检索说回收不可达。 |
-| ⑤ 运行与平台 | [Runtime 157–179、222–246、599–614、1088–1159](../../src/runtime/runtime.cpp#L157) 持有执行器、串行控制上下文和命令句柄，自行初始化及关闭执行器；[完整服务 204–241](../../src/host/managed_conversation_open.cpp#L204) 同时借用外部 Kairo，可将同一环境绑定入站及到期两个内部会话。接管按[单会话 853–875](../../src/runtime/runtime.cpp#L853)推进，忽略 `interrupt` 结果后报 `Applied`。 |
+| ⑤ 运行与平台 | [Runtime 157–179、222–246、599–614、1088–1159](../../src/runtime/runtime.cpp#L157) 持有执行器、串行控制上下文和命令句柄，自行初始化及关闭执行器；完整服务 204–241（`99fea7e6:src/host/managed_conversation_open.cpp:204`） 同时借用外部 Kairo，可将同一环境绑定入站及到期两个内部会话。接管按[单会话 853–875](../../src/runtime/runtime.cpp#L853)推进，忽略 `interrupt` 结果后报 `Applied`。 |
 | ⑥ 独立能力 | [观察 474–499](../../src/observation/observation_pipeline.cpp#L474) 直接调用已配置的观察者，捕获异常并计数，另有未完采集回收。[离线环境 51–84](../../src/replay/replay.cpp#L51) 从记录取观察和输入回执，耗尽时报错。仅凭这两个组件不能确认完整入口启用了观察通知或隔离了全部外部调用。 |
 
 ## 2. 静态推断：四个可以验证的反例
@@ -33,7 +33,7 @@
    若[同一分区](../../src/interaction/input_ledger.cpp#L207)仍有两条受理事件，[重建 508–537、559–593](../../src/interaction/input_ledger.cpp#L508)
    依次加入 A、B 后可报 `LedgerFull`，阻断④。上限 1 是验证条件，不是[默认的 4096 条、24 小时](../../src/internal/mira/interaction_coordinator.hpp#L529)，也不是新版预算。
 3. **直接换成共享执行器，可能把等待搬进同一个池。** 若③中持有最后可用 worker 的调用同步等后继命令，而后继也需同一池，
-   命令可能在期限内无法推进。超时后命令仍可能生效。需要先消除这类依赖等待，而不是增大线程数。[发送 319–325](../../src/host/managed_conversation.cpp#L319) 还按引用捕获局部状态并立即 `.get()`；改成异步推进时要保证状态存活到结果被消费，不能只删等待。这不是已观测到的死锁。
+   命令可能在期限内无法推进。超时后命令仍可能生效。需要先消除这类依赖等待，而不是增大线程数。发送 319–325（`99fea7e6:src/host/managed_conversation.cpp:319`） 还按引用捕获局部状态并立即 `.get()`；改成异步推进时要保证状态存活到结果被消费，不能只删等待。这不是已观测到的死锁。
 4. **停止命令生效与设备已释放不是同一事实。** ⑤中另一个会话可指向同一桌面；若中断失败，命令成功仍不能证明按键已松开。
    Mirage `b160389f` 的 `desktop/environment/src/action_coordinator.cpp:76–103`、`runtime/service/src/runtime_service.cpp:4445–4447,4482–4489`
    可用于核对本方占用及释放，不能据此证明使用者已经离开桌面。
@@ -54,8 +54,8 @@
 | KEEP [计时回调退出确认 73–96](../../src/support/periodic_recovery_timer.cpp#L73) | 161 | 取消后仍等在途回调，避免自等；复用这种收尾行为，不为每类事项再建调度器。删除退出确认可能让回调访问已释放存储 | 高／高 |
 | SIMPLIFY [观察通知](../../src/observation/observation_pipeline.cpp#L474)；KEEP [隔离回放](../../src/replay/replay.cpp#L51) | 507 + 94 | 保留异常计数、回收和读取记录；隔离慢回调，不让观察者决定业务进度。回放缺证据就报告缺口，不接真实模型、工具、渠道或可写业务状态 | 中／高 |
 
-**关闭的交叉证据。** [对话关闭 145–178](../../src/host/managed_conversation_commitments.cpp#L145) 与收件共用锁，缓存成功或错误；
-[内部关闭 262–287、316–325](../../src/host/managed_conversation_open.cpp#L262) 先标记关闭，返回错误也清掉持有关系。仅据错误不能断言泄漏，
+**关闭的交叉证据。** 对话关闭 145–178（`99fea7e6:src/host/managed_conversation_commitments.cpp:145`） 与收件共用锁，缓存成功或错误；
+内部关闭 262–287、316–325（`99fea7e6:src/host/managed_conversation_open.cpp:262`） 先标记关闭，返回错误也清掉持有关系。仅据错误不能断言泄漏，
 但重复取同一错误不能证明仍在收尾。结论为 SIMPLIFY（高置信／高风险，已计 M43-01）：只在实际收回后固定终态，未完成时能继续等待同一次关闭。
 
 ## 4. 新版如何组合这些行为
@@ -88,7 +88,7 @@
 | --- | --- |
 | 原件保存前、关联前、关联后回执丢失分别中断；并发同号同文及改文 | 无关联不报已收；不明只核对，恢复后至多一件；改文冲突。[账本原子性](../../tests/m29/m29_ledger_atomicity_test.cpp) |
 | 上限 1，A 未结过期，尝试 B；另测 A 已结且渠道可判过期，回收后重开 | 前者保护 A 并明确背压，后者运行中与重开后均能查到 B，不复活 A。[账本](../../tests/m28/m28_input_ledger_test.cpp)、[重启](../../tests/m29/m29_restart_replay_test.cpp) |
-| 阻塞模型，分别令更正先受理、操作先交接；丢发送回执 | 前者阻止旧操作，后者核对原操作、不补发；检查实际调用次序与次数。[完整入口](../../tests/m37/managed_conversation_test.cpp#L90) |
+| 阻塞模型，分别令更正先受理、操作先交接；丢发送回执 | 前者阻止旧操作，后者核对原操作、不补发；检查实际调用次序与次数。完整入口（`99fea7e6:tests/m37/managed_conversation_test.cpp:90`） |
 | 受理后拒绝提交、任务抛错、池饱和、取消和关闭超时；延后回调退出 | 不丢受理与异常；停止不依赖被阻塞的后继；超时不重开，收回后可重开，外部其他借用方仍可用。[生命周期](../../tests/contract/runtime_lifecycle_test.cpp)、[排序](../../tests/stress/runtime_ordering_stress_test.cpp) |
 | 入站与到期共享桌面；中断失败，重启仍有人用，空闲后又被占用 | 无释放证据不报已停；无关工作继续；空闲后自动重观察，最后交接前再次占用则不输出。[运行设计 §3.1](runtime-lifecycle.md) |
 | 慢或抛错的观察者、回放缺失记录 | 主路径可推进，异常与缺口可见；真实调用和业务写入均为零。[观察](../../tests/m2/m2_observation_pipeline_test.cpp)、[离线回放和记录缺失](../../tests/m3/m3_replay_test.cpp) |

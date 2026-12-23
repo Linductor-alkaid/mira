@@ -6,7 +6,7 @@
 
 ## 背景与问题
 
-[工具目录](../../src/tool/tool_catalog.cpp#L118)在操作后仍可能拒绝结果；[渠道发送](../../src/host/managed_conversation.cpp#L406)
+[工具目录](../../src/tool/tool_catalog.cpp#L118)在操作后仍可能拒绝结果；渠道发送（`99fea7e6:src/host/managed_conversation.cpp:406`）
 已有动作前记录，但不能证明回调接手与相关更正同序。任务换用嵌套流程或桌面动作后，仍须能回答：谁有权
 执行、动作是否越过不可撤回点、已经发生什么。单靠工具名、调用结果或对话历史都不够。
 

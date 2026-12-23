@@ -207,7 +207,7 @@ ctest --test-dir build/debug -R '^mira_(executor_integration|stress)_test$' --re
 | 门禁 | 最小阅读集与验收条件 |
 | --- | --- |
 | [x] G1 | 上表测试通过；源目标、CTest 和[安装消费](../../tests/consumer/CMakeLists.txt)均无旧示例，保留安装主程序及交叉链接 |
-| [x] G2 | [终端](../../examples/memory_chat.cpp)无私有包含、独立运行或管理权限；[M37](../../tests/m37/managed_conversation_process_test.py)验证旧命令无副作用拒绝、重启防重；[M30](../../tests/m30/memory_chat_process_test.py)验证隔离、普通及零输入履约。仅临时目录、模拟器、回环假模型，不接真实服务 |
+| [x] G2 | [终端](../../examples/memory_chat.cpp)无私有包含、独立运行或管理权限；M37（`72c85a6:tests/m37/managed_conversation_process_test.py`）验证旧命令无副作用拒绝、重启防重；M30（`72c85a6:tests/m30/memory_chat_process_test.py`）验证隔离、普通及零输入履约。仅临时目录、模拟器、回环假模型，不接真实服务 |
 | [x] G3 | [离线摘要](../../tests/m40/mcp_digest_test.py)正反例、[技能提示](../../tests/m30/m30_skill_hint_source_test.cpp)、记录擦除和作用域测试通过；不承诺旧 CLI 端到端功能 |
 | [x] G4 | 文档、架构、差异检查与 §4 历史复验通过；不代替 05–06 的公开声明及平台矩阵 |
 
@@ -418,7 +418,7 @@ git diff --check
 
 - **G1 声明与消费。** [清单](../../tests/headers/CMakeLists.txt#L9)逐头独立编译；源码和重建的安装前缀均为 **20** 个 Mira 头，逐文件相同。原 127 个中 112 个转入私有目录，补 5 个公开头；减少的是外部可见面，不等于删除 107 个实现。[消费工程](../../tests/consumer/CMakeLists.txt)精确匹配 1.0.0、拒绝 0.1；[调用端](../../tests/consumer/main.cpp)编译实例操作，验证模拟器、传输和无效配置。安装导出不含私有路径和测试装配。
 - **G2 唯一入口。** [声明](../../include/mira/managed_conversation.hpp#L127)只允许通过 `open` 建立服务、`receive` 收件。[实现](../../src/host/host_service.cpp)返回 `UnsupportedCapability`；消费者验证未调回调。[终端进程](../../tests/contract/host_entry_test.py)普通输入和带 ID 输入均明确拒绝启动，旧 `--inspect-file` 参数被拒，退出时无输出正文、临时目录仍为空。[离线摘要](../../adapters/net/mcp_digest.cpp)与[拒绝用例](../../tests/m40/mcp_digest_test.py)通过；不赋予执行权限。
-- **G3 行为移交。** [内部组件](../../tests/contract/internal_components_test.cpp)承接旧消费者中存储、恢复和流程等行为。两项历史进程回归改用[本地夹具](../../tests/m37/chat_fixture.cpp)，不再充当新版消费者。`libmira_memory_host.a` 只有 `durable_memory_recovery_host.cpp.o`、`host_service.cpp.o`；五个旧整轮编译单元仅进[测试库](../../tests/CMakeLists.txt#L3)。首次全量 228/231：M25 编排和 M27 实体词表、世界状态扫描仍读旧头位置。只更新[循环](../../tests/m25/m25_host_orchestration_test.cpp#L79)和[世界状态](../../tests/m27/m27_support.hpp#L335)读取路径及注释，保留原断言，复跑通过。
+- **G3 行为移交。** [内部组件](../../tests/contract/internal_components_test.cpp)承接旧消费者中存储、恢复和流程等行为。两项历史进程回归改用本地夹具（`72c85a6:tests/m37/chat_fixture.cpp`），不再充当新版消费者。`libmira_memory_host.a` 只有 `durable_memory_recovery_host.cpp.o`、`host_service.cpp.o`；五个旧整轮编译单元仅进[测试库](../../tests/CMakeLists.txt#L3)。首次全量 228/231：M25 编排和 M27 实体词表、世界状态扫描仍读旧头位置。只更新[循环](../../tests/m25/m25_host_orchestration_test.cpp#L79)和[世界状态](../../tests/m27/m27_support.hpp#L335)读取路径及注释，保留原断言，复跑通过。
 - **G4 治理。** 修正单文件根未被遍历、非适配头一律判为 Core 的问题；纳入公开、内部和 Mirador 构建树头。[路径反例](../../tests/tools/architecture_paths_test.py) 2/2。架构 10 模块、16 个存量项、0 新增、0 失效，不刷新基线。M41–43 规划检查、文档、平台边界、依赖锁与 SBOM、变更 C++ 文件格式和 Git 差异检查通过。
 
 补充复现（Linux Bash，§11 配置后，两个 CTest 命令组须串行，避免同时重建安装前缀）：

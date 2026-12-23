@@ -30,7 +30,7 @@
 模型工厂、环境和通道。普通文本统一由 `receive` 接纳，历史、工具、记忆与到期派发由 Mira 装配。
 宿主核对送达结果和轮次诊断，停止收件后调用 `close` 并检查结果，最后关闭外部 Executor。
 终端不提供自组循环、切换记忆会话、手工擦除或文件技能入口。验证见
-[进程测试](../../tests/m30/memory_chat_process_test.py)和[收件防重测试](../../tests/m37/managed_conversation_process_test.py)。
+进程测试（`99fea7e6:tests/m30/memory_chat_process_test.py`）和收件防重测试（`99fea7e6:tests/m37/managed_conversation_process_test.py`）。
 ### 运行命令行记忆宿主
 
 `mira_memory_chat` 可使用 OpenAI-compatible Chat Completions 模型验证上述对话链路。
@@ -1508,7 +1508,7 @@ return mira::ManagedConversation::open(std::move(config), std::move(channel));
 `authorize_tool(route, module_id, member, args)` 对绑定路线检查工具可见性和具体调用授权。
 授权函数必须线程安全、有界，权限撤销或异常应拒绝。参数指针仅在回调期间有效。`open` 拒绝不完整的绑定或与受管工具冲突的名称。
 普通回合按当前环境重新投影。模型提出调用后再次核查授权，拒绝时不进入实现。撤权不能撤回已经发生的副作用。
-未提供外部来源时默认内建能力不变。到期跟进仍使用独立的交付工具。完整示例见[受管工具测试](../../tests/m40/managed_tools_test.cpp)。
+未提供外部来源时默认内建能力不变。到期跟进仍使用独立的交付工具。完整示例见受管工具测试（`99fea7e6:tests/m40/managed_tools_test.cpp`）。
 
 [已有 MCP 会话](model-agent-loop.md#接入已有-mcp-会话)作为 `ToolCatalog::create` 的第三个参数，与原生模块共享
 `ManagedToolBinding` 和按路线授权的回调。停止连接时明确请求撤销，保持传输对象存活至 Executor 完成关闭。
@@ -1539,4 +1539,4 @@ return shared->combine(*local.value());
 
 两个目录都须来自同一部署且已通过准入。组合拒绝相同模块 ID 或工具名，保留原绑定、模块配额和连接的撤销状态。
 环境协商、声明冲突和投影预算在全集上统一计算。每个视图独立授权和操作去重。不要为每个任务重复准入同一远端连接。
-示例见[受管工具联验](../../tests/m40/managed_tools_test.cpp)。
+示例见受管工具联验（`99fea7e6:tests/m40/managed_tools_test.cpp`）。

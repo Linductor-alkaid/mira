@@ -1,12 +1,11 @@
 #include <mira/adapters/simulator/simulator_environment.hpp>
 #include <mira/content_markers.hpp>
-#include <mira/interaction_coordinator.hpp>
+#include <mira/model_gateway.hpp>
 #include <mira/sqlite_memory_store.hpp>
 #include <mira/state_store.hpp>
 #include <mira/task_checkpoint.hpp>
 #include <mira/task_recovery.hpp>
 #include <mira/tool_skill.hpp>
-#include <mira/turn_engine.hpp>
 #include <mira/verified_fact.hpp>
 #include <mira/workflow_compiler.hpp>
 #include <mira/workflow_events.hpp>
@@ -105,26 +104,6 @@ int main() {
             return 8;
         }
 
-        {
-            mira::MiraRuntime host_runtime;
-            mira::InteractionCoordinator coordinator({}, host_runtime, store_exec);
-            mira::ModelGateway gateway{store_exec, mira::ModelRouter{}, nullptr, mira::PriceTable{},
-                                       mira::ModelGatewayConfig{}};
-            const auto conversation = mira::TurnEngine::start(
-                {store_exec,
-                 host_runtime,
-                 coordinator,
-                 gateway,
-                 std::make_shared<mira::MemoryEventStore>(),
-                 mira::RuntimeId::generate(),
-                 mira::Id128::generate(),
-                 {}},
-                {[](const mira::ConversationRoute &) { return false; },
-                 [](const mira::ConversationRoute &, const mira::ConversationReply &,
-                    const mira::OperationContext &) { return mira::ReplyDelivery::NotSent; }});
-            if (!conversation || !conversation.value()->close())
-                return 91;
-        }
         (void)memory_store.value()->close();
         (void)checkpoint_store.value()->close();
         std::filesystem::remove_all(root, fs_error);

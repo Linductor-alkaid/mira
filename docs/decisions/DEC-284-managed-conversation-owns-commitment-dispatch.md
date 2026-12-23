@@ -4,7 +4,7 @@
 > 日期：2026-12-11
 > 负责人：Mira Maintainers
 > 冻结里程碑：M37
-> 2026-12-21 复核：下述 `run_admitted_task` 属于待撤测试装配。任务归属与推进以 [DEC-303](DEC-303-task-convergence.md) 和 [DEC-321](DEC-321-real-service-dependencies.md) 为准。
+> 2026-12-21 复核：下述 `run_admitted_task` 属于已撤测试装配。任务归属与推进以 [DEC-303](DEC-303-task-convergence.md) 和 [DEC-321](DEC-321-real-service-dependencies.md) 为准。
 > 依据：[DEC-283](DEC-283-shared-conversation-egress.md)、[DEC-246](DEC-246-compose-durable-memory-recovery-host.md)
 
 `ManagedConversation` 发布于 `Mira::memory_host`。`start` 接收已配置的 Runtime 服务与渠道，按可选的

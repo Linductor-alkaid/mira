@@ -137,16 +137,11 @@ bool run_managed_dialog(kairo::Executor &executor, const std::filesystem::path &
                   .channel = {authorize, {}, {}},
                   .environment = std::make_shared<adapters::simulator::SimulatorEnvironment>(),
                   .create_model = [&executor] { return connect_model(executor); },
-                  .tools = {}, // Intake only; no environment actions.
+                  .tools = {},
                   .memory_bytes = 64 * 1024 * 1024,
                   .pending_inputs = 16,
-                  .changed = {},
-                  // Intake only: no command or file adapters.
-                  .execute_command = {},
-                  .snapshot_file = {},
-                  .commit_file = {}}),
+                  .changed = {}}),
              "open persistent service");
-    std::cerr << "Restricted intake only; no replies or actions will be dispatched.\n";
     bool success = true;
     std::string line;
     while (std::getline(std::cin, line)) {

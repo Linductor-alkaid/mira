@@ -453,11 +453,10 @@ class MiraRuntime::Impl final {
         });
     }
 
-    Result<CommandHandle> complete_task(TaskId task_id, TaskOutcome outcome,
-                                        std::optional<std::uint64_t> epoch = {}) {
-        return enqueue(CommandKind::CompleteTask, [this, task_id, outcome,
-                                                   epoch](std::uint64_t sequence,
-                                                          CommandHandle::State &state) {
+    Result<CommandHandle> complete_task(TaskId task_id, TaskOutcome outcome) {
+        return enqueue(CommandKind::CompleteTask, [this, task_id,
+                                                   outcome](std::uint64_t sequence,
+                                                            CommandHandle::State &state) {
             std::unique_lock lock(records_mutex);
             const auto handle = std::shared_ptr<CommandHandle::State>(&state, [](auto *) {});
             const auto found = tasks.find(task_id);
@@ -474,13 +473,6 @@ class MiraRuntime::Impl final {
                 const auto reason =
                     make_error(ErrorCode::InvalidArgument,
                                "task completion requires the Completed or Failed terminal state");
-                set_receipt(handle, CommandKind::CompleteTask, ReceiptStatus::Rejected, sequence,
-                            reason);
-                set_outcome(handle, SettlementStatus::Failed, reason, snapshot);
-                return;
-            }
-            if (epoch && snapshot.epoch != *epoch) {
-                const auto reason = make_error(ErrorCode::Cancelled, "task epoch changed");
                 set_receipt(handle, CommandKind::CompleteTask, ReceiptStatus::Rejected, sequence,
                             reason);
                 set_outcome(handle, SettlementStatus::Failed, reason, snapshot);
@@ -813,11 +805,6 @@ Result<CommandHandle> MiraRuntime::begin_task_recovery(TaskId task_id) {
 
 Result<CommandHandle> MiraRuntime::complete_task(TaskId task_id, TaskOutcome outcome) {
     return impl_->complete_task(task_id, outcome);
-}
-
-Result<CommandHandle> MiraRuntime::complete_current_task(TaskId id, TaskOutcome outcome,
-                                                         std::uint64_t epoch) {
-    return impl_->complete_task(id, outcome, epoch);
 }
 
 Result<CommandHandle> MiraRuntime::request_human_takeover(SessionId session_id) {

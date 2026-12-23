@@ -94,25 +94,6 @@ class UploadRetirement final {
 
 } // namespace
 
-Result<ModelResponse> IModelProvider::accept(ModelOffer &, const OperationContext &,
-                                             const ProviderInferOptions &) {
-    Error error;
-    error.code = ErrorCode::UnsupportedCapability;
-    error.safe_message = "model provider cannot take a managed request";
-    return error;
-}
-
-Result<ModelResponse> OpenAiCompatibleProvider::accept(ModelOffer &offer,
-                                                       const OperationContext &context,
-                                                       const ProviderInferOptions &options) {
-    if (const auto *request = offer.take())
-        return infer(*request, context, options);
-    Error error;
-    error.code = ErrorCode::Cancelled;
-    error.safe_message = "model request withheld";
-    return error;
-}
-
 const TransportTrace &IModelProvider::last_trace() const {
     static const TransportTrace kEmpty{};
     return kEmpty;

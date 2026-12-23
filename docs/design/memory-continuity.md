@@ -10,16 +10,16 @@
 
 ## 1. 从现有代码能确认什么
 
-**待撤的专用补记（[M46-04 §20](../plans/m46-conversation-capability.md)）**：[收件库](../../src/storage/sqlite_intake.cpp)按送达操作保存一条答复经历，引用原工作中的对象、输入和最终答复，不再复制正文。送达已确认而经历未写成时，[工作读取者](../../src/host/host_work.cpp)重开只续办本地记录，不依赖重投或去重期限判断。当前尚无去重过期清理，未实测跨期；不代表承诺登记、六类记忆整理、检索或遗忘已接通。[DEC-315](../decisions/DEC-315-reply-experience.md) 已由 [DEC-321](../decisions/DEC-321-real-service-dependencies.md) 替代，未结记忆工作应由统一记忆系统续办。
+[M46-05](../plans/m46-conversation-capability.md) 已删除临时收件库中的答复经历和专用补记状态。送达后只补记、不重发，以及输入去重到期后仍能续办，须由统一记忆与实际效果链路合验。
 
 以下是 `99fea7e6` 的静态证据。右列标明证据的限度，不推定 Mirage 已运行所有可选路径。
 
 | 代码事实 | 不能据此认定的事 |
 | --- | --- |
-| [交付](../../src/host/managed_conversation.cpp#L422)先写 `kSending`，调用渠道，随后保存结果；有决定且送达时附 `kCheckDecision`。[调用顺序](../../src/host/managed_conversation.cpp#L320)是派发返回后再[登记](../../src/host/managed_conversation.cpp#L1072)，有记忆服务时再等 `Record` | 送达标志不是完整决定，也不能证明登记和经历都已写入 |
+| 交付（`99fea7e6:src/host/managed_conversation.cpp:422`）先写 `kSending`，调用渠道，随后保存结果；有决定且送达时附 `kCheckDecision`。调用顺序（`99fea7e6:src/host/managed_conversation.cpp:320`）是派发返回后再登记（`99fea7e6:src/host/managed_conversation.cpp:1072`），有记忆服务时再等 `Record` | 送达标志不是完整决定，也不能证明登记和经历都已写入 |
 | [补记发现](../../src/interaction/interaction_memory.cpp#L371)从输入账本枚举，在第 382、410 行跳过过期记录；[续办](../../src/interaction/interaction_memory.cpp#L514)也明确拒绝过期来源 | 只取消扫描时的过滤，仍不能在去重期外续办 |
 | [整理写入](../../src/context/memory_agent_jobs.cpp#L670)在[保存页游标](../../src/context/memory_agent_jobs.cpp#L698)之前；[恢复](../../src/context/memory_agent_record.cpp#L129)读出已处理位置和快照 | 旧位置不能证明目标未写；页处理完也不能单独证明某一事项齐全 |
-| [模型网关](../../src/model/model_gateway.cpp#L544)按入选记录、响应状态与准入结果形成使用回执；[对话路径](../../src/host/managed_conversation.cpp#L998)先缓存，再于执行后记录 | 该回执无法覆盖检索已返回、但因上下文预算未入模的命中 |
+| [模型网关](../../src/model/model_gateway.cpp#L544)按入选记录、响应状态与准入结果形成使用回执；对话路径（`99fea7e6:src/host/managed_conversation.cpp:998`）先缓存，再于执行后记录 | 该回执无法覆盖检索已返回、但因上下文预算未入模的命中 |
 | [偏好意图](../../src/context/memory_preference.cpp#L77)取 `memory_user_scope`；[社会属性](../../src/context/social_profile.cpp#L191)按对象、字段、来源建立断言 | 两种身份并不天然等价，不能从旧 `User` 反推发言对象 |
 | [组合恢复](../plans/m47-task-convergence.md#M47-01)分别启动补记、技能提示和世界事实轮询；[外层装配](../plans/m47-task-convergence.md#M47-01)还启动承诺发现 | 有不同的核验规则，不等于每种都要由宿主启动独立轮询 |
 | [擦除记录](../../src/storage/sqlite_memory_record_erasure.hpp#L85)区分待处理和完成；[容量统计](../../src/storage/memory_capacity_vfs.cpp#L254)覆盖主库及三个伴随文件 | 单库回执不能证明同源原文已清完；该库的字节数也不必然等于全部长期记忆的占用 |

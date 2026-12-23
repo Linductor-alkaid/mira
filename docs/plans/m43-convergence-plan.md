@@ -48,8 +48,8 @@
 
 核对公开操作（`99fea7e6:include/mira/managed_conversation.hpp:235`）、[宿主入口 §2–5](../design/host-intake.md)及
 [受限验证 §4](../design/conversation-cutover.md)。旧用法参照安装消费者（`99fea7e6:tests/consumer/main.cpp:150`）、
-[模型实例](../../tests/m37/managed_conversation_test.cpp#L291)、[分步准入](../../tests/m40/managed_turn_admission_test.cpp#L61)、
-[到期确认](../../tests/m40/managed_tools_test.cpp#L584)与[完整工具](../../tests/m40/managed_tools_test.cpp#L744)。
+模型实例（`99fea7e6:tests/m37/managed_conversation_test.cpp:291`）、分步准入（`99fea7e6:tests/m40/managed_turn_admission_test.cpp:61`）、
+到期确认（`99fea7e6:tests/m40/managed_tools_test.cpp:584`）与完整工具（`99fea7e6:tests/m40/managed_tools_test.cpp:744`）。
 这些是以后改写测试的起点，不能证明新契约已可运行。
 
 | 决策点 | 选择 | 不采用及原因 | 依据 |

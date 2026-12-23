@@ -29,7 +29,7 @@
 ## 工作项
 
 - [x] `M47-01` 移除没有 Mira 生产调用方的事后承诺分类器、轮询器和恢复宿主；保留明确安排的记录与到期派发数据面。
-- [ ] `M47-02` 当下与到期工作共用真实任务执行，验证准备失败结算、真实目标、原操作效果和交付。旧 `TurnEngine` 的五个切片撤销进度认定，不在该路径上续做。清除归 [M46-05 §27](m46-conversation-capability.md)，不恢复旧专用循环。
+- [ ] `M47-02` 当下与到期工作共用真实任务执行，验证准备失败结算、真实目标、原操作效果和交付。旧 `TurnEngine` 的五个切片撤销进度认定，不在该路径上续做。[M46-05 §28](m46-conversation-capability.md) 已清除该装配及其专测，不恢复旧专用循环。
 - [ ] `M47-03` 验证父执行与一层子工作交接，区分“已领取”和“已用于判断”。
 
 ## 决策与冻结回答
@@ -55,10 +55,11 @@
 - 删除 `GoalCommitmentClassifier`、`GoalCommitmentPoller`、`advance_conversation_commitments`
   及模型分类器；删除其专用测试和 kill matrix。
 - 删除 `DurableMemoryRecoveryHost`、`MemoryRecoveryHost` 及其独立 CMake/安装装配；
-  下述受管轮次仅编入 `mira_turn_fixture`，不是生产目标 `mira_memory_host` 的任务接线。
+  下述受管轮次当时仅编入 `mira_turn_fixture`，不是生产目标 `mira_memory_host` 的任务接线。
 - 保留 `settle_follow_up_decision`、`record_conversation_commitment(s)`、
   `record_conversation_recurring_plan`、目标/计划存储、到期读取与协调派发数据面。
 - 删除边界不接 Mirage/Miracle，不迁移旧数据，不维护双入口或回退路径。
+- 2026-12-21：[M46-05 §28](m46-conversation-capability.md) 删除旧到期执行、交付和 `ToolEffectIntent` 专用装配。[目标存储测试](../../tests/m30/m30_recurring_commitment_test.cpp) 单独核对明确决定须引用真实结算事件、同一决定重投只建一项。该证据不覆盖任务执行或对外履约；下述五个切片不抵扣 M47-02。
 
 ## 验证记录（历史）
 
@@ -78,16 +79,16 @@
 - 2026-12-21：`cmake --build build/debug -j 8` 通过；全量 `ctest --test-dir build/debug -j 4 --output-on-failure` 通过（230/230）；`python3 tools/check_docs.py .`、`python3 tools/check_architecture.py .` 和 `git diff --check` 通过。
 - 2026-12-21：在早期失败结算修改后的最终工作树重新验证；`cmake --build build/debug -j 8` 通过，全量 `ctest --test-dir build/debug -j 4 --output-on-failure` 通过（230/230），`python3 tools/check_docs.py .`、`python3 tools/check_architecture.py .` 和 `git diff --check` 通过。
 - 2026-12-21：核对生产与测试目标后，将公开 `open + receive` 联验明确归还 M46-04。M47-02 仅为内部实现；
-  [到期任务](../../src/host/managed_conversation_follow_up.cpp)启用工具操作预留，选择待发文字不产生外部效果。
-  [恢复判断](../../src/host/managed_conversation_commitments.cpp)拒绝预留后未查明效果、未知事件和不明确的工具记录。
+  到期任务（`0cb17c0:src/host/managed_conversation_follow_up.cpp`）启用工具操作预留，选择待发文字不产生外部效果。
+  恢复判断（`0cb17c0:src/host/managed_conversation_commitments.cpp`）拒绝预留后未查明效果、未知事件和不明确的工具记录。
   不新增无条件设备采集。原操作查证、一般目标验证、M47-03 及 Mirage 联验均未执行，由 Mira Maintainers 在相应接线后补验。
 - 2026-12-21：第五个切片的聚焦验证通过（5/5：`mira_m47_task_effect_test`、`mira_m3_conversation_loop_test`、
   `mira_managed_tools_test`、`mira_m46_restricted_conversation_test`、`mira_memory_chat_process_test`）。随后补测：
-  - [工具中断边界](../../tests/m47/m47_task_effect_test.cpp)：持久级别不足或写预留时取消，工具执行 0 次；
+  - 工具中断边界（`0cb17c0:tests/m47/m47_task_effect_test.cpp`）：持久级别不足或写预留时取消，工具执行 0 次；
     在 handler 内检查中断前缀，重开文件再核对操作 ID；只读允许重启，副作用不明或记录畸形不重启。
     预留中断用事件前缀模拟，不等于真实外部工具崩溃或断电实验。
-  - [受管工具](../../tests/m40/managed_tools_test.cpp#L563)：重开内部到期服务，经目录执行一次可改变状态的工具、投递一次，
+  - 受管工具（`0cb17c0:tests/m40/managed_tools_test.cpp:563`）：重开内部到期服务，经目录执行一次可改变状态的工具、投递一次，
     文件中恰有一份预留且操作 ID 与工具收到的一致。补测单独运行通过（1/1）。
-  - [进程场景](../../tests/m30/memory_chat_process_test.py#L870)：仅选择文字无外部工具预留；验证发送与回执的先后，保留选择后中断重开的单次交付检查。
+  - 进程场景（`0cb17c0:tests/m30/memory_chat_process_test.py:870`）：仅选择文字无外部工具预留；验证发送与回执的先后，保留选择后中断重开的单次交付检查。
 - 2026-12-21：补测后 Linux Debug `cmake --build build/debug -j 8` 与 `ctest --test-dir build/debug -j 4 --output-on-failure` 全量通过（231/231）。
   `python3 tools/check_docs.py .`、`python3 tools/check_architecture.py .`、变更行 clang-format 及 `git diff --check` 通过。仅内部路径，M47-02 不关闭。

@@ -48,9 +48,9 @@
   未改变生产代码、构建选项、依赖或配置。送审时尚未确认本组方案。
 - 走读：问候不必登记目标；同一周期约定的两次唤醒不能创建两份本期工作；更正在提交前须能阻止旧动作，
   提交后须查证；答复已送达但登记中断与报表已送达但记忆中断，所需续接不同，均不得重发。
-- 历史对照：[丢失回执与撤权](../../tests/m37/managed_conversation_test.cpp#L141)、
-  [关闭、重开与重复输入](../../tests/m37/managed_conversation_test.cpp#L305)、
-  [分步受理](../../tests/m40/managed_turn_admission_test.cpp#L61)。仅用作故障场景来源，不据此保留旧接口。
+- 历史对照：丢失回执与撤权（`99fea7e6:tests/m37/managed_conversation_test.cpp:141`）、
+  关闭、重开与重复输入（`99fea7e6:tests/m37/managed_conversation_test.cpp:305`）、
+  分步受理（`99fea7e6:tests/m40/managed_turn_admission_test.cpp:61`）。仅用作故障场景来源，不据此保留旧接口。
 - 在仓库根目录执行文档检查通过。验证链接、围栏、格式和需求编号引用，不验证运行行为。仅交付设计，
   未运行产品测试或设备联验；后续实施获准后由 Mira Maintainers 在唯一入口补做故障注入与 Mirage 联验。
 
@@ -75,7 +75,7 @@
 
 - [宿主入口 0.1](../design/host-intake.md)及 DEC-296 送审时待确认。走读忙时重复、冲突与越权、写入丢回执、
   已收后拒绝执行、关停重开、更正先受理与旧动作先交接两种顺序。核对[输入账本](../../src/interaction/input_ledger.cpp#L297)
-  与[渠道交接](../../src/host/managed_conversation.cpp#L406)，尚无真实渠道的迟到重投及交接证明。
+  与渠道交接（`99fea7e6:src/host/managed_conversation.cpp:406`），尚无真实渠道的迟到重投及交接证明。
 - 与首组同一环境和工作树，仅改文档，无构建、依赖或架构策略差异。以下检查通过，不证明并发行为。
   未运行产品测试或设备联验：本组不含实现。获准实施后由 Mira Maintainers 按入口第 5 节做故障注入，
   再与 Mirage 集成者核对真实渠道。原测试仅为场景参照，未作为新接口的运行证据。
@@ -152,7 +152,7 @@
 ### 2026-12-21 · M42-05 送审
 
 - [能力设计 0.1](../design/capability-effects.md)与 DEC-299 送审时待确认。对照渠道契约（`99fea7e6:include/mira/managed_conversation.hpp:90`）、
-  [发送](../../src/host/managed_conversation.cpp#L406)与 Mirage `b160389f` 跟进交付、文件、模型及连续观察路径。
+  发送（`99fea7e6:src/host/managed_conversation.cpp:406`）与 Mirage `b160389f` 跟进交付、文件、模型及连续观察路径。
   尚不能证明现有适配器可在最后交接时与收件暂缓同序，列为相关副作用接入前的阻塞项。走读内层外发、
   确认中撤权、跨路线未决、分段缺口及双键截断。`MIRA-20261208-001` 仍为 `Open`。
 - 既有场景参照：[原生工具](../../tests/m40/tool_catalog_test.cpp#L42)、[MCP](../../tests/m40/mcp_catalog_test.cpp#L20)、

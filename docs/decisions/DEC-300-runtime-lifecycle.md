@@ -6,7 +6,7 @@
 
 ## 背景与问题
 
-[完整服务](../../src/host/managed_conversation_open.cpp#L208)同时使用外部执行器和[内部 Runtime 实例的执行器](../../src/runtime/runtime.cpp#L160)。
+完整服务（`99fea7e6:src/host/managed_conversation_open.cpp:208`）同时使用外部执行器和[内部 Runtime 实例的执行器](../../src/runtime/runtime.cpp#L160)。
 [接管命令](../../src/runtime/runtime.cpp#L865)不以平台中断结果为生效条件。需要明确任务停止、设备已释放、
 服务已关闭、外部效果已知这四种结论各由什么证明，尤其是停止失败和回执丢失同时发生时。
 

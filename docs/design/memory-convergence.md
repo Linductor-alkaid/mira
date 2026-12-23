@@ -16,25 +16,25 @@
 版本同[入口差异 §1](conversation-cutover.md)：Mira `99fea7e6`、Mirage `b160389f`。完整入口指非 `dispatch_only`
 的 `open + receive`，不等于现役 Mirage 的普通消息路径。以下为代码可达条件，未观测部署流量。
 
-- **完整入口。** [打开 165–220](../../src/host/managed_conversation_open.cpp#L165)连接事件、检查点、附件、记忆、社会目录和历史索引。
+- **完整入口。** 打开 165–220（`99fea7e6:src/host/managed_conversation_open.cpp:165`）连接事件、检查点、附件、记忆、社会目录和历史索引。
   持久记录分页已开；自动召回组只有 `Episode` 与 `EnvironmentFact`，各 4 条、4096 字节。
   [工作绑定 93–104](../../src/interaction/interaction_memory.cpp#L93)给出 User 和 Session；[分组查询 390–419](../../src/context/memory_agent_jobs.cpp#L390)仍受范围约束。
-  [入口 899–949](../../src/host/managed_conversation.cpp#L899)还单独取历史、装社会工具、有条件地读约定。两组不等于只有两类内容，也不证明世界图已接入。
+  入口 899–949（`99fea7e6:src/host/managed_conversation.cpp:899`）还单独取历史、装社会工具、有条件地读约定。两组不等于只有两类内容，也不证明世界图已接入。
 - **Mirage。** `integration/mira/src/model_layer.cpp:1815–1879` 把宿主历史转成 `settled_history`，有 `learning` 时再召回偏好；
   `workflow_learning_store.cpp:388–458` 有本地身份才另建按 `memory_user_scope` 读取的服务，绑定使用回执。
-  有记忆服务和产品会话标识时还绑定社会工具。调用的是 [单轮路径 779–791](../../src/host/managed_conversation.cpp#L779)，
-  [临时索引 261–354](../../src/host/dialog_history.hpp#L261)按传入历史重建。**可同时读取不证明同一偏好每次双写。**
-- **历史有两种来源。** 完整入口[推进持久索引 910–917](../../src/host/managed_conversation.cpp#L910)，
-  [按会话取最近和相关候选 101–123](../../src/host/dialog_history.hpp#L101)，再按事件号[补取原话 142–184](../../src/host/dialog_history.hpp#L142)。
+  有记忆服务和产品会话标识时还绑定社会工具。调用的是 单轮路径 779–791（`99fea7e6:src/host/managed_conversation.cpp:779`），
+  临时索引 261–354（`99fea7e6:src/host/dialog_history.hpp:261`）按传入历史重建。**可同时读取不证明同一偏好每次双写。**
+- **历史有两种来源。** 完整入口推进持久索引 910–917（`99fea7e6:src/host/managed_conversation.cpp:910`），
+  按会话取最近和相关候选 101–123（`99fea7e6:src/host/dialog_history.hpp:101`），再按事件号补取原话 142–184（`99fea7e6:src/host/dialog_history.hpp:142`）。
   [事件投影 35–79](../../src/model/conversation_log.cpp#L35)能从事件正文取出发言。这不是按社会对象统一检索的证明。
 
 | 六类内容 | 当前能看到的读写与边界 | 新版保留的责任（已确认目标，不是现状） |
 | --- | --- | --- |
-| 人格与自我 | [可选绑定 290–311、414](../../src/host/managed_conversation_open.cpp#L290)给普通与到期网关同一提供者；[目录 44–73](../../src/model/agent_persona.cpp#L44)核对当前修订 | 两处使用同一自我；当前配置不等于人格变化史，也不能由发言人偏好改写 |
+| 人格与自我 | 可选绑定 290–311、414（`99fea7e6:src/host/managed_conversation_open.cpp:290`）给普通与到期网关同一提供者；[目录 44–73](../../src/model/agent_persona.cpp#L44)核对当前修订 | 两处使用同一自我；当前配置不等于人格变化史，也不能由发言人偏好改写 |
 | 经历 | [确定性整理 42–75、202–218](../../src/context/memory_consolidation.cpp#L42)用结算事件生成 `conversation answered` 或任务完成候选 | 普通事项由记忆角色选记，实际社会效果必记；用操作结果核对对象、目的和结果 |
-| 社会对象 | [工具选择 520–530、533–560](../../src/host/managed_conversation.cpp#L520)把两种偏好选择都交给当前发言人的 `speaker.retain`；[目录 900–932](../../src/storage/sqlite_social_directory.cpp#L900)按账号找对象并复查绑定 | 部署者参与交谈时也是社会对象；保留认证、对象映射、关系与证据归属，不另建 User 画像 |
+| 社会对象 | 工具选择 520–530、533–560（`99fea7e6:src/host/managed_conversation.cpp:520`）把两种偏好选择都交给当前发言人的 `speaker.retain`；[目录 900–932](../../src/storage/sqlite_social_directory.cpp#L900)按账号找对象并复查绑定 | 部署者参与交谈时也是社会对象；保留认证、对象映射、关系与证据归属，不另建 User 画像 |
 | 世界知识 | [事实写入约束 111–142](../../src/context/world_fact.cpp#L111)及[按实体属性查询 1384–1434](../../src/storage/sqlite_memory_store.cpp#L1384)已有时态检查；自动召回不等于调用这条精确查询 | 复用状态与条件证据；有向图及转移执行留 M43-06，不能从命中推定眼前状态 |
-| 目标 | [约定快照 936–949](../../src/host/managed_conversation.cpp#L936)读目标记录并提供决定工具 | 意向与约定持有当前决定及期次，记忆提供检索、上下文和变化查询；不复制可编辑目标或恢复历史建约 |
+| 目标 | 约定快照 936–949（`99fea7e6:src/host/managed_conversation.cpp:936`）读目标记录并提供决定工具 | 意向与约定持有当前决定及期次，记忆提供检索、上下文和变化查询；不复制可编辑目标或恢复历史建约 |
 | 技能 | [恢复教训 27–61、65–92](../../src/workflow/workflow_recovery_memory.cpp#L27)检查工作流范围、验证等级和访问资格；不是普通消息的默认召回组 | 保留方法、提示、教训及流程定义；执行权和本次断点另属能力执行、任务推进，详审留 M43-06 |
 
 ## 2. 静态反例与推断：哪些旧判断不能直接沿用
@@ -43,11 +43,11 @@
 
 [旧偏好意图 77、191–214、302–310](../../src/context/memory_preference.cpp#L77)从认证主体构造 User 范围，按键值、版本提出变更。
 [旧提议工具 8–11](../../src/context/memory_preference_tool.cpp#L8)是 `memory_propose_preference`，要求人工评审；[提议存储 42–84](../../src/context/memory_preference_storage.cpp#L42)读取独立证据。
-完整入口的 `retain_preference` [选择当前说话人的陈述 68–113](../../src/host/dialog_social.hpp#L68)，
+完整入口的 `retain_preference` 选择当前说话人的陈述 68–113（`99fea7e6:src/host/dialog_social.hpp:68`），
 和 `retain_social_preference` 分别复用[解析与原句核对 289–330](../../src/interaction/interaction_memory_intent.cpp#L289)，此处限回复风格与语言。
-[写入 233–244](../../src/host/dialog_social.hpp#L233)分别记录本人陈述与推断，不是两个身份。**推断：** 按 `preference` 名字整组删除会丢掉已接线的发言人证据。
+写入 233–244（`99fea7e6:src/host/dialog_social.hpp:233`）分别记录本人陈述与推断，不是两个身份。**推断：** 按 `preference` 名字整组删除会丢掉已接线的发言人证据。
 
-[社会召回 159–163、247–254](../../src/host/dialog_social.hpp#L159)对返回的断言按 `recorded_at` 降序取首条；世界事实查询则先按生效时间排序，
+社会召回 159–163、247–254（`99fea7e6:src/host/dialog_social.hpp:159`）对返回的断言按 `recorded_at` 降序取首条；世界事实查询则先按生效时间排序，
 同一生效和记录时间有歧义会报出，最新值有效区间已结束时返回 `Expired`。**推断：** 若两条同范围断言都入选且记录顺序与生效顺序相反，
 前者不能保证选到当前值。不是已复现的事故，也不能把世界事实 SQL 直接套到不同报告人的矛盾陈述上。
 
@@ -55,10 +55,10 @@
 
 1. 完整入口传空 `MemoryAgentProcessor`。[任务 541、631、670](../../src/context/memory_agent_jobs.cpp#L541)仍执行确定性整理；
    [另一模型路径 293–321](../../src/context/memory_agent_model.cpp#L293)另建任务、会话、路由和网关。存在工厂不证明完整入口调用了它，更不是已接入记忆角色评分。
-2. [模型执行后 1013–1037](../../src/host/managed_conversation.cpp#L1013)按有无答复处理发言人信息，先于[渠道发送 320–345](../../src/host/managed_conversation.cpp#L320)。
-   `if (sent)` 判断返回是否有值；[派发 419–446](../../src/host/managed_conversation.cpp#L419)能返回 `NotSent` 或 `Uncertain` 的正常回执。
-   因此有服务时这些结果也能走到 `Record` 请求，不能据此认定已送达；[约定登记 1072–1094](../../src/host/managed_conversation.cpp#L1072)另核对交付状态。
-3. [记录取页 461–469](../../src/context/memory_agent_jobs.cpp#L461)按工作会话、任务和快照边界读取，交付则有[独立日志键 189–195](../../src/host/managed_conversation.cpp#L189)。
+2. 模型执行后 1013–1037（`99fea7e6:src/host/managed_conversation.cpp:1013`）按有无答复处理发言人信息，先于渠道发送 320–345（`99fea7e6:src/host/managed_conversation.cpp:320`）。
+   `if (sent)` 判断返回是否有值；派发 419–446（`99fea7e6:src/host/managed_conversation.cpp:419`）能返回 `NotSent` 或 `Uncertain` 的正常回执。
+   因此有服务时这些结果也能走到 `Record` 请求，不能据此认定已送达；约定登记 1072–1094（`99fea7e6:src/host/managed_conversation.cpp:1072`）另核对交付状态。
+3. [记录取页 461–469](../../src/context/memory_agent_jobs.cpp#L461)按工作会话、任务和快照边界读取，交付则有独立日志键 189–195（`99fea7e6:src/host/managed_conversation.cpp:189`）。
    [整理 670–708](../../src/context/memory_agent_jobs.cpp#L670)先写目标、使快照失效，再保存页位置；[恢复 129–144](../../src/context/memory_agent_record.cpp#L129)读进度。
    **推断：** 中断后旧位置不能证明未写，结算候选不证明已送达。也不能因回复未送达就否定甲确实表达过偏好。
 
@@ -74,18 +74,18 @@
 | [在线投影 251、重建 292、332](../../src/interaction/interaction_memory_settlement.cpp#L251) | 分别跳过在线更新、过期候选及读取事件后已过期的原输入 |
 | [发现 382、410](../../src/interaction/interaction_memory.cpp#L382)和[续办 511–518](../../src/interaction/interaction_memory.cpp#L511) | 扫描前后两次过滤，即使已知任务也会明确拒绝续办 |
 
-[默认窗口 529](../../src/internal/mira/interaction_coordinator.hpp#L529)为 24 小时，[普通收件 181](../../src/host/managed_conversation.cpp#L181)有 90 秒期限。
+[默认窗口 529](../../src/internal/mira/interaction_coordinator.hpp#L529)为 24 小时，普通收件 181（`99fea7e6:src/host/managed_conversation.cpp:181`）有 90 秒期限。
 **推断：** 对普通轮次更直接的反例是送达后断电、隔天重开。跨窗才完成是通用完成回调的边界例，不声称普通轮次正常能跑一天。
 只改最后一处既找不回被跳过的工作，也不能补建从未保存的依据。
 
 [组合恢复 43–67](../plans/m47-task-convergence.md#M47-01)分别启动记录、技能提示、世界事实轮询，
 [外层 12–28](../plans/m47-task-convergence.md#M47-01)再装承诺发现；[清扫接口 488–510](../../src/runtime/context_memory_supervisor.cpp#L488)由调用者调度。
-所查两仓入口未见启动这些组合宿主或调用这两个清扫接口。完整入口[确有到期恢复 243–251](../../src/host/managed_conversation_commitments.cpp#L243)，
+所查两仓入口未见启动这些组合宿主或调用这两个清扫接口。完整入口确有到期恢复 243–251（`99fea7e6:src/host/managed_conversation_commitments.cpp:243`），
 不能以此推定记忆清扫已启动，也不据此判定所有下层恢复函数不可达。
 
 ### D. 使用回执、删除回执和文件预算各自只覆盖了一部分
 
-- **续期。** [网关 544–567](../../src/model/model_gateway.cpp#L544)按入选记录和响应状态生成回执，[入口 998–1029](../../src/host/managed_conversation.cpp#L998)暂存后写回。
+- **续期。** [网关 544–567](../../src/model/model_gateway.cpp#L544)按入选记录和响应状态生成回执，入口 998–1029（`99fea7e6:src/host/managed_conversation.cpp:998`）暂存后写回。
   [使用表 56–61、96–101](../../src/storage/sqlite_memory_usage.hpp#L56)更新次数和 `last_used`；[写入 1044–1054](../../src/storage/sqlite_memory_store.cpp#L1044)缺省按记录时间给期限，
   [查询 1487](../../src/storage/sqlite_memory_store.cpp#L1487)和[清扫 2925–2928](../../src/storage/sqlite_memory_store.cpp#L2925)看 `expires_at`。
   **推断：** 已返回但被裁掉的命中会漏计；只改生成回执的位置也不会自动改变上述到期判断。世界事实的业务有效期不能随遗忘续期一起延长。
