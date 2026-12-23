@@ -1,8 +1,8 @@
 # 受管子代理
 
-> 头文件：`mira/subagent.hpp`、`mira/conversation_loop.hpp`
-> 决策：[DEC-099](../decisions/DEC-099-managed-subagent-delegation.md)
-> 实施：[M34](../plans/m34-managed-subagent-delegation.md)
+> Core 内部头文件（非宿主入口）：`mira/subagent.hpp`、`mira/conversation_loop.hpp`
+> 决策：[DEC-099](../decisions/DEC-099-managed-subagent-delegation.md)、[DEC-303](../decisions/DEC-303-task-convergence.md)
+> 实施：[M34](../plans/m34-managed-subagent-delegation.md)、[M47-02g](../plans/m47-task-convergence.md)
 
 `SubagentCoordinator` 是单个父任务的 Harness owner。它以独立 SessionId/TaskId 创建
 无观察 child ConversationLoop，用外部注入的 kairo Executor 管理 parent/child worker，
@@ -10,13 +10,15 @@
 
 ## 接线与所有权
 
-先注册所有 profile，再将 `tools()` 返回的注册项加入父 BuiltinToolRegistry；调用
+要委派时，先注册所有 profile，再将 `tools()` 返回的注册项加入父 BuiltinToolRegistry；调用
 `tools()` 会冻结 profile 目录，并把可选名称枚举与描述放入 spawn 工具 schema。
-配置完父 loop 后转移给 `start_parent()`；返回的 shared_future 必须消费。
+`start_parent()` 自行组装任务角色和父循环，不接收外部拼装的循环。即使不委派也使用同一方法。
+从已准入的 `TaskSnapshot` 只取任务、会话和代次，首代 `0` 有效；目标和初始约束取自 Runtime 原记录。
+worker 获准后才提交 `StartTask`，接手失败不发模型请求。成功返回的 shared_future 必须消费。
 委派的内部验证见 [M34 测试](../../tests/m34/m34_subagent_test.cpp)。
 
 ```cpp
-mira::SubagentCoordinator owner(executor, parent_spec, events, artifacts, runtime_id);
+mira::SubagentCoordinator owner(executor, admitted_task_snapshot, events, artifacts, runtime_id);
 mira::SubagentProfile reader;
 reader.name = "reader";
 reader.description = "Read-only investigation";
@@ -37,37 +39,35 @@ for (auto &tool : owner.tools()) {
     auto registered = parent_registry->register_tool(std::move(tool.spec), std::move(tool.handler));
     // registered 失败时中止启动；配置阶段不要并发修改 registry。
 }
-parent_loop->set_tool_registry(parent_registry);
-auto started = owner.start_parent(std::move(parent_loop), context);
+auto started = owner.start_parent(runtime, gateway, profile_id, parent_registry);
 // started 成功后，由外部 owner 消费结果并关闭：
 auto result = started.value().get();
 auto closed = owner.close();
 // 检查 result/closed，然后才能释放 gateway/transport 或 shutdown Executor。
 ```
 
-父 loop 仍引用宿主 gateway，宿主须保持 gateway、transport、模型回调等依赖存活到
-future 结算和 close 成功。factory 同步运行在 child 的受管 I/O worker；创建过程也
-须检查 OperationContext、使用可解除阻塞的网络/平台路径。provider 以 unique_ptr
-移交给 child；共享 transport、工具 handler 和捕获状态的并发安全由宿主负责。
+Mira 内部 owner 负责保持 Runtime、gateway、transport 和回调依赖存活到 future 结算及 close 成功。
+可选的末参数 `OperationContext` 只传执行自身的取消与期限，不传到期扫描的短时上下文。
+暂停、接管、进入恢复、取消、等待持久化确认或终态会使原执行失效。父子工作协作停止，不重启旧 worker。
+factory 在 child 受管 I/O worker 内同步执行，须检查 OperationContext 和支持解除阻塞；provider 由 child 独占。
 
-coordinator 生成的 child 是 Harness 的无观察任务身份，不会调用
-MiraRuntime::open_session(environment) 或自动提交设备任务。宿主若还使用 MiraRuntime
-管理父任务终态，应在该 future 结算后按已有控制面完成它，不能提前将父 Task 结算。
+子工作有独立的内部身份，不调用 `open_session(environment)`，也不自动提交设备任务。
+父循环返回的是内部工作报告，不触发任务完成、承诺履约或对外交付。正式服务的自动交接与核验仍待接线。
 
-## 模型工具与宿主控制
+## 模型工具与内部控制
 
 | 接口 | 语义 |
 | --- | --- |
 | `spawn_agent(profile, prompt)` | 只接受冻结目录中的 profile，返回 session_id/task_id/execution_id 和 started；不返回最终答案 |
 | `get_agent(handle)` | 读取本 parent 所属准确执行的状态、有限答案和 safe_summary |
 | `cancel_agent(handle)` | 请求该执行协作取消；返回状态不代表 worker 已释放 |
-| `spawn/get/cancel` | 宿主的类型化对应接口；spawn 校验调用 context 的 parent Session/Task/epoch |
+| `spawn/get/cancel` | 内部类型化接口；spawn 校验调用 context 的 parent Session/Task/epoch |
 | `request_cancel()` | 封准入并取消整个 root，包括 child 和父等待 |
-| `request_human_takeover()` | 封准入、取消自主执行；恢复需新任务，设备宿主仍须重新观察 |
+| `request_human_takeover()` | 封准入、取消自主执行；旧执行不自动复活，恢复操作前须重新观察 |
 | `close(timeout)` | 外部 owner 请求停止并等待真实收尾，再 join 句柄；超时可重试 |
 
 模型工具通过同一 BuiltinToolRegistry/schema/请求暴露边界调用，可与 DEC-097 工具选择
-组合。工具 handler 只捕获 weak owner，owner 关闭后不可再执行。宿主可在 close 后用
+组合。工具 handler 只捕获 weak owner，owner 关闭后不可再执行。内部 owner 可在 close 后用
 `get()` 检查保留记录。不存在名称到权限的隐式转换，也没有任意 Session 路由。
 
 `SubagentHandle` 绑定三个稳定 ID，不允许只用 SessionId 取消；错误或其他 owner 的
@@ -138,10 +138,7 @@ Applied 时也停止并要求对账，避免模型盲目重发。未知结果不
 
 ## 父循环等待与继续
 
-coordinator 接管父 loop 的 continuation source 与事件存储接线，替换原有设置。
-需要保留的其他宿主数据应使用独立的 ModelInputSupplier/用户输入通道接线。
-每次请求前收取已完成
-child，父模型拟给出无工具文本时，如果仍有 child 则等待一个结果并继续同一 run。
+coordinator 为父循环设置 continuation source 与事件存储。每次请求前收取已完成的 child，父模型拟给出无工具文本时，如果仍有 child 则等待一个结果并继续同一 run。
 等待在独立 I/O worker 上，不占用默认有限任务池；20 ms 条件变量等待片段用于
 观察无主动唤醒的取消探针，不是另建任务调度器。
 
@@ -171,7 +168,7 @@ wait=true 调用。后者允许协作等待；回调须有可解除阻塞的路�
 收尾 → 外部 owner join worker → 释放依赖 → shutdown(true)。父结果 future 要等
 child 真正收尾；收到 abort 不代表释放。close 超时返回 DeadlineExceeded，依赖必须
 继续存活并补跑 close，不能强杀或销毁正在访问的宿主资源。worker 内 close 返回
-InvalidState，避免自等待。析构只作兜底，宿主必须显式检查 close 的结果。
+InvalidState，避免自等待。析构只作兜底，内部 owner 必须显式检查 close 的结果。
 
 领取结果不清除 `get(handle)` 所需的快照。已有 worker 句柄和历史快照随协调器保留，
 Executor 注册由 Executor 自身释放；活跃数上限不代表长期内存恒定。
@@ -179,9 +176,10 @@ Executor 注册由 Executor 自身释放；活跃数上限不代表长期内存�
 
 ## 事件、产物与恢复边界
 
-`SubagentParentStarted/Rejected/Waiting/Stopping/Settled`、`SubagentSpawned/Settled`、
+`SubagentParentStarting/Rejected/Waiting/Stopping/Settled`、`SubagentSpawned/Settled`、
 `SubagentCancellationRequested`、`SubagentResultClaimed` 都带 schema_version=1 和
 parent/execution 身份；child 事件另带 child Session/Task/execution。
+`SubagentParentStarting` 表示尝试启动，不证明 worker 或任务已获准。
 `parent_task_epoch` 为保留完整 uint64 的十进制字符串。parent 事件写在
 parent 会话，child loop/model 事件在 child 会话。事件不复制 prompt、profile 描述或
 答案原文；成功结果以 Sensitive artifact 保存，事件记录 artifact ID/digest/字节。

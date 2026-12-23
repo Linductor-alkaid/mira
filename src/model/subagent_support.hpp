@@ -50,13 +50,14 @@ struct SubagentCoordinator::State final : std::enable_shared_from_this<State> {
         std::optional<kairo::WorkerHandle> worker;
     };
 
-    State(kairo::Executor &ex, AgentLoopSpec spec, std::shared_ptr<IEventStore> log,
+    State(kairo::Executor &ex, const TaskSnapshot &task, std::shared_ptr<IEventStore> log,
           std::shared_ptr<IArtifactStore> store, RuntimeId id, SubagentConfig bounds)
-        : executor(ex), parent(std::move(spec)), events(std::move(log)),
-          artifacts(std::move(store)), runtime(id), config(bounds) {}
+        : executor(ex), parent{task.id, task.session_id, task.epoch, {}, {}},
+          events(std::move(log)), artifacts(std::move(store)), runtime(id), config(bounds) {}
 
     kairo::Executor &executor;
-    const AgentLoopSpec parent;
+    AgentLoopSpec parent;
+    std::weak_ptr<const OperationId> active_execution;
     std::shared_ptr<IEventStore> events;
     std::shared_ptr<IArtifactStore> artifacts;
     RuntimeId runtime;

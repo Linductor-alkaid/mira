@@ -477,6 +477,8 @@ enum class CommandKind : std::uint8_t {
     // Stage C (DEC-023): carries a WorkflowRun escalation into WaitingAgent;
     // the task enters Recovering through the single-writer control plane.
     BeginTaskRecovery,
+    // Internal handoff of an admitted task to its first execution.
+    StartTask,
 };
 
 enum class ReceiptStatus : std::uint8_t { Accepted, Rejected };

@@ -7,18 +7,19 @@ using namespace mira::testing;
 
 int child_result_wakes_parent_and_preserves_history() {
     ConversationFixture fixture;
+    AdmittedTask task{fixture};
     auto log = std::make_shared<SubagentTestLog>();
     auto artifacts = std::make_shared<MemoryArtifactStore>();
     auto probe = std::make_shared<SubagentProbe>();
     probe->blocked = true;
-    SubagentCoordinator owner(fixture.executor_, fixture.spec_, log, artifacts, fixture.runtime_);
+    SubagentCoordinator owner(fixture.executor_, task.snapshot, log, artifacts, fixture.runtime_);
     MIRA_CHECK(owner.register_profile(subagent_profile(probe)));
     const auto tools = register_subagent_tools(owner, *fixture.registry_);
     MIRA_CHECK(tools.size() == 3);
     fixture.use_provider(
         {tool_call_response(tools[0], R"({"profile":"reader","prompt":"private child prompt"})"),
          text_response("waiting for the child"), text_response("final integrated answer")});
-    auto started = owner.start_parent(subagent_parent(fixture), conversation_context());
+    auto started = task.start(owner);
     MIRA_CHECK(started);
     MIRA_CHECK(probe->wait_entered());
     MIRA_CHECK(log->wait("SubagentParentWaiting"));
@@ -31,6 +32,16 @@ int child_result_wakes_parent_and_preserves_history() {
     MIRA_CHECK(result.value().total_turns == 3);
     const auto requests = fixture.provider_->requests();
     MIRA_CHECK(requests.size() == 3);
+    MIRA_CHECK(task.snapshot.epoch == 0 && requests.front().task_id == task.snapshot.id);
+    MIRA_CHECK(requests.front().input.front().provenance.source == "mira.task.system.v1");
+    const auto prompt = fixture.provider_->request_text(0);
+    MIRA_CHECK(prompt.find("Request: Review the release") != std::string::npos);
+    MIRA_CHECK(prompt.find("Task constraint: Check the archive") != std::string::npos);
+    MIRA_CHECK(prompt.find("Task constraint: Keep the originals") != std::string::npos);
+    const auto current = task.runtime.task_snapshot(task.snapshot.id);
+    MIRA_CHECK(current && current.value().state == TaskState::Observing &&
+               current.value().control_sequence > task.snapshot.control_sequence &&
+               !current.value().terminal_outcome);
     MIRA_CHECK(requests[2].input.size() == 6);
     MIRA_CHECK(std::holds_alternative<ToolCallPart>(requests[2].input[2].content.front()));
     MIRA_CHECK(std::holds_alternative<ToolResultPart>(requests[2].input[3].content.front()));
@@ -40,10 +51,10 @@ int child_result_wakes_parent_and_preserves_history() {
     MIRA_CHECK(fixture.provider_->request_text(2).find("child finding") != std::string::npos);
     const auto child_requests = probe->recorded();
     MIRA_CHECK(child_requests.size() == 1 && child_requests[0].tools.empty());
-    MIRA_CHECK(child_requests[0].task_id != fixture.spec_.task_id);
+    MIRA_CHECK(child_requests[0].task_id != task.snapshot.id);
     MIRA_CHECK(child_requests[0].input.front().provenance.source == "test.child.system.v1");
     MIRA_CHECK(log->count("SubagentResultClaimed") == 1);
-    const auto handle = spawned_handle(*log, fixture.spec_.session_id);
+    const auto handle = spawned_handle(*log, task.snapshot.session_id);
     MIRA_CHECK(handle);
     const auto snapshot = owner.get(*handle);
     MIRA_CHECK(snapshot && snapshot.value().claimed && snapshot.value().result_artifact);
@@ -51,7 +62,7 @@ int child_result_wakes_parent_and_preserves_history() {
     const auto artifact = artifacts->open(*snapshot.value().result_artifact);
     MIRA_CHECK(artifact && artifact.value().size() == std::string("child finding").size());
     EventQuery query;
-    query.session_id = fixture.spec_.session_id;
+    query.session_id = task.snapshot.session_id;
     const auto page = log->read(query);
     MIRA_CHECK(page);
     // DEC-104: the parent's AssistantSpeech events carry the model-produced
@@ -75,12 +86,44 @@ int child_result_wakes_parent_and_preserves_history() {
     return 0;
 }
 
+int only_one_execution_can_claim_an_admitted_task() {
+    ConversationFixture fixture;
+    AdmittedTask task{fixture};
+    auto log = std::make_shared<SubagentTestLog>();
+    auto artifacts = std::make_shared<MemoryArtifactStore>();
+    fixture.use_provider({text_response("internal report")});
+    // A stale identity cannot take the task. Snapshot content is not an input channel.
+    auto stale = task.snapshot;
+    ++stale.epoch;
+    SubagentCoordinator wrong(fixture.executor_, stale, log, artifacts, fixture.runtime_);
+    MIRA_CHECK(!task.start(wrong) && wrong.close());
+    MIRA_CHECK(fixture.provider_->requests().empty());
+    auto edited = task.snapshot;
+    edited.user_constraints = {"invented constraint"};
+    SubagentCoordinator first(fixture.executor_, edited, log, artifacts, fixture.runtime_);
+    SubagentCoordinator duplicate(fixture.executor_, task.snapshot, log, artifacts,
+                                  fixture.runtime_);
+    auto started = task.start(first);
+    MIRA_CHECK(started);
+    const auto refused = task.start(duplicate);
+    MIRA_CHECK(!refused && refused.error().code == ErrorCode::InvalidState && duplicate.close());
+    const auto late = task.runtime.reject_task_start(task.snapshot.id, refused.error());
+    MIRA_CHECK(late && late.value().outcome(3s).value().status == SettlementStatus::NoOp);
+    MIRA_CHECK(started.value().wait_for(3s) == std::future_status::ready);
+    MIRA_CHECK(started.value().get().value().outcome == ConversationOutcome::Answered);
+    MIRA_CHECK(first.close() && fixture.provider_->requests().size() == 1);
+    MIRA_CHECK(fixture.provider_->request_text(0).find("invented constraint") == std::string::npos);
+    MIRA_CHECK(fixture.provider_->request_text(0).find("Check the archive") != std::string::npos);
+    return 0;
+}
+
 int multiple_children_progress_without_default_pool_workers() {
     ConversationFixture fixture;
+    AdmittedTask task{fixture};
     auto log = std::make_shared<SubagentTestLog>();
     auto artifacts = std::make_shared<MemoryArtifactStore>();
     auto probe = std::make_shared<SubagentProbe>();
-    SubagentCoordinator owner(fixture.executor_, fixture.spec_, log, artifacts, fixture.runtime_);
+    SubagentCoordinator owner(fixture.executor_, task.snapshot, log, artifacts, fixture.runtime_);
     MIRA_CHECK(owner.register_profile(subagent_profile(probe)));
     const auto tools = register_subagent_tools(owner, *fixture.registry_);
     auto response = tool_call_response(tools[0], R"({"profile":"reader","prompt":"a"})", "a");
@@ -105,7 +148,7 @@ int multiple_children_progress_without_default_pool_workers() {
     });
     const bool busy = first_ready.wait_for(3s) == std::future_status::ready &&
                       other_ready.wait_for(3s) == std::future_status::ready;
-    const auto started = owner.start_parent(subagent_parent(fixture), conversation_context());
+    const auto started = task.start(owner);
     const auto ready = started && started.value().wait_for(3s) == std::future_status::ready;
     release.set_value();
     first.get();
@@ -122,21 +165,22 @@ int multiple_children_progress_without_default_pool_workers() {
 int child_failures_are_structured() {
     for (int mode = 0; mode < 2; ++mode) {
         ConversationFixture fixture;
+        AdmittedTask task{fixture};
         auto log = std::make_shared<SubagentTestLog>();
         auto probe = std::make_shared<SubagentProbe>();
         probe->throws = mode == 0;
         probe->fails = mode == 1;
-        SubagentCoordinator owner(fixture.executor_, fixture.spec_, log,
+        SubagentCoordinator owner(fixture.executor_, task.snapshot, log,
                                   std::make_shared<MemoryArtifactStore>(), fixture.runtime_);
         MIRA_CHECK(owner.register_profile(subagent_profile(probe)));
         const auto tools = register_subagent_tools(owner, *fixture.registry_);
         fixture.use_provider(
             {tool_call_response(tools[0], R"({"profile":"reader","prompt":"test"})"),
              text_response("handled failure"), text_response("handled failure")});
-        const auto started = owner.start_parent(subagent_parent(fixture), conversation_context());
+        const auto started = task.start(owner);
         MIRA_CHECK(started && started.value().wait_for(3s) == std::future_status::ready);
         MIRA_CHECK(started.value().get());
-        const auto handle = spawned_handle(*log, fixture.spec_.session_id);
+        const auto handle = spawned_handle(*log, task.snapshot.session_id);
         MIRA_CHECK(handle);
         const auto snapshot = owner.get(*handle);
         MIRA_CHECK(snapshot && snapshot.value().status == SubagentStatus::Failed);
@@ -157,6 +201,7 @@ int child_failures_are_structured() {
 int main() {
     for (const auto test :
          {child_result_wakes_parent_and_preserves_history,
+          only_one_execution_can_claim_an_admitted_task,
           multiple_children_progress_without_default_pool_workers, child_failures_are_structured}) {
         if (const auto result = test(); result != 0)
             return result;

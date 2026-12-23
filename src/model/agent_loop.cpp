@@ -355,10 +355,7 @@ AgentLoop::build_request(ToolDiscovery &discovery, const AgentLoopSpec &spec,
     user_item.role = ModelRole::User;
     user_item.provenance.source = "mira.agent-loop.context.v1";
     user_item.authority = Sensitivity::Internal;
-    TextPart goal_text;
-    goal_text.text = "Goal: " + spec.goal;
-    goal_text.sensitivity = Sensitivity::Internal;
-    user_item.content.emplace_back(std::move(goal_text));
+    loop_support::append_goal(user_item, "Goal: ", spec);
 
     // User follow-ups are standing instructions: once injected they stay in
     // context for the rest of the run so an adjustment cannot vanish after a

@@ -18,6 +18,8 @@ class Executor;
 
 namespace mira {
 
+class MiraRuntime;
+
 // Stable child identity plus this exact execution. P0 creates one execution
 // per child; future continuation must mint another execution, never reuse it.
 struct SubagentHandle final {
@@ -122,7 +124,7 @@ struct SubagentConfig final {
 // No device adapter, recursive delegation, automatic delta merge or replay.
 class SubagentCoordinator final {
   public:
-    SubagentCoordinator(kairo::Executor &executor, AgentLoopSpec parent,
+    SubagentCoordinator(kairo::Executor &executor, const TaskSnapshot &task,
                         std::shared_ptr<IEventStore> events,
                         std::shared_ptr<IArtifactStore> artifacts, RuntimeId runtime,
                         SubagentConfig config = {});
@@ -135,10 +137,11 @@ class SubagentCoordinator final {
     // The profile enum/description snapshot seals further profile changes.
     // Uses weak ownership; calls after coordinator destruction fail closed.
     [[nodiscard]] std::vector<BuiltinToolRegistration> tools() const;
-    // Parent loop retains references to its gateway; host keeps dependencies
-    // alive through future settlement AND close(). One start per coordinator.
+    // The task role owns its loop. Keep gateway alive through settlement and close().
+    // Only supply execution-level stop/deadline, never a dispatch scan context.
     [[nodiscard]] Result<std::shared_future<Result<ConversationLoopResult>>>
-    start_parent(std::unique_ptr<ConversationLoop> loop, OperationContext context);
+    start_parent(MiraRuntime &runtime, ModelGateway &gateway, ModelProfileId profile,
+                 std::shared_ptr<BuiltinToolRegistry> tools, OperationContext context = {});
 
     [[nodiscard]] Result<SubagentHandle> spawn(const std::string &profile, std::string prompt,
                                                const OperationContext &caller);

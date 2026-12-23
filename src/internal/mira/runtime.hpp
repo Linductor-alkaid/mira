@@ -168,6 +168,14 @@ class MiraRuntime final {
     ShutdownReport finish_shutdown();
 
   private:
+    friend class SubagentCoordinator;
+    struct TaskExecution final {
+        std::string goal;
+        std::vector<std::string> constraints;
+        std::weak_ptr<const OperationId> active;
+    };
+    // Only after worker admission. The worker cannot prolong its own epoch.
+    Result<TaskExecution> claim_task(const OperationContext &execution);
     friend class InteractionCoordinator;
     // Coordinator-owned terminal evidence. Goal completion recorders retain
     // their separate verified-success contract.

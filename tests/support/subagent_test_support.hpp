@@ -1,6 +1,8 @@
 #pragma once
 
 #include "support/conversation_loop_support.hpp"
+#include <mira/adapters/simulator/simulator_environment.hpp>
+#include <mira/runtime.hpp>
 #include <mira/subagent.hpp>
 
 #include <condition_variable>
@@ -174,18 +176,32 @@ inline std::vector<BuiltinToolSpec> register_subagent_tools(SubagentCoordinator 
     return specs;
 }
 
-inline std::unique_ptr<ConversationLoop> subagent_parent(ConversationFixture &fixture,
-                                                         ConversationLoopConfig config = {}) {
-    return std::make_unique<ConversationLoop>(fixture.make_loop(config));
-}
+struct AdmittedTask final {
+    explicit AdmittedTask(ConversationFixture &model) : fixture(model) {
+        const auto session =
+            runtime.initialize(std::make_shared<adapters::simulator::SimulatorEnvironment>(), 3s);
+        const auto submitted = runtime.submit_task(
+            session.value(), {"Review the release", {"Check the archive", "Keep the originals"}});
+        snapshot = submitted.value().command.outcome(3s).value().task.value();
+        fixture.admission_->activate(snapshot.id, snapshot.epoch);
+    }
+    ~AdmittedTask() { (void)runtime.finish_shutdown(); }
 
-inline OperationContext subagent_caller(const ConversationFixture &fixture) {
-    auto context = conversation_context();
-    context.session = fixture.spec_.session_id;
-    context.task = fixture.spec_.task_id;
-    context.task_epoch = fixture.spec_.task_epoch;
-    return context;
-}
+    auto start(SubagentCoordinator &owner, OperationContext context = {}) {
+        return owner.start_parent(runtime, *fixture.gateway_, fixture.profile_->id,
+                                  fixture.registry_, std::move(context));
+    }
+    OperationContext caller() const {
+        auto context = conversation_context();
+        context.session = snapshot.session_id;
+        context.task = snapshot.id;
+        context.task_epoch = snapshot.epoch;
+        return context;
+    }
+    ConversationFixture &fixture;
+    MiraRuntime runtime;
+    TaskSnapshot snapshot;
+};
 
 inline std::optional<SubagentHandle> spawned_handle(SubagentTestLog &log, SessionId parent) {
     EventQuery query;

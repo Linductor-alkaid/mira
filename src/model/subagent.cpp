@@ -1,4 +1,5 @@
 #include "subagent_support.hpp"
+#include <mira/runtime.hpp>
 
 #include <algorithm>
 
@@ -24,10 +25,9 @@ std::string subagent_status_name(SubagentStatus status) {
 }
 
 Result<void> SubagentCoordinator::State::validate() const {
-    if (parent.session_id.is_nil() || parent.task_id.is_nil() || parent.task_epoch == 0 ||
-        parent.goal.empty() || runtime.is_nil() || !events || !artifacts ||
-        config.max_active == 0 || config.max_active > 16 || config.max_pending_results == 0 ||
-        config.max_pending_results > 64) {
+    if (parent.session_id.is_nil() || parent.task_id.is_nil() || runtime.is_nil() || !events ||
+        !artifacts || config.max_active == 0 || config.max_active > 16 ||
+        config.max_pending_results == 0 || config.max_pending_results > 64) {
         return error(ErrorCode::InvalidArgument, "invalid subagent coordinator configuration");
     }
     return {};
@@ -75,12 +75,12 @@ Result<void> SubagentCoordinator::State::emit(const char *type, const SubagentSn
     return {};
 }
 
-SubagentCoordinator::SubagentCoordinator(kairo::Executor &executor, AgentLoopSpec parent,
+SubagentCoordinator::SubagentCoordinator(kairo::Executor &executor, const TaskSnapshot &task,
                                          std::shared_ptr<IEventStore> events,
                                          std::shared_ptr<IArtifactStore> artifacts,
                                          RuntimeId runtime, SubagentConfig config)
-    : state_(std::make_shared<State>(executor, std::move(parent), std::move(events),
-                                     std::move(artifacts), runtime, config)) {}
+    : state_(std::make_shared<State>(executor, task, std::move(events), std::move(artifacts),
+                                     runtime, config)) {}
 
 SubagentCoordinator::~SubagentCoordinator() { (void)close(); }
 
@@ -127,7 +127,7 @@ Result<SubagentHandle> SubagentCoordinator::State::spawn(const std::string &name
                      "delegation caller is interrupted");
     }
     const std::lock_guard lock(mutex);
-    if (!accepting || closed)
+    if (!accepting || closed || active_execution.expired())
         return error(ErrorCode::InvalidState, "subagent admission is closed");
     const auto found = profiles.find(name);
     if (found == profiles.end())
@@ -251,22 +251,32 @@ Result<void> SubagentCoordinator::cancel(const SubagentHandle &handle) {
 void SubagentCoordinator::request_cancel() { state_->stop("cancelled"); }
 void SubagentCoordinator::request_human_takeover() { state_->stop("human-takeover"); }
 
-Result<std::shared_future<Result<ConversationLoopResult>>>
-SubagentCoordinator::start_parent(std::unique_ptr<ConversationLoop> loop,
-                                  OperationContext context) {
+Result<std::shared_future<Result<ConversationLoopResult>>> SubagentCoordinator::start_parent(
+    MiraRuntime &runtime, ModelGateway &gateway, ModelProfileId profile,
+    std::shared_ptr<BuiltinToolRegistry> tools, OperationContext context) {
     auto s = state_;
     if (auto valid = s->validate(); !valid)
         return valid.error();
-    if (!loop)
-        return error(ErrorCode::InvalidArgument, "parent loop is required");
+    if (profile.is_nil())
+        return error(ErrorCode::InvalidArgument, "task model profile is required");
+    ConversationLoopConfig config;
+    config.system_prompt = ConversationSystemPrompt{
+        "You are Mira's task agent. Work toward the accepted goal within its constraints. "
+        "Use tools and delegated findings as needed. Check actual effects before repeating "
+        "an action. Report evidence, unresolved work and any need for external interaction "
+        "to Mira. Your report is not delivery or proof of completion.",
+        "mira.task.system.v1"};
+    auto loop = std::make_shared<ConversationLoop>(gateway, std::move(config));
+    loop->set_tool_registry(std::move(tools));
     const std::lock_guard lock(s->mutex);
     if (s->started || s->closed || s->cancelled.load())
         return error(ErrorCode::InvalidState, "parent already started or closed");
     s->started = true;
-    s->accepting = true;
+    s->parent.profile_id = profile;
     context.session = s->parent.session_id;
     context.task = s->parent.task_id;
     context.task_epoch = s->parent.task_epoch;
+    context.step = {};
     context.operation = s->parent_execution;
     context.started_at = Timestamp::now();
     const auto weak = std::weak_ptr<State>(s);
@@ -280,7 +290,7 @@ SubagentCoordinator::start_parent(std::unique_ptr<ConversationLoop> loop,
         });
     auto promise = std::make_shared<std::promise<Result<ConversationLoopResult>>>();
     s->parent_result = promise->get_future().share();
-    if (auto stored = s->emit("SubagentParentStarted"); !stored) {
+    if (auto stored = s->emit("SubagentParentStarting"); !stored) {
         s->accepting = false;
         s->parent_done = true;
         promise->set_value(stored.error());
@@ -290,17 +300,19 @@ SubagentCoordinator::start_parent(std::unique_ptr<ConversationLoop> loop,
     worker.name = "mira-parent-" + s->parent_execution.to_string();
     worker.config.thread_name = worker.name;
     worker.worker = std::make_unique<subagent_support::Worker>(
-        [s, parent = std::shared_ptr<ConversationLoop>(std::move(loop)), context,
-         promise](kairo::StopToken stop) mutable {
+        [s, parent = std::move(loop), context, promise](kairo::StopToken stop) mutable {
             {
                 const std::lock_guard guard(s->mutex);
+                // start_parent holds this lock through worker admission and Runtime claim.
+                if (s->parent_done)
+                    return;
                 s->parent_worker_id = std::this_thread::get_id();
             }
             const auto inherited = context.cancellation_requested;
             context.cancellation_requested = [weak = std::weak_ptr<State>(s), stop, inherited] {
                 const auto state = weak.lock();
-                return !state || state->cancelled.load() || stop.stop_requested() ||
-                       (inherited && inherited());
+                return !state || state->active_execution.expired() || state->cancelled.load() ||
+                       stop.stop_requested() || (inherited && inherited());
             };
             Result<ConversationLoopResult> result{
                 error(ErrorCode::Internal, "parent execution failed")};
@@ -334,16 +346,23 @@ SubagentCoordinator::start_parent(std::unique_ptr<ConversationLoop> loop,
     } catch (...) {
         s->parent_worker.reset();
     }
-    if (!s->parent_worker || !s->parent_worker->started()) {
-        s->accepting = false;
+    const auto reject = [&](Error failure, const char *reason) {
         s->parent_done = true;
-        auto failure = error(ErrorCode::ResourceExhausted, "Executor rejected parent worker");
-        if (auto stored = s->emit("SubagentParentRejected", nullptr, "submission-rejected");
-            !stored)
+        if (auto stored = s->emit("SubagentParentRejected", nullptr, reason); !stored)
             s->audit_error = stored.error();
         promise->set_value(failure);
         return failure;
-    }
+    };
+    if (!s->parent_worker || !s->parent_worker->started())
+        return reject(error(ErrorCode::ResourceExhausted, "Executor rejected parent worker"),
+                      "submission-rejected");
+    auto work = runtime.claim_task(context);
+    if (!work)
+        return reject(work.error(), "task-not-available");
+    s->parent.goal = std::move(work.value().goal);
+    s->parent.constraints = std::move(work.value().constraints);
+    s->active_execution = std::move(work.value().active);
+    s->accepting = true;
     return s->parent_result;
 }
 

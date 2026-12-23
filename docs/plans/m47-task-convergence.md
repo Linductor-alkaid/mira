@@ -31,6 +31,8 @@ M47-02e 移除 Harness 工作预算。模型和存储容量、调用者停止、
 
 M47-02f 将已有环境和对话的外层循环合为一个。保留不同的输入与核验方式，不另建任务入口，不把内部循环复用计作正式角色已接线。
 
+M47-02g 将既有父执行绑定到 Runtime 已准入任务，只验证首次接手和停止，不用答复代替任务核验。
+
 ## 设计与决策依据
 
 - [任务收敛](../design/task-convergence.md) §2–4：明确决定建约，撤事后分类和独立宿主编排。
@@ -48,6 +50,7 @@ M47-02f 将已有环境和对话的外层循环合为一个。保留不同的输
   - [x] `M47-02d` Completed：环境与对话共用模型调用期限、终止与刷新判断。修复遇到网关错误或明确拒绝时不再重发，取消优先于新消息刷新。
   - [x] `M47-02e` Completed：取消环境、对话与委派循环的工作配额，计数只作诊断；不维护有限与持续两种路径。
   - [x] `M47-02f` Completed：共用外层推进与消息队列实现。准备时取消优先于组装错误，更正在模型调用前到达时只发送新请求。
+  - [x] `M47-02g` Completed：任务角色按 Runtime 身份领取原目标与约束，验证首代、重复领取、拒接和取消。
 - [ ] `M47-03` 验证父执行与一层子工作交接，区分“已领取”和“已用于判断”。
 
 ## 决策与冻结回答
@@ -58,7 +61,7 @@ M47-02f 将已有环境和对话的外层循环合为一个。保留不同的输
 | 状态所有者 | 目标/周期计划存储与 Mira 任务推进 | 恢复宿主复制一份待处理状态 | 任务收敛 §2–4 |
 | 删除边界 | 删除无生产调用方的 classifier/poller/recovery host；保留 goal store 和 dispatch 数据面 | 保留旧接口等待未来接线 | 用户确认：没有接口的不保留 |
 | 时序/幂等 | 保留原操作依据，效果不明禁止自动重跑 | 另起恢复线程或双入口 | DEC-302、根 AGENTS.md |
-| Executor 路由 | 无新增异步工作；剩余到期派发继续使用 Kairo timer/worker | 私有 timer 或 fire-and-forget | 根 AGENTS.md |
+| Executor 路由 | 继续使用 Kairo timer/worker 和 Runtime 串行命令；首次接手复用父 worker | 私有 timer 或 fire-and-forget | 根 AGENTS.md |
 | 依赖登记 | 不新增跨模块依赖 | 刷新架构基线 | architecture policy |
 
 ## 验收与退出条件
@@ -133,6 +136,15 @@ M47-02f 将已有环境和对话的外层循环合为一个。保留不同的输
 - Linux x86_64、GCC 13.3、CMake 3.28.3、Debug。`cmake --build build/debug -j10` 通过；`ctest --test-dir build/debug -j4 --timeout 90 -R 'mira_m3_(agent_loop|tool_loop|tool_selection|conversation|continuous|assistant_speech|gateway|schema)|mira_m3[45]_(subagent|continuation)|mira_m29_(loop|restart_replay)|agent_harness|loop_discovery|mira_m30_persona|mira_m36_memory_agent_model|mira_m46_basic_tools|mira_m25_loop' --output-on-failure` 定向通过（28/28）。
 - `ctest --test-dir build/debug -j4 --timeout 90 --output-on-failure` 全量通过（224/224）。`python3 tools/check_architecture.py .`（存量 16，新增 0）、`python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .`、变更 C++ 文件 `clang-format --dry-run --Werror`、`git diff --check` 通过。
 - 限制：脚本模型和模拟环境不证明正式角色接线。由 Mira Maintainers 在任务角色接通即时与到期交接后补验目标、原操作效果和交付，在 M47-03 验证子结果采纳，在 B03/B08 补验唯一入口和 Mirage。本次不关闭 M47-02 或 B04。
+
+## M47-02g 实施与验证（2026-12-21）
+
+- 改前复现两处问题：原父执行拒绝首代 `0`，`mira_m34_subagent_test` 在注册 profile 时失败；首次实现直接写状态，新增 `control_sequence` 递增断言失败。现由 [Runtime](../../src/runtime/runtime.cpp) 的 `StartTask` 串行交接，[任务角色](../../src/model/subagent.cpp)使用原目标与约束，不接收上层装配的父循环。
+- [即时与到期交接](../../tests/m30/m30_coordinated_goal_dispatch_test.cpp)：测试显式将即时受理、一次到期、周期期次交给同一内部方法。先关闭并销毁扫描器，再释放脚本模型，检查三项原目标、任务身份、首代、未结算及承诺仍待履行。
+- [父执行](../../tests/m34/m34_subagent_test.cpp)与[生命周期](../../tests/m34/m34_subagent_lifecycle_test.cpp)：核对原约束、旧代与重复接手、迟到拒接、启动前暂停、排队超时、worker 拒绝，以及运行中暂停、取消、接管、关闭与 shutdown。父子共用失效信号，不回调 Runtime 查询状态。
+- 验证环境：`d9c4075` 后的本项工作树，Linux x86_64、GCC 13.3、CMake 3.28.3、Kairo v0.7.4，Debug，测试和示例开启。`cmake --build build/debug -j10` 通过。新增排队超时测试初次因夹具未提供持久准入需要的操作号而失败；补上真实操作号并确认阻塞命令已生效后，`ctest --test-dir build/debug -j4 --timeout 90 -R 'mira_m3[45]_(subagent|continuation)|mira_m30_coordinated_goal_dispatch|mira_m1_core|agent_harness|mira_m29_loop' --output-on-failure` 通过 9/9；`ctest --test-dir build/debug --repeat until-fail:5 --timeout 90 -R '^mira_m34_subagent_lifecycle_test$' --output-on-failure` 连续 5 次通过。
+- `ctest --test-dir build/debug -j4 --timeout 90 --output-on-failure` 全量通过（224/224，38.68 秒）。`python3 tools/check_architecture.py .`（存量 16，新增 0）、`python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .`、变更 C++ 文件 `clang-format --dry-run --Werror`、`git diff --check` 通过。
+- 未覆盖：上述交接由测试显式调用，不是生产服务自动装配，也未验证真实供应商或平台。Mira Maintainers 待任务角色接入正式运行协调后补验自动交接、目标及效果核验、任务终态与交付；M47-03 补验子结果采纳，B03/B08 补验唯一入口与 Mirage。本项不关闭 M47-02 或 B04。
 
 ## 验证记录（历史）
 

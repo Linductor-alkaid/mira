@@ -8,6 +8,7 @@ using namespace mira::testing;
 int concurrent_capacity_admission() {
     for (int mode = 0; mode < 2; ++mode) {
         ConversationFixture fixture;
+        AdmittedTask task{fixture};
         auto log = std::make_shared<SubagentTestLog>();
         auto parent_probe = std::make_shared<SubagentProbe>();
         auto child_probe = std::make_shared<SubagentProbe>();
@@ -20,13 +21,13 @@ int concurrent_capacity_admission() {
             config.max_active = 1;
         else
             config.max_pending_results = 1;
-        SubagentCoordinator owner(fixture.executor_, fixture.spec_, log,
+        SubagentCoordinator owner(fixture.executor_, task.snapshot, log,
                                   std::make_shared<MemoryArtifactStore>(), fixture.runtime_,
                                   config);
         MIRA_CHECK(owner.register_profile(subagent_profile(child_probe)));
-        const auto started = owner.start_parent(subagent_parent(fixture), conversation_context());
+        const auto started = task.start(owner);
         MIRA_CHECK(started && parent_probe->wait_entered());
-        const auto caller = subagent_caller(fixture);
+        const auto caller = task.caller();
         auto wrong = caller;
         wrong.task = TaskId::generate();
         MIRA_CHECK(!owner.spawn("reader", "foreign", wrong));
@@ -47,9 +48,10 @@ int concurrent_capacity_admission() {
 
 int claimed_slots_can_be_reused_without_a_lifetime_limit() {
     ConversationFixture fixture;
+    AdmittedTask task{fixture};
     auto log = std::make_shared<SubagentTestLog>();
     auto probe = std::make_shared<SubagentProbe>();
-    SubagentCoordinator owner(fixture.executor_, fixture.spec_, log,
+    SubagentCoordinator owner(fixture.executor_, task.snapshot, log,
                               std::make_shared<MemoryArtifactStore>(), fixture.runtime_,
                               {.max_active = 1, .max_pending_results = 1});
     MIRA_CHECK(owner.register_profile(subagent_profile(probe)));
@@ -70,7 +72,7 @@ int claimed_slots_can_be_reused_without_a_lifetime_limit() {
                                             "spawn-" + std::to_string(i)));
     script.push_back(text_response("done"));
     fixture.use_provider(std::move(script));
-    const auto started = owner.start_parent(subagent_parent(fixture), conversation_context());
+    const auto started = task.start(owner);
     MIRA_CHECK(started && started.value().wait_for(10s) == std::future_status::ready);
     const auto result = started.value().get();
     MIRA_CHECK(result && result.value().answer == "done");
@@ -82,6 +84,7 @@ int claimed_slots_can_be_reused_without_a_lifetime_limit() {
 int child_tool_and_profile_boundaries() {
     for (int mode = 0; mode < 6; ++mode) {
         ConversationFixture fixture;
+        AdmittedTask task{fixture};
         auto log = std::make_shared<SubagentTestLog>();
         auto probe = std::make_shared<SubagentProbe>();
         auto registry = std::make_shared<BuiltinToolRegistry>();
@@ -104,7 +107,7 @@ int child_tool_and_profile_boundaries() {
                 ModelProfileId::generate(); // Factory still binds the original profile.
         probe->script = {tool_call_response(echo, R"({"message":"read"})"),
                          text_response("finding")};
-        SubagentCoordinator owner(fixture.executor_, fixture.spec_, log,
+        SubagentCoordinator owner(fixture.executor_, task.snapshot, log,
                                   std::make_shared<MemoryArtifactStore>(), fixture.runtime_);
         MIRA_CHECK(owner.register_profile(std::move(profile)));
         const auto tools = register_subagent_tools(owner, *fixture.registry_);
@@ -115,10 +118,10 @@ int child_tool_and_profile_boundaries() {
         fixture.use_provider(
             {tool_call_response(tools[0], R"({"profile":"reader","prompt":"read"})"),
              text_response("done"), text_response("done")});
-        const auto started = owner.start_parent(subagent_parent(fixture), conversation_context());
+        const auto started = task.start(owner);
         MIRA_CHECK(started && started.value().wait_for(3s) == std::future_status::ready);
         MIRA_CHECK(started.value().get());
-        const auto handle = spawned_handle(*log, fixture.spec_.session_id);
+        const auto handle = spawned_handle(*log, task.snapshot.session_id);
         MIRA_CHECK(handle);
         const auto snapshot = owner.get(*handle);
         MIRA_CHECK(snapshot);
@@ -140,6 +143,7 @@ int child_tool_and_profile_boundaries() {
 int delegated_progress_and_artifact_failure() {
     for (const bool has_storage : {false, true}) {
         ConversationFixture fixture;
+        AdmittedTask task{fixture};
         auto log = std::make_shared<SubagentTestLog>();
         auto probe = std::make_shared<SubagentProbe>();
         const std::string answer(50 * 1024, 'x');
@@ -149,17 +153,17 @@ int delegated_progress_and_artifact_failure() {
             probe->script.assign(20, text_response(""));
             probe->script.push_back(text_response(answer));
         }
-        SubagentCoordinator owner(fixture.executor_, fixture.spec_, log, artifacts,
+        SubagentCoordinator owner(fixture.executor_, task.snapshot, log, artifacts,
                                   fixture.runtime_);
         MIRA_CHECK(owner.register_profile(std::move(profile)));
         const auto tools = register_subagent_tools(owner, *fixture.registry_);
         fixture.use_provider(
             {tool_call_response(tools[0], R"({"profile":"reader","prompt":"read"})"),
              text_response("handled"), text_response("handled")});
-        const auto started = owner.start_parent(subagent_parent(fixture), conversation_context());
+        const auto started = task.start(owner);
         MIRA_CHECK(started && started.value().wait_for(3s) == std::future_status::ready);
         MIRA_CHECK(started.value().get());
-        const auto handle = spawned_handle(*log, fixture.spec_.session_id);
+        const auto handle = spawned_handle(*log, task.snapshot.session_id);
         MIRA_CHECK(handle && owner.get(*handle).value().status ==
                                  (has_storage ? SubagentStatus::Answered : SubagentStatus::Failed));
         if (has_storage) {
@@ -181,6 +185,7 @@ int delegated_progress_and_artifact_failure() {
 int structured_output_validation_and_explicit_supply() {
     for (const bool valid : {false, true}) {
         ConversationFixture fixture;
+        AdmittedTask task{fixture};
         auto log = std::make_shared<SubagentTestLog>();
         auto probe = std::make_shared<SubagentProbe>();
         probe->script = {text_response(valid ? R"({"answer":42})" : R"({"answer":"wrong"})")};
@@ -202,17 +207,17 @@ int structured_output_validation_and_explicit_supply() {
             };
             return resources;
         };
-        SubagentCoordinator owner(fixture.executor_, fixture.spec_, log,
+        SubagentCoordinator owner(fixture.executor_, task.snapshot, log,
                                   std::make_shared<MemoryArtifactStore>(), fixture.runtime_);
         MIRA_CHECK(owner.register_profile(std::move(profile)));
         const auto tools = register_subagent_tools(owner, *fixture.registry_);
         fixture.use_provider(
             {tool_call_response(tools[0], R"({"profile":"reader","prompt":"read"})"),
              text_response("done"), text_response("done")});
-        const auto started = owner.start_parent(subagent_parent(fixture), conversation_context());
+        const auto started = task.start(owner);
         MIRA_CHECK(started && started.value().wait_for(3s) == std::future_status::ready);
         MIRA_CHECK(started.value().get());
-        const auto handle = spawned_handle(*log, fixture.spec_.session_id);
+        const auto handle = spawned_handle(*log, task.snapshot.session_id);
         MIRA_CHECK(handle);
         const auto snapshot = owner.get(*handle);
         MIRA_CHECK(snapshot && (snapshot.value().status == SubagentStatus::Answered) == valid);

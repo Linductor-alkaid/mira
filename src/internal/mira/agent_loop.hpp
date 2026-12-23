@@ -93,6 +93,7 @@ struct AgentLoopSpec final {
     std::uint64_t task_epoch = 0;
     std::string goal;
     ModelProfileId profile_id;
+    std::vector<std::string> constraints{};
 };
 
 // DEC-097: called once per assembled request on run()'s worker. The request

@@ -1,5 +1,6 @@
 #include "m30_goal_dispatch_support.hpp"
 #include "m30_goal_loop_support.hpp"
+#include "support/subagent_test_support.hpp"
 
 #include <mira/goal_dispatch_poller.hpp>
 
@@ -7,6 +8,7 @@
 #include <exception>
 #include <future>
 #include <iostream>
+#include <map>
 #include <stdexcept>
 
 namespace {
@@ -18,6 +20,93 @@ using mira::testing::now_ms;
 Error test_launch_error(const char *reason) {
     return interaction_error(ErrorCode::InvalidState, InteractionDomainCode::RuntimeCommandFailed,
                              reason);
+}
+
+int task_role_receives_immediate_and_scheduled_work() {
+    FulfillmentFixture fixture;
+    auto &runtime = *fixture.host.runtime_;
+    auto &executor = fixture.host.executor_;
+    const auto immediate = fixture.submit("role-handoff");
+    MIRA_CHECK(immediate && immediate.value().task_id && immediate.value().session_id);
+    const auto session = *immediate.value().session_id;
+    const GoalKey goal{fixture.owner, Id128::generate()};
+    const GoalKey plan{fixture.owner, Id128::generate()};
+    const auto now = now_ms();
+    const GoalOccurrenceKey occurrence{plan, 1, now - 1min};
+    MIRA_CHECK(fixture.goals->create(goal, {GoalKind::Commitment,
+                                            "Check the manifest",
+                                            EventId::generate(),
+                                            now - 2h,
+                                            now - 1min,
+                                            {}}));
+    MIRA_CHECK(fixture.goals->create_plan(
+        plan, {"Review recurring report", EventId::generate(), occurrence.scheduled_at, 24h}));
+
+    ModelRouter router;
+    auto profile = std::make_shared<ModelProfile>(
+        mira::testing::make_profile(ProtocolDialect::OpenAIResponsesV1, "https://api.test"));
+    router.register_profile(profile);
+    ModelGateway gateway(executor, std::move(router), nullptr, PriceTable{});
+    auto probe = std::make_shared<mira::testing::SubagentProbe>();
+    probe->blocked = true;
+    gateway.register_provider(
+        std::make_shared<mira::testing::SubagentProbeProvider>(*profile, probe));
+    auto artifacts = std::make_shared<MemoryArtifactStore>();
+    std::vector<std::unique_ptr<SubagentCoordinator>> owners;
+    std::vector<std::shared_future<Result<ConversationLoopResult>>> results;
+    const auto start = [&](TaskId id) -> Result<bool> {
+        const auto task = runtime.task_snapshot(id);
+        if (!task)
+            return task.error();
+        auto owner = std::make_unique<SubagentCoordinator>(executor, task.value(), fixture.events,
+                                                           artifacts, fixture.runtime_id);
+        auto started = owner->start_parent(runtime, gateway, profile->id, nullptr);
+        if (!started)
+            return started.error();
+        owners.push_back(std::move(owner));
+        results.push_back(started.value());
+        return true;
+    };
+    MIRA_CHECK(start(*immediate.value().task_id));
+    // Neither the callback title nor the scan cancellation/deadline is task input.
+    auto poller = start_coordinated_goal_dispatch(
+        executor, fixture.goals, fixture.owner, runtime, *fixture.host.coordinator_, session,
+        fixture.events, [&](const auto &) { return fixture.principal; },
+        {.interval = 10ms,
+         .dispatch_recurring = true,
+         .start_task = [&](std::string_view, const OperationContext &scan) {
+             return start(scan.task);
+         }});
+    MIRA_CHECK(poller && fixture.wait_for([&] { return poller.value()->status().started == 2; }));
+    MIRA_CHECK(poller.value()->close());
+    poller.value().reset();
+    probe->release();
+    MIRA_CHECK(results.size() == 3);
+    for (auto &result : results) {
+        MIRA_CHECK(result.wait_for(3s) == std::future_status::ready);
+        MIRA_CHECK(result.get() && result.get().value().outcome == ConversationOutcome::Answered);
+    }
+    for (auto &owner : owners)
+        MIRA_CHECK(owner->close());
+    const auto due = fixture.goals->read_dispatch(goal).value();
+    const auto recurring = fixture.goals->read_occurrence_dispatch(occurrence).value();
+    MIRA_CHECK(due && due->submission && recurring && recurring->submission);
+    std::map<TaskId, std::string> expected{
+        {*immediate.value().task_id, "Review the archive"},
+        {due->submission->task, "Check the manifest"},
+        {recurring->submission->task, "Review recurring report"}};
+    for (const auto &request : probe->recorded()) {
+        MIRA_CHECK(expected.contains(request.task_id) && request.task_epoch == 0);
+        MIRA_CHECK(request.input.front().provenance.source == "mira.task.system.v1");
+        const auto &text = std::get<TextPart>(request.input.at(1).content.front()).text;
+        MIRA_CHECK(text == "Request: " + expected.at(request.task_id));
+        const auto task = runtime.task_snapshot(request.task_id);
+        MIRA_CHECK(task && task.value().state == TaskState::Observing &&
+                   !task.value().terminal_outcome);
+        expected.erase(request.task_id);
+    }
+    MIRA_CHECK(expected.empty() && fixture.goals->read(goal).value()->state == GoalState::Pending);
+    return 0;
 }
 
 int coordinated_poller_starts_durable_submissions() {
@@ -497,6 +586,8 @@ int coordinated_recurring_dispatch_recovers_the_original_admission() {
 } // namespace
 
 int main() try {
+    if (const int result = task_role_receives_immediate_and_scheduled_work(); result != 0)
+        return result;
     if (const int result = coordinated_poller_starts_durable_submissions(); result != 0)
         return result;
     for (const auto code :

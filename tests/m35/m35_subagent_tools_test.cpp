@@ -14,6 +14,7 @@ ModelResponse call(const std::string &name, const std::string &args) {
 
 struct Scenario final {
     ConversationFixture fixture;
+    AdmittedTask task{fixture};
     std::shared_ptr<SubagentTestLog> log = std::make_shared<SubagentTestLog>();
     std::shared_ptr<SubagentProbe> probe = std::make_shared<SubagentProbe>();
     std::vector<SubagentTool> catalog;
@@ -71,7 +72,7 @@ struct Scenario final {
             resources.value().search_tools = search;
             return resources;
         };
-        owner = std::make_unique<SubagentCoordinator>(fixture.executor_, fixture.spec_, log,
+        owner = std::make_unique<SubagentCoordinator>(fixture.executor_, task.snapshot, log,
                                                       std::make_shared<MemoryArtifactStore>(),
                                                       fixture.runtime_);
         if (!owner->register_profile(profile))
@@ -88,7 +89,7 @@ struct Scenario final {
         if (with_deadline)
             context.deadline = std::chrono::steady_clock::now() + 1s;
         context.cancellation_requested = [this] { return interrupted.load(); };
-        auto started = owner->start_parent(subagent_parent(fixture), context);
+        auto started = task.start(*owner, context);
         if (!started)
             return false;
         future = started.value();
@@ -97,7 +98,7 @@ struct Scenario final {
     bool finish() {
         if (!future || future->wait_for(3s) != std::future_status::ready || !future->get())
             return false;
-        const auto handle = spawned_handle(*log, fixture.spec_.session_id);
+        const auto handle = spawned_handle(*log, task.snapshot.session_id);
         if (!handle)
             return false;
         auto result = owner->get(*handle);
@@ -373,7 +374,7 @@ int side_effect_cancellation_deadline_takeover_and_shutdown() {
         bool control_ok = true;
         if (dispatched) {
             if (mode == 0 || mode == 4) {
-                const auto handle = spawned_handle(*s.log, s.fixture.spec_.session_id);
+                const auto handle = spawned_handle(*s.log, s.task.snapshot.session_id);
                 control_ok = handle && s.owner->cancel(*handle);
             } else if (mode == 1)
                 s.owner->request_human_takeover();

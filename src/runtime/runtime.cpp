@@ -2,6 +2,7 @@
 
 #include <kairo/executor.hpp>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -58,32 +59,14 @@ Result<T> wait_result(const std::shared_future<T> &future, std::chrono::millisec
     if (from == to) {
         return true;
     }
-    const std::array<TaskState, 15> kStates{
-        TaskState::Idle,
-        TaskState::Observing,
-        TaskState::Reasoning,
-        TaskState::Planning,
-        TaskState::Acting,
-        TaskState::Verifying,
-        TaskState::Recovering,
-        TaskState::Pausing,
-        TaskState::Paused,
-        TaskState::TakeoverSettling,
-        TaskState::SuspendedForTakeover,
-        TaskState::Cancelling,
-        TaskState::Completed,
-        TaskState::Failed,
-        TaskState::Cancelled,
-    };
-    std::array<bool, 15> visited{};
+    std::array<bool, static_cast<std::size_t>(TaskState::Cancelled) + 1> visited{};
     std::vector<TaskState> frontier{from};
-    const auto index_of = [](TaskState state) { return static_cast<std::size_t>(state); };
-    visited[index_of(from)] = true;
+    visited[static_cast<std::size_t>(from)] = true;
     while (!frontier.empty()) {
         const auto current = frontier.back();
         frontier.pop_back();
-        for (const auto candidate : kStates) {
-            const auto index = index_of(candidate);
+        for (std::size_t index = 0; index < visited.size(); ++index) {
+            const auto candidate = static_cast<TaskState>(index);
             if (visited[index] || !valid_task_transition(current, candidate)) {
                 continue;
             }
@@ -147,6 +130,18 @@ class MiraRuntime::Impl final {
         TaskCompletionRecorder completion_recorder;
         std::optional<PendingCompletion> pending_completion;
         bool record_terminal = false;
+        std::shared_ptr<const OperationId> execution{};
+
+        void cancel(std::uint64_t sequence) {
+            execution.reset();
+            snapshot.state = TaskState::Cancelled;
+            ++snapshot.epoch;
+            snapshot.terminal_outcome = TaskOutcome{TaskState::Cancelled, std::nullopt};
+            snapshot.control_sequence = sequence;
+            snapshot.updated_at = Timestamp::now();
+            pending_completion.reset();
+            completion_recorder = {};
+        }
 
         bool awaiting_start() const {
             return snapshot.state == TaskState::Idle && !pending_completion;
@@ -291,14 +286,7 @@ class MiraRuntime::Impl final {
                 const auto handle = std::shared_ptr<CommandHandle::State>(&state, [](auto *) {});
                 for (auto &[task_id, task] : tasks) {
                     if (!is_terminal(task.snapshot.state)) {
-                        task.snapshot.state = TaskState::Cancelled;
-                        ++task.snapshot.epoch;
-                        task.snapshot.terminal_outcome =
-                            TaskOutcome{TaskState::Cancelled, std::nullopt};
-                        task.snapshot.control_sequence = sequence;
-                        task.snapshot.updated_at = Timestamp::now();
-                        task.pending_completion.reset();
-                        task.completion_recorder = {};
+                        task.cancel(sequence);
                     }
                 }
                 std::optional<Error> failure;
@@ -398,7 +386,8 @@ class MiraRuntime::Impl final {
                 return;
             }
             auto &snapshot = found->second.snapshot;
-            if (only_idle && !found->second.awaiting_start()) {
+            if ((only_idle && !found->second.awaiting_start()) ||
+                (is_terminal(snapshot.state) && snapshot.state == target)) {
                 set_receipt(handle, kind, ReceiptStatus::Accepted, sequence);
                 set_outcome(handle, SettlementStatus::NoOp, std::nullopt, snapshot);
                 return;
@@ -411,53 +400,34 @@ class MiraRuntime::Impl final {
                 set_outcome(handle, SettlementStatus::Failed, reason, snapshot);
                 return;
             }
-            if (is_terminal(snapshot.state) && snapshot.state == target) {
-                set_receipt(handle, kind, ReceiptStatus::Accepted, sequence);
-                set_outcome(handle, SettlementStatus::NoOp, std::nullopt, snapshot);
-                return;
-            }
-            auto transition_via = [&](TaskState intermediate) {
-                if (!valid_task_transition(snapshot.state, intermediate) ||
-                    !valid_task_transition(intermediate, target)) {
-                    return false;
-                }
-                snapshot.state = intermediate;
-                return true;
+            const auto via = [&](TaskState intermediate) {
+                return valid_task_transition(snapshot.state, intermediate) &&
+                       valid_task_transition(intermediate, target);
             };
-            const bool direct_transition = valid_task_transition(snapshot.state, target);
-            const bool pause_transition = target == TaskState::Paused &&
-                                          snapshot.state != TaskState::Pausing &&
-                                          transition_via(TaskState::Pausing);
-            const bool cancel_transition = target == TaskState::Cancelled &&
-                                           snapshot.state != TaskState::Cancelling &&
-                                           transition_via(TaskState::Cancelling);
-            const bool allowed = direct_transition || pause_transition || cancel_transition;
-            if (!allowed) {
+            if (!valid_task_transition(snapshot.state, target) &&
+                !(target == TaskState::Paused && via(TaskState::Pausing)) &&
+                !(target == TaskState::Cancelled && via(TaskState::Cancelling))) {
                 const auto reason =
                     make_error(ErrorCode::InvalidState, "task state transition is not allowed");
                 set_receipt(handle, kind, ReceiptStatus::Rejected, sequence, reason);
                 set_outcome(handle, SettlementStatus::Failed, reason, snapshot);
                 return;
             }
-            const auto previous_state = snapshot.state;
-            snapshot.state = target;
-            if (target == TaskState::Observing &&
-                (previous_state == TaskState::Paused ||
-                 previous_state == TaskState::SuspendedForTakeover ||
-                 previous_state == TaskState::Recovering)) {
-                ++snapshot.epoch;
-            }
-            if (target == TaskState::Paused || target == TaskState::SuspendedForTakeover ||
-                target == TaskState::Cancelled || target == TaskState::Recovering) {
-                ++snapshot.epoch;
-            }
             if (target == TaskState::Cancelled) {
-                snapshot.terminal_outcome = TaskOutcome{TaskState::Cancelled, std::nullopt};
-                found->second.pending_completion.reset();
-                found->second.completion_recorder = {};
+                found->second.cancel(sequence);
+            } else {
+                const bool resuming = target == TaskState::Observing &&
+                                      (snapshot.state == TaskState::Paused ||
+                                       snapshot.state == TaskState::SuspendedForTakeover ||
+                                       snapshot.state == TaskState::Recovering);
+                if (resuming || target == TaskState::Paused || target == TaskState::Recovering) {
+                    found->second.execution.reset();
+                    ++snapshot.epoch;
+                }
+                snapshot.state = target;
+                snapshot.control_sequence = sequence;
+                snapshot.updated_at = Timestamp::now();
             }
-            snapshot.control_sequence = sequence;
-            snapshot.updated_at = Timestamp::now();
             set_receipt(handle, kind, ReceiptStatus::Accepted, sequence);
             set_outcome(handle, SettlementStatus::Applied, std::nullopt, snapshot);
         });
@@ -538,6 +508,7 @@ class MiraRuntime::Impl final {
                 set_outcome(handle, SettlementStatus::Failed, recorded.error(), snapshot);
                 return;
             }
+            task.execution.reset();
             snapshot = std::move(candidate);
             task.pending_completion.reset();
             task.completion_recorder = {};
@@ -564,6 +535,7 @@ class MiraRuntime::Impl final {
         if (task.pending_completion && task.pending_completion->terminal != candidate.state)
             return make_error(ErrorCode::ExecutionUncertain,
                               "another terminal outcome is awaiting durable confirmation");
+        task.execution.reset();
         if (!task.pending_completion)
             task.pending_completion = TaskRecord::PendingCompletion{
                 candidate.state, {candidate.updated_at.wall, candidate.control_sequence}};
@@ -865,6 +837,7 @@ Result<CommandHandle> MiraRuntime::request_human_takeover(SessionId session_id) 
             if (task.session_id != session_id || is_terminal(task.snapshot.state))
                 continue;
             if (valid_task_transition(task.snapshot.state, TaskState::TakeoverSettling)) {
+                task.execution.reset();
                 task.snapshot.state = TaskState::TakeoverSettling;
                 task.snapshot.epoch++;
                 task.snapshot.state = TaskState::SuspendedForTakeover;
@@ -963,13 +936,7 @@ Result<CommandHandle> MiraRuntime::close_session(SessionId session_id) {
         for (auto &[task_id, task] : impl_->tasks) {
             if (task.session_id != session_id || is_terminal(task.snapshot.state))
                 continue;
-            task.snapshot.state = TaskState::Cancelled;
-            task.snapshot.epoch++;
-            task.snapshot.terminal_outcome = TaskOutcome{TaskState::Cancelled, std::nullopt};
-            task.snapshot.control_sequence = sequence;
-            task.snapshot.updated_at = Timestamp::now();
-            task.pending_completion.reset();
-            task.completion_recorder = {};
+            task.cancel(sequence);
         }
         // Interrupt is best effort at close; an already stopped environment
         // is expected and must not fail the close command.
@@ -983,6 +950,61 @@ Result<CommandHandle> MiraRuntime::close_session(SessionId session_id) {
 Result<CommandHandle> MiraRuntime::request_shutdown() {
     std::lock_guard admission(impl_->admission_mutex);
     return impl_->request_shutdown_admitted();
+}
+
+Result<MiraRuntime::TaskExecution> MiraRuntime::claim_task(const OperationContext &execution) {
+    if (Impl::active_control == impl_.get())
+        return make_error(ErrorCode::InvalidState, "cannot wait on the current control lane");
+    if (execution.cancelled())
+        return make_error(ErrorCode::Cancelled, "task start was cancelled");
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    const auto deadline = std::min(limit, execution.deadline.value_or(limit));
+    auto work = std::make_shared<std::optional<TaskExecution>>();
+    constexpr auto kind = CommandKind::StartTask;
+    auto command =
+        impl_->enqueue(kind, [this, deadline, id = execution.task, session = execution.session,
+                              epoch = execution.task_epoch, operation = execution.operation,
+                              work](std::uint64_t sequence, CommandHandle::State &state) {
+            std::lock_guard lock(impl_->records_mutex);
+            const auto handle = std::shared_ptr<CommandHandle::State>(&state, [](auto *) {});
+            const auto found = impl_->tasks.find(id);
+            if (std::chrono::steady_clock::now() >= deadline) {
+                const auto reason = make_error(ErrorCode::DeadlineExceeded, "task start expired");
+                Impl::set_receipt(handle, kind, ReceiptStatus::Rejected, sequence, reason);
+                Impl::set_outcome(handle, SettlementStatus::Failed, reason);
+                return;
+            }
+            if (found == impl_->tasks.end() || !found->second.awaiting_start() ||
+                found->second.session_id != session || found->second.snapshot.epoch != epoch ||
+                !valid_task_transition(found->second.snapshot.state, TaskState::Observing)) {
+                const auto reason =
+                    make_error(ErrorCode::InvalidState, "task is not awaiting this execution");
+                Impl::set_receipt(handle, kind, ReceiptStatus::Rejected, sequence, reason);
+                Impl::set_outcome(handle, SettlementStatus::Failed, reason);
+                return;
+            }
+            auto &task = found->second;
+            auto &snapshot = task.snapshot;
+            auto active = std::make_shared<const OperationId>(operation);
+            work->emplace(task.goal, snapshot.user_constraints, active);
+            task.execution = std::move(active);
+            snapshot.state = TaskState::Observing;
+            snapshot.control_sequence = sequence;
+            snapshot.updated_at = Timestamp::now();
+            Impl::set_receipt(handle, kind, ReceiptStatus::Accepted, sequence);
+            Impl::set_outcome(handle, SettlementStatus::Applied);
+        });
+    if (!command)
+        return command.error();
+    const auto &outcome = command.value().state_->outcome_future;
+    if (outcome.wait_until(deadline) != std::future_status::ready) {
+        // The control lane checks the same deadline under this lock. A committed claim wins.
+        std::lock_guard lock(impl_->records_mutex);
+        if (!*work)
+            return make_error(ErrorCode::DeadlineExceeded, "task start expired");
+    } else if (const auto &failure = outcome.get().error)
+        return *failure;
+    return std::move(work->value());
 }
 
 Result<OperationKey> MiraRuntime::begin_operation(TaskId task_id, StepId step_id) {

@@ -64,7 +64,11 @@ int main() {
 
 - `CommandKind`：串行控制面命令（`OpenSession`、`SubmitTask`、`PauseTask`、
   `ResumeTask`、`CancelTask`、`CompleteTask`、`RequestTakeover`、`ReleaseTakeover`、
-  `OperationCompletion`、`ShutdownRuntime` 等）。
+  `OperationCompletion`、`ShutdownRuntime`、`BeginTaskRecovery`、`StartTask`）。
+- `SubmitTask` 只准入任务。[任务角色](subagents.md)的内部 `StartTask` 在同一控制面按任务、会话、代次领取一次，
+  只允许尚未待结算的 `Idle → Observing`，更新控制序号但不增加代次。已接手后迟到的 `reject_task_start` 为 `NoOp`。
+  首次交接的单条控制命令最多等待 5 秒，调用者期限更早时从早；排队过期不再接手，已提交的交接按生效处理。
+  这不是任务执行期限，也不增加宿主启动接口。
 - `CommandReceipt`（`Accepted/Rejected` + `control_sequence`）与 `CommandOutcome`
   （`SettlementStatus`：`Applied/NoOp/Failed/Superseded`）分离"收到"与"生效"。
 - `OperationKey{task, epoch, step, operation}` 标识一次有界环境操作；

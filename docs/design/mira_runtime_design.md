@@ -1,8 +1,8 @@
 # Mira Runtime 设计文档
 
 > 状态：Active  
-> 版本：0.7  
-> 更新日期：2026-09-07  
+> 版本：0.8
+> 更新日期：2026-12-21
 > 适用范围：Mira Core、Provider、Controller、Platform Adapter 及其宿主集成
 
 ## 1. 文档目的
@@ -94,6 +94,10 @@ Platform 和 Model Provider 不创建 Mira 自有线程或返回自行管理的�
 异步工作通过小型 completion 返回控制面，不能直接跨线程改状态。完整语义由
 [DEC-001](../decisions/DEC-001-runtime-executor-ownership.md)和
 [核心公共契约与状态机设计](core_contracts_and_state_machine.md)冻结。
+
+[首次任务交接](task-convergence.md)也遵循此约束。任务角色的受管 worker 获准后，`StartTask`
+与暂停、取消等命令在同一控制面排序。它从原记录取得目标和约束，保持任务代次，
+只推进首次 `Idle → Observing`。离开该次执行时由 Runtime 使父子工作持有的停止探针失效。
 
 每次异步工作携带：
 
@@ -659,7 +663,7 @@ struct ExecutionReceipt {
 ```mermaid
 stateDiagram-v2
     [*] --> Idle
-    Idle --> Observing: scheduled
+    Idle --> Observing: scheduled (task role StartTask)
     Observing --> Reasoning: observation accepted
     Observing --> Recovering: observation error
     Reasoning --> Planning: model response

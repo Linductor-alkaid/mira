@@ -400,10 +400,7 @@ Result<ModelRequest> ConversationLoop::build_request(
     user_item.role = ModelRole::User;
     user_item.provenance.source = "mira.conversation-loop.request.v1";
     user_item.authority = Sensitivity::Internal;
-    TextPart goal_text;
-    goal_text.text = "Request: " + spec.goal;
-    goal_text.sensitivity = Sensitivity::Internal;
-    user_item.content.emplace_back(std::move(goal_text));
+    loop_support::append_goal(user_item, "Request: ", spec);
     // The standing user instructions of this run (M28/DEC-068 §4.4): the
     // messages that were queued while an earlier turn was in flight. They
     // ride the loop's own user envelope and stay in context for the rest of

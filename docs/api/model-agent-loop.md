@@ -371,10 +371,11 @@ route -> provider -> retry/circuit 监督 -> 预算结算 -> 本地决策解析�
   恢复路径，片段不进答案。
 - 拒绝的原因以**有界摘要**表达（Chat 与 Messages 用固定摘要），不回显供应商原文。
 
-## 内部循环的模型调用边界（M47-02d/e/f）
+## 内部循环的模型调用边界（M47-02d/e/f/g）
 
 下面的 `AgentLoop` 和 `ConversationLoop` 是 Core 内部实现，示例不表示宿主可以另装对话服务。唯一产品入口的接线状态见 [DEC-321](../decisions/DEC-321-real-service-dependencies.md)。
 
+- `AgentLoopSpec.constraints` 保存准入时的初始约束。两种适配都在目标后按原顺序追加 `Task constraint:` 文本项，每次组装都保留，不占用后续更正队列。[任务角色](subagents.md)从 Runtime 获取原目标与约束。
 - 两者共用[同一个同步循环](../../src/model/loop_support.hpp)，每个上下文独立收取更正。准备期间收到更正时，组装成功的旧请求也不会发给模型。对话 `Answered` 不是环境 `Completed`，两者都不表示已经对外送达。
 - 取消返回 `Cancelled`，到期返回 `Failed`。准备期间取消优先于同时发生的组装错误。模型调用的截止时间不得晚于任务截止时间。
 - 网关放弃、供应商返回 `Failed`、拒绝或过滤都不能通过新消息或语义恢复重发。网关拒收的结果只有在 `context_refreshable` 时才重建输入，否则按 `Cancelled` 结算。重建时一并处理已到达的更正。

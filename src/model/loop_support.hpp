@@ -25,6 +25,19 @@ namespace mira::loop_support {
 inline constexpr std::string_view kConversationSystem =
     "mira.conversation-loop.system.continuous.v2";
 
+inline void append_goal(ModelInputItem &item, std::string label, const AgentLoopSpec &spec) {
+    TextPart text;
+    text.sensitivity = Sensitivity::Internal;
+    text.text = std::move(label) + spec.goal;
+    item.content.emplace_back(std::move(text));
+    for (const auto &constraint : spec.constraints) {
+        TextPart part;
+        part.sensitivity = Sensitivity::Internal;
+        part.text = "Task constraint: " + constraint;
+        item.content.emplace_back(std::move(part));
+    }
+}
+
 inline bool is_conversation_system(std::string_view source) {
     return source == kConversationSystem;
 }
