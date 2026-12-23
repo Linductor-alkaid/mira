@@ -49,7 +49,7 @@ struct Fixture {
         work.task_epoch = f.spec_.task_epoch;
         probe->resolve_tool_names = true;
         f.gateway_->register_provider(std::make_shared<SubagentProbeProvider>(*f.profile_, probe));
-        ops.snapshot = [this](std::string_view, const auto &) {
+        ops.snapshot = [this](const FileProbe &, const auto &) {
             ++snapshots;
             return file;
         };

@@ -17,7 +17,7 @@ M46 开始 B03：在 Mira 自身的唯一 `open + receive` 服务内，逐步验
 [公开服务](../../src/host/host_service.cpp)接至 [state_store 持久收件](../../src/storage/sqlite_intake.cpp)。
 除收件、查证、关闭与重开时的未决模型尝试核对外，[内部工作](../../src/host/host_work.cpp)可在明确授权后从原件生成私有草稿并提供进度；不交付、不派发业务任务。
 同一认证来源和渠道的未分类新件可暂缓尚未交出的旧模型请求；先交接的操作仍核对原号。见 §12。
-公开服务开库前拒绝非空外部工具声明。§13 保留名称，§14 按 [DEC-309](../decisions/DEC-309-basic-tool-choice.md) 验证内部五工具及自由选路。§15 接通受信平台命令和同源反馈，未接公开文件操作。
+公开服务开库前拒绝非空外部工具声明。§13 保留名称，§14 按 [DEC-309](../decisions/DEC-309-basic-tool-choice.md) 验证内部五工具及自由选路。§15 接通受信平台命令和同源反馈，§16 接通文件快照和条件提交，均使用受控适配器验证。
 [测试目标](../../tests/CMakeLists.txt#L3) `mira_turn_fixture` 才编译下述 `TurnEngine`；M46-02/03 的完成仅指内部行为，
 不表示 B03 已退出。不可将同步整轮返回包装成可靠受理回执。
 
@@ -31,7 +31,7 @@ M46 开始 B03：在 Mira 自身的唯一 `open + receive` 服务内，逐步验
 | `M46-01` | Completed | Chat Completions 同步与 SSE 同时接受 `reasoning`、`reasoning_content`；按对象/流中首次非空别名锁定，只生成一个 `ThinkingPart`，共享既有思考预算；增加协议单测、API 文档和验证证据 | 能力收敛 §5、DEC-305、MIRA-20261208-001 |
 | `M46-02` | Completed | 以内部 `TurnEngine::open + receive` 跑受限模型轮次，验证上下文、工具反馈、对外核权、渠道回执与终态证据；不接 Mirage | B03、S01/S03/S04/S10/S11 |
 | `M46-03` | Completed | 已送达回执追加记忆 pending/written/not-written/uncertain 状态；重开只补记忆、不重发、不重跑模型或工具 | B02/B03、DEC-302/304 |
-| `M46-04` | In Progress | 从公开服务验证持久受理、重开与原操作防重，核对五项基础工具、模型核算及 B03 场景；不得以内部测试替代 | B03、DEC-301/302/305/309/310 |
+| `M46-04` | In Progress | 从公开服务验证持久受理、重开与原操作防重，核对五项基础工具、模型核算及 B03 场景；不得以内部测试替代 | B03、DEC-301/302/305/309/310/311 |
 
 ## 3. M46-01 冻结：Chat Completions 思考字段归一化
 
@@ -348,3 +348,18 @@ ctest --test-dir build/debug -R '^mira_m46_restricted_conversation_test$' --outp
 - **复验**：`cmake --build build/debug -j9` 通过。`ctest --test-dir build/debug -R 'm46_(public|work_crash|basic_tools)' -j3 --output-on-failure --repeat until-fail:10` 四项各连续通过 10 次，进程脚本改为显式传目录后单独再通过 10 次。全量复验曾为 234/235，文档检查将 C++ 示例中的 lambda 捕获与形参误读为链接；调整示例空格后 `ctest --test-dir build/debug -j4 --output-on-failure` 235/235 通过，70.43 秒。`python3 tools/check_docs.py .`、`python3 tools/check_architecture.py .`、`python3 tools/check_platform_boundary.py .`、变更 C++ 文件的 `clang-format --dry-run --Werror` 和 `git diff --cached --check` 通过，未刷新架构基线。
 
 **限制与后续**：M46-04/B03 仍在进行。下一步将 `read/grep/edit/write` 的有界观察、模型反馈和条件提交接入同一持久交接路径，不将其作为 `exec` 的前置条件。尚无命令查单，准备后到结算前中断可能长期未决；同件不重发不等于跨输入业务防重，业务分类、社会交付与必记仍待接通。真实平台执行、资源撤销和上下文成本待 Mira Maintainers 在隔离平台、适配器与对照负载就绪后验证。真实 Qwen/vLLM（`MIRA-20261208-001` 仍 Open）、供应商查单与账单、渠道和 Mirage 联验待端点、凭据和宿主接线就绪后由 Mira Maintainers 与原报告宿主补跑。Android 非本批宿主。
+
+## 16. M46-04 第九切片：公开文件观察与条件提交（2026-12-21）
+
+**实施前冻结**：[DEC-311](../decisions/DEC-311-file-handoff.md)。在唯一服务内接入文件快照与条件提交。复用基础工具和已有反馈确认，不从搜索、局部编辑或命令推定完整观察。验证同版分段、局部编辑、创建冲突、反馈撤权、新件与取件排序、命令和文件组合、进程中断及原操作不重做。不接真实平台、渠道交付和外部工具，不据此退出 B03。
+
+### 2026-12-21 实施与验收
+
+环境：Linux x86_64、GCC 13.3、CMake 3.28.3、Kairo 0.7.4、SQLite 3.53.4；`build/debug` 开启测试、示例、OpenSSL 和 mbedTLS，关闭 PNG 和 sanitizer。临时私有目录、脚本模型和内存文件适配器，不启动 shell，不写真实目标文件。
+
+- **职责和范围**：[唯一服务](../api/managed-conversation.md#文件快照与条件提交)只增平台快照和条件提交回调；只配提交时开库前拒绝。由[同一工作循环](../../src/host/host_work.cpp)装配[既有工具](../../src/tool/basic_tools.cpp)，不另建文件工具入口。命令仍可直接使用。受限工作有文件工具时至多八次工具、九次推理，每件至多一次命令。
+- **行为核对**：[公开文件用例](../../tests/m46/m46_public_files_test.cpp)经 `open + receive` 验证：检索或局部读取不能覆盖，局部编辑成功也不自动获得新版本的覆盖资格；同版分段有缺口时拒绝，补齐后成功。另覆盖条件新建、并发冲突、命令改版、两槽直接命令、三槽发现与加载、只读授权以及第九次工具提案不执行。非法或超限快照不按不存在处理。
+- **交接和中断**：平台取件与同范围新件、关闭排序；在提交前撤权、收到更正或进入关闭均未写。成功写入后撤销读权，反馈未交出且未重复写。错号回执保留原号未决。[进程测试](../../tests/m46/work_crash_test.py)在取走快照和模拟改写后分别强退，连续两次独立重开并重投原件。前者进度为 `Failed`，后者以原号 `Recovering`；均不重读、不重写、不查模型。正常路径核对[收件库](../../src/storage/sqlite_intake.cpp)中三次推理、两次观察、一次提交的关联和摘要，操作证据不含测试路径、对象名或正文。
+- **复验**：`cmake --build build/debug -j9` 通过。`ctest --test-dir build/debug -R 'm46_(public|work_crash|basic_tools)' -j3 --output-on-failure --repeat until-fail:10` 五项各连续通过 10 次。`ctest --test-dir build/debug -j4 --output-on-failure` 全量 236/236 通过，68.42 秒。`python3 tools/check_docs.py .`、`python3 tools/check_architecture.py .`、`python3 tools/check_platform_boundary.py .`、变更 C++ 文件的 `clang-format --dry-run --Werror` 和 `git diff --cached --check` 通过，未刷新架构基线。
+
+**限制与后续**：M46-04/B03 仍在进行。下一步处理业务分类和更正裁决，再接渠道交付防重与必记。受限版没有平台查单，准备后失去提交回执的操作可能长期未决。真实文件系统的原子比较提交、命令执行、资源撤销与成本差异，待受限平台、适配器和对照负载就绪后由 Mira Maintainers 补验。真实 Qwen/vLLM（`MIRA-20261208-001` 仍 Open）、供应商查单与账单、渠道和 Mirage 联验，待端点、凭据和宿主接线就绪后由 Mira Maintainers 与原报告宿主补跑。Android 非本批宿主。

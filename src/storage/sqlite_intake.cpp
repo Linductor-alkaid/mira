@@ -88,9 +88,9 @@ Result<IntakeWork> decode(sqlite3_stmt *row) {
     const bool unstarted = state == TaskState::Idle || state == TaskState::Paused;
     if (!acceptance || !work || work->is_nil() || *work == *acceptance ||
         (unstarted && !column(row, 14).empty()) ||
-        (!unstarted && state != TaskState::Acting && state != TaskState::Reasoning &&
-         state != TaskState::Recovering && state != TaskState::Verifying &&
-         state != TaskState::Failed) ||
+        (!unstarted && state != TaskState::Observing && state != TaskState::Acting &&
+         state != TaskState::Reasoning && state != TaskState::Recovering &&
+         state != TaskState::Verifying && state != TaskState::Failed) ||
         (unstarted ? !op.empty() : (!operation || operation->is_nil())) ||
         unstarted != column(row, 9).empty() || (state == TaskState::Verifying) != !draft.empty() ||
         work_digest(column(row, 5), phase, op, draft, column(row, 9), column(row, 14)) !=
@@ -307,7 +307,8 @@ class SqliteIntake::Impl final {
             item.state == TaskState::Reasoning || item.state == TaskState::Recovering;
         const auto from = row.state;
         const bool fresh = from == TaskState::Idle || from == TaskState::Paused;
-        const bool begin = state == TaskState::Reasoning || state == TaskState::Acting;
+        const bool begin = state == TaskState::Reasoning || state == TaskState::Observing ||
+                           state == TaskState::Acting;
         const bool rotate = begin && !fresh;
         const bool pause = state == TaskState::Paused;
         if (pause != usage.empty() || ((state == TaskState::Verifying) != !draft.empty()) ||
@@ -322,11 +323,10 @@ class SqliteIntake::Impl final {
         } else if (active != row.operation || (fresh && from != item.state)) {
             return failure(ErrorCode::InvalidState, "work does not own the active operation");
         } else if (begin) {
-            const bool model =
-                state == TaskState::Reasoning && (fresh || from == TaskState::Acting);
-            const bool command =
-                state == TaskState::Acting && from == TaskState::Reasoning && row.prior.empty();
-            if ((!model && !command) || op == active || seal.operation != active)
+            // Only the first operation must be a model request. Subsequent
+            // calls can include a batch of tools or local discovery feedback.
+            if ((fresh && state != TaskState::Reasoning) || op == active ||
+                seal.operation != active)
                 return failure(ErrorCode::InvalidState, "invalid operation handoff");
         } else {
             const bool paused =
@@ -344,10 +344,10 @@ class SqliteIntake::Impl final {
         }
         auto *db = database.get();
         const auto work = item.work.to_string();
-        // Keep uncertain commands out of the provider lookup scan. Progress
+        // Keep uncertain platform effects out of the provider lookup scan. Progress
         // projects the abandoned Acting row as Recovering, including on reopen.
-        const bool lost_command = from == TaskState::Acting && state == TaskState::Recovering;
-        const std::string phase(task_state_name(lost_command ? TaskState::Acting : state));
+        const bool lost_effect = from == TaskState::Acting && state == TaskState::Recovering;
+        const std::string phase(task_state_name(lost_effect ? TaskState::Acting : state));
         const auto operation = pause ? std::string{} : op.to_string();
         const auto previous = fresh ? std::string{} : row.operation.to_string();
         Transaction tx(db);
@@ -366,7 +366,7 @@ class SqliteIntake::Impl final {
             (recovery && !bind_text(stmt, 9, item.usage)) || !bind_text(stmt, 10, row.prior) ||
             sqlite3_step(stmt) != SQLITE_DONE || sqlite3_changes(db) != 1)
             return failure(ErrorCode::Unavailable, "cannot advance work");
-        if (begin)
+        if (begin && state != TaskState::Observing)
             unresolved.push_back(op);
         uncertain = true;
         if (!tx.commit())
@@ -443,6 +443,10 @@ Result<std::future<Result<IntakeWork>>> SqliteIntake::progress(Id128 acceptance)
                 return failure(ErrorCode::NotFound, "work not found");
             // Only the public view projects abandoned preparations as unresolved.
             auto &row = *item.value();
+            // No platform effect or model attempt is outstanding for a lost
+            // read-only snapshot. The old loop cannot resume it on reopen.
+            if (row.state == TaskState::Observing && row.operation != owner->active)
+                row.state = TaskState::Failed;
             if ((row.state == TaskState::Acting || row.state == TaskState::Reasoning) &&
                 row.operation != owner->active)
                 row.state = TaskState::Recovering;

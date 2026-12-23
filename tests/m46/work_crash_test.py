@@ -1,4 +1,4 @@
-"""Model and command handoffs survive process loss without reissuing work."""
+"""Model and platform handoffs survive process loss without reissuing work."""
 
 import json
 from pathlib import Path
@@ -154,3 +154,59 @@ for mode, code in [('crash-command', 43), ('crash-feedback', 45), ('command-ok',
         damaged = run(root, 'settled')
         if damaged.returncode != 1 or 'check failed: service' not in damaged.stderr:
             raise SystemExit(f'discarded prior operations accepted: {damaged!r}')
+
+
+def files(root, mode):
+    return subprocess.run([sys.argv[2], mode, root], timeout=10, capture_output=True, text=True)
+
+
+# A read interrupted after take has no effect to reconcile. A conditional
+# commit interrupted after the simulated change must never be issued again.
+for mode, code in [('read', 46), ('commit', 47), ('ok', 0)]:
+    with tempfile.TemporaryDirectory() as root:
+        result = files(root, mode)
+        if result.returncode != code:
+            raise SystemExit(f'{mode} did not reach the file handoff: {result!r}')
+        db = sqlite3.connect(Path(root) / 'intake.db')
+        phase, op, draft, usage, prior = db.execute(
+            'SELECT phase, operation, draft, usage, prior FROM intake').fetchone()
+        db.close()
+        if any(s in usage + prior for s in ('private-path', 'private-object', 'private-new', 'abcdef')):
+            raise SystemExit('file data leaked into operation evidence')
+        records = [json.loads(line) for line in prior.splitlines()]
+        records.append({'operation': op, 'evidence': json.loads(usage)})
+        if len({r['operation'] for r in records}) != len(records):
+            raise SystemExit('file operation id was reused')
+        initial, read, *rest = [r['evidence'] for r in records]
+        if (initial['status'] != 'responded' or read['tool'] != 'read' or
+                read['phase'] != 'snapshot' or not read['arguments_digest']):
+            raise SystemExit('missing initial model or read evidence')
+        if mode == 'read':
+            if phase != 'Observing' or draft or rest or read['status'] != 'pending':
+                raise SystemExit('invalid interrupted snapshot')
+            for _ in range(2):
+                failed = files(root, 'failed')
+                if failed.returncode:
+                    raise SystemExit(f'reissued read or unresolved effect: {failed!r}')
+            continue
+        feedback, check, commit, *tail = rest
+        if (read['status'] != 'observed' or feedback['status'] != 'responded' or
+                check['tool'] != 'write' or check['phase'] != 'snapshot' or
+                check['status'] != 'observed' or check['proposal'] != records[4]['operation'] or
+                check['revision_digest'] != commit['expected_digest'] or
+                commit['phase'] != 'commit' or not commit['content_digest']):
+            raise SystemExit('conditional commit was not bound to its own preflight')
+        if mode == 'commit':
+            if phase != 'Acting' or draft or tail or commit['status'] != 'pending':
+                raise SystemExit('invalid interrupted commit')
+            for _ in range(2):
+                pending = files(root, 'pending')
+                if pending.returncode or pending.stdout.strip() != op:
+                    raise SystemExit(f'reissued or lost a commit: {pending!r}')
+            continue
+        last, = tail
+        if (phase != 'Verifying' or draft != 'file draft' or commit['status'] != 'committed' or
+                commit['revision_digest'] == commit['expected_digest'] or
+                last['status'] != 'responded' or
+                len({r['request'] for r in (initial, feedback, last)}) != 3):
+            raise SystemExit('lost the committed revision or independent feedback')

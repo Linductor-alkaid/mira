@@ -332,7 +332,7 @@ route -> provider -> retry/circuit 监督 -> 预算结算 -> 本地决策解析�
   缺失、不合规、熔断或上下文放不下均不换源。`ProviderCircuit` 按来源计失败，冷却后一次只放一个探针。
 - `classify_provider_stage()` 与 `ProviderSupervisor` 统一决定传输重试。失败须有本次 `TransportTrace` 的
   `request_id` 和 `confirmed_unwritten`，无矛盾证据且允许重试，次数、时间、熔断和当前授权均允许才重试同源。
-  无追踪、等待结算超时、写后 429/5xx、断流或异常不重发。`Retry-After` 只作诊断。公开工作对每笔请求只允许一次交接。获准的[命令反馈](managed-conversation.md#平台命令交接)是新的模型请求，不是重试。
+  无追踪、等待结算超时、写后 429/5xx、断流或异常不重发。`Retry-After` 只作诊断。公开工作对每笔请求只允许一次交接。每轮[工具反馈](managed-conversation.md#文件快照与条件提交)使用新的模型请求，不是重试。
 - `BudgetLedger` 在每次派发前按实际来源从 `PriceTable` 估价。`Task` 看已花、未结和本次增量；`Request` 仅限本次。
   `require_known_price` 默认 false，但有金额上限仍要求能估价。未知金额不是零；缺失用量保留本次预留，部分用量只抵本笔。
   估算不保证实际账单上限，见[网关结算测试](model-price-host.md)。

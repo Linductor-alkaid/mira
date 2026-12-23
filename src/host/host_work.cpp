@@ -40,8 +40,17 @@ std::string usage_record(const BudgetReservation &reservation, const Hash &sourc
         {"quality", static_cast<std::int64_t>(usage.quality)}});
 }
 
-// The loop assigns operations and the gateway assigns wire requests. Only a
-// completed command can grant one further attempt, with its own reservation.
+bool valid_revision(const FileRevision &revision) {
+    return !revision.object.empty() && !revision.version.empty() && revision.object.size() <= 256 &&
+           revision.version.size() <= 256;
+}
+std::string revision_digest(const FileRevision &revision) {
+    return digest_string(to_json_string(JsonValue::Array{revision.object, revision.version}))
+        .to_string();
+}
+
+// One in-flight operation. Only settled work can pass to the next adapter;
+// every model feedback request has a separate gateway reservation.
 class Attempt final : public IModelProvider {
   public:
     Attempt(const ServiceConfig &config, SqliteIntake &store, const IntakeWork &item,
@@ -51,7 +60,7 @@ class Attempt final : public IModelProvider {
           provider_(std::move(provider)) {}
     Result<CommandOutput> execute(std::string_view command, std::string_view cwd,
                                   const OperationContext &context) {
-        if (error || stage != Stage::First || !complete ||
+        if (!can_advance() || used(HostAccess::ExecuteCommand) ||
             context.cancelled_or_expired(Timestamp::now()))
             return failure(ErrorCode::Cancelled, "command not admitted");
         const auto args =
@@ -70,7 +79,8 @@ class Attempt final : public IModelProvider {
         auto prepared = prepare(Stage::Command, context.operation, evidence);
         if (!prepared)
             return prepared.error();
-        PlatformOffer offer(*this, {command, cwd}, context);
+        AdapterOffer<CommandRequest> offer(*this, {command, cwd}, context,
+                                           HostAccess::ExecuteCommand);
         auto reply = config_.execute_command(route_, offer, context);
         if (handoff != Handoff::Pending || !reply || reply.value().operation != operation)
             return failure(ErrorCode::Cancelled, "command has no matching receipt");
@@ -82,13 +92,93 @@ class Attempt final : public IModelProvider {
         handoff = Handoff::Settled;
         return CommandOutput{receipt.exit_code, std::move(receipt.output), receipt.truncated};
     }
+    Result<std::optional<TextSnapshot>> snapshot(const FileProbe &probe, OperationContext context) {
+        if (!can_advance() || context.cancelled_or_expired(Timestamp::now()))
+            return failure(ErrorCode::Cancelled, "snapshot not admitted");
+        // For mutations the proposal ID belongs to the conditional commit.
+        const auto proposal = context.operation;
+        if (probe.tool == "edit" || probe.tool == "write")
+            context.operation = OperationId::generate();
+        auto evidence = [&](const char *status, const TextSnapshot *file = nullptr) {
+            JsonValue::Object record{{"tool", std::string(probe.tool)},
+                                     {"phase", "snapshot"},
+                                     {"proposal", proposal.to_string()},
+                                     {"status", status},
+                                     {"arguments_digest", probe.arguments.to_string()}};
+            if (file) {
+                record.emplace_back("revision_digest", revision_digest(file->revision));
+                record.emplace_back("content_digest", digest_string(file->text).to_string());
+            }
+            return to_json_string(record);
+        };
+        auto prepared = prepare(Stage::Snapshot, context.operation, evidence);
+        if (!prepared)
+            return prepared.error();
+        // A lost read is not an uncertain mutation. Even if the adapter
+        // throws after taking, don't record it as a refusal to take.
+        usage = evidence("unavailable");
+        AdapterOffer<SnapshotRequest> offer(*this, {probe.path}, context, HostAccess::ReadFile);
+        auto reply = config_.snapshot_file(route_, offer, context);
+        if (handoff != Handoff::Pending || !reply || reply.value().operation != operation)
+            return failure(ErrorCode::Cancelled, "snapshot has no matching receipt");
+        auto &file = reply.value().file;
+        // JSON escapes can use up to six bytes per byte of a valid text snapshot.
+        if (file &&
+            (!valid_revision(file->revision) ||
+             file->text.size() > BasicToolOperations::max_snapshot_bytes ||
+             !parse_json(to_json_string(file->text),
+                         {.max_document_bytes = 6 * BasicToolOperations::max_snapshot_bytes + 2})))
+            return failure(ErrorCode::Cancelled, "invalid snapshot");
+        usage = file ? evidence("observed", &*file) : evidence("absent");
+        handoff = Handoff::Settled;
+        return std::move(file);
+    }
+    Result<FileRevision> commit(std::string_view path, const std::optional<FileRevision> &expected,
+                                std::string_view content, const OperationContext &context) {
+        if (stage != Stage::Snapshot || !can_advance() ||
+            context.cancelled_or_expired(Timestamp::now()))
+            return failure(ErrorCode::Cancelled, "file commit not admitted");
+        const auto target = digest_string(path).to_string();
+        const auto body = digest_string(content).to_string();
+        auto evidence = [&](const char *status, const FileRevision *revision = nullptr) {
+            JsonValue::Object record{{"phase", "commit"},
+                                     {"status", status},
+                                     {"path_digest", target},
+                                     {"content_digest", body},
+                                     {"expected_digest", expected
+                                                             ? JsonValue(revision_digest(*expected))
+                                                             : JsonValue{}}};
+            if (revision)
+                record.emplace_back("revision_digest", revision_digest(*revision));
+            return to_json_string(record);
+        };
+        auto prepared = prepare(Stage::Commit, context.operation, evidence);
+        if (!prepared)
+            return prepared.error();
+        AdapterOffer<FileCommitRequest> offer(*this, {path, expected, content}, context,
+                                              HostAccess::CommitFile);
+        auto reply = config_.commit_file(route_, offer, context);
+        if (handoff != Handoff::Pending || !reply || reply.value().operation != operation)
+            return failure(ErrorCode::Cancelled, "commit has no matching receipt");
+        auto &revision = reply.value().revision;
+        if (revision && (!valid_revision(*revision) || revision == expected))
+            return failure(ErrorCode::Cancelled, "invalid commit receipt");
+        usage = revision ? evidence("committed", &*revision) : evidence("conflict");
+        handoff = Handoff::Settled;
+        if (!revision)
+            return failure(ErrorCode::StaleObservation, "file changed before commit; read again");
+        return std::move(*revision);
+    }
     const ModelProfile &profile() const override { return provider_->profile(); }
     const TransportTrace &last_trace() const override { return trace_; }
     Result<ModelResponse> infer(const ModelRequest &request, const OperationContext &context,
                                 const ProviderInferOptions &options) override {
-        const bool feedback = stage == Stage::Command && handoff == Handoff::Settled;
-        if ((!operation.is_nil() && !feedback) || error ||
-            context.cancelled_or_expired(Timestamp::now()))
+        // Discovery, loading and schema failures may produce tool results
+        // without a platform call. They are feedback too, never a retry.
+        const bool feedback = !operation.is_nil();
+        if ((feedback && (!can_advance() || request.input.empty() ||
+                          request.input.back().provenance.source != "mira.tool-result.v1")) ||
+            error || context.cancelled_or_expired(Timestamp::now()))
             return failure(ErrorCode::Cancelled, "model attempt not admitted");
         trace_ = {};
         trace_.request_id = request.request_id;
@@ -137,6 +227,8 @@ class Attempt final : public IModelProvider {
                 return {};
             return store_.transition(item_, TaskState::Paused, operation);
         }
+        if (handoff == Handoff::Pending && stage == Stage::Snapshot)
+            return store_.transition(item_, TaskState::Failed, operation, {}, std::move(usage));
         if (handoff == Handoff::Pending)
             return store_.transition(item_, TaskState::Recovering, operation, {}, std::move(usage));
         // A refused later offer cannot turn the original into fresh work.
@@ -148,7 +240,7 @@ class Attempt final : public IModelProvider {
     bool complete = false;
 
   private:
-    enum class Stage { First, Command, Feedback };
+    enum class Stage { First, Command, Feedback, Snapshot, Commit };
     Stage stage = Stage::First;
     enum class Handoff { NotTaken, Pending, Settled };
     Handoff handoff = Handoff::NotTaken;
@@ -157,11 +249,21 @@ class Attempt final : public IModelProvider {
     std::optional<Error> error;
     Hash original_source_{};
     std::string refused_;
+    std::vector<HostAccess> accesses_;
+    bool used(HostAccess access) const {
+        return std::ranges::find(accesses_, access) != accesses_.end();
+    }
+    bool can_advance() const {
+        return !error && handoff == Handoff::Settled &&
+               (complete || (stage != Stage::First && stage != Stage::Feedback));
+    }
     Result<void> prepare(Stage next, OperationId id, const auto &record) {
         auto pending = record("pending");
         if (next != Stage::First)
             refused_ = record("not_taken");
-        const auto state = next == Stage::Command ? TaskState::Acting : TaskState::Reasoning;
+        const auto state = next == Stage::Snapshot                           ? TaskState::Observing
+                           : next == Stage::Command || next == Stage::Commit ? TaskState::Acting
+                                                                             : TaskState::Reasoning;
         auto recorded = store_.transition(item_, state, id, {}, pending, {operation, usage});
         if (!recorded) {
             if (recorded.error().code != ErrorCode::Cancelled)
@@ -175,27 +277,33 @@ class Attempt final : public IModelProvider {
         complete = false;
         return {};
     }
-    class PlatformOffer final : public CommandOffer {
+    template <class Request> class AdapterOffer final : public PlatformOffer<Request> {
       public:
-        PlatformOffer(Attempt &owner, CommandRequest request, const OperationContext &context)
-            : owner_(owner), request_(request), context_(context) {}
-        const CommandRequest *take() override {
+        AdapterOffer(Attempt &owner, Request request, const OperationContext &context,
+                     HostAccess access)
+            : owner_(owner), request_(std::move(request)), context_(context), access_(access) {}
+        const Request *take() override {
             if (tried_)
                 return nullptr;
             tried_ = true;
             if (context_.cancelled_or_expired(Timestamp::now()) ||
-                !permitted(owner_.config_, owner_.route_, HostAccess::ExecuteCommand) ||
+                (access_ == HostAccess::CommitFile &&
+                 !permitted(owner_.config_, owner_.route_, HostAccess::ReadFile)) ||
+                !permitted(owner_.config_, owner_.route_, access_) ||
                 context_.cancelled_or_expired(Timestamp::now()) ||
                 !owner_.store_.take(context_.operation))
                 return nullptr;
             owner_.handoff = Handoff::Pending;
+            if (!owner_.used(access_))
+                owner_.accesses_.push_back(access_);
             return &request_;
         }
 
       private:
         Attempt &owner_;
-        CommandRequest request_;
+        Request request_;
         const OperationContext &context_;
+        HostAccess access_;
         bool tried_ = false;
     };
     // The adapter receives no request until it takes responsibility. Even a
@@ -211,8 +319,10 @@ class Attempt final : public IModelProvider {
             tried_ = true;
             if (context_.cancelled_or_expired(Timestamp::now()) ||
                 !permitted(owner_.config_, owner_.route_, HostAccess::Infer) ||
-                (owner_.stage == Stage::Feedback &&
-                 !permitted(owner_.config_, owner_.route_, HostAccess::ExecuteCommand)) ||
+                !std::ranges::all_of(owner_.accesses_,
+                                     [&](HostAccess access) {
+                                         return permitted(owner_.config_, owner_.route_, access);
+                                     }) ||
                 owner_.profile().profile_digest() != source_ ||
                 context_.cancelled_or_expired(Timestamp::now()) ||
                 !owner_.store_.take(request_.operation_id))
@@ -364,12 +474,19 @@ Result<void> process(const ServiceConfig &config, SqliteIntake &store, const Int
                 ConversationLoopConfig bounds;
                 bounds.model_call_deadline =
                     std::min(bounds.model_call_deadline, profile->deadlines.total);
-                const bool commands = config.execute_command &&
-                                      profile->capabilities.function_tools.supported &&
-                                      profile->capabilities.limits.max_tools_per_request > 0 &&
+                const auto slots = profile->capabilities.limits.max_tools_per_request;
+                const bool tools = profile->capabilities.function_tools.supported && slots > 0;
+                const bool commands = tools && config.execute_command &&
                                       permitted(config, route, HostAccess::ExecuteCommand);
-                bounds.max_turns = commands ? 2 : 1;
-                bounds.max_tool_executions = commands ? 1 : 0;
+                const bool read =
+                    tools && config.snapshot_file && permitted(config, route, HostAccess::ReadFile);
+                const bool commit =
+                    read && config.commit_file && permitted(config, route, HostAccess::CommitFile);
+                // Paging requires two controls and one usable slot. With fewer
+                // slots preserve direct command access, or the read-only pair.
+                const bool files = read && (slots >= 3 || (!commands && slots >= 2));
+                bounds.max_tool_executions = files ? 8 : commands ? 1 : 0;
+                bounds.max_turns = bounds.max_tool_executions + 1;
                 bounds.max_recoveries = bounds.max_output_continuations = 0;
                 bounds.allow_segmented_reading = false;
                 ConversationLoop loop(*gateway, bounds);
@@ -384,12 +501,22 @@ Result<void> process(const ServiceConfig &config, SqliteIntake &store, const Int
                                          std::chrono::steady_clock::now() +
                                              bounds.model_call_deadline,
                                          [stop] { return stop.stop_requested(); }};
-                if (commands) {
+                if (commands || files) {
                     auto view = std::make_shared<BuiltinToolRegistry>();
                     BasicToolOperations ops;
-                    ops.exec = [attempt](auto command, auto cwd, const auto &ctx) {
-                        return attempt->execute(command, cwd, ctx);
-                    };
+                    if (commands)
+                        ops.exec = [attempt](auto command, auto cwd, const auto &ctx) {
+                            return attempt->execute(command, cwd, ctx);
+                        };
+                    if (files)
+                        ops.snapshot = [attempt](const FileProbe &probe, const auto &ctx) {
+                            return attempt->snapshot(probe, ctx);
+                        };
+                    if (files && commit && slots >= 3)
+                        ops.commit = [attempt](auto path, const auto &expected, auto content,
+                                               const auto &ctx) {
+                            return attempt->commit(path, expected, content, ctx);
+                        };
                     auto bound = std::move(ops).bind(*view, context);
                     if (!bound)
                         return bound.error();

@@ -66,7 +66,10 @@ enum class HostAccess {
     DefineWorkflow,
     Infer,
     ReconcileModel,
-    ExecuteCommand // current route may use the platform and return output to this model
+    // Each grant covers both the platform operation and feedback to this model.
+    ExecuteCommand,
+    ReadFile,
+    CommitFile
 };
 enum class DeliveryState { Unknown, NotSent, Delivered, Uncertain };
 
@@ -84,16 +87,39 @@ struct CommandRequest final {
     std::string_view command;
     std::string_view cwd;
 };
-class CommandOffer {
+template <class Request> class PlatformOffer {
   public:
-    virtual ~CommandOffer() = default;
-    [[nodiscard]] virtual const CommandRequest *take() = 0;
+    virtual ~PlatformOffer() = default;
+    [[nodiscard]] virtual const Request *take() = 0;
 };
+using CommandOffer = PlatformOffer<CommandRequest>;
 struct CommandExit final {
     OperationId operation;
     int exit_code;
     std::string output; // at most 8192 UTF-8 bytes
     bool truncated = false;
+};
+
+// A snapshot is read-only and consistent. Absence is never a read failure.
+struct SnapshotRequest final {
+    std::string_view path;
+};
+using SnapshotOffer = PlatformOffer<SnapshotRequest>;
+struct SnapshotReceipt final {
+    OperationId operation;
+    std::optional<TextSnapshot> file; // absent, or at most 1 MiB UTF-8
+};
+
+// Compare identity and version atomically, or create only if still absent.
+struct FileCommitRequest final {
+    std::string_view path;
+    std::optional<FileRevision> expected;
+    std::string_view content;
+};
+using FileCommitOffer = PlatformOffer<FileCommitRequest>;
+struct FileCommitReceipt final {
+    OperationId operation;
+    std::optional<FileRevision> revision; // nullopt ONLY for a confirmed no-write conflict
 };
 
 // Declarations are evidence, not authority. Mira owns admission and dispatch.
@@ -143,6 +169,13 @@ struct ServiceConfig final {
     // respect cancellation/deadline and never execute without a successful take.
     std::function<Result<CommandExit>(const HostRoute &, CommandOffer &, const OperationContext &)>
         execute_command{};
+    // Same synchronous take, lifetime and cancellation contract as commands.
+    std::function<Result<SnapshotReceipt>(const HostRoute &, SnapshotOffer &,
+                                          const OperationContext &)>
+        snapshot_file{};
+    std::function<Result<FileCommitReceipt>(const HostRoute &, FileCommitOffer &,
+                                            const OperationContext &)>
+        commit_file{};
 };
 
 enum class ControlKind { Unknown, CancelWork, TakeOver, Release };

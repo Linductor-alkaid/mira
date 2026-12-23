@@ -3,6 +3,8 @@
 > 头文件：`mira/environment.hpp`、`mira/observation.hpp`、`mira/coordinates.hpp`、
 > `mira/observation_pipeline.hpp`、`mira/adapters/`
 
+`environment.hpp` 还定义 `FileRevision{object, version}` 和 `TextSnapshot{revision, text}`。它们描述受信平台的对象、版本及一致文本快照，不是模型提供的路径标识。通过[文件适配回调](managed-conversation.md#文件快照与条件提交)接入，无需为 `IEnvironment` 增加文件方法。
+
 ## environment.hpp：IEnvironment
 
 聚合环境观察与最终输入派发的平台中立契约，是 Core 与宿主之间最重要的边界：

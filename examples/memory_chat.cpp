@@ -155,7 +155,10 @@ bool run_managed_dialog(kairo::Executor &executor, const std::filesystem::path &
                   .memory_bytes = 64 * 1024 * 1024,
                   .pending_inputs = 16,
                   .changed = {},
-                  .execute_command = {}}), // This intake example has no platform command adapter.
+                  // Intake only: no command or file adapters.
+                  .execute_command = {},
+                  .snapshot_file = {},
+                  .commit_file = {}}),
              "open persistent service");
     std::cerr << "Restricted intake only; no replies or actions will be dispatched.\n";
     bool success = true;

@@ -9,17 +9,10 @@ namespace mira {
 
 [[nodiscard]] bool is_basic_tool(std::string_view name) noexcept;
 
-// Platform facts, not model-supplied path aliases. A revision must never be reused
-// for different contents, including changes made outside the file tools.
-struct FileRevision final {
-    std::string object;
-    std::string version;
-    bool operator==(const FileRevision &) const = default;
-};
-
-struct TextSnapshot final {
-    FileRevision revision;
-    std::string text;
+struct FileProbe final {
+    std::string_view tool;
+    std::string_view path;
+    Sha256Digest arguments;
 };
 
 struct CommandOutput final {
@@ -40,8 +33,7 @@ struct BasicToolOperations final {
                                         const OperationContext &)>
         exec;
     // nullopt means positively absent, never a read error.
-    std::function<Result<std::optional<TextSnapshot>>(std::string_view path,
-                                                      const OperationContext &)>
+    std::function<Result<std::optional<TextSnapshot>>(const FileProbe &, const OperationContext &)>
         snapshot;
     // Compare both identity and version atomically with replacement. An absent
     // expectation is create-only. Return the resulting revision on success.

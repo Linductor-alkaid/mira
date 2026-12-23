@@ -280,7 +280,7 @@ Result<std::unique_ptr<ManagedConversation>> ManagedConversation::open(ServiceCo
         !std::all_of(config.routes.begin(), config.routes.end(), valid_route) ||
         !config.channel.authorized || !config.channel.send || !config.channel.lookup ||
         !config.environment || !config.create_model || !config.memory_bytes ||
-        !config.pending_inputs)
+        !config.pending_inputs || (config.commit_file && !config.snapshot_file))
         return failure(ErrorCode::InvalidArgument, "invalid persistent service configuration");
     // No recovery or worker may start with a partially accepted deployment.
     if (!config.tools.empty()) {
