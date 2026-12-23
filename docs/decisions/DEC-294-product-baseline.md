@@ -8,7 +8,7 @@
 >
 > 冻结里程碑：[M41](../plans/m41-product-baseline.md)
 >
-> 替代/被替代：无整份替代。新阶段与旧条款的差异见 [M41 对照表](../plans/m41-product-baseline.md)。
+> 替代/被替代：无整份替代。基线 1.1 仅按 [DEC-309](DEC-309-basic-tool-choice.md) 修订 T-02 的命令默认值与工具选路。新阶段与旧条款的差异见 [M41 对照表](../plans/m41-product-baseline.md)。
 
 ## 背景与问题
 

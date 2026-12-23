@@ -204,6 +204,7 @@ add_library(mira_core
     src/model/subagent_tool_session.cpp
     src/model/tool_discovery.cpp
     src/model/subagent_tools.cpp
+    src/tool/basic_tools.cpp
     src/tool/tool_module.cpp
     src/tool/tool_module_registry.cpp
     src/tool/tool_module_exposure.cpp

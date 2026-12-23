@@ -96,6 +96,11 @@ class BuiltinToolRegistry final {
   private:
     friend class TurnEngine;
     friend class ConversationLoop;
+    friend struct BasicToolOperations;
+    // Installed once before publishing a work-scoped registry. Only a successful
+    // model round can acknowledge a previous native read, never dispatch itself.
+    std::function<void(const std::vector<ModelInputItem> &, const OperationContext &)>
+        acknowledge_reads_;
     friend class ToolCatalog;
     friend class ToolDiscovery;
     using ProposalHandler =

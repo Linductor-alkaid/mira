@@ -17,7 +17,7 @@ M46 开始 B03：在 Mira 自身的唯一 `open + receive` 服务内，逐步验
 [公开服务](../../src/host/host_service.cpp)接至 [state_store 持久收件](../../src/storage/sqlite_intake.cpp)。
 除收件、查证、关闭与重开时的未决模型尝试核对外，[内部工作](../../src/host/host_work.cpp)可在明确授权后从原件生成私有草稿并提供进度；不交付、不派发业务任务。
 同一认证来源和渠道的未分类新件可暂缓尚未交出的旧模型请求；先交接的操作仍核对原号。见 §12。
-公开服务开库前拒绝非空工具配置；目录与模型提案已校验名称和身份，未接通工具执行。见 §13。
+公开服务开库前拒绝非空工具配置；目录与模型提案已校验名称和身份，未接通公开工具执行。§13 保留名称，§14 按 [DEC-309](../decisions/DEC-309-basic-tool-choice.md) 验证内部五工具及自由选路。
 [测试目标](../../tests/CMakeLists.txt#L3) `mira_turn_fixture` 才编译下述 `TurnEngine`；M46-02/03 的完成仅指内部行为，
 不表示 B03 已退出。不可将同步整轮返回包装成可靠受理回执。
 
@@ -31,7 +31,7 @@ M46 开始 B03：在 Mira 自身的唯一 `open + receive` 服务内，逐步验
 | `M46-01` | Completed | Chat Completions 同步与 SSE 同时接受 `reasoning`、`reasoning_content`；按对象/流中首次非空别名锁定，只生成一个 `ThinkingPart`，共享既有思考预算；增加协议单测、API 文档和验证证据 | 能力收敛 §5、DEC-305、MIRA-20261208-001 |
 | `M46-02` | Completed | 以内部 `TurnEngine::open + receive` 跑受限模型轮次，验证上下文、工具反馈、对外核权、渠道回执与终态证据；不接 Mirage | B03、S01/S03/S04/S10/S11 |
 | `M46-03` | Completed | 已送达回执追加记忆 pending/written/not-written/uncertain 状态；重开只补记忆、不重发、不重跑模型或工具 | B02/B03、DEC-302/304 |
-| `M46-04` | In Progress | 从公开服务验证持久受理、重开与原操作防重，核对五项基础工具、模型核算及 B03 场景；不得以内部测试替代 | B03、DEC-301/302/305 |
+| `M46-04` | In Progress | 从公开服务验证持久受理、重开与原操作防重，核对五项基础工具、模型核算及 B03 场景；不得以内部测试替代 | B03、DEC-301/302/305/309 |
 
 ## 3. M46-01 冻结：Chat Completions 思考字段归一化
 
@@ -309,3 +309,27 @@ ctest --test-dir build/debug -R '^mira_m46_restricted_conversation_test$' --outp
 - `cmake --build build/debug -j9` 通过；`ctest --test-dir build/debug -R 'm46_(public|work_crash)|m3_tool(_loop|_executor)?_test|mcp_(catalog|digest)_test|^mira_(tool_catalog|loop_discovery)_test$' -j3 --repeat until-fail:10 --output-on-failure` 十项各连续通过 10 次。全量 `ctest --test-dir build/debug -j4 --output-on-failure`：234/234 通过，67.28 秒。`python3 tools/check_docs.py .`、`python3 tools/check_architecture.py .`、变更 C++ 文件的 `clang-format --dry-run --Werror` 和 `git diff --check` 通过，未刷新基线。
 
 **限制与后续**：M46-04/B03 仍在进行。名称检查不证明实际工具效果或平台可用，也不承担供应商名称文法校验。下一步按[效果 §4](../design/capability-effects.md)核对工作权限、资源身份、版本与实际观察范围，验证局部编辑不能获得整写资格。五项工具的真实操作、条件提交、外部工具副作用审查与结果回流尚未接线；由 Mira Maintainers 在受限平台操作与审核路径就绪后补验。真实 Qwen/vLLM（`MIRA-20261208-001` 仍 Open）、供应商查单与账单、渠道交付及 Mirage 联验待端点、凭据和宿主接线就绪后由 Mira Maintainers 与原报告宿主补跑。Android 非本批宿主。
+
+## 14. M46-04 第七切片冻结：五项基础工具与自由选路
+
+依据 [DEC-309](../decisions/DEC-309-basic-tool-choice.md)、[T-02](../design/product-requirements.md) 和[能力与效果 §4](../design/capability-effects.md)。本切片在内部对话循环验证，公开服务的单次模型交接、持久格式与宿主配置边界不变。
+
+| 决策点 | 选择 | 被否备选 |
+| --- | --- | --- |
+| 装配与选路 | 按工作装配已有注册表，命令与文件能力独立，适配器有命令能力即提供 | 默认关闭；把专用调用设为命令前置步骤 |
+| 状态与反馈 | 仅按本工作实际交给模型的原生读取结果合并同对象同版字节范围；命令输出、搜索命中不扩大观察 | 把内部快照或同批尚未回传的读取算作观察 |
+| 平台交接 | 有界文本快照、原子条件提交、带目录与有界输出的命令。适配器核实真实资源，冲突不重试 | Core 自启进程、解析命令推断文件变化、先检查再无条件覆盖 |
+| 生命周期 | 复用现有同步处理器和取消上下文，不新增 worker、数据库或公开入口 | 单设宿主工具循环和会话状态 |
+
+门禁：验证仅命令/混合装配、直接替代、模型反馈、专用分段观察、局部编辑、目标变化、新建冲突、取消和异常。跑 Linux Debug 定向和全量、文档、架构、格式及差异检查；真实平台与持久交接另验。
+
+### 第七切片验证（2026-12-21，Linux Debug，基准 `acc4c9a`）
+
+环境：Linux x86_64、GCC 13.3、CMake 3.28.3、Kairo 0.7.4、SQLite 3.53.4；`build/debug` 开启测试、示例、OpenSSL 和 mbedTLS，关闭 PNG 和 sanitizer。脚本 Provider 与内存适配器，不启动真实进程。
+
+- **装配与选路**：[基础工具测试](../../tests/m46/m46_basic_tools_test.cpp)经内部 `ConversationLoop`、网关和[注册表](../../src/model/tool_executor.cpp)验证无能力、仅命令、只读、全量和混合装配。五项与获准的 `read_status` 共用同一个目录，`exec` 可先于任何读取改动未读文件。不同调用传入不同操作号，核对目录拒绝、异常、非零退出码、UTF-8 截断和 `AssistantSpeech` 参数脱敏。命令与专用工具不互为前置。
+- **观察与提交**：[基础工具](../../src/tool/basic_tools.cpp)核对搜索分页、同批读写、分段缺口、完整合并、摘要替换、相同片段不同版本、局部编辑与全量替换、命令改版、目标换绑、提交时并发改写与新建冲突。工作或代次不符、超期、快照后取消均未提交。受控结果不能证明真实平台的资源撤销或文件提交原子性。
+- **回归与纠正**：首次全量 234/235，[控制别名用例](../../tests/m40/loop_discovery_test.cpp)未通过。纯内建注册表没有外部可见性回调，[发现器](../../src/model/tool_discovery.cpp)因此未启用，四项工具直接触发三槽配置的数量限制，未报 `load.tools` 与控制名冲突。改为基础工具也可参与发现，独立检测控制名冲突。原断言不变；新增三槽配置下发现五项、加载并实际调用一次模拟 `exec` 的验证。普通自定义注册表的超限行为与显式选择器仍由[选择测试](../../tests/m3/m3_tool_selection_test.cpp)覆盖。
+- **复验**：`cmake --build build/debug -j9` 通过；`ctest --test-dir build/debug -R 'm46_basic_tools|mira_loop_discovery_test|mira_m3_tool(_loop|_executor|_selection)?_test|mira_tool_catalog_test' -j3 --repeat until-fail:10 --output-on-failure` 七项各连续通过 10 次。`ctest --test-dir build/debug -j4 --output-on-failure` 全量 235/235 通过，69.66 秒。`python3 tools/check_docs.py .`、`python3 tools/check_architecture.py .`、`python3 tools/check_platform_boundary.py .`、变更 C++ 文件的 `clang-format --dry-run --Werror` 和 `git diff --cached --check` 通过，未刷新架构基线。
+
+**限制与后续**：M46-04/B03 仍在进行。[公开工作](../../src/host/host_work.cpp)仍只交接一次模型请求，不执行工具。下一步在同一服务内为工具准备、交接、结果回传和后续模型尝试保留逐次依据与核算，验证中断重开不重复执行；仍需业务分类、渠道交付防重和必记恢复。没有真实平台适配、持久工具交接或对照负载，真实命令与文件操作、资源撤销、外部审核及上下文与推理消耗待 Mira Maintainers 在受限平台与对应路径就绪后补验。真实 Qwen/vLLM（`MIRA-20261208-001` 仍 Open）、供应商查单与账单、渠道和 Mirage 联验待端点、凭据和宿主接线就绪后由 Mira Maintainers 与原报告宿主补跑。Android 非本批宿主。

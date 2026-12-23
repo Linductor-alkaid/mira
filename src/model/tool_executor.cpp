@@ -1,5 +1,6 @@
 #include <mira/tool_executor.hpp>
 
+#include <mira/basic_tools.hpp>
 #include <mira/json.hpp>
 #include <mira/model_digest.hpp>
 #include <mira/model_schema.hpp>
@@ -182,7 +183,13 @@ Result<ToolExecutionRecord> BuiltinToolRegistry::execute_impl(const ToolProposal
     try {
         if (const auto *dispatch = std::get_if<ProposalHandler>(&handler))
             return (*dispatch)(proposal, context);
-        outcome = std::get<BuiltinToolHandler>(handler)(proposal.arguments, context);
+        if (is_basic_tool(proposal.wire_name)) {
+            auto invocation = context;
+            invocation.operation = proposal.operation_id;
+            outcome = std::get<BuiltinToolHandler>(handler)(proposal.arguments, invocation);
+        } else {
+            outcome = std::get<BuiltinToolHandler>(handler)(proposal.arguments, context);
+        }
     } catch (...) {
         return failed_record(proposal, "tool handler raised an exception");
     }

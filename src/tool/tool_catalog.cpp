@@ -2,6 +2,7 @@
 
 #include "tool_module_error.hpp"
 
+#include <mira/basic_tools.hpp>
 #include <mira/model_schema.hpp>
 #include <mira/tool_module_exposure.hpp>
 
@@ -16,12 +17,7 @@ using tool_module_support::make_module_error;
 
 bool ExternalToolNames::insert(std::string_view name) {
     // A control remains reserved when absent, inaccessible or on a different discovery page.
-    static constexpr std::string_view controls[] = {"exec",
-                                                    "read",
-                                                    "write",
-                                                    "edit",
-                                                    "grep",
-                                                    "discover_tools",
+    static constexpr std::string_view controls[] = {"discover_tools",
                                                     "load_tools",
                                                     "wait",
                                                     "spawn_agent",
@@ -47,7 +43,7 @@ bool ExternalToolNames::insert(std::string_view name) {
                                                     "cancel_workflow",
                                                     "request_user_input"};
     auto key = tool_name_key(name);
-    return std::ranges::find(controls, key) == std::end(controls) &&
+    return !is_basic_tool(key) && std::ranges::find(controls, key) == std::end(controls) &&
            !is_known_hosted_tool_name(key) && keys_.insert(std::move(key)).second;
 }
 

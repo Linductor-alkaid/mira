@@ -973,6 +973,9 @@ mira_add_m45_test(mira_m45_reliability_test m45/m45_reliability_test.cpp)
 mira_add_m45_test(mira_m45_runtime_convergence_test m45/m45_runtime_convergence_test.cpp)
 target_link_libraries(mira_m45_runtime_convergence_test PRIVATE Mira::simulator_adapter)
 
+# M46-04: internal conversation loop with controlled platform operations.
+mira_add_test(mira_m46_basic_tools_test m46/m46_basic_tools_test.cpp "integration;m46")
+
 # M46-04: public service only, no TurnEngine fixture.
 mira_add_test(mira_m46_public_intake_test m46/m46_public_intake_test.cpp "integration;m46")
 target_link_libraries(mira_m46_public_intake_test PRIVATE Mira::memory_host)

@@ -1,5 +1,6 @@
 #include "tool_discovery.hpp"
 
+#include <mira/basic_tools.hpp>
 #include <mira/model_budget.hpp>
 
 namespace mira {
@@ -48,9 +49,15 @@ ToolDiscovery::ToolDiscovery(BuiltinToolRegistry *registry) : registry_(registry
     if (!registry)
         return;
     const std::lock_guard lock(registry->mutex_);
-    for (const auto &entry : registry->tools_)
-        if (entry->visible)
-            members_.insert(entry->spec.tool_id);
+    for (const auto &entry : registry->tools_) {
+        const auto &spec = entry->spec;
+        if (entry->visible || is_basic_tool(spec.wire_name))
+            members_.insert(spec.tool_id);
+        // A plain registry can also shadow a control when paging is needed.
+        const auto key = tool_name_key(spec.wire_name);
+        if (key == "discover_tools" || key == "load_tools")
+            control_collision_ = true;
+    }
 }
 
 BuiltinToolRegistry &ToolDiscovery::target(const ToolProposal &proposal) {
@@ -87,12 +94,8 @@ Result<void> ToolDiscovery::select(ModelRequest &request, const ProfileLimits &l
         return discovery::failure(ErrorCode::ResourceExhausted,
                                   "profile lacks tool discovery slots");
     if (!controls_.size()) {
-        for (const auto &spec : request.tools) {
-            const auto key = tool_name_key(spec.wire_name);
-            if (key == "discover_tools" || key == "load_tools")
-                return discovery::failure(ErrorCode::AlreadyExists,
-                                          "discovery control name collision");
-        }
+        if (control_collision_)
+            return discovery::failure(ErrorCode::AlreadyExists, "discovery control name collision");
         // A small model may have fewer slots than the managed builtins alone.
         // Keep the same dispatch identities and make those tools loadable too.
         if (request.tools.size() + 3 > count) {

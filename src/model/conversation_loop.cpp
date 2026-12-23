@@ -1,5 +1,6 @@
 #include <mira/conversation_loop.hpp>
 
+#include <mira/basic_tools.hpp>
 #include <mira/model_dialect.hpp>
 #include <mira/model_digest.hpp>
 
@@ -768,6 +769,8 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                                       : "conversation deadline expired";
             break;
         }
+        if (tools_ && tools_->acknowledge_reads_)
+            tools_->acknowledge_reads_(request.value().input, context);
         const auto parse_outcome = outcome.parse.outcome;
         if (loop_support::violates_tool_choice(request.value().tool_choice, outcome)) {
             record.note = "provider did not honor the requested tool choice";
@@ -963,7 +966,9 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                     break;
                 auto detail = loop_support::tool_event_detail(proposal);
                 auto &speech_call = speech_calls.emplace_back(
-                    proposal.wire_name, to_json_string(proposal.arguments),
+                    proposal.wire_name,
+                    is_basic_tool(proposal.wire_name) ? "[redacted]"
+                                                      : to_json_string(proposal.arguments),
                     proposal.arguments_digest.to_string(), "not_executed");
                 std::optional<OperationContext> effect;
                 bool superseded = user_input_pending();
