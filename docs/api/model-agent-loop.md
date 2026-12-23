@@ -864,7 +864,7 @@ outcome 不可读时返回 `mira.conversation` / `DataLoss`；其他事件不解
 稳定身份、有界文本/工具片段、有效finish_reason及[DONE]；断流失败。工具参数只在终态归约后
 执行，未验证的片段不向UI投递。`ConversationLoopConfig::inference`透传请求选项，
 `reasoning_effort`进入generation；结果新增`last_usage`（最后模型请求）和`tool_executions`。
-`delta.reasoning_content`按累积文本预算增量累积，不进入正文预览，终态经共享非流式解码
+`delta.reasoning` 与 `delta.reasoning_content` 共用选键与思考预算，不进入正文预览，终态经共享非流式解码
 产出ThinkingPart（DEC-052）。
 
 ## Anthropic Messages增量（DEC-050 / M3-21）
@@ -894,11 +894,12 @@ ThinkingPart，消除"开启思考无效果"的静默降级：
 - Chat Completions 非流式：`message.reasoning` 或 `message.reasoning_content` 的首个非空
   字符串 → `ThinkingPart`（signature 恒为空、redacted=false），位于 MessageOutput 之前；
   JSON 成员顺序决定“先到”字段，镜像字段只保留一个输出。越界思考文本按
-  ProtocolViolation 失败闭合、不静默截断（JSON 解析层 1 MiB 字符串上限先行失败，
-  方言层 4 MiB 预算为纵深防御）。原 UnknownOutput 摘要回退删除。
+  `ProtocolViolation` 返回，不静默截断。
 - Chat Completions 流式：`delta.reasoning` 与 `delta.reasoning_content` 均可用；首个非空
-  别名锁定后，后续镜像字段忽略。思考受累积文本预算约束，不进入正文预览、不计入
-  text_deltas；终态归约复用非流式解码。
+  别名锁定后，后续镜像字段不重复计量或预览。思考不进入正文预览、不计入 `text_deltas`。
+- 两条路径的思考选键层上限为 4 MiB，流式还受 `max_accumulated_text_bytes` 的较低配置约束。
+  这不是可通过的单串长度：同步响应、单个流事件和流合并后的终态仍须通过 JSON 解析
+  （单串上限 1 MiB、整包上限 4 MiB），流事件和预览另有各自限制。
 - Responses 终态（同步与 SSE 共用）：`reasoning` item 的 `content[]` 中
   `reasoning_text` → `ThinkingPart{redacted=false}`；无原始内容时 `summary[]` 中
   `summary_text` 按 redacted 语义保留摘要（`redacted=true`）；两者皆无（如仅

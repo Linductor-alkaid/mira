@@ -13,6 +13,35 @@ def run(root, mode):
     return subprocess.run([sys.argv[1], mode, root], timeout=10, capture_output=True, text=True)
 
 
+# The resident worker reads accepted work directly. Refuse its first durable
+# reservation, then restart with no receive() and no outstanding model call.
+with tempfile.TemporaryDirectory() as root:
+    if run(root, 'init').returncode:
+        raise SystemExit('cannot prepare model reservation fault')
+    db = sqlite3.connect(Path(root) / 'intake.db')
+    with db:
+        db.execute("CREATE TRIGGER block_model BEFORE UPDATE OF phase ON intake "
+                   "WHEN NEW.phase='Reasoning' BEGIN SELECT RAISE(ABORT,'blocked'); END")
+    db.close()
+    rejected = run(root, 'reject-reservation')
+    db = sqlite3.connect(Path(root) / 'intake.db')
+    with db:
+        rows = db.execute('SELECT acceptance, work, phase, operation, usage FROM intake').fetchall()
+        if (rejected.returncode or len(rows) != 1 or rows[0][0] != rejected.stdout.strip() or
+                rows[0][2:] != ('Idle', '', '')):
+            raise SystemExit(f'reservation failure lost intake or started a model: {rejected!r}')
+        db.execute('DROP TRIGGER block_model')
+    db.close()
+    resumed = run(root, 'resume')
+    db = sqlite3.connect(Path(root) / 'intake.db')
+    with db:
+        if (resumed.returncode or resumed.stdout.strip() != rows[0][1] or
+                db.execute('SELECT acceptance, work, phase FROM intake').fetchall() !=
+                [(*rows[0][:2], 'Completed')]):
+            raise SystemExit(f'restart did not finish the original work: {resumed!r}')
+    db.close()
+
+
 with tempfile.TemporaryDirectory() as root:
     lost = run(root, 'crash')
     if lost.returncode != 42 or not re.fullmatch(r'[0-9a-f]{32}\n', lost.stdout):

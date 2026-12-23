@@ -681,6 +681,30 @@ Result<JsonValue> ChatCompletionsV1Mapper::encode_request(const ModelRequest &re
     return JsonValue(std::move(root));
 }
 
+Result<void> append_chat_reasoning(const JsonValue::Object &fields, std::string &text,
+                                   std::string *stream_key, std::size_t limit) {
+    limit = std::min(limit, kMaxThinkingBytes);
+    for (const auto &[key, value] : fields) {
+        if ((key != "reasoning" && key != "reasoning_content") ||
+            (stream_key && !stream_key->empty() && key != *stream_key))
+            continue;
+        if (stream_key && !value.is_null() && !value.is_string())
+            return make_model_error(ModelDomainCode::ProtocolViolation,
+                                    "chat SSE reasoning must be a string");
+        const auto *part = value.as_string();
+        if (!part || part->empty())
+            continue;
+        if (text.size() > limit || part->size() > limit - text.size())
+            return make_model_error(ModelDomainCode::ProtocolViolation,
+                                    "reasoning content exceeds the thinking budget");
+        if (stream_key && stream_key->empty())
+            *stream_key = key;
+        text += *part;
+        break;
+    }
+    return {};
+}
+
 Result<ModelResponse> ChatCompletionsV1Mapper::decode_response(const ModelRequest &request,
                                                                const ModelProfile &profile,
                                                                const WireHttpResponse &wire) const {
@@ -761,30 +785,13 @@ Result<ModelResponse> ChatCompletionsV1Mapper::decode_response(const ModelReques
         part.text = *content->as_string();
         output_message.content.emplace_back(std::move(part));
     }
-    // Chat Completions providers use both `reasoning_content` (legacy/vLLM
-    // deployments) and `reasoning` (for example, newer Qwen templates).  The
-    // JSON object preserves member order, so select the first non-empty string
-    // and ignore its alias thereafter.  This keeps one canonical ThinkingPart
-    // and one budget charge when a provider mirrors both fields.
-    const JsonValue *reasoning = nullptr;
-    if (const auto *object = message->as_object()) {
-        for (const auto &[key, value] : *object) {
-            if ((key == "reasoning_content" || key == "reasoning") && value.is_string() &&
-                !value.as_string()->empty()) {
-                reasoning = &value;
-                break;
-            }
-        }
-    }
-    if (reasoning != nullptr) {
-        if (reasoning->as_string()->size() > kMaxThinkingBytes) {
-            return make_model_error(ModelDomainCode::ProtocolViolation,
-                                    "reasoning content exceeds the thinking budget");
-        }
-        // Provider reasoning is display-only canonical thinking (DEC-052):
-        // unsigned, never replayed as authoritative history by this dialect.
-        response.output.emplace_back(ThinkingPart{*reasoning->as_string(), {}, false});
-    }
+    std::string reasoning;
+    auto selected = append_chat_reasoning(*message->as_object(), reasoning);
+    if (!selected)
+        return selected.error();
+    // Display-only (DEC-052), never authoritative replay history.
+    if (!reasoning.empty())
+        response.output.emplace_back(ThinkingPart{std::move(reasoning), {}, false});
     if (!output_message.content.empty()) {
         response.output.emplace_back(std::move(output_message));
     }

@@ -3,7 +3,7 @@
 > 状态：In Progress
 > 负责人：Mira Maintainers
 > 所属计划：[Mira 实施总计划](mira-implementation-plan.md)
-> 前置：M46（B03 尚未退出；当前仅做内部准备，不验收 B04）
+> 前置：[M46 §26](m46-conversation-capability.md) 已通过 B03 受控验收；B04 尚未验收
 > 更新日期：2026-12-21
 
 ## 目标
@@ -53,7 +53,8 @@
 
 - [x] 源码、CMake 和安装文档不再提供事后 classifier/poller/recovery-host 入口。
 - [x] 明确安排记录、到期派发数据面和内部对话测试继续构建并通过。
-- [ ] [M46](m46-conversation-capability.md) 公开服务接通并通过 B03，M47-02/M47-03 完成并补充任务交接行为证据后关闭 M47。
+- [x] [M46](m46-conversation-capability.md) 公开服务接通并通过 B03。
+- [ ] M47-02/M47-03 完成并补充任务交接行为证据后关闭 M47。
 
 ## 实施记录
 

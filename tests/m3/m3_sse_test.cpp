@@ -419,22 +419,39 @@ int chat_reasoning_stream_maps_to_thinking() {
         MIRA_CHECK(std::get_if<UnknownOutput>(&result.value().output[1]) == nullptr);
     }
 
-    // The Qwen/vLLM alias is accepted in streaming mode as well.  Once one
-    // alias is selected, a mirrored alias is ignored across later deltas.
-    {
-        const auto alias_stream =
-            chat_chunk(R"({"role":"assistant","reasoning":"qwen "})") +
-            chat_chunk(R"({"reasoning_content":"mirror","reasoning":"thinking"})") +
-            chat_chunk(R"({"content":"answer"})") + chat_chunk("{}", "\"stop\"") +
-            "data: [DONE]\n\n";
-        ChatCompletionsSseParser parser(request, profile);
-        MIRA_CHECK(parser.feed(alias_stream));
-        MIRA_CHECK(parser.take_thinking_preview().text == "qwen thinking");
+    // A mirror never locks an empty value or consumes a second byte budget.
+    for (const std::string key : {"reasoning", "reasoning_content"}) {
+        const std::string other = key == "reasoning" ? "reasoning_content" : "reasoning";
+        auto delta = [](JsonValue::Object fields) {
+            return chat_chunk(to_json_string(JsonValue{std::move(fields)}));
+        };
+        SseStreamLimits limits;
+        limits.max_accumulated_text_bytes = 2;
+        ChatCompletionsSseParser parser(request, profile, limits);
+        MIRA_CHECK(parser.feed(delta({{other, nullptr}, {key, ""}})));
+        MIRA_CHECK(parser.feed(delta({{key, "A"}, {other, "mirror"}})));
+        MIRA_CHECK(parser.feed(delta({{other, "AB"}})));
+        MIRA_CHECK(parser.feed(delta({{other, "ignored"}, {key, "B"}})));
+        MIRA_CHECK(parser.feed(chat_chunk(R"({"content":"ok"})", "\"stop\"") + "data: [DONE]\n\n"));
+        MIRA_CHECK(parser.take_thinking_preview().text == "AB");
+        MIRA_CHECK(parser.take_preview().text == "ok");
         auto result = parser.finish();
-        MIRA_CHECK(result);
-        MIRA_CHECK(result.value().output.size() == 2);
+        MIRA_CHECK(result && result.value().output.size() == 2);
         const auto *thinking = std::get_if<ThinkingPart>(&result.value().output[0]);
-        MIRA_CHECK(thinking != nullptr && thinking->text == "qwen thinking");
+        MIRA_CHECK(thinking && thinking->text == "AB");
+        MIRA_CHECK(std::get_if<MessageOutput>(&result.value().output[1]));
+
+        // Measure the shared selector before finish() applies the stricter
+        // whole-document and single-string limits. Keep every SSE line small.
+        limits.max_accumulated_text_bytes = 4 * 1024 * 1024 + 1;
+        ChatCompletionsSseParser bounded(request, profile, limits);
+        const auto chunk = delta({{key, std::string(8192, 'x')}});
+        for (int n = 0; n < 512; ++n)
+            MIRA_CHECK(bounded.feed(chunk));
+        MIRA_CHECK(bounded.feed(delta({{other, "mirror"}})));
+        const auto over = bounded.feed(delta({{key, "x"}}));
+        MIRA_CHECK(!over && over.error().domain_code ==
+                                static_cast<std::int32_t>(ModelDomainCode::ProtocolViolation));
     }
 
     // Reasoning bytes share the accumulated-text budget and fail closed when

@@ -13,6 +13,12 @@ namespace mira {
 // bounded ThinkingPart or fails closed, never truncates silently.
 inline constexpr std::size_t kMaxThinkingBytes = 4ULL * 1024ULL * 1024ULL;
 
+// The stream remembers its first non-empty alias across deltas. A standalone
+// message has no key to carry forward and tolerates non-string metadata.
+[[nodiscard]] Result<void> append_chat_reasoning(const JsonValue::Object &fields, std::string &text,
+                                                 std::string *stream_key = nullptr,
+                                                 std::size_t limit = kMaxThinkingBytes);
+
 // Shared by the Responses terminal decoder and the Chat Completions decoder.
 [[nodiscard]] ModelUsage parse_usage_object(const JsonValue *usage, bool from_stream_eof);
 

@@ -37,6 +37,11 @@ bool direct(const HostRoute &r, HostAccess access) {
                           access == HostAccess::Infer || access == HostAccess::Send);
 }
 
+// The fixture channel carries an immutable attachment reference as text.
+const std::string attachment = "attachment:report-v1";
+const InboundMessage replacement{
+    {route, "3"}, "replace the attachment with report-v2", first.input};
+
 int timeline(kairo::Executor &executor) {
     for (auto result :
          {DeliveryState::Delivered, DeliveryState::Uncertain, DeliveryState::NotSent}) {
@@ -49,9 +54,9 @@ int timeline(kairo::Executor &executor) {
         cfg.tools = {notes()};
         f.model->sending = true;
         const InboundMessage b{{other_route, "1"}, "remote original", {}};
-        const InboundMessage c{{route, "3"}, "third original", {}};
+        const auto &c = replacement;
         const InboundMessage d{{route, "4"}, "fourth original", {}};
-        const std::string sent = "posted once";
+        const auto &sent = attachment;
         ManagedConversation *api = nullptr;
         DeliveryReceipt proof;
         cfg.channel.send = [&](const auto &target, DeliveryOffer &offer, const auto &ctx) {
@@ -300,7 +305,8 @@ int outcomes(kairo::Executor &executor) {
         f.model->sending = true;
         cfg.tools = {notes()};
         f.model->run = [&](const auto &request, const auto &) {
-            return f.model->calls == 1 ? send_to(request, route, "好") : text_response("no send");
+            return f.model->calls == 1 ? send_to(request, route, attachment)
+                                       : text_response("no send");
         };
         ManagedConversation *api = nullptr;
         std::atomic<bool> enabled = true;
@@ -329,7 +335,7 @@ int outcomes(kairo::Executor &executor) {
             if (r != route || op.is_nil() || !ctx.deadline)
                 f.model->invalid = true;
             auto correct = [&] {
-                if (!api->receive(second, wait()).acceptance)
+                if (!api->receive(replacement, wait()).acceptance)
                     f.model->invalid = true;
             };
             if (scenario == Case::Delivered) {
@@ -352,7 +358,7 @@ int outcomes(kairo::Executor &executor) {
                 enabled = false;
             const auto *body = scenario == Case::Refused ? nullptr : offer.take();
             if ((scenario != Case::Refused && offer.take()) || (body != nullptr) == refused ||
-                (body && body->text != "好"))
+                (body && body->text != attachment))
                 f.model->invalid = true;
             if (scenario == Case::CloseAfter)
                 stopped.set_value(api->close(wait()).value().state);
@@ -380,7 +386,7 @@ int outcomes(kairo::Executor &executor) {
             auto view = until(*api, *id, expected);
             MIRA_CHECK(view && view->held_by_newer_input == newer);
             if (newer) {
-                auto other = api->receive(second, wait()).acceptance;
+                auto other = api->inspect(replacement.input, wait()).value().acceptance;
                 MIRA_CHECK(other && until(*api, *other, TaskState::Completed));
             }
         }

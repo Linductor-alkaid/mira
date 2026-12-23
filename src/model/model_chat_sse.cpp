@@ -1,3 +1,4 @@
+#include "model_dialect_internal.hpp"
 #include "model_thinking_preview.hpp"
 
 #include <mira/model_sse.hpp>
@@ -108,32 +109,10 @@ Result<void> ChatCompletionsSseParser::reduce(const SseMessage &message) {
         !append(refusal_, delta->find("refusal"), limits_.max_accumulated_text_bytes))
         return invalid("chat SSE text exceeds budget or has invalid type");
 
-    // Providers use either `reasoning_content` or `reasoning`.  Lock the
-    // stream to the first non-empty alias observed, so mirrored fields do not
-    // duplicate thinking bytes or produce a second ThinkingPart at reduction.
-    const JsonValue *reasoning_delta = nullptr;
-    if (const auto *object = delta->as_object()) {
-        for (const auto &[key, value] : *object) {
-            if (key != "reasoning_content" && key != "reasoning")
-                continue;
-            // Once an alias has supplied reasoning, the other alias is a
-            // mirror and is ignored completely, including its type.
-            if (!reasoning_key_.empty() && key != reasoning_key_)
-                continue;
-            if (!value.is_null() && !value.is_string())
-                return invalid("chat SSE reasoning must be a string");
-            if (value.is_string() && !value.as_string()->empty()) {
-                if (reasoning_key_.empty())
-                    reasoning_key_ = key;
-                reasoning_delta = &value;
-                break;
-            }
-        }
-    }
-    if (reasoning_delta == nullptr && !reasoning_key_.empty())
-        reasoning_delta = delta->find(reasoning_key_);
-    if (!append(reasoning_, reasoning_delta, limits_.max_accumulated_text_bytes))
-        return invalid("chat SSE text exceeds budget or has invalid type");
+    auto selected = append_chat_reasoning(*delta->as_object(), reasoning_, &reasoning_key_,
+                                          limits_.max_accumulated_text_bytes);
+    if (!selected)
+        return selected.error();
     thinking_preview_drops_ += detail::append_thinking_preview(
         thinking_preview_, std::string_view(reasoning_).substr(old_reasoning_size),
         limits_.max_preview_bytes);

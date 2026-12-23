@@ -245,6 +245,12 @@ int busy(kairo::Executor &executor) {
     const auto id = *api.inspect(first.input, wait()).value().acceptance;
     const auto running = until(api, id, TaskState::Reasoning);
     MIRA_CHECK(running && !running->held_by_newer_input);
+    auto conflict = api.receive({first.input, "different text", {}}, wait());
+    MIRA_CHECK(conflict.state == IntakeState::Rejected && !conflict.acceptance && conflict.reason &&
+               conflict.reason->code == ErrorCode::AlreadyExists);
+    MIRA_CHECK(api.receive(first, wait()).acceptance == id);
+    auto unchanged = until(api, id, TaskState::Reasoning);
+    MIRA_CHECK(unchanged && unchanged->work == running->work && !unchanged->held_by_newer_input);
     const auto next = api.receive(second, wait());
     MIRA_CHECK(next.acceptance && until(api, *next.acceptance, TaskState::Idle));
     auto already_taken = until(api, id, TaskState::Reasoning);
@@ -714,6 +720,68 @@ int unexposed_tool(kairo::Executor &executor) {
     MIRA_CHECK(!f.model->invalid && f.model->calls == 1 && !f.effects);
     return 0;
 }
+int wire_commands(kairo::Executor &executor) {
+    enum class Reply { Complete, Length, ThinkingOnly, BrokenArguments };
+    for (auto reply :
+         {Reply::Complete, Reply::Length, Reply::ThinkingOnly, Reply::BrokenArguments}) {
+        Fixture f;
+        auto config = f.config(executor);
+        auto transport = std::make_shared<MockHttpTransport>(nullptr);
+        auto profile = std::make_shared<ModelProfile>(f.model->profile());
+        config.create_model = [profile, transport] {
+            return make_chat_provider(profile, transport);
+        };
+        int offers = 0;
+        int taken = 0;
+        config.execute_command = [&](const HostRoute &, CommandOffer &offer,
+                                     const OperationContext &ctx) -> Result<CommandExit> {
+            ++offers;
+            const auto *command = offer.take();
+            if (!command || command->command != "fixture-command")
+                return Error{};
+            ++taken;
+            return CommandExit{ctx.operation, 0, "fixture-feedback"};
+        };
+        const bool complete = reply == Reply::Complete;
+        const bool broken = reply == Reply::BrokenArguments;
+        const std::string arguments =
+            broken ? R"({"command":)" : R"({"command":"fixture-command","cwd":"dir"})";
+        const auto calls =
+            reply == Reply::ThinkingOnly
+                ? std::string{}
+                : R"(,"tool_calls":[{"id":"cmd","type":"function","function":{"name":"exec","arguments":)" +
+                      to_json_string(JsonValue{arguments}) + "}}]";
+        transport->enqueue_json(
+            200,
+            R"({"choices":[{"index":0,"message":{"role":"assistant","content":null,"reasoning":"partial" )" +
+                calls + R"(},"finish_reason":")" + (complete ? "tool_calls" : "length") +
+                R"("}]})");
+        if (complete)
+            transport->enqueue_json(
+                200,
+                R"({"choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]})");
+        const auto expected = complete ? TaskState::Completed
+                              : broken ? TaskState::Recovering
+                                       : TaskState::Failed;
+        auto service = ManagedConversation::open(config);
+        MIRA_CHECK(service);
+        auto id = service.value()->receive(first, wait()).acceptance;
+        MIRA_CHECK(id);
+        auto view = until(*service.value(), *id, expected);
+        MIRA_CHECK(view && !view->delivery);
+        const auto pending = service.value()->close(wait()).value().pending_effects;
+        MIRA_CHECK(pending.size() == (broken ? 1u : 0u));
+        auto reopened = ManagedConversation::open(config);
+        MIRA_CHECK(reopened && until(*reopened.value(), *id, expected));
+        MIRA_CHECK(reopened.value()->close(wait()).value().pending_effects == pending);
+        const auto requests = transport->recorded();
+        MIRA_CHECK(requests.size() == (complete ? 2u : 1u));
+        MIRA_CHECK(requests.front().body.find(R"("name":"exec")") != std::string::npos);
+        MIRA_CHECK(!complete || requests.back().body.find("fixture-feedback") != std::string::npos);
+        MIRA_CHECK(offers == (complete ? 1 : 0) && taken == offers && !f.effects);
+    }
+    return 0;
+}
 int incomplete(kairo::Executor &executor) {
     Fixture f;
     f.model->run = [](const ModelRequest &, const OperationContext &) {
@@ -847,8 +915,33 @@ int crash_probe(kairo::Executor &executor, const char *directory, std::string_vi
     auto service = ManagedConversation::open(std::move(config));
     MIRA_CHECK(service);
     auto &api = *service.value();
+    if (mode == "init") {
+        MIRA_CHECK(api.close(wait()).value().state == CloseState::Closed);
+        return 0;
+    }
+    if (mode == "resume") {
+        auto original = api.inspect(first.input, wait());
+        MIRA_CHECK(original && original.value().acceptance);
+        auto view = until(api, *original.value().acceptance, TaskState::Completed);
+        MIRA_CHECK(view && api.close(wait()).value().pending_work == 0);
+        MIRA_CHECK(f.model->calls == 1 && !f.model->lookups && !f.effects);
+        std::cout << view->work.to_string() << std::endl;
+        return 0;
+    }
     auto receipt = api.receive(first, wait());
     MIRA_CHECK(receipt.acceptance);
+    if (mode == "reject-reservation") {
+        auto limit = wait();
+        auto view = api.progress(route, *receipt.acceptance, limit);
+        while (view && Clock::now() < limit.deadline)
+            view = api.progress(route, *receipt.acceptance, limit);
+        MIRA_CHECK(!view && view.error().code == ErrorCode::Unavailable);
+        auto report = api.close(wait()).value();
+        MIRA_CHECK(report.pending_work == 1 && report.pending_effects.empty());
+        MIRA_CHECK(!f.model->calls && !f.effects);
+        std::cout << receipt.acceptance->to_string() << std::endl;
+        return 0;
+    }
     if (success) {
         MIRA_CHECK(until(api, *receipt.acceptance, TaskState::Completed));
         MIRA_CHECK(api.close(wait()).value().state == CloseState::Closed);
@@ -904,6 +997,7 @@ int main(int argc, char **argv) {
     MIRA_CHECK(commands(executor) == 0);
     MIRA_CHECK(command_races(executor) == 0);
     MIRA_CHECK(unexposed_tool(executor) == 0);
+    MIRA_CHECK(wire_commands(executor) == 0);
     MIRA_CHECK(incomplete(executor) == 0);
     MIRA_CHECK(deadline(executor) == 0);
     MIRA_CHECK(cancellation(executor) == 0);

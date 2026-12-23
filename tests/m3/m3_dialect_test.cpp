@@ -556,40 +556,20 @@ int reasoning_maps_to_bounded_thinking() {
         MIRA_CHECK(std::get_if<ThinkingPart>(&reasoning_only.value().output[0]) != nullptr);
         MIRA_CHECK(std::get_if<UnknownOutput>(&reasoning_only.value().output[0]) == nullptr);
 
-        // Qwen/vLLM Chat Completions responses may use `reasoning`.  When both
-        // aliases are present, the first non-empty member wins and yields one
-        // bounded ThinkingPart rather than duplicated thinking.
-        wire.body = R"({
-            "id": "chat_r6", "model": "m",
-            "choices": [{"message": {"role": "assistant", "content": "x",
-                                     "reasoning": "qwen reasoning",
-                                     "reasoning_content": "mirror"},
-                         "finish_reason": "stop"}],
-            "usage": {}
-        })";
-        auto reasoning_alias = mapper.decode_response(request, chat_profile, wire);
-        MIRA_CHECK(reasoning_alias.has_value());
-        MIRA_CHECK(reasoning_alias.value().output.size() == 2);
-        const auto *alias_thinking = std::get_if<ThinkingPart>(&reasoning_alias.value().output[0]);
-        MIRA_CHECK(alias_thinking != nullptr && alias_thinking->text == "qwen reasoning");
-        MIRA_CHECK(std::get_if<MessageOutput>(&reasoning_alias.value().output[1]) != nullptr);
-
-        // An empty first alias does not block a later non-empty alias.
-        wire.body = R"({
-            "id": "chat_r6b", "model": "m",
-            "choices": [{"message": {"role": "assistant", "content": "x",
-                                     "reasoning_content": "",
-                                     "reasoning": "qwen reasoning"},
-                         "finish_reason": "stop"}],
-            "usage": {}
-        })";
-        auto empty_then_alias = mapper.decode_response(request, chat_profile, wire);
-        MIRA_CHECK(empty_then_alias.has_value());
-        MIRA_CHECK(empty_then_alias.value().output.size() == 2);
-        const auto *empty_alias_thinking =
-            std::get_if<ThinkingPart>(&empty_then_alias.value().output[0]);
-        MIRA_CHECK(empty_alias_thinking != nullptr &&
-                   empty_alias_thinking->text == "qwen reasoning");
+        // Member order, not a fixed provider preference, selects the alias.
+        for (const auto *fields : {R"("reasoning":"first","reasoning_content":"mirror")",
+                                   R"("reasoning_content":"first","reasoning":"mirror")",
+                                   R"("reasoning":null,"reasoning_content":"first")",
+                                   R"("reasoning_content":"","reasoning":"first")"}) {
+            wire.body =
+                std::string{R"({"choices":[{"message":{"role":"assistant","content":"x",)"} +
+                fields + R"(},"finish_reason":"stop"}]})";
+            auto alias_response = mapper.decode_response(request, chat_profile, wire);
+            MIRA_CHECK(alias_response && alias_response.value().output.size() == 2);
+            const auto *part = std::get_if<ThinkingPart>(&alias_response.value().output.front());
+            MIRA_CHECK(part && part->text == "first");
+            MIRA_CHECK(std::get_if<MessageOutput>(&alias_response.value().output.back()));
+        }
 
         // Empty or missing reasoning_content stays absent; non-string values
         // are treated as absent too (pre-change behavior is preserved).
@@ -615,20 +595,24 @@ int reasoning_maps_to_bounded_thinking() {
         MIRA_CHECK(non_string_reasoning.has_value());
         MIRA_CHECK(non_string_reasoning.value().output.size() == 1);
 
-        // Exactly-at-budget decoding cannot be observed through the wire:
-        // JsonLimits::max_string_bytes (1 MiB) already rejects any reasoning
-        // string above 1 MiB during body parsing, so the 4 MiB thinking
-        // budget check is shadowed on every public decode path. Oversized
-        // reasoning still fails closed with a ProtocolViolation either way.
-        wire.body = "{\"id\":\"chat_r7\",\"model\":\"m\",\"choices\":[{\"message\":{\"role\":"
-                    "\"assistant\",\"content\":\"a\",\"reasoning_content\":\"" +
-                    std::string(kThinkingBudget + 1, 'x') +
-                    "\"},\"finish_reason\":\"stop\"}],\"usage\":{}}";
-        auto over_budget = mapper.decode_response(request, chat_profile, wire);
-        MIRA_CHECK(!over_budget.has_value());
-        MIRA_CHECK(over_budget.error().domain == "mira.model");
-        MIRA_CHECK(over_budget.error().domain_code ==
-                   static_cast<std::int32_t>(ModelDomainCode::ProtocolViolation));
+        // Keep wire limits independent of the shared 4 MiB selector budget.
+        const JsonLimits limits;
+        for (const std::string key : {"reasoning", "reasoning_content"}) {
+            wire.body = R"({"choices":[{"message":{"role":"assistant",")" + key + R"(":")" +
+                        std::string(limits.max_string_bytes + 1, 'x') +
+                        R"("},"finish_reason":"stop"}]})";
+            const auto over = mapper.decode_response(request, chat_profile, wire);
+            MIRA_CHECK(!over && over.error().domain_code ==
+                                    static_cast<std::int32_t>(ModelDomainCode::ProtocolViolation));
+        }
+        wire.body =
+            R"({"choices":[{"message":{"role":"assistant","reasoning":"a"},"finish_reason":"stop"}]})";
+        wire.body.resize(limits.max_document_bytes, ' ');
+        MIRA_CHECK(mapper.decode_response(request, chat_profile, wire));
+        wire.body += ' ';
+        const auto oversized = mapper.decode_response(request, chat_profile, wire);
+        MIRA_CHECK(!oversized && oversized.error().domain_code ==
+                                     static_cast<std::int32_t>(ModelDomainCode::ProtocolViolation));
     }
 
     // (b) Responses terminal bodies: reasoning items surface as raw thinking

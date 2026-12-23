@@ -126,7 +126,7 @@ Mirage `apps/service/host.cpp:223,745–753,805–816` 有平台与配置限制�
 ## 6. 实施边界（2026-12-21）
 
 §1–2 的行号与反例描述审查时的版本，不是现行网关行为。[M46](../plans/m46-conversation-capability.md) 中，
-思考别名已做离线验证；[网关](../../src/model/model_gateway.cpp)改为只用指定来源，按每次实际尝试向
+[同步解码](../../src/model/model_dialect.cpp#L684)与 [SSE](../../src/model/model_chat_sse.cpp#L112) 共用思考别名选择与计量，选键层和线路限制已分别离线验证；[网关](../../src/model/model_gateway.cpp)改为只用指定来源，按每次实际尝试向
 [账本](../../src/model/model_budget.cpp)取增量和新请求号。只有本次未写出的肯定证据才可释放失败预留，
 仅监督器能批准有限同源重试。写后无响应不与已响应但缺用量混为一类：前者还需要查证是否完成，后者只缺核算依据。
 

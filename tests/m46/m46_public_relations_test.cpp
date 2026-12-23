@@ -250,7 +250,30 @@ int window(kairo::Executor &executor, bool bytes) {
         return access != HostAccess::CompareInputs || compare.load();
     };
     const int count = bytes ? 1 : 8;
+    f.model->commands = !bytes;
+    if (!bytes)
+        cfg.execute_command = [&](const HostRoute &, CommandOffer &offer,
+                                  const OperationContext &ctx) -> Result<CommandExit> {
+            if (!offer.take())
+                return Error{};
+            ++f.effects;
+            return CommandExit{ctx.operation, 7, "fixture-private-output"};
+        };
     f.model->run = [&](const ModelRequest &request, const auto &) {
+        if (!bytes && f.model->calls == 1)
+            return propose(request);
+        if (!bytes && f.model->calls == 2 && !feedback(request))
+            f.model->invalid = true;
+        if (comparison(request) || decision(request)) {
+            if (contains(request, first.text) || !contains(request, "included") ||
+                contains(request, "fixture-private-output") ||
+                contains(request, "fixture-private-command"))
+                f.model->invalid = true;
+            for (const auto &item : request.input)
+                for (const auto &part : item.content)
+                    if (std::holds_alternative<ToolResultPart>(part))
+                        f.model->invalid = true;
+        }
         if (decision(request)) {
             JsonValue::Object answers;
             for (int i = 2; i <= count; ++i)
@@ -259,8 +282,6 @@ int window(kairo::Executor &executor, bool bytes) {
         }
         if (!comparison(request))
             return text_response("draft");
-        if (contains(request, first.text) || !contains(request, "included"))
-            f.model->invalid = true;
         JsonValue::Object labels;
         for (int i = 1; i <= count; ++i)
             labels.emplace_back(std::to_string(i), i == 1 ? "unrelated" : "change");
@@ -287,7 +308,8 @@ int window(kairo::Executor &executor, bool bytes) {
     auto b = until(api, recent, TaskState::Completed);
     MIRA_CHECK(a && a->held_by_newer_input && b && !b->held_by_newer_input);
     MIRA_CHECK(api.close(wait()).value().pending_effects.empty());
-    MIRA_CHECK(!f.model->invalid && f.model->calls == count + (bytes ? 3 : 4));
+    MIRA_CHECK(!f.model->invalid && f.effects == (bytes ? 0 : 1) &&
+               f.model->calls == count + (bytes ? 3 : 5));
     return 0;
 }
 
