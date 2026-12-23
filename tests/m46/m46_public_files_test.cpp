@@ -126,7 +126,7 @@ struct Files : Fixture {
         }
         return cfg;
     }
-    int run(ServiceConfig cfg, TaskState state = TaskState::Verifying) {
+    int run(ServiceConfig cfg, TaskState state = TaskState::Completed) {
         auto opened = ManagedConversation::open(cfg);
         MIRA_CHECK(opened);
         const auto id = opened.value()->receive(first, wait()).acceptance;
@@ -140,7 +140,7 @@ struct Files : Fixture {
         MIRA_CHECK(restarted.value()->close(wait()).value().pending_effects ==
                    report.pending_effects);
         MIRA_CHECK(operations.size() == count && !model->invalid && !model->lookups && !effects);
-        MIRA_CHECK(state != TaskState::Verifying || std::size_t(model->calls) == script.size() + 1);
+        MIRA_CHECK(state != TaskState::Completed || std::size_t(model->calls) == script.size() + 1);
         return 0;
     }
 };
@@ -301,7 +301,7 @@ int probe(kairo::Executor &executor, std::string_view mode, const char *root) {
     auto id = api.value()->receive(first, wait()).acceptance;
     MIRA_CHECK(id);
     if (mode == "ok") {
-        MIRA_CHECK(until(*api.value(), *id, TaskState::Verifying));
+        MIRA_CHECK(until(*api.value(), *id, TaskState::Completed));
         MIRA_CHECK(api.value()->close(wait()).value().state == CloseState::Closed);
         MIRA_CHECK(f.writes == 1 && !f.model->invalid);
     } else {

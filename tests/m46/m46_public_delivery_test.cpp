@@ -5,9 +5,82 @@ using namespace mira;
 using namespace mira::testing;
 using namespace mira::testing::public_work;
 
+const HostRoute other_route{"another", "remote", "other-device"};
+
+ModelResponse send_to(const ModelRequest &request, const HostRoute &target, std::string body) {
+    auto response = text_response("internal note, not the message");
+    ToolCallOutput call;
+    call.provider_call_id.value = "send-1";
+    call.tool_id = request.tools.back().tool_id;
+    call.provider_name = "send_message";
+    call.arguments = JsonValue::Object{{"source", target.source},
+                                       {"channel", target.channel},
+                                       {"destination", target.destination},
+                                       {"text", std::move(body)}};
+    call.arguments_digest = digest_string(to_json_string(call.arguments));
+    response.output.emplace_back(std::move(call));
+    return response;
+}
+
 bool direct(const HostRoute &r, HostAccess access) {
     return r == route && (access == HostAccess::Receive || access == HostAccess::Inspect ||
                           access == HostAccess::Infer || access == HostAccess::Send);
+}
+
+int internal_text(kairo::Executor &executor) {
+    Fixture f;
+    auto cfg = f.config(executor);
+    cfg.pending_inputs = 1;
+    cfg.channel.authorized = direct;
+    f.model->sending = true;
+    f.model->run = [](const auto &, const auto &) { return text_response("好"); };
+    for (const auto &message : {first, second}) {
+        auto service = ManagedConversation::open(cfg);
+        MIRA_CHECK(service);
+        auto &api = *service.value();
+        auto id = api.receive(message, wait()).acceptance;
+        MIRA_CHECK(id);
+        auto view = until(api, *id, TaskState::Completed);
+        MIRA_CHECK(view && !view->delivery && view->reply_memory == ReplyMemoryState::None);
+        MIRA_CHECK(api.receive(message, wait()).acceptance == id);
+        MIRA_CHECK(api.close(wait()).value().pending_work == 0);
+    }
+    MIRA_CHECK(f.model->calls == 2 && !f.effects && !f.model->invalid);
+    return 0;
+}
+
+int invalid_action(kairo::Executor &executor) {
+    for (bool nonterminal : {false, true}) {
+        Fixture f;
+        auto cfg = f.config(executor);
+        cfg.channel.authorized = [](const auto &r, HostAccess a) {
+            return direct(r, a) || a == HostAccess::ExecuteCommand;
+        };
+        cfg.execute_command = [&](const auto &, CommandOffer &,
+                                  const auto &) -> Result<CommandExit> {
+            ++f.effects;
+            return CommandExit{};
+        };
+        f.model->commands = f.model->sending = true;
+        f.model->run = [&](const ModelRequest &request, const auto &) {
+            if (f.model->calls > 1)
+                return text_response("do not send");
+            auto result = send_to(request, nonterminal ? route : other_route, "not sent");
+            if (nonterminal)
+                result.output.emplace_back(std::move(propose(request).output.front()));
+            return result;
+        };
+        auto service = ManagedConversation::open(cfg);
+        MIRA_CHECK(service);
+        auto id = service.value()->receive(first, wait()).acceptance;
+        MIRA_CHECK(id);
+        auto view =
+            until(*service.value(), *id, nonterminal ? TaskState::Failed : TaskState::Completed);
+        MIRA_CHECK(view && !view->delivery && view->reply_memory == ReplyMemoryState::None);
+        MIRA_CHECK(service.value()->close(wait()).value().pending_work == 0);
+        MIRA_CHECK(f.model->calls == (nonterminal ? 1 : 2) && !f.effects && !f.model->invalid);
+    }
+    return 0;
 }
 
 int outcomes(kairo::Executor &executor) {
@@ -30,6 +103,10 @@ int outcomes(kairo::Executor &executor) {
                           Case::CloseBefore, Case::CloseAfter, Case::NewBefore, Case::NewAfter}) {
         Fixture f;
         auto cfg = f.config(executor);
+        f.model->sending = true;
+        f.model->run = [&](const auto &request, const auto &) {
+            return f.model->calls == 1 ? send_to(request, route, "好") : text_response("no send");
+        };
         ManagedConversation *api = nullptr;
         std::atomic<bool> enabled = true;
         cfg.channel.authorized = [&](const auto &r, HostAccess a) {
@@ -80,13 +157,14 @@ int outcomes(kairo::Executor &executor) {
                 enabled = false;
             const auto *body = scenario == Case::Refused ? nullptr : offer.take();
             if ((scenario != Case::Refused && offer.take()) || (body != nullptr) == refused ||
-                (body && body->text != "private draft"))
+                (body && body->text != "好"))
                 f.model->invalid = true;
             if (scenario == Case::CloseAfter)
                 stopped.set_value(api->close(wait()).value().state);
             if (scenario == Case::NewAfter)
                 correct();
-            enabled = false; // no second send, including on the newer input
+            enabled = false;
+            f.model->sending = false;
             if (scenario == Case::Lost)
                 throw std::runtime_error("lost receipt");
             return DeliveryReceipt{
@@ -108,11 +186,11 @@ int outcomes(kairo::Executor &executor) {
             MIRA_CHECK(view && view->held_by_newer_input == newer);
             if (newer) {
                 auto other = api->receive(second, wait()).acceptance;
-                MIRA_CHECK(other && until(*api, *other, TaskState::Verifying));
+                MIRA_CHECK(other && until(*api, *other, TaskState::Completed));
             }
         }
         auto report = api->close(wait()).value();
-        MIRA_CHECK(report.pending_work == static_cast<std::size_t>(pending || newer));
+        MIRA_CHECK(report.pending_work == static_cast<std::size_t>(pending));
         MIRA_CHECK(report.pending_effects.size() == (pending ? 1u : 0u));
         MIRA_CHECK(!pending || report.pending_effects.front() == op);
         enabled = true;
@@ -142,12 +220,13 @@ int replies(kairo::Executor &executor) {
             return direct(r, access) || (access == HostAccess::ExecuteCommand && allowed.load());
         };
         f.model->commands = true;
+        f.model->sending = true;
         f.model->run = [&](const ModelRequest &request, const auto &) {
             if (f.model->calls == 1)
                 return propose(request);
             if (!feedback(request))
                 f.model->invalid = true;
-            return text_response("final answer");
+            return send_to(request, route, "final answer");
         };
         cfg.execute_command = [&](const auto &, CommandOffer &offer,
                                   const auto &ctx) -> Result<CommandExit> {
@@ -160,7 +239,7 @@ int replies(kairo::Executor &executor) {
             ++f.effects;
             allowed = !revoke;
             const auto *body = offer.take();
-            if ((body != nullptr) == revoke || (body && body->text != "final answer"))
+            if (!body || body->text != "final answer")
                 f.model->invalid = true;
             return DeliveryReceipt{ctx.operation, body ? body->binding : Sha256Digest{},
                                    DeliveryState::Delivered};
@@ -168,8 +247,7 @@ int replies(kairo::Executor &executor) {
         auto service = ManagedConversation::open(cfg);
         MIRA_CHECK(service);
         auto id = service.value()->receive(first, wait()).acceptance;
-        MIRA_CHECK(id &&
-                   until(*service.value(), *id, revoke ? TaskState::Failed : TaskState::Completed));
+        MIRA_CHECK(id && until(*service.value(), *id, TaskState::Completed));
         MIRA_CHECK(service.value()->close(wait()).value().pending_effects.empty());
         MIRA_CHECK(f.effects == 2 && f.model->calls == 2 && !f.model->invalid);
     }
@@ -180,6 +258,7 @@ int mixed(kairo::Executor &executor) {
     Fixture f;
     auto cfg = f.config(executor);
     cfg.channel.authorized = direct;
+    f.model->sending = true;
     f.model->run = [](const auto &, const auto &) {
         auto result = text_response("not a standalone reply");
         std::get<MessageOutput>(result.output.front())
@@ -201,8 +280,9 @@ int reviewed(kairo::Executor &executor) {
     auto original = ManagedConversation::open(cfg);
     MIRA_CHECK(original);
     auto old = original.value()->receive(first, wait()).acceptance;
-    MIRA_CHECK(old && until(*original.value(), *old, TaskState::Verifying));
+    MIRA_CHECK(old && until(*original.value(), *old, TaskState::Completed));
     MIRA_CHECK(original.value()->close(wait()));
+    f.model->sending = true;
     cfg.channel.authorized = [](const auto &r, HostAccess a) {
         return direct(r, a) || a == HostAccess::CompareInputs;
     };
@@ -213,7 +293,7 @@ int reviewed(kairo::Executor &executor) {
             return text_response(R"({"1":"decline"})");
         if (!review_reply(request))
             f.model->invalid = true;
-        return text_response("only the answer");
+        return send_to(request, route, "only the answer");
     };
     cfg.channel.send = [&](const auto &, DeliveryOffer &offer, const auto &ctx) {
         ++f.effects;
@@ -227,7 +307,7 @@ int reviewed(kairo::Executor &executor) {
     MIRA_CHECK(service);
     auto id = service.value()->receive(second, wait()).acceptance;
     MIRA_CHECK(id && until(*service.value(), *id, TaskState::Completed));
-    auto view = until(*service.value(), *old, TaskState::Verifying);
+    auto view = until(*service.value(), *old, TaskState::Completed);
     MIRA_CHECK(view && !view->delivery && service.value()->close(wait()));
     MIRA_CHECK(f.effects == 1 && f.model->calls == 4 && !f.model->invalid);
     return 0;
@@ -238,6 +318,8 @@ int single_slot(kairo::Executor &executor) {
     auto cfg = f.config(executor);
     cfg.pending_inputs = 1;
     cfg.channel.authorized = direct;
+    f.model->sending = true;
+    f.model->run = [](const auto &req, const auto &) { return send_to(req, route, "好"); };
     cfg.channel.send = [&](const auto &, DeliveryOffer &offer, const auto &ctx) {
         const auto *body = offer.take();
         if (!body)
@@ -284,17 +366,20 @@ int memory_probe(kairo::Executor &executor, std::string_view mode, const char *r
     cfg.agent_id = *Id128::parse("11111111111111111111111111111111");
     cfg.pending_inputs = 1;
     const bool live = mode == "confirm";
+    cfg.routes.push_back(other_route);
     cfg.channel.authorized = [&](const auto &r, HostAccess access) {
-        return live ? direct(r, access) || access == HostAccess::ExecuteCommand
+        return live ? direct(r, access) || access == HostAccess::ExecuteCommand ||
+                          (r == other_route && access == HostAccess::Send)
                     : access == HostAccess::Inspect;
     };
     f.model->commands = true;
+    f.model->sending = true;
     f.model->run = [&](const ModelRequest &request, const auto &) {
         if (f.model->calls == 1)
             return propose(request);
         if (!feedback(request))
             f.model->invalid = true;
-        return text_response("final reply");
+        return send_to(request, other_route, "final reply");
     };
     cfg.execute_command = [&](const auto &, CommandOffer &offer,
                               const auto &ctx) -> Result<CommandExit> {
@@ -303,9 +388,9 @@ int memory_probe(kairo::Executor &executor, std::string_view mode, const char *r
         ++f.effects;
         return CommandExit{ctx.operation, 7, "fixture-private-output"};
     };
-    cfg.channel.send = [&](const auto &, DeliveryOffer &offer, const auto &ctx) {
+    cfg.channel.send = [&](const auto &r, DeliveryOffer &offer, const auto &ctx) {
         const auto *body = offer.take();
-        if (!body || !live)
+        if (!body || !live || r != other_route || body->text != "final reply")
             std::_Exit(1);
         ++f.effects;
         std::cout << ctx.operation.to_string() << ' ' << body->binding.to_string() << std::endl;
@@ -364,14 +449,21 @@ int probe(kairo::Executor &executor, std::string_view mode, const char *root,
     cfg.data_directory = root;
     cfg.agent_id = *Id128::parse("11111111111111111111111111111111");
     const bool crash = mode == "before" || mode == "after";
+    cfg.routes = crash ? std::vector<HostRoute>{route, other_route}
+                       : std::vector<HostRoute>{other_route, route};
+    f.model->sending = true;
+    f.model->run = [](const auto &req, const auto &) { return send_to(req, other_route, "好"); };
     std::atomic<bool> lookup = mode != "denied";
     cfg.channel.authorized = [&](const auto &r, HostAccess a) {
         if (crash)
-            return direct(r, a);
+            return a == HostAccess::Send ? r == other_route : direct(r, a);
         return a == HostAccess::Receive || a == HostAccess::Inspect ||
                (a == HostAccess::ReconcileDelivery && lookup.load());
     };
-    cfg.channel.send = [&](const auto &, DeliveryOffer &offer, const auto &ctx) -> DeliveryReceipt {
+    cfg.channel.send = [&](const auto &r, DeliveryOffer &offer,
+                           const auto &ctx) -> DeliveryReceipt {
+        if (r != other_route)
+            std::_Exit(1);
         std::cout << ctx.operation.to_string() << std::endl;
         if (mode == "before")
             std::_Exit(54);
@@ -383,7 +475,7 @@ int probe(kairo::Executor &executor, std::string_view mode, const char *root,
     };
     cfg.channel.lookup = [&](const auto &r, OperationId op, const HostWait &limit) {
         ++f.effects;
-        if (r != route || limit.deadline <= Clock::now() || !limit.stop_requested ||
+        if (r != other_route || limit.deadline <= Clock::now() || !limit.stop_requested ||
             limit.stop_requested())
             f.model->invalid = true;
         std::cout << op.to_string() << std::endl;
@@ -435,6 +527,8 @@ int main(int argc, char **argv) {
             MIRA_CHECK(probe(executor, argv[1], argv[2], argv[3]) == 0);
         }
     } else {
+        MIRA_CHECK(internal_text(executor) == 0);
+        MIRA_CHECK(invalid_action(executor) == 0);
         MIRA_CHECK(outcomes(executor) == 0);
         MIRA_CHECK(replies(executor) == 0);
         MIRA_CHECK(mixed(executor) == 0);

@@ -281,8 +281,9 @@ constexpr Definition definitions[] = {
 
 } // namespace
 
-bool is_basic_tool(std::string_view name) noexcept {
-    return std::ranges::any_of(definitions,
+bool is_runtime_tool(std::string_view name) noexcept {
+    return name == "send_message" ||
+           std::ranges::any_of(definitions,
                                [name](const Definition &def) { return name == def.name; });
 }
 

@@ -41,7 +41,7 @@ int correction_during_check(kairo::Executor &executor, bool builtin) {
     auto correction = api.receive(second, wait()).acceptance;
     release.set_value();
     MIRA_CHECK(correction);
-    auto latest = until(api, *correction, TaskState::Verifying);
+    auto latest = until(api, *correction, TaskState::Completed);
     MIRA_CHECK(latest && !latest->held_by_newer_input);
     if (builtin) {
         auto requests = transport->recorded();
@@ -58,7 +58,7 @@ int correction_during_check(kairo::Executor &executor, bool builtin) {
     auto reopened = ManagedConversation::open(f.config(executor));
     MIRA_CHECK(reopened && reopened.value()->receive(first, wait()).acceptance == old);
     auto next = reopened.value()->receive({{route, "3"}, "third", {}}, wait()).acceptance;
-    MIRA_CHECK(next && until(*reopened.value(), *next, TaskState::Verifying));
+    MIRA_CHECK(next && until(*reopened.value(), *next, TaskState::Completed));
     auto same = until(*reopened.value(), *old, TaskState::Paused);
     MIRA_CHECK(same && same->held_by_newer_input && same->work == held->work);
     MIRA_CHECK(reopened.value()->close(wait()).value().pending_effects.empty() && f.factories == 1);
@@ -99,7 +99,7 @@ int corrections_before_handoff(kairo::Executor &executor) {
         auto middle = api.receive(moved, wait()).acceptance;
         auto last = api.receive(latest, wait()).acceptance;
         release.set_value();
-        MIRA_CHECK(middle && last && until(api, *last, TaskState::Verifying));
+        MIRA_CHECK(middle && last && until(api, *last, TaskState::Completed));
         auto a = until(api, *old, TaskState::Paused);
         auto b = until(api, *middle, TaskState::Paused, moved.input.route);
         MIRA_CHECK(a && a->held_by_newer_input && b && b->held_by_newer_input);
@@ -143,10 +143,10 @@ int unrelated_inputs(kairo::Executor &executor) {
     auto full = api.receive(second, wait());
     MIRA_CHECK(full.reason && full.reason->code == ErrorCode::ResourceExhausted);
     release.set_value();
-    auto view = until(api, *old, TaskState::Verifying);
+    auto view = until(api, *old, TaskState::Completed);
     MIRA_CHECK(view && !view->held_by_newer_input);
-    MIRA_CHECK(a && until(api, *a, TaskState::Verifying, stranger.input.route));
-    MIRA_CHECK(b && until(api, *b, TaskState::Verifying, separate.input.route));
+    MIRA_CHECK(a && until(api, *a, TaskState::Completed, stranger.input.route));
+    MIRA_CHECK(b && until(api, *b, TaskState::Completed, separate.input.route));
     MIRA_CHECK(api.close(wait()).value().pending_effects.empty());
     MIRA_CHECK(f.model->calls == 3 && !f.model->invalid && !f.effects);
     return 0;
@@ -204,7 +204,7 @@ int refused_offers(kairo::Executor &executor) {
         f.model->before_take = {};
         f.model->refuse = false;
         auto reopened = ManagedConversation::open(f.config(executor));
-        MIRA_CHECK(reopened && until(*reopened.value(), *id, TaskState::Verifying));
+        MIRA_CHECK(reopened && until(*reopened.value(), *id, TaskState::Completed));
         MIRA_CHECK(reopened.value()->close(wait()).value().pending_effects.empty());
         MIRA_CHECK(f.model->calls == 1 && !f.model->lookups && !f.effects);
     }
@@ -255,15 +255,15 @@ int busy(kairo::Executor &executor) {
                            wait())
                    .state == ControlState::Rejected);
     release.set_value();
-    auto held = until(api, id, TaskState::Verifying);
+    auto held = until(api, id, TaskState::Completed);
     MIRA_CHECK(held && held->held_by_newer_input && held->work == running->work);
     MIRA_CHECK(until(api, *next.acceptance, TaskState::Failed));
     MIRA_CHECK(api.close(wait()).value().state == CloseState::Closed);
     auto reopened = ManagedConversation::open(f.config(executor));
     MIRA_CHECK(reopened && reopened.value()->receive(first, wait()).acceptance == id);
-    auto same = until(*reopened.value(), id, TaskState::Verifying);
+    auto same = until(*reopened.value(), id, TaskState::Completed);
     MIRA_CHECK(same && same->held_by_newer_input && same->work == held->work);
-    MIRA_CHECK(reopened.value()->close(wait()).value().pending_work == 1);
+    MIRA_CHECK(reopened.value()->close(wait()).value().pending_work == 0);
     MIRA_CHECK(f.model->calls == 2 && !f.model->invalid && !f.effects);
     return 0;
 }
@@ -288,6 +288,10 @@ int restart(kairo::Executor &executor) {
     auto rejected = ManagedConversation::open(std::move(conflict));
     MIRA_CHECK(!rejected && rejected.error().code == ErrorCode::AlreadyExists);
     MIRA_CHECK(f.factories == 1 && f.model->calls == 0 && !f.effects);
+    auto collision = f.config(executor);
+    collision.tools.emplace_back().name = "send_message";
+    rejected = ManagedConversation::open(std::move(collision));
+    MIRA_CHECK(!rejected && rejected.error().code == ErrorCode::AlreadyExists);
     auto removed = f.config(executor);
     removed.routes.front().source = "someone-else";
     auto isolated = ManagedConversation::open(std::move(removed));
@@ -296,7 +300,7 @@ int restart(kairo::Executor &executor) {
     other.input.route.source = "someone-else";
     const auto other_id = isolated.value()->receive(other, wait()).acceptance;
     MIRA_CHECK(other_id &&
-               until(*isolated.value(), *other_id, TaskState::Verifying, other.input.route));
+               until(*isolated.value(), *other_id, TaskState::Completed, other.input.route));
     MIRA_CHECK(isolated.value()->close(wait()).value().pending_effects.empty());
     MIRA_CHECK(f.factories == 2 && f.model->calls == 1);
     f.model->calls = 0;
@@ -322,7 +326,7 @@ int restart(kairo::Executor &executor) {
     MIRA_CHECK(active);
     auto unknown = until(*active.value(), id, TaskState::Recovering);
     MIRA_CHECK(unknown && unknown->work == paused->work);
-    MIRA_CHECK(until(*active.value(), second_id, TaskState::Verifying, independent.input.route));
+    MIRA_CHECK(until(*active.value(), second_id, TaskState::Completed, independent.input.route));
     auto report = active.value()->close(wait()).value();
     MIRA_CHECK(report.state == CloseState::ClosedWithPendingEffects &&
                report.pending_effects.size() == 1);
@@ -354,7 +358,7 @@ int dispatch_evidence(kairo::Executor &executor) {
         MIRA_CHECK(reopened && reopened.value()->receive(first, wait()).acceptance == id);
         MIRA_CHECK(until(*reopened.value(), *id, phase));
         auto next = reopened.value()->receive(second, wait()).acceptance;
-        MIRA_CHECK(next && until(*reopened.value(), *next, TaskState::Verifying));
+        MIRA_CHECK(next && until(*reopened.value(), *next, TaskState::Completed));
         MIRA_CHECK(reopened.value()->close(wait()).value().pending_effects ==
                    report.pending_effects);
         MIRA_CHECK(f.model->calls == 2 && !f.effects);
@@ -540,7 +544,7 @@ int commands(kairo::Executor &executor) {
         auto service = ManagedConversation::open(std::move(config));
         MIRA_CHECK(service);
         auto id = service.value()->receive(first, wait()).acceptance;
-        MIRA_CHECK(id && until(*service.value(), *id, TaskState::Verifying));
+        MIRA_CHECK(id && until(*service.value(), *id, TaskState::Completed));
         MIRA_CHECK(service.value()->close(wait()).value().state == CloseState::Closed);
         MIRA_CHECK(!f.model->invalid && f.model->calls == 1);
     }
@@ -611,7 +615,7 @@ int commands(kairo::Executor &executor) {
         const bool two = scenario == Scenario::Normal || scenario == Scenario::Repeat ||
                          scenario == Scenario::Unsent;
         const auto expected = uncertain                      ? TaskState::Recovering
-                              : scenario == Scenario::Normal ? TaskState::Verifying
+                              : scenario == Scenario::Normal ? TaskState::Completed
                                                              : TaskState::Failed;
         MIRA_CHECK(id && until(*opened.value(), *id, expected));
         MIRA_CHECK(opened.value()->receive(first, wait()).acceptance == id);
@@ -675,7 +679,7 @@ int command_races(kairo::Executor &executor) {
             }
             release.set_value();
             if (other)
-                MIRA_CHECK(until(api, *other, TaskState::Verifying));
+                MIRA_CHECK(until(api, *other, TaskState::Completed));
             MIRA_CHECK(api.close(wait()).value().state == CloseState::Closed);
             auto reopened = ManagedConversation::open(config);
             MIRA_CHECK(reopened && until(*reopened.value(), *id, TaskState::Failed));
@@ -846,7 +850,7 @@ int crash_probe(kairo::Executor &executor, const char *directory, std::string_vi
     auto receipt = api.receive(first, wait());
     MIRA_CHECK(receipt.acceptance);
     if (success) {
-        MIRA_CHECK(until(api, *receipt.acceptance, TaskState::Verifying));
+        MIRA_CHECK(until(api, *receipt.acceptance, TaskState::Completed));
         MIRA_CHECK(api.close(wait()).value().state == CloseState::Closed);
         MIRA_CHECK(f.model->calls == 2 && !f.model->invalid);
         return 0;
@@ -867,7 +871,7 @@ int crash_probe(kairo::Executor &executor, const char *directory, std::string_vi
     MIRA_CHECK(until(api, *receipt.acceptance, TaskState::Recovering));
     MIRA_CHECK(!crash);
     const auto next = api.receive(second, wait());
-    MIRA_CHECK(next.acceptance && until(api, *next.acceptance, TaskState::Verifying));
+    MIRA_CHECK(next.acceptance && until(api, *next.acceptance, TaskState::Completed));
     auto report = api.close(wait()).value();
     MIRA_CHECK(report.state == CloseState::ClosedWithPendingEffects &&
                report.pending_effects.size() == 1);

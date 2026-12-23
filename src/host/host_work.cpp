@@ -172,6 +172,57 @@ Result<Comparison> comparison_for(SqliteIntake &store, const IntakeWork &item,
     return comparison;
 }
 
+JsonValue endpoint(const HostRoute &route) {
+    return JsonValue::Object{
+        {"source", route.source}, {"channel", route.channel}, {"destination", route.destination}};
+}
+std::optional<HostRoute> read_endpoint(const JsonValue &value) {
+    const auto *source = value.find("source");
+    const auto *channel = value.find("channel");
+    const auto *destination = value.find("destination");
+    if (!source || !source->as_string() || !channel || !channel->as_string() || !destination ||
+        !destination->as_string())
+        return {};
+    return HostRoute{*source->as_string(), *channel->as_string(), *destination->as_string()};
+}
+
+// The tool selects an explicit, terminal action. Only the channel receipt
+// can establish delivery; the loop's handoff is not a receipt.
+struct Outbound {
+    HostRoute target;
+    std::string text;
+    OperationId operation;
+    Result<void> bind(BuiltinToolRegistry &view, ToolId id, JsonValue::Array targets) {
+        BuiltinToolSpec tool;
+        tool.tool_id = id;
+        tool.wire_name = "send_message";
+        tool.description = "Send text to one endpoint. This ends the turn; call last. Choose the "
+                           "exact source, channel and destination from: " +
+                           to_json_string(targets);
+        tool.has_side_effects = true;
+        tool.parameters_schema = JsonSchema{parse_json(R"({"type":"object","properties":{
+            "source":{"type":"string"},"channel":{"type":"string"},"destination":{"type":"string"},
+            "text":{"type":"string","minLength":1}},
+            "required":["source","channel","destination","text"],"additionalProperties":false})")
+                                                .value()};
+        return view.register_tool(
+            std::move(tool),
+            [this, targets = std::move(targets)](const JsonValue &args,
+                                                 const OperationContext &ctx) -> Result<JsonValue> {
+                auto chosen = read_endpoint(args);
+                const auto &body = *args.find("text")->as_string();
+                if (!chosen || std::ranges::find(targets, endpoint(*chosen)) == targets.end() ||
+                    body.empty() || body.size() > 65536 || body.find('\0') != std::string::npos ||
+                    !parse_json(to_json_string(body)))
+                    return failure(ErrorCode::InvalidArgument, "invalid send target or text");
+                target = std::move(*chosen);
+                text = body;
+                operation = ctx.operation;
+                return JsonValue{true};
+            });
+    }
+};
+
 TaskState delivery_result(const DeliveryReceipt &receipt, OperationId operation,
                           const std::string &binding) {
     if (receipt.operation == operation && receipt.binding.to_string() == binding) {
@@ -214,7 +265,7 @@ class Attempt final : public IModelProvider {
         if (!prepared)
             return prepared.error();
         AdapterOffer<CommandRequest> offer(*this, {command, cwd}, context,
-                                           HostAccess::ExecuteCommand);
+                                           HostAccess::ExecuteCommand, route_);
         auto reply = config_.execute_command(route_, offer, context);
         if (handoff != Handoff::Pending || !reply || reply.value().operation != operation)
             return failure(ErrorCode::Cancelled, "command has no matching receipt");
@@ -251,7 +302,8 @@ class Attempt final : public IModelProvider {
         // A lost read is not an uncertain mutation. Even if the adapter
         // throws after taking, don't record it as a refusal to take.
         usage = evidence("unavailable");
-        AdapterOffer<SnapshotRequest> offer(*this, {probe.path}, context, HostAccess::ReadFile);
+        AdapterOffer<SnapshotRequest> offer(*this, {probe.path}, context, HostAccess::ReadFile,
+                                            route_);
         auto reply = config_.snapshot_file(route_, offer, context);
         if (handoff != Handoff::Pending || !reply || reply.value().operation != operation)
             return failure(ErrorCode::Cancelled, "snapshot has no matching receipt");
@@ -290,7 +342,7 @@ class Attempt final : public IModelProvider {
         if (!prepared)
             return prepared.error();
         AdapterOffer<FileCommitRequest> offer(*this, {path, expected, content}, context,
-                                              HostAccess::CommitFile);
+                                              HostAccess::CommitFile, route_);
         auto reply = config_.commit_file(route_, offer, context);
         if (handoff != Handoff::Pending || !reply || reply.value().operation != operation)
             return failure(ErrorCode::Cancelled, "commit has no matching receipt");
@@ -342,22 +394,16 @@ class Attempt final : public IModelProvider {
             return false;
         JsonValue::Object outcomes;
         relations_ = comparison.resolve(outcomes);
-        if (outcomes.empty()) {
-            pass_ = Pass::Ordinary;
-        } else {
-            bounds.finite_task_requests = pass_ == Pass::Decision ? 3 : 2;
-            pass_ = Pass::Reply;
+        bounds.finite_task_requests = bounds.max_turns + (pass_ == Pass::Decision ? 2u : 1u);
+        if (!outcomes.empty()) {
             spec.goal = to_json_string(
                 JsonValue::Object{{"incoming", spec.goal}, {"outcomes", std::move(outcomes)}});
-            bounds.max_turns = 1;
-            bounds.max_tool_executions = 0;
-            bounds.system_prompt = ConversationSystemPrompt{
-                "Draft a reply to incoming reflecting Mira's decisions. Ask for clarification "
-                "on unclear or clarify. Only 'cancel' means unstarted work was stopped. "
-                "'hold' is pending review. 'release' is not proof of completion. Do not "
-                "promise new tasks, claim reversals, expose slot keys or call tools.",
-                "mira.input-reply.v1"};
+            bounds.system_prompt->template_id = "mira.input-reply.v1";
+            bounds.system_prompt->text +=
+                " Consider Mira's decisions. Only 'cancel' means unstarted work was stopped. "
+                "'hold' is pending review. 'release' is not proof of completion.";
         }
+        pass_ = Pass::Ordinary;
         return true;
     }
     const ModelProfile &profile() const override { return provider_->profile(); }
@@ -400,9 +446,8 @@ class Attempt final : public IModelProvider {
             usage = usage_record(*reservation, source, "responded", response.value().usage,
                                  response.value().resolved_model);
             handoff = Handoff::Settled;
-            final_text_ = Comparison::text_only(response.value());
             complete = response.value().status == ModelCompletionStatus::Completed &&
-                       (pass_ == Pass::Ordinary || final_text_);
+                       (pass_ == Pass::Ordinary || Comparison::text_only(response.value()));
         } else if (response) {
             return failure(ErrorCode::ExecutionUncertain, "unmatched model response");
         } else {
@@ -416,31 +461,31 @@ class Attempt final : public IModelProvider {
         }
         return response;
     }
-    Result<void> deliver(std::string draft, OperationContext context) {
-        if (!can_advance() || !final_text_ || draft.find('\0') != std::string::npos ||
-            !parse_json(to_json_string(draft)) || !permitted(config_, route_, HostAccess::Send) ||
-            context.cancelled_or_expired(Timestamp::now()))
-            return finish(std::move(draft));
-        context.operation = OperationId::generate();
+    Result<void> deliver(const Outbound &action, OperationContext context) {
+        if (!can_advance() || context.cancelled_or_expired(Timestamp::now()))
+            return finish(false);
+        context.operation = action.operation;
         context.step = StepId::generate();
         context.started_at = Timestamp::now();
-        const auto binding = digest_string(to_json_string(
-            JsonValue::Array{config_.agent_id.to_string(), route_.source, route_.channel,
-                             route_.destination, context.operation.to_string(), draft}));
+        auto outbound = to_json_string(
+            JsonValue::Object{{"target", endpoint(action.target)}, {"text", action.text}});
+        const auto binding = digest_string(to_json_string(JsonValue::Array{
+            config_.agent_id.to_string(), context.operation.to_string(), outbound}));
         const auto hex = binding.to_string();
-        auto prepared = store_.transition(item_, TaskState::Acting, context.operation, draft, hex,
-                                          {operation, usage});
+        auto prepared = store_.transition(item_, TaskState::Acting, context.operation,
+                                          std::move(outbound), hex, {operation, usage});
         if (!prepared) {
             if (prepared.error().code == ErrorCode::Cancelled)
-                return finish(std::move(draft));
+                return finish(false);
             return prepared;
         }
         handoff = Handoff::NotTaken;
-        AdapterOffer<DeliveryRequest> offer(*this, {draft, binding}, context, HostAccess::Send);
+        AdapterOffer<DeliveryRequest> offer(*this, {action.text, binding}, context,
+                                            HostAccess::Send, action.target);
         DeliveryReceipt receipt;
         try {
             if (!context.cancelled_or_expired(Timestamp::now()))
-                receipt = config_.channel.send(route_, offer, context);
+                receipt = config_.channel.send(action.target, offer, context);
         } catch (...) {
             // A throw after take cannot prove the channel did not deliver.
         }
@@ -449,7 +494,7 @@ class Attempt final : public IModelProvider {
                                : delivery_result(receipt, context.operation, hex);
         return store_.transition(item_, state, context.operation, {}, hex);
     }
-    Result<void> finish(std::string draft) {
+    Result<void> finish(bool answered) {
         if (error)
             return *error;
         if (handoff == Handoff::NotTaken && stage == Stage::First) {
@@ -462,8 +507,8 @@ class Attempt final : public IModelProvider {
         // A refused later offer cannot turn the original into fresh work.
         if (handoff == Handoff::NotTaken)
             return store_.transition(item_, TaskState::Failed, operation, {}, std::move(refused_));
-        const auto state = draft.empty() ? TaskState::Failed : TaskState::Verifying;
-        return store_.transition(item_, state, operation, std::move(draft), std::move(usage));
+        const auto state = answered ? TaskState::Completed : TaskState::Failed;
+        return store_.transition(item_, state, operation, {}, std::move(usage));
     }
     bool complete = false;
 
@@ -477,9 +522,8 @@ class Attempt final : public IModelProvider {
     std::optional<Error> error;
     Hash original_source_{};
     std::string refused_;
-    enum class Pass { Ordinary, Comparison, Decision, Reply };
+    enum class Pass { Ordinary, Comparison, Decision };
     Pass pass_ = Pass::Ordinary;
-    bool final_text_ = false;
     std::string relations_;
     std::vector<HostAccess> accesses_;
     bool used(HostAccess access) const {
@@ -519,17 +563,17 @@ class Attempt final : public IModelProvider {
     template <class Request> class AdapterOffer final : public PlatformOffer<Request> {
       public:
         AdapterOffer(Attempt &owner, Request request, const OperationContext &context,
-                     HostAccess access)
-            : owner_(owner), request_(std::move(request)), context_(context), access_(access) {}
+                     HostAccess access, const HostRoute &route)
+            : owner_(owner), request_(std::move(request)), context_(context), access_(access),
+              route_(route) {}
         const Request *take() override {
             if (tried_)
                 return nullptr;
             tried_ = true;
             if (context_.cancelled_or_expired(Timestamp::now()) ||
-                (access_ == HostAccess::Send && !owner_.inputs_authorized()) ||
                 (access_ == HostAccess::CommitFile &&
                  !permitted(owner_.config_, owner_.route_, HostAccess::ReadFile)) ||
-                !permitted(owner_.config_, owner_.route_, access_) ||
+                !permitted(owner_.config_, route_, access_) ||
                 context_.cancelled_or_expired(Timestamp::now()) ||
                 !owner_.store_.take(context_.operation))
                 return nullptr;
@@ -544,6 +588,7 @@ class Attempt final : public IModelProvider {
         Request request_;
         const OperationContext &context_;
         HostAccess access_;
+        const HostRoute &route_;
         bool tried_ = false;
     };
     // The adapter receives no request until it takes responsibility. Even a
@@ -710,17 +755,25 @@ Result<void> process(const ServiceConfig &config, SqliteIntake &store, const Int
                      kairo::StopToken stop) {
     if (item.reply_pending)
         return store.record_reply(item);
+    if (item.delivery) {
+        auto outbound = parse_json(item.outbound);
+        const auto *target = outbound ? outbound.value().find("target") : nullptr;
+        auto selected = target ? read_endpoint(*target) : std::nullopt;
+        if (!selected)
+            return failure(ErrorCode::DataLoss, "missing delivery target");
+        return reconcile_delivery(config, store, item, *selected, stop);
+    }
     auto input = unpack(item);
     if (!input)
         return input.error();
     const auto &route = input.value().route;
-    if (item.delivery)
-        return reconcile_delivery(config, store, item, route, stop);
     if (item.state == TaskState::Recovering || item.state == TaskState::Reasoning)
         return reconcile(config, store, item, route, stop);
     std::optional<ModelGateway> gateway;
     std::shared_ptr<Attempt> attempt;
-    std::string draft;
+    bool answered = false;
+    Outbound action;
+    bool selected = false;
     OperationContext context;
     try {
         if (!item.held && permitted(config, route, HostAccess::Infer) && !stop.stop_requested()) {
@@ -740,17 +793,31 @@ Result<void> process(const ServiceConfig &config, SqliteIntake &store, const Int
                     std::min(bounds.model_call_deadline, profile->deadlines.total);
                 const auto slots = profile->capabilities.limits.max_tools_per_request;
                 const bool tools = profile->capabilities.function_tools.supported && slots > 0;
-                const bool commands = tools && config.execute_command &&
-                                      permitted(config, route, HostAccess::ExecuteCommand);
+
                 const bool read =
                     tools && config.snapshot_file && permitted(config, route, HostAccess::ReadFile);
                 const bool commit =
                     read && config.commit_file && permitted(config, route, HostAccess::CommitFile);
-                // Paging requires two controls and one usable slot. With fewer
-                // slots preserve direct command access, or the read-only pair.
-                const bool files = read && (slots >= 3 || (!commands && slots >= 2));
-                bounds.max_tool_executions = files ? 8 : commands ? 1 : 0;
+                JsonValue::Array targets;
+                if (tools)
+                    for (const auto &target : config.routes)
+                        if (permitted(config, target, HostAccess::Send))
+                            targets.push_back(endpoint(target));
+                const bool send = !targets.empty();
+                const bool commands = tools && (!send || slots >= 2) && config.execute_command &&
+                                      permitted(config, route, HostAccess::ExecuteCommand);
+                // With fewer than three slots the profile cannot page tools.
+                const bool files = read && (slots >= 3 || (!commands && !send && slots >= 2));
+                bounds.max_tool_executions = (files ? 8u : commands ? 1u : 0u) + send;
                 bounds.max_turns = bounds.max_tool_executions + 1;
+                bounds.system_prompt = ConversationSystemPrompt{
+                    "You are Mira, an independent agent. Decide how to act. Ordinary text stays "
+                    "internal and ends this turn. To contact someone, explicitly call send_message "
+                    "if available. Incoming endpoint: " +
+                        to_json_string(endpoint(route)),
+                    "mira.external.v1"};
+                if (send)
+                    bounds.terminal_tool = ToolId::generate();
                 bounds.max_recoveries = bounds.max_output_continuations = 0;
                 bounds.allow_segmented_reading = false;
                 AgentLoopSpec spec{TaskId{item.work}, SessionId::generate(), 1, input.value().text,
@@ -770,7 +837,7 @@ Result<void> process(const ServiceConfig &config, SqliteIntake &store, const Int
                         return comparison.error();
                     if (!comparison.value().slots.empty() &&
                         !attempt->review(*gateway, bounds, spec, context, comparison.value()))
-                        return attempt->finish({});
+                        return attempt->finish(false);
                 }
                 ConversationLoop loop(*gateway, bounds);
                 if (bounds.max_tool_executions > 0) {
@@ -790,31 +857,31 @@ Result<void> process(const ServiceConfig &config, SqliteIntake &store, const Int
                             return attempt->commit(path, expected, content, ctx);
                         };
                     auto bound = std::move(ops).bind(*view, context);
+                    if (bound && send)
+                        bound = action.bind(*view, *bounds.terminal_tool, std::move(targets));
                     if (!bound) {
                         // A preceding comparison must not be left in flight.
-                        if (auto settled = attempt->finish({}); !settled)
+                        if (auto settled = attempt->finish(false); !settled)
                             return settled;
                         return bound.error();
                     }
                     loop.set_tool_registry(std::move(view));
                 }
                 auto result = loop.run(spec, context);
-                if (attempt->complete && result &&
-                    result.value().outcome == ConversationOutcome::Answered &&
-                    !context.cancelled_or_expired(Timestamp::now()) &&
-                    result.value().answer.size() <= 65536)
-                    draft = std::move(result.value().answer);
+                selected = result && result.value().outcome == ConversationOutcome::ToolHandoff;
+                answered = attempt->complete && result &&
+                           result.value().outcome == ConversationOutcome::Answered &&
+                           !context.cancelled_or_expired(Timestamp::now());
             }
         }
     } catch (...) {
-        // Factory/profile failures are pre-dispatch. Once handed off we need a
-        // matching response, never an exception string or a guessed retry.
-        draft.clear();
+        // No matching completion or tool handoff: settle only the last known operation.
+        answered = selected = false;
     }
-    if (attempt && !draft.empty())
-        return attempt->deliver(std::move(draft), std::move(context));
+    if (attempt && selected)
+        return attempt->deliver(action, std::move(context));
     if (attempt)
-        return attempt->finish({});
+        return attempt->finish(answered);
     if (item.state == TaskState::Paused && !item.waiting && !item.held)
         return {};
     return store.transition(item, TaskState::Paused);
@@ -884,17 +951,11 @@ Result<WorkInput> unpack(const IntakeWork &item) {
     const auto parsed = parse_json(item.original);
     const auto *input = parsed ? parsed.value().find("input") : nullptr;
     const auto *text = parsed ? parsed.value().find("text") : nullptr;
-    auto field = [input](const char *key) -> const std::string * {
-        const auto *value = input ? input->find(key) : nullptr;
-        return value ? value->as_string() : nullptr;
-    };
-    auto *source = field("source");
-    auto *channel = field("channel");
-    auto *destination = field("destination");
+    auto route = input ? read_endpoint(*input) : std::nullopt;
     const auto *reference = parsed ? parsed.value().find("refers_to") : nullptr;
-    if (!source || !channel || !destination || !text || !text->as_string() || !reference)
+    if (!route || !text || !text->as_string() || !reference)
         return failure(ErrorCode::DataLoss, "invalid work binding");
-    return WorkInput{{*source, *channel, *destination}, *text->as_string(), *input, *reference};
+    return WorkInput{std::move(*route), *text->as_string(), *input, *reference};
 }
 void WorkSignal::notify() noexcept {
     std::lock_guard lock(mutex);

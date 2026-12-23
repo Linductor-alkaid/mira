@@ -61,6 +61,7 @@ struct IntakeReceipt final {
 enum class HostAccess {
     Unknown,
     Receive,
+    // Availability of this outbound endpoint; never an instruction to reply.
     Send,
     Inspect,
     Control,
@@ -153,7 +154,7 @@ struct HostTool final {
 // Only confirmed replies require an experience. Recorded does not imply scoring.
 enum class ReplyMemoryState { None, Pending, Recorded };
 
-// In the restricted service Verifying means private draft, not delivered text.
+// Completed settles this input. Only a matching delivery receipt proves a send.
 // Recovering requires reconciliation; querying never causes another dispatch.
 struct WorkView final {
     Id128 work;
@@ -163,7 +164,7 @@ struct WorkView final {
     // A newer input still constrains this work in its authenticated scope. Not a
     // cancellation, a disclosure of the new message, or permission to act.
     bool held_by_newer_input = false;
-    // Absent without a delivery attempt. Completed confirms delivery only.
+    // Absent without a delivery attempt, including internal text completions.
     std::optional<DeliveryState> delivery{};
     ReplyMemoryState reply_memory = ReplyMemoryState::None;
     // Diagnostic for a known failed write during this open, never a resend request.

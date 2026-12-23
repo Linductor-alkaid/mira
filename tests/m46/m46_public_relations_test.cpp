@@ -69,15 +69,15 @@ int before_take(kairo::Executor &executor, bool revoke) {
     auto future = incoming.get_future();
     MIRA_CHECK(id && future.wait_for(2s) == std::future_status::ready);
     auto next = future.get();
-    MIRA_CHECK(until(api, next, TaskState::Verifying));
-    auto old = until(api, *id, revoke ? TaskState::Paused : TaskState::Verifying);
+    MIRA_CHECK(until(api, next, TaskState::Completed));
+    auto old = until(api, *id, revoke ? TaskState::Paused : TaskState::Completed);
     MIRA_CHECK(old && !old->held_by_newer_input);
-    MIRA_CHECK(api.close(wait()).value().pending_work == 2);
+    MIRA_CHECK(api.close(wait()).value().pending_work == (revoke ? 1u : 0u));
     MIRA_CHECK(f.model->calls == (revoke ? 2 : 3) && !f.model->invalid && !f.effects);
     allowed = true;
     auto again = ManagedConversation::open(cfg);
     MIRA_CHECK(again && again.value()->receive(first, wait()).acceptance == id);
-    auto same = until(*again.value(), *id, TaskState::Verifying);
+    auto same = until(*again.value(), *id, TaskState::Completed);
     MIRA_CHECK(same && !same->held_by_newer_input && same->work == old->work);
     MIRA_CHECK(again.value()->close(wait()).value().pending_effects.empty());
     MIRA_CHECK(!f.model->invalid && f.model->calls == 3 && !f.effects);
@@ -111,13 +111,13 @@ int verdicts(kairo::Executor &executor) {
         MIRA_CHECK(service);
         auto &api = *service.value();
         auto old = api.receive(first, wait()).acceptance;
-        MIRA_CHECK(old && until(api, *old, TaskState::Verifying));
+        MIRA_CHECK(old && until(api, *old, TaskState::Completed));
         auto next = api.receive(second, wait()).acceptance;
         const bool valid = answer == independent || answer == R"({"1":"continue"})" ||
                            answer == R"({"1":"change"})" || answer == R"({"1":"withdraw"})" ||
                            answer == R"({"1":"unclear"})";
-        MIRA_CHECK(next && until(api, *next, valid ? TaskState::Verifying : TaskState::Failed));
-        auto view = until(api, *old, TaskState::Verifying);
+        MIRA_CHECK(next && until(api, *next, valid ? TaskState::Completed : TaskState::Failed));
+        auto view = until(api, *old, TaskState::Completed);
         MIRA_CHECK(view && view->held_by_newer_input == (answer != independent));
         MIRA_CHECK(api.close(wait()).value().pending_effects.empty());
         MIRA_CHECK(!f.model->invalid &&
@@ -155,21 +155,21 @@ int constraints(kairo::Executor &executor, bool race, bool invalid = false) {
         return text_response(race ? independent : R"({"1":"change"})");
     };
     auto old = api.receive(first, wait()).acceptance;
-    MIRA_CHECK(old && until(api, *old, TaskState::Verifying));
+    MIRA_CHECK(old && until(api, *old, TaskState::Completed));
     auto next = api.receive(second, wait()).acceptance;
-    MIRA_CHECK(next && until(api, *next, race ? TaskState::Failed : TaskState::Verifying));
+    MIRA_CHECK(next && until(api, *next, race ? TaskState::Failed : TaskState::Completed));
     if (!race)
         latest.set_value(*api.receive(third, wait()).acceptance);
     auto received = latest.get_future();
     MIRA_CHECK(received.wait_for(2s) == std::future_status::ready);
-    MIRA_CHECK(until(api, received.get(), invalid ? TaskState::Failed : TaskState::Verifying));
-    auto a = until(api, *old, TaskState::Verifying);
-    auto b = until(api, *next, race ? TaskState::Failed : TaskState::Verifying);
+    MIRA_CHECK(until(api, received.get(), invalid ? TaskState::Failed : TaskState::Completed));
+    auto a = until(api, *old, TaskState::Completed);
+    auto b = until(api, *next, race ? TaskState::Failed : TaskState::Completed);
     MIRA_CHECK(a && a->held_by_newer_input && b && b->held_by_newer_input == invalid);
     MIRA_CHECK(api.close(wait()).value().pending_effects.empty());
     auto again = ManagedConversation::open(cfg);
     MIRA_CHECK(again);
-    auto held = until(*again.value(), *old, TaskState::Verifying);
+    auto held = until(*again.value(), *old, TaskState::Completed);
     MIRA_CHECK(held && held->held_by_newer_input);
     MIRA_CHECK(again.value()->close(wait()).value().pending_effects.empty());
     MIRA_CHECK(f.model->calls == (race ? 4 : invalid ? 6 : 7) && !f.model->invalid);
@@ -221,15 +221,15 @@ int boundaries(kairo::Executor &executor) {
         MIRA_CHECK(service);
         auto &api = *service.value();
         auto old = api.receive(first, wait()).acceptance;
-        MIRA_CHECK(old && until(api, *old, TaskState::Verifying));
+        MIRA_CHECK(old && until(api, *old, TaskState::Completed));
         auto next = api.receive(other, wait()).acceptance;
         auto expected = scenario == Case::Revoked ? TaskState::Paused
                         : scenario == Case::LateRevocation || scenario == Case::Incomplete ||
                                 scenario == Case::Mixed
                             ? TaskState::Failed
-                            : TaskState::Verifying;
+                            : TaskState::Completed;
         MIRA_CHECK(next && until(api, *next, expected, other.input.route));
-        auto view = until(api, *old, TaskState::Verifying);
+        auto view = until(api, *old, TaskState::Completed);
         MIRA_CHECK(view && view->held_by_newer_input == (scenario != Case::Source));
         MIRA_CHECK(api.close(wait()).value().pending_effects.empty());
         MIRA_CHECK(f.model->calls == (scenario == Case::Revoked ? 1 : 2) && !f.model->invalid);
@@ -270,18 +270,18 @@ int window(kairo::Executor &executor, bool bytes) {
     if (bytes)
         old.text.resize(65536, 'x');
     auto id = api.receive(old, wait()).acceptance;
-    MIRA_CHECK(id && until(api, *id, TaskState::Verifying));
+    MIRA_CHECK(id && until(api, *id, TaskState::Completed));
     Id128 recent;
     for (int i = 0; i < count; ++i) {
         auto accepted = api.receive({{route, "x" + std::to_string(i)}, "included", {}}, wait());
-        MIRA_CHECK(accepted.acceptance && until(api, *accepted.acceptance, TaskState::Verifying));
+        MIRA_CHECK(accepted.acceptance && until(api, *accepted.acceptance, TaskState::Completed));
         recent = *accepted.acceptance;
     }
     compare = true;
     auto next = api.receive(second, wait()).acceptance;
-    MIRA_CHECK(next && until(api, *next, TaskState::Verifying));
-    auto a = until(api, *id, TaskState::Verifying);
-    auto b = until(api, recent, TaskState::Verifying);
+    MIRA_CHECK(next && until(api, *next, TaskState::Completed));
+    auto a = until(api, *id, TaskState::Completed);
+    auto b = until(api, recent, TaskState::Completed);
     MIRA_CHECK(a && a->held_by_newer_input && b && !b->held_by_newer_input);
     MIRA_CHECK(api.close(wait()).value().pending_effects.empty());
     MIRA_CHECK(!f.model->invalid && f.model->calls == count + (bytes ? 3 : 4));
@@ -379,7 +379,8 @@ int withdrawals(kairo::Executor &executor) {
                 return text_response(accept);
             }
             if (review_reply(request)) {
-                if (request.task_id != review_work || request.budget.max_requests != 3)
+                // Comparison, decision, ordinary turn and one possible exec feedback.
+                if (request.task_id != review_work || request.budget.max_requests != 4)
                     f.model->invalid = true;
                 const auto effect = scenario == Case::Accept    ? "cancel"
                                     : scenario == Case::Decline ? "release"
@@ -399,14 +400,14 @@ int withdrawals(kairo::Executor &executor) {
         auto next = future.get();
         const bool valid =
             scenario == Case::Accept || scenario == Case::Decline || scenario == Case::Clarify;
-        MIRA_CHECK(until(api, next, valid ? TaskState::Verifying : TaskState::Failed));
+        MIRA_CHECK(until(api, next, valid ? TaskState::Completed : TaskState::Failed));
         if (scenario == Case::Superseded) {
             auto received = latest.get_future();
             MIRA_CHECK(received.wait_for(2s) == std::future_status::ready);
-            MIRA_CHECK(until(api, received.get(), TaskState::Verifying));
+            MIRA_CHECK(until(api, received.get(), TaskState::Completed));
         }
         auto expected = scenario == Case::Accept    ? TaskState::Cancelled
-                        : scenario == Case::Decline ? TaskState::Verifying
+                        : scenario == Case::Decline ? TaskState::Completed
                                                     : TaskState::Paused;
         auto old = until(api, *id, expected);
         MIRA_CHECK(old && old->held_by_newer_input == (scenario != Case::Decline));
@@ -417,7 +418,7 @@ int withdrawals(kairo::Executor &executor) {
         const auto closed = api.close(wait()).value();
         MIRA_CHECK(closed.pending_effects.empty());
         if (scenario == Case::Accept)
-            MIRA_CHECK(closed.pending_work == 1);
+            MIRA_CHECK(closed.pending_work == 0);
         MIRA_CHECK(!f.model->invalid && !f.effects && f.model->calls == calls);
         allowed = true;
         auto again = ManagedConversation::open(cfg);
@@ -471,11 +472,11 @@ int probe(kairo::Executor &executor, std::string_view mode, const char *root) {
     auto id = api->receive(first, wait()).acceptance;
     MIRA_CHECK(id);
     if (crash) {
-        MIRA_CHECK(until(*api, *id, TaskState::Verifying));
+        MIRA_CHECK(until(*api, *id, TaskState::Completed));
         return 1;
     }
     auto old = until(*api, *id,
-                     released              ? TaskState::Verifying
+                     released              ? TaskState::Completed
                      : mode == "cancelled" ? TaskState::Cancelled
                                            : TaskState::Paused);
     MIRA_CHECK(old && old->held_by_newer_input != released);

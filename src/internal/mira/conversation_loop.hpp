@@ -89,13 +89,16 @@ struct ConversationLoopConfig final {
     // One finite task can span several roles. Bound the shared ledger without
     // granting extra turns or recoveries to this particular role.
     std::optional<std::uint32_t> finite_task_requests{};
+    // A successful handoff to this tool ends the loop without another model call.
+    std::optional<ToolId> terminal_tool{};
 };
 
 enum class ConversationOutcome : std::uint8_t {
-    Answered,  // The model produced a terminal text answer.
-    Failed,    // Non-recoverable failure, refusal or filtering.
-    Cancelled, // Cancellation or admission rejection.
-    MaxTurns,  // Turn budget exhausted before a terminal answer.
+    ToolHandoff, // The owner takes over the selected terminal action.
+    Answered,    // The model produced a terminal text answer.
+    Failed,      // Non-recoverable failure, refusal or filtering.
+    Cancelled,   // Cancellation or admission rejection.
+    MaxTurns,    // Turn budget exhausted before a terminal answer.
 };
 
 [[nodiscard]] std::string conversation_outcome_name(ConversationOutcome outcome);

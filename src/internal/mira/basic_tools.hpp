@@ -7,7 +7,7 @@
 
 namespace mira {
 
-[[nodiscard]] bool is_basic_tool(std::string_view name) noexcept;
+[[nodiscard]] bool is_runtime_tool(std::string_view name) noexcept;
 
 struct FileProbe final {
     std::string_view tool;

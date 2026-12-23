@@ -23,7 +23,7 @@ with tempfile.TemporaryDirectory() as root:
     db = sqlite3.connect(Path(root) / 'intake.db')
     with db:
         interrupted, completed = db.execute(
-            'SELECT phase, operation, draft, usage FROM intake ORDER BY sequence').fetchall()
+            'SELECT phase, operation, outbound, usage FROM intake ORDER BY sequence').fetchall()
         if interrupted[:3] != ('Reasoning', lost.stdout.strip(), ''):
             raise SystemExit('recovery rewrote an uncertain model operation')
         pending, settled = json.loads(interrupted[3]), json.loads(completed[3])
@@ -35,19 +35,19 @@ with tempfile.TemporaryDirectory() as root:
                     int(entry['reserved_input']) <= 0 or int(entry['reserved_output']) <= 0 or
                     entry['cost_micros'] is not None or entry['reserved_cost_micros'] is not None):
                 raise SystemExit('lost source, reservation or unknown price')
-        if (completed[0] != 'Verifying' or completed[2] != 'private draft' or
+        if (completed[0] != 'Completed' or completed[2] or
                 settled['status'] != 'responded' or settled['output'] != '5'):
-            raise SystemExit('missing private draft or usage evidence')
-        db.execute("UPDATE store_meta SET value = '8.0' WHERE key = 'schema_version'")
+            raise SystemExit('unexpected outbound message or missing usage evidence')
+        db.execute("UPDATE store_meta SET value = '9.0' WHERE key = 'schema_version'")
     db.close()
     old = run(root, 'recover')
     if old.returncode != 1 or 'check failed: service' not in old.stderr:
         raise SystemExit(f'old schema accepted: {old!r}')
     db = sqlite3.connect(Path(root) / 'intake.db')
     with db:
-        if db.execute("SELECT value FROM store_meta WHERE key = 'schema_version'").fetchone() != ('8.0',):
+        if db.execute("SELECT value FROM store_meta WHERE key = 'schema_version'").fetchone() != ('9.0',):
             raise SystemExit('old schema version was overwritten')
-        db.execute("UPDATE store_meta SET value = '9.0' WHERE key = 'schema_version'")
+        db.execute("UPDATE store_meta SET value = '10.0' WHERE key = 'schema_version'")
         db.execute("UPDATE intake SET usage = ? WHERE phase = 'Reasoning'", (completed[3],))
     db.close()
     damaged = run(root, 'recover')
@@ -79,7 +79,7 @@ with tempfile.TemporaryDirectory() as root:
     db = sqlite3.connect(Path(root) / 'intake.db')
     with db:
         resolved, other = db.execute(
-            'SELECT phase, operation, draft, usage FROM intake ORDER BY sequence').fetchall()
+            'SELECT phase, operation, outbound, usage FROM intake ORDER BY sequence').fetchall()
         if resolved[:3] != ('Failed', lost.stdout.strip(), '') or other != completed:
             raise SystemExit('late evidence revived a draft or changed unrelated work')
         record = json.loads(resolved[3])
@@ -104,8 +104,8 @@ for mode, code in [('crash-command', 43), ('crash-feedback', 45), ('command-ok',
         if result.returncode != code:
             raise SystemExit(f'{mode} did not reach the expected handoff: {result!r}')
         db = sqlite3.connect(Path(root) / 'intake.db')
-        phase, op, draft, usage, prior = db.execute(
-            'SELECT phase, operation, draft, usage, prior FROM intake').fetchone()
+        phase, op, outbound, usage, prior = db.execute(
+            'SELECT phase, operation, outbound, usage, prior FROM intake').fetchone()
         db.close()
         if 'fixture-private' in prior + usage:
             raise SystemExit('command inputs or outputs leaked into evidence')
@@ -118,7 +118,7 @@ for mode, code in [('crash-command', 43), ('crash-feedback', 45), ('command-ok',
                 command['tool'] != 'exec' or not command['arguments_digest']):
             raise SystemExit('lost original reservation or command binding')
         if mode == 'crash-command':
-            if (follow or command['status'] != 'pending' or phase != 'Acting' or draft or
+            if (follow or command['status'] != 'pending' or phase != 'Acting' or outbound or
                     op != result.stdout.strip()):
                 raise SystemExit('invalid interrupted command')
             for _ in range(2):
@@ -133,7 +133,7 @@ for mode, code in [('crash-command', 43), ('crash-feedback', 45), ('command-ok',
                 last['reserved_requests'] != '1' or int(last['reserved_input']) <= 0):
             raise SystemExit('missing command receipt or independent feedback reservation')
         if mode == 'crash-feedback':
-            if (phase != 'Reasoning' or draft or op != result.stdout.strip() or
+            if (phase != 'Reasoning' or outbound or op != result.stdout.strip() or
                     last['status'] != 'pending' or result.stderr.strip() != last['request']):
                 raise SystemExit('wrong pending feedback attempt')
             proof = run(root, 'settle')
@@ -144,7 +144,7 @@ for mode, code in [('crash-command', 43), ('crash-feedback', 45), ('command-ok',
             db.close()
             if updated != prior or json.loads(evidence)['output'] != '7':
                 raise SystemExit('reconciliation overwrote earlier accounting')
-        elif (phase != 'Verifying' or draft != 'command draft' or
+        elif (phase != 'Completed' or outbound or
               last['status'] != 'responded' or last['output'] != '8'):
             raise SystemExit('lost final response or usage')
         db = sqlite3.connect(Path(root) / 'intake.db')
@@ -168,8 +168,8 @@ for mode, code in [('read', 46), ('commit', 47), ('ok', 0)]:
         if result.returncode != code:
             raise SystemExit(f'{mode} did not reach the file handoff: {result!r}')
         db = sqlite3.connect(Path(root) / 'intake.db')
-        phase, op, draft, usage, prior = db.execute(
-            'SELECT phase, operation, draft, usage, prior FROM intake').fetchone()
+        phase, op, outbound, usage, prior = db.execute(
+            'SELECT phase, operation, outbound, usage, prior FROM intake').fetchone()
         db.close()
         if any(s in usage + prior for s in ('private-path', 'private-object', 'private-new', 'abcdef')):
             raise SystemExit('file data leaked into operation evidence')
@@ -182,7 +182,7 @@ for mode, code in [('read', 46), ('commit', 47), ('ok', 0)]:
                 read['phase'] != 'snapshot' or not read['arguments_digest']):
             raise SystemExit('missing initial model or read evidence')
         if mode == 'read':
-            if phase != 'Observing' or draft or rest or read['status'] != 'pending':
+            if phase != 'Observing' or outbound or rest or read['status'] != 'pending':
                 raise SystemExit('invalid interrupted snapshot')
             for _ in range(2):
                 failed = files(root, 'failed')
@@ -197,7 +197,7 @@ for mode, code in [('read', 46), ('commit', 47), ('ok', 0)]:
                 commit['phase'] != 'commit' or not commit['content_digest']):
             raise SystemExit('conditional commit was not bound to its own preflight')
         if mode == 'commit':
-            if phase != 'Acting' or draft or tail or commit['status'] != 'pending':
+            if phase != 'Acting' or outbound or tail or commit['status'] != 'pending':
                 raise SystemExit('invalid interrupted commit')
             for _ in range(2):
                 pending = files(root, 'pending')
@@ -205,7 +205,7 @@ for mode, code in [('read', 46), ('commit', 47), ('ok', 0)]:
                     raise SystemExit(f'reissued or lost a commit: {pending!r}')
             continue
         last, = tail
-        if (phase != 'Verifying' or draft != 'file draft' or commit['status'] != 'committed' or
+        if (phase != 'Completed' or outbound or commit['status'] != 'committed' or
                 commit['revision_digest'] == commit['expected_digest'] or
                 last['status'] != 'responded' or
                 len({r['request'] for r in (initial, feedback, last)}) != 3):
@@ -264,10 +264,15 @@ def delivery(root, mode, proof=''):
                           capture_output=True, text=True)
 
 
+def sent(body):
+    return {'target': {'source': 'another', 'channel': 'remote', 'destination': 'other-device'},
+            'text': body}
+
+
 def delivery_row(root):
     db = sqlite3.connect(Path(root) / 'intake.db')
     try:
-        return db.execute('SELECT phase, operation, draft, usage, prior FROM intake '
+        return db.execute('SELECT phase, operation, outbound, usage, prior FROM intake '
                           'WHERE sequence = 1').fetchone()
     finally:
         db.close()
@@ -281,7 +286,7 @@ for crash, outcome in [('before', None), ('after', 'positive'), ('after', 'negat
         row = delivery_row(root)
         evidence = json.loads(row[4])
         proof = lost.stderr.strip()
-        if (row[:3] != ('Sending', lost.stdout.strip(), 'private draft') or
+        if (row[:2] != ('Sending', lost.stdout.strip()) or json.loads(row[2]) != sent('好') or
                 len(row[3]) != 64 or (proof != row[3] if outcome else bool(proof)) or
                 evidence['operation'] == row[1] or evidence['evidence']['status'] != 'responded'):
             raise SystemExit('missing channel preparation or previous model receipt')
@@ -306,7 +311,7 @@ for crash, outcome in [('before', None), ('after', 'positive'), ('after', 'negat
 def experiences(root):
     db = sqlite3.connect(Path(root) / 'intake.db')
     try:
-        return db.execute('SELECT e.operation, e.binding, e.recorded_ms, i.original, i.draft '
+        return db.execute('SELECT e.operation, e.binding, e.recorded_ms, i.original, i.outbound '
                           'FROM reply_experience AS e JOIN intake AS i ON i.work=e.work '
                           'AND i.operation=e.operation AND i.usage=e.binding').fetchall()
     finally:
@@ -331,7 +336,8 @@ with tempfile.TemporaryDirectory() as root:
         raise SystemExit(f'did not stop after delivery and rollback: {live!r}')
     op, proof = live.stdout.split()
     row = delivery_row(root)
-    if row[:4] != ('Remembering', op, 'final reply', proof) or experiences(root):
+    if (row[:2] != ('Remembering', op) or row[3] != proof or
+            json.loads(row[2]) != sent('final reply') or experiences(root)):
         raise SystemExit('incomplete experience visible or original delivery missing')
     if len(row[4].splitlines()) != 3 or 'fixture-private-output' in row[4]:
         raise SystemExit('lost tool feedback sequence or copied its private output')
@@ -349,7 +355,7 @@ with tempfile.TemporaryDirectory() as root:
         raise SystemExit(f'failed to finish just the original experience: {repair!r}')
     operation, binding, recorded_ms, original, answer = recorded[0]
     source = json.loads(original)
-    if ((operation, binding, answer) != (op, proof, 'final reply') or recorded_ms <= 0 or
+    if ((operation, binding) != (op, proof) or json.loads(answer) != sent('final reply') or recorded_ms <= 0 or
             source['input'] != {'source': 'someone', 'channel': 'local',
                                 'destination': 'device', 'input_id': '1'} or
             source['text'] != 'first original'):

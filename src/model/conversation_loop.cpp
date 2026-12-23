@@ -79,6 +79,8 @@ struct SpeechCallRecord final {
 
 std::string conversation_outcome_name(ConversationOutcome outcome) {
     switch (outcome) {
+    case ConversationOutcome::ToolHandoff:
+        return "ToolHandoff";
     case ConversationOutcome::Answered:
         return "Answered";
     case ConversationOutcome::Failed:
@@ -898,7 +900,17 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                 retain_turn(std::move(record));
                 break;
             }
-            const auto batch_size = outcome.tool_proposals->proposals.size();
+            const auto &batch = outcome.tool_proposals->proposals;
+            const auto batch_size = batch.size();
+            if (config_.terminal_tool &&
+                std::any_of(batch.begin(), batch.end() - 1, [&](const auto &entry) {
+                    return entry.tool_id == config_.terminal_tool;
+                })) {
+                result.outcome = ConversationOutcome::Failed;
+                result.safe_summary = "terminal action must be last in a tool batch";
+                retain_turn(std::move(record));
+                break;
+            }
             if ((continuous && batch_size > config_.max_tools_per_turn) ||
                 (!continuous && (tool_executions > config_.max_tool_executions ||
                                  batch_size > config_.max_tool_executions - tool_executions))) {
@@ -947,8 +959,8 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                 }
                 history.push_back(std::move(assistant));
             }
-            std::optional<ConversationOutcome> abort;
-            std::string abort_summary;
+            std::optional<ConversationOutcome> stop_outcome;
+            std::string stop_summary;
             // DEC-104: every proposal the round processed is recorded with
             // the status the loop observed, so the replay prefix shows what
             // the assistant uttered even across a later abort.
@@ -957,9 +969,10 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                 const bool cancelled = context.cancelled();
                 if (!cancelled && !context.expired(Timestamp::now()))
                     return false;
-                abort = cancelled ? ConversationOutcome::Cancelled : ConversationOutcome::Failed;
-                abort_summary = cancelled ? "cancellation requested during tool execution"
-                                          : "conversation deadline expired during tool execution";
+                stop_outcome =
+                    cancelled ? ConversationOutcome::Cancelled : ConversationOutcome::Failed;
+                stop_summary = cancelled ? "cancellation requested during tool execution"
+                                         : "conversation deadline expired during tool execution";
                 return true;
             };
             for (const auto &proposal : outcome.tool_proposals->proposals) {
@@ -968,16 +981,16 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                 auto detail = loop_support::tool_event_detail(proposal);
                 auto &speech_call = speech_calls.emplace_back(
                     proposal.wire_name,
-                    is_basic_tool(proposal.wire_name) ? "[redacted]"
-                                                      : to_json_string(proposal.arguments),
+                    is_runtime_tool(proposal.wire_name) ? "[redacted]"
+                                                        : to_json_string(proposal.arguments),
                     proposal.arguments_digest.to_string(), "not_executed");
                 std::optional<OperationContext> effect;
                 bool superseded = user_input_pending();
                 if (!superseded && config_.require_durable_tool_intent &&
                     proposal.has_side_effects) {
                     if (!emit(spec, "ToolEffectIntent", detail, EventClass::Critical)) {
-                        abort = ConversationOutcome::Failed;
-                        abort_summary = "tool effect intent was not durably recorded";
+                        stop_outcome = ConversationOutcome::Failed;
+                        stop_summary = "tool effect intent was not durably recorded";
                         break;
                     }
                     effect = context;
@@ -995,10 +1008,10 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                     : continuous ? target.execute_loop_proposal(proposal, invocation)
                                  : target.execute(proposal, invocation);
                 if (!executed) {
-                    abort = executed.error().code == ErrorCode::Cancelled
-                                ? ConversationOutcome::Cancelled
-                                : ConversationOutcome::Failed;
-                    abort_summary =
+                    stop_outcome = executed.error().code == ErrorCode::Cancelled
+                                       ? ConversationOutcome::Cancelled
+                                       : ConversationOutcome::Failed;
+                    stop_summary =
                         executed.error().code == ErrorCode::Cancelled
                             ? "tool execution was cancelled"
                             : "tool execution rejected: " + executed.error().safe_message;
@@ -1020,14 +1033,17 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                 if (!thinking_replay)
                     history.push_back(make_tool_call_item(proposal));
                 history.push_back(make_tool_result_item(executed.value()));
+                if (proposal.tool_id == config_.terminal_tool && !superseded &&
+                    !executed.value().failed)
+                    stop_outcome = ConversationOutcome::ToolHandoff;
             }
             emit(spec, "AssistantSpeech",
                  assistant_speech_payload(record.turn, assistant_text(outcome.response),
                                           speech_calls),
                  EventClass::State);
-            if (abort.has_value()) {
-                result.outcome = *abort;
-                result.safe_summary = std::move(abort_summary);
+            if (stop_outcome.has_value()) {
+                result.outcome = *stop_outcome;
+                result.safe_summary = std::move(stop_summary);
                 retain_turn(std::move(record));
                 break;
             }
@@ -1156,12 +1172,7 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
     if (result.outcome == ConversationOutcome::MaxTurns && result.safe_summary.empty()) {
         result.safe_summary = "turn budget exhausted before a final answer";
     }
-    // DEC-065 / MIRA-20261022-001: the settled payload carries the truncation
-    // counters, so an event-only consumer can tell an output-limit exhaustion
-    // from any other Failed settle without holding the loop result. The
-    // incomplete_reason key is present only when the terminal truncation reason
-    // is set - absence means "not an output-limit termination", never an empty
-    // reason.
+    // Settlement retains truncation evidence even for event-only consumers.
     JsonValue::Object settled{
         {"outcome", conversation_outcome_name(result.outcome)},
         {"turns", static_cast<std::int64_t>(result.turns.size())},

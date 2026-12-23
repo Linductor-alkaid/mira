@@ -4,6 +4,8 @@
 >
 > 冻结里程碑：[M46-04 §20](../plans/m46-conversation-capability.md) · 依据：[记忆连续性 §2–3](../design/memory-continuity.md)、[运行收敛](../design/runtime-convergence.md)、[DEC-314](DEC-314-channel-handoff.md)。
 
+> 后续修订：[DEC-318](DEC-318-explicit-send.md) 取消待发草稿，普通文本结案即释放名额。已发送经历关联实际发送目标，不假定是来信人。
+
 ## 问题与选择
 
 已有送达事实，但没有独立的经历凭据。所有原件都占用并发收件名额，连续对话最终会被已结工作挡住。不能通过删除原件、重跑模型或让宿主排补记来解决。

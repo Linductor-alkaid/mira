@@ -67,6 +67,7 @@ class Model final : public IModelProvider {
     std::function<void(const OperationContext &)> before_take;
     bool refuse = false;
     bool commands = false;
+    bool sending = false;
     bool files = false;
     void slots(std::size_t n) { profile_.capabilities.limits.max_tools_per_request = n; }
     Result<ModelResponse> accept(ModelOffer &offer, const OperationContext &ctx,
@@ -86,11 +87,11 @@ class Model final : public IModelProvider {
                                 const ProviderInferOptions &) override {
         ++calls;
         if (!ctx.deadline || ctx.operation != request.operation_id ||
-            ((comparison(request) || decision(request) || review_reply(request))
-                 ? !request.tools.empty()
-             : files    ? request.tools.empty()
-             : commands ? request.tools.size() != 1 || request.tools.front().wire_name != "exec"
-                        : !request.tools.empty()))
+            ((comparison(request) || decision(request)) ? !request.tools.empty()
+             : files                                    ? request.tools.empty()
+                     : request.tools.size() != static_cast<std::size_t>(commands + sending) ||
+                           (commands && request.tools.front().wire_name != "exec") ||
+                           (sending && request.tools.back().wire_name != "send_message")))
             invalid = true;
         if (evidence != Evidence::Normal) {
             trace = {};

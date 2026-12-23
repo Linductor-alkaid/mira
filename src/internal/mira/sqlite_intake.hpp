@@ -27,7 +27,7 @@ struct IntakeWork final {
     bool waiting = false;       // paused solely by a newer input, eligible for a targeted revisit
     bool delivery = false;      // current operation belongs to the outbound channel
     std::string relations;      // work-bound judgments made by this input, never a global release
-    std::string draft;          // retained for channel settlement, never a lookup argument
+    std::string outbound;       // retained for channel settlement, never a lookup argument
     bool reply_pending = false; // confirmed delivery without its experience
     std::optional<ErrorCode> reply_memory_error{};
 };
@@ -57,8 +57,9 @@ class SqliteIntake final {
     // receipt settles accounting or delivery, never resumes the old loop.
     // Seal the current operation in the same commit that prepares the next.
     // Only a first, untaken offer may return to Paused.
-    Result<void> transition(const IntakeWork &, TaskState, OperationId = {}, std::string draft = {},
-                            std::string usage = {}, SealedOperation previous = {});
+    Result<void> transition(const IntakeWork &, TaskState, OperationId = {},
+                            std::string outbound = {}, std::string usage = {},
+                            SealedOperation previous = {});
     // Restart only: finish a confirmed reply without contacting any adapter.
     Result<void> record_reply(const IntakeWork &);
     // Only the active operation can be taken, once, directly by its adapter.

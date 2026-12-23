@@ -51,7 +51,7 @@ ToolDiscovery::ToolDiscovery(BuiltinToolRegistry *registry) : registry_(registry
     const std::lock_guard lock(registry->mutex_);
     for (const auto &entry : registry->tools_) {
         const auto &spec = entry->spec;
-        if (entry->visible || is_basic_tool(spec.wire_name))
+        if (entry->visible || is_runtime_tool(spec.wire_name))
             members_.insert(spec.tool_id);
         // A plain registry can also shadow a control when paging is needed.
         const auto key = tool_name_key(spec.wire_name);
