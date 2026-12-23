@@ -50,7 +50,7 @@
 
 `HostAccess::Infer` 表示允许将这条路由的正文交给配置的模型，不能从 `Receive`、`Inspect` 或 `Send` 推导。授权回调应逐项放行，未知值拒绝。仅验证收件时务必拒绝 `Infer`、`CompareInputs`、`ExecuteCommand`、`ReadFile`、`CommitFile`、`ReconcileModel`、`Send` 和 `ReconcileDelivery`；不要用无条件返回真的回调。撤销许可不能撤回已交给模型的正文。
 
-[内部工作](../../src/host/host_work.cpp)在启动和新件提交后按收件顺序推进。创建模型前及受信 Provider 取件时均核对当前路由和 `Infer`。普通推理从本件正文开始，不拼入引用原件或其他历史。除下述独立关系判断、更正裁决和工具反馈外只有一次推理，不续写、不切源。整件协作期限取 30 秒与配置 `deadlines.total` 的较小值，不是强制中断。阻塞期间仍可收件。
+[内部工作](../../src/host/host_work.cpp)在启动和新件提交后按收件顺序推进。创建模型前及受信 Provider 取件时均核对当前路由和 `Infer`。普通推理从本件正文开始，不拼入引用原件或其他历史。[对外智能体的统一时间序列](../decisions/DEC-316-external-timeline.md)尚未接入模型；同路由的更正候选不是对话历史。除下述独立关系判断、更正裁决和工具反馈外只有一次推理，不续写、不切源。整件协作期限取 30 秒与配置 `deadlines.total` 的较小值，不是强制中断。阻塞期间仍可收件。
 
 `progress(route, acceptance, wait)` 要求 `Inspect`，且来源、渠道、目的地完全一致。当前每件对应一条 `WorkView`，工作号与受理号不同，代次为 1，`visible_result` 为空。`held_by_newer_input` 独立于阶段，表示同范围内仍有至少一件较新输入限制本件。查询和重复收件都不会驱动工作。若后台存储或工作读取失败，查询返回错误，须关闭并重开核对。
 

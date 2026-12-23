@@ -15,7 +15,7 @@ M46 开始 B03：在 Mira 自身的唯一 `open + receive` 服务内，逐步验
 
 **接入状态（2026-12-21 核对）**：[生产目标](../../CMakeLists.txt) `mira_memory_host` 已将
 [公开服务](../../src/host/host_service.cpp)接至 [state_store 持久收件](../../src/storage/sqlite_intake.cpp)。
-除收件、查证、关闭与重开时的未决模型尝试核对外，[内部工作](../../src/host/host_work.cpp)可在明确授权后从原件生成私有草稿并提供进度。§19 已接通授权内的最终答复一次交接和重开只读查证。§20 已接通已送达答复必记与未结收件名额释放。尚未接通按对象装配历史上下文或业务任务派发。
+除收件、查证、关闭与重开时的未决模型尝试核对外，[内部工作](../../src/host/host_work.cpp)可在明确授权后从原件生成私有草稿并提供进度。§19 已接通授权内的最终答复一次交接和重开只读查证。§20 已接通已送达答复必记与未结收件名额释放。尚未接通对外智能体的统一时间序列（§21）或业务任务派发。
 同一认证来源和渠道的未分类新件可暂缓尚未交出的旧模型请求；先交接的操作仍核对原号。见 §12。§17 验证经额外授权的同路由关系判断，明确无关的输入逐件解除限制，不重做已交接操作。§18 验证按需裁决补充、调整和撤回：拒绝只解除一条限制，接受撤回只取消从未交接的原件。
 公开服务开库前拒绝非空外部工具声明。§13 保留名称，§14 按 [DEC-309](../decisions/DEC-309-basic-tool-choice.md) 验证内部五工具及自由选路。§15 接通受信平台命令和同源反馈，§16 接通文件快照和条件提交，均使用受控适配器验证。
 [测试目标](../../tests/CMakeLists.txt#L3) `mira_turn_fixture` 才编译下述 `TurnEngine`；M46-02/03 的完成仅指内部行为，
@@ -31,7 +31,7 @@ M46 开始 B03：在 Mira 自身的唯一 `open + receive` 服务内，逐步验
 | `M46-01` | Completed | Chat Completions 同步与 SSE 同时接受 `reasoning`、`reasoning_content`；按对象/流中首次非空别名锁定，只生成一个 `ThinkingPart`，共享既有思考预算；增加协议单测、API 文档和验证证据 | 能力收敛 §5、DEC-305、MIRA-20261208-001 |
 | `M46-02` | Completed | 以内部 `TurnEngine::open + receive` 跑受限模型轮次，验证上下文、工具反馈、对外核权、渠道回执与终态证据；不接 Mirage | B03、S01/S03/S04/S10/S11 |
 | `M46-03` | Completed | 已送达回执追加记忆 pending/written/not-written/uncertain 状态；重开只补记忆、不重发、不重跑模型或工具 | B02/B03、DEC-302/304 |
-| `M46-04` | In Progress | 从公开服务验证持久受理、重开与原操作防重，核对五项基础工具、模型核算及 B03 场景；不得以内部测试替代 | B03、DEC-301/302/305/309/310/311/312/313/314/315 |
+| `M46-04` | In Progress | 从公开服务验证持久受理、重开与原操作防重，核对跨来源对外消息时序、五项基础工具、模型核算及 B03 场景；不得以内部测试替代 | B03、DEC-301/302/305/309/310/311/312/313/314/315/316 |
 
 ## 3. M46-01 冻结：Chat Completions 思考字段归一化
 
@@ -424,4 +424,14 @@ ctest --test-dir build/debug -R '^mira_m46_restricted_conversation_test$' --outp
 - **名额**：[单名额用例](../../tests/m46/m46_public_delivery_test.cpp)连续处理送达、确定未发、再次送达三件，保留同号同文重投与改文冲突判定。另核对[失败与未决](../../tests/m46/m46_public_work_test.cpp)、[只读快照中断](../../tests/m46/m46_public_files_test.cpp)和[接受撤回](../../tests/m46/m46_public_relations_test.cpp)的未结计数。释放不删除历史，也不回收字节。
 - **复验**：`cmake --build build/debug -j9` 通过。`ctest --test-dir build/debug -R 'm46_(public|work_crash|basic_tools)' -j3 --output-on-failure --repeat until-fail:10` 七项各连续通过 10 次，38.98 秒。`ctest --test-dir build/debug -j4 --output-on-failure` 全量 238/238 通过，61.05 秒，含[安装消费者](../../tests/consumer/main.cpp)。`python3 tools/check_docs.py .`、`python3 tools/check_architecture.py .`、`python3 tools/check_platform_boundary.py .`、变更 C++ 文件的 `clang-format --dry-run --Werror` 和 `git diff --cached --check` 通过。架构检查沿用 16 条存量豁免，未刷新基线。
 
-**限制与后续**：M46-04/B03 仍在进行。下一步从公开入口核对[受限场景](../design/implementation-sequence.md) S03、S11 和 S01/S04/S10 的单轮部分，优先补齐授权范围内按社会对象装配上下文。当前没有去重期限清理，未验证跨期补记；承诺登记属 B04，六类记忆整理、评分、检索与遗忘属 B05。真实 Qwen/vLLM（`MIRA-20261208-001` 仍 Open）、供应商查单与账单、命令执行、文件原子提交和渠道交接防重，待受限端点、凭据、平台适配器及 Mirage 接线就绪后由 Mira Maintainers 与原报告宿主补验。Android 非本批宿主。
+**限制与后续**：M46-04/B03 仍在进行。下一步从公开入口核对[受限场景](../design/implementation-sequence.md) S03、S11 和 S01/S04/S10 的单轮部分，优先补齐对外上下文（维护者已更正原分组方向，见 §21）。当前没有去重期限清理，未验证跨期补记；承诺登记属 B04，六类记忆整理、评分、检索与遗忘属 B05。真实 Qwen/vLLM（`MIRA-20261208-001` 仍 Open）、供应商查单与账单、命令执行、文件原子提交和渠道交接防重，待受限端点、凭据、平台适配器及 Mirage 接线就绪后由 Mira Maintainers 与原报告宿主补验。Android 非本批宿主。
+
+## 21. M46-04 需求更正：对外智能体的统一时间序列（2026-12-21）
+
+**需求已确认，运行行为尚未实现。** [DEC-316](../decisions/DEC-316-external-timeline.md) 取代此前按交谈对象构建上下文的方向。对外智能体维护同一 Mira 的全部对外消息，外来消息只按进入时间排序。身份、环境和路由不划分上下文。
+
+**代码核对（`25f5fc6`）**：[写者](../../src/storage/sqlite_intake.cpp#L265)对新件统一分配受理序号，重投沿用原件。[普通推理](../../src/host/host_work.cpp#L756)从本件正文开始；[同路由近八件](../../src/storage/sqlite_intake.cpp#L315)只供关系判断，不是历史窗口。不可通过去掉这条查询的权限条件来实现统一上下文。[经历时间](../../src/storage/sqlite_intake.cpp#L549)在写入时取得，可能晚于实际送达；它与受理序号不能直接还原全部收发顺序。
+
+**下一步验收**：由唯一入口交错接收甲 A、乙 B、甲 C，跨渠道并更换环境。在允许入模、预算充足时，直接检查实际模型请求中三条来信按 A、B、C 出现，来源可辨，不先归并甲的两条。让 A 的答复在 B 到达之后才发出，核对关联不改变时序。重投、补记和重开不新增发言。另验无权入模的内容不出现在请求里，同一时间序列不扩大披露、更正或发送权限。实施前须明确交付和来信的共同排序依据及迟到回执的处理，不要求宿主传历史。
+
+**本次验证**：仅修订文档，人工核对上述生产路径及产品基线、B03、M46-04 的一致性；`python3 tools/check_docs.py .` 和 `git diff --cached --check` 通过。未改可执行代码，未重跑 CTest；上述行为由 Mira Maintainers 在接入统一上下文后验证。

@@ -1,8 +1,8 @@
 # Mira 目标架构：谁能改变哪一项事实
 
-> 状态：Accepted · 版本：1.0 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Accepted · 版本：1.1 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
-> 范围：[M42-01](../plans/m42-target-architecture.md) · 依据：[产品需求基线 1.0](product-requirements.md)、[DEC-294](../decisions/DEC-294-product-baseline.md) · 决策：[DEC-295](../decisions/DEC-295-state-ownership.md)
+> 范围：[M42-01](../plans/m42-target-architecture.md) · 依据：[产品需求基线 1.2](product-requirements.md)、[DEC-294](../decisions/DEC-294-product-baseline.md) · 决策：[DEC-295](../decisions/DEC-295-state-ownership.md)、[DEC-316](../decisions/DEC-316-external-timeline.md)
 
 甲让 Mira 每周一发报表。Mira 已经回复“好”，但周一还没到。**这时有一条已经说过的话，
 可能有一个已经生效的安排，却不需要有一个从现在运行到下周的父智能体。** 周一发送完毕后，
@@ -45,6 +45,10 @@ Mirage ── open + receive ──→ 运行协调（受理）──→ 对外�
 四者按同一种方式构建，按需使用同一套 AgentLoop；区别在于本次目的、所见上下文、授权和可提交的结果。
 `I-03` 描述消息与行动路径上的前三种角色，`M-07` 的记忆智能体不在这条主路径上。不是四个常驻循环，
 也不是每条消息都要经过四次推理。
+
+**对外智能体维护一条连续的对外消息序列。** 运行协调给出外来消息的受理先后，能力执行给出
+对外发言的交付事实，记忆与知识据此装配上下文。换人、换环境或换渠道都不切换上下文；路由仍用于
+核权与交付。对外角色不另存一份历史，也不要求所有任务按来信顺序完成。见 [DEC-316](../decisions/DEC-316-external-timeline.md)。
 
 例如，问候已送达就已发生社会行为。Mira 必须留下待记依据，不等记忆智能体评分才确认送达。
 记忆智能体按需选记普通信息、评定重要性、整理记忆，不能否决必记经历、改变交付结论或直接改约。
