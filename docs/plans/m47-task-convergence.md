@@ -23,11 +23,13 @@ M47-02a 只修复内部派发已登记、执行未接手时的任务结算。复
 
 M47-02b 只收敛环境输入的核验和重开投影，不替代真实任务执行、外部效果查证或交付。
 
-M47-02c 只合并现有环境和对话循环中的工具批次执行，并让子工作效果记录沿用原提案号。两种外层推进尚未合一。
+M47-02c 只合并现有环境和对话循环中的工具批次执行，并让子工作效果记录沿用原提案号。当时两种外层推进尚未合一。
 
 M47-02d 收敛现有循环的模型调用期限、停止与刷新判断。格式修复不再绕开网关失败和拒绝终态，不另建模型调用或任务入口。
 
 M47-02e 移除 Harness 工作预算。模型和存储容量、调用者停止、单次 I/O 期限、并发背压及效果核验不属于任务工作预算。
+
+M47-02f 将已有环境和对话的外层循环合为一个。保留不同的输入与核验方式，不另建任务入口，不把内部循环复用计作正式角色已接线。
 
 ## 设计与决策依据
 
@@ -45,6 +47,7 @@ M47-02e 移除 Harness 工作预算。模型和存储容量、调用者停止、
   - [x] `M47-02c` Completed：共用批次执行、逐项停止、插话与回执处理，按原提案号关联子工作授权、派发和核验。
   - [x] `M47-02d` Completed：环境与对话共用模型调用期限、终止与刷新判断。修复遇到网关错误或明确拒绝时不再重发，取消优先于新消息刷新。
   - [x] `M47-02e` Completed：取消环境、对话与委派循环的工作配额，计数只作诊断；不维护有限与持续两种路径。
+  - [x] `M47-02f` Completed：共用外层推进与消息队列实现。准备时取消优先于组装错误，更正在模型调用前到达时只发送新请求。
 - [ ] `M47-03` 验证父执行与一层子工作交接，区分“已领取”和“已用于判断”。
 
 ## 决策与冻结回答
@@ -122,6 +125,14 @@ M47-02e 移除 Harness 工作预算。模型和存储容量、调用者停止、
 - Linux x86_64、GCC 13.3、CMake 3.28.3、Debug。`cmake --build build/debug -j10` 通过；`ctest --test-dir build/debug -j4 --timeout 90 -R 'mira_m3_(agent_loop|tool_loop|tool_selection|conversation|continuous|assistant_speech|gateway|schema|tool_test|anthropic|supervisor_budget)|mira_m3[45]_(subagent|continuation)|mira_m29_(loop|restart_replay)|agent_harness|loop_discovery|mira_m30_persona|mira_m36_memory_agent_model|mira_m46_basic_tools' --output-on-failure` 通过（30/30）。
 - `ctest --test-dir build/debug -j4 --timeout 90 --output-on-failure` 全量通过（224/224）。`python3 tools/check_architecture.py .`（存量 16，新增 0）、`python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .`、变更 C++ 文件 `clang-format --dry-run --Werror`、`git diff --check` 通过。90 秒是测试运行器的超时，不是 Mira 的工作期限。
 - 未验：使用脚本模型与模拟环境，未接正式角色、公开入口或真实服务和平台；未做长期驻留资源测试，环境步骤、已领取子工作快照仍可能随工作量增长。由 Mira Maintainers 在 M47-02/03 接线及目标服务、平台可用后补验真实交接、长期运行和外部效果，入口与 Mirage 分别待 B03、B08。此次不关闭 M47-02、M47-03 或 B04。
+
+## M47-02f 实施与验证（2026-12-21）
+
+- [共用推进](../../src/model/loop_support.hpp)取代[环境](../../src/model/agent_loop.cpp)与[对话](../../src/model/conversation_loop.cpp)各自的外层循环。准备、协议修复、应用结果和记录诊断均在原调用栈执行，不新增异步工作。两个适配器使用相同的队列实现，不共享会话历史。
+- [中断回归](../../tests/m29/m29_loop_interruption_test.cpp)：在工具选择中取消并返回错误，修改前对话分支未得到 `Cancelled`，修正后两种路径均取消，模型请求和环境输入都是零。经协调器在组装中发更正，只发送一次含更正的请求；另覆盖推理中、格式修复中、工具批次中、已执行动作后收到更正。
+- Linux x86_64、GCC 13.3、CMake 3.28.3、Debug。`cmake --build build/debug -j10` 通过；`ctest --test-dir build/debug -j4 --timeout 90 -R 'mira_m3_(agent_loop|tool_loop|tool_selection|conversation|continuous|assistant_speech|gateway|schema)|mira_m3[45]_(subagent|continuation)|mira_m29_(loop|restart_replay)|agent_harness|loop_discovery|mira_m30_persona|mira_m36_memory_agent_model|mira_m46_basic_tools|mira_m25_loop' --output-on-failure` 定向通过（28/28）。
+- `ctest --test-dir build/debug -j4 --timeout 90 --output-on-failure` 全量通过（224/224）。`python3 tools/check_architecture.py .`（存量 16，新增 0）、`python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .`、变更 C++ 文件 `clang-format --dry-run --Werror`、`git diff --check` 通过。
+- 限制：脚本模型和模拟环境不证明正式角色接线。由 Mira Maintainers 在任务角色接通即时与到期交接后补验目标、原操作效果和交付，在 M47-03 验证子结果采纳，在 B03/B08 补验唯一入口和 Mirage。本次不关闭 M47-02 或 B04。
 
 ## 验证记录（历史）
 

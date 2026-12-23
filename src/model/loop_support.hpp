@@ -89,6 +89,89 @@ inline void record_refresh(auto &result, std::string &note, bool stale_context) 
     return false;
 }
 
+// One synchronous advancement policy. Only the shape of the input, protocol
+// recovery, effect/answer verification and diagnostic projection vary by task.
+enum class Advance { Ready, Next, Stop, Refresh };
+
+struct Driver final {
+    const OperationContext &context;
+    ModelGateway &gateway;
+    std::chrono::milliseconds call_deadline;
+    InferOptions options;
+    Inbox &inbox;
+    std::string feedback{};
+
+    template <class Record>
+    void drive(auto &result, auto prepare, auto recover, auto apply, auto retain) {
+        while (!stopped(context, result)) {
+            Record record;
+            auto request = prepare(record);
+            if (stopped(context, result))
+                break;
+            if (!request) {
+                // Only a failed observation can request a fresh preparation.
+                if (request.error().retryable && request.error().code != ErrorCode::Cancelled) {
+                    ++result.recoveries;
+                    retain(std::move(record), true);
+                    continue;
+                }
+                using Outcome = decltype(result.outcome);
+                result.outcome = request.error().code == ErrorCode::Cancelled ? Outcome::Cancelled
+                                                                              : Outcome::Failed;
+                result.safe_summary = request.error().safe_message;
+                break;
+            }
+            feedback.clear();
+            record.model_request = request.value().request_id;
+            const auto operation = model_context(context, request.value(), call_deadline);
+            const auto refresh = [&](bool stale) {
+                record_refresh(result, record.note, stale);
+                retain(std::move(record), true);
+            };
+            if (stopped(operation, result))
+                break;
+            if (inbox.pending()) {
+                refresh(false);
+                continue;
+            }
+            auto call = gateway.infer(request.value(), operation, options);
+            const auto recovery = recover(record, request.value(), operation, call);
+            if (recovery == Advance::Stop)
+                break;
+            if (recovery == Advance::Next) {
+                retain(std::move(record), false);
+                continue;
+            }
+            if (model_stopped(operation, call, result)) {
+                if (call && call.value().admitted)
+                    retain(std::move(record), false);
+                break;
+            }
+            if (!call.value().admitted || inbox.pending()) {
+                refresh(!call.value().admitted);
+                continue;
+            }
+            const auto next = apply(record, request.value(), call.value());
+            if (next == Advance::Refresh)
+                refresh(false);
+            else
+                retain(std::move(record), false);
+            if (next == Advance::Stop)
+                break;
+        }
+    }
+};
+
+inline Result<ModelRequest> assembled(Result<ModelRequest> request) {
+    if (!request) {
+        auto error = request.error();
+        error.retryable = false;
+        error.safe_message = "request assembly failed: " + error.safe_message;
+        return error;
+    }
+    return request;
+}
+
 inline bool violates_tool_choice(const ToolChoice &choice, const ModelCallOutcome &outcome) {
     if (choice.mode == ToolChoiceMode::Auto ||
         outcome.response.status != ModelCompletionStatus::Completed)
@@ -141,9 +224,9 @@ struct ToolBatch final {
         return nullptr;
     }
 
-    template <class Pending, class Emit, class Feedback>
+    template <class Emit, class Feedback>
     [[nodiscard]] Result<void> execute(const OperationContext &context, std::string &summary,
-                                       Pending pending, Emit emit, Feedback feedback) const {
+                                       Inbox &inbox, Emit emit, Feedback feedback) const {
         for (const auto &proposal : batch->proposals) {
             const bool cancelled = context.cancelled();
             if (cancelled || context.expired(Timestamp::now())) {
@@ -153,7 +236,7 @@ struct ToolBatch final {
                                                : "deadline expired during tool execution";
                 return error;
             }
-            const bool skipped = pending();
+            const bool skipped = inbox.pending();
             auto record = skipped ? Result<ToolExecutionRecord>{superseded_tool_result(proposal)}
                                   : discovery.execute(proposal, context);
             if (!record) {
@@ -178,9 +261,8 @@ struct ToolBatch final {
     }
 };
 
-[[nodiscard]] inline Result<void>
-enqueue_user_message(std::mutex &mutex, std::deque<TextPart> &messages, std::size_t limit,
-                     std::string message, Error (*make_error)(ErrorCode, std::string)) {
+[[nodiscard]] inline Result<void> Inbox::enqueue(std::size_t limit, std::string message,
+                                                 Error (*make_error)(ErrorCode, std::string)) {
     if (message.empty())
         return make_error(ErrorCode::InvalidArgument, "user message must not be empty");
     std::lock_guard lock(mutex);
@@ -190,9 +272,7 @@ enqueue_user_message(std::mutex &mutex, std::deque<TextPart> &messages, std::siz
     return {};
 }
 
-template <typename Emit>
-void drain_user_messages(std::mutex &mutex, std::deque<TextPart> &messages,
-                         std::vector<TextPart> &user_instructions, Emit emit) {
+inline void Inbox::drain(std::vector<TextPart> &user_instructions, auto emit) {
     std::deque<TextPart> drained;
     {
         std::lock_guard lock(mutex);

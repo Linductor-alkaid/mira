@@ -1,6 +1,6 @@
 # 任务收敛：谁承接工作，什么才算做完
 
-> 状态：Accepted · 版本：1.6 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Accepted · 版本：1.7 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
 > 工作项：[M43-03](../plans/m43-convergence-plan.md) · 决策：[DEC-303](../decisions/DEC-303-task-convergence.md)
 >
@@ -39,6 +39,10 @@
 
 **M47-02e 取消 Harness 工作预算。** 一次请求由模型 profile 确定实际窗口，不给整项工作预扣额度。工具结果、补充输入或可恢复错误交给下一轮；已执行的回执先记录，下一次派发前检查停止。对话只保留一种历史处理：压缩必须保留新回执和完整调用组，记录窗口只裁诊断，不终止任务。父子同样不以次数或预估 token 拒接。明确失败、取消与未核效果不会因取消预算而重试。
 
+**M47-02f 合并外层推进，不合并角色上下文。** [Driver::drive](../../src/model/loop_support.hpp) 是环境与对话共用的循环。每步组装后先检查停止，再判断准备结果；模型发出前和有效返回后检查更正。已经有更正时不发旧请求，也不执行旧提案。开始执行后的插话仍按 02b/c 处理，不能抹掉已发生的效果。每个执行上下文使用自己的消息队列，锁只覆盖入队、查询或交换，事件记录在解锁后执行。
+
+两种输入和完成条件仍不同：[环境](../../src/model/agent_loop.cpp)用新观察核验目标，允许针对畸形决策修复；[对话](../../src/model/conversation_loop.cpp)保留原生调用组、分段阅读和续接，完整文本只表示答复结束。[父执行](../../src/model/subagent.cpp)与[子工作](../../src/model/subagent_child.cpp)经对话适配使用同一推进逻辑。这里没有新增调度器，也没有把两种内部调用形式变成可选的宿主入口。即时与到期任务仍缺少正式任务角色的共同交接。
+
 ## 1. 静态事实：审查时的入口与后续变化
 
 版本同[入口差异 §1](conversation-cutover.md)：Mira `99fea7e6`，Mirage `b160389f`。下文“完整入口”专指 Mira 的
@@ -48,7 +52,7 @@
 
 - **已接线。** 新输入 227–261（`99fea7e6:src/host/managed_conversation.cpp:227`）要求 `NewTask`；执行 288–325（`99fea7e6:src/host/managed_conversation.cpp:288`）先结算，要求 `Completed` 才尝试发送。
   主轮次 876–949（`99fea7e6:src/host/managed_conversation.cpp:876`）装配 `ConversationLoop`。满足条件时，送达后 1072–1094（`99fea7e6:src/host/managed_conversation.cpp:1072`）把承诺决定写入 `receipt.delegation`，内容可以是接受、拒绝或还价，未在此启动子工作。
-- **两套推进均已实现。** [对话](../../src/model/conversation_loop.cpp)与[环境](../../src/model/agent_loop.cpp)各自组织推理；后者还核验目标及动作后的新观察。环境循环有显式装配示例（`99fea7e6:examples/working_context_host_consumer.cpp:388`），并非普通答复的必经步骤。
+- **审查时有两套推进，M47-02f 已合并外层循环。** 当时对话与环境各自组织推理；后者还核验目标及动作后的新观察。环境循环有显式装配示例（`99fea7e6:examples/working_context_host_consumer.cpp:388`），并非普通答复的必经步骤。
 - **子工作须另装配。** 示例（`99fea7e6:examples/subagent_host_consumer.cpp:67`）和工具示例（`99fea7e6:examples/subagent_tool_host_consumer.cpp:102`）创建 `SubagentCoordinator`。[父执行 283–365](../../src/model/subagent.cpp#L283)接收已构造的对话循环，启动受管 worker；[派遣 130–214](../../src/model/subagent.cpp#L130)检查父身份、代次和并发容量，另启子工作。[子执行 149–161](../../src/model/subagent_child.cpp#L149)另装配对话循环，[工具视图 21–69](../../src/model/subagent_tool_session.cpp#L21)限制只读范围。完整入口及所查 Mirage 生产路径未见这套父子装配，不能说收到委托就派了子智能体。
 - **记忆处理不等于记忆角色已参与判断。** 完整装配 198–205（`99fea7e6:src/host/managed_conversation_open.cpp:198`）传空 `MemoryAgentProcessor{}`；[作业 541–542、631](../../src/context/memory_agent_jobs.cpp#L541)按是否有处理器分支。另有[模型处理器 312–314、350](../../src/context/memory_agent_model.cpp#L312)。不能从工厂存在推断完整入口已调用它，也不能说没有记忆写入。具体职责归 M43-04。
 

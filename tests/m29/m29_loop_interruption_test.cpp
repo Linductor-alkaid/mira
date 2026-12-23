@@ -2,13 +2,54 @@
 #include "support/action_dispatch_support.hpp"
 #include "support/conversation_loop_support.hpp"
 
+#include <utility>
+
 using namespace mira;
 using namespace mira::m28;
 using namespace mira::testing;
 
 namespace {
-int correction_during_inference() {
-    for (int mode : {0, 1, 2}) {
+int cancellation_during_request_assembly() {
+    for (bool device : {false, true}) {
+        ConversationFixture model;
+        model.use_provider({});
+        auto conversation = model.make_loop({});
+        auto environment = std::make_shared<test::FakeEnvironment>();
+        AgentLoop agent(environment, *model.gateway_);
+        agent.set_tool_registry(model.registry_);
+        bool cancelled = false;
+        auto context = plain_loop_context();
+        context.cancellation_requested = [&] { return cancelled; };
+        auto select = [&](const AgentLoopSpec &,
+                          const ModelRequest &) -> Result<std::vector<ToolId>> {
+            cancelled = true;
+            Error error;
+            error.code = ErrorCode::Unavailable;
+            return error;
+        };
+        if (device) {
+            agent.set_tool_selector(select);
+            ModelDoneVerifier verifier;
+            const auto result = agent.run(model.spec_, context, verifier);
+            MIRA_CHECK(result && result.value().outcome == LoopOutcome::Cancelled);
+        } else {
+            conversation.set_tool_selector(select);
+            const auto result = conversation.run(model.spec_, context);
+            MIRA_CHECK(result && result.value().outcome == ConversationOutcome::Cancelled);
+        }
+        MIRA_CHECK(cancelled && model.provider_->requests().empty());
+        MIRA_CHECK(environment->executed_event_count() == 0);
+    }
+    return 0;
+}
+
+int correction_before_or_during_inference() {
+    enum class At { Assembly, Response, Repair };
+    constexpr std::pair<bool, At> cases[] = {
+        {false, At::Assembly}, {true, At::Assembly}, {false, At::Response},
+        {true, At::Response},  {true, At::Repair},
+    };
+    for (const auto &[device, at] : cases) {
         CoordinatorFixture host;
         MIRA_CHECK(host.start());
         const auto principal = make_principal();
@@ -18,14 +59,14 @@ int correction_during_inference() {
         model.spec_.task_id = *input.value().task_id;
         model.spec_.session_id = *input.value().session_id;
         model.spec_.task_epoch = 0;
-        const bool device = mode == 1 || mode == 2;
-        const bool repair = mode == 2;
         auto script = std::vector{
             text_response(device ? R"({"action":"tap","x":0.5,"y":0.5,"reason":"obsolete"})"
                                  : "obsolete answer"),
             text_response(device ? R"({"action":"done","reason":"corrected goal"})"
                                  : "corrected answer")};
-        if (repair)
+        if (at == At::Assembly)
+            script.erase(script.begin());
+        if (at == At::Repair)
             script.insert(script.begin(), text_response("malformed"));
         model.use_provider(script);
         ConversationLoopConfig config;
@@ -38,12 +79,26 @@ int correction_during_inference() {
                          std::make_shared<ConversationLoopInputSink>(conversation)};
         MIRA_CHECK(host.coordinator_->register_sink(model.spec_.task_id, sink));
         bool corrected = false;
-        model.provider_->on_after_response(repair ? 1 : 0, [&] {
+        const auto correct = [&] {
             auto envelope = host.envelope("correction", "use the corrected goal", principal);
             envelope.target_task = model.spec_.task_id;
             const auto result = host.submit(envelope);
             corrected = result && result.value().stage == InputStage::Routed;
-        });
+        };
+        if (at == At::Assembly) {
+            auto select = [&](const AgentLoopSpec &,
+                              const ModelRequest &) -> Result<std::vector<ToolId>> {
+                if (!corrected)
+                    correct();
+                return std::vector<ToolId>{};
+            };
+            if (device)
+                agent.set_tool_selector(select);
+            else
+                conversation.set_tool_selector(select);
+        } else {
+            model.provider_->on_after_response(at == At::Repair ? 1 : 0, correct);
+        }
         auto context = plain_loop_context();
         context.task = model.spec_.task_id;
         context.session = model.spec_.session_id;
@@ -59,7 +114,7 @@ int correction_during_inference() {
         }
         MIRA_CHECK(corrected);
         const auto calls = model.provider_->requests();
-        MIRA_CHECK(calls.size() == (repair ? 3U : 2U));
+        MIRA_CHECK(calls.size() == script.size());
         MIRA_CHECK(model.provider_->request_text(calls.size() - 1).find("use the corrected goal") !=
                    std::string::npos);
     }
@@ -263,7 +318,8 @@ int runtime_control_invalidates_late_completion() {
 } // namespace
 
 int main() {
-    MIRA_CHECK(correction_during_inference() == 0);
+    MIRA_CHECK(cancellation_during_request_assembly() == 0);
+    MIRA_CHECK(correction_before_or_during_inference() == 0);
     MIRA_CHECK(runtime_control_invalidates_late_completion() == 0);
     MIRA_CHECK(admitted_action_verifies_before_processing_correction() == 0);
     MIRA_CHECK(correction_skips_unstarted_tools_and_preserves_native_results() == 0);

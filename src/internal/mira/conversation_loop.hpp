@@ -8,11 +8,9 @@
 
 #include <chrono>
 #include <cstdint>
-#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -175,9 +173,7 @@ using HistoryTransformer =
 using ConversationContinuationSource = std::function<Result<std::vector<std::string>>(
     const AgentLoopSpec &, const OperationContext &, bool wait)>;
 
-// The no-observation conversational loop (DEC-047): model -> tool proposal ->
-// execute -> result -> model, driven over the same ModelGateway and admission
-// contracts as the device agent loop. There is no environment, no
+// The conversational adapter of the shared step driver. There is no environment, no
 // observation and no device verification: a plain text answer is the terminal
 // state. Tool rounds ride the canonical ToolCallPart/ToolResultPart items, so
 // providers see native function_call/function_call_output semantics instead of
@@ -185,8 +181,7 @@ using ConversationContinuationSource = std::function<Result<std::vector<std::str
 //
 // Like AgentLoop, each turn is a bounded work unit; cancellation, admission
 // rejection and terminal answers stop the loop before any new tool executes.
-// The loop owns no threads and no queues — hosts run it on an Executor worker
-// exactly like AgentLoop::run().
+// It owns an input queue, not a thread or scheduler.
 class ConversationLoop final {
   public:
     ConversationLoop(ModelGateway &gateway,
@@ -256,15 +251,6 @@ class ConversationLoop final {
                                                      const OperationContext &context);
 
   private:
-    // The bounded user-message queue of the loop. It lives behind a shared
-    // pointer so the loop stays movable: the queue is a per-loop resource
-    // and a moved-from loop only shares it, it never copies it.
-    struct PendingUserMessages final {
-        std::mutex mutex;
-        std::deque<TextPart> messages;
-    };
-    [[nodiscard]] bool user_input_pending();
-
     struct SuppliedInput final {
         std::vector<ModelContentPart> parts;
         std::size_t offered = 0;
@@ -285,9 +271,6 @@ class ConversationLoop final {
                   const std::vector<ModelInputItem> &history, const std::string &feedback,
                   const std::vector<TextPart> &user_instructions, const SuppliedInput &supplied,
                   const OperationContext &context);
-    // Pops every pending user message, records UserMessageInjected events
-    // and appends the texts to the standing instructions of this run.
-    void drain_user_messages(const AgentLoopSpec &spec, std::vector<TextPart> &user_instructions);
     // Resolves the seam once for the request being assembled (DEC-053):
     // validates and bounds the offered items, forces the untrusted envelope and
     // flattens the surviving parts. Never fails — supply errors and exceptions
@@ -319,8 +302,8 @@ class ConversationLoop final {
     HistoryTransformer history_transformer_;
     ConversationContinuationSource continuation_source_;
     ModelInputSupplyOptions supply_options_{};
-    std::shared_ptr<PendingUserMessages> pending_user_messages_ =
-        std::make_shared<PendingUserMessages>();
+    // Indirection keeps the conversational adapter movable.
+    std::shared_ptr<loop_support::Inbox> inbox_ = std::make_shared<loop_support::Inbox>();
 };
 
 } // namespace mira

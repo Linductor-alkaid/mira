@@ -122,6 +122,24 @@ struct WorkingContextSeamOptions final {
 // inside the callback.
 using WorkingContextSupplier = std::function<Result<std::optional<WorkingContextSnapshot>>()>;
 
+namespace loop_support {
+// The queue belongs to one execution context, not to a role or a global service.
+class Inbox final {
+  public:
+    [[nodiscard]] Result<void> enqueue(std::size_t limit, std::string message,
+                                       Error (*make_error)(ErrorCode, std::string));
+    [[nodiscard]] bool pending() {
+        std::lock_guard lock(mutex);
+        return !messages.empty();
+    }
+    void drain(std::vector<TextPart> &instructions, auto emit);
+
+  private:
+    std::mutex mutex;
+    std::deque<TextPart> messages;
+};
+} // namespace loop_support
+
 // Drives Observe -> Reason -> Plan -> Act -> Verify over one environment and
 // the model gateway. Each iteration is a bounded work unit; cancellation,
 // admission rejection and terminal states stop the loop before any new
@@ -177,9 +195,6 @@ class AgentLoop final {
                   const std::vector<ToolExecutionRecord> &tool_results);
     void emit(const AgentLoopSpec &spec, std::string type, JsonValue summary,
               EventClass classification) const;
-    // Pops every pending message, records UserMessageInjected events and
-    // appends the texts to the standing instructions for this run.
-    void drain_user_messages(const AgentLoopSpec &spec, std::vector<TextPart> &user_instructions);
     // Consumes the supply seam once (M25/DEC-045) and returns the labeled
     // snapshot block for this step; nullopt when nothing is injected (no
     // supplier attached, normal empty state, identity mismatch, degraded
@@ -196,9 +211,7 @@ class AgentLoop final {
     std::shared_ptr<BuiltinToolRegistry> tools_;
     ToolSelector tool_selector_;
     std::shared_ptr<JournaledActionDispatcher> action_dispatcher_;
-    std::mutex pending_mutex_;
-    std::deque<TextPart> pending_user_messages_;
-    [[nodiscard]] bool user_input_pending();
+    loop_support::Inbox inbox_;
     WorkingContextSupplier working_context_supplier_;
     WorkingContextSeamOptions seam_options_;
 };

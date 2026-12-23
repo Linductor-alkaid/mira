@@ -188,22 +188,7 @@ void AgentLoop::set_working_context_supplier(WorkingContextSupplier supplier,
 }
 
 Result<void> AgentLoop::enqueue_user_message(std::string message) {
-    return loop_support::enqueue_user_message(pending_mutex_, pending_user_messages_,
-                                              config_.max_pending_user_messages, std::move(message),
-                                              loop_error);
-}
-
-bool AgentLoop::user_input_pending() {
-    std::lock_guard lock(pending_mutex_);
-    return !pending_user_messages_.empty();
-}
-
-void AgentLoop::drain_user_messages(const AgentLoopSpec &spec,
-                                    std::vector<TextPart> &user_instructions) {
-    loop_support::drain_user_messages(
-        pending_mutex_, pending_user_messages_, user_instructions, [&](JsonValue summary) {
-            emit(spec, "UserMessageInjected", std::move(summary), EventClass::State);
-        });
+    return inbox_.enqueue(config_.max_pending_user_messages, std::move(message), loop_error);
 }
 
 void AgentLoop::emit(const AgentLoopSpec &spec, std::string type, JsonValue summary,
@@ -532,45 +517,62 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
         return loop_error(ErrorCode::InvalidArgument, "loop goal must not be empty");
     }
     constexpr RepairPolicy repair_policy{};
-    std::string feedback;
     // Standing user follow-ups (drained at step boundaries) and the tool
     // results of the previous round, both carried into the next request.
     std::vector<TextPart> user_instructions;
     std::vector<ToolExecutionRecord> tool_results;
 
-    while (!loop_support::stopped(context, result)) {
-        const auto step = result.steps.size() + 1;
-        drain_user_messages(spec, user_instructions);
-
-        LoopStepRecord record;
-        record.step = step;
-        const auto refresh_if_needed = [&](bool stale_context = false) {
-            if (!stale_context && !user_input_pending())
-                return false;
-            loop_support::record_refresh(result, record.note, stale_context);
-            record.phase = StepPhase::Recovering;
-            result.steps.push_back(std::move(record));
-            return true;
-        };
-
-        // --- Observe -----------------------------------------------------
-        auto observation = observe_once(spec, context, ObservationMode::Full);
-        if (!observation) {
-            if (observation.error().retryable) {
-                ++result.recoveries;
-                record.phase = StepPhase::Recovering;
-                record.note = "observation failed; recovering";
-                result.steps.push_back(std::move(record));
-                continue;
-            }
-            result.outcome = LoopOutcome::Failed;
-            result.safe_summary = "observation failed: " + observation.error().safe_message;
-            break;
+    using loop_support::Advance;
+    loop_support::Driver driver{
+        context, gateway_, config_.model_call_deadline, {.include_current_time = true}, inbox_};
+    Observation observation;
+    const auto prepare = [&](LoopStepRecord &record) -> Result<ModelRequest> {
+        record.step = result.steps.size() + 1;
+        driver.inbox.drain(user_instructions, [&](JsonValue summary) {
+            emit(spec, "UserMessageInjected", std::move(summary), EventClass::State);
+        });
+        auto observed = observe_once(spec, context, ObservationMode::Full);
+        if (!observed) {
+            auto error = observed.error();
+            error.safe_message = "observation failed: " + error.safe_message;
+            record.note = "observation failed; recovering";
+            return error;
         }
-        record.observation = observation.value().id;
+        observation = std::move(observed.value());
+        record.observation = observation.id;
+        return loop_support::assembled(build_request(discovery, spec, observation, driver.feedback,
+                                                     user_instructions, tool_results));
+    };
+    bool repairing = false;
+    const auto recover = [&](LoopStepRecord &record, const ModelRequest &request,
+                             const OperationContext &model_context,
+                             Result<ModelCallOutcome> &call) {
+        record.phase = StepPhase::Reasoned;
+        // Repair changes the request ID, not the operation or its deadline.
+        repairing = false;
+        if (call && call.value().admitted &&
+            call.value().parse.outcome == DecisionParseOutcome::Malformed) {
+            auto repair = build_schema_repair_request(request, call.value().parse, repair_policy);
+            if (!repair) {
+                result.outcome = LoopOutcome::Failed;
+                result.safe_summary = "repair assembly failed: " + repair.error().safe_message;
+                return Advance::Stop;
+            }
+            if (loop_support::stopped(model_context, result))
+                return Advance::Stop;
+            if (!driver.inbox.pending()) {
+                ++result.repairs;
+                repairing = true;
+                call = gateway_.infer(repair.value(), model_context, driver.options);
+            }
+        }
+        return Advance::Ready;
+    };
+    const auto apply = [&](LoopStepRecord &record, const ModelRequest &,
+                           const ModelCallOutcome &outcome) {
         const auto verify_current_source = [&]() -> Result<Observation> {
             auto next = observe_once(spec, context, ObservationMode::Verification);
-            const auto &prior = observation.value();
+            const auto &prior = observation;
             if (!next || prior.screen || prior.perception.empty())
                 return next;
             const auto &fresh = next.value();
@@ -581,58 +583,6 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
             return next;
         };
 
-        // --- Reason / Plan -----------------------------------------------
-        auto request = build_request(discovery, spec, observation.value(), feedback,
-                                     user_instructions, tool_results);
-        if (!request) {
-            result.outcome = LoopOutcome::Failed;
-            result.safe_summary = "request assembly failed: " + request.error().safe_message;
-            break;
-        }
-        feedback.clear();
-        record.model_request = request.value().request_id;
-
-        const auto model_context =
-            loop_support::model_context(context, request.value(), config_.model_call_deadline);
-        if (loop_support::stopped(model_context, result))
-            break;
-        if (refresh_if_needed())
-            continue;
-
-        const auto infer = [&](const ModelRequest &input) {
-            return gateway_.infer(input, model_context, {.include_current_time = true});
-        };
-        auto call = infer(request.value());
-        // Repair changes the request ID, not the operation or its deadline.
-        bool repairing = false;
-        if (call && call.value().admitted &&
-            call.value().parse.outcome == DecisionParseOutcome::Malformed) {
-            auto repair =
-                build_schema_repair_request(request.value(), call.value().parse, repair_policy);
-            if (!repair) {
-                result.outcome = LoopOutcome::Failed;
-                result.safe_summary = "repair assembly failed: " + repair.error().safe_message;
-                break;
-            }
-            if (loop_support::stopped(model_context, result))
-                break;
-            if (!user_input_pending()) {
-                ++result.repairs;
-                repairing = true;
-                call = infer(repair.value());
-            }
-        }
-        if (loop_support::model_stopped(model_context, call, result)) {
-            if (call && call.value().admitted) {
-                record.phase = StepPhase::Reasoned;
-                result.steps.push_back(std::move(record));
-            }
-            break;
-        }
-        const auto &outcome = call.value();
-        if (refresh_if_needed(!outcome.admitted))
-            continue;
-        record.phase = StepPhase::Reasoned;
         // A repair can supply a decision, not introduce a tool dispatch.
         const auto parse_outcome =
             repairing && outcome.parse.outcome != DecisionParseOutcome::Decision
@@ -644,15 +594,14 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
             if (const auto *reason = batch.rejection()) {
                 result.outcome = LoopOutcome::Failed;
                 result.safe_summary = reason;
-                result.steps.push_back(std::move(record));
-                break;
+                return Advance::Stop;
             }
-            if (refresh_if_needed())
-                continue;
+            if (driver.inbox.pending())
+                return Advance::Refresh;
             tool_results.clear();
             std::uint32_t failures = 0;
             auto executed = batch.execute(
-                context, record.action_summary, [&] { return user_input_pending(); },
+                context, record.action_summary, driver.inbox,
                 [&](const char *type, JsonValue detail) {
                     emit(spec, type, std::move(detail), EventClass::State);
                 },
@@ -667,31 +616,27 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
                                      ? LoopOutcome::Cancelled
                                      : LoopOutcome::Failed;
                 result.safe_summary = executed.error().safe_message;
-                result.steps.push_back(std::move(record));
-                break;
+                return Advance::Stop;
             }
             record.note = "executed " + std::to_string(tool_executions) + " of " +
                           std::to_string(tool_results.size()) + " tool proposal(s)" +
                           (failures > 0 ? ", " + std::to_string(failures) + " failed" : "");
-            result.steps.push_back(std::move(record));
-            continue;
+            return Advance::Next;
         }
         if (parse_outcome == DecisionParseOutcome::Ambiguous ||
             parse_outcome == DecisionParseOutcome::NoExecutableOutput) {
             result.outcome = LoopOutcome::Failed;
             result.safe_summary = "model output carried no usable decision";
-            result.steps.push_back(std::move(record));
-            break;
+            return Advance::Stop;
         }
         if (parse_outcome != DecisionParseOutcome::Decision) {
             // Incomplete or still-malformed output: recover with feedback.
             ++result.recoveries;
             record.phase = StepPhase::Recovering;
             record.note = "incomplete or malformed decision; recovering";
-            result.steps.push_back(std::move(record));
-            feedback = "The previous decision was incomplete or invalid; produce a complete "
-                       "decision object.";
-            continue;
+            driver.feedback = "The previous decision was incomplete or invalid; produce a complete "
+                              "decision object.";
+            return Advance::Next;
         }
         const auto decision = outcome.parse.decision.value();
         record.decision_digest = decision.decision_digest_field;
@@ -704,8 +649,7 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
                 "model declared failure: " +
                 decision_string(decision.value, "reason").value_or("no reason given");
             record.action_summary = "fail";
-            result.steps.push_back(std::move(record));
-            break;
+            return Advance::Stop;
         }
         if (action == "done") {
             // Verify: the claim alone never settles the loop.
@@ -713,35 +657,30 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
             if (verify_observation) {
                 const auto verdict = verifier.verify(verify_observation.value(), decision);
                 if (loop_support::stopped(context, result)) {
-                    result.steps.push_back(std::move(record));
-                    break;
+                    return Advance::Stop;
                 }
-                if (refresh_if_needed())
-                    continue;
+                if (driver.inbox.pending())
+                    return Advance::Refresh;
                 if (verdict == ILoopVerifier::Verdict::Satisfied) {
                     record.phase = StepPhase::Verified;
                     record.action_summary = "done";
                     record.verified = true;
-                    result.steps.push_back(std::move(record));
                     result.outcome = LoopOutcome::Completed;
                     result.safe_summary = "goal verified against a fresh observation";
-                    break;
+                    return Advance::Stop;
                 }
                 if (verdict == ILoopVerifier::Verdict::Invalid) {
                     result.outcome = LoopOutcome::Failed;
                     result.safe_summary = "verifier rejected the decision as invalid";
-                    result.steps.push_back(std::move(record));
-                    break;
+                    return Advance::Stop;
                 }
                 record.note = "model claimed done but verification disagreed";
-                result.steps.push_back(std::move(record));
-                feedback = "Verification disagreed with the done claim; continue the task.";
-                continue;
+                driver.feedback = "Verification disagreed with the done claim; continue the task.";
+                return Advance::Next;
             }
             result.outcome = LoopOutcome::Failed;
             result.safe_summary = "verification observation failed";
-            result.steps.push_back(std::move(record));
-            break;
+            return Advance::Stop;
         }
 
         auto sequence = compile_discrete_action(decision.value);
@@ -753,12 +692,11 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
             ++result.recoveries;
             record.phase = StepPhase::Recovering;
             record.note = "decision compile failed; recovering: " + sequence.error().safe_message;
-            result.steps.push_back(std::move(record));
-            feedback = "The previous decision did not compile to an action: " +
-                       sequence.error().safe_message +
-                       ". Resubmit the decision with every required parameter "
-                       "for the chosen action (coordinates in [0,1], type text).";
-            continue;
+            driver.feedback = "The previous decision did not compile to an action: " +
+                              sequence.error().safe_message +
+                              ". Resubmit the decision with every required parameter "
+                              "for the chosen action (coordinates in [0,1], type text).";
+            return Advance::Next;
         }
         record.action_summary = summarize_action(sequence.value());
 
@@ -770,19 +708,17 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
         if (!action_dispatcher_) {
             result.outcome = LoopOutcome::Failed;
             result.safe_summary = "input actions require a journaled action dispatcher";
-            result.steps.push_back(std::move(record));
-            break;
+            return Advance::Stop;
         }
-        if (refresh_if_needed())
-            continue;
+        if (driver.inbox.pending())
+            return Advance::Refresh;
         auto receipt = action_dispatcher_->dispatch(*environment_, sequence.value(), action_context,
-                                                    observation.value().environment_epoch);
+                                                    observation.environment_epoch);
         if (!receipt) {
             result.outcome = receipt.error().code == ErrorCode::Cancelled ? LoopOutcome::Cancelled
                                                                           : LoopOutcome::Failed;
             result.safe_summary = "action dispatch failed: " + receipt.error().safe_message;
-            result.steps.push_back(std::move(record));
-            break;
+            return Advance::Stop;
         }
         tool_results.clear();
         record.phase = StepPhase::Acted;
@@ -790,15 +726,13 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
             result.outcome = context.cancelled() ? LoopOutcome::Cancelled : LoopOutcome::Failed;
             result.safe_summary =
                 "action completed after cancellation or deadline; verification pending";
-            result.steps.push_back(std::move(record));
-            break;
+            return Advance::Stop;
         }
         if (receipt.value().status == ExecutionStatus::Rejected) {
             ++result.recoveries;
             record.note = "action rejected; recovering";
-            result.steps.push_back(std::move(record));
-            feedback = "The previous action was rejected by the platform.";
-            continue;
+            driver.feedback = "The previous action was rejected by the platform.";
+            return Advance::Next;
         }
         const bool execution_uncertain = receipt.value().status == ExecutionStatus::Unknown;
         if (execution_uncertain) {
@@ -810,16 +744,14 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
         if (!verify_observation) {
             result.outcome = LoopOutcome::Failed;
             result.safe_summary = "verification observation failed";
-            result.steps.push_back(std::move(record));
-            break;
+            return Advance::Stop;
         }
         const auto verdict = verifier.verify(verify_observation.value(), decision);
         // Finish journal verification of an already admitted action, then
         // reason about new input before claiming the task is complete.
-        const bool interrupted = user_input_pending();
+        const bool interrupted = driver.inbox.pending();
         if (loop_support::stopped(context, result)) {
-            result.steps.push_back(std::move(record));
-            break;
+            return Advance::Stop;
         }
         if (verdict == ILoopVerifier::Verdict::Invalid ||
             (execution_uncertain && verdict != ILoopVerifier::Verdict::Satisfied)) {
@@ -827,12 +759,11 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
             result.safe_summary = execution_uncertain
                                       ? "uncertain action was not verified; recovery required"
                                       : "verifier rejected the decision as invalid";
-            result.steps.push_back(std::move(record));
-            break;
+            return Advance::Stop;
         }
         record.phase = StepPhase::Verified;
         emit(spec, "VerificationResult",
-             JsonValue::Object{{"step", static_cast<std::int64_t>(step)},
+             JsonValue::Object{{"step", static_cast<std::int64_t>(record.step)},
                                {"action_id", receipt.value().action_id.to_string()},
                                {"verdict", verdict == ILoopVerifier::Verdict::Satisfied
                                                ? "satisfied"
@@ -840,13 +771,18 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
              EventClass::State);
         if (verdict == ILoopVerifier::Verdict::Satisfied && !interrupted) {
             record.verified = true;
-            result.steps.push_back(std::move(record));
             result.outcome = LoopOutcome::Completed;
             result.safe_summary = "goal verified after action";
-            break;
+            return Advance::Stop;
         }
-        result.steps.push_back(std::move(record));
-    }
+        return Advance::Next;
+    };
+    driver.drive<LoopStepRecord>(result, prepare, recover, apply,
+                                 [&](LoopStepRecord record, bool recovering) {
+                                     if (recovering)
+                                         record.phase = StepPhase::Recovering;
+                                     result.steps.push_back(std::move(record));
+                                 });
 
     emit(spec, "LoopSettled",
          JsonValue::Object{{"outcome", loop_outcome_name(result.outcome)},
