@@ -5,6 +5,8 @@ using namespace mira;
 using namespace mira::testing;
 using namespace mira::testing::public_work;
 const InboundMessage third{{route, "3"}, "third original", {}};
+constexpr auto withdrawal = R"({"1":"withdraw"})";
+constexpr auto accept = R"({"1":"accept"})";
 constexpr auto independent = R"({"1":"unrelated"})";
 
 ServiceConfig comparing(Fixture &f, kairo::Executor &executor) {
@@ -86,6 +88,15 @@ int verdicts(kairo::Executor &executor) {
         Fixture f;
         auto cfg = comparing(f, executor);
         f.model->run = [&](const ModelRequest &request, const auto &) {
+            if (decision(request)) {
+                if (!contains(request, R"("unstarted":false)"))
+                    f.model->invalid = true;
+                return text_response(accept);
+            }
+            if (review_reply(request) &&
+                (contains(request, first.text) || !contains(request, R"("effect":"hold")") ||
+                 request.budget.max_requests != (answer == R"({"1":"unclear"})" ? 2u : 3u)))
+                f.model->invalid = true;
             if (!comparison(request))
                 return text_response(independent); // ordinary replies never lift a hold
             if (!contains(request, R"("cited":true)"))
@@ -105,12 +116,17 @@ int verdicts(kairo::Executor &executor) {
         auto view = until(api, *old, TaskState::Verifying);
         MIRA_CHECK(view && view->held_by_newer_input == (answer != independent));
         MIRA_CHECK(api.close(wait()).value().pending_effects.empty());
-        MIRA_CHECK(!f.model->invalid && f.model->calls == (valid ? 3 : 2) && !f.effects);
+        MIRA_CHECK(!f.model->invalid &&
+                   f.model->calls == (!valid ? 2
+                                      : answer == independent || answer == R"({"1":"unclear"})"
+                                          ? 3
+                                          : 4) &&
+                   !f.effects);
     }
     return 0;
 }
 
-int constraints(kairo::Executor &executor, bool race) {
+int constraints(kairo::Executor &executor, bool race, bool invalid = false) {
     Fixture f;
     auto cfg = comparing(f, executor);
     auto service = ManagedConversation::open(cfg);
@@ -118,10 +134,18 @@ int constraints(kairo::Executor &executor, bool race) {
     auto &api = *service.value();
     std::promise<Id128> latest;
     f.model->run = [&](const ModelRequest &request, const auto &) {
+        if (decision(request)) {
+            if (!contains(request, third.text))
+                return text_response(accept);
+            if (contains(request, second.text) || !contains(request, first.text))
+                f.model->invalid = true;
+            return text_response(invalid ? R"({"1":"decline"})" : R"({"2":"decline"})");
+        }
         if (!comparison(request))
             return text_response("draft");
         if (contains(request, third.text))
-            return text_response(R"({"2":"unrelated","1":"unrelated"})");
+            return text_response(race ? R"({"2":"unrelated","1":"unrelated"})"
+                                      : R"({"2":"withdraw","1":"unrelated"})");
         if (race)
             latest.set_value(*api.receive(third, wait()).acceptance);
         return text_response(race ? independent : R"({"1":"change"})");
@@ -134,17 +158,17 @@ int constraints(kairo::Executor &executor, bool race) {
         latest.set_value(*api.receive(third, wait()).acceptance);
     auto received = latest.get_future();
     MIRA_CHECK(received.wait_for(2s) == std::future_status::ready);
-    MIRA_CHECK(until(api, received.get(), TaskState::Verifying));
+    MIRA_CHECK(until(api, received.get(), invalid ? TaskState::Failed : TaskState::Verifying));
     auto a = until(api, *old, TaskState::Verifying);
     auto b = until(api, *next, race ? TaskState::Failed : TaskState::Verifying);
-    MIRA_CHECK(a && a->held_by_newer_input && b && !b->held_by_newer_input);
+    MIRA_CHECK(a && a->held_by_newer_input && b && b->held_by_newer_input == invalid);
     MIRA_CHECK(api.close(wait()).value().pending_effects.empty());
     auto again = ManagedConversation::open(cfg);
     MIRA_CHECK(again);
     auto held = until(*again.value(), *old, TaskState::Verifying);
     MIRA_CHECK(held && held->held_by_newer_input);
     MIRA_CHECK(again.value()->close(wait()).value().pending_effects.empty());
-    MIRA_CHECK(f.model->calls == (race ? 4 : 5) && !f.model->invalid);
+    MIRA_CHECK(f.model->calls == (race ? 4 : invalid ? 6 : 7) && !f.model->invalid);
     return 0;
 }
 int boundaries(kairo::Executor &executor) {
@@ -216,6 +240,12 @@ int window(kairo::Executor &executor, bool bytes) {
     };
     const int count = bytes ? 1 : 8;
     f.model->run = [&](const ModelRequest &request, const auto &) {
+        if (decision(request)) {
+            JsonValue::Object answers;
+            for (int i = 2; i <= count; ++i)
+                answers.emplace_back(std::to_string(i), "clarify");
+            return text_response(to_json_string(answers));
+        }
         if (!comparison(request))
             return text_response("draft");
         if (contains(request, first.text) || !contains(request, "included"))
@@ -246,7 +276,145 @@ int window(kairo::Executor &executor, bool bytes) {
     auto b = until(api, recent, TaskState::Verifying);
     MIRA_CHECK(a && a->held_by_newer_input && b && !b->held_by_newer_input);
     MIRA_CHECK(api.close(wait()).value().pending_effects.empty());
-    MIRA_CHECK(!f.model->invalid && f.model->calls == count + 3);
+    MIRA_CHECK(!f.model->invalid && f.model->calls == count + (bytes ? 3 : 4));
+    return 0;
+}
+
+// Same proposed withdrawal, different decisions. Admit the second message
+// just before the old provider would take the first, never by driving a task.
+int withdrawals(kairo::Executor &executor) {
+    enum class Case {
+        Accept,
+        Decline,
+        Clarify,
+        Missing,
+        Extra,
+        Duplicate,
+        Invalid,
+        Mixed,
+        RevokeBefore,
+        RevokeAfter,
+        Superseded
+    };
+    for (auto scenario :
+         {Case::Accept, Case::Decline, Case::Clarify, Case::Missing, Case::Extra, Case::Duplicate,
+          Case::Invalid, Case::Mixed, Case::RevokeBefore, Case::RevokeAfter, Case::Superseded}) {
+        Fixture f;
+        auto cfg = comparing(f, executor);
+        std::atomic<bool> allowed{true};
+        cfg.channel.authorized = [&](const auto &, HostAccess access) {
+            return access != HostAccess::CompareInputs || allowed.load();
+        };
+        f.model->commands = true;
+        cfg.execute_command = [&](const auto &, CommandOffer &, const auto &) {
+            ++f.effects;
+            return CommandExit{};
+        };
+        auto service = ManagedConversation::open(cfg);
+        MIRA_CHECK(service);
+        auto &api = *service.value();
+        std::promise<Id128> incoming, latest;
+        int offers = 0;
+        TaskId review_work;
+        f.model->before_take = [&](const auto &) {
+            if (++offers == 1)
+                incoming.set_value(*api.receive(second, wait()).acceptance);
+            if (offers == 3 && scenario == Case::RevokeBefore)
+                allowed = false;
+        };
+        f.model->run = [&](const ModelRequest &request, const auto &) {
+            if (comparison(request)) {
+                if (contains(request, third.text))
+                    return text_response(R"({"1":"unrelated","2":"unrelated"})");
+                review_work = request.task_id;
+                if (request.budget.max_requests != 1)
+                    f.model->invalid = true;
+                return text_response(withdrawal);
+            }
+            if (decision(request)) {
+                if (request.task_id != review_work || request.budget.max_requests != 2)
+                    f.model->invalid = true;
+                if (!contains(request, first.text) || !contains(request, second.text) ||
+                    !contains(request, R"("intent":"withdraw")") ||
+                    !contains(request, R"("unstarted":true)"))
+                    f.model->invalid = true;
+                switch (scenario) {
+                case Case::Decline:
+                    return text_response(R"({"1":"decline"})");
+                case Case::Clarify:
+                    return text_response(R"({"1":"clarify"})");
+                case Case::Missing:
+                    return text_response("{}");
+                case Case::Extra:
+                    return text_response(R"({"1":"accept","2":"decline"})");
+                case Case::Duplicate:
+                    return text_response(R"({"1":"accept","1":"accept"})");
+                case Case::Invalid:
+                    return text_response(withdrawal);
+                case Case::Mixed: {
+                    auto result = text_response(accept);
+                    std::get<MessageOutput>(result.output.front())
+                        .content.emplace_back(OutputRefusalPart{"cannot decide"});
+                    return result;
+                }
+                case Case::Superseded:
+                    latest.set_value(*api.receive(third, wait()).acceptance);
+                    break;
+                case Case::RevokeAfter:
+                    allowed = false;
+                    break;
+                default:
+                    break;
+                }
+                return text_response(accept);
+            }
+            if (review_reply(request)) {
+                if (request.task_id != review_work || request.budget.max_requests != 3)
+                    f.model->invalid = true;
+                const auto effect = scenario == Case::Accept    ? "cancel"
+                                    : scenario == Case::Decline ? "release"
+                                                                : "hold";
+                if (contains(request, first.text) || !contains(request, second.text) ||
+                    !contains(request, std::string("\"effect\":\"") + effect + "\""))
+                    f.model->invalid = true;
+            } else if (!(scenario == Case::Decline && contains(request, first.text)) &&
+                       !(scenario == Case::Superseded && contains(request, third.text))) {
+                f.model->invalid = true;
+            }
+            return text_response("draft");
+        };
+        auto id = api.receive(first, wait()).acceptance;
+        auto future = incoming.get_future();
+        MIRA_CHECK(id && future.wait_for(2s) == std::future_status::ready);
+        auto next = future.get();
+        const bool valid =
+            scenario == Case::Accept || scenario == Case::Decline || scenario == Case::Clarify;
+        MIRA_CHECK(until(api, next, valid ? TaskState::Verifying : TaskState::Failed));
+        if (scenario == Case::Superseded) {
+            auto received = latest.get_future();
+            MIRA_CHECK(received.wait_for(2s) == std::future_status::ready);
+            MIRA_CHECK(until(api, received.get(), TaskState::Verifying));
+        }
+        auto expected = scenario == Case::Accept    ? TaskState::Cancelled
+                        : scenario == Case::Decline ? TaskState::Verifying
+                                                    : TaskState::Paused;
+        auto old = until(api, *id, expected);
+        MIRA_CHECK(old && old->held_by_newer_input == (scenario != Case::Decline));
+        const int calls = scenario == Case::RevokeBefore                              ? 1
+                          : scenario == Case::Superseded || scenario == Case::Decline ? 4
+                          : valid                                                     ? 3
+                                                                                      : 2;
+        MIRA_CHECK(api.close(wait()).value().pending_effects.empty());
+        MIRA_CHECK(!f.model->invalid && !f.effects && f.model->calls == calls);
+        allowed = true;
+        auto again = ManagedConversation::open(cfg);
+        MIRA_CHECK(again && again.value()->receive(first, wait()).acceptance == id);
+        auto same = until(*again.value(), *id, expected);
+        MIRA_CHECK(same && same->work == old->work &&
+                   same->held_by_newer_input == old->held_by_newer_input);
+        MIRA_CHECK(again.value()->close(wait()).value().pending_effects.empty());
+        MIRA_CHECK(f.model->calls == calls && !f.effects);
+    }
     return 0;
 }
 
@@ -257,7 +425,7 @@ int probe(kairo::Executor &executor, std::string_view mode, const char *root) {
     cfg.data_directory = root;
     cfg.agent_id = *Id128::parse("11111111111111111111111111111111");
     f.model->fixed_profile();
-    const bool crash = mode == "compare" || mode == "draft";
+    const bool crash = mode == "compare" || mode == "draft" || mode == "decide" || mode == "reply";
     const bool released = mode == "released";
     ManagedConversation *api = nullptr;
     f.model->before_take = [&](const auto &) {
@@ -268,8 +436,15 @@ int probe(kairo::Executor &executor, std::string_view mode, const char *root) {
         if (crash) {
             if (comparison(request) && mode == "draft")
                 return text_response(independent);
+            if (comparison(request) && mode != "compare")
+                return text_response(withdrawal);
+            if (decision(request) && mode == "reply")
+                return text_response(accept);
             std::cout << request.operation_id.to_string() << std::endl;
-            std::_Exit(comparison(request) ? 50 : 51);
+            std::_Exit(comparison(request)     ? 50
+                       : decision(request)     ? 52
+                       : review_reply(request) ? 53
+                                               : 51);
         }
         if (!released || comparison(request) || !contains(request, first.text))
             f.model->invalid = true;
@@ -284,7 +459,10 @@ int probe(kairo::Executor &executor, std::string_view mode, const char *root) {
         MIRA_CHECK(until(*api, *id, TaskState::Verifying));
         return 1;
     }
-    auto old = until(*api, *id, released ? TaskState::Verifying : TaskState::Paused);
+    auto old = until(*api, *id,
+                     released              ? TaskState::Verifying
+                     : mode == "cancelled" ? TaskState::Cancelled
+                                           : TaskState::Paused);
     MIRA_CHECK(old && old->held_by_newer_input != released);
     auto next = api->receive(second, wait()).acceptance;
     MIRA_CHECK(next && until(*api, *next, TaskState::Recovering));
@@ -304,6 +482,7 @@ int main(int argc, char **argv) {
         MIRA_CHECK(executor.shutdown(true) == kairo::ShutdownResult::Completed);
         return result;
     }
+    MIRA_CHECK(withdrawals(executor) == 0);
     MIRA_CHECK(boundaries(executor) == 0);
     MIRA_CHECK(window(executor, true) == 0);
     MIRA_CHECK(window(executor, false) == 0);
@@ -312,5 +491,6 @@ int main(int argc, char **argv) {
     MIRA_CHECK(verdicts(executor) == 0);
     MIRA_CHECK(constraints(executor, true) == 0);
     MIRA_CHECK(constraints(executor, false) == 0);
+    MIRA_CHECK(constraints(executor, false, true) == 0);
     MIRA_CHECK(executor.shutdown(true) == kairo::ShutdownResult::Completed);
 }

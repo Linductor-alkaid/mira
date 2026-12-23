@@ -76,12 +76,13 @@ std::string work_digest(const std::string &work, const std::string &phase,
                          usage)
         .to_string();
 }
-constexpr auto select_work = "SELECT destination,original,acceptance,checksum,identity,work,"
-                             "phase,operation,draft,usage,work_checksum,sequence,scope,"
-                             "EXISTS(SELECT 1 FROM intake AS n WHERE n.scope=intake.scope "
-                             "AND n.sequence>intake.sequence AND "
-                             "json_extract(n.relations,'$.'||intake.work) IS NOT 'unrelated') "
-                             "AS held,prior,relations FROM intake ";
+constexpr auto select_work =
+    "SELECT destination,original,acceptance,checksum,identity,work,"
+    "phase,operation,draft,usage,work_checksum,sequence,scope,"
+    "EXISTS(SELECT 1 FROM intake AS n WHERE n.scope=intake.scope "
+    "AND n.sequence>intake.sequence AND "
+    "json_extract(n.relations,'$.'||intake.work||'.effect') IS NOT 'release') "
+    "AS held,prior,relations FROM intake ";
 Result<IntakeWork> decode(sqlite3_stmt *row) {
     auto original = column(row, 1);
     auto acceptance = checked_id(row, column(row, 4), column(row, 0), original);
@@ -91,7 +92,8 @@ Result<IntakeWork> decode(sqlite3_stmt *row) {
     const auto op = column(row, 7);
     const auto draft = column(row, 8);
     const auto operation = OperationId::parse(op);
-    const bool unstarted = state == TaskState::Idle || state == TaskState::Paused;
+    const bool unstarted =
+        state == TaskState::Idle || state == TaskState::Paused || state == TaskState::Cancelled;
     if (!acceptance || !work || work->is_nil() || *work == *acceptance ||
         (unstarted && !column(row, 14).empty()) ||
         (column(row, 15) != "{}" && column(row, 14).empty()) ||
@@ -164,7 +166,7 @@ class SqliteIntake::Impl final {
                            "intake requires a new private directory");
         };
         auto opened =
-            open_reference_store(db, {kind.c_str(), {6, 0}, schema, failure, reject_migration});
+            open_reference_store(db, {kind.c_str(), {7, 0}, schema, failure, reject_migration});
         if (!opened)
             return opened.error();
         database = std::move(opened.value().database);
@@ -332,6 +334,36 @@ class SqliteIntake::Impl final {
         return std::optional<IntakeWork>{std::move(item.value())};
     }
 
+    // Within the publishing transaction, apply only explicit cancellations of
+    // older, never handed off originals. The writer does not interpret intent.
+    Result<void> cancel_originals(const IntakeWork &row) {
+        auto *db = database.get();
+        Statement targets(
+            db, "SELECT key FROM json_each(?1) WHERE json_extract(value,'$.effect')='cancel'");
+        if (!targets.valid() || !bind_text(targets.get(), 1, row.relations))
+            return failure(ErrorCode::Unavailable, "cannot read work cancellations");
+        int step;
+        while ((step = sqlite3_step(targets.get())) == SQLITE_ROW) {
+            const auto work = column(targets.get(), 0);
+            Statement cancel(
+                db, "UPDATE intake SET phase='Cancelled',work_checksum=?1 "
+                    "WHERE work=?2 AND scope=?3 AND sequence<?4 AND destination="
+                    "(SELECT destination FROM intake WHERE work=?5) AND phase IN "
+                    "('Idle','Paused','Waiting') "
+                    "AND operation='' AND usage='' AND draft='' AND prior='' AND relations='{}'");
+            auto *stmt = cancel.get();
+            if (!stmt || !bind_text(stmt, 1, work_digest(work, "Cancelled", {}, {}, {})) ||
+                !bind_text(stmt, 2, work) || !bind_text(stmt, 3, row.scope) ||
+                sqlite3_bind_int64(stmt, 4, row.sequence) != SQLITE_OK ||
+                !bind_text(stmt, 5, row.work.to_string()) || sqlite3_step(stmt) != SQLITE_DONE ||
+                sqlite3_changes(db) != 1)
+                return failure(ErrorCode::Unavailable, "cannot cancel original work");
+        }
+        if (step != SQLITE_DONE)
+            return failure(ErrorCode::Unavailable, "cannot enumerate work cancellations");
+        return {};
+    }
+
     Result<void> advance(const IntakeWork &item, TaskState state, OperationId op,
                          const std::string &draft, const std::string &usage,
                          const SealedOperation &seal) {
@@ -380,8 +412,8 @@ class SqliteIntake::Impl final {
             return failure(ErrorCode::Cancelled, "newer input holds work");
         if (!seal.relations.empty()) {
             if (!rotate || from != TaskState::Reasoning || state != TaskState::Reasoning ||
-                !row.prior.empty() || row.relations != "{}")
-                return failure(ErrorCode::InvalidState, "comparison is not the first operation");
+                std::ranges::count(row.prior, '\n') > 1 || row.relations != "{}")
+                return failure(ErrorCode::InvalidState, "invalid input review sequence");
             row.relations = seal.relations;
         }
         if (rotate) {
@@ -401,6 +433,10 @@ class SqliteIntake::Impl final {
         Transaction tx(db);
         if (!tx.valid())
             return failure(ErrorCode::Unavailable, "cannot begin work update");
+        if (!seal.relations.empty()) {
+            if (auto result = cancel_originals(row); !result)
+                return result;
+        }
         Statement update(
             db, "UPDATE intake SET "
                 "phase=?1,operation=?2,draft=?3,usage=?4,work_checksum=?5,prior=?10,relations=?11 "

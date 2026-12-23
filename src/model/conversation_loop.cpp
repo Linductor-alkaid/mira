@@ -479,12 +479,13 @@ Result<ModelRequest> ConversationLoop::build_request(
         request.budget.max_requests = 1;
     } else {
         const std::uint64_t requests =
-            static_cast<std::uint64_t>(config_.max_turns) + config_.max_recoveries + 1;
-        if (requests > std::numeric_limits<std::uint32_t>::max() ||
+            config_.finite_task_requests
+                ? *config_.finite_task_requests
+                : static_cast<std::uint64_t>(config_.max_turns) + config_.max_recoveries + 1;
+        if (!requests || requests > std::numeric_limits<std::uint32_t>::max() ||
             config_.max_output_tokens_per_turn >
                 std::numeric_limits<std::uint64_t>::max() / requests) {
-            return conversation_error(ErrorCode::InvalidArgument,
-                                      "finite budget envelope would overflow");
+            return conversation_error(ErrorCode::InvalidArgument, "invalid finite budget envelope");
         }
         request.budget.max_output_tokens = config_.max_output_tokens_per_turn * requests;
         request.budget.max_requests = static_cast<std::uint32_t>(requests);

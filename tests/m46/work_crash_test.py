@@ -38,16 +38,16 @@ with tempfile.TemporaryDirectory() as root:
         if (completed[0] != 'Verifying' or completed[2] != 'private draft' or
                 settled['status'] != 'responded' or settled['output'] != '5'):
             raise SystemExit('missing private draft or usage evidence')
-        db.execute("UPDATE store_meta SET value = '5.0' WHERE key = 'schema_version'")
+        db.execute("UPDATE store_meta SET value = '6.0' WHERE key = 'schema_version'")
     db.close()
     old = run(root, 'recover')
     if old.returncode != 1 or 'check failed: service' not in old.stderr:
         raise SystemExit(f'old schema accepted: {old!r}')
     db = sqlite3.connect(Path(root) / 'intake.db')
     with db:
-        if db.execute("SELECT value FROM store_meta WHERE key = 'schema_version'").fetchone() != ('5.0',):
+        if db.execute("SELECT value FROM store_meta WHERE key = 'schema_version'").fetchone() != ('6.0',):
             raise SystemExit('old schema version was overwritten')
-        db.execute("UPDATE store_meta SET value = '6.0' WHERE key = 'schema_version'")
+        db.execute("UPDATE store_meta SET value = '7.0' WHERE key = 'schema_version'")
         db.execute("UPDATE intake SET usage = ? WHERE phase = 'Reasoning'", (completed[3],))
     db.close()
     damaged = run(root, 'recover')
@@ -216,8 +216,8 @@ def relations(root, mode):
     return subprocess.run([sys.argv[3], mode, root], timeout=10, capture_output=True, text=True)
 
 
-# Crash on either side of the atomic relation + ordinary request preparation.
-for mode, code in [('compare', 50), ('draft', 51)]:
+# Crash after the provider takes a comparison, decision or draft request.
+for mode, code in [('compare', 50), ('draft', 51), ('decide', 52), ('reply', 53)]:
     with tempfile.TemporaryDirectory() as root:
         lost = relations(root, mode)
         if lost.returncode != code:
@@ -227,25 +227,31 @@ for mode, code in [('compare', 50), ('draft', 51)]:
             'SELECT work, phase, relations, prior, usage FROM intake ORDER BY sequence').fetchall()
         db.close()
         released = mode == 'draft'
-        if (old[1] != 'Waiting' or new[1] != 'Reasoning' or
-                json.loads(new[2]) != ({old[0]: 'unrelated'} if released else {})):
-            raise SystemExit('classification was only partially recorded')
+        cancelled = mode == 'reply'
+        expected = {}
         if released:
-            prior = json.loads(new[3])['evidence']
-            if (prior['status'] != 'responded' or prior['request'] == json.loads(new[4])['request']
-                    or 'original' in new[3]):
-                raise SystemExit('comparison lost its independent reservation or leaked text')
-        elif new[3]:
-            raise SystemExit('unsettled comparison was sealed')
+            expected[old[0]] = {'intent': 'unrelated', 'effect': 'release'}
+        if cancelled:
+            expected[old[0]] = {'intent': 'withdraw', 'decision': 'accept', 'effect': 'cancel'}
+        if (old[1] != ('Cancelled' if cancelled else 'Waiting') or new[1] != 'Reasoning' or
+                json.loads(new[2]) != expected):
+            raise SystemExit('input review was only partially recorded')
+        prior = [json.loads(line)['evidence'] for line in new[3].splitlines()]
+        attempts = [*prior, json.loads(new[4])]
+        if (len(prior) != {'compare': 0, 'draft': 1, 'decide': 1, 'reply': 2}[mode] or
+                len({entry['request'] for entry in attempts}) != len(attempts) or
+                any(entry['status'] != 'responded' for entry in prior) or
+                attempts[-1]['status'] != 'pending' or 'original' in new[3]):
+            raise SystemExit('review lost its independent reservation or leaked text')
         for step in range(2):
-            resumed = relations(root, 'released' if released else 'held')
+            resumed = relations(root, 'released' if released else 'cancelled' if cancelled else 'held')
             expected_calls = int(released and step == 0)
             if resumed.returncode or resumed.stdout.strip() != f'{lost.stdout.strip()} {expected_calls}':
                 raise SystemExit(f'wrong restart after {mode}: {resumed!r}')
         db = sqlite3.connect(Path(root) / 'intake.db')
         with db:
             db.execute('UPDATE intake SET relations=? WHERE sequence=2',
-                       (json.dumps({old[0]: 'change'}),))
+                       (json.dumps({old[0]: {'intent': 'change', 'effect': 'hold'}}),))
         db.close()
         damaged = relations(root, 'held')
         if damaged.returncode != 1 or 'check failed: service' not in damaged.stderr:

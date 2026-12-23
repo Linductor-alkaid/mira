@@ -86,6 +86,9 @@ struct ConversationLoopConfig final {
     bool require_durable_tool_intent = false;
     // A restricted single-attempt service cannot authorize auxiliary page calls.
     bool allow_segmented_reading = true;
+    // One finite task can span several roles. Bound the shared ledger without
+    // granting extra turns or recoveries to this particular role.
+    std::optional<std::uint32_t> finite_task_requests{};
 };
 
 enum class ConversationOutcome : std::uint8_t {

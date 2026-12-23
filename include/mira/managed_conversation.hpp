@@ -70,7 +70,8 @@ enum class HostAccess {
     ExecuteCommand,
     ReadFile,
     CommitFile,
-    // With Infer, allow a separate comparison of originals on this exact route.
+    // With Infer, allow comparing originals on this exact route and reviewing
+    // proposed changes in separate, tool-free model requests.
     CompareInputs
 };
 enum class DeliveryState { Unknown, NotSent, Delivered, Uncertain };

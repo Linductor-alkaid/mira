@@ -25,6 +25,15 @@ inline bool comparison(const ModelRequest &request) {
            request.input.front().provenance.source == "mira.input-relations.v1";
 }
 
+inline bool decision(const ModelRequest &request) {
+    return !request.input.empty() &&
+           request.input.front().provenance.source == "mira.input-decisions.v1";
+}
+inline bool review_reply(const ModelRequest &request) {
+    return !request.input.empty() &&
+           request.input.front().provenance.source == "mira.input-reply.v1";
+}
+
 enum class Evidence { Normal, Unwritten, Empty, Stale, Contradictory };
 class Model final : public IModelProvider {
   public:
@@ -51,8 +60,9 @@ class Model final : public IModelProvider {
                                 const ProviderInferOptions &) override {
         ++calls;
         if (!ctx.deadline || ctx.operation != request.operation_id ||
-            (comparison(request) ? !request.tools.empty()
-             : files             ? request.tools.empty()
+            ((comparison(request) || decision(request) || review_reply(request))
+                 ? !request.tools.empty()
+             : files    ? request.tools.empty()
              : commands ? request.tools.size() != 1 || request.tools.front().wire_name != "exec"
                         : !request.tools.empty()))
             invalid = true;
