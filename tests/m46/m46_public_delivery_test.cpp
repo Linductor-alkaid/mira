@@ -1,0 +1,311 @@
+#include "public_work_fixture.hpp"
+
+namespace {
+using namespace mira;
+using namespace mira::testing;
+using namespace mira::testing::public_work;
+
+bool direct(const HostRoute &r, HostAccess access) {
+    return r == route && (access == HostAccess::Receive || access == HostAccess::Inspect ||
+                          access == HostAccess::Infer || access == HostAccess::Send);
+}
+
+int outcomes(kairo::Executor &executor) {
+    enum class Case {
+        Delivered,
+        Negative,
+        WrongId,
+        WrongBinding,
+        Refused,
+        Lost,
+        Revoked,
+        Expired,
+        CloseBefore,
+        CloseAfter,
+        NewBefore,
+        NewAfter
+    };
+    for (auto scenario : {Case::Delivered, Case::Negative, Case::WrongId, Case::WrongBinding,
+                          Case::Refused, Case::Lost, Case::Revoked, Case::Expired,
+                          Case::CloseBefore, Case::CloseAfter, Case::NewBefore, Case::NewAfter}) {
+        Fixture f;
+        auto cfg = f.config(executor);
+        ManagedConversation *api = nullptr;
+        std::atomic<bool> enabled = true;
+        cfg.channel.authorized = [&](const auto &r, HostAccess a) {
+            return direct(r, a) && (a != HostAccess::Send || enabled.load());
+        };
+        const bool closing = scenario == Case::CloseBefore || scenario == Case::CloseAfter;
+        const bool newer = scenario == Case::NewBefore || scenario == Case::NewAfter;
+        const bool refused = scenario == Case::Refused || scenario == Case::Revoked ||
+                             scenario == Case::Expired || scenario == Case::CloseBefore ||
+                             scenario == Case::NewBefore;
+        const bool pending =
+            scenario == Case::WrongId || scenario == Case::WrongBinding || scenario == Case::Lost;
+        const bool negative = refused || scenario == Case::Negative;
+        const auto expected = negative  ? TaskState::Failed
+                              : pending ? TaskState::Recovering
+                                        : TaskState::Completed;
+        if (scenario == Case::Expired)
+            f.model->set_timeout(250ms);
+        OperationId op;
+        std::promise<CloseState> stopped;
+        cfg.channel.send = [&](const HostRoute &r, DeliveryOffer &offer,
+                               const OperationContext &ctx) {
+            ++f.effects;
+            op = ctx.operation;
+            if (r != route || op.is_nil() || !ctx.deadline)
+                f.model->invalid = true;
+            auto correct = [&] {
+                if (!api->receive(second, wait()).acceptance)
+                    f.model->invalid = true;
+            };
+            if (scenario == Case::Delivered) {
+                auto same = api->receive(first, wait()).acceptance;
+                auto view = same ? until(*api, *same, TaskState::Acting) : std::nullopt;
+                if (!view || view->delivery != DeliveryState::Unknown ||
+                    TaskId{view->work} != ctx.task)
+                    f.model->invalid = true;
+            }
+            if (scenario == Case::CloseBefore)
+                stopped.set_value(api->close(wait()).value().state);
+            if (scenario == Case::NewBefore)
+                correct();
+            if (scenario == Case::Expired && ctx.deadline &&
+                *ctx.deadline <= Clock::now() + 250ms) {
+                std::promise<void> never;
+                never.get_future().wait_until(*ctx.deadline);
+            }
+            if (scenario == Case::Revoked)
+                enabled = false;
+            const auto *body = scenario == Case::Refused ? nullptr : offer.take();
+            if ((scenario != Case::Refused && offer.take()) || (body != nullptr) == refused ||
+                (body && body->text != "private draft"))
+                f.model->invalid = true;
+            if (scenario == Case::CloseAfter)
+                stopped.set_value(api->close(wait()).value().state);
+            if (scenario == Case::NewAfter)
+                correct();
+            enabled = false; // no second send, including on the newer input
+            if (scenario == Case::Lost)
+                throw std::runtime_error("lost receipt");
+            return DeliveryReceipt{
+                scenario == Case::WrongId ? OperationId::generate() : op,
+                body && scenario != Case::WrongBinding ? body->binding : Sha256Digest{},
+                scenario == Case::Negative ? DeliveryState::NotSent : DeliveryState::Delivered};
+        };
+        auto service = ManagedConversation::open(cfg);
+        MIRA_CHECK(service);
+        api = service.value().get();
+        auto id = api->receive(first, wait()).acceptance;
+        MIRA_CHECK(id);
+        if (closing) {
+            auto state = stopped.get_future();
+            MIRA_CHECK(state.wait_for(3s) == std::future_status::ready &&
+                       state.get() == CloseState::Draining);
+        } else {
+            auto view = until(*api, *id, expected);
+            MIRA_CHECK(view && view->held_by_newer_input == newer);
+            if (newer) {
+                auto other = api->receive(second, wait()).acceptance;
+                MIRA_CHECK(other && until(*api, *other, TaskState::Verifying));
+            }
+        }
+        auto report = api->close(wait()).value();
+        MIRA_CHECK(report.pending_effects.size() == (pending ? 1u : 0u));
+        MIRA_CHECK(!pending || report.pending_effects.front() == op);
+        enabled = true;
+        auto reopened = ManagedConversation::open(cfg);
+        MIRA_CHECK(reopened && reopened.value()->receive(first, wait()).acceptance == id);
+        auto view = until(*reopened.value(), *id, expected);
+        MIRA_CHECK(view && view->delivery == (negative  ? DeliveryState::NotSent
+                                              : pending ? DeliveryState::Uncertain
+                                                        : DeliveryState::Delivered));
+        MIRA_CHECK(reopened.value()->close(wait()).value().pending_effects ==
+                   report.pending_effects);
+        MIRA_CHECK(f.effects == 1 && f.model->calls == (newer ? 2 : 1) && !f.model->invalid &&
+                   !f.model->lookups);
+    }
+    return 0;
+}
+
+int replies(kairo::Executor &executor) {
+    for (bool revoke : {false, true}) {
+        Fixture f;
+        auto cfg = f.config(executor);
+        std::atomic<bool> allowed = true;
+        cfg.channel.authorized = [&](const auto &r, HostAccess access) {
+            return direct(r, access) || (access == HostAccess::ExecuteCommand && allowed.load());
+        };
+        f.model->commands = true;
+        f.model->run = [&](const ModelRequest &request, const auto &) {
+            if (f.model->calls == 1)
+                return propose(request);
+            if (!feedback(request))
+                f.model->invalid = true;
+            return text_response("final answer");
+        };
+        cfg.execute_command = [&](const auto &, CommandOffer &offer,
+                                  const auto &ctx) -> Result<CommandExit> {
+            if (!offer.take())
+                f.model->invalid = true;
+            ++f.effects;
+            return CommandExit{ctx.operation, 7, "fixture-private-output"};
+        };
+        cfg.channel.send = [&](const auto &, DeliveryOffer &offer, const auto &ctx) {
+            ++f.effects;
+            allowed = !revoke;
+            const auto *body = offer.take();
+            if ((body != nullptr) == revoke || (body && body->text != "final answer"))
+                f.model->invalid = true;
+            return DeliveryReceipt{ctx.operation, body ? body->binding : Sha256Digest{},
+                                   DeliveryState::Delivered};
+        };
+        auto service = ManagedConversation::open(cfg);
+        MIRA_CHECK(service);
+        auto id = service.value()->receive(first, wait()).acceptance;
+        MIRA_CHECK(id &&
+                   until(*service.value(), *id, revoke ? TaskState::Failed : TaskState::Completed));
+        MIRA_CHECK(service.value()->close(wait()).value().pending_effects.empty());
+        MIRA_CHECK(f.effects == 2 && f.model->calls == 2 && !f.model->invalid);
+    }
+    return 0;
+}
+
+int mixed(kairo::Executor &executor) {
+    Fixture f;
+    auto cfg = f.config(executor);
+    cfg.channel.authorized = direct;
+    f.model->run = [](const auto &, const auto &) {
+        auto result = text_response("not a standalone reply");
+        std::get<MessageOutput>(result.output.front())
+            .content.emplace_back(OutputRefusalPart{"refused"});
+        return result;
+    };
+    auto service = ManagedConversation::open(cfg);
+    MIRA_CHECK(service);
+    auto id = service.value()->receive(first, wait()).acceptance;
+    MIRA_CHECK(id && until(*service.value(), *id, TaskState::Failed));
+    MIRA_CHECK(service.value()->close(wait()).value().pending_effects.empty());
+    MIRA_CHECK(!f.effects && !f.model->invalid);
+    return 0;
+}
+
+int reviewed(kairo::Executor &executor) {
+    Fixture f;
+    auto cfg = f.config(executor);
+    auto original = ManagedConversation::open(cfg);
+    MIRA_CHECK(original);
+    auto old = original.value()->receive(first, wait()).acceptance;
+    MIRA_CHECK(old && until(*original.value(), *old, TaskState::Verifying));
+    MIRA_CHECK(original.value()->close(wait()));
+    cfg.channel.authorized = [](const auto &r, HostAccess a) {
+        return direct(r, a) || a == HostAccess::CompareInputs;
+    };
+    f.model->run = [&](const ModelRequest &request, const auto &) {
+        if (comparison(request))
+            return text_response(R"({"1":"withdraw"})");
+        if (decision(request))
+            return text_response(R"({"1":"decline"})");
+        if (!review_reply(request))
+            f.model->invalid = true;
+        return text_response("only the answer");
+    };
+    cfg.channel.send = [&](const auto &, DeliveryOffer &offer, const auto &ctx) {
+        ++f.effects;
+        const auto *body = offer.take();
+        if (!body || body->text != "only the answer")
+            f.model->invalid = true;
+        return DeliveryReceipt{ctx.operation, body ? body->binding : Sha256Digest{},
+                               DeliveryState::Delivered};
+    };
+    auto service = ManagedConversation::open(cfg);
+    MIRA_CHECK(service);
+    auto id = service.value()->receive(second, wait()).acceptance;
+    MIRA_CHECK(id && until(*service.value(), *id, TaskState::Completed));
+    auto view = until(*service.value(), *old, TaskState::Verifying);
+    MIRA_CHECK(view && !view->delivery && service.value()->close(wait()));
+    MIRA_CHECK(f.effects == 1 && f.model->calls == 4 && !f.model->invalid);
+    return 0;
+}
+
+int probe(kairo::Executor &executor, std::string_view mode, const char *root,
+          std::string_view proof) {
+    Fixture f;
+    auto cfg = f.config(executor);
+    cfg.data_directory = root;
+    cfg.agent_id = *Id128::parse("11111111111111111111111111111111");
+    const bool crash = mode == "before" || mode == "after";
+    std::atomic<bool> lookup = mode != "denied";
+    cfg.channel.authorized = [&](const auto &r, HostAccess a) {
+        if (crash)
+            return direct(r, a);
+        return a == HostAccess::Receive || a == HostAccess::Inspect ||
+               (a == HostAccess::ReconcileDelivery && lookup.load());
+    };
+    cfg.channel.send = [&](const auto &, DeliveryOffer &offer, const auto &ctx) -> DeliveryReceipt {
+        std::cout << ctx.operation.to_string() << std::endl;
+        if (mode == "before")
+            std::_Exit(54);
+        const auto *body = offer.take();
+        if (!body)
+            std::_Exit(1);
+        std::cerr << body->binding.to_string() << std::endl;
+        std::_Exit(55);
+    };
+    cfg.channel.lookup = [&](const auto &r, OperationId op, const HostWait &limit) {
+        ++f.effects;
+        if (r != route || limit.deadline <= Clock::now() || !limit.stop_requested ||
+            limit.stop_requested())
+            f.model->invalid = true;
+        std::cout << op.to_string() << std::endl;
+        if (mode == "throw")
+            throw std::runtime_error("lookup failed");
+        if (mode == "revoked")
+            lookup = false;
+        return DeliveryReceipt{op, digest_from_hex(proof).value_or(Sha256Digest{}),
+                               mode == "negative" ? DeliveryState::NotSent
+                                                  : DeliveryState::Delivered};
+    };
+    auto service = ManagedConversation::open(cfg);
+    MIRA_CHECK(service);
+    auto id = service.value()->receive(first, wait()).acceptance;
+    MIRA_CHECK(id);
+    if (crash) {
+        (void)until(*service.value(), *id, TaskState::Completed);
+        return 1;
+    }
+    // A newer input acts as a reader barrier, and must not block read-only lookup.
+    auto barrier = second;
+    barrier.input.input_id = mode;
+    auto other = service.value()->receive(barrier, wait()).acceptance;
+    MIRA_CHECK(other && until(*service.value(), *other, TaskState::Paused));
+    const bool resolved = mode == "positive" || mode == "negative" || mode == "settled";
+    auto view = until(*service.value(), *id,
+                      !resolved            ? TaskState::Recovering
+                      : mode == "negative" ? TaskState::Failed
+                                           : TaskState::Completed);
+    MIRA_CHECK(view && view->held_by_newer_input);
+    auto report = service.value()->close(wait()).value();
+    MIRA_CHECK(report.pending_effects.empty() == resolved);
+    MIRA_CHECK(f.effects == (mode == "denied" || mode == "settled" ? 0 : 1));
+    MIRA_CHECK(!f.factories && !f.model->invalid && !f.model->calls && !f.model->lookups);
+    return 0;
+}
+} // namespace
+int main(int argc, char **argv) {
+    kairo::Executor executor;
+    kairo::ExecutorConfig config;
+    config.min_threads = config.max_threads = 1;
+    MIRA_CHECK(executor.initialize(config));
+    if (argc == 4) {
+        MIRA_CHECK(probe(executor, argv[1], argv[2], argv[3]) == 0);
+    } else {
+        MIRA_CHECK(outcomes(executor) == 0);
+        MIRA_CHECK(replies(executor) == 0);
+        MIRA_CHECK(mixed(executor) == 0);
+        MIRA_CHECK(reviewed(executor) == 0);
+    }
+    MIRA_CHECK(executor.shutdown(true) == kairo::ShutdownResult::Completed);
+    return 0;
+}

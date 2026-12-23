@@ -98,13 +98,13 @@ int check_package(kairo::Executor &executor) {
                         called = true;
                         return false;
                     },
-                    [&](const HostRoute &, std::string_view, const OperationContext &) {
+                    [&](const HostRoute &, DeliveryOffer &, const OperationContext &) {
                         called = true;
-                        return DeliveryState::NotSent;
+                        return DeliveryReceipt{};
                     },
                     [&](const HostRoute &, OperationId, const HostWait &) {
                         called = true;
-                        return DeliveryState::Uncertain;
+                        return DeliveryReceipt{};
                     }},
         .environment = environment,
         .create_model =

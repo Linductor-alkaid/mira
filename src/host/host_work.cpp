@@ -172,6 +172,17 @@ Result<Comparison> comparison_for(SqliteIntake &store, const IntakeWork &item,
     return comparison;
 }
 
+TaskState delivery_result(const DeliveryReceipt &receipt, OperationId operation,
+                          const std::string &binding) {
+    if (receipt.operation == operation && receipt.binding.to_string() == binding) {
+        if (receipt.state == DeliveryState::Delivered)
+            return TaskState::Completed;
+        if (receipt.state == DeliveryState::NotSent)
+            return TaskState::Failed;
+    }
+    return TaskState::Recovering;
+}
+
 // One in-flight operation. Only settled work can pass to the next adapter;
 // every model feedback request has a separate gateway reservation.
 class Attempt final : public IModelProvider {
@@ -294,6 +305,7 @@ class Attempt final : public IModelProvider {
     }
     bool review(ModelGateway &gateway, ConversationLoopConfig &bounds, AgentLoopSpec &spec,
                 const OperationContext &context, Comparison &comparison) {
+        accesses_.push_back(HostAccess::CompareInputs);
         auto run = [&](bool deciding, ConversationSystemPrompt prompt) {
             auto task = spec;
             task.goal = comparison.goal(spec.goal, deciding);
@@ -388,8 +400,9 @@ class Attempt final : public IModelProvider {
             usage = usage_record(*reservation, source, "responded", response.value().usage,
                                  response.value().resolved_model);
             handoff = Handoff::Settled;
+            final_text_ = Comparison::text_only(response.value());
             complete = response.value().status == ModelCompletionStatus::Completed &&
-                       (pass_ == Pass::Ordinary || Comparison::text_only(response.value()));
+                       (pass_ == Pass::Ordinary || final_text_);
         } else if (response) {
             return failure(ErrorCode::ExecutionUncertain, "unmatched model response");
         } else {
@@ -402,6 +415,39 @@ class Attempt final : public IModelProvider {
             }
         }
         return response;
+    }
+    Result<void> deliver(std::string draft, OperationContext context) {
+        if (!can_advance() || !final_text_ || draft.find('\0') != std::string::npos ||
+            !parse_json(to_json_string(draft)) || !permitted(config_, route_, HostAccess::Send) ||
+            context.cancelled_or_expired(Timestamp::now()))
+            return finish(std::move(draft));
+        context.operation = OperationId::generate();
+        context.step = StepId::generate();
+        context.started_at = Timestamp::now();
+        const auto binding = digest_string(to_json_string(
+            JsonValue::Array{config_.agent_id.to_string(), route_.source, route_.channel,
+                             route_.destination, context.operation.to_string(), draft}));
+        const auto hex = binding.to_string();
+        auto prepared = store_.transition(item_, TaskState::Acting, context.operation, draft, hex,
+                                          {operation, usage});
+        if (!prepared) {
+            if (prepared.error().code == ErrorCode::Cancelled)
+                return finish(std::move(draft));
+            return prepared;
+        }
+        handoff = Handoff::NotTaken;
+        AdapterOffer<DeliveryRequest> offer(*this, {draft, binding}, context, HostAccess::Send);
+        DeliveryReceipt receipt;
+        try {
+            if (!context.cancelled_or_expired(Timestamp::now()))
+                receipt = config_.channel.send(route_, offer, context);
+        } catch (...) {
+            // A throw after take cannot prove the channel did not deliver.
+        }
+        const auto state = handoff == Handoff::NotTaken
+                               ? TaskState::Failed
+                               : delivery_result(receipt, context.operation, hex);
+        return store_.transition(item_, state, context.operation, {}, hex);
     }
     Result<void> finish(std::string draft) {
         if (error)
@@ -433,10 +479,17 @@ class Attempt final : public IModelProvider {
     std::string refused_;
     enum class Pass { Ordinary, Comparison, Decision, Reply };
     Pass pass_ = Pass::Ordinary;
+    bool final_text_ = false;
     std::string relations_;
     std::vector<HostAccess> accesses_;
     bool used(HostAccess access) const {
         return std::ranges::find(accesses_, access) != accesses_.end();
+    }
+    bool inputs_authorized() const {
+        return permitted(config_, route_, HostAccess::Infer) &&
+               std::ranges::all_of(accesses_, [&](HostAccess access) {
+                   return permitted(config_, route_, access);
+               });
     }
     bool can_advance() const {
         return !error && handoff == Handoff::Settled &&
@@ -473,6 +526,7 @@ class Attempt final : public IModelProvider {
                 return nullptr;
             tried_ = true;
             if (context_.cancelled_or_expired(Timestamp::now()) ||
+                (access_ == HostAccess::Send && !owner_.inputs_authorized()) ||
                 (access_ == HostAccess::CommitFile &&
                  !permitted(owner_.config_, owner_.route_, HostAccess::ReadFile)) ||
                 !permitted(owner_.config_, owner_.route_, access_) ||
@@ -480,7 +534,7 @@ class Attempt final : public IModelProvider {
                 !owner_.store_.take(context_.operation))
                 return nullptr;
             owner_.handoff = Handoff::Pending;
-            if (!owner_.used(access_))
+            if (access_ != HostAccess::Send && !owner_.used(access_))
                 owner_.accesses_.push_back(access_);
             return &request_;
         }
@@ -503,14 +557,7 @@ class Attempt final : public IModelProvider {
             if (tried_)
                 return nullptr;
             tried_ = true;
-            if (context_.cancelled_or_expired(Timestamp::now()) ||
-                !permitted(owner_.config_, owner_.route_, HostAccess::Infer) ||
-                (owner_.pass_ != Pass::Ordinary &&
-                 !permitted(owner_.config_, owner_.route_, HostAccess::CompareInputs)) ||
-                !std::ranges::all_of(owner_.accesses_,
-                                     [&](HostAccess access) {
-                                         return permitted(owner_.config_, owner_.route_, access);
-                                     }) ||
+            if (context_.cancelled_or_expired(Timestamp::now()) || !owner_.inputs_authorized() ||
                 owner_.profile().profile_digest() != source_ ||
                 context_.cancelled_or_expired(Timestamp::now()) ||
                 !owner_.store_.take(request_.operation_id))
@@ -635,17 +682,44 @@ Result<void> reconcile(const ServiceConfig &config, SqliteIntake &store, const I
                                          receipt.resolved_model));
 }
 
+Result<void> reconcile_delivery(const ServiceConfig &config, SqliteIntake &store,
+                                const IntakeWork &item, const HostRoute &route,
+                                kairo::StopToken stop) {
+    using Clock = std::chrono::steady_clock;
+    HostWait wait{Clock::now() + std::chrono::seconds(30),
+                  [stop] { return stop.stop_requested(); }};
+    auto allowed = [&] {
+        return permitted(config, route, HostAccess::ReconcileDelivery) && !stop.stop_requested() &&
+               Clock::now() < wait.deadline;
+    };
+    if (!allowed())
+        return {};
+    DeliveryReceipt receipt;
+    try {
+        receipt = config.channel.lookup(route, item.operation, wait);
+    } catch (...) {
+        return {};
+    }
+    const auto state = delivery_result(receipt, item.operation, item.usage);
+    if (state == TaskState::Recovering || !allowed())
+        return {};
+    return store.transition(item, state, item.operation, {}, item.usage);
+}
+
 Result<void> process(const ServiceConfig &config, SqliteIntake &store, const IntakeWork &item,
                      kairo::StopToken stop) {
     auto input = unpack(item);
     if (!input)
         return input.error();
     const auto &route = input.value().route;
+    if (item.delivery)
+        return reconcile_delivery(config, store, item, route, stop);
     if (item.state == TaskState::Recovering || item.state == TaskState::Reasoning)
         return reconcile(config, store, item, route, stop);
     std::optional<ModelGateway> gateway;
     std::shared_ptr<Attempt> attempt;
     std::string draft;
+    OperationContext context;
     try {
         if (!item.held && permitted(config, route, HostAccess::Infer) && !stop.stop_requested()) {
             auto supplied = config.create_model();
@@ -679,15 +753,15 @@ Result<void> process(const ServiceConfig &config, SqliteIntake &store, const Int
                 bounds.allow_segmented_reading = false;
                 AgentLoopSpec spec{TaskId{item.work}, SessionId::generate(), 1, input.value().text,
                                    profile->id};
-                OperationContext context{spec.session_id,
-                                         spec.task_id,
-                                         StepId::generate(),
-                                         OperationId::generate(),
-                                         spec.task_epoch,
-                                         Timestamp::now(),
-                                         std::chrono::steady_clock::now() +
-                                             bounds.model_call_deadline,
-                                         [stop] { return stop.stop_requested(); }};
+                context =
+                    OperationContext{spec.session_id,
+                                     spec.task_id,
+                                     StepId::generate(),
+                                     OperationId::generate(),
+                                     spec.task_epoch,
+                                     Timestamp::now(),
+                                     std::chrono::steady_clock::now() + bounds.model_call_deadline,
+                                     [stop] { return stop.stop_requested(); }};
                 if (item.sequence > 1 && permitted(config, route, HostAccess::CompareInputs)) {
                     auto comparison = comparison_for(store, item, input.value());
                     if (!comparison)
@@ -735,8 +809,10 @@ Result<void> process(const ServiceConfig &config, SqliteIntake &store, const Int
         // matching response, never an exception string or a guessed retry.
         draft.clear();
     }
+    if (attempt && !draft.empty())
+        return attempt->deliver(std::move(draft), std::move(context));
     if (attempt)
-        return attempt->finish(std::move(draft));
+        return attempt->finish({});
     if (item.state == TaskState::Paused && !item.waiting && !item.held)
         return {};
     return store.transition(item, TaskState::Paused);

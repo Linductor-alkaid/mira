@@ -125,18 +125,18 @@ bool run_managed_dialog(kairo::Executor &executor, const std::filesystem::path &
     require(agent && !agent->is_nil(), "set a stable MIRA_MEMORY_AGENT_ID");
     const HostRoute terminal{"local", "terminal", "stdout"};
     const auto authorize = [terminal](const HostRoute &route, HostAccess access) {
-        return route == terminal && (access == HostAccess::Receive || access == HostAccess::Send ||
-                                     access == HostAccess::Inspect);
+        return route == terminal &&
+               (access == HostAccess::Receive || access == HostAccess::Inspect);
     };
     std::mutex output;
-    auto send = [&](const HostRoute &route, std::string_view text,
-                    const OperationContext &context) {
+    auto send = [&](const HostRoute &, DeliveryOffer &offer, const OperationContext &context) {
         const std::lock_guard lock(output);
-        if (context.cancelled_or_expired(Timestamp::now()) || !authorize(route, HostAccess::Send))
-            return DeliveryState::NotSent;
-        std::cout << text << '\n' << std::flush;
+        const auto *request = offer.take();
+        if (!request)
+            return DeliveryReceipt{};
+        std::cout << request->text << '\n' << std::flush;
         // A successful write is not a durable channel receipt.
-        return DeliveryState::Uncertain;
+        return DeliveryReceipt{context.operation, request->binding, DeliveryState::Uncertain};
     };
 
     auto service =
@@ -147,7 +147,7 @@ bool run_managed_dialog(kairo::Executor &executor, const std::filesystem::path &
                   .routes = {terminal},
                   .channel = {authorize, send,
                               [](const HostRoute &, OperationId, const HostWait &) {
-                                  return DeliveryState::Uncertain;
+                                  return DeliveryReceipt{};
                               }},
                   .environment = std::make_shared<adapters::simulator::SimulatorEnvironment>(),
                   .create_model = [&executor] { return connect_model(executor); },

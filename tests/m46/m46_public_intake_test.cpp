@@ -32,13 +32,13 @@ struct Fixture {
                 .channel = {[](const HostRoute &, HostAccess access) {
                                 return access != HostAccess::Infer;
                             },
-                            [this](const HostRoute &, std::string_view, const OperationContext &) {
+                            [this](const HostRoute &, DeliveryOffer &, const OperationContext &) {
                                 ++effects;
-                                return DeliveryState::Delivered;
+                                return DeliveryReceipt{};
                             },
                             [this](const HostRoute &, OperationId, const HostWait &) {
                                 ++effects;
-                                return DeliveryState::Unknown;
+                                return DeliveryReceipt{};
                             }},
                 .environment = std::make_shared<adapters::simulator::SimulatorEnvironment>(),
                 .create_model = [this]() -> Result<std::shared_ptr<IModelProvider>> {

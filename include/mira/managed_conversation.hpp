@@ -1,5 +1,6 @@
 #pragma once
 
+#include <mira/digest.hpp>
 #include <mira/environment.hpp>
 #include <mira/provider.hpp>
 
@@ -72,17 +73,11 @@ enum class HostAccess {
     CommitFile,
     // With Infer, allow comparing originals on this exact route and reviewing
     // proposed changes in separate, tool-free model requests.
-    CompareInputs
+    CompareInputs,
+    // Check one previous delivery without granting a new send.
+    ReconcileDelivery
 };
 enum class DeliveryState { Unknown, NotSent, Delivered, Uncertain };
-
-// Revalidate permission at handoff. A lookup must not send again.
-struct HostChannel final {
-    std::function<bool(const HostRoute &, HostAccess)> authorized;
-    std::function<DeliveryState(const HostRoute &, std::string_view, const OperationContext &)>
-        send;
-    std::function<DeliveryState(const HostRoute &, OperationId, const HostWait &)> lookup;
-};
 
 // A trusted platform adapter takes responsibility synchronously. All views
 // expire on return. A receipt confirms process exit, not the intended effect.
@@ -95,6 +90,26 @@ template <class Request> class PlatformOffer {
     virtual ~PlatformOffer() = default;
     [[nodiscard]] virtual const Request *take() = 0;
 };
+// Take synchronously at irrevocable handoff; the request expires on return.
+// Respect cancellation and deadlines. Persist the opaque binding with the
+// operation; lookup must return the recorded evidence, never send again.
+struct DeliveryRequest final {
+    std::string_view text;
+    Sha256Digest binding;
+};
+using DeliveryOffer = PlatformOffer<DeliveryRequest>;
+struct DeliveryReceipt final {
+    OperationId operation{};
+    Sha256Digest binding{};
+    DeliveryState state = DeliveryState::Unknown;
+};
+struct HostChannel final {
+    std::function<bool(const HostRoute &, HostAccess)> authorized;
+    std::function<DeliveryReceipt(const HostRoute &, DeliveryOffer &, const OperationContext &)>
+        send;
+    std::function<DeliveryReceipt(const HostRoute &, OperationId, const HostWait &)> lookup;
+};
+
 using CommandOffer = PlatformOffer<CommandRequest>;
 struct CommandExit final {
     OperationId operation;
@@ -145,6 +160,8 @@ struct WorkView final {
     // A newer input still constrains this work in its authenticated scope. Not a
     // cancellation, a disclosure of the new message, or permission to act.
     bool held_by_newer_input = false;
+    // Absent without a delivery attempt. Completed confirms delivery only.
+    std::optional<DeliveryState> delivery{};
 };
 struct HistoryPage final {
     std::vector<std::string> entries;
@@ -203,7 +220,7 @@ struct CloseReport final {
 };
 
 // Sole owner-created persistent service. Restricted B03 builds support durable
-// intake, inspection and authorized private drafting. Acceptance is not delivery.
+// intake, inspection and authorized replies. Acceptance is not delivery.
 class ManagedConversation {
   public:
     ManagedConversation(const ManagedConversation &) = delete;

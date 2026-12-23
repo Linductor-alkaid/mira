@@ -34,6 +34,32 @@ inline bool review_reply(const ModelRequest &request) {
            request.input.front().provenance.source == "mira.input-reply.v1";
 }
 
+inline ModelResponse propose(const ModelRequest &request) {
+    auto response = text_response("");
+    response.output.clear();
+    ToolCallOutput call;
+    call.provider_call_id.value = "command-1";
+    call.tool_id = request.tools.at(0).tool_id;
+    call.provider_name = "exec";
+    call.arguments = JsonValue::Object{{"command", "fixture-private-command"}, {"cwd", "dir"}};
+    call.arguments_digest = digest_string(to_json_string(call.arguments));
+    response.output.emplace_back(std::move(call));
+    return response;
+}
+
+inline bool feedback(const ModelRequest &request) {
+    for (const auto &item : request.input)
+        for (const auto &part : item.content)
+            if (const auto *r = std::get_if<ToolResultPart>(&part)) {
+                const auto *output = r->result.find("output");
+                const auto *code = r->result.find("exit_code");
+                return !r->failed && r->provider_call_id.value == "command-1" && output &&
+                       output->as_string() && *output->as_string() == "fixture-private-output" &&
+                       code && code->as_integer() && *code->as_integer() == 7;
+            }
+    return false;
+}
+
 enum class Evidence { Normal, Unwritten, Empty, Stale, Contradictory };
 class Model final : public IModelProvider {
   public:
@@ -126,15 +152,16 @@ struct Fixture {
                 .agent_id = agent,
                 .routes = {route},
                 .channel = {[](const HostRoute &, HostAccess access) {
-                                return access != HostAccess::CompareInputs;
+                                return access != HostAccess::CompareInputs &&
+                                       access != HostAccess::Send;
                             },
-                            [this](const HostRoute &, std::string_view, const OperationContext &) {
+                            [this](const HostRoute &, DeliveryOffer &, const OperationContext &) {
                                 ++effects;
-                                return DeliveryState::Delivered;
+                                return DeliveryReceipt{};
                             },
                             [this](const HostRoute &, OperationId, const HostWait &) {
                                 ++effects;
-                                return DeliveryState::Unknown;
+                                return DeliveryReceipt{};
                             }},
                 .environment = std::make_shared<adapters::simulator::SimulatorEnvironment>(),
                 .create_model = [this]() -> Result<std::shared_ptr<IModelProvider>> {

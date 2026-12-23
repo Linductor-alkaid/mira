@@ -207,7 +207,9 @@ int paths(kairo::Executor &executor) {
     MIRA_CHECK(capped.snapshots == 8 && !capped.writes && capped.model->calls == 9);
     Files ro;
     auto cfg = ro.setup(executor, {read_all});
-    cfg.channel.authorized = [](const auto &, HostAccess a) { return a != HostAccess::CommitFile; };
+    cfg.channel.authorized = [](const auto &, HostAccess a) {
+        return a != HostAccess::Send && a != HostAccess::CommitFile;
+    };
     ro.first_count = 2;
     MIRA_CHECK(ro.run(cfg) == 0 && !ro.writes);
     return 0;
@@ -219,6 +221,8 @@ int interruptions(kairo::Executor &executor) {
         auto cfg = f.setup(executor, {read_all, replace_file});
         std::atomic<bool> allowed = true;
         cfg.channel.authorized = [&](const auto &, HostAccess a) {
+            if (a == HostAccess::Send)
+                return false;
             return allowed.load() || a != (i == 1 ? HostAccess::CommitFile : HostAccess::ReadFile);
         };
         auto revoke = [&] { allowed = false; };

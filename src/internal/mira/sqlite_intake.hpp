@@ -25,7 +25,9 @@ struct IntakeWork final {
     bool held = false;
     std::string prior;     // sealed operation records in order, one JSON object per line
     bool waiting = false;  // paused solely by a newer input, eligible for a targeted revisit
+    bool delivery = false; // current operation belongs to the outbound channel
     std::string relations; // work-bound judgments made by this input, never a global release
+    std::string draft;     // retained for channel settlement, never a lookup argument
 };
 
 struct SealedOperation final {
@@ -50,7 +52,7 @@ class SqliteIntake final {
     // Newest first. Only originals with identical scope and destination.
     Result<std::vector<IntakeWork>> candidates(const IntakeWork &);
     // The scan includes unfinished operations for lookup only. A matching
-    // recovered operation can move to Failed (accounting, no live answer).
+    // receipt settles accounting or delivery, never resumes the old loop.
     // Seal the current operation in the same commit that prepares the next.
     // Only a first, untaken offer may return to Paused.
     Result<void> transition(const IntakeWork &, TaskState, OperationId = {}, std::string draft = {},

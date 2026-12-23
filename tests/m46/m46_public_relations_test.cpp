@@ -11,7 +11,9 @@ constexpr auto independent = R"({"1":"unrelated"})";
 
 ServiceConfig comparing(Fixture &f, kairo::Executor &executor) {
     auto config = f.config(executor);
-    config.channel.authorized = [](const HostRoute &, HostAccess) { return true; };
+    config.channel.authorized = [](const HostRoute &, HostAccess access) {
+        return access != HostAccess::Send;
+    };
     return config;
 }
 bool contains(const ModelRequest &request, std::string_view value) {
@@ -30,6 +32,8 @@ int before_take(kairo::Executor &executor, bool revoke) {
     auto cfg = comparing(f, executor);
     std::atomic<bool> allowed{true};
     cfg.channel.authorized = [&](const auto &, HostAccess access) {
+        if (access == HostAccess::Send)
+            return false;
         return access != HostAccess::Infer || allowed.load();
     };
     f.model->commands = true;
@@ -186,6 +190,8 @@ int boundaries(kairo::Executor &executor) {
             cfg.routes.push_back(other.input.route);
         std::atomic<bool> allowed{scenario != Case::Denied};
         cfg.channel.authorized = [&](const auto &, HostAccess access) {
+            if (access == HostAccess::Send)
+                return false;
             return access != HostAccess::CompareInputs || allowed.load();
         };
         f.model->before_take = [&](const auto &) {
@@ -236,6 +242,8 @@ int window(kairo::Executor &executor, bool bytes) {
     auto cfg = comparing(f, executor);
     std::atomic<bool> compare{false};
     cfg.channel.authorized = [&](const auto &, HostAccess access) {
+        if (access == HostAccess::Send)
+            return false;
         return access != HostAccess::CompareInputs || compare.load();
     };
     const int count = bytes ? 1 : 8;
@@ -303,6 +311,8 @@ int withdrawals(kairo::Executor &executor) {
         auto cfg = comparing(f, executor);
         std::atomic<bool> allowed{true};
         cfg.channel.authorized = [&](const auto &, HostAccess access) {
+            if (access == HostAccess::Send)
+                return false;
             return access != HostAccess::CompareInputs || allowed.load();
         };
         f.model->commands = true;

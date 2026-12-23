@@ -38,16 +38,16 @@ with tempfile.TemporaryDirectory() as root:
         if (completed[0] != 'Verifying' or completed[2] != 'private draft' or
                 settled['status'] != 'responded' or settled['output'] != '5'):
             raise SystemExit('missing private draft or usage evidence')
-        db.execute("UPDATE store_meta SET value = '6.0' WHERE key = 'schema_version'")
+        db.execute("UPDATE store_meta SET value = '7.0' WHERE key = 'schema_version'")
     db.close()
     old = run(root, 'recover')
     if old.returncode != 1 or 'check failed: service' not in old.stderr:
         raise SystemExit(f'old schema accepted: {old!r}')
     db = sqlite3.connect(Path(root) / 'intake.db')
     with db:
-        if db.execute("SELECT value FROM store_meta WHERE key = 'schema_version'").fetchone() != ('6.0',):
+        if db.execute("SELECT value FROM store_meta WHERE key = 'schema_version'").fetchone() != ('7.0',):
             raise SystemExit('old schema version was overwritten')
-        db.execute("UPDATE store_meta SET value = '7.0' WHERE key = 'schema_version'")
+        db.execute("UPDATE store_meta SET value = '8.0' WHERE key = 'schema_version'")
         db.execute("UPDATE intake SET usage = ? WHERE phase = 'Reasoning'", (completed[3],))
     db.close()
     damaged = run(root, 'recover')
@@ -256,3 +256,48 @@ for mode, code in [('compare', 50), ('draft', 51), ('decide', 52), ('reply', 53)
         damaged = relations(root, 'held')
         if damaged.returncode != 1 or 'check failed: service' not in damaged.stderr:
             raise SystemExit(f'corrupt relation accepted: {damaged!r}')
+
+
+# Keep channel evidence outside Mira. Never manufacture a receipt from the DB.
+def delivery(root, mode, proof=''):
+    return subprocess.run([sys.argv[4], mode, root, proof], timeout=10,
+                          capture_output=True, text=True)
+
+
+def delivery_row(root):
+    db = sqlite3.connect(Path(root) / 'intake.db')
+    try:
+        return db.execute('SELECT phase, operation, draft, usage, prior FROM intake '
+                          'WHERE sequence = 1').fetchone()
+    finally:
+        db.close()
+
+
+for crash, outcome in [('before', None), ('after', 'positive'), ('after', 'negative')]:
+    with tempfile.TemporaryDirectory() as root:
+        lost = delivery(root, crash)
+        if lost.returncode != (54 if crash == 'before' else 55):
+            raise SystemExit(f'channel did not reach {crash} take: {lost!r}')
+        row = delivery_row(root)
+        evidence = json.loads(row[4])
+        proof = lost.stderr.strip()
+        if (row[:3] != ('Sending', lost.stdout.strip(), 'private draft') or
+                len(row[3]) != 64 or (proof != row[3] if outcome else bool(proof)) or
+                evidence['operation'] == row[1] or evidence['evidence']['status'] != 'responded'):
+            raise SystemExit('missing channel preparation or previous model receipt')
+        for mode in ['denied', 'mismatch', 'throw', 'revoked']:
+            query = delivery(root, mode, '' if mode == 'mismatch' else proof)
+            if (query.returncode or query.stdout != ('' if mode == 'denied' else lost.stdout)
+                    or delivery_row(root) != row):
+                raise SystemExit(f'{mode} changed an unresolved delivery: {query!r}')
+        if not outcome:
+            continue  # no channel ever took the offer, but Mira cannot know that
+        query = delivery(root, outcome, proof)
+        expected = 'Delivered' if outcome == 'positive' else 'NotSent'
+        if (query.returncode or query.stdout != lost.stdout or
+                delivery_row(root) != (expected, *row[1:])):
+            raise SystemExit(f'failed to settle only the original delivery: {query!r}')
+        if outcome == 'positive':
+            again = delivery(root, 'settled')
+            if again.returncode or again.stdout:
+                raise SystemExit(f'repeated a completed delivery: {again!r}')

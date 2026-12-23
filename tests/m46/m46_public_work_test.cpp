@@ -22,6 +22,8 @@ int correction_during_check(kairo::Executor &executor, bool builtin) {
     auto gate = release.get_future();
     int checks = 0;
     config.channel.authorized = [&](const HostRoute &, HostAccess access) {
+        if (access == HostAccess::Send)
+            return false;
         if (access == HostAccess::CompareInputs)
             return false;
         if (access == HostAccess::Infer && ++checks == 2) {
@@ -176,6 +178,8 @@ int refused_offers(kairo::Executor &executor) {
                 stopped.set_value(api->close(wait()).value().state);
         };
         config.channel.authorized = [&](const HostRoute &, HostAccess access) {
+            if (access == HostAccess::Send)
+                return false;
             if (access != HostAccess::Infer || !offered)
                 return true;
             if (cause == Cause::Profile)
@@ -268,6 +272,8 @@ int restart(kairo::Executor &executor) {
     auto config = f.config(executor);
     std::atomic<int> checks{0};
     config.channel.authorized = [&](const HostRoute &, HostAccess access) {
+        if (access == HostAccess::Send)
+            return false;
         return access != HostAccess::Infer || ++checks == 1;
     };
     auto denied = ManagedConversation::open(std::move(config));
@@ -446,6 +452,8 @@ int lookup_guard(kairo::Executor &executor) {
         auto config = f.config(executor);
         int checks = 0;
         config.channel.authorized = [&](const HostRoute &, HostAccess access) {
+            if (access == HostAccess::Send)
+                return false;
             if (access != HostAccess::ReconcileModel)
                 return access != HostAccess::Infer;
             ++checks;
@@ -499,32 +507,6 @@ int lookup_close(kairo::Executor &executor) {
     MIRA_CHECK(!f.model->invalid && f.model->calls == 1 && f.model->lookups == 1 && !f.effects);
     return 0;
 }
-ModelResponse propose(const ModelRequest &request) {
-    auto response = text_response("");
-    response.output.clear();
-    ToolCallOutput call;
-    call.provider_call_id.value = "command-1";
-    call.tool_id = request.tools.at(0).tool_id;
-    call.provider_name = "exec";
-    call.arguments = JsonValue::Object{{"command", "fixture-private-command"}, {"cwd", "dir"}};
-    call.arguments_digest = digest_string(to_json_string(call.arguments));
-    response.output.emplace_back(std::move(call));
-    return response;
-}
-
-bool feedback(const ModelRequest &request) {
-    for (const auto &item : request.input)
-        for (const auto &part : item.content)
-            if (const auto *r = std::get_if<ToolResultPart>(&part)) {
-                const auto *output = r->result.find("output");
-                const auto *code = r->result.find("exit_code");
-                return !r->failed && r->provider_call_id.value == "command-1" && output &&
-                       output->as_string() && *output->as_string() == "fixture-private-output" &&
-                       code && code->as_integer() && *code->as_integer() == 7;
-            }
-    return false;
-}
-
 enum class Scenario {
     Normal,
     Repeat,
@@ -546,6 +528,8 @@ int commands(kairo::Executor &executor) {
         if (text_only)
             f.model->text_only();
         config.channel.authorized = [text_only](const HostRoute &, HostAccess access) {
+            if (access == HostAccess::Send)
+                return false;
             return text_only || access != HostAccess::ExecuteCommand;
         };
         config.execute_command = [&](const HostRoute &, CommandOffer &,
@@ -583,6 +567,8 @@ int commands(kairo::Executor &executor) {
             return scenario == Scenario::Repeat ? propose(request) : text_response("after command");
         };
         config.channel.authorized = [&](const HostRoute &, HostAccess access) {
+            if (access == HostAccess::Send)
+                return false;
             return access != HostAccess::ExecuteCommand || authorized.load();
         };
         config.execute_command = [&](const HostRoute &r, CommandOffer &offer,

@@ -121,8 +121,15 @@ class ManagedConversation::Service final : public ManagedConversation {
             return input.error();
         if (route != input.value().route)
             return failure(ErrorCode::NotFound, "work not found");
-        return std::vector<WorkView>{
-            {found.value().work, 1, found.value().state, {}, found.value().held}};
+        const auto &row = found.value();
+        WorkView view{row.work, 1, row.state, {}, row.held};
+        if (row.delivery) {
+            view.delivery = row.state == TaskState::Completed    ? DeliveryState::Delivered
+                            : row.state == TaskState::Failed     ? DeliveryState::NotSent
+                            : row.state == TaskState::Recovering ? DeliveryState::Uncertain
+                                                                 : DeliveryState::Unknown;
+        }
+        return std::vector<WorkView>{view};
     }
     Result<HistoryPage> history(const HostRoute &, std::string_view,
                                 const HostWait &) const override {
