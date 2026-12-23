@@ -1,6 +1,6 @@
 # 任务收敛：谁承接工作，什么才算做完
 
-> 状态：Accepted · 版本：1.4 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Accepted · 版本：1.5 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
 > 工作项：[M43-03](../plans/m43-convergence-plan.md) · 决策：[DEC-303](../decisions/DEC-303-task-convergence.md)
 >
@@ -33,6 +33,10 @@
 
 [工具注册表](../../src/model/tool_executor.cpp)把[提案号](../../src/model/model_tool.cpp)传入处理函数。[子工作](../../src/model/subagent_tool_session.cpp)按该号授权、记录派发和核验效果，不再另造操作号。这样可以核对同一调用的事件，但一次新模型请求即使参数相同也可能是另一操作。这里没有实现跨重启防重、交付验证或父执行采纳子结果。
 
+**M47-02d 合并模型调用的停止判断。** 环境与对话循环都在每轮开始和派发前检查取消及截止时间。[共用逻辑](../../src/model/loop_support.hpp)取任务截止和单次推理期限中较早的一个。返回时先处理停止、网关错误、不可恢复的拒收和模型终态，不能因为来了更正就继续调用。若[网关](../../src/model/model_gateway.cpp)标明上下文可刷新且仍有预算，和已经排队的更正合并为一次恢复。环境重新观察，对话重建输入；两者不共享历史。
+
+[格式修复](../../src/model/agent_loop.cpp)只针对已准入但不符合决策格式的输出。每次运行最多一次，新请求不延长本步期限，计数直接来自 `result.repairs`。修复的有效决策仍需正常验证；工具提案不算修复成功，也不执行。对话的[超长输入分段读取](../../src/model/conversation_reading.hpp)仍只处理首轮特定的本地容量错误。这些处理没有增加调度器，也未统一任务的创建和终态核验。
+
 ## 1. 静态事实：审查时的入口与后续变化
 
 版本同[入口差异 §1](conversation-cutover.md)：Mira `99fea7e6`，Mirage `b160389f`。下文“完整入口”专指 Mira 的
@@ -42,7 +46,7 @@
 
 - **已接线。** 新输入 227–261（`99fea7e6:src/host/managed_conversation.cpp:227`）要求 `NewTask`；执行 288–325（`99fea7e6:src/host/managed_conversation.cpp:288`）先结算，要求 `Completed` 才尝试发送。
   主轮次 876–949（`99fea7e6:src/host/managed_conversation.cpp:876`）装配 `ConversationLoop`。满足条件时，送达后 1072–1094（`99fea7e6:src/host/managed_conversation.cpp:1072`）把承诺决定写入 `receipt.delegation`，内容可以是接受、拒绝或还价，未在此启动子工作。
-- **两套推进均已实现。** [对话 527、709](../../src/model/conversation_loop.cpp#L527)与[环境 546、648](../../src/model/agent_loop.cpp#L546)各自组织推理；后者还[核验目标及动作后新观察 864–885、982–993](../../src/model/agent_loop.cpp#L864)。环境循环有显式装配示例（`99fea7e6:examples/working_context_host_consumer.cpp:388`），并非普通答复的必经步骤。
+- **两套推进均已实现。** [对话](../../src/model/conversation_loop.cpp)与[环境](../../src/model/agent_loop.cpp)各自组织推理；后者还核验目标及动作后的新观察。环境循环有显式装配示例（`99fea7e6:examples/working_context_host_consumer.cpp:388`），并非普通答复的必经步骤。
 - **子工作须另装配。** 示例（`99fea7e6:examples/subagent_host_consumer.cpp:67`）和工具示例（`99fea7e6:examples/subagent_tool_host_consumer.cpp:102`）创建 `SubagentCoordinator`。[父执行 283–365](../../src/model/subagent.cpp#L283)接收已构造的对话循环，启动受管 worker；[派遣 130–214](../../src/model/subagent.cpp#L130)检查父身份、代次和限额，另启子工作。[子执行 149–161](../../src/model/subagent_child.cpp#L149)另装配对话循环，[工具视图 21–69](../../src/model/subagent_tool_session.cpp#L21)限制只读范围。完整入口及所查 Mirage 生产路径未见这套父子装配，不能说收到委托就派了子智能体。
 - **记忆处理不等于记忆角色已参与判断。** 完整装配 198–205（`99fea7e6:src/host/managed_conversation_open.cpp:198`）传空 `MemoryAgentProcessor{}`；[作业 541–542、631](../../src/context/memory_agent_jobs.cpp#L541)按是否有处理器分支。另有[模型处理器 312–314、350](../../src/context/memory_agent_model.cpp#L312)。不能从工厂存在推断完整入口已调用它，也不能说没有记忆写入。具体职责归 M43-04。
 
@@ -69,7 +73,7 @@ Mirage `apps/cli/main.cpp:801–832` 接受目标和 `--read`、`--exec` 等步�
 ## 2. 静态推断：四个容易误判的结果
 
 1. **“任务完成”甚至可能早于回复送达。** A 的 `Completed` 是该轮可以进入发送阶段的前提，不能证明报表已发。反过来，B④的送达能证明提醒交付，不能证明表格经过核对。两处同名终态不宜直接合并。
-2. **领取后可能没有机会判断。** [子结果 197–263](../../src/model/subagent_child.cpp#L197)置 `claimed`；[父循环 1058–1085](../../src/model/conversation_loop.cpp#L1058)可把结果拼入后续历史，再遇到[预算出口 1166](../../src/model/conversation_loop.cpp#L1166)。这条轨迹只证明交接，不能证明必要结果已采纳，也不是已观测到的误报成功。
+2. **领取后可能没有机会判断。** [子结果 197–263](../../src/model/subagent_child.cpp#L197)置 `claimed`；[父循环](../../src/model/conversation_loop.cpp#L933)可把结果拼入后续历史，再遇到[预算出口](../../src/model/conversation_loop.cpp#L1040)。这条轨迹只证明交接，不能证明必要结果已采纳，也不是已观测到的误报成功。
 3. **直接删分类器可能丢掉日历语义。** ①仅能表达秒数，②能解析当地星期。[日历计算 31–44、66–89](../../src/context/goal_calendar.cpp#L66)和[下一期 161–171](../../src/storage/sqlite_goal_occurrence.cpp#L161)本身不需要分类模型。应复用规则和校验而非保留第二个建约来源。反过来，自动重读终答也无法分辨“有意不安排”和“决定安排但登记中断”。
 4. **改约可能让旧操作退出当前恢复查询。** [期次键 243](../../src/storage/goal_dispatch_poller.cpp#L243)含计划、修订和时刻；[替换 646–681](../../src/storage/sqlite_goal_store.cpp#L646)递增修订、重算下一期；[恢复页 304–313](../../src/storage/sqlite_goal_occurrence.cpp#L304)只连当前有效修订。若本期发送未明时改约，旧行即使仍在，也不再被这条查询选中。不能据此断言已发生重复发送，但也不能仅靠新键判定可再发。
 

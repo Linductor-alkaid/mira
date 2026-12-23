@@ -371,6 +371,14 @@ route -> provider -> retry/circuit 监督 -> 预算结算 -> 本地决策解析�
   恢复路径，片段不进答案。
 - 拒绝的原因以**有界摘要**表达（Chat 与 Messages 用固定摘要），不回显供应商原文。
 
+## 内部循环的模型调用边界（M47-02d）
+
+下面的 `AgentLoop` 和 `ConversationLoop` 是 Core 内部实现，示例不表示宿主可以另装对话服务。唯一产品入口的接线状态见 [DEC-321](../decisions/DEC-321-real-service-dependencies.md)。
+
+- 取消返回 `Cancelled`，到期返回 `Failed`。模型调用的截止时间不得晚于任务截止时间。
+- 网关放弃、供应商返回 `Failed`、拒绝或过滤都不能通过新消息或语义恢复重发。网关拒收的结果只有在 `context_refreshable` 且还有恢复预算时才重建输入，否则按 `Cancelled` 结算。重建时一并处理已到达的更正。
+- 环境循环每次运行最多发起一次决策格式修复。修复有新的 `ModelRequestId`，沿用该步绝对期限和相同的终止判断；只接受修好的决策，不派发修复回复中的工具。
+
 ## agent_loop.hpp：离散闭环
 
 `AgentLoop` 驱动 Observe -> Reason -> Plan -> Act -> Verify：
@@ -508,7 +516,7 @@ loop.set_working_context_supplier(
 
 ## conversation_loop.hpp：无观察对话循环（DEC-047）
 
-`ConversationLoop` 是公开的无观察对话入口（mirage 反馈
+`ConversationLoop` 是内部无观察对话循环（Mirage 反馈
 [mira#73](https://github.com/Linductor-alkaid/mira/issues/73)）：model → tool proposal →
 execute → result → model，纯文本回答即会话终态。不依赖 `IEnvironment`，没有截图、离散
 输入或设备验证，也不强制 done/action JSON：

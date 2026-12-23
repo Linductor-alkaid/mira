@@ -25,6 +25,8 @@ M47-02b 只收敛环境输入的核验和重开投影，不替代真实任务执
 
 M47-02c 只合并现有环境和对话循环中的工具批次执行，并让子工作效果记录沿用原提案号。两种外层推进尚未合一。
 
+M47-02d 收敛现有循环的模型调用期限、停止与刷新判断。格式修复不再绕开网关失败和拒绝终态，不另建模型调用或任务入口。
+
 ## 设计与决策依据
 
 - [任务收敛](../design/task-convergence.md) §2–4：明确决定建约，撤事后分类和独立宿主编排。
@@ -39,6 +41,7 @@ M47-02c 只合并现有环境和对话循环中的工具批次执行，并让子
   - [x] `M47-02a` Completed：按 DEC-303，在已登记且配置启动的任务上统一处理拒绝、异常和取消。验证原绑定、无假完成、迟到失败不覆盖已推进任务。只覆盖实时 Runtime 启动交接，不用测试回调代替正式角色、目标验证或重开查证。
   - [x] `M47-02b` Completed：普通验证按原动作号生效；即时及到期恢复共用一份待核动作，覆盖只写开始、已完成未验证、结果未知和明确拒绝。
   - [x] `M47-02c` Completed：共用整批预算、逐项停止、插话与回执处理，按原提案号关联子工作授权、派发和核验。
+  - [x] `M47-02d` Completed：环境与对话共用模型调用期限、终止与刷新判断。修复遇到网关错误或明确拒绝时不再重发，取消优先于新消息刷新。
 - [ ] `M47-03` 验证父执行与一层子工作交接，区分“已领取”和“已用于判断”。
 
 ## 决策与冻结回答
@@ -97,6 +100,14 @@ M47-02c 只合并现有环境和对话循环中的工具批次执行，并让子
 - Linux x86_64、GCC 13.3、CMake 3.28.3、Debug。`cmake --build build/debug -j10` 通过，`ctest --test-dir build/debug -j4 -R 'mira_m3_(tool|agent_loop|conversation|continuous|assistant_speech)|mira_m3[45]_subagent|mira_m40_.*tool|agent_harness' --output-on-failure` 通过（19/19）。
 - `ctest --test-dir build/debug -j4 --output-on-failure` 全量通过（224/224）。`python3 tools/check_architecture.py .`（存量 16，新增 0）、`python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .`、变更 C++ 文件 `clang-format --dry-run --Werror`、`git diff --check` 通过。
 - 未验：正式角色共用任务推进、重开查证真实外部效果、目标和对外交付。由 Mira Maintainers 在 M47-02 真实执行接线后补验；父子交接待 M47-03，入口与 Mirage 分别待 B03、B08。
+
+## M47-02d 实施与验证（2026-12-21）
+
+- 修改前 `ctest --test-dir build/debug -R '^mira_m3_(tool_loop|conversation_loop)_test$' --output-on-failure` 两项均失败：[环境循环](../../tests/m3/m3_tool_loop_test.cpp)在第二次请求（修复）返回不可重试错误后继续请求；[对话循环](../../tests/m3/m3_conversation_loop_test.cpp)在取消和更正同时到达且恢复预算为零时未返回 `Cancelled`。
+- 修改后核对修复时网关错误、拒绝和过滤均止于第二次请求，恢复次数为零；正常修复、修复中更正、共用绝对期限、修复工具不执行、过期不观察。对话覆盖供应商失败、取消优先、可刷新时合并更正和不可刷新时不重启。使用脚本模型和模拟环境，执行现有循环及网关。
+- Linux x86_64、GCC 13.3、CMake 3.28.3、Debug。`cmake --build build/debug -j10` 通过；`ctest --test-dir build/debug -j4 -R 'mira_m3_(agent_loop|tool_loop|conversation|continuous|assistant_speech|gateway|schema)|mira_m3[45]_subagent|agent_harness' --output-on-failure` 通过（19/19）。原 DEC-067 的过滤回归现与供应商失败共用 `terminal_provider_status_never_requests_another_answer`。
+- `ctest --test-dir build/debug -j4 --output-on-failure` 全量通过（224/224）。`python3 tools/check_architecture.py .`（存量 16，新增 0）、`python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .`、变更 C++ 文件 `clang-format --dry-run --Werror`、`git diff --check` 通过。
+- 未验：没有正式角色接线，不能通过本轮证明即时、到期和自主工作由同一任务推进，也未验证实际外部效果和交付。由 Mira Maintainers 在 M47-02 接线后补验，父子交接待 M47-03；入口和 Mirage 分别待 B03、B08。
 
 ## 验证记录（历史）
 

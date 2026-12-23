@@ -4,8 +4,7 @@
 #include <mira/resident_observation.hpp>
 #include <mira/scene_world.hpp>
 
-#include <algorithm>
-#include <chrono>
+#include <cstdio>
 #include <string>
 #include <utility>
 #include <vector>
@@ -554,7 +553,7 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
     // assigns a specific outcome before leaving the loop.
     result.outcome = LoopOutcome::MaxSteps;
 
-    RepairBudget repair_budget{};
+    constexpr RepairPolicy repair_policy{};
     std::string feedback;
     // Standing user follow-ups (drained at step boundaries) and the tool
     // results of the previous round, both carried into the next request.
@@ -563,21 +562,15 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
     std::uint64_t tool_executions = 0;
 
     for (std::uint32_t step = 1; step <= config_.max_steps; ++step) {
-        if (context.cancelled()) {
-            result.outcome = LoopOutcome::Cancelled;
-            result.safe_summary = "cancellation requested";
-            emit(spec, "LoopSettled",
-                 JsonValue::Object{{"outcome", loop_outcome_name(result.outcome)}},
-                 EventClass::State);
-            return result;
-        }
+        if (loop_support::stopped(context, result))
+            break;
 
         drain_user_messages(spec, user_instructions);
 
         LoopStepRecord record;
         record.step = step;
-        const auto refresh_for_input = [&] {
-            if (!user_input_pending())
+        const auto refresh_if_needed = [&](bool stale_context = false) {
+            if (!stale_context && !user_input_pending())
                 return false;
             if (result.recoveries >= config_.max_recoveries_per_step) {
                 result.outcome = LoopOutcome::Failed;
@@ -585,7 +578,9 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
             } else {
                 ++result.recoveries;
                 record.phase = StepPhase::Recovering;
-                record.note = "new user input; discard old decision and observe again";
+                record.note = stale_context
+                                  ? "context changed; observing again before reasoning"
+                                  : "new user input; discard old decision and observe again";
             }
             result.steps.push_back(std::move(record));
             return true;
@@ -631,105 +626,61 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
         feedback.clear();
         record.model_request = request.value().request_id;
 
-        OperationContext model_context = context;
-        model_context.operation = request.value().operation_id;
-        model_context.deadline =
-            context.deadline.has_value()
-                ? std::min(context.deadline.value(),
-                           std::chrono::steady_clock::now() + config_.model_call_deadline)
-                : std::chrono::steady_clock::now() + config_.model_call_deadline;
-
-        if (refresh_for_input()) {
+        const auto model_context =
+            loop_support::model_context(context, request.value(), config_.model_call_deadline);
+        if (loop_support::stopped(model_context, result))
+            break;
+        if (refresh_if_needed()) {
             if (result.outcome == LoopOutcome::Failed)
                 break;
             continue;
         }
 
-        auto call = gateway_.infer(request.value(), model_context, {.include_current_time = true});
-        if (!call) {
-            if (call.error().code == ErrorCode::Cancelled) {
-                result.outcome = LoopOutcome::Cancelled;
-                result.safe_summary = "model call was cancelled";
+        const auto infer = [&](const ModelRequest &input) {
+            return gateway_.infer(input, model_context, {.include_current_time = true});
+        };
+        auto call = infer(request.value());
+        // Repair changes the request ID, not the operation or its deadline.
+        const RepairBudget budget{result.repairs};
+        bool repairing = false;
+        if (call && call.value().admitted &&
+            call.value().parse.outcome == DecisionParseOutcome::Malformed &&
+            !budget.exhausted(repair_policy)) {
+            auto repair = build_schema_repair_request(request.value(), call.value().parse,
+                                                      repair_policy, budget);
+            if (!repair) {
+                result.outcome = LoopOutcome::Failed;
+                result.safe_summary = "repair assembly failed: " + repair.error().safe_message;
                 break;
             }
-            result.outcome = LoopOutcome::Failed;
-            result.safe_summary = "model call failed: " + call.error().safe_message;
-            break;
-        }
-        auto outcome = std::move(call).value();
-        if (refresh_for_input()) {
-            if (result.outcome == LoopOutcome::Failed)
+            if (loop_support::stopped(model_context, result))
                 break;
-            continue;
+            if (!user_input_pending()) {
+                ++result.repairs;
+                repairing = true;
+                call = infer(repair.value());
+            }
         }
-        if (!outcome.admitted) {
-            if (outcome.context_refreshable &&
-                result.recoveries < config_.max_recoveries_per_step) {
-                ++result.recoveries;
-                record.phase = StepPhase::Recovering;
-                record.note = "context changed; observing again before reasoning";
+        if (loop_support::model_stopped(
+                model_context, call, result.recoveries < config_.max_recoveries_per_step, result)) {
+            if (call && call.value().admitted) {
+                record.phase = StepPhase::Reasoned;
                 result.steps.push_back(std::move(record));
-                continue;
             }
-            result.outcome = LoopOutcome::Cancelled;
-            result.safe_summary = outcome.rejection_reason;
             break;
         }
-        if (context.cancelled_or_expired(Timestamp::now())) {
-            result.outcome = context.cancelled() ? LoopOutcome::Cancelled : LoopOutcome::Failed;
-            result.safe_summary = "model result arrived after cancellation or deadline";
-            break;
+        const auto &outcome = call.value();
+        if (refresh_if_needed(!outcome.admitted)) {
+            if (result.outcome == LoopOutcome::Failed)
+                break;
+            continue;
         }
         record.phase = StepPhase::Reasoned;
-
-        // --- Bounded schema repair ---------------------------------------
-        const RepairPolicy repair_policy{1, 2048};
-        if (outcome.parse.outcome == DecisionParseOutcome::Malformed &&
-            !repair_budget.exhausted(repair_policy)) {
-            auto repair = build_schema_repair_request(request.value(), outcome.parse, repair_policy,
-                                                      repair_budget);
-            if (repair) {
-                repair_budget.attempts_used += 1;
-                result.repairs += 1;
-                OperationContext repair_context = model_context;
-                repair_context.operation = repair.value().operation_id;
-                auto repair_call =
-                    gateway_.infer(repair.value(), repair_context, {.include_current_time = true});
-                if (repair_call && !repair_call.value().admitted) {
-                    if (repair_call.value().context_refreshable &&
-                        result.recoveries < config_.max_recoveries_per_step) {
-                        ++result.recoveries;
-                        record.phase = StepPhase::Recovering;
-                        record.note = "context changed during repair; observing again";
-                        result.steps.push_back(std::move(record));
-                        continue;
-                    }
-                    result.outcome = LoopOutcome::Cancelled;
-                    result.safe_summary = repair_call.value().rejection_reason;
-                    break;
-                }
-                if (repair_call && repair_call.value().admitted &&
-                    repair_call.value().parse.outcome == DecisionParseOutcome::Decision) {
-                    outcome = std::move(repair_call).value();
-                }
-            }
-        }
-
-        // Also covers input accepted during schema repair. The previous
-        // tool results stay available until a current completion is usable.
-        if (refresh_for_input()) {
-            if (result.outcome == LoopOutcome::Failed)
-                break;
-            continue;
-        }
-        const auto parse_outcome = outcome.parse.outcome;
-        if (parse_outcome == DecisionParseOutcome::Refused ||
-            parse_outcome == DecisionParseOutcome::ContentFiltered) {
-            result.outcome = LoopOutcome::Failed;
-            result.safe_summary = "model refused or was filtered; no policy bypass";
-            result.steps.push_back(std::move(record));
-            break;
-        }
+        // A repair can supply a decision, not introduce a tool dispatch.
+        const auto parse_outcome =
+            repairing && outcome.parse.outcome != DecisionParseOutcome::Decision
+                ? DecisionParseOutcome::Malformed
+                : outcome.parse.outcome;
         if (parse_outcome == DecisionParseOutcome::ToolProposals) {
             const loop_support::ToolBatch batch{discovery, outcome.tool_proposals, tool_executions,
                                                 config_.max_tool_executions};
@@ -739,7 +690,7 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
                 result.steps.push_back(std::move(record));
                 break;
             }
-            if (refresh_for_input()) {
+            if (refresh_if_needed()) {
                 if (result.outcome == LoopOutcome::Failed)
                     break;
                 continue;
@@ -815,17 +766,14 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
             auto verify_observation = verify_current_source();
             if (verify_observation) {
                 const auto verdict = verifier.verify(verify_observation.value(), decision);
-                if (refresh_for_input()) {
+                if (loop_support::stopped(context, result)) {
+                    result.steps.push_back(std::move(record));
+                    break;
+                }
+                if (refresh_if_needed()) {
                     if (result.outcome == LoopOutcome::Failed)
                         break;
                     continue;
-                }
-                if (context.cancelled_or_expired(Timestamp::now())) {
-                    result.outcome =
-                        context.cancelled() ? LoopOutcome::Cancelled : LoopOutcome::Failed;
-                    result.safe_summary = "verification arrived after cancellation or deadline";
-                    result.steps.push_back(std::move(record));
-                    break;
                 }
                 if (verdict == ILoopVerifier::Verdict::Satisfied) {
                     record.phase = StepPhase::Verified;
@@ -890,7 +838,7 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
             result.steps.push_back(std::move(record));
             break;
         }
-        if (refresh_for_input()) {
+        if (refresh_if_needed()) {
             if (result.outcome == LoopOutcome::Failed)
                 break;
             continue;
@@ -943,9 +891,7 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
         // Finish journal verification of an already admitted action, then
         // reason about new input before claiming the task is complete.
         const bool interrupted = user_input_pending();
-        if (context.cancelled_or_expired(Timestamp::now())) {
-            result.outcome = context.cancelled() ? LoopOutcome::Cancelled : LoopOutcome::Failed;
-            result.safe_summary = "verification arrived after cancellation or deadline";
+        if (loop_support::stopped(context, result)) {
             result.steps.push_back(std::move(record));
             break;
         }

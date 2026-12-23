@@ -10,6 +10,7 @@
 #include <mira/model_digest.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -27,6 +28,61 @@ inline constexpr std::string_view kContinuousConversationSystem =
 
 inline bool is_conversation_system(std::string_view source) {
     return source == kConversationSystem || source == kContinuousConversationSystem;
+}
+
+[[nodiscard]] inline OperationContext model_context(OperationContext context,
+                                                    const ModelRequest &request,
+                                                    std::chrono::milliseconds limit) {
+    context.operation = request.operation_id;
+    const auto deadline = std::chrono::steady_clock::now() + limit;
+    if (!context.deadline || deadline < *context.deadline)
+        context.deadline = deadline;
+    return context;
+}
+
+[[nodiscard]] inline bool stopped(const OperationContext &context, auto &result) {
+    using Outcome = decltype(result.outcome);
+    const bool cancelled = context.cancelled();
+    if (!cancelled && !context.expired(Timestamp::now()))
+        return false;
+    result.outcome = cancelled ? Outcome::Cancelled : Outcome::Failed;
+    result.safe_summary = cancelled ? "cancellation requested" : "deadline expired";
+    return true;
+}
+
+// A pending correction can invalidate a usable response, never revive a
+// terminal call. Only the gateway knows whether a rejected context can refresh.
+[[nodiscard]] inline bool model_stopped(const OperationContext &context,
+                                        const Result<ModelCallOutcome> &call, bool can_refresh,
+                                        auto &result) {
+    using Outcome = decltype(result.outcome);
+    if (stopped(context, result))
+        return true;
+    if (!call) {
+        const bool cancelled = call.error().code == ErrorCode::Cancelled;
+        result.outcome = cancelled ? Outcome::Cancelled : Outcome::Failed;
+        result.safe_summary = cancelled ? "model call was cancelled"
+                                        : "model call failed: " + call.error().safe_message;
+        return true;
+    }
+    const auto &outcome = call.value();
+    if (!outcome.admitted) {
+        if (outcome.context_refreshable && can_refresh)
+            return false;
+        result.outcome = Outcome::Cancelled;
+        result.safe_summary = outcome.rejection_reason;
+        return true;
+    }
+    const auto parsed = outcome.parse.outcome;
+    if (parsed == DecisionParseOutcome::Refused ||
+        parsed == DecisionParseOutcome::ContentFiltered || parsed == DecisionParseOutcome::Failed) {
+        result.outcome = Outcome::Failed;
+        result.safe_summary = parsed == DecisionParseOutcome::Failed
+                                  ? "model call failed: provider reported failure"
+                                  : "model refused or was filtered; no policy bypass";
+        return true;
+    }
+    return false;
 }
 
 inline bool violates_tool_choice(const ToolChoice &choice, const ModelCallOutcome &outcome) {

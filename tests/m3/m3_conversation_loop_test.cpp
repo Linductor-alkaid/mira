@@ -21,6 +21,7 @@
 #include <kairo/executor.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <memory>
@@ -328,21 +329,67 @@ int refusal_fails_closed() {
     return 0;
 }
 
-int content_filtered_response_fails_closed_without_a_retry() {
-    // A provider content filter is a terminal, not a recoverable reply: the
-    // loop fails closed without spending the recovery budget on the filtered
-    // request (design §7.2).
+int terminal_provider_status_never_requests_another_answer() {
+    auto failed = text_response("not an answer");
+    failed.status = ModelCompletionStatus::Failed;
+    for (const auto &terminal : {content_filtered_response(), failed}) {
+        ConversationFixture fixture;
+        fixture.use_provider({terminal, text_response("never sent")});
+        auto loop = fixture.make_loop(ConversationLoopConfig{});
+        const auto result = loop.run(fixture.spec_, conversation_context());
+        MIRA_CHECK(result && result.value().outcome == ConversationOutcome::Failed);
+        const auto expected = terminal.status == ModelCompletionStatus::Failed ? "model call failed"
+                                                                               : "no policy bypass";
+        MIRA_CHECK(result.value().safe_summary.find(expected) != std::string::npos);
+        MIRA_CHECK(result.value().answer.empty() && result.value().recoveries == 0);
+        MIRA_CHECK(fixture.provider_->requests().size() == 1);
+    }
+    return 0;
+}
+
+int cancellation_precedes_input_refresh() {
     ConversationFixture fixture;
-    fixture.use_provider({content_filtered_response(), text_response("never sent")});
-    auto loop = fixture.make_loop(ConversationLoopConfig{});
-    const auto result = loop.run(fixture.spec_, conversation_context());
-    MIRA_CHECK(result.has_value());
-    MIRA_CHECK(result.value().outcome == ConversationOutcome::Failed);
-    MIRA_CHECK(result.value().safe_summary.find("no policy bypass") != std::string::npos);
-    MIRA_CHECK(result.value().answer.empty());
-    MIRA_CHECK(result.value().recoveries == 0);
-    // The filtered request was not asked again.
+    fixture.use_provider({text_response("obsolete answer")});
+    ConversationLoopConfig config;
+    config.max_recoveries = 0;
+    auto loop = fixture.make_loop(config);
+    std::atomic<bool> cancelled{false};
+    fixture.provider_->on_after_response(0, [&] {
+        (void)loop.enqueue_user_message("correction");
+        cancelled = true;
+    });
+    auto result = loop.run(fixture.spec_, conversation_context([&] { return cancelled.load(); }));
+    MIRA_CHECK(result && result.value().outcome == ConversationOutcome::Cancelled);
+    MIRA_CHECK(result.value().recoveries == 0 && result.value().answer.empty());
     MIRA_CHECK(fixture.provider_->requests().size() == 1);
+    return 0;
+}
+
+int correction_cannot_revive_a_rejected_model_call() {
+    for (bool refreshable : {true, false}) {
+        ConversationFixture fixture;
+        fixture.use_provider({text_response("obsolete answer"), text_response("new answer")});
+        std::atomic<bool> revised{false};
+        fixture.gateway_->set_context_supplier(
+            [&](const ModelRequest &, const OperationContext &) -> Result<ModelContextSnapshot> {
+                ModelContextSnapshot snapshot;
+                snapshot.current = [&, revision = revised.load()] { return revised == revision; };
+                snapshot.refreshable = [refreshable] { return refreshable; };
+                return snapshot;
+            });
+        auto loop = fixture.make_loop(ConversationLoopConfig{});
+        fixture.provider_->on_after_response(0, [&] {
+            revised = true;
+            (void)loop.enqueue_user_message("correction");
+        });
+        const auto result = loop.run(fixture.spec_, conversation_context());
+        MIRA_CHECK(result &&
+                   result.value().outcome == (refreshable ? ConversationOutcome::Answered
+                                                          : ConversationOutcome::Cancelled));
+        MIRA_CHECK(result.value().answer == (refreshable ? "new answer" : ""));
+        MIRA_CHECK(result.value().recoveries == (refreshable ? 1U : 0U));
+        MIRA_CHECK(fixture.provider_->requests().size() == (refreshable ? 2U : 1U));
+    }
     return 0;
 }
 
@@ -989,6 +1036,8 @@ int continuation_budget_exhaustion_settles_output_limit() {
 }
 
 int main() {
+    MIRA_CHECK(cancellation_precedes_input_refresh() == 0);
+    MIRA_CHECK(correction_cannot_revive_a_rejected_model_call() == 0);
     if (const int code = stream_failure_never_triggers_implicit_replay(); code != 0)
         return code;
     if (signed_thinking_replayed_before_tool_results())
@@ -1015,7 +1064,7 @@ int main() {
     if (const int code = refusal_fails_closed(); code != 0) {
         return code;
     }
-    if (const int code = content_filtered_response_fails_closed_without_a_retry(); code != 0) {
+    if (const int code = terminal_provider_status_never_requests_another_answer(); code != 0) {
         return code;
     }
     if (const int code = pre_cancelled_context_settles_cancelled(); code != 0) {

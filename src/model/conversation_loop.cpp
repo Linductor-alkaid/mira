@@ -595,26 +595,18 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
         result.turns.push_back(std::move(record));
     };
     while (continuous || result.total_turns < config_.max_turns) {
-        if (context.cancelled()) {
-            result.outcome = ConversationOutcome::Cancelled;
-            result.safe_summary = "cancellation requested";
+        if (loop_support::stopped(context, result))
             break;
-        }
-
-        if (context.expired(Timestamp::now())) {
-            result.outcome = ConversationOutcome::Failed;
-            result.safe_summary = "conversation deadline expired";
-            break;
-        }
         continuous_support::add_counter(result.total_turns);
         ConversationTurnRecord record;
         record.turn = result.total_turns;
-        const auto refresh_for_input = [&] {
-            if (!user_input_pending())
+        const auto refresh_if_needed = [&](bool stale_context = false) {
+            if (!stale_context && !user_input_pending())
                 return false;
             if (can_recover()) {
                 record_recovery();
-                record.note = "new user input; discard old completion and rebuild";
+                record.note = stale_context ? "context changed; rebuilding from current state"
+                                            : "new user input; discard old completion and rebuild";
             } else {
                 result.outcome = ConversationOutcome::Failed;
                 result.safe_summary = "user input refresh budget exhausted";
@@ -683,23 +675,11 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
         feedback.clear();
         record.model_request = request.value().request_id;
 
-        OperationContext model_context = context;
-        model_context.operation = request.value().operation_id;
-        model_context.deadline =
-            context.deadline.has_value()
-                ? std::min(context.deadline.value(),
-                           std::chrono::steady_clock::now() + config_.model_call_deadline)
-                : std::chrono::steady_clock::now() + config_.model_call_deadline;
-
-        if (context.cancelled_or_expired(Timestamp::now())) {
-            result.outcome =
-                context.cancelled() ? ConversationOutcome::Cancelled : ConversationOutcome::Failed;
-            result.safe_summary = context.cancelled()
-                                      ? "cancellation requested before model dispatch"
-                                      : "conversation deadline expired";
+        const auto model_context =
+            loop_support::model_context(context, request.value(), config_.model_call_deadline);
+        if (loop_support::stopped(model_context, result))
             break;
-        }
-        if (refresh_for_input()) {
+        if (refresh_if_needed()) {
             if (result.outcome == ConversationOutcome::Failed)
                 break;
             continue;
@@ -729,44 +709,18 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
             retain_turn(std::move(record));
             continue;
         }
-        if (!call) {
-            if (call.error().code == ErrorCode::Cancelled) {
-                result.outcome = ConversationOutcome::Cancelled;
-                result.safe_summary = "model call was cancelled";
-                break;
-            }
-            result.outcome = ConversationOutcome::Failed;
-            result.safe_summary = "model call failed: " + call.error().safe_message;
+        if (call)
+            result.last_usage = call.value().response.usage;
+        if (loop_support::model_stopped(model_context, call, can_recover(), result)) {
+            if (call && call.value().admitted)
+                retain_turn(std::move(record));
             break;
         }
-        auto outcome = std::move(call).value();
-
-        result.last_usage = outcome.response.usage;
-        if (refresh_for_input()) {
+        const auto &outcome = call.value();
+        if (refresh_if_needed(!outcome.admitted)) {
             if (result.outcome == ConversationOutcome::Failed)
                 break;
             continue;
-        }
-
-        if (!outcome.admitted) {
-            if (outcome.context_refreshable && can_recover()) {
-                record_recovery();
-                record.note = "context changed; rebuilding from current state";
-                retain_turn(std::move(record));
-                continue;
-            }
-            result.outcome = ConversationOutcome::Cancelled;
-            result.safe_summary = outcome.rejection_reason;
-            break;
-        }
-
-        if (context.cancelled_or_expired(Timestamp::now())) {
-            result.outcome =
-                context.cancelled() ? ConversationOutcome::Cancelled : ConversationOutcome::Failed;
-            result.safe_summary = context.cancelled()
-                                      ? "model completion arrived after cancellation"
-                                      : "conversation deadline expired";
-            break;
         }
         if (tools_ && tools_->acknowledge_reads_)
             tools_->acknowledge_reads_(request.value().input, context);
@@ -781,13 +735,6 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
             }
             result.outcome = ConversationOutcome::Failed;
             result.safe_summary = "provider did not honor tool choice after recovery";
-            break;
-        }
-        if (parse_outcome == DecisionParseOutcome::Refused ||
-            parse_outcome == DecisionParseOutcome::ContentFiltered) {
-            result.outcome = ConversationOutcome::Failed;
-            result.safe_summary = "model refused or was filtered; no policy bypass";
-            retain_turn(std::move(record));
             break;
         }
         if (parse_outcome == DecisionParseOutcome::Ambiguous) {
@@ -893,7 +840,7 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                 retain_turn(std::move(record));
                 break;
             }
-            if (refresh_for_input()) {
+            if (refresh_if_needed()) {
                 if (result.outcome == ConversationOutcome::Failed)
                     break;
                 continue;
@@ -1017,7 +964,7 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                     continue;
                 }
             }
-            if (refresh_for_input()) {
+            if (refresh_if_needed()) {
                 if (result.outcome == ConversationOutcome::Failed)
                     break;
                 continue;

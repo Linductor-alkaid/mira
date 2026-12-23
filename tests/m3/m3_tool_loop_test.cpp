@@ -16,6 +16,7 @@
 
 #include <kairo/executor.hpp>
 
+#include <atomic>
 #include <memory>
 #include <string>
 #include <vector>
@@ -88,6 +89,96 @@ class ToolLoopFixture final {
 
     [[nodiscard]] const BuiltinToolSpec &wait_spec() const { return wait_spec_; }
 };
+
+int repair_failure_does_not_restart_reasoning() {
+    enum class Failure { Gateway, Refusal, Filter };
+    for (auto failure : {Failure::Gateway, Failure::Refusal, Failure::Filter}) {
+        ToolLoopFixture fixture;
+        std::vector<ModelResponse> script{text_response(R"({"action":"detonate","reason":"bad"})")};
+        // An exhausted script returns a non-retryable gateway error.
+        if (failure != Failure::Gateway) {
+            script.push_back(failure == Failure::Refusal ? refused_response()
+                                                         : content_filtered_response());
+            script.push_back(text_response(R"({"action":"done","reason":"must not be reached"})"));
+        }
+        fixture.use_provider(std::move(script));
+        auto loop = fixture.make_loop(AgentLoopConfig{});
+        ModelDoneVerifier verifier;
+        auto result = loop->run(fixture.spec_, plain_loop_context(), verifier);
+        MIRA_CHECK(result && result.value().outcome == LoopOutcome::Failed);
+        MIRA_CHECK(fixture.provider_->requests().size() == 2);
+        MIRA_CHECK(result.value().repairs == 1 && result.value().recoveries == 0);
+        MIRA_CHECK(result.value().safe_summary.starts_with(
+            failure == Failure::Gateway ? "model call failed" : "model refused or was filtered"));
+    }
+    return 0;
+}
+
+int correction_during_repair() {
+    for (bool cancel : {false, true}) {
+        ToolLoopFixture fixture;
+        const auto done = text_response(R"({"action":"done","reason":"ok"})");
+        fixture.use_provider(
+            {text_response(R"({"action":"detonate","reason":"bad"})"), done, done});
+        AgentLoopConfig config;
+        config.max_recoveries_per_step = cancel ? 0 : 1;
+        auto loop = fixture.make_loop(config);
+        std::atomic<bool> cancelled{false};
+        auto context = plain_loop_context();
+        context.cancellation_requested = [&] { return cancelled.load(); };
+        fixture.provider_->on_after_response(1, [&] {
+            (void)loop->enqueue_user_message("corrected goal");
+            cancelled = cancel;
+        });
+        ModelDoneVerifier verifier;
+        auto result = loop->run(fixture.spec_, context, verifier);
+        MIRA_CHECK(result && result.value().repairs == 1);
+        MIRA_CHECK(result.value().outcome ==
+                   (cancel ? LoopOutcome::Cancelled : LoopOutcome::Completed));
+        MIRA_CHECK(result.value().recoveries == (cancel ? 0U : 1U));
+        MIRA_CHECK(fixture.provider_->requests().size() == (cancel ? 2U : 3U));
+        if (!cancel)
+            MIRA_CHECK(fixture.provider_->request_text(2).find("corrected goal") !=
+                       std::string::npos);
+    }
+    return 0;
+}
+
+int repair_keeps_the_step_deadline_and_cannot_dispatch_tools() {
+    ToolLoopFixture fixture;
+    fixture.use_provider({text_response(R"({"action":"detonate","reason":"bad"})"),
+                          tool_call_response(fixture.wait_spec(), R"({"duration_ms":1})"),
+                          text_response(R"({"action":"done","reason":"ok"})")});
+    std::vector<OperationContext> calls;
+    fixture.gateway_->set_context_supplier(
+        [&](const ModelRequest &, const OperationContext &context) -> Result<ModelContextSnapshot> {
+            calls.push_back(context);
+            return ModelContextSnapshot{};
+        });
+    auto loop = fixture.make_loop(AgentLoopConfig{});
+    ModelDoneVerifier verifier;
+    auto result = loop->run(fixture.spec_, plain_loop_context(), verifier);
+    MIRA_CHECK(result && result.value().outcome == LoopOutcome::Completed);
+    MIRA_CHECK(result.value().repairs == 1 && result.value().recoveries == 1);
+    MIRA_CHECK(calls.size() == 3 && calls[0].deadline && calls[0].deadline == calls[1].deadline);
+    MIRA_CHECK(calls[0].operation == calls[1].operation);
+    MIRA_CHECK(fixture.provider_->request_text(2).find("waited_ms") == std::string::npos);
+    return 0;
+}
+
+int expired_task_does_not_observe() {
+    ToolLoopFixture fixture;
+    fixture.use_provider({});
+    auto loop = fixture.make_loop(AgentLoopConfig{});
+    ModelDoneVerifier verifier;
+    auto context = plain_loop_context();
+    context.deadline = Timestamp::now().monotonic;
+    auto result = loop->run(fixture.spec_, context, verifier);
+    MIRA_CHECK(result && result.value().outcome == LoopOutcome::Failed);
+    MIRA_CHECK(fixture.environment_->observation_count() == 0 &&
+               fixture.provider_->requests().empty());
+    return 0;
+}
 
 int tool_round_trips_through_the_loop() {
     ToolLoopFixture fixture;
@@ -336,6 +427,10 @@ int conversation_events_without_tools() {
 } // namespace
 
 int main() {
+    MIRA_CHECK(repair_failure_does_not_restart_reasoning() == 0);
+    MIRA_CHECK(correction_during_repair() == 0);
+    MIRA_CHECK(repair_keeps_the_step_deadline_and_cannot_dispatch_tools() == 0);
+    MIRA_CHECK(expired_task_does_not_observe() == 0);
     MIRA_CHECK(tool_batch_stops_at_the_next_dispatch_boundary() == 0);
     MIRA_CHECK(repeated_call_identity(true) == 0);
     MIRA_CHECK(repeated_call_identity(false) == 0);
