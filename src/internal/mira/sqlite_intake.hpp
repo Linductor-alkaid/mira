@@ -23,12 +23,15 @@ struct IntakeWork final {
     std::string usage;
     std::string scope;
     bool held = false;
-    std::string prior; // sealed operation records in order, one JSON object per line
+    std::string prior;     // sealed operation records in order, one JSON object per line
+    bool waiting = false;  // paused solely by a newer input, eligible for a targeted revisit
+    std::string relations; // work-bound judgments made by this input, never a global release
 };
 
 struct SealedOperation final {
     OperationId operation;
     std::string evidence;
+    std::string relations{};
 };
 
 // One serial owner of durable intake. A missing original means lookup only.
@@ -44,6 +47,8 @@ class SqliteIntake final {
                                               std::optional<std::string> original);
     Result<std::future<Result<IntakeWork>>> progress(Id128 acceptance);
     Result<std::optional<IntakeWork>> next(std::int64_t after);
+    // Newest first. Only originals with identical scope and destination.
+    Result<std::vector<IntakeWork>> candidates(const IntakeWork &);
     // The scan includes unfinished operations for lookup only. A matching
     // recovered operation can move to Failed (accounting, no live answer).
     // Seal the current operation in the same commit that prepares the next.

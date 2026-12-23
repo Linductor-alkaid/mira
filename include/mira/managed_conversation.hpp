@@ -69,7 +69,9 @@ enum class HostAccess {
     // Each grant covers both the platform operation and feedback to this model.
     ExecuteCommand,
     ReadFile,
-    CommitFile
+    CommitFile,
+    // With Infer, allow a separate comparison of originals on this exact route.
+    CompareInputs
 };
 enum class DeliveryState { Unknown, NotSent, Delivered, Uncertain };
 
@@ -139,7 +141,7 @@ struct WorkView final {
     std::uint64_t generation = 0;
     TaskState state{};
     std::string visible_result;
-    // A newer unclassified input in the same authenticated scope. Not a
+    // A newer input still constrains this work in its authenticated scope. Not a
     // cancellation, a disclosure of the new message, or permission to act.
     bool held_by_newer_input = false;
 };

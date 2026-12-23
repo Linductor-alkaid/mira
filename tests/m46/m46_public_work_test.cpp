@@ -22,6 +22,8 @@ int correction_during_check(kairo::Executor &executor, bool builtin) {
     auto gate = release.get_future();
     int checks = 0;
     config.channel.authorized = [&](const HostRoute &, HostAccess access) {
+        if (access == HostAccess::CompareInputs)
+            return false;
         if (access == HostAccess::Infer && ++checks == 2) {
             checking.set_value();
             if (gate.wait_for(5s) != std::future_status::ready)

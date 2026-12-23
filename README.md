@@ -16,7 +16,7 @@
 ---
 
 > **M46-04: restricted intake and private drafting, not a released SDK.** The [new service](docs/api/managed-conversation.md) has one conversation entry: `open + receive`.
-> Inputs persist across restarts. With `Infer` permission, Mira can produce a private draft. On authorized routes, Mira can use `exec` directly or use `read`, `grep`, `edit` and `write` with trusted platform adapters. `progress` shows status, not draft text. No replies are sent. Use a fresh private test directory; there is no legacy fallback or migration.
+> Inputs persist across restarts. With `Infer` permission, Mira can produce a private draft. An additional `CompareInputs` grant allows a tool-free comparison of recent inputs on the same route. On authorized routes, Mira can use `exec` directly or use `read`, `grep`, `edit` and `write` with trusted platform adapters. `progress` shows status, not draft text. No replies are sent. Use a fresh private test directory; there is no legacy fallback or migration.
 
 Mira is a runtime for building autonomous agents that perceive an environment,
 reason with an LLM/VLM, act, and verify the outcome through an environment

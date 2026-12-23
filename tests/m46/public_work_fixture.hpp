@@ -20,6 +20,11 @@ inline const InboundMessage first{{route, "1"}, "first original", {}};
 inline const InboundMessage second{{route, "2"}, "second original", first.input};
 inline HostWait wait() { return {Clock::now() + 5s, {}}; }
 
+inline bool comparison(const ModelRequest &request) {
+    return !request.input.empty() &&
+           request.input.front().provenance.source == "mira.input-relations.v1";
+}
+
 enum class Evidence { Normal, Unwritten, Empty, Stale, Contradictory };
 class Model final : public IModelProvider {
   public:
@@ -46,7 +51,8 @@ class Model final : public IModelProvider {
                                 const ProviderInferOptions &) override {
         ++calls;
         if (!ctx.deadline || ctx.operation != request.operation_id ||
-            (files      ? request.tools.empty()
+            (comparison(request) ? !request.tools.empty()
+             : files             ? request.tools.empty()
              : commands ? request.tools.size() != 1 || request.tools.front().wire_name != "exec"
                         : !request.tools.empty()))
             invalid = true;
@@ -109,7 +115,9 @@ struct Fixture {
                 .data_directory = root,
                 .agent_id = agent,
                 .routes = {route},
-                .channel = {[](const HostRoute &, HostAccess) { return true; },
+                .channel = {[](const HostRoute &, HostAccess access) {
+                                return access != HostAccess::CompareInputs;
+                            },
                             [this](const HostRoute &, std::string_view, const OperationContext &) {
                                 ++effects;
                                 return DeliveryState::Delivered;

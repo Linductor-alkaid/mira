@@ -23,6 +23,8 @@ struct WorkSignal final {
 struct WorkInput final {
     HostRoute route;
     std::string text;
+    JsonValue identity;
+    JsonValue refers_to;
 };
 bool permitted(const ServiceConfig &, const HostRoute &, HostAccess);
 Result<WorkInput> unpack(const IntakeWork &);

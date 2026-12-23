@@ -981,12 +981,15 @@ mira_add_test(mira_m46_public_intake_test m46/m46_public_intake_test.cpp "integr
 target_link_libraries(mira_m46_public_intake_test PRIVATE Mira::memory_host)
 mira_add_test(mira_m46_public_work_test m46/m46_public_work_test.cpp "integration;m46")
 target_link_libraries(mira_m46_public_work_test PRIVATE Mira::memory_host)
+mira_add_test(mira_m46_public_relations_test m46/m46_public_relations_test.cpp "integration;m46")
+target_link_libraries(mira_m46_public_relations_test PRIVATE Mira::memory_host)
 mira_add_test(mira_m46_public_files_test m46/m46_public_files_test.cpp "integration;m46")
 target_link_libraries(mira_m46_public_files_test PRIVATE Mira::memory_host)
 if(Python3_Interpreter_FOUND)
     add_test(NAME mira_m46_work_crash_test
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m46/work_crash_test.py"
-            $<TARGET_FILE:mira_m46_public_work_test> $<TARGET_FILE:mira_m46_public_files_test>)
+            $<TARGET_FILE:mira_m46_public_work_test> $<TARGET_FILE:mira_m46_public_files_test>
+            $<TARGET_FILE:mira_m46_public_relations_test>)
     set_tests_properties(mira_m46_work_crash_test PROPERTIES LABELS "integration;m46" TIMEOUT 40)
 endif()
 
