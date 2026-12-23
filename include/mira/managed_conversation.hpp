@@ -66,6 +66,7 @@ enum class HostAccess {
     Inspect,
     Control,
     DefineWorkflow,
+    // Start this turn. External context spans all endpoints of this Mira.
     Infer,
     ReconcileModel,
     // Each grant covers both the platform operation and feedback to this model.

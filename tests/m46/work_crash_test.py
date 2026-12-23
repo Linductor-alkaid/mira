@@ -38,16 +38,16 @@ with tempfile.TemporaryDirectory() as root:
         if (completed[0] != 'Completed' or completed[2] or
                 settled['status'] != 'responded' or settled['output'] != '5'):
             raise SystemExit('unexpected outbound message or missing usage evidence')
-        db.execute("UPDATE store_meta SET value = '9.0' WHERE key = 'schema_version'")
+        db.execute("UPDATE store_meta SET value = '10.0' WHERE key = 'schema_version'")
     db.close()
     old = run(root, 'recover')
     if old.returncode != 1 or 'check failed: service' not in old.stderr:
         raise SystemExit(f'old schema accepted: {old!r}')
     db = sqlite3.connect(Path(root) / 'intake.db')
     with db:
-        if db.execute("SELECT value FROM store_meta WHERE key = 'schema_version'").fetchone() != ('9.0',):
+        if db.execute("SELECT value FROM store_meta WHERE key = 'schema_version'").fetchone() != ('10.0',):
             raise SystemExit('old schema version was overwritten')
-        db.execute("UPDATE store_meta SET value = '10.0' WHERE key = 'schema_version'")
+        db.execute("UPDATE store_meta SET value = '11.0' WHERE key = 'schema_version'")
         db.execute("UPDATE intake SET usage = ? WHERE phase = 'Reasoning'", (completed[3],))
     db.close()
     damaged = run(root, 'recover')
@@ -278,12 +278,36 @@ def delivery_row(root):
         db.close()
 
 
+def delivery_position(root):
+    db = sqlite3.connect(Path(root) / 'intake.db')
+    try:
+        return db.execute('SELECT sent_sequence FROM intake WHERE sequence=1').fetchone()[0]
+    finally:
+        db.close()
+
+
+with tempfile.TemporaryDirectory() as root:
+    if delivery(root, 'init', 'memory').returncode:
+        raise SystemExit('cannot prepare delivery order fault')
+    db = sqlite3.connect(Path(root) / 'intake.db')
+    with db:
+        db.execute("CREATE TRIGGER block_take BEFORE UPDATE OF sent_sequence ON intake "
+                   "BEGIN SELECT RAISE(ABORT,'blocked'); END")
+    db.close()
+    rejected = delivery(root, 'write-fail')
+    if (rejected.returncode or not rejected.stdout or delivery_position(root) is not None or
+            delivery_row(root)[0] != 'NotSent'):
+        raise SystemExit(f'failed order write handed out a body or hid the error: {rejected!r}')
+
+
 for crash, outcome in [('before', None), ('after', 'positive'), ('after', 'negative')]:
     with tempfile.TemporaryDirectory() as root:
         lost = delivery(root, crash)
         if lost.returncode != (54 if crash == 'before' else 55):
             raise SystemExit(f'channel did not reach {crash} take: {lost!r}')
         row = delivery_row(root)
+        if delivery_position(root) != (None if crash == 'before' else 2):
+            raise SystemExit('delivery position was not assigned at channel take')
         evidence = json.loads(row[4])
         proof = lost.stderr.strip()
         if (row[:2] != ('Sending', lost.stdout.strip()) or json.loads(row[2]) != sent('好') or
@@ -296,7 +320,7 @@ for crash, outcome in [('before', None), ('after', 'positive'), ('after', 'negat
                     or delivery_row(root) != row):
                 raise SystemExit(f'{mode} changed an unresolved delivery: {query!r}')
         if not outcome:
-            continue  # no channel ever took the offer, but Mira cannot know that
+            continue  # no handoff position or delivery evidence
         query = delivery(root, outcome, proof)
         expected = 'Delivered' if outcome == 'positive' else 'NotSent'
         if (query.returncode or query.stdout != lost.stdout or
@@ -344,6 +368,9 @@ with tempfile.TemporaryDirectory() as root:
     blocked = delivery(root, 'blocked', 'memory')
     if blocked.returncode or blocked.stdout or delivery_row(root) != row or experiences(root):
         raise SystemExit(f'blocked memory changed original operation: {blocked!r}')
+    pending_history = delivery(root, 'history', 'memory')
+    if pending_history.returncode or delivery_position(root) != 2 or experiences(root):
+        raise SystemExit(f'confirmed delivery lost while memory blocked: {pending_history!r}')
     db = sqlite3.connect(Path(root) / 'intake.db')
     with db:
         db.execute('DROP TRIGGER block_memory')
@@ -363,8 +390,21 @@ with tempfile.TemporaryDirectory() as root:
     again = delivery(root, 'repair', 'memory')
     if again.returncode or again.stdout or experiences(root) != recorded:
         raise SystemExit(f'settled reply was processed again: {again!r}')
+    history = delivery(root, 'repaired-history', 'memory')
+    if history.returncode or delivery_position(root) != 2 or experiences(root) != recorded:
+        raise SystemExit(f'repair changed the original timeline: {history!r}')
     db = sqlite3.connect(Path(root) / 'intake.db')
     with db:
+        if db.execute('SELECT sequence FROM intake ORDER BY sequence').fetchall() != [(1,), (3,), (4,)]:
+            raise SystemExit('reopen did not restore the shared high-water mark')
+        db.execute('UPDATE intake SET sent_sequence=5 WHERE sequence=1')
+    db.close()
+    damaged = delivery(root, 'repair', 'memory')
+    if damaged.returncode != 1 or 'check failed: service' not in damaged.stderr:
+        raise SystemExit(f'corrupt delivery order accepted: {damaged!r}')
+    db = sqlite3.connect(Path(root) / 'intake.db')
+    with db:
+        db.execute('UPDATE intake SET sent_sequence=2 WHERE sequence=1')
         db.execute('DELETE FROM reply_experience')
     db.close()
     broken = delivery(root, 'repair', 'memory')

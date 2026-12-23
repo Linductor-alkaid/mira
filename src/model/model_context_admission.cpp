@@ -143,7 +143,9 @@ Result<AdmittedModelRequest> admit_model_request(const ModelRequest &original,
                             candidate.authority == ContextAuthority::RetrievedMemory;
         const bool summary = candidate.kind == ContextItemKind::CheckpointSummary &&
                              candidate.authority == ContextAuthority::UntrustedExternalData;
-        if (!memory && !summary)
+        const bool external = candidate.kind == ContextItemKind::HistoricalPayload &&
+                              candidate.authority == ContextAuthority::UntrustedExternalData;
+        if (snapshot.external_sequence ? !external : !memory && !summary)
             return invalid_candidate(i, "invalid kind or authority");
         if (candidate.pinned)
             return invalid_candidate(i, "pinned item");
@@ -210,13 +212,18 @@ Result<AdmittedModelRequest> admit_model_request(const ModelRequest &original,
                std::tuple{partition_of(build.items[b].kind), build.items[b].sequence, b};
     });
     std::vector<ModelInputItem> prefix;
+    std::ptrdiff_t before_current = 0;
     const auto original_input_count = admitted.request.input.size();
     for (std::size_t i = 0; i < order.size(); ++i) {
         if (order[i] < original_count)
             continue;
-        auto &destination = snapshot.prepend_history && build.items[order[i]].wire_role
-                                ? prefix
-                                : admitted.request.input;
+        const auto &candidate = build.items[order[i]];
+        const bool history =
+            snapshot.external_sequence || (snapshot.prepend_history && candidate.wire_role);
+        auto &destination = history ? prefix : admitted.request.input;
+        if (history &&
+            (!snapshot.external_sequence || candidate.sequence < *snapshot.external_sequence))
+            ++before_current;
         destination.push_back(admitted.context.input[i]);
         if (admitted.context.item_audit[order[i]].disposition == ContextItemDisposition::Selected) {
             const auto source =
@@ -245,9 +252,13 @@ Result<AdmittedModelRequest> admit_model_request(const ModelRequest &original,
                 return std::holds_alternative<ToolResultPart>(part);
             }))
             return invalid("recalled history requires an original leading user message");
-        admitted.request.input.insert(
+        auto first = admitted.request.input.insert(
             admitted.request.input.begin() + std::distance(request.input.begin(), current),
             std::make_move_iterator(prefix.begin()), std::make_move_iterator(prefix.end()));
+        // Put the pinned original back at its own time, ahead of any later
+        // facts but never past the first tool call.
+        std::rotate(first + before_current, first + std::ssize(prefix),
+                    first + std::ssize(prefix) + 1);
     }
     std::vector<context_time::Location> conversation_times;
     std::vector<context_time::Location> memory_times;

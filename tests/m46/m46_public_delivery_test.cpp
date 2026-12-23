@@ -37,6 +37,120 @@ bool direct(const HostRoute &r, HostAccess access) {
                           access == HostAccess::Infer || access == HostAccess::Send);
 }
 
+int timeline(kairo::Executor &executor) {
+    for (auto result :
+         {DeliveryState::Delivered, DeliveryState::Uncertain, DeliveryState::NotSent}) {
+        Fixture f;
+        auto cfg = f.config(executor);
+        cfg.routes.push_back(other_route);
+        cfg.channel.authorized = [](const auto &, HostAccess a) {
+            return a != HostAccess::CompareInputs;
+        };
+        cfg.tools = {notes()};
+        f.model->sending = true;
+        const InboundMessage b{{other_route, "1"}, "remote original", {}};
+        const InboundMessage c{{route, "3"}, "third original", {}};
+        const InboundMessage d{{route, "4"}, "fourth original", {}};
+        const std::string sent = "posted once";
+        ManagedConversation *api = nullptr;
+        DeliveryReceipt proof;
+        cfg.channel.send = [&](const auto &target, DeliveryOffer &offer, const auto &ctx) {
+            ++f.effects;
+            // B arrives after preparation, C after handoff but before receipt.
+            if (target != other_route || !api->receive(b, wait()).acceptance)
+                f.model->invalid = true;
+            const auto *body = offer.take();
+            if (!body || body->text != sent || !api->receive(c, wait()).acceptance) {
+                f.model->invalid = true;
+                return DeliveryReceipt{};
+            }
+            proof = {ctx.operation, body->binding, DeliveryState::Delivered};
+            return DeliveryReceipt{ctx.operation, body->binding, result};
+        };
+        cfg.channel.lookup = [&](const auto &target, OperationId op, const auto &) {
+            ++f.effects;
+            if (target != other_route || op != proof.operation)
+                f.model->invalid = true;
+            return proof;
+        };
+        std::vector<std::string> frames;
+        f.model->run = [&](const ModelRequest &request, const auto &) {
+            frames.push_back(messages(request));
+            if (frames.size() == 1)
+                return send_to(request, other_route, sent);
+            if (frames.size() == 5 && request.input.size() != 3)
+                f.model->invalid = true;
+            return text_response("private draft");
+        };
+        auto service = ManagedConversation::open(cfg);
+        MIRA_CHECK(service);
+        api = service.value().get();
+        auto a = api->receive(first, wait()).acceptance;
+        MIRA_CHECK(a && until(*api, *a,
+                              result == DeliveryState::Uncertain   ? TaskState::Recovering
+                              : result == DeliveryState::Delivered ? TaskState::Completed
+                                                                   : TaskState::Failed));
+        auto second_id = api->receive(b, wait()).acceptance;
+        auto third_id = api->receive(c, wait()).acceptance;
+        MIRA_CHECK(second_id && third_id &&
+                   until(*api, *second_id, TaskState::Completed, other_route) &&
+                   until(*api, *third_id, TaskState::Completed));
+        MIRA_CHECK(api->close(wait()) && !f.model->invalid && f.model->calls == 3);
+        cfg.tools.clear();
+        f.model->sending = false;
+        // B cannot start another turn. It still belongs to Mira's history for D.
+        cfg.channel.authorized = [](const HostRoute &r, HostAccess access) {
+            return access != HostAccess::CompareInputs &&
+                   !(access == HostAccess::Infer && r == other_route);
+        };
+        auto reopened = ManagedConversation::open(cfg);
+        MIRA_CHECK(reopened && reopened.value()->receive(first, wait()).acceptance == a);
+        auto fourth = reopened.value()->receive(d, wait()).acceptance;
+        MIRA_CHECK(fourth && until(*reopened.value(), *fourth, TaskState::Completed));
+        MIRA_CHECK(reopened.value()->close(wait()).value().pending_work == 0 && !f.model->invalid);
+        f.model->input_slots(3);
+        auto limited = ManagedConversation::open(cfg);
+        MIRA_CHECK(limited);
+        auto fifth =
+            limited.value()->receive({{route, "5"}, "fifth original", {}}, wait()).acceptance;
+        MIRA_CHECK(fifth && until(*limited.value(), *fifth, TaskState::Completed));
+        MIRA_CHECK(limited.value()->close(wait()) && !f.model->invalid && f.model->calls == 5 &&
+                   f.effects == (result == DeliveryState::Uncertain ? 2 : 1));
+        // Examine only after close: these are the actual provider inputs for B, C and D.
+        for (std::size_t i = 1; i <= 3; ++i) {
+            const auto &text = frames.at(i);
+            auto once = [&](const auto &token) {
+                return text.find(token) != std::string::npos &&
+                       text.find(token) == text.rfind(token);
+            };
+            MIRA_CHECK(once(first.text) && once(b.text) && once(c.text));
+            MIRA_CHECK(text.find(first.text) < text.find(b.text) &&
+                       text.find(b.text) < text.find(c.text));
+            MIRA_CHECK(once("Request: " + (i == 1 ? b.text : i == 2 ? c.text : d.text)));
+            MIRA_CHECK(text.find(R"("source":"someone","channel":"local")") != std::string::npos);
+            MIRA_CHECK(text.find("internal note") == std::string::npos &&
+                       text.find("private draft") == std::string::npos);
+            const bool visible = result == DeliveryState::Delivered ||
+                                 (result == DeliveryState::Uncertain && i == 3);
+            if (visible) {
+                MIRA_CHECK(once(sent) && once("Delivered: "));
+                MIRA_CHECK(text.find(b.text) < text.find(sent) &&
+                           text.find(sent) < text.find(c.text));
+                MIRA_CHECK(once(R"("target":{"source":"another","channel":"remote")"));
+            } else {
+                MIRA_CHECK(text.find(sent) == std::string::npos);
+            }
+        }
+        // One optional slot: only the most recent original fits.
+        const auto &limited_text = frames.back();
+        MIRA_CHECK(limited_text.find(d.text) < limited_text.find("Request: fifth original") &&
+                   limited_text.find("Request: fifth original") != std::string::npos &&
+                   limited_text.find(c.text) == std::string::npos &&
+                   limited_text.find(sent) == std::string::npos);
+    }
+    return 0;
+}
+
 int internal_text(kairo::Executor &executor) {
     Fixture f;
     auto cfg = f.config(executor);
@@ -450,6 +564,40 @@ int memory_probe(kairo::Executor &executor, std::string_view mode, const char *r
     cfg.data_directory = root;
     cfg.agent_id = *Id128::parse("11111111111111111111111111111111");
     cfg.pending_inputs = 1;
+    if (mode == "history" || mode == "repaired-history") {
+        auto incoming = second;
+        if (mode == "repaired-history")
+            incoming = {{route, "3"}, "after repair", {}};
+        // Inspect the same conversation before and after experience repair.
+        // The previous channel and its tool need not be installed anymore.
+        cfg.pending_inputs = 2;
+        f.model->commands = true;
+        cfg.execute_command = [&](const auto &, CommandOffer &offer,
+                                  const auto &ctx) -> Result<CommandExit> {
+            if (!offer.take())
+                f.model->invalid = true;
+            ++f.effects;
+            return CommandExit{ctx.operation, 7, "fixture-private-output"};
+        };
+        f.model->run = [&](const ModelRequest &req, const auto &) {
+            const auto text = messages(req);
+            if (!(text.find(first.text) < text.find("final reply") &&
+                  text.find("final reply") < text.find("Request: " + incoming.text)) ||
+                text.find("final reply") != text.rfind("final reply") ||
+                text.find("Request: " + incoming.text) == std::string::npos ||
+                (f.model->calls == 2 &&
+                 (!feedback(req) || req.input.back().provenance.source != "mira.tool-result.v1")))
+                f.model->invalid = true;
+            return f.model->calls == 1 ? propose(req) : text_response("internal");
+        };
+        auto service = ManagedConversation::open(cfg);
+        MIRA_CHECK(service);
+        auto id = service.value()->receive(incoming, wait()).acceptance;
+        MIRA_CHECK(id && until(*service.value(), *id, TaskState::Completed));
+        MIRA_CHECK(service.value()->close(wait()) && f.effects == 1 && f.model->calls == 2 &&
+                   !f.model->invalid);
+        return 0;
+    }
     const bool live = mode == "confirm";
     cfg.routes.push_back(other_route);
     cfg.channel.authorized = [&](const auto &r, HostAccess access) {
@@ -535,7 +683,7 @@ int probe(kairo::Executor &executor, std::string_view mode, const char *root,
     auto cfg = f.config(executor);
     cfg.data_directory = root;
     cfg.agent_id = *Id128::parse("11111111111111111111111111111111");
-    const bool crash = mode == "before" || mode == "after";
+    const bool crash = mode == "before" || mode == "after" || mode == "write-fail";
     cfg.routes = crash ? std::vector<HostRoute>{route, other_route}
                        : std::vector<HostRoute>{other_route, route};
     f.model->sending = true;
@@ -557,6 +705,8 @@ int probe(kairo::Executor &executor, std::string_view mode, const char *root,
         if (mode == "before")
             std::_Exit(54);
         const auto *body = offer.take();
+        if (mode == "write-fail" && !body)
+            return {};
         if (!body)
             std::_Exit(1);
         std::cerr << body->binding.to_string() << std::endl;
@@ -580,6 +730,19 @@ int probe(kairo::Executor &executor, std::string_view mode, const char *root,
     MIRA_CHECK(service);
     auto id = service.value()->receive(first, wait()).acceptance;
     MIRA_CHECK(id);
+    if (mode == "write-fail") {
+        auto limit = wait();
+        while (true) {
+            auto view = service.value()->progress(route, *id, limit);
+            if (!view) {
+                MIRA_CHECK(view.error().code == ErrorCode::Unavailable);
+                break;
+            }
+            MIRA_CHECK(Clock::now() < limit.deadline);
+        }
+        MIRA_CHECK(service.value()->close(wait()).value().pending_effects.empty());
+        return 0;
+    }
     if (crash) {
         (void)until(*service.value(), *id, TaskState::Completed);
         return 1;
@@ -616,6 +779,7 @@ int main(int argc, char **argv) {
             MIRA_CHECK(probe(executor, argv[1], argv[2], argv[3]) == 0);
         }
     } else {
+        MIRA_CHECK(timeline(executor) == 0);
         MIRA_CHECK(internal_text(executor) == 0);
         MIRA_CHECK(environment_catalog(executor) == 0);
         MIRA_CHECK(invalid_action(executor) == 0);

@@ -58,8 +58,11 @@ int before_take(kairo::Executor &executor, bool revoke) {
             return text_response(independent);
         }
         const bool old = f.model->calls == 3;
-        if (comparison(request) || contains(request, first.text) != old ||
-            contains(request, second.text) == old || contains(request, independent))
+        const auto frame = messages(request);
+        if (comparison(request) || request.input.size() != 3 ||
+            frame.find(first.text) >= frame.find(second.text) ||
+            frame.find("Request: " + (old ? first.text : second.text)) == std::string::npos ||
+            frame.find(second.text) == std::string::npos || contains(request, independent))
             f.model->invalid = true;
         if (!old && revoke)
             allowed = false;
@@ -98,7 +101,7 @@ int verdicts(kairo::Executor &executor) {
                 return text_response(accept);
             }
             if (review_reply(request) &&
-                (contains(request, first.text) || !contains(request, R"("effect":"hold")") ||
+                (!contains(request, first.text) || !contains(request, R"("effect":"hold")") ||
                  request.budget.max_requests != (answer == R"({"1":"unclear"})" ? 2u : 3u)))
                 f.model->invalid = true;
             if (!comparison(request))
@@ -204,7 +207,7 @@ int boundaries(kairo::Executor &executor) {
                     allowed = false;
                 else if (scenario != Case::Incomplete && scenario != Case::Mixed)
                     f.model->invalid = true;
-            } else if (f.model->calls > 1 && contains(request, first.text)) {
+            } else if (f.model->calls > 1 && !contains(request, first.text)) {
                 f.model->invalid = true;
             }
             auto result = text_response(independent);
@@ -385,7 +388,7 @@ int withdrawals(kairo::Executor &executor) {
                 const auto effect = scenario == Case::Accept    ? "cancel"
                                     : scenario == Case::Decline ? "release"
                                                                 : "hold";
-                if (contains(request, first.text) || !contains(request, second.text) ||
+                if (!contains(request, first.text) || !contains(request, second.text) ||
                     !contains(request, std::string("\"effect\":\"") + effect + "\""))
                     f.model->invalid = true;
             } else if (!(scenario == Case::Decline && contains(request, first.text)) &&

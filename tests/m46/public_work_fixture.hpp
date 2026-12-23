@@ -20,6 +20,16 @@ inline const InboundMessage first{{route, "1"}, "first original", {}};
 inline const InboundMessage second{{route, "2"}, "second original", first.input};
 inline HostWait wait() { return {Clock::now() + 5s, {}}; }
 
+inline std::string messages(const ModelRequest &request) {
+    std::string result;
+    for (const auto &item : request.input)
+        if (item.role == ModelRole::User)
+            for (const auto &part : item.content)
+                if (const auto *text = std::get_if<TextPart>(&part))
+                    result += text->text + "\n";
+    return result;
+}
+
 inline bool comparison(const ModelRequest &request) {
     return !request.input.empty() &&
            request.input.front().provenance.source == "mira.input-relations.v1";
@@ -70,6 +80,7 @@ class Model final : public IModelProvider {
     bool sending = false;
     bool custom_catalog = false;
     void slots(std::size_t n) { profile_.capabilities.limits.max_tools_per_request = n; }
+    void input_slots(std::size_t n) { profile_.capabilities.limits.max_input_items = n; }
     Result<ModelResponse> accept(ModelOffer &offer, const OperationContext &ctx,
                                  const ProviderInferOptions &options) override {
         if (refuse)

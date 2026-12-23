@@ -45,9 +45,9 @@ int correction_during_check(kairo::Executor &executor, bool builtin) {
     MIRA_CHECK(latest && !latest->held_by_newer_input);
     if (builtin) {
         auto requests = transport->recorded();
-        MIRA_CHECK(requests.size() == 1 &&
-                   requests.front().body.find(second.text) != std::string::npos &&
-                   requests.front().body.find(first.text) == std::string::npos);
+        MIRA_CHECK(
+            requests.size() == 1 && requests.front().body.find(second.text) != std::string::npos &&
+            requests.front().body.find(first.text) < requests.front().body.find(second.text));
     } else {
         MIRA_CHECK(f.model->calls == 1);
     }

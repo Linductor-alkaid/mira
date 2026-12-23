@@ -29,7 +29,15 @@ struct IntakeWork final {
     std::string relations;      // work-bound judgments made by this input, never a global release
     std::string outbound;       // retained for channel settlement, never a lookup argument
     bool reply_pending = false; // confirmed delivery without its experience
+    std::int64_t sent_sequence = 0; // channel take, not preparation or confirmation
     std::optional<ErrorCode> reply_memory_error{};
+};
+
+struct ExternalMessage final {
+    std::int64_t sequence;
+    Id128 id;
+    bool delivered;
+    std::string envelope;
 };
 
 struct SealedOperation final {
@@ -53,6 +61,9 @@ class SqliteIntake final {
     Result<std::optional<IntakeWork>> next(std::int64_t after);
     // Newest first. Only originals with identical scope and destination.
     Result<std::vector<IntakeWork>> candidates(const IntakeWork &);
+    // Newest first across all endpoints, excluding the current original.
+    Result<std::vector<ExternalMessage>> timeline(std::int64_t current, std::size_t count,
+                                                  std::size_t bytes);
     // The scan includes unfinished operations for lookup only. A matching
     // receipt settles accounting or delivery, never resumes the old loop.
     // Seal the current operation in the same commit that prepares the next.
@@ -64,6 +75,7 @@ class SqliteIntake final {
     Result<void> record_reply(const IntakeWork &);
     // Only the active operation can be taken, once, directly by its adapter.
     [[nodiscard]] bool take(OperationId);
+    Result<bool> take_delivery(Id128 acceptance, OperationId);
     void stop_handoffs();
     Result<std::size_t> close_until(std::chrono::steady_clock::time_point);
     // Read only after the writer drained.
