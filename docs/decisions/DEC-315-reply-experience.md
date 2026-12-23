@@ -1,6 +1,8 @@
 # DEC-315：按送达操作记经历，不用收件名额保存历史
 
-> 状态：Accepted · 日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Superseded · 日期：2026-12-21 · 负责人：Mira Maintainers
+>
+> 2026-12-21 由 [DEC-321](DEC-321-real-service-dependencies.md) 替代：下述临时装配不再作为实施依据，保留历史证据。
 >
 > 冻结里程碑：[M46-04 §20](../plans/m46-conversation-capability.md) · 依据：[记忆连续性 §2–3](../design/memory-continuity.md)、[运行收敛](../design/runtime-convergence.md)、[DEC-314](DEC-314-channel-handoff.md)。
 

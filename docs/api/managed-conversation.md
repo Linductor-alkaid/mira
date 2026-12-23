@@ -4,7 +4,9 @@
 >
 > 工作项：[M44-05](../plans/m44-public-contract-and-retirement.md)、[M46-04](../plans/m46-conversation-capability.md) · 依据：[DEC-301](../decisions/DEC-301-conversation-cutover.md)、[DEC-307](../decisions/DEC-307-asset-convergence.md)
 
-**M46-04 开放持久收件、受限推理、输入关系判断与更正裁决、平台命令与文件交接、答复交接与查证、已送达答复必记。** [公开实现](../../src/host/host_service.cpp)支持 `open`、`receive`、`inspect`、`progress` 和 `close`。
+**正式入口阻塞。** 按 [DEC-321](../decisions/DEC-321-real-service-dependencies.md)，保留 `open + receive`，撤销临时线路的验收认定。下文记录 `0cb17c0` 尚在构建的行为，不是后续接线要求。清除后、真实依赖就绪前 `open` 将返回 `UnsupportedCapability`，当前版本尚未实施该变更。
+
+[公开实现](../../src/host/host_service.cpp)支持 `open`、`receive`、`inspect`、`progress` 和 `close`。
 已受理的输入保留在私有目录中。`Infer` 允许提交模型处理。**模型写出“好”，不会有人收到。** 只有显式调用宿主提供的通信工具才会尝试发送，接收方由调用指定，不限于来信方。
 普通正文只结束本件处理，不保存为待发草稿。普通对外轮次已共用一条跨端点的交往时间线。尚未接入完整角色协作、业务任务派发或六类记忆的整理和评分。
 

@@ -5,8 +5,7 @@
 > 更新日期：2026-12-21
 > 适用范围：`include/mira/` 全部公共头文件与随包安装的 CMake 目标
 
-当前宿主只接[唯一服务](managed-conversation.md)，具体头文件和适配器见[宿主接口清单](host-api-surface.md)。
-**M46-04 受限验证**：`open`、`receive`、`inspect`、`progress`、`close` 可用；`Infer` 允许推理，普通正文不外发，另授 `CompareInputs` 可做[同路由输入关系判断与更正裁决](managed-conversation.md#输入关系判断)，支持受信平台的[命令](managed-conversation.md#平台命令交接)与[文件交接](managed-conversation.md#文件快照与条件提交)，显式调用宿主提供的环境工具[向指定端点交付](managed-conversation.md#答复交接与查证)，未决时重开只查原操作，已确认送达后[只补记、不重发](managed-conversation.md#答复必记与收件名额)。旧版 0.1 装配不兼容，不回退。
+[唯一服务](managed-conversation.md)的正式接线仍阻塞，见 [M46 §1–2](../plans/m46-conversation-capability.md)。[宿主接口清单](host-api-surface.md)描述当前源码；临时运行线路已列入清除清单，不据此接入宿主。旧版 0.1 装配不兼容，不回退。
 
 **破坏性变更**：[M44-01](../plans/m44-public-contract-and-retirement.md) 移除 `mira/temporal_policy.hpp` 和独立规则引擎。
 [旧 API](temporal-policy.md) 只供查阅。M44-02 移除 `mira/runtime_baseline.hpp`、`RuntimeBaseline` 及最小示例。

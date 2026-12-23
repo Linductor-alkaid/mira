@@ -1,6 +1,8 @@
 # DEC-313：识别提议不等于接受，按需裁决同路由更正
 
-> 状态：Accepted · 日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Superseded · 日期：2026-12-21 · 负责人：Mira Maintainers
+>
+> 2026-12-21 由 [DEC-321](DEC-321-real-service-dependencies.md) 替代：下述临时装配不再作为实施依据，保留历史证据。
 >
 > 冻结里程碑：[M46-04 §18](../plans/m46-conversation-capability.md) · 细化 [DEC-312](DEC-312-input-relations.md) 和[收件设计 §4](../design/host-intake.md)。
 

@@ -2,6 +2,8 @@
 
 > 状态：Accepted · 日期：2026-12-21 · 负责人：Mira Maintainers
 >
+> 按 [DEC-321](DEC-321-real-service-dependencies.md) 保留环境工具来源与显式行动原则；下述文本交付装配待撤，不是固定接口。
+>
 > 依据：维护者对 [M46-04](../plans/m46-conversation-capability.md) 的纠正。修订 [DEC-318](DEC-318-explicit-send.md) 的工具来源，保留 [DEC-317](DEC-317-role-context-and-action.md) 的显式行动语义。
 
 ## 决定

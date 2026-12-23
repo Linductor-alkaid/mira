@@ -1,6 +1,8 @@
 # DEC-312：逐件辨认输入关系，按约束恢复未交接工作
 
-> 状态：Accepted · 日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Superseded · 日期：2026-12-21 · 负责人：Mira Maintainers
+>
+> 2026-12-21 由 [DEC-321](DEC-321-real-service-dependencies.md) 替代：下述临时装配不再作为实施依据，保留历史证据。
 >
 > 冻结里程碑：[M46-04 §17](../plans/m46-conversation-capability.md) · 细化 [DEC-296](DEC-296-host-intake.md)、[DEC-305](DEC-305-capability-convergence.md)。
 

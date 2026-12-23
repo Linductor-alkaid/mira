@@ -26,7 +26,7 @@
 第七组[安装契约与其余资产](../design/asset-convergence.md)及 [DEC-307](../decisions/DEC-307-asset-convergence.md) 已确认：
 源码与安装包提供同一宿主契约，保留模拟器、视觉桥与跨平台验证，撤独立装配示例、基线运行时和独立时序规则引擎。
 第八组[分批实施与受限验证](../design/implementation-sequence.md)及 [DEC-308](../decisions/DEC-308-implementation-sequence.md) 已确认：
-先验证受理、效果和回收，再扩展任务、记忆和流程；Mira 完整复验后才接入 Mirage。
+按 [DEC-321](../decisions/DEC-321-real-service-dependencies.md) 修订顺序：B02 后先做真实角色、任务与记忆的内部能力，再装配唯一入口合验。Mira 完整复验后才接入 Mirage。
 [M44](m44-public-contract-and-retirement.md) 已完成 B01 新版公共契约与旧资产裁撤；不发布中间 SDK。
 M44 已完成 6/6：01 撤独立时序规则引擎，02 移交生命周期与顺序验证，撤 RuntimeBaseline 和最小示例。
 03 已撤其余 16 个独立示例，`memory_chat` 只接完整服务，`mcp_digest` 仅作离线摘要。
@@ -34,8 +34,8 @@ M44 已完成 6/6：01 撤独立时序规则引擎，02 移交生命周期与顺
 05 已将公开头从 127 个收窄为 20 个，统一 `open + receive`、查询控制与适配契约，旧整轮装配仅作测试。1.0.0 为开发契约，B01 时 `open` 明确拒绝启动。
 06 已通过关闭测试与示例的源码和安装消费（可选适配器全开、全关），72 个声明反例、Android 双架构交叉链接及 Linux Debug 231/231。
 [M45](m45-runtime-coordination.md) 已完成 B02：M45-01 移除收件路径中纯上下文组装对同一 Executor 的同步等待，M45-02 验证原件/账本关联与交接最小凭据，M45-03 验证取消、拒绝、异常、超时、关闭与 Human Takeover 的收敛；未切换 Mirage。Linux Debug 全量 CTest 233/233 通过。
-[M46 §26](m46-conversation-capability.md) 已完成 B03 受控验收。公开 `open + receive` 验证受理后拒绝与无重投重开、跨来源交往时序、纯文本不发送、宿主定义行动按目标交接与查证、送达后只补记、五项基础工具、思考别名与逐笔核算。Linux Debug 全量 238/238 通过。真实渠道、平台命令和文件提交待 Mirage 联调；Qwen/vLLM 原部署未复验，`MIRA-20261208-001` 仍 Open。
-[M47](m47-task-convergence.md) 正在准备 B04：已撤事后分类建约，内部到期任务复用受管轮次，并阻止有副作用的一次性任务在效果未明时自动从头重跑。目标验证、父子工作交接和公开入口联验未完成。
+[M46](m46-conversation-capability.md) / B03 **Blocked**：撤销 §26 临时线路验收。01 协议离线修正保留，原部署 `MIRA-20261208-001` 仍 Open；02/03 旧测试装配取消，04 等待真实角色、任务与记忆接线。**下一项是 05 清除**（§27，Planned），目前代码尚在，清除不代表入口已通过。
+[M47](m47-task-convergence.md) / B04 未验收：01 已撤事后分类建约；02 的旧 `TurnEngine` 切片不计进度，不继续扩展。统一任务推进及 03 父子交接待验。B04/B05 内部工作不以 B03 通过为前提。
 本文原 v1 边界和以下实施记录保留历史语境，不自动成为新阶段范围。
 
 2026-12-16，[M40 统一工具接入](m40-unified-tool-access.md) 完成。原生与 MCP 工具已在 Mirage 桌面和持久入口联验。默认历史的承诺在回复保存后确认，到期任务独立投递。跨库中断恢复由 [M37-08](m37-independent-agent-and-delegation.md) 跟踪。

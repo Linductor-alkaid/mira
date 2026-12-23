@@ -1,6 +1,8 @@
 # DEC-318：显式发送与无发送结案
 
-> 状态：Accepted · 日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Superseded · 日期：2026-12-21 · 负责人：Mira Maintainers
+>
+> 2026-12-21 由 [DEC-321](DEC-321-real-service-dependencies.md) 替代：下述临时装配不再作为实施依据，保留历史证据。
 >
 > 依据：[DEC-317](DEC-317-role-context-and-action.md)、[M46-04 §22](../plans/m46-conversation-capability.md)。
 >

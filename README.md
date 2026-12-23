@@ -15,8 +15,7 @@
 
 ---
 
-> **M46-04: restricted intake and reply delivery, not a released SDK.** The [new service](docs/api/managed-conversation.md) has one conversation entry: `open + receive`.
-> Inputs persist across restarts. With `Infer`, Mira can process an input without sending anything. An additional `CompareInputs` grant allows Mira to compare recent inputs on the same route and decide whether to accept a correction or withdrawal, without calling tools. On authorized routes, Mira can use `exec` directly or use `read`, `grep`, `edit` and `write` with trusted platform adapters. The host defines its own communication tools. `Send` alone creates none. An explicit tool call can target someone other than the sender. After a restart, `ReconcileDelivery` permits checking the original operation, never resending it. Once delivery is confirmed, Mira records the reply before releasing its intake slot. A restart finishes a missing record without contacting the channel again. `progress` shows delivery and recording status, not reply text. Use a fresh private test directory; there is no legacy fallback or migration.
+> **[M46 / B03](docs/plans/m46-conversation-capability.md) is blocked.** `open + receive` remains the only conversation entry. The current build still contains a temporary implementation scheduled for removal. It is not a supported integration target. The service needs the actual agent, task and memory components before validation. No SDK release or legacy fallback.
 
 Mira is a runtime for building autonomous agents that perceive an environment,
 reason with an LLM/VLM, act, and verify the outcome through an environment

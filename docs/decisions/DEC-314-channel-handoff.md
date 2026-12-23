@@ -1,6 +1,8 @@
 # DEC-314：对外答复一次交接，重开只查原操作
 
-> 状态：Accepted · 日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Superseded · 日期：2026-12-21 · 负责人：Mira Maintainers
+>
+> 2026-12-21 由 [DEC-321](DEC-321-real-service-dependencies.md) 替代：下述临时装配不再作为实施依据，保留历史证据。
 >
 > 冻结里程碑：[M46-04 §19](../plans/m46-conversation-capability.md) · 细化 [DEC-302](DEC-302-runtime-convergence.md)、[交接点](../design/host-intake.md#4-更正和动作怎样排出先后)和[能力执行 §3](../design/capability-effects.md)。
 

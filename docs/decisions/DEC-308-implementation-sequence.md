@@ -2,7 +2,9 @@
 
 > 状态：Accepted · 日期：2026-12-21 · 负责人：Mira Maintainers
 >
-> 冻结里程碑：[M43-08](../plans/m43-convergence-plan.md) · 替代/被替代：无
+> 第 1 条中先打通公开轮次再做任务和记忆的顺序已由 [DEC-321](DEC-321-real-service-dependencies.md) 修订；第 2 条不变。
+>
+> 冻结里程碑：[M43-08](../plans/m43-convergence-plan.md)
 
 ## 背景与问题
 

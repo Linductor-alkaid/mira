@@ -1,6 +1,8 @@
 # DEC-320：用受理与渠道取件的共同顺序装配对外交往
 
-> 状态：Accepted · 日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Superseded · 日期：2026-12-21 · 负责人：Mira Maintainers
+>
+> 2026-12-21 由 [DEC-321](DEC-321-real-service-dependencies.md) 替代：下述临时装配不再作为实施依据，保留历史证据。
 >
 > 依据：[M46-04 §21](../plans/m46-conversation-capability.md)、[DEC-316](DEC-316-external-timeline.md)、[DEC-317](DEC-317-role-context-and-action.md)、[DEC-319](DEC-319-environment-tools.md)。
 

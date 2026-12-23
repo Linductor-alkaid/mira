@@ -1,6 +1,8 @@
 # DEC-311：公开工作复用文件观察与条件提交
 
-> 状态：Accepted · 日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Superseded · 日期：2026-12-21 · 负责人：Mira Maintainers
+>
+> 2026-12-21 由 [DEC-321](DEC-321-real-service-dependencies.md) 替代：下述临时装配不再作为实施依据，保留历史证据。
 >
 > 冻结里程碑：[M46-04 §16](../plans/m46-conversation-capability.md) · 细化 [DEC-299](DEC-299-capability-effects.md)、[DEC-309](DEC-309-basic-tool-choice.md) 和 [DEC-310](DEC-310-command-handoff.md)。
 

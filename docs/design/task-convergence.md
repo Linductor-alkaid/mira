@@ -1,6 +1,6 @@
 # 任务收敛：谁承接工作，什么才算做完
 
-> 状态：Accepted · 版本：1.0 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Accepted · 版本：1.1 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
 > 工作项：[M43-03](../plans/m43-convergence-plan.md) · 决策：[DEC-303](../decisions/DEC-303-task-convergence.md)
 >
@@ -9,7 +9,9 @@
 **收到“每周一发已核对的报表”后，答复、登记、到期启动、核对完成、报表送达是五件不同的事。**
 到期工作与当下工作应共用任务推进。提醒的交付可以是目标本身，但报表还需导出和核对；不能从一句答复推断这些步骤已完成。
 
-## 当前实现边界（M47-02）
+## M47-02 旧测试装配（待撤）
+
+按 [DEC-321](../decisions/DEC-321-real-service-dependencies.md) 撤销下述实现的进度认定。保留目标核验、失败结算和效果防重要求，不继承旧交付判据或重启白名单。
 
 以下只在[内部测试目标](../../tests/CMakeLists.txt#L3)中接线。[公开服务](../../src/host/host_service.cpp) 已可持久收件和核对，未派发任务。
 `GoalDispatchPoller` 领取到期工作后，`TurnEngine::run_admitted_task` 将持久目标文本作为 `AgentLoopSpec.goal`，

@@ -1,6 +1,6 @@
 # 能力收敛：谁能执行，如何知道已经执行过
 
-> 状态：Accepted · 版本：1.4 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Accepted · 版本：1.5 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
 > 工作项：[M43-05](../plans/m43-convergence-plan.md) · 决策：[DEC-305](../decisions/DEC-305-capability-convergence.md)（M43 规划；实施进度见 §6）
 >
@@ -124,6 +124,8 @@ Mirage `apps/service/host.cpp:223,745–753,805–816` 有平台与配置限制�
 | [截断](../../tests/m3/m3_conversation_truncation_test.cpp)：反馈样本、空正文正常结束、合法工具调用、半包断流 | 原样本识别思考且报告截断无答复，非截断空答另报。完整提案按工具调用处理，残缺提案零执行。原报告宿主在对应部署分别复验同步与流式、开关两态，核对用量与状态后再评是否关闭台账 |
 
 ## 6. 实施边界（2026-12-21）
+
+按 [DEC-321](../decisions/DEC-321-real-service-dependencies.md) 区分独立能力与临时装配：保留协议、逐次核算、工具身份校验和五项基础能力。以下涉及公开工作、专库和交接钩子的内容仅记录待撤实现，不能作为 B03 验收或后续接口依据。
 
 §1–2 的行号与反例描述审查时的版本，不是现行网关行为。[M46](../plans/m46-conversation-capability.md) 中，
 [同步解码](../../src/model/model_dialect.cpp#L684)与 [SSE](../../src/model/model_chat_sse.cpp#L112) 共用思考别名选择与计量，选键层和线路限制已分别离线验证；[网关](../../src/model/model_gateway.cpp)改为只用指定来源，按每次实际尝试向

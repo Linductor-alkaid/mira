@@ -1,37 +1,33 @@
 # M46：B03 受限对话与能力收敛
 
-> 状态：Completed · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Blocked · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
 > 所属：[实施总计划](mira-implementation-plan.md) · 前置：[M45](m45-runtime-coordination.md) 已完成 · 批次：B03
 >
 > 设计依据：[能力收敛](../design/capability-convergence.md)、[运行收敛](../design/runtime-convergence.md)、
 > [分批实施与受限验证](../design/implementation-sequence.md) 及 [DEC-305](../decisions/DEC-305-capability-convergence.md)。
 
-## 1. 目标与边界
+## 1. 当前裁定（2026-12-21）
 
-M46 已完成 B03 受控验收（见 §26）：在 Mira 自身的唯一 `open + receive` 服务内，逐步验证一次受限对话的模型输出、
-工具反馈、显式对外行动、渠道回执、必记和重开语义。范围限于不依赖 Mirage 的 Core 与模型协议，
-不接入 Mirage，不维护旧入口、双入口、兼容层或回退版本。
+**B03 阻塞，撤销 §26 的通过结论。** 按 [DEC-321](../decisions/DEC-321-real-service-dependencies.md)，唯一入口等真实智能体接线，不再为单轮验收补一条处理线路。不存在第二个正式入口。
 
-**接入状态（2026-12-21 核对）**：[生产目标](../../CMakeLists.txt) `mira_memory_host` 已将
-[公开服务](../../src/host/host_service.cpp)接至 [state_store 持久收件](../../src/storage/sqlite_intake.cpp)。
-除收件、查证、关闭与重开时的未决模型尝试核对外，[内部工作](../../src/host/host_work.cpp)可从原件推理并提供进度。§23 已替换 §19 的自动答复：普通正文不发言，§24 已撤销固定工具，显式调用宿主定义的通信工具才触发交接，重开只读查证。§20 已接通已送达答复必记与未结收件名额释放。§25 已按 §21 接通普通对外轮次的统一时间序列。业务任务派发尚未接通。
-同一认证来源和渠道的未分类新件可暂缓尚未交出的旧模型请求；先交接的操作仍核对原号。见 §12。§17 验证经额外授权的同路由关系判断，明确无关的输入逐件解除限制，不重做已交接操作。§18 验证按需裁决补充、调整和撤回：拒绝只解除一条限制，接受撤回只取消从未交接的原件。
-公开服务允许受信宿主定义通信工具，不接受未经验证的第三方工具。§13 保留名称，§14 按 [DEC-309](../decisions/DEC-309-basic-tool-choice.md) 验证内部五工具及自由选路。§15 接通受信平台命令和同源反馈，§16 接通文件快照和条件提交，均使用受控适配器验证。
-[测试目标](../../tests/CMakeLists.txt#L3) `mira_turn_fixture` 才编译下述 `TurnEngine`；M46-02/03 的完成仅指内部行为，
-不能替代 §26 的 B03 公开入口证据。不可将同步整轮返回包装成可靠受理回执。
-
-本阶段不把模型思考当作答复，不把协议别名修复误报为真实部署已复验；`MIRA-20261208-001`
-的生产部署验证仍需原报告宿主配合，直到同步、SSE、思考开关、预览、用量与终态均有证据前保持 Open。
+- **当前源码 `0cb17c0`**：[生产目标](../../CMakeLists.txt#L318)仍从 [host_service](../../src/host/host_service.cpp#L61)启动工作读取者，在 [host_work](../../src/host/host_work.cpp#L923) 自行装配循环，由[专库](../../src/storage/sqlite_intake.cpp#L35)保存答复经历。它能处理输入，却没有把业务工作交给正式任务推进，也未接统一记忆。另一侧[到期工作](../../src/host/managed_conversation_follow_up.cpp#L146)调用的 `TurnEngine` 只在[测试目标](../../tests/CMakeLists.txt#L3)构建。两侧结果不能相加当作完整服务。
+- **下一步**：按 [§27 清单](#27-清除与撤销清单2026-12-21)裁切，不等入口解阻。裁切后保留契约，依赖未齐时 `open` 明确返回 `UnsupportedCapability`。本次只完成审查与状态变更，**尚未删除代码或改变启动行为**。
+- **保留**：§3 的协议能力与 §27 列出的独立改动。§4–26 为历史记录，不按其中的“冻结”“已完成”继续开发。有效产品决定见 DEC-321；历史实测不抹除，也不算正式入口验收。
 
 ## 2. 工作项与退出条件
 
-| 工作项 | 状态 | 交付及最低门槛 | 依据 |
-| --- | --- | --- | --- |
-| `M46-01` | Completed | Chat Completions 同步与 SSE 同时接受 `reasoning`、`reasoning_content`；按对象/流中首次非空别名锁定，只生成一个 `ThinkingPart`，共享既有思考预算；增加协议单测、API 文档和验证证据 | 能力收敛 §5、DEC-305、MIRA-20261208-001 |
-| `M46-02` | Completed | 以内部 `TurnEngine::open + receive` 跑受限模型轮次，验证上下文、工具反馈、对外核权、渠道回执与终态证据；不接 Mirage | B03、S01/S03/S04/S10/S11 |
-| `M46-03` | Completed | 已送达回执追加记忆 pending/written/not-written/uncertain 状态；重开只补记忆、不重发、不重跑模型或工具 | B02/B03、DEC-302/304 |
-| `M46-04` | Completed | 从公开服务验证持久受理、重开与原操作防重，验证纯文本不发送、显式行动交付、跨来源对外消息时序、五项基础工具、模型核算及 B03 场景；不得以内部测试替代 | B03、DEC-301/302/305/309/310/311/312/313/314/315/316/317/318/319/320 |
+| 工作项 | 状态 | 本次审查后的范围 |
+| --- | --- | --- |
+| `M46-01` | Completed | 同步与 SSE 思考别名、去重和预算离线验证保留（§3、§7、§26）。原部署未复验，`MIRA-20261208-001` 仍 Open，补跑条件见 §26 |
+| `M46-02` | Cancelled | 取消以测试 `TurnEngine` 交付受限轮次，保留上下文、工具反馈与行动反例 |
+| `M46-03` | Cancelled | 取消旧轮次专用补记实现；送达后只补记、不重发由正式记忆和效果链路合验 |
+| `M46-04` | Blocked | 只交付真实 `open + receive`。不继续扩展 §8–26 的临时装配 |
+| `M46-05` | Planned | 清除临时公开工作及旧测试装配，含穿插的 [M47-02](m47-task-convergence.md) 旧路径。边界及独立验收见 §27 |
+
+**解阻和退出不是一回事**。Mira Maintainers 在清除完成、共用循环能按角色承接输入和行动、任务能承接决定、统一记忆能提供上下文并续办未结记录后，方可启动 M46-04 的正式装配。不要求先完成全部 B04、B05 或 Workflow。无需每条消息都调用全部角色。
+
+正式验收须沿同一入口复验[实施顺序 §3](../design/implementation-sequence.md) 的 S03、S11 及 S01、S04、S10 单轮部分：受理与更正顺序、跨来源时间线、正文零发送、显式行动的目标和效果、重开查证与只补记、工具反馈和模型核算。跨批场景与 B04/B05 合验。未接线前由 Mira Maintainers 保持未通过，不用内部测试替代。
 
 ## 3. M46-01 冻结：Chat Completions 思考字段归一化
 
@@ -61,6 +57,10 @@ shutdown 路径。SSE 的取消、终端、预算和迟到结果继续由既有 
 - `tests/m3/m3_sse_test.cpp`：流式 `reasoning`、跨增量镜像去重、思考预览与终态归约。
 - 命令：针对性构建并运行上述测试，运行 `check_docs.py`、`check_architecture.py`、格式和全量
   Debug CTest；真实 Qwen/vLLM 端点仍标记未执行，不能以 fixture 代替。
+
+---
+
+> **历史记录开始（§4–26）**：以 §1–2 的状态和 §27 的处置为准。
 
 ## 4. M46-02 冻结：内部 `TurnEngine` 的受限对话轮次
 
@@ -497,7 +497,7 @@ ctest --test-dir build/debug -R '^mira_m46_restricted_conversation_test$' --outp
 
 **边界与下一步**：按[分批验证](../design/implementation-sequence.md)逐项核对 B03 的 S03、S11 和 S01、S04、S10 单轮证据。完整角色协作归 B04，六类记忆归 B05。缺少生产端点、凭据及真实适配器，Mira Maintainers 待 Mirage 接入后补验实际交付、查证和平台操作。`MIRA-20261208-001` 仍 Open，待原报告宿主提供 Qwen/vLLM 部署后共同复验。Android 不在本批范围。
 
-## 26. M46-04 公开入口退出核对（2026-12-21）
+## 26. M46-04 公开入口退出核对（2026-12-21，退出认定已撤销）
 
 按[分批验证 §2–3](../design/implementation-sequence.md)与[能力收敛 §5](../design/capability-convergence.md)核对 S03、S11 及 S01、S04、S10 单轮部分。补受理后首笔操作预留被拒、重启不重投，及真实方言截断与完整命令对照。同步与 SSE 共用首次有效选键和计量，不放宽 JSON、流事件或预览限制。仅复用既有公开入口、Kairo worker、临时库和模拟 HTTP，不增工具、调度或公开类型。
 
@@ -519,6 +519,55 @@ ctest --test-dir build/debug -R '^mira_m46_restricted_conversation_test$' --outp
 - `ctest --test-dir build/debug -j4 --output-on-failure` 238/238 通过（61.00 秒）。
 - `python3 tools/check_docs.py .`、`python3 tools/check_architecture.py .`（存量 16，未刷新）、`python3 tools/check_platform_boundary.py .`、`clang-format --dry-run --Werror $(git diff HEAD --name-only | grep -E '(cpp|hpp)$')`、`git diff --cached --check` 通过。
 
-**结论**：M46-04 与 B03 在上述受控范围内完成。下一步 [M47-02](m47-task-convergence.md) 验证任务目标与交付；跨去重期、安排与多项记忆由 B04/B05 合验，嵌套和 MCP 换绑归 B06，B07 复验全服务。
+**复核**：上述数据仅证明当时的实现通过所列测试。正式角色、任务与记忆并未在这条路径协作，故撤销 M46-04 和 B03 的退出认定，独立协议验证仍有效。
 
 **未验证**：附件为文本引用，不含真实文件传输。缺少 Mirage 适配器和生产环境，Mirage 集成者与 Mira Maintainers 待 B08 接线后联测渠道交付、回执、命令及文件提交原子性。Android 不在本批。`MIRA-20261208-001` 保持 Open：缺原报告部署及凭据，Mira Maintainers 与原报告宿主待 Qwen/vLLM 端点可用时，分别复验同步与 SSE、思考开关两态的预览、正文、用量与终态。
+
+## 27. 清除与撤销清单（2026-12-21）
+
+范围：`git log --reverse 74850a8..0cb17c0`，含穿插的 M47。共 30 笔：留 5、撤 17、拆 8。**撤**指撤该路径及专用测试装配，不是反向应用提交；**拆**指同笔有独立价值，按符号和调用方分离；**留**包含保留此前已经做出的删除。所有裁切均待执行。
+
+`72c85a6` 是 M46-04 前的对照点，不是回滚目标。自该点至 `0cb17c0`，仅 `src/`、`include/` 就有 39 文件 +3,523/−811，含共享改动，不能当作删除量。`host_work` 与 `sqlite_intake` 的源和头共 1,937 行，另有 325 行 `host_service.cpp` 需收回至契约边界。测试夹具的六个源文件另计 2,411 行，含早于 M46 的代码。
+
+| 提交 | 处置 | 核对位置与边界（相对该提交） |
+| --- | --- | --- |
+| `e428f66` | 留 | `model_dialect.cpp`、`model_chat_sse.cpp` 和 M3 思考别名测试；不依赖入口 |
+| `66643ac` | 撤 | `m46_restricted_conversation_test.cpp` 及注册只验证旧轮次；移交行动与反馈反例 |
+| `a33c1b8` | 撤 | `managed_conversation_memory.*` 与 `TurnEngine` 的送达补记分支；保留中断后不重发要求 |
+| `b3e6729` | 留 | M47-01 已删 `GoalCommitmentClassifier`、轮询器、`DurableMemoryRecoveryHost`；不恢复事后猜测承诺 |
+| `af9a5db` | 撤 | `managed_conversation_follow_up.cpp` 到 `run_admitted_task` 的转接；不恢复 `run_due_follow_up` |
+| `ed71b5c` | 撤 | 旧到期工具投影及 `managed_tools_test.cpp` 对应装配；保留目录与工具行为测试 |
+| `f88933a` | 撤 | `turn_engine.hpp` 的 `ManagedTaskResult`，不作为正式任务结果契约 |
+| `cfbbb84` | 撤 | 旧受管轮次的准备失败结算；保留已领取工作不能悬空的反例 |
+| `b6744ff` | 撤 | 旧到期轮次注入目标及 `memory_chat_process_test.py` 对应断言；正式任务仍须验证真实目标 |
+| `573bebd` | 撤 | 旧 `Preparation` 分期与特有结果映射；不从头复刻状态枚举 |
+| `72c85a6` | 拆 | 撤 `commitment_delivery_events.hpp` 旧判据及仅旧到期路径启用的 `require_durable_tool_intent` / `ToolEffectIntent` 分支；独立核对共享循环事件失败传播，移交 `m47_task_effect_test.cpp` 的不明效果反例 |
+| `7dbd1e9` | 撤 | `SqliteIntake`、`host_service.cpp` 收件实现及专用消费断言；`StoreChannel::run/close` 依赖 `enqueue/close_until`，收回专用扩展时不能破坏普通存储 |
+| `389d02e` | 撤 | `host_work.*` 读取与恢复、`allow_segmented_reading` 单次请求特例及 `m46_public_work`、崩溃探针的临时装配 |
+| `720efdc` | 拆 | 保留网关、账本、监督器、Provider 和 `socket_transport.cpp` 的逐次预留、同源重试及写出证据，保留 M3/M36；去收件库与工作读取者的专用核算 |
+| `7310825` | 撤 | `provider.hpp` 的 `lookup_attempt` / `ModelAttemptReceipt` 及未决扫描；调用方只有 `host_work.cpp:709`，不保留无消费者的协议 |
+| `b7ac641` | 撤 | `ModelOffer`、`accept` 取件桥及按来源暂缓；不撤正常 `infer` 与实际传输证据 |
+| `acc4c9a` | 拆 | 留工具目录、提案身份校验及 M3/M40、MCP 摘要测试；去临时 `HostTool` 准入接线 |
+| `89e4422` | 留 | `src/tool/basic_tools.cpp`、共用发现加载和 `m46_basic_tools_test.cpp`。五项内部工具、直接使用 `exec` 不依赖临时入口 |
+| `05f3128` | 撤 | `CommandOffer`、专库命令交接与单命令限制；不把临时次数上限下沉给 `exec` |
+| `b529899` | 拆 | 撤公开快照和提交专用回调。保留完整观察、版本和条件提交；`FileRevision`、`TextSnapshot` 仍供内部工具使用，移回内部，核对 `FileProbe` 中仅交接用的字段 |
+| `4764f29` | 撤 | `CompareInputs`、八件候选窗口、`held_by_newer_input` / `Waiting` 与关系专测；不按路由切分对外上下文 |
+| `6705d1f` | 撤 | `host_work` 的额外裁决请求、`finite_task_requests` 特例和对应测试；更正是否采纳交给实际角色 |
+| `f2aa14b` | 撤 | `HostChannel` 临时交接及回复查证路径；自动发送已被后续改动撤掉，不能因清除后续改动而复活 |
+| `25f5fc6` | 撤 | `reply_experience`、`Remembering`、`ReplyMemoryState` 和专用名额释放；不另留一套经历库 |
+| `e8d3f0c` | 留 | DEC-316：跨人、跨环境按时间维护全部对外消息 |
+| `86d21f6` | 留 | DEC-317：区分角色上下文、行动由智能体决定，模型正文不等于对外行动 |
+| `0d56ac2` | 拆 | 保留不自动发送与允许不行动；去固定发送工具的残余、终结调用特例，不反向恢复自动发送 |
+| `900038e` | 拆 | 保留 DEC-319 的工具来源和已撤固定名称；去 `HostTool::prepare_delivery`、`terminal_tools` / `ToolHandoff` 与发现层特例 |
+| `baaaa84` | 拆 | 留统一时序需求与常规上下文预算；去专库 `sent_sequence`、时间线拼装和仅 `host_work.cpp:795` 赋值的 `external_sequence` |
+| `0cb17c0` | 拆 | 留 Chat 同步/SSE 共享选键、限额和 M3 反例；撤公开临时装配的专测与 §26 退出认定，保留原始运行记录 |
+
+### M46-05 的执行与验收边界
+
+- [ ] **先收回公开运行线路**。保留 M44 唯一声明与 M45 独立运行协调能力。清掉生产构建中的工作读取者、收件专库及相关公开增量、循环特例和专用测试。以 `72c85a6:include/mira/managed_conversation.hpp` 区分原有 `HostChannel`、`HostTool` 声明与临时新增的取件、许可及进度字段，不反向恢复旧发送行为。核对 `memory_chat`、`tests/consumer/main.cpp` 和 `tests/contract/host_entry_test.py`：源码与安装消费均能链接，依赖未齐时启动明确失败且不产生任何工作。旧入口声明反例继续有效。
+- [ ] **再撤旧测试装配**。沿 [mira_turn_fixture](../../tests/CMakeLists.txt#L3) 及间接 `mira_chat_fixture` 逐项分离 M30/M37/M40、内部组件、准入、旧整轮和 M46/M47 测试。独立可测的场景留给真实组件，需完整链路的反例归回 B03/B04/B05 待验；不复制夹具，不恢复旧派发器。不删目标记录、到期数据面或通用记忆能力。
+- [ ] **核对共享改动**。复查上表拆分项和无调用方声明，保留模型、预算、工具身份与五工具测试，不整删 `tests/m46/`。更新 API、示例、构建和历史源码引用，跑源码/安装消费、Debug 全量及架构、平台边界、文档检查。记录移交或撤销的测试，不按旧用例总数验收。
+
+Mira Maintainers 在实际裁切时执行上述检查；本次未改运行代码，未执行构建与 CTest。M46-05 完成仅证明清除，不解除 M46-04 阻塞。
+
+**本次审查验证**（2026-12-21，`0cb17c0` 上的文档工作树，Linux x86_64，Git 2.43.0，Python 3.14.6）：逐行对照 `git log --reverse --format=%h 74850a8..0cb17c0`，30/30 顺序一致，无重复、遗漏；`git diff --numstat 72c85a6..0cb17c0 -- src include` 核对规模。`python3 tools/check_docs.py .`、`git diff --cached --check` 通过。此证据仅覆盖清单和文档，非清除验收。

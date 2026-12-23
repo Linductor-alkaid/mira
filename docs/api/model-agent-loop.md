@@ -1121,7 +1121,7 @@ mira::Result<mira::ModelResponse> accept(mira::ModelOffer &offer,
 
 ## 模型尝试查证
 
-[M46-04](../plans/m46-conversation-capability.md) 的只读路径使用 [IModelProvider](../../include/mira/provider.hpp) 的 `lookup_attempt`，不是另一种 `infer`。仅当受信适配器能从原操作、实际请求和来源快照定位可靠的终局证据时才覆写。以下 `read_receipt` 代表适配器已有的只读凭据来源，**不是** Mira 内置函数或供应商通用协议。
+[M46-04](../plans/m46-conversation-capability.md) 的只读查证路径已列入清除清单，不作为适配要求。现存临时实现使用 [IModelProvider](../../include/mira/provider.hpp) 的 `lookup_attempt`，不是另一种 `infer`。仅当受信适配器能从原操作、实际请求和来源快照定位可靠的终局证据时才覆写。以下 `read_receipt` 代表适配器已有的只读凭据来源，**不是** Mira 内置函数或供应商通用协议。
 
 ```cpp
 mira::ModelAttemptReceipt lookup_attempt(mira::ModelRequestId request,

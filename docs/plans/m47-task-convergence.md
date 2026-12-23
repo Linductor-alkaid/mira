@@ -3,12 +3,12 @@
 > 状态：In Progress
 > 负责人：Mira Maintainers
 > 所属计划：[Mira 实施总计划](mira-implementation-plan.md)
-> 前置：[M46 §26](m46-conversation-capability.md) 已通过 B03 受控验收；B04 尚未验收
+> 前置：B02 已完成；内部任务推进不等待 B03。B03 阻塞，B04 尚未验收
 > 更新日期：2026-12-21
 
 ## 目标
 
-为 B04 做内部准备，先把“从已结算文字事后猜测承诺”的旧设施从 Mira 生产构建中移除，确保任务安排只能来自 Mira 在唯一 `open + receive` 处理过程中形成的明确 `FollowUpDecision`。到期派发继续保留，但后续将改由统一任务推进完成目标核验与交付，而不是继续扩大旧的独立文本循环。
+保留明确决定建约与到期唤醒。即时、到期和自主工作共用任务推进，按目标核验；完成任务与决定是否对外通知分开。不从终答猜测承诺，也不要求到期时有新来信。
 
 ## 范围与非目标
 
@@ -23,37 +23,31 @@
 
 - [任务收敛](../design/task-convergence.md) §2–4：明确决定建约，撤事后分类和独立宿主编排。
 - [DEC-303](../decisions/DEC-303-task-convergence.md)：不从终答文字猜测是否应安排；到期执行逐步收敛到统一任务推进。
-- [实施顺序](../design/implementation-sequence.md) §2：B04 依赖 B03，先移除历史旁路再合并任务推进。
+- [实施顺序](../design/implementation-sequence.md) §2、[DEC-321](../decisions/DEC-321-real-service-dependencies.md)：先具备真实内部能力，入口场景与 B03 联验。
 - 根 `AGENTS.md`：所有异步与生命周期仍由 Kairo Executor 管理；本切片不新增异步设施。
 
 ## 工作项
 
 - [x] `M47-01` 移除没有 Mira 生产调用方的事后承诺分类器、轮询器和恢复宿主；保留明确安排的记录与到期派发数据面。
-- [ ] `M47-02` 让到期工作进入统一任务推进和验证，撤 `run_due_follow_up` 的专用文本循环。
-  - [x] 首个切片：到期任务改用 `TurnEngine::execute_turn` 共享的受管对话执行边界，不再自行装配第二个 `ConversationLoop`。
-  - [x] 第二个切片：到期任务的模型、工具、事件或准入准备失败也必须经 Mira 统一结算，不能留下已领取但未结算的 Runtime task。
-  - [x] 第三个切片：把目标存储中的实际工作目标传入受管轮次的 `AgentLoopSpec.goal`，不再用泛化的“评估承诺”标签替代任务目标。
-  - [x] 第四个切片：为已领取任务的准备阶段失败增加独立的 `Preparation` 结果阶段，区分准入/工具装配失败与实际对话失败。
-  - [x] 第五个切片：有副作用的到期工具调用前持久预留，重启一次性任务时不重跑可能已生效的操作。
-  - [ ] 后续切片：把到期任务的工具授权、观察/验证和交付结算纳入统一任务推进，不再以文本跟进专用逻辑作为任务完成判据。
+- [ ] `M47-02` 当下与到期工作共用真实任务执行，验证准备失败结算、真实目标、原操作效果和交付。旧 `TurnEngine` 的五个切片撤销进度认定，不在该路径上续做。清除归 [M46-05 §27](m46-conversation-capability.md)，不恢复旧专用循环。
 - [ ] `M47-03` 验证父执行与一层子工作交接，区分“已领取”和“已用于判断”。
 
 ## 决策与冻结回答
 
 | 决策点 | 选择 | 被否备选 | 依据 |
 | --- | --- | --- | --- |
-| 承诺来源 | 仅接受 `FollowUpDecision` 在唯一对话处理中的明确决定 | 从历史终答文本分类出承诺 | DEC-303 |
+| 承诺来源 | Mira 明确决定安排，保留决定依据 | 从历史终答文本分类出承诺 | DEC-303 |
 | 状态所有者 | 目标/周期计划存储与 Mira 任务推进 | 恢复宿主复制一份待处理状态 | 任务收敛 §2–4 |
 | 删除边界 | 删除无生产调用方的 classifier/poller/recovery host；保留 goal store 和 dispatch 数据面 | 保留旧接口等待未来接线 | 用户确认：没有接口的不保留 |
-| 时序/幂等 | 复用事件日志，先持久记录工具操作，再调用；效果不明禁止自动重跑 | 另起恢复线程或双入口 | DEC-302、根 AGENTS.md |
+| 时序/幂等 | 保留原操作依据，效果不明禁止自动重跑 | 另起恢复线程或双入口 | DEC-302、根 AGENTS.md |
 | Executor 路由 | 无新增异步工作；剩余到期派发继续使用 Kairo timer/worker | 私有 timer 或 fire-and-forget | 根 AGENTS.md |
 | 依赖登记 | 不新增跨模块依赖 | 刷新架构基线 | architecture policy |
 
 ## 验收与退出条件
 
 - [x] 源码、CMake 和安装文档不再提供事后 classifier/poller/recovery-host 入口。
-- [x] 明确安排记录、到期派发数据面和内部对话测试继续构建并通过。
-- [x] [M46](m46-conversation-capability.md) 公开服务接通并通过 B03。
+- [x] M47-01 删除时验证明确安排记录与到期数据面仍可构建并通过相应用例。
+- [ ] 由 Mira Maintainers 在 [M46-04](m46-conversation-capability.md) 真实装配后补验入口与任务交接；旧公开工作未派发业务任务。
 - [ ] M47-02/M47-03 完成并补充任务交接行为证据后关闭 M47。
 
 ## 实施记录
@@ -61,12 +55,14 @@
 - 删除 `GoalCommitmentClassifier`、`GoalCommitmentPoller`、`advance_conversation_commitments`
   及模型分类器；删除其专用测试和 kill matrix。
 - 删除 `DurableMemoryRecoveryHost`、`MemoryRecoveryHost` 及其独立 CMake/安装装配；
-  `mira_memory_host` 在 [M46-04](m46-conversation-capability.md) 中已可持久收件、核对并在授权后生成私有草稿，未派发业务任务。下述受管轮次仅编入 `mira_turn_fixture`。
+  下述受管轮次仅编入 `mira_turn_fixture`，不是生产目标 `mira_memory_host` 的任务接线。
 - 保留 `settle_follow_up_decision`、`record_conversation_commitment(s)`、
   `record_conversation_recurring_plan`、目标/计划存储、到期读取与协调派发数据面。
 - 删除边界不接 Mirage/Miracle，不迁移旧数据，不维护双入口或回退路径。
 
-## 验证记录
+## 验证记录（历史）
+
+2026-12-21 复核：M47-01 证据有效；以下旧轮次五个切片的测试仅作反例来源，不代表 M47-02 已接通。
 
 - 2026-12-21：冻结 M47-01；仅 Mira Core，未接 Mirage/Miracle。
 - 2026-12-21：启动 M47-02 首个切片；`run_due_follow_up` 已移除，`GoalDispatchPoller` 交给 `TurnEngine::run_admitted_task`，并复用 `TurnEngine::execute_turn` 的统一受管执行边界。

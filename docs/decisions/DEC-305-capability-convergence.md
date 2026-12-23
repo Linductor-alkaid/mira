@@ -2,7 +2,7 @@
 
 > 状态：Accepted · 日期：2026-12-21 · 负责人：Mira Maintainers
 >
-> 冻结里程碑：[M43-05](../plans/m43-convergence-plan.md) · 替代/被替代：无
+> 冻结里程碑：[M43-05](../plans/m43-convergence-plan.md)
 
 ## 背景与问题
 
@@ -36,6 +36,8 @@
 
 [M43-05](../plans/m43-convergence-plan.md) 按[能力收敛 §5](../design/capability-convergence.md)核对跨路径实际接手次数、
 撤权与补记、局部编辑和条件提交、模型源许可、逐笔结算及两种响应。仅确认裁撤规划，未授权实施，未复现原部署问题。
+
+> 按 [DEC-321](DEC-321-real-service-dependencies.md)，以下 M46-04 附记中的临时装配待撤。保留网关逐次预留、未发证据、工具身份校验，不沿用公开工作专用许可及交接接口。
 
 ## M46-04：受限文本交接（2026-12-21）
 

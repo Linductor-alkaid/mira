@@ -1,6 +1,8 @@
 # DEC-310：公开工作按操作交接命令和后续推理
 
-> 状态：Accepted · 日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Superseded · 日期：2026-12-21 · 负责人：Mira Maintainers
+>
+> 2026-12-21 由 [DEC-321](DEC-321-real-service-dependencies.md) 替代：下述临时装配不再作为实施依据，保留历史证据。
 >
 > 冻结里程碑：[M46-04 §15](../plans/m46-conversation-capability.md) · 细化 [DEC-299](DEC-299-capability-effects.md) 与 [DEC-309](DEC-309-basic-tool-choice.md)。
 
