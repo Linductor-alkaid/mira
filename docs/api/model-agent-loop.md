@@ -450,14 +450,19 @@ loop.set_tool_registry(registry);
 - `BuiltinToolSpec`：ToolId、版本、wire_name（不得与宿主供应商工具名冲突）、描述、
   参数 JSON Schema（须过 `gate_schema_subset`）、副作用声明。注册表按 wire_name 排序
   生成确定性 `ExposedToolSpec` 快照进入 `ModelRequest.tools`。内部注册和单次请求均要求 ToolId 和[名称碰撞键](#原生工具目录)分别唯一。
-- 执行 fail closed：未注册工具、与暴露快照不一致的身份（运行中被篡改）、重复
-  `OperationId`（至多一次派发）拒绝；参数经本地 schema 校验。模型可修复的失败
+- 未注册工具、与暴露快照不一致的身份会被拒绝。直接调用注册表和有限运行会拒绝同一注册表已派发的
+  `OperationId`；持续对话只向前遍历新请求已去重的提案，不长期保留派发号（[DEC-056](../decisions/DEC-056-continuous-conversation-loop.md)）。
+  参数经本地 schema 校验。模型可修复的失败
   （参数不合规、处理函数错误）以 `failed` 的 `ToolExecutionRecord` 回填下一轮请求；
   取消传播为 `Cancelled` 错误。
 - 处理函数在循环占用的 Executor 任务内联执行：必须有界、轮询取消、不得抛出。
   `wait` 工具硬上限 10 秒，切片睡眠轮询取消。
-- 事件：每次执行发 `ToolExecuted`（wire_name、operation_id、failed、参数摘要 digest），
-  不携带原始参数或结果载荷。
+- 处理函数的 `context.operation` 是当前 `ToolProposal.operation_id`，不是外层运行号。子工作授权、派发和效果验证沿用同一编号。
+- 两个循环都先检查整批容量，超限时一项也不派发。环境和有限对话按运行累计，持续对话按 `max_tools_per_turn` 限制单轮。
+  每项派发前检查取消和截止时间；批中收到更正时，剩余项发 `ToolSkipped`，不计执行次数。
+  环境循环回填未执行原因；对话循环回填 `failed=true`、结果含 `executed=false` 的原生回执。
+- 注册表返回记录后发 `ToolExecuted`（wire_name、operation_id、failed、参数摘要 digest），不携带原始参数或结果载荷。
+  失败记录也会产生此事件，不能据此断言处理函数已生效、目标已完成或重启后不会重复执行（[DEC-303](../decisions/DEC-303-task-convergence.md)）。
 
 ## agent_loop.hpp：工具分支与用户消息
 

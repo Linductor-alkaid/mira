@@ -1,6 +1,6 @@
 # 任务收敛：谁承接工作，什么才算做完
 
-> 状态：Accepted · 版本：1.3 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Accepted · 版本：1.4 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
 > 工作项：[M43-03](../plans/m43-convergence-plan.md) · 决策：[DEC-303](../decisions/DEC-303-task-convergence.md)
 >
@@ -28,6 +28,10 @@
 | 对应动作验证满足 | 只移除该动作，不确认其他动作、任务履约或交付 |
 
 [即时恢复](../../src/interaction/interaction_recovery.cpp)和[到期恢复](../../src/storage/coordinated_goal_recovery.cpp)都读取 `checkpoint.pending_actions`，不另存副本，也不从最近动作摘要推导。[恢复验证](../../src/storage/checkpoint_recovery_guard.hpp)仍要求同一事件前缀、当前观察和完整动作号集合。终态不重启任务。这里没有加入外部系统的效果查询器，也不表明正式任务角色已接通。
+
+**M47-02c 合并工具批次，不合并两种反馈格式。** [环境循环](../../src/model/agent_loop.cpp)和[对话循环](../../src/model/conversation_loop.cpp)把同一轮解析出的提案交给 [ToolBatch](../../src/model/loop_support.hpp)。它只借用本轮提案、目录和执行计数。先检查整批容量，再按顺序逐项检查取消、截止时间和待处理消息。取消或到期停止；批中收到更正则跳过剩余项，回填“未执行”，不占执行次数。环境循环将回执写成下一步的工具结果文本，对话循环保留原生调用与结果配对，并记录发言中的执行状态。
+
+[工具注册表](../../src/model/tool_executor.cpp)把[提案号](../../src/model/model_tool.cpp)传入处理函数。[子工作](../../src/model/subagent_tool_session.cpp)按该号授权、记录派发和核验效果，不再另造操作号。这样可以核对同一调用的事件，但一次新模型请求即使参数相同也可能是另一操作。这里没有实现跨重启防重、交付验证或父执行采纳子结果。
 
 ## 1. 静态事实：审查时的入口与后续变化
 

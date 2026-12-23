@@ -217,39 +217,36 @@ Result<JsonValue> ToolSession::execute(std::size_t index, const JsonValue &args,
     const auto &spec = entry.registration.spec;
     if (std::find(selected.begin(), selected.end(), spec.tool_id) == selected.end())
         return error(ErrorCode::PermissionDenied, "tool was unloaded before dispatch");
-    // One exact identity for authorization, dispatch, Verify and audit. The
-    // enclosing ConversationLoop also deduplicates provider proposals.
-    auto operation = context;
-    operation.operation = OperationId::generate();
+    // Keep the enclosing tool proposal ID through authorization, effect audit and verification.
     if (authorize_) {
         Result<void> allowed;
         try {
-            allowed = authorize_(child_, spec, args, operation);
+            allowed = authorize_(child_, spec, args, context);
         } catch (...) {
             allowed = error(ErrorCode::PermissionDenied, "child tool policy raised an exception");
         }
         if (!allowed) {
-            if (auto stored = emit("SubagentToolDenied", spec, args, operation); !stored)
+            if (auto stored = emit("SubagentToolDenied", spec, args, context); !stored)
                 return stored.error();
             return error(ErrorCode::PermissionDenied, "child tool policy denied the invocation");
         }
     }
-    if (operation.cancelled_or_expired(Timestamp::now()))
-        return interrupted(operation);
+    if (context.cancelled_or_expired(Timestamp::now()))
+        return interrupted(context);
     if (spec.has_side_effects) {
-        if (auto stored = emit("SubagentEffectDispatchStarted", spec, args, operation); !stored)
+        if (auto stored = emit("SubagentEffectDispatchStarted", spec, args, context); !stored)
             return stored.error();
-        if (operation.cancelled_or_expired(Timestamp::now())) {
+        if (context.cancelled_or_expired(Timestamp::now())) {
             // No dispatch occurred, even though the durable intent exists.
-            if (auto stored = emit("SubagentEffectNotApplied", spec, args, operation); !stored)
+            if (auto stored = emit("SubagentEffectNotApplied", spec, args, context); !stored)
                 return stored.error();
-            return interrupted(operation);
+            return interrupted(context);
         }
     }
     Result<JsonValue> receipt =
         error(ErrorCode::Internal, "child tool handler raised an exception");
     try {
-        receipt = entry.registration.handler(args, operation);
+        receipt = entry.registration.handler(args, context);
     } catch (...) {
     }
     if (!spec.has_side_effects)
@@ -257,7 +254,7 @@ Result<JsonValue> ToolSession::execute(std::size_t index, const JsonValue &args,
     Result<SubagentEffectStatus> verified =
         error(ErrorCode::Internal, "child effect verification failed");
     try {
-        verified = entry.verify(args, receipt, operation);
+        verified = entry.verify(args, receipt, context);
     } catch (...) {
     }
     const auto status = verified ? verified.value() : SubagentEffectStatus::Uncertain;
@@ -269,7 +266,7 @@ Result<JsonValue> ToolSession::execute(std::size_t index, const JsonValue &args,
         event = "SubagentEffectNotApplied";
     if (status != SubagentEffectStatus::Applied && status != SubagentEffectStatus::NotApplied)
         effects_uncertain = true;
-    if (auto stored = emit(event, spec, args, operation); !stored) {
+    if (auto stored = emit(event, spec, args, context); !stored) {
         effects_uncertain = true;
         return stored.error();
     }

@@ -116,6 +116,74 @@ int tool_round_trips_through_the_loop() {
     return 0;
 }
 
+int tool_batch_stops_at_the_next_dispatch_boundary() {
+    enum class Interrupt { Deadline, Cancel, Correction, Budget, None };
+    for (auto mode : {Interrupt::Deadline, Interrupt::Cancel, Interrupt::Correction,
+                      Interrupt::Budget, Interrupt::None}) {
+        ToolLoopFixture fixture;
+        AgentLoopConfig config;
+        config.max_tool_executions = mode == Interrupt::Budget ? 1 : 2;
+        auto loop = fixture.make_loop(config);
+        auto context = plain_loop_context();
+        bool cancelled = false;
+        context.cancellation_requested = [&] { return cancelled; };
+        auto tool = fixture.wait_spec();
+        tool.tool_id = ToolId::generate();
+        tool.wire_name = "record";
+        std::vector<OperationId> calls;
+        MIRA_CHECK(fixture.registry_->register_tool(
+            tool, [&](const JsonValue &, const OperationContext &invocation) -> Result<JsonValue> {
+                calls.push_back(invocation.operation);
+                // The synchronous first handler changes the original run context. No clock race.
+                if (mode == Interrupt::Deadline)
+                    context.deadline = Timestamp::now().monotonic;
+                if (mode == Interrupt::Cancel)
+                    cancelled = true;
+                if (mode == Interrupt::Correction)
+                    (void)loop->enqueue_user_message("skip the rest");
+                return JsonValue{JsonValue::Object{}};
+            }));
+        const std::string args = R"({"duration_ms":1})";
+        auto batch = tool_call_response(tool, args);
+        batch.output.push_back(tool_call_response(tool, args, "call-2").output.front());
+        fixture.use_provider({batch, text_response(R"({"action":"done","reason":"ok"})")});
+        ModelDoneVerifier verifier;
+        const auto result = loop->run(fixture.spec_, context, verifier);
+        MIRA_CHECK(result);
+        MIRA_CHECK(calls.size() == (mode == Interrupt::Budget ? 0U
+                                    : mode == Interrupt::None ? 2U
+                                                              : 1U));
+        const bool continued = mode == Interrupt::Correction || mode == Interrupt::None;
+        MIRA_CHECK(result.value().outcome == (continued                   ? LoopOutcome::Completed
+                                              : mode == Interrupt::Cancel ? LoopOutcome::Cancelled
+                                                                          : LoopOutcome::Failed));
+        MIRA_CHECK(fixture.provider_->requests().size() == (continued ? 2U : 1U));
+        if (mode == Interrupt::Correction) {
+            MIRA_CHECK(fixture.provider_->request_text(1).find("superseded") != std::string::npos);
+            MIRA_CHECK(result.value().steps.front().note == "executed 1 of 2 tool proposal(s)");
+        }
+        if (calls.size() == 2)
+            MIRA_CHECK(calls[0] != calls[1]);
+        const auto page = fixture.events_->read({fixture.spec_.session_id, std::nullopt});
+        MIRA_CHECK(page);
+        std::size_t executed = 0, skipped = 0;
+        for (const auto &event : page.value().events) {
+            if (event.payload.type == "ToolSkipped")
+                ++skipped;
+            if (event.payload.type != "ToolExecuted")
+                continue;
+            const auto detail = parse_json(event.payload.data).value();
+            MIRA_CHECK(executed < calls.size());
+            MIRA_CHECK(*detail.find("detail")->find("operation_id")->as_string() ==
+                       calls[executed].to_string());
+            ++executed;
+        }
+        MIRA_CHECK(executed == calls.size() &&
+                   skipped == (mode == Interrupt::Correction ? 1U : 0U));
+    }
+    return 0;
+}
+
 int repeated_call_identity(bool conflict) {
     ToolLoopFixture fixture;
     int calls = 0;
@@ -268,6 +336,7 @@ int conversation_events_without_tools() {
 } // namespace
 
 int main() {
+    MIRA_CHECK(tool_batch_stops_at_the_next_dispatch_boundary() == 0);
     MIRA_CHECK(repeated_call_identity(true) == 0);
     MIRA_CHECK(repeated_call_identity(false) == 0);
     if (const int code = tool_round_trips_through_the_loop(); code != 0) {

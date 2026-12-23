@@ -70,7 +70,9 @@ class ToolDiscovery final {
     Result<JsonValue> invoke(bool load, const JsonValue &args, const OperationContext &context);
     const std::vector<ToolId> &selected() const { return selected_; }
     Result<void> select(ModelRequest &request, const ProfileLimits &limits);
-    BuiltinToolRegistry &target(const ToolProposal &proposal);
+    bool has_registry() const { return registry_ != nullptr; }
+    [[nodiscard]] Result<ToolExecutionRecord>
+    execute(const ToolProposal &proposal, const OperationContext &context, bool continuous);
 
   private:
     BuiltinToolRegistry *registry_;

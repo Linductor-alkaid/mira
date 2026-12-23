@@ -23,6 +23,8 @@ M47-02a 只修复内部派发已登记、执行未接手时的任务结算。复
 
 M47-02b 只收敛环境输入的核验和重开投影，不替代真实任务执行、外部效果查证或交付。
 
+M47-02c 只合并现有环境和对话循环中的工具批次执行，并让子工作效果记录沿用原提案号。两种外层推进尚未合一。
+
 ## 设计与决策依据
 
 - [任务收敛](../design/task-convergence.md) §2–4：明确决定建约，撤事后分类和独立宿主编排。
@@ -36,6 +38,7 @@ M47-02b 只收敛环境输入的核验和重开投影，不替代真实任务执
 - [ ] `M47-02` 当下与到期工作共用真实任务执行，验证准备失败结算、真实目标、原操作效果和交付。旧 `TurnEngine` 的五个切片撤销进度认定，不在该路径上续做。[M46-05 §28](m46-conversation-capability.md) 已清除该装配及其专测，不恢复旧专用循环。
   - [x] `M47-02a` Completed：按 DEC-303，在已登记且配置启动的任务上统一处理拒绝、异常和取消。验证原绑定、无假完成、迟到失败不覆盖已推进任务。只覆盖实时 Runtime 启动交接，不用测试回调代替正式角色、目标验证或重开查证。
   - [x] `M47-02b` Completed：普通验证按原动作号生效；即时及到期恢复共用一份待核动作，覆盖只写开始、已完成未验证、结果未知和明确拒绝。
+  - [x] `M47-02c` Completed：共用整批预算、逐项停止、插话与回执处理，按原提案号关联子工作授权、派发和核验。
 - [ ] `M47-03` 验证父执行与一层子工作交接，区分“已领取”和“已用于判断”。
 
 ## 决策与冻结回答
@@ -86,6 +89,14 @@ M47-02b 只收敛环境输入的核验和重开投影，不替代真实任务执
 - Linux x86_64、GCC 13.3、CMake 3.28.3、Debug。`cmake --build build/debug -j10` 通过。`ctest --test-dir build/debug -R 'mira_m1_.*journal|mira_m3_(agent_loop|action_dispatch)|mira_m4_(checkpoint|recovery|contracts|sqlite_checkpoint)|mira_m29_recovery|mira_m30_coordinated_goal|verified_fact|internal_components' --output-on-failure -j4` 通过（16/16）。
 - `ctest --test-dir build/debug -j4 --output-on-failure` 全量通过（224/224）。`python3 tools/check_architecture.py .`（存量 16，新增 0）、`python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .`、变更 C++ 文件 `clang-format --dry-run --Werror`、`git diff --check` 通过。
 - 未验：恢复回调能否查明真实外部效果、正式角色共用任务执行、目标完成和对外交付。由 Mira Maintainers 在 M47-02 接入真实执行后补验；唯一入口与 Mirage 分别待 B03、B08。测试不作为正式接线证据。
+
+## M47-02c 实施与验证（2026-12-21）
+
+- 修改前新增两个反例，`mira_m3_tool_loop_test` 和 `mira_m35_subagent_tools_test` 均失败：首项返回时已到期，环境循环仍调用第二项；同一子操作的 `ToolExecuted` 与效果记录编号不同。共用[工具批次](../../src/model/loop_support.hpp)和[注册表传入的提案号](../../src/model/tool_executor.cpp)后，两项通过。
+- [环境测试](../../tests/m3/m3_tool_loop_test.cpp)在同步处理函数中改变截止时间、取消或插话，不靠睡眠；另验整批拒绝、正常顺序和同工具不同调用号。[对话测试](../../tests/m3/m3_assistant_speech_test.cpp)核对有限和持续模式的执行次数、发言状态和下一轮未执行回执。[子工作测试](../../tests/m35/m35_subagent_tools_test.cpp)核对授权、派发开始、核验与工具事件的操作号。
+- Linux x86_64、GCC 13.3、CMake 3.28.3、Debug。`cmake --build build/debug -j10` 通过，`ctest --test-dir build/debug -j4 -R 'mira_m3_(tool|agent_loop|conversation|continuous|assistant_speech)|mira_m3[45]_subagent|mira_m40_.*tool|agent_harness' --output-on-failure` 通过（19/19）。
+- `ctest --test-dir build/debug -j4 --output-on-failure` 全量通过（224/224）。`python3 tools/check_architecture.py .`（存量 16，新增 0）、`python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .`、变更 C++ 文件 `clang-format --dry-run --Werror`、`git diff --check` 通过。
+- 未验：正式角色共用任务推进、重开查证真实外部效果、目标和对外交付。由 Mira Maintainers 在 M47-02 真实执行接线后补验；父子交接待 M47-03，入口与 Mirage 分别待 B03、B08。
 
 ## 验证记录（历史）
 

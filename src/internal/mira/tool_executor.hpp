@@ -56,6 +56,7 @@ struct BuiltinToolSpec final {
 // poll OperationContext cancellation between blocking slices and must not
 // throw (the registry converts an escaping exception into a failed record).
 // Tool-visible arguments were already schema-validated by the registry.
+// context.operation is the resolved proposal ID, not the enclosing run ID.
 using BuiltinToolHandler =
     std::function<Result<JsonValue>(const JsonValue &arguments, const OperationContext &context)>;
 
@@ -107,11 +108,6 @@ class BuiltinToolRegistry final {
     using Handler = std::variant<BuiltinToolHandler, ProposalHandler>;
     [[nodiscard]] Result<void> insert(ExposedToolSpec spec, Handler handler,
                                       std::function<bool()> visible = {});
-    // Only the synchronous forward-only loop may use this path: proposals
-    // must come from one fresh gateway request and are visited exactly once.
-    // No proposal is accepted from a caller, persisted or replayed by run().
-    [[nodiscard]] Result<ToolExecutionRecord>
-    execute_loop_proposal(const ToolProposal &proposal, const OperationContext &context);
     [[nodiscard]] Result<ToolExecutionRecord> execute_impl(const ToolProposal &proposal,
                                                            const OperationContext &context,
                                                            bool retain_dispatch);

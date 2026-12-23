@@ -560,7 +560,7 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
     // results of the previous round, both carried into the next request.
     std::vector<TextPart> user_instructions;
     std::vector<ToolExecutionRecord> tool_results;
-    std::uint32_t tool_executions = 0;
+    std::uint64_t tool_executions = 0;
 
     for (std::uint32_t step = 1; step <= config_.max_steps; ++step) {
         if (context.cancelled()) {
@@ -731,27 +731,11 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
             break;
         }
         if (parse_outcome == DecisionParseOutcome::ToolProposals) {
-            // Tool round (DEC-015): execute the resolved proposals through the
-            // BuiltIn boundary, then feed the results back on the next turn.
-            // Registry-level rejections fail closed; model-attributable tool
-            // failures ride back as failed records for the model to repair.
-            if (tools_ == nullptr) {
+            const loop_support::ToolBatch batch{discovery, outcome.tool_proposals, tool_executions,
+                                                config_.max_tool_executions};
+            if (const auto *reason = batch.rejection()) {
                 result.outcome = LoopOutcome::Failed;
-                result.safe_summary = "tool proposals require a tool registry; none is attached";
-                result.steps.push_back(std::move(record));
-                break;
-            }
-            if (!outcome.tool_proposals.has_value() || outcome.tool_proposals->proposals.empty()) {
-                result.outcome = LoopOutcome::Failed;
-                result.safe_summary = "tool proposal batch carried no executable proposal";
-                result.steps.push_back(std::move(record));
-                break;
-            }
-            if (tool_executions +
-                    static_cast<std::uint32_t>(outcome.tool_proposals->proposals.size()) >
-                config_.max_tool_executions) {
-                result.outcome = LoopOutcome::Failed;
-                result.safe_summary = "tool execution budget exhausted";
+                result.safe_summary = reason;
                 result.steps.push_back(std::move(record));
                 break;
             }
@@ -761,52 +745,29 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
                 continue;
             }
             tool_results.clear();
+            const auto before = tool_executions;
             std::uint32_t failures = 0;
-            std::optional<LoopOutcome> abort;
-            std::string abort_summary;
-            for (const auto &proposal : outcome.tool_proposals->proposals) {
-                if (context.cancelled()) {
-                    abort = LoopOutcome::Cancelled;
-                    abort_summary = "cancellation requested during tool execution";
-                    break;
-                }
-                const bool superseded = user_input_pending();
-                auto &target = discovery.target(proposal);
-                auto executed =
-                    superseded ? Result<ToolExecutionRecord>{loop_support::superseded_tool_result(
-                                     proposal)}
-                               : target.execute(proposal, context);
-                if (!executed) {
-                    abort = executed.error().code == ErrorCode::Cancelled ? LoopOutcome::Cancelled
-                                                                          : LoopOutcome::Failed;
-                    abort_summary =
-                        executed.error().code == ErrorCode::Cancelled
-                            ? "tool execution was cancelled"
-                            : "tool execution rejected: " + executed.error().safe_message;
-                    break;
-                }
-                if (!superseded)
-                    ++tool_executions;
-                if (executed.value().failed) {
-                    ++failures;
-                }
-                auto detail = loop_support::tool_event_detail(proposal);
-                detail.emplace_back("failed", executed.value().failed);
-                emit(spec, superseded ? "ToolSkipped" : "ToolExecuted", std::move(detail),
-                     EventClass::State);
-                if (!record.action_summary.empty()) {
-                    record.action_summary += ";";
-                }
-                record.action_summary += "tool:" + proposal.wire_name;
-                tool_results.push_back(std::move(executed).value());
-            }
-            if (abort.has_value()) {
-                result.outcome = *abort;
-                result.safe_summary = std::move(abort_summary);
+            auto executed = batch.execute(
+                context, record.action_summary, [&] { return user_input_pending(); },
+                [&](const char *type, JsonValue detail) {
+                    emit(spec, type, std::move(detail), EventClass::State);
+                },
+                [&](const ToolProposal &, ToolExecutionRecord *receipt, bool skipped) {
+                    if (receipt) {
+                        failures += !skipped && receipt->failed;
+                        tool_results.push_back(std::move(*receipt));
+                    }
+                });
+            if (!executed) {
+                result.outcome = executed.error().code == ErrorCode::Cancelled
+                                     ? LoopOutcome::Cancelled
+                                     : LoopOutcome::Failed;
+                result.safe_summary = executed.error().safe_message;
                 result.steps.push_back(std::move(record));
                 break;
             }
-            record.note = "executed " + std::to_string(tool_results.size()) + " tool call(s)" +
+            record.note = "executed " + std::to_string(tool_executions - before) + " of " +
+                          std::to_string(tool_results.size()) + " tool proposal(s)" +
                           (failures > 0 ? ", " + std::to_string(failures) + " failed" : "");
             result.steps.push_back(std::move(record));
             continue;

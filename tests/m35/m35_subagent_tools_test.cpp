@@ -160,9 +160,11 @@ int child_discovers_executes_and_verifies_without_parent_tool_list() {
         s.catalog.push_back(std::move(entry));
     }
     s.probe->script.insert(s.probe->script.begin() + 1, call("discover_tools", R"({"offset":16})"));
+    OperationId authorized;
     bool policy_checked = false;
     s.authorize = [&](const AgentLoopSpec &child, const BuiltinToolSpec &tool,
                       const JsonValue &args, const OperationContext &ctx) -> Result<void> {
+        authorized = ctx.operation;
         policy_checked = child.goal.find("publish") != std::string::npos && tool.has_side_effects &&
                          args.find("body") && ctx.session == child.session_id &&
                          ctx.operation != OperationId{};
@@ -192,6 +194,7 @@ int child_discovers_executes_and_verifies_without_parent_tool_list() {
     const auto events = s.log->read(query);
     MIRA_CHECK(events);
     std::string operation;
+    std::string executed;
     // DEC-104: the child's AssistantSpeech events carry the model-produced
     // publish_release arguments ("private-content", classified Internal);
     // no other event type may quote them, and the tool result content
@@ -206,6 +209,12 @@ int child_discovers_executes_and_verifies_without_parent_tool_list() {
             MIRA_CHECK(event.payload.data.find("private-content") == std::string::npos);
         }
         MIRA_CHECK(event.payload.data.find("child-private") == std::string::npos);
+        if (event.payload.type == "ToolExecuted") {
+            const auto data = parse_json(event.payload.data).value();
+            const auto *detail = data.find("detail");
+            if (*detail->find("wire_name")->as_string() == "publish_release")
+                executed = *detail->find("operation_id")->as_string();
+        }
         if (event.payload.type.starts_with("SubagentEffect")) {
             const auto data = parse_json(event.payload.data).value();
             const auto id = *data.find("operation_id")->as_string();
@@ -215,7 +224,8 @@ int child_discovers_executes_and_verifies_without_parent_tool_list() {
         }
     }
     MIRA_CHECK(arguments_in_speech);
-    MIRA_CHECK(!operation.empty());
+    MIRA_CHECK(!operation.empty() && operation == authorized.to_string());
+    MIRA_CHECK(executed == operation);
     return 0;
 }
 

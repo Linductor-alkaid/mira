@@ -1,6 +1,5 @@
 #include <mira/tool_executor.hpp>
 
-#include <mira/basic_tools.hpp>
 #include <mira/json.hpp>
 #include <mira/model_digest.hpp>
 #include <mira/model_schema.hpp>
@@ -133,12 +132,6 @@ Result<ToolExecutionRecord> BuiltinToolRegistry::execute(const ToolProposal &pro
     return execute_impl(proposal, context, true);
 }
 
-Result<ToolExecutionRecord>
-BuiltinToolRegistry::execute_loop_proposal(const ToolProposal &proposal,
-                                           const OperationContext &context) {
-    return execute_impl(proposal, context, false);
-}
-
 Result<ToolExecutionRecord> BuiltinToolRegistry::execute_impl(const ToolProposal &proposal,
                                                               const OperationContext &context,
                                                               bool retain_dispatch) {
@@ -181,15 +174,11 @@ Result<ToolExecutionRecord> BuiltinToolRegistry::execute_impl(const ToolProposal
 
     Result<JsonValue> outcome(Error{});
     try {
+        auto invocation = context;
+        invocation.operation = proposal.operation_id;
         if (const auto *dispatch = std::get_if<ProposalHandler>(&handler))
-            return (*dispatch)(proposal, context);
-        if (is_basic_tool(proposal.wire_name)) {
-            auto invocation = context;
-            invocation.operation = proposal.operation_id;
-            outcome = std::get<BuiltinToolHandler>(handler)(proposal.arguments, invocation);
-        } else {
-            outcome = std::get<BuiltinToolHandler>(handler)(proposal.arguments, context);
-        }
+            return (*dispatch)(proposal, invocation);
+        outcome = std::get<BuiltinToolHandler>(handler)(proposal.arguments, invocation);
     } catch (...) {
         return failed_record(proposal, "tool handler raised an exception");
     }

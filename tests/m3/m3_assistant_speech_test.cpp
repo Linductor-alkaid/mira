@@ -199,6 +199,46 @@ int speech_statuses_cover_failed() {
     return 0;
 }
 
+int correction_closes_the_batch_without_dispatching_the_remaining_call() {
+    for (auto mode : {ConversationLimitMode::Finite, ConversationLimitMode::Continuous}) {
+        ConversationFixture fixture;
+        ConversationLoopConfig config;
+        config.limit_mode = mode;
+        auto loop = fixture.make_loop(config);
+        auto first = tool_spec("correct");
+        MIRA_CHECK(fixture.registry_->register_tool(
+            first, [&](const JsonValue &, const OperationContext &) -> Result<JsonValue> {
+                if (auto queued = loop.enqueue_user_message("skip the rest"); !queued)
+                    return queued.error();
+                return JsonValue{true};
+            }));
+        auto batch = tool_call_response(first, R"({"message":"a"})", "call-a");
+        batch.output.push_back(
+            tool_call_response(fixture.echo_spec(), R"({"message":"b"})", "call-b").output.front());
+        fixture.use_provider({batch, text_response("done")});
+        const auto result = loop.run(fixture.spec_, conversation_context());
+        MIRA_CHECK(result && result.value().outcome == ConversationOutcome::Answered);
+        MIRA_CHECK(result.value().tool_executions == 1 && fixture.seen_arguments().empty());
+        const auto speeches = speech_details(*fixture.events_, fixture.spec_.session_id);
+        MIRA_CHECK(speeches.size() == 2);
+        const auto *calls = speeches.front().find("tool_calls");
+        MIRA_CHECK(calls && calls->as_array() && calls->as_array()->size() == 2);
+        MIRA_CHECK(*calls->as_array()->front().find("status")->as_string() == "executed");
+        MIRA_CHECK(*calls->as_array()->back().find("status")->as_string() == "skipped");
+        const auto requests = fixture.provider_->requests();
+        MIRA_CHECK(requests.size() == 2 && validate_model_request(requests.back()));
+        bool closed = false;
+        for (const auto &item : requests.back().input)
+            for (const auto &part : item.content)
+                if (const auto *receipt = std::get_if<ToolResultPart>(&part);
+                    receipt && receipt->provider_call_id.value == "call-b")
+                    closed = receipt->failed && receipt->result.find("executed") &&
+                             receipt->result.find("executed")->as_boolean() == false;
+        MIRA_CHECK(closed);
+    }
+    return 0;
+}
+
 int speech_records_not_executed_when_execution_aborts() {
     // A tool execution that errors (here: a Cancelled outcome) aborts the
     // run, and the half-processed round still records what the assistant
@@ -313,6 +353,7 @@ int chat_wire_keeps_goal_and_instruction_lines() {
 } // namespace
 
 int main() {
+    MIRA_CHECK(correction_closes_the_batch_without_dispatching_the_remaining_call() == 0);
     if (const int status = tool_round_and_terminal_answer_each_emit_one_speech(); status != 0) {
         return status;
     }

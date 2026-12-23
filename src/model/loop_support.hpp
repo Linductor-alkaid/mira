@@ -10,9 +10,11 @@
 #include <mira/model_digest.hpp>
 
 #include <algorithm>
+#include <cstdint>
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -64,6 +66,64 @@ inline bool violates_tool_choice(const ToolChoice &choice, const ModelCallOutcom
     record.result = JsonValue::Object{{"error", "superseded_by_user_input"}, {"executed", false}};
     return record;
 }
+
+// One resolved batch, borrowed for this step only. Both loops project the same
+// dispatch receipts into their own model input; neither re-executes a proposal.
+struct ToolBatch final {
+    ToolDiscovery &discovery;
+    const std::optional<ToolProposalBatch> &batch;
+    std::uint64_t &executions;
+    std::uint32_t limit;
+    bool continuous = false;
+
+    [[nodiscard]] const char *rejection() const {
+        if (!discovery.has_registry())
+            return "tool proposals require a tool registry; none is attached";
+        if (!batch || batch->empty())
+            return "tool proposal batch carried no executable proposal";
+        const auto used = continuous ? 0 : executions;
+        if (used > limit || batch->proposals.size() > limit - used)
+            return continuous ? "per-turn tool capacity exhausted"
+                              : "tool execution budget exhausted";
+        return nullptr;
+    }
+
+    template <class Pending, class Emit, class Feedback>
+    [[nodiscard]] Result<void> execute(const OperationContext &context, std::string &summary,
+                                       Pending pending, Emit emit, Feedback feedback) const {
+        for (const auto &proposal : batch->proposals) {
+            const bool cancelled = context.cancelled();
+            if (cancelled || context.expired(Timestamp::now())) {
+                Error error;
+                error.code = cancelled ? ErrorCode::Cancelled : ErrorCode::DeadlineExceeded;
+                error.safe_message = cancelled ? "cancellation requested during tool execution"
+                                               : "deadline expired during tool execution";
+                return error;
+            }
+            const bool skipped = pending();
+            auto record = skipped ? Result<ToolExecutionRecord>{superseded_tool_result(proposal)}
+                                  : discovery.execute(proposal, context, continuous);
+            if (!record) {
+                feedback(proposal, nullptr, false);
+                auto error = record.error();
+                error.safe_message = error.code == ErrorCode::Cancelled
+                                         ? "tool execution was cancelled"
+                                         : "tool execution rejected: " + error.safe_message;
+                return error;
+            }
+            if (!skipped && executions != UINT64_MAX)
+                ++executions;
+            auto detail = tool_event_detail(proposal);
+            detail.emplace_back("failed", record.value().failed);
+            emit(skipped ? "ToolSkipped" : "ToolExecuted", std::move(detail));
+            if (!summary.empty())
+                summary += ";";
+            summary += "tool:" + proposal.wire_name;
+            feedback(proposal, &record.value(), skipped);
+        }
+        return {};
+    }
+};
 
 [[nodiscard]] inline Result<void>
 enqueue_user_message(std::mutex &mutex, std::deque<TextPart> &messages, std::size_t limit,

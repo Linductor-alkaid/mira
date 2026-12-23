@@ -562,7 +562,6 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
     // drained at the turn boundary and stay in context afterwards.
     std::vector<TextPart> user_instructions;
     std::optional<ModelBudget> reading_budget;
-    std::uint64_t tool_executions = 0;
     std::size_t protected_items = 0;
     std::uint32_t output_continuations = 0;
     auto infer_options = config_.inference;
@@ -885,25 +884,12 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
             break;
         }
         if (parse_outcome == DecisionParseOutcome::ToolProposals) {
-            if (tools_ == nullptr) {
+            const loop_support::ToolBatch batch{
+                discovery, outcome.tool_proposals, result.tool_executions,
+                continuous ? config_.max_tools_per_turn : config_.max_tool_executions, continuous};
+            if (const auto *reason = batch.rejection()) {
                 result.outcome = ConversationOutcome::Failed;
-                result.safe_summary = "tool proposals require a tool registry; none is attached";
-                retain_turn(std::move(record));
-                break;
-            }
-            if (!outcome.tool_proposals.has_value() || outcome.tool_proposals->proposals.empty()) {
-                result.outcome = ConversationOutcome::Failed;
-                result.safe_summary = "tool proposal batch carried no executable proposal";
-                retain_turn(std::move(record));
-                break;
-            }
-            const auto batch_size = outcome.tool_proposals->proposals.size();
-            if ((continuous && batch_size > config_.max_tools_per_turn) ||
-                (!continuous && (tool_executions > config_.max_tool_executions ||
-                                 batch_size > config_.max_tool_executions - tool_executions))) {
-                result.outcome = ConversationOutcome::Failed;
-                result.safe_summary = continuous ? "per-turn tool capacity exhausted"
-                                                 : "tool execution budget exhausted";
+                result.safe_summary = reason;
                 retain_turn(std::move(record));
                 break;
             }
@@ -946,69 +932,39 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                 }
                 history.push_back(std::move(assistant));
             }
-            std::optional<ConversationOutcome> stop_outcome;
-            std::string stop_summary;
-            // DEC-104: every proposal the round processed is recorded with
-            // the status the loop observed, so the replay prefix shows what
-            // the assistant uttered even across a later abort.
+            // DEC-104: retain even a partially processed round before aborting.
             std::vector<SpeechCallRecord> speech_calls;
-            for (const auto &proposal : outcome.tool_proposals->proposals) {
-                const bool cancelled = context.cancelled();
-                if (cancelled || context.expired(Timestamp::now())) {
-                    stop_outcome =
-                        cancelled ? ConversationOutcome::Cancelled : ConversationOutcome::Failed;
-                    stop_summary = cancelled
-                                       ? "cancellation requested during tool execution"
-                                       : "conversation deadline expired during tool execution";
-                    break;
-                }
-                auto detail = loop_support::tool_event_detail(proposal);
-                auto &speech_call = speech_calls.emplace_back(
-                    proposal.wire_name,
-                    is_basic_tool(proposal.wire_name) ? "[redacted]"
-                                                      : to_json_string(proposal.arguments),
-                    proposal.arguments_digest.to_string(), "not_executed");
-                const bool superseded = user_input_pending();
-                auto &target = discovery.target(proposal);
-                auto executed =
-                    superseded   ? Result<ToolExecutionRecord>{loop_support::superseded_tool_result(
-                                     proposal)}
-                    : continuous ? target.execute_loop_proposal(proposal, context)
-                                 : target.execute(proposal, context);
-                if (!executed) {
-                    stop_outcome = executed.error().code == ErrorCode::Cancelled
-                                       ? ConversationOutcome::Cancelled
-                                       : ConversationOutcome::Failed;
-                    stop_summary =
-                        executed.error().code == ErrorCode::Cancelled
-                            ? "tool execution was cancelled"
-                            : "tool execution rejected: " + executed.error().safe_message;
-                    break;
-                }
-                if (!superseded)
-                    continuous_support::add_counter(tool_executions);
-                result.tool_executions = tool_executions;
-                detail.emplace_back("failed", executed.value().failed);
-                emit(spec, superseded ? "ToolSkipped" : "ToolExecuted", std::move(detail),
-                     EventClass::State);
-                speech_call.status = superseded                ? "skipped"
-                                     : executed.value().failed ? "failed"
-                                                               : "executed";
-                if (!record.summary.empty()) {
-                    record.summary += ";";
-                }
-                record.summary += "tool:" + proposal.wire_name;
-                if (!thinking_replay)
-                    history.push_back(make_tool_call_item(proposal));
-                history.push_back(make_tool_result_item(executed.value()));
-            }
+            auto executed = batch.execute(
+                context, record.summary, [&] { return user_input_pending(); },
+                [&](const char *type, JsonValue detail) {
+                    emit(spec, type, std::move(detail), EventClass::State);
+                },
+                [&](const ToolProposal &proposal, const ToolExecutionRecord *receipt,
+                    bool skipped) {
+                    speech_calls.emplace_back(proposal.wire_name,
+                                              is_basic_tool(proposal.wire_name)
+                                                  ? "[redacted]"
+                                                  : to_json_string(proposal.arguments),
+                                              proposal.arguments_digest.to_string(),
+                                              !receipt          ? "not_executed"
+                                              : skipped         ? "skipped"
+                                              : receipt->failed ? "failed"
+                                                                : "executed");
+                    if (!receipt)
+                        return;
+                    if (!thinking_replay)
+                        history.push_back(make_tool_call_item(proposal));
+                    history.push_back(make_tool_result_item(*receipt));
+                });
             emit(spec, "AssistantSpeech",
                  assistant_speech_payload(record.turn, assistant_text(outcome.response),
                                           speech_calls),
                  EventClass::State);
-            if (stop_outcome.has_value()) {
-                result.outcome = *stop_outcome;
-                result.safe_summary = std::move(stop_summary);
+            if (!executed) {
+                result.outcome = executed.error().code == ErrorCode::Cancelled
+                                     ? ConversationOutcome::Cancelled
+                                     : ConversationOutcome::Failed;
+                result.safe_summary = executed.error().safe_message;
                 retain_turn(std::move(record));
                 break;
             }

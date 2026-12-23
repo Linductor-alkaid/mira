@@ -60,11 +60,15 @@ ToolDiscovery::ToolDiscovery(BuiltinToolRegistry *registry) : registry_(registry
     }
 }
 
-BuiltinToolRegistry &ToolDiscovery::target(const ToolProposal &proposal) {
+Result<ToolExecutionRecord> ToolDiscovery::execute(const ToolProposal &proposal,
+                                                   const OperationContext &context,
+                                                   bool continuous) {
+    auto *target = registry_;
     if (controls_.size() &&
         (proposal.wire_name == "load_tools" || proposal.wire_name == "discover_tools"))
-        return controls_;
-    return *registry_;
+        target = &controls_;
+    // Continuous runs own fresh gateway proposals and visit each exactly once (DEC-056).
+    return target->execute_impl(proposal, context, !continuous);
 }
 
 namespace {
