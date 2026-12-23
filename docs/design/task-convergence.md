@@ -1,6 +1,6 @@
 # 任务收敛：谁承接工作，什么才算做完
 
-> 状态：Accepted · 版本：1.1 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Accepted · 版本：1.2 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
 > 工作项：[M43-03](../plans/m43-convergence-plan.md) · 决策：[DEC-303](../decisions/DEC-303-task-convergence.md)
 >
@@ -12,6 +12,10 @@
 ## M47-02 的执行边界（2026-12-21）
 
 [M46-05](../plans/m46-conversation-capability.md) 已撤 `TurnEngine` 及到期工作的旧测试装配，不再把这些切片计入 B04。原反例见 [M47](../plans/m47-task-convergence.md)。保留明确决定结算、目标与周期计划、到期读取和恢复数据结构。即时与到期任务仍须共用真实推进，按原操作核对效果；没有可用的公开入口。
+
+**M47-02a 只处理登记到接手之间的失败。** [协调派发](../../src/storage/coordinated_goal_dispatch.cpp)复用一次性、周期、续跑的同一交接。仅在配置了启动回调时，登记后才交接执行；扫描在登记中停止也要结算，不能再启动。回调拒接报 `Unavailable`，抛异常报 `ExecutionUncertain`，明确返回的错误保留原原因。未配置启动的纯准入不变。
+
+[Runtime](../../src/runtime/runtime.cpp) 在串行命令写入时检查任务仍在等待启动且没有待确认的完成记录。取消结算为 `Cancelled`，其余拒接为 `Failed`，迟到拒接不改写任务。扫描最多等 1 秒确认命令结果；提交被拒或结算失败要报告，未确认不当作已结算。原派发回执不变，不能由启动失败推出目标完成、对外效果未发生或允许重做。重开后的原操作查证另验。
 
 ## 1. 静态事实：审查时的入口与后续变化
 

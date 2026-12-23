@@ -146,6 +146,9 @@ class MiraRuntime final {
     // the frozen transition table has a legal path from the current state
     // (e.g. a cancelling task can only end Cancelled).
     Result<CommandHandle> complete_task(TaskId task_id, TaskOutcome outcome);
+    // Settle a refused handoff only while still Idle. A late rejection cannot
+    // overwrite work that already advanced, was taken over or was cancelled.
+    Result<CommandHandle> reject_task_start(TaskId task_id, Error reason);
     Result<CommandHandle> request_human_takeover(SessionId session_id);
     Result<CommandHandle> release_human_takeover(SessionId session_id);
     Result<CommandHandle> close_session(SessionId session_id);

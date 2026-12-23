@@ -147,6 +147,10 @@ class MiraRuntime::Impl final {
         TaskCompletionRecorder completion_recorder;
         std::optional<PendingCompletion> pending_completion;
         bool record_terminal = false;
+
+        bool awaiting_start() const {
+            return snapshot.state == TaskState::Idle && !pending_completion;
+        }
     };
 
     struct OperationRecord final {
@@ -380,9 +384,10 @@ class MiraRuntime::Impl final {
         }
     }
 
-    Result<CommandHandle> simple_task_command(CommandKind kind, TaskId task_id, TaskState target) {
-        return enqueue(kind, [this, kind, task_id, target](std::uint64_t sequence,
-                                                           CommandHandle::State &state) {
+    Result<CommandHandle> simple_task_command(CommandKind kind, TaskId task_id, TaskState target,
+                                              bool only_idle = false) {
+        return enqueue(kind, [this, kind, task_id, target, only_idle](std::uint64_t sequence,
+                                                                      CommandHandle::State &state) {
             std::lock_guard lock(records_mutex);
             const auto handle = std::shared_ptr<CommandHandle::State>(&state, [](auto *) {});
             const auto found = tasks.find(task_id);
@@ -393,6 +398,11 @@ class MiraRuntime::Impl final {
                 return;
             }
             auto &snapshot = found->second.snapshot;
+            if (only_idle && !found->second.awaiting_start()) {
+                set_receipt(handle, kind, ReceiptStatus::Accepted, sequence);
+                set_outcome(handle, SettlementStatus::NoOp, std::nullopt, snapshot);
+                return;
+            }
             if (found->second.pending_completion && !is_terminal(snapshot.state) &&
                 target != TaskState::Cancelled) {
                 const auto reason = make_error(ErrorCode::ExecutionUncertain,
@@ -453,10 +463,11 @@ class MiraRuntime::Impl final {
         });
     }
 
-    Result<CommandHandle> complete_task(TaskId task_id, TaskOutcome outcome) {
-        return enqueue(CommandKind::CompleteTask, [this, task_id,
-                                                   outcome](std::uint64_t sequence,
-                                                            CommandHandle::State &state) {
+    Result<CommandHandle> complete_task(TaskId task_id, TaskOutcome outcome,
+                                        bool only_idle = false) {
+        return enqueue(CommandKind::CompleteTask, [this, task_id, outcome,
+                                                   only_idle](std::uint64_t sequence,
+                                                              CommandHandle::State &state) {
             std::unique_lock lock(records_mutex);
             const auto handle = std::shared_ptr<CommandHandle::State>(&state, [](auto *) {});
             const auto found = tasks.find(task_id);
@@ -468,6 +479,11 @@ class MiraRuntime::Impl final {
                 return;
             }
             auto &snapshot = found->second.snapshot;
+            if (only_idle && !found->second.awaiting_start()) {
+                set_receipt(handle, CommandKind::CompleteTask, ReceiptStatus::Accepted, sequence);
+                set_outcome(handle, SettlementStatus::NoOp, std::nullopt, snapshot);
+                return;
+            }
             if (outcome.terminal_state != TaskState::Completed &&
                 outcome.terminal_state != TaskState::Failed) {
                 const auto reason =
@@ -805,6 +821,13 @@ Result<CommandHandle> MiraRuntime::begin_task_recovery(TaskId task_id) {
 
 Result<CommandHandle> MiraRuntime::complete_task(TaskId task_id, TaskOutcome outcome) {
     return impl_->complete_task(task_id, outcome);
+}
+
+Result<CommandHandle> MiraRuntime::reject_task_start(TaskId task_id, Error reason) {
+    if (reason.code == ErrorCode::Cancelled)
+        return impl_->simple_task_command(CommandKind::CancelTask, task_id, TaskState::Cancelled,
+                                          true);
+    return impl_->complete_task(task_id, {TaskState::Failed, std::move(reason)}, true);
 }
 
 Result<CommandHandle> MiraRuntime::request_human_takeover(SessionId session_id) {

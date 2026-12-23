@@ -35,7 +35,7 @@ using RecurringGoalDispatchReconciler = std::function<Result<std::optional<GoalD
 
 // Called on the scan worker after the submission receipt is durable. The
 // context carries the dispatch operation, admitted task and session, and scan
-// budget. Return true when the host accepts execution, false to skip delivery.
+// budget. Return true only when execution accepts the handoff.
 using GoalDispatchTaskStarter =
     std::function<Result<bool>(std::string_view title, const OperationContext &)>;
 // The recurring receipt identifies the specific slot and admitted task.
@@ -61,6 +61,8 @@ struct GoalDispatchPollerOptions final {
     std::function<Result<void>(const RecurringPlanRecord &, const OperationContext &)>
         before_prepare_occurrence = {};
     GoalDispatchRecovery recover_interrupted = {};
+    // Post-registration hooks run even on scan stop. Check the context before
+    // starting work; an interrupted handoff still needs local settlement.
     GoalDispatchTaskStarter start_task = {};
     // Receives registered occurrences with an open automatic recovery window.
     std::function<Result<bool>(const GoalOccurrenceDispatchReceipt &, const OperationContext &)>
@@ -139,9 +141,9 @@ struct CoordinatedGoalDispatchOptions final {
     GoalCompletionSourceFinder find_completion_source = {};
     GoalDispatchCompletionVerifier verify_completion_source = {};
     std::shared_ptr<const CoordinatedGoalAutomaticRecovery> recover_interrupted = {};
-    // The coordinator also binds the current Runtime task epoch. The host
-    // owns the execution loop and any follow-up for a failed start. With
-    // recover_interrupted, this also starts reissued one-shot and recurring tasks.
+    // The coordinator binds the Runtime epoch. Only true accepts the handoff;
+    // false, errors and exceptions settle an otherwise idle attempt (DEC-303).
+    // With recover_interrupted this also handles reissued tasks.
     GoalDispatchTaskStarter start_task = {};
     // Overrides start_task for initial and reissued recurring work without task history.
     RecurringGoalDispatchTaskStarter start_occurrence = {};

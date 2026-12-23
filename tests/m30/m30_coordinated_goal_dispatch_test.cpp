@@ -7,6 +7,7 @@
 #include <exception>
 #include <future>
 #include <iostream>
+#include <stdexcept>
 
 namespace {
 using namespace mira;
@@ -95,6 +96,15 @@ int coordinated_poller_starts_durable_submissions() {
     MIRA_CHECK(environment->executed_inputs().size() == 2);
     MIRA_CHECK(fixture.goals->read(goal).value()->state == GoalState::Fulfilled);
     MIRA_CHECK(fixture.goals->read(rejected).value()->state == GoalState::Pending);
+    const auto refused = fixture.goals->read_dispatch(rejected);
+    MIRA_CHECK(refused && refused.value() && refused.value()->submission);
+    const auto failed = runtime.task_snapshot(refused.value()->submission->task);
+    MIRA_CHECK(failed && failed.value().state == TaskState::Failed &&
+               failed.value().admission_operation == refused.value()->key.operation &&
+               failed.value().terminal_outcome && failed.value().terminal_outcome->error &&
+               failed.value().terminal_outcome->error->safe_message == "fixture launch refused" &&
+               !failed.value().completion_evidence);
+    MIRA_CHECK(!fixture.complete(failed.value().id));
     MIRA_CHECK(fixture.goals->read_plan(plan).value()->next_at == occurrence.scheduled_at + 24h);
     poller.value().reset();
     MIRA_CHECK(fixture.reopen_goals());
@@ -127,6 +137,106 @@ int coordinated_poller_starts_durable_submissions() {
     MIRA_CHECK(erased && !erased.value());
     MIRA_CHECK(fixture.goals->list_occurrence_history({plan}).value().records.empty());
 
+    return 0;
+}
+
+int recurring_start_rejection(ErrorCode expected) {
+    FulfillmentFixture fixture;
+    auto &runtime = *fixture.host.runtime_;
+    const auto session = runtime.open_session(fixture.host.environment_, {fixture.principal});
+    MIRA_CHECK(session && session.value().command.outcome(3s));
+    const GoalKey plan{fixture.owner, Id128::generate()};
+    const GoalOccurrenceKey occurrence{plan, 1, now_ms() - 1min};
+    MIRA_CHECK(fixture.goals->create_plan(
+        plan, {"Review recurring report", EventId::generate(), occurrence.scheduled_at, 24h}));
+
+    std::size_t launches = 0;
+    const auto authorize = [&](const OperationContext &op) -> Result<PrincipalContext> {
+        if (!op.task.is_nil() && expected == ErrorCode::PermissionDenied)
+            return interaction_error(expected, InteractionDomainCode::PermissionDenied,
+                                     "authorization withdrawn after admission");
+        return fixture.principal;
+    };
+    const auto start = [&](std::string_view, const GoalOccurrenceDispatchReceipt &,
+                           const OperationContext &) -> Result<bool> {
+        ++launches;
+        if (expected == ErrorCode::Unavailable)
+            return false;
+        if (expected == ErrorCode::ExecutionUncertain)
+            throw std::runtime_error("private diagnostic");
+        return interaction_error(expected, InteractionDomainCode::RuntimeCommandFailed,
+                                 "fixture interrupted start");
+    };
+    auto poller = start_coordinated_goal_dispatch(
+        fixture.host.executor_, fixture.goals, fixture.owner, runtime, *fixture.host.coordinator_,
+        session.value().id, fixture.events, authorize,
+        {.interval = 10ms, .dispatch_recurring = true, .start_occurrence = start});
+    MIRA_CHECK(poller && fixture.wait_for([&] { return poller.value()->status().scans >= 2; }));
+    MIRA_CHECK(poller.value()->close());
+    const auto status = poller.value()->status();
+    MIRA_CHECK(status.submitted == 1 && status.started == 0 && status.failures == 1 &&
+               status.last_error && status.last_error->code == expected &&
+               status.last_error->safe_message.find("private diagnostic") == std::string::npos &&
+               launches == (expected == ErrorCode::PermissionDenied ? 0U : 1U));
+    const auto receipt = fixture.goals->read_occurrence_dispatch(occurrence);
+    MIRA_CHECK(receipt && receipt.value() && receipt.value()->submission);
+    const auto task = runtime.task_snapshot(receipt.value()->submission->task);
+    MIRA_CHECK(task && task.value().admission_operation == receipt.value()->key.operation &&
+               task.value().terminal_outcome && !task.value().completion_evidence);
+    if (expected == ErrorCode::Cancelled) {
+        MIRA_CHECK(task.value().state == TaskState::Cancelled);
+    } else {
+        const auto &error = task.value().terminal_outcome->error;
+        MIRA_CHECK(task.value().state == TaskState::Failed && error && error->code == expected &&
+                   error->safe_message == status.last_error->safe_message);
+    }
+    const auto evidence = fixture.goals->read_occurrence_completion(
+        receipt.value()->key, *fixture.events, make_control_context());
+    MIRA_CHECK(evidence && !evidence.value());
+    return 0;
+}
+
+int closing_during_registration_cancels_unstarted_task() {
+    std::promise<void> recording;
+    auto entered = recording.get_future();
+    OperationContext scan;
+    FulfillmentFixture fixture;
+    auto &runtime = *fixture.host.runtime_;
+    const auto session = runtime.open_session(fixture.host.environment_, {fixture.principal});
+    MIRA_CHECK(session && session.value().command.outcome(3s));
+    MIRA_CHECK(fixture.reopen_goals([&](const GoalStoreAccess &access) {
+        if (access.operation != GoalStoreOperation::RecordDispatchSubmission)
+            return true;
+        // Hold the write until close() requests stop, then finish registration.
+        recording.set_value();
+        return fixture.wait_for([&] { return scan.cancelled(); });
+    }));
+    const GoalKey goal{fixture.owner, Id128::generate()};
+    const auto now = now_ms();
+    MIRA_CHECK(fixture.goals->create(
+        goal,
+        {GoalKind::Commitment, "Review report", EventId::generate(), now - 2h, now - 1min, {}}));
+    bool launched = false;
+    auto poller = start_coordinated_goal_dispatch(
+        fixture.host.executor_, fixture.goals, fixture.owner, runtime, *fixture.host.coordinator_,
+        session.value().id, fixture.events,
+        [&](const OperationContext &op) {
+            scan = op;
+            return fixture.principal;
+        },
+        {.interval = 10ms, .start_task = [&](std::string_view, const OperationContext &) {
+             launched = true;
+             return true;
+         }});
+    MIRA_CHECK(poller && entered.wait_for(3s) == std::future_status::ready);
+    MIRA_CHECK(poller.value()->close());
+    const auto status = poller.value()->status();
+    MIRA_CHECK(!launched && status.submitted == 1 && status.started == 0 && status.failures == 0);
+    const auto receipt = fixture.goals->read_dispatch(goal);
+    MIRA_CHECK(receipt && receipt.value() && receipt.value()->submission);
+    const auto task = runtime.task_snapshot(receipt.value()->submission->task);
+    MIRA_CHECK(task && task.value().state == TaskState::Cancelled &&
+               !task.value().completion_evidence);
     return 0;
 }
 
@@ -186,7 +296,8 @@ int coordinated_poller_dispatches_and_fulfills_a_due_goal() {
     MIRA_CHECK(receipt && receipt.value() && receipt.value()->submission);
     const auto &dispatched = *receipt.value();
     const auto task = runtime.task_snapshot(dispatched.submission->task);
-    MIRA_CHECK(task && task.value().session_id == session.value().id &&
+    MIRA_CHECK(task && task.value().state == TaskState::Idle &&
+               task.value().session_id == session.value().id &&
                task.value().admission_operation == dispatched.key.operation);
     const auto admitted = coordinator.lookup_task_admission(
         fixture.principal, dispatched.key.operation, make_control_context());
@@ -387,6 +498,14 @@ int coordinated_recurring_dispatch_recovers_the_original_admission() {
 
 int main() try {
     if (const int result = coordinated_poller_starts_durable_submissions(); result != 0)
+        return result;
+    for (const auto code :
+         {ErrorCode::Unavailable, ErrorCode::ExecutionUncertain, ErrorCode::Cancelled,
+          ErrorCode::DeadlineExceeded, ErrorCode::PermissionDenied}) {
+        if (const int result = recurring_start_rejection(code); result != 0)
+            return result;
+    }
+    if (const int result = closing_during_registration_cancels_unstarted_task(); result != 0)
         return result;
     if (const int result = coordinated_poller_dispatches_and_fulfills_a_due_goal(); result != 0)
         return result;

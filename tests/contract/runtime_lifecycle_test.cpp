@@ -347,6 +347,49 @@ int initialization_and_stop_cannot_revive_finalized_runtime() {
     return 0;
 }
 
+int check_late_rejection(MiraRuntime &runtime, TaskId id, TaskState expected) {
+    const auto prior = runtime.task_snapshot(id);
+    MIRA_CHECK(prior && prior.value().state == expected);
+    for (const auto code : {ErrorCode::Unavailable, ErrorCode::Cancelled}) {
+        const auto rejected = runtime.reject_task_start(id, probe_error(code, "late refusal"));
+        MIRA_CHECK(rejected &&
+                   rejected.value().outcome(2s).value().status == SettlementStatus::NoOp);
+        const auto after = runtime.task_snapshot(id);
+        MIRA_CHECK(after && after.value().state == expected &&
+                   after.value().epoch == prior.value().epoch &&
+                   after.value().control_sequence == prior.value().control_sequence);
+    }
+    return 0;
+}
+
+int late_start_rejection_preserves_task() {
+    MiraRuntime runtime;
+    MIRA_CHECK(runtime.initialize());
+    const auto session = runtime.open_session(std::make_shared<ProbeEnvironment>());
+    MIRA_CHECK(session && session.value().command.outcome(2s));
+    for (auto expected : {TaskState::Observing, TaskState::Paused, TaskState::Cancelled,
+                          TaskState::Completed, TaskState::SuspendedForTakeover}) {
+        const auto task = runtime.submit_task(session.value().id, {"Review report", {}});
+        MIRA_CHECK(task && task.value().command.outcome(2s));
+        const auto id = task.value().id;
+        const auto advance = [&] {
+            if (expected == TaskState::Observing)
+                return runtime.resume_task(id);
+            if (expected == TaskState::Paused)
+                return runtime.pause_task(id);
+            if (expected == TaskState::Cancelled)
+                return runtime.cancel_task(id);
+            if (expected == TaskState::Completed)
+                return runtime.complete_task(id, {TaskState::Completed, {}});
+            return runtime.request_human_takeover(session.value().id);
+        }();
+        MIRA_CHECK(advance && advance.value().outcome(2s));
+        MIRA_CHECK(check_late_rejection(runtime, id, expected) == 0);
+    }
+    MIRA_CHECK(runtime.request_shutdown() && runtime.finish_shutdown().clean);
+    return 0;
+}
+
 int durable_completion_freezes_evidence_until_acknowledged() {
     MiraRuntime runtime({1, 16, 32});
     MIRA_CHECK(runtime.initialize());
@@ -401,6 +444,8 @@ int durable_completion_freezes_evidence_until_acknowledged() {
     MIRA_CHECK(!early && early.error().code == ErrorCode::DeadlineExceeded);
     MIRA_CHECK(failed && failed.value().status == SettlementStatus::Failed &&
                failed.value().error && failed.value().error->code == ErrorCode::ExecutionUncertain);
+    // The visible state is still Idle, but a completion is awaiting acknowledgement.
+    MIRA_CHECK(check_late_rejection(runtime, id, TaskState::Idle) == 0);
     const auto late = runtime.admit_operation_completion(operation.value());
     MIRA_CHECK(late && late.value().outcome(2s).value().status == SettlementStatus::NoOp);
     const auto conflicting = runtime.complete_task(id, {TaskState::Failed, {}});
@@ -459,6 +504,7 @@ int main() {
     MIRA_CHECK(failed_release_is_not_reported_as_clean() == 0);
     MIRA_CHECK(control_callback_cannot_finalize_itself() == 0);
     MIRA_CHECK(durable_task_is_published_only_after_recording() == 0);
+    MIRA_CHECK(late_start_rejection_preserves_task() == 0);
     MIRA_CHECK(durable_completion_freezes_evidence_until_acknowledged() == 0);
     MIRA_CHECK(initialization_and_stop_cannot_revive_finalized_runtime() == 0);
     return 0;

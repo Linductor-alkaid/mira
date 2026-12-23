@@ -3,6 +3,7 @@
 > **历史资料（0.1，2026-12-21 由 M44-05 收窄宿主接口）**：以下装配、头文件和命令行不再是宿主接口。新开发契约见[唯一宿主服务](managed-conversation.md)，B01 不启动服务。
 
 > 状态：Superseded
+> 下文涉及 `start_task`、`start_continuation` 失败后由宿主接管的历史约定已撤，见 [DEC-303](../decisions/DEC-303-task-convergence.md)。
 > 更新日期：2026-12-21
 > 关联：[存储研究](../design/memory-storage-reference-study.md)、
 > [记忆代理 API](memory-agent.md)、[存储维护计划](../plans/maintenance-2026-11-memory-storage.md)

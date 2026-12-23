@@ -91,9 +91,38 @@ struct DispatchHost final {
             return false;
         auto execution = operation;
         execution.task_epoch = task.value().epoch;
-        if (const auto allowed = before_prepare(execution); !allowed)
-            return allowed.error();
-        return start(title, execution);
+        const auto accepted = [&]() -> Result<bool> {
+            try {
+                if (const auto allowed = before_prepare(execution); !allowed)
+                    return allowed.error();
+                if (const auto ready = active(execution); !ready)
+                    return ready.error();
+                return start(title, execution);
+            } catch (...) {
+                return dispatch_error(ErrorCode::ExecutionUncertain,
+                                      "task handoff threw; execution is unconfirmed");
+            }
+        }();
+        if (accepted && accepted.value())
+            return true;
+
+        // The durable receipt stays bound to this attempt. Never turn a failed
+        // start into completion evidence or ask the scanner to launch it again.
+        auto reason = accepted ? dispatch_error(ErrorCode::Unavailable, "task start declined")
+                               : accepted.error();
+        const auto command = runtime.reject_task_start(execution.task, reason);
+        if (!command)
+            return command.error();
+        // As for admission, the Runtime command lane is independent of this scan.
+        // Even after scan cancellation consume the settlement, with a bounded wait.
+        const auto settled = command.value().outcome(1s);
+        if (settled && (settled.value().status == SettlementStatus::Applied ||
+                        settled.value().status == SettlementStatus::NoOp))
+            return reason;
+        if (settled && settled.value().error)
+            return *settled.value().error;
+        return dispatch_error(ErrorCode::ExecutionUncertain,
+                              "task start rejection settlement unconfirmed");
     }
 
     Result<GoalDispatchSubmission> submit(const std::string &title,
@@ -218,7 +247,7 @@ struct DispatchHost final {
         if (!redelivered)
             return redelivered.error();
         if (redelivered.value())
-            return start_continuation(recovery, *redelivered.value(), operation);
+            return start_continuation(recovery.start_continuation, *redelivered.value(), operation);
 
         const auto verified =
             verify_coordinated_goal_recovery(services, recovery.runtime, key, authorize,
@@ -232,7 +261,7 @@ struct DispatchHost final {
                                                                   operation, recovery.policy);
         if (!continued)
             return continued.error();
-        return start_continuation(recovery, continued.value(), operation);
+        return start_continuation(recovery.start_continuation, continued.value(), operation);
     }
 
     Result<bool> close_occurrence(SqliteGoalStore &store,
@@ -301,7 +330,8 @@ struct DispatchHost final {
             services, receipt.key, session, authorize, source, recovery.policy);
         if (!continued)
             return continued.error();
-        return start_occurrence_continuation(recovery, continued.value(), source);
+        return start_continuation(recovery.start_occurrence_continuation, continued.value(),
+                                  source);
     }
 
     Result<bool> recover_occurrence(SqliteGoalStore &store, IEventStore &events,
@@ -344,7 +374,8 @@ struct DispatchHost final {
                 return continued.error();
             if (!continued.value())
                 return false;
-            return start_occurrence_continuation(recovery, *continued.value(), source);
+            return start_continuation(recovery.start_occurrence_continuation, *continued.value(),
+                                      source);
         }
         if (!start && !start_occurrence)
             return false;
@@ -399,9 +430,9 @@ struct DispatchHost final {
         return start(title, next);
     }
 
-    Result<bool> start_occurrence_continuation(const CoordinatedGoalAutomaticRecovery &recovery,
-                                               const CoordinatedOccurrenceContinuation &continued,
-                                               const OperationContext &source) const {
+    template <typename Start, typename Continuation>
+    Result<bool> start_continuation(const Start &start, const Continuation &continued,
+                                    const OperationContext &source) const {
         const auto &binding = continued.dispatch;
         auto handoff = source;
         handoff.operation = binding.key.operation;
@@ -409,28 +440,12 @@ struct DispatchHost final {
         handoff.task = binding.submission->task;
         return start_task(
             [&](std::string_view, const OperationContext &context) -> Result<bool> {
-                const auto accepted = recovery.start_occurrence_continuation(continued, context);
+                const auto accepted = start(continued, context);
                 if (!accepted)
                     return accepted.error();
                 return true;
             },
             {}, handoff);
-    }
-
-    static Result<bool> start_continuation(const CoordinatedGoalAutomaticRecovery &recovery,
-                                           const CoordinatedGoalContinuation &continued,
-                                           const OperationContext &operation) {
-        const auto &binding = continued.dispatch;
-        auto handoff = operation;
-        handoff.operation = binding.key.operation;
-        handoff.task = binding.submission->task;
-        handoff.session = binding.submission->session;
-        handoff.task_epoch = 0;
-        if (const auto ready = active(handoff); !ready)
-            return ready.error();
-        if (const auto started = recovery.start_continuation(continued, handoff); !started)
-            return started.error();
-        return true;
     }
 };
 } // namespace

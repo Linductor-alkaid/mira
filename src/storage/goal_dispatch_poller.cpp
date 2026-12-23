@@ -102,24 +102,23 @@ struct GoalDispatchPoller::State final : std::enable_shared_from_this<State> {
         position = page.value().next;
     }
 
+    // Registration may finish while the scan is stopping. Always notify the
+    // coordinator so it can settle that admission without starting new work.
     Result<bool> start_recorded(std::string_view title, const GoalDispatchReceipt &,
-                                const OperationContext &context, GoalDispatchPollerStatus &report) {
-        if (!options.start_task || !ready(context, report))
+                                const OperationContext &context) {
+        if (!options.start_task)
             return false;
         return options.start_task(title, context);
     }
 
     Result<bool> start_recorded(std::string_view title,
                                 const GoalOccurrenceDispatchReceipt &receipt,
-                                const OperationContext &context, GoalDispatchPollerStatus &report) {
-        if (!options.start_occurrence) {
-            if (!options.start_task || !ready(context, report))
-                return false;
-            return options.start_task(title, context);
-        }
-        if (!ready(context, report))
+                                const OperationContext &context) {
+        if (options.start_occurrence)
+            return options.start_occurrence(title, receipt, context);
+        if (!options.start_task)
             return false;
-        return options.start_occurrence(title, receipt, context);
+        return options.start_task(title, context);
     }
 
     template <typename Prepared, typename Admit, typename Reconcile, typename Record>
@@ -162,7 +161,7 @@ struct GoalDispatchPoller::State final : std::enable_shared_from_this<State> {
             ++report.submitted;
             dispatch_context.task = submitted.value()->task;
             dispatch_context.session = submitted.value()->session;
-            const auto started = start_recorded(title, recorded.value(), dispatch_context, report);
+            const auto started = start_recorded(title, recorded.value(), dispatch_context);
             if (!started) {
                 if (!dispatch_context.cancelled() || started.error().code != ErrorCode::Cancelled)
                     report_failure(report, started.error());

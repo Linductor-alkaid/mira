@@ -5,6 +5,8 @@
 > 负责人：Mira Maintainers
 > 所属工作项：M30-37
 > 依据：[DEC-231](DEC-231-recover-coordinated-goal-completion.md)、[DEC-233](DEC-233-record-coordinated-goal-verification.md)、[DEC-234](DEC-234-continue-verified-coordinated-goals.md)
+>
+> 2026-12-21：[DEC-303](DEC-303-task-convergence.md) 修订下述启动失败的处理。保留派发回执，未接手的执行尝试由 Mira 内部结算，不再交宿主接管。
 
 宿主显式为协调层派发器配置原任务环境、检查点库、核验器和新任务启动回调。现有待兑现扫描
 先处理完成证明及宿主已持久化的结果，再尝试恢复已从 Runtime 丢失的一次性任务。当前会话进入

@@ -74,6 +74,21 @@ struct Host final {
 
     GoalKey key() const { return {{principal.tenant_id, principal.user_id}, fixture_id(3)}; }
 
+    bool failed_without_completion(TaskId id) const {
+        const auto task = fixture.runtime_->task_snapshot(id);
+        return task && task.value().state == TaskState::Failed && !task.value().completion_evidence;
+    }
+
+    auto task_events(const GoalDispatchSubmission &task, std::string_view type = {}) const {
+        EventSliceQuery query;
+        query.session_id = task.session;
+        query.task_id = task.task;
+        if (!type.empty())
+            query.event_type = type;
+        query.limit = 1;
+        return events->read_slice(query);
+    }
+
     template <typename Predicate> bool wait_for(Predicate ready) {
         const auto until = std::chrono::steady_clock::now() + 3s;
         while (!ready() && std::chrono::steady_clock::now() < until)
@@ -521,14 +536,12 @@ int verify_automatic_recovery(Host &host, const std::filesystem::path &root,
                successor.value()->continuation_source);
     const auto &task = *successor.value()->submission;
     if (fail_start) {
+        MIRA_CHECK(host.failed_without_completion(task.task));
         MIRA_CHECK(started == 1 && status.continued == 0 && status.submitted == 0 &&
                    status.fulfilled == 0 && status.failures == 1 && status.last_error &&
                    status.last_error->safe_message == "fixture continuation launch failed");
         MIRA_CHECK(host.environment->executed_inputs().empty());
-        EventSliceQuery query;
-        query.session_id = task.session;
-        query.task_id = task.task;
-        const auto page = host.events->read_slice(query);
+        const auto page = host.task_events(task);
         MIRA_CHECK(page && page.value().events.size() == (successor_has_history ? 1U : 0U) &&
                    !page.value().has_more);
         const auto goal = host.goals->read(host.key());
@@ -567,16 +580,7 @@ int verify_automatic_recovery(Host &host, const std::filesystem::path &root,
 int verify_initial_redelivery(Host &host, const std::filesystem::path &root,
                               const GoalDispatchReceipt &original, bool fail_start) {
     MIRA_CHECK(!original.continuation_source);
-    const auto task_events = [&](const GoalDispatchSubmission &task, std::string_view type = {}) {
-        EventSliceQuery query;
-        query.session_id = task.session;
-        query.task_id = task.task;
-        if (!type.empty())
-            query.event_type = type;
-        query.limit = 1;
-        return host.events->read_slice(query);
-    };
-    const auto history = task_events(*original.submission);
+    const auto history = host.task_events(*original.submission);
     MIRA_CHECK(history && history.value().events.empty() && !history.value().has_more);
 
     auto checkpoints =
@@ -647,15 +651,16 @@ int verify_initial_redelivery(Host &host, const std::filesystem::path &root,
     MIRA_CHECK(started == 1 && status.submitted == 0 && status.started == 0 && goal &&
                goal.value() && current && current.value() && current.value()->submission &&
                current.value() != original);
-    const auto old_history = task_events(*original.submission);
+    const auto old_history = host.task_events(*original.submission);
     MIRA_CHECK(old_history && old_history.value().events.empty() && !old_history.value().has_more);
     if (fail_start) {
+        MIRA_CHECK(host.failed_without_completion(current.value()->submission->task));
         MIRA_CHECK(status.failures == 1 && status.last_error &&
                    status.last_error->safe_message == "fixture initial dispatch left unstarted");
         MIRA_CHECK(status.continued == 0 && status.fulfilled == 0 &&
                    goal.value()->state == GoalState::Pending &&
                    host.environment->executed_inputs().empty());
-        const auto new_history = task_events(*current.value()->submission);
+        const auto new_history = host.task_events(*current.value()->submission);
         MIRA_CHECK(new_history && new_history.value().events.empty() &&
                    !new_history.value().has_more);
         return 0;
@@ -665,7 +670,8 @@ int verify_initial_redelivery(Host &host, const std::filesystem::path &root,
     MIRA_CHECK(status.continued == 1 && status.fulfilled == 1 && status.failures == 0 &&
                goal.value()->state == GoalState::Fulfilled &&
                host.environment->executed_inputs().size() == 1);
-    const auto completion = task_events(*current.value()->submission, kVerifiedTaskCompletionEvent);
+    const auto completion =
+        host.task_events(*current.value()->submission, kVerifiedTaskCompletionEvent);
     MIRA_CHECK(completion && completion.value().events.size() == 1 &&
                !completion.value().has_more &&
                completion.value().events.front().runtime_id == host.runtime_id);
@@ -684,15 +690,6 @@ int verify_occurrence_redelivery(Host &host, const std::filesystem::path &root, 
     const auto &old_task = *original.value()->submission;
     MIRA_CHECK(old_task.session != host.session &&
                !host.fixture.runtime_->task_snapshot(old_task.task));
-    const auto read_task = [&](const GoalDispatchSubmission &task, std::string_view type = {}) {
-        EventSliceQuery query;
-        query.session_id = task.session;
-        query.task_id = task.task;
-        if (!type.empty())
-            query.event_type = type;
-        query.limit = 1;
-        return host.events->read_slice(query);
-    };
 
     auto checkpoints =
         SqliteCheckpointStore::open(host.fixture.executor_, {.path = root / "checkpoints.db"});
@@ -768,13 +765,14 @@ int verify_occurrence_redelivery(Host &host, const std::filesystem::path &root, 
     MIRA_CHECK(host.goals->read_occurrence(key).value()->recorded_at ==
                recorded.value()->recorded_at);
     MIRA_CHECK(host.goals->read_plan(host.key()).value()->next_at == plan.value()->next_at);
-    const auto old_history = read_task(old_task);
+    const auto old_history = host.task_events(old_task);
     MIRA_CHECK(old_history && old_history.value().events.empty() && !old_history.value().has_more);
     if (fail_start) {
+        MIRA_CHECK(host.failed_without_completion(current.value()->submission->task));
         MIRA_CHECK(status.continued == 0 && status.failures == 1 && status.last_error &&
                    status.last_error->safe_message == "fixture recurring dispatch left unstarted" &&
                    host.environment->executed_inputs().empty());
-        const auto history = read_task(*current.value()->submission);
+        const auto history = host.task_events(*current.value()->submission);
         MIRA_CHECK(history && history.value().events.empty() && !history.value().has_more);
     } else {
         if (status.last_error)
@@ -782,7 +780,7 @@ int verify_occurrence_redelivery(Host &host, const std::filesystem::path &root, 
         MIRA_CHECK(status.continued == 1 && status.failures == 0 &&
                    host.environment->executed_inputs().size() == 1);
         const auto completed =
-            read_task(*current.value()->submission, kVerifiedTaskCompletionEvent);
+            host.task_events(*current.value()->submission, kVerifiedTaskCompletionEvent);
         MIRA_CHECK(completed && completed.value().events.size() == 1 &&
                    completed.value().events.front().runtime_id == host.runtime_id);
     }

@@ -5,6 +5,8 @@
 > 负责人：Mira Maintainers
 > 所属工作项：M30-37
 > 依据：[DEC-229](DEC-229-coordinated-goal-dispatch.md)、[DEC-230](DEC-230-coordinated-recurring-goal-dispatch.md)、[DEC-235](DEC-235-poll-interrupted-coordinated-goals.md)
+>
+> 2026-12-21：[DEC-303](DEC-303-task-convergence.md) 修订下述启动失败的处理。保留派发回执，未接手的执行尝试由 Mira 内部结算，不再交宿主接管。
 
 宿主可为一次性目标与重复计划共用同一个启动回调。派发器先获得 Runtime 的持久准入证据，
 再登记提交回执。登记成功后，现有 Executor 扫描交付目标标题和任务上下文。协调层确认任务

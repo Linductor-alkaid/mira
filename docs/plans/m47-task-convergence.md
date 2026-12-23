@@ -12,12 +12,14 @@
 
 ## 范围与非目标
 
-本阶段首个切片只处理历史事后分类/恢复装配：
+M47-01 只处理历史事后分类/恢复装配：
 
 - 移除 `GoalCommitmentClassifier`、`GoalCommitmentPoller` 及其发现会话的实现和安装头。
 - 移除只依赖该设施的 `DurableMemoryRecoveryHost` 装配；记忆 Record/Recall 服务仍由 Mira 内部协调器提供。
 - 保留明确决定的 `settle_follow_up_decision`、目标/周期计划记录、到期读取与恢复数据结构。
 - 不在本切片重写到期派发、SubAgent、Workflow 或 Mirage；也不迁移旧数据或维护双入口。
+
+M47-02a 只修复内部派发已登记、执行未接手时的任务结算。复用原派发和 Runtime，不新建角色替身、宿主入口或独立调度器。
 
 ## 设计与决策依据
 
@@ -30,6 +32,7 @@
 
 - [x] `M47-01` 移除没有 Mira 生产调用方的事后承诺分类器、轮询器和恢复宿主；保留明确安排的记录与到期派发数据面。
 - [ ] `M47-02` 当下与到期工作共用真实任务执行，验证准备失败结算、真实目标、原操作效果和交付。旧 `TurnEngine` 的五个切片撤销进度认定，不在该路径上续做。[M46-05 §28](m46-conversation-capability.md) 已清除该装配及其专测，不恢复旧专用循环。
+  - [x] `M47-02a` Completed：按 DEC-303，在已登记且配置启动的任务上统一处理拒绝、异常和取消。验证原绑定、无假完成、迟到失败不覆盖已推进任务。只覆盖实时 Runtime 启动交接，不用测试回调代替正式角色、目标验证或重开查证。
 - [ ] `M47-03` 验证父执行与一层子工作交接，区分“已领取”和“已用于判断”。
 
 ## 决策与冻结回答
@@ -60,6 +63,17 @@
   `record_conversation_recurring_plan`、目标/计划存储、到期读取与协调派发数据面。
 - 删除边界不接 Mirage/Miracle，不迁移旧数据，不维护双入口或回退路径。
 - 2026-12-21：[M46-05 §28](m46-conversation-capability.md) 删除旧到期执行、交付和 `ToolEffectIntent` 专用装配。[目标存储测试](../../tests/m30/m30_recurring_commitment_test.cpp) 单独核对明确决定须引用真实结算事件、同一决定重投只建一项。该证据不覆盖任务执行或对外履约；下述五个切片不抵扣 M47-02。
+
+## M47-02a 实施与验证（2026-12-21）
+
+- 复现：在 [原派发测试](../../tests/m30/m30_coordinated_goal_dispatch_test.cpp) 的 `Refuse launch` 场景补查 Runtime。修改前扫描已报失败，但任务 `Failed` 断言不成立。目标仍待兑现与任务尝试失败可以同时成立。
+- 修改：[派发扫描](../../src/storage/goal_dispatch_poller.cpp)在回执登记后即使停止也通知协调层。[协调派发](../../src/storage/coordinated_goal_dispatch.cpp)统一一次性、周期、续跑的交接失败处理。[Runtime](../../src/runtime/runtime.cpp) 在既有串行命令内判断是否还在等待启动，复用失败和取消终态。不新增公共头、执行循环或持久状态。
+- [派发测试](../../tests/m30/m30_coordinated_goal_dispatch_test.cpp)：拒接、异常脱敏、取消、截止错误、登记后授权撤回；核对原绑定、无成功凭据、再次扫描不重启、无启动回调时仍为纯准入。写回执时关闭扫描，启动 0 次，原任务取消。
+- [Runtime 生命周期测试](../../tests/contract/runtime_lifecycle_test.cpp)：已推进、暂停、取消、完成、接管后迟到拒接不改状态、世代和控制序号。完成回执丢失时即使状态仍显示 `Idle`，也不会用拒接或取消清掉待确认记录。
+- [进程探针](../../tests/m30/m30_coordinated_goal_crash_probe.cpp)：一次性续跑及一次性、周期重交付拒接后，原进程内对应任务失败且无完成凭据。保留原进程重开场景；空历史不证明外部效果未发生。
+- Linux x86_64、GCC 13.3、CMake 3.28.3、Debug。`cmake --build build/debug -j9` 通过；`ctest --test-dir build/debug -R 'mira_runtime_lifecycle_test|mira_m30_coordinated_goal' --repeat until-fail:3 --output-on-failure` 三项各连续通过 3 次。最终全量 `ctest --test-dir build/debug -j4 --output-on-failure` 通过（224/224）。
+- `python3 tools/check_architecture.py .`（原基线 16 项，新增 0）、`python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .`、变更 C++ 文件 `clang-format --dry-run --Werror`、`git diff --check` 通过。
+- 局限：结算命令被拒或超时只报告错误或未确认，不新建重试队列。本次未验证真实角色共用任务推进、原操作跨进程查证、目标核验及外部交付。由 Mira Maintainers 在 M47-02 真实执行接线后补验，入口与 Mirage 分别待 B03、B08，不据本切片解除阻塞。
 
 ## 验证记录（历史）
 
