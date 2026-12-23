@@ -2,7 +2,7 @@
 
 > 状态：Accepted · 日期：2026-12-21 · 负责人：Mira Maintainers
 >
-> 冻结里程碑：[M42-05](../plans/m42-target-architecture.md) · 替代/被替代：无
+> 冻结里程碑：[M42-05](../plans/m42-target-architecture.md) · 行动决定的归属由 [DEC-317](DEC-317-role-context-and-action.md) 修订，原操作核对不变
 
 ## 背景与问题
 

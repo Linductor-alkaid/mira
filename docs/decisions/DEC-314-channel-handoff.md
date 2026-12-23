@@ -4,6 +4,8 @@
 >
 > 冻结里程碑：[M46-04 §19](../plans/m46-conversation-capability.md) · 细化 [DEC-302](DEC-302-runtime-convergence.md)、[交接点](../design/host-intake.md#4-更正和动作怎样排出先后)和[能力执行 §3](../design/capability-effects.md)。
 
+> 后续修订：[DEC-317](DEC-317-role-context-and-action.md) 取代第 1 项的自动答复与原路限制；交接和查证以实际发起的行动为准。
+
 ## 问题与选择
 
 旧声明把正文直接传给 `send`，检查授权后到适配器接手前仍可能收到更正。单独的返回枚举也不能核对查到的是哪次交付。直接替换该声明，不保留双接口。

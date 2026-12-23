@@ -4,6 +4,8 @@
 >
 > 依据：维护者对 [M46-04 §20](../plans/m46-conversation-capability.md) 后续方向的纠正；修订[产品基线 P-02、I-03、I-05](../design/product-requirements.md)与[实施顺序 B03](../design/implementation-sequence.md)。
 
+> 后续修订：[DEC-317](DEC-317-role-context-and-action.md) 保留统一时序，撤销下文按来源核权、限制披露的要求及相应验收项。
+
 ## 决定
 
 同一个 Mira 的对外智能体维护全部对外消息的连续上下文。外来信息只按进入 Mira 的时间先后排列。社会对象、来源、环境、渠道和目的地描述消息，不是上下文的分区键。即使尚不知道两条消息是否来自同一个人，也能确定它们的先后。拒绝为每人、每个窗口或每个环境另开上下文，也不先分组再拼接。
