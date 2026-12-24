@@ -108,11 +108,8 @@ class AgentRoleRuntime final {
     [[nodiscard]] Result<std::shared_future<Result<ConversationLoopResult>>>
     advance_outward(std::string input_id, const OperationContext &context = {});
     [[nodiscard]] Result<std::shared_future<Result<ConversationLoopResult>>>
-    advance_decision(std::string input_id, const OperationContext &context = {});
-
-    // Start an already admitted task only on explicit decision dispatch.
-    [[nodiscard]] Result<TaskAgentActivation>
-    dispatch_decision_task(TaskAgentRuntime &tasks, TaskId task, OperationContext context);
+    advance_decision(std::string input_id, const OperationContext &context = {},
+                     std::shared_ptr<TaskAgentRuntime> tasks = {});
 
     // Memory work is explicit and off the primary outward/decision path. This
     // records the role handoff evidence; it does not make memory acceptance a
@@ -135,6 +132,7 @@ class AgentRoleRuntime final {
 
     struct Turn final {
         AgentLoopSpec spec;
+        std::shared_ptr<BuiltinToolRegistry> tools;
         OperationContext context;
         std::string input_id;
         std::string content;
@@ -151,7 +149,8 @@ class AgentRoleRuntime final {
                                             const OperationContext &context,
                                             std::optional<TaskId> task = std::nullopt);
     [[nodiscard]] Result<std::shared_future<Result<ConversationLoopResult>>>
-    advance(AgentRole role, std::string input_id, const OperationContext &context);
+    advance(AgentRole role, std::string input_id, const OperationContext &context,
+            std::shared_ptr<BuiltinToolRegistry> tools);
     void run_turn(ActiveRoleLoop &active, kairo::StopToken stop);
     [[nodiscard]] const Entry *find_entry(AgentRole role, const std::string &input_id) const;
 

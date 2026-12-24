@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "subagent_support.hpp"
+#include "tool_discovery.hpp"
 
 namespace mira {
 namespace {
@@ -131,16 +132,40 @@ Result<void> AgentRoleRuntime::offer_to_decision(DecisionAgentSignal signal,
 
 Result<std::shared_future<Result<ConversationLoopResult>>>
 AgentRoleRuntime::advance_outward(std::string input_id, const OperationContext &context) {
-    return advance(AgentRole::Outward, std::move(input_id), context);
+    return advance(AgentRole::Outward, std::move(input_id), context, tools_);
 }
 
 Result<std::shared_future<Result<ConversationLoopResult>>>
-AgentRoleRuntime::advance_decision(std::string input_id, const OperationContext &context) {
-    return advance(AgentRole::Decision, std::move(input_id), context);
+AgentRoleRuntime::advance_decision(std::string input_id, const OperationContext &context,
+                                   std::shared_ptr<TaskAgentRuntime> tasks) {
+    auto tools = tools_;
+    if (tasks) {
+        // Only this decision turn owns the added capability. The supplied registry
+        // may also serve outward, task and delegated work.
+        tools = ToolDiscovery::role_view(tools_.get());
+        BuiltinToolSpec spec;
+        spec.wire_name = "create_task";
+        spec.description = "Start a new independent task. Returns its task_id, not its outcome.";
+        spec.has_side_effects = true;
+        spec.parameters_schema = JsonSchema{parse_json(R"({"type":"object","properties":{
+            "goal":{"type":"string","minLength":1},
+            "constraints":{"type":"array","items":{"type":"string"}}},
+            "required":["goal"],"additionalProperties":false})")
+                                                .value()};
+        auto added = tools->register_tool(
+            std::move(spec),
+            [tasks = std::move(tasks)](const JsonValue &args, const OperationContext &caller) {
+                return tasks->create_task(args, caller);
+            });
+        if (!added)
+            return added.error();
+    }
+    return advance(AgentRole::Decision, std::move(input_id), context, std::move(tools));
 }
 
 Result<std::shared_future<Result<ConversationLoopResult>>>
-AgentRoleRuntime::advance(AgentRole role, std::string input_id, const OperationContext &context) {
+AgentRoleRuntime::advance(AgentRole role, std::string input_id, const OperationContext &context,
+                          std::shared_ptr<BuiltinToolRegistry> tools) {
     if (input_id.empty())
         return role_error(ErrorCode::InvalidArgument, "role loop input id is required");
 
@@ -164,6 +189,7 @@ AgentRoleRuntime::advance(AgentRole role, std::string input_id, const OperationC
     if (active.worker)
         active.worker->stop();
     auto &turn = active.turn.emplace();
+    turn.tools = std::move(tools);
     turn.input_id = std::move(input_id);
     turn.content = entry->content;
     auto &spec = turn.spec;
@@ -233,8 +259,7 @@ void AgentRoleRuntime::run_turn(ActiveRoleLoop &active, kairo::StopToken stop) {
         // run, even when cancellation or expiry precedes its first drain.
         ConversationLoop loop(*gateway_, conversation_);
         loop.set_event_store(events_, runtime_id_, event_session_);
-        if (tools_)
-            loop.set_tool_registry(tools_);
+        loop.set_tool_registry(turn.tools);
         if (auto queued = loop.enqueue_user_message(std::move(turn.content)); queued)
             result = loop.run(turn.spec, context);
         else
@@ -291,19 +316,6 @@ Result<void> AgentRoleRuntime::request_cancel() {
                                           {"outward_running", outward_active_.turn.has_value()},
                                           {"decision_running", decision_active_.turn.has_value()}},
                         {});
-}
-
-Result<TaskAgentActivation> AgentRoleRuntime::dispatch_decision_task(TaskAgentRuntime &tasks,
-                                                                     TaskId task,
-                                                                     OperationContext context) {
-    if (task.is_nil())
-        return role_error(ErrorCode::InvalidArgument, "decision task ID must not be nil");
-    {
-        std::lock_guard lock(mutex_);
-        if (closed_)
-            return role_error(ErrorCode::InvalidState, "agent role runtime is closed");
-    }
-    return tasks.activate(task, std::move(context));
 }
 
 Result<void> AgentRoleRuntime::offer_to_memory(AgentRole source, std::string record_id,

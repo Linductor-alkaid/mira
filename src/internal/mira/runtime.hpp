@@ -132,7 +132,6 @@ class MiraRuntime final {
     advance_outward_agent(std::string input_id, const OperationContext &context = {});
     Result<std::shared_future<Result<ConversationLoopResult>>>
     advance_decision_agent(std::string input_id, const OperationContext &context = {});
-    Result<TaskAgentActivation> dispatch_decision_task(TaskId task, OperationContext context = {});
     Result<void> offer_memory_agent_record(AgentRole source, std::string record_id,
                                            std::string summary,
                                            const OperationContext &context = {});

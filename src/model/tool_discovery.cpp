@@ -33,6 +33,16 @@ BuiltinToolSpec control(bool load, std::size_t capacity) {
 }
 } // namespace discovery
 
+std::shared_ptr<BuiltinToolRegistry> ToolDiscovery::role_view(const BuiltinToolRegistry *source) {
+    auto view = std::make_shared<BuiltinToolRegistry>();
+    if (source) {
+        const std::lock_guard lock(source->mutex_);
+        view->tools_ = source->tools_;
+        view->acknowledge_reads_ = source->acknowledge_reads_;
+    }
+    return view;
+}
+
 std::shared_ptr<BuiltinToolRegistry> ToolDiscovery::child_view(const BuiltinToolRegistry &source) {
     auto view = std::make_shared<BuiltinToolRegistry>();
     const std::lock_guard lock(source.mutex_);

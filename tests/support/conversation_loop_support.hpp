@@ -199,11 +199,12 @@ class ConversationFixture final {
     return types;
 }
 
-// The detail object of the last ConversationSettled event of a session, or
+// The last ConversationSettled detail for a session (optionally one task), or
 // an empty optional when the session carries no such event. The detail is
 // returned by value: the parsed payload dies with this call.
 [[nodiscard]] std::optional<JsonValue> settled_detail(const MemoryEventStore &store,
-                                                      const SessionId &session) {
+                                                      const SessionId &session,
+                                                      std::optional<TaskId> task = {}) {
     EventQuery query;
     query.session_id = session;
     auto page = store.read(query);
@@ -212,7 +213,7 @@ class ConversationFixture final {
     }
     const auto &events = page.value().events;
     for (auto it = events.rbegin(); it != events.rend(); ++it) {
-        if (it->payload.type != "ConversationSettled") {
+        if (it->payload.type != "ConversationSettled" || (task && it->task_id != *task)) {
             continue;
         }
         auto parsed = parse_json(it->payload.data);

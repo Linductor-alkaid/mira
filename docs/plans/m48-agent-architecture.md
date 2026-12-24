@@ -41,9 +41,9 @@
 
 - [x] `M48-07` 撤销父执行自动报告及强制汇报提示。成功、失败均不写决策输入；保留父子收尾、
   取消、关闭拒绝、真实结果和任务验证边界。
-- [ ] `M48-03` 由决策决定新建任务。
+- [x] `M48-03` 由决策决定新建任务（内部验证）。
   - [x] 撤销一次和重复到期预建、直启及专用续派，移除触发分类和 starter 装配。
-  - [ ] 由决策角色主动创建任务。验证未选择时不建任务，显式决定后才进入唯一内部任务执行路径。
+  - [x] 由决策角色主动创建任务。验证未选择时不建任务，显式决定后才进入唯一内部任务执行路径。
     到期只通知决策的端到端验证与 M48-12 合验。
 - [ ] `M48-08` 分离角色身份、任务存续和单次推进。验证等待回信不占 worker，按原 `TaskId`
   唤醒时仍有工作上下文；不重复认领，不复活终态，不以一次模型回答结算目标。
@@ -281,12 +281,9 @@ Linux Debug：`cmake --build build/debug -j10` 通过；`ctest --test-dir build/
   `src/storage/coordinated_goal_dispatch.cpp:467,542–576` 提交任务再选内部启动或宿主回调。
   `src/storage/coordinated_goal_recovery.cpp:453,536,638,770` 恢复时也可提交后继任务。仓内调用只见于旧测试，
   不是已上线的宿主接线。以上模块、专用准入头和装配已删除，没有另建通知通道。
-- **当前边界**：[内部派发](../../src/runtime/runtime.cpp#L192)取得角色和任务运行时后释放准入锁，
-  [角色运行时](../../src/model/agent_role_runtime.cpp#L296)检查任务标识和关闭状态，
-  [任务运行时](../../src/model/task_agent_runtime.cpp#L41)认领已准入的空闲任务，复用 `start_parent`。
-  不再由调用方指定触发类型，不将派发记成一条虚构的角色消息。
-  [角色测试](../../tests/m48/m48_agent_architecture_test.cpp#L19)验证未配置角色时无模型请求、原任务仍空闲，
-  显式派发返回原任务结果；关闭拒绝、重复认领、执行中取消和外部输入不直启仍覆盖。
+- **当时边界**（`5fbfb4f`）：`src/runtime/runtime.cpp:192`、`src/model/agent_role_runtime.cpp:296`、
+  `src/model/task_agent_runtime.cpp:41` 仍要求调用者预先准入任务，再显式传入 `TaskId`。
+  这个只见于测试的派发方法已在下一切片撤销，不再作为现行入口。
 - **保留证据**：[履行测试](../../tests/m30/m30_goal_fulfillment_test.cpp#L403)直接核对重开后的绑定、当前授权、
   完成事件和幂等结算。移除两个只测试旧派发的 CTest 及其回调重投场景。
   [进程终止矩阵](../../tests/m30/m30_goal_evidence_crash_probe.cpp#L14)分别检查一次、重复到期查询不产生绑定或推进期次；
@@ -301,6 +298,33 @@ Linux Debug：`cmake --build build/debug -j10` 通过；
 
 本次不代表决策已能创建任务，也不代表约定已能唤醒决策。B03 仍阻塞。未接 Mirage/Miracle，未测设备；
 由 Mira Maintainers 和 Mirage 集成者在 S15/B08 具备隔离设备和真实桌面工具后补测。
+
+### M48-03 决策角色主动建任务（2026-12-21，内部完成）
+
+- 按 [DEC-325 §4](../decisions/DEC-325-role-messages-and-continuity.md) 和[任务交接 §2.3](../design/task-handoff.md)，
+  删除 `dispatch_decision_task` 和 `TaskAgentActivation`。[Runtime](../../src/runtime/runtime.cpp#L185)
+  取出角色和任务服务后释放准入锁；仅在已装配任务服务时，[决策轮](../../src/model/agent_role_runtime.cpp#L139)
+  在[独立工具视图](../../src/model/tool_discovery.cpp#L36)注册 `create_task`。复用工具参数校验和反馈，
+  不修改对外和任务角色共享的原目录，不解析正文。
+- [任务运行时](../../src/model/task_agent_runtime.cpp#L41)用工具操作 ID、目标和约束提交到绑定的运行环境，
+  核对准入结果后沿用 `start_parent` 和 Runtime 认领。若启动失败，只清算仍空闲的任务。
+  成功返回新 `task_id`，不等待父执行，不把决策单轮的取消或期限传给新任务。
+  [关闭](../../src/model/task_agent_runtime.cpp#L107)停止接纳、请求取消并在回收后读取父执行结果。
+- Linux Debug 脚本模型和模拟器：[模型请求与回执](../../tests/m48/m48_agent_architecture_test.cpp#L147)
+  验证外部来信、普通决策文本均不启动任务；真正调用时只建一个任务，核对工具可见性、环境、目标和约束。
+  [结算与拒绝](../../tests/m48/m48_agent_architecture_test.cpp#L196)核对任务拒答、决策取消后的迟到调用、
+  非法指定任务 ID、父启动写入失败、环境关闭和服务关闭；父执行回答或拒答均不直接结算目标或通知决策。
+  [阻塞动作](../../tests/m48/m48_agent_architecture_test.cpp#L542)验证决策已返回时任务仍可执行；关闭决策轮不停止任务，
+  按 ID 取消任务则保留迟到动作记录、不再执行下一项。重复认领由 Runtime 拒绝。
+
+Linux Debug：`cmake --build build/debug -j10` 通过；
+`ctest --test-dir build/debug -j4 --timeout 90 -R 'm48|m34_subagent' --repeat until-fail:5 --output-on-failure`
+4 项各通过 5 次；`ctest --test-dir build/debug -j4 --timeout 90 --output-on-failure` 全量 223/223 通过。
+`python3 tools/check_architecture.py .`（既有基线 16 项）、`python3 tools/check_platform_boundary.py .`、
+`python3 tools/check_docs.py .` 和 `git diff --check HEAD` 通过。
+
+本次只验从决策工具调用到任务首次执行，不代表外部消息已能自动唤醒角色或约定已接通。B03 仍阻塞。
+未接 Mirage/Miracle，未测设备；由 Mira Maintainers 和 Mirage 集成者在 S15/B08 具备隔离设备和真实桌面工具后补测。
 
 ## M48-06 复核：谁应该让出桌面（2026-12-21）
 
@@ -365,8 +389,9 @@ M48 不以类、接口或单元测试存在作为完成依据。退出前必须�
 ## 风险与阻塞
 
 - 旧派发和专用续派已撤，当前没有自动到期通知。M48-12 复用统一收件和时间调度，不恢复扫描器或用旧专线代发。
-- `dispatch_decision_task` 的调用目前只见于测试；它要求已有 `TaskId`。M48-03 仍须完成决策角色建任务，
-  不将底层 `submit_task` 或脚本夹具算作生产接线。存储层仍有旧绑定续接、换绑及扫描查询，未接任务提交；
+- 决策工具已能创建任务，当前单次执行的协调器和结果仍保留到关闭。M48-08 需分离原任务与执行，
+  空闲时回收执行资源、保留上下文并按原 `TaskId` 续办，不另设直启入口。
+- 存储层仍有旧绑定续接、换绑及扫描查询，未接任务提交；
   M48-12 按实际约定读写与履行证据需要再裁定，不据此恢复旧重投策略。
 - `InteractionCoordinator` 仍是历史的主体级输入协调/测试边界，不是新的唯一
   `open + receive` 对话服务，也不应通过配置 `TaskAgentRuntime` 获得任务入口语义。

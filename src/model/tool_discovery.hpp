@@ -64,6 +64,7 @@ Result<std::vector<std::size_t>> resolve(const JsonValue &args, const Catalog &c
 class ToolDiscovery final {
   public:
     // Share immutable entries, including the proposal handler and live grant.
+    static std::shared_ptr<BuiltinToolRegistry> role_view(const BuiltinToolRegistry *source);
     static std::shared_ptr<BuiltinToolRegistry> child_view(const BuiltinToolRegistry &source);
     explicit ToolDiscovery(BuiltinToolRegistry *registry);
     bool available() const { return control_collision_ || !members_.empty(); }

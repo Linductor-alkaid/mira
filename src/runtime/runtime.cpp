@@ -183,14 +183,6 @@ MiraRuntime::advance_outward_agent(std::string input_id, const OperationContext 
 
 Result<std::shared_future<Result<ConversationLoopResult>>>
 MiraRuntime::advance_decision_agent(std::string input_id, const OperationContext &context) {
-    const auto owner = role_owner();
-    if (!owner)
-        return make_error(ErrorCode::InvalidState, "agent role runtime is not configured");
-    return owner->advance_decision(std::move(input_id), context);
-}
-
-Result<TaskAgentActivation> MiraRuntime::dispatch_decision_task(TaskId task,
-                                                                OperationContext context) {
     std::shared_ptr<AgentRoleRuntime> roles;
     std::shared_ptr<TaskAgentRuntime> tasks;
     {
@@ -198,9 +190,9 @@ Result<TaskAgentActivation> MiraRuntime::dispatch_decision_task(TaskId task,
         roles = impl_->agent_roles;
         tasks = impl_->task_agents;
     }
-    if (!roles || !tasks)
-        return make_error(ErrorCode::InvalidState, "decision and task runtimes must be configured");
-    return roles->dispatch_decision_task(*tasks, task, std::move(context));
+    if (!roles)
+        return make_error(ErrorCode::InvalidState, "agent role runtime is not configured");
+    return roles->advance_decision(std::move(input_id), context, std::move(tasks));
 }
 
 Result<void> MiraRuntime::offer_memory_agent_record(AgentRole source, std::string record_id,

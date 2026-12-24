@@ -35,11 +35,6 @@ struct TaskAgentRuntimeConfig final {
     SubagentConfig subagent{};
 };
 
-struct TaskAgentActivation final {
-    TaskId task;
-    std::shared_future<Result<ConversationLoopResult>> result;
-};
-
 // Mira-owned task-role coordinator. It is the only boundary that turns an
 // admitted runtime task into the existing shared AgentLoop implementation.
 // It deliberately does not add a second loop, scheduler, or worker facility.
@@ -55,7 +50,9 @@ class TaskAgentRuntime final {
 
   private:
     friend class AgentRoleRuntime;
-    [[nodiscard]] Result<TaskAgentActivation> activate(TaskId task, OperationContext context);
+    [[nodiscard]] Result<JsonValue> create_task(const JsonValue &arguments,
+                                                const OperationContext &decision);
+    [[nodiscard]] Result<void> start(const TaskSnapshot &task, const OperationContext &decision);
 
     struct Active final {
         std::shared_ptr<SubagentCoordinator> coordinator;
@@ -68,6 +65,7 @@ class TaskAgentRuntime final {
     TaskAgentRuntimeConfig config_;
     std::unique_ptr<ModelGateway> gateway_;
     std::mutex mutex_;
+    bool closed_ = false;
     std::map<TaskId, Active> active_;
 };
 

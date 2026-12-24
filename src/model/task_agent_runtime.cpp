@@ -38,42 +38,77 @@ TaskAgentRuntime::~TaskAgentRuntime() {
     }
 }
 
-Result<TaskAgentActivation> TaskAgentRuntime::activate(TaskId task, OperationContext context) {
-    if (config_.profile.is_nil() || !config_.events || !config_.artifacts) {
-        return make_task_agent_error(ErrorCode::InvalidState,
-                                     "task agent runtime dependencies are incomplete");
+Result<JsonValue> TaskAgentRuntime::create_task(const JsonValue &arguments,
+                                                const OperationContext &decision) {
+    TaskSpec spec{*arguments.find("goal")->as_string(), {}, decision.operation};
+    if (const auto *constraints = arguments.find("constraints"))
+        for (const auto &item : *constraints->as_array())
+            spec.user_constraints.push_back(*item.as_string());
+    {
+        std::lock_guard lock(mutex_);
+        if (closed_)
+            return make_task_agent_error(ErrorCode::InvalidState, "task agent runtime is closed");
     }
+    if (decision.cancelled_or_expired(Timestamp::now()))
+        return make_task_agent_error(decision.cancelled() ? ErrorCode::Cancelled
+                                                          : ErrorCode::DeadlineExceeded,
+                                     "decision expired before task admission");
+    auto submission = runtime_.submit_task(std::move(spec));
+    if (!submission)
+        return submission.error();
 
+    // A wait timeout does not retract an enqueued command. Serialize rejection
+    // behind it on the same control lane, only while the task is still idle.
+    constexpr auto command_wait = std::chrono::seconds(5);
+    const auto id = submission.value().id;
+    const auto reject = [&](Error reason) -> Result<JsonValue> {
+        auto rejected = runtime_.reject_task_start(id, reason);
+        if (!rejected)
+            return rejected.error();
+        const auto settled = rejected.value().outcome(command_wait);
+        if (!settled)
+            return settled.error();
+        if (settled.value().error)
+            return *settled.value().error;
+        return reason;
+    };
+    const auto admitted = submission.value().command.outcome(command_wait);
+    if (!admitted)
+        return reject(admitted.error());
+    if (admitted.value().error)
+        return *admitted.value().error;
+    if (admitted.value().status != SettlementStatus::Applied || !admitted.value().task)
+        return reject(make_task_agent_error(ErrorCode::InvalidState, "task admission not applied"));
+    if (auto started = start(*admitted.value().task, decision); !started)
+        return reject(started.error());
+    return JsonValue{JsonValue::Object{{"task_id", id.to_string()}}};
+}
+
+Result<void> TaskAgentRuntime::start(const TaskSnapshot &task, const OperationContext &decision) {
+    if (decision.cancelled_or_expired(Timestamp::now()))
+        return make_task_agent_error(decision.cancelled() ? ErrorCode::Cancelled
+                                                          : ErrorCode::DeadlineExceeded,
+                                     "decision expired before task start");
     std::lock_guard lock(mutex_);
-    if (active_.contains(task))
-        return make_task_agent_error(ErrorCode::AlreadyExists, "task agent is already active");
-
-    const auto snapshot = runtime_.task_snapshot(task);
-    if (!snapshot)
-        return snapshot.error();
-    if (snapshot.value().state != TaskState::Idle) {
-        return make_task_agent_error(ErrorCode::InvalidState,
-                                     "task is not available for task-agent activation");
-    }
-
-    auto coordinator =
-        std::make_shared<SubagentCoordinator>(executor_, snapshot.value(), config_.events,
-                                              config_.artifacts, runtime_id_, config_.subagent);
-    context.task = task;
-    auto started = coordinator->start_parent(runtime_, *gateway_, config_.profile, config_.tools,
-                                             std::move(context));
+    if (closed_)
+        return make_task_agent_error(ErrorCode::InvalidState, "task agent runtime is closed");
+    auto coordinator = std::make_shared<SubagentCoordinator>(
+        executor_, task, config_.events, config_.artifacts, runtime_id_, config_.subagent);
+    // The new task has its own Runtime epoch and cancellation source. Never
+    // retain the decision worker's stop probe or deadline in a parent loop.
+    auto started =
+        coordinator->start_parent(runtime_, *gateway_, config_.profile, config_.tools, {});
     if (!started)
         return started.error();
-
-    const auto result = started.value();
-    active_.emplace(task, Active{std::move(coordinator), result});
-    return TaskAgentActivation{task, result};
+    active_.emplace(task.id, Active{std::move(coordinator), started.value()});
+    return {};
 }
 
 Result<void> TaskAgentRuntime::close(std::chrono::milliseconds timeout) {
     std::vector<std::shared_ptr<SubagentCoordinator>> coordinators;
     {
         std::lock_guard lock(mutex_);
+        closed_ = true;
         coordinators.reserve(active_.size());
         for (auto &[task, active] : active_) {
             if (active.coordinator)
@@ -94,7 +129,14 @@ Result<void> TaskAgentRuntime::close(std::chrono::milliseconds timeout) {
         return *failure;
 
     std::lock_guard lock(mutex_);
+    for (const auto &[id, active] : active_) {
+        const auto &result = active.result.get(); // close joined the parent worker.
+        if (!result && !failure)
+            failure = result.error();
+    }
     active_.clear();
+    if (failure)
+        return *failure;
     return {};
 }
 
