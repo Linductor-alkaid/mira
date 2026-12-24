@@ -658,34 +658,6 @@ Result<InputDisposition> InteractionCoordinator::submit_impl(InputEnvelope envel
                         clarification_answer ? std::nullopt : std::optional{entry.ingress_id},
                         candidate, routed.value().context_ref, std::move(memory_completion));
 
-    // A configured Mira task runtime owns the first task activation. The
-    // coordinator remains the durable input boundary, but it no longer asks a
-    // host to construct or bind a loop for a newly admitted task. The task goal
-    // already contains the new input, so no external sink delivery is needed.
-    bool internally_activated = false;
-    if (new_task && impl_->runtime.task_agent_runtime_configured()) {
-        auto context = make_control_context();
-        context.session = candidate.session_id;
-        context.task = candidate.task_id;
-        const auto activated = impl_->runtime.activate_task_agent(
-            TaskAgentActivationRequest{candidate.task_id, TaskAgentTrigger::Immediate, context});
-        if (!activated) {
-            const auto failed = impl_->runtime.reject_task_start(candidate.task_id,
-                                                                 activated.error());
-            if (!failed)
-                return make_error(ErrorCode::DataLoss,
-                                  InteractionDomainCode::RuntimeCommandFailed,
-                                  "task-agent activation failed and task settlement was not recorded");
-            const auto settled = wait_applied(failed.value());
-            if (!settled)
-                return make_error(ErrorCode::DataLoss,
-                                  InteractionDomainCode::RuntimeCommandFailed,
-                                  "task-agent activation failure could not settle the task");
-            return reject(activated.error());
-        }
-        internally_activated = true;
-    }
-
     auto &queue = impl_->pending[candidate.task_id];
     const bool already_waiting = !queue.empty();
     if (new_task && candidate.resumed_from && !candidate.constraints.empty()) {
@@ -694,10 +666,9 @@ Result<InputDisposition> InteractionCoordinator::submit_impl(InputEnvelope envel
             constraints += "\n- " + constraint;
         envelope.content = constraints + "\n[Current user input]\n" + envelope.content;
     }
-    if (!internally_activated)
-        queue.push_back(envelope);
+    queue.push_back(envelope);
     const auto sink = impl_->sinks.find(candidate.task_id);
-    if (!internally_activated && !already_waiting && sink != impl_->sinks.end()) {
+    if (!already_waiting && sink != impl_->sinks.end()) {
         const auto delivered = impl_->flush_pending(candidate.task_id, sink->second);
         if (!delivered) {
             // An explicit refusal accepts nothing; a throw is uncertain and

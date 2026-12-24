@@ -39,6 +39,8 @@ struct TaskAgentRuntimeConfig final {
 };
 
 enum class TaskAgentTrigger : std::uint8_t {
+    // Immediate internal dispatch from Mira decision/autonomy logic. This is
+    // not the external conversation-entry trigger.
     Immediate,
     Scheduled,
     Autonomous,

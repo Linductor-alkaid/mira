@@ -9,7 +9,8 @@
 ## 目标
 
 在不恢复旧入口、宿主编排或第二套 AgentLoop 的前提下，建立 Mira 内部统一的智能体运行
-协调边界。即时任务、到期任务、自主状态触发和决策派发最终使用同一个任务激活入口；四类
+协调边界。决策智能体的立即派发、到期任务和自主状态触发最终使用同一个任务激活入口；
+外部对话入口先进入对外智能体，不直接激活任务智能体。四类
 智能体共用循环实现、分别维护上下文；任务只有在真实观察、动作效果和目标验证完成后才结算。
 
 ## 范围与非目标
@@ -58,21 +59,24 @@
 
 验证证据：`cmake --build build/debug --target mira_m48_agent_architecture_test -j10`
 通过；`./build/debug/tests/mira_m48_agent_architecture_test` 通过。测试覆盖 Runtime
-内部激活、共享任务循环执行、重复激活拒绝和关闭回收。该切片尚未接入即时/到期/自主
-任务派发，也尚未接入 Mirage/Miracle。
-- [ ] `M48-03` 将即时任务、到期任务和自主任务接入同一个内部任务激活入口；移除生产路径
-  对任务 starter 的外部装配依赖。
+内部激活、共享任务循环执行、重复激活拒绝和关闭回收。该切片尚未接入决策立即派发和
+自主状态触发；到期派发接线在 M48-03 第一切片中验证，也尚未接入 Mirage/Miracle。
+- [ ] `M48-03` 将决策智能体的立即派发、到期任务和自主任务接入同一个内部任务激活入口；
+  移除生产路径对任务 starter 的外部装配依赖。对话入口不属于本项的任务激活来源。
 
-  2026-12-21：完成内部激活的第一、第二切片。新增 `TaskAgentActivationRequest` 和四种
-  触发来源，`MiraRuntime` 统一转交给 Mira-owned `TaskAgentRuntime`；当 Runtime 已配置
-  任务运行时，到期与递归到期派发改用 `TaskAgentTrigger::Scheduled`，不再选择传入的 starter
-  回调。`InteractionCoordinator` 对新即时任务直接使用同一入口，不再要求宿主注册新的
-  loop sink；任务目标已经包含初始输入，失败会显式结算为任务失败并拒绝该输入。即时输入
-  的后续任务补充、自主状态触发和测试专用旧回调尚未清除，因此本项保持未完成。
+  2026-12-21：完成统一激活契约和到期派发的第一切片。新增
+  `TaskAgentActivationRequest` 和四种触发来源，`MiraRuntime` 统一转交给 Mira-owned
+  `TaskAgentRuntime`；当 Runtime 已配置任务运行时，到期与递归到期派发改用
+  `TaskAgentTrigger::Scheduled`，不再选择传入的 starter 回调。
 
-  第二切片验证记录：`mira_m48_agent_architecture_test`、
-  `mira_m30_coordinated_goal_dispatch_test` 构建并通过；后者保留的 recurring-only starter
-  断言已明确限制在未配置内部任务运行时的低层存储派发器测试。`check_architecture.py`、
+  复核后撤销错误的第二切片：`InteractionCoordinator` 曾把新外部输入直接以
+  `TaskAgentTrigger::Immediate` 激活任务智能体。这违反对话入口应先进入对外智能体、再由
+  决策智能体决定是否派发任务的架构，因此已移除。当前对话/交互协调边界只接纳并记录输入，
+  不负责唤起任务智能体；对话进入对外智能体的正式内部运行边界属于后续 M48-05，不能用任务
+  激活临时替代。`Immediate` 仅保留为 Mira 内部决策路径的审计触发类型。
+
+  验证记录：`mira_m48_agent_architecture_test`、`mira_m30_coordinated_goal_dispatch_test`
+  构建并通过；M48 测试明确验证交互入口不会激活任务智能体。`check_architecture.py`、
   `check_platform_boundary.py`、`check_docs.py` 和 `git diff --check` 通过。未执行带参数的
   crash probe；该程序无参数运行按设计返回用法状态 2，不作为失败回归。
 - [ ] `M48-04` 完成任务闭环：观察、模型决策、工具/环境动作、重新观察、效果查证、目标
@@ -101,8 +105,10 @@ M48 不以类、接口或单元测试存在作为完成依据。退出前必须�
 - 当前 `GoalDispatchPoller` 仍保留 starter 回调形态；它只作为未配置内部任务运行时的
   低层测试隔离面，生产 Mira Runtime 已不选择该回调路线。M48-03 完成前仍需移除不再有
   生产用途的外部装配 API。
+- `InteractionCoordinator` 仍是历史的主体级输入协调/测试边界，不是新的唯一
+  `open + receive` 对话服务，也不应通过配置 `TaskAgentRuntime` 获得任务入口语义。
 - `TaskAgentRuntime` 当前已统一持有任务角色激活所需的模型、工具、事件和工件依赖；
-  记忆服务、对外角色和决策角色交接尚未接入，属于 M48-05 的后续范围。
+  对外智能体、决策智能体和记忆智能体的正式交接尚未接入，属于 M48-05 的后续范围。
 
 ## 设计与决策依据
 

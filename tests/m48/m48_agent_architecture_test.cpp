@@ -54,14 +54,14 @@ int runtime_owns_task_role_activation() {
 }
 
 
-int interaction_entry_activates_new_task_internally() {
+
+int interaction_entry_does_not_activate_task_agent() {
     m28::CoordinatorFixture fixture;
     auto profile = std::make_shared<ModelProfile>(
         mira::testing::make_profile(ProtocolDialect::OpenAIResponsesV1, "https://api.test"));
     ModelRouter router;
     router.register_profile(profile);
     auto probe = std::make_shared<SubagentProbe>();
-    probe->blocked = true;
     auto provider = std::make_shared<SubagentProbeProvider>(*profile, probe);
 
     TaskAgentRuntimeConfig config;
@@ -74,14 +74,18 @@ int interaction_entry_activates_new_task_internally() {
     MIRA_CHECK(fixture.start());
 
     auto principal = m28::make_principal();
-    auto input = fixture.envelope("internal-activation", "Inspect the environment", principal);
+    auto input = fixture.envelope("external-entry", "Inspect the environment", principal);
     input.requested_intent = RouteIntent::NewTask;
     const auto submitted = fixture.submit(input);
     MIRA_CHECK(submitted && submitted.value().task_id);
-    MIRA_CHECK(probe->wait_entered());
 
+    // The interaction boundary admits and records the input, but it does not
+    // turn an external message into a task-agent activation. The future
+    // external-agent/decision-agent handoff must be the caller of the task
+    // activation boundary.
     const auto task = fixture.runtime_->task_snapshot(*submitted.value().task_id);
-    MIRA_CHECK(task && task.value().state != TaskState::Idle);
+    MIRA_CHECK(task && task.value().state == TaskState::Idle);
+    MIRA_CHECK(probe->recorded().empty());
     MIRA_CHECK(fixture.runtime_->close_task_agent_runtime(3s));
     return 0;
 }
@@ -128,7 +132,7 @@ int duplicate_activation_is_rejected_by_internal_owner() {
 int main() {
     if (const auto result = runtime_owns_task_role_activation(); result != 0)
         return result;
-    if (const auto result = interaction_entry_activates_new_task_internally(); result != 0)
+    if (const auto result = interaction_entry_does_not_activate_task_agent(); result != 0)
         return result;
     return duplicate_activation_is_rejected_by_internal_owner();
 }
