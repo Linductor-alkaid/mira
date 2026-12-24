@@ -261,12 +261,7 @@ Result<std::shared_future<Result<ConversationLoopResult>>> SubagentCoordinator::
     if (profile.is_nil())
         return error(ErrorCode::InvalidArgument, "task model profile is required");
     ConversationLoopConfig config;
-    config.system_prompt = ConversationSystemPrompt{
-        "You are Mira's task agent. Work toward the accepted goal within its constraints. "
-        "Use tools and delegated findings as needed. Check actual effects before repeating "
-        "an action. Report evidence, unresolved work and any need for external interaction "
-        "to Mira. Your report is not delivery or proof of completion.",
-        "mira.task.system.v1"};
+    config.system_prompt = ConversationSystemPrompt{"Mira: task agent.", "mira.task.system.v1"};
     auto loop = std::make_shared<ConversationLoop>(gateway, std::move(config));
     loop->set_tool_registry(std::move(tools));
     const std::lock_guard lock(s->mutex);
@@ -307,8 +302,7 @@ Result<std::shared_future<Result<ConversationLoopResult>>> SubagentCoordinator::
     worker.name = "mira-parent-" + s->parent_execution.to_string();
     worker.config.thread_name = worker.name;
     worker.worker = std::make_unique<subagent_support::Worker>(
-        [s, parent = std::move(loop), context, promise,
-         roles = std::weak_ptr(runtime.role_owner())](kairo::StopToken stop) mutable {
+        [s, parent = std::move(loop), context, promise](kairo::StopToken stop) mutable {
             {
                 const std::lock_guard guard(s->mutex);
                 // start_parent holds this lock through worker admission and Runtime claim.
@@ -341,24 +335,13 @@ Result<std::shared_future<Result<ConversationLoopResult>>> SubagentCoordinator::
                 if (s->audit_error)
                     result = *s->audit_error;
             }
-            // Report once from the existing parent worker, outside the child
-            // lock. No waiter, model call or terminal task command is needed.
-            const bool cancelled =
-                context.cancelled() ||
-                (result ? result.value().outcome == ConversationOutcome::Cancelled
-                        : result.error().code == ErrorCode::Cancelled);
-            if (cancelled && result && result.value().outcome == ConversationOutcome::Answered) {
+            // Cancellation can arrive while collecting child work. A late answer
+            // cannot supersede it, even though the tool receipts remain valid.
+            if (result && result.value().outcome == ConversationOutcome::Answered &&
+                context.cancelled()) {
                 result.value().outcome = ConversationOutcome::Cancelled;
                 result.value().answer.clear();
                 result.value().safe_summary = "parent execution cancelled";
-            }
-            if (auto owner = roles.lock(); owner && !cancelled) {
-                try {
-                    if (auto offered = owner->offer_task_report(context, result); !offered)
-                        result = offered.error();
-                } catch (...) {
-                    result = error(ErrorCode::Internal, "task report handoff raised an exception");
-                }
             }
             {
                 const std::lock_guard guard(s->mutex);

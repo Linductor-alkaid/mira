@@ -39,7 +39,7 @@
 按 [DEC-325](../decisions/DEC-325-role-messages-and-continuity.md) 修订。下文原切片保留为历史证据，专用交接、手动逐条推进、自动报告和到期直启
 不再是验收目标。先撤错误路径，再接新行为；缺失依赖保持阻塞，不用过渡入口填补。
 
-- [ ] `M48-07` 撤销父执行自动报告及强制汇报提示。成功、失败均不写决策输入；保留父子收尾、
+- [x] `M48-07` 撤销父执行自动报告及强制汇报提示。成功、失败均不写决策输入；保留父子收尾、
   取消、关闭拒绝、真实结果和任务验证边界。
 - [ ] `M48-03` 先撤到期预建和直启任务，包括重复期次，清退专用触发和 starter 装配；
   再由决策决定新建任务。验证仅到期时无任务、无执行；显式决定后才进入唯一内部任务执行路径。
@@ -252,6 +252,27 @@ Linux Debug：`cmake --build build/debug -j10` 成功；`ctest --test-dir build/
 M48-04/05/06 未整项完成，B03 仍阻塞。未接 Mirage/Miracle，未运行设备测试；Mira Maintainers 和
 Mirage 集成者在 S15/B08 具备隔离设备和真实桌面工具后补测。
 
+### M48-07 撤销父执行自动汇报（2026-12-21）
+
+- **先复现。** 在 `4c12da6` 的生产实现上，仅更新[任务回答测试](../../tests/m48/m48_agent_architecture_test.cpp#L117)，
+  `ctest --test-dir build/debug -R m48 --timeout 20 --output-on-failure` 失败于第 145 行：
+  父执行收尾后，决策输入 ID 列表不再等于原列表。没有角色要求发送这条报告。
+- **撤销。** [任务提示](../../src/model/subagent.cpp#L264)只陈述角色身份。[父执行](../../src/model/subagent.cpp#L325)
+  收齐子工作、核对审计结果和取消后返回原执行结果，不再持有角色运行时或调用 `offer_task_report`。
+  [既有对外信号](../../src/model/agent_role_runtime.cpp#L112)仍需显式提交；M48-09 将用统一收件替代它。
+- **行为验证。** 脚本模型调用一次 `echo` 后回答，共两次模型请求，决策只收到原来的显式信号；
+  任务仍为 `Observing`，没有目标完成证据。[拒绝信号事件写入](../../tests/m48/m48_agent_architecture_test.cpp#L204)
+  时，模型拒答仍返回 `Failed`，显式发信返回 `DataLoss` 且不入队。
+  [收尾期间取消](../../tests/m48/m48_agent_architecture_test.cpp#L161)丢弃迟到回答，角色关闭后派发不认领任务。
+
+Linux Debug：`cmake --build build/debug -j10` 通过；`ctest --test-dir build/debug -R m48 --repeat until-fail:50 --timeout 20 --output-on-failure`
+连续 50 次通过；`ctest --test-dir build/debug -j4 --timeout 90 --output-on-failure` 全量 225/225 通过。
+`python3 tools/check_architecture.py .`（既有基线 16 项）、`python3 tools/check_platform_boundary.py .`、
+`python3 tools/check_docs.py .` 和 `git diff --check` 通过。
+
+本次不代表行为自动入记忆、消息唤醒或连续对话已经接通；B03 仍阻塞。未接 Mirage/Miracle，
+未运行设备测试；Mira Maintainers 和 Mirage 集成者在 S15/B08 具备真实桌面工具与隔离设备后补测。
+
 ## M48-06 复核：谁应该让出桌面（2026-12-21）
 
 **结论：工具让出资源，不交出智能体。** 下列复核保留删除前的证据，源码位置按 Mira `23bf0cb`、Mirage `b160389` 读取。
@@ -316,17 +337,19 @@ M48 不以类、接口或单元测试存在作为完成依据。退出前必须�
 
 - `SubagentCoordinator::start_parent()` 仍是现有共享循环的内部能力；生产代码尚未发现
   Mirage/Miracle 直接调用它，但 M48-03 仍需核对并移除任务 starter 的外部装配依赖。
-- 当前 `GoalDispatchPoller` 仍保留 starter 回调形态；它只作为未配置内部任务运行时的
-  低层测试隔离面，生产 Mira Runtime 已不选择该回调路线。M48-03 完成前仍需移除不再有
-  生产用途的外部装配 API。
+- 到期派发[先提交任务](../../src/storage/coordinated_goal_dispatch.cpp#L467)，启动时按配置选择
+  [内部直启或 starter 回调](../../src/storage/coordinated_goal_dispatch.cpp#L536)。仓库中除派发实现外，
+  `start_coordinated_goal_dispatch` 和 `GoalDispatchPoller::start` 的调用仅见于 `tests/m30`，
+  不能据此认定正式接通。M48-03 不能只删最后一次激活而保留预建任务或回调。
 - `InteractionCoordinator` 仍是历史的主体级输入协调/测试边界，不是新的唯一
   `open + receive` 对话服务，也不应通过配置 `TaskAgentRuntime` 获得任务入口语义。
 - `TaskAgentRuntime` 当前已统一持有任务角色激活所需的模型、工具、事件和工件依赖；
-  `AgentRoleRuntime` 已建立四类角色的最小交接边界；对外/决策已有显式推理，但工具授权、记忆评分以及正式
-  `open + receive` 入口仍未接入，属于 M48-05/M48-06 的后续范围。
+  对外/决策可显式推进，但按接收者自动唤醒、连续前文和记忆整理仍待 M48-09、M48-11、M48-05。
+  正式 `open + receive` 入口待 M48 合验后由 B03 接入。
 
 ## 设计与决策依据
 
+- [DEC-325](../decisions/DEC-325-role-messages-and-continuity.md)
 - [DEC-322](../decisions/DEC-322-internal-agent-activation.md)
 - [角色、任务和执行交接](../design/task-handoff.md)
 - [目标架构与状态所有权](../design/target-architecture.md)

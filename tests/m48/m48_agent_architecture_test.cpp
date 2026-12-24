@@ -114,20 +114,14 @@ TaskAgentRuntimeConfig task_config(mira::testing::ConversationFixture &fixture,
     return config;
 }
 
-int internal_roles_handoff_without_public_entry_or_implicit_task() {
+int task_answer_does_not_notify_decision() {
     mira::testing::ConversationFixture fixture;
     fixture.use_provider({mira::testing::tool_call_response(fixture.echo_spec(),
                                                             R"({"message":"private tool data"})"),
-                          text_response("task finding"), text_response("decision noted")});
+                          text_response("task finding")});
     mira::testing::AdmittedTask task(fixture);
     auto &runtime = task.runtime;
     auto log = std::make_shared<mira::testing::SubagentTestLog>();
-    std::string offered;
-    log->on_append = [&](const AppendRequest &request) {
-        if (request.payload.type == "MiraAgentRoleDecisionOffered" &&
-            request.task_id == task.snapshot.id)
-            offered = request.payload.data;
-    };
     MIRA_CHECK(runtime.configure_agent_role_runtime(role_config(fixture, log)));
     MIRA_CHECK(runtime.configure_task_agent_runtime(task_config(fixture, log)));
     const auto accepted = runtime.accept_external_agent_message({"m-1", "hello from outside"});
@@ -148,25 +142,15 @@ int internal_roles_handoff_without_public_entry_or_implicit_task() {
     const auto result = activated.value().result.get();
     MIRA_CHECK(result && result.value().outcome == ConversationOutcome::Answered);
     const auto inbox = runtime.agent_role_context(AgentRole::Decision);
-    MIRA_CHECK(inbox.message_count == 2 && inbox.message_ids.front() == "m-1");
-    MIRA_CHECK(fixture.provider_->requests().size() == 2);
+    MIRA_CHECK(inbox.message_ids == decision.message_ids);
+    MIRA_CHECK(log->count("MiraAgentRoleDecisionOffered") == 1); // Only the explicit signal.
+    MIRA_CHECK(result.value().answer == "task finding" && result.value().tool_executions == 1);
+    MIRA_CHECK(log->count("SubagentParentSettled") == 1);
     MIRA_CHECK(runtime.agent_role_context(AgentRole::Outward).message_count == 1);
-    MIRA_CHECK(offered.find(inbox.message_ids.back()) != std::string::npos);
-    MIRA_CHECK(offered.find("task finding") == std::string::npos);
-    MIRA_CHECK(offered.find("private tool data") == std::string::npos);
-    const auto turn = runtime.advance_decision_agent(inbox.message_ids.back());
-    MIRA_CHECK(turn && turn.value().wait_for(3s) == std::future_status::ready);
-    MIRA_CHECK(turn.value().get() && fixture.provider_->requests().size() == 3);
-    const auto input = fixture.provider_->request_text(2);
-    MIRA_CHECK(input.find(task.snapshot.id.to_string()) != std::string::npos);
-    MIRA_CHECK(input.find("task finding") != std::string::npos);
-    MIRA_CHECK(input.find(inbox.message_ids.back()) != std::string::npos);
-    MIRA_CHECK(input.find(R"("source_role":"task")") != std::string::npos);
-    MIRA_CHECK(input.find(R"("loop_outcome":"Answered")") != std::string::npos);
-    MIRA_CHECK(input.find(R"("task_state":"Observing")") != std::string::npos);
-    MIRA_CHECK(input.find(R"("tool_executions":1)") != std::string::npos);
-    MIRA_CHECK(input.find("private tool data") == std::string::npos);
-    MIRA_CHECK(input.find("hello from outside") == std::string::npos);
+    const auto requests = fixture.provider_->requests();
+    MIRA_CHECK(requests.size() == 2);
+    const auto &identity = std::get<TextPart>(requests.front().input.front().content.front()).text;
+    MIRA_CHECK(identity == "Mira: task agent.");
     const auto actual = runtime.task_snapshot(task.snapshot.id);
     MIRA_CHECK(actual && actual.value().state == TaskState::Observing);
     MIRA_CHECK(!actual.value().terminal_outcome && !actual.value().completion_evidence);
@@ -174,7 +158,7 @@ int internal_roles_handoff_without_public_entry_or_implicit_task() {
     return 0;
 }
 
-int cancellation_during_parent_settlement_suppresses_report() {
+int cancellation_during_parent_settlement_discards_answer() {
     mira::testing::ConversationFixture fixture;
     fixture.use_provider({text_response("late finding")});
     std::atomic<bool> cancelled{false};
@@ -217,33 +201,24 @@ int closed_decision_role_cannot_start_a_task() {
     return 0;
 }
 
-int task_failure_and_handoff_failure_are_distinct(bool reject_offer) {
+int task_failure_is_independent_of_decision_inbox() {
     mira::testing::ConversationFixture fixture;
-    fixture.use_provider({mira::testing::refused_response(), text_response("decision noted")});
+    fixture.use_provider({mira::testing::refused_response()});
     mira::testing::AdmittedTask task(fixture);
     auto log = std::make_shared<mira::testing::SubagentTestLog>();
-    if (reject_offer)
-        log->fail_on("MiraAgentRoleDecisionOffered");
+    log->fail_on("MiraAgentRoleDecisionOffered");
     MIRA_CHECK(task.runtime.configure_agent_role_runtime(role_config(fixture, log)));
     MIRA_CHECK(task.runtime.configure_task_agent_runtime(task_config(fixture, log)));
     const auto activated =
-        task.runtime.activate_task_agent({task.snapshot.id, TaskAgentTrigger::Scheduled, {}});
+        task.runtime.dispatch_decision_task({task.snapshot.id, TaskAgentTrigger::Decision, {}});
     MIRA_CHECK(activated && activated.value().result.wait_for(3s) == std::future_status::ready);
     const auto result = activated.value().result.get();
-    const auto decision = task.runtime.agent_role_context(AgentRole::Decision);
+    MIRA_CHECK(result && result.value().outcome == ConversationOutcome::Failed);
     MIRA_CHECK(fixture.provider_->requests().size() == 1);
-    if (reject_offer) {
-        MIRA_CHECK(!result && result.error().code == ErrorCode::DataLoss);
-        MIRA_CHECK(decision.message_count == 0);
-    } else {
-        MIRA_CHECK(result && result.value().outcome == ConversationOutcome::Failed);
-        MIRA_CHECK(decision.message_count == 1);
-        const auto turn = task.runtime.advance_decision_agent(decision.message_ids.front());
-        MIRA_CHECK(turn && turn.value().wait_for(3s) == std::future_status::ready);
-        MIRA_CHECK(turn.value().get() && fixture.provider_->requests().size() == 2);
-        MIRA_CHECK(fixture.provider_->request_text(1).find(R"("loop_outcome":"Failed")") !=
-                   std::string::npos);
-    }
+    MIRA_CHECK(log->count("SubagentParentSettled") == 1);
+    const auto rejected = task.runtime.offer_agent_signal_to_decision({"m-2", "explicit"});
+    MIRA_CHECK(!rejected && rejected.error().code == ErrorCode::DataLoss);
+    MIRA_CHECK(task.runtime.agent_role_context(AgentRole::Decision).message_count == 0);
     const auto actual = task.runtime.task_snapshot(task.snapshot.id);
     MIRA_CHECK(actual && actual.value().state == TaskState::Observing);
     MIRA_CHECK(task.runtime.finish_shutdown().clean);
@@ -570,16 +545,14 @@ int main() {
         return result;
     if (const auto result = interaction_entry_does_not_activate_task_agent(); result != 0)
         return result;
-    if (const auto result = internal_roles_handoff_without_public_entry_or_implicit_task();
-        result != 0)
+    if (const auto result = task_answer_does_not_notify_decision(); result != 0)
         return result;
-    if (const auto result = cancellation_during_parent_settlement_suppresses_report(); result != 0)
+    if (const auto result = cancellation_during_parent_settlement_discards_answer(); result != 0)
         return result;
     if (const auto result = closed_decision_role_cannot_start_a_task(); result != 0)
         return result;
-    for (bool reject : {false, true})
-        if (const auto result = task_failure_and_handoff_failure_are_distinct(reject); result != 0)
-            return result;
+    if (const auto result = task_failure_is_independent_of_decision_inbox(); result != 0)
+        return result;
     if (const auto result = role_turns_are_explicit_and_share_conversation_loop(); result != 0)
         return result;
     if (const auto result = role_turn_cancel_discards_late_answers_without_closing(); result != 0)

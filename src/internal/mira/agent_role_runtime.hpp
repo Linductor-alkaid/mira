@@ -134,7 +134,6 @@ class AgentRoleRuntime final {
   private:
     struct Entry final {
         std::string id;
-        AgentRole source = AgentRole::Outward;
         std::string content;
     };
 
@@ -155,11 +154,6 @@ class AgentRoleRuntime final {
     [[nodiscard]] Result<void> append_event(std::string type, JsonValue payload,
                                             const OperationContext &context,
                                             std::optional<TaskId> task = std::nullopt);
-    friend class SubagentCoordinator;
-    [[nodiscard]] Result<void> offer_task_report(const OperationContext &context,
-                                                 const Result<ConversationLoopResult> &result);
-    [[nodiscard]] Result<void> record_decision_input(Entry entry, JsonValue::Object metadata,
-                                                     const OperationContext &context);
     [[nodiscard]] Result<std::shared_future<Result<ConversationLoopResult>>>
     advance(AgentRole role, std::string input_id, const OperationContext &context);
     void run_turn(ActiveRoleLoop &active, kairo::StopToken stop);

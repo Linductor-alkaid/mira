@@ -102,7 +102,7 @@ AgentRoleRuntime::accept_external(ExternalAgentMessage message, const OperationC
         !event)
         return event.error();
 
-    outward_context_.push_back({id, AgentRole::Outward, std::move(message.content)});
+    outward_context_.push_back({id, std::move(message.content)});
 
     // Admission does not wake the decision role or start a model turn. The
     // outward role must explicitly advance and explicitly offer relevant facts.
@@ -112,59 +112,22 @@ AgentRoleRuntime::accept_external(ExternalAgentMessage message, const OperationC
 Result<void> AgentRoleRuntime::offer_to_decision(DecisionAgentSignal signal,
                                                  const OperationContext &context) {
     if (signal.input_id.empty() || signal.summary.empty())
-        return role_error(ErrorCode::InvalidArgument, "decision signal id and summary are required");
-    return record_decision_input(
-        {std::move(signal.input_id), AgentRole::Outward, bounded_summary(signal.summary)}, {},
-        context);
-}
-
-Result<void> AgentRoleRuntime::offer_task_report(const OperationContext &context,
-                                                 const Result<ConversationLoopResult> &result) {
-    // This is a point-in-time progress report, not a task transition. An old
-    // execution cannot speak for a cancelled, resumed or already settled task.
-    const auto snapshot = runtime_.task_snapshot(context.task);
-    if (!snapshot)
-        return snapshot.error();
-    const auto &task = snapshot.value();
-    if (task.epoch != context.task_epoch || is_terminal(task.state))
-        return {};
-    JsonValue::Object facts{
-        {"task_id", task.id.to_string()},
-        {"task_epoch", std::to_string(task.epoch)},
-        {"control_sequence", std::to_string(task.control_sequence)},
-        {"task_state", std::string(task_state_name(task.state))},
-        {"loop_outcome", result ? conversation_outcome_name(result.value().outcome) : "error"}};
-    if (result)
-        facts.emplace_back("tool_executions",
-                           static_cast<std::int64_t>(result.value().tool_executions));
-    const auto &text = !result ? result.error().safe_message
-                       : result.value().outcome == ConversationOutcome::Answered
-                           ? result.value().answer
-                           : result.value().safe_summary;
-    auto report = bounded_summary(text);
-    facts.emplace_back("report_truncated", report.size() != text.size());
-    auto input = facts;
-    input.emplace_back("source_role", "task");
-    input.emplace_back("input_id", context.operation.to_string());
-    input.emplace_back("report", std::move(report));
-    return record_decision_input({context.operation.to_string(), AgentRole::Task,
-                                  to_json_string(JsonValue(std::move(input)))},
-                                 std::move(facts), context);
-}
-
-Result<void> AgentRoleRuntime::record_decision_input(Entry entry, JsonValue::Object metadata,
-                                                     const OperationContext &context) {
+        return role_error(ErrorCode::InvalidArgument,
+                          "decision signal id and summary are required");
     std::lock_guard lock(mutex_);
     if (closed_)
         return role_error(ErrorCode::InvalidState, "agent role runtime is closed");
-    metadata.emplace_back("source_role", agent_role_name(entry.source));
-    metadata.emplace_back("target_role", "decision");
-    metadata.emplace_back("input_id", entry.id);
-    metadata.emplace_back("sequence", static_cast<std::int64_t>(decision_context_.size() + 1));
-    if (auto logged = append_event("MiraAgentRoleDecisionOffered", std::move(metadata), context);
+    const auto sequence = decision_context_.size() + 1;
+    if (auto logged =
+            append_event("MiraAgentRoleDecisionOffered",
+                         JsonValue::Object{{"source_role", "outward"},
+                                           {"target_role", "decision"},
+                                           {"input_id", signal.input_id},
+                                           {"sequence", static_cast<std::int64_t>(sequence)}},
+                         context);
         !logged)
         return logged.error();
-    decision_context_.push_back(std::move(entry));
+    decision_context_.push_back({std::move(signal.input_id), bounded_summary(signal.summary)});
     return {};
 }
 
@@ -346,8 +309,7 @@ AgentRoleRuntime::dispatch_decision_task(TaskAgentActivationRequest request) {
     if (!activated)
         return activated.error();
     std::lock_guard lock(mutex_);
-    task_context_.push_back(
-        {activated.value().task.to_string(), AgentRole::Decision, "decision-dispatched"});
+    task_context_.push_back({activated.value().task.to_string(), "decision-dispatched"});
     return activated;
 }
 
@@ -367,7 +329,7 @@ Result<void> AgentRoleRuntime::offer_to_memory(AgentRole source, std::string rec
                                    context);
         !logged)
         return logged.error();
-    memory_context_.push_back({std::move(record_id), source, std::move(summary)});
+    memory_context_.push_back({std::move(record_id), std::move(summary)});
     return {};
 }
 
