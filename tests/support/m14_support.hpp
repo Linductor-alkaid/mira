@@ -128,10 +128,6 @@ class RecoveryScriptProvider final : public IModelProvider {
     return "{\"action\":\"cancel\",\"used_lessons\":[],\"rationale\":\"" + rationale + "\"}";
 }
 
-[[nodiscard]] inline std::string need_user_decision(const std::string &rationale) {
-    return "{\"action\":\"need_user\",\"used_lessons\":[],\"rationale\":\"" + rationale + "\"}";
-}
-
 // Full harness: workflow fixture + gateway + scripted provider + workflow
 // runtime. Orchestrators are created per scenario with make_orchestrator so
 // each test controls its config; every orchestrator shares this fixture's

@@ -46,7 +46,7 @@ constexpr const char *kStepC = "33333333333333333333333333333333";
              "arguments": {"target": "ChatPage"}}
         ],
         "default_policy": "recoverable",
-        "allowed_policies": ["strict", "recoverable", "interactive", "dry_run"]
+        "allowed_policies": ["strict", "recoverable", "agent_assisted", "dry_run"]
     })";
     return text;
 }

@@ -19,8 +19,6 @@ template <typename Event> Event workflow_event_sample() {
         event.step_id = StepId{id};
     if constexpr (requires { event.patch_id; })
         event.patch_id = WorkflowPatchId{id};
-    if constexpr (requires { event.decision_id; })
-        event.decision_id = WorkflowDecisionId{id};
     if constexpr (requires { event.task_id; })
         event.task_id = TaskId{id};
     if constexpr (requires { event.dry_run_id; })
@@ -43,8 +41,6 @@ inline std::vector<EventPayload> workflow_event_samples() {
         to_event_payload(workflow_event_sample<WorkflowPatchAppliedEvent>()),
         to_event_payload(workflow_event_sample<WorkflowPatchRejectedEvent>()),
         to_event_payload(workflow_event_sample<WorkflowPolicySwitchedEvent>()),
-        to_event_payload(workflow_event_sample<WorkflowDecisionRaisedEvent>()),
-        to_event_payload(workflow_event_sample<WorkflowDecisionResolvedEvent>()),
         to_event_payload(workflow_event_sample<WorkflowPublishProposedEvent>()),
         to_event_payload(workflow_event_sample<WorkflowPublishAppliedEvent>()),
         to_event_payload(workflow_event_sample<WorkflowPublishRejectedEvent>()),

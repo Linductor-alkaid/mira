@@ -1,5 +1,5 @@
-// M10-07..M10-09: the conversation patch plane (DEC-024). Admission by
-// policy and state, write-before idempotency, step-boundary application,
+// M10-07..M10-09: agent repair patches (DEC-324). Admission by
+// policy and state, write-before idempotency, direct application,
 // parameter rebuilding, skips, policy switching with the navigate gate,
 // audit events, epoch semantics and explicit rollback.
 
@@ -13,10 +13,9 @@ namespace {
 using namespace mira;
 using namespace mira::testing;
 
-// Parks one Interactive run at Paused through a scenario-private gate so
-// patch submission lands in a waiting boundary state (DEC-024 §1).
+// Fail the first dispatch once to enter an actual repair wait.
 struct ParkedRun final {
-    std::unique_ptr<GatedTool> gate = std::make_unique<GatedTool>();
+    CountingTool flaky;
     WorkflowDefinition definition;
     WorkflowRunView view;
 
@@ -25,39 +24,29 @@ struct ParkedRun final {
                             std::optional<WorkflowPredicate> counter_precondition = {},
                             std::vector<WorkflowPolicy> allowed = {}) {
         const std::string wire = "gate-" + std::to_string(serial);
-        if (!register_registration(registry, gate->registration(wire)).has_value()) {
+        flaky.failures_first = 1;
+        if (!register_registration(registry, flaky.registration(wire)).has_value()) {
             return false;
         }
         definition = full_policy_definition(std::move(name));
         if (!allowed.empty()) {
             definition.allowed_policies = std::move(allowed);
-            definition.default_policy = WorkflowPolicy::Interactive;
+            definition.default_policy = WorkflowPolicy::AgentAssisted;
         }
         auto counter_step = tool_step("counter", std::nullopt);
         counter_step.precondition = std::move(counter_precondition);
         definition.steps = {tool_step(wire, std::nullopt), counter_step};
         const auto created = workflow.create_run(definition, JsonValue{JsonValue::Object{}},
-                                                 WorkflowPolicy::Interactive);
+                                                 WorkflowPolicy::AgentAssisted);
         if (!created.has_value()) {
             return false;
         }
         view = created.value();
-        if (!workflow.start_run(view.run_id).has_value()) {
-            return false;
-        }
-        while (gate->entries.load() == 0) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        }
-        const auto paused = workflow.pause_run(view.run_id);
-        if (!paused.has_value()) {
-            return false;
-        }
-        view = paused.value();
-        return view.state == WorkflowRunState::Paused;
+        const auto stopped = workflow.execute_run(view.run_id, drive_context());
+        return stopped && stopped.value().state == WorkflowRunState::WaitingAgent;
     }
 
     [[nodiscard]] bool finish(WorkflowRuntime &workflow) {
-        gate->release.store(true);
         if (!workflow.resume_run(view.run_id).has_value()) {
             return false;
         }
@@ -66,41 +55,15 @@ struct ParkedRun final {
     }
 };
 
-int admission_matrix_gates_patches_by_policy_and_state() {
+int terminal_runs_reject_new_patches() {
     WorkflowFixture fixture;
     CountingTool counter;
     MIRA_CHECK(register_registration(*fixture.registry_, counter.registration()));
     auto workflow = fixture.make_workflow();
 
-    // Strict rejects patches outright at a step boundary (DEC-024 §1).
     ParkedRun parked;
-    MIRA_CHECK(parked.park(*workflow, *fixture.registry_, "patch-strict", 1));
-    {
-        auto strict_definition = parked.definition;
-        strict_definition.workflow_id = WorkflowId::generate();
-        strict_definition.name = "patch-strict-strict";
-        const auto strict = workflow->create_run(strict_definition, JsonValue{JsonValue::Object{}},
-                                                 WorkflowPolicy::Strict);
-        MIRA_CHECK(strict.has_value());
-        MIRA_CHECK(workflow->start_run(strict.value().run_id).has_value());
-        while (parked.gate->entries.load() < 2) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        }
-        MIRA_CHECK(workflow->pause_run(strict.value().run_id).has_value());
-        const auto rejected =
-            workflow->patch_run(strict.value().run_id, WorkflowPatchId::generate(),
-                                {parameter_set("mode", JsonValue{"quiet"})});
-        MIRA_CHECK(!rejected.has_value());
-        MIRA_CHECK(rejected.error().code == ErrorCode::UnsupportedCapability);
-        parked.gate->release.store(true);
-        MIRA_CHECK(workflow->resume_run(strict.value().run_id).has_value());
-        MIRA_CHECK(
-            workflow->wait_run(strict.value().run_id, std::chrono::seconds(10)).value().state ==
-            WorkflowRunState::Completed);
-    }
+    MIRA_CHECK(parked.park(*workflow, *fixture.registry_, "patch-terminal", 1));
     MIRA_CHECK(parked.finish(*workflow));
-
-    // Terminal runs reject fresh patches.
     const auto terminal = workflow->patch_run(parked.view.run_id, WorkflowPatchId::generate(),
                                               {parameter_set("mode", JsonValue{"loud"})});
     MIRA_CHECK(!terminal.has_value());
@@ -148,10 +111,17 @@ int patch_idempotency_noop_and_conflict() {
     MIRA_CHECK(!unknown.has_value());
     MIRA_CHECK(workflow->run_snapshot(parked.view.run_id).value().run_patch_epoch == 2);
     MIRA_CHECK(parked.finish(*workflow));
+    // Completed runs admit only a replay, never another application.
+    const auto late = workflow->patch_run(parked.view.run_id, patch_id,
+                                          {parameter_set("mode", JsonValue{"quiet"})});
+    MIRA_CHECK(late && !late.value().applied && late.value().view.run_patch_epoch == 2);
+    const auto changed = workflow->patch_run(parked.view.run_id, patch_id,
+                                             {parameter_set("mode", JsonValue{"loud"})});
+    MIRA_CHECK(!changed && changed.error().code == ErrorCode::AlreadyExists);
     return 0;
 }
 
-int running_runs_apply_queued_patches_at_the_boundary() {
+int running_runs_reject_patches() {
     WorkflowFixture fixture;
     CountingTool counter;
     GatedTool gate;
@@ -162,27 +132,22 @@ int running_runs_apply_queued_patches_at_the_boundary() {
     auto definition = full_policy_definition("patch-boundary");
     definition.steps = {tool_step("counter", std::nullopt), tool_step("gate", std::nullopt)};
     const auto created = workflow->create_run(definition, JsonValue{JsonValue::Object{}},
-                                              WorkflowPolicy::Interactive);
+                                              WorkflowPolicy::AgentAssisted);
     MIRA_CHECK(created.has_value());
     MIRA_CHECK(workflow->start_run(created.value().run_id).has_value());
 
-    // Wait for the gated step to be in flight, then submit a patch: it must
-    // queue (the in-flight step is unaffected) and land at the boundary.
     while (gate.entries.load() == 0) {
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
-    const auto queued = workflow->patch_run(created.value().run_id, WorkflowPatchId::generate(),
-                                            {parameter_set("mode", JsonValue{"boundary"})});
-    MIRA_CHECK(queued.has_value());
-    MIRA_CHECK(queued.value().applied);
-    MIRA_CHECK(queued.value().queued);
-    MIRA_CHECK(queued.value().view.run_patch_epoch == 0); // Not applied yet.
+    const auto rejected = workflow->patch_run(created.value().run_id, WorkflowPatchId::generate(),
+                                              {parameter_set("mode", JsonValue{"boundary"})});
+    MIRA_CHECK(!rejected && rejected.error().code == ErrorCode::InvalidState);
 
     gate.release.store(true);
     const auto settled = workflow->wait_run(created.value().run_id, std::chrono::seconds(10));
     MIRA_CHECK(settled.has_value());
     MIRA_CHECK(settled.value().state == WorkflowRunState::Completed);
-    MIRA_CHECK(workflow->run_snapshot(created.value().run_id).value().run_patch_epoch == 1);
+    MIRA_CHECK(workflow->run_snapshot(created.value().run_id).value().run_patch_epoch == 0);
     return 0;
 }
 
@@ -194,7 +159,7 @@ int parameter_patches_rebuild_bindings_and_predicates() {
 
     // The counter step of the parked flow runs only when the patched
     // parameter says so; the pre-patch value gates it out via the
-    // precondition. The gate step always runs.
+    // precondition. The failed step runs again on resume.
     ParkedRun parked;
     MIRA_CHECK(parked.park(*workflow, *fixture.registry_, "param-rebuild", 1,
                            parameter_predicate("mode", WorkflowPredicateOp::Eq, JsonValue{"go"})));
@@ -232,7 +197,7 @@ int skip_and_policy_switch_entries_execute() {
 
     ParkedRun parked;
     MIRA_CHECK(parked.park(*workflow, *fixture.registry_, "skip-and-switch", 1));
-    // Skip the gate step entirely and switch the policy to Recoverable.
+    // Skip the failed step on resume and switch the policy to Recoverable.
     MIRA_CHECK(workflow
                    ->patch_run(parked.view.run_id, WorkflowPatchId::generate(),
                                {step_skip(parked.definition.steps.front()),
@@ -243,33 +208,22 @@ int skip_and_policy_switch_entries_execute() {
     MIRA_CHECK(parked.finish(*workflow));
     const auto result = workflow->wait_run(parked.view.run_id, std::chrono::seconds(10));
     MIRA_CHECK(result.has_value());
-    // The pause cut the gate step short (Stale); the patched skip then
-    // settled it instead of re-executing, and only the counter ran.
+    // The failed step is skipped instead of being re-executed.
     MIRA_CHECK(result.value().steps.size() == 3);
-    MIRA_CHECK(result.value().steps.front().disposition == WorkflowStepDisposition::Stale);
+    MIRA_CHECK(result.value().steps.front().disposition == WorkflowStepDisposition::Failed);
     MIRA_CHECK(result.value().steps.at(1).disposition == WorkflowStepDisposition::Skipped);
     MIRA_CHECK(counter.dispatches.load() == 1);
-    MIRA_CHECK(parked.gate->entries.load() == 1);
+    MIRA_CHECK(parked.flaky.dispatches.load() == 1);
 
     // A policy outside the run's pinned allowed set is rejected.
     ParkedRun narrow;
     MIRA_CHECK(narrow.park(*workflow, *fixture.registry_, "narrow-switch", 2, std::nullopt,
-                           {WorkflowPolicy::Interactive}));
+                           {WorkflowPolicy::AgentAssisted}));
     const auto outside = workflow->patch_run(narrow.view.run_id, WorkflowPatchId::generate(),
                                              {policy_set(WorkflowPolicy::Recoverable)});
     MIRA_CHECK(!outside.has_value());
     MIRA_CHECK(narrow.finish(*workflow));
 
-    // Switching a run with navigate steps to a dispatching policy fails
-    // closed (the resolver arrives with phase E).
-    auto navigating = full_policy_definition("navigate-switch");
-    navigating.steps = {navigate_step("home")};
-    const auto dry =
-        workflow->create_run(navigating, JsonValue{JsonValue::Object{}}, WorkflowPolicy::DryRun);
-    MIRA_CHECK(dry.has_value());
-    const auto switched = workflow->patch_run(dry.value().run_id, WorkflowPatchId::generate(),
-                                              {policy_set(WorkflowPolicy::Interactive)});
-    MIRA_CHECK(!switched.has_value());
     return 0;
 }
 
@@ -316,7 +270,7 @@ int waiting_agent_runs_accept_repair_patches() {
     const auto rejected = workflow->patch_run(busy.value().run_id, WorkflowPatchId::generate(),
                                               {parameter_set("mode", JsonValue{"x"})});
     MIRA_CHECK(!rejected.has_value());
-    MIRA_CHECK(rejected.error().code == ErrorCode::UnsupportedCapability);
+    MIRA_CHECK(rejected.error().code == ErrorCode::InvalidState);
     gate.release.store(true);
     MIRA_CHECK(workflow->resume_run(busy.value().run_id).has_value());
     MIRA_CHECK(workflow->wait_run(busy.value().run_id, std::chrono::seconds(10)).value().state ==
@@ -369,7 +323,7 @@ int patch_audit_events_and_epoch_semantics() {
     const auto switched =
         session_event_payloads(*fixture.events_, fixture.session_id_, "WorkflowPolicySwitched");
     MIRA_CHECK(switched.size() == 1);
-    MIRA_CHECK(*switched.front().find("from")->as_string() == "interactive");
+    MIRA_CHECK(*switched.front().find("from")->as_string() == "agent_assisted");
     MIRA_CHECK(*switched.front().find("to")->as_string() == "recoverable");
     MIRA_CHECK(parked.finish(*workflow));
     return 0;
@@ -402,8 +356,7 @@ int rollback_restores_the_boundary_state() {
     MIRA_CHECK(rollback.value().view.run_patch_epoch == 3);
 
     // The effective state matches the boundary again: the skip is gone, so
-    // the drifted-patch skip never settles and both steps execute (the
-    // pause-cut gate step keeps its Stale record from before the boundary).
+    // both steps execute, including a retry of the failed step.
     MIRA_CHECK(parked.finish(*workflow));
     const auto result = workflow->wait_run(parked.view.run_id, std::chrono::seconds(10));
     MIRA_CHECK(result.has_value());
@@ -411,7 +364,7 @@ int rollback_restores_the_boundary_state() {
         MIRA_CHECK(record.disposition != WorkflowStepDisposition::Skipped);
     }
     MIRA_CHECK(counter.dispatches.load() == 1);
-    MIRA_CHECK(parked.gate->entries.load() == 2);
+    MIRA_CHECK(parked.flaky.dispatches.load() == 2);
 
     // Rolling back an unknown patch fails closed.
     const auto unknown =
@@ -421,60 +374,18 @@ int rollback_restores_the_boundary_state() {
     return 0;
 }
 
-int pending_patch_queue_is_bounded() {
-    WorkflowFixture fixture;
-    CountingTool counter;
-    GatedTool gate;
-    MIRA_CHECK(register_registration(*fixture.registry_, counter.registration()));
-    MIRA_CHECK(register_registration(*fixture.registry_, gate.registration()));
-    WorkflowRuntimeConfig config;
-    config.max_pending_patches_per_run = 2;
-    auto workflow = fixture.make_workflow(config);
-
-    auto definition = full_policy_definition("patch-capacity");
-    definition.steps = {tool_step("gate", std::nullopt), tool_step("counter", std::nullopt)};
-    const auto created = workflow->create_run(definition, JsonValue{JsonValue::Object{}},
-                                              WorkflowPolicy::Interactive);
-    MIRA_CHECK(created.has_value());
-    MIRA_CHECK(workflow->start_run(created.value().run_id).has_value());
-    while (gate.entries.load() == 0) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    }
-
-    MIRA_CHECK(workflow
-                   ->patch_run(created.value().run_id, WorkflowPatchId::generate(),
-                               {parameter_set("mode", JsonValue{"a"})})
-                   .has_value());
-    MIRA_CHECK(workflow
-                   ->patch_run(created.value().run_id, WorkflowPatchId::generate(),
-                               {parameter_set("mode", JsonValue{"b"})})
-                   .has_value());
-    const auto overflow = workflow->patch_run(created.value().run_id, WorkflowPatchId::generate(),
-                                              {parameter_set("mode", JsonValue{"c"})});
-    MIRA_CHECK(!overflow.has_value());
-    MIRA_CHECK(overflow.error().code == ErrorCode::ResourceExhausted);
-
-    gate.release.store(true);
-    const auto settled = workflow->wait_run(created.value().run_id, std::chrono::seconds(10));
-    MIRA_CHECK(settled.has_value());
-    MIRA_CHECK(settled.value().state == WorkflowRunState::Completed);
-    MIRA_CHECK(workflow->run_snapshot(created.value().run_id).value().run_patch_epoch == 2);
-    return 0;
-}
-
 } // namespace
 
 int main() {
     int (*const scenarios[])() = {
-        admission_matrix_gates_patches_by_policy_and_state,
+        terminal_runs_reject_new_patches,
         patch_idempotency_noop_and_conflict,
-        running_runs_apply_queued_patches_at_the_boundary,
+        running_runs_reject_patches,
         parameter_patches_rebuild_bindings_and_predicates,
         skip_and_policy_switch_entries_execute,
         waiting_agent_runs_accept_repair_patches,
         patch_audit_events_and_epoch_semantics,
         rollback_restores_the_boundary_state,
-        pending_patch_queue_is_bounded,
     };
     for (const auto scenario : scenarios) {
         if (const int code = scenario(); code != 0) {

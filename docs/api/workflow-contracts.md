@@ -5,9 +5,10 @@
 > 适用头文件：`workflow_ir.hpp`、`workflow_run.hpp`、`workflow_versioning.hpp`、
 > `workflow_events.hpp`、`workflow_tools.hpp`、`workflow_compiler.hpp`、
 > `workflow_navigation.hpp`、`workflow_learning.hpp`、`workflow_runtime.hpp`、
-> `workflow_recovery.hpp`（CMake 目标 `Mira::workflow`）
-> 状态：Active（M8 契约层；M9 起含执行闭环 `WorkflowRuntime`；M11 起含编译层；
-> M12 起含导航层；M13 起含学习层；M14 起含恢复编排层）
+> `workflow_recovery.hpp`（`src/internal/mira` 下的内部组件，不是宿主安装接口）。
+> **M48-06（2026-12-21）**：[DEC-324](../decisions/DEC-324-internal-role-handoff-boundary.md) 第 8 条覆盖旧条款。
+> 可以预先编写流程，运行中没有人工裁决、提问工具或补丁队列。不兼容旧裁决协议。下文的宿主装配描述
+> 仅说明旧组件依赖，不是新版接线方案。唯一 `open + receive` 仍待内部角色接通。
 > 依据：[DEC-019](../decisions/DEC-019-workflow-ir-contract.md)、
 > [DEC-020](../decisions/DEC-020-workflow-run-lifecycle.md)、
 > [DEC-021](../decisions/DEC-021-workflow-tool-channel.md)、
@@ -31,9 +32,8 @@
 [workflow_runtime_design](../design/workflow_runtime_design.md) 第 7/8 节。
 
 维护轮 [DEC-082](../decisions/DEC-082-local-event-tls-reuse-and-public-retention.md)
-仅共享 20 个事件编码器的 EventPayload 封装尾部，各事件仍显式指定字段顺序、schema
-与分类，wire 字节保持。`parse_workflow_publish_rejected` 继续作为发布拒绝审计的公开
-reader，支持宿主直接读取；不因内部无消费者删除，也不因共享封装改变解析或耐久语义。
+共享事件编码器的 EventPayload 封装尾部，各事件仍显式指定字段顺序、schema 与分类。
+本轮删除两种裁决事件，保留 `parse_workflow_publish_rejected` 等内部读取函数。
 
 ## Workflow IR（`workflow_ir.hpp`）
 
@@ -67,15 +67,15 @@ reader，支持宿主直接读取；不因内部无消费者删除，也不因�
 
 ## WorkflowRun 视图与转换（`workflow_run.hpp`）
 
-- `WorkflowRunState`：`Created/Running/Paused/WaitingUser/WaitingAgent/Completed/Failed/
+- `WorkflowRunState`：`Created/Running/Paused/WaitingAgent/Completed/Failed/
   Cancelled`；`valid_workflow_run_transition` 是冻结转换表（DEC-020 §1），终态无出边。
 - `apply_workflow_run_transition`：纯函数应用转换；终态重复提交同一终态是合法
   `NoOpTerminal`（epoch 不变），其余一律 `Rejected`（`InvalidState`）。合法转换推进
-  `run_epoch`，离开 `WaitingUser` 时清空挂起决策点。
+  `run_epoch`。
 - `admit_workflow_run_completion`：迟到完成隔离（`W-01`/`RULE-03`）——终态 Run 对任何
   epoch 都结算 `Stale`，活动 Run 只接受当前 epoch。
 - `task_state_for_run_state` / `run_task_state_compatible`：Run↔Task 两层视图映射
-  （DEC-020 §2）：`WaitingUser → Paused`（区别是挂起原因）、`WaitingAgent → Recovering`、
+  （DEC-020 §2）：`WaitingAgent → Recovering`、
   `Running` 覆盖五个执行相位加控制暂态（`Pausing/Cancelling`）。
 - `validate_workflow_policy_compatibility`：Run 创建时的策略门禁——策略必须在
   `allowed_policies` 内，`AgentEscalation` 恢复钩子要求 agent-capable 策略。
@@ -93,9 +93,9 @@ reader，支持宿主直接读取；不因内部无消费者删除，也不因�
 
 ## 事件载荷（`workflow_events.hpp`）
 
-- 十三类 `mira.workflow.*.v1` 载荷（`to_event_payload`/`parse_*`）：RunStarted/StepStarted/
-  StepSettled/RunSettled（Critical），patch 三事件、PolicySwitched、决策点两事件与
-  publish 门禁三事件（State）。
+- 18 类载荷（`to_event_payload`/`parse_*`）：Run/Step 开始与结算 4 类、补丁 3 类、策略切换 1 类、
+  发布 3 类、导航 2 类、Episode/Lesson 记录 2 类，以及恢复尝试、工具兼容降级、流程同步各 1 类。
+  类型、分类与编码样本见[事件夹具](../../tests/fixtures/workflow-event-wire-v1.json)。
 - 解析 fail closed：schema 字符串不匹配、未知字段、非法 ID/digest/枚举、非终态的
   RunSettled 全部拒绝；摘要字段受 2 KiB 上限。
 - 脱敏（DEC-022 §5）：载荷只含 ID、digest、枚举、原因码与受限摘要；参数明文与用户文本
@@ -117,35 +117,27 @@ reader，支持宿主直接读取；不因内部无消费者删除，也不因�
   （条目顺序敏感）。
 - `workflow_operation_error_envelope`：统一错误信封 `{code, domain, domain_code,
   retryable, safe_message, operation_id}`；`safe_message` 必须已脱敏。
-- `parse_workflow_patch_entries`：patch 条目数组的共享解码（`patch_workflow` 的
-  `patch_entries` 与 `request_user_input` 的 `proposal` 同形）；未知形状 fail closed。
-- `workflow_request_user_input_spec()`（M10，DEC-024 §4）：`request_user_input` 工具
-  规格——arguments `{workflow_id, run_id, prompt, proposal?}`（prompt 为已脱敏摘要，
-  ≤2 KiB；proposal 为可选 patch 条目数组，≤32 条），结果 `{decision_id,
-  state:"waiting_user"}`；`validate_request_user_input_arguments` 本地校验（schema 子集
-  + 条目规则），Run 准入（Interactive、非终态、无未决议决策点）是 Runtime 检查。
+- `parse_workflow_patch_entries`：`patch_workflow` 与内部恢复决策共用补丁条目解码，未知形状拒绝。
 
 ## WorkflowRuntime 执行闭环（`workflow_runtime.hpp`，M9）
 
 - 构造绑定一个宿主 Executor、一个 `MiraRuntime` 会话与 `IEnvironment`；每个 Run 由一个
   承载 Task（经控制面创建）支撑，Run 视图变更全部经冻结转换表提交。Run 表容量、整 Run
   步执行预算与并发异步驱动上限由 `WorkflowRuntimeConfig` 约束（`RULE-08`）。
-- `create_run`（宿主直达，宿主是信任边界）与 `create_run(workflow_id, ir_digest, ...)`
+- `create_run`（直接传入定义）与 `create_run(workflow_id, ir_digest, ...)`
   （库路径，仅 `DryRunPassed`/`Validated` 版本可运行，`W-03`/`W-04`）。准入 fail closed：
   `allowed_policies` 成员资格、非 agent-capable 策略下的 `AgentEscalation` 钩子拒绝、
-  dispatching 策略下 Navigate 步骤与缺失验证声明的副作用步骤拒绝、参数绑定确定性
-  错误码透传（M9 的两策略限制已随 M10 移除，五种策略均可执行）。
+  未安装导航上下文时拒绝实际执行 Navigate，副作用步骤须声明验证；参数绑定错误码透传。
 - `execute_run`（调用线程同步驱动）与 `start_run`（异步驱动，受并发上限约束）；
   `wait_run` 有界等待当前驱动的结果。DryRun 不派发任何工具或环境动作，不可求值验证按
   「已规划、未宣称验证」结算并在结果中计数披露（`RULE-10`）。
 - `pause_run` 在步边界安全点收敛：被截断步骤按 `Stale` 结算且游标不推进；
   `resume_run` 重新观察后从游标继续（无副作用工具或 DryRun 重执行；副作用工具复评验证
   谓词，不可恢复时按 `ExecutionUncertain` 失败，禁止盲目重发；`WaitingAgent` 经同一
-  路径续跑，`WaitingUser` 自 M10 起拒绝并指引 `resolve_decision`）；`cancel_run` 幂等，
+  路径续跑）；`cancel_run` 幂等，
   迟到完成隔离为 `Stale`。Run/Task 终态保持一致（`run_task_state_compatible`）。
-- `operation_tool_registrations()` 返回 run/pause/resume/cancel 四个 BuiltIn handler
-  （`patch_workflow` 执行属阶段 C）；handler 捕获 `this`，Runtime 必须覆盖注册条目
-  生命周期。
+- `operation_tool_registrations()` 返回 run/patch/pause/resume/cancel 五个内部 BuiltIn handler；
+  handler 捕获 `this`，Runtime 必须覆盖注册条目生命周期。
 - `shutdown()`：停止生产者 → 经控制面取消活动 Run → 有界清算驱动 future → 返回
   `WorkflowShutdownReport`（含事件发射/任务结算失败计数）。不自行关闭 Executor；
   宿主关闭顺序：`WorkflowRuntime::shutdown` → `MiraRuntime` 停止 → Executor
@@ -153,41 +145,28 @@ reader，支持宿主直接读取；不因内部无消费者删除，也不因�
 
 ## WorkflowRuntime 介入与策略全集（M10，DEC-023/024）
 
-- 策略准入：五种策略全部可执行（`allowed_policies` 成员资格与 agent-capable 钩子校验
+- 策略准入：四种策略全部可执行（`allowed_policies` 成员资格与 agent-capable 钩子校验
   沿用契约函数）。失败分流（恢复链耗尽点，步边界）：`Strict`/`DryRun` → `Failed`；
-  `Recoverable`/`AgentAssisted` → `WaitingAgent`（载体任务经 `MiraRuntime::
-  begin_task_recovery` 进入 `Recovering`）；`Interactive` → `WaitingUser` 决策点（载体
-  走 pause 族）。升级预算 `max_escalations_per_run`（默认 32）耗尽按 `Failed`
+  `Recoverable`/`AgentAssisted` → `WaitingAgent`（载体任务经
+  `MiraRuntime::begin_task_recovery` 进入 `Recovering`）。旧执行器的 `max_escalations_per_run`（默认 32）耗尽按 `Failed`
   终态化（`escalation-budget-exceeded`）；检查点交出不消耗该预算。
 - 检查点（`AgentAssisted`）：声明 `AgentEscalation` 钩子的步骤即检查点，到达驱动——
   每次到达先 `WaitingAgent` 交出再执行；「到达」按游标进入计（全新启动或驱动内移动），
   等待恢复消费既有到达。`AgentEscalation` 钩子在 agent-capable 策略下失败时立即升级。
 - `agent_continuation(run_id)`：仅 `WaitingAgent`；返回当前步（ID/种类/尝试数）、有效
-  参数（宿主边界明文，进模型上下文走既有脱敏）、步历史、失败原因与 pending 决策。
-- Patch 平面：`patch_run`（宿主直达）与 `patch_workflow` handler 同源。准入矩阵：
-  `Interactive` 在全部边界态接受；agent-capable 策略在 `WaitingAgent` 接受（修复）；
-  其余拒绝（`policy-not-interactive`）；终态拒绝（幂等重放除外）。`Running` Run 的
-  patch 排队至步边界（上限 `max_pending_patches_per_run`，默认 16）；等待态直达应用。
-- Patch 语义：整 patch 原子生效（任一条目校验失败全部拒绝，`run_patch_epoch` 每
-  patch +1）；幂等键 `patch_id`+digest 写前与应用双检（同 ID 同 digest NoOp、异
-  digest `id-conflict`）；参数 Set/Unset 以绑定纯函数整体重建（Unset 回落默认值，
+  参数（内部明文，进模型上下文走既有脱敏）、步历史、失败原因及检索到的经验。
+- `patch_run` 与 `patch_workflow` 使用同一提交逻辑。新补丁只在 `WaitingAgent` 且策略允许智能体介入时
+  直接应用；运行中不排队，暂停或终态不接纳新补丁。已生效的 `patch_id` 先做幂等检查：同摘要
+  返回 `applied=false`，异摘要报冲突，终态也适用。
+- 整个补丁原子生效。校验期间若 `run_epoch` 或 `run_patch_epoch` 改变，拒绝写回；成功只将
+  `run_patch_epoch` 加一。参数 Set/Unset 以绑定纯函数整体重建（Unset 回落默认值，
   必选缺失拒绝），未执行步骤重解析、已结算不回溯；`step_arguments` Set 经 `$param`
   解析与工具绑定校验、Unset 清除该步覆盖（含跳过）、Skip 入跳过集；`execution_policy`
-  Set 校验 `allowed_policies` 成员资格与 Navigate 剩余门禁（含 Navigate 步骤的定义
-  拒绝切换到 dispatching 策略）并发出 `WorkflowPolicySwitched`。审计：逐条目
+  Set 校验 `allowed_policies` 成员资格与 Navigate 门禁（含 Navigate 步骤但未安装导航上下文时
+  拒绝切换到实际派发策略）并发出 `WorkflowPolicySwitched`。审计：逐条目
   `WorkflowPatchProposed` → `WorkflowPatchApplied`/`Rejected`（原因码稳定命名）。
 - 回退：`rollback_run_patch(run_id, target_patch_id)` 从应用前快照构造差异条目，以新
   `patch_id` 走同一管线（无隐式快照恢复；无差异时报 `InvalidArgument`）。
-- 决策点：`StepFailure`（Interactive 失败，提议=跳过失败步骤）与 `AgentPrompt`
-  （`request_user_input`）两类；`pending_decision_request` 读取当前决策（含类别、
-  提议与 payload digest）；`resolve_decision(run_id, decision_id, payload_digest,
-  resolution)` 按 ID+digest 匹配（不匹配 `decision-mismatch` 拒绝）——accept 应用提议
-  并续跑、reject 按类别终态化（StepFailure 经 `Running` 边转 `Failed`）或直接续跑、
-  cancel_run 取消；每 Run 至多一个 pending 决策；无自动超时（宿主可取消）。
-  `WaitingUser` 的唯一出口是决议：`resume_run` 对其拒绝并指引 `resolve_decision`。
-- `decision_tool_registrations()` 返回 `request_user_input` 的 BuiltIn handler
-  （捕获 `this`，生命周期约束同五操作 handler）；`operation_tool_registrations()`
-  自 M10 起返回全部五个操作（含 `patch_workflow`）。
 
 ## 轨迹编译与任务归纳（`workflow_compiler.hpp`，M11，DEC-025/026）
 
@@ -514,9 +493,9 @@ auto bound = workflow.set_learning_context(memory, authorized_episode_scope, lim
 
 - `WorkflowRecoveryOrchestrator`（Core，`mira_workflow` 目标内）：把一次失败升级变成
   有界工作单元——脱敏上下文装配与 lesson 三层过滤 → 一次有界模型请求（归属载体
-  Task）→ 四动作闭集决策解析 → 经既有 `patch_run`/`resume_run`/`cancel_run` 出口提交 →
+  Task）→ 三动作闭集决策解析 → 经既有 `patch_run`/`resume_run`/`cancel_run` 出口提交 →
   `WorkflowRecoveryAttempted` 审计事件。依赖 `WorkflowRuntime`/`ModelGateway`/
-  `MiraRuntime`/`IEventStore` 公开接口，不接触平台 API 与 `IMemory`；由宿主装配，
+  `MiraRuntime`/`IEventStore` 内部装配，不接触平台 API 与 `IMemory`；
   唯一触发面是通知（`attempt_recovery` 同步原语 / `start_recovery_tracked`
   异步面，后者经 `submit_auto` 承载并受 `max_concurrent_attempts` 约束）。
 - 每次异步准入返回独立 `WorkflowRecoveryHandle`。工具/模型异常经安全结果结算，
@@ -524,8 +503,8 @@ auto bound = workflow.set_learning_context(memory, authorized_episode_scope, lim
   同时是本次审计 envelope 的 EventId，即使两次未推进 attempt ordinal 也可区分。
   兼容 `start_recovery` / `wait_recovery(run, timeout)`，按 Run 等待读取最新一次
   已接受的尝试。未知 Run、饱和或 Executor 拒绝在启动入口返回错误。
-- `WorkflowRecoveryConfig`（构造时 fail closed：零/负值、空 profile 拒绝）：
-  `max_attempts_per_run`（默认 8，耗尽 `DeferredToHost`）、`model_call_deadline`
+- `WorkflowRecoveryConfig`（构造时 fail closed：修复次数可为零，空 profile 拒绝）：
+  `max_attempts_per_run`（默认 8，耗尽 `Aborted`）、`model_call_deadline`
   （默认 30 s，经 `OperationContext.deadline` 传达，同时构成 shutdown drain 预算）、
   `max_decision_repairs`（默认 1，决策解析失败与 patch 拒绝共用）、
   `max_lessons_in_context`（默认 8）、`max_rationale_bytes`（默认 2 KiB）、
@@ -535,13 +514,13 @@ auto bound = workflow.set_learning_context(memory, authorized_episode_scope, lim
 - 准入（阶段 1，全部满足才受理，拒绝确定性命名并审计）：Run 处于 `WaitingAgent`
   （否则 `not-waiting-agent`——迟到/重复通知的幂等出口）、无在途 attempt（否则
   `attempt-in-progress`，重复通知吸收不排队）、attempt 预算未耗尽（否则
-  `attempt-budget-exhausted` 上交宿主）、追踪表未超限（淘汰终态 Run 后仍超限则
+  `attempt-budget-exhausted`，中止尝试）、追踪表未超限（淘汰终态 Run 后仍超限则
   `ResourceExhausted` 错误）。
 - 前置状态检查（阶段 2）：载体 Task 经 `MiraRuntime::task_snapshot` 复核——
   `Recovering` 通过；快照不可用或其他状态出口
   `run-state-changed`（fail closed，不猜测）。
 - 上下文装配（阶段 3）：`agent_continuation` 的脱敏投影（run/workflow/digest、当前
-  步骤、失败 safe 摘要、已结算步骤历史、pending_decision、`escalations` 计数）；
+  步骤、失败 safe 摘要、已结算步骤历史、`escalations` 计数）；
   **有效参数缺省只透出名称、值类型与 SHA-256 前 16 hex 内容摘要，不透出值**，宿主可经
   `WorkflowRecoveryHooks::project_parameters` 提供白名单投影。lesson 三层处理：
   解析层（`workflow_episode_from_json`/`recovery_lesson_from_json`，失败即丢弃并计数
@@ -555,28 +534,25 @@ auto bound = workflow.set_learning_context(memory, authorized_episode_scope, lim
   `OperationContext.cancellation_requested` 探针（`cancel_recovery`/`shutdown` 置位；
   检查点在请求前、每次修复回合前、决策执行前）。
 - 决策 schema `mira.workflow.recovery-decision.v1`
-  （`workflow_recovery_decision_schema()`，通过 `gate_schema_subset`）：四动作闭集
-  `patch_and_resume|resume|cancel|need_user`；`patch_entries` 形状同 `patch_workflow`
+  （`workflow_recovery_decision_schema()`，通过 `gate_schema_subset`）：三动作闭集
+  `patch_and_resume|resume|cancel`；`patch_entries` 形状同 `patch_workflow`
   并经 `parse_workflow_patch_entries` + `validate_workflow_patch_entry` 先期校验
   （`patch_and_resume` 必须非空、其余动作不得携带）；`used_lessons` 为审计引用
   （不构成任何权限，`RULE-09`）；`rationale` 有界（≤ `max_rationale_bytes`）且
   **不进入任何事件**。解析失败（Malformed/Ambiguous/NoExecutableOutput/Incomplete/
   ContentFiltered/Failed/ToolProposals）进入修复回合（携带 violation 摘要重新请求），
-  耗尽后 `DeferredToHost`（`decision-invalid`）；`Refused`（模型拒答）不消耗修复回合
+  耗尽后 `Aborted`（`decision-invalid`）；`Refused`（模型拒答）不消耗修复回合
   直接 `decision-invalid`。
-- 决策执行（阶段 6，提交前重核 `run_snapshot`：状态非 `WaitingAgent` 出口
-  `run-state-changed`，`run_epoch` 与采样不一致出口 `epoch-advanced`——迟到模型响应
-  不可能作用到已变化的 Run，`RULE-03`；自身的 patch 提交合法推进 epoch 后基线更新）：
+- 决策执行（阶段 6，提交前重核 `run_snapshot`：状态非 `WaitingAgent` 返回
+  `run-state-changed`；`run_epoch` 与采样不一致出口 `epoch-advanced`。应用补丁单独推进 `run_patch_epoch`，
+  不代表 Run 状态转换）：
   `patch_and_resume` = `patch_run`（生成 patch_id）成功后 `resume_run`（patch 拒绝进入
-  修复回合，耗尽 `DeferredToHost`（`patch-rejected:<code>`）；resume 拒绝
-  `resume-rejected`）；`resume` = 直接 `resume_run`；`cancel` = `cancel_run`（幂等）；
-  `need_user` = 不动 Run，`DeferredToHost`（`decision-need-user`，不升 `WaitingUser`
-  决策点）。
-- `WorkflowRecoveryOutcome` 五值闭集（`workflow_events.hpp`）：
+  修复回合，耗尽 `Aborted`（`patch-rejected:<code>`）；resume 拒绝
+  `resume-rejected`）；`resume` = 直接 `resume_run`；`cancel` = `cancel_run`（幂等）。
+- `WorkflowRecoveryOutcome` 四值闭集（`workflow_events.hpp`）：
   `PatchedAndResumed`/`ResumedWithoutPatch`/`CancelRequested`（改变了 Run，经既有出口）；
-  `DeferredToHost`（请宿主决断）与 `Aborted`（外部条件终止：cancelled、
-  shutdown、run-state-changed、epoch-advanced、model-unavailable、resume-rejected、
-  not-waiting-agent/attempt-in-progress）共同不变量：**Run 保持 `WaitingAgent`**。
+  `Aborted` 只结算本次尝试。原因包括无效响应、补丁被拒、额度耗尽、取消、关闭、状态变化或模型不可用。
+  不隐式指示 Run 继续或取消；若已有补丁生效但续跑失败，不撤销该补丁。当前状态以 `run_snapshot` 为准。
 - 审计事件 `WorkflowRecoveryAttempted`（v1 闭集扩展，State 类，
   `mira.workflow.recovery-attempted.v1`，未知字段 fail closed）：run/workflow、ordinal、
   载体 task_id、outcome、reason_code、可选 decision_digest/patch_id/model_request_id、
@@ -645,11 +621,9 @@ max_output_tokens 为 128～8192，默认 2048；thinking 可显式 Disabled/Ada
   首期（无 embedding 腿、无召回质量声明，`RULE-10`）；`relevant_lessons` 是
   `WorkflowAgentContinuation` 的**增量字段**（旧消费者源码兼容，紧序列化消费者需留意）；
   Agent 对 lesson 的采纳编排属 Agent Harness 侧（数据面只到续跑上下文为止）。
-- 恢复编排自 M14 起落地（DEC-031）：**前提是宿主装配编排器并传递升级通知**
-  （`WaitingAgent` 不会自动触发模型请求；升级可经 drive 结果与载体 Task 的
-  `Recovering` 转换观察）。模型修复质量不可预测（`RISK-2026-052`）：三层预算与
-  `DeferredToHost` 上交为缓解，无 `MNT-202609-29` 对照证据前不宣称恢复率改善；
-  参数投影缺省不带值可能降低修复质量（`RISK-2026-053`，宿主可经 hooks 放开白名单）。
+- M14 的恢复编排器只在内部显式调用时发起模型请求；进入 `WaitingAgent` 不会自动调用模型。
+  当次尝试中止不等于任务取消，更不表示要交给宿主。尚未完成原任务 AgentLoop 的正式接线，
+  不据脚本评测宣称恢复率改善。参数投影缺省不带值可能降低修复质量（`RISK-2026-053`）。
   按 DEC-030 §2，Completed Run 的 Episode 不携带失败签名标识（`failed_step_id` 仅
   failure 结局记录），签名检索命中的 Episode 来自失败结局的 Run；成功恢复的经验经其
   Lesson 检索复用。`epoch-advanced` 出口在现行公开语义下为防御性守卫（`run_epoch`

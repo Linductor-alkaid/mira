@@ -28,6 +28,7 @@
 第八组[分批实施与受限验证](../design/implementation-sequence.md)及 [DEC-308](../decisions/DEC-308-implementation-sequence.md) 已确认：
 按 [DEC-321](../decisions/DEC-321-real-service-dependencies.md) 修订顺序：B02 后先做真实角色、任务与记忆的内部能力，再装配唯一入口合验。Mira 完整复验后才接入 Mirage。
 当前执行 [M48](m48-agent-architecture.md)：先完成 Mira 内部角色激活、统一任务推进和真实目标验证，再恢复 B03 唯一入口装配；不接 Mirage/Miracle，不维护双路线。
+M48-06 已删除宿主接管与 Workflow 运行中人工裁决，保留预先编写流程。原任务 AgentLoop 自动接手失败仍未接通。
 [M44](m44-public-contract-and-retirement.md) 已完成 B01 新版公共契约与旧资产裁撤；不发布中间 SDK。
 M44 已完成 6/6：01 撤独立时序规则引擎，02 移交生命周期与顺序验证，撤 RuntimeBaseline 和最小示例。
 03 已撤其余 16 个独立示例，`memory_chat` 只接完整服务，`mcp_digest` 仅作离线摘要。

@@ -3,6 +3,7 @@
 > 状态：Active（冻结承载；v1 条目与等价规则随 [M27](../plans/m27-world-state-projection-core.md)
 > 立项跑前冻结）
 > 版本：1.0（原冻结版）；2026-12-21 按 [DEC-307](../decisions/DEC-307-asset-convergence.md) 标注独立规则族退出，存续事件的 wire 版本不变。
+> M48-06 修订：[DEC-324](../decisions/DEC-324-internal-role-handoff-boundary.md) 删除运行中人工裁决的两类事件，不提供旧协议映射。
 > 更新日期：2026-12-21
 > 负责人：Mira Maintainers
 > 上位决策：[DEC-046](../decisions/DEC-046-entity-vocabulary-alignment.md)（收录范围
@@ -68,8 +69,8 @@ schema 名散落于各 `to_event_payload` 内联字符串、无逐名清单，�
 不再参与当前引用目录；`WorkflowPolicySwitched` 仍是 Workflow 事件。
 
 **(a) 类型名闭集**——`is_workflow_event_type`（声明
-`include/mira/workflow_events.hpp:28`、闭集
-`src/workflow/workflow_events.cpp:207-219`）接受的 20 个 CamelCase 事件类型名；
+`src/internal/mira/workflow_events.hpp:28`、闭集
+`src/workflow/workflow_events.cpp:202`）接受的 18 个 CamelCase 事件类型名；
 闭集外加法扩展按 DEC-002 版本化并回登本表 minor。
 
 **(b) wire schema 名清单**——每类事件的载荷 `schema` 成员精确串
@@ -86,22 +87,20 @@ schema 名散落于各 `to_event_payload` 内联字符串、无逐名清单，�
 | 6 | `WorkflowPatchApplied` | `mira.workflow.patch-applied.v1` |
 | 7 | `WorkflowPatchRejected` | `mira.workflow.patch-rejected.v1` |
 | 8 | `WorkflowPolicySwitched` | `mira.workflow.policy-switched.v1` |
-| 9 | `WorkflowDecisionRaised` | `mira.workflow.decision-raised.v1` |
-| 10 | `WorkflowDecisionResolved` | `mira.workflow.decision-resolved.v1` |
-| 11 | `WorkflowPublishProposed` | `mira.workflow.publish-proposed.v1` |
-| 12 | `WorkflowPublishApplied` | `mira.workflow.publish-applied.v1` |
-| 13 | `WorkflowPublishRejected` | `mira.workflow.publish-rejected.v1` |
-| 14 | `WorkflowNavigationPlanned` | `mira.workflow.navigation-planned.v1` |
-| 15 | `WorkflowNavigationObserved` | `mira.workflow.navigation-observed.v1` |
-| 16 | `WorkflowEpisodeRecorded` | `mira.workflow.episode-recorded.v1` |
-| 17 | `WorkflowLessonRecorded` | `mira.workflow.lesson-recorded.v1` |
-| 18 | `WorkflowRecoveryAttempted` | `mira.workflow.recovery-attempted.v1` |
-| 19 | `WorkflowToolCompatDegraded` | `mira.workflow.tool-compat-degraded.v1` |
-| 20 | `WorkflowProceduresSynced` | `mira.workflow.procedures-synced.v1` |
+| 9 | `WorkflowPublishProposed` | `mira.workflow.publish-proposed.v1` |
+| 10 | `WorkflowPublishApplied` | `mira.workflow.publish-applied.v1` |
+| 11 | `WorkflowPublishRejected` | `mira.workflow.publish-rejected.v1` |
+| 12 | `WorkflowNavigationPlanned` | `mira.workflow.navigation-planned.v1` |
+| 13 | `WorkflowNavigationObserved` | `mira.workflow.navigation-observed.v1` |
+| 14 | `WorkflowEpisodeRecorded` | `mira.workflow.episode-recorded.v1` |
+| 15 | `WorkflowLessonRecorded` | `mira.workflow.lesson-recorded.v1` |
+| 16 | `WorkflowRecoveryAttempted` | `mira.workflow.recovery-attempted.v1` |
+| 17 | `WorkflowToolCompatDegraded` | `mira.workflow.tool-compat-degraded.v1` |
+| 18 | `WorkflowProceduresSynced` | `mira.workflow.procedures-synced.v1` |
 
 | 项 | 冻结值 |
 | --- | --- |
-| 引用目录 | 上表 (a)+(b) 共同定义的 20 个 Workflow 事件 |
+| 引用目录 | 上表 (a)+(b) 共同定义的 18 个 Workflow 事件 |
 | 定位形态 | （schema 名，`EventEnvelope` 信封定位）二元组；信封含 `event_id`、`runtime_id`/`session_id`/`session_sequence` 帧（`include/mira/event_store.hpp:48-60`） |
 | 有效性域 | EventStore 事实源（`RULE-07`/[DEC-003](../decisions/DEC-003-event-sourced-persistence.md)）；引用必须可经事件重放定位 |
 | 等价规则 | schema 名与信封定位均相等为同一源事件 |
@@ -158,8 +157,8 @@ schema 名散落于各 `to_event_payload` 内联字符串、无逐名清单，�
 ## 7. 测试策略
 
 - 词表目录一致性（两层断言）：**(a) 类型名闭集**——`is_workflow_event_type`
-  对 §2.4 表 20 个 CamelCase 类型名逐一接受、闭集外名拒绝；**(b) schema 名
-  清单**——§2.4 表 20 个 wire schema 名逐一经各事件序列化产物（`schema` 成员）
+  对 §2.4 表 18 个 CamelCase 类型名逐一接受、闭集外名拒绝；**(b) schema 名
+  清单**——§2.4 表 18 个 wire schema 名逐一经各事件序列化产物（`schema` 成员）
   精确断言。词表 §2.1 校验拒绝路径（关键字段缺失/零值）、
   §2.2 空 `state_id`/`app_id` 拒绝经投影输入路径覆盖；§2.3 冒烟由链接
   `Mira::workflow` 的测试目标调用权威 `parse_tool_reference` 断言登记一致

@@ -28,31 +28,25 @@ int transition_table_matches_the_frozen_contract() {
     MIRA_CHECK(
         valid_workflow_run_transition(WorkflowRunState::Created, WorkflowRunState::Cancelled));
     for (auto target :
-         {WorkflowRunState::Paused, WorkflowRunState::WaitingUser, WorkflowRunState::WaitingAgent,
-          WorkflowRunState::Completed, WorkflowRunState::Failed, WorkflowRunState::Cancelled}) {
+         {WorkflowRunState::Paused, WorkflowRunState::WaitingAgent, WorkflowRunState::Completed,
+          WorkflowRunState::Failed, WorkflowRunState::Cancelled}) {
         MIRA_CHECK(valid_workflow_run_transition(WorkflowRunState::Running, target));
     }
     MIRA_CHECK(valid_workflow_run_transition(WorkflowRunState::Paused, WorkflowRunState::Running));
     MIRA_CHECK(
         valid_workflow_run_transition(WorkflowRunState::Paused, WorkflowRunState::Cancelled));
     MIRA_CHECK(
-        valid_workflow_run_transition(WorkflowRunState::WaitingUser, WorkflowRunState::Running));
-    MIRA_CHECK(
-        valid_workflow_run_transition(WorkflowRunState::WaitingUser, WorkflowRunState::Cancelled));
-    MIRA_CHECK(
         valid_workflow_run_transition(WorkflowRunState::WaitingAgent, WorkflowRunState::Running));
-    MIRA_CHECK(valid_workflow_run_transition(WorkflowRunState::WaitingAgent,
-                                             WorkflowRunState::WaitingUser));
     MIRA_CHECK(
         valid_workflow_run_transition(WorkflowRunState::WaitingAgent, WorkflowRunState::Failed));
     MIRA_CHECK(
         valid_workflow_run_transition(WorkflowRunState::WaitingAgent, WorkflowRunState::Cancelled));
 
     // Exhaustive illegal edges: everything the table above does not list.
-    const WorkflowRunState all[] = {WorkflowRunState::Created,      WorkflowRunState::Running,
-                                    WorkflowRunState::Paused,       WorkflowRunState::WaitingUser,
-                                    WorkflowRunState::WaitingAgent, WorkflowRunState::Completed,
-                                    WorkflowRunState::Failed,       WorkflowRunState::Cancelled};
+    const WorkflowRunState all[] = {WorkflowRunState::Created,   WorkflowRunState::Running,
+                                    WorkflowRunState::Paused,    WorkflowRunState::WaitingAgent,
+                                    WorkflowRunState::Completed, WorkflowRunState::Failed,
+                                    WorkflowRunState::Cancelled};
     struct Edge final {
         WorkflowRunState from;
         WorkflowRunState to;
@@ -61,17 +55,13 @@ int transition_table_matches_the_frozen_contract() {
         {WorkflowRunState::Created, WorkflowRunState::Running},
         {WorkflowRunState::Created, WorkflowRunState::Cancelled},
         {WorkflowRunState::Running, WorkflowRunState::Paused},
-        {WorkflowRunState::Running, WorkflowRunState::WaitingUser},
         {WorkflowRunState::Running, WorkflowRunState::WaitingAgent},
         {WorkflowRunState::Running, WorkflowRunState::Completed},
         {WorkflowRunState::Running, WorkflowRunState::Failed},
         {WorkflowRunState::Running, WorkflowRunState::Cancelled},
         {WorkflowRunState::Paused, WorkflowRunState::Running},
         {WorkflowRunState::Paused, WorkflowRunState::Cancelled},
-        {WorkflowRunState::WaitingUser, WorkflowRunState::Running},
-        {WorkflowRunState::WaitingUser, WorkflowRunState::Cancelled},
         {WorkflowRunState::WaitingAgent, WorkflowRunState::Running},
-        {WorkflowRunState::WaitingAgent, WorkflowRunState::WaitingUser},
         {WorkflowRunState::WaitingAgent, WorkflowRunState::Failed},
         {WorkflowRunState::WaitingAgent, WorkflowRunState::Cancelled},
     };
@@ -103,8 +93,8 @@ int terminal_states_are_idempotent() {
         // Any other target is rejected; the view is unchanged.
         for (auto other :
              {WorkflowRunState::Created, WorkflowRunState::Running, WorkflowRunState::Paused,
-              WorkflowRunState::WaitingUser, WorkflowRunState::WaitingAgent,
-              WorkflowRunState::Completed, WorkflowRunState::Failed, WorkflowRunState::Cancelled}) {
+              WorkflowRunState::WaitingAgent, WorkflowRunState::Completed, WorkflowRunState::Failed,
+              WorkflowRunState::Cancelled}) {
             if (other == terminal) {
                 continue;
             }
@@ -127,16 +117,6 @@ int terminal_states_are_idempotent() {
     MIRA_CHECK(running.view.state == WorkflowRunState::Running);
     MIRA_CHECK(running.view.run_epoch == 1);
 
-    // A pending decision survives staying in WaitingUser (replace) but is
-    // dropped when the run moves on to a terminal state.
-    WorkflowRunView waiting = make_view(WorkflowRunState::WaitingUser, 4);
-    WorkflowPendingDecision decision;
-    decision.decision_id = WorkflowDecisionId::generate();
-    decision.payload_digest = digest_string("decision");
-    waiting.pending_decision = decision;
-    auto cancelled = apply_workflow_run_transition(waiting, WorkflowRunState::Cancelled);
-    MIRA_CHECK(cancelled.status == WorkflowRunTransitionStatus::Applied);
-    MIRA_CHECK(!cancelled.view.pending_decision.has_value());
     return 0;
 }
 
@@ -166,7 +146,6 @@ int task_mapping_matches_the_decided_table() {
     MIRA_CHECK(task_state_for_run_state(WorkflowRunState::Created) == TaskState::Idle);
     MIRA_CHECK(task_state_for_run_state(WorkflowRunState::Running) == TaskState::Acting);
     MIRA_CHECK(task_state_for_run_state(WorkflowRunState::Paused) == TaskState::Paused);
-    MIRA_CHECK(task_state_for_run_state(WorkflowRunState::WaitingUser) == TaskState::Paused);
     MIRA_CHECK(task_state_for_run_state(WorkflowRunState::WaitingAgent) == TaskState::Recovering);
     MIRA_CHECK(task_state_for_run_state(WorkflowRunState::Completed) == TaskState::Completed);
     MIRA_CHECK(task_state_for_run_state(WorkflowRunState::Failed) == TaskState::Failed);
@@ -182,7 +161,8 @@ int task_mapping_matches_the_decided_table() {
     MIRA_CHECK(!run_task_state_compatible(WorkflowRunState::Running, TaskState::Paused));
     MIRA_CHECK(!run_task_state_compatible(WorkflowRunState::Running, TaskState::Completed));
 
-    for (auto run : {WorkflowRunState::Paused, WorkflowRunState::WaitingUser}) {
+    {
+        const auto run = WorkflowRunState::Paused;
         MIRA_CHECK(run_task_state_compatible(run, TaskState::Paused));
         MIRA_CHECK(run_task_state_compatible(run, TaskState::Cancelling));
         MIRA_CHECK(!run_task_state_compatible(run, TaskState::Acting));
@@ -203,8 +183,8 @@ int task_mapping_matches_the_decided_table() {
     // State names round trip.
     for (const auto state :
          {WorkflowRunState::Created, WorkflowRunState::Running, WorkflowRunState::Paused,
-          WorkflowRunState::WaitingUser, WorkflowRunState::WaitingAgent,
-          WorkflowRunState::Completed, WorkflowRunState::Failed, WorkflowRunState::Cancelled}) {
+          WorkflowRunState::WaitingAgent, WorkflowRunState::Completed, WorkflowRunState::Failed,
+          WorkflowRunState::Cancelled}) {
         auto parsed = parse_workflow_run_state(workflow_run_state_name(state));
         MIRA_CHECK(parsed.has_value() && parsed.value() == state);
     }
@@ -228,10 +208,9 @@ int policy_compatibility_gates_run_creation() {
     MIRA_CHECK(
         validate_workflow_policy_compatibility(definition, WorkflowPolicy::DryRun).has_value());
     // Not in the allowed set.
-    auto interactive =
-        validate_workflow_policy_compatibility(definition, WorkflowPolicy::Interactive);
-    MIRA_CHECK(!interactive.has_value());
-    MIRA_CHECK(interactive.error().code == ErrorCode::InvalidArgument);
+    MIRA_CHECK(!validate_workflow_policy_compatibility(definition, WorkflowPolicy::Recoverable));
+    MIRA_CHECK(!parse_workflow_policy("interactive"));
+    MIRA_CHECK(!parse_workflow_run_state("waiting_user"));
     return 0;
 }
 

@@ -80,18 +80,6 @@ constexpr std::string_view kPolicySwitchedKeys[] = {
     "from",
     "to",
 };
-constexpr std::string_view kDecisionRaisedKeys[] = {
-    "schema",
-    "run_id",
-    "decision_id",
-    "payload_digest",
-};
-constexpr std::string_view kDecisionResolvedKeys[] = {
-    "schema",
-    "run_id",
-    "decision_id",
-    "resolution",
-};
 constexpr std::string_view kPublishProposedKeys[] = {
     "schema",
     "workflow_id",
@@ -213,13 +201,12 @@ template <typename Id>
 
 bool is_workflow_event_type(std::string_view type) {
     static constexpr std::string_view kTypes[] = {
-        "WorkflowRunStarted",         "WorkflowStepStarted",       "WorkflowStepSettled",
-        "WorkflowRunSettled",         "WorkflowPatchProposed",     "WorkflowPatchApplied",
-        "WorkflowPatchRejected",      "WorkflowPolicySwitched",    "WorkflowDecisionRaised",
-        "WorkflowDecisionResolved",   "WorkflowPublishProposed",   "WorkflowPublishApplied",
-        "WorkflowPublishRejected",    "WorkflowNavigationPlanned", "WorkflowNavigationObserved",
-        "WorkflowEpisodeRecorded",    "WorkflowLessonRecorded",    "WorkflowRecoveryAttempted",
-        "WorkflowToolCompatDegraded", "WorkflowProceduresSynced",
+        "WorkflowRunStarted",         "WorkflowStepStarted",        "WorkflowStepSettled",
+        "WorkflowRunSettled",         "WorkflowPatchProposed",      "WorkflowPatchApplied",
+        "WorkflowPatchRejected",      "WorkflowPolicySwitched",     "WorkflowPublishProposed",
+        "WorkflowPublishApplied",     "WorkflowPublishRejected",    "WorkflowNavigationPlanned",
+        "WorkflowNavigationObserved", "WorkflowEpisodeRecorded",    "WorkflowLessonRecorded",
+        "WorkflowRecoveryAttempted",  "WorkflowToolCompatDegraded", "WorkflowProceduresSynced",
     };
     return std::any_of(std::begin(kTypes), std::end(kTypes),
                        [&](std::string_view candidate) { return candidate == type; });
@@ -269,28 +256,6 @@ Result<WorkflowPatchTarget> parse_workflow_patch_target(std::string_view name) {
         }
     }
     return event_error(ErrorCode::InvalidArgument, "unknown patch target");
-}
-
-std::string workflow_decision_resolution_name(WorkflowDecisionResolution resolution) {
-    switch (resolution) {
-    case WorkflowDecisionResolution::Accept:
-        return "accept";
-    case WorkflowDecisionResolution::Reject:
-        return "reject";
-    case WorkflowDecisionResolution::CancelRun:
-        return "cancel_run";
-    }
-    return "unknown";
-}
-
-Result<WorkflowDecisionResolution> parse_workflow_decision_resolution(std::string_view name) {
-    for (auto resolution : {WorkflowDecisionResolution::Accept, WorkflowDecisionResolution::Reject,
-                            WorkflowDecisionResolution::CancelRun}) {
-        if (workflow_decision_resolution_name(resolution) == name) {
-            return resolution;
-        }
-    }
-    return event_error(ErrorCode::InvalidArgument, "unknown decision resolution");
 }
 
 EventPayload to_event_payload(const WorkflowRunStartedEvent &event) {
@@ -371,24 +336,6 @@ EventPayload to_event_payload(const WorkflowPolicySwitchedEvent &event) {
     object.emplace_back("from", workflow_policy_name(event.from));
     object.emplace_back("to", workflow_policy_name(event.to));
     return encode_payload("WorkflowPolicySwitched", std::move(object), EventClass::State);
-}
-
-EventPayload to_event_payload(const WorkflowDecisionRaisedEvent &event) {
-    JsonValue::Object object;
-    object.emplace_back("schema", "mira.workflow.decision-raised.v1");
-    object.emplace_back("run_id", event.run_id.to_string());
-    object.emplace_back("decision_id", event.decision_id.to_string());
-    object.emplace_back("payload_digest", digest_text(event.payload_digest));
-    return encode_payload("WorkflowDecisionRaised", std::move(object), EventClass::State);
-}
-
-EventPayload to_event_payload(const WorkflowDecisionResolvedEvent &event) {
-    JsonValue::Object object;
-    object.emplace_back("schema", "mira.workflow.decision-resolved.v1");
-    object.emplace_back("run_id", event.run_id.to_string());
-    object.emplace_back("decision_id", event.decision_id.to_string());
-    object.emplace_back("resolution", workflow_decision_resolution_name(event.resolution));
-    return encode_payload("WorkflowDecisionResolved", std::move(object), EventClass::State);
 }
 
 Result<WorkflowRunStartedEvent> parse_workflow_run_started(const EventPayload &payload) {
@@ -693,67 +640,6 @@ Result<WorkflowPolicySwitchedEvent> parse_workflow_policy_switched(const EventPa
         return to_policy.error();
     }
     event.to = to_policy.value();
-    return event;
-}
-
-Result<WorkflowDecisionRaisedEvent> parse_workflow_decision_raised(const EventPayload &payload) {
-    auto json =
-        parse_payload(payload, "WorkflowDecisionRaised", "mira.workflow.decision-raised.v1");
-    if (!json.has_value()) {
-        return json.error();
-    }
-    if (auto check = check_exact_keys(json.value(), kDecisionRaisedKeys); !check.has_value()) {
-        return check.error();
-    }
-    WorkflowDecisionRaisedEvent event;
-    auto run_id = parse_member_id<WorkflowRunId>(json.value(), "run_id");
-    if (!run_id.has_value()) {
-        return run_id.error();
-    }
-    event.run_id = run_id.value();
-    auto decision_id = parse_member_id<WorkflowDecisionId>(json.value(), "decision_id");
-    if (!decision_id.has_value()) {
-        return decision_id.error();
-    }
-    event.decision_id = decision_id.value();
-    auto digest = parse_member_digest(json.value(), "payload_digest");
-    if (!digest.has_value()) {
-        return digest.error();
-    }
-    event.payload_digest = digest.value();
-    return event;
-}
-
-Result<WorkflowDecisionResolvedEvent>
-parse_workflow_decision_resolved(const EventPayload &payload) {
-    auto json =
-        parse_payload(payload, "WorkflowDecisionResolved", "mira.workflow.decision-resolved.v1");
-    if (!json.has_value()) {
-        return json.error();
-    }
-    if (auto check = check_exact_keys(json.value(), kDecisionResolvedKeys); !check.has_value()) {
-        return check.error();
-    }
-    WorkflowDecisionResolvedEvent event;
-    auto run_id = parse_member_id<WorkflowRunId>(json.value(), "run_id");
-    if (!run_id.has_value()) {
-        return run_id.error();
-    }
-    event.run_id = run_id.value();
-    auto decision_id = parse_member_id<WorkflowDecisionId>(json.value(), "decision_id");
-    if (!decision_id.has_value()) {
-        return decision_id.error();
-    }
-    event.decision_id = decision_id.value();
-    auto resolution_name = parse_member_enum_name(json.value(), "resolution");
-    if (!resolution_name.has_value()) {
-        return resolution_name.error();
-    }
-    auto parsed = parse_workflow_decision_resolution(resolution_name.value());
-    if (!parsed.has_value()) {
-        return parsed.error();
-    }
-    event.resolution = parsed.value();
     return event;
 }
 
@@ -1193,8 +1079,6 @@ std::string workflow_recovery_outcome_name(WorkflowRecoveryOutcome outcome) {
         return "resumed-without-patch";
     case WorkflowRecoveryOutcome::CancelRequested:
         return "cancel-requested";
-    case WorkflowRecoveryOutcome::DeferredToHost:
-        return "deferred-to-host";
     case WorkflowRecoveryOutcome::Aborted:
         return "aborted";
     }
@@ -1210,9 +1094,6 @@ Result<WorkflowRecoveryOutcome> parse_workflow_recovery_outcome(std::string_view
     }
     if (name == "cancel-requested") {
         return WorkflowRecoveryOutcome::CancelRequested;
-    }
-    if (name == "deferred-to-host") {
-        return WorkflowRecoveryOutcome::DeferredToHost;
     }
     if (name == "aborted") {
         return WorkflowRecoveryOutcome::Aborted;

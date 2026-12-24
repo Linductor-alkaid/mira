@@ -75,11 +75,9 @@ struct WorkflowRuntimeConfig final {
     std::chrono::milliseconds step_deadline{10'000};
     // Bounded wait for control-plane command outcomes and pause convergence.
     std::chrono::milliseconds command_timeout{5'000};
-    // Patches queued for the next step boundary of one running run (RULE-08).
-    std::size_t max_pending_patches_per_run = 16;
     // Applied patch records retained per run for idempotency and rollback.
     std::size_t max_applied_patches_per_run = 64;
-    // Failure escalations (WaitingAgent / WaitingUser) per run (RULE-08,
+    // Failure escalations (WaitingAgent) per run (RULE-08,
     // DEC-023 §1); exhausting it settles the run Failed. Checkpoint handoffs
     // are bounded by the loop and step budgets instead.
     std::uint32_t max_escalations_per_run = 32;
@@ -112,7 +110,7 @@ struct WorkflowStepRecord final {
 
 // The outcome of one drive: the run state when the drive stopped plus the
 // settled step history. `state` is terminal, or the boundary the drive
-// stopped at (Paused, WaitingUser, WaitingAgent).
+// stopped at (Paused, WaitingAgent).
 struct WorkflowRunResult final {
     WorkflowRunId run_id;
     WorkflowRunState state = WorkflowRunState::Created;
@@ -126,37 +124,15 @@ struct WorkflowRunResult final {
 };
 
 // The reply of one patch submission (DEC-024 §2): `applied` is false only
-// for the idempotent NoOp (same patch_id + digest replay); `queued` marks a
-// patch accepted on a running run whose application lands at the next step
-// boundary.
+// for the idempotent NoOp (same patch_id + digest replay).
 struct WorkflowPatchOutcome final {
     WorkflowRunView view;
     bool applied = false;
-    bool queued = false;
-};
-
-// Decision-point kinds (DEC-024 §6). StepFailure decisions are raised by the
-// runtime when an Interactive run exhausts its recovery chain; AgentPrompt
-// decisions are raised through the request_user_input tool.
-enum class WorkflowDecisionKind : std::uint8_t { StepFailure, AgentPrompt };
-
-// Host-visible view of one pending decision point. The payload digest is
-// computed over {prompt, proposal}; answers must match both decision_id and
-// the digest (DEC-022 §3).
-struct WorkflowDecisionRequest final {
-    WorkflowDecisionId decision_id;
-    Sha256Digest payload_digest{};
-    WorkflowDecisionKind kind = WorkflowDecisionKind::StepFailure;
-    // StepFailure: the step whose failure raised the decision.
-    std::optional<StepId> step_id;
-    // Applied when the decision is accepted (W-04: not an exemption channel).
-    std::vector<WorkflowPatchEntry> proposal;
-    std::string safe_summary;
 };
 
 // Agent continuation context for one WaitingAgent run (DEC-023 §3, design
-// §7.6 minimal form). Host-side API: effective parameters appear in clear
-// only at the host boundary; model-facing serialization applies the
+// §7.6 minimal form). Effective parameters are internal;
+// model-facing serialization applies the
 // existing sanitization rules.
 //
 // Stage F (DEC-030 §3): failure-driven escalations attach the retrieved
@@ -180,7 +156,6 @@ struct WorkflowAgentContinuation final {
     JsonValue effective_parameters;
     std::vector<WorkflowStepRecord> step_history;
     std::string failure_reason;
-    std::optional<WorkflowPendingDecision> pending_decision;
     // Retrieved at the last failure-driven escalation; empty when the
     // learning context is absent, the query degraded or nothing matched.
     std::vector<WorkflowRetrievedLesson> relevant_lessons;
@@ -330,16 +305,12 @@ class WorkflowRuntime final {
 
     // Run control. pause converges at the next step boundary; resume
     // re-observes and continues from the cursor via a new asynchronous drive
-    // (Paused and WaitingAgent runs; a WaitingUser run is resolved through
-    // resolve_decision instead); cancel is idempotent.
+    // (Paused and WaitingAgent runs); cancel is idempotent.
     [[nodiscard]] Result<WorkflowRunView> pause_run(const WorkflowRunId &run_id);
     [[nodiscard]] Result<WorkflowRunView> resume_run(const WorkflowRunId &run_id);
     [[nodiscard]] Result<WorkflowRunView> cancel_run(const WorkflowRunId &run_id);
 
-    // Patch plane (DEC-024). Host-direct submission sharing the exact
-    // validation, idempotency and audit pipeline with the patch_workflow
-    // tool. Admission follows the policy x state matrix; a patch accepted on
-    // a running run is queued for the next step boundary.
+    // Only the repairing agent wait accepts new patches, including via patch_workflow.
     [[nodiscard]] Result<WorkflowPatchOutcome>
     patch_run(const WorkflowRunId &run_id, const WorkflowPatchId &patch_id,
               const std::vector<WorkflowPatchEntry> &entries);
@@ -350,16 +321,6 @@ class WorkflowRuntime final {
     // restore exists.
     [[nodiscard]] Result<WorkflowPatchOutcome> rollback_run_patch(const WorkflowRunId &run_id,
                                                                   const WorkflowPatchId &patch_id);
-
-    // Decision points (DEC-024 §5/§6). pending_decision_request returns the
-    // current decision of a WaitingUser run; resolve_decision matches on
-    // decision_id plus payload digest and settles accept / reject / cancel.
-    [[nodiscard]] Result<WorkflowDecisionRequest>
-    pending_decision_request(const WorkflowRunId &run_id) const;
-    [[nodiscard]] Result<WorkflowRunView> resolve_decision(const WorkflowRunId &run_id,
-                                                           const WorkflowDecisionId &decision_id,
-                                                           const Sha256Digest &payload_digest,
-                                                           WorkflowDecisionResolution resolution);
 
     // Agent continuation context (DEC-023 §3): WaitingAgent runs only.
     [[nodiscard]] Result<WorkflowAgentContinuation>
@@ -406,10 +367,6 @@ class WorkflowRuntime final {
     // bound to this runtime, ready for BuiltinToolRegistry::register_tool.
     // The registry entries capture `this`: this runtime must outlive them.
     [[nodiscard]] std::vector<BuiltinToolRegistration> operation_tool_registrations();
-
-    // The request_user_input handler (DEC-024 §4) under the same lifetime
-    // constraint as the operation handlers.
-    [[nodiscard]] std::vector<BuiltinToolRegistration> decision_tool_registrations();
 
     // TR2 tool-reference wiring (DEC-040 §18.2). The mount table anchors a
     // caller-extracted per-version reference manifest to a library version;
@@ -619,7 +576,6 @@ class WorkflowRuntime final {
     struct DriveFlags;
     struct WithdrawalMonitor;
     struct AppliedPatch;
-    struct PendingPatch;
     // The current dispatch carries nesting and the parent's learning binding
     // into a child run on the handler worker.
     struct SkillDispatchContext final {
@@ -679,8 +635,7 @@ class WorkflowRuntime final {
 
     // Applies one run-view transition through the frozen table under the
     // runtime mutex. Returns nullopt when applied; NoOpTerminal and Rejected
-    // carry the corresponding Error. Leaving WaitingUser also drops the
-    // record's staged decision details.
+    // carry the corresponding Error.
     [[nodiscard]] std::optional<Error> commit_transition(RunRecord &run, WorkflowRunState target);
     // Commits the terminal transition, emits WorkflowRunSettled and settles
     // the carrier task through the control plane (tolerating idempotent
@@ -704,15 +659,12 @@ class WorkflowRuntime final {
     // record as the provenance anchor for stage-F memory writes.
     void emit_run_settled(RunRecord &run, const std::string &safe_summary);
     void emit_patch_proposed(const RunRecord &run, const WorkflowPatchId &patch_id,
-                             const Sha256Digest &digest, WorkflowPatchTarget target,
-                             const std::string &reason_code);
-    void emit_patch_applied(const RunRecord &run, const WorkflowPatchId &patch_id);
+                             const Sha256Digest &digest, WorkflowPatchTarget target);
+    void emit_patch_applied(const RunRecord &run, const WorkflowPatchId &patch_id,
+                            std::uint32_t patch_epoch);
     void emit_patch_rejected(const RunRecord &run, const WorkflowPatchId &patch_id,
                              const std::string &reason_code);
     void emit_policy_switched(const RunRecord &run, WorkflowPolicy from, WorkflowPolicy to);
-    void emit_decision_raised(const RunRecord &run, const WorkflowDecisionRequest &decision);
-    void emit_decision_resolved(const RunRecord &run, const WorkflowDecisionId &decision_id,
-                                WorkflowDecisionResolution resolution);
     // Session-scoped publish-gate audit events (DEC-025 §3): no run record
     // exists while the gate runs, so these carry the workflow identity.
     void emit_publish_proposed(const WorkflowId &workflow_id, const Sha256Digest &ir_digest,
@@ -793,8 +745,6 @@ class WorkflowRuntime final {
                                                            const std::string &reason);
     [[nodiscard]] std::optional<Error> escalate_waiting_agent(RunRecord &run,
                                                               const std::string &reason);
-    [[nodiscard]] std::optional<Error> escalate_waiting_user(RunRecord &run,
-                                                             WorkflowDecisionRequest decision);
     [[nodiscard]] std::shared_ptr<BuiltinToolRegistry> tool_snapshot() const;
     [[nodiscard]] Result<void> dispatch_step(RunRecord &run, const WorkflowStep &step,
                                              std::size_t index, const OperationContext &parent,
@@ -813,27 +763,14 @@ class WorkflowRuntime final {
                                                                const WorkflowStep &step,
                                                                const OperationContext &parent);
     [[nodiscard]] Result<void> resolve_interrupted_step(RunRecord &run);
-    // Patch pipeline (DEC-024 §2/§3). submit_patch performs admission and
-    // validation and either queues (running) or applies immediately;
-    // apply_patch performs the atomic effective-state transition, audit
-    // events and epoch advance. Both fail closed with deterministic codes.
+    // Admission and idempotency precede validation and atomic application.
     [[nodiscard]] Result<WorkflowPatchOutcome>
     submit_patch(RunRecord &run, const WorkflowPatchId &patch_id,
-                 const std::vector<WorkflowPatchEntry> &entries, bool decision_confirmed);
-    [[nodiscard]] std::optional<Error> apply_patch(RunRecord &run, const WorkflowPatchId &patch_id,
-                                                   const Sha256Digest &digest,
-                                                   const std::vector<WorkflowPatchEntry> &entries,
-                                                   bool decision_confirmed,
-                                                   const std::string &reason_code);
-    void drain_pending_patches(RunRecord &run);
+                 const std::vector<WorkflowPatchEntry> &entries);
     [[nodiscard]] std::vector<WorkflowPatchEntry>
     rollback_entries(const RunRecord &run, const AppliedPatch &target) const;
     [[nodiscard]] Result<JsonValue> execute_operation(WorkflowOperation operation,
                                                       const JsonValue &arguments);
-    [[nodiscard]] Result<JsonValue> execute_user_input(const JsonValue &arguments);
-    // Shared continuation for resume_run and resolve_decision: resumes the
-    // carrier task, re-observes, commits Running and launches the drive.
-    [[nodiscard]] Result<WorkflowRunView> continue_run(RunRecord &run);
     [[nodiscard]] WorkflowRunState run_state(const RunRecord &run) const;
 
     kairo::Executor &executor_;

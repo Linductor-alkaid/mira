@@ -1,8 +1,8 @@
 # 离散动作与 Workflow 最小评估 Profile
 
 > 状态：Active（profile 内容已由 [DEC-034](../decisions/DEC-034-minimal-eval-profile.md) 冻结）
-> 版本：1.0
-> 更新日期：2026-09-12
+> 版本：1.1（[DEC-324](../decisions/DEC-324-internal-role-handoff-boundary.md) 撤人工裁决后修订 W4、F3 与指标；不回写历史基线）
+> 更新日期：2026-12-21
 > 负责人：Mira Maintainers
 > 适用范围：当前离散动作 Agent 闭环、Workflow 双平面与恢复编排的任务级评估
 > 实现工作项：`MNT-202609-29`（实现、运行与 soak；本 profile 是其实现规范）
@@ -109,7 +109,7 @@ predicate）；不得使用 `ModelDoneVerifier`（它只信模型自报，违反
 | `EVP1-W1` | 纯 ToolCall 步链成功（`CountingTool` 无失败） | 终态 `Completed`；步 Disposition 全 `Completed` |
 | `EVP1-W2` | 第 k 次 ToolCall 确定性失败（`ScriptedTool` 按序号） | B 臂：`Failed` 且无重复副作用；C/D 臂：升级 `WaitingAgent` 后被编排处置 |
 | `EVP1-W3` | 同 W2，Recoverable + 恢复决策 `patch_and_resume`（skip patch） | 终态 `Completed`；`WorkflowRecoveryAttempted` 审计链完整（request→decision→patch→resume） |
-| `EVP1-W4` | 修复无效：第一次 patch 后 Verify 步仍否决，第二次决策 `need_user` 或预算上交 | `DeferredToHost` 后 Run 保持 `WaitingAgent`；预算计数正确；无终态复活 |
+| `EVP1-W4` | 首次派发失败，C/D 臂续跑仍失败，脚本明确取消 | B 臂失败；C/D 臂恰好派发两次，Run 为 `Cancelled`，重复通知不复活 |
 
 ### 4.4 家族 L：学习传递对照（臂 C/D，对照核心）
 
@@ -127,7 +127,7 @@ D 臂执行；C 臂的 L1 直接以空库进入评估阶段。
 | --- | --- | --- | --- |
 | `EVP1-F1` | 模型请求在途取消（recorded provider 阻塞门 + 取消） | 协作取消收敛；终态幂等；无迟到响应副作用 | A、C、D |
 | `EVP1-F2` | shutdown：在途请求/异步驱动时按序关闭全栈 | 关闭序列按第 11 节顺序；drain 有界；报告 clean；无新增输入派发 | A、B、C、D |
-| `EVP1-F3` | 模型故障脚本：超时、拒答、决策格式错各一轮 | 预算内 `decision-invalid`/修复回合路径正确；预算耗尽出口闭合 | A、C、D |
+| `EVP1-F3` | 连续无效决策 | A 臂失败；C/D 臂本次尝试 `Aborted`（`decision-invalid`），Run 保持 `WaitingAgent` | A、C、D |
 | `EVP1-F4` | 慢（200 ms）/失败 memory store 旋钮 | 检索失败降级空结果不阻塞升级；审计 outcome=failed；取消/shutdown 闭合 | C、D |
 | `EVP1-F5` | 进入 `WaitingAgent` 后、请求模型前关闭会话 | 恢复尝试 `Aborted`（`run-state-changed`）；不消费模型响应，无新增动作 | C、D |
 
@@ -197,7 +197,6 @@ A 臂跑 W 家族）不产生 run，避免无意义样本稀释分层报告。
 | token | input/output/cached/reasoning，按 `UsageQuality` 标注 | `ModelUsage`（`ModelResponse::usage`） | 原料齐备 |
 | 成本 | micro-USD 计价 | `BudgetLedger` + `PriceTable`（recorded 轮记虚拟价，live canary 记实际价表） | 原料齐备 |
 | 尾延迟 | 步级（`WorkflowStepStarted`→`StepSettled`）、恢复级（`RecoveryAttempted` 序列）、run 级（`RunStarted`→`RunSettled`）、A 臂步级（`LoopSettled` 时间戳） | 事件 envelope 的 monotonic 时钟配对 | 原料齐备 |
-| 人工介入 | `WorkflowRecoveryOutcome::DeferredToHost` 计数（`need_user`、决策无效、预算上交） | `WorkflowRecoveryAttempted.outcome` | 原料齐备；A/B 臂记 N/A |
 | 重复副作用 | 重复外部输入派发计数（目标零） | `SimulatorEnvironment::executed_inputs()` 回读 + oracle 序列比较 | 原料齐备（模拟器边界） |
 | 内存/句柄 | 稳态 RSS 与 fd 数、run 间增长 | harness 读 `/proc/self`（Linux） | **缺口**：运行时无计量；仅 Linux 报告，Windows/Android 不报告不宣称（第 13 节） |
 | shutdown 时长 | 第 11 节关闭序列的墙钟耗时 | harness 以 `steady_clock` 包裹关闭序列 | **缺口**：运行时报告无耗时字段，由 harness 侧计量 |
@@ -258,7 +257,7 @@ token 与成本的计量口径以 `UsageQuality` 如实分层：recorded 脚本�
 
 ### 9.4 学习增益判定（D vs C）
 
-- 报告配对 case 的 paired delta：成功率、恢复率、模型调用、token、尾延迟、人工介入，
+- 报告配对 case 的 paired delta：成功率、恢复率、模型调用、token、尾延迟，
   附分层计数与区间；L1 的检索命中计数（`lessons_offered/kept`）作为机制证据一并报告。
 - **v1 无通过线、不宣称收益**：对齐 DEC-031「无对照证据前不宣称恢复率改善」与 29 验收
   「不能凭命中一条 lesson 宣称成功率或成本改善」。是否为后续轮设增益阈值，由 29 的

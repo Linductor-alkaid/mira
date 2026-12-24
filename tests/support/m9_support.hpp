@@ -200,7 +200,7 @@ class ObservationCountingEnvironment final : public IEnvironment {
     definition.summary = "m9 fixture workflow";
     definition.default_policy = WorkflowPolicy::Strict;
     definition.allowed_policies = {WorkflowPolicy::Strict, WorkflowPolicy::DryRun,
-                                   WorkflowPolicy::Recoverable, WorkflowPolicy::Interactive};
+                                   WorkflowPolicy::Recoverable};
     if (with_parameters) {
         WorkflowParameterSpec parameter;
         parameter.name = "mode";

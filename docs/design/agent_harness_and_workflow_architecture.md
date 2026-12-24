@@ -1,5 +1,10 @@
 # Mira Agent Harness 与 Workflow 架构设计
 
+> **M48-06（2026-12-21）**：[DEC-324 第 8 条](../decisions/DEC-324-internal-role-handoff-boundary.md) 覆盖下文的人工裁决路线。
+> 保留预先编写流程，撤销运行中提问、人工等待、批准与排队补丁。新修补仅在允许智能体介入的 `WaitingAgent`
+> 直接提交。旧内部恢复仅接受修补后续跑、续跑或取消；无效响应等中止本次尝试，不上交宿主。
+> 参见[现行内部契约](../api/workflow-contracts.md)；原任务 AgentLoop 自动接手仍未接通。
+
 > **M48-06 修订（2026-12-21）**：下文的会话接管命令、专属状态及向任务、子执行和恢复传播的约定已废止。
 > 以 [DEC-324](../decisions/DEC-324-internal-role-handoff-boundary.md) 和[运行生命周期 §3](runtime-lifecycle.md)为准：工具让出共享资源，部署者不接管智能体。
 

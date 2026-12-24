@@ -58,13 +58,13 @@ int run_and_step_payloads_round_trip() {
     return 0;
 }
 
-int patch_policy_and_decision_payloads_round_trip() {
+int patch_and_policy_payloads_round_trip() {
     WorkflowPatchProposedEvent proposed;
     proposed.patch_id = WorkflowPatchId::generate();
     proposed.run_id = WorkflowRunId::generate();
     proposed.patch_digest = digest_string("patch");
     proposed.target = WorkflowPatchTarget::RunParameters;
-    proposed.reason_code = "user-conversation";
+    proposed.reason_code = "direct";
     auto parsed_proposed = parse_workflow_patch_proposed(to_event_payload(proposed));
     MIRA_CHECK(parsed_proposed.has_value());
     MIRA_CHECK(parsed_proposed.value().target == WorkflowPatchTarget::RunParameters);
@@ -92,22 +92,6 @@ int patch_policy_and_decision_payloads_round_trip() {
     auto parsed_switched = parse_workflow_policy_switched(to_event_payload(switched));
     MIRA_CHECK(parsed_switched.has_value());
     MIRA_CHECK(parsed_switched.value().to == WorkflowPolicy::DryRun);
-
-    WorkflowDecisionRaisedEvent raised;
-    raised.run_id = proposed.run_id;
-    raised.decision_id = WorkflowDecisionId::generate();
-    raised.payload_digest = digest_string("decision");
-    auto parsed_raised = parse_workflow_decision_raised(to_event_payload(raised));
-    MIRA_CHECK(parsed_raised.has_value());
-    MIRA_CHECK(parsed_raised.value().decision_id == raised.decision_id);
-
-    WorkflowDecisionResolvedEvent resolved;
-    resolved.run_id = proposed.run_id;
-    resolved.decision_id = raised.decision_id;
-    resolved.resolution = WorkflowDecisionResolution::Accept;
-    auto parsed_resolved = parse_workflow_decision_resolved(to_event_payload(resolved));
-    MIRA_CHECK(parsed_resolved.has_value());
-    MIRA_CHECK(parsed_resolved.value().resolution == WorkflowDecisionResolution::Accept);
     return 0;
 }
 
@@ -170,7 +154,8 @@ int payloads_fail_closed() {
     MIRA_CHECK(!parse_workflow_patch_rejected(to_event_payload(no_reason)).has_value());
 
     MIRA_CHECK(is_workflow_event_type("WorkflowPatchProposed"));
-    MIRA_CHECK(is_workflow_event_type("WorkflowDecisionResolved"));
+    MIRA_CHECK(!is_workflow_event_type("WorkflowDecisionRaised"));
+    MIRA_CHECK(!is_workflow_event_type("WorkflowDecisionResolved"));
     MIRA_CHECK(!is_workflow_event_type("LoopSettled"));
     MIRA_CHECK(!is_workflow_event_type(""));
     return 0;
@@ -289,7 +274,7 @@ int main() {
     if (run_and_step_payloads_round_trip() != 0) {
         return 1;
     }
-    if (patch_policy_and_decision_payloads_round_trip() != 0) {
+    if (patch_and_policy_payloads_round_trip() != 0) {
         return 1;
     }
     if (payloads_fail_closed() != 0) {

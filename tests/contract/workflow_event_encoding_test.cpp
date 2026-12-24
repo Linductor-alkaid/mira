@@ -16,7 +16,7 @@ int main() {
     MIRA_CHECK(fixture && fixture.value().is_array());
     const auto samples = testing::workflow_event_samples();
     const auto &expected = *fixture.value().as_array();
-    MIRA_CHECK(expected.size() == 20 && samples.size() == expected.size());
+    MIRA_CHECK(expected.size() == 18 && samples.size() == expected.size());
     for (std::size_t index = 0; index < samples.size(); ++index) {
         const auto &record = expected[index];
         const auto *type = record.find("type");

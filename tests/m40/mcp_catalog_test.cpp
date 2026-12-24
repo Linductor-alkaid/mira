@@ -58,7 +58,6 @@ int main() {
                              "pause_workflow",
                              "resume_workflow",
                              "cancel_workflow",
-                             "request_user_input",
                              "decide.follow-up",
                              "memory-start",
                              "web.search"}) {

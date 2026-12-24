@@ -7,14 +7,13 @@
 
 namespace mira::testing {
 
-// A definition whose allowed set names all five policies (the M9 fixture
+// A definition whose allowed set names all four policies (the M9 fixture
 // leaves AgentAssisted out).
 [[nodiscard]] inline WorkflowDefinition full_policy_definition(std::string name = "m10-flow",
                                                                bool with_parameters = true) {
     auto definition = base_definition(std::move(name), with_parameters);
     definition.allowed_policies = {WorkflowPolicy::Strict, WorkflowPolicy::DryRun,
-                                   WorkflowPolicy::Recoverable, WorkflowPolicy::AgentAssisted,
-                                   WorkflowPolicy::Interactive};
+                                   WorkflowPolicy::Recoverable, WorkflowPolicy::AgentAssisted};
     return definition;
 }
 

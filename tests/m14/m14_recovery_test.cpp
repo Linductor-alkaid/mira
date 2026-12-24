@@ -72,7 +72,7 @@ int continuation_exposes_recovery_identity() {
     return 0;
 }
 
-int decision_matrix_four_actions_reach_the_runtime_exits() {
+int decision_matrix_three_actions_reach_the_runtime_exits() {
     // patch_and_resume
     {
         RecoveryFixture fixture;
@@ -145,7 +145,9 @@ int decision_matrix_four_actions_reach_the_runtime_exits() {
         static_cast<void>(orchestrator->shutdown());
         static_cast<void>(fixture.workflow_->shutdown());
     }
-    // need_user
+    // The retired action is invalid, not a request to resume, cancel or involve a host.
+    MIRA_CHECK(!parse_workflow_recovery_action("need_user"));
+    MIRA_CHECK(!parse_workflow_recovery_outcome("deferred-to-host"));
     {
         RecoveryFixture fixture;
         ScriptedTool tool{std::vector<int>{1}};
@@ -156,12 +158,18 @@ int decision_matrix_four_actions_reach_the_runtime_exits() {
         MIRA_CHECK(run.has_value());
         MIRA_CHECK(
             fixture.workflow_->execute_run(run.value().run_id, run_context(fixture)).has_value());
-        fixture.provider_->add_response(text_response(need_user_decision("host must decide")));
-        auto orchestrator = fixture.make_orchestrator();
+        fixture.provider_->add_response(
+            text_response(R"({"action":"need_user","used_lessons":[],"rationale":"legacy"})"));
+        auto orchestrator =
+            fixture.make_orchestrator([](auto &config) { config.max_decision_repairs = 0; });
         const auto attempt = orchestrator->attempt_recovery(run.value().run_id);
         MIRA_CHECK(attempt.has_value());
-        MIRA_CHECK(attempt.value().outcome == WorkflowRecoveryOutcome::DeferredToHost);
-        MIRA_CHECK(attempt.value().reason_code == "decision-need-user");
+        MIRA_CHECK(attempt.value().outcome == WorkflowRecoveryOutcome::Aborted);
+        MIRA_CHECK(attempt.value().reason_code == "decision-invalid");
+        const auto requests = fixture.provider_->requests();
+        MIRA_CHECK(requests.size() == 1);
+        MIRA_CHECK(!parse_context(requests.front()).find("pending_decision"));
+        MIRA_CHECK(tool.dispatches.load() == 1);
         const auto snapshot = fixture.workflow_->run_snapshot(run.value().run_id);
         MIRA_CHECK(snapshot.has_value() &&
                    snapshot.value().state == WorkflowRunState::WaitingAgent);
@@ -171,7 +179,7 @@ int decision_matrix_four_actions_reach_the_runtime_exits() {
     return 0;
 }
 
-int malformed_decisions_repair_then_defer() {
+int malformed_decisions_repair_then_abort() {
     RecoveryFixture fixture;
     ScriptedTool tool{std::vector<int>{1}};
     MIRA_CHECK(register_registration(*fixture.fixture_.registry_, tool.registration("scripted"))
@@ -192,7 +200,7 @@ int malformed_decisions_repair_then_defer() {
     MIRA_CHECK(fixture.provider_->consumed() == 2);
     static_cast<void>(orchestrator->shutdown());
 
-    // Budget 1 exhausted: two malformed responses defer with one repair.
+    // Budget 1 exhausted: two malformed responses abort the attempt with one repair.
     RecoveryFixture second;
     ScriptedTool again{std::vector<int>{1}};
     MIRA_CHECK(register_registration(*second.fixture_.registry_, again.registration("scripted"))
@@ -205,10 +213,10 @@ int malformed_decisions_repair_then_defer() {
     second.provider_->add_response(text_response("still not json"));
     second.provider_->add_response(text_response("{\"action\":\"resume\"}")); // no rationale
     auto exhausted = second.make_orchestrator();
-    const auto deferred = exhausted->attempt_recovery(run_b.value().run_id);
-    MIRA_CHECK(deferred.has_value());
-    MIRA_CHECK(deferred.value().outcome == WorkflowRecoveryOutcome::DeferredToHost);
-    MIRA_CHECK(deferred.value().reason_code == "decision-invalid");
+    const auto aborted = exhausted->attempt_recovery(run_b.value().run_id);
+    MIRA_CHECK(aborted.has_value());
+    MIRA_CHECK(aborted.value().outcome == WorkflowRecoveryOutcome::Aborted);
+    MIRA_CHECK(aborted.value().reason_code == "decision-invalid");
     MIRA_CHECK(second.provider_->consumed() == 2);
     const auto snapshot = second.workflow_->run_snapshot(run_b.value().run_id);
     MIRA_CHECK(snapshot.has_value() && snapshot.value().state == WorkflowRunState::WaitingAgent);
@@ -278,7 +286,7 @@ int refused_decisions_never_repair() {
     auto orchestrator = fixture.make_orchestrator();
     const auto attempt = orchestrator->attempt_recovery(run.value().run_id);
     MIRA_CHECK(attempt.has_value());
-    MIRA_CHECK(attempt.value().outcome == WorkflowRecoveryOutcome::DeferredToHost);
+    MIRA_CHECK(attempt.value().outcome == WorkflowRecoveryOutcome::Aborted);
     MIRA_CHECK(attempt.value().reason_code == "decision-invalid");
     MIRA_CHECK(fixture.provider_->consumed() == 1);
     static_cast<void>(orchestrator->shutdown());
@@ -489,7 +497,7 @@ int cancellation_mid_request_aborts_and_keeps_the_run() {
     return 0;
 }
 
-int host_cancellation_drift_discards_the_late_decision() {
+int cancellation_drift_discards_the_late_decision() {
     RecoveryFixture fixture;
     ScriptedTool tool{std::vector<int>{1}};
     MIRA_CHECK(register_registration(*fixture.fixture_.registry_, tool.registration("scripted"))
@@ -504,7 +512,7 @@ int host_cancellation_drift_discards_the_late_decision() {
     auto orchestrator = fixture.make_orchestrator();
     MIRA_CHECK(orchestrator->start_recovery(run.value().run_id).has_value());
     fixture.provider_->wait_entered();
-    // The host settles the run while the model request is in flight.
+    // The run is cancelled while the model request is in flight.
     MIRA_CHECK(fixture.workflow_->cancel_run(run.value().run_id).has_value());
     fixture.provider_->release();
     const auto settled = orchestrator->wait_recovery(run.value().run_id, std::chrono::seconds(10));
@@ -519,8 +527,8 @@ int host_cancellation_drift_discards_the_late_decision() {
     return 0;
 }
 
-int host_patch_in_flight_does_not_invalidate_a_valid_decision() {
-    // run_epoch advances on state transitions only, so a host patch on the
+int patch_in_flight_does_not_invalidate_a_valid_decision() {
+    // run_epoch advances on state transitions only, so a patch on the
     // WaitingAgent run (immediate application, run_patch_epoch bump) leaves
     // the pre-submit recheck satisfied: the still-valid decision executes.
     // The epoch-advanced exit stays in force as a fail-closed guard for any
@@ -593,7 +601,7 @@ int cancelled_carrier_blocks_recovery_admission() {
 
 int attempt_budget_and_tracking_capacity_bound_the_loop() {
     // attempt budget 1: the failed (model-unavailable) attempt consumes the
-    // slot; the next notification defers to the host.
+    // slot; the next notification aborts the attempt.
     {
         RecoveryFixture fixture;
         ScriptedTool tool{std::vector<int>{1}};
@@ -610,7 +618,7 @@ int attempt_budget_and_tracking_capacity_bound_the_loop() {
         MIRA_CHECK(first.has_value() && first.value().reason_code == "model-unavailable");
         const auto second = orchestrator->attempt_recovery(run.value().run_id);
         MIRA_CHECK(second.has_value());
-        MIRA_CHECK(second.value().outcome == WorkflowRecoveryOutcome::DeferredToHost);
+        MIRA_CHECK(second.value().outcome == WorkflowRecoveryOutcome::Aborted);
         MIRA_CHECK(second.value().reason_code == "attempt-budget-exhausted");
         const auto snapshot = fixture.workflow_->run_snapshot(run.value().run_id);
         MIRA_CHECK(snapshot.has_value() &&
@@ -750,14 +758,15 @@ int tracked_recovery_reuses_a_run_without_reusing_a_receipt() {
     MIRA_CHECK(run);
     const auto id = run.value().run_id;
     MIRA_CHECK(fixture.workflow_->execute_run(id, run_context(fixture)));
-    auto orchestrator =
-        fixture.make_orchestrator([](auto &config) { config.max_attempts_per_run = 2; });
-
-    fixture.provider_->add_response(text_response(need_user_decision("wait")));
+    auto orchestrator = fixture.make_orchestrator([](auto &config) {
+        config.max_attempts_per_run = 2;
+        config.max_decision_repairs = 0;
+    });
+    fixture.provider_->add_response(text_response("not a decision"));
     const auto first = orchestrator->start_recovery_tracked(id);
     MIRA_CHECK(first);
     const auto first_result = first.value().wait(std::chrono::seconds(3));
-    MIRA_CHECK(first_result && first_result.value().reason_code == "decision-need-user");
+    MIRA_CHECK(first_result && first_result.value().reason_code == "decision-invalid");
     MIRA_CHECK(first_result.value().attempt_id == first.value().attempt_id);
 
     fixture.provider_->block();
@@ -969,7 +978,7 @@ int end_to_end_lesson_reuse_with_full_event_correlation() {
 
 int security_negatives_fail_closed() {
     // Lesson-guided invalid patch: the runtime's deterministic rejection
-    // defers to the host after the repair budget is spent.
+    // aborts the attempt after the repair budget is spent.
     {
         RecoveryFixture fixture;
         auto memory = std::make_shared<FakeLearningMemory>();
@@ -995,7 +1004,7 @@ int security_negatives_fail_closed() {
         auto orchestrator = fixture.make_orchestrator();
         const auto attempt = orchestrator->attempt_recovery(run.value().run_id);
         MIRA_CHECK(attempt.has_value());
-        MIRA_CHECK(attempt.value().outcome == WorkflowRecoveryOutcome::DeferredToHost);
+        MIRA_CHECK(attempt.value().outcome == WorkflowRecoveryOutcome::Aborted);
         MIRA_CHECK(attempt.value().reason_code.find("patch-rejected:") == 0);
         const auto snapshot = fixture.workflow_->run_snapshot(run.value().run_id);
         MIRA_CHECK(snapshot.has_value() &&
@@ -1017,7 +1026,7 @@ int security_negatives_fail_closed() {
         MIRA_CHECK(
             fixture.workflow_->execute_run(run.value().run_id, run_context(fixture)).has_value());
         fixture.provider_->add_response(
-            text_response(need_user_decision("unique-rationale-marker-2026")));
+            text_response(cancel_decision("unique-rationale-marker-2026")));
         auto orchestrator = fixture.make_orchestrator();
         const auto attempt = orchestrator->attempt_recovery(run.value().run_id);
         MIRA_CHECK(attempt.has_value());
@@ -1144,12 +1153,12 @@ int config_validation_fails_closed() {
 int main() {
     const auto scenarios = std::to_array(
         {continuation_exposes_recovery_identity,
-         decision_matrix_four_actions_reach_the_runtime_exits,
-         malformed_decisions_repair_then_defer, explicit_output_modes_use_the_same_local_schema,
+         decision_matrix_three_actions_reach_the_runtime_exits,
+         malformed_decisions_repair_then_abort, explicit_output_modes_use_the_same_local_schema,
          refused_decisions_never_repair, unavailable_models_abort_without_touching_the_run,
          lesson_matrix_counts_filtering_layers, cancellation_mid_request_aborts_and_keeps_the_run,
-         host_cancellation_drift_discards_the_late_decision,
-         host_patch_in_flight_does_not_invalidate_a_valid_decision,
+         cancellation_drift_discards_the_late_decision,
+         patch_in_flight_does_not_invalidate_a_valid_decision,
          cancelled_carrier_blocks_recovery_admission,
          attempt_budget_and_tracking_capacity_bound_the_loop, shutdown_matrix_drains_and_rejects,
          tracked_recovery_reuses_a_run_without_reusing_a_receipt,

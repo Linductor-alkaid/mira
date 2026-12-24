@@ -210,13 +210,11 @@ int main() {
             return 25;
         }
 
-        // Workflow intervention (M10): an Interactive run parks in
-        // WaitingUser on failure, accepts a run patch in the wait state and
-        // resolves the decision point in the internal fixture.
-        const char *interactive_ir = R"({
+        // Repair the failed verification by changing the parameter and resuming.
+        const char *repairable_ir = R"({
             "schema_version": {"major": 1, "minor": 0},
             "workflow_id": "0123456789abcdef0123456789abcdef",
-            "name": "consumer-interactive",
+            "name": "consumer-repairable",
             "parameters": [
                 {"name": "contact", "type": "string", "required": true}
             ],
@@ -228,40 +226,33 @@ int main() {
                  "verification": {"signal": "run_parameter:contact", "op": "exists"}}
             ],
             "default_policy": "strict",
-            "allowed_policies": ["strict", "interactive"]
+            "allowed_policies": ["strict", "recoverable"]
         })";
-        auto interactive = mira::parse_workflow_definition(interactive_ir);
-        if (!interactive.has_value()) {
+        auto repairable = mira::parse_workflow_definition(repairable_ir);
+        if (!repairable.has_value()) {
             return 30;
         }
-        const auto started = workflows.create_run(interactive.value(), parameters,
-                                                  mira::WorkflowPolicy::Interactive);
+        const auto started =
+            workflows.create_run(repairable.value(), parameters, mira::WorkflowPolicy::Recoverable);
         if (!started.has_value()) {
             return 31;
         }
         const auto parked = workflows.execute_run(started.value().run_id, context);
-        if (!parked.has_value() || parked.value().state != mira::WorkflowRunState::WaitingUser) {
+        if (!parked.has_value() || parked.value().state != mira::WorkflowRunState::WaitingAgent) {
             return 32;
         }
         mira::WorkflowPatchEntry entry;
         entry.target = mira::WorkflowPatchTarget::RunParameters;
         entry.op = mira::WorkflowPatchOp::Set;
         entry.path = "contact";
-        entry.value = mira::JsonValue{std::string("resolved")};
+        entry.value = mira::JsonValue{std::string("blocked")};
         const auto patched =
             workflows.patch_run(started.value().run_id, mira::WorkflowPatchId::generate(), {entry});
         if (!patched.has_value() || !patched.value().applied ||
             patched.value().view.run_patch_epoch != 1) {
             return 33;
         }
-        const auto decision = workflows.pending_decision_request(started.value().run_id);
-        if (!decision.has_value() ||
-            decision.value().kind != mira::WorkflowDecisionKind::StepFailure) {
-            return 34;
-        }
-        const auto resolved = workflows.resolve_decision(
-            started.value().run_id, decision.value().decision_id, decision.value().payload_digest,
-            mira::WorkflowDecisionResolution::Accept);
+        const auto resolved = workflows.resume_run(started.value().run_id);
         if (!resolved.has_value()) {
             return 35;
         }
@@ -689,11 +680,8 @@ int main() {
             return 73;
         }
 
-        // Recovery orchestration (M14, DEC-031): a package-only consumer
-        // assembles the recovery orchestrator over its own ModelGateway and a
-        // scripted provider; a WaitingAgent run is repaired through the
-        // model-synthesized patch and the audit event lands in the same
-        // event store (start_run -> wait_run -> notify -> attempt -> wait).
+        // Internal recovery: a scripted model cancels a WaitingAgent run,
+        // and the audit event lands in the same event store.
         class ConsumerRecoveryProvider final : public mira::IModelProvider {
           public:
             mira::ModelProfile profile_;
@@ -733,7 +721,7 @@ int main() {
         mira::MessageOutput decision_message;
         mira::OutputTextPart decision_text;
         decision_text.text =
-            "{\"action\":\"need_user\",\"used_lessons\":[],\"rationale\":\"consumer probe\"}";
+            "{\"action\":\"cancel\",\"used_lessons\":[],\"rationale\":\"consumer probe\"}";
         decision_message.content.emplace_back(std::move(decision_text));
         decision_response.output.emplace_back(std::move(decision_message));
         decision_response.requested_model = "consumer-recovery-model";
@@ -800,14 +788,13 @@ int main() {
         }
         const auto attempt = recovery.attempt_recovery(escalating.value().run_id);
         if (!attempt.has_value() ||
-            attempt.value().outcome != mira::WorkflowRecoveryOutcome::DeferredToHost ||
-            attempt.value().reason_code != "decision-need-user" ||
+            attempt.value().outcome != mira::WorkflowRecoveryOutcome::CancelRequested ||
             !attempt.value().model_request_id.has_value() || attempt.value().lessons_offered != 0) {
             return 80;
         }
         const auto after_attempt = workflows.run_snapshot(escalating.value().run_id);
         if (recovery_provider->consumed != 1 ||
-            after_attempt.value().state != mira::WorkflowRunState::WaitingAgent) {
+            after_attempt.value().state != mira::WorkflowRunState::Cancelled) {
             return 81;
         }
         const auto recovery_report = recovery.shutdown();

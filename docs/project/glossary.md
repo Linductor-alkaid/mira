@@ -491,7 +491,7 @@ _Avoid_: 世界模型（无跨设备承诺）、环境事实源（EventStore 才
 **实体词表（Entity Vocabulary）**:
 DEC-046 冻结的跨投影共享引用词表 v1：ElementRef 证据引用、App Model
 `state_id` 页面身份、`toolref:` 工具引用、L0 事件引用四组身份域的
-单一冻结承载（实体词表设计）；Memory `subject_id` 和已退出的规则局部标识
+单一冻结承载（[实体词表设计 §2.4](../design/entity_vocabulary_design.md) 现列 18 类 Workflow 事件，不含人工裁决）；Memory `subject_id` 和已退出的规则局部标识
 `entity_key` 都不是跨投影身份。
 _Avoid_: 各投影自定义引用形态（第二套词表）、永久实体 ID（ElementRef
 是证据非身份）
@@ -505,7 +505,7 @@ _Avoid_: 各投影自定义引用形态（第二套词表）、永久实体 ID�
 _Avoid_: 流程图、脚本
 
 **WorkflowRun（工作流运行）**:
-Workflow 的一次有状态执行实例，遵循冻结的转换表。
+Workflow 的一次有状态执行实例。预先编写流程不代表可以在运行中人工裁决；`WaitingAgent` 是内部智能体介入点。
 _Avoid_: Task（Task 是 Runtime 语义，Run 是 Workflow 语义）
 
 **Workflow 学习草稿（Workflow Draft）**：按 [DEC-289](../decisions/DEC-289-incremental-workflow-learning.md)

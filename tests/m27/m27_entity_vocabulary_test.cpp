@@ -2,9 +2,9 @@
 // (milestone plan §6; vocabulary freeze: docs/design/entity_vocabulary_design.md
 // §2/§3, DEC-046). Cases:
 //
-//   - §2.4 layer (a): is_workflow_event_type accepts exactly the 20 frozen
+//   - §2.4 layer (a): is_workflow_event_type accepts exactly the 18 retained
 //     CamelCase type names and rejects names outside the closed set;
-//   - §2.4 layer (b): the 20 frozen mira.workflow.<kebab>.v1 schema names are
+//   - §2.4 layer (b): the 18 retained mira.workflow.<kebab>.v1 schema names are
 //     produced exactly by each event's serialization artifact (the "schema"
 //     member of the to_event_payload data JSON), one-to-one with the type
 //     names;
@@ -53,8 +53,6 @@ inline const WorkflowCatalogEntry kWorkflowCatalog[] = {
     {"WorkflowPatchApplied", "mira.workflow.patch-applied.v1"},
     {"WorkflowPatchRejected", "mira.workflow.patch-rejected.v1"},
     {"WorkflowPolicySwitched", "mira.workflow.policy-switched.v1"},
-    {"WorkflowDecisionRaised", "mira.workflow.decision-raised.v1"},
-    {"WorkflowDecisionResolved", "mira.workflow.decision-resolved.v1"},
     {"WorkflowPublishProposed", "mira.workflow.publish-proposed.v1"},
     {"WorkflowPublishApplied", "mira.workflow.publish-applied.v1"},
     {"WorkflowPublishRejected", "mira.workflow.publish-rejected.v1"},
@@ -88,26 +86,22 @@ inline const WorkflowCatalogEntry kWorkflowCatalog[] = {
     case 7:
         return to_event_payload(WorkflowPolicySwitchedEvent{});
     case 8:
-        return to_event_payload(WorkflowDecisionRaisedEvent{});
-    case 9:
-        return to_event_payload(WorkflowDecisionResolvedEvent{});
-    case 10:
         return to_event_payload(WorkflowPublishProposedEvent{});
-    case 11:
+    case 9:
         return to_event_payload(WorkflowPublishAppliedEvent{});
-    case 12:
+    case 10:
         return to_event_payload(WorkflowPublishRejectedEvent{});
-    case 13:
+    case 11:
         return to_event_payload(WorkflowNavigationPlannedEvent{});
-    case 14:
+    case 12:
         return to_event_payload(WorkflowNavigationObservedEvent{});
-    case 15:
+    case 13:
         return to_event_payload(WorkflowEpisodeRecordedEvent{});
-    case 16:
+    case 14:
         return to_event_payload(WorkflowLessonRecordedEvent{});
-    case 17:
+    case 15:
         return to_event_payload(WorkflowRecoveryAttemptedEvent{});
-    case 18:
+    case 16:
         return to_event_payload(WorkflowToolCompatDegradedEvent{});
     default:
         return to_event_payload(WorkflowProceduresSyncedEvent{});
@@ -120,13 +114,13 @@ inline const WorkflowCatalogEntry kWorkflowCatalog[] = {
 // §2.4 layer (a): type-name closed set.
 // ---------------------------------------------------------------------------
 
-int workflow_type_closed_set_twenty() {
+int workflow_type_closed_set() {
     int seen = 0;
     for (const auto &entry : kWorkflowCatalog) {
         MIRA_CHECK(is_workflow_event_type(entry.type));
         ++seen;
     }
-    MIRA_CHECK(seen == 20);
+    MIRA_CHECK(seen == 18);
     for (const std::string_view outsider :
          {"WorkflowRunStartedX", "workflow.run-started.v1", "", "run-started",
           "WorkflowRunStarted2", "workflow_run_started", "WorkflowUnknownEvent"}) {
@@ -139,7 +133,7 @@ int workflow_type_closed_set_twenty() {
 // §2.4 layer (b): schema-name list via the serialization artifacts.
 // ---------------------------------------------------------------------------
 
-int workflow_schema_catalog_twenty() {
+int workflow_schema_catalog() {
     int seen = 0;
     for (std::size_t index = 0; index < sizeof(kWorkflowCatalog) / sizeof(kWorkflowCatalog[0]);
          ++index) {
@@ -155,7 +149,7 @@ int workflow_schema_catalog_twenty() {
         MIRA_CHECK(is_workflow_event_type(payload.type));
         ++seen;
     }
-    MIRA_CHECK(seen == 20);
+    MIRA_CHECK(seen == 18);
     return 0;
 }
 
@@ -311,8 +305,8 @@ int main() {
         const char *name;
         int (*fn)();
     } cases[] = {
-        {"workflow_type_closed_set_twenty", mira::m27::workflow_type_closed_set_twenty},
-        {"workflow_schema_catalog_twenty", mira::m27::workflow_schema_catalog_twenty},
+        {"workflow_type_closed_set", mira::m27::workflow_type_closed_set},
+        {"workflow_schema_catalog", mira::m27::workflow_schema_catalog},
         {"element_ref_fail_closed_on_input_path", mira::m27::element_ref_fail_closed_on_input_path},
         {"page_identity_empty_ids_rejected", mira::m27::page_identity_empty_ids_rejected},
         {"tool_ref_authority_and_registry_split", mira::m27::tool_ref_authority_and_registry_split},

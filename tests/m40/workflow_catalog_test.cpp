@@ -31,6 +31,12 @@ int exercise(Change change) {
         [&](const JsonValue &args, const OperationContext &ctx) {
             if (gate.entries.load() == 0)
                 entered.set_value();
+            if (change == Change::Substitute) {
+                ++gate.entries;
+                Error error;
+                error.code = ErrorCode::PlatformError;
+                return Result<JsonValue>{error};
+            }
             return registration.handler(args, ctx);
         },
         "gate");
@@ -55,15 +61,19 @@ int exercise(Change change) {
             step_result_predicate(step.id, WorkflowPredicateOp::Eq, JsonValue{"released"});
     }
     if (change == Change::Substitute)
-        definition.default_policy = WorkflowPolicy::Interactive;
+        definition.default_policy = WorkflowPolicy::Recoverable;
     const auto created =
         workflow->create_run(definition, JsonValue{JsonValue::Object{}}, std::nullopt);
     MIRA_CHECK(created);
     const auto id = created.value().run_id;
     MIRA_CHECK(workflow->start_run(id));
     MIRA_CHECK(ready.wait_for(5s) == std::future_status::ready);
-    MIRA_CHECK(workflow->pause_run(id));
-    MIRA_CHECK(workflow->wait_run(id, 5s).value().state == WorkflowRunState::Paused);
+    if (change == Change::Substitute) {
+        MIRA_CHECK(workflow->wait_run(id, 5s).value().state == WorkflowRunState::WaitingAgent);
+    } else {
+        MIRA_CHECK(workflow->pause_run(id));
+        MIRA_CHECK(workflow->wait_run(id, 5s).value().state == WorkflowRunState::Paused);
+    }
     allowed.store(change != Change::Revoke);
     if (change == Change::Removed || change == Change::InterruptedWrite)
         workflow->set_tool_registry(nullptr);

@@ -201,7 +201,6 @@ struct RunRecord final {
     std::uint64_t output_tokens = 0;
     double wall_ms = 0;
     std::vector<double> step_ms;
-    std::uint32_t interventions = 0;
     bool duplicate_side_effect = false;
     bool correlation_ok = true; // G5
     bool privacy_leak = false;  // G6
@@ -508,9 +507,6 @@ void collect_workflow_metrics(EvalFixture &fixture, RunRecord &record, std::uint
         } else if (envelope.payload.type == "WorkflowRecoveryAttempted") {
             const auto attempted = parse_workflow_recovery_attempted(envelope.payload);
             if (attempted.has_value()) {
-                if (attempted.value().outcome == WorkflowRecoveryOutcome::DeferredToHost) {
-                    ++record.interventions;
-                }
                 // G5: a patched resume must carry the whole correlation
                 // chain (request -> decision -> patch, DEC-031 §7).
                 if (attempted.value().outcome == WorkflowRecoveryOutcome::PatchedAndResumed &&
@@ -778,7 +774,6 @@ struct WorkflowScript final {
         recorder.runtime_defect("execute_run error: " + driven.error().safe_message);
         return record;
     }
-    bool deferred = false;
     if (script.policy == WorkflowPolicy::Strict || script.tool_failures.empty()) {
         recorder.oracle(driven.value().state == script.expected_state,
                         "terminal state " + workflow_run_state_name(driven.value().state));
@@ -822,13 +817,10 @@ struct WorkflowScript final {
                 recorder.runtime_defect("attempt_recovery error");
                 break;
             }
-            if (attempt.value().outcome == WorkflowRecoveryOutcome::DeferredToHost) {
-                deferred = true;
-            }
             if (script.expect_stale && attempt.value().lessons_stale == 0) {
                 recorder.oracle(false, "expected stale lesson filtering");
             }
-            if (!deferred && decision_index < decision_count) {
+            if (decision_index < decision_count) {
                 // An ineffective repair re-drives the run; wait for the next
                 // boundary (a re-escalation or a terminal state) before the
                 // next decision.
@@ -844,29 +836,23 @@ struct WorkflowScript final {
             fixture.workflow_->wait_run(run.value().run_id, std::chrono::seconds(10));
         if (!settled.has_value()) {
             recorder.runtime_defect("wait_run error");
-        } else if (deferred) {
-            recorder.oracle(settled.value().state == WorkflowRunState::WaitingAgent,
-                            "deferred run must stay WaitingAgent, got " +
-                                workflow_run_state_name(settled.value().state));
         } else {
             recorder.oracle(settled.value().state == script.expected_state,
                             "settled state " + workflow_run_state_name(settled.value().state));
         }
         // G2 spot check: a duplicate notification is absorbed and the
         // terminal state never changes (DEC-031 §6).
-        if (!deferred) {
-            const auto duplicate = orchestrator->attempt_recovery(run.value().run_id);
-            recorder.oracle(duplicate.has_value() &&
-                                duplicate.value().outcome == WorkflowRecoveryOutcome::Aborted,
-                            "duplicate notification must abort");
-            const auto after = fixture.workflow_->run_snapshot(run.value().run_id);
-            recorder.oracle(after.has_value() && settled.has_value() &&
-                                after.value().state == settled.value().state,
-                            "terminal state changed after duplicate notification");
-        }
+        const auto duplicate = orchestrator->attempt_recovery(run.value().run_id);
+        recorder.oracle(duplicate.has_value() &&
+                            duplicate.value().outcome == WorkflowRecoveryOutcome::Aborted,
+                        "duplicate notification must abort");
+        const auto after = fixture.workflow_->run_snapshot(run.value().run_id);
+        recorder.oracle(after.has_value() && settled.has_value() &&
+                            after.value().state == settled.value().state,
+                        "terminal state changed after duplicate notification");
         static_cast<void>(orchestrator->shutdown());
     }
-    collect_workflow_metrics(fixture, record, events_before, deferred);
+    collect_workflow_metrics(fixture, record, events_before);
     collect_script_tokens(*fixture.provider_, record);
     // G1: tool dispatches are the workflow external side effect; the count
     // must match the scripted expectation exactly (no duplicate retries).
@@ -1094,8 +1080,7 @@ namespace {
 // F-family dedicated drivers
 // ---------------------------------------------------------------------------
 
-// F3 for arms C/D: unparseable decisions exhaust the repair budget and defer
-// to the host; the run must stay in WaitingAgent.
+// F3: malformed responses abort the attempt and leave the run in WaitingAgent.
 [[nodiscard]] RunRecord drive_decision_invalid(EvalFixture &fixture, Arm arm,
                                                const WorkflowDefinition &definition,
                                                const std::string &case_id, int seed, int repeat) {
@@ -1121,14 +1106,14 @@ namespace {
     recorder.oracle(driven.has_value() && driven.value().state == WorkflowRunState::WaitingAgent,
                     "must escalate first");
     // max_decision_repairs defaults to 1: two unparseable bodies exhaust the
-    // shared repair budget and defer to the host.
+    // shared repair budget and abort the attempt.
     fixture.provider_->add_response(text_response("this is not a decision"));
     fixture.provider_->add_response(text_response("still not a decision"));
     auto orchestrator = fixture.make_orchestrator();
     const auto attempt = orchestrator->attempt_recovery(run.value().run_id);
     recorder.oracle(attempt.has_value() &&
-                        attempt.value().outcome == WorkflowRecoveryOutcome::DeferredToHost,
-                    "invalid decisions must defer");
+                        attempt.value().outcome == WorkflowRecoveryOutcome::Aborted,
+                    "invalid decisions must abort the attempt");
     if (attempt.has_value()) {
         recorder.oracle(attempt.value().reason_code == "decision-invalid",
                         "reason " + attempt.value().reason_code);
@@ -1136,12 +1121,12 @@ namespace {
     const auto snapshot = fixture.workflow_->run_snapshot(run.value().run_id);
     recorder.oracle(snapshot.has_value() &&
                         snapshot.value().state == WorkflowRunState::WaitingAgent,
-                    "run must stay WaitingAgent after deferral");
+                    "run must stay WaitingAgent after attempt abort");
     static_cast<void>(orchestrator->shutdown());
     collect_workflow_metrics(fixture, record, events_before, true);
     collect_script_tokens(*fixture.provider_, record);
     const auto dispatches = static_cast<std::size_t>(tool.dispatches.load());
-    recorder.oracle(dispatches == 1, "dispatches after deferral");
+    recorder.oracle(dispatches == 1, "dispatches after attempt abort");
     record.duplicate_side_effect = dispatches > 1;
     record.oracle_success = recorder.ok();
     return record;
@@ -1443,8 +1428,8 @@ struct CaseDef final {
     w4r.policy = WorkflowPolicy::Recoverable;
     w4r.tool_failures = {1, 2};
     w4r.recovery_decisions = {resume_decision("ineffective retry"),
-                              need_user_decision("defer to host")};
-    w4r.expected_state = WorkflowRunState::Completed; // unused: run defers
+                              cancel_decision("retry failed")};
+    w4r.expected_state = WorkflowRunState::Cancelled;
     w4r.expected_dispatches = 2;
     cases.push_back({"EVP1-W4",
                      'W',
@@ -1766,7 +1751,6 @@ void append_percentiles(std::ostream &out, const std::string &indent, const Perc
             std::vector<double> walls;
             std::vector<double> steps;
             std::uint64_t calls = 0;
-            std::uint32_t interventions = 0;
             for (const auto &record : records) {
                 const bool family_matches =
                     record.case_id.size() > 5 && record.case_id[5] == family[0];
@@ -1778,7 +1762,6 @@ void append_percentiles(std::ostream &out, const std::string &indent, const Perc
                 walls.push_back(record.wall_ms);
                 steps.insert(steps.end(), record.step_ms.begin(), record.step_ms.end());
                 calls += record.model_calls;
-                interventions += record.interventions;
             }
             if (total == 0) {
                 continue;
@@ -1788,7 +1771,6 @@ void append_percentiles(std::ostream &out, const std::string &indent, const Perc
             out << "\n        \"success\": \"" << success << "/" << total << " (wilson95 "
                 << wilson95(success, total) << ")\",";
             out << "\n        \"model_calls_total\": " << calls << ",";
-            out << "\n        \"human_interventions\": " << interventions << ",";
             out << "\n        \"wall_ms\": {";
             append_percentiles(out, "\n          ", percentiles(walls));
             out << "},";

@@ -19,7 +19,6 @@ enum class WorkflowRunState : std::uint8_t {
     Created,
     Running,
     Paused,
-    WaitingUser,
     WaitingAgent,
     Completed,
     Failed,
@@ -38,14 +37,6 @@ enum class WorkflowRunState : std::uint8_t {
 [[nodiscard]] bool valid_workflow_run_transition(WorkflowRunState from,
                                                  WorkflowRunState to) noexcept;
 
-// One pending user decision point (DEC-022 §3): stable identity plus the
-// digest of the proposed payload. Answers match on both; mismatching answers
-// are rejected rather than misrouted.
-struct WorkflowPendingDecision final {
-    WorkflowDecisionId decision_id;
-    Sha256Digest payload_digest{};
-};
-
 // The semantic view of one execution instance. State is submitted only by the
 // single-writer control plane (W-01); run_epoch increments on every applied
 // transition so late signals settle as stale (RULE-03).
@@ -59,7 +50,6 @@ struct WorkflowRunView final {
     std::optional<StepId> current_step;
     WorkflowPolicy policy = WorkflowPolicy::Strict;
     std::uint32_t run_patch_epoch = 0;
-    std::optional<WorkflowPendingDecision> pending_decision;
     Timestamp created_at;
 };
 
@@ -74,8 +64,7 @@ struct WorkflowRunTransitionResult final {
 // Applies one state transition as a pure function. Legal transitions apply and
 // advance run_epoch; re-submitting the current terminal state is the legal
 // NoOpTerminal (idempotent, epoch unchanged); everything else is Rejected
-// with InvalidState. Pending decisions are dropped when leaving WaitingUser
-// towards a terminal or a different wait state only through legal edges.
+// with InvalidState.
 [[nodiscard]] WorkflowRunTransitionResult apply_workflow_run_transition(const WorkflowRunView &view,
                                                                         WorkflowRunState target);
 

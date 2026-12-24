@@ -128,7 +128,7 @@
 
 ### M48-06 历史控制路径清退（2026-12-21）
 
-按 [DEC-324](../decisions/DEC-324-internal-role-handoff-boundary.md) 第 7 条推进：先移除宿主控制、
+按 [DEC-324](../decisions/DEC-324-internal-role-handoff-boundary.md) 第 7、8 条推进：先移除宿主控制、
 会话接管及向子工作与流程的传播，验证内部取消、任务隔离、关闭和失效代次；再清理 Workflow 人工裁决。
 不增加宿主替代入口，不改 Mirage 的实际输入释放机制。
 
@@ -136,28 +136,39 @@
   `HostAccess::Control`、`control`、`inspect_control` 及其请求、回执；保留只读查询、停止等待、
   关闭和人工定义流程。移除[会话与任务状态](../../include/mira/core_contracts.hpp#L310)中的接管状态、
   两个命令、检查点触发标签、SubAgent 接管别名和 Workflow 接管分支。会话 `environment_epoch`
-  仅由旧释放命令递增，连同导航中的空比较一起撤销；保留[观察、任务代次、授权及导航配置检查](../../src/workflow/workflow_runtime.cpp#L2303)。
+  仅由旧释放命令递增，连同导航中的空比较一起撤销；保留[观察、任务代次、授权及导航配置检查](../../src/workflow/workflow_runtime.cpp#L2184)。
   关闭仍可请求环境中断；[会话关闭](../../src/runtime/runtime.cpp#L528)不检查中断返回值，不充当输入释放证明。
   此变更要求使用新头文件重新编译，无旧数据迁移。B03 仍阻塞。
 
   证据：[共享环境下的两个任务](../../tests/m45/m45_runtime_convergence_test.cpp#L82)中，暂停 A 使其旧操作失效且拒绝新操作，
   B 可在 A 暂停期间取得操作并在 A 恢复后正常结算，期间没有中断共享环境。
   [Workflow 恢复](../../tests/m9/m9_control_test.cpp#L216)重新观察，过时场景不继续；
-  [取消承载任务](../../tests/m14/m14_recovery_test.cpp#L565)后恢复尝试不消费模型响应。
+  [取消承载任务](../../tests/m14/m14_recovery_test.cpp#L573)后恢复尝试不消费模型响应。
   在 `src include tests adapters examples` 中检索 `takeover|humancontrolled|HostControl|inspect_control`（忽略大小写）无命中。
 
   验证：Linux Debug `cmake --build build/debug -j10` 成功；`ctest --test-dir build/debug -j4 --timeout 90 --output-on-failure`
   最终 225/225 通过，包含安装消费、子执行生命周期、到期派发与进程终止恢复矩阵。架构（16 项既有基线）、
   平台边界、文档及 `git diff --check` 通过。未运行真实设备或切换宿主；S15/B08 补测责任与条件见下。
 
-- [ ] **Workflow 人工裁决**（独立于接管）。[失败分流](../../src/workflow/workflow_runtime.cpp#L1960)和
-  [工具提问](../../src/workflow/workflow_runtime.cpp#L4007)仍可进入 `WaitingUser`。
-  [补丁准入](../../src/workflow/workflow_runtime.cpp#L3202)中，只有 `Interactive` 允许 `Running` 时排队，
-  `decision_confirmed=true` 仅来自[人工接受](../../src/workflow/workflow_runtime.cpp#L3768)。撤销时应一起检查
-  `PendingPatch` 队列、裁决事件和工具目录；[智能体修补](../../src/workflow/workflow_recovery.cpp#L1093)
-  仍需要 `WaitingAgent` 下的直接补丁能力。`DeferredToHost` 除 `need_user` 外还涉及无效响应和被拒补丁，
-  不能只删提示词。当前未见 `resolve_decision`、`decision_tool_registrations` 或 `attempt_recovery` 在
-  Mira 生产代码中有调用方；测试中的恢复不能证明已接通正式任务角色。
+- [x] **Workflow 运行中人工裁决清退**。原 `4c7e4de:src/workflow/workflow_runtime.cpp:1960,4007`
+  两条人工等待路径和 `:3202,3768` 的待批准补丁路径一起撤销。移除 `Interactive`、`WaitingUser`、
+  `request_user_input`、裁决 ID、两类裁决事件、运行中补丁队列及旧协议映射。保留人工预先定义流程。
+  [局部恢复耗尽](../../src/workflow/workflow_runtime.cpp#L1871)后旧策略仍决定失败或进入 `WaitingAgent`；
+  [新修补](../../src/workflow/workflow_runtime.cpp#L3017)只在允许智能体介入的等待点提交，
+  [写回](../../src/workflow/workflow_runtime.cpp#L3312)前复核运行与补丁代次。旧内部恢复模型不再请求宿主裁决：
+  无效响应、补丁拒绝等在修复耗尽时以 `Aborted` 结束本次尝试，不替任务作继续或取消决定。
+
+  证据：[运行中拒绝补丁、终态重放与冲突](../../tests/m10/m10_patch_test.cpp#L74)、
+  [脚本模型通过注册表修补](../../tests/m10/m10_interaction_test.cpp#L136)、
+  [旧动作不重发工具且不改变等待状态](../../tests/m14/m14_recovery_test.cpp#L148)、
+  [再次失败后明确取消](../../tests/m15/m15_eval_profile_harness.cpp#L1428)及
+  [18 类事件编码](../../tests/contract/workflow_event_encoding_test.cpp#L19)。
+  `src include adapters examples` 中未发现裁决入口或排队补丁引用；`attempt_recovery` 和 `start_recovery*`
+  只见内部声明、实现与自身转调。**尚无原任务 AgentLoop 自动接手失败的生产接线**，不以测试代替。
+
+  验证：Linux Debug `cmake --build build/debug -j10`，`ctest --test-dir build/debug -j4 --timeout 90 --output-on-failure`
+  225/225 通过。架构（16 项既有基线）、平台边界、文档与 `git diff --check` 通过。未切换宿主或运行实体桌面，
+  S15/B08 补测条件及责任人见下。M48-06 的角色提交拒绝、迟到动作和结果交接仍待验证，B03 仍阻塞。
 
 ## M48-06 复核：谁应该让出桌面（2026-12-21）
 

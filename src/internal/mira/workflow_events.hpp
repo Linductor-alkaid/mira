@@ -102,8 +102,8 @@ struct WorkflowPatchAppliedEvent final {
 struct WorkflowPatchRejectedEvent final {
     WorkflowPatchId patch_id;
     WorkflowRunId run_id;
-    // Machine-readable rejection code (e.g. "validation-failed",
-    // "id-conflict", "ambiguous-target-confirmed-cancel").
+    // Machine-readable rejection code (e.g. "unknown-target",
+    // "tool-binding-invalid", "run-state-changed").
     std::string reason_code;
 };
 
@@ -113,26 +113,6 @@ struct WorkflowPolicySwitchedEvent final {
     WorkflowRunId run_id;
     WorkflowPolicy from = WorkflowPolicy::Strict;
     WorkflowPolicy to = WorkflowPolicy::Strict;
-};
-
-// --- WaitingUser decision points (State, DEC-022 §3) -----------------------
-
-struct WorkflowDecisionRaisedEvent final {
-    WorkflowRunId run_id;
-    WorkflowDecisionId decision_id;
-    Sha256Digest payload_digest{};
-};
-
-enum class WorkflowDecisionResolution : std::uint8_t { Accept, Reject, CancelRun };
-
-[[nodiscard]] std::string workflow_decision_resolution_name(WorkflowDecisionResolution resolution);
-[[nodiscard]] Result<WorkflowDecisionResolution>
-parse_workflow_decision_resolution(std::string_view name);
-
-struct WorkflowDecisionResolvedEvent final {
-    WorkflowRunId run_id;
-    WorkflowDecisionId decision_id;
-    WorkflowDecisionResolution resolution = WorkflowDecisionResolution::Accept;
 };
 
 // --- Workflow publish gate lifecycle (State, DEC-025 §3, stage D) -----------
@@ -214,15 +194,11 @@ struct WorkflowLessonRecordedEvent final {
 
 // The settled outcome of one agent-side recovery attempt. PatchedAndResumed /
 // ResumedWithoutPatch / CancelRequested changed the run through the existing
-// public exits; DeferredToHost asks the host to decide (Run stays
-// WaitingAgent); Aborted ended on an external condition (cancel,
-// shutdown, state drift, model unavailable, duplicate notification) and may
-// be retried after the condition clears.
+// runtime exits. Aborted ends this attempt without asking the host to decide.
 enum class WorkflowRecoveryOutcome : std::uint8_t {
     PatchedAndResumed,
     ResumedWithoutPatch,
     CancelRequested,
-    DeferredToHost,
     Aborted,
 };
 
@@ -296,8 +272,6 @@ struct WorkflowProceduresSyncedEvent final {
 [[nodiscard]] EventPayload to_event_payload(const WorkflowPatchAppliedEvent &event);
 [[nodiscard]] EventPayload to_event_payload(const WorkflowPatchRejectedEvent &event);
 [[nodiscard]] EventPayload to_event_payload(const WorkflowPolicySwitchedEvent &event);
-[[nodiscard]] EventPayload to_event_payload(const WorkflowDecisionRaisedEvent &event);
-[[nodiscard]] EventPayload to_event_payload(const WorkflowDecisionResolvedEvent &event);
 [[nodiscard]] EventPayload to_event_payload(const WorkflowPublishProposedEvent &event);
 [[nodiscard]] EventPayload to_event_payload(const WorkflowPublishAppliedEvent &event);
 [[nodiscard]] EventPayload to_event_payload(const WorkflowPublishRejectedEvent &event);
@@ -327,10 +301,6 @@ parse_workflow_patch_applied(const EventPayload &payload);
 parse_workflow_patch_rejected(const EventPayload &payload);
 [[nodiscard]] Result<WorkflowPolicySwitchedEvent>
 parse_workflow_policy_switched(const EventPayload &payload);
-[[nodiscard]] Result<WorkflowDecisionRaisedEvent>
-parse_workflow_decision_raised(const EventPayload &payload);
-[[nodiscard]] Result<WorkflowDecisionResolvedEvent>
-parse_workflow_decision_resolved(const EventPayload &payload);
 [[nodiscard]] Result<WorkflowPublishProposedEvent>
 parse_workflow_publish_proposed(const EventPayload &payload);
 [[nodiscard]] Result<WorkflowPublishAppliedEvent>

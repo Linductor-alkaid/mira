@@ -12,8 +12,6 @@ std::string workflow_run_state_name(WorkflowRunState state) {
         return "running";
     case WorkflowRunState::Paused:
         return "paused";
-    case WorkflowRunState::WaitingUser:
-        return "waiting_user";
     case WorkflowRunState::WaitingAgent:
         return "waiting_agent";
     case WorkflowRunState::Completed:
@@ -29,8 +27,8 @@ std::string workflow_run_state_name(WorkflowRunState state) {
 Result<WorkflowRunState> parse_workflow_run_state(std::string_view name) {
     for (auto state :
          {WorkflowRunState::Created, WorkflowRunState::Running, WorkflowRunState::Paused,
-          WorkflowRunState::WaitingUser, WorkflowRunState::WaitingAgent,
-          WorkflowRunState::Completed, WorkflowRunState::Failed, WorkflowRunState::Cancelled}) {
+          WorkflowRunState::WaitingAgent, WorkflowRunState::Completed, WorkflowRunState::Failed,
+          WorkflowRunState::Cancelled}) {
         if (workflow_run_state_name(state) == name) {
             return state;
         }
@@ -47,17 +45,14 @@ bool valid_workflow_run_transition(WorkflowRunState from, WorkflowRunState to) n
     case WorkflowRunState::Created:
         return to == WorkflowRunState::Running || to == WorkflowRunState::Cancelled;
     case WorkflowRunState::Running:
-        return to == WorkflowRunState::Paused || to == WorkflowRunState::WaitingUser ||
-               to == WorkflowRunState::WaitingAgent || to == WorkflowRunState::Completed ||
-               to == WorkflowRunState::Failed || to == WorkflowRunState::Cancelled;
+        return to == WorkflowRunState::Paused || to == WorkflowRunState::WaitingAgent ||
+               to == WorkflowRunState::Completed || to == WorkflowRunState::Failed ||
+               to == WorkflowRunState::Cancelled;
     case WorkflowRunState::Paused:
-    case WorkflowRunState::WaitingUser:
-        // Both wait states share the resume/cancel edges; WaitingUser is
-        // distinguished by its pending decision point, not by transitions.
         return to == WorkflowRunState::Running || to == WorkflowRunState::Cancelled;
     case WorkflowRunState::WaitingAgent:
-        return to == WorkflowRunState::Running || to == WorkflowRunState::WaitingUser ||
-               to == WorkflowRunState::Failed || to == WorkflowRunState::Cancelled;
+        return to == WorkflowRunState::Running || to == WorkflowRunState::Failed ||
+               to == WorkflowRunState::Cancelled;
     case WorkflowRunState::Completed:
     case WorkflowRunState::Failed:
     case WorkflowRunState::Cancelled:
@@ -92,12 +87,6 @@ WorkflowRunTransitionResult apply_workflow_run_transition(const WorkflowRunView 
     }
     result.view.state = target;
     result.view.run_epoch += 1;
-    if (view.state == WorkflowRunState::WaitingUser) {
-        // Leaving WaitingUser settles the decision point (answered, replaced
-        // or cancelled); entering WaitingUser keeps the decision the caller
-        // staged before the transition (DEC-022 §3).
-        result.view.pending_decision.reset();
-    }
     result.status = WorkflowRunTransitionStatus::Applied;
     return result;
 }
@@ -109,7 +98,6 @@ TaskState task_state_for_run_state(WorkflowRunState state) noexcept {
     case WorkflowRunState::Running:
         return TaskState::Acting;
     case WorkflowRunState::Paused:
-    case WorkflowRunState::WaitingUser:
         // The carrier pause blocks new operations; it does not prove input release.
         return TaskState::Paused;
     case WorkflowRunState::WaitingAgent:
@@ -148,7 +136,6 @@ bool run_task_state_compatible(WorkflowRunState run, TaskState task) noexcept {
             return false;
         }
     case WorkflowRunState::Paused:
-    case WorkflowRunState::WaitingUser:
         return task == TaskState::Paused || task == TaskState::Cancelling;
     case WorkflowRunState::WaitingAgent:
         return task == TaskState::Recovering || task == TaskState::Cancelling;

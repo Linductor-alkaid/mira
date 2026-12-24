@@ -640,8 +640,6 @@ std::string workflow_policy_name(WorkflowPolicy policy) {
         return "recoverable";
     case WorkflowPolicy::AgentAssisted:
         return "agent_assisted";
-    case WorkflowPolicy::Interactive:
-        return "interactive";
     case WorkflowPolicy::DryRun:
         return "dry_run";
     }
@@ -649,9 +647,8 @@ std::string workflow_policy_name(WorkflowPolicy policy) {
 }
 
 Result<WorkflowPolicy> parse_workflow_policy(std::string_view name) {
-    for (auto policy :
-         {WorkflowPolicy::Strict, WorkflowPolicy::Recoverable, WorkflowPolicy::AgentAssisted,
-          WorkflowPolicy::Interactive, WorkflowPolicy::DryRun}) {
+    for (auto policy : {WorkflowPolicy::Strict, WorkflowPolicy::Recoverable,
+                        WorkflowPolicy::AgentAssisted, WorkflowPolicy::DryRun}) {
         if (workflow_policy_name(policy) == name) {
             return policy;
         }
@@ -664,8 +661,7 @@ Result<WorkflowPolicy> parse_workflow_policy(std::string_view name) {
 }
 
 bool workflow_policy_allows_agent(WorkflowPolicy policy) noexcept {
-    return policy == WorkflowPolicy::Recoverable || policy == WorkflowPolicy::AgentAssisted ||
-           policy == WorkflowPolicy::Interactive;
+    return policy == WorkflowPolicy::Recoverable || policy == WorkflowPolicy::AgentAssisted;
 }
 
 bool workflow_policy_dispatches_side_effects(WorkflowPolicy policy) noexcept {

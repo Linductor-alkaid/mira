@@ -47,13 +47,10 @@ enum class WorkflowRuntimeError : std::int32_t {
     PolicyNotSupported = 9,
     ToolBindingInvalid = 10,
     VerificationRequired = 11,
-    PolicyNotInteractive = 12,
     PatchIdConflict = 13,
     PatchRejected = 14,
     PolicySwitchRejected = 15,
     PatchCapacityExceeded = 16,
-    DecisionNotPending = 17,
-    DecisionMismatch = 18,
     UnknownPatchTarget = 19,
     EscalationBudgetExceeded = 20,
     NavigateNoScreenState = 21,
@@ -86,7 +83,6 @@ Error make_runtime_error(WorkflowRuntimeError code, const std::string &detail) {
         break;
     case WorkflowRuntimeError::NavigateUnresolvable:
     case WorkflowRuntimeError::PolicyNotSupported:
-    case WorkflowRuntimeError::PolicyNotInteractive:
         error.code = ErrorCode::UnsupportedCapability;
         break;
     case WorkflowRuntimeError::ResumeUncertainSideEffect:
@@ -108,8 +104,6 @@ Error make_runtime_error(WorkflowRuntimeError code, const std::string &detail) {
         error.code = ErrorCode::ResourceExhausted;
         error.retryable = true;
         break;
-    case WorkflowRuntimeError::DecisionNotPending:
-    case WorkflowRuntimeError::DecisionMismatch:
     case WorkflowRuntimeError::NavigateContextChanged:
         error.code = ErrorCode::InvalidState;
         break;
@@ -219,28 +213,6 @@ constexpr std::int64_t kWithdrawalPollIntervalMs = 5;
     return "none";
 }
 
-// Decision payload digest (DEC-024 §4): canonical digest over the prompt and
-// the serialized proposal; the pair is the decision's identity for matching.
-[[nodiscard]] Sha256Digest
-decision_payload_digest(const std::string &prompt,
-                        const std::vector<WorkflowPatchEntry> &proposal) {
-    JsonValue::Array entries;
-    for (const auto &entry : proposal) {
-        JsonValue::Object object;
-        object.emplace_back("target", workflow_patch_target_name(entry.target));
-        object.emplace_back("op", workflow_patch_op_name(entry.op));
-        object.emplace_back("path", entry.path);
-        if (!entry.value.is_null()) {
-            object.emplace_back("value", entry.value);
-        }
-        entries.emplace_back(JsonValue{std::move(object)});
-    }
-    JsonValue::Object root;
-    root.emplace_back("prompt", prompt);
-    root.emplace_back("proposal", JsonValue{std::move(entries)});
-    return canonical_json_digest(JsonValue{std::move(root)});
-}
-
 [[nodiscard]] bool contains_string(const std::vector<std::string> &values,
                                    const std::string &value) {
     return std::find(values.begin(), values.end(), value) != values.end();
@@ -269,14 +241,6 @@ struct WorkflowRuntime::WithdrawalMonitor final {
     bool stopping = false;       // set by the exit guard; forbids re-arming
     TaskId carrier;
     DriveFlags *flags = nullptr;
-};
-
-// One patch accepted but not yet applied; a running run drains its queue at
-// each step boundary (DEC-024 §3).
-struct WorkflowRuntime::PendingPatch final {
-    WorkflowPatchId patch_id;
-    Sha256Digest digest{};
-    std::vector<WorkflowPatchEntry> entries;
 };
 
 // One applied patch with the effective state that preceded it: the rollback
@@ -319,7 +283,6 @@ struct WorkflowRuntime::RunRecord final {
     std::vector<std::string> skipped_steps;
     std::map<std::string, JsonValue> argument_overrides;
     std::vector<AppliedPatch> applied_patches;
-    std::vector<PendingPatch> pending_patches;
     std::vector<std::uint32_t> attempts;
     std::vector<std::uint32_t> retries;
     std::vector<std::uint32_t> jumps;
@@ -334,7 +297,6 @@ struct WorkflowRuntime::RunRecord final {
     std::vector<WorkflowRetrievedLesson> retrieved_lessons;
     std::string safe_summary;
     std::string failure_reason;
-    std::optional<WorkflowDecisionRequest> decision;
     std::optional<WorkflowRunResult> result;
     // Stage F: the last failure-driven escalation's sanitized signature and
     // the settlement event (memory-write provenance).
@@ -1268,16 +1230,10 @@ Result<WorkflowRunResult> WorkflowRuntime::wait_run(const WorkflowRunId &run_id,
 
 std::optional<Error> WorkflowRuntime::commit_transition(RunRecord &run, WorkflowRunState target) {
     std::lock_guard lock(mutex_);
-    const auto previous = run.view.state;
     auto applied = apply_workflow_run_transition(run.view, target);
     switch (applied.status) {
     case WorkflowRunTransitionStatus::Applied:
         run.view = applied.view;
-        if (previous == WorkflowRunState::WaitingUser) {
-            // Leaving WaitingUser settles the decision point; the pure table
-            // already cleared the view field, the record follows (DEC-022 §3).
-            run.decision.reset();
-        }
         return std::nullopt;
     case WorkflowRunTransitionStatus::NoOpTerminal:
         return workflow_error(ErrorCode::InvalidState,
@@ -1402,8 +1358,7 @@ void WorkflowRuntime::emit_run_settled(RunRecord &run, const std::string &safe_s
 }
 
 void WorkflowRuntime::emit_patch_proposed(const RunRecord &run, const WorkflowPatchId &patch_id,
-                                          const Sha256Digest &digest, WorkflowPatchTarget target,
-                                          const std::string &reason_code) {
+                                          const Sha256Digest &digest, WorkflowPatchTarget target) {
     if (!events_) {
         return;
     }
@@ -1412,21 +1367,19 @@ void WorkflowRuntime::emit_patch_proposed(const RunRecord &run, const WorkflowPa
     event.run_id = run.view.run_id;
     event.patch_digest = digest;
     event.target = target;
-    event.reason_code = bounded_summary(reason_code);
+    event.reason_code = "direct";
     append_event(run.task, to_event_payload(event));
 }
 
-void WorkflowRuntime::emit_patch_applied(const RunRecord &run, const WorkflowPatchId &patch_id) {
+void WorkflowRuntime::emit_patch_applied(const RunRecord &run, const WorkflowPatchId &patch_id,
+                                         std::uint32_t patch_epoch) {
     if (!events_) {
         return;
     }
     WorkflowPatchAppliedEvent event;
     event.patch_id = patch_id;
     event.run_id = run.view.run_id;
-    {
-        std::lock_guard lock(mutex_);
-        event.run_patch_epoch = run.view.run_patch_epoch;
-    }
+    event.run_patch_epoch = patch_epoch;
     append_event(run.task, to_event_payload(event));
 }
 
@@ -1451,31 +1404,6 @@ void WorkflowRuntime::emit_policy_switched(const RunRecord &run, WorkflowPolicy 
     event.run_id = run.view.run_id;
     event.from = from;
     event.to = to;
-    append_event(run.task, to_event_payload(event));
-}
-
-void WorkflowRuntime::emit_decision_raised(const RunRecord &run,
-                                           const WorkflowDecisionRequest &decision) {
-    if (!events_) {
-        return;
-    }
-    WorkflowDecisionRaisedEvent event;
-    event.run_id = run.view.run_id;
-    event.decision_id = decision.decision_id;
-    event.payload_digest = decision.payload_digest;
-    append_event(run.task, to_event_payload(event));
-}
-
-void WorkflowRuntime::emit_decision_resolved(const RunRecord &run,
-                                             const WorkflowDecisionId &decision_id,
-                                             WorkflowDecisionResolution resolution) {
-    if (!events_) {
-        return;
-    }
-    WorkflowDecisionResolvedEvent event;
-    event.run_id = run.view.run_id;
-    event.decision_id = decision_id;
-    event.resolution = resolution;
     append_event(run.task, to_event_payload(event));
 }
 
@@ -1628,15 +1556,10 @@ WorkflowRunResult WorkflowRuntime::drive(RunRecord &run, const OperationContext 
     std::size_t previous_index = std::numeric_limits<std::size_t>::max();
     bool first_iteration = true;
     while (true) {
-        // A control-plane submission that moved the view off Running (a
-        // raised decision point, an escalation) ends this drive; the frozen
-        // table keeps any concurrent late settlement safe.
+        // A control transition away from Running ends this drive.
         if (run_state(run) != WorkflowRunState::Running) {
             break;
         }
-        // Step-boundary patch application (DEC-024 §3): queued patches land
-        // here, between settled steps; the in-flight step is unaffected.
-        drain_pending_patches(run);
         // Control-state convergence: withdrawal commits the run view at the
         // step boundary (DEC-020 pause semantics; a bounded discrete step's
         // completion is the safe point in stage B).
@@ -1944,39 +1867,7 @@ bool WorkflowRuntime::handle_step_failure(RunRecord &run, const WorkflowStep &st
         run.cursor = step_index(run, *hook->fallback_step);
         return true;
     }
-    if (hook.has_value() && hook->mode == WorkflowRecoveryHook::Mode::AgentEscalation &&
-        workflow_policy_allows_agent(run.view.policy)) {
-        // Declared escalation point: hand the repair to the agent directly
-        // (DEC-023 §1; Strict/DryRun runs never reach here).
-        const auto escalated = escalate_waiting_agent(run, failure.safe_message);
-        if (!escalated.has_value()) {
-            return false;
-        }
-        static_cast<void>(
-            settle_terminal(run, WorkflowRunState::Failed, escalated.value().safe_message));
-        return false;
-    }
     // Local recovery exhausted: policy decides the outcome (DEC-023 §1).
-    if (run.view.policy == WorkflowPolicy::Interactive) {
-        WorkflowDecisionRequest decision;
-        decision.decision_id = WorkflowDecisionId::generate();
-        decision.kind = WorkflowDecisionKind::StepFailure;
-        decision.step_id = step.id;
-        decision.safe_summary = bounded_summary(failure.safe_message);
-        WorkflowPatchEntry skip;
-        skip.target = WorkflowPatchTarget::StepArguments;
-        skip.op = WorkflowPatchOp::Skip;
-        skip.path = step.id.to_string();
-        decision.proposal = {std::move(skip)};
-        decision.payload_digest = decision_payload_digest(decision.safe_summary, decision.proposal);
-        const auto escalated = escalate_waiting_user(run, std::move(decision));
-        if (!escalated.has_value()) {
-            return false;
-        }
-        static_cast<void>(
-            settle_terminal(run, WorkflowRunState::Failed, escalated.value().safe_message));
-        return false;
-    }
     if (workflow_policy_allows_agent(run.view.policy)) {
         const auto escalated = escalate_waiting_agent(run, failure.safe_message);
         if (!escalated.has_value()) {
@@ -2039,39 +1930,6 @@ std::optional<Error> WorkflowRuntime::escalate_waiting_agent(RunRecord &run,
     // Failure-driven escalation only (DEC-030 §3): attach the retrieved
     // episodic material before the agent asks for its continuation.
     retrieve_lessons(run);
-    return std::nullopt;
-}
-
-std::optional<Error> WorkflowRuntime::escalate_waiting_user(RunRecord &run,
-                                                            WorkflowDecisionRequest decision) {
-    {
-        std::lock_guard lock(mutex_);
-        if (run.escalations >= config_.max_escalations_per_run) {
-            return make_runtime_error(WorkflowRuntimeError::EscalationBudgetExceeded,
-                                      "run escalation budget exhausted");
-        }
-        ++run.escalations;
-        // Stage before the transition: entering WaitingUser keeps the
-        // decision the caller staged (DEC-022 §3, apply_workflow_run_transition).
-        run.view.pending_decision =
-            WorkflowPendingDecision{decision.decision_id, decision.payload_digest};
-        run.decision = decision;
-    }
-    if (auto failure = commit_transition(run, WorkflowRunState::WaitingUser); failure.has_value()) {
-        std::lock_guard lock(mutex_);
-        run.view.pending_decision.reset();
-        run.decision.reset();
-        return failure;
-    }
-    emit_decision_raised(run, decision);
-    const auto command = runtime_.pause_task(run.task);
-    if (command.has_value()) {
-        static_cast<void>(command.value().outcome(config_.command_timeout));
-    }
-    {
-        std::lock_guard lock(mutex_);
-        run.safe_summary = bounded_summary("waiting for user decision: " + decision.safe_summary);
-    }
     return std::nullopt;
 }
 
@@ -2797,30 +2655,13 @@ Result<WorkflowRunView> WorkflowRuntime::resume_run(const WorkflowRunId &run_id)
         if (!accepting_) {
             return workflow_error(ErrorCode::Unavailable, "workflow runtime is shutting down");
         }
-        if (run.view.state == WorkflowRunState::WaitingUser) {
-            // The decision point is the only exit from WaitingUser
-            // (DEC-024 §5); resuming past an unanswered question is fail
-            // closed.
-            return workflow_error(ErrorCode::InvalidState,
-                                  "a waiting-user run is resolved through resolve_decision, "
-                                  "not resume");
-        }
         if (run.view.state != WorkflowRunState::Paused &&
             run.view.state != WorkflowRunState::WaitingAgent) {
             return workflow_error(ErrorCode::InvalidState,
                                   "only a paused or waiting-agent workflow run can be resumed");
         }
     }
-    return continue_run(run);
-}
-
-// Shared continuation behind resume_run and resolve_decision: resumes the
-// carrier task, re-observes (DEC-020 resume contract), commits Running and
-// launches the asynchronous drive.
-Result<WorkflowRunView> WorkflowRuntime::continue_run(RunRecord &run) {
-    // A decision point or escalation parks the view while the prior drive
-    // converges (its in-flight step settles through the withdrawal path);
-    // the continuation waits bounded for that convergence before launching.
+    // Wait for the previous drive to settle before re-observing and resuming.
     bool converged = false;
     const auto deadline = std::chrono::steady_clock::now() + config_.command_timeout;
     while (std::chrono::steady_clock::now() < deadline) {
@@ -2895,7 +2736,6 @@ Result<WorkflowRunView> WorkflowRuntime::continue_run(RunRecord &run) {
         ++async_drives_;
         run.drive_active = true;
     }
-    const WorkflowRunId run_id = run.view.run_id;
     try {
         auto future = executor_.submit_auto([this, run_id] {
             Error find_error;
@@ -3114,7 +2954,7 @@ WorkflowRuntime::patch_run(const WorkflowRunId &run_id, const WorkflowPatchId &p
     if (!found.has_value()) {
         return error;
     }
-    return submit_patch(*found.value(), patch_id, entries, false);
+    return submit_patch(*found.value(), patch_id, entries);
 }
 
 Result<WorkflowPatchOutcome> WorkflowRuntime::rollback_run_patch(const WorkflowRunId &run_id,
@@ -3143,13 +2983,12 @@ Result<WorkflowPatchOutcome> WorkflowRuntime::rollback_run_patch(const WorkflowR
         return workflow_error(ErrorCode::InvalidArgument,
                               "rollback produced no entries; state already matches the boundary");
     }
-    return submit_patch(run, WorkflowPatchId::generate(), entries, false);
+    return submit_patch(run, WorkflowPatchId::generate(), entries);
 }
 
 Result<WorkflowPatchOutcome>
 WorkflowRuntime::submit_patch(RunRecord &run, const WorkflowPatchId &patch_id,
-                              const std::vector<WorkflowPatchEntry> &entries,
-                              bool decision_confirmed) {
+                              const std::vector<WorkflowPatchEntry> &entries) {
     if (entries.empty()) {
         return workflow_error(ErrorCode::InvalidArgument, "patch requires at least one entry");
     }
@@ -3159,110 +2998,6 @@ WorkflowRuntime::submit_patch(RunRecord &run, const WorkflowPatchId &patch_id,
         }
     }
     const auto digest = workflow_patch_digest(patch_id, entries);
-    bool queue = false;
-    {
-        std::lock_guard lock(mutex_);
-        if (!accepting_) {
-            return workflow_error(ErrorCode::Unavailable, "workflow runtime is shutting down");
-        }
-        // Write-before idempotency (DEC-024 §2): replaying an accepted patch
-        // is the NoOp; reusing its id for different content is the conflict.
-        const auto replay = [&](const Sha256Digest &entry_digest) {
-            if (entry_digest == digest) {
-                WorkflowPatchOutcome outcome;
-                outcome.view = run.view;
-                outcome.applied = false;
-                return Result<WorkflowPatchOutcome>{outcome};
-            }
-            return Result<WorkflowPatchOutcome>{
-                make_runtime_error(WorkflowRuntimeError::PatchIdConflict,
-                                   "patch id is already used by different content")};
-        };
-        for (const auto &applied : run.applied_patches) {
-            if (applied.patch_id == patch_id) {
-                return replay(applied.digest);
-            }
-        }
-        for (const auto &pending : run.pending_patches) {
-            if (pending.patch_id == patch_id) {
-                return replay(pending.digest);
-            }
-        }
-        if (is_terminal(run.view.state)) {
-            return workflow_error(ErrorCode::InvalidState, "workflow run is terminal");
-        }
-        const bool boundary_state = run.view.state == WorkflowRunState::Running ||
-                                    run.view.state == WorkflowRunState::Paused ||
-                                    run.view.state == WorkflowRunState::WaitingUser ||
-                                    run.view.state == WorkflowRunState::WaitingAgent;
-        if (!boundary_state) {
-            return workflow_error(ErrorCode::InvalidState,
-                                  "patches apply to runs at a step boundary");
-        }
-        // Admission matrix (DEC-024 §1): Interactive runs accept patches in
-        // every boundary state; agent-capable runs accept them while waiting
-        // for the repairing agent; an accepted decision proposal is its own
-        // confirmation channel.
-        const bool interactive = run.view.policy == WorkflowPolicy::Interactive;
-        const bool agent_repair = run.view.state == WorkflowRunState::WaitingAgent &&
-                                  workflow_policy_allows_agent(run.view.policy);
-        if (!decision_confirmed && !interactive && !agent_repair) {
-            return make_runtime_error(
-                WorkflowRuntimeError::PolicyNotInteractive,
-                "patches require an interactive policy or an agent-repair wait state");
-        }
-        if (run.view.state == WorkflowRunState::Running) {
-            if (run.pending_patches.size() >= config_.max_pending_patches_per_run) {
-                return make_runtime_error(WorkflowRuntimeError::PatchCapacityExceeded,
-                                          "pending patch queue is full");
-            }
-            queue = true;
-        }
-    }
-    if (queue) {
-        PendingPatch pending;
-        pending.patch_id = patch_id;
-        pending.digest = digest;
-        pending.entries = entries;
-        WorkflowPatchOutcome outcome;
-        {
-            std::lock_guard lock(mutex_);
-            run.pending_patches.push_back(std::move(pending));
-            outcome.view = run.view;
-        }
-        outcome.applied = true;
-        outcome.queued = true;
-        return outcome;
-    }
-    const std::string reason = decision_confirmed ? "decision-accept" : "direct";
-    if (auto failure = apply_patch(run, patch_id, digest, entries, decision_confirmed, reason);
-        failure.has_value()) {
-        return failure.value();
-    }
-    WorkflowPatchOutcome outcome;
-    {
-        std::lock_guard lock(mutex_);
-        outcome.view = run.view;
-    }
-    outcome.applied = true;
-    return outcome;
-}
-
-std::optional<Error> WorkflowRuntime::apply_patch(RunRecord &run, const WorkflowPatchId &patch_id,
-                                                  const Sha256Digest &digest,
-                                                  const std::vector<WorkflowPatchEntry> &entries,
-                                                  bool /*decision_confirmed*/,
-                                                  const std::string &reason_code) {
-    // Audit first (DEC-024 §2): one Proposed event per entry, then either
-    // Applied or Rejected for the whole patch.
-    for (const auto &entry : entries) {
-        emit_patch_proposed(run, patch_id, digest, entry.target, reason_code);
-    }
-    const auto reject = [&](const std::string &code, Error error) -> std::optional<Error> {
-        emit_patch_rejected(run, patch_id, code);
-        return error;
-    };
-
     std::shared_ptr<BuiltinToolRegistry> tools;
     JsonValue new_parameters;
     WorkflowPolicy new_policy = WorkflowPolicy::Strict;
@@ -3272,12 +3007,29 @@ std::optional<Error> WorkflowRuntime::apply_patch(RunRecord &run, const Workflow
     WorkflowParameterBindings new_bindings;
     std::vector<JsonValue> new_resolved;
     std::vector<std::optional<StepToolBinding>> new_tools;
+    std::uint64_t run_epoch;
+    std::uint32_t patch_epoch;
     {
         std::lock_guard lock(mutex_);
-        if (is_terminal(run.view.state)) {
-            return reject("run-terminal",
-                          workflow_error(ErrorCode::InvalidState, "workflow run is terminal"));
+        if (!accepting_) {
+            return workflow_error(ErrorCode::Unavailable, "workflow runtime is shutting down");
         }
+        // Write-before idempotency (DEC-024 §2): replaying an accepted patch
+        // is the NoOp; reusing its id for different content is the conflict.
+        for (const auto &applied : run.applied_patches) {
+            if (applied.patch_id != patch_id)
+                continue;
+            if (applied.digest == digest)
+                return WorkflowPatchOutcome{run.view, false};
+            return make_runtime_error(WorkflowRuntimeError::PatchIdConflict,
+                                      "patch id is already used by different content");
+        }
+        if (run.view.state != WorkflowRunState::WaitingAgent ||
+            !workflow_policy_allows_agent(run.view.policy))
+            return workflow_error(ErrorCode::InvalidState,
+                                  "new patches require an agent repair wait");
+        run_epoch = run.view.run_epoch;
+        patch_epoch = run.view.run_patch_epoch;
         tools = tools_;
         new_parameters = run.effective_parameters;
         previous_policy = run.view.policy;
@@ -3288,6 +3040,16 @@ std::optional<Error> WorkflowRuntime::apply_patch(RunRecord &run, const Workflow
         new_resolved = run.resolved_arguments;
         new_tools = run.tool_bindings;
     }
+
+    // Audit first (DEC-024 §2): one Proposed event per entry, then either
+    // Applied or Rejected for the whole patch.
+    for (const auto &entry : entries) {
+        emit_patch_proposed(run, patch_id, digest, entry.target);
+    }
+    const auto reject = [&](const std::string &code, Error error) {
+        emit_patch_rejected(run, patch_id, code);
+        return error;
+    };
 
     const auto step_of = [&](const std::string &path) -> const WorkflowStep * {
         for (const auto &step : run.definition.steps) {
@@ -3545,11 +3307,20 @@ std::optional<Error> WorkflowRuntime::apply_patch(RunRecord &run, const Workflow
             return reject("tool-binding-invalid", *failure);
     }
 
+    WorkflowRunView applied;
     {
-        std::lock_guard lock(mutex_);
+        std::unique_lock lock(mutex_);
+        if (run.view.run_epoch != run_epoch || run.view.run_patch_epoch != patch_epoch) {
+            lock.unlock();
+            return reject(
+                "run-state-changed",
+                workflow_error(ErrorCode::InvalidState, "run changed during patch validation"));
+        }
         if (run.applied_patches.size() >= config_.max_applied_patches_per_run) {
-            return make_runtime_error(WorkflowRuntimeError::PatchCapacityExceeded,
-                                      "applied patch record capacity is exhausted");
+            lock.unlock();
+            return reject("patch-capacity-exceeded",
+                          make_runtime_error(WorkflowRuntimeError::PatchCapacityExceeded,
+                                             "applied patch record capacity is exhausted"));
         }
         AppliedPatch boundary;
         boundary.patch_id = patch_id;
@@ -3584,27 +3355,13 @@ std::optional<Error> WorkflowRuntime::apply_patch(RunRecord &run, const Workflow
             run.predicate_context = std::move(refreshed);
         }
         ++run.view.run_patch_epoch;
+        applied = run.view;
     }
-    emit_patch_applied(run, patch_id);
+    emit_patch_applied(run, patch_id, applied.run_patch_epoch);
     if (new_policy != previous_policy) {
         emit_policy_switched(run, previous_policy, new_policy);
     }
-    return std::nullopt;
-}
-
-void WorkflowRuntime::drain_pending_patches(RunRecord &run) {
-    std::vector<PendingPatch> pending;
-    {
-        std::lock_guard lock(mutex_);
-        pending.swap(run.pending_patches);
-    }
-    for (auto &patch : pending) {
-        // Application re-runs the full validation: the effective state may
-        // have advanced since submission, and a patch that no longer applies
-        // settles as Rejected without touching the epoch.
-        static_cast<void>(
-            apply_patch(run, patch.patch_id, patch.digest, patch.entries, false, "boundary"));
-    }
+    return WorkflowPatchOutcome{applied, true};
 }
 
 std::vector<WorkflowPatchEntry>
@@ -3682,101 +3439,6 @@ WorkflowRuntime::rollback_entries(const RunRecord &run, const AppliedPatch &targ
     return entries;
 }
 
-Result<WorkflowDecisionRequest>
-WorkflowRuntime::pending_decision_request(const WorkflowRunId &run_id) const {
-    std::lock_guard lock(mutex_);
-    const auto found = runs_.find(run_id);
-    if (found == runs_.end()) {
-        return workflow_error(ErrorCode::NotFound, "workflow run was not found");
-    }
-    const RunRecord &run = *found->second;
-    if (run.view.state != WorkflowRunState::WaitingUser || !run.decision.has_value()) {
-        return make_runtime_error(WorkflowRuntimeError::DecisionNotPending,
-                                  "run has no pending decision");
-    }
-    return *run.decision;
-}
-
-Result<WorkflowRunView> WorkflowRuntime::resolve_decision(const WorkflowRunId &run_id,
-                                                          const WorkflowDecisionId &decision_id,
-                                                          const Sha256Digest &payload_digest,
-                                                          WorkflowDecisionResolution resolution) {
-    Error error;
-    auto found = find_run(run_id, error);
-    if (!found.has_value()) {
-        return error;
-    }
-    RunRecord &run = *found.value();
-    {
-        std::lock_guard lock(mutex_);
-        if (!accepting_) {
-            return workflow_error(ErrorCode::Unavailable, "workflow runtime is shutting down");
-        }
-        if (run.view.state != WorkflowRunState::WaitingUser ||
-            !run.view.pending_decision.has_value()) {
-            return make_runtime_error(WorkflowRuntimeError::DecisionNotPending,
-                                      "run has no pending decision");
-        }
-        const auto &pending = *run.view.pending_decision;
-        if (!(pending.decision_id == decision_id) || !(pending.payload_digest == payload_digest)) {
-            return make_runtime_error(WorkflowRuntimeError::DecisionMismatch,
-                                      "decision identity does not match the pending decision");
-        }
-    }
-    switch (resolution) {
-    case WorkflowDecisionResolution::CancelRun: {
-        emit_decision_resolved(run, decision_id, resolution);
-        return cancel_run(run_id);
-    }
-    case WorkflowDecisionResolution::Reject: {
-        WorkflowDecisionKind kind = WorkflowDecisionKind::StepFailure;
-        {
-            std::lock_guard lock(mutex_);
-            kind =
-                run.decision.has_value() ? run.decision->kind : WorkflowDecisionKind::StepFailure;
-        }
-        emit_decision_resolved(run, decision_id, resolution);
-        if (kind == WorkflowDecisionKind::StepFailure) {
-            // The frozen table has no WaitingUser -> Failed edge: the
-            // rejection returns the run to activity first, then settles the
-            // failure from Running (DEC-020 §1 edges only).
-            if (auto activated = commit_transition(run, WorkflowRunState::Running);
-                activated.has_value()) {
-                return activated.value();
-            }
-            if (auto failure = settle_terminal(run, WorkflowRunState::Failed,
-                                               "user rejected the failure decision");
-                failure.has_value()) {
-                return failure.value();
-            }
-            std::lock_guard lock(mutex_);
-            return run.view;
-        }
-        // AgentPrompt reject: continue without applying any patch.
-        return continue_run(run);
-    }
-    case WorkflowDecisionResolution::Accept: {
-        std::vector<WorkflowPatchEntry> proposal;
-        {
-            std::lock_guard lock(mutex_);
-            proposal = run.decision.has_value() ? run.decision->proposal
-                                                : std::vector<WorkflowPatchEntry>{};
-        }
-        if (!proposal.empty()) {
-            // The accepted proposal is confirmed by the decision itself but
-            // still traverses the full validation pipeline (W-04).
-            auto applied = submit_patch(run, WorkflowPatchId::generate(), proposal, true);
-            if (!applied.has_value()) {
-                return applied.error();
-            }
-        }
-        emit_decision_resolved(run, decision_id, resolution);
-        return continue_run(run);
-    }
-    }
-    return workflow_error(ErrorCode::InvalidArgument, "unknown decision resolution");
-}
-
 Result<WorkflowAgentContinuation>
 WorkflowRuntime::agent_continuation(const WorkflowRunId &run_id) const {
     std::lock_guard lock(mutex_);
@@ -3797,7 +3459,6 @@ WorkflowRuntime::agent_continuation(const WorkflowRunId &run_id) const {
     continuation.effective_parameters = run.effective_parameters;
     continuation.step_history = run.settled;
     continuation.failure_reason = run.failure_reason;
-    continuation.pending_decision = run.view.pending_decision;
     if (!shut_down_ && run.retrieved_lessons_revision == learning_revision_ &&
         run.retrieved_lessons_epoch == run.view.run_epoch)
         continuation.relevant_lessons = run.retrieved_lessons;
@@ -4004,86 +3665,6 @@ std::vector<BuiltinToolRegistration> WorkflowRuntime::operation_tool_registratio
     return registrations;
 }
 
-std::vector<BuiltinToolRegistration> WorkflowRuntime::decision_tool_registrations() {
-    const WorkflowUserInputToolSpec &spec = workflow_request_user_input_spec();
-    BuiltinToolRegistration registration;
-    registration.spec.tool_id = ToolId::generate();
-    registration.spec.wire_name = "request_user_input";
-    registration.spec.description = spec.description;
-    registration.spec.parameters_schema = spec.parameters_schema;
-    registration.spec.has_side_effects = false;
-    registration.handler = [this](const JsonValue &arguments, const OperationContext &) {
-        return execute_user_input(arguments);
-    };
-    return {std::move(registration)};
-}
-
-Result<JsonValue> WorkflowRuntime::execute_user_input(const JsonValue &arguments) {
-    if (shut_down_) {
-        return workflow_error(ErrorCode::Unavailable, "workflow runtime is shut down");
-    }
-    if (auto valid = validate_request_user_input_arguments(arguments); !valid.has_value()) {
-        return valid.error();
-    }
-    const auto workflow_id = WorkflowId::parse(*arguments.find("workflow_id")->as_string());
-    if (!workflow_id.has_value()) {
-        return workflow_error(ErrorCode::InvalidArgument, "workflow_id is malformed");
-    }
-    const auto run_id = WorkflowRunId::parse(*arguments.find("run_id")->as_string());
-    if (!run_id.has_value()) {
-        return workflow_error(ErrorCode::InvalidArgument, "run_id is malformed");
-    }
-    Error error;
-    auto found = find_run(run_id.value(), error);
-    if (!found.has_value()) {
-        return error;
-    }
-    RunRecord &run = *found.value();
-    auto proposal = request_user_input_proposal(arguments);
-    if (!proposal.has_value()) {
-        return proposal.error();
-    }
-    const std::string prompt = *arguments.find("prompt")->as_string();
-    {
-        std::lock_guard lock(mutex_);
-        if (run.view.workflow_id != workflow_id.value()) {
-            return workflow_error(ErrorCode::NotFound, "workflow run was not found");
-        }
-        if (run.view.state != WorkflowRunState::Running) {
-            return workflow_error(ErrorCode::InvalidState,
-                                  "decision points are raised on running runs");
-        }
-        if (run.view.policy != WorkflowPolicy::Interactive) {
-            return make_runtime_error(WorkflowRuntimeError::PolicyNotInteractive,
-                                      "decision points require an interactive policy");
-        }
-        if (run.view.pending_decision.has_value()) {
-            return workflow_error(ErrorCode::InvalidState,
-                                  "run already has a pending decision point");
-        }
-    }
-    WorkflowDecisionRequest decision;
-    decision.decision_id = WorkflowDecisionId::generate();
-    decision.kind = WorkflowDecisionKind::AgentPrompt;
-    decision.safe_summary = bounded_summary(prompt);
-    decision.proposal = std::move(proposal.value());
-    decision.payload_digest = decision_payload_digest(prompt, decision.proposal);
-    if (auto failure = escalate_waiting_user(run, std::move(decision)); failure.has_value()) {
-        return failure.value();
-    }
-    WorkflowDecisionRequest stored;
-    {
-        std::lock_guard lock(mutex_);
-        if (run.decision.has_value()) {
-            stored = *run.decision;
-        }
-    }
-    JsonValue::Object root;
-    root.emplace_back("decision_id", stored.decision_id.to_string());
-    root.emplace_back("state", "waiting_user");
-    return JsonValue{std::move(root)};
-}
-
 Result<JsonValue> WorkflowRuntime::execute_operation(WorkflowOperation operation,
                                                      const JsonValue &arguments) {
     if (shut_down_) {
@@ -4200,10 +3781,8 @@ Result<JsonValue> WorkflowRuntime::execute_operation(WorkflowOperation operation
         root.emplace_back("applied", outcome.value().applied);
         root.emplace_back("run_patch_epoch",
                           static_cast<std::int64_t>(outcome.value().view.run_patch_epoch));
-        root.emplace_back("safe_summary", outcome.value().queued
-                                              ? std::string("patch queued for the next step "
-                                                            "boundary")
-                                              : std::string("patch applied"));
+        root.emplace_back("safe_summary",
+                          outcome.value().applied ? "patch applied" : "patch already applied");
         return JsonValue{std::move(root)};
     }
     case WorkflowOperation::CancelWorkflow: {

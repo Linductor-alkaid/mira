@@ -264,10 +264,6 @@ int policy_admission_follows_allowed_set() {
                                                   WorkflowPolicy::Recoverable);
     MIRA_CHECK(recoverable.has_value());
 
-    const auto interactive = workflow->create_run(definition, JsonValue{JsonValue::Object{}},
-                                                  WorkflowPolicy::Interactive);
-    MIRA_CHECK(interactive.has_value());
-
     // Membership is still enforced: a policy outside the allowed set fails.
     definition.allowed_policies = {WorkflowPolicy::Strict, WorkflowPolicy::DryRun};
     const auto outside = workflow->create_run(definition, JsonValue{JsonValue::Object{}},

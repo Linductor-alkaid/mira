@@ -369,19 +369,16 @@ int policy_gate_relaxes_with_context() {
     auto workflow = fixture.make_workflow();
     MIRA_CHECK(install_device(*workflow, device) == 0);
 
-    // An Interactive run with navigate steps parks at a StepFailure decision
-    // point (the patch-admissible wait state). Switching it to another
-    // dispatching policy passes the navigate gate the M10 phase kept closed;
-    // admission itself was only possible because a context is installed.
+    // A repair can switch a navigation run to Strict when a context is installed.
     auto definition = base_definition("m12-switch");
     definition.steps = {tool_step("flaky", std::nullopt), navigate_step("chat_list")};
     const auto created = workflow->create_run(definition, JsonValue{JsonValue::Object{}},
-                                              WorkflowPolicy::Interactive);
+                                              WorkflowPolicy::Recoverable);
     MIRA_CHECK(created.has_value());
     MIRA_CHECK(workflow->start_run(created.value().run_id).has_value());
     const auto waited = workflow->wait_run(created.value().run_id, std::chrono::seconds(5));
     MIRA_CHECK(waited.has_value());
-    MIRA_CHECK(waited.value().state == WorkflowRunState::WaitingUser);
+    MIRA_CHECK(waited.value().state == WorkflowRunState::WaitingAgent);
 
     WorkflowPatchEntry entry;
     entry.target = WorkflowPatchTarget::ExecutionPolicy;
@@ -393,8 +390,6 @@ int policy_gate_relaxes_with_context() {
     MIRA_CHECK(switched.has_value());
     MIRA_CHECK(switched.value().view.policy == WorkflowPolicy::Strict);
 
-    // The decision point stays the only exit from WaitingUser; cancel the
-    // parked run instead of resolving it through this scenario.
     const auto cancelled = workflow->cancel_run(created.value().run_id);
     MIRA_CHECK(cancelled.has_value());
     return 0;

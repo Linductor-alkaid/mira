@@ -40,8 +40,7 @@ bool ExternalToolNames::insert(std::string_view name) {
                                                     "patch_workflow",
                                                     "pause_workflow",
                                                     "resume_workflow",
-                                                    "cancel_workflow",
-                                                    "request_user_input"};
+                                                    "cancel_workflow"};
     auto key = tool_name_key(name);
     return !is_basic_tool(key) && std::ranges::find(controls, key) == std::end(controls) &&
            !is_known_hosted_tool_name(key) && keys_.insert(std::move(key)).second;

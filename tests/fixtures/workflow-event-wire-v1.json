@@ -40,16 +40,6 @@
     "data": "{\"schema\":\"mira.workflow.policy-switched.v1\",\"run_id\":\"01000000000000000000000000000000\",\"from\":\"strict\",\"to\":\"strict\"}"
   },
   {
-    "type": "WorkflowDecisionRaised",
-    "classification": 1,
-    "data": "{\"schema\":\"mira.workflow.decision-raised.v1\",\"run_id\":\"01000000000000000000000000000000\",\"decision_id\":\"01000000000000000000000000000000\",\"payload_digest\":\"0000000000000000000000000000000000000000000000000000000000000000\"}"
-  },
-  {
-    "type": "WorkflowDecisionResolved",
-    "classification": 1,
-    "data": "{\"schema\":\"mira.workflow.decision-resolved.v1\",\"run_id\":\"01000000000000000000000000000000\",\"decision_id\":\"01000000000000000000000000000000\",\"resolution\":\"accept\"}"
-  },
-  {
     "type": "WorkflowPublishProposed",
     "classification": 1,
     "data": "{\"schema\":\"mira.workflow.publish-proposed.v1\",\"workflow_id\":\"01000000000000000000000000000000\",\"ir_digest\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"source_run_id\":null}"

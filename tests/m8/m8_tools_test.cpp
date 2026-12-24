@@ -53,6 +53,7 @@ int spec_set_is_frozen_and_subset_clean() {
     MIRA_CHECK(!workflow_operation_spec(WorkflowOperation::ResumeWorkflow).has_side_effects);
     MIRA_CHECK(!workflow_operation_spec(WorkflowOperation::CancelWorkflow).has_side_effects);
     MIRA_CHECK(!workflow_operation_from_wire_name("explode_workflow").has_value());
+    MIRA_CHECK(!workflow_operation_from_wire_name("request_user_input"));
     return 0;
 }
 
@@ -136,7 +137,7 @@ int patch_entries_follow_the_closed_semantics() {
     policy_entry.set("target", JsonValue{std::string("execution_policy")});
     policy_entry.set("op", JsonValue{std::string("set")});
     policy_entry.set("path", JsonValue{std::string("policy")});
-    policy_entry.set("value", JsonValue{std::string("interactive")});
+    policy_entry.set("value", JsonValue{std::string("recoverable")});
     JsonValue policy_arguments = base_arguments();
     policy_arguments.set("patch_id", JsonValue{std::string{kPatchId}});
     policy_arguments.set("patch_entries", JsonValue{JsonValue::Array{policy_entry}});
@@ -144,7 +145,7 @@ int patch_entries_follow_the_closed_semantics() {
                    .has_value());
 
     JsonValue bad_policy_value = policy_entry;
-    bad_policy_value.set("value", JsonValue{std::string("fast")});
+    bad_policy_value.set("value", JsonValue{std::string("interactive")});
     JsonValue bad_policy_arguments = base_arguments();
     bad_policy_arguments.set("patch_id", JsonValue{std::string{kPatchId}});
     bad_policy_arguments.set("patch_entries", JsonValue{JsonValue::Array{bad_policy_value}});

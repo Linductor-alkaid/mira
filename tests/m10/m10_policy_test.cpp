@@ -1,7 +1,6 @@
 // M10-03..M10-06: the stage-C policy set (DEC-023). Recoverable and
 // AgentAssisted escalate to WaitingAgent with the Recovering carrier,
-// Interactive failures raise a WaitingUser decision, checkpoints hand off
-// once per arrival, and the escalation budget bounds wait cycles.
+// checkpoints hand off once per arrival, and the escalation budget bounds wait cycles.
 
 #include "support/m10_support.hpp"
 
@@ -162,105 +161,6 @@ int checkpoint_revisits_hand_off_each_loop_arrival() {
     return 0;
 }
 
-int interactive_failure_raises_a_waiting_user_decision() {
-    WorkflowFixture fixture;
-    CountingTool counter;
-    counter.failures_first = 1;
-    MIRA_CHECK(register_registration(*fixture.registry_, counter.registration()));
-    auto workflow = fixture.make_workflow();
-
-    auto definition = full_policy_definition("interactive-failure");
-    auto failing = tool_step("counter", std::nullopt);
-    failing.max_attempts = 1;
-    definition.steps = {failing, tool_step("counter", std::nullopt)};
-    const auto created = workflow->create_run(definition, JsonValue{JsonValue::Object{}},
-                                              WorkflowPolicy::Interactive);
-    MIRA_CHECK(created.has_value());
-
-    const auto stopped = workflow->execute_run(created.value().run_id, drive_context());
-    MIRA_CHECK(stopped.has_value());
-    MIRA_CHECK(stopped.value().state == WorkflowRunState::WaitingUser);
-
-    const auto decision = workflow->pending_decision_request(created.value().run_id);
-    MIRA_CHECK(decision.has_value());
-    MIRA_CHECK(decision.value().kind == WorkflowDecisionKind::StepFailure);
-    MIRA_CHECK(decision.value().step_id.has_value());
-    MIRA_CHECK(decision.value().step_id.value() == failing.id);
-    MIRA_CHECK(decision.value().proposal.size() == 1);
-    MIRA_CHECK(decision.value().proposal.front().op == WorkflowPatchOp::Skip);
-
-    // A waiting-user run has exactly one exit: resolving the decision.
-    const auto resumed = workflow->resume_run(created.value().run_id);
-    MIRA_CHECK(!resumed.has_value());
-    MIRA_CHECK(resumed.error().code == ErrorCode::InvalidState);
-
-    // Accept applies the skip proposal and continues past the failed step.
-    const auto resolved = workflow->resolve_decision(
-        created.value().run_id, decision.value().decision_id, decision.value().payload_digest,
-        WorkflowDecisionResolution::Accept);
-    MIRA_CHECK(resolved.has_value());
-    const auto settled = workflow->wait_run(created.value().run_id, std::chrono::seconds(10));
-    MIRA_CHECK(settled.has_value());
-    MIRA_CHECK(settled.value().state == WorkflowRunState::Completed);
-    // One failed attempt (skipped thereafter) plus the second step.
-    MIRA_CHECK(counter.dispatches.load() == 2);
-    MIRA_CHECK(settled.value().steps.front().disposition == WorkflowStepDisposition::Failed);
-    return 0;
-}
-
-int interactive_decision_reject_fails_and_cancel_cancels() {
-    WorkflowFixture fixture;
-    CountingTool counter;
-    // Both scenarios consume one failing dispatch each.
-    counter.failures_first = 2;
-    MIRA_CHECK(register_registration(*fixture.registry_, counter.registration()));
-    auto workflow = fixture.make_workflow();
-
-    auto definition = full_policy_definition("interactive-reject");
-    definition.steps = {tool_step("counter", std::nullopt)};
-    const auto created = workflow->create_run(definition, JsonValue{JsonValue::Object{}},
-                                              WorkflowPolicy::Interactive);
-    MIRA_CHECK(created.has_value());
-    MIRA_CHECK(workflow->execute_run(created.value().run_id, drive_context()).value().state ==
-               WorkflowRunState::WaitingUser);
-
-    // A wrong digest is rejected without settling the decision.
-    const auto decision = workflow->pending_decision_request(created.value().run_id);
-    MIRA_CHECK(decision.has_value());
-    auto wrong = decision.value().payload_digest;
-    wrong.bytes[0] ^= static_cast<std::uint8_t>(0x01);
-    const auto mismatch =
-        workflow->resolve_decision(created.value().run_id, decision.value().decision_id, wrong,
-                                   WorkflowDecisionResolution::Accept);
-    MIRA_CHECK(!mismatch.has_value());
-    MIRA_CHECK(mismatch.error().code == ErrorCode::InvalidState);
-    MIRA_CHECK(workflow->run_snapshot(created.value().run_id).value().state ==
-               WorkflowRunState::WaitingUser);
-
-    const auto rejected = workflow->resolve_decision(
-        created.value().run_id, decision.value().decision_id, decision.value().payload_digest,
-        WorkflowDecisionResolution::Reject);
-    MIRA_CHECK(rejected.has_value());
-    MIRA_CHECK(workflow->run_snapshot(created.value().run_id).value().state ==
-               WorkflowRunState::Failed);
-
-    // A second scenario exercises cancel_run through the decision API.
-    const auto second = workflow->create_run(definition, JsonValue{JsonValue::Object{}},
-                                             WorkflowPolicy::Interactive);
-    MIRA_CHECK(second.has_value());
-    MIRA_CHECK(workflow->execute_run(second.value().run_id, drive_context()).value().state ==
-               WorkflowRunState::WaitingUser);
-    const auto second_decision = workflow->pending_decision_request(second.value().run_id);
-    MIRA_CHECK(second_decision.has_value());
-    const auto cancelled = workflow->resolve_decision(
-        second.value().run_id, second_decision.value().decision_id,
-        second_decision.value().payload_digest, WorkflowDecisionResolution::CancelRun);
-    MIRA_CHECK(cancelled.has_value());
-    MIRA_CHECK(workflow->run_snapshot(second.value().run_id).value().state ==
-               WorkflowRunState::Cancelled);
-    return 0;
-}
-
 int escalation_budget_bounds_wait_cycles() {
     WorkflowFixture fixture;
     CountingTool counter;
@@ -356,8 +256,6 @@ int main() {
         escalation_hook_escalates_on_failure,
         agent_assisted_checkpoint_hands_off_before_execution,
         checkpoint_revisits_hand_off_each_loop_arrival,
-        interactive_failure_raises_a_waiting_user_decision,
-        interactive_decision_reject_fails_and_cancel_cancels,
         escalation_budget_bounds_wait_cycles,
         strict_and_dry_run_never_escalate,
         wait_states_track_their_carrier_states,

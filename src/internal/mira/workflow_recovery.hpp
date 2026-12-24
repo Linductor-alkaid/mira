@@ -42,8 +42,7 @@ namespace mira {
 // model profile or a zero concurrent-attempt capacity are rejected by
 // validate(), which the constructor calls.
 struct WorkflowRecoveryConfig final {
-    // Per-run recovery attempt ceiling (RULE-08); exhausting it defers to the
-    // host instead of settling the run.
+    // Exhaustion aborts this attempt without settling the run.
     std::uint32_t max_attempts_per_run = 8;
     // Deadline handed to every recovery model request through the
     // OperationContext; also bounds the shutdown drain budget.
@@ -74,9 +73,7 @@ struct WorkflowRecoveryConfig final {
     [[nodiscard]] Result<void> validate() const;
 };
 
-// The settled result of one recovery attempt (design §5.2). The shared
-// invariant of DeferredToHost and Aborted: the run is left in WaitingAgent —
-// the orchestrator changed nothing.
+// Aborted ends the attempt, not the run; inspect the current run state separately.
 struct WorkflowRecoveryAttempt final {
     WorkflowRunId run_id;
     WorkflowId workflow_id;
@@ -88,7 +85,7 @@ struct WorkflowRecoveryAttempt final {
     // Closed-set reason code ("not-waiting-agent", "attempt-in-progress",
     // "attempt-budget-exhausted", "run-state-changed",
     // "epoch-advanced", "cancelled", "shutdown", "model-unavailable",
-    // "decision-invalid", "decision-need-user", "patch-rejected:<code>",
+    // "decision-invalid", "patch-rejected:<code>",
     // "resume-rejected"); empty when the outcome itself carries the cause.
     std::string reason_code;
     // Canonical digest of the accepted model decision, when one was parsed.
@@ -112,13 +109,12 @@ struct WorkflowRecoveryHandle final {
     [[nodiscard]] Result<WorkflowRecoveryAttempt> wait(std::chrono::milliseconds timeout) const;
 };
 
-// The four-action closed set of mira.workflow.recovery-decision.v1
+// The three-action closed set of mira.workflow.recovery-decision.v1
 // (DEC-031 §3).
 enum class WorkflowRecoveryDecisionAction : std::uint8_t {
     PatchAndResume,
     Resume,
     Cancel,
-    NeedUser,
 };
 
 [[nodiscard]] std::string workflow_recovery_action_name(WorkflowRecoveryDecisionAction action);
@@ -129,7 +125,8 @@ parse_workflow_recovery_action(std::string_view name);
 // used_lessons is an audit reference only (never authorization, RULE-09);
 // rationale is bounded and never enters events.
 struct WorkflowRecoveryDecision final {
-    WorkflowRecoveryDecisionAction action = WorkflowRecoveryDecisionAction::NeedUser;
+    explicit WorkflowRecoveryDecision(WorkflowRecoveryDecisionAction parsed) : action(parsed) {}
+    WorkflowRecoveryDecisionAction action;
     std::vector<WorkflowPatchEntry> patch_entries;
     std::vector<std::string> used_lessons;
     std::string rationale;

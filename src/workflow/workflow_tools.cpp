@@ -3,7 +3,6 @@
 #include <mira/model_schema.hpp>
 
 #include <array>
-#include <optional>
 #include <span>
 #include <utility>
 
@@ -43,11 +42,10 @@ namespace {
     return JsonValue{std::move(values)};
 }
 
-constexpr std::array<std::string_view, 5> kPolicyNames = {"strict", "recoverable", "agent_assisted",
-                                                          "interactive", "dry_run"};
-constexpr std::array<std::string_view, 8> kRunStateNames = {
-    "created",       "running",   "paused", "waiting_user",
-    "waiting_agent", "completed", "failed", "cancelled"};
+constexpr std::array<std::string_view, 4> kPolicyNames = {"strict", "recoverable", "agent_assisted",
+                                                          "dry_run"};
+constexpr std::array<std::string_view, 7> kRunStateNames = {
+    "created", "running", "paused", "waiting_agent", "completed", "failed", "cancelled"};
 constexpr std::array<std::string_view, 3> kPatchTargets = {"run_parameters", "step_arguments",
                                                            "execution_policy"};
 constexpr std::array<std::string_view, 3> kPatchOps = {"set", "unset", "skip"};
@@ -91,24 +89,6 @@ template <std::size_t N>
     return JsonValue{std::move(value)};
 }
 
-// "array" schema over one item schema; min_items is omitted when absent
-// (empty arrays allowed, e.g. an absent proposal).
-[[nodiscard]] JsonValue bounded_array_schema(JsonValue items_schema,
-                                             std::optional<std::int64_t> min_items,
-                                             std::int64_t max_items) {
-    JsonValue::Object array;
-    array.emplace_back("type", "array");
-    if (min_items.has_value()) {
-        array.emplace_back("minItems", *min_items);
-    }
-    array.emplace_back("maxItems", max_items);
-    array.emplace_back("items", std::move(items_schema));
-    return JsonValue{std::move(array)};
-}
-
-// One patch entry on the wire: shared by patch_workflow's patch_entries and
-// the request_user_input proposal — both parse through
-// parse_workflow_patch_entries, so the schemas must not drift.
 [[nodiscard]] JsonValue patch_entry_schema() {
     JsonValue::Object entry_properties;
     entry_properties.emplace_back("target", enum_string_schema(kPatchTargets));
@@ -131,6 +111,15 @@ template <std::size_t N>
     entry.emplace_back("required", JsonValue{std::move(entry_required)});
     entry.emplace_back("additionalProperties", false);
     return JsonValue{std::move(entry)};
+}
+
+[[nodiscard]] JsonValue patch_entries_schema() {
+    JsonValue::Object array;
+    array.emplace_back("type", "array");
+    array.emplace_back("minItems", 1);
+    array.emplace_back("maxItems", 32);
+    array.emplace_back("items", patch_entry_schema());
+    return JsonValue{std::move(array)};
 }
 
 [[nodiscard]] JsonValue run_workflow_parameters_schema() {
@@ -168,7 +157,7 @@ template <std::size_t N>
     properties.emplace_back("workflow_id", id_pattern());
     properties.emplace_back("run_id", id_pattern());
     properties.emplace_back("patch_id", id_pattern());
-    properties.emplace_back("patch_entries", bounded_array_schema(patch_entry_schema(), 1, 32));
+    properties.emplace_back("patch_entries", patch_entries_schema());
     JsonValue::Array required;
     required.emplace_back("workflow_id");
     required.emplace_back("run_id");
@@ -473,93 +462,6 @@ JsonValue workflow_operation_error_envelope(const Error &error) {
         object.emplace_back("operation_id", error.operation_id->to_string());
     }
     return JsonValue{std::move(object)};
-}
-
-namespace {
-
-[[nodiscard]] JsonValue request_user_input_parameters_schema() {
-    JsonValue::Object prompt;
-    prompt.emplace_back("type", "string");
-    prompt.emplace_back("minLength", static_cast<std::int64_t>(1));
-    prompt.emplace_back("maxLength", static_cast<std::int64_t>(kWorkflowEventMaxSummaryBytes));
-    prompt.emplace_back("description",
-                        "Pre-sanitized question summary; the host owns input sanitization");
-    JsonValue::Object properties;
-    properties.emplace_back("workflow_id", id_pattern());
-    properties.emplace_back("run_id", id_pattern());
-    properties.emplace_back("prompt", JsonValue{std::move(prompt)});
-    properties.emplace_back("proposal",
-                            bounded_array_schema(patch_entry_schema(), std::nullopt, 32));
-    JsonValue::Array required;
-    required.emplace_back("workflow_id");
-    required.emplace_back("run_id");
-    required.emplace_back("prompt");
-    return object_schema(std::move(properties), std::move(required));
-}
-
-[[nodiscard]] JsonValue request_user_input_result_schema() {
-    JsonValue::Object properties;
-    properties.emplace_back("decision_id", id_pattern());
-    JsonValue::Object state;
-    state.emplace_back("type", "string");
-    JsonValue::Array state_values;
-    state_values.emplace_back(std::string{"waiting_user"});
-    state.emplace_back("enum", JsonValue{std::move(state_values)});
-    properties.emplace_back("state", JsonValue{std::move(state)});
-    JsonValue::Object root;
-    root.emplace_back("type", "object");
-    root.emplace_back("properties", JsonValue{std::move(properties)});
-    JsonValue::Array required;
-    required.emplace_back("decision_id");
-    required.emplace_back("state");
-    root.emplace_back("required", std::move(required));
-    root.emplace_back("additionalProperties", false);
-    return JsonValue{std::move(root)};
-}
-
-} // namespace
-
-const WorkflowUserInputToolSpec &workflow_request_user_input_spec() {
-    static const WorkflowUserInputToolSpec built = [] {
-        WorkflowUserInputToolSpec spec;
-        spec.description =
-            "Raise a WaitingUser decision point on one interactive workflow run; the "
-            "optional proposal is a patch applied when the user accepts";
-        spec.parameters_schema = schema_of(request_user_input_parameters_schema());
-        spec.result_schema = schema_of(request_user_input_result_schema());
-        spec.error_schema = schema_of(error_schema());
-        return spec;
-    }();
-    return built;
-}
-
-Result<void> validate_request_user_input_arguments(const JsonValue &arguments) {
-    const WorkflowUserInputToolSpec &spec = workflow_request_user_input_spec();
-    if (auto gate = gate_schema_subset(spec.parameters_schema); !gate.has_value()) {
-        return gate.error();
-    }
-    const auto violations = validate_instance_against_schema(arguments, spec.parameters_schema);
-    if (!violations.empty()) {
-        Error error = tool_error(ErrorCode::InvalidArgument,
-                                 "request_user_input arguments failed schema validation");
-        error.safe_message += ": ";
-        error.safe_message += violations.front().message;
-        return error;
-    }
-    if (const auto *proposal = arguments.find("proposal"); proposal != nullptr) {
-        if (auto entries = parse_workflow_patch_entries(*proposal); !entries.has_value()) {
-            return entries.error();
-        }
-    }
-    return Result<void>{};
-}
-
-Result<std::vector<WorkflowPatchEntry>> request_user_input_proposal(const JsonValue &arguments) {
-    const auto *proposal = arguments.find("proposal");
-    if (proposal == nullptr) {
-        return std::vector<WorkflowPatchEntry>{};
-    }
-    return parse_workflow_patch_entries(*proposal);
 }
 
 } // namespace mira

@@ -21,7 +21,6 @@ enum class WorkflowPolicy : std::uint8_t {
     Strict,
     Recoverable,
     AgentAssisted,
-    Interactive,
     DryRun,
 };
 
