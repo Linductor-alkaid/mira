@@ -36,11 +36,11 @@ namespace {
     const auto payload = parse_json(envelope.payload.data);
     const auto *detail = event_detail(payload);
     if (detail == nullptr) {
-        return projection_error("UserMessageInjected payload is not readable");
+        return projection_error(envelope.payload.type + " payload is not readable");
     }
     const auto *text = detail->find("text");
     if (text == nullptr || !text->is_string()) {
-        return projection_error("UserMessageInjected payload carries no text");
+        return projection_error(envelope.payload.type + " payload carries no text");
     }
     ConversationEntry entry;
     entry.kind = ConversationEntry::Kind::UserMessage;
@@ -278,12 +278,13 @@ Result<AppendReceipt> append_conversation_memory_reset(IEventStore &store, Runti
 
 Result<std::optional<ConversationEntry>> project_conversation_entry(const EventEnvelope &envelope) {
     const auto &type = envelope.payload.type;
-    if (type != "UserMessageInjected" && type != "AssistantSpeech" && type != "LoopSettled" &&
-        type != "ConversationSettled")
+    if (type != "UserMessageInjected" && type != "RoleMessageInjected" &&
+        type != "AssistantSpeech" && type != "LoopSettled" && type != "ConversationSettled")
         return std::optional<ConversationEntry>{};
-    auto projected = type == "UserMessageInjected" ? user_message_entry(envelope)
-                     : type == "AssistantSpeech"   ? assistant_speech_entry(envelope)
-                                                   : loop_outcome_entry(envelope);
+    auto projected = (type == "UserMessageInjected" || type == "RoleMessageInjected")
+                         ? user_message_entry(envelope)
+                     : type == "AssistantSpeech" ? assistant_speech_entry(envelope)
+                                                  : loop_outcome_entry(envelope);
     if (!projected)
         return projected.error();
     return std::optional<ConversationEntry>{std::move(projected).value()};

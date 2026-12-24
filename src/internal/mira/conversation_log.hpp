@@ -52,7 +52,7 @@ append_conversation_memory_reset(IEventStore &store, RuntimeId runtime, SessionI
 project_conversation_entry(const EventEnvelope &envelope);
 
 // Rebuilds the conversation view for one session from `UserMessageInjected`,
-// `AssistantSpeech` (both ConversationLoop, DEC-104) and both `LoopSettled`
+// internal `RoleMessageInjected`, `AssistantSpeech` (both ConversationLoop, DEC-104) and both `LoopSettled`
 // (AgentLoop) and `ConversationSettled` (ConversationLoop) events in session
 // order. Recognized events with unreadable required payloads fail closed;
 // unrelated event types are skipped without parsing their payloads.

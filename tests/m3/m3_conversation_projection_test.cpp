@@ -255,7 +255,8 @@ int assistant_speech_corruption_fails_closed() {
 
 int recognized_corruption_fails_closed() {
     for (const std::string type :
-         {"UserMessageInjected", "AssistantSpeech", "LoopSettled", "ConversationSettled"}) {
+         {"UserMessageInjected", "RoleMessageInjected", "AssistantSpeech", "LoopSettled",
+          "ConversationSettled"}) {
         for (const std::string payload : {"{bad-json", "{}", R"({"detail":[]})", R"({"detail":{}})",
                                           R"({"detail":{"outcome":7,"text":7}})"}) {
             MemoryEventStore store;
@@ -268,6 +269,27 @@ int recognized_corruption_fails_closed() {
             MIRA_CHECK(view.error().safe_message.find(type) != std::string::npos);
         }
     }
+    return 0;
+}
+
+int role_message_injection_is_shared_experience() {
+    MemoryEventStore store;
+    const auto session = SessionId::generate();
+    MIRA_CHECK(store.append(event(
+        session, "RoleMessageInjected",
+        R"({"detail":{"text":"task progress: archive verified","received_at_ns":123}})")));
+    MIRA_CHECK(store.append(event(
+        session, "AssistantSpeech",
+        R"({"detail":{"turn":1,"sensitivity":"Internal","text":"acknowledged"}})")));
+    const auto view = build_conversation_view(store, session);
+    MIRA_CHECK(view && view.value().size() == 2);
+    MIRA_CHECK(view.value()[0].kind == ConversationEntry::Kind::UserMessage);
+    MIRA_CHECK(view.value()[0].text == "task progress: archive verified");
+    MIRA_CHECK(view.value()[1].kind == ConversationEntry::Kind::AssistantSpeech);
+    const auto segments = segment_conversation(session, view.value(), {});
+    MIRA_CHECK(segments && segments.value().size() == 1);
+    MIRA_CHECK(segments.value()[0].text.find("task progress: archive verified") !=
+               std::string::npos);
     return 0;
 }
 
@@ -334,6 +356,9 @@ int main() {
         return status;
     }
     if (const int status = recognized_corruption_fails_closed(); status != 0) {
+        return status;
+    }
+    if (const int status = role_message_injection_is_shared_experience(); status != 0) {
         return status;
     }
     return segment_lines_carry_role_prefixes();
