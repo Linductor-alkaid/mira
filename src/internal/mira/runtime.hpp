@@ -139,8 +139,6 @@ class MiraRuntime final {
                                            const OperationContext &context = {});
     [[nodiscard]] AgentRoleContextSnapshot agent_role_context(AgentRole role) const;
     Result<void> cancel_agent_role_turns();
-    Result<void> request_agent_role_human_takeover();
-    Result<void> release_agent_role_human_takeover();
     Result<void> close_agent_role_runtime(std::chrono::milliseconds timeout);
     // The single internal task-agent activation boundary. Every trigger kind
     // uses the same shared AgentLoop implementation and differs only in audited

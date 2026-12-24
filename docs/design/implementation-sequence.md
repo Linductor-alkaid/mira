@@ -1,6 +1,6 @@
 # 新版实施顺序与受限验证
 
-> 状态：Accepted · 版本：1.4 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Accepted · 版本：1.5 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
 > 工作项：[M43-08](../plans/m43-convergence-plan.md) · 决策：[DEC-308](../decisions/DEC-308-implementation-sequence.md)、[DEC-317](../decisions/DEC-317-role-context-and-action.md)、[DEC-321](../decisions/DEC-321-real-service-dependencies.md)
 
@@ -36,7 +36,7 @@ B01–B07 由 Mira Maintainers 负责；B08 由 Mirage 集成者负责，Mira Ma
 | B07 | B06 | Mira 全服务受限复验。用同一候选版本和干净消费工程，不用内部装配替代 | 两种消费均实际打开、收件、控制、关闭、重开；全跑 §3 和前七组适用门禁。模拟器行为、两个 Android 目标架构交叉链接、可用平台行为分别留证。见[安装测试](../../tests/cmake/RunInstalledConsumer.cmake#L45)、[平台验收 §5](asset-convergence.md) |
 | B08 | B07 | Mirage 一次替换装配，撤宿主会话、历史拼接、分步准入、独立到期、任务与 Workflow 入口、重复工具注册。保留认证、展示、确认、平台工具、真实回执和外部执行器所有权 | 核对源码依赖无私加内部路径。空历史启动、换窗续谈、忙时改附件、到期、接管和关闭重开；按 §3 对照平台记录，实测 §4。旧请求不能触发工作。见[入口 §1、§4](conversation-cutover.md)、[任务 §5](task-convergence.md) |
 
-B02 起，每增加异步路径都重做正常、部分启动失败、提交拒绝、异常、取消、超时、接管和关闭竞态。按[运行设计 §2–4](runtime-lifecycle.md)由运行协调保留句柄，有限任务用 Kairo `submit_auto` 并消费 future，阻塞工作用可解除的 worker，周期唤醒用 timer，连续控制用实时或低延迟能力。停生产、协作取消、回收控制与 worker、结清有限工作及必要写入，最后由外部非 worker 所有者 `shutdown(true)`。共享执行器的其他使用者不随服务关停。
+B02 起，每增加异步路径都重做正常、部分启动失败、提交拒绝、异常、取消、超时和关闭竞态。人工占用在涉及该资源的工具与平台边界验证，同时检查无关推理不中断；不为纯推理路径增加接管接口（[DEC-324](../decisions/DEC-324-internal-role-handoff-boundary.md)）。按[运行设计 §2–4](runtime-lifecycle.md)由运行协调保留句柄，有限任务用 Kairo `submit_auto` 并消费 future，阻塞工作用可解除的 worker，周期唤醒用 timer，连续控制用实时或低延迟能力。停生产、协作取消、回收控制与 worker、结清有限工作及必要写入，最后由外部非 worker 所有者 `shutdown(true)`。共享执行器的其他使用者不随服务关停。
 
 ## 3. 逐场景复验表
 

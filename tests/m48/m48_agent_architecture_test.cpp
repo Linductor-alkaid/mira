@@ -188,7 +188,7 @@ int role_turns_are_explicit_and_share_conversation_loop() {
     return 0;
 }
 
-int role_turn_lifecycle_is_cancelled_and_takeover_safe() {
+int role_turn_cancel_discards_late_answers_without_closing() {
     MiraRuntime runtime;
     MIRA_CHECK(runtime.initialize());
     auto events = std::make_shared<MemoryEventStore>();
@@ -220,25 +220,21 @@ int role_turn_lifecycle_is_cancelled_and_takeover_safe() {
     {
         const std::lock_guard lock(probe->mutex);
         probe->entered = false;
+        probe->ignore_cancel = true;
     }
-    MIRA_CHECK(runtime.accept_external_agent_message({"m-takeover", "take over"}));
-    const auto active_takeover = runtime.advance_outward_agent("m-takeover");
-    MIRA_CHECK(active_takeover && probe->wait_entered());
-    MIRA_CHECK(runtime.request_agent_role_human_takeover());
-    MIRA_CHECK(active_takeover.value().wait_for(3s) == std::future_status::ready);
-    const auto takeover_cancelled = active_takeover.value().get();
-    MIRA_CHECK(takeover_cancelled &&
-              takeover_cancelled.value().outcome == ConversationOutcome::Cancelled);
+    MIRA_CHECK(runtime.accept_external_agent_message({"m-late", "late answer"}));
+    const auto late = runtime.advance_outward_agent("m-late");
+    const bool entered = late && probe->wait_entered();
+    const auto stop = runtime.cancel_agent_role_turns();
+    // Release even on a failed assertion: this provider deliberately ignores cancellation.
+    probe->release();
+    MIRA_CHECK(entered && stop);
+    MIRA_CHECK(late.value().wait_for(3s) == std::future_status::ready);
+    const auto discarded = late.value().get();
+    MIRA_CHECK(discarded && discarded.value().outcome == ConversationOutcome::Cancelled);
 
-    const auto blocked_by_takeover = runtime.advance_outward_agent("m-takeover");
-    MIRA_CHECK(!blocked_by_takeover && blocked_by_takeover.error().code == ErrorCode::InvalidState);
-    MIRA_CHECK(runtime.release_agent_role_human_takeover());
-    {
-        const std::lock_guard lock(probe->mutex);
-        probe->blocked = false;
-    }
-    MIRA_CHECK(runtime.accept_external_agent_message({"m-after-takeover", "continue"}));
-    const auto resumed = runtime.advance_outward_agent("m-after-takeover");
+    MIRA_CHECK(runtime.accept_external_agent_message({"m-next", "continue"}));
+    const auto resumed = runtime.advance_outward_agent("m-next");
     MIRA_CHECK(resumed);
     MIRA_CHECK(resumed.value().wait_for(3s) == std::future_status::ready);
     const auto resumed_result = resumed.value().get();
@@ -246,7 +242,7 @@ int role_turn_lifecycle_is_cancelled_and_takeover_safe() {
               resumed_result.value().outcome == ConversationOutcome::Answered);
 
     MIRA_CHECK(runtime.close_agent_role_runtime(3s));
-    const auto after_close = runtime.advance_outward_agent("m-after-takeover");
+    const auto after_close = runtime.advance_outward_agent("m-next");
     MIRA_CHECK(!after_close && after_close.error().code == ErrorCode::InvalidState);
     MIRA_CHECK(runtime.finish_shutdown().clean);
     return 0;
@@ -301,7 +297,7 @@ int main() {
         return result;
     if (const auto result = role_turns_are_explicit_and_share_conversation_loop(); result != 0)
         return result;
-    if (const auto result = role_turn_lifecycle_is_cancelled_and_takeover_safe(); result != 0)
+    if (const auto result = role_turn_cancel_discards_late_answers_without_closing(); result != 0)
         return result;
     return duplicate_activation_is_rejected_by_internal_owner();
 }

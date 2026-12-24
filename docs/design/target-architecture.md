@@ -1,8 +1,8 @@
 # Mira 目标架构：谁能改变哪一项事实
 
-> 状态：Accepted · 版本：1.3 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Accepted · 版本：1.4 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
-> 范围：[M42-01](../plans/m42-target-architecture.md) · 依据：[产品需求基线 1.4](product-requirements.md)、[DEC-294](../decisions/DEC-294-product-baseline.md) · 决策：[DEC-295](../decisions/DEC-295-state-ownership.md)、[DEC-316](../decisions/DEC-316-external-timeline.md)、[DEC-317](../decisions/DEC-317-role-context-and-action.md)
+> 范围：[M42-01](../plans/m42-target-architecture.md) · 依据：[产品需求基线 1.5](product-requirements.md)、[DEC-294](../decisions/DEC-294-product-baseline.md) · 决策：[DEC-295](../decisions/DEC-295-state-ownership.md)、[DEC-316](../decisions/DEC-316-external-timeline.md)、[DEC-317](../decisions/DEC-317-role-context-and-action.md)
 
 甲让 Mira 每周一发报表。Mira 已经回复“好”，但周一还没到。**这时有一条已经说过的话，
 可能有一个已经生效的安排，却不需要有一个从现在运行到下周的父智能体。** 周一发送完毕后，
@@ -76,7 +76,8 @@ Mirage ── open + receive ──→ 运行协调（受理）──→ 对外�
 | 事实及其范围 | 唯一写入方 | 其他部分能做什么，不能做什么 | 依据 |
 | --- | --- | --- | --- |
 | 来源、渠道回执、设备实际限制、资源授权原件 | 宿主或相应资源提供方 | Mira 校验来源并记录所见证据；授权不能由模型或消息正文创造 | P-01、P-02、T-01 |
-| 服务开闭、输入受理与重投结果、资源接管、在途工作句柄 | 运行协调 | 宿主可请求关闭、取消或接管；执行器入队不等于可靠收件 | I-01、R-01、R-02 |
+| 服务开闭、输入受理与重投结果、在途工作句柄 | 运行协调 | 宿主启动或停止实例，不接管内部执行；执行器入队不等于可靠收件 | I-01、R-01、R-02 |
+| 共享资源当前占用及在途输入释放 | 相关工具共用的平台适配器 | 工具返回资源状态和动作结果；运行协调可唤醒等待工作，不另设角色或会话接管开关 | [DEC-324](../decisions/DEC-324-internal-role-handoff-boundary.md)、R-01 |
 | 更正是否尚待辨认、相关动作是否暂缓 | 运行协调 | 角色判断关联范围；暂缓不等于已改约。任务不能凭旧快照放行 | I-02 |
 | 自主意向、接纳或拒绝、约定修订、通知决定、期次与履约依据 | 意向与约定 | 决策角色提出变更，任务提交证据。定时器只提示复查；历史发言不随改约变化 | G-01、G-02、G-03 |
 | Mira 当前的行动意向与范围 | 意向与约定 | 决策智能体给出指导，对外智能体据此自主行动；能力执行不再裁决意图 | I-03、T-01 |

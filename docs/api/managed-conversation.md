@@ -37,7 +37,7 @@
 | 操作 | 边界 |
 | --- | --- |
 | `inspect`、`progress`、`history` | 按原件核对受理、按受理依据看工作与可见结果、按游标只读查历史。受理依据不是工作 ID 或操作 ID。查询不派发工作 |
-| `control`、`inspect_control` | 以独立请求 ID 取消指定工作、接管或释放资源，按原请求核对。携带相应工作或资源和代次，不能以旧释放解除新接管。`Draining` 不表示已收回控制。自然语言请求仍走 `receive` |
+| `control`、`inspect_control` | **未接线的历史声明，不作为接入指引。** `CancelWork`、`TakeOver`、`Release` 仍在头文件中。按 [DEC-324](../decisions/DEC-324-internal-role-handoff-boundary.md)，不通过对话服务控制具体任务或占用设备；消息走 `receive`，设备占用由平台工具处理 |
 | `define_workflow` | 仅提交带版本的人工流程定义，返回 `WorkflowId`。不在宿主启动流程、不选择执行器 |
 | `close` | 关闭本实例，不撤销承诺。`Draining` 时保留依赖和回收责任，继续核对同一次关闭，不并行重开。`Closed` 表示本地已回收；`ClosedWithPendingEffects` 另列尚未查清的操作。两者都不等于全部业务成功 |
 

@@ -1,6 +1,6 @@
 # Mira 产品需求基线
 
-> 状态：Accepted · 版本：1.4（[DEC-303](../decisions/DEC-303-task-convergence.md) 取消 Harness 工作预算；[DEC-317](../decisions/DEC-317-role-context-and-action.md) 明确角色上下文与行动决定；[DEC-316](../decisions/DEC-316-external-timeline.md) 修订 P-02、I-03、I-05；沿用 [DEC-309](../decisions/DEC-309-basic-tool-choice.md) 对 T-02 的修订）
+> 状态：Accepted · 版本：1.5（[DEC-324](../decisions/DEC-324-internal-role-handoff-boundary.md) 澄清 P-03、R-01 的控制范围；[DEC-303](../decisions/DEC-303-task-convergence.md) 取消 Harness 工作预算；[DEC-317](../decisions/DEC-317-role-context-and-action.md) 明确角色上下文与行动决定；[DEC-316](../decisions/DEC-316-external-timeline.md) 修订 P-02、I-03、I-05；沿用 [DEC-309](../decisions/DEC-309-basic-tool-choice.md) 对 T-02 的修订）
 >
 > 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
@@ -30,8 +30,9 @@
 不是串起消息的前提。来信地址不决定 Mira 下一次向谁发言。
 
 **P-03　唯一完整服务。** 对同一 Mira，只向宿主提供 `ManagedConversation::open` 建立的完整
-持久化对话服务，通过 `receive` 提交外部消息。状态观察、取消、接管和关闭是控制能力，不是
-其他对话入口。宿主可展示历史，不可为 Mira 创建、切换或关闭一段上下文。内部保留任务、会话、
+持久化对话服务，通过 `receive` 提交外部消息。部署者直接控制的是整个实例的启动与停止，
+不接管角色、指定内部步骤或直接取消某个任务。要求 Mira 改变计划的消息仍走 `receive`，由 Mira 决定。
+宿主可展示历史，不可为 Mira 创建、切换或关闭一段上下文。内部保留任务、会话、
 执行代次与回执身份；一轮可关联已有工作，一项工作也可跨多轮、跨重启。
 
 | 边界 | 必须承担的责任 | 不应承担的责任 |
@@ -234,8 +235,9 @@
 ## 7. 运行中不能失去的保证
 
 **R-01　可中断、可交接。** 任务按显式、有界、可观察的状态推进，取消与终态幂等。截止时间不是
-强制终止。旧代次或迟到结果只用于核对，不得重启终态任务。人工接管先封住相关资源的新动作，
-安全停止或收敛在途控制；无关资源不一刀切。恢复先重新观察，低频模型不进入高频控制环。
+强制终止。旧代次或迟到结果只用于核对，不得重启终态任务。人使用设备时，相关工具及平台适配器先阻止
+同一资源的新动作，安全停止在途控制。资源占用不暂停智能体，也不取消任务。资源空闲后自动恢复
+可用，行动前先重新观察。低频模型不进入高频控制环。
 
 **R-02　受管并发。** 外部所有者初始化并最终关闭 Kairo。Mira 持有并回收内部工作句柄，有限任务、
 阻塞工作、定时和实时控制分别使用 Kairo 对应能力。拒绝、异常、超时、取消和关闭中的提交必须可见，

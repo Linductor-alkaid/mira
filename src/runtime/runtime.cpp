@@ -259,28 +259,6 @@ Result<void> MiraRuntime::cancel_agent_role_turns() {
     return owner->request_cancel();
 }
 
-Result<void> MiraRuntime::request_agent_role_human_takeover() {
-    std::shared_ptr<AgentRoleRuntime> owner;
-    {
-        std::lock_guard admission(impl_->admission_mutex);
-        owner = impl_->agent_roles;
-    }
-    if (!owner)
-        return {};
-    return owner->request_human_takeover();
-}
-
-Result<void> MiraRuntime::release_agent_role_human_takeover() {
-    std::shared_ptr<AgentRoleRuntime> owner;
-    {
-        std::lock_guard admission(impl_->admission_mutex);
-        owner = impl_->agent_roles;
-    }
-    if (!owner)
-        return {};
-    return owner->release_human_takeover();
-}
-
 Result<TaskAgentActivation> MiraRuntime::activate_task_agent(TaskAgentActivationRequest request) {
     std::shared_ptr<TaskAgentRuntime> owner;
     {

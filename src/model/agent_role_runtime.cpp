@@ -182,9 +182,6 @@ AgentRoleRuntime::advance(AgentRole role, std::string input_id, const OperationC
     std::unique_lock lock(mutex_);
     if (closed_)
         return role_error(ErrorCode::InvalidState, "agent role runtime is closed");
-    if (human_takeover_)
-        return role_error(ErrorCode::InvalidState,
-                          "agent role runtime is under human takeover");
     if (!gateway_)
         return role_error(ErrorCode::InvalidState, "agent role loops are not configured");
 
@@ -320,7 +317,8 @@ AgentRoleRuntime::advance(AgentRole role, std::string input_id, const OperationC
     return active_state->result;
 }
 
-Result<void> AgentRoleRuntime::stop_active_locked(const char *reason) {
+Result<void> AgentRoleRuntime::request_cancel() {
+    std::lock_guard lock(mutex_);
     if (closed_)
         return role_error(ErrorCode::InvalidState, "agent role runtime is closed");
     if (outward_active_.worker)
@@ -329,33 +327,10 @@ Result<void> AgentRoleRuntime::stop_active_locked(const char *reason) {
         decision_active_.worker->request_stop();
     return append_event(
         "MiraAgentRoleStopRequested",
-        JsonValue::Object{{"reason", reason}, {"outward_running", outward_active_.running},
+        JsonValue::Object{{"reason", "cancelled"},
+                          {"outward_running", outward_active_.running},
                           {"decision_running", decision_active_.running}},
         {});
-}
-
-Result<void> AgentRoleRuntime::request_cancel() {
-    std::lock_guard lock(mutex_);
-    return stop_active_locked("cancelled");
-}
-
-Result<void> AgentRoleRuntime::request_human_takeover() {
-    std::lock_guard lock(mutex_);
-    if (closed_)
-        return role_error(ErrorCode::InvalidState, "agent role runtime is closed");
-    human_takeover_ = true;
-    return stop_active_locked("human-takeover");
-}
-
-Result<void> AgentRoleRuntime::release_human_takeover() {
-    std::lock_guard lock(mutex_);
-    if (closed_)
-        return role_error(ErrorCode::InvalidState, "agent role runtime is closed");
-    if (!human_takeover_)
-        return {};
-    human_takeover_ = false;
-    return append_event("MiraAgentRoleTakeoverReleased",
-                        JsonValue::Object{{"role_runtime", "mira"}}, {});
 }
 
 Result<TaskAgentActivation>

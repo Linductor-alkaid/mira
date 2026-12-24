@@ -125,11 +125,7 @@ class AgentRoleRuntime final {
     [[nodiscard]] AgentRoleContextSnapshot context_snapshot(AgentRole role) const;
 
     // Cancels currently running role turns without closing the role runtime.
-    // A human takeover additionally blocks new autonomous role turns until
-    // release_human_takeover() is called.
     [[nodiscard]] Result<void> request_cancel();
-    [[nodiscard]] Result<void> request_human_takeover();
-    [[nodiscard]] Result<void> release_human_takeover();
     [[nodiscard]] Result<void> close(std::chrono::milliseconds timeout);
 
   private:
@@ -158,7 +154,6 @@ class AgentRoleRuntime final {
     advance(AgentRole role, std::string input_id, const OperationContext &context);
     [[nodiscard]] Result<ActiveRoleLoop *> active_loop(AgentRole role);
     [[nodiscard]] const Entry *find_entry(AgentRole role, const std::string &input_id) const;
-    [[nodiscard]] Result<void> stop_active_locked(const char *reason);
 
     MiraRuntime &runtime_;
     kairo::Executor &executor_;
@@ -183,7 +178,6 @@ class AgentRoleRuntime final {
     std::vector<Entry> memory_context_;
     std::uint64_t outward_sequence_ = 0;
     std::uint64_t handoff_sequence_ = 0;
-    bool human_takeover_ = false;
     bool closed_ = false;
 };
 
