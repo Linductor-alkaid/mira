@@ -44,7 +44,8 @@ M48-12 需要由决策智能体查询、调整、撤销和记录履行约定，�
 - `src/internal/mira/agent_role_runtime.hpp`：运行时仅持有 `ICommitmentService`，不持有
   SQLite 类型。
 - `src/model/agent_role_runtime.cpp`：决策角色的四个工具、参数校验和 revision/evidence
-  传递。
+  传递；统一 Kairo one-shot timer 的到期发现、持久 receipt 到统一 `send_message` 的投递、
+  关闭/调整/结算后的重新挂载，以及重启后的消息与 timer 恢复。
 - `tests/m48/m48_agent_architecture_test.cpp`：Fake service 验证决策角色可以按顺序查询、
   调整和履行；对外角色不会因该服务获得约定工具。
 
@@ -67,8 +68,11 @@ M48-12 需要由决策智能体查询、调整、撤销和记录履行约定，�
   在构造时固定绑定 `GoalOwner`，并复用现有列表、修订和结算事务；未新增约定存储或 Core 到 SQLite 的依赖。
 - 已实现持久到期通知去重和同一 SQLite 状态库重开后的 receipt 恢复：
   `goal_due_notifications` 由 schema `1.13` 创建/迁移，`notify_due` 对同一 `due_at` 返回首次
-  evidence。该能力仍是状态层准入记录，不代表 timer 已恢复或消息已投递。
-- 尚未实现统一 Kairo one-shot timer 驱动的到期发现、只向决策角色的 `send_message` 投递以及
-  重启后未投递 timer 的重新挂载；不得用宿主临时 callback 或第二扫描器填补。
-- 尚未接唯一 `open + receive`；B03 继续阻塞。
+  evidence。运行时使用该 evidence 作为稳定消息 ID，因此 receipt 重放不会重复唤醒角色。
+- 已实现统一 Kairo one-shot timer 驱动的到期发现：timer 只挂载下一次未来到期，发现后调用
+  `due`/`notify_due`，并通过统一 `send_message` 只发送给 `decision`；不创建任务，不增加第二
+  个 AgentLoop 或扫描器。消息关闭时保持未结，重启恢复未投递 timer；已交付消息恢复为 settled，
+  commitment-due 的可重试 skipped 仍可再次投递。
+- 当前仍未完成真实 runtime/host 的 `GoalOwner` 授权装配，也尚未接唯一 `open + receive`；
+  B03 继续阻塞。不得用宿主临时 callback 或第二扫描器填补这些缺口。
 - 本切片不宣称 Mirage/Miracle 接入，也不宣称真实模型或设备验证已完成。

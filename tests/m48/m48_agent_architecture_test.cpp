@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <chrono>
 #include <memory>
+#include <map>
 #include <string>
 #include <thread>
 #include <vector>
@@ -236,8 +237,11 @@ class FakeCommitmentService final : public ICommitmentService {
                                              CommitmentLifecycleState::Pending,
                                              "send the report", std::nullopt, std::nullopt}};
     int list_calls = 0;
+    int due_calls = 0;
+    int notify_calls = 0;
     int adjust_calls = 0;
     int settle_calls = 0;
+    std::map<std::string, EventId> notification_evidence;
     CommitmentLifecycleState last_settlement = CommitmentLifecycleState::Pending;
 
     Result<std::vector<CommitmentSnapshot>> list(const OperationContext &) const override {
@@ -245,15 +249,30 @@ class FakeCommitmentService final : public ICommitmentService {
         return records;
     }
 
-    Result<std::vector<CommitmentSnapshot>> due(WallTimePoint,
+    Result<std::vector<CommitmentSnapshot>> due(WallTimePoint cutoff,
                                                 const OperationContext &) const override {
-        return records;
+        ++const_cast<FakeCommitmentService *>(this)->due_calls;
+        std::vector<CommitmentSnapshot> result;
+        for (const auto &record : records) {
+            if (record.state == CommitmentLifecycleState::Pending && record.due_at &&
+                *record.due_at <= cutoff)
+                result.push_back(record);
+        }
+        return result;
     }
 
     Result<CommitmentDueNotificationReceipt>
-    notify_due(std::string, std::uint64_t, WallTimePoint, EventId evidence,
+    notify_due(std::string id, std::uint64_t, WallTimePoint, EventId evidence,
                WallTimePoint notified_at, const OperationContext &) override {
-        return CommitmentDueNotificationReceipt{records.front(), evidence, notified_at, false};
+        ++notify_calls;
+        const auto found = notification_evidence.find(id);
+        if (found != notification_evidence.end())
+            return CommitmentDueNotificationReceipt{records.front(), found->second, notified_at, true};
+        notification_evidence.emplace(id, evidence);
+        for (const auto &record : records)
+            if (record.id == id)
+                return CommitmentDueNotificationReceipt{record, evidence, notified_at, false};
+        return failure(ErrorCode::NotFound, "commitment not found");
     }
 
     Result<CommitmentMutationReceipt> adjust(const CommitmentAdjustment &adjustment,
@@ -373,7 +392,7 @@ int decision_role_uses_the_commitment_service_tools() {
     MIRA_CHECK(fixture.configure(false, {}, {}, commitments));
     MIRA_CHECK(fixture.runtime->accept_external_agent_message({"commitment-1", "handle it"}));
     MIRA_CHECK(fixture.roles_log->wait("MiraAgentRoleLoopSettled", 2));
-    MIRA_CHECK(commitments->list_calls == 1);
+    MIRA_CHECK(commitments->list_calls >= 1);
     MIRA_CHECK(commitments->adjust_calls == 1);
     MIRA_CHECK(commitments->settle_calls == 1);
     MIRA_CHECK(commitments->last_settlement == CommitmentLifecycleState::Fulfilled);
@@ -387,6 +406,50 @@ int decision_role_uses_the_commitment_service_tools() {
     MIRA_CHECK(std::ranges::any_of(requests.front().tools, [](const auto &tool) {
         return tool.wire_name == "commitment_adjust" && tool.has_side_effects;
     }));
+    return 0;
+}
+
+
+int commitment_due_wakes_decision_without_creating_task() {
+    RoleFixture fixture;
+    auto commitments = std::make_shared<FakeCommitmentService>();
+    commitments->records.front().due_at =
+        WallTimePoint{std::chrono::system_clock::now().time_since_epoch()} - 100ms;
+    fixture.decision->script = {text_response("decision handled due commitment")};
+    MIRA_CHECK(fixture.configure(false, {}, {}, commitments));
+    MIRA_CHECK(fixture.roles_log->wait("MiraAgentMessageDelivered"));
+    MIRA_CHECK(fixture.roles_log->wait("MiraAgentRoleLoopSettled"));
+    MIRA_CHECK(commitments->due_calls == 1);
+    MIRA_CHECK(commitments->notify_calls == 1);
+    const auto requests = fixture.decision->recorded();
+    MIRA_CHECK(requests.size() == 1);
+    MIRA_CHECK(request_text(requests.front()).find("commitment-1") != std::string::npos);
+    MIRA_CHECK(fixture.roles_log->count("MiraAgentMessageScheduled") == 1);
+    return 0;
+}
+
+
+int commitment_due_restart_reuses_delivery_evidence() {
+    auto events = std::make_shared<SubagentTestLog>();
+    const auto owner = RuntimeId::generate();
+    auto commitments = std::make_shared<FakeCommitmentService>();
+    commitments->records.front().due_at =
+        WallTimePoint{std::chrono::system_clock::now().time_since_epoch()} - 100ms;
+    {
+        RoleFixture first(events, owner);
+        first.decision->script = {text_response("first due decision")};
+        MIRA_CHECK(first.configure(false, {}, {}, commitments));
+        MIRA_CHECK(events->wait("MiraAgentMessageDelivered"));
+        MIRA_CHECK(first.runtime->close_agent_role_runtime(3s));
+    }
+    const auto delivered_before = events->count("MiraAgentMessageDelivered");
+    RoleFixture second(events, owner);
+    second.decision->script = {text_response("must not duplicate due decision")};
+    MIRA_CHECK(second.configure(false, {}, {}, commitments));
+    std::this_thread::sleep_for(100ms);
+    MIRA_CHECK(commitments->notify_calls >= 2);
+    MIRA_CHECK(events->count("MiraAgentMessageDelivered") == delivered_before);
+    MIRA_CHECK(second.decision->recorded().empty());
     return 0;
 }
 
@@ -671,6 +734,10 @@ int main() {
         result != 0)
         return result;
     if (const auto result = decision_role_uses_the_commitment_service_tools(); result != 0)
+        return result;
+    if (const auto result = commitment_due_wakes_decision_without_creating_task(); result != 0)
+        return result;
+    if (const auto result = commitment_due_restart_reuses_delivery_evidence(); result != 0)
         return result;
     if (const auto result = self_message_wakes_the_same_role(); result != 0)
         return result;

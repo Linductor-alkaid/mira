@@ -133,6 +133,7 @@ AgentRoleRuntime::AgentRoleRuntime(kairo::Executor &executor, RuntimeId runtime_
     (void)restore_role_history(outward_active_);
     (void)restore_role_history(decision_active_);
     restore_scheduled_messages();
+    restore_commitment_due_schedule();
 }
 
 AgentRoleRuntime::~AgentRoleRuntime() {
@@ -382,6 +383,7 @@ Result<JsonValue> AgentRoleRuntime::adjust_commitment(const JsonValue &args,
     auto changed = commitments_->adjust(adjustment, EventId::generate(), context);
     if (!changed)
         return changed.error();
+    restore_commitment_due_schedule();
     return JsonValue{JsonValue::Object{{"commitment", commitment_json(changed.value().commitment)},
                                        {"evidence", changed.value().evidence.to_string()}}};
 }
@@ -401,6 +403,7 @@ Result<JsonValue> AgentRoleRuntime::settle_commitment(const JsonValue &args,
                                         EventId::generate(), context);
     if (!settled)
         return settled.error();
+    restore_commitment_due_schedule();
     return JsonValue{JsonValue::Object{{"commitment", commitment_json(settled.value().commitment)},
                                        {"evidence", settled.value().evidence.to_string()}}};
 }
@@ -417,7 +420,9 @@ Result<void> AgentRoleRuntime::send_message(AgentRole sender, std::string recipi
                                             std::string content,
                                             std::optional<WallTimePoint> send_at,
                                             const OperationContext &caller,
-                                            std::shared_ptr<TaskAgentRuntime> tasks) {
+                                            std::shared_ptr<TaskAgentRuntime> tasks,
+                                            std::optional<std::string> message_id,
+                                            std::string source) {
     if (recipient.empty() || content.empty())
         return role_error(ErrorCode::InvalidArgument, "message recipient and content are required");
     if (caller.cancelled_or_expired(Timestamp::now()))
@@ -454,29 +459,35 @@ Result<void> AgentRoleRuntime::send_message(AgentRole sender, std::string recipi
     const auto due = send_at.value_or(now);
     if (due.time_since_epoch().count() <= 0)
         return role_error(ErrorCode::InvalidArgument, "message send time is invalid");
-    const auto message_id = EventId::generate().to_string();
-    PendingMessage message{message_id,
+    const auto id = message_id.value_or(EventId::generate().to_string());
+    if (id.empty())
+        return role_error(ErrorCode::InvalidArgument, "message id is required");
+    PendingMessage message{id,
                            sender,
                            target_task ? target_task->to_string() : agent_role_name(target_role),
                            target_task,
                            to_json_string(JsonValue{JsonValue::Object{
                                {"sender", agent_role_name(sender)}, {"content", content}}}),
-                           due};
+                           due,
+                           std::move(source)};
     {
         const std::lock_guard lock(mutex_);
         if (closed_)
             return role_error(ErrorCode::InvalidState, "agent role runtime is closed");
         if (restore_error_)
             return *restore_error_;
-        if (auto stored = append_event(
-                "MiraAgentMessageScheduled",
-                JsonValue::Object{{"message_id", message.id},
-                                  {"sender", agent_role_name(sender)},
-                                  {"recipient_kind", target_task ? "task" : "role"},
-                                  {"recipient", message.recipient},
-                                  {"content", message.content},
-                                  {"send_at_unix_nanos", wall_nanos(message.send_at)}},
-                caller, target_task);
+        if (pending_messages_.contains(message.id) || settled_messages_.contains(message.id))
+            return {};
+        JsonValue::Object scheduled_payload{{"message_id", message.id},
+                                            {"sender", agent_role_name(sender)},
+                                            {"recipient_kind", target_task ? "task" : "role"},
+                                            {"recipient", message.recipient},
+                                            {"content", message.content},
+                                            {"send_at_unix_nanos", wall_nanos(message.send_at)}};
+        if (!message.source.empty())
+            scheduled_payload.emplace_back("source", message.source);
+        if (auto stored = append_event("MiraAgentMessageScheduled", std::move(scheduled_payload),
+                                       caller, target_task);
             !stored)
             return stored.error();
         pending_messages_.emplace(message.id, message);
@@ -539,18 +550,20 @@ Result<void> AgentRoleRuntime::arm_scheduled(const PendingMessage &message) {
     // A schedule that cannot be owned by the Executor must not remain a
     // phantom pending message. Make the rejection observable at the same
     // message seam before removing it from the in-memory admission set.
-    auto skipped = append_event(
-        "MiraAgentMessageSkipped",
-        JsonValue::Object{{"message_id", message.id},
-                          {"reason", submission_error->safe_message}},
-        {}, message.task);
+    JsonValue::Object skipped_payload{{"message_id", message.id},
+                                      {"reason", submission_error->safe_message}};
+    if (!message.source.empty())
+        skipped_payload.emplace_back("source", message.source);
+    auto skipped = append_event("MiraAgentMessageSkipped", std::move(skipped_payload), {},
+                                message.task);
     if (!skipped)
         return skipped.error();
     {
         std::lock_guard lock(mutex_);
         pending_messages_.erase(message.id);
         scheduled_timers_.erase(message.id);
-        settled_messages_.insert(message.id);
+        if (message.source != kCommitmentDueSource)
+            settled_messages_.insert(message.id);
     }
     return *submission_error;
 }
@@ -590,11 +603,12 @@ Result<void> AgentRoleRuntime::dispatch_scheduled(std::string message_id) {
         // Delivery failure is a terminal outcome for this scheduled admission.
         // In particular, a role that is stopping must not leave a durable
         // pending message behind after its timer has fired.
-        const auto skipped = append_event(
-            "MiraAgentMessageSkipped",
-            JsonValue::Object{{"message_id", message.id},
-                              {"reason", delivered.error().safe_message}},
-            {}, message.task);
+        JsonValue::Object skipped_payload{{"message_id", message.id},
+                                          {"reason", delivered.error().safe_message}};
+        if (!message.source.empty())
+            skipped_payload.emplace_back("source", message.source);
+        const auto skipped = append_event("MiraAgentMessageSkipped", std::move(skipped_payload), {},
+                                          message.task);
         if (!skipped) {
             std::lock_guard lock(mutex_);
             dispatching_messages_.erase(message.id);
@@ -659,17 +673,26 @@ void AgentRoleRuntime::restore_scheduled_messages() {
 
     std::set<std::string> settled;
     for (const auto &event : schedules) {
-        if (event.payload.type != "MiraAgentMessageScheduled" &&
-            event.payload.type != "MiraAgentMessageDelivered" &&
+        if (event.payload.type != "MiraAgentMessageDelivered" &&
             event.payload.type != "MiraAgentMessageSkipped")
             continue;
         auto payload = parse_json(event.payload.data);
         if (!payload)
             continue;
         const auto *id = payload.value().find("message_id");
-        if (id && id->as_string() && (event.payload.type == "MiraAgentMessageDelivered" ||
-                                      event.payload.type == "MiraAgentMessageSkipped"))
+        const auto *source = payload.value().find("source");
+        if (!id || !id->as_string())
+            continue;
+        // A due notification is durable before message admission. A skipped
+        // retryable delivery must therefore remain recoverable after restart;
+        // a delivered notification is terminal and remains deduplicated.
+        if (event.payload.type == "MiraAgentMessageDelivered" ||
+            !source || !source->as_string() || *source->as_string() != kCommitmentDueSource)
             settled.insert(*id->as_string());
+    }
+    {
+        const std::lock_guard lock(mutex_);
+        settled_messages_.insert(settled.begin(), settled.end());
     }
     for (const auto &event : schedules) {
         if (event.payload.type != "MiraAgentMessageScheduled")
@@ -683,6 +706,7 @@ void AgentRoleRuntime::restore_scheduled_messages() {
         const auto *recipient = payload.value().find("recipient");
         const auto *content = payload.value().find("content");
         const auto *at = payload.value().find("send_at_unix_nanos");
+        const auto *source = payload.value().find("source");
         if (!id || !id->as_string() || !sender || !sender->as_string() || !kind ||
             !kind->as_string() || !recipient || !recipient->as_string() || !content ||
             !content->as_string() || !at || !at->as_integer() || settled.contains(*id->as_string()))
@@ -698,7 +722,8 @@ void AgentRoleRuntime::restore_scheduled_messages() {
                                                              : AgentRole::Outward;
         PendingMessage message{*id->as_string(), role, *recipient->as_string(), task,
                                *content->as_string(),
-                               WallTimePoint{std::chrono::nanoseconds{*at->as_integer()}}};
+                               WallTimePoint{std::chrono::nanoseconds{*at->as_integer()}},
+                               source && source->as_string() ? *source->as_string() : std::string{}};
         pending_messages_.emplace(message.id, std::move(message));
     }
     std::vector<PendingMessage> pending;
@@ -706,6 +731,138 @@ void AgentRoleRuntime::restore_scheduled_messages() {
         pending.push_back(message);
     for (const auto &message : pending)
         (void)arm_scheduled(message);
+}
+
+
+void AgentRoleRuntime::restore_commitment_due_schedule() {
+    if (!commitments_)
+        return;
+    std::uint64_t generation;
+    {
+        const std::lock_guard lock(mutex_);
+        if (closed_)
+            return;
+        generation = ++commitment_due_generation_;
+    }
+    dispatch_commitments_due(generation);
+}
+
+void AgentRoleRuntime::dispatch_commitments_due(std::uint64_t generation) {
+    {
+        const std::lock_guard lock(mutex_);
+        if (closed_ || generation != commitment_due_generation_)
+            return;
+    }
+    if (!commitments_)
+        return;
+
+    const auto now = Timestamp::now().wall;
+    auto due = commitments_->due(now, {});
+    if (!due) {
+        (void)append_event(
+            "MiraCommitmentDueDiscoveryFailed",
+            JsonValue::Object{{"reason", due.error().safe_message}}, {});
+        arm_next_commitment_due_timer();
+        return;
+    }
+    for (const auto &commitment : due.value()) {
+        if (!commitment.due_at)
+            continue;
+        const auto evidence = EventId::generate();
+        auto notified = commitments_->notify_due(commitment.id, commitment.revision,
+                                                 *commitment.due_at, evidence, now, {});
+        if (!notified) {
+            (void)append_event(
+                "MiraCommitmentDueNotificationSkipped",
+                JsonValue::Object{{"commitment_id", commitment.id},
+                                  {"reason", notified.error().safe_message}}, {});
+            continue;
+        }
+        const auto notification_evidence = notified.value().evidence;
+        if (auto delivered = schedule_commitment_due_message(
+                notified.value().commitment, notification_evidence, notified.value().notified_at);
+            !delivered) {
+            (void)append_event(
+                "MiraCommitmentDueNotificationDispatchFailed",
+                JsonValue::Object{{"commitment_id", commitment.id},
+                                  {"evidence", notification_evidence.to_string()},
+                                  {"reason", delivered.error().safe_message}}, {});
+        }
+    }
+    arm_next_commitment_due_timer();
+}
+
+void AgentRoleRuntime::arm_next_commitment_due_timer() {
+    if (!commitments_)
+        return;
+    auto listed = commitments_->list({});
+    if (!listed) {
+        (void)append_event(
+            "MiraCommitmentDueScheduleFailed",
+            JsonValue::Object{{"reason", listed.error().safe_message}}, {});
+        return;
+    }
+
+    const auto now = Timestamp::now().wall;
+    std::optional<WallTimePoint> next_due;
+    for (const auto &commitment : listed.value()) {
+        if (commitment.state != CommitmentLifecycleState::Pending || !commitment.due_at ||
+            *commitment.due_at <= now)
+            continue;
+        if (!next_due || *commitment.due_at < *next_due)
+            next_due = commitment.due_at;
+    }
+
+    std::optional<ScheduledTimer> previous;
+    std::uint64_t generation;
+    {
+        const std::lock_guard lock(mutex_);
+        if (closed_)
+            return;
+        generation = ++commitment_due_generation_;
+        if (commitment_due_timer_)
+            previous = std::move(commitment_due_timer_);
+        commitment_due_timer_.reset();
+    }
+    if (previous)
+        (void)previous->handle.cancel();
+    if (!next_due)
+        return;
+
+    auto delay = std::chrono::duration_cast<std::chrono::milliseconds>(*next_due - now);
+    if (delay <= std::chrono::milliseconds::zero())
+        delay = std::chrono::milliseconds{1};
+    try {
+        auto submission = executor_.submit_delayed(delay.count(), [this, generation] {
+            dispatch_commitments_due(generation);
+        });
+        std::lock_guard lock(mutex_);
+        if (closed_ || generation != commitment_due_generation_) {
+            (void)submission.handle.cancel();
+            return;
+        }
+        commitment_due_timer_ =
+            ScheduledTimer{std::move(submission.handle), submission.future.share()};
+    } catch (...) {
+        (void)append_event(
+            "MiraCommitmentDueScheduleFailed",
+            JsonValue::Object{{"reason", "Executor rejected commitment due timer"}}, {});
+    }
+}
+
+Result<void> AgentRoleRuntime::schedule_commitment_due_message(
+    const CommitmentSnapshot &commitment, EventId evidence, WallTimePoint notified_at) {
+    if (commitment.id.empty() || evidence.is_nil() || !commitment.due_at)
+        return role_error(ErrorCode::InvalidArgument, "invalid commitment due notification");
+    const auto content = std::string{"Commitment due notification. Mira must decide whether to "
+                                    "act, adjust, cancel, or leave it unresolved.\n"} +
+                         to_json_string(JsonValue{JsonValue::Object{
+                             {"commitment", commitment_json(commitment)},
+                             {"notification_evidence", evidence.to_string()},
+                             {"notified_at_unix_nanos", wall_nanos(notified_at)}}});
+    return send_message(AgentRole::Decision, "decision", content, std::nullopt, {},
+                        task_runtime_.lock(), evidence.to_string(),
+                        std::string{kCommitmentDueSource});
 }
 
 Result<std::uint64_t> AgentRoleRuntime::receive(AgentRole role, std::string input_id,
@@ -927,10 +1084,14 @@ Result<void> AgentRoleRuntime::close(std::chrono::milliseconds timeout) {
                 active->worker->request_stop();
             }
         }
-        timer_futures.reserve(scheduled_timers_.size());
+        timer_futures.reserve(scheduled_timers_.size() + (commitment_due_timer_ ? 1 : 0));
         for (auto &[id, timer] : scheduled_timers_) {
             (void)timer.handle.cancel();
             timer_futures.push_back(timer.completion);
+        }
+        if (commitment_due_timer_) {
+            (void)commitment_due_timer_->handle.cancel();
+            timer_futures.push_back(commitment_due_timer_->completion);
         }
     }
     const auto timer_deadline = std::chrono::steady_clock::now() +

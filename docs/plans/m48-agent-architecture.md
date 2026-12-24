@@ -86,9 +86,13 @@
   - [x] 持久通知去重已落在状态层：`notify_due` 以 `(owner, commitment, due_at)` 为幂等键，
     重复调用返回首次 evidence，不重复产生通知记录；`goal_due_notifications` 随状态库迁移到
     schema `1.13`，重开同一 SQLite 数据库后仍能重放首次 receipt。测试覆盖同进程重放和重启恢复。
-  - [ ] 统一通知调度仍未接线：尚未由 Kairo one-shot timer 驱动 `due` 发现并复用统一
-    `send_message` 投递给决策角色，也尚未完成重启后重新挂载未投递 timer；本切片不添加临时扫描器、
-    宿主入口或第二调度器。详见 [DEC-326](../decisions/DEC-326-commitment-tools-core-seam.md)。
+  - [x] 统一通知调度已接线：由 Kairo one-shot timer 驱动下一次 `due` 发现，复用统一
+    `send_message` 只投递给决策角色；通知使用持久 receipt 的 evidence 作为稳定消息 ID，重启后
+    恢复未结 timer，并对已 Delivered 的消息去重。发送拒绝不会把可重试的 commitment-due 消息
+    永久结算；不添加临时扫描器、宿主入口或第二调度器。详见
+    [DEC-326](../decisions/DEC-326-commitment-tools-core-seam.md)。
+  - [ ] 真实 runtime/host 的 `GoalOwner` 授权装配仍待接入；当前验证使用显式注入的
+    `ICommitmentService`，不宣称 Mirage 或其他宿主已经完成装配。
 
 随后完成 M48-04 真实目标验证、SubAgent 与 Workflow 接续，合验 M48-06，最后才解锁 B03。
 
@@ -585,6 +589,13 @@ M48 不以类、接口或单元测试存在作为完成依据。退出前必须�
 重开 SQLite 状态库后的重复调用；重开后仍返回首次 evidence，证明去重状态不依赖进程内内存。
 该切片只完成持久通知准入，不代表已经唤醒决策角色，也不自动创建任务。
 
-仍未完成：由统一 Kairo one-shot timer 驱动到期发现、复用 `send_message` 只投递决策角色、
-重启后重新挂载未投递 timer，以及真实 runtime/host 的 `GoalOwner` 授权装配。禁止以临时扫描器、
-宿主 callback 或第二条 AgentLoop 路线填补这些缺口。
+统一通知调度已经完成：`AgentRoleRuntime` 在构造时发现并挂载下一次到期，使用 Kairo
+one-shot timer 触发 `ICommitmentService::due`，通过 `notify_due` 获得持久幂等 receipt，再以
+receipt evidence 作为稳定消息 ID复用统一 `send_message` 投递给 `decision`。调整或结算约定后
+会重新挂载下一次 timer；关闭只取消当前 timer，不把未结通知标记为已交付。重启恢复会重建未结
+消息和 timer，并把已经 `Delivered` 的消息恢复为 settled，避免重复唤醒；可重试的
+`commitment_due` `Skipped` 不会永久阻塞后续重试。测试覆盖到期唤醒不建任务、消息 ID/receipt
+去重和重启后的重复投递防止。
+
+仍未完成：真实 runtime/host 的 `GoalOwner` 授权装配，以及唯一 `open + receive` 的正式宿主
+入口接线。禁止以临时扫描器、宿主 callback 或第二条 AgentLoop 路线填补这些缺口。

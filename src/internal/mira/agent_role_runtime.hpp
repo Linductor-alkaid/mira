@@ -25,6 +25,7 @@
 #include <map>
 #include <future>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -119,12 +120,15 @@ class AgentRoleRuntime final {
         std::optional<TaskId> task;
         std::string content;
         WallTimePoint send_at{};
+        std::string source;
     };
 
     struct ScheduledTimer final {
         kairo::TimerHandle handle;
         std::shared_future<void> completion;
     };
+
+    static constexpr std::string_view kCommitmentDueSource = "commitment_due";
 
     struct ActiveRoleLoop final {
         AgentLoopSpec spec;
@@ -175,10 +179,17 @@ class AgentRoleRuntime final {
                                             std::string content,
                                             std::optional<WallTimePoint> send_at,
                                             const OperationContext &caller,
-                                            std::shared_ptr<TaskAgentRuntime> tasks);
+                                            std::shared_ptr<TaskAgentRuntime> tasks,
+                                            std::optional<std::string> message_id = std::nullopt,
+                                            std::string source = {});
     [[nodiscard]] Result<void> dispatch_scheduled(std::string message_id);
     [[nodiscard]] Result<void> arm_scheduled(const PendingMessage &message);
     void restore_scheduled_messages();
+    void restore_commitment_due_schedule();
+    void dispatch_commitments_due(std::uint64_t generation);
+    void arm_next_commitment_due_timer();
+    [[nodiscard]] Result<void> schedule_commitment_due_message(
+        const CommitmentSnapshot &commitment, EventId evidence, WallTimePoint notified_at);
     void run_turn(ActiveRoleLoop &active, kairo::StopToken stop);
 
     kairo::Executor &executor_;
@@ -196,6 +207,8 @@ class AgentRoleRuntime final {
     std::vector<Entry> memory_context_;
     std::map<std::string, PendingMessage> pending_messages_;
     std::map<std::string, ScheduledTimer> scheduled_timers_;
+    std::optional<ScheduledTimer> commitment_due_timer_;
+    std::uint64_t commitment_due_generation_ = 0;
     std::set<std::string> settled_messages_;
     std::set<std::string> dispatching_messages_;
     std::weak_ptr<TaskAgentRuntime> task_runtime_;
