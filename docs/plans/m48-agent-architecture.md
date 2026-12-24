@@ -51,8 +51,10 @@
 - [x] `M48-09` 统一收件与唤醒，替代按 ID 手动推进和对外到决策专线。外部输入只进入对外角色；
   对外、决策和已有任务共用消息工具与收件语义，空闲角色由收件直接启动，运行中进入有界收件箱，
   不抢占当前推理或已选工具批次。已验证角色间双向消息、决策创建任务、取消、关闭和真实 Executor worker。
-- [ ] `M48-10` 同一工具发送即时、定时及自身消息。验证各接收角色、指定已有任务和到达顺序；
-  分别在到期前、到期后重启，验证补投、不重投、终态任务不恢复。不另设会话或定时线程。
+- [x] `M48-10` 同一工具发送即时、定时及自身消息。已接入同一 `send_message`：支持
+  `recipient`、`content` 和可选 `send_at_unix_nanos`；即时、自身、角色间、已有任务地址均复用同一收件路径，
+  定时投递由 Kairo one-shot timer 管理。已验证对外/决策到期投递、任务终态跳过、稳定运行时身份恢复、
+  不重复投递和关闭保留未结消息；不另设会话或定时线程。
 - [ ] `M48-11` 连接角色前文、自动检索和自主保留/移出/检索。用真实请求验证：空召回且跨空闲
   仍能理解“就第二个”；跨来源保持时序，未发送草稿不算发言；历史与召回去重，移出不立即回填，
   新关联可再召回。按需装配所选工具说明，不注入工作脚本。
@@ -352,8 +354,8 @@ Linux Debug：`cmake --build build/debug -j10` 通过；
 `python3 tools/check_architecture.py .`（既有基线 16 项）、`python3 tools/check_platform_boundary.py .`、
 `python3 tools/check_docs.py .` 和 `git diff --check HEAD` 通过。
 
-本次不包含任务主动发信、定时消息、约定到期通知或重启恢复；这些仍由 M48-10、M48-12 和后续记忆切片负责。
-M48-09 已完成，B03 仍阻塞。外部入口尚未接入本切片，未接 Mirage/Miracle，未测设备；由 Mira Maintainers
+本次不包含约定到期通知或记忆检索装配；这些仍由 M48-12、M48-11 和后续记忆切片负责。M48-10 已完成，
+B03 仍阻塞。外部入口尚未接入本切片，未接 Mirage/Miracle，未测设备；由 Mira Maintainers
 和 Mirage 集成者在 S15/B08 具备隔离设备和真实桌面工具后补测。
 
 ### M48-09 统一角色收件与唤醒（2026-12-21，内部完成）
@@ -372,6 +374,25 @@ M48-09 已完成，B03 仍阻塞。外部入口尚未接入本切片，未接 Mi
 
 本切片仍不包含任务主动发信、定时投递、约定到期通知、记忆检索装配或重启恢复；不接 Mirage/Miracle，
 也不构成 B03 唯一 `open + receive` 入口的宿主验收。
+
+### M48-10：统一即时、定时及自身消息（2026-12-21，已完成）
+
+- [角色运行时](../../src/model/agent_role_runtime.cpp#L156)将 `send_message` 扩展为统一的即时或定时收件工具。
+  `recipient` 支持 `outward`、`decision`、`self` 和已有任务 ID；任务角色只能发给自己、对外或决策，
+  不允许任务间互发。任务角色通过 [TaskAgentRuntime](../../src/model/task_agent_runtime.cpp#L42) 注册同一工具，
+  不建立角色间双边会话或第二套 AgentLoop。
+- 定时消息写入 `MiraAgentMessageScheduled`，使用 Kairo `submit_delayed` 管理一次性计时；成功收件写入
+  `MiraAgentMessageDelivered`，无效接收者写入 `MiraAgentMessageSkipped`。事件中的消息 ID、收件者、发送时刻和
+  内容用于去重与重启后补投；运行时用单次派发保护避免 timer 与配置绑定并发造成重复收件。定时消息不创建承诺，
+  也不在关闭期间执行。
+- 关闭后保留未结事件；新的角色运行时会从同一 `stable_runtime_id` 的事件源恢复尚未
+  `Delivered`/`Skipped` 的消息并重新挂载 timer。未提供稳定 ID 时，每次 `MiraRuntime` 构造都使用新的运行时身份，
+  不会误恢复其他运行时的消息。任务父执行已进入终态时，迟到消息写入 `MiraAgentMessageSkipped`，不会复活任务。
+- [M48 测试](../../tests/m48/m48_agent_architecture_test.cpp#L215)已验证自身唤醒、对外/决策角色到期投递、到期前不触发、
+  共享事件存储在同一稳定运行时身份下补投不重投、不同运行时身份不串投、任务角色使用统一工具向对外角色发信，
+  以及终态任务迟到消息不复活。关闭只取消当前 timer，不写入 Delivered/Skipped，因此未结消息仍可由同一稳定运行时身份
+  在重启后补投；投递到已停止角色或终态任务会写入 Skipped，不会留下可再次派发的悬挂消息。Linux Debug 目标及
+  全量 223 项测试通过。
 
 ## M48-06 复核：谁应该让出桌面（2026-12-21）
 

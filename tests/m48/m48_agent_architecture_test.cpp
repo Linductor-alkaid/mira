@@ -8,6 +8,7 @@
 #include <chrono>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -73,6 +74,19 @@ ModelResponse send_message_call(std::string recipient, std::string content,
     return mira::testing::tool_call_response(send_message_spec(), arguments, call_id);
 }
 
+ModelResponse send_message_call_at(std::string recipient, std::string content,
+                                   WallTimePoint send_at,
+                                   std::string call_id = OperationId::generate().to_string()) {
+    const auto nanos = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                           send_at.time_since_epoch())
+                           .count();
+    const auto arguments = to_json_string(JsonValue{JsonValue::Object{
+        {"recipient", std::move(recipient)},
+        {"content", std::move(content)},
+        {"send_at_unix_nanos", nanos}}});
+    return mira::testing::tool_call_response(send_message_spec(), arguments, call_id);
+}
+
 ModelResponse create_task_call(std::string call_id = OperationId::generate().to_string()) {
     return mira::testing::tool_call_response(
         create_task_spec(), R"({"goal":"Review the release","constraints":[]})", call_id);
@@ -95,8 +109,19 @@ struct RoleFixture final {
     mira::testing::ConversationFixture model;
     std::shared_ptr<SubagentProbe> outward = std::make_shared<SubagentProbe>();
     std::shared_ptr<SubagentProbe> decision = std::make_shared<SubagentProbe>();
-    std::shared_ptr<SubagentTestLog> roles_log = std::make_shared<SubagentTestLog>();
+    std::shared_ptr<SubagentProbe> task = std::make_shared<SubagentProbe>();
+    std::shared_ptr<SubagentTestLog> roles_log;
     std::unique_ptr<MiraRuntime> runtime = std::make_unique<MiraRuntime>();
+
+    explicit RoleFixture(std::shared_ptr<SubagentTestLog> shared_log = {},
+                         std::optional<RuntimeId> stable_runtime_id = {})
+        : roles_log(shared_log ? std::move(shared_log) : std::make_shared<SubagentTestLog>()) {
+        if (stable_runtime_id) {
+            RuntimeConfig config;
+            config.stable_runtime_id = *stable_runtime_id;
+            runtime = std::make_unique<MiraRuntime>(config);
+        }
+    }
 
     Result<void> configure(bool with_tasks = false, std::shared_ptr<IEventStore> task_events = {}) {
         const auto initialized =
@@ -117,10 +142,12 @@ struct RoleFixture final {
         if (with_tasks) {
             if (!task_events)
                 task_events = std::make_shared<SubagentTestLog>();
-            model.use_provider({text_response("task result")});
+            task->resolve_tool_names = true;
+            if (task->script.empty())
+                task->script = {text_response("task result")};
             TaskAgentRuntimeConfig tasks;
             tasks.router = model.router_;
-            tasks.providers = {model.provider_};
+            tasks.providers = {std::make_shared<SubagentProbeProvider>(*model.profile_, task)};
             tasks.profile = model.profile_->id;
             tasks.tools = model.registry_;
             tasks.events = std::move(task_events);
@@ -192,6 +219,150 @@ int decision_role_receives_create_task_only_when_task_service_is_configured() {
     return 0;
 }
 
+int self_message_wakes_the_same_role() {
+    RoleFixture fixture;
+    fixture.outward->script = {send_message_call("self", "wake outward"),
+                               text_response("initial turn"), text_response("self turn")};
+    MIRA_CHECK(fixture.configure());
+    MIRA_CHECK(fixture.runtime->accept_external_agent_message({"self-1", "start"}));
+    MIRA_CHECK(fixture.roles_log->wait("MiraAgentRoleLoopSettled"));
+    const auto requests = fixture.outward->recorded();
+    MIRA_CHECK(requests.size() >= 2);
+    MIRA_CHECK(request_text(requests.back()).find("wake outward") != std::string::npos);
+    MIRA_CHECK(fixture.roles_log->count("MiraAgentMessageScheduled") == 1);
+    MIRA_CHECK(fixture.roles_log->count("MiraAgentMessageDelivered") == 1);
+    return 0;
+}
+
+int delayed_message_waits_then_wakes_and_records_delivery() {
+    RoleFixture fixture;
+    const auto due = WallTimePoint{std::chrono::system_clock::now().time_since_epoch()} + 500ms;
+    fixture.outward->script = {send_message_call_at("self", "delayed wake", due),
+                               text_response("scheduled"), text_response("delivered")};
+    MIRA_CHECK(fixture.configure());
+    MIRA_CHECK(fixture.runtime->accept_external_agent_message({"timer-1", "start"}));
+    MIRA_CHECK(fixture.roles_log->wait("MiraAgentRoleLoopSettled"));
+    MIRA_CHECK(fixture.outward->recorded().size() == 2);
+    MIRA_CHECK(fixture.roles_log->count("MiraAgentMessageScheduled") == 1);
+    MIRA_CHECK(fixture.roles_log->wait("MiraAgentRoleLoopSettled", 2));
+    MIRA_CHECK(fixture.outward->recorded().size() == 3);
+    MIRA_CHECK(request_text(fixture.outward->recorded().back()).find("delayed wake") !=
+               std::string::npos);
+    MIRA_CHECK(fixture.roles_log->count("MiraAgentMessageDelivered") == 1);
+    return 0;
+}
+
+int delayed_message_wakes_the_decision_role() {
+    RoleFixture fixture;
+    const auto due = WallTimePoint{std::chrono::system_clock::now().time_since_epoch()} + 500ms;
+    fixture.outward->script = {send_message_call_at("decision", "delayed fact", due),
+                               text_response("scheduled")};
+    fixture.decision->script = {text_response("decision received")};
+    MIRA_CHECK(fixture.configure());
+    MIRA_CHECK(fixture.runtime->accept_external_agent_message({"timer-decision-1", "start"}));
+    MIRA_CHECK(fixture.roles_log->wait("MiraAgentRoleLoopSettled"));
+    MIRA_CHECK(fixture.decision->recorded().empty());
+    MIRA_CHECK(fixture.roles_log->wait("MiraAgentMessageDelivered"));
+    MIRA_CHECK(fixture.roles_log->wait("MiraAgentRoleLoopSettled", 2));
+    MIRA_CHECK(fixture.decision->recorded().size() == 1);
+    MIRA_CHECK(request_text(fixture.decision->recorded().front()).find("delayed fact") !=
+               std::string::npos);
+    MIRA_CHECK(fixture.roles_log->count("MiraAgentMessageScheduled") == 1);
+    MIRA_CHECK(fixture.roles_log->count("MiraAgentMessageDelivered") == 1);
+    return 0;
+}
+
+int delayed_message_is_restored_without_duplicate_delivery() {
+    auto events = std::make_shared<SubagentTestLog>();
+    const auto owner = RuntimeId::generate();
+    {
+        RoleFixture first(events, owner);
+        const auto due = WallTimePoint{std::chrono::system_clock::now().time_since_epoch()} + 2s;
+        first.outward->script = {send_message_call_at("self", "restore me", due),
+                                 text_response("scheduled")};
+        MIRA_CHECK(first.configure());
+        MIRA_CHECK(first.runtime->accept_external_agent_message({"restore-1", "start"}));
+        MIRA_CHECK(events->wait("MiraAgentMessageScheduled"));
+        MIRA_CHECK(first.runtime->close_agent_role_runtime(3s));
+    }
+    RoleFixture second(events, owner);
+    second.outward->script = {text_response("restored delivery")};
+    const auto settled_before = events->count("MiraAgentRoleLoopSettled");
+    MIRA_CHECK(second.configure());
+    MIRA_CHECK(events->wait("MiraAgentMessageDelivered"));
+    MIRA_CHECK(events->wait("MiraAgentRoleLoopSettled", settled_before + 1));
+    const auto restored_requests = second.outward->recorded();
+    MIRA_CHECK(restored_requests.size() == 1);
+    MIRA_CHECK(request_text(second.outward->recorded().front()).find("restore me") !=
+               std::string::npos);
+    MIRA_CHECK(events->count("MiraAgentMessageScheduled") == 1);
+    MIRA_CHECK(events->count("MiraAgentMessageDelivered") == 1);
+    return 0;
+}
+
+int task_role_uses_the_same_message_tool() {
+    RoleFixture fixture;
+    fixture.outward->script = {send_message_call("decision", "create work"),
+                               text_response("requested"), text_response("task update")};
+    fixture.decision->script = {create_task_call(), text_response("created")};
+    fixture.task->script = {send_message_call("outward", "task update"),
+                            text_response("task finished")};
+    auto task_log = std::make_shared<SubagentTestLog>();
+    MIRA_CHECK(fixture.configure(true, task_log));
+    MIRA_CHECK(fixture.runtime->accept_external_agent_message({"task-msg-1", "start"}));
+    MIRA_CHECK(task_log->wait("SubagentParentSettled"));
+    MIRA_CHECK(fixture.roles_log->wait("MiraAgentRoleLoopSettled", 3));
+    MIRA_CHECK(fixture.task->recorded().size() >= 1);
+    MIRA_CHECK(fixture.outward->recorded().size() >= 3);
+    MIRA_CHECK(request_text(fixture.outward->recorded().back()).find("task update") !=
+               std::string::npos);
+    return 0;
+}
+
+int delayed_message_to_settled_task_is_skipped_without_revival() {
+    RoleFixture fixture;
+    fixture.outward->script = {send_message_call("decision", "create work"),
+                               text_response("requested")};
+    fixture.decision->script = {create_task_call(), text_response("created")};
+    const auto due = WallTimePoint{std::chrono::system_clock::now().time_since_epoch()} + 500ms;
+    fixture.task->script = {send_message_call_at("self", "late task wake", due),
+                            text_response("task finished"), text_response("must not revive")};
+    auto task_log = std::make_shared<SubagentTestLog>();
+    MIRA_CHECK(fixture.configure(true, task_log));
+    MIRA_CHECK(fixture.runtime->accept_external_agent_message({"terminal-task", "start"}));
+    MIRA_CHECK(task_log->wait("SubagentParentSettled"));
+    MIRA_CHECK(fixture.roles_log->wait("MiraAgentMessageScheduled"));
+    MIRA_CHECK(fixture.roles_log->wait("MiraAgentMessageSkipped"));
+    std::this_thread::sleep_for(100ms);
+    MIRA_CHECK(fixture.task->recorded().size() == 2);
+    // The immediate outward->decision message is delivered; the late task
+    // message must remain skipped and must not produce a second task turn.
+    MIRA_CHECK(fixture.roles_log->count("MiraAgentMessageDelivered") == 1);
+    return 0;
+}
+
+int scheduled_messages_are_scoped_to_stable_runtime_identity() {
+    auto events = std::make_shared<SubagentTestLog>();
+    const auto owner = RuntimeId::generate();
+    {
+        RoleFixture first(events, owner);
+        const auto due = WallTimePoint{std::chrono::system_clock::now().time_since_epoch()} + 500ms;
+        first.outward->script = {send_message_call_at("self", "owner only", due),
+                                 text_response("scheduled")};
+        MIRA_CHECK(first.configure());
+        MIRA_CHECK(first.runtime->accept_external_agent_message({"owner", "start"}));
+        MIRA_CHECK(events->wait("MiraAgentMessageScheduled"));
+        MIRA_CHECK(first.runtime->close_agent_role_runtime(3s));
+    }
+    RoleFixture other(events, RuntimeId::generate());
+    other.outward->script = {text_response("unrelated")};
+    MIRA_CHECK(other.configure());
+    std::this_thread::sleep_for(700ms);
+    MIRA_CHECK(events->count("MiraAgentMessageDelivered") == 0);
+    MIRA_CHECK(other.outward->recorded().empty());
+    return 0;
+}
+
 int cancellation_stops_current_role_turn_and_allows_a_later_turn() {
     RoleFixture fixture;
     fixture.outward->blocked = true;
@@ -229,6 +400,23 @@ int main() {
         return result;
     if (const auto result =
             decision_role_receives_create_task_only_when_task_service_is_configured();
+        result != 0)
+        return result;
+    if (const auto result = self_message_wakes_the_same_role(); result != 0)
+        return result;
+    if (const auto result = delayed_message_waits_then_wakes_and_records_delivery(); result != 0)
+        return result;
+    if (const auto result = delayed_message_wakes_the_decision_role(); result != 0)
+        return result;
+    if (const auto result = delayed_message_is_restored_without_duplicate_delivery(); result != 0)
+        return result;
+    if (const auto result = task_role_uses_the_same_message_tool();
+        result != 0)
+        return result;
+    if (const auto result = delayed_message_to_settled_task_is_skipped_without_revival();
+        result != 0)
+        return result;
+    if (const auto result = scheduled_messages_are_scoped_to_stable_runtime_identity();
         result != 0)
         return result;
     if (const auto result = cancellation_stops_current_role_turn_and_allows_a_later_turn();

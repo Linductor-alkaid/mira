@@ -5,6 +5,8 @@
 #include <mira/subagent.hpp>
 
 #include <chrono>
+#include <functional>
+#include <optional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -17,6 +19,10 @@ class Executor;
 namespace mira {
 
 class MiraRuntime;
+
+using InternalMessageSender = std::function<Result<void>(
+    AgentRole sender, std::string recipient, std::string content,
+    std::optional<WallTimePoint> send_at, const OperationContext &caller)>;
 
 // Dependencies for the single internal task-role activation boundary. The
 // owner supplies real model/tool/storage services once; it does not construct
@@ -46,12 +52,14 @@ class TaskAgentRuntime final {
     TaskAgentRuntime &operator=(const TaskAgentRuntime &) = delete;
 
     [[nodiscard]] Result<void> close(std::chrono::milliseconds timeout);
+    void set_message_sender(InternalMessageSender sender);
 
   private:
     friend class AgentRoleRuntime;
     [[nodiscard]] Result<JsonValue> create_task(const JsonValue &arguments,
                                                 const OperationContext &decision);
     [[nodiscard]] Result<void> start(const TaskSnapshot &task, const OperationContext &decision);
+    [[nodiscard]] Result<std::shared_ptr<BuiltinToolRegistry>> task_tools(TaskId task_id);
 
     [[nodiscard]] Result<void> receive(TaskId recipient, std::string message);
 
@@ -62,6 +70,7 @@ class TaskAgentRuntime final {
     std::unique_ptr<ModelGateway> gateway_;
     std::mutex mutex_;
     bool closed_ = false;
+    InternalMessageSender message_sender_;
     std::map<TaskId, std::shared_ptr<SubagentCoordinator>> tasks_;
 };
 

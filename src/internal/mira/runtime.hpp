@@ -19,6 +19,9 @@ struct RuntimeConfig final {
     std::size_t worker_threads = 2;
     std::size_t executor_queue_capacity = 64;
     std::size_t max_in_flight = 1024;
+    // Stable identity for durable event recovery across Runtime reconstruction.
+    // When absent, each Runtime instance gets a fresh process/runtime identity.
+    std::optional<RuntimeId> stable_runtime_id{};
 };
 
 struct SessionConfig final {

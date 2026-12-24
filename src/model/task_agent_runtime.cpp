@@ -1,11 +1,14 @@
 #include <mira/runtime.hpp>
 #include <mira/task_agent_runtime.hpp>
+#include <mira/tool_executor.hpp>
 
 #include <kairo/executor.hpp>
 
 #include <optional>
 #include <utility>
 #include <vector>
+
+#include "tool_discovery.hpp"
 
 namespace mira {
 namespace {
@@ -34,6 +37,55 @@ TaskAgentRuntime::~TaskAgentRuntime() {
     std::lock_guard lock(mutex_);
     for (const auto &[id, task] : tasks_)
         task->request_cancel();
+}
+
+void TaskAgentRuntime::set_message_sender(InternalMessageSender sender) {
+    std::lock_guard lock(mutex_);
+    message_sender_ = std::move(sender);
+}
+
+Result<std::shared_ptr<BuiltinToolRegistry>> TaskAgentRuntime::task_tools(TaskId task_id) {
+    auto tools = ToolDiscovery::role_view(config_.tools.get());
+    BuiltinToolSpec spec;
+    spec.wire_name = "send_message";
+    spec.description =
+        "Send an internal message to outward or decision, immediately or at a wall-clock time. "
+        "Use self to wake this task. Acceptance is not a reply or external delivery.";
+    spec.has_side_effects = true;
+    spec.parameters_schema = JsonSchema{parse_json(R"({"type":"object","properties":{
+        "recipient":{"type":"string","minLength":1},
+        "content":{"type":"string","minLength":1},
+        "send_at_unix_nanos":{"type":"integer","minimum":1}},
+        "required":["recipient","content"],"additionalProperties":false})").value()};
+    auto registered = tools->register_tool(
+        std::move(spec), [this, task_id](const JsonValue &args,
+                                         const OperationContext &caller) -> Result<JsonValue> {
+            InternalMessageSender sender;
+            {
+                const std::lock_guard lock(mutex_);
+                sender = message_sender_;
+            }
+            if (!sender)
+                return make_task_agent_error(ErrorCode::InvalidState,
+                                             "role message sender is not configured");
+            std::optional<WallTimePoint> send_at;
+            if (const auto *at = args.find("send_at_unix_nanos")) {
+                const auto nanos = at->as_integer();
+                if (!nanos || *nanos <= 0)
+                    return make_task_agent_error(ErrorCode::InvalidArgument,
+                                                 "send_at_unix_nanos must be positive");
+                send_at = WallTimePoint{std::chrono::nanoseconds{*nanos}};
+            }
+            auto result = sender(AgentRole::Task, *args.find("recipient")->as_string(),
+                                *args.find("content")->as_string(), send_at, caller);
+            if (!result)
+                return result.error();
+            return JsonValue{JsonValue::Object{{"accepted", true},
+                                               {"sender_task_id", task_id.to_string()}}};
+        });
+    if (!registered)
+        return registered.error();
+    return tools;
 }
 
 Result<JsonValue> TaskAgentRuntime::create_task(const JsonValue &arguments,
@@ -87,6 +139,9 @@ Result<void> TaskAgentRuntime::start(const TaskSnapshot &task, const OperationCo
         return make_task_agent_error(decision.cancelled() ? ErrorCode::Cancelled
                                                           : ErrorCode::DeadlineExceeded,
                                      "decision expired before task start");
+    auto task_tools_registry = task_tools(task.id);
+    if (!task_tools_registry)
+        return task_tools_registry.error();
     std::lock_guard lock(mutex_);
     if (closed_)
         return make_task_agent_error(ErrorCode::InvalidState, "task agent runtime is closed");
@@ -95,7 +150,7 @@ Result<void> TaskAgentRuntime::start(const TaskSnapshot &task, const OperationCo
     // The new task has its own Runtime epoch and cancellation source. Never
     // retain the decision worker's stop probe or deadline in a parent loop.
     auto started =
-        coordinator->start_parent(runtime_, *gateway_, config_.profile, config_.tools, {});
+        coordinator->start_parent(runtime_, *gateway_, config_.profile, std::move(task_tools_registry.value()), {});
     if (!started)
         return started.error();
     tasks_.emplace(task.id, std::move(coordinator));

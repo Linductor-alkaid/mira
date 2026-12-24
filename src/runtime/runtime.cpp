@@ -111,6 +111,17 @@ Result<void> MiraRuntime::configure_task_agent_runtime(TaskAgentRuntimeConfig co
     try {
         impl_->task_agents = std::make_shared<TaskAgentRuntime>(
             *this, impl_->executor, impl_->runtime_id, std::move(config));
+        if (impl_->agent_roles) {
+            auto roles = impl_->agent_roles;
+            impl_->task_agents->set_message_sender(
+                [roles](AgentRole, std::string recipient, std::string content,
+                        std::optional<WallTimePoint> send_at,
+                        const OperationContext &caller) {
+                    return roles->send_from_task(std::move(recipient), std::move(content), send_at,
+                                                 caller);
+                });
+            roles->bind_task_runtime(impl_->task_agents);
+        }
     } catch (const std::exception &exception) {
         return make_error(ErrorCode::Internal, exception.what());
     } catch (...) {
@@ -137,6 +148,17 @@ Result<void> MiraRuntime::configure_agent_role_runtime(AgentRoleRuntimeConfig co
     try {
         impl_->agent_roles = std::make_shared<AgentRoleRuntime>(impl_->executor, impl_->runtime_id,
                                                                 std::move(config));
+        if (impl_->task_agents) {
+            auto roles = impl_->agent_roles;
+            impl_->task_agents->set_message_sender(
+                [roles](AgentRole, std::string recipient, std::string content,
+                        std::optional<WallTimePoint> send_at,
+                        const OperationContext &caller) {
+                    return roles->send_from_task(std::move(recipient), std::move(content), send_at,
+                                                 caller);
+                });
+            roles->bind_task_runtime(impl_->task_agents);
+        }
     } catch (const std::exception &exception) {
         return make_error(ErrorCode::Internal, exception.what());
     } catch (...) {

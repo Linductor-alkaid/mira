@@ -311,7 +311,10 @@ Result<std::shared_future<Result<ConversationLoopResult>>> SubagentCoordinator::
 Result<void> SubagentCoordinator::receive(std::string message) {
     auto &s = *state_;
     const std::lock_guard lock(s.mutex);
-    if (s.closed || s.cancelled.load() || s.task_claim.expired())
+    // A task is a single parent execution. Once the parent settles, a late
+    // message is an auditable skipped delivery, not permission to revive the
+    // task with a second implicit execution.
+    if (s.closed || s.cancelled.load() || !s.accepting || s.task_claim.expired())
         return error(ErrorCode::InvalidState, "task no longer accepts messages");
     if (s.audit_error)
         return *s.audit_error;

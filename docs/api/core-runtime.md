@@ -82,7 +82,7 @@ Mira 内部串行控制面，不是宿主的对话服务入口。命令按提交
 settlement。
 
 ```cpp
-mira::MiraRuntime runtime;                 // RuntimeConfig{worker_threads, executor_queue_capacity, max_in_flight}
+mira::MiraRuntime runtime;                 // RuntimeConfig{worker_threads, executor_queue_capacity, max_in_flight, stable_runtime_id}
 runtime.initialize();
 auto session = runtime.open_session(environment, SessionConfig{principal});
 auto task = runtime.submit_task(session.value().id, TaskSpec{"goal"});

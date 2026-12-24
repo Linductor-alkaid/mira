@@ -119,7 +119,8 @@ class MiraRuntime::Impl final {
     };
 
     explicit Impl(RuntimeConfig runtime_config)
-        : config(runtime_config), runtime_id(RuntimeId::generate()) {}
+        : config(runtime_config),
+          runtime_id(config.stable_runtime_id.value_or(RuntimeId::generate())) {}
 
     kairo::Executor executor;
     RuntimeConfig config;

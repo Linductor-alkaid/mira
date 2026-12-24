@@ -41,6 +41,12 @@ class SubagentTestLog final : public IEventStore {
         return store.append_batch(requests);
     }
     Result<EventPage> read(const EventQuery &query) const override { return store.read(query); }
+    Result<EventSlicePage> read_slice(const EventSliceQuery &query) const override {
+        return store.read_slice(query);
+    }
+    Result<EventSourcePage> read_sources(const EventSourceQuery &query) const override {
+        return store.read_sources(query);
+    }
     Result<StoreRecoveryReport> recover(const RecoveryOptions &options) override {
         return store.recover(options);
     }

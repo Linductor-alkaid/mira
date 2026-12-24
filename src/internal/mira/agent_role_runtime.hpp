@@ -10,6 +10,7 @@
 #include <mira/task_agent_runtime.hpp>
 
 #include <kairo/stop_token.hpp>
+#include <kairo/timer.hpp>
 
 #include <chrono>
 #include <condition_variable>
@@ -17,6 +18,9 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
+#include <map>
+#include <future>
 #include <string>
 #include <thread>
 #include <utility>
@@ -79,6 +83,11 @@ class AgentRoleRuntime final {
     // Memory work is explicit and off the primary outward/decision path. This
     // records the role handoff evidence; it does not make memory acceptance a
     // prerequisite for external admission in this slice.
+    void bind_task_runtime(std::shared_ptr<TaskAgentRuntime> tasks);
+    [[nodiscard]] Result<void> send_from_task(std::string recipient, std::string content,
+                                              std::optional<WallTimePoint> send_at,
+                                              const OperationContext &caller);
+
     [[nodiscard]] Result<void> offer_to_memory(AgentRole source, std::string record_id,
                                                std::string summary,
                                                const OperationContext &context = {});
@@ -91,6 +100,20 @@ class AgentRoleRuntime final {
     struct Entry final {
         std::string id;
         std::string content;
+    };
+
+    struct PendingMessage final {
+        std::string id;
+        AgentRole sender = AgentRole::Outward;
+        std::string recipient;
+        std::optional<TaskId> task;
+        std::string content;
+        WallTimePoint send_at{};
+    };
+
+    struct ScheduledTimer final {
+        kairo::TimerHandle handle;
+        std::shared_future<void> completion;
     };
 
     struct ActiveRoleLoop final {
@@ -112,6 +135,14 @@ class AgentRoleRuntime final {
                                                 std::shared_ptr<TaskAgentRuntime> tasks);
     [[nodiscard]] Result<std::shared_ptr<BuiltinToolRegistry>>
     role_tools(AgentRole role, const std::shared_ptr<TaskAgentRuntime> &tasks);
+    [[nodiscard]] Result<void> send_message(AgentRole sender, std::string recipient,
+                                            std::string content,
+                                            std::optional<WallTimePoint> send_at,
+                                            const OperationContext &caller,
+                                            std::shared_ptr<TaskAgentRuntime> tasks);
+    [[nodiscard]] Result<void> dispatch_scheduled(std::string message_id);
+    [[nodiscard]] Result<void> arm_scheduled(const PendingMessage &message);
+    void restore_scheduled_messages();
     void run_turn(ActiveRoleLoop &active, kairo::StopToken stop);
 
     kairo::Executor &executor_;
@@ -127,6 +158,12 @@ class AgentRoleRuntime final {
     std::mutex close_mutex_;
     std::condition_variable close_cv_;
     std::vector<Entry> memory_context_;
+    std::map<std::string, PendingMessage> pending_messages_;
+    std::map<std::string, ScheduledTimer> scheduled_timers_;
+    std::set<std::string> settled_messages_;
+    std::set<std::string> dispatching_messages_;
+    std::weak_ptr<TaskAgentRuntime> task_runtime_;
+    std::optional<Error> restore_error_;
     bool closed_ = false;
 };
 
