@@ -161,10 +161,24 @@ struct MemoryAgentNote final {
     // Index into source events (Record) or captured prefix items (Compress).
     std::vector<std::size_t> citations;
 };
+
+// Scores supplied by the memory agent while a record is formed. The emotional
+// component is Mira's own state at the time of the experience, never the
+// speaker's tone or the emotion inferred from external content. Missing
+// components are omitted from the aggregate rather than treated as zero.
+struct MemoryImportanceAssessment final {
+    std::optional<float> uniqueness;
+    std::optional<float> mira_relevance;
+    std::optional<float> mira_emotional_state;
+
+    [[nodiscard]] float aggregate() const;
+};
+
 struct MemoryAgentMemory final {
     MemoryKind kind = MemoryKind::Preference;
     MemoryAgentNote note;
     std::optional<MemoryClaim> claim{};
+    MemoryImportanceAssessment importance{};
 };
 enum class MemoryAgentRecordRejectReason : std::uint8_t {
     UnknownKind,

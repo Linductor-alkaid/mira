@@ -664,6 +664,7 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
             candidate.proposed.claim = memory_proposal.claim;
             candidate.proposed.verification = MemoryVerification::Unverified;
             candidate.proposed.confidence = 0.5F;
+            candidate.proposed.importance = memory_proposal.importance.aggregate();
             candidate.model_assisted = true;
             for (const auto citation : memory_proposal.note.citations)
                 candidate.evidence.push_back(input.events[citation].event_id);

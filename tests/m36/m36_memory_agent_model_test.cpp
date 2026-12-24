@@ -6,6 +6,14 @@ namespace {
 using namespace mira;
 using namespace mira::testing;
 
+int missing_mira_emotion_is_renormalized() {
+    MemoryImportanceAssessment assessment;
+    assessment.uniqueness = 0.9F;
+    assessment.mira_relevance = 0.3F;
+    MIRA_CHECK(assessment.aggregate() > 0.59F && assessment.aggregate() < 0.61F);
+    return 0;
+}
+
 int real_memory_loop_runs_with_isolated_identity_and_validates_citations() {
     MemoryAgentFixture fixture;
     auto profile = std::make_shared<ModelProfile>(
@@ -17,9 +25,13 @@ int real_memory_loop_runs_with_isolated_identity_and_validates_citations() {
             text_response(
                 R"({"summary":[{"text":"volume must remain below 30","citations":[0]}]})"),
             text_response(R"({"memories":[{"kind":"preference","text":"Prefer a brief reply",
-                             "subject":"tone","value":"brief","citations":[0]},
-                             {"kind":"invented_kind","text":"bad","subject":"","value":"","citations":[0]},
-                             {"kind":"preference","text":"bad","subject":"","value":"","citations":[1]}]})"),
+                             "subject":"tone","value":"brief","citations":[0],
+                             "importance":{"uniqueness":0.8,"mira_relevance":0.7,
+                                           "mira_emotional_state":0.9}},
+                             {"kind":"invented_kind","text":"bad","subject":"","value":"",
+                              "citations":[0],"importance":{"uniqueness":0.5,"mira_relevance":0.5}},
+                             {"kind":"preference","text":"bad","subject":"","value":"","citations":[1],
+                              "importance":{"uniqueness":0.5,"mira_relevance":0.5}}]})"),
             text_response("```json\nThis is a reflected prompt, not a proposal.\n```")});
     MemoryAgentModelConfig config;
     config.model = *profile;
@@ -89,10 +101,13 @@ int real_memory_loop_runs_with_isolated_identity_and_validates_citations() {
     claim_query.claim_key = "tone";
     const auto stored = fixture.memory->query(claim_query);
     MIRA_CHECK(stored && stored.value().records.size() == 1 &&
-               memory_claim_key(stored.value().records.front()).value == "brief");
+               memory_claim_key(stored.value().records.front()).value == "brief" &&
+               stored.value().records.front().importance > 0.78F &&
+               stored.value().records.front().importance < 0.82F);
     const auto prompt = provider->request_text(1);
     MIRA_CHECK(prompt.find("Please be brief") != std::string::npos &&
                prompt.find("Valid kind names:") != std::string::npos &&
+               prompt.find("mira_emotional_state") != std::string::npos &&
                prompt.find(digest) == std::string::npos &&
                prompt.find(source_id.to_string()) == std::string::npos);
     MemoryAgentInput input;
@@ -247,6 +262,8 @@ int inflight_correction_refreshes_both_loops_without_old_actions() {
 }
 } // namespace
 int main() {
+    if (missing_mira_emotion_is_renormalized())
+        return 1;
     if (real_memory_loop_runs_with_isolated_identity_and_validates_citations())
         return 1;
     if (main_agent_delegates_and_continues_with_loaded_memory())

@@ -57,8 +57,11 @@ M48-05 的首个接线切片（2026-12-21）已把内部 `RoleMessageInjected` �
 唤醒路径或业务角色通知。随后增加独立的行为经历投影，从同一事件存储只读重建工具、观察、动作、验证和
 任务结算证据；该投影不污染 `ConversationEntry`，也不引入第二事件库或独立游标。现在该投影已接入
 `MemoryAgentService` Record 输入，作为记忆模型理解行为顺序的辅助证据，候选引用仍必须回到同一事件页的
-原始事件索引；动作日志解析复用既有 `ActionJournal` 解析器。该切片仍不等于完整的记忆整理：记忆角色主路径
-外评分、provenance/source identity 级去重、长期容量治理和真实记忆智能体接入仍待后续实现。
+原始事件索引；动作日志解析复用既有 `ActionJournal` 解析器。随后，Record 契约要求记忆模型为每条
+候选提供独有性与 Mira 相关度，并可提供经历当时 Mira 自身情绪分量；Runtime 对已有分量按
+0.4/0.4/0.2 归一化聚合到既有 `MemoryRecord.importance`，缺失情绪不当作零。该评分仍只服务于
+重要性先验和未来容量取舍，不改变真实性、权限或期限。情绪状态来源、provenance/source identity
+级去重、长期容量治理和 Mirage/Miracle 接入仍待后续实现。
 
 这不是 M48-05 的完整记忆整理实现，也不冻结 provenance/source identity 级去重、长期容量治理或真实记忆智能体
 评分。对外角色的检索授权使用 Runtime 级统一事件会话，不按社会对象或宿主创建新的对话历史路径；角色之间

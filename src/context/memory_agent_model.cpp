@@ -7,6 +7,45 @@
 namespace mira {
 using memory_agent_support::error;
 
+namespace {
+Result<std::optional<float>> parse_importance_component(const JsonValue *value,
+                                                        std::string_view name) {
+    if (value == nullptr)
+        return std::optional<float>{};
+    const auto invalid = [&](std::string message) -> Error {
+        Error result;
+        result.code = ErrorCode::InvalidArgument;
+        result.domain = "mira.memory_agent";
+        result.safe_message = std::move(message);
+        return result;
+    };
+    if (!value->is_number())
+        return invalid("memory importance component is not numeric: " + std::string(name));
+    const auto number = value->as_number().value_or(-1.0);
+    if (!(number >= 0.0 && number <= 1.0))
+        return invalid("memory importance component is outside [0,1]: " + std::string(name));
+    return std::optional<float>{static_cast<float>(number)};
+}
+} // namespace
+
+float MemoryImportanceAssessment::aggregate() const {
+    constexpr float kUniquenessWeight = 0.4F;
+    constexpr float kMiraRelevanceWeight = 0.4F;
+    constexpr float kMiraEmotionWeight = 0.2F;
+    float weighted = 0.0F;
+    float weight = 0.0F;
+    const auto add = [&](const std::optional<float> &value, float component_weight) {
+        if (!value)
+            return;
+        weighted += *value * component_weight;
+        weight += component_weight;
+    };
+    add(uniqueness, kUniquenessWeight);
+    add(mira_relevance, kMiraRelevanceWeight);
+    add(mira_emotional_state, kMiraEmotionWeight);
+    return weight == 0.0F ? 0.5F : weighted / weight;
+}
+
 JsonValue memory_agent_support::history_json(const std::vector<ModelInputItem> &history) {
     ModelRequest request;
     request.input = history;
@@ -186,8 +225,27 @@ Result<MemoryAgentProposal> parse_proposal(const JsonValue &json, std::size_t ev
                     else if (!note)
                         rejection = Reason::InvalidNote;
                     else {
+                        const auto *importance = value.find("importance");
+                        if (importance == nullptr || !importance->is_object())
+                            return error(ErrorCode::InvalidArgument,
+                                         "memory importance assessment is missing");
+                        auto uniqueness = parse_importance_component(
+                            importance->find("uniqueness"), "uniqueness");
+                        auto relevance = parse_importance_component(
+                            importance->find("mira_relevance"), "mira_relevance");
+                        auto emotion = parse_importance_component(
+                            importance->find("mira_emotional_state"),
+                            "mira_emotional_state");
+                        if (!uniqueness || !relevance || !emotion)
+                            return !uniqueness ? uniqueness.error()
+                                                : !relevance ? relevance.error() : emotion.error();
+                        if (!uniqueness.value() || !relevance.value())
+                            return error(ErrorCode::InvalidArgument,
+                                         "memory importance requires uniqueness and Mira relevance");
+                        MemoryImportanceAssessment assessment{
+                            uniqueness.value(), relevance.value(), emotion.value()};
                         MemoryAgentMemory memory{*parsed, std::move(note).value(),
-                                                 std::move(claim)};
+                                                 std::move(claim), std::move(assessment)};
                         rejection =
                             memory_agent_support::record_candidate_rejection(memory, event_count);
                         if (!rejection)
@@ -230,6 +288,17 @@ JsonSchema proposal_schema(MemoryAgentMode mode) {
         note.emplace_back("kind", string);
         note.emplace_back("subject", string);
         note.emplace_back("value", string);
+        const JsonValue number = JsonValue::Object{{"type", "number"},
+                                                   {"minimum", 0.0},
+                                                   {"maximum", 1.0}};
+        note.emplace_back(
+            "importance",
+            JsonValue::Object{{"type", "object"},
+                              {"additionalProperties", false},
+                              {"properties", JsonValue::Object{{"uniqueness", number},
+                                                               {"mira_relevance", number},
+                                                               {"mira_emotional_state", number}}},
+                              {"required", JsonValue::Array{"uniqueness", "mira_relevance"}}});
     }
     return {object_schema(
         {{record ? "memories" : "summary", array_schema(object_schema(std::move(note)))}})};
@@ -239,7 +308,7 @@ std::string_view proposal_schema_id(MemoryAgentMode mode) {
     if (mode == MemoryAgentMode::Recall)
         return "6d6972612d6d656d2d70726f702d7631";
     if (mode == MemoryAgentMode::Record)
-        return "6d6972612d6d656d2d70726f702d7634";
+        return "6d6972612d6d656d2d70726f702d7635";
     return "6d6972612d6d656d2d70726f702d7633";
 }
 
@@ -411,6 +480,12 @@ MemoryAgentProcessor make_model_memory_agent(kairo::Executor &executor,
                             "'office.network_name') and put the asserted property value in value. "
                             "Reuse the same subject for alternate phrasings or values. Use empty "
                             "strings for both fields when no stable claim is supported.";
+            instructions += " For every memory, provide importance with uniqueness and "
+                            "mira_relevance in [0,1]. Optionally provide "
+                            "mira_emotional_state in [0,1], but only for Mira's own emotional "
+                            "state at the time of the cited experience; never score the speaker's "
+                            "tone or the source text's inferred emotion. Missing components are "
+                            "not zero and are renormalized by the runtime.";
             instructions += " Valid kind names:";
             for (const auto kind :
                  {MemoryKind::Preference, MemoryKind::EnvironmentFact, MemoryKind::ApplicationFact,
