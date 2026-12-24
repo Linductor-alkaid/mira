@@ -1,5 +1,6 @@
 #pragma once
 
+#include <mira/agent_role_runtime.hpp>
 #include <mira/core_contracts.hpp>
 #include <mira/environment.hpp>
 #include <mira/security.hpp>
@@ -119,6 +120,21 @@ class MiraRuntime final {
     // Internal Core seam: configure the Mira-owned task-role coordinator.
     // Hosts provide service objects but never construct AgentLoop instances.
     Result<void> configure_task_agent_runtime(TaskAgentRuntimeConfig config);
+    // Internal role wiring is established before the public open + receive
+    // service. It owns role-local handoffs and never exposes a second public
+    // conversation entry.
+    Result<void> configure_agent_role_runtime(AgentRoleRuntimeConfig config);
+    [[nodiscard]] bool agent_role_runtime_configured() const noexcept;
+    Result<ExternalAgentReceipt> accept_external_agent_message(
+        ExternalAgentMessage message, const OperationContext &context = {});
+    Result<void> offer_agent_signal_to_decision(DecisionAgentSignal signal,
+                                                const OperationContext &context = {});
+    Result<TaskAgentActivation> dispatch_decision_task(TaskAgentActivationRequest request);
+    Result<void> offer_memory_agent_record(AgentRole source, std::string record_id,
+                                           std::string summary,
+                                           const OperationContext &context = {});
+    [[nodiscard]] AgentRoleContextSnapshot agent_role_context(AgentRole role) const;
+    Result<void> close_agent_role_runtime(std::chrono::milliseconds timeout);
     // The single internal task-agent activation boundary. Every trigger kind
     // uses the same shared AgentLoop implementation and differs only in audited
     // origin metadata.

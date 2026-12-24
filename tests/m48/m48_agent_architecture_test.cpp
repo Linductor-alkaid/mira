@@ -90,6 +90,58 @@ int interaction_entry_does_not_activate_task_agent() {
     return 0;
 }
 
+
+int internal_roles_handoff_without_public_entry_or_implicit_task() {
+    MiraRuntime runtime;
+    MIRA_CHECK(runtime.initialize());
+    auto events = std::make_shared<MemoryEventStore>();
+    MIRA_CHECK(runtime.configure_agent_role_runtime(AgentRoleRuntimeConfig{events}));
+
+    auto session =
+        runtime.open_session(std::make_shared<adapters::simulator::SimulatorEnvironment>());
+    MIRA_CHECK(session && session.value().command.outcome(3s));
+    auto submitted = runtime.submit_task(session.value().id, {"Inspect the environment", {}});
+    MIRA_CHECK(submitted);
+    const auto admitted = submitted.value().command.outcome(3s);
+    MIRA_CHECK(admitted && admitted.value().task);
+
+    auto profile = std::make_shared<ModelProfile>(
+        mira::testing::make_profile(ProtocolDialect::OpenAIResponsesV1, "https://api.test"));
+    ModelRouter router;
+    router.register_profile(profile);
+    auto probe = std::make_shared<SubagentProbe>();
+    probe->script = {text_response("task finding")};
+    auto provider = std::make_shared<SubagentProbeProvider>(*profile, probe);
+    TaskAgentRuntimeConfig task_config;
+    task_config.router = std::move(router);
+    task_config.providers = {provider};
+    task_config.profile = profile->id;
+    task_config.events = events;
+    task_config.artifacts = std::make_shared<MemoryArtifactStore>();
+    MIRA_CHECK(runtime.configure_task_agent_runtime(std::move(task_config)));
+
+    const auto accepted = runtime.accept_external_agent_message({"m-1", "hello from outside"});
+    MIRA_CHECK(accepted && !accepted.value().offered_to_decision);
+    MIRA_CHECK(runtime.offer_agent_signal_to_decision({"m-1", "relevant external fact"}));
+    const auto outward = runtime.agent_role_context(AgentRole::Outward);
+    const auto decision = runtime.agent_role_context(AgentRole::Decision);
+    MIRA_CHECK(outward.message_count == 1 && outward.message_ids.front() == "m-1");
+    MIRA_CHECK(decision.message_count == 1 && decision.message_ids.front() == "m-1");
+    const auto task_before = runtime.task_snapshot(admitted.value().task->id);
+    MIRA_CHECK(task_before && task_before.value().state == TaskState::Idle);
+    MIRA_CHECK(probe->recorded().empty());
+
+    const auto activated = runtime.dispatch_decision_task(TaskAgentActivationRequest{
+        admitted.value().task->id, TaskAgentTrigger::Immediate, {}});
+    MIRA_CHECK(activated && activated.value().trigger == TaskAgentTrigger::Decision);
+    MIRA_CHECK(activated.value().result.wait_for(3s) == std::future_status::ready);
+    MIRA_CHECK(activated.value().result.get());
+    MIRA_CHECK(runtime.close_agent_role_runtime(3s));
+    MIRA_CHECK(runtime.close_task_agent_runtime(3s));
+    MIRA_CHECK(runtime.finish_shutdown().clean);
+    return 0;
+}
+
 int duplicate_activation_is_rejected_by_internal_owner() {
     MiraRuntime runtime;
     MIRA_CHECK(runtime.initialize());
@@ -133,6 +185,9 @@ int main() {
     if (const auto result = runtime_owns_task_role_activation(); result != 0)
         return result;
     if (const auto result = interaction_entry_does_not_activate_task_agent(); result != 0)
+        return result;
+    if (const auto result = internal_roles_handoff_without_public_entry_or_implicit_task();
+        result != 0)
         return result;
     return duplicate_activation_is_rejected_by_internal_owner();
 }
