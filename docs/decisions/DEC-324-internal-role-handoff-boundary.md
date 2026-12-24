@@ -1,6 +1,8 @@
 # DEC-324：先建立 Mira 内部角色交接，再接唯一对话入口
 
-> 状态：Accepted · 日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Superseded · 2026-12-21 由 [DEC-325](DEC-325-role-messages-and-continuity.md) 替代。专用交接、手动推进及第 10 条自动报告不再作为目标。第 1、5–8 条的内部优先、共享循环与资源责任，以及第 9 条的拒绝、取消与迟到回执处理继续有效。
+>
+> 历史记录 · 日期：2026-12-21 · 负责人：Mira Maintainers
 >
 > 依据：[M48 智能体架构计划](../plans/m48-agent-architecture.md)、
 > [DEC-317](DEC-317-role-context-and-action.md)、[DEC-322](DEC-322-internal-agent-activation.md)

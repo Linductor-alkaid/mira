@@ -5,7 +5,7 @@
 > 更新日期：2026-12-21
 
 **当前阶段：架构收敛与产品重构。** 2026-12-21 维护者审查通过[产品需求基线 1.0](../design/product-requirements.md)，
-[M41](m41-product-baseline.md) 完成。现行基线 **1.4** 按 [DEC-303](../decisions/DEC-303-task-convergence.md) 取消 Harness 工作预算，按 [DEC-317](../decisions/DEC-317-role-context-and-action.md) 明确各角色分别维护上下文，决策智能体指导行动，对外智能体主动执行，模型正文不自动发送。按 [DEC-316](../decisions/DEC-316-external-timeline.md) 明确对外智能体按时间维护全部对外消息，不按对象或环境分上下文；沿用 [DEC-309](../decisions/DEC-309-basic-tool-choice.md) 允许直接使用默认可用的 `exec`。[M42](m42-target-architecture.md) 六组目标设计已全部确认并冻结：
+[M41](m41-product-baseline.md) 完成。现行基线 **1.6** 按 [DEC-325](../decisions/DEC-325-role-messages-and-continuity.md) 明确共享经历、按消息唤醒和当前对话连续性，按 [DEC-303](../decisions/DEC-303-task-convergence.md) 取消 Harness 工作预算，按 [DEC-317](../decisions/DEC-317-role-context-and-action.md) 明确各角色分别维护上下文，决策智能体指导行动，对外智能体主动执行，模型正文不自动发送。按 [DEC-316](../decisions/DEC-316-external-timeline.md) 明确对外智能体按时间维护全部对外消息，不按对象或环境分上下文；沿用 [DEC-309](../decisions/DEC-309-basic-tool-choice.md) 允许直接使用默认可用的 `exec`。[M42](m42-target-architecture.md) 六组目标设计已全部确认并冻结：
 [目标架构与状态所有权](../design/target-architecture.md)、
 [唯一宿主入口与收件顺序](../design/host-intake.md)、[角色、任务和执行交接](../design/task-handoff.md)、
 [记忆、历史与未结工作](../design/memory-continuity.md)、[能力、权限与效果](../design/capability-effects.md)及
@@ -29,8 +29,8 @@
 按 [DEC-321](../decisions/DEC-321-real-service-dependencies.md) 修订顺序：B02 后先做真实角色、任务与记忆的内部能力，再装配唯一入口合验。Mira 完整复验后才接入 Mirage。
 当前执行 [M48](m48-agent-architecture.md)：先完成 Mira 内部角色激活、统一任务推进和真实目标验证，再恢复 B03 唯一入口装配；不接 Mirage/Miracle，不维护双路线。
 M48-06 已删除宿主接管与 Workflow 运行中人工裁决，保留预先编写流程。原任务 AgentLoop 自动接手失败仍未接通。
-角色推进已隔离每轮输入，验证了 Kairo 拒绝和取消后迟到的工具回执。任务父执行已向决策角色交接报告，
-不自动推理或结算任务；原操作效果查证、真实目标验证和任务续接仍未完成。
+按 DEC-325，M48 先清退父执行自动汇报和到期直启，再完成任务空闲续接、消息唤醒、连续上下文、
+记忆与约定接线。原操作效果查证和真实目标验证仍未完成。
 [M44](m44-public-contract-and-retirement.md) 已完成 B01 新版公共契约与旧资产裁撤；不发布中间 SDK。
 M44 已完成 6/6：01 撤独立时序规则引擎，02 移交生命周期与顺序验证，撤 RuntimeBaseline 和最小示例。
 03 已撤其余 16 个独立示例，`memory_chat` 只接完整服务，`mcp_digest` 仅作离线摘要。
@@ -639,7 +639,7 @@ M5/M6 的交付项（本地 OCR/检测/任务 ONNX 感知、连续轨迹与摇�
 | [M42](m42-target-architecture.md) | 架构收敛与产品重构：目标架构与职责所有权设计 | M41 | 目标架构设计冻结，不发布二进制 | Completed |
 | [M43](m43-convergence-plan.md) | 架构收敛与产品重构：存量差异、裁撤与实施规划 | M42 | 八批实施顺序与受限验证方案已确认，不发布二进制 | Completed |
 | [M44](m44-public-contract-and-retirement.md) | 架构收敛与产品重构：新版公共契约与旧资产裁撤（B01） | M43 | 源码和安装包的唯一宿主契约编译链接验收，不发布中间 SDK | In Progress |
-| [M48](m48-agent-architecture.md) | Mira 内部智能体架构正式接线与任务闭环 | M47、DEC-322 | 内部角色激活、统一任务推进和真实目标验证，不发布中间 SDK | In Progress |
+| [M48](m48-agent-architecture.md) | Mira 内部智能体架构正式接线与任务闭环 | M47、DEC-322、DEC-325 | 消息唤醒、对话连续性、统一任务推进和真实目标验证，不发布中间 SDK | In Progress |
 
 ### 4.1 当前状态复核与后续入口（2026-09-09）
 

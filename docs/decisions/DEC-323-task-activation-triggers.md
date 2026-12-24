@@ -1,6 +1,8 @@
 # DEC-323：所有任务来源共用 Mira 内部任务智能体激活边界
 
-> 状态：Accepted · 日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Superseded · 2026-12-21 由 [DEC-325](DEC-325-role-messages-and-continuity.md) 替代。任务建立由决策决定，到期不再直启任务。原内部统一执行边界保留。
+>
+> 历史记录 · 日期：2026-12-21 · 负责人：Mira Maintainers
 >
 > 依据：[M48 智能体架构计划](../plans/m48-agent-architecture.md)、
 > [DEC-322](DEC-322-internal-agent-activation.md)。
