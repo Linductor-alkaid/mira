@@ -97,8 +97,31 @@
   上下文，显式提供后才进入决策上下文，且任务在决策派发前保持 `Idle`。事件记录不写入
   外部正文，仅记录角色、输入 ID、顺序和字节数。该切片仍不宣称对外角色已经完成模型推理、
   工具调用或渠道交付；这些能力需在后续 M48-05/M48-06 完成后接入唯一 `open + receive`。
+
+  2026-12-21：完成 M48-05 第二切片。`AgentRoleRuntime` 可选装配一个共享
+  `ModelGateway`，并为对外、决策角色分别持有同一 `ConversationLoop` 实现的独立实例。
+  `accept_external()` 与 `offer_to_decision()` 仍只接纳和记录；只有内部显式调用
+  `advance_outward_agent()` 或 `advance_decision_agent()` 才会把已接纳内容送入对应循环。
+  两个循环均由 Kairo blocking worker 管理，返回共享 future，完成后记录角色结算事件；不创建
+  角色专用 loop、第二调度器或公开对话入口。该切片未接入外部工具授权、渠道交付、任务结果回传
+  或记忆评分。
+
+  验证证据：`mira_m48_agent_architecture_test` 构建并通过；测试证明模型 provider 在外部
+  接纳后仍无调用，显式推进后对外和决策各完成一轮，并复用同一个 provider/ConversationLoop
+  实现。
 - [ ] `M48-06` 验证取消、接管、关闭、迟到模型响应、迟到动作结果和 Executor 提交拒绝；
   通过后才恢复 B03 唯一 `open + receive` 装配。
+
+  2026-12-21：完成 M48-06 第一切片。角色循环现在支持显式协作取消、Human Takeover
+  期间停止已有循环并阻止新的角色推进、释放接管后恢复推进，以及由外部 owner 统一关闭。
+  Provider 在停止请求之后才返回的迟到结果会被统一结算为 `Cancelled`，不能以
+  `Answered` 重新激活角色；关闭后的推进也会被拒绝。关闭使用独立串行化锁，避免并发关闭
+  重复等待或由 worker 自等待。Executor 启动拒绝会返回 `ResourceExhausted` 并记录拒绝事件。
+
+  验证证据：`mira_m48_agent_architecture_test` 构建并通过；测试覆盖显式取消、活动中的
+  Human Takeover、接管期间拒绝新推进、释放接管后的恢复以及关闭后的拒绝。该切片仍未完成
+  Executor 提交拒绝的可控专项测试、迟到动作结果边界和四类角色结果交接，因此不标记
+  M48-06 完成，也不提前接入唯一 `open + receive`。
 
 ## 验收证据
 

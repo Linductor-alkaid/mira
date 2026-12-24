@@ -142,6 +142,116 @@ int internal_roles_handoff_without_public_entry_or_implicit_task() {
     return 0;
 }
 
+int role_turns_are_explicit_and_share_conversation_loop() {
+    MiraRuntime runtime;
+    MIRA_CHECK(runtime.initialize());
+    auto events = std::make_shared<MemoryEventStore>();
+
+    auto profile = std::make_shared<ModelProfile>(
+        mira::testing::make_profile(ProtocolDialect::OpenAIResponsesV1, "https://api.test"));
+    ModelRouter router;
+    router.register_profile(profile);
+    auto probe = std::make_shared<SubagentProbe>();
+    probe->script = {text_response("outward answer"), text_response("decision answer")};
+    auto provider = std::make_shared<SubagentProbeProvider>(*profile, probe);
+
+    AgentRoleLoopConfig loop;
+    loop.router = std::move(router);
+    loop.providers = {provider};
+    loop.profile = profile->id;
+    AgentRoleRuntimeConfig role_config{events};
+    role_config.loop = std::move(loop);
+    MIRA_CHECK(runtime.configure_agent_role_runtime(std::move(role_config)));
+
+    const auto accepted = runtime.accept_external_agent_message({"m-loop", "hello"});
+    MIRA_CHECK(accepted);
+    MIRA_CHECK(probe->recorded().empty());
+
+    const auto outward = runtime.advance_outward_agent("m-loop");
+    MIRA_CHECK(outward);
+    MIRA_CHECK(outward.value().wait_for(3s) == std::future_status::ready);
+    const auto outward_result = outward.value().get();
+    MIRA_CHECK(outward_result &&
+              outward_result.value().outcome == ConversationOutcome::Answered);
+
+    MIRA_CHECK(runtime.offer_agent_signal_to_decision({"m-loop", "decision input"}));
+    const auto decision = runtime.advance_decision_agent("m-loop");
+    MIRA_CHECK(decision);
+    MIRA_CHECK(decision.value().wait_for(3s) == std::future_status::ready);
+    const auto decision_result = decision.value().get();
+    MIRA_CHECK(decision_result &&
+              decision_result.value().outcome == ConversationOutcome::Answered);
+    MIRA_CHECK(probe->recorded().size() == 2);
+
+    MIRA_CHECK(runtime.close_agent_role_runtime(3s));
+    MIRA_CHECK(runtime.finish_shutdown().clean);
+    return 0;
+}
+
+int role_turn_lifecycle_is_cancelled_and_takeover_safe() {
+    MiraRuntime runtime;
+    MIRA_CHECK(runtime.initialize());
+    auto events = std::make_shared<MemoryEventStore>();
+
+    auto profile = std::make_shared<ModelProfile>(
+        mira::testing::make_profile(ProtocolDialect::OpenAIResponsesV1, "https://api.test"));
+    ModelRouter router;
+    router.register_profile(profile);
+    auto probe = std::make_shared<SubagentProbe>();
+    probe->blocked = true;
+    auto provider = std::make_shared<SubagentProbeProvider>(*profile, probe);
+
+    AgentRoleLoopConfig loop;
+    loop.router = std::move(router);
+    loop.providers = {provider};
+    loop.profile = profile->id;
+    AgentRoleRuntimeConfig role_config{events};
+    role_config.loop = std::move(loop);
+    MIRA_CHECK(runtime.configure_agent_role_runtime(std::move(role_config)));
+
+    MIRA_CHECK(runtime.accept_external_agent_message({"m-cancel", "cancel me"}));
+    const auto cancellation = runtime.advance_outward_agent("m-cancel");
+    MIRA_CHECK(cancellation && probe->wait_entered());
+    MIRA_CHECK(runtime.cancel_agent_role_turns());
+    MIRA_CHECK(cancellation.value().wait_for(3s) == std::future_status::ready);
+    const auto cancelled = cancellation.value().get();
+    MIRA_CHECK(cancelled && cancelled.value().outcome == ConversationOutcome::Cancelled);
+
+    {
+        const std::lock_guard lock(probe->mutex);
+        probe->entered = false;
+    }
+    MIRA_CHECK(runtime.accept_external_agent_message({"m-takeover", "take over"}));
+    const auto active_takeover = runtime.advance_outward_agent("m-takeover");
+    MIRA_CHECK(active_takeover && probe->wait_entered());
+    MIRA_CHECK(runtime.request_agent_role_human_takeover());
+    MIRA_CHECK(active_takeover.value().wait_for(3s) == std::future_status::ready);
+    const auto takeover_cancelled = active_takeover.value().get();
+    MIRA_CHECK(takeover_cancelled &&
+              takeover_cancelled.value().outcome == ConversationOutcome::Cancelled);
+
+    const auto blocked_by_takeover = runtime.advance_outward_agent("m-takeover");
+    MIRA_CHECK(!blocked_by_takeover && blocked_by_takeover.error().code == ErrorCode::InvalidState);
+    MIRA_CHECK(runtime.release_agent_role_human_takeover());
+    {
+        const std::lock_guard lock(probe->mutex);
+        probe->blocked = false;
+    }
+    MIRA_CHECK(runtime.accept_external_agent_message({"m-after-takeover", "continue"}));
+    const auto resumed = runtime.advance_outward_agent("m-after-takeover");
+    MIRA_CHECK(resumed);
+    MIRA_CHECK(resumed.value().wait_for(3s) == std::future_status::ready);
+    const auto resumed_result = resumed.value().get();
+    MIRA_CHECK(resumed_result &&
+              resumed_result.value().outcome == ConversationOutcome::Answered);
+
+    MIRA_CHECK(runtime.close_agent_role_runtime(3s));
+    const auto after_close = runtime.advance_outward_agent("m-after-takeover");
+    MIRA_CHECK(!after_close && after_close.error().code == ErrorCode::InvalidState);
+    MIRA_CHECK(runtime.finish_shutdown().clean);
+    return 0;
+}
+
 int duplicate_activation_is_rejected_by_internal_owner() {
     MiraRuntime runtime;
     MIRA_CHECK(runtime.initialize());
@@ -188,6 +298,10 @@ int main() {
         return result;
     if (const auto result = internal_roles_handoff_without_public_entry_or_implicit_task();
         result != 0)
+        return result;
+    if (const auto result = role_turns_are_explicit_and_share_conversation_loop(); result != 0)
+        return result;
+    if (const auto result = role_turn_lifecycle_is_cancelled_and_takeover_safe(); result != 0)
         return result;
     return duplicate_activation_is_rejected_by_internal_owner();
 }
