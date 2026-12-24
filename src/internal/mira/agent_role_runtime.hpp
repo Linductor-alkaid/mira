@@ -2,6 +2,7 @@
 
 #include <mira/agent_role.hpp>
 #include <mira/artifact_store.hpp>
+#include <mira/commitment_service.hpp>
 #include <mira/conversation_loop.hpp>
 #include <mira/core_contracts.hpp>
 #include <mira/context_retrieval.hpp>
@@ -56,6 +57,9 @@ struct AgentRoleRuntimeConfig final {
         : events(std::move(event_store)) {}
 
     std::shared_ptr<IEventStore> events;
+    // Durable commitment state is supplied by the state/host layer. Core only
+    // exposes the decision-role seam and never includes a storage backend.
+    std::shared_ptr<ICommitmentService> commitments;
     AgentRoleLoopConfig loop;
 };
 
@@ -155,6 +159,12 @@ class AgentRoleRuntime final {
                                                         const OperationContext &context);
     [[nodiscard]] Result<JsonValue> remove_role_context(AgentRole role, std::string item_id,
                                                         const OperationContext &context);
+    [[nodiscard]] Result<JsonValue> list_commitments(const OperationContext &context) const;
+    [[nodiscard]] Result<JsonValue> adjust_commitment(const JsonValue &args,
+                                                      const OperationContext &context);
+    [[nodiscard]] Result<JsonValue> settle_commitment(const JsonValue &args,
+                                                      CommitmentLifecycleState state,
+                                                      const OperationContext &context);
     [[nodiscard]] Result<void> restore_role_history(ActiveRoleLoop &active);
     [[nodiscard]] Result<void> persist_role_checkpoint(AgentRole role,
                                                         const OperationContext &context = {});
@@ -192,6 +202,7 @@ class AgentRoleRuntime final {
     std::optional<Error> restore_error_;
     std::shared_ptr<IContextRetriever> context_retriever_;
     RetrievalBudget context_retrieval_budget_{};
+    std::shared_ptr<ICommitmentService> commitments_;
     bool closed_ = false;
 };
 

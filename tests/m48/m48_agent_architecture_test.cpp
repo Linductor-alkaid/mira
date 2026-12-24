@@ -2,6 +2,7 @@
 #include "support/test.hpp"
 
 #include <mira/adapters/simulator/simulator_environment.hpp>
+#include <mira/commitment_service.hpp>
 #include <mira/context_retrieval.hpp>
 #include <mira/runtime.hpp>
 
@@ -140,6 +141,18 @@ ModelResponse create_task_call(std::string call_id = OperationId::generate().to_
         create_task_spec(), R"({"goal":"Review the release","constraints":[]})", call_id);
 }
 
+BuiltinToolSpec commitment_tool_spec(std::string wire_name) {
+    BuiltinToolSpec tool;
+    tool.wire_name = std::move(wire_name);
+    return tool;
+}
+
+ModelResponse commitment_tool_call(std::string wire_name, std::string arguments,
+                                   std::string call_id = OperationId::generate().to_string()) {
+    return mira::testing::tool_call_response(commitment_tool_spec(std::move(wire_name)),
+                                             std::move(arguments), std::move(call_id));
+}
+
 std::string request_text(const ModelRequest &request) {
     std::string result;
     for (const auto &item : request.input) {
@@ -172,7 +185,8 @@ struct RoleFixture final {
     }
 
     Result<void> configure(bool with_tasks = false, std::shared_ptr<IEventStore> task_events = {},
-                           std::shared_ptr<IContextRetriever> context_retriever = {}) {
+                           std::shared_ptr<IContextRetriever> context_retriever = {},
+                           std::shared_ptr<ICommitmentService> commitments = {}) {
         const auto initialized =
             runtime->initialize(std::make_shared<adapters::simulator::SimulatorEnvironment>(), 3s);
         if (!initialized)
@@ -186,6 +200,7 @@ struct RoleFixture final {
         roles.loop.profile = model.profile_->id;
         roles.loop.tools = model.registry_;
         roles.loop.context_retriever = std::move(context_retriever);
+        roles.commitments = std::move(commitments);
         if (auto configured = runtime->configure_agent_role_runtime(std::move(roles)); !configured)
             return configured.error();
 
@@ -212,6 +227,69 @@ struct RoleFixture final {
     ~RoleFixture() {
         if (runtime)
             (void)runtime->finish_shutdown();
+    }
+};
+
+class FakeCommitmentService final : public ICommitmentService {
+  public:
+    std::vector<CommitmentSnapshot> records{{"commitment-1", 1,
+                                             CommitmentLifecycleState::Pending,
+                                             "send the report", std::nullopt, std::nullopt}};
+    int list_calls = 0;
+    int adjust_calls = 0;
+    int settle_calls = 0;
+    CommitmentLifecycleState last_settlement = CommitmentLifecycleState::Pending;
+
+    Result<std::vector<CommitmentSnapshot>> list(const OperationContext &) const override {
+        ++const_cast<FakeCommitmentService *>(this)->list_calls;
+        return records;
+    }
+
+    Result<CommitmentMutationReceipt> adjust(const CommitmentAdjustment &adjustment,
+                                             EventId evidence,
+                                             const OperationContext &) override {
+        ++adjust_calls;
+        for (auto &record : records) {
+            if (record.id != adjustment.id)
+                continue;
+            if (record.revision != adjustment.expected_revision)
+                return failure(ErrorCode::InvalidState, "commitment revision conflict");
+            if (adjustment.title)
+                record.title = *adjustment.title;
+            if (adjustment.due_at)
+                record.due_at = *adjustment.due_at;
+            if (adjustment.expires_at)
+                record.expires_at = *adjustment.expires_at;
+            ++record.revision;
+            return CommitmentMutationReceipt{record, evidence};
+        }
+        return failure(ErrorCode::NotFound, "commitment not found");
+    }
+
+    Result<CommitmentMutationReceipt> settle(std::string id, std::uint64_t expected_revision,
+                                             CommitmentLifecycleState state, EventId evidence,
+                                             const OperationContext &) override {
+        ++settle_calls;
+        for (auto &record : records) {
+            if (record.id != id)
+                continue;
+            if (record.revision != expected_revision)
+                return failure(ErrorCode::InvalidState, "commitment revision conflict");
+            record.state = state;
+            ++record.revision;
+            last_settlement = state;
+            return CommitmentMutationReceipt{record, evidence};
+        }
+        return failure(ErrorCode::NotFound, "commitment not found");
+    }
+
+  private:
+    static Error failure(ErrorCode code, std::string message) {
+        Error error;
+        error.code = code;
+        error.domain = "test.commitment_service";
+        error.safe_message = std::move(message);
+        return error;
     }
 };
 
@@ -266,6 +344,38 @@ int decision_role_receives_create_task_only_when_task_service_is_configured() {
         return tool.wire_name == "create_task" && tool.has_side_effects;
     }));
     MIRA_CHECK(task_log->wait("SubagentParentSettled"));
+    return 0;
+}
+
+int decision_role_uses_the_commitment_service_tools() {
+    RoleFixture fixture;
+    auto commitments = std::make_shared<FakeCommitmentService>();
+    fixture.outward->script = {send_message_call("decision", "review the commitment"),
+                               text_response("requested")};
+    fixture.decision->script = {
+        commitment_tool_call("commitment_list", R"({})"),
+        commitment_tool_call("commitment_adjust",
+                             R"({"id":"commitment-1","revision":1,"title":"send the revised report"})"),
+        commitment_tool_call("commitment_fulfill",
+                             R"({"id":"commitment-1","revision":2})"),
+        text_response("commitment handled")};
+    MIRA_CHECK(fixture.configure(false, {}, {}, commitments));
+    MIRA_CHECK(fixture.runtime->accept_external_agent_message({"commitment-1", "handle it"}));
+    MIRA_CHECK(fixture.roles_log->wait("MiraAgentRoleLoopSettled", 2));
+    MIRA_CHECK(commitments->list_calls == 1);
+    MIRA_CHECK(commitments->adjust_calls == 1);
+    MIRA_CHECK(commitments->settle_calls == 1);
+    MIRA_CHECK(commitments->last_settlement == CommitmentLifecycleState::Fulfilled);
+    MIRA_CHECK(commitments->records.front().title == "send the revised report");
+    MIRA_CHECK(commitments->records.front().state == CommitmentLifecycleState::Fulfilled);
+    const auto requests = fixture.decision->recorded();
+    MIRA_CHECK(!requests.empty());
+    MIRA_CHECK(std::ranges::any_of(requests.front().tools, [](const auto &tool) {
+        return tool.wire_name == "commitment_list" && !tool.has_side_effects;
+    }));
+    MIRA_CHECK(std::ranges::any_of(requests.front().tools, [](const auto &tool) {
+        return tool.wire_name == "commitment_adjust" && tool.has_side_effects;
+    }));
     return 0;
 }
 
@@ -548,6 +658,8 @@ int main() {
     if (const auto result =
             decision_role_receives_create_task_only_when_task_service_is_configured();
         result != 0)
+        return result;
+    if (const auto result = decision_role_uses_the_commitment_service_tools(); result != 0)
         return result;
     if (const auto result = self_message_wakes_the_same_role(); result != 0)
         return result;

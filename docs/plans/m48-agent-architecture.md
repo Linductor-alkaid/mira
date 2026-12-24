@@ -73,6 +73,12 @@
   - [ ] 仍缺长期整理接线；Mira 自身情绪状态来源尚未实现，因此当前只能接收该分量，不能凭空补造。
 - [ ] `M48-12` 约定工具和到期通知。验证决策角色能查询全部当前约定、调整、撤销、记录履行；
   一次和重复到期只唤醒决策，可不履行。定时消息不创建承诺，复用内部时间调度。
+  - [x] Core 约定工具接线切片：`commitment_list`、`commitment_adjust`、
+    `commitment_cancel`、`commitment_fulfill` 只装配给决策角色；使用
+    `ICommitmentService` 抽象，不让 `mira_core` 依赖 `SqliteGoalStore`。调整和结算均携带
+    expected revision 与 evidence ID，冲突由服务显式拒绝。
+  - [ ] 状态层适配器、约定到期查询、持久通知去重和重启恢复仍未完成；本切片不添加临时
+    扫描器、宿主入口或第二调度器。详见 [DEC-326](../decisions/DEC-326-commitment-tools-core-seam.md)。
 
 随后完成 M48-04 真实目标验证、SubAgent 与 Workflow 接续，合验 M48-06，最后才解锁 B03。
 

@@ -36,6 +36,60 @@ std::string message_body(std::string_view encoded) {
     return std::string(encoded);
 }
 
+const char *commitment_state_name(CommitmentLifecycleState state) noexcept {
+    switch (state) {
+    case CommitmentLifecycleState::Pending:
+        return "pending";
+    case CommitmentLifecycleState::Fulfilled:
+        return "fulfilled";
+    case CommitmentLifecycleState::Cancelled:
+        return "cancelled";
+    case CommitmentLifecycleState::Expired:
+        return "expired";
+    case CommitmentLifecycleState::Erased:
+        return "erased";
+    }
+    return "unknown";
+}
+
+JsonValue commitment_json(const CommitmentSnapshot &commitment) {
+    JsonValue::Object object{{"id", commitment.id},
+                             {"revision", static_cast<std::int64_t>(commitment.revision)},
+                             {"state", commitment_state_name(commitment.state)},
+                             {"title", commitment.title}};
+    if (commitment.due_at)
+        object.emplace_back(
+            "due_at_unix_nanos",
+            static_cast<std::int64_t>(commitment.due_at->time_since_epoch().count()));
+    else
+        object.emplace_back("due_at_unix_nanos", JsonValue{});
+    if (commitment.expires_at)
+        object.emplace_back(
+            "expires_at_unix_nanos",
+            static_cast<std::int64_t>(commitment.expires_at->time_since_epoch().count()));
+    else
+        object.emplace_back("expires_at_unix_nanos", JsonValue{});
+    return JsonValue{std::move(object)};
+}
+
+Result<std::uint64_t> required_revision(const JsonValue &args) {
+    const auto *revision = args.find("revision");
+    if (!revision || !revision->as_integer() || *revision->as_integer() <= 0)
+        return role_error(ErrorCode::InvalidArgument, "commitment revision must be positive");
+    return static_cast<std::uint64_t>(*revision->as_integer());
+}
+
+Result<std::optional<WallTimePoint>> optional_timestamp(const JsonValue &value,
+                                                        std::string_view name) {
+    if (value.is_null())
+        return std::optional<WallTimePoint>{};
+    const auto nanos = value.as_integer();
+    if (!nanos || *nanos <= 0)
+        return role_error(ErrorCode::InvalidArgument,
+                          std::string(name) + " must be a positive unix nanosecond timestamp or null");
+    return std::optional<WallTimePoint>{WallTimePoint{std::chrono::nanoseconds{*nanos}}};
+}
+
 } // namespace
 
 AgentRoleRuntime::AgentRoleRuntime(kairo::Executor &executor, RuntimeId runtime_id,
@@ -69,6 +123,7 @@ AgentRoleRuntime::AgentRoleRuntime(kairo::Executor &executor, RuntimeId runtime_
     tools_ = std::move(loop_config.tools);
     context_retriever_ = std::move(loop_config.context_retriever);
     context_retrieval_budget_ = loop_config.context_retrieval_budget;
+    commitments_ = std::move(config.commitments);
     if (context_retriever_) {
         gateway_->set_context_supplier([this](const ModelRequest &request,
                                               const OperationContext &context) {
@@ -190,6 +245,68 @@ AgentRoleRuntime::role_tools(AgentRole role, const std::shared_ptr<TaskAgentRunt
         if (!removed)
             return removed.error();
     }
+    if (commitments_ && role == AgentRole::Decision) {
+        BuiltinToolSpec list;
+        list.wire_name = "commitment_list";
+        list.description =
+            "List Mira's currently known commitments. Reading does not decide whether to act.";
+        list.has_side_effects = false;
+        list.parameters_schema = JsonSchema{parse_json(
+            R"({"type":"object","properties":{},"additionalProperties":false})")
+                                                   .value()};
+        auto listed = registry->register_tool(
+            std::move(list), [this](const JsonValue &, const OperationContext &caller) {
+                return list_commitments(caller);
+            });
+        if (!listed)
+            return listed.error();
+
+        BuiltinToolSpec adjust;
+        adjust.wire_name = "commitment_adjust";
+        adjust.description =
+            "Adjust one commitment using its current revision; null timestamps clear a field.";
+        adjust.has_side_effects = true;
+        adjust.parameters_schema = JsonSchema{parse_json(R"({"type":"object","properties":{
+            "id":{"type":"string","minLength":1},
+            "revision":{"type":"integer","minimum":1},
+            "title":{"type":"string","minLength":1},
+            "due_at_unix_nanos":{"type":["integer","null"]},
+            "expires_at_unix_nanos":{"type":["integer","null"]}},
+            "required":["id","revision"],"additionalProperties":false})")
+                                                     .value()};
+        auto adjusted = registry->register_tool(
+            std::move(adjust), [this](const JsonValue &args, const OperationContext &caller) {
+                return adjust_commitment(args, caller);
+            });
+        if (!adjusted)
+            return adjusted.error();
+
+        auto register_settlement = [&](std::string wire_name, std::string description,
+                                       CommitmentLifecycleState state) -> Result<void> {
+            BuiltinToolSpec settle;
+            settle.wire_name = std::move(wire_name);
+            settle.description = std::move(description);
+            settle.has_side_effects = true;
+            settle.parameters_schema = JsonSchema{parse_json(R"({"type":"object","properties":{
+                "id":{"type":"string","minLength":1},
+                "revision":{"type":"integer","minimum":1}},
+                "required":["id","revision"],"additionalProperties":false})")
+                                                         .value()};
+            return registry->register_tool(
+                std::move(settle), [this, state](const JsonValue &args,
+                                                const OperationContext &caller) {
+                    return settle_commitment(args, state, caller);
+                });
+        };
+        auto cancelled = register_settlement("commitment_cancel", "Cancel one commitment.",
+                                             CommitmentLifecycleState::Cancelled);
+        if (!cancelled)
+            return cancelled.error();
+        auto fulfilled = register_settlement("commitment_fulfill", "Record one commitment as fulfilled.",
+                                             CommitmentLifecycleState::Fulfilled);
+        if (!fulfilled)
+            return fulfilled.error();
+    }
     if (tasks && role == AgentRole::Decision) {
         BuiltinToolSpec spec;
         spec.wire_name = "create_task";
@@ -216,6 +333,76 @@ AgentRoleRuntime::ActiveRoleLoop *AgentRoleRuntime::active_role(AgentRole role) 
     if (role == AgentRole::Decision)
         return &decision_active_;
     return nullptr;
+}
+
+Result<JsonValue> AgentRoleRuntime::list_commitments(const OperationContext &context) const {
+    if (!commitments_)
+        return role_error(ErrorCode::InvalidState, "commitment service is not configured");
+    auto listed = commitments_->list(context);
+    if (!listed)
+        return listed.error();
+    JsonValue::Array records;
+    records.reserve(listed.value().size());
+    for (const auto &commitment : listed.value())
+        records.emplace_back(commitment_json(commitment));
+    return JsonValue{JsonValue::Object{{"commitments", std::move(records)}}};
+}
+
+Result<JsonValue> AgentRoleRuntime::adjust_commitment(const JsonValue &args,
+                                                      const OperationContext &context) {
+    if (!commitments_)
+        return role_error(ErrorCode::InvalidState, "commitment service is not configured");
+    const auto *id = args.find("id");
+    if (!id || !id->as_string() || id->as_string()->empty())
+        return role_error(ErrorCode::InvalidArgument, "commitment id is required");
+    auto revision = required_revision(args);
+    if (!revision)
+        return revision.error();
+
+    CommitmentAdjustment adjustment;
+    adjustment.id = *id->as_string();
+    adjustment.expected_revision = revision.value();
+    if (const auto *title = args.find("title")) {
+        if (!title->as_string() || title->as_string()->empty())
+            return role_error(ErrorCode::InvalidArgument, "commitment title must be non-empty");
+        adjustment.title = *title->as_string();
+    }
+    if (const auto *due = args.find("due_at_unix_nanos")) {
+        auto parsed = optional_timestamp(*due, "due_at_unix_nanos");
+        if (!parsed)
+            return parsed.error();
+        adjustment.due_at = parsed.value();
+    }
+    if (const auto *expires = args.find("expires_at_unix_nanos")) {
+        auto parsed = optional_timestamp(*expires, "expires_at_unix_nanos");
+        if (!parsed)
+            return parsed.error();
+        adjustment.expires_at = parsed.value();
+    }
+    auto changed = commitments_->adjust(adjustment, EventId::generate(), context);
+    if (!changed)
+        return changed.error();
+    return JsonValue{JsonValue::Object{{"commitment", commitment_json(changed.value().commitment)},
+                                       {"evidence", changed.value().evidence.to_string()}}};
+}
+
+Result<JsonValue> AgentRoleRuntime::settle_commitment(const JsonValue &args,
+                                                      CommitmentLifecycleState state,
+                                                      const OperationContext &context) {
+    if (!commitments_)
+        return role_error(ErrorCode::InvalidState, "commitment service is not configured");
+    const auto *id = args.find("id");
+    if (!id || !id->as_string() || id->as_string()->empty())
+        return role_error(ErrorCode::InvalidArgument, "commitment id is required");
+    auto revision = required_revision(args);
+    if (!revision)
+        return revision.error();
+    auto settled = commitments_->settle(*id->as_string(), revision.value(), state,
+                                        EventId::generate(), context);
+    if (!settled)
+        return settled.error();
+    return JsonValue{JsonValue::Object{{"commitment", commitment_json(settled.value().commitment)},
+                                       {"evidence", settled.value().evidence.to_string()}}};
 }
 
 const AgentRoleRuntime::ActiveRoleLoop *AgentRoleRuntime::active_role(AgentRole role) const noexcept {

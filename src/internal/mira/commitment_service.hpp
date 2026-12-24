@@ -1,0 +1,70 @@
+#pragma once
+
+#include <mira/core_contracts.hpp>
+
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace mira {
+
+struct OperationContext;
+
+// Core-facing seam for Mira's durable social commitments. The implementation
+// belongs to the state/host layer; Core must not depend on SQLite or a second
+// commitment store.
+enum class CommitmentLifecycleState : std::uint8_t {
+    Pending,
+    Fulfilled,
+    Cancelled,
+    Expired,
+    Erased,
+};
+
+struct CommitmentSnapshot final {
+    std::string id;
+    std::uint64_t revision = 0;
+    CommitmentLifecycleState state = CommitmentLifecycleState::Pending;
+    std::string title;
+    std::optional<WallTimePoint> due_at;
+    std::optional<WallTimePoint> expires_at;
+};
+
+struct CommitmentAdjustment final {
+    std::string id;
+    std::uint64_t expected_revision = 0;
+    std::optional<std::string> title;
+    // An engaged outer optional means the field was supplied. The inner
+    // optional distinguishes setting a timestamp from explicitly clearing it.
+    std::optional<std::optional<WallTimePoint>> due_at;
+    std::optional<std::optional<WallTimePoint>> expires_at;
+};
+
+struct CommitmentMutationReceipt final {
+    CommitmentSnapshot commitment;
+    EventId evidence;
+};
+
+class ICommitmentService {
+  public:
+    virtual ~ICommitmentService() = default;
+
+    // The service owns authorization and durable state. Read operations must
+    // not mutate the commitment or emit a side effect.
+    [[nodiscard]] virtual Result<std::vector<CommitmentSnapshot>>
+    list(const OperationContext &) const = 0;
+
+    // `evidence` is allocated by the caller and must be durably associated by
+    // the implementation with the successful state change before returning.
+    [[nodiscard]] virtual Result<CommitmentMutationReceipt>
+    adjust(const CommitmentAdjustment &, EventId evidence, const OperationContext &) = 0;
+
+    [[nodiscard]] virtual Result<CommitmentMutationReceipt>
+    settle(std::string id, std::uint64_t expected_revision,
+           CommitmentLifecycleState state, EventId evidence,
+           const OperationContext &) = 0;
+};
+
+} // namespace mira
