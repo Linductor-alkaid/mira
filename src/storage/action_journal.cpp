@@ -1,6 +1,6 @@
 #include <mira/action_journal.hpp>
 
-#include "action_journal_internal.hpp"
+#include <mira/action_journal_internal.hpp>
 
 #include <algorithm>
 

@@ -1,4 +1,4 @@
-#include "action_journal_internal.hpp"
+#include <mira/action_journal_internal.hpp>
 #include "checkpoint_fact_wire.hpp"
 #include "checkpoint_recovery_guard.hpp"
 #include <mira/task_checkpoint.hpp>

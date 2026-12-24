@@ -355,7 +355,7 @@ MemoryAgentProcessor make_model_memory_agent(kairo::Executor &executor,
         auto resource = open_memory_model(config, parent);
         if (!resource)
             return resource.error();
-        JsonValue::Array records, events, constraints;
+        JsonValue::Array records, events, experiences, constraints;
         for (const auto &constraint : input.user_constraints)
             constraints.emplace_back(constraint);
         for (const auto &record : input.records)
@@ -366,6 +366,19 @@ MemoryAgentProcessor make_model_memory_agent(kairo::Executor &executor,
             events.emplace_back(JsonValue::Object{{"index", static_cast<std::int64_t>(i)},
                                                   {"type", input.events[i].payload.type},
                                                   {"data", model_event_data(input.events[i])}});
+        for (const auto &experience : input.experiences) {
+            const auto event = std::find_if(
+                input.events.begin(), input.events.end(), [&](const EventEnvelope &candidate) {
+                    return candidate.event_id == experience.source;
+                });
+            if (event == input.events.end())
+                return error(ErrorCode::DataLoss, "memory experience source is outside event page");
+            experiences.emplace_back(JsonValue::Object{
+                {"event_index", static_cast<std::int64_t>(event - input.events.begin())},
+                {"sequence", static_cast<std::int64_t>(experience.session_sequence)},
+                {"type", experience.event_type},
+                {"summary", experience.summary}});
+        }
         const auto prompt = to_json_string(
             JsonValue::Object{{"mode", input.mode == MemoryAgentMode::Recall   ? "recall"
                                        : input.mode == MemoryAgentMode::Record ? "record"
@@ -374,6 +387,7 @@ MemoryAgentProcessor make_model_memory_agent(kairo::Executor &executor,
                               {"user_constraints", std::move(constraints)},
                               {"records", std::move(records)},
                               {"events", std::move(events)},
+                              {"experiences", std::move(experiences)},
                               {"history", memory_agent_support::history_json(input.history)}});
         if (prompt.size() > 256 * 1024)
             return error(ErrorCode::ResourceExhausted, "memory model prompt exceeds byte capacity");

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <mira/behavior_experience.hpp>
 #include <mira/conversation_loop.hpp>
 #include <mira/memory_consolidation.hpp>
 #include <mira/memory_embedding.hpp>
@@ -193,6 +194,9 @@ struct MemoryAgentInput final {
     AgentLoopSpec work;
     std::vector<MemoryRecord> records;
     std::vector<EventEnvelope> events;
+    // Read-only projection of the same event page. Entries are evidence
+    // summaries; citations still point to `events` indices.
+    std::vector<BehaviorExperienceEntry> experiences;
     std::vector<ModelInputItem> history;
     std::vector<std::string> user_constraints;
 };

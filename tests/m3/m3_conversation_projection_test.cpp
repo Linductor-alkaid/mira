@@ -3,6 +3,7 @@
 
 #include <mira/context_retrieval.hpp>
 #include <mira/conversation_log.hpp>
+#include <mira/behavior_experience.hpp>
 
 #include <string>
 #include <vector>
@@ -293,6 +294,73 @@ int role_message_injection_is_shared_experience() {
     return 0;
 }
 
+
+
+int behavior_experience_is_separate_from_conversation_view() {
+    MemoryEventStore store;
+    const auto session = SessionId::generate();
+    const auto task = TaskId::generate();
+    const auto action = ActionId::generate();
+    const auto runtime = RuntimeId::generate();
+    const auto digest = digest_string("action").to_string();
+    const auto journal = action.to_string() + "|" + task.to_string() + "|1|2|" + digest +
+                         "|keyboard|primary|device|completed";
+    auto append = [&](std::string type, std::string payload, std::optional<TaskId> task_id) {
+        AppendRequest request;
+        request.event_id = EventId::generate();
+        request.runtime_id = runtime;
+        request.session_id = session;
+        request.task_id = task_id;
+        request.payload = EventPayload{std::move(type), std::move(payload), EventClass::State};
+        return store.append(request);
+    };
+    MIRA_CHECK(append("ToolExecuted",
+                      R"({"task_id":"task","task_epoch":1,"detail":{"wire_name":"filesystem.read","failed":false}})",
+                      task));
+    MIRA_CHECK(append("ObservationRecorded",
+                      R"({"observation_id":"obs-1","digest":"abc"})", task));
+    MIRA_CHECK(append("ActionReceipt", journal, task));
+    MIRA_CHECK(append("VerificationResult",
+                      R"({"task_id":"task","task_epoch":1,"detail":{"action_id":"action","verdict":"satisfied"}})",
+                      task));
+    MIRA_CHECK(append("LoopSettled",
+                      R"({"task_id":"task","task_epoch":1,"detail":{"outcome":"Completed"}})",
+                      task));
+    const auto view = build_conversation_view(store, session);
+    MIRA_CHECK(view && view.value().size() == 1);
+    MIRA_CHECK(view.value()[0].kind == ConversationEntry::Kind::LoopOutcome);
+    const auto evidence = build_behavior_experience(store, session, task);
+    MIRA_CHECK(evidence && evidence.value().size() == 5);
+    MIRA_CHECK(evidence.value()[0].kind == BehaviorExperienceKind::Tool);
+    MIRA_CHECK(evidence.value()[0].summary == "tool executed: filesystem.read");
+    MIRA_CHECK(evidence.value()[1].kind == BehaviorExperienceKind::Observation);
+    MIRA_CHECK(evidence.value()[2].kind == BehaviorExperienceKind::Action);
+    MIRA_CHECK(evidence.value()[3].kind == BehaviorExperienceKind::Verification);
+    MIRA_CHECK(evidence.value()[4].summary == "loop settled: Completed");
+    MIRA_CHECK(evidence.value()[0].session_sequence < evidence.value()[4].session_sequence);
+    return 0;
+}
+
+int behavior_experience_corruption_fails_closed() {
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"ToolExecuted", R"({"detail":{"wire_name":"x"}})"},
+        {"ObservationRecorded", R"({"observation_id":7})"},
+        {"VerificationResult", R"({"detail":{"verdict":"satisfied"}})"},
+        {"ActionReceipt", "not-a-journal-record"},
+        {"LoopSettled", R"({"detail":{"outcome":7}})"},
+    };
+    for (const auto &[type, payload] : cases) {
+        MemoryEventStore store;
+        const auto session = SessionId::generate();
+        MIRA_CHECK(store.append(event(session, type, payload)));
+        const auto result = build_behavior_experience(store, session);
+        MIRA_CHECK(!result);
+        MIRA_CHECK(result.error().code == ErrorCode::DataLoss);
+        MIRA_CHECK(result.error().domain == "mira.behavior_experience");
+    }
+    return 0;
+}
+
 int segment_lines_carry_role_prefixes() {
     // DEC-104: the M17 conversation segmentation prefixes each projected entry
     // with its speaker role.
@@ -359,6 +427,12 @@ int main() {
         return status;
     }
     if (const int status = role_message_injection_is_shared_experience(); status != 0) {
+        return status;
+    }
+    if (const int status = behavior_experience_is_separate_from_conversation_view(); status != 0) {
+        return status;
+    }
+    if (const int status = behavior_experience_corruption_fails_closed(); status != 0) {
         return status;
     }
     return segment_lines_carry_role_prefixes();

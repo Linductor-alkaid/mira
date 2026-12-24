@@ -524,6 +524,13 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
     } else
         input.history = job->request.history;
 
+    if (input.mode == MemoryAgentMode::Record && !input.events.empty()) {
+        auto projected = project_behavior_experience(input.events, input.work.task_id);
+        if (!projected)
+            return projected.error();
+        input.experiences = std::move(projected).value();
+    }
+
     std::size_t source_bytes = to_json_string(history_json(input.history)).size();
     for (const auto &constraint : input.user_constraints)
         source_bytes += constraint.size();
@@ -531,6 +538,8 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
         source_bytes += record.statement.size();
     for (const auto &event : input.events)
         source_bytes += event.payload.data.size();
+    for (const auto &experience : input.experiences)
+        source_bytes += experience.summary.size();
     if (source_bytes > config.max_source_bytes)
         return error(ErrorCode::ResourceExhausted, "memory source byte capacity exceeded");
     for (const auto &event : input.events)

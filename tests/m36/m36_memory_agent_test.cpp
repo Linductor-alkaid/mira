@@ -92,6 +92,66 @@ int terminal_event_recording_uses_existing_write_and_approval_gates() {
     return 0;
 }
 
+int record_processor_receives_ordered_behavior_experience_projection() {
+    MemoryAgentFixture fixture;
+    std::vector<BehaviorExperienceEntry> captured;
+    fixture.start([&](const MemoryAgentInput &input,
+                      const OperationContext &) -> Result<MemoryAgentProposal> {
+        if (input.mode == MemoryAgentMode::Record)
+            captured = input.experiences;
+        MemoryAgentProposal proposal;
+        if (input.mode == MemoryAgentMode::Record)
+            proposal.memories = {{MemoryKind::Episode, {"completed a filesystem read", {0}}}};
+        return proposal;
+    });
+    const auto binding = fixture.binding();
+    MIRA_CHECK(fixture.service->bind(binding));
+    const auto append = [&](std::string type, std::string data) {
+        return fixture.events->append({EventId::generate(), fixture.runtime, binding.work.session_id,
+                                       binding.work.task_id, {std::move(type), std::move(data)}});
+    };
+    MIRA_CHECK(append("ToolExecuted", to_json_string(JsonValue::Object{
+                                   {"task_id", binding.work.task_id.to_string()},
+                                   {"task_epoch", 1},
+                                   {"detail", JsonValue::Object{{"wire_name", "filesystem.read"},
+                                                                {"failed", false}}}})));
+    const auto observation = ObservationId::generate();
+    MIRA_CHECK(append("ObservationRecorded", to_json_string(JsonValue::Object{
+                                   {"task_id", binding.work.task_id.to_string()},
+                                   {"task_epoch", 1},
+                                   {"detail", JsonValue::Object{
+                                                    {"observation_id", observation.to_string()},
+                                                    {"digest", digest_string("frame").to_string()}}}})));
+    const auto action = ActionId::generate();
+    const auto journal = action.to_string() + "|" + binding.work.task_id.to_string() +
+                         "|1|1|" + digest_string("action").to_string() + "|filesystem|file-1|host";
+    MIRA_CHECK(append("ActionReceipt", journal));
+    MIRA_CHECK(append("LoopSettled", to_json_string(JsonValue::Object{
+                                   {"task_id", binding.work.task_id.to_string()},
+                                   {"task_epoch", 1},
+                                   {"detail", JsonValue::Object{{"outcome", "Completed"}}}})));
+
+    MemoryAgentRequest request;
+    request.mode = MemoryAgentMode::Record;
+    request.task = binding.work.task_id;
+    request.write_scope = binding.scopes.front();
+    auto handle = fixture.service->submit(request, memory_context(binding.work));
+    MIRA_CHECK(handle && handle.value().result.wait_for(3s) == std::future_status::ready);
+    MIRA_CHECK(handle.value().result.get());
+    MIRA_CHECK(captured.size() == 4);
+    MIRA_CHECK(captured[0].event_type == "ToolExecuted" &&
+               captured[0].summary == "tool executed: filesystem.read");
+    MIRA_CHECK(captured[1].event_type == "ObservationRecorded");
+    MIRA_CHECK(captured[2].event_type == "ActionReceipt" &&
+               captured[2].summary.find("filesystem") != std::string::npos);
+    MIRA_CHECK(captured[3].event_type == "LoopSettled" &&
+               captured[3].summary == "loop settled: Completed");
+    MIRA_CHECK(captured[0].session_sequence < captured[1].session_sequence &&
+               captured[1].session_sequence < captured[2].session_sequence &&
+               captured[2].session_sequence < captured[3].session_sequence);
+    return 0;
+}
+
 int session_facts_keep_their_kind_and_merge_evidence() {
     MemoryAgentFixture fixture;
     MemoryAgentConfig config;
@@ -429,6 +489,8 @@ int recall_applies_the_work_label_prefilter() {
 
 } // namespace
 int main() {
+    if (record_processor_receives_ordered_behavior_experience_projection())
+        return 1;
     if (recall_applies_the_work_label_prefilter())
         return 1;
     if (recall_embedder_sets_the_query_vector_and_degrades())

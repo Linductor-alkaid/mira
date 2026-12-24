@@ -195,6 +195,7 @@ add_library(mira_core
     src/model/model_replay.cpp
     src/model/tool_executor.cpp
     src/model/conversation_log.cpp
+    src/model/behavior_experience.cpp
     src/model/agent_loop.cpp
     src/model/action_dispatcher.cpp
     src/model/conversation_loop.cpp
