@@ -245,6 +245,11 @@ class FakeCommitmentService final : public ICommitmentService {
         return records;
     }
 
+    Result<std::vector<CommitmentSnapshot>> due(WallTimePoint,
+                                                const OperationContext &) const override {
+        return records;
+    }
+
     Result<CommitmentMutationReceipt> adjust(const CommitmentAdjustment &adjustment,
                                              EventId evidence,
                                              const OperationContext &) override {

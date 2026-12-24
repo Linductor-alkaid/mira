@@ -56,6 +56,11 @@ class ICommitmentService {
     [[nodiscard]] virtual Result<std::vector<CommitmentSnapshot>>
     list(const OperationContext &) const = 0;
 
+    // Returns only pending commitments whose due time has arrived at `cutoff`.
+    // Discovery is read-only; it does not notify the decision role or create a task.
+    [[nodiscard]] virtual Result<std::vector<CommitmentSnapshot>>
+    due(WallTimePoint cutoff, const OperationContext &) const = 0;
+
     // `evidence` is allocated by the caller and must be durably associated by
     // the implementation with the successful state change before returning.
     [[nodiscard]] virtual Result<CommitmentMutationReceipt>

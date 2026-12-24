@@ -47,9 +47,23 @@ M48-12 需要由决策智能体查询、调整、撤销和记录履行约定，�
 - `tests/m48/m48_agent_architecture_test.cpp`：Fake service 验证决策角色可以按顺序查询、
   调整和履行；对外角色不会因该服务获得约定工具。
 
+
+## 追加实施证据（M48-12 状态适配器切片）
+
+- `src/internal/mira/sqlite_commitment_service.hpp` 与 `src/storage/sqlite_commitment_service.cpp`
+  将 Core 约定服务绑定到一个明确的 `GoalOwner`。列表只返回该 owner 的未擦除 Commitment；
+  调整复用 `SqliteGoalStore::correct`，结算复用 `SqliteGoalStore::settle`，因此 revision、
+  evidence 和 SQLite 事务仍由既有状态 owner 管理。
+- `tests/m48/m48_sqlite_commitment_service_test.cpp` 验证不同 owner 不可互读/互写、调整证据与
+  revision 递增、陈旧 revision 被拒绝、履行结算和取消操作的边界，以及取消上下文被拒绝。
+- `ICommitmentService::due(cutoff)` 与适配器的到期发现复用同一状态查询：只返回绑定 owner、
+  `Pending`、`due_at <= cutoff` 且尚未超过 `expires_at` 的约定；它是只读发现，不负责唤醒、建任务
+  或改变状态。测试覆盖未来约定和已过期约定均不进入结果。
+
 ## 未完成与风险
 
-- 尚未提供 `SqliteGoalStore` 到 `ICommitmentService` 的状态层适配器。
-- 尚未实现约定到期查询、持久通知去重和重启后的通知恢复。
+- `SqliteCommitmentService` 已提供 `SqliteGoalStore` 到 `ICommitmentService` 的状态层适配器，
+  在构造时固定绑定 `GoalOwner`，并复用现有列表、修订和结算事务；未新增约定存储或 Core 到 SQLite 的依赖。
+- 尚未实现持久到期通知去重和重启后的通知恢复；到期发现查询已接入同一状态服务边界。
 - 尚未接唯一 `open + receive`；B03 继续阻塞。
 - 本切片不宣称 Mirage/Miracle 接入，也不宣称真实模型或设备验证已完成。

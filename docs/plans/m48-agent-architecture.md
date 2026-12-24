@@ -77,8 +77,14 @@
     `commitment_cancel`、`commitment_fulfill` 只装配给决策角色；使用
     `ICommitmentService` 抽象，不让 `mira_core` 依赖 `SqliteGoalStore`。调整和结算均携带
     expected revision 与 evidence ID，冲突由服务显式拒绝。
-  - [ ] 状态层适配器、约定到期查询、持久通知去重和重启恢复仍未完成；本切片不添加临时
-    扫描器、宿主入口或第二调度器。详见 [DEC-326](../decisions/DEC-326-commitment-tools-core-seam.md)。
+  - [x] 状态层适配器已接入 `SqliteCommitmentService`：固定绑定一个 `GoalOwner`，复用
+    `SqliteGoalStore` 的列表、revision 校验、修订和结算事务；不复制约定状态，也不让 Core
+    直接接触 SQLite。适配器测试覆盖跨 owner 隔离、调整证据、revision 冲突、结算和取消。
+  - [x] 到期查询已加入同一 `ICommitmentService` 状态边界：`due(cutoff)` 只发现绑定 owner
+    下已到期且仍为 Pending 的约定，不通知角色、不创建任务；SQLite 适配器复用现有
+    `SqliteGoalStore::due` 分页查询并保持 owner 隔离。
+  - [ ] 持久通知去重和重启恢复仍未完成；本切片不添加临时扫描器、宿主入口或第二调度器。
+    详见 [DEC-326](../decisions/DEC-326-commitment-tools-core-seam.md)。
 
 随后完成 M48-04 真实目标验证、SubAgent 与 Workflow 接续，合验 M48-06，最后才解锁 B03。
 

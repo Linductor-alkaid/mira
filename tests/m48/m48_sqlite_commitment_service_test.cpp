@@ -1,0 +1,128 @@
+#include "m30/m30_goal_store_fixture.hpp"
+#include "support/test.hpp"
+
+#include <mira/sqlite_commitment_service.hpp>
+#include <mira/environment.hpp>
+
+#include <chrono>
+#include <string>
+
+namespace {
+using namespace mira;
+using namespace std::chrono_literals;
+using mira::testing::GoalFixture;
+
+GoalDefinition commitment(const GoalFixture &fixture, std::string title, GoalTime due,
+                          GoalTime expires) {
+    return {GoalKind::Commitment, std::move(title), EventId::generate(), fixture.now - 1h, due,
+            expires};
+}
+
+OperationContext context() {
+    OperationContext result;
+    result.session = SessionId::generate();
+    result.task = TaskId::generate();
+    result.operation = OperationId::generate();
+    result.started_at = Timestamp::now();
+    return result;
+}
+
+int adapter_reads_and_mutates_only_bound_commitments() {
+    GoalFixture fixture(8, 8);
+    MIRA_CHECK(fixture.reopen());
+    const auto first_key = GoalKey{fixture.owner, Id128::generate()};
+    const auto second_key = GoalKey{fixture.owner, Id128::generate()};
+    const auto foreign_owner = GoalOwner{TenantId::generate(), UserId::generate()};
+    const auto foreign_key = GoalKey{foreign_owner, Id128::generate()};
+    const auto first_due = fixture.now + 1h;
+    const auto first_expiry = fixture.now + 6h;
+    const auto second_due = fixture.now + 3h;
+
+    MIRA_CHECK(fixture.store->create(first_key,
+                                     commitment(fixture, "send the report", first_due, first_expiry)));
+    MIRA_CHECK(fixture.store->create(second_key,
+                                     commitment(fixture, "review the draft", second_due, fixture.now + 4h)));
+    MIRA_CHECK(fixture.store->create(
+        foreign_key, commitment(fixture, "foreign commitment", first_due, first_expiry)));
+
+    SqliteCommitmentService service(*fixture.store, fixture.owner);
+    const auto operation = context();
+    auto listed = service.list(operation);
+    MIRA_CHECK(listed && listed.value().size() == 2);
+    for (const auto &record : listed.value())
+        MIRA_CHECK(record.state == CommitmentLifecycleState::Pending);
+
+    const auto evidence = EventId::generate();
+    CommitmentAdjustment adjustment;
+    adjustment.id = first_key.id.to_string();
+    adjustment.expected_revision = 1;
+    adjustment.title = "send the final report";
+    adjustment.due_at = WallTimePoint{std::chrono::duration_cast<std::chrono::nanoseconds>(
+        (fixture.now + 4h).time_since_epoch())};
+    auto changed = service.adjust(adjustment, evidence, operation);
+    MIRA_CHECK(changed);
+    MIRA_CHECK(changed.value().commitment.revision == 2);
+    MIRA_CHECK(changed.value().commitment.title == "send the final report");
+    MIRA_CHECK(changed.value().evidence == evidence);
+    MIRA_CHECK(changed.value().commitment.due_at.has_value());
+    MIRA_CHECK(changed.value().commitment.due_at->time_since_epoch() ==
+               std::chrono::duration_cast<std::chrono::nanoseconds>((fixture.now + 4h).time_since_epoch()));
+
+    auto stale = service.adjust(adjustment, EventId::generate(), operation);
+    MIRA_CHECK(!stale && stale.error().code == ErrorCode::InvalidState);
+
+    auto settled = service.settle(first_key.id.to_string(), 2,
+                                  CommitmentLifecycleState::Fulfilled, EventId::generate(), operation);
+    MIRA_CHECK(settled);
+    MIRA_CHECK(settled.value().commitment.state == CommitmentLifecycleState::Fulfilled);
+    MIRA_CHECK(settled.value().commitment.revision == 3);
+
+    auto foreign = service.settle(foreign_key.id.to_string(), 1,
+                                  CommitmentLifecycleState::Cancelled, EventId::generate(), operation);
+    MIRA_CHECK(!foreign && foreign.error().code == ErrorCode::NotFound);
+    return 0;
+}
+
+int adapter_discovers_only_due_pending_commitments() {
+    GoalFixture fixture(8, 8);
+    MIRA_CHECK(fixture.reopen());
+    const auto due_key = GoalKey{fixture.owner, Id128::generate()};
+    const auto future_key = GoalKey{fixture.owner, Id128::generate()};
+    const auto expired_key = GoalKey{fixture.owner, Id128::generate()};
+    const auto cutoff = fixture.now;
+    MIRA_CHECK(fixture.store->create(
+        due_key, commitment(fixture, "due commitment", cutoff - 1h, cutoff + 2h)));
+    MIRA_CHECK(fixture.store->create(
+        future_key, commitment(fixture, "future commitment", cutoff + 1h, cutoff + 2h)));
+    GoalDefinition expired{GoalKind::Commitment, "expired commitment", EventId::generate(),
+                          cutoff - 4h, cutoff - 2h, cutoff - 1h};
+    MIRA_CHECK(fixture.store->create(expired_key, std::move(expired)));
+
+    SqliteCommitmentService service(*fixture.store, fixture.owner);
+    const auto listed = service.due(
+        WallTimePoint{std::chrono::duration_cast<std::chrono::nanoseconds>(cutoff.time_since_epoch())},
+        context());
+    MIRA_CHECK(listed && listed.value().size() == 1);
+    MIRA_CHECK(listed.value().front().id == due_key.id.to_string());
+    MIRA_CHECK(listed.value().front().state == CommitmentLifecycleState::Pending);
+    return 0;
+}
+
+int adapter_rejects_cancelled_operation() {
+    GoalFixture fixture(4, 4);
+    MIRA_CHECK(fixture.reopen());
+    SqliteCommitmentService service(*fixture.store, fixture.owner);
+    auto operation = context();
+    operation.cancellation_requested = [] { return true; };
+    const auto listed = service.list(operation);
+    MIRA_CHECK(!listed && listed.error().code == ErrorCode::Cancelled);
+    return 0;
+}
+
+} // namespace
+
+int main() {
+    return adapter_reads_and_mutates_only_bound_commitments() +
+           adapter_discovers_only_due_pending_commitments() +
+           adapter_rejects_cancelled_operation();
+}

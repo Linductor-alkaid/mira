@@ -929,6 +929,9 @@ target_link_libraries(mira_m45_runtime_convergence_test PRIVATE Mira::simulator_
 # M46: internal conversation loop with controlled platform operations.
 mira_add_test(mira_m46_basic_tools_test m46/m46_basic_tools_test.cpp "integration;m46")
 mira_add_test(mira_m48_agent_architecture_test m48/m48_agent_architecture_test.cpp "contract;m48")
+mira_add_test(mira_m48_sqlite_commitment_service_test m48/m48_sqlite_commitment_service_test.cpp "contract;m48")
+target_link_libraries(mira_m48_sqlite_commitment_service_test PRIVATE Mira::state_store)
+target_link_libraries(mira_m48_sqlite_commitment_service_test PRIVATE Mira::sqlite3)
 
 # M30 / DEC-107: principal scopes and automatic interaction memory work.
 foreach(mira_m30_case scope_binding lifecycle recording lifecycle_faults recall_groups event_slices conversation_index conversation_index_lexical social_directory social_profile social_relationship social_erasure_recovery social_inference
