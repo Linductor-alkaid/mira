@@ -53,8 +53,7 @@ class TaskAgentRuntime final {
                                                 const OperationContext &decision);
     [[nodiscard]] Result<void> start(const TaskSnapshot &task, const OperationContext &decision);
 
-    [[nodiscard]] Result<JsonValue> send_message(AgentRole sender, const JsonValue &arguments,
-                                                 const OperationContext &caller);
+    [[nodiscard]] Result<void> receive(TaskId recipient, std::string message);
 
     MiraRuntime &runtime_;
     kairo::Executor &executor_;

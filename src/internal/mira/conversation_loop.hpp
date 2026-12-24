@@ -193,6 +193,9 @@ class ConversationLoop final {
     // the running loop writes it. Notifications append after completed work.
     ConversationLoop(ModelGateway &gateway, ConversationLoopConfig config = {},
                      std::vector<ModelInputItem> *working_history = nullptr);
+    // Called only by the role owner after checking cancellation. This is
+    // private working context, not evidence of delivery to an external party.
+    void retain_role_output(std::string answer);
     [[nodiscard]] bool has_pending_input() const { return inbox_->pending(); }
 
     void set_event_store(std::shared_ptr<IEventStore> events, RuntimeId runtime, SessionId session);

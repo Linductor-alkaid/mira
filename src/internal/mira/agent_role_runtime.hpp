@@ -12,14 +12,14 @@
 #include <kairo/stop_token.hpp>
 
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
-#include <future>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <thread>
 #include <utility>
-#include <string>
 #include <vector>
 
 namespace kairo {
@@ -29,9 +29,7 @@ class WorkerHandle;
 
 namespace mira {
 
-// Mira-owned internal role-wiring boundary. It owns role-local handoff records
-// and optional explicit turns through the shared ConversationLoop implementation;
-// it does not expose a public conversation service or create a second scheduler.
+// One model service for the two independently addressed roles.
 struct AgentRoleLoopConfig final {
     ModelRouter router;
     std::vector<std::shared_ptr<IModelProvider>> providers;
@@ -48,10 +46,7 @@ struct AgentRoleRuntimeConfig final {
         : events(std::move(event_store)) {}
 
     std::shared_ptr<IEventStore> events;
-    // Optional model wiring for the outward and decision roles. Both roles
-    // use the same ConversationLoop implementation and the same gateway
-    // service; admission still never starts a turn implicitly.
-    std::optional<AgentRoleLoopConfig> loop;
+    AgentRoleLoopConfig loop;
 };
 
 struct ExternalAgentMessage final {
@@ -61,27 +56,11 @@ struct ExternalAgentMessage final {
 
 struct ExternalAgentReceipt final {
     std::string input_id;
-    AgentRole role = AgentRole::Outward;
     std::uint64_t outward_sequence = 0;
-    bool offered_to_decision = false;
 };
 
-struct DecisionAgentSignal final {
-    std::string input_id;
-    std::string summary;
-};
-
-struct AgentRoleContextSnapshot final {
-    AgentRole role = AgentRole::Outward;
-    std::size_t message_count = 0;
-    std::vector<std::string> message_ids;
-};
-
-// Mira-owned coordination boundary for the four roles. The outward role owns
-// the single cross-source time sequence. The decision role receives explicit
-// signals, the task role is entered only through MiraRuntime's task activation
-// boundary, and the memory role receives explicit record candidates outside the
-// message path. These contexts are intentionally not shared.
+// External input only wakes Outward. Internal messages use the same receiver,
+// never an externally selectable role, conversation or turn ID.
 class AgentRoleRuntime final {
   public:
     AgentRoleRuntime(kairo::Executor &executor, RuntimeId runtime_id,
@@ -94,23 +73,8 @@ class AgentRoleRuntime final {
     // admission into the outward timeline, not a reply, task creation or an
     // external side effect.
     [[nodiscard]] Result<ExternalAgentReceipt>
-    accept_external(ExternalAgentMessage message, const OperationContext &context = {});
-
-    // The outward role uses this explicit handoff when it decides that the
-    // decision role needs to know something. It does not imply that the
-    // decision role will create a task.
-    [[nodiscard]] Result<void> offer_to_decision(DecisionAgentSignal signal,
-                                                 const OperationContext &context = {});
-
-    // Explicitly advances one role after its owner has decided that model
-    // reasoning is needed. accept_external()/offer_to_decision() never call
-    // these methods themselves.
-    [[nodiscard]] Result<std::shared_future<Result<ConversationLoopResult>>>
-    advance_outward(std::string input_id, const OperationContext &context = {},
+    accept_external(ExternalAgentMessage message, const OperationContext &context = {},
                     std::shared_ptr<TaskAgentRuntime> tasks = {});
-    [[nodiscard]] Result<std::shared_future<Result<ConversationLoopResult>>>
-    advance_decision(std::string input_id, const OperationContext &context = {},
-                     std::shared_ptr<TaskAgentRuntime> tasks = {});
 
     // Memory work is explicit and off the primary outward/decision path. This
     // records the role handoff evidence; it does not make memory acceptance a
@@ -118,8 +82,6 @@ class AgentRoleRuntime final {
     [[nodiscard]] Result<void> offer_to_memory(AgentRole source, std::string record_id,
                                                std::string summary,
                                                const OperationContext &context = {});
-
-    [[nodiscard]] AgentRoleContextSnapshot context_snapshot(AgentRole role) const;
 
     // Cancels currently running role turns without closing the role runtime.
     [[nodiscard]] Result<void> request_cancel();
@@ -131,48 +93,39 @@ class AgentRoleRuntime final {
         std::string content;
     };
 
-    struct Turn final {
-        AgentLoopSpec spec;
-        std::shared_ptr<BuiltinToolRegistry> tools;
-        OperationContext context;
-        std::string input_id;
-        std::string content;
-        std::promise<Result<ConversationLoopResult>> promise;
-    };
-
     struct ActiveRoleLoop final {
+        AgentLoopSpec spec;
+        std::vector<ModelInputItem> history;
+        std::uint64_t sequence = 0;
         std::unique_ptr<kairo::WorkerHandle> worker;
-        std::optional<Turn> turn;
+        std::unique_ptr<ConversationLoop> loop;
         std::thread::id worker_id;
+        bool stopping = false;
+        std::optional<Error> failure;
     };
 
     [[nodiscard]] Result<void> append_event(std::string type, JsonValue payload,
                                             const OperationContext &context,
                                             std::optional<TaskId> task = std::nullopt);
-    [[nodiscard]] Result<std::shared_future<Result<ConversationLoopResult>>>
-    advance(AgentRole role, std::string input_id, const OperationContext &context,
-            std::shared_ptr<TaskAgentRuntime> tasks);
+    [[nodiscard]] Result<std::uint64_t> receive(AgentRole role, std::string input_id,
+                                                std::string content, const OperationContext &caller,
+                                                std::shared_ptr<TaskAgentRuntime> tasks);
+    [[nodiscard]] Result<std::shared_ptr<BuiltinToolRegistry>>
+    role_tools(AgentRole role, const std::shared_ptr<TaskAgentRuntime> &tasks);
     void run_turn(ActiveRoleLoop &active, kairo::StopToken stop);
-    [[nodiscard]] const Entry *find_entry(AgentRole role, const std::string &input_id) const;
 
     kairo::Executor &executor_;
     RuntimeId runtime_id_;
     SessionId event_session_;
     std::shared_ptr<IEventStore> events_;
     std::unique_ptr<ModelGateway> gateway_;
-    ModelProfileId loop_profile_;
     ConversationLoopConfig conversation_;
     std::shared_ptr<BuiltinToolRegistry> tools_;
-    SessionId outward_session_;
-    TaskId outward_task_;
-    TaskId decision_task_;
     ActiveRoleLoop outward_active_;
     ActiveRoleLoop decision_active_;
     mutable std::mutex mutex_;
     std::mutex close_mutex_;
     std::condition_variable close_cv_;
-    std::vector<Entry> outward_context_;
-    std::vector<Entry> decision_context_;
     std::vector<Entry> memory_context_;
     bool closed_ = false;
 };

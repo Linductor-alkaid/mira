@@ -100,6 +100,17 @@ ConversationLoop::ConversationLoop(ModelGateway &gateway, ConversationLoopConfig
                                                        ? loop_support::Inbox::Mode::Notification
                                                        : loop_support::Inbox::Mode::Correction)) {}
 
+void ConversationLoop::retain_role_output(std::string text) {
+    if (!working_history_)
+        return;
+    ModelInputItem answer;
+    answer.role = ModelRole::Assistant;
+    answer.authority = Sensitivity::Internal;
+    answer.provenance.source = "mira.role.output.v1";
+    answer.content.emplace_back(TextPart{std::move(text), Sensitivity::Internal});
+    working_history_->push_back(std::move(answer));
+}
+
 void ConversationLoop::set_event_store(std::shared_ptr<IEventStore> events, RuntimeId runtime,
                                        SessionId session) {
     events_ = std::move(events);

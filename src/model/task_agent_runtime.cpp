@@ -102,30 +102,18 @@ Result<void> TaskAgentRuntime::start(const TaskSnapshot &task, const OperationCo
     return {};
 }
 
-Result<JsonValue> TaskAgentRuntime::send_message(AgentRole sender, const JsonValue &arguments,
-                                                 const OperationContext &caller) {
-    const auto recipient = TaskId::parse(*arguments.find("recipient")->as_string());
-    if (!recipient)
-        return make_task_agent_error(ErrorCode::InvalidArgument, "expected an existing task_id");
+Result<void> TaskAgentRuntime::receive(TaskId recipient, std::string message) {
     std::shared_ptr<SubagentCoordinator> target;
     {
         const std::lock_guard lock(mutex_);
         if (closed_)
             return make_task_agent_error(ErrorCode::InvalidState, "task agent runtime is closed");
-        const auto found = tasks_.find(*recipient);
+        const auto found = tasks_.find(recipient);
         if (found == tasks_.end())
             return make_task_agent_error(ErrorCode::NotFound, "recipient task not found");
         target = found->second;
     }
-    if (caller.cancelled_or_expired(Timestamp::now()))
-        return make_task_agent_error(caller.cancelled() ? ErrorCode::Cancelled
-                                                        : ErrorCode::DeadlineExceeded,
-                                     "sender interrupted before message admission");
-    auto message = to_json_string(JsonValue{JsonValue::Object{
-        {"sender", agent_role_name(sender)}, {"content", *arguments.find("content")}}});
-    if (auto received = target->receive(std::move(message)); !received)
-        return received.error();
-    return JsonValue{JsonValue::Object{{"accepted", true}}};
+    return target->receive(std::move(message));
 }
 
 Result<void> TaskAgentRuntime::close(std::chrono::milliseconds timeout) {

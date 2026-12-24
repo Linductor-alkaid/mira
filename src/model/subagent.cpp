@@ -419,12 +419,7 @@ void SubagentCoordinator::State::run_parent(kairo::StopToken stop_token) {
             result.value().safe_summary = "parent execution cancelled";
         }
         if (result && result.value().outcome == ConversationOutcome::Answered) {
-            ModelInputItem answer;
-            answer.role = ModelRole::Assistant;
-            answer.authority = Sensitivity::Internal;
-            answer.provenance.source = "mira.role.output.v1";
-            answer.content.emplace_back(TextPart{result.value().answer, Sensitivity::Internal});
-            history.push_back(std::move(answer));
+            parent_loop->retain_role_output(result.value().answer);
         }
         if (again)
             continue;

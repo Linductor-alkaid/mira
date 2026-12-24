@@ -124,18 +124,12 @@ class MiraRuntime final {
     // conversation entry.
     Result<void> configure_agent_role_runtime(AgentRoleRuntimeConfig config);
     [[nodiscard]] bool agent_role_runtime_configured() const noexcept;
-    Result<ExternalAgentReceipt> accept_external_agent_message(
-        ExternalAgentMessage message, const OperationContext &context = {});
-    Result<void> offer_agent_signal_to_decision(DecisionAgentSignal signal,
-                                                const OperationContext &context = {});
-    Result<std::shared_future<Result<ConversationLoopResult>>>
-    advance_outward_agent(std::string input_id, const OperationContext &context = {});
-    Result<std::shared_future<Result<ConversationLoopResult>>>
-    advance_decision_agent(std::string input_id, const OperationContext &context = {});
+    Result<ExternalAgentReceipt>
+    accept_external_agent_message(ExternalAgentMessage message,
+                                  const OperationContext &context = {});
     Result<void> offer_memory_agent_record(AgentRole source, std::string record_id,
                                            std::string summary,
                                            const OperationContext &context = {});
-    [[nodiscard]] AgentRoleContextSnapshot agent_role_context(AgentRole role) const;
     Result<void> cancel_agent_role_turns();
     Result<void> close_agent_role_runtime(std::chrono::milliseconds timeout);
     // Single-environment embedding. The external owner waits for setup before

@@ -1,6 +1,6 @@
 # Mira 任务执行：谁负责、谁能派遣、失败交给谁
 
-> 状态：Accepted · 版本：1.6 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Accepted · 版本：1.7 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
 > 范围：[M42-03](../plans/m42-target-architecture.md) · 依据：[基线 I-03、G-01 至 G-05、W-01 至 W-06](product-requirements.md)、[职责划分](target-architecture.md)、[收件顺序](host-intake.md) · 决策：[DEC-297](../decisions/DEC-297-task-handoff.md)、[DEC-317](../decisions/DEC-317-role-context-and-action.md)
 
@@ -64,8 +64,12 @@
 只返回新 `task_id`，不等待任务完成。准入或启动失败返回工具错误。启动后的任务由 Runtime 管理，
 不会跟随发起决策的单轮推理结束、取消或过期。
 
-对外和决策角色可按 `TaskId` 通知已有任务；例如等报价时暂时停止推理，
-不阻塞 worker，收到报价后用原任务上下文继续。空闲、父执行结束、任务终态分别处理。
+外部输入只有一个入口：它按时间顺序进入对外角色，不允许外部选择决策、任务或某段会话。对外和决策角色
+内部使用同一个 `send_message(recipient, content)` 收件工具；目标可以是 `outward`、`decision` 或已有任务的
+`task_id`。空闲角色由收件直接唤醒，运行中的消息进入同一个有界收件箱，不另开手动推进入口。
+
+对外和决策角色也可按 `TaskId` 通知已有任务；例如等报价时暂时停止推理，不阻塞 worker，收到报价后用
+原任务上下文继续。空闲、父执行结束、任务终态分别处理。
 `send_message(recipient, content)` 的任务地址是创建回执中的 `task_id`。发送方由当前角色提供，
 回执只说明收件，不等对方完成。首次执行认领 Runtime 的任务代次，后续唤醒复用这份认领，
 每次从空闲转入执行都有新的操作标识。执行结束不重置任务状态或清除工作前文。
