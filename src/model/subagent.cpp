@@ -368,6 +368,7 @@ Result<std::shared_future<Result<ConversationLoopResult>>> SubagentCoordinator::
         return reject(work.error(), "task-not-available");
     s->parent.goal = std::move(work.value().goal);
     s->parent.constraints = std::move(work.value().constraints);
+    s->parent.role = AgentRole::Task;
     s->active_execution = std::move(work.value().active);
     s->accepting = true;
     return s->parent_result;

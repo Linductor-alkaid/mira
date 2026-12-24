@@ -27,6 +27,7 @@
 源码与安装包提供同一宿主契约，保留模拟器、视觉桥与跨平台验证，撤独立装配示例、基线运行时和独立时序规则引擎。
 第八组[分批实施与受限验证](../design/implementation-sequence.md)及 [DEC-308](../decisions/DEC-308-implementation-sequence.md) 已确认：
 按 [DEC-321](../decisions/DEC-321-real-service-dependencies.md) 修订顺序：B02 后先做真实角色、任务与记忆的内部能力，再装配唯一入口合验。Mira 完整复验后才接入 Mirage。
+当前下一阶段为 [M48](m48-agent-architecture.md)：先完成 Mira 内部角色激活、统一任务推进和真实目标验证，再恢复 B03 唯一入口装配；不接 Mirage/Miracle，不维护双路线。
 [M44](m44-public-contract-and-retirement.md) 已完成 B01 新版公共契约与旧资产裁撤；不发布中间 SDK。
 M44 已完成 6/6：01 撤独立时序规则引擎，02 移交生命周期与顺序验证，撤 RuntimeBaseline 和最小示例。
 03 已撤其余 16 个独立示例，`memory_chat` 只接完整服务，`mcp_digest` 仅作离线摘要。
@@ -635,6 +636,7 @@ M5/M6 的交付项（本地 OCR/检测/任务 ONNX 感知、连续轨迹与摇�
 | [M42](m42-target-architecture.md) | 架构收敛与产品重构：目标架构与职责所有权设计 | M41 | 目标架构设计冻结，不发布二进制 | Completed |
 | [M43](m43-convergence-plan.md) | 架构收敛与产品重构：存量差异、裁撤与实施规划 | M42 | 八批实施顺序与受限验证方案已确认，不发布二进制 | Completed |
 | [M44](m44-public-contract-and-retirement.md) | 架构收敛与产品重构：新版公共契约与旧资产裁撤（B01） | M43 | 源码和安装包的唯一宿主契约编译链接验收，不发布中间 SDK | In Progress |
+| [M48](m48-agent-architecture.md) | Mira 内部智能体架构正式接线与任务闭环 | M47、DEC-322 | 内部角色激活、统一任务推进和真实目标验证，不发布中间 SDK | In Progress |
 
 ### 4.1 当前状态复核与后续入口（2026-09-09）
 

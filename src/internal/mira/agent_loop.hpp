@@ -2,6 +2,8 @@
 
 #include <mira/action_dispatcher.hpp>
 
+#include "agent_role.hpp"
+
 #include <mira/context_working_context.hpp>
 #include <mira/environment.hpp>
 #include <mira/event_store.hpp>
@@ -94,6 +96,10 @@ struct AgentLoopSpec final {
     std::string goal;
     ModelProfileId profile_id;
     std::vector<std::string> constraints{};
+    // Role identity is carried by the shared loop rather than selecting a
+    // separate loop implementation. The current task activation is explicit;
+    // future role activation must preserve the same context isolation.
+    AgentRole role = AgentRole::Task;
 };
 
 // DEC-097: called once per assembled request on run()'s worker. The request

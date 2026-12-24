@@ -85,6 +85,20 @@ JsonSchema agent_decision_schema() {
     return JsonSchema{std::move(parsed).value()};
 }
 
+std::string agent_role_name(AgentRole role) {
+    switch (role) {
+    case AgentRole::Outward:
+        return "outward";
+    case AgentRole::Decision:
+        return "decision";
+    case AgentRole::Task:
+        return "task";
+    case AgentRole::Memory:
+        return "memory";
+    }
+    return "unknown";
+}
+
 std::string loop_outcome_name(LoopOutcome outcome) {
     switch (outcome) {
     case LoopOutcome::Completed:

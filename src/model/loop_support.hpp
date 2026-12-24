@@ -315,6 +315,7 @@ emit_loop_event(const std::shared_ptr<IEventStore> &events, const RuntimeId &run
     JsonValue::Object envelope;
     envelope.emplace_back("task_id", spec.task_id.to_string());
     envelope.emplace_back("task_epoch", static_cast<std::int64_t>(spec.task_epoch));
+    envelope.emplace_back("agent_role", agent_role_name(spec.role));
     envelope.emplace_back("detail", std::move(summary));
     AppendRequest append;
     append.required = required;

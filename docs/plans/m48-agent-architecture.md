@@ -1,0 +1,85 @@
+# M48：Mira 内部智能体架构正式接线
+
+> 状态：In Progress
+> 负责人：Mira Maintainers
+> 所属计划：[Mira 实施总计划](mira-implementation-plan.md)
+> 前置：M47 任务推进收敛；B02 已完成；B03 仍等待真实内部能力
+> 更新日期：2026-12-21
+
+## 目标
+
+在不恢复旧入口、宿主编排或第二套 AgentLoop 的前提下，建立 Mira 内部统一的智能体运行
+协调边界。即时任务、到期任务、自主状态触发和决策派发最终使用同一个任务激活入口；四类
+智能体共用循环实现、分别维护上下文；任务只有在真实观察、动作效果和目标验证完成后才结算。
+
+## 范围与非目标
+
+### 范围
+
+- 显式记录对外、决策、任务、记忆四类角色身份。
+- 建立 Mira 内部角色运行协调者和统一任务激活入口。
+- 将现有任务角色能力从显式外部装配收敛到内部激活路径。
+- 让即时任务、到期任务和自主任务复用同一任务执行闭环。
+- 接通任务观察、工具动作、效果查证、目标验证和 Runtime 终态。
+- 明确角色结果交接、取消、Human Takeover、关闭和迟到结果边界。
+
+### 非目标
+
+- 不改 Mirage 或 Miracle。
+- 不维护旧版本、双入口、回退路线或临时兼容线路。
+- 不新增角色专用 AgentLoop、Workflow 专用恢复循环或到期任务专用循环。
+- 不给 Harness 增加工具轮次、Agent 轮次、Token 或任务总时长预算。
+- 不把平台工具下沉进 Core；环境工具由宿主提供或 Mira 自建。
+
+## 工作项
+
+- [x] `M48-01` 在共享循环规格中显式记录四类角色身份；任务角色默认使用 Task，事件
+  审计携带角色身份。该切片不宣称正式自动接线。
+
+### M48-01 验证记录
+
+2026-12-21：`cmake --build build/debug -j10` 通过；`ctest --test-dir build/debug -j4
+--timeout 90 --output-on-failure` 全量通过（224/224）；`python3 tools/check_architecture.py .`、
+`python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .` 和 `git diff --check`
+通过。该验证只确认角色字段、共享循环和事件审计的编译及现有回归兼容性，不把角色身份
+字段解释为 M48 正式生产自动接线。
+- [ ] `M48-02` 建立 Mira 内部角色运行协调者，持有模型、工具、事件和工件依赖，统一
+  创建任务角色上下文；`start_parent()` 不再作为宿主任务入口。
+- [ ] `M48-03` 将即时任务、到期任务和自主任务接入同一个内部任务激活入口；移除生产路径
+  对任务 starter 的外部装配依赖。
+- [ ] `M48-04` 完成任务闭环：观察、模型决策、工具/环境动作、重新观察、效果查证、目标
+  验证、Runtime 终态和必要交付相互区分。
+- [ ] `M48-05` 建立四类角色最小交接：对外消息时间序列、决策指导范围、任务执行结果和
+  记忆智能体主路径外整理；不要求每次输入唤醒全部角色。
+- [ ] `M48-06` 验证取消、接管、关闭、迟到模型响应、迟到动作结果和 Executor 提交拒绝；
+  通过后才恢复 B03 唯一 `open + receive` 装配。
+
+## 验收证据
+
+M48 不以类、接口或单元测试存在作为完成依据。退出前必须提供：
+
+1. 即时、到期、自主三类任务走同一内部激活函数的代码路径证据；
+2. 任务角色由 Mira 内部接手，宿主不创建 AgentLoop 的生产边界证据；
+3. 新鲜观察、原操作效果和目标验证都能独立影响终态；
+4. 模型回答、工具调用、工具执行、外部效果、目标完成和对外交付分别可审计；
+5. 取消、接管和关闭后不存在迟到结果重新激活任务；
+6. Linux 构建、相关测试、架构检查、文档检查和 `git diff --check` 结果；
+7. 未接入 Mirage/Miracle 的范围说明。
+
+## 风险与阻塞
+
+- 当前 `SubagentCoordinator::start_parent()` 仍可被测试直接调用；在 M48-02 完成前，测试
+  调用只证明能力存在，不证明正式生产接线。
+- 当前 `GoalDispatchPoller` 仍保留 starter 回调形态；在 M48-03 完成前，不得把到期派发
+  解释为 Mira 内部自动激活。
+- 当前 Runtime 尚未统一持有 ModelGateway、工具目录、记忆和环境依赖；M48-02 需要先
+  收敛所有权，不能通过宿主再加一条临时装配路径。
+
+## 设计与决策依据
+
+- [DEC-322](../decisions/DEC-322-internal-agent-activation.md)
+- [角色、任务和执行交接](../design/task-handoff.md)
+- [目标架构与状态所有权](../design/target-architecture.md)
+- [新版实施顺序](../design/implementation-sequence.md)
+- [DEC-317](../decisions/DEC-317-role-context-and-action.md)
+- [DEC-321](../decisions/DEC-321-real-service-dependencies.md)
