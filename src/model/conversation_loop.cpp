@@ -549,6 +549,8 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
         // The queued user messages are drained at the turn boundary and stay
         // in context for the rest of the run (M28/DEC-068 §4.4).
         driver.inbox.drain(user_instructions, [&](JsonValue summary) {
+            if (working_history_ && !user_instructions.empty())
+                summary.set("text", user_instructions.back().text);
             emit(spec, working_history_ ? "RoleMessageInjected" : "UserMessageInjected",
                  std::move(summary), EventClass::State);
         });

@@ -2,6 +2,7 @@
 #include "support/test.hpp"
 
 #include <mira/adapters/simulator/simulator_environment.hpp>
+#include <mira/context_retrieval.hpp>
 #include <mira/runtime.hpp>
 
 #include <algorithm>
@@ -18,6 +19,53 @@ using mira::testing::SubagentProbe;
 using mira::testing::SubagentProbeProvider;
 using mira::testing::SubagentTestLog;
 using mira::testing::text_response;
+
+class StaticContextRetriever final : public IContextRetriever {
+  public:
+    explicit StaticContextRetriever(std::vector<ContextCandidate> candidates)
+        : candidates_(std::move(candidates)) {}
+
+    Result<ContextRetrievalResult> retrieve(const ContextQuery &query,
+                                            const RetrievalBudget &) override {
+        const std::lock_guard lock(mutex_);
+        queries.push_back(query);
+        ContextRetrievalResult result;
+        result.candidates = candidates_;
+        return result;
+    }
+
+    std::vector<ContextQuery> recorded_queries() const {
+        const std::lock_guard lock(mutex_);
+        return queries;
+    }
+
+  private:
+    std::vector<ContextCandidate> candidates_;
+    mutable std::mutex mutex_;
+    std::vector<ContextQuery> queries;
+};
+
+ContextCandidate context_candidate(std::string text, std::uint64_t sequence) {
+    ContextCandidate candidate;
+    candidate.asset_id = ContextAssetId::generate();
+    candidate.kind = ContextAssetKind::WorkflowEpisode;
+    candidate.text = std::move(text);
+    candidate.through_event_sequence = sequence;
+    return candidate;
+}
+
+BuiltinToolSpec context_remove_spec() {
+    BuiltinToolSpec tool;
+    tool.wire_name = "context_remove";
+    return tool;
+}
+
+ModelResponse context_remove_call(std::string context_id,
+                                  std::string call_id = OperationId::generate().to_string()) {
+    const auto arguments = to_json_string(
+        JsonValue{JsonValue::Object{{"context_id", std::move(context_id)}}});
+    return mira::testing::tool_call_response(context_remove_spec(), arguments, call_id);
+}
 
 class RoleProvider final : public IModelProvider {
   public:
@@ -123,7 +171,8 @@ struct RoleFixture final {
         }
     }
 
-    Result<void> configure(bool with_tasks = false, std::shared_ptr<IEventStore> task_events = {}) {
+    Result<void> configure(bool with_tasks = false, std::shared_ptr<IEventStore> task_events = {},
+                           std::shared_ptr<IContextRetriever> context_retriever = {}) {
         const auto initialized =
             runtime->initialize(std::make_shared<adapters::simulator::SimulatorEnvironment>(), 3s);
         if (!initialized)
@@ -136,6 +185,7 @@ struct RoleFixture final {
         roles.loop.providers = {std::make_shared<RoleProvider>(*model.profile_, outward, decision)};
         roles.loop.profile = model.profile_->id;
         roles.loop.tools = model.registry_;
+        roles.loop.context_retriever = std::move(context_retriever);
         if (auto configured = runtime->configure_agent_role_runtime(std::move(roles)); !configured)
             return configured.error();
 
@@ -381,6 +431,103 @@ int cancellation_stops_current_role_turn_and_allows_a_later_turn() {
     return 0;
 }
 
+
+std::size_t occurrences(std::string_view haystack, std::string_view needle) {
+    if (needle.empty())
+        return 0;
+    std::size_t count = 0;
+    for (std::size_t offset = 0;;) {
+        const auto found = haystack.find(needle, offset);
+        if (found == std::string_view::npos)
+            return count;
+        ++count;
+        offset = found + needle.size();
+    }
+}
+
+int role_context_keeps_history_and_orders_recall_without_duplicates() {
+    const auto older = context_candidate("older environment fact", 10);
+    const auto newer = context_candidate("newer environment fact", 20);
+    auto retriever = std::make_shared<StaticContextRetriever>(
+        std::vector<ContextCandidate>{newer, older});
+    RoleFixture fixture;
+    fixture.outward->script = {text_response("first answer"), text_response("second answer")};
+    MIRA_CHECK(fixture.configure(false, {}, retriever));
+    MIRA_CHECK(fixture.runtime->accept_external_agent_message({"context-1", "first question"}));
+    MIRA_CHECK(fixture.roles_log->wait("MiraAgentRoleLoopSettled"));
+    MIRA_CHECK(fixture.runtime->accept_external_agent_message({"context-2", "second question"}));
+    MIRA_CHECK(fixture.roles_log->wait("MiraAgentRoleLoopSettled", 2));
+
+    const auto requests = fixture.outward->recorded();
+    MIRA_CHECK(requests.size() == 2);
+    const auto first_text = request_text(requests[0]);
+    const auto second_text = request_text(requests[1]);
+    MIRA_CHECK(first_text.find("older environment fact") <
+               first_text.find("newer environment fact"));
+    MIRA_CHECK(second_text.find("first question") != std::string::npos);
+    MIRA_CHECK(second_text.find("first answer") != std::string::npos);
+    MIRA_CHECK(second_text.find("second question") != std::string::npos);
+    MIRA_CHECK(occurrences(second_text, "older environment fact") == 1);
+    MIRA_CHECK(occurrences(second_text, "newer environment fact") == 1);
+    const auto queries = retriever->recorded_queries();
+    MIRA_CHECK(queries.size() == 2);
+    MIRA_CHECK(queries[0].session.has_value() && queries[1].session.has_value());
+    return 0;
+}
+
+int context_remove_blocks_same_generation_and_recall_can_restore_later() {
+    const auto candidate = context_candidate("removable remembered fact", 1);
+    const auto context_id = candidate.asset_id.to_string();
+    auto retriever = std::make_shared<StaticContextRetriever>(
+        std::vector<ContextCandidate>{candidate});
+    RoleFixture fixture;
+    fixture.outward->script = {context_remove_call(context_id), text_response("removed"),
+                               text_response("recalled again")};
+    MIRA_CHECK(fixture.configure(false, {}, retriever));
+    MIRA_CHECK(fixture.runtime->accept_external_agent_message({"context-remove-1", "remove it"}));
+    MIRA_CHECK(fixture.roles_log->wait("MiraAgentRoleLoopSettled"));
+    const auto after_remove = fixture.outward->recorded();
+    MIRA_CHECK(after_remove.size() >= 2);
+    MIRA_CHECK(after_remove[0].input.size() > 0);
+    MIRA_CHECK(request_text(after_remove[0]).find("removable remembered fact") !=
+               std::string::npos);
+    MIRA_CHECK(request_text(after_remove[1]).find("removable remembered fact") ==
+               std::string::npos);
+
+    MIRA_CHECK(fixture.runtime->accept_external_agent_message({"context-remove-2", "look again"}));
+    MIRA_CHECK(fixture.roles_log->wait("MiraAgentRoleLoopSettled", 2));
+    const auto after_recall = fixture.outward->recorded();
+    MIRA_CHECK(after_recall.size() >= 3);
+    MIRA_CHECK(request_text(after_recall.back()).find("removable remembered fact") !=
+               std::string::npos);
+    return 0;
+}
+
+int role_checkpoint_restores_continuous_history_after_reconstruction() {
+    auto events = std::make_shared<SubagentTestLog>();
+    const auto owner = RuntimeId::generate();
+    {
+        RoleFixture first(events, owner);
+        first.outward->script = {text_response("checkpoint answer")};
+        MIRA_CHECK(first.configure());
+        MIRA_CHECK(first.runtime->accept_external_agent_message({"checkpoint-1", "remember this"}));
+        MIRA_CHECK(events->wait("MiraAgentRoleLoopSettled"));
+        MIRA_CHECK(first.runtime->close_agent_role_runtime(3s));
+    }
+    RoleFixture second(events, owner);
+    second.outward->script = {text_response("followup answer")};
+    MIRA_CHECK(second.configure());
+    MIRA_CHECK(second.runtime->accept_external_agent_message({"checkpoint-2", "what next"}));
+    MIRA_CHECK(events->wait("MiraAgentRoleLoopSettled", 2));
+    const auto requests = second.outward->recorded();
+    MIRA_CHECK(requests.size() == 1);
+    const auto text = request_text(requests.front());
+    MIRA_CHECK(text.find("remember this") != std::string::npos);
+    MIRA_CHECK(text.find("checkpoint answer") != std::string::npos);
+    MIRA_CHECK(text.find("what next") != std::string::npos);
+    return 0;
+}
+
 int close_rejects_new_external_input() {
     RoleFixture fixture;
     fixture.outward->script = {text_response("answer")};
@@ -420,6 +567,15 @@ int main() {
         result != 0)
         return result;
     if (const auto result = cancellation_stops_current_role_turn_and_allows_a_later_turn();
+        result != 0)
+        return result;
+    if (const auto result = role_context_keeps_history_and_orders_recall_without_duplicates();
+        result != 0)
+        return result;
+    if (const auto result = context_remove_blocks_same_generation_and_recall_can_restore_later();
+        result != 0)
+        return result;
+    if (const auto result = role_checkpoint_restores_continuous_history_after_reconstruction();
         result != 0)
         return result;
     return close_rejects_new_external_input();

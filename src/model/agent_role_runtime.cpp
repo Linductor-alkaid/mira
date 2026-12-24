@@ -1,6 +1,5 @@
 #include <mira/agent_role_runtime.hpp>
 #include <mira/json.hpp>
-#include <mira/text_segmentation.hpp>
 
 #include <kairo/executor.hpp>
 
@@ -8,6 +7,7 @@
 #include <condition_variable>
 #include <chrono>
 #include <future>
+#include <set>
 #include <utility>
 
 #include "subagent_support.hpp"
@@ -26,6 +26,14 @@ Error role_error(ErrorCode code, std::string message) {
 
 std::string bounded_summary(std::string_view value) {
     return std::string(truncate_utf8(value, 4096));
+}
+
+std::string message_body(std::string_view encoded) {
+    auto parsed = parse_json(encoded);
+    if (parsed && parsed.value().find("content") &&
+        parsed.value().find("content")->as_string())
+        return *parsed.value().find("content")->as_string();
+    return std::string(encoded);
 }
 
 } // namespace
@@ -59,6 +67,16 @@ AgentRoleRuntime::AgentRoleRuntime(kairo::Executor &executor, RuntimeId runtime_
 
     conversation_ = std::move(loop_config.conversation);
     tools_ = std::move(loop_config.tools);
+    context_retriever_ = std::move(loop_config.context_retriever);
+    context_retrieval_budget_ = loop_config.context_retrieval_budget;
+    if (context_retriever_) {
+        gateway_->set_context_supplier([this](const ModelRequest &request,
+                                              const OperationContext &context) {
+            return role_context(request, context);
+        });
+    }
+    (void)restore_role_history(outward_active_);
+    (void)restore_role_history(decision_active_);
     restore_scheduled_messages();
 }
 
@@ -133,6 +151,45 @@ AgentRoleRuntime::role_tools(AgentRole role, const std::shared_ptr<TaskAgentRunt
         });
     if (!registered)
         return registered.error();
+
+    auto register_context_tool = [&](std::string wire_name, std::string description,
+                                     JsonValue schema, auto handler) -> Result<void> {
+        BuiltinToolSpec spec;
+        spec.wire_name = std::move(wire_name);
+        spec.description = std::move(description);
+        spec.has_side_effects = false;
+        spec.parameters_schema = JsonSchema{std::move(schema)};
+        return registry->register_tool(std::move(spec), std::move(handler));
+    };
+    if (context_retriever_) {
+        auto recalled = register_context_tool(
+            "context_recall", "Recall shared Mira memory for a new association.",
+            parse_json(R"({"type":"object","properties":{"query":{"type":"string","minLength":1}},"required":["query"],"additionalProperties":false})")
+                .value(),
+            [this, role](const JsonValue &args, const OperationContext &caller) {
+                return recall_role_context(role, *args.find("query")->as_string(), caller);
+            });
+        if (!recalled)
+            return recalled.error();
+        auto retained = register_context_tool(
+            "context_retain", "Keep one recalled context item in this role's working context.",
+            parse_json(R"({"type":"object","properties":{"context_id":{"type":"string","minLength":1}},"required":["context_id"],"additionalProperties":false})")
+                .value(),
+            [this, role](const JsonValue &args, const OperationContext &caller) {
+                return retain_role_context(role, *args.find("context_id")->as_string(), caller);
+            });
+        if (!retained)
+            return retained.error();
+        auto removed = register_context_tool(
+            "context_remove", "Remove one item from this role's working context without erasing memory.",
+            parse_json(R"({"type":"object","properties":{"context_id":{"type":"string","minLength":1}},"required":["context_id"],"additionalProperties":false})")
+                .value(),
+            [this, role](const JsonValue &args, const OperationContext &caller) {
+                return remove_role_context(role, *args.find("context_id")->as_string(), caller);
+            });
+        if (!removed)
+            return removed.error();
+    }
     if (tasks && role == AgentRole::Decision) {
         BuiltinToolSpec spec;
         spec.wire_name = "create_task";
@@ -151,6 +208,22 @@ AgentRoleRuntime::role_tools(AgentRole role, const std::shared_ptr<TaskAgentRunt
             return added.error();
     }
     return registry;
+}
+
+AgentRoleRuntime::ActiveRoleLoop *AgentRoleRuntime::active_role(AgentRole role) noexcept {
+    if (role == AgentRole::Outward)
+        return &outward_active_;
+    if (role == AgentRole::Decision)
+        return &decision_active_;
+    return nullptr;
+}
+
+const AgentRoleRuntime::ActiveRoleLoop *AgentRoleRuntime::active_role(AgentRole role) const noexcept {
+    if (role == AgentRole::Outward)
+        return &outward_active_;
+    if (role == AgentRole::Decision)
+        return &decision_active_;
+    return nullptr;
 }
 
 Result<void> AgentRoleRuntime::send_message(AgentRole sender, std::string recipient,
@@ -451,6 +524,31 @@ void AgentRoleRuntime::restore_scheduled_messages() {
 Result<std::uint64_t> AgentRoleRuntime::receive(AgentRole role, std::string input_id,
                                                 std::string content, const OperationContext &caller,
                                                 std::shared_ptr<TaskAgentRuntime> tasks) {
+    {
+        const std::lock_guard lock(mutex_);
+        const auto *active = active_role(role);
+        if (!active || closed_ || active->stopping)
+            return role_error(ErrorCode::InvalidState, "role is stopping or closed");
+        if (active->failure)
+            return *active->failure;
+        if (caller.cancelled_or_expired(Timestamp::now()))
+            return role_error(caller.cancelled() ? ErrorCode::Cancelled
+                                                 : ErrorCode::DeadlineExceeded,
+                              "sender interrupted before message admission");
+    }
+    begin_role_context_generation(role);
+    if (context_retriever_) {
+        const auto query = message_body(content);
+        if (!query.empty()) {
+            auto refreshed = refresh_role_context(role, query);
+            if (!refreshed)
+                (void)append_event(
+                    "MiraAgentContextRetrievalDegraded",
+                    JsonValue::Object{{"role", agent_role_name(role)},
+                                      {"reason", refreshed.error().safe_message}},
+                    caller);
+        }
+    }
     std::lock_guard lock(mutex_);
     auto &active = role == AgentRole::Outward ? outward_active_ : decision_active_;
     if (closed_ || active.stopping)
@@ -554,6 +652,8 @@ void AgentRoleRuntime::run_turn(ActiveRoleLoop &active, kairo::StopToken stop) {
         else if (result && result.value().outcome == ConversationOutcome::Answered)
             active.loop->retain_role_output(result.value().answer);
         lock.unlock();
+        const auto checkpoint = stop.stop_requested() ? Result<void>{}
+                                                        : persist_role_checkpoint(spec.role, context);
         Result<void> recorded;
         try {
             JsonValue::Object payload{
@@ -570,7 +670,9 @@ void AgentRoleRuntime::run_turn(ActiveRoleLoop &active, kairo::StopToken stop) {
                 role_error(ErrorCode::Internal, "role settlement recording raised an exception");
         }
         lock.lock();
-        if (!recorded)
+        if (!checkpoint)
+            active.failure = checkpoint.error();
+        else if (!recorded)
             active.failure = recorded.error();
         else if (!result)
             active.failure = result.error();
@@ -628,6 +730,16 @@ Result<void> AgentRoleRuntime::close(std::chrono::milliseconds timeout) {
     {
         std::lock_guard lock(mutex_);
         closed_ = true;
+        // Stop role workers before waiting for timer cancellation. Otherwise a
+        // worker that is settling concurrently can observe `closed_` while
+        // persisting its checkpoint, turn that expected shutdown race into a
+        // role failure, and make close() nondeterministically fail.
+        for (auto *active : {&outward_active_, &decision_active_}) {
+            if (active->worker) {
+                active->stopping = true;
+                active->worker->request_stop();
+            }
+        }
         timer_futures.reserve(scheduled_timers_.size());
         for (auto &[id, timer] : scheduled_timers_) {
             (void)timer.handle.cancel();

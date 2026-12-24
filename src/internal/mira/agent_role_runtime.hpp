@@ -4,6 +4,8 @@
 #include <mira/artifact_store.hpp>
 #include <mira/conversation_loop.hpp>
 #include <mira/core_contracts.hpp>
+#include <mira/context_retrieval.hpp>
+#include <mira/model_context_admission.hpp>
 #include <mira/event_store.hpp>
 #include <mira/json.hpp>
 #include <mira/model_gateway.hpp>
@@ -42,6 +44,10 @@ struct AgentRoleLoopConfig final {
     ModelGatewayConfig gateway_config;
     ModelProfileId profile;
     std::shared_ptr<BuiltinToolRegistry> tools;
+    // Optional unified Mira context service. The role runtime owns the single
+    // gateway seam; it never creates a host-side history or retrieval path.
+    std::shared_ptr<IContextRetriever> context_retriever;
+    RetrievalBudget context_retrieval_budget{};
     ConversationLoopConfig conversation;
 };
 
@@ -125,6 +131,10 @@ class AgentRoleRuntime final {
         std::thread::id worker_id;
         bool stopping = false;
         std::optional<Error> failure;
+        std::map<ContextItemId, ContextItem> context_items;
+        std::map<ContextItemId, std::uint64_t> context_removed;
+        std::set<ContextItemId> context_retained;
+        std::uint64_t context_generation = 0;
     };
 
     [[nodiscard]] Result<void> append_event(std::string type, JsonValue payload,
@@ -135,6 +145,22 @@ class AgentRoleRuntime final {
                                                 std::shared_ptr<TaskAgentRuntime> tasks);
     [[nodiscard]] Result<std::shared_ptr<BuiltinToolRegistry>>
     role_tools(AgentRole role, const std::shared_ptr<TaskAgentRuntime> &tasks);
+    [[nodiscard]] Result<ModelContextSnapshot> role_context(const ModelRequest &request,
+                                                             const OperationContext &context);
+    [[nodiscard]] Result<std::vector<ContextItemId>> refresh_role_context(AgentRole role,
+                                                                           std::string query);
+    [[nodiscard]] Result<JsonValue> recall_role_context(AgentRole role, std::string query,
+                                                        const OperationContext &context);
+    [[nodiscard]] Result<JsonValue> retain_role_context(AgentRole role, std::string item_id,
+                                                        const OperationContext &context);
+    [[nodiscard]] Result<JsonValue> remove_role_context(AgentRole role, std::string item_id,
+                                                        const OperationContext &context);
+    [[nodiscard]] Result<void> restore_role_history(ActiveRoleLoop &active);
+    [[nodiscard]] Result<void> persist_role_checkpoint(AgentRole role,
+                                                        const OperationContext &context = {});
+    void begin_role_context_generation(AgentRole role);
+    [[nodiscard]] ActiveRoleLoop *active_role(AgentRole role) noexcept;
+    [[nodiscard]] const ActiveRoleLoop *active_role(AgentRole role) const noexcept;
     [[nodiscard]] Result<void> send_message(AgentRole sender, std::string recipient,
                                             std::string content,
                                             std::optional<WallTimePoint> send_at,
@@ -164,6 +190,8 @@ class AgentRoleRuntime final {
     std::set<std::string> dispatching_messages_;
     std::weak_ptr<TaskAgentRuntime> task_runtime_;
     std::optional<Error> restore_error_;
+    std::shared_ptr<IContextRetriever> context_retriever_;
+    RetrievalBudget context_retrieval_budget_{};
     bool closed_ = false;
 };
 

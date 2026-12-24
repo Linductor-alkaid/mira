@@ -202,6 +202,7 @@ add_library(mira_core
     src/model/subagent.cpp
     src/model/task_agent_runtime.cpp
     src/model/agent_role_runtime.cpp
+    src/model/agent_role_runtime_context.cpp
     src/model/subagent_child.cpp
     src/model/subagent_tool_session.cpp
     src/model/tool_discovery.cpp

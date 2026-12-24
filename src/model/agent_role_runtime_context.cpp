@@ -1,0 +1,437 @@
+#include <mira/agent_role_runtime.hpp>
+#include <mira/context_contracts.hpp>
+#include <mira/json.hpp>
+#include <mira/model_digest.hpp>
+#include <mira/text_segmentation.hpp>
+
+#include <algorithm>
+#include <map>
+#include <set>
+#include <utility>
+
+#include "continuous_conversation_support.hpp"
+
+namespace mira {
+namespace {
+
+Error role_error(ErrorCode code, std::string message) {
+    Error error;
+    error.code = code;
+    error.domain = "mira.agent_role_runtime";
+    error.safe_message = std::move(message);
+    return error;
+}
+
+std::string bounded_summary(std::string_view value) {
+    return std::string(truncate_utf8(value, 4096));
+}
+
+constexpr std::size_t kMaxRoleHistoryItems = 256;
+constexpr std::size_t kMaxRoleHistoryBytes = 256 * 1024;
+
+std::string context_item_text(const ContextItem &item) {
+    std::string text;
+    for (const auto &part : item.content)
+        if (const auto *value = std::get_if<TextPart>(&part)) {
+            if (!text.empty())
+                text.push_back('\n');
+            text += value->text;
+        }
+    return text;
+}
+
+JsonValue bounded_history_json(const std::vector<ModelInputItem> &source) {
+    std::vector<ModelInputItem> history = source;
+    const auto encoded_size = [](const std::vector<ModelInputItem> &items) {
+        ModelRequest request;
+        request.input = items;
+        return to_json_string(model_request_to_json(request)).size();
+    };
+    while (!history.empty() &&
+           (history.size() > kMaxRoleHistoryItems ||
+            encoded_size(history) > kMaxRoleHistoryBytes)) {
+        history.erase(history.begin());
+        while (!history.empty() && !continuous_support::complete_protocol(history))
+            history.erase(history.begin());
+    }
+    ModelRequest request;
+    request.input = std::move(history);
+    return *model_request_to_json(request).find("input");
+}
+
+Result<std::vector<ModelInputItem>> history_from_json(const JsonValue &value) {
+    ModelRequest envelope;
+    envelope.contract_version = SchemaVersion{2, 0};
+    envelope.request_id = ModelRequestId::generate();
+    envelope.operation_id = OperationId::generate();
+    envelope.task_id = TaskId::generate();
+    envelope.profile_id = ModelProfileId::generate();
+    auto encoded = model_request_to_json(envelope);
+    encoded.set("input", value);
+    auto parsed = model_request_from_json(encoded);
+    if (!parsed)
+        return parsed.error();
+    return std::move(parsed).value().input;
+}
+
+} // namespace
+
+void AgentRoleRuntime::begin_role_context_generation(AgentRole role) {
+    std::lock_guard lock(mutex_);
+    auto *active = active_role(role);
+    if (!active || closed_)
+        return;
+    ++active->context_generation;
+    active->context_removed.clear();
+}
+
+Result<std::vector<ContextItemId>> AgentRoleRuntime::refresh_role_context(AgentRole role,
+                                                                          std::string query) {
+    if (!context_retriever_)
+        return std::vector<ContextItemId>{};
+    if (query.empty())
+        return role_error(ErrorCode::InvalidArgument, "context query must not be empty");
+
+    std::vector<ModelInputItem> history;
+    std::map<ContextItemId, std::uint64_t> removed;
+    std::uint64_t generation = 0;
+    {
+        const std::lock_guard lock(mutex_);
+        auto *active = active_role(role);
+        if (!active || closed_)
+            return role_error(ErrorCode::InvalidState, "role context is not available");
+        history = active->history;
+        removed = active->context_removed;
+        generation = active->context_generation;
+    }
+
+    ContextQuery context_query;
+    context_query.session = event_session_;
+    context_query.text = bounded_summary(query);
+    auto retrieved = context_retriever_->retrieve(context_query, context_retrieval_budget_);
+    if (!retrieved)
+        return retrieved.error();
+
+    std::set<std::string> history_digests;
+    for (const auto &entry : history) {
+        std::string text;
+        for (const auto &part : entry.content)
+            if (const auto *value = std::get_if<TextPart>(&part))
+                text += value->text;
+        if (!text.empty())
+            history_digests.insert(digest_string(text).to_string());
+    }
+
+    std::vector<ContextItem> incoming;
+    std::set<ContextItemId> incoming_ids;
+    for (const auto &candidate : retrieved.value().candidates) {
+        for (auto &item : context_items_from_candidate(candidate)) {
+            const auto removed_at = removed.find(item.id);
+            if (removed_at != removed.end() && removed_at->second == generation)
+                continue;
+            const auto text = context_item_text(item);
+            if (!text.empty() && history_digests.contains(digest_string(text).to_string()))
+                continue;
+            if (!incoming_ids.insert(item.id).second)
+                continue;
+            incoming.push_back(std::move(item));
+        }
+    }
+
+    std::vector<ContextItemId> ids;
+    {
+        const std::lock_guard lock(mutex_);
+        auto *active = active_role(role);
+        if (!active || closed_)
+            return role_error(ErrorCode::InvalidState, "role context is not available");
+        for (auto &item : incoming) {
+            const auto removed_at = active->context_removed.find(item.id);
+            if (removed_at != active->context_removed.end() &&
+                removed_at->second == active->context_generation)
+                continue;
+            if (active->context_retained.contains(item.id))
+                item.priority = ContextPriority::High;
+            const auto id = item.id;
+            active->context_items.insert_or_assign(id, std::move(item));
+            ids.push_back(id);
+        }
+    }
+    if (auto persisted = persist_role_checkpoint(role); !persisted)
+        return persisted.error();
+    return ids;
+}
+
+Result<JsonValue> AgentRoleRuntime::recall_role_context(AgentRole role, std::string query,
+                                                         const OperationContext &context) {
+    if (context.cancelled_or_expired(Timestamp::now()))
+        return role_error(context.cancelled() ? ErrorCode::Cancelled : ErrorCode::DeadlineExceeded,
+                          "context recall was interrupted");
+    auto ids = refresh_role_context(role, std::move(query));
+    if (!ids)
+        return ids.error();
+    JsonValue::Array recalled;
+    {
+        const std::lock_guard lock(mutex_);
+        const auto *active = active_role(role);
+        for (const auto &id : ids.value()) {
+            if (active == nullptr)
+                break;
+            const auto found = active->context_items.find(id);
+            if (found == active->context_items.end())
+                continue;
+            recalled.emplace_back(JsonValue::Object{{"context_id", id.to_string()},
+                                                   {"text", context_item_text(found->second)}});
+        }
+    }
+    return JsonValue{JsonValue::Object{{"recalled", JsonValue{std::move(recalled)}}}};
+}
+
+Result<JsonValue> AgentRoleRuntime::retain_role_context(AgentRole role, std::string item_id,
+                                                         const OperationContext &context) {
+    if (context.cancelled_or_expired(Timestamp::now()))
+        return role_error(context.cancelled() ? ErrorCode::Cancelled : ErrorCode::DeadlineExceeded,
+                          "context retain was interrupted");
+    const auto id = ContextItemId::parse(item_id);
+    if (!id)
+        return role_error(ErrorCode::InvalidArgument, "context_id is invalid");
+    TaskId task;
+    {
+        std::lock_guard lock(mutex_);
+        auto *active = active_role(role);
+        if (!active || !active->context_items.contains(*id))
+            return role_error(ErrorCode::NotFound, "context item is not in the role working context");
+        active->context_retained.insert(*id);
+        active->context_items.at(*id).priority = ContextPriority::High;
+        task = active->spec.task_id;
+    }
+    if (auto recorded = append_event(
+            "MiraAgentContextRetained",
+            JsonValue::Object{{"role", agent_role_name(role)}, {"context_id", item_id}}, context,
+            task);
+        !recorded)
+        return recorded.error();
+    if (auto persisted = persist_role_checkpoint(role, context); !persisted)
+        return persisted.error();
+    return JsonValue{JsonValue::Object{{"retained", true}, {"context_id", item_id}}};
+}
+
+Result<JsonValue> AgentRoleRuntime::remove_role_context(AgentRole role, std::string item_id,
+                                                         const OperationContext &context) {
+    if (context.cancelled_or_expired(Timestamp::now()))
+        return role_error(context.cancelled() ? ErrorCode::Cancelled : ErrorCode::DeadlineExceeded,
+                          "context remove was interrupted");
+    const auto id = ContextItemId::parse(item_id);
+    if (!id)
+        return role_error(ErrorCode::InvalidArgument, "context_id is invalid");
+    TaskId task;
+    {
+        std::lock_guard lock(mutex_);
+        auto *active = active_role(role);
+        if (!active || !active->context_items.contains(*id))
+            return role_error(ErrorCode::NotFound, "context item is not in the role working context");
+        active->context_removed[*id] = active->context_generation;
+        active->context_retained.erase(*id);
+        active->context_items.erase(*id);
+        task = active->spec.task_id;
+    }
+    if (auto recorded = append_event(
+            "MiraAgentContextRemoved",
+            JsonValue::Object{{"role", agent_role_name(role)}, {"context_id", item_id}}, context,
+            task);
+        !recorded)
+        return recorded.error();
+    if (auto persisted = persist_role_checkpoint(role, context); !persisted)
+        return persisted.error();
+    return JsonValue{JsonValue::Object{{"removed", true}, {"context_id", item_id}}};
+}
+
+Result<ModelContextSnapshot> AgentRoleRuntime::role_context(const ModelRequest &request,
+                                                             const OperationContext &) {
+    ModelContextSnapshot snapshot;
+    AgentRole role = AgentRole::Outward;
+    {
+        const std::lock_guard lock(mutex_);
+        if (request.task_id == decision_active_.spec.task_id)
+            role = AgentRole::Decision;
+        else if (request.task_id != outward_active_.spec.task_id)
+            return snapshot;
+    }
+    {
+        const std::lock_guard lock(mutex_);
+        const auto *active = active_role(role);
+        if (!active)
+            return snapshot;
+        std::vector<const ContextItem *> ordered;
+        ordered.reserve(active->context_items.size());
+        for (const auto &[id, item] : active->context_items) {
+            const auto removed = active->context_removed.find(id);
+            if (removed == active->context_removed.end() ||
+                removed->second != active->context_generation)
+                ordered.push_back(&item);
+        }
+        std::sort(ordered.begin(), ordered.end(), [](const ContextItem *left,
+                                                     const ContextItem *right) {
+            if (left->sequence != right->sequence)
+                return left->sequence < right->sequence;
+            return left->id < right->id;
+        });
+        for (const auto *item : ordered)
+            snapshot.candidates.push_back(*item);
+        snapshot.prepend_history = true;
+        snapshot.current = [this, role] {
+            const std::lock_guard guard(mutex_);
+            const auto *current_role = active_role(role);
+            return !closed_ && current_role != nullptr && !current_role->stopping &&
+                   !current_role->failure;
+        };
+        snapshot.refreshable = snapshot.current;
+    }
+    return snapshot;
+}
+
+Result<void> AgentRoleRuntime::persist_role_checkpoint(AgentRole role,
+                                                        const OperationContext &context) {
+    AgentLoopSpec spec;
+    std::vector<ModelInputItem> history;
+    std::map<ContextItemId, ContextItem> context_items;
+    std::map<ContextItemId, std::uint64_t> context_removed;
+    std::set<ContextItemId> context_retained;
+    std::uint64_t context_generation = 0;
+    {
+        const std::lock_guard lock(mutex_);
+        const auto *active = active_role(role);
+        if (!active || closed_)
+            return role_error(ErrorCode::InvalidState, "role checkpoint is not available");
+        spec = active->spec;
+        history = active->history;
+        context_items = active->context_items;
+        context_removed = active->context_removed;
+        context_retained = active->context_retained;
+        context_generation = active->context_generation;
+    }
+
+    JsonValue::Array items;
+    for (const auto &[id, item] : context_items)
+        items.emplace_back(context_item_to_json(item));
+    JsonValue::Array removed;
+    for (const auto &[id, generation] : context_removed)
+        removed.emplace_back(JsonValue::Object{{"context_id", id.to_string()},
+                                               {"generation", static_cast<std::int64_t>(generation)}});
+    JsonValue::Array retained;
+    for (const auto &id : context_retained)
+        retained.emplace_back(id.to_string());
+    return append_event(
+        "MiraAgentRoleCheckpoint",
+        JsonValue::Object{{"role", agent_role_name(role)},
+                          {"history", bounded_history_json(history)},
+                          {"context_items", JsonValue{std::move(items)}},
+                          {"context_removed", JsonValue{std::move(removed)}},
+                          {"context_retained", JsonValue{std::move(retained)}},
+                          {"context_generation", static_cast<std::int64_t>(context_generation)}},
+        context, spec.task_id);
+}
+
+Result<void> AgentRoleRuntime::restore_role_history(ActiveRoleLoop &active) {
+    if (!events_)
+        return {};
+    std::vector<EventEnvelope> checkpoints;
+    std::optional<EventSourceSession> cursor;
+    for (;;) {
+        auto sources = events_->read_sources(
+            EventSourceQuery{"MiraAgentRoleCheckpoint", runtime_id_, cursor, 32});
+        if (!sources) {
+            if (sources.error().code == ErrorCode::UnsupportedCapability)
+                return {};
+            return sources.error();
+        }
+        for (const auto &source : sources.value().sources) {
+            EventQuery query{source.session, std::nullopt, 4096};
+            for (;;) {
+                auto page = events_->read(query);
+                if (!page)
+                    return page.error();
+                for (auto &event : page.value().events) {
+                    if (event.payload.type == "MiraAgentRoleCheckpoint")
+                        checkpoints.push_back(std::move(event));
+                }
+                if (!page.value().has_more || page.value().events.empty())
+                    break;
+                query.after_sequence = page.value().events.back().session_sequence;
+            }
+        }
+        if (!sources.value().has_more || sources.value().sources.empty())
+            break;
+        cursor = sources.value().sources.back();
+    }
+
+    std::optional<EventEnvelope> latest;
+    for (const auto &event : checkpoints) {
+        auto payload = parse_json(event.payload.data);
+        if (!payload)
+            continue;
+        const auto *role = payload.value().find("role");
+        if (!role || !role->as_string() || *role->as_string() != agent_role_name(active.spec.role))
+            continue;
+        if (!latest || latest->timestamp.wall < event.timestamp.wall ||
+            (latest->timestamp.wall == event.timestamp.wall &&
+             latest->session_sequence < event.session_sequence))
+            latest = event;
+    }
+    auto payload = parse_json(latest->payload.data);
+    if (!payload)
+        return payload.error();
+    const auto *history = payload.value().find("history");
+    const auto *items = payload.value().find("context_items");
+    const auto *removed = payload.value().find("context_removed");
+    const auto *retained = payload.value().find("context_retained");
+    const auto *generation = payload.value().find("context_generation");
+    if (!history || !history->is_array() || !items || !items->is_array())
+        return role_error(ErrorCode::DataLoss, "role checkpoint is incomplete");
+
+    auto restored_history = history_from_json(*history);
+    if (!restored_history)
+        return restored_history.error();
+    std::map<ContextItemId, ContextItem> restored_items;
+    for (const auto &encoded : *items->as_array()) {
+        auto item = context_item_from_json(encoded);
+        if (!item)
+            return item.error();
+        restored_items.emplace(item.value().id, std::move(item).value());
+    }
+    std::map<ContextItemId, std::uint64_t> restored_removed;
+    if (removed && removed->is_array()) {
+        for (const auto &entry : *removed->as_array()) {
+            const auto *id = entry.find("context_id");
+            const auto *at = entry.find("generation");
+            if (!id || !id->as_string() || !at || !at->as_integer())
+                continue;
+            const auto parsed = ContextItemId::parse(*id->as_string());
+            if (parsed)
+                restored_removed.emplace(*parsed, static_cast<std::uint64_t>(*at->as_integer()));
+        }
+    }
+    std::set<ContextItemId> restored_retained;
+    if (retained && retained->is_array()) {
+        for (const auto &entry : *retained->as_array()) {
+            if (!entry.as_string())
+                continue;
+            const auto parsed = ContextItemId::parse(*entry.as_string());
+            if (parsed)
+                restored_retained.insert(*parsed);
+        }
+    }
+    {
+        const std::lock_guard lock(mutex_);
+        active.history = std::move(restored_history).value();
+        active.context_items = std::move(restored_items);
+        active.context_removed = std::move(restored_removed);
+        active.context_retained = std::move(restored_retained);
+        active.context_generation = generation && generation->as_integer()
+                                        ? static_cast<std::uint64_t>(*generation->as_integer())
+                                        : 0;
+    }
+    return {};
+}
+
+
+} // namespace mira
