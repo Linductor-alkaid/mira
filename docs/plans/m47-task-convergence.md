@@ -155,6 +155,8 @@ M47-02g 将既有父执行绑定到 Runtime 已准入任务，只验证首次接
 
 ## 验证记录（历史）
 
+- 2026-12-21：M47-03 合并后的最终工作树复验通过：`cmake --build build/debug -j10`、`ctest --test-dir build/debug -j4 --timeout 90 --output-on-failure`（224/224）、`python3 tools/check_architecture.py .`、`python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .`、变更 C++ 文件 `clang-format --dry-run --Werror` 及 `git diff --check` 均通过。该结果只证明 Linux 离线构建、测试和静态门禁，不把显式测试交接升级为正式生产自动接线，也不关闭 M47-02。
+
 2026-12-21 复核：M47-01 证据有效；以下旧轮次五个切片的测试仅作反例来源，不代表 M47-02 已接通。
 
 - 2026-12-21：冻结 M47-01；仅 Mira Core，未接 Mirage/Miracle。
