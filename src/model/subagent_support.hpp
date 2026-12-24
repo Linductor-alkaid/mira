@@ -89,7 +89,8 @@ struct SubagentCoordinator::State final : std::enable_shared_from_this<State> {
                                                const OperationContext &caller);
     [[nodiscard]] Result<SubagentSnapshot> get(const SubagentHandle &handle) const;
     [[nodiscard]] Result<void> cancel(const SubagentHandle &handle);
-    void stop(const char *reason);
+    // Normal settlement drains delegated work without cancelling the parent.
+    void stop(const char *cancellation_reason = nullptr);
     void run_child(const std::shared_ptr<Child> &child, kairo::StopToken stop);
     void settle(const std::shared_ptr<Child> &child, SubagentStatus status, std::string answer,
                 std::string summary);

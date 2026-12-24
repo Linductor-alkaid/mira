@@ -1,10 +1,11 @@
 #pragma once
 
 #include <mira/agent_role.hpp>
+#include <mira/artifact_store.hpp>
 #include <mira/conversation_loop.hpp>
 #include <mira/core_contracts.hpp>
-#include <mira/artifact_store.hpp>
 #include <mira/event_store.hpp>
+#include <mira/json.hpp>
 #include <mira/model_gateway.hpp>
 #include <mira/task_agent_runtime.hpp>
 
@@ -134,9 +135,7 @@ class AgentRoleRuntime final {
     struct Entry final {
         std::string id;
         AgentRole source = AgentRole::Outward;
-        std::string summary;
         std::string content;
-        std::uint64_t sequence = 0;
     };
 
     struct Turn final {
@@ -156,7 +155,11 @@ class AgentRoleRuntime final {
     [[nodiscard]] Result<void> append_event(std::string type, JsonValue payload,
                                             const OperationContext &context,
                                             std::optional<TaskId> task = std::nullopt);
-    [[nodiscard]] Result<void> append_entry(AgentRole role, Entry entry);
+    friend class SubagentCoordinator;
+    [[nodiscard]] Result<void> offer_task_report(const OperationContext &context,
+                                                 const Result<ConversationLoopResult> &result);
+    [[nodiscard]] Result<void> record_decision_input(Entry entry, JsonValue::Object metadata,
+                                                     const OperationContext &context);
     [[nodiscard]] Result<std::shared_future<Result<ConversationLoopResult>>>
     advance(AgentRole role, std::string input_id, const OperationContext &context);
     void run_turn(ActiveRoleLoop &active, kairo::StopToken stop);
@@ -183,8 +186,6 @@ class AgentRoleRuntime final {
     std::vector<Entry> decision_context_;
     std::vector<Entry> task_context_;
     std::vector<Entry> memory_context_;
-    std::uint64_t outward_sequence_ = 0;
-    std::uint64_t handoff_sequence_ = 0;
     bool closed_ = false;
 };
 

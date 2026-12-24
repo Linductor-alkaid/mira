@@ -147,19 +147,19 @@ Result<void> MiraRuntime::configure_agent_role_runtime(AgentRoleRuntimeConfig co
     return {};
 }
 
-bool MiraRuntime::agent_role_runtime_configured() const noexcept {
+std::shared_ptr<AgentRoleRuntime> MiraRuntime::role_owner() const noexcept {
     std::lock_guard admission(impl_->admission_mutex);
-    return static_cast<bool>(impl_->agent_roles);
+    return impl_->agent_roles;
+}
+
+bool MiraRuntime::agent_role_runtime_configured() const noexcept {
+    return static_cast<bool>(role_owner());
 }
 
 Result<ExternalAgentReceipt>
 MiraRuntime::accept_external_agent_message(ExternalAgentMessage message,
                                            const OperationContext &context) {
-    std::shared_ptr<AgentRoleRuntime> owner;
-    {
-        std::lock_guard admission(impl_->admission_mutex);
-        owner = impl_->agent_roles;
-    }
+    const auto owner = role_owner();
     if (!owner)
         return make_error(ErrorCode::InvalidState, "agent role runtime is not configured");
     return owner->accept_external(std::move(message), context);
@@ -167,11 +167,7 @@ MiraRuntime::accept_external_agent_message(ExternalAgentMessage message,
 
 Result<void> MiraRuntime::offer_agent_signal_to_decision(DecisionAgentSignal signal,
                                                           const OperationContext &context) {
-    std::shared_ptr<AgentRoleRuntime> owner;
-    {
-        std::lock_guard admission(impl_->admission_mutex);
-        owner = impl_->agent_roles;
-    }
+    const auto owner = role_owner();
     if (!owner)
         return make_error(ErrorCode::InvalidState, "agent role runtime is not configured");
     return owner->offer_to_decision(std::move(signal), context);
@@ -179,11 +175,7 @@ Result<void> MiraRuntime::offer_agent_signal_to_decision(DecisionAgentSignal sig
 
 Result<std::shared_future<Result<ConversationLoopResult>>>
 MiraRuntime::advance_outward_agent(std::string input_id, const OperationContext &context) {
-    std::shared_ptr<AgentRoleRuntime> owner;
-    {
-        std::lock_guard admission(impl_->admission_mutex);
-        owner = impl_->agent_roles;
-    }
+    const auto owner = role_owner();
     if (!owner)
         return make_error(ErrorCode::InvalidState, "agent role runtime is not configured");
     return owner->advance_outward(std::move(input_id), context);
@@ -191,11 +183,7 @@ MiraRuntime::advance_outward_agent(std::string input_id, const OperationContext 
 
 Result<std::shared_future<Result<ConversationLoopResult>>>
 MiraRuntime::advance_decision_agent(std::string input_id, const OperationContext &context) {
-    std::shared_ptr<AgentRoleRuntime> owner;
-    {
-        std::lock_guard admission(impl_->admission_mutex);
-        owner = impl_->agent_roles;
-    }
+    const auto owner = role_owner();
     if (!owner)
         return make_error(ErrorCode::InvalidState, "agent role runtime is not configured");
     return owner->advance_decision(std::move(input_id), context);
@@ -203,11 +191,7 @@ MiraRuntime::advance_decision_agent(std::string input_id, const OperationContext
 
 Result<TaskAgentActivation>
 MiraRuntime::dispatch_decision_task(TaskAgentActivationRequest request) {
-    std::shared_ptr<AgentRoleRuntime> owner;
-    {
-        std::lock_guard admission(impl_->admission_mutex);
-        owner = impl_->agent_roles;
-    }
+    const auto owner = role_owner();
     if (!owner)
         return make_error(ErrorCode::InvalidState, "agent role runtime is not configured");
     return owner->dispatch_decision_task(std::move(request));
@@ -216,44 +200,28 @@ MiraRuntime::dispatch_decision_task(TaskAgentActivationRequest request) {
 Result<void> MiraRuntime::offer_memory_agent_record(AgentRole source, std::string record_id,
                                                     std::string summary,
                                                     const OperationContext &context) {
-    std::shared_ptr<AgentRoleRuntime> owner;
-    {
-        std::lock_guard admission(impl_->admission_mutex);
-        owner = impl_->agent_roles;
-    }
+    const auto owner = role_owner();
     if (!owner)
         return make_error(ErrorCode::InvalidState, "agent role runtime is not configured");
     return owner->offer_to_memory(source, std::move(record_id), std::move(summary), context);
 }
 
 AgentRoleContextSnapshot MiraRuntime::agent_role_context(AgentRole role) const {
-    std::shared_ptr<AgentRoleRuntime> owner;
-    {
-        std::lock_guard admission(impl_->admission_mutex);
-        owner = impl_->agent_roles;
-    }
+    const auto owner = role_owner();
     if (!owner)
         return AgentRoleContextSnapshot{role, 0, {}};
     return owner->context_snapshot(role);
 }
 
 Result<void> MiraRuntime::close_agent_role_runtime(std::chrono::milliseconds timeout) {
-    std::shared_ptr<AgentRoleRuntime> owner;
-    {
-        std::lock_guard admission(impl_->admission_mutex);
-        owner = impl_->agent_roles;
-    }
+    const auto owner = role_owner();
     if (!owner)
         return {};
     return owner->close(timeout);
 }
 
 Result<void> MiraRuntime::cancel_agent_role_turns() {
-    std::shared_ptr<AgentRoleRuntime> owner;
-    {
-        std::lock_guard admission(impl_->admission_mutex);
-        owner = impl_->agent_roles;
-    }
+    const auto owner = role_owner();
     if (!owner)
         return {};
     return owner->request_cancel();

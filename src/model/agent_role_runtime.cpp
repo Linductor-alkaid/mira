@@ -1,6 +1,7 @@
 #include <mira/agent_role_runtime.hpp>
 #include <mira/json.hpp>
 #include <mira/runtime.hpp>
+#include <mira/text_segmentation.hpp>
 
 #include <kairo/executor.hpp>
 
@@ -21,11 +22,8 @@ Error role_error(ErrorCode code, std::string message) {
     return error;
 }
 
-std::string bounded_summary(std::string value) {
-    constexpr std::size_t kMaxSummaryBytes = 4096;
-    if (value.size() > kMaxSummaryBytes)
-        value.resize(kMaxSummaryBytes);
-    return value;
+std::string bounded_summary(std::string_view value) {
+    return std::string(truncate_utf8(value, 4096));
 }
 
 } // namespace
@@ -75,15 +73,6 @@ Result<void> AgentRoleRuntime::append_event(std::string type, JsonValue payload,
     return {};
 }
 
-Result<void> AgentRoleRuntime::append_entry(AgentRole role, Entry entry) {
-    auto &context = role == AgentRole::Outward       ? outward_context_
-                    : role == AgentRole::Decision    ? decision_context_
-                    : role == AgentRole::Task        ? task_context_
-                                                       : memory_context_;
-    context.push_back(std::move(entry));
-    return {};
-}
-
 const AgentRoleRuntime::Entry *AgentRoleRuntime::find_entry(
     AgentRole role, const std::string &input_id) const {
     const auto &context = role == AgentRole::Outward ? outward_context_ : decision_context_;
@@ -101,15 +90,9 @@ AgentRoleRuntime::accept_external(ExternalAgentMessage message, const OperationC
     if (closed_)
         return role_error(ErrorCode::InvalidState, "agent role runtime is closed");
 
-    const auto sequence = ++outward_sequence_;
+    const auto sequence = outward_context_.size() + 1;
     const auto id = message.input_id;
     const auto content_bytes = message.content.size();
-    const auto summary = bounded_summary(message.content);
-    if (auto appended = append_entry(
-            AgentRole::Outward,
-            Entry{id, AgentRole::Outward, summary, std::move(message.content), sequence});
-        !appended)
-        return appended.error();
     if (auto event = append_event(
             "MiraAgentRoleExternalAccepted",
             JsonValue::Object{{"role", "outward"}, {"input_id", id},
@@ -118,6 +101,8 @@ AgentRoleRuntime::accept_external(ExternalAgentMessage message, const OperationC
             context);
         !event)
         return event.error();
+
+    outward_context_.push_back({id, AgentRole::Outward, std::move(message.content)});
 
     // Admission does not wake the decision role or start a model turn. The
     // outward role must explicitly advance and explicitly offer relevant facts.
@@ -128,22 +113,59 @@ Result<void> AgentRoleRuntime::offer_to_decision(DecisionAgentSignal signal,
                                                  const OperationContext &context) {
     if (signal.input_id.empty() || signal.summary.empty())
         return role_error(ErrorCode::InvalidArgument, "decision signal id and summary are required");
+    return record_decision_input(
+        {std::move(signal.input_id), AgentRole::Outward, bounded_summary(signal.summary)}, {},
+        context);
+}
+
+Result<void> AgentRoleRuntime::offer_task_report(const OperationContext &context,
+                                                 const Result<ConversationLoopResult> &result) {
+    // This is a point-in-time progress report, not a task transition. An old
+    // execution cannot speak for a cancelled, resumed or already settled task.
+    const auto snapshot = runtime_.task_snapshot(context.task);
+    if (!snapshot)
+        return snapshot.error();
+    const auto &task = snapshot.value();
+    if (task.epoch != context.task_epoch || is_terminal(task.state))
+        return {};
+    JsonValue::Object facts{
+        {"task_id", task.id.to_string()},
+        {"task_epoch", std::to_string(task.epoch)},
+        {"control_sequence", std::to_string(task.control_sequence)},
+        {"task_state", std::string(task_state_name(task.state))},
+        {"loop_outcome", result ? conversation_outcome_name(result.value().outcome) : "error"}};
+    if (result)
+        facts.emplace_back("tool_executions",
+                           static_cast<std::int64_t>(result.value().tool_executions));
+    const auto &text = !result ? result.error().safe_message
+                       : result.value().outcome == ConversationOutcome::Answered
+                           ? result.value().answer
+                           : result.value().safe_summary;
+    auto report = bounded_summary(text);
+    facts.emplace_back("report_truncated", report.size() != text.size());
+    auto input = facts;
+    input.emplace_back("source_role", "task");
+    input.emplace_back("input_id", context.operation.to_string());
+    input.emplace_back("report", std::move(report));
+    return record_decision_input({context.operation.to_string(), AgentRole::Task,
+                                  to_json_string(JsonValue(std::move(input)))},
+                                 std::move(facts), context);
+}
+
+Result<void> AgentRoleRuntime::record_decision_input(Entry entry, JsonValue::Object metadata,
+                                                     const OperationContext &context) {
     std::lock_guard lock(mutex_);
     if (closed_)
         return role_error(ErrorCode::InvalidState, "agent role runtime is closed");
-    const auto sequence = ++handoff_sequence_;
-    if (auto appended = append_entry(
-            AgentRole::Decision,
-            Entry{signal.input_id, AgentRole::Outward, bounded_summary(signal.summary),
-                  bounded_summary(signal.summary), sequence});
-        !appended)
-        return appended.error();
-    return append_event(
-        "MiraAgentRoleDecisionOffered",
-        JsonValue::Object{{"source_role", "outward"}, {"target_role", "decision"},
-                          {"input_id", signal.input_id},
-                          {"sequence", static_cast<std::int64_t>(sequence)}},
-        context);
+    metadata.emplace_back("source_role", agent_role_name(entry.source));
+    metadata.emplace_back("target_role", "decision");
+    metadata.emplace_back("input_id", entry.id);
+    metadata.emplace_back("sequence", static_cast<std::int64_t>(decision_context_.size() + 1));
+    if (auto logged = append_event("MiraAgentRoleDecisionOffered", std::move(metadata), context);
+        !logged)
+        return logged.error();
+    decision_context_.push_back(std::move(entry));
+    return {};
 }
 
 Result<std::shared_future<Result<ConversationLoopResult>>>
@@ -314,15 +336,18 @@ Result<TaskAgentActivation>
 AgentRoleRuntime::dispatch_decision_task(TaskAgentActivationRequest request) {
     if (request.task.is_nil())
         return role_error(ErrorCode::InvalidArgument, "decision task ID must not be nil");
+    {
+        std::lock_guard lock(mutex_);
+        if (closed_)
+            return role_error(ErrorCode::InvalidState, "agent role runtime is closed");
+    }
     request.trigger = TaskAgentTrigger::Decision;
     auto activated = runtime_.activate_task_agent(std::move(request));
     if (!activated)
         return activated.error();
     std::lock_guard lock(mutex_);
-    if (closed_)
-        return role_error(ErrorCode::InvalidState, "agent role runtime is closed");
     task_context_.push_back(
-        Entry{activated.value().task.to_string(), AgentRole::Decision, "decision-dispatched", {}, 0});
+        {activated.value().task.to_string(), AgentRole::Decision, "decision-dispatched"});
     return activated;
 }
 
@@ -334,17 +359,16 @@ Result<void> AgentRoleRuntime::offer_to_memory(AgentRole source, std::string rec
     std::lock_guard lock(mutex_);
     if (closed_)
         return role_error(ErrorCode::InvalidState, "agent role runtime is closed");
-    summary = bounded_summary(std::move(summary));
-    if (auto appended = append_entry(
-            AgentRole::Memory,
-            Entry{std::move(record_id), source, summary, {}, 0});
-        !appended)
-        return appended.error();
-    return append_event(
-        "MiraAgentRoleMemoryOffered",
-        JsonValue::Object{{"source_role", agent_role_name(source)},
-                          {"target_role", "memory"}, {"summary", summary}},
-        context);
+    summary = bounded_summary(summary);
+    if (auto logged = append_event("MiraAgentRoleMemoryOffered",
+                                   JsonValue::Object{{"source_role", agent_role_name(source)},
+                                                     {"target_role", "memory"},
+                                                     {"summary", summary}},
+                                   context);
+        !logged)
+        return logged.error();
+    memory_context_.push_back({std::move(record_id), source, std::move(summary)});
+    return {};
 }
 
 AgentRoleContextSnapshot AgentRoleRuntime::context_snapshot(AgentRole role) const {

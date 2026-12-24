@@ -175,16 +175,16 @@
 - **复现。** 在 `2243b56` 上，先推进已过期的 `a`，再推进正常的 `b`，首个实际模型请求中
   仍出现 `a` 的 `expired-only`。旧实现启动 worker 前就向常驻循环入队，首轮未消费的消息会留给
   下一轮；同时按输入 ID 注册 worker，停止并不注销名称。
-- **修正。** [角色推进](../../src/model/agent_role_runtime.cpp#L160)按 Runtime 和角色复用 Kairo
-  注册项，上一轮退出后再启动。[实际执行](../../src/model/agent_role_runtime.cpp#L235)才创建本轮
+- **修正。** [角色推进](../../src/model/agent_role_runtime.cpp#L182)按 Runtime 和角色复用 Kairo
+  注册项，上一轮退出后再启动。[实际执行](../../src/model/agent_role_runtime.cpp#L257)才创建本轮
   收件箱并注入输入。角色仍持有原时间序列；本项不代表已将连续历史装配进模型请求。
-- **拒绝与异常。** [专项测试](../../tests/m48/m48_agent_architecture_test.cpp#L262)验证多轮注册项
+- **拒绝与异常。** [专项测试](../../tests/m48/m48_agent_architecture_test.cpp#L359)验证多轮注册项
   数量不增长、过期输入不串轮。同一 Executor 上重名注册连续两次被 Kairo 拒绝，调用方收到
   `ResourceExhausted`，有拒绝事件，无消息注入、模型调用或虚假结算；决策角色仍可推进。
   结算事件写入抛异常时，调用方从 future 收到错误。
-- **迟到回执。** [对外角色](../../tests/m48/m48_agent_architecture_test.cpp#L349)在首个工具执行中
+- **迟到回执。** [对外角色](../../tests/m48/m48_agent_architecture_test.cpp#L446)在首个工具执行中
   拒绝同角色重入，内部取消或关闭等待超时后，工具迟到成功仍只记一次执行，第二个调用不执行，
-  不再推理。取消后可推进新输入，关闭超时后可再次等待回收。[任务角色](../../tests/m48/m48_agent_architecture_test.cpp#L397)
+  不再推理。取消后可推进新输入，关闭超时后可再次等待回收。[任务角色](../../tests/m48/m48_agent_architecture_test.cpp#L494)
   经 `activate_task_agent()` 和 `cancel_task()` 验证迟到回执不改变已取消任务的终态、代次或控制序号。
 
 Linux Debug：`cmake --build build/debug -j10` 成功；`ctest --test-dir build/debug -R m48 --repeat until-fail:50 --timeout 20 --output-on-failure`
@@ -192,8 +192,36 @@ Linux Debug：`cmake --build build/debug -j10` 成功；`ctest --test-dir build/
 架构（16 项既有基线）、平台边界、文档检查及 `git diff --check` 通过。
 
 本次使用 `BuiltinToolRegistry` 受控工具，不证明真实平台效果或资源释放。未接 Mirage，设备补测按下文
-S15/B08 执行。角色结果交接、M48-04 原操作效果与目标验证仍未完成，不能凭 `Answered` 或工具成功
+S15/B08 执行。当时角色结果交接、M48-04 原操作效果与目标验证仍未完成，不能凭 `Answered` 或工具成功
 认定任务完成。M48-06 保持未完成，B03 仍阻塞。
+
+### M48-04/05 父执行向决策角色交接工作报告（2026-12-21）
+
+- **原缺口。** 在 `ba22a0c` 上，先提供一条对外信号，再由决策角色派发任务。父执行返回了回答，
+  但[决策输入仍只有原信号](../../tests/m48/m48_agent_architecture_test.cpp#L117)。
+  [任务认领](../../src/runtime/runtime.cpp#L510)只将 `Idle` 推进为 `Observing`，没有完成证据。
+- **交接。** 按 [DEC-324](../decisions/DEC-324-internal-role-handoff-boundary.md) 和
+  [任务交接 §2.3](../design/task-handoff.md)，[父执行](../../src/model/subagent.cpp#L332)收齐子工作后，
+  在原 future 发布前向启动时已装配的[决策上下文](../../src/model/agent_role_runtime.cpp#L121)交一份报告。
+  复用现有决策输入顺序、父执行 ID 和角色摘要长度，按 UTF-8 边界截断并标注。交接事件只写元数据，
+  决策角色显式推进才收到报告；不另起 worker、轮询器、宿主回调或模型请求。
+- **实际验证。** 脚本模型先调用注册的 `echo`，再回答；此时只有两次模型请求，决策输入已增加一条，
+  对外序列未变。显式推进决策后第三次请求包含 `Answered`、一次工具执行和 `Observing`，没有原工具
+  参数或外来正文。任务仍无终态或完成证据。[模型拒绝](../../tests/m48/m48_agent_architecture_test.cpp#L220)
+  交 `Failed` 报告；交接事件写入失败则原 future 返回 `DataLoss`，决策输入不增加，不重跑。
+  此处 `Scheduled` 是统一激活参数，不代表实际定时器触发。
+- **取消与关闭。** 首版在等待子工作前取样取消状态，测试在 `SubagentParentSettled` 写入时发出取消，
+  仍错误新增了决策输入。现将正常收尾和停止父 worker 分开，[收齐后再检查取消](../../tests/m48/m48_agent_architecture_test.cpp#L177)，
+  丢弃迟到回答。任务取消后迟到的工具回执仍有执行记录，不再上报为可用回答。
+  [已关闭的决策角色](../../tests/m48/m48_agent_architecture_test.cpp#L202)在任务认领前拒绝派发。
+
+Linux Debug：`cmake --build build/debug -j10` 成功；`ctest --test-dir build/debug -R m48 --repeat until-fail:50 --timeout 20 --output-on-failure`
+连续 50 次通过；`ctest --test-dir build/debug -j4 --timeout 90 --output-on-failure` 全量 225/225 通过。
+架构（16 项既有基线）、平台边界、文档检查及 `git diff --check` 通过。
+
+本次只验证内部报告，不验证自主决策、任务续接、原操作效果、真实目标达成、Runtime 终态或对外交付。
+M48-04/05/06 未整项完成，B03 仍阻塞。未接 Mirage/Miracle，未运行设备测试；Mira Maintainers 和
+Mirage 集成者在 S15/B08 具备隔离设备和真实桌面工具后补测。
 
 ## M48-06 复核：谁应该让出桌面（2026-12-21）
 

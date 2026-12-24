@@ -200,6 +200,7 @@ class MiraRuntime final {
   private:
     friend class SubagentCoordinator;
     friend class TaskAgentRuntime;
+    [[nodiscard]] std::shared_ptr<AgentRoleRuntime> role_owner() const noexcept;
     struct TaskExecution final {
         std::string goal;
         std::vector<std::string> constraints;

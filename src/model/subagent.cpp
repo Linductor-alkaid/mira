@@ -222,10 +222,11 @@ Result<void> SubagentCoordinator::State::cancel(const SubagentHandle &handle) {
     return error(ErrorCode::NotFound, "subagent execution is not owned by this coordinator");
 }
 
-void SubagentCoordinator::State::stop(const char *reason) {
+void SubagentCoordinator::State::stop(const char *cancellation_reason) {
     const std::lock_guard lock(mutex);
     accepting = false;
     if (!cancelled.exchange(true)) {
+        const auto *reason = cancellation_reason ? cancellation_reason : "parent-settled";
         if (auto stored = emit("SubagentParentStopping", nullptr, reason); !stored)
             audit_error = stored.error();
     }
@@ -234,7 +235,7 @@ void SubagentCoordinator::State::stop(const char *reason) {
         if (child->worker)
             child->worker->request_stop();
     }
-    if (parent_worker)
+    if (cancellation_reason && parent_worker)
         parent_worker->request_stop();
     cv.notify_all();
 }
@@ -306,7 +307,8 @@ Result<std::shared_future<Result<ConversationLoopResult>>> SubagentCoordinator::
     worker.name = "mira-parent-" + s->parent_execution.to_string();
     worker.config.thread_name = worker.name;
     worker.worker = std::make_unique<subagent_support::Worker>(
-        [s, parent = std::move(loop), context, promise](kairo::StopToken stop) mutable {
+        [s, parent = std::move(loop), context, promise,
+         roles = std::weak_ptr(runtime.role_owner())](kairo::StopToken stop) mutable {
             {
                 const std::lock_guard guard(s->mutex);
                 // start_parent holds this lock through worker admission and Runtime claim.
@@ -317,8 +319,8 @@ Result<std::shared_future<Result<ConversationLoopResult>>> SubagentCoordinator::
             const auto inherited = context.cancellation_requested;
             context.cancellation_requested = [weak = std::weak_ptr<State>(s), stop, inherited] {
                 const auto state = weak.lock();
-                return !state || state->active_execution.expired() || state->cancelled.load() ||
-                       stop.stop_requested() || (inherited && inherited());
+                return !state || state->active_execution.expired() || stop.stop_requested() ||
+                       (inherited && inherited());
             };
             Result<ConversationLoopResult> result{
                 error(ErrorCode::Internal, "parent execution failed")};
@@ -327,7 +329,7 @@ Result<std::shared_future<Result<ConversationLoopResult>>> SubagentCoordinator::
             } catch (...) {
                 result = error(ErrorCode::Internal, "parent execution raised an exception");
             }
-            s->stop("parent-settled");
+            s->stop();
             {
                 std::unique_lock guard(s->mutex);
                 s->cv.wait(guard, [&] {
@@ -338,6 +340,28 @@ Result<std::shared_future<Result<ConversationLoopResult>>> SubagentCoordinator::
                     s->audit_error = stored.error();
                 if (s->audit_error)
                     result = *s->audit_error;
+            }
+            // Report once from the existing parent worker, outside the child
+            // lock. No waiter, model call or terminal task command is needed.
+            const bool cancelled =
+                context.cancelled() ||
+                (result ? result.value().outcome == ConversationOutcome::Cancelled
+                        : result.error().code == ErrorCode::Cancelled);
+            if (cancelled && result && result.value().outcome == ConversationOutcome::Answered) {
+                result.value().outcome = ConversationOutcome::Cancelled;
+                result.value().answer.clear();
+                result.value().safe_summary = "parent execution cancelled";
+            }
+            if (auto owner = roles.lock(); owner && !cancelled) {
+                try {
+                    if (auto offered = owner->offer_task_report(context, result); !offered)
+                        result = offered.error();
+                } catch (...) {
+                    result = error(ErrorCode::Internal, "task report handoff raised an exception");
+                }
+            }
+            {
+                const std::lock_guard guard(s->mutex);
                 s->parent_done = true;
             }
             promise->set_value(std::move(result));
