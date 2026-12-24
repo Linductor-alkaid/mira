@@ -1,5 +1,8 @@
 # Mira Agent Harness 与 Workflow 架构设计
 
+> **M48-06 修订（2026-12-21）**：下文的会话接管命令、专属状态及向任务、子执行和恢复传播的约定已废止。
+> 以 [DEC-324](../decisions/DEC-324-internal-role-handoff-boundary.md) 和[运行生命周期 §3](runtime-lifecycle.md)为准：工具让出共享资源，部署者不接管智能体。
+
 > 状态：Active（阶段 A–F 实现已交付；Agent 恢复编排已随 M14 交付；Android 设备验收待补）
 > 版本：0.4
 > 更新日期：2026-12-14

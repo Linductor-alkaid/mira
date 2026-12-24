@@ -82,7 +82,6 @@ class MiraRuntime::Impl final {
         SessionState state = SessionState::Opening;
         std::shared_ptr<IEnvironment> environment;
         PrincipalContext principal;
-        std::uint64_t environment_epoch = 0;
     };
 
     struct TaskRecord final {
@@ -386,7 +385,6 @@ class MiraRuntime::Impl final {
             } else {
                 const bool resuming = target == TaskState::Observing &&
                                       (snapshot.state == TaskState::Paused ||
-                                       snapshot.state == TaskState::SuspendedForTakeover ||
                                        snapshot.state == TaskState::Recovering);
                 if (resuming || target == TaskState::Paused || target == TaskState::Recovering) {
                     found->second.execution.reset();

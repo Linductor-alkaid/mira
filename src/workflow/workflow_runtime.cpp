@@ -189,8 +189,6 @@ constexpr std::int64_t kWithdrawalPollIntervalMs = 5;
     case TaskState::Paused:
     case TaskState::Cancelling:
     case TaskState::Cancelled:
-    case TaskState::TakeoverSettling:
-    case TaskState::SuspendedForTakeover:
     case TaskState::Completed:
     case TaskState::Failed:
         return true;
@@ -203,8 +201,6 @@ constexpr std::int64_t kWithdrawalPollIntervalMs = 5;
     switch (state) {
     case TaskState::Pausing:
     case TaskState::Paused:
-    case TaskState::TakeoverSettling:
-    case TaskState::SuspendedForTakeover:
         return true;
     default:
         return false;
@@ -2306,8 +2302,7 @@ void WorkflowRuntime::note_navigation_outcome(RunRecord &run, const WorkflowStep
 
 Result<void> WorkflowRuntime::check_navigation_authority(std::uint64_t revision,
                                                          const NavigationWorldFacts *binding,
-                                                         const OperationContext &context,
-                                                         std::optional<std::uint64_t> epoch) const {
+                                                         const OperationContext &context) const {
     if (context.cancelled())
         return workflow_error(ErrorCode::Cancelled, "navigation operation cancelled");
     if (context.expired(Timestamp::now()))
@@ -2326,9 +2321,6 @@ Result<void> WorkflowRuntime::check_navigation_authority(std::uint64_t revision,
                          session.value().principal.tenant_id != binding->tenant))
             return make_runtime_error(WorkflowRuntimeError::NavigateAuthorizationLost,
                                       "navigation world fact tenant is unavailable");
-        if (epoch && session.value().environment_epoch != *epoch)
-            return make_runtime_error(WorkflowRuntimeError::NavigateContextChanged,
-                                      "navigation environment changed; re-observation required");
     }
     if (context.cancelled())
         return workflow_error(ErrorCode::Cancelled, "navigation operation cancelled");
@@ -2346,8 +2338,7 @@ Result<void> WorkflowRuntime::check_navigation_authority(std::uint64_t revision,
 
 Result<ScreenStateSnapshot>
 WorkflowRuntime::observe_navigation_screen(const NavigationWorldFacts &binding,
-                                           const OperationContext &parent, std::uint64_t revision,
-                                           std::uint64_t epoch) {
+                                           const OperationContext &parent, std::uint64_t revision) {
     OperationContext context = parent;
     context.operation = OperationId::generate();
     context.started_at = Timestamp::now();
@@ -2356,9 +2347,8 @@ WorkflowRuntime::observe_navigation_screen(const NavigationWorldFacts &binding,
     std::future<Result<ScreenStateSnapshot>> result;
     try {
         result = executor_.submit_auto([this, environment = environment_, &binding, context,
-                                        revision, epoch]() -> Result<ScreenStateSnapshot> {
-            if (auto checked = check_navigation_authority(revision, &binding, context, epoch);
-                !checked)
+                                        revision]() -> Result<ScreenStateSnapshot> {
+            if (auto checked = check_navigation_authority(revision, &binding, context); !checked)
                 return checked.error();
             auto observed = environment->observe(binding.observation_request, context);
             if (!observed)
@@ -2369,8 +2359,7 @@ WorkflowRuntime::observe_navigation_screen(const NavigationWorldFacts &binding,
                 return make_runtime_error(
                     WorkflowRuntimeError::NavigateNoScreenState,
                     "navigation observation is outside the current session snapshot");
-            if (auto checked = check_navigation_authority(revision, &binding, context, epoch);
-                !checked)
+            if (auto checked = check_navigation_authority(revision, &binding, context); !checked)
                 return checked.error();
             return binding.recognize(observed.value(), context);
         });
@@ -2382,7 +2371,7 @@ WorkflowRuntime::observe_navigation_screen(const NavigationWorldFacts &binding,
         auto screen = result.get();
         if (!screen)
             return screen.error();
-        if (auto checked = check_navigation_authority(revision, &binding, context, epoch); !checked)
+        if (auto checked = check_navigation_authority(revision, &binding, context); !checked)
             return checked.error();
         return screen;
     } catch (...) {
@@ -2453,18 +2442,11 @@ WorkflowRuntime::execute_navigate_step(RunRecord &run, const WorkflowStep &step,
     };
     std::optional<ScreenStateSnapshot> snapshot;
     std::optional<std::chrono::system_clock::time_point> memory_valid_until;
-    std::optional<std::uint64_t> world_epoch;
     if (world) {
         if (model->app_id != world->app_id)
             return make_runtime_error(WorkflowRuntimeError::NavigateContextChanged,
                                       "navigation world fact app binding changed");
-        const auto session = runtime_.session_snapshot(session_);
-        if (!session)
-            return session.error();
-        world_epoch = session.value().environment_epoch;
-        if (auto checked =
-                check_navigation_authority(revision, world.get(), navigation, world_epoch);
-            !checked)
+        if (auto checked = check_navigation_authority(revision, world.get(), navigation); !checked)
             return stop(checked.error());
         const auto scope = world_application_model_scope(world->tenant, world->environment,
                                                          world->application, installed_digest);
@@ -2475,8 +2457,7 @@ WorkflowRuntime::execute_navigate_step(RunRecord &run, const WorkflowStep &step,
             auto looked_up = world->lookup(query, navigation);
             if (!looked_up)
                 return stop(looked_up.error());
-            if (auto checked =
-                    check_navigation_authority(revision, world.get(), navigation, world_epoch);
+            if (auto checked = check_navigation_authority(revision, world.get(), navigation);
                 !checked)
                 return stop(checked.error());
             const auto &fact = looked_up.value().record;
@@ -2501,7 +2482,7 @@ WorkflowRuntime::execute_navigate_step(RunRecord &run, const WorkflowStep &step,
                                   "navigation world fact lookup or corroboration failed");
         }
         if (!snapshot) {
-            auto fresh = observe_navigation_screen(*world, navigation, revision, *world_epoch);
+            auto fresh = observe_navigation_screen(*world, navigation, revision);
             if (!fresh)
                 return stop(fresh.error());
             snapshot = std::move(fresh).value();
@@ -2509,8 +2490,7 @@ WorkflowRuntime::execute_navigate_step(RunRecord &run, const WorkflowStep &step,
     } else {
         snapshot = provider();
     }
-    if (auto checked = check_navigation_authority(revision, world.get(), navigation, world_epoch);
-        !checked)
+    if (auto checked = check_navigation_authority(revision, world.get(), navigation); !checked)
         return stop(checked.error());
     if (!snapshot.has_value() || snapshot.value().state_id.empty()) {
         return make_runtime_error(WorkflowRuntimeError::NavigateNoScreenState,
@@ -2539,8 +2519,7 @@ WorkflowRuntime::execute_navigate_step(RunRecord &run, const WorkflowStep &step,
                                   plan.error().safe_message);
     }
     emit_navigation_planned(run, step, plan.value());
-    if (auto checked = check_navigation_authority(revision, world.get(), navigation, world_epoch);
-        !checked)
+    if (auto checked = check_navigation_authority(revision, world.get(), navigation); !checked)
         return stop(checked.error());
     record.safe_summary =
         "navigation planned: " + std::to_string(plan.value().transition_ids.size()) +
@@ -2633,10 +2612,9 @@ WorkflowRuntime::execute_navigate_step(RunRecord &run, const WorkflowStep &step,
         bool admitted = false;
         auto execution = dispatch_tool_invocation(
             run, tools, *tool, input, call_id, navigation, flags, cancelled,
-            [this, revision, world, memory_valid_until, world_epoch,
+            [this, revision, world, memory_valid_until,
              &admitted](const OperationContext &context) -> Result<void> {
-                if (auto checked =
-                        check_navigation_authority(revision, world.get(), context, world_epoch);
+                if (auto checked = check_navigation_authority(revision, world.get(), context);
                     !checked)
                     return checked.error();
                 if (memory_valid_until && *memory_valid_until <= std::chrono::system_clock::now())
@@ -2656,22 +2634,18 @@ WorkflowRuntime::execute_navigate_step(RunRecord &run, const WorkflowStep &step,
         last_edge_result = execution.value().result;
         // Arrival verification: one fresh read; the observed state must be
         // the edge target (W-02; navigate-arrival-unverified otherwise).
-        if (auto checked =
-                check_navigation_authority(revision, world.get(), navigation, world_epoch);
-            !checked)
+        if (auto checked = check_navigation_authority(revision, world.get(), navigation); !checked)
             return stop(checked.error());
         std::optional<ScreenStateSnapshot> arrival;
         if (world) {
-            auto fresh = observe_navigation_screen(*world, navigation, revision, *world_epoch);
+            auto fresh = observe_navigation_screen(*world, navigation, revision);
             if (!fresh)
                 return stop(fresh.error());
             arrival = std::move(fresh).value();
         } else {
             arrival = provider();
         }
-        if (auto checked =
-                check_navigation_authority(revision, world.get(), navigation, world_epoch);
-            !checked)
+        if (auto checked = check_navigation_authority(revision, world.get(), navigation); !checked)
             return stop(checked.error());
         const bool arrived = arrival.has_value() && arrival.value().state_id == edge->to_state;
         note_navigation_outcome(run, step, *edge, arrived, now_millis(), revision);
@@ -2872,23 +2846,14 @@ Result<WorkflowRunView> WorkflowRuntime::continue_run(RunRecord &run) {
     }
 
     const auto command = runtime_.resume_task(run.task);
-    if (command.has_value()) {
-        const auto outcome = command.value().outcome(config_.command_timeout);
-        if (!outcome.has_value() || outcome.value().status == SettlementStatus::Failed) {
-            // A carrier already back in an active state (the task left
-            // SuspendedForTakeover when a takeover was released before this
-            // resume) needs no task transition; only withdrawn tasks reject.
-            const auto snapshot = runtime_.task_snapshot(run.task);
-            if (!snapshot.has_value() || task_withdrawn(snapshot.value().state)) {
-                return outcome.has_value()
-                           ? outcome.value().error.value_or(workflow_error(
-                                 ErrorCode::InvalidState, "task resume was rejected"))
-                           : outcome.error();
-            }
-        }
-    } else {
+    if (!command)
         return command.error();
-    }
+    const auto outcome = command.value().outcome(config_.command_timeout);
+    if (!outcome)
+        return outcome.error();
+    if (outcome.value().status == SettlementStatus::Failed)
+        return outcome.value().error.value_or(
+            workflow_error(ErrorCode::InvalidState, "task resume was rejected"));
     if (const auto snapshot = runtime_.task_snapshot(run.task); snapshot.has_value()) {
         run.task_epoch = snapshot.value().epoch;
     }

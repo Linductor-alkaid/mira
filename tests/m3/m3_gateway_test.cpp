@@ -155,7 +155,7 @@ int unadmitted_epochs_produce_no_decisions() {
     fixture.admission_->activate(fixture.task_, 1);
     std::atomic<bool> settle_deactivate{false};
     // The admission check happens before send and after decode; simulate the
-    // takeover by deactivating now and confirming the response carries no
+    // task ending by deactivating now and confirming the response carries no
     // executable outcome when admitted would be false.
     fixture.admission_->deactivate(fixture.task_);
     auto late = fixture.gateway_->infer(fixture.request(), plain_context());

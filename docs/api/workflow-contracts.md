@@ -76,8 +76,7 @@ reader，支持宿主直接读取；不因内部无消费者删除，也不因�
   epoch 都结算 `Stale`，活动 Run 只接受当前 epoch。
 - `task_state_for_run_state` / `run_task_state_compatible`：Run↔Task 两层视图映射
   （DEC-020 §2）：`WaitingUser → Paused`（区别是挂起原因）、`WaitingAgent → Recovering`、
-  `Running` 覆盖五个执行相位加控制暂态（`Pausing/Cancelling/TakeoverSettling`）。
-  `SuspendedForTakeover` 是 `Paused/WaitingUser` 在接管场景的合法承载态。
+  `Running` 覆盖五个执行相位加控制暂态（`Pausing/Cancelling`）。
 - `validate_workflow_policy_compatibility`：Run 创建时的策略门禁——策略必须在
   `allowed_policies` 内，`AgentEscalation` 恢复钩子要求 agent-capable 策略。
 
@@ -539,8 +538,7 @@ auto bound = workflow.set_learning_context(memory, authorized_episode_scope, lim
   `attempt-budget-exhausted` 上交宿主）、追踪表未超限（淘汰终态 Run 后仍超限则
   `ResourceExhausted` 错误）。
 - 前置状态检查（阶段 2）：载体 Task 经 `MiraRuntime::task_snapshot` 复核——
-  `Recovering` 通过；`SuspendedForTakeover`/`TakeoverSettling` 出口 `takeover`
-  （DEC-018：被接管任务不准入导向新自主动作的工作）；终态/其余状态出口
+  `Recovering` 通过；快照不可用或其他状态出口
   `run-state-changed`（fail closed，不猜测）。
 - 上下文装配（阶段 3）：`agent_continuation` 的脱敏投影（run/workflow/digest、当前
   步骤、失败 safe 摘要、已结算步骤历史、pending_decision、`escalations` 计数）；
@@ -576,7 +574,7 @@ auto bound = workflow.set_learning_context(memory, authorized_episode_scope, lim
   决策点）。
 - `WorkflowRecoveryOutcome` 五值闭集（`workflow_events.hpp`）：
   `PatchedAndResumed`/`ResumedWithoutPatch`/`CancelRequested`（改变了 Run，经既有出口）；
-  `DeferredToHost`（请宿主决断）与 `Aborted`（外部条件终止：cancelled、takeover、
+  `DeferredToHost`（请宿主决断）与 `Aborted`（外部条件终止：cancelled、
   shutdown、run-state-changed、epoch-advanced、model-unavailable、resume-rejected、
   not-waiting-agent/attempt-in-progress）共同不变量：**Run 保持 `WaitingAgent`**。
 - 审计事件 `WorkflowRecoveryAttempted`（v1 闭集扩展，State 类，

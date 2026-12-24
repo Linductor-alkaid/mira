@@ -151,9 +151,6 @@ class SubagentCoordinator final {
     [[nodiscard]] Result<SubagentSnapshot> get(const SubagentHandle &handle) const;
     [[nodiscard]] Result<void> cancel(const SubagentHandle &handle);
     void request_cancel();
-    // Stops this root task; releasing takeover requires a new observed task,
-    // never restarts this coordinator's already cancelled parent.
-    void request_human_takeover();
     // Timeout is diagnostic, not forced termination; retain dependencies and
     // retry close after the factory/provider cooperates. Never call from a
     // parent/child callback or worker. Destructor requests cooperative close.

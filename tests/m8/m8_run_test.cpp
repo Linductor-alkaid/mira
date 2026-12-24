@@ -175,17 +175,15 @@ int task_mapping_matches_the_decided_table() {
     // Running carries every execution phase plus the control transients.
     for (auto task : {TaskState::Observing, TaskState::Reasoning, TaskState::Planning,
                       TaskState::Acting, TaskState::Verifying, TaskState::Pausing,
-                      TaskState::Cancelling, TaskState::TakeoverSettling}) {
+                      TaskState::Cancelling}) {
         MIRA_CHECK(run_task_state_compatible(WorkflowRunState::Running, task));
     }
     MIRA_CHECK(!run_task_state_compatible(WorkflowRunState::Running, TaskState::Idle));
     MIRA_CHECK(!run_task_state_compatible(WorkflowRunState::Running, TaskState::Paused));
     MIRA_CHECK(!run_task_state_compatible(WorkflowRunState::Running, TaskState::Completed));
 
-    // Paused/WaitingUser carry the pause family including takeover suspension.
     for (auto run : {WorkflowRunState::Paused, WorkflowRunState::WaitingUser}) {
         MIRA_CHECK(run_task_state_compatible(run, TaskState::Paused));
-        MIRA_CHECK(run_task_state_compatible(run, TaskState::SuspendedForTakeover));
         MIRA_CHECK(run_task_state_compatible(run, TaskState::Cancelling));
         MIRA_CHECK(!run_task_state_compatible(run, TaskState::Acting));
         MIRA_CHECK(!run_task_state_compatible(run, TaskState::Observing));

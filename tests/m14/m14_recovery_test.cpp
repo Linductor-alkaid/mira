@@ -562,7 +562,7 @@ int host_patch_in_flight_does_not_invalidate_a_valid_decision() {
     return 0;
 }
 
-int takeover_blocks_recovery_admission() {
+int cancelled_carrier_blocks_recovery_admission() {
     RecoveryFixture fixture;
     ScriptedTool tool{std::vector<int>{1}};
     MIRA_CHECK(register_registration(*fixture.fixture_.registry_, tool.registration("scripted"))
@@ -572,16 +572,17 @@ int takeover_blocks_recovery_admission() {
     MIRA_CHECK(run.has_value());
     MIRA_CHECK(
         fixture.workflow_->execute_run(run.value().run_id, run_context(fixture)).has_value());
-    const auto takeover =
-        fixture.fixture_.runtime_->request_human_takeover(fixture.fixture_.session_id_);
-    MIRA_CHECK(takeover.has_value());
-    MIRA_CHECK(takeover.value().outcome(std::chrono::seconds(2)).has_value());
+    const auto continuation = fixture.workflow_->agent_continuation(run.value().run_id);
+    MIRA_CHECK(continuation);
+    const auto cancelled =
+        fixture.fixture_.runtime_->cancel_task(continuation.value().carrier_task_id);
+    MIRA_CHECK(cancelled && cancelled.value().outcome(std::chrono::seconds(2)));
     fixture.provider_->add_response(text_response(resume_decision("never happens")));
     auto orchestrator = fixture.make_orchestrator();
     const auto attempt = orchestrator->attempt_recovery(run.value().run_id);
     MIRA_CHECK(attempt.has_value());
     MIRA_CHECK(attempt.value().outcome == WorkflowRecoveryOutcome::Aborted);
-    MIRA_CHECK(attempt.value().reason_code == "takeover");
+    MIRA_CHECK(attempt.value().reason_code == "run-state-changed");
     MIRA_CHECK(fixture.provider_->consumed() == 0);
     const auto snapshot = fixture.workflow_->run_snapshot(run.value().run_id);
     MIRA_CHECK(snapshot.has_value() && snapshot.value().state == WorkflowRunState::WaitingAgent);
@@ -1149,8 +1150,8 @@ int main() {
          lesson_matrix_counts_filtering_layers, cancellation_mid_request_aborts_and_keeps_the_run,
          host_cancellation_drift_discards_the_late_decision,
          host_patch_in_flight_does_not_invalidate_a_valid_decision,
-         takeover_blocks_recovery_admission, attempt_budget_and_tracking_capacity_bound_the_loop,
-         shutdown_matrix_drains_and_rejects,
+         cancelled_carrier_blocks_recovery_admission,
+         attempt_budget_and_tracking_capacity_bound_the_loop, shutdown_matrix_drains_and_rejects,
          tracked_recovery_reuses_a_run_without_reusing_a_receipt,
          event_emission_failure_never_breaks_the_attempt,
          end_to_end_lesson_reuse_with_full_event_correlation, security_negatives_fail_closed,

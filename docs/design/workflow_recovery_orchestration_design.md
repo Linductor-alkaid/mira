@@ -1,5 +1,8 @@
 # Workflow 恢复编排设计（Agent Harness 恢复闭环）
 
+> **M48-06 修订（2026-12-21）**：下文的会话接管命令、专属状态及向任务、子执行和恢复传播的约定已废止。
+> 以 [DEC-324](../decisions/DEC-324-internal-role-handoff-boundary.md) 和[运行生命周期 §3](runtime-lifecycle.md)为准：工具让出共享资源，部署者不接管智能体。
+
 > 状态：Active（冻结规范，决策载体为
 > [DEC-031](../decisions/DEC-031-agent-recovery-orchestration.md)；实现已随
 > [M14](../plans/m14-recovery-orchestration.md) 交付，代码片段均为草案，签名以实现为准）

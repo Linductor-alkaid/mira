@@ -338,7 +338,7 @@ int discovery_and_selection_boundaries() {
     }
     return 0;
 }
-int side_effect_cancellation_deadline_takeover_and_shutdown() {
+int side_effect_cancellation_deadline_and_shutdown() {
     for (int mode = 0; mode < 5; ++mode) {
         Scenario s;
         std::promise<void> entered;
@@ -377,7 +377,7 @@ int side_effect_cancellation_deadline_takeover_and_shutdown() {
                 const auto handle = spawned_handle(*s.log, s.task.snapshot.session_id);
                 control_ok = handle && s.owner->cancel(*handle);
             } else if (mode == 1)
-                s.owner->request_human_takeover();
+                s.owner->request_cancel();
             else if (mode == 3)
                 (void)s.fixture.executor_.shutdown(true);
             if (mode == 4) {
@@ -451,7 +451,7 @@ int main() {
          {child_catalog_is_scoped_and_read_only,
           child_discovers_executes_and_verifies_without_parent_tool_list,
           effect_denial_failure_and_uncertainty, discovery_and_selection_boundaries,
-          side_effect_cancellation_deadline_takeover_and_shutdown,
+          side_effect_cancellation_deadline_and_shutdown,
           weak_audit_acknowledgement_prevents_dispatch,
           uncertain_effect_stops_the_rest_of_the_same_batch,
           cancellation_after_audit_before_dispatch_has_no_effect})

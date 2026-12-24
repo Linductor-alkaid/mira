@@ -37,7 +37,7 @@ struct PublishedTaskFact final {
 
 // Trusted host authority: verify the claim semantically against the evidence,
 // reserve its lifecycle/authority frame through append, and serialize all
-// withdrawal/cancel/takeover/terminal operations with that reservation.
+// withdrawal/cancel/terminal operations with that reservation.
 class IVerifiedFactLease {
   public:
     virtual ~IVerifiedFactLease() = default;

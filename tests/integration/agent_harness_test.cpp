@@ -2,9 +2,7 @@
 // AgentLoop that runs as an Executor-managed task, executes a BuiltIn tool,
 // injects a mid-session user message and settles into a terminal task state,
 // with every conversation turn reconstructable from the event store
-// (MNT-202609-16). A second scenario pins the user-withdrawal semantics
-// (MNT-202609-19, DEC-018): takeover releases platform input and paused or
-// taken-over tasks admit no new operations.
+// (MNT-202609-16). A second scenario checks task-local pause and session shutdown.
 
 #include "support/harness_support.hpp"
 
@@ -64,8 +62,7 @@ using namespace mira::testing;
     switch (snapshot.value().state) {
     case TaskState::Cancelling:
     case TaskState::Pausing:
-    case TaskState::TakeoverSettling:
-    case TaskState::SuspendedForTakeover:
+    case TaskState::Paused:
     case TaskState::Cancelled:
     case TaskState::Completed:
     case TaskState::Failed:
@@ -143,7 +140,7 @@ int full_harness_session() {
 
     // The cancellation probe runs while environment locks are held, so it
     // must not call back into the runtime (that would invert the control
-    // plane's own lock order: close/takeover take the runtime lock and then
+    // plane's own lock order: close takes the runtime lock and then
     // call environment->interrupt()). A monitor task bridges the two: it
     // polls the runtime snapshot on its own thread and publishes the
     // withdrawal through an atomic flag.
@@ -227,7 +224,7 @@ int full_harness_session() {
 }
 
 // Counts best-effort platform releases so the scenario can assert that
-// takeover converges in-flight input without trusting the simulator.
+// session close requests an interrupt, not proof of physical release.
 class InterruptCountingEnvironment final : public IEnvironment {
   public:
     explicit InterruptCountingEnvironment(std::shared_ptr<IEnvironment> inner)
@@ -253,7 +250,7 @@ class InterruptCountingEnvironment final : public IEnvironment {
     std::atomic<int> releases_{0};
 };
 
-int takeover_releases_input_and_blocks_operations() {
+int pause_blocks_operations_and_close_interrupts_input() {
     const auto environment = std::make_shared<InterruptCountingEnvironment>(
         std::make_shared<SimulatorEnvironment>(SimulatorSetup::single_display()));
     MiraRuntime runtime({2, 16, 64});
@@ -273,7 +270,7 @@ int takeover_releases_input_and_blocks_operations() {
     const auto admitted = runtime.begin_operation(task_id, StepId::generate());
     MIRA_CHECK(admitted);
 
-    // Paused tasks admit none: the user withdrew the environment.
+    // A task-local pause rejects further operations.
     const auto paused = runtime.pause_task(task_id);
     MIRA_CHECK(paused && paused.value().outcome(std::chrono::seconds(2)));
     MIRA_CHECK(runtime.task_snapshot(task_id).value().state == TaskState::Paused);
@@ -288,20 +285,12 @@ int takeover_releases_input_and_blocks_operations() {
     MIRA_CHECK(runtime.task_snapshot(task_id).value().state == TaskState::Observing);
     MIRA_CHECK(runtime.begin_operation(task_id, StepId::generate()));
 
-    // Takeover converges autonomous activity: platform input is released and
-    // the taken-over task admits no new operations (DEC-018).
-    const auto before_takeover = environment->releases();
-    const auto takeover = runtime.request_human_takeover(session.value().id);
-    MIRA_CHECK(takeover && takeover.value().outcome(std::chrono::seconds(2)));
-    MIRA_CHECK(environment->releases() == before_takeover + 1);
-    MIRA_CHECK(runtime.task_snapshot(task_id).value().state == TaskState::SuspendedForTakeover);
+    const auto before_close = environment->releases();
+    const auto closed = runtime.close_session(session.value().id);
+    MIRA_CHECK(closed && closed.value().outcome(std::chrono::seconds(2)));
+    MIRA_CHECK(environment->releases() == before_close + 1);
+    MIRA_CHECK(runtime.task_snapshot(task_id).value().state == TaskState::Cancelled);
     MIRA_CHECK(!runtime.begin_operation(task_id, StepId::generate()));
-
-    // Release re-opens the environment for autonomous work: the task re-observes.
-    const auto release = runtime.release_human_takeover(session.value().id);
-    MIRA_CHECK(release && release.value().outcome(std::chrono::seconds(2)));
-    MIRA_CHECK(runtime.task_snapshot(task_id).value().state == TaskState::Observing);
-    MIRA_CHECK(runtime.begin_operation(task_id, StepId::generate()));
 
     const auto shutdown = runtime.request_shutdown();
     MIRA_CHECK(shutdown && shutdown.value().outcome(std::chrono::seconds(2)));
@@ -313,5 +302,5 @@ int main() {
     if (const int code = full_harness_session(); code != 0) {
         return code;
     }
-    return takeover_releases_input_and_blocks_operations();
+    return pause_blocks_operations_and_close_interrupts_input();
 }

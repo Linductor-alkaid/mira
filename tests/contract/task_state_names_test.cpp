@@ -13,8 +13,6 @@ int main() {
         "Recovering",
         "Pausing",
         "Paused",
-        "TakeoverSettling",
-        "SuspendedForTakeover",
         "Cancelling",
         "Completed",
         "Failed",

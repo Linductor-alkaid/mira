@@ -2,7 +2,7 @@
 // at step boundaries with Stale settlement and cursor retention, resume
 // re-observes and resolves interrupted steps (re-execute / predicate recovery
 // / ExecutionUncertain), cancel is idempotent with late completions isolated,
-// takeover suspends runs, terminal runs never revive, and shutdown drains
+// terminal runs never revive, and shutdown drains
 // without touching the host's executor.
 
 #include "support/m9_support.hpp"
@@ -213,7 +213,7 @@ int cancel_is_idempotent_and_isolates_late_completions() {
     return 0;
 }
 
-int takeover_case(std::shared_ptr<SceneEnvironment> scene, bool recover) {
+int carrier_pause_case(std::shared_ptr<SceneEnvironment> scene, bool recover) {
     WorkflowFixture fixture;
     GatedTool gate;
     MIRA_CHECK(register_registration(*fixture.registry_, gate.registration()));
@@ -225,7 +225,7 @@ int takeover_case(std::shared_ptr<SceneEnvironment> scene, bool recover) {
         workflow->set_tool_registry(fixture.registry_);
     }
 
-    auto definition = base_definition("takeover-flow");
+    auto definition = base_definition("carrier-pause-flow");
     definition.steps = {tool_step("gate", std::nullopt), tool_step("gate", std::nullopt)};
     const auto created =
         workflow->create_run(definition, JsonValue{JsonValue::Object{}}, std::nullopt);
@@ -235,11 +235,10 @@ int takeover_case(std::shared_ptr<SceneEnvironment> scene, bool recover) {
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
 
-    // Human takeover withdraws the environment: the carrier task suspends and
-    // the run view converges into the pause family (DEC-020 §2 mapping).
-    const auto takeover = fixture.runtime_->request_human_takeover(fixture.session_id_);
-    MIRA_CHECK(takeover.has_value());
-    MIRA_CHECK(takeover.value().outcome(std::chrono::seconds(5)).has_value());
+    const auto carrier = carrier_task(*fixture.events_, fixture.session_id_, created.value().run_id);
+    MIRA_CHECK(carrier);
+    const auto pause = fixture.runtime_->pause_task(carrier.value());
+    MIRA_CHECK(pause && pause.value().outcome(std::chrono::seconds(5)));
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (std::chrono::steady_clock::now() < deadline) {
         if (workflow->run_snapshot(created.value().run_id).value().state ==
@@ -251,9 +250,6 @@ int takeover_case(std::shared_ptr<SceneEnvironment> scene, bool recover) {
     MIRA_CHECK(workflow->run_snapshot(created.value().run_id).value().state ==
                WorkflowRunState::Paused);
 
-    const auto release = fixture.runtime_->release_human_takeover(fixture.session_id_);
-    MIRA_CHECK(release.has_value());
-    MIRA_CHECK(release.value().outcome(std::chrono::seconds(5)).has_value());
     gate.release.store(true);
     const auto resumed = workflow->resume_run(created.value().run_id);
     MIRA_CHECK(resumed.has_value());
@@ -272,11 +268,11 @@ int takeover_case(std::shared_ptr<SceneEnvironment> scene, bool recover) {
     return 0;
 }
 
-int takeover_suspends_and_release_resumes() {
-    MIRA_CHECK(takeover_case({}, true) == 0);
-    MIRA_CHECK(takeover_case(std::make_shared<SceneEnvironment>(), true) == 0);
-    MIRA_CHECK(takeover_case(std::make_shared<SceneEnvironment>(SceneEnvironment::Fault::Stale),
-                             false) == 0);
+int carrier_pause_requires_fresh_observation() {
+    MIRA_CHECK(carrier_pause_case({}, true) == 0);
+    MIRA_CHECK(carrier_pause_case(std::make_shared<SceneEnvironment>(), true) == 0);
+    MIRA_CHECK(carrier_pause_case(
+                   std::make_shared<SceneEnvironment>(SceneEnvironment::Fault::Stale), false) == 0);
     return 0;
 }
 
@@ -357,7 +353,7 @@ int main() {
         pause_settles_stale_and_resume_reexecutes,
         resume_of_uncertain_side_effect_fails_closed,
         cancel_is_idempotent_and_isolates_late_completions,
-        takeover_suspends_and_release_resumes,
+        carrier_pause_requires_fresh_observation,
         shutdown_cancels_drains_and_rejects_producers,
         pause_of_unstarted_and_terminal_runs_fails_closed,
     };

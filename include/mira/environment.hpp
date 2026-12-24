@@ -136,7 +136,7 @@ struct OperationContext final {
     }
 };
 
-// Minimal context for control-plane calls (close, shutdown, takeover) that
+// Minimal context for control-plane calls (close, shutdown) that
 // originate outside a task step.
 [[nodiscard]] inline OperationContext make_control_context() {
     OperationContext context;

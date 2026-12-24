@@ -368,7 +368,7 @@ int late_start_rejection_preserves_task() {
     const auto session = runtime.open_session(std::make_shared<ProbeEnvironment>());
     MIRA_CHECK(session && session.value().command.outcome(2s));
     for (auto expected : {TaskState::Observing, TaskState::Paused, TaskState::Cancelled,
-                          TaskState::Completed, TaskState::SuspendedForTakeover}) {
+                          TaskState::Completed}) {
         const auto task = runtime.submit_task(session.value().id, {"Review report", {}});
         MIRA_CHECK(task && task.value().command.outcome(2s));
         const auto id = task.value().id;
@@ -379,9 +379,7 @@ int late_start_rejection_preserves_task() {
                 return runtime.pause_task(id);
             if (expected == TaskState::Cancelled)
                 return runtime.cancel_task(id);
-            if (expected == TaskState::Completed)
-                return runtime.complete_task(id, {TaskState::Completed, {}});
-            return runtime.request_human_takeover(session.value().id);
+            return runtime.complete_task(id, {TaskState::Completed, {}});
         }();
         MIRA_CHECK(advance && advance.value().outcome(2s));
         MIRA_CHECK(check_late_rejection(runtime, id, expected) == 0);
@@ -451,13 +449,6 @@ int durable_completion_freezes_evidence_until_acknowledged() {
     const auto conflicting = runtime.complete_task(id, {TaskState::Failed, {}});
     MIRA_CHECK(conflicting &&
                conflicting.value().outcome(2s).value().status == SettlementStatus::Failed);
-    const auto takeover = runtime.request_human_takeover(session.value().id);
-    MIRA_CHECK(takeover &&
-               takeover.value().outcome(2s).value().status == SettlementStatus::Applied);
-    const auto deferred = runtime.complete_task(id, {TaskState::Completed, {}});
-    MIRA_CHECK(deferred && deferred.value().outcome(2s).value().status == SettlementStatus::Failed);
-    const auto resume = runtime.release_human_takeover(session.value().id);
-    MIRA_CHECK(resume && resume.value().outcome(2s).value().status == SettlementStatus::Applied);
     const auto retry = runtime.complete_task(id, {TaskState::Completed, {}});
     MIRA_CHECK(retry && retry.value().outcome(2s).value().status == SettlementStatus::Applied);
     const auto settled = runtime.task_snapshot(id);
@@ -467,7 +458,7 @@ int durable_completion_freezes_evidence_until_acknowledged() {
         settled.value().completion_evidence->control_sequence == candidate.control_sequence &&
         settled.value().control_sequence == retry.value().receipt(2s).value().control_sequence &&
         settled.value().control_sequence > candidate.control_sequence &&
-        settled.value().environment_epoch == 1);
+        settled.value().environment_epoch == candidate.environment_epoch);
     const auto duplicate = runtime.complete_task(id, {TaskState::Completed, {}});
     MIRA_CHECK(duplicate && duplicate.value().outcome(2s).value().status == SettlementStatus::NoOp);
     MIRA_CHECK(calls == 2);

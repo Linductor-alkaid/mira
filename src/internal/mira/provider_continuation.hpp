@@ -32,7 +32,7 @@ enum class ContinuationInvalidation : std::uint8_t {
     EpochAdvanced, // task or environment epoch moved past the binding
     SchemaChanged, // prompt/decision schema or tool snapshot digest mismatch
     PolicyChanged, // data policy or remote-store mode mismatch
-    Invalidated,   // cancel, takeover, recovery or remote deletion
+    Invalidated,   // cancel, recovery or remote deletion
 };
 
 [[nodiscard]] std::string continuation_invalidation_name(ContinuationInvalidation reason);
@@ -80,7 +80,7 @@ class ContinuationCache final {
     // entries are dropped.
     Result<std::optional<ProviderContinuation>> lookup(const ContinuationBinding &binding) const;
 
-    // Cancel, takeover and process recovery paths: every cached continuation
+    // Cancel and process recovery paths: every cached continuation
     // becomes unusable; the next build must come from the local checkpoint.
     void invalidate_all();
 

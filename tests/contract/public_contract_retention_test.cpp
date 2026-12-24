@@ -12,7 +12,7 @@ using namespace mira;
 
 int diagnostic_names_are_host_contracts() {
     constexpr std::string_view triggers[] = {
-        "Watermark", "Pause", "Takeover", "Shutdown", "ProjectionMissing", "PeriodicRebuild"};
+        "Watermark", "Pause", "Shutdown", "ProjectionMissing", "PeriodicRebuild"};
     constexpr std::string_view actions[] = {"ResumeObserving", "ResumeVerifying", "AlreadyTerminal",
                                             "NoState"};
     for (std::size_t index = 0; index < std::size(triggers); ++index) {

@@ -226,13 +226,13 @@ const auto batch = record_memory_batch(owners, candidates, operation);
 
 current 失效但 refreshable 为真、且 Runtime 仍接纳同一 task/epoch 时，Gateway 报告
 context_refreshable。两个 Loop 在仍可推进时重建请求，设备 Loop 重新观察；取消、
-接管、终态、删除或投递未完成均不可刷新。schema repair 也遵守此检查。
+终态、删除或投递未完成均不可刷新。schema repair 也遵守此检查。
 schema repair 保留原来的 policy、goal、观察与未消费工具结果，再附加有界校验摘要，
 不引入原始无效模型输出，也不剥掉任务框架来逃避预算。
 
 revise 更新 task/environment epoch 并失效缓存；input_sink 会在成功入队用户纠正前
 自动失效旧操作。投递失败保持暂停请求准入。retire 封闭请求装配但保留显式 Record；
-revoke 用于接管/撤权，关闭全部模式。宿主必须同步 Runtime 的生命周期变化。
+revoke 用于撤权，关闭全部模式。宿主必须同步 Runtime 的生命周期变化。
 
 外部 owner 在 terminal Record 结算后调用 `release_work(task)` 回收绑定槽。
 活跃绑定或仍有在途作业时返回 InvalidState。保留的作业回执已结算，后续通过服务查询

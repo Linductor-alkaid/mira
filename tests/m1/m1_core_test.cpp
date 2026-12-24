@@ -313,12 +313,6 @@ int main() {
     MIRA_CHECK(operation);
     auto completion = runtime.admit_operation_completion(operation.value());
     MIRA_CHECK(completion && completion.value().outcome(2s));
-    auto takeover = runtime.request_human_takeover(session.value().id);
-    MIRA_CHECK(takeover && takeover.value().outcome(2s));
-    MIRA_CHECK(runtime.task_snapshot(task.value().id).value().state ==
-               mira::TaskState::SuspendedForTakeover);
-    auto release = runtime.release_human_takeover(session.value().id);
-    MIRA_CHECK(release && release.value().outcome(2s));
     MIRA_CHECK(runtime.task_snapshot(task.value().id).value().state == mira::TaskState::Observing);
     auto stale = runtime.admit_operation_completion(operation.value());
     MIRA_CHECK(stale && stale.value().outcome(2s).value().status == mira::SettlementStatus::NoOp);
@@ -347,11 +341,6 @@ int main() {
     const auto first_input = desktop.submit_task(goal);
     MIRA_CHECK(first_input && first_input.value().command.outcome(2s));
     MIRA_CHECK(desktop.task_snapshot(first_input.value().id).value().session_id == bound.value());
-    MIRA_CHECK(desktop.request_human_takeover(bound.value()).value().outcome(2s));
-    const auto blocked = desktop.submit_task(goal);
-    MIRA_CHECK(blocked && blocked.value().command.outcome(2s).value().status ==
-                              mira::SettlementStatus::Failed);
-    MIRA_CHECK(desktop.release_human_takeover(bound.value()).value().outcome(2s));
     const auto next = desktop.submit_task(goal);
     MIRA_CHECK(next && next.value().command.outcome(2s));
     MIRA_CHECK(first_input.value().id != next.value().id);

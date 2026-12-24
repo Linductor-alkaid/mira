@@ -249,7 +249,7 @@ struct PromptProvenance final {
 // Opaque provider-side continuation state; never a Mira source of truth.
 // M4-14 widens the binding: provider identity, conversation, session and
 // environment epoch join profile/task/schema/tool/policy so that provider
-// switches, takeover, cancellation and recovery all invalidate reuse and the
+// switches, cancellation and recovery all invalidate reuse and the
 // next build must come from the local checkpoint. Legacy payloads without
 // the new fields decode with empty/zero values and readers treat them as
 // "not asserted" rather than trusting them.

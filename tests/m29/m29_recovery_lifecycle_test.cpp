@@ -1,4 +1,5 @@
 #include "m29_recovery_support.hpp"
+#include <atomic>
 
 using namespace mira;
 using namespace mira::m28;
@@ -66,24 +67,12 @@ int lifecycle_and_stale_permits() {
         const auto timeout = host.coordinator().recover_work(principal, task, environment, timed);
         MIRA_CHECK(!timeout && timeout.error().code == ErrorCode::DeadlineExceeded);
 
-        // A real takeover is reflected through the host's cancellation probe.
-        const auto control = host.core.runtime_->open_session(environment);
-        MIRA_CHECK(control && control.value().command.outcome(std::chrono::seconds(2)));
-        bool took_over = false;
-        environment->on_observe = [&](const OperationContext &) {
-            const auto command = host.core.runtime_->request_human_takeover(control.value().id);
-            if (command) {
-                const auto result = command.value().outcome(std::chrono::seconds(2));
-                took_over = result && result.value().status == SettlementStatus::Applied;
-            }
-        };
-        auto takeover = recovery_context();
-        takeover.cancellation_requested = [&] {
-            const auto state = host.core.runtime_->session_snapshot(control.value().id);
-            return state && state.value().state == SessionState::HumanControlled;
-        };
-        const auto taken = host.coordinator().recover_work(principal, task, environment, takeover);
-        MIRA_CHECK(took_over && !taken && taken.error().code == ErrorCode::Cancelled);
+        std::atomic_bool observed{false};
+        environment->on_observe = [&](const OperationContext &) { observed = true; };
+        auto interrupted = recovery_context();
+        interrupted.cancellation_requested = [&] { return observed.load(); };
+        const auto late = host.coordinator().recover_work(principal, task, environment, interrupted);
+        MIRA_CHECK(observed && !late && late.error().code == ErrorCode::Cancelled);
         environment->on_observe = {};
         const auto ready =
             host.coordinator().recover_work(principal, task, environment, recovery_context());

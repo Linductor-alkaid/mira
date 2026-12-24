@@ -89,7 +89,7 @@ struct WorkflowRunTransitionResult final {
 
 // Table-driven membership test: is `task` a legal carrier for `run`? The
 // invariant "one side terminal, the other active" must never occur; control
-// transient states (Pausing/Cancelling/TakeoverSettling) are legal carriers
+// transient states (Pausing/Cancelling) are legal carriers
 // while the run is still Running because the run view only moves once the
 // in-flight step has settled.
 [[nodiscard]] bool run_task_state_compatible(WorkflowRunState run, TaskState task) noexcept;

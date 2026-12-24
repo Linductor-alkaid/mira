@@ -5,7 +5,7 @@ namespace {
 using namespace mira;
 using namespace mira::testing;
 
-int correction_and_takeover_discard_late_model_results() {
+int correction_and_revocation_discard_late_model_results() {
     MemoryAgentProbe probe;
     MemoryAgentFixture fixture;
     fixture.start(probe.processor());
@@ -188,7 +188,7 @@ int failed_input_delivery_suspends_context_until_retry() {
 }
 } // namespace
 int main() {
-    if (correction_and_takeover_discard_late_model_results())
+    if (correction_and_revocation_discard_late_model_results())
         return 1;
     if (terminal_bindings_release_capacity_without_reviving_old_work())
         return 1;

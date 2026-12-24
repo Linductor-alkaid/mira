@@ -105,7 +105,6 @@ using TaskCompletionRecorder = std::function<Result<void>(const TaskSnapshot &, 
 struct SessionSnapshot final {
     SessionId id;
     SessionState state = SessionState::Opening;
-    std::uint64_t environment_epoch = 0;
     PrincipalContext principal;
 };
 
@@ -179,10 +178,8 @@ class MiraRuntime final {
     // (e.g. a cancelling task can only end Cancelled).
     Result<CommandHandle> complete_task(TaskId task_id, TaskOutcome outcome);
     // Settle a refused handoff only while still Idle. A late rejection cannot
-    // overwrite work that already advanced, was taken over or was cancelled.
+    // overwrite work that already advanced or was cancelled.
     Result<CommandHandle> reject_task_start(TaskId task_id, Error reason);
-    Result<CommandHandle> request_human_takeover(SessionId session_id);
-    Result<CommandHandle> release_human_takeover(SessionId session_id);
     Result<CommandHandle> close_session(SessionId session_id);
     // Closes business admission even if the shutdown command is rejected.
     // The external owner must still call finish_shutdown() and inspect its report.

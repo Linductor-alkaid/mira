@@ -86,7 +86,7 @@ struct WorkflowRecoveryAttempt final {
     std::uint32_t ordinal = 0;
     WorkflowRecoveryOutcome outcome = WorkflowRecoveryOutcome::Aborted;
     // Closed-set reason code ("not-waiting-agent", "attempt-in-progress",
-    // "attempt-budget-exhausted", "takeover", "run-state-changed",
+    // "attempt-budget-exhausted", "run-state-changed",
     // "epoch-advanced", "cancelled", "shutdown", "model-unavailable",
     // "decision-invalid", "decision-need-user", "patch-rejected:<code>",
     // "resume-rejected"); empty when the outcome itself carries the cause.

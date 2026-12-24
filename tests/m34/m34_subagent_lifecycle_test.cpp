@@ -5,8 +5,8 @@ namespace {
 using namespace mira;
 using namespace mira::testing;
 
-int cancellation_deadlines_takeover_and_executor_shutdown() {
-    for (int mode = 0; mode < 10; ++mode) {
+int cancellation_deadlines_and_executor_shutdown() {
+    for (int mode = 0; mode < 8; ++mode) {
         ConversationFixture fixture;
         AdmittedTask task{fixture};
         auto log = std::make_shared<SubagentTestLog>();
@@ -21,7 +21,7 @@ int cancellation_deadlines_takeover_and_executor_shutdown() {
             {tool_call_response(tools[0], R"({"profile":"reader","prompt":"work"})"),
              text_response("waiting"), text_response("finished")});
         auto context = conversation_context();
-        if (mode == 3)
+        if (mode == 2)
             context.deadline = std::chrono::steady_clock::now() + 300ms;
         const auto started = task.start(owner, context);
         MIRA_CHECK(started && probe->wait_entered());
@@ -31,20 +31,16 @@ int cancellation_deadlines_takeover_and_executor_shutdown() {
             MIRA_CHECK(owner.cancel(*handle));
         if (mode == 1)
             owner.request_cancel();
-        if (mode == 2)
-            owner.request_human_takeover();
-        if (mode == 4)
+        if (mode == 3)
             (void)fixture.executor_.shutdown(true);
-        if (mode >= 5) {
+        if (mode >= 4) {
             const auto stop = [&]() -> Result<CommandHandle> {
                 switch (mode) {
-                case 5:
+                case 4:
                     return task.runtime.cancel_task(task.snapshot.id);
-                case 6:
+                case 5:
                     return task.runtime.pause_task(task.snapshot.id);
-                case 7:
-                    return task.runtime.request_human_takeover(task.snapshot.session_id);
-                case 8:
+                case 6:
                     return task.runtime.close_session(task.snapshot.session_id);
                 default:
                     return task.runtime.request_shutdown();
@@ -59,7 +55,7 @@ int cancellation_deadlines_takeover_and_executor_shutdown() {
         const auto snapshot = owner.get(*handle);
         MIRA_CHECK(snapshot && snapshot.value().answer.empty());
         MIRA_CHECK(snapshot.value().status == SubagentStatus::Cancelled ||
-                   (mode == 3 && snapshot.value().status == SubagentStatus::TimedOut));
+                   (mode == 2 && snapshot.value().status == SubagentStatus::TimedOut));
         if (mode == 0)
             MIRA_CHECK(result.value().outcome == ConversationOutcome::Answered);
         else
@@ -291,7 +287,7 @@ int control_tools_use_the_canonical_boundary() {
 } // namespace
 
 int main() {
-    for (const auto test : {cancellation_deadlines_takeover_and_executor_shutdown,
+    for (const auto test : {cancellation_deadlines_and_executor_shutdown,
                             close_timeout_does_not_report_a_false_terminal,
                             cancellation_during_factory_and_worker_self_close,
                             executor_rejection_and_event_failure_are_visible,

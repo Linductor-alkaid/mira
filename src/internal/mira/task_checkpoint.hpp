@@ -226,7 +226,6 @@ class MemoryCheckpointStore final : public ICheckpointStore {
 enum class CheckpointTrigger : std::uint8_t {
     Watermark,         // context crossed checkpoint_watermark
     Pause,             // task entering Paused
-    Takeover,          // session entering human control
     Shutdown,          // runtime shutdown with a recoverable active task
     ProjectionMissing, // stored projection absent or behind policy
     PeriodicRebuild,   // periodic full rebuild from the EventStore

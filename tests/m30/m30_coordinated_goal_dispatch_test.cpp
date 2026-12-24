@@ -335,8 +335,6 @@ int coordinated_poller_dispatches_and_fulfills_a_due_goal() {
     auto &coordinator = *fixture.host.coordinator_;
     const auto session = runtime.open_session(fixture.host.environment_, {fixture.principal});
     MIRA_CHECK(session && session.value().command.outcome(3s));
-    auto takeover = runtime.request_human_takeover(session.value().id);
-    MIRA_CHECK(takeover && takeover.value().outcome(3s));
     const GoalKey goal{fixture.owner, Id128::generate()};
     const auto now = now_ms();
     constexpr std::string_view title = "Review the archive";
@@ -370,11 +368,10 @@ int coordinated_poller_dispatches_and_fulfills_a_due_goal() {
     };
     MIRA_CHECK(fixture.wait_for([&] { return saw(ErrorCode::PermissionDenied); }));
     MIRA_CHECK(!fixture.goals->read_dispatch(goal).value());
+    MIRA_CHECK(poller.value()->close());
     access = StandingAccess::Ungranted;
-    MIRA_CHECK(fixture.wait_for([&] { return saw(ErrorCode::InvalidState); }));
-    MIRA_CHECK(!fixture.goals->read_dispatch(goal).value());
-    const auto resumed = runtime.release_human_takeover(session.value().id);
-    MIRA_CHECK(resumed && resumed.value().outcome(3s));
+    poller = start();
+    MIRA_CHECK(poller);
     MIRA_CHECK(fixture.wait_for([&] { return saw(ErrorCode::PermissionDenied); }));
     MIRA_CHECK(!fixture.goals->read_dispatch(goal).value());
     access = StandingAccess::Granted;
@@ -401,8 +398,8 @@ int coordinated_poller_dispatches_and_fulfills_a_due_goal() {
         unresolved,
         {GoalKind::Commitment, "Earlier task", EventId::generate(), now - 2h, now - 2min, {}}));
     MIRA_CHECK(fixture.goals->prepare_dispatch(unresolved, 1, now_ms()));
-    takeover = runtime.request_human_takeover(session.value().id);
-    MIRA_CHECK(takeover && takeover.value().outcome(3s));
+    const auto closed = runtime.close_session(session.value().id);
+    MIRA_CHECK(closed && closed.value().outcome(3s));
     poller = start();
     MIRA_CHECK(poller && fixture.wait_for([&] {
         const auto status = poller.value()->status();
@@ -526,18 +523,13 @@ int coordinated_recurring_dispatch_recovers_the_original_admission() {
     };
     MIRA_CHECK(not_prepared());
 
-    auto takeover = runtime.request_human_takeover(session.value().id);
-    MIRA_CHECK(takeover && takeover.value().outcome(3s));
+    granted = false;
     poller = start(true);
     MIRA_CHECK(poller);
     const auto saw = [&](ErrorCode code) {
         const auto status = poller.value()->status();
         return status.last_error && status.last_error->code == code;
     };
-    MIRA_CHECK(fixture.wait_for([&] { return saw(ErrorCode::InvalidState); }) && not_prepared());
-    granted = false;
-    const auto resumed = runtime.release_human_takeover(session.value().id);
-    MIRA_CHECK(resumed && resumed.value().outcome(3s));
     MIRA_CHECK(fixture.wait_for([&] { return saw(ErrorCode::PermissionDenied); }) &&
                not_prepared());
     granted = true;
@@ -563,8 +555,8 @@ int coordinated_recurring_dispatch_recovers_the_original_admission() {
         earlier, {"Earlier recurring report", EventId::generate(), unresolved.scheduled_at, 24h}));
     const auto pending = fixture.goals->prepare_occurrence_dispatch(unresolved, now_ms());
     MIRA_CHECK(pending);
-    takeover = runtime.request_human_takeover(session.value().id);
-    MIRA_CHECK(takeover && takeover.value().outcome(3s));
+    const auto closed = runtime.close_session(session.value().id);
+    MIRA_CHECK(closed && closed.value().outcome(3s));
     poller = start(true);
     MIRA_CHECK(poller && fixture.wait_for([&] {
         const auto status = poller.value()->status();

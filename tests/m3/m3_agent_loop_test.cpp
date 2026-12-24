@@ -695,7 +695,7 @@ int admission_rejection_prevents_actions() {
     ModelDoneVerifier verifier;
     auto result = loop.run(fixture.spec(), loop_context(), verifier);
     MIRA_CHECK(result.has_value());
-    // An unadmitted epoch means the task is cancelled or taken over; the
+    // An unadmitted epoch means the task is no longer active; the
     // loop must stop without dispatching anything.
     MIRA_CHECK(result.value().outcome == LoopOutcome::Cancelled);
     MIRA_CHECK(fixture.environment_->executed_inputs().empty());

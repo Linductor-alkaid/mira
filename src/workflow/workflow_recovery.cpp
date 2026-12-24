@@ -926,18 +926,7 @@ WorkflowRecoveryOrchestrator::run_pipeline(const WorkflowRunId &run_id,
     }
     const TaskId carrier = continuation.value().carrier_task_id;
     const auto task = control_.task_snapshot(carrier);
-    if (!task.has_value()) {
-        return settle(WorkflowRecoveryOutcome::Aborted, "run-state-changed", carrier);
-    }
-    switch (task.value().state) {
-    case TaskState::Recovering:
-        break; // the only admissible carrier state
-    case TaskState::SuspendedForTakeover:
-    case TaskState::TakeoverSettling:
-        return settle(WorkflowRecoveryOutcome::Aborted, "takeover", carrier);
-    default:
-        // Terminal (host cancelled the carrier) or unexpected active states:
-        // fail closed without guessing.
+    if (!task || task.value().state != TaskState::Recovering) {
         return settle(WorkflowRecoveryOutcome::Aborted, "run-state-changed", carrier);
     }
 

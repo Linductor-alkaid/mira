@@ -122,7 +122,7 @@ int cache_lifecycle_and_recovery_invalidation() {
     MIRA_CHECK(!miss.has_value());
     MIRA_CHECK(cache.size() == 0);
 
-    // Recovery / takeover / cancellation: invalidate_all forces the next
+    // Recovery or cancellation: invalidate_all forces the next
     // build to come from the local checkpoint.
     MIRA_CHECK(cache.store(continuation).has_value());
     cache.invalidate_all();

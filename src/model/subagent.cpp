@@ -250,7 +250,6 @@ Result<void> SubagentCoordinator::cancel(const SubagentHandle &handle) {
     return state_->cancel(handle);
 }
 void SubagentCoordinator::request_cancel() { state_->stop("cancelled"); }
-void SubagentCoordinator::request_human_takeover() { state_->stop("human-takeover"); }
 
 Result<std::shared_future<Result<ConversationLoopResult>>> SubagentCoordinator::start_parent(
     MiraRuntime &runtime, ModelGateway &gateway, ModelProfileId profile,

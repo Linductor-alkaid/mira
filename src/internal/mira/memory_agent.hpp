@@ -333,7 +333,7 @@ class MemoryAgentService final {
                                       std::uint64_t environment_epoch);
     // Terminal: request projection closes; Record remains explicitly allowed.
     [[nodiscard]] Result<void> retire(TaskId task);
-    // Takeover/revocation: closes every mode including Record.
+    // Revocation: closes every mode including Record.
     [[nodiscard]] Result<void> revoke(TaskId task);
     // Permanently relinquish a retired/revoked binding once its work has
     // settled. Keeps scope erasure barriers and any outstanding result futures.

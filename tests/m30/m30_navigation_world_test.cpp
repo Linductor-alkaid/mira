@@ -203,24 +203,22 @@ int cancellation_revocation_and_replacement_gate_actions() {
     MIRA_CHECK(snapshot && app_model_digest(*snapshot) == app_model_digest(replacement));
 
     device.set_current("chat_view");
-    bool takeover_settled = false;
+    bool pause_settled = false;
     binding.recognize = [&](const Observation &observed,
                             const OperationContext &operation) -> Result<ScreenStateSnapshot> {
-        const auto request = fixture.runtime_->request_human_takeover(fixture.session_id_);
+        const auto request = fixture.runtime_->pause_task(operation.task);
         if (!request)
             return request.error();
         const auto outcome = request.value().outcome(2s);
         if (!outcome)
             return outcome.error();
-        takeover_settled = outcome.value().status == SettlementStatus::Applied;
+        pause_settled = outcome.value().status == SettlementStatus::Applied;
         return recognize(observed, operation);
     };
     MIRA_CHECK(workflow->set_navigation_world_facts(binding));
-    const auto takeover = navigate(*workflow, "m30-nav-human-takeover");
-    MIRA_CHECK(takeover && takeover_settled && takeover.value().state == WorkflowRunState::Paused &&
+    const auto pause = navigate(*workflow, "m30-nav-carrier-pause");
+    MIRA_CHECK(pause && pause_settled && pause.value().state == WorkflowRunState::Paused &&
                action_entries == 1);
-    const auto released = fixture.runtime_->release_human_takeover(fixture.session_id_);
-    MIRA_CHECK(released && released.value().outcome(2s));
     return 0;
 }
 

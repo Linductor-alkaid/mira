@@ -363,7 +363,7 @@ ObservationRecorded 引用及载荷 SHA-256、verifier、有效区间（最长�
 该范围要求发布者和读取者支持 [DEC-263](../decisions/DEC-263-record-session-verified-task-observations.md)。
 
 宿主注入 IVerifiedFactLease：独立验证命题并持有任务、主体权限、scope、epoch 与
-取消/接管的保留门直到 append 完成。Core 验证元数据不能代替语义验证。取消必须
+取消的保留门直到 append 完成。Core 验证元数据不能代替语义验证。取消必须
 经同一个 owner 门序列化；并发翻转 probe 不是原子抢占，提交后取消不回滚历史。
 无 store/authority、无事实、错误来源/身份/摘要/时序、过期、cancel/deadline 返回
 明确错误。扫描预算计入所有 session 事件，分页不前进/跨 session 为 DataLoss。
@@ -424,8 +424,8 @@ MemoryConsolidator 明确拒绝，不将缺失时间回填为 now；带持久化
 
 Provider 专属优化的受限生命周期：`ContinuationCache.store()/lookup()` 以
 `ContinuationBinding`（provider/profile/conversation/task/session/epoch/schema/policy/TTL
-绑定矩阵）为键；`ContinuationInvalidation` 枚举描述失效原因。切换 Provider、取消、
-Takeover 或进程恢复后缓存失效，且始终可由本地 checkpoint 重建。
+绑定矩阵）为键；`ContinuationInvalidation` 枚举描述失效原因。切换 Provider、取消或进程恢复后缓存失效，
+且始终可由本地 checkpoint 重建。
 `ExactCountGate`/`IFinalTokenCounter`（`profile_supports_exact_count()`）约束 exact
 token count 能力门与降级路径。
 

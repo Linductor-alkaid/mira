@@ -30,7 +30,7 @@ struct ModelContextSnapshot final {
     // A false probe invalidates dispatch and any late model completion.
     std::function<bool()> current;
     // Optional: the same task identity remains active and may rebuild after
-    // a revision/expiry. False for terminal, takeover, deletion or pending input.
+    // a revision/expiry. False for terminal, deletion or pending input.
     std::function<bool()> refreshable;
     // Wire-role replay items may precede the first original User message.
     // Other candidates retain their normal trailing position.

@@ -126,15 +126,47 @@
   1/1、`ctest --test-dir build/debug -j4 --timeout 90 --output-on-failure` 225/225 通过。
   架构检查（16 项既有基线）、平台边界检查、文档检查和 `git diff --check` 均通过。
 
+### M48-06 历史控制路径清退（2026-12-21）
+
+按 [DEC-324](../decisions/DEC-324-internal-role-handoff-boundary.md) 第 7 条推进：先移除宿主控制、
+会话接管及向子工作与流程的传播，验证内部取消、任务隔离、关闭和失效代次；再清理 Workflow 人工裁决。
+不增加宿主替代入口，不改 Mirage 的实际输入释放机制。
+
+- [x] **宿主和会话接管清退**。从[公开服务](../../include/mira/managed_conversation.hpp)移除
+  `HostAccess::Control`、`control`、`inspect_control` 及其请求、回执；保留只读查询、停止等待、
+  关闭和人工定义流程。移除[会话与任务状态](../../include/mira/core_contracts.hpp#L310)中的接管状态、
+  两个命令、检查点触发标签、SubAgent 接管别名和 Workflow 接管分支。会话 `environment_epoch`
+  仅由旧释放命令递增，连同导航中的空比较一起撤销；保留[观察、任务代次、授权及导航配置检查](../../src/workflow/workflow_runtime.cpp#L2303)。
+  关闭仍可请求环境中断；[会话关闭](../../src/runtime/runtime.cpp#L528)不检查中断返回值，不充当输入释放证明。
+  此变更要求使用新头文件重新编译，无旧数据迁移。B03 仍阻塞。
+
+  证据：[共享环境下的两个任务](../../tests/m45/m45_runtime_convergence_test.cpp#L82)中，暂停 A 使其旧操作失效且拒绝新操作，
+  B 可在 A 暂停期间取得操作并在 A 恢复后正常结算，期间没有中断共享环境。
+  [Workflow 恢复](../../tests/m9/m9_control_test.cpp#L216)重新观察，过时场景不继续；
+  [取消承载任务](../../tests/m14/m14_recovery_test.cpp#L565)后恢复尝试不消费模型响应。
+  在 `src include tests adapters examples` 中检索 `takeover|humancontrolled|HostControl|inspect_control`（忽略大小写）无命中。
+
+  验证：Linux Debug `cmake --build build/debug -j10` 成功；`ctest --test-dir build/debug -j4 --timeout 90 --output-on-failure`
+  最终 225/225 通过，包含安装消费、子执行生命周期、到期派发与进程终止恢复矩阵。架构（16 项既有基线）、
+  平台边界、文档及 `git diff --check` 通过。未运行真实设备或切换宿主；S15/B08 补测责任与条件见下。
+
+- [ ] **Workflow 人工裁决**（独立于接管）。[失败分流](../../src/workflow/workflow_runtime.cpp#L1960)和
+  [工具提问](../../src/workflow/workflow_runtime.cpp#L4007)仍可进入 `WaitingUser`。
+  [补丁准入](../../src/workflow/workflow_runtime.cpp#L3202)中，只有 `Interactive` 允许 `Running` 时排队，
+  `decision_confirmed=true` 仅来自[人工接受](../../src/workflow/workflow_runtime.cpp#L3768)。撤销时应一起检查
+  `PendingPatch` 队列、裁决事件和工具目录；[智能体修补](../../src/workflow/workflow_recovery.cpp#L1093)
+  仍需要 `WaitingAgent` 下的直接补丁能力。`DeferredToHost` 除 `need_user` 外还涉及无效响应和被拒补丁，
+  不能只删提示词。当前未见 `resolve_decision`、`decision_tool_registrations` 或 `attempt_recovery` 在
+  Mira 生产代码中有调用方；测试中的恢复不能证明已接通正式任务角色。
+
 ## M48-06 复核：谁应该让出桌面（2026-12-21）
 
-**结论：工具让出资源，不交出智能体。** 只有上面的 M48 角色接管已经撤销。下列历史代码为
-复核结果，不是已实施的删除清单。以 Mira `8d848b8` 撤销角色接管后的工作树、Mirage `b160389`
-为准。`rg -in 'takeover|humancontrolled' src include adapters` 剩 23 文件 86 行命中，包含注释和
+**结论：工具让出资源，不交出智能体。** 下列复核保留删除前的证据，源码位置按 Mira `23bf0cb`、Mirage `b160389` 读取。
+`rg -in 'takeover|humancontrolled' src include adapters` 剩 23 文件 86 行命中，包含注释和
 枚举，不等于 86 行可删除代码。`rg -n '(request|release)_human_takeover\(' tests` 仍有 16 个
 测试文件 38 处命中；在 Mira 的 `src`、`include`、`adapters`、`examples` 只见声明或定义，未见调用。
 未发现 Mirage 生产代码调用这两个 Mira 方法；仓外调用未知。不能据此声称移动鼠标已会停止 Mira 推理。
-保留的 [cancel_agent_role_turns](../../src/runtime/runtime.cpp#L251) 是内部取消方法，当前只在 M48 测试中看到调用，不是宿主操作。
+保留的 cancel_agent_role_turns（`23bf0cb:src/runtime/runtime.cpp:251`） 是内部取消方法，当前只在 M48 测试中看到调用，不是宿主操作。
 
 **来源。** M1 已有会话级命令（`4449dcd:src/runtime/runtime.cpp:325,366`）。M48 计划把接管列入角色验收
 （`262be35:docs/plans/m48-agent-architecture.md:24,54,65`），随后 `8d848b8:src/model/agent_role_runtime.cpp:185,323–347`
@@ -143,35 +175,35 @@
 
 ### 旧会话机制的可复现问题
 
-Linux Debug 临时探针复用 [M45 ProbeEnvironment](../../tests/m45/m45_runtime_convergence_test.cpp#L24)，
+Linux Debug 临时探针复用 M45 ProbeEnvironment（`23bf0cb:tests/m45/m45_runtime_convergence_test.cpp:24`），
 不注册长期测试来固化错误语义。两个会话 A、B 共用同一环境对象，各提交一个任务；A 再提交一个
 任务并先 `pause_task`，每步等命令结算。将 `on_interrupt` 设为返回 `Unavailable`，然后依次操作：
 
 | 步骤 | 实测（仅 Runtime，不执行输入） | 代码原因 |
 | --- | --- | --- |
-| `request_human_takeover(A)` | 中断失败一次，仍报 `Applied` | [按会话修改任务并丢弃中断结果](../../src/runtime/runtime.cpp#L525)；不能证明鼠标按键已释放 |
-| B 调用 `begin_operation` | A 已暂停，B 仍获操作凭据 | [操作准入](../../src/runtime/runtime.cpp#L700)看任务状态，不知道两者共享设备 |
-| 不释放 A，直接 `resume_task(A 的首任务)` 再申请操作 | 恢复成功，会话仍 `HumanControlled`，操作获准 | [恢复目标是 Observing](../../src/runtime/runtime.cpp#L471)，[状态表](../../include/mira/core_contracts.hpp#L448)允许，[通用命令](../../src/internal/mira/runtime_impl.hpp#L343)不查桌面 |
-| `release_human_takeover(A)` | 原本单独暂停的第二个任务也变成 `Observing` | [释放时统一改状态](../../src/runtime/runtime.cpp#L580)，原暂停原因丢失；转入观察并不证明取得了新观察 |
+| `request_human_takeover(A)` | 中断失败一次，仍报 `Applied` | 按会话修改任务并丢弃中断结果（`23bf0cb:src/runtime/runtime.cpp:525`）；不能证明鼠标按键已释放 |
+| B 调用 `begin_operation` | A 已暂停，B 仍获操作凭据 | 操作准入（`23bf0cb:src/runtime/runtime.cpp:700`）看任务状态，不知道两者共享设备 |
+| 不释放 A，直接 `resume_task(A 的首任务)` 再申请操作 | 恢复成功，会话仍 `HumanControlled`，操作获准 | 恢复目标是 Observing（`23bf0cb:src/runtime/runtime.cpp:471`），状态表（`23bf0cb:include/mira/core_contracts.hpp:448`）允许，通用命令（`23bf0cb:src/internal/mira/runtime_impl.hpp:343`）不查桌面 |
+| `release_human_takeover(A)` | 原本单独暂停的第二个任务也变成 `Observing` | 释放时统一改状态（`23bf0cb:src/runtime/runtime.cpp:580`），原暂停原因丢失；转入观察并不证明取得了新观察 |
 
 这些结果证明旧状态既影响无关工作，也不能充当设备互斥。它们不证明真实平台已执行输入。
-[M45 原测试](../../tests/m45/m45_runtime_convergence_test.cpp#L82)覆盖单会话、成功中断及状态变化，未证明上述边界。
+M45 原测试（`23bf0cb:tests/m45/m45_runtime_convergence_test.cpp:82`）覆盖单会话、成功中断及状态变化，未证明上述边界。
 
-### 调用链与后续建议（未改动这些实现）
+### 调用链与后续建议（清退前快照）
 
 | 判定 / 置信度 | 证据与影响 | 处理边界与风险 |
 | --- | --- | --- |
-| REMOVE · 高：对话服务的人工控制声明 | [HostAccess、HostControl、control/inspect_control](../../include/mira/managed_conversation.hpp#L103) 预留取消工作、接管和释放；[消费样例](../../tests/consumer/main.cpp#L40)引用，但 [open](../../src/host/host_service.cpp#L5) 固定拒绝，未接到角色或工具 | 接入口前一起清理声明、授权枚举、消费用例和说明。影响源码契约，不删除整机关闭或停止等待 |
-| REMOVE · 高：按会话接管 | [两条命令](../../src/runtime/runtime.cpp#L495)位于 495–596 行，连带[公开状态与转换](../../include/mira/core_contracts.hpp#L313)、[状态名](../../src/support/task_state.cpp#L18)、[检查点标签](../../src/storage/checkpoint_store.cpp#L980)。旧入口[拒绝新任务](../../src/interaction/interaction_coordinator.cpp#L510)，[到期派发](../../src/storage/coordinated_goal_dispatch.cpp#L60)和[续办](../../src/storage/coordinated_goal_recovery.cpp#L434)也检查 `Autonomous` | 与状态消费者一起清退。保留关闭、终态、代次和迟到结果校验，不能全删 `Autonomous` 判断；检查点只见标签，未见接管写入调用 |
-| REMOVE · 高：子智能体接管别名及间接取消 | [直接入口](../../src/model/subagent.cpp#L225)与取消共用 `stop`，父子全部停止。另一条路是会话接管清空 `execution`，令[父](../../src/model/subagent.cpp#L319)和[子](../../src/model/subagent_child.cpp#L92)的弱引用失效，触发协作取消。[M34](../../tests/m34/m34_subagent_lifecycle_test.cpp#L35) 分别覆盖两路 | 只删别名不能解决后一条；保留真正的任务取消、父结束收子与关闭。不能用资源释放复活已结束的父执行 |
-| SIMPLIFY · 高：Workflow | [监视](../../src/workflow/workflow_runtime.cpp#L1532)读取任务撤回；[步边界](../../src/workflow/workflow_runtime.cpp#L1647)按暂停或取消结算；[恢复](../../src/workflow/workflow_recovery.cpp#L935)中止的是这次恢复尝试，不等于整个逻辑任务一定终止 | 移除接管专属分支及[状态映射](../../src/workflow/workflow_run.cpp#L148)。保留等待、重观察、原效果核对；不能在空闲后重放未核实的动作 |
-| REMOVE · 高：旧 Workflow 人工裁决路线 | `Interactive` 在[局部恢复耗尽](../../src/workflow/workflow_runtime.cpp#L1965)时可提议跳步并转 `WaitingUser`；[request_user_input](../../src/workflow/workflow_runtime.cpp#L4042) 也能提出裁决。[resolve_decision](../../src/workflow/workflow_runtime.cpp#L3735) 可取消、拒绝或接受补丁继续。另一路恢复模型的 [need_user](../../src/workflow/workflow_recovery.cpp#L1063) 只结算为 `DeferredToHost`，按[约定](../../src/internal/mira/workflow_recovery.hpp#L78)保留 `WaitingAgent`，不是转 `WaitingUser` | Mira 与 Mirage 均未见生产调用 `decision_tool_registrations` 或 `resolve_decision`。不接回宿主裁决；应连同进入等待的分支审查，避免只删出口而挂起。保留人工编写流程、原任务 AgentLoop 介入和 Mira 自主向外询问的能力 |
-| KEEP · 高：记忆撤权与服务收尾 | [记忆头文件](../../src/internal/mira/memory_agent.hpp#L336)提到接管，但[撤销调用](../../src/interaction/interaction_delivery.cpp#L18)来自取消、关闭或[绑定失效](../../src/interaction/interaction_memory.cpp#L83)，未找到桌面占用直接触发。关闭时 [Runtime 核对中断结果](../../src/internal/mira/runtime_impl.hpp#L265) | 不按关键词删除撤权、中断或补记。会话关闭[仍忽略中断结果](../../src/runtime/runtime.cpp#L633)，不能据此证明设备已释放 |
+| REMOVE · 高：对话服务的人工控制声明 | HostAccess、HostControl、control/inspect_control（`23bf0cb:include/mira/managed_conversation.hpp:103`） 预留取消工作、接管和释放；消费样例（`23bf0cb:tests/consumer/main.cpp:40`）引用，但 open（`23bf0cb:src/host/host_service.cpp:5`） 固定拒绝，未接到角色或工具 | 接入口前一起清理声明、授权枚举、消费用例和说明。影响源码契约，不删除整机关闭或停止等待 |
+| REMOVE · 高：按会话接管 | 两条命令（`23bf0cb:src/runtime/runtime.cpp:495`）位于 495–596 行，连带公开状态与转换（`23bf0cb:include/mira/core_contracts.hpp:313`）、状态名（`23bf0cb:src/support/task_state.cpp:18`）、检查点标签（`23bf0cb:src/storage/checkpoint_store.cpp:980`）。旧入口拒绝新任务（`23bf0cb:src/interaction/interaction_coordinator.cpp:510`），到期派发（`23bf0cb:src/storage/coordinated_goal_dispatch.cpp:60`）和续办（`23bf0cb:src/storage/coordinated_goal_recovery.cpp:434`）也检查 `Autonomous` | 与状态消费者一起清退。保留关闭、终态、代次和迟到结果校验，不能全删 `Autonomous` 判断；检查点只见标签，未见接管写入调用 |
+| REMOVE · 高：子智能体接管别名及间接取消 | 直接入口（`23bf0cb:src/model/subagent.cpp:225`）与取消共用 `stop`，父子全部停止。另一条路是会话接管清空 `execution`，令父（`23bf0cb:src/model/subagent.cpp:319`）和子（`23bf0cb:src/model/subagent_child.cpp:92`）的弱引用失效，触发协作取消。M34（`23bf0cb:tests/m34/m34_subagent_lifecycle_test.cpp:35`） 分别覆盖两路 | 只删别名不能解决后一条；保留真正的任务取消、父结束收子与关闭。不能用资源释放复活已结束的父执行 |
+| SIMPLIFY · 高：Workflow | 监视（`23bf0cb:src/workflow/workflow_runtime.cpp:1532`）读取任务撤回；步边界（`23bf0cb:src/workflow/workflow_runtime.cpp:1647`）按暂停或取消结算；恢复（`23bf0cb:src/workflow/workflow_recovery.cpp:935`）中止的是这次恢复尝试，不等于整个逻辑任务一定终止 | 移除接管专属分支及状态映射（`23bf0cb:src/workflow/workflow_run.cpp:148`）。保留等待、重观察、原效果核对；不能在空闲后重放未核实的动作 |
+| REMOVE · 高：旧 Workflow 人工裁决路线 | `Interactive` 在局部恢复耗尽（`23bf0cb:src/workflow/workflow_runtime.cpp:1965`）时可提议跳步并转 `WaitingUser`；request_user_input（`23bf0cb:src/workflow/workflow_runtime.cpp:4042`） 也能提出裁决。resolve_decision（`23bf0cb:src/workflow/workflow_runtime.cpp:3735`） 可取消、拒绝或接受补丁继续。另一路恢复模型的 need_user（`23bf0cb:src/workflow/workflow_recovery.cpp:1063`） 只结算为 `DeferredToHost`，按约定（`23bf0cb:src/internal/mira/workflow_recovery.hpp:78`）保留 `WaitingAgent`，不是转 `WaitingUser` | Mira 与 Mirage 均未见生产调用 `decision_tool_registrations` 或 `resolve_decision`。不接回宿主裁决；应连同进入等待的分支审查，避免只删出口而挂起。保留人工编写流程、原任务 AgentLoop 介入和 Mira 自主向外询问的能力 |
+| KEEP · 高：记忆撤权与服务收尾 | 记忆头文件（`23bf0cb:src/internal/mira/memory_agent.hpp:336`）提到接管，但撤销调用（`23bf0cb:src/interaction/interaction_delivery.cpp:18`）来自取消、关闭或绑定失效（`23bf0cb:src/interaction/interaction_memory.cpp:83`），未找到桌面占用直接触发。关闭时 Runtime 核对中断结果（`23bf0cb:src/internal/mira/runtime_impl.hpp:265`） | 不按关键词删除撤权、中断或补记。会话关闭仍忽略中断结果（`23bf0cb:src/runtime/runtime.cpp:633`），不能据此证明设备已释放 |
 | KEEP · 高：工具释放；UNKNOWN：空闲自动恢复 | Mirage `platform/linux/src/x11_input_session.cpp:380` 检出物理输入；`integration/mira/src/controlled_input_session.cpp:77–139` 请求让出并核对后端释放；`desktop/environment/src/action_coordinator.cpp:36–103` 阻断新输入、取消在途操作，释放失败保留 `dirty` | `runtime/service/src/runtime_service.cpp:4482–4489` 有显式恢复，未找到生产调用证明能自动判断用户离开。`!busy && !dirty` 只说明 Mira 自己已释放，不说明人已离开。不能删除实际释放链 |
 
-[工程约定](../../AGENTS.md#L96)中的接管验证，按 [DEC-324](../decisions/DEC-324-internal-role-handoff-boundary.md)
+工程约定（`23bf0cb:AGENTS.md:96`）中的接管验证，按 [DEC-324](../decisions/DEC-324-internal-role-handoff-boundary.md)
 在使用对应资源的工具与适配器处执行，不向每个循环增加开关。本次只读复核 Mirage；模拟器的
-[interrupt](../../adapters/simulator/simulator_environment.cpp#L669)只置标志，不能验证实体桌面。
+interrupt（`23bf0cb:adapters/simulator/simulator_environment.cpp:669`）只置标志，不能验证实体桌面。
 由 Mira Maintainers 和 Mirage 集成者在 S15/B08 具备真实桌面工具与隔离设备后补测：同一桌面跨任务停止输入，
 独立推理继续，释放失败不报告成功，空闲后自动重观察，再次占用仍可让出。未据静态检查宣称平台通过。
 

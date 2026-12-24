@@ -402,7 +402,7 @@ int admission_rejection_settles_cancelled() {
     fixture.use_provider({text_response("never admitted")});
     ConversationLoop loop(*fixture.gateway_, ConversationLoopConfig{});
     // No admission activation: the gateway rejects the request as cancelled
-    // (unadmitted epoch == takeover/cancel semantics) before dispatch.
+    // (unadmitted epoch == cancellation semantics) before dispatch.
     const auto result = loop.run(fixture.spec_, conversation_context());
     MIRA_CHECK(result.has_value());
     MIRA_CHECK(result.value().outcome == ConversationOutcome::Cancelled);

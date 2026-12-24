@@ -32,21 +32,9 @@ void exercise(ManagedConversation &service, const HostRoute &route) {
     const auto receipt = service.receive(message, wait);
     const auto checked = service.inspect(message.input, wait);
     if (checked && checked.value().acceptance) {
-        const auto work = service.progress(route, *checked.value().acceptance, wait);
-        if (work && !work.value().empty()) {
-            const auto &item = work.value().front();
-            (void)service.control(
-                route,
-                {OperationId::generate(), ControlKind::CancelWork, item.work, {}, item.generation},
-                wait);
-        }
+        (void)service.progress(route, *checked.value().acceptance, wait);
     }
     (void)service.history(route, {}, wait);
-    const HostControl takeover{OperationId::generate(), ControlKind::TakeOver, {}, "desktop", 1};
-    (void)service.control(route, takeover, wait);
-    (void)service.inspect_control(route, takeover.request, wait);
-    (void)service.control(route, {OperationId::generate(), ControlKind::Release, {}, "desktop", 1},
-                          wait);
     (void)service.define_workflow(route, JsonValue::Object{}, wait);
     (void)service.close(wait);
     (void)receipt;

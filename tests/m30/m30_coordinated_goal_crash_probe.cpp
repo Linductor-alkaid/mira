@@ -492,12 +492,7 @@ int verify_automatic_recovery(Host &host, const std::filesystem::path &root,
                     .start_task = [](std::string_view, const OperationContext &) -> Result<bool> {
                         return Host::error("task history was bypassed by initial redelivery");
                     }});
-    MIRA_CHECK(poller && host.wait_for([&] { return poller.value()->status().scans >= 2; }));
-    MIRA_CHECK(observations == 0);
-    const auto before_release = host.goals->read_dispatch(host.key());
-    MIRA_CHECK(before_release && before_release.value() == original);
-    const auto release = host.fixture.runtime_->release_human_takeover(host.session);
-    MIRA_CHECK(release && release.value().outcome(3s));
+    MIRA_CHECK(poller);
     if (!redelivery || successor_has_history) {
         MIRA_CHECK(host.wait_for(
             [&] { return observations >= 2 || poller.value()->status().failures != 0; }));
@@ -629,11 +624,7 @@ int verify_initial_redelivery(Host &host, const std::filesystem::path &root,
     };
 
     auto poller = host.start([&](const auto &) { return host.principal; }, std::move(options));
-    MIRA_CHECK(poller && host.wait_for([&] { return poller.value()->status().scans >= 2; }));
-    const auto before_release = host.goals->read_dispatch(host.key());
-    MIRA_CHECK(before_release && before_release.value() == original);
-    const auto release = host.fixture.runtime_->release_human_takeover(host.session);
-    MIRA_CHECK(release && release.value().outcome(3s));
+    MIRA_CHECK(poller);
     MIRA_CHECK(host.wait_for([&] {
         const auto status = poller.value()->status();
         return status.fulfilled == 1 || status.failures != 0;
@@ -734,13 +725,8 @@ int verify_occurrence_redelivery(Host &host, const std::filesystem::path &root, 
         return true;
     };
 
-    const auto takeover = host.fixture.runtime_->request_human_takeover(host.session);
-    MIRA_CHECK(takeover && takeover.value().outcome(3s));
     auto poller = host.start([&](const auto &) { return host.principal; }, std::move(options));
-    MIRA_CHECK(poller && host.wait_for([&] { return poller.value()->status().scans >= 2; }));
-    MIRA_CHECK(host.goals->read_occurrence_dispatch(key).value() == original.value());
-    const auto release = host.fixture.runtime_->release_human_takeover(host.session);
-    MIRA_CHECK(release && release.value().outcome(3s));
+    MIRA_CHECK(poller);
     MIRA_CHECK(host.wait_for([&] {
         const auto status = poller.value()->status();
         if (status.failures != 0)
@@ -843,16 +829,10 @@ int poll_occurrence_continuation(Host &host, const std::filesystem::path &root,
             return Host::error("fixture occurrence redelivery could not complete");
         return {};
     };
-    const auto takeover = host.fixture.runtime_->request_human_takeover(host.session);
-    MIRA_CHECK(takeover && takeover.value().outcome(3s));
     auto poller = host.start(
         [&](const auto &) { return host.principal; },
         {.interval = 10ms, .recover_interrupted = recovery, .recover_recurring_only = true});
-    MIRA_CHECK(poller && host.wait_for([&] { return poller.value()->status().scans >= 2; }));
-    MIRA_CHECK(host.goals->read_occurrence_dispatch(previous.key.occurrence).value() == previous);
-    MIRA_CHECK(verification_calls.load() == 0 && host.environment->executed_inputs().empty());
-    const auto release = host.fixture.runtime_->release_human_takeover(host.session);
-    MIRA_CHECK(release && release.value().outcome(3s));
+    MIRA_CHECK(poller);
     if (automatic) {
         MIRA_CHECK(host.wait_for([&] { return verification_calls.load() > 0; }));
         MIRA_CHECK(poller.value()->status().continued == 0);
@@ -1010,8 +990,6 @@ int verify_occurrence_result(Host &host, bool reopened) {
             return Host::error("occurrence result not confirmed");
         return event.timestamp.wall;
     };
-    const auto takeover = host.fixture.runtime_->request_human_takeover(host.session);
-    MIRA_CHECK(takeover && takeover.value().outcome(3s));
     auto poller = host.start([&](const auto &) { return host.principal; }, std::move(options));
     MIRA_CHECK(poller);
     if (!reopened) {
@@ -1058,8 +1036,6 @@ int verify_recovery(Host &host, const std::filesystem::path &root, std::string_v
     MIRA_CHECK(host.session != task.session && !host.fixture.runtime_->task_snapshot(task.task));
     if (double_kill_stage(stage) && stage != kInitialRedelivery)
         MIRA_CHECK(original.continuation_source.has_value() != fail_start);
-    const auto takeover = host.fixture.runtime_->request_human_takeover(host.session);
-    MIRA_CHECK(takeover && takeover.value().outcome(3s));
     if (stage == kInitialRedelivery)
         return verify_initial_redelivery(host, root, original, fail_start);
     if (stage == "automatic-recovery" || double_kill_stage(stage))

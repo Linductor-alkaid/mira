@@ -353,7 +353,7 @@ Result<SessionSubmission> MiraRuntime::open_session(std::shared_ptr<IEnvironment
             }
             impl_->sessions.emplace(session_id,
                                     Impl::SessionRecord{session_id, SessionState::Autonomous,
-                                                        environment, config.principal, 0});
+                                                        environment, config.principal});
             Impl::set_receipt(std::shared_ptr<CommandHandle::State>(&state, [](auto *) {}),
                               CommandKind::OpenSession, ReceiptStatus::Accepted, sequence);
             Impl::set_outcome(std::shared_ptr<CommandHandle::State>(&state, [](auto *) {}),
@@ -492,109 +492,6 @@ Result<CommandHandle> MiraRuntime::reject_task_start(TaskId task_id, Error reaso
     return impl_->complete_task(task_id, {TaskState::Failed, std::move(reason)}, true);
 }
 
-Result<CommandHandle> MiraRuntime::request_human_takeover(SessionId session_id) {
-    return impl_->enqueue(CommandKind::RequestTakeover, [this,
-                                                         session_id](std::uint64_t sequence,
-                                                                     CommandHandle::State &state) {
-        std::lock_guard lock(impl_->records_mutex);
-        const auto found = impl_->sessions.find(session_id);
-        const auto handle = std::shared_ptr<CommandHandle::State>(&state, [](auto *) {});
-        if (found == impl_->sessions.end()) {
-            const auto reason = make_error(ErrorCode::NotFound, "session was not found");
-            Impl::set_receipt(handle, CommandKind::RequestTakeover, ReceiptStatus::Rejected,
-                              sequence, reason);
-            Impl::set_outcome(handle, SettlementStatus::Failed, reason);
-            return;
-        }
-        auto &session = found->second;
-        if (session.state == SessionState::HumanControlled ||
-            session.state == SessionState::TakeoverPending) {
-            Impl::set_receipt(handle, CommandKind::RequestTakeover, ReceiptStatus::Accepted,
-                              sequence);
-            Impl::set_outcome(handle, SettlementStatus::NoOp);
-            return;
-        }
-        if (!valid_session_transition(session.state, SessionState::TakeoverPending)) {
-            const auto reason =
-                make_error(ErrorCode::InvalidState, "session cannot enter takeover");
-            Impl::set_receipt(handle, CommandKind::RequestTakeover, ReceiptStatus::Rejected,
-                              sequence, reason);
-            Impl::set_outcome(handle, SettlementStatus::Failed, reason);
-            return;
-        }
-        session.state = SessionState::TakeoverPending;
-        for (auto &[task_id, task] : impl_->tasks) {
-            if (task.session_id != session_id || is_terminal(task.snapshot.state))
-                continue;
-            if (valid_task_transition(task.snapshot.state, TaskState::TakeoverSettling)) {
-                task.execution.reset();
-                task.snapshot.state = TaskState::TakeoverSettling;
-                task.snapshot.epoch++;
-                task.snapshot.state = TaskState::SuspendedForTakeover;
-                task.snapshot.control_sequence = sequence;
-                task.snapshot.updated_at = Timestamp::now();
-            }
-        }
-        session.state = SessionState::HumanControlled;
-        // Takeover must converge autonomous activity, not just block new
-        // actions: the best-effort platform release drops in-flight input and
-        // unblocks environment waits (AGENTS.md Human Takeover contract).
-        // Idempotent by the IEnvironment::interrupt contract, so a NoOp
-        // environment is unaffected.
-        static_cast<void>(session.environment->interrupt(make_control_context()));
-        Impl::set_receipt(handle, CommandKind::RequestTakeover, ReceiptStatus::Accepted, sequence);
-        Impl::set_outcome(handle, SettlementStatus::Applied);
-    });
-}
-
-Result<CommandHandle> MiraRuntime::release_human_takeover(SessionId session_id) {
-    return impl_->enqueue(CommandKind::ReleaseTakeover, [this,
-                                                         session_id](std::uint64_t sequence,
-                                                                     CommandHandle::State &state) {
-        std::lock_guard lock(impl_->records_mutex);
-        const auto found = impl_->sessions.find(session_id);
-        const auto handle = std::shared_ptr<CommandHandle::State>(&state, [](auto *) {});
-        if (found == impl_->sessions.end()) {
-            const auto reason = make_error(ErrorCode::NotFound, "session was not found");
-            Impl::set_receipt(handle, CommandKind::ReleaseTakeover, ReceiptStatus::Rejected,
-                              sequence, reason);
-            Impl::set_outcome(handle, SettlementStatus::Failed, reason);
-            return;
-        }
-        auto &session = found->second;
-        if (session.state == SessionState::Autonomous) {
-            Impl::set_receipt(handle, CommandKind::ReleaseTakeover, ReceiptStatus::Accepted,
-                              sequence);
-            Impl::set_outcome(handle, SettlementStatus::NoOp);
-            return;
-        }
-        if (session.state != SessionState::HumanControlled ||
-            !valid_session_transition(session.state, SessionState::Resuming)) {
-            const auto reason =
-                make_error(ErrorCode::InvalidState, "session is not human controlled");
-            Impl::set_receipt(handle, CommandKind::ReleaseTakeover, ReceiptStatus::Rejected,
-                              sequence, reason);
-            Impl::set_outcome(handle, SettlementStatus::Failed, reason);
-            return;
-        }
-        session.state = SessionState::Resuming;
-        ++session.environment_epoch;
-        for (auto &[task_id, task] : impl_->tasks) {
-            if (task.session_id != session_id ||
-                task.snapshot.state != TaskState::SuspendedForTakeover)
-                continue;
-            task.snapshot.state = TaskState::Observing;
-            task.snapshot.epoch++;
-            task.snapshot.environment_epoch = session.environment_epoch;
-            task.snapshot.control_sequence = sequence;
-            task.snapshot.updated_at = Timestamp::now();
-        }
-        session.state = SessionState::Autonomous;
-        Impl::set_receipt(handle, CommandKind::ReleaseTakeover, ReceiptStatus::Accepted, sequence);
-        Impl::set_outcome(handle, SettlementStatus::Applied);
-    });
-}
-
 Result<CommandHandle> MiraRuntime::close_session(SessionId session_id) {
     return impl_->enqueue(CommandKind::CloseSession, [this,
                                                       session_id](std::uint64_t sequence,
@@ -711,14 +608,8 @@ Result<OperationKey> MiraRuntime::begin_operation(TaskId task_id, StepId step_id
     if (found->second.pending_completion)
         return make_error(ErrorCode::ExecutionUncertain,
                           "task completion is awaiting durable confirmation");
-    const auto state = found->second.snapshot.state;
-    if (state == TaskState::Paused || state == TaskState::SuspendedForTakeover) {
-        // Paused and taken-over tasks admit no new autonomous work: the user
-        // has withdrawn the environment from the agent, so an accepted
-        // operation here would dispatch new actions behind their back.
-        return make_error(ErrorCode::InvalidState,
-                          "task is paused or under human takeover; no new operations are admitted");
-    }
+    if (found->second.snapshot.state == TaskState::Paused)
+        return make_error(ErrorCode::InvalidState, "task is paused");
     OperationKey key{task_id, found->second.snapshot.epoch, step_id, OperationId::generate()};
     impl_->operations.emplace(key.operation_id,
                               Impl::OperationRecord{key, OperationState::Submitted});
@@ -782,8 +673,7 @@ Result<SessionSnapshot> MiraRuntime::session_snapshot(SessionId session_id) cons
     const auto found = impl_->sessions.find(session_id);
     if (found == impl_->sessions.end())
         return make_error(ErrorCode::NotFound, "session was not found");
-    return SessionSnapshot{found->second.id, found->second.state, found->second.environment_epoch,
-                           found->second.principal};
+    return SessionSnapshot{found->second.id, found->second.state, found->second.principal};
 }
 
 RuntimeState MiraRuntime::state() const noexcept { return impl_->runtime_state.load(); }

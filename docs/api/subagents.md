@@ -48,7 +48,7 @@ auto closed = owner.close();
 
 Mira 内部 owner 负责保持 Runtime、gateway、transport 和回调依赖存活到 future 结算及 close 成功。
 可选的末参数 `OperationContext` 只传执行自身的取消与期限，不传到期扫描的短时上下文。
-暂停、接管、进入恢复、取消、等待持久化确认或终态会使原执行失效。父子工作协作停止，不重启旧 worker。
+暂停、进入恢复、取消、等待持久化确认或终态会使原执行失效。父子工作协作停止，不重启旧 worker。
 factory 在 child 受管 I/O worker 内同步执行，须检查 OperationContext 和支持解除阻塞；provider 由 child 独占。
 
 子工作有独立的内部身份，不调用 `open_session(environment)`，也不自动提交设备任务。
@@ -63,7 +63,6 @@ factory 在 child 受管 I/O worker 内同步执行，须检查 OperationContext
 | `cancel_agent(handle)` | 请求该执行协作取消；返回状态不代表 worker 已释放 |
 | `spawn/get/cancel` | 内部类型化接口；spawn 校验调用 context 的 parent Session/Task/epoch |
 | `request_cancel()` | 封准入并取消整个 root，包括 child 和父等待 |
-| `request_human_takeover()` | 封准入、取消自主执行；旧执行不自动复活，恢复操作前须重新观察 |
 | `close(timeout)` | 外部 owner 请求停止并等待真实收尾，再 join 句柄；超时可重试 |
 
 模型工具通过同一 BuiltinToolRegistry/schema/请求暴露边界调用，可与 DEC-097 工具选择
@@ -132,7 +131,7 @@ Applied 时也停止并要求对账，避免模型盲目重发。未知结果不
 错误结构返回 Failed，验证成功的值通过 snapshot.structured 和结果回流提供。
 
 状态包括 Starting、Running、Answered、Failed、Cancelled、TimedOut。只有 Answered
-携带 answer/structured；取消、超时或接管期间返回的迟到成功不会变成有效答案。
+携带 answer/structured；取消或超时期间返回的迟到成功不会变成有效答案。
 异常和资源工厂失败只报告稳定摘要，不回显原始异常。结果按实际长度写入产物，
 存储失败时明确报告失败，不截断成貌似完整的答案。
 

@@ -54,7 +54,7 @@ struct IntakeReceipt final {
     std::optional<Error> reason;
 };
 
-enum class HostAccess { Unknown, Receive, Send, Inspect, Control, DefineWorkflow };
+enum class HostAccess { Unknown, Receive, Send, Inspect, DefineWorkflow };
 enum class DeliveryState { Unknown, NotSent, Delivered, Uncertain };
 
 // Revalidate permission at handoff. A lookup must not send again.
@@ -100,20 +100,6 @@ struct ServiceConfig final {
     std::function<void()> changed;
 };
 
-enum class ControlKind { Unknown, CancelWork, TakeOver, Release };
-struct HostControl final {
-    OperationId request;
-    ControlKind kind = ControlKind::Unknown;
-    Id128 work;
-    std::string resource;
-    std::uint64_t generation = 0;
-};
-enum class ControlState { Unknown, Rejected, Draining, Applied, Unchanged, Failed, Uncertain };
-struct ControlReceipt final {
-    OperationId request;
-    ControlState state = ControlState::Unknown;
-    std::optional<Error> reason;
-};
 enum class CloseState { Unknown, Draining, Closed, ClosedWithPendingEffects };
 struct CloseReport final {
     CloseState state = CloseState::Unknown;
@@ -136,10 +122,6 @@ class ManagedConversation {
     progress(const HostRoute &, Id128 acceptance, const HostWait &) const = 0;
     [[nodiscard]] virtual Result<HistoryPage> history(const HostRoute &, std::string_view cursor,
                                                       const HostWait &) const = 0;
-    [[nodiscard]] virtual ControlReceipt control(const HostRoute &, const HostControl &,
-                                                 const HostWait &) = 0;
-    [[nodiscard]] virtual Result<ControlReceipt> inspect_control(const HostRoute &, OperationId,
-                                                                 const HostWait &) const = 0;
     // Versioned definition only. This does not execute a workflow or choose a task mode.
     [[nodiscard]] virtual Result<WorkflowId>
     define_workflow(const HostRoute &, const JsonValue &definition, const HostWait &) = 0;

@@ -188,12 +188,12 @@ int main() try {
     MIRA_CHECK(denied && denied.value().stage == InputStage::Rejected);
 
     const auto old_spec = host.spec(first.value());
-    const auto before_takeover =
+    const auto before_close =
         host.service->context_supplier()(memory_request(old_spec), memory_context(old_spec));
-    MIRA_CHECK(before_takeover && before_takeover.value().current());
-    const auto takeover = host.runtime.request_human_takeover(*first.value().session_id);
-    MIRA_CHECK(takeover && takeover.value().outcome(3s));
-    MIRA_CHECK(!before_takeover.value().current() && !before_takeover.value().refreshable());
+    MIRA_CHECK(before_close && before_close.value().current());
+    const auto closing = host.runtime.close_session(*first.value().session_id);
+    MIRA_CHECK(closing && closing.value().outcome(3s));
+    MIRA_CHECK(!before_close.value().current() && !before_close.value().refreshable());
     const auto late_use = persist(host.principal, admitted_use, memory_context(old_spec));
     MIRA_CHECK(!late_use && late_use.error().code == ErrorCode::PermissionDenied);
     const auto late_read =

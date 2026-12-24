@@ -79,41 +79,39 @@ int cancellation_and_late_completion_cannot_reopen() {
     return 0;
 }
 
-int takeover_blocks_actions_and_requires_reobservation() {
+int pausing_one_task_leaves_other_work_active() {
     MiraRuntime runtime({1, 16, 32});
     MIRA_CHECK(runtime.initialize());
     const auto environment = std::make_shared<ProbeEnvironment>();
     const auto session = runtime.open_session(environment);
     MIRA_CHECK(session && session.value().command.outcome(2s));
     const auto task = runtime.submit_task(
-        session.value().id, TaskSpec{.goal = "takeover task", .user_constraints = {}});
+        session.value().id, TaskSpec{.goal = "paused task", .user_constraints = {}});
     MIRA_CHECK(task && task.value().command.outcome(2s));
 
     const auto before = runtime.begin_operation(task.value().id, StepId::generate());
     MIRA_CHECK(before);
-    const auto takeover = runtime.request_human_takeover(session.value().id);
-    MIRA_CHECK(takeover &&
-               takeover.value().outcome(2s).value().status == SettlementStatus::Applied);
-    const auto human = runtime.session_snapshot(session.value().id);
-    const auto suspended = runtime.task_snapshot(task.value().id);
-    MIRA_CHECK(human && human.value().state == SessionState::HumanControlled &&
-               human.value().environment_epoch == 0);
-    MIRA_CHECK(suspended && suspended.value().state == TaskState::SuspendedForTakeover);
-    MIRA_CHECK(environment->interrupts == 1);
+    const auto other = runtime.submit_task(session.value().id, {"independent work", {}});
+    MIRA_CHECK(other && other.value().command.outcome(2s));
+    const auto paused = runtime.pause_task(task.value().id);
+    MIRA_CHECK(paused && paused.value().outcome(2s).value().status == SettlementStatus::Applied);
+    const auto independent = runtime.begin_operation(other.value().id, StepId::generate());
+    MIRA_CHECK(independent);
+    MIRA_CHECK(runtime.task_snapshot(task.value().id).value().state == TaskState::Paused);
+    MIRA_CHECK(environment->interrupts == 0);
 
     const auto denied = runtime.begin_operation(task.value().id, StepId::generate());
     MIRA_CHECK(!denied && denied.error().code == ErrorCode::InvalidState);
     const auto stale = runtime.admit_operation_completion(before.value());
     MIRA_CHECK(stale && stale.value().outcome(2s).value().status == SettlementStatus::NoOp);
 
-    const auto release = runtime.release_human_takeover(session.value().id);
-    MIRA_CHECK(release && release.value().outcome(2s).value().status == SettlementStatus::Applied);
-    const auto autonomous = runtime.session_snapshot(session.value().id);
-    const auto observing = runtime.task_snapshot(task.value().id);
-    MIRA_CHECK(autonomous && autonomous.value().state == SessionState::Autonomous &&
-               autonomous.value().environment_epoch == 1);
-    MIRA_CHECK(observing && observing.value().state == TaskState::Observing &&
-               observing.value().environment_epoch == 1);
+    const auto resume = runtime.resume_task(task.value().id);
+    MIRA_CHECK(resume && resume.value().outcome(2s).value().status == SettlementStatus::Applied);
+    MIRA_CHECK(runtime.task_snapshot(task.value().id).value().state == TaskState::Observing);
+    MIRA_CHECK(runtime.task_snapshot(other.value().id).value().state == TaskState::Idle);
+    const auto settled = runtime.admit_operation_completion(independent.value());
+    MIRA_CHECK(settled && settled.value().outcome(2s).value().status == SettlementStatus::Applied);
+    MIRA_CHECK(environment->interrupts == 0);
     const auto after = runtime.begin_operation(task.value().id, StepId::generate());
     MIRA_CHECK(after);
     const auto completion = runtime.admit_operation_completion(after.value());
@@ -217,7 +215,7 @@ int shutdown_exception_is_visible_and_not_reopenable() {
 
 int main() {
     MIRA_CHECK(cancellation_and_late_completion_cannot_reopen() == 0);
-    MIRA_CHECK(takeover_blocks_actions_and_requires_reobservation() == 0);
+    MIRA_CHECK(pausing_one_task_leaves_other_work_active() == 0);
     MIRA_CHECK(rejection_timeout_and_shutdown_do_not_overlap() == 0);
     MIRA_CHECK(shutdown_exception_is_visible_and_not_reopenable() == 0);
     return 0;

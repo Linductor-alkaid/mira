@@ -70,10 +70,10 @@ namespace {
     if (other.stage != InputStage::Rejected || !other.error ||
         other.error->code != ErrorCode::PermissionDenied)
         return false;
-    const auto takeover = fixture.runtime_->request_human_takeover(session);
-    if (!takeover || takeover.value().outcome(5s).value().status != SettlementStatus::Applied)
+    const auto closing = fixture.runtime_->close_session(session);
+    if (!closing || closing.value().outcome(5s).value().status != SettlementStatus::Applied)
         return false;
-    const auto held = submit("taken-over-session", principal);
+    const auto held = submit("closed-session", principal);
     return held.stage == InputStage::Rejected && held.error &&
            held.error->code == ErrorCode::InvalidState;
 }

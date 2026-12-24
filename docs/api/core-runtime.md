@@ -38,10 +38,9 @@
 
 - `RuntimeState`：`Constructed -> Initializing -> Running -> Stopping -> Quiesced ->
   Stopped`（或任意失败点进入 `Failed`）。
-- `SessionState`：`Opening -> Autonomous`，Human Takeover 走
-  `TakeoverPending -> HumanControlled -> Resuming -> Autonomous`，`Closing -> Closed`。
+- `SessionState`：`Opening -> Autonomous -> Closing -> Closed`，失败进入 `Failed`。
 - `TaskState`：`Idle -> Observing -> Reasoning -> Planning -> Acting -> Verifying` 闭环，
-  加上 `Recovering`、`Pausing/Paused`、`TakeoverSettling/SuspendedForTakeover`、
+  加上 `Recovering`、`Pausing/Paused`、
   `Cancelling` 与终态 `Completed/Failed/Cancelled`。终态自转换幂等，其余终态出边为空。
 
 `task_state_name(TaskState)` 与 `task_state_from_name(string_view)` 共用稳定名称表，
@@ -63,7 +62,7 @@ int main() {
 ### 命令与操作生命周期
 
 - `CommandKind`：串行控制面命令（`OpenSession`、`SubmitTask`、`PauseTask`、
-  `ResumeTask`、`CancelTask`、`CompleteTask`、`RequestTakeover`、`ReleaseTakeover`、
+  `ResumeTask`、`CancelTask`、`CompleteTask`、`CloseSession`、
   `OperationCompletion`、`ShutdownRuntime`、`BeginTaskRecovery`、`StartTask`）。
 - `SubmitTask` 只准入任务。[任务角色](subagents.md)的内部 `StartTask` 在同一控制面按任务、会话、代次领取一次，
   只允许尚未待结算的 `Idle → Observing`，更新控制序号但不增加代次。已接手后迟到的 `reject_task_start` 为 `NoOp`。
@@ -79,7 +78,7 @@ int main() {
 
 ## runtime.hpp：MiraRuntime
 
-宿主面对的串行控制面入口。命令按提交顺序结算；`CommandHandle` 允许等待 receipt 或
+Mira 内部串行控制面，不是宿主的对话服务入口。命令按提交顺序结算；`CommandHandle` 允许等待 receipt 或
 settlement。
 
 ```cpp
@@ -87,8 +86,7 @@ mira::MiraRuntime runtime;                 // RuntimeConfig{worker_threads, exec
 runtime.initialize();
 auto session = runtime.open_session(environment, SessionConfig{principal});
 auto task = runtime.submit_task(session.value().id, TaskSpec{"goal"});
-auto paused = runtime.pause_task(task.value().id);   // resume/cancel 同形
-auto takeover = runtime.request_human_takeover(session.value().id);
+task.value().command.outcome(timeout);    // 检查准入结算后再登记操作
 auto op = runtime.begin_operation(task.value().id, step_id);
 runtime.admit_operation_completion(op.value());
 auto done = runtime.complete_task(task.value().id,
@@ -112,20 +110,16 @@ auto report = runtime.finish_shutdown();   // ShutdownReport{clean, state, pendi
   前等待本地持久确认。出现失败时可重试同一任务的完成命令。最终快照中的
   `completion_evidence` 保留第一次验证的时间与因果序号，`control_sequence` 仍对应生效
   命令。等待确认期间，新增操作返回 `ExecutionUncertain`，迟到结果按 stale 处理。
-  取消、接管和关闭沿用原控制命令。见[持久完成记录器](interaction-coordinator.md#持久任务完成证据)。
-- `begin_operation` / `admit_operation_completion` 是协调者接入点：外部驱动循环（如
-  `AgentLoop`）用它声明操作边界并提交完成。`Paused` 与 `SuspendedForTakeover` 状态的
-  任务不接受新操作（`InvalidState`，[DEC-018](../decisions/DEC-018-takeover-input-release-and-operation-admission.md)）；
-  暂停/接管前已登记的操作按 epoch 语义结算为 stale。
+  取消和关闭沿用原控制命令。见[持久完成记录器](interaction-coordinator.md#持久任务完成证据)。
+- `begin_operation` / `admit_operation_completion` 由内部循环登记与核对操作。`Paused` 期间拒绝新操作
+  （`InvalidState`），暂停前已登记的操作按 epoch 语义结算为 stale。
 - 暂停与恢复的语义：`pause_task` 递增 epoch，在途操作的迟到完成作废；`resume_task`
-  把任务带回 `Observing` 并再次递增 epoch，宿主重新驱动其循环。循环上下文每轮从目标与
+  把任务带回 `Observing` 并再次递增 epoch，由内部编排继续推进。循环上下文每轮从目标与
   常驻指令重建，重新驱动不丢失用户意图，但**不支持从暂停点的执行级续跑**——执行点
   continuation 由 WorkflowRun 恢复语义承载（M8-05，[架构设计 §7.6](../design/agent_harness_and_workflow_architecture.md)）。
-- `request_human_takeover` 生效时任务转入 `SuspendedForTakeover` 并 best-effort 调用
-  `IEnvironment::interrupt()` 释放在途平台输入与环境等待（DEC-018）；`release_human_takeover`
-  后任务回到 `Observing`（恢复前重新观察）。单任务 `cancel_task` 不调用环境级
-  `interrupt`——同会话多任务共享环境，取消单个任务不得打断其他任务的在途操作；会话级
-  收敛（takeover/close/shutdown）才触发放释。
+- 单个任务暂停或取消不调用环境级 `interrupt`，以免打断共享环境的其他工作。会话关闭和 Runtime
+  关闭可以请求解除环境等待，这不是设备已释放的证明。资源占用与恢复由工具和平台适配器处理，
+  见 [DEC-324](../decisions/DEC-324-internal-role-handoff-boundary.md)。
 - `complete_task`（[DEC-017](../decisions/DEC-017-complete-task-command.md)）：以
   `Completed`/`Failed` 收尾任务。终态幂等按状态区分——重复同终态 `NoOp`、冲突终态拒绝；
   仅当 M1 转换表存在合法路径时接受（`Cancelling` 中的任务只能 `Cancelled` 收尾）；

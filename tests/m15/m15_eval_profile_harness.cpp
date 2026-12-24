@@ -1215,11 +1215,11 @@ namespace {
     return record;
 }
 
-// F5 for arms C/D: takeover during the recovery request; no new autonomous
+// F5 for arms C/D: session closes before recovery; no new autonomous
 // action may be admitted afterwards.
-[[nodiscard]] RunRecord drive_takeover(EvalFixture &fixture, Arm arm,
-                                       const WorkflowDefinition &definition,
-                                       const std::string &case_id, int seed, int repeat) {
+[[nodiscard]] RunRecord drive_session_close(EvalFixture &fixture, Arm arm,
+                                            const WorkflowDefinition &definition,
+                                            const std::string &case_id, int seed, int repeat) {
     RunRecord record;
     record.case_id = case_id;
     record.arm = arm;
@@ -1241,23 +1241,18 @@ namespace {
         fixture.workflow_->execute_run(run.value().run_id, drive_context(fixture.session_id_));
     recorder.oracle(driven.has_value() && driven.value().state == WorkflowRunState::WaitingAgent,
                     "must escalate first");
-    // The m14-proven deterministic shape: takeover lands before the attempt,
-    // so admission itself rejects the recovery request (no autonomous
-    // action under takeover, DEC-018/DEC-031 §6).
-    const auto takeover = fixture.runtime_->request_human_takeover(fixture.session_id_);
-    recorder.oracle(takeover.has_value(), "takeover request failed");
-    if (takeover.has_value()) {
-        static_cast<void>(takeover.value().outcome(std::chrono::seconds(2)));
-    }
-    fixture.provider_->add_response(text_response(resume_decision("blocked by takeover")));
+    const auto closed = fixture.runtime_->close_session(fixture.session_id_);
+    recorder.oracle(closed && closed.value().outcome(std::chrono::seconds(2)),
+                    "session close failed");
+    fixture.provider_->add_response(text_response(resume_decision("late recovery")));
     auto orchestrator = fixture.make_orchestrator();
     const auto attempt = orchestrator->attempt_recovery(run.value().run_id);
     recorder.oracle(attempt.has_value() &&
                         attempt.value().outcome == WorkflowRecoveryOutcome::Aborted &&
-                        attempt.value().reason_code == "takeover",
-                    "takeover must abort the attempt");
+                        attempt.value().reason_code == "run-state-changed",
+                    "session close must abort the attempt");
     recorder.oracle(fixture.provider_->consumed() == 0,
-                    "no response may be consumed under takeover");
+                    "no response may be consumed after close");
     static_cast<void>(orchestrator->shutdown());
     collect_workflow_metrics(fixture, record, events_before, true);
     collect_script_tokens(*fixture.provider_, record);
@@ -1299,7 +1294,7 @@ enum class CaseKind : std::uint8_t {
     AgentCancel,
     DecisionInvalid,
     StoreOutage,
-    Takeover,
+    SessionClose,
     ShutdownProbe,
 };
 
@@ -1505,7 +1500,7 @@ struct CaseDef final {
                      eval_workflow("eval-f4", WorkflowPolicy::Recoverable)});
     cases.push_back({"EVP1-F5",
                      'F',
-                     CaseKind::Takeover,
+                     CaseKind::SessionClose,
                      {Arm::C, Arm::D},
                      {},
                      {},
@@ -1573,10 +1568,10 @@ struct CaseDef final {
         }();
     case CaseKind::StoreOutage:
         return drive_store_outage(arm == Arm::D, def.definition, def.id, seed, repeat);
-    case CaseKind::Takeover:
+    case CaseKind::SessionClose:
         return [&]() {
             EvalFixture fixture(seed, tag);
-            return drive_takeover(fixture, arm, def.definition, def.id, seed, repeat);
+            return drive_session_close(fixture, arm, def.definition, def.id, seed, repeat);
         }();
     case CaseKind::ShutdownProbe:
         break;

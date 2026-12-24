@@ -15,8 +15,6 @@ constexpr std::pair<TaskState, std::string_view> kTaskStateNames[] = {
     {TaskState::Recovering, "Recovering"},
     {TaskState::Pausing, "Pausing"},
     {TaskState::Paused, "Paused"},
-    {TaskState::TakeoverSettling, "TakeoverSettling"},
-    {TaskState::SuspendedForTakeover, "SuspendedForTakeover"},
     {TaskState::Cancelling, "Cancelling"},
     {TaskState::Completed, "Completed"},
     {TaskState::Failed, "Failed"},

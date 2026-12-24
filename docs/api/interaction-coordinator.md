@@ -217,7 +217,7 @@ class IUserInputSink {
 
 `recover_work(principal, task, environment, context, verifier)` 对历史或当前已结算工作
 执行 RecoveryPlanner → 新 Observe → 可选宿主 Verify。context 必须有 deadline，
-取消探针应覆盖宿主停止/接管；环境必须是该工作的真实资源映射。宿主先停止旧生产者、
+取消探针应覆盖关闭或工作取消；环境必须是该工作的真实资源映射。宿主先停止旧生产者、
 安全收敛在途控制。verifier 返回 true 是宿主对全部未决副作用及不明投递的核验声明，
 模型文本不能直接授予它。没有核验时 report.ready_for_new_task=false，pin 保留。
 
@@ -549,7 +549,7 @@ Executor 的派发失败单独计数。`close(timeout)` 停止新的周期回调
 [进程强制终止验证](../plans/m30-memory-acceptance.md#history-settled-memory-process-crash)。
 
 cancel_work 先向 Runtime 提交取消，再撤销记忆绑定；close 封闭 owner 探针并撤销
-本协调层绑定。直接 Runtime 接管也会通过任务 epoch 使请求候选失效，但宿主仍须
+本协调层绑定。任务暂停会通过任务 epoch 使请求候选失效，但宿主仍须
 同步 revoke/revise 以关闭全部后台写入权限。关闭顺序：停止前台生产者 → coordinator
 close → service close → Runtime shutdown → 关闭存储及外部 Executor。不要在自动
 接线期间自行修改同一绑定的 revision；冲突会明确报告 stale acknowledgement。

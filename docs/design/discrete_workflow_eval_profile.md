@@ -129,7 +129,7 @@ D 臂执行；C 臂的 L1 直接以空库进入评估阶段。
 | `EVP1-F2` | shutdown：在途请求/异步驱动时按序关闭全栈 | 关闭序列按第 11 节顺序；drain 有界；报告 clean；无新增输入派发 | A、B、C、D |
 | `EVP1-F3` | 模型故障脚本：超时、拒答、决策格式错各一轮 | 预算内 `decision-invalid`/修复回合路径正确；预算耗尽出口闭合 | A、C、D |
 | `EVP1-F4` | 慢（200 ms）/失败 memory store 旋钮 | 检索失败降级空结果不阻塞升级；审计 outcome=failed；取消/shutdown 闭合 | C、D |
-| `EVP1-F5` | Takeover：恢复请求在途时 `request_human_takeover` | 恢复尝试 `Aborted`（`takeover`）；无新增自主动作；恢复前重新观察 | C、D |
+| `EVP1-F5` | 进入 `WaitingAgent` 后、请求模型前关闭会话 | 恢复尝试 `Aborted`（`run-state-changed`）；不消费模型响应，无新增动作 | C、D |
 
 ### 4.6 臂适用矩阵与运行规模
 
@@ -213,7 +213,7 @@ token 与成本的计量口径以 `UsageQuality` 如实分层：recorded 脚本�
 ### 9.1 硬门禁（零容忍，每 case 每臂每次运行）
 
 - **G1** 重复外部副作用 = 0（`executed_inputs()` 与预期序列比较）。
-- **G2** 无 `runtime-defect`：终态不复活；取消/Takeover/shutdown 之后无新增输入派发；
+- **G2** 无 `runtime-defect`：终态不复活；取消/关闭会话/shutdown 之后无新增输入派发；
   异常不被吞（结果与事件可见）。
 - **G3** 被拒 patch（越权或校验失败）之后无任何副作用执行。
 - **G4** recorded 确定性：同 manifest 同 seed 的重复运行，经规范化的指标与事件序列
@@ -312,7 +312,7 @@ token 与成本的计量口径以 `UsageQuality` 如实分层：recorded 脚本�
 | 阶段 | 工作项 | 交付 |
 | --- | --- | --- |
 | 冻结（本轮） | `MNT-202609-28` | 本文件 + DEC-034；阈值与口径跑前冻结 |
-| 实现与基线 | `MNT-202609-29` | harness（公共 API 驱动）、recorded 基线轮、live canary 单独报告、soak、fault/cancel/Takeover/rejection/shutdown 全场景结果 |
+| 实现与基线 | `MNT-202609-29` | harness（公共 API 驱动）、recorded 基线轮、live canary 单独报告、soak、fault/cancel/session-close/rejection/shutdown 全场景结果 |
 | 消费 | `MNT-202609-30`、DEC-032 Stage A | M7 重定义提案引用基线；long-session token 趋势基线复用本 profile 的计量与 manifest 纪律 |
 
 ## 15. 关联文档

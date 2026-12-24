@@ -977,8 +977,6 @@ std::string checkpoint_trigger_name(CheckpointTrigger trigger) {
         return "Watermark";
     case CheckpointTrigger::Pause:
         return "Pause";
-    case CheckpointTrigger::Takeover:
-        return "Takeover";
     case CheckpointTrigger::Shutdown:
         return "Shutdown";
     case CheckpointTrigger::ProjectionMissing:
@@ -1058,7 +1056,7 @@ Result<std::optional<TaskCheckpoint>> CheckpointCoordinator::checkpoint(TaskId t
         return std::optional<TaskCheckpoint>{};
     }
     // Watermark and periodic triggers respect the increment policy; explicit
-    // durability points (pause, takeover, shutdown, missing projection) do not.
+    // durability points (pause, shutdown, missing projection) do not.
     const bool policy_gated =
         trigger == CheckpointTrigger::Watermark || trigger == CheckpointTrigger::PeriodicRebuild;
     if (policy_gated && increment < policy_.min_event_increment) {

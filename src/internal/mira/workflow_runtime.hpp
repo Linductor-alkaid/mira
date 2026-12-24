@@ -750,11 +750,10 @@ class WorkflowRuntime final {
                                  std::uint64_t now_ms, std::uint64_t revision);
     [[nodiscard]] Result<void>
     check_navigation_authority(std::uint64_t revision, const NavigationWorldFacts *binding,
-                               const OperationContext &context,
-                               std::optional<std::uint64_t> epoch = {}) const;
+                               const OperationContext &context) const;
     [[nodiscard]] Result<ScreenStateSnapshot>
     observe_navigation_screen(const NavigationWorldFacts &binding, const OperationContext &context,
-                              std::uint64_t revision, std::uint64_t epoch);
+                              std::uint64_t revision);
     [[nodiscard]] bool navigation_context_installed() const;
 
     // Stage F learning loop (DEC-030). record_episode runs on the settling

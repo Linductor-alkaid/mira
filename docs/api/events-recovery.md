@@ -110,7 +110,7 @@ Replay 侧 Provider（`model_replay.hpp`）共同保证：回放只返回录制�
 - `ICheckpointStore`：`put()` / `latest()` / `latest_at_or_before(task, max_sequence)`
   （恢复只选择不超过 durable sequence 的检查点）/ `count()` / `erase_task()`。
 - `CheckpointCoordinator`：协调 EventStore 与 store 的确定性调度写入
-  （pause/Takeover/shutdown/水位触发与投影缺失重建，见 M4-07）。
+  （pause/shutdown/水位触发与投影缺失重建，见 M4-07）。
 
 ## task_recovery.hpp
 

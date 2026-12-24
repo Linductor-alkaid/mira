@@ -1,5 +1,8 @@
 # Mira Runtime 设计文档
 
+> **M48-06 修订（2026-12-21）**：下文的会话接管命令、专属状态及向任务、子执行和恢复传播的约定已废止。
+> 以 [DEC-324](../decisions/DEC-324-internal-role-handoff-boundary.md) 和[运行生命周期 §3](runtime-lifecycle.md)为准：工具让出共享资源，部署者不接管智能体。
+
 > 状态：Active  
 > 版本：0.8
 > 更新日期：2026-12-21

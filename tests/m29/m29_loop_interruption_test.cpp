@@ -269,7 +269,7 @@ int admitted_action_verifies_before_processing_correction() {
     return 0;
 }
 int runtime_control_invalidates_late_completion() {
-    for (bool takeover : {false, true}) {
+    for (bool pause : {false, true}) {
         for (bool device : {false, true}) {
             CoordinatorFixture host;
             MIRA_CHECK(host.start());
@@ -287,9 +287,8 @@ int runtime_control_invalidates_late_completion() {
             AgentLoop agent(host.environment_, *model.gateway_);
             bool controlled = false;
             model.provider_->on_after_response(0, [&] {
-                const auto command =
-                    takeover ? host.runtime_->request_human_takeover(model.spec_.session_id)
-                             : host.coordinator_->cancel_work(model.spec_.task_id);
+                const auto command = pause ? host.runtime_->pause_task(model.spec_.task_id)
+                                           : host.coordinator_->cancel_work(model.spec_.task_id);
                 if (command) {
                     const auto outcome = command.value().outcome(std::chrono::seconds(2));
                     controlled = outcome && outcome.value().status == SettlementStatus::Applied;

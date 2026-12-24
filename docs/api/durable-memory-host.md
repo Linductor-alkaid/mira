@@ -1047,7 +1047,7 @@ if (!poller)
 ```
 
 授权回调返回当前获准主体，或返回拒绝原因。获准的目标通过 Runtime 提交并绑定持久准入
-及完成记录器。派发不明时凭有效授权按原操作 ID 对账，人工接管期间也可运行该只读查询。
+及完成记录器。派发不明时凭有效授权按原操作 ID 对账，此只读查询不派发新工作。
 一次性目标在成功完成后由派发器按事件证据兑现。
 
 `start_task` 是可选的 `GoalDispatchTaskStarter`，接收目标标题和任务上下文。回执登记后，
@@ -1062,7 +1062,7 @@ Executor 扫描内运行，可用上下文的任务、会话与世代构造 `Age
 常驻授权核对原准入回执。定位器用原操作、会话和任务查找同一事件库中的结果，返回空值时
 目标保持待兑现。验证器复用 `GoalDispatchCompletionVerifier`。这两个回调在派发周期内
 运行，须遵守传入的取消和截止时间。完成证明写入前复核授权，授权型目标库也须允许
-`RecordDispatchCompletion`。该流程保留原任务和派发回执，人工接管期间也可运行。
+`RecordDispatchCompletion`。该流程保留原任务和派发回执，不依赖当前会话仍可派发新任务。
 见 [DEC-231](../decisions/DEC-231-recover-coordinated-goal-completion.md)。
 
 `dispatch_recurring` 默认为 `false`。启用时，授权型目标库也需允许重复计划资源的
@@ -1380,7 +1380,7 @@ current_dispatch_principal, context)`。目标会话须处于自主状态并属�
 `verify_occurrence_completion_source`。这条路径可独立于 `recover_interrupted` 启用。
 原任务已从 Runtime 丢失时，派发器先核对持久准入，再将当前触发的派发键交给结果定位器。
 校验器返回结果实际完成的时间。若缺少源事件，扫描可继续进入已启用的环境核验与续跑。
-定位或校验失败会写入派发状态，后续扫描可重试。当前会话处于人工接管时仍可对账已发生的结果。
+定位或校验失败会写入派发状态，后续扫描可重试。当前会话关闭后仍可对账已发生的结果。
 
 显式宿主也可调用 `record_occurrence_completion(key, events, source, verifier, context)`。
 授权型目标库要求 `RecurringPlan` 上的 `RecordDispatchCompletion` 权限。协调扫描还使用

@@ -310,9 +310,6 @@ enum class RuntimeState : std::uint8_t {
 enum class SessionState : std::uint8_t {
     Opening,
     Autonomous,
-    TakeoverPending,
-    HumanControlled,
-    Resuming,
     Closing,
     Closed,
     Failed,
@@ -328,8 +325,6 @@ enum class TaskState : std::uint8_t {
     Recovering,
     Pausing,
     Paused,
-    TakeoverSettling,
-    SuspendedForTakeover,
     Cancelling,
     Completed,
     Failed,
@@ -382,7 +377,7 @@ enum class TaskState : std::uint8_t {
 }
 
 [[nodiscard]] inline bool valid_session_transition(SessionState from, SessionState to) noexcept {
-    if (from == to && (from == SessionState::Autonomous || from == SessionState::HumanControlled ||
+    if (from == to && (from == SessionState::Autonomous ||
                        from == SessionState::Closing || from == SessionState::Closed ||
                        from == SessionState::Failed)) {
         return true;
@@ -392,17 +387,7 @@ enum class TaskState : std::uint8_t {
         return to == SessionState::Autonomous || to == SessionState::Failed ||
                to == SessionState::Closing;
     case SessionState::Autonomous:
-        return to == SessionState::TakeoverPending || to == SessionState::Closing ||
-               to == SessionState::Failed;
-    case SessionState::TakeoverPending:
-        return to == SessionState::HumanControlled || to == SessionState::Closing ||
-               to == SessionState::Failed;
-    case SessionState::HumanControlled:
-        return to == SessionState::Resuming || to == SessionState::Closing ||
-               to == SessionState::Failed;
-    case SessionState::Resuming:
-        return to == SessionState::Autonomous || to == SessionState::Failed ||
-               to == SessionState::Closing;
+        return to == SessionState::Closing || to == SessionState::Failed;
     case SessionState::Closing:
         return to == SessionState::Closed || to == SessionState::Failed;
     case SessionState::Closed:
@@ -419,38 +404,30 @@ enum class TaskState : std::uint8_t {
     switch (from) {
     case TaskState::Idle:
         return to == TaskState::Observing || to == TaskState::Pausing ||
-               to == TaskState::Cancelling || to == TaskState::TakeoverSettling;
+               to == TaskState::Cancelling;
     case TaskState::Observing:
         return to == TaskState::Reasoning || to == TaskState::Recovering ||
-               to == TaskState::Pausing || to == TaskState::Cancelling ||
-               to == TaskState::TakeoverSettling;
+               to == TaskState::Pausing || to == TaskState::Cancelling;
     case TaskState::Reasoning:
         return to == TaskState::Planning || to == TaskState::Recovering ||
-               to == TaskState::Pausing || to == TaskState::Cancelling ||
-               to == TaskState::TakeoverSettling;
+               to == TaskState::Pausing || to == TaskState::Cancelling;
     case TaskState::Planning:
         return to == TaskState::Acting || to == TaskState::Observing ||
                to == TaskState::Recovering || to == TaskState::Pausing ||
-               to == TaskState::Cancelling || to == TaskState::TakeoverSettling;
+               to == TaskState::Cancelling;
     case TaskState::Acting:
         return to == TaskState::Verifying || to == TaskState::Recovering ||
-               to == TaskState::Pausing || to == TaskState::Cancelling ||
-               to == TaskState::TakeoverSettling;
+               to == TaskState::Pausing || to == TaskState::Cancelling;
     case TaskState::Verifying:
         return to == TaskState::Observing || to == TaskState::Completed ||
                to == TaskState::Recovering || to == TaskState::Pausing ||
-               to == TaskState::Cancelling || to == TaskState::TakeoverSettling;
+               to == TaskState::Cancelling;
     case TaskState::Recovering:
         return to == TaskState::Observing || to == TaskState::Failed || to == TaskState::Pausing ||
-               to == TaskState::Cancelling || to == TaskState::TakeoverSettling;
+               to == TaskState::Cancelling;
     case TaskState::Pausing:
         return to == TaskState::Paused || to == TaskState::Cancelling;
     case TaskState::Paused:
-        return to == TaskState::Observing || to == TaskState::TakeoverSettling ||
-               to == TaskState::Cancelling;
-    case TaskState::TakeoverSettling:
-        return to == TaskState::SuspendedForTakeover || to == TaskState::Cancelling;
-    case TaskState::SuspendedForTakeover:
         return to == TaskState::Observing || to == TaskState::Cancelling;
     case TaskState::Cancelling:
         return to == TaskState::Cancelled;
@@ -470,8 +447,6 @@ enum class CommandKind : std::uint8_t {
     ResumeTask,
     CancelTask,
     CompleteTask,
-    RequestTakeover,
-    ReleaseTakeover,
     OperationCompletion,
     ShutdownRuntime,
     // Stage C (DEC-023): carries a WorkflowRun escalation into WaitingAgent;

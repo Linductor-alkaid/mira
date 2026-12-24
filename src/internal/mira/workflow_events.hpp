@@ -215,7 +215,7 @@ struct WorkflowLessonRecordedEvent final {
 // The settled outcome of one agent-side recovery attempt. PatchedAndResumed /
 // ResumedWithoutPatch / CancelRequested changed the run through the existing
 // public exits; DeferredToHost asks the host to decide (Run stays
-// WaitingAgent); Aborted ended on an external condition (cancel, takeover,
+// WaitingAgent); Aborted ended on an external condition (cancel,
 // shutdown, state drift, model unavailable, duplicate notification) and may
 // be retried after the condition clears.
 enum class WorkflowRecoveryOutcome : std::uint8_t {
@@ -245,7 +245,7 @@ struct WorkflowRecoveryAttemptedEvent final {
     // The carrier task the recovery model request was attributed to.
     TaskId task_id;
     WorkflowRecoveryOutcome outcome = WorkflowRecoveryOutcome::Aborted;
-    // Closed-set reason code (e.g. "not-waiting-agent", "takeover",
+    // Closed-set reason code (e.g. "not-waiting-agent",
     // "decision-invalid", "patch-rejected:<code>", "cancelled"); empty when
     // the outcome itself carries the cause.
     std::string reason_code;

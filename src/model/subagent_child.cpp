@@ -48,7 +48,7 @@ void SubagentCoordinator::State::settle(const std::shared_ptr<Child> &child, Sub
         }
     }
     const std::lock_guard lock(mutex);
-    // Late model success cannot override cancellation, deadline or takeover.
+    // Late model success cannot override cancellation or a deadline.
     if (active_execution.expired() || cancelled.load() || child->cancelled.load()) {
         status = SubagentStatus::Cancelled;
         answer.clear();

@@ -110,9 +110,7 @@ TaskState task_state_for_run_state(WorkflowRunState state) noexcept {
         return TaskState::Acting;
     case WorkflowRunState::Paused:
     case WorkflowRunState::WaitingUser:
-        // Waiting on a user decision point carries the pause-family safety
-        // semantics: no autonomous actions, platform input released
-        // (DEC-020 §2).
+        // The carrier pause blocks new operations; it does not prove input release.
         return TaskState::Paused;
     case WorkflowRunState::WaitingAgent:
         return TaskState::Recovering;
@@ -135,7 +133,7 @@ bool run_task_state_compatible(WorkflowRunState run, TaskState task) noexcept {
         return task == TaskState::Idle || task == TaskState::Cancelling;
     case WorkflowRunState::Running:
         // While the run view is Running the task may be executing any phase or
-        // settling a control request (pause/cancel/takeover); the run view
+        // settling a control request (pause/cancel); the run view
         // only moves once the in-flight step has settled (DEC-020 §2).
         switch (task) {
         case TaskState::Observing:
@@ -145,17 +143,13 @@ bool run_task_state_compatible(WorkflowRunState run, TaskState task) noexcept {
         case TaskState::Verifying:
         case TaskState::Pausing:
         case TaskState::Cancelling:
-        case TaskState::TakeoverSettling:
             return true;
         default:
             return false;
         }
     case WorkflowRunState::Paused:
     case WorkflowRunState::WaitingUser:
-        // SuspendedForTakeover is the takeover-specific carrier of the pause
-        // semantics (platform input released, no autonomous actions).
-        return task == TaskState::Paused || task == TaskState::SuspendedForTakeover ||
-               task == TaskState::Cancelling;
+        return task == TaskState::Paused || task == TaskState::Cancelling;
     case WorkflowRunState::WaitingAgent:
         return task == TaskState::Recovering || task == TaskState::Cancelling;
     case WorkflowRunState::Completed:

@@ -437,7 +437,7 @@ Unknown/Dispatched/side-effect flag 写 uncertain，未知/执行异常或错误
 传播给调用方，主循环返回 Failed/Cancelled；普通 Observer/诊断 append 不承担提交门槛。
 
 耐久派发的内部验证见[动作日志测试](../../tests/m1/m1_action_journal_test.cpp)，不证明真实平台
-Takeover 或断电保证。完整职责与兼容性见
+输入释放或断电保证。完整职责与兼容性见
 [DEC-075](../decisions/DEC-075-agent-loop-journaled-input-dispatch.md)。
 
 ## tool_executor.hpp：BuiltIn 工具执行边界
