@@ -19,6 +19,10 @@ class SqliteCommitmentService final : public ICommitmentService {
     [[nodiscard]] Result<std::vector<CommitmentSnapshot>>
     due(WallTimePoint cutoff, const OperationContext &) const override;
 
+    [[nodiscard]] Result<CommitmentDueNotificationReceipt>
+    notify_due(std::string id, std::uint64_t expected_revision, WallTimePoint due_at,
+               EventId evidence, WallTimePoint notified_at, const OperationContext &) override;
+
     [[nodiscard]] Result<CommitmentMutationReceipt>
     adjust(const CommitmentAdjustment &, EventId evidence,
            const OperationContext &) override;

@@ -93,6 +93,19 @@ struct GoalReminderReceipt final {
     bool idempotent_replay = false;
 };
 
+struct GoalDueNotification final {
+    GoalTime due_at{};
+    EventId evidence;
+    GoalTime notified_at{};
+    std::uint64_t revision = 0;
+    friend bool operator==(const GoalDueNotification &, const GoalDueNotification &) = default;
+};
+
+struct GoalDueNotificationReceipt final {
+    GoalDueNotification notification;
+    bool idempotent_replay = false;
+};
+
 struct GoalDueCursor final {
     GoalTime due_at;
     Id128 goal;
@@ -333,6 +346,7 @@ enum class GoalStoreOperation : std::uint8_t {
     Erase,
     ReadHistory,
     RecordReminder,
+    RecordDueNotification,
     Replace,
     Cancel,
     RecordOccurrence,
@@ -446,6 +460,9 @@ class SqliteGoalStore final {
     correction_history(const GoalKey &key) const;
     [[nodiscard]] Result<GoalReminderReceipt>
     record_reminder(const GoalKey &key, std::uint64_t expected_revision, GoalReminder reminder);
+    [[nodiscard]] Result<GoalDueNotificationReceipt> record_due_notification(
+        const GoalKey &key, std::uint64_t expected_revision, GoalTime due_at, EventId evidence,
+        GoalTime notified_at);
 
     [[nodiscard]] Result<RecurringPlanRecord> create_plan(const GoalKey &key,
                                                           RecurringPlanDefinition definition);

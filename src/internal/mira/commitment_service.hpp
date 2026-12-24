@@ -47,6 +47,13 @@ struct CommitmentMutationReceipt final {
     EventId evidence;
 };
 
+struct CommitmentDueNotificationReceipt final {
+    CommitmentSnapshot commitment;
+    EventId evidence;
+    WallTimePoint notified_at{};
+    bool idempotent_replay = false;
+};
+
 class ICommitmentService {
   public:
     virtual ~ICommitmentService() = default;
@@ -60,6 +67,12 @@ class ICommitmentService {
     // Discovery is read-only; it does not notify the decision role or create a task.
     [[nodiscard]] virtual Result<std::vector<CommitmentSnapshot>>
     due(WallTimePoint cutoff, const OperationContext &) const = 0;
+
+    // Records one durable notification for the current due instant. Repeating the
+    // same commitment/due instant is an idempotent replay, not a second wake-up.
+    [[nodiscard]] virtual Result<CommitmentDueNotificationReceipt>
+    notify_due(std::string id, std::uint64_t expected_revision, WallTimePoint due_at,
+               EventId evidence, WallTimePoint notified_at, const OperationContext &) = 0;
 
     // `evidence` is allocated by the caller and must be durably associated by
     // the implementation with the successful state change before returning.

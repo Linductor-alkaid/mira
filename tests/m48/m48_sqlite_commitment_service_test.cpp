@@ -98,13 +98,63 @@ int adapter_discovers_only_due_pending_commitments() {
                           cutoff - 4h, cutoff - 2h, cutoff - 1h};
     MIRA_CHECK(fixture.store->create(expired_key, std::move(expired)));
 
+    WallTimePoint due_at{};
+    {
+        SqliteCommitmentService service(*fixture.store, fixture.owner);
+        const auto listed = service.due(
+            WallTimePoint{std::chrono::duration_cast<std::chrono::nanoseconds>(cutoff.time_since_epoch())},
+            context());
+        MIRA_CHECK(listed && listed.value().size() == 1);
+        MIRA_CHECK(listed.value().front().id == due_key.id.to_string());
+        MIRA_CHECK(listed.value().front().state == CommitmentLifecycleState::Pending);
+        due_at = listed.value().front().due_at.value();
+    }
+
+    const auto first_evidence = EventId::generate();
+    {
+        SqliteCommitmentService service(*fixture.store, fixture.owner);
+        auto notified = service.notify_due(due_key.id.to_string(), 1, due_at, first_evidence,
+                                           due_at + 1min, context());
+        MIRA_CHECK(notified && !notified.value().idempotent_replay &&
+                   notified.value().evidence == first_evidence);
+        auto replay = service.notify_due(due_key.id.to_string(), 1, due_at, EventId::generate(),
+                                         due_at + 1min, context());
+        MIRA_CHECK(replay && replay.value().idempotent_replay &&
+                   replay.value().evidence == first_evidence);
+    }
+
+    // The durable receipt must survive a store/runtime restart; a new adapter
+    // must replay the original evidence rather than emit a second notification.
+    MIRA_CHECK(fixture.reopen());
+    SqliteCommitmentService restarted(*fixture.store, fixture.owner);
+    auto after_restart = restarted.notify_due(due_key.id.to_string(), 1, due_at,
+                                              EventId::generate(), due_at + 1min, context());
+    MIRA_CHECK(after_restart && after_restart.value().idempotent_replay &&
+               after_restart.value().evidence == first_evidence);
+    return 0;
+}
+
+int due_notification_schema_migrates_from_previous_version() {
+    GoalFixture fixture(4, 4);
+    MIRA_CHECK(fixture.reopen());
+    const auto key = GoalKey{fixture.owner, Id128::generate()};
+    const auto due = fixture.now - 1h;
+    MIRA_CHECK(fixture.store->create(key, commitment(fixture, "migrate due notification", due,
+                                                   fixture.now + 2h)));
+
+    // Simulate a 1.12 database that predates the durable due-notification table.
+    MIRA_CHECK(fixture.update_database(
+        "DROP TABLE goal_due_notifications;"
+        "UPDATE store_meta SET value='1.12' WHERE key='schema_version';"));
+    MIRA_CHECK(fixture.reopen());
+
     SqliteCommitmentService service(*fixture.store, fixture.owner);
-    const auto listed = service.due(
-        WallTimePoint{std::chrono::duration_cast<std::chrono::nanoseconds>(cutoff.time_since_epoch())},
-        context());
-    MIRA_CHECK(listed && listed.value().size() == 1);
-    MIRA_CHECK(listed.value().front().id == due_key.id.to_string());
-    MIRA_CHECK(listed.value().front().state == CommitmentLifecycleState::Pending);
+    const auto due_at = WallTimePoint{
+        std::chrono::duration_cast<std::chrono::nanoseconds>(due.time_since_epoch())};
+    auto notified = service.notify_due(key.id.to_string(), 1, due_at, EventId::generate(),
+                                       WallTimePoint{std::chrono::system_clock::now().time_since_epoch()},
+                                       context());
+    MIRA_CHECK(notified && !notified.value().idempotent_replay);
     return 0;
 }
 
@@ -124,5 +174,6 @@ int adapter_rejects_cancelled_operation() {
 int main() {
     return adapter_reads_and_mutates_only_bound_commitments() +
            adapter_discovers_only_due_pending_commitments() +
+           due_notification_schema_migrates_from_previous_version() +
            adapter_rejects_cancelled_operation();
 }

@@ -250,6 +250,12 @@ class FakeCommitmentService final : public ICommitmentService {
         return records;
     }
 
+    Result<CommitmentDueNotificationReceipt>
+    notify_due(std::string, std::uint64_t, WallTimePoint, EventId evidence,
+               WallTimePoint notified_at, const OperationContext &) override {
+        return CommitmentDueNotificationReceipt{records.front(), evidence, notified_at, false};
+    }
+
     Result<CommitmentMutationReceipt> adjust(const CommitmentAdjustment &adjustment,
                                              EventId evidence,
                                              const OperationContext &) override {

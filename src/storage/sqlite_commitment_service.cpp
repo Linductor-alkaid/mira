@@ -142,6 +142,38 @@ SqliteCommitmentService::due(WallTimePoint cutoff, const OperationContext &conte
     return result;
 }
 
+Result<CommitmentDueNotificationReceipt>
+SqliteCommitmentService::notify_due(std::string id, std::uint64_t expected_revision,
+                                   WallTimePoint due_at, EventId evidence,
+                                   WallTimePoint notified_at, const OperationContext &context) {
+    if (auto checked = check_context(context); !checked)
+        return checked.error();
+    if (expected_revision == 0)
+        return commitment_error(ErrorCode::InvalidArgument, "commitment revision is required");
+    if (auto checked = validate_evidence(evidence); !checked)
+        return checked.error();
+
+    auto key = key_for(owner_, id);
+    if (!key)
+        return key.error();
+    auto current = read_commitment(store_, key.value());
+    if (!current)
+        return current.error();
+    if (current.value().state != GoalState::Pending ||
+        current.value().revision != expected_revision || !current.value().definition->due_at ||
+        to_wall_time(*current.value().definition->due_at) != due_at)
+        return commitment_error(ErrorCode::InvalidState, "commitment changed before notification");
+
+    auto recorded = store_.record_due_notification(
+        key.value(), expected_revision, to_goal_time(due_at), evidence, to_goal_time(notified_at));
+    if (!recorded)
+        return recorded.error();
+    return CommitmentDueNotificationReceipt{snapshot(current.value()),
+                                           recorded.value().notification.evidence,
+                                           to_wall_time(recorded.value().notification.notified_at),
+                                           recorded.value().idempotent_replay};
+}
+
 Result<CommitmentMutationReceipt>
 SqliteCommitmentService::adjust(const CommitmentAdjustment &adjustment, EventId evidence,
                                const OperationContext &context) {

@@ -83,8 +83,12 @@
   - [x] 到期查询已加入同一 `ICommitmentService` 状态边界：`due(cutoff)` 只发现绑定 owner
     下已到期且仍为 Pending 的约定，不通知角色、不创建任务；SQLite 适配器复用现有
     `SqliteGoalStore::due` 分页查询并保持 owner 隔离。
-  - [ ] 持久通知去重和重启恢复仍未完成；本切片不添加临时扫描器、宿主入口或第二调度器。
-    详见 [DEC-326](../decisions/DEC-326-commitment-tools-core-seam.md)。
+  - [x] 持久通知去重已落在状态层：`notify_due` 以 `(owner, commitment, due_at)` 为幂等键，
+    重复调用返回首次 evidence，不重复产生通知记录；`goal_due_notifications` 随状态库迁移到
+    schema `1.13`，重开同一 SQLite 数据库后仍能重放首次 receipt。测试覆盖同进程重放和重启恢复。
+  - [ ] 统一通知调度仍未接线：尚未由 Kairo one-shot timer 驱动 `due` 发现并复用统一
+    `send_message` 投递给决策角色，也尚未完成重启后重新挂载未投递 timer；本切片不添加临时扫描器、
+    宿主入口或第二调度器。详见 [DEC-326](../decisions/DEC-326-commitment-tools-core-seam.md)。
 
 随后完成 M48-04 真实目标验证、SubAgent 与 Workflow 接续，合验 M48-06，最后才解锁 B03。
 
@@ -545,7 +549,8 @@ M48 不以类、接口或单元测试存在作为完成依据。退出前必须�
 
 ## 风险与阻塞
 
-- 旧派发和专用续派已撤，当前没有自动到期通知。M48-12 复用统一收件和时间调度，不恢复扫描器或用旧专线代发。
+- 旧派发和专用续派已撤；当前仅完成到期发现与持久通知去重，尚没有真正的自动到期通知。
+  后续 M48-12 必须复用统一收件和 Kairo 时间调度，不恢复扫描器或用旧专线代发。
 - 任务空闲不占运行中的 worker。任务协调器、最近一次结果与工作前文仍在进程内，任务服务关闭才统一释放；
   终态回收随 M48-04 合验。当前任务历史不是长期记忆；M48-11 已接入角色工作上下文与统一检索，
   记忆整理、评分和跨角色行为写入仍待 M48-05。
@@ -567,3 +572,19 @@ M48 不以类、接口或单元测试存在作为完成依据。退出前必须�
 - [新版实施顺序](../design/implementation-sequence.md)
 - [DEC-317](../decisions/DEC-317-role-context-and-action.md)
 - [DEC-321](../decisions/DEC-321-real-service-dependencies.md)
+
+### M48-12 持久到期通知去重切片（2026-12-24）
+
+新增 `ICommitmentService::notify_due` 与状态层
+`SqliteGoalStore::record_due_notification`。通知收据以 `(tenant, owner, goal_id, due_at)`
+为持久幂等键，记录首次 `evidence`、revision 和 `notified_at`；同一约定同一到期时刻重复
+发现时只返回首次收据，不重复产生通知记录。Goal Store schema 从 `1.12` 迁移到 `1.13`，
+新表在新库创建、旧库升级时均执行。
+
+`tests/m48/m48_sqlite_commitment_service_test.cpp` 覆盖首次记录、同进程重复调用以及关闭并
+重开 SQLite 状态库后的重复调用；重开后仍返回首次 evidence，证明去重状态不依赖进程内内存。
+该切片只完成持久通知准入，不代表已经唤醒决策角色，也不自动创建任务。
+
+仍未完成：由统一 Kairo one-shot timer 驱动到期发现、复用 `send_message` 只投递决策角色、
+重启后重新挂载未投递 timer，以及真实 runtime/host 的 `GoalOwner` 授权装配。禁止以临时扫描器、
+宿主 callback 或第二条 AgentLoop 路线填补这些缺口。

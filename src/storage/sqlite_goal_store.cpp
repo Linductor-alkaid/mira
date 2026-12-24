@@ -50,6 +50,11 @@ constexpr const char *kGoalTable =
 constexpr const char *kGoalIndexes =
     "CREATE INDEX goals_due ON goals(tenant,owner,due_at,id) WHERE state=0;"
     "CREATE INDEX goals_by_owner_state ON goals(tenant,owner,state,id);";
+constexpr const char *kDueNotificationSchema =
+    "CREATE TABLE IF NOT EXISTS goal_due_notifications(tenant TEXT NOT NULL,owner TEXT NOT NULL,goal_id TEXT NOT NULL,"
+    " due_at INTEGER NOT NULL,revision INTEGER NOT NULL,evidence TEXT NOT NULL,notified_at INTEGER NOT NULL,"
+    " PRIMARY KEY(tenant,owner,goal_id,due_at));"
+    "CREATE INDEX IF NOT EXISTS goal_due_notifications_owner ON goal_due_notifications(tenant,owner,notified_at);";
 constexpr const char *kGoalHistorySchema =
     "CREATE TABLE goal_corrections(tenant TEXT NOT NULL,owner TEXT NOT NULL,goal_id TEXT NOT NULL,"
     " revision INTEGER NOT NULL,kind INTEGER NOT NULL,title TEXT NOT NULL,source_event TEXT NOT "
@@ -550,6 +555,63 @@ Result<GoalReminderReceipt> store_reminder(sqlite3 *db, const GoalKey &key, std:
     return GoalReminderReceipt{expected, reminder, false};
 }
 
+Result<GoalDueNotificationReceipt>
+store_due_notification(sqlite3 *db, const GoalKey &key, std::uint64_t expected_revision,
+                       GoalTime due_at, EventId evidence, GoalTime notified_at) {
+    Transaction transaction(db);
+    if (!transaction.valid())
+        return goal_error(ErrorCode::Unavailable, "goal due notification transaction unavailable");
+    if (evidence.is_nil() || !valid_time(due_at) || !valid_time(notified_at) ||
+        notified_at < due_at)
+        return goal_error(ErrorCode::InvalidArgument, "invalid goal due notification");
+
+    Statement prior(
+        db, "SELECT revision,evidence,notified_at FROM goal_due_notifications"
+            " WHERE tenant=?1 AND owner=?2 AND goal_id=?3 AND due_at=?4");
+    if (!prior.valid() || !bind_key(prior, key) || !bind_time(prior, 4, due_at))
+        return goal_error(ErrorCode::Internal, "goal due notification read preparation failed");
+    const auto step = sqlite3_step(prior.get());
+    if (step == SQLITE_ROW) {
+        const auto stored_evidence = EventId::parse(column_text(prior, 1));
+        const auto stored_notified_at = column_time(prior, 2);
+        if (!stored_evidence || !stored_notified_at)
+            return goal_error(ErrorCode::Internal, "goal due notification row is corrupt");
+        return GoalDueNotificationReceipt{
+            GoalDueNotification{due_at, *stored_evidence, *stored_notified_at,
+                                static_cast<std::uint64_t>(sqlite3_column_int64(prior.get(), 0))},
+            true};
+    }
+    if (step != SQLITE_DONE)
+        return goal_error(ErrorCode::Internal, "goal due notification read failed");
+
+    auto record = read_goal(db, key);
+    if (!record)
+        return record.error();
+    if (!record.value() || record.value()->state != GoalState::Pending ||
+        record.value()->revision != expected_revision || !record.value()->definition ||
+        record.value()->definition->kind != GoalKind::Commitment)
+        return goal_error(ErrorCode::InvalidState, "goal is unavailable for due notification");
+    const auto &definition = *record.value()->definition;
+    if (!definition.due_at || *definition.due_at != due_at)
+        return goal_error(ErrorCode::InvalidState, "commitment due time changed");
+    if (definition.expires_at && notified_at >= *definition.expires_at)
+        return goal_error(ErrorCode::InvalidArgument,
+                          "commitment notification is outside its lifetime");
+
+    Statement insert(db, "INSERT INTO goal_due_notifications"
+                         "(tenant,owner,goal_id,due_at,revision,evidence,notified_at)"
+                         " VALUES(?1,?2,?3,?4,?5,?6,?7)");
+    if (!insert.valid() || !bind_key(insert, key) || !bind_time(insert, 4, due_at) ||
+        !bind_revision(insert, 5, expected_revision) ||
+        !bind_text(insert, 6, evidence.to_string()) || !bind_time(insert, 7, notified_at) ||
+        sqlite3_step(insert.get()) != SQLITE_DONE)
+        return goal_error(ErrorCode::Internal, "goal due notification write failed");
+    if (auto committed = transaction.commit(); !committed)
+        return committed.error();
+    return GoalDueNotificationReceipt{
+        GoalDueNotification{due_at, evidence, notified_at, expected_revision}, false};
+}
+
 } // namespace
 
 std::optional<GoalTime> storage::first_plan_occurrence(const RecurringPlanDefinition &plan) {
@@ -795,7 +857,8 @@ Result<std::unique_ptr<SqliteGoalStore>> SqliteGoalStore::open_impl(kairo::Execu
     db.busy_timeout = std::min(options.operation_timeout, std::chrono::milliseconds{5000});
     const std::string schema =
         std::string("CREATE TABLE store_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);") +
-        kGoalTable + kGoalIndexes + kRecurringSchema + kGoalHistorySchema + kCalendarSchema +
+        kGoalTable + kGoalIndexes + kRecurringSchema + kGoalHistorySchema + kDueNotificationSchema +
+        kCalendarSchema +
         storage::kGoalDispatchSchema + storage::kRecurringDispatchSchema +
         storage::kGoalContinuationSchema + storage::kOccurrenceRecoverySchema +
         storage::kCommitmentReceiptSchema + storage::kOccurrenceContinuationSchema +
@@ -803,7 +866,7 @@ Result<std::unique_ptr<SqliteGoalStore>> SqliteGoalStore::open_impl(kairo::Execu
     auto opened = storage::open_reference_store(
         db,
         {"goal-store",
-         {1, 12},
+         {1, 13},
          schema.c_str(),
          goal_error,
          [](sqlite3 *database, SchemaVersion previous) {
@@ -857,8 +920,14 @@ Result<std::unique_ptr<SqliteGoalStore>> SqliteGoalStore::open_impl(kairo::Execu
                      !migrated)
                      return migrated;
              }
-             if (auto migrated = storage::exec_sql(database, storage::kDelegationSchema); !migrated)
-                 return migrated;
+             if (previous.minor < 12) {
+                 if (auto migrated = storage::exec_sql(database, storage::kDelegationSchema); !migrated)
+                     return migrated;
+             }
+             if (previous.minor < 13) {
+                 if (auto migrated = storage::exec_sql(database, kDueNotificationSchema); !migrated)
+                     return migrated;
+             }
              if (previous.minor >= 11)
                  return Result<void>{};
              return storage::exec_sql(database,
@@ -1021,6 +1090,20 @@ Result<GoalReminderReceipt> SqliteGoalStore::record_reminder(const GoalKey &key,
         [key, expected_revision, reminder,
          capacity = impl_->options.max_reminders_per_goal](sqlite3 *db) {
             return store_reminder(db, key, expected_revision, reminder, capacity);
+        });
+}
+
+Result<GoalDueNotificationReceipt> SqliteGoalStore::record_due_notification(
+    const GoalKey &key, std::uint64_t expected_revision, GoalTime due_at, EventId evidence,
+    GoalTime notified_at) {
+    if (!valid_key(key) || expected_revision == 0 || expected_revision >= kMaxSqlInteger ||
+        evidence.is_nil() || !valid_time(due_at) || !valid_time(notified_at) ||
+        notified_at < due_at)
+        return goal_error(ErrorCode::InvalidArgument, "invalid goal due notification");
+    return impl_->run<GoalDueNotificationReceipt>(
+        {key.owner, Resource::Goal, Operation::RecordDueNotification, key.id},
+        [key, expected_revision, due_at, evidence, notified_at](sqlite3 *db) {
+            return store_due_notification(db, key, expected_revision, due_at, evidence, notified_at);
         });
 }
 
