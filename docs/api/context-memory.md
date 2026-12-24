@@ -399,6 +399,10 @@ Verified Event 到 Memory candidate 的确定性管道：
 - 冲突检测与处置（设计 §13.5，DEC-115 修订）：冲突检索用 `MemoryQuery::claim_key`
   按归一化主语收窄（有界 64 条），Core 侧自己复核主语是否相等，不信任后端的过滤。
   同主语命中集按 `memory_same_claim` 分类处置：
+  - 候选来源身份统一以原始 `EventId` 表示。共享准入点会保留首次出现顺序、去除重复
+    event ID，并将候选 `evidence` 与 `proposed.provenance` 合并；nil event ID 直接拒绝。
+    因而不同候选生产路径不会因为只携带部分来源而丢失证据，模型重复 citation 也不会重复
+    计数。
   - **duplicate 族**（key+value 全等）：新独立事件 → `AppendEvidence`（provenance
     幂等合并，版本链不动，`"evidence-appended"`）；验证级别严格更高且有证据 → 原地
     `Update` 晋升（只升不降，HumanConfirmed 终态，`"verification-promoted"`）；否则

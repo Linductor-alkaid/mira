@@ -19,18 +19,19 @@ int real_memory_loop_runs_with_isolated_identity_and_validates_citations() {
     auto profile = std::make_shared<ModelProfile>(
         make_profile(ProtocolDialect::OpenAIResponsesV1, "https://memory.test"));
     const auto source_id = EventId::generate();
+    const auto second_source_id = EventId::generate();
     auto provider = std::make_shared<RecordingProvider>(
         profile,
         std::vector{
             text_response(
                 R"({"summary":[{"text":"volume must remain below 30","citations":[0]}]})"),
             text_response(R"({"memories":[{"kind":"preference","text":"Prefer a brief reply",
-                             "subject":"tone","value":"brief","citations":[0],
+                             "subject":"tone","value":"brief","citations":[0,1,0],
                              "importance":{"uniqueness":0.8,"mira_relevance":0.7,
                                            "mira_emotional_state":0.9}},
                              {"kind":"invented_kind","text":"bad","subject":"","value":"",
                               "citations":[0],"importance":{"uniqueness":0.5,"mira_relevance":0.5}},
-                             {"kind":"preference","text":"bad","subject":"","value":"","citations":[1],
+                             {"kind":"preference","text":"bad","subject":"","value":"","citations":[2],
                               "importance":{"uniqueness":0.5,"mira_relevance":0.5}}]})"),
             text_response("```json\nThis is a reflected prompt, not a proposal.\n```")});
     MemoryAgentModelConfig config;
@@ -81,6 +82,13 @@ int real_memory_loop_runs_with_isolated_identity_and_validates_citations() {
          {"test_user_message", to_json_string(JsonValue::Object{{"text", "Please be brief"},
                                                                 {"event_id", source_id.to_string()},
                                                                 {"digest", digest}})}}));
+    MIRA_CHECK(fixture.events->append(
+        {second_source_id,
+         fixture.runtime,
+         binding.work.session_id,
+         binding.work.task_id,
+         {"test_user_message", to_json_string(JsonValue::Object{{"text", "Reply in one sentence"},
+                                                                {"event_id", second_source_id.to_string()}})}}));
     request.mode = MemoryAgentMode::Record;
     request.history.clear();
     request.write_scope = binding.scopes.front();
@@ -102,6 +110,9 @@ int real_memory_loop_runs_with_isolated_identity_and_validates_citations() {
     const auto stored = fixture.memory->query(claim_query);
     MIRA_CHECK(stored && stored.value().records.size() == 1 &&
                memory_claim_key(stored.value().records.front()).value == "brief" &&
+               stored.value().records.front().provenance.size() == 2 &&
+               stored.value().records.front().provenance[0] == source_id &&
+               stored.value().records.front().provenance[1] == second_source_id &&
                stored.value().records.front().importance > 0.78F &&
                stored.value().records.front().importance < 0.82F);
     const auto prompt = provider->request_text(1);

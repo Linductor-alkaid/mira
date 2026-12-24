@@ -75,6 +75,20 @@ std::string episode_statement(EpisodeSettlement settlement, const EventEnvelope 
                                                           : "=task completed");
 }
 
+// Event IDs are the source identity for memory evidence. Keep citation order for
+// audit readability, but never let the same source event be counted twice when
+// a model repeats a citation or two candidate paths overlap.
+std::vector<EventId> unique_source_events(const std::vector<EventId> &events) {
+    std::set<EventId> seen;
+    std::vector<EventId> unique;
+    unique.reserve(events.size());
+    for (const auto event : events) {
+        if (seen.insert(event).second)
+            unique.push_back(event);
+    }
+    return unique;
+}
+
 } // namespace
 
 std::string candidate_disposition_name(CandidateDisposition disposition) {
@@ -275,6 +289,18 @@ MemoryConsolidator::consolidate_candidates(IMemory &memory, std::vector<MemoryCa
 
     for (auto &candidate : candidates) {
         MemoryRecord proposed = std::move(candidate.proposed);
+        // Normalize both representations at the one shared admission point.
+        // Some producers historically placed only the first source in the
+        // record while retaining the full set in candidate.evidence; the
+        // persisted record must retain the complete, de-duplicated identity.
+        proposed.provenance = unique_source_events(proposed.provenance);
+        candidate.evidence = unique_source_events(candidate.evidence);
+        for (const auto event : candidate.evidence) {
+            if (std::find(proposed.provenance.begin(), proposed.provenance.end(), event) ==
+                proposed.provenance.end())
+                proposed.provenance.push_back(event);
+        }
+        candidate.evidence = proposed.provenance;
         const bool social = is_social_assertion(proposed.kind);
         const bool world = proposed.world_property.has_value() || is_world_scope(scope.kind);
         const bool immutable = social || world || candidate.immutable_add_id.has_value();
@@ -298,6 +324,13 @@ MemoryConsolidator::consolidate_candidates(IMemory &memory, std::vector<MemoryCa
         entry.kind = proposed.kind;
         entry.mutation =
             candidate.immutable_add_id ? *candidate.immutable_add_id : MutationId::generate();
+
+        if (std::ranges::any_of(proposed.provenance, [](EventId event) { return event.is_nil(); })) {
+            entry.disposition = CandidateDisposition::RejectedInvalid;
+            entry.reason_code = "invalid-source-identity";
+            report.entries.push_back(std::move(entry));
+            continue;
+        }
 
         if (candidate.immutable_add_id &&
             (candidate.immutable_add_id->is_nil() || proposed.kind != MemoryKind::SkillHint ||
