@@ -1,7 +1,5 @@
 #include "m30_goal_dispatch_support.hpp"
 
-#include <mira/goal_dispatch_poller.hpp>
-
 #include <atomic>
 #include <future>
 
@@ -402,7 +400,8 @@ int dispatch_owner_roster_recovers_and_uses_the_permission_for_existing_work() {
     return 0;
 }
 
-int poller_reconciles_existing_receipts_after_restart() {
+int existing_receipts_survive_restart() {
+    std::atomic<bool> allow_settle{false};
     FulfillmentFixture fixture;
     const GoalKey waiting_for_evidence = ordered_goal(fixture.owner, 1);
     const GoalKey completed = ordered_goal(fixture.owner, 2);
@@ -436,8 +435,6 @@ int poller_reconciles_existing_receipts_after_restart() {
     MIRA_CHECK(pending && pending.value().records.size() == 2);
     MIRA_CHECK(pending.value().records.front().goal == waiting_for_evidence &&
                pending.value().records.back().goal == completed);
-    // Close this prepared goal before the next scan, so the automatic callback only handles the new
-    // goal.
     MIRA_CHECK(
         fixture.goals->settle(prepared_only, 1, {GoalState::Cancelled, EventId::generate(), now}));
 
@@ -473,67 +470,28 @@ int poller_reconciles_existing_receipts_after_restart() {
     MIRA_CHECK(shutdown && shutdown.value().outcome(5s));
     MIRA_CHECK(fixture.host.runtime_->finish_shutdown().clean);
     fixture.events = std::make_shared<FileEventStore>(fixture.root / "events");
-    std::atomic<bool> allow_settle{false};
     MIRA_CHECK(fixture.reopen_goals([&](const GoalStoreAccess &access) {
         return access.owner == fixture.owner &&
                (access.operation != GoalStoreOperation::Settle || allow_settle.load());
     }));
-    MIRA_CHECK(fixture.wait_for([&] { return now_ms() >= expires; }));
-    GoalDispatchPollerOptions options{10ms, 2s, 1, fixture.events};
-    options.one_shot_kind = GoalKind::Commitment;
-    std::atomic<std::size_t> unnecessary_publications{0};
-    options.publish_completion = [&](const GoalDispatchKey &key, const GoalDispatchSubmission &,
-                                     const OperationContext &) -> Result<bool> {
-        if (key.goal == completed || key.goal == ordinary)
-            ++unnecessary_publications;
-        return false;
-    };
-    auto started = GoalDispatchPoller::start(
-        fixture.host.executor_, fixture.goals, fixture.owner,
-        [&](const GoalRecord &goal, const GoalDispatchKey &,
-            const OperationContext &) -> Result<GoalDispatchSubmission> {
-            if (goal.key == due_for_dispatch)
-                return GoalDispatchSubmission{SessionId::generate(), TaskId::generate(), now_ms()};
-            return interaction_error(ErrorCode::InvalidState, InteractionDomainCode::RouteRejected,
-                                     "unexpected goal dispatch");
-        },
-        options);
-    MIRA_CHECK(started);
-    auto poller = std::move(started).value();
-    MIRA_CHECK(fixture.wait_for([&] {
-        const auto status = poller->status();
-        return status.submitted == 1 && status.failures > 0;
-    }));
-    const auto denied = poller->status();
-    MIRA_CHECK(denied.fulfilled == 0 && denied.last_error &&
-               denied.last_error->code == ErrorCode::PermissionDenied);
+    const auto binding = fixture.goals->read_dispatch(completed);
+    MIRA_CHECK(binding && binding.value());
+    const auto &key = binding.value()->key;
+    const auto denied = fixture.goals->fulfill_dispatch(key, *fixture.events);
+    MIRA_CHECK(!denied && denied.error().code == ErrorCode::PermissionDenied);
     MIRA_CHECK(fixture.goals->read(completed).value()->state == GoalState::Pending);
     allow_settle.store(true);
-    MIRA_CHECK(fixture.wait_for([&] { return poller->status().fulfilled == 1; }));
-    MIRA_CHECK(poller->close());
-    const auto fulfilled = fixture.goals->read(completed);
-    MIRA_CHECK(fulfilled && fulfilled.value() && fulfilled.value()->resolution &&
-               fulfilled.value()->resolution->evidence == evidence.value().event_id &&
-               fulfilled.value()->resolution->at == completed_at);
+    const auto fulfilled = fixture.goals->fulfill_dispatch(key, *fixture.events);
+    MIRA_CHECK(fulfilled && fulfilled.value().state == GoalState::Fulfilled &&
+               fulfilled.value().resolution &&
+               fulfilled.value().resolution->evidence == evidence.value().event_id &&
+               fulfilled.value().resolution->at == completed_at);
     MIRA_CHECK(fixture.goals->read(waiting_for_evidence).value()->state == GoalState::Pending);
-    MIRA_CHECK(fixture.goals->read_dispatch(due_for_dispatch).value()->submission);
-    poller.reset();
-    MIRA_CHECK(fixture.reopen_goals());
-
-    auto fulfillment_only = GoalDispatchPoller::start(fixture.host.executor_, fixture.goals,
-                                                      fixture.owner, {}, options);
-    MIRA_CHECK(fulfillment_only);
-    poller = std::move(fulfillment_only).value();
-    MIRA_CHECK(fixture.wait_for([&] { return poller->status().scans >= 3; }));
-    MIRA_CHECK(poller->close());
-    const auto refreshed = poller->status();
-    MIRA_CHECK(!refreshed.running && refreshed.fulfilled == 0 && refreshed.submitted == 0 &&
-               refreshed.failures == 0);
-    MIRA_CHECK(unnecessary_publications.load() == 0);
+    MIRA_CHECK(!fixture.goals->read_dispatch(due_for_dispatch).value());
     return 0;
 }
 
-int poller_publishes_live_completion_and_settles_under_current_authorization() {
+int live_completion_requires_current_authorization() {
     FulfillmentFixture fixture;
     const auto live = fixture.submit("publish-when-complete");
     const auto failed = fixture.submit("leave-failed-pending");
@@ -562,59 +520,23 @@ int poller_publishes_live_completion_and_settles_under_current_authorization() {
         fixture.principal, *live.value().session_id, *live.value().task_id, context);
     MIRA_CHECK(!cancelled && cancelled.error().code == ErrorCode::Cancelled);
 
-    {
-        GoalDispatchPollerOptions false_ack{10ms, 2s, 1};
-        false_ack.publish_completion = [](const GoalDispatchKey &, const GoalDispatchSubmission &,
-                                          const OperationContext &) -> Result<bool> {
-            return true;
-        };
-        MIRA_CHECK(!GoalDispatchPoller::start(fixture.host.executor_, fixture.goals, fixture.owner,
-                                              {}, false_ack));
-        false_ack.completion_events = fixture.events;
-        auto started = GoalDispatchPoller::start(fixture.host.executor_, fixture.goals,
-                                                 fixture.owner, {}, false_ack);
-        MIRA_CHECK(started);
-        auto poller = std::move(started).value();
-        MIRA_CHECK(fixture.wait_for([&] { return poller->status().failures > 0; }));
-        MIRA_CHECK(poller->close());
-        const auto status = poller->status();
-        MIRA_CHECK(status.fulfilled == 0 && status.last_error &&
-                   status.last_error->code == ErrorCode::Unavailable);
-    }
-
-    std::atomic<bool> allow_publication{false};
-    std::atomic<std::size_t> checked_live{0};
-    GoalDispatchPollerOptions options{10ms, 2s, 1, fixture.events};
-    options.publish_completion = [&](const GoalDispatchKey &key,
-                                     const GoalDispatchSubmission &receipt,
-                                     const OperationContext &attempt) -> Result<bool> {
-        if (attempt.operation != key.operation || attempt.session != receipt.session ||
-            attempt.task != receipt.task)
-            return interaction_error(ErrorCode::InvalidState,
-                                     InteractionDomainCode::RuntimeCommandFailed,
-                                     "unexpected publication context");
-        auto principal = fixture.principal;
-        if (!allow_publication.load())
-            principal.grants.clear();
-        auto result = coordinator.publish_verified_task_completion_if_ready(
-            principal, receipt.session, receipt.task, attempt);
-        if (result && key.goal == completed)
-            ++checked_live;
-        return result;
+    const auto publish = [&](const PrincipalContext &principal) {
+        return coordinator.publish_verified_task_completion_if_ready(
+            principal, *live.value().session_id, *live.value().task_id, make_control_context());
     };
-    auto started = GoalDispatchPoller::start(fixture.host.executor_, fixture.goals, fixture.owner,
-                                             {}, options);
-    MIRA_CHECK(started);
-    auto poller = std::move(started).value();
-    MIRA_CHECK(fixture.wait_for([&] { return poller->status().failures > 0; }));
-    const auto denied = poller->status();
-    MIRA_CHECK(denied.last_error && denied.last_error->code == ErrorCode::PermissionDenied);
-    allow_publication.store(true);
-    MIRA_CHECK(fixture.wait_for([&] { return checked_live.load() >= 1; }));
+    auto revoked = fixture.principal;
+    revoked.grants.clear();
+    const auto denied = publish(revoked);
+    MIRA_CHECK(!denied && denied.error().code == ErrorCode::PermissionDenied);
+    const auto pending = publish(fixture.principal);
+    MIRA_CHECK(pending && !pending.value());
     MIRA_CHECK(fixture.goals->read(completed).value()->state == GoalState::Pending);
     MIRA_CHECK(fixture.complete(*live.value().task_id));
-    MIRA_CHECK(fixture.wait_for([&] { return poller->status().fulfilled == 1; }));
-    MIRA_CHECK(poller->close());
+    const auto published = publish(fixture.principal);
+    MIRA_CHECK(published && published.value());
+    const auto binding = fixture.goals->read_dispatch(completed);
+    MIRA_CHECK(binding && binding.value());
+    MIRA_CHECK(fixture.goals->fulfill_dispatch(binding.value()->key, *fixture.events));
     const auto completed_record = fixture.goals->read(completed);
     MIRA_CHECK(completed_record && completed_record.value()->state == GoalState::Fulfilled &&
                completed_record.value()->resolution);
@@ -921,38 +843,15 @@ int durable_task_admission_survives_runtime_restart() {
                guarded_recovered.value()->admitted_at ==
                    guarded_outcome.value().task->updated_at.wall);
 
-    GoalDispatchPollerOptions options{10ms, 2s, 1, fixture.events};
-    options.reconcile_submission =
-        [&](const GoalDispatchKey &key,
-            const OperationContext &attempt) -> Result<std::optional<GoalDispatchSubmission>> {
-        const auto known = fixture.host.coordinator_->lookup_task_admission(fixture.principal,
-                                                                            key.operation, attempt);
-        if (!known)
-            return known.error();
-        if (!known.value())
-            return std::optional<GoalDispatchSubmission>{};
-        const auto &value = *known.value();
-        return std::optional{GoalDispatchSubmission{
+    const auto submission = [](const auto &value) {
+        return GoalDispatchSubmission{
             value.session, value.task,
-            std::chrono::floor<std::chrono::milliseconds>(value.admitted_at)}};
+            std::chrono::floor<std::chrono::milliseconds>(value.admitted_at)};
     };
-    std::atomic<bool> attempted_new_task{false};
-    auto started = GoalDispatchPoller::start(
-        fixture.host.executor_, fixture.goals, fixture.owner,
-        [&](const GoalRecord &, const GoalDispatchKey &,
-            const OperationContext &) -> Result<GoalDispatchSubmission> {
-            attempted_new_task.store(true);
-            return interaction_error(ErrorCode::InvalidState, InteractionDomainCode::RouteRejected,
-                                     "reconciliation attempted a new task");
-        },
-        options);
-    MIRA_CHECK(started);
-    auto poller = std::move(started).value();
-    MIRA_CHECK(fixture.wait_for([&] {
-        const auto status = poller->status();
-        return status.submitted == 2 && status.fulfilled == 1;
-    }));
-    MIRA_CHECK(poller->close() && !attempted_new_task.load());
+    MIRA_CHECK(fixture.goals->record_dispatch_submission(dispatch, submission(*recovered.value())));
+    MIRA_CHECK(fixture.goals->record_dispatch_submission(guarded_key,
+                                                         submission(*guarded_recovered.value())));
+    MIRA_CHECK(fixture.goals->fulfill_dispatch(guarded_key, *fixture.events));
     const auto result = fixture.goals->read_dispatch(goal);
     MIRA_CHECK(result && result.value()->key == dispatch && result.value()->submission &&
                result.value()->submission->task == recorded.value().task &&
@@ -983,11 +882,9 @@ int main() {
             dispatch_owner_roster_recovers_and_uses_the_permission_for_existing_work();
         result != 0)
         return result;
-    if (const int result = poller_reconciles_existing_receipts_after_restart(); result != 0)
+    if (const int result = existing_receipts_survive_restart(); result != 0)
         return result;
-    if (const int result =
-            poller_publishes_live_completion_and_settles_under_current_authorization();
-        result != 0)
+    if (const int result = live_completion_requires_current_authorization(); result != 0)
         return result;
     if (const int result = publication_yields_when_the_coordinator_is_busy(); result != 0)
         return result;

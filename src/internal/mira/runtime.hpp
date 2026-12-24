@@ -132,20 +132,13 @@ class MiraRuntime final {
     advance_outward_agent(std::string input_id, const OperationContext &context = {});
     Result<std::shared_future<Result<ConversationLoopResult>>>
     advance_decision_agent(std::string input_id, const OperationContext &context = {});
-    Result<TaskAgentActivation> dispatch_decision_task(TaskAgentActivationRequest request);
+    Result<TaskAgentActivation> dispatch_decision_task(TaskId task, OperationContext context = {});
     Result<void> offer_memory_agent_record(AgentRole source, std::string record_id,
                                            std::string summary,
                                            const OperationContext &context = {});
     [[nodiscard]] AgentRoleContextSnapshot agent_role_context(AgentRole role) const;
     Result<void> cancel_agent_role_turns();
     Result<void> close_agent_role_runtime(std::chrono::milliseconds timeout);
-    // The single internal task-agent activation boundary. Every trigger kind
-    // uses the same shared AgentLoop implementation and differs only in audited
-    // origin metadata.
-    Result<TaskAgentActivation> activate_task_agent(TaskAgentActivationRequest request);
-    // Convenience form for callers that have no trigger-specific metadata yet.
-    Result<TaskAgentActivation> activate_task_agent(TaskId task_id, OperationContext context = {});
-    [[nodiscard]] bool task_agent_runtime_configured() const noexcept;
     // Single-environment embedding. The external owner waits for setup before
     // publishing the runtime. The returned identity is for supervision and
     // workflow binding. Failed setup after executor startup drains the runtime.

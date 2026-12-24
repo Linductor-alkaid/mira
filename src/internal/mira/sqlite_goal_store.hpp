@@ -403,7 +403,7 @@ class SqliteGoalStore final {
                                             GoalResolution resolution);
     [[nodiscard]] Result<GoalDuePage> due(const GoalDueQuery &query) const;
     [[nodiscard]] Result<GoalDuePage> due_for_dispatch(const GoalDueQuery &query) const;
-    // Persists the stable dispatch identity. The host uses it on the task submission channel.
+    // Persists a binding identity without submitting or starting a task.
     [[nodiscard]] Result<GoalDispatchReceipt>
     prepare_dispatch(const GoalKey &key, std::uint64_t expected_revision, GoalTime cutoff);
     // Only the transaction inserting the durable receipt reports newly_prepared.
@@ -429,7 +429,7 @@ class SqliteGoalStore final {
     [[nodiscard]] Result<GoalPendingFulfillmentPage>
     pending_fulfillments(const GoalPendingFulfillmentQuery &) const;
     // Discovers owners with authorized dispatch, fulfillment, or recurring recovery work.
-    // The default query includes scheduled future work for restoring pollers after restart.
+    // The default query includes scheduled future work.
     [[nodiscard]] Result<GoalDispatchOwnerPage>
     dispatch_owners(const GoalDispatchOwnerQuery &) const;
     // An empty result means the dispatch or its completion evidence is absent.

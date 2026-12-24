@@ -43,9 +43,15 @@ int runtime_owns_task_role_activation() {
     config.events = std::make_shared<MemoryEventStore>();
     config.artifacts = std::make_shared<MemoryArtifactStore>();
     MIRA_CHECK(runtime.configure_task_agent_runtime(std::move(config)));
-    const auto activated = runtime.activate_task_agent(TaskAgentActivationRequest{
-        admitted.value().task->id, TaskAgentTrigger::Decision, {}});
-    MIRA_CHECK(activated && activated.value().trigger == TaskAgentTrigger::Decision);
+    const auto id = admitted.value().task->id;
+    const auto rejected = runtime.dispatch_decision_task(id);
+    MIRA_CHECK(!rejected && rejected.error().code == ErrorCode::InvalidState);
+    const auto idle = runtime.task_snapshot(id);
+    MIRA_CHECK(idle && idle.value().state == TaskState::Idle && probe->recorded().empty());
+    MIRA_CHECK(runtime.configure_agent_role_runtime(
+        AgentRoleRuntimeConfig{std::make_shared<MemoryEventStore>()}));
+    const auto activated = runtime.dispatch_decision_task(id);
+    MIRA_CHECK(activated && activated.value().task == id);
     MIRA_CHECK(activated.value().result.wait_for(3s) == std::future_status::ready);
     const auto result = activated.value().result.get();
     MIRA_CHECK(result && result.value().outcome == ConversationOutcome::Answered);
@@ -135,9 +141,8 @@ int task_answer_does_not_notify_decision() {
     MIRA_CHECK(task_before && task_before.value().state == TaskState::Idle);
     MIRA_CHECK(fixture.provider_->requests().empty());
 
-    const auto activated =
-        runtime.dispatch_decision_task({task.snapshot.id, TaskAgentTrigger::Immediate, {}});
-    MIRA_CHECK(activated && activated.value().trigger == TaskAgentTrigger::Decision);
+    const auto activated = runtime.dispatch_decision_task(task.snapshot.id);
+    MIRA_CHECK(activated && activated.value().task == task.snapshot.id);
     MIRA_CHECK(activated.value().result.wait_for(3s) == std::future_status::ready);
     const auto result = activated.value().result.get();
     MIRA_CHECK(result && result.value().outcome == ConversationOutcome::Answered);
@@ -172,7 +177,7 @@ int cancellation_during_parent_settlement_discards_answer() {
     MIRA_CHECK(task.runtime.configure_task_agent_runtime(task_config(fixture, log)));
     OperationContext context;
     context.cancellation_requested = [&] { return cancelled.load(); };
-    const auto activated = task.runtime.activate_task_agent(task.snapshot.id, context);
+    const auto activated = task.runtime.dispatch_decision_task(task.snapshot.id, context);
     MIRA_CHECK(activated && activated.value().result.wait_for(3s) == std::future_status::ready);
     MIRA_CHECK(cancelled.load() && fixture.provider_->requests().size() == 1);
     const auto result = activated.value().result.get();
@@ -191,8 +196,7 @@ int closed_decision_role_cannot_start_a_task() {
     MIRA_CHECK(task.runtime.configure_agent_role_runtime(role_config(fixture, log)));
     MIRA_CHECK(task.runtime.configure_task_agent_runtime(task_config(fixture, log)));
     MIRA_CHECK(task.runtime.close_agent_role_runtime(3s));
-    const auto rejected =
-        task.runtime.dispatch_decision_task({task.snapshot.id, TaskAgentTrigger::Decision, {}});
+    const auto rejected = task.runtime.dispatch_decision_task(task.snapshot.id);
     MIRA_CHECK(!rejected && rejected.error().code == ErrorCode::InvalidState);
     const auto actual = task.runtime.task_snapshot(task.snapshot.id);
     MIRA_CHECK(actual && actual.value().state == TaskState::Idle);
@@ -209,8 +213,7 @@ int task_failure_is_independent_of_decision_inbox() {
     log->fail_on("MiraAgentRoleDecisionOffered");
     MIRA_CHECK(task.runtime.configure_agent_role_runtime(role_config(fixture, log)));
     MIRA_CHECK(task.runtime.configure_task_agent_runtime(task_config(fixture, log)));
-    const auto activated =
-        task.runtime.dispatch_decision_task({task.snapshot.id, TaskAgentTrigger::Decision, {}});
+    const auto activated = task.runtime.dispatch_decision_task(task.snapshot.id);
     MIRA_CHECK(activated && activated.value().result.wait_for(3s) == std::future_status::ready);
     const auto result = activated.value().result.get();
     MIRA_CHECK(result && result.value().outcome == ConversationOutcome::Failed);
@@ -335,9 +338,8 @@ int role_worker_reuse_and_real_executor_rejection() {
     mira::testing::ConversationFixture fixture;
     fixture.use_provider({text_response("first"), text_response("second"),
                           text_response("decision"), text_response("unrecorded")});
-    MiraRuntime runtime;
     auto log = std::make_shared<mira::testing::SubagentTestLog>();
-    AgentRoleRuntime owner(runtime, fixture.executor_, fixture.runtime_, role_config(fixture, log));
+    AgentRoleRuntime owner(fixture.executor_, fixture.runtime_, role_config(fixture, log));
     const auto initial = fixture.executor_.get_blocking_io_worker_list().size();
     MIRA_CHECK(owner.accept_external({"a", "expired-only"}));
     OperationContext expired;
@@ -362,8 +364,7 @@ int role_worker_reuse_and_real_executor_rejection() {
     // stop() joins but does not unregister. A second owner claiming the same
     // runtime/role on the same Executor must actually be refused by Kairo.
     auto other_log = std::make_shared<mira::testing::SubagentTestLog>();
-    AgentRoleRuntime other(runtime, fixture.executor_, fixture.runtime_,
-                           role_config(fixture, other_log));
+    AgentRoleRuntime other(fixture.executor_, fixture.runtime_, role_config(fixture, other_log));
     MIRA_CHECK(other.accept_external({"b", "rejected-only"}));
     for (int attempt = 0; attempt < 2; ++attempt) {
         const auto refused = other.advance_outward("b");
@@ -474,7 +475,7 @@ int late_task_action_cannot_reactivate_cancelled_work() {
     auto log = std::make_shared<mira::testing::SubagentTestLog>();
     MIRA_CHECK(task.runtime.configure_agent_role_runtime(role_config(fixture, log)));
     MIRA_CHECK(task.runtime.configure_task_agent_runtime(task_config(fixture, log)));
-    const auto activated = task.runtime.activate_task_agent(task.snapshot.id);
+    const auto activated = task.runtime.dispatch_decision_task(task.snapshot.id);
     MIRA_CHECK(activated);
     const bool started = action.entered.get_future().wait_for(3s) == std::future_status::ready;
     const auto cancel = task.runtime.cancel_task(task.snapshot.id);
@@ -527,11 +528,11 @@ int duplicate_activation_is_rejected_by_internal_owner() {
     config.events = std::make_shared<MemoryEventStore>();
     config.artifacts = std::make_shared<MemoryArtifactStore>();
     MIRA_CHECK(runtime.configure_task_agent_runtime(std::move(config)));
-    const auto first = runtime.activate_task_agent(TaskAgentActivationRequest{
-        admitted.value().task->id, TaskAgentTrigger::Autonomous, {}});
-    MIRA_CHECK(first && first.value().trigger == TaskAgentTrigger::Autonomous &&
-              probe->wait_entered());
-    const auto duplicate = runtime.activate_task_agent(admitted.value().task->id);
+    MIRA_CHECK(runtime.configure_agent_role_runtime(
+        AgentRoleRuntimeConfig{std::make_shared<MemoryEventStore>()}));
+    const auto first = runtime.dispatch_decision_task(admitted.value().task->id);
+    MIRA_CHECK(first && first.value().task == admitted.value().task->id && probe->wait_entered());
+    const auto duplicate = runtime.dispatch_decision_task(admitted.value().task->id);
     MIRA_CHECK(!duplicate && duplicate.error().code == ErrorCode::AlreadyExists);
 
     MIRA_CHECK(runtime.close_task_agent_runtime(3s));

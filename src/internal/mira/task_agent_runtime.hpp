@@ -8,10 +8,7 @@
 #include <future>
 #include <map>
 #include <memory>
-#include <cstdint>
-#include <string_view>
 #include <mutex>
-#include <optional>
 #include <vector>
 
 namespace kairo {
@@ -38,26 +35,8 @@ struct TaskAgentRuntimeConfig final {
     SubagentConfig subagent{};
 };
 
-enum class TaskAgentTrigger : std::uint8_t {
-    // Immediate internal dispatch from Mira decision/autonomy logic. This is
-    // not the external conversation-entry trigger.
-    Immediate,
-    Scheduled,
-    Autonomous,
-    Decision,
-};
-
-[[nodiscard]] std::string_view task_agent_trigger_name(TaskAgentTrigger trigger) noexcept;
-
-struct TaskAgentActivationRequest final {
-    TaskId task;
-    TaskAgentTrigger trigger = TaskAgentTrigger::Immediate;
-    OperationContext context;
-};
-
 struct TaskAgentActivation final {
     TaskId task;
-    TaskAgentTrigger trigger = TaskAgentTrigger::Immediate;
     std::shared_future<Result<ConversationLoopResult>> result;
 };
 
@@ -72,10 +51,12 @@ class TaskAgentRuntime final {
     TaskAgentRuntime(const TaskAgentRuntime &) = delete;
     TaskAgentRuntime &operator=(const TaskAgentRuntime &) = delete;
 
-    [[nodiscard]] Result<TaskAgentActivation> activate(TaskAgentActivationRequest request);
     [[nodiscard]] Result<void> close(std::chrono::milliseconds timeout);
 
   private:
+    friend class AgentRoleRuntime;
+    [[nodiscard]] Result<TaskAgentActivation> activate(TaskId task, OperationContext context);
+
     struct Active final {
         std::shared_ptr<SubagentCoordinator> coordinator;
         std::shared_future<Result<ConversationLoopResult>> result;

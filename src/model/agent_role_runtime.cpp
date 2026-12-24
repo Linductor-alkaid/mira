@@ -1,6 +1,5 @@
 #include <mira/agent_role_runtime.hpp>
 #include <mira/json.hpp>
-#include <mira/runtime.hpp>
 #include <mira/text_segmentation.hpp>
 
 #include <kairo/executor.hpp>
@@ -28,12 +27,11 @@ std::string bounded_summary(std::string_view value) {
 
 } // namespace
 
-AgentRoleRuntime::AgentRoleRuntime(MiraRuntime &runtime, kairo::Executor &executor,
-                                   RuntimeId runtime_id, AgentRoleRuntimeConfig config)
-    : runtime_(runtime), executor_(executor), runtime_id_(runtime_id),
-      event_session_(SessionId::generate()), events_(std::move(config.events)),
-      outward_session_(SessionId::generate()), outward_task_(TaskId::generate()),
-      decision_task_(TaskId::generate()) {
+AgentRoleRuntime::AgentRoleRuntime(kairo::Executor &executor, RuntimeId runtime_id,
+                                   AgentRoleRuntimeConfig config)
+    : executor_(executor), runtime_id_(runtime_id), event_session_(SessionId::generate()),
+      events_(std::move(config.events)), outward_session_(SessionId::generate()),
+      outward_task_(TaskId::generate()), decision_task_(TaskId::generate()) {
     if (!config.loop)
         return;
 
@@ -295,22 +293,17 @@ Result<void> AgentRoleRuntime::request_cancel() {
                         {});
 }
 
-Result<TaskAgentActivation>
-AgentRoleRuntime::dispatch_decision_task(TaskAgentActivationRequest request) {
-    if (request.task.is_nil())
+Result<TaskAgentActivation> AgentRoleRuntime::dispatch_decision_task(TaskAgentRuntime &tasks,
+                                                                     TaskId task,
+                                                                     OperationContext context) {
+    if (task.is_nil())
         return role_error(ErrorCode::InvalidArgument, "decision task ID must not be nil");
     {
         std::lock_guard lock(mutex_);
         if (closed_)
             return role_error(ErrorCode::InvalidState, "agent role runtime is closed");
     }
-    request.trigger = TaskAgentTrigger::Decision;
-    auto activated = runtime_.activate_task_agent(std::move(request));
-    if (!activated)
-        return activated.error();
-    std::lock_guard lock(mutex_);
-    task_context_.push_back({activated.value().task.to_string(), "decision-dispatched"});
-    return activated;
+    return tasks.activate(task, std::move(context));
 }
 
 Result<void> AgentRoleRuntime::offer_to_memory(AgentRole source, std::string record_id,
@@ -335,10 +328,12 @@ Result<void> AgentRoleRuntime::offer_to_memory(AgentRole source, std::string rec
 
 AgentRoleContextSnapshot AgentRoleRuntime::context_snapshot(AgentRole role) const {
     std::lock_guard lock(mutex_);
-    const auto &context = role == AgentRole::Outward       ? outward_context_
-                          : role == AgentRole::Decision    ? decision_context_
-                          : role == AgentRole::Task        ? task_context_
-                                                             : memory_context_;
+    // Task state belongs to the individual TaskId, not a shared role inbox.
+    if (role == AgentRole::Task)
+        return {role, 0, {}};
+    const auto &context = role == AgentRole::Outward    ? outward_context_
+                          : role == AgentRole::Decision ? decision_context_
+                                                        : memory_context_;
     AgentRoleContextSnapshot snapshot;
     snapshot.role = role;
     snapshot.message_count = context.size();

@@ -29,8 +29,6 @@ class WorkerHandle;
 
 namespace mira {
 
-class MiraRuntime;
-
 // Mira-owned internal role-wiring boundary. It owns role-local handoff records
 // and optional explicit turns through the shared ConversationLoop implementation;
 // it does not expose a public conversation service or create a second scheduler.
@@ -86,7 +84,7 @@ struct AgentRoleContextSnapshot final {
 // message path. These contexts are intentionally not shared.
 class AgentRoleRuntime final {
   public:
-    AgentRoleRuntime(MiraRuntime &runtime, kairo::Executor &executor, RuntimeId runtime_id,
+    AgentRoleRuntime(kairo::Executor &executor, RuntimeId runtime_id,
                      AgentRoleRuntimeConfig config);
     ~AgentRoleRuntime();
     AgentRoleRuntime(const AgentRoleRuntime &) = delete;
@@ -112,11 +110,9 @@ class AgentRoleRuntime final {
     [[nodiscard]] Result<std::shared_future<Result<ConversationLoopResult>>>
     advance_decision(std::string input_id, const OperationContext &context = {});
 
-    // Only an internal decision/autonomy caller may use this route. It carries
-    // no public-message semantics and funnels into the existing single task
-    // activation owner with Decision provenance.
+    // Start an already admitted task only on explicit decision dispatch.
     [[nodiscard]] Result<TaskAgentActivation>
-    dispatch_decision_task(TaskAgentActivationRequest request);
+    dispatch_decision_task(TaskAgentRuntime &tasks, TaskId task, OperationContext context);
 
     // Memory work is explicit and off the primary outward/decision path. This
     // records the role handoff evidence; it does not make memory acceptance a
@@ -159,7 +155,6 @@ class AgentRoleRuntime final {
     void run_turn(ActiveRoleLoop &active, kairo::StopToken stop);
     [[nodiscard]] const Entry *find_entry(AgentRole role, const std::string &input_id) const;
 
-    MiraRuntime &runtime_;
     kairo::Executor &executor_;
     RuntimeId runtime_id_;
     SessionId event_session_;
@@ -178,7 +173,6 @@ class AgentRoleRuntime final {
     std::condition_variable close_cv_;
     std::vector<Entry> outward_context_;
     std::vector<Entry> decision_context_;
-    std::vector<Entry> task_context_;
     std::vector<Entry> memory_context_;
     bool closed_ = false;
 };

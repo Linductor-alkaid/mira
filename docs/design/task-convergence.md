@@ -1,19 +1,23 @@
 # 任务收敛：谁承接工作，什么才算做完
 
-> 状态：Accepted · 版本：1.9 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Accepted · 版本：1.10 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
 > 工作项：[M43-03](../plans/m43-convergence-plan.md) · 决策：[DEC-303](../decisions/DEC-303-task-convergence.md)
 >
 > 已确认依据：[基线 I-03、I-04、G-01 至 G-05](product-requirements.md)、[状态所有权](target-architecture.md)、[任务交接 §2–5](task-handoff.md)、[运行收敛](runtime-convergence.md)
 
-**收到“每周一发已核对的报表”后，答复、登记、到期启动、核对完成、报表送达是五件不同的事。**
+> [DEC-325](../decisions/DEC-325-role-messages-and-continuity.md) 替代下文的到期直启和专用续派设计。
+> [M48-03](../plans/m48-agent-architecture.md) 已撤销旧执行路径。到期只应通知决策角色，
+> 决策可不履行；通知与决策建任务尚未接通。下文引用 `a636079` 的内容为撤销前的证据。
+
+**收到“每周一发已核对的报表”后，答复、登记、到期复核、核对完成、报表送达是五件不同的事。**
 到期工作与当下工作应共用任务推进。提醒的交付可以是目标本身，但报表还需导出和核对；不能从一句答复推断这些步骤已完成。
 
 ## M47-02 的执行边界（2026-12-21）
 
 [M46-05](../plans/m46-conversation-capability.md) 已撤 `TurnEngine` 及到期工作的旧测试装配，不再把这些切片计入 B04。原反例见 [M47](../plans/m47-task-convergence.md)。保留明确决定结算、目标与周期计划、到期读取和恢复数据结构。即时与到期任务仍须共用真实推进，按原操作核对效果；没有可用的公开入口。
 
-**M47-02a 只处理登记到接手之间的失败。** [协调派发](../../src/storage/coordinated_goal_dispatch.cpp)复用一次性、周期、续跑的同一交接。仅在配置了启动回调时，登记后才交接执行；扫描在登记中停止也要结算，不能再启动。回调拒接报 `Unavailable`，抛异常报 `ExecutionUncertain`，明确返回的错误保留原原因。未配置启动的纯准入不变。
+**M47-02a 只处理登记到接手之间的失败。** 协调派发（`a636079:src/storage/coordinated_goal_dispatch.cpp`）复用一次性、周期、续跑的同一交接。仅在配置了启动回调时，登记后才交接执行；扫描在登记中停止也要结算，不能再启动。回调拒接报 `Unavailable`，抛异常报 `ExecutionUncertain`，明确返回的错误保留原原因。未配置启动的纯准入不变。
 
 [Runtime](../../src/runtime/runtime.cpp) 在串行命令写入时检查任务仍在等待启动且没有待确认的完成记录。取消结算为 `Cancelled`，其余拒接为 `Failed`，迟到拒接不改写任务。扫描最多等 1 秒确认命令结果；提交被拒或结算失败要报告，未确认不当作已结算。原派发回执不变，不能由启动失败推出目标完成、对外效果未发生或允许重做。重开后的原操作查证另验。
 
@@ -27,7 +31,7 @@
 | 效果未知（含平台只确认收到） | 保留 `Unknown`；普通验证未满足不能消除不确定性 |
 | 对应动作验证满足 | 只移除该动作，不确认其他动作、任务履约或交付 |
 
-[即时恢复](../../src/interaction/interaction_recovery.cpp)和[到期恢复](../../src/storage/coordinated_goal_recovery.cpp)都读取 `checkpoint.pending_actions`，不另存副本，也不从最近动作摘要推导。[恢复验证](../../src/storage/checkpoint_recovery_guard.hpp)仍要求同一事件前缀、当前观察和完整动作号集合。终态不重启任务。这里没有加入外部系统的效果查询器，也不表明正式任务角色已接通。
+[即时恢复](../../src/interaction/interaction_recovery.cpp)和到期恢复（`a636079:src/storage/coordinated_goal_recovery.cpp`）都读取 `checkpoint.pending_actions`，不另存副本，也不从最近动作摘要推导。[恢复验证](../../src/storage/checkpoint_recovery_guard.hpp)仍要求同一事件前缀、当前观察和完整动作号集合。终态不重启任务。这里没有加入外部系统的效果查询器，也不表明正式任务角色已接通。
 
 **M47-02c 合并工具批次，不合并两种反馈格式。** [环境循环](../../src/model/agent_loop.cpp)和[对话循环](../../src/model/conversation_loop.cpp)把同一轮解析出的提案交给 [ToolBatch](../../src/model/loop_support.hpp)。它只借用本轮提案、目录和执行计数。按顺序逐项检查取消、截止时间和待处理消息。取消或到期停止；批中收到更正则跳过剩余项，回填“未执行”，不占执行次数。环境循环将回执写成下一步的工具结果文本，对话循环保留原生调用与结果配对，并记录发言中的执行状态。
 
@@ -68,12 +72,12 @@
 | --- | --- |
 | ① 明确选择，内部轮次可达 | 选择 12–54（`0cb17c0:src/host/dialog_commitment.hpp:12`）传选择、引文、延迟和固定间隔秒数；[结算 346–397](../../src/storage/goal_commitment_recording.cpp#L346)核对引文，接受要求正延迟，创建一次目标或固定间隔计划。重投 197–214（`0cb17c0:src/host/managed_conversation.cpp:197`）在已送达待核时查询结果，未查到仍待核，这个分支不依据原决定补登记。 |
 | ② 事后分类，已移除 | M47 删除没有 Mira 生产调用方的 `GoalCommitmentPoller`、模型分类器和恢复宿主。承诺不再从历史终答文本推断，目标是由智能体形成明确 `FollowUpDecision`，再由 `settle_follow_up_decision` 记录。 |
-| ③ 到期派发，内部 `TurnEngine` 启动 | 启动 447（`0cb17c0:src/host/managed_conversation_open.cpp:447`）后按绑定配置 205–260（`0cb17c0:src/host/managed_conversation_commitments.cpp:205`） `GoalDispatchPoller`，一次目标筛 `Commitment`，也处理周期计划。[周期启动 115–122](../../src/storage/goal_dispatch_poller.cpp#L115)在未指定专门启动函数时复用 `start_task`。[耐久准入 439–469](../../src/storage/coordinated_goal_dispatch.cpp#L439)提交任务并循环等命令结果。它处理已有工作，不从历史推断新承诺。 |
+| ③ 到期派发，内部 `TurnEngine` 启动 | 启动 447（`0cb17c0:src/host/managed_conversation_open.cpp:447`）后按绑定配置 205–260（`0cb17c0:src/host/managed_conversation_commitments.cpp:205`） `GoalDispatchPoller`，一次目标筛 `Commitment`，也处理周期计划。周期启动 115–122（`a636079:src/storage/goal_dispatch_poller.cpp:115`）在未指定专门启动函数时复用 `start_task`。耐久准入 439–469（`a636079:src/storage/coordinated_goal_dispatch.cpp:439`）提交任务并循环等命令结果。它处理已有工作，不从历史推断新承诺。 |
 | ④ 到期工作和交付 | 到期执行（`0cb17c0:src/host/managed_conversation_follow_up.cpp:84`）按授权投影受管工具，另加 `deliver_follow_up` 选择候选文字。没有选文的正常答复按取消处理；选文不必与终答相同。发送与记证（`0cb17c0:src/host/managed_conversation_follow_up.cpp:199`）之后可确认交付。一次、周期均绑定送达证据（`0cb17c0:src/host/managed_conversation_commitments.cpp:252`），未核验一般工作目标。 |
 
 **恢复有代码不等于已经接通。** ③只给自动恢复提供重启评估检查（`0cb17c0:src/host/managed_conversation_commitments.cpp:260`）及运行依赖。
-[一次任务 200–226](../../src/storage/coordinated_goal_dispatch.cpp#L200)尝试重新交接未启动的工作；有该检查但未重新交接即返回，不继续下方通用验证。
-[已启动周期工作 268–274](../../src/storage/coordinated_goal_dispatch.cpp#L268)缺 `verify_occurrence` 或 `start_occurrence_continuation` 就返回 `false`。
+一次任务 200–226（`a636079:src/storage/coordinated_goal_dispatch.cpp:200`）尝试重新交接未启动的工作；有该检查但未重新交接即返回，不继续下方通用验证。
+已启动周期工作 268–274（`a636079:src/storage/coordinated_goal_dispatch.cpp:268`）缺 `verify_occurrence` 或 `start_occurrence_continuation` 就返回 `false`。
 这限定的是两条续接分支，不代表已有送达查证、未启动核对均不可用。
 
 ### C. 宿主另有直接任务驱动
@@ -87,7 +91,7 @@ Mirage `apps/cli/main.cpp:801–832` 接受目标和 `--read`、`--exec` 等步�
 1. **“任务完成”甚至可能早于回复送达。** A 的 `Completed` 是该轮可以进入发送阶段的前提，不能证明报表已发。反过来，B④的送达能证明提醒交付，不能证明表格经过核对。两处同名终态不宜直接合并。
 2. **领取后可能没有机会判断。** [子结果](../../src/model/subagent_child.cpp)置 `claimed`；[父循环](../../src/model/conversation_loop.cpp)可把结果拼入后续历史，再遇到取消或截止（审查时还有预算出口，已由 M47-02e 移除）。这条轨迹只证明交接，不能证明必要结果已采纳，也不是已观测到的误报成功。
 3. **直接删分类器可能丢掉日历语义。** ①仅能表达秒数，②能解析当地星期。[日历计算 31–44、66–89](../../src/context/goal_calendar.cpp#L66)和[下一期 161–171](../../src/storage/sqlite_goal_occurrence.cpp#L161)本身不需要分类模型。应复用规则和校验而非保留第二个建约来源。反过来，自动重读终答也无法分辨“有意不安排”和“决定安排但登记中断”。
-4. **改约可能让旧操作退出当前恢复查询。** [期次键 243](../../src/storage/goal_dispatch_poller.cpp#L243)含计划、修订和时刻；[替换 646–681](../../src/storage/sqlite_goal_store.cpp#L646)递增修订、重算下一期；[恢复页 304–313](../../src/storage/sqlite_goal_occurrence.cpp#L304)只连当前有效修订。若本期发送未明时改约，旧行即使仍在，也不再被这条查询选中。不能据此断言已发生重复发送，但也不能仅靠新键判定可再发。
+4. **改约可能让旧操作退出当前恢复查询。** 期次键 243（`a636079:src/storage/goal_dispatch_poller.cpp:243`）含计划、修订和时刻；[替换 646–681](../../src/storage/sqlite_goal_store.cpp#L646)递增修订、重算下一期；[恢复页 304–313](../../src/storage/sqlite_goal_occurrence.cpp#L304)只连当前有效修订。若本期发送未明时改约，旧行即使仍在，也不再被这条查询选中。不能据此断言已发生重复发送，但也不能仅靠新键判定可再发。
 
 ## 3. 处置结论与涉及规模
 
@@ -100,7 +104,7 @@ Mirage `apps/cli/main.cpp:801–832` 接受目标和 `--read`、`--exec` 等步�
 | KEEP 子工作限制和收尾，MERGE 父子装配，见 A、§2 第 2 项、[关闭 378–407](../../src/model/subagent.cpp#L378) | 1,108 | 任务角色内部派一层。保留范围、并发背压、实际启动、停止与回收；撤宿主另建父循环的要求。仅复用 `claimed` 会丢必要结果判断 | 高／高 |
 | REMOVE 事后扫描自行建约及专用分类请求；KEEP 明确决定、来源、时间校验，见 B①② | 695 + 356 | 失去仅从终答文字自动补建计划的行为。先支持明确安排、仅说过未安排、已决定待补登记三者分离；不删未结事实 | 高／高 |
 | KEEP 日历计算，SIMPLIFY 目标、决定、派发与期次存储，见 §2 第 3、4 项、[决定事务 328–383](../../src/storage/sqlite_goal_commitment.cpp#L328) | 92 + 2,958 | 复用时区规则、事务、防重和查证；不以修订号代表另一份工作。不保留旧库迁移要求。删去旧期次未决关联可能重复做事 | 高／高 |
-| MERGE 到期与普通推进，撤专用文本循环作为履约入口，见 B③④、[两类续接 492–558、591–676](../../src/storage/coordinated_goal_recovery.cpp#L492) | 1,966；另引已计的 B④ | 复用有界扫描、未启动核对、当前验证和续办依据；一次与周期共用任务交接。不能把查旧操作和再发起合成一步。整删会失去无人输入时履约 | 高／高 |
+| MERGE 到期与普通推进，撤专用文本循环作为履约入口，见 B③④、两类续接 492–558、591–676（`a636079:src/storage/coordinated_goal_recovery.cpp:492`） | 1,966；另引已计的 B④ | 复用有界扫描、未启动核对、当前验证和续办依据；一次与周期共用任务交接。不能把查旧操作和再发起合成一步。整删会失去无人输入时履约 | 高／高 |
 | KEEP [工作准入 102–149](../../src/interaction/task_admission.cpp#L102)与[完成来源 130–176](../../src/interaction/task_completion.cpp#L130)的证据，SIMPLIFY 记录方式 | 271 + 272 | 前者核对哪次工作已获准，后者引用验证来源；都不能用收件或答复代替。无需为此保留两套公开记录器 | 高／高 |
 | REMOVE Mirage `task.submit` 作为独立产品编排入口，见 C | 宿主提交 110 行、驱动片段 54 行 | 不再支持 CLI 绕过 Mira 直接指定执行序列；保留受限能力、取消、状态查询。人工流程走 Mira Workflow，普通请求由 Mira 决定是否承担 | 高／高 |
 | DEFER 自维持状态触发，见[基线 G-03](product-requirements.md)、B③ | B③配置 46 行交叉引用 | 仅复用已接工作、已有意向与到期唤醒；不将定时扫描当自主思考。当前不承诺由情绪或空闲自行生出意向 | 高／中 |

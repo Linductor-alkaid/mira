@@ -51,7 +51,7 @@ Mira `99fea7e6`；下文 Mirage 路径相对 `b160389f`，Miracle 路径相对 `
 | 删除安装目录里的循环头 | 服务头仍引用它，正向消费者可能先坏掉；若保留头只删导出别名，源码接入和传递链接仍可绕开服务 |
 | 只保留能在源码树编过的示例 | 私有头可能掩盖安装包缺件；相反，直接拿旧安装测试验收新版，会把刻意撤掉的编排入口当回归 |
 | 撤 Android 目录，不改构建和验证 | 基准 `99fea7e6` 的 `.github/workflows/ci.yml:101` 点名旧桥与 `mira_stateful_consumer`；`tests/headers/CMakeLists.txt:39` 和 `tests/CMakeLists.txt:357` 仍依赖旧桥。不能因此关闭整条 Android 验证 |
-| 以“旧版不用”为由删除全部恢复与旧身份逻辑 | [工作恢复](../../src/interaction/interaction_recovery.cpp#L69)和[目标续办](../../src/storage/coordinated_goal_recovery.cpp#L207)都依赖 RecoveryPlanner；而[旧身份写入](../../src/workflow/tool_runtime_wiring.cpp#L411)的调用来自发布派生的技能记忆，两者并非同一问题 |
+| 以“旧版不用”为由删除全部恢复与旧身份逻辑 | [工作恢复](../../src/interaction/interaction_recovery.cpp#L69)和目标续办（`a636079:src/storage/coordinated_goal_recovery.cpp:207`）都依赖 RecoveryPlanner；而[旧身份写入](../../src/workflow/tool_runtime_wiring.cpp#L411)的调用来自发布派生的技能记忆，两者并非同一问题 |
 
 ## 3. 计量与处置决定
 
@@ -63,7 +63,7 @@ Mira `99fea7e6`；下文 Mirage 路径相对 `b160389f`，Miracle 路径相对 `
 | --- | ---: | --- | --- |
 | 01–03 [路由](../../src/interaction/interaction_routing.cpp#L83)、工作恢复与服务支持 | 11／1,465 | MERGE 保留来源、回复关联与冲突检查，宿主不能代选任务；误并会串入无关工作 | 高／高 |
 | 02 [动作日志](../../src/storage/action_journal.cpp#L50)、[检查点回查](../../src/replay/stateful_replay.cpp#L12)、§2 续办与存储支持 | 16／3,819 | KEEP 操作证据和只读回放，MERGE 新版续办判断；误删会把未决效果当未执行 | 高／高 |
-| 03 [目标接续](../../src/storage/coordinated_goal_admission.hpp#L16)、[子工作状态](../../src/model/subagent_support.hpp#L37)和循环辅助 | 9／883 | MERGE 任务推进，保留期次、子结果、取消和未决效果；不能再让宿主另起子循环 | 高／高 |
+| 03 目标接续（`a636079:src/storage/coordinated_goal_admission.hpp:16`）、[子工作状态](../../src/model/subagent_support.hpp#L37)和循环辅助 | 9／883 | MERGE 任务推进，保留期次、子结果、取消和未决效果；不能再让宿主另起子循环 | 高／高 |
 | 04 [检索](../../src/context/context_retrieval.cpp#L615)、[工作上下文合入](../../src/context/context_working_context_fork.cpp#L536)、[关系](../../src/storage/dialog_relationships.cpp#L725)、[清扫调度](../../src/runtime/context_memory_supervisor.cpp#L488)等 | 43／12,958 | MERGE 单一记忆处理，保留检索、委派隔离和内部维护；撤外部维护及[分类轮询](../../src/context/world_fact_recovery_poller.cpp#L130)。其中[旧身份兼容](../../src/context/memory_legacy_add.cpp#L14) 24 行随旧发布路径退出，联查[存储分支](../../src/storage/sqlite_memory_store.cpp#L3186)，仍按新版来源防重 | 高／高 |
 | 05 [模型选路](../../src/model/model_profile.cpp#L614)、[授权与脱敏](../../src/security/security.cpp#L47)、协议与基础处理 | 25／7,273 | SIMPLIFY 共用验证与授权，保留协议差异和明确错误；不能因收窄 SDK 而失去传输或权限检查 | 中／高 |
 | 05–06 [坐标](../../src/observation/coordinate_transform.cpp#L103)、观察和场景投影 §1D | 6／2,127 | KEEP 同源、坐标和代次校验；现场不等于长期图，误删可能错点 | 高／高 |

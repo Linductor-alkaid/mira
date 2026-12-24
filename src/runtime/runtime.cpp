@@ -137,8 +137,8 @@ Result<void> MiraRuntime::configure_agent_role_runtime(AgentRoleRuntimeConfig co
     if (impl_->agent_roles)
         return make_error(ErrorCode::AlreadyExists, "agent role runtime is already configured");
     try {
-        impl_->agent_roles = std::make_shared<AgentRoleRuntime>(
-            *this, impl_->executor, impl_->runtime_id, std::move(config));
+        impl_->agent_roles = std::make_shared<AgentRoleRuntime>(impl_->executor, impl_->runtime_id,
+                                                                std::move(config));
     } catch (const std::exception &exception) {
         return make_error(ErrorCode::Internal, exception.what());
     } catch (...) {
@@ -189,12 +189,18 @@ MiraRuntime::advance_decision_agent(std::string input_id, const OperationContext
     return owner->advance_decision(std::move(input_id), context);
 }
 
-Result<TaskAgentActivation>
-MiraRuntime::dispatch_decision_task(TaskAgentActivationRequest request) {
-    const auto owner = role_owner();
-    if (!owner)
-        return make_error(ErrorCode::InvalidState, "agent role runtime is not configured");
-    return owner->dispatch_decision_task(std::move(request));
+Result<TaskAgentActivation> MiraRuntime::dispatch_decision_task(TaskId task,
+                                                                OperationContext context) {
+    std::shared_ptr<AgentRoleRuntime> roles;
+    std::shared_ptr<TaskAgentRuntime> tasks;
+    {
+        std::lock_guard admission(impl_->admission_mutex);
+        roles = impl_->agent_roles;
+        tasks = impl_->task_agents;
+    }
+    if (!roles || !tasks)
+        return make_error(ErrorCode::InvalidState, "decision and task runtimes must be configured");
+    return roles->dispatch_decision_task(*tasks, task, std::move(context));
 }
 
 Result<void> MiraRuntime::offer_memory_agent_record(AgentRole source, std::string record_id,
@@ -225,29 +231,6 @@ Result<void> MiraRuntime::cancel_agent_role_turns() {
     if (!owner)
         return {};
     return owner->request_cancel();
-}
-
-Result<TaskAgentActivation> MiraRuntime::activate_task_agent(TaskAgentActivationRequest request) {
-    std::shared_ptr<TaskAgentRuntime> owner;
-    {
-        std::lock_guard admission(impl_->admission_mutex);
-        owner = impl_->task_agents;
-    }
-    if (!owner) {
-        return make_error(ErrorCode::InvalidState, "task agent runtime is not configured");
-    }
-    return owner->activate(std::move(request));
-}
-
-Result<TaskAgentActivation> MiraRuntime::activate_task_agent(TaskId task_id,
-                                                             OperationContext context) {
-    return activate_task_agent(
-        TaskAgentActivationRequest{task_id, TaskAgentTrigger::Immediate, std::move(context)});
-}
-
-bool MiraRuntime::task_agent_runtime_configured() const noexcept {
-    std::lock_guard admission(impl_->admission_mutex);
-    return static_cast<bool>(impl_->task_agents);
 }
 
 Result<void> MiraRuntime::close_task_agent_runtime(std::chrono::milliseconds timeout) {

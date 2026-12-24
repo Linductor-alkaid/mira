@@ -42,9 +42,12 @@ M47-02g 将既有父执行绑定到 Runtime 已准入任务，只验证首次接
 
 ## 工作项
 
+> [M48-03](m48-agent-architecture.md) 按 [DEC-325](../decisions/DEC-325-role-messages-and-continuity.md)
+> 撤销了到期预建、启动回调和专用续派。以下涉及旧派发的测试仅为历史证据，不抵扣决策建任务或约定通知的验收。
+
 - [x] `M47-01` 移除没有 Mira 生产调用方的事后承诺分类器、轮询器和恢复宿主；保留明确安排的记录与到期派发数据面。
 - [ ] `M47-02` 当下与到期工作共用真实任务执行，验证准备失败结算、真实目标、原操作效果和交付。旧 `TurnEngine` 的五个切片撤销进度认定，不在该路径上续做。[M46-05 §28](m46-conversation-capability.md) 已清除该装配及其专测，不恢复旧专用循环。
-  - [x] `M47-02a` Completed：按 DEC-303，在已登记且配置启动的任务上统一处理拒绝、异常和取消。验证原绑定、无假完成、迟到失败不覆盖已推进任务。只覆盖实时 Runtime 启动交接，不用测试回调代替正式角色、目标验证或重开查证。
+  - `M47-02a` Superseded：按 DEC-303，在已登记且配置启动的任务上统一处理拒绝、异常和取消。验证原绑定、无假完成、迟到失败不覆盖已推进任务。只覆盖实时 Runtime 启动交接，不用测试回调代替正式角色、目标验证或重开查证。
   - [x] `M47-02b` Completed：普通验证按原动作号生效；即时及到期恢复共用一份待核动作，覆盖只写开始、已完成未验证、结果未知和明确拒绝。
   - [x] `M47-02c` Completed：共用批次执行、逐项停止、插话与回执处理，按原提案号关联子工作授权、派发和核验。
   - [x] `M47-02d` Completed：环境与对话共用模型调用期限、终止与刷新判断。修复遇到网关错误或明确拒绝时不再重发，取消优先于新消息刷新。
@@ -84,11 +87,11 @@ M47-02g 将既有父执行绑定到 Runtime 已准入任务，只验证首次接
 
 ## M47-02a 实施与验证（2026-12-21）
 
-- 复现：在 [原派发测试](../../tests/m30/m30_coordinated_goal_dispatch_test.cpp) 的 `Refuse launch` 场景补查 Runtime。修改前扫描已报失败，但任务 `Failed` 断言不成立。目标仍待兑现与任务尝试失败可以同时成立。
-- 修改：[派发扫描](../../src/storage/goal_dispatch_poller.cpp)在回执登记后即使停止也通知协调层。[协调派发](../../src/storage/coordinated_goal_dispatch.cpp)统一一次性、周期、续跑的交接失败处理。[Runtime](../../src/runtime/runtime.cpp) 在既有串行命令内判断是否还在等待启动，复用失败和取消终态。不新增公共头、执行循环或持久状态。
-- [派发测试](../../tests/m30/m30_coordinated_goal_dispatch_test.cpp)：拒接、异常脱敏、取消、截止错误、登记后授权撤回；核对原绑定、无成功凭据、再次扫描不重启、无启动回调时仍为纯准入。写回执时关闭扫描，启动 0 次，原任务取消。
+- 复现：在 原派发测试（`a636079:tests/m30/m30_coordinated_goal_dispatch_test.cpp`） 的 `Refuse launch` 场景补查 Runtime。修改前扫描已报失败，但任务 `Failed` 断言不成立。目标仍待兑现与任务尝试失败可以同时成立。
+- 修改：派发扫描（`a636079:src/storage/goal_dispatch_poller.cpp`）在回执登记后即使停止也通知协调层。协调派发（`a636079:src/storage/coordinated_goal_dispatch.cpp`）统一一次性、周期、续跑的交接失败处理。[Runtime](../../src/runtime/runtime.cpp) 在既有串行命令内判断是否还在等待启动，复用失败和取消终态。不新增公共头、执行循环或持久状态。
+- 派发测试（`a636079:tests/m30/m30_coordinated_goal_dispatch_test.cpp`）：拒接、异常脱敏、取消、截止错误、登记后授权撤回；核对原绑定、无成功凭据、再次扫描不重启、无启动回调时仍为纯准入。写回执时关闭扫描，启动 0 次，原任务取消。
 - [Runtime 生命周期测试](../../tests/contract/runtime_lifecycle_test.cpp)：已推进、暂停、取消、完成、接管后迟到拒接不改状态、世代和控制序号。完成回执丢失时即使状态仍显示 `Idle`，也不会用拒接或取消清掉待确认记录。
-- [进程探针](../../tests/m30/m30_coordinated_goal_crash_probe.cpp)：一次性续跑及一次性、周期重交付拒接后，原进程内对应任务失败且无完成凭据。保留原进程重开场景；空历史不证明外部效果未发生。
+- 进程探针（`a636079:tests/m30/m30_coordinated_goal_crash_probe.cpp`）：一次性续跑及一次性、周期重交付拒接后，原进程内对应任务失败且无完成凭据。保留原进程重开场景；空历史不证明外部效果未发生。
 - Linux x86_64、GCC 13.3、CMake 3.28.3、Debug。`cmake --build build/debug -j9` 通过；`ctest --test-dir build/debug -R 'mira_runtime_lifecycle_test|mira_m30_coordinated_goal' --repeat until-fail:3 --output-on-failure` 三项各连续通过 3 次。最终全量 `ctest --test-dir build/debug -j4 --output-on-failure` 通过（224/224）。
 - `python3 tools/check_architecture.py .`（原基线 16 项，新增 0）、`python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .`、变更 C++ 文件 `clang-format --dry-run --Werror`、`git diff --check` 通过。
 - 局限：结算命令被拒或超时只报告错误或未确认，不新建重试队列。本次未验证真实角色共用任务推进、原操作跨进程查证、目标核验及外部交付。由 Mira Maintainers 在 M47-02 真实执行接线后补验，入口与 Mirage 分别待 B03、B08，不据本切片解除阻塞。
@@ -97,7 +100,7 @@ M47-02g 将既有父执行绑定到 Runtime 已准入任务，只验证首次接
 
 - 复现：[检查点测试](../../tests/m4/m4_checkpoint_test.cpp) 先写 A 丢回执、再写 B 成功。修改前 `ctest --test-dir build/debug -R '^mira_m4_checkpoint_test$' --output-on-failure` 在应保留 1 项处失败。现在即使最近动作摘要容量为零，B 也不能清除 A；覆盖错误或缺失动作号、无效验证、未满足、重复结果、诊断事件和增量重建。恢复时同时有三种待核状态，少报或重复列号均不能结清，完整集合不要求排序。
 - [派发](../../src/model/action_dispatcher.cpp)返回日志原号，[循环测试](../../tests/m3/m3_agent_loop_test.cpp)验证无效时仅输入一次且仍待核。明确拒绝不留未决；[检查点](../../src/storage/checkpoint_store.cpp)合并摘要和序列化的字段生成，私有 v3 不读旧版。未新增宿主接口、调度、存储表或执行线路。
-- [即时恢复](../../tests/m29/m29_recovery_verification_test.cpp)核对已完成和结果未知两种动作在观察、验证前后的身份；[到期进程探针](../../tests/m30/m30_coordinated_goal_crash_probe.cpp)检查仅派发开始和结果未知的原动作在重开后仍可见；[输入进程探针](../../tests/m1/m1_journal_crash_probe.cpp)核对带号验证后的终态不再待核，重开不重发。
+- [即时恢复](../../tests/m29/m29_recovery_verification_test.cpp)核对已完成和结果未知两种动作在观察、验证前后的身份；到期进程探针（`a636079:tests/m30/m30_coordinated_goal_crash_probe.cpp`）检查仅派发开始和结果未知的原动作在重开后仍可见；[输入进程探针](../../tests/m1/m1_journal_crash_probe.cpp)核对带号验证后的终态不再待核，重开不重发。
 - Linux x86_64、GCC 13.3、CMake 3.28.3、Debug。`cmake --build build/debug -j10` 通过。`ctest --test-dir build/debug -R 'mira_m1_.*journal|mira_m3_(agent_loop|action_dispatch)|mira_m4_(checkpoint|recovery|contracts|sqlite_checkpoint)|mira_m29_recovery|mira_m30_coordinated_goal|verified_fact|internal_components' --output-on-failure -j4` 通过（16/16）。
 - `ctest --test-dir build/debug -j4 --output-on-failure` 全量通过（224/224）。`python3 tools/check_architecture.py .`（存量 16，新增 0）、`python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .`、变更 C++ 文件 `clang-format --dry-run --Werror`、`git diff --check` 通过。
 - 未验：恢复回调能否查明真实外部效果、正式角色共用任务执行、目标完成和对外交付。由 Mira Maintainers 在 M47-02 接入真实执行后补验；唯一入口与 Mirage 分别待 B03、B08。测试不作为正式接线证据。
@@ -140,7 +143,7 @@ M47-02g 将既有父执行绑定到 Runtime 已准入任务，只验证首次接
 ## M47-02g 实施与验证（2026-12-21）
 
 - 改前复现两处问题：原父执行拒绝首代 `0`，`mira_m34_subagent_test` 在注册 profile 时失败；首次实现直接写状态，新增 `control_sequence` 递增断言失败。现由 [Runtime](../../src/runtime/runtime.cpp) 的 `StartTask` 串行交接，[任务角色](../../src/model/subagent.cpp)使用原目标与约束，不接收上层装配的父循环。
-- [即时与到期交接](../../tests/m30/m30_coordinated_goal_dispatch_test.cpp)：测试显式将即时受理、一次到期、周期期次交给同一内部方法。先关闭并销毁扫描器，再释放脚本模型，检查三项原目标、任务身份、首代、未结算及承诺仍待履行。
+- 即时与到期交接（`a636079:tests/m30/m30_coordinated_goal_dispatch_test.cpp`）：测试显式将即时受理、一次到期、周期期次交给同一内部方法。先关闭并销毁扫描器，再释放脚本模型，检查三项原目标、任务身份、首代、未结算及承诺仍待履行。
 - [父执行](../../tests/m34/m34_subagent_test.cpp)与[生命周期](../../tests/m34/m34_subagent_lifecycle_test.cpp)：核对原约束、旧代与重复接手、迟到拒接、启动前暂停、排队超时、worker 拒绝，以及运行中暂停、取消、接管、关闭与 shutdown。父子共用失效信号，不回调 Runtime 查询状态。
 - 验证环境：`d9c4075` 后的本项工作树，Linux x86_64、GCC 13.3、CMake 3.28.3、Kairo v0.7.4，Debug，测试和示例开启。`cmake --build build/debug -j10` 通过。新增排队超时测试初次因夹具未提供持久准入需要的操作号而失败；补上真实操作号并确认阻塞命令已生效后，`ctest --test-dir build/debug -j4 --timeout 90 -R 'mira_m3[45]_(subagent|continuation)|mira_m30_coordinated_goal_dispatch|mira_m1_core|agent_harness|mira_m29_loop' --output-on-failure` 通过 9/9；`ctest --test-dir build/debug --repeat until-fail:5 --timeout 90 -R '^mira_m34_subagent_lifecycle_test$' --output-on-failure` 连续 5 次通过。
 - `ctest --test-dir build/debug -j4 --timeout 90 --output-on-failure` 全量通过（224/224，38.68 秒）。`python3 tools/check_architecture.py .`（存量 16，新增 0）、`python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .`、变更 C++ 文件 `clang-format --dry-run --Werror`、`git diff --check` 通过。

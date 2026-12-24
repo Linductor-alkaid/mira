@@ -932,29 +932,24 @@ mira_add_test(mira_m48_agent_architecture_test m48/m48_agent_architecture_test.c
 
 # M30 / DEC-107: principal scopes and automatic interaction memory work.
 foreach(mira_m30_case scope_binding lifecycle recording lifecycle_faults recall_groups event_slices conversation_index conversation_index_lexical social_directory social_profile social_relationship social_erasure_recovery social_inference
-                     preference_approval preference_intent preference_change preference_model preference_quote preference_security preference_recovery preference_lifecycle record_erasure scope_forget world_fact goal_store goal_occurrence_store goal_dispatch_poller goal_fulfillment recurring_commitment)
+                     preference_approval preference_intent preference_change preference_model preference_quote preference_security preference_recovery preference_lifecycle record_erasure scope_forget world_fact goal_store goal_occurrence_store goal_fulfillment recurring_commitment)
     mira_add_test(mira_m30_${mira_m30_case}_test m30/m30_${mira_m30_case}_test.cpp "contract;m30")
     target_link_libraries(mira_m30_${mira_m30_case}_test PRIVATE Mira::state_store)
 endforeach()
-mira_add_test(mira_m30_coordinated_goal_dispatch_test m30/m30_coordinated_goal_dispatch_test.cpp "contract;m30")
-target_link_libraries(mira_m30_coordinated_goal_dispatch_test PRIVATE Mira::state_store Mira::simulator_adapter)
-add_executable(mira_m30_coordinated_goal_crash_probe m30/m30_coordinated_goal_crash_probe.cpp)
-target_link_libraries(mira_m30_coordinated_goal_crash_probe PRIVATE Mira::core Mira::state_store Mira::simulator_adapter kairo::kairo)
-target_include_directories(mira_m30_coordinated_goal_crash_probe PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-target_include_directories(mira_m30_coordinated_goal_crash_probe SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/third_party/kairo/include")
-mira_enable_warnings(mira_m30_coordinated_goal_crash_probe)
-mira_enable_sanitizers(mira_m30_coordinated_goal_crash_probe)
-add_test(NAME mira_m30_coordinated_goal_kill_matrix
+add_executable(mira_m30_goal_evidence_crash_probe m30/m30_goal_evidence_crash_probe.cpp)
+target_link_libraries(mira_m30_goal_evidence_crash_probe PRIVATE Mira::core Mira::state_store kairo::kairo)
+target_include_directories(mira_m30_goal_evidence_crash_probe PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_include_directories(mira_m30_goal_evidence_crash_probe SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/third_party/kairo/include")
+mira_enable_warnings(mira_m30_goal_evidence_crash_probe)
+mira_enable_sanitizers(mira_m30_goal_evidence_crash_probe)
+set(mira_goal_evidence_stages due recurring-due before-result recurring-before-result
+    after-result recurring-after-result after-action-start uncertain-action recurring-uncertain-action)
+add_test(NAME mira_m30_goal_evidence_kill_matrix
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m1/journal_kill_matrix.py"
-        --probe $<TARGET_FILE:mira_m30_coordinated_goal_crash_probe>
-        --root "${CMAKE_CURRENT_BINARY_DIR}/coordinated-goal-kill-matrix"
-        --stages before-result after-result after-action-start uncertain-action automatic-recovery
-            continuation-redelivery continuation-with-history initial-redelivery recurring-redelivery
-            recurring-uncertain-action recurring-automatic-recovery recurring-after-result
-        --reopen-stages after-action-start uncertain-action recurring-after-result
-        --second-kill-stages continuation-redelivery continuation-with-history initial-redelivery
-            recurring-redelivery recurring-uncertain-action)
-set_tests_properties(mira_m30_coordinated_goal_kill_matrix PROPERTIES LABELS "contract;m30;replay" TIMEOUT 90)
+        --probe $<TARGET_FILE:mira_m30_goal_evidence_crash_probe>
+        --root "${CMAKE_CURRENT_BINARY_DIR}/goal-evidence-kill-matrix"
+        --stages ${mira_goal_evidence_stages} --reopen-stages ${mira_goal_evidence_stages})
+set_tests_properties(mira_m30_goal_evidence_kill_matrix PROPERTIES LABELS "contract;m30;replay" TIMEOUT 90)
 target_link_libraries(mira_m30_social_relationship_test PRIVATE Mira::sqlite3)
 target_link_libraries(mira_m30_conversation_index_lexical_test PRIVATE Mira::sqlite3)
 target_link_libraries(mira_m30_social_erasure_recovery_test PRIVATE Mira::sqlite3)

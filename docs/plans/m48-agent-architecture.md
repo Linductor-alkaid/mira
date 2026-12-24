@@ -41,8 +41,10 @@
 
 - [x] `M48-07` 撤销父执行自动报告及强制汇报提示。成功、失败均不写决策输入；保留父子收尾、
   取消、关闭拒绝、真实结果和任务验证边界。
-- [ ] `M48-03` 先撤到期预建和直启任务，包括重复期次，清退专用触发和 starter 装配；
-  再由决策决定新建任务。验证仅到期时无任务、无执行；显式决定后才进入唯一内部任务执行路径。
+- [ ] `M48-03` 由决策决定新建任务。
+  - [x] 撤销一次和重复到期预建、直启及专用续派，移除触发分类和 starter 装配。
+  - [ ] 由决策角色主动创建任务。验证未选择时不建任务，显式决定后才进入唯一内部任务执行路径。
+    到期只通知决策的端到端验证与 M48-12 合验。
 - [ ] `M48-08` 分离角色身份、任务存续和单次推进。验证等待回信不占 worker，按原 `TaskId`
   唤醒时仍有工作上下文；不重复认领，不复活终态，不以一次模型回答结算目标。
 - [ ] `M48-09` 统一收件与唤醒，替代按 ID 手动推进和对外到决策专线。验证空闲、推理中、
@@ -273,6 +275,33 @@ Linux Debug：`cmake --build build/debug -j10` 通过；`ctest --test-dir build/
 本次不代表行为自动入记忆、消息唤醒或连续对话已经接通；B03 仍阻塞。未接 Mirage/Miracle，
 未运行设备测试；Mira Maintainers 和 Mirage 集成者在 S15/B08 具备真实桌面工具与隔离设备后补测。
 
+### M48-03 撤销到期直启与专用续派（2026-12-21，部分完成）
+
+- **删除前**（`a636079`）：`src/storage/goal_dispatch_poller.cpp:217,249` 先准备一次或周期绑定；
+  `src/storage/coordinated_goal_dispatch.cpp:467,542–576` 提交任务再选内部启动或宿主回调。
+  `src/storage/coordinated_goal_recovery.cpp:453,536,638,770` 恢复时也可提交后继任务。仓内调用只见于旧测试，
+  不是已上线的宿主接线。以上模块、专用准入头和装配已删除，没有另建通知通道。
+- **当前边界**：[内部派发](../../src/runtime/runtime.cpp#L192)取得角色和任务运行时后释放准入锁，
+  [角色运行时](../../src/model/agent_role_runtime.cpp#L296)检查任务标识和关闭状态，
+  [任务运行时](../../src/model/task_agent_runtime.cpp#L41)认领已准入的空闲任务，复用 `start_parent`。
+  不再由调用方指定触发类型，不将派发记成一条虚构的角色消息。
+  [角色测试](../../tests/m48/m48_agent_architecture_test.cpp#L19)验证未配置角色时无模型请求、原任务仍空闲，
+  显式派发返回原任务结果；关闭拒绝、重复认领、执行中取消和外部输入不直启仍覆盖。
+- **保留证据**：[履行测试](../../tests/m30/m30_goal_fulfillment_test.cpp#L403)直接核对重开后的绑定、当前授权、
+  完成事件和幂等结算。移除两个只测试旧派发的 CTest 及其回调重投场景。
+  [进程终止矩阵](../../tests/m30/m30_goal_evidence_crash_probe.cpp#L14)分别检查一次、重复到期查询不产生绑定或推进期次；
+  对夹具显式绑定的工作，检查无结果不兑现、有结果可核验，已派发或结果未知的动作仍待核。
+  9 个场景均在写入进程被杀后独立重开两次，未测试设备断电或真实履约。
+
+Linux Debug：`cmake --build build/debug -j10` 通过；
+`ctest --test-dir build/debug -j4 --timeout 90 -R 'm48|m30_goal' --repeat until-fail:5 --output-on-failure`
+5 项各连续通过 5 次；`ctest --test-dir build/debug -j4 --timeout 90 --output-on-failure` 全量 223/223 通过。
+`python3 tools/check_architecture.py .`（既有基线 16 项）、`python3 tools/check_platform_boundary.py .`、
+`python3 tools/check_docs.py .` 和 `git diff --check HEAD` 通过。
+
+本次不代表决策已能创建任务，也不代表约定已能唤醒决策。B03 仍阻塞。未接 Mirage/Miracle，未测设备；
+由 Mira Maintainers 和 Mirage 集成者在 S15/B08 具备隔离设备和真实桌面工具后补测。
+
 ## M48-06 复核：谁应该让出桌面（2026-12-21）
 
 **结论：工具让出资源，不交出智能体。** 下列复核保留删除前的证据，源码位置按 Mira `23bf0cb`、Mirage `b160389` 读取。
@@ -335,12 +364,10 @@ M48 不以类、接口或单元测试存在作为完成依据。退出前必须�
 
 ## 风险与阻塞
 
-- `SubagentCoordinator::start_parent()` 仍是现有共享循环的内部能力；生产代码尚未发现
-  Mirage/Miracle 直接调用它，但 M48-03 仍需核对并移除任务 starter 的外部装配依赖。
-- 到期派发[先提交任务](../../src/storage/coordinated_goal_dispatch.cpp#L467)，启动时按配置选择
-  [内部直启或 starter 回调](../../src/storage/coordinated_goal_dispatch.cpp#L536)。仓库中除派发实现外，
-  `start_coordinated_goal_dispatch` 和 `GoalDispatchPoller::start` 的调用仅见于 `tests/m30`，
-  不能据此认定正式接通。M48-03 不能只删最后一次激活而保留预建任务或回调。
+- 旧派发和专用续派已撤，当前没有自动到期通知。M48-12 复用统一收件和时间调度，不恢复扫描器或用旧专线代发。
+- `dispatch_decision_task` 的调用目前只见于测试；它要求已有 `TaskId`。M48-03 仍须完成决策角色建任务，
+  不将底层 `submit_task` 或脚本夹具算作生产接线。存储层仍有旧绑定续接、换绑及扫描查询，未接任务提交；
+  M48-12 按实际约定读写与履行证据需要再裁定，不据此恢复旧重投策略。
 - `InteractionCoordinator` 仍是历史的主体级输入协调/测试边界，不是新的唯一
   `open + receive` 对话服务，也不应通过配置 `TaskAgentRuntime` 获得任务入口语义。
 - `TaskAgentRuntime` 当前已统一持有任务角色激活所需的模型、工具、事件和工件依赖；
