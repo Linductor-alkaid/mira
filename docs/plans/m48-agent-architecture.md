@@ -43,8 +43,22 @@
 `python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .` 和 `git diff --check`
 通过。该验证只确认角色字段、共享循环和事件审计的编译及现有回归兼容性，不把角色身份
 字段解释为 M48 正式生产自动接线。
-- [ ] `M48-02` 建立 Mira 内部角色运行协调者，持有模型、工具、事件和工件依赖，统一
+- [x] `M48-02` 建立 Mira 内部角色运行协调者，持有模型、工具、事件和工件依赖，统一
   创建任务角色上下文；`start_parent()` 不再作为宿主任务入口。
+
+### M48-02 验证记录
+
+2026-12-21：新增 `TaskAgentRuntime` 作为 Mira Core 的唯一任务角色激活边界。
+`MiraRuntime::configure_task_agent_runtime()` 一次性持有模型路由、Provider、事件和工件
+依赖；`activate_task_agent()` 复制内部协调器所有权后再调用现有
+`SubagentCoordinator::start_parent()`，避免 Runtime admission lock 与任务认领重入死锁。
+激活仅接受 `Idle` 任务，重复激活由内部所有者返回 `AlreadyExists`；关闭路径先请求
+取消，再关闭并回收已有协调器。没有新增 AgentLoop、线程池、调度器或 Harness 预算。
+
+验证证据：`cmake --build build/debug --target mira_m48_agent_architecture_test -j10`
+通过；`./build/debug/tests/mira_m48_agent_architecture_test` 通过。测试覆盖 Runtime
+内部激活、共享任务循环执行、重复激活拒绝和关闭回收。该切片尚未接入即时/到期/自主
+任务派发，也尚未接入 Mirage/Miracle。
 - [ ] `M48-03` 将即时任务、到期任务和自主任务接入同一个内部任务激活入口；移除生产路径
   对任务 starter 的外部装配依赖。
 - [ ] `M48-04` 完成任务闭环：观察、模型决策、工具/环境动作、重新观察、效果查证、目标
@@ -68,12 +82,12 @@ M48 不以类、接口或单元测试存在作为完成依据。退出前必须�
 
 ## 风险与阻塞
 
-- 当前 `SubagentCoordinator::start_parent()` 仍可被测试直接调用；在 M48-02 完成前，测试
-  调用只证明能力存在，不证明正式生产接线。
+- `SubagentCoordinator::start_parent()` 仍是现有共享循环的内部能力；生产代码尚未发现
+  Mirage/Miracle 直接调用它，但 M48-03 仍需核对并移除任务 starter 的外部装配依赖。
 - 当前 `GoalDispatchPoller` 仍保留 starter 回调形态；在 M48-03 完成前，不得把到期派发
   解释为 Mira 内部自动激活。
-- 当前 Runtime 尚未统一持有 ModelGateway、工具目录、记忆和环境依赖；M48-02 需要先
-  收敛所有权，不能通过宿主再加一条临时装配路径。
+- `TaskAgentRuntime` 当前已统一持有任务角色激活所需的模型、工具、事件和工件依赖；
+  记忆服务、对外角色和决策角色交接尚未接入，属于 M48-05 的后续范围。
 
 ## 设计与决策依据
 

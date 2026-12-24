@@ -3,6 +3,7 @@
 #include <mira/core_contracts.hpp>
 #include <mira/environment.hpp>
 #include <mira/security.hpp>
+#include <mira/task_agent_runtime.hpp>
 
 #include <chrono>
 #include <functional>
@@ -115,6 +116,10 @@ class MiraRuntime final {
     MiraRuntime &operator=(const MiraRuntime &) = delete;
 
     Result<void> initialize();
+    // Internal Core seam: configure the Mira-owned task-role coordinator.
+    // Hosts provide service objects but never construct AgentLoop instances.
+    Result<void> configure_task_agent_runtime(TaskAgentRuntimeConfig config);
+    Result<TaskAgentActivation> activate_task_agent(TaskId task_id, OperationContext context = {});
     // Single-environment embedding. The external owner waits for setup before
     // publishing the runtime. The returned identity is for supervision and
     // workflow binding. Failed setup after executor startup drains the runtime.
@@ -156,6 +161,7 @@ class MiraRuntime final {
     // The external owner must still call finish_shutdown() and inspect its report.
     Result<CommandHandle> request_shutdown();
     Result<OperationKey> begin_operation(TaskId task_id, StepId step_id);
+    Result<void> close_task_agent_runtime(std::chrono::milliseconds timeout);
     Result<CommandHandle> admit_operation_completion(const OperationKey &key);
     [[nodiscard]] Result<TaskSnapshot> task_snapshot(TaskId task_id) const;
     [[nodiscard]] Result<SessionSnapshot> session_snapshot(SessionId session_id) const;
@@ -169,6 +175,7 @@ class MiraRuntime final {
 
   private:
     friend class SubagentCoordinator;
+    friend class TaskAgentRuntime;
     struct TaskExecution final {
         std::string goal;
         std::vector<std::string> constraints;
