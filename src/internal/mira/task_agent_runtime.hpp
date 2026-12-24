@@ -8,6 +8,8 @@
 #include <future>
 #include <map>
 #include <memory>
+#include <cstdint>
+#include <string_view>
 #include <mutex>
 #include <optional>
 #include <vector>
@@ -36,8 +38,24 @@ struct TaskAgentRuntimeConfig final {
     SubagentConfig subagent{};
 };
 
+enum class TaskAgentTrigger : std::uint8_t {
+    Immediate,
+    Scheduled,
+    Autonomous,
+    Decision,
+};
+
+[[nodiscard]] std::string_view task_agent_trigger_name(TaskAgentTrigger trigger) noexcept;
+
+struct TaskAgentActivationRequest final {
+    TaskId task;
+    TaskAgentTrigger trigger = TaskAgentTrigger::Immediate;
+    OperationContext context;
+};
+
 struct TaskAgentActivation final {
     TaskId task;
+    TaskAgentTrigger trigger = TaskAgentTrigger::Immediate;
     std::shared_future<Result<ConversationLoopResult>> result;
 };
 
@@ -52,8 +70,7 @@ class TaskAgentRuntime final {
     TaskAgentRuntime(const TaskAgentRuntime &) = delete;
     TaskAgentRuntime &operator=(const TaskAgentRuntime &) = delete;
 
-    [[nodiscard]] Result<TaskAgentActivation> activate(TaskId task_id,
-                                                       OperationContext context = {});
+    [[nodiscard]] Result<TaskAgentActivation> activate(TaskAgentActivationRequest request);
     [[nodiscard]] Result<void> close(std::chrono::milliseconds timeout);
 
   private:

@@ -119,8 +119,7 @@ Result<void> MiraRuntime::configure_task_agent_runtime(TaskAgentRuntimeConfig co
     return {};
 }
 
-Result<TaskAgentActivation> MiraRuntime::activate_task_agent(TaskId task_id,
-                                                             OperationContext context) {
+Result<TaskAgentActivation> MiraRuntime::activate_task_agent(TaskAgentActivationRequest request) {
     std::shared_ptr<TaskAgentRuntime> owner;
     {
         std::lock_guard admission(impl_->admission_mutex);
@@ -129,7 +128,18 @@ Result<TaskAgentActivation> MiraRuntime::activate_task_agent(TaskId task_id,
     if (!owner) {
         return make_error(ErrorCode::InvalidState, "task agent runtime is not configured");
     }
-    return owner->activate(task_id, std::move(context));
+    return owner->activate(std::move(request));
+}
+
+Result<TaskAgentActivation> MiraRuntime::activate_task_agent(TaskId task_id,
+                                                             OperationContext context) {
+    return activate_task_agent(
+        TaskAgentActivationRequest{task_id, TaskAgentTrigger::Immediate, std::move(context)});
+}
+
+bool MiraRuntime::task_agent_runtime_configured() const noexcept {
+    std::lock_guard admission(impl_->admission_mutex);
+    return static_cast<bool>(impl_->task_agents);
 }
 
 Result<void> MiraRuntime::close_task_agent_runtime(std::chrono::milliseconds timeout) {

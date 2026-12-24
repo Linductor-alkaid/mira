@@ -52,6 +52,7 @@
 `MiraRuntime::configure_task_agent_runtime()` 一次性持有模型路由、Provider、事件和工件
 依赖；`activate_task_agent()` 复制内部协调器所有权后再调用现有
 `SubagentCoordinator::start_parent()`，避免 Runtime admission lock 与任务认领重入死锁。
+触发来源和到期派发接线遵循 [DEC-323](../decisions/DEC-323-task-activation-triggers.md)。
 激活仅接受 `Idle` 任务，重复激活由内部所有者返回 `AlreadyExists`；关闭路径先请求
 取消，再关闭并回收已有协调器。没有新增 AgentLoop、线程池、调度器或 Harness 预算。
 
@@ -61,6 +62,19 @@
 任务派发，也尚未接入 Mirage/Miracle。
 - [ ] `M48-03` 将即时任务、到期任务和自主任务接入同一个内部任务激活入口；移除生产路径
   对任务 starter 的外部装配依赖。
+
+  2026-12-21：完成内部激活的第一、第二切片。新增 `TaskAgentActivationRequest` 和四种
+  触发来源，`MiraRuntime` 统一转交给 Mira-owned `TaskAgentRuntime`；当 Runtime 已配置
+  任务运行时，到期与递归到期派发改用 `TaskAgentTrigger::Scheduled`，不再选择传入的 starter
+  回调。`InteractionCoordinator` 对新即时任务直接使用同一入口，不再要求宿主注册新的
+  loop sink；任务目标已经包含初始输入，失败会显式结算为任务失败并拒绝该输入。即时输入
+  的后续任务补充、自主状态触发和测试专用旧回调尚未清除，因此本项保持未完成。
+
+  第二切片验证记录：`mira_m48_agent_architecture_test`、
+  `mira_m30_coordinated_goal_dispatch_test` 构建并通过；后者保留的 recurring-only starter
+  断言已明确限制在未配置内部任务运行时的低层存储派发器测试。`check_architecture.py`、
+  `check_platform_boundary.py`、`check_docs.py` 和 `git diff --check` 通过。未执行带参数的
+  crash probe；该程序无参数运行按设计返回用法状态 2，不作为失败回归。
 - [ ] `M48-04` 完成任务闭环：观察、模型决策、工具/环境动作、重新观察、效果查证、目标
   验证、Runtime 终态和必要交付相互区分。
 - [ ] `M48-05` 建立四类角色最小交接：对外消息时间序列、决策指导范围、任务执行结果和
@@ -84,8 +98,9 @@ M48 不以类、接口或单元测试存在作为完成依据。退出前必须�
 
 - `SubagentCoordinator::start_parent()` 仍是现有共享循环的内部能力；生产代码尚未发现
   Mirage/Miracle 直接调用它，但 M48-03 仍需核对并移除任务 starter 的外部装配依赖。
-- 当前 `GoalDispatchPoller` 仍保留 starter 回调形态；在 M48-03 完成前，不得把到期派发
-  解释为 Mira 内部自动激活。
+- 当前 `GoalDispatchPoller` 仍保留 starter 回调形态；它只作为未配置内部任务运行时的
+  低层测试隔离面，生产 Mira Runtime 已不选择该回调路线。M48-03 完成前仍需移除不再有
+  生产用途的外部装配 API。
 - `TaskAgentRuntime` 当前已统一持有任务角色激活所需的模型、工具、事件和工件依赖；
   记忆服务、对外角色和决策角色交接尚未接入，属于 M48-05 的后续范围。
 

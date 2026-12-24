@@ -530,26 +530,56 @@ Result<std::unique_ptr<GoalDispatchPoller>> start_coordinated_goal_dispatch(
                                                 });
             };
     }
-    if (limits.start_task) {
-        const auto start =
-            std::make_shared<const GoalDispatchTaskStarter>(std::move(limits.start_task));
-        options.start_task = [host, start](std::string_view title,
-                                           const OperationContext &operation) {
-            return host->start_task(*start, title, operation);
+    // Once Mira owns its task-agent runtime, scheduled work must enter the same
+    // internal activation boundary as every other task source. The old starter
+    // callbacks remain usable only for fixtures that intentionally do not configure
+    // a task-agent runtime; they are not selected in a production Mira runtime.
+    if (runtime.task_agent_runtime_configured()) {
+        const auto activate = std::make_shared<const GoalDispatchTaskStarter>(
+            [host](std::string_view, const OperationContext &operation) -> Result<bool> {
+                auto request = TaskAgentActivationRequest{
+                    operation.task, TaskAgentTrigger::Scheduled, operation};
+                const auto started = host->runtime.activate_task_agent(std::move(request));
+                if (!started)
+                    return started.error();
+                return true;
+            });
+        options.start_task = [host, activate](std::string_view title,
+                                              const OperationContext &operation) {
+            return host->start_task(*activate, title, operation);
         };
-    }
-    if (scan_occurrences && limits.start_occurrence) {
-        const auto start = std::make_shared<const RecurringGoalDispatchTaskStarter>(
-            std::move(limits.start_occurrence));
-        options.start_occurrence = [host, start](std::string_view title,
-                                                 const GoalOccurrenceDispatchReceipt &receipt,
-                                                 const OperationContext &operation) {
-            return host->start_task(
-                [&](std::string_view goal, const OperationContext &context) {
-                    return (*start)(goal, receipt, context);
-                },
-                title, operation);
-        };
+        if (scan_occurrences) {
+            options.start_occurrence = [host, activate](
+                std::string_view title, const GoalOccurrenceDispatchReceipt &,
+                const OperationContext &operation) {
+                return host->start_task(*activate, title, operation);
+            };
+        }
+    } else if (limits.start_task || (scan_occurrences && limits.start_occurrence)) {
+        // This branch is retained for the low-level poller seam only. Mira's
+        // configured production runtime never enters it: scheduled activation
+        // is routed through MiraRuntime::activate_task_agent() above.
+        if (limits.start_task) {
+            const auto start =
+                std::make_shared<const GoalDispatchTaskStarter>(std::move(limits.start_task));
+            options.start_task = [host, start](std::string_view title,
+                                               const OperationContext &operation) {
+                return host->start_task(*start, title, operation);
+            };
+        }
+        if (scan_occurrences && limits.start_occurrence) {
+            const auto recurring = std::make_shared<const RecurringGoalDispatchTaskStarter>(
+                std::move(limits.start_occurrence));
+            options.start_occurrence = [host, recurring](
+                std::string_view title, const GoalOccurrenceDispatchReceipt &receipt,
+                const OperationContext &operation) {
+                return host->start_task(
+                    [&](std::string_view goal, const OperationContext &context) {
+                        return (*recurring)(goal, receipt, context);
+                    },
+                    title, operation);
+            };
+        }
     }
     if (scan_one_shot && limits.recover_interrupted) {
         options.recover_interrupted =

@@ -119,7 +119,13 @@ class MiraRuntime final {
     // Internal Core seam: configure the Mira-owned task-role coordinator.
     // Hosts provide service objects but never construct AgentLoop instances.
     Result<void> configure_task_agent_runtime(TaskAgentRuntimeConfig config);
+    // The single internal task-agent activation boundary. Every trigger kind
+    // uses the same shared AgentLoop implementation and differs only in audited
+    // origin metadata.
+    Result<TaskAgentActivation> activate_task_agent(TaskAgentActivationRequest request);
+    // Convenience form for callers that have no trigger-specific metadata yet.
     Result<TaskAgentActivation> activate_task_agent(TaskId task_id, OperationContext context = {});
+    [[nodiscard]] bool task_agent_runtime_configured() const noexcept;
     // Single-environment embedding. The external owner waits for setup before
     // publishing the runtime. The returned identity is for supervision and
     // workflow binding. Failed setup after executor startup drains the runtime.

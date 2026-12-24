@@ -19,6 +19,20 @@ Error make_task_agent_error(ErrorCode code, std::string message) {
 
 } // namespace
 
+std::string_view task_agent_trigger_name(TaskAgentTrigger trigger) noexcept {
+    switch (trigger) {
+    case TaskAgentTrigger::Immediate:
+        return "immediate";
+    case TaskAgentTrigger::Scheduled:
+        return "scheduled";
+    case TaskAgentTrigger::Autonomous:
+        return "autonomous";
+    case TaskAgentTrigger::Decision:
+        return "decision";
+    }
+    return "unknown";
+}
+
 TaskAgentRuntime::TaskAgentRuntime(MiraRuntime &runtime, kairo::Executor &executor,
                                    RuntimeId runtime_id, TaskAgentRuntimeConfig config)
     : runtime_(runtime), executor_(executor), runtime_id_(runtime_id), config_(std::move(config)) {
@@ -37,8 +51,8 @@ TaskAgentRuntime::~TaskAgentRuntime() {
     }
 }
 
-Result<TaskAgentActivation> TaskAgentRuntime::activate(TaskId task_id, OperationContext context) {
-    if (task_id.is_nil())
+Result<TaskAgentActivation> TaskAgentRuntime::activate(TaskAgentActivationRequest request) {
+    if (request.task.is_nil())
         return make_task_agent_error(ErrorCode::InvalidArgument, "task ID must not be nil");
     if (config_.profile.is_nil() || !config_.events || !config_.artifacts) {
         return make_task_agent_error(ErrorCode::InvalidState,
@@ -46,10 +60,10 @@ Result<TaskAgentActivation> TaskAgentRuntime::activate(TaskId task_id, Operation
     }
 
     std::lock_guard lock(mutex_);
-    if (active_.contains(task_id))
+    if (active_.contains(request.task))
         return make_task_agent_error(ErrorCode::AlreadyExists, "task agent is already active");
 
-    const auto snapshot = runtime_.task_snapshot(task_id);
+    const auto snapshot = runtime_.task_snapshot(request.task);
     if (!snapshot)
         return snapshot.error();
     if (snapshot.value().state != TaskState::Idle) {
@@ -60,14 +74,15 @@ Result<TaskAgentActivation> TaskAgentRuntime::activate(TaskId task_id, Operation
     auto coordinator =
         std::make_shared<SubagentCoordinator>(executor_, snapshot.value(), config_.events,
                                               config_.artifacts, runtime_id_, config_.subagent);
+    request.context.task = request.task;
     auto started = coordinator->start_parent(runtime_, *gateway_, config_.profile, config_.tools,
-                                             std::move(context));
+                                             std::move(request.context));
     if (!started)
         return started.error();
 
     const auto result = started.value();
-    active_.emplace(task_id, Active{std::move(coordinator), result});
-    return TaskAgentActivation{task_id, result};
+    active_.emplace(request.task, Active{std::move(coordinator), result});
+    return TaskAgentActivation{request.task, request.trigger, result};
 }
 
 Result<void> TaskAgentRuntime::close(std::chrono::milliseconds timeout) {
