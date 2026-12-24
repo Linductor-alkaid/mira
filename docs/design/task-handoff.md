@@ -1,6 +1,6 @@
 # Mira 任务执行：谁负责、谁能派遣、失败交给谁
 
-> 状态：Accepted · 版本：1.5 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Accepted · 版本：1.6 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
 > 范围：[M42-03](../plans/m42-target-architecture.md) · 依据：[基线 I-03、G-01 至 G-05、W-01 至 W-06](product-requirements.md)、[职责划分](target-architecture.md)、[收件顺序](host-intake.md) · 决策：[DEC-297](../decisions/DEC-297-task-handoff.md)、[DEC-317](../decisions/DEC-317-role-context-and-action.md)
 
@@ -66,6 +66,11 @@
 
 对外和决策角色可按 `TaskId` 通知已有任务；例如等报价时暂时停止推理，
 不阻塞 worker，收到报价后用原任务上下文继续。空闲、父执行结束、任务终态分别处理。
+`send_message(recipient, content)` 的任务地址是创建回执中的 `task_id`。发送方由当前角色提供，
+回执只说明收件，不等对方完成。首次执行认领 Runtime 的任务代次，后续唤醒复用这份认领，
+每次从空闲转入执行都有新的操作标识。执行结束不重置任务状态或清除工作前文。
+收件与发布空闲按同一顺序判定：先收件就继续处理，先空闲就唤醒。不把内部消息当作
+用户纠正或对外发言；当前回答和已选工具的结果排在新消息之前。
 给自己定时发消息不是建立约定。终态任务不因迟到回信或定时消息重新运行。
 
 ## 3. 谁是父智能体（G-04）

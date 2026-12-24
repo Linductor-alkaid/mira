@@ -175,10 +175,16 @@ Result<void> MiraRuntime::offer_agent_signal_to_decision(DecisionAgentSignal sig
 
 Result<std::shared_future<Result<ConversationLoopResult>>>
 MiraRuntime::advance_outward_agent(std::string input_id, const OperationContext &context) {
-    const auto owner = role_owner();
-    if (!owner)
+    std::shared_ptr<AgentRoleRuntime> roles;
+    std::shared_ptr<TaskAgentRuntime> tasks;
+    {
+        std::lock_guard admission(impl_->admission_mutex);
+        roles = impl_->agent_roles;
+        tasks = impl_->task_agents;
+    }
+    if (!roles)
         return make_error(ErrorCode::InvalidState, "agent role runtime is not configured");
-    return owner->advance_outward(std::move(input_id), context);
+    return roles->advance_outward(std::move(input_id), context, std::move(tasks));
 }
 
 Result<std::shared_future<Result<ConversationLoopResult>>>

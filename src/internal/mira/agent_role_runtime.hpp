@@ -106,7 +106,8 @@ class AgentRoleRuntime final {
     // reasoning is needed. accept_external()/offer_to_decision() never call
     // these methods themselves.
     [[nodiscard]] Result<std::shared_future<Result<ConversationLoopResult>>>
-    advance_outward(std::string input_id, const OperationContext &context = {});
+    advance_outward(std::string input_id, const OperationContext &context = {},
+                    std::shared_ptr<TaskAgentRuntime> tasks = {});
     [[nodiscard]] Result<std::shared_future<Result<ConversationLoopResult>>>
     advance_decision(std::string input_id, const OperationContext &context = {},
                      std::shared_ptr<TaskAgentRuntime> tasks = {});
@@ -150,7 +151,7 @@ class AgentRoleRuntime final {
                                             std::optional<TaskId> task = std::nullopt);
     [[nodiscard]] Result<std::shared_future<Result<ConversationLoopResult>>>
     advance(AgentRole role, std::string input_id, const OperationContext &context,
-            std::shared_ptr<BuiltinToolRegistry> tools);
+            std::shared_ptr<TaskAgentRuntime> tasks);
     void run_turn(ActiveRoleLoop &active, kairo::StopToken stop);
     [[nodiscard]] const Entry *find_entry(AgentRole role, const std::string &input_id) const;
 

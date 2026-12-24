@@ -143,7 +143,7 @@ struct Driver final {
             };
             if (stopped(operation, result))
                 break;
-            if (inbox.pending()) {
+            if (inbox.interrupts()) {
                 refresh(false);
                 continue;
             }
@@ -160,7 +160,7 @@ struct Driver final {
                     retain(std::move(record), false);
                 break;
             }
-            if (!call.value().admitted || inbox.pending()) {
+            if (!call.value().admitted || inbox.interrupts()) {
                 refresh(!call.value().admitted);
                 continue;
             }
@@ -249,7 +249,7 @@ struct ToolBatch final {
                                                : "deadline expired during tool execution";
                 return error;
             }
-            const bool skipped = inbox.pending();
+            const bool skipped = inbox.interrupts();
             auto record = skipped ? Result<ToolExecutionRecord>{superseded_tool_result(proposal)}
                                   : discovery.execute(proposal, context);
             if (!record) {
@@ -292,10 +292,13 @@ inline void Inbox::drain(std::vector<TextPart> &user_instructions, auto emit) {
         drained.swap(messages);
     }
     for (auto &message : drained) {
-        emit(JsonValue::Object{{"text", message.text},
-                               {"bytes", static_cast<std::int64_t>(message.text.size())},
-                               {"digest", digest_string(message.text).to_string()},
-                               {"received_at_ns", wall_nanos(message.context_times.front().time)}});
+        JsonValue::Object summary{
+            {"bytes", static_cast<std::int64_t>(message.text.size())},
+            {"digest", digest_string(message.text).to_string()},
+            {"received_at_ns", wall_nanos(message.context_times.front().time)}};
+        if (mode_ == Mode::Correction)
+            summary.emplace_back("text", message.text);
+        emit(std::move(summary));
         user_instructions.push_back(std::move(message));
     }
 }

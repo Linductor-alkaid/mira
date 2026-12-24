@@ -103,7 +103,7 @@ Result<void> SubagentCoordinator::register_profile(SubagentProfile profile) {
         return error(ErrorCode::InvalidArgument, "invalid subagent output schema");
     }
     const std::lock_guard lock(s.mutex);
-    if (s.started || s.closed || s.profiles_sealed)
+    if (s.parent_loop || s.closed || s.profiles_sealed)
         return error(ErrorCode::InvalidState, "subagent profiles are sealed");
     if (s.profiles.size() == 32)
         return error(ErrorCode::ResourceExhausted, "subagent profile capacity exceeded");
@@ -128,7 +128,7 @@ Result<SubagentHandle> SubagentCoordinator::State::spawn(const std::string &name
                      "delegation caller is interrupted");
     }
     const std::lock_guard lock(mutex);
-    if (!accepting || closed || active_execution.expired())
+    if (!accepting || closed || task_claim.expired())
         return error(ErrorCode::InvalidState, "subagent admission is closed");
     const auto found = profiles.find(name);
     if (found == profiles.end())
@@ -225,17 +225,21 @@ Result<void> SubagentCoordinator::State::cancel(const SubagentHandle &handle) {
 void SubagentCoordinator::State::stop(const char *cancellation_reason) {
     const std::lock_guard lock(mutex);
     accepting = false;
-    if (!cancelled.exchange(true)) {
+    if (!cancelled.load() && run) {
         const auto *reason = cancellation_reason ? cancellation_reason : "parent-settled";
         if (auto stored = emit("SubagentParentStopping", nullptr, reason); !stored)
             audit_error = stored.error();
     }
+    if (cancellation_reason)
+        cancelled.store(true);
     for (const auto &child : children) {
+        if (child->done)
+            continue;
         child->cancelled.store(true);
         if (child->worker)
             child->worker->request_stop();
     }
-    if (cancellation_reason && parent_worker)
+    if (cancellation_reason && parent_worker && parent_worker->started())
         parent_worker->request_stop();
     cv.notify_all();
 }
@@ -262,19 +266,14 @@ Result<std::shared_future<Result<ConversationLoopResult>>> SubagentCoordinator::
         return error(ErrorCode::InvalidArgument, "task model profile is required");
     ConversationLoopConfig config;
     config.system_prompt = ConversationSystemPrompt{"Mira: task agent.", "mira.task.system.v1"};
-    auto loop = std::make_shared<ConversationLoop>(gateway, std::move(config));
-    loop->set_tool_registry(std::move(tools));
     const std::lock_guard lock(s->mutex);
-    if (s->started || s->closed || s->cancelled.load())
+    if (s->parent_loop || s->closed || s->cancelled.load())
         return error(ErrorCode::InvalidState, "parent already started or closed");
-    s->started = true;
     s->parent.profile_id = profile;
-    context.session = s->parent.session_id;
-    context.task = s->parent.task_id;
-    context.task_epoch = s->parent.task_epoch;
-    context.step = {};
-    context.operation = s->parent_execution;
-    context.started_at = Timestamp::now();
+    s->parent.role = AgentRole::Task;
+    auto &loop = s->parent_loop;
+    loop = std::make_unique<ConversationLoop>(gateway, std::move(config), &s->history);
+    loop->set_tool_registry(std::move(tools));
     const auto weak = std::weak_ptr<State>(s);
     loop->set_event_store(s->events, s->runtime, s->parent.session_id);
     loop->set_continuation_source(
@@ -290,94 +289,151 @@ Result<std::shared_future<Result<ConversationLoopResult>>> SubagentCoordinator::
                 return state->mark_continuation_used(item_count);
             return error(ErrorCode::InvalidState, "subagent owner expired");
         });
-    auto promise = std::make_shared<std::promise<Result<ConversationLoopResult>>>();
-    s->parent_result = promise->get_future().share();
-    if (auto stored = s->emit("SubagentParentStarting"); !stored) {
-        s->accepting = false;
-        s->parent_done = true;
-        promise->set_value(stored.error());
-        return stored.error();
-    }
-    kairo::BlockingWorkerSpec worker;
-    worker.name = "mira-parent-" + s->parent_execution.to_string();
-    worker.config.thread_name = worker.name;
-    worker.worker = std::make_unique<subagent_support::Worker>(
-        [s, parent = std::move(loop), context, promise](kairo::StopToken stop) mutable {
-            {
-                const std::lock_guard guard(s->mutex);
-                // start_parent holds this lock through worker admission and Runtime claim.
-                if (s->parent_done)
-                    return;
-                s->parent_worker_id = std::this_thread::get_id();
-            }
-            const auto inherited = context.cancellation_requested;
-            context.cancellation_requested = [weak = std::weak_ptr<State>(s), stop, inherited] {
-                const auto state = weak.lock();
-                return !state || state->active_execution.expired() || stop.stop_requested() ||
-                       (inherited && inherited());
-            };
-            Result<ConversationLoopResult> result{
-                error(ErrorCode::Internal, "parent execution failed")};
-            try {
-                result = parent->run(s->parent, context);
-            } catch (...) {
-                result = error(ErrorCode::Internal, "parent execution raised an exception");
-            }
-            s->stop();
-            {
-                std::unique_lock guard(s->mutex);
-                s->cv.wait(guard, [&] {
-                    return std::all_of(s->children.begin(), s->children.end(),
-                                       [](const auto &c) { return c->done; });
-                });
-                if (auto stored = s->emit("SubagentParentSettled"); !stored)
-                    s->audit_error = stored.error();
-                if (s->audit_error)
-                    result = *s->audit_error;
-            }
-            // Cancellation can arrive while collecting child work. A late answer
-            // cannot supersede it, even though the tool receipts remain valid.
-            if (result && result.value().outcome == ConversationOutcome::Answered &&
-                context.cancelled()) {
-                result.value().outcome = ConversationOutcome::Cancelled;
-                result.value().answer.clear();
-                result.value().safe_summary = "parent execution cancelled";
-            }
-            {
-                const std::lock_guard guard(s->mutex);
-                s->parent_done = true;
-            }
-            promise->set_value(std::move(result));
-            s->cv.notify_all();
-        },
-        [weak] {
-            if (const auto state = weak.lock())
-                state->cv.notify_all();
-        });
-    try {
-        s->parent_worker = s->executor.start_worker(std::move(worker));
-    } catch (...) {
-        s->parent_worker.reset();
-    }
-    const auto reject = [&](Error failure, const char *reason) {
-        s->parent_done = true;
-        if (auto stored = s->emit("SubagentParentRejected", nullptr, reason); !stored)
+    if (auto started = s->start_worker(std::move(context)); !started)
+        return started.error();
+    // Only the first admission claims the task. The worker cannot see a run
+    // until the claim and its context have been published under this lock.
+    auto work = runtime.claim_task(s->run->context);
+    if (!work) {
+        s->run.reset();
+        if (auto stored = s->emit("SubagentParentRejected", nullptr, "task-not-available"); !stored)
             s->audit_error = stored.error();
-        promise->set_value(failure);
-        return failure;
-    };
-    if (!s->parent_worker || !s->parent_worker->started())
-        return reject(error(ErrorCode::ResourceExhausted, "Executor rejected parent worker"),
-                      "submission-rejected");
-    auto work = runtime.claim_task(context);
-    if (!work)
-        return reject(work.error(), "task-not-available");
+        return work.error();
+    }
     s->parent.goal = std::move(work.value().goal);
     s->parent.constraints = std::move(work.value().constraints);
-    s->parent.role = AgentRole::Task;
-    s->active_execution = std::move(work.value().active);
+    s->task_claim = std::move(work.value().active);
     s->accepting = true;
+    s->parent_result = s->run->promise.get_future().share();
     return s->parent_result;
+}
+
+Result<void> SubagentCoordinator::receive(std::string message) {
+    auto &s = *state_;
+    const std::lock_guard lock(s.mutex);
+    if (s.closed || s.cancelled.load() || s.task_claim.expired())
+        return error(ErrorCode::InvalidState, "task no longer accepts messages");
+    if (s.audit_error)
+        return *s.audit_error;
+    if (s.run)
+        return s.parent_loop->enqueue_user_message(std::move(message));
+
+    // The previous worker has published its result and released this lock.
+    // Join before reusing its Kairo registration, never while it can need us.
+    s.parent_worker->stop();
+    if (const auto &previous = s.parent_result.get(); !previous)
+        return previous.error();
+    s.parent_execution = OperationId::generate();
+    if (auto started = s.start_worker({}); !started)
+        return started.error();
+    if (auto queued = s.parent_loop->enqueue_user_message(std::move(message)); !queued) {
+        s.run.reset();
+        return queued.error();
+    }
+    s.parent_result = s.run->promise.get_future().share();
+    return {};
+}
+
+Result<void> SubagentCoordinator::State::start_worker(OperationContext context) {
+    if (auto stored = emit("SubagentParentStarting"); !stored)
+        return stored.error();
+    context.session = parent.session_id;
+    context.task = parent.task_id;
+    context.task_epoch = parent.task_epoch;
+    context.step = {};
+    context.operation = parent_execution;
+    context.started_at = Timestamp::now();
+    run.emplace().context = std::move(context);
+    try {
+        if (parent_worker) {
+            if (executor.start_blocking_io_worker(parent_worker->name()).ok)
+                return {};
+        } else {
+            kairo::BlockingWorkerSpec worker;
+            worker.name = "mira-parent-" + parent_execution.to_string();
+            worker.config.thread_name = worker.name;
+            worker.config.startup_timeout = std::chrono::milliseconds::zero();
+            const auto weak = weak_from_this();
+            worker.worker = std::make_unique<subagent_support::Worker>(
+                [weak](kairo::StopToken stop) {
+                    if (const auto state = weak.lock())
+                        state->run_parent(stop);
+                },
+                [weak] {
+                    if (const auto state = weak.lock())
+                        state->cv.notify_all();
+                });
+            parent_worker = executor.start_worker(std::move(worker));
+            if (parent_worker->started())
+                return {};
+        }
+    } catch (...) {
+        // Same explicit rejection and audit path as a refused registration.
+    }
+    run.reset();
+    if (auto stored = emit("SubagentParentRejected", nullptr, "submission-rejected"); !stored)
+        return stored.error();
+    return error(ErrorCode::ResourceExhausted, "Executor rejected parent worker");
+}
+
+void SubagentCoordinator::State::run_parent(kairo::StopToken stop_token) {
+    std::unique_lock lock(mutex);
+    if (!run)
+        return;
+    parent_worker_id = std::this_thread::get_id();
+    auto &context = run->context;
+    context.cancellation_requested = [claim = task_claim, stop_token,
+                                      inherited = std::move(context.cancellation_requested)] {
+        return claim.expired() || stop_token.stop_requested() || (inherited && inherited());
+    };
+    for (;;) {
+        accepting = !cancelled.load();
+        lock.unlock();
+        Result<ConversationLoopResult> result{
+            error(ErrorCode::Internal, "parent execution failed")};
+        try {
+            result = parent_loop->run(parent, context);
+        } catch (...) {
+            result = error(ErrorCode::Internal, "parent execution raised an exception");
+        }
+        stop();
+        lock.lock();
+        cv.wait(lock, [&] {
+            return std::all_of(children.begin(), children.end(),
+                               [](const auto &c) { return c->done; });
+        });
+        // A message may arrive after the last model output or during child
+        // cleanup. Check under the same lock that publishes idle to receive().
+        const bool again = result && !audit_error && parent_loop->has_pending_input() &&
+                           !context.cancelled_or_expired(Timestamp::now());
+        if (!again) {
+            if (auto stored = emit("SubagentParentSettled"); !stored)
+                audit_error = stored.error();
+            if (audit_error)
+                result = *audit_error;
+        }
+        if (result && result.value().outcome == ConversationOutcome::Answered &&
+            context.cancelled()) {
+            result.value().outcome = ConversationOutcome::Cancelled;
+            result.value().answer.clear();
+            result.value().safe_summary = "parent execution cancelled";
+        }
+        if (result && result.value().outcome == ConversationOutcome::Answered) {
+            ModelInputItem answer;
+            answer.role = ModelRole::Assistant;
+            answer.authority = Sensitivity::Internal;
+            answer.provenance.source = "mira.role.output.v1";
+            answer.content.emplace_back(TextPart{result.value().answer, Sensitivity::Internal});
+            history.push_back(std::move(answer));
+        }
+        if (again)
+            continue;
+        run->promise.set_value(std::move(result));
+        run.reset();
+        parent_worker_id = {};
+        cv.notify_all();
+        return;
+    }
 }
 
 Result<void> SubagentCoordinator::close(std::chrono::milliseconds timeout) {
@@ -385,7 +441,7 @@ Result<void> SubagentCoordinator::close(std::chrono::milliseconds timeout) {
     {
         const std::lock_guard lock(s->mutex);
         const auto self = std::this_thread::get_id();
-        if ((!s->parent_done && self == s->parent_worker_id) ||
+        if ((s->run && self == s->parent_worker_id) ||
             std::any_of(s->children.begin(), s->children.end(),
                         [&](const auto &c) { return !c->done && c->worker_id == self; })) {
             return error(ErrorCode::InvalidState, "subagent close requires an external owner");
@@ -396,9 +452,8 @@ Result<void> SubagentCoordinator::close(std::chrono::milliseconds timeout) {
     {
         std::unique_lock lock(s->mutex);
         if (!s->cv.wait_for(lock, std::max(timeout, std::chrono::milliseconds{0}), [&] {
-                return (!s->started || s->parent_done) &&
-                       std::all_of(s->children.begin(), s->children.end(),
-                                   [](const auto &c) { return c->done; });
+                return !s->run && std::all_of(s->children.begin(), s->children.end(),
+                                              [](const auto &c) { return c->done; });
             }))
             return error(ErrorCode::DeadlineExceeded,
                          "subagent close is waiting for cooperative execution cleanup");
@@ -410,6 +465,10 @@ Result<void> SubagentCoordinator::close(std::chrono::milliseconds timeout) {
             child->worker->stop();
     const std::lock_guard lock(s->mutex);
     s->closed = true;
+    if (s->parent_result.valid()) {
+        if (const auto &result = s->parent_result.get(); !result)
+            return result.error();
+    }
     if (s->audit_error)
         return *s->audit_error;
     return {};

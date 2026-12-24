@@ -49,7 +49,7 @@ void SubagentCoordinator::State::settle(const std::shared_ptr<Child> &child, Sub
     }
     const std::lock_guard lock(mutex);
     // Late model success cannot override cancellation or a deadline.
-    if (active_execution.expired() || cancelled.load() || child->cancelled.load()) {
+    if (task_claim.expired() || cancelled.load() || child->cancelled.load()) {
         status = SubagentStatus::Cancelled;
         answer.clear();
         summary = "child execution was cancelled";
@@ -89,7 +89,7 @@ void SubagentCoordinator::State::run_child(const std::shared_ptr<Child> &child,
     auto context = child->context;
     const auto inherited = context.cancellation_requested;
     context.cancellation_requested = [this, child, inherited, stop_token] {
-        return active_execution.expired() || cancelled.load() || child->cancelled.load() ||
+        return task_claim.expired() || cancelled.load() || child->cancelled.load() ||
                stop_token.stop_requested() || (inherited && inherited());
     };
     SubagentStatus status = SubagentStatus::Failed;

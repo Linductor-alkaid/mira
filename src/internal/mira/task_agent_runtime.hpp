@@ -5,7 +5,6 @@
 #include <mira/subagent.hpp>
 
 #include <chrono>
-#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -54,10 +53,8 @@ class TaskAgentRuntime final {
                                                 const OperationContext &decision);
     [[nodiscard]] Result<void> start(const TaskSnapshot &task, const OperationContext &decision);
 
-    struct Active final {
-        std::shared_ptr<SubagentCoordinator> coordinator;
-        std::shared_future<Result<ConversationLoopResult>> result;
-    };
+    [[nodiscard]] Result<JsonValue> send_message(AgentRole sender, const JsonValue &arguments,
+                                                 const OperationContext &caller);
 
     MiraRuntime &runtime_;
     kairo::Executor &executor_;
@@ -66,7 +63,7 @@ class TaskAgentRuntime final {
     std::unique_ptr<ModelGateway> gateway_;
     std::mutex mutex_;
     bool closed_ = false;
-    std::map<TaskId, Active> active_;
+    std::map<TaskId, std::shared_ptr<SubagentCoordinator>> tasks_;
 };
 
 } // namespace mira

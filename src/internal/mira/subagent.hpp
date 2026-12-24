@@ -157,6 +157,8 @@ class SubagentCoordinator final {
     [[nodiscard]] Result<void> close(std::chrono::milliseconds timeout = std::chrono::seconds(5));
 
   private:
+    friend class TaskAgentRuntime;
+    [[nodiscard]] Result<void> receive(std::string message);
     struct State;
     std::shared_ptr<State> state_;
 };

@@ -189,8 +189,11 @@ using ConversationContinuationObserver =
 // It owns an input queue, not a thread or scheduler.
 class ConversationLoop final {
   public:
-    ConversationLoop(ModelGateway &gateway,
-                     ConversationLoopConfig config = ConversationLoopConfig{});
+    // A role owns one chronological working history across idle periods. Only
+    // the running loop writes it. Notifications append after completed work.
+    ConversationLoop(ModelGateway &gateway, ConversationLoopConfig config = {},
+                     std::vector<ModelInputItem> *working_history = nullptr);
+    [[nodiscard]] bool has_pending_input() const { return inbox_->pending(); }
 
     void set_event_store(std::shared_ptr<IEventStore> events, RuntimeId runtime, SessionId session);
     void set_tool_registry(std::shared_ptr<BuiltinToolRegistry> tools);
@@ -312,7 +315,8 @@ class ConversationLoop final {
     ConversationContinuationObserver continuation_observer_;
     ModelInputSupplyOptions supply_options_{};
     // Indirection keeps the conversational adapter movable.
-    std::shared_ptr<loop_support::Inbox> inbox_ = std::make_shared<loop_support::Inbox>();
+    std::vector<ModelInputItem> *working_history_;
+    std::shared_ptr<loop_support::Inbox> inbox_;
 };
 
 } // namespace mira

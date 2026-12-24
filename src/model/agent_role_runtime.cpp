@@ -131,18 +131,41 @@ Result<void> AgentRoleRuntime::offer_to_decision(DecisionAgentSignal signal,
 }
 
 Result<std::shared_future<Result<ConversationLoopResult>>>
-AgentRoleRuntime::advance_outward(std::string input_id, const OperationContext &context) {
-    return advance(AgentRole::Outward, std::move(input_id), context, tools_);
+AgentRoleRuntime::advance_outward(std::string input_id, const OperationContext &context,
+                                  std::shared_ptr<TaskAgentRuntime> tasks) {
+    return advance(AgentRole::Outward, std::move(input_id), context, std::move(tasks));
 }
 
 Result<std::shared_future<Result<ConversationLoopResult>>>
 AgentRoleRuntime::advance_decision(std::string input_id, const OperationContext &context,
                                    std::shared_ptr<TaskAgentRuntime> tasks) {
-    auto tools = tools_;
+    return advance(AgentRole::Decision, std::move(input_id), context, std::move(tasks));
+}
+
+Result<std::shared_future<Result<ConversationLoopResult>>>
+AgentRoleRuntime::advance(AgentRole role, std::string input_id, const OperationContext &context,
+                          std::shared_ptr<TaskAgentRuntime> tasks) {
+    if (input_id.empty())
+        return role_error(ErrorCode::InvalidArgument, "role loop input id is required");
+    auto tools = tasks ? ToolDiscovery::role_view(tools_.get()) : tools_;
     if (tasks) {
-        // Only this decision turn owns the added capability. The supplied registry
-        // may also serve outward, task and delegated work.
-        tools = ToolDiscovery::role_view(tools_.get());
+        BuiltinToolSpec message;
+        message.wire_name = "send_message";
+        message.description = "Send a message to an existing task_id. Acceptance is not a reply.";
+        message.has_side_effects = true;
+        message.parameters_schema = JsonSchema{parse_json(R"({"type":"object","properties":{
+            "recipient":{"type":"string","minLength":1},"content":{"type":"string","minLength":1}},
+            "required":["recipient","content"],"additionalProperties":false})")
+                                                   .value()};
+        auto added =
+            tools->register_tool(std::move(message), [tasks, role](const JsonValue &args,
+                                                                   const OperationContext &caller) {
+                return tasks->send_message(role, args, caller);
+            });
+        if (!added)
+            return added.error();
+    }
+    if (tasks && role == AgentRole::Decision) {
         BuiltinToolSpec spec;
         spec.wire_name = "create_task";
         spec.description = "Start a new independent task. Returns its task_id, not its outcome.";
@@ -160,14 +183,6 @@ AgentRoleRuntime::advance_decision(std::string input_id, const OperationContext 
         if (!added)
             return added.error();
     }
-    return advance(AgentRole::Decision, std::move(input_id), context, std::move(tools));
-}
-
-Result<std::shared_future<Result<ConversationLoopResult>>>
-AgentRoleRuntime::advance(AgentRole role, std::string input_id, const OperationContext &context,
-                          std::shared_ptr<BuiltinToolRegistry> tools) {
-    if (input_id.empty())
-        return role_error(ErrorCode::InvalidArgument, "role loop input id is required");
 
     std::lock_guard lock(mutex_);
     if (closed_)

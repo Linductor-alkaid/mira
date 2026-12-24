@@ -130,9 +130,13 @@ struct WorkingContextSeamOptions final {
 using WorkingContextSupplier = std::function<Result<std::optional<WorkingContextSnapshot>>()>;
 
 namespace loop_support {
-// The queue belongs to one execution context, not to a role or a global service.
+// A role notification waits for the next request; it is not a correction to an
+// in-flight operation. Both use the same bounded queue and drain.
 class Inbox final {
   public:
+    enum class Mode { Correction, Notification };
+    explicit Inbox(Mode mode = Mode::Correction) : mode_(mode) {}
+    [[nodiscard]] bool interrupts() { return mode_ == Mode::Correction && pending(); }
     [[nodiscard]] Result<void> enqueue(std::size_t limit, std::string message,
                                        Error (*make_error)(ErrorCode, std::string));
     [[nodiscard]] bool pending() {
@@ -142,6 +146,7 @@ class Inbox final {
     void drain(std::vector<TextPart> &instructions, auto emit);
 
   private:
+    const Mode mode_;
     std::mutex mutex;
     std::deque<TextPart> messages;
 };

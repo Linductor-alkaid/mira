@@ -45,8 +45,9 @@
   - [x] 撤销一次和重复到期预建、直启及专用续派，移除触发分类和 starter 装配。
   - [x] 由决策角色主动创建任务。验证未选择时不建任务，显式决定后才进入唯一内部任务执行路径。
     到期只通知决策的端到端验证与 M48-12 合验。
-- [ ] `M48-08` 分离角色身份、任务存续和单次推进。验证等待回信不占 worker，按原 `TaskId`
+- [x] `M48-08` 分离角色身份、任务存续和单次推进。验证等待回信不占 worker，按原 `TaskId`
   唤醒时仍有工作上下文；不重复认领，不复活终态，不以一次模型回答结算目标。
+  为验证真实唤醒，先接 M48-09/10 的已有任务即时收件切片，使用同一个 `send_message`，不增加手动续办入口。
 - [ ] `M48-09` 统一收件与唤醒，替代按 ID 手动推进和对外到决策专线。验证空闲、推理中、
   工具批次中、收尾时到达的消息不丢失、不抢占、不重复执行；与取消、拒绝及关闭分开验证。
 - [ ] `M48-10` 同一工具发送即时、定时及自身消息。验证各接收角色、指定已有任务和到达顺序；
@@ -309,12 +310,12 @@ Linux Debug：`cmake --build build/debug -j10` 通过；
 - [任务运行时](../../src/model/task_agent_runtime.cpp#L41)用工具操作 ID、目标和约束提交到绑定的运行环境，
   核对准入结果后沿用 `start_parent` 和 Runtime 认领。若启动失败，只清算仍空闲的任务。
   成功返回新 `task_id`，不等待父执行，不把决策单轮的取消或期限传给新任务。
-  [关闭](../../src/model/task_agent_runtime.cpp#L107)停止接纳、请求取消并在回收后读取父执行结果。
-- Linux Debug 脚本模型和模拟器：[模型请求与回执](../../tests/m48/m48_agent_architecture_test.cpp#L147)
+  [关闭](../../src/model/task_agent_runtime.cpp#L131)停止接纳、请求取消并在回收后读取父执行结果。
+- Linux Debug 脚本模型和模拟器：[模型请求与回执](../../tests/m48/m48_agent_architecture_test.cpp#L178)
   验证外部来信、普通决策文本均不启动任务；真正调用时只建一个任务，核对工具可见性、环境、目标和约束。
-  [结算与拒绝](../../tests/m48/m48_agent_architecture_test.cpp#L196)核对任务拒答、决策取消后的迟到调用、
+  [结算与拒绝](../../tests/m48/m48_agent_architecture_test.cpp#L232)核对任务拒答、决策取消后的迟到调用、
   非法指定任务 ID、父启动写入失败、环境关闭和服务关闭；父执行回答或拒答均不直接结算目标或通知决策。
-  [阻塞动作](../../tests/m48/m48_agent_architecture_test.cpp#L542)验证决策已返回时任务仍可执行；关闭决策轮不停止任务，
+  [阻塞动作](../../tests/m48/m48_agent_architecture_test.cpp#L578)验证决策已返回时任务仍可执行；关闭决策轮不停止任务，
   按 ID 取消任务则保留迟到动作记录、不再执行下一项。重复认领由 Runtime 拒绝。
 
 Linux Debug：`cmake --build build/debug -j10` 通过；
@@ -324,6 +325,33 @@ Linux Debug：`cmake --build build/debug -j10` 通过；
 `python3 tools/check_docs.py .` 和 `git diff --check HEAD` 通过。
 
 本次只验从决策工具调用到任务首次执行，不代表外部消息已能自动唤醒角色或约定已接通。B03 仍阻塞。
+未接 Mirage/Miracle，未测设备；由 Mira Maintainers 和 Mirage 集成者在 S15/B08 具备隔离设备和真实桌面工具后补测。
+
+### M48-08 原任务空闲与续办（2026-12-21，内部完成）
+
+- [任务协调器](../../src/model/subagent.cpp#L259)只在首次启动时向 [Runtime](../../src/runtime/runtime.cpp#L491)
+  认领目标、约束和有效代次。每次执行单独持有操作上下文与结果承诺。父执行收齐子工作后返回，
+  不因正常空闲取消原任务。下次收件读取上次结果、复用 Kairo 注册、生成新执行 ID，不再提交或认领任务。
+- [角色工具视图](../../src/model/agent_role_runtime.cpp#L146)向对外、决策提供同一个 `send_message`；
+  本次只接[即时投递至已有任务](../../src/model/task_agent_runtime.cpp#L105)，目标用 `create_task` 返回的 `task_id`。
+  [收件](../../src/model/subagent.cpp#L311)和[发布空闲](../../src/model/subagent.cpp#L379)共用任务锁，
+  忙时沿用共享队列，不以新消息作废当前推理或跳过工具。[下一次请求](../../src/model/conversation_loop.cpp#L541)
+  在原工作前文后追加来源与正文。收件事件只记摘要、大小和时间，不冒充外部用户输入；发送工具事件不复制正文。
+- Linux Debug、模拟器、脚本模型：[同一任务两次续办](../../tests/m48/m48_agent_architecture_test.cpp#L615)
+  核对三个执行 ID、同一任务代次和控制序号、原约束和工具回执、前文顺序及单次工具执行。验证启动记录失败、
+  目标不存在和取消后拒收；[执行状态](../../tests/m48/m48_agent_architecture_test.cpp#L775)直接核对 Kairo
+  `WorkerReturned`、不在运行且 Runtime 拒绝重复认领。
+  [工具批次](../../tests/m48/m48_agent_architecture_test.cpp#L697)两份回执均先于新消息；
+  [推理及收尾收件](../../tests/m48/m48_agent_architecture_test.cpp#L729)验证当前回答保留、队列满显式拒绝、
+  已接受消息按序出现一次。回执不证明目标完成或信息已对外交付。
+
+Linux Debug：`cmake --build build/debug -j10` 通过；
+`ctest --test-dir build/debug -j4 --timeout 90 -R 'm48|m34_subagent' --repeat until-fail:5 --output-on-failure`
+4 项各连续通过 5 次；`ctest --test-dir build/debug -j4 --timeout 90 --output-on-failure` 全量 223/223 通过。
+`python3 tools/check_architecture.py .`（既有基线 16 项）、`python3 tools/check_platform_boundary.py .`、
+`python3 tools/check_docs.py .` 和 `git diff --check HEAD` 通过。
+
+本次不包含对外、决策的统一自动收件、任务主动发信、定时消息或重启恢复。M48-09/10 未完成，B03 仍阻塞。
 未接 Mirage/Miracle，未测设备；由 Mira Maintainers 和 Mirage 集成者在 S15/B08 具备隔离设备和真实桌面工具后补测。
 
 ## M48-06 复核：谁应该让出桌面（2026-12-21）
@@ -389,14 +417,14 @@ M48 不以类、接口或单元测试存在作为完成依据。退出前必须�
 ## 风险与阻塞
 
 - 旧派发和专用续派已撤，当前没有自动到期通知。M48-12 复用统一收件和时间调度，不恢复扫描器或用旧专线代发。
-- 决策工具已能创建任务，当前单次执行的协调器和结果仍保留到关闭。M48-08 需分离原任务与执行，
-  空闲时回收执行资源、保留上下文并按原 `TaskId` 续办，不另设直启入口。
+- 任务空闲不占运行中的 worker。任务协调器、最近一次结果与工作前文仍在进程内，任务服务关闭才统一释放；
+  终态回收随 M48-04 合验。当前任务历史不是长期记忆，工作集整理、移出与检索待 M48-11。
 - 存储层仍有旧绑定续接、换绑及扫描查询，未接任务提交；
   M48-12 按实际约定读写与履行证据需要再裁定，不据此恢复旧重投策略。
 - `InteractionCoordinator` 仍是历史的主体级输入协调/测试边界，不是新的唯一
   `open + receive` 对话服务，也不应通过配置 `TaskAgentRuntime` 获得任务入口语义。
 - `TaskAgentRuntime` 当前已统一持有任务角色激活所需的模型、工具、事件和工件依赖；
-  对外/决策可显式推进，但按接收者自动唤醒、连续前文和记忆整理仍待 M48-09、M48-11、M48-05。
+  仅已有任务接通即时消息唤醒。对外/决策仍需显式推进，统一收件、连续前文和记忆整理待 M48-09、M48-11、M48-05。
   正式 `open + receive` 入口待 M48 合验后由 B03 接入。
 
 ## 设计与决策依据

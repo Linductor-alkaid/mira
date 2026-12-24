@@ -57,7 +57,9 @@ struct SubagentCoordinator::State final : std::enable_shared_from_this<State> {
 
     kairo::Executor &executor;
     AgentLoopSpec parent;
-    std::weak_ptr<const OperationId> active_execution;
+    std::weak_ptr<const OperationId> task_claim;
+    std::vector<ModelInputItem> history;
+    std::unique_ptr<ConversationLoop> parent_loop;
     std::shared_ptr<IEventStore> events;
     std::shared_ptr<IArtifactStore> artifacts;
     RuntimeId runtime;
@@ -73,10 +75,13 @@ struct SubagentCoordinator::State final : std::enable_shared_from_this<State> {
     std::optional<kairo::WorkerHandle> parent_worker;
     OperationId parent_execution = OperationId::generate();
     std::thread::id parent_worker_id;
-    bool started = false;
+    struct Run final {
+        OperationContext context;
+        std::promise<Result<ConversationLoopResult>> promise;
+    };
+    std::optional<Run> run;
     bool profiles_sealed = false;
     bool accepting = false;
-    bool parent_done = false;
     bool closed = false;
     std::atomic<bool> cancelled{false};
     std::shared_future<Result<ConversationLoopResult>> parent_result;
@@ -91,6 +96,8 @@ struct SubagentCoordinator::State final : std::enable_shared_from_this<State> {
     [[nodiscard]] Result<void> cancel(const SubagentHandle &handle);
     // Normal settlement drains delegated work without cancelling the parent.
     void stop(const char *cancellation_reason = nullptr);
+    [[nodiscard]] Result<void> start_worker(OperationContext context);
+    void run_parent(kairo::StopToken stop);
     void run_child(const std::shared_ptr<Child> &child, kairo::StopToken stop);
     void settle(const std::shared_ptr<Child> &child, SubagentStatus status, std::string answer,
                 std::string summary);

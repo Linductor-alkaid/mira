@@ -9,6 +9,7 @@
 #include <atomic>
 #include <chrono>
 #include <memory>
+#include <set>
 
 namespace {
 using namespace mira;
@@ -94,14 +95,15 @@ struct DecisionRun {
     MiraRuntime runtime;
     SessionId session;
 
-    int wire(std::vector<ModelResponse> script, bool with_tasks = true) {
+    int wire(std::vector<ModelResponse> script, bool with_tasks = true,
+             std::shared_ptr<IEventStore> role_events = {}) {
         const auto bound =
             runtime.initialize(std::make_shared<adapters::simulator::SimulatorEnvironment>(), 3s);
         MIRA_CHECK(bound);
         session = bound.value();
         roles->resolve_tool_names = true;
         roles->script = std::move(script);
-        auto config = role_config(task, log);
+        auto config = role_config(task, role_events ? role_events : log);
         config.loop->providers = {std::make_shared<SubagentProbeProvider>(*task.profile_, roles)};
         MIRA_CHECK(runtime.configure_agent_role_runtime(std::move(config)));
         if (with_tasks)
@@ -115,6 +117,35 @@ struct DecisionRun {
         MIRA_CHECK(turn && turn.value().wait_for(3s) == std::future_status::ready);
         const auto &result = turn.value().get();
         MIRA_CHECK(result && result.value().outcome == ConversationOutcome::Answered);
+        return 0;
+    }
+
+    int send(TaskId target, std::string content, AgentRole sender = AgentRole::Decision,
+             bool accepted = true) {
+        BuiltinToolSpec tool;
+        tool.wire_name = "send_message";
+        auto arguments = to_json_string(JsonValue{
+            JsonValue::Object{{"recipient", target.to_string()}, {"content", std::move(content)}}});
+        {
+            const std::lock_guard lock(roles->mutex);
+            roles->script.push_back(mira::testing::tool_call_response(tool, arguments));
+            roles->script.push_back(text_response("notified"));
+        }
+        const auto key = OperationId::generate().to_string();
+        if (sender == AgentRole::Decision) {
+            MIRA_CHECK(decide(key) == 0);
+        } else {
+            MIRA_CHECK(runtime.accept_external_agent_message({key, "new quote"}));
+            const auto turn = runtime.advance_outward_agent(key);
+            MIRA_CHECK(turn && turn.value().wait_for(3s) == std::future_status::ready);
+            MIRA_CHECK(turn.value().get());
+        }
+        const auto result = receipt();
+        MIRA_CHECK(result && result->failed == !accepted);
+        if (accepted) {
+            const auto *flag = result->result.find("accepted");
+            MIRA_CHECK(flag && flag->as_boolean().value_or(false));
+        }
         return 0;
     }
 
@@ -170,7 +201,12 @@ int only_a_decision_tool_call_creates_work() {
     MIRA_CHECK(roles.size() == 4 && !offers_creation(roles[0]) && offers_creation(roles[1]) &&
                offers_creation(roles[2]));
     MIRA_CHECK(run.task.registry_->size() == original_size);
-    MIRA_CHECK(roles[2].tools.size() == original_size + 1);
+    MIRA_CHECK(roles[0].tools.size() == original_size + 1);
+    MIRA_CHECK(roles[2].tools.size() == original_size + 2);
+    for (const auto &request : roles)
+        MIRA_CHECK(std::ranges::any_of(request.tools, [](const auto &tool) {
+            return tool.wire_name == "send_message" && tool.has_side_effects;
+        }));
     MIRA_CHECK(runtime.agent_role_context(AgentRole::Outward).message_count == 1);
     MIRA_CHECK(runtime.agent_role_context(AgentRole::Decision).message_count == 2);
     MIRA_CHECK(run.log->count("MiraAgentRoleDecisionOffered") == 2);
@@ -576,6 +612,166 @@ int decision_does_not_wait_for_or_own_task_actions(bool cancel_task) {
     return 0;
 }
 
+int idle_task_resumes_with_the_same_work() {
+    std::atomic<bool> exposed = false;
+    DecisionRun run;
+    run.log->on_append = [&](const AppendRequest &event) {
+        if (event.payload.data.find("second price") != std::string::npos)
+            exposed = true;
+    };
+    run.task.use_provider(
+        {mira::testing::tool_call_response(run.task.echo_spec(), R"({"message":"first quote"})"),
+         text_response("waiting for second quote"), text_response("new summary"),
+         text_response("final check")});
+    MIRA_CHECK(run.wire({create_task_call(), text_response("started")}) == 0);
+    MIRA_CHECK(run.decide("create") == 0);
+    const auto id = run.created();
+    MIRA_CHECK(id && run.log->wait("SubagentParentSettled"));
+    const auto before = run.runtime.task_snapshot(*id);
+    MIRA_CHECK(before && before.value().state == TaskState::Observing);
+    run.log->fail_on("SubagentParentStarting");
+    MIRA_CHECK(run.send(*id, "rejected-only", AgentRole::Decision, false) == 0);
+    run.log->fail_on("");
+    MIRA_CHECK(run.send(*id, "second price", AgentRole::Outward) == 0);
+    MIRA_CHECK(run.log->wait("SubagentParentSettled", 2));
+    MIRA_CHECK(run.send(*id, "check the second one") == 0);
+    MIRA_CHECK(run.log->wait("SubagentParentSettled", 3));
+    const auto after = run.runtime.task_snapshot(*id);
+    MIRA_CHECK(after && after.value().session_id == before.value().session_id &&
+               after.value().epoch == before.value().epoch &&
+               after.value().control_sequence == before.value().control_sequence &&
+               after.value().admission_operation == before.value().admission_operation &&
+               !after.value().terminal_outcome && !after.value().completion_evidence);
+    const auto requests = run.task.provider_->requests();
+    MIRA_CHECK(requests.size() == 4 && run.task.seen_arguments().size() == 1);
+    for (const auto &request : requests) {
+        MIRA_CHECK(request.task_id == *id && request.task_epoch == before.value().epoch);
+        MIRA_CHECK(validate_model_request(request));
+    }
+    const auto text = run.task.provider_->request_text(3);
+    MIRA_CHECK(text.find("Request: Review the release") != std::string::npos);
+    MIRA_CHECK(text.find("Task constraint: Keep the originals") != std::string::npos);
+    MIRA_CHECK(text.find("rejected-only") == std::string::npos);
+    std::size_t position = 0;
+    for (const auto *part :
+         {"waiting for second quote", "second price", "new summary", "check the second one"}) {
+        const auto next = text.find(part);
+        MIRA_CHECK(next != std::string::npos && next > position && next == text.rfind(part));
+        position = next;
+    }
+    MIRA_CHECK(text.find(R"("sender":"outward")") != std::string::npos);
+    MIRA_CHECK(text.find(R"("sender":"decision")") != std::string::npos);
+    int receipts = 0;
+    for (const auto &item : requests.back().input)
+        for (const auto &part : item.content)
+            if (const auto *receipt = std::get_if<ToolResultPart>(&part)) {
+                MIRA_CHECK(to_json_string(receipt->result).find("first quote") !=
+                           std::string::npos);
+                ++receipts;
+            }
+    MIRA_CHECK(receipts == 1);
+    EventQuery query;
+    query.session_id = run.session;
+    const auto page = run.log->read(query);
+    MIRA_CHECK(page);
+    std::set<std::string> executions;
+    for (const auto &event : page.value().events) {
+        if (event.payload.type != "SubagentParentSettled")
+            continue;
+        const auto detail = parse_json(event.payload.data);
+        MIRA_CHECK(detail && event.task_id == *id);
+        executions.insert(*detail.value().find("parent_execution_id")->as_string());
+    }
+    MIRA_CHECK(executions.size() == 3);
+    MIRA_CHECK(!exposed && run.log->count("RoleMessageInjected") == 2);
+    const auto cancel = run.runtime.cancel_task(*id);
+    MIRA_CHECK(cancel && cancel.value().outcome(3s));
+    MIRA_CHECK(run.send(*id, "late", AgentRole::Decision, false) == 0);
+    MIRA_CHECK(run.send(TaskId::generate(), "unknown", AgentRole::Outward, false) == 0);
+    MIRA_CHECK(run.runtime.task_snapshot(*id).value().state == TaskState::Cancelled);
+    MIRA_CHECK(run.task.provider_->requests().size() == 4);
+    MIRA_CHECK(run.runtime.finish_shutdown().clean);
+    return 0;
+}
+
+int messages_wait_for_the_selected_tool_batch() {
+    LateAction action;
+    DecisionRun run;
+    MIRA_CHECK(action.install(run.task) == 0);
+    MIRA_CHECK(run.wire({create_task_call(), text_response("started")}) == 0);
+    MIRA_CHECK(run.decide("create") == 0);
+    const auto id = run.created();
+    MIRA_CHECK(id && action.entered.get_future().wait_for(3s) == std::future_status::ready);
+    MIRA_CHECK(run.send(*id, "first update") == 0);
+    MIRA_CHECK(run.send(*id, "second update", AgentRole::Outward) == 0);
+    action.release.set_value();
+    MIRA_CHECK(run.log->wait("SubagentParentSettled"));
+    const auto requests = run.task.provider_->requests();
+    MIRA_CHECK(requests.size() == 2 && action.executions == 2);
+    MIRA_CHECK(run.log->count("ToolSkipped") == 0 && run.log->count("SubagentParentStarting") == 1);
+    int receipts = 0, messages = 0;
+    for (const auto &item : requests.back().input)
+        for (const auto &part : item.content) {
+            if (std::holds_alternative<ToolResultPart>(part))
+                ++receipts;
+            if (item.provenance.source == "mira.role.message.v1") {
+                MIRA_CHECK(receipts == 2);
+                const auto &text = std::get<TextPart>(part).text;
+                MIRA_CHECK(text.find(messages == 0 ? "first update" : "second update") !=
+                           std::string::npos);
+                ++messages;
+            }
+        }
+    MIRA_CHECK(messages == 2 && run.runtime.finish_shutdown().clean);
+    return 0;
+}
+
+int message_during_output_preserves_the_answer(bool settling) {
+    std::promise<void> entered, release;
+    DecisionRun run;
+    run.task.use_provider({text_response("first finding"), text_response("after update")});
+    auto block = [&, ready = release.get_future().share()] {
+        entered.set_value();
+        (void)ready.wait_for(5s);
+    };
+    if (settling) {
+        // Block after the last answer, while the sender has a separate event store.
+        run.log->on_append = [block, first = true](const AppendRequest &request) mutable {
+            if (first && request.payload.type == "ConversationSettled") {
+                first = false;
+                block();
+            }
+        };
+    } else {
+        run.task.provider_->on_after_response(0, block);
+    }
+    MIRA_CHECK(run.wire({create_task_call(), text_response("started")}, true,
+                        std::make_shared<MemoryEventStore>()) == 0);
+    MIRA_CHECK(run.decide("create") == 0);
+    const auto id = run.created();
+    MIRA_CHECK(id && entered.get_future().wait_for(3s) == std::future_status::ready);
+    const auto count = settling ? 1U : ConversationLoopConfig{}.max_pending_user_messages;
+    for (std::size_t i = 0; i < count; ++i)
+        MIRA_CHECK(run.send(*id, "incoming update " + std::to_string(i) + ".") == 0);
+    if (!settling)
+        MIRA_CHECK(run.send(*id, "overflow", AgentRole::Decision, false) == 0);
+    release.set_value();
+    MIRA_CHECK(run.log->wait("SubagentParentSettled"));
+    MIRA_CHECK(run.task.provider_->requests().size() == 2);
+    const auto text = run.task.provider_->request_text(1);
+    auto previous = text.find("first finding");
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto message = "incoming update " + std::to_string(i) + ".";
+        const auto next = text.find(message);
+        MIRA_CHECK(previous < next && next != std::string::npos && next == text.rfind(message));
+        previous = next;
+    }
+    MIRA_CHECK(text.find("overflow") == std::string::npos);
+    MIRA_CHECK(run.log->count("SubagentParentStarting") == 1);
+    MIRA_CHECK(run.runtime.finish_shutdown().clean);
+    return 0;
+}
+
 int duplicate_claim_is_rejected_by_runtime() {
     mira::testing::ConversationFixture fixture;
     fixture.use_provider({text_response("one answer")});
@@ -587,6 +783,18 @@ int duplicate_claim_is_rejected_by_runtime() {
     const auto started = task.start(owner);
     MIRA_CHECK(started && started.value().wait_for(3s) == std::future_status::ready);
     MIRA_CHECK(started.value().get());
+    const auto workers = fixture.executor_.get_blocking_io_worker_list();
+    const auto worker = std::ranges::find_if(
+        workers, [](const auto &name) { return name.starts_with("mira-parent-"); });
+    MIRA_CHECK(worker != workers.end());
+    const auto until = std::chrono::steady_clock::now() + 3s;
+    auto status = fixture.executor_.get_blocking_io_worker_status(*worker);
+    while (status.is_running && std::chrono::steady_clock::now() < until) {
+        std::this_thread::yield();
+        status = fixture.executor_.get_blocking_io_worker_status(*worker);
+    }
+    MIRA_CHECK(!status.is_running &&
+               status.stop_reason == kairo::BlockingIoStopReason::WorkerReturned);
     const auto duplicate = task.start(other);
     MIRA_CHECK(!duplicate && duplicate.error().code == ErrorCode::InvalidState);
     MIRA_CHECK(fixture.provider_->requests().size() == 1);
@@ -620,6 +828,13 @@ int main() {
             return result;
     for (bool cancel : {false, true})
         if (const auto result = decision_does_not_wait_for_or_own_task_actions(cancel); result != 0)
+            return result;
+    if (const auto result = idle_task_resumes_with_the_same_work(); result != 0)
+        return result;
+    if (const auto result = messages_wait_for_the_selected_tool_batch(); result != 0)
+        return result;
+    for (bool settling : {false, true})
+        if (const auto result = message_during_output_preserves_the_answer(settling); result != 0)
             return result;
     return duplicate_claim_is_rejected_by_runtime();
 }

@@ -93,8 +93,12 @@ bool is_builtin_conversation_request(const ModelRequest &request) noexcept {
            loop_support::is_conversation_system(request.input.front().provenance.source);
 }
 
-ConversationLoop::ConversationLoop(ModelGateway &gateway, ConversationLoopConfig config)
-    : gateway_(gateway), config_(config) {}
+ConversationLoop::ConversationLoop(ModelGateway &gateway, ConversationLoopConfig config,
+                                   std::vector<ModelInputItem> *working_history)
+    : gateway_(gateway), config_(std::move(config)), working_history_(working_history),
+      inbox_(std::make_shared<loop_support::Inbox>(working_history
+                                                       ? loop_support::Inbox::Mode::Notification
+                                                       : loop_support::Inbox::Mode::Correction)) {}
 
 void ConversationLoop::set_event_store(std::shared_ptr<IEventStore> events, RuntimeId runtime,
                                        SessionId session) {
@@ -497,7 +501,8 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
 
     // Canonical tool round-trip items of the whole run, replayed into every
     // request so providers see native multi-turn tool semantics.
-    std::vector<ModelInputItem> history;
+    std::vector<ModelInputItem> local_history;
+    auto &history = working_history_ ? *working_history_ : local_history;
     // The standing user instructions of this run: the queued messages are
     // drained at the turn boundary and stay in context afterwards.
     std::vector<TextPart> user_instructions;
@@ -533,8 +538,21 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
         // The queued user messages are drained at the turn boundary and stay
         // in context for the rest of the run (M28/DEC-068 §4.4).
         driver.inbox.drain(user_instructions, [&](JsonValue summary) {
-            emit(spec, "UserMessageInjected", std::move(summary), EventClass::State);
+            emit(spec, working_history_ ? "RoleMessageInjected" : "UserMessageInjected",
+                 std::move(summary), EventClass::State);
         });
+
+        if (working_history_ && !user_instructions.empty()) {
+            ModelInputItem messages;
+            messages.role = ModelRole::User;
+            messages.authority = Sensitivity::Internal;
+            messages.provenance.source = "mira.role.message.v1";
+            for (auto &message : user_instructions)
+                messages.content.emplace_back(std::move(message));
+            user_instructions.clear();
+            history.push_back(std::move(messages));
+            ++protected_items;
+        }
 
         if (continuation_source_) {
             auto input = collect_continuation(spec, context, false);
@@ -686,7 +704,7 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                 result.safe_summary = reason;
                 return Advance::Stop;
             }
-            if (driver.inbox.pending())
+            if (driver.inbox.interrupts())
                 return Advance::Refresh;
             const auto history_start = history.size();
             const bool carries_thinking = std::any_of(
@@ -731,7 +749,8 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                 [&](const ToolProposal &proposal, const ToolExecutionRecord *receipt,
                     bool skipped) {
                     speech_calls.emplace_back(proposal.wire_name,
-                                              is_basic_tool(proposal.wire_name)
+                                              is_basic_tool(proposal.wire_name) ||
+                                                      proposal.wire_name == "send_message"
                                                   ? "[redacted]"
                                                   : to_json_string(proposal.arguments),
                                               proposal.arguments_digest.to_string(),
@@ -750,6 +769,10 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                                           speech_calls),
                  EventClass::State);
             if (!executed) {
+                // A signed group names every proposed call. An incomplete group
+                // cannot be replayed on a later wake as if all receipts existed.
+                if (thinking_replay)
+                    history.resize(history_start);
                 result.outcome = executed.error().code == ErrorCode::Cancelled
                                      ? ConversationOutcome::Cancelled
                                      : ConversationOutcome::Failed;
@@ -799,7 +822,7 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                     return Advance::Next;
                 }
             }
-            if (driver.inbox.pending())
+            if (driver.inbox.interrupts())
                 return Advance::Refresh;
             record.summary = "answer";
             // DEC-104: the terminal answer is the assistant's own speech;
