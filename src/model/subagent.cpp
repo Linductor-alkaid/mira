@@ -46,6 +46,7 @@ Result<void> SubagentCoordinator::State::emit(const char *type, const SubagentSn
         detail.emplace_back("execution_id", child->handle.execution_id.to_string());
         detail.emplace_back("status", subagent_status_name(child->status));
         detail.emplace_back("claimed", child->claimed);
+        detail.emplace_back("used_for_judgment", child->used_for_judgment);
         detail.emplace_back("verified_effects", static_cast<std::int64_t>(child->verified_effects));
         detail.emplace_back("effects_uncertain", child->effects_uncertain);
         detail.emplace_back("answer_bytes", static_cast<std::int64_t>(child->answer.size()));
@@ -288,6 +289,12 @@ Result<std::shared_future<Result<ConversationLoopResult>>> SubagentCoordinator::
             return Result<std::vector<std::string>>{
                 error(ErrorCode::InvalidState, "subagent owner expired")};
         });
+    loop->set_continuation_observer(
+        [weak](const AgentLoopSpec &, std::size_t item_count) -> Result<void> {
+            if (const auto state = weak.lock())
+                return state->mark_continuation_used(item_count);
+            return error(ErrorCode::InvalidState, "subagent owner expired");
+        });
     auto promise = std::make_shared<std::promise<Result<ConversationLoopResult>>>();
     s->parent_result = promise->get_future().share();
     if (auto stored = s->emit("SubagentParentStarting"); !stored) {
@@ -398,6 +405,24 @@ Result<void> SubagentCoordinator::close(std::chrono::milliseconds timeout) {
     s->closed = true;
     if (s->audit_error)
         return *s->audit_error;
+    return {};
+}
+
+Result<void> SubagentCoordinator::State::mark_continuation_used(std::size_t item_count) {
+    std::lock_guard lock(mutex);
+    if (item_count != continuation_batch.size())
+        return error(ErrorCode::InvalidState, "continuation batch changed before request assembly");
+    for (const auto &child : continuation_batch) {
+        if (!child || !child->snapshot.claimed)
+            return error(ErrorCode::InvalidState, "continuation result was not claimed");
+        child->snapshot.used_for_judgment = true;
+        if (auto stored = emit("SubagentResultUsedForJudgment", &child->snapshot); !stored) {
+            child->snapshot.used_for_judgment = false;
+            audit_error = stored.error();
+            return stored.error();
+        }
+    }
+    continuation_batch.clear();
     return {};
 }
 } // namespace mira

@@ -236,6 +236,7 @@ SubagentCoordinator::State::collect(const AgentLoopSpec &spec, const OperationCo
             audit_error = stored.error();
             return stored.error();
         }
+        continuation_batch.push_back(child);
         input.push_back(std::move(text));
     }
     if (wait && input.empty() && !active())

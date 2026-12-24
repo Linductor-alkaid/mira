@@ -8,6 +8,10 @@ void ConversationLoop::set_continuation_source(ConversationContinuationSource so
     continuation_source_ = std::move(source);
 }
 
+void ConversationLoop::set_continuation_observer(ConversationContinuationObserver observer) {
+    continuation_observer_ = std::move(observer);
+}
+
 Result<std::vector<ModelInputItem>>
 ConversationLoop::collect_continuation(const AgentLoopSpec &spec, const OperationContext &context,
                                        bool wait) {

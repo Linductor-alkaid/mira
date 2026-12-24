@@ -1,6 +1,6 @@
 # 任务收敛：谁承接工作，什么才算做完
 
-> 状态：Accepted · 版本：1.8 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Accepted · 版本：1.9 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
 > 工作项：[M43-03](../plans/m43-convergence-plan.md) · 决策：[DEC-303](../decisions/DEC-303-task-convergence.md)
 >
@@ -44,6 +44,10 @@
 两种输入和完成条件仍不同：[环境](../../src/model/agent_loop.cpp)用新观察核验目标，允许针对畸形决策修复；[对话](../../src/model/conversation_loop.cpp)保留原生调用组、分段阅读和续接，完整文本只表示答复结束。[父执行](../../src/model/subagent.cpp)与[子工作](../../src/model/subagent_child.cpp)经对话适配使用同一推进逻辑。这里没有新增调度器，也没有把两种内部调用形式变成可选的宿主入口。当时尚未接通任务角色。
 
 **M47-02g 首次接手。** [任务角色](../../src/model/subagent.cpp)使用原任务快照定位，不接受另一份目标或调用方装配的循环。[Runtime](../../src/runtime/runtime.cpp) 以串行控制命令 `StartTask` 完成 `Idle → Observing`、控制序号更新和任务内容交接；worker 通过启动锁后才能调用模型。控制命令与等待方共用绝对期限，排队过期不改任务；已提交的交接不能再按拒接处理。该期限不传给任务循环。任务停止、接管、终态或等待持久确认时撤销本次执行，父子工作检查同一失效信号，不从取消探针回调 Runtime。无子工作也走同一条路。启动仅指接手，答复后仍需独立核验，不能据此交付或标记履约。
+
+**M47-03 区分父循环中的领取与判断。** [子工作协调器](../../src/model/subagent_child.cpp)在把已结束 child 序列化为 continuation item 时记录 `SubagentResultClaimed`，并将该 item 放入当前父执行的待续接批次。`claimed=true` 只证明父循环已经领取这份结果；它不证明结果已经进入模型请求、被模型语义上依赖、产生外部效果或完成任务。
+
+[对话循环](../../src/model/conversation_loop.cpp)在 continuation items 成功装配进一次父模型请求后，通过 [ConversationContinuationObserver](../../src/internal/mira/conversation_loop.hpp)记录 `SubagentResultUsedForJudgment`，并将快照的 `used_for_judgment` 置为 true。该字段只证明结果进入了父模型的判断输入，不声称模型实际采纳或任务/社会行为已经完成。若父请求在组装或审计边界失败，结果可以保持 `claimed=true, used_for_judgment=false`；父执行失败不重派该 child。父子仍共用同一 AgentLoop 推进机制，不新增角色专用循环、恢复线路或 Harness 工作预算。
 
 ## 1. 静态事实：审查时的入口与后续变化
 

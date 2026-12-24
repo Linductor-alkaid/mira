@@ -48,8 +48,11 @@ struct SubagentSnapshot final {
     std::string safe_summary;
     std::optional<JsonValue> structured;
     std::optional<ArtifactDescriptor> result_artifact;
-    // Claim into the active parent history; does not assert model consumption.
+    // Result was delivered into the active parent history.
     bool claimed = false;
+    // The result entered a successfully assembled parent model request. This
+    // is observable handoff into model judgment, not semantic proof of use.
+    bool used_for_judgment = false;
     // Cancellation is not rollback. These survive all terminal outcomes.
     std::size_t verified_effects = 0;
     bool effects_uncertain = false;

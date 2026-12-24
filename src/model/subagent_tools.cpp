@@ -129,6 +129,7 @@ std::vector<BuiltinToolRegistration> SubagentCoordinator::tools() const {
             auto result = handle_json(handle.value());
             result.emplace_back("status", subagent_status_name(snapshot.value().status));
             result.emplace_back("claimed", snapshot.value().claimed);
+            result.emplace_back("used_for_judgment", snapshot.value().used_for_judgment);
             result.emplace_back("verified_effects",
                                 static_cast<std::int64_t>(snapshot.value().verified_effects));
             result.emplace_back("effects_uncertain", snapshot.value().effects_uncertain);

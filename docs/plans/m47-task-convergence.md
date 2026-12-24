@@ -51,7 +51,7 @@ M47-02g 将既有父执行绑定到 Runtime 已准入任务，只验证首次接
   - [x] `M47-02e` Completed：取消环境、对话与委派循环的工作配额，计数只作诊断；不维护有限与持续两种路径。
   - [x] `M47-02f` Completed：共用外层推进与消息队列实现。准备时取消优先于组装错误，更正在模型调用前到达时只发送新请求。
   - [x] `M47-02g` Completed：任务角色按 Runtime 身份领取原目标与约束，验证首代、重复领取、拒接和取消。
-- [ ] `M47-03` 验证父执行与一层子工作交接，区分“已领取”和“已用于判断”。
+- [x] `M47-03` Completed：父执行与一层子工作交接区分“已领取”和“已用于判断”；请求审计失败保留 `claimed=true, used_for_judgment=false`，不把结果升级为完成凭据。
 
 ## 决策与冻结回答
 
@@ -145,6 +145,13 @@ M47-02g 将既有父执行绑定到 Runtime 已准入任务，只验证首次接
 - 验证环境：`d9c4075` 后的本项工作树，Linux x86_64、GCC 13.3、CMake 3.28.3、Kairo v0.7.4，Debug，测试和示例开启。`cmake --build build/debug -j10` 通过。新增排队超时测试初次因夹具未提供持久准入需要的操作号而失败；补上真实操作号并确认阻塞命令已生效后，`ctest --test-dir build/debug -j4 --timeout 90 -R 'mira_m3[45]_(subagent|continuation)|mira_m30_coordinated_goal_dispatch|mira_m1_core|agent_harness|mira_m29_loop' --output-on-failure` 通过 9/9；`ctest --test-dir build/debug --repeat until-fail:5 --timeout 90 -R '^mira_m34_subagent_lifecycle_test$' --output-on-failure` 连续 5 次通过。
 - `ctest --test-dir build/debug -j4 --timeout 90 --output-on-failure` 全量通过（224/224，38.68 秒）。`python3 tools/check_architecture.py .`（存量 16，新增 0）、`python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .`、变更 C++ 文件 `clang-format --dry-run --Werror`、`git diff --check` 通过。
 - 未覆盖：上述交接由测试显式调用，不是生产服务自动装配，也未验证真实供应商或平台。Mira Maintainers 待任务角色接入正式运行协调后补验自动交接、目标及效果核验、任务终态与交付；M47-03 补验子结果采纳，B03/B08 补验唯一入口与 Mirage。本项不关闭 M47-02 或 B04。
+
+## M47-03 实施与验证（2026-12-21）
+
+- [子工作协调器](../../src/model/subagent_child.cpp)在结果进入父续接批次时记录 `SubagentResultClaimed`；[对话循环](../../src/model/conversation_loop.cpp)在 continuation items 成功组装进父模型请求后通过观察器记录 `SubagentResultUsedForJudgment`。`ConversationContinuationObserver` 只表达请求组装边界，不把模型语义采纳、外部效果或任务完成混入该状态。
+- 处理了“等待 child 后将结果写入下一轮历史”的路径：父循环保留待续接批次，避免下一次 collect 的空结果覆盖待标记批次。父请求审计失败时不重派 child，快照保持 `claimed=true, used_for_judgment=false`，父 future 和关闭路径报告 `DataLoss`。
+- [M34 子工作测试](../../tests/m34/m34_subagent_test.cpp)覆盖成功交接、父请求审计失败、事件计数和快照状态；成功路径验证 child finding 出现在父模型请求中，失败路径验证没有误报 `SubagentResultUsedForJudgment`。
+- 验证：`cmake --build build/debug -j10 --target mira_m34_subagent_test` 通过；`ctest --test-dir build/debug -R '^mira_m34_subagent_test$' --output-on-failure` 通过。随后需运行本阶段聚焦与全量验证；本项不宣称正式角色自动接线、真实供应商、Mirage 或外部效果已验收。
 
 ## 验证记录（历史）
 

@@ -524,7 +524,10 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
     loop_support::Driver driver{context, gateway_, config_.model_call_deadline,
                                 std::move(infer_options), *inbox_};
     bool can_read_segments = false;
+    std::size_t continuation_items = 0;
+    std::size_t pending_continuation_items = 0;
     const auto prepare = [&](ConversationTurnRecord &record) -> Result<ModelRequest> {
+        continuation_items = std::exchange(pending_continuation_items, 0U);
         continuous_support::add_counter(result.total_turns);
         record.turn = result.total_turns;
         // The queued user messages are drained at the turn boundary and stay
@@ -537,6 +540,7 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
             auto input = collect_continuation(spec, context, false);
             if (!input)
                 return input.error();
+            continuation_items += input.value().size();
             protected_items += input.value().size();
             history.insert(history.end(), input.value().begin(), input.value().end());
         }
@@ -557,8 +561,19 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
             to_json_string(continuous_support::input_json(history)).size();
         can_read_segments = result.total_turns == 1 && user_instructions.size() == 1 &&
                             supplied.parts.empty() && history.empty();
-        return loop_support::assembled(build_request(discovery, spec, history, driver.feedback,
-                                                     user_instructions, supplied, context));
+        auto assembled = loop_support::assembled(build_request(
+            discovery, spec, history, driver.feedback, user_instructions, supplied, context));
+        if (assembled && continuation_items != 0 && continuation_observer_) {
+            try {
+                auto observed = continuation_observer_(spec, continuation_items);
+                if (!observed)
+                    return observed.error();
+            } catch (...) {
+                return conversation_error(ErrorCode::Internal,
+                                          "continuation observer raised an exception");
+            }
+        }
+        return assembled;
     };
     const auto recover = [&](ConversationTurnRecord &record, const ModelRequest &request,
                              const OperationContext &, const Result<ModelCallOutcome> &call) {
@@ -779,6 +794,7 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                     history.push_back(std::move(provisional));
                     history.insert(history.end(), input.value().begin(), input.value().end());
                     protected_items = 1 + input.value().size();
+                    pending_continuation_items = input.value().size();
                     record.summary = "continuation";
                     return Advance::Next;
                 }

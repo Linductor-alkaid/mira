@@ -172,6 +172,11 @@ using HistoryTransformer =
 // User role, Internal authority and provenance. Configure before run().
 using ConversationContinuationSource = std::function<Result<std::vector<std::string>>(
     const AgentLoopSpec &, const OperationContext &, bool wait)>;
+// Called after continuation items have been accepted into a complete model request.
+// This is an observable handoff into model judgment, not proof that the model
+// semantically relied on the result.
+using ConversationContinuationObserver =
+    std::function<Result<void>(const AgentLoopSpec &, std::size_t item_count)>;
 
 // The conversational adapter of the shared step driver. There is no environment, no
 // observation and no device verification: a plain text answer is the terminal
@@ -237,6 +242,9 @@ class ConversationLoop final {
     void set_history_transformer(HistoryTransformer transformer);
 
     void set_continuation_source(ConversationContinuationSource source);
+    // Records when returned continuation items entered a successfully assembled
+    // model request. The observer runs on the loop worker and may fail the request.
+    void set_continuation_observer(ConversationContinuationObserver observer);
 
     // Queues one user message for injection at the next turn boundary
     // (M28/DEC-068 §4.4). This is the symmetric counterpart of
@@ -301,6 +309,7 @@ class ConversationLoop final {
     ModelInputIdentityProvider identity_provider_;
     HistoryTransformer history_transformer_;
     ConversationContinuationSource continuation_source_;
+    ConversationContinuationObserver continuation_observer_;
     ModelInputSupplyOptions supply_options_{};
     // Indirection keeps the conversational adapter movable.
     std::shared_ptr<loop_support::Inbox> inbox_ = std::make_shared<loop_support::Inbox>();

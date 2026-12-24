@@ -177,7 +177,7 @@ Executor 注册由 Executor 自身释放；活跃数上限不代表长期内存�
 ## 事件、产物与恢复边界
 
 `SubagentParentStarting/Rejected/Waiting/Stopping/Settled`、`SubagentSpawned/Settled`、
-`SubagentCancellationRequested`、`SubagentResultClaimed` 都带 schema_version=1 和
+`SubagentCancellationRequested`、`SubagentResultClaimed`、`SubagentResultUsedForJudgment` 都带 schema_version=1 和
 parent/execution 身份；child 事件另带 child Session/Task/execution。
 `SubagentParentStarting` 表示尝试启动，不证明 worker 或任务已获准。
 `parent_task_epoch` 为保留完整 uint64 的十进制字符串。parent 事件写在
@@ -185,8 +185,12 @@ parent 会话，child loop/model 事件在 child 会话。事件不复制 prompt
 答案原文；成功结果以 Sensitive artifact 保存，事件记录 artifact ID/digest/字节。
 
 创建事件写入失败阻止 child 执行；终态/claim 存储失败通过 parent future 和 close
-报告 DataLoss。artifact 写失败产生明确 Failed 子结果。claim 表示已领取入父历史，
-不是模型已消费或副作用恰好一次保证；后续请求可能因取消或截止而未派发。
+报告 DataLoss。artifact 写失败产生明确 Failed 子结果。`SubagentResultClaimed` 表示结果已进入
+父执行的待续接批次，不是模型已消费或副作用恰好一次保证；后续请求可能因取消、截止或组装
+失败而未派发。父循环成功将该批次组装进模型请求后记录 `SubagentResultUsedForJudgment`，
+对应快照的 `used_for_judgment=true`。它只证明进入模型判断输入，不证明模型语义上采纳、
+产生外部效果、完成任务或完成社会交付；因此 `claimed=true, used_for_judgment=false` 是
+合法的失败中间状态。
 
 首期不加载历史 owner、不恢复正在执行的 worker，也不自动重投已 claim 结果。
 持久部署应注入现有 FileEventStore/FileArtifactStore 并按其耐久等级理解证据；

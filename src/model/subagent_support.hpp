@@ -67,6 +67,9 @@ struct SubagentCoordinator::State final : std::enable_shared_from_this<State> {
     std::condition_variable cv;
     std::map<std::string, std::shared_ptr<const SubagentProfile>> profiles;
     std::vector<std::shared_ptr<Child>> children;
+    // The most recently returned continuation batch, awaiting successful
+    // request assembly confirmation from ConversationLoop.
+    std::vector<std::shared_ptr<Child>> continuation_batch;
     std::optional<kairo::WorkerHandle> parent_worker;
     OperationId parent_execution = OperationId::generate();
     std::thread::id parent_worker_id;
@@ -92,5 +95,6 @@ struct SubagentCoordinator::State final : std::enable_shared_from_this<State> {
                 std::string summary);
     [[nodiscard]] Result<std::vector<std::string>>
     collect(const AgentLoopSpec &spec, const OperationContext &context, bool wait);
+    [[nodiscard]] Result<void> mark_continuation_used(std::size_t item_count);
 };
 } // namespace mira

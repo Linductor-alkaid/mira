@@ -17,7 +17,10 @@ class SubagentTestLog final : public IEventStore {
         const std::lock_guard lock(mutex);
         if (on_append)
             on_append(request);
-        if (request.payload.type == fail_type) {
+        const bool fail_after_trigger = !fail_after_type.empty() &&
+                                        counts[fail_after_trigger_type] != 0 &&
+                                        request.payload.type == fail_after_type;
+        if (request.payload.type == fail_type || fail_after_trigger) {
             Error error;
             error.code = ErrorCode::DataLoss;
             error.safe_message = "private store error";
@@ -54,6 +57,11 @@ class SubagentTestLog final : public IEventStore {
         const std::lock_guard lock(mutex);
         fail_type = std::move(type);
     }
+    void fail_after(std::string trigger_type, std::string type) {
+        const std::lock_guard lock(mutex);
+        fail_after_trigger_type = std::move(trigger_type);
+        fail_after_type = std::move(type);
+    }
     bool acknowledge_durability = false;
     MemoryEventStore store;
     std::function<void(const AppendRequest &)> on_append;
@@ -63,6 +71,8 @@ class SubagentTestLog final : public IEventStore {
     std::condition_variable cv;
     std::map<std::string, std::size_t> counts;
     std::string fail_type;
+    std::string fail_after_trigger_type;
+    std::string fail_after_type;
 };
 
 struct SubagentProbe final {

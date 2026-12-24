@@ -54,10 +54,12 @@ int child_result_wakes_parent_and_preserves_history() {
     MIRA_CHECK(child_requests[0].task_id != task.snapshot.id);
     MIRA_CHECK(child_requests[0].input.front().provenance.source == "test.child.system.v1");
     MIRA_CHECK(log->count("SubagentResultClaimed") == 1);
+    MIRA_CHECK(log->count("SubagentResultUsedForJudgment") == 1);
     const auto handle = spawned_handle(*log, task.snapshot.session_id);
     MIRA_CHECK(handle);
     const auto snapshot = owner.get(*handle);
-    MIRA_CHECK(snapshot && snapshot.value().claimed && snapshot.value().result_artifact);
+    MIRA_CHECK(snapshot && snapshot.value().claimed && snapshot.value().used_for_judgment &&
+               snapshot.value().result_artifact);
     MIRA_CHECK(snapshot.value().status == SubagentStatus::Answered);
     const auto artifact = artifacts->open(*snapshot.value().result_artifact);
     MIRA_CHECK(artifact && artifact.value().size() == std::string("child finding").size());
@@ -83,6 +85,35 @@ int child_result_wakes_parent_and_preserves_history() {
     MIRA_CHECK(spawn_prompt_in_speech);
     MIRA_CHECK(owner.close());
     MIRA_CHECK(owner.close());
+    return 0;
+}
+
+int claimed_result_is_not_used_when_parent_request_audit_fails() {
+    ConversationFixture fixture;
+    AdmittedTask task{fixture};
+    auto log = std::make_shared<SubagentTestLog>();
+    auto artifacts = std::make_shared<MemoryArtifactStore>();
+    auto probe = std::make_shared<SubagentProbe>();
+    log->fail_after("SubagentResultClaimed", "SubagentResultUsedForJudgment");
+    SubagentCoordinator owner(fixture.executor_, task.snapshot, log, artifacts, fixture.runtime_);
+    MIRA_CHECK(owner.register_profile(subagent_profile(probe)));
+    const auto tools = register_subagent_tools(owner, *fixture.registry_);
+    fixture.use_provider(
+        {tool_call_response(tools[0], R"({"profile":"reader","prompt":"private child prompt"})"),
+         text_response("waiting for the child"), text_response("must not reach the provider")});
+    auto started = task.start(owner);
+    MIRA_CHECK(started);
+    MIRA_CHECK(started.value().wait_for(3s) == std::future_status::ready);
+    const auto result = started.value().get();
+    MIRA_CHECK(!result && result.error().code == ErrorCode::DataLoss);
+    const auto handle = spawned_handle(*log, task.snapshot.session_id);
+    MIRA_CHECK(handle);
+    const auto snapshot = owner.get(*handle);
+    MIRA_CHECK(snapshot && snapshot.value().claimed && !snapshot.value().used_for_judgment);
+    MIRA_CHECK(log->count("SubagentResultClaimed") == 1);
+    MIRA_CHECK(log->count("SubagentResultUsedForJudgment") == 0);
+    MIRA_CHECK(fixture.provider_->requests().size() == 2);
+    MIRA_CHECK(owner.close().error().code == ErrorCode::DataLoss);
     return 0;
 }
 
@@ -202,6 +233,7 @@ int main() {
     for (const auto test :
          {child_result_wakes_parent_and_preserves_history,
           only_one_execution_can_claim_an_admitted_task,
+          claimed_result_is_not_used_when_parent_request_audit_fails,
           multiple_children_progress_without_default_pool_workers, child_failures_are_structured}) {
         if (const auto result = test(); result != 0)
             return result;
