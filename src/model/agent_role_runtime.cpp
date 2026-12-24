@@ -28,10 +28,6 @@ std::string bounded_summary(std::string value) {
     return value;
 }
 
-[[nodiscard]] std::string role_name(AgentRole role) {
-    return agent_role_name(role);
-}
-
 } // namespace
 
 AgentRoleRuntime::AgentRoleRuntime(MiraRuntime &runtime, kairo::Executor &executor,
@@ -53,14 +49,8 @@ AgentRoleRuntime::AgentRoleRuntime(MiraRuntime &runtime, kairo::Executor &execut
         gateway_->register_provider(provider);
     gateway_->set_event_store(events_, runtime_id_, event_session_);
 
-    outward_loop_ = std::make_shared<ConversationLoop>(*gateway_, loop_config.conversation);
-    decision_loop_ = std::make_shared<ConversationLoop>(*gateway_, loop_config.conversation);
-    outward_loop_->set_event_store(events_, runtime_id_, event_session_);
-    decision_loop_->set_event_store(events_, runtime_id_, event_session_);
-    if (loop_config.tools) {
-        outward_loop_->set_tool_registry(loop_config.tools);
-        decision_loop_->set_tool_registry(loop_config.tools);
-    }
+    conversation_ = std::move(loop_config.conversation);
+    tools_ = std::move(loop_config.tools);
 }
 
 AgentRoleRuntime::~AgentRoleRuntime() {
@@ -101,14 +91,6 @@ const AgentRoleRuntime::Entry *AgentRoleRuntime::find_entry(
         return entry.id == input_id;
     });
     return found == context.rend() ? nullptr : &*found;
-}
-
-Result<AgentRoleRuntime::ActiveRoleLoop *> AgentRoleRuntime::active_loop(AgentRole role) {
-    if (role == AgentRole::Outward)
-        return &outward_active_;
-    if (role == AgentRole::Decision)
-        return &decision_active_;
-    return role_error(ErrorCode::InvalidArgument, "only outward and decision roles have loops");
 }
 
 Result<ExternalAgentReceipt>
@@ -179,142 +161,138 @@ AgentRoleRuntime::advance(AgentRole role, std::string input_id, const OperationC
     if (input_id.empty())
         return role_error(ErrorCode::InvalidArgument, "role loop input id is required");
 
-    std::unique_lock lock(mutex_);
+    std::lock_guard lock(mutex_);
     if (closed_)
         return role_error(ErrorCode::InvalidState, "agent role runtime is closed");
     if (!gateway_)
         return role_error(ErrorCode::InvalidState, "agent role loops are not configured");
 
-    auto active = active_loop(role);
-    if (!active)
-        return active.error();
-    if (active.value()->running)
+    auto &active = role == AgentRole::Outward ? outward_active_ : decision_active_;
+    if (active.turn)
         return role_error(ErrorCode::AlreadyExists, "role loop is already running");
-    // A completed blocking worker still owns its Executor slot until its
-    // handle is stopped. Retire it before starting the next explicit turn.
-    auto retired_worker = std::move(active.value()->worker);
-    lock.unlock();
-    if (retired_worker && retired_worker->started())
-        retired_worker->stop();
-    lock.lock();
-    if (closed_)
-        return role_error(ErrorCode::InvalidState, "agent role runtime is closed");
-
     const auto *entry = find_entry(role, input_id);
     if (!entry)
         return role_error(ErrorCode::NotFound, "role loop input was not admitted");
-
-    const auto loop = role == AgentRole::Outward ? outward_loop_ : decision_loop_;
-    if (!loop)
-        return role_error(ErrorCode::InvalidState, "role loop is not configured");
-    if (auto queued = loop->enqueue_user_message(entry->content); !queued)
-        return queued.error();
-
-    const auto profile = gateway_->router().find(loop_profile_);
-    if (!profile)
+    if (!gateway_->router().find(loop_profile_))
         return role_error(ErrorCode::InvalidState, "role loop model profile is unavailable");
 
-    AgentLoopSpec spec;
+    // A cleared turn means the worker has released the role lock for the last
+    // time. Join without reopening admission between the busy check and start.
+    if (active.worker)
+        active.worker->stop();
+    auto &turn = active.turn.emplace();
+    turn.input_id = std::move(input_id);
+    turn.content = entry->content;
+    auto &spec = turn.spec;
     spec.task_id = role == AgentRole::Outward ? outward_task_ : decision_task_;
     spec.session_id = role == AgentRole::Outward ? outward_session_ : event_session_;
-    spec.profile_id = profile->id;
+    spec.profile_id = loop_profile_;
     spec.role = role;
     spec.goal = role == AgentRole::Outward ? "Handle the external interaction" :
                                               "Maintain Mira's internal decision state";
+    turn.context = context;
+    turn.context.session = spec.session_id;
+    turn.context.task = spec.task_id;
+    turn.context.operation = OperationId::generate();
+    turn.context.started_at = Timestamp::now();
 
-    OperationContext run_context = context;
-    run_context.session = spec.session_id;
-    run_context.task = spec.task_id;
-    run_context.operation = OperationId::generate();
-    run_context.started_at = Timestamp::now();
-    const auto inherited = context.cancellation_requested;
-    const auto generation = ++active.value()->generation;
-
-    auto promise = std::make_shared<std::promise<Result<ConversationLoopResult>>>();
-    active.value()->result = promise->get_future().share();
-    active.value()->running = true;
-    active.value()->worker_id = {};
-    const auto events = events_;
-    const auto runtime_id = runtime_id_;
-    const auto input = input_id;
-    auto *active_state = active.value();
-    const auto worker_role = role;
-
-    kairo::BlockingWorkerSpec worker;
-    worker.name = std::string("mira-role-") + role_name(role) + "-" + input_id;
-    worker.config.thread_name = worker.name;
-    worker.worker = std::make_unique<subagent_support::Worker>(
-        [this, active_state, loop, spec, run_context, inherited, promise, events, runtime_id,
-         input, worker_role, generation](kairo::StopToken stop) mutable {
-            {
-                std::lock_guard guard(mutex_);
-                active_state->worker_id = std::this_thread::get_id();
-            }
-            auto execution_context = run_context;
-            execution_context.cancellation_requested = [stop, inherited] {
-                return stop.stop_requested() || (inherited && inherited());
-            };
-            Result<ConversationLoopResult> result{
-                role_error(ErrorCode::Internal, "role conversation failed")};
-            try {
-                result = loop->run(spec, execution_context);
-            } catch (...) {
-                result = role_error(ErrorCode::Internal, "role conversation raised an exception");
-            }
-            // A provider may return after stop was requested. Such a late
-            // answer is not allowed to become an actionable role result.
-            if (stop.stop_requested() || (inherited && inherited())) {
-                ConversationLoopResult cancelled;
-                cancelled.outcome = ConversationOutcome::Cancelled;
-                cancelled.safe_summary = "role conversation cancelled";
-                result = std::move(cancelled);
-            }
-            {
-                std::lock_guard guard(mutex_);
-                if (active_state->generation == generation) {
-                    active_state->running = false;
-                    active_state->worker_id = {};
-                }
-            }
-            if (events) {
-                JsonValue::Object payload{{"role", role_name(worker_role)},
-                                          {"input_id", input},
-                                          {"outcome", result ? conversation_outcome_name(
-                                                                     result.value().outcome)
-                                                               : "error"}};
-                AppendRequest request;
-                request.event_id = EventId::generate();
-                request.runtime_id = runtime_id;
-                request.session_id = event_session_;
-                request.task_id = spec.task_id;
-                request.payload = {"MiraAgentRoleLoopSettled", to_json_string(payload),
-                                   EventClass::State};
-                request.required = Durability::ProcessCrash;
-                (void)events->append(request);
-            }
-            promise->set_value(std::move(result));
-            close_cv_.notify_all();
-        },
-        [] {});
-
-    auto handle = executor_.start_worker(std::move(worker));
-    if (!handle.started()) {
-        active_state->running = false;
-        active_state->worker_id = {};
+    // stop() joins the worker, but Kairo keeps its name and callback until
+    // shutdown. Register once per role, never once per external message.
+    kairo::ExecutorResult start;
+    if (active.worker) {
+        start = executor_.start_blocking_io_worker(active.worker->name());
+    } else {
+        kairo::BlockingWorkerSpec worker;
+        worker.name = "mira-role-" + agent_role_name(role) + "-" + runtime_id_.to_string();
+        worker.config.thread_name = worker.name;
+        // Do not wait for readiness under the admission lock; the future reports completion.
+        worker.config.startup_timeout = std::chrono::milliseconds::zero();
+        worker.worker = std::make_unique<subagent_support::Worker>(
+            [this, &active](kairo::StopToken stop) { run_turn(active, stop); }, [] {});
+        auto handle = executor_.start_worker(std::move(worker));
+        start = handle.start_result();
+        if (start.ok)
+            active.worker = std::make_unique<kairo::WorkerHandle>(std::move(handle));
+    }
+    if (!start.ok) {
+        const auto task = spec.task_id;
+        auto rejected_id = std::move(turn.input_id);
+        active.turn.reset();
         auto failure = role_error(ErrorCode::ResourceExhausted,
-                                  std::string("Executor rejected role loop: ") +
-                                      handle.start_result().message);
-        (void)append_event("MiraAgentRoleLoopRejected",
-                           JsonValue::Object{{"role", role_name(role)},
-                                             {"input_id", input_id},
-                                             {"reason", failure.safe_message}},
-                           context, spec.task_id);
-        promise->set_value(failure);
-        close_cv_.notify_all();
+                                  "Executor rejected role loop: " + start.message);
+        if (auto logged = append_event("MiraAgentRoleLoopRejected",
+                                       JsonValue::Object{{"role", agent_role_name(role)},
+                                                         {"input_id", rejected_id},
+                                                         {"reason", failure.safe_message}},
+                                       context, task);
+            !logged)
+            return logged.error();
         return failure;
     }
-    active_state->worker = std::make_unique<kairo::WorkerHandle>(std::move(handle));
-    return active_state->result;
+    return turn.promise.get_future().share();
+}
+
+void AgentRoleRuntime::run_turn(ActiveRoleLoop &active, kairo::StopToken stop) {
+    std::unique_lock lock(mutex_);
+    active.worker_id = std::this_thread::get_id();
+    auto &turn = *active.turn;
+    lock.unlock();
+
+    auto &context = turn.context;
+    Result<ConversationLoopResult> result{
+        role_error(ErrorCode::Internal, "role conversation failed")};
+    try {
+        context.cancellation_requested = [stop,
+                                          inherited = std::move(context.cancellation_requested)] {
+            return stop.stop_requested() || (inherited && inherited());
+        };
+        // The timeline belongs to the role. The inbox belongs to just this
+        // run, even when cancellation or expiry precedes its first drain.
+        ConversationLoop loop(*gateway_, conversation_);
+        loop.set_event_store(events_, runtime_id_, event_session_);
+        if (tools_)
+            loop.set_tool_registry(tools_);
+        if (auto queued = loop.enqueue_user_message(std::move(turn.content)); queued)
+            result = loop.run(turn.spec, context);
+        else
+            result = queued.error();
+    } catch (...) {
+        result = role_error(ErrorCode::Internal, "role conversation raised an exception");
+    }
+
+    const bool cancelled = context.cancelled();
+    lock.lock();
+    // Serialize settlement with cancellation. A late success cannot authorize
+    // more work, but cancellation cannot undo an already executed tool either.
+    if ((cancelled || stop.stop_requested()) &&
+        (!result || result.value().outcome != ConversationOutcome::Cancelled)) {
+        ConversationLoopResult discarded;
+        discarded.outcome = ConversationOutcome::Cancelled;
+        discarded.safe_summary = "role conversation cancelled";
+        if (result)
+            discarded.tool_executions = result.value().tool_executions;
+        result = std::move(discarded);
+    }
+    // The outcome is fixed. Keep the slot occupied until publication, but do
+    // not hold the role lock across event-store I/O.
+    lock.unlock();
+    try {
+        JsonValue::Object payload{
+            {"role", agent_role_name(turn.spec.role)},
+            {"input_id", turn.input_id},
+            {"outcome", result ? conversation_outcome_name(result.value().outcome) : "error"}};
+        if (auto logged = append_event("MiraAgentRoleLoopSettled", std::move(payload), context,
+                                       turn.spec.task_id);
+            !logged)
+            result = logged.error();
+    } catch (...) {
+        result = role_error(ErrorCode::Internal, "role settlement recording raised an exception");
+    }
+    lock.lock();
+    turn.promise.set_value(std::move(result));
+    active.worker_id = {};
+    active.turn.reset();
+    close_cv_.notify_all();
 }
 
 Result<void> AgentRoleRuntime::request_cancel() {
@@ -325,12 +303,11 @@ Result<void> AgentRoleRuntime::request_cancel() {
         outward_active_.worker->request_stop();
     if (decision_active_.worker)
         decision_active_.worker->request_stop();
-    return append_event(
-        "MiraAgentRoleStopRequested",
-        JsonValue::Object{{"reason", "cancelled"},
-                          {"outward_running", outward_active_.running},
-                          {"decision_running", decision_active_.running}},
-        {});
+    return append_event("MiraAgentRoleStopRequested",
+                        JsonValue::Object{{"reason", "cancelled"},
+                                          {"outward_running", outward_active_.turn.has_value()},
+                                          {"decision_running", decision_active_.turn.has_value()}},
+                        {});
 }
 
 Result<TaskAgentActivation>
@@ -390,17 +367,15 @@ Result<void> AgentRoleRuntime::close(std::chrono::milliseconds timeout) {
     {
         std::unique_lock lock(mutex_);
         const auto self = std::this_thread::get_id();
-        if ((outward_active_.running && outward_active_.worker_id == self) ||
-            (decision_active_.running && decision_active_.worker_id == self))
+        if (outward_active_.worker_id == self || decision_active_.worker_id == self)
             return role_error(ErrorCode::InvalidState, "role runtime close requires an external owner");
         closed_ = true;
         if (outward_active_.worker)
             outward_active_.worker->request_stop();
         if (decision_active_.worker)
             decision_active_.worker->request_stop();
-        if (!close_cv_.wait_for(lock, std::max(timeout, std::chrono::milliseconds::zero()), [&] {
-                return !outward_active_.running && !decision_active_.running;
-            }))
+        if (!close_cv_.wait_for(lock, std::max(timeout, std::chrono::milliseconds::zero()),
+                                [&] { return !outward_active_.turn && !decision_active_.turn; }))
             return role_error(ErrorCode::DeadlineExceeded,
                               "role runtime is waiting for cooperative loop cleanup");
     }

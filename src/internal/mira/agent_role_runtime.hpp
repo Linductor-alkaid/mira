@@ -8,6 +8,8 @@
 #include <mira/model_gateway.hpp>
 #include <mira/task_agent_runtime.hpp>
 
+#include <kairo/stop_token.hpp>
+
 #include <chrono>
 #include <cstddef>
 #include <future>
@@ -137,13 +139,18 @@ class AgentRoleRuntime final {
         std::uint64_t sequence = 0;
     };
 
+    struct Turn final {
+        AgentLoopSpec spec;
+        OperationContext context;
+        std::string input_id;
+        std::string content;
+        std::promise<Result<ConversationLoopResult>> promise;
+    };
+
     struct ActiveRoleLoop final {
-        std::shared_ptr<ConversationLoop> loop;
         std::unique_ptr<kairo::WorkerHandle> worker;
-        std::shared_future<Result<ConversationLoopResult>> result;
-        bool running = false;
+        std::optional<Turn> turn;
         std::thread::id worker_id;
-        std::uint64_t generation = 0;
     };
 
     [[nodiscard]] Result<void> append_event(std::string type, JsonValue payload,
@@ -152,7 +159,7 @@ class AgentRoleRuntime final {
     [[nodiscard]] Result<void> append_entry(AgentRole role, Entry entry);
     [[nodiscard]] Result<std::shared_future<Result<ConversationLoopResult>>>
     advance(AgentRole role, std::string input_id, const OperationContext &context);
-    [[nodiscard]] Result<ActiveRoleLoop *> active_loop(AgentRole role);
+    void run_turn(ActiveRoleLoop &active, kairo::StopToken stop);
     [[nodiscard]] const Entry *find_entry(AgentRole role, const std::string &input_id) const;
 
     MiraRuntime &runtime_;
@@ -162,8 +169,8 @@ class AgentRoleRuntime final {
     std::shared_ptr<IEventStore> events_;
     std::unique_ptr<ModelGateway> gateway_;
     ModelProfileId loop_profile_;
-    std::shared_ptr<ConversationLoop> outward_loop_;
-    std::shared_ptr<ConversationLoop> decision_loop_;
+    ConversationLoopConfig conversation_;
+    std::shared_ptr<BuiltinToolRegistry> tools_;
     SessionId outward_session_;
     TaskId outward_task_;
     TaskId decision_task_;

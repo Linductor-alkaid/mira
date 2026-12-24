@@ -48,6 +48,11 @@ Mira `99fea7e6`、Mirage `b160389f`。以下只说明所列路径能证明什么
 `third_party/kairo/docs/skill/kairo-integration/SKILL.md`。默认异步完成等待不涵盖全部 worker 与实时工作，
 取消 timer 也不等于回调已经退出。本组不提出 Kairo 能力缺口。
 
+[DEC-324](../decisions/DEC-324-internal-role-handoff-boundary.md) 的内部角色推进只复用 Kairo
+注册项，不复用上轮未消费的输入。每个角色一次只推进一轮；拒绝启动向调用方返回错误并记录拒绝，
+不产生角色完成事件。取消与正常结算按同一个角色锁确定先后。已经执行的工具即使迟到也保留执行
+记录，但不再触发后续推理或动作。实际效果仍需按原操作查证。
+
 ## 3. 控制的是任务、资源，还是本次等待（R-01）
 
 按[唯一入口 §2](host-intake.md)和 [DEC-324](../decisions/DEC-324-internal-role-handoff-boundary.md)，
