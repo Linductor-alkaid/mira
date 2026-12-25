@@ -75,6 +75,10 @@
     `MemoryAgentService` owner；`AgentRoleRuntime` 只保留窄的记忆工作提交 seam，不把记忆
     角色加入 `send_message` 普通通信图。现有 `offer_to_memory()` 仍只是证据记录，不能当作
     记忆准入或整理已经接线。详见 [DEC-329](../decisions/DEC-329-memory-agent-lifecycle-owner.md)。
+  - [x] 完成记忆工作身份与装配契约审查：提出独立的 `MemoryWorkId`、`MemoryWorkSpec`、
+    canonical event partition 和 work-owner 操作上下文，禁止复用业务 `TaskId`、外部
+    `SessionId` 或 `AgentLoopSpec` 伪造记忆工作。详见 [DEC-330](../decisions/DEC-330-memory-work-identity.md)。
+    `DEC-330` 仍为 Proposed；在维护者接受前不得进入实现接线。
   - [ ] 记忆服务的真实 `IMemory` 装配、稳定记忆工作身份、processor 供给、恢复与关闭验收
     尚未闭合；在这些依赖完成前，不临时伪造 `TaskId`、不建立第二 owner，也不将 `open` 解锁。
 - [ ] `M48-13` 统一对外发布工具边界：`receive` 只接纳外部消息并唤醒对外智能体；只有显式
