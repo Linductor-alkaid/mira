@@ -122,6 +122,7 @@ AgentRoleRuntime::AgentRoleRuntime(kairo::Executor &executor, RuntimeId runtime_
     conversation_ = std::move(loop_config.conversation);
     tools_ = std::move(loop_config.tools);
     context_retriever_ = std::move(loop_config.context_retriever);
+    external_publisher_ = std::move(loop_config.external_publisher);
     context_retrieval_budget_ = loop_config.context_retrieval_budget;
     commitments_ = std::move(config.commitments);
     if (context_retriever_) {
@@ -207,6 +208,34 @@ AgentRoleRuntime::role_tools(AgentRole role, const std::shared_ptr<TaskAgentRunt
         });
     if (!registered)
         return registered.error();
+
+    if (role == AgentRole::Outward && external_publisher_) {
+        BuiltinToolSpec publish;
+        publish.wire_name = "publish_external";
+        publish.description =
+            "Explicitly publish a message to an external destination. Model text is not sent "
+            "unless this tool is called.";
+        publish.has_side_effects = true;
+        publish.parameters_schema = JsonSchema{parse_json(R"({"type":"object","properties":{
+            "destination":{"type":"string","minLength":1},
+            "content":{"type":"string","minLength":1}},
+            "required":["destination","content"],"additionalProperties":false})")
+                                                   .value()};
+        auto published = registry->register_tool(
+            std::move(publish),
+            [this](const JsonValue &args, const OperationContext &caller) -> Result<JsonValue> {
+                const auto *destination = args.find("destination");
+                const auto *content = args.find("content");
+                if (!destination || !destination->as_string() || !content || !content->as_string())
+                    return role_error(ErrorCode::InvalidArgument,
+                                      "publish_external requires destination and content");
+                return external_publisher_(ExternalPublicationRequest{
+                                               *destination->as_string(), *content->as_string()},
+                                           caller);
+            });
+        if (!published)
+            return published.error();
+    }
 
     auto register_context_tool = [&](std::string wire_name, std::string description,
                                      JsonValue schema, auto handler) -> Result<void> {

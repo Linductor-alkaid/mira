@@ -4,7 +4,7 @@
 >
 > 范围：[M42-05](../plans/m42-target-architecture.md) · 依据：[产品基线 §2、§5–6](product-requirements.md)、[状态所有权](target-architecture.md)、[收件](host-intake.md)、[任务执行](task-handoff.md)、[记忆](memory-continuity.md) · 决策：[DEC-299](../decisions/DEC-299-capability-effects.md)、[DEC-317](../decisions/DEC-317-role-context-and-action.md)
 
-“把周报发给甲”可以通过发信工具、浏览器按钮或另一个 Workflow 完成。由对外智能体决定怎样发，切换路线不改变已发生的事实。
+“把周报发给甲”由对外智能体显式调用 `publish_external` 工具发起；该统一工具可以委托给发信工具、浏览器按钮、另一个 Workflow 或已准入的外部/MCP 工具完成。由对外智能体决定怎样发，切换路线不改变已发生的事实。
 反过来，模型写好了正文，文件已经导出，键鼠输入也已成功，都不能单独证明甲收到了周报。
 
 **统一的是判断依据和原操作的效果记录。** 工具共用一套管理；模型保留协议与用量处理，平台保留受限的

@@ -71,6 +71,9 @@
   - [x] 统一候选准入按原始事件 ID 保序去重并合并 `candidate.evidence` 与记录
     `provenance`；模型重复引用不会重复计数，历史上只保留首个来源的候选也不会丢失其余来源。
   - [ ] 仍缺长期整理接线；Mira 自身情绪状态来源尚未实现，因此当前只能接收该分量，不能凭空补造。
+- [ ] `M48-13` 统一对外发布工具边界：`receive` 只接纳外部消息并唤醒对外智能体；只有显式
+  `publish_external` 工具调用才产生外部发布尝试。工具执行器可由 Mira、宿主适配器或已准入的
+  外部/MCP 工具提供；普通模型文本不自动发送。真实渠道装配、外部工具副作用审查和投递查证仍待后续。
 - [ ] `M48-12` 约定工具和到期通知。验证决策角色能查询全部当前约定、调整、撤销、记录履行；
   一次和重复到期只唤醒决策，可不履行。定时消息不创建承诺，复用内部时间调度。
   - [x] Core 约定工具接线切片：`commitment_list`、`commitment_adjust`、
@@ -114,6 +117,20 @@
 作为记忆模型理解顺序的辅助证据传入；模型引用仍通过原始事件索引回到规范事件来源，未创建第二事件库。
 动作日志解析复用既有 `ActionJournal` 内部解析器，避免行为投影维护第三套动作日志语法。
 这仍未宣称记忆角色评分、长期整理或 provenance/source identity 级去重已经完成。
+
+### M48-05 对外发布工具契约切片（2026-12-21）
+
+按 [DEC-327](../decisions/DEC-327-external-publication-tool.md) 修订对外行动边界：`receive` 只
+接纳并唤醒对外智能体，不等待回复；对外智能体只有显式调用 `publish_external` 工具才会产生
+外部发布尝试。新增 `ExternalPublisher` 注入边界，实际执行器可由 Mira、宿主适配器或已准入的
+外部/MCP 工具提供；工具只装配到对外角色，普通模型文本不会自动发送。调用参数在对话事件中
+脱敏，工具返回的结构化结果由统一工具执行记录保留。
+
+验证：`cmake --build build/debug -j10`、`ctest --test-dir build/debug -j4 --timeout 90 --output-on-failure`
+（224/224）、`python3 tools/check_architecture.py .`、`python3 tools/check_platform_boundary.py .`、
+`python3 tools/check_docs.py .` 和 `git diff --check` 均通过。`mira_m48_agent_architecture_test` 覆盖普通
+文本不调用发布器、显式工具调用传递目标与正文，以及发布工具只出现在对外角色的工具快照中。
+本切片不宣称已完成真实渠道交付、外部工具副作用审查、投递查证或 Mirage 接入；M48-13 仍未完成。
 
 ### M48-05 记忆重要性评分切片（2026-12-21）
 

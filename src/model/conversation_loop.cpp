@@ -763,7 +763,8 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                     bool skipped) {
                     speech_calls.emplace_back(proposal.wire_name,
                                               is_basic_tool(proposal.wire_name) ||
-                                                      proposal.wire_name == "send_message"
+                                                      proposal.wire_name == "send_message" ||
+                                                      proposal.wire_name == "publish_external"
                                                   ? "[redacted]"
                                                   : to_json_string(proposal.arguments),
                                               proposal.arguments_digest.to_string(),

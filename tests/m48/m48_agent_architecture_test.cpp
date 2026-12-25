@@ -124,6 +124,19 @@ ModelResponse send_message_call(std::string recipient, std::string content,
     return mira::testing::tool_call_response(send_message_spec(), arguments, call_id);
 }
 
+BuiltinToolSpec publish_external_spec() {
+    BuiltinToolSpec tool;
+    tool.wire_name = "publish_external";
+    return tool;
+}
+
+ModelResponse publish_external_call(std::string destination, std::string content,
+                                    std::string call_id = OperationId::generate().to_string()) {
+    const auto arguments = to_json_string(JsonValue{JsonValue::Object{
+        {"destination", std::move(destination)}, {"content", std::move(content)}}});
+    return mira::testing::tool_call_response(publish_external_spec(), arguments, call_id);
+}
+
 ModelResponse send_message_call_at(std::string recipient, std::string content,
                                    WallTimePoint send_at,
                                    std::string call_id = OperationId::generate().to_string()) {
@@ -187,7 +200,8 @@ struct RoleFixture final {
 
     Result<void> configure(bool with_tasks = false, std::shared_ptr<IEventStore> task_events = {},
                            std::shared_ptr<IContextRetriever> context_retriever = {},
-                           std::shared_ptr<ICommitmentService> commitments = {}) {
+                           std::shared_ptr<ICommitmentService> commitments = {},
+                           ExternalPublisher external_publisher = {}) {
         const auto initialized =
             runtime->initialize(std::make_shared<adapters::simulator::SimulatorEnvironment>(), 3s);
         if (!initialized)
@@ -201,6 +215,7 @@ struct RoleFixture final {
         roles.loop.profile = model.profile_->id;
         roles.loop.tools = model.registry_;
         roles.loop.context_retriever = std::move(context_retriever);
+        roles.loop.external_publisher = std::move(external_publisher);
         roles.commitments = std::move(commitments);
         if (auto configured = runtime->configure_agent_role_runtime(std::move(roles)); !configured)
             return configured.error();
@@ -325,6 +340,47 @@ class FakeCommitmentService final : public ICommitmentService {
         return error;
     }
 };
+
+int outward_text_does_not_publish_implicitly() {
+    RoleFixture fixture;
+    std::vector<ExternalPublicationRequest> publications;
+    fixture.outward->script = {text_response("ordinary internal answer")};
+    const auto publisher = [&publications](const ExternalPublicationRequest &request,
+                                           const OperationContext &) -> Result<JsonValue> {
+        publications.push_back(request);
+        return JsonValue{JsonValue::Object{{"state", "delivered"}}};
+    };
+    MIRA_CHECK(fixture.configure(false, {}, {}, {}, publisher));
+    MIRA_CHECK(fixture.runtime->accept_external_agent_message({"text-only-1", "say hello"}));
+    MIRA_CHECK(fixture.roles_log->wait("MiraAgentRoleLoopSettled"));
+    MIRA_CHECK(publications.empty());
+    return 0;
+}
+
+int outward_publishes_only_through_explicit_tool() {
+    RoleFixture fixture;
+    std::vector<ExternalPublicationRequest> publications;
+    fixture.outward->script = {publish_external_call("contact-1", "hello from Mira"),
+                               text_response("published")};
+    fixture.decision->script = {text_response("decision idle")};
+    const auto publisher = [&publications](const ExternalPublicationRequest &request,
+                                           const OperationContext &) -> Result<JsonValue> {
+        publications.push_back(request);
+        return JsonValue{JsonValue::Object{{"state", "delivered"}}};
+    };
+    MIRA_CHECK(fixture.configure(false, {}, {}, {}, publisher));
+    MIRA_CHECK(fixture.runtime->accept_external_agent_message({"publish-1", "please answer"}));
+    MIRA_CHECK(fixture.roles_log->wait("MiraAgentRoleLoopSettled"));
+    MIRA_CHECK(publications.size() == 1);
+    MIRA_CHECK(publications.front().destination == "contact-1");
+    MIRA_CHECK(publications.front().content == "hello from Mira");
+    const auto requests = fixture.outward->recorded();
+    MIRA_CHECK(!requests.empty());
+    MIRA_CHECK(std::ranges::any_of(requests.front().tools, [](const auto &tool) {
+        return tool.wire_name == "publish_external" && tool.has_side_effects;
+    }));
+    return 0;
+}
 
 int external_input_wakes_outward_and_outward_notifies_decision() {
     RoleFixture fixture;
@@ -728,6 +784,10 @@ int close_rejects_new_external_input() {
 } // namespace
 
 int main() {
+    if (const auto result = outward_text_does_not_publish_implicitly(); result != 0)
+        return result;
+    if (const auto result = outward_publishes_only_through_explicit_tool(); result != 0)
+        return result;
     if (const auto result = external_input_wakes_outward_and_outward_notifies_decision();
         result != 0)
         return result;

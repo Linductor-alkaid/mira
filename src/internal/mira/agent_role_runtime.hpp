@@ -16,6 +16,7 @@
 #include <kairo/timer.hpp>
 
 #include <chrono>
+#include <functional>
 #include <condition_variable>
 #include <cstddef>
 #include <memory>
@@ -38,6 +39,16 @@ class WorkerHandle;
 namespace mira {
 
 // One model service for the two independently addressed roles.
+struct ExternalPublicationRequest final {
+    std::string destination;
+    std::string content;
+};
+
+// The unified outward-publication tool delegates the actual side effect to a
+// Mira, host-adapter, or already-admitted external/MCP implementation.
+using ExternalPublisher = std::function<Result<JsonValue>(
+    const ExternalPublicationRequest &, const OperationContext &)>;
+
 struct AgentRoleLoopConfig final {
     ModelRouter router;
     std::vector<std::shared_ptr<IModelProvider>> providers;
@@ -51,6 +62,9 @@ struct AgentRoleLoopConfig final {
     std::shared_ptr<IContextRetriever> context_retriever;
     RetrievalBudget context_retrieval_budget{};
     ConversationLoopConfig conversation;
+    // Optional until the deployment has a validated outward capability. When
+    // present, only the Outward role receives the publish_external tool.
+    ExternalPublisher external_publisher;
 };
 
 struct AgentRoleRuntimeConfig final {
@@ -214,6 +228,7 @@ class AgentRoleRuntime final {
     std::weak_ptr<TaskAgentRuntime> task_runtime_;
     std::optional<Error> restore_error_;
     std::shared_ptr<IContextRetriever> context_retriever_;
+    ExternalPublisher external_publisher_;
     RetrievalBudget context_retrieval_budget_{};
     std::shared_ptr<ICommitmentService> commitments_;
     bool closed_ = false;
