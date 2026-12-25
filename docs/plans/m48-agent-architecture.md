@@ -71,6 +71,12 @@
   - [x] 统一候选准入按原始事件 ID 保序去重并合并 `candidate.evidence` 与记录
     `provenance`；模型重复引用不会重复计数，历史上只保留首个来源的候选也不会丢失其余来源。
   - [ ] 仍缺长期整理接线；Mira 自身情绪状态来源尚未实现，因此当前只能接收该分量，不能凭空补造。
+  - [x] 完成记忆智能体生命周期审计：确认 `MiraRuntime` 内部装配层应作为唯一
+    `MemoryAgentService` owner；`AgentRoleRuntime` 只保留窄的记忆工作提交 seam，不把记忆
+    角色加入 `send_message` 普通通信图。现有 `offer_to_memory()` 仍只是证据记录，不能当作
+    记忆准入或整理已经接线。详见 [DEC-329](../decisions/DEC-329-memory-agent-lifecycle-owner.md)。
+  - [ ] 记忆服务的真实 `IMemory` 装配、稳定记忆工作身份、processor 供给、恢复与关闭验收
+    尚未闭合；在这些依赖完成前，不临时伪造 `TaskId`、不建立第二 owner，也不将 `open` 解锁。
 - [ ] `M48-13` 统一对外发布工具边界：`receive` 只接纳外部消息并唤醒对外智能体；只有显式
   `publish_external` 工具调用才产生外部发布尝试。工具执行器可由 Mira、宿主适配器或已准入的
   外部/MCP 工具提供；普通模型文本不自动发送。真实渠道装配、外部工具副作用审查和投递查证仍待后续。
@@ -649,3 +655,22 @@ receipt evidence 作为稳定消息 ID复用统一 `send_message` 投递给 `dec
 
 仍未完成：真实 runtime/host 的 `GoalOwner` 授权装配，以及唯一 `open + receive` 的正式宿主
 入口接线。禁止以临时扫描器、宿主 callback 或第二条 AgentLoop 路线填补这些缺口。
+
+### M48-05 记忆智能体生命周期审计（2026-12-21）
+
+本次只完成一项独立任务：审查记忆智能体是否已经具备可以接入 Mira 统一生命周期的真实依赖，
+并冻结其 owner 和主路径边界。
+
+审查确认：`AgentRoleRuntimeConfig` 尚未提供 `IMemory` 或 `MemoryAgentService`；
+`AgentRoleRuntime::offer_to_memory()`（`src/model/agent_role_runtime.cpp:1080-1098`）只写
+`MiraAgentRoleMemoryOffered` 事件和本地 `memory_context_`；现有 `MemoryAgentService`
+（`src/internal/mira/memory_agent.hpp:140-156,234-251`）仍以任务绑定、范围和 epoch 作为
+授权/恢复边界；`MiraRuntime` 当前只对任务角色和业务角色完成构造、绑定及关闭。
+
+因此本项没有进行表面代码接线。新增 [DEC-329](../decisions/DEC-329-memory-agent-lifecycle-owner.md)，
+将 Mira 内部装配层定为唯一记忆服务 owner，保持记忆智能体在普通业务消息图之外，要求后续接线
+复用现有 `MemoryAgentService`，不得新增记忆事件库、第二 AgentLoop、临时 `TaskId` 或宿主侧
+记忆 owner。
+
+验证：`python3 tools/check_docs.py .` 通过；`git diff --check` 通过。未宣称记忆智能体已经
+运行，也未宣称 `ManagedConversation::open` 已解锁。
