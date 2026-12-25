@@ -413,6 +413,10 @@ Result<CommandHandle> MiraRuntime::begin_task_recovery(TaskId task_id) {
                                       TaskState::Recovering);
 }
 
+Result<CommandHandle> MiraRuntime::advance_task_state(TaskId task_id, TaskState state) {
+    return impl_->simple_task_command(CommandKind::AdvanceTask, task_id, state);
+}
+
 Result<CommandHandle> MiraRuntime::complete_task(TaskId task_id, TaskOutcome outcome) {
     return impl_->complete_task(task_id, outcome);
 }
@@ -590,6 +594,17 @@ Result<CommandHandle> MiraRuntime::admit_operation_completion(const OperationKey
                           sequence);
         Impl::set_outcome(handle, SettlementStatus::Applied, std::nullopt, task->second.snapshot);
     });
+}
+
+Result<std::shared_ptr<IEnvironment>> MiraRuntime::task_environment(TaskId task_id) const {
+    std::lock_guard lock(impl_->records_mutex);
+    const auto task = impl_->tasks.find(task_id);
+    if (task == impl_->tasks.end())
+        return make_error(ErrorCode::NotFound, "task was not found");
+    const auto session = impl_->sessions.find(task->second.session_id);
+    if (session == impl_->sessions.end() || !session->second.environment)
+        return make_error(ErrorCode::InvalidState, "task environment is not available");
+    return session->second.environment;
 }
 
 Result<TaskSnapshot> MiraRuntime::task_snapshot(TaskId task_id) const {

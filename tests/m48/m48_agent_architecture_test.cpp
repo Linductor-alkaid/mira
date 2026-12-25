@@ -210,7 +210,7 @@ struct RoleFixture final {
                 task_events = std::make_shared<SubagentTestLog>();
             task->resolve_tool_names = true;
             if (task->script.empty())
-                task->script = {text_response("task result")};
+                task->script = {text_response(R"({"action":"done","reason":"task verified"})")};
             TaskAgentRuntimeConfig tasks;
             tasks.router = model.router_;
             tasks.providers = {std::make_shared<SubagentProbeProvider>(*model.profile_, task)};
@@ -218,6 +218,9 @@ struct RoleFixture final {
             tasks.tools = model.registry_;
             tasks.events = std::move(task_events);
             tasks.artifacts = std::make_shared<MemoryArtifactStore>();
+            tasks.verifier_factory = [](const TaskSnapshot &) -> Result<std::shared_ptr<ILoopVerifier>> {
+                return std::shared_ptr<ILoopVerifier>(std::make_shared<ModelDoneVerifier>());
+            };
             if (auto configured = runtime->configure_task_agent_runtime(std::move(tasks));
                 !configured)
                 return configured.error();
@@ -373,7 +376,7 @@ int decision_role_receives_create_task_only_when_task_service_is_configured() {
     MIRA_CHECK(std::ranges::any_of(decision_requests.front().tools, [](const auto &tool) {
         return tool.wire_name == "create_task" && tool.has_side_effects;
     }));
-    MIRA_CHECK(task_log->wait("SubagentParentSettled"));
+    MIRA_CHECK(task_log->wait("MiraTaskAgentSettled"));
     return 0;
 }
 
@@ -540,11 +543,11 @@ int task_role_uses_the_same_message_tool() {
                                text_response("requested"), text_response("task update")};
     fixture.decision->script = {create_task_call(), text_response("created")};
     fixture.task->script = {send_message_call("outward", "task update"),
-                            text_response("task finished")};
+                            text_response(R"({"action":"done","reason":"task finished"})")};
     auto task_log = std::make_shared<SubagentTestLog>();
     MIRA_CHECK(fixture.configure(true, task_log));
     MIRA_CHECK(fixture.runtime->accept_external_agent_message({"task-msg-1", "start"}));
-    MIRA_CHECK(task_log->wait("SubagentParentSettled"));
+    MIRA_CHECK(task_log->wait("MiraTaskAgentSettled"));
     MIRA_CHECK(fixture.roles_log->wait("MiraAgentRoleLoopSettled", 3));
     MIRA_CHECK(fixture.task->recorded().size() >= 1);
     MIRA_CHECK(fixture.outward->recorded().size() >= 3);
@@ -560,11 +563,12 @@ int delayed_message_to_settled_task_is_skipped_without_revival() {
     fixture.decision->script = {create_task_call(), text_response("created")};
     const auto due = WallTimePoint{std::chrono::system_clock::now().time_since_epoch()} + 500ms;
     fixture.task->script = {send_message_call_at("self", "late task wake", due),
-                            text_response("task finished"), text_response("must not revive")};
+                            text_response(R"({"action":"done","reason":"task finished"})"),
+                            text_response(R"({"action":"done","reason":"must not revive"})")};
     auto task_log = std::make_shared<SubagentTestLog>();
     MIRA_CHECK(fixture.configure(true, task_log));
     MIRA_CHECK(fixture.runtime->accept_external_agent_message({"terminal-task", "start"}));
-    MIRA_CHECK(task_log->wait("SubagentParentSettled"));
+    MIRA_CHECK(task_log->wait("MiraTaskAgentSettled"));
     MIRA_CHECK(fixture.roles_log->wait("MiraAgentMessageScheduled"));
     MIRA_CHECK(fixture.roles_log->wait("MiraAgentMessageSkipped"));
     std::this_thread::sleep_for(100ms);

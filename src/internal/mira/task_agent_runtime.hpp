@@ -1,10 +1,15 @@
 #pragma once
 
+#include <mira/action_dispatcher.hpp>
+#include <mira/agent_loop.hpp>
 #include <mira/artifact_store.hpp>
 #include <mira/model_gateway.hpp>
-#include <mira/subagent.hpp>
 
+#include <kairo/stop_token.hpp>
+
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <functional>
 #include <optional>
 #include <map>
@@ -24,9 +29,17 @@ using InternalMessageSender = std::function<Result<void>(
     AgentRole sender, std::string recipient, std::string content,
     std::optional<WallTimePoint> send_at, const OperationContext &caller)>;
 
+// Task-specific verification is an environment capability, not a second
+// orchestration path. The owner supplies the verifier for each admitted task;
+// AgentLoop remains the only execution loop.
+using TaskVerifierFactory =
+    std::function<Result<std::shared_ptr<ILoopVerifier>>(const TaskSnapshot &)>;
+using TaskActionDispatcherFactory = std::function<
+    Result<std::shared_ptr<JournaledActionDispatcher>>(const TaskSnapshot &)>;
+
 // Dependencies for the single internal task-role activation boundary. The
 // owner supplies real model/tool/storage services once; it does not construct
-// an AgentLoop or a SubagentCoordinator per task.
+// a second loop or scheduler per task.
 struct TaskAgentRuntimeConfig final {
     ModelRouter router;
     std::vector<std::shared_ptr<IModelProvider>> providers;
@@ -37,7 +50,8 @@ struct TaskAgentRuntimeConfig final {
     std::shared_ptr<BuiltinToolRegistry> tools;
     std::shared_ptr<IEventStore> events;
     std::shared_ptr<IArtifactStore> artifacts;
-    SubagentConfig subagent{};
+    TaskVerifierFactory verifier_factory;
+    TaskActionDispatcherFactory action_dispatcher_factory;
 };
 
 // Mira-owned task-role coordinator. It is the only boundary that turns an
@@ -62,6 +76,12 @@ class TaskAgentRuntime final {
     [[nodiscard]] Result<std::shared_ptr<BuiltinToolRegistry>> task_tools(TaskId task_id);
 
     [[nodiscard]] Result<void> receive(TaskId recipient, std::string message);
+    struct TaskExecution;
+    void run_task(const std::shared_ptr<TaskExecution> &execution, kairo::StopToken stop);
+    [[nodiscard]] Result<void> project_task_phases(const std::shared_ptr<TaskExecution> &execution,
+                                                   const AgentLoopResult &result);
+    [[nodiscard]] Result<void> settle_task(const std::shared_ptr<TaskExecution> &execution,
+                                           const Result<AgentLoopResult> &result);
 
     MiraRuntime &runtime_;
     kairo::Executor &executor_;
@@ -69,9 +89,10 @@ class TaskAgentRuntime final {
     TaskAgentRuntimeConfig config_;
     std::unique_ptr<ModelGateway> gateway_;
     std::mutex mutex_;
+    std::mutex close_mutex_;
     bool closed_ = false;
     InternalMessageSender message_sender_;
-    std::map<TaskId, std::shared_ptr<SubagentCoordinator>> tasks_;
+    std::map<TaskId, std::shared_ptr<TaskExecution>> tasks_;
 };
 
 } // namespace mira

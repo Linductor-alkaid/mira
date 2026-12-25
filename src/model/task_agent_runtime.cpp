@@ -2,9 +2,11 @@
 #include <mira/task_agent_runtime.hpp>
 #include <mira/tool_executor.hpp>
 
+#include <kairo/blocking_io.hpp>
 #include <kairo/executor.hpp>
 
 #include <optional>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -21,7 +23,35 @@ Error make_task_agent_error(ErrorCode code, std::string message) {
     return error;
 }
 
+class TaskWorker final : public kairo::IBlockingIoWorker {
+  public:
+    TaskWorker(std::function<void(kairo::StopToken)> run, std::function<void()> wakeup)
+        : run_(std::move(run)), wakeup_(std::move(wakeup)) {}
+
+    void run(kairo::StopToken stop) override { run_(stop); }
+    void wakeup() noexcept override { wakeup_(); }
+
+  private:
+    std::function<void(kairo::StopToken)> run_;
+    std::function<void()> wakeup_;
+};
+
 } // namespace
+
+struct TaskAgentRuntime::TaskExecution final {
+    TaskSnapshot task;
+    AgentLoopSpec spec;
+    OperationContext context;
+    std::shared_ptr<AgentLoop> loop;
+    std::shared_ptr<ILoopVerifier> verifier;
+    std::atomic<bool> cancelled{false};
+    std::atomic<bool> settled{false};
+    std::optional<kairo::WorkerHandle> worker;
+    std::condition_variable lifecycle_cv;
+    bool worker_start_finished = false;
+    std::thread::id worker_id;
+    std::mutex lifecycle_mutex;
+};
 
 TaskAgentRuntime::TaskAgentRuntime(MiraRuntime &runtime, kairo::Executor &executor,
                                    RuntimeId runtime_id, TaskAgentRuntimeConfig config)
@@ -36,7 +66,7 @@ TaskAgentRuntime::TaskAgentRuntime(MiraRuntime &runtime, kairo::Executor &execut
 TaskAgentRuntime::~TaskAgentRuntime() {
     std::lock_guard lock(mutex_);
     for (const auto &[id, task] : tasks_)
-        task->request_cancel();
+        task->cancelled.store(true, std::memory_order_release);
 }
 
 void TaskAgentRuntime::set_message_sender(InternalMessageSender sender) {
@@ -107,8 +137,6 @@ Result<JsonValue> TaskAgentRuntime::create_task(const JsonValue &arguments,
     if (!submission)
         return submission.error();
 
-    // A wait timeout does not retract an enqueued command. Serialize rejection
-    // behind it on the same control lane, only while the task is still idle.
     constexpr auto command_wait = std::chrono::seconds(5);
     const auto id = submission.value().id;
     const auto reject = [&](Error reason) -> Result<JsonValue> {
@@ -135,30 +163,318 @@ Result<JsonValue> TaskAgentRuntime::create_task(const JsonValue &arguments,
 }
 
 Result<void> TaskAgentRuntime::start(const TaskSnapshot &task, const OperationContext &decision) {
+    if (!config_.verifier_factory)
+        return make_task_agent_error(ErrorCode::InvalidState,
+                                     "task verifier factory is not configured");
     if (decision.cancelled_or_expired(Timestamp::now()))
         return make_task_agent_error(decision.cancelled() ? ErrorCode::Cancelled
                                                           : ErrorCode::DeadlineExceeded,
                                      "decision expired before task start");
-    auto task_tools_registry = task_tools(task.id);
-    if (!task_tools_registry)
-        return task_tools_registry.error();
-    std::lock_guard lock(mutex_);
-    if (closed_)
-        return make_task_agent_error(ErrorCode::InvalidState, "task agent runtime is closed");
-    auto coordinator = std::make_shared<SubagentCoordinator>(
-        executor_, task, config_.events, config_.artifacts, runtime_id_, config_.subagent);
-    // The new task has its own Runtime epoch and cancellation source. Never
-    // retain the decision worker's stop probe or deadline in a parent loop.
-    auto started =
-        coordinator->start_parent(runtime_, *gateway_, config_.profile, std::move(task_tools_registry.value()), {});
-    if (!started)
-        return started.error();
-    tasks_.emplace(task.id, std::move(coordinator));
+
+    auto environment = runtime_.task_environment(task.id);
+    if (!environment)
+        return environment.error();
+    auto tools = task_tools(task.id);
+    if (!tools)
+        return tools.error();
+    auto verifier = config_.verifier_factory(task);
+    if (!verifier)
+        return verifier.error();
+    if (!verifier.value())
+        return make_task_agent_error(ErrorCode::InvalidState, "task verifier factory returned null");
+
+    OperationContext admission;
+    admission.session = task.session_id;
+    admission.task = task.id;
+    admission.task_epoch = task.epoch;
+    admission.operation = OperationId::generate();
+    admission.started_at = Timestamp::now();
+    auto claim_result = runtime_.claim_task(admission);
+    if (!claim_result)
+        return claim_result.error();
+    bool claim_committed = true;
+    const auto settle_start_failure = [&](Error reason) -> Result<void> {
+        if (!claim_committed)
+            return reason;
+        auto command = reason.code == ErrorCode::Cancelled
+                           ? runtime_.cancel_task(task.id)
+                           : runtime_.complete_task(task.id, {TaskState::Failed, reason});
+        if (!command)
+            return command.error();
+        auto outcome = command.value().outcome(std::chrono::seconds(5));
+        if (!outcome)
+            return outcome.error();
+        if (outcome.value().error && outcome.value().status == SettlementStatus::Failed)
+            return *outcome.value().error;
+        claim_committed = false;
+        return reason;
+    };
+
+    auto execution = std::make_shared<TaskExecution>();
+    execution->task = task;
+    execution->task.state = TaskState::Observing;
+    execution->spec.task_id = task.id;
+    execution->spec.session_id = task.session_id;
+    execution->spec.task_epoch = task.epoch;
+    execution->spec.goal = claim_result.value().goal;
+    execution->spec.constraints = claim_result.value().constraints;
+    execution->spec.profile_id = config_.profile;
+    execution->spec.role = AgentRole::Task;
+    execution->context = admission;
+    execution->loop = std::make_shared<AgentLoop>(environment.value(), *gateway_);
+    execution->loop->set_event_store(config_.events, runtime_id_, task.session_id);
+    execution->loop->set_tool_registry(std::move(tools.value()));
+    execution->verifier = std::move(verifier).value();
+    if (config_.action_dispatcher_factory) {
+        auto dispatcher = config_.action_dispatcher_factory(task);
+        if (!dispatcher)
+            return settle_start_failure(dispatcher.error());
+        if (dispatcher.value())
+            execution->loop->set_action_dispatcher(std::move(dispatcher).value());
+    }
+
+    std::optional<Error> registration_failure;
+    {
+        std::lock_guard lock(mutex_);
+        if (closed_) {
+            registration_failure =
+                make_task_agent_error(ErrorCode::InvalidState, "task agent runtime is closed");
+        } else if (!tasks_.emplace(task.id, execution).second) {
+            registration_failure =
+                make_task_agent_error(ErrorCode::AlreadyExists, "task is already running");
+        }
+    }
+    if (registration_failure)
+        return settle_start_failure(std::move(*registration_failure));
+
+    kairo::BlockingWorkerSpec worker_spec;
+    worker_spec.name = "mira-task-agent-" + task.id.to_string();
+    worker_spec.config.thread_name = worker_spec.name;
+    worker_spec.config.startup_timeout = std::chrono::milliseconds::zero();
+    worker_spec.worker = std::make_unique<TaskWorker>(
+            [this, execution](kairo::StopToken stop) { run_task(execution, stop); },
+            [execution] { execution->cancelled.store(true, std::memory_order_release); });
+    kairo::WorkerHandle worker;
+    try {
+        worker = executor_.start_worker(std::move(worker_spec));
+    } catch (const std::exception &exception) {
+        {
+            const std::lock_guard lifecycle_lock(execution->lifecycle_mutex);
+            execution->worker_start_finished = true;
+        }
+        execution->lifecycle_cv.notify_all();
+        {
+            std::lock_guard lock(mutex_);
+            tasks_.erase(task.id);
+        }
+        return settle_start_failure(make_task_agent_error(
+            ErrorCode::Unavailable,
+            std::string("task AgentLoop worker submission raised: ") + exception.what()));
+    } catch (...) {
+        {
+            const std::lock_guard lifecycle_lock(execution->lifecycle_mutex);
+            execution->worker_start_finished = true;
+        }
+        execution->lifecycle_cv.notify_all();
+        {
+            std::lock_guard lock(mutex_);
+            tasks_.erase(task.id);
+        }
+        return settle_start_failure(make_task_agent_error(
+            ErrorCode::Unavailable, "task AgentLoop worker submission raised an exception"));
+    }
+    if (!worker.started()) {
+        {
+            const std::lock_guard lifecycle_lock(execution->lifecycle_mutex);
+            execution->worker_start_finished = true;
+        }
+        execution->lifecycle_cv.notify_all();
+        {
+            std::lock_guard lock(mutex_);
+            tasks_.erase(task.id);
+        }
+        return settle_start_failure(make_task_agent_error(
+            ErrorCode::Unavailable, "task AgentLoop worker was rejected by Executor"));
+    }
+    {
+        const std::lock_guard lifecycle_lock(execution->lifecycle_mutex);
+        execution->worker.emplace(std::move(worker));
+        execution->worker_start_finished = true;
+    }
+    execution->lifecycle_cv.notify_all();
+    claim_committed = false;
     return {};
 }
 
+void TaskAgentRuntime::run_task(const std::shared_ptr<TaskExecution> &execution,
+                                kairo::StopToken stop) {
+    {
+        const std::lock_guard lifecycle_lock(execution->lifecycle_mutex);
+        execution->worker_id = std::this_thread::get_id();
+    }
+    auto context = execution->context;
+    const auto inherited = context.cancellation_requested;
+    context.cancellation_requested = [execution, stop, inherited] {
+        return execution->cancelled.load(std::memory_order_acquire) || stop.stop_requested() ||
+               (inherited && inherited());
+    };
+    Result<AgentLoopResult> result{make_task_agent_error(ErrorCode::Internal,
+                                                         "task AgentLoop did not produce a result")};
+    try {
+        result = execution->loop->run(execution->spec, context, *execution->verifier);
+    } catch (const std::exception &exception) {
+        result = make_task_agent_error(ErrorCode::Internal,
+                                       std::string("task AgentLoop raised: ") + exception.what());
+    } catch (...) {
+        result = make_task_agent_error(ErrorCode::Internal, "task AgentLoop raised an exception");
+    }
+    if (result) {
+        if (auto projected = project_task_phases(execution, result.value()); !projected)
+            result = projected.error();
+    }
+    (void)settle_task(execution, result);
+    {
+        const std::lock_guard lifecycle_lock(execution->lifecycle_mutex);
+        execution->worker_id = {};
+    }
+    execution->lifecycle_cv.notify_all();
+}
+
+Result<void> TaskAgentRuntime::project_task_phases(
+    const std::shared_ptr<TaskExecution> &execution, const AgentLoopResult &result) {
+    TaskState current = TaskState::Observing;
+    const auto advance = [&](TaskState target) -> Result<void> {
+        if (current == target)
+            return {};
+        auto command = runtime_.advance_task_state(execution->task.id, target);
+        if (!command)
+            return command.error();
+        auto outcome = command.value().outcome(std::chrono::seconds(5));
+        if (!outcome)
+            return outcome.error();
+        if (outcome.value().error && outcome.value().status == SettlementStatus::Failed)
+            return *outcome.value().error;
+        current = target;
+        return {};
+    };
+    const auto ensure_reasoning = [&]() -> Result<void> {
+        if (current == TaskState::Recovering || current == TaskState::Verifying)
+            if (auto moved = advance(TaskState::Observing); !moved)
+                return moved.error();
+        if (current == TaskState::Observing)
+            if (auto moved = advance(TaskState::Reasoning); !moved)
+                return moved.error();
+        return {};
+    };
+    for (const auto &step : result.steps) {
+        if (step.phase == StepPhase::Observed) {
+            if (current != TaskState::Observing)
+                if (auto moved = advance(TaskState::Observing); !moved)
+                    return moved.error();
+            continue;
+        }
+        if (auto moved = ensure_reasoning(); !moved)
+            return moved.error();
+        if (step.phase == StepPhase::Reasoned)
+            continue;
+        if (step.phase == StepPhase::Recovering) {
+            if (auto moved = advance(TaskState::Recovering); !moved)
+                return moved.error();
+            current = TaskState::Recovering;
+            continue;
+        }
+        // The AgentLoop does not need a separate planning implementation, but
+        // the runtime state still exposes the agreed Observe -> Reason -> Plan
+        // -> Act -> Verify contract. A terminal `done` decision is represented
+        // as a verified planned action with no platform side effect.
+        if (current == TaskState::Reasoning)
+            if (auto moved = advance(TaskState::Planning); !moved)
+                return moved.error();
+        if (step.phase == StepPhase::Acted) {
+            if (auto moved = advance(TaskState::Acting); !moved)
+                return moved.error();
+            continue;
+        }
+        if (step.phase == StepPhase::Verified) {
+            if (current == TaskState::Planning)
+                if (auto moved = advance(TaskState::Acting); !moved)
+                    return moved.error();
+            if (auto moved = advance(TaskState::Verifying); !moved)
+                return moved.error();
+        }
+    }
+    return {};
+}
+
+Result<void> TaskAgentRuntime::settle_task(const std::shared_ptr<TaskExecution> &execution,
+                                           const Result<AgentLoopResult> &result) {
+    Result<void> settled;
+    if (execution->cancelled.load(std::memory_order_acquire) ||
+        (result && result.value().outcome == LoopOutcome::Cancelled)) {
+        auto command = runtime_.cancel_task(execution->task.id);
+        if (!command)
+            settled = command.error();
+        else if (auto outcome = command.value().outcome(std::chrono::seconds(5)); !outcome)
+            settled = outcome.error();
+        else if (outcome.value().error && outcome.value().status == SettlementStatus::Failed)
+            settled = *outcome.value().error;
+    } else {
+        TaskOutcome outcome;
+        if (result && result.value().outcome == LoopOutcome::Completed) {
+            outcome.terminal_state = TaskState::Completed;
+        } else {
+            outcome.terminal_state = TaskState::Failed;
+            outcome.error = result ? std::optional<Error>(make_task_agent_error(
+                                      ErrorCode::Internal, result.value().safe_summary))
+                                   : std::optional<Error>(result.error());
+        }
+        auto command = runtime_.complete_task(execution->task.id, std::move(outcome));
+        if (!command)
+            settled = command.error();
+        else if (auto completion = command.value().outcome(std::chrono::seconds(5)); !completion)
+            settled = completion.error();
+        else if (completion.value().error && completion.value().status == SettlementStatus::Failed)
+            settled = *completion.value().error;
+    }
+
+    execution->settled.store(true, std::memory_order_release);
+    execution->lifecycle_cv.notify_all();
+    JsonValue::Object detail{{"schema_version", 1},
+                             {"task_id", execution->task.id.to_string()},
+                             {"outcome", result ? loop_outcome_name(result.value().outcome)
+                                                 : "error"},
+                             {"steps", result ? static_cast<std::int64_t>(result.value().steps.size()) : 0},
+                             {"recoveries", result ? static_cast<std::int64_t>(result.value().recoveries) : 0},
+                             {"repairs", result ? static_cast<std::int64_t>(result.value().repairs) : 0}};
+    if (result) {
+        JsonValue::Array phases;
+        for (const auto &step : result.value().steps) {
+            phases.emplace_back(static_cast<std::int64_t>(step.phase));
+        }
+        detail.emplace_back("phases", JsonValue{std::move(phases)});
+    }
+    if (!result)
+        detail.emplace_back("safe_summary", result.error().safe_message);
+    if (!settled)
+        detail.emplace_back("settlement_error", settled.error().safe_message);
+    AppendRequest append;
+    append.event_id = EventId::generate();
+    append.runtime_id = runtime_id_;
+    append.session_id = execution->task.session_id;
+    append.task_id = execution->task.id;
+    append.payload = EventPayload{"MiraTaskAgentSettled", to_json_string(JsonValue{std::move(detail)}),
+                                  EventClass::State};
+    try {
+        if (!config_.events || !config_.events->append(append))
+            return make_task_agent_error(ErrorCode::DataLoss, "task settlement event could not be stored");
+    } catch (...) {
+        return make_task_agent_error(ErrorCode::DataLoss, "task settlement event store raised an exception");
+    }
+    return settled;
+}
+
 Result<void> TaskAgentRuntime::receive(TaskId recipient, std::string message) {
-    std::shared_ptr<SubagentCoordinator> target;
+    std::shared_ptr<TaskExecution> target;
     {
         const std::lock_guard lock(mutex_);
         if (closed_)
@@ -168,28 +484,57 @@ Result<void> TaskAgentRuntime::receive(TaskId recipient, std::string message) {
             return make_task_agent_error(ErrorCode::NotFound, "recipient task not found");
         target = found->second;
     }
-    return target->receive(std::move(message));
+    if (target->settled.load(std::memory_order_acquire))
+        return make_task_agent_error(ErrorCode::InvalidState, "task no longer accepts messages");
+    return target->loop->enqueue_user_message(std::move(message));
 }
 
 Result<void> TaskAgentRuntime::close(std::chrono::milliseconds timeout) {
-    std::vector<std::shared_ptr<SubagentCoordinator>> coordinators;
+    const std::lock_guard serialize(close_mutex_);
+    std::vector<std::shared_ptr<TaskExecution>> executions;
     {
         std::lock_guard lock(mutex_);
         closed_ = true;
-        coordinators.reserve(tasks_.size());
+        executions.reserve(tasks_.size());
         for (const auto &[id, task] : tasks_) {
-            task->request_cancel();
-            coordinators.push_back(task);
+            (void)id;
+            task->cancelled.store(true, std::memory_order_release);
+            executions.push_back(task);
         }
     }
-    std::optional<Error> failure;
-    for (const auto &coordinator : coordinators) {
-        auto closed = coordinator->close(timeout);
-        if (!closed && !failure)
-            failure = closed.error();
+
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::max(timeout, std::chrono::milliseconds::zero());
+    for (const auto &execution : executions) {
+        std::unique_lock lifecycle_lock(execution->lifecycle_mutex);
+        const auto remaining = std::max(deadline - std::chrono::steady_clock::now(),
+                                        std::chrono::steady_clock::duration::zero());
+        if (!execution->lifecycle_cv.wait_for(
+                lifecycle_lock, remaining, [&] { return execution->worker_start_finished; }))
+            return make_task_agent_error(ErrorCode::DeadlineExceeded,
+                                         "task AgentLoop worker startup did not settle");
+        if (execution->worker_id == std::this_thread::get_id())
+            return make_task_agent_error(ErrorCode::InvalidState,
+                                         "task agent runtime close requires an external owner");
+        if (execution->worker)
+            execution->worker->request_stop();
     }
-    if (failure)
-        return *failure;
+
+    for (const auto &execution : executions) {
+        std::unique_lock lifecycle_lock(execution->lifecycle_mutex);
+        const auto remaining = std::max(deadline - std::chrono::steady_clock::now(),
+                                        std::chrono::steady_clock::duration::zero());
+        if (!execution->settled.load(std::memory_order_acquire) &&
+            !execution->lifecycle_cv.wait_for(
+                lifecycle_lock, remaining,
+                [&] { return execution->settled.load(std::memory_order_acquire); }))
+            return make_task_agent_error(ErrorCode::DeadlineExceeded,
+                                         "task AgentLoop is waiting for cooperative cleanup");
+        lifecycle_lock.unlock();
+        if (execution->worker)
+            execution->worker->stop();
+    }
+
     std::lock_guard lock(mutex_);
     tasks_.clear();
     return {};

@@ -178,8 +178,33 @@ Runtime 以 0.4/0.4/0.2 的权重聚合已提供的分量；缺失分量从分�
   构建并通过；M48 测试明确验证交互入口不会激活任务智能体。`check_architecture.py`、
   `check_platform_boundary.py`、`check_docs.py` 和 `git diff --check` 通过。未执行带参数的
   crash probe；该程序无参数运行按设计返回用法状态 2，不作为失败回归。
-- [ ] `M48-04` 完成任务闭环：观察、模型决策、工具/环境动作、重新观察、效果查证、目标
-  验证、Runtime 终态和必要交付相互区分。
+- [x] `M48-04` 完成任务闭环：观察、模型决策、工具/环境动作、重新观察、效果查证、目标
+  验证、Runtime 终态和必要交付相互区分。任务主路径已收敛到 Mira 内部唯一 `AgentLoop`；
+  宿主不再组建 `SubagentCoordinator` 任务循环。
+
+### M48-04 统一任务 AgentLoop 接线（2026-12-21）
+
+`TaskAgentRuntime::start()` 现在从已认领的任务构建共享 `AgentLoop`，装配任务环境、统一工具注册表、
+动作分派器和 `ILoopVerifier`，并通过 Kairo blocking worker 运行。任务执行不再依赖旧的
+`SubagentCoordinator::start_parent()`，也没有新增任务专用循环、线程池或宿主编排入口。循环返回的
+`Observed`、`Reasoned`、`Acted`、`Verified`、`Recovering` 阶段由 `MiraRuntime::advance_task_state()`
+投影到唯一的任务状态所有者；最终结算只接受 verifier 认可后的 `Completed`，否则记录 `Failed` 或
+`Cancelled`。模型文本中的 `done` 不再直接结算任务。
+
+启动阶段在 verifier、动作分派器、Runtime 认领、任务注册或 Executor worker 拒绝时会清理已认领任务，
+避免留下 `Observing` 孤儿任务。循环异常、取消和迟到结果均不会复活终态；`MiraTaskAgentSettled`
+只记录任务 ID、结果、阶段序列、恢复/修复计数及安全摘要，不复制完整模型输出或敏感动作参数。
+任务仍可通过统一 `send_message` 接收内部消息；Mirage 的唯一 `open + receive` 装配、外部渠道交付、
+Workflow 接续和 Miracle 重构不在本切片中提前接入。
+
+涉及代码：[任务运行时](../../src/model/task_agent_runtime.cpp)、[Runtime 任务状态投影](../../src/runtime/runtime.cpp)、
+[核心命令契约](../../include/mira/core_contracts.hpp)；测试：[M48 Agent 架构测试](../../tests/m48/m48_agent_architecture_test.cpp)。
+
+验证证据：`cmake --build build/debug -j10` 成功；`ctest --test-dir build/debug -j4 --timeout 90
+--output-on-failure` 全部通过（224/224，含 `mira_m48_agent_architecture_test`）；
+`python3 tools/check_architecture.py .`、`python3 tools/check_platform_boundary.py .`、
+`python3 tools/check_docs.py .` 和 `git diff --check` 通过。该切片尚未宣称真实 Mirage/设备动作或
+外部对话入口已完成接线。
 
 ### M48-05 原角色交接切片（专线与手动推进待替换）
 

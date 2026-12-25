@@ -453,6 +453,8 @@ enum class CommandKind : std::uint8_t {
     BeginTaskRecovery,
     // Internal handoff of an admitted task to its first execution.
     StartTask,
+    // Mira-owned projection of AgentLoop progress into the task state machine.
+    AdvanceTask,
 };
 
 enum class ReceiptStatus : std::uint8_t { Accepted, Rejected };

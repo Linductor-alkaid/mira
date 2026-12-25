@@ -160,6 +160,9 @@ class MiraRuntime final {
     // returns to Observing with an epoch advance (late operation completions
     // settle as stale). No path out of a terminal state exists, as everywhere.
     Result<CommandHandle> begin_task_recovery(TaskId task_id);
+    // Projects one phase of the Mira-owned AgentLoop into the single task state owner.
+    // This is an internal seam; hosts do not orchestrate task phases.
+    Result<CommandHandle> advance_task_state(TaskId task_id, TaskState state);
     // Settles one task as Completed or Failed. Terminal states are idempotent
     // per state and never revive; the epoch advances so late completions of
     // in-flight operations settle as stale. Completion is only admitted when
@@ -189,6 +192,7 @@ class MiraRuntime final {
   private:
     friend class SubagentCoordinator;
     friend class TaskAgentRuntime;
+    [[nodiscard]] Result<std::shared_ptr<IEnvironment>> task_environment(TaskId task_id) const;
     [[nodiscard]] std::shared_ptr<AgentRoleRuntime> role_owner() const noexcept;
     struct TaskExecution final {
         std::string goal;
