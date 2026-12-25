@@ -99,6 +99,14 @@
 
 随后完成 M48-04 真实目标验证、SubAgent 与 Workflow 接续，合验 M48-06，最后才解锁 B03。
 
+### M48：唯一 `open + receive` 装配依赖审计（2026-12-25）
+
+按 [DEC-328](../decisions/DEC-328-managed-conversation-assembly-gate.md) 完成 Mira-only 装配
+依赖核对。确认 `ManagedConversation::open` 仍因事件/工件/记忆/上下文/任务能力、输入映射、
+显式对外发布和逆序关闭证据未闭合而保持 `UnsupportedCapability`。本次不接 Mirage/Miracle，
+不把宿主旧历史或临时 AgentLoop 接回入口，也不以表面成功改变测试契约。下一项必须在 Mira
+内部补齐单一真实 owner/adapter 装配链；若依赖仍缺失，继续保持阻塞。
+
 
 ### M48-05 行为经历投影切片（2026-12-21，独立于对话视图）
 

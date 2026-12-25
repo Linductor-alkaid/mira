@@ -1,0 +1,114 @@
+# DEC-328：唯一 `open + receive` 入口的装配依赖闸门
+
+> 状态：Accepted · 日期：2026-12-25 · 负责人：Mira Maintainers · 工作项：M48
+>
+> 依据：[DEC-287](DEC-287-managed-conversation-open.md)、[DEC-321](DEC-321-real-service-dependencies.md)、
+> [M48 智能体架构计划](../plans/m48-agent-architecture.md)。
+
+## 背景
+
+Mira 当前已经具备角色运行时、任务角色运行时、统一消息工具和显式对外发布工具的 Core
+接线，但公开的 `ManagedConversation::open + receive` 仍然是唯一应保留的完整持久化入口。
+在宿主尚未接线之前，不能为了让 `open` 返回成功而创建第二套事件库、临时会话管理器、旧
+AgentLoop 或隐式回复线路。
+
+`src/host/host_service.cpp:5-12` 当前明确返回 `UnsupportedCapability`。这不是一个可被表面
+成功替代的实现缺口：当前 `ServiceConfig` 与 Mira 内部运行时之间仍有一组未闭合的真实依赖。
+
+## 已核对的事实
+
+### 1. `ServiceConfig` 没有携带全部运行依赖
+
+`include/mira/managed_conversation.hpp:58-78` 目前只提供：
+
+- 外部 `kairo::Executor`；
+- 数据目录、agent identity、路由和 `HostChannel`；
+- 环境、模型创建回调、工具声明；
+- 内存字节/待处理输入提示和变更提示回调。
+
+它没有提供已经打开的 `IEventStore`、`IArtifactStore`、`IMemory`、统一
+`IContextRetriever`、`ICommitmentService`、任务 verifier/action-dispatcher 工厂或
+`ExternalPublisher`。这些依赖不能从字段名或 `HostTool` 声明安全推断。
+
+### 2. 角色运行时需要真实事件和模型服务
+
+`src/internal/mira/runtime.hpp:112-134` 的 `configure_agent_role_runtime` 要求
+`AgentRoleRuntimeConfig`；`src/runtime/runtime.cpp:133-160` 实际拒绝缺失事件存储、模型 profile、
+provider 或 router 注册项。
+
+`src/internal/mira/agent_role_runtime.hpp:54-76` 还把统一上下文检索和显式
+`ExternalPublisher` 定义为可选真实依赖。没有 `ExternalPublisher` 时，
+`publish_external` 不应暴露给模型；`receive` 也不能被解释为自动回复。
+
+### 3. 任务角色不是可以在入口中临时拼出的旁路
+
+`src/internal/mira/task_agent_runtime.hpp:31-55` 要求模型 gateway、profile、provider、
+工具、事件、工件、`TaskVerifierFactory` 和 `TaskActionDispatcherFactory`。这意味着完整
+入口必须先确定：
+
+- 任务使用哪一个真实环境观察与动作边界；
+- 目标 verifier 如何由 Mira 内部选择；
+- action dispatcher 如何记录实际效果；
+- 任务工件如何与同一数据目录绑定。
+
+缺少这些依赖时，不能把对话入口直接接到任务角色，也不能在宿主侧重新实现一套循环。
+
+### 4. 记忆服务目前尚未成为角色运行时的可装配 owner
+
+`src/internal/mira/memory_agent.hpp:292-330` 的 `MemoryAgentService` 需要
+`IMemory`、事件存储、runtime identity、processor 和 memory-agent 配置；其 `submit` 使用
+`MemoryWorkBinding`（`src/internal/mira/memory_agent.hpp:140-156, 234-251`），绑定任务、会话、
+范围和 epoch。
+
+`AgentRoleRuntime` 当前只有 `offer_to_memory`（`src/internal/mira/agent_role_runtime.hpp:105-112`），
+它记录角色交接证据，不等价于长期记忆准入、评分、整理或遗忘。把这个方法直接当成
+`MemoryAgentService` 已完成接线会错误地宣称记忆系统已经统一。
+
+### 5. 入口语义仍需明确的映射和持久证据
+
+`InboundMessage` 使用 `InputReference`、路由和输入 ID，而角色入口使用
+`ExternalAgentMessage{input_id, content}`（`include/mira/managed_conversation.hpp:24-35`、
+`src/internal/mira/agent_role_runtime.hpp:72-78`）。还需要在正式装配中明确：
+
+- 哪个不透明输入 ID 是可靠受理幂等键；
+- `HostRoute` 如何映射到角色可用的外部来源事实；
+- `IntakeReceipt.acceptance` 如何由事件存储证据产生；
+- `refers_to` 如何进入统一外部时间线而不是创建第二会话；
+- `inspect/progress/history/define_workflow` 的查询边界和真实数据来源。
+
+### 6. 关闭顺序不能由 `ManagedConversation` 隐藏猜测
+
+`MiraRuntime` 的关闭必须先停止输入生产、取消角色和任务、回收 Kairo worker、等待需要完成
+的有限任务，最后由外部非 worker owner 执行 Executor shutdown。现有公开 `close` 只有
+`HostWait`（`include/mira/managed_conversation.hpp:85-91`），尚未表达所有内部服务的
+owner 与关闭报告。因此实现前必须确定哪些对象由入口持有、哪些由宿主持有，以及关闭时如何
+报告未决外部副作用。
+
+## 决定
+
+1. 在上述依赖和语义没有闭合之前，继续让 `ManagedConversation::open` 返回
+   `UnsupportedCapability`；这属于明确的阻塞状态，不是临时兼容实现。
+2. 下一步只允许补齐 Mira 内部真实 owner/adapter 的单一装配链。不得引入旧入口、第二套
+   AgentLoop、宿主侧历史管理、隐式对外回复或临时 `MemoryAgentService` 替身。
+3. Mirage/Miracle 暂不接线。本阶段只在 Mira 中完成可被一次性装配的依赖边界，并为后续宿主
+   提供事实型 adapter 接口；宿主不得获得任务、记忆或对话编排权。
+4. 在 `open` 真正可用前，测试不得把 `UnsupportedCapability` 改成成功作为“接线完成”证据。
+   只有能证明可靠受理、角色唤醒、持久事件、任务/记忆归属、显式外部发布和逆序关闭的测试，
+   才能改变该状态。
+
+## 待确认的未知项
+
+以下内容不能从当前 Core 代码确认，留待正式装配任务逐项解决：
+
+- `ServiceConfig.data_directory` 下事件、工件、记忆、目标和上下文索引的唯一文件布局；
+- `create_model()` 返回 provider 后如何选择并固定角色 profile；
+- 部署者 Principal、Mira 自身 identity 与外部社会对象来源的映射；
+- 任务 verifier/action dispatcher 的环境能力来源；
+- `HostChannel::send` 与显式 `ExternalPublisher` 的职责边界及投递查证语义；
+- `history`、`progress` 和 `inspect` 如何只读同一持久状态而不重新执行副作用。
+
+## 结论
+
+本审查完成的是 **Mira 内部唯一入口的装配依赖审计**，不是 `open + receive` 的实现。现有
+角色架构可以继续在 Mira Core 内推进；公开入口保持阻塞，直到上述依赖可以由同一条真实
+装配链提供。该结论避免在 Mirage 接线前再次产生一条需要清除的临时路线。
