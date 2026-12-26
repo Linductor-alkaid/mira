@@ -83,32 +83,30 @@ ModelContextSupplier MemoryAgentService::context_supplier() const {
         std::chrono::system_clock::time_point expires{};
         {
             const std::lock_guard lock(s->mutex);
-            const auto found = s->works.find(request.task_id);
-            if (s->closing || found == s->works.end() || !found->second.active ||
-                found->second.revoked || found->second.input_pending ||
-                !memory_agent_support::request_current(found->second.binding) ||
-                !memory_agent_support::same_owner(context, found->second.binding.work) ||
-                request.task_epoch != found->second.binding.work.task_epoch)
+            const auto *found = s->find_work(request.task_id);
+            if (s->closing || found == nullptr || !found->active || found->revoked ||
+                found->input_pending || !memory_agent_support::request_current(found->binding) ||
+                !memory_agent_support::same_owner(context, found->binding.work) ||
+                request.task_epoch != found->binding.work.task_epoch)
                 return error(ErrorCode::InvalidState, "memory request identity is not current");
-            if (std::chrono::system_clock::now() < found->second.cache_until) {
-                snapshot.candidates = found->second.candidates;
-                snapshot.memory_candidates = found->second.memory_candidates;
+            if (std::chrono::system_clock::now() < found->cache_until) {
+                snapshot.candidates = found->candidates;
+                snapshot.memory_candidates = found->memory_candidates;
             }
             if (!snapshot.candidates.empty())
-                expires = found->second.cache_until;
-            snapshot.environment_epoch = found->second.binding.environment_epoch;
-            revision = found->second.revision;
+                expires = found->cache_until;
+            snapshot.environment_epoch = found->binding.environment_epoch;
+            revision = found->revision;
         }
         snapshot.current = [weak, task = request.task_id, revision, expires] {
             const auto state = weak.lock();
             if (!state)
                 return false;
             const std::lock_guard lock(state->mutex);
-            const auto found = state->works.find(task);
-            return !state->closing && found != state->works.end() && found->second.active &&
-                   !found->second.revoked && !found->second.input_pending &&
-                   found->second.revision == revision &&
-                   memory_agent_support::request_current(found->second.binding) &&
+            const auto *found = state->find_work(task);
+            return !state->closing && found != nullptr && found->active && !found->revoked &&
+                   !found->input_pending && found->revision == revision &&
+                   memory_agent_support::request_current(found->binding) &&
                    (expires == std::chrono::system_clock::time_point{} ||
                     std::chrono::system_clock::now() < expires);
         };
@@ -117,11 +115,10 @@ ModelContextSupplier MemoryAgentService::context_supplier() const {
             if (!state)
                 return false;
             const std::lock_guard lock(state->mutex);
-            const auto found = state->works.find(task);
-            return !state->closing && found != state->works.end() && found->second.active &&
-                   !found->second.revoked && !found->second.input_pending &&
-                   found->second.binding.work.task_epoch == epoch &&
-                   memory_agent_support::request_current(found->second.binding);
+            const auto *found = state->find_work(task);
+            return !state->closing && found != nullptr && found->active && !found->revoked &&
+                   !found->input_pending && found->binding.work.task_epoch == epoch &&
+                   memory_agent_support::request_current(found->binding);
         };
         return snapshot;
     };
@@ -152,19 +149,18 @@ MemoryAgentService::input_sink(TaskId task, std::shared_ptr<IUserInputSink> down
         {
             const std::lock_guard serialize(s->commit_mutex);
             const std::lock_guard lock(s->mutex);
-            const auto found = s->works.find(task);
-            if (s->closing || found == s->works.end() || !found->second.active ||
-                found->second.revoked)
+            auto *found = s->find_work(task);
+            if (s->closing || found == nullptr || !found->active || found->revoked)
                 return error(ErrorCode::InvalidState, "memory input work is not active");
-            const auto &principal = found->second.binding.principal;
+            const auto &principal = found->binding.principal;
             if (input.principal.tenant_id != principal.tenant_id ||
                 input.principal.user_id != principal.user_id ||
                 input.principal.identity_version != principal.identity_version)
                 return error(ErrorCode::PermissionDenied,
                              "memory input principal does not own this work");
-            s->invalidate(found->second);
-            found->second.input_pending = true;
-            revision = found->second.revision;
+            s->invalidate(*found);
+            found->input_pending = true;
+            revision = found->revision;
         }
         Result<void> delivered;
         try {
@@ -174,9 +170,9 @@ MemoryAgentService::input_sink(TaskId task, std::shared_ptr<IUserInputSink> down
         }
         if (delivered) {
             const std::lock_guard lock(s->mutex);
-            const auto found = s->works.find(task);
-            if (found != s->works.end() && found->second.revision == revision)
-                found->second.input_pending = false;
+            auto *found = s->find_work(task);
+            if (found != nullptr && found->revision == revision)
+                found->input_pending = false;
         }
         return delivered;
     });
@@ -194,10 +190,10 @@ HistoryTransformer MemoryAgentService::history_transformer(TaskId task) const {
                 s->config.max_source_bytes)
             return error(ErrorCode::ResourceExhausted, "memory history capture exceeds capacity");
         const std::lock_guard lock(s->mutex);
-        const auto found = s->works.find(task);
-        if (s->closing || found == s->works.end() || !found->second.active || found->second.revoked)
+        auto *found = s->find_work(task);
+        if (s->closing || found == nullptr || !found->active || found->revoked)
             return error(ErrorCode::InvalidState, "memory history work is not active");
-        auto &work = found->second;
+        auto &work = *found;
         work.captured = history;
         if (work.prefix.empty() || history.size() < work.prefix.size())
             return history;
@@ -229,10 +225,10 @@ ConversationContinuationSource MemoryAgentService::continuation_source(TaskId ta
         if (spec.task_id != task || !memory_agent_support::same_owner(context, spec))
             return error(ErrorCode::PermissionDenied, "memory continuation has a foreign owner");
         std::unique_lock lock(s->mutex);
-        const auto bound = s->works.find(task);
-        if (bound == s->works.end())
+        const auto *bound = s->find_work(task);
+        if (bound == nullptr)
             return error(ErrorCode::PermissionDenied, "memory continuation has no bound work");
-        const auto work_id = bound->second.binding.work_id;
+        const auto work_id = bound->binding.work_id;
         const auto pending = [&] {
             return std::any_of(s->jobs.begin(), s->jobs.end(), [&](const auto &entry) {
                 const auto &job = *entry.second;
@@ -302,12 +298,12 @@ std::vector<BuiltinToolRegistration> MemoryAgentService::tools() const {
                  request.query = *query->as_string();
              {
                  const std::lock_guard lock(s->mutex);
-                 const auto found = s->works.find(context.task);
-                 if (found == s->works.end() ||
-                     !memory_agent_support::same_owner(context, found->second.binding.work))
+                 const auto *found = s->find_work(context.task);
+                 if (found == nullptr ||
+                     !memory_agent_support::same_owner(context, found->binding.work))
                      return error(ErrorCode::PermissionDenied, "memory tool caller is not bound");
-                 request.work_id = found->second.binding.work_id;
-                 request.expected_revision = found->second.revision;
+                 request.work_id = found->binding.work_id;
+                 request.expected_revision = found->revision;
                  if (request.mode == MemoryAgentMode::Record) {
                      std::size_t index = 0;
                      if (const auto *value = args.find("scope_index"); value) {
@@ -315,12 +311,12 @@ std::vector<BuiltinToolRegistration> MemoryAgentService::tools() const {
                              return error(ErrorCode::InvalidArgument, "invalid memory scope index");
                          index = static_cast<std::size_t>(*value->as_integer());
                      }
-                     if (index >= found->second.binding.scopes.size())
+                     if (index >= found->binding.scopes.size())
                          return error(ErrorCode::PermissionDenied,
                                       "memory scope index is not authorized");
-                     request.write_scope = found->second.binding.scopes[index];
+                     request.write_scope = found->binding.scopes[index];
                  } else if (request.mode == MemoryAgentMode::Compress) {
-                     request.history = found->second.captured;
+                     request.history = found->captured;
                      if (request.history.size() < 3)
                          return error(ErrorCode::InvalidState,
                                       "no compressible history was captured");

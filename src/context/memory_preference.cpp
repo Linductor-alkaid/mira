@@ -149,7 +149,10 @@ Result<PreferenceIntentRequest> MemoryAgentService::prepare_preference_intent(
         const std::lock_guard lock(s.mutex);
         if (s.closing)
             return error(ErrorCode::InvalidState, "memory agent is closing");
-        prepared = s.works.at(operation.task).prepared_preference;
+        const auto *work = s.find_work(operation.task);
+        if (work == nullptr)
+            return error(ErrorCode::InvalidState, "memory work is not bound");
+        prepared = work->prepared_preference;
     }
     const auto digest = digest_string(statement);
     const auto previous_digest = digest_string(reported_previous_value);
@@ -177,7 +180,10 @@ Result<PreferenceIntentRequest> MemoryAgentService::prepare_preference_intent(
         const std::lock_guard lock(s.mutex);
         if (s.closing)
             return error(ErrorCode::InvalidState, "memory agent is closing");
-        s.works.at(operation.task).prepared_preference = prepared;
+        auto *work = s.find_work(operation.task);
+        if (work == nullptr)
+            return error(ErrorCode::InvalidState, "memory work is not bound");
+        work->prepared_preference = prepared;
     }
     PreferenceProposalRequest request{id, std::move(statement), {}, {}};
     if (prepared->target) {
@@ -219,15 +225,14 @@ MemoryAgentService::State::propose_preference(PreferenceProposalRequest request,
     std::optional<PreparedPreference> prepared;
     {
         const std::lock_guard lock(mutex);
-        const auto work = works.find(context.task);
-        if (work == works.end() || !work->second.active || work->second.revoked ||
-            work->second.input_pending ||
-            !memory_agent_support::same_owner(context, work->second.binding.work) ||
-            !memory_agent_support::request_current(work->second.binding))
+        const auto *work = find_work(context.task);
+        if (work == nullptr || !work->active || work->revoked || work->input_pending ||
+            !memory_agent_support::same_owner(context, work->binding.work) ||
+            !memory_agent_support::request_current(work->binding))
             return error(ErrorCode::PermissionDenied,
                          "preference caller is not an active bound work");
-        binding = work->second.binding;
-        prepared = work->second.prepared_preference;
+        binding = work->binding;
+        prepared = work->prepared_preference;
     }
     const auto scope = memory_user_scope(binding.principal);
     if (binding.principal.identity_version == 0 ||

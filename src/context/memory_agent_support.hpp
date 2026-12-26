@@ -116,10 +116,15 @@ struct MemoryAgentService::State final : std::enable_shared_from_this<State> {
     std::mutex commit_mutex;
     std::mutex close_mutex;
     std::condition_variable cv;
-    std::map<TaskId, Work> works;
+    // MemoryWorkId is the primary owner identity. TaskId lookups are a
+    // compatibility seam for business lifecycle APIs and scan this single
+    // source of truth instead of maintaining a second mutable index.
+    std::map<MemoryWorkId, Work> works;
     [[nodiscard]] Work *find_work(MemoryWorkId) noexcept;
+    [[nodiscard]] Work *find_work(TaskId) noexcept;
     [[nodiscard]] Result<MemoryWorkId> work_id_for(TaskId) const;
     [[nodiscard]] const Work *find_work(MemoryWorkId) const noexcept;
+    [[nodiscard]] const Work *find_work(TaskId) const noexcept;
     std::map<OperationId, std::shared_ptr<Job>> jobs;
     bool closing = false;
     bool initialized = false;

@@ -183,3 +183,19 @@ owner 执行 `shutdown(true)`。记忆 worker 不得等待自身最终 teardown�
 - 限制：未完成 `State::works` 主索引切换、`OperationContext` owner 改造、MiraRuntime 唯一
   owner 装配、稳定 identity 持久化恢复以及关闭路径接线；这些仍是后续独立工作，不在本切片
   的完成声明内。
+
+## M48-05d 验证记录（2026-12-21）
+
+- 变更：`MemoryAgentService::State::works` 由 `std::map<TaskId, Work>` 切换为
+  `std::map<MemoryWorkId, Work>`。绑定、输入暂存和释放直接使用 `MemoryWorkId` 主索引；仍
+  以业务 `TaskId` 暴露的生命周期、记录、偏好和 seam 查询统一调用 `find_work(TaskId)`，该
+  helper 对唯一主表做线性查询，不建立第二个可变索引。
+- 代码证据：`src/context/memory_agent_support.hpp`、`src/context/memory_agent.cpp`、
+  `src/context/memory_agent_binding.cpp`、`src/context/memory_agent_record.cpp`、
+  `src/context/memory_agent_forget.cpp`、`src/context/memory_agent_seams.cpp`、
+  `src/context/memory_preference.cpp`。
+- 验证：`cmake --build build/debug --target mira_core -j2` 通过；受影响的 M4/M30/M36 测试
+  共 12 个，`ctest` 结果为 12/12 通过；`git diff --check`、`python3 tools/check_docs.py .`
+  和 `python3 tools/check_architecture.py` 通过。
+- 限制：本切片不改 `OperationContext` owner，不实现 MiraRuntime 唯一 owner 装配，不处理
+  稳定 `MemoryWorkId` 的持久化恢复，也不接入真实 memory processor、协调器或关闭流程。

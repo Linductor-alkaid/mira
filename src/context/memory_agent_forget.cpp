@@ -112,16 +112,15 @@ MemoryAgentService::State::record_intent_binding(const PrincipalContext &princip
     MemoryWorkBinding binding;
     {
         const std::lock_guard lock(mutex);
-        const auto found = works.find(operation.task);
-        if (!initialized || closing || found == works.end() || !found->second.active ||
-            found->second.revoked || found->second.input_pending ||
-            !memory_agent_support::same_owner(operation, found->second.binding.work) ||
-            !owner(found->second.binding.principal, principal) ||
-            std::ranges::find(found->second.binding.scopes, scope) ==
-                found->second.binding.scopes.end() ||
+        const auto *found = find_work(operation.task);
+        if (!initialized || closing || found == nullptr || !found->active || found->revoked ||
+            found->input_pending ||
+            !memory_agent_support::same_owner(operation, found->binding.work) ||
+            !owner(found->binding.principal, principal) ||
+            std::ranges::find(found->binding.scopes, scope) == found->binding.scopes.end() ||
             blocked_scopes.contains(key))
             return error(ErrorCode::PermissionDenied, "memory intent target is unavailable");
-        binding = found->second.binding;
+        binding = found->binding;
     }
     if (!manage(principal, scope, operation.session) ||
         !memory_agent_support::request_current(binding))
@@ -219,14 +218,13 @@ MemoryAgentService::confirm_preference_importance(const PrincipalContext &princi
 const MemoryWorkBinding *MemoryAgentService::State::authorized_value_work(
     const PrincipalContext &principal, const OperationContext &operation,
     const std::function<bool()> &principal_current) const {
-    const auto found = works.find(operation.task);
-    if (!initialized || closing || found == works.end() || !found->second.active ||
-        found->second.revoked || found->second.input_pending ||
-        !memory_agent_support::same_owner(operation, found->second.binding.work) ||
-        !owner(found->second.binding.principal, principal) || !principal_current() ||
-        !memory_agent_support::request_current(found->second.binding))
+    const auto *found = find_work(operation.task);
+    if (!initialized || closing || found == nullptr || !found->active || found->revoked ||
+        found->input_pending || !memory_agent_support::same_owner(operation, found->binding.work) ||
+        !owner(found->binding.principal, principal) || !principal_current() ||
+        !memory_agent_support::request_current(found->binding))
         return nullptr;
-    return &found->second.binding;
+    return &found->binding;
 }
 
 Result<MemoryUseWriteResult> MemoryAgentService::record_admitted_memory_use(

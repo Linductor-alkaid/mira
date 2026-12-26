@@ -74,9 +74,7 @@ Result<std::uint64_t> MemoryAgentService::stage_input(MemoryWorkBinding binding)
     for (const auto &scope : binding.scopes)
         if (s.blocked_scopes.contains(memory_agent_support::scope_key(scope)))
             return error(ErrorCode::PermissionDenied, "erased memory scope cannot be rebound");
-    const auto found = std::find_if(s.works.begin(), s.works.end(), [&](const auto &entry) {
-        return entry.second.binding.work_id == binding.work_id;
-    });
+    const auto found = s.works.find(binding.work_id);
     if (found == s.works.end()) {
         if (s.works.size() >= s.config.max_works)
             return error(ErrorCode::ResourceExhausted, "memory work capacity exceeded");
@@ -84,9 +82,9 @@ Result<std::uint64_t> MemoryAgentService::stage_input(MemoryWorkBinding binding)
         work.binding = std::move(binding);
         work.input_pending = true;
         const auto task = work.binding.work.task_id;
-        if (s.works.contains(task))
+        if (s.find_work(task) != nullptr)
             return error(ErrorCode::AlreadyExists, "memory business task is already bound");
-        return s.works.emplace(task, std::move(work)).first->second.revision;
+        return s.works.emplace(work.binding.work_id, std::move(work)).first->second.revision;
     }
     if (!found->second.active || found->second.revoked)
         return error(ErrorCode::InvalidState, "memory input work is not active");
@@ -111,11 +109,11 @@ Result<void> MemoryAgentService::acknowledge_input(TaskId task, std::uint64_t re
     auto &s = *state_;
     const std::lock_guard serialize(s.commit_mutex);
     const std::lock_guard lock(s.mutex);
-    const auto found = s.works.find(task);
-    if (s.closing || found == s.works.end() || !found->second.active || found->second.revoked ||
-        found->second.revision != revision)
+    auto *found = s.find_work(task);
+    if (s.closing || found == nullptr || !found->active || found->revoked ||
+        found->revision != revision)
         return error(ErrorCode::InvalidState, "memory input acknowledgement is stale");
-    found->second.input_pending = false;
+    found->input_pending = false;
     return {};
 }
 } // namespace mira

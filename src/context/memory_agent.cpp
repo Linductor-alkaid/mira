@@ -229,11 +229,9 @@ Result<void> MemoryAgentService::bind_work(MemoryWorkBinding binding,
     for (const auto &scope : binding.scopes)
         if (s.blocked_scopes.contains(memory_agent_support::scope_key(scope)))
             return error(ErrorCode::PermissionDenied, "erased memory scope cannot be rebound");
-    if (s.works.contains(binding.work.task_id))
+    if (s.find_work(binding.work.task_id) != nullptr)
         return error(ErrorCode::AlreadyExists, "memory business task is already bound");
-    if (std::any_of(s.works.begin(), s.works.end(), [&](const auto &entry) {
-            return entry.second.binding.work_id == binding.work_id;
-        }))
+    if (s.works.contains(binding.work_id))
         return error(ErrorCode::AlreadyExists, "memory work id is already bound");
     if (s.works.size() >= s.config.max_works)
         return error(ErrorCode::ResourceExhausted, "memory work capacity exceeded");
@@ -241,7 +239,7 @@ Result<void> MemoryAgentService::bind_work(MemoryWorkBinding binding,
     work.binding = std::move(binding);
     work.active = !record_through;
     work.record_through = record_through;
-    s.works.emplace(work.binding.work.task_id, std::move(work));
+    s.works.emplace(work.binding.work_id, std::move(work));
     return {};
 }
 
@@ -264,13 +262,13 @@ Result<void> MemoryAgentService::revise(TaskId task, std::uint64_t epoch,
     auto &s = *state_;
     const std::lock_guard serialize(s.commit_mutex);
     const std::lock_guard lock(s.mutex);
-    auto found = s.works.find(task);
-    if (s.closing || found == s.works.end() || !found->second.active || found->second.revoked ||
-        epoch < found->second.binding.work.task_epoch)
+    auto *found = s.find_work(task);
+    if (s.closing || found == nullptr || !found->active || found->revoked ||
+        epoch < found->binding.work.task_epoch)
         return error(ErrorCode::InvalidState, "memory work cannot be revised");
-    s.invalidate(found->second);
-    found->second.binding.work.task_epoch = epoch;
-    found->second.binding.environment_epoch = environment_epoch;
+    s.invalidate(*found);
+    found->binding.work.task_epoch = epoch;
+    found->binding.environment_epoch = environment_epoch;
     return {};
 }
 
@@ -281,25 +279,25 @@ Result<void> MemoryAgentService::retire_at(TaskId task,
     auto &s = *state_;
     const std::lock_guard serialize(s.commit_mutex);
     const std::lock_guard lock(s.mutex);
-    auto found = s.works.find(task);
-    if (found == s.works.end())
+    auto *found = s.find_work(task);
+    if (found == nullptr)
         return error(ErrorCode::NotFound, "memory work is not bound");
-    s.invalidate(found->second);
-    found->second.active = false;
+    s.invalidate(*found);
+    found->active = false;
     if (record_through)
-        found->second.record_through = record_through;
+        found->record_through = record_through;
     return {};
 }
 Result<void> MemoryAgentService::revoke(TaskId task) {
     auto &s = *state_;
     const std::lock_guard serialize(s.commit_mutex);
     const std::lock_guard lock(s.mutex);
-    auto found = s.works.find(task);
-    if (found == s.works.end())
+    auto *found = s.find_work(task);
+    if (found == nullptr)
         return error(ErrorCode::NotFound, "memory work is not bound");
-    s.invalidate(found->second);
-    found->second.active = false;
-    found->second.revoked = true;
+    s.invalidate(*found);
+    found->active = false;
+    found->revoked = true;
     return {};
 }
 
@@ -309,24 +307,25 @@ Result<MemoryWorkId> MemoryAgentService::work_id_for(TaskId task) const {
 
 Result<MemoryWorkId> MemoryAgentService::State::work_id_for(TaskId task) const {
     const std::lock_guard lock(mutex);
-    const auto found = works.find(task);
-    if (found == works.end())
+    const auto *found = find_work(task);
+    if (found == nullptr)
         return error(ErrorCode::NotFound, "memory work is not bound");
-    return found->second.binding.work_id;
+    return found->binding.work_id;
 }
 
 Result<void> MemoryAgentService::release_work(TaskId task) {
     auto &s = *state_;
     const std::lock_guard serialize(s.commit_mutex);
     const std::lock_guard lock(s.mutex);
-    const auto found = s.works.find(task);
-    if (found == s.works.end())
+    const auto *found = s.find_work(task);
+    if (found == nullptr)
         return error(ErrorCode::NotFound, "memory work is not bound");
-    if (found->second.active || std::any_of(s.jobs.begin(), s.jobs.end(), [&](const auto &entry) {
-            return entry.second->request.work_id == found->second.binding.work_id && !entry.second->done;
+    const auto work_id = found->binding.work_id;
+    if (found->active || std::any_of(s.jobs.begin(), s.jobs.end(), [&](const auto &entry) {
+            return entry.second->request.work_id == work_id && !entry.second->done;
         }))
         return error(ErrorCode::InvalidState, "memory work has not retired and drained");
-    s.works.erase(found);
+    s.works.erase(work_id);
     return {};
 }
 
@@ -422,9 +421,14 @@ Result<void> MemoryAgentService::State::block_scope(const MemoryScope &scope) {
 }
 
 MemoryAgentService::State::Work *MemoryAgentService::State::find_work(MemoryWorkId id) noexcept {
-    for (auto &[task, work] : works) {
-        (void)task;
-        if (work.binding.work_id == id)
+    const auto found = works.find(id);
+    return found == works.end() ? nullptr : &found->second;
+}
+
+MemoryAgentService::State::Work *MemoryAgentService::State::find_work(TaskId task) noexcept {
+    for (auto &[id, work] : works) {
+        (void)id;
+        if (work.binding.work.task_id == task)
             return &work;
     }
     return nullptr;
@@ -432,9 +436,14 @@ MemoryAgentService::State::Work *MemoryAgentService::State::find_work(MemoryWork
 
 const MemoryAgentService::State::Work *MemoryAgentService::State::find_work(
     MemoryWorkId id) const noexcept {
-    for (const auto &[task, work] : works) {
-        (void)task;
-        if (work.binding.work_id == id)
+    const auto found = works.find(id);
+    return found == works.end() ? nullptr : &found->second;
+}
+
+const MemoryAgentService::State::Work *MemoryAgentService::State::find_work(TaskId task) const noexcept {
+    for (const auto &[id, work] : works) {
+        (void)id;
+        if (work.binding.work.task_id == task)
             return &work;
     }
     return nullptr;

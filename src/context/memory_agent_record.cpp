@@ -171,17 +171,17 @@ MemoryAgentService::pending_record_progress(const PrincipalContext &principal, T
             if (s.blocked_scopes.contains(key) || s.record_forget_holds.contains(key))
                 return std::optional<SessionSequence>{};
         }
-        const auto work = s.works.find(task);
-        if (work != s.works.end() &&
-            (work->second.active || work->second.revoked || work->second.input_pending ||
-             work->second.binding.work.session_id != session ||
-             work->second.binding.work.task_epoch != task_epoch ||
-             work->second.binding.principal.tenant_id != principal.tenant_id ||
-             work->second.binding.principal.user_id != principal.user_id ||
-             work->second.binding.principal.identity_version != principal.identity_version))
+        const auto *work = s.find_work(task);
+        if (work != nullptr &&
+            (work->active || work->revoked || work->input_pending ||
+             work->binding.work.session_id != session ||
+             work->binding.work.task_epoch != task_epoch ||
+             work->binding.principal.tenant_id != principal.tenant_id ||
+             work->binding.principal.user_id != principal.user_id ||
+             work->binding.principal.identity_version != principal.identity_version))
             return std::optional<SessionSequence>{};
-        if (work != s.works.end() &&
-            std::ranges::any_of(s.jobs, [work_id = work->second.binding.work_id](const auto &entry) {
+        if (work != nullptr &&
+            std::ranges::any_of(s.jobs, [work_id = work->binding.work_id](const auto &entry) {
                 return !entry.second->done && entry.second->request.work_id == work_id;
             }))
             return std::optional<SessionSequence>{};
