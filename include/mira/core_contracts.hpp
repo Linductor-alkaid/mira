@@ -144,6 +144,7 @@ MIRA_DEFINE_ID(RegionId);
 MIRA_DEFINE_ID(WorkflowId);
 MIRA_DEFINE_ID(WorkflowRunId);
 MIRA_DEFINE_ID(WorkflowPatchId);
+MIRA_DEFINE_ID(MemoryWorkId);
 
 #undef MIRA_DEFINE_ID
 
