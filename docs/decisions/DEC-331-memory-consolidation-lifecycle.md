@@ -466,3 +466,25 @@ MiraRuntime 重启时按以下顺序恢复：
 
 该切片仍未实现本决策定义的 `MemoryWorkBatch` 窗口协调、连续事项安全封闭判断、上下文裁切、
 长期周期整理、稳定身份持久化恢复和 Mirage/Miracle 接入；这些保持为后续独立任务。
+## 15. M48-05f 安全封闭前缀接线验证（2026-12-21）
+
+本切片把“角色回合已结算”落实为一个可验证的事件边界，但不把它扩大解释为完整窗口协调器。
+`AgentRoleRuntime::run_turn()` 通过 `append_event_receipt("MiraAgentRoleLoopSettled", ...)`
+取得统一事件分区的 `session_sequence`，随后将该值作为 `MemoryAgentRequest::record_through`
+提交给 Runtime 唯一持有的 `MemoryAgentService`。Record 的事件查询使用该上限，因此只处理结算时
+已经存在的事件前缀；结算后追加的事件保持 pending，等待后续协调。
+
+`record_through` 只能用于 `MemoryAgentMode::Record`，必须为正数；对已退休的工作，不能超过其已
+登记的封闭上限。多页 Record 仍由既有 `more_pending` 继续消费，不改变事件分页、事件库、
+AgentLoop 或 Executor owner。
+
+代码证据：
+
+- `src/model/agent_role_runtime.cpp`：结算事件通过 `append_event_receipt()` 获取水位；
+- `src/model/agent_role_runtime_memory.cpp`：Record 请求携带 `record_through`；
+- `src/context/memory_agent_jobs.cpp`：校验并将上限应用到 `EventSliceQuery::through_sequence`；
+- `tests/m48/m48_role_memory_recording_test.cpp`：结算后追加尾部事件，验证当前 Record 只收到
+  结算前缀。
+
+本切片仍未实现窗口长度/时间扫描、持续事项边界识别、上下文裁切、长期周期整理、稳定身份
+持久化恢复、记忆工作重启恢复或 Mirage/Miracle 接入。

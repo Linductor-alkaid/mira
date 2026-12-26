@@ -141,9 +141,9 @@ AgentRoleRuntime::~AgentRoleRuntime() {
     (void)close(std::chrono::seconds(5));
 }
 
-Result<void> AgentRoleRuntime::append_event(std::string type, JsonValue payload,
-                                            const OperationContext &context,
-                                            std::optional<TaskId> task) {
+Result<AppendReceipt> AgentRoleRuntime::append_event_receipt(
+    std::string type, JsonValue payload, const OperationContext &context,
+    std::optional<TaskId> task) {
     if (!events_)
         return role_error(ErrorCode::InvalidState, "agent role runtime has no event store");
     AppendRequest request;
@@ -153,7 +153,13 @@ Result<void> AgentRoleRuntime::append_event(std::string type, JsonValue payload,
     request.task_id = task ? task : context.task;
     request.payload = {std::move(type), to_json_string(payload), EventClass::State};
     request.required = Durability::ProcessCrash;
-    auto appended = events_->append(request);
+    return events_->append(request);
+}
+
+Result<void> AgentRoleRuntime::append_event(std::string type, JsonValue payload,
+                                            const OperationContext &context,
+                                            std::optional<TaskId> task) {
+    auto appended = append_event_receipt(std::move(type), std::move(payload), context, task);
     if (!appended)
         return appended.error();
     return {};
@@ -1027,7 +1033,7 @@ void AgentRoleRuntime::run_turn(ActiveRoleLoop &active, kairo::StopToken stop) {
         lock.unlock();
         const auto checkpoint = stop.stop_requested() ? Result<void>{}
                                                         : persist_role_checkpoint(spec.role, context);
-        Result<void> recorded;
+        Result<AppendReceipt> recorded{role_error(ErrorCode::Internal, "role settlement recording failed")};
         try {
             JsonValue::Object payload{
                 {"role", agent_role_name(spec.role)},
@@ -1036,15 +1042,16 @@ void AgentRoleRuntime::run_turn(ActiveRoleLoop &active, kairo::StopToken stop) {
                                       : "error"},
                 {"tool_executions",
                  result ? static_cast<std::int64_t>(result.value().tool_executions) : 0}};
-            recorded =
-                append_event("MiraAgentRoleLoopSettled", std::move(payload), context, spec.task_id);
+            recorded = append_event_receipt("MiraAgentRoleLoopSettled", std::move(payload), context,
+                                            spec.task_id);
         } catch (...) {
             recorded =
                 role_error(ErrorCode::Internal, "role settlement recording raised an exception");
         }
         Result<void> memory_recorded;
         if (recorded && !stop.stop_requested()) {
-            memory_recorded = record_role_memory(spec.role, context);
+            memory_recorded =
+                record_role_memory(spec.role, recorded.value().session_sequence, context);
             if (!memory_recorded)
                 (void)append_event(
                     "MiraAgentRoleMemoryRecordFailed",

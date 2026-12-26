@@ -210,6 +210,13 @@ Result<MemoryAgentHandle> MemoryAgentService::State::submit(MemoryAgentRequest r
     if (context.cancelled_or_expired(Timestamp::now()))
         return error(context.cancelled() ? ErrorCode::Cancelled : ErrorCode::DeadlineExceeded,
                      "memory job caller is interrupted");
+    if (request.record_through && request.mode != MemoryAgentMode::Record)
+        return error(ErrorCode::InvalidArgument, "record prefix is only accepted by Record");
+    if (request.record_through && *request.record_through == 0)
+        return error(ErrorCode::InvalidArgument, "record prefix must be positive");
+    if (request.mode == MemoryAgentMode::Record && request.record_through &&
+        found->record_through && *request.record_through > *found->record_through)
+        return error(ErrorCode::InvalidState, "record prefix exceeds retired memory work");
     if (request.mode == MemoryAgentMode::Record &&
         (!request.write_scope ||
          std::find(found->binding.scopes.begin(), found->binding.scopes.end(),
@@ -225,7 +232,8 @@ Result<MemoryAgentHandle> MemoryAgentService::State::submit(MemoryAgentRequest r
     job->binding = found->binding;
     job->revision = found->revision;
     if (job->request.mode == MemoryAgentMode::Record) {
-        job->record_through = found->record_through;
+        job->record_through = job->request.record_through ? job->request.record_through
+                                                          : found->record_through;
         const auto &cursors = found->record_cursors;
         const auto cursor =
             cursors.find(memory_agent_support::scope_key(*job->request.write_scope));

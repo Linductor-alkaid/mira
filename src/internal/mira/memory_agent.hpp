@@ -250,6 +250,9 @@ struct MemoryAgentRequest final {
     std::optional<std::uint64_t> expected_revision;
     // Record only. Additional pages share the first page's event snapshot and deadline.
     std::size_t record_page_limit = 1;
+    // Record only. When present, process no event after this closed source
+    // prefix. This is a coordinator boundary, not a harness budget.
+    std::optional<SessionSequence> record_through;
 };
 
 struct MemoryAgentRecordPageReport final {

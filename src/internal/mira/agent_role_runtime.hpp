@@ -167,6 +167,9 @@ class AgentRoleRuntime final {
         std::optional<MemoryWorkId> memory_work_id;
     };
 
+    [[nodiscard]] Result<AppendReceipt> append_event_receipt(
+        std::string type, JsonValue payload, const OperationContext &context,
+        std::optional<TaskId> task = std::nullopt);
     [[nodiscard]] Result<void> append_event(std::string type, JsonValue payload,
                                             const OperationContext &context,
                                             std::optional<TaskId> task = std::nullopt);
@@ -193,6 +196,7 @@ class AgentRoleRuntime final {
                                                       const OperationContext &context);
     [[nodiscard]] Result<void> restore_role_history(ActiveRoleLoop &active);
     [[nodiscard]] Result<void> record_role_memory(AgentRole role,
+                                                   SessionSequence through,
                                                    const OperationContext &context);
     [[nodiscard]] Result<void> persist_role_checkpoint(AgentRole role,
                                                         const OperationContext &context = {});

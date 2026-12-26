@@ -71,6 +71,7 @@ Result<void> AgentRoleRuntime::bind_memory_agent_service(
 }
 
 Result<void> AgentRoleRuntime::record_role_memory(AgentRole role,
+                                                   SessionSequence through,
                                                    const OperationContext &context) {
     std::shared_ptr<MemoryAgentService> memory;
     MemoryWorkId work_id;
@@ -100,6 +101,7 @@ Result<void> AgentRoleRuntime::record_role_memory(AgentRole role,
         request.work_id = work_id;
         request.write_scope = scope;
         request.record_page_limit = kMaxRecordPagesPerJob;
+        request.record_through = through;
         auto submitted = memory->submit(std::move(request), record_context);
         if (!submitted)
             return submitted.error();
