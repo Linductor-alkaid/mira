@@ -1,12 +1,15 @@
 #pragma once
 
+#include <mira/agent_role.hpp>
 #include <mira/core_contracts.hpp>
 #include <mira/digest.hpp>
+#include <mira/memory_contracts.hpp>
 
 #include <algorithm>
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace mira {
 
@@ -17,6 +20,50 @@ namespace mira {
 enum class MemoryWorkBoundary : std::uint8_t {
     Complete,
     ClosedPrefix,
+};
+
+// The long-lived owner contract for Mira's memory maintenance. This is not a
+// conversation/session visible to callers: source_partition identifies the
+// canonical event partition that a future coordinator will scan. The explicit
+// scope and constraint snapshots prevent a processor from widening admission
+// from model output or a business TaskId.
+struct MemoryWorkSpec final {
+    SchemaVersion schema_version{1, 0};
+    MemoryWorkId work_id;
+    SessionId source_partition;
+    std::uint64_t work_epoch = 0;
+    AgentRole role = AgentRole::Memory;
+    std::string purpose;
+    std::vector<MemoryScope> scopes;
+    std::vector<std::string> constraints;
+    std::vector<std::string> labels;
+
+    [[nodiscard]] Result<void> validate() const {
+        if (work_id.is_nil())
+            return memory_work_spec_error("memory work id is nil");
+        if (source_partition.is_nil())
+            return memory_work_spec_error("memory source partition is nil");
+        if (work_epoch == 0)
+            return memory_work_spec_error("memory work epoch is zero");
+        if (schema_version.major != 1)
+            return memory_work_spec_error("unsupported memory work schema version");
+        if (role != AgentRole::Memory)
+            return memory_work_spec_error("memory work role is not Memory");
+        if (purpose.empty())
+            return memory_work_spec_error("memory work purpose is empty");
+        if (scopes.empty())
+            return memory_work_spec_error("memory work scope allowlist is empty");
+        return {};
+    }
+
+  private:
+    [[nodiscard]] static Error memory_work_spec_error(const char *message) {
+        Error error;
+        error.code = ErrorCode::InvalidArgument;
+        error.domain = "mira.memory.work";
+        error.safe_message = message;
+        return error;
+    }
 };
 
 enum class MemoryWorkBatchState : std::uint8_t {

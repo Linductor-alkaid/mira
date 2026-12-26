@@ -37,6 +37,28 @@ int validates_independent_identity_and_source_range() {
     return 0;
 }
 
+int validates_memory_work_owner_spec() {
+    MemoryWorkSpec spec;
+    spec.work_id = MemoryWorkId::generate();
+    spec.source_partition = SessionId::generate();
+    spec.work_epoch = 1;
+    spec.purpose = "memory-consolidation";
+    spec.scopes.push_back(MemoryScope{MemoryScopeKind::Agent, "mira", std::nullopt});
+    spec.constraints.push_back("do not widen source scope");
+    MIRA_CHECK(spec.validate());
+
+    auto invalid = spec;
+    invalid.role = AgentRole::Decision;
+    MIRA_CHECK(!invalid.validate());
+    invalid = spec;
+    invalid.scopes.clear();
+    MIRA_CHECK(!invalid.validate());
+    invalid = spec;
+    invalid.source_partition = SessionId{};
+    MIRA_CHECK(!invalid.validate());
+    return 0;
+}
+
 int enforces_batch_state_transitions() {
     MemoryWorkBatch batch;
     batch.work_id = MemoryWorkId::generate();
@@ -83,6 +105,8 @@ int rejects_invalid_ranges() {
 
 int main() {
     if (validates_independent_identity_and_source_range())
+        return 1;
+    if (validates_memory_work_owner_spec())
         return 1;
     if (enforces_batch_state_transitions())
         return 1;
