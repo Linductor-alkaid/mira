@@ -230,7 +230,11 @@ Result<void> MemoryAgentService::bind_work(MemoryWorkBinding binding,
         if (s.blocked_scopes.contains(memory_agent_support::scope_key(scope)))
             return error(ErrorCode::PermissionDenied, "erased memory scope cannot be rebound");
     if (s.works.contains(binding.work.task_id))
-        return error(ErrorCode::AlreadyExists, "memory work is already bound");
+        return error(ErrorCode::AlreadyExists, "memory business task is already bound");
+    if (std::any_of(s.works.begin(), s.works.end(), [&](const auto &entry) {
+            return entry.second.binding.work_id == binding.work_id;
+        }))
+        return error(ErrorCode::AlreadyExists, "memory work id is already bound");
     if (s.works.size() >= s.config.max_works)
         return error(ErrorCode::ResourceExhausted, "memory work capacity exceeded");
     State::Work work;
@@ -250,7 +254,7 @@ void MemoryAgentService::State::invalidate(Work &work) {
     work.captured.clear();
     for (const auto &[id, job] : jobs) {
         (void)id;
-        if (!job->done && job->request.task == work.binding.work.task_id)
+        if (!job->done && job->request.work_id == work.binding.work_id)
             job->cancelled.store(true);
     }
 }
@@ -299,6 +303,18 @@ Result<void> MemoryAgentService::revoke(TaskId task) {
     return {};
 }
 
+Result<MemoryWorkId> MemoryAgentService::work_id_for(TaskId task) const {
+    return state_->work_id_for(task);
+}
+
+Result<MemoryWorkId> MemoryAgentService::State::work_id_for(TaskId task) const {
+    const std::lock_guard lock(mutex);
+    const auto found = works.find(task);
+    if (found == works.end())
+        return error(ErrorCode::NotFound, "memory work is not bound");
+    return found->second.binding.work_id;
+}
+
 Result<void> MemoryAgentService::release_work(TaskId task) {
     auto &s = *state_;
     const std::lock_guard serialize(s.commit_mutex);
@@ -307,7 +323,7 @@ Result<void> MemoryAgentService::release_work(TaskId task) {
     if (found == s.works.end())
         return error(ErrorCode::NotFound, "memory work is not bound");
     if (found->second.active || std::any_of(s.jobs.begin(), s.jobs.end(), [&](const auto &entry) {
-            return entry.second->request.task == task && !entry.second->done;
+            return entry.second->request.work_id == found->second.binding.work_id && !entry.second->done;
         }))
         return error(ErrorCode::InvalidState, "memory work has not retired and drained");
     s.works.erase(found);
@@ -405,13 +421,31 @@ Result<void> MemoryAgentService::State::block_scope(const MemoryScope &scope) {
     return {};
 }
 
+MemoryAgentService::State::Work *MemoryAgentService::State::find_work(MemoryWorkId id) noexcept {
+    for (auto &[task, work] : works) {
+        (void)task;
+        if (work.binding.work_id == id)
+            return &work;
+    }
+    return nullptr;
+}
+
+const MemoryAgentService::State::Work *MemoryAgentService::State::find_work(
+    MemoryWorkId id) const noexcept {
+    for (const auto &[task, work] : works) {
+        (void)task;
+        if (work.binding.work_id == id)
+            return &work;
+    }
+    return nullptr;
+}
+
 bool MemoryAgentService::State::current(const Job &job) const {
-    const auto found = works.find(job.request.task);
-    return !closing && found != works.end() && !found->second.revoked &&
-           !found->second.input_pending && found->second.revision == job.revision &&
-           !record_forget_held(found->second.binding) &&
+    const auto *found = find_work(job.request.work_id);
+    return !closing && found != nullptr && !found->revoked && !found->input_pending &&
+           found->revision == job.revision && !record_forget_held(found->binding) &&
            (job.request.mode == MemoryAgentMode::Record ||
-            (found->second.active && memory_agent_support::request_current(found->second.binding)));
+            (found->active && memory_agent_support::request_current(found->binding)));
 }
 
 Result<MemoryAgentHandle> MemoryAgentService::submit(MemoryAgentRequest request,

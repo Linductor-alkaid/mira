@@ -210,7 +210,7 @@ int coordinator_resolves_explicit_preference_intents() {
     MIRA_CHECK(unrelated && unrelated.value().state == PreferenceProposalState::Pending);
     MemoryAgentRequest compress;
     compress.mode = MemoryAgentMode::Compress;
-    compress.task = task;
+    compress.work_id = host.service->work_id_for(task).value();
     compress.history = {history_text("Use brief replies"), history_text("Thanks")};
     auto compressed = host.service->submit(compress, memory_context(spec));
     MIRA_CHECK(compressed);
@@ -1113,7 +1113,7 @@ int continues_forget_after_lost_control_acknowledgements() {
     };
     const auto recall = [&] {
         MemoryAgentRequest req;
-        req.task = host.binding.work.task_id;
+        req.work_id = host.binding.work_id;
         req.mode = MemoryAgentMode::Recall;
         return host.service->submit(req, host.context());
     };

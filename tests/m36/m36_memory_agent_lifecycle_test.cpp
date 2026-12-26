@@ -13,7 +13,7 @@ int correction_and_revocation_discard_late_model_results() {
     MIRA_CHECK(fixture.service->bind(binding));
     MIRA_CHECK(fixture.seed(binding, "volume=30"));
     MemoryAgentRequest request;
-    request.task = binding.work.task_id;
+    request.work_id = binding.work_id;
     request.query = "volume";
     auto handle = fixture.service->submit(request, memory_context(binding.work));
     MIRA_CHECK(handle && probe.wait());
@@ -49,7 +49,7 @@ int terminal_bindings_release_capacity_without_reviving_old_work() {
         MIRA_CHECK(fixture.service->release_work(binding.work.task_id));
         MIRA_CHECK(!old.value().current() && !old.value().refreshable());
         MemoryAgentRequest request;
-        request.task = binding.work.task_id;
+        request.work_id = binding.work_id;
         MIRA_CHECK(!fixture.service->submit(request, memory_context(binding.work)));
         binding.work.task_id = TaskId::generate();
     }
@@ -67,7 +67,7 @@ int erase_fences_inflight_writes_and_survives_service_restart() {
     MIRA_CHECK(fixture.seed(binding, "volume=30"));
     MemoryAgentRequest request;
     request.mode = MemoryAgentMode::Record;
-    request.task = binding.work.task_id;
+    request.work_id = binding.work_id;
     request.write_scope = binding.scopes.front();
     MIRA_CHECK(fixture.service->retire(binding.work.task_id));
     auto handle = fixture.service->submit(request, memory_context(binding.work));
@@ -100,7 +100,7 @@ int cancellation_timeout_exception_and_executor_rejection_settle() {
         const auto binding = fixture.binding();
         MIRA_CHECK(fixture.service->bind(binding));
         MemoryAgentRequest request;
-        request.task = binding.work.task_id;
+        request.work_id = binding.work_id;
         auto handle = fixture.service->submit(request, memory_context(binding.work));
         MIRA_CHECK(handle && probe.wait());
         if (mode == 0)
@@ -124,7 +124,7 @@ int cancellation_timeout_exception_and_executor_rejection_settle() {
     MIRA_CHECK(fixture.memory->close());
     (void)fixture.executor.shutdown(true);
     MemoryAgentRequest request;
-    request.task = binding.work.task_id;
+    request.work_id = binding.work_id;
     auto rejected = fixture.service->submit(request, memory_context(binding.work));
     MIRA_CHECK(!rejected && rejected.error().code == ErrorCode::ResourceExhausted);
     return 0;
@@ -138,7 +138,7 @@ int close_timeout_is_not_forced_termination() {
     const auto binding = fixture.binding();
     MIRA_CHECK(fixture.service->bind(binding));
     MemoryAgentRequest request;
-    request.task = binding.work.task_id;
+    request.work_id = binding.work_id;
     auto handle = fixture.service->submit(request, memory_context(binding.work));
     MIRA_CHECK(handle && probe.wait());
     const auto closed = fixture.service->close(0ms);

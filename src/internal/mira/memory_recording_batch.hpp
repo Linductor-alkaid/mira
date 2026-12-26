@@ -24,6 +24,7 @@ struct PersonaRecordingCandidate final {
 };
 
 struct EventRecordingCandidate final {
+    MemoryWorkId work_id;
     MemoryScope write_scope;
     std::size_t page_limit = 1;
     std::optional<std::uint64_t> expected_revision{};
@@ -131,7 +132,7 @@ struct Recorder final {
         if (!owners.event_memory)
             return missing_owner();
         MemoryAgentRequest request;
-        request.task = operation.task;
+        request.work_id = row.work_id;
         request.mode = MemoryAgentMode::Record;
         request.write_scope = row.write_scope;
         request.record_page_limit = row.page_limit;

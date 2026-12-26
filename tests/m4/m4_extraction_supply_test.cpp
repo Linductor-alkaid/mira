@@ -386,7 +386,7 @@ int agent_processor_factory_smoke() {
     auto binding = fixture.binding();
     MIRA_CHECK(fixture.service->bind(binding));
     MemoryAgentRequest request;
-    request.task = binding.work.task_id;
+    request.work_id = binding.work_id;
     request.mode = MemoryAgentMode::Compress;
     request.history = {history_text("first line"), history_text("second line")};
     auto handle = fixture.service->submit(request, memory_context(binding.work));

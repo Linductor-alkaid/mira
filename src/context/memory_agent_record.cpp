@@ -127,7 +127,7 @@ MemoryAgentService::State::read_record_cursor(SessionId partition) const {
 }
 
 Result<void> MemoryAgentService::State::restore_record_cursor(Job &job) {
-    const auto partition = receipt_partition(job.binding.principal, job.request.task,
+    const auto partition = receipt_partition(job.binding.principal, job.binding.work.task_id,
                                              job.binding.work.session_id, *job.request.write_scope);
     const auto restored = read_record_cursor(partition);
     if (!restored)
@@ -171,8 +171,8 @@ MemoryAgentService::pending_record_progress(const PrincipalContext &principal, T
             if (s.blocked_scopes.contains(key) || s.record_forget_holds.contains(key))
                 return std::optional<SessionSequence>{};
         }
-        if (const auto work = s.works.find(task);
-            work != s.works.end() &&
+        const auto work = s.works.find(task);
+        if (work != s.works.end() &&
             (work->second.active || work->second.revoked || work->second.input_pending ||
              work->second.binding.work.session_id != session ||
              work->second.binding.work.task_epoch != task_epoch ||
@@ -180,8 +180,9 @@ MemoryAgentService::pending_record_progress(const PrincipalContext &principal, T
              work->second.binding.principal.user_id != principal.user_id ||
              work->second.binding.principal.identity_version != principal.identity_version))
             return std::optional<SessionSequence>{};
-        if (std::ranges::any_of(s.jobs, [task](const auto &entry) {
-                return !entry.second->done && entry.second->request.task == task;
+        if (work != s.works.end() &&
+            std::ranges::any_of(s.jobs, [work_id = work->second.binding.work_id](const auto &entry) {
+                return !entry.second->done && entry.second->request.work_id == work_id;
             }))
             return std::optional<SessionSequence>{};
     }
@@ -202,7 +203,7 @@ MemoryAgentService::pending_record_progress(const PrincipalContext &principal, T
 
 Result<void> MemoryAgentService::State::save_record_snapshot(const Job &job,
                                                              SessionSequence snapshot) {
-    const auto partition = receipt_partition(job.binding.principal, job.request.task,
+    const auto partition = receipt_partition(job.binding.principal, job.binding.work.task_id,
                                              job.binding.work.session_id, *job.request.write_scope);
     return append_record_checkpoint(
         *events, runtime, partition, kRecordSnapshot, job.after_sequence,
@@ -212,7 +213,7 @@ Result<void> MemoryAgentService::State::save_record_snapshot(const Job &job,
 Result<void> MemoryAgentService::State::save_record_cursor(const Job &job,
                                                            const Work::RecordCursor &cursor,
                                                            const MemoryAgentResult &result) {
-    const auto partition = receipt_partition(job.binding.principal, job.request.task,
+    const auto partition = receipt_partition(job.binding.principal, job.binding.work.task_id,
                                              job.binding.work.session_id, *job.request.write_scope);
     const auto &report = result.consolidation;
     std::map<std::string, std::array<std::int64_t, 2>> counts;

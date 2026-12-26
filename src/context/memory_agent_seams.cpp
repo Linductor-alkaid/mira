@@ -229,10 +229,14 @@ ConversationContinuationSource MemoryAgentService::continuation_source(TaskId ta
         if (spec.task_id != task || !memory_agent_support::same_owner(context, spec))
             return error(ErrorCode::PermissionDenied, "memory continuation has a foreign owner");
         std::unique_lock lock(s->mutex);
+        const auto bound = s->works.find(task);
+        if (bound == s->works.end())
+            return error(ErrorCode::PermissionDenied, "memory continuation has no bound work");
+        const auto work_id = bound->second.binding.work_id;
         const auto pending = [&] {
             return std::any_of(s->jobs.begin(), s->jobs.end(), [&](const auto &entry) {
                 const auto &job = *entry.second;
-                return job.request.task == task && job.request.foreground && !job.claimed &&
+                return job.request.work_id == work_id && job.request.foreground && !job.claimed &&
                        !job.done && s->current(job);
             });
         };
@@ -248,7 +252,7 @@ ConversationContinuationSource MemoryAgentService::continuation_source(TaskId ta
             (void)id;
             if (messages.size() == 16)
                 break;
-            if (job->request.task != task || !job->request.foreground || job->claimed ||
+            if (job->request.work_id != work_id || !job->request.foreground || job->claimed ||
                 !job->done || !s->current(*job))
                 continue;
             const auto &result = job->future.get();
@@ -286,7 +290,7 @@ std::vector<BuiltinToolRegistration> MemoryAgentService::tools() const {
              if (!mode || !mode->is_string())
                  return error(ErrorCode::InvalidArgument, "memory mode is missing");
              MemoryAgentRequest request;
-             request.task = context.task;
+             request.work_id = MemoryWorkId{};
              request.foreground = true;
              if (*mode->as_string() == "record")
                  request.mode = MemoryAgentMode::Record;
@@ -302,6 +306,7 @@ std::vector<BuiltinToolRegistration> MemoryAgentService::tools() const {
                  if (found == s->works.end() ||
                      !memory_agent_support::same_owner(context, found->second.binding.work))
                      return error(ErrorCode::PermissionDenied, "memory tool caller is not bound");
+                 request.work_id = found->second.binding.work_id;
                  request.expected_revision = found->second.revision;
                  if (request.mode == MemoryAgentMode::Record) {
                      std::size_t index = 0;

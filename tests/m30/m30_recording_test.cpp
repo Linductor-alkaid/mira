@@ -604,7 +604,7 @@ int durable_settlement_restores_record_without_reviving_the_task() {
     MIRA_CHECK(!coordinator->memory_status(principal, task));
     recovery.reset();
     MemoryAgentRequest recall;
-    recall.task = task;
+    recall.work_id = MemoryWorkId::generate();
     const auto inactive = service->submit(recall, operation());
     MIRA_CHECK(!inactive && inactive.error().code == ErrorCode::InvalidState);
     const auto complete_page = coordinator->pending_settled_memory(principal, 0, 1, control);
@@ -738,7 +738,7 @@ int record_isolates_bad_citations_across_durable_pages() {
         },
         config);
     MemoryAgentRequest request;
-    request.task = binding.work.task_id;
+    request.work_id = binding.work_id;
     request.mode = MemoryAgentMode::Record;
     request.write_scope = binding.scopes.front();
     request.record_page_limit = 2;
@@ -834,7 +834,7 @@ int record_page_cap_and_failed_page_resume() {
     MIRA_CHECK(fixture.service->bind(binding));
     MIRA_CHECK(fixture.service->retire(binding.work.task_id));
     MemoryAgentRequest request;
-    request.task = binding.work.task_id;
+    request.work_id = binding.work_id;
     request.mode = MemoryAgentMode::Record;
     request.write_scope = binding.scopes.front();
     request.record_page_limit = 2;
@@ -909,7 +909,7 @@ int durable_record_restores_the_snapshot_before_any_committed_page() {
     };
     const auto record = [&]() -> Result<MemoryAgentResult> {
         MemoryAgentRequest request;
-        request.task = binding.work.task_id;
+        request.work_id = binding.work_id;
         request.mode = MemoryAgentMode::Record;
         request.write_scope = binding.scopes.front();
         request.record_page_limit = kMaxRecordPagesPerJob;
@@ -966,7 +966,7 @@ int durable_record_resumes_each_scope_at_its_own_snapshot() {
     const auto record = [&](const MemoryScope &scope,
                             std::size_t pages = 1) -> Result<MemoryAgentResult> {
         MemoryAgentRequest request;
-        request.task = binding.work.task_id;
+        request.work_id = binding.work_id;
         request.mode = MemoryAgentMode::Record;
         request.write_scope = scope;
         request.record_page_limit = pages;
@@ -1028,7 +1028,7 @@ int durable_record_preserves_an_unapproved_page() {
     fixture.start({}, config);
     MIRA_CHECK(fixture.service->bind(binding));
     MemoryAgentRequest request;
-    request.task = binding.work.task_id;
+    request.work_id = binding.work_id;
     request.mode = MemoryAgentMode::Record;
     request.write_scope = binding.scopes.front();
     request.record_page_limit = 8;

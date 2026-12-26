@@ -1,6 +1,6 @@
 # DEC-330：记忆工作使用独立稳定身份，不借用业务任务身份
 
-> 状态：Proposed
+> 状态：Accepted
 > 日期：2026-12-21
 > 负责人：Mira Maintainers
 > 冻结里程碑：M48
@@ -14,12 +14,14 @@ Mira 已确认记忆智能体是正式的内部智能体角色，但它不加入
 智能体。记忆工作由 `MiraRuntime` 内部唯一拥有的 `MemoryAgentService` 在主业务消息路径外
 处理。
 
-当前实现还不能直接完成这条接线：
+当前实现还不能直接完成全部正式接线。此前的请求和 job 生命周期以业务任务身份定位；本切片先
+撤除请求层的错误身份复用，剩余 owner、恢复和 Runtime 装配仍待后续切片：
 
-- `src/internal/mira/memory_agent.hpp:140-156` 的 `MemoryWorkBinding` 以
-  `AgentLoopSpec work` 作为工作身份来源；
-- `src/internal/mira/memory_agent.hpp:234-251` 的 `MemoryAgentRequest` 以 `TaskId task`
-  定位工作；
+- `src/internal/mira/memory_agent.hpp:140-156` 的 `MemoryWorkBinding` 仍保留业务
+  `AgentLoopSpec work` 作为事件来源和上下文校验资料，但新增独立 `MemoryWorkId` 作为记忆工作
+  owner；
+- `src/internal/mira/memory_agent.hpp:234-251` 的 `MemoryAgentRequest` 已不再携带 `TaskId`，
+  改用 `MemoryWorkId work_id` 定位工作；
 - `src/context/memory_agent.cpp:232-240` 将工作表按 `TaskId` 建立；
 - `src/context/memory_agent_support.hpp:20-23` 通过 `OperationContext.task`、session 和
   epoch 判断所有权；
@@ -66,6 +68,13 @@ Mira 已确认记忆智能体是正式的内部智能体角色，但它不加入
 
 `AgentLoopSpec` 保留给对外、决策和任务三类共享 AgentLoop；不为了兼容记忆服务而把记忆
 工作伪装成一个空目标、隐藏任务或临时任务。
+
+本决策的首个实现切片（M48-05c）已完成：`MemoryWorkBinding` 负责提供独立的
+`MemoryWorkId`，绑定拒绝空值和重复值；取消、当前性和释放检查按该身份关联 job；Recorder、
+InteractionCoordinator 以及 memory tool seam 在创建请求时传递 `work_id`。业务 `TaskId` 仍
+保留在事件来源、provenance、业务上下文校验和 `work_id_for(TaskId)` 过渡查询中，但不会再
+进入 `MemoryAgentRequest`。这不是完整 owner 接线：工作表仍以业务 task 为过渡主索引，
+`OperationContext`、Runtime 唯一 owner、持久化恢复和关闭恢复边界尚未完成。
 
 ### 3. 事件来源与工作身份分离
 
@@ -156,6 +165,21 @@ owner 执行 `shutdown(true)`。记忆 worker 不得等待自身最终 teardown�
 - 事实：当前服务以 `TaskId` 作为绑定、提交、工作表和 owner 校验边界；当前 Runtime 尚未
   成为唯一生产 owner。置信度：高。
 - 推断：独立 `MemoryWorkId` 能在不伪造业务任务的前提下闭合记忆服务的授权、恢复和关闭
-  边界。置信度：高；需要维护者接受本提案后通过实现测试验证。
+  边界。置信度：高；本切片已通过请求寻址、job 关联和绑定唯一性测试验证其局部实现，完整边界
+  仍需后续 Runtime/恢复切片验证。
 - 未知：生产 `IMemory` 的最终装配来源、processor 的生产模型配置以及 canonical
   `source_partition` 的持久化位置，仍需在下一实现切片中以代码证据确认。
+
+
+## M48-05c 验证记录（2026-12-21）
+
+- 变更：`MemoryAgentRequest` 从 `TaskId task` 改为 `MemoryWorkId work_id`；绑定和 job
+  生命周期的关联检查改用独立工作身份；业务任务身份仅保留为事件来源和过渡查询。
+- 代码证据：`src/internal/mira/memory_agent.hpp`、`src/context/memory_agent.cpp`、
+  `src/context/memory_agent_binding.cpp`、`src/context/memory_agent_jobs.cpp`、
+  `src/context/memory_agent_record.cpp`、`src/context/memory_agent_seams.cpp`、
+  `src/interaction/interaction_memory.cpp`、`src/internal/mira/memory_recording_batch.hpp`。
+- 验证：受影响的 M4/M30/M36 测试目标共 12 个构建并通过；`git diff --check` 通过。
+- 限制：未完成 `State::works` 主索引切换、`OperationContext` owner 改造、MiraRuntime 唯一
+  owner 装配、稳定 identity 持久化恢复以及关闭路径接线；这些仍是后续独立工作，不在本切片
+  的完成声明内。

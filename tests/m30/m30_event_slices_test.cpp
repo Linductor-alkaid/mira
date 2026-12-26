@@ -120,7 +120,7 @@ int task_record_skips_other_work_and_audit_events() {
     MIRA_CHECK(fixture.service->retire(task.work.task_id));
     MemoryAgentRequest record;
     record.mode = MemoryAgentMode::Record;
-    record.task = task.work.task_id;
+    record.work_id = fixture.service->work_id_for(task.work.task_id).value();
     record.write_scope = task.scopes.front();
     const auto run = [&]() -> Result<MemoryAgentResult> {
         auto handle = fixture.service->submit(record, memory_context(task.work));
@@ -199,7 +199,7 @@ int old_adapters_and_slice_errors() {
         MIRA_CHECK(service.bind(work) && fixture.fact(work, "target", "value"));
         MemoryAgentRequest request;
         request.mode = MemoryAgentMode::Record;
-        request.task = work.work.task_id;
+        request.work_id = work.work_id;
         request.write_scope = work.scopes.front();
         auto handle = service.submit(request, memory_context(work.work));
         MIRA_CHECK(handle && handle.value().result.wait_for(3s) == std::future_status::ready);

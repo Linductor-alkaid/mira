@@ -29,7 +29,7 @@ int scopes_and_work_revisions_are_isolated() {
     MIRA_CHECK(fixture.seed(first, "volume=30"));
     MIRA_CHECK(fixture.seed(second, "network=offline"));
     MemoryAgentRequest request;
-    request.task = first.work.task_id;
+    request.work_id = first.work_id;
     request.query = "volume";
     auto handle = fixture.service->submit(request, memory_context(first.work));
     MIRA_CHECK(handle && handle.value().result.wait_for(3s) == std::future_status::ready);
@@ -68,7 +68,7 @@ int terminal_event_recording_uses_existing_write_and_approval_gates() {
     MIRA_CHECK(fixture.service->retire(binding.work.task_id));
     MemoryAgentRequest request;
     request.mode = MemoryAgentMode::Record;
-    request.task = binding.work.task_id;
+    request.work_id = binding.work_id;
     request.write_scope = binding.scopes.front();
     auto handle = fixture.service->submit(request, memory_context(binding.work));
     MIRA_CHECK(handle && handle.value().result.wait_for(3s) == std::future_status::ready);
@@ -133,7 +133,7 @@ int record_processor_receives_ordered_behavior_experience_projection() {
 
     MemoryAgentRequest request;
     request.mode = MemoryAgentMode::Record;
-    request.task = binding.work.task_id;
+    request.work_id = binding.work_id;
     request.write_scope = binding.scopes.front();
     auto handle = fixture.service->submit(request, memory_context(binding.work));
     MIRA_CHECK(handle && handle.value().result.wait_for(3s) == std::future_status::ready);
@@ -189,7 +189,7 @@ int session_facts_keep_their_kind_and_merge_evidence() {
                                            binding.work.task_id,
                                            {"user_observation", text}}));
     MemoryAgentRequest request;
-    request.task = binding.work.task_id;
+    request.work_id = binding.work_id;
     request.mode = MemoryAgentMode::Record;
     request.write_scope = binding.scopes.front();
     const auto record = fixture.service->submit(request, memory_context(binding.work));
@@ -249,7 +249,7 @@ int compression_requires_real_citations_and_matching_protocol_prefix() {
     const auto binding = fixture.binding();
     MIRA_CHECK(fixture.service->bind(binding));
     MemoryAgentRequest request;
-    request.task = binding.work.task_id;
+    request.work_id = binding.work_id;
     request.mode = MemoryAgentMode::Compress;
     request.history = {
         history_text("volume below 30"), history_text("acknowledged", ModelRole::Assistant),
@@ -299,7 +299,7 @@ int recall_renders_one_framed_block_and_dedupes_expansions() {
     MIRA_CHECK(fixture.seed(binding, "volume=30"));
     MIRA_CHECK(fixture.seed(binding, "volume_level=high"));
     MemoryAgentRequest request;
-    request.task = binding.work.task_id;
+    request.work_id = binding.work_id;
     request.query = "volume";
     auto handle = fixture.service->submit(request, memory_context(binding.work));
     MIRA_CHECK(handle && handle.value().result.wait_for(3s) == std::future_status::ready);
@@ -397,7 +397,7 @@ int recall_embedder_sets_the_query_vector_and_degrades() {
                    .has_value());
 
     MemoryAgentRequest request;
-    request.task = binding.work.task_id;
+    request.work_id = binding.work_id;
     request.query = "别太啰嗦";
     auto handle = fixture.service->submit(request, memory_context(binding.work));
     MIRA_CHECK(handle && handle.value().result.wait_for(3s) == std::future_status::ready);
@@ -450,7 +450,7 @@ int recall_applies_the_work_label_prefilter() {
     MIRA_CHECK(seed_labeled(11, "network=offline tone note", {}));
 
     MemoryAgentRequest request;
-    request.task = binding.work.task_id;
+    request.work_id = binding.work_id;
     request.query = "note";
     auto handle = fixture.service->submit(request, memory_context(binding.work));
     MIRA_CHECK(handle && handle.value().result.wait_for(3s) == std::future_status::ready);
@@ -468,7 +468,7 @@ int recall_applies_the_work_label_prefilter() {
     open_binding.scopes = binding.scopes;
     MIRA_CHECK(fixture.service->bind(open_binding));
     MemoryAgentRequest open_request;
-    open_request.task = open_binding.work.task_id;
+    open_request.work_id = open_binding.work_id;
     open_request.query = "note";
     auto open_handle = fixture.service->submit(open_request, memory_context(open_binding.work));
     MIRA_CHECK(open_handle && open_handle.value().result.wait_for(3s) == std::future_status::ready);

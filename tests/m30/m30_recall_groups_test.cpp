@@ -86,7 +86,7 @@ int recall_groups_keep_independent_limits_and_scope() {
     MIRA_CHECK(!snapshot.value().current());
 
     MemoryAgentRequest request;
-    request.task = task;
+    request.work_id = host.service->work_id_for(task).value();
     request.query = "unmatchedword";
     auto empty = host.service->submit(request, memory_context(binding.work));
     MIRA_CHECK(empty && empty.value().result.wait_for(3s) == std::future_status::ready);
@@ -139,7 +139,7 @@ int automatic_preferences_require_current_user_confirmation() {
     MIRA_CHECK(approve_preference(*fixture.memory, binding.scopes.back(), "volume=foreign"));
     MIRA_CHECK(approve_preference(*fixture.memory, user, "style=approved"));
     MemoryAgentRequest request;
-    request.task = binding.work.task_id;
+    request.work_id = binding.work_id;
     const auto job = fixture.service->submit(request, memory_context(binding.work));
     MIRA_CHECK(job && job.value().result.wait_for(3s) == std::future_status::ready);
     const auto &result = job.value().result.get();
@@ -167,7 +167,7 @@ int tagged_preferences_distinguish_authorized_scopes() {
     MIRA_CHECK(seed(store, session, MemoryKind::Preference, "volume=35 in this session"));
     MIRA_CHECK(seed(store, authorized, MemoryKind::Preference, "volume=40 for another user"));
     MemoryAgentRequest request;
-    request.task = binding.work.task_id;
+    request.work_id = binding.work_id;
     const auto job = fixture.service->submit(request, memory_context(binding.work));
     MIRA_CHECK(job && job.value().result.wait_for(3s) == std::future_status::ready);
     const auto &result = job.value().result.get();
@@ -206,7 +206,7 @@ int an_oversized_preference_leaves_other_memories_available() {
         MIRA_CHECK(seed(*fixture.memory, scope, MemoryKind::Preference, "volume=quiet"));
         MIRA_CHECK(seed(*fixture.memory, scope, MemoryKind::EnvironmentFact, "volume=limit"));
         MemoryAgentRequest request;
-        request.task = binding.work.task_id;
+        request.work_id = binding.work_id;
         const auto job = fixture.service->submit(request, memory_context(binding.work));
         MIRA_CHECK(job && job.value().result.wait_for(3s) == std::future_status::ready);
         const auto &result = job.value().result.get();

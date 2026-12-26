@@ -175,7 +175,7 @@ int routes_a_mixed_batch_without_bypassing_owners() {
             {fixture.runtime, user_event.session_sequence, user_event.event_id},
             "Use a concise tone"},
         SocialAttributeRecordingCandidate{room, message.value().message, {{"team", "invented"}}},
-        EventRecordingCandidate{work.scopes.front(), 8},
+        EventRecordingCandidate{work.work_id, work.scopes.front(), 8},
         SocialAttributeRecordingCandidate{room, message.value().message, {{"team", "Backend"}}},
         SocialRelationshipRecordingCandidate{
             room, message.value().message, {{"mentors", "Chen", "mentor Chen", true}}},

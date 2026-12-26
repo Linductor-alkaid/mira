@@ -86,6 +86,7 @@ void InteractionCoordinator::Impl::stage_memory(
         return;
     }
     MemoryWorkBinding binding;
+    binding.work_id = work.binding.work_id;
     binding.principal = input.principal;
     binding.work.task_id = task.task_id;
     binding.work.session_id = task.session_id;
@@ -171,7 +172,7 @@ void InteractionCoordinator::Impl::activate_memory(TaskId task) {
             return;
         }
         MemoryAgentRequest request;
-        request.task = task;
+        request.work_id = work.binding.work_id;
         request.mode = MemoryAgentMode::Recall;
         const auto latest = work.binding.user_constraints.empty()
                                 ? std::string{}
@@ -265,7 +266,7 @@ Result<MemoryAgentHandle> InteractionCoordinator::Impl::start_settled_memory(
                (inherited && inherited());
     };
     MemoryAgentRequest request;
-    request.task = work.binding.work.task_id;
+    request.work_id = work.binding.work_id;
     request.mode = MemoryAgentMode::Record;
     request.write_scope =
         memory_session_scope(work.binding.principal, work.binding.work.session_id);

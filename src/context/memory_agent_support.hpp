@@ -117,6 +117,9 @@ struct MemoryAgentService::State final : std::enable_shared_from_this<State> {
     std::mutex close_mutex;
     std::condition_variable cv;
     std::map<TaskId, Work> works;
+    [[nodiscard]] Work *find_work(MemoryWorkId) noexcept;
+    [[nodiscard]] Result<MemoryWorkId> work_id_for(TaskId) const;
+    [[nodiscard]] const Work *find_work(MemoryWorkId) const noexcept;
     std::map<OperationId, std::shared_ptr<Job>> jobs;
     bool closing = false;
     bool initialized = false;

@@ -38,11 +38,11 @@ int external_dialog_episode_lifecycle() {
     binding.principal = principal;
     binding.work = work;
     binding.scopes = {scope};
-    MIRA_CHECK(memory.bind(std::move(binding)));
+    MIRA_CHECK(memory.bind(binding));
     MIRA_CHECK(memory.retire(task));
     MemoryAgentRequest request;
     request.mode = MemoryAgentMode::Record;
-    request.task = task;
+    request.work_id = binding.work_id;
     request.write_scope = scope;
     const auto job = memory.submit(request, context);
     MIRA_CHECK(job && job.value().result.wait_for(3s) == std::future_status::ready);
@@ -116,9 +116,10 @@ int external_dialog_episode_lifecycle() {
     const auto new_scope = memory_session_scope(principal, next);
     const auto new_settlement = EventId::generate();
     MIRA_CHECK(append_answered_conversation(*events, host.runtime, new_settlement, new_input));
-    MIRA_CHECK(restarted.bind(binding_for(principal, work, new_scope)));
+    auto new_binding = binding_for(principal, work, new_scope);
+    MIRA_CHECK(restarted.bind(new_binding));
     MIRA_CHECK(restarted.retire(work.task_id));
-    request.task = work.task_id;
+    request.work_id = new_binding.work_id;
     request.write_scope = new_scope;
     const auto fresh = restarted.submit(request, new_input);
     MIRA_CHECK(fresh && fresh.value().result.wait_for(3s) == std::future_status::ready);
@@ -306,7 +307,7 @@ int user_scope_resumes_after_lost_journal_acknowledgements() {
 
     MemoryAgentRequest compress;
     compress.mode = MemoryAgentMode::Compress;
-    compress.task = task;
+    compress.work_id = host.service->work_id_for(task).value();
     compress.history = {history_text("Prior detail"), history_text("Thanks")};
     const auto submitted = host.service->submit(compress, memory_context(work));
     MIRA_CHECK(submitted);

@@ -6,6 +6,8 @@ using memory_agent_support::error;
 Result<void> MemoryAgentService::State::validate_binding(const MemoryWorkBinding &binding) const {
     if (auto valid = validate(); !valid)
         return valid;
+    if (binding.work_id.is_nil())
+        return error(ErrorCode::InvalidArgument, "memory work id is nil");
     if (binding.work.task_id.is_nil() || binding.work.session_id.is_nil() ||
         binding.work.goal.empty() || binding.work.goal.size() > 16 * 1024 ||
         binding.principal.tenant_id.is_nil() || binding.principal.user_id.is_nil() ||
@@ -72,7 +74,9 @@ Result<std::uint64_t> MemoryAgentService::stage_input(MemoryWorkBinding binding)
     for (const auto &scope : binding.scopes)
         if (s.blocked_scopes.contains(memory_agent_support::scope_key(scope)))
             return error(ErrorCode::PermissionDenied, "erased memory scope cannot be rebound");
-    const auto found = s.works.find(binding.work.task_id);
+    const auto found = std::find_if(s.works.begin(), s.works.end(), [&](const auto &entry) {
+        return entry.second.binding.work_id == binding.work_id;
+    });
     if (found == s.works.end()) {
         if (s.works.size() >= s.config.max_works)
             return error(ErrorCode::ResourceExhausted, "memory work capacity exceeded");
@@ -80,6 +84,8 @@ Result<std::uint64_t> MemoryAgentService::stage_input(MemoryWorkBinding binding)
         work.binding = std::move(binding);
         work.input_pending = true;
         const auto task = work.binding.work.task_id;
+        if (s.works.contains(task))
+            return error(ErrorCode::AlreadyExists, "memory business task is already bound");
         return s.works.emplace(task, std::move(work)).first->second.revision;
     }
     if (!found->second.active || found->second.revoked)

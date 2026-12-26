@@ -78,13 +78,14 @@
   - [x] 完成记忆工作身份与装配契约审查：提出独立的 `MemoryWorkId`、`MemoryWorkSpec`、
     canonical event partition 和 work-owner 操作上下文，禁止复用业务 `TaskId`、外部
     `SessionId` 或 `AgentLoopSpec` 伪造记忆工作。详见 [DEC-330](../decisions/DEC-330-memory-work-identity.md)。
-    `DEC-330` 仍为 Proposed；在维护者接受前不得进入实现接线。
+    `DEC-330` 已接受；实现按独立切片推进，尚未宣称完成 Runtime owner、持久化恢复或操作上下文改造。
   - [x] 形成记忆整理端到端生命周期设计：明确事件即时持久化与批量整理解耦、事项安全封闭边界、长度/时间窗口、`MemoryWorkBatch`、Record/Compress/Recall 顺序、上下文裁切、失败恢复与关闭语义。详见 [DEC-331](../decisions/DEC-331-memory-consolidation-lifecycle.md)。
     `DEC-331` 仍为 Proposed；在维护者接受前不得进入窗口协调器和记忆整理实现。
   - [x] `M48-05a` 建立 `MemoryWorkId`、不依赖业务任务的来源范围、批次状态转换和确定性来源身份契约；仅验证契约，不接入生产协调器。
     验证记录（2026-12-21）：`cmake --build build/debug --target mira_m48_memory_work_contract_test -j2`、`ctest --test-dir build/debug -R '^mira_m48_memory_work_contract_test$' --output-on-failure`、`python3 tools/check_architecture.py`、`python3 tools/check_docs.py .` 和 `git diff --check` 均通过。测试覆盖来源范围确定性身份、来源 revision 变化、独立工作身份校验、批次状态推进及非法来源范围拒绝。本切片未接入生产协调器、窗口扫描器或 `MemoryAgentService`。
   - [x] `M48-05b` 建立独立 `MemoryWorkSpec` owner 契约：固定 `MemoryWorkId`、事件来源分区、工作代次、目标约束快照和 scope allowlist；仅验证 owner 契约，不改造 `MemoryAgentService`。
     验证记录（2026-12-21）：在同一 `mira_m48_memory_work_contract_test` 中验证合法 spec、空 scope、空来源分区拒绝；未接入 Runtime、持久化恢复或生产协调器。
+  - [x] `M48-05c` 将 `MemoryAgentRequest` 的工作身份切换为独立 `MemoryWorkId`：绑定校验非空且不重复，取消、当前性和释放检查按 memory work identity 关联 job；业务 `TaskId` 仅保留为事件来源、上下文 owner 校验和过渡性 `work_id_for(TaskId)` 查询，不再进入请求对象。验证记录（2026-12-21）：构建并通过 12 个受影响的 M4/M30/M36 测试目标，`git diff --check` 通过；尚未改造 `State::works` 的主索引、`OperationContext` owner、Runtime 唯一装配或持久化恢复。
   - [ ] 记忆服务的真实 `IMemory` 装配、稳定记忆工作身份、processor 供给、恢复与关闭验收
     尚未闭合；在这些依赖完成前，不临时伪造 `TaskId`、不建立第二 owner，也不将 `open` 解锁。
 - [ ] `M48-13` 统一对外发布工具边界：`receive` 只接纳外部消息并唤醒对外智能体；只有显式

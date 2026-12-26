@@ -227,7 +227,7 @@ int full_wire_writes_recall_and_repairs() {
     context.deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
     transport->enqueue_json(200, embeddings_body({{1.0F, 0.1F}}));
     MemoryAgentRequest request;
-    request.task = binding.work.task_id;
+    request.work_id = binding.work_id;
     request.query = "keep answers short";
     auto handle = service.submit(request, context);
     MIRA_CHECK(handle.has_value());
@@ -355,7 +355,7 @@ int invalid_config_leaves_agent_untouched() {
     context.started_at = Timestamp::now();
     context.deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
     MemoryAgentRequest request;
-    request.task = binding.work.task_id;
+    request.work_id = binding.work_id;
     request.query = "totally unrelated wording";
     auto handle = service.submit(request, context);
     MIRA_CHECK(handle.has_value());

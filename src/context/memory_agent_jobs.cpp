@@ -151,7 +151,7 @@ Result<void> MemoryAgentService::State::emit(const Job &job, const char *type,
     append.event_id = EventId::generate();
     append.runtime_id = runtime;
     append.session_id = job.binding.work.session_id;
-    append.task_id = job.request.task;
+    append.task_id = job.binding.work.task_id;
     append.payload = {type, to_json_string(JsonValue{std::move(detail)}), EventClass::Diagnostic};
     // Durability of normal projection diagnostics is not a source guarantee.
     // Erasure barriers have a separate mandatory ProcessCrash ack.
@@ -194,39 +194,39 @@ Result<MemoryAgentHandle> MemoryAgentService::State::submit(MemoryAgentRequest r
                          "memory compression source exceeds byte capacity");
     }
     const std::lock_guard lock(mutex);
-    const auto found = works.find(request.task);
-    if (!initialized || closing || found == works.end() || found->second.revoked ||
-        found->second.input_pending ||
+    const auto *found = find_work(request.work_id);
+    if (!initialized || closing || found == nullptr || found->revoked ||
+        found->input_pending ||
         (request.mode != MemoryAgentMode::Record &&
-         (!found->second.active || !memory_agent_support::request_current(found->second.binding))))
+         (!found->active || !memory_agent_support::request_current(found->binding))))
         return error(ErrorCode::InvalidState, "memory work is not active");
-    if (!memory_agent_support::same_owner(context, found->second.binding.work))
+    if (!memory_agent_support::same_owner(context, found->binding.work))
         return error(ErrorCode::PermissionDenied, "memory job context does not own the work");
-    if (record_forget_held(found->second.binding))
+    if (record_forget_held(found->binding))
         return make_memory_error(MemoryDomainCode::ErasurePending,
                                  "memory work has a pending record forget");
-    if (request.expected_revision && *request.expected_revision != found->second.revision)
+    if (request.expected_revision && *request.expected_revision != found->revision)
         return error(ErrorCode::InvalidState, "captured memory source revision is stale");
     if (context.cancelled_or_expired(Timestamp::now()))
         return error(context.cancelled() ? ErrorCode::Cancelled : ErrorCode::DeadlineExceeded,
                      "memory job caller is interrupted");
     if (request.mode == MemoryAgentMode::Record &&
         (!request.write_scope ||
-         std::find(found->second.binding.scopes.begin(), found->second.binding.scopes.end(),
-                   *request.write_scope) == found->second.binding.scopes.end()))
+         std::find(found->binding.scopes.begin(), found->binding.scopes.end(),
+                   *request.write_scope) == found->binding.scopes.end()))
         return error(ErrorCode::PermissionDenied, "memory write scope is not authorized");
     if (jobs.size() >= config.max_jobs ||
         std::any_of(jobs.begin(), jobs.end(), [&](const auto &entry) {
-            return !entry.second->done && entry.second->request.task == request.task;
+            return !entry.second->done && entry.second->request.work_id == request.work_id;
         }))
         return error(ErrorCode::ResourceExhausted, "memory job capacity is exhausted");
     auto job = std::make_shared<Job>();
     job->request = std::move(request);
-    job->binding = found->second.binding;
-    job->revision = found->second.revision;
+    job->binding = found->binding;
+    job->revision = found->revision;
     if (job->request.mode == MemoryAgentMode::Record) {
-        job->record_through = found->second.record_through;
-        const auto &cursors = found->second.record_cursors;
+        job->record_through = found->record_through;
+        const auto &cursors = found->record_cursors;
         const auto cursor =
             cursors.find(memory_agent_support::scope_key(*job->request.write_scope));
         if (cursor != cursors.end()) {
@@ -313,8 +313,8 @@ void MemoryAgentService::State::run(const std::shared_ptr<Job> &job, kairo::Stop
                 outcome ? &outcome.value() : nullptr);
             !logged) {
             audit_error = logged.error();
-            if (auto work = works.find(job->request.task); work != works.end())
-                invalidate(work->second);
+            if (auto *work = find_work(job->request.work_id); work != nullptr)
+                invalidate(*work);
             outcome = logged.error();
         }
         // Drop potentially sensitive captured source before reporting cleanup.
@@ -699,10 +699,13 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
                 dependent.captured.clear();
                 for (const auto &[other_id, other] : jobs)
                     if (other_id != job->id && !other->done &&
-                        other->request.task == dependent.binding.work.task_id)
+                        other->request.work_id == dependent.binding.work_id)
                         other->cancelled.store(true);
             }
-            job->revision = works.at(job->request.task).revision;
+            if (auto *work = find_work(job->request.work_id); work != nullptr)
+                job->revision = work->revision;
+            else
+                return error(ErrorCode::DataLoss, "memory work disappeared during recording");
             result.revision = job->revision;
         }
         if (config.durable_record_pages) {
@@ -722,7 +725,10 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
     }
     {
         const std::lock_guard lock(mutex);
-        auto &work = works.at(job->request.task);
+        auto *work_ptr = find_work(job->request.work_id);
+        if (work_ptr == nullptr)
+            return error(ErrorCode::DataLoss, "memory work disappeared before result projection");
+        auto &work = *work_ptr;
         if (input.mode == MemoryAgentMode::Recall) {
             work.candidates = result.candidates;
             work.memory_candidates = result.memory_candidates;

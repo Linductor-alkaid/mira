@@ -4,6 +4,7 @@
 #include <mira/conversation_loop.hpp>
 #include <mira/memory_consolidation.hpp>
 #include <mira/memory_embedding.hpp>
+#include <mira/memory_work.hpp>
 #include <mira/model_context_admission.hpp>
 #include <mira/security.hpp>
 
@@ -138,6 +139,8 @@ struct PreferenceProposal final {
 };
 
 struct MemoryWorkBinding final {
+    // Independent owner identity for memory maintenance. It is not a business TaskId.
+    MemoryWorkId work_id = MemoryWorkId::generate();
     PrincipalContext principal;
     AgentLoopSpec work;
     // Host-authorized exact allowlist, tenant-bound; no model scope strings.
@@ -233,7 +236,8 @@ struct MemoryAgentModelConfig final {
 
 struct MemoryAgentRequest final {
     MemoryAgentMode mode = MemoryAgentMode::Recall;
-    TaskId task;
+    // Requests address the memory work owner, never a business task.
+    MemoryWorkId work_id;
     std::string query;
     // Record only; must belong to the work's exact allowlist.
     std::optional<MemoryScope> write_scope;
@@ -357,6 +361,9 @@ class MemoryAgentService final {
     // settled. Keeps scope erasure barriers and any outstanding result futures.
     // The trusted host must never reuse TaskIds. Pending jobs reject release.
     [[nodiscard]] Result<void> release_work(TaskId task);
+    // Resolve the currently bound maintenance identity for an owner-owned business task.
+    // Callers use this only to address a request; MemoryAgentRequest itself never carries TaskId.
+    [[nodiscard]] Result<MemoryWorkId> work_id_for(TaskId task) const;
     // Must precede out-of-service mutations; invalidates all dependent work.
     [[nodiscard]] Result<void> invalidate_scope(const MemoryScope &scope);
     [[nodiscard]] Result<ErasureResult> erase_scope(const MemoryScope &scope);

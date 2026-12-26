@@ -57,7 +57,7 @@ int real_memory_loop_runs_with_isolated_identity_and_validates_citations() {
     const auto binding = fixture.binding();
     MIRA_CHECK(fixture.service->bind(binding));
     MemoryAgentRequest request;
-    request.task = binding.work.task_id;
+    request.work_id = binding.work_id;
     request.mode = MemoryAgentMode::Compress;
     request.history = {history_text("never exceed volume 30"), history_text("recent input")};
     auto handle = fixture.service->submit(request, memory_context(binding.work));
@@ -190,7 +190,7 @@ int forged_sources_and_split_tool_groups_are_rejected() {
     MIRA_CHECK(fixture.service->bind(binding));
     MemoryAgentRequest request;
     request.mode = MemoryAgentMode::Compress;
-    request.task = binding.work.task_id;
+    request.work_id = binding.work_id;
     request.history = {history_text("old"), history_text("latest")};
     auto handle = fixture.service->submit(request, memory_context(binding.work));
     MIRA_CHECK(handle && handle.value().result.wait_for(3s) == std::future_status::ready);

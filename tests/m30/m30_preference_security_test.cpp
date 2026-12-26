@@ -42,7 +42,7 @@ int main() {
     const auto current = host.decide(pending.value());
     MIRA_CHECK(current);
     MemoryAgentRequest recall;
-    recall.task = host.binding.work.task_id;
+    recall.work_id = host.binding.work_id;
     recall.query = "tone";
     const auto handle = host.run([&] { return host.service->submit(recall, host.context()); });
     MIRA_CHECK(handle && handle.value().result.wait_for(3s) == std::future_status::ready);
