@@ -48,9 +48,6 @@ int validates_memory_work_owner_spec() {
     MIRA_CHECK(spec.validate());
 
     auto invalid = spec;
-    invalid.role = AgentRole::Decision;
-    MIRA_CHECK(!invalid.validate());
-    invalid = spec;
     invalid.scopes.clear();
     MIRA_CHECK(!invalid.validate());
     invalid = spec;

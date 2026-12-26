@@ -1,6 +1,5 @@
 #pragma once
 
-#include <mira/agent_role.hpp>
 #include <mira/core_contracts.hpp>
 #include <mira/digest.hpp>
 #include <mira/memory_contracts.hpp>
@@ -32,7 +31,6 @@ struct MemoryWorkSpec final {
     MemoryWorkId work_id;
     SessionId source_partition;
     std::uint64_t work_epoch = 0;
-    AgentRole role = AgentRole::Memory;
     std::string purpose;
     std::vector<MemoryScope> scopes;
     std::vector<std::string> constraints;
@@ -47,8 +45,6 @@ struct MemoryWorkSpec final {
             return memory_work_spec_error("memory work epoch is zero");
         if (schema_version.major != 1)
             return memory_work_spec_error("unsupported memory work schema version");
-        if (role != AgentRole::Memory)
-            return memory_work_spec_error("memory work role is not Memory");
         if (purpose.empty())
             return memory_work_spec_error("memory work purpose is empty");
         if (scopes.empty())

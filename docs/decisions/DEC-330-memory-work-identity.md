@@ -59,7 +59,6 @@ Mira 已确认记忆智能体是正式的内部智能体角色，但它不加入
   不是对外会话、社会对象会话或用户可见对话入口；
 - `std::uint64_t work_epoch`：授权、数据域或工作配置变更时递增，用于拒绝迟到结果；
 - 记忆工作的固定目标和约束快照；
-- 记忆角色标识 `AgentRole::Memory`，仅用于诊断和模型输入语义，不授予普通角色通信权限。
 
 `MemoryAgentRequest`、服务内部 `Work` 表、Record cursor、恢复记录和 `OperationContext`
 的 owner 校验必须改用 `MemoryWorkId + work_epoch`。不得继续通过 `TaskId` 作为 map key、
