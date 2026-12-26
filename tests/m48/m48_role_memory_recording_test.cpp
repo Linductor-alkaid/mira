@@ -27,6 +27,7 @@ class SettlementTailEventStore final : public IEventStore {
     Result<AppendReceipt> append(const AppendRequest &request) override {
         auto result = delegate_->append(request);
         if (result && request.payload.type == "MiraAgentRoleLoopSettled" &&
+            ++settlement_count_ == tail_after_settlement_ &&
             !tail_appended_.exchange(true)) {
             AppendRequest tail = request;
             tail.event_id = EventId::generate();
@@ -55,6 +56,8 @@ class SettlementTailEventStore final : public IEventStore {
     Result<void> flush(Durability durability) override { return delegate_->flush(durability); }
 
     std::atomic_bool tail_appended_{false};
+    std::atomic_size_t settlement_count_{0};
+    static constexpr std::size_t tail_after_settlement_ = 130;
 
   private:
     std::shared_ptr<SubagentTestLog> delegate_;
@@ -69,7 +72,7 @@ int role_settlement_is_recorded_by_the_runtime_memory_agent() {
     std::mutex processor_mutex;
     std::condition_variable processor_cv;
     bool processor_called = false;
-    std::vector<EventEnvelope> recorded_events;
+    std::vector<std::vector<EventEnvelope>> recorded_pages;
 
     const auto principal = [&] {
         PrincipalContext value;
@@ -88,7 +91,7 @@ int role_settlement_is_recorded_by_the_runtime_memory_agent() {
             {
                 const std::lock_guard lock(processor_mutex);
                 processor_called = true;
-                recorded_events = input.events;
+                recorded_pages.push_back(input.events);
             }
             processor_cv.notify_all();
             return MemoryAgentProposal{};
@@ -110,23 +113,34 @@ int role_settlement_is_recorded_by_the_runtime_memory_agent() {
     roles.loop.tools = model.registry_;
     MIRA_CHECK(runtime.configure_agent_role_runtime(std::move(roles)));
 
-    MIRA_CHECK(runtime.accept_external_agent_message({"memory-e2e-1", "remember this turn"}));
+    MIRA_CHECK(runtime.accept_external_agent_message({"memory-e2e-0", "remember turn 0"}));
     MIRA_CHECK(events->wait("MiraAgentRoleLoopSettled"));
+    {
+        const std::lock_guard lock(processor_mutex);
+        MIRA_CHECK(!processor_called);
+    }
+    for (std::size_t index = 1; index < 130; ++index) {
+        MIRA_CHECK(runtime.accept_external_agent_message(
+            {"memory-e2e-" + std::to_string(index), "remember turn " + std::to_string(index)}));
+        MIRA_CHECK(events->wait("MiraAgentRoleLoopSettled", index + 1));
+    }
     {
         std::unique_lock lock(processor_mutex);
         MIRA_CHECK(processor_cv.wait_for(lock, 3s, [&] { return processor_called; }));
     }
 
-    MIRA_CHECK(!recorded_events.empty());
+    MIRA_CHECK(!recorded_pages.empty());
     bool saw_settlement = false;
-    for (const auto &event : recorded_events)
-        saw_settlement = saw_settlement || event.payload.type == "MiraAgentRoleLoopSettled";
+    bool saw_tail = false;
+    for (const auto &page : recorded_pages)
+        for (const auto &event : page) {
+            saw_settlement = saw_settlement || event.payload.type == "MiraAgentRoleLoopSettled";
+            saw_tail = saw_tail || event.payload.type == "MiraTestEventAfterSettlement";
+        }
     MIRA_CHECK(saw_settlement);
     MIRA_CHECK(event_store->tail_appended_.load());
-    bool saw_tail = false;
-    for (const auto &event : recorded_events)
-        saw_tail = saw_tail || event.payload.type == "MiraTestEventAfterSettlement";
     MIRA_CHECK(!saw_tail);
+    MIRA_CHECK(events->wait("MiraAgentRoleHistoryWindowReleased"));
 
     MIRA_CHECK(events->wait("mira.memory-agent.completed.v1"));
     const MemoryScope scope{MemoryScopeKind::Agent, "mira", principal.tenant_id.to_string()};
@@ -134,10 +148,14 @@ int role_settlement_is_recorded_by_the_runtime_memory_agent() {
     query.scopes = {scope};
     query.text = "conversation answered";
     const auto recalled = memory_fixture.memory->query(query);
-    MIRA_CHECK(recalled && recalled.value().records.size() == 1);
-    MIRA_CHECK(recalled.value().records.front().kind == MemoryKind::Episode);
-    MIRA_CHECK(recalled.value().records.front().statement.find("conversation answered") !=
-               std::string::npos);
+    MIRA_CHECK(recalled && !recalled.value().records.empty());
+    bool saw_episode = false;
+    for (const auto &record : recalled.value().records) {
+        saw_episode = saw_episode ||
+                      (record.kind == MemoryKind::Episode &&
+                       record.statement.find("conversation answered") != std::string::npos);
+    }
+    MIRA_CHECK(saw_episode);
 
     MIRA_CHECK(runtime.finish_shutdown().clean);
     return 0;

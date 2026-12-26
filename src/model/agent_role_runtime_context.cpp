@@ -29,6 +29,27 @@ std::string bounded_summary(std::string_view value) {
 constexpr std::size_t kMaxRoleHistoryItems = 256;
 constexpr std::size_t kMaxRoleHistoryBytes = 256 * 1024;
 
+std::size_t history_encoded_size(const std::vector<ModelInputItem> &items) {
+    ModelRequest request;
+    request.input = items;
+    return to_json_string(model_request_to_json(request)).size();
+}
+
+bool history_exceeds_memory_window(const std::vector<ModelInputItem> &history) {
+    return history.size() > kMaxRoleHistoryItems ||
+           history_encoded_size(history) > kMaxRoleHistoryBytes;
+}
+
+std::vector<ModelInputItem> bounded_history_items(const std::vector<ModelInputItem> &source) {
+    std::vector<ModelInputItem> history = source;
+    while (!history.empty() && history_exceeds_memory_window(history)) {
+        history.erase(history.begin());
+        while (!history.empty() && !continuous_support::complete_protocol(history))
+            history.erase(history.begin());
+    }
+    return history;
+}
+
 std::string context_item_text(const ContextItem &item) {
     std::string text;
     for (const auto &part : item.content)
@@ -41,21 +62,8 @@ std::string context_item_text(const ContextItem &item) {
 }
 
 JsonValue bounded_history_json(const std::vector<ModelInputItem> &source) {
-    std::vector<ModelInputItem> history = source;
-    const auto encoded_size = [](const std::vector<ModelInputItem> &items) {
-        ModelRequest request;
-        request.input = items;
-        return to_json_string(model_request_to_json(request)).size();
-    };
-    while (!history.empty() &&
-           (history.size() > kMaxRoleHistoryItems ||
-            encoded_size(history) > kMaxRoleHistoryBytes)) {
-        history.erase(history.begin());
-        while (!history.empty() && !continuous_support::complete_protocol(history))
-            history.erase(history.begin());
-    }
     ModelRequest request;
-    request.input = std::move(history);
+    request.input = bounded_history_items(source);
     return *model_request_to_json(request).find("input");
 }
 
@@ -243,6 +251,46 @@ Result<JsonValue> AgentRoleRuntime::remove_role_context(AgentRole role, std::str
     if (auto persisted = persist_role_checkpoint(role, context); !persisted)
         return persisted.error();
     return JsonValue{JsonValue::Object{{"removed", true}, {"context_id", item_id}}};
+}
+
+bool AgentRoleRuntime::role_memory_window_ready(AgentRole role) const {
+    const std::lock_guard lock(mutex_);
+    const auto *active = active_role(role);
+    if (closed_ || active == nullptr || active->history.empty())
+        return false;
+    // A history window is eligible only when the retained protocol is complete.
+    // This prevents Record from treating an unfinished native tool exchange as
+    // a closed prefix.
+    return history_exceeds_memory_window(active->history) &&
+           continuous_support::complete_protocol(active->history);
+}
+
+Result<void> AgentRoleRuntime::release_role_history_window(AgentRole role,
+                                                            const OperationContext &context) {
+    std::vector<ModelInputItem> trimmed;
+    {
+        const std::lock_guard lock(mutex_);
+        auto *active = active_role(role);
+        if (closed_ || active == nullptr)
+            return role_error(ErrorCode::InvalidState, "role history is not available");
+        if (!history_exceeds_memory_window(active->history))
+            return {};
+        if (!continuous_support::complete_protocol(active->history))
+            return role_error(ErrorCode::InvalidState,
+                              "role history has an unfinished protocol exchange");
+        trimmed = bounded_history_items(active->history);
+        if (trimmed.size() >= active->history.size())
+            return {};
+        active->history = std::move(trimmed);
+    }
+    if (auto recorded = append_event(
+            "MiraAgentRoleHistoryWindowReleased",
+            JsonValue::Object{{"role", agent_role_name(role)},
+                              {"reason", "closed_prefix_recorded"}},
+            context);
+        !recorded)
+        return recorded.error();
+    return {};
 }
 
 Result<ModelContextSnapshot> AgentRoleRuntime::role_context(const ModelRequest &request,

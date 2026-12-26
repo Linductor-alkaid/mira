@@ -1031,8 +1031,6 @@ void AgentRoleRuntime::run_turn(ActiveRoleLoop &active, kairo::StopToken stop) {
         else if (result && result.value().outcome == ConversationOutcome::Answered)
             active.loop->retain_role_output(result.value().answer);
         lock.unlock();
-        const auto checkpoint = stop.stop_requested() ? Result<void>{}
-                                                        : persist_role_checkpoint(spec.role, context);
         Result<AppendReceipt> recorded{role_error(ErrorCode::Internal, "role settlement recording failed")};
         try {
             JsonValue::Object payload{
@@ -1049,9 +1047,13 @@ void AgentRoleRuntime::run_turn(ActiveRoleLoop &active, kairo::StopToken stop) {
                 role_error(ErrorCode::Internal, "role settlement recording raised an exception");
         }
         Result<void> memory_recorded;
-        if (recorded && !stop.stop_requested()) {
+        if (recorded && !stop.stop_requested() && result &&
+            result.value().outcome != ConversationOutcome::Cancelled &&
+            role_memory_window_ready(spec.role)) {
             memory_recorded =
                 record_role_memory(spec.role, recorded.value().session_sequence, context);
+            if (memory_recorded)
+                memory_recorded = release_role_history_window(spec.role, context);
             if (!memory_recorded)
                 (void)append_event(
                     "MiraAgentRoleMemoryRecordFailed",
@@ -1059,6 +1061,8 @@ void AgentRoleRuntime::run_turn(ActiveRoleLoop &active, kairo::StopToken stop) {
                                       {"reason", memory_recorded.error().safe_message}},
                     context, spec.task_id);
         }
+        const auto checkpoint = stop.stop_requested() ? Result<void>{}
+                                                        : persist_role_checkpoint(spec.role, context);
         lock.lock();
         if (!checkpoint)
             active.failure = checkpoint.error();

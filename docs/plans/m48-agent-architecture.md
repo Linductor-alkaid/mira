@@ -727,3 +727,19 @@ Record 请求构造、`more_pending` 分页消费、取消/截止检查和 Execu
 验证记录（2026-12-21）：`cmake --build build/debug -j10 --target mira_core mira_m48_role_memory_recording_test`、
 `./build/debug/tests/mira_m48_role_memory_recording_test`、`git diff --check`、
 `python3 tools/check_architecture.py` 和 `python3 tools/check_docs.py .` 均通过。
+### M48-05h：长度窗口触发安全封闭前缀整理（2026-12-21）
+
+角色运行时复用现有角色历史检查点的 256 条目/256 KiB 上限作为**上下文长度窗口**：
+历史未超窗时不唤起记忆智能体；超窗时只有在整个保留协议流满足
+`continuous_support::complete_protocol()` 的情况下，才用本轮结算水位调用
+`MemoryAgentService::record_closed_prefix()`。Record 成功后才移除已被窗口替代的最老完整协议前缀，并写入
+`MiraAgentRoleHistoryWindowReleased` 事件；Record 失败保留原始历史并只写入可观察失败事件。
+
+本切片没有把历史条目数当作 Mira 的行为预算，也没有新增 AgentLoop、线程、调度器或第二记忆服务。
+它只落地了长度窗口的最小闭环；时间窗口、持续事项跨回合边界、Compress 检查点、长期周期整理、
+遗忘/容量治理、重启恢复和 Mirage/Miracle 接线仍未实现。
+
+验证记录（2026-12-21）：`cmake --build build/debug -j10` 与 `ctest --test-dir build/debug --output-on-failure`
+通过（227/227）；`mira_m48_role_memory_recording_test` 验证单轮未唤起记忆智能体，达到历史长度窗口后
+才触发 Record；Record 前追加的结算后尾事件不进入该批次；Record 成功后发生历史窗口释放；
+`python3 tools/check_architecture.py`、`python3 tools/check_docs.py .` 和 `git diff --check` 均通过。

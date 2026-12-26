@@ -180,6 +180,9 @@ class AgentRoleRuntime final {
     role_tools(AgentRole role, const std::shared_ptr<TaskAgentRuntime> &tasks);
     [[nodiscard]] Result<ModelContextSnapshot> role_context(const ModelRequest &request,
                                                              const OperationContext &context);
+    [[nodiscard]] bool role_memory_window_ready(AgentRole role) const;
+    [[nodiscard]] Result<void> release_role_history_window(
+        AgentRole role, const OperationContext &context = {});
     [[nodiscard]] Result<std::vector<ContextItemId>> refresh_role_context(AgentRole role,
                                                                            std::string query);
     [[nodiscard]] Result<JsonValue> recall_role_context(AgentRole role, std::string query,
