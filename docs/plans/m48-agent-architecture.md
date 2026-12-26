@@ -79,6 +79,8 @@
     canonical event partition 和 work-owner 操作上下文，禁止复用业务 `TaskId`、外部
     `SessionId` 或 `AgentLoopSpec` 伪造记忆工作。详见 [DEC-330](../decisions/DEC-330-memory-work-identity.md)。
     `DEC-330` 仍为 Proposed；在维护者接受前不得进入实现接线。
+  - [x] 形成记忆整理端到端生命周期设计：明确事件即时持久化与批量整理解耦、事项安全封闭边界、长度/时间窗口、`MemoryWorkBatch`、Record/Compress/Recall 顺序、上下文裁切、失败恢复与关闭语义。详见 [DEC-331](../decisions/DEC-331-memory-consolidation-lifecycle.md)。
+    `DEC-331` 仍为 Proposed；在维护者接受前不得进入窗口协调器和记忆整理实现。
   - [ ] 记忆服务的真实 `IMemory` 装配、稳定记忆工作身份、processor 供给、恢复与关闭验收
     尚未闭合；在这些依赖完成前，不临时伪造 `TaskId`、不建立第二 owner，也不将 `open` 解锁。
 - [ ] `M48-13` 统一对外发布工具边界：`receive` 只接纳外部消息并唤醒对外智能体；只有显式
