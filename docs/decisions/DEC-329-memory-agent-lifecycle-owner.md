@@ -107,20 +107,3 @@ Executor worker，等待需要完成的有限记忆工作，最后执行 Executo
 - 限制：本切片只闭合 Runtime owner 与基础生命周期，不代表真实宿主已经提供最终
   `IMemory`、processor、稳定 `MemoryWorkId` 恢复或角色提交接线；没有移除
   `InteractionCoordinator::set_memory_service()`，也没有解锁 `ManagedConversation::open`。
-
-## M48-05f 实现记录（2026-12-21）
-
-- 变更：新增 `MemoryWorkSubmitter` 作为角色到 Runtime 的窄回调；`AgentRoleRuntime`
-  仅保存该回调并转发已经准备好的 `MemoryAgentRequest`。`MiraRuntime::submit_memory_work()`
-  是唯一服务提交边界，检查 Runtime 仍处于 `Running` 且唯一 `MemoryAgentService` 已配置后，
-  再调用现有 `MemoryAgentService::submit()`。Runtime 拒绝角色配置注入另一条 submitter，
-  防止形成第二个 owner 或宿主旁路。
-- 代码证据：`src/internal/mira/memory_agent.hpp`、
-  `src/internal/mira/agent_role_runtime.hpp`、`src/model/agent_role_runtime.cpp`、
-  `src/internal/mira/runtime.hpp`、`src/runtime/runtime.cpp`。
-- 验证：`mira_core` 构建通过；`mira_m48_memory_submission_seam_test` 通过，覆盖未配置
-  owner、非 Running Runtime、角色回调转发和角色关闭后的拒绝；`git diff --check`、
-  `python3 tools/check_docs.py .` 与 `python3 tools/check_architecture.py` 通过。
-- 限制：该 seam 不替代 `MemoryWorkBinding`、稳定 `MemoryWorkId` 恢复或窗口协调器；
-  当前没有角色生产并提交完整 `MemoryAgentRequest`，`offer_to_memory()` 仍只是证据记录。
-  因此本记录不宣称记忆智能体已完成生产接线。

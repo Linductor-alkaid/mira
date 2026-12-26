@@ -72,9 +72,9 @@
     `provenance`；模型重复引用不会重复计数，历史上只保留首个来源的候选也不会丢失其余来源。
   - [ ] 仍缺长期整理接线；Mira 自身情绪状态来源尚未实现，因此当前只能接收该分量，不能凭空补造。
   - [x] 完成记忆智能体生命周期审计：确认 `MiraRuntime` 内部装配层应作为唯一
-    `MemoryAgentService` owner；`AgentRoleRuntime` 只保留窄的记忆工作提交 seam，不把记忆
-    角色加入 `send_message` 普通通信图。现有 `offer_to_memory()` 仍只是证据记录，不能当作
-    记忆准入或整理已经接线。详见 [DEC-329](../decisions/DEC-329-memory-agent-lifecycle-owner.md)。
+    `MemoryAgentService` owner；记忆角色不加入 `send_message` 普通通信图。现有
+    `offer_to_memory()` 仍只是证据记录，不能当作记忆准入或整理已经接线。详见
+    [DEC-329](../decisions/DEC-329-memory-agent-lifecycle-owner.md)。
   - [x] 完成记忆工作身份与装配契约审查：提出独立的 `MemoryWorkId`、`MemoryWorkSpec`、
     canonical event partition 和 work-owner 操作上下文，禁止复用业务 `TaskId`、外部
     `SessionId` 或 `AgentLoopSpec` 伪造记忆工作。详见 [DEC-330](../decisions/DEC-330-memory-work-identity.md)。
@@ -88,7 +88,6 @@
   - [x] `M48-05c` 将 `MemoryAgentRequest` 的工作身份切换为独立 `MemoryWorkId`：绑定校验非空且不重复，取消、当前性和释放检查按 memory work identity 关联 job；业务 `TaskId` 仅保留为事件来源、上下文 owner 校验和过渡性 `work_id_for(TaskId)` 查询，不再进入请求对象。验证记录（2026-12-21）：构建并通过 12 个受影响的 M4/M30/M36 测试目标，`git diff --check` 通过；尚未改造 `State::works` 的主索引、`OperationContext` owner、Runtime 唯一装配或持久化恢复。
   - [x] `M48-05d` 将 `MemoryAgentService::State::works` 的唯一主索引切换为 `MemoryWorkId`：绑定、输入暂存和释放按 work identity 直接寻址；仍需按业务 `TaskId` 查询的生命周期、记录、偏好和 seam 代码统一经过 `find_work(TaskId)`，不维护第二个可变索引。验证记录（2026-12-21）：`mira_core` 构建通过，受影响的 M4/M30/M36 测试 12/12 通过，`git diff --check`、文档检查和架构检查通过；未涉及 `OperationContext` owner、Runtime 唯一装配、稳定 identity 持久化恢复或协调器接线。
   - [x] `M48-05e` 将 `MiraRuntime` 设为唯一 `MemoryAgentService` 生命周期 owner：由 Runtime 使用自己的 Kairo Executor 根据显式 `MemoryAgentRuntimeConfig` 创建并初始化服务，拒绝空依赖、非运行态配置和重复配置，并在 Runtime 关闭阶段先于角色/任务 owner 协作关闭。新增只读配置状态查询；未开放第二入口。验证记录（2026-12-21）：`mira_core` 构建通过，新增 owner 契约测试及受影响的 M48 测试共 3/3 通过，`git diff --check`、文档检查和架构检查通过。该切片未接入角色提交 seam、`InteractionCoordinator` 历史路径、`OperationContext` owner、稳定身份恢复或 `open`。
-  - [x] `M48-05f` 建立 Runtime 到角色的窄记忆工作提交 seam：`MiraRuntime` 只转发已准备好的 `MemoryAgentRequest` 到唯一 `MemoryAgentService`，角色只持有 `MemoryWorkSubmitter` 回调，不获得 service、绑定、擦除或生命周期控制，也不增加 `send_message` 的 memory 地址。验证记录（2026-12-21）：`mira_core` 构建通过，`mira_m48_memory_submission_seam_test` 通过，覆盖 owner 未配置、Runtime 非 Running、角色回调转发、角色关闭后拒绝及 submitter 类型边界；`git diff --check`、文档检查和架构检查通过。本切片仍未伪造 `TaskId`、建立绑定/窗口协调器或把 `offer_to_memory()` 宣称为真实整理接线。
   - [ ] 记忆服务的真实 `IMemory` 装配、稳定记忆工作身份、processor 供给、恢复与关闭验收
     尚未闭合；在这些依赖完成前，不临时伪造 `TaskId`、不建立第二 owner，也不将 `open` 解锁。
 - [ ] `M48-13` 统一对外发布工具边界：`receive` 只接纳外部消息并唤醒对外智能体；只有显式

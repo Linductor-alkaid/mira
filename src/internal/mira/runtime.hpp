@@ -143,11 +143,6 @@ class MiraRuntime final {
     Result<void> configure_memory_agent_service(MemoryAgentRuntimeConfig config);
     [[nodiscard]] bool agent_role_runtime_configured() const noexcept;
     [[nodiscard]] bool memory_agent_service_configured() const noexcept;
-    // Narrow Core seam used by AgentRoleRuntime for already prepared memory
-    // work. Binding, erasure, cancellation and service lifecycle remain owned
-    // by MiraRuntime; this method only forwards submission to that one owner.
-    Result<MemoryAgentHandle> submit_memory_work(
-        MemoryAgentRequest request, const OperationContext &context = {});
     Result<ExternalAgentReceipt>
     accept_external_agent_message(ExternalAgentMessage message,
                                   const OperationContext &context = {});
