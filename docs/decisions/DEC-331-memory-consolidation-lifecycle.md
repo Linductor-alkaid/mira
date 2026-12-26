@@ -488,3 +488,15 @@ AgentLoop 或 Executor owner。
 
 本切片仍未实现窗口长度/时间扫描、持续事项边界识别、上下文裁切、长期周期整理、稳定身份
 持久化恢复、记忆工作重启恢复或 Mirage/Miracle 接入。
+
+## 16. M48-05g 统一安全封闭前缀协调入口（2026-12-21）
+
+角色运行时不再自行构造和消费多页 `MemoryAgentRequest`。`MemoryAgentService` 新增
+`record_closed_prefix()`，作为当前已证明安全封闭事件前缀的唯一 Record 协调入口：调用方只提供
+`MemoryWorkId`、授权写入 scope 和结算事件的 `SessionSequence` 水位；服务内部统一构造 Record
+请求、复用 `record_through`、消费 `more_pending`、检查取消/截止状态并回收 Executor 任务结果。
+
+该入口只协调已知封闭前缀，不负责发现长度/时间窗口，不判断持续事项边界，不裁切角色上下文，
+不推进新的长期游标，也不实现遗忘、容量治理或重启恢复。因此它是 M48-05f 安全水位接线的
+最小收敛，不是完整 `MiraMemoryCoordinator` 的替代品。后续真正的窗口协调器可以复用该入口，
+而无需让角色运行时重新维护一套 Record 调度逻辑。

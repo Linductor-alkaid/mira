@@ -712,3 +712,18 @@ receipt evidence 作为稳定消息 ID复用统一 `send_message` 投递给 `dec
 
 验证：`python3 tools/check_docs.py .` 通过；`git diff --check` 通过。未宣称记忆智能体已经
 运行，也未宣称 `ManagedConversation::open` 已解锁。
+
+### M48-05g：统一安全封闭前缀协调入口（2026-12-21）
+
+将角色运行时中重复的 Record 分页提交循环收敛到
+`MemoryAgentService::record_closed_prefix()`。角色回合只提供已经由
+`MiraAgentRoleLoopSettled` 证明的 `SessionSequence` 水位，记忆服务统一负责
+Record 请求构造、`more_pending` 分页消费、取消/截止检查和 Executor 结果回收。
+
+本切片没有引入窗口扫描器、私有定时器、第二 AgentLoop、第二事件库或 Harness 预算；
+也没有把当前接口误称为完整窗口协调器。长度/时间窗口发现、持续事项边界识别、上下文裁切、
+持久游标恢复和长期周期整理仍保持为后续独立任务。
+
+验证记录（2026-12-21）：`cmake --build build/debug -j10 --target mira_core mira_m48_role_memory_recording_test`、
+`./build/debug/tests/mira_m48_role_memory_recording_test`、`git diff --check`、
+`python3 tools/check_architecture.py` 和 `python3 tools/check_docs.py .` 均通过。

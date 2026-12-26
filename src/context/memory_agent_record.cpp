@@ -210,6 +210,40 @@ Result<void> MemoryAgentService::State::save_record_snapshot(const Job &job,
         {{"after", std::to_string(job.after_sequence)}, {"snapshot", std::to_string(snapshot)}});
 }
 
+Result<void> MemoryAgentService::record_closed_prefix(MemoryWorkId work_id,
+                                                        MemoryScope write_scope,
+                                                        SessionSequence through,
+                                                        OperationContext context) {
+    if (through == 0)
+        return memory_agent_support::error(ErrorCode::InvalidArgument,
+                                           "closed memory prefix must be positive");
+
+    bool more_pending = true;
+    while (more_pending) {
+        if (context.cancelled_or_expired(Timestamp::now()))
+            return memory_agent_support::error(ErrorCode::Cancelled,
+                                               "closed memory prefix recording was cancelled");
+
+        MemoryAgentRequest request;
+        request.mode = MemoryAgentMode::Record;
+        request.work_id = work_id;
+        request.write_scope = write_scope;
+        request.record_page_limit = kMaxRecordPagesPerJob;
+        request.record_through = through;
+
+        auto submitted = submit(std::move(request), context);
+        if (!submitted)
+            return submitted.error();
+        auto result = submitted.value().result.get();
+        if (auto reaped = reap(); !reaped)
+            return reaped.error();
+        if (!result)
+            return result.error();
+        more_pending = result.value().more_pending;
+    }
+    return {};
+}
+
 Result<void> MemoryAgentService::State::save_record_cursor(const Job &job,
                                                            const Work::RecordCursor &cursor,
                                                            const MemoryAgentResult &result) {

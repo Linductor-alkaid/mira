@@ -94,26 +94,8 @@ Result<void> AgentRoleRuntime::record_role_memory(AgentRole role,
     record_context.task_epoch = spec.task_epoch;
     record_context.deadline = context.deadline;
 
-    bool more_pending = true;
-    while (more_pending) {
-        MemoryAgentRequest request;
-        request.mode = MemoryAgentMode::Record;
-        request.work_id = work_id;
-        request.write_scope = scope;
-        request.record_page_limit = kMaxRecordPagesPerJob;
-        request.record_through = through;
-        auto submitted = memory->submit(std::move(request), record_context);
-        if (!submitted)
-            return submitted.error();
-        const auto result = submitted.value().result.get();
-        auto reaped = memory->reap();
-        if (!reaped)
-            return reaped.error();
-        if (!result)
-            return result.error();
-        more_pending = result.value().more_pending;
-    }
-    return {};
+    return memory->record_closed_prefix(work_id, std::move(scope), through,
+                                        std::move(record_context));
 }
 
 
