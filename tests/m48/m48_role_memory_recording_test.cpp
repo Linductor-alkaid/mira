@@ -66,6 +66,11 @@ class SettlementTailEventStore final : public IEventStore {
 int role_settlement_is_recorded_by_the_runtime_memory_agent() {
     MemoryAgentFixture memory_fixture;
     ConversationFixture model;
+    // Keep the provider context deliberately small so this test exercises the
+    // real ModelContextAdmission checkpoint watermark rather than a message
+    // count or serialized-byte threshold.
+    model.profile_->capabilities.limits.max_context_tokens = 4096;
+    model.profile_->capabilities.limits.max_output_tokens = 512;
     auto outward = std::make_shared<SubagentProbe>();
     auto events = std::make_shared<SubagentTestLog>();
     auto event_store = std::make_shared<SettlementTailEventStore>(events);

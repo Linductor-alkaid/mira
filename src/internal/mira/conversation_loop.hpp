@@ -102,6 +102,16 @@ struct ConversationLoopResult final {
     std::uint64_t history_transforms = 0;
     std::uint64_t history_transform_degradations = 0;
 
+    // The last complete provider request's context admission. This is an
+    // observation of the actual assembled request, not a Harness budget.
+    // Consumers may use its budget/checkpoint signal and per-item accounting
+    // to trigger memory consolidation without inventing a second tokenizer.
+    std::optional<PreparedModelContext> last_context_admission{};
+    // History present immediately before that admitted provider request. It
+    // lets the role runtime map admission accounting back to its own history;
+    // it is not a second copy of the durable conversation state.
+    std::vector<ModelInputItem> last_request_history{};
+
     // Durable ConversationSettled append, when the configured store confirms it.
     // Consumers must still validate outcome and linked answer evidence.
     std::optional<AppendReceipt> settlement_receipt{};

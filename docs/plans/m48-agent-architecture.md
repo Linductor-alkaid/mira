@@ -727,19 +727,33 @@ Record 请求构造、`more_pending` 分页消费、取消/截止检查和 Execu
 验证记录（2026-12-21）：`cmake --build build/debug -j10 --target mira_core mira_m48_role_memory_recording_test`、
 `./build/debug/tests/mira_m48_role_memory_recording_test`、`git diff --check`、
 `python3 tools/check_architecture.py` 和 `python3 tools/check_docs.py .` 均通过。
-### M48-05h：长度窗口触发安全封闭前缀整理（2026-12-21）
+### M48-05h：长度窗口触发安全封闭前缀整理（2026-12-21，历史切片）
 
-角色运行时复用现有角色历史检查点的 256 条目/256 KiB 上限作为**上下文长度窗口**：
-历史未超窗时不唤起记忆智能体；超窗时只有在整个保留协议流满足
-`continuous_support::complete_protocol()` 的情况下，才用本轮结算水位调用
-`MemoryAgentService::record_closed_prefix()`。Record 成功后才移除已被窗口替代的最老完整协议前缀，并写入
-`MiraAgentRoleHistoryWindowReleased` 事件；Record 失败保留原始历史并只写入可观察失败事件。
+本切片首次把角色历史窗口接入记忆 Record。其最初实现曾使用 256 条目/256 KiB 的角色检查点
+上限作为代理阈值；该代理已由 M48-05i 替换，不再是当前上下文长度判定依据。
 
-本切片没有把历史条目数当作 Mira 的行为预算，也没有新增 AgentLoop、线程、调度器或第二记忆服务。
-它只落地了长度窗口的最小闭环；时间窗口、持续事项跨回合边界、Compress 检查点、长期周期整理、
-遗忘/容量治理、重启恢复和 Mirage/Miracle 接线仍未实现。
+Record 仍只在 `continuous_support::complete_protocol()` 证明协议流闭合后执行，且 Record 成功后才允许
+释放历史；时间窗口、持续事项跨回合边界、Compress 检查点、长期周期整理、遗忘/容量治理、重启恢复
+和 Mirage/Miracle 接线仍未实现。
 
-验证记录（2026-12-21）：`cmake --build build/debug -j10` 与 `ctest --test-dir build/debug --output-on-failure`
-通过（227/227）；`mira_m48_role_memory_recording_test` 验证单轮未唤起记忆智能体，达到历史长度窗口后
-才触发 Record；Record 前追加的结算后尾事件不进入该批次；Record 成功后发生历史窗口释放；
-`python3 tools/check_architecture.py`、`python3 tools/check_docs.py .` 和 `git diff --check` 均通过。
+### M48-05i：基于实际上下文 token 水位触发角色记忆整理（2026-12-21）
+
+角色记忆整理不再依据 `ModelInputItem` 数量或 JSON 序列化字节数。每次真实模型调用由现有
+`ModelContextAdmission` 统一组装并估算完整请求（系统提示、请求信封、角色历史、工具 schema、供应商
+开销及图片/文件估算），`ConversationLoopResult` 保存该次真实 admission 结果及请求前历史快照。
+角色运行时仅使用该结果的 `checkpoint_recommended` 作为整理触发信号；这表示实际模型上下文达到既有
+checkpoint 水位，不是 Harness 的工具轮次、Agent 轮次或任务时长预算。
+
+Record 成功后，角色运行时复用同一次 admission 的逐项 token 估算，将历史从最早的完整协议前缀开始
+释放到现有 trim 水位；不会重新构造一个缺少系统提示、工具和上下文检索项的“历史专用请求”，也不引入
+第二套 token counter。Record 失败仍保留原始历史。检查点序列化保留当前历史，不再偷偷套用条目数/字节数
+上限。
+
+本切片明确不实现时间窗口。时间窗口候选发现留给后续 M48-05j，届时使用 `EventEnvelope.timestamp`，
+由 Kairo 周期任务统一扫描，不为每条事件创建独立倒计时；也不混入自然遗忘、容量治理或宿主接线。
+
+验证记录（2026-12-21）：`cmake --build build/debug -j10`、受影响测试
+`ctest --test-dir build/debug -R '^mira_m48_role_memory_recording_test$' --output-on-failure`、
+`git diff --check` 已执行并通过。测试显式使用较小模型上下文和输出上限，验证短历史不触发、实际 token
+checkpoint 水位触发 Record、Record 成功后释放历史以及结算后追加事件不进入此前批次。全量 `ctest`、
+`python3 tools/check_architecture.py` 和 `python3 tools/check_docs.py .` 仍待本切片提交前执行。

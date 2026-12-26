@@ -594,6 +594,8 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                             supplied.parts.empty() && history.empty();
         auto assembled = loop_support::assembled(build_request(
             discovery, spec, history, driver.feedback, user_instructions, supplied, context));
+        if (assembled)
+            result.last_request_history = history;
         if (assembled && continuation_items != 0 && continuation_observer_) {
             try {
                 auto observed = continuation_observer_(spec, continuation_items);
@@ -634,6 +636,8 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
     };
     const auto apply = [&](ConversationTurnRecord &record, const ModelRequest &request,
                            const ModelCallOutcome &outcome) {
+        if (outcome.context_admission.has_value())
+            result.last_context_admission = outcome.context_admission;
         if (tools_ && tools_->acknowledge_reads_)
             tools_->acknowledge_reads_(request.input, context);
         const auto parse_outcome = outcome.parse.outcome;

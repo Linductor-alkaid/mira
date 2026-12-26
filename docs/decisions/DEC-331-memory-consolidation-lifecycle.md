@@ -501,22 +501,28 @@ AgentLoop 或 Executor owner。
 最小收敛，不是完整 `MiraMemoryCoordinator` 的替代品。后续真正的窗口协调器可以复用该入口，
 而无需让角色运行时重新维护一套 Record 调度逻辑。
 
-## 17. M48-05h 长度窗口触发切片（2026-12-21）
+## 17. M48-05h 长度窗口触发切片（2026-12-21，历史决策）
 
-本切片把现有角色历史上限真正接入记忆 Record，但不扩大为完整的 MiraMemoryCoordinator。角色
-运行时仍即时写入全部事件；只有角色工作历史超过既有检查点的 256 条目或 256 KiB 上限，且
-`continuous_support::complete_protocol()` 证明当前历史没有未闭合的原生工具往返时，才以本轮
-`MiraAgentRoleLoopSettled` 的序号作为 `record_through` 调用统一
-`MemoryAgentService::record_closed_prefix()`。因此单轮短对话不会唤起记忆智能体，窗口触发也不会
-把未完成工具协议剪断。
+M48-05h 首次把角色历史窗口接入统一 `MemoryAgentService::record_closed_prefix()`。该切片曾以
+256 条目/256 KiB 作为代理阈值；该代理不具备模型上下文语义，已由 M48-05i 替换。
 
-Record 成功后，角色才把历史裁切到同一既有窗口上限，并追加
-`MiraAgentRoleHistoryWindowReleased`；Record 失败时不裁切原始历史，保留下一次尝试的证据。
-历史释放仍不是事件删除，且本切片没有实现时间窗口、持续事项跨回合边界、Compress 检查点、
-长期周期整理、遗忘/容量治理、重启恢复或宿主接线。
+## 18. M48-05i 实际上下文 admission 水位（2026-12-21）
 
-代码证据：`src/model/agent_role_runtime_context.cpp` 的
-`role_memory_window_ready()`、`release_role_history_window()` 和统一的
-`bounded_history_items()`；`src/model/agent_role_runtime.cpp` 的回合结算顺序；
-`tests/m48/m48_role_memory_recording_test.cpp` 验证单轮不触发、超出长度窗口后触发、结算后追加事件
-不进入此前批次以及成功后释放历史窗口。
+角色历史长度不得由 `ModelInputItem` 数量或 JSON 字节数代表。每次真实模型请求都必须经过现有
+`ModelContextAdmission`，由它统一估算完整组装请求及工具/供应商开销；`ConversationLoopResult` 保存
+最后一次真实 admission 和请求前历史快照。角色运行时只依据 admission 的
+`checkpoint_recommended` 触发 Record，明确不把上下文容量误称为 Harness 行为预算。
+
+Record 成功后，角色运行时使用同一 admission 的逐项 token 估算释放最早的完整协议前缀，目标回到现有
+trim 水位。它不再从角色运行时伪造一个缺少 system prompt、工具 schema、上下文候选和供应商开销的历史
+专用请求，也不新增第二套 token counter。Record 失败不裁切原始历史；检查点持久化不再隐式套用条目数或
+JSON 字节数上限。
+
+代码证据：`src/model/conversation_loop.cpp` 在真实 `ModelGateway::infer()` 返回后保存
+`PreparedModelContext` 和请求前历史；`src/model/agent_role_runtime_context.cpp` 的
+`role_memory_window_ready()` 读取真实 checkpoint 水位，`release_role_history_window()` 使用同一
+admission 的 `item_audit` 释放完整协议前缀；`tests/m48/m48_role_memory_recording_test.cpp` 将模型上下文
+和输出上限显式收小，验证 token 水位触发及成功释放。
+
+本决策不实现时间窗口。时间窗口候选发现仍属于后续 M48-05j：使用 `EventEnvelope.timestamp`，由 Kairo
+周期任务统一扫描，不为每条事件创建独立倒计时；自然遗忘、容量治理和宿主接线也不在本切片内。
