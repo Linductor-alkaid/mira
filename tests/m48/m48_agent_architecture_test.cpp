@@ -382,6 +382,53 @@ int outward_publishes_only_through_explicit_tool() {
     return 0;
 }
 
+int outward_publication_failure_is_recorded_without_delivery() {
+    RoleFixture fixture;
+    std::size_t attempts = 0;
+    std::string tool_event;
+    fixture.roles_log->on_append = [&tool_event](const AppendRequest &request) {
+        if (request.payload.type == "ToolExecuted")
+            tool_event = request.payload.data;
+    };
+    fixture.outward->script = {publish_external_call("contact-1", "uncertain delivery"),
+                               text_response("delivery was not confirmed")};
+    const auto publisher = [&attempts](const ExternalPublicationRequest &,
+                                       const OperationContext &) -> Result<JsonValue> {
+        ++attempts;
+        Error error;
+        error.code = ErrorCode::ExecutionUncertain;
+        error.domain = "mira.test.publisher";
+        error.safe_message = "channel did not confirm delivery";
+        return Result<JsonValue>{std::move(error)};
+    };
+    MIRA_CHECK(fixture.configure(false, {}, {}, {}, publisher));
+    MIRA_CHECK(fixture.runtime->accept_external_agent_message({"publish-failure-1", "send it"}));
+    MIRA_CHECK(fixture.roles_log->wait("MiraAgentRoleLoopSettled"));
+    MIRA_CHECK(attempts == 1);
+    MIRA_CHECK(fixture.roles_log->count("ToolExecuted") == 1);
+
+    const auto event = parse_json(tool_event);
+    MIRA_CHECK(event);
+    const auto *detail = event.value().find("detail");
+    MIRA_CHECK(detail != nullptr);
+    const auto *failed = detail->find("failed");
+    MIRA_CHECK(failed != nullptr && failed->as_boolean() && *failed->as_boolean());
+
+    const auto requests = fixture.outward->recorded();
+    MIRA_CHECK(requests.size() >= 2);
+    bool failed_receipt_replayed = false;
+    for (const auto &request : requests) {
+        for (const auto &item : request.input) {
+            for (const auto &part : item.content) {
+                if (const auto *result = std::get_if<ToolResultPart>(&part))
+                    failed_receipt_replayed = failed_receipt_replayed || result->failed;
+            }
+        }
+    }
+    MIRA_CHECK(failed_receipt_replayed);
+    return 0;
+}
+
 int publish_external_is_not_available_to_decision_role() {
     RoleFixture fixture;
     fixture.outward->script = {send_message_call("decision", "request review"),
@@ -807,6 +854,8 @@ int main() {
     if (const auto result = outward_text_does_not_publish_implicitly(); result != 0)
         return result;
     if (const auto result = outward_publishes_only_through_explicit_tool(); result != 0)
+        return result;
+    if (const auto result = outward_publication_failure_is_recorded_without_delivery(); result != 0)
         return result;
     if (const auto result = publish_external_is_not_available_to_decision_role(); result != 0)
         return result;
