@@ -12,6 +12,7 @@
 #include <mira/model_gateway.hpp>
 #include <mira/memory_agent.hpp>
 #include <mira/task_agent_runtime.hpp>
+#include <mira/detail/periodic_recovery_timer.hpp>
 
 #include <kairo/stop_token.hpp>
 #include <kairo/timer.hpp>
@@ -63,6 +64,11 @@ struct AgentRoleLoopConfig final {
     std::shared_ptr<IContextRetriever> context_retriever;
     RetrievalBudget context_retrieval_budget{};
     ConversationLoopConfig conversation;
+    // A configured wall-clock span moves only already-settled role prefixes into
+    // the memory Record path. Zero disables the scan until the deployment
+    // chooses an explicit policy; this is not a forgetting or capacity timer.
+    std::chrono::milliseconds memory_time_window{};
+    std::chrono::milliseconds memory_time_scan_interval{};
     // Optional until the deployment has a validated outward capability. When
     // present, only the Outward role receives the publish_external tool.
     ExternalPublisher external_publisher;
@@ -203,6 +209,10 @@ class AgentRoleRuntime final {
     [[nodiscard]] Result<void> record_role_memory(AgentRole role,
                                                    SessionSequence through,
                                                    const OperationContext &context);
+    [[nodiscard]] Result<void> scan_memory_time_window(const OperationContext &context);
+    [[nodiscard]] Result<std::optional<SessionSequence>>
+    find_time_window_candidate(AgentRole role, WallTimePoint cutoff) const;
+    [[nodiscard]] Result<void> start_memory_time_window_scan();
     [[nodiscard]] Result<void> persist_role_checkpoint(AgentRole role,
                                                         const OperationContext &context = {});
     void begin_role_context_generation(AgentRole role);
@@ -251,6 +261,9 @@ class AgentRoleRuntime final {
     RetrievalBudget context_retrieval_budget_{};
     std::shared_ptr<ICommitmentService> commitments_;
     std::shared_ptr<MemoryAgentService> memory_agent_;
+    std::unique_ptr<memory_recording_detail::PeriodicRecoveryTimer> memory_time_window_timer_;
+    std::chrono::milliseconds memory_time_window_{};
+    std::chrono::milliseconds memory_time_scan_interval_{};
     std::optional<PrincipalContext> memory_principal_;
     MemoryScope memory_scope_{};
     bool closed_ = false;

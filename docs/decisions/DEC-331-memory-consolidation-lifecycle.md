@@ -526,3 +526,18 @@ admission 的 `item_audit` 释放完整协议前缀；`tests/m48/m48_role_memory
 
 本决策不实现时间窗口。时间窗口候选发现仍属于后续 M48-05j：使用 `EventEnvelope.timestamp`，由 Kairo
 周期任务统一扫描，不为每条事件创建独立倒计时；自然遗忘、容量治理和宿主接线也不在本切片内。
+
+
+## 19. M48-05j：时间窗口候选发现与周期触发（2026-12-21）
+
+本切片把 C2/C4 的“发现候选”落到 `AgentRoleRuntime`，但不把它扩大成完整记忆协调器。
+
+- `AgentRoleLoopConfig::memory_time_window` 是明确的墙上时钟跨度；`memory_time_scan_interval` 是扫描周期。两个值未配置或为零时，不启动扫描，不凭空选择产品默认时间策略。
+- 扫描由现有 Kairo 管理的周期 timer 执行。它按角色任务的事件分区查询 `MiraAgentRoleLoopSettled`，以 `EventEnvelope.timestamp.wall < now - memory_time_window` 作为候选条件，并选择最新的已结算事件水位。
+- 只有已经结算的事件才能成为 `record_through`；正在进行的角色回合、结算之后追加的事件和没有可靠时间戳的 legacy 事件不会被截断到该批次。
+- 候选交给既有 `MemoryAgentService::record_closed_prefix()`，不新增第二个 Record 路线、第二个 AgentLoop、每事件独立 timer 或宿主侧记忆调用。索引读取不可用时只回退到同一 session 的顺序读取，不改变时间语义。
+- 本切片只发现并触发 Record，不负责持续事项边界识别、上下文历史释放、自然遗忘、容量治理、重启恢复或宿主接线。
+
+代码证据：`src/model/agent_role_runtime_memory.cpp` 的 `find_time_window_candidate()` 使用 `EventSliceQuery::recorded_before` 并复用 `record_closed_prefix()`；`start_memory_time_window_scan()` 使用 Kairo 周期 timer；`src/model/agent_role_runtime.cpp` 在关闭时先停止并等待该 timer。
+
+验证记录（2026-12-21）：`mira_m48_role_memory_time_window_test` 通过，覆盖结算事件在时间窗口后触发 Record、结算后尾部事件不进入批次以及关闭回收周期任务。

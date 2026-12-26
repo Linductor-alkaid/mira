@@ -97,6 +97,8 @@ AgentRoleRuntime::AgentRoleRuntime(kairo::Executor &executor, RuntimeId runtime_
     : executor_(executor), runtime_id_(runtime_id), event_session_(SessionId::generate()),
       events_(std::move(config.events)) {
     auto &loop_config = config.loop;
+    memory_time_window_ = loop_config.memory_time_window;
+    memory_time_scan_interval_ = loop_config.memory_time_scan_interval;
     outward_active_.spec = {TaskId::generate(),
                             event_session_,
                             0,
@@ -1146,6 +1148,14 @@ Result<void> AgentRoleRuntime::close(std::chrono::milliseconds timeout) {
     }
     const auto timer_deadline = std::chrono::steady_clock::now() +
                                 std::max(timeout, std::chrono::milliseconds::zero());
+    if (memory_time_window_timer_) {
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::max(timer_deadline - std::chrono::steady_clock::now(),
+                     std::chrono::steady_clock::duration::zero()));
+        if (auto stopped = memory_time_window_timer_->close(remaining); !stopped)
+            return stopped.error();
+        memory_time_window_timer_.reset();
+    }
     for (auto &future : timer_futures) {
         if (future.valid()) {
             const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
