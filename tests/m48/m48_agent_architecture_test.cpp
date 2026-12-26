@@ -382,6 +382,26 @@ int outward_publishes_only_through_explicit_tool() {
     return 0;
 }
 
+int publish_external_is_not_available_to_decision_role() {
+    RoleFixture fixture;
+    fixture.outward->script = {send_message_call("decision", "request review"),
+                               text_response("forwarded")};
+    fixture.decision->script = {text_response("reviewed")};
+    const auto publisher = [](const ExternalPublicationRequest &,
+                              const OperationContext &) -> Result<JsonValue> {
+        return JsonValue{JsonValue::Object{{"state", "delivered"}}};
+    };
+    MIRA_CHECK(fixture.configure(false, {}, {}, {}, publisher));
+    MIRA_CHECK(fixture.runtime->accept_external_agent_message({"publish-role-1", "start"}));
+    MIRA_CHECK(fixture.roles_log->wait("MiraAgentRoleLoopSettled", 2));
+    const auto requests = fixture.decision->recorded();
+    MIRA_CHECK(!requests.empty());
+    MIRA_CHECK(std::ranges::none_of(requests.front().tools, [](const auto &tool) {
+        return tool.wire_name == "publish_external";
+    }));
+    return 0;
+}
+
 int external_input_wakes_outward_and_outward_notifies_decision() {
     RoleFixture fixture;
     fixture.outward->script = {send_message_call("decision", "relevant external fact"),
@@ -787,6 +807,8 @@ int main() {
     if (const auto result = outward_text_does_not_publish_implicitly(); result != 0)
         return result;
     if (const auto result = outward_publishes_only_through_explicit_tool(); result != 0)
+        return result;
+    if (const auto result = publish_external_is_not_available_to_decision_role(); result != 0)
         return result;
     if (const auto result = external_input_wakes_outward_and_outward_notifies_decision();
         result != 0)
