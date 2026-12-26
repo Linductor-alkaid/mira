@@ -125,6 +125,7 @@ AgentRoleRuntime::AgentRoleRuntime(kairo::Executor &executor, RuntimeId runtime_
     external_publisher_ = std::move(loop_config.external_publisher);
     context_retrieval_budget_ = loop_config.context_retrieval_budget;
     commitments_ = std::move(config.commitments);
+    memory_submitter_ = std::move(loop_config.memory_submitter);
     if (context_retriever_) {
         gateway_->set_context_supplier([this](const ModelRequest &request,
                                               const OperationContext &context) {
@@ -1095,6 +1096,27 @@ Result<void> AgentRoleRuntime::offer_to_memory(AgentRole source, std::string rec
         return logged.error();
     memory_context_.push_back({std::move(record_id), std::move(summary)});
     return {};
+}
+
+Result<MemoryAgentHandle> AgentRoleRuntime::submit_memory_work(
+    MemoryAgentRequest request, const OperationContext &context) {
+    MemoryWorkSubmitter submitter;
+    {
+        std::lock_guard lock(mutex_);
+        if (closed_)
+            return role_error(ErrorCode::InvalidState, "agent role runtime is closed");
+        submitter = memory_submitter_;
+    }
+    if (!submitter)
+        return role_error(ErrorCode::InvalidState,
+                          "memory work submission seam is not configured");
+    try {
+        return submitter(std::move(request), context);
+    } catch (const std::exception &exception) {
+        return role_error(ErrorCode::Internal, exception.what());
+    } catch (...) {
+        return role_error(ErrorCode::Internal, "memory work submission failed");
+    }
 }
 
 Result<void> AgentRoleRuntime::close(std::chrono::milliseconds timeout) {

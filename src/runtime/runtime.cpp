@@ -145,6 +145,13 @@ Result<void> MiraRuntime::configure_agent_role_runtime(AgentRoleRuntimeConfig co
     }
     if (impl_->agent_roles)
         return make_error(ErrorCode::AlreadyExists, "agent role runtime is already configured");
+    if (config.loop.memory_submitter)
+        return make_error(ErrorCode::InvalidArgument,
+                          "memory work submission must be provided by MiraRuntime");
+    config.loop.memory_submitter =
+        [this](MemoryAgentRequest request, const OperationContext &context) {
+            return submit_memory_work(std::move(request), context);
+        };
     try {
         impl_->agent_roles = std::make_shared<AgentRoleRuntime>(impl_->executor, impl_->runtime_id,
                                                                 std::move(config));
@@ -210,6 +217,28 @@ bool MiraRuntime::agent_role_runtime_configured() const noexcept {
 
 bool MiraRuntime::memory_agent_service_configured() const noexcept {
     return static_cast<bool>(memory_agent_owner());
+}
+
+Result<MemoryAgentHandle> MiraRuntime::submit_memory_work(
+    MemoryAgentRequest request, const OperationContext &context) {
+    std::shared_ptr<MemoryAgentService> memory;
+    {
+        std::lock_guard admission(impl_->admission_mutex);
+        if (impl_->runtime_state.load() != RuntimeState::Running)
+            return make_error(ErrorCode::InvalidState,
+                              "memory work submission requires a running runtime");
+        memory = impl_->memory_agent;
+    }
+    if (!memory)
+        return make_error(ErrorCode::InvalidState,
+                          "memory agent service is not configured");
+    try {
+        return memory->submit(std::move(request), context);
+    } catch (const std::exception &exception) {
+        return make_error(ErrorCode::Internal, exception.what());
+    } catch (...) {
+        return make_error(ErrorCode::Internal, "memory work submission failed");
+    }
 }
 
 Result<ExternalAgentReceipt>

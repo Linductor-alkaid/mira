@@ -282,6 +282,12 @@ struct MemoryAgentHandle final {
     std::shared_future<Result<MemoryAgentResult>> result;
 };
 
+// Narrow internal submission seam used by role runtimes. It forwards a fully
+// prepared memory job to the Runtime-owned service without exposing service
+// binding, erasure, or lifecycle controls to a role.
+using MemoryWorkSubmitter = std::function<Result<MemoryAgentHandle>(
+    MemoryAgentRequest, const OperationContext &)>;
+
 // A host-configured candidate pool for Recall. Each kind may appear in only
 // one group. Limits apply across the initial query and all follow-up queries.
 struct MemoryRecallGroup final {

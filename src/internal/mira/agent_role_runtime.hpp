@@ -7,6 +7,7 @@
 #include <mira/core_contracts.hpp>
 #include <mira/context_retrieval.hpp>
 #include <mira/model_context_admission.hpp>
+#include <mira/memory_agent.hpp>
 #include <mira/event_store.hpp>
 #include <mira/json.hpp>
 #include <mira/model_gateway.hpp>
@@ -65,6 +66,9 @@ struct AgentRoleLoopConfig final {
     // Optional until the deployment has a validated outward capability. When
     // present, only the Outward role receives the publish_external tool.
     ExternalPublisher external_publisher;
+    // Runtime-owned narrow seam for already prepared memory jobs. Roles never
+    // receive MemoryAgentService or its lifecycle/authorization controls.
+    MemoryWorkSubmitter memory_submitter;
 };
 
 struct AgentRoleRuntimeConfig final {
@@ -116,6 +120,10 @@ class AgentRoleRuntime final {
     [[nodiscard]] Result<void> offer_to_memory(AgentRole source, std::string record_id,
                                                std::string summary,
                                                const OperationContext &context = {});
+    // Submit a prepared memory job through the Runtime-owned seam. This is not
+    // a normal role message and does not add Memory as a send_message address.
+    [[nodiscard]] Result<MemoryAgentHandle> submit_memory_work(
+        MemoryAgentRequest request, const OperationContext &context = {});
 
     // Cancels currently running role turns without closing the role runtime.
     [[nodiscard]] Result<void> request_cancel();
@@ -231,6 +239,7 @@ class AgentRoleRuntime final {
     ExternalPublisher external_publisher_;
     RetrievalBudget context_retrieval_budget_{};
     std::shared_ptr<ICommitmentService> commitments_;
+    MemoryWorkSubmitter memory_submitter_;
     bool closed_ = false;
 };
 

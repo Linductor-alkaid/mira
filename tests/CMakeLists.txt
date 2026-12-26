@@ -33,6 +33,7 @@ mira_add_test(mira_m36_memory_agent_lifecycle_test m36/m36_memory_agent_lifecycl
 mira_add_test(mira_m36_memory_agent_model_test m36/m36_memory_agent_model_test.cpp "contract;m36")
 mira_add_test(mira_m48_memory_work_contract_test m48/m48_memory_work_contract_test.cpp "contract;m48")
 mira_add_test(mira_m48_memory_agent_owner_test m48/m48_memory_agent_owner_test.cpp "contract;m48")
+mira_add_test(mira_m48_memory_submission_seam_test m48/m48_memory_submission_seam_test.cpp "contract;m48")
 target_link_libraries(mira_m36_memory_agent_lifecycle_test PRIVATE Mira::state_store)
 target_link_libraries(mira_m36_memory_agent_model_test PRIVATE Mira::state_store)
 mira_add_test(mira_embedding_math_test contract/embedding_math_test.cpp contract)
