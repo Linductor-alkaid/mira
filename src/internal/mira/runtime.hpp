@@ -211,6 +211,7 @@ class MiraRuntime final {
     [[nodiscard]] Result<std::shared_ptr<IEnvironment>> task_environment(TaskId task_id) const;
     [[nodiscard]] std::shared_ptr<AgentRoleRuntime> role_owner() const noexcept;
     [[nodiscard]] std::shared_ptr<MemoryAgentService> memory_agent_owner() const noexcept;
+    [[nodiscard]] std::optional<PrincipalContext> deployment_principal() const;
     struct TaskExecution final {
         std::string goal;
         std::vector<std::string> constraints;

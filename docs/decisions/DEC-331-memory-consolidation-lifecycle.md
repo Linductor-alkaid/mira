@@ -1,6 +1,6 @@
 # DEC-331：Mira 记忆整理生命周期与事件窗口编排
 
-> 状态：Proposed，待维护者确认
+> 状态：Accepted
 > 日期：2026-12-21
 > 范围：Mira Core 内部记忆整理、角色工作上下文裁切、事件游标和恢复
 > 相关计划：[M48：Mira 内部智能体架构正式接线](../plans/m48-agent-architecture.md)
@@ -448,4 +448,21 @@ MiraRuntime 重启时按以下顺序恢复：
 - **中置信度实现建议**：以 `MiraMemoryCoordinator + MemoryWorkBatch` 作为唯一编排边界，并复用现有 `Record`、`Compress`、`Recall` 和 `MemoryConsolidator`。最终批次分区字段和 processor 的生产装配仍需代码实现验证。
 - **未知**：生产 `IMemory` 的最终装配来源、记忆模型 processor 的正式配置、事件分区的 canonical 持久化位置，以及 Mira 自身情绪状态的真实来源。
 
-在维护者确认本决策前，不进入记忆整理生产接线，不解锁对话服务的完整装配。
+本决策已接受。当前允许进入最小生产接线，但不得把角色回合触发的 `Record` 误称为完整窗口协调器；
+在窗口协调、持续事项边界、上下文裁切和恢复闭环完成前，不解锁对话服务的完整装配。
+
+## 14. M48-05 角色回合接线验证（2026-12-21）
+
+本决策的第一项真实功能切片已完成：`MiraRuntime` 是 `MemoryAgentService` 的唯一 owner，
+`AgentRoleRuntime` 不拥有第二个记忆服务。对外和决策角色分别绑定一个 `MemoryWorkId`；角色回合
+结算事件写入统一 `event_session_` 后，角色运行时通过 `MemoryAgentMode::Record` 提交完整事件页，
+并消费 `more_pending` 后续页。Record 失败追加 `MiraAgentRoleMemoryRecordFailed`，不改变角色
+自身结算。
+
+代码证据：`src/model/agent_role_runtime.cpp` 的 `run_turn()`、`bind_memory_agent_service()`、
+`record_role_memory()`；`src/runtime/runtime.cpp` 的 Runtime 自动接线；端到端测试
+`tests/m48/m48_role_memory_recording_test.cpp`。测试验证角色结算事件到达 processor，并通过统一
+`IMemory::query()` 找到确定性整理出的 `Episode`。
+
+该切片仍未实现本决策定义的 `MemoryWorkBatch` 窗口协调、连续事项安全封闭判断、上下文裁切、
+长期周期整理、稳定身份持久化恢复和 Mirage/Miracle 接入；这些保持为后续独立任务。

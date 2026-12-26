@@ -98,7 +98,7 @@ AgentRoleRuntime::AgentRoleRuntime(kairo::Executor &executor, RuntimeId runtime_
       events_(std::move(config.events)) {
     auto &loop_config = config.loop;
     outward_active_.spec = {TaskId::generate(),
-                            SessionId::generate(),
+                            event_session_,
                             0,
                             "Handle the external interaction",
                             loop_config.profile,
@@ -1041,6 +1041,16 @@ void AgentRoleRuntime::run_turn(ActiveRoleLoop &active, kairo::StopToken stop) {
         } catch (...) {
             recorded =
                 role_error(ErrorCode::Internal, "role settlement recording raised an exception");
+        }
+        Result<void> memory_recorded;
+        if (recorded && !stop.stop_requested()) {
+            memory_recorded = record_role_memory(spec.role, context);
+            if (!memory_recorded)
+                (void)append_event(
+                    "MiraAgentRoleMemoryRecordFailed",
+                    JsonValue::Object{{"role", agent_role_name(spec.role)},
+                                      {"reason", memory_recorded.error().safe_message}},
+                    context, spec.task_id);
         }
         lock.lock();
         if (!checkpoint)

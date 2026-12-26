@@ -70,7 +70,8 @@
     Mira 自身情绪评分；Runtime 按已有分量归一化计算 `MemoryRecord.importance`，缺失情绪不按零处理。
   - [x] 统一候选准入按原始事件 ID 保序去重并合并 `candidate.evidence` 与记录
     `provenance`；模型重复引用不会重复计数，历史上只保留首个来源的候选也不会丢失其余来源。
-  - [ ] 仍缺长期整理接线；Mira 自身情绪状态来源尚未实现，因此当前只能接收该分量，不能凭空补造。
+  - [x] 角色回合结算已接入 Runtime 唯一持有的 `MemoryAgentService::Record`；记忆整理在业务角色主通信路径外执行，Record 失败写入可观察事件且不阻断角色结算。
+  - [ ] 仍缺窗口协调、持续事项安全封闭边界、上下文裁切和长期周期整理；Mira 自身情绪状态来源尚未实现，因此当前只能接收该分量，不能凭空补造。
   - [x] 完成记忆智能体生命周期审计：确认 `MiraRuntime` 内部装配层应作为唯一
     `MemoryAgentService` owner；记忆角色不加入 `send_message` 普通通信图。现有
     `offer_to_memory()` 仍只是证据记录，不能当作记忆准入或整理已经接线。详见
@@ -80,7 +81,7 @@
     `SessionId` 或 `AgentLoopSpec` 伪造记忆工作。详见 [DEC-330](../decisions/DEC-330-memory-work-identity.md)。
     `DEC-330` 已接受；实现按独立切片推进，尚未宣称完成 Runtime owner、持久化恢复或操作上下文改造。
   - [x] 形成记忆整理端到端生命周期设计：明确事件即时持久化与批量整理解耦、事项安全封闭边界、长度/时间窗口、`MemoryWorkBatch`、Record/Compress/Recall 顺序、上下文裁切、失败恢复与关闭语义。详见 [DEC-331](../decisions/DEC-331-memory-consolidation-lifecycle.md)。
-    `DEC-331` 仍为 Proposed；在维护者接受前不得进入窗口协调器和记忆整理实现。
+    `DEC-331` 已接受；当前只实现角色回合结算到既有 `MemoryAgentService::Record` 的最小接线，窗口协调与长期周期整理仍未实现。
   - [x] `M48-05a` 建立 `MemoryWorkId`、不依赖业务任务的来源范围、批次状态转换和确定性来源身份契约；仅验证契约，不接入生产协调器。
     验证记录（2026-12-21）：`cmake --build build/debug --target mira_m48_memory_work_contract_test -j2`、`ctest --test-dir build/debug -R '^mira_m48_memory_work_contract_test$' --output-on-failure`、`python3 tools/check_architecture.py`、`python3 tools/check_docs.py .` 和 `git diff --check` 均通过。测试覆盖来源范围确定性身份、来源 revision 变化、独立工作身份校验、批次状态推进及非法来源范围拒绝。本切片未接入生产协调器、窗口扫描器或 `MemoryAgentService`。
   - [x] `M48-05b` 建立独立 `MemoryWorkSpec` owner 契约：固定 `MemoryWorkId`、事件来源分区、工作代次、目标约束快照和 scope allowlist；仅验证 owner 契约，不改造 `MemoryAgentService`。
@@ -88,8 +89,8 @@
   - [x] `M48-05c` 将 `MemoryAgentRequest` 的工作身份切换为独立 `MemoryWorkId`：绑定校验非空且不重复，取消、当前性和释放检查按 memory work identity 关联 job；业务 `TaskId` 仅保留为事件来源、上下文 owner 校验和过渡性 `work_id_for(TaskId)` 查询，不再进入请求对象。验证记录（2026-12-21）：构建并通过 12 个受影响的 M4/M30/M36 测试目标，`git diff --check` 通过；尚未改造 `State::works` 的主索引、`OperationContext` owner、Runtime 唯一装配或持久化恢复。
   - [x] `M48-05d` 将 `MemoryAgentService::State::works` 的唯一主索引切换为 `MemoryWorkId`：绑定、输入暂存和释放按 work identity 直接寻址；仍需按业务 `TaskId` 查询的生命周期、记录、偏好和 seam 代码统一经过 `find_work(TaskId)`，不维护第二个可变索引。验证记录（2026-12-21）：`mira_core` 构建通过，受影响的 M4/M30/M36 测试 12/12 通过，`git diff --check`、文档检查和架构检查通过；未涉及 `OperationContext` owner、Runtime 唯一装配、稳定 identity 持久化恢复或协调器接线。
   - [x] `M48-05e` 将 `MiraRuntime` 设为唯一 `MemoryAgentService` 生命周期 owner：由 Runtime 使用自己的 Kairo Executor 根据显式 `MemoryAgentRuntimeConfig` 创建并初始化服务，拒绝空依赖、非运行态配置和重复配置，并在 Runtime 关闭阶段先于角色/任务 owner 协作关闭。新增只读配置状态查询；未开放第二入口。验证记录（2026-12-21）：`mira_core` 构建通过，新增 owner 契约测试及受影响的 M48 测试共 3/3 通过，`git diff --check`、文档检查和架构检查通过。该切片未接入角色提交 seam、`InteractionCoordinator` 历史路径、`OperationContext` owner、稳定身份恢复或 `open`。
-  - [ ] 记忆服务的真实 `IMemory` 装配、稳定记忆工作身份、processor 供给、恢复与关闭验收
-    尚未闭合；在这些依赖完成前，不临时伪造 `TaskId`、不建立第二 owner，也不将 `open` 解锁。
+  - [ ] 记忆整理的窗口协调、持续事项边界、稳定身份持久化恢复和长期关闭验收尚未闭合；
+    当前不临时伪造 `TaskId`、不建立第二 owner，也不将 `open` 解锁。
 - [ ] `M48-13` 统一对外发布工具边界：`receive` 只接纳外部消息并唤醒对外智能体；只有显式
   `publish_external` 工具调用才产生外部发布尝试。工具执行器可由 Mira、宿主适配器或已准入的
   外部/MCP 工具提供；普通模型文本不自动发送。真实渠道装配、外部工具副作用审查和投递查证仍待后续。
@@ -148,6 +149,25 @@
 作为记忆模型理解顺序的辅助证据传入；模型引用仍通过原始事件索引回到规范事件来源，未创建第二事件库。
 动作日志解析复用既有 `ActionJournal` 内部解析器，避免行为投影维护第三套动作日志语法。
 这仍未宣称记忆角色评分、长期整理或 provenance/source identity 级去重已经完成。
+
+### M48-05 角色回合到记忆 Record 接线切片（2026-12-21）
+
+`AgentRoleRuntime` 现在使用 `MiraRuntime` 唯一持有的 `MemoryAgentService`。对外和决策角色各自
+绑定一个长期 `MemoryWorkId`，角色事件统一写入 `AgentRoleRuntime` 的 `event_session_`；每次角色
+回合追加 `MiraAgentRoleLoopSettled` 后，使用同一工作身份、`Agent` scope 和控制上下文提交
+`MemoryAgentMode::Record`。当 Record 返回 `more_pending` 时继续消费后续页，不创建第二事件库、
+第二 AgentLoop 或宿主侧记忆 owner。
+
+`MiraRuntime` 在配置顺序允许的情况下自动完成 Runtime 与角色的接线，并从部署环境 session（无则
+在只有一个 session 时使用该 session）取得 `PrincipalContext`。绑定失败会回滚本次已绑定的全部
+角色工作，避免角色持有未登记的部分服务。Record 失败不改变角色回合结算，只追加
+`MiraAgentRoleMemoryRecordFailed` 事件供 Observer/审计查询。
+
+验证证据：`tests/m48/m48_role_memory_recording_test.cpp` 构造 Runtime、MemoryAgentService、
+AgentRoleRuntime 和 processor，接收外部输入后验证角色结算事件进入 Record，并通过统一
+`IMemory::query()` 查到整理出的 `Episode`。本切片完成的是角色回合到现有 Record/IMemory 路径的
+真实接线，不代表窗口协调、持续事项边界、上下文裁切、遗忘容量治理、稳定身份持久化恢复或
+Mirage/Miracle 接入已经完成。
 
 ### M48-05 对外发布工具契约切片（2026-12-21）
 

@@ -107,3 +107,15 @@ Executor worker，等待需要完成的有限记忆工作，最后执行 Executo
 - 限制：本切片只闭合 Runtime owner 与基础生命周期，不代表真实宿主已经提供最终
   `IMemory`、processor、稳定 `MemoryWorkId` 恢复或角色提交接线；没有移除
   `InteractionCoordinator::set_memory_service()`，也没有解锁 `ManagedConversation::open`。
+
+
+## M48-05 角色回合接线更新（2026-12-21）
+
+`MiraRuntime` 的唯一 owner 已形成可运行接线：配置 `MemoryAgentRuntimeConfig` 后创建并初始化
+`MemoryAgentService`，若 `AgentRoleRuntime` 已存在则自动绑定；反向配置也会自动完成绑定。
+`AgentRoleRuntime` 只持有共享服务的引用、角色工作身份和 scope，不拥有 `IMemory` 或第二服务。
+
+角色回合结算追加 `MiraAgentRoleLoopSettled` 后，运行时提交 `Record`；Record 失败追加
+`MiraAgentRoleMemoryRecordFailed`，不会伪造业务消息或阻断角色结算。测试
+`mira_m48_role_memory_recording_test` 验证了从外部输入、角色结算、Record processor 到统一
+`IMemory::query()` 的端到端路径。窗口协调、持续事项边界和长期周期整理仍未实现。

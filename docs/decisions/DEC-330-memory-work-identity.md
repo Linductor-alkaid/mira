@@ -199,3 +199,11 @@ owner 执行 `shutdown(true)`。记忆 worker 不得等待自身最终 teardown�
   和 `python3 tools/check_architecture.py` 通过。
 - 限制：本切片不改 `OperationContext` owner，不实现 MiraRuntime 唯一 owner 装配，不处理
   稳定 `MemoryWorkId` 的持久化恢复，也不接入真实 memory processor、协调器或关闭流程。
+
+
+## M48-05 角色 Record 接线更新（2026-12-21）
+
+角色运行时为对外和决策角色各自绑定独立的 `MemoryWorkId`，`MemoryAgentRequest` 只携带该身份，
+不把业务 `TaskId` 放回请求对象。Record 使用绑定的 `Agent` scope，并通过 `work_id_for()` 解析
+当前身份；绑定失败时回滚本次已完成的部分绑定。该切片验证了工作身份已用于真实角色 Record
+提交，但不宣称稳定身份持久化恢复或窗口批次身份已经完成。

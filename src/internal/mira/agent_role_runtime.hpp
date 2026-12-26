@@ -10,6 +10,7 @@
 #include <mira/event_store.hpp>
 #include <mira/json.hpp>
 #include <mira/model_gateway.hpp>
+#include <mira/memory_agent.hpp>
 #include <mira/task_agent_runtime.hpp>
 
 #include <kairo/stop_token.hpp>
@@ -117,6 +118,12 @@ class AgentRoleRuntime final {
                                                std::string summary,
                                                const OperationContext &context = {});
 
+    // Connects the single Runtime-owned memory service to the role event stream.
+    // Each role gets one memory work identity; completed role rounds are recorded
+    // through MemoryAgentService::Record.
+    [[nodiscard]] Result<void> bind_memory_agent_service(
+        std::shared_ptr<MemoryAgentService> memory_agent, PrincipalContext principal);
+
     // Cancels currently running role turns without closing the role runtime.
     [[nodiscard]] Result<void> request_cancel();
     [[nodiscard]] Result<void> close(std::chrono::milliseconds timeout);
@@ -157,6 +164,7 @@ class AgentRoleRuntime final {
         std::map<ContextItemId, std::uint64_t> context_removed;
         std::set<ContextItemId> context_retained;
         std::uint64_t context_generation = 0;
+        std::optional<MemoryWorkId> memory_work_id;
     };
 
     [[nodiscard]] Result<void> append_event(std::string type, JsonValue payload,
@@ -184,6 +192,8 @@ class AgentRoleRuntime final {
                                                       CommitmentLifecycleState state,
                                                       const OperationContext &context);
     [[nodiscard]] Result<void> restore_role_history(ActiveRoleLoop &active);
+    [[nodiscard]] Result<void> record_role_memory(AgentRole role,
+                                                   const OperationContext &context);
     [[nodiscard]] Result<void> persist_role_checkpoint(AgentRole role,
                                                         const OperationContext &context = {});
     void begin_role_context_generation(AgentRole role);
@@ -231,6 +241,9 @@ class AgentRoleRuntime final {
     ExternalPublisher external_publisher_;
     RetrievalBudget context_retrieval_budget_{};
     std::shared_ptr<ICommitmentService> commitments_;
+    std::shared_ptr<MemoryAgentService> memory_agent_;
+    std::optional<PrincipalContext> memory_principal_;
+    MemoryScope memory_scope_{};
     bool closed_ = false;
 };
 

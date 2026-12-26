@@ -138,6 +138,7 @@ Result<void> MiraRuntime::configure_agent_role_runtime(AgentRoleRuntimeConfig co
         config.loop.providers.empty())
         return make_error(ErrorCode::InvalidArgument,
                           "agent role loop requires a registered profile and provider");
+    const auto principal = deployment_principal();
     std::lock_guard admission(impl_->admission_mutex);
     if (impl_->runtime_state.load() != RuntimeState::Running) {
         return make_error(ErrorCode::InvalidState,
@@ -146,18 +147,27 @@ Result<void> MiraRuntime::configure_agent_role_runtime(AgentRoleRuntimeConfig co
     if (impl_->agent_roles)
         return make_error(ErrorCode::AlreadyExists, "agent role runtime is already configured");
     try {
-        impl_->agent_roles = std::make_shared<AgentRoleRuntime>(impl_->executor, impl_->runtime_id,
-                                                                std::move(config));
+        auto roles = std::make_shared<AgentRoleRuntime>(impl_->executor, impl_->runtime_id,
+                                                        std::move(config));
+        if (impl_->memory_agent) {
+            if (!principal)
+                return make_error(ErrorCode::InvalidState,
+                                  "memory-backed role runtime requires a deployment principal");
+            if (auto bound = roles->bind_memory_agent_service(impl_->memory_agent, *principal);
+                !bound)
+                return bound.error();
+        }
+        impl_->agent_roles = std::move(roles);
         if (impl_->task_agents) {
-            auto roles = impl_->agent_roles;
+            auto role_owner = impl_->agent_roles;
             impl_->task_agents->set_message_sender(
-                [roles](AgentRole, std::string recipient, std::string content,
+                [role_owner](AgentRole, std::string recipient, std::string content,
                         std::optional<WallTimePoint> send_at,
                         const OperationContext &caller) {
-                    return roles->send_from_task(std::move(recipient), std::move(content), send_at,
-                                                 caller);
+                    return role_owner->send_from_task(std::move(recipient), std::move(content),
+                                                      send_at, caller);
                 });
-            roles->bind_task_runtime(impl_->task_agents);
+            role_owner->bind_task_runtime(impl_->task_agents);
         }
     } catch (const std::exception &exception) {
         return make_error(ErrorCode::Internal, exception.what());
@@ -185,6 +195,15 @@ Result<void> MiraRuntime::configure_memory_agent_service(MemoryAgentRuntimeConfi
             std::move(config.processor), std::move(config.service));
         if (auto initialized = service->initialize(); !initialized)
             return initialized.error();
+        if (impl_->agent_roles) {
+            const auto principal = deployment_principal();
+            if (!principal)
+                return make_error(ErrorCode::InvalidState,
+                                  "memory-backed role runtime requires a deployment principal");
+            if (auto bound = impl_->agent_roles->bind_memory_agent_service(service, *principal);
+                !bound)
+                return bound.error();
+        }
         impl_->memory_agent = std::move(service);
     } catch (const std::exception &exception) {
         return make_error(ErrorCode::Internal, exception.what());
@@ -202,6 +221,18 @@ std::shared_ptr<AgentRoleRuntime> MiraRuntime::role_owner() const noexcept {
 std::shared_ptr<MemoryAgentService> MiraRuntime::memory_agent_owner() const noexcept {
     std::lock_guard admission(impl_->admission_mutex);
     return impl_->memory_agent;
+}
+
+std::optional<PrincipalContext> MiraRuntime::deployment_principal() const {
+    const std::lock_guard lock(impl_->records_mutex);
+    if (impl_->environment_session) {
+        const auto found = impl_->sessions.find(*impl_->environment_session);
+        if (found != impl_->sessions.end())
+            return found->second.principal;
+    }
+    if (impl_->sessions.size() == 1)
+        return impl_->sessions.begin()->second.principal;
+    return std::nullopt;
 }
 
 bool MiraRuntime::agent_role_runtime_configured() const noexcept {
