@@ -167,13 +167,49 @@ Result<void> MiraRuntime::configure_agent_role_runtime(AgentRoleRuntimeConfig co
     return {};
 }
 
+Result<void> MiraRuntime::configure_memory_agent_service(MemoryAgentRuntimeConfig config) {
+    if (!config.memory || !config.events)
+        return make_error(ErrorCode::InvalidArgument,
+                          "memory agent service requires memory and event stores");
+    std::lock_guard admission(impl_->admission_mutex);
+    if (impl_->runtime_state.load() != RuntimeState::Running) {
+        return make_error(ErrorCode::InvalidState,
+                          "memory agent service can only be configured while Mira is running");
+    }
+    if (impl_->memory_agent)
+        return make_error(ErrorCode::AlreadyExists,
+                          "memory agent service is already configured");
+    try {
+        auto service = std::make_shared<MemoryAgentService>(
+            impl_->executor, std::move(config.memory), std::move(config.events), impl_->runtime_id,
+            std::move(config.processor), std::move(config.service));
+        if (auto initialized = service->initialize(); !initialized)
+            return initialized.error();
+        impl_->memory_agent = std::move(service);
+    } catch (const std::exception &exception) {
+        return make_error(ErrorCode::Internal, exception.what());
+    } catch (...) {
+        return make_error(ErrorCode::Internal, "memory agent service construction failed");
+    }
+    return {};
+}
+
 std::shared_ptr<AgentRoleRuntime> MiraRuntime::role_owner() const noexcept {
     std::lock_guard admission(impl_->admission_mutex);
     return impl_->agent_roles;
 }
 
+std::shared_ptr<MemoryAgentService> MiraRuntime::memory_agent_owner() const noexcept {
+    std::lock_guard admission(impl_->admission_mutex);
+    return impl_->memory_agent;
+}
+
 bool MiraRuntime::agent_role_runtime_configured() const noexcept {
     return static_cast<bool>(role_owner());
+}
+
+bool MiraRuntime::memory_agent_service_configured() const noexcept {
+    return static_cast<bool>(memory_agent_owner());
 }
 
 Result<ExternalAgentReceipt>
@@ -689,6 +725,10 @@ ShutdownReport MiraRuntime::finish_shutdown() {
             failure = outcome.value().error.value_or(
                 make_error(ErrorCode::Internal, "runtime shutdown command failed"));
         }
+    }
+    if (auto memory = memory_agent_owner(); memory) {
+        if (auto closed = memory->close(std::chrono::seconds(5)); !closed && !failure)
+            failure = closed.error();
     }
     if (auto closed = close_agent_role_runtime(std::chrono::seconds(5)); !closed && !failure)
         failure = closed.error();

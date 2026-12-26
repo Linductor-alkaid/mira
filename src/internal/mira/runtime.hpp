@@ -3,6 +3,7 @@
 #include <mira/agent_role_runtime.hpp>
 #include <mira/core_contracts.hpp>
 #include <mira/environment.hpp>
+#include <mira/memory_agent.hpp>
 #include <mira/security.hpp>
 #include <mira/task_agent_runtime.hpp>
 
@@ -22,6 +23,16 @@ struct RuntimeConfig final {
     // Stable identity for durable event recovery across Runtime reconstruction.
     // When absent, each Runtime instance gets a fresh process/runtime identity.
     std::optional<RuntimeId> stable_runtime_id{};
+};
+
+// Dependencies used by MiraRuntime to create and own exactly one memory service.
+// The Runtime supplies its Executor; callers only supply durable memory, events,
+// and the processor/configuration policy.
+struct MemoryAgentRuntimeConfig final {
+    std::shared_ptr<IMemory> memory;
+    std::shared_ptr<IEventStore> events;
+    MemoryAgentProcessor processor;
+    MemoryAgentConfig service;
 };
 
 struct SessionConfig final {
@@ -126,7 +137,12 @@ class MiraRuntime final {
     // service. It owns role-local handoffs and never exposes a second public
     // conversation entry.
     Result<void> configure_agent_role_runtime(AgentRoleRuntimeConfig config);
+    // Internal Core seam: the Runtime constructs, initializes, owns and closes
+    // the single MemoryAgentService with its own Executor. This is deliberately
+    // separate from the legacy InteractionCoordinator injection path.
+    Result<void> configure_memory_agent_service(MemoryAgentRuntimeConfig config);
     [[nodiscard]] bool agent_role_runtime_configured() const noexcept;
+    [[nodiscard]] bool memory_agent_service_configured() const noexcept;
     Result<ExternalAgentReceipt>
     accept_external_agent_message(ExternalAgentMessage message,
                                   const OperationContext &context = {});
@@ -194,6 +210,7 @@ class MiraRuntime final {
     friend class TaskAgentRuntime;
     [[nodiscard]] Result<std::shared_ptr<IEnvironment>> task_environment(TaskId task_id) const;
     [[nodiscard]] std::shared_ptr<AgentRoleRuntime> role_owner() const noexcept;
+    [[nodiscard]] std::shared_ptr<MemoryAgentService> memory_agent_owner() const noexcept;
     struct TaskExecution final {
         std::string goal;
         std::vector<std::string> constraints;

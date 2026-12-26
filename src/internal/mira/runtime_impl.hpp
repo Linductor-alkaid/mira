@@ -142,6 +142,7 @@ class MiraRuntime::Impl final {
     std::unordered_map<OperationId, OperationRecord, StrongIdHash<OperationId>> operations;
     std::shared_ptr<TaskAgentRuntime> task_agents;
     std::shared_ptr<AgentRoleRuntime> agent_roles;
+    std::shared_ptr<MemoryAgentService> memory_agent;
     std::mutex commands_mutex;
     std::vector<std::shared_ptr<CommandHandle::State>> commands;
 

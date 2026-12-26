@@ -91,3 +91,19 @@ Executor worker，等待需要完成的有限记忆工作，最后执行 Executo
 
 在 `IMemory` 的真实装配、记忆工作身份以及 `MemoryAgentProcessor` 的生产供给尚未闭合前，
 本项保持阻塞，不做表面接线。
+
+## M48-05e 实现记录（2026-12-21）
+
+- 变更：`MiraRuntime` 新增 `MemoryAgentRuntimeConfig` 与
+  `configure_memory_agent_service()`。Runtime 使用自己的 Kairo Executor 创建并初始化
+  `MemoryAgentService`，在 `Impl` 中仅保留一个 owner；空的 memory/event store、非 Running
+  状态和重复配置均被明确拒绝。`finish_shutdown()` 在关闭业务角色和任务角色前协作关闭该服务。
+- 代码证据：`src/internal/mira/runtime.hpp`、`src/internal/mira/runtime_impl.hpp`、
+  `src/runtime/runtime.cpp`、`tests/m48/m48_memory_agent_owner_test.cpp`。
+- 验证：`mira_core` 构建通过；`mira_m48_memory_work_contract_test`、
+  `mira_m48_memory_agent_owner_test`、`mira_m48_agent_architecture_test` 共 3/3 通过；
+  `git diff --check`、`python3 tools/check_docs.py .` 与
+  `python3 tools/check_architecture.py` 通过。
+- 限制：本切片只闭合 Runtime owner 与基础生命周期，不代表真实宿主已经提供最终
+  `IMemory`、processor、稳定 `MemoryWorkId` 恢复或角色提交接线；没有移除
+  `InteractionCoordinator::set_memory_service()`，也没有解锁 `ManagedConversation::open`。

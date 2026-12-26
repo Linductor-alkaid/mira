@@ -87,6 +87,7 @@
     验证记录（2026-12-21）：在同一 `mira_m48_memory_work_contract_test` 中验证合法 spec、空 scope、空来源分区拒绝；未接入 Runtime、持久化恢复或生产协调器。
   - [x] `M48-05c` 将 `MemoryAgentRequest` 的工作身份切换为独立 `MemoryWorkId`：绑定校验非空且不重复，取消、当前性和释放检查按 memory work identity 关联 job；业务 `TaskId` 仅保留为事件来源、上下文 owner 校验和过渡性 `work_id_for(TaskId)` 查询，不再进入请求对象。验证记录（2026-12-21）：构建并通过 12 个受影响的 M4/M30/M36 测试目标，`git diff --check` 通过；尚未改造 `State::works` 的主索引、`OperationContext` owner、Runtime 唯一装配或持久化恢复。
   - [x] `M48-05d` 将 `MemoryAgentService::State::works` 的唯一主索引切换为 `MemoryWorkId`：绑定、输入暂存和释放按 work identity 直接寻址；仍需按业务 `TaskId` 查询的生命周期、记录、偏好和 seam 代码统一经过 `find_work(TaskId)`，不维护第二个可变索引。验证记录（2026-12-21）：`mira_core` 构建通过，受影响的 M4/M30/M36 测试 12/12 通过，`git diff --check`、文档检查和架构检查通过；未涉及 `OperationContext` owner、Runtime 唯一装配、稳定 identity 持久化恢复或协调器接线。
+  - [x] `M48-05e` 将 `MiraRuntime` 设为唯一 `MemoryAgentService` 生命周期 owner：由 Runtime 使用自己的 Kairo Executor 根据显式 `MemoryAgentRuntimeConfig` 创建并初始化服务，拒绝空依赖、非运行态配置和重复配置，并在 Runtime 关闭阶段先于角色/任务 owner 协作关闭。新增只读配置状态查询；未开放第二入口。验证记录（2026-12-21）：`mira_core` 构建通过，新增 owner 契约测试及受影响的 M48 测试共 3/3 通过，`git diff --check`、文档检查和架构检查通过。该切片未接入角色提交 seam、`InteractionCoordinator` 历史路径、`OperationContext` owner、稳定身份恢复或 `open`。
   - [ ] 记忆服务的真实 `IMemory` 装配、稳定记忆工作身份、processor 供给、恢复与关闭验收
     尚未闭合；在这些依赖完成前，不临时伪造 `TaskId`、不建立第二 owner，也不将 `open` 解锁。
 - [ ] `M48-13` 统一对外发布工具边界：`receive` 只接纳外部消息并唤醒对外智能体；只有显式
