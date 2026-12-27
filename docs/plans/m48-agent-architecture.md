@@ -115,6 +115,16 @@
     `ctest --test-dir build/debug -R '^mira_m48_memory_multi_source_recording_test$' --output-on-failure`、
     `python3 tools/check_docs.py .`、`python3 tools/check_architecture.py .` 和 `git diff --check`
     均通过。
+  - [x] `M48-05p` 将角色回合的安全封闭判断扩展到已接线的角色→任务交接：共享角色事件
+    分区中只认当前角色作为 sender 的 task handoff；消息已 Delivered 后，只有在 canonical
+    `MiraTaskAgentSettled` 已出现在事件存储时，角色前缀才允许进入 Record。任务结算索引不可读
+    时按未封闭处理。即时 Record 与时间窗口扫描复用同一判断；不把任务事件伪装进角色 task，
+    不新增父 task、第二事件库、第二 AgentLoop 或新的调度设施。该切片只闭合已显式接线的
+    角色→任务交接，尚未声称通用工具/workflow/验证事项以及多来源 Record 水位已经完成。
+    验证记录（2026-12-21）：`cmake --build build/debug --target mira_m48_role_memory_recording_test -j10`、
+    `./build/debug/tests/mira_m48_role_memory_recording_test`、`git diff --check`、
+    `python3 tools/check_architecture.py` 和 `python3 tools/check_docs.py .` 通过；新增测试确认
+    未结算任务交接会阻止 Memory Agent Record。
   - [x] 移除 `InteractionCoordinator` 的历史记忆装配路径：删除 `set_memory_service()`、
     `MemoryWork`/settled-memory 恢复、偏好意图和忘记 API 及其旧实现文件；保留协调器的输入台账、
     路由、投递和宿主控制职责。旧 M30 协调器记忆测试不迁移为新入口；直接记忆与 M48 Runtime

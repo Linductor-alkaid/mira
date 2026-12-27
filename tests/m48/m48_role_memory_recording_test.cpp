@@ -63,6 +63,118 @@ class SettlementTailEventStore final : public IEventStore {
     std::shared_ptr<SubagentTestLog> delegate_;
 };
 
+class OpenTaskHandoffEventStore final : public IEventStore {
+  public:
+    explicit OpenTaskHandoffEventStore(std::shared_ptr<SubagentTestLog> delegate)
+        : delegate_(std::move(delegate)), open_task_(TaskId::generate()) {}
+
+    Result<AppendReceipt> append(const AppendRequest &request) override {
+        if (request.payload.type == "MiraAgentRoleLoopSettled" &&
+            !handoff_appended_.exchange(true)) {
+            AppendRequest scheduled = request;
+            scheduled.event_id = EventId::generate();
+            scheduled.task_id = open_task_;
+            scheduled.payload = {"MiraAgentMessageScheduled",
+                                 R"({"message_id":"open-task","sender":"outward","recipient_kind":"task","recipient":"open-task"})",
+                                 EventClass::State};
+            auto scheduled_result = delegate_->append(scheduled);
+            if (!scheduled_result)
+                return scheduled_result.error();
+            AppendRequest handoff = request;
+            handoff.event_id = EventId::generate();
+            handoff.task_id = open_task_;
+            handoff.payload = {"MiraAgentMessageDelivered", R"({"message_id":"open-task"})",
+                               EventClass::State};
+            auto appended = delegate_->append(handoff);
+            if (!appended)
+                return appended.error();
+        }
+        return delegate_->append(request);
+    }
+
+    Result<std::vector<AppendReceipt>>
+    append_batch(std::span<const AppendRequest> requests) override {
+        return delegate_->append_batch(requests);
+    }
+    Result<EventPage> read(const EventQuery &query) const override { return delegate_->read(query); }
+    Result<EventSlicePage> read_slice(const EventSliceQuery &query) const override {
+        return delegate_->read_slice(query);
+    }
+    Result<EventSourcePage> read_sources(const EventSourceQuery &query) const override {
+        return delegate_->read_sources(query);
+    }
+    Result<StoreRecoveryReport> recover(const RecoveryOptions &options) override {
+        return delegate_->recover(options);
+    }
+    Result<void> flush(Durability durability) override { return delegate_->flush(durability); }
+
+    std::atomic_bool handoff_appended_{false};
+
+  private:
+    std::shared_ptr<SubagentTestLog> delegate_;
+    TaskId open_task_;
+};
+
+int cross_task_handoff_blocks_memory_recording_until_task_settles() {
+    MemoryAgentFixture memory_fixture;
+    ConversationFixture model;
+    model.profile_->capabilities.limits.max_context_tokens = 4096;
+    model.profile_->capabilities.limits.max_output_tokens = 512;
+    auto outward = std::make_shared<SubagentProbe>();
+    auto events = std::make_shared<SubagentTestLog>();
+    auto event_store = std::make_shared<OpenTaskHandoffEventStore>(events);
+    std::mutex processor_mutex;
+    bool processor_called = false;
+    const auto principal = [&] {
+        PrincipalContext value;
+        value.tenant_id = TenantId::generate();
+        value.user_id = UserId::generate();
+        value.identity_version = 1;
+        return value;
+    }();
+
+    MemoryAgentRuntimeConfig memory_config;
+    memory_config.memory = memory_fixture.memory;
+    memory_config.events = event_store;
+    memory_config.processor = [&](const MemoryAgentInput &input,
+                                  const OperationContext &) -> Result<MemoryAgentProposal> {
+        if (input.mode == MemoryAgentMode::Record) {
+            const std::lock_guard lock(processor_mutex);
+            processor_called = true;
+        }
+        return MemoryAgentProposal{};
+    };
+
+    MiraRuntime runtime;
+    MIRA_CHECK(runtime.initialize(std::make_shared<adapters::simulator::SimulatorEnvironment>(),
+                                  3s, principal));
+    MIRA_CHECK(runtime.configure_memory_agent_service(std::move(memory_config)));
+
+    outward->resolve_tool_names = true;
+    outward->script = {text_response("answer from outward role")};
+    AgentRoleRuntimeConfig roles(event_store);
+    roles.loop.router = model.router_;
+    roles.loop.providers = {std::make_shared<SubagentProbeProvider>(*model.profile_, outward)};
+    roles.loop.profile = model.profile_->id;
+    roles.loop.tools = model.registry_;
+    MIRA_CHECK(runtime.configure_agent_role_runtime(std::move(roles)));
+
+    for (std::size_t index = 0; index < 130; ++index) {
+        MIRA_CHECK(runtime.accept_external_agent_message(
+            {"open-task-" + std::to_string(index), "remember turn " + std::to_string(index)}));
+        MIRA_CHECK(events->wait("MiraAgentRoleLoopSettled", index + 1));
+    }
+
+    {
+        const std::lock_guard lock(processor_mutex);
+        MIRA_CHECK(!processor_called);
+    }
+    MIRA_CHECK(event_store->handoff_appended_.load());
+    MIRA_CHECK(events->wait("MiraAgentRoleMemoryDeferred"));
+    MIRA_CHECK(runtime.finish_shutdown().clean);
+    return 0;
+}
+
 int role_settlement_is_recorded_by_the_runtime_memory_agent() {
     MemoryAgentFixture memory_fixture;
     ConversationFixture model;
@@ -167,4 +279,8 @@ int role_settlement_is_recorded_by_the_runtime_memory_agent() {
 }
 } // namespace
 
-int main() { return role_settlement_is_recorded_by_the_runtime_memory_agent(); }
+int main() {
+    if (cross_task_handoff_blocks_memory_recording_until_task_settles())
+        return 1;
+    return role_settlement_is_recorded_by_the_runtime_memory_agent();
+}

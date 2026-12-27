@@ -146,6 +146,13 @@ Mira 同时具有对外交互、自主决策和任务执行能力。三类业务
 
 当前实现的第一条安全封闭规则已经落地：对同一角色事件分区，`MiraAgentMessageScheduled` 必须先出现对应的 `MiraAgentMessageDelivered` 或 `MiraAgentMessageSkipped`，后续 `MiraAgentRoleLoopSettled` 才能成为 Record 候选；未结算消息会让候选保持未封闭，事件继续保留。该规则是显式状态证据，不是对工具、任务或验证状态的推测；跨任务/工具/验证的完整事项协调仍属于后续工作。
 
+M48-05p 在不引入父任务或第二事件分区的前提下补上了已接线的角色→任务交接边界：共享角色
+事件 session 中只把当前角色作为 sender 的 task handoff 纳入该角色的封闭判断；交接已
+`Delivered` 后，必须在 canonical 事件存储中找到对应 `MiraTaskAgentSettled`，角色前缀才可
+进入 Record。任务结算索引不可读时按未封闭处理。该判断同时用于回合即时 Record 和时间窗口
+扫描，避免时间扫描绕过安全边界。它只证明已经接线的任务交接已经终态，不代表通用工具、
+workflow 或验证事项都已建立统一跨分区协调；这些仍需后续真实来源范围和终态证据接线。
+
 ### 4.3 阶段 C：窗口触发记忆整理
 
 记忆整理在以下任一条件满足且存在安全封闭事件段时触发：
