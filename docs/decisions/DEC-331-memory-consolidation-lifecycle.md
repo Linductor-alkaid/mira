@@ -188,10 +188,9 @@ Mira 同时具有对外交互、自主决策和任务执行能力。三类业务
 MemoryWorkBatch {
     MemoryWorkId work_id;                 // 记忆工作身份，不是业务 TaskId
     WorkEpoch work_epoch;
-    source_partition;                     // 规范事件分区
-    from_sequence;
-    through_sequence;
-    event_time_range;
+    source_ranges[];                      // 多个已授权规范事件范围
+    // each range: runtime_id, session_id, optional task_id,
+    // from_sequence, through_sequence, source_revision, event_time_range
     boundary_state;                       // complete / closed_prefix / protected_tail
     ordered_event_refs;                   // 完整顺序、摘要和稳定引用
     event_payloads_or_fetch_policy;       // 有限大小的模型输入材料
@@ -210,7 +209,9 @@ MemoryWorkBatch {
 2. 同一批次的事件必须保持时间和序号顺序；对话、工具、观察、动作、验证不能被重新拼接成互不相关的片段。
 3. 事件载荷采用稳定引用、摘要和有界拉取，避免在多个事件和多个上下文中复制大体积截图等内容。
 4. 当前未完成事项可以以受保护摘要提供给记忆智能体，用于避免把前缀错误解释为终态；未完成尾部不得被作为已完成事实写入记忆。
-5. 批次可以跨越多个业务任务，但必须属于同一个规范事件分区并能证明顺序和归属；不得为了复用旧接口伪造一个父任务。
+5. 批次可以跨越多个业务任务，由 `source_ranges[]` 明确列出各自的 runtime/session/task
+   读取范围，并在协调器中证明顺序和归属；不得为了复用旧接口伪造一个父任务。来源列表契约
+   与 identity 规则见 [DEC-332](DEC-332-memory-canonical-source-ranges.md)。
 6. 同一事件范围和 `source_revision` 只允许一个有效批次版本；重试复用同一批次身份，不能产生不可去重的第二批次。
 
 ## 6. 记忆智能体处理结果
@@ -571,7 +572,7 @@ admission 的 `item_audit` 释放完整协议前缀；`tests/m48/m48_role_memory
 | 任务 session 来自绑定环境 | `src/runtime/runtime.cpp:322-330`：无显式 session 的 `submit_task(TaskSpec)` 转发到 `environment_session`；`src/runtime/runtime.cpp:421-424` 将该值写入 `TaskSnapshot.session_id` | `TaskSnapshot.session_id` 与 `AgentRoleRuntime::event_session_` 没有正式绑定关系 |
 | 任务 AgentLoop 使用任务自己的 session/task | `src/model/task_agent_runtime.cpp` 的 `start()` 将 `TaskSnapshot` 的 session/task 写入 `AgentLoopSpec`；`settle_task()` 以同一 session/task 追加 `MiraTaskAgentSettled` | 任务事件不会自动进入角色 MemoryWork 的读取范围 |
 | Record 仍是精确 task 读取 | `src/context/memory_agent_jobs.cpp:469-493` 设置 `EventSliceQuery.session_id` 与 `task_id`，并拒绝返回不同 task 的事件 | 现有 Record 不能跨 task 读取，不能把两个业务 task 拼成一个批次 |
-| `MemoryWorkSpec` 仍只表达单一 session 分区 | `src/internal/mira/memory_work.hpp:24-33` 的 `source_partition` 类型为单个 `SessionId` | 该契约还不能表达 canonical session 下的多个 task 子分区 |
+| `MemoryWorkSpec` 在本切片前只表达单一 session 分区 | `src/internal/mira/memory_work.hpp:24-33` 的 `source_partition` 类型为单个 `SessionId` | 该契约还不能表达 canonical session 下的多个 task 子分区 |
 
 ### 21.2 任务终态证据的边界
 

@@ -57,8 +57,10 @@ Mira 已确认记忆智能体是正式的内部智能体角色，但它不加入
 在正式接线前，`MemoryAgentService` 应引入独立的 `MemoryWorkSpec`，至少包含：
 
 - `MemoryWorkId work_id`：稳定工作身份；
-- `SessionId source_partition`：记忆服务扫描的 Mira 规范事件分区；该值是事件存储分区，
-  不是对外会话、社会对象会话或用户可见对话入口；
+- `std::vector<MemoryWorkSourceRange> source_ranges`：记忆服务扫描的 Mira 规范事件范围
+  allowlist；每个范围包含 runtime/session、可选精确 task 过滤、序号边界和 source revision，
+  不是对外会话、社会对象会话或用户可见对话入口；详见
+  [DEC-332](DEC-332-memory-canonical-source-ranges.md)；
 - `std::uint64_t work_epoch`：授权、数据域或工作配置变更时递增，用于拒绝迟到结果；
 - 记忆工作的固定目标和约束快照；
 
@@ -79,10 +81,10 @@ InteractionCoordinator 以及 memory tool seam 在创建请求时传递 `work_id
 ### 3. 事件来源与工作身份分离
 
 记忆工作身份只决定“谁拥有这条记忆工作及其恢复状态”，不决定“哪些事件属于记忆输入”。
-记忆输入由 `source_partition`、事件页游标、事件引用和明确的 memory scopes 决定：
+记忆输入由 `source_ranges`、事件页游标、事件引用和明确的 memory scopes 决定：
 
 - 业务任务的 `TaskId` 仍可作为被处理事件的来源字段和 provenance；
-- 记忆服务自己的 Record cursor 以 `MemoryWorkId + source_partition + scope/config
+- 记忆服务自己的 Record cursor 以 `MemoryWorkId + source_ranges + scope/config
   epoch` 持久化；
 - 处理器只能引用同一事件页中存在的事件索引，不能因为工作身份改变而扩大事件读取范围；
 - 现有 `MemoryAgentService` 的 scope allowlist、来源去重、事件引用和
@@ -120,7 +122,7 @@ MiraRuntime 在合法 scope 内注册，但外部工具的准入策略不在本�
 
 ### 6. 恢复与关闭
 
-`MiraRuntime` 作为唯一 owner 持久化并恢复 `MemoryWorkId`、`source_partition`、
+`MiraRuntime` 作为唯一 owner 持久化并恢复 `MemoryWorkId`、`source_ranges`、
 `work_epoch`、Record cursor 和未完成操作的可恢复状态。恢复时：
 
 1. 先恢复记忆工作身份和 scope/授权屏障；
@@ -168,7 +170,7 @@ owner 执行 `shutdown(true)`。记忆 worker 不得等待自身最终 teardown�
   边界。置信度：高；本切片已通过请求寻址、job 关联和绑定唯一性测试验证其局部实现，完整边界
   仍需后续 Runtime/恢复切片验证。
 - 未知：生产 `IMemory` 的最终装配来源、processor 的生产模型配置以及 canonical
-  `source_partition` 的持久化位置，仍需在下一实现切片中以代码证据确认。
+  `source_ranges` 的持久化格式、来源授权目录和跨范围读取位置，仍需在下一实现切片中以代码证据确认。
 
 
 ## M48-05c 验证记录（2026-12-21）
