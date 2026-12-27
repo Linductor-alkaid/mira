@@ -1052,10 +1052,8 @@ void AgentRoleRuntime::run_turn(ActiveRoleLoop &active, kairo::StopToken stop) {
         if (recorded && !stop.stop_requested() && result &&
             result.value().outcome != ConversationOutcome::Cancelled &&
             role_memory_window_ready(spec.role, result.value())) {
-            memory_recorded =
-                record_role_memory(spec.role, recorded.value().session_sequence, context);
-            if (memory_recorded)
-                memory_recorded = release_role_history_window(spec.role, result.value(), context);
+            memory_recorded = record_role_memory_if_safe(
+                spec.role, recorded.value().session_sequence, result.value(), context);
             if (!memory_recorded)
                 (void)append_event(
                     "MiraAgentRoleMemoryRecordFailed",

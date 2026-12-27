@@ -18,11 +18,38 @@ Error memory_role_error(ErrorCode code, std::string message) {
 
 constexpr std::string_view kRoleSettledEvent = "MiraAgentRoleLoopSettled";
 
-bool is_time_window_settlement(const EventEnvelope &event, TaskId task, WallTimePoint cutoff) {
+bool is_role_settlement(const EventEnvelope &event, TaskId task) {
     return event.session_id != SessionId{} && event.task_id && *event.task_id == task &&
-           event.payload.type == kRoleSettledEvent &&
+           event.payload.type == kRoleSettledEvent;
+}
+
+bool is_time_window_settlement(const EventEnvelope &event, TaskId task, WallTimePoint cutoff) {
+    return is_role_settlement(event, task) &&
            event.timestamp_origin != EventTimestampOrigin::UnavailableLegacy &&
            event.timestamp.wall < cutoff;
+}
+
+std::optional<std::string> scheduled_message_id(const EventEnvelope &event) {
+    if (event.payload.type != "MiraAgentMessageScheduled" &&
+        event.payload.type != "MiraAgentMessageDelivered" &&
+        event.payload.type != "MiraAgentMessageSkipped")
+        return {};
+    const auto decoded = parse_json(event.payload.data);
+    if (!decoded)
+        return event.event_id.to_string();
+    const auto *id = decoded.value().find("message_id");
+    if (!id || !id->as_string() || id->as_string()->empty())
+        return event.event_id.to_string();
+    return *id->as_string();
+}
+
+bool is_message_schedule(const EventEnvelope &event) {
+    return event.payload.type == "MiraAgentMessageScheduled";
+}
+
+bool is_message_settlement(const EventEnvelope &event) {
+    return event.payload.type == "MiraAgentMessageDelivered" ||
+           event.payload.type == "MiraAgentMessageSkipped";
 }
 
 } // namespace
@@ -111,6 +138,26 @@ Result<void> AgentRoleRuntime::record_role_memory(AgentRole role,
                                         std::move(record_context));
 }
 
+Result<void> AgentRoleRuntime::record_role_memory_if_safe(
+    AgentRole role, SessionSequence through, const ConversationLoopResult &result,
+    const OperationContext &context) {
+    const auto safe_prefix = is_safe_closed_prefix(role, through);
+    if (!safe_prefix)
+        return safe_prefix.error();
+    if (!safe_prefix.value()) {
+        return append_event(
+            "MiraAgentRoleMemoryDeferred",
+            JsonValue::Object{{"role", agent_role_name(role)},
+                              {"through", std::to_string(through)},
+                              {"reason", "open_internal_message"}},
+            context);
+    }
+    auto recorded = record_role_memory(role, through, context);
+    if (!recorded)
+        return recorded.error();
+    return release_role_history_window(role, result, context);
+}
+
 Result<std::optional<SessionSequence>>
 AgentRoleRuntime::find_time_window_candidate(AgentRole role, WallTimePoint cutoff) const {
     TaskId task;
@@ -124,22 +171,38 @@ AgentRoleRuntime::find_time_window_candidate(AgentRole role, WallTimePoint cutof
         session = active->spec.session_id;
     }
 
+    // A settlement is only a candidate when all explicitly scheduled internal
+    // messages that precede it have reached a durable terminal event. This is
+    // the first concrete closed-item check: an old role round must not cause
+    // an unresolved message/commitment handoff to be written as complete.
+    std::set<std::string> pending_messages;
+    std::optional<SessionSequence> latest;
     EventSliceQuery query;
     query.session_id = session;
     query.task_id = task;
-    query.event_type = std::string{kRoleSettledEvent};
-    query.recorded_before = cutoff;
     query.limit = 1024;
     query.scan_limit = 4096;
     query.byte_limit = 1024 * 1024;
 
-    std::optional<SessionSequence> latest;
+    auto consume = [&](const std::vector<EventEnvelope> &events) {
+        for (const auto &event : events) {
+            if (is_message_schedule(event)) {
+                if (const auto id = scheduled_message_id(event))
+                    pending_messages.insert(*id);
+            } else if (is_message_settlement(event)) {
+                if (const auto id = scheduled_message_id(event))
+                    pending_messages.erase(*id);
+            } else if (is_time_window_settlement(event, task, cutoff) &&
+                       pending_messages.empty()) {
+                latest = event.session_sequence;
+            }
+        }
+    };
+
     auto slice = events_->read_slice(query);
     if (slice) {
         for (;;) {
-            for (const auto &event : slice.value().events)
-                if (is_time_window_settlement(event, task, cutoff))
-                    latest = event.session_sequence;
+            consume(slice.value().events);
             if (!slice.value().has_more)
                 break;
             if (slice.value().scanned_through <= query.after_sequence)
@@ -156,22 +219,98 @@ AgentRoleRuntime::find_time_window_candidate(AgentRole role, WallTimePoint cutof
     if (slice.error().code != ErrorCode::UnsupportedCapability)
         return slice.error();
 
-    // Indexed reads are optional on IEventStore. The fallback keeps the
-    // timestamp semantics identical while using the canonical session order;
-    // it is still one periodic scan, not a per-event timer.
+    // Indexed reads are optional on IEventStore. The fallback keeps the same
+    // event-order closure check while using the canonical session order.
     std::optional<SessionSequence> after;
     for (;;) {
         auto page = events_->read(EventQuery{session, after, 1024});
         if (!page)
             return page.error();
-        for (const auto &event : page.value().events)
-            if (is_time_window_settlement(event, task, cutoff))
-                latest = event.session_sequence;
+        consume(page.value().events);
         if (!page.value().has_more || page.value().events.empty())
             break;
         after = page.value().events.back().session_sequence;
     }
     return latest;
+}
+
+Result<bool> AgentRoleRuntime::is_safe_closed_prefix(AgentRole role,
+                                                      SessionSequence through) const {
+    TaskId task;
+    SessionId session;
+    {
+        const std::lock_guard lock(mutex_);
+        const auto *active = active_role(role);
+        if (closed_ || active == nullptr)
+            return false;
+        task = active->spec.task_id;
+        session = active->spec.session_id;
+    }
+
+    std::set<std::string> pending_messages;
+    bool saw_settlement = false;
+    EventSliceQuery query;
+    query.session_id = session;
+    query.task_id = task;
+    query.through_sequence = through;
+    query.limit = 1024;
+    query.scan_limit = 4096;
+    query.byte_limit = 1024 * 1024;
+    auto slice = events_->read_slice(query);
+    if (slice) {
+        for (;;) {
+            for (const auto &event : slice.value().events) {
+                if (is_message_schedule(event)) {
+                    if (const auto id = scheduled_message_id(event))
+                        pending_messages.insert(*id);
+                } else if (is_message_settlement(event)) {
+                    if (const auto id = scheduled_message_id(event))
+                        pending_messages.erase(*id);
+                } else if (event.session_sequence == through &&
+                           is_role_settlement(event, task)) {
+                    saw_settlement = true;
+                }
+            }
+            if (!slice.value().has_more)
+                break;
+            if (slice.value().scanned_through <= query.after_sequence)
+                return memory_role_error(ErrorCode::DataLoss,
+                                         "closed-prefix event scan did not advance");
+            query.after_sequence = slice.value().scanned_through;
+            slice = events_->read_slice(query);
+            if (!slice)
+                return slice.error();
+        }
+        return saw_settlement && pending_messages.empty();
+    }
+
+    if (slice.error().code != ErrorCode::UnsupportedCapability)
+        return slice.error();
+
+    std::optional<SessionSequence> after;
+    for (;;) {
+        auto page = events_->read(EventQuery{session, after, 1024});
+        if (!page)
+            return page.error();
+        for (const auto &event : page.value().events) {
+            if (event.session_sequence > through)
+                return pending_messages.empty() && saw_settlement;
+            if (is_message_schedule(event)) {
+                if (const auto id = scheduled_message_id(event))
+                    pending_messages.insert(*id);
+            } else if (is_message_settlement(event)) {
+                if (const auto id = scheduled_message_id(event))
+                    pending_messages.erase(*id);
+            } else if (event.session_sequence == through && event.task_id &&
+                       *event.task_id == task && event.payload.type == kRoleSettledEvent) {
+                saw_settlement = true;
+            }
+        }
+        if (!page.value().has_more || page.value().events.empty())
+            break;
+        after = page.value().events.back().session_sequence;
+    }
+    return saw_settlement && pending_messages.empty();
 }
 
 Result<void> AgentRoleRuntime::scan_memory_time_window(const OperationContext &context) {

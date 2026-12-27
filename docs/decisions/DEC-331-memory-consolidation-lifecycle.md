@@ -144,6 +144,8 @@ Mira 同时具有对外交互、自主决策和任务执行能力。三类业务
 
 因此，窗口裁切的单位是“安全封闭事件段”，不是任意的单条历史消息。
 
+当前实现的第一条安全封闭规则已经落地：对同一角色事件分区，`MiraAgentMessageScheduled` 必须先出现对应的 `MiraAgentMessageDelivered` 或 `MiraAgentMessageSkipped`，后续 `MiraAgentRoleLoopSettled` 才能成为 Record 候选；未结算消息会让候选保持未封闭，事件继续保留。该规则是显式状态证据，不是对工具、任务或验证状态的推测；跨任务/工具/验证的完整事项协调仍属于后续工作。
+
 ### 4.3 阶段 C：窗口触发记忆整理
 
 记忆整理在以下任一条件满足且存在安全封闭事件段时触发：

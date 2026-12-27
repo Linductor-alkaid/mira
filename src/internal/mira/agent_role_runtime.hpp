@@ -209,9 +209,14 @@ class AgentRoleRuntime final {
     [[nodiscard]] Result<void> record_role_memory(AgentRole role,
                                                    SessionSequence through,
                                                    const OperationContext &context);
+    [[nodiscard]] Result<void> record_role_memory_if_safe(
+        AgentRole role, SessionSequence through, const ConversationLoopResult &result,
+        const OperationContext &context);
     [[nodiscard]] Result<void> scan_memory_time_window(const OperationContext &context);
     [[nodiscard]] Result<std::optional<SessionSequence>>
     find_time_window_candidate(AgentRole role, WallTimePoint cutoff) const;
+    [[nodiscard]] Result<bool> is_safe_closed_prefix(AgentRole role,
+                                                      SessionSequence through) const;
     [[nodiscard]] Result<void> start_memory_time_window_scan();
     [[nodiscard]] Result<void> persist_role_checkpoint(AgentRole role,
                                                         const OperationContext &context = {});
