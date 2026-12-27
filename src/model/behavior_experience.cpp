@@ -22,7 +22,8 @@ bool recognized(std::string_view type) {
            type == "RecoveryObservationRecorded" || type == "VerificationResult" ||
            type == "RecoveryVerificationResult" || type == "ActionPrepared" ||
            type == "ActionDispatchStarted" || type == "ActionReceipt" ||
-           type == "ActionExecutionUncertain" || type == "LoopSettled";
+           type == "ActionExecutionUncertain" || type == "LoopSettled" ||
+           type == "MiraAgentRoleLoopSettled" || type == "MiraTaskAgentSettled";
 }
 
 const JsonValue *detail(const JsonValue &body, std::string_view) {
@@ -119,12 +120,24 @@ Result<BehaviorExperienceEntry> project(const EventEnvelope &event) {
         return entry;
     }
 
-    if (type == "LoopSettled") {
+    if (type == "LoopSettled" || type == "MiraAgentRoleLoopSettled" ||
+        type == "MiraTaskAgentSettled") {
         const auto *outcome = required_string(*body, "outcome");
         if (outcome == nullptr)
             return experience_error(type + " payload has invalid outcome");
+        if (type == "MiraTaskAgentSettled") {
+            const auto *task_id = required_string(*body, "task_id");
+            const auto parsed_task = task_id ? TaskId::parse(*task_id) : std::nullopt;
+            if (!parsed_task || !event.task_id || *event.task_id != *parsed_task)
+                return experience_error(type + " payload has invalid task identity");
+        }
         auto entry = base(event, BehaviorExperienceKind::Settlement);
-        entry.summary = "loop settled: " + *outcome;
+        if (type == "LoopSettled")
+            entry.summary = "loop settled: " + *outcome;
+        else if (type == "MiraAgentRoleLoopSettled")
+            entry.summary = "role loop settled: " + *outcome;
+        else
+            entry.summary = "task settled: " + *outcome;
         return entry;
     }
 

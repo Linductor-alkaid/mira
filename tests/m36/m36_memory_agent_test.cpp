@@ -130,6 +130,13 @@ int record_processor_receives_ordered_behavior_experience_projection() {
                                    {"task_id", binding.work.task_id.to_string()},
                                    {"task_epoch", 1},
                                    {"detail", JsonValue::Object{{"outcome", "Completed"}}}})));
+    MIRA_CHECK(append("MiraAgentRoleLoopSettled", to_json_string(JsonValue::Object{
+                                   {"role", "outward"}, {"outcome", "Answered"},
+                                   {"tool_executions", 1}})));
+    MIRA_CHECK(append("MiraTaskAgentSettled", to_json_string(JsonValue::Object{
+                                   {"schema_version", 1},
+                                   {"task_id", binding.work.task_id.to_string()},
+                                   {"outcome", "Completed"}, {"steps", 1}})));
 
     MemoryAgentRequest request;
     request.mode = MemoryAgentMode::Record;
@@ -138,7 +145,7 @@ int record_processor_receives_ordered_behavior_experience_projection() {
     auto handle = fixture.service->submit(request, memory_context(binding.work));
     MIRA_CHECK(handle && handle.value().result.wait_for(3s) == std::future_status::ready);
     MIRA_CHECK(handle.value().result.get());
-    MIRA_CHECK(captured.size() == 4);
+    MIRA_CHECK(captured.size() == 6);
     MIRA_CHECK(captured[0].event_type == "ToolExecuted" &&
                captured[0].summary == "tool executed: filesystem.read");
     MIRA_CHECK(captured[1].event_type == "ObservationRecorded");
@@ -146,9 +153,35 @@ int record_processor_receives_ordered_behavior_experience_projection() {
                captured[2].summary.find("filesystem") != std::string::npos);
     MIRA_CHECK(captured[3].event_type == "LoopSettled" &&
                captured[3].summary == "loop settled: Completed");
-    MIRA_CHECK(captured[0].session_sequence < captured[1].session_sequence &&
-               captured[1].session_sequence < captured[2].session_sequence &&
-               captured[2].session_sequence < captured[3].session_sequence);
+    MIRA_CHECK(captured[4].event_type == "MiraAgentRoleLoopSettled" &&
+               captured[4].summary == "role loop settled: Answered");
+    MIRA_CHECK(captured[5].event_type == "MiraTaskAgentSettled" &&
+               captured[5].summary == "task settled: Completed");
+    for (std::size_t index = 1; index < captured.size(); ++index)
+        MIRA_CHECK(captured[index - 1].session_sequence < captured[index].session_sequence);
+    return 0;
+}
+
+int task_settlement_identity_is_validated() {
+    MemoryAgentFixture fixture;
+    fixture.start();
+    const auto binding = fixture.binding();
+    MIRA_CHECK(fixture.service->bind(binding));
+    const auto other_task = TaskId::generate();
+    MIRA_CHECK(fixture.events->append(
+        {EventId::generate(), fixture.runtime, binding.work.session_id, binding.work.task_id,
+         {"MiraTaskAgentSettled",
+          to_json_string(JsonValue::Object{{"schema_version", 1},
+                                           {"task_id", other_task.to_string()},
+                                           {"outcome", "Completed"}})}}));
+
+    MemoryAgentRequest request;
+    request.mode = MemoryAgentMode::Record;
+    request.work_id = binding.work_id;
+    request.write_scope = binding.scopes.front();
+    auto handle = fixture.service->submit(request, memory_context(binding.work));
+    MIRA_CHECK(handle && handle.value().result.wait_for(3s) == std::future_status::ready);
+    MIRA_CHECK(!handle.value().result.get());
     return 0;
 }
 
@@ -500,6 +533,8 @@ int main() {
     if (recall_renders_one_framed_block_and_dedupes_expansions())
         return 1;
     if (terminal_event_recording_uses_existing_write_and_approval_gates())
+        return 1;
+    if (task_settlement_identity_is_validated())
         return 1;
     if (session_facts_keep_their_kind_and_merge_evidence())
         return 1;

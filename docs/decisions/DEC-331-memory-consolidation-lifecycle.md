@@ -543,3 +543,18 @@ admission 的 `item_audit` 释放完整协议前缀；`tests/m48/m48_role_memory
 代码证据：`src/model/agent_role_runtime_memory.cpp` 的 `find_time_window_candidate()` 使用 `EventSliceQuery::recorded_before` 并复用 `record_closed_prefix()`；`start_memory_time_window_scan()` 使用 Kairo 周期 timer；`src/model/agent_role_runtime.cpp` 在关闭时先停止并等待该 timer。
 
 验证记录（2026-12-21）：`mira_m48_role_memory_time_window_test` 通过，覆盖结算事件在时间窗口后触发 Record、结算后尾部事件不进入批次以及关闭回收周期任务。
+
+
+## 20. M48-05l：任务与角色结算事件的行为经历投影（2026-12-21）
+
+已存在的角色运行时和任务运行时分别写入 `MiraAgentRoleLoopSettled` 与
+`MiraTaskAgentSettled`。本切片将这两类终态事件与 AgentLoop 的 `LoopSettled` 一样纳入
+`BehaviorExperience`，让记忆 Record 的模型输入能够看到“行动/工具/验证 -> 角色或任务终态”的完整
+顺序。`MiraTaskAgentSettled` 还必须携带可解析且与事件 `task_id` 相同的 `task_id`，否则投影失败。
+
+代码证据：`src/model/behavior_experience.cpp` 的 recognized/project 分支；
+`tests/m36/m36_memory_agent_test.cpp` 覆盖三类结算事件的顺序和摘要。
+
+本切片不改变 Record 的事件读取范围。当前 `MemoryAgentService` 仍按绑定工作对应的
+`AgentLoopSpec.task_id` 读取事件，因此任务事件跨角色事件分区的协调、未完成动作/验证的封闭判断、
+上下文裁切和持久游标仍未完成；不能把本切片解释为跨任务记忆整理已经接通。
