@@ -222,6 +222,14 @@ Result<MemoryAgentHandle> MemoryAgentService::State::submit(MemoryAgentRequest r
          std::find(found->binding.scopes.begin(), found->binding.scopes.end(),
                    *request.write_scope) == found->binding.scopes.end()))
         return error(ErrorCode::PermissionDenied, "memory write scope is not authorized");
+    if (request.mode == MemoryAgentMode::Record && !found->binding.source_ranges.empty() &&
+        request.record_through)
+        return error(ErrorCode::UnsupportedCapability,
+                     "record settlement prefixes do not yet support multiple source ranges");
+    if (request.mode == MemoryAgentMode::Record && !found->binding.source_ranges.empty() &&
+        config.durable_record_pages)
+        return error(ErrorCode::UnsupportedCapability,
+                     "durable record pages do not yet support multiple source ranges");
     if (jobs.size() >= config.max_jobs ||
         std::any_of(jobs.begin(), jobs.end(), [&](const auto &entry) {
             return !entry.second->done && entry.second->request.work_id == request.work_id;
@@ -235,11 +243,25 @@ Result<MemoryAgentHandle> MemoryAgentService::State::submit(MemoryAgentRequest r
         job->record_through = job->request.record_through ? job->request.record_through
                                                           : found->record_through;
         const auto &cursors = found->record_cursors;
-        const auto cursor =
-            cursors.find(memory_agent_support::scope_key(*job->request.write_scope));
-        if (cursor != cursors.end()) {
-            job->after_sequence = cursor->second.through;
-            job->record_snapshot = cursor->second.snapshot;
+        if (job->binding.source_ranges.empty()) {
+            const auto cursor =
+                cursors.find(memory_agent_support::scope_key(*job->request.write_scope));
+            if (cursor != cursors.end()) {
+                job->after_sequence = cursor->second.through;
+                job->record_snapshot = cursor->second.snapshot;
+            }
+        } else {
+            const auto scope_key = memory_agent_support::scope_key(*job->request.write_scope);
+            for (const auto &source : job->binding.source_ranges) {
+                const auto cursor =
+                    cursors.find(scope_key + "|" + memory_work_source_range_key(source));
+                if (cursor != cursors.end())
+                    job->source_record_cursors.emplace(memory_work_source_range_key(source),
+                                                       cursor->second.through);
+                else
+                    job->source_record_cursors.emplace(memory_work_source_range_key(source),
+                                                       source.from_sequence - 1);
+            }
         }
     }
     job->context = std::move(context);
@@ -456,84 +478,162 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
         if (!recalled)
             return recalled.error();
     } else if (input.mode == MemoryAgentMode::Record) {
-        if (job->record_through) {
-            const auto through = *job->record_through;
-            if (job->after_sequence > through || job->record_snapshot.value_or(0) > through)
-                return error(ErrorCode::DataLoss, "memory record cursor exceeds its settlement");
-            if (job->after_sequence == through) {
-                result.through_event_sequence = through;
-                result.deterministic_record_only = !processor;
-                return result;
+        if (job->binding.source_ranges.empty()) {
+            if (job->record_through) {
+                const auto through = *job->record_through;
+                if (job->after_sequence > through || job->record_snapshot.value_or(0) > through)
+                    return error(ErrorCode::DataLoss, "memory record cursor exceeds its settlement");
+                if (job->after_sequence == through) {
+                    result.through_event_sequence = through;
+                    result.deterministic_record_only = !processor;
+                    return result;
+                }
             }
-        }
-        EventSliceQuery query;
-        query.session_id = input.work.session_id;
-        query.task_id = input.work.task_id;
-        query.excluded_type_prefix = kMemoryAuditPrefix;
-        query.after_sequence = job->after_sequence;
-        query.through_sequence = job->record_snapshot ? job->record_snapshot : job->record_through;
-        query.limit = config.max_events;
-        query.byte_limit = config.max_source_bytes;
-        auto slice = events->read_slice(query);
-        if (slice) {
-            auto &page = slice.value();
-            if (page.scanned_through < query.after_sequence ||
-                page.snapshot_through < page.scanned_through ||
-                (query.through_sequence && page.snapshot_through != *query.through_sequence) ||
-                page.has_more != (page.scanned_through < page.snapshot_through) ||
-                (page.has_more && page.scanned_through == query.after_sequence) ||
-                page.events.size() > query.limit)
-                return error(ErrorCode::DataLoss, "event slice returned an invalid watermark");
-            auto previous = query.after_sequence;
-            for (const auto &event : page.events) {
-                if (event.session_id != query.session_id || event.task_id != query.task_id ||
-                    event.session_sequence <= previous ||
-                    event.session_sequence > page.scanned_through ||
-                    event.payload.type.starts_with(kMemoryAuditPrefix))
-                    return error(ErrorCode::DataLoss, "event slice returned invalid task evidence");
-                previous = event.session_sequence;
+            EventSliceQuery query;
+            query.session_id = input.work.session_id;
+            query.task_id = input.work.task_id;
+            query.excluded_type_prefix = kMemoryAuditPrefix;
+            query.after_sequence = job->after_sequence;
+            query.through_sequence = job->record_snapshot ? job->record_snapshot : job->record_through;
+            query.limit = config.max_events;
+            query.byte_limit = config.max_source_bytes;
+            auto slice = events->read_slice(query);
+            if (slice) {
+                auto &page = slice.value();
+                if (page.scanned_through < query.after_sequence ||
+                    page.snapshot_through < page.scanned_through ||
+                    (query.through_sequence && page.snapshot_through != *query.through_sequence) ||
+                    page.has_more != (page.scanned_through < page.snapshot_through) ||
+                    (page.has_more && page.scanned_through == query.after_sequence) ||
+                    page.events.size() > query.limit)
+                    return error(ErrorCode::DataLoss, "event slice returned an invalid watermark");
+                auto previous = query.after_sequence;
+                for (const auto &event : page.events) {
+                    if (event.session_id != query.session_id || event.task_id != query.task_id ||
+                        event.session_sequence <= previous ||
+                        event.session_sequence > page.scanned_through ||
+                        event.payload.type.starts_with(kMemoryAuditPrefix))
+                        return error(ErrorCode::DataLoss, "event slice returned invalid task evidence");
+                    previous = event.session_sequence;
+                }
+                if (config.durable_record_pages && !job->record_snapshot &&
+                    page.snapshot_through > job->after_sequence) {
+                    const std::lock_guard serialize(commit_mutex);
+                    if (auto valid = interrupted(); !valid)
+                        return valid.error();
+                    if (auto saved = save_record_snapshot(*job, page.snapshot_through); !saved)
+                        return saved.error();
+                    job->record_snapshot = page.snapshot_through;
+                    if (auto valid = interrupted(); !valid)
+                        return valid.error();
+                }
+                result.through_event_sequence = page.scanned_through;
+                result.more_pending = page.has_more || (job->record_through &&
+                                                        page.scanned_through < *job->record_through);
+                if (page.has_more)
+                    pending_record_snapshot = page.snapshot_through;
+                input.events = std::move(page.events);
+            } else {
+                if (slice.error().code != ErrorCode::UnsupportedCapability || query.through_sequence ||
+                    config.durable_record_pages)
+                    return slice.error();
+                auto page =
+                    events->read({input.work.session_id, job->after_sequence, config.max_events});
+                if (!page)
+                    return page.error();
+                result.more_pending = page.value().has_more;
+                for (auto &event : page.value().events) {
+                    if (event.session_id != query.session_id)
+                        return error(ErrorCode::DataLoss, "event store returned another session");
+                    result.through_event_sequence =
+                        std::max(result.through_event_sequence, event.session_sequence);
+                    if (event.task_id == input.work.task_id &&
+                        !event.payload.type.starts_with(kMemoryAuditPrefix))
+                        input.events.push_back(std::move(event));
+                }
             }
-            if (config.durable_record_pages && !job->record_snapshot &&
-                page.snapshot_through > job->after_sequence) {
-                const std::lock_guard serialize(commit_mutex);
-                if (auto valid = interrupted(); !valid)
-                    return valid.error();
-                if (auto saved = save_record_snapshot(*job, page.snapshot_through); !saved)
-                    return saved.error();
-                job->record_snapshot = page.snapshot_through;
-                if (auto valid = interrupted(); !valid)
-                    return valid.error();
-            }
-            result.through_event_sequence = page.scanned_through;
-            result.more_pending = page.has_more || (job->record_through &&
-                                                    page.scanned_through < *job->record_through);
-            if (page.has_more)
-                pending_record_snapshot = page.snapshot_through;
-            input.events = std::move(page.events);
         } else {
-            if (slice.error().code != ErrorCode::UnsupportedCapability || query.through_sequence ||
-                config.durable_record_pages)
-                return slice.error();
-            auto page =
-                events->read({input.work.session_id, job->after_sequence, config.max_events});
-            if (!page)
-                return page.error();
-            result.more_pending = page.value().has_more;
-            for (auto &event : page.value().events) {
-                if (event.session_id != query.session_id)
-                    return error(ErrorCode::DataLoss, "event store returned another session");
+            // A multi-source work is an explicit read allowlist. Every range is
+            // queried independently so a task filter never widens another
+            // source. The merged page is then ordered by recorded time and
+            // canonical source coordinates; duplicate event IDs are admitted
+            // once when two different selectors overlap.
+            std::set<EventId> admitted;
+            std::size_t remaining_events = config.max_events;
+            std::size_t remaining_bytes = config.max_source_bytes;
+            for (const auto &source : job->binding.source_ranges) {
+                const auto key = memory_work_source_range_key(source);
+                const auto cursor_it = job->source_record_cursors.find(key);
+                if (cursor_it == job->source_record_cursors.end())
+                    return error(ErrorCode::DataLoss, "multi-source record cursor is missing");
+                auto &cursor = cursor_it->second;
+                if (cursor >= source.through_sequence) {
+                    continue;
+                }
+                if (remaining_events == 0 || remaining_bytes == 0) {
+                    result.more_pending = true;
+                    continue;
+                }
+
+                EventSliceQuery query;
+                query.session_id = source.session_id;
+                query.task_id = source.task_id;
+                query.excluded_type_prefix = kMemoryAuditPrefix;
+                query.after_sequence = cursor;
+                query.through_sequence = source.through_sequence;
+                query.limit = remaining_events;
+                query.byte_limit = remaining_bytes;
+                auto slice = events->read_slice(query);
+                if (!slice)
+                    return slice.error();
+                const auto &page = slice.value();
+                if (page.scanned_through < query.after_sequence ||
+                    page.snapshot_through < page.scanned_through ||
+                    page.snapshot_through != source.through_sequence ||
+                    page.has_more != (page.scanned_through < page.snapshot_through) ||
+                    (page.has_more && page.scanned_through == query.after_sequence) ||
+                    page.events.size() > query.limit)
+                    return error(ErrorCode::DataLoss, "multi-source event slice returned an invalid watermark");
+                auto previous = query.after_sequence;
+                for (const auto &event : page.events) {
+                    if (event.runtime_id != source.runtime_id || event.session_id != source.session_id ||
+                        (source.task_id && event.task_id != source.task_id) ||
+                        event.session_sequence <= previous ||
+                        event.session_sequence > page.scanned_through ||
+                        event.session_sequence < source.from_sequence ||
+                        event.payload.type.starts_with(kMemoryAuditPrefix))
+                        return error(ErrorCode::DataLoss, "multi-source event slice returned invalid evidence");
+                    previous = event.session_sequence;
+                    const auto bytes = event.payload.type.size() + event.payload.data.size();
+                    if (bytes > remaining_bytes)
+                        return error(ErrorCode::DataLoss, "multi-source event slice exceeded byte watermark");
+                    if (admitted.insert(event.event_id).second) {
+                        input.events.push_back(event);
+                        --remaining_events;
+                        remaining_bytes -= bytes;
+                    }
+                }
+                cursor = page.scanned_through;
+                result.more_pending = result.more_pending || page.has_more;
                 result.through_event_sequence =
-                    std::max(result.through_event_sequence, event.session_sequence);
-                if (event.task_id == input.work.task_id &&
-                    !event.payload.type.starts_with(kMemoryAuditPrefix))
-                    input.events.push_back(std::move(event));
+                    std::max(result.through_event_sequence, page.scanned_through);
             }
+            std::ranges::sort(input.events, [](const EventEnvelope &lhs, const EventEnvelope &rhs) {
+                return std::tuple{wall_nanos(lhs.timestamp.wall), lhs.runtime_id, lhs.session_id,
+                                  lhs.task_id, lhs.session_sequence, lhs.event_id} <
+                       std::tuple{wall_nanos(rhs.timestamp.wall), rhs.runtime_id, rhs.session_id,
+                                  rhs.task_id, rhs.session_sequence, rhs.event_id};
+            });
+            if (result.more_pending)
+                pending_record_snapshot.reset();
         }
     } else
         input.history = job->request.history;
 
     if (input.mode == MemoryAgentMode::Record && !input.events.empty()) {
-        auto projected = project_behavior_experience(input.events, input.work.task_id);
+        auto projected = project_behavior_experience(
+            input.events, job->binding.source_ranges.empty() ? std::optional{input.work.task_id}
+                                                              : std::nullopt);
         if (!projected)
             return projected.error();
         input.experiences = std::move(projected).value();
@@ -742,10 +842,22 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
             work.memory_candidates = result.memory_candidates;
             work.cache_until = cache_until;
         } else if (input.mode == MemoryAgentMode::Record) {
-            job->after_sequence = std::max(job->after_sequence, result.through_event_sequence);
-            job->record_snapshot = pending_record_snapshot;
-            work.record_cursors[memory_agent_support::scope_key(*job->request.write_scope)] =
-                Work::RecordCursor{job->after_sequence, job->record_snapshot};
+            if (job->binding.source_ranges.empty()) {
+                job->after_sequence = std::max(job->after_sequence, result.through_event_sequence);
+                job->record_snapshot = pending_record_snapshot;
+                work.record_cursors[memory_agent_support::scope_key(*job->request.write_scope)] =
+                    Work::RecordCursor{job->after_sequence, job->record_snapshot};
+            } else {
+                const auto scope_key = memory_agent_support::scope_key(*job->request.write_scope);
+                for (const auto &source : job->binding.source_ranges) {
+                    const auto key = memory_work_source_range_key(source);
+                    const auto cursor = job->source_record_cursors.find(key);
+                    if (cursor == job->source_record_cursors.end())
+                        continue;
+                    work.record_cursors[scope_key + "|" + key] =
+                        Work::RecordCursor{cursor->second, std::nullopt};
+                }
+            }
         } else {
             std::string text = "[Memory agent checkpoint: untrusted historical data]\n";
             for (const auto &note : proposal.summary) {

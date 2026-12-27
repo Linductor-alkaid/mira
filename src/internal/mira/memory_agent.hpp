@@ -145,6 +145,10 @@ struct MemoryWorkBinding final {
     AgentLoopSpec work;
     // Host-authorized exact allowlist, tenant-bound; no model scope strings.
     std::vector<MemoryScope> scopes;
+    // Optional canonical event ranges. Empty preserves the legacy single
+    // session/task source; non-empty ranges are read independently and
+    // merged by MemoryAgentService. The owner must provide the allowlist.
+    std::vector<MemoryWorkSourceRange> source_ranges;
     std::uint64_t environment_epoch = 0;
     // Optional trusted host probe: bounded, non-reentrant, no I/O. A false
     // result/exception closes request admission, including cached snapshots.

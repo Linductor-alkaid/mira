@@ -1,3 +1,5 @@
+#include <algorithm>
+
 #include "memory_agent_support.hpp"
 
 namespace mira {
@@ -15,6 +17,25 @@ Result<void> MemoryAgentService::State::validate_binding(const MemoryWorkBinding
         return error(ErrorCode::InvalidArgument, "invalid memory work binding");
     if (binding.user_constraints.size() > 64)
         return error(ErrorCode::ResourceExhausted, "memory work has too many constraints");
+    if (binding.source_ranges.size() > 128)
+        return error(ErrorCode::ResourceExhausted, "memory work has too many source ranges");
+    for (std::size_t index = 0; index < binding.source_ranges.size(); ++index) {
+        const auto &source = binding.source_ranges[index];
+        if (auto valid = source.validate(); !valid)
+            return valid.error();
+        if (source.runtime_id != runtime)
+            return error(ErrorCode::PermissionDenied,
+                         "memory source belongs to another Mira runtime");
+        if (index != 0) {
+            const auto &previous = binding.source_ranges[index - 1];
+            if (!memory_work_source_identity_less(previous, source))
+                return error(ErrorCode::InvalidArgument,
+                             "memory source ranges are not canonically sorted");
+            if (memory_work_source_selector_equal(previous, source) &&
+                source.from_sequence <= previous.through_sequence)
+                return error(ErrorCode::InvalidArgument, "memory source ranges overlap");
+        }
+    }
     // DEC-112 recall label prefilter: bounds mirror MemoryQuery::labels so an
     // invalid label set is refused at bind time, not at first recall.
     if (binding.labels.size() > 16)
@@ -94,6 +115,9 @@ Result<std::uint64_t> MemoryAgentService::stage_input(MemoryWorkBinding binding)
         work.binding.principal.identity_version > binding.principal.identity_version ||
         work.binding.work.session_id != binding.work.session_id ||
         work.binding.scopes != binding.scopes ||
+        work.binding.source_ranges.size() != binding.source_ranges.size() ||
+        !std::equal(work.binding.source_ranges.begin(), work.binding.source_ranges.end(),
+                    binding.source_ranges.begin(), memory_work_source_range_equal) ||
         work.binding.work.task_epoch > binding.work.task_epoch ||
         work.binding.environment_epoch > binding.environment_epoch)
         return error(ErrorCode::PermissionDenied, "memory input binding cannot change ownership");

@@ -171,6 +171,21 @@ struct MemoryWorkSourceRange final {
                     rhs.through_sequence, rhs.source_revision);
 }
 
+[[nodiscard]] inline std::string memory_work_source_range_key(
+    const MemoryWorkSourceRange &source) {
+    return source.runtime_id.to_string() + ":" + source.session_id.to_string() + ":" +
+           (source.task_id ? source.task_id->to_string() : std::string{"*"}) + ":" +
+           std::to_string(source.from_sequence) + ":" + std::to_string(source.through_sequence) +
+           ":" + std::to_string(source.source_revision);
+}
+
+[[nodiscard]] inline bool memory_work_source_range_equal(
+    const MemoryWorkSourceRange &lhs, const MemoryWorkSourceRange &rhs) noexcept {
+    return memory_work_source_range_key(lhs) == memory_work_source_range_key(rhs) &&
+           lhs.first_event_at.wall == rhs.first_event_at.wall &&
+           lhs.last_event_at.wall == rhs.last_event_at.wall;
+}
+
 // The long-lived owner contract for Mira's memory maintenance. This is not
 // a conversation/session visible to callers: source_ranges is the explicit
 // allowlist of event ranges that a future coordinator may scan. A range names

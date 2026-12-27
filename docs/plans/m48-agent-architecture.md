@@ -103,6 +103,17 @@
     `cmake --build build/debug --target mira_m48_memory_work_contract_test -j2`、
     `ctest --test-dir build/debug -R '^mira_m48_memory_work_contract_test$' --output-on-failure`
     通过。
+  - [x] `M48-05o` 让 `MemoryAgentService::Record` 按 owner 提供的
+    `source_ranges[]` 分别读取多个 canonical 来源并在服务内去重、稳定排序后合并为一次
+    Memory Agent 输入。精确 task 范围不会吸收其他 task；session 级范围允许该 session
+    中的多个 task；首次 cursor 从 `from_sequence - 1` 开始。多来源不伪造父 task，也不
+    改变单来源路径。多来源 `record_through` 与 durable cursor 暂拒绝，因为单一 settlement
+    水位和现有持久 cursor 格式不能安全表达多个 session；来源发现、安全封闭协调、重启恢复
+    和长期窗口整理仍未实现。详见 [DEC-333](../decisions/DEC-333-memory-agent-multi-source-record-read.md)。
+    验证记录（2026-12-21）：`cmake --build build/debug --target mira_core mira_m48_memory_multi_source_recording_test -j2`、
+    `ctest --test-dir build/debug -R '^mira_m48_memory_multi_source_recording_test$' --output-on-failure`、
+    `python3 tools/check_docs.py .`、`python3 tools/check_architecture.py .` 和 `git diff --check`
+    均通过。
   - [ ] 记忆整理的跨任务/工具/验证事项边界、上下文裁切、稳定身份持久化恢复和长期关闭验收尚未闭合；
     当前不临时伪造 `TaskId`、不建立第二 owner，也不将 `open` 解锁。
 - [ ] `M48-13` 统一对外发布工具边界：`receive` 只接纳外部消息并唤醒对外智能体；只有显式

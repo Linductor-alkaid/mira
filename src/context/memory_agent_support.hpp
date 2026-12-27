@@ -97,6 +97,10 @@ struct MemoryAgentService::State final : std::enable_shared_from_this<State> {
         bool done = false;
         bool claimed = false;
         std::thread::id worker_id;
+        // Multi-source Record progress is kept per canonical source range.
+        // Durable checkpoint replay remains single-source until its receipt
+        // format is extended; submit rejects that combination explicitly.
+        std::map<std::string, SessionSequence> source_record_cursors;
         std::optional<kairo::WorkerHandle> worker;
         std::promise<Result<MemoryAgentResult>> promise;
         std::shared_future<Result<MemoryAgentResult>> future = promise.get_future().share();
