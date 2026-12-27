@@ -69,8 +69,9 @@ Mira 自身情绪状态尚无真实生产来源时，记忆服务必须保持该
 临时创建一个不可见任务、复用业务任务作为记忆角色身份，或把宿主的交互 session 偷换成
 记忆工作 owner。
 
-在该身份契约闭合前，`offer_to_memory()` 保持证据记录能力，但不得改名或宣称为完整记忆
-智能体接线；`ManagedConversation::open` 继续保持阻塞。
+在该身份契约闭合前，历史 `offer_to_memory()` 只曾作为证据记录能力存在，不能被改名或宣称为完整
+记忆智能体接线。该历史入口已在 M48-05 后续切片中删除，见 [DEC-334](DEC-334-remove-memory-offer-seam.md)。
+`ManagedConversation::open` 继续保持阻塞。
 
 ### 5. 关闭顺序
 

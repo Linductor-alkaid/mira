@@ -24,10 +24,6 @@ Error role_error(ErrorCode code, std::string message) {
     return error;
 }
 
-std::string bounded_summary(std::string_view value) {
-    return std::string(truncate_utf8(value, 4096));
-}
-
 std::string message_body(std::string_view encoded) {
     auto parsed = parse_json(encoded);
     if (parsed && parsed.value().find("content") &&
@@ -1096,26 +1092,6 @@ Result<void> AgentRoleRuntime::request_cancel() {
                                           {"outward_running", bool(outward_active_.loop)},
                                           {"decision_running", bool(decision_active_.loop)}},
                         {});
-}
-
-Result<void> AgentRoleRuntime::offer_to_memory(AgentRole source, std::string record_id,
-                                               std::string summary,
-                                               const OperationContext &context) {
-    if (record_id.empty() || summary.empty())
-        return role_error(ErrorCode::InvalidArgument, "memory record id and summary are required");
-    std::lock_guard lock(mutex_);
-    if (closed_)
-        return role_error(ErrorCode::InvalidState, "agent role runtime is closed");
-    summary = bounded_summary(summary);
-    if (auto logged = append_event("MiraAgentRoleMemoryOffered",
-                                   JsonValue::Object{{"source_role", agent_role_name(source)},
-                                                     {"target_role", "memory"},
-                                                     {"summary", summary}},
-                                   context);
-        !logged)
-        return logged.error();
-    memory_context_.push_back({std::move(record_id), std::move(summary)});
-    return {};
 }
 
 Result<void> AgentRoleRuntime::close(std::chrono::milliseconds timeout) {

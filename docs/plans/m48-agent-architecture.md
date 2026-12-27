@@ -74,8 +74,9 @@
   - [ ] 仍缺窗口协调、持续事项安全封闭边界、上下文裁切和长期周期整理；Mira 自身情绪状态来源尚未实现，因此当前只能接收该分量，不能凭空补造。
   - [x] 完成记忆智能体生命周期审计：确认 `MiraRuntime` 内部装配层应作为唯一
     `MemoryAgentService` owner；记忆角色不加入 `send_message` 普通通信图。现有
-    `offer_to_memory()` 仍只是证据记录，不能当作记忆准入或整理已经接线。详见
-    [DEC-329](../decisions/DEC-329-memory-agent-lifecycle-owner.md)。
+    历史 `offer_to_memory()` 证据接线已移除；当前只有 Runtime-owned `MemoryAgentService::Record`
+    作为角色行为进入记忆整理的生产路径。详见 [DEC-329](../decisions/DEC-329-memory-agent-lifecycle-owner.md)
+    与 [DEC-334](../decisions/DEC-334-remove-memory-offer-seam.md)。
   - [x] 完成记忆工作身份与装配契约审查：提出独立的 `MemoryWorkId`、`MemoryWorkSpec`、
     canonical event partition 和 work-owner 操作上下文，禁止复用业务 `TaskId`、外部
     `SessionId` 或 `AgentLoopSpec` 伪造记忆工作。详见 [DEC-330](../decisions/DEC-330-memory-work-identity.md)。
@@ -114,6 +115,11 @@
     `ctest --test-dir build/debug -R '^mira_m48_memory_multi_source_recording_test$' --output-on-failure`、
     `python3 tools/check_docs.py .`、`python3 tools/check_architecture.py .` 和 `git diff --check`
     均通过。
+  - [x] 移除历史 `offer_to_memory()` / `offer_memory_agent_record()` 证据入口；角色行为只通过
+    canonical 事件与 Runtime-owned `MemoryAgentService::Record` 进入记忆整理，避免保留一条
+    不具备准入、评分和整理语义的第二记忆路径。验证记录（2026-12-21）：代码搜索确认无生产调用，
+    `mira_core`、受影响的角色/记忆测试、文档检查和架构检查通过；未改变 Record 的窗口协调、
+    安全封闭、持久游标恢复或宿主接线边界。详见 [DEC-334](../decisions/DEC-334-remove-memory-offer-seam.md)。
   - [ ] 记忆整理的跨任务/工具/验证事项边界、上下文裁切、稳定身份持久化恢复和长期关闭验收尚未闭合；
     当前不临时伪造 `TaskId`、不建立第二 owner，也不将 `open` 解锁。
 - [ ] `M48-13` 统一对外发布工具边界：`receive` 只接纳外部消息并唤醒对外智能体；只有显式
@@ -723,11 +729,12 @@ receipt evidence 作为稳定消息 ID复用统一 `send_message` 投递给 `dec
 本次只完成一项独立任务：审查记忆智能体是否已经具备可以接入 Mira 统一生命周期的真实依赖，
 并冻结其 owner 和主路径边界。
 
-审查确认：`AgentRoleRuntimeConfig` 尚未提供 `IMemory` 或 `MemoryAgentService`；
-`AgentRoleRuntime::offer_to_memory()`（`src/model/agent_role_runtime.cpp:1080-1098`）只写
-`MiraAgentRoleMemoryOffered` 事件和本地 `memory_context_`；现有 `MemoryAgentService`
+审查确认：`AgentRoleRuntimeConfig` 尚未提供 `IMemory` 或 `MemoryAgentService`；当时的
+`AgentRoleRuntime::offer_to_memory()` 只写 `MiraAgentRoleMemoryOffered` 事件和本地
+`memory_context_`，不具备记忆准入或整理语义；现有 `MemoryAgentService`
 （`src/internal/mira/memory_agent.hpp:140-156,234-251`）仍以任务绑定、范围和 epoch 作为
-授权/恢复边界；`MiraRuntime` 当前只对任务角色和业务角色完成构造、绑定及关闭。
+授权/恢复边界；`MiraRuntime` 当前只对任务角色和业务角色完成构造、绑定及关闭。该历史
+`offer_to_memory()` 入口已由 [DEC-334](../decisions/DEC-334-remove-memory-offer-seam.md) 删除。
 
 因此本项没有进行表面代码接线。新增 [DEC-329](../decisions/DEC-329-memory-agent-lifecycle-owner.md)，
 将 Mira 内部装配层定为唯一记忆服务 owner，保持记忆智能体在普通业务消息图之外，要求后续接线

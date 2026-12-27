@@ -146,9 +146,6 @@ class MiraRuntime final {
     Result<ExternalAgentReceipt>
     accept_external_agent_message(ExternalAgentMessage message,
                                   const OperationContext &context = {});
-    Result<void> offer_memory_agent_record(AgentRole source, std::string record_id,
-                                           std::string summary,
-                                           const OperationContext &context = {});
     Result<void> cancel_agent_role_turns();
     Result<void> close_agent_role_runtime(std::chrono::milliseconds timeout);
     // Single-environment embedding. The external owner waits for setup before

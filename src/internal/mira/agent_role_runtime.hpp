@@ -112,17 +112,11 @@ class AgentRoleRuntime final {
     accept_external(ExternalAgentMessage message, const OperationContext &context = {},
                     std::shared_ptr<TaskAgentRuntime> tasks = {});
 
-    // Memory work is explicit and off the primary outward/decision path. This
-    // records the role handoff evidence; it does not make memory acceptance a
-    // prerequisite for external admission in this slice.
+    // Memory work is explicit and off the primary outward/decision path.
     void bind_task_runtime(std::shared_ptr<TaskAgentRuntime> tasks);
     [[nodiscard]] Result<void> send_from_task(std::string recipient, std::string content,
                                               std::optional<WallTimePoint> send_at,
                                               const OperationContext &caller);
-
-    [[nodiscard]] Result<void> offer_to_memory(AgentRole source, std::string record_id,
-                                               std::string summary,
-                                               const OperationContext &context = {});
 
     // Connects the single Runtime-owned memory service to the role event stream.
     // Each role gets one memory work identity; completed role rounds are recorded
@@ -135,11 +129,6 @@ class AgentRoleRuntime final {
     [[nodiscard]] Result<void> close(std::chrono::milliseconds timeout);
 
   private:
-    struct Entry final {
-        std::string id;
-        std::string content;
-    };
-
     struct PendingMessage final {
         std::string id;
         AgentRole sender = AgentRole::Outward;
@@ -252,7 +241,6 @@ class AgentRoleRuntime final {
     mutable std::mutex mutex_;
     std::mutex close_mutex_;
     std::condition_variable close_cv_;
-    std::vector<Entry> memory_context_;
     std::map<std::string, PendingMessage> pending_messages_;
     std::map<std::string, ScheduledTimer> scheduled_timers_;
     std::optional<ScheduledTimer> commitment_due_timer_;

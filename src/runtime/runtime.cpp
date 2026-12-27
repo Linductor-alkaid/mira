@@ -258,15 +258,6 @@ MiraRuntime::accept_external_agent_message(ExternalAgentMessage message,
     return roles->accept_external(std::move(message), context, std::move(tasks));
 }
 
-Result<void> MiraRuntime::offer_memory_agent_record(AgentRole source, std::string record_id,
-                                                    std::string summary,
-                                                    const OperationContext &context) {
-    const auto owner = role_owner();
-    if (!owner)
-        return make_error(ErrorCode::InvalidState, "agent role runtime is not configured");
-    return owner->offer_to_memory(source, std::move(record_id), std::move(summary), context);
-}
-
 Result<void> MiraRuntime::close_agent_role_runtime(std::chrono::milliseconds timeout) {
     const auto owner = role_owner();
     if (!owner)
