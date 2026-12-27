@@ -8,7 +8,7 @@
 
 [DEC-298](DEC-298-memory-continuity.md) 已确定记忆按事项完整发布，补记与输入去重解耦。现有[完整入口与 Mirage](../design/memory-convergence.md)
 不走相同的历史路径。`retain_preference` 实际选择发言人的社会偏好；旧 `User` 意图则来自认证主体。
-[完成回调](../../src/interaction/interaction_memory_settlement.cpp#L134)在窗口外可能连结算来源都不保存，增加轮询频率不能补救。
+[完成回调](DEC-335-remove-interaction-memory-path.md)在窗口外可能连结算来源都不保存，增加轮询频率不能补救。
 
 ## 决策
 

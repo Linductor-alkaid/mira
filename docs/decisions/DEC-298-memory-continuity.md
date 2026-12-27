@@ -6,7 +6,7 @@
 
 ## 背景与问题
 
-[现有补记](../../src/interaction/interaction_memory.cpp#L514)受输入窗口约束，
+[现有补记](DEC-335-remove-interaction-memory-path.md)受输入窗口约束，
 [使用回执](../../src/model/model_gateway.cpp#L544)受入模及响应结果约束。两者都不能直接作为
 [产品基线](../design/product-requirements.md)中的补记和续期标准。一句话可以同时是偏好和约定的来源，
 而二者的完整性、保留期和写入权并不相同。

@@ -4,7 +4,6 @@
 #include <mira/core_contracts.hpp>
 #include <mira/environment.hpp>
 #include <mira/event_store.hpp>
-#include <mira/memory_agent.hpp>
 #include <mira/runtime.hpp>
 #include <mira/security.hpp>
 #include <mira/task_recovery.hpp>
@@ -550,35 +549,6 @@ struct CoordinatorConfig final {
     bool archive_settled_turns = false;
 };
 
-// Process-local lifecycle receipt, not a durable input stage. A submitted
-// job is not completion: consume job.result (or the service result API).
-struct MemoryLifecycleStatus final {
-    bool suspended = true;
-    bool terminal = false;
-    std::optional<MemoryAgentHandle> job;
-    std::optional<Error> error;
-};
-
-struct PendingSettledMemory final {
-    TaskId task;
-    SessionId session;
-    std::uint64_t task_epoch = 0;
-    SessionSequence settlement_through = 0;
-    // The latest committed Session watermark, or this work's inspection error.
-    Result<SessionSequence> committed_through{SessionSequence{0}};
-};
-
-struct PendingSettledMemoryPage final {
-    std::vector<PendingSettledMemory> entries;
-    // Cursor in the input ledger, including inspected entries omitted from the page.
-    SessionSequence next_sequence = 0;
-    bool has_more = false;
-};
-
-// Erasure alternatives are retained for source compatibility with older hosts.
-using PreparedMemoryIntent = std::variant<PreferenceIntentRequest, MemoryForgetRequest,
-                                          PreferenceImportanceIntent, MemoryScopeForgetRequest>;
-
 inline constexpr std::string_view kVerifiedTaskCompletionEvent = "mira.task.verified-completion.v1";
 
 struct VerifiedDispatchCompletionSource final {
@@ -639,74 +609,6 @@ class InteractionCoordinator final {
     void set_new_task_session_provider(NewTaskSessionProvider provider);
     // Binds the route suggestion seam.
     void set_route_resolver(RouteResolver resolver);
-
-    // Opt in before initialize. The external owner closes the service after
-    // this coordinator and before Runtime/Executor. Automatically maps only
-    // User + current Session scopes; no model-selected scope expansion.
-    [[nodiscard]] Result<void> set_memory_service(std::shared_ptr<MemoryAgentService>);
-    // Prepare preference evidence from the current accepted input. No write.
-    [[nodiscard]] Result<std::optional<PreparedMemoryIntent>>
-    prepare_memory_intent(const PrincipalContext &, ControlIngressId, std::string_view,
-                          const OperationContext &) const;
-    // Host opt-in. Use a managed I/O worker for a blocking provider.
-    // The built-in interpretation takes precedence.
-    [[nodiscard]] Result<std::optional<PreparedMemoryIntent>>
-    prepare_memory_intent_with_model(const PrincipalContext &, ControlIngressId, std::string_view,
-                                     const OperationContext &,
-                                     const MemoryAgentModelConfig &) const;
-    // Host-provided interpretation for input that has no built-in preference intent.
-    // Prepares a proposal using the cited values. Submit and review it through the existing API.
-    [[nodiscard]] Result<PreferenceIntentRequest>
-    prepare_interpreted_preference(const PrincipalContext &, ControlIngressId, std::string_view,
-                                   const InterpretedPreference &, const OperationContext &) const;
-    // Submit a host-interpreted user intent under the current work and grant.
-    [[nodiscard]] Result<PreferenceProposal> submit_preference_intent(const PrincipalContext &,
-                                                                      PreferenceIntentRequest,
-                                                                      const OperationContext &);
-    [[nodiscard]] Result<std::optional<MemoryIntentTarget>>
-    resolve_memory_target(const PrincipalContext &, const MemoryTargetSelector &,
-                          const OperationContext &) const;
-    // Trusted host data erasure. A dialogue source is valid only on legacy replay.
-    // Registered operations can resume after work ends; Session retries keep the original session.
-    [[nodiscard]] Result<MemoryRecordErasureReceipt>
-    submit_forget_intent(const PrincipalContext &, const MemoryForgetRequest &,
-                         const OperationContext &);
-    // Read the original record operation's control state. Session queries keep the original
-    // session.
-    [[nodiscard]] Result<MemoryRecordForgetState>
-    record_forget_status(const PrincipalContext &, const MemoryForgetRequest &,
-                         const OperationContext &) const;
-    // Trusted host data erasure. A dialogue source is valid only on legacy replay.
-    // Session retries keep the original session ID.
-    [[nodiscard]] Result<MemoryScopeForgetReceipt>
-    submit_scope_forget_intent(const PrincipalContext &, const MemoryScopeForgetRequest &,
-                               const OperationContext &);
-    // Read the acknowledged control state for the exact original request without erasing.
-    [[nodiscard]] Result<MemoryScopeForgetStatus>
-    scope_forget_status(const PrincipalContext &, const MemoryScopeForgetRequest &,
-                        const OperationContext &) const;
-    [[nodiscard]] Result<PreferenceImportanceReceipt> submit_preference_importance_intent(
-        const PrincipalContext &, const PreferenceImportanceIntent &, const OperationContext &);
-    [[nodiscard]] Result<MemoryLifecycleStatus> memory_status(const PrincipalContext &,
-                                                              TaskId) const;
-    // Inspect up to limit settlements after the input-ledger cursor. Start
-    // each sweep from zero. The control operation must have a deadline.
-    [[nodiscard]] Result<PendingSettledMemoryPage>
-    pending_settled_memory(const PrincipalContext &, SessionSequence after, std::size_t limit,
-                           const OperationContext &) const;
-    // Retry or continue automatic Record. A durable settlement can restore a
-    // retired Record binding for the exact original work after host restart.
-    // Consume the returned future to determine whether another batch is needed.
-    [[nodiscard]] Result<MemoryAgentHandle> continue_settled_memory(const PrincipalContext &,
-                                                                    const OperationContext &);
-    // Transfer a trusted Gateway receipt after the call returns, using the current work context.
-    [[nodiscard]] Result<MemoryUseWriteResult> record_admitted_memory_use(const PrincipalContext &,
-                                                                          const MemoryUseReceipt &,
-                                                                          const OperationContext &);
-    // Read both value signals for an exact version within the current work's recall scopes.
-    [[nodiscard]] Result<std::optional<MemoryValueSignals>>
-    read_memory_value(const PrincipalContext &, const MemoryScope &, MemoryId, std::uint64_t,
-                      const OperationContext &) const;
 
     // Configure before initialize. Both stores required; bodies remain in
     // Sensitive artifacts and credentials/grants are never persisted.
@@ -790,7 +692,6 @@ class InteractionCoordinator final {
     [[nodiscard]] Result<void> close();
 
   private:
-    friend class SettledMemoryRecovery;
     [[nodiscard]] Result<InputDisposition> submit_impl(InputEnvelope, bool resume);
     class Impl;
     std::unique_ptr<Impl> impl_;

@@ -401,158 +401,26 @@ M29 的本地验收与剩余 CI/平台条件见[里程碑计划](../plans/m29-in
 
 <a id="m30-memory-lifecycle"></a>
 
-## M30：显式启用记忆生命周期
+## M30：历史记忆装配（已删除）
 
-宿主先创建共享 MemoryAgentService，然后在 initialize 前调用
-`set_memory_service(service)`；初始化会重建服务删除屏障。服务、存储和 Executor
-的 owner 仍为宿主。既有宿主不调用此方法即可保持原行为。
+本节仅保留历史迁移标记，不再描述可调用的当前 API。旧版本曾允许宿主通过
+`InteractionCoordinator::set_memory_service()` 注入 `MemoryAgentService`，并在输入确认、任务
+结算、关闭和恢复路径中维护 `MemoryWork`；该路径已经依据
+[DEC-335](../decisions/DEC-335-remove-interaction-memory-path.md) 完全删除。
 
-```cpp
-// 规范接口示例；memory/events/runtime/executor 均由宿主持有。
-auto service = std::make_shared<MemoryAgentService>(executor, memory, events, runtime_id);
-auto configured = coordinator.set_memory_service(service); // 检查 Result
-// set_event_store / environment provider 后 initialize；检查 Result。
-gateway.set_context_supplier(service->context_supplier());
-// 使用原生 ConversationLoopInputSink 或 AgentLoopInputSink 注册。
-// 自动接线启用时不要再叠加 service->input_sink，避免双重 revision 更新。
-```
+当前约束如下：
 
-已有恢复 P3 或 Working Context 的宿主应在现有 supplier 中合并候选及各自失效探针，
-不能直接覆盖原来的供给回调。自动生命周期接线不接管宿主的其他投影 owner。
+- `InteractionCoordinator` 只负责输入台账、路由、投递、恢复、sink 注册和宿主控制；
+  不创建、初始化、关闭或调度记忆工作。
+- `MemoryAgentService` 的唯一 owner 是 `MiraRuntime`。角色行为由 canonical event store
+  进入 Runtime-owned `MemoryAgentService::Record`，召回与上下文装配由 Mira 内部统一处理。
+- 宿主不得恢复 `set_memory_service`、`memory_status`、settled-memory recovery、偏好意图或
+  忘记意图的协调器入口，也不得以兼容 API 形式重新建立第二条记忆装配路径。
+- `ManagedConversation::open()` 与唯一 `open + receive` 服务的接线不在本切片解锁，按
+  [M48 架构计划](../plans/m48-agent-architecture.md)的后续任务推进。
 
-每次成功路由仅自动白名单 User + 当前 Session；Application scope 仍由可信宿主
-显式选择。全部待投递输入被 Loop 队列接纳后，协调层才 acknowledge 对应 revision
-并提交 Recall；Loop 的内容生效点仍为轮边界 drain。候选在召回完成后通过 Gateway
-的 supplier 进入 Layer 0，第一轮可在无候选时执行。排队/拒绝/不确定投递期间候选
-入口封闭；重新入队和主代理记忆工具不会绕过这个门。
-
-`memory_status(principal, task)` 验证当前 grant、tenant/user、identity_version，返回
-`MemoryLifecycleStatus{suspended, terminal, job, error}`。job 为最新的
-MemoryAgentHandle，必须消费 `job.result`；提交成功不代表召回或写入完成。后续输入
-会替换进程内最新回执，已持有的 shared_future 仍可消费；既有记忆作业事件也保留。
-重复输入不重新派发。未配置/未知/未授权工作统一拒绝，不透露另一主体是否有作业。
-回执发布前通过 service.result 再验证修订与删除/撤销状态；被擦除或外部 reap 的旧
-作业不会从本 API 重新发放 future，而是返回当前错误。已持有的 future 是调用方
-自己的捕获值，不能作为新的上下文准入凭据。记忆面的错误沿用 mira.memory_agent
-错误域，不把已成功的输入路由标为 RouteRejected。
-
-首次 record_settlement 自动 retire，再提出一次 Session scope Record；不伪造
-TaskFactVerified，也不把普通聊天提及当作事实。Preference 审批仍由已有管线处理，
-重复结算不重复触发。若旧作业取消尚未收尾、容量/Executor 拒绝或服务异常，错误
-保留在 status 或 future 中，已成功投递的输入及已结算记录继续生效。
-
-宿主可以在当前工作的 Record 报告 `more_pending` 或遇到可恢复错误时续跑。提供原
-Task、Session 和任务世代，以及当前身份、期限和可选的合作式取消探针。
-
-```cpp
-auto continued = coordinator.continue_settled_memory(principal, operation);
-if (continued) {
-    // 在宿主管理的作业中消费 continued.value().result。
-}
-```
-
-在途批次返回同一作业句柄，沿用该批次的期限和取消探针。已有可用的完整结果时复用
-原句柄。续跑沿原 Session scope 和已保存的 Record 水位与快照。输入仍未对账、归属
-不符、工作撤销或擦除封闭时返回错误。
-启用恢复存储和持久 Record 后，协调层和记忆服务共享事件库时，已对账且由 Runtime
-确认完成或失败的原世代工作会在结算台账留下恢复依据。重开后的宿主在原输入台账期限内
-可用同一入口恢复已知工作。入口复核主体、身份版本、Session、原任务世代、工作资产和
-擦除屏障，建立仅用于 Record 的退役绑定。结算事件之后的来源留在本次快照之外。
-见 [DEC-211](../decisions/DEC-211-settled-memory-record-continuation.md) 和
-[DEC-213](../decisions/DEC-213-recover-settled-record-from-input-ledger.md)。
-
-`record_settlement` 先将原输入入口、终态、任务世代与工作资产引用写入会话，再写入输入
-台账。进程在两次写入之间退出时，下一次 `initialize()` 会根据原事件序号补齐仍有效的
-结算回执。若同一任务关联多个输入，协调层补齐证据指定的原入口。后续 Record 的当前
-授权与擦除检查见 [DEC-218](../decisions/DEC-218-repair-settled-memory-ledger-after-crash.md)。
-
-启用持久 Record 的协调层创建任务时会绑定 Runtime 终态记录器。输入对账完成后，
-`complete_task` 先确认证据持久，再发布 `Completed` 或 `Failed`。进程在宿主调用
-`record_settlement` 前退出时，重开可按该证据续跑。进程内的宿主结算复用这条证据与
-事件水位，并触发首次批次。宿主提前调用结算时收到可重试错误，待 Runtime 发布终态后
-可提交同一请求。参见 [DEC-219](../decisions/DEC-219-record-memory-source-before-runtime-settlement.md)。
-
-`SettledMemoryRecovery::advance()` 也会分页检查该主体在进程内的任务。Runtime 已发布终态且
-证据持久后，推进器可在当前授权下补齐原入口回执，再由同一轮或后续轮接纳首次 Record。
-宿主随后调用 `record_settlement` 时复用已存在的回执。见
-[DEC-220](../decisions/DEC-220-project-runtime-memory-settlement-during-recovery.md)。
-
-重开后的宿主可使用 `pending_settled_memory(principal, after, limit, operation)` 发现
-仍需处理的持久结算。查询使用带期限的控制上下文。每轮从 `after = 0` 开始，使用
-`next_sequence` 翻页，直到 `has_more` 为假。`limit` 限制本页检查的候选数，因此
-遇到已完成、在途或受擦除屏障约束的工作时，空页仍可能有后页。
-
-```cpp
-auto page = coordinator.pending_settled_memory(principal, after, limit, scan_context);
-if (page) {
-    for (const auto& candidate : page.value().entries) {
-        if (candidate.committed_through) {
-            auto work = scan_context;
-            work.operation = mira::OperationId::generate();
-            work.task = candidate.task;
-            work.session = candidate.session;
-            work.task_epoch = candidate.task_epoch;
-            auto resumed = coordinator.continue_settled_memory(principal, work);
-            // 检查 resumed，并在宿主的作业所有者中消费句柄的 future。
-        } else {
-            // 处理 candidate.committed_through.error()。
-        }
-    }
-}
-```
-
-本入口只读取结算与进度。提交时仍复核工作资产、当前授权和擦除屏障。见
-[DEC-214](../decisions/DEC-214-discover-pending-settled-records.md)。
-
-宿主可为每个主体及身份版本创建一个 `SettledMemoryRecovery`，在既有 Executor
-调度中驱动发现和续跑。批量上限同时限制本推进器持有的在途作业数与一次发现的检查量。
-每次调用传入当前授权以及带期限的扫描上下文。
-
-```cpp
-#include <mira/settled_memory_recovery.hpp>
-
-mira::SettledMemoryRecovery recovery(coordinator, principal, batch_limit);
-// 在宿主已有的调度周期中提交，并由外部 owner 消费本次 future。
-auto tick = executor.submit_auto([&] { return recovery.advance(principal, scan_context); });
-auto report = tick.get();
-```
-
-报告给出本次发放的 `submissions` 句柄、`in_flight`、已收取的 `outcomes` 及可选
-`scan_error`。宿主也可通过发放时的句柄查阅待审批候选。推进只收取已就绪的作业结果。
-扫描的取消和期限结束本次接纳，已接纳的作业继续使用记忆服务的期限与关闭路径。
-停止推进后，再关闭协调层和记忆服务。见
-[DEC-215](../decisions/DEC-215-host-settled-memory-recovery-advance.md)。
-
-前台正在持有协调层提交锁时，`advance` 返回可重试的 `Unavailable`。本次扫描保留游标和
-在途句柄，宿主继续使用下一周期推进。周期推进器在 `status()` 中记录该错误，观察回调仅
-在协调锁释放后收到推进报告。见 [DEC-217](../decisions/DEC-217-settled-recovery-coordinator-contention.md)。
-
-需要独立周期的宿主可在已启动的 Executor 上创建 `SettledMemoryRecoveryPoller`。
-进程重启后先重开同一事件库、资产库和记忆库，并初始化记忆服务与协调层，再启动周期，
-使首次扫描读到结算台账与擦除屏障。调用 `start` 时传入由宿主认证的稳定主体。
-每次回调通过身份提供器取得当前授权。提供器返回空值时暂停本轮，授权恢复后继续。
-可选的观察回调收到正常推进报告，包括发放作业的句柄。两种回调均须有界返回，并避免
-等待同一 Executor 池中的其他任务。
-
-```cpp
-auto started = mira::SettledMemoryRecoveryPoller::start(
-    executor, coordinator, principal, current_principal, observe_recovery);
-if (!started)
-    return started.error();
-recovery_poller = std::move(started).value();  // 宿主成员，关闭时调用 close()
-```
-
-`status()` 提供调度状态、提交和已结束批次数、跳过的重叠回调、授权暂停和失败。
-Executor 的派发失败单独计数。`close(timeout)` 停止新的周期回调并等待正在访问
-宿主依赖的回调退出。超时后保持依赖存活，继续调用 `close`，再关闭协调层和
-记忆服务。见 [DEC-216](../decisions/DEC-216-periodic-settled-memory-recovery.md) 与
-[进程强制终止验证](../plans/m30-memory-acceptance.md#history-settled-memory-process-crash)。
-
-cancel_work 先向 Runtime 提交取消，再撤销记忆绑定；close 封闭 owner 探针并撤销
-本协调层绑定。任务暂停会通过任务 epoch 使请求候选失效，但宿主仍须
-同步 revoke/revise 以关闭全部后台写入权限。关闭顺序：停止前台生产者 → coordinator
-close → service close → Runtime shutdown → 关闭存储及外部 Executor。不要在自动
-接线期间自行修改同一绑定的 revision；冲突会明确报告 stale acknowledgement。
+要查看当前记忆代理契约，请使用[记忆代理 API](memory-agent.md)；不要按本页历史代码片段
+进行新装配。
 
 ## 单轮入口的归档策略
 

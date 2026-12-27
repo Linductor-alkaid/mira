@@ -17,10 +17,6 @@ using interaction_support::kMaxConstraintBytes;
 
 Result<CommandHandle> InteractionCoordinator::cancel_work(TaskId task_id) {
     auto cancelled = impl_->runtime.cancel_task(task_id);
-    if (cancelled) {
-        std::lock_guard submit_lock(impl_->submit_mutex);
-        impl_->revoke_memory(task_id);
-    }
     return cancelled;
 }
 
@@ -98,7 +94,6 @@ InteractionCoordinator::Impl::flush_pending(TaskId task,
         queue.erase(queue.begin());
     }
     pending.erase(waiting);
-    activate_memory(task);
     return Result<void>{};
 }
 
@@ -185,12 +180,6 @@ Result<InputDisposition> InteractionCoordinator::record_settlement(std::string_v
                                   InteractionDomainCode::RuntimeCommandFailed,
                                   "the settlement conflicts with the terminal Runtime state");
             terminal_snapshot = std::move(snapshot).value();
-        } else if (snapshot) {
-            const auto work = impl_->memory_works.find(*current.value().task_id);
-            if (work != impl_->memory_works.end() && work->second.completion)
-                return make_error(ErrorCode::InvalidState,
-                                  InteractionDomainCode::RuntimeCommandFailed,
-                                  "durable settlement needs a terminal Runtime state", true);
         }
     }
     LedgerTransition transition;
@@ -199,25 +188,11 @@ Result<InputDisposition> InteractionCoordinator::record_settlement(std::string_v
     const auto &original = current.value();
     if (impl_->artifacts && original.task_id && original.session_id &&
         original.stage != InputStage::TaskSettled && original.stage != InputStage::Rejected) {
-        const auto recorded_at_completion =
-            terminal_snapshot ? impl_->accept_memory_completion(original, transition)
-                              : Result<bool>{false};
-        if (!recorded_at_completion)
-            return recorded_at_completion.error();
-        if (!recorded_at_completion.value()) {
-            if (terminal_snapshot)
-                impl_->prepare_settled_memory(original, *terminal_snapshot, transition);
-            const auto recorded =
-                transition.settled_memory
-                    ? impl_->append_memory_settlement(original, terminal, transition)
-                    : impl_->append_task_event(
-                          *original.task_id, *original.session_id, "TaskStateChanged",
-                          JsonValue::Object{{"to", std::string(task_state_name(terminal))}});
-            if (!recorded)
-                return recorded.error();
-            if (transition.settled_memory)
-                transition.settled_memory->through = recorded.value();
-        }
+        const auto recorded = impl_->append_task_event(
+            *original.task_id, *original.session_id, "TaskStateChanged",
+            JsonValue::Object{{"to", std::string(task_state_name(terminal))}});
+        if (!recorded)
+            return recorded.error();
     }
     const auto settled = impl_->ledger->advance(input_id, transition);
     if (!settled) {
@@ -230,24 +205,16 @@ Result<InputDisposition> InteractionCoordinator::record_settlement(std::string_v
     disposition.stage = entry.stage;
     disposition.session_id = entry.session_id;
     disposition.task_id = entry.task_id;
-    if (entry.task_id && entry.stage == InputStage::TaskSettled &&
-        original.stage != InputStage::TaskSettled)
-        impl_->settle_memory(*entry.task_id, entry.settled_memory);
     if (terminal_snapshot && entry.task_id && impl_->archived_turn(entry) &&
         !impl_->pending.contains(*entry.task_id) && !impl_->uncertain.contains(*entry.task_id) &&
         !impl_->sinks.contains(*entry.task_id)) {
         std::lock_guard lock(impl_->mutex);
         const auto owner = impl_->registry.find({entry.tenant_id, entry.user_id});
         if (owner != impl_->registry.end()) {
-            const auto removed = std::erase_if(owner->second.tasks, [&](const auto &task) {
+            std::erase_if(owner->second.tasks, [&](const auto &task) {
                 return task.task_id == *entry.task_id && task.input_ids.size() == 1 &&
                        task.input_ids.front() == entry.input_id;
             });
-            if (removed) {
-                const auto work = impl_->memory_works.find(*entry.task_id);
-                if (work != impl_->memory_works.end())
-                    work->second.archived = true;
-            }
         }
     }
     return disposition;
@@ -299,12 +266,7 @@ void InteractionCoordinator::shutdown() { (void)close(); }
 
 Result<void> InteractionCoordinator::close() {
     impl_->stopping.store(true, std::memory_order_release);
-    impl_->memory_alive->store(false, std::memory_order_release);
     std::lock_guard submit_lock(impl_->submit_mutex);
-    for (const auto &[task, work] : impl_->memory_works) {
-        (void)work;
-        impl_->revoke_memory(task);
-    }
     impl_->sinks.clear();
     impl_->pending.clear();
     impl_->clarification_inputs.clear();

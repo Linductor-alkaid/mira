@@ -945,8 +945,8 @@ target_link_libraries(mira_m48_sqlite_commitment_service_test PRIVATE Mira::stat
 target_link_libraries(mira_m48_sqlite_commitment_service_test PRIVATE Mira::sqlite3)
 
 # M30 / DEC-107: principal scopes and automatic interaction memory work.
-foreach(mira_m30_case scope_binding lifecycle recording lifecycle_faults recall_groups event_slices conversation_index conversation_index_lexical social_directory social_profile social_relationship social_erasure_recovery social_inference
-                     preference_approval preference_intent preference_change preference_model preference_quote preference_security preference_recovery preference_lifecycle record_erasure scope_forget world_fact goal_store goal_occurrence_store goal_fulfillment recurring_commitment)
+foreach(mira_m30_case scope_binding recall_groups event_slices conversation_index conversation_index_lexical social_directory social_profile social_relationship social_erasure_recovery social_inference
+                     preference_approval preference_security preference_recovery preference_lifecycle record_erasure world_fact goal_store goal_occurrence_store goal_fulfillment recurring_commitment)
     mira_add_test(mira_m30_${mira_m30_case}_test m30/m30_${mira_m30_case}_test.cpp "contract;m30")
     target_link_libraries(mira_m30_${mira_m30_case}_test PRIVATE Mira::state_store)
 endforeach()
@@ -972,19 +972,6 @@ target_link_libraries(mira_m30_goal_occurrence_store_test PRIVATE Mira::sqlite3)
 target_link_libraries(mira_m30_record_erasure_test PRIVATE Mira::sqlite3)
 mira_add_test(mira_m30_recording_batch_test m30/m30_recording_batch_test.cpp "contract;m30")
 target_link_libraries(mira_m30_recording_batch_test PRIVATE Mira::workflow Mira::state_store)
-add_executable(mira_m30_settled_memory_crash_probe m30/m30_settled_memory_crash_probe.cpp)
-target_link_libraries(mira_m30_settled_memory_crash_probe PRIVATE Mira::core Mira::state_store Mira::simulator_adapter kairo::kairo)
-target_include_directories(mira_m30_settled_memory_crash_probe PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-target_include_directories(mira_m30_settled_memory_crash_probe SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/third_party/kairo/include")
-mira_enable_warnings(mira_m30_settled_memory_crash_probe)
-mira_enable_sanitizers(mira_m30_settled_memory_crash_probe)
-add_test(NAME mira_m30_settled_memory_kill_matrix
-    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/m1/journal_kill_matrix.py"
-        --probe $<TARGET_FILE:mira_m30_settled_memory_crash_probe>
-        --root "${CMAKE_CURRENT_BINARY_DIR}/settled-memory-kill-matrix"
-        --stages before-host-settlement before-failed-settlement undelivered-completion
-                 before-settlement-ledger before-receipt after-receipt after-erasure)
-set_tests_properties(mira_m30_settled_memory_kill_matrix PROPERTIES LABELS "contract;m30;replay" TIMEOUT 90)
 target_link_libraries(mira_m30_world_fact_test PRIVATE Mira::workflow Mira::sqlite3)
 mira_add_test(mira_m30_skill_hint_source_test m30/m30_skill_hint_source_test.cpp "contract;m30;replay")
 target_link_libraries(mira_m30_skill_hint_source_test PRIVATE Mira::workflow Mira::state_store)

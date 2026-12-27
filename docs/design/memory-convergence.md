@@ -18,7 +18,7 @@
 
 - **完整入口。** 打开 165–220（`99fea7e6:src/host/managed_conversation_open.cpp:165`）连接事件、检查点、附件、记忆、社会目录和历史索引。
   持久记录分页已开；自动召回组只有 `Episode` 与 `EnvironmentFact`，各 4 条、4096 字节。
-  [工作绑定 93–104](../../src/interaction/interaction_memory.cpp#L93)给出 User 和 Session；[分组查询 390–419](../../src/context/memory_agent_jobs.cpp#L390)仍受范围约束。
+  [工作绑定 93–104](../decisions/DEC-335-remove-interaction-memory-path.md)给出 User 和 Session；[分组查询 390–419](../../src/context/memory_agent_jobs.cpp#L390)仍受范围约束。
   入口 899–949（`99fea7e6:src/host/managed_conversation.cpp:899`）还单独取历史、装社会工具、有条件地读约定。两组不等于只有两类内容，也不证明世界图已接入。
 - **Mirage。** `integration/mira/src/model_layer.cpp:1815–1879` 把宿主历史转成 `settled_history`，有 `learning` 时再召回偏好；
   `workflow_learning_store.cpp:388–458` 有本地身份才另建按 `memory_user_scope` 读取的服务，绑定使用回执。
@@ -44,7 +44,7 @@
 [旧偏好意图 77、191–214、302–310](../../src/context/memory_preference.cpp#L77)从认证主体构造 User 范围，按键值、版本提出变更。
 [旧提议工具 8–11](../../src/context/memory_preference_tool.cpp#L8)是 `memory_propose_preference`，要求人工评审；[提议存储 42–84](../../src/context/memory_preference_storage.cpp#L42)读取独立证据。
 完整入口的 `retain_preference` 选择当前说话人的陈述 68–113（`99fea7e6:src/host/dialog_social.hpp:68`），
-和 `retain_social_preference` 分别复用[解析与原句核对 289–330](../../src/interaction/interaction_memory_intent.cpp#L289)，此处限回复风格与语言。
+和 `retain_social_preference` 分别复用[解析与原句核对 289–330](../decisions/DEC-335-remove-interaction-memory-path.md)，此处限回复风格与语言。
 写入 233–244（`99fea7e6:src/host/dialog_social.hpp:233`）分别记录本人陈述与推断，不是两个身份。**推断：** 按 `preference` 名字整组删除会丢掉已接线的发言人证据。
 
 社会召回 159–163、247–254（`99fea7e6:src/host/dialog_social.hpp:159`）对返回的断言按 `recorded_at` 降序取首条；世界事实查询则先按生效时间排序，
@@ -70,9 +70,9 @@
 
 | 静态路径 | 已过 `window_expires_at` 时 |
 | --- | --- |
-| [首次完成 134–158](../../src/interaction/interaction_memory_settlement.cpp#L134) | 尚无 `frame->settlement` 时可直接返回成功，不调用 `persist_memory_settlement` |
-| [在线投影 251、重建 292、332](../../src/interaction/interaction_memory_settlement.cpp#L251) | 分别跳过在线更新、过期候选及读取事件后已过期的原输入 |
-| [发现 382、410](../../src/interaction/interaction_memory.cpp#L382)和[续办 511–518](../../src/interaction/interaction_memory.cpp#L511) | 扫描前后两次过滤，即使已知任务也会明确拒绝续办 |
+| [首次完成 134–158](../decisions/DEC-335-remove-interaction-memory-path.md) | 尚无 `frame->settlement` 时可直接返回成功，不调用 `persist_memory_settlement` |
+| [在线投影 251、重建 292、332](../decisions/DEC-335-remove-interaction-memory-path.md) | 分别跳过在线更新、过期候选及读取事件后已过期的原输入 |
+| [发现 382、410](../decisions/DEC-335-remove-interaction-memory-path.md)和[续办 511–518](../decisions/DEC-335-remove-interaction-memory-path.md) | 扫描前后两次过滤，即使已知任务也会明确拒绝续办 |
 
 [默认窗口 529](../../src/internal/mira/interaction_coordinator.hpp#L529)为 24 小时，普通收件 181（`99fea7e6:src/host/managed_conversation.cpp:181`）有 90 秒期限。
 **推断：** 对普通轮次更直接的反例是送达后断电、隔天重开。跨窗才完成是通用完成回调的边界例，不声称普通轮次正常能跑一天。
@@ -95,7 +95,7 @@
   **推断：** 禁止重建某个范围不等于事件正文已清；也不能拿整个会话封锁来代替一次自然遗忘。
 - **容量。** [事件默认 196](../../src/internal/mira/event_store.hpp#L196)为 100,000 条，[追加 629–652](../../src/storage/event_store.cpp#L629)可按条拒绝；
   [索引默认 19–26](../../src/internal/mira/sqlite_conversation_index.hpp#L19)为 128 会话、4096 分段，[写入 607–626](../../src/storage/sqlite_conversation_index.cpp#L607)检查累计数量。
-  [工作和作业各 64](../../src/internal/mira/memory_agent.hpp#L275)则不同：[下一次准入 50–71](../../src/interaction/interaction_memory.cpp#L50)会释放合格绑定，失败等情况保留。
+  [工作和作业各 64](../../src/internal/mira/memory_agent.hpp#L275)则不同：[下一次准入 50–71](../decisions/DEC-335-remove-interaction-memory-path.md)会释放合格绑定，失败等情况保留。
   这是在用资源限制，不是只能记 64 件事；未结工作长期占槽仍有挤占风险。
 - **字节。** §1 打开 `memory.db` 仅指定路径；[预算默认零 87](../../src/internal/mira/sqlite_memory_store.hpp#L87)，[打开 3056](../../src/storage/sqlite_memory_store.cpp#L3056)非零才创建
   [主库及三个伴随文件的计量 254–271](../../src/storage/memory_capacity_vfs.cpp#L254)。[已有重要性写入 3327、3361](../../src/storage/sqlite_memory_store.cpp#L3327)针对世界事实和偏好。
@@ -113,7 +113,7 @@
 | §2A KEEP 社会对象和原句依据，SIMPLIFY 两个选择工具 | 2,686 | 把直接解析和原句取证收成同一选择操作的两种取证方式；保留来源强弱、归属和冲突。不能仅按新记录时间覆盖 | 中／高 |
 | §1、§2A REMOVE User 专属提议、审批和自动注入 | 967；另见 Mirage `workflow_learning_store.cpp:388–458` 71 行 | 失去旧键值审批和档案偏好注入。保留认证与授权核验、明确纠错的版本检查。共享解析函数不整文件删，旧偏好不迁移、不再注入 | 高／高 |
 | §2B MERGE 记忆推理进共用 AgentLoop，KEEP 确定性核验 | 2,690 | 不保留专用模型装配或把每轮结算当作已选长期经历。去掉它们不能丢交付事实、来源核验、快照失效或补评资格 | 高／高 |
-| §2C REMOVE 外层恢复装配与分类调度，MERGE 未结发现 | 1,430（其中两层装配 96 + 76） | 不再能由宿主分项启动。保留[按批取结果与错误 75–91](../../src/interaction/settled_memory_recovery.cpp#L75)、核验及进度；先证明无需活绑定和旧账本也能续办 | 高／高 |
+| §2C REMOVE 外层恢复装配与分类调度，MERGE 未结发现 | 1,430（其中两层装配 96 + 76） | 不再能由宿主分项启动。保留[按批取结果与错误 75–91](../decisions/DEC-335-remove-interaction-memory-path.md)、核验及进度；先证明无需活绑定和旧账本也能续办 | 高／高 |
 | §1、§2D KEEP 擦除中断续办，SIMPLIFY 正文存放 | 2,270 | 含可遗忘原文的事件只持必要元数据和可失效的正文引用，不再另存不可单独清除的原文。忘后回放允许缺文，不能因清原话丢交付查证或独立约定 | 中／高 |
 | §2D MERGE 到期与容量判断，KEEP 局部字节测量和请求限额 | 5,320 | [内容期限 370–427](../../src/context/memory_contracts.cpp#L370)按基线取舍；撤累计条数关卡须先有分批访问、写入背压和回收复测，不是把常驻容器改成无限大 | 高／高 |
 | §1 KEEP 人格修订、世界事实和教训的专有核验 | 364 | 不把三者扁平化成无来源文本，否则会混淆自我、现场与方法。只复用核验，不因此冻结原存储和执行入口 | 高／中 |
@@ -149,7 +149,7 @@ Mira Maintainers 在实施前列出所有可还原副本及计量文件，和 Mi
 | 反例与最小阅读集 | 必须看到的结果 |
 | --- | --- |
 | [历史索引](../../tests/m30/m30_conversation_index_test.cpp#L372)：甲换渠道、乙追问；普通答复与到期操作；先简答后改详答，再迟到旧证据 | 不选会话也能按授权续谈；乙不得见私聊，Mira 人格一致。当前值不倒退；未来值不抢先，新值失效不复活旧值 |
-| [补记](../../tests/m30/m30_recording_test.cpp#L1)：分别未送达、未明、已送达；在完成前、送达后、目标写后游标前中断，跨窗无输入重开 | 对照渠道次数、原决定、期次和分项凭据。未明先查；无重复发送和重复登记；半项不召回，仅欠评分仍可见。另以短窗口验证首次完成跨窗 |
+| [补记](../../tests/m48/m48_role_memory_recording_test.cpp)：分别未送达、未明、已送达；在完成前、送达后、目标写后游标前中断，跨窗无输入重开 | 对照渠道次数、原决定、期次和分项凭据。未明先查；无重复发送和重复登记；半项不召回，仅欠评分仍可见。另以短窗口验证首次完成跨窗 |
 | [擦除恢复](../../tests/m30/m30_social_erasure_recovery_test.cpp#L280)：同源语言偏好与提醒，只清偏好；分别让补记先完成和后完成，重启并重建索引 | 各副本不能还原原话；换号旧来源被拒，新独立证据可学。独立提醒仍在，依赖被删条件时暂停；无持续禁令不封整段未来交谈 |
 | [时态](../../tests/m30/m30_world_fact_test.cpp#L779)：同版重复返回、预算裁掉、候选、维护、回放、离线跨期限 | 只有合格返回续期且每请求每版本一次；事实有效区间不延长。到期即不可见，不等下一次清扫 |
 | [容量](../../tests/m31/sqlite_memory_capacity_test.cpp#L118)与[生命周期](../../tests/m36/m36_memory_agent_lifecycle_test.cpp#L190)：跨旧数量阈值、低分新项与临期高分项并存，补评被拒、关闭重开、删行不缩文件 | 数量不单独封库；工作集有界。固定 Mira 状态只改对方语气不改情绪分量。核对实际字节和淘汰顺序，无法达标明确背压；必要事实保留，旧工作能续办 |

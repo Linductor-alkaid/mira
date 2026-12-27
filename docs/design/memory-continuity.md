@@ -17,7 +17,7 @@
 | 代码事实 | 不能据此认定的事 |
 | --- | --- |
 | 交付（`99fea7e6:src/host/managed_conversation.cpp:422`）先写 `kSending`，调用渠道，随后保存结果；有决定且送达时附 `kCheckDecision`。调用顺序（`99fea7e6:src/host/managed_conversation.cpp:320`）是派发返回后再登记（`99fea7e6:src/host/managed_conversation.cpp:1072`），有记忆服务时再等 `Record` | 送达标志不是完整决定，也不能证明登记和经历都已写入 |
-| [补记发现](../../src/interaction/interaction_memory.cpp#L371)从输入账本枚举，在第 382、410 行跳过过期记录；[续办](../../src/interaction/interaction_memory.cpp#L514)也明确拒绝过期来源 | 只取消扫描时的过滤，仍不能在去重期外续办 |
+| [补记发现](../decisions/DEC-335-remove-interaction-memory-path.md)从输入账本枚举，在第 382、410 行跳过过期记录；[续办](../decisions/DEC-335-remove-interaction-memory-path.md)也明确拒绝过期来源 | 只取消扫描时的过滤，仍不能在去重期外续办 |
 | [整理写入](../../src/context/memory_agent_jobs.cpp#L670)在[保存页游标](../../src/context/memory_agent_jobs.cpp#L698)之前；[恢复](../../src/context/memory_agent_record.cpp#L129)读出已处理位置和快照 | 旧位置不能证明目标未写；页处理完也不能单独证明某一事项齐全 |
 | [模型网关](../../src/model/model_gateway.cpp#L544)按入选记录、响应状态与准入结果形成使用回执；对话路径（`99fea7e6:src/host/managed_conversation.cpp:998`）先缓存，再于执行后记录 | 该回执无法覆盖检索已返回、但因上下文预算未入模的命中 |
 | [偏好意图](../../src/context/memory_preference.cpp#L77)取 `memory_user_scope`；[社会属性](../../src/context/social_profile.cpp#L191)按对象、字段、来源建立断言 | 两种身份并不天然等价，不能从旧 `User` 反推发言对象 |

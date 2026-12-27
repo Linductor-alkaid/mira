@@ -124,11 +124,11 @@
 ### 2026-12-21 · M42-04 送审
 
 - [记忆设计 0.1](../design/memory-continuity.md)与 DEC-298 送审时待确认。走读已送达未登记、未排入补记即中断、
-  目标已写进度丢失、同源偏好擦除但提醒有效、已命中未入模及文件回收无进展。对照[补记窗口](../../src/interaction/interaction_memory.cpp#L382)
+  目标已写进度丢失、同源偏好擦除但提醒有效、已命中未入模及文件回收无进展。对照[补记窗口](../decisions/DEC-335-remove-interaction-memory-path.md)
   与[使用回执](../../src/model/model_gateway.cpp#L544)，区分代码事实与目标语义。
-- 历史故障场景参照：[跨进程补记](../../tests/m30/m30_settled_memory_crash_probe.cpp#L275)、
+- 历史故障场景参照：[跨进程补记](../decisions/DEC-335-remove-interaction-memory-path.md)、
   [混合批次中断](../../tests/m30/m30_recording_batch_test.cpp#L219)、[单项擦除](../../tests/m30/m30_record_erasure_test.cpp#L195)、
-  [更正与迟到召回](../../tests/m30/m30_lifecycle_faults_test.cpp#L46)。不作为新路径运行证据。
+  [更正与迟到召回](../decisions/DEC-335-remove-interaction-memory-path.md)。不作为新路径运行证据。
 - `refactor/architecture-convergence`，`99fea7e6` 文档工作树，Linux x86_64、Python 3.14.6。M41、M42 文档复验和
   `git diff --check` 通过。仅文档，无生产、构建、依赖或策略变化；本阶段不含实现，未运行产品测试、故障注入或设备联验。
   后续实施获准并接入完整入口后，由 Mira Maintainers 与 Mirage 集成者依记忆设计 §7 补验。

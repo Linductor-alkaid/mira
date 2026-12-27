@@ -115,6 +115,11 @@
     `ctest --test-dir build/debug -R '^mira_m48_memory_multi_source_recording_test$' --output-on-failure`、
     `python3 tools/check_docs.py .`、`python3 tools/check_architecture.py .` 和 `git diff --check`
     均通过。
+  - [x] 移除 `InteractionCoordinator` 的历史记忆装配路径：删除 `set_memory_service()`、
+    `MemoryWork`/settled-memory 恢复、偏好意图和忘记 API 及其旧实现文件；保留协调器的输入台账、
+    路由、投递和宿主控制职责。旧 M30 协调器记忆测试不迁移为新入口；直接记忆与 M48 Runtime
+    测试继续保留。该切片不解锁 `ManagedConversation::open()` 或 Mirage 接线。详见
+    [DEC-335](../decisions/DEC-335-remove-interaction-memory-path.md)。
   - [x] 移除历史 `offer_to_memory()` / `offer_memory_agent_record()` 证据入口；角色行为只通过
     canonical 事件与 Runtime-owned `MemoryAgentService::Record` 进入记忆整理，避免保留一条
     不具备准入、评分和整理语义的第二记忆路径。验证记录（2026-12-21）：代码搜索确认无生产调用，

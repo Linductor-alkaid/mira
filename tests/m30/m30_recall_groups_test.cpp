@@ -1,10 +1,31 @@
-#include "m30_support.hpp"
+#include "m28/m28_support.hpp"
+#include "support/m36_support.hpp"
 
 #include <string_view>
 
 namespace {
 using namespace mira;
 using namespace mira::testing;
+
+bool approve_preference(IMemory &memory, const MemoryScope &scope, std::string statement) {
+    MemoryCandidate candidate;
+    candidate.proposed.id = MemoryId::generate();
+    candidate.proposed.kind = MemoryKind::Preference;
+    candidate.proposed.scope = scope;
+    candidate.proposed.statement = std::move(statement);
+    candidate.proposed.provenance = {EventId::generate()};
+    candidate.evidence = candidate.proposed.provenance;
+    candidate.proposed.verification = MemoryVerification::HumanConfirmed;
+    candidate.proposed.confidence = 1.F;
+    const auto proposed =
+        MemoryConsolidator{}.consolidate_candidates(memory, {candidate}, scope, Timestamp::now());
+    if (!proposed)
+        return false;
+    if (proposed.value().pending_approval.size() == 1)
+        return static_cast<bool>(
+            MemoryConsolidator::apply_pending(memory, proposed.value().pending_approval.front()));
+    return proposed.value().count_of(CandidateDisposition::Applied) == 1;
+}
 
 bool seed(IMemory &store, const MemoryScope &scope, MemoryKind kind, std::string statement) {
     MemoryCandidate candidate;
@@ -30,7 +51,8 @@ int recall_groups_keep_independent_limits_and_scope() {
         {{MemoryKind::EnvironmentFact}, 3, 100},
         {{MemoryKind::SkillHint}, 2, 256},
     };
-    InteractionMemoryFixture host(
+    MemoryAgentFixture fixture;
+    fixture.start(
         [](const MemoryAgentInput &input, const OperationContext &) -> Result<MemoryAgentProposal> {
             MemoryAgentProposal proposal;
             if (input.mode == MemoryAgentMode::Recall && !input.records.empty())
@@ -38,12 +60,10 @@ int recall_groups_keep_independent_limits_and_scope() {
             return proposal;
         },
         config);
-    const auto input = host.coordinator->submit_input(host.input("recall"));
-    MIRA_CHECK(input && input.value().task_id);
-    const auto task = *input.value().task_id;
-    const auto binding = host.binding(input.value());
+    const auto binding = fixture.binding("volume");
+    MIRA_CHECK(fixture.service->bind(binding));
     const auto &scope = binding.scopes.front();
-    auto &store = *host.storage.memory;
+    auto &store = *fixture.memory;
     MIRA_CHECK(seed(store, scope, MemoryKind::Episode, R"({"outcome":"volume settled"})"));
     MIRA_CHECK(seed(store, scope, MemoryKind::Episode, R"({"outcome":"retry settled"})"));
     MIRA_CHECK(seed(store, scope, MemoryKind::EnvironmentFact,
@@ -57,8 +77,13 @@ int recall_groups_keep_independent_limits_and_scope() {
     foreign.tenant_id = TenantId::generate().to_string();
     MIRA_CHECK(seed(store, foreign, MemoryKind::EnvironmentFact, "volume=private"));
 
-    MIRA_CHECK(host.coordinator->register_sink(task, std::make_shared<m28::RecordingSink>()));
-    const auto result = host.finish(task);
+    MemoryAgentRequest request;
+    request.mode = MemoryAgentMode::Recall;
+    request.work_id = binding.work_id;
+    request.query = "volume";
+    const auto job = fixture.service->submit(request, memory_context(binding.work));
+    MIRA_CHECK(job && job.value().result.wait_for(3s) == std::future_status::ready);
+    const auto result = job.value().result.get();
     MIRA_CHECK(result && result.value().degraded && result.value().candidates.size() == 3);
     const auto &candidates = result.value().candidates;
     const auto &episode = std::get<TextPart>(candidates[0].content.front()).text;
@@ -79,16 +104,17 @@ int recall_groups_keep_independent_limits_and_scope() {
                    config.recall_groups[index].max_bytes);
     }
     MIRA_CHECK(candidates[0].id != candidates[1].id && candidates[1].id != candidates[2].id);
-    auto snapshot = host.service->context_supplier()(memory_request(binding.work),
+    auto snapshot = fixture.service->context_supplier()(memory_request(binding.work),
                                                      memory_context(binding.work));
     MIRA_CHECK(snapshot && snapshot.value().current() && snapshot.value().candidates.size() == 3);
-    MIRA_CHECK(host.service->invalidate_scope(scope));
+    MIRA_CHECK(fixture.service->invalidate_scope(scope));
     MIRA_CHECK(!snapshot.value().current());
 
-    MemoryAgentRequest request;
-    request.work_id = host.service->work_id_for(task).value();
+    request = {};
+    request.mode = MemoryAgentMode::Recall;
+    request.work_id = binding.work_id;
     request.query = "unmatchedword";
-    auto empty = host.service->submit(request, memory_context(binding.work));
+    auto empty = fixture.service->submit(request, memory_context(binding.work));
     MIRA_CHECK(empty && empty.value().result.wait_for(3s) == std::future_status::ready);
     MIRA_CHECK(empty.value().result.get() && empty.value().result.get().value().candidates.empty());
     return 0;

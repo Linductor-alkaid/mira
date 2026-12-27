@@ -293,6 +293,13 @@ DEC-059 的 namespaced import/promotion 兼容行为。该开关只给可信宿�
 
 ## M30 输入帧与内部 scope
 
+> **历史资料（已删除）**：本节及其后续 M30 偏好、意图、宿主擦除和结算段落记录旧版
+> `InteractionCoordinator` 记忆装配契约。该路径已由
+> [DEC-335](../decisions/DEC-335-remove-interaction-memory-path.md) 删除；新代码不得调用
+> `set_memory_service`、`memory_status`、`prepare_memory_intent`、`submit_forget_intent` 或相关
+> 协调器 API。当前应直接使用 Runtime-owned `MemoryAgentService` 契约，并由 Mira 内部负责
+> 记忆编排。
+
 `memory_user_scope`、`memory_session_scope` 和 `memory_application_scope` 分别使用
 版本化摘要域，tenant 为独立字段。Application 参数必须是宿主稳定内部标识，不是
 模型提供的任意 scope，也不会自动赋予访问权。这些映射函数不负责鉴权或验证 ID；
@@ -495,7 +502,7 @@ auto receipt = coordinator.submit_scope_forget_intent(principal, request, operat
 ```
 
 低层 `MemoryAgentService::forget_scope` 仍受授权、工作绑定和回执规则约束。
-[作用域测试](../../tests/m30/m30_scope_forget_test.cpp)验证此行为；受管终端不提供手工擦除命令。
+[作用域测试](../decisions/DEC-335-remove-interaction-memory-path.md)验证此行为；受管终端不提供手工擦除命令。
 
 调用在 Executor 有限作业内执行并消费结果。保存原请求，用它查询状态或续办。
 历史上已经登记且带输入来源的操作继续使用原请求，当前授权和精确作用域仍须匹配。
