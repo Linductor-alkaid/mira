@@ -558,3 +558,42 @@ admission 的 `item_audit` 释放完整协议前缀；`tests/m48/m48_role_memory
 本切片不改变 Record 的事件读取范围。当前 `MemoryAgentService` 仍按绑定工作对应的
 `AgentLoopSpec.task_id` 读取事件，因此任务事件跨角色事件分区的协调、未完成动作/验证的封闭判断、
 上下文裁切和持久游标仍未完成；不能把本切片解释为跨任务记忆整理已经接通。
+
+## 21. M48-05m：统一事件分区与任务终态证据审计（2026-12-21）
+
+本次只做代码证据复核，不新增生产抽象或临时接线。结论是：当前实现尚未形成可以安全读取“角色事件 + 多个任务事件”的 canonical 记忆来源，也没有足够证据把角色回合结算当作所有内部事项均已封闭。
+
+### 21.1 已确认的分区事实
+
+| 事实 | 代码证据 | 结论 |
+| --- | --- | --- |
+| 对外/决策角色的事件 session 是角色运行时自行生成的 | `src/model/agent_role_runtime.cpp:95-122`：构造时 `event_session_ = SessionId::generate()`，两个 `AgentLoopSpec` 共用该 session，各自拥有独立 task ID | 角色事件形成一个独立 session/task 分区，不能假设它就是宿主任务 session |
+| 任务 session 来自绑定环境 | `src/runtime/runtime.cpp:322-330`：无显式 session 的 `submit_task(TaskSpec)` 转发到 `environment_session`；`src/runtime/runtime.cpp:421-424` 将该值写入 `TaskSnapshot.session_id` | `TaskSnapshot.session_id` 与 `AgentRoleRuntime::event_session_` 没有正式绑定关系 |
+| 任务 AgentLoop 使用任务自己的 session/task | `src/model/task_agent_runtime.cpp` 的 `start()` 将 `TaskSnapshot` 的 session/task 写入 `AgentLoopSpec`；`settle_task()` 以同一 session/task 追加 `MiraTaskAgentSettled` | 任务事件不会自动进入角色 MemoryWork 的读取范围 |
+| Record 仍是精确 task 读取 | `src/context/memory_agent_jobs.cpp:469-493` 设置 `EventSliceQuery.session_id` 与 `task_id`，并拒绝返回不同 task 的事件 | 现有 Record 不能跨 task 读取，不能把两个业务 task 拼成一个批次 |
+| `MemoryWorkSpec` 仍只表达单一 session 分区 | `src/internal/mira/memory_work.hpp:24-33` 的 `source_partition` 类型为单个 `SessionId` | 该契约还不能表达 canonical session 下的多个 task 子分区 |
+
+### 21.2 任务终态证据的边界
+
+`TaskAgentRuntime::run_task()` 先等待现有 `AgentLoop::run()` 返回，随后投影阶段状态，再由 `settle_task()` 调用 `complete_task()`，最后追加 `MiraTaskAgentSettled`。因此该事件可以作为“该任务 AgentLoop 已返回且任务结算路径已执行”的证据，但不能单独证明：
+
+- 所有 `ActionPrepared` / `ActionDispatchStarted` 都有 `ActionReceipt` 或明确的不确定性终态；
+- 每个需要验证的动作都已有 `VerificationResult`；
+- 所有 `WorkflowRunStarted` 都已有对应 `WorkflowRunSettled`；
+- 该任务之外、但仍被角色事项引用的子事项已经结束；
+- `complete_task()` 失败时任务状态已经进入终态。
+
+`WorkflowRuntime::emit_run_settled()` 虽然会为 workflow task 追加 `WorkflowRunSettled`，但当前没有协调器将 workflow、ActionJournal、VerificationResult 和角色/任务结算事件合并成一个可证明的安全前缀。
+
+### 21.3 实施结论
+
+本项保持未接线是有意的，而不是遗漏：
+
+1. 不修改 `MemoryAgentService::Record` 让它静默放宽 task 过滤；
+2. 不把角色 `event_session_` 强行替换为宿主 session；这会改变既有事件身份且不能解决多 task 读取；
+3. 不伪造父 `TaskId`、第二 owner、第二事件库或第二 AgentLoop；
+4. 后续真正的 canonical 来源协调必须先定义可持久化的多分区来源范围，再实现工具/动作/验证/workflow 的显式终态折叠，最后才能复用现有 `record_closed_prefix()`。
+
+因此 M48-05 仍阻塞在“跨任务来源协调与完整事项安全封闭判断”，而不是继续添加另一条临时 Record 路径。
+
+代码审查验证：上述文件与调用关系已复核；`python3 tools/check_docs.py .`、`python3 tools/check_architecture.py` 和 `git diff --check` 作为本切片完成验证。
