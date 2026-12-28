@@ -537,6 +537,7 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
     loop_support::Driver driver{
         context, gateway_, config_.model_call_deadline, {.include_current_time = true}, inbox_};
     Observation observation;
+    std::optional<ActionId> unverified_action;
     const auto prepare = [&](LoopStepRecord &record) -> Result<ModelRequest> {
         record.step = result.steps.size() + 1;
         driver.inbox.drain(user_instructions, [&](JsonValue summary) {
@@ -733,12 +734,12 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
         }
         tool_results.clear();
         record.phase = StepPhase::Acted;
-        if (context.cancelled_or_expired(Timestamp::now())) {
-            result.outcome = context.cancelled() ? LoopOutcome::Cancelled : LoopOutcome::Failed;
-            result.safe_summary =
-                "action completed after cancellation or deadline; verification pending";
+        // Keep the action identity through early exits from verification. A
+        // definitive rejection needs no verification.
+        if (receipt.value().status != ExecutionStatus::Rejected)
+            unverified_action = receipt.value().action_id;
+        if (loop_support::stopped(context, result))
             return Advance::Stop;
-        }
         if (receipt.value().status == ExecutionStatus::Rejected) {
             ++result.recoveries;
             record.note = "action rejected; recovering";
@@ -780,6 +781,7 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
                                                ? "satisfied"
                                                : "not-satisfied"}},
              EventClass::State);
+        unverified_action.reset();
         if (verdict == ILoopVerifier::Verdict::Satisfied && !interrupted) {
             record.verified = true;
             result.outcome = LoopOutcome::Completed;
@@ -795,11 +797,16 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
                                      result.steps.push_back(std::move(record));
                                  });
 
-    emit(spec, "LoopSettled",
-         JsonValue::Object{{"outcome", loop_outcome_name(result.outcome)},
-                           {"steps", static_cast<std::int64_t>(result.steps.size())},
-                           {"recoveries", static_cast<std::int64_t>(result.recoveries)}},
-         EventClass::State);
+    JsonValue::Object settlement{{"outcome", loop_outcome_name(result.outcome)},
+                                 {"steps", static_cast<std::int64_t>(result.steps.size())},
+                                 {"recoveries", static_cast<std::int64_t>(result.recoveries)}};
+    if (unverified_action) {
+        // Only loop-owned stop reasons, never model text or adapter errors.
+        settlement.emplace_back("unverified_action",
+                                JsonValue::Object{{"action_id", unverified_action->to_string()},
+                                                  {"reason", result.safe_summary}});
+    }
+    emit(spec, "LoopSettled", std::move(settlement), EventClass::State);
     return result;
 }
 

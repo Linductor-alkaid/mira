@@ -266,6 +266,18 @@
     重建相关目标后，`ctest --test-dir build/debug -R '^mira_(m48_.*|m36_memory_agent.*|m3_(conversation_loop|tool_loop))_test$' -j3 --output-on-failure`
     12/12 通过，`mira_m48_role_memory_recording_test` 另跑 `--repeat until-fail:5` 全部通过。
     架构、文档和 `git diff --check` 通过。不改变调度与投递，不验证跨进程恢复。
+  - [x] `M48-05aa` 让记忆整理区分已结束的任务循环和未验证的动作。按
+    [DEC-331 §4.2](../decisions/DEC-331-memory-consolidation-lifecycle.md#L183)，[任务循环](../../src/model/agent_loop.cpp#L737)
+    在取得非拒绝回执但未完成验证时，把动作 ID 和停止原因写入既有 `LoopSettled`，由
+    [行为经历](../../src/model/behavior_experience.cpp#L140)交给 Record。不改变任务结算、恢复和窗口选段。
+    验证记录（2026-12-21）：Linux Debug、模拟器和脚本模型。[动作回归](../../tests/m3/m3_agent_loop_test.cpp#L248)
+    修改前未通过未验证动作摘要断言；修改后取消、观察失败、无效判断和不确定执行的摘要均对应
+    检查点中待验证的同一动作。明确拒绝、未装配派发器及正常验证不产生该标记。
+    [时间窗口测试](../../tests/m48/m48_role_memory_time_window_test.cpp#L381)注入任务分区事件，验证结算失败时
+    不提前整理，任务正常结算后 Record 收到动作 ID 和原因。未验证无回执、事件写入失败或真实设备。
+    重建相关目标后，`ctest --test-dir build/debug -R '^mira_(m48_.*|m36_memory_agent.*|m4_(checkpoint|recovery)|m3_(agent_loop|action_dispatch|conversation_projection))_test$' -j3 --output-on-failure`
+    15/15 通过，`mira_m48_role_memory_time_window_test` 另跑 `--repeat until-fail:5` 全部通过。
+    架构、文档和 `git diff --check` 通过。
   - [x] 移除 `InteractionCoordinator` 的历史记忆装配路径：删除 `set_memory_service()`、
     `MemoryWork`/settled-memory 恢复、偏好意图和忘记 API 及其旧实现文件；保留协调器的输入台账、
     路由、投递和宿主控制职责。旧 M30 协调器记忆测试不迁移为新入口；直接记忆与 M48 Runtime

@@ -7,6 +7,7 @@
 
 #include <mira/adapters/simulator/simulator_environment.hpp>
 #include <mira/agent_loop.hpp>
+#include <mira/behavior_experience.hpp>
 #include <mira/event_store.hpp>
 #include <mira/model_gateway.hpp>
 #include <mira/task_recovery.hpp>
@@ -214,10 +215,17 @@ class ReceiptOverride final : public IEnvironment {
     std::shared_ptr<IEnvironment> inner;
     ExecutionStatus status = ExecutionStatus::Completed;
     bool uncertain = false;
+    bool fail_verification = false;
     std::function<void()> after_execute;
     EnvironmentCapabilities capabilities() const override { return inner->capabilities(); }
     Result<Observation> observe(const ObservationRequest &request,
                                 const OperationContext &context) override {
+        if (fail_verification && request.mode == ObservationMode::Verification) {
+            Error error;
+            error.code = ErrorCode::Internal;
+            error.safe_message = "private observation error";
+            return error;
+        }
         return inner->observe(request, context);
     }
     Result<ExecutionReceipt> execute(const InputSequence &input,
@@ -243,7 +251,17 @@ int input_gate_unknown_and_late_results() {
             return Verdict::Invalid;
         }
     } invalid;
-    for (int scenario = 0; scenario < 5; ++scenario) {
+    enum Scenario {
+        NoDispatcher,
+        Unknown,
+        UncertainRejection,
+        CancelledAfterAction,
+        InvalidVerdict,
+        ObservationFailed,
+        CancelledAfterRejection
+    };
+    for (const auto scenario : {NoDispatcher, Unknown, UncertainRejection, CancelledAfterAction,
+                                InvalidVerdict, ObservationFailed, CancelledAfterRejection}) {
         LoopFixture fixture;
         fixture.activate();
         fixture.spec().profile_id = fixture.profile_->id;
@@ -254,38 +272,58 @@ int input_gate_unknown_and_late_results() {
         }
         auto environment = std::make_shared<ReceiptOverride>();
         environment->inner = fixture.environment_;
-        environment->status = scenario == 2 ? ExecutionStatus::Rejected : ExecutionStatus::Unknown;
-        environment->uncertain = scenario == 2;
+        if (scenario == Unknown)
+            environment->status = ExecutionStatus::Unknown;
+        if (scenario == UncertainRejection || scenario == CancelledAfterRejection)
+            environment->status = ExecutionStatus::Rejected;
+        environment->uncertain = scenario == UncertainRejection;
+        environment->fail_verification = scenario == ObservationFailed;
         bool cancelled = false;
-        if (scenario >= 3)
-            environment->status = ExecutionStatus::Completed;
-        if (scenario == 3) {
+        const bool cancel_after_execute =
+            scenario == CancelledAfterAction || scenario == CancelledAfterRejection;
+        if (cancel_after_execute)
             environment->after_execute = [&] { cancelled = true; };
-        }
         AgentLoop loop(environment, *fixture.gateway_, AgentLoopConfig{});
         auto events = std::make_shared<MemoryEventStore>();
         const auto runtime = RuntimeId::generate();
         loop.set_event_store(events, runtime, fixture.spec().session_id);
-        if (scenario != 0) {
+        if (scenario != NoDispatcher) {
             wire_scripted_action_dispatch(loop, fixture.spec().session_id, events, runtime);
         }
         NeverSatisfied verifier;
-        ILoopVerifier &check = scenario == 4 ? static_cast<ILoopVerifier &>(invalid) : verifier;
+        ILoopVerifier &check =
+            scenario == InvalidVerdict ? static_cast<ILoopVerifier &>(invalid) : verifier;
         auto result = loop.run(fixture.spec(), loop_context([&] { return cancelled; }), check);
         MIRA_CHECK(result);
         MIRA_CHECK(result.value().outcome ==
-                   (scenario == 3 ? LoopOutcome::Cancelled : LoopOutcome::Failed));
-        MIRA_CHECK(fixture.environment_->executed_inputs().size() == (scenario == 0 ? 0U : 1U));
+                   (cancel_after_execute ? LoopOutcome::Cancelled : LoopOutcome::Failed));
+        MIRA_CHECK(fixture.environment_->executed_inputs().size() ==
+                   (scenario == NoDispatcher ? 0U : 1U));
         MIRA_CHECK(fixture.transport_->recorded().size() == 1);
-        if (scenario == 1 || scenario == 2 || scenario == 4) {
+        const auto experience =
+            build_behavior_experience(*events, fixture.spec().session_id, fixture.spec().task_id);
+        MIRA_CHECK(experience && !experience.value().empty());
+        const auto &last = experience.value().back();
+        MIRA_CHECK(last.event_type == "LoopSettled");
+        const auto settled = "loop settled: " + loop_outcome_name(result.value().outcome);
+        if (scenario == NoDispatcher || scenario == CancelledAfterRejection) {
+            MIRA_CHECK(last.summary == settled);
+        } else {
             MemoryCheckpointStore checkpoints;
             RecoveryPlanner planner(*events, checkpoints);
             auto recovery =
                 planner.plan(fixture.spec().task_id, fixture.spec().session_id, Timestamp::now());
             MIRA_CHECK(recovery && recovery.value().checkpoint->pending_actions.size() == 1);
+            const bool uncertain = scenario == Unknown || scenario == UncertainRejection;
             MIRA_CHECK(recovery.value().checkpoint->pending_actions.front().status ==
-                       (scenario == 4 ? ExecutionStatus::Completed : ExecutionStatus::Unknown));
+                       (uncertain ? ExecutionStatus::Unknown : ExecutionStatus::Completed));
             MIRA_CHECK(recovery.value().action == RecoveryAction::AlreadyTerminal);
+            const auto &action = recovery.value().checkpoint->pending_actions.front();
+            MIRA_CHECK(last.summary == settled +
+                                           "; unverified action: " + action.action_id.to_string() +
+                                           " (" + result.value().safe_summary + ")");
+            if (scenario == ObservationFailed)
+                MIRA_CHECK(result.value().safe_summary == "verification observation failed");
         }
     }
     return 0;
@@ -326,6 +364,10 @@ int successful_two_step_loop() {
                         .plan(fixture.spec().task_id, fixture.spec().session_id, Timestamp::now());
     MIRA_CHECK(recovery && recovery.value().checkpoint->recent_actions.size() == 1);
     MIRA_CHECK(recovery.value().checkpoint->pending_actions.empty());
+    const auto experience = build_behavior_experience(*events, fixture.spec().session_id,
+                                                      fixture.spec().task_id);
+    MIRA_CHECK(experience && !experience.value().empty());
+    MIRA_CHECK(experience.value().back().summary == "loop settled: Completed");
     MIRA_CHECK(fixture.environment_->executed_inputs().size() == 1);
     MIRA_CHECK(fixture.environment_->executed_inputs()[0].events[0].kind == "tap");
     MIRA_CHECK(fixture.transport_->recorded().size() == 2);

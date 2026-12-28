@@ -399,6 +399,9 @@ auto result = loop.run(AgentLoopSpec{task, session, epoch, goal, profile_id},
   模型自称"done"永远不够（`Verdict::Satisfied/NotSatisfied/Invalid`）。
 - `AgentLoopResult`：`LoopOutcome`（`Completed/Failed/Cancelled`）+ 逐步
   `LoopStepRecord`（观察、请求、决策 digest、动作摘要、验证结果）。
+- 已获非拒绝回执，但在验证完成前停止时，`LoopSettled.detail.unverified_action` 包含
+  `action_id` 和 `reason`。记忆整理可据此区分循环终态和动作验证结果；该字段不替代
+  `VerificationResult`，也不清除检查点中待验证的动作。
 - `compile_discrete_action(decision)`：把已验证决策编译为 `InputSequence`；坐标必须
   是规范 `[0, 1]`，越界 fail closed。`agent_decision_schema()` 是闭环标准决策 schema，
   其 digest 随每个请求记录。schema 不做动作参数条件必填（wire 关键字兼容边界，见

@@ -137,9 +137,16 @@ Result<BehaviorExperienceEntry> project(const EventEnvelope &event) {
                 return experience_error(type + " payload has invalid task identity");
         }
         auto entry = base(event, BehaviorExperienceKind::Settlement);
-        if (type == "LoopSettled")
+        if (type == "LoopSettled") {
             entry.summary = "loop settled: " + *outcome;
-        else if (type == "MiraAgentRoleLoopSettled")
+            if (const auto *pending = body->find("unverified_action")) {
+                const auto *id = required_string(*pending, "action_id");
+                const auto *reason = required_string(*pending, "reason");
+                if (!id || !reason)
+                    return experience_error("LoopSettled has incomplete unverified action detail");
+                entry.summary += "; unverified action: " + *id + " (" + *reason + ")";
+            }
+        } else if (type == "MiraAgentRoleLoopSettled")
             entry.summary = "role loop settled: " + *outcome;
         else if (body->find("settlement_error"))
             entry.summary = "task settlement failed; loop outcome: " + *outcome;

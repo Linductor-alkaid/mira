@@ -378,13 +378,24 @@ int time_window_records_closed_turn_before_pending_task_then_catches_up() {
     entry.payload = {"AfterSettlement", "{}", EventClass::State};
     MIRA_CHECK(events->append(entry));
 
-    // A failed settlement is evidence but not proof of task termination.
+    // The loop stopped without verifying its action. Neither this event nor
+    // the failed settlement attempt proves that the task has settled.
     entry.task_id = target;
+    const auto action = ActionId::generate().to_string();
+    entry.event_id = EventId::generate();
+    const auto loop = entry.event_id;
+    const JsonValue::Object pending{{"action_id", action}, {"reason", "verification observation failed"}};
+    const JsonValue::Object detail{{"outcome", "Failed"}, {"unverified_action", pending}};
+    entry.payload = {"LoopSettled",
+                     to_json_string(JsonValue::Object{{"task_id", target.to_string()},
+                                                      {"task_epoch", 1}, {"detail", detail}}),
+                     EventClass::State};
+    MIRA_CHECK(events->append(entry));
     entry.event_id = EventId::generate();
     const auto diagnostic = entry.event_id;
     entry.payload = {"MiraTaskAgentSettled",
                      to_json_string(JsonValue::Object{{"task_id", target.to_string()},
-                                                      {"outcome", "completed"},
+                                                      {"outcome", "Failed"},
                                                       {"settlement_error", "command timed out"}}),
                      EventClass::State};
     MIRA_CHECK(events->append(entry));
@@ -455,7 +466,7 @@ int time_window_records_closed_turn_before_pending_task_then_catches_up() {
     {
         std::unique_lock lock(mutex);
         MIRA_CHECK(cv.wait_for(lock, 3s, [&] {
-            return recorded.size() >= 4 && task_events.size() >= 3;
+            return recorded.size() >= 4 && task_events.size() >= 4;
         }));
     }
     MIRA_CHECK(events->wait("MiraAgentRoleMemoryTimeWindowRecorded", 2));
@@ -475,10 +486,11 @@ int time_window_records_closed_turn_before_pending_task_then_catches_up() {
     MIRA_CHECK(recent.size() == 3);
     MIRA_CHECK(recent.front().find("check again") != std::string::npos);
     MIRA_CHECK(recent.back().find("new work") != std::string::npos);
-    const std::vector<EventId> expected{ready, diagnostic, terminal};
+    const std::vector<EventId> expected{ready, loop, diagnostic, terminal};
     MIRA_CHECK(std::ranges::is_permutation(task_events, expected));
     MIRA_CHECK((target_summaries == std::vector<std::string>{
-        "task settlement failed; loop outcome: completed", "task settled: failed"}));
+        "loop settled: Failed; unverified action: " + action + " (verification observation failed)",
+        "task settlement failed; loop outcome: Failed", "task settled: failed"}));
     return 0;
 }
 
