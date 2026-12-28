@@ -273,6 +273,12 @@ Record 提议可带 `subject` 和 `value`。前者标识陈述所指的主体和
 处理器可通过 `MemoryAgentMemory::claim` 提供同样的信息。同一作用域和类别中的同值陈述
 合并证据，原句继续用于显示和词法召回。
 
+记忆智能体可将经历整理为 `episode`。Record 将当前事件页的有效引用转换为事件 ID，
+按 `Unverified` 保存摘要；Recall 返回的摘要行以 `[unverified]` 开头。引用只能说明摘要
+来自哪些事件，不能确认其内容。运行时从完成事件直接提取的 `Observed` 记录保持不变。
+两者共用记忆库，均可按内容检索，无需开启下面的会话事实选项。
+见 [DEC-331 §7.3](../decisions/DEC-331-memory-consolidation-lifecycle.md#L358)。
+
 宿主可通过 `MemoryAgentConfig::consolidation.allow_unverified_session_facts` 启用
 有事件出处的会话 `EnvironmentFact` 和 `ApplicationFact` 候选。写入保持 `Unverified`，
 候选仍经过既有审批策略。默认验证下限拒绝此类候选，报告中的原因是 `kind-policy`。

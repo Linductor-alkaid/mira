@@ -31,8 +31,12 @@ int real_memory_loop_runs_with_isolated_identity_and_validates_citations() {
                                            "mira_emotional_state":0.9}},
                              {"kind":"invented_kind","text":"bad","subject":"","value":"",
                               "citations":[0],"importance":{"uniqueness":0.5,"mira_relevance":0.5}},
-                             {"kind":"preference","text":"bad","subject":"","value":"","citations":[2],
+                             {"kind":"episode","text":"bad","subject":"","value":"","citations":[2],
+                              "importance":{"uniqueness":0.5,"mira_relevance":0.5}},
+                             {"kind":"episode","text":"Asked for a one-sentence reply",
+                              "subject":"","value":"","citations":[1],
                               "importance":{"uniqueness":0.5,"mira_relevance":0.5}}]})"),
+            text_response(R"({"memory_ids":[],"queries":[]})"),
             text_response("```json\nThis is a reflected prompt, not a proposal.\n```")});
     MemoryAgentModelConfig config;
     config.model = *profile;
@@ -97,7 +101,7 @@ int real_memory_loop_runs_with_isolated_identity_and_validates_citations() {
     const auto report = recording.value().result.get();
     MIRA_CHECK(report && !report.value().deterministic_record_only &&
                report.value().rejected_record_rows == 2 &&
-               report.value().consolidation.count_of(CandidateDisposition::Applied) == 1);
+               report.value().consolidation.count_of(CandidateDisposition::Applied) == 2);
     MIRA_CHECK(report.value().record_pages.size() == 1);
     const auto &rejected = report.value().record_pages.front().rejected;
     MIRA_CHECK(rejected.size() == 2 && rejected[0].row == 1 &&
@@ -115,6 +119,16 @@ int real_memory_loop_runs_with_isolated_identity_and_validates_citations() {
                stored.value().records.front().provenance[1] == second_source_id &&
                stored.value().records.front().importance > 0.78F &&
                stored.value().records.front().importance < 0.82F);
+    request.mode = MemoryAgentMode::Recall;
+    request.write_scope.reset();
+    request.query = "one-sentence";
+    auto recall = fixture.service->submit(request, memory_context(binding.work));
+    MIRA_CHECK(recall && recall.value().result.wait_for(3s) == std::future_status::ready);
+    const auto &recalled = recall.value().result.get();
+    MIRA_CHECK(recalled && recalled.value().candidates.size() == 1);
+    const auto &block = recalled.value().candidates.front();
+    MIRA_CHECK(std::get<TextPart>(block.content.front()).text.find(
+                   "[unverified] Asked for a one-sentence reply") != std::string::npos);
     const auto prompt = provider->request_text(1);
     MIRA_CHECK(prompt.find("Please be brief") != std::string::npos &&
                prompt.find("Valid kind names:") != std::string::npos &&

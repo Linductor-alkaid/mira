@@ -392,7 +392,7 @@ const std::array<MemoryKindPolicy, 9> &kind_policy_table() {
             {MemoryRetrievalLeg::Exact, MemoryRetrievalLeg::Lexical, MemoryRetrievalLeg::Semantic}},
         MemoryKindPolicy{MemoryKind::Episode,
                          30 * kDay,
-                         MemoryVerification::Observed,
+                         MemoryVerification::Unverified,
                          {MemoryScopeKind::Task, MemoryScopeKind::Session,
                           MemoryScopeKind::Environment, MemoryScopeKind::Agent},
                          {MemoryRetrievalLeg::Exact, MemoryRetrievalLeg::Lexical}},
@@ -449,6 +449,11 @@ Result<void> check_memory_kind_policy(const MemoryRecord &record,
     if (record.source_namespace.has_value()) {
         return Result<void>{};
     }
+    if (record.kind == MemoryKind::Episode && record.verification == MemoryVerification::Unverified &&
+        (record.provenance.empty() ||
+         std::ranges::any_of(record.provenance, [](EventId id) { return id.is_nil(); })))
+        return memory_error(MemoryDomainCode::InvalidRecord,
+                            "an unverified episode requires source events");
     const bool session_fact =
         allow_unverified_session_facts && record.verification == MemoryVerification::Unverified &&
         record.scope.kind == MemoryScopeKind::Session &&

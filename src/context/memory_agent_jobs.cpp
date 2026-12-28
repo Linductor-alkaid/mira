@@ -30,7 +30,8 @@ constexpr std::size_t kRecallHeaderMaxBytes = kRecallHeader.size() + 3;
 
 std::string_view verification_prefix(const MemoryRecord &record) {
     if (record.verification == MemoryVerification::Unverified &&
-        (record.kind == MemoryKind::EnvironmentFact || record.kind == MemoryKind::ApplicationFact))
+        (record.kind == MemoryKind::Episode || record.kind == MemoryKind::EnvironmentFact ||
+         record.kind == MemoryKind::ApplicationFact))
         return "[unverified] ";
     return {};
 }

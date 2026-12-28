@@ -433,6 +433,16 @@ int memory_kind_policy_table_and_gate() {
     preference.confidence = 0.8F;
     MIRA_CHECK(check_memory_kind_policy(preference).has_value());
 
+    MemoryRecord summary = preference;
+    summary.kind = MemoryKind::Episode;
+    MIRA_CHECK(!check_memory_kind_policy(summary)); // User is not an episode scope.
+    summary.scope = MemoryScope{MemoryScopeKind::Agent, "mira", std::nullopt};
+    MIRA_CHECK(check_memory_kind_policy(summary));
+    summary.provenance.clear();
+    MIRA_CHECK(!check_memory_kind_policy(summary));
+    summary.provenance = {EventId{}};
+    MIRA_CHECK(!check_memory_kind_policy(summary));
+
     // Below the kind's verification floor: an environment fact must be
     // observed before it is filed as one.
     MemoryRecord unobserved = preference;

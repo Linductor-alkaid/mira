@@ -283,7 +283,7 @@
     [创建工具回执](../../src/model/loop_support.hpp#L269)保留任务 ID，供[角色窗口](../../src/model/agent_role_runtime_memory.cpp#L227)
     定位已结算的任务来源。不让决策回合等任务结束；已安排的角色交接仍由发送方处理，跳过后解除占用。
     验证记录（2026-12-21）：Linux Debug、模拟器、脚本模型、共享事件库与 SQLite。
-    [双场景测试](../../tests/m48/m48_agent_architecture_test.cpp#L554)修改前独立任务结束后等不到第三次 Record；
+    [双场景测试](../../tests/m48/m48_agent_architecture_test.cpp#L530)修改前独立任务结束后等不到第三次 Record；
     修改后阻塞任务时先完成两个角色回合的整理，释放后不需新消息就能补记。独立执行和对外交接两种场景
     均只收到一次任务循环和任务结算经历，SQLite 仅检索到一条 `task completed`，来源为该任务的
     `LoopSettled`。无新输入时的补记依赖已开启的时间扫描，不验证重启恢复或运行中进度。
@@ -292,10 +292,19 @@
     未修改代码重跑 14/14 通过。`mira_m48_agent_architecture_test` 与 `mira_m48_role_memory_time_window_test`
     并行 `-j2 --repeat until-fail:5` 各通过 5 次。首轮失败原因未定位，由 Mira Maintainers 在 Linux Debug
     并行回归时继续跟踪。架构、文档和 `git diff --check` 通过。
-  - [ ] 待复核：上述可检索的是[确定性完成记录](../../src/context/memory_consolidation.cpp#L217)，不是模型整理的任务内容。
-    实测以 `MiraTaskAgentSettled` 为引用提出 `Episode` 后，未检索到对应摘要。模型候选被标为
-    [Unverified](../../src/context/memory_agent_jobs.cpp#L804)，而 [Episode 最低要求 Observed](../../src/context/memory_contracts.cpp#L393)，
-    [现有准入](../../src/context/memory_consolidation.cpp#L389)会拒绝该候选。本项未改变准入或将摘要提升为已观察事实。
+  - [x] `M48-05ac` 让有事件引用的 `Episode` 摘要按 `Unverified` 进入统一记忆库并可按内容召回。
+    按 [DEC-331 §7.3](../decisions/DEC-331-memory-consolidation-lifecycle.md#L358)，不把模型归纳提升为运行时观察。
+    修复 M48-05ab 发现的冲突：[Record](../../src/context/memory_agent_jobs.cpp#L805) 将模型候选设为
+    `Unverified`，旧类型规则要求 `Observed`，导致有效的情节摘要也被拒绝。[统一类型规则](../../src/context/memory_contracts.cpp#L393)
+    现在允许有来源的未验证情节，[Recall](../../src/context/memory_agent_jobs.cpp#L31) 在展示时标注 `[unverified]`。
+    验证记录（2026-12-21）：Linux Debug、模拟器、脚本模型和 SQLite。修改前以下三项均复现失败，修改后均通过：
+    [类型校验](../../tests/m4/m4_contracts_test.cpp#L436)接受有事件出处的 Agent 情节，拒绝空来源、空 ID 或错误作用域；
+    [记忆模型](../../tests/m36/m36_memory_agent_model_test.cpp#L32)经内置处理器解析候选、拒绝越界引用并按关键词召回带标记的摘要；
+    [角色任务](../../tests/m48/m48_agent_architecture_test.cpp#L530)由脚本处理器提交引用 `MiraTaskAgentSettled` 的摘要，
+    独立任务和交接任务都可分别查到 `Release review` 摘要与 `LoopSettled` 的 `task completed` 事实，
+    各一条，来源和验证等级各自正确。未验证真实模型生成摘要的质量，未对历史已跳过的候选做补录。
+    重建相关目标后，`ctest --test-dir build/debug -R '^mira_(m48_.*|m36_memory_agent.*|m4_(contracts|consolidation|sqlite_memory|memory_retrieval|memory_embedding|memory_lexical|claim_key|extraction_supply|write_evolution))_test$' -j3 --output-on-failure`
+    19/19 通过，架构、文档和 `git diff --check` 通过。
   - [x] 移除 `InteractionCoordinator` 的历史记忆装配路径：删除 `set_memory_service()`、
     `MemoryWork`/settled-memory 恢复、偏好意图和忘记 API 及其旧实现文件；保留协调器的输入台账、
     路由、投递和宿主控制职责。旧 M30 协调器记忆测试不迁移为新入口；直接记忆与 M48 Runtime

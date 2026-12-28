@@ -233,7 +233,7 @@ MemoryKind 决定默认 TTL、最低验证等级、允许的 scope 和检索方�
 | Preference | 180 天 | Unverified | User / Session / Environment / Application | Exact / Lexical / Semantic |
 | EnvironmentFact | 7 天 | Observed | Environment / Task / Session / Agent / TaskSkill | Exact / Lexical / Semantic |
 | ApplicationFact | 30 天 | Observed | Application / Task / Session / Agent | Exact / Lexical / Semantic |
-| Episode | 30 天 | Observed | Task / Session / Environment / Agent | Exact / Lexical |
+| Episode | 30 天 | Unverified（须有事件出处） | Task / Session / Environment / Agent | Exact / Lexical |
 | Procedure | 180 天 | Unverified | Agent / TaskSkill / Application | Exact / Lexical |
 | RecoveryLesson | 90 天 | Verified | Agent / Task / Session | Exact / Lexical |
 | SkillHint | 30 天 | Observed | TaskSkill / Task / Session | Exact / Lexical |
@@ -244,8 +244,9 @@ MemoryKind 决定默认 TTL、最低验证等级、允许的 scope 和检索方�
   默认寿命最长。用户明确表达的偏好本身就是证据，故验证等级下限为 Unverified。
 - EnvironmentFact / ApplicationFact 是环境与应用事实。环境事实寿命短（屏幕布局活不过
   一次重建），且必须先被观察到才能作为事实归档；应用事实稳定，但同样需要观察支撑。
-- Episode 是 §5 的情节层：一次被验证的运行结果。它是规范结构化记录，按标识符和关键词
-  召回，不按嵌入相似度召回。
+- Episode 是 §5 的情节层。运行时从结算直接提取的完成事实是 `Observed`；记忆智能体对
+  经历的归纳保持 `Unverified`，必须能追溯到来源事件。按标识符和关键词召回，不按嵌入
+  相似度召回。见 [DEC-331 §7.3](../decisions/DEC-331-memory-consolidation-lifecycle.md#L358)。
 - Procedure / RecoveryLesson / SkillHint 是 §5 的程序层：版本化的操作知识，归 Agent 或
   TaskSkill 所有。已发布的 procedure 来自注册表而非运行验证，故下限为 Unverified；
   recovery lesson 由已验证的失败蒸馏而来，要求 Verified。
@@ -620,7 +621,7 @@ rebuild 从 EventStore 验证投影，避免摘要链累积漂移。
 
 - 用户明确表达且允许保存的偏好。
 - Observation/Verification 证实的稳定环境或应用事实。
-- 已完成 Task 的结构化 Episode。
+- 结构化的任务结算记录，以及引用事件的经历摘要（Episode）。
 - 多次验证有效的 Procedure、RecoveryLesson 或 TaskSkill hint。
 - Human Takeover 后明确授权保存的纠正信息。
 

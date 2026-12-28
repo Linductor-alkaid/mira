@@ -60,9 +60,9 @@ ContextCandidate context_candidate(std::string text, std::uint64_t sequence) {
     return candidate;
 }
 
-BuiltinToolSpec context_remove_spec() {
+BuiltinToolSpec tool_spec(std::string wire_name) {
     BuiltinToolSpec tool;
-    tool.wire_name = "context_remove";
+    tool.wire_name = std::move(wire_name);
     return tool;
 }
 
@@ -70,7 +70,7 @@ ModelResponse context_remove_call(std::string context_id,
                                   std::string call_id = OperationId::generate().to_string()) {
     const auto arguments = to_json_string(
         JsonValue{JsonValue::Object{{"context_id", std::move(context_id)}}});
-    return mira::testing::tool_call_response(context_remove_spec(), arguments, call_id);
+    return mira::testing::tool_call_response(tool_spec("context_remove"), arguments, call_id);
 }
 
 class RoleProvider final : public IModelProvider {
@@ -109,36 +109,18 @@ class RoleProvider final : public IModelProvider {
     SubagentProbeProvider decision_provider_;
 };
 
-BuiltinToolSpec send_message_spec() {
-    BuiltinToolSpec tool;
-    tool.wire_name = "send_message";
-    return tool;
-}
-
-BuiltinToolSpec create_task_spec() {
-    BuiltinToolSpec tool;
-    tool.wire_name = "create_task";
-    return tool;
-}
-
 ModelResponse send_message_call(std::string recipient, std::string content,
                                 std::string call_id = OperationId::generate().to_string()) {
     const auto arguments = to_json_string(JsonValue{
         JsonValue::Object{{"recipient", std::move(recipient)}, {"content", std::move(content)}}});
-    return mira::testing::tool_call_response(send_message_spec(), arguments, call_id);
-}
-
-BuiltinToolSpec publish_external_spec() {
-    BuiltinToolSpec tool;
-    tool.wire_name = "publish_external";
-    return tool;
+    return mira::testing::tool_call_response(tool_spec("send_message"), arguments, call_id);
 }
 
 ModelResponse publish_external_call(std::string destination, std::string content,
                                     std::string call_id = OperationId::generate().to_string()) {
     const auto arguments = to_json_string(JsonValue{JsonValue::Object{
         {"destination", std::move(destination)}, {"content", std::move(content)}}});
-    return mira::testing::tool_call_response(publish_external_spec(), arguments, call_id);
+    return mira::testing::tool_call_response(tool_spec("publish_external"), arguments, call_id);
 }
 
 ModelResponse send_message_call_at(std::string recipient, std::string content,
@@ -151,23 +133,17 @@ ModelResponse send_message_call_at(std::string recipient, std::string content,
         {"recipient", std::move(recipient)},
         {"content", std::move(content)},
         {"send_at_unix_nanos", nanos}}});
-    return mira::testing::tool_call_response(send_message_spec(), arguments, call_id);
+    return mira::testing::tool_call_response(tool_spec("send_message"), arguments, call_id);
 }
 
 ModelResponse create_task_call(std::string call_id = OperationId::generate().to_string()) {
     return mira::testing::tool_call_response(
-        create_task_spec(), R"({"goal":"Review the release","constraints":[]})", call_id);
-}
-
-BuiltinToolSpec commitment_tool_spec(std::string wire_name) {
-    BuiltinToolSpec tool;
-    tool.wire_name = std::move(wire_name);
-    return tool;
+        tool_spec("create_task"), R"({"goal":"Review the release","constraints":[]})", call_id);
 }
 
 ModelResponse commitment_tool_call(std::string wire_name, std::string arguments,
                                    std::string call_id = OperationId::generate().to_string()) {
-    return mira::testing::tool_call_response(commitment_tool_spec(std::move(wire_name)),
+    return mira::testing::tool_call_response(tool_spec(std::move(wire_name)),
                                              std::move(arguments), std::move(call_id));
 }
 
@@ -558,7 +534,7 @@ int settled_task_enters_memory_with_or_without_handoff(bool handoff) {
     std::vector<std::string> task_events;
     std::vector<std::string> task_experiences;
     bool combined_with_outward_turn = false;
-    EventId loop_settlement;
+    EventId loop_settlement, task_settlement;
     RoleFixture fixture;
     fixture.principal = memory.principal;
     fixture.outward->script = {send_message_call("decision", "create work"), text_response("requested")};
@@ -601,7 +577,13 @@ int settled_task_enters_memory_with_or_without_handoff(bool handoff) {
                            const OperationContext &) -> Result<MemoryAgentProposal> {
         const std::lock_guard lock(mutex);
         const auto before = turns.size();
-        for (const auto &event : input.events) {
+        MemoryAgentProposal proposal;
+        for (std::size_t i = 0; i < input.events.size(); ++i) {
+            const auto &event = input.events[i];
+            if (event.task_id == task_id && event.payload.type == "MiraTaskAgentSettled") {
+                task_settlement = event.event_id;
+                proposal.memories.push_back({MemoryKind::Episode, {"Release review completed", {i}}});
+            }
             if (event.task_id == task_id && event.payload.type == "LoopSettled")
                 loop_settlement = event.event_id;
             if (event.payload.type == "MiraAgentRoleLoopSettled")
@@ -616,7 +598,7 @@ int settled_task_enters_memory_with_or_without_handoff(bool handoff) {
                     combined_with_outward_turn =
                         turns.size() > before && input.work.role == AgentRole::Outward;
             }
-        return MemoryAgentProposal{};
+        return proposal;
     };
     MIRA_CHECK(fixture.runtime->configure_memory_agent_service(std::move(config)));
     if (handoff)
@@ -652,6 +634,13 @@ int settled_task_enters_memory_with_or_without_handoff(bool handoff) {
     const auto recalled = memory.memory->query(query);
     MIRA_CHECK(recalled && recalled.value().records.size() == 1);
     MIRA_CHECK(recalled.value().records.front().provenance == std::vector<EventId>{loop_settlement});
+    MIRA_CHECK(recalled.value().records.front().verification == MemoryVerification::Observed);
+    query.exact_terms = {"Release review"};
+    const auto summaries = memory.memory->query(query);
+    MIRA_CHECK(summaries && summaries.value().records.size() == 1);
+    const auto &summary = summaries.value().records.front();
+    MIRA_CHECK(summary.verification == MemoryVerification::Unverified);
+    MIRA_CHECK(summary.provenance == std::vector<EventId>{task_settlement});
     return 0;
 }
 
