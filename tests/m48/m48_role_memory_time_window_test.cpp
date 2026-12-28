@@ -103,10 +103,9 @@ int settled_prefix_enters_memory_from_the_time_window_scan() {
     outward->resolve_tool_names = true;
     outward->script = {text_response("answer from outward role")};
     AgentRoleRuntimeConfig roles(event_store);
-    roles.loop.router = model.router_;
-    roles.loop.create_provider = mira::testing::scripted_provider(
-        std::make_shared<SubagentProbeProvider>(*model.profile_, outward));
-    roles.loop.profile = model.profile_->id;
+    roles.loop.outward = roles.loop.decision = std::make_shared<AgentModels>(
+        model.profile_, mira::testing::scripted_provider(
+                            std::make_shared<SubagentProbeProvider>(*model.profile_, outward)));
     roles.loop.tools = model.registry_;
     roles.loop.memory_time_window = 1ms;
     roles.loop.memory_time_scan_interval = 10ms;
@@ -232,10 +231,9 @@ int open_internal_message_defers_time_window_recording() {
     outward->resolve_tool_names = true;
     outward->script = {text_response("answer from outward role")};
     AgentRoleRuntimeConfig roles(event_store);
-    roles.loop.router = model.router_;
-    roles.loop.create_provider = mira::testing::scripted_provider(
-        std::make_shared<SubagentProbeProvider>(*model.profile_, outward));
-    roles.loop.profile = model.profile_->id;
+    roles.loop.outward = roles.loop.decision = std::make_shared<AgentModels>(
+        model.profile_, mira::testing::scripted_provider(
+                            std::make_shared<SubagentProbeProvider>(*model.profile_, outward)));
     roles.loop.tools = model.registry_;
     roles.loop.memory_time_window = 1ms;
     roles.loop.memory_time_scan_interval = 10ms;
@@ -313,10 +311,9 @@ int time_window_records_closed_turn_before_pending_task_then_catches_up() {
         tool_call_response(send, R"({"recipient":"self","content":"follow up"})"),
         text_response("first turn"), text_response("second turn"), text_response("third turn")};
     AgentRoleRuntimeConfig roles(events);
-    roles.loop.router = model.router_;
-    roles.loop.create_provider = mira::testing::scripted_provider(
-        std::make_shared<SubagentProbeProvider>(*model.profile_, outward));
-    roles.loop.profile = model.profile_->id;
+    roles.loop.outward = roles.loop.decision = std::make_shared<AgentModels>(
+        model.profile_, mira::testing::scripted_provider(
+                            std::make_shared<SubagentProbeProvider>(*model.profile_, outward)));
     roles.loop.tools = model.registry_;
     roles.loop.memory_time_window = 1ms;
     roles.loop.memory_time_scan_interval = 30ms;

@@ -14,17 +14,38 @@
 | --- | --- |
 | `executor`、`data_directory`、`agent_id` | 借用已初始化的执行器，指定独占私有目录与稳定的 Mira 身份。不是对话窗口或联系人身份 |
 | `routes`、`channel` | `HostRoute` 绑定认证来源、渠道和目的地。适配器按当前权限核对 `HostAccess`，凭据不进消息。不能用显示名、消息内容或原件引用证明身份 |
-| `environment`、`create_model` | 交付 `IEnvironment` 与返回 `IModelProvider` 的工厂。可用 `make_chat_provider` 绑定配置和传输，不向宿主开放路由器或可写存储 |
+| `environment`、`models` | 交付 `IEnvironment` 与一份具名模型目录，不向宿主开放路由器或可写存储 |
+| `outward`、`decision`、`task`、`memory` | 各自指定初始模型、是否自主选模和额外候选 |
 | `tools` | `HostTool` 提供名称、说明、参数、资源和代次等元数据。声明不等于获准执行；Mira 负责准入与派发 |
 | `memory_bytes`、`pending_inputs`、`changed` | 文件字节预算、待处理输入容量和可选变化通知。通知仅提醒重新查询，不表示受理或送达；不得阻塞回调 |
 
 [M46-04b](../plans/m46-conversation-capability.md) 的内部装配要求 `memory_bytes` 为正且满足 SQLite 容量要求。记忆库与事件日志各有该字节上限，不是目录总限额。公开入口仍未启用。
 
-### 同一个模型工厂，独立的请求状态
+### 一份模型目录，四个角色各自选择
 
-[M46-04c](../plans/m46-conversation-capability.md) 在服务内部按以下方式使用 `create_model`；目前被阻塞的公开 `open` 仍不会调用它。
+[M46-04c](../plans/m46-conversation-capability.md) 已在服务内部装配。以下示例填充已有的 `ServiceConfig config`，`make_*` 是宿主提供的无参工厂；公开 `open` 仍被阻塞，不会调用这些工厂。
 
-- 第一次调用只读取模型配置，不请求模型。固定的是本次运行的 profile ID 和内容，不按渠道、联系人、任务或角色换源。端点需支持文本、函数工具和严格 JSON Schema；声明能力不等于已经做过端点互操作验证。
+```cpp
+config.models = {{"chat", "低延迟交互", make_chat},
+                 {"planner", "复杂规划", make_planner},
+                 {"worker", "常规执行", make_worker},
+                 {"notes", "记忆整理", make_notes}};
+config.outward  = {"chat", true, {"planner"}};
+config.decision = {"planner"};
+config.task     = {"worker", true, {"planner"}};
+config.memory   = {"notes", true, {"worker"}};
+```
+
+`ModelEntry{key, description, create}` 的键是部署内唯一、跨启动稳定的非空名字。键和说明可被模型看到，不能含凭据。`AgentModelConfig{initial, autonomous_selection, candidates}` 的初始键始终可选，额外候选无需重复它。四个角色可以指定同一个键，见 [memory_chat](../../examples/memory_chat.cpp)。
+
+- 对外和决策模型需支持函数工具，任务还需严格 JSON Schema；记忆只需严格 JSON Schema，不使用业务工具。示例中的 `planner` 因可执行任务，须同时支持两者。
+- 默认不自主换模。启用且有多个选项时，对外、决策和任务用 `list_models` 查看自己当前的模型及候选说明和能力，用 `select_model({"model":"…"})` 选择。记忆角色在[原整理提案](memory-agent.md)中选择，不额外推理。
+- `task` 有多个选项时，决策可在 `create_task` 的 `model` 指定其中一个，省略则用任务初始键。即使任务不允许自主切换也能指定。每个任务独立，不改变其他任务或后续新任务的默认值。
+- 选择从下一次请求生效，沿用原上下文与工具结果；不改变在途请求及其重试，不因推理失败自动换源。重开同一部署时按角色或任务 ID 恢复显式选择，已撤回的选择清除并改用当前初始键，重新提供也不会自动切回。这不代表未完成任务会自动续跑。
+
+### 工厂与推理实例
+
+- 每个目录项首次创建只读取配置，不发推理。本次运行内固定各自的 profile ID 和内容，各项 ID 不得重复。能力来自声明，不等同于端点互操作验证。
 - 后续调用可能并发。每次交出一个由 Mira 独占的新 provider，不在宿主缓存该实例。可以像 [memory_chat](../../examples/memory_chat.cpp) 那样复用配置和支持并发的传输，调用 `make_chat_provider` 创建实例；不要每次重新生成 profile ID。工厂只做装配，不在其中发起推理。
 - 返回错误时直接报告；工厂抛出的异常不转发原文。空实例、交出时仍被共享的实例或与快照不一致的模型不能用于推理。模型正文仍不会自动对外发送。
 

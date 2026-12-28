@@ -85,6 +85,21 @@ struct HistoryPage final {
     std::optional<std::string> next_cursor;
 };
 
+// Stable host key for selection across restarts. The description is model-visible;
+// provider credentials and endpoints stay inside the factory.
+struct ModelEntry final {
+    std::string key;
+    std::string description;
+    std::function<Result<std::shared_ptr<IModelProvider>>()> create;
+};
+
+struct AgentModelConfig final {
+    std::string initial;
+    bool autonomous_selection = false;
+    // Additional keys. The initial key is always available.
+    std::vector<std::string> candidates{};
+};
+
 struct ServiceConfig final {
     kairo::Executor &executor;
     std::filesystem::path data_directory;
@@ -92,9 +107,9 @@ struct ServiceConfig final {
     std::vector<HostRoute> routes;
     HostChannel channel;
     std::shared_ptr<IEnvironment> environment;
-    // First call supplies the profile snapshot. Subsequent calls may overlap;
-    // return a fresh provider with that profile, sharing transport, not inference state.
-    std::function<Result<std::shared_ptr<IModelProvider>>()> create_model;
+    // First call per entry fixes its profile. Later calls may overlap; return fresh providers.
+    std::vector<ModelEntry> models;
+    AgentModelConfig outward, decision, task, memory;
     std::vector<HostTool> tools;
     std::uint64_t memory_bytes = 0;
     std::size_t pending_inputs = 0;

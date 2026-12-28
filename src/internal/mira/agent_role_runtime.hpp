@@ -52,12 +52,10 @@ using ExternalPublisher = std::function<Result<JsonValue>(
     const ExternalPublicationRequest &, const OperationContext &)>;
 
 struct AgentRoleLoopConfig final {
-    ModelRouter router;
-    ModelProviderFactory create_provider;
+    std::shared_ptr<AgentModels> outward, decision;
     std::shared_ptr<IArtifactSource> gateway_artifacts;
     PriceTable prices;
     ModelGatewayConfig gateway_config;
-    ModelProfileId profile;
     std::shared_ptr<BuiltinToolRegistry> tools;
     // Optional unified Mira context service. The role runtime owns the single
     // gateway seam; it never creates a host-side history or retrieval path.

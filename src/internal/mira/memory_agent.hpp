@@ -228,8 +228,7 @@ using MemoryAgentProcessor =
     std::function<Result<MemoryAgentProposal>(const MemoryAgentInput &, const OperationContext &)>;
 
 struct MemoryAgentModelConfig final {
-    ModelProfile model;
-    ModelProviderFactory create_provider;
+    std::shared_ptr<AgentModels> models;
     std::uint64_t max_output_tokens = 2'048;
 };
 // Real isolated no-tool ConversationLoop with a host-owned system template;

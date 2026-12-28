@@ -133,7 +133,7 @@ bool run_managed_dialog(kairo::Executor &executor, const std::filesystem::path &
     };
 
     // Open probes the factory once before any concurrent inference.
-    decltype(ServiceConfig::create_model) model;
+    decltype(ModelEntry::create) model;
     auto service =
         take(ManagedConversation::open(
                  {.executor = executor,
@@ -142,12 +142,17 @@ bool run_managed_dialog(kairo::Executor &executor, const std::filesystem::path &
                   .routes = {terminal},
                   .channel = {authorize, {}, {}},
                   .environment = std::make_shared<adapters::simulator::SimulatorEnvironment>(),
-                  .create_model =
-                      [&executor, &model] {
-                          if (!model)
-                              model = connect_model(executor);
-                          return model();
-                      },
+                  .models = {{"main",
+                              {},
+                              [&executor, &model] {
+                                  if (!model)
+                                      model = connect_model(executor);
+                                  return model();
+                              }}},
+                  .outward = {"main"},
+                  .decision = {"main"},
+                  .task = {"main"},
+                  .memory = {"main"},
                   .tools = {},
                   .memory_bytes = 64 * 1024 * 1024,
                   .pending_inputs = 16,

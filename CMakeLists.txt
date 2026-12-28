@@ -198,6 +198,7 @@ add_library(mira_core
     src/model/conversation_continuation.cpp
     src/model/subagent.cpp
     src/model/task_agent_runtime.cpp
+    src/model/agent_models.cpp
     src/model/agent_role_runtime.cpp
     src/model/agent_role_runtime_commitments.cpp
     src/model/agent_role_runtime_memory.cpp

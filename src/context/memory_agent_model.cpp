@@ -278,7 +278,7 @@ JsonValue object_schema(JsonValue::Object properties) {
                              {"required", std::move(required)}};
 }
 
-JsonSchema proposal_schema(MemoryAgentMode mode) {
+JsonSchema proposal_schema(MemoryAgentMode mode, const AgentModels *selectable) {
     const JsonValue string = JsonValue::Object{{"type", "string"}};
     if (mode == MemoryAgentMode::Recall)
         return {object_schema(
@@ -302,8 +302,11 @@ JsonSchema proposal_schema(MemoryAgentMode mode) {
                                                                {"mira_emotional_state", number}}},
                               {"required", JsonValue::Array{"uniqueness", "mira_relevance"}}});
     }
-    return {object_schema(
-        {{record ? "memories" : "summary", array_schema(object_schema(std::move(note)))}})};
+    JsonValue::Object fields{
+        {record ? "memories" : "summary", array_schema(object_schema(std::move(note)))}};
+    if (selectable)
+        fields.emplace_back("next_model", selectable->model_schema(true));
+    return {object_schema(std::move(fields))};
 }
 
 std::string_view proposal_schema_id(MemoryAgentMode mode) {
@@ -363,8 +366,7 @@ JsonValue model_event_data(const EventEnvelope &event) {
 
 Result<JsonValue> infer_memory_json(kairo::Executor &executor, const MemoryAgentModelConfig &config,
                                     ModelRequest request, OperationContext context) {
-    if (!config.create_provider || !config.model.validate() || config.max_output_tokens == 0 ||
-        config.max_output_tokens > config.model.capabilities.limits.max_output_tokens)
+    if (!config.models || config.max_output_tokens == 0)
         return error(ErrorCode::InvalidArgument, "invalid memory model configuration");
     if (context.cancelled_or_expired(Timestamp::now()))
         return error(ErrorCode::Cancelled, "memory model was interrupted");
@@ -377,15 +379,18 @@ Result<JsonValue> infer_memory_json(kairo::Executor &executor, const MemoryAgent
     request.operation_id = context.operation;
     request.task_id = context.task;
     request.task_epoch = context.task_epoch;
-    request.profile_id = config.model.id;
-    context_support::apply_generation_budget(request, config.max_output_tokens);
+    const auto &model = config.models->current();
+    request.profile_id = model.profile->id;
+    context_support::apply_generation_budget(
+        request,
+        std::min(config.max_output_tokens, model.profile->capabilities.limits.max_output_tokens));
 
     ModelRouter router;
-    router.register_profile(std::make_shared<const ModelProfile>(config.model));
+    router.register_profile(model.profile);
     ModelGatewayConfig gateway_config;
     gateway_config.retry_budget.max_attempts = 1;
     ModelGateway gateway(executor, std::move(router), nullptr, PriceTable{}, gateway_config);
-    gateway.register_provider(config.model.id, config.create_provider);
+    gateway.register_provider(model.profile->id, model.create);
     auto result = gateway.infer(request, context);
     if (!result)
         return result.error();
@@ -478,6 +483,8 @@ MemoryAgentProcessor make_model_memory_agent(kairo::Executor &executor,
             "attribute quoted speech to its speaker (user or assistant) so compressed context "
             "keeps who said what. Use empty arrays when nothing applies. Never invent sources or "
             "verification.";
+        const bool selectable =
+            input.mode == MemoryAgentMode::Record && config.models && config.models->selectable();
         if (input.mode == MemoryAgentMode::Record) {
             instructions += " Use preference only for a stated preference. For a claim with a "
                             "clear entity and property, put both in subject (for example, "
@@ -497,6 +504,10 @@ MemoryAgentProcessor make_model_memory_agent(kairo::Executor &executor,
                   MemoryKind::SkillHint, MemoryKind::SocialAttribute,
                   MemoryKind::SocialRelationship})
                 instructions += " " + memory_kind_name(kind);
+            if (selectable)
+                instructions +=
+                    " Set next_model for later memory work, or empty to keep current: " +
+                    to_json_string(config.models->list());
         }
         ModelRequest request;
         ModelInputItem system;
@@ -512,12 +523,22 @@ MemoryAgentProcessor make_model_memory_agent(kairo::Executor &executor,
         user.authority = Sensitivity::Internal;
         user.content.emplace_back(context_support::make_text_part(prompt));
         request.input = {std::move(system), std::move(user)};
-        context_support::attach_output_contract(request, proposal_schema(input.mode),
-                                                proposal_schema_id(input.mode), system_source);
+        context_support::attach_output_contract(
+            request, proposal_schema(input.mode, selectable ? config.models.get() : nullptr),
+            selectable ? "6d6972612d6d656d2d70726f702d7636" : proposal_schema_id(input.mode),
+            system_source);
         auto result = infer_memory_json(executor, config, std::move(request), parent);
         if (!result)
             return result.error();
-        return parse_proposal(result.value(), input.events.size());
+        auto proposal = parse_proposal(result.value(), input.events.size());
+        if (proposal && selectable) {
+            const auto *next = result.value().find("next_model");
+            if (next && next->as_string() && !next->as_string()->empty()) {
+                if (auto changed = config.models->select(*next->as_string()); !changed)
+                    return changed.error();
+            }
+        }
+        return proposal;
     };
 }
 

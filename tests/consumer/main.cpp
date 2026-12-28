@@ -95,11 +95,16 @@ int check_package(kairo::Executor &executor) {
                         return DeliveryState::Uncertain;
                     }},
         .environment = environment,
-        .create_model =
-            [&] {
-                called = true;
-                return make_chat_provider(nullptr, transport);
-            },
+        .models = {{"main",
+                    {},
+                    [&] {
+                        called = true;
+                        return make_chat_provider(nullptr, transport);
+                    }}},
+        .outward = {"main"},
+        .decision = {"main"},
+        .task = {"main"},
+        .memory = {"main"},
         .tools = {},
         .memory_bytes = 1024 * 1024,
         .pending_inputs = 1,

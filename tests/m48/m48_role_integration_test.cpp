@@ -18,6 +18,7 @@ struct DeploymentScript final {
     std::shared_ptr<SubagentProbe> task = std::make_shared<SubagentProbe>();
     RoleProvider roles{profile, outward, decision};
     SubagentProbeProvider tasks{profile, task};
+    std::string memory_reply;
     std::atomic<int> created{}, inferred{}, memory_calls{};
 };
 
@@ -46,6 +47,8 @@ class DeploymentProvider final : public IModelProvider {
             response.profile_id = request.profile_id;
             return response;
         };
+        if (!script_.memory_reply.empty())
+            return reply(script_.memory_reply);
         for (const auto &item : request.input) {
             for (const auto &part : item.content) {
                 const auto *text = std::get_if<TextPart>(&part);
@@ -102,7 +105,11 @@ struct Deployment final {
                          .routes = {},
                          .channel = {},
                          .environment = {},
-                         .create_model = {},
+                         .models = {{"main", {}, {}}},
+                         .outward = {"main"},
+                         .decision = {"main"},
+                         .task = {"main"},
+                         .memory = {"main"},
                          .tools = {},
                          .memory_bytes = 16 * 1024 * 1024,
                          .changed = {}};
@@ -207,17 +214,17 @@ int deployment_model_factory_failures() {
     MIRA_CHECK(opened);
     const auto assemble = [&] { return ServiceAgents::assemble(config, opened.value()); };
     MIRA_CHECK(!assemble());
-    config.create_model = [] { return std::shared_ptr<IModelProvider>{}; };
+    config.models.front().create = [] { return std::shared_ptr<IModelProvider>{}; };
     MIRA_CHECK(!assemble());
-    config.create_model = []() -> Result<std::shared_ptr<IModelProvider>> {
+    config.models.front().create = []() -> Result<std::shared_ptr<IModelProvider>> {
         throw std::runtime_error("private details");
     };
     auto failed = assemble();
     MIRA_CHECK(!failed && failed.error().safe_message == "model factory failed");
-    config.create_model =
+    config.models.front().create =
         mira::testing::scripted_provider(std::make_shared<DeploymentProvider>(script));
     MIRA_CHECK(!assemble());
-    config.create_model = [&]() -> std::shared_ptr<IModelProvider> {
+    config.models.front().create = [&]() -> std::shared_ptr<IModelProvider> {
         return std::make_shared<DeploymentProvider>(script);
     };
     script.profile.capabilities.strict_json_schema.supported = false;
@@ -236,12 +243,145 @@ int deployment_model_factory_failures() {
     return 0;
 }
 
+ModelEntry scripted_entry(std::string key, DeploymentScript &script) {
+    return {key, key + " description", [&script]() -> std::shared_ptr<IModelProvider> {
+                return std::make_shared<DeploymentProvider>(script);
+            }};
+}
+
+int autonomous_role_models() {
+    Deployment deployment;
+    auto &config = deployment.config;
+    DeploymentScript chat, social, planner, worker, expert, notebook, archive;
+    chat.profile.capabilities.strict_json_schema.supported = false;
+    notebook.profile.capabilities.function_tools.supported = false;
+    archive.profile.capabilities.function_tools.supported = false;
+    config.models = {scripted_entry("chat", chat),      scripted_entry("social", social),
+                     scripted_entry("plan", planner),   scripted_entry("worker", worker),
+                     scripted_entry("expert", expert),  scripted_entry("notebook", notebook),
+                     scripted_entry("archive", archive)};
+    config.outward = {"chat", true, {"social"}};
+    config.decision = {"plan"};
+    config.task = {"worker", true, {"expert"}};
+    config.memory = {"notebook", true, {"archive"}};
+    config.environment = std::make_shared<adapters::simulator::SimulatorEnvironment>();
+    chat.outward->resolve_tool_names = social.outward->resolve_tool_names = true;
+    planner.decision->resolve_tool_names = expert.task->resolve_tool_names = true;
+    chat.outward->script = {commitment_tool_call("list_models", "{}"),
+                            commitment_tool_call("select_model", R"({"model":"social"})")};
+    social.outward->script = {send_message_call("decision", "choose workers"), text_response("ok")};
+    planner.decision->script = {
+        commitment_tool_call("create_task", R"({"goal":"special work","model":"expert"})"),
+        create_task_call("normal work"), text_response("created")};
+    expert.task->blocked = true;
+    expert.task->script = {commitment_tool_call("select_model", R"({"model":"worker"})")};
+    const auto done = text_response(R"({"action":"done","reason":"done"})");
+    worker.task->script = {done, done};
+    notebook.memory_reply = R"({"memories":[],"next_model":"archive"})";
+    archive.memory_reply = R"({"memories":[],"next_model":""})";
+    auto opened = ServiceStorage::open(config);
+    MIRA_CHECK(opened);
+    auto &storage = opened.value();
+    {
+        auto invalid = config;
+        invalid.task.initial = "chat";
+        MIRA_CHECK(!ServiceAgents::assemble(invalid, storage));
+        invalid.task.initial = "worker";
+        invalid.memory.candidates = {"missing"};
+        MIRA_CHECK(!ServiceAgents::assemble(invalid, storage));
+        auto agents = ServiceAgents::assemble(config, storage);
+        MIRA_CHECK(agents);
+        auto process = make_model_memory_agent(config.executor, *agents.value().memory.model);
+        MemoryAgentInput record;
+        record.mode = MemoryAgentMode::Record;
+        MIRA_CHECK(process(record, {}));
+        MIRA_CHECK(process(record, {}));
+        MIRA_CHECK(notebook.inferred == 1 && archive.inferred == 1);
+        auto runtime = std::make_unique<MiraRuntime>(config.executor, storage.runtime_id);
+        MIRA_CHECK(runtime->initialize(config.environment, 3s, storage.principal));
+        agents.value().tasks.verifier_factory =
+            [](const TaskSnapshot &) -> std::shared_ptr<ILoopVerifier> {
+            return std::make_shared<ModelDoneVerifier>();
+        };
+        MIRA_CHECK(std::move(agents).value().configure(*runtime));
+        MIRA_CHECK(runtime->accept_external_agent_message({"external", "persistentmarker"}));
+        const bool started = expert.task->wait_entered();
+        const bool parallel = worker.task->wait_entered();
+        expert.task->release();
+        MIRA_CHECK(started && parallel);
+        MIRA_CHECK(wait_for_events(*storage.events, storage.runtime_id, "MiraTaskAgentSettled", 2));
+        MIRA_CHECK(
+            wait_for_events(*storage.events, storage.runtime_id, "MiraAgentRoleLoopSettled", 2));
+        MIRA_CHECK(runtime->finish_shutdown().clean);
+    }
+    MIRA_CHECK(storage.close());
+    const auto before = chat.outward->recorded();
+    const auto after = social.outward->recorded();
+    MIRA_CHECK(before.size() == 2 && after.size() == 2);
+    MIRA_CHECK(before.front().task_id == after.front().task_id);
+    MIRA_CHECK(request_text(after.front()).find("persistentmarker") != std::string::npos);
+    bool listed = false, selected = false;
+    for (const auto &item : after.front().input)
+        for (const auto &part : item.content)
+            if (const auto *tool = std::get_if<ToolResultPart>(&part)) {
+                if (tool->result.find("models")) {
+                    const auto values = to_json_string(tool->result);
+                    MIRA_CHECK(values.find("social description") != std::string::npos);
+                    MIRA_CHECK(values.find("expert") == std::string::npos);
+                    listed = true;
+                }
+                selected |= tool->result.find("next_model") != nullptr;
+            }
+    MIRA_CHECK(listed && selected);
+    const auto decisions = planner.decision->recorded();
+    MIRA_CHECK(decisions.size() == 3);
+    for (const auto &tool : decisions.front().tools)
+        MIRA_CHECK(tool.wire_name != "select_model" && tool.wire_name != "list_models");
+    const auto assigned = expert.task->recorded();
+    const auto normal = worker.task->recorded();
+    MIRA_CHECK(assigned.size() == 1 && normal.size() == 2);
+    MIRA_CHECK(assigned.front().task_id != normal.front().task_id);
+    MIRA_CHECK(assigned.front().task_id == normal.back().task_id);
+    MIRA_CHECK(request_text(normal.back()).find("special work") != std::string::npos);
+    // Stable host keys survive fresh provider IDs. Withdrawal resets only that role.
+    social.profile.id = ModelProfileId::generate();
+    config.task = {"expert", true, {"worker"}};
+    auto reopened = ServiceStorage::open(config);
+    MIRA_CHECK(reopened);
+    auto restored = ServiceAgents::assemble(config, reopened.value());
+    MIRA_CHECK(restored &&
+               restored.value().roles.loop.outward->current().profile->id == social.profile.id);
+    MIRA_CHECK(restored.value().roles.loop.decision->current().key == "plan");
+    MIRA_CHECK(restored.value().memory.model->models->current().key == "archive");
+    MIRA_CHECK(restored.value().tasks.models->current().key == "expert");
+    auto resumed = restored.value().tasks.models->for_task(
+        assigned.front().task_id, "expert", reopened.value().events, reopened.value().runtime_id);
+    MIRA_CHECK(resumed && resumed.value()->current().key == "worker");
+    auto invalid = config;
+    invalid.outward.candidates.clear();
+    invalid.memory.initial = "missing";
+    MIRA_CHECK(!ServiceAgents::assemble(invalid, reopened.value()));
+    auto unchanged = ServiceAgents::assemble(config, reopened.value());
+    MIRA_CHECK(unchanged && unchanged.value().roles.loop.outward->current().key == "social");
+    config.outward.candidates.clear();
+    auto withdrawn = ServiceAgents::assemble(config, reopened.value());
+    MIRA_CHECK(withdrawn && withdrawn.value().roles.loop.outward->current().key == "chat");
+    MIRA_CHECK(withdrawn.value().memory.model->models->current().key == "archive");
+    config.outward.candidates.push_back("social");
+    auto offered = ServiceAgents::assemble(config, reopened.value());
+    MIRA_CHECK(offered && offered.value().roles.loop.outward->current().key == "chat");
+    config.outward = {"plan", true, {"chat", "social"}};
+    auto new_default = ServiceAgents::assemble(config, reopened.value());
+    MIRA_CHECK(new_default && new_default.value().roles.loop.outward->current().key == "plan");
+    return 0;
+}
+
 int unattended_record_and_business_recall_after_reopen() {
     Deployment deployment;
     auto &config = deployment.config;
     DeploymentScript script;
     config.environment = std::make_shared<adapters::simulator::SimulatorEnvironment>();
-    config.create_model = [&]() -> std::shared_ptr<IModelProvider> {
+    config.models.front().create = [&]() -> std::shared_ptr<IModelProvider> {
         return std::make_shared<DeploymentProvider>(script);
     };
     const auto configure = [&](MiraRuntime &runtime,
@@ -579,10 +719,9 @@ int executor_rejection_is_visible_before_inference() {
     auto events = std::make_shared<SubagentTestLog>();
     auto probe = std::make_shared<SubagentProbe>();
     AgentRoleRuntimeConfig roles(events);
-    roles.loop.router = model.router_;
-    roles.loop.profile = model.profile_->id;
-    roles.loop.create_provider = mira::testing::scripted_provider(
-        std::make_shared<SubagentProbeProvider>(*model.profile_, probe));
+    roles.loop.outward = roles.loop.decision = std::make_shared<AgentModels>(
+        model.profile_, mira::testing::scripted_provider(
+                            std::make_shared<SubagentProbeProvider>(*model.profile_, probe)));
     roles.loop.tools = model.registry_;
     auto role = std::make_shared<AgentRoleRuntime>(executor, RuntimeId::generate(),
                                                    std::move(roles), PrincipalContext{});
@@ -628,6 +767,7 @@ int late_publication_does_not_resume_cancelled_inference() {
 int main() {
     MIRA_CHECK(storage_open_and_failure_recovery() == 0);
     MIRA_CHECK(deployment_model_factory_failures() == 0);
+    MIRA_CHECK(autonomous_role_models() == 0);
     MIRA_CHECK(task_effect_and_goal_are_independent() == 0);
     MIRA_CHECK(two_due_occurrences_wake_only_decision() == 0);
     MIRA_CHECK(decision_may_create_work_on_due_or_self_wake() == 0);

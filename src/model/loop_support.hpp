@@ -357,7 +357,7 @@ template <typename ToolRegistry>
     request.operation_id = OperationId::generate();
     request.task_id = spec.task_id;
     request.task_epoch = spec.task_epoch;
-    request.profile_id = spec.profile_id;
+    request.profile_id = spec.models ? spec.models->current().profile->id : spec.profile_id;
     if (tools != nullptr) {
         request.tools = tools->exposed_tools();
     }
@@ -438,7 +438,7 @@ Result<void> prepare_tools(const AgentLoopSpec &spec, ModelRequest &request,
     const auto available = request.tools.size();
     auto selected = select_tools(spec, request, selector);
     if (!selector) {
-        if (const auto profile = router.find(spec.profile_id))
+        if (const auto profile = router.find(request.profile_id))
             selected = discovery.select(request, profile->capabilities.limits);
     }
     emit(selected ? "ModelToolsSelected" : "ModelToolSelectionFailed",

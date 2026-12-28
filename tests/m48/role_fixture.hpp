@@ -173,10 +173,9 @@ struct RoleFixture final {
         }
         auto profile = std::make_shared<ModelProfile>(mira::testing::make_profile(
             ProtocolDialect::OpenAIResponsesV1, "https://api.test"));
-        roles.loop.router.register_profile(profile);
-        roles.loop.create_provider = mira::testing::scripted_provider(
-            std::make_shared<RoleProvider>(*profile, outward, decision));
-        roles.loop.profile = profile->id;
+        roles.loop.outward = roles.loop.decision = std::make_shared<AgentModels>(
+            profile, mira::testing::scripted_provider(
+                         std::make_shared<RoleProvider>(*profile, outward, decision)));
         roles.loop.tools = std::make_shared<BuiltinToolRegistry>();
         roles.loop.context_retriever = std::move(context_retriever);
         roles.loop.external_publisher = std::move(external_publisher);
@@ -192,10 +191,9 @@ struct RoleFixture final {
             task->resolve_tool_names = true;
             if (task->script.empty())
                 task->script = {text_response(R"({"action":"done","reason":"task verified"})")};
-            tasks.router = roles.loop.router;
-            tasks.create_provider = mira::testing::scripted_provider(
-                std::make_shared<SubagentProbeProvider>(*profile, task));
-            tasks.profile = profile->id;
+            tasks.models = std::make_shared<AgentModels>(
+                profile, mira::testing::scripted_provider(
+                             std::make_shared<SubagentProbeProvider>(*profile, task)));
             tasks.tools = roles.loop.tools;
             tasks.action_dispatcher_factory = dispatcher;
             tasks.verifier_factory =

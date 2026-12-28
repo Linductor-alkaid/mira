@@ -49,22 +49,24 @@ AgentRoleRuntime::AgentRoleRuntime(kairo::Executor &executor, RuntimeId runtime_
         event_session_,
         0,
         "Handle the external interaction",
-        loop_config.profile,
         {},
-        AgentRole::Outward};
+        {},
+        AgentRole::Outward,
+        loop_config.outward};
     decision_active_.spec = {
         TaskId{context_asset_id_from_seed("mira.decision:" + runtime_id.to_string()).value},
         event_session_,
         0,
         "Maintain Mira's internal decision state",
-        loop_config.profile,
         {},
-        AgentRole::Decision};
-    gateway_ = std::make_unique<ModelGateway>(executor_, std::move(loop_config.router),
-                                              std::move(loop_config.gateway_artifacts),
-                                              std::move(loop_config.prices),
-                                              std::move(loop_config.gateway_config));
-    gateway_->register_provider(loop_config.profile, std::move(loop_config.create_provider));
+        {},
+        AgentRole::Decision,
+        loop_config.decision};
+    gateway_ = std::make_unique<ModelGateway>(
+        executor_, ModelRouter{}, std::move(loop_config.gateway_artifacts),
+        std::move(loop_config.prices), std::move(loop_config.gateway_config));
+    loop_config.outward->register_with(*gateway_);
+    loop_config.decision->register_with(*gateway_);
     gateway_->set_event_store(events_, runtime_id_, event_session_);
 
     conversation_ = std::move(loop_config.conversation);
@@ -135,6 +137,8 @@ AgentRoleRuntime::accept_external(ExternalAgentMessage message, const OperationC
 Result<std::shared_ptr<BuiltinToolRegistry>>
 AgentRoleRuntime::role_tools(AgentRole role, const std::shared_ptr<TaskAgentRuntime> &tasks) {
     auto registry = ToolDiscovery::role_view(tools_.get());
+    if (auto added = AgentModels::add_tools(*registry, active_role(role)->spec.models); !added)
+        return added.error();
     BuiltinToolSpec message;
     message.wire_name = "send_message";
     message.description =
@@ -301,11 +305,20 @@ AgentRoleRuntime::role_tools(AgentRole role, const std::shared_ptr<TaskAgentRunt
         spec.wire_name = "create_task";
         spec.description = "Start a new independent task. Returns its task_id, not its outcome.";
         spec.has_side_effects = true;
-        spec.parameters_schema = JsonSchema{parse_json(R"({"type":"object","properties":{
-            "goal":{"type":"string","minLength":1},
-            "constraints":{"type":"array","items":{"type":"string"}}},
-            "required":["goal"],"additionalProperties":false})")
-                                     .value()};
+        JsonValue::Object properties{
+            {"goal", JsonValue::Object{{"type", "string"}, {"minLength", 1}}},
+            {"constraints", JsonValue::Object{{"type", "array"},
+                                              {"items", JsonValue::Object{{"type", "string"}}}}}};
+        if (tasks->config_.models->multiple()) {
+            properties.emplace_back("model", tasks->config_.models->model_schema());
+            spec.description += " Optional model sets the initial task model; default: " +
+                                tasks->config_.models->current().key;
+        }
+        spec.parameters_schema =
+            JsonSchema{JsonValue::Object{{"type", "object"},
+                                         {"properties", std::move(properties)},
+                                         {"required", JsonValue::Array{"goal"}},
+                                         {"additionalProperties", false}}};
         auto added = registry->register_tool(
             std::move(spec), [tasks](const JsonValue &args, const OperationContext &caller) {
                 return tasks->create_task(args, caller);

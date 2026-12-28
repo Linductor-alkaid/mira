@@ -41,12 +41,10 @@ using TaskActionDispatcherFactory = std::function<
 // owner supplies real model/tool/storage services once; it does not construct
 // a second loop or scheduler per task.
 struct TaskAgentRuntimeConfig final {
-    ModelRouter router;
-    ModelProviderFactory create_provider;
+    std::shared_ptr<AgentModels> models;
     std::shared_ptr<IArtifactSource> gateway_artifacts;
     PriceTable prices;
     ModelGatewayConfig gateway_config;
-    ModelProfileId profile;
     std::shared_ptr<BuiltinToolRegistry> tools;
     std::shared_ptr<IEventStore> events;
     std::shared_ptr<IArtifactStore> artifacts;
@@ -72,8 +70,10 @@ class TaskAgentRuntime final {
     friend class AgentRoleRuntime;
     [[nodiscard]] Result<JsonValue> create_task(const JsonValue &arguments,
                                                 const OperationContext &decision);
-    [[nodiscard]] Result<void> start(const TaskSnapshot &task, const OperationContext &decision);
-    [[nodiscard]] Result<std::shared_ptr<BuiltinToolRegistry>> task_tools(TaskId task_id);
+    [[nodiscard]] Result<void> start(const TaskSnapshot &task, const OperationContext &decision,
+                                     std::string_view model);
+    [[nodiscard]] Result<std::shared_ptr<BuiltinToolRegistry>>
+    task_tools(TaskId task_id, const std::shared_ptr<AgentModels> &models);
 
     [[nodiscard]] Result<void> receive(TaskId recipient, std::string message);
     struct TaskExecution;

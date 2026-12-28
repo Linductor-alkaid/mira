@@ -104,11 +104,11 @@ Result<void> ServiceStorage::close() {
     return {};
 }
 
-Result<ServiceAgents> ServiceAgents::assemble(const ServiceConfig &config,
-                                              const ServiceStorage &storage) {
-    if (!config.create_model)
-        return service_error(ErrorCode::InvalidArgument, "service requires a model factory");
-    auto factory = std::make_shared<const ModelProviderFactory>(config.create_model);
+namespace {
+Result<AgentModel> open_model(const ModelEntry &entry) {
+    if (entry.key.empty() || !entry.create)
+        return service_error(ErrorCode::InvalidArgument, "service requires a named model factory");
+    auto factory = std::make_shared<const ModelProviderFactory>(entry.create);
     ModelProviderFactory create = [factory]() -> Result<std::shared_ptr<IModelProvider>> {
         try {
             auto provider = (*factory)();
@@ -128,25 +128,72 @@ Result<ServiceAgents> ServiceAgents::assemble(const ServiceConfig &config,
     auto profile = std::make_shared<const ModelProfile>(initial.value()->profile());
     if (auto valid = profile->validate(); !valid)
         return valid.error();
-    RouteQuery needs;
-    needs.needs_tools = true;
-    needs.required_tools = 1;
-    needs.needs_strict_schema = true;
-    if (auto missing = profile_mismatches(*profile, needs); !missing.empty())
-        return service_error(ErrorCode::UnsupportedCapability, missing.front());
+    return AgentModel{entry.key, entry.description, std::move(profile), std::move(create)};
+}
+} // namespace
 
+Result<ServiceAgents> ServiceAgents::assemble(const ServiceConfig &config,
+                                              const ServiceStorage &storage) {
+    std::vector<AgentModel> catalog;
+    for (const auto &entry : config.models) {
+        auto model = open_model(entry);
+        if (!model)
+            return model.error();
+        for (const auto &other : catalog)
+            if (other.key == entry.key || other.profile->id == model.value().profile->id)
+                return service_error(ErrorCode::InvalidArgument,
+                                     "duplicate model key or profile ID");
+        catalog.push_back(std::move(model).value());
+    }
+    const auto bind = [&](const AgentModelConfig &setting,
+                          AgentRole role) -> Result<std::shared_ptr<AgentModels>> {
+        RouteQuery needs;
+        needs.needs_tools = role != AgentRole::Memory;
+        needs.required_tools = needs.needs_tools ? 1 : 0;
+        needs.needs_strict_schema = role == AgentRole::Memory || role == AgentRole::Task;
+        std::vector<AgentModel> choices;
+        std::vector<std::string> keys{setting.initial};
+        if (setting.autonomous_selection || role == AgentRole::Task)
+            keys.insert(keys.end(), setting.candidates.begin(), setting.candidates.end());
+        for (const auto &key : keys) {
+            if (std::ranges::find(choices, key, &AgentModel::key) != choices.end())
+                continue;
+            const auto found = std::ranges::find(catalog, key, &AgentModel::key);
+            if (found == catalog.end())
+                return service_error(ErrorCode::InvalidArgument,
+                                     "role references an unknown model");
+            if (auto missing = profile_mismatches(*found->profile, needs); !missing.empty())
+                return service_error(ErrorCode::UnsupportedCapability, missing.front());
+            choices.push_back(*found);
+        }
+        return std::make_shared<AgentModels>(std::move(choices), setting.autonomous_selection);
+    };
+    auto outward = bind(config.outward, AgentRole::Outward);
+    if (!outward)
+        return outward.error();
+    auto decision = bind(config.decision, AgentRole::Decision);
+    if (!decision)
+        return decision.error();
+    auto task = bind(config.task, AgentRole::Task);
+    if (!task)
+        return task.error();
+    auto memory = bind(config.memory, AgentRole::Memory);
+    if (!memory)
+        return memory.error();
+    for (auto [role, models] : {std::pair{AgentRole::Outward, outward.value()},
+                                std::pair{AgentRole::Decision, decision.value()},
+                                std::pair{AgentRole::Memory, memory.value()}}) {
+        if (auto ready = models->restore(storage.events, storage.runtime_id, agent_role_name(role));
+            !ready)
+            return ready.error();
+    }
     ServiceAgents agents{storage.role_config(), storage.task_config(), storage.memory_config()};
     auto &loop = agents.roles.loop;
-    loop.router.register_profile(profile);
-    agents.tasks.router = loop.router;
-    loop.profile = agents.tasks.profile = profile->id;
-    loop.create_provider = agents.tasks.create_provider = create;
+    loop.outward = std::move(outward).value();
+    loop.decision = std::move(decision).value();
+    agents.tasks.models = std::move(task).value();
     loop.tools = agents.tasks.tools = std::make_shared<BuiltinToolRegistry>();
-    auto &memory = agents.memory.model.emplace();
-    memory.model = *profile;
-    memory.create_provider = std::move(create);
-    memory.max_output_tokens =
-        std::min(memory.max_output_tokens, profile->capabilities.limits.max_output_tokens);
+    agents.memory.model.emplace().models = std::move(memory).value();
     return agents;
 }
 

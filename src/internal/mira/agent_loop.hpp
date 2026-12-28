@@ -1,6 +1,7 @@
 #pragma once
 
 #include <mira/action_dispatcher.hpp>
+#include <mira/agent_models.hpp>
 
 #include "agent_role.hpp"
 
@@ -103,12 +104,13 @@ struct AgentLoopSpec final {
     SessionId session_id;
     std::uint64_t task_epoch = 0;
     std::string goal;
-    ModelProfileId profile_id;
+    ModelProfileId profile_id; // Fixed profile only when models is absent.
     std::vector<std::string> constraints{};
     // Role identity is carried by the shared loop rather than selecting a
     // separate loop implementation. The current task activation is explicit;
     // future role activation must preserve the same context isolation.
     AgentRole role = AgentRole::Task;
+    std::shared_ptr<AgentModels> models{};
 };
 
 // DEC-097: called once per assembled request on run()'s worker. The request

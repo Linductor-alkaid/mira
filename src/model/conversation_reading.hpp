@@ -39,7 +39,7 @@ Result<std::string> read(ModelGateway &gateway, const AgentLoopSpec &spec,
                          const ModelRequest &original, const OperationContext &context,
                          std::chrono::milliseconds call_deadline, std::string_view source,
                          Emit emit) {
-    const auto profile = gateway.router().find(spec.profile_id);
+    const auto profile = gateway.router().find(original.profile_id);
     if (!profile)
         return make_context_error(ContextDomainCode::InvalidItem, "missing reading profile");
     constexpr auto instruction =

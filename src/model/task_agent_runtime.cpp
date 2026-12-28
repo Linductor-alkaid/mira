@@ -59,10 +59,9 @@ struct TaskAgentRuntime::TaskExecution final {
 TaskAgentRuntime::TaskAgentRuntime(MiraRuntime &runtime, kairo::Executor &executor,
                                    RuntimeId runtime_id, TaskAgentRuntimeConfig config)
     : runtime_(runtime), executor_(executor), runtime_id_(runtime_id), config_(std::move(config)) {
-    gateway_ = std::make_unique<ModelGateway>(executor_, std::move(config_.router),
-                                              config_.gateway_artifacts, config_.prices,
-                                              config_.gateway_config);
-    gateway_->register_provider(config_.profile, std::move(config_.create_provider));
+    gateway_ = std::make_unique<ModelGateway>(executor_, ModelRouter{}, config_.gateway_artifacts,
+                                              config_.prices, config_.gateway_config);
+    config_.models->register_with(*gateway_);
     gateway_->set_context_supplier([this](const ModelRequest &request, const OperationContext &) {
         ModelContextSnapshot snapshot;
         const std::lock_guard lock(mutex_);
@@ -83,8 +82,11 @@ void TaskAgentRuntime::set_message_sender(InternalMessageSender sender) {
     message_sender_ = std::move(sender);
 }
 
-Result<std::shared_ptr<BuiltinToolRegistry>> TaskAgentRuntime::task_tools(TaskId task_id) {
+Result<std::shared_ptr<BuiltinToolRegistry>>
+TaskAgentRuntime::task_tools(TaskId task_id, const std::shared_ptr<AgentModels> &models) {
     auto tools = ToolDiscovery::role_view(config_.tools.get());
+    if (auto added = AgentModels::add_tools(*tools, models); !added)
+        return added.error();
     BuiltinToolSpec spec;
     spec.wire_name = "send_message";
     spec.description =
@@ -166,12 +168,16 @@ Result<JsonValue> TaskAgentRuntime::create_task(const JsonValue &arguments,
         return *admitted.value().error;
     if (admitted.value().status != SettlementStatus::Applied || !admitted.value().task)
         return reject(make_task_agent_error(ErrorCode::InvalidState, "task admission not applied"));
-    if (auto started = start(*admitted.value().task, decision); !started)
+    const auto *model = arguments.find("model");
+    if (auto started = start(*admitted.value().task, decision,
+                             model ? *model->as_string() : std::string_view{});
+        !started)
         return reject(started.error());
     return JsonValue{JsonValue::Object{{"task_id", id.to_string()}}};
 }
 
-Result<void> TaskAgentRuntime::start(const TaskSnapshot &task, const OperationContext &decision) {
+Result<void> TaskAgentRuntime::start(const TaskSnapshot &task, const OperationContext &decision,
+                                     std::string_view model) {
     if (!config_.verifier_factory)
         return make_task_agent_error(ErrorCode::InvalidState,
                                      "task verifier factory is not configured");
@@ -183,7 +189,10 @@ Result<void> TaskAgentRuntime::start(const TaskSnapshot &task, const OperationCo
     auto environment = runtime_.task_environment(task.id);
     if (!environment)
         return environment.error();
-    auto tools = task_tools(task.id);
+    auto models = config_.models->for_task(task.id, model, config_.events, runtime_id_);
+    if (!models)
+        return models.error();
+    auto tools = task_tools(task.id, models.value());
     if (!tools)
         return tools.error();
     auto verifier = config_.verifier_factory(task);
@@ -227,7 +236,7 @@ Result<void> TaskAgentRuntime::start(const TaskSnapshot &task, const OperationCo
     execution->spec.task_epoch = task.epoch;
     execution->spec.goal = claim_result.value().goal;
     execution->spec.constraints = claim_result.value().constraints;
-    execution->spec.profile_id = config_.profile;
+    execution->spec.models = std::move(models).value();
     execution->spec.role = AgentRole::Task;
     execution->context = admission;
     execution->loop = std::make_shared<AgentLoop>(environment.value(), *gateway_);

@@ -25,7 +25,7 @@
 | `M46-04` | In Progress | 只交付真实 `open + receive`。不继续扩展 §8–26 的临时装配；B03 未解阻 |
 | `M46-04a` | Completed | 按[运行收敛 §4](../design/runtime-convergence.md)归还执行器所有权，同一外部执行器关闭、重开并续办角色记忆；不开放未装配的服务 |
 | `M46-04b` | Completed | 由 Mira 按部署身份打开事件、工件、记忆与约定存储，复验角色重开、续办及约定防重；不放通公开入口 |
-| `M46-04c` | Completed | 从 `ServiceConfig.create_model` 固定部署模型快照，在同一存储上接入对外、决策、任务和记忆；不放通公开入口 |
+| `M46-04c` | Completed | 同一模型目录，四角色独立配置；已验证自主切换、任务初始选择、跨重开恢复和候选撤回（§2.4）；不放通公开入口 |
 | `M46-05` | Completed | 清除临时公开工作及旧测试装配，含穿插的 [M47-02](m47-task-convergence.md) 旧路径。边界及独立验收见 §27–28 |
 
 **解阻和退出不是一回事**。Mira Maintainers 在清除完成、共用循环能按角色承接输入和行动、任务能承接决定、统一记忆能提供上下文并续办未结记录后，方可启动 M46-04 的正式装配。不要求先完成全部 B04、B05 或 Workflow。无需每条消息都调用全部角色。
@@ -61,7 +61,7 @@
 
 ### 2.3 M46-04c：模型与角色装配（2026-12-21）
 
-按 [DEC-328](../decisions/DEC-328-managed-conversation-assembly-gate.md) 和[运行收敛 §4](../design/runtime-convergence.md)，[服务内装配](../../src/host/service_storage.cpp)使用一个工厂、一份模型快照和 M46-04b 的存储。角色不再各自登记 provider 列表，记忆也不再单独打开模型。没有新增对话入口、调度器或推理轮次限制。
+原实现 `f652dc0`（单模型约束由 §2.4 替代）：按 [DEC-328](../decisions/DEC-328-managed-conversation-assembly-gate.md) 和[运行收敛 §4](../design/runtime-convergence.md)，[服务内装配](../../src/host/service_storage.cpp)使用一个工厂、一份模型快照和 M46-04b 的存储。角色不再各自登记 provider 列表，记忆也不再单独打开模型。没有新增对话入口、调度器或推理轮次限制。
 
 验证环境：`2d6eaf0` 上的 04c 工作树，Linux x86_64、GCC 13.3、Debug、`MIRA_WITH_MBEDTLS=ON`、Kairo v0.7.4。使用模拟器、SQLite、文件日志与脚本 provider，未向网络发送模型请求。
 
@@ -69,6 +69,17 @@
 - `unattended_record_and_business_recall_after_reopen`：先在记忆离线的测试夹具中留下已完成任务；首次重开只触发无工具的记忆整理，再重开不重复处理。发送内部测试输入后，对外通知决策、决策创建任务，三个角色均用同一 profile 召回 `cobaltmarker`。工厂创建次数等于两次装配读取加实际推理次数。
 - `cmake --build build/debug -j10` 成功。`ctest --test-dir build/debug -R '^mira_m48_role_integration_test$' --repeat until-fail:3 --timeout 100 --output-on-failure` 连续三次通过；`ctest --test-dir build/debug -j5 --timeout 100 --output-on-failure` **221/221 通过**。`python3 tools/check_architecture.py .`（沿用 16 条基线，无新增）、`python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .`、`git clang-format --diff HEAD` 和 `git diff --check` 通过。
 - **仍未验证**：测试从内部角色入口输入，使用测试验证器和显式短记忆窗口。Mira Maintainers 待环境动作与目标验证、持久收件、显式发布接齐后，从唯一 `open + receive` 复验关闭与重开；有隔离部署及真实端点后补做互操作和并发验证。未接 Mirage，不宣称跨平台通过。B03 仍阻塞。
+
+### 2.4 M46-04c 修订：按角色和任务选择模型（2026-12-21）
+
+按 [DEC-328 修订](../decisions/DEC-328-managed-conversation-assembly-gate.md) 和[配置示例](../api/managed-conversation.md)，撤销单工厂入口。沿用同一套推理网关和部署事件日志；[选模实现](../../src/model/agent_models.cpp)仅保存稳定的目录键，不复制上下文，不把 provider 或凭据写入日志。
+
+验证环境：`f652dc0` 上的修订工作树，Linux x86_64、GCC 13.3、Debug、`MIRA_WITH_MBEDTLS=ON`、Kairo v0.7.4。使用模拟器、SQLite、文件日志及七个脚本模型，不访问网络。
+
+- [角色集成测试](../../tests/m48/m48_role_integration_test.cpp) `autonomous_role_models`：对外查询并切换，下一次请求保留输入和两次工具反馈；决策自身固定，仍能指定一个任务的模型。该任务推理期间，另一个任务按默认模型启动；前者自行换模后保留自己的任务 ID 和目标。两次记忆整理分别使用两个不支持工具的模型，共两次推理。
+- 重开时更换 profile ID、改变任务默认模型，检查按稳定键和原任务 ID 恢复；其他角色引用未知模型时不提前清除选择。候选撤回后不自动复活旧选择，也不锁死当时的默认值。
+- `cmake --build build/debug -j10` 成功；`ctest --test-dir build/debug -R '^mira_m48_role_integration_test$' --repeat until-fail:3 --timeout 100 --output-on-failure` 连续三次通过；`ctest --test-dir build/debug -j5 --timeout 100 --output-on-failure` **221/221 通过**，含安装包消费者。`python3 tools/check_architecture.py .`（16 条存量，无新增）、`python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .`、`git clang-format --diff HEAD` 和 `git diff --check` 通过。
+- **未验证**：同 ID 恢复选择不是任务自动续跑。任务目标仍用测试验证器；公开 `open` 未放通，未接 Mirage 或 Miracle。Mira Maintainers 待具备隔离的多模型端点和正式入口后补验跨方言切换、真实上下文容量、并发及重开。M46-04 仍在进行，B03 仍阻塞。
 
 ## 3. M46-01 冻结：Chat Completions 思考字段归一化
 

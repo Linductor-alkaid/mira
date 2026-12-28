@@ -79,8 +79,7 @@ Result<void> MiraRuntime::initialize() {
 }
 
 Result<void> MiraRuntime::configure_task_agent_runtime(TaskAgentRuntimeConfig config) {
-    if (config.profile.is_nil() || !config.events || !config.artifacts || !config.create_provider ||
-        !config.router.find(config.profile)) {
+    if (!config.models || !config.events || !config.artifacts) {
         return make_error(
             ErrorCode::InvalidArgument,
             "task agent runtime requires profile, model factory, event and artifact services");
@@ -119,8 +118,7 @@ Result<void> MiraRuntime::configure_agent_role_runtime(AgentRoleRuntimeConfig co
     if (!config.events)
         return make_error(ErrorCode::InvalidArgument,
                           "agent role runtime requires an event store");
-    if (config.loop.profile.is_nil() || !config.loop.router.find(config.loop.profile) ||
-        !config.loop.create_provider)
+    if (!config.loop.outward || !config.loop.decision)
         return make_error(ErrorCode::InvalidArgument,
                           "agent role loop requires a registered profile and provider factory");
     const auto principal = deployment_principal();

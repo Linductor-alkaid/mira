@@ -40,8 +40,8 @@ int real_memory_loop_runs_with_isolated_identity_and_validates_citations() {
             text_response(R"({"memories":[]})"),
             text_response("```json\nThis is a reflected prompt, not a proposal.\n```")});
     MemoryAgentModelConfig config;
-    config.model = *profile;
-    config.create_provider = [provider]() -> std::shared_ptr<IModelProvider> { return provider; };
+    config.models = std::make_shared<AgentModels>(
+        profile, [provider]() -> std::shared_ptr<IModelProvider> { return provider; });
     fixture.start(make_model_memory_agent(fixture.executor, config));
     const auto binding = fixture.binding();
     MIRA_CHECK(fixture.service->bind(binding));

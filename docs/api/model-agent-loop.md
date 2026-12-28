@@ -255,7 +255,7 @@ Core 协议适配器，实现记忆向量腿的 `IEmbeddingProvider`（DEC-111�
 - `IModelProvider`：`profile()` + `infer(request, context, options)`；实现不拥有超出
   注入 transport 的生命周期，也从不推进任务状态。`ProviderInferOptions` 控制流式与
   原始响应捕获（写入受保护 Artifact 并挂引用）。
-- [受管角色装配](managed-conversation.md)中，`ModelGateway` 按已选 profile 调用同一工厂，
+- [受管角色装配](managed-conversation.md)中，`ModelGateway` 按本次请求选定的 profile 调用对应工厂，
   每次 `infer` 独立持有 provider，重试、追踪和流式统计不跨调用共享。单实例注册只用于
   已经隔离的调用方（如单个子任务），不作为四个角色的另一种装配选项。
 - `OpenAiCompatibleProvider`：三个固定方言（Responses / Chat Completions / Messages）的具体实现；

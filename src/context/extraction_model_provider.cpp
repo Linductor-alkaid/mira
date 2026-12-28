@@ -397,15 +397,16 @@ IConsolidationModel &ExtractionSupplyStack::model() const { return *consolidatio
 
 MemoryAgentProcessor ExtractionSupplyStack::agent_processor(kairo::Executor &executor) const {
     MemoryAgentModelConfig config;
-    config.model = *profile;
     config.max_output_tokens = consolidation_model->options().max_output_tokens;
     // Fresh provider per invocation over the shared transport — the
     // documented "fresh inference state" pattern of make_model_memory_agent.
-    config.create_provider = [profile = this->profile,
-                              transport = this->transport]() -> std::shared_ptr<IModelProvider> {
-        return std::make_shared<OpenAiCompatibleProvider>(profile, transport,
-                                                          std::make_shared<NullArtifactSource>());
-    };
+    config.models = std::make_shared<AgentModels>(
+        profile,
+        [profile = this->profile,
+         transport = this->transport]() -> std::shared_ptr<IModelProvider> {
+            return std::make_shared<OpenAiCompatibleProvider>(
+                profile, transport, std::make_shared<NullArtifactSource>());
+        });
     return make_model_memory_agent(executor, std::move(config));
 }
 
