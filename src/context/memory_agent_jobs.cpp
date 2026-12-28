@@ -167,9 +167,18 @@ Result<void> MemoryAgentService::State::emit(const Job &job, const char *type,
     return {};
 }
 
-Result<MemoryAgentHandle> MemoryAgentService::State::submit(
+Result<MemoryAgentHandle> MemoryAgentService::State::submit(MemoryAgentRequest request,
+                                                            OperationContext context) {
+    auto submitted = submit(std::move(request), std::move(context), std::nullopt);
+    if (!submitted)
+        return submitted.error();
+    return std::move(submitted).value().value();
+}
+
+Result<std::optional<MemoryAgentHandle>> MemoryAgentService::State::submit(
     MemoryAgentRequest request, OperationContext context,
-    std::span<const MemoryWorkSourceRange> handoffs) {
+    std::optional<std::span<const MemoryWorkSourceRange>> closed_prefix) {
+    const auto handoffs = closed_prefix.value_or(std::span<const MemoryWorkSourceRange>{});
     if (request.mode != MemoryAgentMode::Recall && request.mode != MemoryAgentMode::Record &&
         request.mode != MemoryAgentMode::Compress)
         return error(ErrorCode::InvalidArgument, "unknown memory agent mode");
@@ -231,6 +240,30 @@ Result<MemoryAgentHandle> MemoryAgentService::State::submit(
         (!found->binding.source_ranges.empty() || !handoffs.empty()))
         return error(ErrorCode::UnsupportedCapability,
                      "durable record pages do not yet support multiple source ranges");
+    // A previous time or token window may already cover this prefix. Check
+    // the role and its handoffs under the submission lock, before allocating
+    // a job or consuming capacity. Ordinary submissions always need a handle.
+    const auto &cursors = found->record_cursors;
+    std::vector<MemoryWorkSourceRange> pending;
+    if (closed_prefix) {
+        const auto &role = found->binding.work;
+        const auto scope = memory_agent_support::scope_key(*request.write_scope);
+        for (const auto &source : handoffs) {
+            if (source.runtime_id != runtime || !source.task_id || source.task_id == role.task_id)
+                return error(ErrorCode::InvalidArgument, "invalid task handoff source");
+            const auto cursor = cursors.find(Job::range_cursor_key(scope, source));
+            if (cursor == cursors.end() || cursor->second.through < source.through_sequence)
+                pending.push_back(source);
+        }
+        if (pending.empty()) {
+            const auto cursor = cursors.find(scope);
+            if (cursor != cursors.end() && cursor->second.through >= *request.record_through)
+                return std::optional<MemoryAgentHandle>{};
+        } else {
+            pending.push_back({runtime, role.session_id, role.task_id, 1, *request.record_through, 1});
+            std::ranges::sort(pending, memory_work_source_identity_less);
+        }
+    }
     if (jobs.size() >= config.max_jobs ||
         std::any_of(jobs.begin(), jobs.end(), [&](const auto &entry) {
             return !entry.second->done && entry.second->request.work_id == request.work_id;
@@ -243,24 +276,9 @@ Result<MemoryAgentHandle> MemoryAgentService::State::submit(
     if (job->request.mode == MemoryAgentMode::Record) {
         job->record_through = job->request.record_through ? job->request.record_through
                                                           : found->record_through;
-        const auto &cursors = found->record_cursors;
         auto &sources = job->binding.source_ranges;
-        if (!handoffs.empty()) {
-            // Only the closed-prefix coordinator supplies these exact ranges.
-            // Keep the long-lived role binding unchanged between windows.
-            const auto &role = job->binding.work;
-            for (const auto &source : handoffs) {
-                if (source.runtime_id != runtime || !source.task_id || source.task_id == role.task_id)
-                    return error(ErrorCode::InvalidArgument, "invalid task handoff source");
-                const auto cursor = cursors.find(job->source_cursor_key(source));
-                if (cursor == cursors.end() || cursor->second.through < source.through_sequence)
-                    sources.push_back(source);
-            }
-            if (!sources.empty()) {
-                sources.push_back({runtime, role.session_id, role.task_id, 1, *job->record_through, 1});
-                std::ranges::sort(sources, memory_work_source_identity_less);
-            }
-        }
+        if (!pending.empty())
+            sources = std::move(pending);
         if (sources.empty()) {
             const auto cursor =
                 cursors.find(memory_agent_support::scope_key(*job->request.write_scope));
@@ -302,7 +320,7 @@ Result<MemoryAgentHandle> MemoryAgentService::State::submit(
         jobs.erase(job->id);
         return error(ErrorCode::ResourceExhausted, "Executor rejected memory worker");
     }
-    return MemoryAgentHandle{job->id, job->future};
+    return std::optional{MemoryAgentHandle{job->id, job->future}};
 }
 
 void MemoryAgentService::State::run(const std::shared_ptr<Job> &job, kairo::StopToken stop) {

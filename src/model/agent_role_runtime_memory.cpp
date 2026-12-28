@@ -126,7 +126,7 @@ Result<void> AgentRoleRuntime::bind_memory_agent_service(
     return start_memory_time_window_scan();
 }
 
-Result<void> AgentRoleRuntime::record_role_memory(AgentRole role,
+Result<bool> AgentRoleRuntime::record_role_memory(AgentRole role,
                                                    const RoleMemoryPrefix &prefix,
                                                    const OperationContext &context) {
     std::shared_ptr<MemoryAgentService> memory;
@@ -137,7 +137,7 @@ Result<void> AgentRoleRuntime::record_role_memory(AgentRole role,
         const std::lock_guard lock(mutex_);
         const auto *active = active_role(role);
         if (!active || !memory_agent_ || !active->memory_work_id)
-            return {};
+            return false;
         memory = memory_agent_;
         work_id = *active->memory_work_id;
         spec = active->spec;
@@ -330,6 +330,8 @@ Result<void> AgentRoleRuntime::scan_memory_time_window(const OperationContext &c
                 context);
             continue;
         }
+        if (!recorded.value())
+            continue;
         (void)append_event(
             "MiraAgentRoleMemoryTimeWindowRecorded",
             JsonValue::Object{{"role", agent_role_name(role)},

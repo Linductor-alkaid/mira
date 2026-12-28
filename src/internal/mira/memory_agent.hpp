@@ -408,7 +408,8 @@ class MemoryAgentService final {
                                                    OperationContext context);
     // The role watermark applies only to its own partition. Delivered tasks
     // carry their own settlement ranges; the same Record job drains both.
-    [[nodiscard]] Result<void> record_closed_prefix(
+    // False means all sources were already recorded; no worker was started.
+    [[nodiscard]] Result<bool> record_closed_prefix(
         MemoryWorkId work_id, MemoryScope write_scope, SessionSequence through,
         OperationContext context, std::span<const MemoryWorkSourceRange> handoffs);
     [[nodiscard]] Result<std::optional<MemoryAgentResult>> result(OperationId operation) const;

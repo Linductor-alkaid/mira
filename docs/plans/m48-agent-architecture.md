@@ -184,6 +184,18 @@
     重建相关测试后，`ctest --test-dir build/debug -R '^mira_(m48_.*|m36_memory_agent.*|m3_(agent_loop|conversation_loop|conversation_projection|assistant_speech))_test$' -j3 --output-on-failure`
     14/14 通过；架构、文档和 `git diff --check` 检查通过。
     验证到 Record 输入和会话投影，不代表记忆模型一定会将该消息保留为长期记忆。
+  - [x] `M48-05u` 跳过没有新增内容的角色窗口整理。按 [DEC-331 §4.3](../decisions/DEC-331-memory-consolidation-lifecycle.md)
+    与 [DEC-333 §3](../decisions/DEC-333-memory-agent-multi-source-record-read.md)，在分配 Record 作业前
+    检查角色和交接任务的现有游标，全部读完时不启动 worker，也不重复写入时间窗口整理成功事件。
+    验证记录（2026-12-21）：Linux Debug、模拟器与脚本模型。修改前，[时间窗口测试](../../tests/m48/m48_role_memory_time_window_test.cpp#L387)
+    在首轮已整理、次轮交接尚未结算时等到三次后续扫描，作业启动数不变的断言失败。旧实现
+    在 worker 内才发现无需处理，不是重复调用模型。[多来源测试](../../tests/m48/m48_memory_multi_source_recording_test.cpp#L91)
+    检查较早前缀可跳过、角色不变时仍补记未读任务，重复提交该范围不再启动作业。
+    修复后，三次后续扫描中启动数不变，成功事件保持一条；任务结算后继续补记。两项测试
+    `--repeat until-fail:3` 均通过。重建相关目标后，
+    `ctest --test-dir build/debug -R '^mira_(m48_.*|m36_memory_agent.*)_test$' -j3 --output-on-failure`
+    10/10 通过；架构、文档与 `git diff --check` 检查通过。本项不改变扫描频率和查找结算点的
+    读取范围，不验证跨重启恢复。
   - [x] 移除 `InteractionCoordinator` 的历史记忆装配路径：删除 `set_memory_service()`、
     `MemoryWork`/settled-memory 恢复、偏好意图和忘记 API 及其旧实现文件；保留协调器的输入台账、
     路由、投递和宿主控制职责。旧 M30 协调器记忆测试不迁移为新入口；直接记忆与 M48 Runtime

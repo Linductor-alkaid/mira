@@ -384,6 +384,15 @@ int time_window_records_closed_turn_before_pending_task_then_catches_up() {
         MIRA_CHECK(task_events.empty());
     }
 
+    // Later scans still see the open handoff, but the first turn is already
+    // drained. Check job starts, not just the processor (empty jobs skip it).
+    MIRA_CHECK(events->wait("MiraAgentRoleMemoryTimeWindowRecorded"));
+    const auto starts = events->count("mira.memory-agent.started.v1");
+    const auto deferred = events->count("MiraAgentRoleMemoryDeferred");
+    MIRA_CHECK(events->wait("MiraAgentRoleMemoryDeferred", deferred + 3));
+    MIRA_CHECK(events->count("mira.memory-agent.started.v1") == starts);
+    MIRA_CHECK(events->count("MiraAgentRoleMemoryTimeWindowRecorded") == 1);
+
     entry.event_id = EventId::generate();
     const auto terminal = entry.event_id;
     entry.payload = {"MiraTaskAgentSettled",

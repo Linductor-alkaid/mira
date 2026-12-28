@@ -200,7 +200,7 @@ class AgentRoleRuntime final {
         SessionSequence closed = 0;
         std::vector<MemoryWorkSourceRange> handoffs;
     };
-    [[nodiscard]] Result<void> record_role_memory(AgentRole role,
+    [[nodiscard]] Result<bool> record_role_memory(AgentRole role,
                                                    const RoleMemoryPrefix &prefix,
                                                    const OperationContext &context);
     [[nodiscard]] Result<void> record_role_memory_if_safe(

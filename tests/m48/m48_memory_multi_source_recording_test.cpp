@@ -88,6 +88,45 @@ int reads_and_merges_explicit_source_ranges() {
     return 0;
 }
 
+int recorded_role_prefix_still_drains_unread_handoffs() {
+    MemoryAgentFixture fixture;
+    std::vector<std::string> received;
+    fixture.start([&](const MemoryAgentInput &input,
+                      const OperationContext &) -> Result<MemoryAgentProposal> {
+        for (const auto &event : input.events)
+            received.push_back(event.payload.data);
+        return MemoryAgentProposal{};
+    });
+    auto binding = fixture.binding();
+    MIRA_CHECK(fixture.service->bind(binding));
+    const auto &role = binding.work;
+    MIRA_CHECK(append_event(fixture, role.session_id, role.task_id, "first"));
+    MIRA_CHECK(append_event(fixture, role.session_id, role.task_id, "second"));
+    const auto record = [&](SessionSequence through, std::span<const MemoryWorkSourceRange> tasks) {
+        return fixture.service->record_closed_prefix(binding.work_id, binding.scopes.front(),
+                                                      through, memory_context(role), tasks);
+    };
+    const auto initial = record(2, {});
+    MIRA_CHECK(initial && initial.value());
+    const auto older = record(1, {});
+    MIRA_CHECK(older && !older.value());
+
+    const auto task = TaskId::generate();
+    const auto session = SessionId::generate();
+    MIRA_CHECK(append_event(fixture, session, task, "handoff"));
+    const std::vector tasks{source(fixture, session, task, 1, 1)};
+    const auto caught_up = record(2, tasks);
+    MIRA_CHECK(caught_up && caught_up.value());
+    const auto repeated = record(2, tasks);
+    MIRA_CHECK(repeated && !repeated.value());
+    MIRA_CHECK((received == std::vector<std::string>{"first", "second", "handoff"}));
+    return 0;
+}
+
 } // namespace
 
-int main() { return reads_and_merges_explicit_source_ranges(); }
+int main() {
+    if (reads_and_merges_explicit_source_ranges())
+        return 1;
+    return recorded_role_prefix_still_drains_unread_handoffs();
+}

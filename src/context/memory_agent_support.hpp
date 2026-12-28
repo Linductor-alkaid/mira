@@ -101,12 +101,16 @@ struct MemoryAgentService::State final : std::enable_shared_from_this<State> {
         // Durable checkpoint replay remains single-source until its receipt
         // format is extended; submit rejects that combination explicitly.
         std::map<std::string, SessionSequence> source_record_cursors;
+        [[nodiscard]] static std::string range_cursor_key(const std::string &scope,
+                                                           const MemoryWorkSourceRange &source) {
+            return scope + "|" + memory_work_source_range_key(source);
+        }
         [[nodiscard]] std::string source_cursor_key(const MemoryWorkSourceRange &source) const {
             auto scope = memory_agent_support::scope_key(*request.write_scope);
             // A growing role prefix must resume the original single-source cursor.
             if (request.record_through && source.task_id == binding.work.task_id)
                 return scope;
-            return scope + "|" + memory_work_source_range_key(source);
+            return range_cursor_key(scope, source);
         }
         std::optional<kairo::WorkerHandle> worker;
         std::promise<Result<MemoryAgentResult>> promise;
@@ -231,9 +235,11 @@ struct MemoryAgentService::State final : std::enable_shared_from_this<State> {
                                                   const MemoryAgentResult &);
     [[nodiscard]] bool current(const Job &job) const; // mutex held
     void invalidate(Work &work);                      // mutex held
-    [[nodiscard]] Result<MemoryAgentHandle> submit(
+    [[nodiscard]] Result<MemoryAgentHandle> submit(MemoryAgentRequest request,
+                                                   OperationContext context);
+    [[nodiscard]] Result<std::optional<MemoryAgentHandle>> submit(
         MemoryAgentRequest request, OperationContext context,
-        std::span<const MemoryWorkSourceRange> handoffs = {});
+        std::optional<std::span<const MemoryWorkSourceRange>> closed_prefix);
     void run(const std::shared_ptr<Job> &job, kairo::StopToken stop);
     [[nodiscard]] Result<MemoryAgentResult> execute(const std::shared_ptr<Job> &job,
                                                     const OperationContext &context);
