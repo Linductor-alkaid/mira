@@ -55,6 +55,8 @@ config.memory   = {"notes", true, {"worker"}};
 
 [M46-04g](../plans/m46-conversation-capability.md) 在内部重开时，按受理顺序自动补交对外循环尚未取出的消息，包括已经排过队但未被取出的消息。宿主无需重投。原件缺失或再次交接被拒会报告装配错误。已取出不表示已完成；执行中断后的效果查证与公开查询尚未接通。
 
+[M46-04h](../plans/m46-conversation-capability.md) 的内部装配要求 `pending_inputs` 为正。它限制同一部署已受理、尚未被对外智能体取出的外部消息数。交接失败仍占位；取件即释放，推理期间可以继续收件。满时新件返回 `Rejected` 和 `ResourceExhausted`，同号重投仍核对原件。重开调小容量不丢弃已受理消息，积压低于新上限后才接收新件。
+
 `receive(InboundMessage, HostWait)` 是唯一消息入口。`InputReference` 携带路由和来源内稳定的输入 ID；消息另含正文和可选原件引用。更正使用新 ID，可引用旧件。宿主不能指定会话、任务模式、历史或如何记忆。等待使用单调时钟期限和可选停止信号，停止等待不等于取消已受理工作。
 
 | `IntakeReceipt.state` | 宿主如何处理 |

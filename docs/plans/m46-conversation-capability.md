@@ -30,6 +30,7 @@
 | `M46-04e` | Completed | 任务智能体用当前决策判断目标，下一次正常观察与决策核对动作效果，撤验收器注入 |
 | `M46-04f` | Completed | 持久受理、重投核对与首次交接对外角色；验证跨渠道、更正、重开及失败，不放通公开入口 |
 | `M46-04g` | Completed | 重开自动补交已受理但对外循环尚未取出的原件；验证队列等待、交接失败、重复重开与原件缺失 |
+| `M46-04h` | Completed | 按部署限制已受理未取件的外部输入；验证满载核重、取件释放、交接失败和缩容重开 |
 | `M46-05` | Completed | 清除临时公开工作及旧测试装配，含穿插的 [M47-02](m47-task-convergence.md) 旧路径。边界及独立验收见 §27–28 |
 
 **解阻和退出不是一回事**。Mira Maintainers 在清除完成、共用循环能按角色承接输入和行动、任务能承接决定、统一记忆能提供上下文并续办未结记录后，方可启动 M46-04 的正式装配。不要求先完成全部 B04、B05 或 Workflow。无需每条消息都调用全部角色。
@@ -134,6 +135,19 @@
 - [角色测试](../../tests/m48/m48_agent_architecture_test.cpp) `injection_write_failure_stops_before_inference`：注入取件写入失败，模型零调用，关闭报告 `DataLoss`。`ctest --test-dir build/debug -R '^mira_m48_(role_integration|agent_architecture)_test$' --repeat until-fail:3 --timeout 100 --output-on-failure` 两组各连续三次通过。
 - `cmake --build build/debug -j10` 成功；`ctest --test-dir build/debug -j5 --timeout 100 --output-on-failure` **221/221 通过**。`python3 tools/check_architecture.py .`（16 条存量，无新增）、`python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .`、`git clang-format --diff HEAD`、`git diff --check` 通过。
 - **未验证/未接通**：本次通过角色关闭及重开复现受理后未交接，未强杀进程。Mira Maintainers 待隔离进程及实际端点可用后补测进程中断和真实推理；待在途查证、未结容量、显式发布、查询和关闭接齐后再从唯一 `open + receive` 联验。未接 Mirage 或 Miracle。M46-04 仍在进行，B03 仍阻塞。
+
+### 2.9 M46-04h：部署收件容量与取件释放（2026-12-21）
+
+依据 [DEC-328](../decisions/DEC-328-managed-conversation-assembly-gate.md) 和[收件设计 §3](../design/host-intake.md)。[服务装配](../../src/host/service_storage.cpp)在打开部署时固定正数 `pending_inputs`。[收件逻辑](../../src/host/service_intake.cpp)先核对原件，仅对新件在写入前检查容量。沿用 04g 的日志索引，重开重建，此后只读新增事件，分页止于本次快照。没有新增事件、持久队列或后台任务。
+
+验证环境：`c7f1c60` 上的 04h 工作树，Linux x86_64、GCC 13.3、Debug、`MIRA_WITH_MBEDTLS=ON`、Kairo v0.7.4。使用部署文件存储、模拟器和脚本模型。见[角色集成测试](../../tests/m48/m48_role_integration_test.cpp)：
+
+- `storage_open_and_failure_recovery`：容量为零时返回 `InvalidArgument`，不创建目录。
+- `durable_outward_intake`：容量为 1，首件已取但模型被阻塞，另一渠道的更正仍可入队。满时重投得到原回执，改文冲突，新件拒绝且工件目录字节数不变。取件后同号新件可重试，交接失败仍占位。
+- `reopen_preserves_queued_inputs`：排队 17 件，超过循环默认的 16 件，下一件明确拒绝。缩容至 1，模拟首次重开交接拒绝后再开，全部 17 件进入对外上下文，未重放首件或引入被拒件。
+- `ctest --test-dir build/debug -R '^mira_m48_role_integration_test$' --repeat until-fail:3 --timeout 100 --output-on-failure` 连续三次通过。
+- `cmake --build build/debug -j10` 成功；`ctest --test-dir build/debug -j5 --timeout 100 --output-on-failure` **221/221 通过**，31.91 秒。`python3 tools/check_architecture.py .`（16 条存量，无新增）、`python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .`、`git clang-format --diff HEAD` 和 `git diff --check` 通过。
+- **未验证/未接通**：此次只验证收件容量，不证明已取件的效果、交付或记忆已经完成。Mira Maintainers 待显式发布、在途查证、查询和关闭接齐后，从唯一 `open + receive` 联验；待隔离进程和实际端点可用后补测强杀重开与真实推理。未接 Mirage 或 Miracle。M46-04 仍在进行，B03 仍阻塞。
 
 ## 3. M46-01 冻结：Chat Completions 思考字段归一化
 

@@ -111,6 +111,7 @@ struct Deployment final {
                          .memory = {"main"},
                          .tools = {},
                          .memory_bytes = 16 * 1024 * 1024,
+                         .pending_inputs = 16,
                          .changed = {}};
     ~Deployment() {
         std::error_code ignored;
@@ -129,6 +130,10 @@ int storage_open_and_failure_recovery() {
     invalid.memory_bytes = 0;
     MIRA_CHECK(!ServiceStorage::open(invalid));
     invalid.memory_bytes = config.memory_bytes;
+    invalid.pending_inputs = 0;
+    auto zero = ServiceStorage::open(invalid);
+    MIRA_CHECK(!zero && zero.error().code == ErrorCode::InvalidArgument);
+    invalid.pending_inputs = config.pending_inputs;
     invalid.agent_id = {};
     MIRA_CHECK(!ServiceStorage::open(invalid));
     MIRA_CHECK(!std::filesystem::exists(config.data_directory));
@@ -254,6 +259,7 @@ int durable_outward_intake() {
     DeploymentScript script;
     config.environment = std::make_shared<adapters::simulator::SimulatorEnvironment>();
     config.models = {scripted_entry("main", script)};
+    config.pending_inputs = 1;
     config.routes = {{"account", "chat", "room"},
                      {"account", "chat", "elsewhere"},
                      {"account", "mail", "inbox"}};
@@ -331,8 +337,22 @@ int durable_outward_intake() {
             MIRA_CHECK(two.state == IntakeState::Accepted && two.acceptance == initial_id &&
                        !two.reason);
             MIRA_CHECK(script.outward->wait_entered());
+            // The first message was taken, not settled. Its correction can use
+            // the only slot. Deduplication still precedes backpressure.
             const auto next = receive(correction);
+            const auto before = storage.artifacts->directory_capacity();
+            const auto duplicate = receive(correction);
+            const auto conflict = receive({correction.input, "changed", first.input});
+            const auto overflow = receive(pending);
+            const auto after = storage.artifacts->directory_capacity();
             script.outward->release();
+            MIRA_CHECK(duplicate.state == IntakeState::Accepted &&
+                       duplicate.acceptance == next.acceptance && !duplicate.reason);
+            MIRA_CHECK(conflict.state == IntakeState::Rejected && conflict.reason &&
+                       conflict.reason->code == ErrorCode::AlreadyExists);
+            MIRA_CHECK(overflow.state == IntakeState::Rejected && !overflow.acceptance &&
+                       overflow.reason && overflow.reason->code == ErrorCode::ResourceExhausted);
+            MIRA_CHECK(before && after && before.value().file_bytes == after.value().file_bytes);
             MIRA_CHECK(next.state == IntakeState::Accepted && next.acceptance &&
                        next.acceptance != initial_id && !next.reason);
             MIRA_CHECK(
@@ -355,6 +375,10 @@ int durable_outward_intake() {
             auto held = receive(pending);
             MIRA_CHECK(held.state == IntakeState::Accepted && held.reason && held.acceptance);
             pending_id = held.acceptance;
+            // The offer failed, so the accepted input still occupies the slot.
+            auto blocked = receive({{config.routes[2], "44"}, "not accepted", {}});
+            MIRA_CHECK(blocked.state == IntakeState::Rejected && blocked.reason &&
+                       blocked.reason->code == ErrorCode::ResourceExhausted);
         } else {
             // No redelivery or new input is needed. A second reopen must be idle.
             MIRA_CHECK(
@@ -430,6 +454,8 @@ int reopen_preserves_queued_inputs() {
     config.channel.authorized = [](const HostRoute &, HostAccess) { return true; };
     script.outward->blocked = true;
     for (int attempt : {0, 1, 2, 3}) {
+        // Exceed the loop's default queue, then reopen below the accepted backlog.
+        config.pending_inputs = attempt == 0 ? 17 : 1;
         auto opened = ServiceStorage::open(config);
         MIRA_CHECK(opened);
         auto &storage = opened.value();
@@ -452,7 +478,12 @@ int reopen_preserves_queued_inputs() {
         };
         if (attempt == 0) {
             MIRA_CHECK(ready && !submit("started").reason && script.outward->wait_entered());
+            for (int i = 0; i < 15; ++i)
+                MIRA_CHECK(!submit("waiting-" + std::to_string(i)).reason);
             MIRA_CHECK(!submit("queued-b").reason && !submit("queued-a").reason);
+            auto full = submit("overflow");
+            MIRA_CHECK(full.state == IntakeState::Rejected && full.reason &&
+                       full.reason->code == ErrorCode::ResourceExhausted);
             MIRA_CHECK(runtime.close_agent_role_runtime(3s));
             script.outward->release();
             MIRA_CHECK(script.outward->recorded().size() == 1);
@@ -461,9 +492,9 @@ int reopen_preserves_queued_inputs() {
             MIRA_CHECK(script.outward->recorded().size() == 1);
         } else {
             MIRA_CHECK(ready && wait_for_events(*storage.events, storage.runtime_id,
-                                                "RoleMessageInjected", 3));
-            // The interrupted first request never checkpointed. Only its two
-            // waiting neighbours should enter the restored outward context.
+                                                "RoleMessageInjected", 18));
+            // The interrupted first request never checkpointed. Only the waiting
+            // messages should enter the restored outward context.
             const auto until = std::chrono::steady_clock::now() + 5s;
             while (request_text(script.outward->recorded().back()).find("queued-a") ==
                        std::string::npos &&
@@ -472,7 +503,10 @@ int reopen_preserves_queued_inputs() {
             MIRA_CHECK(runtime.close_agent_role_runtime(3s));
             const auto requests = script.outward->recorded();
             const auto text = request_text(requests.back());
-            MIRA_CHECK(text.find("started") == std::string::npos);
+            MIRA_CHECK(text.find("started") == std::string::npos &&
+                       text.find("overflow") == std::string::npos);
+            for (int i = 0; i < 15; ++i)
+                MIRA_CHECK(text.find("waiting-" + std::to_string(i) + "\"") != std::string::npos);
             MIRA_CHECK(text.find("queued-b") < text.find("queued-a") &&
                        text.find("queued-a") != std::string::npos);
             auto lost = submit("lost");
@@ -618,8 +652,7 @@ int unattended_record_and_business_recall_after_reopen() {
     config.models.front().create = [&]() -> std::shared_ptr<IModelProvider> {
         return std::make_shared<DeploymentProvider>(script);
     };
-    const auto configure = [&](MiraRuntime &runtime,
-                               const ServiceStorage &storage) -> Result<void> {
+    const auto configure = [&](MiraRuntime &runtime, ServiceStorage &storage) -> Result<void> {
         if (auto ready = runtime.initialize(config.environment, 3s, storage.principal); !ready)
             return ready.error();
         auto agents = ServiceAgents::assemble(config, storage);

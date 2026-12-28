@@ -16,9 +16,11 @@ Error service_error(ErrorCode code, std::string message) {
 }
 
 Result<ServiceStorage> ServiceStorage::open(const ServiceConfig &config) {
-    if (config.data_directory.empty() || config.agent_id.is_nil() || !config.memory_bytes)
-        return service_error(ErrorCode::InvalidArgument,
-                             "service storage requires a directory, agent ID and memory budget");
+    if (config.data_directory.empty() || config.agent_id.is_nil() || !config.memory_bytes ||
+        !config.pending_inputs)
+        return service_error(
+            ErrorCode::InvalidArgument,
+            "service storage requires a directory, agent ID and positive memory and intake limits");
     const auto status = config.executor.get_completion_status();
     if (!status.is_initialized || !status.is_running)
         return service_error(ErrorCode::InvalidState,
@@ -61,7 +63,8 @@ Result<ServiceStorage> ServiceStorage::open(const ServiceConfig &config) {
     principal.identity_version = 1;
     return ServiceStorage{RuntimeId{config.agent_id}, std::move(principal),
                           std::move(goals).value(),   std::move(artifacts),
-                          std::move(memory).value(),  std::move(events)};
+                          std::move(memory).value(),  std::move(events),
+                          config.pending_inputs};
 }
 
 AgentRoleRuntimeConfig ServiceStorage::role_config() const {
@@ -134,7 +137,7 @@ Result<AgentModel> open_model(const ModelEntry &entry) {
 } // namespace
 
 Result<ServiceAgents> ServiceAgents::assemble(const ServiceConfig &config,
-                                              const ServiceStorage &storage) {
+                                              ServiceStorage &storage) {
     std::vector<AgentModel> catalog;
     for (const auto &entry : config.models) {
         auto model = open_model(entry);
@@ -194,6 +197,10 @@ Result<ServiceAgents> ServiceAgents::assemble(const ServiceConfig &config,
     ServiceAgents agents{storage.role_config(), storage.task_config(), storage.memory_config(),
                          std::move(inputs).value()};
     auto &loop = agents.roles.loop;
+    // The shared loop defaults must not truncate a larger intake or an existing
+    // backlog on reopen. Smaller external limits do not throttle internal messages.
+    auto &capacity = loop.conversation.max_pending_user_messages;
+    capacity = std::max({capacity, storage.pending_limit, agents.unstarted.size()});
     loop.outward = std::move(outward).value();
     loop.decision = std::move(decision).value();
     agents.tasks.models = std::move(task).value();

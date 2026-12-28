@@ -112,6 +112,7 @@ struct ServiceConfig final {
     AgentModelConfig outward, decision, task, memory;
     std::vector<HostTool> tools;
     std::uint64_t memory_bytes = 0;
+    // Positive deployment-wide limit on accepted external inputs awaiting outward pickup.
     std::size_t pending_inputs = 0;
     // A wake-up hint only, never proof of receipt or delivery.
     std::function<void()> changed;

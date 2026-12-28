@@ -1,7 +1,6 @@
 #include "service_storage.hpp"
 
 #include <algorithm>
-#include <map>
 
 namespace mira {
 namespace {
@@ -36,18 +35,15 @@ Result<ArtifactDescriptor> intake_reference(const EventEnvelope &event, RuntimeI
 }
 } // namespace
 
-Result<std::vector<ExternalAgentMessage>> ServiceStorage::unstarted_inputs() const {
-    struct Pending {
-        SessionSequence order;
-        EventId id;
-        ArtifactDescriptor original;
-    };
+Result<void> ServiceStorage::refresh_pending() {
     // The artifact and RoleMessageInjected hash the same encoded message,
     // including the route, source input ID and any correction reference.
-    std::map<std::string, Pending> pending;
-    EventQuery query{agent_role_session(runtime_id), {}, 256};
+    EventSliceQuery query;
+    query.session_id = agent_role_session(runtime_id);
+    query.byte_limit = EventSliceQuery::max_byte_limit;
     for (;;) {
-        auto page = events->read(query);
+        query.after_sequence = scanned_through;
+        auto page = events->read_slice(query);
         if (!page)
             return page.error();
         for (const auto &event : page.value().events) {
@@ -56,7 +52,7 @@ Result<std::vector<ExternalAgentMessage>> ServiceStorage::unstarted_inputs() con
                 if (!ref)
                     return ref.error();
                 pending.emplace(ref.value().digest.to_string(),
-                                Pending{event.session_sequence, event.event_id, ref.value()});
+                                PendingInput{event.session_sequence, event.event_id, ref.value()});
             } else if (!pending.empty() && event.payload.type == "RoleMessageInjected" &&
                        event.runtime_id == runtime_id) {
                 const auto data = parse_json(event.payload.data);
@@ -69,14 +65,22 @@ Result<std::vector<ExternalAgentMessage>> ServiceStorage::unstarted_inputs() con
                     pending.erase(*digest->as_string());
             }
         }
+        scanned_through = page.value().scanned_through;
         if (!page.value().has_more)
-            break;
-        query.after_sequence = page.value().events.back().session_sequence;
+            return {};
+        // Do not chase events appended by running roles during this check.
+        query.through_sequence = page.value().snapshot_through;
     }
-    std::vector<const Pending *> ordered;
+}
+
+Result<std::vector<ExternalAgentMessage>> ServiceStorage::unstarted_inputs() {
+    const std::lock_guard lock(*intake);
+    if (auto refreshed = refresh_pending(); !refreshed)
+        return refreshed.error();
+    std::vector<const PendingInput *> ordered;
     for (const auto &[digest, input] : pending)
         ordered.push_back(&input);
-    std::ranges::sort(ordered, {}, &Pending::order);
+    std::ranges::sort(ordered, {}, &PendingInput::order);
     std::vector<ExternalAgentMessage> inputs;
     for (const auto *input : ordered) {
         auto original = artifacts->open(input->original);
@@ -142,6 +146,11 @@ IntakeReceipt ServiceStorage::receive(const ServiceConfig &config, MiraRuntime &
     }
     if (runtime.state() != RuntimeState::Running || !runtime.agent_role_runtime_configured())
         return reject(service_error(ErrorCode::InvalidState, "service is not accepting inputs"));
+
+    if (auto refreshed = refresh_pending(); !refreshed)
+        return reject(refreshed.error());
+    if (pending.size() >= pending_limit)
+        return reject(service_error(ErrorCode::ResourceExhausted, "external input queue is full"));
 
     ArtifactWriteSpec spec;
     spec.media_type = "application/json";
