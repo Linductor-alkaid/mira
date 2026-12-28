@@ -2,6 +2,8 @@
 #include "memory_agent_support.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
 #include <set>
 
 namespace mira {
@@ -336,6 +338,22 @@ JsonValue without_event_metadata(const JsonValue &payload) {
     return payload;
 }
 
+JsonValue model_event_time(const EventEnvelope &event) {
+    if (event.timestamp_origin == EventTimestampOrigin::UnavailableLegacy)
+        return nullptr;
+    using namespace std::chrono;
+    const auto stamp = floor<milliseconds>(event.timestamp.wall);
+    const auto date = floor<days>(stamp);
+    const year_month_day calendar{date};
+    const hh_mm_ss clock{stamp - date};
+    char text[32];
+    std::snprintf(text, sizeof(text), "%04d-%02u-%02uT%02d:%02d:%02d.%03dZ",
+                  int(calendar.year()), unsigned(calendar.month()), unsigned(calendar.day()),
+                  int(clock.hours().count()), int(clock.minutes().count()),
+                  int(clock.seconds().count()), int(clock.subseconds().count()));
+    return text;
+}
+
 JsonValue model_event_data(const EventEnvelope &event) {
     auto data = parse_json(event.payload.data);
     if (!data)
@@ -433,6 +451,7 @@ MemoryAgentProcessor make_model_memory_agent(kairo::Executor &executor,
                                                    {"kind", memory_kind_name(record.kind)}});
         for (std::size_t i = 0; i < input.events.size(); ++i)
             events.emplace_back(JsonValue::Object{{"index", static_cast<std::int64_t>(i)},
+                                                  {"event_time_utc", model_event_time(input.events[i])},
                                                   {"type", input.events[i].payload.type},
                                                   {"data", model_event_data(input.events[i])}});
         for (const auto &experience : input.experiences) {

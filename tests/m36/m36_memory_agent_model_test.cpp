@@ -37,6 +37,7 @@ int real_memory_loop_runs_with_isolated_identity_and_validates_citations() {
                               "subject":"","value":"","citations":[1],
                               "importance":{"uniqueness":0.5,"mira_relevance":0.5}}]})"),
             text_response(R"({"memory_ids":[],"queries":[]})"),
+            text_response(R"({"memories":[]})"),
             text_response("```json\nThis is a reflected prompt, not a proposal.\n```")});
     MemoryAgentModelConfig config;
     config.model = *profile;
@@ -130,6 +131,7 @@ int real_memory_loop_runs_with_isolated_identity_and_validates_citations() {
     MIRA_CHECK(std::get<TextPart>(block.content.front()).text.find(
                    "[unverified] Asked for a one-sentence reply") != std::string::npos);
     const auto prompt = provider->request_text(1);
+    MIRA_CHECK(prompt.find(R"("event_time_utc":")") != std::string::npos);
     MIRA_CHECK(prompt.find("Please be brief") != std::string::npos &&
                prompt.find("Valid kind names:") != std::string::npos &&
                prompt.find("mira_emotional_state") != std::string::npos &&
@@ -138,6 +140,29 @@ int real_memory_loop_runs_with_isolated_identity_and_validates_citations() {
     MemoryAgentInput input;
     input.mode = MemoryAgentMode::Record;
     input.work = binding.work;
+    // The provider sees source time, not the later time at which Record runs.
+    input.events.resize(3);
+    const auto midnight = std::chrono::sys_days{std::chrono::year{2026} / 12 / 21};
+    input.events[0].timestamp.wall = midnight - 1ns;
+    input.events[0].timestamp_origin = EventTimestampOrigin::PersistedWall;
+    input.events[1].timestamp.wall = midnight + 123ms;
+    input.events[2].timestamp_origin = EventTimestampOrigin::UnavailableLegacy;
+    for (std::size_t i = 0; i < input.events.size(); ++i)
+        input.events[i].payload = {"test_event", "source-" + std::to_string(i)};
+    MIRA_CHECK(make_model_memory_agent(fixture.executor, config)(input, memory_context(binding.work)));
+    const auto requests = provider->requests();
+    const auto page = parse_json(std::get<TextPart>(requests.back().input.back().content.front()).text);
+    MIRA_CHECK(page && page.value().find("events") && page.value().find("events")->is_array());
+    const auto &events = *page.value().find("events")->as_array();
+    MIRA_CHECK(events.size() == 3);
+    const JsonValue times[] = {"2026-12-20T23:59:59.999Z", "2026-12-21T00:00:00.123Z", nullptr};
+    for (std::size_t i = 0; i < events.size(); ++i) {
+        const auto &event = events[i];
+        MIRA_CHECK(event.find("index") && *event.find("index") == JsonValue{i});
+        MIRA_CHECK(event.find("data") && *event.find("data") == input.events[i].payload.data);
+        MIRA_CHECK(event.find("event_time_utc") && *event.find("event_time_utc") == times[i]);
+    }
+    input.events.clear();
     const auto invalid =
         make_model_memory_agent(fixture.executor, config)(input, memory_context(binding.work));
     MIRA_CHECK(!invalid && invalid.error().code == ErrorCode::InvalidModelOutput);

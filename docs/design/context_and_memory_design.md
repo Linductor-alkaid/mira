@@ -246,7 +246,7 @@ MemoryKind 决定默认 TTL、最低验证等级、允许的 scope 和检索方�
   一次重建），且必须先被观察到才能作为事实归档；应用事实稳定，但同样需要观察支撑。
 - Episode 是 §5 的情节层。运行时从结算直接提取的完成事实是 `Observed`；记忆智能体对
   经历的归纳保持 `Unverified`，必须能追溯到来源事件。按标识符和关键词召回，不按嵌入
-  相似度召回。见 [DEC-331 §7.3](../decisions/DEC-331-memory-consolidation-lifecycle.md#L358)。
+  相似度召回。见 [DEC-331 §7.3](../decisions/DEC-331-memory-consolidation-lifecycle.md#L364)。
 - Procedure / RecoveryLesson / SkillHint 是 §5 的程序层：版本化的操作知识，归 Agent 或
   TaskSkill 所有。已发布的 procedure 来自注册表而非运行验证，故下限为 Unverified；
   recovery lesson 由已验证的失败蒸馏而来，要求 Verified。
@@ -708,6 +708,10 @@ fail-closed 解析 + 引用越界丢弃）与一呼式装配 `wire_extraction_su
 返回空候选集（`degrade_on_error=true`），确定性抽取照常生效——模型是增强不是依赖；
 适配器只做形状与引用绑定，信任门（model_assisted 强制、HumanConfirmed 剥离、注入
 标记、claim-key 冲突、审批）单源在管道内。模型供给是宿主 opt-in，缺省仍为纯确定性路径。
+
+内置 `make_model_memory_agent` 在 Record 请求中同时提供事件内容和事件库追加时间。
+模型可据此区分相邻行为和间隔很久的行为。追加时间不代表正文所述事实的有效起点，也不是记忆写入时间。
+见 [DEC-331 §5](../decisions/DEC-331-memory-consolidation-lifecycle.md#L273)。
 
 ### 13.4 MemoryMutation
 

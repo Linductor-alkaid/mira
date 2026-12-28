@@ -245,7 +245,7 @@
     9/9 通过，`mira_m48_role_memory_recording_test` 另跑 `--repeat until-fail:3` 全部通过。
     架构、文档和 `git diff --check` 检查通过。
   - [x] `M48-05y` 时间窗口整理后释放已完成的旧回合。按
-    [DEC-331 §19](../decisions/DEC-331-memory-consolidation-lifecycle.md#L600)，[角色结算](../../src/model/agent_role_runtime.cpp#L1036)
+    [DEC-331 §19](../decisions/DEC-331-memory-consolidation-lifecycle.md#L613)，[角色结算](../../src/model/agent_role_runtime.cpp#L1036)
     标出历史位置，[时间扫描](../../src/model/agent_role_runtime_memory.cpp#L318)只使用实际整理到的
     结算点。角色空闲时先写[裁切后的检查点](../../src/model/agent_role_runtime_context.cpp#L357)，
     再释放旧回合，保留最近完整问答。忙时或写入失败留到后续扫描，不重复提交已完成的 Record。
@@ -257,7 +257,7 @@
     10/10 通过；`mira_m48_role_memory_time_window_test` 另跑 `--repeat until-fail:5` 全部通过。
     架构、文档及 `git diff --check` 通过。本项不覆盖跨进程恢复、模型压缩和原始事件遗忘。
   - [x] `M48-05z` 长度窗口先整理未结消息之前的完整回合。按
-    [DEC-331 §18](../decisions/DEC-331-memory-consolidation-lifecycle.md#L570)，[长度窗口](../../src/model/agent_role_runtime_memory.cpp#L156)
+    [DEC-331 §18](../decisions/DEC-331-memory-consolidation-lifecycle.md#L580)，[长度窗口](../../src/model/agent_role_runtime_memory.cpp#L156)
     与时间扫描共用选段结果，[历史释放](../../src/model/agent_role_runtime_context.cpp#L253)不超过实际整理到的回合。
     验证记录（2026-12-21）：Linux Debug、模拟器与脚本模型。[回归测试](../../tests/m48/m48_role_memory_recording_test.cpp#L236)
     不开启时间扫描，第二轮通过 `send_message` 给自己定时发消息，第三轮触发长度窗口。
@@ -293,7 +293,7 @@
     并行 `-j2 --repeat until-fail:5` 各通过 5 次。首轮失败原因未定位，由 Mira Maintainers 在 Linux Debug
     并行回归时继续跟踪。架构、文档和 `git diff --check` 通过。
   - [x] `M48-05ac` 让有事件引用的 `Episode` 摘要按 `Unverified` 进入统一记忆库并可按内容召回。
-    按 [DEC-331 §7.3](../decisions/DEC-331-memory-consolidation-lifecycle.md#L358)，不把模型归纳提升为运行时观察。
+    按 [DEC-331 §7.3](../decisions/DEC-331-memory-consolidation-lifecycle.md#L364)，不把模型归纳提升为运行时观察。
     修复 M48-05ab 发现的冲突：[Record](../../src/context/memory_agent_jobs.cpp#L805) 将模型候选设为
     `Unverified`，旧类型规则要求 `Observed`，导致有效的情节摘要也被拒绝。[统一类型规则](../../src/context/memory_contracts.cpp#L393)
     现在允许有来源的未验证情节，[Recall](../../src/context/memory_agent_jobs.cpp#L31) 在展示时标注 `[unverified]`。
@@ -305,6 +305,14 @@
     各一条，来源和验证等级各自正确。未验证真实模型生成摘要的质量，未对历史已跳过的候选做补录。
     重建相关目标后，`ctest --test-dir build/debug -R '^mira_(m48_.*|m36_memory_agent.*|m4_(contracts|consolidation|sqlite_memory|memory_retrieval|memory_embedding|memory_lexical|claim_key|extraction_supply|write_evolution))_test$' -j3 --output-on-failure`
     19/19 通过，架构、文档和 `git diff --check` 通过。
+  - [x] `M48-05ad` 将事件库追加时间与事件内容一起送入[内置 Record 模型](../../src/context/memory_agent_model.cpp#L454)。
+    按 [DEC-331 §5](../decisions/DEC-331-memory-consolidation-lifecycle.md#L273)，不改变窗口、排序、事实有效期或记忆写入时间。
+    验证记录（2026-12-21）：Linux Debug。[脚本 Provider](../../tests/m36/m36_memory_agent_model_test.cpp#L134)
+    在修改前复现文件事件库经 Record 送到模型时缺少时间，修改后通过。另用固定时间的事件页核对跨 UTC
+    午夜的 `PersistedWall`、`AppendProcess` 和时间未知的 `UnavailableLegacy`，请求中的时间、正文与索引
+    一一对应。此项只验证请求内容，不验证真实模型的时间推理质量或跨进程恢复。重建相应目标后，
+    `ctest --test-dir build/debug -R '^mira_(m48_.*|m36_memory_agent.*)_test$' -j3 --output-on-failure`
+    10/10 通过，架构、文档和 `git diff --check` 通过。
   - [x] 移除 `InteractionCoordinator` 的历史记忆装配路径：删除 `set_memory_service()`、
     `MemoryWork`/settled-memory 恢复、偏好意图和忘记 API 及其旧实现文件；保留协调器的输入台账、
     路由、投递和宿主控制职责。旧 M30 协调器记忆测试不迁移为新入口；直接记忆与 M48 Runtime

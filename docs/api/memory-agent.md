@@ -268,6 +268,10 @@ out-of-service mutation 必须先 invalidate_scope；ArtifactStore 不能对未�
 和 Compress 使用各自的 strict JSON schema，所选模型 profile 需要声明该能力。Record 按
 当前事件页的局部序号引用来源，未知 kind 和无效引用的候选逐项丢弃，结果和诊断报告数量。
 
+内置 Record 请求的 `events[]` 中，每条事件的 `event_time_utc` 是事件库追加时的 UTC 时间，
+例如 `2026-12-21T00:00:00.123Z`。恢复时使用原时间，缺少时间则为 `null`。`experiences[]`
+通过 `event_index` 引用同一条事件。模型仍按页内 `index` 引用，不按时间戳匹配或去重。
+
 Record 提议可带 `subject` 和 `value`。前者标识陈述所指的主体和属性，后者是该属性的
 取值。内置模型需要为这两个字段各给出字符串，缺少稳定身份时两个字段都留空。宿主自定义
 处理器可通过 `MemoryAgentMemory::claim` 提供同样的信息。同一作用域和类别中的同值陈述
@@ -277,7 +281,7 @@ Record 提议可带 `subject` 和 `value`。前者标识陈述所指的主体和
 按 `Unverified` 保存摘要；Recall 返回的摘要行以 `[unverified]` 开头。引用只能说明摘要
 来自哪些事件，不能确认其内容。运行时从完成事件直接提取的 `Observed` 记录保持不变。
 两者共用记忆库，均可按内容检索，无需开启下面的会话事实选项。
-见 [DEC-331 §7.3](../decisions/DEC-331-memory-consolidation-lifecycle.md#L358)。
+见 [DEC-331 §7.3](../decisions/DEC-331-memory-consolidation-lifecycle.md#L364)。
 
 宿主可通过 `MemoryAgentConfig::consolidation.allow_unverified_session_facts` 启用
 有事件出处的会话 `EnvironmentFact` 和 `ApplicationFact` 候选。写入保持 `Unverified`，
