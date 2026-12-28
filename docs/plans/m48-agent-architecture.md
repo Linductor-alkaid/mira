@@ -64,7 +64,7 @@
     验证结算期间关闭后重建可接续前文，取消先发生时不保存该轮，存储错误仍可见。
     验证记录（2026-12-21）：仓库外临时 main 用 Debug 目标的编译、链接参数单跑原重建用例，
     修改前首次即返回 `InvalidState: role checkpoint is not available`。关闭发生在二次 stop 检查与
-    检查点加锁之间会误报，早一步则直接跳过写入。[回归测试](../../tests/m48/m48_agent_architecture_test.cpp#L993)
+    检查点加锁之间会误报，早一步则直接跳过写入。[回归测试](../../tests/m48/m48_agent_architecture_test.cpp#L1008)
     用事件库回调暂停结算写入，先请求零等待关闭，再放行并等候正常关闭；旧实现未写检查点。
     修复后两种关闭时序均写一次检查点，重建后的模型请求包含前次输入、回答和新追问。取消测试检查
     后续请求不含被取消的输入和回答；注入检查点写入失败，关闭返回 `DataLoss`。原重建用例单跑
@@ -78,8 +78,8 @@
     验证记录（2026-12-21）：Linux Debug、模拟器和脚本模型。沿用 Debug 目标参数，单独对
     `agent_role_runtime_context.cpp` 加 `-D_GLIBCXX_ASSERTIONS` 编译并将对象置于 `libmira_core.a`
     之前链接角色架构测试，修改前空库启动触发 `std::optional` 空值断言；普通 Debug 下
-    [缺少历史的检查点](../../tests/m48/m48_agent_architecture_test.cpp#L1134)被误当作装配成功。
-    修复后该用例返回 `DataLoss`，不接收新输入或覆盖检查点；[双角色重建](../../tests/m48/m48_agent_architecture_test.cpp#L1102)
+    [缺少历史的检查点](../../tests/m48/m48_agent_architecture_test.cpp#L1149)被误当作装配成功。
+    修复后该用例返回 `DataLoss`，不接收新输入或覆盖检查点；[双角色重建](../../tests/m48/m48_agent_architecture_test.cpp#L1117)
     检查两个角色的首个模型请求均接续各自前文，未混入对方的私有内容。
     修复后同样的标准库断言构建通过。重建 M48 目标后，
     `ctest --test-dir build/debug -L '^m48$' -j3 --output-on-failure` 7/7 通过，
@@ -191,7 +191,7 @@
     一次生成 `RoleMessageInjected` 的正文、字节数、摘要和接收时间。原来回调在当前消息追加到
     上下文之前读取队尾，导致首条没有正文、后续条目误用前一条正文。此次只修正新事件，不回填旧事件。
     验证记录（2026-12-21）：Linux Debug、模拟器和脚本模型。修改前，两个新增断言分别在
-    事件正文比对和会话投影处失败。修复后，[角色收件测试](../../tests/m48/m48_agent_architecture_test.cpp#L1061)
+    事件正文比对和会话投影处失败。修复后，[角色收件测试](../../tests/m48/m48_agent_architecture_test.cpp#L1076)
     在首次推理期间再送入两条消息，逐条对比三条事件与第二次模型请求的正文、字节数及摘要；
     [时间窗口测试](../../tests/m48/m48_role_memory_time_window_test.cpp#L63) 从实际 Record 输入投影出
     唯一的外来消息，核对发送方、正文及接收时间。两项 `--repeat until-fail:3` 均通过。
@@ -215,7 +215,7 @@
     [DEC-331 §4.1](../decisions/DEC-331-memory-consolidation-lifecycle.md)，沿用统一工具回执、
     `ToolExecuted`、`AssistantSpeech` 和 Record 行为经历，不增设发布记忆通道或重发策略。
     验证记录（2026-12-21）：Linux Debug、模拟器和脚本模型。
-    [发布回归测试](../../tests/m48/m48_agent_architecture_test.cpp#L394) 让执行器以相同描述分别返回
+    [发布回归测试](../../tests/m48/m48_agent_architecture_test.cpp#L396) 让执行器以相同描述分别返回
     `ExecutionUncertain` 和 `PermissionDenied`。修改前，时间窗口触发的 Record 将前者投影为普通失败，
     行为摘要断言失败。修复后，两种场景各执行一次，下一轮模型回执、两类事件和 Record 工具经历
     均能区分结果，事件未携带目标、正文或错误原文。角色架构测试 `--repeat until-fail:3` 通过；重建后
@@ -225,7 +225,7 @@
   - [x] `M48-05w` 迟到的内部消息回执解除发送回合的整理等待。按
     [DEC-331 §4.2](../decisions/DEC-331-memory-consolidation-lifecycle.md)，现有时间窗口扫描按调度
     位置判断消息属于哪个回合，扫描完再用仍未结算的消息确定可整理范围，不额外唤醒发送方。
-    验证记录（2026-12-21）：Linux Debug、模拟器、脚本模型。修改前，[定时投递](../../tests/m48/m48_agent_architecture_test.cpp#L756)
+    验证记录（2026-12-21）：Linux Debug、模拟器、脚本模型。修改前，[定时投递](../../tests/m48/m48_agent_architecture_test.cpp#L771)
     和[注入跳过回执](../../tests/m48/m48_role_memory_time_window_test.cpp#L195)均超时等不到发送回合的整理。
     修复后，对外角色定时发给决策角色，投递前不整理，投递后两方各整理一个回合，对外角色仍仅
     推理两次，整理输入止于原结算点；跳过也能解除等待。[任务交接](../../tests/m48/m48_role_memory_time_window_test.cpp#L265)
@@ -283,7 +283,7 @@
     [创建工具回执](../../src/model/loop_support.hpp#L269)保留任务 ID，供[角色窗口](../../src/model/agent_role_runtime_memory.cpp#L227)
     定位已结算的任务来源。不让决策回合等任务结束；已安排的角色交接仍由发送方处理，跳过后解除占用。
     验证记录（2026-12-21）：Linux Debug、模拟器、脚本模型、共享事件库与 SQLite。
-    [双场景测试](../../tests/m48/m48_agent_architecture_test.cpp#L530)修改前独立任务结束后等不到第三次 Record；
+    [双场景测试](../../tests/m48/m48_agent_architecture_test.cpp#L539)修改前独立任务结束后等不到第三次 Record；
     修改后阻塞任务时先完成两个角色回合的整理，释放后不需新消息就能补记。独立执行和对外交接两种场景
     均只收到一次任务循环和任务结算经历，SQLite 仅检索到一条 `task completed`，来源为该任务的
     `LoopSettled`。无新输入时的补记依赖已开启的时间扫描，不验证重启恢复或运行中进度。
@@ -300,18 +300,28 @@
     验证记录（2026-12-21）：Linux Debug、模拟器、脚本模型和 SQLite。修改前以下三项均复现失败，修改后均通过：
     [类型校验](../../tests/m4/m4_contracts_test.cpp#L436)接受有事件出处的 Agent 情节，拒绝空来源、空 ID 或错误作用域；
     [记忆模型](../../tests/m36/m36_memory_agent_model_test.cpp#L32)经内置处理器解析候选、拒绝越界引用并按关键词召回带标记的摘要；
-    [角色任务](../../tests/m48/m48_agent_architecture_test.cpp#L530)由脚本处理器提交引用 `MiraTaskAgentSettled` 的摘要，
+    [角色任务](../../tests/m48/m48_agent_architecture_test.cpp#L539)由脚本处理器提交引用 `MiraTaskAgentSettled` 的摘要，
     独立任务和交接任务都可分别查到 `Release review` 摘要与 `LoopSettled` 的 `task completed` 事实，
     各一条，来源和验证等级各自正确。未验证真实模型生成摘要的质量，未对历史已跳过的候选做补录。
     重建相关目标后，`ctest --test-dir build/debug -R '^mira_(m48_.*|m36_memory_agent.*|m4_(contracts|consolidation|sqlite_memory|memory_retrieval|memory_embedding|memory_lexical|claim_key|extraction_supply|write_evolution))_test$' -j3 --output-on-failure`
     19/19 通过，架构、文档和 `git diff --check` 通过。
   - [x] `M48-05ad` 将事件库追加时间与事件内容一起送入[内置 Record 模型](../../src/context/memory_agent_model.cpp#L454)。
     按 [DEC-331 §5](../decisions/DEC-331-memory-consolidation-lifecycle.md#L273)，不改变窗口、排序、事实有效期或记忆写入时间。
-    验证记录（2026-12-21）：Linux Debug。[脚本 Provider](../../tests/m36/m36_memory_agent_model_test.cpp#L134)
+    验证记录（2026-12-21）：Linux Debug。[脚本 Provider](../../tests/m36/m36_memory_agent_model_test.cpp#L135)
     在修改前复现文件事件库经 Record 送到模型时缺少时间，修改后通过。另用固定时间的事件页核对跨 UTC
     午夜的 `PersistedWall`、`AppendProcess` 和时间未知的 `UnavailableLegacy`，请求中的时间、正文与索引
     一一对应。此项只验证请求内容，不验证真实模型的时间推理质量或跨进程恢复。重建相应目标后，
     `ctest --test-dir build/debug -R '^mira_(m48_.*|m36_memory_agent.*)_test$' -j3 --output-on-failure`
+    10/10 通过，架构、文档和 `git diff --check` 通过。
+  - [x] `M48-05ae` 按 [DEC-331 §22](../decisions/DEC-331-memory-consolidation-lifecycle.md#L695)，
+    让 Record 从[任务结算事件](../../src/model/task_agent_runtime.cpp#L450)取得任务认领时的原始目标。
+    验证记录（2026-12-21）：Linux Debug、模拟器、脚本模型与 SQLite。[双场景测试](../../tests/m48/m48_agent_architecture_test.cpp#L539)
+    不再预填摘要，改从结算事件读取目标与结果。修改前独立任务按目标查不到摘要；修改后，独立和交接任务
+    分别按各自目标查到一条 `Unverified` 情节，`Observed` 结算事实仍单独保存。命中默认敏感标记的
+    [测试目标](../../tests/m48/m48_agent_architecture_test.cpp#L524)不进入结算事件，结果仍在。另用构造的任务事件核对
+    [内置 Record 请求](../../tests/m36/m36_memory_agent_model_test.cpp#L136)保留目标、结果并去掉任务 ID。
+    未验证真实模型归纳质量或超长目标；目标计入现有 `max_source_bytes`，敏感标记不保证识别所有凭据。
+    重建相关目标后，`ctest --test-dir build/debug -R '^mira_(m48_.*|m36_memory_agent.*)_test$' -j3 --output-on-failure`
     10/10 通过，架构、文档和 `git diff --check` 通过。
   - [x] 移除 `InteractionCoordinator` 的历史记忆装配路径：删除 `set_memory_service()`、
     `MemoryWork`/settled-memory 恢复、偏好意图和忘记 API 及其旧实现文件；保留协调器的输入台账、

@@ -92,8 +92,9 @@ int real_memory_loop_runs_with_isolated_identity_and_validates_citations() {
          fixture.runtime,
          binding.work.session_id,
          binding.work.task_id,
-         {"test_user_message", to_json_string(JsonValue::Object{{"text", "Reply in one sentence"},
-                                                                {"event_id", second_source_id.to_string()}})}}));
+         {"MiraTaskAgentSettled", to_json_string(JsonValue::Object{
+             {"schema_version", 1}, {"task_id", binding.work.task_id.to_string()},
+             {"goal", "Reply in one sentence"}, {"outcome", "Completed"}})}}));
     request.mode = MemoryAgentMode::Record;
     request.history.clear();
     request.write_scope = binding.scopes.front();
@@ -132,6 +133,9 @@ int real_memory_loop_runs_with_isolated_identity_and_validates_citations() {
                    "[unverified] Asked for a one-sentence reply") != std::string::npos);
     const auto prompt = provider->request_text(1);
     MIRA_CHECK(prompt.find(R"("event_time_utc":")") != std::string::npos);
+    MIRA_CHECK(prompt.find(R"("goal":"Reply in one sentence")") != std::string::npos &&
+               prompt.find(R"("outcome":"Completed")") != std::string::npos &&
+               prompt.find(binding.work.task_id.to_string()) == std::string::npos);
     MIRA_CHECK(prompt.find("Please be brief") != std::string::npos &&
                prompt.find("Valid kind names:") != std::string::npos &&
                prompt.find("mira_emotional_state") != std::string::npos &&

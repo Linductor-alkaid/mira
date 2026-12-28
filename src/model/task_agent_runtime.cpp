@@ -1,3 +1,4 @@
+#include <mira/content_markers.hpp>
 #include <mira/runtime.hpp>
 #include <mira/task_agent_runtime.hpp>
 #include <mira/tool_executor.hpp>
@@ -446,6 +447,9 @@ Result<void> TaskAgentRuntime::settle_task(const std::shared_ptr<TaskExecution> 
                              {"steps", result ? static_cast<std::int64_t>(result.value().steps.size()) : 0},
                              {"recoveries", result ? static_cast<std::int64_t>(result.value().recoveries) : 0},
                              {"repairs", result ? static_cast<std::int64_t>(result.value().repairs) : 0}};
+    // Record can read this task after the creating role's turn has left its window.
+    if (!matches_content_marker(execution->spec.goal, default_forbidden_content_markers()))
+        detail.emplace_back("goal", execution->spec.goal);
     if (result) {
         JsonValue::Array phases;
         for (const auto &step : result.value().steps) {

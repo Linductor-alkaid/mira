@@ -136,9 +136,11 @@ ModelResponse send_message_call_at(std::string recipient, std::string content,
     return mira::testing::tool_call_response(tool_spec("send_message"), arguments, call_id);
 }
 
-ModelResponse create_task_call(std::string call_id = OperationId::generate().to_string()) {
-    return mira::testing::tool_call_response(
-        tool_spec("create_task"), R"({"goal":"Review the release","constraints":[]})", call_id);
+ModelResponse create_task_call(std::string goal = "Review the release") {
+    const auto args = to_json_string(
+        JsonValue::Object{{"goal", std::move(goal)}, {"constraints", JsonValue::Array{}}});
+    return mira::testing::tool_call_response(tool_spec("create_task"), args,
+                                             OperationId::generate().to_string());
 }
 
 ModelResponse commitment_tool_call(std::string wire_name, std::string arguments,
@@ -510,11 +512,16 @@ int role_messages_use_one_path_in_both_directions() {
 }
 
 int decision_role_receives_create_task_only_when_task_service_is_configured() {
+    std::string settlement;
     RoleFixture fixture;
     auto task_log = std::make_shared<SubagentTestLog>();
+    task_log->on_append = [&](const AppendRequest &event) {
+        if (event.payload.type == "MiraTaskAgentSettled")
+            settlement = event.payload.data;
+    };
     fixture.outward->script = {send_message_call("decision", "please create work"),
                                text_response("requested")};
-    fixture.decision->script = {create_task_call(), text_response("task dispatched")};
+    fixture.decision->script = {create_task_call("Check Secret=test-value"), text_response("task dispatched")};
     MIRA_CHECK(fixture.configure(true, task_log));
     MIRA_CHECK(fixture.runtime->accept_external_agent_message({"external-3", "start task"}));
     MIRA_CHECK(fixture.roles_log->wait("MiraAgentRoleLoopSettled", 2));
@@ -524,6 +531,8 @@ int decision_role_receives_create_task_only_when_task_service_is_configured() {
         return tool.wire_name == "create_task" && tool.has_side_effects;
     }));
     MIRA_CHECK(task_log->wait("MiraTaskAgentSettled"));
+    const auto data = parse_json(settlement);
+    MIRA_CHECK(data && data.value().find("outcome") && !data.value().find("goal"));
     return 0;
 }
 
@@ -538,7 +547,8 @@ int settled_task_enters_memory_with_or_without_handoff(bool handoff) {
     RoleFixture fixture;
     fixture.principal = memory.principal;
     fixture.outward->script = {send_message_call("decision", "create work"), text_response("requested")};
-    fixture.decision->script = {create_task_call(), text_response("created")};
+    const std::string goal = handoff ? "Review the changelog" : "Review the release";
+    fixture.decision->script = {create_task_call(goal), text_response("created")};
     fixture.task->blocked = true;
     const auto done = text_response(R"({"action":"done","reason":"reviewed"})");
     fixture.task->script = {done, done};
@@ -582,7 +592,12 @@ int settled_task_enters_memory_with_or_without_handoff(bool handoff) {
             const auto &event = input.events[i];
             if (event.task_id == task_id && event.payload.type == "MiraTaskAgentSettled") {
                 task_settlement = event.event_id;
-                proposal.memories.push_back({MemoryKind::Episode, {"Release review completed", {i}}});
+                const auto data = parse_json(event.payload.data);
+                const auto *intent = data ? data.value().find("goal") : nullptr;
+                const auto *outcome = data ? data.value().find("outcome") : nullptr;
+                if (intent && intent->as_string() && outcome && *outcome == JsonValue{"Completed"})
+                    proposal.memories.push_back(
+                        {MemoryKind::Episode, {"Completed: " + *intent->as_string(), {i}}});
             }
             if (event.task_id == task_id && event.payload.type == "LoopSettled")
                 loop_settlement = event.event_id;
@@ -635,7 +650,7 @@ int settled_task_enters_memory_with_or_without_handoff(bool handoff) {
     MIRA_CHECK(recalled && recalled.value().records.size() == 1);
     MIRA_CHECK(recalled.value().records.front().provenance == std::vector<EventId>{loop_settlement});
     MIRA_CHECK(recalled.value().records.front().verification == MemoryVerification::Observed);
-    query.exact_terms = {"Release review"};
+    query.exact_terms = {goal};
     const auto summaries = memory.memory->query(query);
     MIRA_CHECK(summaries && summaries.value().records.size() == 1);
     const auto &summary = summaries.value().records.front();
