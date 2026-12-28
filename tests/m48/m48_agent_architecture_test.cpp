@@ -551,14 +551,14 @@ int decision_role_receives_create_task_only_when_task_service_is_configured() {
     return 0;
 }
 
-int delivered_task_message_defers_only_the_sending_turn_until_settlement() {
+int settled_task_enters_memory_with_or_without_handoff(bool handoff) {
     mira::testing::MemoryAgentFixture memory;
     std::mutex mutex;
-    std::condition_variable cv;
     std::vector<AgentRole> turns;
     std::vector<std::string> task_events;
     std::vector<std::string> task_experiences;
     bool combined_with_outward_turn = false;
+    EventId loop_settlement;
     RoleFixture fixture;
     fixture.principal = memory.principal;
     fixture.outward->script = {send_message_call("decision", "create work"), text_response("requested")};
@@ -583,14 +583,16 @@ int delivered_task_message_defers_only_the_sending_turn_until_settlement() {
                     target = *id->as_string();
     const auto task_id = TaskId::parse(target);
     MIRA_CHECK(task_id);
-    {
-        const std::lock_guard lock(fixture.outward->mutex);
-        fixture.outward->script.push_back(send_message_call(target, "include release notes"));
-        fixture.outward->script.push_back(text_response("sent"));
+    if (handoff) {
+        {
+            const std::lock_guard lock(fixture.outward->mutex);
+            fixture.outward->script.push_back(send_message_call(target, "include release notes"));
+            fixture.outward->script.push_back(text_response("sent"));
+        }
+        MIRA_CHECK(fixture.runtime->accept_external_agent_message({"adjust", "update scope"}));
+        MIRA_CHECK(events->wait("MiraAgentMessageDelivered", 2));
+        MIRA_CHECK(events->wait("MiraAgentRoleLoopSettled", 3));
     }
-    MIRA_CHECK(fixture.runtime->accept_external_agent_message({"adjust", "update scope"}));
-    MIRA_CHECK(events->wait("MiraAgentMessageDelivered", 2));
-    MIRA_CHECK(events->wait("MiraAgentRoleLoopSettled", 3));
 
     MemoryAgentRuntimeConfig config;
     config.memory = memory.memory;
@@ -600,6 +602,8 @@ int delivered_task_message_defers_only_the_sending_turn_until_settlement() {
         const std::lock_guard lock(mutex);
         const auto before = turns.size();
         for (const auto &event : input.events) {
+            if (event.task_id == task_id && event.payload.type == "LoopSettled")
+                loop_settlement = event.event_id;
             if (event.payload.type == "MiraAgentRoleLoopSettled")
                 turns.push_back(input.work.role);
             if (event.task_id == task_id)
@@ -612,14 +616,14 @@ int delivered_task_message_defers_only_the_sending_turn_until_settlement() {
                     combined_with_outward_turn =
                         turns.size() > before && input.work.role == AgentRole::Outward;
             }
-        cv.notify_all();
         return MemoryAgentProposal{};
     };
     MIRA_CHECK(fixture.runtime->configure_memory_agent_service(std::move(config)));
-    MIRA_CHECK(events->wait("MiraAgentRoleMemoryDeferred"));
+    if (handoff)
+        MIRA_CHECK(events->wait("MiraAgentRoleMemoryDeferred"));
+    MIRA_CHECK(events->wait("MiraAgentRoleMemoryTimeWindowRecorded", 2));
     {
-        std::unique_lock lock(mutex);
-        MIRA_CHECK(cv.wait_for(lock, 3s, [&] { return turns.size() >= 2; }));
+        const std::lock_guard lock(mutex);
         MIRA_CHECK(std::ranges::count(turns, AgentRole::Outward) == 1);
         MIRA_CHECK(std::ranges::count(turns, AgentRole::Decision) == 1);
         MIRA_CHECK(task_events.empty());
@@ -629,18 +633,25 @@ int delivered_task_message_defers_only_the_sending_turn_until_settlement() {
     const auto snapshot = fixture.runtime->task_snapshot(*task_id);
     MIRA_CHECK(snapshot && snapshot.value().state == TaskState::Completed);
     const auto task_requests = fixture.task->recorded();
-    MIRA_CHECK(task_requests.size() == 2);
-    MIRA_CHECK(request_text(task_requests.back()).find("include release notes") != std::string::npos);
-    {
-        std::unique_lock lock(mutex);
-        MIRA_CHECK(cv.wait_for(lock, 3s, [&] { return turns.size() >= 3; }));
-    }
+    MIRA_CHECK(task_requests.size() == (handoff ? 2U : 1U));
+    if (handoff)
+        MIRA_CHECK(request_text(task_requests.back()).find("include release notes") != std::string::npos);
+    MIRA_CHECK(events->wait("MiraAgentRoleMemoryTimeWindowRecorded", 3));
     MIRA_CHECK(fixture.runtime->finish_shutdown().clean);
-    MIRA_CHECK(turns.size() == 3 && turns.back() == AgentRole::Outward);
-    MIRA_CHECK(combined_with_outward_turn);
-    MIRA_CHECK(std::ranges::count(task_events, "UserMessageInjected") == 1);
+    MIRA_CHECK(turns.size() == (handoff ? 3U : 2U));
+    MIRA_CHECK(!handoff || turns.back() == AgentRole::Outward);
+    MIRA_CHECK(combined_with_outward_turn == handoff);
+    MIRA_CHECK(events->count("MiraAgentRoleLoopSettled") == turns.size());
+    MIRA_CHECK(std::ranges::count(task_events, "UserMessageInjected") == (handoff ? 1 : 0));
     MIRA_CHECK(std::ranges::count(task_experiences, "LoopSettled") == 1);
     MIRA_CHECK(std::ranges::count(task_experiences, "MiraTaskAgentSettled") == 1);
+    MemoryQuery query;
+    query.scopes = {{MemoryScopeKind::Agent, "mira", memory.principal.tenant_id.to_string()}};
+    query.kinds = std::vector{MemoryKind::Episode};
+    query.exact_terms = {"task completed"};
+    const auto recalled = memory.memory->query(query);
+    MIRA_CHECK(recalled && recalled.value().records.size() == 1);
+    MIRA_CHECK(recalled.value().records.front().provenance == std::vector<EventId>{loop_settlement});
     return 0;
 }
 
@@ -1159,7 +1170,8 @@ int main() {
     MIRA_CHECK(external_input_wakes_outward_and_outward_notifies_decision() == 0);
     MIRA_CHECK(role_messages_use_one_path_in_both_directions() == 0);
     MIRA_CHECK(decision_role_receives_create_task_only_when_task_service_is_configured() == 0);
-    MIRA_CHECK(delivered_task_message_defers_only_the_sending_turn_until_settlement() == 0);
+    MIRA_CHECK(settled_task_enters_memory_with_or_without_handoff(false) == 0);
+    MIRA_CHECK(settled_task_enters_memory_with_or_without_handoff(true) == 0);
     MIRA_CHECK(decision_role_uses_the_commitment_service_tools() == 0);
     MIRA_CHECK(commitment_due_wakes_decision_without_creating_task() == 0);
     MIRA_CHECK(commitment_due_restart_reuses_delivery_evidence() == 0);

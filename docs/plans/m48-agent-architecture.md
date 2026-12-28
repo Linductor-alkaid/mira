@@ -278,6 +278,24 @@
     重建相关目标后，`ctest --test-dir build/debug -R '^mira_(m48_.*|m36_memory_agent.*|m4_(checkpoint|recovery)|m3_(agent_loop|action_dispatch|conversation_projection))_test$' -j3 --output-on-failure`
     15/15 通过，`mira_m48_role_memory_time_window_test` 另跑 `--repeat until-fail:5` 全部通过。
     架构、文档和 `git diff --check` 通过。
+  - [x] `M48-05ab` 未收到交接消息的独立任务在结算后进入既有 Record。按
+    [DEC-331 §4.2](../decisions/DEC-331-memory-consolidation-lifecycle.md#L191)，从
+    [创建工具回执](../../src/model/loop_support.hpp#L269)保留任务 ID，供[角色窗口](../../src/model/agent_role_runtime_memory.cpp#L227)
+    定位已结算的任务来源。不让决策回合等任务结束；已安排的角色交接仍由发送方处理，跳过后解除占用。
+    验证记录（2026-12-21）：Linux Debug、模拟器、脚本模型、共享事件库与 SQLite。
+    [双场景测试](../../tests/m48/m48_agent_architecture_test.cpp#L554)修改前独立任务结束后等不到第三次 Record；
+    修改后阻塞任务时先完成两个角色回合的整理，释放后不需新消息就能补记。独立执行和对外交接两种场景
+    均只收到一次任务循环和任务结算经历，SQLite 仅检索到一条 `task completed`，来源为该任务的
+    `LoopSettled`。无新输入时的补记依赖已开启的时间扫描，不验证重启恢复或运行中进度。
+    重建相关目标后，`ctest --test-dir build/debug -R '^mira_(m48_.*|m36_memory_agent.*|m3_(agent_loop|tool_loop|conversation_loop|conversation_projection))_test$' -j3 --output-on-failure`
+    首轮 13/14，[时间窗口用例](../../tests/m48/m48_role_memory_time_window_test.cpp#L483)的五次结算 ID 顺序断言失败一次；
+    未修改代码重跑 14/14 通过。`mira_m48_agent_architecture_test` 与 `mira_m48_role_memory_time_window_test`
+    并行 `-j2 --repeat until-fail:5` 各通过 5 次。首轮失败原因未定位，由 Mira Maintainers 在 Linux Debug
+    并行回归时继续跟踪。架构、文档和 `git diff --check` 通过。
+  - [ ] 待复核：上述可检索的是[确定性完成记录](../../src/context/memory_consolidation.cpp#L217)，不是模型整理的任务内容。
+    实测以 `MiraTaskAgentSettled` 为引用提出 `Episode` 后，未检索到对应摘要。模型候选被标为
+    [Unverified](../../src/context/memory_agent_jobs.cpp#L804)，而 [Episode 最低要求 Observed](../../src/context/memory_contracts.cpp#L393)，
+    [现有准入](../../src/context/memory_consolidation.cpp#L389)会拒绝该候选。本项未改变准入或将摘要提升为已观察事实。
   - [x] 移除 `InteractionCoordinator` 的历史记忆装配路径：删除 `set_memory_service()`、
     `MemoryWork`/settled-memory 恢复、偏好意图和忘记 API 及其旧实现文件；保留协调器的输入台账、
     路由、投递和宿主控制职责。旧 M30 协调器记忆测试不迁移为新入口；直接记忆与 M48 Runtime

@@ -199,6 +199,17 @@ Result<AgentRoleRuntime::RoleMemoryPrefix> AgentRoleRuntime::find_role_memory_pr
     std::map<std::string, Schedule> pending;
     std::optional<SettledTasks> settled;
     std::map<TaskId, SessionSequence> handoffs;
+    std::map<TaskId, SessionSequence> created;
+    std::map<std::string, TaskId> assigned;
+    const auto task_settled = [&](TaskId target) {
+        if (!settled) {
+            auto ranges = settled_task_ranges(*events_, runtime_id_);
+            settled.emplace();
+            if (ranges)
+                *settled = std::move(ranges).value();
+        }
+        return settled->contains(target);
+    };
     const auto consume = [&](const EventEnvelope &event) {
         const auto &type = event.payload.type;
         if (is_role_settlement(event, task)) {
@@ -211,6 +222,15 @@ Result<AgentRoleRuntime::RoleMemoryPrefix> AgentRoleRuntime::find_role_memory_pr
             prefix.history_end = end && end->as_integer() && *end->as_integer() > 0
                                      ? static_cast<std::size_t>(*end->as_integer())
                                      : 0;
+            return;
+        }
+        if (role == AgentRole::Decision && event.task_id == task && type == "ToolExecuted") {
+            const auto payload = parse_json(event.payload.data);
+            const auto *detail = payload ? payload.value().find("detail") : nullptr;
+            const auto *id = detail ? detail->find("created_task_id") : nullptr;
+            const auto target = id && id->as_string() ? TaskId::parse(*id->as_string()) : std::nullopt;
+            if (target)
+                created.emplace(*target, event.session_sequence);
             return;
         }
         if (type != "MiraAgentMessageScheduled" && type != "MiraAgentMessageDelivered" &&
@@ -227,28 +247,30 @@ Result<AgentRoleRuntime::RoleMemoryPrefix> AgentRoleRuntime::find_role_memory_pr
         if (type == "MiraAgentMessageScheduled") {
             const auto *sender = payload.value().find("sender");
             const auto *kind = payload.value().find("recipient_kind");
-            if (event.task_id == task)
+            if (event.task_id == task) {
                 pending.emplace(*id->as_string(), before);
-            else if (sender && sender->as_string() && *sender->as_string() == agent_role_name(role) &&
-                     kind && kind->as_string() && *kind->as_string() == "task" && event.task_id)
-                pending.emplace(*id->as_string(),
-                                Schedule{prefix.latest, prefix.history_end, event.task_id});
+            } else if (event.task_id && kind && kind->as_string() && *kind->as_string() == "task" &&
+                       sender && sender->as_string()) {
+                // Explicit handoffs belong to the sender, not necessarily the creator.
+                const auto &from = *sender->as_string();
+                if (role == AgentRole::Decision && (from == "outward" || from == "decision"))
+                    assigned.emplace(*id->as_string(), *event.task_id);
+                if (from == agent_role_name(role))
+                    pending.emplace(*id->as_string(),
+                                    Schedule{prefix.latest, prefix.history_end, event.task_id});
+            }
             return;
         }
+        if (type == "MiraAgentMessageSkipped")
+            assigned.erase(*id->as_string());
         const auto message = pending.find(*id->as_string());
         if (message == pending.end())
             return;
         const auto &schedule = message->second;
         if (type == "MiraAgentMessageDelivered" && schedule.target) {
-            if (!settled) {
-                auto ranges = settled_task_ranges(*events_, runtime_id_);
-                settled.emplace();
-                if (ranges)
-                    *settled = std::move(ranges).value();
-            }
             // Keep an unresolved handoff open, including an unreadable task
             // index. It cannot invalidate an earlier closed settlement.
-            if (!settled->contains(*schedule.target))
+            if (!task_settled(*schedule.target))
                 return;
             // Repeated sends to one task may be delivered out of order.
             auto [first, inserted] = handoffs.emplace(*schedule.target, schedule.previous_settlement);
@@ -309,6 +331,13 @@ Result<AgentRoleRuntime::RoleMemoryPrefix> AgentRoleRuntime::find_role_memory_pr
             prefix.closed = schedule.previous_settlement;
             prefix.history_end = schedule.history_end;
         }
+    // Creation never delays its turn. A later scan can add the task alone
+    // even when Record has already consumed the decision prefix.
+    for (const auto &[id, target] : assigned)
+        created.erase(target);
+    for (const auto &[target, sequence] : created)
+        if (sequence < prefix.closed && task_settled(target))
+            prefix.handoffs.push_back(settled->at(target));
     for (const auto &[target, previous_settlement] : handoffs)
         if (previous_settlement < prefix.closed)
             prefix.handoffs.push_back(settled->at(target));

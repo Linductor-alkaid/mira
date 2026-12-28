@@ -266,6 +266,12 @@ struct ToolBatch final {
             detail.emplace_back("failed", record.value().failed);
             if (record.value().execution_uncertain)
                 detail.emplace_back("execution_uncertain", true);
+            // Preserve the link to the independent task, not the tool result payload.
+            if (proposal.wire_name == "create_task" && !record.value().failed) {
+                const auto *id = record.value().result.find("task_id");
+                if (id && id->as_string() && TaskId::parse(*id->as_string()))
+                    detail.emplace_back("created_task_id", *id->as_string());
+            }
             emit(skipped ? "ToolSkipped" : "ToolExecuted", std::move(detail));
             if (!summary.empty())
                 summary += ";";

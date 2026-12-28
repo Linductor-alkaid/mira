@@ -472,6 +472,8 @@ loop.set_tool_registry(registry);
   每项派发前检查取消和截止时间；批中收到更正时，剩余项发 `ToolSkipped`，不计执行次数。
   环境循环回填未执行原因；对话循环回填 `failed=true`、结果含 `executed=false` 的原生回执。
 - 注册表返回记录后发 `ToolExecuted`（wire_name、operation_id、failed、参数摘要 digest），不携带原始参数或结果载荷。
+  成功的 `create_task` 额外保留启动回执中的 `created_task_id`，供记忆整理关联任务分区。
+  它不是任务完成证明，决策回合不等待任务结束。见 [DEC-331 §4.2](../decisions/DEC-331-memory-consolidation-lifecycle.md)。
   内建工具处理函数返回 `ExecutionUncertain` 时，保留 `failed=true` 并额外标记
   `execution_uncertain=true`，模型错误摘要带 `ExecutionUncertain: ` 前缀；行为经历记为结果不确定。
   失败记录也会产生此事件，不能据此断言处理函数已生效、目标已完成或重启后不会重复执行（[DEC-303](../decisions/DEC-303-task-convergence.md)）。
