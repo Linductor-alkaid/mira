@@ -7,7 +7,6 @@
 #include <algorithm>
 
 namespace mira {
-namespace {
 Error service_error(ErrorCode code, std::string message) {
     Error error;
     error.code = code;
@@ -15,7 +14,6 @@ Error service_error(ErrorCode code, std::string message) {
     error.safe_message = std::move(message);
     return error;
 }
-} // namespace
 
 Result<ServiceStorage> ServiceStorage::open(const ServiceConfig &config) {
     if (config.data_directory.empty() || config.agent_id.is_nil() || !config.memory_bytes)
@@ -88,6 +86,9 @@ MemoryAgentRuntimeConfig ServiceStorage::memory_config() const {
 }
 
 Result<void> ServiceStorage::close() {
+    if (!intake)
+        return {};
+    const std::lock_guard lock(*intake);
     if (!goals)
         return {};
     if (auto flushed = events->flush(Durability::ProcessCrash); !flushed)

@@ -183,7 +183,7 @@ InteractionCoordinator::Impl::store_context(const PrincipalTaskEntry &task,
     if (task.source_artifacts.empty() || task.source_artifacts.size() > config.max_inputs_per_task)
         return recovery_error(ErrorCode::ResourceExhausted, "work provenance exceeds its bound");
     for (const auto &ref : task.source_artifacts)
-        sources.emplace_back(interaction_support::artifact_json(ref));
+        sources.emplace_back(json_artifact_reference(ref));
     JsonValue::Object json{{"schema", "mira.interaction.work.v1"},
                            {"tenant", principal.tenant_id.to_string()},
                            {"user", principal.user_id.to_string()},

@@ -5,7 +5,11 @@
 #include <mira/sqlite_goal_store.hpp>
 #include <mira/sqlite_memory_store.hpp>
 
+#include <mutex>
+
 namespace mira {
+
+[[nodiscard]] Error service_error(ErrorCode code, std::string message);
 
 // Private to the managed service. Destroy the borrowing Runtime before closing
 // storage: the commitment service borrows goals, and memory borrows artifacts.
@@ -16,11 +20,14 @@ struct ServiceStorage final {
     std::shared_ptr<FileArtifactStore> artifacts;
     std::shared_ptr<SqliteMemoryStore> memory;
     std::shared_ptr<FileEventStore> events;
+    std::unique_ptr<std::timed_mutex> intake = std::make_unique<std::timed_mutex>();
 
     [[nodiscard]] static Result<ServiceStorage> open(const ServiceConfig &config);
     [[nodiscard]] AgentRoleRuntimeConfig role_config() const;
     [[nodiscard]] TaskAgentRuntimeConfig task_config() const;
     [[nodiscard]] MemoryAgentRuntimeConfig memory_config() const;
+    [[nodiscard]] IntakeReceipt receive(const ServiceConfig &config, MiraRuntime &runtime,
+                                        const InboundMessage &message, const HostWait &wait);
     [[nodiscard]] Result<void> close();
 };
 

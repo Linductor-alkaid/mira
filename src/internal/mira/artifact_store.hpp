@@ -25,6 +25,34 @@ struct ArtifactDescriptor final {
     SchemaVersion content_schema;
 };
 
+// Compact reference for sensitive UTF-8 JSON originals (schema 1.0).
+inline JsonValue json_artifact_reference(const ArtifactDescriptor &ref) {
+    return JsonValue::Object{
+        {"id", ref.id.to_string()}, {"digest", ref.digest.to_string()}, {"bytes", ref.byte_size}};
+}
+
+inline std::optional<ArtifactDescriptor> sensitive_json_artifact(const JsonValue &json) {
+    const auto *id = json.find("id");
+    const auto *digest = json.find("digest");
+    const auto *bytes = json.find("bytes");
+    if (!id || !id->is_string() || !digest || !digest->is_string() || !bytes ||
+        !bytes->is_integer() || bytes->as_integer().value() <= 0)
+        return std::nullopt;
+    const auto parsed_id = ArtifactId::parse(*id->as_string());
+    const auto parsed_digest = digest_from_hex(*digest->as_string());
+    if (!parsed_id || parsed_id->is_nil() || !parsed_digest)
+        return std::nullopt;
+    ArtifactDescriptor result;
+    result.id = *parsed_id;
+    result.digest = *parsed_digest;
+    result.byte_size = static_cast<std::uint64_t>(bytes->as_integer().value());
+    result.encoding = ArtifactEncoding::Utf8;
+    result.media_type = "application/json";
+    result.sensitivity = Sensitivity::Sensitive;
+    result.content_schema = {1, 0};
+    return result;
+}
+
 struct ArtifactWriteSpec final {
     std::string media_type = "application/octet-stream";
     ArtifactEncoding encoding = ArtifactEncoding::Binary;

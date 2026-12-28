@@ -20,38 +20,17 @@ inline std::optional<RouteIntent> parse_intent(std::string_view name) {
     return std::nullopt;
 }
 
-inline JsonValue artifact_json(const ArtifactDescriptor &ref) {
-    return JsonValue::Object{
-        {"id", ref.id.to_string()}, {"digest", ref.digest.to_string()}, {"bytes", ref.byte_size}};
-}
-
 inline Result<ArtifactDescriptor> artifact_from_json(const JsonValue &json) {
-    const auto *id = json.find("id");
-    const auto *digest = json.find("digest");
-    const auto *bytes = json.find("bytes");
-    if (!id || !id->is_string() || !digest || !digest->is_string() || !bytes ||
-        !bytes->is_integer() || bytes->as_integer().value() <= 0)
-        return recovery_error(ErrorCode::DataLoss, "invalid interaction artifact reference");
-    const auto parsed_id = ArtifactId::parse(*id->as_string());
-    const auto parsed_digest = digest_from_hex(*digest->as_string());
-    if (!parsed_id || parsed_id->is_nil() || !parsed_digest)
-        return recovery_error(ErrorCode::DataLoss, "invalid interaction artifact identity");
-    ArtifactDescriptor result;
-    result.id = *parsed_id;
-    result.digest = *parsed_digest;
-    result.byte_size = static_cast<std::uint64_t>(bytes->as_integer().value());
-    result.encoding = ArtifactEncoding::Utf8;
-    result.media_type = "application/json";
-    result.sensitivity = Sensitivity::Sensitive;
-    result.content_schema = {1, 0};
-    return result;
+    if (auto ref = sensitive_json_artifact(json))
+        return *ref;
+    return recovery_error(ErrorCode::DataLoss, "invalid interaction artifact reference");
 }
 
 inline void recovery_fields(JsonValue::Object &json, const LedgerEntry &entry) {
     if (entry.input_ref)
-        json.emplace_back("input_ref", artifact_json(*entry.input_ref));
+        json.emplace_back("input_ref", json_artifact_reference(*entry.input_ref));
     if (entry.context_ref)
-        json.emplace_back("context_ref", artifact_json(*entry.context_ref));
+        json.emplace_back("context_ref", json_artifact_reference(*entry.context_ref));
     if (entry.clarification_for)
         json.emplace_back("clarification_for", *entry.clarification_for);
     if (entry.resolved_by)

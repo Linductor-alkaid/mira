@@ -724,6 +724,15 @@ Result<void> FileEventStore::ensure_loaded() const {
     return {};
 }
 
+Result<std::optional<EventEnvelope>> FileEventStore::find(EventId id) const {
+    if (auto loaded = ensure_loaded(); !loaded)
+        return loaded.error();
+    std::lock_guard lock(impl_->mutex);
+    if (impl_->read_only)
+        return error(ErrorCode::DataLoss, "event store is read-only after recovery");
+    return impl_->memory.find(id);
+}
+
 Result<EventPage> FileEventStore::read(const EventQuery &query) const {
     if (auto loaded = ensure_loaded(); !loaded)
         return loaded.error();

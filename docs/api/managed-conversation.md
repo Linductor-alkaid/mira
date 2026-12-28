@@ -51,6 +51,8 @@ config.memory   = {"notes", true, {"worker"}};
 
 ## 收件与核对
 
+[M46-04f](../plans/m46-conversation-capability.md) 已验证内部首次受理及重投核对，**尚不能从宿主调用**。交给对外角色失败时，内部回执仍为 `Accepted`，`reason` 说明这次交接为何未完成。不要根据 `reason` 另发新件，也不要把重投时没有错误解释成角色已处理。未结续办和公开查询仍待接线。
+
 `receive(InboundMessage, HostWait)` 是唯一消息入口。`InputReference` 携带路由和来源内稳定的输入 ID；消息另含正文和可选原件引用。更正使用新 ID，可引用旧件。宿主不能指定会话、任务模式、历史或如何记忆。等待使用单调时钟期限和可选停止信号，停止等待不等于取消已受理工作。
 
 | `IntakeReceipt.state` | 宿主如何处理 |

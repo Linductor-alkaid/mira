@@ -194,6 +194,7 @@ class FileEventStore final : public IEventStore {
     Result<StoreRecoveryReport> recover(const RecoveryOptions &) override;
     Result<void> flush(Durability) override;
     [[nodiscard]] const std::filesystem::path &root() const noexcept;
+    [[nodiscard]] Result<std::optional<EventEnvelope>> find(EventId) const;
     [[nodiscard]] bool read_only() const noexcept;
     [[nodiscard]] Result<std::uint64_t> log_bytes() const;
 

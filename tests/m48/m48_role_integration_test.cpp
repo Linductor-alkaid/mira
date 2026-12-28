@@ -248,6 +248,168 @@ ModelEntry scripted_entry(std::string key, DeploymentScript &script) {
             }};
 }
 
+int durable_outward_intake() {
+    Deployment deployment;
+    auto &config = deployment.config;
+    DeploymentScript script;
+    config.environment = std::make_shared<adapters::simulator::SimulatorEnvironment>();
+    config.models = {scripted_entry("main", script)};
+    config.routes = {{"account", "chat", "room"},
+                     {"account", "chat", "elsewhere"},
+                     {"account", "mail", "inbox"}};
+    bool authorized = true;
+    config.channel.authorized = [&](const HostRoute &, HostAccess access) {
+        return authorized && access == HostAccess::Receive;
+    };
+    std::atomic<int> sent{};
+    config.channel.send = [&](const HostRoute &, std::string_view, const OperationContext &) {
+        ++sent;
+        return DeliveryState::Delivered;
+    };
+    const InboundMessage first{{config.routes[0], "42"}, "firstmarker", {}};
+    const InboundMessage correction{{config.routes[2], "42"}, "correctionmarker", first.input};
+    const InboundMessage pending{{config.routes[0], "43"}, "pendingmarker", {}};
+    const auto wait = [] { return HostWait{std::chrono::steady_clock::now() + 5s, {}}; };
+    std::optional<Id128> initial_id, pending_id;
+    for (bool restart : {false, true}) {
+        auto opened = ServiceStorage::open(config);
+        MIRA_CHECK(opened);
+        auto &storage = opened.value();
+        MiraRuntime runtime(config.executor, storage.runtime_id);
+        MIRA_CHECK(runtime.initialize(config.environment, 3s, storage.principal));
+        auto agents = ServiceAgents::assemble(config, storage);
+        MIRA_CHECK(agents && std::move(agents).value().configure(runtime));
+        const auto receive = [&](const InboundMessage &message) {
+            return storage.receive(config, runtime, message, wait());
+        };
+        if (!restart) {
+            auto stopped = wait();
+            stopped.stop_requested = [] { return true; };
+            auto cancelled = storage.receive(config, runtime, first, stopped);
+            MIRA_CHECK(cancelled.state == IntakeState::Rejected && cancelled.reason &&
+                       cancelled.reason->code == ErrorCode::Cancelled);
+            auto expired = storage.receive(config, runtime, first, {});
+            MIRA_CHECK(expired.state == IntakeState::Rejected && expired.reason &&
+                       expired.reason->code == ErrorCode::DeadlineExceeded);
+            auto unknown = first;
+            unknown.input.route.source = "unbound";
+            MIRA_CHECK(receive(unknown).state == IntakeState::Rejected);
+            MIRA_CHECK(
+                storage.events->read_sources({"MiraExternalInputAccepted", storage.runtime_id})
+                    .value()
+                    .sources.empty());
+
+            // The artifact alone does not constitute acceptance. Force the actual
+            // log over its byte limit, then restore space and retry the same input.
+            const auto log = storage.events->root() / "events.log";
+            std::ofstream(log, std::ios::app).close();
+            const auto size = std::filesystem::file_size(log);
+            std::filesystem::resize_file(log, config.memory_bytes);
+            const auto full = receive(first);
+            std::filesystem::resize_file(log, size);
+            MIRA_CHECK(full.state == IntakeState::Rejected && !full.acceptance && full.reason &&
+                       full.reason->code == ErrorCode::ResourceExhausted);
+            MIRA_CHECK(script.outward->recorded().empty());
+
+            // Two callers submit the same input. The model cannot finish until
+            // both have returned and a second channel has delivered its correction.
+            script.outward->blocked = true;
+            mira::testing::RuntimeExecutor ingress{2};
+            std::promise<void> start;
+            auto ready = start.get_future().share();
+            const auto submit = [&] {
+                ready.wait();
+                return receive(first);
+            };
+            auto a = ingress.executor.submit_auto(submit);
+            auto b = ingress.executor.submit_auto(submit);
+            start.set_value();
+            auto one = a.get();
+            auto two = b.get();
+            MIRA_CHECK(one.state == IntakeState::Accepted && !one.reason && one.acceptance);
+            initial_id = one.acceptance;
+            MIRA_CHECK(two.state == IntakeState::Accepted && two.acceptance == initial_id &&
+                       !two.reason);
+            MIRA_CHECK(script.outward->wait_entered());
+            const auto next = receive(correction);
+            script.outward->release();
+            MIRA_CHECK(next.state == IntakeState::Accepted && next.acceptance &&
+                       next.acceptance != initial_id && !next.reason);
+            MIRA_CHECK(
+                wait_for_events(*storage.events, storage.runtime_id, "MiraAgentRoleCheckpoint", 2));
+            const auto requests = script.outward->recorded();
+            MIRA_CHECK(requests.size() == 2);
+            const auto text = request_text(requests.back());
+            MIRA_CHECK(text.find("firstmarker") < text.find("correctionmarker") &&
+                       text.find("correctionmarker") != std::string::npos);
+            MIRA_CHECK(
+                text.find(
+                    R"("input":{"source":"account","channel":"mail","destination":"inbox","input_id":"42"})") !=
+                std::string::npos);
+            MIRA_CHECK(
+                text.find(
+                    R"("refers_to":{"source":"account","channel":"chat","destination":"room","input_id":"42"})") !=
+                std::string::npos);
+            // A role stopping after intake cannot turn an accepted item into a rejection.
+            MIRA_CHECK(runtime.close_agent_role_runtime(3s));
+            auto held = receive(pending);
+            MIRA_CHECK(held.state == IntakeState::Accepted && held.reason && held.acceptance);
+            pending_id = held.acceptance;
+        }
+        authorized = false;
+        auto denied = receive(first);
+        MIRA_CHECK(denied.state == IntakeState::Rejected && !denied.acceptance && denied.reason &&
+                   denied.reason->code == ErrorCode::PermissionDenied);
+        authorized = true;
+        MIRA_CHECK(receive(first).acceptance == initial_id &&
+                   receive(pending).acceptance == pending_id);
+        for (const auto &conflict : {InboundMessage{first.input, "changed", {}},
+                                     InboundMessage{{config.routes[1], "42"}, first.text, {}},
+                                     InboundMessage{first.input, first.text, correction.input}}) {
+            auto result = receive(conflict);
+            MIRA_CHECK(result.state == IntakeState::Rejected && !result.acceptance &&
+                       result.reason && result.reason->code == ErrorCode::AlreadyExists);
+        }
+        auto page = storage.events->read({agent_role_session(storage.runtime_id), {}, 4096});
+        MIRA_CHECK(page);
+        int accepted = 0, offered = 0;
+        for (const auto &event : page.value().events) {
+            if (event.payload.type == "MiraExternalInputAccepted") {
+                ++accepted;
+                MIRA_CHECK(event.payload.data.find("marker") == std::string::npos);
+                auto ref = sensitive_json_artifact(parse_json(event.payload.data).value());
+                MIRA_CHECK(ref);
+                auto original = storage.artifacts->open(*ref);
+                MIRA_CHECK(original);
+                const auto &bytes = original.value().bytes();
+                const std::string body(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+                if (event.event_id.value == pending_id) {
+                    MIRA_CHECK(body.find("pendingmarker") != std::string::npos);
+                    if (restart) {
+                        MIRA_CHECK(storage.artifacts->erase({ref->id, "simulate lost original"}));
+                        auto lost = receive(pending);
+                        MIRA_CHECK(lost.state == IntakeState::WriteUncertain && lost.reason &&
+                                   !lost.acceptance);
+                    }
+                } else
+                    MIRA_CHECK(request_text(script.outward->recorded().back()).find(body) !=
+                               std::string::npos);
+            } else if (event.payload.type == "MiraAgentRoleMessageOffered") {
+                ++offered;
+                MIRA_CHECK(accepted == offered);
+                if (offered == 1)
+                    MIRA_CHECK(event.payload.data.find(initial_id->to_string()) !=
+                               std::string::npos);
+            }
+        }
+        MIRA_CHECK(accepted == 3 && offered == 2);
+        MIRA_CHECK(runtime.finish_shutdown().clean);
+    }
+    MIRA_CHECK(script.outward->recorded().size() == 2 && sent == 0);
+    MIRA_CHECK(script.decision->recorded().empty() && script.task->recorded().empty());
+    return 0;
+}
+
 int autonomous_role_models() {
     Deployment deployment;
     auto &config = deployment.config;
@@ -820,6 +982,7 @@ int late_publication_does_not_resume_cancelled_inference() {
 int main() {
     MIRA_CHECK(storage_open_and_failure_recovery() == 0);
     MIRA_CHECK(deployment_model_factory_failures() == 0);
+    MIRA_CHECK(durable_outward_intake() == 0);
     MIRA_CHECK(autonomous_role_models() == 0);
     MIRA_CHECK(task_effect_and_goal_are_independent() == 0);
     MIRA_CHECK(task_input_withdrawn_before_execution() == 0);

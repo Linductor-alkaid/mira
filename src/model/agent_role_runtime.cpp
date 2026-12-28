@@ -35,11 +35,26 @@ std::string message_body(std::string_view encoded) {
 
 } // namespace
 
+SessionId agent_role_session(RuntimeId runtime_id) {
+    return SessionId{context_asset_id_from_seed("mira.roles:" + runtime_id.to_string()).value};
+}
+
+ExternalAgentMessage::ExternalAgentMessage(std::string id, std::string content, JsonValue input,
+                                           JsonValue refers_to)
+    : input_id(std::move(id)) {
+    if (content.empty())
+        return;
+    JsonValue::Object message{{"sender", "external"}, {"content", std::move(content)}};
+    if (!input.is_null())
+        message.emplace_back("input", std::move(input));
+    if (!refers_to.is_null())
+        message.emplace_back("refers_to", std::move(refers_to));
+    encoded = to_json_string(std::move(message));
+}
+
 AgentRoleRuntime::AgentRoleRuntime(kairo::Executor &executor, RuntimeId runtime_id,
                                    AgentRoleRuntimeConfig config, const PrincipalContext &principal)
-    : executor_(executor), runtime_id_(runtime_id),
-      event_session_(
-          SessionId{context_asset_id_from_seed("mira.roles:" + runtime_id.to_string()).value}),
+    : executor_(executor), runtime_id_(runtime_id), event_session_(agent_role_session(runtime_id)),
       events_(std::move(config.events)) {
     auto &loop_config = config.loop;
     memory_time_window_ = loop_config.memory_time_window;
@@ -123,12 +138,10 @@ Result<void> AgentRoleRuntime::append_event(std::string type, JsonValue payload,
 Result<ExternalAgentReceipt>
 AgentRoleRuntime::accept_external(ExternalAgentMessage message, const OperationContext &context,
                                   std::shared_ptr<TaskAgentRuntime> tasks) {
-    if (message.input_id.empty() || message.content.empty())
+    if (message.input_id.empty() || message.encoded.empty())
         return role_error(ErrorCode::InvalidArgument, "external message id and content are required");
-    auto content = to_json_string(JsonValue{
-        JsonValue::Object{{"sender", "external"}, {"content", std::move(message.content)}}});
-    auto admitted = receive(AgentRole::Outward, message.input_id, std::move(content), context,
-                            std::move(tasks));
+    auto admitted = receive(AgentRole::Outward, message.input_id, std::move(message.encoded),
+                            context, std::move(tasks));
     if (!admitted)
         return admitted.error();
     return ExternalAgentReceipt{std::move(message.input_id), admitted.value()};
