@@ -140,12 +140,12 @@ struct RoleFixture final {
     std::shared_ptr<SubagentProbe> task = std::make_shared<SubagentProbe>();
     std::shared_ptr<SubagentTestLog> roles_log;
     PrincipalContext principal;
-    std::shared_ptr<IEventStore> durable_events;
+    AgentRoleRuntimeConfig roles{roles_log};
+    TaskAgentRuntimeConfig tasks;
     std::shared_ptr<adapters::simulator::SimulatorEnvironment> environment =
         std::make_shared<adapters::simulator::SimulatorEnvironment>();
     std::shared_ptr<ILoopVerifier> verifier;
     TaskActionDispatcherFactory dispatcher;
-    SqliteGoalStore *goals = nullptr;
     std::unique_ptr<MiraRuntime> runtime;
 
     explicit RoleFixture(std::shared_ptr<SubagentTestLog> shared_log = {},
@@ -167,7 +167,6 @@ struct RoleFixture final {
 
         outward->resolve_tool_names = true;
         decision->resolve_tool_names = true;
-        AgentRoleRuntimeConfig roles(durable_events ? durable_events : roles_log);
         if (!principal.tenant_id.is_nil()) {
             roles.loop.memory_time_window = 1ms;
             roles.loop.memory_time_scan_interval = 50ms;
@@ -180,23 +179,22 @@ struct RoleFixture final {
         roles.loop.tools = std::make_shared<BuiltinToolRegistry>();
         roles.loop.context_retriever = std::move(context_retriever);
         roles.loop.external_publisher = std::move(external_publisher);
-        if (goals)
-            roles.commitments = SqliteCommitmentService::for_deployment(*goals);
-        else if (commitments)
+        if (commitments)
             roles.commitments = [commitments](const PrincipalContext &) { return commitments; };
         if (with_tasks) {
-            if (!task_events)
-                task_events = durable_events ? durable_events : roles_log;
+            if (task_events)
+                tasks.events = std::move(task_events);
+            if (!tasks.events)
+                tasks.events = roles.events;
+            if (!tasks.artifacts)
+                tasks.artifacts = std::make_shared<MemoryArtifactStore>();
             task->resolve_tool_names = true;
             if (task->script.empty())
                 task->script = {text_response(R"({"action":"done","reason":"task verified"})")};
-            TaskAgentRuntimeConfig tasks;
             tasks.router = roles.loop.router;
             tasks.providers = {std::make_shared<SubagentProbeProvider>(*profile, task)};
             tasks.profile = profile->id;
             tasks.tools = roles.loop.tools;
-            tasks.events = std::move(task_events);
-            tasks.artifacts = std::make_shared<MemoryArtifactStore>();
             tasks.action_dispatcher_factory = dispatcher;
             tasks.verifier_factory =
                 [custom =

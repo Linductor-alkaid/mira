@@ -89,6 +89,19 @@
 Kairo 在执行器关闭前保留 worker 注册信息；[角色](../../src/model/agent_role_runtime.cpp)、[任务](../../src/model/task_agent_runtime.cpp)及[记忆](../../src/context/memory_agent_jobs.cpp)回调不通过注册项延长旧业务对象的寿命。
 这项验证只覆盖内部运行与重开，不代表唯一服务已能持久收件或对外发布，见 [M46 §2](../plans/m46-conversation-capability.md)。
 
+### M46-04b 落地：同一部署的存储与重开
+
+[ServiceStorage](../../src/host/service_storage.cpp) 是服务内部的存储所有者，不是宿主入口。
+`data_directory/<agent_id>/` 以稳定身份分区；切换渠道不改变目录、Runtime 身份或记忆范围。
+先独占 `goals.db`，再恢复 `artifacts/`、打开 `memory.db`、检查 `events/` 日志可恢复且可追加。
+任何一步失败均返回错误并释放已取得的资源，不换成临时库，不删除先前的数据目录。
+
+- 对外和决策共用部署约定服务，任务使用文件工件，记忆库引用同一工件库。四个角色使用同一事件日志，记忆整理按页持久化。身份分区键不表示外来消息的作者，见 [DEC-328](../decisions/DEC-328-managed-conversation-assembly-gate.md)。
+- 记忆库及其伴随文件、事件日志分别按 `memory_bytes` 限制字节，`FileEventStore` 使用 `max_events=0` 配合正字节上限，不另设条数阈值。这不是整个目录的合计预算；达到局部上限会拒绝写入，不会自动按重要性清理到 70%。
+- 先关闭并释放借用存储的 Runtime，再刷新日志、关闭记忆和目标库并释放句柄。刷新失败保留存储并报告错误，可重试关闭。最后才由外部所有者关闭执行器。
+
+本项只在[角色集成测试](../../tests/m48/m48_role_integration_test.cpp)中装配；公开 `open` 不创建目录或打开存储。
+
 ## 5. 受限环境的拟议验收
 
 只用新版，按[入口 §4](conversation-cutover.md)在 `open` 前完成隔离。先由 Mira Maintainers 构造可控顺序，再与 Mirage 集成者验证实际平台边界。

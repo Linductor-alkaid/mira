@@ -3134,6 +3134,8 @@ Result<std::unique_ptr<SqliteMemoryStore>> SqliteMemoryStore::open(kairo::Execut
     channel_config.max_pending = options.max_pending_requests;
     channel_config.operation_timeout = options.operation_timeout;
     auto channel = std::make_unique<StoreChannel>(executor, handle.get(), channel_config);
+    if (channel->closed())
+        return store_error(ErrorCode::Unavailable, "Executor rejected the memory store worker");
 
     const bool read_only = options.read_only_diagnostic ||
                            diagnostics.disposition == StoreSchemaDisposition::ReadOnlyDiagnostic;

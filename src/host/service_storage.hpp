@@ -1,0 +1,27 @@
+#pragma once
+
+#include <mira/managed_conversation.hpp>
+#include <mira/runtime.hpp>
+#include <mira/sqlite_goal_store.hpp>
+#include <mira/sqlite_memory_store.hpp>
+
+namespace mira {
+
+// Private to the managed service. Destroy the borrowing Runtime before closing
+// storage: the commitment service borrows goals, and memory borrows artifacts.
+struct ServiceStorage final {
+    RuntimeId runtime_id;
+    PrincipalContext principal;
+    std::unique_ptr<SqliteGoalStore> goals;
+    std::shared_ptr<FileArtifactStore> artifacts;
+    std::shared_ptr<SqliteMemoryStore> memory;
+    std::shared_ptr<FileEventStore> events;
+
+    [[nodiscard]] static Result<ServiceStorage> open(const ServiceConfig &config);
+    [[nodiscard]] AgentRoleRuntimeConfig role_config() const;
+    [[nodiscard]] TaskAgentRuntimeConfig task_config() const;
+    [[nodiscard]] MemoryAgentRuntimeConfig memory_config() const;
+    [[nodiscard]] Result<void> close();
+};
+
+} // namespace mira

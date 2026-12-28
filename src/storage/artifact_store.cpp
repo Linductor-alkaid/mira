@@ -244,12 +244,13 @@ class FileArtifactStore::Impl final {
     Impl(std::filesystem::path directory, std::size_t max,
          FileArtifactDirectoryBudget configured_budget)
         : root(std::move(directory)), memory(max), budget(configured_budget) {
-        std::error_code error_code;
-        std::filesystem::create_directories(root / "objects", error_code);
-        std::filesystem::create_directories(root / "temp", error_code);
-        std::filesystem::create_directories(root / "quarantine", error_code);
-        std::filesystem::create_directories(root / "tombstones", error_code);
+        for (const auto *directory_name : {"objects", "temp", "quarantine", "tombstones"}) {
+            std::filesystem::create_directories(root / directory_name, directory_error);
+            if (directory_error)
+                break;
+        }
     }
+    std::error_code directory_error;
     std::filesystem::path root;
     mutable std::mutex mutex;
     MemoryArtifactStore memory;
@@ -372,14 +373,20 @@ FileArtifactStore::FileArtifactStore(std::filesystem::path root, std::size_t max
     : impl_(std::make_unique<Impl>(std::move(root), max_total_bytes, budget)) {}
 FileArtifactStore::~FileArtifactStore() = default;
 
-Result<ArtifactWriter> FileArtifactStore::begin(const ArtifactWriteSpec &spec) {
+Result<void> FileArtifactStore::recover_for_write() {
+    if (impl_->directory_error)
+        return error(ErrorCode::Unavailable, "cannot create artifact store directories");
     if (const auto loaded = impl_->ensure_loaded(); !loaded)
         return loaded.error();
-    {
-        std::lock_guard lock(impl_->mutex);
-        if (impl_->read_only)
-            return error(ErrorCode::DataLoss, "artifact store is read-only after recovery");
-    }
+    std::lock_guard lock(impl_->mutex);
+    if (impl_->read_only)
+        return error(ErrorCode::DataLoss, "artifact store is read-only after recovery");
+    return {};
+}
+
+Result<ArtifactWriter> FileArtifactStore::begin(const ArtifactWriteSpec &spec) {
+    if (const auto ready = recover_for_write(); !ready)
+        return ready.error();
     return impl_->memory.begin(spec);
 }
 

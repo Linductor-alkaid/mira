@@ -939,8 +939,11 @@ Result<std::unique_ptr<SqliteGoalStore>> SqliteGoalStore::open_impl(kairo::Execu
     if (auto secure = storage::exec_sql(opened.value().database.get(), "PRAGMA secure_delete=ON;");
         !secure)
         return secure.error();
-    return std::unique_ptr<SqliteGoalStore>(new SqliteGoalStore(std::make_unique<Impl>(
-        executor, std::move(opened.value().database), std::move(options), std::move(authorize))));
+    auto impl = std::make_unique<Impl>(executor, std::move(opened.value().database),
+                                       std::move(options), std::move(authorize));
+    if (impl->channel.closed())
+        return goal_error(ErrorCode::Unavailable, "Executor rejected the goal store worker");
+    return std::unique_ptr<SqliteGoalStore>(new SqliteGoalStore(std::move(impl)));
 }
 
 Result<GoalRecord> SqliteGoalStore::create(const GoalKey &key, GoalDefinition definition) {

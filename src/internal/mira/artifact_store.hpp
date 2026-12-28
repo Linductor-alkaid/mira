@@ -117,6 +117,7 @@ class FileArtifactStore final : public IArtifactStore {
                       std::size_t max_total_bytes = 2ULL * 1024ULL * 1024ULL * 1024ULL,
                       FileArtifactDirectoryBudget directory_budget = {});
     ~FileArtifactStore() override;
+    [[nodiscard]] Result<void> recover_for_write();
     Result<ArtifactWriter> begin(const ArtifactWriteSpec &) override;
     Result<ArtifactDescriptor> commit(ArtifactWriter &) override;
     Result<ArtifactReader> open(const ArtifactDescriptor &) const override;

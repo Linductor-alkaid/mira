@@ -934,7 +934,8 @@ target_link_libraries(mira_m45_runtime_convergence_test PRIVATE Mira::simulator_
 # M46: internal conversation loop with controlled platform operations.
 mira_add_test(mira_m46_basic_tools_test m46/m46_basic_tools_test.cpp "integration;m46")
 mira_add_test(mira_m48_role_integration_test m48/m48_role_integration_test.cpp "contract;m48")
-target_link_libraries(mira_m48_role_integration_test PRIVATE Mira::state_store Mira::sqlite3)
+target_link_libraries(mira_m48_role_integration_test PRIVATE Mira::memory_host Mira::sqlite3)
+target_include_directories(mira_m48_role_integration_test PRIVATE "${PROJECT_SOURCE_DIR}/src/host")
 mira_add_test(mira_m48_agent_architecture_test m48/m48_agent_architecture_test.cpp "contract;m48")
 target_link_libraries(mira_m48_agent_architecture_test PRIVATE Mira::state_store Mira::sqlite3)
 mira_add_test(mira_m48_role_memory_recording_test m48/m48_role_memory_recording_test.cpp "contract;m48")

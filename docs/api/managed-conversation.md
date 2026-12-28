@@ -18,6 +18,8 @@
 | `tools` | `HostTool` 提供名称、说明、参数、资源和代次等元数据。声明不等于获准执行；Mira 负责准入与派发 |
 | `memory_bytes`、`pending_inputs`、`changed` | 文件字节预算、待处理输入容量和可选变化通知。通知仅提醒重新查询，不表示受理或送达；不得阻塞回调 |
 
+[M46-04b](../plans/m46-conversation-capability.md) 的内部装配要求 `memory_bytes` 为正且满足 SQLite 容量要求。记忆库与事件日志各有该字节上限，不是目录总限额。公开入口仍未启用。
+
 ## 收件与核对
 
 `receive(InboundMessage, HostWait)` 是唯一消息入口。`InputReference` 携带路由和来源内稳定的输入 ID；消息另含正文和可选原件引用。更正使用新 ID，可引用旧件。宿主不能指定会话、任务模式、历史或如何记忆。等待使用单调时钟期限和可选停止信号，停止等待不等于取消已受理工作。

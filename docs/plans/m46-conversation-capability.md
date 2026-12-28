@@ -24,6 +24,7 @@
 | `M46-03` | Cancelled | 取消旧轮次专用补记实现；送达后只补记、不重发由正式记忆和效果链路合验 |
 | `M46-04` | In Progress | 只交付真实 `open + receive`。不继续扩展 §8–26 的临时装配；B03 未解阻 |
 | `M46-04a` | Completed | 按[运行收敛 §4](../design/runtime-convergence.md)归还执行器所有权，同一外部执行器关闭、重开并续办角色记忆；不开放未装配的服务 |
+| `M46-04b` | Completed | 由 Mira 按部署身份打开事件、工件、记忆与约定存储，复验角色重开、续办及约定防重；不放通公开入口 |
 | `M46-05` | Completed | 清除临时公开工作及旧测试装配，含穿插的 [M47-02](m47-task-convergence.md) 旧路径。边界及独立验收见 §27–28 |
 
 **解阻和退出不是一回事**。Mira Maintainers 在清除完成、共用循环能按角色承接输入和行动、任务能承接决定、统一记忆能提供上下文并续办未结记录后，方可启动 M46-04 的正式装配。不要求先完成全部 B04、B05 或 Workflow。无需每条消息都调用全部角色。
@@ -43,6 +44,19 @@
 - 共享执行器后首次全量回归有 3 项失败。原用例将 Runtime 的独立池当作前提。改为分别验证[提前关闭宿主执行器会明确拒绝新建任务](../../tests/m28/m28_lifecycle_test.cpp)、[普通线程全忙时仍能为已受理任务整理补充上下文](../../tests/m29/m29_lifecycle_test.cpp)、[父任务领取后占满普通线程仍可派发并收回两个子任务](../../tests/m34/m34_subagent_test.cpp)。这 3 项各连续通过 3 次。没有增加线程；不主张普通线程全忙时新建任务或领取命令仍可完成。
 - 验证结果：Linux Debug `cmake --build build/debug -j10` 成功，`ctest --test-dir build/debug -j5 --timeout 100 --output-on-failure` 全量 **221/221 通过**。`check_architecture.py`（沿用 16 条基线，无新增）、`check_platform_boundary.py`、`check_docs.py` 及 `git diff --check` 通过。
 - **仍未验证**：`ManagedConversation::open` 仍明确拒绝启动。Mira Maintainers 待唯一服务接入真实存储、模型和任务依赖后，再从同一公开入口验证持久收件、显式发布、关闭及重开。未接 Mirage，未做真实模型、跨平台或长时间反复重开验证。
+
+### 2.2 M46-04b：部署存储装配（2026-12-21）
+
+依据 [DEC-328](../decisions/DEC-328-managed-conversation-assembly-gate.md) 和[运行收敛 §4](../design/runtime-convergence.md)。
+[服务内存储](../../src/host/service_storage.cpp)按稳定的 `agent_id` 打开同一套事件、工件、记忆和目标库，向现有角色配置提供存储；不新建会话、历史索引或执行循环。
+
+[角色集成测试](../../tests/m48/m48_role_integration_test.cpp)使用临时目录、真实文件与 SQLite、同一外部 Kairo 执行器、模拟器和脚本模型：
+
+- `storage_open_and_failure_recovery`：公开入口拒启且不落盘。内部装配拒绝空身份、零预算、目录冲突、超限日志及重复打开；保留超限文件，解除故障或关闭后可重开。验证角色共享事件、记忆容量、任务工件换路由仍可读、不同部署隔离，以及执行器停止时服务和两个库均拒绝启动。
+- `unattended_record_and_business_recall_after_reopen`：任务结算后关闭全部存储，重开无需新输入即可补记；再重开不重复整理，对外、决策、任务三者均能在模型请求中看到记忆。
+- `deployment_commitment_reopens_without_duplicate_wake`：同一部署的到期约定只唤醒决策角色，查询不混入其他所有者的约定；再重开后仍只有一条投递记录。
+- Linux Debug `cmake --build build/debug -j10` 成功；`mira_m48_role_integration_test` 单独通过；`ctest --test-dir build/debug -j5 --timeout 100 --output-on-failure` **221/221 通过**。架构检查沿用 16 条基线，无新增；平台边界、文档与 `git diff --check` 通过。
+- **不在本项验收内**：记忆库和事件日志是分别限额，不是目录合计预算。Mira Maintainers 待容量治理接线后验证按重要性清理至 70%；待模型、环境任务与收发依赖接齐后，沿公开入口验证持久受理、显式外发、查证和重开。未接 Mirage；真实模型、跨平台和强杀或断电恢复需在相应部署与故障环境另验。B03 仍阻塞。
 
 ## 3. M46-01 冻结：Chat Completions 思考字段归一化
 

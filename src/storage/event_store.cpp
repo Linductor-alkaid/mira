@@ -6,6 +6,7 @@
 #include <array>
 #include <fstream>
 #include <iomanip>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <new>
@@ -577,8 +578,14 @@ class FileEventStore::Impl final {
 };
 
 FileEventStore::FileEventStore(std::filesystem::path root, std::size_t max_events,
-                               std::uint64_t max_log_bytes)
-    : impl_(std::make_unique<Impl>(std::move(root), max_events, max_log_bytes)) {}
+                               std::uint64_t max_log_bytes) {
+    // With only a byte budget, the index cannot have more entries than log bytes.
+    // Use the same bound for recovery and append without changing MemoryEventStore.
+    if (max_events == 0)
+        max_events = static_cast<std::size_t>(
+            std::min<std::uint64_t>(max_log_bytes, std::numeric_limits<std::size_t>::max()));
+    impl_ = std::make_unique<Impl>(std::move(root), max_events, max_log_bytes);
+}
 FileEventStore::~FileEventStore() = default;
 
 Result<AppendReceipt> FileEventStore::append(const AppendRequest &request) {
