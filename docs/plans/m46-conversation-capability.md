@@ -29,6 +29,7 @@
 | `M46-04d` | Completed | 由任务运行时直接派发并按原操作号核对环境输入，验证取消与过期坐标；目标判断见 04e |
 | `M46-04e` | Completed | 任务智能体用当前决策判断目标，下一次正常观察与决策核对动作效果，撤验收器注入 |
 | `M46-04f` | Completed | 持久受理、重投核对与首次交接对外角色；验证跨渠道、更正、重开及失败，不放通公开入口 |
+| `M46-04g` | Completed | 重开自动补交已受理但对外循环尚未取出的原件；验证队列等待、交接失败、重复重开与原件缺失 |
 | `M46-05` | Completed | 清除临时公开工作及旧测试装配，含穿插的 [M47-02](m47-task-convergence.md) 旧路径。边界及独立验收见 §27–28 |
 
 **解阻和退出不是一回事**。Mira Maintainers 在清除完成、共用循环能按角色承接输入和行动、任务能承接决定、统一记忆能提供上下文并续办未结记录后，方可启动 M46-04 的正式装配。不要求先完成全部 B04、B05 或 Workflow。无需每条消息都调用全部角色。
@@ -119,6 +120,20 @@
 - 取消、过期、未绑定路由和撤权均拒收；同号改文、改目的地或引用不覆盖原件。人为填满事件日志时，只有工件不算受理；恢复容量后同号重试成功。移除第三件原件后再核对返回 `WriteUncertain`，不重建、不唤醒。
 - `cmake --build build/debug -j10` 成功；`ctest --test-dir build/debug -j5 --timeout 100 --output-on-failure` **221/221 通过**。`ctest --test-dir build/debug -R '^mira_m48_role_integration_test$' --repeat until-fail:3 --timeout 100 --output-on-failure` 连续三次通过。`python3 tools/check_architecture.py .`（16 条存量，无新增）、`python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .`、`git clang-format --diff HEAD`、`git diff --check` 通过。
 - **未验证/未接通**：`pending_inputs` 未结容量、自动续办与副作用查证、显式发布、公开查询和关闭仍由 Mira Maintainers 在对应装配完成后从唯一入口联验。未做进程故障注入；待续办可用后补测受理和交接之间中断。真实模型与隔离设备就绪后另验；不接 Mirage、Miracle。M46-04 仍在进行，B03 仍阻塞。
+
+### 2.8 M46-04g：重开补交尚未取出的外部消息（2026-12-21）
+
+依据 [DEC-328](../decisions/DEC-328-managed-conversation-assembly-gate.md) 和[收件设计 §3](../design/host-intake.md)。[内部装配](../../src/host/service_storage.cpp)启动角色前从[部署日志](../../src/host/service_intake.cpp)按序核对受理与取件证据，只读取待补交的敏感原件；恢复角色历史后通过同一 `accept_external_agent_message` 交接。无新线程、持久队列或宿主回调。重开扫描按页进行，待补交原件暂存在本次装配中，尚未接入 `pending_inputs`。
+
+[共用循环](../../src/model/conversation_loop.cpp)使用已有 `RoleMessageInjected`，其摘要覆盖整份消息而非正文。文件日志写入成功才允许角色进入推理。一次取件记录不证明模型收到、行动成功或完成记忆；即使在写入后、推理前中断，也不能仅凭未见检查点自动重跑。
+
+验证环境：`59a9dbd` 上的 04g 工作树，Linux x86_64、GCC 13.3、Debug、`MIRA_WITH_MBEDTLS=ON`、Kairo v0.7.4。使用部署文件存储、模拟器和脚本模型。
+
+- [角色集成](../../tests/m48/m48_role_integration_test.cpp) `durable_outward_intake`：关闭角色后第三件已受理但交接失败。重开无需新输入便在先前更正之后读取原件；再次重开及重投后共 3 次推理、零外发。
+- `reopen_preserves_queued_inputs`：同文不同号，首件在推理中关闭，后两件已交队列。首次重开令队列拒收，装配明确报错；再开只按受理顺序补交后两件。删除下一份未取原件后装配返回 `NotFound`。
+- [角色测试](../../tests/m48/m48_agent_architecture_test.cpp) `injection_write_failure_stops_before_inference`：注入取件写入失败，模型零调用，关闭报告 `DataLoss`。`ctest --test-dir build/debug -R '^mira_m48_(role_integration|agent_architecture)_test$' --repeat until-fail:3 --timeout 100 --output-on-failure` 两组各连续三次通过。
+- `cmake --build build/debug -j10` 成功；`ctest --test-dir build/debug -j5 --timeout 100 --output-on-failure` **221/221 通过**。`python3 tools/check_architecture.py .`（16 条存量，无新增）、`python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .`、`git clang-format --diff HEAD`、`git diff --check` 通过。
+- **未验证/未接通**：本次通过角色关闭及重开复现受理后未交接，未强杀进程。Mira Maintainers 待隔离进程及实际端点可用后补测进程中断和真实推理；待在途查证、未结容量、显式发布、查询和关闭接齐后再从唯一 `open + receive` 联验。未接 Mirage 或 Miracle。M46-04 仍在进行，B03 仍阻塞。
 
 ## 3. M46-01 冻结：Chat Completions 思考字段归一化
 

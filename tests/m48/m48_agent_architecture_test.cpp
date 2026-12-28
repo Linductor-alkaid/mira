@@ -851,6 +851,18 @@ int role_checkpoint_restores_continuous_history_after_reconstruction(bool stop_d
     return 0;
 }
 
+int injection_write_failure_stops_before_inference() {
+    RoleFixture fixture;
+    fixture.roles_log->fail_on("RoleMessageInjected");
+    MIRA_CHECK(fixture.configure());
+    MIRA_CHECK(fixture.runtime->accept_external_agent_message({"input", "do not run"}));
+    MIRA_CHECK(fixture.roles_log->wait("MiraAgentRoleLoopSettled"));
+    const auto closed = fixture.runtime->close_agent_role_runtime(3s);
+    MIRA_CHECK(!closed && closed.error().code == ErrorCode::DataLoss);
+    MIRA_CHECK(fixture.outward->recorded().empty());
+    return 0;
+}
+
 int close_reports_checkpoint_write_failure() {
     RoleFixture fixture;
     fixture.roles_log->fail_on("MiraAgentRoleCheckpoint");
@@ -995,6 +1007,7 @@ int main() {
     }
     MIRA_CHECK(reconstructed_roles_keep_separate_histories() == 0);
     MIRA_CHECK(incomplete_role_checkpoint_is_not_an_empty_history() == 0);
+    MIRA_CHECK(injection_write_failure_stops_before_inference() == 0);
     MIRA_CHECK(close_reports_checkpoint_write_failure() == 0);
     return close_rejects_new_external_input();
 }

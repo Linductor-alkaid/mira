@@ -271,7 +271,7 @@ int durable_outward_intake() {
     const InboundMessage pending{{config.routes[0], "43"}, "pendingmarker", {}};
     const auto wait = [] { return HostWait{std::chrono::steady_clock::now() + 5s, {}}; };
     std::optional<Id128> initial_id, pending_id;
-    for (bool restart : {false, true}) {
+    for (int restart : {0, 1, 2}) {
         auto opened = ServiceStorage::open(config);
         MIRA_CHECK(opened);
         auto &storage = opened.value();
@@ -355,6 +355,16 @@ int durable_outward_intake() {
             auto held = receive(pending);
             MIRA_CHECK(held.state == IntakeState::Accepted && held.reason && held.acceptance);
             pending_id = held.acceptance;
+        } else {
+            // No redelivery or new input is needed. A second reopen must be idle.
+            MIRA_CHECK(
+                wait_for_events(*storage.events, storage.runtime_id, "MiraAgentRoleCheckpoint", 3));
+            MIRA_CHECK(runtime.close_agent_role_runtime(3s));
+            const auto requests = script.outward->recorded();
+            MIRA_CHECK(requests.size() == 3);
+            const auto text = request_text(requests.back());
+            MIRA_CHECK(text.find("correctionmarker") < text.find("pendingmarker") &&
+                       text.find("pendingmarker") != std::string::npos);
         }
         authorized = false;
         auto denied = receive(first);
@@ -385,7 +395,7 @@ int durable_outward_intake() {
                 const std::string body(reinterpret_cast<const char *>(bytes.data()), bytes.size());
                 if (event.event_id.value == pending_id) {
                     MIRA_CHECK(body.find("pendingmarker") != std::string::npos);
-                    if (restart) {
+                    if (restart == 2) {
                         MIRA_CHECK(storage.artifacts->erase({ref->id, "simulate lost original"}));
                         auto lost = receive(pending);
                         MIRA_CHECK(lost.state == IntakeState::WriteUncertain && lost.reason &&
@@ -402,11 +412,78 @@ int durable_outward_intake() {
                                std::string::npos);
             }
         }
-        MIRA_CHECK(accepted == 3 && offered == 2);
+        MIRA_CHECK(accepted == 3 && offered == (restart ? 3 : 2));
         MIRA_CHECK(runtime.finish_shutdown().clean);
     }
-    MIRA_CHECK(script.outward->recorded().size() == 2 && sent == 0);
+    MIRA_CHECK(script.outward->recorded().size() == 3 && sent == 0);
     MIRA_CHECK(script.decision->recorded().empty() && script.task->recorded().empty());
+    return 0;
+}
+
+int reopen_preserves_queued_inputs() {
+    Deployment deployment;
+    auto &config = deployment.config;
+    DeploymentScript script;
+    config.environment = std::make_shared<adapters::simulator::SimulatorEnvironment>();
+    config.models = {scripted_entry("main", script)};
+    config.routes = {{"account", "chat", "room"}};
+    config.channel.authorized = [](const HostRoute &, HostAccess) { return true; };
+    script.outward->blocked = true;
+    for (int attempt : {0, 1, 2, 3}) {
+        auto opened = ServiceStorage::open(config);
+        MIRA_CHECK(opened);
+        auto &storage = opened.value();
+        auto agents = ServiceAgents::assemble(config, storage);
+        if (attempt == 3) {
+            MIRA_CHECK(!agents && agents.error().code == ErrorCode::NotFound);
+            break;
+        }
+        MIRA_CHECK(agents);
+        MiraRuntime runtime(config.executor, storage.runtime_id);
+        MIRA_CHECK(runtime.initialize(config.environment, 3s, storage.principal));
+        if (attempt == 1)
+            agents.value().roles.loop.conversation.max_pending_user_messages = 0;
+        auto ready = std::move(agents).value().configure(runtime);
+        const auto submit = [&](std::string id) {
+            return storage.receive(
+                config, runtime,
+                {{{"account", "chat", "room"}, std::move(id)}, "identical text", {}},
+                {std::chrono::steady_clock::now() + 5s, {}});
+        };
+        if (attempt == 0) {
+            MIRA_CHECK(ready && !submit("started").reason && script.outward->wait_entered());
+            MIRA_CHECK(!submit("queued-b").reason && !submit("queued-a").reason);
+            MIRA_CHECK(runtime.close_agent_role_runtime(3s));
+            script.outward->release();
+            MIRA_CHECK(script.outward->recorded().size() == 1);
+        } else if (attempt == 1) {
+            MIRA_CHECK(!ready && ready.error().code == ErrorCode::ResourceExhausted);
+            MIRA_CHECK(script.outward->recorded().size() == 1);
+        } else {
+            MIRA_CHECK(ready && wait_for_events(*storage.events, storage.runtime_id,
+                                                "RoleMessageInjected", 3));
+            // The interrupted first request never checkpointed. Only its two
+            // waiting neighbours should enter the restored outward context.
+            const auto until = std::chrono::steady_clock::now() + 5s;
+            while (request_text(script.outward->recorded().back()).find("queued-a") ==
+                       std::string::npos &&
+                   std::chrono::steady_clock::now() < until)
+                std::this_thread::sleep_for(10ms);
+            MIRA_CHECK(runtime.close_agent_role_runtime(3s));
+            const auto requests = script.outward->recorded();
+            const auto text = request_text(requests.back());
+            MIRA_CHECK(text.find("started") == std::string::npos);
+            MIRA_CHECK(text.find("queued-b") < text.find("queued-a") &&
+                       text.find("queued-a") != std::string::npos);
+            auto lost = submit("lost");
+            MIRA_CHECK(lost.state == IntakeState::Accepted && lost.reason && lost.acceptance);
+            auto event = storage.events->find(EventId{*lost.acceptance});
+            MIRA_CHECK(event && event.value());
+            auto ref = sensitive_json_artifact(parse_json(event.value()->payload.data).value());
+            MIRA_CHECK(ref && storage.artifacts->erase({ref->id, "missing pending input"}));
+        }
+        MIRA_CHECK(runtime.finish_shutdown().clean);
+    }
     return 0;
 }
 
@@ -983,6 +1060,7 @@ int main() {
     MIRA_CHECK(storage_open_and_failure_recovery() == 0);
     MIRA_CHECK(deployment_model_factory_failures() == 0);
     MIRA_CHECK(durable_outward_intake() == 0);
+    MIRA_CHECK(reopen_preserves_queued_inputs() == 0);
     MIRA_CHECK(autonomous_role_models() == 0);
     MIRA_CHECK(task_effect_and_goal_are_independent() == 0);
     MIRA_CHECK(task_input_withdrawn_before_execution() == 0);

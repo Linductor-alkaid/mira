@@ -542,6 +542,7 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
     bool can_read_segments = false;
     std::size_t continuation_items = 0;
     std::size_t pending_continuation_items = 0;
+    std::optional<Error> injection_failure;
     const auto prepare = [&](ConversationTurnRecord &record) -> Result<ModelRequest> {
         continuation_items = std::exchange(pending_continuation_items, 0U);
         continuous_support::add_counter(result.total_turns);
@@ -549,9 +550,19 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
         // The queued user messages are drained at the turn boundary and stay
         // in context for the rest of the run (M28/DEC-068 §4.4).
         driver.inbox.drain(user_instructions, [&](JsonValue summary) {
+            if (injection_failure)
+                return;
+            EventId recorded;
             emit(spec, working_history_ ? "RoleMessageInjected" : "UserMessageInjected",
-                 std::move(summary), EventClass::State);
+                 std::move(summary), EventClass::State, &recorded);
+            // Require a recorded event before the role can act. The managed
+            // service's file log commits it at ProcessCrash durability.
+            if (working_history_ && recorded.is_nil())
+                injection_failure =
+                    conversation_error(ErrorCode::DataLoss, "role input recording failed");
         });
+        if (injection_failure)
+            return *injection_failure;
 
         if (working_history_ && !user_instructions.empty()) {
             ModelInputItem messages;
@@ -881,6 +892,8 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
         return Advance::Next;
     };
     driver.drive<ConversationTurnRecord>(result, prepare, recover, apply, retain_turn);
+    if (injection_failure)
+        return *injection_failure;
 
     JsonValue::Object settled{
         {"outcome", conversation_outcome_name(result.outcome)},

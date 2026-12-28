@@ -26,6 +26,7 @@ struct ServiceStorage final {
     [[nodiscard]] AgentRoleRuntimeConfig role_config() const;
     [[nodiscard]] TaskAgentRuntimeConfig task_config() const;
     [[nodiscard]] MemoryAgentRuntimeConfig memory_config() const;
+    [[nodiscard]] Result<std::vector<ExternalAgentMessage>> unstarted_inputs() const;
     [[nodiscard]] IntakeReceipt receive(const ServiceConfig &config, MiraRuntime &runtime,
                                         const InboundMessage &message, const HostWait &wait);
     [[nodiscard]] Result<void> close();
@@ -36,6 +37,7 @@ struct ServiceAgents final {
     AgentRoleRuntimeConfig roles;
     TaskAgentRuntimeConfig tasks;
     MemoryAgentRuntimeConfig memory;
+    std::vector<ExternalAgentMessage> unstarted;
 
     [[nodiscard]] static Result<ServiceAgents> assemble(const ServiceConfig &config,
                                                         const ServiceStorage &storage);

@@ -188,7 +188,11 @@ Result<ServiceAgents> ServiceAgents::assemble(const ServiceConfig &config,
             !ready)
             return ready.error();
     }
-    ServiceAgents agents{storage.role_config(), storage.task_config(), storage.memory_config()};
+    auto inputs = storage.unstarted_inputs();
+    if (!inputs)
+        return inputs.error();
+    ServiceAgents agents{storage.role_config(), storage.task_config(), storage.memory_config(),
+                         std::move(inputs).value()};
     auto &loop = agents.roles.loop;
     loop.outward = std::move(outward).value();
     loop.decision = std::move(decision).value();
@@ -203,7 +207,12 @@ Result<void> ServiceAgents::configure(MiraRuntime &runtime) && {
         return ready.error();
     if (auto ready = runtime.configure_task_agent_runtime(std::move(tasks)); !ready)
         return ready.error();
-    return runtime.configure_agent_role_runtime(std::move(roles));
+    if (auto ready = runtime.configure_agent_role_runtime(std::move(roles)); !ready)
+        return ready.error();
+    for (auto &input : unstarted)
+        if (auto offered = runtime.accept_external_agent_message(std::move(input)); !offered)
+            return offered.error();
+    return {};
 }
 
 } // namespace mira

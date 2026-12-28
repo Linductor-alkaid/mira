@@ -86,6 +86,7 @@ struct AgentRoleRuntimeConfig final {
 [[nodiscard]] SessionId agent_role_session(RuntimeId runtime_id);
 
 struct ExternalAgentMessage final {
+    ExternalAgentMessage() = default;
     ExternalAgentMessage(std::string id, std::string content, JsonValue input = {},
                          JsonValue refers_to = {});
     std::string input_id;

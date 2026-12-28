@@ -1,6 +1,7 @@
 #include "service_storage.hpp"
 
 #include <algorithm>
+#include <map>
 
 namespace mira {
 namespace {
@@ -25,7 +26,69 @@ EventId acceptance_id(RuntimeId runtime, const InputReference &input) {
                                         input.route.channel, input.input_id});
     return EventId{context_asset_id_from_seed(key).value};
 }
+
+Result<ArtifactDescriptor> intake_reference(const EventEnvelope &event, RuntimeId runtime) {
+    const auto data = parse_json(event.payload.data);
+    const auto ref = data ? sensitive_json_artifact(data.value()) : std::nullopt;
+    if (event.payload.type != accepted_type || event.runtime_id != runtime || !ref)
+        return service_error(ErrorCode::DataLoss, "invalid intake record");
+    return *ref;
+}
 } // namespace
+
+Result<std::vector<ExternalAgentMessage>> ServiceStorage::unstarted_inputs() const {
+    struct Pending {
+        SessionSequence order;
+        EventId id;
+        ArtifactDescriptor original;
+    };
+    // The artifact and RoleMessageInjected hash the same encoded message,
+    // including the route, source input ID and any correction reference.
+    std::map<std::string, Pending> pending;
+    EventQuery query{agent_role_session(runtime_id), {}, 256};
+    for (;;) {
+        auto page = events->read(query);
+        if (!page)
+            return page.error();
+        for (const auto &event : page.value().events) {
+            if (event.payload.type == accepted_type) {
+                auto ref = intake_reference(event, runtime_id);
+                if (!ref)
+                    return ref.error();
+                pending.emplace(ref.value().digest.to_string(),
+                                Pending{event.session_sequence, event.event_id, ref.value()});
+            } else if (!pending.empty() && event.payload.type == "RoleMessageInjected" &&
+                       event.runtime_id == runtime_id) {
+                const auto data = parse_json(event.payload.data);
+                const auto *role = data ? data.value().find("agent_role") : nullptr;
+                const auto *detail = data ? data.value().find("detail") : nullptr;
+                const auto *digest = detail ? detail->find("digest") : nullptr;
+                if (!role || !role->is_string() || !digest || !digest->is_string())
+                    return service_error(ErrorCode::DataLoss, "invalid role input record");
+                if (*role->as_string() == "outward")
+                    pending.erase(*digest->as_string());
+            }
+        }
+        if (!page.value().has_more)
+            break;
+        query.after_sequence = page.value().events.back().session_sequence;
+    }
+    std::vector<const Pending *> ordered;
+    for (const auto &[digest, input] : pending)
+        ordered.push_back(&input);
+    std::ranges::sort(ordered, {}, &Pending::order);
+    std::vector<ExternalAgentMessage> inputs;
+    for (const auto *input : ordered) {
+        auto original = artifacts->open(input->original);
+        if (!original)
+            return original.error();
+        const auto &bytes = original.value().bytes();
+        auto &message = inputs.emplace_back();
+        message.input_id = input->id.to_string();
+        message.encoded.assign(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+    }
+    return inputs;
+}
 
 IntakeReceipt ServiceStorage::receive(const ServiceConfig &config, MiraRuntime &runtime,
                                       const InboundMessage &message, const HostWait &wait) {
@@ -66,13 +129,10 @@ IntakeReceipt ServiceStorage::receive(const ServiceConfig &config, MiraRuntime &
         return reject(previous.error(), IntakeState::WriteUncertain);
     IntakeReceipt receipt{input, IntakeState::Accepted, id.value, {}};
     if (previous.value()) {
-        const auto &event = *previous.value();
-        const auto data = parse_json(event.payload.data);
-        const auto ref = data ? sensitive_json_artifact(data.value()) : std::nullopt;
-        if (event.payload.type != accepted_type || event.runtime_id != runtime_id || !ref)
-            return reject(service_error(ErrorCode::DataLoss, "invalid intake record"),
-                          IntakeState::WriteUncertain);
-        auto original = artifacts->open(*ref);
+        auto ref = intake_reference(*previous.value(), runtime_id);
+        if (!ref)
+            return reject(ref.error(), IntakeState::WriteUncertain);
+        auto original = artifacts->open(ref.value());
         if (!original)
             return reject(original.error(), IntakeState::WriteUncertain);
         const auto &bytes = original.value().bytes();

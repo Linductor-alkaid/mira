@@ -1,6 +1,6 @@
 # Mira 唯一宿主入口：何时算收到，何时还拦得住
 
-> 状态：Accepted · 版本：1.11 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Accepted · 版本：1.12 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
 > 范围：[M42-02](../plans/m42-target-architecture.md) · 依据：[基线 P-01 至 P-04、I-01、I-02](product-requirements.md)、[状态所有权](target-architecture.md) · 决策：[DEC-296](../decisions/DEC-296-host-intake.md)、[DEC-300](../decisions/DEC-300-runtime-lifecycle.md)
 
@@ -13,6 +13,8 @@
 按 [DEC-321](../decisions/DEC-321-real-service-dependencies.md)，[M46-05](../plans/m46-conversation-capability.md) 已删除临时收件库、同路由比较与裁决、专用交接和补记。[`open`](../../src/host/host_service.cpp) 固定返回 `UnsupportedCapability`，不受理输入。真实角色、任务与记忆接线前不补另一条收件路径。
 
 [M46-04f](../decisions/DEC-328-managed-conversation-assembly-gate.md) 只接通内部首次交接和重投核对。原件与对外角色使用同一份消息编码；受理事件 ID 是交接号，不把宿主输入号直接当全局唯一号。即使角色未能启动，已有受理也不回滚。重投不触发推理。
+
+[M46-04g](../decisions/DEC-328-managed-conversation-assembly-gate.md) 在装配时按受理顺序补交尚未取出的原件。对外循环从队列取出消息时，先将完整编码的摘要随 `RoleMessageInjected` 写入同一日志，再进入推理。交接尝试、其他角色的输入和可裁剪的历史都不能代替这条证据。已经取出但尚无结果的工作不属于自动补交。
 
 以下为 `99fea7e6` 的静态路径。第 2–5 节是维护者确认的目标语义，不是已发布 API，也不推断 Mirage 的实际接线。
 
