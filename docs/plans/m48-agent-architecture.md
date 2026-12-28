@@ -172,6 +172,18 @@
     main 仅调用上述真实交接用例，3/3 通过。架构、文档和 `git diff --check` 检查通过。
     另行单跑及重复运行时，未装配记忆服务的 `role_checkpoint_restores_continuous_history_after_reconstruction`
     在 `close_agent_role_runtime(3s)` 断言间歇失败。该问题单独归入 M48-11a，非记忆 Record 改动。
+  - [x] `M48-05t` 修复角色收件进入记忆时的正文丢失和错位。按
+    [DEC-325](../decisions/DEC-325-role-messages-and-continuity.md)，`Inbox::drain` 从当前消息
+    一次生成 `RoleMessageInjected` 的正文、字节数、摘要和接收时间。原来回调在当前消息追加到
+    上下文之前读取队尾，导致首条没有正文、后续条目误用前一条正文。此次只修正新事件，不回填旧事件。
+    验证记录（2026-12-21）：Linux Debug、模拟器和脚本模型。修改前，两个新增断言分别在
+    事件正文比对和会话投影处失败。修复后，[角色收件测试](../../tests/m48/m48_agent_architecture_test.cpp#L991)
+    在首次推理期间再送入两条消息，逐条对比三条事件与第二次模型请求的正文、字节数及摘要；
+    [时间窗口测试](../../tests/m48/m48_role_memory_time_window_test.cpp#L63) 从实际 Record 输入投影出
+    唯一的外来消息，核对发送方、正文及接收时间。两项 `--repeat until-fail:3` 均通过。
+    重建相关测试后，`ctest --test-dir build/debug -R '^mira_(m48_.*|m36_memory_agent.*|m3_(agent_loop|conversation_loop|conversation_projection|assistant_speech))_test$' -j3 --output-on-failure`
+    14/14 通过；架构、文档和 `git diff --check` 检查通过。
+    验证到 Record 输入和会话投影，不代表记忆模型一定会将该消息保留为长期记忆。
   - [x] 移除 `InteractionCoordinator` 的历史记忆装配路径：删除 `set_memory_service()`、
     `MemoryWork`/settled-memory 恢复、偏好意图和忘记 API 及其旧实现文件；保留协调器的输入台账、
     路由、投递和宿主控制职责。旧 M30 协调器记忆测试不迁移为新入口；直接记忆与 M48 Runtime
@@ -633,8 +645,9 @@ B03 仍阻塞。外部入口尚未接入本切片，未接 Mirage/Miracle，未�
 消息投影路径。角色发送的消息因此不再只存在于角色工作上下文；在同一事件会话中，它可以被既有会话分段器
 和 `IContextRetriever` 的索引消费。`AssistantSpeech` 原本已记录角色终端发言和工具调用状态。
 
-验证：新增 `tests/m3/m3_conversation_projection_test.cpp` 用例，确认内部消息和后续角色发言被重建为同一
-会话经历；M3 投影测试与 M48 角色架构测试均通过。该切片没有把记忆写入/召回变成业务角色消息，也没有
+验证：新增 `tests/m3/m3_conversation_projection_test.cpp` 用例，用手工构造的事件确认内部消息和后续角色发言
+被重建为同一会话经历；实际收件生成的事件见 M48-05t。M3 投影测试与 M48 角色架构测试均通过。
+该切片没有把记忆写入/召回变成业务角色消息，也没有
 宣称 M48-05 完成；任务动作/结果投影、记忆角色评分和长期整理仍保持未完成。
 
 ### M48-11：角色连续上下文与统一记忆检索（2026-12-21，已完成）

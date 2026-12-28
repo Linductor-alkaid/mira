@@ -987,9 +987,52 @@ int close_rejects_new_external_input() {
     MIRA_CHECK(!rejected && rejected.error().code == ErrorCode::InvalidState);
     return 0;
 }
+
+int queued_role_events_match_the_messages_seen_by_the_model() {
+    std::vector<std::string> injected;
+    RoleFixture fixture;
+    fixture.roles_log->on_append = [&](const AppendRequest &request) {
+        if (request.payload.type == "RoleMessageInjected")
+            injected.push_back(request.payload.data);
+    };
+    fixture.outward->blocked = true;
+    fixture.outward->script = {text_response("first answer"), text_response("batch answer")};
+    MIRA_CHECK(fixture.configure());
+    MIRA_CHECK(fixture.runtime->accept_external_agent_message({"first", "start"}));
+    MIRA_CHECK(fixture.outward->wait_entered());
+    MIRA_CHECK(fixture.runtime->accept_external_agent_message({"second", "second message"}));
+    MIRA_CHECK(fixture.runtime->accept_external_agent_message({"third", "第三条"}));
+    fixture.outward->release();
+    MIRA_CHECK(fixture.roles_log->wait("MiraAgentRoleLoopSettled", 2));
+    MIRA_CHECK(fixture.runtime->close_agent_role_runtime(3s));
+
+    const auto requests = fixture.outward->recorded();
+    MIRA_CHECK(requests.size() == 2 && injected.size() == 3);
+    std::vector<std::string> messages;
+    for (const auto &item : requests.back().input)
+        if (item.provenance.source == "mira.role.message.v1")
+            for (const auto &part : item.content)
+                messages.push_back(std::get<TextPart>(part).text);
+    MIRA_CHECK(messages.size() == injected.size());
+    MIRA_CHECK(messages[1].find("second message") != std::string::npos);
+    MIRA_CHECK(messages[2].find("第三条") != std::string::npos);
+    for (std::size_t i = 0; i < messages.size(); ++i) {
+        const auto &message = messages[i];
+        const auto event = parse_json(injected[i]);
+        MIRA_CHECK(event && event.value().find("detail"));
+        const auto &detail = *event.value().find("detail");
+        MIRA_CHECK(detail.find("text") && *detail.find("text") == message);
+        MIRA_CHECK(detail.find("bytes") && *detail.find("bytes") == message.size());
+        MIRA_CHECK(detail.find("digest") &&
+                   *detail.find("digest") == digest_string(message).to_string());
+    }
+    return 0;
+}
 } // namespace
 
 int main() {
+    if (const auto result = queued_role_events_match_the_messages_seen_by_the_model(); result != 0)
+        return result;
     if (const auto result = outward_text_does_not_publish_implicitly(); result != 0)
         return result;
     if (const auto result = outward_publishes_only_through_explicit_tool(); result != 0)

@@ -3,6 +3,7 @@
 #include "support/test.hpp"
 
 #include <mira/adapters/simulator/simulator_environment.hpp>
+#include <mira/conversation_log.hpp>
 #include <mira/runtime.hpp>
 
 #include <algorithm>
@@ -110,7 +111,9 @@ int settled_prefix_enters_memory_from_the_time_window_scan() {
     roles.loop.memory_time_scan_interval = 10ms;
     MIRA_CHECK(runtime.configure_agent_role_runtime(std::move(roles)));
 
+    const auto before = Timestamp::now().wall;
     MIRA_CHECK(runtime.accept_external_agent_message({"memory-time-window-0", "record this"}));
+    const auto after = Timestamp::now().wall;
     MIRA_CHECK(events->wait("MiraAgentRoleLoopSettled"));
     {
         const std::lock_guard lock(processor_mutex);
@@ -121,18 +124,28 @@ int settled_prefix_enters_memory_from_the_time_window_scan() {
         MIRA_CHECK(processor_cv.wait_for(lock, 3s, [&] { return processor_called; }));
     }
 
+    MIRA_CHECK(runtime.finish_shutdown().clean);
+    std::vector<std::string> messages;
     bool saw_settlement = false;
     bool saw_tail = false;
     for (const auto &page : recorded_pages)
         for (const auto &event : page) {
+            if (event.payload.type == "RoleMessageInjected") {
+                const auto entry = project_conversation_entry(event);
+                MIRA_CHECK(entry && entry.value());
+                MIRA_CHECK(entry.value()->recorded_at.wall >= before &&
+                           entry.value()->recorded_at.wall <= after);
+                messages.push_back(entry.value()->text);
+            }
             saw_settlement = saw_settlement || event.payload.type == "MiraAgentRoleLoopSettled";
             saw_tail = saw_tail || event.payload.type == "MiraTestEventAfterSettlement";
         }
+    MIRA_CHECK(messages.size() == 1);
+    MIRA_CHECK(messages.front() == R"({"sender":"external","content":"record this"})");
     MIRA_CHECK(event_store->tail_appended_.load());
     MIRA_CHECK(saw_settlement);
     MIRA_CHECK(!saw_tail);
 
-    MIRA_CHECK(runtime.finish_shutdown().clean);
     return 0;
 }
 

@@ -292,13 +292,10 @@ inline void Inbox::drain(std::vector<TextPart> &user_instructions, auto emit) {
         drained.swap(messages);
     }
     for (auto &message : drained) {
-        JsonValue::Object summary{
-            {"bytes", static_cast<std::int64_t>(message.text.size())},
-            {"digest", digest_string(message.text).to_string()},
-            {"received_at_ns", wall_nanos(message.context_times.front().time)}};
-        if (mode_ == Mode::Correction)
-            summary.emplace_back("text", message.text);
-        emit(std::move(summary));
+        emit(JsonValue::Object{{"bytes", static_cast<std::int64_t>(message.text.size())},
+                               {"digest", digest_string(message.text).to_string()},
+                               {"received_at_ns", wall_nanos(message.context_times.front().time)},
+                               {"text", message.text}});
         user_instructions.push_back(std::move(message));
     }
 }
