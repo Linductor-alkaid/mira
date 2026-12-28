@@ -256,8 +256,10 @@ int admitted_action_verifies_before_processing_correction() {
     };
     class Satisfied final : public ILoopVerifier {
       public:
-        Verdict verify(const Observation &, const DecisionCandidate &) override {
-            return Verdict::Satisfied;
+        Assessment verify(const Observation &, const DecisionCandidate &,
+                          const JournaledActionResult *operation) override {
+            return {Verdict::Satisfied,
+                    operation && operation->status == ExecutionStatus::Completed};
         }
     } verifier;
     const auto result = loop.run(model.spec_, plain_loop_context(), verifier);

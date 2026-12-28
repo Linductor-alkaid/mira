@@ -147,8 +147,12 @@ Result<void> MiraRuntime::configure_agent_role_runtime(AgentRoleRuntimeConfig co
     if (impl_->agent_roles)
         return make_error(ErrorCode::AlreadyExists, "agent role runtime is already configured");
     try {
+        if (config.commitments && !principal)
+            return make_error(ErrorCode::InvalidState,
+                              "commitments require a deployment principal");
         auto roles = std::make_shared<AgentRoleRuntime>(impl_->executor, impl_->runtime_id,
-                                                        std::move(config));
+                                                        std::move(config),
+                                                        principal.value_or(PrincipalContext{}));
         if (auto initialized = roles->initialize(); !initialized)
             return initialized.error();
         if (impl_->memory_agent) {
@@ -171,6 +175,7 @@ Result<void> MiraRuntime::configure_agent_role_runtime(AgentRoleRuntimeConfig co
                 });
             role_owner->bind_task_runtime(impl_->task_agents);
         }
+        impl_->agent_roles->resume_schedules();
     } catch (const std::exception &exception) {
         return make_error(ErrorCode::Internal, exception.what());
     } catch (...) {
@@ -192,6 +197,12 @@ Result<void> MiraRuntime::configure_memory_agent_service(MemoryAgentRuntimeConfi
         return make_error(ErrorCode::AlreadyExists,
                           "memory agent service is already configured");
     try {
+        if (config.model) {
+            if (config.processor)
+                return make_error(ErrorCode::InvalidArgument,
+                                  "memory processor already configured");
+            config.processor = make_model_memory_agent(impl_->executor, std::move(*config.model));
+        }
         auto service = std::make_shared<MemoryAgentService>(
             impl_->executor, std::move(config.memory), std::move(config.events), impl_->runtime_id,
             std::move(config.processor), std::move(config.service));

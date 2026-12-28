@@ -1,6 +1,7 @@
 #pragma once
 
 #include <mira/commitment_service.hpp>
+#include <mira/security.hpp>
 #include <mira/sqlite_goal_store.hpp>
 
 namespace mira {
@@ -10,6 +11,13 @@ namespace mira {
 // commitment state path.
 class SqliteCommitmentService final : public ICommitmentService {
   public:
+    [[nodiscard]] static auto for_deployment(SqliteGoalStore &store) {
+        return [&store](const PrincipalContext &principal) {
+            return std::make_shared<SqliteCommitmentService>(
+                store, GoalOwner{principal.tenant_id, principal.user_id});
+        };
+    }
+
     SqliteCommitmentService(SqliteGoalStore &store, GoalOwner owner) noexcept
         : store_(store), owner_(owner) {}
 

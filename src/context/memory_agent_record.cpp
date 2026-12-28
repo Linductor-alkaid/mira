@@ -126,7 +126,39 @@ MemoryAgentService::State::read_record_cursor(SessionId partition) const {
     return Work::RecordCursor{*through, *snapshot == 0 ? std::nullopt : snapshot};
 }
 
+Result<void> MemoryAgentService::State::save_source_cursors(const Job &job) {
+    // A combined page can end at unrelated sequence numbers in each partition.
+    for (const auto &source : job.binding.source_ranges) {
+        const auto partition = receipt_partition(job.binding.principal, *source.task_id,
+                                                 source.session_id, *job.request.write_scope);
+        auto previous = read_record_cursor(partition);
+        if (!previous)
+            return previous.error();
+        const auto through = job.source_record_cursors.at(job.source_cursor_key(source));
+        if (through <= previous.value().through)
+            continue;
+        auto saved = append_record_checkpoint(*events, runtime, partition, kRecordPage, through,
+                                              {{"after", std::to_string(previous.value().through)},
+                                               {"through", std::to_string(through)},
+                                               {"snapshot", "0"}});
+        if (!saved)
+            return saved.error();
+    }
+    return {};
+}
+
 Result<void> MemoryAgentService::State::restore_record_cursor(Job &job) {
+    if (!job.binding.source_ranges.empty()) {
+        for (const auto &source : job.binding.source_ranges) {
+            const auto partition = receipt_partition(job.binding.principal, *source.task_id,
+                                                     source.session_id, *job.request.write_scope);
+            auto restored = read_record_cursor(partition);
+            if (!restored)
+                return restored.error();
+            job.source_record_cursors.at(job.source_cursor_key(source)) = restored.value().through;
+        }
+        return events->flush(Durability::ProcessCrash);
+    }
     const auto partition = receipt_partition(job.binding.principal, job.binding.work.task_id,
                                              job.binding.work.session_id, *job.request.write_scope);
     const auto restored = read_record_cursor(partition);
@@ -241,7 +273,7 @@ Result<bool> MemoryAgentService::record_closed_prefix(
             return reaped.error();
         if (!result)
             return result.error();
-        recorded = true;
+        recorded = recorded || !result.value().record_pages.empty();
         more_pending = result.value().more_pending;
     }
     return recorded;

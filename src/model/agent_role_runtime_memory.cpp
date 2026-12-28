@@ -26,12 +26,13 @@ bool is_role_settlement(const EventEnvelope &event, TaskId task) {
 
 using SettledTasks = std::map<TaskId, MemoryWorkSourceRange>;
 
-Result<SettledTasks> settled_task_ranges(const IEventStore &events, RuntimeId runtime) {
+Result<SettledTasks> task_ranges(const IEventStore &events, RuntimeId runtime,
+                                 std::string_view type, std::optional<WallTimePoint> cutoff) {
     SettledTasks settled;
     std::optional<EventSourceSession> cursor;
     for (;;) {
-        auto sources = events.read_sources(EventSourceQuery{"MiraTaskAgentSettled", runtime,
-                                                            cursor, 128});
+        auto sources =
+            events.read_sources(EventSourceQuery{std::string(type), runtime, cursor, 128});
         if (!sources)
             return sources.error();
         for (const auto &source : sources.value().sources) {
@@ -41,15 +42,20 @@ Result<SettledTasks> settled_task_ranges(const IEventStore &events, RuntimeId ru
                 if (!page)
                     return page.error();
                 for (const auto &event : page.value().events) {
-                    if (event.runtime_id != runtime || event.payload.type != "MiraTaskAgentSettled" ||
-                        !event.task_id)
+                    if (event.runtime_id != runtime || event.payload.type != type ||
+                        !event.task_id ||
+                        (cutoff &&
+                         (event.timestamp_origin == EventTimestampOrigin::UnavailableLegacy ||
+                          event.timestamp.wall >= *cutoff)))
                         continue;
                     // A failed task can be terminal; a failed settlement is not proof of that.
                     const auto detail = parse_json(event.payload.data);
                     if (detail && detail.value().is_object() &&
                         !detail.value().find("settlement_error"))
-                        settled.try_emplace(*event.task_id, MemoryWorkSourceRange{
-                            runtime, event.session_id, event.task_id, 1, event.session_sequence, 1});
+                        settled.insert_or_assign(*event.task_id,
+                                                 MemoryWorkSourceRange{runtime, event.session_id,
+                                                                       event.task_id, 1,
+                                                                       event.session_sequence, 1});
                 }
                 if (!page.value().has_more || page.value().events.empty())
                     break;
@@ -201,12 +207,15 @@ Result<AgentRoleRuntime::RoleMemoryPrefix> AgentRoleRuntime::find_role_memory_pr
     std::map<TaskId, SessionSequence> handoffs;
     std::map<TaskId, SessionSequence> created;
     std::map<std::string, TaskId> assigned;
+    std::optional<Error> scan_error;
     const auto task_settled = [&](TaskId target) {
         if (!settled) {
-            auto ranges = settled_task_ranges(*events_, runtime_id_);
+            auto ranges = task_ranges(*events_, runtime_id_, "MiraTaskAgentSettled", {});
             settled.emplace();
             if (ranges)
                 *settled = std::move(ranges).value();
+            else
+                scan_error = ranges.error();
         }
         return settled->contains(target);
     };
@@ -335,9 +344,26 @@ Result<AgentRoleRuntime::RoleMemoryPrefix> AgentRoleRuntime::find_role_memory_pr
     // even when Record has already consumed the decision prefix.
     for (const auto &[id, target] : assigned)
         created.erase(target);
-    for (const auto &[target, sequence] : created)
-        if (sequence < prefix.closed && task_settled(target))
+    std::optional<SettledTasks> stages;
+    for (const auto &[target, sequence] : created) {
+        if (sequence >= prefix.closed)
+            continue;
+        if (task_settled(target)) {
             prefix.handoffs.push_back(settled->at(target));
+        } else if (cutoff) {
+            // A stage may release task evidence, never a pending message handoff.
+            if (!stages) {
+                auto ranges = task_ranges(*events_, runtime_id_, "TaskStageSettled", cutoff);
+                if (!ranges)
+                    return ranges.error();
+                stages = std::move(ranges).value();
+            }
+            if (stages->contains(target))
+                prefix.handoffs.push_back(stages->at(target));
+        }
+    }
+    if (scan_error)
+        return *scan_error;
     for (const auto &[target, previous_settlement] : handoffs)
         if (previous_settlement < prefix.closed)
             prefix.handoffs.push_back(settled->at(target));
@@ -402,7 +428,7 @@ Result<void> AgentRoleRuntime::start_memory_time_window_scan() {
         memory_time_scan_interval_ <= std::chrono::milliseconds::zero())
         return {};
 
-    const auto timeout = std::min(std::chrono::milliseconds{30'000}, memory_time_scan_interval_);
+    const auto timeout = std::chrono::milliseconds{30'000};
     auto timer = memory_recording_detail::PeriodicRecoveryTimer::start(
         executor_, memory_time_scan_interval_, timeout, "mira.memory_time_window",
         [this](const OperationContext &context) {

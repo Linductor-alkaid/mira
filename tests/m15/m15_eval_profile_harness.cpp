@@ -539,9 +539,11 @@ class InputCountVerifier final : public ILoopVerifier {
   public:
     InputCountVerifier(SimulatorEnvironment &environment, std::size_t expected)
         : environment_(environment), expected_(expected) {}
-    Verdict verify(const Observation &, const DecisionCandidate &) override {
-        return environment_.executed_inputs().size() >= expected_ ? Verdict::Satisfied
-                                                                  : Verdict::NotSatisfied;
+    Assessment verify(const Observation &, const DecisionCandidate &,
+                      const JournaledActionResult *operation) override {
+        return {environment_.executed_inputs().size() >= expected_ ? Verdict::Satisfied
+                                                                   : Verdict::NotSatisfied,
+                operation && operation->status == ExecutionStatus::Completed};
     }
 
   private:
@@ -551,8 +553,10 @@ class InputCountVerifier final : public ILoopVerifier {
 
 class NeverSatisfied final : public ILoopVerifier {
   public:
-    Verdict verify(const Observation &, const DecisionCandidate &) override {
-        return Verdict::NotSatisfied;
+    Assessment verify(const Observation &, const DecisionCandidate &,
+                      const JournaledActionResult *operation) override {
+        return {Verdict::NotSatisfied,
+                operation && operation->status == ExecutionStatus::Completed};
     }
 };
 

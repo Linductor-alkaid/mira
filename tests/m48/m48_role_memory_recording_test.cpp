@@ -179,7 +179,7 @@ int cross_task_handoff_blocks_memory_recording_until_task_settles() {
 int history_window_keeps_the_latest_exchange(bool large_first) {
     MemoryAgentFixture memory_fixture;
     ConversationFixture model;
-    model.profile_->capabilities.limits.max_context_tokens = 4096;
+    model.profile_->capabilities.limits.max_context_tokens = 4700;
     model.profile_->capabilities.limits.max_output_tokens = 512;
     auto events = std::make_shared<SubagentTestLog>();
     PrincipalContext principal;
@@ -236,7 +236,8 @@ int history_window_keeps_the_latest_exchange(bool large_first) {
 int length_window_records_only_turns_before_a_scheduled_message() {
     MemoryAgentFixture fixture;
     ConversationFixture model;
-    model.profile_->capabilities.limits.max_context_tokens = 4096;
+    // Include the three working-context tools in the actual request watermark.
+    model.profile_->capabilities.limits.max_context_tokens = 4700;
     model.profile_->capabilities.limits.max_output_tokens = 512;
     auto events = std::make_shared<SubagentTestLog>();
     std::vector<std::string> recorded;

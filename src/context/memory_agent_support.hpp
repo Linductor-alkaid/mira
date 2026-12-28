@@ -97,12 +97,11 @@ struct MemoryAgentService::State final : std::enable_shared_from_this<State> {
         bool done = false;
         bool claimed = false;
         std::thread::id worker_id;
-        // Multi-source Record progress is kept per canonical source range.
-        // Durable checkpoint replay remains single-source until its receipt
-        // format is extended; submit rejects that combination explicitly.
+        // Closed role/task prefixes grow; the endpoint is progress, not identity.
         std::map<std::string, SessionSequence> source_record_cursors;
         [[nodiscard]] static std::string range_cursor_key(const std::string &scope,
-                                                           const MemoryWorkSourceRange &source) {
+                                                          MemoryWorkSourceRange source) {
+            source.through_sequence = source.from_sequence;
             return scope + "|" + memory_work_source_range_key(source);
         }
         [[nodiscard]] std::string source_cursor_key(const MemoryWorkSourceRange &source) const {
@@ -110,7 +109,8 @@ struct MemoryAgentService::State final : std::enable_shared_from_this<State> {
             // A growing role prefix must resume the original single-source cursor.
             if (request.record_through && source.task_id == binding.work.task_id)
                 return scope;
-            return range_cursor_key(scope, source);
+            return request.record_through ? range_cursor_key(scope, source)
+                                          : scope + "|" + memory_work_source_range_key(source);
         }
         std::optional<kairo::WorkerHandle> worker;
         std::promise<Result<MemoryAgentResult>> promise;
@@ -230,6 +230,7 @@ struct MemoryAgentService::State final : std::enable_shared_from_this<State> {
                                     const MemoryAgentResult *result = nullptr);
     [[nodiscard]] Result<Work::RecordCursor> read_record_cursor(SessionId partition) const;
     [[nodiscard]] Result<void> restore_record_cursor(Job &);
+    [[nodiscard]] Result<void> save_source_cursors(const Job &);
     [[nodiscard]] Result<void> save_record_snapshot(const Job &, SessionSequence snapshot);
     [[nodiscard]] Result<void> save_record_cursor(const Job &, const Work::RecordCursor &,
                                                   const MemoryAgentResult &);

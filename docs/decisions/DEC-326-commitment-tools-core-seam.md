@@ -62,7 +62,7 @@ M48-12 需要由决策智能体查询、调整、撤销和记录履行约定，�
   `Pending`、`due_at <= cutoff` 且尚未超过 `expires_at` 的约定；它是只读发现，不负责唤醒、建任务
   或改变状态。测试覆盖未来约定和已过期约定均不进入结果。
 
-## 未完成与风险
+## 首次切片的限制（后续进展见下节）
 
 - `SqliteCommitmentService` 已提供 `SqliteGoalStore` 到 `ICommitmentService` 的状态层适配器，
   在构造时固定绑定 `GoalOwner`，并复用现有列表、修订和结算事务；未新增约定存储或 Core 到 SQLite 的依赖。
@@ -76,3 +76,14 @@ M48-12 需要由决策智能体查询、调整、撤销和记录履行约定，�
 - 当前仍未完成真实 runtime/host 的 `GoalOwner` 授权装配，也尚未接唯一 `open + receive`；
   B03 继续阻塞。不得用宿主临时 callback 或第二扫描器填补这些缺口。
 - 本切片不宣称 Mirage/Miracle 接入，也不宣称真实模型或设备验证已完成。
+
+## M48 内部装配收口（2026-12-21）
+
+运行时以已绑定环境的部署主体构造约定服务，SQLite 适配器将其映射为唯一 GoalOwner，
+不从对话对象或模型参数取得 owner。Core 不依赖 SQLite。平台身份认证与渠道部署留 B03。
+
+周期计划使用 `plan:` 标识，保留原间隔或日历规则，允许改期、撤销，不把某一期通知当作整个计划履行。
+一次约定先取得原通知凭据；周期计划以运行时、计划、修订、到期时刻生成稳定消息 ID，先把消息写入同一待投队列，
+再由 `record_occurrence` 登记该期并推进 `next_at`，最后才投递决策。旧定时回调不能覆盖决策刚改期的新定时器。
+不写任务派发，不建立第二套调度器。见[通知实现](../../src/model/agent_role_runtime_commitments.cpp)及
+[连续两期与重开验证](../../tests/m48/m48_role_integration_test.cpp)。这是两处持久写入，不宣称跨库事务。

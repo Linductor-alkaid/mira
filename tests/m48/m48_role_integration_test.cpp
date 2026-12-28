@@ -1,0 +1,432 @@
+#include "m30/m30_goal_store_fixture.hpp"
+#include "role_fixture.hpp"
+#include "support/action_dispatch_support.hpp"
+#include <kairo/executor.hpp>
+
+namespace {
+// The only scripted boundary is inference. Evidence, citation validation, storage,
+// recovery, retrieval and the next business model request all use runtime wiring.
+class EpisodeProvider final : public IModelProvider {
+  public:
+    EpisodeProvider(ModelProfile model, std::atomic<int> &calls)
+        : model_(std::move(model)), calls_(calls) {}
+    const ModelProfile &profile() const override { return model_; }
+    Result<ModelResponse> infer(const ModelRequest &request, const OperationContext &,
+                                const ProviderInferOptions &) override {
+        ++calls_;
+        const auto reply = [&](std::string text) {
+            auto response = text_response(std::move(text));
+            response.request_id = request.request_id;
+            response.operation_id = request.operation_id;
+            response.profile_id = request.profile_id;
+            return response;
+        };
+        for (const auto &item : request.input) {
+            for (const auto &part : item.content) {
+                const auto *text = std::get_if<TextPart>(&part);
+                if (!text)
+                    continue;
+                const auto payload = parse_json(text->text);
+                const auto *events = payload ? payload.value().find("events") : nullptr;
+                if (!events || !events->as_array())
+                    continue;
+                for (const auto &event : *events->as_array()) {
+                    const auto *type = event.find("type");
+                    const auto *data = event.find("data");
+                    if (!type || *type != JsonValue{"MiraTaskAgentSettled"} || !data ||
+                        !data->find("goal") || *data->find("goal") != JsonValue{"quartzproject"})
+                        continue;
+                    return reply(
+                        R"({"memories":[{"kind":"episode","text":"quartzproject cobaltmarker","subject":"","value":"","citations":[)" +
+                        to_json_string(*event.find("index")) +
+                        R"(],"importance":{"uniqueness":0.9,"mira_relevance":0.8}}]})");
+                }
+            }
+        }
+        return reply(R"({"memories":[]})");
+    }
+
+  private:
+    ModelProfile model_;
+    std::atomic<int> &calls_;
+};
+
+bool wait_for_events(const IEventStore &events, RuntimeId runtime, std::string type, int count) {
+    const auto until = std::chrono::steady_clock::now() + 5s;
+    do {
+        auto sources = events.read_sources({type, runtime});
+        int seen = 0;
+        if (sources)
+            for (const auto &source : sources.value().sources) {
+                auto page = events.read({source.session, {}, 4096});
+                if (page)
+                    for (const auto &event : page.value().events)
+                        if (event.payload.type == type && ++seen >= count)
+                            return true;
+            }
+        std::this_thread::sleep_for(10ms);
+    } while (std::chrono::steady_clock::now() < until);
+    return false;
+}
+
+int unattended_record_and_business_recall_after_reopen() {
+    mira::testing::MemoryAgentFixture memory;
+    std::atomic<int> calls{};
+    const auto configure_memory = [&](RoleFixture &fixture) {
+        MemoryAgentRuntimeConfig config;
+        config.memory = memory.memory;
+        config.events = memory.events;
+        config.service.durable_record_pages = true;
+        config.model.emplace();
+        auto profile =
+            mira::testing::make_profile(ProtocolDialect::OpenAIResponsesV1, "https://memory.test");
+        config.model->model = profile;
+        config.model->create_provider =
+            [profile, &calls](const OperationContext &) -> Result<std::unique_ptr<IModelProvider>> {
+            return std::unique_ptr<IModelProvider>{
+                std::make_unique<EpisodeProvider>(profile, calls)};
+        };
+        return fixture.runtime->configure_memory_agent_service(std::move(config));
+    };
+    {
+        RoleFixture first({}, memory.runtime);
+        first.principal = memory.principal;
+        first.durable_events = memory.events;
+        first.outward->script = {send_message_call("decision", "create work"),
+                                 text_response("sent")};
+        first.decision->script = {create_task_call("quartzproject"), text_response("created")};
+        MIRA_CHECK(first.configure(true));
+        MIRA_CHECK(first.runtime->accept_external_agent_message({"start", "begin"}));
+        MIRA_CHECK(wait_for_events(*memory.events, memory.runtime, "MiraTaskAgentSettled", 1));
+        MIRA_CHECK(wait_for_events(*memory.events, memory.runtime, "MiraAgentRoleLoopSettled", 2));
+        MIRA_CHECK(first.runtime->finish_shutdown().clean);
+    }
+    memory.events = std::make_shared<FileEventStore>(memory.root / "events");
+    {
+        RoleFixture restart({}, memory.runtime);
+        restart.principal = memory.principal;
+        restart.durable_events = memory.events;
+        MIRA_CHECK(restart.configure());
+        MIRA_CHECK(configure_memory(restart));
+        MIRA_CHECK(wait_for_events(*memory.events, memory.runtime,
+                                   "MiraAgentRoleMemoryTimeWindowRecorded", 2));
+        MIRA_CHECK(restart.runtime->finish_shutdown().clean);
+        MIRA_CHECK(restart.outward->recorded().empty() && restart.decision->recorded().empty());
+        MIRA_CHECK(calls > 0);
+    }
+    const auto recorded = calls.load();
+    MIRA_CHECK(memory.memory->close());
+    SqliteMemoryStoreOptions options;
+    options.path = memory.root / "memory.db";
+    auto reopened = SqliteMemoryStore::open(memory.executor, options);
+    MIRA_CHECK(reopened);
+    memory.memory = std::move(reopened).value();
+    memory.events = std::make_shared<FileEventStore>(memory.root / "events");
+    RoleFixture next({}, memory.runtime);
+    next.principal = memory.principal;
+    next.durable_events = memory.events;
+    next.outward->script = {send_message_call("decision", "quartzproject"), text_response("sent")};
+    next.decision->script = {create_task_call("quartzproject"), text_response("created")};
+    MIRA_CHECK(next.configure(true));
+    MIRA_CHECK(configure_memory(next));
+    std::this_thread::sleep_for(200ms);
+    MIRA_CHECK(calls == recorded);
+    MIRA_CHECK(next.runtime->accept_external_agent_message({"resume", "quartzproject"}));
+    MIRA_CHECK(wait_for_events(*memory.events, memory.runtime, "MiraTaskAgentSettled", 2));
+    MIRA_CHECK(next.runtime->finish_shutdown().clean);
+    for (const auto &probe : {next.outward, next.decision, next.task}) {
+        const auto requests = probe->recorded();
+        MIRA_CHECK(!requests.empty());
+        const auto text = request_text(requests.front());
+        MIRA_CHECK(text.find("cobaltmarker") != std::string::npos);
+        MIRA_CHECK(text.find("unverified") != std::string::npos);
+    }
+    return 0;
+}
+
+int deployment_commitment_reopens_without_duplicate_wake() {
+    mira::testing::GoalFixture goals(8, 8);
+    MIRA_CHECK(goals.reopen());
+    const GoalKey key{goals.owner, Id128::generate()};
+    const auto definition = [&](std::string title) {
+        return GoalDefinition{GoalKind::Commitment, std::move(title), EventId::generate(),
+                              goals.now - 1h,       goals.now - 1min, goals.now + 1h};
+    };
+    MIRA_CHECK(goals.store->create(key, definition("deployment reminder")));
+    MIRA_CHECK(goals.store->create({{goals.owner.tenant, UserId::generate()}, Id128::generate()},
+                                   definition("other deployment")));
+    const auto runtime = RuntimeId::generate();
+    auto events = std::make_shared<SubagentTestLog>();
+    for (bool reopened : {false, true}) {
+        MIRA_CHECK(goals.reopen());
+        RoleFixture fixture(events, runtime);
+        fixture.principal.tenant_id = goals.owner.tenant;
+        fixture.principal.user_id = goals.owner.user;
+        fixture.goals = goals.store.get();
+        fixture.decision->script = {commitment_tool_call("commitment_list", "{}"),
+                                    text_response("leave it pending")};
+        MIRA_CHECK(fixture.configure());
+        if (!reopened)
+            MIRA_CHECK(events->wait("MiraAgentRoleLoopSettled"));
+        else
+            std::this_thread::sleep_for(100ms);
+        MIRA_CHECK(fixture.runtime->finish_shutdown().clean);
+        MIRA_CHECK(events->count("MiraAgentMessageDelivered") == 1);
+        MIRA_CHECK(fixture.outward->recorded().empty());
+        const auto requests = fixture.decision->recorded();
+        MIRA_CHECK(requests.size() == (reopened ? 0 : 2));
+        if (!reopened) {
+            const auto text = request_text(requests.back());
+            MIRA_CHECK(text.find("deployment reminder") != std::string::npos);
+            MIRA_CHECK(text.find("other deployment") == std::string::npos);
+        }
+    }
+    return 0;
+}
+
+int decision_may_create_work_on_due_or_self_wake() {
+    for (bool defer : {false, true}) {
+        mira::testing::GoalFixture goals(8, 8);
+        MIRA_CHECK(goals.reopen());
+        const GoalKey key{goals.owner, Id128::generate()};
+        MIRA_CHECK(
+            goals.store->create(key, {GoalKind::Commitment, "check status", EventId::generate(),
+                                      goals.now - 1h, goals.now - 1min, goals.now + 1h}));
+        RoleFixture fixture;
+        fixture.principal.tenant_id = goals.owner.tenant;
+        fixture.principal.user_id = goals.owner.user;
+        fixture.goals = goals.store.get();
+        if (defer) {
+            fixture.decision->script = {
+                send_message_call_at("self", "revisit", Timestamp::now().wall + 300ms),
+                text_response("consider later")};
+        }
+        fixture.decision->script.push_back(create_task_call("check status"));
+        fixture.decision->script.push_back(text_response("created"));
+        MIRA_CHECK(fixture.configure(true));
+        MIRA_CHECK(fixture.roles_log->wait("MiraTaskAgentSettled"));
+        MIRA_CHECK(fixture.runtime->finish_shutdown().clean);
+        MIRA_CHECK(fixture.task->recorded().size() == 1 && fixture.outward->recorded().empty());
+        MIRA_CHECK(fixture.roles_log->count("MiraAgentMessageDelivered") == (defer ? 2 : 1));
+        MIRA_CHECK(goals.store->read(key).value()->state == GoalState::Pending);
+    }
+    return 0;
+}
+
+int two_due_occurrences_wake_only_decision() {
+    mira::testing::GoalFixture goals(8, 8);
+    MIRA_CHECK(goals.reopen());
+    const GoalKey key{goals.owner, Id128::generate()};
+    const auto first = goals.now - 1h - 1s;
+    MIRA_CHECK(goals.store->create_plan(key, {"hourly", EventId::generate(), first, 1h}));
+    const auto runtime = RuntimeId::generate();
+    auto events = std::make_shared<SubagentTestLog>();
+    for (bool reopened : {false, true}) {
+        MIRA_CHECK(goals.reopen());
+        RoleFixture fixture(events, runtime);
+        fixture.principal.tenant_id = goals.owner.tenant;
+        fixture.principal.user_id = goals.owner.user;
+        fixture.goals = goals.store.get();
+        fixture.decision->script = {text_response("no work"), text_response("still no work")};
+        MIRA_CHECK(fixture.configure(true));
+        MIRA_CHECK(events->wait("MiraAgentMessageDelivered", 2));
+        MIRA_CHECK(events->wait("MiraAgentRoleLoopSettled"));
+        for (int i = 0; i < 300; ++i) {
+            const auto plan = goals.store->read_plan(key);
+            MIRA_CHECK(plan && plan.value());
+            if (plan.value()->next_at == first + 2h)
+                break;
+            std::this_thread::sleep_for(10ms);
+        }
+        MIRA_CHECK(fixture.runtime->finish_shutdown().clean);
+        MIRA_CHECK(events->count("MiraAgentMessageDelivered") == 2);
+        MIRA_CHECK(fixture.outward->recorded().empty() && fixture.task->recorded().empty());
+        MIRA_CHECK(fixture.decision->recorded().empty() == reopened);
+        MIRA_CHECK(goals.store->read_plan(key).value()->next_at == first + 2h);
+        for (auto at : {first, first + 1h}) {
+            const GoalOccurrenceKey occurrence{key, 1, at};
+            MIRA_CHECK(goals.store->read_occurrence(occurrence).value());
+            MIRA_CHECK(!goals.store->read_occurrence_dispatch(occurrence).value());
+        }
+    }
+    return 0;
+}
+
+class TapVerifier final : public ILoopVerifier {
+  public:
+    explicit TapVerifier(const adapters::simulator::SimulatorEnvironment &env) : env_(env) {}
+    Assessment verify(const Observation &fresh, const DecisionCandidate &,
+                      const JournaledActionResult *operation) override {
+        if (fresh.id.is_nil() || fresh.id == last)
+            return {Verdict::Invalid};
+        last = fresh.id;
+        const bool tapped = env_.executed_inputs().size() == 1;
+        if (!operation)
+            return {tapped ? Verdict::Satisfied : Verdict::NotSatisfied};
+        matched = tapped && !prepared.is_nil() && prepared == operation->action_id;
+        // A satisfied goal cannot independently establish this action's effect.
+        if (!confirm)
+            return {Verdict::Satisfied, false};
+        return {Verdict::NotSatisfied, matched};
+    }
+    const adapters::simulator::SimulatorEnvironment &env_;
+    ObservationId last;
+    ActionId prepared;
+    bool confirm = true;
+    bool matched = false;
+};
+
+int task_effect_and_goal_are_independent() {
+    for (bool confirm : {false, true}) {
+        const auto runtime = RuntimeId::generate();
+        std::string settlement;
+        RoleFixture fixture({}, runtime);
+        auto verifier = std::make_shared<TapVerifier>(*fixture.environment);
+        verifier->confirm = confirm;
+        fixture.verifier = verifier;
+        fixture.roles_log->acknowledge_durability = true;
+        fixture.roles_log->on_append = [&](const AppendRequest &event) {
+            if (event.payload.type == "MiraTaskAgentSettled")
+                settlement = event.payload.data;
+        };
+        fixture.dispatcher =
+            [&](const TaskSnapshot &task) -> Result<std::shared_ptr<JournaledActionDispatcher>> {
+            return std::make_shared<JournaledActionDispatcher>(
+                runtime, task.session_id, fixture.roles_log,
+                [&](const ActionIntent &intent,
+                    const OperationContext &) -> Result<std::unique_ptr<IActionDispatchLease>> {
+                    verifier->prepared = intent.action_id;
+                    return std::unique_ptr<IActionDispatchLease>(
+                        std::make_unique<mira::testing::ScriptedActionLease>());
+                });
+        };
+        fixture.outward->script = {send_message_call("decision", "start work"),
+                                   text_response("ok")};
+        fixture.decision->script = {create_task_call(), text_response("created")};
+        fixture.task->script = {
+            text_response(R"({"action":"done","reason":"premature"})"),
+            text_response(R"({"action":"tap","x":0.4,"y":0.6,"reason":"first"})"),
+            text_response(R"({"action":"done","reason":"checked"})")};
+        MIRA_CHECK(fixture.configure(true));
+        MIRA_CHECK(fixture.runtime->accept_external_agent_message({"external", "start"}));
+        MIRA_CHECK(fixture.roles_log->wait("MiraTaskAgentSettled"));
+        MIRA_CHECK(fixture.runtime->finish_shutdown().clean);
+        MIRA_CHECK(verifier->matched && fixture.environment->executed_inputs().size() == 1);
+        MIRA_CHECK(fixture.task->recorded().size() == (confirm ? 3 : 2));
+        MIRA_CHECK(settlement.find("settlement_error") == std::string::npos);
+        MIRA_CHECK(settlement.find(confirm ? "Completed" : "Failed") != std::string::npos);
+        MIRA_CHECK(fixture.roles_log->count("TaskStageSettled") == (confirm ? 1 : 0));
+    }
+    return 0;
+}
+
+int stage_records_before_task_completion() {
+    mira::testing::MemoryAgentFixture memory;
+    std::atomic<int> stages{}, completions{};
+    RoleFixture fixture;
+    fixture.principal = memory.principal;
+    fixture.outward->script = {send_message_call("decision", "start work"), text_response("ok"),
+                               text_response("update received")};
+    fixture.decision->script = {create_task_call(), text_response("created")};
+    fixture.task->script = {send_message_call("outward", "task update"),
+                            text_response(R"({"action":"done","reason":"task finished"})")};
+    fixture.roles_log->on_append = [&](const AppendRequest &request) {
+        if (request.payload.type == "TaskStageSettled") {
+            const std::lock_guard lock(fixture.task->mutex);
+            fixture.task->blocked = true;
+        }
+    };
+    MIRA_CHECK(fixture.configure(true));
+    MemoryAgentRuntimeConfig config;
+    config.memory = memory.memory;
+    config.events = fixture.roles_log;
+    config.processor = [&](const MemoryAgentInput &input,
+                           const OperationContext &) -> Result<MemoryAgentProposal> {
+        for (const auto &event : input.events) {
+            if (event.payload.type == "TaskStageSettled")
+                ++stages;
+            if (event.payload.type == "MiraTaskAgentSettled")
+                ++completions;
+        }
+        return MemoryAgentProposal{};
+    };
+    MIRA_CHECK(fixture.runtime->configure_memory_agent_service(std::move(config)));
+    MIRA_CHECK(fixture.runtime->accept_external_agent_message({"stage", "begin"}));
+    MIRA_CHECK(fixture.roles_log->wait("TaskStageSettled"));
+    const auto wait = [](const std::atomic<int> &count) {
+        const auto until = std::chrono::steady_clock::now() + 3s;
+        while (!count && std::chrono::steady_clock::now() < until)
+            std::this_thread::sleep_for(10ms);
+        return count.load();
+    };
+    MIRA_CHECK(wait(stages) == 1);
+    MIRA_CHECK(fixture.roles_log->count("MiraTaskAgentSettled") == 0);
+    fixture.task->release();
+    MIRA_CHECK(wait(completions) == 1);
+    MIRA_CHECK(fixture.runtime->finish_shutdown().clean);
+    MIRA_CHECK(stages == 1 && completions == 1);
+    return 0;
+}
+
+int executor_rejection_is_visible_before_inference() {
+    kairo::Executor executor;
+    MIRA_CHECK(executor.initialize(kairo::ExecutorConfig{}));
+    mira::testing::ConversationFixture model;
+    auto events = std::make_shared<SubagentTestLog>();
+    auto probe = std::make_shared<SubagentProbe>();
+    AgentRoleRuntimeConfig roles(events);
+    roles.loop.router = model.router_;
+    roles.loop.profile = model.profile_->id;
+    roles.loop.providers = {std::make_shared<SubagentProbeProvider>(*model.profile_, probe)};
+    roles.loop.tools = model.registry_;
+    AgentRoleRuntime role(executor, RuntimeId::generate(), std::move(roles), {});
+    MIRA_CHECK(role.initialize());
+    (void)executor.shutdown(true);
+    auto rejected = role.accept_external({"reject", "hello"});
+    MIRA_CHECK(!rejected && rejected.error().code == ErrorCode::ResourceExhausted);
+    MIRA_CHECK(events->count("MiraAgentRoleLoopRejected") == 1);
+    MIRA_CHECK(probe->recorded().empty());
+    MIRA_CHECK(role.close(1s));
+    return 0;
+}
+
+int late_publication_does_not_resume_cancelled_inference() {
+    std::promise<void> started, resume;
+    auto release = resume.get_future().share();
+    std::atomic<int> calls{};
+    RoleFixture fixture;
+    fixture.outward->script = {publish_external_call("specific target", "one message"),
+                               text_response("not to be inferred")};
+    const auto publisher = [&](const ExternalPublicationRequest &,
+                               const OperationContext &) -> Result<JsonValue> {
+        if (++calls == 1)
+            started.set_value();
+        (void)release.wait_for(3s);
+        return JsonValue{JsonValue::Object{{"state", "delivered"}}};
+    };
+    MIRA_CHECK(fixture.configure(false, {}, {}, {}, publisher));
+    MIRA_CHECK(fixture.runtime->accept_external_agent_message({"external", "start"}));
+    MIRA_CHECK(started.get_future().wait_for(3s) == std::future_status::ready);
+    MIRA_CHECK(fixture.runtime->cancel_agent_role_turns());
+    resume.set_value();
+    MIRA_CHECK(fixture.roles_log->wait("MiraAgentRoleLoopSettled"));
+    MIRA_CHECK(fixture.runtime->finish_shutdown().clean);
+    MIRA_CHECK(calls == 1 && fixture.outward->recorded().size() == 1);
+    MIRA_CHECK(fixture.roles_log->count("MiraAgentRoleCheckpoint") == 0);
+    MIRA_CHECK(fixture.roles_log->count("ToolExecuted") == 1);
+    return 0;
+}
+
+} // namespace
+
+int main() {
+    MIRA_CHECK(task_effect_and_goal_are_independent() == 0);
+    MIRA_CHECK(two_due_occurrences_wake_only_decision() == 0);
+    MIRA_CHECK(decision_may_create_work_on_due_or_self_wake() == 0);
+    MIRA_CHECK(executor_rejection_is_visible_before_inference() == 0);
+    MIRA_CHECK(late_publication_does_not_resume_cancelled_inference() == 0);
+    MIRA_CHECK(stage_records_before_task_completion() == 0);
+    MIRA_CHECK(unattended_record_and_business_recall_after_reopen() == 0);
+    MIRA_CHECK(deployment_commitment_reopens_without_duplicate_wake() == 0);
+    return 0;
+}

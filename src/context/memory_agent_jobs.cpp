@@ -67,10 +67,10 @@ std::string recall_line(const MemoryRecord &record, std::span<const MemoryScope>
     });
 }
 
-ContextItem memory_block(RecallBlock block, const OperationId &operation,
+ContextItem memory_block(RecallBlock block, const std::string &source_id,
                          std::optional<std::size_t> group_index) {
     ContextItem item;
-    auto seed = "mira.memory.recall|" + operation.to_string() + "|" + std::to_string(block.count);
+    auto seed = "mira.memory.recall|" + source_id + "|" + std::to_string(block.count);
     if (group_index)
         seed += "|" + std::to_string(*group_index);
     item.id = ContextItemId{context_asset_id_from_seed(seed).value};
@@ -118,6 +118,34 @@ class ProposedMemories final : public IConsolidationModel {
     }
 };
 } // namespace
+
+Result<std::vector<ContextItem>>
+MemoryAgentService::recall_agent_context(const PrincipalContext &principal,
+                                         std::string text) const {
+    MemoryQuery query;
+    query.scopes = {{MemoryScopeKind::Agent, "mira", principal.tenant_id.to_string()}};
+    query.text = std::move(text);
+    query.max_sensitivity = Sensitivity::Sensitive;
+    auto hits = state_->memory->query(query);
+    if (!hits)
+        return hits.error();
+    std::vector<ContextItem> items;
+    for (const auto &record : hits.value().records) {
+        if (!in_scopes(record, query.scopes) || record.status != MemoryStatus::Active ||
+            record.sensitivity == Sensitivity::Secret)
+            continue;
+        RecallBlock block;
+        block.count = 1;
+        block.lines = std::string{kRecallSeparator} + recall_line(record, query.scopes, {}, {});
+        block.has_preferences = record.kind == MemoryKind::Preference;
+        block.provenance = record.provenance;
+        block.sensitivity = record.sensitivity;
+        auto item = memory_block(std::move(block), record.id.to_string(), std::nullopt);
+        item.sequence = items.size();
+        items.push_back(std::move(item));
+    }
+    return items;
+}
 
 Result<void> MemoryAgentService::State::emit(const Job &job, const char *type,
                                              const MemoryAgentResult *result) {
@@ -238,7 +266,7 @@ Result<std::optional<MemoryAgentHandle>> MemoryAgentService::State::submit(
         return error(ErrorCode::UnsupportedCapability,
                      "record settlement prefixes do not yet support multiple source ranges");
     if (request.mode == MemoryAgentMode::Record && config.durable_record_pages &&
-        (!found->binding.source_ranges.empty() || !handoffs.empty()))
+        !found->binding.source_ranges.empty())
         return error(ErrorCode::UnsupportedCapability,
                      "durable record pages do not yet support multiple source ranges");
     // A previous time or token window may already cover this prefix. Check
@@ -516,6 +544,10 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
                 if (job->after_sequence > through || job->record_snapshot.value_or(0) > through)
                     return error(ErrorCode::DataLoss, "memory record cursor exceeds its settlement");
                 if (job->after_sequence == through) {
+                    const std::lock_guard lock(mutex);
+                    if (auto *work = find_work(job->request.work_id))
+                        work->record_cursors[memory_agent_support::scope_key(
+                            *job->request.write_scope)] = Work::RecordCursor{through, std::nullopt};
                     result.through_event_sequence = through;
                     result.deterministic_record_only = !processor;
                     return result;
@@ -650,6 +682,13 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
                 result.through_event_sequence =
                     std::max(result.through_event_sequence, page.scanned_through);
             }
+            if (job->request.record_through && !result.through_event_sequence) {
+                const std::lock_guard lock(mutex);
+                if (auto *work = find_work(job->request.work_id))
+                    for (const auto &[key, through] : job->source_record_cursors)
+                        work->record_cursors[key] = Work::RecordCursor{through, std::nullopt};
+                return result;
+            }
             std::ranges::sort(input.events, [](const EventEnvelope &lhs, const EventEnvelope &rhs) {
                 return std::tuple{wall_nanos(lhs.timestamp.wall), lhs.runtime_id, lhs.session_id,
                                   lhs.task_id, lhs.session_sequence, lhs.event_id} <
@@ -755,7 +794,7 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
             if (block.count == 0)
                 continue;
             auto records = std::move(block.records);
-            auto item = memory_block(std::move(block), job->id,
+            auto item = memory_block(std::move(block), job->id.to_string(),
                                      grouped ? std::optional{index} : std::nullopt);
             result.memory_candidates.push_back({item.id, std::move(records)});
             result.candidates.push_back(std::move(item));
@@ -850,12 +889,17 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
         }
         if (config.durable_record_pages) {
             if (record_page_needs_retry(result.consolidation)) {
+                if (job->request.record_through)
+                    return error(ErrorCode::Unavailable, "closed memory prefix needs retry");
                 job->record_blocked = true;
                 result.through_event_sequence = job->after_sequence;
                 result.more_pending = true;
                 return result;
             }
-            if (result.through_event_sequence > job->after_sequence) {
+            if (!job->binding.source_ranges.empty()) {
+                if (auto saved = save_source_cursors(*job); !saved)
+                    return saved.error();
+            } else if (result.through_event_sequence > job->after_sequence) {
                 const Work::RecordCursor cursor{result.through_event_sequence,
                                                 pending_record_snapshot};
                 if (auto saved = save_record_cursor(*job, cursor, result); !saved)

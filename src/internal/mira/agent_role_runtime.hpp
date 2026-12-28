@@ -81,7 +81,7 @@ struct AgentRoleRuntimeConfig final {
     std::shared_ptr<IEventStore> events;
     // Durable commitment state is supplied by the state/host layer. Core only
     // exposes the decision-role seam and never includes a storage backend.
-    std::shared_ptr<ICommitmentService> commitments;
+    std::function<std::shared_ptr<ICommitmentService>(const PrincipalContext &)> commitments;
     AgentRoleLoopConfig loop;
 };
 
@@ -99,13 +99,14 @@ struct ExternalAgentReceipt final {
 // never an externally selectable role, conversation or turn ID.
 class AgentRoleRuntime final {
   public:
-    AgentRoleRuntime(kairo::Executor &executor, RuntimeId runtime_id,
-                     AgentRoleRuntimeConfig config);
+    AgentRoleRuntime(kairo::Executor &executor, RuntimeId runtime_id, AgentRoleRuntimeConfig config,
+                     const PrincipalContext &principal);
     ~AgentRoleRuntime();
     AgentRoleRuntime(const AgentRoleRuntime &) = delete;
     AgentRoleRuntime &operator=(const AgentRoleRuntime &) = delete;
 
     [[nodiscard]] Result<void> initialize();
+    void resume_schedules();
 
     // External input enters the outward role only. The returned receipt proves
     // admission into the outward timeline, not a reply, task creation or an
@@ -231,9 +232,11 @@ class AgentRoleRuntime final {
     void restore_scheduled_messages();
     void restore_commitment_due_schedule();
     void dispatch_commitments_due(std::uint64_t generation);
-    void arm_next_commitment_due_timer();
-    [[nodiscard]] Result<void> schedule_commitment_due_message(
-        const CommitmentSnapshot &commitment, EventId evidence, WallTimePoint notified_at);
+    void arm_next_commitment_due_timer(std::uint64_t generation, WallTimePoint scanned_at,
+                                       bool advanced = false);
+    [[nodiscard]] Result<void> queue_commitment_due_message(const CommitmentSnapshot &commitment,
+                                                            EventId evidence,
+                                                            WallTimePoint notified_at);
     void run_turn(ActiveRoleLoop &active, kairo::StopToken stop);
 
     kairo::Executor &executor_;

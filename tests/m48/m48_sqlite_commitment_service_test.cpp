@@ -158,6 +158,34 @@ int due_notification_schema_migrates_from_previous_version() {
     return 0;
 }
 
+int recurring_plan_adjustment_preserves_interval_and_cancellation_stops_it() {
+    GoalFixture fixture(4, 4);
+    MIRA_CHECK(fixture.reopen());
+    const GoalKey key{fixture.owner, Id128::generate()};
+    MIRA_CHECK(fixture.store->create_plan(key, {"daily", EventId::generate(), fixture.now, 24h}));
+    SqliteCommitmentService service(*fixture.store, fixture.owner);
+    const auto plans = service.list(context());
+    MIRA_CHECK(plans && plans.value().size() == 1 && plans.value().front().recurring);
+    CommitmentAdjustment change;
+    change.id = plans.value().front().id;
+    change.expected_revision = 1;
+    change.title = "later";
+    change.due_at = WallTimePoint{fixture.now + 1h};
+    const auto changed = service.adjust(change, EventId::generate(), context());
+    MIRA_CHECK(changed && changed.value().commitment.revision == 2);
+    MIRA_CHECK(!service.adjust(change, EventId::generate(), context()));
+    const auto plan = fixture.store->read_plan(key);
+    MIRA_CHECK(plan && plan.value() && plan.value()->next_at == fixture.now + 1h);
+    MIRA_CHECK(plan.value()->definition->interval == 24h);
+    MIRA_CHECK(!service.settle(change.id, 2, CommitmentLifecycleState::Fulfilled,
+                               EventId::generate(), context()));
+    MIRA_CHECK(service.settle(change.id, 2, CommitmentLifecycleState::Cancelled,
+                              EventId::generate(), context()));
+    MIRA_CHECK(service.list(context()).value().empty());
+    MIRA_CHECK(service.due(WallTimePoint{fixture.now + 2h}, context()).value().empty());
+    return 0;
+}
+
 int adapter_rejects_cancelled_operation() {
     GoalFixture fixture(4, 4);
     MIRA_CHECK(fixture.reopen());
@@ -175,5 +203,6 @@ int main() {
     return adapter_reads_and_mutates_only_bound_commitments() +
            adapter_discovers_only_due_pending_commitments() +
            due_notification_schema_migrates_from_previous_version() +
+           recurring_plan_adjustment_preserves_interval_and_cancellation_stops_it() +
            adapter_rejects_cancelled_operation();
 }

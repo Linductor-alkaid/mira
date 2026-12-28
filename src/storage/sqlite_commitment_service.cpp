@@ -68,7 +68,25 @@ CommitmentSnapshot snapshot(const GoalRecord &record) {
     return result;
 }
 
+constexpr std::string_view plan_prefix = "plan:";
+
+CommitmentSnapshot snapshot(const RecurringPlanRecord &record) {
+    CommitmentSnapshot result;
+    result.id = std::string{plan_prefix} + record.key.id.to_string();
+    result.revision = record.revision;
+    result.recurring = true;
+    if (record.state == RecurringPlanState::Cancelled)
+        result.state = CommitmentLifecycleState::Cancelled;
+    if (record.definition)
+        result.title = record.definition->title;
+    if (record.next_at)
+        result.due_at = to_wall_time(*record.next_at);
+    return result;
+}
+
 Result<GoalKey> key_for(const GoalOwner &owner, std::string_view id) {
+    if (id.starts_with(plan_prefix))
+        id.remove_prefix(plan_prefix.size());
     const auto parsed = parse_id(id);
     if (!parsed || parsed->is_nil())
         return commitment_error(ErrorCode::InvalidArgument, "commitment id is invalid");
@@ -116,6 +134,19 @@ SqliteCommitmentService::list(const OperationContext &context) const {
         if (auto checked = check_context(context); !checked)
             return checked.error();
     }
+    after.reset();
+    for (;;) {
+        if (auto checked = check_context(context); !checked)
+            return checked.error();
+        auto plans = store_.list_active_plans({owner_, 128, after});
+        if (!plans)
+            return plans.error();
+        for (const auto &plan : plans.value().records)
+            result.push_back(snapshot(plan));
+        if (!plans.value().next)
+            break;
+        after = plans.value().next;
+    }
     return result;
 }
 
@@ -139,6 +170,19 @@ SqliteCommitmentService::due(WallTimePoint cutoff, const OperationContext &conte
         if (auto checked = check_context(context); !checked)
             return checked.error();
     }
+    std::optional<RecurringDueCursor> cursor;
+    for (;;) {
+        if (auto checked = check_context(context); !checked)
+            return checked.error();
+        auto plans = store_.due_plans({owner_, goal_cutoff, 128, cursor});
+        if (!plans)
+            return plans.error();
+        for (const auto &plan : plans.value().records)
+            result.push_back(snapshot(plan));
+        if (!plans.value().next)
+            break;
+        cursor = plans.value().next;
+    }
     return result;
 }
 
@@ -156,6 +200,22 @@ SqliteCommitmentService::notify_due(std::string id, std::uint64_t expected_revis
     auto key = key_for(owner_, id);
     if (!key)
         return key.error();
+    if (id.starts_with(plan_prefix)) {
+        auto plan = store_.read_plan(key.value());
+        if (!plan)
+            return plan.error();
+        if (!plan.value() || plan.value()->revision != expected_revision)
+            return commitment_error(ErrorCode::InvalidState, "recurring commitment changed");
+        auto occurrence = store_.record_occurrence(
+            {key.value(), expected_revision, to_goal_time(due_at)}, to_goal_time(notified_at));
+        if (!occurrence)
+            return occurrence.error();
+        auto notified = snapshot(*plan.value());
+        notified.due_at = due_at;
+        return CommitmentDueNotificationReceipt{std::move(notified), evidence,
+                                                to_wall_time(occurrence.value().recorded_at),
+                                                occurrence.value().idempotent_replay};
+    }
     auto current = read_commitment(store_, key.value());
     if (!current)
         return current.error();
@@ -190,6 +250,24 @@ SqliteCommitmentService::adjust(const CommitmentAdjustment &adjustment, EventId 
     auto key = key_for(owner_, adjustment.id);
     if (!key)
         return key.error();
+    if (adjustment.id.starts_with(plan_prefix)) {
+        auto plan = store_.read_plan(key.value());
+        if (!plan)
+            return plan.error();
+        if (!plan.value() || !plan.value()->definition || !plan.value()->next_at ||
+            adjustment.expires_at || (adjustment.due_at && !*adjustment.due_at))
+            return commitment_error(ErrorCode::InvalidArgument, "invalid recurring adjustment");
+        auto replacement = *plan.value()->definition;
+        replacement.title = adjustment.title.value_or(replacement.title);
+        replacement.first_at =
+            adjustment.due_at ? to_goal_time(**adjustment.due_at) : *plan.value()->next_at;
+        replacement.source_event = evidence;
+        auto changed =
+            store_.replace_plan(key.value(), adjustment.expected_revision, std::move(replacement));
+        if (!changed)
+            return changed.error();
+        return CommitmentMutationReceipt{snapshot(changed.value()), evidence};
+    }
     auto current = read_commitment(store_, key.value());
     if (!current)
         return current.error();
@@ -231,6 +309,16 @@ SqliteCommitmentService::settle(std::string id, std::uint64_t expected_revision,
     auto key = key_for(owner_, id);
     if (!key)
         return key.error();
+    if (id.starts_with(plan_prefix)) {
+        if (state != CommitmentLifecycleState::Cancelled)
+            return commitment_error(ErrorCode::InvalidArgument,
+                                    "a notification does not fulfill an entire recurring plan");
+        auto cancelled = store_.cancel_plan(key.value(), expected_revision,
+                                            {evidence, to_goal_time(Timestamp::now().wall)});
+        if (!cancelled)
+            return cancelled.error();
+        return CommitmentMutationReceipt{snapshot(cancelled.value()), evidence};
+    }
     auto current = read_commitment(store_, key.value());
     if (!current)
         return current.error();

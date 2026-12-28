@@ -54,20 +54,25 @@ class ReplayFixture final {
 
 class NeverSatisfiedLike final : public ILoopVerifier {
   public:
-    Verdict verify(const Observation &, const DecisionCandidate &) override {
-        return Verdict::NotSatisfied;
+    Assessment verify(const Observation &, const DecisionCandidate &,
+                      const JournaledActionResult *operation) override {
+        return {Verdict::NotSatisfied,
+                operation && operation->status == ExecutionStatus::Completed};
     }
 };
 
 // A verifier satisfied by the second done claim, mirroring a recorded run.
 class ReplayVerifier final : public ILoopVerifier {
   public:
-    Verdict verify(const Observation &, const DecisionCandidate &decision) override {
+    Assessment verify(const Observation &, const DecisionCandidate &decision,
+                      const JournaledActionResult *operation) override {
         const auto action = decision.value.find("action");
         if (action == nullptr || !action->is_string() || *action->as_string() != "done") {
-            return Verdict::NotSatisfied;
+            return {Verdict::NotSatisfied,
+                    operation && operation->status == ExecutionStatus::Completed};
         }
-        return ++done_claims_ >= 1 ? Verdict::Satisfied : Verdict::NotSatisfied;
+        return {++done_claims_ >= 1 ? Verdict::Satisfied : Verdict::NotSatisfied,
+                operation && operation->status == ExecutionStatus::Completed};
     }
 
   private:

@@ -1,0 +1,303 @@
+#include <mira/agent_role_runtime.hpp>
+
+#include <kairo/executor.hpp>
+
+namespace mira {
+namespace {
+
+Error role_error(ErrorCode code, std::string message) {
+    Error error;
+    error.code = code;
+    error.domain = "mira.agent_role_runtime";
+    error.safe_message = std::move(message);
+    return error;
+}
+
+const char *commitment_state_name(CommitmentLifecycleState state) noexcept {
+    switch (state) {
+    case CommitmentLifecycleState::Pending:
+        return "pending";
+    case CommitmentLifecycleState::Fulfilled:
+        return "fulfilled";
+    case CommitmentLifecycleState::Cancelled:
+        return "cancelled";
+    case CommitmentLifecycleState::Expired:
+        return "expired";
+    case CommitmentLifecycleState::Erased:
+        return "erased";
+    }
+    return "unknown";
+}
+
+JsonValue commitment_json(const CommitmentSnapshot &commitment) {
+    JsonValue::Object object{{"id", commitment.id},
+                             {"revision", static_cast<std::int64_t>(commitment.revision)},
+                             {"state", commitment_state_name(commitment.state)},
+                             {"title", commitment.title},
+                             {"recurring", commitment.recurring}};
+    if (commitment.due_at)
+        object.emplace_back(
+            "due_at_unix_nanos",
+            static_cast<std::int64_t>(commitment.due_at->time_since_epoch().count()));
+    else
+        object.emplace_back("due_at_unix_nanos", JsonValue{});
+    if (commitment.expires_at)
+        object.emplace_back(
+            "expires_at_unix_nanos",
+            static_cast<std::int64_t>(commitment.expires_at->time_since_epoch().count()));
+    else
+        object.emplace_back("expires_at_unix_nanos", JsonValue{});
+    return JsonValue{std::move(object)};
+}
+
+Result<std::uint64_t> required_revision(const JsonValue &args) {
+    const auto *revision = args.find("revision");
+    if (!revision || !revision->as_integer() || *revision->as_integer() <= 0)
+        return role_error(ErrorCode::InvalidArgument, "commitment revision must be positive");
+    return static_cast<std::uint64_t>(*revision->as_integer());
+}
+
+Result<std::optional<WallTimePoint>> optional_timestamp(const JsonValue &value,
+                                                        std::string_view name) {
+    if (value.is_null())
+        return std::optional<WallTimePoint>{};
+    const auto nanos = value.as_integer();
+    if (!nanos || *nanos <= 0)
+        return role_error(ErrorCode::InvalidArgument,
+                          std::string(name) +
+                              " must be a positive unix nanosecond timestamp or null");
+    return std::optional<WallTimePoint>{WallTimePoint{std::chrono::nanoseconds{*nanos}}};
+}
+
+} // namespace
+
+Result<JsonValue> AgentRoleRuntime::list_commitments(const OperationContext &context) const {
+    if (!commitments_)
+        return role_error(ErrorCode::InvalidState, "commitment service is not configured");
+    auto listed = commitments_->list(context);
+    if (!listed)
+        return listed.error();
+    JsonValue::Array records;
+    records.reserve(listed.value().size());
+    for (const auto &commitment : listed.value())
+        records.emplace_back(commitment_json(commitment));
+    return JsonValue{JsonValue::Object{{"commitments", std::move(records)}}};
+}
+
+Result<JsonValue> AgentRoleRuntime::adjust_commitment(const JsonValue &args,
+                                                      const OperationContext &context) {
+    if (!commitments_)
+        return role_error(ErrorCode::InvalidState, "commitment service is not configured");
+    const auto *id = args.find("id");
+    if (!id || !id->as_string() || id->as_string()->empty())
+        return role_error(ErrorCode::InvalidArgument, "commitment id is required");
+    auto revision = required_revision(args);
+    if (!revision)
+        return revision.error();
+
+    CommitmentAdjustment adjustment;
+    adjustment.id = *id->as_string();
+    adjustment.expected_revision = revision.value();
+    if (const auto *title = args.find("title")) {
+        if (!title->as_string() || title->as_string()->empty())
+            return role_error(ErrorCode::InvalidArgument, "commitment title must be non-empty");
+        adjustment.title = *title->as_string();
+    }
+    if (const auto *due = args.find("due_at_unix_nanos")) {
+        auto parsed = optional_timestamp(*due, "due_at_unix_nanos");
+        if (!parsed)
+            return parsed.error();
+        adjustment.due_at = parsed.value();
+    }
+    if (const auto *expires = args.find("expires_at_unix_nanos")) {
+        auto parsed = optional_timestamp(*expires, "expires_at_unix_nanos");
+        if (!parsed)
+            return parsed.error();
+        adjustment.expires_at = parsed.value();
+    }
+    auto changed = commitments_->adjust(adjustment, EventId::generate(), context);
+    if (!changed)
+        return changed.error();
+    restore_commitment_due_schedule();
+    return JsonValue{JsonValue::Object{{"commitment", commitment_json(changed.value().commitment)},
+                                       {"evidence", changed.value().evidence.to_string()}}};
+}
+
+Result<JsonValue> AgentRoleRuntime::settle_commitment(const JsonValue &args,
+                                                      CommitmentLifecycleState state,
+                                                      const OperationContext &context) {
+    if (!commitments_)
+        return role_error(ErrorCode::InvalidState, "commitment service is not configured");
+    const auto *id = args.find("id");
+    if (!id || !id->as_string() || id->as_string()->empty())
+        return role_error(ErrorCode::InvalidArgument, "commitment id is required");
+    auto revision = required_revision(args);
+    if (!revision)
+        return revision.error();
+    auto settled = commitments_->settle(*id->as_string(), revision.value(), state,
+                                        EventId::generate(), context);
+    if (!settled)
+        return settled.error();
+    restore_commitment_due_schedule();
+    return JsonValue{JsonValue::Object{{"commitment", commitment_json(settled.value().commitment)},
+                                       {"evidence", settled.value().evidence.to_string()}}};
+}
+
+void AgentRoleRuntime::restore_commitment_due_schedule() {
+    if (!commitments_)
+        return;
+    std::uint64_t generation;
+    {
+        const std::lock_guard lock(mutex_);
+        if (closed_)
+            return;
+        generation = ++commitment_due_generation_;
+    }
+    dispatch_commitments_due(generation);
+}
+
+void AgentRoleRuntime::dispatch_commitments_due(std::uint64_t generation) {
+    {
+        const std::lock_guard lock(mutex_);
+        if (closed_ || generation != commitment_due_generation_)
+            return;
+    }
+    if (!commitments_)
+        return;
+
+    const auto now = Timestamp::now().wall;
+    auto due = commitments_->due(now, {});
+    if (!due) {
+        (void)append_event("MiraCommitmentDueDiscoveryFailed",
+                           JsonValue::Object{{"reason", due.error().safe_message}}, {});
+        arm_next_commitment_due_timer(generation, now);
+        return;
+    }
+    bool advanced = false;
+    for (const auto &commitment : due.value()) {
+        if (!commitment.due_at)
+            continue;
+        // Advancing a plan removes this occurrence from due(). Persist the message
+        // first. On restart the same occurrence ID reuses the original delivery.
+        auto evidence = EventId::generate();
+        if (commitment.recurring) {
+            evidence = EventId{context_asset_id_from_seed(
+                                   "mira.occurrence:" + runtime_id_.to_string() + ":" +
+                                   commitment.id + ":" + std::to_string(commitment.revision) + ":" +
+                                   std::to_string(wall_nanos(*commitment.due_at)))
+                                   .value};
+            if (auto sent = queue_commitment_due_message(commitment, evidence, now); !sent) {
+                (void)append_event("MiraCommitmentDueNotificationDispatchFailed",
+                                   JsonValue::Object{{"commitment_id", commitment.id},
+                                                     {"reason", sent.error().safe_message}},
+                                   {});
+                continue;
+            }
+        }
+        auto notified = commitments_->notify_due(commitment.id, commitment.revision,
+                                                 *commitment.due_at, evidence, now, {});
+        if (!notified) {
+            (void)append_event("MiraCommitmentDueNotificationSkipped",
+                               JsonValue::Object{{"commitment_id", commitment.id},
+                                                 {"reason", notified.error().safe_message}},
+                               {});
+            continue;
+        }
+        const auto &receipt = notified.value();
+        if (commitment.recurring) {
+            advanced = true;
+        } else if (auto queued = queue_commitment_due_message(receipt.commitment, receipt.evidence,
+                                                              receipt.notified_at);
+                   !queued) {
+            (void)append_event("MiraCommitmentDueNotificationDispatchFailed",
+                               JsonValue::Object{{"commitment_id", commitment.id},
+                                                 {"reason", queued.error().safe_message}},
+                               {});
+            continue;
+        }
+        if (auto delivered = dispatch_scheduled(receipt.evidence.to_string()); !delivered) {
+            (void)append_event("MiraCommitmentDueNotificationDispatchFailed",
+                               JsonValue::Object{{"commitment_id", commitment.id},
+                                                 {"evidence", receipt.evidence.to_string()},
+                                                 {"reason", delivered.error().safe_message}},
+                               {});
+        }
+    }
+    arm_next_commitment_due_timer(generation, now, advanced);
+}
+
+void AgentRoleRuntime::arm_next_commitment_due_timer(std::uint64_t generation,
+                                                     WallTimePoint scanned_at, bool advanced) {
+    if (!commitments_)
+        return;
+    auto listed = commitments_->list({});
+    if (!listed) {
+        (void)append_event("MiraCommitmentDueScheduleFailed",
+                           JsonValue::Object{{"reason", listed.error().safe_message}}, {});
+        return;
+    }
+
+    const auto now = Timestamp::now().wall;
+    std::optional<WallTimePoint> next_due;
+    for (const auto &commitment : listed.value()) {
+        if (commitment.state != CommitmentLifecycleState::Pending || !commitment.due_at ||
+            (*commitment.due_at <= scanned_at && !(advanced && commitment.recurring)))
+            continue;
+        if (!next_due || *commitment.due_at < *next_due)
+            next_due = commitment.due_at;
+    }
+
+    std::optional<ScheduledTimer> previous;
+    {
+        const std::lock_guard lock(mutex_);
+        // A decision may already have adjusted the plan and armed a newer timer.
+        if (closed_ || generation != commitment_due_generation_)
+            return;
+        generation = ++commitment_due_generation_;
+        if (commitment_due_timer_)
+            previous = std::move(commitment_due_timer_);
+        commitment_due_timer_.reset();
+    }
+    if (previous)
+        (void)previous->handle.cancel();
+    if (!next_due)
+        return;
+
+    auto delay = std::chrono::duration_cast<std::chrono::milliseconds>(*next_due - now);
+    if (delay <= std::chrono::milliseconds::zero())
+        delay = std::chrono::milliseconds{1};
+    try {
+        auto submission = executor_.submit_delayed(
+            delay.count(), [this, generation] { dispatch_commitments_due(generation); });
+        std::lock_guard lock(mutex_);
+        if (closed_ || generation != commitment_due_generation_) {
+            (void)submission.handle.cancel();
+            return;
+        }
+        commitment_due_timer_ =
+            ScheduledTimer{std::move(submission.handle), submission.future.share()};
+    } catch (...) {
+        (void)append_event("MiraCommitmentDueScheduleFailed",
+                           JsonValue::Object{{"reason", "Executor rejected commitment due timer"}},
+                           {});
+    }
+}
+
+Result<void> AgentRoleRuntime::queue_commitment_due_message(const CommitmentSnapshot &commitment,
+                                                            EventId evidence,
+                                                            WallTimePoint notified_at) {
+    if (commitment.id.empty() || evidence.is_nil() || !commitment.due_at)
+        return role_error(ErrorCode::InvalidArgument, "invalid commitment due notification");
+    const auto content =
+        std::string{"Commitment due notification. Mira must decide whether to "
+                    "act, adjust, cancel, or leave it unresolved.\n"} +
+        to_json_string(
+            JsonValue{JsonValue::Object{{"commitment", commitment_json(commitment)},
+                                        {"notification_evidence", evidence.to_string()},
+                                        {"notified_at_unix_nanos", wall_nanos(notified_at)}}});
+    return send_message(AgentRole::Decision, "decision", content, std::nullopt, {},
+                        task_runtime_.lock(), evidence.to_string(),
+                        std::string{kCommitmentDueSource});
+}
+
+} // namespace mira

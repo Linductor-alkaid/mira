@@ -105,8 +105,10 @@ class LoopFixture final {
 
 class NeverSatisfied final : public ILoopVerifier {
   public:
-    Verdict verify(const Observation &, const DecisionCandidate &) override {
-        return Verdict::NotSatisfied;
+    Assessment verify(const Observation &, const DecisionCandidate &,
+                      const JournaledActionResult *operation) override {
+        return {Verdict::NotSatisfied,
+                operation && operation->status == ExecutionStatus::Completed};
     }
 };
 
@@ -126,13 +128,16 @@ class InputCountVerifier final : public ILoopVerifier {
   public:
     explicit InputCountVerifier(SimulatorEnvironment &environment, std::size_t required_inputs = 1)
         : environment_(environment), required_(required_inputs) {}
-    Verdict verify(const Observation &, const DecisionCandidate &decision) override {
+    Assessment verify(const Observation &, const DecisionCandidate &decision,
+                      const JournaledActionResult *operation) override {
         const auto action = decision.value.find("action");
         if (action == nullptr || !action->is_string() || *action->as_string() != "done") {
-            return Verdict::NotSatisfied;
+            return {Verdict::NotSatisfied,
+                    operation && operation->status == ExecutionStatus::Completed};
         }
-        return environment_.executed_inputs().size() >= required_ ? Verdict::Satisfied
-                                                                  : Verdict::NotSatisfied;
+        return {environment_.executed_inputs().size() >= required_ ? Verdict::Satisfied
+                                                                   : Verdict::NotSatisfied,
+                operation && operation->status == ExecutionStatus::Completed};
     }
 
   private:
@@ -247,8 +252,9 @@ class ReceiptOverride final : public IEnvironment {
 
 int input_gate_unknown_and_late_results() {
     struct InvalidVerifier final : ILoopVerifier {
-        Verdict verify(const Observation &, const DecisionCandidate &) override {
-            return Verdict::Invalid;
+        Assessment verify(const Observation &, const DecisionCandidate &,
+                          const JournaledActionResult *operation) override {
+            return {Verdict::Invalid, operation && operation->status == ExecutionStatus::Completed};
         }
     } invalid;
     enum Scenario {
@@ -663,12 +669,15 @@ int verification_not_step_count_ends_work() {
 
         class OnceVerifier final : public ILoopVerifier {
           public:
-            Verdict verify(const Observation &, const DecisionCandidate &decision) override {
+            Assessment verify(const Observation &, const DecisionCandidate &decision,
+                              const JournaledActionResult *operation) override {
                 const auto action = decision.value.find("action");
                 if (action == nullptr || !action->is_string() || *action->as_string() != "done") {
-                    return Verdict::NotSatisfied;
+                    return {Verdict::NotSatisfied,
+                            operation && operation->status == ExecutionStatus::Completed};
                 }
-                return ++done_claims_ >= 2 ? Verdict::Satisfied : Verdict::NotSatisfied;
+                return {++done_claims_ >= 2 ? Verdict::Satisfied : Verdict::NotSatisfied,
+                        operation && operation->status == ExecutionStatus::Completed};
             }
 
           private:
@@ -701,12 +710,15 @@ int cancellation_stops_before_next_action() {
     class CancelAfterFirstAction final : public ILoopVerifier {
       public:
         explicit CancelAfterFirstAction(std::atomic<bool> &flag) : flag_(flag) {}
-        Verdict verify(const Observation &, const DecisionCandidate &) override {
+        Assessment verify(const Observation &, const DecisionCandidate &,
+                          const JournaledActionResult *operation) override {
             if (flag_.load()) {
-                return Verdict::NotSatisfied;
+                return {Verdict::NotSatisfied,
+                        operation && operation->status == ExecutionStatus::Completed};
             }
             flag_.store(true);
-            return Verdict::NotSatisfied;
+            return {Verdict::NotSatisfied,
+                    operation && operation->status == ExecutionStatus::Completed};
         }
 
       private:

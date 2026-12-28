@@ -33,6 +33,7 @@ struct MemoryAgentRuntimeConfig final {
     std::shared_ptr<IEventStore> events;
     MemoryAgentProcessor processor;
     MemoryAgentConfig service;
+    std::optional<MemoryAgentModelConfig> model;
 };
 
 struct SessionConfig final {

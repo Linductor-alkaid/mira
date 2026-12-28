@@ -551,8 +551,10 @@ int loop_cancels_through_operation_context() {
     loop->set_working_context_supplier(supplier_harness.supplier());
     class NeverSatisfied final : public ILoopVerifier {
       public:
-        Verdict verify(const Observation &, const DecisionCandidate &) override {
-            return Verdict::NotSatisfied;
+        Assessment verify(const Observation &, const DecisionCandidate &,
+                          const JournaledActionResult *operation) override {
+            return {Verdict::NotSatisfied,
+                    operation && operation->status == ExecutionStatus::Completed};
         }
     };
     NeverSatisfied verifier;

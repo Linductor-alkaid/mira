@@ -111,13 +111,15 @@ std::string loop_outcome_name(LoopOutcome outcome) {
     return "Failed";
 }
 
-ModelDoneVerifier::Verdict ModelDoneVerifier::verify(const Observation &,
-                                                     const DecisionCandidate &decision) {
+ModelDoneVerifier::Assessment ModelDoneVerifier::verify(const Observation &,
+                                                        const DecisionCandidate &decision,
+                                                        const JournaledActionResult *operation) {
     const auto action = decision_string(decision.value, "action");
     if (!action.has_value()) {
-        return Verdict::Invalid;
+        return {Verdict::Invalid};
     }
-    return *action == "done" ? Verdict::Satisfied : Verdict::NotSatisfied;
+    return {*action == "done" ? Verdict::Satisfied : Verdict::NotSatisfied,
+            operation && operation->status == ExecutionStatus::Completed};
 }
 
 Result<InputSequence> compile_discrete_action(const JsonValue &decision) {
@@ -630,6 +632,9 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
                 result.safe_summary = executed.error().safe_message;
                 return Advance::Stop;
             }
+            if (spec.role == AgentRole::Task && !unverified_action && !tool_results.empty())
+                emit(spec, "TaskStageSettled", JsonValue::Object{{"phase", "tool_batch"}},
+                     EventClass::State);
             record.note = "executed " + std::to_string(tool_executions) + " of " +
                           std::to_string(tool_results.size()) + " tool proposal(s)" +
                           (failures > 0 ? ", " + std::to_string(failures) + " failed" : "");
@@ -667,7 +672,8 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
             // Verify: the claim alone never settles the loop.
             auto verify_observation = verify_current_source();
             if (verify_observation) {
-                const auto verdict = verifier.verify(verify_observation.value(), decision);
+                const auto verdict =
+                    verifier.verify(verify_observation.value(), decision, nullptr).goal;
                 if (loop_support::stopped(context, result)) {
                     return Advance::Stop;
                 }
@@ -758,18 +764,19 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
             result.safe_summary = "verification observation failed";
             return Advance::Stop;
         }
-        const auto verdict = verifier.verify(verify_observation.value(), decision);
+        const auto assessment =
+            verifier.verify(verify_observation.value(), decision, &receipt.value());
+        const auto verdict = assessment.goal;
         // Finish journal verification of an already admitted action, then
         // reason about new input before claiming the task is complete.
         const bool interrupted = driver.inbox.pending();
         if (loop_support::stopped(context, result)) {
             return Advance::Stop;
         }
-        if (verdict == ILoopVerifier::Verdict::Invalid ||
-            (execution_uncertain && verdict != ILoopVerifier::Verdict::Satisfied)) {
+        if (!assessment.effect_confirmed || verdict == ILoopVerifier::Verdict::Invalid) {
             result.outcome = LoopOutcome::Failed;
-            result.safe_summary = execution_uncertain
-                                      ? "uncertain action was not verified; recovery required"
+            result.safe_summary = !assessment.effect_confirmed
+                                      ? "original action effect was not verified; recovery required"
                                       : "verifier rejected the decision as invalid";
             return Advance::Stop;
         }
@@ -777,11 +784,15 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
         emit(spec, "VerificationResult",
              JsonValue::Object{{"step", static_cast<std::int64_t>(record.step)},
                                {"action_id", receipt.value().action_id.to_string()},
+                               {"effect_confirmed", true},
                                {"verdict", verdict == ILoopVerifier::Verdict::Satisfied
                                                ? "satisfied"
                                                : "not-satisfied"}},
              EventClass::State);
         unverified_action.reset();
+        if (spec.role == AgentRole::Task)
+            emit(spec, "TaskStageSettled", JsonValue::Object{{"phase", "verification"}},
+                 EventClass::State);
         if (verdict == ILoopVerifier::Verdict::Satisfied && !interrupted) {
             record.verified = true;
             result.outcome = LoopOutcome::Completed;

@@ -32,83 +32,33 @@ std::string message_body(std::string_view encoded) {
     return std::string(encoded);
 }
 
-const char *commitment_state_name(CommitmentLifecycleState state) noexcept {
-    switch (state) {
-    case CommitmentLifecycleState::Pending:
-        return "pending";
-    case CommitmentLifecycleState::Fulfilled:
-        return "fulfilled";
-    case CommitmentLifecycleState::Cancelled:
-        return "cancelled";
-    case CommitmentLifecycleState::Expired:
-        return "expired";
-    case CommitmentLifecycleState::Erased:
-        return "erased";
-    }
-    return "unknown";
-}
-
-JsonValue commitment_json(const CommitmentSnapshot &commitment) {
-    JsonValue::Object object{{"id", commitment.id},
-                             {"revision", static_cast<std::int64_t>(commitment.revision)},
-                             {"state", commitment_state_name(commitment.state)},
-                             {"title", commitment.title}};
-    if (commitment.due_at)
-        object.emplace_back(
-            "due_at_unix_nanos",
-            static_cast<std::int64_t>(commitment.due_at->time_since_epoch().count()));
-    else
-        object.emplace_back("due_at_unix_nanos", JsonValue{});
-    if (commitment.expires_at)
-        object.emplace_back(
-            "expires_at_unix_nanos",
-            static_cast<std::int64_t>(commitment.expires_at->time_since_epoch().count()));
-    else
-        object.emplace_back("expires_at_unix_nanos", JsonValue{});
-    return JsonValue{std::move(object)};
-}
-
-Result<std::uint64_t> required_revision(const JsonValue &args) {
-    const auto *revision = args.find("revision");
-    if (!revision || !revision->as_integer() || *revision->as_integer() <= 0)
-        return role_error(ErrorCode::InvalidArgument, "commitment revision must be positive");
-    return static_cast<std::uint64_t>(*revision->as_integer());
-}
-
-Result<std::optional<WallTimePoint>> optional_timestamp(const JsonValue &value,
-                                                        std::string_view name) {
-    if (value.is_null())
-        return std::optional<WallTimePoint>{};
-    const auto nanos = value.as_integer();
-    if (!nanos || *nanos <= 0)
-        return role_error(ErrorCode::InvalidArgument,
-                          std::string(name) + " must be a positive unix nanosecond timestamp or null");
-    return std::optional<WallTimePoint>{WallTimePoint{std::chrono::nanoseconds{*nanos}}};
-}
-
 } // namespace
 
 AgentRoleRuntime::AgentRoleRuntime(kairo::Executor &executor, RuntimeId runtime_id,
-                                   AgentRoleRuntimeConfig config)
-    : executor_(executor), runtime_id_(runtime_id), event_session_(SessionId::generate()),
+                                   AgentRoleRuntimeConfig config, const PrincipalContext &principal)
+    : executor_(executor), runtime_id_(runtime_id),
+      event_session_(
+          SessionId{context_asset_id_from_seed("mira.roles:" + runtime_id.to_string()).value}),
       events_(std::move(config.events)) {
     auto &loop_config = config.loop;
     memory_time_window_ = loop_config.memory_time_window;
     memory_time_scan_interval_ = loop_config.memory_time_scan_interval;
-    outward_active_.spec = {TaskId::generate(),
-                            event_session_,
-                            0,
-                            "Handle the external interaction",
-                            loop_config.profile,
-                            {},
-                            AgentRole::Outward};
-    decision_active_.spec = {TaskId::generate(),
-                             event_session_,
-                             0,
-                             "Maintain Mira's internal decision state",
-                             loop_config.profile,
-                             {},
-                             AgentRole::Decision};
+    outward_active_.spec = {
+        TaskId{context_asset_id_from_seed("mira.outward:" + runtime_id.to_string()).value},
+        event_session_,
+        0,
+        "Handle the external interaction",
+        loop_config.profile,
+        {},
+        AgentRole::Outward};
+    decision_active_.spec = {
+        TaskId{context_asset_id_from_seed("mira.decision:" + runtime_id.to_string()).value},
+        event_session_,
+        0,
+        "Maintain Mira's internal decision state",
+        loop_config.profile,
+        {},
+        AgentRole::Decision};
     gateway_ = std::make_unique<ModelGateway>(executor_, std::move(loop_config.router),
                                               std::move(loop_config.gateway_artifacts),
                                               std::move(loop_config.prices),
@@ -122,22 +72,20 @@ AgentRoleRuntime::AgentRoleRuntime(kairo::Executor &executor, RuntimeId runtime_
     context_retriever_ = std::move(loop_config.context_retriever);
     external_publisher_ = std::move(loop_config.external_publisher);
     context_retrieval_budget_ = loop_config.context_retrieval_budget;
-    commitments_ = std::move(config.commitments);
-    if (context_retriever_) {
-        gateway_->set_context_supplier([this](const ModelRequest &request,
-                                              const OperationContext &context) {
+    if (config.commitments)
+        commitments_ = config.commitments(principal);
+    gateway_->set_context_supplier(
+        [this](const ModelRequest &request, const OperationContext &context) {
             return role_context(request, context);
         });
-    }
 }
 
-Result<void> AgentRoleRuntime::initialize() {
-    // Restored timers may wake either role immediately.
-    if (auto restored = restore_role_histories(); !restored)
-        return restored.error();
+Result<void> AgentRoleRuntime::initialize() { return restore_role_histories(); }
+
+void AgentRoleRuntime::resume_schedules() {
+    // Restored timers may wake either role immediately. Bind services first.
     restore_scheduled_messages();
     restore_commitment_due_schedule();
-    return {};
 }
 
 AgentRoleRuntime::~AgentRoleRuntime() {
@@ -153,7 +101,9 @@ Result<AppendReceipt> AgentRoleRuntime::append_event_receipt(
     request.event_id = EventId::generate();
     request.runtime_id = runtime_id_;
     request.session_id = event_session_;
-    request.task_id = task ? task : context.task;
+    request.task_id = task;
+    if (!task && !context.task.is_nil())
+        request.task_id = context.task;
     request.payload = {std::move(type), to_json_string(payload), EventClass::State};
     request.required = Durability::ProcessCrash;
     return events_->append(request);
@@ -255,7 +205,7 @@ AgentRoleRuntime::role_tools(AgentRole role, const std::shared_ptr<TaskAgentRunt
         spec.parameters_schema = JsonSchema{std::move(schema)};
         return registry->register_tool(std::move(spec), std::move(handler));
     };
-    if (context_retriever_) {
+    if (context_retriever_ || memory_agent_) {
         auto recalled = register_context_tool(
             "context_recall", "Recall shared Mira memory for a new association.",
             parse_json(R"({"type":"object","properties":{"query":{"type":"string","minLength":1}},"required":["query"],"additionalProperties":false})")
@@ -374,78 +324,6 @@ AgentRoleRuntime::ActiveRoleLoop *AgentRoleRuntime::active_role(AgentRole role) 
     return nullptr;
 }
 
-Result<JsonValue> AgentRoleRuntime::list_commitments(const OperationContext &context) const {
-    if (!commitments_)
-        return role_error(ErrorCode::InvalidState, "commitment service is not configured");
-    auto listed = commitments_->list(context);
-    if (!listed)
-        return listed.error();
-    JsonValue::Array records;
-    records.reserve(listed.value().size());
-    for (const auto &commitment : listed.value())
-        records.emplace_back(commitment_json(commitment));
-    return JsonValue{JsonValue::Object{{"commitments", std::move(records)}}};
-}
-
-Result<JsonValue> AgentRoleRuntime::adjust_commitment(const JsonValue &args,
-                                                      const OperationContext &context) {
-    if (!commitments_)
-        return role_error(ErrorCode::InvalidState, "commitment service is not configured");
-    const auto *id = args.find("id");
-    if (!id || !id->as_string() || id->as_string()->empty())
-        return role_error(ErrorCode::InvalidArgument, "commitment id is required");
-    auto revision = required_revision(args);
-    if (!revision)
-        return revision.error();
-
-    CommitmentAdjustment adjustment;
-    adjustment.id = *id->as_string();
-    adjustment.expected_revision = revision.value();
-    if (const auto *title = args.find("title")) {
-        if (!title->as_string() || title->as_string()->empty())
-            return role_error(ErrorCode::InvalidArgument, "commitment title must be non-empty");
-        adjustment.title = *title->as_string();
-    }
-    if (const auto *due = args.find("due_at_unix_nanos")) {
-        auto parsed = optional_timestamp(*due, "due_at_unix_nanos");
-        if (!parsed)
-            return parsed.error();
-        adjustment.due_at = parsed.value();
-    }
-    if (const auto *expires = args.find("expires_at_unix_nanos")) {
-        auto parsed = optional_timestamp(*expires, "expires_at_unix_nanos");
-        if (!parsed)
-            return parsed.error();
-        adjustment.expires_at = parsed.value();
-    }
-    auto changed = commitments_->adjust(adjustment, EventId::generate(), context);
-    if (!changed)
-        return changed.error();
-    restore_commitment_due_schedule();
-    return JsonValue{JsonValue::Object{{"commitment", commitment_json(changed.value().commitment)},
-                                       {"evidence", changed.value().evidence.to_string()}}};
-}
-
-Result<JsonValue> AgentRoleRuntime::settle_commitment(const JsonValue &args,
-                                                      CommitmentLifecycleState state,
-                                                      const OperationContext &context) {
-    if (!commitments_)
-        return role_error(ErrorCode::InvalidState, "commitment service is not configured");
-    const auto *id = args.find("id");
-    if (!id || !id->as_string() || id->as_string()->empty())
-        return role_error(ErrorCode::InvalidArgument, "commitment id is required");
-    auto revision = required_revision(args);
-    if (!revision)
-        return revision.error();
-    auto settled = commitments_->settle(*id->as_string(), revision.value(), state,
-                                        EventId::generate(), context);
-    if (!settled)
-        return settled.error();
-    restore_commitment_due_schedule();
-    return JsonValue{JsonValue::Object{{"commitment", commitment_json(settled.value().commitment)},
-                                       {"evidence", settled.value().evidence.to_string()}}};
-}
-
 const AgentRoleRuntime::ActiveRoleLoop *AgentRoleRuntime::active_role(AgentRole role) const noexcept {
     if (role == AgentRole::Outward)
         return &outward_active_;
@@ -480,8 +358,6 @@ Result<void> AgentRoleRuntime::send_message(AgentRole sender, std::string recipi
             target_role = sender;
         }
     } else if (recipient == "outward" || recipient == "decision") {
-        if (sender == AgentRole::Task && recipient != "outward" && recipient != "decision")
-            return role_error(ErrorCode::PermissionDenied, "task cannot address this role");
         target_role = recipient == "outward" ? AgentRole::Outward : AgentRole::Decision;
     } else if (const auto parsed = TaskId::parse(recipient)) {
         if (sender == AgentRole::Task && (caller.task.is_nil() || caller.task != *parsed))
@@ -530,6 +406,10 @@ Result<void> AgentRoleRuntime::send_message(AgentRole sender, std::string recipi
             return stored.error();
         pending_messages_.emplace(message.id, message);
     }
+    // A due notification is released by its caller after the occurrence has
+    // been recorded. It shares normal pending-message recovery on restart.
+    if (message.source == kCommitmentDueSource)
+        return {};
     if (due <= now)
         return dispatch_scheduled(message.id);
     return arm_scheduled(message);
@@ -772,137 +652,6 @@ void AgentRoleRuntime::restore_scheduled_messages() {
 }
 
 
-void AgentRoleRuntime::restore_commitment_due_schedule() {
-    if (!commitments_)
-        return;
-    std::uint64_t generation;
-    {
-        const std::lock_guard lock(mutex_);
-        if (closed_)
-            return;
-        generation = ++commitment_due_generation_;
-    }
-    dispatch_commitments_due(generation);
-}
-
-void AgentRoleRuntime::dispatch_commitments_due(std::uint64_t generation) {
-    {
-        const std::lock_guard lock(mutex_);
-        if (closed_ || generation != commitment_due_generation_)
-            return;
-    }
-    if (!commitments_)
-        return;
-
-    const auto now = Timestamp::now().wall;
-    auto due = commitments_->due(now, {});
-    if (!due) {
-        (void)append_event(
-            "MiraCommitmentDueDiscoveryFailed",
-            JsonValue::Object{{"reason", due.error().safe_message}}, {});
-        arm_next_commitment_due_timer();
-        return;
-    }
-    for (const auto &commitment : due.value()) {
-        if (!commitment.due_at)
-            continue;
-        const auto evidence = EventId::generate();
-        auto notified = commitments_->notify_due(commitment.id, commitment.revision,
-                                                 *commitment.due_at, evidence, now, {});
-        if (!notified) {
-            (void)append_event(
-                "MiraCommitmentDueNotificationSkipped",
-                JsonValue::Object{{"commitment_id", commitment.id},
-                                  {"reason", notified.error().safe_message}}, {});
-            continue;
-        }
-        const auto notification_evidence = notified.value().evidence;
-        if (auto delivered = schedule_commitment_due_message(
-                notified.value().commitment, notification_evidence, notified.value().notified_at);
-            !delivered) {
-            (void)append_event(
-                "MiraCommitmentDueNotificationDispatchFailed",
-                JsonValue::Object{{"commitment_id", commitment.id},
-                                  {"evidence", notification_evidence.to_string()},
-                                  {"reason", delivered.error().safe_message}}, {});
-        }
-    }
-    arm_next_commitment_due_timer();
-}
-
-void AgentRoleRuntime::arm_next_commitment_due_timer() {
-    if (!commitments_)
-        return;
-    auto listed = commitments_->list({});
-    if (!listed) {
-        (void)append_event(
-            "MiraCommitmentDueScheduleFailed",
-            JsonValue::Object{{"reason", listed.error().safe_message}}, {});
-        return;
-    }
-
-    const auto now = Timestamp::now().wall;
-    std::optional<WallTimePoint> next_due;
-    for (const auto &commitment : listed.value()) {
-        if (commitment.state != CommitmentLifecycleState::Pending || !commitment.due_at ||
-            *commitment.due_at <= now)
-            continue;
-        if (!next_due || *commitment.due_at < *next_due)
-            next_due = commitment.due_at;
-    }
-
-    std::optional<ScheduledTimer> previous;
-    std::uint64_t generation;
-    {
-        const std::lock_guard lock(mutex_);
-        if (closed_)
-            return;
-        generation = ++commitment_due_generation_;
-        if (commitment_due_timer_)
-            previous = std::move(commitment_due_timer_);
-        commitment_due_timer_.reset();
-    }
-    if (previous)
-        (void)previous->handle.cancel();
-    if (!next_due)
-        return;
-
-    auto delay = std::chrono::duration_cast<std::chrono::milliseconds>(*next_due - now);
-    if (delay <= std::chrono::milliseconds::zero())
-        delay = std::chrono::milliseconds{1};
-    try {
-        auto submission = executor_.submit_delayed(delay.count(), [this, generation] {
-            dispatch_commitments_due(generation);
-        });
-        std::lock_guard lock(mutex_);
-        if (closed_ || generation != commitment_due_generation_) {
-            (void)submission.handle.cancel();
-            return;
-        }
-        commitment_due_timer_ =
-            ScheduledTimer{std::move(submission.handle), submission.future.share()};
-    } catch (...) {
-        (void)append_event(
-            "MiraCommitmentDueScheduleFailed",
-            JsonValue::Object{{"reason", "Executor rejected commitment due timer"}}, {});
-    }
-}
-
-Result<void> AgentRoleRuntime::schedule_commitment_due_message(
-    const CommitmentSnapshot &commitment, EventId evidence, WallTimePoint notified_at) {
-    if (commitment.id.empty() || evidence.is_nil() || !commitment.due_at)
-        return role_error(ErrorCode::InvalidArgument, "invalid commitment due notification");
-    const auto content = std::string{"Commitment due notification. Mira must decide whether to "
-                                    "act, adjust, cancel, or leave it unresolved.\n"} +
-                         to_json_string(JsonValue{JsonValue::Object{
-                             {"commitment", commitment_json(commitment)},
-                             {"notification_evidence", evidence.to_string()},
-                             {"notified_at_unix_nanos", wall_nanos(notified_at)}}});
-    return send_message(AgentRole::Decision, "decision", content, std::nullopt, {},
-                        task_runtime_.lock(), evidence.to_string(),
-                        std::string{kCommitmentDueSource});
-}
-
 Result<std::uint64_t> AgentRoleRuntime::receive(AgentRole role, std::string input_id,
                                                 std::string content, const OperationContext &caller,
                                                 std::shared_ptr<TaskAgentRuntime> tasks) {
@@ -919,7 +668,7 @@ Result<std::uint64_t> AgentRoleRuntime::receive(AgentRole role, std::string inpu
                               "sender interrupted before message admission");
     }
     begin_role_context_generation(role);
-    if (context_retriever_) {
+    {
         const auto query = message_body(content);
         if (!query.empty()) {
             auto refreshed = refresh_role_context(role, query);

@@ -1,9 +1,9 @@
 # M48：Mira 内部智能体架构正式接线
 
-> 状态：In Progress
+> 状态：Done
 > 负责人：Mira Maintainers
 > 所属计划：[Mira 实施总计划](mira-implementation-plan.md)
-> 前置：M47 任务推进收敛；B02 已完成；B03 仍等待真实内部能力
+> 前置：M47 任务推进收敛；B02 已完成；B03 唯一服务装配另验
 > 更新日期：2026-12-21
 
 ## 目标
@@ -31,6 +31,13 @@
 - 不新增角色专用 AgentLoop、Workflow 专用恢复循环或到期任务专用循环。
 - 不给 Harness 增加工具轮次、Agent 轮次、Token 或任务总时长预算。
 - 不把平台工具下沉进 Core；环境工具由宿主提供或 Mira 自建。
+
+## 结论（2026-12-21）
+
+**13/13 项按 Mira 内部范围完成**。角色如何协作、何时整理、如何唤醒、谁能结算见下方「验收证据」。
+此处的完成不是公开服务已经能运行：[当前 open](../../src/host/host_service.cpp) 仍返回
+`UnsupportedCapability`。下一步按 [DEC-328](../decisions/DEC-328-managed-conversation-assembly-gate.md)
+装配实际服务，不再补一条宿主侧执行链。以下早期切片按当时版本阅读；其中的「待接」「下一步」不覆盖本节和文末验收结论。
 
 ## 工作项
 
@@ -64,7 +71,7 @@
     验证结算期间关闭后重建可接续前文，取消先发生时不保存该轮，存储错误仍可见。
     验证记录（2026-12-21）：仓库外临时 main 用 Debug 目标的编译、链接参数单跑原重建用例，
     修改前首次即返回 `InvalidState: role checkpoint is not available`。关闭发生在二次 stop 检查与
-    检查点加锁之间会误报，早一步则直接跳过写入。[回归测试](../../tests/m48/m48_agent_architecture_test.cpp#L1008)
+    检查点加锁之间会误报，早一步则直接跳过写入。[回归测试](../../tests/m48/m48_agent_architecture_test.cpp)
     用事件库回调暂停结算写入，先请求零等待关闭，再放行并等候正常关闭；旧实现未写检查点。
     修复后两种关闭时序均写一次检查点，重建后的模型请求包含前次输入、回答和新追问。取消测试检查
     后续请求不含被取消的输入和回答；注入检查点写入失败，关闭返回 `DataLoss`。原重建用例单跑
@@ -74,18 +81,18 @@
   - [x] `M48-11b` 启动时恢复角色前文。按 [DEC-325](../decisions/DEC-325-role-messages-and-continuity.md)，
     [一次扫描](../../src/model/agent_role_runtime_context.cpp#L427)当前 Runtime 的检查点，分别恢复对外和决策角色的最新前文。
     没有检查点的角色从空历史开始；读取失败或最新检查点缺少历史则返回错误，不安装角色。
-    [定时消息和约定](../../src/model/agent_role_runtime.cpp#L134)在前文恢复成功后才开始恢复。
+    [定时消息和约定](../../src/model/agent_role_runtime.cpp)在前文恢复成功后才开始恢复。
     验证记录（2026-12-21）：Linux Debug、模拟器和脚本模型。沿用 Debug 目标参数，单独对
     `agent_role_runtime_context.cpp` 加 `-D_GLIBCXX_ASSERTIONS` 编译并将对象置于 `libmira_core.a`
     之前链接角色架构测试，修改前空库启动触发 `std::optional` 空值断言；普通 Debug 下
-    [缺少历史的检查点](../../tests/m48/m48_agent_architecture_test.cpp#L1149)被误当作装配成功。
-    修复后该用例返回 `DataLoss`，不接收新输入或覆盖检查点；[双角色重建](../../tests/m48/m48_agent_architecture_test.cpp#L1117)
+    [缺少历史的检查点](../../tests/m48/m48_agent_architecture_test.cpp)被误当作装配成功。
+    修复后该用例返回 `DataLoss`，不接收新输入或覆盖检查点；[双角色重建](../../tests/m48/m48_agent_architecture_test.cpp)
     检查两个角色的首个模型请求均接续各自前文，未混入对方的私有内容。
     修复后同样的标准库断言构建通过。重建 M48 目标后，
     `ctest --test-dir build/debug -L '^m48$' -j3 --output-on-failure` 7/7 通过，
     `mira_m48_agent_architecture_test` 另跑 `--repeat until-fail:3` 全部通过。架构、文档和
     `git diff --check` 检查通过。本项使用共享测试事件库重建 Runtime，不验证跨进程持久化或记忆整理游标恢复。
-- [ ] `M48-05` 贯通各角色行动与记忆整理：未发消息的进展也能检索，发送及结果有经历，
+- [x] `M48-05` 贯通各角色行动与记忆整理：未发消息的进展也能检索，发送及结果有经历，
   写入或召回不额外唤醒业务角色；记忆角色在主路径外评分，不接普通通信。
   - [x] 首个投影切片：内部 `RoleMessageInjected` 进入既有会话记忆投影，与 `UserMessageInjected`、
     `AssistantSpeech` 一样按统一事件时序参与分段和检索；未新增双边会话或业务角色唤醒。
@@ -96,7 +103,7 @@
   - [x] 统一候选准入按原始事件 ID 保序去重并合并 `candidate.evidence` 与记录
     `provenance`；模型重复引用不会重复计数，历史上只保留首个来源的候选也不会丢失其余来源。
   - [x] 角色回合结算已接入 Runtime 唯一持有的 `MemoryAgentService::Record`；记忆整理在业务角色主通信路径外执行，Record 失败写入可观察事件且不阻断角色结算。
-  - [ ] 仍缺窗口协调、持续事项安全封闭边界、上下文裁切和长期周期整理；Mira 自身情绪状态来源尚未实现，因此当前只能接收该分量，不能凭空补造。
+  - [x] 已按时间与上下文长度窗口整理完成部分、裁切已处理前文并保留连续性。Mira 自身情绪来源尚未实现，缺失时不计该分量。
   - [x] 完成记忆智能体生命周期审计：确认 `MiraRuntime` 内部装配层应作为唯一
     `MemoryAgentService` owner；记忆角色不加入 `send_message` 普通通信图。现有
     历史 `offer_to_memory()` 证据接线已移除；当前只有 Runtime-owned `MemoryAgentService::Record`
@@ -191,7 +198,7 @@
     一次生成 `RoleMessageInjected` 的正文、字节数、摘要和接收时间。原来回调在当前消息追加到
     上下文之前读取队尾，导致首条没有正文、后续条目误用前一条正文。此次只修正新事件，不回填旧事件。
     验证记录（2026-12-21）：Linux Debug、模拟器和脚本模型。修改前，两个新增断言分别在
-    事件正文比对和会话投影处失败。修复后，[角色收件测试](../../tests/m48/m48_agent_architecture_test.cpp#L1076)
+    事件正文比对和会话投影处失败。修复后，[角色收件测试](../../tests/m48/m48_agent_architecture_test.cpp)
     在首次推理期间再送入两条消息，逐条对比三条事件与第二次模型请求的正文、字节数及摘要；
     [时间窗口测试](../../tests/m48/m48_role_memory_time_window_test.cpp#L63) 从实际 Record 输入投影出
     唯一的外来消息，核对发送方、正文及接收时间。两项 `--repeat until-fail:3` 均通过。
@@ -215,7 +222,7 @@
     [DEC-331 §4.1](../decisions/DEC-331-memory-consolidation-lifecycle.md)，沿用统一工具回执、
     `ToolExecuted`、`AssistantSpeech` 和 Record 行为经历，不增设发布记忆通道或重发策略。
     验证记录（2026-12-21）：Linux Debug、模拟器和脚本模型。
-    [发布回归测试](../../tests/m48/m48_agent_architecture_test.cpp#L396) 让执行器以相同描述分别返回
+    [发布回归测试](../../tests/m48/m48_agent_architecture_test.cpp) 让执行器以相同描述分别返回
     `ExecutionUncertain` 和 `PermissionDenied`。修改前，时间窗口触发的 Record 将前者投影为普通失败，
     行为摘要断言失败。修复后，两种场景各执行一次，下一轮模型回执、两类事件和 Record 工具经历
     均能区分结果，事件未携带目标、正文或错误原文。角色架构测试 `--repeat until-fail:3` 通过；重建后
@@ -225,7 +232,7 @@
   - [x] `M48-05w` 迟到的内部消息回执解除发送回合的整理等待。按
     [DEC-331 §4.2](../decisions/DEC-331-memory-consolidation-lifecycle.md)，现有时间窗口扫描按调度
     位置判断消息属于哪个回合，扫描完再用仍未结算的消息确定可整理范围，不额外唤醒发送方。
-    验证记录（2026-12-21）：Linux Debug、模拟器、脚本模型。修改前，[定时投递](../../tests/m48/m48_agent_architecture_test.cpp#L771)
+    验证记录（2026-12-21）：Linux Debug、模拟器、脚本模型。修改前，[定时投递](../../tests/m48/m48_agent_architecture_test.cpp)
     和[注入跳过回执](../../tests/m48/m48_role_memory_time_window_test.cpp#L195)均超时等不到发送回合的整理。
     修复后，对外角色定时发给决策角色，投递前不整理，投递后两方各整理一个回合，对外角色仍仅
     推理两次，整理输入止于原结算点；跳过也能解除等待。[任务交接](../../tests/m48/m48_role_memory_time_window_test.cpp#L265)
@@ -245,7 +252,7 @@
     9/9 通过，`mira_m48_role_memory_recording_test` 另跑 `--repeat until-fail:3` 全部通过。
     架构、文档和 `git diff --check` 检查通过。
   - [x] `M48-05y` 时间窗口整理后释放已完成的旧回合。按
-    [DEC-331 §19](../decisions/DEC-331-memory-consolidation-lifecycle.md#L613)，[角色结算](../../src/model/agent_role_runtime.cpp#L1036)
+    [DEC-331 §19](../decisions/DEC-331-memory-consolidation-lifecycle.md#L613)，[角色结算](../../src/model/agent_role_runtime.cpp)
     标出历史位置，[时间扫描](../../src/model/agent_role_runtime_memory.cpp#L318)只使用实际整理到的
     结算点。角色空闲时先写[裁切后的检查点](../../src/model/agent_role_runtime_context.cpp#L357)，
     再释放旧回合，保留最近完整问答。忙时或写入失败留到后续扫描，不重复提交已完成的 Record。
@@ -283,7 +290,7 @@
     [创建工具回执](../../src/model/loop_support.hpp#L269)保留任务 ID，供[角色窗口](../../src/model/agent_role_runtime_memory.cpp#L227)
     定位已结算的任务来源。不让决策回合等任务结束；已安排的角色交接仍由发送方处理，跳过后解除占用。
     验证记录（2026-12-21）：Linux Debug、模拟器、脚本模型、共享事件库与 SQLite。
-    [双场景测试](../../tests/m48/m48_agent_architecture_test.cpp#L539)修改前独立任务结束后等不到第三次 Record；
+    [双场景测试](../../tests/m48/m48_agent_architecture_test.cpp)修改前独立任务结束后等不到第三次 Record；
     修改后阻塞任务时先完成两个角色回合的整理，释放后不需新消息就能补记。独立执行和对外交接两种场景
     均只收到一次任务循环和任务结算经历，SQLite 仅检索到一条 `task completed`，来源为该任务的
     `LoopSettled`。无新输入时的补记依赖已开启的时间扫描，不验证重启恢复或运行中进度。
@@ -300,7 +307,7 @@
     验证记录（2026-12-21）：Linux Debug、模拟器、脚本模型和 SQLite。修改前以下三项均复现失败，修改后均通过：
     [类型校验](../../tests/m4/m4_contracts_test.cpp#L436)接受有事件出处的 Agent 情节，拒绝空来源、空 ID 或错误作用域；
     [记忆模型](../../tests/m36/m36_memory_agent_model_test.cpp#L32)经内置处理器解析候选、拒绝越界引用并按关键词召回带标记的摘要；
-    [角色任务](../../tests/m48/m48_agent_architecture_test.cpp#L539)由脚本处理器提交引用 `MiraTaskAgentSettled` 的摘要，
+    [角色任务](../../tests/m48/m48_agent_architecture_test.cpp)由脚本处理器提交引用 `MiraTaskAgentSettled` 的摘要，
     独立任务和交接任务都可分别查到 `Release review` 摘要与 `LoopSettled` 的 `task completed` 事实，
     各一条，来源和验证等级各自正确。未验证真实模型生成摘要的质量，未对历史已跳过的候选做补录。
     重建相关目标后，`ctest --test-dir build/debug -R '^mira_(m48_.*|m36_memory_agent.*|m4_(contracts|consolidation|sqlite_memory|memory_retrieval|memory_embedding|memory_lexical|claim_key|extraction_supply|write_evolution))_test$' -j3 --output-on-failure`
@@ -315,10 +322,10 @@
     10/10 通过，架构、文档和 `git diff --check` 通过。
   - [x] `M48-05ae` 按 [DEC-331 §22](../decisions/DEC-331-memory-consolidation-lifecycle.md#L695)，
     让 Record 从[任务结算事件](../../src/model/task_agent_runtime.cpp#L450)取得任务认领时的原始目标。
-    验证记录（2026-12-21）：Linux Debug、模拟器、脚本模型与 SQLite。[双场景测试](../../tests/m48/m48_agent_architecture_test.cpp#L539)
+    验证记录（2026-12-21）：Linux Debug、模拟器、脚本模型与 SQLite。[双场景测试](../../tests/m48/m48_agent_architecture_test.cpp)
     不再预填摘要，改从结算事件读取目标与结果。修改前独立任务按目标查不到摘要；修改后，独立和交接任务
     分别按各自目标查到一条 `Unverified` 情节，`Observed` 结算事实仍单独保存。命中默认敏感标记的
-    [测试目标](../../tests/m48/m48_agent_architecture_test.cpp#L524)不进入结算事件，结果仍在。另用构造的任务事件核对
+    [测试目标](../../tests/m48/m48_agent_architecture_test.cpp)不进入结算事件，结果仍在。另用构造的任务事件核对
     [内置 Record 请求](../../tests/m36/m36_memory_agent_model_test.cpp#L136)保留目标、结果并去掉任务 ID。
     未验证真实模型归纳质量或超长目标；目标计入现有 `max_source_bytes`，敏感标记不保证识别所有凭据。
     重建相关目标后，`ctest --test-dir build/debug -R '^mira_(m48_.*|m36_memory_agent.*)_test$' -j3 --output-on-failure`
@@ -333,16 +340,16 @@
     不具备准入、评分和整理语义的第二记忆路径。验证记录（2026-12-21）：代码搜索确认无生产调用，
     `mira_core`、受影响的角色/记忆测试、文档检查和架构检查通过；未改变 Record 的窗口协调、
     安全封闭、持久游标恢复或宿主接线边界。详见 [DEC-334](../decisions/DEC-334-remove-memory-offer-seam.md)。
-  - [ ] 记忆整理的跨任务/工具/验证事项边界、上下文裁切、稳定身份持久化恢复和长期关闭验收尚未闭合；
-    当前不临时伪造 `TaskId`、不建立第二 owner，也不将 `open` 解锁。
-- [ ] `M48-13` 统一对外发布工具边界：`receive` 只接纳外部消息并唤醒对外智能体；只有显式
+  - [x] 任务阶段、任务终态及跨角色交接沿用原始事件分区；持久进度按来源推进，重开无新输入也能补记。
+    业务角色从同一记忆库取回已整理内容。覆盖文件事件库和 SQLite 的正常关闭与重开，非进程强杀。
+- [x] `M48-13` 统一对外发布工具边界：内部收件只接纳外部消息并唤醒对外智能体（公开 `receive` 待 B03 装配）；只有显式
   `publish_external` 工具调用才产生外部发布尝试。工具执行器可由 Mira、宿主适配器或已准入的
   外部/MCP 工具提供；普通模型文本不自动发送。真实渠道装配、外部工具副作用审查和投递查证仍待后续。
   - [x] 角色装配限制验证：`publish_external` 仅在存在发布执行器时装配给对外智能体，
     决策角色不接收该工具；新增测试覆盖对外显式发布和决策角色工具目录隔离。
   - [x] 失败/不确定交付证据验证：发布执行器返回 `ExecutionUncertain` 时，工具执行事件保留
     `failed=true`，模型下一轮收到失败回执，且不会把结果当作已送达；真实渠道交付仍未接入。
-- [ ] `M48-12` 约定工具和到期通知。验证决策角色能查询全部当前约定、调整、撤销、记录履行；
+- [x] `M48-12` 约定工具和到期通知。验证决策角色能查询全部当前约定、调整、撤销、记录履行；
   一次和重复到期只唤醒决策，可不履行。定时消息不创建承诺，复用内部时间调度。
   - [x] Core 约定工具接线切片：`commitment_list`、`commitment_adjust`、
     `commitment_cancel`、`commitment_fulfill` 只装配给决策角色；使用
@@ -362,10 +369,8 @@
     恢复未结 timer，并对已 Delivered 的消息去重。发送拒绝不会把可重试的 commitment-due 消息
     永久结算；不添加临时扫描器、宿主入口或第二调度器。详见
     [DEC-326](../decisions/DEC-326-commitment-tools-core-seam.md)。
-  - [ ] 真实 runtime/host 的 `GoalOwner` 授权装配仍待接入；当前验证使用显式注入的
-    `ICommitmentService`，不宣称 Mirage 或其他宿主已经完成装配。
-
-随后完成 M48-04 真实目标验证、SubAgent 与 Workflow 接续，合验 M48-06，最后才解锁 B03。
+  - [x] 部署主体绑定 `GoalOwner`，真实 SQLite 一次约定和周期计划均走决策收件；连续两期、重开、改期和撤销已验。
+    宿主身份认证与整个渠道交付不属于内部联验。
 
 ### M48：唯一 `open + receive` 装配依赖审计（2026-12-25）
 
@@ -518,7 +523,7 @@ Workflow 接续和 Miracle 重构不在本切片中提前接入。
 `python3 tools/check_docs.py .` 和 `git diff --check` 通过。该切片尚未宣称真实 Mirage/设备动作或
 外部对话入口已完成接线。
 
-### M48-05 原角色交接切片（专线与手动推进待替换）
+### M48-05 原角色交接切片（历史记录，专线与手动推进已撤）
 
   2026-12-21：完成 M48-05 第一切片。新增 Mira-owned `AgentRoleRuntime`，由
   `MiraRuntime::configure_agent_role_runtime()` 持有四类角色的独立上下文和交接记录。
@@ -545,7 +550,7 @@ Workflow 接续和 Miracle 重构不在本切片中提前接入。
   验证证据：`mira_m48_agent_architecture_test` 构建并通过；测试证明模型 provider 在外部
   接纳后仍无调用，显式推进后对外和决策各完成一轮，并复用同一个 provider/ConversationLoop
   实现。
-- [ ] `M48-06` 验证内部取消、关闭、迟到模型响应、迟到动作结果和 Executor 提交拒绝；
+- [x] `M48-06` 验证内部取消、关闭、迟到模型响应、迟到动作结果和 Executor 提交拒绝；
   通过后才恢复 B03 唯一 `open + receive` 装配。
 
   2026-12-21：第一切片 `8d848b8` 接入角色协作取消与 owner 关闭；同时加入的角色接管
@@ -554,7 +559,7 @@ Workflow 接续和 Miracle 重构不在本切片中提前接入。
 
   2026-12-21：删除 `AgentRoleRuntime` 的接管标志、推进阻断、停止和释放入口、释放事件及
   `MiraRuntime` 转发。保留共享循环、内部协作取消与关闭，未添加替代控制通道。生产文件净减
-  55 行（4 增、59 删）。[角色测试](../../tests/m48/m48_agent_architecture_test.cpp#L191)
+  55 行（4 增、59 删）。[角色测试](../../tests/m48/m48_agent_architecture_test.cpp)
   覆盖正常取消、模型忽略取消后返回、迟到回答结算为 `Cancelled`、下一轮无需释放即可回答、
   关闭后拒绝推进。当时尚缺 Executor 提交拒绝专项、迟到动作结果与角色结果交接，B03 仍阻塞。
 
@@ -611,16 +616,16 @@ Workflow 接续和 Miracle 重构不在本切片中提前接入。
 - **复现。** 在 `2243b56` 上，先推进已过期的 `a`，再推进正常的 `b`，首个实际模型请求中
   仍出现 `a` 的 `expired-only`。旧实现启动 worker 前就向常驻循环入队，首轮未消费的消息会留给
   下一轮；同时按输入 ID 注册 worker，停止并不注销名称。
-- **修正。** [角色推进](../../src/model/agent_role_runtime.cpp#L182)按 Runtime 和角色复用 Kairo
-  注册项，上一轮退出后再启动。[实际执行](../../src/model/agent_role_runtime.cpp#L257)才创建本轮
+- **修正。** [角色推进](../../src/model/agent_role_runtime.cpp)按 Runtime 和角色复用 Kairo
+  注册项，上一轮退出后再启动。[实际执行](../../src/model/agent_role_runtime.cpp)才创建本轮
   收件箱并注入输入。角色仍持有原时间序列；本项不代表已将连续历史装配进模型请求。
-- **拒绝与异常。** [专项测试](../../tests/m48/m48_agent_architecture_test.cpp#L359)验证多轮注册项
+- **拒绝与异常。** [专项测试](../../tests/m48/m48_agent_architecture_test.cpp)验证多轮注册项
   数量不增长、过期输入不串轮。同一 Executor 上重名注册连续两次被 Kairo 拒绝，调用方收到
   `ResourceExhausted`，有拒绝事件，无消息注入、模型调用或虚假结算；决策角色仍可推进。
   结算事件写入抛异常时，调用方从 future 收到错误。
-- **迟到回执。** [对外角色](../../tests/m48/m48_agent_architecture_test.cpp#L446)在首个工具执行中
+- **迟到回执。** [对外角色](../../tests/m48/m48_agent_architecture_test.cpp)在首个工具执行中
   拒绝同角色重入，内部取消或关闭等待超时后，工具迟到成功仍只记一次执行，第二个调用不执行，
-  不再推理。取消后可推进新输入，关闭超时后可再次等待回收。[任务角色](../../tests/m48/m48_agent_architecture_test.cpp#L494)
+  不再推理。取消后可推进新输入，关闭超时后可再次等待回收。[任务角色](../../tests/m48/m48_agent_architecture_test.cpp)
   经 `activate_task_agent()` 和 `cancel_task()` 验证迟到回执不改变已取消任务的终态、代次或控制序号。
 
 Linux Debug：`cmake --build build/debug -j10` 成功；`ctest --test-dir build/debug -R m48 --repeat until-fail:50 --timeout 20 --output-on-failure`
@@ -636,22 +641,22 @@ S15/B08 执行。当时角色结果交接、M48-04 原操作效果与目标验�
 > Superseded：下列代码位置、测试及结论对应 `ac3688c`，由 M48-07 撤销自动汇报。
 
 - **原缺口。** 在 `ba22a0c` 上，先提供一条对外信号，再由决策角色派发任务。父执行返回了回答，
-  但[决策输入仍只有原信号](../../tests/m48/m48_agent_architecture_test.cpp#L117)。
+  但[决策输入仍只有原信号](../../tests/m48/m48_agent_architecture_test.cpp)。
   [任务认领](../../src/runtime/runtime.cpp#L510)只将 `Idle` 推进为 `Observing`，没有完成证据。
 - **交接。** 按 [DEC-324](../decisions/DEC-324-internal-role-handoff-boundary.md) 和
   [任务交接 §2.3](../design/task-handoff.md)，[父执行](../../src/model/subagent.cpp#L332)收齐子工作后，
-  在原 future 发布前向启动时已装配的[决策上下文](../../src/model/agent_role_runtime.cpp#L121)交一份报告。
+  在原 future 发布前向启动时已装配的[决策上下文](../../src/model/agent_role_runtime.cpp)交一份报告。
   复用现有决策输入顺序、父执行 ID 和角色摘要长度，按 UTF-8 边界截断并标注。交接事件只写元数据，
   决策角色显式推进才收到报告；不另起 worker、轮询器、宿主回调或模型请求。
 - **实际验证。** 脚本模型先调用注册的 `echo`，再回答；此时只有两次模型请求，决策输入已增加一条，
   对外序列未变。显式推进决策后第三次请求包含 `Answered`、一次工具执行和 `Observing`，没有原工具
-  参数或外来正文。任务仍无终态或完成证据。[模型拒绝](../../tests/m48/m48_agent_architecture_test.cpp#L220)
+  参数或外来正文。任务仍无终态或完成证据。[模型拒绝](../../tests/m48/m48_agent_architecture_test.cpp)
   交 `Failed` 报告；交接事件写入失败则原 future 返回 `DataLoss`，决策输入不增加，不重跑。
   此处 `Scheduled` 是统一激活参数，不代表实际定时器触发。
 - **取消与关闭。** 首版在等待子工作前取样取消状态，测试在 `SubagentParentSettled` 写入时发出取消，
-  仍错误新增了决策输入。现将正常收尾和停止父 worker 分开，[收齐后再检查取消](../../tests/m48/m48_agent_architecture_test.cpp#L177)，
+  仍错误新增了决策输入。现将正常收尾和停止父 worker 分开，[收齐后再检查取消](../../tests/m48/m48_agent_architecture_test.cpp)，
   丢弃迟到回答。任务取消后迟到的工具回执仍有执行记录，不再上报为可用回答。
-  [已关闭的决策角色](../../tests/m48/m48_agent_architecture_test.cpp#L202)在任务认领前拒绝派发。
+  [已关闭的决策角色](../../tests/m48/m48_agent_architecture_test.cpp)在任务认领前拒绝派发。
 
 Linux Debug：`cmake --build build/debug -j10` 成功；`ctest --test-dir build/debug -R m48 --repeat until-fail:50 --timeout 20 --output-on-failure`
 连续 50 次通过；`ctest --test-dir build/debug -j4 --timeout 90 --output-on-failure` 全量 225/225 通过。
@@ -663,16 +668,16 @@ Mirage 集成者在 S15/B08 具备隔离设备和真实桌面工具后补测。
 
 ### M48-07 撤销父执行自动汇报（2026-12-21）
 
-- **先复现。** 在 `4c12da6` 的生产实现上，仅更新[任务回答测试](../../tests/m48/m48_agent_architecture_test.cpp#L117)，
+- **先复现。** 在 `4c12da6` 的生产实现上，仅更新[任务回答测试](../../tests/m48/m48_agent_architecture_test.cpp)，
   `ctest --test-dir build/debug -R m48 --timeout 20 --output-on-failure` 失败于第 145 行：
   父执行收尾后，决策输入 ID 列表不再等于原列表。没有角色要求发送这条报告。
 - **撤销。** [任务提示](../../src/model/subagent.cpp#L264)只陈述角色身份。[父执行](../../src/model/subagent.cpp#L325)
   收齐子工作、核对审计结果和取消后返回原执行结果，不再持有角色运行时或调用 `offer_task_report`。
-  此前的对外信号工具注册位于[角色工具视图](../../src/model/agent_role_runtime.cpp#L98)，现由统一收件替代单独的对外→决策专线。
+  此前的对外信号工具注册位于[角色工具视图](../../src/model/agent_role_runtime.cpp)，现由统一收件替代单独的对外→决策专线。
 - **行为验证。** 脚本模型调用一次 `echo` 后回答，共两次模型请求，决策只收到原来的显式信号；
-  任务仍为 `Observing`，没有目标完成证据。[拒绝信号事件写入](../../tests/m48/m48_agent_architecture_test.cpp#L204)
+  任务仍为 `Observing`，没有目标完成证据。[拒绝信号事件写入](../../tests/m48/m48_agent_architecture_test.cpp)
   时，模型拒答仍返回 `Failed`，显式发信返回 `DataLoss` 且不入队。
-  [收尾期间取消](../../tests/m48/m48_agent_architecture_test.cpp#L161)丢弃迟到回答，角色关闭后派发不认领任务。
+  [收尾期间取消](../../tests/m48/m48_agent_architecture_test.cpp)丢弃迟到回答，角色关闭后派发不认领任务。
 
 Linux Debug：`cmake --build build/debug -j10` 通过；`ctest --test-dir build/debug -R m48 --repeat until-fail:50 --timeout 20 --output-on-failure`
 连续 50 次通过；`ctest --test-dir build/debug -j4 --timeout 90 --output-on-failure` 全量 225/225 通过。
@@ -710,18 +715,18 @@ Linux Debug：`cmake --build build/debug -j10` 通过；
 
 - 按 [DEC-325 §4](../decisions/DEC-325-role-messages-and-continuity.md) 和[任务交接 §2.3](../design/task-handoff.md)，
   删除 `dispatch_decision_task` 和 `TaskAgentActivation`。[Runtime](../../src/runtime/runtime.cpp#L185)
-  取出角色和任务服务后释放准入锁；仅在已装配任务服务时，[决策轮](../../src/model/agent_role_runtime.cpp#L139)
+  取出角色和任务服务后释放准入锁；仅在已装配任务服务时，[决策轮](../../src/model/agent_role_runtime.cpp)
   在[独立工具视图](../../src/model/tool_discovery.cpp#L36)注册 `create_task`。复用工具参数校验和反馈，
   不修改对外和任务角色共享的原目录，不解析正文。
 - [任务运行时](../../src/model/task_agent_runtime.cpp#L41)用工具操作 ID、目标和约束提交到绑定的运行环境，
   核对准入结果后沿用 `start_parent` 和 Runtime 认领。若启动失败，只清算仍空闲的任务。
   成功返回新 `task_id`，不等待父执行，不把决策单轮的取消或期限传给新任务。
   [关闭](../../src/model/task_agent_runtime.cpp#L131)停止接纳、请求取消并在回收后读取父执行结果。
-- Linux Debug 脚本模型和模拟器：[模型请求与回执](../../tests/m48/m48_agent_architecture_test.cpp#L178)
+- Linux Debug 脚本模型和模拟器：[模型请求与回执](../../tests/m48/m48_agent_architecture_test.cpp)
   验证外部来信、普通决策文本均不启动任务；真正调用时只建一个任务，核对工具可见性、环境、目标和约束。
-  [结算与拒绝](../../tests/m48/m48_agent_architecture_test.cpp#L232)核对任务拒答、决策取消后的迟到调用、
+  [结算与拒绝](../../tests/m48/m48_agent_architecture_test.cpp)核对任务拒答、决策取消后的迟到调用、
   非法指定任务 ID、父启动写入失败、环境关闭和服务关闭；父执行回答或拒答均不直接结算目标或通知决策。
-  [阻塞动作](../../tests/m48/m48_agent_architecture_test.cpp#L578)验证决策已返回时任务仍可执行；关闭决策轮不停止任务，
+  [阻塞动作](../../tests/m48/m48_agent_architecture_test.cpp)验证决策已返回时任务仍可执行；关闭决策轮不停止任务，
   按 ID 取消任务则保留迟到动作记录、不再执行下一项。重复认领由 Runtime 拒绝。
 
 Linux Debug：`cmake --build build/debug -j10` 通过；
@@ -738,17 +743,17 @@ Linux Debug：`cmake --build build/debug -j10` 通过；
 - [任务协调器](../../src/model/subagent.cpp#L259)只在首次启动时向 [Runtime](../../src/runtime/runtime.cpp#L491)
   认领目标、约束和有效代次。每次执行单独持有操作上下文与结果承诺。父执行收齐子工作后返回，
   不因正常空闲取消原任务。下次收件读取上次结果、复用 Kairo 注册、生成新执行 ID，不再提交或认领任务。
-- [角色工具视图](../../src/model/agent_role_runtime.cpp#L146)向对外、决策提供同一个 `send_message`；
+- [角色工具视图](../../src/model/agent_role_runtime.cpp)向对外、决策提供同一个 `send_message`；
   本次只接[即时投递至已有任务](../../src/model/task_agent_runtime.cpp#L105)，目标用 `create_task` 返回的 `task_id`。
   [收件](../../src/model/subagent.cpp#L311)和[发布空闲](../../src/model/subagent.cpp#L379)共用任务锁，
   忙时沿用共享队列，不以新消息作废当前推理或跳过工具。[下一次请求](../../src/model/conversation_loop.cpp#L541)
   在原工作前文后追加来源与正文。收件事件只记摘要、大小和时间，不冒充外部用户输入；发送工具事件不复制正文。
-- Linux Debug、模拟器、脚本模型：[同一任务两次续办](../../tests/m48/m48_agent_architecture_test.cpp#L615)
+- Linux Debug、模拟器、脚本模型：[同一任务两次续办](../../tests/m48/m48_agent_architecture_test.cpp)
   核对三个执行 ID、同一任务代次和控制序号、原约束和工具回执、前文顺序及单次工具执行。验证启动记录失败、
-  目标不存在和取消后拒收；[执行状态](../../tests/m48/m48_agent_architecture_test.cpp#L775)直接核对 Kairo
+  目标不存在和取消后拒收；[执行状态](../../tests/m48/m48_agent_architecture_test.cpp)直接核对 Kairo
   `WorkerReturned`、不在运行且 Runtime 拒绝重复认领。
-  [工具批次](../../tests/m48/m48_agent_architecture_test.cpp#L697)两份回执均先于新消息；
-  [推理及收尾收件](../../tests/m48/m48_agent_architecture_test.cpp#L729)验证当前回答保留、队列满显式拒绝、
+  [工具批次](../../tests/m48/m48_agent_architecture_test.cpp)两份回执均先于新消息；
+  [推理及收尾收件](../../tests/m48/m48_agent_architecture_test.cpp)验证当前回答保留、队列满显式拒绝、
   已接受消息按序出现一次。回执不证明目标完成或信息已对外交付。
 
 Linux Debug：`cmake --build build/debug -j10` 通过；
@@ -765,7 +770,7 @@ B03 仍阻塞。外部入口尚未接入本切片，未接 Mirage/Miracle，未�
 
 - [统一入口](../../src/runtime/runtime.cpp#L158)只接受外部输入并投递到对外角色；不再暴露按输入 ID 手动推进、
   对外到决策专线或角色上下文快照。投递回执只表示进入对外时间序列，不表示回答、任务创建或外部交付。
-- [角色运行时](../../src/model/agent_role_runtime.cpp#L162)为对外和决策角色使用同一个 `receive` 路径。
+- [角色运行时](../../src/model/agent_role_runtime.cpp)为对外和决策角色使用同一个 `receive` 路径。
   `send_message` 既可投递对外或决策角色，也可按已有 `TaskId` 投递任务；空闲角色由首次收件直接
   启动，运行中的消息进入同一个有界收件箱。接收不会抢占当前模型推理、已选工具批次或发送者的取消上下文。
 - 每个角色只复用一套 ConversationLoop 实现和 Kairo worker 注册；跨空闲保留角色自己的工作前文，
@@ -791,7 +796,7 @@ B03 仍阻塞。外部入口尚未接入本切片，未接 Mirage/Miracle，未�
 
 ### M48-11：角色连续上下文与统一记忆检索（2026-12-21，已完成）
 
-- [角色运行时](../../src/model/agent_role_runtime.cpp#L293)接收新消息时通过统一 `IContextRetriever`
+- [角色运行时](../../src/model/agent_role_runtime.cpp)接收新消息时通过统一 `IContextRetriever`
   检索共享 Mira 记忆，并将候选转换为角色自己的工作上下文；查询使用 Runtime 级统一事件会话范围，
   不按社会对象或宿主入口另建历史路径。角色模型请求只从已缓存的上下文快照读取，Gateway 不直接访问宿主存储。
 - 每个角色保留有界的连续模型历史，保留完整的工具调用/结果协议项和已完成 assistant 输出；未发送的
@@ -802,7 +807,7 @@ B03 仍阻塞。外部入口尚未接入本切片，未接 Mirage/Miracle，未�
 - `MiraAgentRoleCheckpoint` 持久化角色历史、工作上下文、移出 generation、保留项和 generation 计数；
   重建 Runtime 时从同一稳定 Runtime 身份恢复最新 checkpoint。M48-11a 修正了仅先请求停止 worker 仍可能
   跳过检查点或误报失败的问题：是否写回与是否保留历史取同一次结算判断，关闭等待已结算检查点写完。
-- [M48 测试](../../tests/m48/m48_agent_architecture_test.cpp#L448)覆盖跨空闲连续历史、按序召回、历史/召回去重、
+- [M48 测试](../../tests/m48/m48_agent_architecture_test.cpp)覆盖跨空闲连续历史、按序召回、历史/召回去重、
   同轮移出不回填、后续新关联恢复，以及 checkpoint 重建后的历史恢复。验证命令：
   `cmake --build build/debug -j10 --target mira_m48_agent_architecture_test`、
   `ctest --test-dir build/debug -R '^mira_m48_agent_architecture_test$' --output-on-failure`。
@@ -812,7 +817,7 @@ B03 仍阻塞。外部入口尚未接入本切片，未接 Mirage/Miracle，未�
 
 ### M48-10：统一即时、定时及自身消息（2026-12-21，已完成）
 
-- [角色运行时](../../src/model/agent_role_runtime.cpp#L156)将 `send_message` 扩展为统一的即时或定时收件工具。
+- [角色运行时](../../src/model/agent_role_runtime.cpp)将 `send_message` 扩展为统一的即时或定时收件工具。
   `recipient` 支持 `outward`、`decision`、`self` 和已有任务 ID；任务角色只能发给自己、对外或决策，
   不允许任务间互发。任务角色通过 [TaskAgentRuntime](../../src/model/task_agent_runtime.cpp#L42) 注册同一工具，
   不建立角色间双边会话或第二套 AgentLoop。
@@ -823,7 +828,7 @@ B03 仍阻塞。外部入口尚未接入本切片，未接 Mirage/Miracle，未�
 - 关闭后保留未结事件；新的角色运行时会从同一 `stable_runtime_id` 的事件源恢复尚未
   `Delivered`/`Skipped` 的消息并重新挂载 timer。未提供稳定 ID 时，每次 `MiraRuntime` 构造都使用新的运行时身份，
   不会误恢复其他运行时的消息。任务父执行已进入终态时，迟到消息写入 `MiraAgentMessageSkipped`，不会复活任务。
-- [M48 测试](../../tests/m48/m48_agent_architecture_test.cpp#L215)已验证自身唤醒、对外/决策角色到期投递、到期前不触发、
+- [M48 测试](../../tests/m48/m48_agent_architecture_test.cpp)已验证自身唤醒、对外/决策角色到期投递、到期前不触发、
   共享事件存储在同一稳定运行时身份下补投不重投、不同运行时身份不串投、任务角色使用统一工具向对外角色发信，
   以及终态任务迟到消息不复活。关闭只取消当前 timer，不写入 Delivered/Skipped，因此未结消息仍可由同一稳定运行时身份
   在重启后补投；投递到已停止角色或终态任务会写入 Skipped，不会留下可再次派发的悬挂消息。Linux Debug 目标及
@@ -876,34 +881,6 @@ M45 原测试（`23bf0cb:tests/m45/m45_runtime_convergence_test.cpp:82`）覆盖
 interrupt（`23bf0cb:adapters/simulator/simulator_environment.cpp:669`）只置标志，不能验证实体桌面。
 由 Mira Maintainers 和 Mirage 集成者在 S15/B08 具备真实桌面工具与隔离设备后补测：同一桌面跨任务停止输入，
 独立推理继续，释放失败不报告成功，空闲后自动重观察，再次占用仍可让出。未据静态检查宣称平台通过。
-
-## 验收证据
-
-M48 不以类、接口或单元测试存在作为完成依据。退出前必须提供：
-
-1. 上述 M48-07 至 M48-12 的场景通过；约定到期只通知决策，创建与续接任务的证据分开；
-2. 任务角色由 Mira 内部接手，宿主不创建 AgentLoop 的生产边界证据；
-3. 新鲜观察、原操作效果和目标验证都能独立影响终态；
-4. 模型回答、工具调用、工具执行、外部效果、目标完成和对外交付分别可审计；
-5. 取消和关闭后迟到结果不重新激活任务；资源占用不等于取消任务；
-6. Linux 构建、相关测试、架构检查、文档检查和 `git diff --check` 结果；
-7. 未接入 Mirage/Miracle 的范围说明。
-
-## 风险与阻塞
-
-- 旧派发和专用续派已撤；当前仅完成到期发现与持久通知去重，尚没有真正的自动到期通知。
-  后续 M48-12 必须复用统一收件和 Kairo 时间调度，不恢复扫描器或用旧专线代发。
-- 任务空闲不占运行中的 worker。任务协调器、最近一次结果与工作前文仍在进程内，任务服务关闭才统一释放；
-  终态回收随 M48-04 合验。当前任务历史不是长期记忆；M48-11 已接入角色工作上下文与统一检索，
-  记忆整理、评分和跨角色行为写入仍待 M48-05。
-- 存储层仍有旧绑定续接、换绑及扫描查询，未接任务提交；
-  M48-12 按实际约定读写与履行证据需要再裁定，不据此恢复旧重投策略。
-- `InteractionCoordinator` 仍是历史的主体级输入协调/测试边界，不是新的唯一
-  `open + receive` 对话服务，也不应通过配置 `TaskAgentRuntime` 获得任务入口语义。
-- `TaskAgentRuntime` 当前已统一持有任务角色激活所需的模型、工具、事件和工件依赖；
-  对外、决策和已有任务已接通统一即时收件；定时/自身消息和角色连续前文已完成 M48-10/M48-11，
-  记忆整理与跨角色行为写入仍待 M48-05。
-  正式 `open + receive` 入口待 M48 合验后由 B03 接入。
 
 ## 设计与决策依据
 
@@ -1002,3 +979,56 @@ Record 成功后，角色运行时复用同一次 admission 的逐项 token 估�
 `git diff --check` 已执行并通过。测试显式使用较小模型上下文和输出上限，验证短历史不触发、实际 token
 checkpoint 水位触发 Record、Record 成功后释放历史以及结算后追加事件不进入此前批次。全量 `ctest`、
 `python3 tools/check_architecture.py` 和 `python3 tools/check_docs.py .` 仍待本切片提交前执行。
+
+## 验收证据
+
+### 实际路径与反例（2026-12-21）
+
+- **M48-01–03、07–11**：[角色运行时](../../src/model/agent_role_runtime.cpp)按时间接收外部消息，
+  只有显式 `send_message` 才唤醒其他角色。决策可用 `create_task`，已有任务按原 ID 续办，
+  没有父执行自动汇报。见[角色测试](../../tests/m48/m48_agent_architecture_test.cpp)的双向收件、
+  连续前文、原任务收件、关闭重开与定时去重；[内部联验](../../tests/m48/m48_role_integration_test.cpp)
+  的 `decision_may_create_work_on_due_or_self_wake` 验证到期后直接选择或定时自唤醒后选择，均由同一决策工具创建任务。
+- **M48-04**：[任务运行时](../../src/model/task_agent_runtime.cpp)组建已有 [AgentLoop](../../src/model/agent_loop.cpp)，
+  `task_effect_and_goal_are_independent` 使用模拟器、动作日志和指定任务验收器。过早 `done` 被否决；
+  原动作 ID 和模拟输入确认后仍可继续，后续新观察满足目标才完成；反向用例即使目标满足，效果未证实仍失败、
+  只执行一次。取不到验证观察、操作结果不明及取消时迟到的动作见 [M3](../../tests/m3/m3_agent_loop_test.cpp)。
+  这里只验证任务验收机制，不把脚本 `ModelDoneVerifier` 当实际任务的判据。
+- **M48-05**：[窗口](../../src/model/agent_role_runtime_memory.cpp)只整理已结束的部分。批次回执、
+  确认过的动作可形成任务阶段，不代替整项终态或未投递消息的收件证明。`stage_records_before_task_completion`
+  阻塞下一次模型请求，验证先记已结束阶段，终态不重记。连续前文与裁切见[长度窗口](../../tests/m48/m48_role_memory_recording_test.cpp)
+  及[时间窗口](../../tests/m48/m48_role_memory_time_window_test.cpp)。
+  `unattended_record_and_business_recall_after_reopen` 先完成一项没有主动汇报的任务，重开文件事件库后由
+  Kairo 时间窗口驱动 [Record](../../src/context/memory_agent_jobs.cpp)，受控模型引用真实事件并打分；
+  按来源保存[进度](../../src/context/memory_agent_record.cpp)。再重开事件库和 SQLite，已记部分不再请求模型，
+  后续对外、决策、任务三份模型输入均有相同的未核实经历标记。无新消息时业务模型调用为零。
+- **M48-12**：[状态层](../../src/storage/sqlite_commitment_service.cpp)只读写部署主体的约定；
+  [调度](../../src/model/agent_role_runtime_commitments.cpp)复用一套消息和 Kairo 定时器。
+  `deployment_commitment_reopens_without_duplicate_wake`、`two_due_occurrences_wake_only_decision`
+  验证一次通知与连续两期补到，重开不重发，不直接派发或标记履行。改期、撤销、过期和修订冲突见
+  [SQLite 测试](../../tests/m48/m48_sqlite_commitment_service_test.cpp)。
+- **M48-06、13**：对外角色有执行器才获得 `publish_external`；正文不发送，失败或效果不明保留回执，
+  不算送达。`late_publication_does_not_resume_cancelled_inference` 在发布中取消，放行后只有一次执行，
+  不再推理或写成功检查点；`executor_rejection_is_visible_before_inference` 验证拒绝可见且无模型调用。
+  资源让出见上文 M48-06 复核，不在角色上设置接管状态。
+
+### 验证记录
+
+2026-12-21，Linux Debug，以下均通过。专项与联验属于全量测试的子集，不重复计数。
+
+| 验证 | 结果 |
+| --- | --- |
+| `cmake --build build/debug -j10` | 全量构建通过 |
+| `ctest --test-dir build/debug -L '^m48$' -j3 --output-on-failure` | 8/8 通过 |
+| `mira_m48_role_integration_test`，CTest `--repeat until-fail:5` | 连续 5 轮通过 |
+| `ctest --test-dir build/debug -j5 --timeout 100 --output-on-failure` | 221/221 通过 |
+| `python3 tools/check_architecture.py .`、`python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .`、`git diff --check` | 通过 |
+
+## 范围与未验证项
+
+- Mira Maintainers：B03 在真实服务依赖就绪后验证唯一入口、未结输入、发布渠道和逆序关闭。M48 使用受控模型、
+  测试发布器和模拟器，没有真实设备、在线模型或渠道投递结论，不能用内部调用替代公开入口验收。
+- Mira Maintainers：B04 核验目标登记、实际履约与子工作结果；B05 核验六类记忆、遗忘容量、长期负载和中断恢复；
+  B06 核验 Workflow 失败后原任务接手。正常关闭重开不证明 SQLite 与事件文件之间有跨库原子事务，
+  未做两次写入之间的进程强杀、长时间满负荷运行或真实桌面争用。
+- Mirage 集成者在 Mira 受限整体验证后按 B08 接入；本轮未改 Mirage 或 Miracle，也未提供旧入口或新 SDK。

@@ -78,15 +78,24 @@ class ILoopVerifier {
   public:
     virtual ~ILoopVerifier() = default;
     enum class Verdict : std::uint8_t { Satisfied, NotSatisfied, Invalid };
-    [[nodiscard]] virtual Verdict verify(const Observation &fresh,
-                                         const DecisionCandidate &decision) = 0;
+    // One fresh observation answers two distinct questions. A terminal claim has
+    // no operation. For input actions, confirm the original journal identity,
+    // not merely that a similar end state exists or the platform accepted input.
+    struct Assessment final {
+        Verdict goal;
+        bool effect_confirmed = false;
+    };
+    [[nodiscard]] virtual Assessment verify(const Observation &fresh,
+                                            const DecisionCandidate &decision,
+                                            const JournaledActionResult *operation) = 0;
 };
 
 // Verifies only the model's terminal claim; used by tests that drive the
 // loop through a scripted provider.
 class ModelDoneVerifier final : public ILoopVerifier {
   public:
-    [[nodiscard]] Verdict verify(const Observation &, const DecisionCandidate &decision) override;
+    [[nodiscard]] Assessment verify(const Observation &, const DecisionCandidate &decision,
+                                    const JournaledActionResult *operation) override;
 };
 
 struct AgentLoopSpec final {

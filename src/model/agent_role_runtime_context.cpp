@@ -67,12 +67,16 @@ void AgentRoleRuntime::begin_role_context_generation(AgentRole role) {
         return;
     ++active->context_generation;
     active->context_removed.clear();
+    std::erase_if(active->context_items, [&](const auto &entry) {
+        return entry.second.kind == ContextItemKind::RetrievedMemory &&
+               !active->context_retained.contains(entry.first);
+    });
 }
 
 Result<std::vector<ContextItemId>> AgentRoleRuntime::refresh_role_context(AgentRole role,
                                                                           std::string query) {
-    if (!context_retriever_)
-        return std::vector<ContextItemId>{};
+    std::shared_ptr<MemoryAgentService> memory;
+    PrincipalContext principal;
     if (query.empty())
         return role_error(ErrorCode::InvalidArgument, "context query must not be empty");
 
@@ -84,6 +88,11 @@ Result<std::vector<ContextItemId>> AgentRoleRuntime::refresh_role_context(AgentR
         auto *active = active_role(role);
         if (!active || closed_)
             return role_error(ErrorCode::InvalidState, "role context is not available");
+        memory = memory_agent_;
+        if (!memory && !context_retriever_)
+            return std::vector<ContextItemId>{};
+        if (memory)
+            principal = *memory_principal_;
         history = active->history;
         removed = active->context_removed;
         generation = active->context_generation;
@@ -92,9 +101,21 @@ Result<std::vector<ContextItemId>> AgentRoleRuntime::refresh_role_context(AgentR
     ContextQuery context_query;
     context_query.session = event_session_;
     context_query.text = bounded_summary(query);
-    auto retrieved = context_retriever_->retrieve(context_query, context_retrieval_budget_);
-    if (!retrieved)
-        return retrieved.error();
+    std::vector<ContextItem> candidates;
+    if (memory) {
+        auto recalled = memory->recall_agent_context(principal, context_query.text);
+        if (!recalled)
+            return recalled.error();
+        candidates = std::move(recalled).value();
+    }
+    if (context_retriever_) {
+        auto retrieved = context_retriever_->retrieve(context_query, context_retrieval_budget_);
+        if (!retrieved)
+            return retrieved.error();
+        for (const auto &candidate : retrieved.value().candidates)
+            for (auto &item : context_items_from_candidate(candidate))
+                candidates.push_back(std::move(item));
+    }
 
     std::set<std::string> history_digests;
     for (const auto &entry : history) {
@@ -108,21 +129,21 @@ Result<std::vector<ContextItemId>> AgentRoleRuntime::refresh_role_context(AgentR
 
     std::vector<ContextItem> incoming;
     std::set<ContextItemId> incoming_ids;
-    for (const auto &candidate : retrieved.value().candidates) {
-        for (auto &item : context_items_from_candidate(candidate)) {
-            const auto removed_at = removed.find(item.id);
-            if (removed_at != removed.end() && removed_at->second == generation)
-                continue;
-            const auto text = context_item_text(item);
-            if (!text.empty() && history_digests.contains(digest_string(text).to_string()))
-                continue;
-            if (!incoming_ids.insert(item.id).second)
-                continue;
-            incoming.push_back(std::move(item));
-        }
+    for (auto &item : candidates) {
+        const auto removed_at = removed.find(item.id);
+        if (removed_at != removed.end() && removed_at->second == generation)
+            continue;
+        const auto text = context_item_text(item);
+        if (!text.empty() && history_digests.contains(digest_string(text).to_string()))
+            continue;
+        if (!incoming_ids.insert(item.id).second)
+            continue;
+        incoming.push_back(std::move(item));
     }
 
     std::vector<ContextItemId> ids;
+    if (incoming.empty())
+        return ids;
     {
         const std::lock_guard lock(mutex_);
         auto *active = active_role(role);
@@ -388,6 +409,7 @@ Result<void> AgentRoleRuntime::persist_role_checkpoint(AgentRole role, bool sett
     const auto context_removed = active->context_removed;
     const auto context_retained = active->context_retained;
     const auto context_generation = active->context_generation;
+    const auto history_offset = active->history_offset + release;
     // A turn owns its history already. An idle trim must not race a new turn
     // between committing the shorter checkpoint and replacing its history.
     if (!release)
@@ -407,6 +429,7 @@ Result<void> AgentRoleRuntime::persist_role_checkpoint(AgentRole role, bool sett
         "MiraAgentRoleCheckpoint",
         JsonValue::Object{{"role", agent_role_name(role)},
                           {"history", history_json(history)},
+                          {"history_offset", static_cast<std::int64_t>(history_offset)},
                           {"context_items", JsonValue{std::move(items)}},
                           {"context_removed", JsonValue{std::move(removed)}},
                           {"context_retained", JsonValue{std::move(retained)}},
@@ -487,6 +510,8 @@ Result<void> AgentRoleRuntime::restore_role_histories() {
         if (!restored_history)
             return restored_history.error();
         active->history = std::move(restored_history).value();
+        if (const auto *offset = payload.find("history_offset"); offset && offset->as_integer())
+            active->history_offset = static_cast<std::size_t>(*offset->as_integer());
         for (const auto &encoded : *items->as_array()) {
             auto item = context_item_from_json(encoded);
             if (!item)

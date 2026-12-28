@@ -30,6 +30,7 @@ struct CommitmentSnapshot final {
     std::string title;
     std::optional<WallTimePoint> due_at;
     std::optional<WallTimePoint> expires_at;
+    bool recurring = false;
 };
 
 struct CommitmentAdjustment final {

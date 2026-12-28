@@ -42,6 +42,7 @@ class TaskWorker final : public kairo::IBlockingIoWorker {
 struct TaskAgentRuntime::TaskExecution final {
     TaskSnapshot task;
     AgentLoopSpec spec;
+    std::vector<ContextItem> recalled;
     OperationContext context;
     std::shared_ptr<AgentLoop> loop;
     std::shared_ptr<ILoopVerifier> verifier;
@@ -62,6 +63,13 @@ TaskAgentRuntime::TaskAgentRuntime(MiraRuntime &runtime, kairo::Executor &execut
                                               config_.gateway_config);
     for (const auto &provider : config_.providers)
         gateway_->register_provider(provider);
+    gateway_->set_context_supplier([this](const ModelRequest &request, const OperationContext &) {
+        ModelContextSnapshot snapshot;
+        const std::lock_guard lock(mutex_);
+        if (const auto it = tasks_.find(request.task_id); it != tasks_.end())
+            snapshot.candidates = it->second->recalled;
+        return Result<ModelContextSnapshot>{std::move(snapshot)};
+    });
 }
 
 TaskAgentRuntime::~TaskAgentRuntime() {
@@ -322,6 +330,22 @@ void TaskAgentRuntime::run_task(const std::shared_ptr<TaskExecution> &execution,
     Result<AgentLoopResult> result{make_task_agent_error(ErrorCode::Internal,
                                                          "task AgentLoop did not produce a result")};
     try {
+        if (auto memory = runtime_.memory_agent_owner()) {
+            if (const auto principal = runtime_.deployment_principal()) {
+                auto items = memory->recall_agent_context(*principal, execution->spec.goal);
+                if (items) {
+                    const std::lock_guard lock(mutex_);
+                    execution->recalled = std::move(items).value();
+                } else {
+                    (void)config_.events->append(
+                        {EventId::generate(),
+                         runtime_id_,
+                         execution->spec.session_id,
+                         execution->spec.task_id,
+                         {"MiraAgentContextRetrievalDegraded", "{}", EventClass::State}});
+                }
+            }
+        }
         result = execution->loop->run(execution->spec, context, *execution->verifier);
     } catch (const std::exception &exception) {
         result = make_task_agent_error(ErrorCode::Internal,

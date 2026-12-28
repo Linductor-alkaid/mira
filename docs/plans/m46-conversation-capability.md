@@ -9,7 +9,7 @@
 
 ## 1. 当前裁定（2026-12-21）
 
-**B03 阻塞，撤销 §26 的通过结论。** 按 [DEC-321](../decisions/DEC-321-real-service-dependencies.md)，唯一入口等真实智能体接线，不再为单轮验收补一条处理线路。不存在第二个正式入口。
+**B03 阻塞，撤销 §26 的通过结论。** 按 [DEC-321](../decisions/DEC-321-real-service-dependencies.md)，[M48](m48-agent-architecture.md) 已验证内部角色协作；仍需按 [DEC-328](../decisions/DEC-328-managed-conversation-assembly-gate.md) 从唯一服务装配并验证持久收件、真实发布与关闭。不再为单轮验收补一条处理线路。
 
 - **M46-05 已清除**：[当前入口](../../src/host/host_service.cpp)保留契约，`open` 明确返回 `UnsupportedCapability`，不启动工作。公开临时线路和旧测试引擎均已删除，见 §27–28。
 - **解阻条件**：由共用循环承载实际角色，接通任务推进、统一记忆上下文与未结工作后，再做 M46-04。不能把单独的组件测试相加当作完整服务。
