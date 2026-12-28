@@ -116,6 +116,10 @@ Kairo 在执行器关闭前保留 worker 注册信息；[角色](../../src/model
 
 `ActionPrepared`、`ActionDispatchStarted` 持久确认后，适配器收到原动作号与观察纪元。模拟器在写入输入的同一临界区拒绝过期坐标；明确拒绝后由循环重新观察。`ActionReceipt` 是输入处置，不替代新观察下的效果与目标判断。见 [DEC-328](../decisions/DEC-328-managed-conversation-assembly-gate.md)。
 
+### M46-04e：任务智能体判断效果与目标
+
+按 [DEC-322 修订](../decisions/DEC-322-internal-agent-activation.md)，撤独立验收器。任务循环的下一次观察直接用于核对上一动作和选择下一步；记录原动作的效果与目标判断，不让平台回执直接结束任务。若工具调用或插话先到，待核动作随任务保留。不新增循环、推理角色或额外验收请求。
+
 ## 5. 受限环境的拟议验收
 
 只用新版，按[入口 §4](conversation-cutover.md)在 `open` 前完成隔离。先由 Mira Maintainers 构造可控顺序，再与 Mirage 集成者验证实际平台边界。

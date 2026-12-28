@@ -116,8 +116,7 @@ int device_loop_uses_same_selection() {
             }
             return std::vector<ToolId>{fixture.echo_spec().tool_id};
         });
-    ModelDoneVerifier verifier;
-    const auto result = loop.run(fixture.spec_, plain_loop_context(), verifier);
+    const auto result = loop.run(fixture.spec_, plain_loop_context());
     MIRA_CHECK(result && result.value().outcome == LoopOutcome::Completed && calls == 2);
     MIRA_CHECK(fixture.seen_arguments().size() == 1);
     MIRA_CHECK(fixture.provider_->requests()[0].tools.size() == 1);
@@ -359,8 +358,7 @@ int device_selection_failure_is_visible() {
             return std::vector<ToolId>{ToolId::generate()};
         });
     fixture.admission_->activate(fixture.spec_.task_id, fixture.spec_.task_epoch);
-    ModelDoneVerifier verifier;
-    const auto result = loop.run(fixture.spec_, plain_loop_context(), verifier);
+    const auto result = loop.run(fixture.spec_, plain_loop_context());
     MIRA_CHECK(result && result.value().outcome == LoopOutcome::Failed);
     MIRA_CHECK(fixture.provider_->requests().empty());
     const auto types = session_event_types(*fixture.events_, fixture.spec_.session_id);

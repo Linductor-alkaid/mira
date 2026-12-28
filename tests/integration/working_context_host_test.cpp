@@ -171,10 +171,13 @@ int main_session_closed_loop(MiraRuntime &runtime, const std::shared_ptr<IEnviro
     // Three scripted turns: the first before any snapshot exists, the second
     // after the host curation commit, the third after the subagent merge.
     auto provider = std::make_shared<RecordingProvider>(
-        profile, std::vector<ModelResponse>{
-                     text_response(decision_body("tap", 0.5, 0.5)),
-                     text_response(decision_body("tap", 0.6, 0.6)),
-                     text_response(R"json({"action":"done","reason":"goal reached"})json")});
+        profile,
+        std::vector<ModelResponse>{
+            text_response(decision_body("tap", 0.5, 0.5)),
+            text_response(
+                R"({"action":"tap","x":0.6,"y":0.6,"effect_confirmed":true,"reason":"again"})"),
+            text_response(
+                R"json({"action":"done","effect_confirmed":true,"reason":"goal reached"})json")});
     gateway.register_provider(provider);
     HostGate curation_gate;
     HostGate merge_gate;
@@ -201,14 +204,13 @@ int main_session_closed_loop(MiraRuntime &runtime, const std::shared_ptr<IEnviro
     const auto operation = runtime.begin_operation(task_id, StepId::generate());
     MIRA_CHECK(operation);
 
-    ModelDoneVerifier verifier;
-    auto loop_future = executor.submit_auto([&loop, &spec, &verifier] {
+    auto loop_future = executor.submit_auto([&loop, &spec] {
         OperationContext context;
         context.session = spec.session_id;
         context.task = spec.task_id;
         context.task_epoch = spec.task_epoch;
         context.started_at = Timestamp::now();
-        return loop.run(spec, context, verifier);
+        return loop.run(spec, context);
     });
 
     // Host orchestration point 1: the session signal fires curation, whose
@@ -305,13 +307,12 @@ int main_session_closed_loop(MiraRuntime &runtime, const std::shared_ptr<IEnviro
                 [&store, child_session_id]() -> Result<std::optional<WorkingContextSnapshot>> {
                     return store.latest(child_session_id);
                 });
-            ModelDoneVerifier child_verifier;
             OperationContext child_context;
             child_context.session = child_session_id;
             child_context.task = child_task_id;
             child_context.task_epoch = child_epoch;
             child_context.started_at = Timestamp::now();
-            const auto child_outcome = child_loop.run(child_spec, child_context, child_verifier);
+            const auto child_outcome = child_loop.run(child_spec, child_context);
             MIRA_CHECK(child_outcome.has_value());
             MIRA_CHECK(child_outcome.value().outcome == LoopOutcome::Completed);
             // The child request carried the fork baseline (parent content)
@@ -453,9 +454,11 @@ int seam_degradation_visible_in_closed_loop(MiraRuntime &runtime,
     gateway.set_admission_gate(admission);
     admission->activate(task_id, task_epoch);
     auto provider = std::make_shared<RecordingProvider>(
-        profile, std::vector<ModelResponse>{
-                     text_response(decision_body("tap", 0.5, 0.5)),
-                     text_response(R"json({"action":"done","reason":"report sent"})json")});
+        profile,
+        std::vector<ModelResponse>{
+            text_response(decision_body("tap", 0.5, 0.5)),
+            text_response(
+                R"json({"action":"done","effect_confirmed":true,"reason":"report sent"})json")});
     gateway.register_provider(provider);
 
     WorkingContextSupplierHarness supplier_harness(store, session_id);
@@ -482,13 +485,12 @@ int seam_degradation_visible_in_closed_loop(MiraRuntime &runtime,
                          runtime_id, session_id);
     loop.set_working_context_supplier(supplier_harness.supplier());
 
-    ModelDoneVerifier verifier;
     OperationContext context;
     context.session = session_id;
     context.task = task_id;
     context.task_epoch = task_epoch;
     context.started_at = Timestamp::now();
-    const auto outcome = loop.run(spec, context, verifier);
+    const auto outcome = loop.run(spec, context);
     MIRA_CHECK(outcome.has_value());
     MIRA_CHECK(outcome.value().outcome == LoopOutcome::Completed);
 

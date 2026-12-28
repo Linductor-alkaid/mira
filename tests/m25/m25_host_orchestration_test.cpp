@@ -141,10 +141,9 @@ int loop_run_issues_zero_orchestration_calls() {
         WorkingContextSupplierHarness supplier_harness(store, loop_session);
         auto loop = harness.make_loop();
         loop->set_working_context_supplier(supplier_harness.supplier());
-        ModelDoneVerifier verifier;
         harness.script(m25_tap_then_done_script());
         const auto context = harness.loop_context();
-        const auto outcome = loop->run(harness.spec(), context, verifier);
+        const auto outcome = loop->run(harness.spec(), context);
         MIRA_CHECK(outcome.has_value());
         MIRA_CHECK(outcome.value().outcome == LoopOutcome::Completed);
         MIRA_CHECK(supplier_harness.calls() == 2);
@@ -385,12 +384,10 @@ int run_future_managed_by_executor() {
     WorkingContextSupplierHarness supplier_harness(store, session);
     auto loop = harness.make_loop();
     loop->set_working_context_supplier(supplier_harness.supplier());
-    ModelDoneVerifier verifier;
     harness.script(m25_tap_then_done_script());
     const auto context = harness.loop_context();
-    auto future = harness.executor().submit_auto([&loop, &harness, &context, &verifier] {
-        return loop->run(harness.spec(), context, verifier);
-    });
+    auto future = harness.executor().submit_auto(
+        [&loop, &harness, &context] { return loop->run(harness.spec(), context); });
     const auto outcome = future.get();
     MIRA_CHECK(outcome.has_value());
     MIRA_CHECK(outcome.value().outcome == LoopOutcome::Completed);
@@ -485,14 +482,12 @@ int executor_shutdown_rejects_new_run_submission() {
     const auto task = m25_task_from_seed(661);
 
     SeamLoopHarness harness(session, task);
-    ModelDoneVerifier verifier;
     harness.script(m25_tap_then_done_script());
     {
         auto loop = harness.make_loop();
         const auto context = harness.loop_context();
-        auto first = harness.executor().submit_auto([&loop, &harness, &context, &verifier] {
-            return loop->run(harness.spec(), context, verifier);
-        });
+        auto first = harness.executor().submit_auto(
+            [&loop, &harness, &context] { return loop->run(harness.spec(), context); });
         const auto outcome = first.get();
         MIRA_CHECK(outcome.has_value());
         MIRA_CHECK(outcome.value().outcome == LoopOutcome::Completed);
@@ -507,9 +502,8 @@ int executor_shutdown_rejects_new_run_submission() {
     const auto context = harness.loop_context();
     bool explicit_rejection = false;
     try {
-        auto rejected = harness.executor().submit_auto([&loop, &harness, &context, &verifier] {
-            return loop->run(harness.spec(), context, verifier);
-        });
+        auto rejected = harness.executor().submit_auto(
+            [&loop, &harness, &context] { return loop->run(harness.spec(), context); });
         const auto outcome = rejected.get();
         if (!outcome.has_value()) {
             explicit_rejection = true;
@@ -549,20 +543,11 @@ int loop_cancels_through_operation_context() {
 
     auto loop = harness.make_loop();
     loop->set_working_context_supplier(supplier_harness.supplier());
-    class NeverSatisfied final : public ILoopVerifier {
-      public:
-        Assessment verify(const Observation &, const DecisionCandidate &,
-                          const JournaledActionResult *operation) override {
-            return {Verdict::NotSatisfied,
-                    operation && operation->status == ExecutionStatus::Completed};
-        }
-    };
-    NeverSatisfied verifier;
     auto context = harness.loop_context();
     context.cancellation_requested = [&cancel_requested] {
         return cancel_requested.load(std::memory_order_acquire);
     };
-    const auto outcome = loop->run(harness.spec(), context, verifier);
+    const auto outcome = loop->run(harness.spec(), context);
     MIRA_CHECK(outcome.has_value());
     MIRA_CHECK(outcome.value().outcome == LoopOutcome::Cancelled);
     // One assembled request, one supply call: the cancel path carried no

@@ -355,7 +355,7 @@ int main() {
 
 `VerifiedFactPublisher(runtime, session, scope, events, acquire, limits)` 是同步、有界
 协议，由宿主在 Executor 管理的任务中调用 `publish(claim, context)` 并消费 future。
-它不拥有 Executor，不扩展 ILoopVerifier，也不自动将 Satisfied/done 转为事实。
+它不拥有 Executor，也不自动将任务智能体的效果确认或 `done` 转为事实。
 `VerifiedFactClaim` 必须有稳定 publication_id、task/两级 epoch、非空 key/value、
 ObservationRecorded 引用及载荷 SHA-256、verifier、有效区间（最长一天）。
 发布范围可选 Environment、Application、User 或 Session。Session 取当前租户与来源会话的

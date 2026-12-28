@@ -52,33 +52,6 @@ class ReplayFixture final {
     [[nodiscard]] AgentLoopSpec &spec() noexcept { return loop_spec; }
 };
 
-class NeverSatisfiedLike final : public ILoopVerifier {
-  public:
-    Assessment verify(const Observation &, const DecisionCandidate &,
-                      const JournaledActionResult *operation) override {
-        return {Verdict::NotSatisfied,
-                operation && operation->status == ExecutionStatus::Completed};
-    }
-};
-
-// A verifier satisfied by the second done claim, mirroring a recorded run.
-class ReplayVerifier final : public ILoopVerifier {
-  public:
-    Assessment verify(const Observation &, const DecisionCandidate &decision,
-                      const JournaledActionResult *operation) override {
-        const auto action = decision.value.find("action");
-        if (action == nullptr || !action->is_string() || *action->as_string() != "done") {
-            return {Verdict::NotSatisfied,
-                    operation && operation->status == ExecutionStatus::Completed};
-        }
-        return {++done_claims_ >= 1 ? Verdict::Satisfied : Verdict::NotSatisfied,
-                operation && operation->status == ExecutionStatus::Completed};
-    }
-
-  private:
-    int done_claims_ = 0;
-};
-
 int offline_replay_runs_without_network_or_input() {
     ReplayFixture fixture;
     fixture.admission_->activate(fixture.spec().task_id, 1);
@@ -87,7 +60,8 @@ int offline_replay_runs_without_network_or_input() {
     std::vector<ModelResponse> script;
     script.push_back(
         text_response("{\"action\":\"tap\",\"x\":0.5,\"y\":0.5,\"reason\":\"replay\"}"));
-    script.push_back(text_response("{\"action\":\"done\",\"reason\":\"replayed\"}"));
+    script.push_back(
+        text_response("{\"action\":\"done\",\"effect_confirmed\":true,\"reason\":\"replayed\"}"));
     auto provider = std::make_shared<ReplayModelProvider>(fixture.profile_, std::move(script));
     fixture.gateway_->register_provider(provider);
 
@@ -96,11 +70,13 @@ int offline_replay_runs_without_network_or_input() {
     // The replay environment serves recorded observations and receipts; it
     // has no screen capture path and never dispatches input.
     std::vector<Observation> observations;
-    for (int index = 0; index < 4; ++index) {
+    for (int index = 0; index < 2; ++index) {
         Observation observation;
         observation.id = ObservationId::generate();
         observation.session_id = SessionId::generate();
         observation.environment_epoch = 1;
+        observation.structure.emplace().value.nodes.emplace_back().text =
+            index ? "Updated" : "Ready";
         observations.push_back(std::move(observation));
     }
     std::vector<ExecutionReceipt> receipts;
@@ -114,12 +90,11 @@ int offline_replay_runs_without_network_or_input() {
         std::shared_ptr<IEnvironment>(static_cast<IEnvironment *>(&environment), [](auto *) {}),
         *fixture.gateway_, AgentLoopConfig{});
     wire_scripted_action_dispatch(loop, fixture.spec().session_id);
-    ReplayVerifier verifier;
     OperationContext context;
     context.session = SessionId::generate();
     context.operation = OperationId::generate();
     context.started_at = Timestamp::now();
-    auto result = loop.run(fixture.spec(), context, verifier);
+    auto result = loop.run(fixture.spec(), context);
     MIRA_CHECK(result.has_value());
     MIRA_CHECK(result.value().outcome == LoopOutcome::Completed);
     // Both recorded model responses were consumed...
@@ -154,10 +129,9 @@ int replay_is_exhaustion_bounded() {
         std::shared_ptr<IEnvironment>(static_cast<IEnvironment *>(&environment), [](auto *) {}),
         *fixture.gateway_, AgentLoopConfig{});
     wire_scripted_action_dispatch(loop, fixture.spec().session_id);
-    NeverSatisfiedLike verifier;
     OperationContext context;
     context.started_at = Timestamp::now();
-    auto result = loop.run(fixture.spec(), context, verifier);
+    auto result = loop.run(fixture.spec(), context);
     MIRA_CHECK(result.has_value());
     MIRA_CHECK(result.value().outcome == LoopOutcome::Failed);
     MIRA_CHECK(provider->consumed() == provider->script_size());

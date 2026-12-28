@@ -166,10 +166,8 @@ int full_harness_session() {
         return runtime_withdrew.load(std::memory_order_relaxed);
     };
 
-    ModelDoneVerifier verifier;
-    auto future = executor.submit_auto([&loop, &loop_spec, &loop_context, &verifier] {
-        return loop.run(loop_spec, loop_context, verifier);
-    });
+    auto future = executor.submit_auto(
+        [&loop, &loop_spec, &loop_context] { return loop.run(loop_spec, loop_context); });
     const auto loop_result = future.get();
     runtime_withdrew.store(true, std::memory_order_relaxed); // stop the monitor
     (void)monitor.get();

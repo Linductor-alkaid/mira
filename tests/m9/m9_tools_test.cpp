@@ -250,10 +250,8 @@ int model_initiated_run_workflow_end_to_end() {
     loop_context.session = fixture.session_id_;
     loop_context.task = spec.task_id;
     loop_context.started_at = Timestamp::now();
-    ModelDoneVerifier verifier;
-    auto future = fixture.executor_.submit_auto([&loop, &spec, &loop_context, &verifier] {
-        return loop.run(spec, loop_context, verifier);
-    });
+    auto future = fixture.executor_.submit_auto(
+        [&loop, &spec, &loop_context] { return loop.run(spec, loop_context); });
     const auto loop_result = future.get();
     MIRA_CHECK(loop_result.has_value());
     MIRA_CHECK(loop_result.value().outcome == LoopOutcome::Completed);

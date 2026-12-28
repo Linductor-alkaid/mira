@@ -28,8 +28,8 @@
 | 只准备，或明确无效果地拒绝 | 不留下待核项 |
 | 已写派发开始，未取得结果 | 保留 `Dispatched`，不代表平台一定收到 |
 | 已完成输入 | 保留 `Completed` 到有效验证；即使目标未达到也可结束这一步，不等于完成任务 |
-| 效果未知（含平台只确认收到） | 保留 `Unknown`；普通验证未满足不能消除不确定性 |
-| 对应动作验证满足 | 只移除该动作，不确认其他动作、任务履约或交付 |
+| 效果未知（含平台只确认收到） | 保留 `Unknown`；单有目标判断不能消除不确定性 |
+| 任务智能体依据新观察确认该动作效果 | 按 [DEC-322 修订](../decisions/DEC-322-internal-agent-activation.md)，`effect_confirmed:true` 只结清该动作，即使目标仍未满足。其他动作、任务履约或交付不随之确认 |
 
 [即时恢复](../../src/interaction/interaction_recovery.cpp)和到期恢复（`a636079:src/storage/coordinated_goal_recovery.cpp`）都读取 `checkpoint.pending_actions`，不另存副本，也不从最近动作摘要推导。[恢复验证](../../src/storage/checkpoint_recovery_guard.hpp)仍要求同一事件前缀、当前观察和完整动作号集合。终态不重启任务。这里没有加入外部系统的效果查询器，也不表明正式任务角色已接通。
 

@@ -435,9 +435,9 @@ class KnobbedMemory final : public IMemory {
                                          const std::string &text = "",
                                          const std::string &reason = "eval") {
     std::ostringstream stream;
-    stream << "{\"action\":\"" << action << "\",\"x\":" << x << ",\"y\":" << y
-           << ",\"end_x\":" << (x + 0.05) << ",\"end_y\":" << (y + 0.05) << ",\"text\":\"" << text
-           << "\",\"reason\":\"" << reason << "\"}";
+    stream << "{\"action\":\"" << action << "\",\"effect_confirmed\":true,\"x\":" << x
+           << ",\"y\":" << y << ",\"end_x\":" << (x + 0.05) << ",\"end_y\":" << (y + 0.05)
+           << ",\"text\":\"" << text << "\",\"reason\":\"" << reason << "\"}";
     return stream.str();
 }
 
@@ -535,31 +535,6 @@ void collect_script_tokens(const RecoveryScriptProvider &provider, RunRecord &re
 // Arm A drivers
 // ---------------------------------------------------------------------------
 
-class InputCountVerifier final : public ILoopVerifier {
-  public:
-    InputCountVerifier(SimulatorEnvironment &environment, std::size_t expected)
-        : environment_(environment), expected_(expected) {}
-    Assessment verify(const Observation &, const DecisionCandidate &,
-                      const JournaledActionResult *operation) override {
-        return {environment_.executed_inputs().size() >= expected_ ? Verdict::Satisfied
-                                                                   : Verdict::NotSatisfied,
-                operation && operation->status == ExecutionStatus::Completed};
-    }
-
-  private:
-    SimulatorEnvironment &environment_;
-    std::size_t expected_;
-};
-
-class NeverSatisfied final : public ILoopVerifier {
-  public:
-    Assessment verify(const Observation &, const DecisionCandidate &,
-                      const JournaledActionResult *operation) override {
-        return {Verdict::NotSatisfied,
-                operation && operation->status == ExecutionStatus::Completed};
-    }
-};
-
 struct AgentScript final {
     std::vector<std::string> decisions;
     AgentLoopConfig config;
@@ -593,20 +568,12 @@ struct AgentScript final {
     spec.task_epoch = 1;
     spec.goal = "eval profile goal";
     spec.profile_id = fixture.profile_->id;
-    InputCountVerifier counter(*fixture.environment_, script.expected_inputs);
-    NeverSatisfied never;
-    // A Completed oracle means "the environment proves the goal", so the
-    // counter verifier applies; failure oracles (Failed)
-    // use the never-satisfied verifier so the budget path is under test.
-    ILoopVerifier &verifier = script.expected_outcome == LoopOutcome::Completed
-                                  ? static_cast<ILoopVerifier &>(counter)
-                                  : static_cast<ILoopVerifier &>(never);
     for (const auto &decision : script.decisions) {
         fixture.provider_->add_response(text_response(decision));
     }
     const auto events_before = event_count(*fixture.events_, fixture.session_id_);
     const auto started = std::chrono::steady_clock::now();
-    const auto result = loop.run(spec, drive_context(fixture.session_id_), verifier);
+    const auto result = loop.run(spec, drive_context(fixture.session_id_));
     record.wall_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started)
             .count();
@@ -694,12 +661,11 @@ struct AgentScript final {
     spec.task_epoch = 1;
     spec.goal = "cancel mid request";
     spec.profile_id = fixture.profile_->id;
-    NeverSatisfied verifier;
     OperationContext context = drive_context(fixture.session_id_);
     context.cancellation_requested = [cancelled]() { return cancelled->load(); };
     const auto events_before = event_count(*fixture.events_, fixture.session_id_);
     const auto started = std::chrono::steady_clock::now();
-    const auto result = loop.run(spec, context, verifier);
+    const auto result = loop.run(spec, context);
     record.wall_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started)
             .count();
@@ -1306,12 +1272,14 @@ struct CaseDef final {
 
     AgentScript r1;
     r1.decisions = {agent_decision("tap", 0.5, 0.5)};
+    r1.decisions.push_back(agent_decision("done", 0, 0));
     r1.expected_inputs = 1;
     cases.push_back({"EVP1-R1", 'R', CaseKind::Agent, {Arm::A}, r1, {}});
 
     AgentScript r2;
     r2.decisions = {agent_decision("tap", 0.5, 0.5), agent_decision("type", 0.5, 0.5, "eval text"),
                     agent_decision("swipe", 0.4, 0.4)};
+    r2.decisions.push_back(agent_decision("done", 0, 0));
     r2.expected_inputs = 3;
     cases.push_back({"EVP1-R2", 'R', CaseKind::Agent, {Arm::A}, r2, {}});
 
@@ -1335,6 +1303,7 @@ struct CaseDef final {
 
     AgentScript r6;
     r6.decisions = {agent_decision("tap", 0.5, 0.5), agent_decision("tap", 0.6, 0.6)};
+    r6.decisions.push_back(agent_decision("done", 0, 0));
     r6.expected_inputs = 2;
     r6.user_message = std::string("redirect: finish after the next tap");
     r6.require_message_visible = true;
@@ -1577,6 +1546,7 @@ struct CaseDef final {
     if (arm == Arm::A) {
         AgentScript script;
         script.decisions = {agent_decision("tap", 0.5, 0.5)};
+        script.decisions.push_back(agent_decision("done", 0, 0));
         script.expected_inputs = 1;
         const auto settled = drive_agent_arm(fixture, script, def.id, seed, repeat);
         recorder.oracle(settled.oracle_success, "warm-up run failed");

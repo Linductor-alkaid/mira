@@ -298,10 +298,6 @@ int autonomous_role_models() {
         MIRA_CHECK(notebook.inferred == 1 && archive.inferred == 1);
         auto runtime = std::make_unique<MiraRuntime>(config.executor, storage.runtime_id);
         MIRA_CHECK(runtime->initialize(config.environment, 3s, storage.principal));
-        agents.value().tasks.verifier_factory =
-            [](const TaskSnapshot &) -> std::shared_ptr<ILoopVerifier> {
-            return std::make_shared<ModelDoneVerifier>();
-        };
         MIRA_CHECK(std::move(agents).value().configure(*runtime));
         MIRA_CHECK(runtime->accept_external_agent_message({"external", "persistentmarker"}));
         const bool started = expert.task->wait_entered();
@@ -392,22 +388,17 @@ int unattended_record_and_business_recall_after_reopen() {
             return agents.error();
         agents.value().roles.loop.memory_time_window = 1ms;
         agents.value().roles.loop.memory_time_scan_interval = 50ms;
-        agents.value().tasks.verifier_factory =
-            [](const TaskSnapshot &) -> std::shared_ptr<ILoopVerifier> {
-            return std::make_shared<ModelDoneVerifier>();
-        };
         return std::move(agents).value().configure(runtime);
     };
     // Seed unfinished work with memory deliberately offline, then use the service binding.
-    std::weak_ptr<ILoopVerifier> previous_verifier;
+    std::weak_ptr<SubagentProbe> previous_task;
     {
         auto opened = ServiceStorage::open(config);
         MIRA_CHECK(opened);
         auto &storage = opened.value();
         RoleFixture first({}, storage.runtime_id, &config.executor);
         use_storage(first, storage);
-        first.verifier = std::make_shared<ModelDoneVerifier>();
-        previous_verifier = first.verifier;
+        previous_task = first.task;
         first.outward->script = {send_message_call("decision", "create work"),
                                  text_response("sent")};
         first.decision->script = {create_task_call("quartzproject"), text_response("created")};
@@ -422,7 +413,7 @@ int unattended_record_and_business_recall_after_reopen() {
         first.runtime.reset();
         MIRA_CHECK(storage.close());
     }
-    MIRA_CHECK(previous_verifier.expired());
+    MIRA_CHECK(previous_task.expired());
     MIRA_CHECK(config.executor.get_completion_status().is_running);
     {
         auto opened = ServiceStorage::open(config);
@@ -595,32 +586,6 @@ int two_due_occurrences_wake_only_decision() {
     return 0;
 }
 
-class TapVerifier final : public ILoopVerifier {
-  public:
-    explicit TapVerifier(const adapters::simulator::SimulatorEnvironment &env) : env_(env) {}
-    Assessment verify(const Observation &fresh, const DecisionCandidate &,
-                      const JournaledActionResult *operation) override {
-        if (fresh.id.is_nil() || fresh.id == last)
-            return {Verdict::Invalid};
-        last = fresh.id;
-        const auto inputs = env_.executed_inputs();
-        const bool tapped = inputs.size() == 1;
-        if (!operation)
-            return {tapped ? Verdict::Satisfied : Verdict::NotSatisfied};
-        matched = tapped && !operation->action_id.is_nil() &&
-                  inputs.front().action_id == operation->action_id &&
-                  inputs.front().observed_epoch == fresh.environment_epoch;
-        // A satisfied goal cannot independently establish this action's effect.
-        if (!confirm)
-            return {Verdict::Satisfied, false};
-        return {Verdict::NotSatisfied, matched};
-    }
-    const adapters::simulator::SimulatorEnvironment &env_;
-    ObservationId last;
-    bool confirm = true;
-    bool matched = false;
-};
-
 int task_effect_and_goal_are_independent() {
     for (bool confirm : {false, true}) {
         Deployment deployment;
@@ -629,15 +594,17 @@ int task_effect_and_goal_are_independent() {
         config.models = {scripted_entry("main", script)};
         auto environment = std::make_shared<adapters::simulator::SimulatorEnvironment>();
         config.environment = environment;
-        auto verifier = std::make_shared<TapVerifier>(*environment);
-        verifier->confirm = confirm;
         script.outward->resolve_tool_names = script.decision->resolve_tool_names = true;
         script.outward->script = {send_message_call("decision", "start work"), text_response("ok")};
         script.decision->script = {create_task_call(), text_response("created")};
         script.task->script = {
-            text_response(R"({"action":"done","reason":"premature"})"),
             text_response(R"({"action":"tap","x":0.4,"y":0.6,"reason":"first"})"),
-            text_response(R"({"action":"done","reason":"checked"})")};
+            text_response(
+                confirm ? R"({"action":"back","effect_confirmed":true,"reason":"more work"})"
+                        : R"({"action":"done","effect_confirmed":false,"reason":"premature"})")};
+        if (confirm)
+            script.task->script.push_back(
+                text_response(R"({"action":"done","effect_confirmed":true,"reason":"checked"})"));
         SessionId session;
         {
             auto opened = ServiceStorage::open(config);
@@ -645,10 +612,6 @@ int task_effect_and_goal_are_independent() {
             auto &storage = opened.value();
             auto agents = ServiceAgents::assemble(config, storage);
             MIRA_CHECK(agents);
-            agents.value().tasks.verifier_factory =
-                [verifier](const TaskSnapshot &) -> std::shared_ptr<ILoopVerifier> {
-                return verifier;
-            };
             MiraRuntime runtime(config.executor, storage.runtime_id);
             auto initialized = runtime.initialize(config.environment, 3s, storage.principal);
             MIRA_CHECK(initialized);
@@ -660,9 +623,20 @@ int task_effect_and_goal_are_independent() {
             MIRA_CHECK(runtime.finish_shutdown().clean);
         }
         const auto inputs = environment->executed_inputs();
-        MIRA_CHECK(verifier->matched && inputs.size() == 1);
-        MIRA_CHECK(script.task->recorded().size() == (confirm ? 3 : 2));
-        const auto id = inputs.front().action_id.to_string();
+        MIRA_CHECK(inputs.size() == (confirm ? 2U : 1U));
+        const auto requests = script.task->recorded();
+        MIRA_CHECK(requests.size() == inputs.size() + 1);
+        MIRA_CHECK(environment->observation_count() == requests.size());
+        MIRA_CHECK(request_text(requests.front()).find("Previous input") == std::string::npos);
+        const auto next = request_text(requests[1]);
+        MIRA_CHECK(next.find("Previous input (completed)") != std::string::npos);
+        MIRA_CHECK(next.find("tap") != std::string::npos);
+        MIRA_CHECK(next.find("effect_confirmed") != std::string::npos);
+        if (confirm) {
+            MIRA_CHECK(request_text(requests.back()).find("more work") != std::string::npos);
+            MIRA_CHECK(inputs.front().action_id != inputs.back().action_id);
+        }
+        std::size_t verified = 0;
         auto reopened = ServiceStorage::open(config);
         MIRA_CHECK(reopened);
         auto page = reopened.value().events->read({session, {}, 4096});
@@ -673,7 +647,13 @@ int task_effect_and_goal_are_independent() {
             const auto &[type, data, classification] = event.payload;
             if (type == "ActionPrepared" || type == "ActionDispatchStarted" ||
                 type == "ActionReceipt" || type == "VerificationResult") {
-                MIRA_CHECK(data.find(id) != std::string::npos);
+                MIRA_CHECK(verified < inputs.size());
+                MIRA_CHECK(data.find(inputs[verified].action_id.to_string()) != std::string::npos);
+                if (type == "VerificationResult") {
+                    MIRA_CHECK(data.find(verified == 0 ? "\"not-satisfied\"" : "\"satisfied\"") !=
+                               std::string::npos);
+                    ++verified;
+                }
                 history.push_back(type);
             }
             if (type == "TaskStageSettled")
@@ -681,11 +661,12 @@ int task_effect_and_goal_are_independent() {
             if (type == "MiraTaskAgentSettled")
                 settlement = data;
         }
-        std::vector<std::string> expected{"ActionPrepared", "ActionDispatchStarted",
-                                          "ActionReceipt"};
-        if (confirm) {
-            expected.push_back("VerificationResult");
-            expected.push_back("TaskStageSettled");
+        std::vector<std::string> expected;
+        for (std::size_t i = 0; i < inputs.size(); ++i) {
+            expected.insert(expected.end(),
+                            {"ActionPrepared", "ActionDispatchStarted", "ActionReceipt"});
+            if (confirm)
+                expected.insert(expected.end(), {"VerificationResult", "TaskStageSettled"});
         }
         MIRA_CHECK(history == expected);
         MIRA_CHECK(settlement.find("settlement_error") == std::string::npos);

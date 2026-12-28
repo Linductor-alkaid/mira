@@ -393,8 +393,10 @@ class SeamLoopHarness final {
     // identity, so the zero-drift byte comparison covers the whole request
     // including the profile field.
     SeamLoopHarness(const SessionId &session, const TaskId &task,
-                    ModelProfileId profile_id = ModelProfileId::generate())
-        : environment_(std::make_shared<mira::test::FakeEnvironment>()) {
+                    ModelProfileId profile_id = ModelProfileId::generate()) {
+        Observation observation;
+        observation.structure.emplace().value.nodes.emplace_back().text = "Target";
+        environment_ = std::make_shared<mira::test::FakeEnvironment>(std::move(observation));
         kairo::ExecutorConfig config;
         config.min_threads = 2;
         config.max_threads = 2;
@@ -469,7 +471,8 @@ class SeamLoopHarness final {
 // Two-step script: one discrete tap, then a verified done.
 [[nodiscard]] inline std::vector<ModelResponse> m25_tap_then_done_script() {
     return {text_response(decision_body("tap", 0.5, 0.5)),
-            text_response(R"json({"action":"done","reason":"goal reached"})json")};
+            text_response(
+                R"json({"action":"done","effect_confirmed":true,"reason":"goal reached"})json")};
 }
 
 // ---------------------------------------------------------------------------

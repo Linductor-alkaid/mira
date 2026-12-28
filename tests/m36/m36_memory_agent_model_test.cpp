@@ -277,8 +277,7 @@ int inflight_correction_refreshes_both_loops_without_old_actions() {
             delivered = sink->deliver(correction, binding.work.task_id).has_value();
         });
         if (device) {
-            ModelDoneVerifier verifier;
-            auto result = agent.run(binding.work, memory_context(binding.work), verifier);
+            auto result = agent.run(binding.work, memory_context(binding.work));
             if (!result || result.value().outcome != LoopOutcome::Completed)
                 std::cerr << "correction mode " << mode << ": "
                           << (result ? result.value().safe_summary : result.error().safe_message)
@@ -294,7 +293,7 @@ int inflight_correction_refreshes_both_loops_without_old_actions() {
                    std::string::npos);
         MIRA_CHECK(environment->executed_inputs().empty());
         if (device)
-            MIRA_CHECK(environment->observation_count() >= 3);
+            MIRA_CHECK(environment->observation_count() == 2);
     }
     return 0;
 }

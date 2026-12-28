@@ -30,7 +30,7 @@ namespace mira {
 [[nodiscard]] JsonSchema agent_decision_schema();
 
 enum class LoopOutcome : std::uint8_t {
-    Completed, // Goal verified against a fresh observation.
+    Completed, // Task agent judged the goal met on the current observation.
     Failed,    // Non-recoverable failure or the model declared failure.
     Cancelled, // Cancellation or admission rejection.
 };
@@ -70,33 +70,6 @@ struct AgentLoopConfig final {
     std::chrono::milliseconds observation_max_age{2'000};
     // Bounded user-message queue; overflow rejects the enqueue.
     std::size_t max_pending_user_messages = 16;
-};
-
-// Verifies progress against a fresh observation after each action. Returning
-// Satisfied settles the loop as Completed; the model's own "done" claim never
-// suffices without verification.
-class ILoopVerifier {
-  public:
-    virtual ~ILoopVerifier() = default;
-    enum class Verdict : std::uint8_t { Satisfied, NotSatisfied, Invalid };
-    // One fresh observation answers two distinct questions. A terminal claim has
-    // no operation. For input actions, confirm the original journal identity,
-    // not merely that a similar end state exists or the platform accepted input.
-    struct Assessment final {
-        Verdict goal;
-        bool effect_confirmed = false;
-    };
-    [[nodiscard]] virtual Assessment verify(const Observation &fresh,
-                                            const DecisionCandidate &decision,
-                                            const JournaledActionResult *operation) = 0;
-};
-
-// Verifies only the model's terminal claim; used by tests that drive the
-// loop through a scripted provider.
-class ModelDoneVerifier final : public ILoopVerifier {
-  public:
-    [[nodiscard]] Assessment verify(const Observation &, const DecisionCandidate &decision,
-                                    const JournaledActionResult *operation) override;
 };
 
 struct AgentLoopSpec final {
@@ -205,8 +178,8 @@ class AgentLoop final {
     // their own redaction policy before enqueueing (DEC-016).
     [[nodiscard]] Result<void> enqueue_user_message(std::string message);
 
-    [[nodiscard]] Result<AgentLoopResult>
-    run(const AgentLoopSpec &spec, const OperationContext &context, ILoopVerifier &verifier);
+    [[nodiscard]] Result<AgentLoopResult> run(const AgentLoopSpec &spec,
+                                              const OperationContext &context);
 
   private:
     [[nodiscard]] Result<Observation>

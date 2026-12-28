@@ -103,8 +103,7 @@ int repair_failure_does_not_restart_reasoning() {
         }
         fixture.use_provider(std::move(script));
         auto loop = fixture.make_loop(AgentLoopConfig{});
-        ModelDoneVerifier verifier;
-        auto result = loop->run(fixture.spec_, plain_loop_context(), verifier);
+        auto result = loop->run(fixture.spec_, plain_loop_context());
         MIRA_CHECK(result && result.value().outcome == LoopOutcome::Failed);
         MIRA_CHECK(fixture.provider_->requests().size() == 2);
         MIRA_CHECK(result.value().repairs == 1 && result.value().recoveries == 0);
@@ -129,8 +128,7 @@ int correction_during_repair() {
             (void)loop->enqueue_user_message("corrected goal");
             cancelled = cancel;
         });
-        ModelDoneVerifier verifier;
-        auto result = loop->run(fixture.spec_, context, verifier);
+        auto result = loop->run(fixture.spec_, context);
         MIRA_CHECK(result && result.value().repairs == 1);
         MIRA_CHECK(result.value().outcome ==
                    (cancel ? LoopOutcome::Cancelled : LoopOutcome::Completed));
@@ -155,8 +153,7 @@ int repair_keeps_the_step_deadline_and_cannot_dispatch_tools() {
             return ModelContextSnapshot{};
         });
     auto loop = fixture.make_loop(AgentLoopConfig{});
-    ModelDoneVerifier verifier;
-    auto result = loop->run(fixture.spec_, plain_loop_context(), verifier);
+    auto result = loop->run(fixture.spec_, plain_loop_context());
     MIRA_CHECK(result && result.value().outcome == LoopOutcome::Completed);
     MIRA_CHECK(result.value().repairs == 1 && result.value().recoveries == 1);
     MIRA_CHECK(calls.size() == 3 && calls[0].deadline && calls[0].deadline == calls[1].deadline);
@@ -169,13 +166,33 @@ int expired_task_does_not_observe() {
     ToolLoopFixture fixture;
     fixture.use_provider({});
     auto loop = fixture.make_loop(AgentLoopConfig{});
-    ModelDoneVerifier verifier;
     auto context = plain_loop_context();
     context.deadline = Timestamp::now().monotonic;
-    auto result = loop->run(fixture.spec_, context, verifier);
+    auto result = loop->run(fixture.spec_, context);
     MIRA_CHECK(result && result.value().outcome == LoopOutcome::Failed);
     MIRA_CHECK(fixture.environment_->observation_count() == 0 &&
                fixture.provider_->requests().empty());
+    return 0;
+}
+
+int tool_feedback_preserves_pending_input() {
+    ToolLoopFixture fixture;
+    fixture.use_provider({
+        text_response(R"({"action":"type","text":"private-value","reason":"fill field"})"),
+        tool_call_response(fixture.wait_spec(), R"({"duration_ms":1})"),
+        text_response(R"({"action":"done","effect_confirmed":true,"reason":"checked"})"),
+    });
+    auto loop = fixture.make_loop({});
+    const auto result = loop->run(fixture.spec_, plain_loop_context());
+    MIRA_CHECK(result && result.value().outcome == LoopOutcome::Completed);
+    MIRA_CHECK(fixture.environment_->executed_inputs().size() == 1);
+    MIRA_CHECK(fixture.provider_->requests().size() == 3);
+    const auto text = fixture.provider_->request_text(2);
+    MIRA_CHECK(text.find("Previous input (completed)") != std::string::npos);
+    MIRA_CHECK(text.find("fill field") != std::string::npos);
+    MIRA_CHECK(text.find("private-value") == std::string::npos);
+    MIRA_CHECK(text.find("waited_ms") != std::string::npos);
+    MIRA_CHECK(result.value().steps.front().phase == StepPhase::Verified);
     return 0;
 }
 
@@ -185,9 +202,8 @@ int tool_round_trips_through_the_loop() {
         tool_call_response(fixture.wait_spec(), R"json({"duration_ms": 20})json"),
         text_response(R"json({"action":"done","reason":"report sent"})json"),
     });
-    ModelDoneVerifier verifier;
     auto loop = fixture.make_loop(AgentLoopConfig{});
-    const auto result = loop->run(fixture.spec_, plain_loop_context(), verifier);
+    const auto result = loop->run(fixture.spec_, plain_loop_context());
     MIRA_CHECK(result);
     MIRA_CHECK(result.value().outcome == LoopOutcome::Completed);
     MIRA_CHECK(result.value().steps.size() == 2);
@@ -242,8 +258,7 @@ int tool_batch_stops_at_the_next_dispatch_boundary() {
         if (!last)
             batch.output.push_back(tool_call_response(tool, args, "call-2").output.front());
         fixture.use_provider({batch, text_response(R"({"action":"done","reason":"ok"})")});
-        ModelDoneVerifier verifier;
-        const auto result = loop->run(fixture.spec_, context, verifier);
+        const auto result = loop->run(fixture.spec_, context);
         MIRA_CHECK(result);
         MIRA_CHECK(calls.size() == (mode == Interrupt::None ? 2U : 1U));
         const bool continued = mode == Interrupt::Correction || mode == Interrupt::None;
@@ -302,9 +317,8 @@ int repeated_call_identity(bool conflict) {
     auto response = tool_call_response(first, args);
     response.output.push_back(tool_call_response(conflict ? second : first, args).output.front());
     fixture.use_provider({response, text_response(R"({"action":"done","reason":"ok"})")});
-    ModelDoneVerifier verifier;
     auto loop = fixture.make_loop(AgentLoopConfig{});
-    auto result = loop->run(fixture.spec_, plain_loop_context(), verifier);
+    auto result = loop->run(fixture.spec_, plain_loop_context());
     MIRA_CHECK(calls == (conflict ? 0 : 1));
     MIRA_CHECK(result &&
                result.value().outcome == (conflict ? LoopOutcome::Failed : LoopOutcome::Completed));
@@ -317,9 +331,8 @@ int tool_proposals_without_registry_fail_closed() {
     fixture.use_provider({
         tool_call_response(fixture.wait_spec(), R"json({"duration_ms": 20})json"),
     });
-    ModelDoneVerifier verifier;
     auto loop = fixture.make_loop(AgentLoopConfig{}, /*with_tools=*/false);
-    const auto result = loop->run(fixture.spec_, plain_loop_context(), verifier);
+    const auto result = loop->run(fixture.spec_, plain_loop_context());
     MIRA_CHECK(result);
     // Without a registry no tool is exposed, so the proposal is rejected at
     // resolution upstream and the loop settles Failed without dispatching.
@@ -336,9 +349,8 @@ int failed_tool_results_feed_back_to_the_model() {
         tool_call_response(fixture.wait_spec(), R"json({"duration_ms": 99999})json"),
         text_response(R"json({"action":"done","reason":"recovered"})json"),
     });
-    ModelDoneVerifier verifier;
     auto loop = fixture.make_loop(AgentLoopConfig{});
-    const auto result = loop->run(fixture.spec_, plain_loop_context(), verifier);
+    const auto result = loop->run(fixture.spec_, plain_loop_context());
     MIRA_CHECK(result);
     MIRA_CHECK(result.value().outcome == LoopOutcome::Completed);
     const auto second_text = fixture.provider_->request_text(1);
@@ -361,9 +373,8 @@ int receipts_reach_the_model_without_loop_truncation() {
     for (const auto *id : {"second", "third", "fourth"})
         batch.output.push_back(tool_call_response(tool, R"({"duration_ms":1})", id).output.front());
     fixture.use_provider({std::move(batch), text_response(R"({"action":"done","reason":"ok"})")});
-    ModelDoneVerifier verifier;
     auto loop = fixture.make_loop({});
-    const auto result = loop->run(fixture.spec_, plain_loop_context(), verifier);
+    const auto result = loop->run(fixture.spec_, plain_loop_context());
     MIRA_CHECK(result && result.value().outcome == LoopOutcome::Completed);
     const auto feedback = fixture.provider_->request_text(1);
     const auto last = feedback.find("call fourth");
@@ -380,9 +391,8 @@ int tool_work_continues_until_verified() {
                                             "call-" + std::to_string(i)));
     script.push_back(text_response(R"({"action":"done","reason":"ok"})"));
     fixture.use_provider(std::move(script));
-    ModelDoneVerifier verifier;
     auto loop = fixture.make_loop({});
-    const auto result = loop->run(fixture.spec_, plain_loop_context(), verifier);
+    const auto result = loop->run(fixture.spec_, plain_loop_context());
     MIRA_CHECK(result && result.value().outcome == LoopOutcome::Completed);
     MIRA_CHECK(result.value().steps.size() == 41);
     for (const auto &request : fixture.provider_->requests())
@@ -405,8 +415,7 @@ int user_messages_inject_at_step_boundaries() {
     MIRA_CHECK(loop->enqueue_user_message("send it over DingTalk"));
     fixture.provider_->on_after_response(
         0, [&loop] { (void)loop->enqueue_user_message("and skip the attachment"); });
-    ModelDoneVerifier verifier;
-    const auto result = loop->run(fixture.spec_, plain_loop_context(), verifier);
+    const auto result = loop->run(fixture.spec_, plain_loop_context());
     MIRA_CHECK(result);
     MIRA_CHECK(result.value().outcome == LoopOutcome::Completed);
 
@@ -445,9 +454,8 @@ int conversation_events_without_tools() {
     fixture.use_provider({
         text_response(R"json({"action":"done","reason":"goal achieved"})json"),
     });
-    ModelDoneVerifier verifier;
     auto loop = fixture.make_loop(AgentLoopConfig{}, /*with_tools=*/false);
-    const auto result = loop->run(fixture.spec_, plain_loop_context(), verifier);
+    const auto result = loop->run(fixture.spec_, plain_loop_context());
     MIRA_CHECK(result);
     MIRA_CHECK(result.value().outcome == LoopOutcome::Completed);
     const auto view = build_conversation_view(*fixture.events_, fixture.spec_.session_id);
@@ -460,6 +468,7 @@ int conversation_events_without_tools() {
 } // namespace
 
 int main() {
+    MIRA_CHECK(tool_feedback_preserves_pending_input() == 0);
     MIRA_CHECK(receipts_reach_the_model_without_loop_truncation() == 0);
     MIRA_CHECK(repair_failure_does_not_restart_reasoning() == 0);
     MIRA_CHECK(correction_during_repair() == 0);

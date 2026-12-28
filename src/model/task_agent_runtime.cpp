@@ -64,7 +64,6 @@ struct TaskAgentRuntime::TaskExecution final {
     std::vector<ContextItem> recalled;
     OperationContext context;
     std::shared_ptr<AgentLoop> loop;
-    std::shared_ptr<ILoopVerifier> verifier;
     std::atomic<bool> cancelled{false};
     std::atomic<bool> settled{false};
     std::optional<kairo::WorkerHandle> worker;
@@ -196,9 +195,6 @@ Result<JsonValue> TaskAgentRuntime::create_task(const JsonValue &arguments,
 
 Result<void> TaskAgentRuntime::start(const TaskSnapshot &task, const OperationContext &decision,
                                      std::string_view model) {
-    if (!config_.verifier_factory)
-        return make_task_agent_error(ErrorCode::InvalidState,
-                                     "task verifier factory is not configured");
     if (decision.cancelled_or_expired(Timestamp::now()))
         return make_task_agent_error(decision.cancelled() ? ErrorCode::Cancelled
                                                           : ErrorCode::DeadlineExceeded,
@@ -213,12 +209,6 @@ Result<void> TaskAgentRuntime::start(const TaskSnapshot &task, const OperationCo
     auto tools = task_tools(task.id, models.value());
     if (!tools)
         return tools.error();
-    auto verifier = config_.verifier_factory(task);
-    if (!verifier)
-        return verifier.error();
-    if (!verifier.value())
-        return make_task_agent_error(ErrorCode::InvalidState, "task verifier factory returned null");
-
     OperationContext admission;
     admission.session = task.session_id;
     admission.task = task.id;
@@ -264,7 +254,6 @@ Result<void> TaskAgentRuntime::start(const TaskSnapshot &task, const OperationCo
     execution->loop = std::make_shared<AgentLoop>(environment.value(), *gateway_);
     execution->loop->set_event_store(config_.events, runtime_id_, task.session_id);
     execution->loop->set_tool_registry(std::move(tools.value()));
-    execution->verifier = std::move(verifier).value();
     execution->loop->set_action_dispatcher(std::make_shared<JournaledActionDispatcher>(
         runtime_id_, task.session_id, config_.events,
         [this, id = task.id, epoch = task.epoch, env = environment.value()](
@@ -299,7 +288,7 @@ Result<void> TaskAgentRuntime::start(const TaskSnapshot &task, const OperationCo
     worker_spec.config.thread_name = worker_spec.name;
     worker_spec.config.startup_timeout = std::chrono::milliseconds::zero();
     // Kairo keeps stopped registrations until the external owner shuts down.
-    // The task table, not that registration, owns the loop and verifier.
+    // The task table, not that registration, owns the loop.
     const std::weak_ptr<TaskExecution> weak = execution;
     worker_spec.worker = std::make_unique<TaskWorker>(
         [this, weak](kairo::StopToken stop) {
@@ -393,7 +382,7 @@ void TaskAgentRuntime::run_task(const std::shared_ptr<TaskExecution> &execution,
                 }
             }
         }
-        result = execution->loop->run(execution->spec, context, *execution->verifier);
+        result = execution->loop->run(execution->spec, context);
     } catch (const std::exception &exception) {
         result = make_task_agent_error(ErrorCode::Internal,
                                        std::string("task AgentLoop raised: ") + exception.what());

@@ -72,11 +72,10 @@ void fill_eight_sections(WorkingContextSnapshot &snapshot, std::uint64_t event_s
 
 // Runs one two-step loop (tap, verified done) with the harness defaults and
 // returns the assembled requests through `out`.
-int run_two_step_loop(SeamLoopHarness &harness, AgentLoop &loop, ILoopVerifier &verifier,
-                      std::vector<ModelRequest> &out) {
+int run_two_step_loop(SeamLoopHarness &harness, AgentLoop &loop, std::vector<ModelRequest> &out) {
     harness.script(m25_tap_then_done_script());
     const auto context = harness.loop_context();
-    const auto outcome = loop.run(harness.spec(), context, verifier);
+    const auto outcome = loop.run(harness.spec(), context);
     MIRA_CHECK(outcome.has_value());
     MIRA_CHECK(outcome.value().outcome == LoopOutcome::Completed);
     MIRA_CHECK(harness.provider().requests().size() == 2);
@@ -99,9 +98,8 @@ int no_supplier_and_empty_store_are_zero_drift() {
     // Baseline: the seam dependency is never injected.
     SeamLoopHarness baseline(session, task, profile_id);
     auto baseline_loop = baseline.make_loop();
-    ModelDoneVerifier verifier;
     std::vector<ModelRequest> baseline_requests;
-    MIRA_CHECK(run_two_step_loop(baseline, *baseline_loop, verifier, baseline_requests) == 0);
+    MIRA_CHECK(run_two_step_loop(baseline, *baseline_loop, baseline_requests) == 0);
 
     // Injected dependency, but the store holds nothing for the session: the
     // normal empty state. The assembly must not drift a byte.
@@ -111,9 +109,8 @@ int no_supplier_and_empty_store_are_zero_drift() {
     supplier_harness.set_script({WorkingContextSupplierHarness::Mode::Store});
     auto loop = injected.make_loop();
     loop->set_working_context_supplier(supplier_harness.supplier());
-    ModelDoneVerifier injected_verifier;
     std::vector<ModelRequest> injected_requests;
-    MIRA_CHECK(run_two_step_loop(injected, *loop, injected_verifier, injected_requests) == 0);
+    MIRA_CHECK(run_two_step_loop(injected, *loop, injected_requests) == 0);
 
     MIRA_CHECK(baseline_requests.size() == injected_requests.size());
     for (std::size_t index = 0; index < baseline_requests.size(); ++index) {
@@ -151,9 +148,8 @@ int aligned_snapshot_is_injected() {
     WorkingContextSupplierHarness supplier_harness(store, session);
     auto loop = harness.make_loop();
     loop->set_working_context_supplier(supplier_harness.supplier());
-    ModelDoneVerifier verifier;
     std::vector<ModelRequest> requests;
-    MIRA_CHECK(run_two_step_loop(harness, *loop, verifier, requests) == 0);
+    MIRA_CHECK(run_two_step_loop(harness, *loop, requests) == 0);
 
     for (const auto &request : requests) {
         const auto seam_indices = m25_seam_item_indices(request);
@@ -212,17 +208,15 @@ int seam_rendering_is_byte_deterministic() {
     WorkingContextSupplierHarness first_supplier(store, session);
     auto first_loop = first.make_loop();
     first_loop->set_working_context_supplier(first_supplier.supplier());
-    ModelDoneVerifier first_verifier;
     std::vector<ModelRequest> first_requests;
-    MIRA_CHECK(run_two_step_loop(first, *first_loop, first_verifier, first_requests) == 0);
+    MIRA_CHECK(run_two_step_loop(first, *first_loop, first_requests) == 0);
 
     SeamLoopHarness second(session, task);
     WorkingContextSupplierHarness second_supplier(store, session);
     auto second_loop = second.make_loop();
     second_loop->set_working_context_supplier(second_supplier.supplier());
-    ModelDoneVerifier second_verifier;
     std::vector<ModelRequest> second_requests;
-    MIRA_CHECK(run_two_step_loop(second, *second_loop, second_verifier, second_requests) == 0);
+    MIRA_CHECK(run_two_step_loop(second, *second_loop, second_requests) == 0);
 
     MIRA_CHECK(first_requests.size() == second_requests.size());
     for (std::size_t index = 0; index < first_requests.size(); ++index) {
@@ -258,9 +252,8 @@ int seam_sits_between_user_and_tool_blocks() {
     auto loop = harness.make_loop();
     loop->set_tool_registry(registry);
     loop->set_working_context_supplier(supplier_harness.supplier());
-    ModelDoneVerifier verifier;
     const auto context = harness.loop_context();
-    const auto outcome = loop->run(harness.spec(), context, verifier);
+    const auto outcome = loop->run(harness.spec(), context);
     MIRA_CHECK(outcome.has_value());
     MIRA_CHECK(outcome.value().outcome == LoopOutcome::Completed);
 
@@ -318,9 +311,8 @@ int identity_gate_skips_mismatched_frames() {
         WorkingContextSupplierHarness supplier_harness(store, snapshot.session_id);
         auto loop = harness.make_loop();
         loop->set_working_context_supplier(supplier_harness.supplier());
-        ModelDoneVerifier verifier;
         std::vector<ModelRequest> requests;
-        MIRA_CHECK(run_two_step_loop(harness, *loop, verifier, requests) == 0);
+        MIRA_CHECK(run_two_step_loop(harness, *loop, requests) == 0);
         for (const auto &request : requests) {
             MIRA_CHECK(m25_seam_item_indices(request).empty());
         }
@@ -369,9 +361,8 @@ int environment_epoch_gate_closes_in_supplier() {
     };
     auto loop = harness.make_loop();
     loop->set_working_context_supplier(std::move(gated_supplier));
-    ModelDoneVerifier verifier;
     std::vector<ModelRequest> requests;
-    MIRA_CHECK(run_two_step_loop(harness, *loop, verifier, requests) == 0);
+    MIRA_CHECK(run_two_step_loop(harness, *loop, requests) == 0);
     for (const auto &request : requests) {
         MIRA_CHECK(m25_seam_item_indices(request).empty());
     }
@@ -425,9 +416,8 @@ int max_items_truncation_is_fixed_order() {
     WorkingContextSupplierHarness supplier_harness(store, session);
     auto loop = harness.make_loop();
     loop->set_working_context_supplier(supplier_harness.supplier(), options);
-    ModelDoneVerifier verifier;
     std::vector<ModelRequest> requests;
-    MIRA_CHECK(run_two_step_loop(harness, *loop, verifier, requests) == 0);
+    MIRA_CHECK(run_two_step_loop(harness, *loop, requests) == 0);
 
     for (const auto &request : requests) {
         const auto text = m25_seam_text(request);
@@ -470,9 +460,8 @@ int max_chars_truncation_bounds_rendering() {
         WorkingContextSupplierHarness supplier_harness(store, session);
         auto loop = harness.make_loop();
         loop->set_working_context_supplier(supplier_harness.supplier());
-        ModelDoneVerifier verifier;
         std::vector<ModelRequest> requests;
-        MIRA_CHECK(run_two_step_loop(harness, *loop, verifier, requests) == 0);
+        MIRA_CHECK(run_two_step_loop(harness, *loop, requests) == 0);
         for (const auto &request : requests) {
             const auto text = m25_seam_text(request);
             MIRA_CHECK(text.find("[working context truncated]") == std::string::npos);
@@ -490,9 +479,8 @@ int max_chars_truncation_bounds_rendering() {
         WorkingContextSupplierHarness supplier_harness(store, session);
         auto loop = harness.make_loop();
         loop->set_working_context_supplier(supplier_harness.supplier(), options);
-        ModelDoneVerifier verifier;
         std::vector<ModelRequest> requests;
-        MIRA_CHECK(run_two_step_loop(harness, *loop, verifier, requests) == 0);
+        MIRA_CHECK(run_two_step_loop(harness, *loop, requests) == 0);
         for (const auto &request : requests) {
             const auto text = m25_seam_text(request);
             MIRA_CHECK(text.find("m25 long A") != std::string::npos);
@@ -525,9 +513,8 @@ int supplier_error_degrades_and_recovers() {
         {WorkingContextSupplierHarness::Mode::Error, WorkingContextSupplierHarness::Mode::Store});
     auto loop = harness.make_loop();
     loop->set_working_context_supplier(supplier_harness.supplier());
-    ModelDoneVerifier verifier;
     std::vector<ModelRequest> requests;
-    MIRA_CHECK(run_two_step_loop(harness, *loop, verifier, requests) == 0);
+    MIRA_CHECK(run_two_step_loop(harness, *loop, requests) == 0);
 
     MIRA_CHECK(m25_seam_item_indices(requests[0]).empty());
     MIRA_CHECK(m25_seam_item_indices(requests[1]).size() == 1);
@@ -556,14 +543,16 @@ int supplier_exception_is_isolated() {
     supplier_harness.set_script({WorkingContextSupplierHarness::Mode::ThrowStd,
                                  WorkingContextSupplierHarness::Mode::ThrowInt,
                                  WorkingContextSupplierHarness::Mode::Store});
-    harness.script({text_response(decision_body("tap", 0.4, 0.4)),
-                    text_response(decision_body("tap", 0.6, 0.6)),
-                    text_response(R"json({"action":"done","reason":"goal reached"})json")});
+    harness.script(
+        {text_response(decision_body("tap", 0.4, 0.4)),
+         text_response(
+             R"({"action":"tap","x":0.6,"y":0.6,"effect_confirmed":true,"reason":"again"})"),
+         text_response(
+             R"json({"action":"done","effect_confirmed":true,"reason":"goal reached"})json")});
     auto loop = harness.make_loop();
     loop->set_working_context_supplier(supplier_harness.supplier());
-    ModelDoneVerifier verifier;
     const auto context = harness.loop_context();
-    const auto outcome = loop->run(harness.spec(), context, verifier);
+    const auto outcome = loop->run(harness.spec(), context);
     MIRA_CHECK(outcome.has_value());
     MIRA_CHECK(outcome.value().outcome == LoopOutcome::Completed);
 

@@ -4,6 +4,7 @@
 #include <mira/resident_observation.hpp>
 #include <mira/scene_world.hpp>
 
+#include <algorithm>
 #include <cstdio>
 #include <string>
 #include <utility>
@@ -72,6 +73,7 @@ JsonSchema agent_decision_schema() {
                 "type": "string",
                 "enum": ["tap", "long_press", "swipe", "type", "back", "home", "done", "fail"]
             },
+            "effect_confirmed": {"type": "boolean"},
             "x": {"type": "number", "minimum": 0, "maximum": 1},
             "y": {"type": "number", "minimum": 0, "maximum": 1},
             "end_x": {"type": "number", "minimum": 0, "maximum": 1},
@@ -109,17 +111,6 @@ std::string loop_outcome_name(LoopOutcome outcome) {
         return "Cancelled";
     }
     return "Failed";
-}
-
-ModelDoneVerifier::Assessment ModelDoneVerifier::verify(const Observation &,
-                                                        const DecisionCandidate &decision,
-                                                        const JournaledActionResult *operation) {
-    const auto action = decision_string(decision.value, "action");
-    if (!action.has_value()) {
-        return {Verdict::Invalid};
-    }
-    return {*action == "done" ? Verdict::Satisfied : Verdict::NotSatisfied,
-            operation && operation->status == ExecutionStatus::Completed};
 }
 
 Result<InputSequence> compile_discrete_action(const JsonValue &decision) {
@@ -229,11 +220,7 @@ Result<Observation> AgentLoop::observe_once(const AgentLoopSpec &spec,
     if (mode == ObservationMode::Full) {
         request.required.screen = true;
     } else if (mode == ObservationMode::Verification) {
-        // Verification evidence must be declared, not implied: fail-closed
-        // hosts reject component-less requests,
-        // and a zero-component observe would fail every post-action and
-        // done-claim check. The screen is best effort — capture failures
-        // degrade through observation quality instead of failing the step.
+        // The post-input observation also supplies the next decision.
         request.optional.screen = true;
     }
     return environment_->observe(request, observe_context);
@@ -506,7 +493,7 @@ AgentLoop::build_request(ToolDiscovery &discovery, const AgentLoopSpec &spec,
     request.output_contract.mode = OutputMode::StrictJsonSchema;
     request.output_contract.schema_id =
         SchemaId::parse("6d6972612d6465636973696f6e2d7631").value_or(SchemaId{});
-    request.output_contract.schema_version = SemanticVersion{1, 0, 0};
+    request.output_contract.schema_version = SemanticVersion{1, 1, 0};
     request.output_contract.schema = schema;
     request.output_contract.canonical_schema_digest = canonical_json_digest(schema.root);
 
@@ -522,8 +509,7 @@ AgentLoop::build_request(ToolDiscovery &discovery, const AgentLoopSpec &spec,
     return request;
 }
 
-Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const OperationContext &context,
-                                       ILoopVerifier &verifier) {
+Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const OperationContext &context) {
     AgentLoopResult result;
     ToolDiscovery discovery(tools_.get());
     if (spec.goal.empty()) {
@@ -539,23 +525,47 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
     loop_support::Driver driver{
         context, gateway_, config_.model_call_deadline, {.include_current_time = true}, inbox_};
     Observation observation;
-    std::optional<ActionId> unverified_action;
+    struct PendingInput {
+        ActionId id;
+        std::size_t step_index;
+        std::string feedback;
+    };
+    std::optional<PendingInput> pending;
     const auto prepare = [&](LoopStepRecord &record) -> Result<ModelRequest> {
         record.step = result.steps.size() + 1;
         driver.inbox.drain(user_instructions, [&](JsonValue summary) {
             emit(spec, "UserMessageInjected", std::move(summary), EventClass::State);
         });
-        auto observed = observe_once(spec, context, ObservationMode::Full);
+        auto observed = observe_once(
+            spec, context, pending ? ObservationMode::Verification : ObservationMode::Full);
         if (!observed) {
             auto error = observed.error();
-            error.safe_message = "observation failed: " + error.safe_message;
-            record.note = "observation failed; recovering";
+            if (pending) {
+                error.retryable = false;
+                error.safe_message = "verification observation failed";
+            } else {
+                error.safe_message = "observation failed: " + error.safe_message;
+                record.note = "observation failed; recovering";
+            }
             return error;
         }
+        const auto &fresh = observed.value();
+        if (pending && !fresh.screen && fresh.perception.empty() &&
+            (!fresh.structure ||
+             std::ranges::none_of(fresh.structure->value.nodes,
+                                  [](const auto &node) { return !node.text.empty(); })))
+            return loop_error(ErrorCode::StaleObservation, "verification observation missing");
+        if (pending && !observation.screen && !observation.perception.empty() &&
+            (fresh.perception.empty() || fresh.environment_epoch != observation.environment_epoch ||
+             fresh.perception.front().provenance.source !=
+                 observation.perception.front().provenance.source))
+            return loop_error(ErrorCode::StaleObservation, "perception source changed");
         observation = std::move(observed.value());
         record.observation = observation.id;
-        return loop_support::assembled(build_request(discovery, spec, observation, driver.feedback,
-                                                     user_instructions, tool_results));
+        const auto feedback =
+            pending ? pending->feedback + "\n" + driver.feedback : driver.feedback;
+        return loop_support::assembled(
+            build_request(discovery, spec, observation, feedback, user_instructions, tool_results));
     };
     bool repairing = false;
     const auto recover = [&](LoopStepRecord &record, const ModelRequest &request,
@@ -584,19 +594,6 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
     };
     const auto apply = [&](LoopStepRecord &record, const ModelRequest &,
                            const ModelCallOutcome &outcome) {
-        const auto verify_current_source = [&]() -> Result<Observation> {
-            auto next = observe_once(spec, context, ObservationMode::Verification);
-            const auto &prior = observation;
-            if (!next || prior.screen || prior.perception.empty())
-                return next;
-            const auto &fresh = next.value();
-            if (fresh.perception.empty() || fresh.environment_epoch != prior.environment_epoch ||
-                fresh.perception.front().provenance.source !=
-                    prior.perception.front().provenance.source)
-                return loop_error(ErrorCode::StaleObservation, "perception source changed");
-            return next;
-        };
-
         // A repair can supply a decision, not introduce a tool dispatch.
         const auto parse_outcome =
             repairing && outcome.parse.outcome != DecisionParseOutcome::Decision
@@ -632,7 +629,7 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
                 result.safe_summary = executed.error().safe_message;
                 return Advance::Stop;
             }
-            if (spec.role == AgentRole::Task && !unverified_action && !tool_results.empty())
+            if (spec.role == AgentRole::Task && !pending && !tool_results.empty())
                 emit(spec, "TaskStageSettled", JsonValue::Object{{"phase", "tool_batch"}},
                      EventClass::State);
             record.note = "executed " + std::to_string(tool_executions) + " of " +
@@ -659,6 +656,31 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
         record.decision_digest = decision.decision_digest_field;
         const auto action = decision_string(decision.value, "action").value_or("fail");
 
+        // Assess exactly the input that produced this observation. A tool call
+        // or interrupted inference leaves it pending for the next decision.
+        if (driver.inbox.pending())
+            return Advance::Refresh;
+        if (pending) {
+            const auto *confirmed = decision.value.find("effect_confirmed");
+            if (!confirmed || !confirmed->as_boolean().value_or(false)) {
+                result.outcome = LoopOutcome::Failed;
+                result.safe_summary = "original action effect was not verified; recovery required";
+                return Advance::Stop;
+            }
+            auto &original = result.steps[pending->step_index];
+            original.phase = StepPhase::Verified;
+            emit(spec, "VerificationResult",
+                 JsonValue::Object{{"step", static_cast<std::int64_t>(original.step)},
+                                   {"action_id", pending->id.to_string()},
+                                   {"effect_confirmed", true},
+                                   {"verdict", action == "done" ? "satisfied" : "not-satisfied"}},
+                 EventClass::State);
+            pending.reset();
+            if (spec.role == AgentRole::Task)
+                emit(spec, "TaskStageSettled", JsonValue::Object{{"phase", "verification"}},
+                     EventClass::State);
+        }
+
         // --- Act ---------------------------------------------------------
         if (action == "fail") {
             result.outcome = LoopOutcome::Failed;
@@ -669,35 +691,13 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
             return Advance::Stop;
         }
         if (action == "done") {
-            // Verify: the claim alone never settles the loop.
-            auto verify_observation = verify_current_source();
-            if (verify_observation) {
-                const auto verdict =
-                    verifier.verify(verify_observation.value(), decision, nullptr).goal;
-                if (loop_support::stopped(context, result)) {
-                    return Advance::Stop;
-                }
-                if (driver.inbox.pending())
-                    return Advance::Refresh;
-                if (verdict == ILoopVerifier::Verdict::Satisfied) {
-                    record.phase = StepPhase::Verified;
-                    record.action_summary = "done";
-                    record.verified = true;
-                    result.outcome = LoopOutcome::Completed;
-                    result.safe_summary = "goal verified against a fresh observation";
-                    return Advance::Stop;
-                }
-                if (verdict == ILoopVerifier::Verdict::Invalid) {
-                    result.outcome = LoopOutcome::Failed;
-                    result.safe_summary = "verifier rejected the decision as invalid";
-                    return Advance::Stop;
-                }
-                record.note = "model claimed done but verification disagreed";
-                driver.feedback = "Verification disagreed with the done claim; continue the task.";
-                return Advance::Next;
-            }
-            result.outcome = LoopOutcome::Failed;
-            result.safe_summary = "verification observation failed";
+            if (driver.inbox.pending())
+                return Advance::Refresh;
+            record.phase = StepPhase::Verified;
+            record.action_summary = "done";
+            record.verified = true;
+            result.outcome = LoopOutcome::Completed;
+            result.safe_summary = "task agent judged the goal met";
             return Advance::Stop;
         }
 
@@ -740,65 +740,25 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
         }
         tool_results.clear();
         record.phase = StepPhase::Acted;
-        // Keep the action identity through early exits from verification. A
-        // definitive rejection needs no verification.
-        if (receipt.value().status != ExecutionStatus::Rejected)
-            unverified_action = receipt.value().action_id;
-        if (loop_support::stopped(context, result))
-            return Advance::Stop;
         if (receipt.value().status == ExecutionStatus::Rejected) {
             ++result.recoveries;
             record.note = "action rejected; recovering";
             driver.feedback = "The previous action was rejected by the platform.";
             return Advance::Next;
         }
-        const bool execution_uncertain = receipt.value().status == ExecutionStatus::Unknown;
-        if (execution_uncertain) {
-            record.note = "uncertain side effect; verifying instead of resending";
-        }
-
-        // --- Verify ------------------------------------------------------
-        auto verify_observation = verify_current_source();
-        if (!verify_observation) {
-            result.outcome = LoopOutcome::Failed;
-            result.safe_summary = "verification observation failed";
-            return Advance::Stop;
-        }
-        const auto assessment =
-            verifier.verify(verify_observation.value(), decision, &receipt.value());
-        const auto verdict = assessment.goal;
-        // Finish journal verification of an already admitted action, then
-        // reason about new input before claiming the task is complete.
-        const bool interrupted = driver.inbox.pending();
-        if (loop_support::stopped(context, result)) {
-            return Advance::Stop;
-        }
-        if (!assessment.effect_confirmed || verdict == ILoopVerifier::Verdict::Invalid) {
-            result.outcome = LoopOutcome::Failed;
-            result.safe_summary = !assessment.effect_confirmed
-                                      ? "original action effect was not verified; recovery required"
-                                      : "verifier rejected the decision as invalid";
-            return Advance::Stop;
-        }
-        record.phase = StepPhase::Verified;
-        emit(spec, "VerificationResult",
-             JsonValue::Object{{"step", static_cast<std::int64_t>(record.step)},
-                               {"action_id", receipt.value().action_id.to_string()},
-                               {"effect_confirmed", true},
-                               {"verdict", verdict == ILoopVerifier::Verdict::Satisfied
-                                               ? "satisfied"
-                                               : "not-satisfied"}},
-             EventClass::State);
-        unverified_action.reset();
-        if (spec.role == AgentRole::Task)
-            emit(spec, "TaskStageSettled", JsonValue::Object{{"phase", "verification"}},
-                 EventClass::State);
-        if (verdict == ILoopVerifier::Verdict::Satisfied && !interrupted) {
-            record.verified = true;
-            result.outcome = LoopOutcome::Completed;
-            result.safe_summary = "goal verified after action";
-            return Advance::Stop;
-        }
+        const auto &input = receipt.value();
+        // Describe the action, not typed contents or a verdict on the preceding input.
+        JsonValue::Object previous{{"action", action}};
+        for (const auto *key : {"x", "y", "end_x", "end_y", "reason"})
+            if (const auto *value = decision.value.find(key))
+                previous.emplace_back(key, *value);
+        pending =
+            PendingInput{input.action_id, result.steps.size(),
+                         std::string("Previous input (") +
+                             (input.status == ExecutionStatus::Unknown ? "unknown" : "completed") +
+                             "): " + to_json_string(std::move(previous)) +
+                             "\nSet effect_confirmed for that input from the new observation, "
+                             "independently of whether the goal is met."};
         return Advance::Next;
     };
     driver.drive<LoopStepRecord>(result, prepare, recover, apply,
@@ -811,11 +771,11 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
     JsonValue::Object settlement{{"outcome", loop_outcome_name(result.outcome)},
                                  {"steps", static_cast<std::int64_t>(result.steps.size())},
                                  {"recoveries", static_cast<std::int64_t>(result.recoveries)}};
-    if (unverified_action) {
+    if (pending) {
         // Only loop-owned stop reasons, never model text or adapter errors.
         settlement.emplace_back("unverified_action",
-                                JsonValue::Object{{"action_id", unverified_action->to_string()},
-                                                  {"reason", result.safe_summary}});
+                                JsonValue::Object{{"action_id", pending->id.to_string()},
+                                                  {"reason", "effect unconfirmed"}});
     }
     emit(spec, "LoopSettled", std::move(settlement), EventClass::State);
     return result;

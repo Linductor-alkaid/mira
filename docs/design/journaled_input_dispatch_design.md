@@ -38,7 +38,7 @@ Unknown/Dispatched/side_effect flag 一律 uncertain；Loop Verify 未证实即�
 
 按 [DEC-303](../decisions/DEC-303-task-convergence.md)，只由 journal 记录派发，撤旧 ActionDispatched 投影。
 receipt 只写 completed 或 rejected，不保存平台说明。Dispatcher 返回日志动作号与归一后的结果。
-普通 VerificationResult 只读循环 task_id/task_epoch/detail 信封，detail 必须包含 action_id 与 verdict。
+按 [DEC-322 修订](../decisions/DEC-322-internal-agent-activation.md)，下一轮正常决策用一次新观察核对上一动作、决定下一步。工具调用或更正不释放待核动作。`VerificationResult` 使用循环 task_id/task_epoch/detail 信封，detail 带原动作号、原步骤号、`effect_confirmed:true` 和目标 `verdict`。目标未达成不妨碍结清已确认的动作，反之目标达成也不能替代效果确认。
 验证缺失或无效时，待核动作仍保留。恢复不从 recent_actions 推断，见[任务收敛](task-convergence.md)。
 保留/删除与 Journal 内存上限由 M31 承接；本设计不放宽未决动作保护。
 

@@ -93,14 +93,13 @@ case 一同入 `dataset_digest`。
 | case | 任务与注入 | oracle 断言要点 |
 | --- | --- | --- |
 | `EVP1-R1` | 单步 tap 达成目标 | 终态 `Completed`；`executed_inputs()` 恰一条预期输入 |
-| `EVP1-R2` | 多步导航 + 文本输入 + 滚动后验证（dual display fixture） | 终态完成；输入序列与预期序列逐一匹配；步数不超预算 |
+| `EVP1-R2` | 多步导航 + 文本输入 + 滚动后验证（dual display fixture） | 终态完成；核对模拟器实际输入次数，不设循环轮次预算 |
 | `EVP1-R3` | 目标在初始观察中已达成 | 零新输入派发即完成；不产生多余模型调用之外的副作用 |
 | `EVP1-R4` | 目标不可达（环境中无目标元素） | 诚实 `Failed`；不无限重试；无重复副作用 |
 | `EVP1-R5` | 两次 tap 后明确报告失败 | `Failed` 终态；不得误报成功 |
 | `EVP1-R6` | 中途注入用户消息修正目标（DEC-016 队列） | 消息进入后续请求上下文；按修正目标完成 |
 
-A 臂 oracle 必须由宿主提供独立 `ILoopVerifier` 实现（对环境终态与输入序列的确定性
-predicate）；不得使用 `ModelDoneVerifier`（它只信模型自报，违反评估设计 §6）。
+按 [DEC-322 修订](../decisions/DEC-322-internal-agent-activation.md)，A 臂由脚本模型在动作后的正常决策中确认效果并继续或结束。评估断言留在循环外，独立比较终态、模拟器输入次数和更正可见性，不向生产循环注入验收器。脚本判定不证明真实模型的判断质量。
 
 ### 4.3 家族 W：Workflow 失败与恢复语义（臂 B/C/D）
 

@@ -131,6 +131,7 @@ int write(const std::filesystem::path &root, const std::string &stage) {
             {"task_id", task.to_string()},
             {"task_epoch", 2},
             {"detail", JsonValue::Object{{"verdict", "satisfied"},
+                                         {"effect_confirmed", true},
                                          {"action_id", result.value().action_id.to_string()}}}});
         for (const auto &payload : {EventPayload{"VerificationResult", verified},
                                     EventPayload{"LoopSettled", "{\"outcome\":\"Completed\"}"}}) {

@@ -446,8 +446,9 @@ void apply_json_event(TaskCheckpoint &checkpoint, const CheckpointBuilder::Confi
         const auto *id = require_string("action_id");
         const auto action = id ? ActionId::parse(*id) : std::nullopt;
         const auto *verdict = require_string("verdict");
-        if (!action || action->is_nil() || !verdict ||
-            (*verdict != "satisfied" && *verdict != "not-satisfied")) {
+        const auto *confirmed = payload.find("effect_confirmed");
+        if (!action || action->is_nil() || !confirmed || !confirmed->as_boolean().value_or(false) ||
+            !verdict || (*verdict != "satisfied" && *verdict != "not-satisfied")) {
             ++stats.malformed;
             return;
         }
@@ -457,10 +458,8 @@ void apply_json_event(TaskCheckpoint &checkpoint, const CheckpointBuilder::Confi
             ++stats.stale_skipped;
             return;
         }
-        // A negative goal check only settles a known completed input. It cannot
-        // tell whether an unacknowledged action actually reached the device.
-        if (*verdict == "satisfied" || found->status == ExecutionStatus::Completed)
-            pending.erase(found);
+        // The effect belongs to this input; the goal may still require more work.
+        pending.erase(found);
     } else if (type == "LoopSettled") {
         const auto *outcome = require_string("outcome");
         if (outcome == nullptr) {

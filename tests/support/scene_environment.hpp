@@ -44,7 +44,7 @@ class SceneEnvironment final : public IEnvironment {
         return result;
     }
     Result<ExecutionReceipt> execute(const InputSequence &, const OperationContext &) override {
-        return Error{};
+        return ExecutionReceipt{ExecutionStatus::Completed, false, 3, {}};
     }
     Result<void> interrupt(const OperationContext &) override { return {}; }
     bool revoked = false;

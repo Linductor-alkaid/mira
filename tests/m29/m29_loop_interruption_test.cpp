@@ -29,8 +29,7 @@ int cancellation_during_request_assembly() {
         };
         if (device) {
             agent.set_tool_selector(select);
-            ModelDoneVerifier verifier;
-            const auto result = agent.run(model.spec_, context, verifier);
+            const auto result = agent.run(model.spec_, context);
             MIRA_CHECK(result && result.value().outcome == LoopOutcome::Cancelled);
         } else {
             conversation.set_tool_selector(select);
@@ -103,8 +102,7 @@ int correction_before_or_during_inference() {
         context.task = model.spec_.task_id;
         context.session = model.spec_.session_id;
         if (device) {
-            ModelDoneVerifier verifier;
-            const auto result = agent.run(model.spec_, context, verifier);
+            const auto result = agent.run(model.spec_, context);
             MIRA_CHECK(result && result.value().outcome == LoopOutcome::Completed);
             MIRA_CHECK(host.environment_->executed_event_count() == 0);
         } else {
@@ -155,8 +153,7 @@ int correction_skips_unstarted_tools_and_preserves_native_results() {
         agent.set_tool_registry(registry);
         conversation.set_tool_registry(registry);
         if (device) {
-            ModelDoneVerifier verifier;
-            const auto result = agent.run(fixture.spec_, plain_loop_context(), verifier);
+            const auto result = agent.run(fixture.spec_, plain_loop_context());
             MIRA_CHECK(result && result.value().outcome == LoopOutcome::Completed);
         } else {
             const auto result = conversation.run(fixture.spec_, plain_loop_context());
@@ -212,7 +209,11 @@ class InterruptingEnvironment final : public IEnvironment {
     Result<Observation> observe(const ObservationRequest &request,
                                 const OperationContext &context) override {
         ++observations;
-        return inner.observe(request, context);
+        auto observed = inner.observe(request, context);
+        if (observed)
+            observed.value().structure.emplace().value.nodes.emplace_back().text =
+                inner.executed_event_count() ? "Changed after tap" : "Original target";
+        return observed;
     }
     Result<ExecutionReceipt> execute(const InputSequence &input,
                                      const OperationContext &context) override {
@@ -229,7 +230,7 @@ class InterruptingEnvironment final : public IEnvironment {
     std::function<void()> on_execute;
 };
 
-int admitted_action_verifies_before_processing_correction() {
+int admitted_action_and_correction_share_next_decision() {
     CoordinatorFixture host;
     MIRA_CHECK(host.start());
     const auto principal = make_principal();
@@ -239,8 +240,9 @@ int admitted_action_verifies_before_processing_correction() {
     model.spec_.task_id = *input.value().task_id;
     model.spec_.session_id = *input.value().session_id;
     model.spec_.task_epoch = 0;
-    model.use_provider({text_response(R"({"action":"tap","x":0.5,"y":0.5,"reason":"original"})"),
-                        text_response(R"({"action":"done","reason":"corrected"})")});
+    model.use_provider(
+        {text_response(R"({"action":"tap","x":0.5,"y":0.5,"reason":"original"})"),
+         text_response(R"({"action":"done","effect_confirmed":true,"reason":"corrected"})")});
     auto environment = std::make_shared<InterruptingEnvironment>();
     AgentLoop loop(environment, *model.gateway_);
     model.admission_->activate(model.spec_.task_id, model.spec_.task_epoch);
@@ -254,18 +256,12 @@ int admitted_action_verifies_before_processing_correction() {
         const auto result = host.submit(correction);
         delivered = result && result.value().stage == InputStage::Routed;
     };
-    class Satisfied final : public ILoopVerifier {
-      public:
-        Assessment verify(const Observation &, const DecisionCandidate &,
-                          const JournaledActionResult *operation) override {
-            return {Verdict::Satisfied,
-                    operation && operation->status == ExecutionStatus::Completed};
-        }
-    } verifier;
-    const auto result = loop.run(model.spec_, plain_loop_context(), verifier);
+    const auto result = loop.run(model.spec_, plain_loop_context());
     MIRA_CHECK(result && result.value().outcome == LoopOutcome::Completed);
     MIRA_CHECK(delivered && environment->inner.executed_event_count() == 1);
-    MIRA_CHECK(environment->observations == 4);
+    MIRA_CHECK(environment->observations == 2);
+    MIRA_CHECK(model.provider_->request_text(1).find("Changed after tap") != std::string::npos);
+    MIRA_CHECK(model.provider_->request_text(1).find("Previous input") != std::string::npos);
     MIRA_CHECK(model.provider_->requests().size() == 2);
     MIRA_CHECK(model.provider_->request_text(1).find("the goal has changed") != std::string::npos);
     return 0;
@@ -302,8 +298,7 @@ int runtime_control_invalidates_late_completion() {
                 return !current || current.value().epoch != 0 || is_terminal(current.value().state);
             };
             if (device) {
-                ModelDoneVerifier verifier;
-                const auto result = agent.run(model.spec_, context, verifier);
+                const auto result = agent.run(model.spec_, context);
                 MIRA_CHECK(result && result.value().outcome == LoopOutcome::Cancelled);
             } else {
                 const auto result = conversation.run(model.spec_, context);
@@ -322,7 +317,7 @@ int main() {
     MIRA_CHECK(cancellation_during_request_assembly() == 0);
     MIRA_CHECK(correction_before_or_during_inference() == 0);
     MIRA_CHECK(runtime_control_invalidates_late_completion() == 0);
-    MIRA_CHECK(admitted_action_verifies_before_processing_correction() == 0);
+    MIRA_CHECK(admitted_action_and_correction_share_next_decision() == 0);
     MIRA_CHECK(correction_skips_unstarted_tools_and_preserves_native_results() == 0);
     return 0;
 }

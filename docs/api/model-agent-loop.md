@@ -391,15 +391,15 @@ route -> provider -> retry/circuit 监督 -> 预算结算 -> 本地决策解析�
 ```cpp
 mira::AgentLoop loop(environment, gateway, AgentLoopConfig{});
 loop.set_event_store(events, runtime_id, session_id);
-mira::ModelDoneVerifier verifier;   // 或自定义 ILoopVerifier
-auto result = loop.run(AgentLoopSpec{task, session, epoch, goal, profile_id},
-                       context, verifier);
+loop.set_action_dispatcher(dispatcher); // 由任务运行时绑定已有日志派发器
+auto result = loop.run(spec, context);
 ```
 
 - `AgentLoopConfig`：单次模型调用期限、观察新鲜度期望、待处理消息队列容量 `max_pending_user_messages`。
 - 每次迭代是有界工作单元；取消、准入拒绝和终态在任何新动作派发前停止循环。
-- `ILoopVerifier::verify(fresh_observation, decision)`：完成后必须对新观察验证，
-  模型自称"done"永远不够（`Verdict::Satisfied/NotSatisfied/Invalid`）。
+- 按 [DEC-322 修订](../decisions/DEC-322-internal-agent-activation.md)，由任务智能体依据当前观察、目标、约束和工具反馈判断目标。结构化 `done` 是它的判断，不是自然语言答复、履约证明或独立验收结论。没有待核动作时无需另拍一帧。
+- 决策 schema 1.1：输入未被明确拒绝时，下一轮用一次 `Verification` 观察代替普通观察，附上上一动作（不回填 `text` 字段）及 `completed` 或 `unknown`。例如点击后，返回 `{"effect_confirmed":true,"action":"back","reason":"已看到详情，返回列表继续"}` 同时确认点击并选择下一步；返回 `{"effect_confirmed":true,"action":"done","reason":"已回到列表"}` 则确认返回并完成目标。不要把确认字段用于当前将要派发的动作。
+- 先调用工具或收到更正时，待核动作仍在。未取得新观察、下一份决策缺少确认或为 `false` 时，不按 `done` 完成、不派发该决策中的新输入。明确拒绝则只带拒绝反馈重新观察。
 - `AgentLoopResult`：`LoopOutcome`（`Completed/Failed/Cancelled`）+ 逐步
   `LoopStepRecord`（观察、请求、决策 digest、动作摘要、验证结果）。
 - 已获非拒绝回执，但在验证完成前停止时，`LoopSettled.detail.unverified_action` 包含

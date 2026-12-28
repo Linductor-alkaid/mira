@@ -107,8 +107,7 @@ int exercise(bool device) {
         wire_scripted_action_dispatch(loop, f.spec_.session_id, f.events_, f.runtime_);
         loop.set_tool_registry(view);
         f.admission_->activate(f.spec_.task_id, f.spec_.task_epoch);
-        ModelDoneVerifier verifier;
-        auto result = loop.run(f.spec_, conversation_context(), verifier);
+        auto result = loop.run(f.spec_, conversation_context());
         MIRA_CHECK(result && result.value().outcome == LoopOutcome::Completed);
     } else {
         ConversationLoopConfig config;

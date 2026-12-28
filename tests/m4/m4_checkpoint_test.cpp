@@ -77,6 +77,7 @@ JsonValue verification(TaskId task, ActionId action, std::string verdict) {
     return JsonValue::Object{{"task_id", task.to_string()},
                              {"task_epoch", 2},
                              {"detail", JsonValue::Object{{"action_id", action.to_string()},
+                                                          {"effect_confirmed", true},
                                                           {"verdict", std::move(verdict)}}}};
 }
 
@@ -147,7 +148,11 @@ int reducer_keeps_uncertain_side_effects_pinned() {
     MIRA_CHECK(built.checkpoint.pending_actions.front().status == ExecutionStatus::Unknown);
     auto restored = checkpoint_from_json(checkpoint_to_json(built.checkpoint));
     MIRA_CHECK(restored);
-    log.add("VerificationResult", verification(task, action, "not-satisfied"));
+    // A goal verdict alone cannot settle an unacknowledged input.
+    auto unconfirmed = verification(task, action, "satisfied");
+    unconfirmed.set("detail",
+                    JsonValue::Object{{"action_id", action.to_string()}, {"verdict", "satisfied"}});
+    log.add("VerificationResult", unconfirmed);
     log.add("VerificationResult", verification(task, other, "satisfied"));
     auto no_id = verification(task, action, "satisfied");
     no_id.set("detail", JsonValue::Object{{"verdict", "satisfied"}});
@@ -161,9 +166,10 @@ int reducer_keeps_uncertain_side_effects_pinned() {
     log.add_pipe("ActionReceipt", pipe_payload(task, completed, 2, 6, "completed"));
     log.add("VerificationResult", verification(task, completed, "not-satisfied"));
     auto pinned = builder.build(restored.value(), log.envelopes(), Timestamp::now());
-    MIRA_CHECK(pinned.stats.malformed == 4);
+    MIRA_CHECK(pinned.stats.malformed == 5);
     MIRA_CHECK(pinned.checkpoint.pending_actions == built.checkpoint.pending_actions);
-    log.add("VerificationResult", verification(task, action, "satisfied"));
+    // The agent confirmed this effect even though the goal still needs work.
+    log.add("VerificationResult", verification(task, action, "not-satisfied"));
     auto resolved = builder.build(pinned.checkpoint, log.envelopes(), Timestamp::now());
     MIRA_CHECK(resolved.checkpoint.pending_actions.empty());
     auto full = builder.build(std::nullopt, log.envelopes(), Timestamp::now());
@@ -415,6 +421,7 @@ int loop_envelopes_preserve_identity_and_epoch() {
         JsonValue detail = scenario == 4
                                ? JsonValue("invalid")
                                : JsonValue(JsonValue::Object{{"action_id", action.to_string()},
+                                                             {"effect_confirmed", true},
                                                              {"verdict", "satisfied"}});
         log.add("VerificationResult", JsonValue::Object{{"task_id", frame_task.to_string()},
                                                         {"task_epoch", epoch},
