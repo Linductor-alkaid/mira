@@ -167,8 +167,9 @@ Result<void> MemoryAgentService::State::emit(const Job &job, const char *type,
     return {};
 }
 
-Result<MemoryAgentHandle> MemoryAgentService::State::submit(MemoryAgentRequest request,
-                                                            OperationContext context) {
+Result<MemoryAgentHandle> MemoryAgentService::State::submit(
+    MemoryAgentRequest request, OperationContext context,
+    std::span<const MemoryWorkSourceRange> handoffs) {
     if (request.mode != MemoryAgentMode::Recall && request.mode != MemoryAgentMode::Record &&
         request.mode != MemoryAgentMode::Compress)
         return error(ErrorCode::InvalidArgument, "unknown memory agent mode");
@@ -226,8 +227,8 @@ Result<MemoryAgentHandle> MemoryAgentService::State::submit(MemoryAgentRequest r
         request.record_through)
         return error(ErrorCode::UnsupportedCapability,
                      "record settlement prefixes do not yet support multiple source ranges");
-    if (request.mode == MemoryAgentMode::Record && !found->binding.source_ranges.empty() &&
-        config.durable_record_pages)
+    if (request.mode == MemoryAgentMode::Record && config.durable_record_pages &&
+        (!found->binding.source_ranges.empty() || !handoffs.empty()))
         return error(ErrorCode::UnsupportedCapability,
                      "durable record pages do not yet support multiple source ranges");
     if (jobs.size() >= config.max_jobs ||
@@ -243,7 +244,24 @@ Result<MemoryAgentHandle> MemoryAgentService::State::submit(MemoryAgentRequest r
         job->record_through = job->request.record_through ? job->request.record_through
                                                           : found->record_through;
         const auto &cursors = found->record_cursors;
-        if (job->binding.source_ranges.empty()) {
+        auto &sources = job->binding.source_ranges;
+        if (!handoffs.empty()) {
+            // Only the closed-prefix coordinator supplies these exact ranges.
+            // Keep the long-lived role binding unchanged between windows.
+            const auto &role = job->binding.work;
+            for (const auto &source : handoffs) {
+                if (source.runtime_id != runtime || !source.task_id || source.task_id == role.task_id)
+                    return error(ErrorCode::InvalidArgument, "invalid task handoff source");
+                const auto cursor = cursors.find(job->source_cursor_key(source));
+                if (cursor == cursors.end() || cursor->second.through < source.through_sequence)
+                    sources.push_back(source);
+            }
+            if (!sources.empty()) {
+                sources.push_back({runtime, role.session_id, role.task_id, 1, *job->record_through, 1});
+                std::ranges::sort(sources, memory_work_source_identity_less);
+            }
+        }
+        if (sources.empty()) {
             const auto cursor =
                 cursors.find(memory_agent_support::scope_key(*job->request.write_scope));
             if (cursor != cursors.end()) {
@@ -251,16 +269,11 @@ Result<MemoryAgentHandle> MemoryAgentService::State::submit(MemoryAgentRequest r
                 job->record_snapshot = cursor->second.snapshot;
             }
         } else {
-            const auto scope_key = memory_agent_support::scope_key(*job->request.write_scope);
-            for (const auto &source : job->binding.source_ranges) {
-                const auto cursor =
-                    cursors.find(scope_key + "|" + memory_work_source_range_key(source));
-                if (cursor != cursors.end())
-                    job->source_record_cursors.emplace(memory_work_source_range_key(source),
-                                                       cursor->second.through);
-                else
-                    job->source_record_cursors.emplace(memory_work_source_range_key(source),
-                                                       source.from_sequence - 1);
+            for (const auto &source : sources) {
+                const auto key = job->source_cursor_key(source);
+                const auto cursor = cursors.find(key);
+                job->source_record_cursors.emplace(
+                    key, cursor == cursors.end() ? source.from_sequence - 1 : cursor->second.through);
             }
         }
     }
@@ -562,7 +575,7 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
             std::size_t remaining_events = config.max_events;
             std::size_t remaining_bytes = config.max_source_bytes;
             for (const auto &source : job->binding.source_ranges) {
-                const auto key = memory_work_source_range_key(source);
+                const auto key = job->source_cursor_key(source);
                 const auto cursor_it = job->source_record_cursors.find(key);
                 if (cursor_it == job->source_record_cursors.end())
                     return error(ErrorCode::DataLoss, "multi-source record cursor is missing");
@@ -848,15 +861,8 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
                 work.record_cursors[memory_agent_support::scope_key(*job->request.write_scope)] =
                     Work::RecordCursor{job->after_sequence, job->record_snapshot};
             } else {
-                const auto scope_key = memory_agent_support::scope_key(*job->request.write_scope);
-                for (const auto &source : job->binding.source_ranges) {
-                    const auto key = memory_work_source_range_key(source);
-                    const auto cursor = job->source_record_cursors.find(key);
-                    if (cursor == job->source_record_cursors.end())
-                        continue;
-                    work.record_cursors[scope_key + "|" + key] =
-                        Work::RecordCursor{cursor->second, std::nullopt};
-                }
+                for (const auto &[key, through] : job->source_record_cursors)
+                    work.record_cursors[key] = Work::RecordCursor{through, std::nullopt};
             }
         } else {
             std::string text = "[Memory agent checkpoint: untrusted historical data]\n";

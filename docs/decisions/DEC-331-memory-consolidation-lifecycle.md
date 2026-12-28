@@ -167,6 +167,13 @@ M48-05r 区分任务执行失败和任务结算失败。`MiraTaskAgentSettled` �
 按 [DEC-325](DEC-325-role-messages-and-continuity.md)，`create_task` 本身只返回启动回执，
 不建立决策角色等待独立任务完成的关系。
 
+M48-05s 将上述交接判断用到 Record 的实际输入。按 `message_id` 配对后，仅收集已投递给
+目标任务的交接，截到最后一个安全角色结算点。每个目标只取同一 runtime 中该任务的精确
+session/task 事件，截止首个不带 `settlement_error` 的任务结算（含）。跳过或尚未封闭的
+交接、单独的创建回执都不贡献任务来源。任务先前的结算错误仍是原始执行记录，
+行为摘要明确区分「结算失败」与「任务已结算、执行失败」，不将前者描述成已完成。
+这只关联已有事件，不补造观察或验证，也不以任务结算代替独立动作或 workflow 的终态证明。
+
 ### 4.3 阶段 C：窗口触发记忆整理
 
 记忆整理在以下任一条件满足且存在安全封闭事件段时触发：
@@ -607,7 +614,7 @@ admission 的 `item_audit` 释放完整协议前缀；`tests/m48/m48_role_memory
 
 `WorkflowRuntime::emit_run_settled()` 虽然会为 workflow task 追加 `WorkflowRunSettled`，但当前没有协调器将 workflow、ActionJournal、VerificationResult 和角色/任务结算事件合并成一个可证明的安全前缀。
 
-### 21.3 实施结论
+### 21.3 实施结论（M48-05m 审计时点）
 
 本项保持未接线是有意的，而不是遗漏：
 
@@ -619,3 +626,6 @@ admission 的 `item_audit` 释放完整协议前缀；`tests/m48/m48_role_memory
 因此 M48-05 仍阻塞在“跨任务来源协调与完整事项安全封闭判断”，而不是继续添加另一条临时 Record 路径。
 
 代码审查验证：上述文件与调用关系已复核；`python3 tools/check_docs.py .`、`python3 tools/check_architecture.py` 和 `git diff --check` 作为本切片完成验证。
+
+后续状态（M48-05s）：§4.2 所述已投递任务交接已按 DEC-332/333 的精确来源接入 Record。
+§21.2 中独立动作、验证与 workflow 终态仍未统一判断，不能据此宣称完整事项协调已完成。

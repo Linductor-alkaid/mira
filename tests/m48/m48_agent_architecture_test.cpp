@@ -516,6 +516,9 @@ int delivered_task_message_defers_only_the_sending_turn_until_settlement() {
     std::mutex mutex;
     std::condition_variable cv;
     std::vector<AgentRole> turns;
+    std::vector<std::string> task_events;
+    std::vector<std::string> task_experiences;
+    bool combined_with_outward_turn = false;
     RoleFixture fixture;
     fixture.principal = memory.principal;
     fixture.outward->script = {send_message_call("decision", "create work"), text_response("requested")};
@@ -555,9 +558,20 @@ int delivered_task_message_defers_only_the_sending_turn_until_settlement() {
     config.processor = [&](const MemoryAgentInput &input,
                            const OperationContext &) -> Result<MemoryAgentProposal> {
         const std::lock_guard lock(mutex);
-        for (const auto &event : input.events)
+        const auto before = turns.size();
+        for (const auto &event : input.events) {
             if (event.payload.type == "MiraAgentRoleLoopSettled")
                 turns.push_back(input.work.role);
+            if (event.task_id == task_id)
+                task_events.push_back(event.payload.type);
+        }
+        for (const auto &entry : input.experiences)
+            if (entry.task == task_id) {
+                task_experiences.push_back(entry.event_type);
+                if (entry.event_type == "MiraTaskAgentSettled")
+                    combined_with_outward_turn =
+                        turns.size() > before && input.work.role == AgentRole::Outward;
+            }
         cv.notify_all();
         return MemoryAgentProposal{};
     };
@@ -568,6 +582,7 @@ int delivered_task_message_defers_only_the_sending_turn_until_settlement() {
         MIRA_CHECK(cv.wait_for(lock, 3s, [&] { return turns.size() >= 2; }));
         MIRA_CHECK(std::ranges::count(turns, AgentRole::Outward) == 1);
         MIRA_CHECK(std::ranges::count(turns, AgentRole::Decision) == 1);
+        MIRA_CHECK(task_events.empty());
     }
     fixture.task->release();
     MIRA_CHECK(events->wait("MiraTaskAgentSettled"));
@@ -582,6 +597,10 @@ int delivered_task_message_defers_only_the_sending_turn_until_settlement() {
     }
     MIRA_CHECK(fixture.runtime->finish_shutdown().clean);
     MIRA_CHECK(turns.size() == 3 && turns.back() == AgentRole::Outward);
+    MIRA_CHECK(combined_with_outward_turn);
+    MIRA_CHECK(std::ranges::count(task_events, "UserMessageInjected") == 1);
+    MIRA_CHECK(std::ranges::count(task_experiences, "LoopSettled") == 1);
+    MIRA_CHECK(std::ranges::count(task_experiences, "MiraTaskAgentSettled") == 1);
     return 0;
 }
 

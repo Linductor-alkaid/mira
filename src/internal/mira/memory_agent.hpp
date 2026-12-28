@@ -13,6 +13,7 @@
 #include <future>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -405,14 +406,11 @@ class MemoryAgentService final {
 
     [[nodiscard]] Result<MemoryAgentHandle> submit(MemoryAgentRequest request,
                                                    OperationContext context);
-    // Single coordinator entry for a proven safe closed prefix. The caller
-    // supplies the event watermark; this method owns Record page draining and
-    // never treats the watermark as a harness or model budget. Window scanning
-    // and context release remain separate follow-up work.
-    [[nodiscard]] Result<void> record_closed_prefix(MemoryWorkId work_id,
-                                                     MemoryScope write_scope,
-                                                     SessionSequence through,
-                                                     OperationContext context);
+    // The role watermark applies only to its own partition. Delivered tasks
+    // carry their own settlement ranges; the same Record job drains both.
+    [[nodiscard]] Result<void> record_closed_prefix(
+        MemoryWorkId work_id, MemoryScope write_scope, SessionSequence through,
+        OperationContext context, std::span<const MemoryWorkSourceRange> handoffs);
     [[nodiscard]] Result<std::optional<MemoryAgentResult>> result(OperationId operation) const;
     [[nodiscard]] Result<void> cancel(OperationId operation);
     // External-owner maintenance: consume settled futures and join/release

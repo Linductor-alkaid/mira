@@ -5,6 +5,7 @@
 #include <mira/adapters/simulator/simulator_environment.hpp>
 #include <mira/runtime.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -242,6 +243,8 @@ int time_window_records_closed_turn_before_pending_task_then_catches_up() {
     auto outward = std::make_shared<SubagentProbe>();
     auto events = std::make_shared<SubagentTestLog>();
     const auto target = TaskId::generate();
+    const auto finished = TaskId::generate();
+    const auto task_session = SessionId::generate();
     PrincipalContext principal;
     principal.tenant_id = TenantId::generate();
     principal.user_id = UserId::generate();
@@ -249,16 +252,25 @@ int time_window_records_closed_turn_before_pending_task_then_catches_up() {
     std::mutex mutex;
     std::condition_variable cv;
     std::vector<EventId> recorded;
+    std::vector<EventId> task_events;
+    std::vector<std::string> target_summaries;
     MemoryAgentRuntimeConfig memory_config;
     memory_config.memory = memory_fixture.memory;
     memory_config.events = events;
+    memory_config.service.max_events = 2; // Exercise per-source progress across pages.
     memory_config.processor = [&](const MemoryAgentInput &input,
                                   const OperationContext &) -> Result<MemoryAgentProposal> {
         if (input.mode == MemoryAgentMode::Record) {
             const std::lock_guard lock(mutex);
-            for (const auto &event : input.events)
+            for (const auto &event : input.events) {
                 if (event.payload.type == "MiraAgentRoleLoopSettled")
                     recorded.push_back(event.event_id);
+                if (event.session_id == task_session)
+                    task_events.push_back(event.event_id);
+            }
+            for (const auto &experience : input.experiences)
+                if (experience.task == target)
+                    target_summaries.push_back(experience.summary);
             cv.notify_all();
         }
         return MemoryAgentProposal{};
@@ -272,7 +284,7 @@ int time_window_records_closed_turn_before_pending_task_then_catches_up() {
     outward->resolve_tool_names = true;
     outward->script = {
         tool_call_response(send, R"({"recipient":"self","content":"follow up"})"),
-        text_response("first turn"), text_response("second turn")};
+        text_response("first turn"), text_response("second turn"), text_response("third turn")};
     AgentRoleRuntimeConfig roles(events);
     roles.loop.router = model.router_;
     roles.loop.providers = {std::make_shared<SubagentProbeProvider>(*model.profile_, outward)};
@@ -290,17 +302,24 @@ int time_window_records_closed_turn_before_pending_task_then_catches_up() {
     AppendRequest entry;
     entry.runtime_id = sources.value().sources.front().runtime;
     entry.session_id = sources.value().sources.front().session;
-    entry.task_id = target;
-    entry.event_id = EventId::generate();
-    entry.payload = {"MiraAgentMessageScheduled",
-                     to_json_string(JsonValue::Object{{"message_id", "handoff"}, {"sender", "outward"},
-                                                      {"recipient_kind", "task"},
-                                                      {"recipient", target.to_string()}}),
-                     EventClass::State};
-    MIRA_CHECK(events->append(entry));
-    entry.event_id = EventId::generate();
-    entry.payload = {"MiraAgentMessageDelivered", R"({"message_id":"handoff"})", EventClass::State};
-    MIRA_CHECK(events->append(entry));
+    const auto handoff = [&](TaskId task, std::string id) {
+        entry.task_id = task;
+        entry.event_id = EventId::generate();
+        entry.payload = {"MiraAgentMessageScheduled",
+                         to_json_string(JsonValue::Object{{"message_id", id}, {"sender", "outward"},
+                                                          {"recipient_kind", "task"},
+                                                          {"recipient", task.to_string()}}),
+                         EventClass::State};
+        if (!events->append(entry))
+            return false;
+        entry.event_id = EventId::generate();
+        entry.payload = {"MiraAgentMessageDelivered", to_json_string(JsonValue::Object{{"message_id", id}}),
+                         EventClass::State};
+        return events->append(entry).has_value();
+    };
+    MIRA_CHECK(handoff(finished, "ready"));
+    MIRA_CHECK(handoff(finished, "same-task"));
+    MIRA_CHECK(handoff(target, "handoff"));
     MIRA_CHECK(runtime.accept_external_agent_message({"turn-2", "wait for task"}));
     MIRA_CHECK(events->wait("MiraAgentRoleLoopSettled", 2));
 
@@ -312,10 +331,28 @@ int time_window_records_closed_turn_before_pending_task_then_catches_up() {
     const auto first = turns.value().events.front().event_id;
     const auto second = turns.value().events.back().event_id;
 
-    // The loop returned, but the Runtime failed to settle the task. This
-    // diagnostic is not proof that the task reached a terminal state.
-    entry.session_id = SessionId::generate();
+    // One task is already closed. It belongs to the second turn, not the
+    // first. Its session also contains another task and a post-settlement tail.
+    entry.session_id = task_session;
+    entry.task_id = TaskId::generate();
     entry.event_id = EventId::generate();
+    entry.payload = {"UnrelatedTask", "{}", EventClass::State};
+    MIRA_CHECK(events->append(entry));
+    entry.task_id = finished;
+    entry.event_id = EventId::generate();
+    const auto ready = entry.event_id;
+    entry.payload = {"MiraTaskAgentSettled",
+                     to_json_string(JsonValue::Object{{"task_id", finished.to_string()},
+                                                      {"outcome", "completed"}}), EventClass::State};
+    MIRA_CHECK(events->append(entry));
+    entry.event_id = EventId::generate();
+    entry.payload = {"AfterSettlement", "{}", EventClass::State};
+    MIRA_CHECK(events->append(entry));
+
+    // A failed settlement is evidence but not proof of task termination.
+    entry.task_id = target;
+    entry.event_id = EventId::generate();
+    const auto diagnostic = entry.event_id;
     entry.payload = {"MiraTaskAgentSettled",
                      to_json_string(JsonValue::Object{{"task_id", target.to_string()},
                                                       {"outcome", "completed"},
@@ -331,9 +368,11 @@ int time_window_records_closed_turn_before_pending_task_then_catches_up() {
         std::unique_lock lock(mutex);
         MIRA_CHECK(cv.wait_for(lock, 3s, [&] { return !recorded.empty(); }));
         MIRA_CHECK(recorded == std::vector<EventId>{first});
+        MIRA_CHECK(task_events.empty());
     }
 
     entry.event_id = EventId::generate();
+    const auto terminal = entry.event_id;
     entry.payload = {"MiraTaskAgentSettled",
                      to_json_string(JsonValue::Object{{"task_id", target.to_string()},
                                                       {"outcome", "failed"}}),
@@ -341,11 +380,24 @@ int time_window_records_closed_turn_before_pending_task_then_catches_up() {
     MIRA_CHECK(events->append(entry));
     {
         std::unique_lock lock(mutex);
-        MIRA_CHECK(cv.wait_for(lock, 3s, [&] { return recorded.size() >= 2; }));
+        MIRA_CHECK(cv.wait_for(lock, 3s, [&] {
+            return recorded.size() >= 2 && task_events.size() >= 3;
+        }));
     }
     MIRA_CHECK(events->wait("MiraAgentRoleMemoryTimeWindowRecorded", 2));
+    MIRA_CHECK(runtime.accept_external_agent_message({"turn-3", "new work"}));
+    {
+        std::unique_lock lock(mutex);
+        MIRA_CHECK(cv.wait_for(lock, 3s, [&] { return recorded.size() >= 3; }));
+    }
     MIRA_CHECK(runtime.finish_shutdown().clean);
-    MIRA_CHECK((recorded == std::vector<EventId>{first, second}));
+    const auto all = events->read_slice(query);
+    MIRA_CHECK(all && all.value().events.size() == 3);
+    MIRA_CHECK((recorded == std::vector<EventId>{first, second, all.value().events.back().event_id}));
+    const std::vector<EventId> expected{ready, diagnostic, terminal};
+    MIRA_CHECK(std::ranges::is_permutation(task_events, expected));
+    MIRA_CHECK((target_summaries == std::vector<std::string>{
+        "task settlement failed; loop outcome: completed", "task settled: failed"}));
     return 0;
 }
 

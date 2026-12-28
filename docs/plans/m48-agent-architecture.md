@@ -146,6 +146,22 @@
     构建 M48 测试目标后，`ctest --test-dir build/debug -L '^m48$' -j3 --output-on-failure` 7/7
     通过，上述两项 `--repeat until-fail:3` 均通过；`python3 tools/check_architecture.py`、
     `python3 tools/check_docs.py .` 与 `git diff --check` 通过。
+  - [x] `M48-05s` 在角色安全前缀的同一次 Record 中读取已投递且已正常结算的交接任务事件，
+    按角色和任务分别续读，不将独立创建任务或后续未闭合回合的任务归入该前缀。见
+    [DEC-331](../decisions/DEC-331-memory-consolidation-lifecycle.md)、
+    [DEC-333](../decisions/DEC-333-memory-agent-multi-source-record-read.md)。
+    验证记录（2026-12-21）：`mira_m48_agent_architecture_test` 增加真实交接的事件断言，
+    修改前缺少 `UserMessageInjected`，修改后该事件及 `LoopSettled`、`MiraTaskAgentSettled`
+    经历各出现一次，任务结算与对外回合在同一页。`mira_m48_role_memory_time_window_test`
+    以每页两条事件注入两个交接任务，核对未封闭回合的已完成任务不提前进入，重复交接不重复
+    读取，同 session 无关任务与结算后尾部不进入；结算错误与正常结算的失败任务摘要可区分，
+    第三回合只续读新内容。此处验证的是 Record 输入，不证明模型最终采纳或跨重启去重。
+    构建受影响目标后，`ctest --test-dir build/debug -R '^mira_(m48_.*|m36_memory_agent)_test$' -j3 --output-on-failure`
+    8/8 通过。时间窗口测试 `--repeat until-fail:3` 通过；以相同编译和链接参数用仓库外临时
+    main 仅调用上述真实交接用例，3/3 通过。架构、文档和 `git diff --check` 检查通过。
+    **未解决**：架构测试另行单跑及重复运行时，`role_checkpoint_restores_continuous_history_after_reconstruction`
+    在 `close_agent_role_runtime(3s)` 断言间歇失败，该用例未装配记忆服务；原因未知，不能确认
+    是超时。由 Mira Maintainers 在角色生命周期复核时单独追踪关闭返回值并补跑该测试，未修改关闭逻辑。
   - [x] 移除 `InteractionCoordinator` 的历史记忆装配路径：删除 `set_memory_service()`、
     `MemoryWork`/settled-memory 恢复、偏好意图和忘记 API 及其旧实现文件；保留协调器的输入台账、
     路由、投递和宿主控制职责。旧 M30 协调器记忆测试不迁移为新入口；直接记忆与 M48 Runtime

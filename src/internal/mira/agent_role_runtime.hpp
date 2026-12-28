@@ -195,17 +195,18 @@ class AgentRoleRuntime final {
                                                       CommitmentLifecycleState state,
                                                       const OperationContext &context);
     [[nodiscard]] Result<void> restore_role_history(ActiveRoleLoop &active);
+    struct RoleMemoryPrefix {
+        SessionSequence latest = 0;
+        SessionSequence closed = 0;
+        std::vector<MemoryWorkSourceRange> handoffs;
+    };
     [[nodiscard]] Result<void> record_role_memory(AgentRole role,
-                                                   SessionSequence through,
+                                                   const RoleMemoryPrefix &prefix,
                                                    const OperationContext &context);
     [[nodiscard]] Result<void> record_role_memory_if_safe(
         AgentRole role, SessionSequence through, const ConversationLoopResult &result,
         const OperationContext &context);
     [[nodiscard]] Result<void> scan_memory_time_window(const OperationContext &context);
-    struct RoleMemoryPrefix {
-        SessionSequence latest = 0;
-        SessionSequence closed = 0;
-    };
     [[nodiscard]] Result<RoleMemoryPrefix> find_role_memory_prefix(
         AgentRole role, std::optional<SessionSequence> through, std::optional<WallTimePoint> cutoff) const;
     [[nodiscard]] Result<void> start_memory_time_window_scan();

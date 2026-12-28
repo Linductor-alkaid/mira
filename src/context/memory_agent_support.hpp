@@ -101,6 +101,13 @@ struct MemoryAgentService::State final : std::enable_shared_from_this<State> {
         // Durable checkpoint replay remains single-source until its receipt
         // format is extended; submit rejects that combination explicitly.
         std::map<std::string, SessionSequence> source_record_cursors;
+        [[nodiscard]] std::string source_cursor_key(const MemoryWorkSourceRange &source) const {
+            auto scope = memory_agent_support::scope_key(*request.write_scope);
+            // A growing role prefix must resume the original single-source cursor.
+            if (request.record_through && source.task_id == binding.work.task_id)
+                return scope;
+            return scope + "|" + memory_work_source_range_key(source);
+        }
         std::optional<kairo::WorkerHandle> worker;
         std::promise<Result<MemoryAgentResult>> promise;
         std::shared_future<Result<MemoryAgentResult>> future = promise.get_future().share();
@@ -224,8 +231,9 @@ struct MemoryAgentService::State final : std::enable_shared_from_this<State> {
                                                   const MemoryAgentResult &);
     [[nodiscard]] bool current(const Job &job) const; // mutex held
     void invalidate(Work &work);                      // mutex held
-    [[nodiscard]] Result<MemoryAgentHandle> submit(MemoryAgentRequest request,
-                                                   OperationContext context);
+    [[nodiscard]] Result<MemoryAgentHandle> submit(
+        MemoryAgentRequest request, OperationContext context,
+        std::span<const MemoryWorkSourceRange> handoffs = {});
     void run(const std::shared_ptr<Job> &job, kairo::StopToken stop);
     [[nodiscard]] Result<MemoryAgentResult> execute(const std::shared_ptr<Job> &job,
                                                     const OperationContext &context);

@@ -136,6 +136,8 @@ Result<BehaviorExperienceEntry> project(const EventEnvelope &event) {
             entry.summary = "loop settled: " + *outcome;
         else if (type == "MiraAgentRoleLoopSettled")
             entry.summary = "role loop settled: " + *outcome;
+        else if (body->find("settlement_error"))
+            entry.summary = "task settlement failed; loop outcome: " + *outcome;
         else
             entry.summary = "task settled: " + *outcome;
         return entry;

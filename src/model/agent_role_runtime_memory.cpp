@@ -25,8 +25,10 @@ bool is_role_settlement(const EventEnvelope &event, TaskId task) {
            event.payload.type == kRoleSettledEvent;
 }
 
-Result<std::set<TaskId>> settled_task_ids(const IEventStore &events, RuntimeId runtime) {
-    std::set<TaskId> settled;
+using SettledTasks = std::map<TaskId, MemoryWorkSourceRange>;
+
+Result<SettledTasks> settled_task_ranges(const IEventStore &events, RuntimeId runtime) {
+    SettledTasks settled;
     std::optional<EventSourceSession> cursor;
     for (;;) {
         auto sources = events.read_sources(EventSourceQuery{"MiraTaskAgentSettled", runtime,
@@ -47,7 +49,8 @@ Result<std::set<TaskId>> settled_task_ids(const IEventStore &events, RuntimeId r
                     const auto detail = parse_json(event.payload.data);
                     if (detail && detail.value().is_object() &&
                         !detail.value().find("settlement_error"))
-                        settled.insert(*event.task_id);
+                        settled.try_emplace(*event.task_id, MemoryWorkSourceRange{
+                            runtime, event.session_id, event.task_id, 1, event.session_sequence, 1});
                 }
                 if (!page.value().has_more || page.value().events.empty())
                     break;
@@ -124,7 +127,7 @@ Result<void> AgentRoleRuntime::bind_memory_agent_service(
 }
 
 Result<void> AgentRoleRuntime::record_role_memory(AgentRole role,
-                                                   SessionSequence through,
+                                                   const RoleMemoryPrefix &prefix,
                                                    const OperationContext &context) {
     std::shared_ptr<MemoryAgentService> memory;
     MemoryWorkId work_id;
@@ -147,8 +150,8 @@ Result<void> AgentRoleRuntime::record_role_memory(AgentRole role,
     record_context.task_epoch = spec.task_epoch;
     record_context.deadline = context.deadline;
 
-    return memory->record_closed_prefix(work_id, std::move(scope), through,
-                                        std::move(record_context));
+    return memory->record_closed_prefix(work_id, std::move(scope), prefix.closed,
+                                        std::move(record_context), prefix.handoffs);
 }
 
 Result<void> AgentRoleRuntime::record_role_memory_if_safe(
@@ -165,7 +168,7 @@ Result<void> AgentRoleRuntime::record_role_memory_if_safe(
                               {"reason", "open_internal_message"}},
             context);
     }
-    auto recorded = record_role_memory(role, through, context);
+    auto recorded = record_role_memory(role, prefix.value(), context);
     if (!recorded)
         return recorded.error();
     return release_role_history_window(role, result, context);
@@ -188,7 +191,9 @@ Result<AgentRoleRuntime::RoleMemoryPrefix> AgentRoleRuntime::find_role_memory_pr
     // receipts need not carry either. Match them in session order by message id.
     RoleMemoryPrefix prefix;
     std::map<std::string, std::optional<TaskId>> pending;
-    std::optional<std::set<TaskId>> settled;
+    std::optional<SettledTasks> settled;
+    std::set<TaskId> included;
+    std::size_t closed_handoffs = 0;
     const auto consume = [&](const EventEnvelope &event) {
         const auto &type = event.payload.type;
         if (is_role_settlement(event, task)) {
@@ -196,8 +201,10 @@ Result<AgentRoleRuntime::RoleMemoryPrefix> AgentRoleRuntime::find_role_memory_pr
                            event.timestamp.wall >= *cutoff))
                 return;
             prefix.latest = event.session_sequence;
-            if (pending.empty())
+            if (pending.empty()) {
                 prefix.closed = prefix.latest;
+                closed_handoffs = prefix.handoffs.size();
+            }
             return;
         }
         if (type != "MiraAgentMessageScheduled" && type != "MiraAgentMessageDelivered" &&
@@ -225,15 +232,18 @@ Result<AgentRoleRuntime::RoleMemoryPrefix> AgentRoleRuntime::find_role_memory_pr
             return;
         if (type == "MiraAgentMessageDelivered" && message->second) {
             if (!settled) {
-                auto ids = settled_task_ids(*events_, runtime_id_);
+                auto ranges = settled_task_ranges(*events_, runtime_id_);
                 settled.emplace();
-                if (ids)
-                    *settled = std::move(ids).value();
+                if (ranges)
+                    *settled = std::move(ranges).value();
             }
             // Keep an unresolved handoff open, including an unreadable task
             // index. It cannot invalidate an earlier closed settlement.
-            if (!settled->contains(*message->second))
+            const auto target = settled->find(*message->second);
+            if (target == settled->end())
                 return;
+            if (included.insert(target->first).second)
+                prefix.handoffs.push_back(target->second);
         }
         pending.erase(message);
     };
@@ -281,6 +291,9 @@ Result<AgentRoleRuntime::RoleMemoryPrefix> AgentRoleRuntime::find_role_memory_pr
         }
     }
 
+    // A later turn can contain both a finished task and an open handoff.
+    // Neither belongs to the earlier safe prefix.
+    prefix.handoffs.resize(closed_handoffs);
     return prefix;
 }
 
@@ -295,7 +308,8 @@ Result<void> AgentRoleRuntime::scan_memory_time_window(const OperationContext &c
         auto prefix = find_role_memory_prefix(role, std::nullopt, cutoff);
         if (!prefix)
             return prefix.error();
-        const auto [latest, closed] = prefix.value();
+        const auto latest = prefix.value().latest;
+        const auto closed = prefix.value().closed;
         if (latest != closed)
             (void)append_event(
                 "MiraAgentRoleMemoryDeferred",
@@ -306,7 +320,7 @@ Result<void> AgentRoleRuntime::scan_memory_time_window(const OperationContext &c
         if (!closed)
             continue;
 
-        auto recorded = record_role_memory(role, closed, context);
+        auto recorded = record_role_memory(role, prefix.value(), context);
         if (!recorded) {
             (void)append_event(
                 "MiraAgentRoleMemoryTimeWindowFailed",
