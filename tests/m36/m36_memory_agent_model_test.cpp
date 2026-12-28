@@ -41,23 +41,7 @@ int real_memory_loop_runs_with_isolated_identity_and_validates_citations() {
             text_response("```json\nThis is a reflected prompt, not a proposal.\n```")});
     MemoryAgentModelConfig config;
     config.model = *profile;
-    class Exclusive final : public IModelProvider {
-      public:
-        explicit Exclusive(std::shared_ptr<RecordingProvider> provider)
-            : provider_(std::move(provider)) {}
-        const ModelProfile &profile() const override { return provider_->profile(); }
-        Result<ModelResponse> infer(const ModelRequest &request, const OperationContext &context,
-                                    const ProviderInferOptions &options) override {
-            return provider_->infer(request, context, options);
-        }
-
-      private:
-        std::shared_ptr<RecordingProvider> provider_;
-    };
-    config.create_provider =
-        [provider](const OperationContext &) -> Result<std::unique_ptr<IModelProvider>> {
-        return std::unique_ptr<IModelProvider>{std::make_unique<Exclusive>(provider)};
-    };
+    config.create_provider = [provider]() -> std::shared_ptr<IModelProvider> { return provider; };
     fixture.start(make_model_memory_agent(fixture.executor, config));
     const auto binding = fixture.binding();
     MIRA_CHECK(fixture.service->bind(binding));

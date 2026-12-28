@@ -27,6 +27,8 @@ class Executor;
 
 namespace mira {
 
+using ModelProviderFactory = std::function<Result<std::shared_ptr<IModelProvider>>()>;
+
 struct InferOptions final {
     bool stream = false;
     bool capture_raw_response = false;
@@ -132,6 +134,7 @@ class ModelGateway final {
                  std::shared_ptr<IArtifactSource> artifacts, PriceTable prices,
                  ModelGatewayConfig config = ModelGatewayConfig{});
 
+    void register_provider(ModelProfileId id, ModelProviderFactory create);
     void register_provider(std::shared_ptr<IModelProvider> provider);
     void set_event_store(std::shared_ptr<IEventStore> events, RuntimeId runtime, SessionId session);
     void set_admission_gate(std::shared_ptr<const TaskAdmissionGate> gate);
@@ -167,7 +170,7 @@ class ModelGateway final {
     std::shared_ptr<IArtifactSource> artifacts_;
     ModelGatewayConfig config_;
     BudgetLedger ledger_;
-    std::vector<std::shared_ptr<IModelProvider>> providers_;
+    std::map<ModelProfileId, ModelProviderFactory> providers_;
     mutable std::mutex circuit_mutex_;
     std::map<ModelProfileId, ProviderCircuit> circuits_;
     std::shared_ptr<const TaskAdmissionGate> admission_;

@@ -24,4 +24,15 @@ struct ServiceStorage final {
     [[nodiscard]] Result<void> close();
 };
 
+// One deployment binding. Configure memory and tasks before resuming role schedules.
+struct ServiceAgents final {
+    AgentRoleRuntimeConfig roles;
+    TaskAgentRuntimeConfig tasks;
+    MemoryAgentRuntimeConfig memory;
+
+    [[nodiscard]] static Result<ServiceAgents> assemble(const ServiceConfig &config,
+                                                        const ServiceStorage &storage);
+    [[nodiscard]] Result<void> configure(MiraRuntime &runtime) &&;
+};
+
 } // namespace mira

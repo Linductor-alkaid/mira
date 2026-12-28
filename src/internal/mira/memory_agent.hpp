@@ -229,9 +229,7 @@ using MemoryAgentProcessor =
 
 struct MemoryAgentModelConfig final {
     ModelProfile model;
-    // Exclusive provider per invocation. Must cooperate with context timeout.
-    std::function<Result<std::unique_ptr<IModelProvider>>(const OperationContext &)>
-        create_provider;
+    ModelProviderFactory create_provider;
     std::uint64_t max_output_tokens = 2'048;
 };
 // Real isolated no-tool ConversationLoop with a host-owned system template;

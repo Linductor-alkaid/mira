@@ -92,6 +92,8 @@ struct ServiceConfig final {
     std::vector<HostRoute> routes;
     HostChannel channel;
     std::shared_ptr<IEnvironment> environment;
+    // First call supplies the profile snapshot. Subsequent calls may overlap;
+    // return a fresh provider with that profile, sharing transport, not inference state.
     std::function<Result<std::shared_ptr<IModelProvider>>()> create_model;
     std::vector<HostTool> tools;
     std::uint64_t memory_bytes = 0;

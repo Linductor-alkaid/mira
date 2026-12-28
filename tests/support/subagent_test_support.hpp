@@ -109,6 +109,11 @@ struct SubagentProbe final {
     }
 };
 
+// Script cursors are deliberately retained across successive test requests.
+inline ModelProviderFactory scripted_provider(std::shared_ptr<IModelProvider> provider) {
+    return [provider = std::move(provider)] { return provider; };
+}
+
 class SubagentProbeProvider final : public IModelProvider {
   public:
     SubagentProbeProvider(ModelProfile profile, std::shared_ptr<SubagentProbe> probe)

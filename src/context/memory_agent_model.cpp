@@ -361,25 +361,13 @@ JsonValue model_event_data(const EventEnvelope &event) {
     return without_event_metadata(data.value());
 }
 
-Result<std::unique_ptr<IModelProvider>> open_memory_model(const MemoryAgentModelConfig &config,
-                                                          const OperationContext &context) {
+Result<JsonValue> infer_memory_json(kairo::Executor &executor, const MemoryAgentModelConfig &config,
+                                    ModelRequest request, OperationContext context) {
     if (!config.create_provider || !config.model.validate() || config.max_output_tokens == 0 ||
         config.max_output_tokens > config.model.capabilities.limits.max_output_tokens)
         return error(ErrorCode::InvalidArgument, "invalid memory model configuration");
     if (context.cancelled_or_expired(Timestamp::now()))
         return error(ErrorCode::Cancelled, "memory model was interrupted");
-    auto provider = config.create_provider(context);
-    if (!provider)
-        return provider.error();
-    if (!provider.value() ||
-        provider.value()->profile().profile_digest() != config.model.profile_digest())
-        return error(ErrorCode::InvalidArgument, "memory provider does not match its profile");
-    return provider;
-}
-
-Result<JsonValue> infer_memory_json(kairo::Executor &executor, const MemoryAgentModelConfig &config,
-                                    std::unique_ptr<IModelProvider> provider, ModelRequest request,
-                                    OperationContext context) {
     context.task = TaskId::generate();
     context.session = SessionId::generate();
     context.task_epoch = 1;
@@ -397,7 +385,7 @@ Result<JsonValue> infer_memory_json(kairo::Executor &executor, const MemoryAgent
     ModelGatewayConfig gateway_config;
     gateway_config.retry_budget.max_attempts = 1;
     ModelGateway gateway(executor, std::move(router), nullptr, PriceTable{}, gateway_config);
-    gateway.register_provider(std::shared_ptr<IModelProvider>{std::move(provider)});
+    gateway.register_provider(config.model.id, config.create_provider);
     auto result = gateway.infer(request, context);
     if (!result)
         return result.error();
@@ -439,9 +427,6 @@ MemoryAgentProcessor make_model_memory_agent(kairo::Executor &executor,
     return [&executor, config = std::move(config)](
                const MemoryAgentInput &input,
                const OperationContext &parent) -> Result<MemoryAgentProposal> {
-        auto resource = open_memory_model(config, parent);
-        if (!resource)
-            return resource.error();
         JsonValue::Array records, events, experiences, constraints;
         for (const auto &constraint : input.user_constraints)
             constraints.emplace_back(constraint);
@@ -529,8 +514,7 @@ MemoryAgentProcessor make_model_memory_agent(kairo::Executor &executor,
         request.input = {std::move(system), std::move(user)};
         context_support::attach_output_contract(request, proposal_schema(input.mode),
                                                 proposal_schema_id(input.mode), system_source);
-        auto result = infer_memory_json(executor, config, std::move(resource).value(),
-                                        std::move(request), parent);
+        auto result = infer_memory_json(executor, config, std::move(request), parent);
         if (!result)
             return result.error();
         return parse_proposal(result.value(), input.events.size());
@@ -556,9 +540,6 @@ Result<std::optional<InterpretedPreference>> MemoryAgentService::interpret_prefe
     };
     if (auto current = check_input(); !current)
         return current.error();
-    auto provider = open_memory_model(model, operation);
-    if (!provider)
-        return provider.error();
 
     constexpr auto source = "mira.preference-interpretation.system.v1";
     ModelInputItem system;
@@ -586,8 +567,7 @@ Result<std::optional<InterpretedPreference>> MemoryAgentService::interpret_prefe
                                             "6d6972612e707265662e696e74657231", source);
     if (auto current = check_input(); !current)
         return current.error();
-    auto result = infer_memory_json(s.executor, model, std::move(provider).value(),
-                                    std::move(request), operation);
+    auto result = infer_memory_json(s.executor, model, std::move(request), operation);
     if (!result)
         return result.error();
     const auto *field = result.value().find("field");

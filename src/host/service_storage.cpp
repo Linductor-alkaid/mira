@@ -4,24 +4,26 @@
 
 #include <kairo/executor.hpp>
 
+#include <algorithm>
+
 namespace mira {
 namespace {
-Error storage_error(ErrorCode code, const char *message) {
+Error service_error(ErrorCode code, std::string message) {
     Error error;
     error.code = code;
     error.domain = "mira.service";
-    error.safe_message = message;
+    error.safe_message = std::move(message);
     return error;
 }
 } // namespace
 
 Result<ServiceStorage> ServiceStorage::open(const ServiceConfig &config) {
     if (config.data_directory.empty() || config.agent_id.is_nil() || !config.memory_bytes)
-        return storage_error(ErrorCode::InvalidArgument,
+        return service_error(ErrorCode::InvalidArgument,
                              "service storage requires a directory, agent ID and memory budget");
     const auto status = config.executor.get_completion_status();
     if (!status.is_initialized || !status.is_running)
-        return storage_error(ErrorCode::InvalidState,
+        return service_error(ErrorCode::InvalidState,
                              "service storage requires a running Executor");
 
     const auto root = config.data_directory / config.agent_id.to_string();
@@ -33,7 +35,7 @@ Result<ServiceStorage> ServiceStorage::open(const ServiceConfig &config) {
     std::error_code ec;
     std::filesystem::create_directories(root, ec);
     if (ec)
-        return storage_error(ErrorCode::Unavailable, "cannot create service storage directory");
+        return service_error(ErrorCode::Unavailable, "cannot create service storage directory");
 
     // Take the existing exclusive SQLite owner before recovering any shared file.
     SqliteGoalStoreOptions goal_options;
@@ -100,6 +102,60 @@ Result<void> ServiceStorage::close() {
     artifacts.reset();
     goals.reset();
     return {};
+}
+
+Result<ServiceAgents> ServiceAgents::assemble(const ServiceConfig &config,
+                                              const ServiceStorage &storage) {
+    if (!config.create_model)
+        return service_error(ErrorCode::InvalidArgument, "service requires a model factory");
+    auto factory = std::make_shared<const ModelProviderFactory>(config.create_model);
+    ModelProviderFactory create = [factory]() -> Result<std::shared_ptr<IModelProvider>> {
+        try {
+            auto provider = (*factory)();
+            if (!provider)
+                return provider.error();
+            if (!provider.value() || provider.value().use_count() != 1)
+                return service_error(ErrorCode::InvalidArgument,
+                                     "model factory must return a fresh provider");
+            return provider;
+        } catch (...) {
+            return service_error(ErrorCode::Unavailable, "model factory failed");
+        }
+    };
+    auto initial = create();
+    if (!initial)
+        return initial.error();
+    auto profile = std::make_shared<const ModelProfile>(initial.value()->profile());
+    if (auto valid = profile->validate(); !valid)
+        return valid.error();
+    RouteQuery needs;
+    needs.needs_tools = true;
+    needs.required_tools = 1;
+    needs.needs_strict_schema = true;
+    if (auto missing = profile_mismatches(*profile, needs); !missing.empty())
+        return service_error(ErrorCode::UnsupportedCapability, missing.front());
+
+    ServiceAgents agents{storage.role_config(), storage.task_config(), storage.memory_config()};
+    auto &loop = agents.roles.loop;
+    loop.router.register_profile(profile);
+    agents.tasks.router = loop.router;
+    loop.profile = agents.tasks.profile = profile->id;
+    loop.create_provider = agents.tasks.create_provider = create;
+    loop.tools = agents.tasks.tools = std::make_shared<BuiltinToolRegistry>();
+    auto &memory = agents.memory.model.emplace();
+    memory.model = *profile;
+    memory.create_provider = std::move(create);
+    memory.max_output_tokens =
+        std::min(memory.max_output_tokens, profile->capabilities.limits.max_output_tokens);
+    return agents;
+}
+
+Result<void> ServiceAgents::configure(MiraRuntime &runtime) && {
+    if (auto ready = runtime.configure_memory_agent_service(std::move(memory)); !ready)
+        return ready.error();
+    if (auto ready = runtime.configure_task_agent_runtime(std::move(tasks)); !ready)
+        return ready.error();
+    return runtime.configure_agent_role_runtime(std::move(roles));
 }
 
 } // namespace mira

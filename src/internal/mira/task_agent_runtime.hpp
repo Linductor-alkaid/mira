@@ -42,7 +42,7 @@ using TaskActionDispatcherFactory = std::function<
 // a second loop or scheduler per task.
 struct TaskAgentRuntimeConfig final {
     ModelRouter router;
-    std::vector<std::shared_ptr<IModelProvider>> providers;
+    ModelProviderFactory create_provider;
     std::shared_ptr<IArtifactSource> gateway_artifacts;
     PriceTable prices;
     ModelGatewayConfig gateway_config;

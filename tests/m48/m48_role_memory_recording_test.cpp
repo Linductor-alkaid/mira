@@ -155,7 +155,8 @@ int cross_task_handoff_blocks_memory_recording_until_task_settles() {
     outward->script = {text_response("answer from outward role")};
     AgentRoleRuntimeConfig roles(event_store);
     roles.loop.router = model.router_;
-    roles.loop.providers = {std::make_shared<SubagentProbeProvider>(*model.profile_, outward)};
+    roles.loop.create_provider = mira::testing::scripted_provider(
+        std::make_shared<SubagentProbeProvider>(*model.profile_, outward));
     roles.loop.profile = model.profile_->id;
     roles.loop.tools = model.registry_;
     MIRA_CHECK(runtime.configure_agent_role_runtime(std::move(roles)));
@@ -201,7 +202,8 @@ int history_window_keeps_the_latest_exchange(bool large_first) {
     AgentRoleRuntimeConfig roles(events);
     roles.loop.router = model.router_;
     roles.loop.profile = model.profile_->id;
-    roles.loop.providers = {std::make_shared<SubagentProbeProvider>(*model.profile_, probe)};
+    roles.loop.create_provider = mira::testing::scripted_provider(
+        std::make_shared<SubagentProbeProvider>(*model.profile_, probe));
     roles.loop.tools = model.registry_;
     MIRA_CHECK(runtime.configure_agent_role_runtime(std::move(roles)));
 
@@ -272,7 +274,8 @@ int length_window_records_only_turns_before_a_scheduled_message() {
     AgentRoleRuntimeConfig roles(events);
     roles.loop.router = model.router_;
     roles.loop.profile = model.profile_->id;
-    roles.loop.providers = {std::make_shared<SubagentProbeProvider>(*model.profile_, probe)};
+    roles.loop.create_provider = mira::testing::scripted_provider(
+        std::make_shared<SubagentProbeProvider>(*model.profile_, probe));
     roles.loop.tools = model.registry_;
     MIRA_CHECK(runtime.configure_agent_role_runtime(std::move(roles)));
 
@@ -372,7 +375,8 @@ int role_settlement_is_recorded_by_the_runtime_memory_agent() {
     outward->script = {text_response("answer from outward role")};
     AgentRoleRuntimeConfig roles(event_store);
     roles.loop.router = model.router_;
-    roles.loop.providers = {std::make_shared<SubagentProbeProvider>(*model.profile_, outward)};
+    roles.loop.create_provider = mira::testing::scripted_provider(
+        std::make_shared<SubagentProbeProvider>(*model.profile_, outward));
     roles.loop.profile = model.profile_->id;
     roles.loop.tools = model.registry_;
     MIRA_CHECK(runtime.configure_agent_role_runtime(std::move(roles)));

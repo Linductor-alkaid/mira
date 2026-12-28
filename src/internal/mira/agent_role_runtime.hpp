@@ -53,7 +53,7 @@ using ExternalPublisher = std::function<Result<JsonValue>(
 
 struct AgentRoleLoopConfig final {
     ModelRouter router;
-    std::vector<std::shared_ptr<IModelProvider>> providers;
+    ModelProviderFactory create_provider;
     std::shared_ptr<IArtifactSource> gateway_artifacts;
     PriceTable prices;
     ModelGatewayConfig gateway_config;

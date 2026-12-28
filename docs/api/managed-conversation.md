@@ -2,7 +2,7 @@
 
 > 状态：Active · 版本：1.0.0 开发契约 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
-> 工作项：[M46-05](../plans/m46-conversation-capability.md) · 依据：[DEC-301](../decisions/DEC-301-conversation-cutover.md)、[DEC-321](../decisions/DEC-321-real-service-dependencies.md)
+> 工作项：[M46-04、M46-05](../plans/m46-conversation-capability.md) · 依据：[DEC-301](../decisions/DEC-301-conversation-cutover.md)、[DEC-321](../decisions/DEC-321-real-service-dependencies.md)
 
 **B03 仍阻塞。M46-05 已删除临时线路，只能验证契约和拒绝启动。** 当前 [`open`](../../src/host/host_service.cpp) 固定返回 `ErrorCode::UnsupportedCapability`，不打开数据目录、不调用宿主回调、不创建服务或启动工作。以下是[公开声明](../../include/mira/managed_conversation.hpp)约定的使用方式，**不是**已通过的运行验收。旧版签名已撤，不迁移旧数据、不回退到独立循环。仅使用隔离的测试目录。
 
@@ -19,6 +19,14 @@
 | `memory_bytes`、`pending_inputs`、`changed` | 文件字节预算、待处理输入容量和可选变化通知。通知仅提醒重新查询，不表示受理或送达；不得阻塞回调 |
 
 [M46-04b](../plans/m46-conversation-capability.md) 的内部装配要求 `memory_bytes` 为正且满足 SQLite 容量要求。记忆库与事件日志各有该字节上限，不是目录总限额。公开入口仍未启用。
+
+### 同一个模型工厂，独立的请求状态
+
+[M46-04c](../plans/m46-conversation-capability.md) 在服务内部按以下方式使用 `create_model`；目前被阻塞的公开 `open` 仍不会调用它。
+
+- 第一次调用只读取模型配置，不请求模型。固定的是本次运行的 profile ID 和内容，不按渠道、联系人、任务或角色换源。端点需支持文本、函数工具和严格 JSON Schema；声明能力不等于已经做过端点互操作验证。
+- 后续调用可能并发。每次交出一个由 Mira 独占的新 provider，不在宿主缓存该实例。可以像 [memory_chat](../../examples/memory_chat.cpp) 那样复用配置和支持并发的传输，调用 `make_chat_provider` 创建实例；不要每次重新生成 profile ID。工厂只做装配，不在其中发起推理。
+- 返回错误时直接报告；工厂抛出的异常不转发原文。空实例、交出时仍被共享的实例或与快照不一致的模型不能用于推理。模型正文仍不会自动对外发送。
 
 ## 收件与核对
 

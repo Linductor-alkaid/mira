@@ -104,7 +104,8 @@ int settled_prefix_enters_memory_from_the_time_window_scan() {
     outward->script = {text_response("answer from outward role")};
     AgentRoleRuntimeConfig roles(event_store);
     roles.loop.router = model.router_;
-    roles.loop.providers = {std::make_shared<SubagentProbeProvider>(*model.profile_, outward)};
+    roles.loop.create_provider = mira::testing::scripted_provider(
+        std::make_shared<SubagentProbeProvider>(*model.profile_, outward));
     roles.loop.profile = model.profile_->id;
     roles.loop.tools = model.registry_;
     roles.loop.memory_time_window = 1ms;
@@ -232,7 +233,8 @@ int open_internal_message_defers_time_window_recording() {
     outward->script = {text_response("answer from outward role")};
     AgentRoleRuntimeConfig roles(event_store);
     roles.loop.router = model.router_;
-    roles.loop.providers = {std::make_shared<SubagentProbeProvider>(*model.profile_, outward)};
+    roles.loop.create_provider = mira::testing::scripted_provider(
+        std::make_shared<SubagentProbeProvider>(*model.profile_, outward));
     roles.loop.profile = model.profile_->id;
     roles.loop.tools = model.registry_;
     roles.loop.memory_time_window = 1ms;
@@ -312,7 +314,8 @@ int time_window_records_closed_turn_before_pending_task_then_catches_up() {
         text_response("first turn"), text_response("second turn"), text_response("third turn")};
     AgentRoleRuntimeConfig roles(events);
     roles.loop.router = model.router_;
-    roles.loop.providers = {std::make_shared<SubagentProbeProvider>(*model.profile_, outward)};
+    roles.loop.create_provider = mira::testing::scripted_provider(
+        std::make_shared<SubagentProbeProvider>(*model.profile_, outward));
     roles.loop.profile = model.profile_->id;
     roles.loop.tools = model.registry_;
     roles.loop.memory_time_window = 1ms;

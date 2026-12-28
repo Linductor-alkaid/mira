@@ -102,6 +102,14 @@ Kairo 在执行器关闭前保留 worker 注册信息；[角色](../../src/model
 
 本项只在[角色集成测试](../../tests/m48/m48_role_integration_test.cpp)中装配；公开 `open` 不创建目录或打开存储。
 
+### M46-04c 落地：四个角色共用部署模型
+
+[ServiceAgents](../../src/host/service_storage.cpp) 从 `ServiceConfig.create_model` 读取一次 profile 快照，把它和同一个工厂接入现有角色配置。对外、决策和任务共用工具基表，按角色形成各自视图；记忆仍只接收待整理的证据并返回结构化提案，不获得业务工具。共用模型不意味着共用上下文，也不意味着每次输入都调用四个角色。
+
+[ModelGateway](../../src/model/model_gateway.cpp) 在请求通过上下文准入、准备派发时获取独立 provider。一次推理的尝试和追踪使用同一实例；每次发送前比对固定的 profile ID 和摘要，拒绝静默换源。见 [DEC-328](../decisions/DEC-328-managed-conversation-assembly-gate.md) 和[工厂约定](../api/managed-conversation.md)。
+
+已初始化的 Runtime 先接记忆，再接任务，最后接对外与决策，因为恢复约定可能立即唤醒决策。失败由调用方沿原关闭顺序收回 Runtime；不新开执行器。测试显式提供短记忆时间窗和任务验证器；本项不替生产部署选时间策略、验证器、环境动作派发器或发布渠道。
+
 ## 5. 受限环境的拟议验收
 
 只用新版，按[入口 §4](conversation-cutover.md)在 `open` 前完成隔离。先由 Mira Maintainers 构造可控顺序，再与 Mirage 集成者验证实际平台边界。

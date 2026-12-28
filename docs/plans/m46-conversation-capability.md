@@ -25,6 +25,7 @@
 | `M46-04` | In Progress | 只交付真实 `open + receive`。不继续扩展 §8–26 的临时装配；B03 未解阻 |
 | `M46-04a` | Completed | 按[运行收敛 §4](../design/runtime-convergence.md)归还执行器所有权，同一外部执行器关闭、重开并续办角色记忆；不开放未装配的服务 |
 | `M46-04b` | Completed | 由 Mira 按部署身份打开事件、工件、记忆与约定存储，复验角色重开、续办及约定防重；不放通公开入口 |
+| `M46-04c` | Completed | 从 `ServiceConfig.create_model` 固定部署模型快照，在同一存储上接入对外、决策、任务和记忆；不放通公开入口 |
 | `M46-05` | Completed | 清除临时公开工作及旧测试装配，含穿插的 [M47-02](m47-task-convergence.md) 旧路径。边界及独立验收见 §27–28 |
 
 **解阻和退出不是一回事**。Mira Maintainers 在清除完成、共用循环能按角色承接输入和行动、任务能承接决定、统一记忆能提供上下文并续办未结记录后，方可启动 M46-04 的正式装配。不要求先完成全部 B04、B05 或 Workflow。无需每条消息都调用全部角色。
@@ -57,6 +58,17 @@
 - `deployment_commitment_reopens_without_duplicate_wake`：同一部署的到期约定只唤醒决策角色，查询不混入其他所有者的约定；再重开后仍只有一条投递记录。
 - Linux Debug `cmake --build build/debug -j10` 成功；`mira_m48_role_integration_test` 单独通过；`ctest --test-dir build/debug -j5 --timeout 100 --output-on-failure` **221/221 通过**。架构检查沿用 16 条基线，无新增；平台边界、文档与 `git diff --check` 通过。
 - **不在本项验收内**：记忆库和事件日志是分别限额，不是目录合计预算。Mira Maintainers 待容量治理接线后验证按重要性清理至 70%；待模型、环境任务与收发依赖接齐后，沿公开入口验证持久受理、显式外发、查证和重开。未接 Mirage；真实模型、跨平台和强杀或断电恢复需在相应部署与故障环境另验。B03 仍阻塞。
+
+### 2.3 M46-04c：模型与角色装配（2026-12-21）
+
+按 [DEC-328](../decisions/DEC-328-managed-conversation-assembly-gate.md) 和[运行收敛 §4](../design/runtime-convergence.md)，[服务内装配](../../src/host/service_storage.cpp)使用一个工厂、一份模型快照和 M46-04b 的存储。角色不再各自登记 provider 列表，记忆也不再单独打开模型。没有新增对话入口、调度器或推理轮次限制。
+
+验证环境：`2d6eaf0` 上的 04c 工作树，Linux x86_64、GCC 13.3、Debug、`MIRA_WITH_MBEDTLS=ON`、Kairo v0.7.4。使用模拟器、SQLite、文件日志与脚本 provider，未向网络发送模型请求。
+
+- [角色集成测试](../../tests/m48/m48_role_integration_test.cpp) `deployment_model_factory_failures`：缺工厂、返回空指针、复用单例、工厂异常和缺少严格结构化输出能力均不能完成装配。保持 ID 但改变模型选择器，记忆调用在推理前报告 `CapabilityMismatch`。
+- `unattended_record_and_business_recall_after_reopen`：先在记忆离线的测试夹具中留下已完成任务；首次重开只触发无工具的记忆整理，再重开不重复处理。发送内部测试输入后，对外通知决策、决策创建任务，三个角色均用同一 profile 召回 `cobaltmarker`。工厂创建次数等于两次装配读取加实际推理次数。
+- `cmake --build build/debug -j10` 成功。`ctest --test-dir build/debug -R '^mira_m48_role_integration_test$' --repeat until-fail:3 --timeout 100 --output-on-failure` 连续三次通过；`ctest --test-dir build/debug -j5 --timeout 100 --output-on-failure` **221/221 通过**。`python3 tools/check_architecture.py .`（沿用 16 条基线，无新增）、`python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .`、`git clang-format --diff HEAD` 和 `git diff --check` 通过。
+- **仍未验证**：测试从内部角色入口输入，使用测试验证器和显式短记忆窗口。Mira Maintainers 待环境动作与目标验证、持久收件、显式发布接齐后，从唯一 `open + receive` 复验关闭与重开；有隔离部署及真实端点后补做互操作和并发验证。未接 Mirage，不宣称跨平台通过。B03 仍阻塞。
 
 ## 3. M46-01 冻结：Chat Completions 思考字段归一化
 

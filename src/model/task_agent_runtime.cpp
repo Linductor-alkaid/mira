@@ -62,8 +62,7 @@ TaskAgentRuntime::TaskAgentRuntime(MiraRuntime &runtime, kairo::Executor &execut
     gateway_ = std::make_unique<ModelGateway>(executor_, std::move(config_.router),
                                               config_.gateway_artifacts, config_.prices,
                                               config_.gateway_config);
-    for (const auto &provider : config_.providers)
-        gateway_->register_provider(provider);
+    gateway_->register_provider(config_.profile, std::move(config_.create_provider));
     gateway_->set_context_supplier([this](const ModelRequest &request, const OperationContext &) {
         ModelContextSnapshot snapshot;
         const std::lock_guard lock(mutex_);

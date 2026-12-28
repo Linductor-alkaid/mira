@@ -10,7 +10,14 @@
 > [DEC-119](../decisions/DEC-119-six-memory-systems.md)
 > 设计：[记忆代理](../design/memory_agent_design.md)
 
-## 宿主接线
+## 受管角色接线
+
+[M46-04c](../plans/m46-conversation-capability.md) 中，Mira 从[唯一服务的模型工厂](managed-conversation.md)装配
+`MemoryAgentModelConfig`，不要求宿主另传记忆模型。`create_provider` 与业务角色共用无参工厂签名，
+由 Gateway 为每次推理获取新实例；取消和截止时间仍通过推理的 `OperationContext` 传递。
+记忆请求保持独立工作身份、严格 JSON 输出和空工具集。公开服务仍未开放。
+
+### 原内部组件接线示例（非公开入口）
 
 宿主先认证 PrincipalContext、确定工作归属与 scope allowlist，再 bind。服务验证 tenant
 一致性，allowlist 的完整授权仍是可信宿主责任。以下片段展示显式绑定，依赖由宿主创建并保持

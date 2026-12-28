@@ -65,7 +65,7 @@ class ChatSecret final : public ISecretResolver {
     std::string key_;
 };
 
-Result<std::shared_ptr<IModelProvider>> connect_model(kairo::Executor &executor) {
+auto connect_model(kairo::Executor &executor) {
     auto profile = std::make_shared<ModelProfile>();
     profile->id = ModelProfileId::generate();
     profile->display_name = "Mira Memory Chat";
@@ -91,6 +91,8 @@ Result<std::shared_ptr<IModelProvider>> connect_model(kairo::Executor &executor)
     profile->capabilities.text = {true, CapabilityEvidence::Configured, "host configured"};
     profile->capabilities.function_tools = {true, CapabilityEvidence::Configured,
                                             "host configured"};
+    profile->capabilities.strict_json_schema = {true, CapabilityEvidence::Configured,
+                                                "host configured"};
     profile->deadlines.first_byte = 60s;
     profile->default_data_policy.store = false;
     profile->max_redirects = 0;
@@ -113,7 +115,9 @@ Result<std::shared_ptr<IModelProvider>> connect_model(kairo::Executor &executor)
     auto secrets = std::make_shared<ChatSecret>(std::move(key));
     auto transport = std::make_shared<SocketHttpTransport>(executor, secrets, tls);
     require(transport->start(), "start model transport");
-    return make_chat_provider(std::move(profile), std::move(transport));
+    return [profile = std::move(profile), transport = std::move(transport)] {
+        return make_chat_provider(profile, transport);
+    };
 }
 
 HostWait wait_limit() { return {std::chrono::steady_clock::now() + 30s, {}}; }
@@ -128,6 +132,8 @@ bool run_managed_dialog(kairo::Executor &executor, const std::filesystem::path &
                (access == HostAccess::Receive || access == HostAccess::Inspect);
     };
 
+    // Open probes the factory once before any concurrent inference.
+    decltype(ServiceConfig::create_model) model;
     auto service =
         take(ManagedConversation::open(
                  {.executor = executor,
@@ -136,7 +142,12 @@ bool run_managed_dialog(kairo::Executor &executor, const std::filesystem::path &
                   .routes = {terminal},
                   .channel = {authorize, {}, {}},
                   .environment = std::make_shared<adapters::simulator::SimulatorEnvironment>(),
-                  .create_model = [&executor] { return connect_model(executor); },
+                  .create_model =
+                      [&executor, &model] {
+                          if (!model)
+                              model = connect_model(executor);
+                          return model();
+                      },
                   .tools = {},
                   .memory_bytes = 64 * 1024 * 1024,
                   .pending_inputs = 16,

@@ -97,19 +97,15 @@ ModelGateway::ModelGateway(kairo::Executor &executor, ModelRouter router,
     : executor_(executor), router_(std::move(router)), artifacts_(std::move(artifacts)),
       config_(config), ledger_(std::move(prices)) {}
 
+void ModelGateway::register_provider(ModelProfileId id, ModelProviderFactory create) {
+    providers_.insert_or_assign(id, std::move(create));
+}
+
 void ModelGateway::register_provider(std::shared_ptr<IModelProvider> provider) {
-    if (provider == nullptr) {
-        return;
+    if (provider) {
+        const auto id = provider->profile().id;
+        register_provider(id, [provider = std::move(provider)] { return provider; });
     }
-    const auto found =
-        std::find_if(providers_.begin(), providers_.end(), [&](const auto &candidate) {
-            return candidate->profile().id == provider->profile().id;
-        });
-    if (found != providers_.end()) {
-        *found = std::move(provider);
-        return;
-    }
-    providers_.push_back(std::move(provider));
 }
 
 void ModelGateway::set_event_store(std::shared_ptr<IEventStore> events, RuntimeId runtime,
@@ -295,12 +291,8 @@ Result<ModelCallOutcome> ModelGateway::infer(const ModelRequest &original_reques
 
     // Registration is not authority to change the selected source (DEC-305).
     const auto selected = router_.find(request.profile_id);
-    const auto found =
-        std::find_if(providers_.begin(), providers_.end(), [&](const auto &candidate) {
-            return candidate->profile().id == request.profile_id;
-        });
-    if (!selected || !selected->validate() || found == providers_.end() ||
-        (*found)->profile().profile_digest() != selected->profile_digest())
+    const auto found = providers_.find(request.profile_id);
+    if (!selected || !selected->validate() || found == providers_.end() || !found->second)
         return make_model_error(ModelDomainCode::CapabilityMismatch,
                                 "requested model profile is not available for this request", false,
                                 request.operation_id);
@@ -311,7 +303,6 @@ Result<ModelCallOutcome> ModelGateway::infer(const ModelRequest &original_reques
         return make_model_error(ModelDomainCode::CapabilityMismatch, std::move(reason), false,
                                 request.operation_id);
     }
-    const auto provider = *found;
     const auto &profile = *selected;
     auto admission_config = config_.context_admission;
     admission_config.include_current_time |= options.include_current_time;
@@ -342,6 +333,8 @@ Result<ModelCallOutcome> ModelGateway::infer(const ModelRequest &original_reques
     estimate.output_tokens = prepared.value().request.generation.max_output_tokens.value_or(
         profile.capabilities.limits.max_output_tokens);
     estimate.currency = request.budget.currency.empty() ? "USD" : request.budget.currency;
+    // A provider's trace and stream state belong to this invocation, including its retries.
+    std::shared_ptr<IModelProvider> provider;
     ProviderSupervisor supervisor;
     const auto attempt_started = std::chrono::steady_clock::now();
     std::uint32_t total_attempts = 0;
@@ -360,7 +353,13 @@ Result<ModelCallOutcome> ModelGateway::infer(const ModelRequest &original_reques
                                     "model context was interrupted before dispatch", false,
                                     request.operation_id);
         }
-        if (provider->profile().id != profile.id ||
+        if (!provider) {
+            auto created = found->second();
+            if (!created)
+                return created.error();
+            provider = std::move(created).value();
+        }
+        if (!provider || provider->profile().id != profile.id ||
             provider->profile().profile_digest() != outcome.route.profile_digest)
             return make_model_error(ModelDomainCode::CapabilityMismatch, "model binding changed",
                                     false, request.operation_id);

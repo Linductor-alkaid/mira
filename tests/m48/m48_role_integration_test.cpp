@@ -10,14 +10,35 @@
 namespace {
 // The only scripted boundary is inference. Evidence, citation validation, storage,
 // recovery, retrieval and the next business model request all use runtime wiring.
-class EpisodeProvider final : public IModelProvider {
+struct DeploymentScript final {
+    ModelProfile profile =
+        mira::testing::make_profile(ProtocolDialect::OpenAIResponsesV1, "https://deployment.test");
+    std::shared_ptr<SubagentProbe> outward = std::make_shared<SubagentProbe>();
+    std::shared_ptr<SubagentProbe> decision = std::make_shared<SubagentProbe>();
+    std::shared_ptr<SubagentProbe> task = std::make_shared<SubagentProbe>();
+    RoleProvider roles{profile, outward, decision};
+    SubagentProbeProvider tasks{profile, task};
+    std::atomic<int> created{}, inferred{}, memory_calls{};
+};
+
+class DeploymentProvider final : public IModelProvider {
   public:
-    EpisodeProvider(ModelProfile model, std::atomic<int> &calls)
-        : model_(std::move(model)), calls_(calls) {}
-    const ModelProfile &profile() const override { return model_; }
-    Result<ModelResponse> infer(const ModelRequest &request, const OperationContext &,
-                                const ProviderInferOptions &) override {
-        ++calls_;
+    explicit DeploymentProvider(DeploymentScript &script) : script_(script) { ++script.created; }
+    const ModelProfile &profile() const override { return script_.profile; }
+    Result<ModelResponse> infer(const ModelRequest &request, const OperationContext &context,
+                                const ProviderInferOptions &options) override {
+        ++script_.inferred;
+        if (request.input.empty() ||
+            !request.input.front().provenance.source.starts_with("mira.memory-agent.system.")) {
+            const auto text = request_text(request);
+            if (text.find("Mira: outward agent.") != std::string::npos ||
+                text.find("Mira: decision agent.") != std::string::npos)
+                return script_.roles.infer(request, context, options);
+            return script_.tasks.infer(request, context, options);
+        }
+        if (!request.tools.empty() || request.output_contract.mode != OutputMode::StrictJsonSchema)
+            return make_model_error(ModelDomainCode::CapabilityMismatch, "bad memory request");
+        ++script_.memory_calls;
         const auto reply = [&](std::string text) {
             auto response = text_response(std::move(text));
             response.request_id = request.request_id;
@@ -51,8 +72,7 @@ class EpisodeProvider final : public IModelProvider {
     }
 
   private:
-    ModelProfile model_;
-    std::atomic<int> &calls_;
+    DeploymentScript &script_;
 };
 
 bool wait_for_events(const IEventStore &events, RuntimeId runtime, std::string type, int count) {
@@ -179,23 +199,67 @@ void use_storage(RoleFixture &fixture, const ServiceStorage &storage) {
     fixture.tasks = storage.task_config();
 }
 
+int deployment_model_factory_failures() {
+    Deployment deployment;
+    DeploymentScript script;
+    auto &config = deployment.config;
+    auto opened = ServiceStorage::open(config);
+    MIRA_CHECK(opened);
+    const auto assemble = [&] { return ServiceAgents::assemble(config, opened.value()); };
+    MIRA_CHECK(!assemble());
+    config.create_model = [] { return std::shared_ptr<IModelProvider>{}; };
+    MIRA_CHECK(!assemble());
+    config.create_model = []() -> Result<std::shared_ptr<IModelProvider>> {
+        throw std::runtime_error("private details");
+    };
+    auto failed = assemble();
+    MIRA_CHECK(!failed && failed.error().safe_message == "model factory failed");
+    config.create_model =
+        mira::testing::scripted_provider(std::make_shared<DeploymentProvider>(script));
+    MIRA_CHECK(!assemble());
+    config.create_model = [&]() -> std::shared_ptr<IModelProvider> {
+        return std::make_shared<DeploymentProvider>(script);
+    };
+    script.profile.capabilities.strict_json_schema.supported = false;
+    MIRA_CHECK(!assemble());
+    script.profile.capabilities.strict_json_schema.supported = true;
+    auto ready = assemble();
+    MIRA_CHECK(ready && !script.inferred);
+    auto processor = make_model_memory_agent(config.executor, *ready.value().memory.model);
+    script.profile.model_selector += "-changed";
+    MemoryAgentInput input;
+    input.mode = MemoryAgentMode::Record;
+    auto changed = processor(input, OperationContext{});
+    MIRA_CHECK(!changed && changed.error().domain_code ==
+                               static_cast<std::int32_t>(ModelDomainCode::CapabilityMismatch));
+    MIRA_CHECK(!script.inferred);
+    return 0;
+}
+
 int unattended_record_and_business_recall_after_reopen() {
     Deployment deployment;
     auto &config = deployment.config;
-    std::atomic<int> calls{};
-    const auto configure_memory = [&](RoleFixture &fixture, const ServiceStorage &storage) {
-        auto memory = storage.memory_config();
-        memory.model.emplace();
-        auto profile =
-            mira::testing::make_profile(ProtocolDialect::OpenAIResponsesV1, "https://memory.test");
-        memory.model->model = profile;
-        memory.model->create_provider =
-            [profile, &calls](const OperationContext &) -> Result<std::unique_ptr<IModelProvider>> {
-            return std::unique_ptr<IModelProvider>{
-                std::make_unique<EpisodeProvider>(profile, calls)};
-        };
-        return fixture.runtime->configure_memory_agent_service(std::move(memory));
+    DeploymentScript script;
+    config.environment = std::make_shared<adapters::simulator::SimulatorEnvironment>();
+    config.create_model = [&]() -> std::shared_ptr<IModelProvider> {
+        return std::make_shared<DeploymentProvider>(script);
     };
+    const auto configure = [&](MiraRuntime &runtime,
+                               const ServiceStorage &storage) -> Result<void> {
+        if (auto ready = runtime.initialize(config.environment, 3s, storage.principal); !ready)
+            return ready.error();
+        auto agents = ServiceAgents::assemble(config, storage);
+        if (!agents)
+            return agents.error();
+        agents.value().roles.loop.memory_time_window = 1ms;
+        agents.value().roles.loop.memory_time_scan_interval = 50ms;
+        agents.value().tasks.verifier_factory =
+            [](const TaskSnapshot &) -> std::shared_ptr<ILoopVerifier> {
+            return std::make_shared<ModelDoneVerifier>();
+        };
+        return std::move(agents).value().configure(runtime);
+    };
+    // Seed unfinished work with memory deliberately offline, then use the service binding.
     std::weak_ptr<ILoopVerifier> previous_verifier;
     {
         auto opened = ServiceStorage::open(config);
@@ -225,38 +289,39 @@ int unattended_record_and_business_recall_after_reopen() {
         auto opened = ServiceStorage::open(config);
         MIRA_CHECK(opened);
         auto &storage = opened.value();
-        RoleFixture restart({}, storage.runtime_id, &config.executor);
-        use_storage(restart, storage);
-        MIRA_CHECK(restart.configure());
-        MIRA_CHECK(configure_memory(restart, storage));
+        auto restart = std::make_unique<MiraRuntime>(config.executor, storage.runtime_id);
+        MIRA_CHECK(configure(*restart, storage));
         MIRA_CHECK(wait_for_events(*storage.events, storage.runtime_id,
                                    "MiraAgentRoleMemoryTimeWindowRecorded", 2));
-        MIRA_CHECK(restart.runtime->finish_shutdown().clean);
-        restart.runtime.reset();
+        MIRA_CHECK(restart->finish_shutdown().clean);
+        restart.reset();
         MIRA_CHECK(storage.close());
-        MIRA_CHECK(restart.outward->recorded().empty() && restart.decision->recorded().empty());
-        MIRA_CHECK(calls > 0);
+        MIRA_CHECK(script.memory_calls > 0 && script.memory_calls == script.inferred);
     }
-    const auto recorded = calls.load();
+    const auto recorded = script.memory_calls.load();
     auto opened = ServiceStorage::open(config);
     MIRA_CHECK(opened);
     auto &storage = opened.value();
-    RoleFixture next({}, storage.runtime_id, &config.executor);
-    use_storage(next, storage);
-    next.outward->script = {send_message_call("decision", "quartzproject"), text_response("sent")};
-    next.decision->script = {create_task_call("quartzproject"), text_response("created")};
-    MIRA_CHECK(next.configure(true));
-    MIRA_CHECK(configure_memory(next, storage));
+    auto next = std::make_unique<MiraRuntime>(config.executor, storage.runtime_id);
+    script.outward->resolve_tool_names = script.decision->resolve_tool_names = true;
+    script.outward->script = {send_message_call("decision", "quartzproject"),
+                              text_response("sent")};
+    script.decision->script = {create_task_call("quartzproject"), text_response("created")};
+    script.task->script = {text_response(R"({"action":"done","reason":"task verified"})")};
+    MIRA_CHECK(configure(*next, storage));
     std::this_thread::sleep_for(200ms);
-    MIRA_CHECK(calls == recorded);
-    MIRA_CHECK(next.runtime->accept_external_agent_message({"resume", "quartzproject"}));
+    MIRA_CHECK(script.memory_calls == recorded);
+    MIRA_CHECK(next->accept_external_agent_message({"resume", "quartzproject"}));
     MIRA_CHECK(wait_for_events(*storage.events, storage.runtime_id, "MiraTaskAgentSettled", 2));
-    MIRA_CHECK(next.runtime->finish_shutdown().clean);
-    next.runtime.reset();
+    MIRA_CHECK(wait_for_events(*storage.events, storage.runtime_id, "MiraAgentRoleLoopSettled", 4));
+    MIRA_CHECK(next->finish_shutdown().clean);
+    next.reset();
     MIRA_CHECK(storage.close());
-    for (const auto &probe : {next.outward, next.decision, next.task}) {
+    // Two startup profile reads; each actual inference gets its own provider.
+    MIRA_CHECK(script.created == script.inferred + 2);
+    for (const auto &probe : {script.outward, script.decision, script.task}) {
         const auto requests = probe->recorded();
-        MIRA_CHECK(!requests.empty());
+        MIRA_CHECK(!requests.empty() && requests.front().profile_id == script.profile.id);
         const auto text = request_text(requests.front());
         MIRA_CHECK(text.find("cobaltmarker") != std::string::npos);
         MIRA_CHECK(text.find("unverified") != std::string::npos);
@@ -516,7 +581,8 @@ int executor_rejection_is_visible_before_inference() {
     AgentRoleRuntimeConfig roles(events);
     roles.loop.router = model.router_;
     roles.loop.profile = model.profile_->id;
-    roles.loop.providers = {std::make_shared<SubagentProbeProvider>(*model.profile_, probe)};
+    roles.loop.create_provider = mira::testing::scripted_provider(
+        std::make_shared<SubagentProbeProvider>(*model.profile_, probe));
     roles.loop.tools = model.registry_;
     auto role = std::make_shared<AgentRoleRuntime>(executor, RuntimeId::generate(),
                                                    std::move(roles), PrincipalContext{});
@@ -561,6 +627,7 @@ int late_publication_does_not_resume_cancelled_inference() {
 
 int main() {
     MIRA_CHECK(storage_open_and_failure_recovery() == 0);
+    MIRA_CHECK(deployment_model_factory_failures() == 0);
     MIRA_CHECK(task_effect_and_goal_are_independent() == 0);
     MIRA_CHECK(two_due_occurrences_wake_only_decision() == 0);
     MIRA_CHECK(decision_may_create_work_on_due_or_self_wake() == 0);

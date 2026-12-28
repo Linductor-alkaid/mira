@@ -64,8 +64,7 @@ AgentRoleRuntime::AgentRoleRuntime(kairo::Executor &executor, RuntimeId runtime_
                                               std::move(loop_config.gateway_artifacts),
                                               std::move(loop_config.prices),
                                               std::move(loop_config.gateway_config));
-    for (const auto &provider : loop_config.providers)
-        gateway_->register_provider(provider);
+    gateway_->register_provider(loop_config.profile, std::move(loop_config.create_provider));
     gateway_->set_event_store(events_, runtime_id_, event_session_);
 
     conversation_ = std::move(loop_config.conversation);
