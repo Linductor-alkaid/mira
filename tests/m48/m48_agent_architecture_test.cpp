@@ -825,10 +825,11 @@ int role_checkpoint_restores_continuous_history_after_reconstruction(bool stop_d
         if (stop_during_write) {
             // Stop after the answer was retained but before the worker can checkpoint it.
             const auto ready = settling.get_future().wait_for(3s);
-            const auto stopping = first.runtime->close_agent_role_runtime(0ms);
+            const auto stopping = first.runtime->finish_shutdown();
             resume.set_value();
             MIRA_CHECK(ready == std::future_status::ready);
-            MIRA_CHECK(!stopping && stopping.error().code == ErrorCode::DeadlineExceeded);
+            MIRA_CHECK(!stopping.clean && stopping.state != RuntimeState::Stopped);
+            MIRA_CHECK(first.runtime->finish_shutdown().clean);
         } else {
             MIRA_CHECK(events->wait("MiraAgentRoleLoopSettled"));
         }

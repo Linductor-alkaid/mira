@@ -16,8 +16,9 @@
 namespace mira {
 namespace {
 
-Error make_task_agent_error(ErrorCode code, std::string message) {
+Error make_task_agent_error(ErrorCode code, std::string message, bool retryable = false) {
     Error error;
+    error.retryable = retryable;
     error.code = code;
     error.domain = "mira.task_agent_runtime";
     error.safe_message = std::move(message);
@@ -260,9 +261,18 @@ Result<void> TaskAgentRuntime::start(const TaskSnapshot &task, const OperationCo
     worker_spec.name = "mira-task-agent-" + task.id.to_string();
     worker_spec.config.thread_name = worker_spec.name;
     worker_spec.config.startup_timeout = std::chrono::milliseconds::zero();
+    // Kairo keeps stopped registrations until the external owner shuts down.
+    // The task table, not that registration, owns the loop and verifier.
+    const std::weak_ptr<TaskExecution> weak = execution;
     worker_spec.worker = std::make_unique<TaskWorker>(
-            [this, execution](kairo::StopToken stop) { run_task(execution, stop); },
-            [execution] { execution->cancelled.store(true, std::memory_order_release); });
+        [this, weak](kairo::StopToken stop) {
+            if (auto work = weak.lock())
+                run_task(work, stop);
+        },
+        [weak] {
+            if (auto work = weak.lock())
+                work->cancelled.store(true, std::memory_order_release);
+        });
     kairo::WorkerHandle worker;
     try {
         worker = executor_.start_worker(std::move(worker_spec));
@@ -540,7 +550,7 @@ Result<void> TaskAgentRuntime::close(std::chrono::milliseconds timeout) {
         if (!execution->lifecycle_cv.wait_for(
                 lifecycle_lock, remaining, [&] { return execution->worker_start_finished; }))
             return make_task_agent_error(ErrorCode::DeadlineExceeded,
-                                         "task AgentLoop worker startup did not settle");
+                                         "task AgentLoop worker startup did not settle", true);
         if (execution->worker_id == std::this_thread::get_id())
             return make_task_agent_error(ErrorCode::InvalidState,
                                          "task agent runtime close requires an external owner");
@@ -552,15 +562,16 @@ Result<void> TaskAgentRuntime::close(std::chrono::milliseconds timeout) {
         std::unique_lock lifecycle_lock(execution->lifecycle_mutex);
         const auto remaining = std::max(deadline - std::chrono::steady_clock::now(),
                                         std::chrono::steady_clock::duration::zero());
+        if (!execution->worker) // Startup was rejected; no worker can signal settlement.
+            continue;
         if (!execution->settled.load(std::memory_order_acquire) &&
             !execution->lifecycle_cv.wait_for(
                 lifecycle_lock, remaining,
                 [&] { return execution->settled.load(std::memory_order_acquire); }))
             return make_task_agent_error(ErrorCode::DeadlineExceeded,
-                                         "task AgentLoop is waiting for cooperative cleanup");
+                                         "task AgentLoop is waiting for cooperative cleanup", true);
         lifecycle_lock.unlock();
-        if (execution->worker)
-            execution->worker->stop();
+        execution->worker->stop();
     }
 
     std::lock_guard lock(mutex_);

@@ -1,3 +1,4 @@
+#include "support/runtime_executor.hpp"
 #include "support/test.hpp"
 #include <mira/event_store.hpp>
 #include <mira/memory_agent.hpp>
@@ -31,7 +32,8 @@ MemoryAgentRuntimeConfig valid_config() {
 }
 
 int requires_dependencies_and_running_runtime() {
-    MiraRuntime runtime;
+    mira::testing::RuntimeExecutor owner;
+    MiraRuntime runtime(owner.executor);
     MIRA_CHECK(!runtime.configure_memory_agent_service({}));
     MIRA_CHECK(runtime.initialize());
 
@@ -44,7 +46,8 @@ int requires_dependencies_and_running_runtime() {
 }
 
 int rejects_configuration_after_shutdown() {
-    MiraRuntime runtime;
+    mira::testing::RuntimeExecutor owner;
+    MiraRuntime runtime(owner.executor);
     MIRA_CHECK(runtime.initialize());
     MIRA_CHECK(runtime.finish_shutdown().clean);
     MIRA_CHECK(!runtime.configure_memory_agent_service(valid_config()));

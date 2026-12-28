@@ -97,7 +97,7 @@ struct ExternalAgentReceipt final {
 
 // External input only wakes Outward. Internal messages use the same receiver,
 // never an externally selectable role, conversation or turn ID.
-class AgentRoleRuntime final {
+class AgentRoleRuntime final : public std::enable_shared_from_this<AgentRoleRuntime> {
   public:
     AgentRoleRuntime(kairo::Executor &executor, RuntimeId runtime_id, AgentRoleRuntimeConfig config,
                      const PrincipalContext &principal);

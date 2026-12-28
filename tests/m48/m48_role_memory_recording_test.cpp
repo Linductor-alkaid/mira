@@ -146,7 +146,7 @@ int cross_task_handoff_blocks_memory_recording_until_task_settles() {
         return MemoryAgentProposal{};
     };
 
-    MiraRuntime runtime;
+    MiraRuntime runtime(memory_fixture.executor);
     MIRA_CHECK(runtime.initialize(std::make_shared<adapters::simulator::SimulatorEnvironment>(),
                                   3s, principal));
     MIRA_CHECK(runtime.configure_memory_agent_service(std::move(memory_config)));
@@ -191,7 +191,7 @@ int history_window_keeps_the_latest_exchange(bool large_first) {
     memory.events = events;
     memory.processor = [](const MemoryAgentInput &, const OperationContext &)
         -> Result<MemoryAgentProposal> { return MemoryAgentProposal{}; };
-    MiraRuntime runtime;
+    MiraRuntime runtime(memory_fixture.executor);
     MIRA_CHECK(runtime.initialize(std::make_shared<adapters::simulator::SimulatorEnvironment>(),
                                   3s, principal));
     MIRA_CHECK(runtime.configure_memory_agent_service(std::move(memory)));
@@ -251,7 +251,7 @@ int length_window_records_only_turns_before_a_scheduled_message() {
                 recorded.push_back(event.payload.type);
         return MemoryAgentProposal{};
     };
-    MiraRuntime runtime;
+    MiraRuntime runtime(fixture.executor);
     MIRA_CHECK(runtime.initialize(std::make_shared<adapters::simulator::SimulatorEnvironment>(), 3s,
                                   fixture.principal));
     MIRA_CHECK(runtime.configure_memory_agent_service(std::move(memory)));
@@ -363,7 +363,7 @@ int role_settlement_is_recorded_by_the_runtime_memory_agent() {
         return MemoryAgentProposal{};
     };
 
-    MiraRuntime runtime;
+    MiraRuntime runtime(memory_fixture.executor);
     MIRA_CHECK(runtime.initialize(std::make_shared<adapters::simulator::SimulatorEnvironment>(),
                                   3s, principal));
     MIRA_CHECK(runtime.configure_memory_agent_service(std::move(memory_config)));

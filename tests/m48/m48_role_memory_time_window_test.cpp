@@ -95,7 +95,7 @@ int settled_prefix_enters_memory_from_the_time_window_scan() {
         return MemoryAgentProposal{};
     };
 
-    MiraRuntime runtime;
+    MiraRuntime runtime(memory_fixture.executor);
     MIRA_CHECK(runtime.initialize(std::make_shared<adapters::simulator::SimulatorEnvironment>(),
                                   3s, principal));
     MIRA_CHECK(runtime.configure_memory_agent_service(std::move(memory_config)));
@@ -223,7 +223,7 @@ int open_internal_message_defers_time_window_recording() {
         return MemoryAgentProposal{};
     };
 
-    MiraRuntime runtime;
+    MiraRuntime runtime(memory_fixture.executor);
     MIRA_CHECK(runtime.initialize(std::make_shared<adapters::simulator::SimulatorEnvironment>(),
                                   3s, principal));
     MIRA_CHECK(runtime.configure_memory_agent_service(std::move(memory_config)));
@@ -301,7 +301,7 @@ int time_window_records_closed_turn_before_pending_task_then_catches_up() {
         return MemoryAgentProposal{};
     };
 
-    MiraRuntime runtime;
+    MiraRuntime runtime(memory_fixture.executor);
     MIRA_CHECK(runtime.initialize(std::make_shared<adapters::simulator::SimulatorEnvironment>(),
                                   3s, principal));
     BuiltinToolSpec send;

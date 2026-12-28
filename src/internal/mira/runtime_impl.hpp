@@ -118,18 +118,16 @@ class MiraRuntime::Impl final {
         OperationState state = OperationState::Created;
     };
 
-    explicit Impl(RuntimeConfig runtime_config)
-        : config(runtime_config),
-          runtime_id(config.stable_runtime_id.value_or(RuntimeId::generate())) {}
+    Impl(kairo::Executor &external, std::optional<RuntimeId> stable_runtime_id)
+        : executor(external), runtime_id(stable_runtime_id.value_or(RuntimeId::generate())) {}
 
-    kairo::Executor executor;
-    RuntimeConfig config;
+    kairo::Executor &executor;
     RuntimeId runtime_id;
     kairo::SerialExecutionContext control_context;
     RuntimeStateCell runtime_state;
     std::mutex admission_mutex;
     std::mutex finalizer_mutex;
-    bool executor_initialized = false;             // Guarded by admission_mutex.
+    bool runtime_initialized = false;             // Guarded by admission_mutex.
     std::optional<CommandHandle> shutdown_command; // Guarded by admission_mutex.
     std::optional<ShutdownReport> final_report;    // Guarded by finalizer_mutex.
     inline static thread_local const Impl *active_control = nullptr;
@@ -303,7 +301,7 @@ class MiraRuntime::Impl final {
             return make_error(ErrorCode::InvalidState,
                               "runtime shutdown state transition rejected");
         }
-        if (!executor_initialized) {
+        if (!runtime_initialized) {
             return make_error(ErrorCode::InvalidState, "runtime was not initialized");
         }
         return submit_shutdown_admitted();

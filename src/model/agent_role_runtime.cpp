@@ -16,8 +16,9 @@
 namespace mira {
 namespace {
 
-Error role_error(ErrorCode code, std::string message) {
+Error role_error(ErrorCode code, std::string message, bool retryable = false) {
     Error error;
+    error.retryable = retryable;
     error.code = code;
     error.domain = "mira.agent_role_runtime";
     error.safe_message = std::move(message);
@@ -451,9 +452,11 @@ Result<void> AgentRoleRuntime::arm_scheduled(const PendingMessage &message) {
         if (closed_ || !pending_messages_.contains(message.id))
             return {};
         try {
-            auto submission = executor_.submit_delayed(delay.count(), [this, id = message.id] {
-                (void)dispatch_scheduled(id);
-            });
+            auto submission = executor_.submit_delayed(
+                delay.count(), [weak = weak_from_this(), id = message.id] {
+                    if (auto owner = weak.lock())
+                        (void)owner->dispatch_scheduled(id);
+                });
             scheduled_timers_.emplace(message.id,
                                        ScheduledTimer{std::move(submission.handle),
                                                       submission.future.share()});
@@ -717,7 +720,8 @@ Result<std::uint64_t> AgentRoleRuntime::receive(AgentRole role, std::string inpu
         return queued.error();
 
     // stop() joins the worker, but Kairo keeps its name and callback until
-    // shutdown. Register once per role, never once per external message.
+    // Executor shutdown. A reopened runtime shares its durable identity but
+    // must not restart the previous owner's callback. Register once per role.
     kairo::ExecutorResult start;
     try {
         if (active.worker) {
@@ -725,12 +729,17 @@ Result<std::uint64_t> AgentRoleRuntime::receive(AgentRole role, std::string inpu
             start = executor_.start_blocking_io_worker(active.worker->name());
         } else {
             kairo::BlockingWorkerSpec worker;
-            worker.name = "mira-role-" + agent_role_name(role) + "-" + runtime_id_.to_string();
+            worker.name = "mira-role-" + agent_role_name(role) + "-" +
+                          OperationId::generate().to_string();
             worker.config.thread_name = worker.name;
             // Do not wait for readiness under the admission lock.
             worker.config.startup_timeout = std::chrono::milliseconds::zero();
             worker.worker = std::make_unique<subagent_support::Worker>(
-                [this, &active](kairo::StopToken stop) { run_turn(active, stop); }, [] {});
+                [weak = weak_from_this(), role](kairo::StopToken stop) {
+                    if (auto owner = weak.lock())
+                        owner->run_turn(*owner->active_role(role), stop);
+                },
+                [] {});
             auto handle = executor_.start_worker(std::move(worker));
             start = handle.start_result();
             if (start.ok)
@@ -893,7 +902,7 @@ Result<void> AgentRoleRuntime::close(std::chrono::milliseconds timeout) {
                          std::chrono::steady_clock::duration::zero()));
             if (future.wait_for(remaining) != std::future_status::ready)
                 return role_error(ErrorCode::DeadlineExceeded,
-                                  "role runtime is waiting for scheduled message cleanup");
+                                  "role runtime is waiting for scheduled message cleanup", true);
             try {
                 future.get();
             } catch (...) {
@@ -913,16 +922,20 @@ Result<void> AgentRoleRuntime::close(std::chrono::milliseconds timeout) {
         if (!close_cv_.wait_for(lock, std::max(timeout, std::chrono::milliseconds::zero()),
                                 [&] { return !outward_active_.loop && !decision_active_.loop; }))
             return role_error(ErrorCode::DeadlineExceeded,
-                              "role runtime is waiting for cooperative loop cleanup");
+                              "role runtime is waiting for cooperative loop cleanup", true);
     }
     if (outward_active_.worker && outward_active_.worker->started())
         outward_active_.worker->stop();
     if (decision_active_.worker && decision_active_.worker->started())
         decision_active_.worker->stop();
-    if (outward_active_.failure)
-        return *outward_active_.failure;
-    if (decision_active_.failure)
-        return *decision_active_.failure;
+    // A completed turn's failure is not a reason to wait for the worker again.
+    for (const auto *active : {&outward_active_, &decision_active_}) {
+        if (active->failure) {
+            auto failure = *active->failure;
+            failure.retryable = false;
+            return failure;
+        }
+    }
     return {};
 }
 

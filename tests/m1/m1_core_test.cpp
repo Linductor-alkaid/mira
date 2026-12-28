@@ -1,3 +1,4 @@
+#include "../support/runtime_executor.hpp"
 #include "../support/test.hpp"
 
 #include <mira/action_journal.hpp>
@@ -287,7 +288,8 @@ int main() {
     MIRA_CHECK(uncertain && uncertain.value().phase == mira::ActionJournalPhase::DispatchStarted);
     MIRA_CHECK(journal.execution_uncertain(intent, "process restarted before receipt"));
 
-    mira::MiraRuntime runtime({1, 8, 32});
+    mira::testing::RuntimeExecutor owner(1, 8, 32);
+    mira::MiraRuntime runtime(owner.executor);
     MIRA_CHECK(runtime.initialize());
     auto environment = std::make_shared<mira::adapters::simulator::SimulatorEnvironment>(
         mira::adapters::simulator::SimulatorSetup::single_display());
@@ -324,7 +326,7 @@ int main() {
     MIRA_CHECK(runtime.finish_shutdown().clean);
     MIRA_CHECK(runtime.state() == mira::RuntimeState::Stopped);
 
-    mira::MiraRuntime desktop({1, 8, 32});
+    mira::MiraRuntime desktop(owner.executor);
     const auto display = [] {
         return std::make_shared<mira::adapters::simulator::SimulatorEnvironment>(
             mira::adapters::simulator::SimulatorSetup::single_display());

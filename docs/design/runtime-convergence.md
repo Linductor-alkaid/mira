@@ -79,6 +79,16 @@
 5. **桌面空闲自动恢复。** 启动在既有授权内自主运行，按当前占用让出相关资源，不冻结无关工作。先封住新动作，再取旧控制释放证据。
    空闲通知或有等待工作时的有界复核唤醒，重新观察、核权、查效果后再行动；再次占用优先。不要求人工交还，不以超时推定空闲。
 
+### M46-04a 落地：执行器归属
+
+[内部 Runtime](../../src/internal/mira/runtime.hpp) 只借用已启动的 `kairo::Executor&`，不再接收线程、队列等执行器配置。
+控制命令、任务、对外、决策和记忆共用该实例；调度指标反映整个执行器，不是单个 Runtime 的计数。
+[关闭](../../src/runtime/runtime.cpp)时先停收新输入、消费控制命令，收回角色与任务后再收记忆工作，最后关闭本实例的串行上下文。
+角色、任务或记忆尚未退出而等待超时，`finish_shutdown()` 返回未完成，不缓存终态；外部所有者可继续等待同一次关闭。已结算的业务错误不当作等待超时。
+外部所有者在所有借用者关闭后才能关闭执行器。重开创建新的 Runtime，复用耐久身份，不复用上次的角色 worker 回调。
+Kairo 在执行器关闭前保留 worker 注册信息；[角色](../../src/model/agent_role_runtime.cpp)、[任务](../../src/model/task_agent_runtime.cpp)及[记忆](../../src/context/memory_agent_jobs.cpp)回调不通过注册项延长旧业务对象的寿命。
+这项验证只覆盖内部运行与重开，不代表唯一服务已能持久收件或对外发布，见 [M46 §2](../plans/m46-conversation-capability.md)。
+
 ## 5. 受限环境的拟议验收
 
 只用新版，按[入口 §4](conversation-cutover.md)在 `open` 前完成隔离。先由 Mira Maintainers 构造可控顺序，再与 Mirage 集成者验证实际平台边界。

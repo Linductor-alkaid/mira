@@ -334,11 +334,12 @@ Result<std::optional<MemoryAgentHandle>> MemoryAgentService::State::submit(
     kairo::BlockingWorkerSpec worker;
     worker.name = "mira-memory-" + job->id.to_string();
     worker.config.thread_name = worker.name;
-    const auto weak = weak_from_this();
-    worker.worker =
-        std::make_unique<memory_agent_support::Worker>([weak, job](kairo::StopToken stop) {
-            if (const auto state = weak.lock())
-                state->run(job, stop);
+    // Reaping the job must also release its input and result on a shared Executor.
+    worker.worker = std::make_unique<memory_agent_support::Worker>(
+        [weak = weak_from_this(), pending = std::weak_ptr{job}](kairo::StopToken stop) {
+            const auto state = weak.lock();
+            if (auto work = pending.lock(); state && work)
+                state->run(work, stop);
         });
     try {
         job->worker = executor.start_worker(std::move(worker));

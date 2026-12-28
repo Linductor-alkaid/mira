@@ -526,7 +526,7 @@ int main() {
     FaithfulMemory memory;
     MemoryConsolidator consolidator;
 
-    MiraRuntime runtime({2, 16, 64});
+    MiraRuntime runtime(executor);
     MIRA_CHECK(runtime.initialize());
 
     if (const int code =

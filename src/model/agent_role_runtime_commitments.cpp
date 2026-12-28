@@ -268,7 +268,10 @@ void AgentRoleRuntime::arm_next_commitment_due_timer(std::uint64_t generation,
         delay = std::chrono::milliseconds{1};
     try {
         auto submission = executor_.submit_delayed(
-            delay.count(), [this, generation] { dispatch_commitments_due(generation); });
+            delay.count(), [weak = weak_from_this(), generation] {
+                if (auto owner = weak.lock())
+                    owner->dispatch_commitments_due(generation);
+            });
         std::lock_guard lock(mutex_);
         if (closed_ || generation != commitment_due_generation_) {
             (void)submission.handle.cancel();

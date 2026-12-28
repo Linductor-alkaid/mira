@@ -88,8 +88,11 @@ int unattended_record_and_business_recall_after_reopen() {
         };
         return fixture.runtime->configure_memory_agent_service(std::move(config));
     };
+    std::weak_ptr<ILoopVerifier> previous_verifier;
     {
-        RoleFixture first({}, memory.runtime);
+        RoleFixture first({}, memory.runtime, &memory.executor);
+        first.verifier = std::make_shared<ModelDoneVerifier>();
+        previous_verifier = first.verifier;
         first.principal = memory.principal;
         first.durable_events = memory.events;
         first.outward->script = {send_message_call("decision", "create work"),
@@ -99,11 +102,15 @@ int unattended_record_and_business_recall_after_reopen() {
         MIRA_CHECK(first.runtime->accept_external_agent_message({"start", "begin"}));
         MIRA_CHECK(wait_for_events(*memory.events, memory.runtime, "MiraTaskAgentSettled", 1));
         MIRA_CHECK(wait_for_events(*memory.events, memory.runtime, "MiraAgentRoleLoopSettled", 2));
+        MIRA_CHECK(first.runtime->request_shutdown());
+        MIRA_CHECK(!first.runtime->accept_external_agent_message({"late", "closed"}));
         MIRA_CHECK(first.runtime->finish_shutdown().clean);
     }
+    MIRA_CHECK(previous_verifier.expired());
+    MIRA_CHECK(memory.executor.get_completion_status().is_running);
     memory.events = std::make_shared<FileEventStore>(memory.root / "events");
     {
-        RoleFixture restart({}, memory.runtime);
+        RoleFixture restart({}, memory.runtime, &memory.executor);
         restart.principal = memory.principal;
         restart.durable_events = memory.events;
         MIRA_CHECK(restart.configure());
@@ -122,7 +129,7 @@ int unattended_record_and_business_recall_after_reopen() {
     MIRA_CHECK(reopened);
     memory.memory = std::move(reopened).value();
     memory.events = std::make_shared<FileEventStore>(memory.root / "events");
-    RoleFixture next({}, memory.runtime);
+    RoleFixture next({}, memory.runtime, &memory.executor);
     next.principal = memory.principal;
     next.durable_events = memory.events;
     next.outward->script = {send_message_call("decision", "quartzproject"), text_response("sent")};
@@ -159,7 +166,7 @@ int deployment_commitment_reopens_without_duplicate_wake() {
     auto events = std::make_shared<SubagentTestLog>();
     for (bool reopened : {false, true}) {
         MIRA_CHECK(goals.reopen());
-        RoleFixture fixture(events, runtime);
+        RoleFixture fixture(events, runtime, &goals.executor);
         fixture.principal.tenant_id = goals.owner.tenant;
         fixture.principal.user_id = goals.owner.user;
         fixture.goals = goals.store.get();
@@ -192,7 +199,7 @@ int decision_may_create_work_on_due_or_self_wake() {
         MIRA_CHECK(
             goals.store->create(key, {GoalKind::Commitment, "check status", EventId::generate(),
                                       goals.now - 1h, goals.now - 1min, goals.now + 1h}));
-        RoleFixture fixture;
+        RoleFixture fixture({}, {}, &goals.executor);
         fixture.principal.tenant_id = goals.owner.tenant;
         fixture.principal.user_id = goals.owner.user;
         fixture.goals = goals.store.get();
@@ -223,7 +230,7 @@ int two_due_occurrences_wake_only_decision() {
     auto events = std::make_shared<SubagentTestLog>();
     for (bool reopened : {false, true}) {
         MIRA_CHECK(goals.reopen());
-        RoleFixture fixture(events, runtime);
+        RoleFixture fixture(events, runtime, &goals.executor);
         fixture.principal.tenant_id = goals.owner.tenant;
         fixture.principal.user_id = goals.owner.user;
         fixture.goals = goals.store.get();
@@ -323,7 +330,7 @@ int task_effect_and_goal_are_independent() {
 int stage_records_before_task_completion() {
     mira::testing::MemoryAgentFixture memory;
     std::atomic<int> stages{}, completions{};
-    RoleFixture fixture;
+    RoleFixture fixture({}, {}, &memory.executor);
     fixture.principal = memory.principal;
     fixture.outward->script = {send_message_call("decision", "start work"), text_response("ok"),
                                text_response("update received")};
@@ -379,14 +386,15 @@ int executor_rejection_is_visible_before_inference() {
     roles.loop.profile = model.profile_->id;
     roles.loop.providers = {std::make_shared<SubagentProbeProvider>(*model.profile_, probe)};
     roles.loop.tools = model.registry_;
-    AgentRoleRuntime role(executor, RuntimeId::generate(), std::move(roles), {});
-    MIRA_CHECK(role.initialize());
+    auto role = std::make_shared<AgentRoleRuntime>(executor, RuntimeId::generate(),
+                                                   std::move(roles), PrincipalContext{});
+    MIRA_CHECK(role->initialize());
     (void)executor.shutdown(true);
-    auto rejected = role.accept_external({"reject", "hello"});
+    auto rejected = role->accept_external({"reject", "hello"});
     MIRA_CHECK(!rejected && rejected.error().code == ErrorCode::ResourceExhausted);
     MIRA_CHECK(events->count("MiraAgentRoleLoopRejected") == 1);
     MIRA_CHECK(probe->recorded().empty());
-    MIRA_CHECK(role.close(1s));
+    MIRA_CHECK(role->close(1s));
     return 0;
 }
 

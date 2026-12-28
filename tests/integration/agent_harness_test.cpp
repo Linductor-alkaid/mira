@@ -1,3 +1,4 @@
+#include "support/runtime_executor.hpp"
 // Single-system harness integration: one MiraRuntime session hosts an
 // AgentLoop that runs as an Executor-managed task, executes a BuiltIn tool,
 // injects a mid-session user message and settles into a terminal task state,
@@ -87,7 +88,7 @@ int full_harness_session() {
     auto environment = std::make_shared<SimulatorEnvironment>(SimulatorSetup::single_display());
     auto events = std::make_shared<MemoryEventStore>();
 
-    MiraRuntime runtime({2, 16, 64});
+    MiraRuntime runtime(executor);
     MIRA_CHECK(runtime.initialize());
     const auto session = runtime.open_session(environment);
     MIRA_CHECK(session);
@@ -253,7 +254,8 @@ class InterruptCountingEnvironment final : public IEnvironment {
 int pause_blocks_operations_and_close_interrupts_input() {
     const auto environment = std::make_shared<InterruptCountingEnvironment>(
         std::make_shared<SimulatorEnvironment>(SimulatorSetup::single_display()));
-    MiraRuntime runtime({2, 16, 64});
+    mira::testing::RuntimeExecutor owner(2, 16, 64);
+    MiraRuntime runtime(owner.executor);
     MIRA_CHECK(runtime.initialize());
     const auto session = runtime.open_session(environment);
     MIRA_CHECK(session);

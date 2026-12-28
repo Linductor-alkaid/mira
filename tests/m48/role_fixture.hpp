@@ -1,6 +1,7 @@
 #pragma once
 
 #include "support/m36_support.hpp"
+#include "support/runtime_executor.hpp"
 #include "support/subagent_test_support.hpp"
 #include "support/test.hpp"
 #include <mira/sqlite_commitment_service.hpp>
@@ -133,7 +134,7 @@ std::string request_text(const ModelRequest &request) {
 }
 
 struct RoleFixture final {
-    mira::testing::ConversationFixture model;
+    std::optional<mira::testing::RuntimeExecutor> owner;
     std::shared_ptr<SubagentProbe> outward = std::make_shared<SubagentProbe>();
     std::shared_ptr<SubagentProbe> decision = std::make_shared<SubagentProbe>();
     std::shared_ptr<SubagentProbe> task = std::make_shared<SubagentProbe>();
@@ -145,16 +146,15 @@ struct RoleFixture final {
     std::shared_ptr<ILoopVerifier> verifier;
     TaskActionDispatcherFactory dispatcher;
     SqliteGoalStore *goals = nullptr;
-    std::unique_ptr<MiraRuntime> runtime = std::make_unique<MiraRuntime>();
+    std::unique_ptr<MiraRuntime> runtime;
 
     explicit RoleFixture(std::shared_ptr<SubagentTestLog> shared_log = {},
-                         std::optional<RuntimeId> stable_runtime_id = {})
+                         std::optional<RuntimeId> stable_runtime_id = {},
+                         kairo::Executor *executor = nullptr)
         : roles_log(shared_log ? std::move(shared_log) : std::make_shared<SubagentTestLog>()) {
-        if (stable_runtime_id) {
-            RuntimeConfig config;
-            config.stable_runtime_id = *stable_runtime_id;
-            runtime = std::make_unique<MiraRuntime>(config);
-        }
+        if (!executor)
+            executor = &owner.emplace().executor;
+        runtime = std::make_unique<MiraRuntime>(*executor, stable_runtime_id);
     }
 
     Result<void> configure(bool with_tasks = false, std::shared_ptr<IEventStore> task_events = {},
@@ -172,10 +172,12 @@ struct RoleFixture final {
             roles.loop.memory_time_window = 1ms;
             roles.loop.memory_time_scan_interval = 50ms;
         }
-        roles.loop.router = model.router_;
-        roles.loop.providers = {std::make_shared<RoleProvider>(*model.profile_, outward, decision)};
-        roles.loop.profile = model.profile_->id;
-        roles.loop.tools = model.registry_;
+        auto profile = std::make_shared<ModelProfile>(mira::testing::make_profile(
+            ProtocolDialect::OpenAIResponsesV1, "https://api.test"));
+        roles.loop.router.register_profile(profile);
+        roles.loop.providers = {std::make_shared<RoleProvider>(*profile, outward, decision)};
+        roles.loop.profile = profile->id;
+        roles.loop.tools = std::make_shared<BuiltinToolRegistry>();
         roles.loop.context_retriever = std::move(context_retriever);
         roles.loop.external_publisher = std::move(external_publisher);
         if (goals)
@@ -189,10 +191,10 @@ struct RoleFixture final {
             if (task->script.empty())
                 task->script = {text_response(R"({"action":"done","reason":"task verified"})")};
             TaskAgentRuntimeConfig tasks;
-            tasks.router = model.router_;
-            tasks.providers = {std::make_shared<SubagentProbeProvider>(*model.profile_, task)};
-            tasks.profile = model.profile_->id;
-            tasks.tools = model.registry_;
+            tasks.router = roles.loop.router;
+            tasks.providers = {std::make_shared<SubagentProbeProvider>(*profile, task)};
+            tasks.profile = profile->id;
+            tasks.tools = roles.loop.tools;
             tasks.events = std::move(task_events);
             tasks.artifacts = std::make_shared<MemoryArtifactStore>();
             tasks.action_dispatcher_factory = dispatcher;

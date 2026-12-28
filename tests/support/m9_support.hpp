@@ -44,7 +44,7 @@ class WorkflowFixture final {
         executor_config.max_threads = 4;
         executor_config.queue_capacity = 64;
         (void)executor_.initialize(executor_config);
-        runtime_ = std::make_unique<MiraRuntime>(RuntimeConfig{2, 16, 64});
+        runtime_ = std::make_unique<MiraRuntime>(executor_);
         (void)runtime_->initialize();
         environment_ = std::make_shared<SimulatorEnvironment>(SimulatorSetup::single_display());
         const auto opened = runtime_->open_session(environment_);

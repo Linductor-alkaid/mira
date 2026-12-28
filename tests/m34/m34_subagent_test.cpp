@@ -162,7 +162,15 @@ int multiple_children_progress_without_default_pool_workers() {
     response.output.push_back(second.output.front());
     fixture.use_provider(
         {response, text_response("joined"), text_response("joined"), text_response("joined")});
-    // Both default workers are occupied: managed I/O children and parent still progress.
+    // Claiming the task is a Runtime control command. Hold the first tool calls
+    // until both default workers are occupied, then run the parent and children.
+    std::promise<void> dispatch;
+    log->on_append = [gate = dispatch.get_future().share()](const AppendRequest &event) {
+        if (event.payload.type == "AssistantSpeech")
+            gate.wait();
+    };
+    const auto started = task.start(owner);
+    MIRA_CHECK(started);
     std::promise<void> release;
     const auto gate = release.get_future().share();
     std::promise<void> first_entered;
@@ -179,8 +187,8 @@ int multiple_children_progress_without_default_pool_workers() {
     });
     const bool busy = first_ready.wait_for(3s) == std::future_status::ready &&
                       other_ready.wait_for(3s) == std::future_status::ready;
-    const auto started = task.start(owner);
-    const auto ready = started && started.value().wait_for(3s) == std::future_status::ready;
+    dispatch.set_value();
+    const auto ready = started.value().wait_for(3s) == std::future_status::ready;
     release.set_value();
     first.get();
     other.get();

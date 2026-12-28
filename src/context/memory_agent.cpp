@@ -535,16 +535,22 @@ Result<void> MemoryAgentService::close(std::chrono::milliseconds timeout) {
         if (!s.cv.wait_for(lock, std::max(timeout, std::chrono::milliseconds{0}), [&] {
                 return std::all_of(s.jobs.begin(), s.jobs.end(),
                                    [](const auto &entry) { return entry.second->done; });
-            }))
-            return error(ErrorCode::DeadlineExceeded, "memory close awaits cooperative cleanup");
+            })) {
+            auto pending = error(ErrorCode::DeadlineExceeded, "memory close awaits cooperative cleanup");
+            pending.retryable = true;
+            return pending;
+        }
     }
     auto reaped = reap();
     if (!reaped)
         return reaped.error();
     const std::lock_guard lock(s.mutex);
     s.works.clear();
-    if (s.audit_error)
-        return *s.audit_error;
+    if (s.audit_error) {
+        auto failure = *s.audit_error;
+        failure.retryable = false; // Jobs are drained; another close cannot redo the audit.
+        return failure;
+    }
     return {};
 }
 } // namespace mira

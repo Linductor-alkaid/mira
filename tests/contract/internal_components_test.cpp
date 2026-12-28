@@ -166,7 +166,7 @@ int main() {
         if (!host_executor.initialize(host_config)) {
             return 20;
         }
-        mira::MiraRuntime runtime;
+        mira::MiraRuntime runtime(host_executor);
         if (!runtime.initialize()) {
             return 21;
         }

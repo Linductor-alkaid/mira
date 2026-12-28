@@ -47,11 +47,15 @@ Result<CommandOutcome> CommandHandle::outcome(std::chrono::milliseconds timeout)
 
 
 
-MiraRuntime::MiraRuntime(RuntimeConfig config) : impl_(std::make_unique<Impl>(config)) {}
+MiraRuntime::MiraRuntime(kairo::Executor &executor, std::optional<RuntimeId> stable_runtime_id)
+    : impl_(std::make_unique<Impl>(executor, stable_runtime_id)) {}
 
 MiraRuntime::~MiraRuntime() {
     try {
-        (void)finish_shutdown();
+        // A borrowed Executor cannot provide a final global join for us.
+        do {
+            (void)finish_shutdown();
+        } while (!impl_->final_report && Impl::active_control != impl_.get());
     } catch (...) {
     }
 }
@@ -61,35 +65,16 @@ Result<void> MiraRuntime::initialize() {
     if (!impl_->runtime_state.transition(RuntimeState::Constructed, RuntimeState::Initializing)) {
         return make_error(ErrorCode::InvalidState, "runtime was already initialized or stopped");
     }
-    std::optional<Error> failure;
-    if (impl_->config.worker_threads == 0 || impl_->config.executor_queue_capacity == 0 ||
-        impl_->config.max_in_flight == 0) {
-        failure = make_error(ErrorCode::InvalidArgument, "runtime limits must be positive");
-    } else {
-        kairo::ExecutorConfig executor_config;
-        executor_config.min_threads = impl_->config.worker_threads;
-        executor_config.max_threads = impl_->config.worker_threads;
-        executor_config.queue_capacity = impl_->config.executor_queue_capacity;
-        executor_config.task_graph_retention_capacity = impl_->config.max_in_flight;
-        executor_config.max_in_flight_tasks = impl_->config.max_in_flight;
-        try {
-            impl_->executor_initialized =
-                static_cast<bool>(impl_->executor.initialize(executor_config));
-            if (!impl_->executor_initialized) {
-                failure =
-                    make_error(ErrorCode::Unavailable, "executor initialization failed", true);
-            }
-        } catch (...) {
-            failure = make_error(ErrorCode::Unavailable, "executor initialization threw", true);
-        }
-    }
-    const auto target = failure ? RuntimeState::Failed : RuntimeState::Running;
+    // A submission would lazily initialize an unstarted host Executor.
+    const auto status = impl_->executor.get_completion_status();
+    impl_->runtime_initialized = status.is_initialized && status.is_running;
+    const auto target = impl_->runtime_initialized ? RuntimeState::Running : RuntimeState::Failed;
     if (!impl_->runtime_state.transition(RuntimeState::Initializing, target)) {
         return make_error(ErrorCode::InvalidState,
                           "runtime initialization state transition rejected");
     }
-    if (failure)
-        return *failure;
+    if (!impl_->runtime_initialized)
+        return make_error(ErrorCode::InvalidState, "runtime requires a running external Executor");
     return Result<void>{};
 }
 
@@ -263,6 +248,8 @@ MiraRuntime::accept_external_agent_message(ExternalAgentMessage message,
     std::shared_ptr<TaskAgentRuntime> tasks;
     {
         std::lock_guard admission(impl_->admission_mutex);
+        if (impl_->runtime_state.load() != RuntimeState::Running)
+            return make_error(ErrorCode::InvalidState, "runtime is not accepting messages");
         roles = impl_->agent_roles;
         tasks = impl_->task_agents;
     }
@@ -732,8 +719,8 @@ ShutdownReport MiraRuntime::finish_shutdown() {
         if (current == RuntimeState::Constructed || current == RuntimeState::Running ||
             (current == RuntimeState::Failed && !impl_->shutdown_command)) {
             auto requested = impl_->request_shutdown_admitted();
-            // No executor means no command is needed and no lazy submission.
-            if (!requested && impl_->executor_initialized)
+            // An unstarted runtime must not submit even a shutdown command.
+            if (!requested && impl_->runtime_initialized)
                 failure = requested.error();
         }
     }
@@ -741,7 +728,7 @@ ShutdownReport MiraRuntime::finish_shutdown() {
     bool resubmitted = false;
     {
         std::lock_guard admission(impl_->admission_mutex);
-        if (impl_->executor_initialized && !impl_->shutdown_command &&
+        if (impl_->runtime_initialized && !impl_->shutdown_command &&
             impl_->runtime_state.load() == RuntimeState::Stopping) {
             resubmitted = true;
             auto barrier = impl_->submit_shutdown_admitted();
@@ -761,14 +748,27 @@ ShutdownReport MiraRuntime::finish_shutdown() {
                 make_error(ErrorCode::Internal, "runtime shutdown command failed"));
         }
     }
-    if (auto memory = memory_agent_owner(); memory) {
-        if (auto closed = memory->close(std::chrono::seconds(5)); !closed && !failure)
+    // Role and task workers may still submit their final recording work.
+    // Keep dependencies alive on a wait timeout. Only a fully drained shutdown
+    // is cached, even if a completed operation itself failed with a deadline.
+    const auto drained = [&](const Result<void> &closed) {
+        if (closed)
+            return true;
+        if (closed.error().retryable && closed.error().code == ErrorCode::DeadlineExceeded)
+            return false;
+        if (!failure)
             failure = closed.error();
+        return true;
+    };
+    constexpr auto wait = std::chrono::seconds(5);
+    if (auto roles = close_agent_role_runtime(wait); !drained(roles))
+        return {false, state(), 0, roles.error().safe_message};
+    if (auto tasks = close_task_agent_runtime(wait); !drained(tasks))
+        return {false, state(), 0, tasks.error().safe_message};
+    if (auto memory = memory_agent_owner()) {
+        if (auto jobs = memory->close(wait); !drained(jobs))
+            return {false, state(), 0, jobs.error().safe_message};
     }
-    if (auto closed = close_agent_role_runtime(std::chrono::seconds(5)); !closed && !failure)
-        failure = closed.error();
-    if (auto closed = close_task_agent_runtime(std::chrono::seconds(5)); !closed && !failure)
-        failure = closed.error();
     impl_->control_context.shutdown();
     auto current = impl_->runtime_state.load();
     if (current == RuntimeState::Stopping) {
@@ -777,10 +777,6 @@ ShutdownReport MiraRuntime::finish_shutdown() {
             failure = make_error(ErrorCode::InvalidState,
                                  "runtime finalization state transition rejected");
         }
-    }
-    const auto shutdown_result = impl_->executor.shutdown(true);
-    if (shutdown_result != kairo::ShutdownResult::Completed) {
-        return {false, state(), 0, "executor requires final shutdown from an external owner"};
     }
     current = impl_->runtime_state.load();
     if (!failure && current == RuntimeState::Quiesced) {

@@ -8,6 +8,11 @@ int main() {
     // The two blockers occupy every worker in this deliberately tiny pool.
     CoordinatorFixture host;
     MIRA_CHECK(host.start());
+    // Admit the task before occupying the control lane. A supplement then
+    // exercises context assembly without asking the Runtime to open a session.
+    const auto principal = make_principal();
+    const auto initial = host.submit(host.envelope("initial", "review the report", principal));
+    MIRA_CHECK(initial && initial.value().task_id);
     std::promise<void> release;
     const auto gate = release.get_future().share();
     std::promise<void> entered_one;
@@ -24,14 +29,17 @@ int main() {
     });
     const bool ready = one_ready.wait_for(std::chrono::seconds(2)) == std::future_status::ready &&
                        two_ready.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
-    const auto principal = make_principal();
     const auto admitted = host.submit(host.envelope("saturated", "bounded preparation", principal));
     release.set_value();
     first.get();
     second.get();
     MIRA_CHECK(ready);
     MIRA_CHECK(admitted && admitted.value().stage == InputStage::Routed);
-    MIRA_CHECK(admitted.value().task_id.has_value());
+    MIRA_CHECK(admitted.value().task_id == initial.value().task_id);
+    const auto state = host.coordinator_->principal_state(principal);
+    MIRA_CHECK(state);
+    const auto *task = find_task(state.value(), *initial.value().task_id);
+    MIRA_CHECK(task && task->context_block.find("bounded preparation") != std::string::npos);
     MIRA_CHECK(host.coordinator_->close());
 
     CoordinatorFixture failures;

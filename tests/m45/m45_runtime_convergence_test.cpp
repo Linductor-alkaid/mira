@@ -1,3 +1,4 @@
+#include "support/runtime_executor.hpp"
 #include "support/test.hpp"
 
 #include <mira/adapters/simulator/simulator_environment.hpp>
@@ -49,7 +50,8 @@ class ProbeEnvironment final : public IEnvironment {
 };
 
 int cancellation_and_late_completion_cannot_reopen() {
-    MiraRuntime runtime({1, 16, 32});
+    mira::testing::RuntimeExecutor owner(1, 16, 32);
+    MiraRuntime runtime(owner.executor);
     MIRA_CHECK(runtime.initialize());
     const auto environment = std::make_shared<ProbeEnvironment>();
     const auto session = runtime.open_session(environment);
@@ -80,7 +82,8 @@ int cancellation_and_late_completion_cannot_reopen() {
 }
 
 int pausing_one_task_leaves_other_work_active() {
-    MiraRuntime runtime({1, 16, 32});
+    mira::testing::RuntimeExecutor owner(1, 16, 32);
+    MiraRuntime runtime(owner.executor);
     MIRA_CHECK(runtime.initialize());
     const auto environment = std::make_shared<ProbeEnvironment>();
     const auto session = runtime.open_session(environment);
@@ -139,7 +142,8 @@ int rejection_timeout_and_shutdown_do_not_overlap() {
         ~ReleaseOnExit() { open(); }
     } release_on_exit{release};
 
-    MiraRuntime runtime({1, 32, 8});
+    mira::testing::RuntimeExecutor owner(1, 32, 8);
+    MiraRuntime runtime(owner.executor);
     MIRA_CHECK(runtime.initialize());
     auto blocked_environment = std::make_shared<ProbeEnvironment>();
     blocked_environment->on_interrupt = [&]() -> Result<void> {
@@ -188,7 +192,8 @@ int rejection_timeout_and_shutdown_do_not_overlap() {
 }
 
 int shutdown_exception_is_visible_and_not_reopenable() {
-    MiraRuntime runtime({1, 16, 32});
+    mira::testing::RuntimeExecutor owner(1, 16, 32);
+    MiraRuntime runtime(owner.executor);
     MIRA_CHECK(runtime.initialize());
     auto environment = std::make_shared<ProbeEnvironment>();
     environment->on_interrupt = []() -> Result<void> {

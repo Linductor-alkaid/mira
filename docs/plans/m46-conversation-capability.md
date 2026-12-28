@@ -12,7 +12,7 @@
 **B03 阻塞，撤销 §26 的通过结论。** 按 [DEC-321](../decisions/DEC-321-real-service-dependencies.md)，[M48](m48-agent-architecture.md) 已验证内部角色协作；仍需按 [DEC-328](../decisions/DEC-328-managed-conversation-assembly-gate.md) 从唯一服务装配并验证持久收件、真实发布与关闭。不再为单轮验收补一条处理线路。
 
 - **M46-05 已清除**：[当前入口](../../src/host/host_service.cpp)保留契约，`open` 明确返回 `UnsupportedCapability`，不启动工作。公开临时线路和旧测试引擎均已删除，见 §27–28。
-- **解阻条件**：由共用循环承载实际角色，接通任务推进、统一记忆上下文与未结工作后，再做 M46-04。不能把单独的组件测试相加当作完整服务。
+- **解阻条件**：M48 内部角色和未结记忆续办已可用，M46-04 恢复推进。B03 仍须真实入口联验，不能把单独的组件测试相加当作完整服务。
 - **保留**：§3 的协议能力与 §27 列出的独立改动。§4–26 为历史记录，源码位置按当时提交解释，不按其中的“冻结”“已完成”继续开发。有效产品决定见 DEC-321；历史实测不抹除，也不算正式入口验收。
 
 ## 2. 工作项与退出条件
@@ -22,12 +22,27 @@
 | `M46-01` | Completed | 同步与 SSE 思考别名、去重和预算离线验证保留（§3、§7、§26）。原部署未复验，`MIRA-20261208-001` 仍 Open，补跑条件见 §26 |
 | `M46-02` | Cancelled | 取消以测试 `TurnEngine` 交付受限轮次，保留上下文、工具反馈与行动反例 |
 | `M46-03` | Cancelled | 取消旧轮次专用补记实现；送达后只补记、不重发由正式记忆和效果链路合验 |
-| `M46-04` | Blocked | 只交付真实 `open + receive`。不继续扩展 §8–26 的临时装配 |
+| `M46-04` | In Progress | 只交付真实 `open + receive`。不继续扩展 §8–26 的临时装配；B03 未解阻 |
+| `M46-04a` | Completed | 按[运行收敛 §4](../design/runtime-convergence.md)归还执行器所有权，同一外部执行器关闭、重开并续办角色记忆；不开放未装配的服务 |
 | `M46-05` | Completed | 清除临时公开工作及旧测试装配，含穿插的 [M47-02](m47-task-convergence.md) 旧路径。边界及独立验收见 §27–28 |
 
 **解阻和退出不是一回事**。Mira Maintainers 在清除完成、共用循环能按角色承接输入和行动、任务能承接决定、统一记忆能提供上下文并续办未结记录后，方可启动 M46-04 的正式装配。不要求先完成全部 B04、B05 或 Workflow。无需每条消息都调用全部角色。
 
 正式验收须沿同一入口复验[实施顺序 §3](../design/implementation-sequence.md) 的 S03、S11 及 S01、S04、S10 单轮部分：受理与更正顺序、跨来源时间线、正文零发送、显式行动的目标和效果、重开查证与只补记、工具反馈和模型核算。跨批场景与 B04/B05 合验。未接线前由 Mira Maintainers 保持未通过，不用内部测试替代。
+
+### 2.1 M46-04a：同一外部执行器上的启动、关闭与重开（2026-12-21）
+
+依据 [DEC-302 第 3 项](../decisions/DEC-302-runtime-convergence.md) 和 [DEC-328](../decisions/DEC-328-managed-conversation-assembly-gate.md)。
+移除 `RuntimeConfig` 和 Runtime 内建执行器，不再有备用构造路径。外部所有者负责 `initialize` / `shutdown(true)`；
+内部 Runtime 只管理自己的命令与角色。测试专用 `RuntimeExecutor` 只为没有宿主的独立用例提供所有者。
+
+- [生命周期契约](../../tests/contract/runtime_lifecycle_test.cpp)：未启动或已关闭的执行器不能启动 Runtime，不隐式创建执行器；正常关停后原执行器仍能执行独立任务。
+- [角色集成](../../tests/m48/m48_role_integration_test.cpp) `unattended_record_and_business_recall_after_reopen`：同一外部执行器（普通任务池一个线程）、同一 `RuntimeId`，先由对外唤醒决策、创建任务；关闭后重开，无新输入补记；重开 SQLite 和事件库后再由三角色召回。模型为脚本，事件、存储、记忆与角色执行使用实际实现。
+- 新增反例在修正前复现：`request_shutdown()` 后仍可送入新消息；销毁首个 Runtime 后旧任务验证器仍被 worker 注册项持有。现验证拒收及旧验证器释放。重开的角色使用独立 worker 注册名，不改变持久事件身份。
+- [关闭中断点](../../tests/m48/m48_agent_architecture_test.cpp) `role_checkpoint_restores_continuous_history_after_reconstruction`：阻塞角色结算写入，第一次 `finish_shutdown()` 等待超时不固定终态；释放写入后再次关闭并核对检查点与历史。
+- 共享执行器后首次全量回归有 3 项失败。原用例将 Runtime 的独立池当作前提。改为分别验证[提前关闭宿主执行器会明确拒绝新建任务](../../tests/m28/m28_lifecycle_test.cpp)、[普通线程全忙时仍能为已受理任务整理补充上下文](../../tests/m29/m29_lifecycle_test.cpp)、[父任务领取后占满普通线程仍可派发并收回两个子任务](../../tests/m34/m34_subagent_test.cpp)。这 3 项各连续通过 3 次。没有增加线程；不主张普通线程全忙时新建任务或领取命令仍可完成。
+- 验证结果：Linux Debug `cmake --build build/debug -j10` 成功，`ctest --test-dir build/debug -j5 --timeout 100 --output-on-failure` 全量 **221/221 通过**。`check_architecture.py`（沿用 16 条基线，无新增）、`check_platform_boundary.py`、`check_docs.py` 及 `git diff --check` 通过。
+- **仍未验证**：`ManagedConversation::open` 仍明确拒绝启动。Mira Maintainers 待唯一服务接入真实存储、模型和任务依赖后，再从同一公开入口验证持久收件、显式发布、关闭及重开。未接 Mirage，未做真实模型、跨平台或长时间反复重开验证。
 
 ## 3. M46-01 冻结：Chat Completions 思考字段归一化
 

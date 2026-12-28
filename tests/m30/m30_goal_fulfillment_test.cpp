@@ -824,7 +824,7 @@ int durable_task_admission_survives_runtime_restart() {
     const auto shutdown = runtime.request_shutdown();
     MIRA_CHECK(shutdown && shutdown.value().outcome(5s));
     MIRA_CHECK(runtime.finish_shutdown().clean);
-    fixture.host.runtime_ = std::make_unique<MiraRuntime>();
+    fixture.host.runtime_ = std::make_unique<MiraRuntime>(fixture.host.executor_);
     MIRA_CHECK(fixture.host.runtime_->initialize());
     MIRA_CHECK(!fixture.host.runtime_->task_snapshot(recorded.value().task));
     fixture.events = std::make_shared<FileEventStore>(fixture.root / "events");

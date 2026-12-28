@@ -1,3 +1,4 @@
+#include "support/runtime_executor.hpp"
 #include "support/test.hpp"
 
 #include <mira/adapters/simulator/simulator_environment.hpp>
@@ -12,7 +13,8 @@ int main() {
     using namespace mira;
     constexpr std::size_t kCommandCount = 10'000;
 
-    MiraRuntime runtime({2, 8, kCommandCount + 8});
+    mira::testing::RuntimeExecutor owner(2, 8, kCommandCount + 8);
+    MiraRuntime runtime(owner.executor);
     auto environment = std::make_shared<adapters::simulator::SimulatorEnvironment>(
         adapters::simulator::SimulatorSetup::single_display());
     const auto session = runtime.initialize(environment, 2s);

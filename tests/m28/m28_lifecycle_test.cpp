@@ -68,24 +68,24 @@ int run() {
         }
     }
 
-    // --- pure admission does not depend on the injected pool --------------
+    // --- new work cannot start on a stopped shared Executor ---------------
     {
         CoordinatorFixture fixture;
         if (!fixture.start()) {
             return 1;
         }
         const auto principal = make_principal();
-        // Context assembly is bounded pure formatting and no longer submits a
-        // same-pool preparation task. Stopping the injected executor therefore
-        // must not turn a valid input into a fake admission rejection.
+        // Simulate a premature host shutdown. Formatting is inline, but opening
+        // a new session requires the Runtime control lane on this same Executor.
         (void)fixture.executor_.shutdown(true);
         const auto admitted =
             fixture.submit(fixture.envelope("input-1", "open the report", principal));
         if (!admitted) {
             return 1;
         }
-        if (admitted.value().stage != InputStage::Routed) {
-            std::cerr << "pure admission must remain routable without the injected pool\n";
+        if (admitted.value().stage != InputStage::Rejected || !admitted.value().error ||
+            admitted.value().task_id || admitted.value().error->domain != "mira.runtime") {
+            std::cerr << "a stopped control lane must reject new work explicitly\n";
             return 1;
         }
     }
@@ -170,6 +170,8 @@ int run() {
         }
         // The coordinator releases its own state before the executor stops.
         fixture.coordinator_->shutdown();
+        if (!fixture.runtime_->finish_shutdown().clean)
+            return 1;
         const auto shutdown = fixture.executor_.shutdown(true);
         if (shutdown != kairo::ShutdownResult::Completed) {
             std::cerr << "the executor must stop cleanly after the coordinator\n";

@@ -51,7 +51,7 @@ struct PersistenceHarness final {
             std::cerr << "executor initialize failed\n";
             std::abort();
         }
-        runtime = std::make_unique<MiraRuntime>(RuntimeConfig{2, 16, 64});
+        runtime = std::make_unique<MiraRuntime>(executor);
         if (!runtime->initialize().has_value()) {
             std::cerr << "runtime initialize failed\n";
             std::abort();

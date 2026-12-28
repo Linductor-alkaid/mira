@@ -1,3 +1,4 @@
+#include "support/runtime_executor.hpp"
 #include "support/test.hpp"
 #include <mira/adapters/simulator/simulator_environment.hpp>
 #include <mira/runtime.hpp>
@@ -66,8 +67,9 @@ int runtime_transition_contract_is_closed() {
 }
 
 int uninitialized_and_failed_instances_can_be_finalized() {
+    kairo::Executor external;
     for (bool request_first : {false, true}) {
-        MiraRuntime runtime;
+        MiraRuntime runtime(external);
         if (request_first) {
             auto request = runtime.request_shutdown();
             MIRA_CHECK(!request && request.error().code == ErrorCode::InvalidState);
@@ -80,10 +82,15 @@ int uninitialized_and_failed_instances_can_be_finalized() {
         MIRA_CHECK(!runtime.request_shutdown());
         MIRA_CHECK(runtime.finish_shutdown().diagnostic == report.diagnostic);
     }
-    for (auto config : {RuntimeConfig{0, 8, 16}, RuntimeConfig{1, 0, 16}, RuntimeConfig{1, 8, 0}}) {
-        MiraRuntime runtime(config);
+    MIRA_CHECK(!external.get_completion_status().is_initialized);
+    for (bool stopped : {false, true}) {
+        if (stopped) {
+            MIRA_CHECK(external.initialize(kairo::ExecutorConfig{}));
+            MIRA_CHECK(external.shutdown(true) == kairo::ShutdownResult::Completed);
+        }
+        MiraRuntime runtime(external);
         auto initialized = runtime.initialize();
-        MIRA_CHECK(!initialized && initialized.error().code == ErrorCode::InvalidArgument);
+        MIRA_CHECK(!initialized && initialized.error().code == ErrorCode::InvalidState);
         MIRA_CHECK(runtime.state() == RuntimeState::Failed);
         MIRA_CHECK(!runtime.initialize());
         MIRA_CHECK(runtime.state() == RuntimeState::Failed);
@@ -93,12 +100,16 @@ int uninitialized_and_failed_instances_can_be_finalized() {
         const auto report = runtime.finish_shutdown();
         MIRA_CHECK(report.clean && report.state == RuntimeState::Stopped);
         MIRA_CHECK(runtime.scheduling_metrics().accepted == 0);
+        MIRA_CHECK(!external.get_completion_status().is_running);
+        if (!stopped)
+            MIRA_CHECK(!external.get_completion_status().is_initialized);
     }
     return 0;
 }
 
 int normal_shutdown_closes_admission_and_is_idempotent() {
-    MiraRuntime runtime({1, 16, 32});
+    mira::testing::RuntimeExecutor owner(1, 16, 32);
+    MiraRuntime runtime(owner.executor);
     MIRA_CHECK(runtime.initialize());
     MIRA_CHECK(!runtime.initialize());
     MIRA_CHECK(runtime.state() == RuntimeState::Running);
@@ -122,6 +133,8 @@ int normal_shutdown_closes_admission_and_is_idempotent() {
     MIRA_CHECK(runtime.session_snapshot(session.value().id).value().state == SessionState::Closed);
     MIRA_CHECK(runtime.finish_shutdown().diagnostic == report.diagnostic);
     MIRA_CHECK(!runtime.initialize());
+    MIRA_CHECK(owner.executor.get_completion_status().is_running);
+    MIRA_CHECK(owner.executor.submit_auto([] { return 42; }).get() == 42);
     return 0;
 }
 
@@ -141,7 +154,8 @@ struct InterruptGate final {
 int rejected_shutdown_still_settles_tasks() {
     InterruptGate gate;
     auto entered = gate.entered.get_future();
-    MiraRuntime runtime({1, 32, 8});
+    mira::testing::RuntimeExecutor owner(1, 32, 8);
+    MiraRuntime runtime(owner.executor);
     // Release before Runtime destruction on every early assertion failure.
     struct ReleaseOnExit final {
         InterruptGate &gate;
@@ -199,7 +213,8 @@ int rejected_shutdown_still_settles_tasks() {
 
 int failed_release_is_not_reported_as_clean() {
     for (unsigned mode : {0U, 1U, 2U}) {
-        MiraRuntime runtime({1, 16, 32});
+        mira::testing::RuntimeExecutor owner(1, 16, 32);
+        MiraRuntime runtime(owner.executor);
         MIRA_CHECK(runtime.initialize());
         auto bad = std::make_shared<ProbeEnvironment>();
         bad->on_interrupt = [mode]() -> Result<void> {
@@ -235,7 +250,8 @@ int failed_release_is_not_reported_as_clean() {
 }
 
 int control_callback_cannot_finalize_itself() {
-    MiraRuntime runtime;
+    mira::testing::RuntimeExecutor owner;
+    MiraRuntime runtime(owner.executor);
     MIRA_CHECK(runtime.initialize());
     auto environment = std::make_shared<ProbeEnvironment>();
     ShutdownReport nested;
@@ -254,7 +270,8 @@ int control_callback_cannot_finalize_itself() {
 }
 
 int durable_task_is_published_only_after_recording() {
-    MiraRuntime runtime({1, 16, 32});
+    mira::testing::RuntimeExecutor owner(1, 16, 32);
+    MiraRuntime runtime(owner.executor);
     MIRA_CHECK(runtime.initialize());
     const auto session = runtime.open_session(std::make_shared<ProbeEnvironment>());
     MIRA_CHECK(session && session.value().command.outcome(2s));
@@ -314,7 +331,8 @@ int initialization_and_stop_cannot_revive_finalized_runtime() {
     config.max_in_flight_tasks = 8;
     MIRA_CHECK(callers.initialize(config));
     for (unsigned round = 0; round < 24; ++round) {
-        MiraRuntime runtime({1, 8, 16});
+        mira::testing::RuntimeExecutor owner(1, 8, 16);
+        MiraRuntime runtime(owner.executor);
         std::promise<void> start;
         auto ready = start.get_future().share();
         auto init = callers.submit_auto([&] {
@@ -363,7 +381,8 @@ int check_late_rejection(MiraRuntime &runtime, TaskId id, TaskState expected) {
 }
 
 int late_start_rejection_preserves_task() {
-    MiraRuntime runtime;
+    mira::testing::RuntimeExecutor owner;
+    MiraRuntime runtime(owner.executor);
     MIRA_CHECK(runtime.initialize());
     const auto session = runtime.open_session(std::make_shared<ProbeEnvironment>());
     MIRA_CHECK(session && session.value().command.outcome(2s));
@@ -389,7 +408,8 @@ int late_start_rejection_preserves_task() {
 }
 
 int durable_completion_freezes_evidence_until_acknowledged() {
-    MiraRuntime runtime({1, 16, 32});
+    mira::testing::RuntimeExecutor owner(1, 16, 32);
+    MiraRuntime runtime(owner.executor);
     MIRA_CHECK(runtime.initialize());
     const auto session = runtime.open_session(std::make_shared<ProbeEnvironment>());
     MIRA_CHECK(session && session.value().command.outcome(2s));

@@ -193,7 +193,7 @@ inline std::vector<BuiltinToolSpec> register_subagent_tools(SubagentCoordinator 
 }
 
 struct AdmittedTask final {
-    explicit AdmittedTask(ConversationFixture &model) : fixture(model) {
+    explicit AdmittedTask(ConversationFixture &model) : fixture(model), runtime(model.executor_) {
         const auto session =
             runtime.initialize(std::make_shared<adapters::simulator::SimulatorEnvironment>(), 3s);
         const auto submitted = runtime.submit_task(

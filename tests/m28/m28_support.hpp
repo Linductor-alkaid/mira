@@ -99,7 +99,7 @@ class CoordinatorFixture final {
         executor_config.max_threads = 2;
         executor_config.queue_capacity = 32;
         (void)executor_.initialize(executor_config);
-        runtime_ = std::make_unique<MiraRuntime>(RuntimeConfig{2, 16, 64});
+        runtime_ = std::make_unique<MiraRuntime>(executor_);
         (void)runtime_->initialize();
         events_ = std::make_shared<MemoryEventStore>();
         environment_ = std::make_shared<test::FakeEnvironment>();

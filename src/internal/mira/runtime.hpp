@@ -16,17 +16,8 @@
 
 namespace mira {
 
-struct RuntimeConfig final {
-    std::size_t worker_threads = 2;
-    std::size_t executor_queue_capacity = 64;
-    std::size_t max_in_flight = 1024;
-    // Stable identity for durable event recovery across Runtime reconstruction.
-    // When absent, each Runtime instance gets a fresh process/runtime identity.
-    std::optional<RuntimeId> stable_runtime_id{};
-};
-
 // Dependencies used by MiraRuntime to create and own exactly one memory service.
-// The Runtime supplies its Executor; callers only supply durable memory, events,
+// The Runtime passes on the borrowed Executor; callers only supply durable memory, events,
 // and the processor/configuration policy.
 struct MemoryAgentRuntimeConfig final {
     std::shared_ptr<IMemory> memory;
@@ -125,7 +116,10 @@ struct SessionSnapshot final {
 
 class MiraRuntime final {
   public:
-    explicit MiraRuntime(RuntimeConfig config = {});
+    // The external owner starts the Executor before initialize() and keeps it
+    // running until all borrowing services have closed. Only the event identity
+    // is reused across runtime reconstruction, not workers or control state.
+    explicit MiraRuntime(kairo::Executor &executor, std::optional<RuntimeId> stable_runtime_id = {});
     ~MiraRuntime();
     MiraRuntime(const MiraRuntime &) = delete;
     MiraRuntime &operator=(const MiraRuntime &) = delete;
@@ -139,8 +133,7 @@ class MiraRuntime final {
     // conversation entry.
     Result<void> configure_agent_role_runtime(AgentRoleRuntimeConfig config);
     // Internal Core seam: the Runtime constructs, initializes, owns and closes
-    // the single MemoryAgentService with its own Executor. This is deliberately
-    // separate from the legacy InteractionCoordinator injection path.
+    // the single MemoryAgentService on the same Executor as the other roles.
     Result<void> configure_memory_agent_service(MemoryAgentRuntimeConfig config);
     [[nodiscard]] bool agent_role_runtime_configured() const noexcept;
     [[nodiscard]] bool memory_agent_service_configured() const noexcept;
@@ -151,7 +144,7 @@ class MiraRuntime final {
     Result<void> close_agent_role_runtime(std::chrono::milliseconds timeout);
     // Single-environment embedding. The external owner waits for setup before
     // publishing the runtime. The returned identity is for supervision and
-    // workflow binding. Failed setup after executor startup drains the runtime.
+    // workflow binding. Failed setup drains only this runtime.
     Result<SessionId> initialize(std::shared_ptr<IEnvironment> environment,
                                  std::chrono::milliseconds command_wait,
                                  PrincipalContext principal = {});
@@ -198,7 +191,7 @@ class MiraRuntime final {
     [[nodiscard]] RuntimeState state() const noexcept;
     [[nodiscard]] SchedulingMetricsSnapshot scheduling_metrics() const;
     // External owner only. Consumes registered submission futures, performs at
-    // most one shutdown admission retry, then closes the context and Executor.
+    // most one shutdown admission retry, then closes only its own control context.
     // Failed environment release yields clean=false/Failed; repeated completed
     // finalization returns the same report. Own control callbacks are rejected.
     ShutdownReport finish_shutdown();
