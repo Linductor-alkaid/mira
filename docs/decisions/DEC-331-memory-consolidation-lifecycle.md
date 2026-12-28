@@ -562,6 +562,11 @@ trim 水位。它不再从角色运行时伪造一个缺少 system prompt、工�
 专用请求，也不新增第二套 token counter。Record 失败不裁切原始历史；检查点持久化不再隐式套用条目数或
 JSON 字节数上限。
 
+M48-05x：工具协议完整不等于对话完整。长度窗口释放时只在较早回合的最终回答之后切分，
+不能只删问题、留下孤立回答，也不能从一轮的工具调用中间开始保留。最近一轮的来信、
+工具往返和回答一起保留；没有可释放的完整旧回合时，不为达到 trim 水位强行清空前文。
+使用已有角色输出标记和请求历史，不另建回合索引，不改变 Record 的触发条件。
+
 代码证据：`src/model/conversation_loop.cpp` 在真实 `ModelGateway::infer()` 返回后保存
 `PreparedModelContext` 和请求前历史；`src/model/agent_role_runtime_context.cpp` 的
 `role_memory_window_ready()` 读取真实 checkpoint 水位，`release_role_history_window()` 使用同一

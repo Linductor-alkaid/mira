@@ -256,7 +256,6 @@ Result<void> AgentRoleRuntime::release_role_history_window(
         return role_error(ErrorCode::InvalidState,
                           "role history has no provider context admission");
 
-    std::vector<ModelInputItem> trimmed;
     {
         const std::lock_guard lock(mutex_);
         auto *active = active_role(role);
@@ -266,50 +265,34 @@ Result<void> AgentRoleRuntime::release_role_history_window(
             return role_error(ErrorCode::InvalidState,
                               "role history has an unfinished protocol exchange");
 
-        // Use the admission result from the real provider request. Its item
-        // audits are the same token estimates used for the request, so this
-        // release path does not create a second tokenizer or a history-only
-        // approximation of the model context.
-        trimmed = active->history;
         const auto &admission = *result.last_context_admission;
         const auto target = static_cast<std::uint64_t>(
             static_cast<double>(admission.budget.input_budget_tokens) *
             ContextLimits{}.trim_watermark);
-        std::vector<std::uint64_t> history_tokens;
-        history_tokens.reserve(result.last_request_history.size());
-        for (std::size_t index = 0; index < result.last_request_history.size(); ++index) {
-            // ConversationLoop builds exactly one system and one request
-            // envelope before replaying its working history.
-            const auto audit_index = index + 2;
-            history_tokens.push_back(audit_index < admission.item_audit.size()
-                                         ? admission.item_audit[audit_index].estimated_tokens
-                                         : 0);
-        }
-        std::uint64_t estimated = admission.budget.estimated_tokens;
-        std::size_t removable = std::min(result.last_request_history.size(), trimmed.size());
-        const auto erase_front = [&] {
-            if (trimmed.empty())
-                return;
-            trimmed.erase(trimmed.begin());
-            if (removable > 0)
-                --removable;
-            if (!history_tokens.empty()) {
-                estimated = estimated > history_tokens.front()
-                                ? estimated - history_tokens.front()
-                                : 0;
-                history_tokens.erase(history_tokens.begin());
-            }
-        };
-
-        while (!trimmed.empty() && removable > 0 && estimated >= target) {
-            erase_front();
-            while (!trimmed.empty() && removable > 0 &&
-                   !continuous_support::complete_protocol(trimmed))
-                erase_front();
-        }
-        if (trimmed.size() >= active->history.size())
+        auto estimated = admission.budget.estimated_tokens;
+        if (estimated < target)
             return {};
-        active->history = std::move(trimmed);
+
+        // The current answer was appended after the last request. Only final
+        // answers already in that request can end a removable older turn.
+        const auto limit = std::min(result.last_request_history.size(), active->history.size());
+        std::size_t release = 0;
+        for (std::size_t index = 0; index < limit; ++index) {
+            // The system and request envelopes precede the history in admission.
+            const auto audit_index = index + 2;
+            if (audit_index >= admission.item_audit.size())
+                break;
+            estimated -= std::min(estimated, admission.item_audit[audit_index].estimated_tokens);
+            if (active->history[index].provenance.source != continuous_support::kRoleOutputSource)
+                continue;
+            release = index + 1;
+            if (estimated < target)
+                break;
+        }
+        if (!release)
+            return {};
+        active->history.erase(active->history.begin(),
+                              active->history.begin() + static_cast<std::ptrdiff_t>(release));
     }
     if (auto recorded = append_event(
             "MiraAgentRoleHistoryWindowReleased",

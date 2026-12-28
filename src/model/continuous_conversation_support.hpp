@@ -13,6 +13,8 @@
 
 namespace mira::continuous_support {
 
+inline constexpr char kRoleOutputSource[] = "mira.role.output.v1";
+
 inline void add_counter(std::uint64_t &value, std::uint64_t amount = 1) {
     value = amount > std::numeric_limits<std::uint64_t>::max() - value
                 ? std::numeric_limits<std::uint64_t>::max()

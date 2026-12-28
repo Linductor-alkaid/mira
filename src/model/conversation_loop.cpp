@@ -106,7 +106,7 @@ void ConversationLoop::retain_role_output(std::string text) {
     ModelInputItem answer;
     answer.role = ModelRole::Assistant;
     answer.authority = Sensitivity::Internal;
-    answer.provenance.source = "mira.role.output.v1";
+    answer.provenance.source = continuous_support::kRoleOutputSource;
     answer.content.emplace_back(TextPart{std::move(text), Sensitivity::Internal});
     working_history_->push_back(std::move(answer));
 }

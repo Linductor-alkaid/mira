@@ -175,6 +175,63 @@ int cross_task_handoff_blocks_memory_recording_until_task_settles() {
     return 0;
 }
 
+int history_window_keeps_the_latest_exchange(bool large_first) {
+    MemoryAgentFixture memory_fixture;
+    ConversationFixture model;
+    model.profile_->capabilities.limits.max_context_tokens = 4096;
+    model.profile_->capabilities.limits.max_output_tokens = 512;
+    auto events = std::make_shared<SubagentTestLog>();
+    PrincipalContext principal;
+    principal.tenant_id = TenantId::generate();
+    principal.user_id = UserId::generate();
+    principal.identity_version = 1;
+    MemoryAgentRuntimeConfig memory;
+    memory.memory = memory_fixture.memory;
+    memory.events = events;
+    memory.processor = [](const MemoryAgentInput &, const OperationContext &)
+        -> Result<MemoryAgentProposal> { return MemoryAgentProposal{}; };
+    MiraRuntime runtime;
+    MIRA_CHECK(runtime.initialize(std::make_shared<adapters::simulator::SimulatorEnvironment>(),
+                                  3s, principal));
+    MIRA_CHECK(runtime.configure_memory_agent_service(std::move(memory)));
+    auto probe = std::make_shared<SubagentProbe>();
+    probe->script = {text_response("old answer"), text_response("recent answer"),
+                     text_response("continued")};
+    AgentRoleRuntimeConfig roles(events);
+    roles.loop.router = model.router_;
+    roles.loop.profile = model.profile_->id;
+    roles.loop.providers = {std::make_shared<SubagentProbeProvider>(*model.profile_, probe)};
+    roles.loop.tools = model.registry_;
+    MIRA_CHECK(runtime.configure_agent_role_runtime(std::move(roles)));
+
+    // Both layouts cross the checkpoint watermark on the second request.
+    // Removing one large input would orphan either the old or the latest answer.
+    const std::string payload(1100, 'x');
+    MIRA_CHECK(runtime.accept_external_agent_message(
+        {"first", large_first ? "old question" + payload : "old question"}));
+    MIRA_CHECK(events->wait("MiraAgentRoleCheckpoint"));
+    MIRA_CHECK(events->count("MiraAgentRoleHistoryWindowReleased") == 0);
+    MIRA_CHECK(runtime.accept_external_agent_message(
+        {"second", large_first ? "recent question" : "recent question" + payload}));
+    MIRA_CHECK(events->wait("MiraAgentRoleCheckpoint", 2));
+    MIRA_CHECK(events->count("MiraAgentRoleHistoryWindowReleased") == 1);
+    MIRA_CHECK(runtime.accept_external_agent_message({"next", "continue"}));
+    MIRA_CHECK(events->wait("MiraAgentRoleCheckpoint", 3));
+    MIRA_CHECK(runtime.finish_shutdown().clean);
+    const auto requests = probe->recorded();
+    MIRA_CHECK(requests.size() == 3);
+    std::vector<std::string> history;
+    for (const auto &item : requests.back().input)
+        if (item.provenance.source == "mira.role.message.v1" ||
+            item.provenance.source == "mira.role.output.v1")
+            history.push_back(std::get<TextPart>(item.content.front()).text);
+    MIRA_CHECK(history.size() == 3);
+    MIRA_CHECK(history[0].find("recent question") != std::string::npos);
+    MIRA_CHECK(history[1] == "recent answer");
+    MIRA_CHECK(history[2].find("continue") != std::string::npos);
+    return 0;
+}
+
 int role_settlement_is_recorded_by_the_runtime_memory_agent() {
     MemoryAgentFixture memory_fixture;
     ConversationFixture model;
@@ -280,6 +337,8 @@ int role_settlement_is_recorded_by_the_runtime_memory_agent() {
 } // namespace
 
 int main() {
+    for (const bool large_first : {true, false})
+        MIRA_CHECK(history_window_keeps_the_latest_exchange(large_first) == 0);
     if (cross_task_handoff_blocks_memory_recording_until_task_settles())
         return 1;
     return role_settlement_is_recorded_by_the_runtime_memory_agent();
