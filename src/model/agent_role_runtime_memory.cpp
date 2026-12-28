@@ -4,7 +4,6 @@
 #include <chrono>
 #include <map>
 #include <mutex>
-#include <set>
 #include <vector>
 
 namespace mira {
@@ -189,11 +188,14 @@ Result<AgentRoleRuntime::RoleMemoryPrefix> AgentRoleRuntime::find_role_memory_pr
 
     // Schedules can carry the sender's or the target's task id; role delivery
     // receipts need not carry either. Match them in session order by message id.
+    struct Schedule {
+        SessionSequence previous_settlement;
+        std::optional<TaskId> target;
+    };
     RoleMemoryPrefix prefix;
-    std::map<std::string, std::optional<TaskId>> pending;
+    std::map<std::string, Schedule> pending;
     std::optional<SettledTasks> settled;
-    std::set<TaskId> included;
-    std::size_t closed_handoffs = 0;
+    std::map<TaskId, SessionSequence> handoffs;
     const auto consume = [&](const EventEnvelope &event) {
         const auto &type = event.payload.type;
         if (is_role_settlement(event, task)) {
@@ -201,10 +203,6 @@ Result<AgentRoleRuntime::RoleMemoryPrefix> AgentRoleRuntime::find_role_memory_pr
                            event.timestamp.wall >= *cutoff))
                 return;
             prefix.latest = event.session_sequence;
-            if (pending.empty()) {
-                prefix.closed = prefix.latest;
-                closed_handoffs = prefix.handoffs.size();
-            }
             return;
         }
         if (type != "MiraAgentMessageScheduled" && type != "MiraAgentMessageDelivered" &&
@@ -214,23 +212,24 @@ Result<AgentRoleRuntime::RoleMemoryPrefix> AgentRoleRuntime::find_role_memory_pr
         const auto *id = payload ? payload.value().find("message_id") : nullptr;
         if (!id || !id->as_string() || id->as_string()->empty()) {
             if (type == "MiraAgentMessageScheduled" && event.task_id == task)
-                pending.emplace(event.event_id.to_string(), std::nullopt);
+                pending.emplace(event.event_id.to_string(), Schedule{prefix.latest, std::nullopt});
             return;
         }
         if (type == "MiraAgentMessageScheduled") {
             const auto *sender = payload.value().find("sender");
             const auto *kind = payload.value().find("recipient_kind");
             if (event.task_id == task)
-                pending.emplace(*id->as_string(), std::nullopt);
+                pending.emplace(*id->as_string(), Schedule{prefix.latest, std::nullopt});
             else if (sender && sender->as_string() && *sender->as_string() == agent_role_name(role) &&
                      kind && kind->as_string() && *kind->as_string() == "task" && event.task_id)
-                pending.emplace(*id->as_string(), event.task_id);
+                pending.emplace(*id->as_string(), Schedule{prefix.latest, event.task_id});
             return;
         }
         const auto message = pending.find(*id->as_string());
         if (message == pending.end())
             return;
-        if (type == "MiraAgentMessageDelivered" && message->second) {
+        const auto &schedule = message->second;
+        if (type == "MiraAgentMessageDelivered" && schedule.target) {
             if (!settled) {
                 auto ranges = settled_task_ranges(*events_, runtime_id_);
                 settled.emplace();
@@ -239,11 +238,12 @@ Result<AgentRoleRuntime::RoleMemoryPrefix> AgentRoleRuntime::find_role_memory_pr
             }
             // Keep an unresolved handoff open, including an unreadable task
             // index. It cannot invalidate an earlier closed settlement.
-            const auto target = settled->find(*message->second);
-            if (target == settled->end())
+            if (!settled->contains(*schedule.target))
                 return;
-            if (included.insert(target->first).second)
-                prefix.handoffs.push_back(target->second);
+            // Repeated sends to one task may be delivered out of order.
+            auto [first, inserted] = handoffs.emplace(*schedule.target, schedule.previous_settlement);
+            if (!inserted)
+                first->second = std::min(first->second, schedule.previous_settlement);
         }
         pending.erase(message);
     };
@@ -291,9 +291,14 @@ Result<AgentRoleRuntime::RoleMemoryPrefix> AgentRoleRuntime::find_role_memory_pr
         }
     }
 
-    // A later turn can contain both a finished task and an open handoff.
-    // Neither belongs to the earlier safe prefix.
-    prefix.handoffs.resize(closed_handoffs);
+    // A receipt can follow the sender's last turn. Only still-open schedules
+    // limit the prefix, each to the last eligible settlement before the send.
+    prefix.closed = prefix.latest;
+    for (const auto &[id, schedule] : pending)
+        prefix.closed = std::min(prefix.closed, schedule.previous_settlement);
+    for (const auto &[target, previous_settlement] : handoffs)
+        if (previous_settlement < prefix.closed)
+            prefix.handoffs.push_back(settled->at(target));
     return prefix;
 }
 

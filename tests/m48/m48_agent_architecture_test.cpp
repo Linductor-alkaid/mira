@@ -754,17 +754,48 @@ int delayed_message_waits_then_wakes_and_records_delivery() {
 }
 
 int delayed_message_wakes_the_decision_role() {
+    mira::testing::MemoryAgentFixture memory;
+    std::mutex mutex;
+    std::vector<AgentRole> turns;
+    std::vector<std::string> outward_events;
     RoleFixture fixture;
+    fixture.principal = memory.principal;
     const auto due = WallTimePoint{std::chrono::system_clock::now().time_since_epoch()} + 500ms;
     fixture.outward->script = {send_message_call_at("decision", "delayed fact", due),
                                text_response("scheduled")};
     fixture.decision->script = {text_response("decision received")};
     MIRA_CHECK(fixture.configure());
+    MemoryAgentRuntimeConfig config;
+    config.memory = memory.memory;
+    config.events = fixture.roles_log;
+    config.processor = [&](const MemoryAgentInput &input,
+                           const OperationContext &) -> Result<MemoryAgentProposal> {
+        if (input.mode == MemoryAgentMode::Record) {
+            const std::lock_guard lock(mutex);
+            for (const auto &event : input.events) {
+                if (event.payload.type == "MiraAgentRoleLoopSettled")
+                    turns.push_back(input.work.role);
+                if (input.work.role == AgentRole::Outward)
+                    outward_events.push_back(event.payload.type);
+            }
+        }
+        return MemoryAgentProposal{};
+    };
+    MIRA_CHECK(fixture.runtime->configure_memory_agent_service(std::move(config)));
     MIRA_CHECK(fixture.runtime->accept_external_agent_message({"timer-decision-1", "start"}));
     MIRA_CHECK(fixture.roles_log->wait("MiraAgentRoleLoopSettled"));
+    MIRA_CHECK(fixture.roles_log->wait("MiraAgentRoleMemoryDeferred"));
+    MIRA_CHECK(fixture.roles_log->count("MiraAgentRoleMemoryTimeWindowRecorded") == 0);
     MIRA_CHECK(fixture.decision->recorded().empty());
     MIRA_CHECK(fixture.roles_log->wait("MiraAgentMessageDelivered"));
     MIRA_CHECK(fixture.roles_log->wait("MiraAgentRoleLoopSettled", 2));
+    MIRA_CHECK(fixture.roles_log->wait("MiraAgentRoleMemoryTimeWindowRecorded", 2));
+    MIRA_CHECK(fixture.runtime->finish_shutdown().clean);
+    MIRA_CHECK(std::ranges::count(turns, AgentRole::Outward) == 1);
+    MIRA_CHECK(std::ranges::count(turns, AgentRole::Decision) == 1);
+    MIRA_CHECK(std::ranges::count(outward_events, "MiraAgentMessageScheduled") == 1);
+    MIRA_CHECK(outward_events.back() == "MiraAgentRoleLoopSettled");
+    MIRA_CHECK(fixture.outward->recorded().size() == 2);
     MIRA_CHECK(fixture.decision->recorded().size() == 1);
     MIRA_CHECK(request_text(fixture.decision->recorded().front()).find("delayed fact") !=
                std::string::npos);

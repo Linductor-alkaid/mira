@@ -246,7 +246,19 @@ int open_internal_message_defers_time_window_recording() {
         MIRA_CHECK(!processor_cv.wait_for(lock, 300ms, [&] { return processor_called; }));
     }
     MIRA_CHECK(event_store->injected_.load());
+    const auto sources = events->read_sources({"MiraAgentRoleLoopSettled"});
+    MIRA_CHECK(sources && sources.value().sources.size() == 1);
+    AppendRequest skipped;
+    skipped.runtime_id = sources.value().sources.front().runtime;
+    skipped.session_id = sources.value().sources.front().session;
+    skipped.event_id = EventId::generate();
+    skipped.payload = {"MiraAgentMessageSkipped", R"({"message_id":"mira-test-open-message"})",
+                       EventClass::State};
+    MIRA_CHECK(events->append(skipped));
+    MIRA_CHECK(events->wait("MiraAgentRoleMemoryTimeWindowRecorded"));
     MIRA_CHECK(runtime.finish_shutdown().clean);
+    MIRA_CHECK(processor_called);
+    MIRA_CHECK(outward->recorded().size() == 1);
     return 0;
 }
 
@@ -315,7 +327,7 @@ int time_window_records_closed_turn_before_pending_task_then_catches_up() {
     AppendRequest entry;
     entry.runtime_id = sources.value().sources.front().runtime;
     entry.session_id = sources.value().sources.front().session;
-    const auto handoff = [&](TaskId task, std::string id) {
+    const auto schedule = [&](TaskId task, std::string id) {
         entry.task_id = task;
         entry.event_id = EventId::generate();
         entry.payload = {"MiraAgentMessageScheduled",
@@ -323,18 +335,22 @@ int time_window_records_closed_turn_before_pending_task_then_catches_up() {
                                                           {"recipient_kind", "task"},
                                                           {"recipient", task.to_string()}}),
                          EventClass::State};
-        if (!events->append(entry))
-            return false;
+        return events->append(entry).has_value();
+    };
+    const auto deliver = [&](TaskId task, std::string id) {
+        entry.task_id = task;
         entry.event_id = EventId::generate();
         entry.payload = {"MiraAgentMessageDelivered", to_json_string(JsonValue::Object{{"message_id", id}}),
                          EventClass::State};
         return events->append(entry).has_value();
     };
-    MIRA_CHECK(handoff(finished, "ready"));
-    MIRA_CHECK(handoff(finished, "same-task"));
-    MIRA_CHECK(handoff(target, "handoff"));
+    MIRA_CHECK(schedule(finished, "ready") && deliver(finished, "ready"));
+    MIRA_CHECK(schedule(finished, "same-task") && deliver(finished, "same-task"));
+    MIRA_CHECK(schedule(target, "handoff"));
     MIRA_CHECK(runtime.accept_external_agent_message({"turn-2", "wait for task"}));
     MIRA_CHECK(events->wait("MiraAgentRoleLoopSettled", 2));
+    // The receipt follows the turn; the task still has to settle separately.
+    MIRA_CHECK(deliver(target, "handoff"));
 
     EventSliceQuery query;
     query.session_id = entry.session_id;

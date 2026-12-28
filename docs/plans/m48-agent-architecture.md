@@ -64,7 +64,7 @@
     验证结算期间关闭后重建可接续前文，取消先发生时不保存该轮，存储错误仍可见。
     验证记录（2026-12-21）：仓库外临时 main 用 Debug 目标的编译、链接参数单跑原重建用例，
     修改前首次即返回 `InvalidState: role checkpoint is not available`。关闭发生在二次 stop 检查与
-    检查点加锁之间会误报，早一步则直接跳过写入。[回归测试](../../tests/m48/m48_agent_architecture_test.cpp#L962)
+    检查点加锁之间会误报，早一步则直接跳过写入。[回归测试](../../tests/m48/m48_agent_architecture_test.cpp#L993)
     用事件库回调暂停结算写入，先请求零等待关闭，再放行并等候正常关闭；旧实现未写检查点。
     修复后两种关闭时序均写一次检查点，重建后的模型请求包含前次输入、回答和新追问。取消测试检查
     后续请求不含被取消的输入和回答；注入检查点写入失败，关闭返回 `DataLoss`。原重建用例单跑
@@ -177,7 +177,7 @@
     一次生成 `RoleMessageInjected` 的正文、字节数、摘要和接收时间。原来回调在当前消息追加到
     上下文之前读取队尾，导致首条没有正文、后续条目误用前一条正文。此次只修正新事件，不回填旧事件。
     验证记录（2026-12-21）：Linux Debug、模拟器和脚本模型。修改前，两个新增断言分别在
-    事件正文比对和会话投影处失败。修复后，[角色收件测试](../../tests/m48/m48_agent_architecture_test.cpp#L1030)
+    事件正文比对和会话投影处失败。修复后，[角色收件测试](../../tests/m48/m48_agent_architecture_test.cpp#L1061)
     在首次推理期间再送入两条消息，逐条对比三条事件与第二次模型请求的正文、字节数及摘要；
     [时间窗口测试](../../tests/m48/m48_role_memory_time_window_test.cpp#L63) 从实际 Record 输入投影出
     唯一的外来消息，核对发送方、正文及接收时间。两项 `--repeat until-fail:3` 均通过。
@@ -187,7 +187,7 @@
   - [x] `M48-05u` 跳过没有新增内容的角色窗口整理。按 [DEC-331 §4.3](../decisions/DEC-331-memory-consolidation-lifecycle.md)
     与 [DEC-333 §3](../decisions/DEC-333-memory-agent-multi-source-record-read.md)，在分配 Record 作业前
     检查角色和交接任务的现有游标，全部读完时不启动 worker，也不重复写入时间窗口整理成功事件。
-    验证记录（2026-12-21）：Linux Debug、模拟器与脚本模型。修改前，[时间窗口测试](../../tests/m48/m48_role_memory_time_window_test.cpp#L387)
+    验证记录（2026-12-21）：Linux Debug、模拟器与脚本模型。修改前，[时间窗口测试](../../tests/m48/m48_role_memory_time_window_test.cpp#L403)
     在首轮已整理、次轮交接尚未结算时等到三次后续扫描，作业启动数不变的断言失败。旧实现
     在 worker 内才发现无需处理，不是重复调用模型。[多来源测试](../../tests/m48/m48_memory_multi_source_recording_test.cpp#L91)
     检查较早前缀可跳过、角色不变时仍补记未读任务，重复提交该范围不再启动作业。
@@ -208,6 +208,17 @@
     `ctest --test-dir build/debug -R '^mira_(m48_.*|m36_memory_agent.*|m3_(agent_loop|conversation_loop|conversation_projection|assistant_speech|tool|tool_executor|tool_loop))_test$' -j3 --output-on-failure`
     17/17 通过；架构、文档与 `git diff --check` 检查通过。
     只验证到整理输入，不代表记忆模型采纳、真实渠道投递或查证送达。
+  - [x] `M48-05w` 迟到的内部消息回执解除发送回合的整理等待。按
+    [DEC-331 §4.2](../decisions/DEC-331-memory-consolidation-lifecycle.md)，现有时间窗口扫描按调度
+    位置判断消息属于哪个回合，扫描完再用仍未结算的消息确定可整理范围，不额外唤醒发送方。
+    验证记录（2026-12-21）：Linux Debug、模拟器、脚本模型。修改前，[定时投递](../../tests/m48/m48_agent_architecture_test.cpp#L756)
+    和[注入跳过回执](../../tests/m48/m48_role_memory_time_window_test.cpp#L195)均超时等不到发送回合的整理。
+    修复后，对外角色定时发给决策角色，投递前不整理，投递后两方各整理一个回合，对外角色仍仅
+    推理两次，整理输入止于原结算点；跳过也能解除等待。[任务交接](../../tests/m48/m48_role_memory_time_window_test.cpp#L265)
+    的投递回执晚于角色结算时，仍等待任务有效结算，先前完整回合可独立整理。重建相关目标后，
+    `ctest --test-dir build/debug -R '^mira_(m48_.*|m36_memory_agent.*)_test$' -j3 --output-on-failure`
+    10/10 通过。角色架构和时间窗口测试 `--repeat until-fail:3` 均通过；架构、文档与
+    `git diff --check` 检查通过。本项不改变投递机制，不验证跨重启恢复。
   - [x] 移除 `InteractionCoordinator` 的历史记忆装配路径：删除 `set_memory_service()`、
     `MemoryWork`/settled-memory 恢复、偏好意图和忘记 API 及其旧实现文件；保留协调器的输入台账、
     路由、投递和宿主控制职责。旧 M30 协调器记忆测试不迁移为新入口；直接记忆与 M48 Runtime
