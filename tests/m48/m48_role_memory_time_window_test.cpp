@@ -236,10 +236,115 @@ int open_internal_message_defers_time_window_recording() {
     return 0;
 }
 
+int time_window_records_closed_turn_before_pending_task_then_catches_up() {
+    MemoryAgentFixture memory_fixture;
+    ConversationFixture model;
+    auto outward = std::make_shared<SubagentProbe>();
+    auto events = std::make_shared<SubagentTestLog>();
+    const auto target = TaskId::generate();
+    PrincipalContext principal;
+    principal.tenant_id = TenantId::generate();
+    principal.user_id = UserId::generate();
+    principal.identity_version = 1;
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::vector<EventId> recorded;
+    MemoryAgentRuntimeConfig memory_config;
+    memory_config.memory = memory_fixture.memory;
+    memory_config.events = events;
+    memory_config.processor = [&](const MemoryAgentInput &input,
+                                  const OperationContext &) -> Result<MemoryAgentProposal> {
+        if (input.mode == MemoryAgentMode::Record) {
+            const std::lock_guard lock(mutex);
+            for (const auto &event : input.events)
+                if (event.payload.type == "MiraAgentRoleLoopSettled")
+                    recorded.push_back(event.event_id);
+            cv.notify_all();
+        }
+        return MemoryAgentProposal{};
+    };
+
+    MiraRuntime runtime;
+    MIRA_CHECK(runtime.initialize(std::make_shared<adapters::simulator::SimulatorEnvironment>(),
+                                  3s, principal));
+    BuiltinToolSpec send;
+    send.wire_name = "send_message";
+    outward->resolve_tool_names = true;
+    outward->script = {
+        tool_call_response(send, R"({"recipient":"self","content":"follow up"})"),
+        text_response("first turn"), text_response("second turn")};
+    AgentRoleRuntimeConfig roles(events);
+    roles.loop.router = model.router_;
+    roles.loop.providers = {std::make_shared<SubagentProbeProvider>(*model.profile_, outward)};
+    roles.loop.profile = model.profile_->id;
+    roles.loop.tools = model.registry_;
+    roles.loop.memory_time_window = 1ms;
+    roles.loop.memory_time_scan_interval = 30ms;
+    MIRA_CHECK(runtime.configure_agent_role_runtime(std::move(roles)));
+    MIRA_CHECK(runtime.accept_external_agent_message({"turn-1", "send to self"}));
+    MIRA_CHECK(events->wait("MiraAgentMessageDelivered"));
+    MIRA_CHECK(events->wait("MiraAgentRoleLoopSettled"));
+
+    const auto sources = events->read_sources({"MiraAgentRoleLoopSettled"});
+    MIRA_CHECK(sources && sources.value().sources.size() == 1);
+    AppendRequest entry;
+    entry.runtime_id = sources.value().sources.front().runtime;
+    entry.session_id = sources.value().sources.front().session;
+    entry.task_id = target;
+    entry.event_id = EventId::generate();
+    entry.payload = {"MiraAgentMessageScheduled",
+                     to_json_string(JsonValue::Object{{"message_id", "handoff"}, {"sender", "outward"},
+                                                      {"recipient_kind", "task"},
+                                                      {"recipient", target.to_string()}}),
+                     EventClass::State};
+    MIRA_CHECK(events->append(entry));
+    entry.event_id = EventId::generate();
+    entry.payload = {"MiraAgentMessageDelivered", R"({"message_id":"handoff"})", EventClass::State};
+    MIRA_CHECK(events->append(entry));
+    MIRA_CHECK(runtime.accept_external_agent_message({"turn-2", "wait for task"}));
+    MIRA_CHECK(events->wait("MiraAgentRoleLoopSettled", 2));
+
+    EventSliceQuery query;
+    query.session_id = entry.session_id;
+    query.event_type = "MiraAgentRoleLoopSettled";
+    const auto turns = events->read_slice(query);
+    MIRA_CHECK(turns && turns.value().events.size() == 2);
+    const auto first = turns.value().events.front().event_id;
+    const auto second = turns.value().events.back().event_id;
+
+    // Start the timer only once both turns exist. The first scan must choose
+    // the first turn, not discard it just because the second handoff is open.
+    MIRA_CHECK(runtime.configure_memory_agent_service(std::move(memory_config)));
+    MIRA_CHECK(events->wait("MiraAgentRoleMemoryDeferred"));
+    {
+        std::unique_lock lock(mutex);
+        MIRA_CHECK(cv.wait_for(lock, 3s, [&] { return !recorded.empty(); }));
+        MIRA_CHECK(recorded == std::vector<EventId>{first});
+    }
+
+    entry.session_id = SessionId::generate();
+    entry.event_id = EventId::generate();
+    entry.payload = {"MiraTaskAgentSettled",
+                     to_json_string(JsonValue::Object{{"task_id", target.to_string()},
+                                                      {"outcome", "completed"}}),
+                     EventClass::State};
+    MIRA_CHECK(events->append(entry));
+    {
+        std::unique_lock lock(mutex);
+        MIRA_CHECK(cv.wait_for(lock, 3s, [&] { return recorded.size() >= 2; }));
+    }
+    MIRA_CHECK(events->wait("MiraAgentRoleMemoryTimeWindowRecorded", 2));
+    MIRA_CHECK(runtime.finish_shutdown().clean);
+    MIRA_CHECK((recorded == std::vector<EventId>{first, second}));
+    return 0;
+}
+
 } // namespace
 
 int main() {
     if (const auto result = settled_prefix_enters_memory_from_the_time_window_scan(); result != 0)
         return result;
-    return open_internal_message_defers_time_window_recording();
+    if (open_internal_message_defers_time_window_recording())
+        return 1;
+    return time_window_records_closed_turn_before_pending_task_then_catches_up();
 }

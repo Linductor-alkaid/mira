@@ -125,6 +125,15 @@
     `./build/debug/tests/mira_m48_role_memory_recording_test`、`git diff --check`、
     `python3 tools/check_architecture.py` 和 `python3 tools/check_docs.py .` 通过；新增测试确认
     未结算任务交接会阻止 Memory Agent Record。
+  - [x] `M48-05q` 时间窗口按最后一个可整理的角色结算点推进。删除先按角色 task 过滤再
+    复查的两次扫描，改为与即时路径共用一次角色 session 顺序扫描，按消息 ID 匹配投递或跳过
+    回执。后续任务尚未结算时，先整理较早的完整回合；任务结算后，无需新外部输入即可在后续
+    时间扫描补记。即时路径仍只在本轮完整时释放历史，不扩大 Record 的来源。详见
+    [DEC-331](../decisions/DEC-331-memory-consolidation-lifecycle.md)。验证记录（2026-12-21）：
+    `mira_m48_role_memory_time_window_test` 使用真实 `send_message(self)`，注入跨分区任务交接和
+    结算事件，核对两次 Record 收到的角色结算事件 ID 各一次且有序；未验证真实任务执行链。
+    构建 M48 各测试目标后，`ctest --test-dir build/debug -L '^m48$' --output-on-failure` 7/7
+    通过，时间窗口测试 `--repeat until-fail:10` 通过；架构、文档与 `git diff --check` 通过。
   - [x] 移除 `InteractionCoordinator` 的历史记忆装配路径：删除 `set_memory_service()`、
     `MemoryWork`/settled-memory 恢复、偏好意图和忘记 API 及其旧实现文件；保留协调器的输入台账、
     路由、投递和宿主控制职责。旧 M30 协调器记忆测试不迁移为新入口；直接记忆与 M48 Runtime
