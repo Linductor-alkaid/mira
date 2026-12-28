@@ -1,7 +1,6 @@
 #include "m30/m30_goal_store_fixture.hpp"
 #include "role_fixture.hpp"
 #include "service_storage.hpp"
-#include "support/action_dispatch_support.hpp"
 #include <kairo/executor.hpp>
 
 #include <cstring>
@@ -604,10 +603,13 @@ class TapVerifier final : public ILoopVerifier {
         if (fresh.id.is_nil() || fresh.id == last)
             return {Verdict::Invalid};
         last = fresh.id;
-        const bool tapped = env_.executed_inputs().size() == 1;
+        const auto inputs = env_.executed_inputs();
+        const bool tapped = inputs.size() == 1;
         if (!operation)
             return {tapped ? Verdict::Satisfied : Verdict::NotSatisfied};
-        matched = tapped && !prepared.is_nil() && prepared == operation->action_id;
+        matched = tapped && !operation->action_id.is_nil() &&
+                  inputs.front().action_id == operation->action_id &&
+                  inputs.front().observed_epoch == fresh.environment_epoch;
         // A satisfied goal cannot independently establish this action's effect.
         if (!confirm)
             return {Verdict::Satisfied, false};
@@ -615,51 +617,121 @@ class TapVerifier final : public ILoopVerifier {
     }
     const adapters::simulator::SimulatorEnvironment &env_;
     ObservationId last;
-    ActionId prepared;
     bool confirm = true;
     bool matched = false;
 };
 
 int task_effect_and_goal_are_independent() {
     for (bool confirm : {false, true}) {
-        const auto runtime = RuntimeId::generate();
-        std::string settlement;
-        RoleFixture fixture({}, runtime);
-        auto verifier = std::make_shared<TapVerifier>(*fixture.environment);
+        Deployment deployment;
+        auto &config = deployment.config;
+        DeploymentScript script;
+        config.models = {scripted_entry("main", script)};
+        auto environment = std::make_shared<adapters::simulator::SimulatorEnvironment>();
+        config.environment = environment;
+        auto verifier = std::make_shared<TapVerifier>(*environment);
         verifier->confirm = confirm;
-        fixture.verifier = verifier;
+        script.outward->resolve_tool_names = script.decision->resolve_tool_names = true;
+        script.outward->script = {send_message_call("decision", "start work"), text_response("ok")};
+        script.decision->script = {create_task_call(), text_response("created")};
+        script.task->script = {
+            text_response(R"({"action":"done","reason":"premature"})"),
+            text_response(R"({"action":"tap","x":0.4,"y":0.6,"reason":"first"})"),
+            text_response(R"({"action":"done","reason":"checked"})")};
+        SessionId session;
+        {
+            auto opened = ServiceStorage::open(config);
+            MIRA_CHECK(opened);
+            auto &storage = opened.value();
+            auto agents = ServiceAgents::assemble(config, storage);
+            MIRA_CHECK(agents);
+            agents.value().tasks.verifier_factory =
+                [verifier](const TaskSnapshot &) -> std::shared_ptr<ILoopVerifier> {
+                return verifier;
+            };
+            MiraRuntime runtime(config.executor, storage.runtime_id);
+            auto initialized = runtime.initialize(config.environment, 3s, storage.principal);
+            MIRA_CHECK(initialized);
+            session = initialized.value();
+            MIRA_CHECK(std::move(agents).value().configure(runtime));
+            MIRA_CHECK(runtime.accept_external_agent_message({"external", "start"}));
+            MIRA_CHECK(
+                wait_for_events(*storage.events, storage.runtime_id, "MiraTaskAgentSettled", 1));
+            MIRA_CHECK(runtime.finish_shutdown().clean);
+        }
+        const auto inputs = environment->executed_inputs();
+        MIRA_CHECK(verifier->matched && inputs.size() == 1);
+        MIRA_CHECK(script.task->recorded().size() == (confirm ? 3 : 2));
+        const auto id = inputs.front().action_id.to_string();
+        auto reopened = ServiceStorage::open(config);
+        MIRA_CHECK(reopened);
+        auto page = reopened.value().events->read({session, {}, 4096});
+        MIRA_CHECK(page);
+        std::vector<std::string> history;
+        std::string settlement;
+        for (const auto &event : page.value().events) {
+            const auto &[type, data, classification] = event.payload;
+            if (type == "ActionPrepared" || type == "ActionDispatchStarted" ||
+                type == "ActionReceipt" || type == "VerificationResult") {
+                MIRA_CHECK(data.find(id) != std::string::npos);
+                history.push_back(type);
+            }
+            if (type == "TaskStageSettled")
+                history.push_back(type);
+            if (type == "MiraTaskAgentSettled")
+                settlement = data;
+        }
+        std::vector<std::string> expected{"ActionPrepared", "ActionDispatchStarted",
+                                          "ActionReceipt"};
+        if (confirm) {
+            expected.push_back("VerificationResult");
+            expected.push_back("TaskStageSettled");
+        }
+        MIRA_CHECK(history == expected);
+        MIRA_CHECK(settlement.find("settlement_error") == std::string::npos);
+        MIRA_CHECK(settlement.find(confirm ? "Completed" : "Failed") != std::string::npos);
+    }
+    return 0;
+}
+
+int task_input_withdrawn_before_execution() {
+    for (bool cancel : {false, true}) {
+        bool withdrawn = false;
+        std::string settlement;
+        RoleFixture fixture;
         fixture.roles_log->acknowledge_durability = true;
         fixture.roles_log->on_append = [&](const AppendRequest &event) {
             if (event.payload.type == "MiraTaskAgentSettled")
                 settlement = event.payload.data;
-        };
-        fixture.dispatcher =
-            [&](const TaskSnapshot &task) -> Result<std::shared_ptr<JournaledActionDispatcher>> {
-            return std::make_shared<JournaledActionDispatcher>(
-                runtime, task.session_id, fixture.roles_log,
-                [&](const ActionIntent &intent,
-                    const OperationContext &) -> Result<std::unique_ptr<IActionDispatchLease>> {
-                    verifier->prepared = intent.action_id;
-                    return std::unique_ptr<IActionDispatchLease>(
-                        std::make_unique<mira::testing::ScriptedActionLease>());
-                });
+            if (event.payload.type != "ActionDispatchStarted")
+                return;
+            if (cancel) {
+                auto command = fixture.runtime->cancel_task(*event.task_id);
+                if (command) {
+                    auto result = command.value().outcome(3s);
+                    withdrawn = result && result.value().status == SettlementStatus::Applied;
+                }
+            } else {
+                fixture.environment->invalidate_epoch("display changed before execution");
+                withdrawn = true;
+            }
         };
         fixture.outward->script = {send_message_call("decision", "start work"),
                                    text_response("ok")};
         fixture.decision->script = {create_task_call(), text_response("created")};
         fixture.task->script = {
-            text_response(R"({"action":"done","reason":"premature"})"),
             text_response(R"({"action":"tap","x":0.4,"y":0.6,"reason":"first"})"),
-            text_response(R"({"action":"done","reason":"checked"})")};
+            text_response(R"({"action":"fail","reason":"display changed"})")};
         MIRA_CHECK(fixture.configure(true));
         MIRA_CHECK(fixture.runtime->accept_external_agent_message({"external", "start"}));
         MIRA_CHECK(fixture.roles_log->wait("MiraTaskAgentSettled"));
         MIRA_CHECK(fixture.runtime->finish_shutdown().clean);
-        MIRA_CHECK(verifier->matched && fixture.environment->executed_inputs().size() == 1);
-        MIRA_CHECK(fixture.task->recorded().size() == (confirm ? 3 : 2));
+        MIRA_CHECK(withdrawn && fixture.environment->executed_inputs().empty());
         MIRA_CHECK(settlement.find("settlement_error") == std::string::npos);
-        MIRA_CHECK(settlement.find(confirm ? "Completed" : "Failed") != std::string::npos);
-        MIRA_CHECK(fixture.roles_log->count("TaskStageSettled") == (confirm ? 1 : 0));
+        MIRA_CHECK(settlement.find(cancel ? "Cancelled" : "Failed") != std::string::npos);
+        MIRA_CHECK(fixture.roles_log->count("ActionReceipt") == (cancel ? 0 : 1));
+        MIRA_CHECK(fixture.roles_log->count("VerificationResult") == 0);
+        MIRA_CHECK(fixture.task->recorded().size() == (cancel ? 1 : 2));
     }
     return 0;
 }
@@ -769,6 +841,7 @@ int main() {
     MIRA_CHECK(deployment_model_factory_failures() == 0);
     MIRA_CHECK(autonomous_role_models() == 0);
     MIRA_CHECK(task_effect_and_goal_are_independent() == 0);
+    MIRA_CHECK(task_input_withdrawn_before_execution() == 0);
     MIRA_CHECK(two_due_occurrences_wake_only_decision() == 0);
     MIRA_CHECK(decision_may_create_work_on_due_or_self_wake() == 0);
     MIRA_CHECK(executor_rejection_is_visible_before_inference() == 0);

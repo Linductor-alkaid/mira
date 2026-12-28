@@ -638,6 +638,10 @@ Result<ExecutionReceipt> SimulatorEnvironment::execute(const InputSequence &inpu
     if (context.cancelled()) {
         return simulator_error(ErrorCode::Cancelled, "execute was cancelled before dispatch");
     }
+    if (input.observed_epoch && *input.observed_epoch != impl_->epoch) {
+        return ExecutionReceipt{ExecutionStatus::Rejected, false, impl_->epoch,
+                                "input observation epoch is stale"};
+    }
     const SimulatorDisplaySetup *target = nullptr;
     if (input.display.has_value()) {
         target = find_display(impl_->setup.displays, *input.display);

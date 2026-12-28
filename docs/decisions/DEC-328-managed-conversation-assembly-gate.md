@@ -42,7 +42,7 @@ provider 或 router 注册项。
 
 ### 3. 任务角色不是可以在入口中临时拼出的旁路
 
-`src/internal/mira/task_agent_runtime.hpp:31-55` 要求模型 gateway、profile、provider、
+审查时 `src/internal/mira/task_agent_runtime.hpp:31-55` 要求模型 gateway、profile、provider、
 工具、事件、工件、`TaskVerifierFactory` 和 `TaskActionDispatcherFactory`。这意味着完整
 入口必须先确定：
 
@@ -103,7 +103,7 @@ owner 与关闭报告。因此实现前必须确定哪些对象由入口持有�
 - `ServiceConfig.data_directory` 下事件、工件、记忆、目标和上下文索引的唯一文件布局；
 - `create_model()` 返回 provider 后如何选择并固定角色 profile；
 - 部署者 Principal、Mira 自身 identity 与外部社会对象来源的映射；
-- 任务 verifier/action dispatcher 的环境能力来源；
+- 任务效果与目标的判断依据（M46-04d 已确定输入派发器由任务运行时直接装配）；
 - `HostChannel::send` 与显式 `ExternalPublisher` 的职责边界及投递查证语义；
 - `history`、`progress` 和 `inspect` 如何只读同一持久状态而不重新执行副作用。
 
@@ -131,3 +131,9 @@ owner 与关闭报告。因此实现前必须确定哪些对象由入口持有�
 - 统一网关而非固定全体角色的推理资源。宿主只提供一份具名模型目录和四份初始选择、自主开关及候选范围。目录键跨启动稳定，profile 快照只在本次部署内固定；不用注册顺序、价格或失败触发隐式换源（[DEC-305](DEC-305-capability-convergence.md)）。移除原单工厂字段，不保留第二条装配路径。
 - 对外、决策、任务可用 `list_models` 和 `select_model`；记忆在原有整理提案中选择 `next_model`，不为选模再推理。只影响下一次请求，复用原上下文、历史和工具结果；不在已发请求或重试中换源。
 - 决策可在 `create_task` 中指定任务候选里的初始模型。任务选择按任务 ID 独立，不改后续新任务的默认值。沿用部署事件日志保存显式选择；重开同一身份时恢复，已不在候选内则用宿主初始值。无独立模型调度器或第二份状态库。
+
+### M46-04d：任务环境输入由 Mira 派发（2026-12-21）
+
+- 取消仅由测试赋值的 `TaskActionDispatcherFactory`。任务运行时已有 Runtime 认领、任务所属环境和部署事件库，直接给现有循环绑定 `JournaledActionDispatcher`，不让宿主再选派发路线。
+- 同一任务运行时一次只交接一组离散输入，不排队执行旧坐标。使用现有认领的存续信号撤销在途任务；在最终输入处由适配器对照观察纪元。把原 `ActionId` 交给适配器，实际执行与日志可以按号核对，而不是根据执行次数推断。人的资源占用仍由具体工具和适配器处理。
+- 不替 [DEC-322](DEC-322-internal-agent-activation.md) 发明目标判据。`create_task` 的自然语言目标、模型 `done` 和输入回执都不足以自动证明目标。缺少实际任务验收器时仍不启动任务；本项只验收动作派发，不放通 `open`。

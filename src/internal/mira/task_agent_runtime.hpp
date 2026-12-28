@@ -34,8 +34,6 @@ using InternalMessageSender = std::function<Result<void>(
 // AgentLoop remains the only execution loop.
 using TaskVerifierFactory =
     std::function<Result<std::shared_ptr<ILoopVerifier>>(const TaskSnapshot &)>;
-using TaskActionDispatcherFactory = std::function<
-    Result<std::shared_ptr<JournaledActionDispatcher>>(const TaskSnapshot &)>;
 
 // Dependencies for the single internal task-role activation boundary. The
 // owner supplies real model/tool/storage services once; it does not construct
@@ -49,7 +47,6 @@ struct TaskAgentRuntimeConfig final {
     std::shared_ptr<IEventStore> events;
     std::shared_ptr<IArtifactStore> artifacts;
     TaskVerifierFactory verifier_factory;
-    TaskActionDispatcherFactory action_dispatcher_factory;
 };
 
 // Mira-owned task-role coordinator. It is the only boundary that turns an
@@ -81,7 +78,7 @@ class TaskAgentRuntime final {
     [[nodiscard]] Result<void> project_task_phases(const std::shared_ptr<TaskExecution> &execution,
                                                    const AgentLoopResult &result);
     [[nodiscard]] Result<void> settle_task(const std::shared_ptr<TaskExecution> &execution,
-                                           const Result<AgentLoopResult> &result);
+                                           Result<AgentLoopResult> result);
 
     MiraRuntime &runtime_;
     kairo::Executor &executor_;
@@ -90,6 +87,7 @@ class TaskAgentRuntime final {
     std::unique_ptr<ModelGateway> gateway_;
     std::mutex mutex_;
     std::mutex close_mutex_;
+    std::mutex input_mutex_;
     bool closed_ = false;
     InternalMessageSender message_sender_;
     std::map<TaskId, std::shared_ptr<TaskExecution>> tasks_;

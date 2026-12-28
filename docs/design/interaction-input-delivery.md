@@ -56,8 +56,8 @@ Loop 在轮边界 drain，派发模型前、接收完成后、repair 后及下�
 动作执行后的 Verify 仍进行；插话使旧目标的成功验证不能直接结算更新后的工作。
 
 最后一次队列检查是当前 action/tool 的输入准入边界。之后到来的纠正影响下一单元，
-不会把已进入动作伪装成未执行。Human Takeover 与取消继续由 Runtime epoch、宿主
-OperationContext 探针和 IActionDispatchLease 关闭动作准入；输入队列不是接管协议。
+不会把已进入动作伪装成未执行。任务取消由 Runtime 撤回认领并通过 `OperationContext` 传递；
+人工占用仅由工具和适配器处理，见[输入派发设计](journaled_input_dispatch_design.md)。
 
 ## Executor 与生命周期
 

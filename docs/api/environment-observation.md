@@ -28,12 +28,21 @@ class IEnvironment {
   不可信文本，不得原样入日志。`duration_ms`（默认 0）为 `long_press`/`swipe` 等定时手势
   的可选时长（毫秒）：0 保持宿主默认时长。具体上限由平台适配器校验，模拟器不模拟设备上限。
 - `InputSequence`：面向单 display 的已编译序列；nil display 选择主 display，动作不假设
-  全局共享坐标空间。
+  全局共享坐标空间。Mira 的日志派发器写入 `action_id`（原操作号）和 `observed_epoch`（产生该输入的观察纪元），不从模型获取。适配器在最终输入处核对纪元，不匹配时不能执行旧坐标。动作号用于关联，不能单独证明效果。
 - `ExecutionStatus`：`Dispatched`（平台已接受，完成未知）/ `Completed` / `Rejected`
   （副作用前拒绝）/ `Unknown`（无法确认，副作用可能已发生）。
 - `ExecutionReceipt.side_effect_may_have_occurred`：平台不能排除输入已达设备时为真；
   不确定结果必须重新 Observe/Verify，不得重发。
 - `interrupt()`：尽力释放 in-flight 输入与平台等待；幂等，迟到完成不得复活已结算操作。
+
+例如，适配器在与实际输入相同的临界区内核对当前纪元，见[模拟器](../../adapters/simulator/simulator_environment.cpp)：
+
+```cpp
+if (input.observed_epoch && *input.observed_epoch != current_epoch) {
+    return mira::ExecutionReceipt{mira::ExecutionStatus::Rejected, false, current_epoch,
+                                  "input observation epoch is stale"};
+}
+```
 
 ### 能力声明
 

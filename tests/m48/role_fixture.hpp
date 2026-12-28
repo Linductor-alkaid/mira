@@ -145,7 +145,6 @@ struct RoleFixture final {
     std::shared_ptr<adapters::simulator::SimulatorEnvironment> environment =
         std::make_shared<adapters::simulator::SimulatorEnvironment>();
     std::shared_ptr<ILoopVerifier> verifier;
-    TaskActionDispatcherFactory dispatcher;
     std::unique_ptr<MiraRuntime> runtime;
 
     explicit RoleFixture(std::shared_ptr<SubagentTestLog> shared_log = {},
@@ -195,7 +194,6 @@ struct RoleFixture final {
                 profile, mira::testing::scripted_provider(
                              std::make_shared<SubagentProbeProvider>(*profile, task)));
             tasks.tools = roles.loop.tools;
-            tasks.action_dispatcher_factory = dispatcher;
             tasks.verifier_factory =
                 [custom =
                      verifier](const TaskSnapshot &) -> Result<std::shared_ptr<ILoopVerifier>> {

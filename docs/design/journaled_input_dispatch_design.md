@@ -1,7 +1,7 @@
 # Journaled Input Dispatch 设计
 
 > 状态：Active
-> 版本：1.2
+> 版本：1.3
 > 更新日期：2026-12-21
 > 负责人：Mira Maintainers
 > 依据：[DEC-075](../decisions/DEC-075-agent-loop-journaled-input-dispatch.md)
@@ -15,17 +15,10 @@
 
 ## 2. 接口与所有权
 
-宿主持有外部 Executor、Environment、EventStore 与资源仲裁；Dispatcher shared ownership
-延长 store 生命周期。每次派发的 ActionJournal 只在同步调用栈中保存一个动作，
-结束后释放本地状态。Loop 持有 Dispatcher。
-ActionLeaseAcquirer 接收带 ActionId、任务/环境 epoch 与输入摘要的 ActionIntent，返回
-unique_ptr lease；lease 存活覆盖 start、最终校验、真实调用与结果提交，析构释放资源。
-setters 必须在 run 之前完成，不允许执行中重新装配。
+依 [DEC-328 M46-04d](../decisions/DEC-328-managed-conversation-assembly-gate.md)，宿主借出 Executor 和环境，Mira 打开部署事件库。[任务运行时](../../src/model/task_agent_runtime.cpp)将同一事件库和任务会话绑定到循环及派发器。每次同步派发只在栈上维护一项 ActionJournal。
 
-宿主需要将自身资源仲裁封装为 IActionDispatchLease，validate 检查任务仍可行动、
-epoch 一致、许可未撤回。资源撤回同时取消 context 并 interrupt Environment，
-Adapter 最终输入仍检查取消；不在 Runtime records_mutex 内持锁等待平台 I/O。
-测试的 ScriptedActionLease 为无真实授权含义的替身，不是生产样板。
+Mira 的 `TaskInputLease` 从写 start 前到结果提交期间独占本运行时的离散输入，校验任务身份和代次。控制面释放认领时，`OperationContext` 通过弱引用感知取消，不在环境锁内获取 Runtime 锁。派发器把动作号和观察纪元随编译后的输入交到适配器；适配器在最终输入点核对纪元和取消，负责实际设备占用与释放。`ScriptedActionLease` 仅用于底层测试。
+
 依 DEC-088，裸 MemoryEventStore 仅报告 Buffered，Dispatcher 在 prepare 的弱确认
 处拒绝，输入次数为零；强确认测试通过显式 test-only 回执替身注入，不改变生产
 准入。Working Context 宿主与 journal 样板使用 FileEventStore 的 ProcessCrash 确认。
@@ -51,10 +44,9 @@ receipt 只写 completed 或 rejected，不保存平台说明。Dispatcher 返�
 
 ## 4. 并发、取消与关闭
 
-派发函数为同步协议，不产生任务、timer 或 worker。宿主把 Loop 放在 kairo 有限任务中，
-持有并消费 future，阻塞 I/O 由 Adapter 的 Executor 管理能力承载。
+派发函数为同步协议，不产生任务、timer 或 worker。任务循环使用已有的 Kairo blocking worker。
 取消与 deadline 在 prepare 前、lease 后、durable start 后、最终执行前检查；
-执行中由宿主取消桥与 interrupt 解阻塞。deadline 不是强制终止。
+执行中由适配器响应取消探针及 interrupt 解阻塞。deadline 不是强制终止。
 
 关闭顺序沿用外部 owner：停止生产、取消/interrupt、回收控制与 I/O 路径、等待有限
 任务，最后非 worker shutdown(true)。lease 和 Dispatcher 不隐藏 Executor 生命周期。

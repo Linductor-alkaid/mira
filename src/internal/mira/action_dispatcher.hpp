@@ -7,12 +7,8 @@
 
 namespace mira {
 
-// Host-owned reservation of the right to dispatch one bounded input sequence.
-// The host serializes acquisition/withdrawal, checks task/environment epochs,
-// and keeps the resource reserved until destruction. validate() runs after
-// durable start and must reject withdrawn/expired leases. An in-flight
-// withdrawal must also cancel the context and interrupt the environment.
-// Destruction must release the reservation without throwing.
+// Reserve one input sequence until the dispatch result is recorded. Recheck
+// the task after durable start; the adapter checks the observed epoch at input.
 class IActionDispatchLease {
   public:
     virtual ~IActionDispatchLease() = default;
@@ -32,15 +28,15 @@ struct JournaledActionResult final {
 // Synchronous bounded protocol, invoked by an Executor-managed loop. Owns
 // the injected store, never an Executor or a background worker. Each dispatch
 // owns a one-action journal, so local journal state does not grow per session.
-// A dispatcher is bound to a runtime and session; construct one per host
-// session. It must share the loop's event stream for checkpoint/recovery.
+// A dispatcher is bound to a runtime and session; construct one per
+// task. It must share the loop's event stream for checkpoint/recovery.
 class JournaledActionDispatcher final {
   public:
     JournaledActionDispatcher(RuntimeId runtime, SessionId session,
                               std::shared_ptr<IEventStore> events, ActionLeaseAcquirer acquire);
 
     [[nodiscard]] Result<JournaledActionResult> dispatch(IEnvironment &environment,
-                                                         const InputSequence &input,
+                                                         InputSequence input,
                                                          const OperationContext &context,
                                                          EnvironmentEpoch observed_epoch);
 

@@ -26,6 +26,7 @@
 | `M46-04a` | Completed | 按[运行收敛 §4](../design/runtime-convergence.md)归还执行器所有权，同一外部执行器关闭、重开并续办角色记忆；不开放未装配的服务 |
 | `M46-04b` | Completed | 由 Mira 按部署身份打开事件、工件、记忆与约定存储，复验角色重开、续办及约定防重；不放通公开入口 |
 | `M46-04c` | Completed | 同一模型目录，四角色独立配置；已验证自主切换、任务初始选择、跨重开恢复和候选撤回（§2.4）；不放通公开入口 |
+| `M46-04d` | Completed | 由任务运行时直接派发并按原操作号核对环境输入，验证取消与过期坐标；正式目标判据另审 |
 | `M46-05` | Completed | 清除临时公开工作及旧测试装配，含穿插的 [M47-02](m47-task-convergence.md) 旧路径。边界及独立验收见 §27–28 |
 
 **解阻和退出不是一回事**。Mira Maintainers 在清除完成、共用循环能按角色承接输入和行动、任务能承接决定、统一记忆能提供上下文并续办未结记录后，方可启动 M46-04 的正式装配。不要求先完成全部 B04、B05 或 Workflow。无需每条消息都调用全部角色。
@@ -80,6 +81,17 @@
 - 重开时更换 profile ID、改变任务默认模型，检查按稳定键和原任务 ID 恢复；其他角色引用未知模型时不提前清除选择。候选撤回后不自动复活旧选择，也不锁死当时的默认值。
 - `cmake --build build/debug -j10` 成功；`ctest --test-dir build/debug -R '^mira_m48_role_integration_test$' --repeat until-fail:3 --timeout 100 --output-on-failure` 连续三次通过；`ctest --test-dir build/debug -j5 --timeout 100 --output-on-failure` **221/221 通过**，含安装包消费者。`python3 tools/check_architecture.py .`（16 条存量，无新增）、`python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .`、`git clang-format --diff HEAD` 和 `git diff --check` 通过。
 - **未验证**：同 ID 恢复选择不是任务自动续跑。任务目标仍用测试验证器；公开 `open` 未放通，未接 Mirage 或 Miracle。Mira Maintainers 待具备隔离的多模型端点和正式入口后补验跨方言切换、真实上下文容量、并发及重开。M46-04 仍在进行，B03 仍阻塞。
+
+### 2.5 M46-04d：任务环境输入派发（2026-12-21）
+
+按 [DEC-328](../decisions/DEC-328-managed-conversation-assembly-gate.md) 和[输入派发设计](../design/journaled_input_dispatch_design.md)，[任务运行时](../../src/model/task_agent_runtime.cpp)用任务所属环境、会话与部署事件库装配[现有派发器](../../src/model/action_dispatcher.cpp)，删除测试提供派发器的工厂。任务仍用共用 AgentLoop。一次交接不排队，原动作号与观察纪元随输入到达[模拟器](../../adapters/simulator/simulator_environment.cpp)。
+
+验证环境：`0576056` 上的 04d 工作树，Linux x86_64、GCC 13.3、Debug、`MIRA_WITH_MBEDTLS=ON`、Kairo v0.7.4。使用模拟器、脚本模型和测试验收器，不访问网络。
+
+- [角色集成测试](../../tests/m48/m48_role_integration_test.cpp) `task_effect_and_goal_are_independent`：从内部对外输入经决策创建任务，使用部署存储与角色装配。重开文件核对准备、开始、回执及效果确认的顺序和原动作号。效果未确认时只执行一次且任务失败；效果确认但目标未满足时仍须继续，不能凭平台回执完成任务。
+- `task_input_withdrawn_before_execution`：在写入派发开始后、执行前撤回任务或改变显示纪元，两者均零输入。前者曾因退出时向已取消任务回写阶段而产生 `settlement_error`，现只记录本次循环退出，断言 `Cancelled` 且无结算错误；后者记录拒绝，重新推理。
+- 角色集成测试 `ctest --test-dir build/debug -R '^mira_m48_role_integration_test$' --repeat until-fail:3 --timeout 100 --output-on-failure` 连续三次通过。`cmake --build build/debug -j10` 成功；`ctest --test-dir build/debug -j5 --timeout 100 --output-on-failure` **221/221 通过**。`python3 tools/check_architecture.py .`（16 条存量，无新增）、`python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .`、`git clang-format --diff HEAD`、`git diff --check` 通过。
+- **未验证**：[正式装配](../../src/host/service_storage.cpp)还没有任务效果和自然语言目标的验收器，缺失时不启动任务；上述测试不证明 `open + receive` 已可用。Mira Maintainers 待判据确定后替换测试验收器并复验，从真实隔离环境补验并发争用、资源让出和设备动作。未接 Mirage 或 Miracle，未覆盖真实断电。M46-04 仍在进行，B03 仍阻塞。
 
 ## 3. M46-01 冻结：Chat Completions 思考字段归一化
 

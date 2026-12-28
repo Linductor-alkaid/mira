@@ -6,6 +6,8 @@
 > 冻结里程碑：2026-11 运行时接线维护轮
 > 落实 DEC-003，延续 DEC-018、DEC-074；§3 的旧动作及验证事件读回约定由 [DEC-303 M47-02b](DEC-303-task-convergence.md) 替代，不再接受无动作号或扁平验证。
 
+> 2026-12-21：[DEC-328 M46-04d](DEC-328-managed-conversation-assembly-gate.md) 取代下文由宿主装配任务派发器和租约的规定。任务交接由 Mira 持有，设备资源仍由适配器实际仲裁。
+
 ## 背景与问题
 
 AgentLoop 原先发送尽力而为的 ActionDispatched 后直接 execute，无法保证副作用前

@@ -33,6 +33,10 @@ struct InputEvent final {
 struct InputSequence final {
     std::optional<DisplayId> display;
     std::vector<InputEvent> events;
+    // Set by journaled dispatch, never by the model. Check the observation
+    // epoch at the final input boundary, before applying any event.
+    ActionId action_id{};
+    std::optional<EnvironmentEpoch> observed_epoch{};
 };
 
 enum class ExecutionStatus : std::uint8_t {

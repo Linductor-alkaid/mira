@@ -730,8 +730,8 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
         }
         if (driver.inbox.pending())
             return Advance::Refresh;
-        auto receipt = action_dispatcher_->dispatch(*environment_, sequence.value(), action_context,
-                                                    observation.environment_epoch);
+        auto receipt = action_dispatcher_->dispatch(*environment_, std::move(sequence).value(),
+                                                    action_context, observation.environment_epoch);
         if (!receipt) {
             result.outcome = receipt.error().code == ErrorCode::Cancelled ? LoopOutcome::Cancelled
                                                                           : LoopOutcome::Failed;

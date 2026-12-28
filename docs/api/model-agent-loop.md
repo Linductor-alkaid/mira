@@ -423,23 +423,11 @@ auto result = loop.run(AgentLoopSpec{task, session, epoch, goal, profile_id},
 `Failed`，不会调用 Environment。`set_event_store` 仅装配 Loop 事件，不能替代此依赖。
 纯 done/fail 与工具分支不要求输入派发器；可写工具的 journal 接线仍属后续范围。
 
-装配片段（`acquire_lease` 为宿主实现的 `ActionLeaseAcquirer`，不是库默认授权策略）：
-
-```cpp
-auto dispatcher = std::make_shared<mira::JournaledActionDispatcher>(
-    runtime_id, session_id, events, acquire_lease);
-loop.set_event_store(events, runtime_id, session_id);
-loop.set_action_dispatcher(dispatcher);
-```
-
-`IActionDispatchLease::validate` 在 durable start 后重新检查任务/环境 epoch、许可与
-生命周期；lease 唯一所有权延续到结果记录结束，析构释放资源。宿主撤回时还必须取消
-context 并 interrupt 环境，Adapter 最终输入仍须检查取消。主循环以 spec 绑定动作
-session/task/epoch，保留 context 的 deadline 与取消探针；Dispatcher 本身不拥有 Executor。
+按 [DEC-328](../decisions/DEC-328-managed-conversation-assembly-gate.md)，[任务运行时](../../src/model/task_agent_runtime.cpp)领取任务后在 Mira 内完成这两项装配。宿主不提供派发器或任务租约。一次交接独占到结果记录完成；认领撤销进入 `OperationContext` 取消探针。适配器在最后输入点检查取消和[观察纪元](environment-observation.md)，具体设备占用和释放由工具与适配器负责。
 
 Unknown/Dispatched/side-effect flag 写 uncertain，未知/执行异常或错误时在 lease 释放前
-调用 interrupt 收敛输入，释放失败也显式返回。Verify 未证实目标时保留未决 pin 并结束
-本轮，不自动重发。取消/到期后的迟到结果不能让本轮进入 Completed。关键日志写入错误
+调用 interrupt 收敛输入，释放失败也显式返回。未证实原操作效果时保留未决动作并结束
+本轮，不自动重发。已证实效果但目标未满足时继续。取消/到期后的迟到结果不能让本轮进入 Completed。关键日志写入错误
 传播给调用方，主循环返回 Failed/Cancelled；普通 Observer/诊断 append 不承担提交门槛。
 
 耐久派发的内部验证见[动作日志测试](../../tests/m1/m1_action_journal_test.cpp)，不证明真实平台

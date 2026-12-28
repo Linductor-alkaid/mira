@@ -25,6 +25,24 @@ Error make_task_agent_error(ErrorCode code, std::string message, bool retryable 
     return error;
 }
 
+class TaskInputLease final : public IActionDispatchLease {
+  public:
+    TaskInputLease(std::unique_lock<std::mutex> reservation, TaskId task, std::uint64_t epoch)
+        : reservation_(std::move(reservation)), task_(task), epoch_(epoch) {}
+
+    Result<void> validate(const ActionIntent &intent, const OperationContext &) override {
+        if (intent.task_id != task_ || intent.task_epoch != epoch_)
+            return make_task_agent_error(ErrorCode::InvalidState,
+                                         "input belongs to another task execution");
+        return {};
+    }
+
+  private:
+    std::unique_lock<std::mutex> reservation_;
+    TaskId task_;
+    std::uint64_t epoch_;
+};
+
 class TaskWorker final : public kairo::IBlockingIoWorker {
   public:
     TaskWorker(std::function<void(kairo::StopToken)> run, std::function<void()> wakeup)
@@ -238,18 +256,29 @@ Result<void> TaskAgentRuntime::start(const TaskSnapshot &task, const OperationCo
     execution->spec.constraints = claim_result.value().constraints;
     execution->spec.models = std::move(models).value();
     execution->spec.role = AgentRole::Task;
+    // Runtime owns the claim. Never extend its life or lock Runtime from an adapter.
+    admission.cancellation_requested = [active = claim_result.value().active] {
+        return active.expired();
+    };
     execution->context = admission;
     execution->loop = std::make_shared<AgentLoop>(environment.value(), *gateway_);
     execution->loop->set_event_store(config_.events, runtime_id_, task.session_id);
     execution->loop->set_tool_registry(std::move(tools.value()));
     execution->verifier = std::move(verifier).value();
-    if (config_.action_dispatcher_factory) {
-        auto dispatcher = config_.action_dispatcher_factory(task);
-        if (!dispatcher)
-            return settle_start_failure(dispatcher.error());
-        if (dispatcher.value())
-            execution->loop->set_action_dispatcher(std::move(dispatcher).value());
-    }
+    execution->loop->set_action_dispatcher(std::make_shared<JournaledActionDispatcher>(
+        runtime_id_, task.session_id, config_.events,
+        [this, id = task.id, epoch = task.epoch, env = environment.value()](
+            const ActionIntent &,
+            const OperationContext &) -> Result<std::unique_ptr<IActionDispatchLease>> {
+            if (!env->capabilities().discrete_input)
+                return make_task_agent_error(ErrorCode::UnsupportedCapability,
+                                             "environment does not support discrete input");
+            std::unique_lock reservation(input_mutex_, std::try_to_lock);
+            if (!reservation)
+                return make_task_agent_error(ErrorCode::Unavailable, "environment input is busy");
+            return std::unique_ptr<IActionDispatchLease>(
+                std::make_unique<TaskInputLease>(std::move(reservation), id, epoch));
+        }));
 
     std::optional<Error> registration_failure;
     {
@@ -371,11 +400,7 @@ void TaskAgentRuntime::run_task(const std::shared_ptr<TaskExecution> &execution,
     } catch (...) {
         result = make_task_agent_error(ErrorCode::Internal, "task AgentLoop raised an exception");
     }
-    if (result) {
-        if (auto projected = project_task_phases(execution, result.value()); !projected)
-            result = projected.error();
-    }
-    (void)settle_task(execution, result);
+    (void)settle_task(execution, std::move(result));
     {
         const std::lock_guard lifecycle_lock(execution->lifecycle_mutex);
         execution->worker_id = {};
@@ -450,10 +475,13 @@ Result<void> TaskAgentRuntime::project_task_phases(
 }
 
 Result<void> TaskAgentRuntime::settle_task(const std::shared_ptr<TaskExecution> &execution,
-                                           const Result<AgentLoopResult> &result) {
+                                           Result<AgentLoopResult> result) {
     Result<void> settled;
-    if (execution->cancelled.load(std::memory_order_acquire) ||
-        (result && result.value().outcome == LoopOutcome::Cancelled)) {
+    if (execution->context.cancelled()) {
+        // Runtime already withdrew this claim. Record the loop's exit without
+        // replaying phases or settling a task that may now have another owner.
+    } else if (execution->cancelled.load(std::memory_order_acquire) ||
+               (result && result.value().outcome == LoopOutcome::Cancelled)) {
         auto command = runtime_.cancel_task(execution->task.id);
         if (!command)
             settled = command.error();
@@ -462,6 +490,10 @@ Result<void> TaskAgentRuntime::settle_task(const std::shared_ptr<TaskExecution> 
         else if (outcome.value().error && outcome.value().status == SettlementStatus::Failed)
             settled = *outcome.value().error;
     } else {
+        if (result) {
+            if (auto projected = project_task_phases(execution, result.value()); !projected)
+                result = projected.error();
+        }
         TaskOutcome outcome;
         if (result && result.value().outcome == LoopOutcome::Completed) {
             outcome.terminal_state = TaskState::Completed;

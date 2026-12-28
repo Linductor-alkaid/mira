@@ -110,6 +110,12 @@ Kairo 在执行器关闭前保留 worker 注册信息；[角色](../../src/model
 
 已初始化的 Runtime 先接记忆，再接任务，最后接对外与决策，因为恢复约定可能立即唤醒决策。失败由调用方沿原关闭顺序收回 Runtime；不新开执行器。测试显式提供短记忆时间窗和任务验证器；本项不替生产部署选时间策略、验证器、环境动作派发器或发布渠道。
 
+### M46-04d：任务环境动作
+
+[任务运行时](../../src/model/task_agent_runtime.cpp)在领取任务后，把该任务的会话和部署事件库交给[既有派发器](../../src/model/action_dispatcher.cpp)。认领撤回时，模型和平台共用的取消探针立即可见，不在环境锁内回调 Runtime。仅派发期间独占本运行时的输入交接，冲突明确返回不可用，不锁住推理和观察。
+
+`ActionPrepared`、`ActionDispatchStarted` 持久确认后，适配器收到原动作号与观察纪元。模拟器在写入输入的同一临界区拒绝过期坐标；明确拒绝后由循环重新观察。`ActionReceipt` 是输入处置，不替代新观察下的效果与目标判断。见 [DEC-328](../decisions/DEC-328-managed-conversation-assembly-gate.md)。
+
 ## 5. 受限环境的拟议验收
 
 只用新版，按[入口 §4](conversation-cutover.md)在 `open` 前完成隔离。先由 Mira Maintainers 构造可控顺序，再与 Mirage 集成者验证实际平台边界。

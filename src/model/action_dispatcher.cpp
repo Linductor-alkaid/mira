@@ -35,7 +35,7 @@ JournaledActionDispatcher::JournaledActionDispatcher(RuntimeId runtime, SessionI
       acquire_(std::move(acquire)) {}
 
 Result<JournaledActionResult> JournaledActionDispatcher::dispatch(IEnvironment &environment,
-                                                                  const InputSequence &input,
+                                                                  InputSequence input,
                                                                   const OperationContext &context,
                                                                   EnvironmentEpoch observed_epoch) {
     if (!events_ || !acquire_) {
@@ -110,6 +110,8 @@ Result<JournaledActionResult> JournaledActionDispatcher::dispatch(IEnvironment &
         if (auto ready = stopped(); !ready) {
             return ready.error();
         }
+        input.action_id = intent.action_id;
+        input.observed_epoch = intent.environment_epoch;
         receipt = environment.execute(input, context);
     } catch (...) {
         auto uncertain = journal.execution_uncertain(intent, "dispatch raised an exception");
