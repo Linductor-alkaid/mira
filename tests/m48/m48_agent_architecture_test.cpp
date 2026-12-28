@@ -1098,70 +1098,87 @@ int queued_role_events_match_the_messages_seen_by_the_model() {
     }
     return 0;
 }
+
+int reconstructed_roles_keep_separate_histories() {
+    auto events = std::make_shared<SubagentTestLog>();
+    const auto owner = RuntimeId::generate();
+    {
+        RoleFixture first(events, owner);
+        first.outward->script = {send_message_call("decision", "first report"),
+                                 text_response("outward history")};
+        first.decision->script = {text_response("decision history")};
+        MIRA_CHECK(first.configure());
+        MIRA_CHECK(first.runtime->accept_external_agent_message({"first", "external detail"}));
+        MIRA_CHECK(events->wait("MiraAgentRoleCheckpoint", 2));
+        MIRA_CHECK(first.runtime->close_agent_role_runtime(3s));
+    }
+    RoleFixture next(events, owner);
+    next.outward->script = {send_message_call("decision", "second report"), text_response("done")};
+    next.decision->script = {text_response("received")};
+    MIRA_CHECK(next.configure());
+    MIRA_CHECK(next.runtime->accept_external_agent_message({"next", "continue"}));
+    MIRA_CHECK(events->wait("MiraAgentRoleCheckpoint", 4));
+    MIRA_CHECK(next.runtime->close_agent_role_runtime(3s));
+    const auto outward = next.outward->recorded();
+    const auto decision = next.decision->recorded();
+    MIRA_CHECK(outward.size() == 2 && decision.size() == 1);
+    const auto external = request_text(outward.front());
+    const auto internal = request_text(decision.front());
+    MIRA_CHECK(external.find("outward history") != std::string::npos);
+    MIRA_CHECK(external.find("decision history") == std::string::npos);
+    MIRA_CHECK(internal.find("decision history") != std::string::npos);
+    MIRA_CHECK(internal.find("external detail") == std::string::npos);
+    return 0;
+}
+
+int incomplete_role_checkpoint_is_not_an_empty_history() {
+    auto events = std::make_shared<SubagentTestLog>();
+    AppendRequest checkpoint;
+    checkpoint.event_id = EventId::generate();
+    checkpoint.runtime_id = RuntimeId::generate();
+    checkpoint.session_id = SessionId::generate();
+    checkpoint.payload = {"MiraAgentRoleCheckpoint", R"({"role":"outward","context_items":[]})",
+                          EventClass::State};
+    MIRA_CHECK(events->append(checkpoint));
+    RoleFixture fixture(events, checkpoint.runtime_id);
+    const auto configured = fixture.configure();
+    MIRA_CHECK(!configured && configured.error().code == ErrorCode::DataLoss);
+    MIRA_CHECK(!fixture.runtime->accept_external_agent_message({"new", "continue"}));
+    MIRA_CHECK(events->count("MiraAgentRoleCheckpoint") == 1);
+    return 0;
+}
 } // namespace
 
 int main() {
-    if (const auto result = queued_role_events_match_the_messages_seen_by_the_model(); result != 0)
-        return result;
-    if (const auto result = outward_text_does_not_publish_implicitly(); result != 0)
-        return result;
-    if (const auto result = outward_publishes_only_through_explicit_tool(); result != 0)
-        return result;
+    MIRA_CHECK(queued_role_events_match_the_messages_seen_by_the_model() == 0);
+    MIRA_CHECK(outward_text_does_not_publish_implicitly() == 0);
+    MIRA_CHECK(outward_publishes_only_through_explicit_tool() == 0);
     for (const auto code : {ErrorCode::ExecutionUncertain, ErrorCode::PermissionDenied})
-        if (const auto result = outward_publication_failure_reaches_memory(code); result != 0)
-            return result;
-    if (const auto result = publish_external_is_not_available_to_decision_role(); result != 0)
-        return result;
-    if (const auto result = external_input_wakes_outward_and_outward_notifies_decision();
-        result != 0)
-        return result;
-    if (const auto result = role_messages_use_one_path_in_both_directions(); result != 0)
-        return result;
-    if (const auto result =
-            decision_role_receives_create_task_only_when_task_service_is_configured();
-        result != 0)
-        return result;
-    if (const auto result = delivered_task_message_defers_only_the_sending_turn_until_settlement();
-        result != 0)
-        return result;
-    if (const auto result = decision_role_uses_the_commitment_service_tools(); result != 0)
-        return result;
-    if (const auto result = commitment_due_wakes_decision_without_creating_task(); result != 0)
-        return result;
-    if (const auto result = commitment_due_restart_reuses_delivery_evidence(); result != 0)
-        return result;
-    if (const auto result = self_message_wakes_the_same_role(); result != 0)
-        return result;
-    if (const auto result = delayed_message_waits_then_wakes_and_records_delivery(); result != 0)
-        return result;
-    if (const auto result = delayed_message_wakes_the_decision_role(); result != 0)
-        return result;
-    if (const auto result = delayed_message_is_restored_without_duplicate_delivery(); result != 0)
-        return result;
-    if (const auto result = task_role_uses_the_same_message_tool();
-        result != 0)
-        return result;
-    if (const auto result = delayed_message_to_settled_task_is_skipped_without_revival();
-        result != 0)
-        return result;
-    if (const auto result = scheduled_messages_are_scoped_to_stable_runtime_identity();
-        result != 0)
-        return result;
-    if (const auto result = cancellation_stops_current_role_turn_and_allows_a_later_turn();
-        result != 0)
-        return result;
-    if (const auto result = role_context_keeps_history_and_orders_recall_without_duplicates();
-        result != 0)
-        return result;
-    if (const auto result = context_remove_blocks_same_generation_and_recall_can_restore_later();
-        result != 0)
-        return result;
+        MIRA_CHECK(outward_publication_failure_reaches_memory(code) == 0);
+    MIRA_CHECK(publish_external_is_not_available_to_decision_role() == 0);
+    MIRA_CHECK(external_input_wakes_outward_and_outward_notifies_decision() == 0);
+    MIRA_CHECK(role_messages_use_one_path_in_both_directions() == 0);
+    MIRA_CHECK(decision_role_receives_create_task_only_when_task_service_is_configured() == 0);
+    MIRA_CHECK(delivered_task_message_defers_only_the_sending_turn_until_settlement() == 0);
+    MIRA_CHECK(decision_role_uses_the_commitment_service_tools() == 0);
+    MIRA_CHECK(commitment_due_wakes_decision_without_creating_task() == 0);
+    MIRA_CHECK(commitment_due_restart_reuses_delivery_evidence() == 0);
+    MIRA_CHECK(self_message_wakes_the_same_role() == 0);
+    MIRA_CHECK(delayed_message_waits_then_wakes_and_records_delivery() == 0);
+    MIRA_CHECK(delayed_message_wakes_the_decision_role() == 0);
+    MIRA_CHECK(delayed_message_is_restored_without_duplicate_delivery() == 0);
+    MIRA_CHECK(task_role_uses_the_same_message_tool() == 0);
+    MIRA_CHECK(delayed_message_to_settled_task_is_skipped_without_revival() == 0);
+    MIRA_CHECK(scheduled_messages_are_scoped_to_stable_runtime_identity() == 0);
+    MIRA_CHECK(cancellation_stops_current_role_turn_and_allows_a_later_turn() == 0);
+    MIRA_CHECK(role_context_keeps_history_and_orders_recall_without_duplicates() == 0);
+    MIRA_CHECK(context_remove_blocks_same_generation_and_recall_can_restore_later() == 0);
     for (const bool stop_during_write : {true, false}) {
-        if (const auto result = role_checkpoint_restores_continuous_history_after_reconstruction(
-                stop_during_write); result != 0)
-            return result;
+        MIRA_CHECK(role_checkpoint_restores_continuous_history_after_reconstruction(
+                       stop_during_write) == 0);
     }
-    if (const auto result = close_reports_checkpoint_write_failure(); result != 0)
-        return result;
+    MIRA_CHECK(reconstructed_roles_keep_separate_histories() == 0);
+    MIRA_CHECK(incomplete_role_checkpoint_is_not_an_empty_history() == 0);
+    MIRA_CHECK(close_reports_checkpoint_write_failure() == 0);
     return close_rejects_new_external_input();
 }

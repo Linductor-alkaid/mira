@@ -71,6 +71,20 @@
     100/100 通过。重建 M48 Debug 目标后 `ctest --test-dir build/debug -L '^m48$' -j3 --output-on-failure`
     7/7 通过，`mira_m48_agent_architecture_test` 另跑 `--repeat until-fail:3` 全部通过。架构、文档和
     `git diff --check` 检查通过。验证覆盖共享测试事件库下的正常关闭与重建，不证明进程崩溃恢复。
+  - [x] `M48-11b` 启动时恢复角色前文。按 [DEC-325](../decisions/DEC-325-role-messages-and-continuity.md)，
+    [一次扫描](../../src/model/agent_role_runtime_context.cpp#L409)当前 Runtime 的检查点，分别恢复对外和决策角色的最新前文。
+    没有检查点的角色从空历史开始；读取失败或最新检查点缺少历史则返回错误，不安装角色。
+    [定时消息和约定](../../src/model/agent_role_runtime.cpp#L134)在前文恢复成功后才开始恢复。
+    验证记录（2026-12-21）：Linux Debug、模拟器和脚本模型。沿用 Debug 目标参数，单独对
+    `agent_role_runtime_context.cpp` 加 `-D_GLIBCXX_ASSERTIONS` 编译并将对象置于 `libmira_core.a`
+    之前链接角色架构测试，修改前空库启动触发 `std::optional` 空值断言；普通 Debug 下
+    [缺少历史的检查点](../../tests/m48/m48_agent_architecture_test.cpp#L1134)被误当作装配成功。
+    修复后该用例返回 `DataLoss`，不接收新输入或覆盖检查点；[双角色重建](../../tests/m48/m48_agent_architecture_test.cpp#L1102)
+    检查两个角色的首个模型请求均接续各自前文，未混入对方的私有内容。
+    修复后同样的标准库断言构建通过。重建 M48 目标后，
+    `ctest --test-dir build/debug -L '^m48$' -j3 --output-on-failure` 7/7 通过，
+    `mira_m48_agent_architecture_test` 另跑 `--repeat until-fail:3` 全部通过。架构、文档和
+    `git diff --check` 检查通过。本项使用共享测试事件库重建 Runtime，不验证跨进程持久化或记忆整理游标恢复。
 - [ ] `M48-05` 贯通各角色行动与记忆整理：未发消息的进展也能检索，发送及结果有经历，
   写入或召回不额外唤醒业务角色；记忆角色在主路径外评分，不接普通通信。
   - [x] 首个投影切片：内部 `RoleMessageInjected` 进入既有会话记忆投影，与 `UserMessageInjected`、

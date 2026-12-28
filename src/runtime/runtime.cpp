@@ -149,6 +149,8 @@ Result<void> MiraRuntime::configure_agent_role_runtime(AgentRoleRuntimeConfig co
     try {
         auto roles = std::make_shared<AgentRoleRuntime>(impl_->executor, impl_->runtime_id,
                                                         std::move(config));
+        if (auto initialized = roles->initialize(); !initialized)
+            return initialized.error();
         if (impl_->memory_agent) {
             if (!principal)
                 return make_error(ErrorCode::InvalidState,

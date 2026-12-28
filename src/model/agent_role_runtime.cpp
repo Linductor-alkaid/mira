@@ -129,10 +129,15 @@ AgentRoleRuntime::AgentRoleRuntime(kairo::Executor &executor, RuntimeId runtime_
             return role_context(request, context);
         });
     }
-    (void)restore_role_history(outward_active_);
-    (void)restore_role_history(decision_active_);
+}
+
+Result<void> AgentRoleRuntime::initialize() {
+    // Restored timers may wake either role immediately.
+    if (auto restored = restore_role_histories(); !restored)
+        return restored.error();
     restore_scheduled_messages();
     restore_commitment_due_schedule();
+    return {};
 }
 
 AgentRoleRuntime::~AgentRoleRuntime() {

@@ -105,6 +105,8 @@ class AgentRoleRuntime final {
     AgentRoleRuntime(const AgentRoleRuntime &) = delete;
     AgentRoleRuntime &operator=(const AgentRoleRuntime &) = delete;
 
+    [[nodiscard]] Result<void> initialize();
+
     // External input enters the outward role only. The returned receipt proves
     // admission into the outward timeline, not a reply, task creation or an
     // external side effect.
@@ -194,7 +196,7 @@ class AgentRoleRuntime final {
     [[nodiscard]] Result<JsonValue> settle_commitment(const JsonValue &args,
                                                       CommitmentLifecycleState state,
                                                       const OperationContext &context);
-    [[nodiscard]] Result<void> restore_role_history(ActiveRoleLoop &active);
+    [[nodiscard]] Result<void> restore_role_histories();
     struct RoleMemoryPrefix {
         SessionSequence latest = 0;
         SessionSequence closed = 0;

@@ -406,10 +406,12 @@ Result<void> AgentRoleRuntime::persist_role_checkpoint(AgentRole role, bool sett
         {}, spec.task_id);
 }
 
-Result<void> AgentRoleRuntime::restore_role_history(ActiveRoleLoop &active) {
-    if (!events_)
-        return {};
-    std::vector<EventEnvelope> checkpoints;
+Result<void> AgentRoleRuntime::restore_role_histories() {
+    struct Checkpoint {
+        std::pair<WallTimePoint, SessionSequence> order;
+        JsonValue payload;
+    };
+    std::map<std::string, Checkpoint> latest;
     std::optional<EventSourceSession> cursor;
     for (;;) {
         auto sources = events_->read_sources(
@@ -425,9 +427,19 @@ Result<void> AgentRoleRuntime::restore_role_history(ActiveRoleLoop &active) {
                 auto page = events_->read(query);
                 if (!page)
                     return page.error();
-                for (auto &event : page.value().events) {
-                    if (event.payload.type == "MiraAgentRoleCheckpoint")
-                        checkpoints.push_back(std::move(event));
+                for (const auto &event : page.value().events) {
+                    if (event.runtime_id != runtime_id_ ||
+                        event.payload.type != "MiraAgentRoleCheckpoint")
+                        continue;
+                    auto payload = parse_json(event.payload.data);
+                    const auto *role = payload ? payload.value().find("role") : nullptr;
+                    if (!role || !role->as_string())
+                        return role_error(ErrorCode::DataLoss, "role checkpoint has no role");
+                    const auto order = std::pair{event.timestamp.wall, event.session_sequence};
+                    const auto name = *role->as_string();
+                    const auto prior = latest.find(name);
+                    if (prior == latest.end() || prior->second.order < order)
+                        latest[name] = Checkpoint{order, std::move(payload).value()};
                 }
                 if (!page.value().has_more || page.value().events.empty())
                     break;
@@ -439,74 +451,55 @@ Result<void> AgentRoleRuntime::restore_role_history(ActiveRoleLoop &active) {
         cursor = sources.value().sources.back();
     }
 
-    std::optional<EventEnvelope> latest;
-    for (const auto &event : checkpoints) {
-        auto payload = parse_json(event.payload.data);
-        if (!payload)
+    // No workers or timers can see these roles until initialization succeeds.
+    for (auto *active : {&outward_active_, &decision_active_}) {
+        const auto selected = latest.find(agent_role_name(active->spec.role));
+        if (selected == latest.end())
             continue;
-        const auto *role = payload.value().find("role");
-        if (!role || !role->as_string() || *role->as_string() != agent_role_name(active.spec.role))
-            continue;
-        if (!latest || latest->timestamp.wall < event.timestamp.wall ||
-            (latest->timestamp.wall == event.timestamp.wall &&
-             latest->session_sequence < event.session_sequence))
-            latest = event;
-    }
-    auto payload = parse_json(latest->payload.data);
-    if (!payload)
-        return payload.error();
-    const auto *history = payload.value().find("history");
-    const auto *items = payload.value().find("context_items");
-    const auto *removed = payload.value().find("context_removed");
-    const auto *retained = payload.value().find("context_retained");
-    const auto *generation = payload.value().find("context_generation");
-    if (!history || !history->is_array() || !items || !items->is_array())
-        return role_error(ErrorCode::DataLoss, "role checkpoint is incomplete");
+        const auto &payload = selected->second.payload;
+        const auto *history = payload.find("history");
+        const auto *items = payload.find("context_items");
+        const auto *removed = payload.find("context_removed");
+        const auto *retained = payload.find("context_retained");
+        const auto *generation = payload.find("context_generation");
+        if (!history || !history->is_array() || !items || !items->is_array())
+            return role_error(ErrorCode::DataLoss, "role checkpoint is incomplete");
 
-    auto restored_history = history_from_json(*history);
-    if (!restored_history)
-        return restored_history.error();
-    std::map<ContextItemId, ContextItem> restored_items;
-    for (const auto &encoded : *items->as_array()) {
-        auto item = context_item_from_json(encoded);
-        if (!item)
-            return item.error();
-        restored_items.emplace(item.value().id, std::move(item).value());
-    }
-    std::map<ContextItemId, std::uint64_t> restored_removed;
-    if (removed && removed->is_array()) {
-        for (const auto &entry : *removed->as_array()) {
-            const auto *id = entry.find("context_id");
-            const auto *at = entry.find("generation");
-            if (!id || !id->as_string() || !at || !at->as_integer())
-                continue;
-            const auto parsed = ContextItemId::parse(*id->as_string());
-            if (parsed)
-                restored_removed.emplace(*parsed, static_cast<std::uint64_t>(*at->as_integer()));
+        auto restored_history = history_from_json(*history);
+        if (!restored_history)
+            return restored_history.error();
+        active->history = std::move(restored_history).value();
+        for (const auto &encoded : *items->as_array()) {
+            auto item = context_item_from_json(encoded);
+            if (!item)
+                return item.error();
+            active->context_items.emplace(item.value().id, std::move(item).value());
         }
-    }
-    std::set<ContextItemId> restored_retained;
-    if (retained && retained->is_array()) {
-        for (const auto &entry : *retained->as_array()) {
-            if (!entry.as_string())
-                continue;
-            const auto parsed = ContextItemId::parse(*entry.as_string());
-            if (parsed)
-                restored_retained.insert(*parsed);
+        if (removed && removed->is_array()) {
+            for (const auto &entry : *removed->as_array()) {
+                const auto *id = entry.find("context_id");
+                const auto *at = entry.find("generation");
+                if (!id || !id->as_string() || !at || !at->as_integer())
+                    continue;
+                const auto parsed = ContextItemId::parse(*id->as_string());
+                if (parsed)
+                    active->context_removed.emplace(
+                        *parsed, static_cast<std::uint64_t>(*at->as_integer()));
+            }
         }
-    }
-    {
-        const std::lock_guard lock(mutex_);
-        active.history = std::move(restored_history).value();
-        active.context_items = std::move(restored_items);
-        active.context_removed = std::move(restored_removed);
-        active.context_retained = std::move(restored_retained);
-        active.context_generation = generation && generation->as_integer()
-                                        ? static_cast<std::uint64_t>(*generation->as_integer())
-                                        : 0;
+        if (retained && retained->is_array()) {
+            for (const auto &entry : *retained->as_array()) {
+                if (!entry.as_string())
+                    continue;
+                const auto parsed = ContextItemId::parse(*entry.as_string());
+                if (parsed)
+                    active->context_retained.insert(*parsed);
+            }
+        }
+        if (generation && generation->as_integer())
+            active->context_generation = static_cast<std::uint64_t>(*generation->as_integer());
     }
     return {};
 }
-
 
 } // namespace mira
