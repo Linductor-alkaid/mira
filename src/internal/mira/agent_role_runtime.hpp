@@ -151,6 +151,7 @@ class AgentRoleRuntime final {
     struct ActiveRoleLoop final {
         AgentLoopSpec spec;
         std::vector<ModelInputItem> history;
+        std::size_t history_offset = 0;
         std::uint64_t sequence = 0;
         std::unique_ptr<kairo::WorkerHandle> worker;
         std::unique_ptr<ConversationLoop> loop;
@@ -200,6 +201,7 @@ class AgentRoleRuntime final {
     struct RoleMemoryPrefix {
         SessionSequence latest = 0;
         SessionSequence closed = 0;
+        std::size_t history_end = 0;
         std::vector<MemoryWorkSourceRange> handoffs;
     };
     [[nodiscard]] Result<bool> record_role_memory(AgentRole role,
@@ -212,7 +214,8 @@ class AgentRoleRuntime final {
     [[nodiscard]] Result<RoleMemoryPrefix> find_role_memory_prefix(
         AgentRole role, std::optional<SessionSequence> through, std::optional<WallTimePoint> cutoff) const;
     [[nodiscard]] Result<void> start_memory_time_window_scan();
-    [[nodiscard]] Result<void> persist_role_checkpoint(AgentRole role, bool settling_turn = false);
+    [[nodiscard]] Result<void> persist_role_checkpoint(AgentRole role, bool settling_turn = false,
+                                                       std::size_t recorded_end = 0);
     void begin_role_context_generation(AgentRole role);
     [[nodiscard]] ActiveRoleLoop *active_role(AgentRole role) noexcept;
     [[nodiscard]] const ActiveRoleLoop *active_role(AgentRole role) const noexcept;

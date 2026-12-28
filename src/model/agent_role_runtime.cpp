@@ -1033,11 +1033,13 @@ void AgentRoleRuntime::run_turn(ActiveRoleLoop &active, kairo::StopToken stop) {
             active.history.resize(before);
         else if (result && result.value().outcome == ConversationOutcome::Answered)
             active.loop->retain_role_output(result.value().answer);
+        const auto history_end = active.history_offset + active.history.size();
         lock.unlock();
         Result<AppendReceipt> recorded{role_error(ErrorCode::Internal, "role settlement recording failed")};
         try {
             JsonValue::Object payload{
                 {"role", agent_role_name(spec.role)},
+                {"history_end", static_cast<std::int64_t>(history_end)},
                 {"outcome", cancelled ? "Cancelled"
                             : result  ? conversation_outcome_name(result.value().outcome)
                                       : "error"},

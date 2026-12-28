@@ -391,6 +391,8 @@ int time_window_records_closed_turn_before_pending_task_then_catches_up() {
 
     // Start the timer only once both turns exist. The first scan must choose
     // the first turn, not discard it just because the second handoff is open.
+    MIRA_CHECK(events->wait("MiraAgentRoleCheckpoint", 2));
+    events->fail_on("MiraAgentRoleCheckpoint");
     MIRA_CHECK(runtime.configure_memory_agent_service(std::move(memory_config)));
     MIRA_CHECK(events->wait("MiraAgentRoleMemoryDeferred"));
     {
@@ -403,11 +405,45 @@ int time_window_records_closed_turn_before_pending_task_then_catches_up() {
     // Later scans still see the open handoff, but the first turn is already
     // drained. Check job starts, not just the processor (empty jobs skip it).
     MIRA_CHECK(events->wait("MiraAgentRoleMemoryTimeWindowRecorded"));
+    // A failed checkpoint must leave the prefix available for a later scan,
+    // without submitting the memory job a second time.
+    MIRA_CHECK(events->wait("MiraAgentRoleMemoryTimeWindowFailed"));
+    MIRA_CHECK(events->count("MiraAgentRoleHistoryWindowReleased") == 0);
     const auto starts = events->count("mira.memory-agent.started.v1");
+    events->fail_on("");
+    MIRA_CHECK(events->wait("MiraAgentRoleHistoryWindowReleased"));
+    MIRA_CHECK(events->count("MiraAgentRoleCheckpoint") == 3);
     const auto deferred = events->count("MiraAgentRoleMemoryDeferred");
     MIRA_CHECK(events->wait("MiraAgentRoleMemoryDeferred", deferred + 3));
     MIRA_CHECK(events->count("mira.memory-agent.started.v1") == starts);
     MIRA_CHECK(events->count("MiraAgentRoleMemoryTimeWindowRecorded") == 1);
+
+    // The first turn (including its tool exchange) is recorded. The second
+    // and everything after it must stay intact until the handoff closes.
+    MIRA_CHECK(runtime.accept_external_agent_message({"turn-3", "still waiting"}));
+    MIRA_CHECK(events->wait("MiraAgentRoleLoopSettled", 3));
+    const auto scans = events->count("MiraAgentRoleMemoryDeferred");
+    MIRA_CHECK(events->wait("MiraAgentRoleMemoryDeferred", scans + 2));
+    MIRA_CHECK(runtime.accept_external_agent_message({"turn-4", "check again"}));
+    MIRA_CHECK(events->wait("MiraAgentRoleLoopSettled", 4));
+    const auto requests = outward->recorded();
+    MIRA_CHECK(requests.size() == 5);
+    const auto history = [](const ModelRequest &request) {
+        std::vector<std::string> texts;
+        for (const auto &item : request.input)
+            if (item.provenance.source == "mira.role.message.v1" ||
+                item.provenance.source == "mira.role.output.v1")
+                texts.push_back(std::get<TextPart>(item.content.front()).text);
+        return texts;
+    };
+    const auto waiting = history(requests.back());
+    MIRA_CHECK(waiting.size() == 5);
+    MIRA_CHECK(waiting[0].find("wait for task") != std::string::npos);
+    MIRA_CHECK(waiting[1] == "second turn");
+    MIRA_CHECK(waiting[2].find("still waiting") != std::string::npos);
+    MIRA_CHECK(waiting[3] == "third turn");
+    MIRA_CHECK(waiting[4].find("check again") != std::string::npos);
+    MIRA_CHECK(requests.back().input.size() == 2 + waiting.size());
 
     entry.event_id = EventId::generate();
     const auto terminal = entry.event_id;
@@ -419,19 +455,26 @@ int time_window_records_closed_turn_before_pending_task_then_catches_up() {
     {
         std::unique_lock lock(mutex);
         MIRA_CHECK(cv.wait_for(lock, 3s, [&] {
-            return recorded.size() >= 2 && task_events.size() >= 3;
+            return recorded.size() >= 4 && task_events.size() >= 3;
         }));
     }
     MIRA_CHECK(events->wait("MiraAgentRoleMemoryTimeWindowRecorded", 2));
-    MIRA_CHECK(runtime.accept_external_agent_message({"turn-3", "new work"}));
+    MIRA_CHECK(events->wait("MiraAgentRoleHistoryWindowReleased", 2));
+    MIRA_CHECK(runtime.accept_external_agent_message({"turn-5", "new work"}));
     {
         std::unique_lock lock(mutex);
-        MIRA_CHECK(cv.wait_for(lock, 3s, [&] { return recorded.size() >= 3; }));
+        MIRA_CHECK(cv.wait_for(lock, 3s, [&] { return recorded.size() >= 5; }));
     }
     MIRA_CHECK(runtime.finish_shutdown().clean);
     const auto all = events->read_slice(query);
-    MIRA_CHECK(all && all.value().events.size() == 3);
-    MIRA_CHECK((recorded == std::vector<EventId>{first, second, all.value().events.back().event_id}));
+    MIRA_CHECK(all && all.value().events.size() == 5);
+    const auto &settlements = all.value().events;
+    MIRA_CHECK((recorded == std::vector<EventId>{first, second, settlements[2].event_id,
+                                                 settlements[3].event_id, settlements[4].event_id}));
+    const auto recent = history(outward->recorded().back());
+    MIRA_CHECK(recent.size() == 3);
+    MIRA_CHECK(recent.front().find("check again") != std::string::npos);
+    MIRA_CHECK(recent.back().find("new work") != std::string::npos);
     const std::vector<EventId> expected{ready, diagnostic, terminal};
     MIRA_CHECK(std::ranges::is_permutation(task_events, expected));
     MIRA_CHECK((target_summaries == std::vector<std::string>{

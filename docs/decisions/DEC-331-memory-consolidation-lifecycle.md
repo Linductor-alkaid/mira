@@ -587,10 +587,21 @@ admission 的 `item_audit` 释放完整协议前缀；`tests/m48/m48_role_memory
 - 候选交给既有 `MemoryAgentService::record_closed_prefix()`，不新增第二个 Record 路线、第二个 AgentLoop、每事件独立 timer 或宿主侧记忆调用。索引读取不可用时只回退到同一 session 的顺序读取，不改变时间语义。
 - 本切片只发现并触发 Record，不负责持续事项边界识别、上下文历史释放、自然遗忘、容量治理、重启恢复或宿主接线。
 
-代码证据：`src/model/agent_role_runtime_memory.cpp` 的 `find_time_window_candidate()` 使用 `EventSliceQuery::recorded_before` 并复用 `record_closed_prefix()`；`start_memory_time_window_scan()` 使用 Kairo 周期 timer；`src/model/agent_role_runtime.cpp` 在关闭时先停止并等待该 timer。
+当前代码：`src/model/agent_role_runtime_memory.cpp` 的 `find_role_memory_prefix()` 根据结算时间和未结交接选段，`scan_memory_time_window()` 复用 `record_closed_prefix()`；`start_memory_time_window_scan()` 使用 Kairo 周期 timer；`src/model/agent_role_runtime.cpp` 在关闭时先停止并等待该 timer。
 
 验证记录（2026-12-21）：`mira_m48_role_memory_time_window_test` 通过，覆盖结算事件在时间窗口后触发 Record、结算后尾部事件不进入批次以及关闭回收周期任务。
 
+### M48-05y：时间窗口整理后的工作历史释放（2026-12-21）
+
+时间扫描按**实际完成整理的结算点**释放旧回合，不能按扫描时最新的回合裁切。角色结算记录
+`history_end`，表示本次角色运行期间已释放项数加上当前历史项数；它只用于定位历史，不作为
+时间或 token 阈值。未结交接将可整理位置退到更早的结算点时，历史位置也随之退回。
+两个窗口共享已释放项数，避免重复删除。角色重建后使用新的事件分区，不跨分区比较位置。
+
+仅在角色空闲、Record 已成功或游标已覆盖所选位置时，才在完整回答之后释放前缀，至少保留
+最近一轮。角色忙时不修改运行中的历史，下次扫描再尝试，不为此重跑已完成的记忆工作。
+先写入裁切后的角色检查点，写入失败保留原历史。释放不删除原始事件，不引入新的计时器、
+记忆作业或模型请求，也不代表已完成 §7.4 的模型压缩或跨重启游标恢复。
 
 ## 20. M48-05l：任务与角色结算事件的行为经历投影（2026-12-21）
 

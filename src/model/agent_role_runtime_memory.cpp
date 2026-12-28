@@ -190,6 +190,7 @@ Result<AgentRoleRuntime::RoleMemoryPrefix> AgentRoleRuntime::find_role_memory_pr
     // receipts need not carry either. Match them in session order by message id.
     struct Schedule {
         SessionSequence previous_settlement;
+        std::size_t history_end;
         std::optional<TaskId> target;
     };
     RoleMemoryPrefix prefix;
@@ -203,6 +204,13 @@ Result<AgentRoleRuntime::RoleMemoryPrefix> AgentRoleRuntime::find_role_memory_pr
                            event.timestamp.wall >= *cutoff))
                 return;
             prefix.latest = event.session_sequence;
+            if (cutoff) {
+                const auto payload = parse_json(event.payload.data);
+                const auto *end = payload ? payload.value().find("history_end") : nullptr;
+                prefix.history_end = end && end->as_integer() && *end->as_integer() > 0
+                                         ? static_cast<std::size_t>(*end->as_integer())
+                                         : 0;
+            }
             return;
         }
         if (type != "MiraAgentMessageScheduled" && type != "MiraAgentMessageDelivered" &&
@@ -210,19 +218,21 @@ Result<AgentRoleRuntime::RoleMemoryPrefix> AgentRoleRuntime::find_role_memory_pr
             return;
         const auto payload = parse_json(event.payload.data);
         const auto *id = payload ? payload.value().find("message_id") : nullptr;
+        const Schedule before{prefix.latest, prefix.history_end, std::nullopt};
         if (!id || !id->as_string() || id->as_string()->empty()) {
             if (type == "MiraAgentMessageScheduled" && event.task_id == task)
-                pending.emplace(event.event_id.to_string(), Schedule{prefix.latest, std::nullopt});
+                pending.emplace(event.event_id.to_string(), before);
             return;
         }
         if (type == "MiraAgentMessageScheduled") {
             const auto *sender = payload.value().find("sender");
             const auto *kind = payload.value().find("recipient_kind");
             if (event.task_id == task)
-                pending.emplace(*id->as_string(), Schedule{prefix.latest, std::nullopt});
+                pending.emplace(*id->as_string(), before);
             else if (sender && sender->as_string() && *sender->as_string() == agent_role_name(role) &&
                      kind && kind->as_string() && *kind->as_string() == "task" && event.task_id)
-                pending.emplace(*id->as_string(), Schedule{prefix.latest, event.task_id});
+                pending.emplace(*id->as_string(),
+                                Schedule{prefix.latest, prefix.history_end, event.task_id});
             return;
         }
         const auto message = pending.find(*id->as_string());
@@ -295,7 +305,10 @@ Result<AgentRoleRuntime::RoleMemoryPrefix> AgentRoleRuntime::find_role_memory_pr
     // limit the prefix, each to the last eligible settlement before the send.
     prefix.closed = prefix.latest;
     for (const auto &[id, schedule] : pending)
-        prefix.closed = std::min(prefix.closed, schedule.previous_settlement);
+        if (schedule.previous_settlement < prefix.closed) {
+            prefix.closed = schedule.previous_settlement;
+            prefix.history_end = schedule.history_end;
+        }
     for (const auto &[target, previous_settlement] : handoffs)
         if (previous_settlement < prefix.closed)
             prefix.handoffs.push_back(settled->at(target));
@@ -325,23 +338,32 @@ Result<void> AgentRoleRuntime::scan_memory_time_window(const OperationContext &c
         if (!closed)
             continue;
 
-        auto recorded = record_role_memory(role, prefix.value(), context);
-        if (!recorded) {
+        const auto report_failure = [&](const Error &error) {
             (void)append_event(
                 "MiraAgentRoleMemoryTimeWindowFailed",
                 JsonValue::Object{{"role", agent_role_name(role)},
                                   {"through", std::to_string(closed)},
-                                  {"reason", recorded.error().safe_message}},
+                                  {"reason", error.safe_message}},
                 context);
+        };
+        auto recorded = record_role_memory(role, prefix.value(), context);
+        if (!recorded) {
+            report_failure(recorded.error());
             continue;
         }
-        if (!recorded.value())
-            continue;
-        (void)append_event(
-            "MiraAgentRoleMemoryTimeWindowRecorded",
-            JsonValue::Object{{"role", agent_role_name(role)},
-                              {"through", std::to_string(closed)}},
-            context);
+        if (recorded.value())
+            (void)append_event(
+                "MiraAgentRoleMemoryTimeWindowRecorded",
+                JsonValue::Object{{"role", agent_role_name(role)},
+                                  {"through", std::to_string(closed)}},
+                context);
+        // A busy role may have skipped release while Record finished. Retry
+        // the checkpoint even if the existing cursor covered this scan.
+        if (prefix.value().history_end) {
+            auto saved = persist_role_checkpoint(role, false, prefix.value().history_end);
+            if (!saved)
+                report_failure(saved.error());
+        }
     }
     return {};
 }

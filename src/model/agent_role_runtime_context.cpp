@@ -291,6 +291,7 @@ Result<void> AgentRoleRuntime::release_role_history_window(
         }
         if (!release)
             return {};
+        active->history_offset += release;
         active->history.erase(active->history.begin(),
                               active->history.begin() + static_cast<std::ptrdiff_t>(release));
     }
@@ -348,25 +349,44 @@ Result<ModelContextSnapshot> AgentRoleRuntime::role_context(const ModelRequest &
     return snapshot;
 }
 
-Result<void> AgentRoleRuntime::persist_role_checkpoint(AgentRole role, bool settling_turn) {
-    AgentLoopSpec spec;
-    std::vector<ModelInputItem> history;
-    std::map<ContextItemId, ContextItem> context_items;
-    std::map<ContextItemId, std::uint64_t> context_removed;
-    std::set<ContextItemId> context_retained;
-    std::uint64_t context_generation = 0;
-    {
-        const std::lock_guard lock(mutex_);
-        const auto *active = active_role(role);
-        if (!active || (closed_ && !settling_turn))
-            return role_error(ErrorCode::InvalidState, "role checkpoint is not available");
-        spec = active->spec;
-        history = active->history;
-        context_items = active->context_items;
-        context_removed = active->context_removed;
-        context_retained = active->context_retained;
-        context_generation = active->context_generation;
+Result<void> AgentRoleRuntime::persist_role_checkpoint(AgentRole role, bool settling_turn,
+                                                        std::size_t recorded_end) {
+    std::unique_lock lock(mutex_);
+    auto *active = active_role(role);
+    if (!active || (closed_ && !settling_turn))
+        return role_error(ErrorCode::InvalidState, "role checkpoint is not available");
+
+    std::size_t release = 0;
+    if (recorded_end) {
+        // Only the worker may touch live history. An idle scan can drop a
+        // recorded turn only when a newer complete answer follows it.
+        if (active->loop || active->failure || recorded_end <= active->history_offset)
+            return {};
+        bool newer_answer = false;
+        for (auto i = active->history.size(); i > 0; --i) {
+            if (active->history[i - 1].provenance.source != continuous_support::kRoleOutputSource)
+                continue;
+            if (newer_answer && i <= recorded_end - active->history_offset) {
+                release = i;
+                break;
+            }
+            newer_answer = true;
+        }
+        if (!release || !continuous_support::complete_protocol(active->history))
+            return {};
     }
+
+    const auto task = active->spec.task_id;
+    const std::vector<ModelInputItem> history(
+        active->history.begin() + static_cast<std::ptrdiff_t>(release), active->history.end());
+    const auto context_items = active->context_items;
+    const auto context_removed = active->context_removed;
+    const auto context_retained = active->context_retained;
+    const auto context_generation = active->context_generation;
+    // A turn owns its history already. An idle trim must not race a new turn
+    // between committing the shorter checkpoint and replacing its history.
+    if (!release)
+        lock.unlock();
 
     JsonValue::Array items;
     for (const auto &[id, item] : context_items)
@@ -378,7 +398,7 @@ Result<void> AgentRoleRuntime::persist_role_checkpoint(AgentRole role, bool sett
     JsonValue::Array retained;
     for (const auto &id : context_retained)
         retained.emplace_back(id.to_string());
-    return append_event(
+    auto saved = append_event(
         "MiraAgentRoleCheckpoint",
         JsonValue::Object{{"role", agent_role_name(role)},
                           {"history", history_json(history)},
@@ -386,7 +406,17 @@ Result<void> AgentRoleRuntime::persist_role_checkpoint(AgentRole role, bool sett
                           {"context_removed", JsonValue{std::move(removed)}},
                           {"context_retained", JsonValue{std::move(retained)}},
                           {"context_generation", static_cast<std::int64_t>(context_generation)}},
-        {}, spec.task_id);
+        {}, task);
+    if (!saved || !release)
+        return saved;
+    active->history.erase(active->history.begin(),
+                          active->history.begin() + static_cast<std::ptrdiff_t>(release));
+    active->history_offset += release;
+    lock.unlock();
+    return append_event("MiraAgentRoleHistoryWindowReleased",
+                        JsonValue::Object{{"role", agent_role_name(role)},
+                                          {"reason", "time_window_recorded"}},
+                        {}, task);
 }
 
 Result<void> AgentRoleRuntime::restore_role_histories() {
