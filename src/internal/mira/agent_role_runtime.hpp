@@ -210,8 +210,7 @@ class AgentRoleRuntime final {
     [[nodiscard]] Result<RoleMemoryPrefix> find_role_memory_prefix(
         AgentRole role, std::optional<SessionSequence> through, std::optional<WallTimePoint> cutoff) const;
     [[nodiscard]] Result<void> start_memory_time_window_scan();
-    [[nodiscard]] Result<void> persist_role_checkpoint(AgentRole role,
-                                                        const OperationContext &context = {});
+    [[nodiscard]] Result<void> persist_role_checkpoint(AgentRole role, bool settling_turn = false);
     void begin_role_context_generation(AgentRole role);
     [[nodiscard]] ActiveRoleLoop *active_role(AgentRole role) noexcept;
     [[nodiscard]] const ActiveRoleLoop *active_role(AgentRole role) const noexcept;

@@ -194,7 +194,7 @@ Result<JsonValue> AgentRoleRuntime::retain_role_context(AgentRole role, std::str
             task);
         !recorded)
         return recorded.error();
-    if (auto persisted = persist_role_checkpoint(role, context); !persisted)
+    if (auto persisted = persist_role_checkpoint(role); !persisted)
         return persisted.error();
     return JsonValue{JsonValue::Object{{"retained", true}, {"context_id", item_id}}};
 }
@@ -224,7 +224,7 @@ Result<JsonValue> AgentRoleRuntime::remove_role_context(AgentRole role, std::str
             task);
         !recorded)
         return recorded.error();
-    if (auto persisted = persist_role_checkpoint(role, context); !persisted)
+    if (auto persisted = persist_role_checkpoint(role); !persisted)
         return persisted.error();
     return JsonValue{JsonValue::Object{{"removed", true}, {"context_id", item_id}}};
 }
@@ -365,8 +365,7 @@ Result<ModelContextSnapshot> AgentRoleRuntime::role_context(const ModelRequest &
     return snapshot;
 }
 
-Result<void> AgentRoleRuntime::persist_role_checkpoint(AgentRole role,
-                                                        const OperationContext &context) {
+Result<void> AgentRoleRuntime::persist_role_checkpoint(AgentRole role, bool settling_turn) {
     AgentLoopSpec spec;
     std::vector<ModelInputItem> history;
     std::map<ContextItemId, ContextItem> context_items;
@@ -376,7 +375,7 @@ Result<void> AgentRoleRuntime::persist_role_checkpoint(AgentRole role,
     {
         const std::lock_guard lock(mutex_);
         const auto *active = active_role(role);
-        if (!active || closed_)
+        if (!active || (closed_ && !settling_turn))
             return role_error(ErrorCode::InvalidState, "role checkpoint is not available");
         spec = active->spec;
         history = active->history;
@@ -404,7 +403,7 @@ Result<void> AgentRoleRuntime::persist_role_checkpoint(AgentRole role,
                           {"context_removed", JsonValue{std::move(removed)}},
                           {"context_retained", JsonValue{std::move(retained)}},
                           {"context_generation", static_cast<std::int64_t>(context_generation)}},
-        context, spec.task_id);
+        {}, spec.task_id);
 }
 
 Result<void> AgentRoleRuntime::restore_role_history(ActiveRoleLoop &active) {

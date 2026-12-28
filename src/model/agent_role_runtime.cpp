@@ -1057,8 +1057,11 @@ void AgentRoleRuntime::run_turn(ActiveRoleLoop &active, kairo::StopToken stop) {
                                       {"reason", memory_recorded.error().safe_message}},
                     context, spec.task_id);
         }
-        const auto checkpoint = stop.stop_requested() ? Result<void>{}
-                                                        : persist_role_checkpoint(spec.role, context);
+        // The same decision that retained this turn's history commits its checkpoint.
+        // A later stop prevents another turn, not completion of this one.
+        Result<void> checkpoint;
+        if (!cancelled)
+            checkpoint = persist_role_checkpoint(spec.role, /*settling_turn=*/true);
         lock.lock();
         if (!checkpoint)
             active.failure = checkpoint.error();
@@ -1100,10 +1103,7 @@ Result<void> AgentRoleRuntime::close(std::chrono::milliseconds timeout) {
     {
         std::lock_guard lock(mutex_);
         closed_ = true;
-        // Stop role workers before waiting for timer cancellation. Otherwise a
-        // worker that is settling concurrently can observe `closed_` while
-        // persisting its checkpoint, turn that expected shutdown race into a
-        // role failure, and make close() nondeterministically fail.
+        // Stop new work before draining timers; workers finish any committed turn below.
         for (auto *active : {&outward_active_, &decision_active_}) {
             if (active->worker) {
                 active->stopping = true;

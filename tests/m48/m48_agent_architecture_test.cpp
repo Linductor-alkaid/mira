@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -831,18 +832,22 @@ int cancellation_stops_current_role_turn_and_allows_a_later_turn() {
     fixture.outward->script = {text_response("cancelled answer"), text_response("second answer")};
     fixture.decision->script = {text_response("unused")};
     MIRA_CHECK(fixture.configure());
-    MIRA_CHECK(fixture.runtime->accept_external_agent_message({"external-4", "start"}));
+    MIRA_CHECK(fixture.runtime->accept_external_agent_message({"external-4", "cancelled input"}));
     MIRA_CHECK(fixture.outward->wait_entered());
     MIRA_CHECK(fixture.runtime->cancel_agent_role_turns());
     fixture.outward->release();
     MIRA_CHECK(fixture.roles_log->wait("MiraAgentRoleLoopSettled"));
+    MIRA_CHECK(fixture.roles_log->count("MiraAgentRoleCheckpoint") == 0);
     fixture.outward->blocked = false;
     MIRA_CHECK(fixture.runtime->accept_external_agent_message({"external-5", "resume"}));
     MIRA_CHECK(fixture.roles_log->wait("MiraAgentRoleLoopSettled", 2));
-    MIRA_CHECK(fixture.outward->recorded().size() == 2);
+    const auto requests = fixture.outward->recorded();
+    MIRA_CHECK(requests.size() == 2);
+    const auto resumed = request_text(requests.back());
+    MIRA_CHECK(resumed.find("cancelled input") == std::string::npos);
+    MIRA_CHECK(resumed.find("cancelled answer") == std::string::npos);
     return 0;
 }
-
 
 std::size_t occurrences(std::string_view haystack, std::string_view needle) {
     if (needle.empty())
@@ -915,16 +920,37 @@ int context_remove_blocks_same_generation_and_recall_can_restore_later() {
     return 0;
 }
 
-int role_checkpoint_restores_continuous_history_after_reconstruction() {
+int role_checkpoint_restores_continuous_history_after_reconstruction(bool stop_during_write) {
     auto events = std::make_shared<SubagentTestLog>();
     const auto owner = RuntimeId::generate();
     {
+        std::promise<void> settling, resume;
+        auto released = resume.get_future();
         RoleFixture first(events, owner);
+        if (stop_during_write) {
+            events->on_append = [&](const AppendRequest &request) {
+                if (request.payload.type == "MiraAgentRoleLoopSettled") {
+                    settling.set_value();
+                    released.wait();
+                }
+            };
+        }
         first.outward->script = {text_response("checkpoint answer")};
         MIRA_CHECK(first.configure());
         MIRA_CHECK(first.runtime->accept_external_agent_message({"checkpoint-1", "remember this"}));
-        MIRA_CHECK(events->wait("MiraAgentRoleLoopSettled"));
+        if (stop_during_write) {
+            // Stop after the answer was retained but before the worker can checkpoint it.
+            const auto ready = settling.get_future().wait_for(3s);
+            const auto stopping = first.runtime->close_agent_role_runtime(0ms);
+            resume.set_value();
+            MIRA_CHECK(ready == std::future_status::ready);
+            MIRA_CHECK(!stopping && stopping.error().code == ErrorCode::DeadlineExceeded);
+        } else {
+            MIRA_CHECK(events->wait("MiraAgentRoleLoopSettled"));
+        }
         MIRA_CHECK(first.runtime->close_agent_role_runtime(3s));
+        events->on_append = {};
+        MIRA_CHECK(events->count("MiraAgentRoleCheckpoint") == 1);
     }
     RoleFixture second(events, owner);
     second.outward->script = {text_response("followup answer")};
@@ -937,6 +963,18 @@ int role_checkpoint_restores_continuous_history_after_reconstruction() {
     MIRA_CHECK(text.find("remember this") != std::string::npos);
     MIRA_CHECK(text.find("checkpoint answer") != std::string::npos);
     MIRA_CHECK(text.find("what next") != std::string::npos);
+    return 0;
+}
+
+int close_reports_checkpoint_write_failure() {
+    RoleFixture fixture;
+    fixture.roles_log->fail_on("MiraAgentRoleCheckpoint");
+    fixture.outward->script = {text_response("answer")};
+    MIRA_CHECK(fixture.configure());
+    MIRA_CHECK(fixture.runtime->accept_external_agent_message({"checkpoint-error", "hello"}));
+    MIRA_CHECK(fixture.roles_log->wait("MiraAgentRoleLoopSettled"));
+    const auto closed = fixture.runtime->close_agent_role_runtime(3s);
+    MIRA_CHECK(!closed && closed.error().code == ErrorCode::DataLoss);
     return 0;
 }
 
@@ -1004,8 +1042,12 @@ int main() {
     if (const auto result = context_remove_blocks_same_generation_and_recall_can_restore_later();
         result != 0)
         return result;
-    if (const auto result = role_checkpoint_restores_continuous_history_after_reconstruction();
-        result != 0)
+    for (const bool stop_during_write : {true, false}) {
+        if (const auto result = role_checkpoint_restores_continuous_history_after_reconstruction(
+                stop_during_write); result != 0)
+            return result;
+    }
+    if (const auto result = close_reports_checkpoint_write_failure(); result != 0)
         return result;
     return close_rejects_new_external_input();
 }

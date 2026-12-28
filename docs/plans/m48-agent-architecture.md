@@ -60,6 +60,17 @@
   `context_recall`、`context_retain`、`context_remove` 自主整理工作上下文，移出项在同一 generation
   不立即回填，后续新关联仍可召回；角色 checkpoint 由事件存储恢复。上下文工具按需装配，不注入工作脚本。
   当前实现的剩余风险是 provenance/source identity 去重和记忆智能体真实评分接入仍待后续切片，不在本项中扩张。
+  - [x] `M48-11a` 修复 M48-05s 验证发现的关闭与回合检查点竞态。按 [DEC-325](../decisions/DEC-325-role-messages-and-continuity.md)
+    验证结算期间关闭后重建可接续前文，取消先发生时不保存该轮，存储错误仍可见。
+    验证记录（2026-12-21）：仓库外临时 main 用 Debug 目标的编译、链接参数单跑原重建用例，
+    修改前首次即返回 `InvalidState: role checkpoint is not available`。关闭发生在二次 stop 检查与
+    检查点加锁之间会误报，早一步则直接跳过写入。[回归测试](../../tests/m48/m48_agent_architecture_test.cpp#L923)
+    用事件库回调暂停结算写入，先请求零等待关闭，再放行并等候正常关闭；旧实现未写检查点。
+    修复后两种关闭时序均写一次检查点，重建后的模型请求包含前次输入、回答和新追问。取消测试检查
+    后续请求不含被取消的输入和回答；注入检查点写入失败，关闭返回 `DataLoss`。原重建用例单跑
+    100/100 通过。重建 M48 Debug 目标后 `ctest --test-dir build/debug -L '^m48$' -j3 --output-on-failure`
+    7/7 通过，`mira_m48_agent_architecture_test` 另跑 `--repeat until-fail:3` 全部通过。架构、文档和
+    `git diff --check` 检查通过。验证覆盖共享测试事件库下的正常关闭与重建，不证明进程崩溃恢复。
 - [ ] `M48-05` 贯通各角色行动与记忆整理：未发消息的进展也能检索，发送及结果有经历，
   写入或召回不额外唤醒业务角色；记忆角色在主路径外评分，不接普通通信。
   - [x] 首个投影切片：内部 `RoleMessageInjected` 进入既有会话记忆投影，与 `UserMessageInjected`、
@@ -159,9 +170,8 @@
     构建受影响目标后，`ctest --test-dir build/debug -R '^mira_(m48_.*|m36_memory_agent)_test$' -j3 --output-on-failure`
     8/8 通过。时间窗口测试 `--repeat until-fail:3` 通过；以相同编译和链接参数用仓库外临时
     main 仅调用上述真实交接用例，3/3 通过。架构、文档和 `git diff --check` 检查通过。
-    **未解决**：架构测试另行单跑及重复运行时，`role_checkpoint_restores_continuous_history_after_reconstruction`
-    在 `close_agent_role_runtime(3s)` 断言间歇失败，该用例未装配记忆服务；原因未知，不能确认
-    是超时。由 Mira Maintainers 在角色生命周期复核时单独追踪关闭返回值并补跑该测试，未修改关闭逻辑。
+    另行单跑及重复运行时，未装配记忆服务的 `role_checkpoint_restores_continuous_history_after_reconstruction`
+    在 `close_agent_role_runtime(3s)` 断言间歇失败。该问题单独归入 M48-11a，非记忆 Record 改动。
   - [x] 移除 `InteractionCoordinator` 的历史记忆装配路径：删除 `set_memory_service()`、
     `MemoryWork`/settled-memory 恢复、偏好意图和忘记 API 及其旧实现文件；保留协调器的输入台账、
     路由、投递和宿主控制职责。旧 M30 协调器记忆测试不迁移为新入口；直接记忆与 M48 Runtime
@@ -638,8 +648,8 @@ B03 仍阻塞。外部入口尚未接入本切片，未接 Mirage/Miracle，未�
   以 generation 防止同一轮自动检索立即回填；新的消息 generation 或显式 recall 可以再次召回。上下文按
   `ContextItem.sequence` 排序，历史正文与召回正文通过 digest 去重。
 - `MiraAgentRoleCheckpoint` 持久化角色历史、工作上下文、移出 generation、保留项和 generation 计数；
-  重建 Runtime 时从同一稳定 Runtime 身份恢复最新 checkpoint。关闭会先协作停止角色 worker，再等待计时器
-  清理，避免关闭与 checkpoint settlement 竞态把正常收敛误报为角色失败。
+  重建 Runtime 时从同一稳定 Runtime 身份恢复最新 checkpoint。M48-11a 修正了仅先请求停止 worker 仍可能
+  跳过检查点或误报失败的问题：是否写回与是否保留历史取同一次结算判断，关闭等待已结算检查点写完。
 - [M48 测试](../../tests/m48/m48_agent_architecture_test.cpp#L448)覆盖跨空闲连续历史、按序召回、历史/召回去重、
   同轮移出不回填、后续新关联恢复，以及 checkpoint 重建后的历史恢复。验证命令：
   `cmake --build build/debug -j10 --target mira_m48_agent_architecture_test`、
