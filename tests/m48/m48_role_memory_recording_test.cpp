@@ -6,6 +6,7 @@
 #include <mira/agent_role_runtime.hpp>
 #include <mira/runtime.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -232,6 +233,94 @@ int history_window_keeps_the_latest_exchange(bool large_first) {
     return 0;
 }
 
+int length_window_records_only_turns_before_a_scheduled_message() {
+    MemoryAgentFixture fixture;
+    ConversationFixture model;
+    model.profile_->capabilities.limits.max_context_tokens = 4096;
+    model.profile_->capabilities.limits.max_output_tokens = 512;
+    auto events = std::make_shared<SubagentTestLog>();
+    std::vector<std::string> recorded;
+    MemoryAgentRuntimeConfig memory;
+    memory.memory = fixture.memory;
+    memory.events = events;
+    memory.processor = [&](const MemoryAgentInput &input,
+                           const OperationContext &) -> Result<MemoryAgentProposal> {
+        if (input.mode == MemoryAgentMode::Record)
+            for (const auto &event : input.events)
+                recorded.push_back(event.payload.type);
+        return MemoryAgentProposal{};
+    };
+    MiraRuntime runtime;
+    MIRA_CHECK(runtime.initialize(std::make_shared<adapters::simulator::SimulatorEnvironment>(), 3s,
+                                  fixture.principal));
+    MIRA_CHECK(runtime.configure_memory_agent_service(std::move(memory)));
+    auto probe = std::make_shared<SubagentProbe>();
+    probe->resolve_tool_names = true;
+    BuiltinToolSpec send;
+    send.wire_name = "send_message";
+    const auto due = Timestamp::now().wall + 1h;
+    const auto args = to_json_string(JsonValue::Object{
+        {"recipient", "self"},
+        {"content", "later"},
+        {"send_at_unix_nanos",
+         std::chrono::duration_cast<std::chrono::nanoseconds>(due.time_since_epoch()).count()}});
+    probe->script = {text_response("old answer"),
+                     tool_call_response(send, args, OperationId::generate().to_string()),
+                     text_response("scheduled"), text_response("recent answer"),
+                     text_response("continued")};
+    AgentRoleRuntimeConfig roles(events);
+    roles.loop.router = model.router_;
+    roles.loop.profile = model.profile_->id;
+    roles.loop.providers = {std::make_shared<SubagentProbeProvider>(*model.profile_, probe)};
+    roles.loop.tools = model.registry_;
+    MIRA_CHECK(runtime.configure_agent_role_runtime(std::move(roles)));
+
+    MIRA_CHECK(runtime.accept_external_agent_message({"first", "old question"}));
+    MIRA_CHECK(events->wait("MiraAgentRoleCheckpoint"));
+    MIRA_CHECK(events->count("mira.memory-agent.started.v1") == 0);
+    MIRA_CHECK(runtime.accept_external_agent_message({"second", "remind me"}));
+    MIRA_CHECK(events->wait("MiraAgentRoleCheckpoint", 2));
+    MIRA_CHECK(events->count("MiraAgentMessageScheduled") == 1);
+    MIRA_CHECK(events->count("mira.memory-agent.started.v1") == 0);
+    // The third request crosses the watermark. Its previous turn has a final
+    // answer and a complete tool exchange, but the message is still pending.
+    MIRA_CHECK(runtime.accept_external_agent_message(
+        {"third", "recent question" + std::string(700, 'x')}));
+    MIRA_CHECK(events->wait("MiraAgentRoleCheckpoint", 3));
+    MIRA_CHECK(events->count("MiraAgentRoleMemoryDeferred") > 0);
+    MIRA_CHECK(events->count("MiraAgentRoleHistoryWindowReleased") == 1);
+    MIRA_CHECK(runtime.accept_external_agent_message({"next", "continue"}));
+    MIRA_CHECK(events->wait("MiraAgentRoleCheckpoint", 4));
+    MIRA_CHECK(runtime.finish_shutdown().clean);
+    MIRA_CHECK(events->count("mira.memory-agent.started.v1") == 1);
+    MIRA_CHECK(events->count("MiraAgentRoleHistoryWindowReleased") == 1);
+    MIRA_CHECK(std::ranges::count(recorded, "MiraAgentRoleLoopSettled") == 1);
+    MIRA_CHECK(recorded.back() == "MiraAgentRoleLoopSettled");
+    MIRA_CHECK(std::ranges::count(recorded, "MiraAgentMessageScheduled") == 0);
+    const auto requests = probe->recorded();
+    MIRA_CHECK(requests.size() == 5);
+    std::vector<std::string> history;
+    for (const auto &item : requests.back().input) {
+        if (item.provenance.source == "mira.role.message.v1" ||
+            item.provenance.source == "mira.role.output.v1")
+            history.push_back(std::get<TextPart>(item.content.front()).text);
+        for (const auto &part : item.content) {
+            if (std::holds_alternative<ToolCallPart>(part))
+                history.push_back("call");
+            if (std::holds_alternative<ToolResultPart>(part))
+                history.push_back("result");
+        }
+    }
+    MIRA_CHECK(history.size() == 7);
+    MIRA_CHECK(history[0].find("remind me") != std::string::npos);
+    MIRA_CHECK(history[1] == "call" && history[2] == "result");
+    MIRA_CHECK(history[3] == "scheduled");
+    MIRA_CHECK(history[4].find("recent question") != std::string::npos);
+    MIRA_CHECK(history[5] == "recent answer");
+    MIRA_CHECK(history[6].find("continue") != std::string::npos);
+    return 0;
+}
+
 int role_settlement_is_recorded_by_the_runtime_memory_agent() {
     MemoryAgentFixture memory_fixture;
     ConversationFixture model;
@@ -337,6 +426,7 @@ int role_settlement_is_recorded_by_the_runtime_memory_agent() {
 } // namespace
 
 int main() {
+    MIRA_CHECK(length_window_records_only_turns_before_a_scheduled_message() == 0);
     for (const bool large_first : {true, false})
         MIRA_CHECK(history_window_keeps_the_latest_exchange(large_first) == 0);
     if (cross_task_handoff_blocks_memory_recording_until_task_settles())

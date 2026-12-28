@@ -72,7 +72,7 @@
     7/7 通过，`mira_m48_agent_architecture_test` 另跑 `--repeat until-fail:3` 全部通过。架构、文档和
     `git diff --check` 检查通过。验证覆盖共享测试事件库下的正常关闭与重建，不证明进程崩溃恢复。
   - [x] `M48-11b` 启动时恢复角色前文。按 [DEC-325](../decisions/DEC-325-role-messages-and-continuity.md)，
-    [一次扫描](../../src/model/agent_role_runtime_context.cpp#L422)当前 Runtime 的检查点，分别恢复对外和决策角色的最新前文。
+    [一次扫描](../../src/model/agent_role_runtime_context.cpp#L427)当前 Runtime 的检查点，分别恢复对外和决策角色的最新前文。
     没有检查点的角色从空历史开始；读取失败或最新检查点缺少历史则返回错误，不安装角色。
     [定时消息和约定](../../src/model/agent_role_runtime.cpp#L134)在前文恢复成功后才开始恢复。
     验证记录（2026-12-21）：Linux Debug、模拟器和脚本模型。沿用 Debug 目标参数，单独对
@@ -237,7 +237,7 @@
     [DEC-331 §18](../decisions/DEC-331-memory-consolidation-lifecycle.md)，[裁切位置](../../src/model/agent_role_runtime_context.cpp#L253)
     只选在上次请求历史中已经存在的角色最终回答之后。继续使用该请求的 token 估算，保留最新
     回合，即使未能降到目标水位也不拆开来信与回答。不改变时间窗口、记忆准入或事件保留策略。
-    验证记录（2026-12-21）：Linux Debug、模拟器和脚本模型。[回归测试](../../tests/m48/m48_role_memory_recording_test.cpp#L178)
+    验证记录（2026-12-21）：Linux Debug、模拟器和脚本模型。[回归测试](../../tests/m48/m48_role_memory_recording_test.cpp#L179)
     分别让第一条或第二条来信携带 1100 字节附加正文，第二次模型请求触发整理。修复前第三次
     请求的角色历史分别以旧回答（4 项）或最近回答（2 项）开头，都缺少对应问题。修复后两例
     都只保留最近的问题、回答和新追问（3 项）。重建相关目标后，
@@ -245,9 +245,9 @@
     9/9 通过，`mira_m48_role_memory_recording_test` 另跑 `--repeat until-fail:3` 全部通过。
     架构、文档和 `git diff --check` 检查通过。
   - [x] `M48-05y` 时间窗口整理后释放已完成的旧回合。按
-    [DEC-331 §19](../decisions/DEC-331-memory-consolidation-lifecycle.md#L594)，[角色结算](../../src/model/agent_role_runtime.cpp#L1036)
-    标出历史位置，[时间扫描](../../src/model/agent_role_runtime_memory.cpp#L305)只使用实际整理到的
-    结算点。角色空闲时先写[裁切后的检查点](../../src/model/agent_role_runtime_context.cpp#L352)，
+    [DEC-331 §19](../decisions/DEC-331-memory-consolidation-lifecycle.md#L600)，[角色结算](../../src/model/agent_role_runtime.cpp#L1036)
+    标出历史位置，[时间扫描](../../src/model/agent_role_runtime_memory.cpp#L318)只使用实际整理到的
+    结算点。角色空闲时先写[裁切后的检查点](../../src/model/agent_role_runtime_context.cpp#L357)，
     再释放旧回合，保留最近完整问答。忙时或写入失败留到后续扫描，不重复提交已完成的 Record。
     验证记录（2026-12-21）：Linux Debug、模拟器与脚本模型。[任务交接测试](../../tests/m48/m48_role_memory_time_window_test.cpp#L392)
     在第二轮交接仍未结束时继续到第四轮。改前第四轮请求的历史未通过 5 项断言；改后第一轮
@@ -256,6 +256,16 @@
     重建相关目标后，`ctest --test-dir build/debug -R '^mira_(m48_.*|m36_memory_agent.*)_test$' -j3 --output-on-failure`
     10/10 通过；`mira_m48_role_memory_time_window_test` 另跑 `--repeat until-fail:5` 全部通过。
     架构、文档及 `git diff --check` 通过。本项不覆盖跨进程恢复、模型压缩和原始事件遗忘。
+  - [x] `M48-05z` 长度窗口先整理未结消息之前的完整回合。按
+    [DEC-331 §18](../decisions/DEC-331-memory-consolidation-lifecycle.md#L570)，[长度窗口](../../src/model/agent_role_runtime_memory.cpp#L156)
+    与时间扫描共用选段结果，[历史释放](../../src/model/agent_role_runtime_context.cpp#L253)不超过实际整理到的回合。
+    验证记录（2026-12-21）：Linux Debug、模拟器与脚本模型。[回归测试](../../tests/m48/m48_role_memory_recording_test.cpp#L236)
+    不开启时间扫描，第二轮通过 `send_message` 给自己定时发消息，第三轮触发长度窗口。
+    修改前未释放第一轮；修改后只启动一次记忆作业，整理到第一轮结算为止。第四轮模型请求中
+    第二轮来信、工具调用、回执和回答完整，随后是第三轮问答与第四轮来信，共 7 项。
+    重建相关目标后，`ctest --test-dir build/debug -R '^mira_(m48_.*|m36_memory_agent.*|m3_(conversation_loop|tool_loop))_test$' -j3 --output-on-failure`
+    12/12 通过，`mira_m48_role_memory_recording_test` 另跑 `--repeat until-fail:5` 全部通过。
+    架构、文档和 `git diff --check` 通过。不改变调度与投递，不验证跨进程恢复。
   - [x] 移除 `InteractionCoordinator` 的历史记忆装配路径：删除 `set_memory_service()`、
     `MemoryWork`/settled-memory 恢复、偏好意图和忘记 API 及其旧实现文件；保留协调器的输入台账、
     路由、投递和宿主控制职责。旧 M30 协调器记忆测试不迁移为新入口；直接记忆与 M48 Runtime

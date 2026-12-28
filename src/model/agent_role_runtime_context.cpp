@@ -251,7 +251,8 @@ bool AgentRoleRuntime::role_memory_window_ready(AgentRole role,
 }
 
 Result<void> AgentRoleRuntime::release_role_history_window(
-    AgentRole role, const ConversationLoopResult &result, const OperationContext &context) {
+    AgentRole role, const ConversationLoopResult &result, std::size_t recorded_end,
+    const OperationContext &context) {
     if (!result.last_context_admission.has_value())
         return role_error(ErrorCode::InvalidState,
                           "role history has no provider context admission");
@@ -275,7 +276,11 @@ Result<void> AgentRoleRuntime::release_role_history_window(
 
         // The current answer was appended after the last request. Only final
         // answers already in that request can end a removable older turn.
-        const auto limit = std::min(result.last_request_history.size(), active->history.size());
+        // An open handoff can leave even older turns outside the recorded prefix.
+        if (recorded_end <= active->history_offset)
+            return {};
+        const auto limit = std::min({result.last_request_history.size(), active->history.size(),
+                                     recorded_end - active->history_offset});
         std::size_t release = 0;
         for (std::size_t index = 0; index < limit; ++index) {
             // The system and request envelopes precede the history in admission.

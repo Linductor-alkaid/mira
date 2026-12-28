@@ -160,17 +160,19 @@ Result<void> AgentRoleRuntime::record_role_memory_if_safe(
     if (!prefix)
         return prefix.error();
     if (prefix.value().closed != through) {
-        return append_event(
+        auto deferred = append_event(
             "MiraAgentRoleMemoryDeferred",
             JsonValue::Object{{"role", agent_role_name(role)},
                               {"through", std::to_string(through)},
                               {"reason", "open_internal_message"}},
             context);
+        if (!deferred || !prefix.value().closed)
+            return deferred;
     }
     auto recorded = record_role_memory(role, prefix.value(), context);
     if (!recorded)
         return recorded.error();
-    return release_role_history_window(role, result, context);
+    return release_role_history_window(role, result, prefix.value().history_end, context);
 }
 
 Result<AgentRoleRuntime::RoleMemoryPrefix> AgentRoleRuntime::find_role_memory_prefix(
@@ -204,13 +206,11 @@ Result<AgentRoleRuntime::RoleMemoryPrefix> AgentRoleRuntime::find_role_memory_pr
                            event.timestamp.wall >= *cutoff))
                 return;
             prefix.latest = event.session_sequence;
-            if (cutoff) {
-                const auto payload = parse_json(event.payload.data);
-                const auto *end = payload ? payload.value().find("history_end") : nullptr;
-                prefix.history_end = end && end->as_integer() && *end->as_integer() > 0
-                                         ? static_cast<std::size_t>(*end->as_integer())
-                                         : 0;
-            }
+            const auto payload = parse_json(event.payload.data);
+            const auto *end = payload ? payload.value().find("history_end") : nullptr;
+            prefix.history_end = end && end->as_integer() && *end->as_integer() > 0
+                                     ? static_cast<std::size_t>(*end->as_integer())
+                                     : 0;
             return;
         }
         if (type != "MiraAgentMessageScheduled" && type != "MiraAgentMessageDelivered" &&

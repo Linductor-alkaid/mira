@@ -181,8 +181,8 @@ class AgentRoleRuntime final {
     [[nodiscard]] bool role_memory_window_ready(AgentRole role,
                                                 const ConversationLoopResult &result) const;
     [[nodiscard]] Result<void> release_role_history_window(
-        AgentRole role, const ConversationLoopResult &result,
-        const OperationContext &context = {});
+        AgentRole role, const ConversationLoopResult &result, std::size_t recorded_end,
+        const OperationContext &context);
     [[nodiscard]] Result<std::vector<ContextItemId>> refresh_role_context(AgentRole role,
                                                                            std::string query);
     [[nodiscard]] Result<JsonValue> recall_role_context(AgentRole role, std::string query,
