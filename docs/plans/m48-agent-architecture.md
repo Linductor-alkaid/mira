@@ -134,6 +134,18 @@
     结算事件，核对两次 Record 收到的角色结算事件 ID 各一次且有序；未验证真实任务执行链。
     构建 M48 各测试目标后，`ctest --test-dir build/debug -L '^m48$' --output-on-failure` 7/7
     通过，时间窗口测试 `--repeat until-fail:10` 通过；架构、文档与 `git diff --check` 通过。
+  - [x] `M48-05r` 用真实任务交接验证时间窗口整理，区分执行失败与结算失败，避免将
+    携带 `settlement_error` 的事件当作任务终态。见 [DEC-331](../decisions/DEC-331-memory-consolidation-lifecycle.md)。
+    验证记录（2026-12-21）：`mira_m48_agent_architecture_test` 使用脚本模型、模拟器和共享事件库，
+    由决策角色调用 `create_task`，测试从工具回执取出真实 ID，让对外角色在第二回合通过
+    `send_message` 把变更交给执行中的任务。任务模型暂停响应时，Record 收到首个对外回合和
+    创建任务的决策回合；恢复响应后，下一次任务推理包含变更，Runtime 快照为 `Completed`，
+    无需新输入即补记第二个对外回合。`mira_m48_role_memory_time_window_test` 注入结算错误，
+    修复前未等到延期事件；修复后先保留该交接，另补正常结算的失败任务事件后放行。
+    错误场景未模拟真实命令超时；不包含结算重试或将任务事件并入角色 Record。
+    构建 M48 测试目标后，`ctest --test-dir build/debug -L '^m48$' -j3 --output-on-failure` 7/7
+    通过，上述两项 `--repeat until-fail:3` 均通过；`python3 tools/check_architecture.py`、
+    `python3 tools/check_docs.py .` 与 `git diff --check` 通过。
   - [x] 移除 `InteractionCoordinator` 的历史记忆装配路径：删除 `set_memory_service()`、
     `MemoryWork`/settled-memory 恢复、偏好意图和忘记 API 及其旧实现文件；保留协调器的输入台账、
     路由、投递和宿主控制职责。旧 M30 协调器记忆测试不迁移为新入口；直接记忆与 M48 Runtime

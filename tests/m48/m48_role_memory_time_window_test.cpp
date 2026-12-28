@@ -312,6 +312,17 @@ int time_window_records_closed_turn_before_pending_task_then_catches_up() {
     const auto first = turns.value().events.front().event_id;
     const auto second = turns.value().events.back().event_id;
 
+    // The loop returned, but the Runtime failed to settle the task. This
+    // diagnostic is not proof that the task reached a terminal state.
+    entry.session_id = SessionId::generate();
+    entry.event_id = EventId::generate();
+    entry.payload = {"MiraTaskAgentSettled",
+                     to_json_string(JsonValue::Object{{"task_id", target.to_string()},
+                                                      {"outcome", "completed"},
+                                                      {"settlement_error", "command timed out"}}),
+                     EventClass::State};
+    MIRA_CHECK(events->append(entry));
+
     // Start the timer only once both turns exist. The first scan must choose
     // the first turn, not discard it just because the second handoff is open.
     MIRA_CHECK(runtime.configure_memory_agent_service(std::move(memory_config)));
@@ -322,11 +333,10 @@ int time_window_records_closed_turn_before_pending_task_then_catches_up() {
         MIRA_CHECK(recorded == std::vector<EventId>{first});
     }
 
-    entry.session_id = SessionId::generate();
     entry.event_id = EventId::generate();
     entry.payload = {"MiraTaskAgentSettled",
                      to_json_string(JsonValue::Object{{"task_id", target.to_string()},
-                                                      {"outcome", "completed"}}),
+                                                      {"outcome", "failed"}}),
                      EventClass::State};
     MIRA_CHECK(events->append(entry));
     {

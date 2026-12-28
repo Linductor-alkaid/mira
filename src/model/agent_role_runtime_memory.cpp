@@ -40,8 +40,13 @@ Result<std::set<TaskId>> settled_task_ids(const IEventStore &events, RuntimeId r
                 if (!page)
                     return page.error();
                 for (const auto &event : page.value().events) {
-                    if (event.runtime_id == runtime && event.payload.type == "MiraTaskAgentSettled" &&
-                        event.task_id)
+                    if (event.runtime_id != runtime || event.payload.type != "MiraTaskAgentSettled" ||
+                        !event.task_id)
+                        continue;
+                    // A failed task can be terminal; a failed settlement is not proof of that.
+                    const auto detail = parse_json(event.payload.data);
+                    if (detail && detail.value().is_object() &&
+                        !detail.value().find("settlement_error"))
                         settled.insert(*event.task_id);
                 }
                 if (!page.value().has_more || page.value().events.empty())

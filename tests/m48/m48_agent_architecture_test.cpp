@@ -1,3 +1,4 @@
+#include "support/m36_support.hpp"
 #include "support/subagent_test_support.hpp"
 #include "support/test.hpp"
 
@@ -8,8 +9,10 @@
 
 #include <algorithm>
 #include <chrono>
-#include <memory>
+#include <condition_variable>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -186,6 +189,7 @@ struct RoleFixture final {
     std::shared_ptr<SubagentProbe> decision = std::make_shared<SubagentProbe>();
     std::shared_ptr<SubagentProbe> task = std::make_shared<SubagentProbe>();
     std::shared_ptr<SubagentTestLog> roles_log;
+    PrincipalContext principal;
     std::unique_ptr<MiraRuntime> runtime = std::make_unique<MiraRuntime>();
 
     explicit RoleFixture(std::shared_ptr<SubagentTestLog> shared_log = {},
@@ -202,14 +206,18 @@ struct RoleFixture final {
                            std::shared_ptr<IContextRetriever> context_retriever = {},
                            std::shared_ptr<ICommitmentService> commitments = {},
                            ExternalPublisher external_publisher = {}) {
-        const auto initialized =
-            runtime->initialize(std::make_shared<adapters::simulator::SimulatorEnvironment>(), 3s);
+        const auto initialized = runtime->initialize(
+            std::make_shared<adapters::simulator::SimulatorEnvironment>(), 3s, principal);
         if (!initialized)
             return initialized.error();
 
         outward->resolve_tool_names = true;
         decision->resolve_tool_names = true;
         AgentRoleRuntimeConfig roles(roles_log);
+        if (!principal.tenant_id.is_nil()) {
+            roles.loop.memory_time_window = 1ms;
+            roles.loop.memory_time_scan_interval = 50ms;
+        }
         roles.loop.router = model.router_;
         roles.loop.providers = {std::make_shared<RoleProvider>(*model.profile_, outward, decision)};
         roles.loop.profile = model.profile_->id;
@@ -500,6 +508,80 @@ int decision_role_receives_create_task_only_when_task_service_is_configured() {
         return tool.wire_name == "create_task" && tool.has_side_effects;
     }));
     MIRA_CHECK(task_log->wait("MiraTaskAgentSettled"));
+    return 0;
+}
+
+int delivered_task_message_defers_only_the_sending_turn_until_settlement() {
+    mira::testing::MemoryAgentFixture memory;
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::vector<AgentRole> turns;
+    RoleFixture fixture;
+    fixture.principal = memory.principal;
+    fixture.outward->script = {send_message_call("decision", "create work"), text_response("requested")};
+    fixture.decision->script = {create_task_call(), text_response("created")};
+    fixture.task->blocked = true;
+    const auto done = text_response(R"({"action":"done","reason":"reviewed"})");
+    fixture.task->script = {done, done};
+    auto events = fixture.roles_log;
+    MIRA_CHECK(fixture.configure(true, events));
+    MIRA_CHECK(fixture.runtime->accept_external_agent_message({"start", "review"}));
+    MIRA_CHECK(events->wait("MiraAgentRoleLoopSettled", 2));
+    MIRA_CHECK(fixture.task->wait_entered());
+
+    // Address the live task using the actual create_task tool receipt.
+    const auto requests = fixture.decision->recorded();
+    MIRA_CHECK(requests.size() == 2);
+    std::string target;
+    for (const auto &item : requests.back().input)
+        for (const auto &part : item.content)
+            if (const auto *receipt = std::get_if<ToolResultPart>(&part))
+                if (const auto *id = receipt->result.find("task_id"); id && id->as_string())
+                    target = *id->as_string();
+    const auto task_id = TaskId::parse(target);
+    MIRA_CHECK(task_id);
+    {
+        const std::lock_guard lock(fixture.outward->mutex);
+        fixture.outward->script.push_back(send_message_call(target, "include release notes"));
+        fixture.outward->script.push_back(text_response("sent"));
+    }
+    MIRA_CHECK(fixture.runtime->accept_external_agent_message({"adjust", "update scope"}));
+    MIRA_CHECK(events->wait("MiraAgentMessageDelivered", 2));
+    MIRA_CHECK(events->wait("MiraAgentRoleLoopSettled", 3));
+
+    MemoryAgentRuntimeConfig config;
+    config.memory = memory.memory;
+    config.events = events;
+    config.processor = [&](const MemoryAgentInput &input,
+                           const OperationContext &) -> Result<MemoryAgentProposal> {
+        const std::lock_guard lock(mutex);
+        for (const auto &event : input.events)
+            if (event.payload.type == "MiraAgentRoleLoopSettled")
+                turns.push_back(input.work.role);
+        cv.notify_all();
+        return MemoryAgentProposal{};
+    };
+    MIRA_CHECK(fixture.runtime->configure_memory_agent_service(std::move(config)));
+    MIRA_CHECK(events->wait("MiraAgentRoleMemoryDeferred"));
+    {
+        std::unique_lock lock(mutex);
+        MIRA_CHECK(cv.wait_for(lock, 3s, [&] { return turns.size() >= 2; }));
+        MIRA_CHECK(std::ranges::count(turns, AgentRole::Outward) == 1);
+        MIRA_CHECK(std::ranges::count(turns, AgentRole::Decision) == 1);
+    }
+    fixture.task->release();
+    MIRA_CHECK(events->wait("MiraTaskAgentSettled"));
+    const auto snapshot = fixture.runtime->task_snapshot(*task_id);
+    MIRA_CHECK(snapshot && snapshot.value().state == TaskState::Completed);
+    const auto task_requests = fixture.task->recorded();
+    MIRA_CHECK(task_requests.size() == 2);
+    MIRA_CHECK(request_text(task_requests.back()).find("include release notes") != std::string::npos);
+    {
+        std::unique_lock lock(mutex);
+        MIRA_CHECK(cv.wait_for(lock, 3s, [&] { return turns.size() >= 3; }));
+    }
+    MIRA_CHECK(fixture.runtime->finish_shutdown().clean);
+    MIRA_CHECK(turns.size() == 3 && turns.back() == AgentRole::Outward);
     return 0;
 }
 
@@ -866,6 +948,9 @@ int main() {
         return result;
     if (const auto result =
             decision_role_receives_create_task_only_when_task_service_is_configured();
+        result != 0)
+        return result;
+    if (const auto result = delivered_task_message_defers_only_the_sending_turn_until_settlement();
         result != 0)
         return result;
     if (const auto result = decision_role_uses_the_commitment_service_tools(); result != 0)
