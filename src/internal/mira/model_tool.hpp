@@ -71,6 +71,8 @@ struct ToolExecutionRecord final {
     std::optional<ArtifactRef> large_payload;
     bool failed = false;
     std::string safe_error_summary;
+    // A failed receipt does not imply that the side effect did not happen.
+    bool execution_uncertain = false;
 };
 
 // Builds the wire items that carry tool results back into the next request.

@@ -23,6 +23,9 @@
 
 ## 当前实现边界
 
-本切片只在 `AgentRoleRuntime` 中提供统一工具契约和可注入执行器，并验证普通文本不会发送、
-显式工具调用才会调用执行器。渠道路由、外部工具安全审查、交付查证和 Mirage 装配仍由后续
-工作完成；没有执行器时工具不向模型暴露。
+`AgentRoleRuntime` 只在提供执行器时装配发布工具，普通文本不发送。执行器明确返回
+`ExecutionUncertain` 时，工具回执仍是 `failed=true`（没有成功回执），但模型可从错误摘要
+看到 `ExecutionUncertain`，`ToolExecuted` 另记 `execution_uncertain=true`，
+`AssistantSpeech` 的调用状态和 Record 行为经历均标明结果不确定。只按错误码区分，不从
+错误文字推断是否送达，不因该结果自动重发。事件不增加目标、正文或错误原文。
+渠道路由、外部工具安全审查、交付查证和 Mirage 装配仍由后续工作完成。

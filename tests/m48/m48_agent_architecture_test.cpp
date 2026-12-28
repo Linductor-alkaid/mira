@@ -391,49 +391,88 @@ int outward_publishes_only_through_explicit_tool() {
     return 0;
 }
 
-int outward_publication_failure_is_recorded_without_delivery() {
-    RoleFixture fixture;
+int outward_publication_failure_reaches_memory(ErrorCode code) {
+    mira::testing::MemoryAgentFixture memory;
     std::size_t attempts = 0;
+    std::vector<std::string> tool_summaries;
     std::string tool_event;
-    fixture.roles_log->on_append = [&tool_event](const AppendRequest &request) {
-        if (request.payload.type == "ToolExecuted")
-            tool_event = request.payload.data;
-    };
-    fixture.outward->script = {publish_external_call("contact-1", "uncertain delivery"),
+    std::string speech_event;
+    RoleFixture fixture;
+    fixture.principal = memory.principal;
+    fixture.outward->script = {publish_external_call("contact-1", "private publication"),
                                text_response("delivery was not confirmed")};
-    const auto publisher = [&attempts](const ExternalPublicationRequest &,
-                                       const OperationContext &) -> Result<JsonValue> {
+    const auto publisher = [&](const ExternalPublicationRequest &,
+                               const OperationContext &) -> Result<JsonValue> {
         ++attempts;
         Error error;
-        error.code = ErrorCode::ExecutionUncertain;
+        error.code = code;
         error.domain = "mira.test.publisher";
+        // Identical descriptions: only the executor's code distinguishes the outcomes.
         error.safe_message = "channel did not confirm delivery";
-        return Result<JsonValue>{std::move(error)};
+        return error;
     };
     MIRA_CHECK(fixture.configure(false, {}, {}, {}, publisher));
+    MemoryAgentRuntimeConfig config;
+    config.memory = memory.memory;
+    config.events = fixture.roles_log;
+    config.processor = [&](const MemoryAgentInput &input,
+                           const OperationContext &) -> Result<MemoryAgentProposal> {
+        if (input.mode == MemoryAgentMode::Record) {
+            for (const auto &entry : input.experiences)
+                if (entry.kind == BehaviorExperienceKind::Tool)
+                    tool_summaries.push_back(entry.summary);
+            for (const auto &event : input.events) {
+                if (event.payload.type == "ToolExecuted")
+                    tool_event = event.payload.data;
+                if (event.payload.type == "AssistantSpeech" && speech_event.empty())
+                    speech_event = event.payload.data;
+            }
+        }
+        return MemoryAgentProposal{};
+    };
+    MIRA_CHECK(fixture.runtime->configure_memory_agent_service(std::move(config)));
     MIRA_CHECK(fixture.runtime->accept_external_agent_message({"publish-failure-1", "send it"}));
-    MIRA_CHECK(fixture.roles_log->wait("MiraAgentRoleLoopSettled"));
+    MIRA_CHECK(fixture.roles_log->wait("MiraAgentRoleMemoryTimeWindowRecorded"));
+    MIRA_CHECK(fixture.runtime->finish_shutdown().clean);
     MIRA_CHECK(attempts == 1);
     MIRA_CHECK(fixture.roles_log->count("ToolExecuted") == 1);
 
+    const bool uncertain = code == ErrorCode::ExecutionUncertain;
+    MIRA_CHECK(tool_summaries.size() == 1);
+    MIRA_CHECK(tool_summaries.front() == (uncertain ? "tool execution uncertain: publish_external"
+                                                    : "tool executed (failed): publish_external"));
     const auto event = parse_json(tool_event);
     MIRA_CHECK(event);
     const auto *detail = event.value().find("detail");
     MIRA_CHECK(detail != nullptr);
     const auto *failed = detail->find("failed");
-    MIRA_CHECK(failed != nullptr && failed->as_boolean() && *failed->as_boolean());
+    MIRA_CHECK(failed && failed->as_boolean() == true);
+    const auto *flag = detail->find("execution_uncertain");
+    MIRA_CHECK(uncertain ? flag && flag->as_boolean() == true : !flag);
+    const auto speech = parse_json(speech_event);
+    MIRA_CHECK(speech && speech.value().find("detail"));
+    const auto *calls = speech.value().find("detail")->find("tool_calls");
+    MIRA_CHECK(calls && calls->as_array() && calls->as_array()->size() == 1);
+    const auto *status = calls->as_array()->front().find("status");
+    MIRA_CHECK(status && status->as_string() &&
+               *status->as_string() == (uncertain ? "uncertain" : "failed"));
+    for (const auto *payload : {&tool_event, &speech_event}) {
+        MIRA_CHECK(payload->find("private publication") == std::string::npos);
+        MIRA_CHECK(payload->find("contact-1") == std::string::npos);
+        MIRA_CHECK(payload->find("channel did not confirm delivery") == std::string::npos);
+    }
 
     const auto requests = fixture.outward->recorded();
-    MIRA_CHECK(requests.size() >= 2);
+    MIRA_CHECK(requests.size() == 2);
     bool failed_receipt_replayed = false;
-    for (const auto &request : requests) {
-        for (const auto &item : request.input) {
-            for (const auto &part : item.content) {
-                if (const auto *result = std::get_if<ToolResultPart>(&part))
-                    failed_receipt_replayed = failed_receipt_replayed || result->failed;
+    for (const auto &item : requests.back().input)
+        for (const auto &part : item.content)
+            if (const auto *result = std::get_if<ToolResultPart>(&part)) {
+                MIRA_CHECK(result->failed);
+                MIRA_CHECK(result->safe_error_summary.starts_with("ExecutionUncertain: ") ==
+                           uncertain);
+                failed_receipt_replayed = true;
             }
-        }
-    }
     MIRA_CHECK(failed_receipt_replayed);
     return 0;
 }
@@ -1037,8 +1076,9 @@ int main() {
         return result;
     if (const auto result = outward_publishes_only_through_explicit_tool(); result != 0)
         return result;
-    if (const auto result = outward_publication_failure_is_recorded_without_delivery(); result != 0)
-        return result;
+    for (const auto code : {ErrorCode::ExecutionUncertain, ErrorCode::PermissionDenied})
+        if (const auto result = outward_publication_failure_reaches_memory(code); result != 0)
+            return result;
     if (const auto result = publish_external_is_not_available_to_decision_role(); result != 0)
         return result;
     if (const auto result = external_input_wakes_outward_and_outward_notifies_decision();

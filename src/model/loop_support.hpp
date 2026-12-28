@@ -264,6 +264,8 @@ struct ToolBatch final {
                 ++executions;
             auto detail = tool_event_detail(proposal);
             detail.emplace_back("failed", record.value().failed);
+            if (record.value().execution_uncertain)
+                detail.emplace_back("execution_uncertain", true);
             emit(skipped ? "ToolSkipped" : "ToolExecuted", std::move(detail));
             if (!summary.empty())
                 summary += ";";

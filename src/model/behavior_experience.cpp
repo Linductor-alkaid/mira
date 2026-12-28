@@ -86,10 +86,15 @@ Result<BehaviorExperienceEntry> project(const EventEnvelope &event) {
         if (wire == nullptr || failed == nullptr || !failed->is_boolean())
             return experience_error(type + " payload has invalid tool detail");
         auto entry = base(event, BehaviorExperienceKind::Tool);
-        const bool is_failed = failed->as_boolean().value();
-        entry.summary = type == "ToolSkipped" ? "tool skipped: " + *wire
-                      : is_failed       ? "tool executed (failed): " + *wire
-                                         : "tool executed: " + *wire;
+        const auto *uncertain = body->find("execution_uncertain");
+        if (type == "ToolSkipped")
+            entry.summary = "tool skipped: " + *wire;
+        else if (uncertain && uncertain->as_boolean() == true)
+            entry.summary = "tool execution uncertain: " + *wire;
+        else if (failed->as_boolean().value())
+            entry.summary = "tool executed (failed): " + *wire;
+        else
+            entry.summary = "tool executed: " + *wire;
         return entry;
     }
 

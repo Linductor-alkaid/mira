@@ -28,7 +28,8 @@ settled（机械结算记录）。事件模型没有"assistant 发言"的一等�
      `text_truncated`）。仅非空时输出。
    - `tool_calls`：该轮处理的工具提案数组（仅非空时输出），每项含
      `wire_name`、`arguments`（序列化后有界 1024 字符）、`arguments_digest`
-     与 `status`（`executed` / `failed` / `skipped` / `not_executed`）。
+     与 `status`（`executed` / `failed` / `uncertain` / `skipped` / `not_executed`）。
+     `uncertain` 表示工具明确报告执行结果不确定，不等价于确认未执行（DEC-327）。
    - 发射点：工具轮提案批处理完毕后一条（覆盖 abort 前的半轮），终文本
      回答一条。rejected/ambiguous/截断丢弃等未实际发声的输出不记录；
      MaxOutputTokens 的续写片段不单独记录（其最终完成文本由终文本条目承载）。

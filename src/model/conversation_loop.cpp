@@ -45,7 +45,7 @@ struct SpeechCallRecord final {
     std::string wire_name;
     std::string arguments;
     std::string arguments_digest;
-    std::string status; // "executed", "failed", "skipped" or "not_executed".
+    std::string status; // DEC-104 tool call status.
 };
 
 [[nodiscard]] JsonValue assistant_speech_payload(std::uint64_t turn, const std::string &text,
@@ -770,10 +770,11 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                                                   ? "[redacted]"
                                                   : to_json_string(proposal.arguments),
                                               proposal.arguments_digest.to_string(),
-                                              !receipt          ? "not_executed"
-                                              : skipped         ? "skipped"
-                                              : receipt->failed ? "failed"
-                                                                : "executed");
+                                              !receipt                       ? "not_executed"
+                                              : skipped                      ? "skipped"
+                                              : receipt->execution_uncertain ? "uncertain"
+                                              : receipt->failed              ? "failed"
+                                                                             : "executed");
                     if (!receipt)
                         return;
                     if (!thinking_replay)

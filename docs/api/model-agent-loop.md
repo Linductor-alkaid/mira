@@ -469,6 +469,8 @@ loop.set_tool_registry(registry);
   每项派发前检查取消和截止时间；批中收到更正时，剩余项发 `ToolSkipped`，不计执行次数。
   环境循环回填未执行原因；对话循环回填 `failed=true`、结果含 `executed=false` 的原生回执。
 - 注册表返回记录后发 `ToolExecuted`（wire_name、operation_id、failed、参数摘要 digest），不携带原始参数或结果载荷。
+  内建工具处理函数返回 `ExecutionUncertain` 时，保留 `failed=true` 并额外标记
+  `execution_uncertain=true`，模型错误摘要带 `ExecutionUncertain: ` 前缀；行为经历记为结果不确定。
   失败记录也会产生此事件，不能据此断言处理函数已生效、目标已完成或重启后不会重复执行（[DEC-303](../decisions/DEC-303-task-convergence.md)）。
 
 ## agent_loop.hpp：工具分支与用户消息
@@ -535,7 +537,7 @@ auto result = loop.run(AgentLoopSpec{task, session, epoch, goal, profile_id}, co
   `sensitivity: "Internal"`、可选 `text`（有界 4096 字符，截断置
   `text_truncated`）与可选 `tool_calls` 数组（每项 `wire_name`、
   `arguments` 有界 1024 字符、`arguments_digest`、`status` ∈
-  `executed`/`failed`/`skipped`/`not_executed`）。rejected/ambiguous/截断
+  `executed`/`failed`/`uncertain`/`skipped`/`not_executed`）。rejected/ambiguous/截断
   丢弃等未实际发声的输出不记录。宿主回放与视图消费见
   [conversation_log.hpp](#conversation_loghpp会话对话投影)。
 - 工具往返以规范 `ToolCallPart`/`ToolResultPart` 进入后续每轮请求（call 回显 + 结果

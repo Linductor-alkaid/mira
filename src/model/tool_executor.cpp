@@ -186,7 +186,12 @@ Result<ToolExecutionRecord> BuiltinToolRegistry::execute_impl(const ToolProposal
         if (outcome.error().code == ErrorCode::Cancelled) {
             return tool_error(ErrorCode::Cancelled, "tool execution was cancelled");
         }
-        return failed_record(proposal, truncate_text(outcome.error().safe_message, 512));
+        const bool uncertain = outcome.error().code == ErrorCode::ExecutionUncertain;
+        const auto &message = outcome.error().safe_message;
+        auto record = failed_record(
+            proposal, truncate_text(uncertain ? "ExecutionUncertain: " + message : message, 512));
+        record.execution_uncertain = uncertain;
+        return record;
     }
 
     ToolExecutionRecord record;
