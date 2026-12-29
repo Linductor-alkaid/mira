@@ -8,14 +8,14 @@
 
 > [DEC-325](../decisions/DEC-325-role-messages-and-continuity.md) 替代下文的到期直启和专用续派设计。
 > [M48-03](../plans/m48-agent-architecture.md) 已撤销旧执行路径。到期只应通知决策角色，
-> 决策可不履行。M47-02h 已接入决策建约与到期通知，实际履约另验。下文引用 `a636079` 的内容为撤销前的证据。
+> 决策可不履行。M47-02h 已接入决策建约与到期通知，02i 已验受控任务执行，交付与约定结算另验。下文引用 `a636079` 的内容为撤销前的证据。
 
 **收到“每周一发已核对的报表”后，答复、登记、到期复核、核对完成、报表送达是五件不同的事。**
 到期工作与当下工作应共用任务推进。提醒的交付可以是目标本身，但报表还需导出和核对；不能从一句答复推断这些步骤已完成。
 
 ## M47-02 的执行边界（2026-12-21）
 
-[M46-05](../plans/m46-conversation-capability.md) 已撤 `TurnEngine` 及到期工作的旧测试装配，不再把这些切片计入 B04。原反例见 [M47](../plans/m47-task-convergence.md)。保留明确决定结算、目标与周期计划、到期读取和恢复数据结构。M46 已接通唯一 `open + receive`，即时与到期任务仍须经该入口合验真实推进与原操作效果。
+[M46-05](../plans/m46-conversation-capability.md) 已撤 `TurnEngine` 及到期工作的旧测试装配，不再把这些切片计入 B04。原反例见 [M47](../plans/m47-task-convergence.md)。保留明确决定结算、目标与周期计划、到期读取和恢复数据结构。M46 已接通唯一 `open + receive`，以下区分受控执行与外部交付。
 
 **M47-02a 登记到接手之间的失败（已由 M48-03 替代）。** 协调派发（`a636079:src/storage/coordinated_goal_dispatch.cpp`）复用一次性、周期、续跑的同一交接。仅在配置了启动回调时，登记后才交接执行；扫描在登记中停止也要结算，不能再启动。回调拒接报 `Unavailable`，抛异常报 `ExecutionUncertain`，明确返回的错误保留原原因。未配置启动的纯准入不变。
 
@@ -54,6 +54,8 @@
 [状态适配器](../../src/storage/sqlite_commitment_service.cpp)使用部署主体写入目标或计划，不从来信对象取 owner。
 [角色运行时](../../src/model/agent_role_runtime_commitments.cpp)返回约定快照及证据号，建约、改约、结算共用下一次到期调度。
 到期只通知决策，不要求执行。定时自发消息仍是另一种语义，不产生约定。详见 [DEC-326](../decisions/DEC-326-commitment-tools-core-seam.md)。
+
+**M47-02i 即时与到期共用任务执行。** [入口对照用例](../../tests/m48/m46_managed_service_test.cpp#L394)从空部署收件。决策角色可当场或在一次约定到期后调用 `create_task`。任务在模拟输入后调用 `read`，返回的文件内容和待核动作同时进入下一次判断。[任务循环](../../src/model/agent_loop.cpp#L661)按原动作号记录核验；模型若明确否认原动作生效，`done` 不能使任务完成。脚本提供判断，框架不解读报表内容，也不据此自动发布或核销约定。
 
 **正式任务与父子组件的区别。** [任务运行时](../../src/model/task_agent_runtime.cpp#L257)使用环境 `AgentLoop` 和带日志的动作派发器；M46-04e 后由任务智能体根据新观察分别判断上一动作效果和当前目标，不注入验收器。它未接入 [SubagentCoordinator::start_parent](../../src/model/subagent.cpp#L259)。下述组件证据不能替代正式任务的派遣验收。
 

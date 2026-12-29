@@ -144,6 +144,15 @@ int blocked_model_redelivery() {
     return 0;
 }
 
+bool logged(const std::filesystem::path &log, std::string_view type, std::uintmax_t offset = 0) {
+    std::ifstream events(log, std::ios::binary);
+    events.seekg(static_cast<std::streamoff>(offset));
+    for (std::string line; std::getline(events, line);)
+        if (line.find(type) != std::string::npos)
+            return true;
+    return false;
+}
+
 int task_memory_after_reopen() {
     PublicDeployment d;
     // An earlier scan may have recorded both roles before the task finished.
@@ -163,14 +172,8 @@ int task_memory_after_reopen() {
     auto &service = *opened.value();
     MIRA_CHECK(completed(service, service.receive(d.first, wait_limit())));
     const auto recorded = [&] {
-        if (!proposed_at)
-            return false;
-        std::ifstream events(log, std::ios::binary);
-        events.seekg(static_cast<std::streamoff>(proposed_at.load()));
-        for (std::string line; std::getline(events, line);)
-            if (line.find("MiraAgentRoleMemoryTimeWindowRecorded") != std::string::npos)
-                return true;
-        return false;
+        const auto start = proposed_at.load();
+        return start && logged(log, "MiraAgentRoleMemoryTimeWindowRecorded", start);
     };
     const auto until = wait_limit().deadline;
     while (!recorded() && std::chrono::steady_clock::now() < until)
@@ -386,8 +389,139 @@ int drain_and_resume() {
     MIRA_CHECK(again.value()->close(wait_limit()).value().pending_work == 0);
     return 0;
 }
+
+// The clock wakes decision, not the task. Both branches must go through create_task.
+int report_task(bool scheduled, bool exported) {
+    PublicDeployment d;
+    const auto env =
+        std::static_pointer_cast<adapters::simulator::SimulatorEnvironment>(d.config.environment);
+    SessionId session;
+    TaskId reader;
+    int reads = 0;
+    d.config.basic_tools.snapshot =
+        [&](std::string_view path, const OperationContext &ctx) -> std::optional<TextSnapshot> {
+        ++reads;
+        session = ctx.session;
+        reader = ctx.task;
+        if (path != "report.csv" || env->executed_inputs().size() != 1)
+            return {};
+        return TextSnapshot{{"report", exported ? "2" : "1"},
+                            exported ? "today,42" : "yesterday,9"};
+    };
+    const std::string goal = "Export today's report and check report.csv";
+    d.script.outward->script = {send_message_call("decision", goal), text_response("noted")};
+    auto &decision = *d.script.decision;
+    auto &task = *d.script.task;
+    decision.resolve_tool_names = task.resolve_tool_names = true;
+    task.script = {
+        text_response(R"({"action":"tap","x":0.4,"y":0.6,"reason":"export report"})"),
+        commitment_tool_call("read", R"({"path":"report.csv"})"),
+        text_response(
+            exported ? R"({"action":"done","effect_confirmed":true,"reason":"current report"})"
+                     : R"({"action":"done","effect_confirmed":false,"reason":"stale report"})")};
+    auto opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened);
+    const auto due = std::chrono::floor<std::chrono::milliseconds>(Timestamp::now().wall + 1s);
+    if (scheduled) {
+        decision.script = {
+            commitment_tool_call("commitment_create",
+                                 to_json_string(JsonValue::Object{
+                                     {"title", goal}, {"due_at_unix_nanos", wall_nanos(due)}})),
+            text_response("scheduled")};
+    }
+    decision.script.push_back(create_task_call(goal));
+    decision.script.push_back(text_response("started"));
+    auto &service = *opened.value();
+    MIRA_CHECK(completed(service, service.receive({d.first.input, goal, {}}, wait_limit())));
+    const auto log = d.config.data_directory / d.config.agent_id.to_string() / "events/events.log";
+    const auto settled = [&] { return logged(log, "MiraTaskAgentSettled"); };
+    const auto until = wait_limit().deadline;
+    while (!settled() && std::chrono::steady_clock::now() < until)
+        std::this_thread::sleep_for(10ms);
+    MIRA_CHECK(settled());
+    {
+        std::unique_lock lock(decision.mutex);
+        MIRA_CHECK(decision.cv.wait_until(
+            lock, until, [&] { return decision.requests.size() >= decision.script.size(); }));
+    }
+    MIRA_CHECK(service.close(wait_limit()).value().state == CloseState::Closed);
+    const auto decisions = decision.recorded();
+    MIRA_CHECK(decisions.size() == (scheduled ? 4 : 2));
+    MIRA_CHECK(d.script.outward->recorded().size() == 2);
+    if (scheduled) {
+        const auto *creation =
+            std::get_if<ToolResultPart>(&decisions[1].input.back().content.back());
+        MIRA_CHECK(creation && !creation->failed && creation->result.find("commitment"));
+        const auto *id = creation->result.find("commitment")->find("id");
+        const auto text = request_text(decisions[2]);
+        const auto notice = text.find("Commitment due notification");
+        MIRA_CHECK(notice != std::string::npos && id && id->as_string());
+        MIRA_CHECK(text.find(*id->as_string(), notice) != std::string::npos);
+    }
+    const auto *created =
+        std::get_if<ToolResultPart>(&decisions.back().input.back().content.back());
+    MIRA_CHECK(created && !created->failed && created->result.find("task_id") && reads == 1);
+    MIRA_CHECK(*created->result.find("task_id") == JsonValue{reader.to_string()});
+    const auto requests = task.recorded();
+    MIRA_CHECK(requests.size() == 3 &&
+               request_text(requests.front()).find(goal) != std::string::npos);
+    const auto check = request_text(requests.back());
+    MIRA_CHECK(check.find("Previous input (completed)") != std::string::npos);
+    MIRA_CHECK(check.find(exported ? "today,42" : "yesterday,9") != std::string::npos);
+    const auto inputs = env->executed_inputs();
+    MIRA_CHECK(inputs.size() == 1 && env->observation_count() == requests.size());
+
+    // Reopen the journal for evidence only. No host dispatch or direct task injection.
+    auto storage = ServiceStorage::open(d.config);
+    MIRA_CHECK(storage);
+    const auto page = storage.value().events->read({session, {}, 4096});
+    MIRA_CHECK(page);
+    std::vector<std::string> trace;
+    for (const auto &event : page.value().events) {
+        const auto &[type, data, classification] = event.payload;
+        if (type != "ActionReceipt" && type != "ToolExecuted" && type != "VerificationResult" &&
+            type != "MiraTaskAgentSettled")
+            continue;
+        MIRA_CHECK(event.task_id == reader);
+        trace.push_back(type);
+        if (type == "ActionReceipt") {
+            MIRA_CHECK(!scheduled || event.timestamp.wall >= due);
+            MIRA_CHECK(data.starts_with(inputs.front().action_id.to_string() + "|"));
+            continue;
+        }
+        const auto payload = parse_json(data);
+        MIRA_CHECK(payload);
+        if (type == "MiraTaskAgentSettled") {
+            const auto &body = payload.value();
+            MIRA_CHECK(!body.find("settlement_error") && body.find("outcome"));
+            MIRA_CHECK(*body.find("outcome") == JsonValue{exported ? "Completed" : "Failed"});
+            continue;
+        }
+        const auto *detail = payload.value().find("detail");
+        MIRA_CHECK(detail);
+        if (type == "ToolExecuted") {
+            MIRA_CHECK(detail->find("wire_name") &&
+                       *detail->find("wire_name") == JsonValue{"read"});
+            MIRA_CHECK(detail->find("failed") && *detail->find("failed") == JsonValue{false});
+        } else {
+            MIRA_CHECK(detail->find("action_id") && detail->find("verdict"));
+            MIRA_CHECK(*detail->find("action_id") ==
+                       JsonValue{inputs.front().action_id.to_string()});
+            MIRA_CHECK(*detail->find("verdict") == JsonValue{"satisfied"});
+        }
+    }
+    std::vector<std::string> expected{"ActionReceipt", "ToolExecuted"};
+    if (exported)
+        expected.emplace_back("VerificationResult");
+    expected.emplace_back("MiraTaskAgentSettled");
+    MIRA_CHECK(trace == expected);
+    return 0;
+}
 } // namespace
 int main() {
+    MIRA_CHECK(report_task(false, true) == 0);
+    MIRA_CHECK(report_task(true, true) == 0);
+    MIRA_CHECK(report_task(true, false) == 0);
     MIRA_CHECK(decision_schedules_commitments() == 0);
     MIRA_CHECK(blocked_model_redelivery() == 0);
     MIRA_CHECK(task_memory_after_reopen() == 0);
