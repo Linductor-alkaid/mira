@@ -84,6 +84,31 @@ Result<JsonValue> AgentRoleRuntime::list_commitments(const OperationContext &con
     return JsonValue{JsonValue::Object{{"commitments", std::move(records)}}};
 }
 
+Result<JsonValue> AgentRoleRuntime::commitment_result(Result<CommitmentMutationReceipt> result) {
+    if (!result)
+        return result.error();
+    restore_commitment_due_schedule();
+    return JsonValue{JsonValue::Object{{"commitment", commitment_json(result.value().commitment)},
+                                       {"evidence", result.value().evidence.to_string()}}};
+}
+
+Result<JsonValue> AgentRoleRuntime::create_commitment(const JsonValue &args,
+                                                      const OperationContext &context) {
+    const auto *title = args.find("title");
+    const auto *due = args.find("due_at_unix_nanos");
+    if (!title || !title->as_string() || !due || !due->as_integer())
+        return role_error(ErrorCode::InvalidArgument, "commitment title and due time are required");
+    std::optional<std::chrono::milliseconds> interval;
+    if (const auto *repeat = args.find("interval_ms")) {
+        if (!repeat->as_integer())
+            return role_error(ErrorCode::InvalidArgument, "interval_ms must be an integer");
+        interval = std::chrono::milliseconds{*repeat->as_integer()};
+    }
+    const WallTimePoint at{std::chrono::nanoseconds{*due->as_integer()}};
+    return commitment_result(
+        commitments_->create(*title->as_string(), at, interval, EventId::generate(), context));
+}
+
 Result<JsonValue> AgentRoleRuntime::adjust_commitment(const JsonValue &args,
                                                       const OperationContext &context) {
     if (!commitments_)
@@ -115,12 +140,7 @@ Result<JsonValue> AgentRoleRuntime::adjust_commitment(const JsonValue &args,
             return parsed.error();
         adjustment.expires_at = parsed.value();
     }
-    auto changed = commitments_->adjust(adjustment, EventId::generate(), context);
-    if (!changed)
-        return changed.error();
-    restore_commitment_due_schedule();
-    return JsonValue{JsonValue::Object{{"commitment", commitment_json(changed.value().commitment)},
-                                       {"evidence", changed.value().evidence.to_string()}}};
+    return commitment_result(commitments_->adjust(adjustment, EventId::generate(), context));
 }
 
 Result<JsonValue> AgentRoleRuntime::settle_commitment(const JsonValue &args,
@@ -134,13 +154,8 @@ Result<JsonValue> AgentRoleRuntime::settle_commitment(const JsonValue &args,
     auto revision = required_revision(args);
     if (!revision)
         return revision.error();
-    auto settled = commitments_->settle(*id->as_string(), revision.value(), state,
-                                        EventId::generate(), context);
-    if (!settled)
-        return settled.error();
-    restore_commitment_due_schedule();
-    return JsonValue{JsonValue::Object{{"commitment", commitment_json(settled.value().commitment)},
-                                       {"evidence", settled.value().evidence.to_string()}}};
+    return commitment_result(commitments_->settle(*id->as_string(), revision.value(), state,
+                                                  EventId::generate(), context));
 }
 
 void AgentRoleRuntime::restore_commitment_due_schedule() {

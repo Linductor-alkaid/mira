@@ -38,6 +38,77 @@ bool completed(ManagedConversation &service, const IntakeReceipt &receipt) {
     return false;
 }
 
+int decision_schedules_commitments() {
+    for (const auto kind : {"none", "once", "repeat"}) {
+        PublicDeployment d;
+        const bool create = std::string_view{kind} != "none";
+        const bool repeat = std::string_view{kind} == "repeat";
+        auto &decision = *d.script.decision;
+        decision.resolve_tool_names = true;
+        d.script.outward->script = {send_message_call("decision", "review the report request"),
+                                    text_response("I promise to send the report.")};
+        auto opened = ManagedConversation::open(d.config);
+        MIRA_CHECK(opened);
+        const auto due = std::chrono::floor<std::chrono::milliseconds>(Timestamp::now().wall + 1s);
+        const auto nanos = WallTimePoint{due}.time_since_epoch().count();
+        if (create) {
+            JsonValue::Object args{{"title", "report review"}, {"due_at_unix_nanos", nanos}};
+            if (repeat)
+                args.emplace_back("interval_ms", 3600000);
+            decision.script.push_back(
+                commitment_tool_call("commitment_create", to_json_string(args)));
+        }
+        decision.script.push_back(commitment_tool_call("commitment_list", "{}"));
+        decision.script.push_back(text_response("reviewed"));
+        decision.script.push_back(text_response("leave it unresolved"));
+        const auto wait_requests = [&](std::size_t count) {
+            std::unique_lock lock(decision.mutex);
+            return decision.cv.wait_for(lock, 5s,
+                                        [&] { return decision.requests.size() >= count; });
+        };
+        auto &service = *opened.value();
+        MIRA_CHECK(completed(service, service.receive(d.first, wait_limit())));
+        MIRA_CHECK(wait_requests(create ? 3 : 2));
+        const auto requests = decision.recorded();
+        const auto *list =
+            std::get_if<ToolResultPart>(&requests.back().input.back().content.back());
+        MIRA_CHECK(list && !list->failed);
+        const auto *items = list->result.find("commitments");
+        MIRA_CHECK(items && items->as_array() && items->as_array()->size() == (create ? 1 : 0));
+        if (create) {
+            const auto *receipt =
+                std::get_if<ToolResultPart>(&requests[1].input.back().content.back());
+            MIRA_CHECK(receipt && !receipt->failed && receipt->result.find("evidence"));
+            const auto &record = items->as_array()->front();
+            MIRA_CHECK(receipt->result.find("commitment") &&
+                       *receipt->result.find("commitment") == record);
+            MIRA_CHECK(record.find("recurring") && *record.find("recurring") == JsonValue{repeat});
+            MIRA_CHECK(record.find("due_at_unix_nanos") &&
+                       *record.find("due_at_unix_nanos") == JsonValue{nanos});
+            if (!repeat) {
+                // Stop before the first due time, then recover without receiving another input.
+                MIRA_CHECK(service.close(wait_limit()) && Timestamp::now().wall < due);
+                std::this_thread::sleep_until(due);
+                opened = ManagedConversation::open(d.config);
+                MIRA_CHECK(opened);
+            }
+            MIRA_CHECK(wait_requests(4));
+            const auto notification = request_text(decision.recorded().back());
+            MIRA_CHECK(notification.find("Commitment due notification") != std::string::npos);
+            MIRA_CHECK(record.find("id") && record.find("id")->as_string() &&
+                       notification.find(*record.find("id")->as_string()) != std::string::npos);
+        }
+        MIRA_CHECK(opened.value()->close(wait_limit()));
+        MIRA_CHECK(decision.recorded().size() == (create ? 4 : 2));
+        const auto outward = d.script.outward->recorded();
+        MIRA_CHECK(outward.size() == 2 && d.script.task->recorded().empty());
+        MIRA_CHECK(std::ranges::none_of(outward.front().tools, [](const auto &tool) {
+            return tool.wire_name == "commitment_create";
+        }));
+    }
+    return 0;
+}
+
 int blocked_model_redelivery() {
     PublicDeployment d;
     d.script.outward->blocked = true;
@@ -317,6 +388,7 @@ int drain_and_resume() {
 }
 } // namespace
 int main() {
+    MIRA_CHECK(decision_schedules_commitments() == 0);
     MIRA_CHECK(blocked_model_redelivery() == 0);
     MIRA_CHECK(task_memory_after_reopen() == 0);
     MIRA_CHECK(tools_and_history() == 0);

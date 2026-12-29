@@ -2,6 +2,7 @@
 
 #include <mira/core_contracts.hpp>
 
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -77,6 +78,11 @@ class ICommitmentService {
 
     // `evidence` is allocated by the caller and must be durably associated by
     // the implementation with the successful state change before returning.
+    [[nodiscard]] virtual Result<CommitmentMutationReceipt>
+    create(std::string title, WallTimePoint due_at,
+           std::optional<std::chrono::milliseconds> interval, EventId evidence,
+           const OperationContext &) = 0;
+
     [[nodiscard]] virtual Result<CommitmentMutationReceipt>
     adjust(const CommitmentAdjustment &, EventId evidence, const OperationContext &) = 0;
 

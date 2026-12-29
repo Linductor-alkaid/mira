@@ -235,6 +235,30 @@ SqliteCommitmentService::notify_due(std::string id, std::uint64_t expected_revis
 }
 
 Result<CommitmentMutationReceipt>
+SqliteCommitmentService::create(std::string title, WallTimePoint due_at,
+                                std::optional<std::chrono::milliseconds> interval, EventId evidence,
+                                const OperationContext &context) {
+    if (auto checked = check_context(context); !checked)
+        return checked.error();
+    const auto now = to_goal_time(Timestamp::now().wall);
+    const auto due = to_goal_time(due_at);
+    if (due < now)
+        return commitment_error(ErrorCode::InvalidArgument, "commitment due time is in the past");
+    const GoalKey key{owner_, Id128::generate()};
+    if (interval) {
+        auto plan = store_.create_plan(key, {std::move(title), evidence, due, *interval});
+        if (!plan)
+            return plan.error();
+        return CommitmentMutationReceipt{snapshot(plan.value()), evidence};
+    }
+    auto goal = store_.create(
+        key, {GoalKind::Commitment, std::move(title), evidence, now, due, std::nullopt});
+    if (!goal)
+        return goal.error();
+    return CommitmentMutationReceipt{snapshot(goal.value()), evidence};
+}
+
+Result<CommitmentMutationReceipt>
 SqliteCommitmentService::adjust(const CommitmentAdjustment &adjustment, EventId evidence,
                                const OperationContext &context) {
     if (auto checked = check_context(context); !checked)

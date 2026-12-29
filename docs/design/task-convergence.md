@@ -1,6 +1,6 @@
 # 任务收敛：谁承接工作，什么才算做完
 
-> 状态：Accepted · 版本：1.10 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Accepted · 版本：1.11 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
 > 工作项：[M43-03](../plans/m43-convergence-plan.md) · 决策：[DEC-303](../decisions/DEC-303-task-convergence.md)
 >
@@ -8,14 +8,14 @@
 
 > [DEC-325](../decisions/DEC-325-role-messages-and-continuity.md) 替代下文的到期直启和专用续派设计。
 > [M48-03](../plans/m48-agent-architecture.md) 已撤销旧执行路径。到期只应通知决策角色，
-> 决策可不履行；通知与决策建任务尚未接通。下文引用 `a636079` 的内容为撤销前的证据。
+> 决策可不履行。M47-02h 已接入决策建约与到期通知，实际履约另验。下文引用 `a636079` 的内容为撤销前的证据。
 
 **收到“每周一发已核对的报表”后，答复、登记、到期复核、核对完成、报表送达是五件不同的事。**
 到期工作与当下工作应共用任务推进。提醒的交付可以是目标本身，但报表还需导出和核对；不能从一句答复推断这些步骤已完成。
 
 ## M47-02 的执行边界（2026-12-21）
 
-[M46-05](../plans/m46-conversation-capability.md) 已撤 `TurnEngine` 及到期工作的旧测试装配，不再把这些切片计入 B04。原反例见 [M47](../plans/m47-task-convergence.md)。保留明确决定结算、目标与周期计划、到期读取和恢复数据结构。即时与到期任务仍须共用真实推进，按原操作核对效果；没有可用的公开入口。
+[M46-05](../plans/m46-conversation-capability.md) 已撤 `TurnEngine` 及到期工作的旧测试装配，不再把这些切片计入 B04。原反例见 [M47](../plans/m47-task-convergence.md)。保留明确决定结算、目标与周期计划、到期读取和恢复数据结构。M46 已接通唯一 `open + receive`，即时与到期任务仍须经该入口合验真实推进与原操作效果。
 
 **M47-02a 只处理登记到接手之间的失败。** 协调派发（`a636079:src/storage/coordinated_goal_dispatch.cpp`）复用一次性、周期、续跑的同一交接。仅在配置了启动回调时，登记后才交接执行；扫描在登记中停止也要结算，不能再启动。回调拒接报 `Unavailable`，抛异常报 `ExecutionUncertain`，明确返回的错误保留原原因。未配置启动的纯准入不变。
 
@@ -48,6 +48,12 @@
 两种输入和完成条件仍不同：[环境](../../src/model/agent_loop.cpp)用新观察核验目标，允许针对畸形决策修复；[对话](../../src/model/conversation_loop.cpp)保留原生调用组、分段阅读和续接，完整文本只表示答复结束。[父执行](../../src/model/subagent.cpp)与[子工作](../../src/model/subagent_child.cpp)经对话适配使用同一推进逻辑。这里没有新增调度器，也没有把两种内部调用形式变成可选的宿主入口。当时尚未接通任务角色。
 
 **M47-02g 首次接手。** [任务角色](../../src/model/subagent.cpp)使用原任务快照定位，不接受另一份目标或调用方装配的循环。[Runtime](../../src/runtime/runtime.cpp) 以串行控制命令 `StartTask` 完成 `Idle → Observing`、控制序号更新和任务内容交接；worker 通过启动锁后才能调用模型。控制命令与等待方共用绝对期限，排队过期不改任务；已提交的交接不能再按拒接处理。该期限不传给任务循环。任务停止、接管、终态或等待持久确认时撤销本次执行，父子工作检查同一失效信号，不从取消探针回调 Runtime。无子工作也走同一条路。启动仅指接手，答复后仍需独立核验，不能据此交付或标记履约。
+
+**M47-02h 由决策角色显式建约。** `commitment_create` 接受 `title` 和首次到期时间 `due_at_unix_nanos`，
+沿用目标库的毫秒精度。不提供 `interval_ms` 就建立一次约定；提供时按目标库支持的固定间隔重复（1 秒至 365 天）。
+[状态适配器](../../src/storage/sqlite_commitment_service.cpp)使用部署主体写入目标或计划，不从来信对象取 owner。
+[角色运行时](../../src/model/agent_role_runtime_commitments.cpp)返回约定快照及证据号，建约、改约、结算共用下一次到期调度。
+到期只通知决策，不要求执行。定时自发消息仍是另一种语义，不产生约定。详见 [DEC-326](../decisions/DEC-326-commitment-tools-core-seam.md)。
 
 **M47-03 区分父循环中的领取与判断。** [子工作协调器](../../src/model/subagent_child.cpp)在把已结束 child 序列化为 continuation item 时记录 `SubagentResultClaimed`，并将该 item 放入当前父执行的待续接批次。`claimed=true` 只证明父循环已经领取这份结果；它不证明结果已经进入模型请求、被模型语义上依赖、产生外部效果或完成任务。
 

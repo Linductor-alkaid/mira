@@ -213,6 +213,9 @@ class AgentRoleRuntime final : public std::enable_shared_from_this<AgentRoleRunt
     [[nodiscard]] Result<JsonValue> remove_role_context(AgentRole role, std::string item_id,
                                                         const OperationContext &context);
     [[nodiscard]] Result<JsonValue> list_commitments(const OperationContext &context) const;
+    [[nodiscard]] Result<JsonValue> create_commitment(const JsonValue &args,
+                                                      const OperationContext &context);
+    [[nodiscard]] Result<JsonValue> commitment_result(Result<CommitmentMutationReceipt> result);
     [[nodiscard]] Result<JsonValue> adjust_commitment(const JsonValue &args,
                                                       const OperationContext &context);
     [[nodiscard]] Result<JsonValue> settle_commitment(const JsonValue &args,

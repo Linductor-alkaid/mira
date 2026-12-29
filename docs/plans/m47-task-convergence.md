@@ -54,6 +54,7 @@ M47-02g 将既有父执行绑定到 Runtime 已准入任务，只验证首次接
   - [x] `M47-02e` Completed：取消环境、对话与委派循环的工作配额，计数只作诊断；不维护有限与持续两种路径。
   - [x] `M47-02f` Completed：共用外层推进与消息队列实现。准备时取消优先于组装错误，更正在模型调用前到达时只发送新请求。
   - [x] `M47-02g` Completed：任务角色按 Runtime 身份领取原目标与约束，验证首代、重复领取、拒接和取消。
+  - [x] `M47-02h` Completed：从空部署由决策角色显式建立一次或固定间隔约定，复用现有到期通知，不自动建任务。
 - [x] `M47-03` Completed：父执行与一层子工作交接区分“已领取”和“已用于判断”；请求审计失败保留 `claimed=true, used_for_judgment=false`，不把结果升级为完成凭据。
 
 ## 决策与冻结回答
@@ -155,6 +156,14 @@ M47-02g 将既有父执行绑定到 Runtime 已准入任务，只验证首次接
 - 处理了“等待 child 后将结果写入下一轮历史”的路径：父循环保留待续接批次，避免下一次 collect 的空结果覆盖待标记批次。父请求审计失败时不重派 child，快照保持 `claimed=true, used_for_judgment=false`，父 future 和关闭路径报告 `DataLoss`。
 - [M34 子工作测试](../../tests/m34/m34_subagent_test.cpp)覆盖成功交接、父请求审计失败、事件计数和快照状态；成功路径验证 child finding 出现在父模型请求中，失败路径验证没有误报 `SubagentResultUsedForJudgment`。
 - 验证：`cmake --build build/debug -j10 --target mira_m34_subagent_test` 通过；`ctest --test-dir build/debug -R '^mira_m34_subagent_test$' --output-on-failure` 通过。随后需运行本阶段聚焦与全量验证；本项不宣称正式角色自动接线、真实供应商、Mirage 或外部效果已验收。
+
+## M47-02h 决策角色显式建约（2026-12-21）
+
+- 依据 [DEC-325 第 5 条](../decisions/DEC-325-role-messages-and-continuity.md) 与 [DEC-326](../decisions/DEC-326-commitment-tools-core-seam.md)，仅决策角色获得 `commitment_create`。通过现有约定服务写入一次目标或固定间隔计划，复用变更回执和 Kairo 到期调度；不增加宿主操作，不解析文字承诺。
+- [公开入口验证](../../tests/m48/m46_managed_service_test.cpp)：每组从空部署打开、收件，由对外角色发消息给决策。相同承诺正文、不调用建约工具时查询为空；显式建约的回执与列表一致。一次约定在到期前关闭，到期后重开无需来信；周期约定在运行中首次到期。两者只唤醒决策，通知带原约定号，决策选择暂不履行，任务模型零调用。
+- [存储验证](../../tests/m48/m48_sqlite_commitment_service_test.cpp)：建约证据写入计划，改期保留间隔，撤销后无到期项；拒绝过去的首次时间、无效间隔及已取消的请求。
+- 验证：`cmake --build build/debug -j10` 通过；`ctest --test-dir build/debug -j4 --timeout 100 --output-on-failure` 223/223 通过（52.17 秒）；`mira_m46_managed_service_test`、`mira_m48_sqlite_commitment_service_test`、`mira_m48_agent_architecture_test`、`mira_m48_role_integration_test` 并行 `--repeat until-fail:3` 各三次通过。架构（16 条存量、无新增）、平台边界、文档、变更行格式与 `git diff --check` 通过。
+- 边界：Linux Debug 脚本模型、文件事件库与 SQLite，不证明真实模型或渠道履约。Mira Maintainers 在 M47-02 后续真实工具场景验任务与交付，在 B07/B08 具备环境时补验外部平台；本项不关闭 B04。
 
 ## 验证记录（历史）
 

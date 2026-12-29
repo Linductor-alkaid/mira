@@ -25,6 +25,7 @@ bool ExternalToolNames::insert(std::string_view name) {
                                                     "list_models",
                                                     "select_model",
                                                     "create_task",
+                                                    "commitment_create",
                                                     "commitment_list",
                                                     "commitment_adjust",
                                                     "commitment_cancel",

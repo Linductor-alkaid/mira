@@ -18,16 +18,17 @@ M48-12 需要由决策智能体查询、调整、撤销和记录履行约定，�
 ## 决策
 
 1. **Core 只依赖 `ICommitmentService`。**
-   `src/internal/mira/commitment_service.hpp` 只描述约定快照、revision 调整、终态结算和
+   `src/internal/mira/commitment_service.hpp` 描述显式建约、约定快照、revision 调整、终态结算和
    证据 ID；具体存储、授权、SQLite 和事件事务由状态/宿主层实现。`AgentRoleRuntime` 不得
    include `SqliteGoalStore`。
 2. **只有决策智能体获得约定工具。**
-   `commitment_list` 是只读工具；`commitment_adjust`、`commitment_cancel` 和
-   `commitment_fulfill` 是有副作用工具。工具不创建约定，也不直接创建任务；决策智能体
-   仍需通过 `create_task` 自主决定是否执行工作。
-3. **每个变更携带期望 revision 和证据 ID。**
-   Core 为一次成功的调整或结算生成唯一 `EventId`，交给 `ICommitmentService`。服务只有在
-   通过授权、revision 校验并将状态变化与证据可靠关联后才能返回成功；冲突必须显式返回，
+   `commitment_list` 是只读工具；`commitment_create`、`commitment_adjust`、`commitment_cancel` 和
+   `commitment_fulfill` 是有副作用工具。M47-02h 按 DEC-325 第 5 条解除 M48 切片的建约限制：
+   仅显式建约才写入一次约定或固定间隔计划。文字答复和定时消息不建约。建约与到期均不建任务，
+   决策智能体仍需通过 `create_task` 自主决定是否执行工作。
+3. **建约产生初始 revision，修改既有约定携带期望 revision。**
+   Core 为建约、调整或结算生成唯一 `EventId`，交给 `ICommitmentService`。服务只有在
+   通过授权、适用的 revision 校验并将状态变化与证据可靠关联后才能返回成功；冲突必须显式返回，
    不得静默覆盖其他决定。
 4. **调整字段支持显式清除。**
    未提供字段表示不变；时间字段提供 `null` 表示清除，提供正的 Unix 纳秒时间戳表示设置。
@@ -43,7 +44,7 @@ M48-12 需要由决策智能体查询、调整、撤销和记录履行约定，�
 - `src/internal/mira/commitment_service.hpp`：Core-facing 抽象及 mutation receipt。
 - `src/internal/mira/agent_role_runtime.hpp`：运行时仅持有 `ICommitmentService`，不持有
   SQLite 类型。
-- `src/model/agent_role_runtime.cpp`：决策角色的四个工具、参数校验和 revision/evidence
+- `src/model/agent_role_runtime.cpp`：决策角色的约定工具、参数校验和 revision/evidence
   传递；统一 Kairo one-shot timer 的到期发现、持久 receipt 到统一 `send_message` 的投递、
   关闭/调整/结算后的重新挂载，以及重启后的消息与 timer 恢复。
 - `tests/m48/m48_agent_architecture_test.cpp`：Fake service 验证决策角色可以按顺序查询、

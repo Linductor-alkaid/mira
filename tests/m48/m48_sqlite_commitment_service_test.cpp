@@ -161,9 +161,18 @@ int due_notification_schema_migrates_from_previous_version() {
 int recurring_plan_adjustment_preserves_interval_and_cancellation_stops_it() {
     GoalFixture fixture(4, 4);
     MIRA_CHECK(fixture.reopen());
-    const GoalKey key{fixture.owner, Id128::generate()};
-    MIRA_CHECK(fixture.store->create_plan(key, {"daily", EventId::generate(), fixture.now, 24h}));
     SqliteCommitmentService service(*fixture.store, fixture.owner);
+    const auto evidence = EventId::generate();
+    const auto first = Timestamp::now().wall + 5min;
+    MIRA_CHECK(!service.create("invalid", first, 0ms, evidence, context()));
+    MIRA_CHECK(!service.create("past", first - 1h, 1h, evidence, context()));
+    const auto created = service.create("daily", first, 24h, evidence, context());
+    MIRA_CHECK(created && created.value().commitment.id.starts_with("plan:"));
+    const auto id = Id128::parse(created.value().commitment.id.substr(5));
+    MIRA_CHECK(id);
+    const GoalKey key{fixture.owner, *id};
+    const auto initial = fixture.store->read_plan(key);
+    MIRA_CHECK(initial && initial.value() && initial.value()->definition->source_event == evidence);
     const auto plans = service.list(context());
     MIRA_CHECK(plans && plans.value().size() == 1 && plans.value().front().recurring);
     CommitmentAdjustment change;
@@ -192,6 +201,10 @@ int adapter_rejects_cancelled_operation() {
     SqliteCommitmentService service(*fixture.store, fixture.owner);
     auto operation = context();
     operation.cancellation_requested = [] { return true; };
+    const auto created = service.create("cancelled", Timestamp::now().wall + 1h, std::nullopt,
+                                        EventId::generate(), operation);
+    MIRA_CHECK(!created && created.error().code == ErrorCode::Cancelled);
+    MIRA_CHECK(service.list(context()).value().empty());
     const auto listed = service.list(operation);
     MIRA_CHECK(!listed && listed.error().code == ErrorCode::Cancelled);
     return 0;

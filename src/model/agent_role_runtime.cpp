@@ -331,6 +331,26 @@ AgentRoleRuntime::role_tools(AgentRole role, const std::shared_ptr<TaskAgentRunt
         if (!listed)
             return listed.error();
 
+        BuiltinToolSpec create;
+        create.wire_name = "commitment_create";
+        create.description =
+            "Schedule a commitment for decision review at a future Unix time in nanoseconds. "
+            "Omit interval_ms for one occurrence; set it to repeat at a fixed interval. "
+            "This does not start a task.";
+        create.has_side_effects = true;
+        create.parameters_schema = JsonSchema{parse_json(R"({"type":"object","properties":{
+            "title":{"type":"string","minLength":1},
+            "due_at_unix_nanos":{"type":"integer","minimum":1},
+            "interval_ms":{"type":"integer","minimum":1000,"maximum":31536000000}},
+            "required":["title","due_at_unix_nanos"],"additionalProperties":false})")
+                                                  .value()};
+        auto created = registry->register_tool(
+            std::move(create), [this](const JsonValue &args, const OperationContext &caller) {
+                return create_commitment(args, caller);
+            });
+        if (!created)
+            return created.error();
+
         BuiltinToolSpec adjust;
         adjust.wire_name = "commitment_adjust";
         adjust.description =
