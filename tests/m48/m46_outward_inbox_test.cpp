@@ -9,6 +9,136 @@ const ToolResultPart *last_result(const ModelRequest &request) {
     return nullptr;
 }
 
+int explicit_channel_publication() {
+    Deployment deployment;
+    auto &config = deployment.config;
+    DeploymentScript script;
+    config.environment = std::make_shared<adapters::simulator::SimulatorEnvironment>();
+    config.models = {scripted_entry("main", script)};
+    config.routes = {{"first", "chat", "room"},          {"second", "chat", "room"},
+                     {"second", "mail", "room"},         {"third", "chat", "denied"},
+                     {"third", "mail", "broken"},        {"first", "mail", "room"},
+                     {"third", "mail", "private-target"}};
+    const InboundMessage input{{config.routes.front(), "1"}, "incoming", {}};
+    config.channel.authorized = [](const HostRoute &route, HostAccess access) {
+        if (access == HostAccess::Receive)
+            return route.source == "first";
+        if (route.destination == "broken")
+            throw std::runtime_error("private-exception");
+        return access == HostAccess::Send && route.destination != "denied";
+    };
+    script.outward->resolve_tool_names = true;
+    script.outward->script = {
+        publish_external_call("room", "ambiguous"),
+        publish_external_call("missing", "unknown route"),
+        publish_external_call("denied", "no permission"),
+        publish_external_call("broken", "authorization throws"),
+        commitment_tool_call(
+            "publish_external",
+            R"({"source":"second","channel":"mail","destination":"room","content":"private-body"})"),
+        publish_external_call("private-target", "not sent"),
+        publish_external_call("private-target", "uncertain"),
+        publish_external_call("private-target", "unknown"),
+        publish_external_call("private-target", "throws"),
+        text_response("not a publication")};
+    std::vector<OperationId> sent;
+    bool matched = true;
+    for (bool restart : {false, true}) {
+        auto opened = ServiceStorage::open(config);
+        MIRA_CHECK(opened);
+        auto &storage = opened.value();
+        config.channel.send = [&](const HostRoute &route, std::string_view content,
+                                  const OperationContext &context) {
+            auto prior = storage.events->find(EventId{context.operation.value});
+            const auto encoded =
+                to_json_string(JsonValue::Array{route.source, route.channel, route.destination});
+            matched &= prior && prior.value() &&
+                       prior.value()->payload.type == "MiraExternalPublicationPrepared" &&
+                       prior.value()->task_id == context.task &&
+                       prior.value()->payload.data.find(digest_string(encoded).to_string()) !=
+                           std::string::npos &&
+                       prior.value()->payload.data.find(digest_string(content).to_string()) !=
+                           std::string::npos;
+            sent.push_back(context.operation);
+            if (content == "private-body") {
+                matched &= route == config.routes[2];
+                return DeliveryState::Delivered;
+            }
+            matched &= route == config.routes.back();
+            if (content == "not sent")
+                return DeliveryState::NotSent;
+            if (content == "uncertain")
+                return DeliveryState::Uncertain;
+            if (content == "unknown")
+                return DeliveryState::Unknown;
+            throw std::runtime_error("private-exception");
+        };
+        auto agents = ServiceAgents::assemble(config, storage);
+        MIRA_CHECK(agents && agents.value().roles.loop.external_publisher);
+        if (restart) {
+            auto original = make_control_context();
+            original.operation = sent.back();
+            auto repeat = agents.value().roles.loop.external_publisher({"private-target", "throws"},
+                                                                       original);
+            MIRA_CHECK(!repeat && repeat.error().code == ErrorCode::ExecutionUncertain);
+        }
+        MiraRuntime runtime(config.executor, storage.runtime_id);
+        MIRA_CHECK(runtime.initialize(config.environment, 3s, storage.principal));
+        MIRA_CHECK(agents && std::move(agents).value().configure(runtime));
+        const auto receipt =
+            storage.receive(config, runtime, input, {std::chrono::steady_clock::now() + 5s, {}});
+        MIRA_CHECK(receipt.acceptance && !receipt.reason);
+        MIRA_CHECK(
+            wait_for_events(*storage.events, storage.runtime_id, "MiraAgentRoleCheckpoint", 1));
+        MIRA_CHECK(runtime.close_agent_role_runtime(3s));
+        MIRA_CHECK(runtime.finish_shutdown().clean);
+        MIRA_CHECK(matched && sent.size() == 5);
+        if (!restart)
+            continue;
+        auto page = storage.events->read({agent_role_session(storage.runtime_id), {}, 1024});
+        MIRA_CHECK(page);
+        std::size_t executions = 0;
+        for (const auto &event : page.value().events) {
+            const auto &data = event.payload.data;
+            if (event.payload.type == "ToolExecuted") {
+                if (executions >= 4) {
+                    MIRA_CHECK(executions < 9 &&
+                               data.find(sent[executions - 4].to_string()) != std::string::npos);
+                    MIRA_CHECK((data.find("\"execution_uncertain\":true") != std::string::npos) ==
+                               (executions >= 6));
+                }
+                ++executions;
+            }
+            if (event.payload.type == "MiraExternalPublicationPrepared" ||
+                event.payload.type == "ToolExecuted" || event.payload.type == "AssistantSpeech") {
+                MIRA_CHECK(data.find("private-target") == std::string::npos);
+                MIRA_CHECK(data.find("private-body") == std::string::npos);
+                MIRA_CHECK(data.find("private-exception") == std::string::npos);
+            }
+        }
+        MIRA_CHECK(executions == 9);
+    }
+    const auto requests = script.outward->recorded();
+    MIRA_CHECK(requests.size() == 10);
+    const std::vector<std::string> failures{
+        "ambiguous", "not found",          "not authorized",     "authorization failed", "",
+        "not sent",  "ExecutionUncertain", "ExecutionUncertain", "ExecutionUncertain"};
+    for (std::size_t i = 0; i < failures.size(); ++i) {
+        const auto *result = last_result(requests[i + 1]);
+        MIRA_CHECK(result && result->failed == !failures[i].empty());
+        MIRA_CHECK(result->safe_error_summary.find("private-exception") == std::string::npos);
+        if (result->failed) {
+            MIRA_CHECK(result->safe_error_summary.find(failures[i]) != std::string::npos);
+        } else {
+            MIRA_CHECK(result->result.find("state") &&
+                       *result->result.find("state") == JsonValue{"delivered"});
+            MIRA_CHECK(result->result.find("operation_id") &&
+                       *result->result.find("operation_id") == JsonValue{sent.front().to_string()});
+        }
+    }
+    return 0;
+}
+
 int choose_inputs(bool overflow) {
     Deployment deployment;
     auto &config = deployment.config;
@@ -28,6 +158,7 @@ int choose_inputs(bool overflow) {
         MIRA_CHECK(opened);
         auto &storage = opened.value();
         auto agents = ServiceAgents::assemble(config, storage);
+        MIRA_CHECK(agents && !agents.value().roles.loop.external_publisher);
         MiraRuntime runtime(config.executor, storage.runtime_id);
         MIRA_CHECK(runtime.initialize(config.environment, 3s, storage.principal));
         MIRA_CHECK(agents && std::move(agents).value().configure(runtime));
@@ -353,6 +484,7 @@ int revisit_input(bool restart) {
 } // namespace
 
 int main() {
+    MIRA_CHECK(explicit_channel_publication() == 0);
     MIRA_CHECK(revisit_input(false) == 0);
     MIRA_CHECK(revisit_input(true) == 0);
     MIRA_CHECK(choose_inputs(false) == 0);

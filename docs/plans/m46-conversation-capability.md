@@ -33,6 +33,7 @@
 | `M46-04h` | Completed | 复核修订：撤销按积压条数拒收，已验证忙时及重开积压的分批续取、顺序和防重（§2.9.1） |
 | `M46-04i` | Completed | 单一对外时间线按可用上下文展示短文、长文预览或来源概览；可按原件读取，允许只看预览或按来源忽略当批 |
 | `M46-04j` | Completed | 复用 `send_message` 定时自发关联原件，验证待处理、到点优先回看、忙时不中断及跨重开恢复 |
+| `M46-04k` | Completed | 在内部部署把对外角色的显式 `publish_external` 接至 `HostChannel.send`，验证目标选择、原操作依据与渠道回执，不开放公开入口 |
 | `M46-05` | Completed | 清除临时公开工作及旧测试装配，含穿插的 [M47-02](m47-task-convergence.md) 旧路径。边界及独立验收见 §27–28 |
 
 **解阻和退出不是一回事**。Mira Maintainers 在清除完成、共用循环能按角色承接输入和行动、任务能承接决定、统一记忆能提供上下文并续办未结记录后，方可启动 M46-04 的正式装配。不要求先完成全部 B04、B05 或 Workflow。无需每条消息都调用全部角色。
@@ -191,6 +192,16 @@
 - 首次联跑中，`busy_outward_drains_durable_backlog(true)` 发现普通原件丢失被误报为角色关闭失败。改回本批请求组装失败，既不提交取件证据，也不在已取空的队列上重试；保留原测试断言。
 - `cmake --build build/debug -j10` 成功。修正后 `ctest --test-dir build/debug -R '^mira_(m46_outward_inbox|m48_role_integration|m48_agent_architecture)_test$' --repeat until-fail:3 --timeout 100 --output-on-failure -j3` 三项各连续通过三次。`ctest --test-dir build/debug -j5 --timeout 100 --output-on-failure` **222/222 通过**，36.97 秒。`python3 tools/check_architecture.py .`（16 条存量，无新增）、`python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .`、`git clang-format --diff HEAD` 和 `git diff --check` 通过。
 - **限制与未验证**：送达只说明回看请求被模型处理并返回，不证明业务完成。原件缺失或最小上下文装不下须先解决原因再重开。Mira Maintainers 待隔离进程与真实端点就绪后补验强杀恢复及模型自主选择；待显式发布、在途效果查证、查询与关闭接通后，补验唯一入口与真实外发。未接 Mirage、Miracle，不开放 `open`。M46-04 仍在进行，B03 仍阻塞。
+
+### 2.12 M46-04k：对外角色显式调用部署渠道（2026-12-21）
+
+按 [DEC-327](../decisions/DEC-327-external-publication-tool.md) 和[效果设计 §3](../design/capability-effects.md)，[部署装配](../../src/host/service_storage.cpp)向[对外角色的原工具](../../src/model/agent_role_runtime.cpp)提供 `HostChannel.send`。`destination` 可附 `source`、`channel` 消歧；不使用最后一封来信选目标。发送前在原日志按工具操作号记录目标和正文摘要，之后复用 `ToolExecuted` 与现有记忆路径。不增加工具、回复循环或发件队列。
+
+验证环境：`46c9a2d` 上的工作树，Linux x86_64、GCC 13.3、Debug、`MIRA_WITH_MBEDTLS=ON`、Kairo v0.7.4。使用文件存储、模拟器、脚本模型和受控渠道回调，不访问真实渠道。
+
+- [收发集成测试](../../tests/m48/m46_outward_inbox_test.cpp) `explicit_channel_publication`：一件来信触发九次显式调用。目标不明确、不存在、发送权限拒绝、核权异常四次均未进入 `send`。另五次在回调中可核对同号准备记录，含跨来源同名目标消歧成功一次、明确未发一次、不确定、未知及抛异常各一次。核对下一请求的工具反馈、事件操作号、不确定标志及摘要不泄露测试标记。结尾普通文本、重开重投和再次提交原不明操作均未增加发送。`choose_inputs` 覆盖未配置发送回调时不绑定发布器。
+- `cmake --build build/debug -j10` 成功。`ctest --test-dir build/debug -R '^mira_(m46_outward_inbox|m48_role_integration|m48_agent_architecture)_test$' --repeat until-fail:3 --timeout 100 --output-on-failure -j3` 三项各连续通过三次。`ctest --test-dir build/debug -j5 --timeout 100 --output-on-failure` **222/222 通过**，35.99 秒。`python3 tools/check_architecture.py .`（16 条存量，无新增）、`python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .`、`git clang-format --diff HEAD` 和 `git diff --check` 通过。
+- **限制与未验证**：此处验证同一操作号，不把新的显式调用按文字相似度合并。只留准备记录、缺失回执时不得推断未发；本项没有调用 `lookup`。Mira Maintainers 待原操作查证、关闭与隔离渠道就绪后，补验中断重开、回执缺失、更正与最终交接排序、真实投递和唯一入口。未接 Mirage、Miracle，不宣称跨平台通过。`open` 未放通，M46-04 仍在进行，B03 仍阻塞。
 
 ## 3. M46-01 冻结：Chat Completions 思考字段归一化
 

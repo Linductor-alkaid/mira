@@ -67,7 +67,13 @@ config.memory   = {"notes", true, {"worker"}};
 
 `Unknown` 是未指定值，不是第四种业务结论，不能当成功。详见[收件 §2–3](../design/host-intake.md)。
 
-对外智能体在决策智能体给出的行动范围内显式采取行动，工具由宿主提供或 Mira 自建。普通模型正文不会自动发送。`HostChannel.send`、`lookup` 仅为渠道契约：交接时重验权限，按 `OperationContext.operation` 区分效果；明确未发、已送达及结果不明分别为 `NotSent`、`Delivered`、`Uncertain`。`lookup` 只查原操作，不重发。宿主不能把 `receive` 返回值再作为答复发送。
+## 显式对外发布（M46-04k，内部接线）
+
+`receive` 不等回复，普通模型正文不会自动发送。对外智能体在决策智能体给出的行动范围内选择是否、向谁发布。配置非空 `routes`、`channel.authorized` 与 `channel.send` 时，Mira 将现有 `publish_external` 接到该渠道。没有发送能力时不提供这个工具。宿主无需也不应把 `receive` 返回值作为答复发送。
+
+例如，两个渠道都有 `room`，对外智能体可以调用 `publish_external({"destination":"room","source":"second","channel":"mail","content":"已完成"})`。目标唯一时只需 `destination` 与 `content`。给出的字段都必须匹配；目标缺失或仍有歧义时不发送。目标不必是来信者，受理号不是地址。
+
+Mira 在调用 `send` 前核对 `HostAccess::Send`。回调收到选定的 `HostRoute`、正文和带工具原操作号的 `OperationContext`，须在实际交接时复核权限、支持协作取消并有界返回。`Delivered` 表示渠道确认送达，不等于已读；`NotSent` 表示确定未发。`Unknown`、`Uncertain` 或发送抛异常反馈 `ExecutionUncertain`，不自动重发。`lookup` 只用于核对原操作，本项尚未接入。见[效果设计 §3](../design/capability-effects.md)与[验收记录](../plans/m46-conversation-capability.md)。
 
 ## 同一服务的其他操作
 

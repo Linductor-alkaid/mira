@@ -216,11 +216,13 @@ AgentRoleRuntime::role_tools(AgentRole role, const std::shared_ptr<TaskAgentRunt
         BuiltinToolSpec publish;
         publish.wire_name = "publish_external";
         publish.description =
-            "Explicitly publish a message to an external destination. Model text is not sent "
-            "unless this tool is called.";
+            "Publish to a destination. Specify source and channel to distinguish matching "
+            "destinations. Ordinary model text is not sent.";
         publish.has_side_effects = true;
         publish.parameters_schema = JsonSchema{parse_json(R"({"type":"object","properties":{
             "destination":{"type":"string","minLength":1},
+            "source":{"type":"string","minLength":1},
+            "channel":{"type":"string","minLength":1},
             "content":{"type":"string","minLength":1}},
             "required":["destination","content"],"additionalProperties":false})")
                                                    .value()};
@@ -232,9 +234,13 @@ AgentRoleRuntime::role_tools(AgentRole role, const std::shared_ptr<TaskAgentRunt
                 if (!destination || !destination->as_string() || !content || !content->as_string())
                     return role_error(ErrorCode::InvalidArgument,
                                       "publish_external requires destination and content");
-                return external_publisher_(ExternalPublicationRequest{
-                                               *destination->as_string(), *content->as_string()},
-                                           caller);
+                ExternalPublicationRequest request{*destination->as_string(),
+                                                   *content->as_string()};
+                if (const auto *source = args.find("source"))
+                    request.source = *source->as_string();
+                if (const auto *channel = args.find("channel"))
+                    request.channel = *channel->as_string();
+                return external_publisher_(request, caller);
             });
         if (!published)
             return published.error();

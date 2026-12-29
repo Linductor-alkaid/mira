@@ -1,6 +1,6 @@
 # Mira 能力、权限与效果
 
-> 状态：Accepted · 版本：1.2 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Accepted · 版本：1.3 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
 > 范围：[M42-05](../plans/m42-target-architecture.md) · 依据：[产品基线 §2、§5–6](product-requirements.md)、[状态所有权](target-architecture.md)、[收件](host-intake.md)、[任务执行](task-handoff.md)、[记忆](memory-continuity.md) · 决策：[DEC-299](../decisions/DEC-299-capability-effects.md)、[DEC-317](../decisions/DEC-317-role-context-and-action.md)
 
@@ -93,6 +93,12 @@
 接收依据，才记为本机送达。无需证明人已阅读。Mira 仅保存草稿、发布预览或宿主发通知都不够。
 不要求 Mirage 另存一套对话历史；外部渠道另按其真实交付语义核验。接收依据可保留多久、旧投递是否仍能
 查证、迟到输入能否判新均未知；输入防重按[收件 §3](host-intake.md)，不能代替操作查证。
+
+### M46-04k：内部部署能证明什么
+
+按 [DEC-327](../decisions/DEC-327-external-publication-tool.md)，[部署装配](../../src/host/service_storage.cpp)把已配置的发送能力交给原有对外工具。路由和回调随部署装配，发送时仍核对当前权限。选定唯一目标后，`MiraExternalPublicationPrepared` 以工具操作号为事件键，记录 `[source, channel, destination]` 的 JSON 摘要和正文摘要。同一对外循环串行派发，已存在准备记录或写入失败均不再次交接。普通 `ToolExecuted` 按相同操作号记录成功、失败或不确定，行为经历复用该结果。摘要事件不复制明文；角色工作历史仍保留工具往返。
+
+准备记录不证明调用了渠道。只有准备记录、缺少结果时可能已发，不能补发。摘要只能核对已有路由，不能还原已移除的地址。同号防重不等于判断两个不同操作是否有相同业务意图。内部回调测试未证明真实渠道的原子交接、事故后查证或未决效果结算，仍须按本节判据联验。
 
 ## 4. 文件和命令（T-02）
 

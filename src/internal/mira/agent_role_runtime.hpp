@@ -40,10 +40,11 @@ class WorkerHandle;
 
 namespace mira {
 
-// One model service for the two independently addressed roles.
 struct ExternalPublicationRequest final {
     std::string destination;
     std::string content;
+    std::string source{};
+    std::string channel{};
 };
 
 // The unified outward-publication tool delegates the actual side effect to a

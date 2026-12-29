@@ -99,6 +99,76 @@ Result<void> ServiceStorage::close() {
 }
 
 namespace {
+ExternalPublisher channel_publisher(const ServiceConfig &config, const ServiceStorage &storage) {
+    if (config.routes.empty() || !config.channel.authorized || !config.channel.send)
+        return {};
+    return [routes = config.routes, authorized = config.channel.authorized,
+            send = config.channel.send, log = storage.events,
+            runtime = storage.runtime_id](const ExternalPublicationRequest &request,
+                                          const OperationContext &context) -> Result<JsonValue> {
+        const HostRoute *target = nullptr;
+        for (const auto &route : routes) {
+            if (route.destination != request.destination || route.source.empty() ||
+                route.channel.empty() ||
+                (!request.source.empty() && route.source != request.source) ||
+                (!request.channel.empty() && route.channel != request.channel))
+                continue;
+            if (target && *target != route)
+                return service_error(ErrorCode::InvalidArgument,
+                                     "ambiguous destination; specify source and channel");
+            target = &route;
+        }
+        if (!target)
+            return service_error(ErrorCode::NotFound, "publication route not found");
+
+        // The single outward loop dispatches serially. A preparation left behind
+        // without a ToolExecuted receipt is NOT evidence that sending is safe.
+        const EventId id{context.operation.value};
+        auto previous = log->find(id);
+        if (!previous)
+            return previous.error();
+        if (previous.value())
+            return service_error(ErrorCode::ExecutionUncertain, "publication already attempted");
+        const auto route =
+            to_json_string(JsonValue::Array{target->source, target->channel, target->destination});
+        const JsonValue detail{
+            JsonValue::Object{{"operation_id", context.operation.to_string()},
+                              {"route_digest", digest_string(route).to_string()},
+                              {"content_digest", digest_string(request.content).to_string()}}};
+        auto prepared = log->append(
+            {id,
+             runtime,
+             agent_role_session(runtime),
+             context.task,
+             {"MiraExternalPublicationPrepared", to_json_string(detail), EventClass::Critical}});
+        if (!prepared)
+            return prepared.error();
+        try {
+            if (!authorized(*target, HostAccess::Send))
+                return service_error(ErrorCode::PermissionDenied, "publication not authorized");
+        } catch (...) {
+            return service_error(ErrorCode::Unavailable, "publication authorization failed");
+        }
+        if (context.cancelled())
+            return service_error(ErrorCode::Cancelled, "publication cancelled before send");
+        if (context.expired(Timestamp::now()))
+            return service_error(ErrorCode::DeadlineExceeded, "publication expired before send");
+
+        DeliveryState state;
+        try {
+            state = send(*target, request.content, context);
+        } catch (...) {
+            state = DeliveryState::Uncertain;
+        }
+        if (state == DeliveryState::Delivered)
+            return JsonValue{JsonValue::Object{{"state", "delivered"},
+                                               {"operation_id", context.operation.to_string()}}};
+        if (state == DeliveryState::NotSent)
+            return service_error(ErrorCode::Unavailable, "publication not sent");
+        return service_error(ErrorCode::ExecutionUncertain, "publication delivery unconfirmed");
+    };
+}
+
 Result<AgentModel> open_model(const ModelEntry &entry) {
     if (entry.key.empty() || !entry.create)
         return service_error(ErrorCode::InvalidArgument, "service requires a named model factory");
@@ -188,6 +258,7 @@ Result<ServiceAgents> ServiceAgents::assemble(const ServiceConfig &config,
                          std::move(inputs).value()};
     auto &loop = agents.roles.loop;
     loop.outward = std::move(outward).value();
+    loop.external_publisher = channel_publisher(config, storage);
     loop.decision = std::move(decision).value();
     agents.tasks.models = std::move(task).value();
     loop.tools = agents.tasks.tools = std::make_shared<BuiltinToolRegistry>();
