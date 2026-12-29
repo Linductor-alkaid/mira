@@ -1,0 +1,206 @@
+#include "deployment_fixture.hpp"
+
+namespace {
+const ToolResultPart *last_result(const ModelRequest &request) {
+    for (auto it = request.input.rbegin(); it != request.input.rend(); ++it)
+        for (const auto &part : it->content)
+            if (const auto *result = std::get_if<ToolResultPart>(&part))
+                return result;
+    return nullptr;
+}
+
+int choose_inputs(bool overflow) {
+    Deployment deployment;
+    auto &config = deployment.config;
+    DeploymentScript script;
+    if (overflow)
+        script.profile.capabilities.limits.max_context_tokens = 40000;
+    config.environment = std::make_shared<adapters::simulator::SimulatorEnvironment>();
+    config.models = {scripted_entry("main", script)};
+    config.routes = {{"first", "chat", "room"}, {"second", "mail", "inbox"}};
+    config.channel.authorized = [](const HostRoute &, HostAccess) { return true; };
+    script.outward->resolve_tool_names = true;
+    script.outward->blocked = true;
+    const std::string body = std::string(511, 'a') + "中文" + std::string(3900, 'b') + "end-marker";
+    std::vector<std::string> ids;
+    {
+        auto opened = ServiceStorage::open(config);
+        MIRA_CHECK(opened);
+        auto &storage = opened.value();
+        auto agents = ServiceAgents::assemble(config, storage);
+        MiraRuntime runtime(config.executor, storage.runtime_id);
+        MIRA_CHECK(runtime.initialize(config.environment, 3s, storage.principal));
+        MIRA_CHECK(agents && std::move(agents).value().configure(runtime));
+        const auto submit = [&](std::size_t n, std::string content) {
+            return storage.receive(
+                config, runtime,
+                {{config.routes[n % 2], std::to_string(n)}, std::move(content), {}},
+                {std::chrono::steady_clock::now() + 5s, {}});
+        };
+        MIRA_CHECK(!submit(17, "prior-batch").reason && script.outward->wait_entered());
+        const std::size_t count = overflow ? 12 : 3;
+        for (std::size_t n = 1; n <= count; ++n) {
+            auto receipt = submit(n, n == 2 ? body
+                                            : "short-" + std::to_string(n) + ";" +
+                                                  std::string(overflow ? 3500 : 0, 's'));
+            MIRA_CHECK(receipt.acceptance && !receipt.reason);
+            ids.push_back(receipt.acceptance->to_string());
+        }
+        const auto read = to_json_string(JsonValue::Object{{"input_reference", ids[1]}});
+        const auto ignore = to_json_string(
+            JsonValue::Object{{"input_reference", ids[0]}, {"same_source", overflow}});
+        {
+            std::lock_guard lock(script.outward->mutex);
+            script.outward->script = {
+                text_response("initial"), commitment_tool_call("context_recall", read),
+                commitment_tool_call("context_remove", ignore), text_response("done")};
+        }
+        script.outward->release();
+        MIRA_CHECK(
+            wait_for_events(*storage.events, storage.runtime_id, "MiraAgentRoleCheckpoint", 2));
+        auto requests = script.outward->recorded();
+        MIRA_CHECK(requests.size() == 4);
+        const auto display = request_text(requests[1]);
+        MIRA_CHECK(display.find("end-marker") == std::string::npos);
+        MIRA_CHECK(display.find("\"content_bytes\":" + std::to_string(body.size())) !=
+                   std::string::npos);
+        for (const auto &id : ids)
+            MIRA_CHECK(display.find(id) != std::string::npos);
+        if (!overflow) {
+            MIRA_CHECK(display.find("short-1;") < display.find(std::string(511, 'a')));
+            MIRA_CHECK(display.find(std::string(511, 'a')) < display.find("short-3;"));
+            MIRA_CHECK(display.find("\"preview\":true") != std::string::npos &&
+                       display.find("中文") == std::string::npos);
+        } else {
+            MIRA_CHECK(display.find("\"source\":\"first\",\"inputs\":[{\"order\":2") !=
+                       std::string::npos);
+            MIRA_CHECK(display.find(ids[2]) < display.find(ids[1]));
+            MIRA_CHECK(display.find(std::string(100, 's')) == std::string::npos);
+        }
+        const auto *selected = last_result(requests[2]);
+        MIRA_CHECK(selected && !selected->failed && selected->result.find("content") &&
+                   *selected->result.find("content") == JsonValue{body});
+        const auto *removed = last_result(requests[3]);
+        MIRA_CHECK(removed && !removed->failed && removed->result.find("ignored") &&
+                   *removed->result.find("ignored") == JsonValue{overflow ? 6 : 1});
+        const auto remaining = request_text(requests[3]);
+        for (std::size_t n = 0; n < count; ++n) {
+            const bool ignored = overflow ? n % 2 == 0 : n == 0;
+            MIRA_CHECK((remaining.find(ids[n]) == std::string::npos) == ignored);
+        }
+        MIRA_CHECK(remaining.find("prior-batch") != std::string::npos);
+        MIRA_CHECK(!submit(15, "new-same-source").reason);
+        MIRA_CHECK(
+            wait_for_events(*storage.events, storage.runtime_id, "MiraAgentRoleCheckpoint", 3));
+        MIRA_CHECK(runtime.close_agent_role_runtime(3s));
+        MIRA_CHECK(request_text(script.outward->recorded().back()).find("new-same-source") !=
+                   std::string::npos);
+        MIRA_CHECK(runtime.finish_shutdown().clean);
+    }
+    auto reopened = ServiceStorage::open(config);
+    MIRA_CHECK(reopened);
+    auto pending = reopened.value().unstarted_inputs();
+    MIRA_CHECK(pending && pending.value().empty());
+    auto read = reopened.value().role_config().loop.read_input;
+    auto ignored = read(*EventId::parse(ids.front()));
+    MIRA_CHECK(ignored && ignored.value().find("short-1;") != std::string::npos);
+    return 0;
+}
+
+int pages_after_reopen() {
+    Deployment deployment;
+    auto &config = deployment.config;
+    DeploymentScript script;
+    config.environment = std::make_shared<adapters::simulator::SimulatorEnvironment>();
+    config.models = {scripted_entry("main", script)};
+    config.routes = {{"source", "chat", "room"}};
+    config.channel.authorized = [](const HostRoute &, HostAccess) { return true; };
+    script.outward->resolve_tool_names = true;
+    const auto split = script.profile.capabilities.limits.max_context_tokens / 4 - 1;
+    const auto body = std::string(split, 'p') + "末尾";
+    std::string reference;
+    for (int restart : {0, 1}) {
+        auto opened = ServiceStorage::open(config);
+        MIRA_CHECK(opened);
+        auto &storage = opened.value();
+        auto agents = ServiceAgents::assemble(config, storage);
+        MiraRuntime runtime(config.executor, storage.runtime_id);
+        MIRA_CHECK(runtime.initialize(config.environment, 3s, storage.principal));
+        MIRA_CHECK(agents && std::move(agents).value().configure(runtime));
+        if (restart) {
+            const auto page = [&](std::size_t offset) {
+                return commitment_tool_call("context_recall", to_json_string(JsonValue::Object{
+                                                                  {"input_reference", reference},
+                                                                  {"offset_bytes", offset}}));
+            };
+            script.outward->script = {text_response("first"), page(0), page(split),
+                                      text_response("done")};
+        }
+        auto receipt = storage.receive(config, runtime,
+                                       {{config.routes.front(), std::to_string(restart)},
+                                        restart ? "read previous" : body,
+                                        {}},
+                                       {std::chrono::steady_clock::now() + 5s, {}});
+        MIRA_CHECK(receipt.acceptance && !receipt.reason);
+        if (!restart)
+            reference = receipt.acceptance->to_string();
+        MIRA_CHECK(wait_for_events(*storage.events, storage.runtime_id, "MiraAgentRoleCheckpoint",
+                                   restart + 1));
+        MIRA_CHECK(runtime.close_agent_role_runtime(3s));
+        MIRA_CHECK(runtime.finish_shutdown().clean);
+    }
+    const auto requests = script.outward->recorded();
+    MIRA_CHECK(requests.size() == 4 &&
+               request_text(requests[1]).find(reference) != std::string::npos);
+    const auto *first = last_result(requests[2]);
+    const auto *last = last_result(requests[3]);
+    MIRA_CHECK(first && last && !first->failed && !last->failed);
+    MIRA_CHECK(first->result.find("next_offset_bytes") &&
+               *first->result.find("next_offset_bytes") == JsonValue{split});
+    MIRA_CHECK(!last->result.find("next_offset_bytes") && first->result.find("content") &&
+               last->result.find("content"));
+    MIRA_CHECK(*first->result.find("content")->as_string() +
+                   *last->result.find("content")->as_string() ==
+               body);
+    return 0;
+}
+
+int overview_cannot_fit() {
+    Deployment deployment;
+    auto &config = deployment.config;
+    DeploymentScript script;
+    script.profile.capabilities.limits.max_context_tokens = 40000;
+    config.environment = std::make_shared<adapters::simulator::SimulatorEnvironment>();
+    config.models = {scripted_entry("main", script)};
+    config.routes = {{std::string(41000, 's'), "chat", "room"}};
+    config.channel.authorized = [](const HostRoute &, HostAccess) { return true; };
+    auto opened = ServiceStorage::open(config);
+    MIRA_CHECK(opened);
+    auto &storage = opened.value();
+    auto agents = ServiceAgents::assemble(config, storage);
+    MiraRuntime runtime(config.executor, storage.runtime_id);
+    MIRA_CHECK(runtime.initialize(config.environment, 3s, storage.principal));
+    MIRA_CHECK(agents && std::move(agents).value().configure(runtime));
+    auto receipt = storage.receive(config, runtime, {{config.routes.front(), "1"}, "original", {}},
+                                   {std::chrono::steady_clock::now() + 5s, {}});
+    MIRA_CHECK(receipt.acceptance && !receipt.reason);
+    MIRA_CHECK(wait_for_events(*storage.events, storage.runtime_id, "MiraAgentRoleLoopSettled", 1));
+    const auto closed = runtime.close_agent_role_runtime(3s);
+    MIRA_CHECK(!closed && closed.error().domain == "mira.context" &&
+               closed.error().domain_code ==
+                   static_cast<std::int32_t>(ContextDomainCode::MinimumSetTooLarge));
+    auto pending = storage.unstarted_inputs();
+    MIRA_CHECK(pending && pending.value().size() == 1 &&
+               pending.value()[0].input_id == receipt.acceptance->to_string());
+    MIRA_CHECK(script.outward->recorded().empty() && !runtime.finish_shutdown().clean);
+    return 0;
+}
+} // namespace
+
+int main() {
+    MIRA_CHECK(choose_inputs(false) == 0);
+    MIRA_CHECK(choose_inputs(true) == 0);
+    MIRA_CHECK(pages_after_reopen() == 0);
+    MIRA_CHECK(overview_cannot_fit() == 0);
+    return 0;
+}

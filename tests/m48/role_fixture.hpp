@@ -80,8 +80,8 @@ class RoleProvider final : public IModelProvider {
     SubagentProbeProvider decision_provider_;
 };
 
-ModelResponse send_message_call(std::string recipient, std::string content,
-                                std::string call_id = OperationId::generate().to_string()) {
+inline ModelResponse send_message_call(std::string recipient, std::string content,
+                                       std::string call_id = OperationId::generate().to_string()) {
     const auto arguments = to_json_string(JsonValue{
         JsonValue::Object{{"recipient", std::move(recipient)}, {"content", std::move(content)}}});
     return mira::testing::tool_call_response(tool_spec("send_message"), arguments, call_id);
@@ -107,7 +107,7 @@ send_message_call_at(std::string recipient, std::string content, WallTimePoint s
     return mira::testing::tool_call_response(tool_spec("send_message"), arguments, call_id);
 }
 
-ModelResponse create_task_call(std::string goal = "Review the release") {
+inline ModelResponse create_task_call(std::string goal = "Review the release") {
     const auto args = to_json_string(
         JsonValue::Object{{"goal", std::move(goal)}, {"constraints", JsonValue::Array{}}});
     return mira::testing::tool_call_response(tool_spec("create_task"), args,

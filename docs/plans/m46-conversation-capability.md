@@ -31,7 +31,7 @@
 | `M46-04f` | Completed | 持久受理、重投核对与首次交接对外角色；验证跨渠道、更正、重开及失败，不放通公开入口 |
 | `M46-04g` | Completed | 重开自动补交已受理但对外循环尚未取出的原件；验证队列等待、交接失败、重复重开与原件缺失 |
 | `M46-04h` | Completed | 复核修订：撤销按积压条数拒收，已验证忙时及重开积压的分批续取、顺序和防重（§2.9.1） |
-| `M46-04i` | Planned | 单一对外时间线按可用上下文展示短文、长文预览或来源概览；可按原件读取，允许只看预览或按来源忽略当批 |
+| `M46-04i` | Completed | 单一对外时间线按可用上下文展示短文、长文预览或来源概览；可按原件读取，允许只看预览或按来源忽略当批 |
 | `M46-04j` | Planned | 复用 `send_message` 定时自发关联原件，验证待处理、到点优先回看、忙时不中断及跨重开恢复 |
 | `M46-05` | Completed | 清除临时公开工作及旧测试装配，含穿插的 [M47-02](m47-task-convergence.md) 旧路径。边界及独立验收见 §27–28 |
 
@@ -166,6 +166,19 @@
 - `ctest --test-dir build/debug -R '^mira_m48_role_integration_test$' --repeat until-fail:3 --timeout 100 --output-on-failure` 连续三次通过。
 - `cmake --build build/debug -j10` 成功；`ctest --test-dir build/debug -j5 --timeout 100 --output-on-failure` **221/221 通过**，38.54 秒。`python3 tools/check_architecture.py .`（16 条存量，无新增）、`python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .`、`git clang-format --diff HEAD` 和 `git diff --check` 通过。
 - **未验证/未接通**：目前按条数分批，不证明任意长正文都能进入上下文。Mira Maintainers 在 04i 接入预览、按来源选择和原件读取后验证超窗积压，在 04j 接入定时自发关联后验证优先回看与重开。交接失败仍依赖重开，未证明在途效果可恢复。待显式发布、查证、查询和关闭接齐后从唯一入口联验，待隔离进程和真实端点就绪后补测强杀重开与真实推理。未接 Mirage、Miracle。M46-04 仍在进行，B03 仍阻塞。
+
+### 2.10 M46-04i：对外智能体按预览选择阅读或忽略（2026-12-21）
+
+依据 [DEC-328](../decisions/DEC-328-managed-conversation-assembly-gate.md) 与[收件设计 §3](../design/host-intake.md)。[原件读取](../../src/host/service_intake.cpp)通过部署日志中的受理号找到原工件。沿用[同一角色队列](../../src/model/loop_support.hpp)分批取件，[对话循环](../../src/model/conversation_loop.cpp)在提交取件证据前按当前必需上下文预检。[展示和选择](../../src/model/outward_inbox.cpp)只处理本批或指定引用，沿用[对外角色工具](../../src/model/agent_role_runtime.cpp)；不增加模型总结、来源会话、工具或后台任务。
+
+验证环境：`4a5bbe7` 上的工作树，Linux x86_64、GCC 13.3、Debug、`MIRA_WITH_MBEDTLS=ON`、Kairo v0.7.4。[收件集成测试](../../tests/m48/m46_outward_inbox_test.cpp)使用部署文件存储、模拟器与脚本推理：
+
+- `choose_inputs(false)`：推理阻塞时加入三件，按序展示短文及长文预览，在多字节字符之前截断。角色先选中间一件并读到原文末尾，再忽略第一件，同源第三件仍可见。
+- `choose_inputs(true)`：40,000 token 配置下，两来源 12 件超出可用输入窗口。按来源概览仍含全部受理号及原序号，按号打开所选原件。忽略一来源本批六件，保留其他来源、同来源前批和后来的新件。重开无重复补交，被忽略原件仍可查。
+- `pages_after_reopen`：重开后按上轮受理号跨 UTF-8 分页阅读，两页拼回原文。`overview_cannot_fit`：来源名本身超过窗口，未调用推理、未误记取出，角色关闭报告 `MinimumSetTooLarge`，部署仍可识别未交件。
+- 首次回归中，原收件测试仍要求整段原件 JSON 原样出现在请求里。改为核对短文全部原字段和新增的长度、受理号；超窗负例按实际语义检查关闭返回上下文失败而非正常关闭。`ctest --test-dir build/debug -R '^mira_(m46_outward_inbox|m48_role_integration|m48_agent_architecture)_test$' --repeat until-fail:3 --timeout 100 --output-on-failure -j3` 三项各连续通过三次。
+- `cmake --build build/debug -j10` 成功；`ctest --test-dir build/debug -j5 --timeout 100 --output-on-failure` **222/222 通过**，34.98 秒。`python3 tools/check_architecture.py .`（16 条存量，无新增）、`python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .`、`git clang-format --diff HEAD` 和 `git diff --check` 通过。
+- **限制与未验证**：按页读取不保证无限页同时留在上下文。最小请求超窗需要解决容量问题再重开，不自动换模。脚本只证明选择可执行，不代表真实模型会优先选某条。Mira Maintainers 在 04j 实现后补验定时优先回看和重开；待真实端点、隔离进程和显式发布、查证、查询及关闭就绪后，从唯一入口补验真实推理、外发与强杀重开。本项未接 Mirage、Miracle，不放通 `open`。M46-04 仍在进行，B03 仍阻塞。
 
 ## 3. M46-01 冻结：Chat Completions 思考字段归一化
 

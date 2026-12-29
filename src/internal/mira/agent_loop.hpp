@@ -119,7 +119,11 @@ namespace loop_support {
 class Inbox final {
   public:
     enum class Mode { Correction, Notification };
-    using OriginalReader = std::function<Result<std::string>()>;
+    struct Original {
+        std::string display;
+        Sha256Digest digest;
+    };
+    using OriginalReader = std::function<Result<Original>()>;
     explicit Inbox(Mode mode = Mode::Correction) : mode_(mode) {}
     [[nodiscard]] bool interrupts() { return mode_ == Mode::Correction && pending(); }
     [[nodiscard]] Result<void> enqueue(std::size_t limit, std::string message,
@@ -129,8 +133,8 @@ class Inbox final {
         std::lock_guard lock(mutex);
         return !messages.empty();
     }
-    [[nodiscard]] Result<void> drain(std::vector<TextPart> &instructions, std::size_t limit,
-                                     auto emit);
+    [[nodiscard]] Result<std::vector<JsonValue>> drain(std::vector<TextPart> &instructions,
+                                                       std::size_t limit);
 
   private:
     const Mode mode_;

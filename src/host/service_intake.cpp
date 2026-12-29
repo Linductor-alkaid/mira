@@ -1,5 +1,7 @@
 #include "service_storage.hpp"
 
+#include <mira/sqlite_commitment_service.hpp>
+
 #include <algorithm>
 #include <map>
 
@@ -35,21 +37,35 @@ Result<ArtifactDescriptor> intake_reference(const EventEnvelope &event, RuntimeI
     return *ref;
 }
 
-ExternalAgentMessage stored_input(EventId id, const ArtifactDescriptor &original,
-                                  const std::shared_ptr<FileArtifactStore> &artifacts) {
+ExternalAgentMessage stored_input(EventId id, const ArtifactDescriptor &original) {
     ExternalAgentMessage message;
     message.input_id = id.to_string();
     message.stored_bytes = original.byte_size;
-    message.read_original = [artifacts, original]() -> Result<std::string> {
-        auto reader = artifacts->open(original);
+    return message;
+}
+} // namespace
+
+AgentRoleRuntimeConfig ServiceStorage::role_config() const {
+    AgentRoleRuntimeConfig config(events);
+    config.commitments = SqliteCommitmentService::for_deployment(*goals);
+    config.loop.read_input = [log = events, store = artifacts,
+                              runtime = runtime_id](EventId id) -> Result<std::string> {
+        auto event = log->find(id);
+        if (!event)
+            return event.error();
+        if (!event.value())
+            return service_error(ErrorCode::NotFound, "external input not found");
+        auto ref = intake_reference(*event.value(), runtime);
+        if (!ref)
+            return ref.error();
+        auto reader = store->open(ref.value());
         if (!reader)
             return reader.error();
         const auto &bytes = reader.value().bytes();
         return std::string(reinterpret_cast<const char *>(bytes.data()), bytes.size());
     };
-    return message;
+    return config;
 }
-} // namespace
 
 Result<std::vector<ExternalAgentMessage>> ServiceStorage::unstarted_inputs() {
     const std::lock_guard lock(*intake);
@@ -59,8 +75,7 @@ Result<std::vector<ExternalAgentMessage>> ServiceStorage::unstarted_inputs() {
         ArtifactDescriptor original;
     };
     std::map<std::string, PendingInput> pending;
-    // The artifact and RoleMessageInjected hash the same encoded message,
-    // including the route, source input ID and any correction reference.
+    // Match the original digest, not the model-facing preview digest.
     EventSliceQuery query;
     query.session_id = agent_role_session(runtime_id);
     query.byte_limit = EventSliceQuery::max_byte_limit;
@@ -80,7 +95,9 @@ Result<std::vector<ExternalAgentMessage>> ServiceStorage::unstarted_inputs() {
                 const auto data = parse_json(event.payload.data);
                 const auto *role = data ? data.value().find("agent_role") : nullptr;
                 const auto *detail = data ? data.value().find("detail") : nullptr;
-                const auto *digest = detail ? detail->find("digest") : nullptr;
+                const auto *digest = detail ? detail->find("original_digest") : nullptr;
+                if (!digest && detail)
+                    digest = detail->find("digest");
                 if (!role || !role->is_string() || !digest || !digest->is_string())
                     return service_error(ErrorCode::DataLoss, "invalid role input record");
                 if (*role->as_string() == "outward")
@@ -104,7 +121,7 @@ Result<std::vector<ExternalAgentMessage>> ServiceStorage::unstarted_inputs() {
             return state.error();
         if (state.value() != FileArtifactCommitState::Committed)
             return service_error(ErrorCode::NotFound, "pending input original is missing");
-        inputs.push_back(stored_input(input->id, input->original, artifacts));
+        inputs.push_back(stored_input(input->id, input->original));
     }
     return inputs;
 }
@@ -185,8 +202,7 @@ IntakeReceipt ServiceStorage::receive(const ServiceConfig &config, MiraRuntime &
 
     // HostWait governs intake, not work already owned by Mira. A failed offer
     // leaves the accepted original available for reconciliation, never resubmission.
-    if (auto offered =
-            runtime.accept_external_agent_message(stored_input(id, original.value(), artifacts));
+    if (auto offered = runtime.accept_external_agent_message(stored_input(id, original.value()));
         !offered)
         receipt.reason = offered.error();
     return receipt;

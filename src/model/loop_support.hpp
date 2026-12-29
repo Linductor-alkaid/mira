@@ -299,8 +299,8 @@ struct ToolBatch final {
     return {};
 }
 
-inline Result<void> Inbox::drain(std::vector<TextPart> &user_instructions, std::size_t limit,
-                                 auto emit) {
+inline Result<std::vector<JsonValue>> Inbox::drain(std::vector<TextPart> &user_instructions,
+                                                   std::size_t limit) {
     std::deque<Message> drained;
     {
         std::lock_guard lock(mutex);
@@ -313,23 +313,27 @@ inline Result<void> Inbox::drain(std::vector<TextPart> &user_instructions, std::
     }
     // Do I/O off the inbox lock. A failed read must not mark an earlier
     // member of this batch as injected before any of it can be submitted.
+    std::vector<JsonValue> summaries;
     for (auto &[part, read] : drained) {
+        JsonValue summary{JsonValue::Object{}};
         if (read) {
-            auto text = read();
-            if (!text)
-                return text.error();
-            part.text = std::move(text).value();
+            auto original = read();
+            if (!original)
+                return original.error();
+            part.text = std::move(original.value().display);
+            summary.set("original_digest", original.value().digest.to_string());
         }
+        summary.set("bytes", part.text.size());
+        summary.set("digest", digest_string(part.text).to_string());
+        summary.set("received_at_ns", wall_nanos(part.context_times.front().time));
+        summary.set("text", part.text);
+        summaries.push_back(std::move(summary));
     }
     for (auto &entry : drained) {
         auto &message = entry.part;
-        emit(JsonValue::Object{{"bytes", static_cast<std::int64_t>(message.text.size())},
-                               {"digest", digest_string(message.text).to_string()},
-                               {"received_at_ns", wall_nanos(message.context_times.front().time)},
-                               {"text", message.text}});
         user_instructions.push_back(std::move(message));
     }
-    return {};
+    return summaries;
 }
 
 // Appends one loop event envelope shared by both loop implementations:

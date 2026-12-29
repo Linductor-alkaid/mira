@@ -10,6 +10,7 @@
 #include <set>
 #include <utility>
 
+#include "outward_inbox.hpp"
 #include "subagent_support.hpp"
 #include "tool_discovery.hpp"
 
@@ -87,6 +88,7 @@ AgentRoleRuntime::AgentRoleRuntime(kairo::Executor &executor, RuntimeId runtime_
     conversation_ = std::move(loop_config.conversation);
     tools_ = std::move(loop_config.tools);
     context_retriever_ = std::move(loop_config.context_retriever);
+    read_input_ = std::move(loop_config.read_input);
     external_publisher_ = std::move(loop_config.external_publisher);
     context_retrieval_budget_ = loop_config.context_retrieval_budget;
     if (config.commitments)
@@ -138,11 +140,11 @@ Result<void> AgentRoleRuntime::append_event(std::string type, JsonValue payload,
 Result<ExternalAgentReceipt>
 AgentRoleRuntime::accept_external(ExternalAgentMessage message, const OperationContext &context,
                                   std::shared_ptr<TaskAgentRuntime> tasks) {
-    if (message.input_id.empty() || (message.encoded.empty() && !message.read_original))
+    if (message.input_id.empty() ||
+        (message.encoded.empty() && (!message.stored_bytes || !read_input_)))
         return role_error(ErrorCode::InvalidArgument, "external message id and content are required");
-    auto admitted =
-        receive(AgentRole::Outward, message.input_id, std::move(message.encoded), context,
-                std::move(tasks), std::move(message.read_original), message.stored_bytes);
+    auto admitted = receive(AgentRole::Outward, message.input_id, std::move(message.encoded),
+                            context, std::move(tasks), message.stored_bytes);
     if (!admitted)
         return admitted.error();
     return ExternalAgentReceipt{std::move(message.input_id), admitted.value()};
@@ -223,12 +225,25 @@ AgentRoleRuntime::role_tools(AgentRole role, const std::shared_ptr<TaskAgentRunt
         spec.parameters_schema = JsonSchema{std::move(schema)};
         return registry->register_tool(std::move(spec), std::move(handler));
     };
-    if (context_retriever_ || memory_agent_) {
+    const bool outward = role == AgentRole::Outward && read_input_;
+    if (context_retriever_ || memory_agent_ || outward) {
         auto recalled = register_context_tool(
-            "context_recall", "Recall shared Mira memory for a new association.",
-            parse_json(R"({"type":"object","properties":{"query":{"type":"string","minLength":1}},"required":["query"],"additionalProperties":false})")
+            "context_recall",
+            outward ? "Recall memory by query OR read an external input by input_reference. Follow "
+                      "next_offset_bytes for more."
+                    : "Recall shared Mira memory for a new association.",
+            parse_json(
+                outward
+                    ? R"({"type":"object","properties":{"query":{"type":"string","minLength":1},"input_reference":{"type":"string","minLength":1},"offset_bytes":{"type":"integer","minimum":0}},"additionalProperties":false})"
+                    : R"({"type":"object","properties":{"query":{"type":"string","minLength":1}},"required":["query"],"additionalProperties":false})")
                 .value(),
             [this, role](const JsonValue &args, const OperationContext &caller) {
+                if (args.find("input_reference") && !args.find("query"))
+                    return read_outward_input(args);
+                if (!args.find("query") || args.find("input_reference") ||
+                    args.find("offset_bytes"))
+                    return Result<JsonValue>{
+                        role_error(ErrorCode::InvalidArgument, "choose query or input_reference")};
                 return recall_role_context(role, *args.find("query")->as_string(), caller);
             });
         if (!recalled)
@@ -243,10 +258,22 @@ AgentRoleRuntime::role_tools(AgentRole role, const std::shared_ptr<TaskAgentRunt
         if (!retained)
             return retained.error();
         auto removed = register_context_tool(
-            "context_remove", "Remove one item from this role's working context without erasing memory.",
-            parse_json(R"({"type":"object","properties":{"context_id":{"type":"string","minLength":1}},"required":["context_id"],"additionalProperties":false})")
+            "context_remove",
+            outward ? "Remove context_id OR ignore input_reference. same_source also ignores that "
+                      "source in the same batch only. Originals remain available."
+                    : "Remove one item from this role's working context without erasing memory.",
+            parse_json(
+                outward
+                    ? R"({"type":"object","properties":{"context_id":{"type":"string","minLength":1},"input_reference":{"type":"string","minLength":1},"same_source":{"type":"boolean"}},"additionalProperties":false})"
+                    : R"({"type":"object","properties":{"context_id":{"type":"string","minLength":1}},"required":["context_id"],"additionalProperties":false})")
                 .value(),
             [this, role](const JsonValue &args, const OperationContext &caller) {
+                if (args.find("input_reference") && !args.find("context_id"))
+                    return ignore_outward_input(args, caller);
+                if (!args.find("context_id") || args.find("input_reference") ||
+                    args.find("same_source"))
+                    return Result<JsonValue>{role_error(ErrorCode::InvalidArgument,
+                                                        "choose context_id or input_reference")};
                 return remove_role_context(role, *args.find("context_id")->as_string(), caller);
             });
         if (!removed)
@@ -696,7 +723,6 @@ void AgentRoleRuntime::refresh_message_context(AgentRole role, const std::string
 Result<std::uint64_t> AgentRoleRuntime::receive(AgentRole role, std::string input_id,
                                                 std::string content, const OperationContext &caller,
                                                 std::shared_ptr<TaskAgentRuntime> tasks,
-                                                loop_support::Inbox::OriginalReader read,
                                                 std::uint64_t stored_bytes) {
     {
         const std::lock_guard lock(mutex_);
@@ -710,14 +736,21 @@ Result<std::uint64_t> AgentRoleRuntime::receive(AgentRole role, std::string inpu
                                                  : ErrorCode::DeadlineExceeded,
                               "sender interrupted before message admission");
     }
-    if (read) {
-        // The role owns the loop and its inbox. Recall belongs to the batch
-        // being read, not the latest arrival while another request is running.
-        read = [this, role, load = std::move(read)]() -> Result<std::string> {
-            auto text = load();
-            if (text)
-                refresh_message_context(role, text.value(), {});
-            return text;
+    loop_support::Inbox::OriginalReader read;
+    if (stored_bytes) {
+        const auto id = EventId::parse(input_id);
+        if (!id || !read_input_)
+            return role_error(ErrorCode::InvalidArgument, "invalid external input reference");
+        read = [this, role, id = *id]() -> Result<loop_support::Inbox::Original> {
+            auto raw = read_input_(id);
+            if (!raw)
+                return raw.error();
+            auto display = outward_inbox::preview(id, raw.value());
+            if (!display)
+                return display.error();
+            refresh_message_context(role, display.value(), {});
+            return loop_support::Inbox::Original{std::move(display).value(),
+                                                 digest_string(raw.value())};
         };
     } else {
         refresh_message_context(role, content, caller);

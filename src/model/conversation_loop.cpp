@@ -13,6 +13,7 @@
 #include "continuous_conversation_support.hpp"
 #include "conversation_reading.hpp"
 #include "loop_support.hpp"
+#include "outward_inbox.hpp"
 
 namespace mira {
 namespace {
@@ -550,21 +551,28 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
         record.turn = result.total_turns;
         // The queued user messages are drained at the turn boundary and stay
         // in context for the rest of the run (M28/DEC-068 §4.4).
-        auto drained = driver.inbox.drain(
-            user_instructions, config_.max_pending_user_messages, [&](JsonValue summary) {
-                if (injection_failure)
-                    return;
+        auto drained = driver.inbox.drain(user_instructions, config_.max_pending_user_messages);
+        if (!drained)
+            return drained.error();
+        auto &injections = drained.value();
+        const auto record_inputs = [&] {
+            for (auto &summary : injections) {
                 EventId recorded;
                 emit(spec, working_history_ ? "RoleMessageInjected" : "UserMessageInjected",
                      std::move(summary), EventClass::State, &recorded);
-                // Require a recorded event before the role can act. The managed
-                // service's file log commits it at ProcessCrash durability.
-                if (working_history_ && recorded.is_nil())
+                if (working_history_ && recorded.is_nil()) {
                     injection_failure =
                         conversation_error(ErrorCode::DataLoss, "role input recording failed");
-            });
-        if (!drained)
-            return drained.error();
+                    break;
+                }
+            }
+        };
+        const bool managed_batch = working_history_ && spec.role == AgentRole::Outward &&
+                                   std::ranges::any_of(injections, [](const auto &entry) {
+                                       return entry.find("original_digest");
+                                   });
+        if (!managed_batch)
+            record_inputs();
         if (injection_failure)
             return *injection_failure;
 
@@ -600,13 +608,27 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
 
         if (auto transformed = apply_history_transform(spec, history, result, protected_items))
             history = std::move(*transformed);
-        result.retained_history_items = history.size();
-        result.retained_history_bytes =
-            to_json_string(continuous_support::input_json(history)).size();
         can_read_segments = result.total_turns == 1 && user_instructions.size() == 1 &&
                             supplied.parts.empty() && history.empty();
         auto assembled = loop_support::assembled(build_request(
             discovery, spec, history, driver.feedback, user_instructions, supplied, context));
+        if (managed_batch) {
+            // Don't consume a durable batch if even its overview cannot be presented.
+            auto fit = assembled ? outward_inbox::fit(assembled.value(), gateway_, spec.session_id)
+                                 : Result<void>{assembled.error()};
+            if (!fit) {
+                history.pop_back();
+                injection_failure = fit.error();
+                return *injection_failure;
+            }
+            record_inputs();
+            if (injection_failure)
+                return *injection_failure;
+            history.back() = assembled.value().input.back();
+        }
+        result.retained_history_items = history.size();
+        result.retained_history_bytes =
+            to_json_string(continuous_support::input_json(history)).size();
         if (assembled)
             result.last_request_history = history;
         if (assembled && continuation_items != 0 && continuation_observer_) {

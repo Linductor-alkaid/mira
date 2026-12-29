@@ -1,7 +1,5 @@
 #include "service_storage.hpp"
 
-#include <mira/sqlite_commitment_service.hpp>
-
 #include <kairo/executor.hpp>
 
 #include <algorithm>
@@ -63,12 +61,6 @@ Result<ServiceStorage> ServiceStorage::open(const ServiceConfig &config) {
     return ServiceStorage{RuntimeId{config.agent_id}, std::move(principal),
                           std::move(goals).value(),   std::move(artifacts),
                           std::move(memory).value(),  std::move(events)};
-}
-
-AgentRoleRuntimeConfig ServiceStorage::role_config() const {
-    AgentRoleRuntimeConfig config(events);
-    config.commitments = SqliteCommitmentService::for_deployment(*goals);
-    return config;
 }
 
 TaskAgentRuntimeConfig ServiceStorage::task_config() const {

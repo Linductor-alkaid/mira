@@ -70,6 +70,8 @@ struct AgentRoleLoopConfig final {
     // Optional until the deployment has a validated outward capability. When
     // present, only the Outward role receives the publish_external tool.
     ExternalPublisher external_publisher;
+    // Both preview and explicit reading resolve the same acceptance in this deployment.
+    std::function<Result<std::string>(EventId)> read_input;
 };
 
 struct AgentRoleRuntimeConfig final {
@@ -90,10 +92,9 @@ struct ExternalAgentMessage final {
     ExternalAgentMessage(std::string id, std::string content, JsonValue input = {},
                          JsonValue refers_to = {});
     std::string input_id;
-    // One encoding for the durable original and the outward model's user item.
+    // Canonical original, before any model-facing preview.
     std::string encoded;
     // The managed service hands off a durable reference instead of a second body.
-    loop_support::Inbox::OriginalReader read_original;
     std::uint64_t stored_bytes = 0;
 };
 
@@ -182,8 +183,10 @@ class AgentRoleRuntime final : public std::enable_shared_from_this<AgentRoleRunt
     [[nodiscard]] Result<std::uint64_t> receive(AgentRole role, std::string input_id,
                                                 std::string content, const OperationContext &caller,
                                                 std::shared_ptr<TaskAgentRuntime> tasks,
-                                                loop_support::Inbox::OriginalReader read = {},
                                                 std::uint64_t stored_bytes = 0);
+    [[nodiscard]] Result<JsonValue> read_outward_input(const JsonValue &args) const;
+    [[nodiscard]] Result<JsonValue> ignore_outward_input(const JsonValue &args,
+                                                         const OperationContext &context);
     void refresh_message_context(AgentRole role, const std::string &content,
                                  const OperationContext &caller);
     [[nodiscard]] Result<std::shared_ptr<BuiltinToolRegistry>>
@@ -272,6 +275,7 @@ class AgentRoleRuntime final : public std::enable_shared_from_this<AgentRoleRunt
     std::optional<Error> restore_error_;
     std::shared_ptr<IContextRetriever> context_retriever_;
     ExternalPublisher external_publisher_;
+    std::function<Result<std::string>(EventId)> read_input_;
     RetrievalBudget context_retrieval_budget_{};
     std::shared_ptr<ICommitmentService> commitments_;
     std::shared_ptr<MemoryAgentService> memory_agent_;
