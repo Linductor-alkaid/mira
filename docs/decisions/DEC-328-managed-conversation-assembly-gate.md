@@ -5,6 +5,8 @@
 > 依据：[DEC-287](DEC-287-managed-conversation-open.md)、[DEC-321](DEC-321-real-service-dependencies.md)、
 > [M48 智能体架构计划](../plans/m48-agent-architecture.md)。
 
+**当前状态**：[M46 §2.16](../plans/m46-conversation-capability.md) 已通过[正式服务](../../src/host/host_service.cpp)的受控联验。下文至“原审计结论”记录 M48 审计时的源码及限制，行号和阻塞结论不适用于当前版本。现行装配见文末 M46-04o–t 和[宿主指南](../api/managed-conversation.md)。
+
 ## 背景
 
 Mira 当前已经具备角色运行时、任务角色运行时、统一消息工具和显式对外发布工具的 Core
@@ -12,7 +14,7 @@ Mira 当前已经具备角色运行时、任务角色运行时、统一消息工
 在宿主尚未接线之前，不能为了让 `open` 返回成功而创建第二套事件库、临时会话管理器、旧
 AgentLoop 或隐式回复线路。
 
-`src/host/host_service.cpp:5-12` 当前明确返回 `UnsupportedCapability`。这不是一个可被表面
+审计时 `src/host/host_service.cpp:5-12` 明确返回 `UnsupportedCapability`。这不是一个可被表面
 成功替代的实现缺口：当前 `ServiceConfig` 与 Mira 内部运行时之间仍有一组未闭合的真实依赖。
 
 ## 已核对的事实
@@ -96,9 +98,9 @@ owner 与关闭报告。因此实现前必须确定哪些对象由入口持有�
    只有能证明可靠受理、角色唤醒、持久事件、任务/记忆归属、显式外部发布和逆序关闭的测试，
    才能改变该状态。
 
-## 待确认的未知项
+## 原审计的未知项
 
-以下为审查时的未知项；M46-04b 至 04f 已确定文件布局、本地分区键、模型来源、任务效果判断和收件键，见文末。其他事项仍待正式装配验证：
+M46-04b 至 04t 已明确下列部署存储、角色选模、任务判断、收件、发布与只读查询的装配。受控验证不替代平台身份认证与真实渠道查证。原问题如下：
 
 - `ServiceConfig.data_directory` 下事件、工件、记忆、目标和上下文索引的唯一文件布局；
 - `create_model()` 返回 provider 后如何选择并固定角色 profile；
@@ -107,7 +109,7 @@ owner 与关闭报告。因此实现前必须确定哪些对象由入口持有�
 - `HostChannel::send` 与显式 `ExternalPublisher` 的职责边界及原操作查证（[M46-04k、04l 已接内部发送和查询](DEC-327-external-publication-tool.md)，尚需真实渠道验证）；
 - `history`、`progress` 和 `inspect` 如何只读同一持久状态而不重新执行副作用（`inspect` 见 04n）。
 
-## 结论
+## 原审计结论
 
 本审查完成的是 **Mira 内部唯一入口的装配依赖审计**，不是 `open + receive` 的实现。现有
 角色架构可以继续在 Mira Core 内推进；公开入口保持阻塞，直到上述依赖可以由同一条真实

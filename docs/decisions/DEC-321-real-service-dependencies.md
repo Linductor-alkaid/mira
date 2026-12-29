@@ -13,7 +13,7 @@
 ## 决定与替代范围
 
 1. 修订 [DEC-308](DEC-308-implementation-sequence.md) 第 1 条的先后顺序。先在 B02 基础上实现共用 AgentLoop 的角色协作、任务推进和统一记忆中入口所需的部分，再装配一次 `open + receive`。B04/B05 内部工作不等 B03 验收，B03 也不等两批全部验收。保留第 2 条的全服务复验和 Mirage 切换条件。
-2. 撤销 M46 §26 的退出结论及旧 `TurnEngine` 切片的交付认定。M46-05 已清除两条临时装配；依赖未齐时 `open` 返回 `UnsupportedCapability`，不伪造受理，不恢复旧服务。见[当前实现](../../src/host/host_service.cpp)。
+2. 撤销 M46 §26 的退出结论及旧 `TurnEngine` 切片的交付认定。M46-05 已清除两条临时装配；当时依赖未齐，`open` 返回 `UnsupportedCapability`。现行[正式服务](../../src/host/host_service.cpp)已按 [DEC-328](DEC-328-managed-conversation-assembly-gate.md) 装配，不恢复旧线路。
 3. 替代 DEC-310～315、318、320 的具体实现决定和 DEC-301、302、305 的 M46-04 附记中的临时装配。撤专用收件、按路由比较和裁决、终结工具、回复补记等机制，不撤可靠受理、更正与交接排序、原操作防重、结果不明只查证、送达后只补记的需求。保留 [DEC-303](DEC-303-task-convergence.md) 的任务目标，不指定旧执行器或事件格式。
 4. [DEC-309](DEC-309-basic-tool-choice.md)、[DEC-316](DEC-316-external-timeline.md)、[DEC-317](DEC-317-role-context-and-action.md)、[DEC-319](DEC-319-environment-tools.md) 的产品决定继续有效。角色分上下文，对外消息只有一条时间线。行动范围由决策智能体决定，正文不外发；环境工具由宿主提供或 Mira 自建，不固化 `prepare_delivery`。五工具不强制选路。
 
@@ -21,7 +21,7 @@
 
 不把 `host_work` 改名为正式编排器，也不把旧测试引擎接回公开服务：两者都让临时状态先于真实所有者定型。整段回滚则会丢失独立的模型、工具修正，甚至复活已撤的旧逻辑。接受重构期间入口不能运行的代价，不维护双轨。
 
-按 [M46 §2、§27](../plans/m46-conversation-capability.md) 分别核对清除与正式接线。允许替换模型、时钟、渠道等外部依赖做隔离验证；不能用另一套业务实现代替被验的智能体、任务或记忆。历史测试留作反例来源，不抵扣新验收。
+按 [M46 §27–28、§2.16](../plans/m46-conversation-capability.md) 分别核对清除与正式接线。允许替换模型、时钟、渠道等外部依赖做隔离验证；不能用另一套业务实现代替被验的智能体、任务或记忆。历史测试留作反例来源，不抵扣新验收。
 
 ## M46-05 执行边界（2026-12-21）
 

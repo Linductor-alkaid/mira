@@ -13,7 +13,7 @@ Mira 已确认存在四类智能体角色：对外、决策、任务和记忆。
 属于 Mira 的内部能力，但不能因为“记忆智能体”这个名称而再建立一条消息入口、第二套
 AgentLoop 或宿主侧记忆编排。
 
-当前代码已经具备若干记忆能力，却还没有形成这条统一的生命周期链：
+决策提出时，以下生命周期尚未接通。后续 Runtime 装配与后台整理证据见 [M48-05](../plans/m48-agent-architecture.md)：
 
 - `src/internal/mira/agent_role_runtime.hpp:54-70` 的 `AgentRoleRuntimeConfig` 只注入
   事件、约定服务和业务角色循环配置，没有 `IMemory`、`MemoryAgentService` 或记忆处理器；
@@ -119,4 +119,4 @@ Executor worker，等待需要完成的有限记忆工作，最后执行 Executo
 角色回合结算追加 `MiraAgentRoleLoopSettled` 后，运行时提交 `Record`；Record 失败追加
 `MiraAgentRoleMemoryRecordFailed`，不会伪造业务消息或阻断角色结算。测试
 `mira_m48_role_memory_recording_test` 验证了从外部输入、角色结算、Record processor 到统一
-`IMemory::query()` 的端到端路径。窗口协调、持续事项边界和长期周期整理仍未实现。
+`IMemory::query()` 的端到端路径。该切片当时尚未覆盖窗口和持续事项。后续按 [DEC-331 §23](DEC-331-memory-consolidation-lifecycle.md) 接通窗口整理，长期遗忘与容量管理仍属 B05。

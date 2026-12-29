@@ -74,17 +74,18 @@ M48-12 需要由决策智能体查询、调整、撤销和记录履行约定，�
   `due`/`notify_due`，并通过统一 `send_message` 只发送给 `decision`；不创建任务，不增加第二
   个 AgentLoop 或扫描器。消息关闭时保持未结，重启恢复未投递 timer；已交付消息恢复为 settled，
   commitment-due 的可重试 skipped 仍可再次投递。
-- 当前仍未完成真实 runtime/host 的 `GoalOwner` 授权装配，也尚未接唯一 `open + receive`；
-  B03 继续阻塞。不得用宿主临时 callback 或第二扫描器填补这些缺口。
+- 该切片当时未装配 `GoalOwner`，也未接唯一 `open + receive`。不得用宿主临时 callback 或第二扫描器填补这些缺口。
 - 本切片不宣称 Mirage/Miracle 接入，也不宣称真实模型或设备验证已完成。
 
 ## M48 内部装配收口（2026-12-21）
 
 运行时以已绑定环境的部署主体构造约定服务，SQLite 适配器将其映射为唯一 GoalOwner，
-不从对话对象或模型参数取得 owner。Core 不依赖 SQLite。平台身份认证与渠道部署留 B03。
+不从对话对象或模型参数取得 owner。Core 不依赖 SQLite。[B03](../plans/m46-conversation-capability.md) 已验证受控部署，真实平台身份和渠道效果另验。
 
 周期计划使用 `plan:` 标识，保留原间隔或日历规则，允许改期、撤销，不把某一期通知当作整个计划履行。
 一次约定先取得原通知凭据；周期计划以运行时、计划、修订、到期时刻生成稳定消息 ID，先把消息写入同一待投队列，
 再由 `record_occurrence` 登记该期并推进 `next_at`，最后才投递决策。旧定时回调不能覆盖决策刚改期的新定时器。
 不写任务派发，不建立第二套调度器。见[通知实现](../../src/model/agent_role_runtime_commitments.cpp)及
 [连续两期与重开验证](../../tests/m48/m48_role_integration_test.cpp)。这是两处持久写入，不宣称跨库事务。
+
+[M47-02h](../plans/m47-task-convergence.md) 已从空部署经 `open + receive` 验证决策建约、到期仅通知决策且可暂不履行。该入口验收限一次和固定间隔，不覆盖当地日历规则或实际履约。

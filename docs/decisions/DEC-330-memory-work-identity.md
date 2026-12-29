@@ -14,8 +14,7 @@ Mira 已确认记忆智能体是正式的内部智能体角色，但它不加入
 智能体。记忆工作由 `MiraRuntime` 内部唯一拥有的 `MemoryAgentService` 在主业务消息路径外
 处理。
 
-当前实现还不能直接完成全部正式接线。此前的请求和 job 生命周期以业务任务身份定位；本切片先
-撤除请求层的错误身份复用，剩余 owner、恢复和 Runtime 装配仍待后续切片：
+以下为首次切片的状态。此前的请求和 job 生命周期以业务任务身份定位；当时先撤除请求层的错误身份复用。后续 Runtime 持有服务、稳定身份与重开补记的验证见 [M48-05](../plans/m48-agent-architecture.md)：
 
 - `src/internal/mira/memory_agent.hpp:140-156` 的 `MemoryWorkBinding` 仍保留业务
   `AgentLoopSpec work` 作为事件来源和上下文校验资料，但新增独立 `MemoryWorkId` 作为记忆工作

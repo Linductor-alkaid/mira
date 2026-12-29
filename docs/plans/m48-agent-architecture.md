@@ -1,17 +1,16 @@
 # M48：Mira 内部智能体架构正式接线
 
-> 状态：Done
+> 状态：Completed
 > 负责人：Mira Maintainers
 > 所属计划：[Mira 实施总计划](mira-implementation-plan.md)
-> 前置：M47 任务推进收敛；B02 已完成；B03 唯一服务装配另验
+> 前置：B02 和 M47 的内部任务推进能力；不依赖 B04 整批验收
 > 更新日期：2026-12-21
 
 ## 目标
 
 在不恢复旧入口、宿主编排或第二套 AgentLoop 的前提下，建立 Mira 内部统一的智能体运行
 协调边界。行为进入共享记忆，显式消息唤醒指定角色。约定到期只通知决策智能体，由其决定是否建立任务；
-外部对话入口先进入对外智能体，不直接激活任务智能体。四类
-智能体共用循环实现、分别维护上下文；任务只有在真实观察、动作效果和目标验证完成后才结算。
+外部对话入口先进入对外智能体，不直接激活任务智能体。四类智能体分别维护上下文，按需工作；任务只有在真实观察、动作效果和目标验证完成后才结算。
 
 ## 范围与非目标
 
@@ -35,9 +34,9 @@
 ## 结论（2026-12-21）
 
 **13/13 项按 Mira 内部范围完成**。角色如何协作、何时整理、如何唤醒、谁能结算见下方「验收证据」。
-此处的完成不是公开服务已经能运行：[当前 open](../../src/host/host_service.cpp) 仍返回
-`UnsupportedCapability`。下一步按 [DEC-328](../decisions/DEC-328-managed-conversation-assembly-gate.md)
-装配实际服务，不再补一条宿主侧执行链。以下早期切片按当时版本阅读；其中的「待接」「下一步」不覆盖本节和文末验收结论。
+[M46 §2.16](m46-conversation-capability.md) 随后按 [DEC-328](../decisions/DEC-328-managed-conversation-assembly-gate.md) 从[唯一服务](../../src/host/host_service.cpp)完成 B03 受控联验。下文各切片的阻塞、待接与测试数量均指当时版本，不是当前入口状态。
+
+**四角色独立选模，不等于四者已经共用同一循环。** 对外、决策使用 [ConversationLoop](../../src/model/conversation_loop.cpp#L944)，任务使用 [AgentLoop](../../src/model/agent_loop.cpp#L766)，都由 `Driver::drive` 推进。[Runtime](../../src/runtime/runtime.cpp#L189) 持有记忆服务，按窗口在后台调用 [infer_memory_json](../../src/context/memory_agent_model.cpp#L530) 整理和评分，不经过该驱动，也没有常驻的第四个业务循环。
 
 ## 工作项
 
@@ -342,7 +341,7 @@
     安全封闭、持久游标恢复或宿主接线边界。详见 [DEC-334](../decisions/DEC-334-remove-memory-offer-seam.md)。
   - [x] 任务阶段、任务终态及跨角色交接沿用原始事件分区；持久进度按来源推进，重开无新输入也能补记。
     业务角色从同一记忆库取回已整理内容。覆盖文件事件库和 SQLite 的正常关闭与重开，非进程强杀。
-- [x] `M48-13` 统一对外发布工具边界：内部收件只接纳外部消息并唤醒对外智能体（公开 `receive` 待 B03 装配）；只有显式
+- [x] `M48-13` 统一对外发布工具边界：内部收件只接纳外部消息并唤醒对外智能体（`receive` 后由 B03 联验）；只有显式
   `publish_external` 工具调用才产生外部发布尝试。工具执行器可由 Mira、宿主适配器或已准入的
   外部/MCP 工具提供；普通模型文本不自动发送。真实渠道装配、外部工具副作用审查和投递查证仍待后续。
   - [x] 角色装配限制验证：`publish_external` 仅在存在发布执行器时装配给对外智能体，
@@ -372,13 +371,12 @@
   - [x] 部署主体绑定 `GoalOwner`，真实 SQLite 一次约定和周期计划均走决策收件；连续两期、重开、改期和撤销已验。
     宿主身份认证与整个渠道交付不属于内部联验。
 
-### M48：唯一 `open + receive` 装配依赖审计（2026-12-25）
+### M48：唯一 `open + receive` 装配依赖审计（历史，2026-12-25）
 
 按 [DEC-328](../decisions/DEC-328-managed-conversation-assembly-gate.md) 完成 Mira-only 装配
-依赖核对。确认 `ManagedConversation::open` 仍因事件/工件/记忆/上下文/任务能力、输入映射、
+依赖核对。审计时 `ManagedConversation::open` 因事件/工件/记忆/上下文/任务能力、输入映射、
 显式对外发布和逆序关闭证据未闭合而保持 `UnsupportedCapability`。本次不接 Mirage/Miracle，
-不把宿主旧历史或临时 AgentLoop 接回入口，也不以表面成功改变测试契约。下一项必须在 Mira
-内部补齐单一真实 owner/adapter 装配链；若依赖仍缺失，继续保持阻塞。
+不把宿主旧历史或临时 AgentLoop 接回入口。后续正式装配与逆序关闭证据见 [M46 §2.16](m46-conversation-capability.md)。
 
 
 ### M48-05 行为经历投影切片（2026-12-21，独立于对话视图）
@@ -990,14 +988,11 @@ checkpoint 水位触发 Record、Record 成功后释放历史以及结算后追�
   连续前文、原任务收件、关闭重开与定时去重；[内部联验](../../tests/m48/m48_role_integration_test.cpp)
   的 `decision_may_create_work_on_due_or_self_wake` 验证到期后直接选择或定时自唤醒后选择，均由同一决策工具创建任务。
 - **M48-04**：[任务运行时](../../src/model/task_agent_runtime.cpp)组建已有 [AgentLoop](../../src/model/agent_loop.cpp)，
-  `task_effect_and_goal_are_independent` 使用模拟器、动作日志和指定任务验收器。过早 `done` 被否决；
-  原动作 ID 和模拟输入确认后仍可继续，后续新观察满足目标才完成；反向用例即使目标满足，效果未证实仍失败、
-  只执行一次。取不到验证观察、操作结果不明及取消时迟到的动作见 [M3](../../tests/m3/m3_agent_loop_test.cpp)。
-  这里只验证任务验收机制，不把脚本 `ModelDoneVerifier` 当实际任务的判据。
+  M46-04e 已撤销注入验收器。现行[动作与目标分判用例](../../tests/m48/m48_role_integration_test.cpp#L855)在模拟器上核对新观察、原动作号、模型决策和运行终态：确认上一步后仍可继续，`done` 但没有确认上一动作效果则失败且不重做。取不到验证观察、操作结果不明及取消时迟到的动作见 [M3](../../tests/m3/m3_agent_loop_test.cpp)。这不是到期履约或真实平台的验收。
 - **M48-05**：[窗口](../../src/model/agent_role_runtime_memory.cpp)只整理已结束的部分。批次回执、
   确认过的动作可形成任务阶段，不代替整项终态或未投递消息的收件证明。`stage_records_before_task_completion`
   阻塞下一次模型请求，验证先记已结束阶段，终态不重记。连续前文与裁切见[长度窗口](../../tests/m48/m48_role_memory_recording_test.cpp)
-  及[时间窗口](../../tests/m48/m48_role_memory_time_window_test.cpp)。
+  及[时间窗口](../../tests/m48/m48_role_memory_time_window_test.cpp)。[时间窗口与扫描间隔](../../include/mira/managed_conversation.hpp#L122)默认均为零，两者均为正才[启动周期扫描](../../src/model/agent_role_runtime_memory.cpp#L430)，不影响长度触发。
   `unattended_record_and_business_recall_after_reopen` 先完成一项没有主动汇报的任务，重开文件事件库后由
   Kairo 时间窗口驱动 [Record](../../src/context/memory_agent_jobs.cpp)，受控模型引用真实事件并打分；
   按来源保存[进度](../../src/context/memory_agent_record.cpp)。再重开事件库和 SQLite，已记部分不再请求模型，
@@ -1026,7 +1021,7 @@ checkpoint 水位触发 Record、Record 成功后释放历史以及结算后追�
 
 ## 范围与未验证项
 
-- Mira Maintainers：B03 在真实服务依赖就绪后验证唯一入口、未结输入、发布渠道和逆序关闭。M48 使用受控模型、
+- Mira Maintainers：B03 已验证唯一入口、未结输入、受控发布和逆序关闭。M48 使用受控模型、
   测试发布器和模拟器，没有真实设备、在线模型或渠道投递结论，不能用内部调用替代公开入口验收。
 - Mira Maintainers：B04 核验目标登记、实际履约与子工作结果；B05 核验六类记忆、遗忘容量、长期负载和中断恢复；
   B06 核验 Workflow 失败后原任务接手。正常关闭重开不证明 SQLite 与事件文件之间有跨库原子事务，

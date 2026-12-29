@@ -6,9 +6,9 @@
 >
 > 已确认依据：[产品基线 P-01 至 P-04、I-01 至 I-05、G-02](product-requirements.md) · [入口 §2–5](host-intake.md) · [生命周期 §3–4](runtime-lifecycle.md)
 
-**M44-05 更新**：以下审计保留原快照。现行[宿主声明](../api/host-api-surface.md)已收窄；[服务入口](../api/managed-conversation.md)尚不启动。
+**当前状态**：M44 收窄了[宿主声明](../api/host-api-surface.md)，[M46 §2.16](../plans/m46-conversation-capability.md) 已通过[唯一服务入口](../api/managed-conversation.md)的受控联验。Mirage 未切换。以下审计保留原版本快照。
 
-**目前，Mira 示例由完整服务受理消息，Mirage 则由宿主先建任务，再交给 Mira 执行单轮。** 把两边的调用名改成一样，既不能让忙时的更正及时进入，
+**审计时，Mira 示例由完整服务受理消息，Mirage 则由宿主先建任务，再交给 Mira 执行单轮。** 把两边的调用名改成一样，既不能让忙时的更正及时进入，
 也无法保证普通回复真的送到。优先收回的是受理、执行和结算的决定权；不是删掉所有带 `turn` 的函数。
 
 ## 1. 代码事实：两个版本，三条路径

@@ -8,7 +8,7 @@
 
 ## 问题
 
-当前 Mira 已有任务循环、Runtime 任务状态、工具目录和子工作能力，但任务角色仍由
+决策提出时，Mira 已有任务循环、Runtime 任务状态、工具目录和子工作能力，但任务角色仍由
 `SubagentCoordinator::start_parent()` 的调用者直接装配。到期派发仍通过
 `GoalDispatchTaskStarter` 回调寻找启动者。两者证明了执行能力存在，却没有证明即时、到期、
 自主和内部派发都由 Mira 内部统一激活，也没有形成四类角色共用的正式运行边界。
@@ -28,6 +28,10 @@
    旧入口，不新增第二套调度器、恢复器或 Harness 预算。
 5. 角色激活仍必须服从 Kairo Executor 的任务、取消、关闭和结果消费规则。该决定不改变
    `third_party/kairo`，也不引入新的并发设施。
+
+## 实施范围
+
+[M48](../plans/m48-agent-architecture.md) 已完成内部接线，[M46 §2.16](../plans/m46-conversation-capability.md) 已从正式服务联验。第 2 条是复用目标：三个业务角色已共用循环驱动，记忆角色目前由 Runtime 在后台做结构化推理。第 3 条不表示到期自动派任务；按 [DEC-325](DEC-325-role-messages-and-continuity.md)，到期只通知决策角色。
 
 ## 非目标
 

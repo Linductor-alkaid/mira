@@ -4,7 +4,28 @@
 > 负责人：Mira Maintainers
 > 更新日期：2026-12-21
 
-**当前阶段：架构收敛与产品重构。** 2026-12-21 维护者审查通过[产品需求基线 1.0](../design/product-requirements.md)，
+## 架构收敛与产品重构：当前进度
+
+**当前工作项：[M47-02](m47-task-convergence.md)，下一步验证到期后选择履行的完整流程。** 核对至 `649099e`：Mira 已能从唯一入口收件、由决策智能体显式建约、到期再唤醒决策。已验证决策可以选择暂不履行；还要验证选择履行后，任务如何使用工具、核对原操作效果和目标、结算并按需对外交付。
+
+M41–M48 中 **7 项里程碑完成**，M47 进行中。[八个交付批次](../design/implementation-sequence.md)中 **3 批通过**。前者包含需求、设计和内部接线，不能换算为产品完成百分比。
+
+| 批次 | 验收进展 | 已验证范围或尚缺证据 |
+| --- | --- | --- |
+| B01 · [M44](m44-public-contract-and-retirement.md) | 已通过 | 新宿主契约、旧资产裁撤、源码与安装消费；不发布中间 SDK |
+| B02 · [M45](m45-runtime-coordination.md) | 已通过 | 内部收件、交接与关闭。后续已撤会话接管，资源让出在工具和平台侧处理 |
+| B03 · [M46 §2.16](m46-conversation-capability.md) | 已通过 | 04a–t 完成 Mira 受控联验。`open + receive` 只将来信交给对外角色，正文不外发，显式工具才发布。原 §26 验收仍撤销，02/03 已取消 |
+| B04 · [M47](m47-task-convergence.md) | 进行中 | 01 完成；02a 已替代，02b–h 完成但 02 未关闭。03 只验子结果领取及进入父请求，正式父子任务接线与履约仍待验 |
+| B05 · [记忆](../design/memory-convergence.md) | 未验收 | 已有整理、补记与召回；六类记忆、时态、遗忘、容量及跨批恢复待合验 |
+| B06 · [流程](../design/workflow-convergence.md) | 未验收 | 环境图、嵌套、失败交还原任务及工具和资源联验待完成。当前 [define_workflow](../../src/host/host_service.cpp#L63) 仍不支持 |
+| B07 · Mira 全服务 | 未验收 | 同一候选版本隔离复验全部场景，不能拼接各批历史通过数 |
+| B08 · [Mirage](../design/conversation-cutover.md) | 未验收 | B07 后才替换宿主装配；本阶段不接 Miracle |
+
+[M48](m48-agent-architecture.md) 13/13 是跨批次的内部接线，不是第九批。四角色独立选模，三个业务角色共用循环驱动；记忆角色在后台发起结构化推理。B03 不证明真实模型、渠道或设备效果。`MIRA-20261208-001` 仍待原部署复验，角色装配偶发失败根因未知，追踪条件见 [M46 §2.16](m46-conversation-capability.md)。
+
+## 当前阶段的需求、设计和决策依据
+
+2026-12-21 维护者审查通过[产品需求基线 1.0](../design/product-requirements.md)，
 [M41](m41-product-baseline.md) 完成。现行基线 **1.6** 按 [DEC-325](../decisions/DEC-325-role-messages-and-continuity.md) 明确共享经历、按消息唤醒和当前对话连续性，按 [DEC-303](../decisions/DEC-303-task-convergence.md) 取消 Harness 工作预算，按 [DEC-317](../decisions/DEC-317-role-context-and-action.md) 明确各角色分别维护上下文，决策智能体指导行动，对外智能体主动执行，模型正文不自动发送。按 [DEC-316](../decisions/DEC-316-external-timeline.md) 明确对外智能体按时间维护全部对外消息，不按对象或环境分上下文；沿用 [DEC-309](../decisions/DEC-309-basic-tool-choice.md) 允许直接使用默认可用的 `exec`。[M42](m42-target-architecture.md) 六组目标设计已全部确认并冻结：
 [目标架构与状态所有权](../design/target-architecture.md)、
 [唯一宿主入口与收件顺序](../design/host-intake.md)、[角色、任务和执行交接](../design/task-handoff.md)、
@@ -27,22 +48,10 @@
 源码与安装包提供同一宿主契约，保留模拟器、视觉桥与跨平台验证，撤独立装配示例、基线运行时和独立时序规则引擎。
 第八组[分批实施与受限验证](../design/implementation-sequence.md)及 [DEC-308](../decisions/DEC-308-implementation-sequence.md) 已确认：
 按 [DEC-321](../decisions/DEC-321-real-service-dependencies.md) 修订顺序：B02 后先做真实角色、任务与记忆的内部能力，再装配唯一入口合验。Mira 完整复验后才接入 Mirage。
-[M48](m48-agent-architecture.md) 内部接线 13/13 完成。外部输入只唤醒对外角色，角色间按需发消息；
-一次与周期约定只通知决策，决策选择是否创建任务。任务循环按新观察分别查证原动作和目标；普通模型正文不发布。
-已完成阶段按时间/上下文窗口整理，稳定身份重开可继续补记，三个业务角色可召回同一记忆。内部验证采用受控模型、
-模拟器、文件事件库和 SQLite。[M46](m46-conversation-capability.md) 已按 [DEC-328](../decisions/DEC-328-managed-conversation-assembly-gate.md)
-完成 B03 唯一 `open + receive` 的实际装配与受控联验。B04 真实履约、B05 六类记忆策略、B06 Workflow 原任务接手
-及 B08 Mirage 替换均未由本次联验代替。
-[M44](m44-public-contract-and-retirement.md) 已完成 B01 新版公共契约与旧资产裁撤；不发布中间 SDK。
-M44 已完成 6/6：01 撤独立时序规则引擎，02 移交生命周期与顺序验证，撤 RuntimeBaseline 和最小示例。
-03 已撤其余 16 个独立示例，`memory_chat` 只接完整服务，`mcp_digest` 仅作离线摘要。
-04 已保留中断、失权与输入验证，撤旧 Android 桥与 ABI，两架构 NDK 安装消费链接通过（非设备运行）。
-05 已将公开头从 127 个收窄为 20 个，统一 `open + receive`、查询与适配契约（预留控制声明已在 M48-06 撤销），旧整轮装配仅作测试。1.0.0 为开发契约，B01 时 `open` 明确拒绝启动。
-06 已通过关闭测试与示例的源码和安装消费（可选适配器全开、全关），72 个声明反例、Android 双架构交叉链接及 Linux Debug 231/231。
-[M45](m45-runtime-coordination.md) 已完成 B02：M45-01 移除收件路径中纯上下文组装对同一 Executor 的同步等待，M45-02 验证原件/账本关联与交接最小凭据，M45-03 验证取消、拒绝、异常、超时、关闭与当时的会话接管（M48-06 已撤销，资源让出只属于工具和平台适配器）；未切换 Mirage。Linux Debug 全量 CTest 233/233 通过。
-[M46](m46-conversation-capability.md) / B03 **Completed（Mira 受控范围）**：01 保留协议修正，02/03 取消，05 已清除临时线路，原 §26 结论仍撤销。04a–t 已完成：借用外部执行器，四角色共用一份模型目录、独立选模，按部署统一存储与重开。收件只交对外角色；支持预览、来源概览、到期优先回看，显式工具发布与更正排序，未明按原操作查证。已接可信工具与平台基础操作、进度与授权历史、关闭重试及未结报告。联验见 §2.16；原部署 `MIRA-20261208-001` 仍 Open，未接真实渠道或 Mirage，不发布 SDK。
-[M47](m47-task-convergence.md) / B04 未验收：01 已撤事后分类建约；02 的旧 `TurnEngine` 切片已删除，不计进度。02a 的到期启动回调已由 M48-03 撤销，02b 已按原动作核对环境输入并统一恢复投影，02c 已合并工具批次执行并按原提案号核对子工作效果，02d 已统一模型调用和格式修复的停止判断，02e 已移除 Harness 工作预算，02f 已合并环境与对话的外层循环，02g 已验证任务角色首次领取 Runtime 原目标与约束（原到期交接专测已撤）。02h 已由决策角色显式新建一次或固定间隔约定并接通到期通知。03 已验证组件内子结果领取与进入父请求；正式父子接线、真实任务履约、目标及效果核验、终态与交付待验。B04/B05 内部工作不以 B03 通过为前提。
-本文原 v1 边界和以下实施记录保留历史语境，不自动成为新阶段范围。
+
+## 旧版计划与实施记录（历史）
+
+以下 v1 边界、旧宿主装配和验收记录仅说明当时版本，不作为新版交付要求或当前进度。
 
 2026-12-16，[M40 统一工具接入](m40-unified-tool-access.md) 完成。原生与 MCP 工具已在 Mirage 桌面和持久入口联验。默认历史的承诺在回复保存后确认，到期任务独立投递。跨库中断恢复由 [M37-08](m37-independent-agent-and-delegation.md) 跟踪。
 

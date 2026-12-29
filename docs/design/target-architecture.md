@@ -2,13 +2,13 @@
 
 > 状态：Accepted · 版本：1.5 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
-> 范围：[M42-01](../plans/m42-target-architecture.md) · 依据：[产品需求基线 1.5](product-requirements.md)、[DEC-294](../decisions/DEC-294-product-baseline.md) · 决策：[DEC-295](../decisions/DEC-295-state-ownership.md)、[DEC-316](../decisions/DEC-316-external-timeline.md)、[DEC-317](../decisions/DEC-317-role-context-and-action.md)
+> 范围：[M42-01](../plans/m42-target-architecture.md) · 依据：[产品需求基线 1.6](product-requirements.md)、[DEC-294](../decisions/DEC-294-product-baseline.md) · 决策：[DEC-295](../decisions/DEC-295-state-ownership.md)、[DEC-316](../decisions/DEC-316-external-timeline.md)、[DEC-317](../decisions/DEC-317-role-context-and-action.md)
 
 甲让 Mira 每周一发报表。Mira 已经回复“好”，但周一还没到。**这时有一条已经说过的话，
 可能有一个已经生效的安排，却不需要有一个从现在运行到下周的父智能体。** 周一发送完毕后，
 这次工作可以结束，约定仍然有效。哪怕写记忆失败，这份报表也不能再发一次。
 
-这组设计要让上述差异在系统中有明确归属。第 1 节是现状；第 2–5 节为维护者确认的职责边界。
+这组设计要让上述差异在系统中有明确归属。第 1 节是审计时的代码快照；第 2–5 节为维护者确认的职责边界。
 本组不决定类、库、线程、库表、协议字段或旧代码去留，也不表示运行行为已改变。
 
 ## 1. 现状：三个不能直接沿用的等号
@@ -43,7 +43,7 @@ Mirage ── open + receive ──→ 运行协调（受理）──→ 对外�
 ```
 
 图是可能的协作实例，不是固定调用链或 C++ 头文件依赖。**对外、决策、任务、记忆是同一个 Mira 的四种智能体角色。**
-四者按同一种方式构建，共用 AgentLoop 实现，各自维护上下文，按需运行。
+目标是四者按同一种方式构建，共用 AgentLoop 实现，各自维护上下文，按需运行。当前三个业务角色共用循环驱动，记忆角色按窗口做后台结构化推理；四角色共用模型目录不代表驱动已统一。见 [M48 结论](../plans/m48-agent-architecture.md)。
 
 **分开上下文是为了让决策智能体能专注于 Mira 自身。** 对外智能体维护跨来源、环境和对象的
 一条交往时间序列。任务智能体保留执行中的观察和工具反馈。决策智能体结合内部状态、对外行动及结果、

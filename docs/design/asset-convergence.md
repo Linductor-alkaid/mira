@@ -6,9 +6,9 @@
 >
 > 依据：[P-03、P-04、R](product-requirements.md)、[入口裁撤](conversation-cutover.md)、[生命周期 §5](runtime-lifecycle.md)、[流程收敛](workflow-convergence.md)
 
-**M44-05 更新**：以下审计保留原快照。现行[宿主声明](../api/host-api-surface.md)已收窄；[服务入口](../api/managed-conversation.md)尚不启动。
+**当前状态**：M44 收窄了[宿主声明](../api/host-api-surface.md)，[M46 §2.16](../plans/m46-conversation-capability.md) 已通过[唯一服务入口](../api/managed-conversation.md)的受控联验。Mirage 未切换。以下审计保留原版本快照。
 
-**只删除七个旧对话操作，宿主还能自己组装 Agent 吗？能。** 当前安装包把循环和内部装配一并交付，Mirage 又直接用源码构建。
+**只删除七个旧对话操作，宿主还能自己组装 Agent 吗？能。** 审计时的安装包把循环和内部装配一并交付，Mirage 又直接用源码构建。
 维护者确认两边都只支持完整服务和必要的接入契约。判断平台代码是否保留，要看它提供了什么观察、控制或回执，而不是看它是否随包安装。
 
 ## 1. 静态事实：从消费者反查构建与调用

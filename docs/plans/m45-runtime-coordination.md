@@ -1,12 +1,14 @@
 # M45：运行协调与可靠收件的首个实施切片
 
-> 状态：Done · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Completed · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
 > 所属：[实施总计划](mira-implementation-plan.md) · 前置：[M44](m44-public-contract-and-retirement.md) 已完成 · 发布点：Mira 内部受限验证，不接 Mirage。
 
 ## 1. 目标与范围
 
-M45 启动 B02 的实施。首个切片只处理收件路径中已确认的执行池占用等待：上下文块由有界输入值纯计算得到，不应在持有收件串行化范围时再提交同一 Executor 并同步等待。先解除该等待，再继续处理运行协调的任务交接、未结工作、关闭与恢复；本批不启动完整对话服务，不接真实模型、工具、平台效果或 Mirage/Miracle。
+**B02 已完成。** 以下记录按实施时的代码阅读。M48-06 已撤销会话接管，资源占用由相关工具与平台处理；[DEC-335](../decisions/DEC-335-remove-interaction-memory-path.md) 已撤旧交互记忆路径。正式服务见 [M46 §2.16](m46-conversation-capability.md)。
+
+首个切片只处理收件路径中已确认的执行池占用等待：上下文块由有界输入值纯计算得到，不应在持有收件串行化范围时再提交同一 Executor 并同步等待。先解除该等待，再继续处理运行协调的任务交接、未结工作、关闭与恢复；本批不启动完整对话服务，不接真实模型、工具、平台效果或 Mirage/Miracle。
 
 依据：[运行收敛 §2、§4–5](../design/runtime-convergence.md)、[运行生命周期 §2、§4–5](../design/runtime-lifecycle.md)、[DEC-302](../decisions/DEC-302-runtime-convergence.md)、[DEC-308](../decisions/DEC-308-implementation-sequence.md)。
 
@@ -14,9 +16,9 @@ M45 启动 B02 的实施。首个切片只处理收件路径中已确认的执�
 
 | 工作项 | 交付及最低门槛 | 状态 |
 | --- | --- | --- |
-| `M45-01` | 移除 `prepare_context` 的同池同步等待；保留有界上下文内容、错误语义和收件串行化；小池所有 worker 被占用时，新收件不因上下文组装等待而超时或遗留未消费 future | Done |
-| `M45-02` | 在内部可控边界验证原件写入前后中断、交接前核权与最小必记依据 | Done |
-| `M45-03` | 验证取消、提交拒绝、异常、超时、关闭和 Human Takeover 的收敛；确认未回收不能重开 | Done |
+| `M45-01` | 移除 `prepare_context` 的同池同步等待；保留有界上下文内容、错误语义和收件串行化；小池所有 worker 被占用时，新收件不因上下文组装等待而超时或遗留未消费 future | Completed |
+| `M45-02` | 在内部可控边界验证原件写入前后中断、交接前核权与最小必记依据 | Completed |
+| `M45-03` | 验证取消、提交拒绝、异常、超时、关闭和当时的 Human Takeover 的收敛；确认未回收不能重开 | Completed |
 
 本批关闭条件：M45-01、M45-02、M45-03 的生产路径审查、针对性测试、文档、架构和代码格式检查通过；不得以扩大线程数、静默重试、第二执行器或新持久队列替代。
 

@@ -19,7 +19,7 @@ M47-01 只处理历史事后分类/恢复装配：
 - 保留明确决定的 `settle_follow_up_decision`、目标/周期计划记录、到期读取与恢复数据结构。
 - 不在本切片重写到期派发、SubAgent、Workflow 或 Mirage；也不迁移旧数据或维护双入口。
 
-M47-02a 只修复内部派发已登记、执行未接手时的任务结算。复用原派发和 Runtime，不新建角色替身、宿主入口或独立调度器。
+M47-02a（已由 M48-03 替代）当时只修复内部派发已登记、执行未接手时的任务结算。复用原派发和 Runtime，不新建角色替身、宿主入口或独立调度器。
 
 M47-02b 只收敛环境输入的核验和重开投影，不替代真实任务执行、外部效果查证或交付。
 
@@ -31,7 +31,9 @@ M47-02e 移除 Harness 工作预算。模型和存储容量、调用者停止、
 
 M47-02f 将已有环境和对话的外层循环合为一个。保留不同的输入与核验方式，不另建任务入口，不把内部循环复用计作正式角色已接线。
 
-M47-02g 将既有父执行绑定到 Runtime 已准入任务，只验证首次接手和停止，不用答复代替任务核验。
+M47-02g 当时将既有父执行绑定到 Runtime 已准入任务，只验证首次接手和停止，不用答复代替任务核验。
+
+M47-02h 通过唯一服务验证决策建约和到期通知，覆盖选择暂不履行的分支，不证明实际履约。
 
 ## 设计与决策依据
 
@@ -46,7 +48,7 @@ M47-02g 将既有父执行绑定到 Runtime 已准入任务，只验证首次接
 > 撤销了到期预建、启动回调和专用续派。以下涉及旧派发的测试仅为历史证据，不抵扣决策建任务或约定通知的验收。
 
 - [x] `M47-01` 移除没有 Mira 生产调用方的事后承诺分类器、轮询器和恢复宿主；保留明确安排的记录与到期派发数据面。
-- [ ] `M47-02` 当下与到期工作共用真实任务执行，验证准备失败结算、真实目标、原操作效果和交付。旧 `TurnEngine` 的五个切片撤销进度认定，不在该路径上续做。[M46-05 §28](m46-conversation-capability.md) 已清除该装配及其专测，不恢复旧专用循环。
+- [ ] `M47-02` In Progress：当下与到期工作共用真实任务执行，验证准备失败结算、真实目标、原操作效果和交付。旧 `TurnEngine` 的五个切片撤销进度认定，不在该路径上续做。[M46-05 §28](m46-conversation-capability.md) 已清除该装配及其专测，不恢复旧专用循环。
   - `M47-02a` Superseded：按 DEC-303，在已登记且配置启动的任务上统一处理拒绝、异常和取消。验证原绑定、无假完成、迟到失败不覆盖已推进任务。只覆盖实时 Runtime 启动交接，不用测试回调代替正式角色、目标验证或重开查证。
   - [x] `M47-02b` Completed：普通验证按原动作号生效；即时及到期恢复共用一份待核动作，覆盖只写开始、已完成未验证、结果未知和明确拒绝。
   - [x] `M47-02c` Completed：共用批次执行、逐项停止、插话与回执处理，按原提案号关联子工作授权、派发和核验。
@@ -55,7 +57,7 @@ M47-02g 将既有父执行绑定到 Runtime 已准入任务，只验证首次接
   - [x] `M47-02f` Completed：共用外层推进与消息队列实现。准备时取消优先于组装错误，更正在模型调用前到达时只发送新请求。
   - [x] `M47-02g` Completed：任务角色按 Runtime 身份领取原目标与约束，验证首代、重复领取、拒接和取消。
   - [x] `M47-02h` Completed：从空部署由决策角色显式建立一次或固定间隔约定，复用现有到期通知，不自动建任务。
-- [x] `M47-03` Completed：父执行与一层子工作交接区分“已领取”和“已用于判断”；请求审计失败保留 `claimed=true, used_for_judgment=false`，不把结果升级为完成凭据。
+- [x] `M47-03` Completed（组件）：区分“已领取”和“已进入父模型请求”；请求审计失败保留 `claimed=true, used_for_judgment=false`，不把结果升级为完成凭据。
 
 ## 决策与冻结回答
 
@@ -72,10 +74,14 @@ M47-02g 将既有父执行绑定到 Runtime 已准入任务，只验证首次接
 
 - [x] 源码、CMake 和安装文档不再提供事后 classifier/poller/recovery-host 入口。
 - [x] M47-01 删除时验证明确安排记录与到期数据面仍可构建并通过相应用例。
-- [ ] 由 Mira Maintainers 在 [M46-04](m46-conversation-capability.md) 真实装配后补验入口与任务交接；旧公开工作未派发业务任务。
-- [ ] M47-02/M47-03 完成并补充任务交接行为证据后关闭 M47。
+- [x] [M46 §2.16](m46-conversation-capability.md) 已从正式入口验证对外角色通知决策角色、决策角色创建任务、任务结算及重开召回。[该用例](../../tests/m48/m46_managed_service_test.cpp#L147)使用脚本 `done`，不证明已执行约定中的工作。
+- [x] M47-03 已验证[父子组件](../../tests/m34/m34_subagent_test.cpp)的结果交接和请求审计失败。`used_for_judgment` 不证明语义采纳。
+- [ ] M47-02：Mira Maintainers 从空部署建约，在无新输入到期后由决策选择 `create_task`，经工具执行、原操作及目标核验、任务终态和按需交付，与即时任务对照。不能用[内部预置约定](../../tests/m48/m48_role_integration_test.cpp#L787)替代入口联验。
+- [ ] B04：由 Mira Maintainers 在[正式任务运行时](../../src/model/task_agent_runtime.cpp#L257)验证派遣、结果判断、取消及收尾。独立的 [start_parent](../../src/model/subagent.cpp#L259) 不是正式接线。按[实施顺序 §2–3](../design/implementation-sequence.md)核对其余退出条件后再关闭 M47。
 
 ## 实施记录
+
+以下“待 B03”“待 M47-03”等均指各次验证时的限制；当前范围以上方工作项和退出条件为准。
 
 - 删除 `GoalCommitmentClassifier`、`GoalCommitmentPoller`、`advance_conversation_commitments`
   及模型分类器；删除其专用测试和 kill matrix。
@@ -164,6 +170,12 @@ M47-02g 将既有父执行绑定到 Runtime 已准入任务，只验证首次接
 - [存储验证](../../tests/m48/m48_sqlite_commitment_service_test.cpp)：建约证据写入计划，改期保留间隔，撤销后无到期项；拒绝过去的首次时间、无效间隔及已取消的请求。
 - 验证：`cmake --build build/debug -j10` 通过；`ctest --test-dir build/debug -j4 --timeout 100 --output-on-failure` 223/223 通过（52.17 秒）；`mira_m46_managed_service_test`、`mira_m48_sqlite_commitment_service_test`、`mira_m48_agent_architecture_test`、`mira_m48_role_integration_test` 并行 `--repeat until-fail:3` 各三次通过。架构（16 条存量、无新增）、平台边界、文档、变更行格式与 `git diff --check` 通过。
 - 边界：Linux Debug 脚本模型、文件事件库与 SQLite，不证明真实模型或渠道履约。Mira Maintainers 在 M47-02 后续真实工具场景验任务与交付，在 B07/B08 具备环境时补验外部平台；本项不关闭 B04。
+
+## 2026-12-21 · M47-02h 后文档状态核对
+
+以 `649099e` 为准，核对[总计划](mira-implementation-plan.md)、唯一入口、角色接线及上述退出条件。按 [DEC-303](../decisions/DEC-303-task-convergence.md) 撤销工作预算后的要求，S06 核对父请求审计失败或判断前取消，不再假设父任务预算耗尽。
+
+`python3 tools/check_docs.py .`、`ctest --test-dir build/debug -R '^mira_docs_test$' --output-on-failure`（1/1）及 `git diff --check` 通过。仅同步文档，未重跑运行时或设备测试，不扩大验收范围。
 
 ## 验证记录（历史）
 
