@@ -67,6 +67,14 @@ config.memory   = {"notes", true, {"worker"}};
 
 `Unknown` 是未指定值，不是第四种业务结论，不能当成功。详见[收件 §2–3](../design/host-intake.md)。
 
+### 丢失回执后核对（M46-04n，仅内部接线）
+
+`inspect(InputReference, HostWait)` 使用原路由和输入 ID，不需要重发正文。当前路由须有 `HostAccess::Inspect`，仅有收件权限不够。查询不唤醒智能体。公开 `open` 尚未放通。
+
+- `Accepted` 返回原受理号，只证明这条输入已受理。不校验调用方记得的正文，不重现上次交接错误，也不表示已处理。
+- `NotFound` 表示当前没有匹配的受理依据，包括目的地不符。不能据此认定原提交已经结束或可以重投。
+- `WriteUncertain` 表示记录或原件无法核实，附原因但不给受理号。无权、等待取消或超时等属于查询错误，不是拒收。
+
 ## 显式对外发布与查证（M46-04k 至 04m，内部接线）
 
 `receive` 不等回复，普通模型正文不会自动发送。对外智能体在决策智能体给出的行动范围内选择是否、向谁发布。配置非空 `routes`、`channel.authorized` 与 `channel.send` 时，Mira 将现有 `publish_external` 接到该渠道。没有发送能力时不提供这个工具。宿主无需也不应把 `receive` 返回值作为答复发送。

@@ -41,6 +41,8 @@ struct ServiceStorage final {
     [[nodiscard]] Result<PendingWork> pending_work();
     [[nodiscard]] IntakeReceipt receive(const ServiceConfig &config, MiraRuntime &runtime,
                                         const InboundMessage &message, const HostWait &wait);
+    [[nodiscard]] Result<IntakeReceipt>
+    inspect(const ServiceConfig &config, const InputReference &input, const HostWait &wait) const;
     [[nodiscard]] Result<void> close();
 };
 

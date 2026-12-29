@@ -147,11 +147,27 @@ int durable_outward_intake() {
     const InboundMessage correction{{config.routes[2], "42"}, "correctionmarker", first.input};
     const InboundMessage pending{{config.routes[0], "43"}, "pendingmarker", {}};
     const auto wait = [] { return HostWait{std::chrono::steady_clock::now() + 5s, {}}; };
+    auto inquiry = config;
+    inquiry.channel.authorized = [](const HostRoute &, HostAccess access) {
+        return access == HostAccess::Inspect;
+    };
     std::optional<Id128> initial_id, pending_id;
     for (int restart : {0, 1, 2}) {
         auto opened = ServiceStorage::open(config);
         MIRA_CHECK(opened);
         auto &storage = opened.value();
+        const auto inspect = [&](const InputReference &input) {
+            return storage.inspect(inquiry, input, wait());
+        };
+        if (restart) {
+            // Query before role assembly: the receipt does not depend on resuming work.
+            const auto before = storage.events->log_bytes();
+            const auto checked = inspect(pending.input);
+            const auto after = storage.events->log_bytes();
+            MIRA_CHECK(checked && checked.value().state == IntakeState::Accepted &&
+                       checked.value().acceptance == pending_id && !checked.value().reason);
+            MIRA_CHECK(before && after && before.value() == after.value());
+        }
         MiraRuntime runtime(config.executor, storage.runtime_id);
         MIRA_CHECK(runtime.initialize(config.environment, 3s, storage.principal));
         auto agents = ServiceAgents::assemble(config, storage);
@@ -165,6 +181,10 @@ int durable_outward_intake() {
             auto cancelled = storage.receive(config, runtime, first, stopped);
             MIRA_CHECK(cancelled.state == IntakeState::Rejected && cancelled.reason &&
                        cancelled.reason->code == ErrorCode::Cancelled);
+            const auto interrupted = storage.inspect(inquiry, first.input, stopped);
+            const auto late = storage.inspect(inquiry, first.input, {});
+            MIRA_CHECK(!interrupted && interrupted.error().code == ErrorCode::Cancelled);
+            MIRA_CHECK(!late && late.error().code == ErrorCode::DeadlineExceeded);
             auto expired = storage.receive(config, runtime, first, {});
             MIRA_CHECK(expired.state == IntakeState::Rejected && expired.reason &&
                        expired.reason->code == ErrorCode::DeadlineExceeded);
@@ -186,6 +206,8 @@ int durable_outward_intake() {
             std::filesystem::resize_file(log, size);
             MIRA_CHECK(full.state == IntakeState::Rejected && !full.acceptance && full.reason &&
                        full.reason->code == ErrorCode::ResourceExhausted);
+            const auto orphan = inspect(first.input);
+            MIRA_CHECK(!orphan && orphan.error().code == ErrorCode::NotFound);
             MIRA_CHECK(script.outward->recorded().empty());
 
             // Two callers submit the same input. The model cannot finish until
@@ -213,8 +235,13 @@ int durable_outward_intake() {
             const auto before = storage.artifacts->directory_capacity();
             const auto duplicate = receive(correction);
             const auto conflict = receive({correction.input, "changed", first.input});
+            const auto chat = inspect(first.input);
+            const auto mail = inspect(correction.input);
             const auto after = storage.artifacts->directory_capacity();
             script.outward->release();
+            MIRA_CHECK(chat && chat.value().acceptance == initial_id);
+            MIRA_CHECK(mail && mail.value().acceptance == next.acceptance &&
+                       mail.value().input.route == correction.input.route);
             MIRA_CHECK(duplicate.state == IntakeState::Accepted &&
                        duplicate.acceptance == next.acceptance && !duplicate.reason);
             MIRA_CHECK(conflict.state == IntakeState::Rejected && conflict.reason &&
@@ -253,6 +280,16 @@ int durable_outward_intake() {
             MIRA_CHECK(text.find("correctionmarker") < text.find("pendingmarker") &&
                        text.find("pendingmarker") != std::string::npos);
         }
+        // Receive permission alone cannot query a receipt, even for a known input.
+        const auto no_access = storage.inspect(config, first.input, wait());
+        MIRA_CHECK(!no_access && no_access.error().code == ErrorCode::PermissionDenied);
+        const auto elsewhere = inspect({config.routes[1], "42"});
+        const auto absent = inspect({config.routes[1], "absent"});
+        MIRA_CHECK(!elsewhere && !absent && elsewhere.error().code == ErrorCode::NotFound &&
+                   elsewhere.error().safe_message == absent.error().safe_message);
+        const auto held = inspect(pending.input);
+        MIRA_CHECK(held && held.value().state == IntakeState::Accepted &&
+                   held.value().acceptance == pending_id && !held.value().reason);
         authorized = false;
         auto denied = receive(first);
         MIRA_CHECK(denied.state == IntakeState::Rejected && !denied.acceptance && denied.reason &&
@@ -284,6 +321,10 @@ int durable_outward_intake() {
                     MIRA_CHECK(body.find("pendingmarker") != std::string::npos);
                     if (restart == 2) {
                         MIRA_CHECK(storage.artifacts->erase({ref->id, "simulate lost original"}));
+                        const auto missing = inspect(pending.input);
+                        MIRA_CHECK(missing &&
+                                   missing.value().state == IntakeState::WriteUncertain &&
+                                   missing.value().reason && !missing.value().acceptance);
                         auto lost = receive(pending);
                         MIRA_CHECK(lost.state == IntakeState::WriteUncertain && lost.reason &&
                                    !lost.acceptance);
