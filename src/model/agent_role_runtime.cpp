@@ -167,6 +167,16 @@ AgentRoleRuntime::role_tools(AgentRole role, const std::shared_ptr<TaskAgentRunt
         "send_at_unix_nanos":{"type":"integer","minimum":1}},
         "required":["recipient","content"],"additionalProperties":false})")
                                                .value()};
+    const bool outward = role == AgentRole::Outward && read_input_;
+    if (outward) {
+        message.description += " To revisit an external input first when due, send to self with "
+                               "send_at_unix_nanos and input_reference; content is an optional "
+                               "note for that reminder, otherwise required.";
+        auto &schema = message.parameters_schema.root;
+        schema.find("properties")
+            ->set("input_reference", JsonValue::Object{{"type", "string"}, {"minLength", 1}});
+        schema.set("required", JsonValue::Array{"recipient"});
+    }
     auto registered = registry->register_tool(
         std::move(message),
         [this, role, tasks](const JsonValue &args,
@@ -179,11 +189,25 @@ AgentRoleRuntime::role_tools(AgentRole role, const std::shared_ptr<TaskAgentRunt
                                       "send_at_unix_nanos must be positive");
                 send_at = WallTimePoint{std::chrono::nanoseconds{*nanos}};
             }
-            auto sent = send_message(role, *args.find("recipient")->as_string(),
-                                     *args.find("content")->as_string(), send_at, caller, tasks);
+            const auto &recipient = *args.find("recipient")->as_string();
+            const auto *content = args.find("content");
+            std::optional<EventId> revisit;
+            if (const auto *ref = args.find("input_reference")) {
+                revisit = EventId::parse(*ref->as_string());
+                if (!revisit || recipient != "self" || !send_at)
+                    return role_error(ErrorCode::InvalidArgument,
+                                      "input_reference needs self and send_at_unix_nanos");
+                if (auto original = read_input_(*revisit); !original)
+                    return original.error();
+            }
+            auto sent = send_message(role, recipient, content ? *content->as_string() : "", send_at,
+                                     caller, tasks, {}, {}, revisit);
             if (!sent)
                 return sent.error();
-            return JsonValue{JsonValue::Object{{"accepted", true}}};
+            JsonValue result{JsonValue::Object{{"accepted", true}}};
+            if (revisit)
+                result.set("pending_input", revisit->to_string());
+            return result;
         });
     if (!registered)
         return registered.error();
@@ -225,7 +249,6 @@ AgentRoleRuntime::role_tools(AgentRole role, const std::shared_ptr<TaskAgentRunt
         spec.parameters_schema = JsonSchema{std::move(schema)};
         return registry->register_tool(std::move(spec), std::move(handler));
     };
-    const bool outward = role == AgentRole::Outward && read_input_;
     if (context_retriever_ || memory_agent_ || outward) {
         auto recalled = register_context_tool(
             "context_recall",
@@ -386,14 +409,13 @@ const AgentRoleRuntime::ActiveRoleLoop *AgentRoleRuntime::active_role(AgentRole 
     return nullptr;
 }
 
-Result<void> AgentRoleRuntime::send_message(AgentRole sender, std::string recipient,
-                                            std::string content,
-                                            std::optional<WallTimePoint> send_at,
-                                            const OperationContext &caller,
-                                            std::shared_ptr<TaskAgentRuntime> tasks,
-                                            std::optional<std::string> message_id,
-                                            std::string source) {
-    if (recipient.empty() || content.empty())
+Result<void>
+AgentRoleRuntime::send_message(AgentRole sender, std::string recipient, std::string content,
+                               std::optional<WallTimePoint> send_at, const OperationContext &caller,
+                               std::shared_ptr<TaskAgentRuntime> tasks,
+                               std::optional<std::string> message_id, std::string source,
+                               std::optional<EventId> input_reference) {
+    if (recipient.empty() || (content.empty() && !input_reference))
         return role_error(ErrorCode::InvalidArgument, "message recipient and content are required");
     if (caller.cancelled_or_expired(Timestamp::now()))
         return role_error(caller.cancelled() ? ErrorCode::Cancelled : ErrorCode::DeadlineExceeded,
@@ -434,10 +456,13 @@ Result<void> AgentRoleRuntime::send_message(AgentRole sender, std::string recipi
                            sender,
                            target_task ? target_task->to_string() : agent_role_name(target_role),
                            target_task,
-                           to_json_string(JsonValue{JsonValue::Object{
-                               {"sender", agent_role_name(sender)}, {"content", content}}}),
+                           input_reference
+                               ? std::move(content)
+                               : to_json_string(JsonValue{JsonValue::Object{
+                                     {"sender", agent_role_name(sender)}, {"content", content}}}),
                            due,
-                           std::move(source)};
+                           std::move(source),
+                           input_reference};
     {
         const std::lock_guard lock(mutex_);
         if (closed_)
@@ -452,6 +477,8 @@ Result<void> AgentRoleRuntime::send_message(AgentRole sender, std::string recipi
                                             {"recipient", message.recipient},
                                             {"content", message.content},
                                             {"send_at_unix_nanos", wall_nanos(message.send_at)}};
+        if (input_reference)
+            scheduled_payload.emplace_back("input_reference", input_reference->to_string());
         if (!message.source.empty())
             scheduled_payload.emplace_back("source", message.source);
         if (auto stored = append_event("MiraAgentMessageScheduled", std::move(scheduled_payload),
@@ -495,7 +522,7 @@ Result<void> AgentRoleRuntime::send_from_task(std::string recipient, std::string
 
 Result<void> AgentRoleRuntime::arm_scheduled(const PendingMessage &message) {
     const auto now = Timestamp::now().wall;
-    auto delay = std::chrono::duration_cast<std::chrono::milliseconds>(message.send_at - now);
+    auto delay = std::chrono::ceil<std::chrono::milliseconds>(message.send_at - now);
     if (delay <= std::chrono::milliseconds::zero())
         return dispatch_scheduled(message.id);
 
@@ -521,17 +548,18 @@ Result<void> AgentRoleRuntime::arm_scheduled(const PendingMessage &message) {
     if (!submission_error)
         return {};
 
-    // A schedule that cannot be owned by the Executor must not remain a
-    // phantom pending message. Make the rejection observable at the same
-    // message seam before removing it from the in-memory admission set.
-    JsonValue::Object skipped_payload{{"message_id", message.id},
-                                      {"reason", submission_error->safe_message}};
+    // A rejected timer ends an ordinary schedule. A reminder can still be resumed on reopen.
+    JsonValue::Object payload{{"message_id", message.id},
+                              {"reason", submission_error->safe_message}};
     if (!message.source.empty())
-        skipped_payload.emplace_back("source", message.source);
-    auto skipped = append_event("MiraAgentMessageSkipped", std::move(skipped_payload), {},
-                                message.task);
-    if (!skipped)
-        return skipped.error();
+        payload.emplace_back("source", message.source);
+    auto recorded = append_event(message.input_reference ? "MiraAgentMessageDeferred"
+                                                         : "MiraAgentMessageSkipped",
+                                 std::move(payload), {}, message.task);
+    if (!recorded)
+        return recorded.error();
+    if (message.input_reference)
+        return *submission_error;
     {
         std::lock_guard lock(mutex_);
         pending_messages_.erase(message.id);
@@ -567,47 +595,50 @@ Result<void> AgentRoleRuntime::dispatch_scheduled(std::string message_id) {
     if (message.task) {
         delivered = tasks->receive(*message.task, message.content);
     } else {
-        auto admitted = receive(message.recipient == "outward" ? AgentRole::Outward
-                                                                 : AgentRole::Decision,
-                                message.id, message.content, {}, tasks);
+        auto admitted =
+            receive(message.recipient == "outward" ? AgentRole::Outward : AgentRole::Decision,
+                    message.id, message.content, {}, tasks, 0, message.input_reference);
+        // The receiving turn acknowledges a reminder after inference, not at enqueue.
+        if (admitted && message.input_reference)
+            return {};
         if (!admitted)
             delivered = admitted.error();
     }
     if (!delivered) {
-        // Delivery failure is a terminal outcome for this scheduled admission.
-        // In particular, a role that is stopping must not leave a durable
-        // pending message behind after its timer has fired.
-        JsonValue::Object skipped_payload{{"message_id", message.id},
-                                          {"reason", delivered.error().safe_message}};
+        JsonValue::Object payload{{"message_id", message.id},
+                                  {"reason", delivered.error().safe_message}};
         if (!message.source.empty())
-            skipped_payload.emplace_back("source", message.source);
-        const auto skipped = append_event("MiraAgentMessageSkipped", std::move(skipped_payload), {},
-                                          message.task);
-        if (!skipped) {
-            std::lock_guard lock(mutex_);
-            dispatching_messages_.erase(message.id);
-            return skipped.error();
-        }
+            payload.emplace_back("source", message.source);
+        const auto recorded = append_event(message.input_reference ? "MiraAgentMessageDeferred"
+                                                                   : "MiraAgentMessageSkipped",
+                                           std::move(payload), {}, message.task);
         const std::lock_guard lock(mutex_);
+        dispatching_messages_.erase(message.id);
+        if (!recorded)
+            return recorded.error();
+        if (message.input_reference)
+            return delivered.error();
         pending_messages_.erase(message.id);
         scheduled_timers_.erase(message.id);
-        dispatching_messages_.erase(message.id);
         settled_messages_.insert(message.id);
         return {};
     }
+    return record_delivery(message.id, message.task);
+}
+
+Result<void> AgentRoleRuntime::record_delivery(const std::string &id, std::optional<TaskId> task) {
     if (auto recorded = append_event("MiraAgentMessageDelivered",
-                                     JsonValue::Object{{"message_id", message.id}}, {},
-                                     message.task);
+                                     JsonValue::Object{{"message_id", id}}, {}, task);
         !recorded) {
         std::lock_guard lock(mutex_);
-        dispatching_messages_.erase(message.id);
+        dispatching_messages_.erase(id);
         return recorded.error();
     }
     const std::lock_guard lock(mutex_);
-    pending_messages_.erase(message.id);
-    scheduled_timers_.erase(message.id);
-    dispatching_messages_.erase(message.id);
-    settled_messages_.insert(message.id);
+    pending_messages_.erase(id);
+    scheduled_timers_.erase(id);
+    dispatching_messages_.erase(id);
+    settled_messages_.insert(id);
     return {};
 }
 
@@ -694,15 +725,28 @@ void AgentRoleRuntime::restore_scheduled_messages() {
         const auto role = *sender->as_string() == "decision" ? AgentRole::Decision
                           : *sender->as_string() == "task" ? AgentRole::Task
                                                              : AgentRole::Outward;
-        PendingMessage message{*id->as_string(), role, *recipient->as_string(), task,
+        PendingMessage message{*id->as_string(),
+                               role,
+                               *recipient->as_string(),
+                               task,
                                *content->as_string(),
                                WallTimePoint{std::chrono::nanoseconds{*at->as_integer()}},
-                               source && source->as_string() ? *source->as_string() : std::string{}};
+                               source && source->as_string() ? *source->as_string() : std::string{},
+                               {}};
+        if (const auto *ref = payload.value().find("input_reference")) {
+            if (!ref->as_string() ||
+                !(message.input_reference = EventId::parse(*ref->as_string()))) {
+                restore_error_ =
+                    role_error(ErrorCode::DataLoss, "invalid reminder input reference");
+                return;
+            }
+        }
         pending_messages_.emplace(message.id, std::move(message));
     }
     std::vector<PendingMessage> pending;
     for (const auto &[id, message] : pending_messages_)
         pending.push_back(message);
+    std::ranges::sort(pending, {}, &PendingMessage::send_at);
     for (const auto &message : pending)
         (void)arm_scheduled(message);
 }
@@ -723,7 +767,8 @@ void AgentRoleRuntime::refresh_message_context(AgentRole role, const std::string
 Result<std::uint64_t> AgentRoleRuntime::receive(AgentRole role, std::string input_id,
                                                 std::string content, const OperationContext &caller,
                                                 std::shared_ptr<TaskAgentRuntime> tasks,
-                                                std::uint64_t stored_bytes) {
+                                                std::uint64_t stored_bytes,
+                                                std::optional<EventId> revisit) {
     {
         const std::lock_guard lock(mutex_);
         const auto *active = active_role(role);
@@ -737,15 +782,22 @@ Result<std::uint64_t> AgentRoleRuntime::receive(AgentRole role, std::string inpu
                               "sender interrupted before message admission");
     }
     loop_support::Inbox::OriginalReader read;
-    if (stored_bytes) {
-        const auto id = EventId::parse(input_id);
+    const auto bytes = stored_bytes ? stored_bytes : content.size();
+    if (stored_bytes || revisit) {
+        const auto id = revisit ? revisit : EventId::parse(input_id);
         if (!id || !read_input_)
             return role_error(ErrorCode::InvalidArgument, "invalid external input reference");
-        read = [this, role, id = *id]() -> Result<loop_support::Inbox::Original> {
+        std::optional<std::string> note;
+        if (revisit) {
+            note = std::move(content);
+            read.acknowledge_reminder = [this, input_id] { return record_delivery(input_id, {}); };
+        }
+        read.load = [this, role, id = *id,
+                     note = std::move(note)]() -> Result<loop_support::Inbox::Original> {
             auto raw = read_input_(id);
             if (!raw)
                 return raw.error();
-            auto display = outward_inbox::preview(id, raw.value());
+            auto display = outward_inbox::preview(id, raw.value(), note);
             if (!display)
                 return display.error();
             refresh_message_context(role, display.value(), {});
@@ -765,13 +817,12 @@ Result<std::uint64_t> AgentRoleRuntime::receive(AgentRole role, std::string inpu
         return role_error(caller.cancelled() ? ErrorCode::Cancelled : ErrorCode::DeadlineExceeded,
                           "sender interrupted before message admission");
     // This is an attempt, not an acceptance: either the queue or Kairo may refuse it.
-    if (auto logged = append_event(
-            "MiraAgentRoleMessageOffered",
-            JsonValue::Object{
-                {"role", agent_role_name(role)},
-                {"input_id", input_id},
-                {"content_bytes", static_cast<std::int64_t>(read ? stored_bytes : content.size())}},
-            caller, active.spec.task_id);
+    if (auto logged =
+            append_event("MiraAgentRoleMessageOffered",
+                         JsonValue::Object{{"role", agent_role_name(role)},
+                                           {"input_id", input_id},
+                                           {"content_bytes", static_cast<std::int64_t>(bytes)}},
+                         caller, active.spec.task_id);
         !logged)
         return logged.error();
     if (active.loop) {

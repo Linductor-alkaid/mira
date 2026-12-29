@@ -123,7 +123,15 @@ class Inbox final {
         std::string display;
         Sha256Digest digest;
     };
-    using OriginalReader = std::function<Result<Original>()>;
+    using AcknowledgeReminder = std::function<Result<void>()>;
+    struct OriginalReader {
+        std::function<Result<Original>()> load;
+        AcknowledgeReminder acknowledge_reminder;
+    };
+    struct Injection {
+        JsonValue summary;
+        AcknowledgeReminder acknowledge_reminder;
+    };
     explicit Inbox(Mode mode = Mode::Correction) : mode_(mode) {}
     [[nodiscard]] bool interrupts() { return mode_ == Mode::Correction && pending(); }
     [[nodiscard]] Result<void> enqueue(std::size_t limit, std::string message,
@@ -133,7 +141,7 @@ class Inbox final {
         std::lock_guard lock(mutex);
         return !messages.empty();
     }
-    [[nodiscard]] Result<std::vector<JsonValue>> drain(std::vector<TextPart> &instructions,
+    [[nodiscard]] Result<std::vector<Injection>> drain(std::vector<TextPart> &instructions,
                                                        std::size_t limit);
 
   private:

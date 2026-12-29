@@ -40,7 +40,8 @@ const JsonValue *source_of(const JsonValue &message) {
 }
 } // namespace
 
-Result<std::string> outward_inbox::preview(EventId id, std::string_view raw) {
+Result<std::string> outward_inbox::preview(EventId id, std::string_view raw,
+                                           std::optional<std::string_view> reminder) {
     auto message = decode(id, raw);
     if (!message)
         return message.error();
@@ -49,6 +50,8 @@ Result<std::string> outward_inbox::preview(EventId id, std::string_view raw) {
         message.value().set("content", std::string(truncate_utf8(body, 512)));
         message.value().set("preview", true);
     }
+    if (reminder)
+        message.value().set("reminder", std::string(*reminder));
     return to_json_string(message.value());
 }
 
@@ -85,6 +88,8 @@ void group_by_source(ModelInputItem &batch) {
             {"input_reference", *entry.find("input_reference")},
             {"content_bytes", *entry.find("content_bytes")},
             {"preview", std::string(truncate_utf8(*entry.find("content")->as_string(), 48))}});
+        if (const auto *reminder = entry.find("reminder"))
+            group->entries.back().set("reminder", *reminder);
     }
     for (auto &group : groups)
         std::get<TextPart>(batch.content[group.index]).text = to_json_string(

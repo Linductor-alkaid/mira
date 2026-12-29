@@ -254,6 +254,10 @@ Result<AgentRoleRuntime::RoleMemoryPrefix> AgentRoleRuntime::find_role_memory_pr
             return;
         }
         if (type == "MiraAgentMessageScheduled") {
+            // A revisit names its durable original. It does not keep the entire
+            // outward timeline open until the reminder fires.
+            if (payload.value().find("input_reference"))
+                return;
             const auto *sender = payload.value().find("sender");
             const auto *kind = payload.value().find("recipient_kind");
             if (event.task_id == task) {

@@ -285,27 +285,36 @@ struct ToolBatch final {
 [[nodiscard]] inline Result<void> Inbox::enqueue(std::size_t limit, std::string message,
                                                  Error (*make_error)(ErrorCode, std::string),
                                                  OriginalReader read) {
-    if (message.empty() && !read)
+    if (message.empty() && !read.load)
         return make_error(ErrorCode::InvalidArgument, "user message must not be empty");
     std::lock_guard lock(mutex);
     // Each lazy reference corresponds to a distinct entry in the byte-bounded
     // deployment log. It carries no body and does not crowd out role messages.
-    if (!limit || (!read && inline_count >= limit))
+    if (!limit || (!read.load && inline_count >= limit))
         return make_error(ErrorCode::ResourceExhausted, "user message queue is full");
-    messages.push_back({{std::move(message), Sensitivity::Internal, {{0, Timestamp::now().wall}}},
-                        std::move(read)});
-    if (!messages.back().read)
+    auto position = messages.end();
+    if (read.acknowledge_reminder)
+        position = std::ranges::find_if(
+            messages, [](const Message &entry) { return !entry.read.acknowledge_reminder; });
+    if (!read.load)
         ++inline_count;
+    messages.insert(
+        position, Message{{std::move(message), Sensitivity::Internal, {{0, Timestamp::now().wall}}},
+                          std::move(read)});
     return {};
 }
 
-inline Result<std::vector<JsonValue>> Inbox::drain(std::vector<TextPart> &user_instructions,
-                                                   std::size_t limit) {
+inline Result<std::vector<Inbox::Injection>> Inbox::drain(std::vector<TextPart> &user_instructions,
+                                                          std::size_t limit) {
     std::deque<Message> drained;
     {
         std::lock_guard lock(mutex);
         while (!messages.empty() && drained.size() < limit) {
-            if (!messages.front().read)
+            // Don't let a large ordinary backlog prevent a due reminder from fitting.
+            if (!drained.empty() && drained.front().read.acknowledge_reminder &&
+                !messages.front().read.acknowledge_reminder)
+                break;
+            if (!messages.front().read.load)
                 --inline_count;
             drained.push_back(std::move(messages.front()));
             messages.pop_front();
@@ -313,11 +322,11 @@ inline Result<std::vector<JsonValue>> Inbox::drain(std::vector<TextPart> &user_i
     }
     // Do I/O off the inbox lock. A failed read must not mark an earlier
     // member of this batch as injected before any of it can be submitted.
-    std::vector<JsonValue> summaries;
+    std::vector<Injection> summaries;
     for (auto &[part, read] : drained) {
         JsonValue summary{JsonValue::Object{}};
-        if (read) {
-            auto original = read();
+        if (read.load) {
+            auto original = read.load();
             if (!original)
                 return original.error();
             part.text = std::move(original.value().display);
@@ -327,7 +336,7 @@ inline Result<std::vector<JsonValue>> Inbox::drain(std::vector<TextPart> &user_i
         summary.set("digest", digest_string(part.text).to_string());
         summary.set("received_at_ns", wall_nanos(part.context_times.front().time));
         summary.set("text", part.text);
-        summaries.push_back(std::move(summary));
+        summaries.push_back({std::move(summary), std::move(read.acknowledge_reminder)});
     }
     for (auto &entry : drained) {
         auto &message = entry.part;

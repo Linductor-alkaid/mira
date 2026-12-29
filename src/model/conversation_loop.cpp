@@ -545,6 +545,7 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
     std::size_t continuation_items = 0;
     std::size_t pending_continuation_items = 0;
     std::optional<Error> injection_failure;
+    std::vector<loop_support::Inbox::AcknowledgeReminder> reminders;
     const auto prepare = [&](ConversationTurnRecord &record) -> Result<ModelRequest> {
         continuation_items = std::exchange(pending_continuation_items, 0U);
         continuous_support::add_counter(result.total_turns);
@@ -553,23 +554,29 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
         // in context for the rest of the run (M28/DEC-068 §4.4).
         auto drained = driver.inbox.drain(user_instructions, config_.max_pending_user_messages);
         if (!drained)
-            return drained.error();
+            // Reading consumes the queued reference. Retry only from durable storage on reopen.
+            return loop_support::assembled(drained.error());
         auto &injections = drained.value();
         const auto record_inputs = [&] {
-            for (auto &summary : injections) {
+            for (auto &[summary, acknowledge] : injections) {
                 EventId recorded;
-                emit(spec, working_history_ ? "RoleMessageInjected" : "UserMessageInjected",
-                     std::move(summary), EventClass::State, &recorded);
+                // A reminder must not appear as another incoming message in the log.
+                const auto type = acknowledge        ? "MiraAgentReminderInjected"
+                                  : working_history_ ? "RoleMessageInjected"
+                                                     : "UserMessageInjected";
+                emit(spec, type, std::move(summary), EventClass::State, &recorded);
                 if (working_history_ && recorded.is_nil()) {
                     injection_failure =
                         conversation_error(ErrorCode::DataLoss, "role input recording failed");
                     break;
                 }
+                if (acknowledge)
+                    reminders.push_back(std::move(acknowledge));
             }
         };
         const bool managed_batch = working_history_ && spec.role == AgentRole::Outward &&
                                    std::ranges::any_of(injections, [](const auto &entry) {
-                                       return entry.find("original_digest");
+                                       return entry.summary.find("original_digest");
                                    });
         if (!managed_batch)
             record_inputs();
@@ -671,6 +678,14 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
     };
     const auto apply = [&](ConversationTurnRecord &record, const ModelRequest &request,
                            const ModelCallOutcome &outcome) {
+        // Admission to the inbox alone does not prove the model saw a reminder.
+        for (auto &acknowledge : reminders) {
+            if (auto recorded = acknowledge(); !recorded) {
+                injection_failure = recorded.error();
+                return Advance::Stop;
+            }
+        }
+        reminders.clear();
         if (outcome.context_admission.has_value())
             result.last_context_admission = outcome.context_admission;
         if (tools_ && tools_->acknowledge_reads_)

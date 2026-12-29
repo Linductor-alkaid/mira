@@ -195,9 +195,166 @@ int overview_cannot_fit() {
     MIRA_CHECK(script.outward->recorded().empty() && !runtime.finish_shutdown().clean);
     return 0;
 }
+
+// A reminder goes through the real send_message tool, timer, inbox and model gateway.
+int revisit_input(bool restart) {
+    Deployment deployment;
+    auto &config = deployment.config;
+    DeploymentScript script;
+    config.environment = std::make_shared<adapters::simulator::SimulatorEnvironment>();
+    config.models = {scripted_entry("main", script)};
+    config.routes = {{"source", "chat", "room"}};
+    config.channel.authorized = [](const HostRoute &, HostAccess) { return true; };
+    auto &probe = *script.outward;
+    probe.resolve_tool_names = true;
+    probe.blocked = true;
+    const auto body = restart ? std::string("original") : "long-original" + std::string(5000, 'a');
+    std::string reference;
+    WallTimePoint due;
+    for (int pass = 0; pass <= (restart ? 3 : 0); ++pass) {
+        if (pass == 1)
+            std::this_thread::sleep_until(due + 20ms);
+        auto opened = ServiceStorage::open(config);
+        MIRA_CHECK(opened);
+        auto &storage = opened.value();
+        auto agents = ServiceAgents::assemble(config, storage);
+        MIRA_CHECK(agents && agents.value().unstarted.empty());
+        if (restart && pass == 0) {
+            agents.value().roles.loop.memory_time_window = 1ms;
+            agents.value().roles.loop.memory_time_scan_interval = 50ms;
+        }
+        MiraRuntime runtime(config.executor, storage.runtime_id);
+        MIRA_CHECK(runtime.initialize(config.environment, 3s, storage.principal));
+        MIRA_CHECK(std::move(agents).value().configure(runtime));
+        const auto submit = [&](std::string name, std::string text) {
+            return storage.receive(config, runtime,
+                                   {{config.routes.front(), name}, std::move(text), {}},
+                                   {std::chrono::steady_clock::now() + 5s, {}});
+        };
+        const auto wait = [&](std::string type, int count) {
+            return wait_for_events(*storage.events, storage.runtime_id, std::move(type), count);
+        };
+        const auto count = [&](std::string type) {
+            auto events = storage.events->read({agent_role_session(storage.runtime_id), {}, 4096});
+            if (!events)
+                return -1;
+            return static_cast<int>(
+                std::ranges::count_if(events.value().events, [&](const auto &event) {
+                    return event.payload.type == type;
+                }));
+        };
+        if (pass == 0) {
+            auto receipt = submit("first", body);
+            MIRA_CHECK(receipt.acceptance && !receipt.reason && probe.wait_entered());
+            reference = receipt.acceptance->to_string();
+            due = Timestamp::now().wall + 1200ms;
+            JsonValue args{JsonValue::Object{
+                {"recipient", "self"},
+                {"input_reference", reference},
+                {"send_at_unix_nanos",
+                 std::chrono::duration_cast<std::chrono::nanoseconds>(due.time_since_epoch())
+                     .count()}}};
+            if (!restart)
+                args.set("content", "follow up");
+            {
+                std::lock_guard lock(probe.mutex);
+                probe.script = {commitment_tool_call("send_message", to_json_string(args)),
+                                text_response("later")};
+                if (!restart) {
+                    probe.script.push_back(commitment_tool_call(
+                        "context_recall",
+                        to_json_string(JsonValue::Object{{"input_reference", reference}})));
+                    probe.script.push_back(text_response("revisited"));
+                    probe.script.push_back(text_response("ordinary"));
+                }
+            }
+            probe.release();
+            MIRA_CHECK(wait("MiraAgentRoleCheckpoint", 1));
+            auto requests = probe.recorded();
+            MIRA_CHECK(requests.size() == 2);
+            const auto *result = last_result(requests.back());
+            MIRA_CHECK(result && !result->failed && result->result.find("pending_input") &&
+                       *result->result.find("pending_input") == JsonValue{reference});
+            MIRA_CHECK(count("MiraAgentMessageScheduled") == 1 &&
+                       count("MiraAgentMessageDelivered") == 0);
+            auto events = storage.events->read({agent_role_session(storage.runtime_id), {}, 4096});
+            MIRA_CHECK(events);
+            for (const auto &event : events.value().events)
+                if (event.payload.type == "MiraAgentMessageScheduled") {
+                    MIRA_CHECK(event.payload.data.find(reference) != std::string::npos);
+                    MIRA_CHECK(event.payload.data.find("original") == std::string::npos);
+                }
+            {
+                std::lock_guard lock(probe.mutex);
+                probe.released = probe.entered = false;
+            }
+            if (restart) {
+                // The original may leave working history while its reminder is pending.
+                MIRA_CHECK(wait("MiraAgentRoleMemoryTimeWindowRecorded", 1));
+                MIRA_CHECK(Timestamp::now().wall < due);
+            } else {
+                MIRA_CHECK(!submit("busy", "busy input").reason && probe.wait_entered());
+                MIRA_CHECK(!submit("a", "ordinary-a").reason && !submit("b", "ordinary-b").reason);
+                MIRA_CHECK(Timestamp::now().wall < due);
+                MIRA_CHECK(wait("MiraAgentRoleMessageOffered", 5));
+                MIRA_CHECK(probe.recorded().size() == 3 && count("MiraAgentMessageDelivered") == 0);
+                probe.release();
+                MIRA_CHECK(wait("MiraAgentRoleCheckpoint", 3));
+                requests = probe.recorded();
+                MIRA_CHECK(requests.size() == 5);
+                const auto *read = last_result(requests[3]);
+                MIRA_CHECK(read && !read->failed && read->result.find("content") &&
+                           *read->result.find("content") == JsonValue{body});
+                const auto &part = std::get<TextPart>(requests[3].input.back().content.front());
+                auto reminder = parse_json(part.text);
+                MIRA_CHECK(reminder && reminder.value().find("reminder") &&
+                           *reminder.value().find("reminder") == JsonValue{"follow up"});
+                MIRA_CHECK(reminder.value().find("preview") &&
+                           reminder.value().find("input_reference") &&
+                           *reminder.value().find("input_reference") == JsonValue{reference});
+                MIRA_CHECK(request_text(requests[3]).find("ordinary-a") == std::string::npos);
+                const auto normal = request_text(requests[4]);
+                MIRA_CHECK(normal.find("ordinary-a") < normal.find("ordinary-b") &&
+                           normal.find("ordinary-b") != std::string::npos);
+                MIRA_CHECK(count("MiraAgentMessageDelivered") == 1 &&
+                           count("MiraExternalInputAccepted") == 4);
+                MIRA_CHECK(count("RoleMessageInjected") == 4 &&
+                           count("MiraAgentReminderInjected") == 1);
+            }
+        } else if (pass == 1) {
+            // Closing during inference must not settle an enqueued or injected reminder.
+            MIRA_CHECK(probe.wait_entered());
+            MIRA_CHECK(count("MiraAgentMessageDelivered") == 0);
+        } else {
+            if (pass == 2)
+                MIRA_CHECK(wait("MiraAgentMessageDelivered", 1));
+            MIRA_CHECK(count("MiraAgentMessageDelivered") == 1 &&
+                       count("MiraExternalInputAccepted") == 1);
+            MIRA_CHECK(count("MiraAgentRoleMessageOffered") == 3);
+            MIRA_CHECK(count("RoleMessageInjected") == 1 &&
+                       count("MiraAgentReminderInjected") == 2);
+            auto requests = probe.recorded();
+            MIRA_CHECK(requests.size() == 4);
+            const auto &text =
+                std::get<TextPart>(requests.back().input.back().content.front()).text;
+            MIRA_CHECK(text.find("\"reminder\":\"\"") != std::string::npos &&
+                       text.find(reference) != std::string::npos &&
+                       text.find(body) != std::string::npos);
+        }
+        MIRA_CHECK(runtime.close_agent_role_runtime(3s));
+        if (pass == 1) {
+            MIRA_CHECK(count("MiraAgentMessageDelivered") == 0);
+            probe.release();
+        }
+        MIRA_CHECK(runtime.finish_shutdown().clean);
+    }
+    return 0;
+}
 } // namespace
 
 int main() {
+    MIRA_CHECK(revisit_input(false) == 0);
+    MIRA_CHECK(revisit_input(true) == 0);
     MIRA_CHECK(choose_inputs(false) == 0);
     MIRA_CHECK(choose_inputs(true) == 0);
     MIRA_CHECK(pages_after_reopen() == 0);

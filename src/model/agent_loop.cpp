@@ -536,8 +536,8 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
         auto drained = driver.inbox.drain(user_instructions, config_.max_pending_user_messages);
         if (!drained)
             return drained.error();
-        for (auto &summary : drained.value())
-            emit(spec, "UserMessageInjected", std::move(summary), EventClass::State);
+        for (auto &entry : drained.value())
+            emit(spec, "UserMessageInjected", std::move(entry.summary), EventClass::State);
         auto observed = observe_once(
             spec, context, pending ? ObservationMode::Verification : ObservationMode::Full);
         if (!observed) {

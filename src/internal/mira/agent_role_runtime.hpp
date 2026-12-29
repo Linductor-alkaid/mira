@@ -148,6 +148,7 @@ class AgentRoleRuntime final : public std::enable_shared_from_this<AgentRoleRunt
         std::string content;
         WallTimePoint send_at{};
         std::string source;
+        std::optional<EventId> input_reference;
     };
 
     struct ScheduledTimer final {
@@ -183,7 +184,8 @@ class AgentRoleRuntime final : public std::enable_shared_from_this<AgentRoleRunt
     [[nodiscard]] Result<std::uint64_t> receive(AgentRole role, std::string input_id,
                                                 std::string content, const OperationContext &caller,
                                                 std::shared_ptr<TaskAgentRuntime> tasks,
-                                                std::uint64_t stored_bytes = 0);
+                                                std::uint64_t stored_bytes = 0,
+                                                std::optional<EventId> revisit = {});
     [[nodiscard]] Result<JsonValue> read_outward_input(const JsonValue &args) const;
     [[nodiscard]] Result<JsonValue> ignore_outward_input(const JsonValue &args,
                                                          const OperationContext &context);
@@ -234,13 +236,13 @@ class AgentRoleRuntime final : public std::enable_shared_from_this<AgentRoleRunt
     void begin_role_context_generation(AgentRole role);
     [[nodiscard]] ActiveRoleLoop *active_role(AgentRole role) noexcept;
     [[nodiscard]] const ActiveRoleLoop *active_role(AgentRole role) const noexcept;
-    [[nodiscard]] Result<void> send_message(AgentRole sender, std::string recipient,
-                                            std::string content,
-                                            std::optional<WallTimePoint> send_at,
-                                            const OperationContext &caller,
-                                            std::shared_ptr<TaskAgentRuntime> tasks,
-                                            std::optional<std::string> message_id = std::nullopt,
-                                            std::string source = {});
+    [[nodiscard]] Result<void>
+    send_message(AgentRole sender, std::string recipient, std::string content,
+                 std::optional<WallTimePoint> send_at, const OperationContext &caller,
+                 std::shared_ptr<TaskAgentRuntime> tasks,
+                 std::optional<std::string> message_id = std::nullopt, std::string source = {},
+                 std::optional<EventId> input_reference = {});
+    [[nodiscard]] Result<void> record_delivery(const std::string &id, std::optional<TaskId> task);
     [[nodiscard]] Result<void> dispatch_scheduled(std::string message_id);
     [[nodiscard]] Result<void> arm_scheduled(const PendingMessage &message);
     void restore_scheduled_messages();
