@@ -1,6 +1,7 @@
 #include "service_storage.hpp"
 
 #include <algorithm>
+#include <map>
 
 namespace mira {
 namespace {
@@ -33,16 +34,37 @@ Result<ArtifactDescriptor> intake_reference(const EventEnvelope &event, RuntimeI
         return service_error(ErrorCode::DataLoss, "invalid intake record");
     return *ref;
 }
+
+ExternalAgentMessage stored_input(EventId id, const ArtifactDescriptor &original,
+                                  const std::shared_ptr<FileArtifactStore> &artifacts) {
+    ExternalAgentMessage message;
+    message.input_id = id.to_string();
+    message.stored_bytes = original.byte_size;
+    message.read_original = [artifacts, original]() -> Result<std::string> {
+        auto reader = artifacts->open(original);
+        if (!reader)
+            return reader.error();
+        const auto &bytes = reader.value().bytes();
+        return std::string(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+    };
+    return message;
+}
 } // namespace
 
-Result<void> ServiceStorage::refresh_pending() {
+Result<std::vector<ExternalAgentMessage>> ServiceStorage::unstarted_inputs() {
+    const std::lock_guard lock(*intake);
+    struct PendingInput {
+        SessionSequence order;
+        EventId id;
+        ArtifactDescriptor original;
+    };
+    std::map<std::string, PendingInput> pending;
     // The artifact and RoleMessageInjected hash the same encoded message,
     // including the route, source input ID and any correction reference.
     EventSliceQuery query;
     query.session_id = agent_role_session(runtime_id);
     query.byte_limit = EventSliceQuery::max_byte_limit;
     for (;;) {
-        query.after_sequence = scanned_through;
         auto page = events->read_slice(query);
         if (!page)
             return page.error();
@@ -65,31 +87,24 @@ Result<void> ServiceStorage::refresh_pending() {
                     pending.erase(*digest->as_string());
             }
         }
-        scanned_through = page.value().scanned_through;
+        query.after_sequence = page.value().scanned_through;
         if (!page.value().has_more)
-            return {};
+            break;
         // Do not chase events appended by running roles during this check.
         query.through_sequence = page.value().snapshot_through;
     }
-}
-
-Result<std::vector<ExternalAgentMessage>> ServiceStorage::unstarted_inputs() {
-    const std::lock_guard lock(*intake);
-    if (auto refreshed = refresh_pending(); !refreshed)
-        return refreshed.error();
     std::vector<const PendingInput *> ordered;
     for (const auto &[digest, input] : pending)
         ordered.push_back(&input);
     std::ranges::sort(ordered, {}, &PendingInput::order);
     std::vector<ExternalAgentMessage> inputs;
     for (const auto *input : ordered) {
-        auto original = artifacts->open(input->original);
-        if (!original)
-            return original.error();
-        const auto &bytes = original.value().bytes();
-        auto &message = inputs.emplace_back();
-        message.input_id = input->id.to_string();
-        message.encoded.assign(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+        auto state = artifacts->inspect_commit(input->original);
+        if (!state)
+            return state.error();
+        if (state.value() != FileArtifactCommitState::Committed)
+            return service_error(ErrorCode::NotFound, "pending input original is missing");
+        inputs.push_back(stored_input(input->id, input->original, artifacts));
     }
     return inputs;
 }
@@ -147,11 +162,6 @@ IntakeReceipt ServiceStorage::receive(const ServiceConfig &config, MiraRuntime &
     if (runtime.state() != RuntimeState::Running || !runtime.agent_role_runtime_configured())
         return reject(service_error(ErrorCode::InvalidState, "service is not accepting inputs"));
 
-    if (auto refreshed = refresh_pending(); !refreshed)
-        return reject(refreshed.error());
-    if (pending.size() >= pending_limit)
-        return reject(service_error(ErrorCode::ResourceExhausted, "external input queue is full"));
-
     ArtifactWriteSpec spec;
     spec.media_type = "application/json";
     spec.encoding = ArtifactEncoding::Utf8;
@@ -175,7 +185,9 @@ IntakeReceipt ServiceStorage::receive(const ServiceConfig &config, MiraRuntime &
 
     // HostWait governs intake, not work already owned by Mira. A failed offer
     // leaves the accepted original available for reconciliation, never resubmission.
-    if (auto offered = runtime.accept_external_agent_message(std::move(outward)); !offered)
+    if (auto offered =
+            runtime.accept_external_agent_message(stored_input(id, original.value(), artifacts));
+        !offered)
         receipt.reason = offered.error();
     return receipt;
 }

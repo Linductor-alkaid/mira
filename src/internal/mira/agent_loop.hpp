@@ -119,20 +119,28 @@ namespace loop_support {
 class Inbox final {
   public:
     enum class Mode { Correction, Notification };
+    using OriginalReader = std::function<Result<std::string>()>;
     explicit Inbox(Mode mode = Mode::Correction) : mode_(mode) {}
     [[nodiscard]] bool interrupts() { return mode_ == Mode::Correction && pending(); }
     [[nodiscard]] Result<void> enqueue(std::size_t limit, std::string message,
-                                       Error (*make_error)(ErrorCode, std::string));
+                                       Error (*make_error)(ErrorCode, std::string),
+                                       OriginalReader read = {});
     [[nodiscard]] bool pending() {
         std::lock_guard lock(mutex);
         return !messages.empty();
     }
-    void drain(std::vector<TextPart> &instructions, auto emit);
+    [[nodiscard]] Result<void> drain(std::vector<TextPart> &instructions, std::size_t limit,
+                                     auto emit);
 
   private:
     const Mode mode_;
     std::mutex mutex;
-    std::deque<TextPart> messages;
+    struct Message {
+        TextPart part;
+        OriginalReader read;
+    };
+    std::deque<Message> messages;
+    std::size_t inline_count = 0;
 };
 } // namespace loop_support
 

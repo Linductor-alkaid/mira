@@ -283,29 +283,53 @@ struct ToolBatch final {
 };
 
 [[nodiscard]] inline Result<void> Inbox::enqueue(std::size_t limit, std::string message,
-                                                 Error (*make_error)(ErrorCode, std::string)) {
-    if (message.empty())
+                                                 Error (*make_error)(ErrorCode, std::string),
+                                                 OriginalReader read) {
+    if (message.empty() && !read)
         return make_error(ErrorCode::InvalidArgument, "user message must not be empty");
     std::lock_guard lock(mutex);
-    if (messages.size() >= limit)
+    // Each lazy reference corresponds to a distinct entry in the byte-bounded
+    // deployment log. It carries no body and does not crowd out role messages.
+    if (!limit || (!read && inline_count >= limit))
         return make_error(ErrorCode::ResourceExhausted, "user message queue is full");
-    messages.push_back({std::move(message), Sensitivity::Internal, {{0, Timestamp::now().wall}}});
+    messages.push_back({{std::move(message), Sensitivity::Internal, {{0, Timestamp::now().wall}}},
+                        std::move(read)});
+    if (!messages.back().read)
+        ++inline_count;
     return {};
 }
 
-inline void Inbox::drain(std::vector<TextPart> &user_instructions, auto emit) {
-    std::deque<TextPart> drained;
+inline Result<void> Inbox::drain(std::vector<TextPart> &user_instructions, std::size_t limit,
+                                 auto emit) {
+    std::deque<Message> drained;
     {
         std::lock_guard lock(mutex);
-        drained.swap(messages);
+        while (!messages.empty() && drained.size() < limit) {
+            if (!messages.front().read)
+                --inline_count;
+            drained.push_back(std::move(messages.front()));
+            messages.pop_front();
+        }
     }
-    for (auto &message : drained) {
+    // Do I/O off the inbox lock. A failed read must not mark an earlier
+    // member of this batch as injected before any of it can be submitted.
+    for (auto &[part, read] : drained) {
+        if (read) {
+            auto text = read();
+            if (!text)
+                return text.error();
+            part.text = std::move(text).value();
+        }
+    }
+    for (auto &entry : drained) {
+        auto &message = entry.part;
         emit(JsonValue::Object{{"bytes", static_cast<std::int64_t>(message.text.size())},
                                {"digest", digest_string(message.text).to_string()},
                                {"received_at_ns", wall_nanos(message.context_times.front().time)},
                                {"text", message.text}});
         user_instructions.push_back(std::move(message));
     }
+    return {};
 }
 
 // Appends one loop event envelope shared by both loop implementations:

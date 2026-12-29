@@ -533,9 +533,12 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
     std::optional<PendingInput> pending;
     const auto prepare = [&](LoopStepRecord &record) -> Result<ModelRequest> {
         record.step = result.steps.size() + 1;
-        driver.inbox.drain(user_instructions, [&](JsonValue summary) {
-            emit(spec, "UserMessageInjected", std::move(summary), EventClass::State);
-        });
+        auto drained = driver.inbox.drain(
+            user_instructions, config_.max_pending_user_messages, [&](JsonValue summary) {
+                emit(spec, "UserMessageInjected", std::move(summary), EventClass::State);
+            });
+        if (!drained)
+            return drained.error();
         auto observed = observe_once(
             spec, context, pending ? ObservationMode::Verification : ObservationMode::Full);
         if (!observed) {

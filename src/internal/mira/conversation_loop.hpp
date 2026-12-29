@@ -44,9 +44,8 @@ struct ConversationLoopConfig final {
     InferOptions inference{};
     // Recent diagnostics only. Eviction never stops work or removes model input.
     std::size_t max_retained_turns = 64;
-    // Bounded user-message queue (M28/DEC-068 §4.4): the symmetric
-    // counterpart of AgentLoop::max_pending_user_messages. Overflow rejects
-    // the enqueue with ResourceExhausted instead of dropping the message.
+    // Bounds queued inline bodies and the number of bodies read per drain.
+    // Durable external references do not consume inline slots.
     std::size_t max_pending_user_messages = 16;
     // Empty optional selects the built-in prompt and its template digest.
     // Present configuration is validated before callbacks or request assembly;
@@ -269,7 +268,8 @@ class ConversationLoop final {
     // drained at turn boundaries and stay in context for the rest of the
     // run. The original is recorded even for segmented reading. Hosts
     // must apply their own redaction policy before enqueueing.
-    [[nodiscard]] Result<void> enqueue_user_message(std::string message);
+    [[nodiscard]] Result<void> enqueue_user_message(std::string message,
+                                                    loop_support::Inbox::OriginalReader read = {});
 
     [[nodiscard]] Result<ConversationLoopResult> run(const AgentLoopSpec &spec,
                                                      const OperationContext &context);

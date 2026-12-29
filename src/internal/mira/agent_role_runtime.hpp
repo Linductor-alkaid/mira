@@ -92,6 +92,9 @@ struct ExternalAgentMessage final {
     std::string input_id;
     // One encoding for the durable original and the outward model's user item.
     std::string encoded;
+    // The managed service hands off a durable reference instead of a second body.
+    loop_support::Inbox::OriginalReader read_original;
+    std::uint64_t stored_bytes = 0;
 };
 
 struct ExternalAgentReceipt final {
@@ -178,7 +181,11 @@ class AgentRoleRuntime final : public std::enable_shared_from_this<AgentRoleRunt
                                             std::optional<TaskId> task = std::nullopt);
     [[nodiscard]] Result<std::uint64_t> receive(AgentRole role, std::string input_id,
                                                 std::string content, const OperationContext &caller,
-                                                std::shared_ptr<TaskAgentRuntime> tasks);
+                                                std::shared_ptr<TaskAgentRuntime> tasks,
+                                                loop_support::Inbox::OriginalReader read = {},
+                                                std::uint64_t stored_bytes = 0);
+    void refresh_message_context(AgentRole role, const std::string &content,
+                                 const OperationContext &caller);
     [[nodiscard]] Result<std::shared_ptr<BuiltinToolRegistry>>
     role_tools(AgentRole role, const std::shared_ptr<TaskAgentRuntime> &tasks);
     [[nodiscard]] Result<ModelContextSnapshot> role_context(const ModelRequest &request,

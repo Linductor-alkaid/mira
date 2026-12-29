@@ -155,7 +155,6 @@ bool run_managed_dialog(kairo::Executor &executor, const std::filesystem::path &
                   .memory = {"main"},
                   .tools = {},
                   .memory_bytes = 64 * 1024 * 1024,
-                  .pending_inputs = 16,
                   .changed = {}}),
              "open persistent service");
     bool success = true;

@@ -138,10 +138,11 @@ Result<void> AgentRoleRuntime::append_event(std::string type, JsonValue payload,
 Result<ExternalAgentReceipt>
 AgentRoleRuntime::accept_external(ExternalAgentMessage message, const OperationContext &context,
                                   std::shared_ptr<TaskAgentRuntime> tasks) {
-    if (message.input_id.empty() || message.encoded.empty())
+    if (message.input_id.empty() || (message.encoded.empty() && !message.read_original))
         return role_error(ErrorCode::InvalidArgument, "external message id and content are required");
-    auto admitted = receive(AgentRole::Outward, message.input_id, std::move(message.encoded),
-                            context, std::move(tasks));
+    auto admitted =
+        receive(AgentRole::Outward, message.input_id, std::move(message.encoded), context,
+                std::move(tasks), std::move(message.read_original), message.stored_bytes);
     if (!admitted)
         return admitted.error();
     return ExternalAgentReceipt{std::move(message.input_id), admitted.value()};
@@ -679,10 +680,24 @@ void AgentRoleRuntime::restore_scheduled_messages() {
         (void)arm_scheduled(message);
 }
 
+void AgentRoleRuntime::refresh_message_context(AgentRole role, const std::string &content,
+                                               const OperationContext &caller) {
+    begin_role_context_generation(role);
+    auto query = message_body(content);
+    if (query.empty())
+        return;
+    if (auto refreshed = refresh_role_context(role, std::move(query)); !refreshed)
+        (void)append_event("MiraAgentContextRetrievalDegraded",
+                           JsonValue::Object{{"role", agent_role_name(role)},
+                                             {"reason", refreshed.error().safe_message}},
+                           caller);
+}
 
 Result<std::uint64_t> AgentRoleRuntime::receive(AgentRole role, std::string input_id,
                                                 std::string content, const OperationContext &caller,
-                                                std::shared_ptr<TaskAgentRuntime> tasks) {
+                                                std::shared_ptr<TaskAgentRuntime> tasks,
+                                                loop_support::Inbox::OriginalReader read,
+                                                std::uint64_t stored_bytes) {
     {
         const std::lock_guard lock(mutex_);
         const auto *active = active_role(role);
@@ -695,18 +710,17 @@ Result<std::uint64_t> AgentRoleRuntime::receive(AgentRole role, std::string inpu
                                                  : ErrorCode::DeadlineExceeded,
                               "sender interrupted before message admission");
     }
-    begin_role_context_generation(role);
-    {
-        const auto query = message_body(content);
-        if (!query.empty()) {
-            auto refreshed = refresh_role_context(role, query);
-            if (!refreshed)
-                (void)append_event(
-                    "MiraAgentContextRetrievalDegraded",
-                    JsonValue::Object{{"role", agent_role_name(role)},
-                                      {"reason", refreshed.error().safe_message}},
-                    caller);
-        }
+    if (read) {
+        // The role owns the loop and its inbox. Recall belongs to the batch
+        // being read, not the latest arrival while another request is running.
+        read = [this, role, load = std::move(read)]() -> Result<std::string> {
+            auto text = load();
+            if (text)
+                refresh_message_context(role, text.value(), {});
+            return text;
+        };
+    } else {
+        refresh_message_context(role, content, caller);
     }
     std::lock_guard lock(mutex_);
     auto &active = role == AgentRole::Outward ? outward_active_ : decision_active_;
@@ -720,14 +734,16 @@ Result<std::uint64_t> AgentRoleRuntime::receive(AgentRole role, std::string inpu
     // This is an attempt, not an acceptance: either the queue or Kairo may refuse it.
     if (auto logged = append_event(
             "MiraAgentRoleMessageOffered",
-            JsonValue::Object{{"role", agent_role_name(role)},
-                              {"input_id", input_id},
-                              {"content_bytes", static_cast<std::int64_t>(content.size())}},
+            JsonValue::Object{
+                {"role", agent_role_name(role)},
+                {"input_id", input_id},
+                {"content_bytes", static_cast<std::int64_t>(read ? stored_bytes : content.size())}},
             caller, active.spec.task_id);
         !logged)
         return logged.error();
     if (active.loop) {
-        if (auto queued = active.loop->enqueue_user_message(std::move(content)); !queued)
+        if (auto queued = active.loop->enqueue_user_message(std::move(content), std::move(read));
+            !queued)
             return queued.error();
         return ++active.sequence;
     }
@@ -741,7 +757,7 @@ Result<std::uint64_t> AgentRoleRuntime::receive(AgentRole role, std::string inpu
     auto loop = std::make_unique<ConversationLoop>(*gateway_, std::move(config), &active.history);
     loop->set_event_store(events_, runtime_id_, event_session_);
     loop->set_tool_registry(std::move(tools.value()));
-    if (auto queued = loop->enqueue_user_message(std::move(content)); !queued)
+    if (auto queued = loop->enqueue_user_message(std::move(content), std::move(read)); !queued)
         return queued.error();
 
     // stop() joins the worker, but Kairo keeps its name and callback until

@@ -5,7 +5,6 @@
 #include <mira/sqlite_goal_store.hpp>
 #include <mira/sqlite_memory_store.hpp>
 
-#include <map>
 #include <mutex>
 
 namespace mira {
@@ -21,15 +20,6 @@ struct ServiceStorage final {
     std::shared_ptr<FileArtifactStore> artifacts;
     std::shared_ptr<SqliteMemoryStore> memory;
     std::shared_ptr<FileEventStore> events;
-    std::size_t pending_limit;
-    // Derived from the deployment log under the intake lock, never a second queue.
-    struct PendingInput {
-        SessionSequence order;
-        EventId id;
-        ArtifactDescriptor original;
-    };
-    SessionSequence scanned_through = 0;
-    std::map<std::string, PendingInput> pending{};
     std::unique_ptr<std::timed_mutex> intake = std::make_unique<std::timed_mutex>();
 
     [[nodiscard]] static Result<ServiceStorage> open(const ServiceConfig &config);
@@ -40,9 +30,6 @@ struct ServiceStorage final {
     [[nodiscard]] IntakeReceipt receive(const ServiceConfig &config, MiraRuntime &runtime,
                                         const InboundMessage &message, const HostWait &wait);
     [[nodiscard]] Result<void> close();
-
-  private:
-    [[nodiscard]] Result<void> refresh_pending();
 };
 
 // One deployment binding. Configure memory and tasks before resuming role schedules.

@@ -107,7 +107,6 @@ int check_package(kairo::Executor &executor) {
         .memory = {"main"},
         .tools = {},
         .memory_bytes = 1024 * 1024,
-        .pending_inputs = 1,
         .changed = [&] { called = true; }};
     const auto opened = ManagedConversation::open(std::move(config));
     if (opened || called || opened.error().code != ErrorCode::UnsupportedCapability)

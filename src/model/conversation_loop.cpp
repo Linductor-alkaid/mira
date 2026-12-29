@@ -151,9 +151,10 @@ void ConversationLoop::set_history_transformer(HistoryTransformer transformer) {
     history_transformer_ = std::move(transformer);
 }
 
-Result<void> ConversationLoop::enqueue_user_message(std::string message) {
+Result<void> ConversationLoop::enqueue_user_message(std::string message,
+                                                    loop_support::Inbox::OriginalReader read) {
     return inbox_->enqueue(config_.max_pending_user_messages, std::move(message),
-                           conversation_error);
+                           conversation_error, std::move(read));
 }
 
 std::optional<AppendReceipt> ConversationLoop::emit(const AgentLoopSpec &spec, std::string type,
@@ -549,18 +550,21 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
         record.turn = result.total_turns;
         // The queued user messages are drained at the turn boundary and stay
         // in context for the rest of the run (M28/DEC-068 §4.4).
-        driver.inbox.drain(user_instructions, [&](JsonValue summary) {
-            if (injection_failure)
-                return;
-            EventId recorded;
-            emit(spec, working_history_ ? "RoleMessageInjected" : "UserMessageInjected",
-                 std::move(summary), EventClass::State, &recorded);
-            // Require a recorded event before the role can act. The managed
-            // service's file log commits it at ProcessCrash durability.
-            if (working_history_ && recorded.is_nil())
-                injection_failure =
-                    conversation_error(ErrorCode::DataLoss, "role input recording failed");
-        });
+        auto drained = driver.inbox.drain(
+            user_instructions, config_.max_pending_user_messages, [&](JsonValue summary) {
+                if (injection_failure)
+                    return;
+                EventId recorded;
+                emit(spec, working_history_ ? "RoleMessageInjected" : "UserMessageInjected",
+                     std::move(summary), EventClass::State, &recorded);
+                // Require a recorded event before the role can act. The managed
+                // service's file log commits it at ProcessCrash durability.
+                if (working_history_ && recorded.is_nil())
+                    injection_failure =
+                        conversation_error(ErrorCode::DataLoss, "role input recording failed");
+            });
+        if (!drained)
+            return drained.error();
         if (injection_failure)
             return *injection_failure;
 
