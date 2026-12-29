@@ -58,6 +58,7 @@ M47-02h 通过唯一服务验证决策建约和到期通知，覆盖选择暂不
   - [x] `M47-02g` Completed：任务角色按 Runtime 身份领取原目标与约束，验证首代、重复领取、拒接和取消。
   - [x] `M47-02h` Completed：从空部署由决策角色显式建立一次或固定间隔约定，复用现有到期通知，不自动建任务。
   - [x] `M47-02i` Completed：从唯一入口对照即时与一次到期任务，用同一模拟环境和基础工具验证原操作、目标判断及任务结算。不新增到期执行路径。
+  - [x] `M47-02j` Completed：从唯一入口验证一次到期任务取回报表后，经角色自主消息、对外工具回执和决策角色结算，区分已送达与明确未发送。
 - [x] `M47-03` Completed（组件）：区分“已领取”和“已进入父模型请求”；请求审计失败保留 `claimed=true, used_for_judgment=false`，不把结果升级为完成凭据。
 
 ## 决策与冻结回答
@@ -78,7 +79,8 @@ M47-02h 通过唯一服务验证决策建约和到期通知，覆盖选择暂不
 - [x] [M46 §2.16](m46-conversation-capability.md) 已从正式入口验证对外角色通知决策角色、决策角色创建任务、任务结算及重开召回。[该用例](../../tests/m48/m46_managed_service_test.cpp#L156)使用脚本 `done`，不证明已执行约定中的工作。
 - [x] M47-03 已验证[父子组件](../../tests/m34/m34_subagent_test.cpp)的结果交接和请求审计失败。`used_for_judgment` 不证明语义采纳。
 - [x] [M47-02i](../../tests/m48/m46_managed_service_test.cpp#L394)：一次约定从空部署建约、无新输入到期，决策选择 `create_task`。与即时任务对照，已核对模拟器动作、基础工具回执、原操作核验和任务结算。
-- [ ] M47-02：Mira Maintainers 补验需要交付的工作如何经角色自主通信、对外工具回执和决策角色的约定结算完成履约。不能用[内部预置约定](../../tests/m48/m48_role_integration_test.cpp#L787)、任务终态或通知文字代替。
+- [x] [M47-02j](../../tests/m48/m46_managed_service_test.cpp#L521)：一次到期工作经任务消息、显式发布、回执转告和决策查询，对照送达后记录履行与明确未发送后保留待履行。只验受控渠道、正常运行和单一约定。
+- [ ] M47-02：Mira Maintainers 依[实施顺序 S04、S05](../design/implementation-sequence.md)补验多期通知与处理、变更和撤销、交付中断后按原操作查证及不重发。一次约定正常关闭后读取记录不能代替故障恢复。
 - [ ] B04：由 Mira Maintainers 在[正式任务运行时](../../src/model/task_agent_runtime.cpp#L257)验证派遣、结果判断、取消及收尾。独立的 [start_parent](../../src/model/subagent.cpp#L259) 不是正式接线。按[实施顺序 §2–3](../design/implementation-sequence.md)核对其余退出条件后再关闭 M47。
 
 ## 实施记录
@@ -185,6 +187,13 @@ M47-02h 通过唯一服务验证决策建约和到期通知，覆盖选择暂不
 - [三个场景](../../tests/m48/m46_managed_service_test.cpp#L394)各只调用一次 `receive`。即时执行和一次到期执行都模拟点击导出，再读 `report.csv`。核对建约与通知 ID、到期时间、`create_task` 与读取及结算的任务 ID、动作回执与核验的原动作 ID。回读新报表且脚本确认效果时，目标满足并完成；回读旧报表且脚本给出 `done` 和 `effect_confirmed=false` 时，任务失败，无成功核验，不重复点击。
 - Linux Debug，脚本模型、模拟器、受控文件快照、SQLite 和文件事件库。加强断言时曾从事件顶层读取 `VerificationResult` 字段而失败，改读 `detail` 后，`cmake --build build/debug --target mira_m46_managed_service_test -j8` 通过，`ctest --test-dir build/debug -R '^mira_m46_managed_service_test$' --repeat until-fail:3 --output-on-failure` 连续三次通过。`ctest --test-dir build/debug -L '^m4[678]$' -j4 --timeout 100 --output-on-failure` 命中 M46/M48 共 12 项，12/12 通过。架构（16 条存量、无新增）、平台边界、文档、变更 C++ 文件格式及 `git diff --check` 通过。
 - 此处只验工具结果进入判断及判断后的执行语义，不证明真实模型识别旧文件或真实应用成功导出。Mira Maintainers 按上述退出条件补验交付、约定结算和周期任务，真实平台留 B07/B08。M47-02 和 B04 保持进行中。
+
+## M47-02j · 一次约定的报表交付和结算（2026-12-21）
+
+- 基准 `be1c5a8`。依 [DEC-325](../decisions/DEC-325-role-messages-and-continuity.md)、[DEC-326](../decisions/DEC-326-commitment-tools-core-seam.md)，只补[正式入口联验](../../tests/m48/m46_managed_service_test.cpp#L521)和[脚本模型按请求续答](../../tests/support/subagent_test_support.hpp#L98)，不改生产代码。两组从空部署分别 `receive` 一次，唯一变量是渠道结果。到期后决策选择建任务，任务模拟点击导出并 `read`，把核对的行发给对外角色。对外角色显式发布到 `room` 并将结果发给决策。没有宿主派发、代发消息或代结算。
+- 两组各尝试发布一次，核对任务 ID、`MiraTaskAgentSettled` 为 `Completed` 且无结算错误，决策查询时原约定仍为 `pending`。`Delivered`：通知与对外历史中操作号匹配，脚本调用 `commitment_fulfill`，SQLite 记录 `Fulfilled`、revision 加一，证据号与工具回执一致。`NotSent`：脚本收到明确未发送消息后不结算，历史只有来信，约定仍 `Pending`、revision 不变、无结算凭据。区别来自角色判断，不是新增框架规则。
+- Linux Debug、受控快照与渠道、模拟器、SQLite 和文件事件库。`cmake --build build/debug -j8` 通过，`ctest --test-dir build/debug -R '^mira_m46_managed_service_test$' --repeat until-fail:3 --output-on-failure` 连续三次通过。`ctest --test-dir build/debug -j4 --timeout 100 --output-on-failure` 全量 223/223 通过（50.80 秒）。架构检查（16 条存量、无新增）、平台边界、文档、变更 C++ 文件格式以及 `git diff --check` 通过。
+- 关闭后只读回持久记录，不证明故障恢复、渠道结果未知时的处理或真实模型的判断质量。Mira Maintainers 按上述退出条件补验多期与恢复，B07/B08 在真实模型和平台可用时复验。M47-02、B04 仍进行中。
 
 ## 验证记录（历史）
 

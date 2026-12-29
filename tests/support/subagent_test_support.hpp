@@ -6,6 +6,7 @@
 #include <mira/subagent.hpp>
 
 #include <condition_variable>
+#include <functional>
 #include <stdexcept>
 
 namespace mira::testing {
@@ -94,6 +95,7 @@ struct SubagentProbe final {
     std::vector<ModelRequest> requests;
     std::vector<AgentLoopSpec> specs;
     std::vector<ModelResponse> script;
+    std::function<ModelResponse(const ModelRequest &)> continuation;
     bool wait_entered() {
         std::unique_lock lock(mutex);
         return cv.wait_for(lock, 3s, [&] { return entered; });
@@ -139,8 +141,9 @@ class SubagentProbeProvider final : public IModelProvider {
         if (probe_->fails)
             return make_model_error(ModelDomainCode::CapabilityMismatch, "private failure");
         const auto index = cursor_++;
-        auto response =
-            index < probe_->script.size() ? probe_->script[index] : text_response("child finding");
+        auto response = index < probe_->script.size() ? probe_->script[index]
+                        : probe_->continuation        ? probe_->continuation(request)
+                                                      : text_response("child finding");
         if (probe_->resolve_tool_names) {
             for (auto &item : response.output) {
                 if (auto *call = std::get_if<ToolCallOutput>(&item)) {

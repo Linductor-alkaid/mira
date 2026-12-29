@@ -517,8 +517,166 @@ int report_task(bool scheduled, bool exported) {
     MIRA_CHECK(trace == expected);
     return 0;
 }
+
+int due_report_delivery(DeliveryState channel_state) {
+    PublicDeployment d;
+    const std::string report = "today,42";
+    const std::string goal = "Export report.csv and send it to room";
+    const std::string job = "Export report.csv and return the checked row to outward";
+    const auto env =
+        std::static_pointer_cast<adapters::simulator::SimulatorEnvironment>(d.config.environment);
+    SessionId session;
+    TaskId reader;
+    d.config.basic_tools.snapshot =
+        [&](std::string_view path, const OperationContext &ctx) -> std::optional<TextSnapshot> {
+        if (path != "report.csv" || env->executed_inputs().size() != 1)
+            return {};
+        session = ctx.session;
+        reader = ctx.task;
+        return TextSnapshot{{"report", "2"}, report};
+    };
+    std::vector<OperationId> attempts;
+    d.config.channel.send = [&](const HostRoute &route, std::string_view body,
+                                const OperationContext &ctx, const PublicationHandoff &handoff) {
+        attempts.push_back(ctx.operation);
+        if (route != d.chat || body != report || !handoff())
+            return DeliveryState::Unknown;
+        return channel_state;
+    };
+    auto &task = *d.script.task;
+    auto &outward = *d.script.outward;
+    auto &decision = *d.script.decision;
+    task.resolve_tool_names = decision.resolve_tool_names = true;
+    task.script = {text_response(R"({"action":"tap","x":0.4,"y":0.6,"reason":"export"})"),
+                   commitment_tool_call("read", R"({"path":"report.csv"})")};
+    task.continuation = [report](const ModelRequest &request) {
+        const auto text = request_text(request);
+        if (text.find("sender_task_id") != std::string::npos)
+            return text_response(
+                R"({"action":"done","effect_confirmed":true,"reason":"report ready"})");
+        if (text.find(report) != std::string::npos)
+            return send_message_call("outward", report);
+        return text_response(R"({"action":"fail","reason":"missing report or handoff"})");
+    };
+    // Only the channel knows its configured outcome. The scripts see model inputs, not host state.
+    outward.script = {send_message_call("decision", goal), text_response("noted")};
+    outward.continuation = [report](const ModelRequest &request) {
+        const auto *receipt = std::get_if<ToolResultPart>(&request.input.back().content.back());
+        if (!receipt && request_text(request).find(report) != std::string::npos)
+            return publish_external_call("room", report);
+        if (receipt && receipt->failed &&
+            receipt->safe_error_summary.find("not sent") != std::string::npos)
+            return send_message_call("decision", receipt->safe_error_summary);
+        const auto *operation = receipt ? receipt->result.find("operation_id") : nullptr;
+        if (operation && operation->as_string() && !receipt->failed &&
+            receipt->result.find("state") &&
+            *receipt->result.find("state") == JsonValue{"delivered"})
+            return send_message_call("decision", "report delivered: " + *operation->as_string());
+        return text_response("recorded");
+    };
+    auto opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened);
+    const auto due = std::chrono::floor<std::chrono::milliseconds>(Timestamp::now().wall + 1s);
+    decision.script = {
+        commitment_tool_call("commitment_create",
+                             to_json_string(JsonValue::Object{
+                                 {"title", goal}, {"due_at_unix_nanos", wall_nanos(due)}})),
+        text_response("scheduled"), create_task_call(job), text_response("started"),
+        commitment_tool_call("commitment_list", "{}")};
+    decision.continuation = [](const ModelRequest &request) {
+        const auto *receipt = std::get_if<ToolResultPart>(&request.input.back().content.back());
+        const auto *items = receipt ? receipt->result.find("commitments") : nullptr;
+        if (items && items->as_array() && items->as_array()->size() == 1 &&
+            request_text(request).find("report delivered: ") != std::string::npos) {
+            const auto &item = items->as_array()->front();
+            if (item.find("id") && item.find("revision"))
+                return commitment_tool_call(
+                    "commitment_fulfill",
+                    to_json_string(JsonValue::Object{{"id", *item.find("id")},
+                                                     {"revision", *item.find("revision")}}));
+        }
+        return text_response("reviewed");
+    };
+    auto &service = *opened.value();
+    MIRA_CHECK(completed(service, service.receive({d.first.input, goal, {}}, wait_limit())));
+    const bool sent = channel_state == DeliveryState::Delivered;
+    const auto until = wait_limit().deadline;
+    const auto reached = [&](SubagentProbe &probe, std::size_t count) {
+        std::unique_lock lock(probe.mutex);
+        return probe.cv.wait_until(lock, until, [&] { return probe.requests.size() >= count; });
+    };
+    MIRA_CHECK(reached(decision, sent ? 7 : 6) && reached(outward, 5));
+    const auto log = d.config.data_directory / d.config.agent_id.to_string() / "events/events.log";
+    while (!logged(log, "MiraTaskAgentSettled") && std::chrono::steady_clock::now() < until)
+        std::this_thread::sleep_for(10ms);
+    MIRA_CHECK(service.close(wait_limit()).value().state == CloseState::Closed);
+    const auto work = task.recorded(), external = outward.recorded(), choices = decision.recorded();
+    MIRA_CHECK(work.size() == 4 && request_text(work.front()).find(job) != std::string::npos &&
+               request_text(work[2]).find(report) != std::string::npos);
+    MIRA_CHECK(external.size() == 5 && request_text(external[2]).find(report) != std::string::npos);
+    MIRA_CHECK(attempts.size() == 1 && choices.size() == (sent ? 7u : 6u));
+    const auto operation = attempts.front().to_string();
+    MIRA_CHECK(request_text(choices[4])
+                   .find(sent ? "report delivered: " + operation : "publication not sent") !=
+               std::string::npos);
+    const auto *created = std::get_if<ToolResultPart>(&choices[3].input.back().content.back());
+    MIRA_CHECK(created && created->result.find("task_id") &&
+               *created->result.find("task_id") == JsonValue{reader.to_string()});
+
+    // Inspect durable evidence after shutdown, without issuing another turn or a settlement.
+    auto storage = ServiceStorage::open(d.config);
+    MIRA_CHECK(storage);
+    auto &store = storage.value();
+    auto page = store.events->read({session, {}, 4096});
+    MIRA_CHECK(page);
+    MIRA_CHECK(std::ranges::count_if(page.value().events, [&](const auto &event) {
+                   if (event.task_id != reader || event.payload.type != "MiraTaskAgentSettled")
+                       return false;
+                   const auto data = parse_json(event.payload.data);
+                   return data && data.value().find("outcome") &&
+                          *data.value().find("outcome") == JsonValue{"Completed"} &&
+                          !data.value().find("settlement_error");
+               }) == 1);
+    auto history = store.history(d.config, d.chat, "", wait_limit());
+    MIRA_CHECK(history && history.value().entries.size() == (sent ? 2u : 1u));
+    if (sent) {
+        const auto &entry = history.value().entries.back();
+        MIRA_CHECK(entry.find(operation) != std::string::npos &&
+                   entry.find(report) != std::string::npos);
+    }
+    const auto goals = store.goals->list(
+        {{store.principal.tenant_id, store.principal.user_id}, {}, 2, {}, GoalKind::Commitment});
+    MIRA_CHECK(goals && goals.value().records.size() == 1);
+    const auto &goal_record = goals.value().records.front();
+    const auto notice = request_text(choices[2]);
+    const auto start = notice.find("Commitment due notification");
+    MIRA_CHECK(start != std::string::npos &&
+               notice.find(goal_record.key.id.to_string(), start) != std::string::npos);
+    const auto *list = std::get_if<ToolResultPart>(&choices[5].input.back().content.back());
+    const auto *items = list ? list->result.find("commitments") : nullptr;
+    MIRA_CHECK(items && items->as_array() && items->as_array()->size() == 1);
+    const auto &pending = items->as_array()->front();
+    MIRA_CHECK(pending.find("id") &&
+               *pending.find("id") == JsonValue{goal_record.key.id.to_string()});
+    MIRA_CHECK(pending.find("state") && *pending.find("state") == JsonValue{"pending"});
+    MIRA_CHECK(pending.find("revision") &&
+               *pending.find("revision") ==
+                   JsonValue{static_cast<std::int64_t>(goal_record.revision) - (sent ? 1 : 0)});
+    MIRA_CHECK(goal_record.state == (sent ? GoalState::Fulfilled : GoalState::Pending));
+    MIRA_CHECK(goal_record.resolution.has_value() == sent);
+    if (sent) {
+        const auto *settled =
+            std::get_if<ToolResultPart>(&choices.back().input.back().content.back());
+        MIRA_CHECK(settled && !settled->failed && settled->result.find("evidence") &&
+                   *settled->result.find("evidence") ==
+                       JsonValue{goal_record.resolution->evidence.to_string()});
+    }
+    return 0;
+}
 } // namespace
 int main() {
+    MIRA_CHECK(due_report_delivery(DeliveryState::Delivered) == 0);
+    MIRA_CHECK(due_report_delivery(DeliveryState::NotSent) == 0);
     MIRA_CHECK(report_task(false, true) == 0);
     MIRA_CHECK(report_task(true, true) == 0);
     MIRA_CHECK(report_task(true, false) == 0);
