@@ -410,6 +410,14 @@ Result<ServiceAgents> ServiceAgents::assemble(const ServiceConfig &config,
         return remembered.error();
     ServiceAgents agents{storage.role_config(), storage.task_config(), storage.memory_config(),
                          std::move(work.value().inputs)};
+    for (const auto &[name, zone] : config.time_zones) {
+        GoalCalendarRule rule{
+            name, zone.rules_version, zone.valid_from, zone.valid_until, zone.initial_offset, {}};
+        for (const auto &change : zone.transitions)
+            rule.transitions.push_back({change.at, change.offset});
+        if (validate_goal_calendar(rule))
+            agents.roles.time_zones.emplace(name, std::move(rule));
+    }
     auto &loop = agents.roles.loop;
     loop.memory_time_window = config.memory_time_window;
     loop.memory_time_scan_interval = config.memory_time_scan_interval;

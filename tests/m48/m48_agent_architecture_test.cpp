@@ -79,11 +79,13 @@ class FakeCommitmentService final : public ICommitmentService {
         return failure(ErrorCode::NotFound, "commitment not found");
     }
 
-    Result<CommitmentMutationReceipt> create(std::string title, WallTimePoint due,
+    Result<CommitmentMutationReceipt> create(std::string title, std::optional<WallTimePoint> due,
                                              std::optional<std::chrono::milliseconds> interval,
-                                             EventId evidence, const OperationContext &) override {
+                                             EventId evidence, const OperationContext &,
+                                             std::optional<GoalCalendarRule> calendar) override {
         records.push_back({Id128::generate().to_string(), 1, CommitmentLifecycleState::Pending,
-                           std::move(title), due, std::nullopt, interval.has_value()});
+                           std::move(title), due, std::nullopt,
+                           interval.has_value() || calendar.has_value(), std::move(calendar)});
         return CommitmentMutationReceipt{records.back(), evidence};
     }
 

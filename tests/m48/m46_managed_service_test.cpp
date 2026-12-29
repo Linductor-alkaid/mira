@@ -864,8 +864,150 @@ int change_next_occurrence(bool skip) {
     }
     return 0;
 }
+
+int weekly_commitment_from_decision() {
+    using namespace std::chrono;
+    PublicDeployment d;
+    const auto today = floor<days>(Timestamp::now().wall);
+    const auto monday = today + (Monday - weekday{today}) + days{7};
+    const auto first = monday + 14h + 15min;
+    const auto second = first + 167h;
+    const auto third = second + 169h;
+    d.config.time_zones["Test/Eastern"] = {"rules-v1",
+                                           today - days{3},
+                                           monday + days{15},
+                                           -5h,
+                                           {{monday + days{6}, -4h}, {monday + days{13}, -5h}}};
+    d.script.outward->script = {send_message_call("decision", "weekly at 09:15"),
+                                text_response("noted")};
+    auto &decision = *d.script.decision;
+    decision.resolve_tool_names = true;
+    const auto weekly = [&](std::string zone, bool interval) {
+        JsonValue::Object args{{"title", "weekly review"},
+                               {"time_zone", std::move(zone)},
+                               {"weekday", 1},
+                               {"local_hour", 9},
+                               {"local_minute", 15},
+                               {"due_at_unix_nanos", wall_nanos(monday)}};
+        if (interval)
+            args.emplace_back("interval_ms", 604800000);
+        return commitment_tool_call("commitment_create", to_json_string(args));
+    };
+    decision.script = {weekly("Test/Missing", false), weekly("Test/Eastern", true),
+                       weekly("Test/Eastern", false), commitment_tool_call("commitment_list", "{}"),
+                       text_response("scheduled")};
+    auto opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened &&
+               completed(*opened.value(), opened.value()->receive(d.first, wait_limit())));
+    {
+        std::unique_lock lock(decision.mutex);
+        MIRA_CHECK(decision.cv.wait_for(lock, 5s, [&] { return decision.requests.size() >= 5; }));
+    }
+    MIRA_CHECK(opened.value()->close(wait_limit()).value().state == CloseState::Closed);
+    const auto requests = decision.recorded();
+    MIRA_CHECK(requests.size() == 5 &&
+               std::ranges::any_of(requests.front().tools, [](const auto &tool) {
+                   return tool.wire_name == "commitment_create" &&
+                          tool.description.find("Test/Eastern") != std::string::npos;
+               }));
+    const auto result = [&](std::size_t i) {
+        return std::get_if<ToolResultPart>(&requests[i].input.back().content.back());
+    };
+    MIRA_CHECK(result(1) && result(1)->failed && result(2) && result(2)->failed);
+    MIRA_CHECK(result(3) && !result(3)->failed && result(4) && !result(4)->failed);
+    const auto *record = result(3)->result.find("commitment");
+    const auto *list = result(4)->result.find("commitments");
+    MIRA_CHECK(record && list && list->as_array() && list->as_array()->size() == 1 &&
+               list->as_array()->front() == *record);
+    MIRA_CHECK(record->find("time_zone") &&
+               *record->find("time_zone") == JsonValue{"Test/Eastern"} && record->find("weekday") &&
+               *record->find("weekday") == JsonValue{1} && record->find("due_at_unix_nanos") &&
+               *record->find("due_at_unix_nanos") == JsonValue{wall_nanos(first)});
+
+    // Reopen the same plan without supplying any new rules. Use explicit state-service cutoffs
+    // rather than waiting three weeks or changing the process clock.
+    d.config.time_zones.clear();
+    auto storage = ServiceStorage::open(d.config);
+    MIRA_CHECK(storage);
+    auto &store = storage.value();
+    SqliteCommitmentService service(*store.goals,
+                                    {store.principal.tenant_id, store.principal.user_id});
+    for (const auto at : {first, second, third}) {
+        MIRA_CHECK(service.due(at - 1ms, {}).value().empty());
+        const auto due = service.due(at, {});
+        MIRA_CHECK(due && due.value().size() == 1);
+        const auto &item = due.value().front();
+        MIRA_CHECK(item.calendar && item.calendar->rules_version == "rules-v1" &&
+                   item.due_at == at);
+        MIRA_CHECK(service.notify_due(item.id, item.revision, at, EventId::generate(), at, {}));
+    }
+    const auto paused = service.list({});
+    MIRA_CHECK(paused && paused.value().size() == 1 && !paused.value().front().due_at &&
+               paused.value().front().calendar && service.due(third + days{7}, {}).value().empty());
+    return 0;
+}
+
+int weekly_due_on_open() {
+    using namespace std::chrono;
+    PublicDeployment d;
+    // The deployment went offline after the first Monday, before the offset changed.
+    const auto today = floor<days>(Timestamp::now().wall);
+    const auto monday = today - (weekday{today} - Monday) - days{14};
+    const GoalCalendarRule rule{"Test/Eastern",
+                                "rules-v1",
+                                monday - days{3},
+                                monday + days{9},
+                                -5h,
+                                {{monday + days{6}, -4h}},
+                                9h,
+                                1};
+    const GoalKey key{{TenantId{d.config.agent_id}, UserId{d.config.agent_id}}, Id128::generate()};
+    {
+        auto storage = ServiceStorage::open(d.config);
+        MIRA_CHECK(storage && storage.value().goals->create_plan(
+                                  key, {"weekly", EventId::generate(), monday, 0ms, rule}));
+        MIRA_CHECK(storage.value().goals->record_occurrence({key, 1, monday + 14h}, monday + 14h));
+    }
+    auto &decision = *d.script.decision;
+    decision.resolve_tool_names = true;
+    decision.script = {commitment_tool_call("commitment_list", "{}"),
+                       text_response("review the paused schedule")};
+    auto opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened);
+    {
+        std::unique_lock lock(decision.mutex);
+        MIRA_CHECK(decision.cv.wait_for(lock, 5s, [&] { return decision.requests.size() >= 2; }));
+    }
+    MIRA_CHECK(opened.value()->close(wait_limit()).value().state == CloseState::Closed);
+    const auto requests = decision.recorded();
+    MIRA_CHECK(requests.size() == 2 && d.script.task->recorded().empty() &&
+               d.script.outward->recorded().empty());
+    const auto *result = std::get_if<ToolResultPart>(&requests.back().input.back().content.back());
+    const auto *list = result ? result->result.find("commitments") : nullptr;
+    MIRA_CHECK(list && list->as_array() && list->as_array()->size() == 1);
+    const auto *paused = list->as_array()->front().find("calendar_paused");
+    MIRA_CHECK(paused && *paused == JsonValue{true});
+    auto storage = ServiceStorage::open(d.config);
+    MIRA_CHECK(storage);
+    const auto history = storage.value().goals->list_occurrence_history({key});
+    MIRA_CHECK(history && history.value().records.size() == 2);
+    for (const auto i : {0u, 1u}) {
+        const auto at = monday + 14h + i * 167h;
+        const auto &entry = history.value().records[i];
+        MIRA_CHECK(entry.recorded && !entry.dispatch && entry.key.scheduled_at == at);
+    }
+    const auto text = request_text(requests.front());
+    const auto start = text.find("Commitment due notification");
+    MIRA_CHECK(start != std::string::npos &&
+               text.find("Commitment due notification", start + 1) == std::string::npos &&
+               text.find(std::to_string(wall_nanos(monday + 14h + 167h)), start) !=
+                   std::string::npos);
+    return 0;
+}
 } // namespace
 int main() {
+    MIRA_CHECK(weekly_commitment_from_decision() == 0);
+    MIRA_CHECK(weekly_due_on_open() == 0);
     MIRA_CHECK(change_next_occurrence(false) == 0);
     MIRA_CHECK(change_next_occurrence(true) == 0);
     MIRA_CHECK(recurring_task_after_reopen() == 0);

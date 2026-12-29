@@ -35,6 +35,22 @@ JsonValue commitment_json(const CommitmentSnapshot &commitment) {
                              {"state", commitment_state_name(commitment.state)},
                              {"title", commitment.title},
                              {"recurring", commitment.recurring}};
+    if (commitment.calendar) {
+        const auto &rule = *commitment.calendar;
+        object.emplace_back("time_zone", rule.time_zone);
+        for (int day = 1; day <= 7; ++day) {
+            if (rule.weekdays == (1U << (day - 1))) {
+                object.emplace_back("weekday", day);
+                break;
+            }
+        }
+        const auto minutes = static_cast<std::int64_t>(rule.local_time_of_day.count());
+        object.emplace_back("local_hour", minutes / 60);
+        object.emplace_back("local_minute", minutes % 60);
+        object.emplace_back("rules_until_unix_nanos", wall_nanos(rule.valid_until));
+        if (!commitment.due_at && commitment.state == CommitmentLifecycleState::Pending)
+            object.emplace_back("calendar_paused", true);
+    }
     if (commitment.due_at)
         object.emplace_back(
             "due_at_unix_nanos",
@@ -95,18 +111,46 @@ Result<JsonValue> AgentRoleRuntime::commitment_result(Result<CommitmentMutationR
 Result<JsonValue> AgentRoleRuntime::create_commitment(const JsonValue &args,
                                                       const OperationContext &context) {
     const auto *title = args.find("title");
-    const auto *due = args.find("due_at_unix_nanos");
-    if (!title || !title->as_string() || !due || !due->as_integer())
-        return role_error(ErrorCode::InvalidArgument, "commitment title and due time are required");
+    if (!title || !title->as_string())
+        return role_error(ErrorCode::InvalidArgument, "commitment title is required");
+    std::optional<WallTimePoint> at;
+    if (const auto *due = args.find("due_at_unix_nanos")) {
+        if (!due->as_integer())
+            return role_error(ErrorCode::InvalidArgument, "expected a Unix timestamp");
+        at = WallTimePoint{std::chrono::nanoseconds{*due->as_integer()}};
+    }
     std::optional<std::chrono::milliseconds> interval;
     if (const auto *repeat = args.find("interval_ms")) {
         if (!repeat->as_integer())
             return role_error(ErrorCode::InvalidArgument, "interval_ms must be an integer");
         interval = std::chrono::milliseconds{*repeat->as_integer()};
     }
-    const WallTimePoint at{std::chrono::nanoseconds{*due->as_integer()}};
-    return commitment_result(
-        commitments_->create(*title->as_string(), at, interval, EventId::generate(), context));
+    const auto *zone = args.find("time_zone");
+    const auto *day = args.find("weekday");
+    const auto *hour = args.find("local_hour");
+    const auto *minute = args.find("local_minute");
+    std::optional<GoalCalendarRule> calendar;
+    if (zone || day || hour || minute) {
+        if (interval || !zone || !zone->as_string() || !day || !hour || !minute)
+            return role_error(ErrorCode::InvalidArgument,
+                              "weekly review needs time_zone, weekday, local_hour and "
+                              "local_minute, not interval_ms");
+        const auto weekday = day->as_integer().value_or(0);
+        const auto h = hour->as_integer().value_or(-1);
+        const auto m = minute->as_integer().value_or(-1);
+        if (weekday < 1 || weekday > 7 || h < 0 || h > 23 || m < 0 || m > 59)
+            return role_error(ErrorCode::InvalidArgument, "invalid local weekday or time");
+        const auto rule = time_zones_.find(*zone->as_string());
+        if (rule == time_zones_.end())
+            return role_error(ErrorCode::InvalidArgument, "time zone rules unavailable");
+        calendar = rule->second;
+        calendar->weekdays = static_cast<std::uint8_t>(1U << (weekday - 1));
+        calendar->local_time_of_day = std::chrono::minutes{h * 60 + m};
+    } else if (!at) {
+        return role_error(ErrorCode::InvalidArgument, "commitment due time is required");
+    }
+    return commitment_result(commitments_->create(
+        *title->as_string(), at, interval, EventId::generate(), context, std::move(calendar)));
 }
 
 Result<JsonValue> AgentRoleRuntime::adjust_commitment(const JsonValue &args,

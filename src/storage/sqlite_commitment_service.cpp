@@ -77,8 +77,10 @@ CommitmentSnapshot snapshot(const RecurringPlanRecord &record) {
     result.recurring = true;
     if (record.state == RecurringPlanState::Cancelled)
         result.state = CommitmentLifecycleState::Cancelled;
-    if (record.definition)
+    if (record.definition) {
         result.title = record.definition->title;
+        result.calendar = record.definition->calendar;
+    }
     if (record.next_at)
         result.due_at = to_wall_time(*record.next_at);
     return result;
@@ -235,18 +237,26 @@ SqliteCommitmentService::notify_due(std::string id, std::uint64_t expected_revis
 }
 
 Result<CommitmentMutationReceipt>
-SqliteCommitmentService::create(std::string title, WallTimePoint due_at,
+SqliteCommitmentService::create(std::string title, std::optional<WallTimePoint> due_at,
                                 std::optional<std::chrono::milliseconds> interval, EventId evidence,
-                                const OperationContext &context) {
+                                const OperationContext &context,
+                                std::optional<GoalCalendarRule> calendar) {
     if (auto checked = check_context(context); !checked)
         return checked.error();
-    const auto now = to_goal_time(Timestamp::now().wall);
-    const auto due = to_goal_time(due_at);
+    const auto wall = Timestamp::now().wall;
+    const auto now = to_goal_time(wall);
+    if ((!calendar && !due_at) || (calendar && interval))
+        return commitment_error(ErrorCode::InvalidArgument, "invalid commitment schedule");
+    // An inclusive calendar lower bound must never round back to an earlier occurrence.
+    const auto due = calendar ? std::chrono::ceil<std::chrono::milliseconds>(due_at.value_or(wall))
+                              : to_goal_time(*due_at);
     if (due < now)
         return commitment_error(ErrorCode::InvalidArgument, "commitment due time is in the past");
     const GoalKey key{owner_, Id128::generate()};
-    if (interval) {
-        auto plan = store_.create_plan(key, {std::move(title), evidence, due, *interval});
+    if (interval || calendar) {
+        auto plan = store_.create_plan(key, {std::move(title), evidence, due,
+                                             interval.value_or(std::chrono::milliseconds{0}),
+                                             std::move(calendar)});
         if (!plan)
             return plan.error();
         return CommitmentMutationReceipt{snapshot(plan.value()), evidence};

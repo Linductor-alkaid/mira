@@ -32,9 +32,10 @@ class SqliteCommitmentService final : public ICommitmentService {
                EventId evidence, WallTimePoint notified_at, const OperationContext &) override;
 
     [[nodiscard]] Result<CommitmentMutationReceipt>
-    create(std::string title, WallTimePoint due_at,
+    create(std::string title, std::optional<WallTimePoint> due_at,
            std::optional<std::chrono::milliseconds> interval, EventId evidence,
-           const OperationContext &) override;
+           const OperationContext &,
+           std::optional<GoalCalendarRule> calendar = std::nullopt) override;
 
     [[nodiscard]] Result<CommitmentMutationReceipt>
     adjust(const CommitmentAdjustment &, EventId evidence,

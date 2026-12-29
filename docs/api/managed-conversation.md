@@ -2,7 +2,7 @@
 
 > 状态：Active · 版本：1.0.0 开发契约 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
-> 工作项：[M46-04、M46-05](../plans/m46-conversation-capability.md) · 依据：[DEC-301](../decisions/DEC-301-conversation-cutover.md)、[DEC-321](../decisions/DEC-321-real-service-dependencies.md)
+> 工作项：[M46-04、M46-05](../plans/m46-conversation-capability.md)、[M47-02m](../plans/m47-task-convergence.md) · 依据：[DEC-301](../decisions/DEC-301-conversation-cutover.md)、[DEC-321](../decisions/DEC-321-real-service-dependencies.md)
 
 [`ManagedConversation::open`](../../src/host/host_service.cpp) 装配同一部署的存储、记忆、任务与对外/决策角色。`receive` 只负责收件。**只有显式工具行动能产生渠道输出；收到普通模型正文时没有默认收件人。** 以下是[公开接口](../../include/mira/managed_conversation.hpp)的开发契约，验证范围见 [M46 §2.16](../plans/m46-conversation-capability.md)。只使用隔离目录，不迁移旧数据，不回退到独立循环。
 
@@ -19,11 +19,26 @@
 | `tools` | 仅可信本地工具：`HostTool{name, description, parameters, invoke, has_side_effects}`。`invoke` 接收结构化参数与 `OperationContext`，返回 `Result<JsonValue>`；缺处理器、重复或占用保留名会导致启动失败 |
 | `basic_tools` | 可选[平台操作](../../include/mira/basic_tool_adapter.hpp)。提供 `exec` 即可用命令；`snapshot` 支持 `read`、`grep`；再提供原子比较并替换的 `commit` 才有 `write`、`edit` |
 | `memory_time_window`、`memory_time_scan_interval` | 时间窗口与扫描间隔（毫秒）。两者均为正时由 Mira 周期整理已结算的历史前缀。默认零不启动时间扫描，不影响上下文长度触发，不是遗忘规则 |
+| `time_zones` | 可选的具名时区规则快照，供决策角色新建当地时间周约。默认空，不影响一次约定、固定间隔或已有周约 |
 | `memory_bytes`、`changed` | 文件字节预算和可选变化通知。通知仅提醒重新查询，不表示受理或送达；不得阻塞回调 |
 
 [M46-04b](../plans/m46-conversation-capability.md) 的内部装配要求 `memory_bytes` 为正且满足 SQLite 容量要求。记忆库与事件日志各有该字节上限，不是目录总限额。`changed` 会在受理或对外处理结算后提示，可能重复或并发，不能从中同步关闭服务。回调抛异常不改变结果。
 
 平台操作由 Mira 封装成工具，与可信本地工具共用目录、派发和反馈。适配器在实际操作时复核资源、协作取消并返回有界结果。读错不能报不存在，文件版本须能识别外部修改；局部观察不授予整写资格。`exec` 无须先尝试专用工具。这里不接受用第三方工具自述替代副作用审查，也不从 `HostTool` 自动派生社会渠道。
+
+### 为周约提供时区数据
+
+宿主在 `open` 前填入需要的 [TimeZoneSnapshot](../../include/mira/managed_conversation.hpp#L108)。以下只示范数据格式，实际部署应使用平台取得的有版本的规则：
+
+```cpp
+using namespace std::chrono;
+config.time_zones["Asia/Shanghai"] = {
+    "example-2026", sys_days{year{2026}/1/1}, sys_days{year{2028}/1/1}, hours{8}, {}};
+```
+
+`valid_from`、`valid_until` 是 UTC 毫秒时刻，覆盖左闭右开区间。`initial_offset` 和每个转换点的 `offset` 是当地时间相对 UTC 的分钟差，从转换时刻 `at` 起使用新值。按[日历规则](../../src/context/goal_calendar.cpp#L48)，名称和版本各为 1–64 个 ASCII 字母、数字或 `/ - _ + .`；覆盖最多 1830 天，转换点按时刻严格递增，最多 128 个。规则须覆盖首次排期下界之前至少两天，并能算出首期。
+
+Mira 只向决策角色列出通过格式校验的名称。无效快照不阻止启动；缺少指定规则或算不出首期时建约失败，不回退到设备本地时区或固定间隔。宿主不解析承诺、不计算到期日，也不定时调用 `receive`。周约保存建约时的快照，重开不自动换版；覆盖耗尽只暂停该计划。见[决策工具与通知](../design/task-convergence.md)和 [DEC-132](../decisions/DEC-132-calendar-goal-plans.md)。
 
 ### 一份模型目录，四个角色各自选择
 

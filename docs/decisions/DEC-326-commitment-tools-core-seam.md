@@ -24,7 +24,7 @@ M48-12 需要由决策智能体查询、调整、撤销和记录履行约定，�
 2. **只有决策智能体获得约定工具。**
    `commitment_list` 是只读工具；`commitment_create`、`commitment_adjust`、`commitment_cancel` 和
    `commitment_fulfill` 是有副作用工具。M47-02h 按 DEC-325 第 5 条解除 M48 切片的建约限制：
-   仅显式建约才写入一次约定或固定间隔计划。文字答复和定时消息不建约。建约与到期均不建任务，
+   仅显式建约才写入一次约定或固定间隔计划，M47-02m 扩展到指定时区周约。文字答复和定时消息不建约。建约与到期均不建任务，
    决策智能体仍需通过 `create_task` 自主决定是否执行工作。
 3. **建约产生初始 revision，修改既有约定携带期望 revision。**
    Core 为建约、调整或结算生成唯一 `EventId`，交给 `ICommitmentService`。服务只有在
@@ -95,3 +95,9 @@ M48-12 需要由决策智能体查询、调整、撤销和记录履行约定，�
 决策沿用 `commitment_adjust`。传入 `id`、`revision` 和 `occurrence_at_unix_nanos`（列表或回执中当前的 `due_at_unix_nanos`），另以 `due_at_unix_nanos` 指定新时刻，显式 `null` 只撤销本期。不带期次时，单独改名保留当前进度和单期改期；显式给出新起点则按 [DEC-130](DEC-130-durable-recurring-goal-plans.md) 重设整项。`commitment_cancel` 撤销整项。单期不修改标题、期限或重复规则。正常推进不递增版本，所以仅凭版本不能识别本期。
 
 本次实现限尚未到期的下一期。新时刻须在未来且早于原下期；跨期重排不在本项内。目标库 1.14 在原计划行保留改期前的 `original_at`，实际通知仍读 `next_at`。再次改期沿用原时刻；撤销或通知后回到原节奏。复用计划修订与证据，不拆出一次性约定、不新增调度器，不把撤销写成已通知或已履行。依据 [G-02](../design/product-requirements.md)、[S05](../design/implementation-sequence.md)。
+
+## M47-02m · 显式建立当地时间周约（2026-12-21）
+
+按 [G-02](../design/product-requirements.md)、[DEC-132](DEC-132-calendar-goal-plans.md) 和 [DEC-303](DEC-303-task-convergence.md)，`ServiceConfig.time_zones` 只提供按名称索引的时区规则快照。决策角色沿用 `commitment_create`，指定 `time_zone`、`weekday`（周一至周日为 1–7）、`local_hour`、`local_minute`，与固定间隔互斥。`due_at_unix_nanos` 在周约中仅作首次 UTC 下界，省略从现在算。模型不生成偏移表，宿主不解析承诺、不调度任务。
+
+目标库沿用日历计划与期次事务，计划保存当时选用的规则，重开不重解释。无匹配规则或不能计算首期，工具直接反馈失败，不建替代计划。既有计划耗尽覆盖后保留在列表，下一期为空，不影响其他约定。只复用已有决策通知，不恢复终答分类器。规则续供和在途改撤另验。

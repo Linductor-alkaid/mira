@@ -86,6 +86,7 @@ struct AgentRoleRuntimeConfig final {
     // Durable commitment state is supplied by the state/host layer. Core only
     // exposes the decision-role seam and never includes a storage backend.
     std::function<std::shared_ptr<ICommitmentService>(const PrincipalContext &)> commitments;
+    std::map<std::string, GoalCalendarRule> time_zones;
     AgentRoleLoopConfig loop;
 };
 
@@ -289,6 +290,7 @@ class AgentRoleRuntime final : public std::enable_shared_from_this<AgentRoleRunt
     std::function<Result<std::string>(EventId)> read_input_;
     RetrievalBudget context_retrieval_budget_{};
     std::shared_ptr<ICommitmentService> commitments_;
+    std::map<std::string, GoalCalendarRule> time_zones_;
     std::shared_ptr<MemoryAgentService> memory_agent_;
     std::unique_ptr<memory_recording_detail::PeriodicRecoveryTimer> memory_time_window_timer_;
     std::chrono::milliseconds memory_time_window_{};

@@ -93,6 +93,7 @@ AgentRoleRuntime::AgentRoleRuntime(kairo::Executor &executor, RuntimeId runtime_
     outward_settled_ = std::move(loop_config.outward_settled);
     external_publisher_ = std::move(loop_config.external_publisher);
     context_retrieval_budget_ = loop_config.context_retrieval_budget;
+    time_zones_ = std::move(config.time_zones);
     if (config.commitments)
         commitments_ = config.commitments(principal);
     gateway_->set_context_supplier(
@@ -334,15 +335,24 @@ AgentRoleRuntime::role_tools(AgentRole role, const std::shared_ptr<TaskAgentRunt
         BuiltinToolSpec create;
         create.wire_name = "commitment_create";
         create.description =
-            "Schedule a commitment for decision review at a future Unix time in nanoseconds. "
-            "Omit interval_ms for one occurrence; set it to repeat at a fixed interval. "
-            "This does not start a task.";
+            "Schedule decision review, not a task. Set due_at_unix_nanos for one occurrence or "
+            "add interval_ms for fixed repetition. For weekly local time use time_zone, weekday "
+            "(Monday=1), local_hour and local_minute instead. Optional due_at_unix_nanos then "
+            "sets the earliest start (default now). Available zones:";
+        if (time_zones_.empty())
+            create.description += " none";
+        for (const auto &zone : time_zones_)
+            create.description += " " + zone.first;
         create.has_side_effects = true;
         create.parameters_schema = JsonSchema{parse_json(R"({"type":"object","properties":{
             "title":{"type":"string","minLength":1},
             "due_at_unix_nanos":{"type":"integer","minimum":1},
+            "time_zone":{"type":"string","minLength":1},
+            "weekday":{"type":"integer","minimum":1,"maximum":7},
+            "local_hour":{"type":"integer","minimum":0,"maximum":23},
+            "local_minute":{"type":"integer","minimum":0,"maximum":59},
             "interval_ms":{"type":"integer","minimum":1000,"maximum":31536000000}},
-            "required":["title","due_at_unix_nanos"],"additionalProperties":false})")
+            "required":["title"],"additionalProperties":false})")
                                                   .value()};
         auto created = registry->register_tool(
             std::move(create), [this](const JsonValue &args, const OperationContext &caller) {

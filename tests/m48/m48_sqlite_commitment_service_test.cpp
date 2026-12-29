@@ -256,6 +256,34 @@ int occurrence_changes_keep_the_original_schedule() {
     return 0;
 }
 
+int calendar_starts_at_the_first_covered_weekday() {
+    using namespace std::chrono;
+    GoalFixture fixture(4, 4);
+    MIRA_CHECK(fixture.reopen());
+    SqliteCommitmentService service(*fixture.store, fixture.owner);
+    const auto today = floor<days>(Timestamp::now().wall);
+    const auto tomorrow = today + days{1};
+    const auto day = weekday{tomorrow}.iso_encoding();
+    const GoalCalendarRule rule{"Test/East",
+                                "v1",
+                                today - days{3},
+                                today + days{10},
+                                8h,
+                                {},
+                                9h,
+                                static_cast<std::uint8_t>(1U << (day - 1))};
+    const auto create = [&](std::optional<WallTimePoint> bound) {
+        return service.create("review", bound, std::nullopt, EventId::generate(), context(), rule);
+    };
+    const auto first = tomorrow + 1h;
+    const auto immediate = create(std::nullopt);
+    MIRA_CHECK(immediate && immediate.value().commitment.due_at == first);
+    const auto after = create(first + 1ns);
+    MIRA_CHECK(after && after.value().commitment.due_at == first + days{7});
+    MIRA_CHECK(!create(first + days{8}) && service.list(context()).value().size() == 2);
+    return 0;
+}
+
 int adapter_rejects_cancelled_operation() {
     GoalFixture fixture(4, 4);
     MIRA_CHECK(fixture.reopen());
@@ -278,5 +306,6 @@ int main() {
            adapter_discovers_only_due_pending_commitments() +
            due_notification_schema_migrates_from_previous_version() +
            recurring_plan_adjustment_preserves_interval_and_cancellation_stops_it() +
-           occurrence_changes_keep_the_original_schedule() + adapter_rejects_cancelled_operation();
+           occurrence_changes_keep_the_original_schedule() +
+           calendar_starts_at_the_first_covered_weekday() + adapter_rejects_cancelled_operation();
 }

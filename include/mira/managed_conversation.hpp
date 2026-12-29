@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -103,6 +104,20 @@ struct AgentModelConfig final {
     std::vector<std::string> candidates{};
 };
 
+// UTC coverage is [valid_from, valid_until). Each new offset applies from `at`.
+struct TimeZoneSnapshot final {
+    using Instant = std::chrono::sys_time<std::chrono::milliseconds>;
+    struct Transition final {
+        Instant at{};
+        std::chrono::minutes offset{};
+    };
+    std::string rules_version;
+    Instant valid_from{};
+    Instant valid_until{};
+    std::chrono::minutes initial_offset{};
+    std::vector<Transition> transitions{};
+};
+
 struct ServiceConfig final {
     kairo::Executor &executor;
     std::filesystem::path data_directory;
@@ -121,6 +136,8 @@ struct ServiceConfig final {
     // Both positive to record settled prefixes by age as well as by context length.
     std::chrono::milliseconds memory_time_window{};
     std::chrono::milliseconds memory_time_scan_interval{};
+    // Named offset rules for new local commitments. Mira owns the schedules.
+    std::map<std::string, TimeZoneSnapshot> time_zones{};
 };
 
 enum class CloseState { Unknown, Draining, Closed, ClosedWithPendingEffects };

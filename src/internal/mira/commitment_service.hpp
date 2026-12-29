@@ -1,6 +1,7 @@
 #pragma once
 
 #include <mira/core_contracts.hpp>
+#include <mira/goal_calendar.hpp>
 
 #include <chrono>
 #include <cstdint>
@@ -32,6 +33,7 @@ struct CommitmentSnapshot final {
     std::optional<WallTimePoint> due_at;
     std::optional<WallTimePoint> expires_at;
     bool recurring = false;
+    std::optional<GoalCalendarRule> calendar = std::nullopt;
 };
 
 struct CommitmentAdjustment final {
@@ -81,9 +83,9 @@ class ICommitmentService {
     // `evidence` is allocated by the caller and must be durably associated by
     // the implementation with the successful state change before returning.
     [[nodiscard]] virtual Result<CommitmentMutationReceipt>
-    create(std::string title, WallTimePoint due_at,
+    create(std::string title, std::optional<WallTimePoint> due_at,
            std::optional<std::chrono::milliseconds> interval, EventId evidence,
-           const OperationContext &) = 0;
+           const OperationContext &, std::optional<GoalCalendarRule> calendar = std::nullopt) = 0;
 
     [[nodiscard]] virtual Result<CommitmentMutationReceipt>
     adjust(const CommitmentAdjustment &, EventId evidence, const OperationContext &) = 0;
