@@ -673,8 +673,127 @@ int due_report_delivery(DeliveryState channel_state) {
     }
     return 0;
 }
+
+int recurring_task_after_reopen() {
+    PublicDeployment d;
+    const auto env =
+        std::static_pointer_cast<adapters::simulator::SimulatorEnvironment>(d.config.environment);
+    const std::string goal = "Refresh the dashboard";
+    d.script.outward->script = {send_message_call("decision", goal), text_response("noted")};
+    auto &decision = *d.script.decision;
+    decision.resolve_tool_names = true;
+    for (int i = 0; i < 2; ++i) {
+        d.script.task->script.push_back(
+            text_response(R"({"action":"tap","x":0.4,"y":0.6,"reason":"refresh"})"));
+        d.script.task->script.push_back(
+            text_response(R"({"action":"done","effect_confirmed":true,"reason":"refreshed"})"));
+    }
+    auto opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened);
+    const auto first = std::chrono::floor<std::chrono::milliseconds>(Timestamp::now().wall + 1s);
+    constexpr auto interval = 1500ms;
+    decision.script = {
+        commitment_tool_call("commitment_create", to_json_string(JsonValue::Object{
+                                                      {"title", goal},
+                                                      {"due_at_unix_nanos", wall_nanos(first)},
+                                                      {"interval_ms", interval.count()}})),
+        text_response("scheduled"),
+        create_task_call(goal),
+        text_response("first started"),
+        text_response("skip this occurrence"),
+        create_task_call(goal),
+        text_response("third started")};
+    MIRA_CHECK(completed(*opened.value(),
+                         opened.value()->receive({d.first.input, goal, {}}, wait_limit())));
+
+    // Restart after the first task. Only Mira's timer can deliver the next two occurrences.
+    const auto log = d.config.data_directory / d.config.agent_id.to_string() / "events/events.log";
+    for (const bool reopen : {false, true}) {
+        const auto offset = reopen ? std::filesystem::file_size(log) : 0;
+        if (reopen) {
+            opened = ManagedConversation::open(d.config);
+            MIRA_CHECK(opened);
+        }
+        const auto until = wait_limit().deadline;
+        {
+            std::unique_lock lock(decision.mutex);
+            MIRA_CHECK(decision.cv.wait_until(
+                lock, until, [&] { return decision.requests.size() >= (reopen ? 7u : 4u); }));
+        }
+        while (!logged(log, "MiraTaskAgentSettled", offset) &&
+               std::chrono::steady_clock::now() < until)
+            std::this_thread::sleep_for(10ms);
+        MIRA_CHECK(logged(log, "MiraTaskAgentSettled", offset));
+        MIRA_CHECK(opened.value()->close(wait_limit()).value().state == CloseState::Closed);
+        MIRA_CHECK(env->executed_inputs().size() == (reopen ? 2u : 1u));
+    }
+    const auto choices = decision.recorded();
+    MIRA_CHECK(choices.size() == 7 && d.script.outward->recorded().size() == 2 &&
+               d.script.task->recorded().size() == 4);
+    auto storage = ServiceStorage::open(d.config);
+    MIRA_CHECK(storage);
+    auto &store = storage.value();
+    const auto plans = store.goals->list_active_plans(
+        {{store.principal.tenant_id, store.principal.user_id}, 2, {}});
+    MIRA_CHECK(plans && plans.value().records.size() == 1);
+    const auto &plan = plans.value().records.front();
+    MIRA_CHECK(plan.next_at == first + 3 * interval);
+    const auto history = store.goals->list_occurrence_history({plan.key});
+    MIRA_CHECK(history && history.value().records.size() == 3);
+    auto due = first;
+    auto occurrence = history.value().records.begin();
+    for (const auto request : {2u, 4u, 5u}) {
+        const auto &entry = *occurrence++;
+        MIRA_CHECK(entry.recorded && !entry.dispatch && entry.key.plan_revision == plan.revision &&
+                   entry.key.scheduled_at == due);
+        const auto text = request_text(choices[request]);
+        const auto notice = text.rfind("Commitment due notification");
+        MIRA_CHECK(notice != std::string::npos &&
+                   text.find("plan:" + plan.key.id.to_string(), notice) != std::string::npos &&
+                   text.find(std::to_string(wall_nanos(due)), notice) != std::string::npos);
+        due += interval;
+    }
+    // One outward handoff and three distinct notifications, even if inbox items are batched.
+    const auto messages = store.events->read({agent_role_session(store.runtime_id), {}, 4096});
+    MIRA_CHECK(messages);
+    std::set<std::string> delivered;
+    for (const auto &event : messages.value().events) {
+        if (event.payload.type != "MiraAgentMessageDelivered")
+            continue;
+        const auto data = parse_json(event.payload.data);
+        const auto *id = data ? data.value().find("message_id") : nullptr;
+        MIRA_CHECK(id && id->as_string() && delivered.insert(*id->as_string()).second);
+    }
+    MIRA_CHECK(delivered.size() == 4);
+    // Neither the skipped occurrence nor replaying the first on open may add a task.
+    std::set<std::string> started;
+    for (const auto request : {3u, 6u}) {
+        const auto *result =
+            std::get_if<ToolResultPart>(&choices[request].input.back().content.back());
+        const auto *id = result ? result->result.find("task_id") : nullptr;
+        MIRA_CHECK(id && id->as_string() && started.insert(*id->as_string()).second);
+    }
+    const auto sources = store.events->read_sources({"MiraTaskAgentSettled", store.runtime_id});
+    MIRA_CHECK(sources);
+    for (const auto &source : sources.value().sources) {
+        const auto page = store.events->read({source.session, {}, 4096});
+        MIRA_CHECK(page);
+        for (const auto &event : page.value().events) {
+            if (event.payload.type != "MiraTaskAgentSettled")
+                continue;
+            const auto data = parse_json(event.payload.data);
+            MIRA_CHECK(event.task_id && started.erase(event.task_id->to_string()) == 1 && data &&
+                       data.value().find("outcome") &&
+                       *data.value().find("outcome") == JsonValue{"Completed"} &&
+                       !data.value().find("settlement_error"));
+        }
+    }
+    MIRA_CHECK(started.empty());
+    return 0;
+}
 } // namespace
 int main() {
+    MIRA_CHECK(recurring_task_after_reopen() == 0);
     MIRA_CHECK(due_report_delivery(DeliveryState::Delivered) == 0);
     MIRA_CHECK(due_report_delivery(DeliveryState::NotSent) == 0);
     MIRA_CHECK(report_task(false, true) == 0);

@@ -1,6 +1,6 @@
 # 任务收敛：谁承接工作，什么才算做完
 
-> 状态：Accepted · 版本：1.12 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Accepted · 版本：1.13 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
 > 工作项：[M43-03](../plans/m43-convergence-plan.md) · 决策：[DEC-303](../decisions/DEC-303-task-convergence.md)
 >
@@ -8,7 +8,7 @@
 
 > [DEC-325](../decisions/DEC-325-role-messages-and-continuity.md) 替代下文的到期直启和专用续派设计。
 > [M48-03](../plans/m48-agent-architecture.md) 已撤销旧执行路径。到期只应通知决策角色，
-> 决策可不履行。M47-02h 已接入决策建约与到期通知，02i 已验受控任务执行，02j 已验一次约定在受控渠道送达和明确未发送时的不同结算。下文引用 `a636079` 的内容为撤销前的证据。
+> 决策可不履行。M47-02h 已接入决策建约与到期通知，02i 已验受控任务执行，02j 已验一次约定在受控渠道送达和明确未发送时的不同结算，02k 已验固定间隔计划跨正常重开的逐期选择。下文引用 `a636079` 的内容为撤销前的证据。
 
 **收到“每周一发已核对的报表”后，答复、登记、到期复核、核对完成、报表送达是五件不同的事。**
 到期工作与当下工作应共用任务推进。提醒的交付可以是目标本身，但报表还需导出和核对；不能从一句答复推断这些步骤已完成。
@@ -60,6 +60,8 @@
 **M47-02j 报表做好、报表送达、约定履行分别取证。** [入口联验](../../tests/m48/m46_managed_service_test.cpp#L521)中，决策给任务的目标是导出、核对并把结果交给对外角色。任务通过 [send_message](../../src/model/task_agent_runtime.cpp#L110) 交接，不用任务终态触发发布。对外角色选择 `publish_external`，再用同一个消息工具告知决策角色[渠道结果](../../src/host/service_storage.cpp#L298)。只有确认送达的内容进入[对外历史](../../src/host/service_intake.cpp#L468)。
 
 两种结果下，决策角色查询到的原约定都仍是待履行。测试脚本在收到送达操作号后，使用原约定 ID 和当前 revision 调用 `commitment_fulfill`；明确未发送则保留待履行。[结算证据号](../../src/model/agent_role_runtime_commitments.cpp#L146)记录的是决策，并非渠道操作号。是否通知、何时履行由角色选择，框架不从任务终态或回执自动核销，也不校验模型的履约判断是否正确。
+
+**M47-02k 计划推进和当期执行分开。** [到期处理](../../src/model/agent_role_runtime_commitments.cpp#L192)先持久排入通知，再[记录期次](../../src/storage/sqlite_commitment_service.cpp#L200)并投递。期次记录只证明已处理该到期点，不是履行凭据。[固定间隔联验](../../tests/m48/m46_managed_service_test.cpp#L677)中，首期任务完成后正常重开，第二期决策不建任务，第三期重新建任务。三期共用原计划，下一到期点继续推进。这里的跳过是不行动，不是撤销本期或整项计划。
 
 **正式任务与父子组件的区别。** [任务运行时](../../src/model/task_agent_runtime.cpp#L257)使用环境 `AgentLoop` 和带日志的动作派发器；M46-04e 后由任务智能体根据新观察分别判断上一动作效果和当前目标，不注入验收器。它未接入 [SubagentCoordinator::start_parent](../../src/model/subagent.cpp#L259)。下述组件证据不能替代正式任务的派遣验收。
 
