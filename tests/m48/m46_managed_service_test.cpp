@@ -792,6 +792,27 @@ int recurring_task_after_reopen() {
     return 0;
 }
 
+auto adjust_next_occurrence(bool skip, WallTimePoint moved) {
+    return [skip, moved](const ModelRequest &request) {
+        const auto *result = std::get_if<ToolResultPart>(&request.input.back().content.back());
+        const auto *plan = result ? result->result.find("commitment") : nullptr;
+        const auto *list = result ? result->result.find("commitments") : nullptr;
+        if (list && list->as_array() && list->as_array()->size() == 1)
+            plan = &list->as_array()->front();
+        if (plan && plan->find("revision") && *plan->find("revision") == JsonValue{1} &&
+            plan->find("id") && plan->find("due_at_unix_nanos")) {
+            return commitment_tool_call(
+                "commitment_adjust",
+                to_json_string(JsonValue::Object{
+                    {"id", *plan->find("id")},
+                    {"revision", *plan->find("revision")},
+                    {"occurrence_at_unix_nanos", *plan->find("due_at_unix_nanos")},
+                    {"due_at_unix_nanos", skip ? JsonValue{} : JsonValue{wall_nanos(moved)}}}));
+        }
+        return text_response("reviewed");
+    };
+}
+
 int change_next_occurrence(bool skip) {
     PublicDeployment d;
     d.script.outward->script = {send_message_call("decision", "review dashboard schedule"),
@@ -808,21 +829,7 @@ int change_next_occurrence(bool skip) {
         to_json_string(JsonValue::Object{{"title", "dashboard"},
                                          {"due_at_unix_nanos", wall_nanos(first)},
                                          {"interval_ms", interval.count()}}))};
-    decision.continuation = [skip, moved](const ModelRequest &request) {
-        const auto *result = std::get_if<ToolResultPart>(&request.input.back().content.back());
-        const auto *plan = result ? result->result.find("commitment") : nullptr;
-        if (plan && plan->find("revision") && *plan->find("revision") == JsonValue{1} &&
-            plan->find("id") && plan->find("due_at_unix_nanos")) {
-            return commitment_tool_call(
-                "commitment_adjust",
-                to_json_string(JsonValue::Object{
-                    {"id", *plan->find("id")},
-                    {"revision", *plan->find("revision")},
-                    {"occurrence_at_unix_nanos", *plan->find("due_at_unix_nanos")},
-                    {"due_at_unix_nanos", skip ? JsonValue{} : JsonValue{wall_nanos(moved)}}}));
-        }
-        return text_response("reviewed");
-    };
+    decision.continuation = adjust_next_occurrence(skip, moved);
     MIRA_CHECK(completed(*opened.value(), opened.value()->receive(d.first, wait_limit())));
     const auto reached = [&](std::size_t count) {
         std::unique_lock lock(decision.mutex);
@@ -865,7 +872,9 @@ int change_next_occurrence(bool skip) {
     return 0;
 }
 
-int weekly_commitment_from_decision() {
+enum class WeeklyChange { None, Move, Skip };
+
+int weekly_commitment_from_decision(WeeklyChange change) {
     using namespace std::chrono;
     PublicDeployment d;
     const auto today = floor<days>(Timestamp::now().wall);
@@ -894,18 +903,26 @@ int weekly_commitment_from_decision() {
         return commitment_tool_call("commitment_create", to_json_string(args));
     };
     decision.script = {weekly("Test/Missing", false), weekly("Test/Eastern", true),
-                       weekly("Test/Eastern", false), commitment_tool_call("commitment_list", "{}"),
-                       text_response("scheduled")};
+                       weekly("Test/Eastern", false),
+                       commitment_tool_call("commitment_list", "{}")};
+    const auto moved = first + 24h;
+    const bool adjust = change != WeeklyChange::None;
+    const auto count = adjust ? 6u : 5u;
+    if (adjust)
+        decision.continuation = adjust_next_occurrence(change == WeeklyChange::Skip, moved);
+    else
+        decision.script.push_back(text_response("scheduled"));
     auto opened = ManagedConversation::open(d.config);
     MIRA_CHECK(opened &&
                completed(*opened.value(), opened.value()->receive(d.first, wait_limit())));
     {
         std::unique_lock lock(decision.mutex);
-        MIRA_CHECK(decision.cv.wait_for(lock, 5s, [&] { return decision.requests.size() >= 5; }));
+        MIRA_CHECK(
+            decision.cv.wait_for(lock, 5s, [&] { return decision.requests.size() >= count; }));
     }
     MIRA_CHECK(opened.value()->close(wait_limit()).value().state == CloseState::Closed);
     const auto requests = decision.recorded();
-    MIRA_CHECK(requests.size() == 5 &&
+    MIRA_CHECK(requests.size() == count &&
                std::ranges::any_of(requests.front().tools, [](const auto &tool) {
                    return tool.wire_name == "commitment_create" &&
                           tool.description.find("Test/Eastern") != std::string::npos;
@@ -924,6 +941,14 @@ int weekly_commitment_from_decision() {
                *record->find("weekday") == JsonValue{1} && record->find("due_at_unix_nanos") &&
                *record->find("due_at_unix_nanos") == JsonValue{wall_nanos(first)});
 
+    if (adjust) {
+        MIRA_CHECK(result(5) && !result(5)->failed);
+        const auto *changed = result(5)->result.find("commitment");
+        MIRA_CHECK(changed && changed->find("due_at_unix_nanos") &&
+                   *changed->find("due_at_unix_nanos") ==
+                       JsonValue{wall_nanos(change == WeeklyChange::Skip ? second : moved)});
+    }
+
     // Reopen the same plan without supplying any new rules. Use explicit state-service cutoffs
     // rather than waiting three weeks or changing the process clock.
     d.config.time_zones.clear();
@@ -932,18 +957,30 @@ int weekly_commitment_from_decision() {
     auto &store = storage.value();
     SqliteCommitmentService service(*store.goals,
                                     {store.principal.tenant_id, store.principal.user_id});
-    for (const auto at : {first, second, third}) {
+    std::vector<WallTimePoint> expected{second, third};
+    if (change != WeeklyChange::Skip)
+        expected.insert(expected.begin(), adjust ? moved : first);
+    for (const auto at : expected) {
         MIRA_CHECK(service.due(at - 1ms, {}).value().empty());
         const auto due = service.due(at, {});
         MIRA_CHECK(due && due.value().size() == 1);
         const auto &item = due.value().front();
         MIRA_CHECK(item.calendar && item.calendar->rules_version == "rules-v1" &&
-                   item.due_at == at);
+                   item.due_at == at && item.revision == (adjust ? 2u : 1u));
         MIRA_CHECK(service.notify_due(item.id, item.revision, at, EventId::generate(), at, {}));
     }
     const auto paused = service.list({});
     MIRA_CHECK(paused && paused.value().size() == 1 && !paused.value().front().due_at &&
                paused.value().front().calendar && service.due(third + days{7}, {}).value().empty());
+    const auto plans = store.goals->list_active_plans(
+        {{store.principal.tenant_id, store.principal.user_id}, 2, {}});
+    MIRA_CHECK(plans && plans.value().records.size() == 1);
+    const auto &plan = plans.value().records.front();
+    MIRA_CHECK(!plan.original_at && !plan.next_at);
+    const auto history = store.goals->list_occurrence_history({plan.key});
+    MIRA_CHECK(history && history.value().records.size() == expected.size());
+    for (std::size_t i = 0; i < expected.size(); ++i)
+        MIRA_CHECK(history.value().records[i].key.scheduled_at == expected[i]);
     return 0;
 }
 
@@ -1006,7 +1043,8 @@ int weekly_due_on_open() {
 }
 } // namespace
 int main() {
-    MIRA_CHECK(weekly_commitment_from_decision() == 0);
+    for (auto change : {WeeklyChange::None, WeeklyChange::Move, WeeklyChange::Skip})
+        MIRA_CHECK(weekly_commitment_from_decision(change) == 0);
     MIRA_CHECK(weekly_due_on_open() == 0);
     MIRA_CHECK(change_next_occurrence(false) == 0);
     MIRA_CHECK(change_next_occurrence(true) == 0);

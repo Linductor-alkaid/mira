@@ -240,7 +240,7 @@ struct RecurringPlanRecord final {
     std::optional<RecurringPlanDefinition> definition;
     std::optional<GoalTime> next_at;
     std::optional<RecurringPlanCancellation> cancellation;
-    // Only present while next_at overrides a single fixed-interval occurrence.
+    // Only present while next_at overrides a single occurrence.
     std::optional<GoalTime> original_at = std::nullopt;
 };
 

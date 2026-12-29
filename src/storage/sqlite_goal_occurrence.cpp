@@ -396,6 +396,19 @@ Result<bool> update_recovery(sqlite3 *db, const GoalOccurrenceDispatchReceipt &e
 }
 } // namespace
 
+Result<std::optional<GoalTime>> storage::adjusted_occurrence(const RecurringPlanRecord &plan,
+                                                             std::optional<GoalTime> due_at) {
+    const auto following = next_occurrence(plan);
+    if (!following || !due_at)
+        return following;
+    const auto &calendar = plan.definition->calendar;
+    if (calendar && (*due_at < calendar->valid_from || *due_at >= calendar->valid_until))
+        return goal_error(ErrorCode::InvalidArgument, "new time outside calendar coverage");
+    if (following.value() && *due_at >= *following.value())
+        return goal_error(ErrorCode::InvalidArgument, "new time must precede the next occurrence");
+    return due_at;
+}
+
 Result<RecurringPlanRecord> SqliteGoalStore::adjust_occurrence(const GoalOccurrenceKey &key,
                                                                std::optional<GoalTime> due_at,
                                                                EventId evidence) {
@@ -416,18 +429,15 @@ Result<RecurringPlanRecord> SqliteGoalStore::adjust_occurrence(const GoalOccurre
             if (!is_current(current.value(), key) || key.scheduled_at <= now)
                 return goal_error(ErrorCode::InvalidState, "occurrence changed or already due");
             auto plan = std::move(*current.value());
-            if (plan.definition->calendar)
-                return goal_error(ErrorCode::InvalidArgument, "expected a fixed interval plan");
-            const auto following = next_occurrence(plan);
-            if (!following)
-                return following.error();
-            if (due_at && (*due_at <= now || *due_at >= *following.value()))
-                return goal_error(ErrorCode::InvalidArgument,
-                                  "new time must be in the future before the next occurrence");
+            if (due_at && *due_at <= now)
+                return goal_error(ErrorCode::InvalidArgument, "new time must be in the future");
+            const auto adjusted = storage::adjusted_occurrence(plan, due_at);
+            if (!adjusted)
+                return adjusted.error();
             const auto original = plan.original_at.value_or(key.scheduled_at);
             plan.original_at =
                 due_at && *due_at != original ? std::optional{original} : std::nullopt;
-            plan.next_at = due_at ? due_at : following.value();
+            plan.next_at = adjusted.value();
             Statement update(db, "UPDATE recurring_plans SET revision=revision+1,next_at=?6,"
                                  " original_at=?7,source_event=?8 WHERE tenant=?1 AND owner=?2"
                                  " AND id=?3 AND revision=?4 AND next_at=?5 AND state=0");

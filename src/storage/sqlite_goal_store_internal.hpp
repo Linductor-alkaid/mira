@@ -125,6 +125,8 @@ Result<std::optional<GoalRecord>> read_goal(sqlite3 *db, const GoalKey &key);
 Result<void> validate_creation(const GoalKey &key, const GoalDefinition &definition);
 Result<void> validate_plan_creation(const GoalKey &key, const RecurringPlanDefinition &definition);
 std::optional<GoalTime> first_plan_occurrence(const RecurringPlanDefinition &definition);
+Result<std::optional<GoalTime>> adjusted_occurrence(const RecurringPlanRecord &plan,
+                                                    std::optional<GoalTime> due_at);
 // The caller owns the surrounding write transaction.
 Result<GoalCreationReceipt> create_goal_row(sqlite3 *db, const SqliteGoalStoreOptions &options,
                                             const GoalKey &key, GoalDefinition definition);

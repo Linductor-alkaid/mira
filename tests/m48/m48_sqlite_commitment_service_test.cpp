@@ -284,6 +284,59 @@ int calendar_starts_at_the_first_covered_weekday() {
     return 0;
 }
 
+int weekly_changes_follow_the_original_local_date() {
+    using namespace std::chrono;
+    GoalFixture fixture(4, 4);
+    MIRA_CHECK(fixture.reopen());
+    SqliteCommitmentService service(*fixture.store, fixture.owner);
+    const auto today = floor<days>(Timestamp::now().wall);
+    const auto monday = today + (Monday - weekday{today}) + days{7};
+    const GoalCalendarRule rule{"Test/Eastern",
+                                "v1",
+                                monday - days{3},
+                                monday + days{9},
+                                -5h,
+                                {{monday + days{6}, -4h}},
+                                9h,
+                                1};
+    const auto first = monday + 14h;
+    const auto second = first + 167h;
+    const auto created =
+        service.create("review", monday, std::nullopt, EventId::generate(), context(), rule);
+    MIRA_CHECK(created && created.value().commitment.due_at == first);
+    CommitmentAdjustment change;
+    change.id = created.value().commitment.id;
+    change.expected_revision = 1;
+    change.occurrence_at = first;
+    const auto move = [&](WallTimePoint at) {
+        change.due_at = at;
+        return service.adjust(change, EventId::generate(), context());
+    };
+    MIRA_CHECK(!move(rule.valid_from - 1ms) && !move(second));
+    // Moving Monday to Sunday must not schedule the same Monday a second time.
+    const auto early = move(first - 24h);
+    MIRA_CHECK(early && early.value().commitment.due_at == first - 24h);
+    MIRA_CHECK(
+        service.notify_due(change.id, 2, first - 24h, EventId::generate(), first - 24h, context()));
+    MIRA_CHECK(service.due(first, context()).value().empty());
+    change.expected_revision = 2;
+    change.occurrence_at = second;
+    MIRA_CHECK(!move(rule.valid_until));
+    const auto last = move(rule.valid_until - 1ms);
+    MIRA_CHECK(last && last.value().commitment.due_at == rule.valid_until - 1ms);
+    change.expected_revision = 3;
+    change.occurrence_at = last.value().commitment.due_at;
+    change.due_at.emplace(std::nullopt);
+    const auto skipped = service.adjust(change, EventId::generate(), context());
+    MIRA_CHECK(skipped && !skipped.value().commitment.due_at);
+    const auto plans = fixture.store->list_active_plans({fixture.owner, 2, {}});
+    MIRA_CHECK(plans && plans.value().records.size() == 1);
+    const auto &plan = plans.value().records.front();
+    MIRA_CHECK(!plan.original_at && !plan.next_at && plan.revision == 4 &&
+               fixture.store->list_occurrence_history({plan.key}).value().records.size() == 1);
+    return 0;
+}
+
 int adapter_rejects_cancelled_operation() {
     GoalFixture fixture(4, 4);
     MIRA_CHECK(fixture.reopen());
@@ -307,5 +360,6 @@ int main() {
            due_notification_schema_migrates_from_previous_version() +
            recurring_plan_adjustment_preserves_interval_and_cancellation_stops_it() +
            occurrence_changes_keep_the_original_schedule() +
-           calendar_starts_at_the_first_covered_weekday() + adapter_rejects_cancelled_operation();
+           calendar_starts_at_the_first_covered_weekday() +
+           weekly_changes_follow_the_original_local_date() + adapter_rejects_cancelled_operation();
 }

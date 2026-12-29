@@ -85,8 +85,8 @@ Result<RecurringPlanRecord> decode_plan(Statement &row, const GoalOwner &owner) 
         if (!null_column(row, 11)) {
             plan.original_at = column_time(row, 11);
             if (!plan.original_at || !plan.next_at || !valid_time(*plan.next_at) ||
-                plan.definition->calendar || !valid_next(*plan.definition, plan.original_at) ||
-                *plan.next_at - *plan.original_at >= plan.definition->interval)
+                !valid_next(*plan.definition, plan.original_at) ||
+                !storage::adjusted_occurrence(plan, plan.next_at))
                 return invalid_plan_row();
         } else if ((!plan.next_at && !null_column(row, 7)) ||
                    !valid_next(*plan.definition, plan.next_at)) {

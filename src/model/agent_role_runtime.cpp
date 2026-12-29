@@ -364,9 +364,10 @@ AgentRoleRuntime::role_tools(AgentRole role, const std::shared_ptr<TaskAgentRunt
         BuiltinToolSpec adjust;
         adjust.wire_name = "commitment_adjust";
         adjust.description =
-            "Adjust the whole commitment. For just the next fixed-interval occurrence, copy its "
-            "current due time to occurrence_at_unix_nanos and set due_at_unix_nanos to a future "
-            "time before the following occurrence, or null to skip it.";
+            "Adjust the whole commitment. For only the next fixed-interval or weekly occurrence, "
+            "copy its current due time to occurrence_at_unix_nanos. Set due_at_unix_nanos to "
+            "null to skip it, or a future time before the following occurrence and within "
+            "calendar coverage for weekly plans.";
         adjust.has_side_effects = true;
         adjust.parameters_schema = JsonSchema{parse_json(R"({"type":"object","properties":{
             "id":{"type":"string","minLength":1},

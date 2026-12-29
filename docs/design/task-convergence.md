@@ -1,6 +1,6 @@
 # 任务收敛：谁承接工作，什么才算做完
 
-> 状态：Accepted · 版本：1.15 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Accepted · 版本：1.16 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
 > 工作项：[M43-03](../plans/m43-convergence-plan.md) · 决策：[DEC-303](../decisions/DEC-303-task-convergence.md)
 >
@@ -8,7 +8,7 @@
 
 > [DEC-325](../decisions/DEC-325-role-messages-and-continuity.md) 替代下文的到期直启和专用续派设计。
 > [M48-03](../plans/m48-agent-architecture.md) 已撤销旧执行路径。到期只应通知决策角色，
-> 决策可不履行。M47-02h 已接入决策建约与到期通知，02i 已验受控任务执行，02j 已验一次约定在受控渠道送达和明确未发送时的不同结算，02k 已验固定间隔计划跨正常重开的逐期选择，02l 已验提前改撤下一期不改变后续节奏，02m 已接通指定时区的周约和到期通知。下文引用 `a636079` 的内容为撤销前的证据。
+> 决策可不履行。M47-02h 已接入决策建约与到期通知，02i 已验受控任务执行，02j 已验一次约定在受控渠道送达和明确未发送时的不同结算，02k 已验固定间隔计划跨正常重开的逐期选择，02l 已验提前改撤下一期不改变后续节奏，02m 已接通指定时区的周约和到期通知，02n 已接通周约单期改撤。下文引用 `a636079` 的内容为撤销前的证据。
 
 **收到“每周一发已核对的报表”后，答复、登记、到期复核、核对完成、报表送达是五件不同的事。**
 到期工作与当下工作应共用任务推进。提醒的交付可以是目标本身，但报表还需导出和核对；不能从一句答复推断这些步骤已完成。
@@ -63,9 +63,9 @@
 
 **M47-02k 计划推进和当期执行分开。** [到期处理](../../src/model/agent_role_runtime_commitments.cpp#L245)先持久排入通知，再[记录期次](../../src/storage/sqlite_commitment_service.cpp#L211)并投递。期次记录只证明已处理该到期点，不是履行凭据。[固定间隔联验](../../tests/m48/m46_managed_service_test.cpp#L677)中，首期任务完成后正常重开，第二期决策不建任务，第三期重新建任务。三期共用原计划，下一到期点继续推进。这里的跳过是不行动，不是撤销本期或整项计划。
 
-**M47-02l 到期前只改撤下一期。** 决策角色使用同一个 [commitment_adjust](../../src/model/agent_role_runtime.cpp#L365)，把当前回执或列表的到期时间填入 `occurrence_at_unix_nanos`，再用 `due_at_unix_nanos` 给出新时刻或显式传 `null` 撤销本期。新时刻必须在未来且早于原定下一期。正常逐期推进不改版本，所以[单期事务](../../src/storage/sqlite_goal_occurrence.cpp#L399)同时核对计划版本和当前到期时间，避免旧请求撤掉下一期。
+**M47-02l 到期前只改撤下一期。** 决策角色使用同一个 [commitment_adjust](../../src/model/agent_role_runtime.cpp#L365)，把当前回执或列表的到期时间填入 `occurrence_at_unix_nanos`，再用 `due_at_unix_nanos` 给出新时刻或显式传 `null` 撤销本期。新时刻必须在未来且早于原定下一期。正常逐期推进不改版本，所以[单期事务](../../src/storage/sqlite_goal_occurrence.cpp#L412)同时核对计划版本和当前到期时间，避免旧请求撤掉下一期。
 
-固定间隔计划仍按 `next_at` 通知。改期时用 `original_at` 保留本期原定时刻；多次改期也以它计算下期，撤销本期或记录通知后清除。只改标题保留进度；不指定期次而显式给出新时刻仍重设整个计划，`commitment_cancel` 仍撤销整项。单期改撤不撤回已发生的效果。见 [DEC-326](../decisions/DEC-326-commitment-tools-core-seam.md) 和[重开联验](../../tests/m48/m46_managed_service_test.cpp#L795)。
+固定间隔计划仍按 `next_at` 通知。改期时用 `original_at` 保留本期原定时刻；多次改期也以它计算下期，撤销本期或记录通知后清除。只改标题保留进度；不指定期次而显式给出新时刻仍重设整个计划，`commitment_cancel` 仍撤销整项。单期改撤不撤回已发生的效果。见 [DEC-326](../decisions/DEC-326-commitment-tools-core-seam.md) 和[重开联验](../../tests/m48/m46_managed_service_test.cpp#L816)。
 
 **M47-02m 当地时间周约。** 例如每周一当地 09:15 复核报表，决策角色调用原 [commitment_create](../../src/model/agent_role_runtime.cpp#L336)，而不是每隔 168 小时定时：
 
@@ -75,7 +75,15 @@
 
 四个日历字段一起给出，星期一至日为 1–7，时分采用 24 小时制，不与 `interval_ms` 混用。`due_at_unix_nanos` 可选，表示首期不得早于的 UTC 时刻，默认现在。[时区快照](../api/managed-conversation.md)随计划持久保存；每期按当地日期[换算 UTC](../../src/context/goal_calendar.cpp#L66)，不存在的当地时刻跳过，重复时刻只取较早的一次。
 
-回执、列表和决策通知显示当地规则及 `rules_until_unix_nanos`，不传偏移表。覆盖内没有下一期时，`commitment_list` 仍能查到该计划，`calendar_paused: true`、`due_at_unix_nanos: null`。不再发通知，不算履行或撤销。见[跨偏移验证](../../tests/m48/m46_managed_service_test.cpp#L868)和[离线重开验证](../../tests/m48/m46_managed_service_test.cpp#L950)。本项未接入周约单期改撤与规则续供。
+回执、列表和决策通知显示当地规则及 `rules_until_unix_nanos`，不传偏移表。覆盖内没有下一期时，`commitment_list` 仍能查到该计划，`calendar_paused: true`、`due_at_unix_nanos: null`。不再发通知，不算履行或撤销。见[跨偏移验证](../../tests/m48/m46_managed_service_test.cpp#L877)和[离线重开验证](../../tests/m48/m46_managed_service_test.cpp#L987)。规则续供待验。
+
+**M47-02n 只改本周，不改每周。** 例如上海时间 2026-12-28（周一）09:15 的复核改到周二 09:15。决策角色从列表取计划标识、版本和当前到期点，调用 `commitment_adjust`：
+
+```json
+{"id":"plan:8ff23d64753d422689243ebe98691c12","revision":1,"occurrence_at_unix_nanos":1798420500000000000,"due_at_unix_nanos":1798506900000000000}
+```
+
+若只撤销这期，把新时刻换成 `null`。两种情况下，下期都是 2027-01-04（周一）当地 09:15，前提是快照仍覆盖该日。[写入](../../src/storage/sqlite_goal_occurrence.cpp#L399)和[重开读取](../../src/storage/sqlite_goal_plan_query.cpp#L85)都按原定时刻计算下期，不从周二重新起算。新时刻不得越出快照或抵达下一期。若没有可计算的下期，仍可在覆盖内调整末期；末期通知或撤销后计划暂停。
 
 **正式任务与父子组件的区别。** [任务运行时](../../src/model/task_agent_runtime.cpp#L257)使用环境 `AgentLoop` 和带日志的动作派发器；M46-04e 后由任务智能体根据新观察分别判断上一动作效果和当前目标，不注入验收器。它未接入 [SubagentCoordinator::start_parent](../../src/model/subagent.cpp#L259)。下述组件证据不能替代正式任务的派遣验收。
 
