@@ -89,3 +89,9 @@ M48-12 需要由决策智能体查询、调整、撤销和记录履行约定，�
 [连续两期与重开验证](../../tests/m48/m48_role_integration_test.cpp)。这是两处持久写入，不宣称跨库事务。
 
 [M47-02h](../plans/m47-task-convergence.md) 已从空部署经 `open + receive` 验证决策建约、到期仅通知决策且可暂不履行。该入口验收限一次和固定间隔，不覆盖当地日历规则或实际履约。
+
+## M47-02l · 只调整固定间隔计划的下一期（2026-12-21）
+
+决策沿用 `commitment_adjust`。传入 `id`、`revision` 和 `occurrence_at_unix_nanos`（列表或回执中当前的 `due_at_unix_nanos`），另以 `due_at_unix_nanos` 指定新时刻，显式 `null` 只撤销本期。不带期次时，单独改名保留当前进度和单期改期；显式给出新起点则按 [DEC-130](DEC-130-durable-recurring-goal-plans.md) 重设整项。`commitment_cancel` 撤销整项。单期不修改标题、期限或重复规则。正常推进不递增版本，所以仅凭版本不能识别本期。
+
+本次实现限尚未到期的下一期。新时刻须在未来且早于原下期；跨期重排不在本项内。目标库 1.14 在原计划行保留改期前的 `original_at`，实际通知仍读 `next_at`。再次改期沿用原时刻；撤销或通知后回到原节奏。复用计划修订与证据，不拆出一次性约定、不新增调度器，不把撤销写成已通知或已履行。依据 [G-02](../design/product-requirements.md)、[S05](../design/implementation-sequence.md)。

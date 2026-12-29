@@ -1,6 +1,6 @@
 # 任务收敛：谁承接工作，什么才算做完
 
-> 状态：Accepted · 版本：1.13 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Accepted · 版本：1.14 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
 > 工作项：[M43-03](../plans/m43-convergence-plan.md) · 决策：[DEC-303](../decisions/DEC-303-task-convergence.md)
 >
@@ -8,7 +8,7 @@
 
 > [DEC-325](../decisions/DEC-325-role-messages-and-continuity.md) 替代下文的到期直启和专用续派设计。
 > [M48-03](../plans/m48-agent-architecture.md) 已撤销旧执行路径。到期只应通知决策角色，
-> 决策可不履行。M47-02h 已接入决策建约与到期通知，02i 已验受控任务执行，02j 已验一次约定在受控渠道送达和明确未发送时的不同结算，02k 已验固定间隔计划跨正常重开的逐期选择。下文引用 `a636079` 的内容为撤销前的证据。
+> 决策可不履行。M47-02h 已接入决策建约与到期通知，02i 已验受控任务执行，02j 已验一次约定在受控渠道送达和明确未发送时的不同结算，02k 已验固定间隔计划跨正常重开的逐期选择，02l 已验提前改撤下一期不改变后续节奏。下文引用 `a636079` 的内容为撤销前的证据。
 
 **收到“每周一发已核对的报表”后，答复、登记、到期复核、核对完成、报表送达是五件不同的事。**
 到期工作与当下工作应共用任务推进。提醒的交付可以是目标本身，但报表还需导出和核对；不能从一句答复推断这些步骤已完成。
@@ -59,9 +59,13 @@
 
 **M47-02j 报表做好、报表送达、约定履行分别取证。** [入口联验](../../tests/m48/m46_managed_service_test.cpp#L521)中，决策给任务的目标是导出、核对并把结果交给对外角色。任务通过 [send_message](../../src/model/task_agent_runtime.cpp#L110) 交接，不用任务终态触发发布。对外角色选择 `publish_external`，再用同一个消息工具告知决策角色[渠道结果](../../src/host/service_storage.cpp#L298)。只有确认送达的内容进入[对外历史](../../src/host/service_intake.cpp#L468)。
 
-两种结果下，决策角色查询到的原约定都仍是待履行。测试脚本在收到送达操作号后，使用原约定 ID 和当前 revision 调用 `commitment_fulfill`；明确未发送则保留待履行。[结算证据号](../../src/model/agent_role_runtime_commitments.cpp#L146)记录的是决策，并非渠道操作号。是否通知、何时履行由角色选择，框架不从任务终态或回执自动核销，也不校验模型的履约判断是否正确。
+两种结果下，决策角色查询到的原约定都仍是待履行。测试脚本在收到送达操作号后，使用原约定 ID 和当前 revision 调用 `commitment_fulfill`；明确未发送则保留待履行。[结算证据号](../../src/model/agent_role_runtime_commitments.cpp#L162)记录的是决策，并非渠道操作号。是否通知、何时履行由角色选择，框架不从任务终态或回执自动核销，也不校验模型的履约判断是否正确。
 
-**M47-02k 计划推进和当期执行分开。** [到期处理](../../src/model/agent_role_runtime_commitments.cpp#L192)先持久排入通知，再[记录期次](../../src/storage/sqlite_commitment_service.cpp#L200)并投递。期次记录只证明已处理该到期点，不是履行凭据。[固定间隔联验](../../tests/m48/m46_managed_service_test.cpp#L677)中，首期任务完成后正常重开，第二期决策不建任务，第三期重新建任务。三期共用原计划，下一到期点继续推进。这里的跳过是不行动，不是撤销本期或整项计划。
+**M47-02k 计划推进和当期执行分开。** [到期处理](../../src/model/agent_role_runtime_commitments.cpp#L200)先持久排入通知，再[记录期次](../../src/storage/sqlite_commitment_service.cpp#L209)并投递。期次记录只证明已处理该到期点，不是履行凭据。[固定间隔联验](../../tests/m48/m46_managed_service_test.cpp#L677)中，首期任务完成后正常重开，第二期决策不建任务，第三期重新建任务。三期共用原计划，下一到期点继续推进。这里的跳过是不行动，不是撤销本期或整项计划。
+
+**M47-02l 到期前只改撤下一期。** 决策角色使用同一个 [commitment_adjust](../../src/model/agent_role_runtime.cpp#L355)，把当前回执或列表的到期时间填入 `occurrence_at_unix_nanos`，再用 `due_at_unix_nanos` 给出新时刻或显式传 `null` 撤销本期。新时刻必须在未来且早于原定下一期。正常逐期推进不改版本，所以[单期事务](../../src/storage/sqlite_goal_occurrence.cpp#L399)同时核对计划版本和当前到期时间，避免旧请求撤掉下一期。
+
+固定间隔计划仍按 `next_at` 通知。改期时用 `original_at` 保留本期原定时刻；多次改期也以它计算下期，撤销本期或记录通知后清除。只改标题保留进度；不指定期次而显式给出新时刻仍重设整个计划，`commitment_cancel` 仍撤销整项。单期改撤不撤回已发生的效果。见 [DEC-326](../decisions/DEC-326-commitment-tools-core-seam.md) 和[重开联验](../../tests/m48/m46_managed_service_test.cpp#L795)。
 
 **正式任务与父子组件的区别。** [任务运行时](../../src/model/task_agent_runtime.cpp#L257)使用环境 `AgentLoop` 和带日志的动作派发器；M46-04e 后由任务智能体根据新观察分别判断上一动作效果和当前目标，不注入验收器。它未接入 [SubagentCoordinator::start_parent](../../src/model/subagent.cpp#L259)。下述组件证据不能替代正式任务的派遣验收。
 
@@ -107,7 +111,7 @@ Mirage `apps/cli/main.cpp:801–832` 接受目标和 `--read`、`--exec` 等步�
 1. **“任务完成”甚至可能早于回复送达。** A 的 `Completed` 是该轮可以进入发送阶段的前提，不能证明报表已发。反过来，B④的送达能证明提醒交付，不能证明表格经过核对。两处同名终态不宜直接合并。
 2. **领取后可能没有机会判断。** [子结果](../../src/model/subagent_child.cpp)置 `claimed`；[父循环](../../src/model/conversation_loop.cpp)可把结果拼入后续历史，再遇到取消或截止（审查时还有预算出口，已由 M47-02e 移除）。这条轨迹只证明交接，不能证明必要结果已采纳，也不是已观测到的误报成功。
 3. **直接删分类器可能丢掉日历语义。** ①仅能表达秒数，②能解析当地星期。[日历计算 31–44、66–89](../../src/context/goal_calendar.cpp#L66)和[下一期 161–171](../../src/storage/sqlite_goal_occurrence.cpp#L161)本身不需要分类模型。应复用规则和校验而非保留第二个建约来源。反过来，自动重读终答也无法分辨“有意不安排”和“决定安排但登记中断”。
-4. **改约可能让旧操作退出当前恢复查询。** 期次键 243（`a636079:src/storage/goal_dispatch_poller.cpp:243`）含计划、修订和时刻；[替换 646–681](../../src/storage/sqlite_goal_store.cpp#L646)递增修订、重算下一期；[恢复页 304–313](../../src/storage/sqlite_goal_occurrence.cpp#L304)只连当前有效修订。若本期发送未明时改约，旧行即使仍在，也不再被这条查询选中。不能据此断言已发生重复发送，但也不能仅靠新键判定可再发。
+4. **改约可能让旧操作退出当前恢复查询。** 期次键 243（`a636079:src/storage/goal_dispatch_poller.cpp:243`）含计划、修订和时刻；[整项重设](../../src/storage/sqlite_goal_store.cpp#L712)递增修订、重算下一期；[恢复页](../../src/storage/sqlite_goal_occurrence.cpp#L305)只连当前有效修订。若本期发送未明时改约，旧行即使仍在，也不再被这条查询选中。不能据此断言已发生重复发送，但也不能仅靠新键判定可再发。
 
 ## 3. 处置结论与涉及规模
 

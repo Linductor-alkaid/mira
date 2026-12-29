@@ -123,6 +123,11 @@ Result<JsonValue> AgentRoleRuntime::adjust_commitment(const JsonValue &args,
     CommitmentAdjustment adjustment;
     adjustment.id = *id->as_string();
     adjustment.expected_revision = revision.value();
+    if (const auto *at = args.find("occurrence_at_unix_nanos")) {
+        if (!at->as_integer() || *at->as_integer() <= 0)
+            return role_error(ErrorCode::InvalidArgument, "expected the current occurrence time");
+        adjustment.occurrence_at = WallTimePoint{std::chrono::nanoseconds{*at->as_integer()}};
+    }
     if (const auto *title = args.find("title")) {
         if (!title->as_string() || title->as_string()->empty())
             return role_error(ErrorCode::InvalidArgument, "commitment title must be non-empty");

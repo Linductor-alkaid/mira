@@ -791,8 +791,83 @@ int recurring_task_after_reopen() {
     MIRA_CHECK(started.empty());
     return 0;
 }
+
+int change_next_occurrence(bool skip) {
+    PublicDeployment d;
+    d.script.outward->script = {send_message_call("decision", "review dashboard schedule"),
+                                text_response("noted")};
+    auto &decision = *d.script.decision;
+    decision.resolve_tool_names = true;
+    auto opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened);
+    const auto first = std::chrono::floor<std::chrono::milliseconds>(Timestamp::now().wall + 1s);
+    constexpr auto interval = 1500ms;
+    const auto moved = first + 500ms;
+    decision.script = {commitment_tool_call(
+        "commitment_create",
+        to_json_string(JsonValue::Object{{"title", "dashboard"},
+                                         {"due_at_unix_nanos", wall_nanos(first)},
+                                         {"interval_ms", interval.count()}}))};
+    decision.continuation = [skip, moved](const ModelRequest &request) {
+        const auto *result = std::get_if<ToolResultPart>(&request.input.back().content.back());
+        const auto *plan = result ? result->result.find("commitment") : nullptr;
+        if (plan && plan->find("revision") && *plan->find("revision") == JsonValue{1} &&
+            plan->find("id") && plan->find("due_at_unix_nanos")) {
+            return commitment_tool_call(
+                "commitment_adjust",
+                to_json_string(JsonValue::Object{
+                    {"id", *plan->find("id")},
+                    {"revision", *plan->find("revision")},
+                    {"occurrence_at_unix_nanos", *plan->find("due_at_unix_nanos")},
+                    {"due_at_unix_nanos", skip ? JsonValue{} : JsonValue{wall_nanos(moved)}}}));
+        }
+        return text_response("reviewed");
+    };
+    MIRA_CHECK(completed(*opened.value(), opened.value()->receive(d.first, wait_limit())));
+    const auto reached = [&](std::size_t count) {
+        std::unique_lock lock(decision.mutex);
+        return decision.cv.wait_for(lock, 5s, [&] { return decision.requests.size() >= count; });
+    };
+    MIRA_CHECK(reached(3));
+    MIRA_CHECK(opened.value()->close(wait_limit()).value().state == CloseState::Closed);
+    MIRA_CHECK(Timestamp::now().wall < first);
+    opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened && reached(skip ? 4 : 5));
+    MIRA_CHECK(opened.value()->close(wait_limit()).value().state == CloseState::Closed);
+    const auto requests = decision.recorded();
+    MIRA_CHECK(requests.size() == (skip ? 4u : 5u) && d.script.task->recorded().empty() &&
+               d.script.outward->recorded().size() == 2);
+    const auto *result = std::get_if<ToolResultPart>(&requests[2].input.back().content.back());
+    const auto *changed = result ? result->result.find("commitment") : nullptr;
+    MIRA_CHECK(changed && changed->find("due_at_unix_nanos") &&
+               *changed->find("due_at_unix_nanos") ==
+                   JsonValue{wall_nanos(skip ? first + interval : moved)});
+    auto storage = ServiceStorage::open(d.config);
+    MIRA_CHECK(storage);
+    auto &store = storage.value();
+    const auto plans = store.goals->list_active_plans(
+        {{store.principal.tenant_id, store.principal.user_id}, 2, {}});
+    MIRA_CHECK(plans && plans.value().records.size() == 1);
+    const auto &plan = plans.value().records.front();
+    MIRA_CHECK(plan.revision == 2 && plan.definition->first_at == first && !plan.original_at &&
+               plan.next_at == first + 2 * interval);
+    const auto history = store.goals->list_occurrence_history({plan.key});
+    MIRA_CHECK(history && history.value().records.size() == requests.size() - 3);
+    std::size_t index = 3;
+    for (const auto &entry : history.value().records) {
+        const auto expected = !skip && index == 3 ? moved : first + interval;
+        const auto text = request_text(requests[index++]);
+        const auto notice = text.rfind("Commitment due notification");
+        MIRA_CHECK(entry.recorded && !entry.dispatch && entry.key.scheduled_at == expected &&
+                   notice != std::string::npos &&
+                   text.find(std::to_string(wall_nanos(expected)), notice) != std::string::npos);
+    }
+    return 0;
+}
 } // namespace
 int main() {
+    MIRA_CHECK(change_next_occurrence(false) == 0);
+    MIRA_CHECK(change_next_occurrence(true) == 0);
     MIRA_CHECK(recurring_task_after_reopen() == 0);
     MIRA_CHECK(due_report_delivery(DeliveryState::Delivered) == 0);
     MIRA_CHECK(due_report_delivery(DeliveryState::NotSent) == 0);

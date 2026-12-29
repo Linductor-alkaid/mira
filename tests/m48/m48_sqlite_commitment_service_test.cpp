@@ -143,9 +143,10 @@ int due_notification_schema_migrates_from_previous_version() {
                                                    fixture.now + 2h)));
 
     // Simulate a 1.12 database that predates the durable due-notification table.
-    MIRA_CHECK(fixture.update_database(
-        "DROP TABLE goal_due_notifications;"
-        "UPDATE store_meta SET value='1.12' WHERE key='schema_version';"));
+    MIRA_CHECK(
+        fixture.update_database("ALTER TABLE recurring_plans DROP COLUMN original_at;"
+                                "DROP TABLE goal_due_notifications;"
+                                "UPDATE store_meta SET value='1.12' WHERE key='schema_version';"));
     MIRA_CHECK(fixture.reopen());
 
     SqliteCommitmentService service(*fixture.store, fixture.owner);
@@ -195,6 +196,66 @@ int recurring_plan_adjustment_preserves_interval_and_cancellation_stops_it() {
     return 0;
 }
 
+int occurrence_changes_keep_the_original_schedule() {
+    GoalFixture fixture(4, 4);
+    MIRA_CHECK(fixture.reopen());
+    SqliteCommitmentService service(*fixture.store, fixture.owner);
+    const auto first = std::chrono::floor<std::chrono::milliseconds>(Timestamp::now().wall + 2h);
+    const auto created = service.create("daily", first, 24h, EventId::generate(), context());
+    MIRA_CHECK(created);
+    CommitmentAdjustment change;
+    change.id = created.value().commitment.id;
+    change.expected_revision = 1;
+    change.occurrence_at = first;
+    change.due_at = WallTimePoint{first + 24h};
+    MIRA_CHECK(!service.adjust(change, EventId::generate(), context()));
+    change.due_at = WallTimePoint{first - 1h};
+    const auto early = service.adjust(change, EventId::generate(), context());
+    MIRA_CHECK(early && early.value().commitment.due_at == first - 1h);
+    change.occurrence_at = early.value().commitment.due_at;
+    change.due_at = WallTimePoint{first + 1h};
+    MIRA_CHECK(!service.adjust(change, EventId::generate(), context())); // stale revision
+    change.expected_revision = 2;
+    const auto late = service.adjust(change, EventId::generate(), context());
+    MIRA_CHECK(late && late.value().commitment.due_at == first + 1h);
+    CommitmentAdjustment rename;
+    rename.id = change.id;
+    rename.expected_revision = 3;
+    rename.title = "daily report";
+    const auto renamed = service.adjust(rename, EventId::generate(), context());
+    MIRA_CHECK(renamed && renamed.value().commitment.due_at == first + 1h);
+    MIRA_CHECK(service.due(first, context()).value().empty());
+    MIRA_CHECK(
+        service.notify_due(change.id, 4, first + 1h, EventId::generate(), first + 1h, context()));
+    // Notification advances the time but not the revision. A stale skip must not cancel tomorrow.
+    change.expected_revision = 4;
+    change.occurrence_at = first + 1h;
+    change.due_at.emplace(std::nullopt);
+    MIRA_CHECK(!service.adjust(change, EventId::generate(), context()));
+    change.occurrence_at = first + 24h;
+    change.due_at = WallTimePoint{first + 25h};
+    const auto moved = service.adjust(change, EventId::generate(), context());
+    MIRA_CHECK(moved && moved.value().commitment.revision == 5);
+    change.occurrence_at = moved.value().commitment.due_at;
+    change.expected_revision = 5;
+    change.due_at.emplace(std::nullopt);
+    const auto skipped = service.adjust(change, EventId::generate(), context());
+    MIRA_CHECK(skipped && skipped.value().commitment.due_at == first + 48h);
+    const auto plans = fixture.store->list_active_plans({fixture.owner, 2, {}});
+    MIRA_CHECK(plans && plans.value().records.size() == 1);
+    const auto &plan = plans.value().records.front();
+    MIRA_CHECK(!plan.original_at && plan.definition->first_at == first &&
+               plan.definition->source_event == skipped.value().evidence &&
+               fixture.store->list_occurrence_history({plan.key}).value().records.size() == 1);
+    // An explicit whole-series change, unlike renaming, can reset to the original start.
+    change.expected_revision = plan.revision;
+    change.occurrence_at.reset();
+    change.due_at = WallTimePoint{first};
+    const auto reset = service.adjust(change, EventId::generate(), context());
+    MIRA_CHECK(reset && reset.value().commitment.due_at == first);
+    return 0;
+}
+
 int adapter_rejects_cancelled_operation() {
     GoalFixture fixture(4, 4);
     MIRA_CHECK(fixture.reopen());
@@ -217,5 +278,5 @@ int main() {
            adapter_discovers_only_due_pending_commitments() +
            due_notification_schema_migrates_from_previous_version() +
            recurring_plan_adjustment_preserves_interval_and_cancellation_stops_it() +
-           adapter_rejects_cancelled_operation();
+           occurrence_changes_keep_the_original_schedule() + adapter_rejects_cancelled_operation();
 }

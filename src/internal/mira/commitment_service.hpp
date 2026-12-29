@@ -42,6 +42,8 @@ struct CommitmentAdjustment final {
     // optional distinguishes setting a timestamp from explicitly clearing it.
     std::optional<std::optional<WallTimePoint>> due_at;
     std::optional<std::optional<WallTimePoint>> expires_at;
+    // Match the visible due instant; a null due_at skips just this occurrence.
+    std::optional<WallTimePoint> occurrence_at = std::nullopt;
 };
 
 struct CommitmentMutationReceipt final {

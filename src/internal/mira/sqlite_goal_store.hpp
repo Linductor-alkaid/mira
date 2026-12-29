@@ -240,6 +240,8 @@ struct RecurringPlanRecord final {
     std::optional<RecurringPlanDefinition> definition;
     std::optional<GoalTime> next_at;
     std::optional<RecurringPlanCancellation> cancellation;
+    // Only present while next_at overrides a single fixed-interval occurrence.
+    std::optional<GoalTime> original_at = std::nullopt;
 };
 
 struct RecurringPlanCreationReceipt final {
@@ -470,7 +472,8 @@ class SqliteGoalStore final {
     create_plan_with_receipt(const GoalKey &key, RecurringPlanDefinition definition);
     [[nodiscard]] Result<RecurringPlanRecord> replace_plan(const GoalKey &key,
                                                            std::uint64_t expected_revision,
-                                                           RecurringPlanDefinition definition);
+                                                           RecurringPlanDefinition definition,
+                                                           bool title_only = false);
     [[nodiscard]] Result<RecurringPlanRecord> cancel_plan(const GoalKey &key,
                                                           std::uint64_t expected_revision,
                                                           RecurringPlanCancellation cancellation);
@@ -479,6 +482,9 @@ class SqliteGoalStore final {
     [[nodiscard]] Result<ActiveRecurringPlanPage>
     list_active_plans(const ActiveRecurringPlanQuery &query) const;
     [[nodiscard]] Result<RecurringDuePage> due_plans(const RecurringDueQuery &query) const;
+    [[nodiscard]] Result<RecurringPlanRecord> adjust_occurrence(const GoalOccurrenceKey &key,
+                                                                std::optional<GoalTime> due_at,
+                                                                EventId evidence);
     [[nodiscard]] Result<GoalOccurrenceReceipt> record_occurrence(const GoalOccurrenceKey &key,
                                                                   GoalTime recorded_at);
     [[nodiscard]] Result<std::optional<GoalOccurrenceReceipt>>

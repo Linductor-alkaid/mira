@@ -354,16 +354,19 @@ AgentRoleRuntime::role_tools(AgentRole role, const std::shared_ptr<TaskAgentRunt
         BuiltinToolSpec adjust;
         adjust.wire_name = "commitment_adjust";
         adjust.description =
-            "Adjust one commitment using its current revision; null timestamps clear a field.";
+            "Adjust the whole commitment. For just the next fixed-interval occurrence, copy its "
+            "current due time to occurrence_at_unix_nanos and set due_at_unix_nanos to a future "
+            "time before the following occurrence, or null to skip it.";
         adjust.has_side_effects = true;
         adjust.parameters_schema = JsonSchema{parse_json(R"({"type":"object","properties":{
             "id":{"type":"string","minLength":1},
             "revision":{"type":"integer","minimum":1},
             "title":{"type":"string","minLength":1},
+            "occurrence_at_unix_nanos":{"type":"integer","minimum":1},
             "due_at_unix_nanos":{"type":["integer","null"]},
             "expires_at_unix_nanos":{"type":["integer","null"]}},
             "required":["id","revision"],"additionalProperties":false})")
-                                                     .value()};
+                                                  .value()};
         auto adjusted = registry->register_tool(
             std::move(adjust), [this](const JsonValue &args, const OperationContext &caller) {
                 return adjust_commitment(args, caller);
@@ -388,8 +391,9 @@ AgentRoleRuntime::role_tools(AgentRole role, const std::shared_ptr<TaskAgentRunt
                     return settle_commitment(args, state, caller);
                 });
         };
-        auto cancelled = register_settlement("commitment_cancel", "Cancel one commitment.",
-                                             CommitmentLifecycleState::Cancelled);
+        auto cancelled = register_settlement(
+            "commitment_cancel", "Cancel the whole commitment, including all future occurrences.",
+            CommitmentLifecycleState::Cancelled);
         if (!cancelled)
             return cancelled.error();
         auto fulfilled = register_settlement("commitment_fulfill", "Record one commitment as fulfilled.",

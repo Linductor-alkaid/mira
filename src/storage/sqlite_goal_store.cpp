@@ -77,6 +77,9 @@ constexpr const char *kRecurringSchema =
     " PRIMARY KEY(tenant,owner,plan_id,revision,scheduled_at));";
 constexpr const char *kCalendarSchema = "ALTER TABLE recurring_plans ADD COLUMN calendar TEXT;";
 
+constexpr const char *kOriginalAtSchema =
+    "ALTER TABLE recurring_plans ADD COLUMN original_at INTEGER;";
+
 bool valid_title(const std::string &title) {
     return title.size() <= 512 && title.find_first_not_of(" \t\r\n") != std::string::npos &&
            title.find('\0') == std::string::npos &&
@@ -630,7 +633,8 @@ std::optional<GoalTime> storage::first_plan_occurrence(const RecurringPlanDefini
 }
 
 namespace {
-bool bind_plan(Statement &statement, const RecurringPlanDefinition &definition, GoalTime next) {
+bool bind_plan(Statement &statement, const RecurringPlanDefinition &definition,
+               std::optional<GoalTime> next) {
     return bind_text(statement, 4, definition.title) &&
            bind_text(statement, 5, definition.source_event.to_string()) &&
            bind_time(statement, 6, definition.first_at) &&
@@ -707,7 +711,7 @@ Result<RecurringPlanCreationReceipt> create_plan_transaction(sqlite3 *db,
 
 Result<RecurringPlanRecord> replace_plan_row(sqlite3 *db, const GoalKey &key,
                                              std::uint64_t expected,
-                                             RecurringPlanDefinition definition) {
+                                             RecurringPlanDefinition definition, bool title_only) {
     Transaction transaction(db);
     if (!transaction.valid())
         return goal_error(ErrorCode::Unavailable, "plan replacement transaction unavailable");
@@ -727,17 +731,25 @@ Result<RecurringPlanRecord> replace_plan_row(sqlite3 *db, const GoalKey &key,
     const auto first = first_plan_occurrence(definition);
     if (!first)
         return goal_error(ErrorCode::InvalidArgument, "invalid first plan occurrence");
+    // A title edit must not restart the series or turn a one-off move into a new cadence.
+    if (title_only) {
+        definition.first_at = plan.definition->first_at;
+        definition.interval = plan.definition->interval;
+        definition.calendar = plan.definition->calendar;
+    } else {
+        plan.next_at = first;
+        plan.original_at.reset();
+    }
     Statement update(db, "UPDATE recurring_plans SET revision=revision+1,title=?4,source_event=?5,"
-                         " first_at=?6,interval_ms=?7,next_at=?8,calendar=?9"
+                         " first_at=?6,interval_ms=?7,next_at=?8,calendar=?9,original_at=?11"
                          " WHERE tenant=?1 AND owner=?2 AND id=?3 AND revision=?10 AND state=0");
-    if (!update.valid() || !bind_key(update, key) || !bind_plan(update, definition, *first) ||
-        !bind_revision(update, 10, expected) || sqlite3_step(update.get()) != SQLITE_DONE ||
-        sqlite3_changes(db) != 1)
+    if (!update.valid() || !bind_key(update, key) || !bind_plan(update, definition, plan.next_at) ||
+        !bind_time(update, 11, plan.original_at) || !bind_revision(update, 10, expected) ||
+        sqlite3_step(update.get()) != SQLITE_DONE || sqlite3_changes(db) != 1)
         return goal_error(ErrorCode::Internal, "plan replacement failed");
     if (auto committed = transaction.commit(); !committed)
         return committed.error();
     ++plan.revision;
-    plan.next_at = first;
     plan.definition = std::move(definition);
     return plan;
 }
@@ -759,7 +771,7 @@ Result<RecurringPlanRecord> cancel_plan_row(sqlite3 *db, const GoalKey &key, std
     if (plan.state != RecurringPlanState::Active || plan.revision != expected)
         return goal_error(ErrorCode::InvalidState, "plan state or version changed");
     Statement update(db, "UPDATE recurring_plans SET state=1,revision=revision+1,next_at=NULL,"
-                         " cancellation_event=?4,cancelled_at=?5"
+                         " cancellation_event=?4,cancelled_at=?5,original_at=NULL"
                          " WHERE tenant=?1 AND owner=?2 AND id=?3 AND revision=?6 AND state=0");
     if (!update.valid() || !bind_key(update, key) ||
         !bind_text(update, 4, cancellation.evidence.to_string()) ||
@@ -771,6 +783,7 @@ Result<RecurringPlanRecord> cancel_plan_row(sqlite3 *db, const GoalKey &key, std
     plan.state = RecurringPlanState::Cancelled;
     ++plan.revision;
     plan.next_at.reset();
+    plan.original_at.reset();
     plan.cancellation = cancellation;
     return plan;
 }
@@ -779,10 +792,11 @@ Result<void> erase_plan_row(sqlite3 *db, std::size_t capacity, const GoalKey &ke
     Transaction transaction(db);
     if (!transaction.valid())
         return goal_error(ErrorCode::Unavailable, "plan erasure transaction unavailable");
-    Statement wipe(
-        db, "UPDATE recurring_plans SET state=2,title=NULL,source_event=NULL,first_at=NULL,"
-            " interval_ms=NULL,next_at=NULL,cancellation_event=NULL,cancelled_at=NULL,calendar=NULL"
-            " WHERE tenant=?1 AND owner=?2 AND id=?3 AND state<>2");
+    Statement wipe(db,
+                   "UPDATE recurring_plans SET state=2,title=NULL,source_event=NULL,first_at=NULL,"
+                   " interval_ms=NULL,next_at=NULL,original_at=NULL,cancellation_event=NULL,"
+                   "cancelled_at=NULL,calendar=NULL"
+                   " WHERE tenant=?1 AND owner=?2 AND id=?3 AND state<>2");
     if (!wipe.valid() || !bind_key(wipe, key) || sqlite3_step(wipe.get()) != SQLITE_DONE)
         return goal_error(ErrorCode::Internal, "plan erasure failed");
     if (sqlite3_changes(db) == 0) {
@@ -858,15 +872,14 @@ Result<std::unique_ptr<SqliteGoalStore>> SqliteGoalStore::open_impl(kairo::Execu
     const std::string schema =
         std::string("CREATE TABLE store_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);") +
         kGoalTable + kGoalIndexes + kRecurringSchema + kGoalHistorySchema + kDueNotificationSchema +
-        kCalendarSchema +
-        storage::kGoalDispatchSchema + storage::kRecurringDispatchSchema +
+        kCalendarSchema + storage::kGoalDispatchSchema + storage::kRecurringDispatchSchema +
         storage::kGoalContinuationSchema + storage::kOccurrenceRecoverySchema +
         storage::kCommitmentReceiptSchema + storage::kOccurrenceContinuationSchema +
-        storage::kDelegationSchema;
+        storage::kDelegationSchema + kOriginalAtSchema;
     auto opened = storage::open_reference_store(
         db,
         {"goal-store",
-         {1, 13},
+         {1, 14},
          schema.c_str(),
          goal_error,
          [](sqlite3 *database, SchemaVersion previous) {
@@ -926,6 +939,10 @@ Result<std::unique_ptr<SqliteGoalStore>> SqliteGoalStore::open_impl(kairo::Execu
              }
              if (previous.minor < 13) {
                  if (auto migrated = storage::exec_sql(database, kDueNotificationSchema); !migrated)
+                     return migrated;
+             }
+             if (previous.minor < 14) {
+                 if (auto migrated = storage::exec_sql(database, kOriginalAtSchema); !migrated)
                      return migrated;
              }
              if (previous.minor >= 11)
@@ -1131,7 +1148,8 @@ SqliteGoalStore::create_plan_with_receipt(const GoalKey &key, RecurringPlanDefin
 
 Result<RecurringPlanRecord> SqliteGoalStore::replace_plan(const GoalKey &key,
                                                           std::uint64_t expected_revision,
-                                                          RecurringPlanDefinition definition) {
+                                                          RecurringPlanDefinition definition,
+                                                          bool title_only) {
     if (!valid_key(key) || expected_revision == 0 || expected_revision >= kMaxSqlInteger - 1 ||
         !first_plan_occurrence(definition))
         return goal_error(ErrorCode::InvalidArgument, "invalid recurring plan replacement");
@@ -1139,8 +1157,9 @@ Result<RecurringPlanRecord> SqliteGoalStore::replace_plan(const GoalKey &key,
         return goal_error(ErrorCode::SafetyRejected, "recurring plan title is not retainable");
     return impl_->run<RecurringPlanRecord>(
         {key.owner, Resource::RecurringPlan, Operation::Replace, key.id},
-        [key, expected_revision, definition = std::move(definition)](sqlite3 *db) mutable {
-            return replace_plan_row(db, key, expected_revision, std::move(definition));
+        [key, expected_revision, definition = std::move(definition),
+         title_only](sqlite3 *db) mutable {
+            return replace_plan_row(db, key, expected_revision, std::move(definition), title_only);
         });
 }
 

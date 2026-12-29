@@ -23,7 +23,7 @@ using Operation = GoalStoreOperation;
 
 constexpr const char *kPlanColumns =
     "id,state,revision,title,source_event,first_at,interval_ms,next_at,"
-    "cancellation_event,cancelled_at,calendar";
+    "cancellation_event,cancelled_at,calendar,original_at";
 
 bool null_column(Statement &row, int index) {
     return sqlite3_column_type(row.get(), index) == SQLITE_NULL;
@@ -60,7 +60,7 @@ Result<RecurringPlanRecord> decode_plan(Statement &row, const GoalOwner &owner) 
                              {},
                              {}};
     if (plan.state == RecurringPlanState::Erased) {
-        for (int index = 3; index <= 10; ++index)
+        for (int index = 3; index <= 11; ++index)
             if (!null_column(row, index))
                 return invalid_plan_row();
         return plan;
@@ -82,16 +82,24 @@ Result<RecurringPlanRecord> decode_plan(Statement &row, const GoalOwner &owner) 
         return invalid_plan_row();
     if (plan.state == RecurringPlanState::Active) {
         plan.next_at = column_time(row, 7);
-        if ((!plan.next_at && !null_column(row, 7)) ||
-            !valid_next(*plan.definition, plan.next_at) || !null_column(row, 8) ||
-            !null_column(row, 9))
+        if (!null_column(row, 11)) {
+            plan.original_at = column_time(row, 11);
+            if (!plan.original_at || !plan.next_at || !valid_time(*plan.next_at) ||
+                plan.definition->calendar || !valid_next(*plan.definition, plan.original_at) ||
+                *plan.next_at - *plan.original_at >= plan.definition->interval)
+                return invalid_plan_row();
+        } else if ((!plan.next_at && !null_column(row, 7)) ||
+                   !valid_next(*plan.definition, plan.next_at)) {
+            return invalid_plan_row();
+        }
+        if (!null_column(row, 8) || !null_column(row, 9))
             return invalid_plan_row();
         return plan;
     }
     const auto event = EventId::parse(column_text(row, 8));
     const auto cancelled_at = column_time(row, 9);
-    if (!null_column(row, 7) || !event || event->is_nil() || !cancelled_at ||
-        !valid_time(*cancelled_at))
+    if (!null_column(row, 7) || !null_column(row, 11) || !event || event->is_nil() ||
+        !cancelled_at || !valid_time(*cancelled_at))
         return invalid_plan_row();
     plan.cancellation = RecurringPlanCancellation{*event, *cancelled_at};
     return plan;

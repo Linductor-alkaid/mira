@@ -158,26 +158,28 @@ bool is_current(const std::optional<RecurringPlanRecord> &plan, const GoalOccurr
            plan->revision == key.plan_revision && plan->next_at == key.scheduled_at;
 }
 
-Result<std::optional<GoalTime>> next_occurrence(const GoalOccurrenceKey &key,
-                                                const RecurringPlanDefinition &definition) {
+Result<std::optional<GoalTime>> next_occurrence(const RecurringPlanRecord &plan) {
+    const auto &definition = *plan.definition;
+    const auto scheduled = plan.original_at.value_or(*plan.next_at);
     if (definition.calendar) {
-        if (key.scheduled_at.time_since_epoch().count() == kMaxSqlInteger)
+        if (scheduled.time_since_epoch().count() == kMaxSqlInteger)
             return goal_error(ErrorCode::ResourceExhausted, "recurring plan time range reached");
         return next_goal_calendar_occurrence(*definition.calendar,
-                                             key.scheduled_at + std::chrono::milliseconds{1});
+                                             scheduled + std::chrono::milliseconds{1});
     }
-    if (key.scheduled_at.time_since_epoch().count() > kMaxSqlInteger - definition.interval.count())
+    if (scheduled.time_since_epoch().count() > kMaxSqlInteger - definition.interval.count())
         return goal_error(ErrorCode::ResourceExhausted, "recurring plan time range reached");
-    return std::optional{key.scheduled_at + definition.interval};
+    return std::optional{scheduled + definition.interval};
 }
 
 Result<void> advance_occurrence(sqlite3 *db, const GoalOccurrenceKey &key,
-                                const RecurringPlanDefinition &definition) {
-    const auto next = next_occurrence(key, definition);
+                                const RecurringPlanRecord &plan) {
+    const auto next = next_occurrence(plan);
     if (!next)
         return next.error();
-    Statement advance(db, "UPDATE recurring_plans SET next_at=?6 WHERE tenant=?1 AND owner=?2"
-                          " AND id=?3 AND revision=?4 AND next_at=?5 AND state=0");
+    Statement advance(
+        db, "UPDATE recurring_plans SET next_at=?6,original_at=NULL WHERE tenant=?1 AND owner=?2"
+            " AND id=?3 AND revision=?4 AND next_at=?5 AND state=0");
     if (!advance.valid() || !bind_occurrence(advance, key) ||
         !bind_time(advance, 6, next.value()) || sqlite3_step(advance.get()) != SQLITE_DONE ||
         sqlite3_changes(db) != 1)
@@ -224,7 +226,7 @@ Result<GoalOccurrenceReceipt> record_occurrence_row(sqlite3 *db, std::size_t cap
                           "occurrence does not match the current due plan");
     if (auto inserted = insert_occurrence(db, capacity, key, recorded_at); !inserted)
         return inserted.error();
-    if (auto advanced = advance_occurrence(db, key, *plan.value()->definition); !advanced)
+    if (auto advanced = advance_occurrence(db, key, *plan.value()); !advanced)
         return advanced.error();
     if (auto saved = transaction.commit(); !saved)
         return saved.error();
@@ -250,7 +252,7 @@ Result<GoalOccurrenceDispatchPreparation> prepare_occurrence(sqlite3 *db, std::s
             return GoalOccurrenceDispatchPreparation{*stored.value()->dispatch, false};
         return goal_error(ErrorCode::InvalidState, "occurrence is already recorded");
     }
-    if (auto next = next_occurrence(key, *plan.value()->definition); !next)
+    if (auto next = next_occurrence(*plan.value()); !next)
         return next.error();
     const auto operation = OperationId::generate();
     if (auto inserted = insert_occurrence(db, capacity, key, cutoff, operation); !inserted)
@@ -283,8 +285,7 @@ Result<GoalOccurrenceDispatchReceipt> record_submission(sqlite3 *db,
     if (!plan)
         return plan.error();
     if (is_current(plan.value(), key.occurrence)) {
-        if (auto advanced = advance_occurrence(db, key.occurrence, *plan.value()->definition);
-            !advanced)
+        if (auto advanced = advance_occurrence(db, key.occurrence, *plan.value()); !advanced)
             return advanced.error();
     }
     Statement update(db, "UPDATE recurring_occurrences SET dispatch_session=?6,dispatch_task=?7,"
@@ -394,6 +395,54 @@ Result<bool> update_recovery(sqlite3 *db, const GoalOccurrenceDispatchReceipt &e
     return true;
 }
 } // namespace
+
+Result<RecurringPlanRecord> SqliteGoalStore::adjust_occurrence(const GoalOccurrenceKey &key,
+                                                               std::optional<GoalTime> due_at,
+                                                               EventId evidence) {
+    if (!valid_occurrence(key) || key.plan_revision >= kMaxSqlInteger - 1 || evidence.is_nil())
+        return goal_error(ErrorCode::InvalidArgument, "invalid occurrence adjustment");
+    return impl_->run<RecurringPlanRecord>(
+        {key.plan.owner, GoalStoreResource::RecurringPlan, GoalStoreOperation::Replace,
+         key.plan.id},
+        [key, due_at, evidence](sqlite3 *db) -> Result<RecurringPlanRecord> {
+            Transaction transaction(db);
+            if (!transaction.valid())
+                return goal_error(ErrorCode::Unavailable, "occurrence adjustment unavailable");
+            auto current = read_goal_plan(db, key.plan);
+            if (!current)
+                return current.error();
+            // A due notification may already be queued before its occurrence is recorded.
+            const auto now = std::chrono::floor<std::chrono::milliseconds>(Timestamp::now().wall);
+            if (!is_current(current.value(), key) || key.scheduled_at <= now)
+                return goal_error(ErrorCode::InvalidState, "occurrence changed or already due");
+            auto plan = std::move(*current.value());
+            if (plan.definition->calendar)
+                return goal_error(ErrorCode::InvalidArgument, "expected a fixed interval plan");
+            const auto following = next_occurrence(plan);
+            if (!following)
+                return following.error();
+            if (due_at && (*due_at <= now || *due_at >= *following.value()))
+                return goal_error(ErrorCode::InvalidArgument,
+                                  "new time must be in the future before the next occurrence");
+            const auto original = plan.original_at.value_or(key.scheduled_at);
+            plan.original_at =
+                due_at && *due_at != original ? std::optional{original} : std::nullopt;
+            plan.next_at = due_at ? due_at : following.value();
+            Statement update(db, "UPDATE recurring_plans SET revision=revision+1,next_at=?6,"
+                                 " original_at=?7,source_event=?8 WHERE tenant=?1 AND owner=?2"
+                                 " AND id=?3 AND revision=?4 AND next_at=?5 AND state=0");
+            if (!update.valid() || !bind_occurrence(update, key) ||
+                !bind_time(update, 6, plan.next_at) || !bind_time(update, 7, plan.original_at) ||
+                !bind_text(update, 8, evidence.to_string()) ||
+                sqlite3_step(update.get()) != SQLITE_DONE || sqlite3_changes(db) != 1)
+                return goal_error(ErrorCode::Internal, "occurrence adjustment failed");
+            if (auto saved = transaction.commit(); !saved)
+                return saved.error();
+            ++plan.revision;
+            plan.definition->source_event = evidence;
+            return plan;
+        });
+}
 
 Result<GoalOccurrenceReceipt> SqliteGoalStore::record_occurrence(const GoalOccurrenceKey &key,
                                                                  GoalTime recorded_at) {

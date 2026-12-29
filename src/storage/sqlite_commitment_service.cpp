@@ -274,6 +274,20 @@ SqliteCommitmentService::adjust(const CommitmentAdjustment &adjustment, EventId 
     auto key = key_for(owner_, adjustment.id);
     if (!key)
         return key.error();
+    if (adjustment.occurrence_at) {
+        const auto at = to_goal_time(*adjustment.occurrence_at);
+        if (!adjustment.id.starts_with(plan_prefix) || adjustment.title || adjustment.expires_at ||
+            !adjustment.due_at || to_wall_time(at) != *adjustment.occurrence_at)
+            return commitment_error(ErrorCode::InvalidArgument, "invalid occurrence adjustment");
+        std::optional<GoalTime> due;
+        if (*adjustment.due_at)
+            due = to_goal_time(**adjustment.due_at);
+        auto changed = store_.adjust_occurrence({key.value(), adjustment.expected_revision, at},
+                                                due, evidence);
+        if (!changed)
+            return changed.error();
+        return CommitmentMutationReceipt{snapshot(changed.value()), evidence};
+    }
     if (adjustment.id.starts_with(plan_prefix)) {
         auto plan = store_.read_plan(key.value());
         if (!plan)
@@ -283,11 +297,12 @@ SqliteCommitmentService::adjust(const CommitmentAdjustment &adjustment, EventId 
             return commitment_error(ErrorCode::InvalidArgument, "invalid recurring adjustment");
         auto replacement = *plan.value()->definition;
         replacement.title = adjustment.title.value_or(replacement.title);
-        replacement.first_at =
-            adjustment.due_at ? to_goal_time(**adjustment.due_at) : *plan.value()->next_at;
+        if (adjustment.due_at)
+            replacement.first_at = to_goal_time(**adjustment.due_at);
         replacement.source_event = evidence;
         auto changed =
-            store_.replace_plan(key.value(), adjustment.expected_revision, std::move(replacement));
+            store_.replace_plan(key.value(), adjustment.expected_revision, std::move(replacement),
+                                /*title_only=*/!adjustment.due_at);
         if (!changed)
             return changed.error();
         return CommitmentMutationReceipt{snapshot(changed.value()), evidence};
