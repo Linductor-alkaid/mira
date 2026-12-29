@@ -139,6 +139,158 @@ int explicit_channel_publication() {
     return 0;
 }
 
+int reconcile_channel_publications() {
+    Deployment deployment;
+    auto &config = deployment.config;
+    DeploymentScript script;
+    config.environment = std::make_shared<adapters::simulator::SimulatorEnvironment>();
+    config.models = {scripted_entry("main", script)};
+    const HostRoute target{"second", "mail", "private-room"};
+    config.routes = {{"first", "chat", "inbox"}, target};
+    script.outward->resolve_tool_names = true;
+    script.outward->script = {publish_external_call(target.destination, "confirmed"),
+                              publish_external_call(target.destination, "refused"),
+                              publish_external_call(target.destination, "same body"),
+                              publish_external_call(target.destination, "same body"),
+                              publish_external_call(target.destination, "private-body"),
+                              text_response("done")};
+    bool matched = true, cancelled = false;
+    std::vector<OperationId> sent, queried;
+    std::size_t inspections = 0;
+    config.channel.authorized = [&](const HostRoute &route, HostAccess access) {
+        if (access == HostAccess::Inspect) {
+            ++inspections;
+            matched &= route == target;
+        }
+        return true;
+    };
+    config.channel.send = [&](const HostRoute &route, std::string_view content,
+                              const OperationContext &context) {
+        sent.push_back(context.operation);
+        matched &= route == target;
+        if (content == "confirmed")
+            return DeliveryState::Delivered;
+        if (content == "refused")
+            return DeliveryState::NotSent;
+        if (content == "private-body")
+            throw std::runtime_error("private-send-error");
+        if (content == "interrupted")
+            cancelled = true;
+        return DeliveryState::Unknown;
+    };
+    config.channel.lookup = [&](const HostRoute &route, OperationId id, const HostWait &wait) {
+        queried.push_back(id);
+        matched &= id == sent.back() && route == target &&
+                   wait.deadline > std::chrono::steady_clock::now();
+        if (sent.size() == 3)
+            return DeliveryState::Delivered;
+        if (sent.size() == 4)
+            return DeliveryState::NotSent;
+        throw std::runtime_error("private-lookup-error");
+    };
+    {
+        auto opened = ServiceStorage::open(config);
+        MIRA_CHECK(opened);
+        auto &storage = opened.value();
+        auto agents = ServiceAgents::assemble(config, storage);
+        MIRA_CHECK(agents);
+        auto publish = agents.value().roles.loop.external_publisher;
+        MiraRuntime runtime(config.executor, storage.runtime_id);
+        MIRA_CHECK(runtime.initialize(config.environment, 3s, storage.principal));
+        MIRA_CHECK(std::move(agents).value().configure(runtime));
+        const InboundMessage input{{config.routes.front(), "1"}, "incoming", {}};
+        MIRA_CHECK(
+            storage.receive(config, runtime, input, {std::chrono::steady_clock::now() + 5s, {}})
+                .acceptance);
+        MIRA_CHECK(
+            wait_for_events(*storage.events, storage.runtime_id, "MiraAgentRoleCheckpoint", 1));
+        MIRA_CHECK(runtime.close_agent_role_runtime(3s));
+        MIRA_CHECK(runtime.finish_shutdown().clean);
+        MIRA_CHECK(matched && sent.size() == 5 && sent[2] != sent[3] && inspections == 3 &&
+                   queried == std::vector<OperationId>(sent.begin() + 2, sent.end()));
+        const auto requests = script.outward->recorded();
+        MIRA_CHECK(requests.size() == 6);
+        const auto *delivered = last_result(requests[3]);
+        const auto *not_sent = last_result(requests[4]);
+        const auto *unknown = last_result(requests[5]);
+        MIRA_CHECK(delivered && !delivered->failed && delivered->result.find("operation_id") &&
+                   *delivered->result.find("operation_id") == JsonValue{sent[2].to_string()});
+        MIRA_CHECK(not_sent && not_sent->failed &&
+                   not_sent->safe_error_summary.find("not sent") != std::string::npos);
+        MIRA_CHECK(unknown && unknown->failed &&
+                   unknown->safe_error_summary.find("ExecutionUncertain") != std::string::npos &&
+                   unknown->safe_error_summary.find("private-") == std::string::npos);
+
+        // Stop after the channel takes the operation, before the loop can log ToolExecuted.
+        auto context = make_control_context();
+        context.task = TaskId::generate();
+        context.cancellation_requested = [&] { return cancelled; };
+        auto interrupted = publish({target.destination, "interrupted"}, context);
+        MIRA_CHECK(!interrupted && interrupted.error().code == ErrorCode::ExecutionUncertain &&
+                   cancelled && sent.size() == 6 && inspections == 3 && queried.size() == 3);
+    }
+
+    config.channel.send = {};
+    config.routes = {{"first", "mail", target.destination}, {"second", "chat", target.destination}};
+    const auto inferences = script.inferred.load();
+    bool allowed = true;
+    auto late = DeliveryState::Uncertain;
+    const auto reopen = [&](std::size_t expected_checks, std::vector<OperationId> expected_queries,
+                            std::size_t remaining) {
+        inspections = 0;
+        queried.clear();
+        config.channel.authorized = [&](const HostRoute &route, HostAccess access) {
+            ++inspections;
+            matched &= route == target && access == HostAccess::Inspect;
+            return allowed;
+        };
+        config.channel.lookup = [&](const HostRoute &route, OperationId id, const HostWait &wait) {
+            queried.push_back(id);
+            matched &= route == target && wait.deadline > std::chrono::steady_clock::now() &&
+                       wait.stop_requested && !wait.stop_requested();
+            if (id == sent[4])
+                return DeliveryState::Delivered;
+            return late;
+        };
+        auto opened = ServiceStorage::open(config);
+        MIRA_CHECK(opened);
+        auto &storage = opened.value();
+        auto agents = ServiceAgents::assemble(config, storage);
+        MIRA_CHECK(agents && !agents.value().roles.loop.external_publisher &&
+                   agents.value().unstarted.empty());
+        MIRA_CHECK(matched && inspections == expected_checks &&
+                   std::ranges::is_permutation(queried, expected_queries));
+        auto pending = storage.pending_work();
+        MIRA_CHECK(pending && pending.value().publications.size() == remaining);
+        MIRA_CHECK(sent.size() == 6 && script.inferred == inferences);
+        auto page = storage.events->read({agent_role_session(storage.runtime_id), {}, 1024});
+        MIRA_CHECK(page);
+        std::size_t resolved = 0;
+        for (const auto &event : page.value().events) {
+            if (event.payload.type != "MiraExternalPublicationResolved")
+                continue;
+            ++resolved;
+            const auto &data = event.payload.data;
+            MIRA_CHECK(data.find("private-") == std::string::npos);
+            const auto delivered = data.find(sent[4].to_string()) != std::string::npos;
+            MIRA_CHECK(delivered || data.find(sent[5].to_string()) != std::string::npos);
+            MIRA_CHECK(data.find(delivered ? "delivered" : "not_sent") != std::string::npos);
+        }
+        MIRA_CHECK(resolved + remaining == 2);
+        return 0;
+    };
+    MIRA_CHECK(reopen(0, {}, 2) == 0); // Same name, wrong source or channel.
+    config.routes.push_back(target);
+    allowed = false;
+    MIRA_CHECK(reopen(2, {}, 2) == 0);
+    allowed = true;
+    MIRA_CHECK(reopen(2, {sent[4], sent[5]}, 1) == 0);
+    late = DeliveryState::NotSent;
+    MIRA_CHECK(reopen(1, {sent[5]}, 0) == 0);
+    MIRA_CHECK(reopen(0, {}, 0) == 0);
+    return 0;
+}
+
 int choose_inputs(bool overflow) {
     Deployment deployment;
     auto &config = deployment.config;
@@ -230,8 +382,8 @@ int choose_inputs(bool overflow) {
     }
     auto reopened = ServiceStorage::open(config);
     MIRA_CHECK(reopened);
-    auto pending = reopened.value().unstarted_inputs();
-    MIRA_CHECK(pending && pending.value().empty());
+    auto pending = reopened.value().pending_work();
+    MIRA_CHECK(pending && pending.value().inputs.empty());
     auto read = reopened.value().role_config().loop.read_input;
     auto ignored = read(*EventId::parse(ids.front()));
     MIRA_CHECK(ignored && ignored.value().find("short-1;") != std::string::npos);
@@ -320,9 +472,9 @@ int overview_cannot_fit() {
     MIRA_CHECK(!closed && closed.error().domain == "mira.context" &&
                closed.error().domain_code ==
                    static_cast<std::int32_t>(ContextDomainCode::MinimumSetTooLarge));
-    auto pending = storage.unstarted_inputs();
-    MIRA_CHECK(pending && pending.value().size() == 1 &&
-               pending.value()[0].input_id == receipt.acceptance->to_string());
+    auto pending = storage.pending_work();
+    MIRA_CHECK(pending && pending.value().inputs.size() == 1 &&
+               pending.value().inputs[0].input_id == receipt.acceptance->to_string());
     MIRA_CHECK(script.outward->recorded().empty() && !runtime.finish_shutdown().clean);
     return 0;
 }
@@ -485,6 +637,7 @@ int revisit_input(bool restart) {
 
 int main() {
     MIRA_CHECK(explicit_channel_publication() == 0);
+    MIRA_CHECK(reconcile_channel_publications() == 0);
     MIRA_CHECK(revisit_input(false) == 0);
     MIRA_CHECK(revisit_input(true) == 0);
     MIRA_CHECK(choose_inputs(false) == 0);

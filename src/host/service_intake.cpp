@@ -43,6 +43,34 @@ ExternalAgentMessage stored_input(EventId id, const ArtifactDescriptor &original
     message.stored_bytes = original.byte_size;
     return message;
 }
+
+// The loop records immediate results; only a later lookup has its own receipt.
+std::optional<OperationId> resolved_publication(const EventPayload &payload) {
+    if (payload.type != "ToolExecuted" && payload.type != "MiraExternalPublicationResolved")
+        return {};
+    const auto data = parse_json(payload.data);
+    if (!data)
+        return {};
+    const auto *detail = &data.value();
+    if (payload.type == "ToolExecuted") {
+        const auto *role = detail->find("agent_role");
+        detail = detail->find("detail");
+        if (!role || *role != JsonValue{"outward"} || !detail)
+            return {};
+        const auto *name = detail->find("wire_name");
+        const auto *failed = detail->find("failed");
+        const auto *uncertain = detail->find("execution_uncertain");
+        if (!name || *name != JsonValue{"publish_external"} || !failed || !failed->is_boolean() ||
+            (uncertain && uncertain->as_boolean() != false))
+            return {};
+    } else {
+        const auto *state = detail->find("state");
+        if (!state || (*state != JsonValue{"delivered"} && *state != JsonValue{"not_sent"}))
+            return {};
+    }
+    const auto *id = detail->find("operation_id");
+    return id && id->as_string() ? OperationId::parse(*id->as_string()) : std::nullopt;
+}
 } // namespace
 
 AgentRoleRuntimeConfig ServiceStorage::role_config() const {
@@ -67,7 +95,8 @@ AgentRoleRuntimeConfig ServiceStorage::role_config() const {
     return config;
 }
 
-Result<std::vector<ExternalAgentMessage>> ServiceStorage::unstarted_inputs() {
+Result<PendingWork> ServiceStorage::pending_work() {
+    PendingWork work;
     const std::lock_guard lock(*intake);
     struct PendingInput {
         SessionSequence order;
@@ -84,13 +113,14 @@ Result<std::vector<ExternalAgentMessage>> ServiceStorage::unstarted_inputs() {
         if (!page)
             return page.error();
         for (const auto &event : page.value().events) {
-            if (event.payload.type == accepted_type) {
+            const auto &type = event.payload.type;
+            if (type == accepted_type) {
                 auto ref = intake_reference(event, runtime_id);
                 if (!ref)
                     return ref.error();
                 pending.emplace(ref.value().digest.to_string(),
                                 PendingInput{event.session_sequence, event.event_id, ref.value()});
-            } else if (!pending.empty() && event.payload.type == "RoleMessageInjected" &&
+            } else if (!pending.empty() && type == "RoleMessageInjected" &&
                        event.runtime_id == runtime_id) {
                 const auto data = parse_json(event.payload.data);
                 const auto *role = data ? data.value().find("agent_role") : nullptr;
@@ -102,6 +132,19 @@ Result<std::vector<ExternalAgentMessage>> ServiceStorage::unstarted_inputs() {
                     return service_error(ErrorCode::DataLoss, "invalid role input record");
                 if (*role->as_string() == "outward")
                     pending.erase(*digest->as_string());
+            } else if (event.runtime_id == runtime_id &&
+                       type == "MiraExternalPublicationPrepared") {
+                const auto data = parse_json(event.payload.data);
+                const auto *route = data ? data.value().find("route_digest") : nullptr;
+                const auto *id = data ? data.value().find("operation_id") : nullptr;
+                const OperationId operation{event.event_id.value};
+                if (!route || !route->as_string() || !id || *id != JsonValue{operation.to_string()})
+                    return service_error(ErrorCode::DataLoss, "invalid publication preparation");
+                work.publications.emplace(
+                    operation, PendingWork::Publication{*route->as_string(), event.task_id});
+            } else if (!work.publications.empty() && event.runtime_id == runtime_id) {
+                if (auto resolved = resolved_publication(event.payload))
+                    work.publications.erase(*resolved);
             }
         }
         query.after_sequence = page.value().scanned_through;
@@ -114,16 +157,15 @@ Result<std::vector<ExternalAgentMessage>> ServiceStorage::unstarted_inputs() {
     for (const auto &[digest, input] : pending)
         ordered.push_back(&input);
     std::ranges::sort(ordered, {}, &PendingInput::order);
-    std::vector<ExternalAgentMessage> inputs;
     for (const auto *input : ordered) {
         auto state = artifacts->inspect_commit(input->original);
         if (!state)
             return state.error();
         if (state.value() != FileArtifactCommitState::Committed)
             return service_error(ErrorCode::NotFound, "pending input original is missing");
-        inputs.push_back(stored_input(input->id, input->original));
+        work.inputs.push_back(stored_input(input->id, input->original));
     }
-    return inputs;
+    return work;
 }
 
 IntakeReceipt ServiceStorage::receive(const ServiceConfig &config, MiraRuntime &runtime,

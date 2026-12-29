@@ -5,11 +5,22 @@
 #include <mira/sqlite_goal_store.hpp>
 #include <mira/sqlite_memory_store.hpp>
 
+#include <map>
 #include <mutex>
 
 namespace mira {
 
 [[nodiscard]] Error service_error(ErrorCode code, std::string message);
+
+// Rebuilt from one snapshot of the role log, not a second durable queue.
+struct PendingWork final {
+    struct Publication {
+        std::string route_digest;
+        std::optional<TaskId> task;
+    };
+    std::vector<ExternalAgentMessage> inputs;
+    std::map<OperationId, Publication> publications;
+};
 
 // Private to the managed service. Destroy the borrowing Runtime before closing
 // storage: the commitment service borrows goals, and memory borrows artifacts.
@@ -26,7 +37,7 @@ struct ServiceStorage final {
     [[nodiscard]] AgentRoleRuntimeConfig role_config() const;
     [[nodiscard]] TaskAgentRuntimeConfig task_config() const;
     [[nodiscard]] MemoryAgentRuntimeConfig memory_config() const;
-    [[nodiscard]] Result<std::vector<ExternalAgentMessage>> unstarted_inputs();
+    [[nodiscard]] Result<PendingWork> pending_work();
     [[nodiscard]] IntakeReceipt receive(const ServiceConfig &config, MiraRuntime &runtime,
                                         const InboundMessage &message, const HostWait &wait);
     [[nodiscard]] Result<void> close();

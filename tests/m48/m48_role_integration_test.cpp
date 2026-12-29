@@ -387,8 +387,8 @@ int busy_outward_drains_durable_backlog(bool lose_original) {
         }
         MIRA_CHECK(text.find("marker-" + std::to_string(end) + ";") == std::string::npos);
     }
-    auto pending = storage.unstarted_inputs();
-    MIRA_CHECK(pending && pending.value().empty());
+    auto pending = storage.pending_work();
+    MIRA_CHECK(pending && pending.value().inputs.empty());
     MIRA_CHECK(runtime.finish_shutdown().clean);
     return 0;
 }

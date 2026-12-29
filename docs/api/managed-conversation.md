@@ -55,7 +55,7 @@ config.memory   = {"notes", true, {"worker"}};
 
 [M46-04g/h](../plans/m46-conversation-capability.md) 将受理与读取分开。对外角色忙碌或积压条数多，不是拒绝新件的理由。所有来源按受理顺序排队，循环分批读取原件，正常运行时自动续取。宿主无需重投，也不配置积压条数。实际存储不足、写入结果不明等仍通过回执区分。
 
-内部重开只补交尚未取出的原件引用。装配时检查工件登记和交接结果；文件损坏可能到读取时才报错。取件不代表模型已读、已响应或已完成。[内部阅读选择](../design/host-intake.md)已接通：短文直入、长文预览、超窗时按来源概览；对外智能体可用原有 `context_recall` / `context_remove` 按受理号阅读或忽略。宿主不预裁正文、不指定阅读顺序。对外智能体也可用 `send_message` 定时自发关联原受理号，到期优先回看；未送达的提醒重开续办。它不是新来信或处理完成回执。执行中断后的效果查证与公开查询仍未接通。
+内部重开只补交尚未取出的原件引用。装配时检查工件登记和交接结果；文件损坏可能到读取时才报错。取件不代表模型已读、已响应或已完成。[内部阅读选择](../design/host-intake.md)已接通：短文直入、长文预览、超窗时按来源概览；对外智能体可用原有 `context_recall` / `context_remove` 按受理号阅读或忽略。宿主不预裁正文、不指定阅读顺序。对外智能体也可用 `send_message` 定时自发关联原受理号，到期优先回看；未送达的提醒重开续办。它不是新来信或处理完成回执。外发中断后的原操作查证见下文，公开查询尚未接通。
 
 `receive(InboundMessage, HostWait)` 是唯一消息入口。`InputReference` 携带路由和来源内稳定的输入 ID；消息另含正文和可选原件引用。更正使用新 ID，可引用旧件。宿主不能指定会话、任务模式、历史或如何记忆。等待使用单调时钟期限和可选停止信号，停止等待不等于取消已受理工作。
 
@@ -67,13 +67,17 @@ config.memory   = {"notes", true, {"worker"}};
 
 `Unknown` 是未指定值，不是第四种业务结论，不能当成功。详见[收件 §2–3](../design/host-intake.md)。
 
-## 显式对外发布（M46-04k，内部接线）
+## 显式对外发布与查证（M46-04k、04l，内部接线）
 
 `receive` 不等回复，普通模型正文不会自动发送。对外智能体在决策智能体给出的行动范围内选择是否、向谁发布。配置非空 `routes`、`channel.authorized` 与 `channel.send` 时，Mira 将现有 `publish_external` 接到该渠道。没有发送能力时不提供这个工具。宿主无需也不应把 `receive` 返回值作为答复发送。
 
 例如，两个渠道都有 `room`，对外智能体可以调用 `publish_external({"destination":"room","source":"second","channel":"mail","content":"已完成"})`。目标唯一时只需 `destination` 与 `content`。给出的字段都必须匹配；目标缺失或仍有歧义时不发送。目标不必是来信者，受理号不是地址。
 
-Mira 在调用 `send` 前核对 `HostAccess::Send`。回调收到选定的 `HostRoute`、正文和带工具原操作号的 `OperationContext`，须在实际交接时复核权限、支持协作取消并有界返回。`Delivered` 表示渠道确认送达，不等于已读；`NotSent` 表示确定未发。`Unknown`、`Uncertain` 或发送抛异常反馈 `ExecutionUncertain`，不自动重发。`lookup` 只用于核对原操作，本项尚未接入。见[效果设计 §3](../design/capability-effects.md)与[验收记录](../plans/m46-conversation-capability.md)。
+Mira 在调用 `send` 前核对 `HostAccess::Send`。回调收到选定的 `HostRoute`、正文和带工具原操作号的 `OperationContext`，须在实际交接时复核权限、支持协作取消并有界返回。`Delivered` 表示渠道确认送达，不等于已读；`NotSent` 表示确定未发。`Unknown`、`Uncertain` 或发送抛异常时，Mira 可立即查一次；仍不明则反馈 `ExecutionUncertain`，不自动重发。
+
+`channel.lookup(route, operation, wait)` 可选，须按原路由和原操作号只读查询，不能再发。只有渠道确知该操作未发且不会稍后执行时才返回 `NotSent`；查不到不等于未发。Mira 在查证前核对 `HostAccess::Inspect`。重开时，即使已移除 `send`，只要原路由仍在并有查询权限，就可核对未决操作（包括仅有准备记录的操作）。同名目的地不能代替原路由。缺权限、回调异常、仍不明或未能开始查询时保留未决。明确结果存入原部署日志，之后重开不再查。
+
+查询须响应 `HostWait`。当前内部实现即时查证使用原调用取消信号，期限取原截止时间与 5 秒后的较早者；重开时整批共享 5 秒，执行器停止时请求结束等待。期限依赖回调协作，不会强制终止。见[效果设计 §3](../design/capability-effects.md)与[验收记录](../plans/m46-conversation-capability.md)。
 
 ## 同一服务的其他操作
 

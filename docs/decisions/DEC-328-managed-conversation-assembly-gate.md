@@ -104,7 +104,7 @@ owner 与关闭报告。因此实现前必须确定哪些对象由入口持有�
 - `create_model()` 返回 provider 后如何选择并固定角色 profile；
 - 部署者 Principal、Mira 自身 identity 与外部社会对象来源的映射；
 - 任务效果与目标的判断依据（M46-04d 已确定输入派发器由任务运行时直接装配）；
-- `HostChannel::send` 与显式 `ExternalPublisher` 的职责边界（[M46-04k 已接内部渠道](DEC-327-external-publication-tool.md)）及尚未接通的原操作查证；
+- `HostChannel::send` 与显式 `ExternalPublisher` 的职责边界及原操作查证（[M46-04k、04l 已接内部发送和查询](DEC-327-external-publication-tool.md)，尚需真实渠道验证）；
 - `history`、`progress` 和 `inspect` 如何只读同一持久状态而不重新执行副作用。
 
 ## 结论

@@ -99,11 +99,69 @@ Result<void> ServiceStorage::close() {
 }
 
 namespace {
+std::string route_digest(const HostRoute &route) {
+    return digest_string(
+               to_json_string(JsonValue::Array{route.source, route.channel, route.destination}))
+        .to_string();
+}
+
+constexpr auto lookup_wait = std::chrono::seconds(5);
+
+DeliveryState lookup_publication(const HostChannel &channel, const HostRoute &route,
+                                 OperationId operation, const HostWait &wait) {
+    const auto stopped = [&] {
+        return std::chrono::steady_clock::now() >= wait.deadline ||
+               (wait.stop_requested && wait.stop_requested());
+    };
+    try {
+        if (channel.lookup && channel.authorized && !stopped() &&
+            channel.authorized(route, HostAccess::Inspect) && !stopped())
+            return channel.lookup(route, operation, wait);
+    } catch (...) {
+        // Losing access to a receipt says nothing about the original delivery.
+    }
+    return DeliveryState::Uncertain;
+}
+
+Result<void> reconcile_publications(const ServiceConfig &config, const ServiceStorage &storage,
+                                    const PendingWork &work) {
+    if (work.publications.empty() || !config.channel.lookup || !config.channel.authorized)
+        return {};
+    std::map<std::string, const HostRoute *> routes;
+    for (const auto &route : config.routes)
+        routes.emplace(route_digest(route), &route);
+    // One cooperative wait for the entire reopen, not a fresh timeout per operation.
+    const HostWait wait{
+        std::chrono::steady_clock::now() + lookup_wait,
+        [&executor = config.executor] { return !executor.get_completion_status().is_running; }};
+    for (const auto &[operation, publication] : work.publications) {
+        if (std::chrono::steady_clock::now() >= wait.deadline || wait.stop_requested())
+            break;
+        const auto target = routes.find(publication.route_digest);
+        if (target == routes.end())
+            continue;
+        const auto state = lookup_publication(config.channel, *target->second, operation, wait);
+        if (state != DeliveryState::Delivered && state != DeliveryState::NotSent)
+            continue;
+        const JsonValue detail{JsonValue::Object{
+            {"operation_id", operation.to_string()},
+            {"state", state == DeliveryState::Delivered ? "delivered" : "not_sent"}}};
+        auto recorded = storage.events->append(
+            {EventId::generate(),
+             storage.runtime_id,
+             agent_role_session(storage.runtime_id),
+             publication.task,
+             {"MiraExternalPublicationResolved", to_json_string(detail), EventClass::Critical}});
+        if (!recorded)
+            return recorded.error();
+    }
+    return {};
+}
+
 ExternalPublisher channel_publisher(const ServiceConfig &config, const ServiceStorage &storage) {
     if (config.routes.empty() || !config.channel.authorized || !config.channel.send)
         return {};
-    return [routes = config.routes, authorized = config.channel.authorized,
-            send = config.channel.send, log = storage.events,
+    return [routes = config.routes, channel = config.channel, log = storage.events,
             runtime = storage.runtime_id](const ExternalPublicationRequest &request,
                                           const OperationContext &context) -> Result<JsonValue> {
         const HostRoute *target = nullptr;
@@ -129,11 +187,9 @@ ExternalPublisher channel_publisher(const ServiceConfig &config, const ServiceSt
             return previous.error();
         if (previous.value())
             return service_error(ErrorCode::ExecutionUncertain, "publication already attempted");
-        const auto route =
-            to_json_string(JsonValue::Array{target->source, target->channel, target->destination});
         const JsonValue detail{
             JsonValue::Object{{"operation_id", context.operation.to_string()},
-                              {"route_digest", digest_string(route).to_string()},
+                              {"route_digest", route_digest(*target)},
                               {"content_digest", digest_string(request.content).to_string()}}};
         auto prepared = log->append(
             {id,
@@ -144,7 +200,7 @@ ExternalPublisher channel_publisher(const ServiceConfig &config, const ServiceSt
         if (!prepared)
             return prepared.error();
         try {
-            if (!authorized(*target, HostAccess::Send))
+            if (!channel.authorized(*target, HostAccess::Send))
                 return service_error(ErrorCode::PermissionDenied, "publication not authorized");
         } catch (...) {
             return service_error(ErrorCode::Unavailable, "publication authorization failed");
@@ -156,9 +212,15 @@ ExternalPublisher channel_publisher(const ServiceConfig &config, const ServiceSt
 
         DeliveryState state;
         try {
-            state = send(*target, request.content, context);
+            state = channel.send(*target, request.content, context);
         } catch (...) {
             state = DeliveryState::Uncertain;
+        }
+        if (state == DeliveryState::Unknown || state == DeliveryState::Uncertain) {
+            const auto until = std::chrono::steady_clock::now() + lookup_wait;
+            state = lookup_publication(channel, *target, context.operation,
+                                       {std::min(until, context.deadline.value_or(until)),
+                                        context.cancellation_requested});
         }
         if (state == DeliveryState::Delivered)
             return JsonValue{JsonValue::Object{{"state", "delivered"},
@@ -251,11 +313,13 @@ Result<ServiceAgents> ServiceAgents::assemble(const ServiceConfig &config,
             !ready)
             return ready.error();
     }
-    auto inputs = storage.unstarted_inputs();
-    if (!inputs)
-        return inputs.error();
+    auto work = storage.pending_work();
+    if (!work)
+        return work.error();
+    if (auto checked = reconcile_publications(config, storage, work.value()); !checked)
+        return checked.error();
     ServiceAgents agents{storage.role_config(), storage.task_config(), storage.memory_config(),
-                         std::move(inputs).value()};
+                         std::move(work.value().inputs)};
     auto &loop = agents.roles.loop;
     loop.outward = std::move(outward).value();
     loop.external_publisher = channel_publisher(config, storage);
