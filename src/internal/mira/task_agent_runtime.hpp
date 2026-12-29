@@ -1,4 +1,5 @@
 #pragma once
+#include <mira/basic_tools.hpp>
 
 #include <mira/action_dispatcher.hpp>
 #include <mira/agent_loop.hpp>
@@ -38,6 +39,7 @@ struct TaskAgentRuntimeConfig final {
     PriceTable prices;
     ModelGatewayConfig gateway_config;
     std::shared_ptr<BuiltinToolRegistry> tools;
+    BasicToolAdapter basic_tools{};
     std::shared_ptr<IEventStore> events;
     std::shared_ptr<IArtifactStore> artifacts;
 };

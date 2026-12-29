@@ -1,6 +1,6 @@
 # M46：B03 受限对话与能力收敛
 
-> 状态：Blocked · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Completed · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
 > 所属：[实施总计划](mira-implementation-plan.md) · 前置：[M45](m45-runtime-coordination.md) 已完成 · 批次：B03
 >
@@ -9,11 +9,9 @@
 
 ## 1. 当前裁定（2026-12-21）
 
-**B03 阻塞，撤销 §26 的通过结论。** 按 [DEC-321](../decisions/DEC-321-real-service-dependencies.md)，[M48](m48-agent-architecture.md) 已验证内部角色协作；仍需按 [DEC-328](../decisions/DEC-328-managed-conversation-assembly-gate.md) 从唯一服务装配并验证持久收件、真实发布与关闭。不再为单轮验收补一条处理线路。
+**M46 完成，范围为 Mira 侧 B03 本地受控交付。** [唯一入口](../../src/host/host_service.cpp)按 [DEC-328](../decisions/DEC-328-managed-conversation-assembly-gate.md) 装配 [M48](m48-agent-architecture.md) 的四角色、统一记忆和任务运行时。`receive` 只受理，渠道输出来自显式工具。当前契约见[宿主指南](../api/managed-conversation.md)，联验和限制见 §2.16。未接 Mirage，未发布 SDK。
 
-- **M46-05 已清除**：[当前入口](../../src/host/host_service.cpp)保留契约，`open` 明确返回 `UnsupportedCapability`，不启动工作。公开临时线路和旧测试引擎均已删除，见 §27–28。
-- **解阻条件**：M48 内部角色和未结记忆续办已可用，M46-04 恢复推进。B03 仍须真实入口联验，不能把单独的组件测试相加当作完整服务。
-- **保留**：§3 的协议能力与 §27 列出的独立改动。§4–26 为历史记录，源码位置按当时提交解释，不按其中的“冻结”“已完成”继续开发。有效产品决定见 DEC-321；历史实测不抹除，也不算正式入口验收。
+按 [DEC-321](../decisions/DEC-321-real-service-dependencies.md)，§26 的临时线路验收仍撤销，M46-02/03 不恢复。§2.1–2.15 的“不开放”等描述是各步提交时的状态；§3 保留协议结论，§4–28 留作历史与清除依据，不据旧记录恢复第二种装配或抵扣本次验收。
 
 ## 2. 工作项与退出条件
 
@@ -22,7 +20,7 @@
 | `M46-01` | Completed | 同步与 SSE 思考别名、去重和预算离线验证保留（§3、§7、§26）。原部署未复验，`MIRA-20261208-001` 仍 Open，补跑条件见 §26 |
 | `M46-02` | Cancelled | 取消以测试 `TurnEngine` 交付受限轮次，保留上下文、工具反馈与行动反例 |
 | `M46-03` | Cancelled | 取消旧轮次专用补记实现；送达后只补记、不重发由正式记忆和效果链路合验 |
-| `M46-04` | In Progress | 只交付真实 `open + receive`。不继续扩展 §8–26 的临时装配；B03 未解阻 |
+| `M46-04` | Completed | 唯一 `open + receive` 已完成受控联验（§2.16），不恢复 §8–26 临时装配 |
 | `M46-04a` | Completed | 按[运行收敛 §4](../design/runtime-convergence.md)归还执行器所有权，同一外部执行器关闭、重开并续办角色记忆；不开放未装配的服务 |
 | `M46-04b` | Completed | 由 Mira 按部署身份打开事件、工件、记忆与约定存储，复验角色重开、续办及约定防重；不放通公开入口 |
 | `M46-04c` | Completed | 同一模型目录，四角色独立配置；已验证自主切换、任务初始选择、跨重开恢复和候选撤回（§2.4）；不放通公开入口 |
@@ -37,11 +35,15 @@
 | `M46-04l` | Completed | [原操作查证](../decisions/DEC-327-external-publication-tool.md)：外发不明时和重开时，按原路由与操作号查证；验证只补证、不重发、不重放推理 |
 | `M46-04m` | Completed | 按 [DEC-327](../decisions/DEC-327-external-publication-tool.md) 将迟到查证结果按原操作补入统一经历记忆，验证中断续记、不重发及正常召回 |
 | `M46-04n` | Completed | 按 [DEC-328](../decisions/DEC-328-managed-conversation-assembly-gate.md) 只读核对原输入的受理依据，验证路由、重开及未能核实的情形，不重投、不唤醒 |
+| `M46-04o` | Completed | 按路由和受理号查询进度、历史及变更提示 |
+| `M46-04p` | Completed | 同一工具目录接入可信宿主工具和平台基础操作 |
+| `M46-04q` | Completed | 更正受理与显式外发在渠道交接点排序 |
+| `M46-04r` | Completed | 停收、协作收敛、未结报告与重复关闭 |
+| `M46-04s` | Completed | 唯一公开服务装配，移除固定拒绝 |
+| `M46-04t` | Completed | 公开入口受限联验、示例及证据核对 |
 | `M46-05` | Completed | 清除临时公开工作及旧测试装配，含穿插的 [M47-02](m47-task-convergence.md) 旧路径。边界及独立验收见 §27–28 |
 
-**解阻和退出不是一回事**。Mira Maintainers 在清除完成、共用循环能按角色承接输入和行动、任务能承接决定、统一记忆能提供上下文并续办未结记录后，方可启动 M46-04 的正式装配。不要求先完成全部 B04、B05 或 Workflow。无需每条消息都调用全部角色。
-
-正式验收须沿同一入口复验[实施顺序 §3](../design/implementation-sequence.md) 的 S03、S11 及 S01、S04、S10 单轮部分：受理与更正顺序、跨来源时间线、正文零发送、显式行动的目标和效果、重开查证与只补记、工具反馈和模型核算。跨批场景与 B04/B05 合验。未接线前由 Mira Maintainers 保持未通过，不用内部测试替代。
+M46-04a–t 共 20 项已完成。按[实施顺序 §3](../design/implementation-sequence.md) 区分入口实测、组件反例及尚未取得的外部证据。B04/B05 跨批场景不在此结算。
 
 ### 2.1 M46-04a：同一外部执行器上的启动、关闭与重开（2026-12-21）
 
@@ -238,6 +240,28 @@
 - 工件写成但受理失败时查不到受理依据；受理成功但交接失败时仍能核实受理。两次重开均可在装配角色前查到原号，日志字节数不变；删除受理原件后查询返回 `WriteUncertain` 和原因，不给受理号。核对累计受理、交接、模型请求及外发次数。
 - `cmake --build build/debug -j10` 成功。`ctest --test-dir build/debug -R '^mira_(m48_role_integration|m46_outward_inbox)_test$' --repeat until-fail:3 --timeout 100 --output-on-failure -j2` 两项各连续通过三次。`ctest --test-dir build/debug -j5 --timeout 100 --output-on-failure` **222/222 通过**，39.99 秒。`python3 tools/check_architecture.py .`（16 条存量，无新增）、`python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .`、`git clang-format --diff HEAD` 和 `git diff --check` 通过。
 - **限制与未验证**：核对身份不等于核对本次提交的正文或处理进度。未接 Mirage、Miracle，未模拟真实宿主断连、进程强杀或真实渠道交接。Mira Maintainers 待进度、历史查询及关闭接齐，且隔离环境可用后，从唯一入口补验上述故障、渠道与跨平台行为。`open` 未放通，M46-04 仍在进行，B03 仍阻塞。
+
+### 2.16 M46-04o–t：唯一服务联合交付（2026-12-21）
+
+**交付与可观察结果**
+
+- **04o**：[查询](../../src/host/service_intake.cpp)沿用受理原件、取件摘要和对应运行号。`progress` 不猜下游任务，`history` 每页最多 64 条，只返回当前授权路由的来信和确认送达正文。`changed` 只提示重新查询。未另建会话库。
+- **04p**：[工具装配](../../src/host/service_storage.cpp)把可信本地工具和[基础操作](../../include/mira/basic_tool_adapter.hpp)交给已有循环。提供命令能力即可用 `exec`；快照支持 `read/grep`，条件提交支持 `edit/write`。不强制工具选路，局部编辑不授整写。未开放未经审查的第三方工具。
+- **04q**：[受理](../../src/host/service_intake.cpp)与[渠道交接](../../src/host/service_storage.cpp)按 [DEC-327](../decisions/DEC-327-external-publication-tool.md) 排序。适配器在不可撤回接手时同步调用 `PublicationHandoff`。关联范围为目标来源和本轮取件来源，不声称覆盖任意任务依赖。未明只查原号，确认后补记，不重发。
+- **04r/s**：[服务](../../src/host/host_service.cpp)借用外部 Kairo，独占同一部署。时间窗口和扫描间隔同时为正才启动已有记忆扫描。[关闭](../../src/runtime/runtime.cpp)先停收，等待控制、角色、任务和记忆；控制已静止但角色仍在渠道回调时返回 `Draining`，再次关闭可取得最终未取件数与未决操作号。成功关闭不关闭外部 Kairo。
+
+**04t 验收证据（Linux Debug）**
+
+- [公开入口测试](../../tests/m48/m46_managed_service_test.cpp)：S03 阻塞模型时同号同文复用、改文冲突、跨来源顺序；同来源跨渠道更正在先旧交接为零，交接在先只核原号，无关来源不拦截。阻塞渠道时仍受理 67 件，历史分页 64 + 3，关闭超时后续关，重开无需重投。另在[角色集成测试](../../tests/m48/m48_role_integration_test.cpp)中主动关闭角色，验证受理后交接拒绝、重开补交；不是每件输入都向 Kairo 单独提交，也未把该故障注入称为公开入口实测。
+- S01/S04/S10 单轮：同一入口验证渠道可用时普通正文零发送、不强制唤醒其他角色；显式发布只到指定目标，未决报告、重复重开按原号查证、历史不重复。验证可信工具与五项基础能力、工具回执和路由权限。对外 `send_message` → 决策 `create_task` → 任务完成 → 时间窗口整理 → 另一来源重开召回。测试等到任务记忆提议之后出现时间窗口记录事件再关闭，以重开召回核实持久化。补记中断另见[收件测试](../../tests/m48/m46_outward_inbox_test.cpp)，文件观察反例见[基础工具测试](../../tests/m46/m46_basic_tools_test.cpp)。
+- S11：[终端示例](../../examples/memory_chat.cpp)通过[本机 HTTP 服务](../../tests/contract/host_entry_test.py)实测同步 Chat Completions。双键无正文截断、工具截断、完整发布和私有正文共四次请求，仅一次可见外发；核对思考不回灌、工具回执与重开重投。同步与流式首个有效别名、跨块镜像、4 MiB 及超一字节分别由[方言](../../tests/m3/m3_dialect_test.cpp)与 [SSE](../../tests/m3/m3_sse_test.cpp)测试覆盖；逐笔核算和不隐式换源见[网关](../../tests/m3/m3_gateway_test.cpp)和[监督器](../../tests/m3/m3_supervisor_budget_test.cpp)。不把组件反例说成公开入口流式实测。
+
+**验证记录**（`f5d5d30` 上的工作树，Linux x86_64 Debug）
+
+- `cmake --build build/debug -j10` 成功。最终 `ctest --test-dir build/debug -j5 --timeout 100 --output-on-failure` **223/223 通过**，37.51 秒。另以 `-R '^mira_(m46_managed_service|m48_role_integration|m46_outward_inbox|host_entry)_test$' --repeat until-fail:3 -j4` 并行复跑，4 项各连续通过 3 次，12.28 秒。架构检查（16 条存量、无新增）、平台边界、文档、`git clang-format --diff HEAD`、`git diff --check` 通过。
+- 早一轮全量 221/223：公开入口重开未召回，以及角色集成装配失败。前者的旧测试只等模型调用次数，不能证明指定任务已记下；已按上面的事件和重开证据改测，不另开连接读独占库。后者及随后收件测试各有一次 `configure` 断言失败，原断言未打印原因。已在两处保留错误诊断，未增加重试。诊断构建下公开服务、角色集成、收件测试并行各连续 12 次通过；另用临时程序 5 个进程各新建部署并打开、关闭 300 次未复现。**装配偶发失败根因未知**，上述复跑不证明已消除；Mira Maintainers 在并行测试再次失败时按错误消息及对应部署日志跟进。
+
+**未验证与归属**：脚本模型、本机 HTTP、模拟器及受控渠道只用于隔离验证。`MIRA-20261208-001` 仍 Open；Mira Maintainers 与报告宿主取得原 vLLM/Qwen 部署后补跑同步、SSE 与思考开关两态，核对正文、预览、用量及终态。真实渠道查证、进程强杀、设备和跨平台运行待隔离环境与适配器可用后由 Mira Maintainers 补验。B04/B05 跨批履约与记忆策略、B06 Workflow 和外部工具审查、B07 全服务故障矩阵、B08 Mirage 接线均未在此放行。
 
 ## 3. M46-01 冻结：Chat Completions 思考字段归一化
 

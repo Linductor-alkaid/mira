@@ -128,8 +128,17 @@ bool run_managed_dialog(kairo::Executor &executor, const std::filesystem::path &
     require(agent && !agent->is_nil(), "set a stable MIRA_MEMORY_AGENT_ID");
     const HostRoute terminal{"local", "terminal", "stdout"};
     const auto authorize = [terminal](const HostRoute &route, HostAccess access) {
-        return route == terminal &&
-               (access == HostAccess::Receive || access == HostAccess::Inspect);
+        return route == terminal && (access == HostAccess::Receive ||
+                                     access == HostAccess::Inspect || access == HostAccess::Send);
+    };
+
+    // Output is a channel action, not a copy of the model's last response.
+    const auto publish = [](const HostRoute &, std::string_view body, const OperationContext &,
+                            const PublicationHandoff &handoff) {
+        if (!handoff())
+            return DeliveryState::NotSent;
+        std::cout << body << '\n' << std::flush;
+        return std::cout ? DeliveryState::Delivered : DeliveryState::Uncertain;
     };
 
     // Open probes the factory once before any concurrent inference.
@@ -140,7 +149,7 @@ bool run_managed_dialog(kairo::Executor &executor, const std::filesystem::path &
                   .data_directory = root,
                   .agent_id = *agent,
                   .routes = {terminal},
-                  .channel = {authorize, {}, {}},
+                  .channel = {authorize, publish, {}},
                   .environment = std::make_shared<adapters::simulator::SimulatorEnvironment>(),
                   .models = {{"main",
                               {},

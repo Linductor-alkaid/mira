@@ -20,6 +20,7 @@ struct DeploymentScript final {
     RoleProvider roles{profile, outward, decision};
     SubagentProbeProvider tasks{profile, task};
     std::string memory_reply;
+    std::function<void()> episode_proposed;
     std::atomic<int> created{}, inferred{}, memory_calls{};
 };
 
@@ -65,6 +66,8 @@ class DeploymentProvider final : public IModelProvider {
                     if (!type || *type != JsonValue{"MiraTaskAgentSettled"} || !data ||
                         !data->find("goal") || *data->find("goal") != JsonValue{"quartzproject"})
                         continue;
+                    if (script_.episode_proposed)
+                        script_.episode_proposed();
                     return reply(
                         R"({"memories":[{"kind":"episode","text":"quartzproject cobaltmarker","subject":"","value":"","citations":[)" +
                         to_json_string(*event.find("index")) +
@@ -79,7 +82,8 @@ class DeploymentProvider final : public IModelProvider {
     DeploymentScript &script_;
 };
 
-bool wait_for_events(const IEventStore &events, RuntimeId runtime, std::string type, int count) {
+[[maybe_unused]] bool wait_for_events(const IEventStore &events, RuntimeId runtime,
+                                      std::string type, int count) {
     const auto until = std::chrono::steady_clock::now() + 5s;
     do {
         auto sources = events.read_sources({type, runtime});

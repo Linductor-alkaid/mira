@@ -1,17 +1,17 @@
 # Mira API 手册
 
 > 状态：Active
-> 版本：M46-05 · 1.0.0 开发契约（非发布版）
+> 版本：M46-04t · 1.0.0 开发契约（非发布版）
 > 更新日期：2026-12-21
 > 适用范围：`include/mira/` 全部公共头文件与随包安装的 CMake 目标
 
-[唯一服务](managed-conversation.md)的正式接线仍阻塞，见 [M46 §1–2](../plans/m46-conversation-capability.md)。[宿主接口清单](host-api-surface.md)描述当前源码；临时运行线路已删除，`open` 返回 `UnsupportedCapability`。旧版 0.1 装配不兼容，不回退。
+[唯一服务](managed-conversation.md)已接通对外收件、显式渠道发布、只读查询及关闭，见 [M46 §1–2](../plans/m46-conversation-capability.md)。[宿主接口清单](host-api-surface.md)描述当前源码；不再提供临时运行线路。旧版 0.1 装配不兼容，不回退。
 
 **破坏性变更**：[M44-01](../plans/m44-public-contract-and-retirement.md) 移除 `mira/temporal_policy.hpp` 和独立规则引擎。
 [旧 API](temporal-policy.md) 只供查阅。M44-02 移除 `mira/runtime_baseline.hpp`、`RuntimeBaseline` 及最小示例。
 M44-03 移除其余 16 个独立示例，终端只接受数据目录和可选的 `--message-ids`。
 M44-04 移除旧 Android 适配器及 Host ABI，保留 Android 交叉构建。
-M44-05 将安装头从 127 个收窄为 20 个。源码与安装消费均不应添加内部头路径。
+M44-05 将安装头从 127 个收窄为 20 个；M46 增加 `basic_tool_adapter.hpp` 后为 21 个。源码与安装消费均不应添加内部头路径。
 
 ## 模块地图（内部实现与历史资料）
 
@@ -115,6 +115,6 @@ target_link_libraries(my_app PRIVATE Mira::memory_host)
 当前开发树中的消费与验证路径：
 
 - [模拟器契约](../../tests/contract/environment_contract_test.cpp)和[运行时顺序测试](../../tests/stress/runtime_ordering_stress_test.cpp)验证内部行为，不是宿主入口。
-- [受管终端](../../examples/memory_chat.cpp)：[契约接线与拒绝启动](managed-conversation.md)。
+- [受管终端](../../examples/memory_chat.cpp)：[显式发布与收件回执](managed-conversation.md)。
 - [离线摘要](../../examples/mcp_digest.cpp)：仅核对本地清单，不授予工具执行权。
 - [`tests/consumer/`](../../tests/consumer/)：安装包最小外部消费者。

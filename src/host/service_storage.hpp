@@ -7,9 +7,12 @@
 
 #include <map>
 #include <mutex>
+#include <set>
 
 namespace mira {
 
+[[nodiscard]] Result<ArtifactDescriptor> store_original(FileArtifactStore &, std::string_view);
+[[nodiscard]] std::string route_digest(const HostRoute &route);
 [[nodiscard]] Error service_error(ErrorCode code, std::string message);
 
 // Rebuilt from one snapshot of the role log, not a second durable queue.
@@ -23,6 +26,14 @@ struct PendingWork final {
     std::map<EventId, OperationId> unrecorded_publications; // resolution -> original operation
 };
 
+// Volatile index of accepted originals not yet shown. Rebuilt from pending_work
+// on open. Never hold this mutex across storage, platform or model calls.
+struct PublicationOrder final {
+    std::mutex mutex;
+    std::map<std::string, std::string> unseen; // original digest -> authenticated source
+    std::set<std::string> active_sources;
+};
+
 // Private to the managed service. Destroy the borrowing Runtime before closing
 // storage: the commitment service borrows goals, and memory borrows artifacts.
 struct ServiceStorage final {
@@ -34,6 +45,11 @@ struct ServiceStorage final {
     std::shared_ptr<FileEventStore> events;
     std::unique_ptr<std::timed_mutex> intake = std::make_unique<std::timed_mutex>();
 
+    std::shared_ptr<PublicationOrder> order = std::make_shared<PublicationOrder>();
+    [[nodiscard]] Result<std::vector<WorkView>> progress(const ServiceConfig &, const HostRoute &,
+                                                         Id128, const HostWait &) const;
+    [[nodiscard]] Result<HistoryPage> history(const ServiceConfig &, const HostRoute &,
+                                              std::string_view, const HostWait &) const;
     [[nodiscard]] static Result<ServiceStorage> open(const ServiceConfig &config);
     [[nodiscard]] AgentRoleRuntimeConfig role_config() const;
     [[nodiscard]] TaskAgentRuntimeConfig task_config() const;

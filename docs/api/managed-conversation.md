@@ -4,7 +4,7 @@
 >
 > 工作项：[M46-04、M46-05](../plans/m46-conversation-capability.md) · 依据：[DEC-301](../decisions/DEC-301-conversation-cutover.md)、[DEC-321](../decisions/DEC-321-real-service-dependencies.md)
 
-**B03 仍阻塞。M46-05 已删除临时线路，只能验证契约和拒绝启动。** 当前 [`open`](../../src/host/host_service.cpp) 固定返回 `ErrorCode::UnsupportedCapability`，不打开数据目录、不调用宿主回调、不创建服务或启动工作。以下是[公开声明](../../include/mira/managed_conversation.hpp)约定的使用方式，**不是**已通过的运行验收。旧版签名已撤，不迁移旧数据、不回退到独立循环。仅使用隔离的测试目录。
+[`ManagedConversation::open`](../../src/host/host_service.cpp) 装配同一部署的存储、记忆、任务与对外/决策角色。`receive` 只负责收件。**只有显式工具行动能产生渠道输出；收到普通模型正文时没有默认收件人。** 以下是[公开接口](../../include/mira/managed_conversation.hpp)的开发契约，验证范围见 [M46 §2.16](../plans/m46-conversation-capability.md)。只使用隔离目录，不迁移旧数据，不回退到独立循环。
 
 ## 宿主交给 Mira 什么
 
@@ -16,14 +16,18 @@
 | `routes`、`channel` | `HostRoute` 绑定认证来源、渠道和目的地。适配器按当前权限核对 `HostAccess`，凭据不进消息。不能用显示名、消息内容或原件引用证明身份 |
 | `environment`、`models` | 交付 `IEnvironment` 与一份具名模型目录，不向宿主开放路由器或可写存储 |
 | `outward`、`decision`、`task`、`memory` | 各自指定初始模型、是否自主选模和额外候选 |
-| `tools` | `HostTool` 提供名称、说明、参数、资源和代次等元数据。声明不等于获准执行；Mira 负责准入与派发 |
+| `tools` | 仅可信本地工具：`HostTool{name, description, parameters, invoke, has_side_effects}`。`invoke` 接收结构化参数与 `OperationContext`，返回 `Result<JsonValue>`；缺处理器、重复或占用保留名会导致启动失败 |
+| `basic_tools` | 可选[平台操作](../../include/mira/basic_tool_adapter.hpp)。提供 `exec` 即可用命令；`snapshot` 支持 `read`、`grep`；再提供原子比较并替换的 `commit` 才有 `write`、`edit` |
+| `memory_time_window`、`memory_time_scan_interval` | 时间窗口与扫描间隔（毫秒）。两者均为正时由 Mira 周期整理已结算的历史前缀。默认零不启动时间扫描，不影响上下文长度触发，不是遗忘规则 |
 | `memory_bytes`、`changed` | 文件字节预算和可选变化通知。通知仅提醒重新查询，不表示受理或送达；不得阻塞回调 |
 
-[M46-04b](../plans/m46-conversation-capability.md) 的内部装配要求 `memory_bytes` 为正且满足 SQLite 容量要求。记忆库与事件日志各有该字节上限，不是目录总限额。公开入口仍未启用。
+[M46-04b](../plans/m46-conversation-capability.md) 的内部装配要求 `memory_bytes` 为正且满足 SQLite 容量要求。记忆库与事件日志各有该字节上限，不是目录总限额。`changed` 会在受理或对外处理结算后提示，可能重复或并发，不能从中同步关闭服务。回调抛异常不改变结果。
+
+平台操作由 Mira 封装成工具，与可信本地工具共用目录、派发和反馈。适配器在实际操作时复核资源、协作取消并返回有界结果。读错不能报不存在，文件版本须能识别外部修改；局部观察不授予整写资格。`exec` 无须先尝试专用工具。这里不接受用第三方工具自述替代副作用审查，也不从 `HostTool` 自动派生社会渠道。
 
 ### 一份模型目录，四个角色各自选择
 
-[M46-04c](../plans/m46-conversation-capability.md) 已在服务内部装配。以下示例填充已有的 `ServiceConfig config`，`make_*` 是宿主提供的无参工厂；公开 `open` 仍被阻塞，不会调用这些工厂。
+[M46-04c](../plans/m46-conversation-capability.md) 已在服务内部装配。以下示例填充已有的 `ServiceConfig config`，`make_*` 是宿主提供的无参工厂。
 
 ```cpp
 config.models = {{"chat", "低延迟交互", make_chat},
@@ -51,11 +55,11 @@ config.memory   = {"notes", true, {"worker"}};
 
 ## 收件与核对
 
-[M46-04f](../plans/m46-conversation-capability.md) 已验证内部首次受理及重投核对，**尚不能从宿主调用**。交给对外角色失败时，内部回执仍为 `Accepted`，`reason` 说明这次交接为何未完成。不要根据 `reason` 另发新件，也不要把重投时没有错误解释成角色已处理。
+[M46-04f](../plans/m46-conversation-capability.md) 使用同一份原件核对重投。受理后交给对外角色失败时，回执仍为 `Accepted`，`reason` 说明这次交接为何未完成。不要根据 `reason` 另发新件，也不要把重投时没有错误解释成角色已处理。
 
 [M46-04g/h](../plans/m46-conversation-capability.md) 将受理与读取分开。对外角色忙碌或积压条数多，不是拒绝新件的理由。所有来源按受理顺序排队，循环分批读取原件，正常运行时自动续取。宿主无需重投，也不配置积压条数。实际存储不足、写入结果不明等仍通过回执区分。
 
-内部重开只补交尚未取出的原件引用。装配时检查工件登记和交接结果；文件损坏可能到读取时才报错。取件不代表模型已读、已响应或已完成。[内部阅读选择](../design/host-intake.md)已接通：短文直入、长文预览、超窗时按来源概览；对外智能体可用原有 `context_recall` / `context_remove` 按受理号阅读或忽略。宿主不预裁正文、不指定阅读顺序。对外智能体也可用 `send_message` 定时自发关联原受理号，到期优先回看；未送达的提醒重开续办。它不是新来信或处理完成回执。外发中断后的原操作查证见下文，公开查询尚未接通。
+重开只补交尚未取出的原件引用。装配时检查工件登记和交接结果；文件损坏可能到读取时才报错。取件不代表模型已读、已响应或已完成。[内部阅读选择](../design/host-intake.md)已接通：短文直入、长文预览、超窗时按来源概览；对外智能体可用原有 `context_recall` / `context_remove` 按受理号阅读或忽略。宿主不预裁正文、不指定阅读顺序。对外智能体也可用 `send_message` 定时自发关联原受理号，到期优先回看；未送达的提醒重开续办。它不是新来信或处理完成回执。外发中断后的原操作查证见下文。
 
 `receive(InboundMessage, HostWait)` 是唯一消息入口。`InputReference` 携带路由和来源内稳定的输入 ID；消息另含正文和可选原件引用。更正使用新 ID，可引用旧件。宿主不能指定会话、任务模式、历史或如何记忆。等待使用单调时钟期限和可选停止信号，停止等待不等于取消已受理工作。
 
@@ -67,27 +71,37 @@ config.memory   = {"notes", true, {"worker"}};
 
 `Unknown` 是未指定值，不是第四种业务结论，不能当成功。详见[收件 §2–3](../design/host-intake.md)。
 
-### 丢失回执后核对（M46-04n，仅内部接线）
+### 丢失回执后核对（M46-04n）
 
-`inspect(InputReference, HostWait)` 使用原路由和输入 ID，不需要重发正文。当前路由须有 `HostAccess::Inspect`，仅有收件权限不够。查询不唤醒智能体。公开 `open` 尚未放通。
+`inspect(InputReference, HostWait)` 使用原路由和输入 ID，不需要重发正文。当前路由须有 `HostAccess::Inspect`，仅有收件权限不够。查询不唤醒智能体。
 
 - `Accepted` 返回原受理号，只证明这条输入已受理。不校验调用方记得的正文，不重现上次交接错误，也不表示已处理。
 - `NotFound` 表示当前没有匹配的受理依据，包括目的地不符。不能据此认定原提交已经结束或可以重投。
 - `WriteUncertain` 表示记录或原件无法核实，附原因但不给受理号。无权、等待取消或超时等属于查询错误，不是拒收。
 
-## 显式对外发布与查证（M46-04k 至 04m，内部接线）
+## 显式对外发布与查证（M46-04k 至 04m）
 
 `receive` 不等回复，普通模型正文不会自动发送。对外智能体在决策智能体给出的行动范围内选择是否、向谁发布。配置非空 `routes`、`channel.authorized` 与 `channel.send` 时，Mira 将现有 `publish_external` 接到该渠道。没有发送能力时不提供这个工具。宿主无需也不应把 `receive` 返回值作为答复发送。
 
 例如，两个渠道都有 `room`，对外智能体可以调用 `publish_external({"destination":"room","source":"second","channel":"mail","content":"已完成"})`。目标唯一时只需 `destination` 与 `content`。给出的字段都必须匹配；目标缺失或仍有歧义时不发送。目标不必是来信者，受理号不是地址。
 
-Mira 在调用 `send` 前核对 `HostAccess::Send`。回调收到选定的 `HostRoute`、正文和带工具原操作号的 `OperationContext`，须在实际交接时复核权限、支持协作取消并有界返回。`Delivered` 表示渠道确认送达，不等于已读；`NotSent` 表示确定未发。`Unknown`、`Uncertain` 或发送抛异常时，Mira 可立即查一次；仍不明则反馈 `ExecutionUncertain`，不自动重发。
+Mira 在调用 `send` 前核对 `HostAccess::Send`。回调收到选定路由、正文、带原操作号的 `OperationContext` 和一次性 `PublicationHandoff`。**调用 `send` 不是交接。** 在渠道不可撤回接单时同步调用 `handoff()`，失败不得发送；不能保留它供异步使用。适配器须能协作取消并有界返回。例如：
+
+```cpp
+config.channel.send = [](const mira::HostRoute& route, std::string_view body,
+                         const mira::OperationContext& op, const mira::PublicationHandoff& handoff) {
+    if (!handoff()) return mira::DeliveryState::NotSent;
+    return deliver_once(route, body, op); // 宿主按原操作号交付，返回 DeliveryState
+};
+```
+
+Mira 在交接点再核 `Send`。目标来源或本次对外处理来源有尚未展示的新件时，原尝试不得交接，交回模型判断；不同来源不因同名显示而合并。若已交接，新件不能撤回该操作。`Delivered` 表示渠道确认送达，不等于已读；`NotSent` 表示确定未发。`Unknown`、`Uncertain` 或交接后发送抛异常时，Mira 可立即查一次；仍不明则反馈 `ExecutionUncertain`，不自动重发。
 
 `channel.lookup(route, operation, wait)` 可选，须按原路由和原操作号只读查询，不能再发。只有渠道确知该操作未发且不会稍后执行时才返回 `NotSent`；查不到不等于未发。Mira 在查证前核对 `HostAccess::Inspect`。重开时，即使已移除 `send`，只要原路由仍在并有查询权限，就可核对未决操作（包括仅有准备记录的操作）。同名目的地不能代替原路由。缺权限、回调异常、仍不明或未能开始查询时保留未决。明确结果存入原部署日志，之后重开不再查。
 
-重开查明的结果由 Mira 按原操作号补入经历记忆，宿主不必重新提供正文或触发模型。若查证已落日志而补记失败，内部装配返回错误；下次重开即使撤下 `lookup` 也能继续补记，不重发。记忆中的时间是查明时间，不是送达时间。
+重开查明的结果由 Mira 按原操作号补入经历记忆，宿主不必重新提供正文或触发模型。若查证已落日志而补记失败，`open` 返回错误；下次重开即使撤下 `lookup` 也能继续补记，不重发。记忆中的时间是查明时间，不是送达时间。
 
-查询须响应 `HostWait`。当前内部实现即时查证使用原调用取消信号，期限取原截止时间与 5 秒后的较早者；重开时整批共享 5 秒，执行器停止时请求结束等待。期限依赖回调协作，不会强制终止。见[效果设计 §3](../design/capability-effects.md)与[验收记录](../plans/m46-conversation-capability.md)。
+查询须响应 `HostWait`。即时查证使用原调用取消信号，期限取原截止时间与 5 秒后的较早者；重开时整批共享 5 秒，执行器停止时请求结束等待。期限依赖回调协作，不会强制终止。见[效果设计 §3](../design/capability-effects.md)与[验收记录](../plans/m46-conversation-capability.md)。
 
 ## 同一服务的其他操作
 
@@ -96,13 +110,17 @@ Mira 在调用 `send` 前核对 `HostAccess::Send`。回调收到选定的 `Host
 | 操作 | 边界 |
 | --- | --- |
 | `inspect`、`progress`、`history` | 按原件核对受理、按受理依据看工作与可见结果、按游标只读查历史。受理依据不是工作 ID 或操作 ID。查询不派发工作 |
-| `define_workflow` | 仅提交带版本的人工流程定义，返回 `WorkflowId`。不在宿主启动流程、不选择执行器 |
+| `define_workflow` | 人工流程定义属 B06，当前返回 `UnsupportedCapability`，不执行流程 |
 | `close` | 关闭本实例，不撤销承诺。`Draining` 时保留依赖和回收责任，继续核对同一次关闭，不并行重开。`Closed` 表示本地已回收；`ClosedWithPendingEffects` 另列尚未查清的操作。两者都不等于全部业务成功 |
 
-只有所有借用方退出后，外部非 worker 所有者才能执行 `shutdown(true)` 并核对结果。关闭出错或超时不能作为回收完成的依据。详见[生命周期 §3–4](../design/runtime-lifecycle.md)。
+`progress(route, acceptance, wait)` 先核 `Inspect` 与原件路由。已受理未取出返回空集合；取出后返回对外工作号和取件顺序 `generation`。`Reasoning` 表示有取件证据、尚无同次结算，并不保证仍在运行；`Completed`、`Failed` 或 `Cancelled` 仅指该轮，不代表后续任务或交付。`visible_result` 不暴露内部回答。不能跨路由查进度。
+
+`history(route, cursor, wait)` 同样要求 `Inspect`。首个游标传空串，后续原样传回 `next_cursor`；每页最多 64 条，按日志顺序返回 JSON 字符串。入站为 `acceptance` 与 `content`，已确认送达为 `operation` 与 `content`。迟到查证按查明顺序，不代表真实发送时间。无未决发送或私有模型历史，不参与上下文装配。
+
+`close` 先停收再等待在途调用，要求外部非 worker 所有者调用。`Draining` 后继续使用同一实例关闭，不能据此释放依赖。终态 `pending_work` 是尚未取出的受理原件数，不是所有未完成的任务数；`pending_effects` 是未查清的渠道操作号。终态重复查询返回同一报告。只有所有借用方退出后，外部非 worker 所有者才能执行 `shutdown(true)` 并核对结果。关闭出错或超时不能作为回收完成的依据。详见[生命周期 §3–4](../design/runtime-lifecycle.md)。
 
 ## 终端接线示例
 
-启用 `MIRA_BUILD_EXAMPLES` 和 `MIRA_WITH_MBEDTLS` 构建 [`mira_memory_chat`](../../examples/memory_chat.cpp)。指定已存在的私有目录与稳定的非空 `MIRA_MEMORY_AGENT_ID`（32 位十六进制），使用 `mira_memory_chat PRIVATE_DATA_DIRECTORY [--message-ids]`。当前应报告服务不可用并退出，不请求模型、不写入目录。见[拒绝启动测试](../../tests/contract/host_entry_test.py)。
+启用 `MIRA_BUILD_EXAMPLES` 和 `MIRA_WITH_MBEDTLS` 构建 [`mira_memory_chat`](../../examples/memory_chat.cpp)。指定已存在的私有目录与稳定的非空 `MIRA_MEMORY_AGENT_ID`（32 位十六进制），使用 `mira_memory_chat PRIVATE_DATA_DIRECTORY [--message-ids]`。只有模型显式调用 `publish_external` 选择 `stdout` 才写标准输出，回执与诊断写标准错误。见[回环 HTTP 测试](../../tests/contract/host_entry_test.py)。
 
-示例展示两种输入格式而非两个入口：普通行生成 ID，`--message-ids` 使用 `ID<TAB>正文` 以便按原件核对。示例没有注册发送回调。模型工厂延迟读取 `MIRA_MEMORY_ENDPOINT_ORIGIN`、`MIRA_MEMORY_MODEL`、`MIRA_MEMORY_API_KEY`；HTTPS 还需 `MIRA_MEMORY_CA_FILE`，回环 HTTP 仅限占位密钥 `local`。可选 `MIRA_MEMORY_API_PREFIX`、`MIRA_MEMORY_CONTEXT_TOKENS`、`MIRA_MEMORY_MAX_OUTPUT_TOKENS`。这些设置不能启用服务。
+示例展示两种输入格式而非两个入口：普通行生成 ID，`--message-ids` 使用 `ID<TAB>正文` 以便按原件核对。模型工厂在打开时读取 `MIRA_MEMORY_ENDPOINT_ORIGIN`、`MIRA_MEMORY_MODEL`、`MIRA_MEMORY_API_KEY`；HTTPS 还需 `MIRA_MEMORY_CA_FILE`，回环 HTTP 仅限占位密钥 `local`。可选 `MIRA_MEMORY_API_PREFIX`、`MIRA_MEMORY_CONTEXT_TOKENS`、`MIRA_MEMORY_MAX_OUTPUT_TOKENS`。输入 EOF 会触发关闭；需要观察异步结果时保持输入流打开。

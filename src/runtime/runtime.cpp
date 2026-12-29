@@ -700,7 +700,8 @@ SchedulingMetricsSnapshot MiraRuntime::scheduling_metrics() const {
     };
 }
 
-ShutdownReport MiraRuntime::finish_shutdown() {
+ShutdownReport
+MiraRuntime::finish_shutdown(std::optional<std::chrono::steady_clock::time_point> deadline) {
     // Check before either mutex: callbacks may already own records_mutex and
     // an external finalizer may be waiting for this very callback.
     if (Impl::active_control == impl_.get()) {
@@ -758,14 +759,20 @@ ShutdownReport MiraRuntime::finish_shutdown() {
             failure = closed.error();
         return true;
     };
-    constexpr auto wait = std::chrono::seconds(5);
-    if (auto roles = close_agent_role_runtime(wait); !drained(roles))
-        return {false, state(), 0, roles.error().safe_message};
-    if (auto tasks = close_task_agent_runtime(wait); !drained(tasks))
-        return {false, state(), 0, tasks.error().safe_message};
+    const auto remaining = [&] {
+        using namespace std::chrono;
+        if (!deadline)
+            return milliseconds{5000};
+        return std::max(milliseconds::zero(),
+                        duration_cast<milliseconds>(*deadline - steady_clock::now()));
+    };
+    if (auto roles = close_agent_role_runtime(remaining()); !drained(roles))
+        return {false, state(), 0, roles.error().safe_message, true};
+    if (auto tasks = close_task_agent_runtime(remaining()); !drained(tasks))
+        return {false, state(), 0, tasks.error().safe_message, true};
     if (auto memory = memory_agent_owner()) {
-        if (auto jobs = memory->close(wait); !drained(jobs))
-            return {false, state(), 0, jobs.error().safe_message};
+        if (auto jobs = memory->close(remaining()); !drained(jobs))
+            return {false, state(), 0, jobs.error().safe_message, true};
     }
     impl_->control_context.shutdown();
     auto current = impl_->runtime_state.load();

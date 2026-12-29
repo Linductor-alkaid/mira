@@ -1,6 +1,6 @@
 # Mira 唯一宿主入口：何时算收到，何时还拦得住
 
-> 状态：Accepted · 版本：1.14 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Accepted · 版本：1.15 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
 > 范围：[M42-02](../plans/m42-target-architecture.md) · 依据：[基线 P-01 至 P-04、I-01、I-02](product-requirements.md)、[状态所有权](target-architecture.md) · 决策：[DEC-296](../decisions/DEC-296-host-intake.md)、[DEC-300](../decisions/DEC-300-runtime-lifecycle.md)
 
@@ -10,9 +10,9 @@
 
 ## 1. 现状与差异
 
-按 [DEC-321](../decisions/DEC-321-real-service-dependencies.md)，[M46-05](../plans/m46-conversation-capability.md) 已删除临时收件库、同路由比较与裁决、专用交接和补记。[`open`](../../src/host/host_service.cpp) 固定返回 `UnsupportedCapability`，不受理输入。真实角色、任务与记忆接线前不补另一条收件路径。
+按 [DEC-321](../decisions/DEC-321-real-service-dependencies.md)，[M46-05](../plans/m46-conversation-capability.md) 已删除临时收件库、同路由比较与裁决、专用交接和补记。[M46 §2.16](../plans/m46-conversation-capability.md) 已通过 [`open`](../../src/host/host_service.cpp) 装配四角色与持久存储；`receive` 只受理并交给对外角色。进度及历史只读同一份事件与工件，不构成宿主可操作的会话。
 
-[M46-04f](../decisions/DEC-328-managed-conversation-assembly-gate.md) 只接通内部首次交接和重投核对。原件保留完整消息编码，模型展示见 04i；受理事件 ID 是交接号，不把宿主输入号直接当全局唯一号。即使角色未能启动，已有受理也不回滚。重投不触发推理。
+[M46-04f](../decisions/DEC-328-managed-conversation-assembly-gate.md) 提供首次交接和重投核对。原件保留完整消息编码，模型展示见 04i；受理事件 ID 是交接号，不把宿主输入号直接当全局唯一号。即使角色未能启动，已有受理也不回滚。重投不触发推理。
 
 [M46-04g](../decisions/DEC-328-managed-conversation-assembly-gate.md) 在装配时按受理顺序补交尚未取出的原件。对外循环从队列取出消息时，先将完整编码的摘要随 `RoleMessageInjected` 写入同一日志，再进入推理。交接尝试、其他角色的输入和可裁剪的历史都不能代替这条证据。已经取出但尚无结果的工作不属于自动补交。
 
@@ -85,6 +85,8 @@
 一边照常接受无法判新的输入；容量耗尽则明确背压。不能靠永久保留正文解决。渠道证明与期限尚未确定。
 
 ## 4. 更正和动作怎样排出先后
+
+**M46 已实现的范围**：[显式发布](../../src/host/service_storage.cpp)只按认证的目标来源和本轮取件来源关联。新件在耐久追加前登记，明确失败撤销，结果不明保留；重开恢复未取件。取件写成才解除本件的暂缓，不代表语义上已处理。适配器可以先准备，但须在不可撤回接手时同步调用一次 `PublicationHandoff`，返回失败不能外发。交接后不明只核原操作。以下任务关系和分类是整体目标，不把来源匹配当作任务图或语义判断。
 
 **只比较两个时点。** 收件以第 3 节的耐久受理为准，不看宿主显示时间；提交以动作不可撤回地交给
 受信适配器为准，不看生成文本、写下意图、入队或收到送达回执的时间。提交之后仍可能未发出。

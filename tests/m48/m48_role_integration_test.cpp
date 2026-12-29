@@ -6,7 +6,7 @@ int storage_open_and_failure_recovery() {
     auto &config = deployment.config;
     const auto root = config.data_directory / config.agent_id.to_string();
     const auto unavailable = ManagedConversation::open(config);
-    MIRA_CHECK(!unavailable && unavailable.error().code == ErrorCode::UnsupportedCapability);
+    MIRA_CHECK(!unavailable && unavailable.error().code == ErrorCode::InvalidArgument);
     MIRA_CHECK(!std::filesystem::exists(config.data_directory));
     auto invalid = config;
     invalid.memory_bytes = 0;
@@ -139,7 +139,10 @@ int durable_outward_intake() {
         return authorized && access == HostAccess::Receive;
     };
     std::atomic<int> sent{};
-    config.channel.send = [&](const HostRoute &, std::string_view, const OperationContext &) {
+    config.channel.send = [&](const HostRoute &, std::string_view, const OperationContext &,
+                              const PublicationHandoff &handoff) {
+        if (!handoff())
+            return DeliveryState::NotSent;
         ++sent;
         return DeliveryState::Delivered;
     };
@@ -559,7 +562,10 @@ int autonomous_role_models() {
         MIRA_CHECK(notebook.inferred == 1 && archive.inferred == 1);
         auto runtime = std::make_unique<MiraRuntime>(config.executor, storage.runtime_id);
         MIRA_CHECK(runtime->initialize(config.environment, 3s, storage.principal));
-        MIRA_CHECK(std::move(agents).value().configure(*runtime));
+        const auto configured = std::move(agents).value().configure(*runtime);
+        if (!configured)
+            std::cerr << configured.error().safe_message << '\n';
+        MIRA_CHECK(configured);
         MIRA_CHECK(runtime->accept_external_agent_message({"external", "persistentmarker"}));
         const bool started = expert.task->wait_entered();
         const bool parallel = worker.task->wait_entered();

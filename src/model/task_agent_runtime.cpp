@@ -215,6 +215,9 @@ Result<void> TaskAgentRuntime::start(const TaskSnapshot &task, const OperationCo
     admission.task_epoch = task.epoch;
     admission.operation = OperationId::generate();
     admission.started_at = Timestamp::now();
+    if (auto added = BasicToolOperations{config_.basic_tools}.bind(*tools.value(), admission);
+        !added)
+        return added.error();
     auto claim_result = runtime_.claim_task(admission);
     if (!claim_result)
         return claim_result.error();

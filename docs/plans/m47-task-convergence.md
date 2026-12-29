@@ -3,7 +3,7 @@
 > 状态：In Progress
 > 负责人：Mira Maintainers
 > 所属计划：[Mira 实施总计划](mira-implementation-plan.md)
-> 前置：B02 已完成；内部任务推进不等待 B03。B03 阻塞，B04 尚未验收
+> 前置：B02 已完成；内部任务推进不等待 B03。B03 已完成 Mira 受控联验，B04 尚未验收
 > 更新日期：2026-12-21
 
 ## 目标

@@ -1,0 +1,328 @@
+#include "deployment_fixture.hpp"
+
+namespace {
+HostWait wait_limit() { return {std::chrono::steady_clock::now() + 5s, {}}; }
+struct PublicDeployment final {
+    Deployment deployment;
+    DeploymentScript script;
+    ServiceConfig &config = deployment.config;
+    const HostRoute chat{"alice", "chat", "room"}, mail{"alice", "mail", "box"},
+        other{"bob", "chat", "other"};
+    const InboundMessage first{{chat, "1"}, "first-input", {}},
+        second{{mail, "1"}, "correction", first.input};
+    PublicDeployment() {
+        config.environment = std::make_shared<adapters::simulator::SimulatorEnvironment>();
+        config.models = {scripted_entry("main", script)};
+        config.routes = {chat, mail, other};
+        config.channel.authorized = [](const HostRoute &, HostAccess) { return true; };
+        script.outward->resolve_tool_names = true;
+    }
+};
+
+bool completed(ManagedConversation &service, const IntakeReceipt &receipt) {
+    if (!receipt.acceptance || receipt.reason)
+        return false;
+    const auto wait = wait_limit();
+    do {
+        auto progress = service.progress(receipt.input.route, *receipt.acceptance, wait);
+        if (!progress)
+            return false;
+        if (!progress.value().empty()) {
+            const auto &work = progress.value().front();
+            if (work.state != TaskState::Reasoning)
+                return work.state == TaskState::Completed && work.visible_result.empty() &&
+                       work.generation && work.work != *receipt.acceptance;
+        }
+        std::this_thread::sleep_for(5ms);
+    } while (std::chrono::steady_clock::now() < wait.deadline);
+    return false;
+}
+
+int blocked_model_redelivery() {
+    PublicDeployment d;
+    d.script.outward->blocked = true;
+    d.script.outward->script = {text_response("private"), text_response("also private")};
+    std::atomic<int> sends{};
+    d.config.channel.send = [&](const HostRoute &, std::string_view, const OperationContext &,
+                                const PublicationHandoff &) {
+        ++sends;
+        return DeliveryState::NotSent;
+    };
+    auto opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened);
+    auto &service = *opened.value();
+    auto first = service.receive(d.first, wait_limit());
+    MIRA_CHECK(first.acceptance && d.script.outward->wait_entered());
+    auto duplicate = service.receive(d.first, wait_limit());
+    auto conflict = service.receive({d.first.input, "changed", {}}, wait_limit());
+    auto other = service.receive({{d.other, "1"}, "second-input", {}}, wait_limit());
+    auto mail = service.receive(d.second, wait_limit());
+    d.script.outward->release();
+    MIRA_CHECK(duplicate.acceptance == first.acceptance && !duplicate.reason);
+    MIRA_CHECK(conflict.state == IntakeState::Rejected && conflict.reason &&
+               conflict.reason->code == ErrorCode::AlreadyExists);
+    MIRA_CHECK(completed(service, first) && completed(service, other) && completed(service, mail));
+    MIRA_CHECK(service.close(wait_limit()).value().state == CloseState::Closed);
+    const auto requests = d.script.outward->recorded();
+    MIRA_CHECK(requests.size() == 2 && sends == 0 && d.script.decision->recorded().empty() &&
+               d.script.task->recorded().empty());
+    const auto text = request_text(requests.back());
+    MIRA_CHECK(text.find("first-input") < text.find("second-input") &&
+               text.find("second-input") < text.find("correction") &&
+               text.find("correction") != std::string::npos);
+    return 0;
+}
+
+int task_memory_after_reopen() {
+    PublicDeployment d;
+    // An earlier scan may have recorded both roles before the task finished.
+    // Wait for the scan containing the specific task, not a count of requests.
+    const auto log = d.config.data_directory / d.config.agent_id.to_string() / "events/events.log";
+    std::atomic<std::uintmax_t> proposed_at{};
+    d.script.episode_proposed = [&] { proposed_at = std::filesystem::file_size(log); };
+    d.config.memory_time_window = 1ms;
+    d.config.memory_time_scan_interval = 50ms;
+    d.script.decision->resolve_tool_names = true;
+    d.script.outward->script = {send_message_call("decision", "create work"), text_response("sent"),
+                                text_response("recalled")};
+    d.script.decision->script = {create_task_call("quartzproject"), text_response("created")};
+    d.script.task->script = {text_response(R"({"action":"done","reason":"task verified"})")};
+    auto opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened);
+    auto &service = *opened.value();
+    MIRA_CHECK(completed(service, service.receive(d.first, wait_limit())));
+    const auto recorded = [&] {
+        if (!proposed_at)
+            return false;
+        std::ifstream events(log, std::ios::binary);
+        events.seekg(static_cast<std::streamoff>(proposed_at.load()));
+        for (std::string line; std::getline(events, line);)
+            if (line.find("MiraAgentRoleMemoryTimeWindowRecorded") != std::string::npos)
+                return true;
+        return false;
+    };
+    const auto until = wait_limit().deadline;
+    while (!recorded() && std::chrono::steady_clock::now() < until)
+        std::this_thread::sleep_for(10ms);
+    MIRA_CHECK(recorded());
+    MIRA_CHECK(d.script.memory_calls > 0 && !d.script.task->recorded().empty());
+    MIRA_CHECK(service.close(wait_limit()).value().state == CloseState::Closed);
+    auto again = ManagedConversation::open(d.config);
+    MIRA_CHECK(again);
+    auto next = again.value()->receive({{d.other, "2"}, "quartzproject", {}}, wait_limit());
+    MIRA_CHECK(completed(*again.value(), next));
+    MIRA_CHECK(again.value()->close(wait_limit()));
+    const auto requests = d.script.outward->recorded();
+    MIRA_CHECK(requests.size() == 3 &&
+               request_text(requests.back()).find("cobaltmarker") != std::string::npos);
+    return 0;
+}
+
+int tools_and_history() {
+    PublicDeployment d;
+    std::atomic<int> commands{}, hints{}, local{}, writes{}, sends{};
+    std::atomic<bool> inspect{true};
+    d.config.changed = [&] {
+        ++hints;
+        throw std::runtime_error("hint");
+    };
+    d.config.channel.authorized = [&](const HostRoute &, HostAccess a) {
+        return a != HostAccess::Inspect || inspect.load();
+    };
+    d.config.channel.send = [&](const HostRoute &route, std::string_view text,
+                                const OperationContext &, const PublicationHandoff &handoff) {
+        if (route != d.chat || text != "visible" || !handoff() || handoff())
+            return DeliveryState::NotSent;
+        ++sends;
+        return DeliveryState::Delivered;
+    };
+    auto &ops = d.config.basic_tools;
+    ops.exec = [&](std::string_view cmd, std::string_view, const OperationContext &) {
+        if (cmd == "status")
+            ++commands;
+        return CommandOutput{0, "command-output", false};
+    };
+    TextSnapshot file{{"file", "initial"}, "alpha"};
+    ops.snapshot = [&](std::string_view, const OperationContext &) { return std::optional{file}; };
+    ops.commit = [&](std::string_view, const std::optional<FileRevision> &expected,
+                     std::string_view content, const OperationContext &) -> Result<FileRevision> {
+        if (expected != file.revision)
+            return service_error(ErrorCode::InvalidState, "wrong revision");
+        file.text = content;
+        file.revision.version = std::to_string(++writes);
+        return file.revision;
+    };
+    d.config.tools = {
+        {"local_status", "Read local status.",
+         JsonSchema{parse_json(R"({"type":"object","properties":{},"additionalProperties":false})")
+                        .value()},
+         [&](const JsonValue &, const OperationContext &) {
+             ++local;
+             return JsonValue{"local-output"};
+         },
+         false}};
+    auto bad = d.config;
+    bad.tools[0].name = "send_message";
+    MIRA_CHECK(!ManagedConversation::open(bad));
+    bad.tools[0].name = "exec";
+    MIRA_CHECK(!ManagedConversation::open(bad));
+    bad.tools[0].name = "missing";
+    bad.tools[0].invoke = {};
+    MIRA_CHECK(!ManagedConversation::open(bad));
+    d.script.outward->script = {
+        commitment_tool_call("exec", R"({"command":"status"})"),
+        commitment_tool_call("local_status", "{}"),
+        commitment_tool_call("grep", R"({"path":"f","pattern":"alpha"})"),
+        commitment_tool_call("read", R"({"path":"f"})"),
+        commitment_tool_call("edit", R"({"path":"f","old":"alpha","new":"beta"})"),
+        commitment_tool_call("read", R"({"path":"f"})"),
+        commitment_tool_call("write", R"({"path":"f","content":"gamma"})"),
+        publish_external_call("room", "visible"),
+        text_response("never publish this")};
+    auto opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened && !ManagedConversation::open(d.config));
+    auto &service = *opened.value();
+    auto receipt = service.receive(d.first, wait_limit());
+    MIRA_CHECK(completed(service, receipt));
+    MIRA_CHECK(commands == 1 && local == 1 && writes == 2 && sends == 1 && file.text == "gamma");
+    const auto requests = d.script.outward->recorded();
+    MIRA_CHECK(requests.size() == 9);
+    for (std::size_t n = 1; n < requests.size(); ++n) {
+        const auto &last = requests[n].input.back().content.back();
+        auto *feedback = std::get_if<ToolResultPart>(&last);
+        MIRA_CHECK(feedback && !feedback->failed);
+    }
+    MIRA_CHECK(service.receive(d.first, wait_limit()).acceptance == receipt.acceptance);
+    MIRA_CHECK(service.receive({d.first.input, "different", {}}, wait_limit()).state ==
+               IntakeState::Rejected);
+    MIRA_CHECK(!service.progress(d.other, *receipt.acceptance, wait_limit()));
+    MIRA_CHECK(!service.history(d.chat, "invalid", wait_limit()));
+    MIRA_CHECK(!service.history(d.chat, "", {wait_limit().deadline, [] { return true; }}));
+    inspect = false;
+    MIRA_CHECK(!service.history(d.chat, "", wait_limit()) &&
+               !service.inspect(d.first.input, wait_limit()) &&
+               !service.progress(d.chat, *receipt.acceptance, wait_limit()));
+    inspect = true;
+    MIRA_CHECK(service.close(wait_limit()).value().state == CloseState::Closed);
+    MIRA_CHECK(service.close(wait_limit()).value().state == CloseState::Closed && hints >= 2);
+    MIRA_CHECK(!service.inspect(d.first.input, wait_limit()) &&
+               service.receive(d.first, wait_limit()).state == IntakeState::Rejected);
+    auto reopened = ManagedConversation::open(d.config);
+    MIRA_CHECK(reopened);
+    auto &again = *reopened.value();
+    MIRA_CHECK(again.inspect(d.first.input, wait_limit()).value().acceptance == receipt.acceptance);
+    MIRA_CHECK(completed(again, receipt));
+    auto page = again.history(d.chat, "", wait_limit());
+    MIRA_CHECK(page && page.value().entries.size() == 2 && !page.value().next_cursor);
+    MIRA_CHECK(page.value().entries[0].find(d.first.text) != std::string::npos &&
+               page.value().entries[1].find("visible") != std::string::npos);
+    MIRA_CHECK(again.history(d.other, "", wait_limit()).value().entries.empty());
+    MIRA_CHECK(again.close(wait_limit()) && d.script.inferred == 9 && sends == 1);
+    return 0;
+}
+
+int ordered_handoff(bool first_committed, bool related) {
+    PublicDeployment d;
+    std::promise<void> ready, resume;
+    auto proceed = resume.get_future();
+    std::atomic<int> sends{}, lookups{};
+    OperationId operation;
+    d.config.channel.send = [&](const HostRoute &, std::string_view, const OperationContext &ctx,
+                                const PublicationHandoff &handoff) {
+        bool taken = first_committed && handoff();
+        ready.set_value();
+        if (proceed.wait_for(5s) != std::future_status::ready)
+            return DeliveryState::NotSent;
+        if (!taken && !handoff())
+            return DeliveryState::NotSent;
+        ++sends;
+        operation = ctx.operation;
+        return DeliveryState::Uncertain;
+    };
+    d.config.channel.lookup = [&](const HostRoute &route, OperationId id, const HostWait &) {
+        if (route != d.chat || id != operation)
+            return DeliveryState::Unknown;
+        return ++lookups == 1 ? DeliveryState::Uncertain : DeliveryState::Delivered;
+    };
+    d.script.outward->script = {publish_external_call("room", "attachment"),
+                                text_response("not public"), text_response("done")};
+    auto opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened);
+    auto &service = *opened.value();
+    auto receipt = service.receive(d.first, wait_limit());
+    MIRA_CHECK(receipt.acceptance && ready.get_future().wait_for(3s) == std::future_status::ready);
+    auto active = service.progress(d.chat, *receipt.acceptance, wait_limit());
+    MIRA_CHECK(active && active.value().size() == 1 &&
+               active.value()[0].state == TaskState::Reasoning);
+    const auto next = service.receive(
+        related ? d.second : InboundMessage{{d.other, "2"}, "hello", {}}, wait_limit());
+    MIRA_CHECK(next.acceptance &&
+               service.progress(next.input.route, *next.acceptance, wait_limit()).value().empty());
+    resume.set_value();
+    MIRA_CHECK(completed(service, receipt) && completed(service, next));
+    const int expected = first_committed || !related ? 1 : 0;
+    auto report = service.close(wait_limit());
+    MIRA_CHECK(report && sends == expected && lookups == expected);
+    MIRA_CHECK(report.value().state ==
+               (expected ? CloseState::ClosedWithPendingEffects : CloseState::Closed));
+    if (expected)
+        MIRA_CHECK(report.value().pending_effects == std::vector{operation});
+    const auto count = d.script.inferred.load();
+    for (int i = 0; i < 2; ++i) {
+        auto again = ManagedConversation::open(d.config);
+        MIRA_CHECK(again);
+        auto page = again.value()->history(d.chat, "", wait_limit());
+        MIRA_CHECK(page && page.value().entries.size() == static_cast<std::size_t>(1 + expected));
+        MIRA_CHECK(again.value()->close(wait_limit()).value().state == CloseState::Closed);
+        MIRA_CHECK(sends == expected && lookups == expected * 2 && d.script.inferred == count);
+    }
+    return 0;
+}
+
+int drain_and_resume() {
+    PublicDeployment d;
+    std::promise<void> ready, resume;
+    auto proceed = resume.get_future();
+    d.config.channel.send = [&](const HostRoute &, std::string_view, const OperationContext &,
+                                const PublicationHandoff &handoff) {
+        ready.set_value();
+        (void)proceed.wait_for(5s);
+        return handoff() ? DeliveryState::Delivered : DeliveryState::NotSent;
+    };
+    d.script.outward->script = {publish_external_call("room", "cancelled"), text_response("done")};
+    auto opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened);
+    auto &service = *opened.value();
+    auto receipt = service.receive(d.first, wait_limit());
+    MIRA_CHECK(receipt.acceptance && ready.get_future().wait_for(3s) == std::future_status::ready);
+    IntakeReceipt last;
+    for (int i = 0; i < 67; ++i) {
+        last = service.receive({{d.mail, std::to_string(i)}, "waiting", {}}, wait_limit());
+        MIRA_CHECK(last.acceptance);
+    }
+    auto page = service.history(d.mail, "", wait_limit());
+    MIRA_CHECK(page && page.value().entries.size() == 64 && page.value().next_cursor);
+    auto tail = service.history(d.mail, *page.value().next_cursor, wait_limit());
+    MIRA_CHECK(tail && tail.value().entries.size() == 3 && !tail.value().next_cursor);
+    auto closing = service.close({std::chrono::steady_clock::now() + 10ms, {}});
+    MIRA_CHECK(closing && closing.value().state == CloseState::Draining);
+    MIRA_CHECK(service.receive(d.first, wait_limit()).state == IntakeState::Rejected);
+    resume.set_value();
+    auto report = service.close(wait_limit());
+    MIRA_CHECK(report && report.value().pending_work == 67);
+    auto again = ManagedConversation::open(d.config);
+    MIRA_CHECK(again && completed(*again.value(), last));
+    MIRA_CHECK(again.value()->close(wait_limit()).value().pending_work == 0);
+    return 0;
+}
+} // namespace
+int main() {
+    MIRA_CHECK(blocked_model_redelivery() == 0);
+    MIRA_CHECK(task_memory_after_reopen() == 0);
+    MIRA_CHECK(tools_and_history() == 0);
+    MIRA_CHECK(ordered_handoff(false, true) == 0);
+    MIRA_CHECK(ordered_handoff(true, true) == 0);
+    MIRA_CHECK(ordered_handoff(false, false) == 0);
+    MIRA_CHECK(drain_and_resume() == 0);
+    return 0;
+}

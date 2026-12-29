@@ -1,6 +1,6 @@
 #pragma once
 
-#include <mira/environment.hpp>
+#include <mira/basic_tool_adapter.hpp>
 #include <mira/provider.hpp>
 
 #include <chrono>
@@ -58,20 +58,23 @@ enum class HostAccess { Unknown, Receive, Send, Inspect, DefineWorkflow };
 enum class DeliveryState { Unknown, NotSent, Delivered, Uncertain };
 
 // Revalidate permission at handoff. A lookup must not send again.
+// Call once, synchronously at irrevocable acceptance. False means do not send.
+using PublicationHandoff = std::function<bool()>;
 struct HostChannel final {
     std::function<bool(const HostRoute &, HostAccess)> authorized;
-    std::function<DeliveryState(const HostRoute &, std::string_view, const OperationContext &)>
+    std::function<DeliveryState(const HostRoute &, std::string_view, const OperationContext &,
+                                const PublicationHandoff &)>
         send;
     std::function<DeliveryState(const HostRoute &, OperationId, const HostWait &)> lookup;
 };
 
-// Declarations are evidence, not authority. Mira owns admission and dispatch.
+// Trusted local capabilities only. Social publication uses HostChannel.
 struct HostTool final {
     std::string name;
     std::string description;
     JsonSchema parameters;
-    std::string resource;
-    std::uint64_t generation = 0;
+    std::function<Result<JsonValue>(const JsonValue &, const OperationContext &)> invoke;
+    bool has_side_effects = true;
 };
 
 struct WorkView final {
@@ -114,6 +117,10 @@ struct ServiceConfig final {
     std::uint64_t memory_bytes = 0;
     // A wake-up hint only, never proof of receipt or delivery.
     std::function<void()> changed;
+    BasicToolAdapter basic_tools{};
+    // Both positive to record settled prefixes by age as well as by context length.
+    std::chrono::milliseconds memory_time_window{};
+    std::chrono::milliseconds memory_time_scan_interval{};
 };
 
 enum class CloseState { Unknown, Draining, Closed, ClosedWithPendingEffects };
@@ -123,8 +130,7 @@ struct CloseReport final {
     std::vector<OperationId> pending_effects;
 };
 
-// Sole owner-created persistent service. This build links the contract only; open fails
-// closed until the new runtime can guarantee durable intake and reconciliation.
+// Sole persistent service. Close from the external owner before Executor shutdown.
 class ManagedConversation {
   public:
     ManagedConversation(const ManagedConversation &) = delete;
@@ -144,6 +150,7 @@ class ManagedConversation {
     [[nodiscard]] virtual Result<CloseReport> close(const HostWait &) = 0;
 
   private:
+    class Service;
     ManagedConversation() = default;
 };
 

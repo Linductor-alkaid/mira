@@ -1,4 +1,5 @@
 #pragma once
+#include <mira/basic_tools.hpp>
 
 #include <mira/agent_role.hpp>
 #include <mira/artifact_store.hpp>
@@ -58,6 +59,7 @@ struct AgentRoleLoopConfig final {
     PriceTable prices;
     ModelGatewayConfig gateway_config;
     std::shared_ptr<BuiltinToolRegistry> tools;
+    BasicToolAdapter basic_tools{};
     // Optional unified Mira context service. The role runtime owns the single
     // gateway seam; it never creates a host-side history or retrieval path.
     std::shared_ptr<IContextRetriever> context_retriever;
@@ -70,6 +72,7 @@ struct AgentRoleLoopConfig final {
     std::chrono::milliseconds memory_time_scan_interval{};
     // Optional until the deployment has a validated outward capability. When
     // present, only the Outward role receives the publish_external tool.
+    std::function<void()> outward_settled{};
     ExternalPublisher external_publisher;
     // Both preview and explicit reading resolve the same acceptance in this deployment.
     std::function<Result<std::string>(EventId)> read_input;
@@ -262,6 +265,7 @@ class AgentRoleRuntime final : public std::enable_shared_from_this<AgentRoleRunt
     std::shared_ptr<IEventStore> events_;
     std::unique_ptr<ModelGateway> gateway_;
     ConversationLoopConfig conversation_;
+    BasicToolAdapter basic_tools_;
     std::shared_ptr<BuiltinToolRegistry> tools_;
     ActiveRoleLoop outward_active_;
     ActiveRoleLoop decision_active_;
@@ -277,6 +281,7 @@ class AgentRoleRuntime final : public std::enable_shared_from_this<AgentRoleRunt
     std::weak_ptr<TaskAgentRuntime> task_runtime_;
     std::optional<Error> restore_error_;
     std::shared_ptr<IContextRetriever> context_retriever_;
+    std::function<void()> outward_settled_;
     ExternalPublisher external_publisher_;
     std::function<Result<std::string>(EventId)> read_input_;
     RetrievalBudget context_retrieval_budget_{};

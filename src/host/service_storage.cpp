@@ -2,6 +2,7 @@
 
 #include <kairo/executor.hpp>
 #include <mira/behavior_experience.hpp>
+#include <mira/tool_catalog.hpp>
 
 #include <algorithm>
 
@@ -99,7 +100,6 @@ Result<void> ServiceStorage::close() {
     return {};
 }
 
-namespace {
 std::string route_digest(const HostRoute &route) {
     return digest_string(
                to_json_string(JsonValue::Array{route.source, route.channel, route.destination}))
@@ -108,6 +108,7 @@ std::string route_digest(const HostRoute &route) {
 
 constexpr auto lookup_wait = std::chrono::seconds(5);
 
+namespace {
 DeliveryState lookup_publication(const HostChannel &channel, const HostRoute &route,
                                  OperationId operation, const HostWait &wait) {
     const auto stopped = [&] {
@@ -214,6 +215,7 @@ ExternalPublisher channel_publisher(const ServiceConfig &config, const ServiceSt
     if (config.routes.empty() || !config.channel.authorized || !config.channel.send)
         return {};
     return [routes = config.routes, channel = config.channel, log = storage.events,
+            order = storage.order, store = storage.artifacts,
             runtime = storage.runtime_id](const ExternalPublicationRequest &request,
                                           const OperationContext &context) -> Result<JsonValue> {
         const HostRoute *target = nullptr;
@@ -239,8 +241,12 @@ ExternalPublisher channel_publisher(const ServiceConfig &config, const ServiceSt
             return previous.error();
         if (previous.value())
             return service_error(ErrorCode::ExecutionUncertain, "publication already attempted");
+        auto body = store_original(*store, to_json_string(JsonValue{request.content}));
+        if (!body)
+            return body.error();
         const JsonValue detail{
             JsonValue::Object{{"operation_id", context.operation.to_string()},
+                              {"body", json_artifact_reference(body.value())},
                               {"route_digest", route_digest(*target)},
                               {"content_digest", digest_string(request.content).to_string()}}};
         auto prepared = log->append(
@@ -262,12 +268,28 @@ ExternalPublisher channel_publisher(const ServiceConfig &config, const ServiceSt
         if (context.expired(Timestamp::now()))
             return service_error(ErrorCode::DeadlineExceeded, "publication expired before send");
 
+        bool attempted = false, committed = false;
+        const PublicationHandoff handoff = [&] {
+            if (std::exchange(attempted, true) || context.cancelled() ||
+                context.expired(Timestamp::now()) || !channel.authorized(*target, HostAccess::Send))
+                return false;
+            const std::lock_guard guard(order->mutex);
+            for (const auto &[digest, source] : order->unseen)
+                if (source == target->source || order->active_sources.contains(source))
+                    return false;
+            committed = true;
+            return true;
+        };
         DeliveryState state;
         try {
-            state = channel.send(*target, request.content, context);
+            state = channel.send(*target, request.content, context, handoff);
         } catch (...) {
-            state = DeliveryState::Uncertain;
+            state = committed ? DeliveryState::Uncertain : DeliveryState::NotSent;
         }
+        if (!committed)
+            return service_error(
+                ErrorCode::Unavailable,
+                "publication not handed off; review current inputs and permission");
         if (state == DeliveryState::Unknown || state == DeliveryState::Uncertain) {
             const auto until = std::chrono::steady_clock::now() + lookup_wait;
             state = lookup_publication(channel, *target, context.operation,
@@ -365,6 +387,20 @@ Result<ServiceAgents> ServiceAgents::assemble(const ServiceConfig &config,
             !ready)
             return ready.error();
     }
+    auto tools = std::make_shared<BuiltinToolRegistry>();
+    ExternalToolNames names;
+    for (const auto &tool : config.tools) {
+        if (!tool.invoke || !names.insert(tool.name))
+            return service_error(ErrorCode::InvalidArgument,
+                                 "missing host handler or reserved tool name");
+        BuiltinToolSpec spec;
+        spec.wire_name = tool.name;
+        spec.description = tool.description;
+        spec.parameters_schema = tool.parameters;
+        spec.has_side_effects = tool.has_side_effects;
+        if (auto registered = tools->register_tool(std::move(spec), tool.invoke); !registered)
+            return registered.error();
+    }
     auto work = storage.pending_work();
     if (!work)
         return work.error();
@@ -375,11 +411,47 @@ Result<ServiceAgents> ServiceAgents::assemble(const ServiceConfig &config,
     ServiceAgents agents{storage.role_config(), storage.task_config(), storage.memory_config(),
                          std::move(work.value().inputs)};
     auto &loop = agents.roles.loop;
+    loop.memory_time_window = config.memory_time_window;
+    loop.memory_time_scan_interval = config.memory_time_scan_interval;
     loop.outward = std::move(outward).value();
     loop.external_publisher = channel_publisher(config, storage);
+    if (loop.external_publisher) {
+        for (const auto &input : agents.unstarted) {
+            const auto id = EventId::parse(input.input_id);
+            auto raw = loop.read_input(*id);
+            if (!raw)
+                return raw.error();
+            const auto size = raw.value().size();
+            auto original =
+                parse_json(raw.value(), {.max_document_bytes = size, .max_string_bytes = size});
+            const auto *ref = original ? original.value().find("input") : nullptr;
+            const auto *source = ref ? ref->find("source") : nullptr;
+            if (!source || !source->as_string())
+                return service_error(ErrorCode::DataLoss, "invalid pending input source");
+            storage.order->unseen.emplace(digest_string(raw.value()).to_string(),
+                                          *source->as_string());
+        }
+        loop.conversation.input_injected = [order = storage.order](const std::string &digest) {
+            const std::lock_guard guard(order->mutex);
+            if (auto entry = order->unseen.extract(digest); !entry.empty())
+                order->active_sources.insert(std::move(entry.mapped()));
+        };
+    }
+    loop.outward_settled = [order = storage.order, changed = config.changed] {
+        {
+            const std::lock_guard guard(order->mutex);
+            order->active_sources.clear();
+        }
+        if (changed)
+            try {
+                changed();
+            } catch (...) { /* Hints never invalidate settlement. */
+            }
+    };
     loop.decision = std::move(decision).value();
     agents.tasks.models = std::move(task).value();
-    loop.tools = agents.tasks.tools = std::make_shared<BuiltinToolRegistry>();
+    loop.tools = agents.tasks.tools = std::move(tools);
+    loop.basic_tools = agents.tasks.basic_tools = config.basic_tools;
     agents.memory.model.emplace().models = std::move(memory).value();
     return agents;
 }

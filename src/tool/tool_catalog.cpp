@@ -17,7 +17,19 @@ using tool_module_support::make_module_error;
 
 bool ExternalToolNames::insert(std::string_view name) {
     // A control remains reserved when absent, inaccessible or on a different discovery page.
-    static constexpr std::string_view controls[] = {"discover_tools",
+    static constexpr std::string_view controls[] = {"send_message",
+                                                    "publish_external",
+                                                    "context_recall",
+                                                    "context_remove",
+                                                    "context_retain",
+                                                    "list_models",
+                                                    "select_model",
+                                                    "create_task",
+                                                    "commitment_list",
+                                                    "commitment_adjust",
+                                                    "commitment_cancel",
+                                                    "commitment_fulfill",
+                                                    "discover_tools",
                                                     "load_tools",
                                                     "wait",
                                                     "spawn_agent",

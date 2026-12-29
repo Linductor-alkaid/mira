@@ -50,6 +50,7 @@ struct ShutdownReport final {
     RuntimeState state = RuntimeState::Constructed;
     std::size_t pending_commands = 0;
     std::string diagnostic;
+    bool draining = false; // Control can be quiesced while role workers are still stopping.
 };
 
 // Mirror of the Executor's cumulative scheduling counters (kairo 0.7.0
@@ -194,7 +195,8 @@ class MiraRuntime final {
     // most one shutdown admission retry, then closes only its own control context.
     // Failed environment release yields clean=false/Failed; repeated completed
     // finalization returns the same report. Own control callbacks are rejected.
-    ShutdownReport finish_shutdown();
+    ShutdownReport
+    finish_shutdown(std::optional<std::chrono::steady_clock::time_point> deadline = {});
 
   private:
     friend class SubagentCoordinator;

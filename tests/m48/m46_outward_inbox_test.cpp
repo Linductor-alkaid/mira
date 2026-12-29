@@ -48,7 +48,10 @@ int explicit_channel_publication() {
         MIRA_CHECK(opened);
         auto &storage = opened.value();
         config.channel.send = [&](const HostRoute &route, std::string_view content,
-                                  const OperationContext &context) {
+                                  const OperationContext &context,
+                                  const PublicationHandoff &handoff) {
+            if (!handoff())
+                return DeliveryState::NotSent;
             auto prior = storage.events->find(EventId{context.operation.value});
             const auto encoded =
                 to_json_string(JsonValue::Array{route.source, route.channel, route.destination});
@@ -165,7 +168,9 @@ int reconcile_channel_publications() {
         return true;
     };
     config.channel.send = [&](const HostRoute &route, std::string_view content,
-                              const OperationContext &context) {
+                              const OperationContext &context, const PublicationHandoff &handoff) {
+        if (!handoff())
+            return DeliveryState::NotSent;
         sent.push_back(context.operation);
         matched &= route == target;
         if (content == "confirmed")
@@ -325,7 +330,10 @@ int resume_publication_memory() {
     const MemoryScope scope{MemoryScopeKind::Agent, "mira", config.agent_id.to_string()};
     const auto log = config.data_directory / config.agent_id.to_string() / "events" / "events.log";
     int sends = 0, checks = 0;
-    config.channel.send = [&](const HostRoute &, std::string_view, const OperationContext &) {
+    config.channel.send = [&](const HostRoute &, std::string_view, const OperationContext &,
+                              const PublicationHandoff &handoff) {
+        if (!handoff())
+            return DeliveryState::NotSent;
         ++sends;
         return DeliveryState::Unknown;
     };
@@ -433,7 +441,10 @@ int choose_inputs(bool overflow) {
         MIRA_CHECK(agents && !agents.value().roles.loop.external_publisher);
         MiraRuntime runtime(config.executor, storage.runtime_id);
         MIRA_CHECK(runtime.initialize(config.environment, 3s, storage.principal));
-        MIRA_CHECK(agents && std::move(agents).value().configure(runtime));
+        const auto configured = std::move(agents).value().configure(runtime);
+        if (!configured)
+            std::cerr << configured.error().safe_message << '\n';
+        MIRA_CHECK(configured);
         const auto submit = [&](std::size_t n, std::string content) {
             return storage.receive(
                 config, runtime,

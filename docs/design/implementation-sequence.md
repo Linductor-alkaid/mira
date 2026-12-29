@@ -45,7 +45,7 @@ B02 起，每增加异步路径都重做正常、部分启动失败、提交拒�
 
 ## 3. 逐场景复验表
 
-[M46 §26](../plans/m46-conversation-capability.md) 的 B03 退出结论已撤销。S03、S11 及 S01、S04、S10 的单轮部分均待正式入口复验；独立协议测试不代替入口验收。
+[M46 §26](../plans/m46-conversation-capability.md) 的 B03 退出结论已撤销。[M46 §2.16](../plans/m46-conversation-capability.md) 记录正式服务受控复验：S03、S01/S04/S10 单轮和 S11 同步经入口，交接拒绝、补记中断、SSE 及逐笔核算另列组件证据。原部署与真实渠道未验，不以受控结果代替。
 
 编号与需求逐行对齐[运行设计 §6–7](runtime-lifecycle.md)和[产品基线 §8](product-requirements.md)。批次列指最早可合验的组合，不是只跑一次。B07 全部重跑；B08 从 Mirage 注入同一组输入和控制，仍需可控故障的分支用隔离适配器复现，真实平台另验，不人为制造真实误发。
 

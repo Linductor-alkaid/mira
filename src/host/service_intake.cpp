@@ -3,6 +3,7 @@
 #include <mira/sqlite_commitment_service.hpp>
 
 #include <algorithm>
+#include <charconv>
 #include <map>
 
 namespace mira {
@@ -37,19 +38,16 @@ Result<ArtifactDescriptor> intake_reference(const EventEnvelope &event, RuntimeI
     return *ref;
 }
 
-Result<void> check_input_access(const ServiceConfig &config, RuntimeId runtime,
-                                const InputReference &input, HostAccess access,
-                                const HostWait &wait) {
-    if (!complete(input))
-        return service_error(ErrorCode::InvalidArgument, "incomplete input reference");
+Result<void> check_route_access(const ServiceConfig &config, RuntimeId runtime,
+                                const HostRoute &route, HostAccess access, const HostWait &wait) {
     if (std::chrono::steady_clock::now() >= wait.deadline)
         return service_error(ErrorCode::DeadlineExceeded, "intake wait expired");
     try {
         if (wait.stop_requested && wait.stop_requested())
             return service_error(ErrorCode::Cancelled, "intake wait cancelled");
         if (config.agent_id != runtime.value ||
-            std::ranges::find(config.routes, input.route) == config.routes.end() ||
-            !config.channel.authorized || !config.channel.authorized(input.route, access))
+            std::ranges::find(config.routes, route) == config.routes.end() ||
+            !config.channel.authorized || !config.channel.authorized(route, access))
             return service_error(ErrorCode::PermissionDenied, "input route not authorized");
     } catch (...) {
         return service_error(ErrorCode::Unavailable, "intake callback failed");
@@ -88,7 +86,8 @@ ExternalAgentMessage stored_input(EventId id, const ArtifactDescriptor &original
 }
 
 // The loop records immediate results; only a later lookup has its own receipt.
-std::optional<OperationId> resolved_publication(const EventPayload &payload) {
+std::optional<OperationId> resolved_publication(const EventPayload &payload,
+                                                bool delivered_only = false) {
     if (payload.type != "ToolExecuted" && payload.type != "MiraExternalPublicationResolved")
         return {};
     const auto data = parse_json(payload.data);
@@ -104,17 +103,33 @@ std::optional<OperationId> resolved_publication(const EventPayload &payload) {
         const auto *failed = detail->find("failed");
         const auto *uncertain = detail->find("execution_uncertain");
         if (!name || *name != JsonValue{"publish_external"} || !failed || !failed->is_boolean() ||
+            (delivered_only && failed->as_boolean() != false) ||
             (uncertain && uncertain->as_boolean() != false))
             return {};
     } else {
         const auto *state = detail->find("state");
-        if (!state || (*state != JsonValue{"delivered"} && *state != JsonValue{"not_sent"}))
+        if (!state || (*state != JsonValue{"delivered"} &&
+                       (delivered_only || *state != JsonValue{"not_sent"})))
             return {};
     }
     const auto *id = detail->find("operation_id");
     return id && id->as_string() ? OperationId::parse(*id->as_string()) : std::nullopt;
 }
 } // namespace
+
+Result<ArtifactDescriptor> store_original(FileArtifactStore &store, std::string_view body) {
+    ArtifactWriteSpec spec;
+    spec.media_type = "application/json";
+    spec.encoding = ArtifactEncoding::Utf8;
+    spec.sensitivity = Sensitivity::Sensitive;
+    spec.content_schema = {1, 0};
+    auto writer = store.begin(spec);
+    if (!writer)
+        return writer.error();
+    if (auto written = writer.value().write(body.data(), body.size()); !written)
+        return written.error();
+    return store.commit(writer.value());
+}
 
 AgentRoleRuntimeConfig ServiceStorage::role_config() const {
     AgentRoleRuntimeConfig config(events);
@@ -224,7 +239,10 @@ Result<PendingWork> ServiceStorage::pending_work() {
 Result<IntakeReceipt> ServiceStorage::inspect(const ServiceConfig &config,
                                               const InputReference &input,
                                               const HostWait &wait) const {
-    if (auto allowed = check_input_access(config, runtime_id, input, HostAccess::Inspect, wait);
+    if (!complete(input))
+        return service_error(ErrorCode::InvalidArgument, "incomplete input reference");
+    if (auto allowed =
+            check_route_access(config, runtime_id, input.route, HostAccess::Inspect, wait);
         !allowed)
         return allowed.error();
     const auto id = acceptance_id(runtime_id, input);
@@ -261,9 +279,11 @@ IntakeReceipt ServiceStorage::receive(const ServiceConfig &config, MiraRuntime &
     const auto reject = [&](Error reason, IntakeState state = IntakeState::Rejected) {
         return IntakeReceipt{input, state, {}, std::move(reason)};
     };
-    if (message.text.empty() || (message.refers_to && !complete(*message.refers_to)))
+    if (!complete(input) || message.text.empty() ||
+        (message.refers_to && !complete(*message.refers_to)))
         return reject(service_error(ErrorCode::InvalidArgument, "incomplete external input"));
-    if (auto allowed = check_input_access(config, runtime_id, input, HostAccess::Receive, wait);
+    if (auto allowed =
+            check_route_access(config, runtime_id, input.route, HostAccess::Receive, wait);
         !allowed)
         return reject(allowed.error());
 
@@ -290,26 +310,27 @@ IntakeReceipt ServiceStorage::receive(const ServiceConfig &config, MiraRuntime &
     if (runtime.state() != RuntimeState::Running || !runtime.agent_role_runtime_configured())
         return reject(service_error(ErrorCode::InvalidState, "service is not accepting inputs"));
 
-    ArtifactWriteSpec spec;
-    spec.media_type = "application/json";
-    spec.encoding = ArtifactEncoding::Utf8;
-    spec.sensitivity = Sensitivity::Sensitive;
-    spec.content_schema = {1, 0};
-    auto writer = artifacts->begin(spec);
-    if (!writer)
-        return reject(writer.error());
-    if (auto written = writer.value().write(body.data(), body.size()); !written)
-        return reject(written.error());
-    auto original = artifacts->commit(writer.value());
+    auto original = store_original(*artifacts, body);
     if (!original)
         return reject(original.error());
     const EventPayload payload{accepted_type,
                                to_json_string(json_artifact_reference(original.value())),
                                EventClass::Critical};
+    // Reserve before append. A definite rejection releases the reservation;
+    // an uncertain append must wait for log recovery.
+    const auto digest = original.value().digest.to_string();
+    if (config.channel.send) {
+        const std::lock_guard guard(order->mutex);
+        order->unseen.emplace(digest, input.route.source);
+    }
     auto accepted = events->append({id, runtime_id, agent_role_session(runtime_id), {}, payload});
-    if (!accepted)
-        return reject(accepted.error(),
-                      events->read_only() ? IntakeState::WriteUncertain : IntakeState::Rejected);
+    if (!accepted) {
+        if (events->read_only())
+            return reject(accepted.error(), IntakeState::WriteUncertain);
+        const std::lock_guard guard(order->mutex);
+        order->unseen.erase(digest);
+        return reject(accepted.error());
+    }
 
     // HostWait governs intake, not work already owned by Mira. A failed offer
     // leaves the accepted original available for reconciliation, never resubmission.
@@ -317,5 +338,166 @@ IntakeReceipt ServiceStorage::receive(const ServiceConfig &config, MiraRuntime &
         !offered)
         receipt.reason = offered.error();
     return receipt;
+}
+namespace {
+Result<JsonValue> read_json(const FileArtifactStore &artifacts, const ArtifactDescriptor &ref) {
+    auto reader = artifacts.open(ref);
+    if (!reader)
+        return reader.error();
+    auto raw = original_text(reader.value());
+    return parse_json(raw, {.max_document_bytes = raw.size(), .max_string_bytes = raw.size()});
+}
+
+bool matches(const JsonValue &message, const HostRoute &route) {
+    const auto *input = message.find("input");
+    const auto *id = input ? input->find("input_id") : nullptr;
+    return id && id->as_string() && *input == reference({route, *id->as_string()});
+}
+} // namespace
+
+Result<std::vector<WorkView>> ServiceStorage::progress(const ServiceConfig &config,
+                                                       const HostRoute &route, Id128 acceptance,
+                                                       const HostWait &wait) const {
+    if (auto access = check_route_access(config, runtime_id, route, HostAccess::Inspect, wait);
+        !access)
+        return access.error();
+    const auto missing = service_error(ErrorCode::NotFound, "external input not found");
+    auto event = events->find(EventId{acceptance});
+    if (!event)
+        return event.error();
+    if (!event.value() || event.value()->payload.type != accepted_type)
+        return missing;
+    auto ref = intake_reference(*event.value(), runtime_id);
+    if (!ref)
+        return ref.error();
+    auto raw = read_json(*artifacts, ref.value());
+    if (!raw)
+        return raw.error();
+    if (!matches(raw.value(), route))
+        return missing;
+    const auto digest = ref.value().digest.to_string();
+    EventSliceQuery query;
+    query.session_id = agent_role_session(runtime_id);
+    query.after_sequence = event.value()->session_sequence;
+    query.byte_limit = EventSliceQuery::max_byte_limit;
+    std::vector<WorkView> result;
+    std::string run;
+    for (;;) {
+        auto page = events->read_slice(query);
+        if (!page)
+            return page.error();
+        for (const auto &entry : page.value().events) {
+            if (entry.runtime_id != runtime_id || !entry.task_id)
+                continue;
+            if (result.empty() && entry.payload.type == "RoleMessageInjected") {
+                auto data = parse_json(entry.payload.data);
+                const auto *role = data ? data.value().find("agent_role") : nullptr;
+                const auto *detail = data ? data.value().find("detail") : nullptr;
+                const auto *original = detail ? detail->find("original_digest") : nullptr;
+                if (!role || *role != JsonValue{"outward"} || !original ||
+                    *original != JsonValue{digest})
+                    continue;
+                const auto *id = detail->find("run");
+                if (!id || !id->as_string())
+                    return service_error(ErrorCode::DataLoss, "missing processing identity");
+                run = *id->as_string();
+                result.push_back(
+                    {entry.task_id->value, entry.session_sequence, TaskState::Reasoning, {}});
+            } else if (!result.empty() && entry.task_id->value == result.front().work &&
+                       entry.payload.type == "MiraAgentRoleLoopSettled") {
+                auto data = parse_json(entry.payload.data);
+                const auto *id = data ? data.value().find("run") : nullptr;
+                if (!id || *id != JsonValue{run})
+                    continue;
+                const auto *outcome = data.value().find("outcome");
+                if (!outcome || !outcome->as_string())
+                    return service_error(ErrorCode::DataLoss, "missing processing outcome");
+                result.front().state = *outcome == JsonValue{"Answered"}    ? TaskState::Completed
+                                       : *outcome == JsonValue{"Cancelled"} ? TaskState::Cancelled
+                                                                            : TaskState::Failed;
+                return result;
+            }
+        }
+        if (!page.value().has_more)
+            return result;
+        query.after_sequence = page.value().scanned_through;
+        query.through_sequence = page.value().snapshot_through;
+        if (auto access = check_route_access(config, runtime_id, route, HostAccess::Inspect, wait);
+            !access)
+            return access.error();
+    }
+}
+
+Result<HistoryPage> ServiceStorage::history(const ServiceConfig &config, const HostRoute &route,
+                                            std::string_view cursor, const HostWait &wait) const {
+    EventSliceQuery query;
+    query.session_id = agent_role_session(runtime_id);
+    query.byte_limit = EventSliceQuery::max_byte_limit;
+    if (!cursor.empty()) {
+        auto end = cursor.data() + cursor.size();
+        auto parsed = std::from_chars(cursor.data(), end, query.after_sequence);
+        if (parsed.ec != std::errc{} || parsed.ptr != end)
+            return service_error(ErrorCode::InvalidArgument, "invalid history cursor");
+    }
+    HistoryPage result;
+    const auto target = route_digest(route);
+    for (;;) {
+        if (auto access = check_route_access(config, runtime_id, route, HostAccess::Inspect, wait);
+            !access)
+            return access.error();
+        auto page = events->read_slice(query);
+        if (!page)
+            return page.error();
+        for (const auto &entry : page.value().events) {
+            if (entry.runtime_id != runtime_id)
+                continue;
+            if (entry.payload.type == accepted_type) {
+                auto ref = intake_reference(entry, runtime_id);
+                if (!ref)
+                    return ref.error();
+                auto message = read_json(*artifacts, ref.value());
+                if (!message)
+                    return message.error();
+                if (!matches(message.value(), route))
+                    continue;
+                const auto *content = message.value().find("content");
+                if (!content || !content->as_string())
+                    return service_error(ErrorCode::DataLoss, "missing input body");
+                result.entries.push_back(to_json_string(JsonValue::Object{
+                    {"acceptance", entry.event_id.to_string()}, {"content", *content}}));
+            } else if (auto operation = resolved_publication(entry.payload, true)) {
+                auto prior = events->find(EventId{operation->value});
+                if (!prior)
+                    return prior.error();
+                if (!prior.value() ||
+                    prior.value()->payload.type != "MiraExternalPublicationPrepared" ||
+                    prior.value()->task_id != entry.task_id)
+                    continue;
+                auto prepared = parse_json(prior.value()->payload.data);
+                const auto *bound = prepared ? prepared.value().find("route_digest") : nullptr;
+                if (!bound || *bound != JsonValue{target})
+                    continue;
+                const auto *body = prepared.value().find("body");
+                auto ref = body ? sensitive_json_artifact(*body) : std::nullopt;
+                if (!ref)
+                    return service_error(ErrorCode::DataLoss, "missing publication body");
+                auto content = read_json(*artifacts, *ref);
+                if (!content)
+                    return content.error();
+                result.entries.push_back(to_json_string(JsonValue::Object{
+                    {"operation", operation->to_string()}, {"content", content.value()}}));
+            } else
+                continue;
+            if (result.entries.size() == 64 &&
+                entry.session_sequence < page.value().snapshot_through) {
+                result.next_cursor = std::to_string(entry.session_sequence);
+                return result;
+            }
+        }
+        if (!page.value().has_more)
+            return result;
+        query.after_sequence = page.value().scanned_through;
+        query.through_sequence = page.value().snapshot_through;
+    }
 }
 } // namespace mira

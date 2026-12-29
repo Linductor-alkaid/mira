@@ -564,12 +564,21 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                 const auto type = acknowledge        ? "MiraAgentReminderInjected"
                                   : working_history_ ? "RoleMessageInjected"
                                                      : "UserMessageInjected";
+                if (working_history_ && summary.find("original_digest"))
+                    summary.set("run", context.operation.to_string());
+                const auto *digest = !acknowledge && config_.input_injected
+                                         ? summary.find("original_digest")
+                                         : nullptr;
+                const auto original =
+                    digest && digest->as_string() ? *digest->as_string() : std::string{};
                 emit(spec, type, std::move(summary), EventClass::State, &recorded);
                 if (working_history_ && recorded.is_nil()) {
                     injection_failure =
                         conversation_error(ErrorCode::DataLoss, "role input recording failed");
                     break;
                 }
+                if (!original.empty())
+                    config_.input_injected(original);
                 if (acknowledge)
                     reminders.push_back(std::move(acknowledge));
             }

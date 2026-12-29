@@ -86,9 +86,11 @@ AgentRoleRuntime::AgentRoleRuntime(kairo::Executor &executor, RuntimeId runtime_
     gateway_->set_event_store(events_, runtime_id_, event_session_);
 
     conversation_ = std::move(loop_config.conversation);
+    basic_tools_ = std::move(loop_config.basic_tools);
     tools_ = std::move(loop_config.tools);
     context_retriever_ = std::move(loop_config.context_retriever);
     read_input_ = std::move(loop_config.read_input);
+    outward_settled_ = std::move(loop_config.outward_settled);
     external_publisher_ = std::move(loop_config.external_publisher);
     context_retrieval_budget_ = loop_config.context_retrieval_budget;
     if (config.commitments)
@@ -153,6 +155,11 @@ AgentRoleRuntime::accept_external(ExternalAgentMessage message, const OperationC
 Result<std::shared_ptr<BuiltinToolRegistry>>
 AgentRoleRuntime::role_tools(AgentRole role, const std::shared_ptr<TaskAgentRuntime> &tasks) {
     auto registry = ToolDiscovery::role_view(tools_.get());
+    OperationContext work;
+    work.session = active_role(role)->spec.session_id;
+    work.task = active_role(role)->spec.task_id;
+    if (auto added = BasicToolOperations{basic_tools_}.bind(*registry, work); !added)
+        return added.error();
     if (auto added = AgentModels::add_tools(*registry, active_role(role)->spec.models); !added)
         return added.error();
     BuiltinToolSpec message;
@@ -907,6 +914,7 @@ void AgentRoleRuntime::run_turn(ActiveRoleLoop &active, kairo::StopToken stop) {
     context.task = spec.task_id;
     context.cancellation_requested = [stop] { return stop.stop_requested(); };
     for (;;) {
+        context.operation = OperationId::generate();
         const auto before = active.history.size();
         lock.unlock();
         Result<ConversationLoopResult> result{role_error(ErrorCode::Internal, "role loop failed")};
@@ -928,6 +936,7 @@ void AgentRoleRuntime::run_turn(ActiveRoleLoop &active, kairo::StopToken stop) {
         try {
             JsonValue::Object payload{
                 {"role", agent_role_name(spec.role)},
+                {"run", context.operation.to_string()},
                 {"history_end", static_cast<std::int64_t>(history_end)},
                 {"outcome", cancelled ? "Cancelled"
                             : result  ? conversation_outcome_name(result.value().outcome)
@@ -940,6 +949,8 @@ void AgentRoleRuntime::run_turn(ActiveRoleLoop &active, kairo::StopToken stop) {
             recorded =
                 role_error(ErrorCode::Internal, "role settlement recording raised an exception");
         }
+        if (recorded && spec.role == AgentRole::Outward && outward_settled_)
+            outward_settled_();
         Result<void> memory_recorded;
         if (recorded && !stop.stop_requested() && result &&
             result.value().outcome != ConversationOutcome::Cancelled &&
@@ -1050,8 +1061,8 @@ Result<void> AgentRoleRuntime::close(std::chrono::milliseconds timeout) {
             outward_active_.worker->request_stop();
         if (decision_active_.worker)
             decision_active_.worker->request_stop();
-        if (!close_cv_.wait_for(lock, std::max(timeout, std::chrono::milliseconds::zero()),
-                                [&] { return !outward_active_.loop && !decision_active_.loop; }))
+        if (!close_cv_.wait_until(lock, timer_deadline,
+                                  [&] { return !outward_active_.loop && !decision_active_.loop; }))
             return role_error(ErrorCode::DeadlineExceeded,
                               "role runtime is waiting for cooperative loop cleanup", true);
     }

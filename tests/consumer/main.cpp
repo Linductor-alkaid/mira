@@ -77,39 +77,42 @@ int check_package(kairo::Executor &executor) {
         return 5;
     const HostRoute route{"local", "fixture", "sink"};
     bool called = false;
-    auto config = ServiceConfig{
-        .executor = executor,
-        .data_directory = {},
-        .agent_id = Id128::generate(),
-        .routes = {route},
-        .channel = {[&](const HostRoute &, HostAccess) {
-                        called = true;
-                        return false;
-                    },
-                    [&](const HostRoute &, std::string_view, const OperationContext &) {
-                        called = true;
-                        return DeliveryState::NotSent;
-                    },
-                    [&](const HostRoute &, OperationId, const HostWait &) {
-                        called = true;
-                        return DeliveryState::Uncertain;
-                    }},
-        .environment = environment,
-        .models = {{"main",
-                    {},
-                    [&] {
-                        called = true;
-                        return make_chat_provider(nullptr, transport);
-                    }}},
-        .outward = {"main"},
-        .decision = {"main"},
-        .task = {"main"},
-        .memory = {"main"},
-        .tools = {},
-        .memory_bytes = 1024 * 1024,
-        .changed = [&] { called = true; }};
+    auto config =
+        ServiceConfig{.executor = executor,
+                      .data_directory = {},
+                      .agent_id = Id128::generate(),
+                      .routes = {route},
+                      .channel = {[&](const HostRoute &, HostAccess) {
+                                      called = true;
+                                      return false;
+                                  },
+                                  [&](const HostRoute &, std::string_view, const OperationContext &,
+                                      const PublicationHandoff &handoff) {
+                                      if (!handoff())
+                                          return DeliveryState::NotSent;
+                                      called = true;
+                                      return DeliveryState::NotSent;
+                                  },
+                                  [&](const HostRoute &, OperationId, const HostWait &) {
+                                      called = true;
+                                      return DeliveryState::Uncertain;
+                                  }},
+                      .environment = environment,
+                      .models = {{"main",
+                                  {},
+                                  [&] {
+                                      called = true;
+                                      return make_chat_provider(nullptr, transport);
+                                  }}},
+                      .outward = {"main"},
+                      .decision = {"main"},
+                      .task = {"main"},
+                      .memory = {"main"},
+                      .tools = {},
+                      .memory_bytes = 1024 * 1024,
+                      .changed = [&] { called = true; }};
     const auto opened = ManagedConversation::open(std::move(config));
-    if (opened || called || opened.error().code != ErrorCode::UnsupportedCapability)
+    if (opened || called || opened.error().code != ErrorCode::InvalidArgument)
         return 6;
     return 0;
 }

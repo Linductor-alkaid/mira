@@ -13,6 +13,7 @@ set(PUBLIC_HEADERS
     mira/adapters/net/openssl_tls.hpp
     mira/adapters/net/socket_transport.hpp
     mira/adapters/simulator/simulator_environment.hpp
+    mira/basic_tool_adapter.hpp
     mira/coordinates.hpp
     mira/core_contracts.hpp
     mira/digest.hpp

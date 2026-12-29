@@ -51,6 +51,8 @@ struct ConversationLoopConfig final {
     // Present configuration is validated before callbacks or request assembly;
     // invalid values fail run() with InvalidArgument, never fall back.
     std::optional<ConversationSystemPrompt> system_prompt{};
+    // Called only after the original's injection is durable, never for a reminder.
+    std::function<void(const std::string &)> input_injected{};
 };
 
 enum class ConversationOutcome : std::uint8_t {
