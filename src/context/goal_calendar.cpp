@@ -89,4 +89,36 @@ Result<std::optional<GoalTime>> next_goal_calendar_occurrence(const GoalCalendar
     return best;
 }
 
+std::optional<GoalCalendarRule> continue_goal_calendar(const GoalCalendarRule &previous,
+                                                       GoalCalendarRule available) {
+    const auto boundary = previous.valid_until;
+    const auto start = boundary - 2 * kOffsetLimit;
+    if (available.time_zone != previous.time_zone || available.valid_until <= boundary ||
+        available.valid_from > start)
+        return std::nullopt;
+
+    // A local time after the boundary may already have occurred before a fold.
+    // Compare effective offsets, not version labels or redundant transitions.
+    const auto overlap = [start, boundary](const GoalCalendarRule &rule) {
+        std::vector<GoalZoneTransition> offsets{{start, rule.initial_offset}};
+        for (const auto &change : rule.transitions) {
+            if (change.at >= boundary)
+                break;
+            if (change.at <= start)
+                offsets.front().offset = change.offset;
+            else if (change.offset != offsets.back().offset)
+                offsets.push_back(change);
+        }
+        return offsets;
+    };
+    if (overlap(previous) != overlap(available))
+        return std::nullopt;
+    available.weekdays = previous.weekdays;
+    available.local_time_of_day = previous.local_time_of_day;
+    const auto next = next_goal_calendar_occurrence(available, boundary);
+    if (!next || !next.value())
+        return std::nullopt;
+    return available;
+}
+
 } // namespace mira

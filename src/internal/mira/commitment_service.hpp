@@ -46,6 +46,8 @@ struct CommitmentAdjustment final {
     std::optional<std::optional<WallTimePoint>> expires_at;
     // Match the visible due instant; a null due_at skips just this occurrence.
     std::optional<WallTimePoint> occurrence_at = std::nullopt;
+    // Internal schedule maintenance only, never supplied by the decision tool.
+    std::optional<GoalCalendarRule> calendar_extension = std::nullopt;
 };
 
 struct CommitmentMutationReceipt final {

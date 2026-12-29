@@ -103,6 +103,8 @@ Result<JsonValue> AgentRoleRuntime::list_commitments(const OperationContext &con
 Result<JsonValue> AgentRoleRuntime::commitment_result(Result<CommitmentMutationReceipt> result) {
     if (!result)
         return result.error();
+    // A last-occurrence skip can exhaust the snapshot. Return the current revision.
+    resume_calendar(result.value().commitment);
     restore_commitment_due_schedule();
     return JsonValue{JsonValue::Object{{"commitment", commitment_json(result.value().commitment)},
                                        {"evidence", result.value().evidence.to_string()}}};
@@ -290,6 +292,31 @@ void AgentRoleRuntime::dispatch_commitments_due(std::uint64_t generation) {
     arm_next_commitment_due_timer(generation, now, advanced);
 }
 
+bool AgentRoleRuntime::resume_calendar(CommitmentSnapshot &commitment) {
+    if (!commitment.calendar || commitment.due_at ||
+        commitment.state != CommitmentLifecycleState::Pending)
+        return false;
+    const auto zone = time_zones_.find(commitment.calendar->time_zone);
+    if (zone == time_zones_.end())
+        return false;
+    CommitmentAdjustment change;
+    change.calendar_extension = continue_goal_calendar(*commitment.calendar, zone->second);
+    if (!change.calendar_extension)
+        return false;
+    change.id = commitment.id;
+    change.expected_revision = commitment.revision;
+    auto resumed = commitments_->adjust(change, EventId::generate(), {});
+    if (!resumed) {
+        (void)append_event("MiraCommitmentDueScheduleFailed",
+                           JsonValue::Object{{"commitment_id", commitment.id},
+                                             {"reason", resumed.error().safe_message}},
+                           {});
+        return false;
+    }
+    commitment = std::move(resumed.value().commitment);
+    return true;
+}
+
 void AgentRoleRuntime::arm_next_commitment_due_timer(std::uint64_t generation,
                                                      WallTimePoint scanned_at, bool advanced) {
     if (!commitments_)
@@ -303,9 +330,11 @@ void AgentRoleRuntime::arm_next_commitment_due_timer(std::uint64_t generation,
 
     const auto now = Timestamp::now().wall;
     std::optional<WallTimePoint> next_due;
-    for (const auto &commitment : listed.value()) {
+    for (auto &commitment : listed.value()) {
+        // A newly covered overdue occurrence was not visible to the preceding due scan.
+        const bool resumed = resume_calendar(commitment);
         if (commitment.state != CommitmentLifecycleState::Pending || !commitment.due_at ||
-            (*commitment.due_at <= scanned_at && !(advanced && commitment.recurring)))
+            (*commitment.due_at <= scanned_at && !resumed && !(advanced && commitment.recurring)))
             continue;
         if (!next_due || *commitment.due_at < *next_due)
             next_due = commitment.due_at;

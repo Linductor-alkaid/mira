@@ -38,4 +38,8 @@ struct GoalCalendarRule final {
 [[nodiscard]] Result<std::optional<GoalTime>>
 next_goal_calendar_occurrence(const GoalCalendarRule &rule, GoalTime not_before);
 
+// Continue from the exclusive end of an exhausted snapshot, without changing local cadence.
+[[nodiscard]] std::optional<GoalCalendarRule>
+continue_goal_calendar(const GoalCalendarRule &previous, GoalCalendarRule available);
+
 } // namespace mira

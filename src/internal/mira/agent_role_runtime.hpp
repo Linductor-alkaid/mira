@@ -256,6 +256,7 @@ class AgentRoleRuntime final : public std::enable_shared_from_this<AgentRoleRunt
     void restore_scheduled_messages();
     void restore_commitment_due_schedule();
     void dispatch_commitments_due(std::uint64_t generation);
+    bool resume_calendar(CommitmentSnapshot &commitment);
     void arm_next_commitment_due_timer(std::uint64_t generation, WallTimePoint scanned_at,
                                        bool advanced = false);
     [[nodiscard]] Result<void> queue_commitment_due_message(const CommitmentSnapshot &commitment,

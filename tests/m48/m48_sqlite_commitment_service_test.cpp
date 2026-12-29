@@ -337,6 +337,28 @@ int weekly_changes_follow_the_original_local_date() {
     return 0;
 }
 
+int calendar_extension_across_a_fold() {
+    using namespace std::chrono;
+    const auto monday = sys_days{year{2026} / 12 / 21};
+    const auto boundary = monday + 13h + 30min;
+    const GoalCalendarRule old{"Test/Eastern", "v1", monday - days{3}, boundary, -4h, {}, 9h, 1};
+    // 09:00 has already occurred at 13:00 UTC; the repeated 09:00 at 14:00 is not a new week.
+    GoalCalendarRule zone{"Test/Eastern",   "v1", boundary - days{2},
+                          monday + days{9}, -4h,  {{boundary, -5h}}};
+    auto extended = continue_goal_calendar(old, zone);
+    MIRA_CHECK(extended && next_goal_calendar_occurrence(*extended, boundary).value() ==
+                               monday + days{7} + 14h);
+    zone.valid_from += 1ms;
+    MIRA_CHECK(!continue_goal_calendar(old, zone));
+    zone.valid_from -= 1ms;
+    zone.initial_offset = -5h;
+    MIRA_CHECK(!continue_goal_calendar(old, zone));
+    zone.initial_offset = -4h;
+    zone.valid_until = monday + days{1};
+    MIRA_CHECK(!continue_goal_calendar(old, zone));
+    return 0;
+}
+
 int adapter_rejects_cancelled_operation() {
     GoalFixture fixture(4, 4);
     MIRA_CHECK(fixture.reopen());
@@ -361,5 +383,6 @@ int main() {
            recurring_plan_adjustment_preserves_interval_and_cancellation_stops_it() +
            occurrence_changes_keep_the_original_schedule() +
            calendar_starts_at_the_first_covered_weekday() +
-           weekly_changes_follow_the_original_local_date() + adapter_rejects_cancelled_operation();
+           weekly_changes_follow_the_original_local_date() + calendar_extension_across_a_fold() +
+           adapter_rejects_cancelled_operation();
 }

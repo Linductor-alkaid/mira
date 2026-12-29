@@ -136,7 +136,7 @@ struct ServiceConfig final {
     // Both positive to record settled prefixes by age as well as by context length.
     std::chrono::milliseconds memory_time_window{};
     std::chrono::milliseconds memory_time_scan_interval{};
-    // Named offset rules for new local commitments. Mira owns the schedules.
+    // Named offset rules for new and exhausted local schedules. Mira owns scheduling.
     std::map<std::string, TimeZoneSnapshot> time_zones{};
 };
 

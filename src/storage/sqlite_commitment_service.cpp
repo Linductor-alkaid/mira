@@ -278,7 +278,12 @@ SqliteCommitmentService::adjust(const CommitmentAdjustment &adjustment, EventId 
     if (adjustment.id.empty() || adjustment.expected_revision == 0)
         return commitment_error(ErrorCode::InvalidArgument,
                                 "commitment id and expected revision are required");
-    if (!adjustment.title && !adjustment.due_at && !adjustment.expires_at)
+    if (adjustment.calendar_extension &&
+        (!adjustment.id.starts_with(plan_prefix) || adjustment.occurrence_at || adjustment.title ||
+         adjustment.due_at || adjustment.expires_at))
+        return commitment_error(ErrorCode::InvalidArgument, "invalid calendar extension");
+    if (!adjustment.title && !adjustment.due_at && !adjustment.expires_at &&
+        !adjustment.calendar_extension)
         return commitment_error(ErrorCode::InvalidArgument, "commitment adjustment is empty");
 
     auto key = key_for(owner_, adjustment.id);
@@ -302,17 +307,24 @@ SqliteCommitmentService::adjust(const CommitmentAdjustment &adjustment, EventId 
         auto plan = store_.read_plan(key.value());
         if (!plan)
             return plan.error();
-        if (!plan.value() || !plan.value()->definition || !plan.value()->next_at ||
-            adjustment.expires_at || (adjustment.due_at && !*adjustment.due_at))
+        if (!plan.value() || !plan.value()->definition || adjustment.expires_at ||
+            (!plan.value()->next_at && !adjustment.calendar_extension) ||
+            (adjustment.due_at && !*adjustment.due_at))
             return commitment_error(ErrorCode::InvalidArgument, "invalid recurring adjustment");
         auto replacement = *plan.value()->definition;
+        if (adjustment.calendar_extension) {
+            if (plan.value()->next_at || !replacement.calendar)
+                return commitment_error(ErrorCode::InvalidState, "calendar is not exhausted");
+            replacement.first_at = replacement.calendar->valid_until;
+            replacement.calendar = adjustment.calendar_extension;
+        }
         replacement.title = adjustment.title.value_or(replacement.title);
         if (adjustment.due_at)
             replacement.first_at = to_goal_time(**adjustment.due_at);
         replacement.source_event = evidence;
-        auto changed =
-            store_.replace_plan(key.value(), adjustment.expected_revision, std::move(replacement),
-                                /*title_only=*/!adjustment.due_at);
+        auto changed = store_.replace_plan(
+            key.value(), adjustment.expected_revision, std::move(replacement),
+            /*title_only=*/!adjustment.due_at && !adjustment.calendar_extension);
         if (!changed)
             return changed.error();
         return CommitmentMutationReceipt{snapshot(changed.value()), evidence};
