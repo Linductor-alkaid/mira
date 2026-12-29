@@ -261,12 +261,16 @@ int reconcile_channel_publications() {
         MIRA_CHECK(matched && inspections == expected_checks &&
                    std::ranges::is_permutation(queried, expected_queries));
         auto pending = storage.pending_work();
-        MIRA_CHECK(pending && pending.value().publications.size() == remaining);
+        MIRA_CHECK(pending && pending.value().publications.size() == remaining &&
+                   pending.value().unrecorded_publications.empty());
         MIRA_CHECK(sent.size() == 6 && script.inferred == inferences);
         auto page = storage.events->read({agent_role_session(storage.runtime_id), {}, 1024});
         MIRA_CHECK(page);
-        std::size_t resolved = 0;
+        std::size_t resolved = 0, remembered = 0;
+        const MemoryScope scope{MemoryScopeKind::Agent, "mira", config.agent_id.to_string()};
         for (const auto &event : page.value().events) {
+            if (event.payload.type == "MiraExternalPublicationRemembered")
+                ++remembered;
             if (event.payload.type != "MiraExternalPublicationResolved")
                 continue;
             ++resolved;
@@ -274,9 +278,24 @@ int reconcile_channel_publications() {
             MIRA_CHECK(data.find("private-") == std::string::npos);
             const auto delivered = data.find(sent[4].to_string()) != std::string::npos;
             MIRA_CHECK(delivered || data.find(sent[5].to_string()) != std::string::npos);
-            MIRA_CHECK(data.find(delivered ? "delivered" : "not_sent") != std::string::npos);
+            const auto *state = delivered ? "delivered" : "not_sent";
+            MIRA_CHECK(data.find(state) != std::string::npos);
+            const auto operation = sent[delivered ? 4 : 5];
+            const auto stored = storage.memory->get(MemoryId{operation.value}, scope);
+            MIRA_CHECK(stored && stored.value());
+            const auto &record = *stored.value();
+            MIRA_CHECK(record.kind == MemoryKind::Episode && record.version == 1 &&
+                       record.verification == MemoryVerification::Verified);
+            MIRA_CHECK(record.statement == std::string("publish_external confirmed: ") + state +
+                                               " (operation " + operation.to_string() + ")");
+            const std::vector<EventId> sources{EventId{operation.value}, event.event_id};
+            MIRA_CHECK(record.provenance == sources);
         }
-        MIRA_CHECK(resolved + remaining == 2);
+        MIRA_CHECK(resolved + remaining == 2 && remembered == resolved);
+        if (remaining) {
+            auto unknown = storage.memory->get(MemoryId{sent[5].value}, scope);
+            MIRA_CHECK(unknown && !unknown.value());
+        }
         return 0;
     };
     MIRA_CHECK(reopen(0, {}, 2) == 0); // Same name, wrong source or channel.
@@ -288,6 +307,107 @@ int reconcile_channel_publications() {
     late = DeliveryState::NotSent;
     MIRA_CHECK(reopen(1, {sent[5]}, 0) == 0);
     MIRA_CHECK(reopen(0, {}, 0) == 0);
+    return 0;
+}
+
+int resume_publication_memory() {
+    Deployment deployment;
+    auto &config = deployment.config;
+    DeploymentScript script;
+    config.environment = std::make_shared<adapters::simulator::SimulatorEnvironment>();
+    config.models = {scripted_entry("main", script)};
+    config.routes = {{"first", "mail", "room"}};
+    config.channel.authorized = [](const HostRoute &, HostAccess) { return true; };
+    auto context = make_control_context();
+    context.task = TaskId::generate();
+    const auto operation = context.operation;
+    const auto id = MemoryId{operation.value};
+    const MemoryScope scope{MemoryScopeKind::Agent, "mira", config.agent_id.to_string()};
+    const auto log = config.data_directory / config.agent_id.to_string() / "events" / "events.log";
+    int sends = 0, checks = 0;
+    config.channel.send = [&](const HostRoute &, std::string_view, const OperationContext &) {
+        ++sends;
+        return DeliveryState::Unknown;
+    };
+    {
+        auto opened = ServiceStorage::open(config);
+        MIRA_CHECK(opened);
+        auto agents = ServiceAgents::assemble(config, opened.value());
+        MIRA_CHECK(agents);
+        auto result =
+            agents.value().roles.loop.external_publisher({"room", "private-body"}, context);
+        MIRA_CHECK(!result && result.error().code == ErrorCode::ExecutionUncertain);
+    }
+    config.channel.lookup = [&](const HostRoute &, OperationId op, const HostWait &) {
+        ++checks;
+        return op == operation ? DeliveryState::Delivered : DeliveryState::Unknown;
+    };
+    {
+        // The channel can confirm, but the memory store cannot accept the result yet.
+        auto opened = ServiceStorage::open(config);
+        MIRA_CHECK(opened && opened.value().memory->close());
+        MIRA_CHECK(!ServiceAgents::assemble(config, opened.value()));
+        auto pending = opened.value().pending_work();
+        MIRA_CHECK(pending && pending.value().publications.empty() &&
+                   pending.value().unrecorded_publications.size() == 1);
+    }
+    const auto through_resolution = std::filesystem::file_size(log);
+    config.channel.lookup = {};
+    {
+        auto opened = ServiceStorage::open(config);
+        MIRA_CHECK(opened && ServiceAgents::assemble(config, opened.value()));
+        auto stored = opened.value().memory->get(id, scope);
+        MIRA_CHECK(stored && stored.value() && stored.value()->version == 1);
+    }
+    // Keep the committed SQLite write but remove the later acknowledgement from the log.
+    MIRA_CHECK(std::filesystem::file_size(log) > through_resolution);
+    std::filesystem::resize_file(log, through_resolution);
+    {
+        auto opened = ServiceStorage::open(config);
+        MIRA_CHECK(opened);
+        auto &storage = opened.value();
+        auto agents = ServiceAgents::assemble(config, storage);
+        auto pending = storage.pending_work();
+        MIRA_CHECK(agents && pending && pending.value().unrecorded_publications.empty());
+        auto stored = storage.memory->get(id, scope);
+        MIRA_CHECK(stored && stored.value() && stored.value()->version == 1);
+        MiraRuntime runtime(config.executor, storage.runtime_id);
+        MIRA_CHECK(runtime.initialize(config.environment, 3s, storage.principal));
+        MIRA_CHECK(std::move(agents).value().configure(runtime));
+        MIRA_CHECK(script.inferred == 0 && sends == 1 && checks == 1);
+        script.outward->script = {text_response("seen")};
+        const InboundMessage question{
+            {config.routes.front(), "question"}, operation.to_string(), {}};
+        auto received =
+            storage.receive(config, runtime, question, {std::chrono::steady_clock::now() + 5s, {}});
+        MIRA_CHECK(received.acceptance && !received.reason);
+        MIRA_CHECK(
+            wait_for_events(*storage.events, storage.runtime_id, "MiraAgentRoleLoopSettled", 1));
+        MIRA_CHECK(runtime.close_agent_role_runtime(3s) && runtime.finish_shutdown().clean);
+        const auto requests = script.outward->recorded();
+        MIRA_CHECK(requests.size() == 1 && sends == 1 && checks == 1);
+        const auto text = request_text(requests.front());
+        const auto recall = text.find("[recalled memory v1|count=1]");
+        MIRA_CHECK(recall != std::string::npos &&
+                   text.find(stored.value()->statement, recall) != std::string::npos &&
+                   text.find("private-body") == std::string::npos);
+
+        MemoryMutation expire;
+        expire.id = MutationId::generate();
+        expire.type = MemoryMutationType::Tombstone;
+        expire.reason = MutationReasonCode::RetentionExpiry;
+        expire.scope = scope;
+        expire.target = id;
+        expire.expected_version = 1;
+        expire.proposed = *stored.value();
+        MIRA_CHECK(storage.memory->apply(expire));
+    }
+    auto reopened = ServiceStorage::open(config);
+    MIRA_CHECK(reopened && ServiceAgents::assemble(config, reopened.value()));
+    const auto forgotten = reopened.value().memory->get(id, scope);
+    MIRA_CHECK(forgotten && forgotten.value() &&
+               forgotten.value()->status == MemoryStatus::Tombstoned);
+    MIRA_CHECK(sends == 1 && checks == 1 && script.outward->recorded().size() == 1);
     return 0;
 }
 
@@ -638,6 +758,7 @@ int revisit_input(bool restart) {
 int main() {
     MIRA_CHECK(explicit_channel_publication() == 0);
     MIRA_CHECK(reconcile_channel_publications() == 0);
+    MIRA_CHECK(resume_publication_memory() == 0);
     MIRA_CHECK(revisit_input(false) == 0);
     MIRA_CHECK(revisit_input(true) == 0);
     MIRA_CHECK(choose_inputs(false) == 0);

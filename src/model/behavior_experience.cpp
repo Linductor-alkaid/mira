@@ -18,7 +18,8 @@ Error experience_error(std::string message) {
 }
 
 bool recognized(std::string_view type) {
-    return type == "ToolExecuted" || type == "ToolSkipped" || type == "ObservationRecorded" ||
+    return type == "ToolExecuted" || type == "ToolSkipped" ||
+           type == "MiraExternalPublicationResolved" || type == "ObservationRecorded" ||
            type == "RecoveryObservationRecorded" || type == "VerificationResult" ||
            type == "RecoveryVerificationResult" || type == "ActionPrepared" ||
            type == "ActionDispatchStarted" || type == "ActionReceipt" ||
@@ -79,6 +80,17 @@ Result<BehaviorExperienceEntry> project(const EventEnvelope &event) {
     const auto *body = detail(parsed.value(), type);
     if (body == nullptr || !body->is_object())
         return experience_error(type + " payload has no object detail");
+
+    if (type == "MiraExternalPublicationResolved") {
+        const auto *operation = required_string(*body, "operation_id");
+        const auto *state = required_string(*body, "state");
+        if (!operation || !OperationId::parse(*operation) || !state ||
+            (*state != "delivered" && *state != "not_sent"))
+            return experience_error("invalid publication resolution");
+        auto entry = base(event, BehaviorExperienceKind::Tool);
+        entry.summary = "publish_external confirmed: " + *state;
+        return entry;
+    }
 
     if (type == "ToolExecuted" || type == "ToolSkipped") {
         const auto *wire = required_string(*body, "wire_name");

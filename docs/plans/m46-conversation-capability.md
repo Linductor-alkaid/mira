@@ -35,6 +35,7 @@
 | `M46-04j` | Completed | 复用 `send_message` 定时自发关联原件，验证待处理、到点优先回看、忙时不中断及跨重开恢复 |
 | `M46-04k` | Completed | 在内部部署把对外角色的显式 `publish_external` 接至 `HostChannel.send`，验证目标选择、原操作依据与渠道回执，不开放公开入口 |
 | `M46-04l` | Completed | [原操作查证](../decisions/DEC-327-external-publication-tool.md)：外发不明时和重开时，按原路由与操作号查证；验证只补证、不重发、不重放推理 |
+| `M46-04m` | Completed | 按 [DEC-327](../decisions/DEC-327-external-publication-tool.md) 将迟到查证结果按原操作补入统一经历记忆，验证中断续记、不重发及正常召回 |
 | `M46-05` | Completed | 清除临时公开工作及旧测试装配，含穿插的 [M47-02](m47-task-convergence.md) 旧路径。边界及独立验收见 §27–28 |
 
 **解阻和退出不是一回事**。Mira Maintainers 在清除完成、共用循环能按角色承接输入和行动、任务能承接决定、统一记忆能提供上下文并续办未结记录后，方可启动 M46-04 的正式装配。不要求先完成全部 B04、B05 或 Workflow。无需每条消息都调用全部角色。
@@ -214,6 +215,17 @@
 - 撤下发送回调后连续五次重开装配：同名异路由不查，查询权限拒绝不查，恢复授权后查两笔、确认一笔，随后只查剩余一笔，最终零查询。核对未决数 `2 → 2 → 1 → 0 → 0`、两个结果事件的原操作号及状态、模型推理和发送次数不增加。
 - `cmake --build build/debug -j10` 成功。`ctest --test-dir build/debug -R '^mira_(m46_outward_inbox|m48_role_integration|m48_agent_architecture)_test$' --repeat until-fail:3 --timeout 100 --output-on-failure -j3` 三项各连续通过三次。`ctest --test-dir build/debug -j5 --timeout 100 --output-on-failure` **222/222 通过**，35.80 秒。`python3 tools/check_architecture.py .`（16 条存量，无新增）、`python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .`、`git clang-format --diff HEAD` 和 `git diff --check` 通过。
 - **限制与未验证**：不是进程强杀或断电实验。查证依赖渠道正确绑定操作与载荷并配合截止时间；没有真实渠道、超时阻塞或跨平台证据。Mira Maintainers 待隔离进程和实际渠道就绪后补验上述场景、更正与最终交接排序；待迟到结果补记、查询和关闭接齐后再从唯一入口联验。未接 Mirage、Miracle。`open` 未放通，M46-04 仍在进行，B03 仍阻塞。
+
+### 2.14 M46-04m：重开查明的外发结果进入经历记忆（2026-12-21）
+
+按 [DEC-327](../decisions/DEC-327-external-publication-tool.md) 和[记忆连续性 §3](../design/memory-continuity.md)，[角色日志扫描](../../src/host/service_intake.cpp)区分还需查证的操作和已经查明、尚待补记的回执。[内部装配](../../src/host/service_storage.cpp)按原操作号写入统一经历库，凭据写成后才确认补记。复用原事件日志、记忆变更凭据和正常检索，不另建工具、持久表、调度器或模型轮次。
+
+验证环境：`13ffd31` 上的工作树，Linux x86_64、GCC 13.3、Debug、`MIRA_WITH_MBEDTLS=ON`、Kairo v0.7.4。文件事件日志、SQLite 记忆、模拟器、脚本模型、受控渠道。
+
+- [收发集成测试](../../tests/m48/m46_outward_inbox_test.cpp) `reconcile_channel_publications`：五次重开中，未查明不记确定结果；原工具报不明和仅有准备记录的两笔分别确认送达、未发。核对操作号、两项来源、版本及补记凭据数量，未增加发送或推理。
+- `resume_publication_memory`：关闭记忆库使查证落盘后写入失败，装配报错；撤下查询回调仍可重开补记。再保留 SQLite 提交，截去日志末尾的补记确认，重开后版本仍为 1。此时共发送一次、查证一次、零推理。用原操作号作为下一条来信，核对对外模型请求的召回段有查明结果、没有原正文。显式写入过期墓碑后重开不复活。
+- `cmake --build build/debug -j10` 成功。`ctest --test-dir build/debug -R '^mira_(m46_outward_inbox|m48_role_integration|m48_agent_architecture|m48_role_memory_recording)_test$' --repeat until-fail:3 --timeout 100 --output-on-failure -j4` 四项各连续通过三次。`ctest --test-dir build/debug -j5 --timeout 100 --output-on-failure` **222/222 通过**，35.66 秒。`python3 tools/check_architecture.py .`（16 条存量，无新增）、`python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .`、`git clang-format --diff HEAD` 和 `git diff --check` 通过。
+- **限制与未验证**：只记操作结果，不复原完整发言，不证明自然语言一定命中或已完成自动遗忘。中断是受控模拟，不是强杀或断电实验。Mira Maintainers 待实际端点、渠道和隔离环境就绪后补验真实推理、渠道核验、更正与交接排序、进程故障和跨平台行为；待查询与关闭接齐后从唯一入口联验。未接 Mirage、Miracle，`open` 未放通，M46-04 仍在进行，B03 仍阻塞。
 
 ## 3. M46-01 冻结：Chat Completions 思考字段归一化
 

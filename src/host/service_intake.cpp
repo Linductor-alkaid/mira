@@ -142,6 +142,23 @@ Result<PendingWork> ServiceStorage::pending_work() {
                     return service_error(ErrorCode::DataLoss, "invalid publication preparation");
                 work.publications.emplace(
                     operation, PendingWork::Publication{*route->as_string(), event.task_id});
+            } else if (event.runtime_id == runtime_id &&
+                       type == "MiraExternalPublicationRemembered") {
+                const auto data = parse_json(event.payload.data);
+                const auto *id = data ? data.value().find("resolution_event_id") : nullptr;
+                const auto receipt =
+                    id && id->as_string() ? EventId::parse(*id->as_string()) : std::nullopt;
+                if (!receipt || !work.unrecorded_publications.erase(*receipt))
+                    return service_error(ErrorCode::DataLoss, "invalid publication memory receipt");
+            } else if (event.runtime_id == runtime_id &&
+                       type == "MiraExternalPublicationResolved") {
+                const auto operation = resolved_publication(event.payload);
+                const auto prepared =
+                    operation ? work.publications.find(*operation) : work.publications.end();
+                if (prepared == work.publications.end() || prepared->second.task != event.task_id)
+                    return service_error(ErrorCode::DataLoss, "unmatched publication resolution");
+                work.unrecorded_publications.emplace(event.event_id, *operation);
+                work.publications.erase(prepared);
             } else if (!work.publications.empty() && event.runtime_id == runtime_id) {
                 if (auto resolved = resolved_publication(event.payload))
                     work.publications.erase(*resolved);

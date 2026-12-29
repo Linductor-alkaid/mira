@@ -20,6 +20,7 @@ struct PendingWork final {
     };
     std::vector<ExternalAgentMessage> inputs;
     std::map<OperationId, Publication> publications;
+    std::map<EventId, OperationId> unrecorded_publications; // resolution -> original operation
 };
 
 // Private to the managed service. Destroy the borrowing Runtime before closing

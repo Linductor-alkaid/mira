@@ -1,6 +1,7 @@
 #include "service_storage.hpp"
 
 #include <kairo/executor.hpp>
+#include <mira/behavior_experience.hpp>
 
 #include <algorithm>
 
@@ -124,7 +125,7 @@ DeliveryState lookup_publication(const HostChannel &channel, const HostRoute &ro
 }
 
 Result<void> reconcile_publications(const ServiceConfig &config, const ServiceStorage &storage,
-                                    const PendingWork &work) {
+                                    PendingWork &work) {
     if (work.publications.empty() || !config.channel.lookup || !config.channel.authorized)
         return {};
     std::map<std::string, const HostRoute *> routes;
@@ -154,6 +155,57 @@ Result<void> reconcile_publications(const ServiceConfig &config, const ServiceSt
              {"MiraExternalPublicationResolved", to_json_string(detail), EventClass::Critical}});
         if (!recorded)
             return recorded.error();
+        work.unrecorded_publications.emplace(recorded.value().event_id, operation);
+    }
+    return {};
+}
+
+// A late result can arrive after the last role settlement, or without one at all.
+// Store the confirmed outcome, not a reconstruction of the original message.
+Result<void> remember_publications(const ServiceStorage &storage, const PendingWork &work) {
+    for (const auto &[resolution, operation] : work.unrecorded_publications) {
+        auto found = storage.events->find(resolution);
+        if (!found)
+            return found.error();
+        if (!found.value() || found.value()->payload.type != "MiraExternalPublicationResolved")
+            return service_error(ErrorCode::DataLoss, "missing publication resolution");
+        const auto &event = *found.value();
+        auto experience = project_behavior_experience({&event, 1});
+        if (!experience)
+            return experience.error();
+
+        // The SQLite mutation receipt survives a stop between apply and acknowledgement.
+        MemoryMutation mutation;
+        mutation.id = MutationId{operation.value};
+        mutation.scope = {MemoryScopeKind::Agent, "mira", storage.principal.tenant_id.to_string()};
+        auto &record = mutation.proposed;
+        record.id = MemoryId{operation.value};
+        record.kind = MemoryKind::Episode;
+        record.scope = mutation.scope;
+        record.statement =
+            experience.value().front().summary + " (operation " + operation.to_string() + ")";
+        record.recorded_at =
+            std::chrono::time_point_cast<std::chrono::system_clock::duration>(event.timestamp.wall);
+        record.validity.valid_from = record.recorded_at;
+        record.verification = MemoryVerification::Verified;
+        record.confidence = 1.0F;
+        record.provenance = {EventId{operation.value}, resolution};
+        mutation.evidence = record.provenance;
+        auto applied = storage.memory->apply(mutation);
+        if (!applied)
+            return applied.error();
+        if (applied.value().record != record.id ||
+            applied.value().applied != MemoryMutationType::Add)
+            return service_error(ErrorCode::DataLoss, "publication memory receipt mismatch");
+        const JsonValue detail{JsonValue::Object{{"resolution_event_id", resolution.to_string()}}};
+        auto noted = storage.events->append(
+            {EventId::generate(),
+             storage.runtime_id,
+             event.session_id,
+             event.task_id,
+             {"MiraExternalPublicationRemembered", to_json_string(detail), EventClass::Critical}});
+        if (!noted)
+            return noted.error();
     }
     return {};
 }
@@ -318,6 +370,8 @@ Result<ServiceAgents> ServiceAgents::assemble(const ServiceConfig &config,
         return work.error();
     if (auto checked = reconcile_publications(config, storage, work.value()); !checked)
         return checked.error();
+    if (auto remembered = remember_publications(storage, work.value()); !remembered)
+        return remembered.error();
     ServiceAgents agents{storage.role_config(), storage.task_config(), storage.memory_config(),
                          std::move(work.value().inputs)};
     auto &loop = agents.roles.loop;
