@@ -3,6 +3,7 @@
 #include <mira/model_digest.hpp>
 #include <mira/resident_observation.hpp>
 #include <mira/scene_world.hpp>
+#include <mira/subagent.hpp>
 
 #include <algorithm>
 #include <cstdio>
@@ -327,11 +328,12 @@ std::optional<ModelInputItem> AgentLoop::build_working_context_block(const Agent
     return seam_item;
 }
 
-Result<ModelRequest>
-AgentLoop::build_request(ToolDiscovery &discovery, const AgentLoopSpec &spec,
-                         const Observation &observation, const std::string &extra_instruction,
-                         const std::vector<TextPart> &user_instructions,
-                         const std::vector<ToolExecutionRecord> &tool_results) {
+Result<ModelRequest> AgentLoop::build_request(ToolDiscovery &discovery, const AgentLoopSpec &spec,
+                                              const Observation &observation,
+                                              const std::string &extra_instruction,
+                                              const std::vector<TextPart> &user_instructions,
+                                              const std::vector<ToolExecutionRecord> &tool_results,
+                                              const std::vector<std::string> &findings) {
     const auto schema = agent_decision_schema();
     // Tools are exposed as a deterministic registry snapshot so proposal
     // resolution can fail closed against exactly what the model saw (DEC-015).
@@ -487,6 +489,19 @@ AgentLoop::build_request(ToolDiscovery &discovery, const AgentLoopSpec &spec,
     if (auto seam_item = build_working_context_block(spec)) {
         request.input.push_back(std::move(*seam_item));
     }
+    if (!findings.empty()) {
+        ModelInputItem item;
+        item.role = ModelRole::User;
+        item.authority = Sensitivity::Internal;
+        item.provenance.source = "mira.task.work-evidence.v1";
+        for (const auto &finding : findings) {
+            TextPart text;
+            text.text = finding;
+            text.sensitivity = Sensitivity::Internal;
+            item.content.emplace_back(std::move(text));
+        }
+        request.input.push_back(std::move(item));
+    }
     if (tool_item.has_value()) {
         request.input.push_back(std::move(*tool_item));
     }
@@ -531,6 +546,19 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
         std::string feedback;
     };
     std::optional<PendingInput> pending;
+    auto findings = std::move(prior_work_);
+    std::size_t unjudged = 0;
+    const auto collect = [&](bool wait) -> Result<void> {
+        if (!children_)
+            return {};
+        auto ready = children_->collect(spec, context, wait);
+        if (!ready)
+            return ready.error();
+        unjudged += ready.value().size();
+        for (auto &finding : ready.value())
+            findings.push_back(std::move(finding));
+        return {};
+    };
     const auto prepare = [&](LoopStepRecord &record) -> Result<ModelRequest> {
         record.step = result.steps.size() + 1;
         auto drained = driver.inbox.drain(user_instructions, config_.max_pending_user_messages);
@@ -566,8 +594,20 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
         record.observation = observation.id;
         const auto feedback =
             pending ? pending->feedback + "\n" + driver.feedback : driver.feedback;
-        return loop_support::assembled(
-            build_request(discovery, spec, observation, feedback, user_instructions, tool_results));
+        if (auto ready = collect(false); !ready)
+            return ready.error();
+        auto request = loop_support::assembled(build_request(
+            discovery, spec, observation, feedback, user_instructions, tool_results, findings));
+        if (!request)
+            return request;
+        if (unjudged) {
+            if (context.cancelled())
+                return loop_error(ErrorCode::Cancelled, "parent stopped");
+            if (auto used = children_->judged(unjudged); !used)
+                return used.error();
+            unjudged = 0;
+        }
+        return request;
     };
     bool repairing = false;
     const auto recover = [&](LoopStepRecord &record, const ModelRequest &request,
@@ -695,6 +735,14 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
         if (action == "done") {
             if (driver.inbox.pending())
                 return Advance::Refresh;
+            // A provisional done cannot settle work the parent has yet to consider.
+            if (auto ready = collect(true); !ready) {
+                result.outcome = context.cancelled() ? LoopOutcome::Cancelled : LoopOutcome::Failed;
+                result.safe_summary = ready.error().safe_message;
+                return Advance::Stop;
+            }
+            if (unjudged || driver.inbox.pending())
+                return Advance::Next;
             record.phase = StepPhase::Verified;
             record.action_summary = "done";
             record.verified = true;

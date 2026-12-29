@@ -2,6 +2,7 @@
 
 #include <mira/core_contracts.hpp>
 #include <mira/goal_calendar.hpp>
+#include <mira/json.hpp>
 
 #include <chrono>
 #include <cstdint>
@@ -25,6 +26,16 @@ enum class CommitmentLifecycleState : std::uint8_t {
     Erased,
 };
 
+struct GoalVersion final {
+    std::string id;
+    std::uint64_t revision = 0;
+    // Advancing to the next occurrence does not change the plan revision.
+    std::optional<std::int64_t> occurrence = {};
+    void append_to(JsonValue::Object &) const;
+    static std::optional<GoalVersion> parse(const JsonValue &);
+    auto operator<=>(const GoalVersion &) const = default;
+};
+
 struct CommitmentSnapshot final {
     std::string id;
     std::uint64_t revision = 0;
@@ -34,6 +45,7 @@ struct CommitmentSnapshot final {
     std::optional<WallTimePoint> expires_at;
     bool recurring = false;
     std::optional<GoalCalendarRule> calendar = std::nullopt;
+    bool autonomous = false;
 };
 
 struct CommitmentAdjustment final {
@@ -71,6 +83,10 @@ class ICommitmentService {
     [[nodiscard]] virtual Result<std::vector<CommitmentSnapshot>>
     list(const OperationContext &) const = 0;
 
+    // Check a bound task or final delivery, including the original recurring occurrence.
+    [[nodiscard]] virtual Result<bool> current(const GoalVersion &,
+                                               const OperationContext &) const = 0;
+
     // Returns only pending commitments whose due time has arrived at `cutoff`.
     // Discovery is read-only; it does not notify the decision role or create a task.
     [[nodiscard]] virtual Result<std::vector<CommitmentSnapshot>>
@@ -87,7 +103,8 @@ class ICommitmentService {
     [[nodiscard]] virtual Result<CommitmentMutationReceipt>
     create(std::string title, std::optional<WallTimePoint> due_at,
            std::optional<std::chrono::milliseconds> interval, EventId evidence,
-           const OperationContext &, std::optional<GoalCalendarRule> calendar = std::nullopt) = 0;
+           const OperationContext &, std::optional<GoalCalendarRule> calendar = std::nullopt,
+           bool autonomous = false) = 0;
 
     [[nodiscard]] virtual Result<CommitmentMutationReceipt>
     adjust(const CommitmentAdjustment &, EventId evidence, const OperationContext &) = 0;

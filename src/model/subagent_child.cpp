@@ -125,8 +125,7 @@ void SubagentCoordinator::State::run_child(const std::shared_ptr<Child> &child,
                                 std::make_shared<const ModelProfile>(profile.model));
                             ModelGateway gateway(executor, std::move(router), resources.artifacts,
                                                  PriceTable{});
-                            gateway.register_provider(
-                                std::shared_ptr<IModelProvider>(std::move(resources.provider)));
+                            gateway.register_provider(std::move(resources.provider));
                             gateway.set_event_store(events, runtime, child->spec.session_id);
                             auto admission = std::make_shared<SimpleAdmissionGate>();
                             admission->activate(child->spec.task_id, child->spec.task_epoch);
@@ -239,7 +238,7 @@ SubagentCoordinator::State::collect(const AgentLoopSpec &spec, const OperationCo
         continuation_batch.push_back(child);
         input.push_back(std::move(text));
     }
-    if (wait && input.empty() && !active())
+    if (run && wait && input.empty() && !active())
         accepting = false;
     return input;
 }

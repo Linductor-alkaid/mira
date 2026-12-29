@@ -176,6 +176,10 @@ class AgentLoop final {
     // Without a selector all registered tools remain exposed; no auto-truncation.
     void set_tool_selector(ToolSelector selector);
 
+    void set_children(std::shared_ptr<class SubagentCoordinator> children) {
+        children_ = std::move(children);
+    }
+    void set_prior_work(std::vector<std::string> evidence) { prior_work_ = std::move(evidence); }
     // Mandatory for input actions. Missing wiring fails closed before execute.
     // Configure before run(); use the same session/event stream as the loop.
     void set_action_dispatcher(std::shared_ptr<JournaledActionDispatcher> dispatcher);
@@ -208,7 +212,8 @@ class AgentLoop final {
     build_request(class ToolDiscovery &discovery, const AgentLoopSpec &spec,
                   const Observation &observation, const std::string &extra_instruction,
                   const std::vector<TextPart> &user_instructions,
-                  const std::vector<ToolExecutionRecord> &tool_results);
+                  const std::vector<ToolExecutionRecord> &tool_results,
+                  const std::vector<std::string> &findings);
     void emit(const AgentLoopSpec &spec, std::string type, JsonValue summary,
               EventClass classification) const;
     // Consumes the supply seam once (M25/DEC-045) and returns the labeled
@@ -227,6 +232,8 @@ class AgentLoop final {
     std::shared_ptr<BuiltinToolRegistry> tools_;
     ToolSelector tool_selector_;
     std::shared_ptr<JournaledActionDispatcher> action_dispatcher_;
+    std::shared_ptr<SubagentCoordinator> children_;
+    std::vector<std::string> prior_work_;
     loop_support::Inbox inbox_;
     WorkingContextSupplier working_context_supplier_;
     WorkingContextSeamOptions seam_options_;

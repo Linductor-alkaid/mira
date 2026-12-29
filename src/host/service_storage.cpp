@@ -2,6 +2,7 @@
 
 #include <kairo/executor.hpp>
 #include <mira/behavior_experience.hpp>
+#include <mira/sqlite_commitment_service.hpp>
 #include <mira/tool_catalog.hpp>
 
 #include <algorithm>
@@ -156,6 +157,7 @@ Result<void> reconcile_publications(const ServiceConfig &config, const ServiceSt
              {"MiraExternalPublicationResolved", to_json_string(detail), EventClass::Critical}});
         if (!recorded)
             return recorded.error();
+        work.resolve(publication, state == DeliveryState::Delivered);
         work.unrecorded_publications.emplace(recorded.value().event_id, operation);
     }
     return {};
@@ -211,13 +213,29 @@ Result<void> remember_publications(const ServiceStorage &storage, const PendingW
     return {};
 }
 
-ExternalPublisher channel_publisher(const ServiceConfig &config, const ServiceStorage &storage) {
+ExternalPublisher channel_publisher(const ServiceConfig &config, const ServiceStorage &storage,
+                                    const std::map<GoalVersion, GoalDelivery> &history) {
     if (config.routes.empty() || !config.channel.authorized || !config.channel.send)
         return {};
-    return [routes = config.routes, channel = config.channel, log = storage.events,
-            order = storage.order, store = storage.artifacts,
+    // The outward role is serial. Rebuild its final-delivery index from the journal on open.
+    auto deliveries = std::make_shared<std::map<GoalVersion, GoalDelivery>>(history);
+    auto goals = SqliteCommitmentService::for_deployment(*storage.goals)(storage.principal);
+    return [routes = config.routes, channel = config.channel, log = storage.events, deliveries,
+            goals, order = storage.order, store = storage.artifacts,
             runtime = storage.runtime_id](const ExternalPublicationRequest &request,
                                           const OperationContext &context) -> Result<JsonValue> {
+        if (request.goal) {
+            auto found = deliveries->find(*request.goal);
+            if (found != deliveries->end()) {
+                const auto &prior = found->second;
+                if (!prior.delivered)
+                    return service_error(ErrorCode::ExecutionUncertain,
+                                         "unresolved original delivery: " +
+                                             prior.operation.to_string());
+                return service_error(ErrorCode::AlreadyExists,
+                                     "already delivered: " + prior.operation.to_string());
+            }
+        }
         const HostRoute *target = nullptr;
         for (const auto &route : routes) {
             if (route.destination != request.destination || route.source.empty() ||
@@ -244,11 +262,13 @@ ExternalPublisher channel_publisher(const ServiceConfig &config, const ServiceSt
         auto body = store_original(*store, to_json_string(JsonValue{request.content}));
         if (!body)
             return body.error();
-        const JsonValue detail{
-            JsonValue::Object{{"operation_id", context.operation.to_string()},
-                              {"body", json_artifact_reference(body.value())},
-                              {"route_digest", route_digest(*target)},
-                              {"content_digest", digest_string(request.content).to_string()}}};
+        JsonValue::Object fields{{"operation_id", context.operation.to_string()},
+                                 {"body", json_artifact_reference(body.value())},
+                                 {"route_digest", route_digest(*target)},
+                                 {"content_digest", digest_string(request.content).to_string()}};
+        if (request.goal)
+            request.goal->append_to(fields);
+        const JsonValue detail{std::move(fields)};
         auto prepared = log->append(
             {id,
              runtime,
@@ -273,6 +293,13 @@ ExternalPublisher channel_publisher(const ServiceConfig &config, const ServiceSt
             if (std::exchange(attempted, true) || context.cancelled() ||
                 context.expired(Timestamp::now()) || !channel.authorized(*target, HostAccess::Send))
                 return false;
+            // Recheck at the adapter's actual handoff, not when the tool was selected.
+            // The goal read orders the handoff against durable adjustments/cancellation.
+            if (request.goal) {
+                auto current = goals->current(*request.goal, context);
+                if (!current || !current.value())
+                    return false;
+            }
             const std::lock_guard guard(order->mutex);
             for (const auto &[digest, source] : order->unseen)
                 if (source == target->source || order->active_sources.contains(source))
@@ -296,6 +323,9 @@ ExternalPublisher channel_publisher(const ServiceConfig &config, const ServiceSt
                                        {std::min(until, context.deadline.value_or(until)),
                                         context.cancellation_requested});
         }
+        if (request.goal && state != DeliveryState::NotSent)
+            deliveries->emplace(*request.goal,
+                                GoalDelivery{context.operation, state == DeliveryState::Delivered});
         if (state == DeliveryState::Delivered)
             return JsonValue{JsonValue::Object{{"state", "delivered"},
                                                {"operation_id", context.operation.to_string()}}};
@@ -422,7 +452,9 @@ Result<ServiceAgents> ServiceAgents::assemble(const ServiceConfig &config,
     loop.memory_time_window = config.memory_time_window;
     loop.memory_time_scan_interval = config.memory_time_scan_interval;
     loop.outward = std::move(outward).value();
-    loop.external_publisher = channel_publisher(config, storage);
+    agents.roles.prior_tasks = std::move(work.value().prior_tasks);
+    agents.roles.deliveries = std::move(work.value().deliveries);
+    loop.external_publisher = channel_publisher(config, storage, agents.roles.deliveries);
     if (loop.external_publisher) {
         for (const auto &input : agents.unstarted) {
             const auto id = EventId::parse(input.input_id);

@@ -53,6 +53,13 @@ class FakeCommitmentService final : public ICommitmentService {
         return records;
     }
 
+    Result<bool> current(const GoalVersion &goal, const OperationContext &) const override {
+        return std::ranges::any_of(records, [&](const auto &item) {
+            return item.id == goal.id && item.revision == goal.revision &&
+                   item.state == CommitmentLifecycleState::Pending;
+        });
+    }
+
     Result<std::vector<CommitmentSnapshot>> due(WallTimePoint cutoff,
                                                 const OperationContext &) const override {
         ++const_cast<FakeCommitmentService *>(this)->due_calls;
@@ -82,10 +89,12 @@ class FakeCommitmentService final : public ICommitmentService {
     Result<CommitmentMutationReceipt> create(std::string title, std::optional<WallTimePoint> due,
                                              std::optional<std::chrono::milliseconds> interval,
                                              EventId evidence, const OperationContext &,
-                                             std::optional<GoalCalendarRule> calendar) override {
+                                             std::optional<GoalCalendarRule> calendar,
+                                             bool autonomous) override {
         records.push_back({Id128::generate().to_string(), 1, CommitmentLifecycleState::Pending,
                            std::move(title), due, std::nullopt,
-                           interval.has_value() || calendar.has_value(), std::move(calendar)});
+                           interval.has_value() || calendar.has_value(), std::move(calendar),
+                           autonomous});
         return CommitmentMutationReceipt{records.back(), evidence};
     }
 

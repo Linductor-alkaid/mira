@@ -1,5 +1,6 @@
 #pragma once
 #include <mira/basic_tools.hpp>
+#include <mira/commitment_service.hpp>
 
 #include <mira/action_dispatcher.hpp>
 #include <mira/agent_loop.hpp>
@@ -61,9 +62,13 @@ class TaskAgentRuntime final {
   private:
     friend class AgentRoleRuntime;
     [[nodiscard]] Result<JsonValue> create_task(const JsonValue &arguments,
-                                                const OperationContext &decision);
+                                                const OperationContext &decision,
+                                                std::optional<GoalVersion> goal);
+    void withdraw(const GoalVersion &);
     [[nodiscard]] Result<void> start(const TaskSnapshot &task, const OperationContext &decision,
-                                     std::string_view model);
+                                     std::string_view model, std::optional<GoalVersion> goal,
+                                     std::optional<TaskId> prior,
+                                     std::vector<std::string> evidence);
     [[nodiscard]] Result<std::shared_ptr<BuiltinToolRegistry>>
     task_tools(TaskId task_id, const std::shared_ptr<AgentModels> &models);
 

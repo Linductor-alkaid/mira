@@ -1,6 +1,6 @@
 # 任务收敛：谁承接工作，什么才算做完
 
-> 状态：Accepted · 版本：1.17 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Accepted · 版本：1.18 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
 > 工作项：[M43-03](../plans/m43-convergence-plan.md) · 决策：[DEC-303](../decisions/DEC-303-task-convergence.md)
 >
@@ -8,7 +8,7 @@
 
 > [DEC-325](../decisions/DEC-325-role-messages-and-continuity.md) 替代下文的到期直启和专用续派设计。
 > [M48-03](../plans/m48-agent-architecture.md) 已撤销旧执行路径。到期只应通知决策角色，
-> 决策可不履行。M47-02h 已接入决策建约与到期通知，02i 已验受控任务执行，02j 已验一次约定在受控渠道送达和明确未发送时的不同结算，02k 已验固定间隔计划跨正常重开的逐期选择，02l 已验提前改撤下一期不改变后续节奏，02m 已接通指定时区的周约和到期通知，02n 已接通周约单期改撤，02o 已接通周约规则续供。下文引用 `a636079` 的内容为撤销前的证据。
+> 决策可不履行。M47-02h 已接入决策建约与到期通知，02i 已验受控任务执行，02j 已验一次约定在受控渠道送达和明确未发送时的不同结算，02k 已验固定间隔计划跨正常重开的逐期选择，02l 已验提前改撤下一期不改变后续节奏，02m 已接通指定时区的周约和到期通知，02n 已接通周约单期改撤，02o 已接通周约规则续供。02p–r 和 03a 已将改撤、主动目标续办、交付查证与一层子工作接入正式服务。下文引用 `a636079` 的内容为撤销前的证据。
 
 **收到“每周一发已核对的报表”后，答复、登记、到期复核、核对完成、报表送达是五件不同的事。**
 到期工作与当下工作应共用任务推进。提醒的交付可以是目标本身，但报表还需导出和核对；不能从一句答复推断这些步骤已完成。
@@ -55,17 +55,17 @@
 [角色运行时](../../src/model/agent_role_runtime_commitments.cpp)返回约定快照及证据号，建约、改约、结算共用下一次到期调度。
 到期只通知决策，不要求执行。定时自发消息仍是另一种语义，不产生约定。详见 [DEC-326](../decisions/DEC-326-commitment-tools-core-seam.md)。
 
-**M47-02i 即时与到期共用任务执行。** [入口对照用例](../../tests/m48/m46_managed_service_test.cpp#L394)从空部署收件。决策角色可当场或在一次约定到期后调用 `create_task`。任务在模拟输入后调用 `read`，返回的文件内容和待核动作同时进入下一次判断。[任务循环](../../src/model/agent_loop.cpp#L661)按原动作号记录核验；模型若明确否认原动作生效，`done` 不能使任务完成。脚本提供判断，框架不解读报表内容，也不据此自动发布或核销约定。
+**M47-02i 即时与到期共用任务执行。** [入口对照用例](../../tests/m48/m46_managed_service_test.cpp#L348)从空部署收件。决策角色可当场或在一次约定到期后调用 `create_task`。任务在模拟输入后调用 `read`，返回的文件内容和待核动作同时进入下一次判断。[任务循环](../../src/model/agent_loop.cpp#L714)按原动作号记录核验；模型若明确否认原动作生效，`done` 不能使任务完成。脚本提供判断，框架不解读报表内容，也不据此自动发布或核销约定。
 
-**M47-02j 报表做好、报表送达、约定履行分别取证。** [入口联验](../../tests/m48/m46_managed_service_test.cpp#L521)中，决策给任务的目标是导出、核对并把结果交给对外角色。任务通过 [send_message](../../src/model/task_agent_runtime.cpp#L110) 交接，不用任务终态触发发布。对外角色选择 `publish_external`，再用同一个消息工具告知决策角色[渠道结果](../../src/host/service_storage.cpp#L298)。只有确认送达的内容进入[对外历史](../../src/host/service_intake.cpp#L468)。
+**M47-02j 报表做好、报表送达、约定履行分别取证。** [入口联验](../../tests/m48/m46_managed_service_test.cpp#L475)中，决策给任务的目标是导出、核对并把结果交给对外角色。任务通过 [send_message](../../src/model/task_agent_runtime.cpp#L283) 交接，不用任务终态触发发布。对外角色选择 `publish_external`，再用同一个消息工具告知决策角色[渠道结果](../../src/host/service_storage.cpp#L329)。只有确认送达的内容进入[对外历史](../../src/host/service_intake.cpp#L451)。
 
 两种结果下，决策角色查询到的原约定都仍是待履行。测试脚本在收到送达操作号后，使用原约定 ID 和当前 revision 调用 `commitment_fulfill`；明确未发送则保留待履行。[结算证据号](../../src/model/agent_role_runtime_commitments.cpp#L208)记录的是决策，并非渠道操作号。是否通知、何时履行由角色选择，框架不从任务终态或回执自动核销，也不校验模型的履约判断是否正确。
 
-**M47-02k 计划推进和当期执行分开。** [到期处理](../../src/model/agent_role_runtime_commitments.cpp#L246)先持久排入通知，再[记录期次](../../src/storage/sqlite_commitment_service.cpp#L211)并投递。期次记录只证明已处理该到期点，不是履行凭据。[固定间隔联验](../../tests/m48/m46_managed_service_test.cpp#L677)中，首期任务完成后正常重开，第二期决策不建任务，第三期重新建任务。三期共用原计划，下一到期点继续推进。这里的跳过是不行动，不是撤销本期或整项计划。
+**M47-02k 计划推进和当期执行分开。** [到期处理](../../src/model/agent_role_runtime_commitments.cpp#L348)先持久排入通知，再[记录期次](../../src/storage/sqlite_commitment_service.cpp#L246)并投递。期次记录只证明已处理该到期点，不是履行凭据。[固定间隔联验](../../tests/m48/m46_managed_service_test.cpp#L631)中，首期任务完成后正常重开，第二期决策不建任务，第三期重新建任务。三期共用原计划，下一到期点继续推进。这里的跳过是不行动，不是撤销本期或整项计划。
 
 **M47-02l 到期前只改撤下一期。** 决策角色使用同一个 [commitment_adjust](../../src/model/agent_role_runtime.cpp#L365)，把当前回执或列表的到期时间填入 `occurrence_at_unix_nanos`，再用 `due_at_unix_nanos` 给出新时刻或显式传 `null` 撤销本期。新时刻必须在未来且早于原定下一期。正常逐期推进不改版本，所以[单期事务](../../src/storage/sqlite_goal_occurrence.cpp#L412)同时核对计划版本和当前到期时间，避免旧请求撤掉下一期。
 
-固定间隔计划仍按 `next_at` 通知。改期时用 `original_at` 保留本期原定时刻；多次改期也以它计算下期，撤销本期或记录通知后清除。只改标题保留进度；不指定期次而显式给出新时刻仍重设整个计划，`commitment_cancel` 仍撤销整项。单期改撤不撤回已发生的效果。见 [DEC-326](../decisions/DEC-326-commitment-tools-core-seam.md) 和[重开联验](../../tests/m48/m46_managed_service_test.cpp#L816)。
+固定间隔计划仍按 `next_at` 通知。改期时用 `original_at` 保留本期原定时刻；多次改期也以它计算下期，撤销本期或记录通知后清除。只改标题保留进度；不指定期次而显式给出新时刻仍重设整个计划，`commitment_cancel` 仍撤销整项。单期改撤不撤回已发生的效果。见 [DEC-326](../decisions/DEC-326-commitment-tools-core-seam.md) 和[重开联验](../../tests/m48/m46_managed_service_test.cpp#L770)。
 
 **M47-02m 当地时间周约。** 例如每周一当地 09:15 复核报表，决策角色调用原 [commitment_create](../../src/model/agent_role_runtime.cpp#L336)，而不是每隔 168 小时定时：
 
@@ -75,7 +75,7 @@
 
 四个日历字段一起给出，星期一至日为 1–7，时分采用 24 小时制，不与 `interval_ms` 混用。`due_at_unix_nanos` 可选，表示首期不得早于的 UTC 时刻，默认现在。[时区快照](../api/managed-conversation.md)随计划持久保存；每期按当地日期[换算 UTC](../../src/context/goal_calendar.cpp#L66)，不存在的当地时刻跳过，重复时刻只取较早的一次。
 
-回执、列表和决策通知显示当地规则及 `rules_until_unix_nanos`，不传偏移表。覆盖内没有下一期时，`commitment_list` 仍能查到该计划，`calendar_paused: true`、`due_at_unix_nanos: null`。不再发通知，不算履行或撤销。见[跨偏移验证](../../tests/m48/m46_managed_service_test.cpp#L877)和[离线重开验证](../../tests/m48/m46_managed_service_test.cpp#L987)。
+回执、列表和决策通知显示当地规则及 `rules_until_unix_nanos`，不传偏移表。覆盖内没有下一期时，`commitment_list` 仍能查到该计划，`calendar_paused: true`、`due_at_unix_nanos: null`。不再发通知，不算履行或撤销。见[跨偏移验证](../../tests/m48/m46_managed_service_test.cpp#L831)和[离线重开验证](../../tests/m48/m46_managed_service_test.cpp#L941)。
 
 **M47-02n 只改本周，不改每周。** 例如上海时间 2026-12-28（周一）09:15 的复核改到周二 09:15。决策角色从列表取计划标识、版本和当前到期点，调用 `commitment_adjust`：
 
@@ -85,11 +85,17 @@
 
 若只撤销这期，把新时刻换成 `null`。两种情况下，下期都是 2027-01-04（周一）当地 09:15，前提是快照仍覆盖该日。[写入](../../src/storage/sqlite_goal_occurrence.cpp#L399)和[重开读取](../../src/storage/sqlite_goal_plan_query.cpp#L85)都按原定时刻计算下期，不从周二重新起算。新时刻不得越出快照或抵达下一期。若没有可计算的下期，仍可在覆盖内调整末期；末期通知或撤销后计划暂停。
 
-**M47-02o 续表不重建周约。** [排程](../../src/model/agent_role_runtime_commitments.cpp#L295)在重开、末期通知或撤销后发现有效周约没有下一期，才使用 `open` 提供的同名快照。[日历计算](../../src/context/goal_calendar.cpp#L92)核对交界前两天的偏移，保留原星期和当地时分，从旧表的排他上界开始找。若该点恰好到期，它属于新表；若时钟回拨后重复出现已处理的当地时刻，则不再选中。没有可用下期就保持暂停。
+**M47-02o 续表不重建周约。** [排程](../../src/model/agent_role_runtime_commitments.cpp#L418)在重开、末期通知或撤销后发现有效周约没有下一期，才使用 `open` 提供的同名快照。[日历计算](../../src/context/goal_calendar.cpp#L92)核对交界前两天的偏移，保留原星期和当地时分，从旧表的排他上界开始找。若该点恰好到期，它属于新表；若时钟回拨后重复出现已处理的当地时刻，则不再选中。没有可用下期就保持暂停。
 
-[原计划换版](../../src/storage/sqlite_commitment_service.cpp#L315)保留标识、标题和历史，版本递增；撤销末期和续表是两次变更，工具返回撤销的证据号和续表后的当前计划。停机期间漏掉的到期点仍由原定时器逐期通知决策，不自动履行。见 [DEC-326](../decisions/DEC-326-commitment-tools-core-seam.md)。
+[原计划换版](../../src/storage/sqlite_commitment_service.cpp#L371)保留标识、标题和历史，版本递增；撤销末期和续表是两次变更，工具返回撤销的证据号和续表后的当前计划。停机期间漏掉的到期点仍由原定时器逐期通知决策，不自动履行。见 [DEC-326](../decisions/DEC-326-commitment-tools-core-seam.md)。
 
-**正式任务与父子组件的区别。** [任务运行时](../../src/model/task_agent_runtime.cpp#L257)使用环境 `AgentLoop` 和带日志的动作派发器；M46-04e 后由任务智能体根据新观察分别判断上一动作效果和当前目标，不注入验收器。它未接入 [SubagentCoordinator::start_parent](../../src/model/subagent.cpp#L259)。下述组件证据不能替代正式任务的派遣验收。
+**M47-02p 改撤按目标版本生效。** `create_task` 和 `publish_external` 可显式带 `commitment_id` 与 `revision`。两者都要求目标仍待处理、未过期且版本匹配。周期计划还须把**原到期通知**中的 `due_at_unix_nanos` 作为 `occurrence_at_unix_nanos` 传入；[核对原期次](../../src/storage/sqlite_commitment_service.cpp#L155)，不能用列表里的下一期代替。决策改约、撤销或确认履行后，[撤回旧版任务](../../src/model/task_agent_runtime.cpp#L324)，并[独立记录](../../src/model/agent_role_runtime_commitments.cpp#L255) `notify` 的是、否或未决定，不代发消息。[渠道交接](../../src/host/service_storage.cpp#L292)再核当前版本，交接之前的改撤阻止旧版发送，之后不抹去已交接操作。未绑定的普通消息不从正文猜测所属目标。
+
+**M47-02q 主动目标与续办。** 决策以 `commitment_create({title, autonomous:true})` 在[同一目标库](../../src/storage/sqlite_commitment_service.cpp#L275)登记无到期时间的 Task，用 `commitment_list` 查询。重开时[通知决策复核](../../src/model/agent_role_runtime_commitments.cpp#L278)未结自主目标和有执行或交付依据的待履行约定；不是重开即执行。决策要续办时，用 `create_task` 携带原目标版本和 `resume_task_id`，不再填写新指令。原执行须不再活动。[续办](../../src/model/task_agent_runtime.cpp#L93)沿前驱取回原目标、约束、操作号、回执、核验和子结果，交给新执行在新观察下判断。不会把原有动作当成待执行指令，也不会将未明效果推断为成功。
+
+**M47-02r 交付查证。** 非周期目标按标识和版本识别一次最终交付，周期计划还要区分原期次。[重建](../../src/host/service_intake.cpp#L149)只读取已有准备、工具结果与查证事件。已送达或仍不确定时，同一交付重试不再调用发送；明确未发送才释放。缺回执时[按原操作号查询并补记](../../src/host/service_storage.cpp#L129)，通知决策的是查证状态，不是自动履行。该保证不扩展到未绑定发布、不同版本或任意外部工具。
+
+**M47-03a 正式任务本身就是父执行。** [任务运行时](../../src/model/task_agent_runtime.cpp#L473)把[子工作工具](../../src/model/subagent_tools.cpp#L33)装在当前任务上，不调用 `start_parent` 再开一个父执行。子工作用任务模型的独立实例、委托信息与只读工具，不能递归派遣。[父循环](../../src/model/agent_loop.cpp#L597)将已收结果作为工作证据加入判断请求。若 `done` 时还有新结果，须再次判断；[父结算前](../../src/model/task_agent_runtime.cpp#L627)收齐子工作。任务智能体依据观察判断效果与目标，不注入额外验收模型。任务向对外角色发消息时携带 `sender_task_id`，对外角色可用原 `send_message` 直接回复，不必由决策转发。
 
 **M47-03 区分父循环中的领取与进入判断请求。** [子工作协调器](../../src/model/subagent_child.cpp)在把已结束 child 序列化为 continuation item 时记录 `SubagentResultClaimed`，并将该 item 放入当前父执行的待续接批次。`claimed=true` 只证明父循环已经领取这份结果；它不证明结果已经进入模型请求、被模型语义上依赖、产生外部效果或完成任务。
 
@@ -162,9 +168,9 @@ Mirage `apps/cli/main.cpp:801–832` 接受目标和 `--read`、`--exec` 等步�
 4. **切换执行方式不更换负责人。** 保留[流程断点](../../src/workflow/workflow_runtime.cpp#L3827)，不把[专用恢复请求](../../src/workflow/workflow_recovery.cpp#L1000)放在恢复探索之前。按[任务交接 §4](task-handoff.md)停止旧派发、收回资源、查未决效果、重新观察，失败只交回原任务一次。不是每项工作都生成流程。具体差异留 M43-06。
 5. **最后撤宿主编排，不并行运行两版。** 按[运行收敛 §4](runtime-convergence.md)由运行协调借用外部 Kairo，持有并消费句柄。timer 只唤醒，有限步骤 `submit_auto`，长期阻塞走受管 worker；取消、拒绝、超时和异常显式反馈，父等待不占子工作需要的池。关闭先停生产、取消并回收，再结清必要写入。能力执行写操作效果，日志只留脱敏关联，回放不发起真实操作。核权归 M43-05，旧安装面归 M43-07。不新增队列、服务或公开任务入口。
 
-## 5. 受限环境验收（尚未整组联验）
+## 5. 受限环境验收（B04 已通过）
 
-下表是验收要求。入口、显式建约和子结果交接已有部分证据，范围分别见 [M46 §2.16](../plans/m46-conversation-capability.md)、[M47-02h 与 M47-03](../plans/m47-task-convergence.md)。
+下表覆盖多个批次，并非全部完成。入口和任务的受控证据见 [M46 §2.16](../plans/m46-conversation-capability.md)、[M47 验收](../plans/m47-task-convergence.md)。记忆联合恢复留 B05，流程交接留 B06，全服务和真实宿主复验留 B07、B08。
 
 按 [DEC-301](../decisions/DEC-301-conversation-cutover.md) 在 `open` 前隔离数据、时钟、设备、工具和交付渠道。先 Mira，再 Mirage；检查操作记录与独立可观察效果，不采信模型自述。
 

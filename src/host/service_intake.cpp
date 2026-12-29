@@ -183,6 +183,12 @@ Result<PendingWork> ServiceStorage::pending_work() {
                     return service_error(ErrorCode::DataLoss, "invalid role input record");
                 if (*role->as_string() == "outward")
                     pending.erase(*digest->as_string());
+            } else if (event.runtime_id == runtime_id && type == "MiraGoalTaskStarted") {
+                const auto data = parse_json(event.payload.data);
+                const auto goal = data ? GoalVersion::parse(data.value()) : std::nullopt;
+                if (!event.task_id || !goal)
+                    return service_error(ErrorCode::DataLoss, "invalid goal task binding");
+                work.prior_tasks[*goal] = *event.task_id;
             } else if (event.runtime_id == runtime_id &&
                        type == "MiraExternalPublicationPrepared") {
                 const auto data = parse_json(event.payload.data);
@@ -191,8 +197,14 @@ Result<PendingWork> ServiceStorage::pending_work() {
                 const OperationId operation{event.event_id.value};
                 if (!route || !route->as_string() || !id || *id != JsonValue{operation.to_string()})
                     return service_error(ErrorCode::DataLoss, "invalid publication preparation");
-                work.publications.emplace(
-                    operation, PendingWork::Publication{*route->as_string(), event.task_id});
+                PendingWork::Publication publication{*route->as_string(), event.task_id};
+                if (data.value().find("commitment_id")) {
+                    publication.goal = GoalVersion::parse(data.value());
+                    if (!publication.goal)
+                        return service_error(ErrorCode::DataLoss, "invalid delivery goal");
+                    work.deliveries.emplace(*publication.goal, GoalDelivery{operation, false});
+                }
+                work.publications.emplace(operation, std::move(publication));
             } else if (event.runtime_id == runtime_id &&
                        type == "MiraExternalPublicationRemembered") {
                 const auto data = parse_json(event.payload.data);
@@ -209,10 +221,18 @@ Result<PendingWork> ServiceStorage::pending_work() {
                 if (prepared == work.publications.end() || prepared->second.task != event.task_id)
                     return service_error(ErrorCode::DataLoss, "unmatched publication resolution");
                 work.unrecorded_publications.emplace(event.event_id, *operation);
+                work.resolve(prepared->second,
+                             resolved_publication(event.payload, true).has_value());
                 work.publications.erase(prepared);
             } else if (!work.publications.empty() && event.runtime_id == runtime_id) {
-                if (auto resolved = resolved_publication(event.payload))
-                    work.publications.erase(*resolved);
+                if (auto resolved = resolved_publication(event.payload)) {
+                    auto prepared = work.publications.find(*resolved);
+                    if (prepared != work.publications.end()) {
+                        work.resolve(prepared->second,
+                                     resolved_publication(event.payload, true).has_value());
+                        work.publications.erase(prepared);
+                    }
+                }
             }
         }
         query.after_sequence = page.value().scanned_through;

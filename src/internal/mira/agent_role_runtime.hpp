@@ -46,6 +46,7 @@ struct ExternalPublicationRequest final {
     std::string content;
     std::string source{};
     std::string channel{};
+    std::optional<GoalVersion> goal{};
 };
 
 // The unified outward-publication tool delegates the actual side effect to a
@@ -78,6 +79,11 @@ struct AgentRoleLoopConfig final {
     std::function<Result<std::string>(EventId)> read_input;
 };
 
+struct GoalDelivery final {
+    OperationId operation;
+    bool delivered = false;
+};
+
 struct AgentRoleRuntimeConfig final {
     explicit AgentRoleRuntimeConfig(std::shared_ptr<IEventStore> event_store)
         : events(std::move(event_store)) {}
@@ -88,6 +94,8 @@ struct AgentRoleRuntimeConfig final {
     std::function<std::shared_ptr<ICommitmentService>(const PrincipalContext &)> commitments;
     std::map<std::string, GoalCalendarRule> time_zones;
     AgentRoleLoopConfig loop;
+    std::map<GoalVersion, GoalDelivery> deliveries;
+    std::map<GoalVersion, TaskId> prior_tasks;
 };
 
 [[nodiscard]] SessionId agent_role_session(RuntimeId runtime_id);
@@ -254,6 +262,11 @@ class AgentRoleRuntime final : public std::enable_shared_from_this<AgentRoleRunt
     [[nodiscard]] Result<void> dispatch_scheduled(std::string message_id);
     [[nodiscard]] Result<void> arm_scheduled(const PendingMessage &message);
     void restore_scheduled_messages();
+    void review_goals();
+    Result<std::optional<GoalVersion>> goal_version(const JsonValue &,
+                                                    const OperationContext &) const;
+    Result<JsonValue> changed_goal(Result<CommitmentMutationReceipt>, const JsonValue &,
+                                   const OperationContext &);
     void restore_commitment_due_schedule();
     void dispatch_commitments_due(std::uint64_t generation);
     bool resume_calendar(CommitmentSnapshot &commitment);
@@ -290,6 +303,8 @@ class AgentRoleRuntime final : public std::enable_shared_from_this<AgentRoleRunt
     ExternalPublisher external_publisher_;
     std::function<Result<std::string>(EventId)> read_input_;
     RetrievalBudget context_retrieval_budget_{};
+    std::map<GoalVersion, GoalDelivery> deliveries_;
+    std::map<GoalVersion, TaskId> prior_tasks_;
     std::shared_ptr<ICommitmentService> commitments_;
     std::map<std::string, GoalCalendarRule> time_zones_;
     std::shared_ptr<MemoryAgentService> memory_agent_;

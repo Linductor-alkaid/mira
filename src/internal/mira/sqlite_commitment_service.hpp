@@ -24,6 +24,9 @@ class SqliteCommitmentService final : public ICommitmentService {
     [[nodiscard]] Result<std::vector<CommitmentSnapshot>>
     list(const OperationContext &) const override;
 
+    [[nodiscard]] Result<bool> current(const GoalVersion &,
+                                       const OperationContext &) const override;
+
     [[nodiscard]] Result<std::vector<CommitmentSnapshot>>
     due(WallTimePoint cutoff, const OperationContext &) const override;
 
@@ -34,8 +37,8 @@ class SqliteCommitmentService final : public ICommitmentService {
     [[nodiscard]] Result<CommitmentMutationReceipt>
     create(std::string title, std::optional<WallTimePoint> due_at,
            std::optional<std::chrono::milliseconds> interval, EventId evidence,
-           const OperationContext &,
-           std::optional<GoalCalendarRule> calendar = std::nullopt) override;
+           const OperationContext &, std::optional<GoalCalendarRule> calendar = std::nullopt,
+           bool autonomous = false) override;
 
     [[nodiscard]] Result<CommitmentMutationReceipt>
     adjust(const CommitmentAdjustment &, EventId evidence,

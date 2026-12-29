@@ -171,9 +171,10 @@ Result<SubagentHandle> SubagentCoordinator::State::spawn(const std::string &name
     worker.config.thread_name = worker.name;
     const auto weak = weak_from_this();
     worker.worker = std::make_unique<subagent_support::Worker>(
-        [weak, child](kairo::StopToken stop) {
+        [weak, work = std::weak_ptr{child}](kairo::StopToken stop) {
             if (const auto state = weak.lock())
-                state->run_child(child, stop);
+                if (auto active_child = work.lock())
+                    state->run_child(active_child, stop);
         },
         [weak] {
             if (const auto state = weak.lock())

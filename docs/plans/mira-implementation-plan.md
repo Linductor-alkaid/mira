@@ -6,16 +6,16 @@
 
 ## 架构收敛与产品重构：当前进度
 
-**当前工作项：[M47-02](m47-task-convergence.md)。** 已验证决策建约、到期暂不履行、[即时和到期任务执行](../../tests/m48/m46_managed_service_test.cpp#L394)及[一次约定的报表交付](../../tests/m48/m46_managed_service_test.cpp#L521)。受控渠道确认送达或明确未发送时，报表任务都完成；决策脚本只在前者记录履行。[固定间隔约定](../../tests/m48/m46_managed_service_test.cpp#L677)已验首期执行后正常重开、第二期跳过、第三期再执行。[提前改撤下一期](../../tests/m48/m46_managed_service_test.cpp#L816)已验重开后不改变后续节奏。[当地时间周约](../../tests/m48/m46_managed_service_test.cpp#L877)已验跨偏移变化排期、离线重开通知和单期改撤后按原当地时刻继续。[规则续供](../../tests/m48/m46_managed_service_test.cpp#L987)已验重开补未通知期、撤销末期后续排。下一步核对在途操作改撤时，如何区分尚未发送、结果未明和已经发送。
+**[M47 任务收敛](m47-task-convergence.md) 已完成，下一批为 [B05 记忆](../design/memory-convergence.md)。** Mira 已从唯一服务验证[到期报表交付](../../tests/m48/m46_managed_service_test.cpp#L475)、[任务派遣子工作](../../tests/m48/m47_managed_tasks_test.cpp#L39)、[无新来信续办自主目标](../../tests/m48/m47_managed_tasks_test.cpp#L178)和[交付未明只查不重发](../../tests/m48/m47_managed_tasks_test.cpp#L237)。B05 还须联合核对 S04、S07 的目标来源与 S08，不把交付查证当成记忆完整性验收。
 
-M41–M48 中 **7 项里程碑完成**，M47 进行中。[八个交付批次](../design/implementation-sequence.md)中 **3 批通过**。前者包含需求、设计和内部接线，不能换算为产品完成百分比。
+M41–M48 **8 项里程碑完成**。[八个交付批次](../design/implementation-sequence.md)中 **4 批通过**。前者包含需求、设计和内部接线，不能换算为产品完成百分比。
 
 | 批次 | 验收进展 | 已验证范围或尚缺证据 |
 | --- | --- | --- |
 | B01 · [M44](m44-public-contract-and-retirement.md) | 已通过 | 新宿主契约、旧资产裁撤、源码与安装消费；不发布中间 SDK |
 | B02 · [M45](m45-runtime-coordination.md) | 已通过 | 内部收件、交接与关闭。后续已撤会话接管，资源让出在工具和平台侧处理 |
 | B03 · [M46 §2.16](m46-conversation-capability.md) | 已通过 | 04a–t 完成 Mira 受控联验。`open + receive` 只将来信交给对外角色，正文不外发，显式工具才发布。原 §26 验收仍撤销，02/03 已取消 |
-| B04 · [M47](m47-task-convergence.md) | 进行中 | 01 完成；02a 已替代，02b–o 完成但 02 未关闭。在途操作改撤、自主目标续办及交付中断恢复仍待验；03 只验子结果领取及进入父请求，尚未接入正式任务 |
+| B04 · [M47](m47-task-convergence.md) | 已通过 | S01、S05、S06 受控验收：按需分工、一次和周期约定、改撤、无输入续办、一层子工作与原操作查证。02a 已替代，不恢复旧路径 |
 | B05 · [记忆](../design/memory-convergence.md) | 未验收 | 已有整理、补记与召回；六类记忆、时态、遗忘、容量及跨批恢复待合验 |
 | B06 · [流程](../design/workflow-convergence.md) | 未验收 | 环境图、嵌套、失败交还原任务及工具和资源联验待完成。当前 [define_workflow](../../src/host/host_service.cpp#L63) 仍不支持 |
 | B07 · Mira 全服务 | 未验收 | 同一候选版本隔离复验全部场景，不能拼接各批历史通过数 |

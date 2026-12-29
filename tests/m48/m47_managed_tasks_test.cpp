@@ -1,0 +1,484 @@
+#include "managed_fixture.hpp"
+
+namespace {
+auto journal(const PublicDeployment &d) {
+    return d.config.data_directory / d.config.agent_id.to_string() / "events/events.log";
+}
+bool wait_logged(const PublicDeployment &d, std::string_view type, std::uintmax_t offset = 0) {
+    auto until = wait_limit().deadline;
+    do {
+        if (logged(journal(d), type, offset))
+            return true;
+        std::this_thread::sleep_for(10ms);
+    } while (std::chrono::steady_clock::now() < until);
+    return false;
+}
+ModelResponse done() { return text_response(R"({"action":"done","reason":"checked"})"); }
+bool in_order(const PublicDeployment &d, std::initializer_list<std::string_view> types) {
+    std::ifstream events(journal(d), std::ios::binary);
+    auto next = types.begin();
+    for (std::string line; std::getline(events, line);)
+        if (line.find(*next) != std::string::npos && ++next == types.end())
+            return true;
+    return false;
+}
+// Simulate interruption by restoring the durable journal prefix. No service owns it here.
+bool interrupt_after(const PublicDeployment &d, std::string_view type) {
+    std::ifstream events(journal(d), std::ios::binary);
+    for (std::string line; std::getline(events, line);)
+        if (line.find(type) != std::string::npos) {
+            auto end = events.tellg();
+            events.close();
+            if (end <= 0)
+                return false;
+            std::filesystem::resize_file(journal(d), static_cast<std::uintmax_t>(end));
+            return true;
+        }
+    return false;
+}
+int parent_child() {
+    PublicDeployment d;
+    d.script.outward->script = {send_message_call("decision", "delegate"), text_response("noted")};
+    auto &decision = *d.script.decision;
+    auto &task = *d.script.task;
+    decision.resolve_tool_names = task.resolve_tool_names = true;
+    decision.script = {create_task_call(), text_response("started")};
+    task.script = {
+        commitment_tool_call("spawn_agent", R"({"profile":"task","prompt":"check inventory"})")};
+    task.continuation = [](const ModelRequest &request) {
+        return request.output_contract.mode == OutputMode::StrictJsonSchema
+                   ? done()
+                   : text_response("inventory-713");
+    };
+    auto opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened);
+    MIRA_CHECK(completed(*opened.value(), opened.value()->receive(d.first, wait_limit())));
+    MIRA_CHECK(wait_logged(d, "MiraTaskAgentSettled"));
+    MIRA_CHECK(opened.value()->close(wait_limit()));
+    const auto requests = task.recorded();
+    MIRA_CHECK(requests.size() >= 3);
+    MIRA_CHECK(request_text(requests.back()).find("inventory-713") != std::string::npos);
+    MIRA_CHECK(in_order(d, {"SubagentSpawned", "SubagentSettled", "SubagentResultClaimed",
+                            "SubagentResultUsedForJudgment", "MiraTaskAgentSettled"}));
+    for (const auto &request : requests)
+        if (request.output_contract.mode != OutputMode::StrictJsonSchema)
+            for (const auto &tool : request.tools)
+                MIRA_CHECK(tool.wire_name != "spawn_agent" && tool.wire_name != "publish_external");
+    return 0;
+}
+bool reached(SubagentProbe &probe, size_t n) {
+    std::unique_lock lock(probe.mutex);
+    return probe.cv.wait_for(lock, 5s, [&] { return probe.requests.size() >= n; });
+}
+const ToolResultPart *receipt(const ModelRequest &request) {
+    for (auto it = request.input.rbegin(); it != request.input.rend(); ++it)
+        for (auto &part : it->content)
+            if (const auto *r = std::get_if<ToolResultPart>(&part))
+                return r;
+    return nullptr;
+}
+int register_goal(PublicDeployment &d, JsonValue &goal, bool autonomous, bool recurring = false) {
+    auto &decision = *d.script.decision;
+    decision.resolve_tool_names = true;
+    d.script.outward->script = {send_message_call("decision", "review"), text_response("noted")};
+    JsonValue::Object args{{"title", "restock inventory"}, {"autonomous", autonomous}};
+    if (recurring) {
+        args.emplace_back("due_at_unix_nanos", wall_nanos(Timestamp::now().wall + 1s));
+        args.emplace_back("interval_ms", 1500);
+    } else if (!autonomous)
+        args.emplace_back("due_at_unix_nanos", wall_nanos(Timestamp::now().wall + 1h));
+    decision.script = {commitment_tool_call("commitment_create", to_json_string(args)),
+                       commitment_tool_call("commitment_list", "{}"), text_response("saved")};
+    auto opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened);
+    MIRA_CHECK(completed(*opened.value(), opened.value()->receive(d.first, wait_limit())));
+    MIRA_CHECK(reached(decision, 3));
+    MIRA_CHECK(opened.value()->close(wait_limit()));
+    const auto requests = decision.recorded();
+    auto *list = receipt(requests.back());
+    MIRA_CHECK(list && list->result.find("commitments"));
+    auto *items = list->result.find("commitments")->as_array();
+    MIRA_CHECK(items && items->size() == 1);
+    goal = items->front();
+    MIRA_CHECK(goal.find("autonomous") && *goal.find("autonomous") == JsonValue{autonomous});
+    return 0;
+}
+ModelResponse bound(const JsonValue &goal, std::string tool, JsonValue::Object args) {
+    args.emplace_back(tool == "create_task" || tool == "publish_external" ? "commitment_id" : "id",
+                      *goal.find("id"));
+    args.emplace_back("revision", *goal.find("revision"));
+    return commitment_tool_call(tool, to_json_string(args));
+}
+int check_change(PublicDeployment &d, bool notify, bool task_cancelled = false) {
+    auto storage = ServiceStorage::open(d.config);
+    MIRA_CHECK(storage);
+    auto &events = *storage.value().events;
+    for (auto type : {"MiraGoalNotificationDecision", "MiraTaskAgentSettled"}) {
+        const bool decision = std::string_view{type} == "MiraGoalNotificationDecision";
+        if (!decision && !task_cancelled)
+            continue;
+        auto sources = events.read_sources({type, storage.value().runtime_id});
+        MIRA_CHECK(sources && sources.value().sources.size() == 1);
+        auto page = events.read({sources.value().sources.front().session, {}, 4096});
+        MIRA_CHECK(page);
+        int count = 0;
+        for (const auto &event : page.value().events) {
+            if (event.payload.type != type)
+                continue;
+            ++count;
+            auto data = parse_json(event.payload.data);
+            MIRA_CHECK(data && !data.value().find("settlement_error"));
+            auto *value = data.value().find(decision ? "notify" : "outcome");
+            MIRA_CHECK(value && *value == (decision ? JsonValue{notify} : JsonValue{"Cancelled"}));
+        }
+        MIRA_CHECK(count == 1);
+    }
+    return 0;
+}
+int cancel_delegation() {
+    PublicDeployment d;
+    JsonValue goal;
+    MIRA_CHECK(register_goal(d, goal, true) == 0);
+    auto &decision = *d.script.decision;
+    auto &task = *d.script.task;
+    task.resolve_tool_names = true;
+    std::promise<void> entered;
+    auto ready = entered.get_future();
+    decision.script.push_back(bound(goal, "create_task", {{"goal", "check supplies"}}));
+    bool requested = false, late = false;
+    decision.continuation = [&](const ModelRequest &) {
+        if (requested || ready.wait_for(4s) != std::future_status::ready)
+            return text_response("reviewed");
+        requested = true;
+        return bound(goal, "commitment_cancel", {{"notify", false}});
+    };
+    task.script = {
+        commitment_tool_call("spawn_agent", R"({"profile":"task","prompt":"check inventory"})")};
+    task.continuation = [&](const ModelRequest &request) {
+        if (request.output_contract.mode == OutputMode::StrictJsonSchema)
+            return done();
+        entered.set_value();
+        late = wait_logged(d, "MiraGoalNotificationDecision");
+        return text_response("late inventory");
+    };
+    auto opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened && wait_logged(d, "MiraTaskAgentSettled"));
+    MIRA_CHECK(opened.value()->close(wait_limit()));
+    MIRA_CHECK(requested && late);
+    MIRA_CHECK(check_change(d, false, true) == 0);
+    MIRA_CHECK(in_order(d, {"SubagentSpawned", "MiraGoalNotificationDecision", "SubagentSettled",
+                            "MiraTaskAgentSettled"}));
+    MIRA_CHECK(!logged(journal(d), "SubagentResultUsedForJudgment"));
+    const auto count = decision.recorded().size();
+    opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened && opened.value()->close(wait_limit()));
+    MIRA_CHECK(decision.recorded().size() == count);
+    return 0;
+}
+int resume_goal(bool interrupted) {
+    PublicDeployment d;
+    JsonValue goal;
+    MIRA_CHECK(register_goal(d, goal, true) == 0);
+    auto &decision = *d.script.decision;
+    auto &task = *d.script.task;
+    task.resolve_tool_names = true;
+    decision.script.push_back(
+        bound(goal, "create_task",
+              {{"goal", "inspect stock"}, {"constraints", JsonValue::Array{"keep tags"}}}));
+    decision.script.push_back(text_response("started"));
+    task.script = {
+        text_response(R"({"action":"tap","x":0.4,"y":0.6,"reason":"open stock"})"),
+        commitment_tool_call("spawn_agent", R"({"profile":"task","prompt":"check inventory"})")};
+    task.continuation = [](const ModelRequest &request) {
+        return request.output_contract.mode == OutputMode::StrictJsonSchema
+                   ? text_response(
+                         R"({"action":"done","effect_confirmed":true,"reason":"checked"})")
+                   : text_response("inventory-713");
+    };
+    auto opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened && reached(decision, 5));
+    MIRA_CHECK(wait_logged(d, "MiraTaskAgentSettled"));
+    MIRA_CHECK(opened.value()->close(wait_limit()));
+    auto requests = decision.recorded();
+    MIRA_CHECK(request_text(requests[3]).find("Review pending goal:") != std::string::npos);
+    auto *created = receipt(requests[4]);
+    MIRA_CHECK(created && created->result.find("task_id"));
+    auto prior = *created->result.find("task_id");
+    auto count = task.recorded().size();
+    if (interrupted) {
+        MIRA_CHECK(interrupt_after(d, "SubagentResultClaimed"));
+        MIRA_CHECK(!logged(journal(d), "SubagentResultUsedForJudgment"));
+    }
+    decision.script.push_back(bound(goal, "create_task", {{"resume_task_id", prior}}));
+    decision.script.push_back(text_response("resumed"));
+    auto before = std::filesystem::file_size(journal(d));
+    opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened && reached(decision, 7));
+    requests = decision.recorded();
+    MIRA_CHECK(request_text(requests[5]).find(*prior.as_string()) != std::string::npos);
+    auto *resumed = receipt(requests[6]);
+    MIRA_CHECK(resumed && !resumed->failed && resumed->result.find("task_id") &&
+               *resumed->result.find("task_id") != prior);
+    MIRA_CHECK(wait_logged(d, "MiraTaskAgentSettled", before));
+    MIRA_CHECK(opened.value()->close(wait_limit()));
+    auto attempts = task.recorded();
+    MIRA_CHECK(attempts.size() == count + 1);
+    const auto text = request_text(attempts.back());
+    for (auto token : {"inspect stock", "keep tags", "inventory-713", "ActionReceipt", "completed"})
+        MIRA_CHECK(text.find(token) != std::string::npos);
+    if (!interrupted)
+        MIRA_CHECK(text.find("VerificationResult") != std::string::npos);
+    MIRA_CHECK(
+        std::static_pointer_cast<adapters::simulator::SimulatorEnvironment>(d.config.environment)
+            ->executed_inputs()
+            .size() == 1);
+    return 0;
+}
+int reconcile_delivery() {
+    PublicDeployment d;
+    JsonValue goal;
+    MIRA_CHECK(register_goal(d, goal, false) == 0);
+    auto &decision = *d.script.decision;
+    auto &outward = *d.script.outward;
+    int sends = 0, checks = 0;
+    OperationId operation;
+    d.config.channel.send = [&](const HostRoute &, std::string_view, const OperationContext &ctx,
+                                const PublicationHandoff &handoff) {
+        if (!handoff())
+            return DeliveryState::NotSent;
+        ++sends;
+        operation = ctx.operation;
+        return DeliveryState::Uncertain;
+    };
+    d.config.channel.lookup = [&](const HostRoute &, OperationId id, const HostWait &) {
+        if (id != operation)
+            return DeliveryState::Unknown;
+        return ++checks < 3 ? DeliveryState::Uncertain : DeliveryState::Delivered;
+    };
+    for (int i = 0; i < 2; ++i)
+        outward.script.push_back(
+            bound(goal, "publish_external", {{"destination", "room"}, {"content", "inventory"}}));
+    outward.script.push_back(text_response("review"));
+    decision.script.push_back(text_response("do not resend"));
+    decision.script.push_back(bound(goal, "commitment_fulfill", {{"notify", false}}));
+    decision.script.push_back(text_response("settled"));
+    auto opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened &&
+               completed(*opened.value(), opened.value()->receive(d.second, wait_limit())));
+    auto report = opened.value()->close(wait_limit());
+    MIRA_CHECK(report && sends == 1 && checks == 1 &&
+               report.value().pending_effects == std::vector{operation});
+    MIRA_CHECK(interrupt_after(d, "MiraExternalPublicationPrepared"));
+    opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened && reached(decision, 4));
+    MIRA_CHECK(opened.value()->close(wait_limit()));
+    MIRA_CHECK(request_text(decision.recorded().back()).find("unresolved") != std::string::npos);
+    opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened && reached(decision, 6));
+    report = opened.value()->close(wait_limit());
+    MIRA_CHECK(report && report.value().pending_effects.empty());
+    auto requests = decision.recorded();
+    MIRA_CHECK(request_text(requests[4]).find(operation.to_string()) != std::string::npos);
+    MIRA_CHECK(request_text(requests[4]).find("delivered") != std::string::npos);
+    MIRA_CHECK(receipt(requests[5]) && !receipt(requests[5])->failed);
+    MIRA_CHECK(logged(journal(d), "MiraExternalPublicationResolved") &&
+               logged(journal(d), "MiraExternalPublicationRemembered"));
+    opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened && opened.value()->close(wait_limit()));
+    MIRA_CHECK(sends == 1 && checks == 3 && decision.recorded().size() == 6);
+    return 0;
+}
+int change_at_handoff(bool already_sent) {
+    PublicDeployment d;
+    JsonValue goal;
+    MIRA_CHECK(register_goal(d, goal, false) == 0);
+    auto &decision = *d.script.decision;
+    auto &outward = *d.script.outward;
+    std::promise<void> entered;
+    auto ready = entered.get_future();
+    int sends = 0;
+    bool changed = false;
+    d.config.channel.send = [&](const HostRoute &, std::string_view, const OperationContext &,
+                                const PublicationHandoff &handoff) {
+        if (already_sent && handoff())
+            ++sends;
+        entered.set_value();
+        changed = wait_logged(d, "MiraGoalNotificationDecision");
+        if (!already_sent && handoff())
+            ++sends;
+        return sends ? DeliveryState::Delivered : DeliveryState::NotSent;
+    };
+    outward.script.push_back(send_message_call("decision", "change plan"));
+    outward.script.push_back(
+        bound(goal, "publish_external", {{"destination", "room"}, {"content", "inventory"}}));
+    outward.script.push_back(text_response("noted"));
+    decision.continuation = [&](const ModelRequest &request) {
+        if (receipt(request) || ready.wait_for(4s) != std::future_status::ready)
+            return text_response("reviewed");
+        if (already_sent)
+            return bound(goal, "commitment_cancel", {{"notify", true}});
+        return bound(goal, "commitment_adjust", {{"title", "new inventory"}, {"notify", false}});
+    };
+    auto opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened &&
+               completed(*opened.value(), opened.value()->receive(d.second, wait_limit())));
+    MIRA_CHECK(opened.value()->close(wait_limit()));
+    MIRA_CHECK(changed && sends == int(already_sent));
+    MIRA_CHECK(check_change(d, already_sent) == 0);
+    auto requests = outward.recorded();
+    auto *result = receipt(requests.back());
+    MIRA_CHECK(result && result->failed != already_sent);
+    opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened && opened.value()->close(wait_limit()));
+    MIRA_CHECK(decision.recorded().size() == 5 && sends == int(already_sent));
+    return 0;
+}
+// Two exchanges, without copying either working stream to decision.
+int direct_replies() {
+    PublicDeployment d;
+    auto &decision = *d.script.decision;
+    auto &task = *d.script.task;
+    auto &outward = *d.script.outward;
+    decision.resolve_tool_names = task.resolve_tool_names = true;
+    constexpr int greetings = 12;
+    for (int i = 0; i < greetings; ++i)
+        outward.script.push_back(text_response("hello"));
+    outward.script.push_back(send_message_call("decision", "stock review requested"));
+    outward.script.push_back(text_response("noted"));
+    decision.script = {create_task_call("ask outward for two stock readings"),
+                       text_response("started"), text_response("reviewed")};
+    std::string recipient;
+    int stage = 0;
+    outward.continuation = [&](const ModelRequest &request) {
+        const auto text = request_text(request);
+        const auto step = stage++;
+        if (step % 3 == 0) {
+            constexpr std::string_view prefix = R"("sender_task_id":")";
+            const auto pos = text.rfind(prefix);
+            if (pos == std::string::npos)
+                return text_response("no recipient");
+            recipient = text.substr(pos + prefix.size(), 32);
+            return commitment_tool_call("read", R"({"path":"stock.csv"})");
+        }
+        if (step % 3 == 1) {
+            const auto *row = receipt(request);
+            const auto value = step == 1 ? "stock:23" : "stock:42";
+            if (row && !row->failed && to_json_string(row->result).find(value) != std::string::npos)
+                return send_message_call(recipient, value);
+        }
+        return text_response("noted");
+    };
+    int samples = 0;
+    d.config.basic_tools.snapshot = [&](std::string_view path,
+                                        const OperationContext &) -> std::optional<TextSnapshot> {
+        if (path == "stock.csv")
+            return TextSnapshot{{"stock", std::to_string(++samples)},
+                                std::string(samples == 1 ? "stock:23" : "stock:42") +
+                                    std::string(1500, 'x')};
+        return {};
+    };
+    task.script = {send_message_call("outward", "first sample")};
+    bool second = false, reported = false;
+    task.continuation = [&](const ModelRequest &request) {
+        const auto text = request_text(request);
+        if (reported)
+            return done();
+        if (text.find("stock:42") != std::string::npos) {
+            reported = true;
+            return send_message_call("decision", "both samples checked; decide reorder");
+        }
+        if (!second && text.find("stock:23") != std::string::npos) {
+            second = true;
+            return send_message_call("outward", "second sample");
+        }
+        // Model is still producing its answer when outward queues the reply.
+        // The loop must refresh rather than let this provisional done win.
+        (void)reached(outward, greetings + 2 + (second ? 6 : 3));
+        return done();
+    };
+    auto opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened);
+    auto &service = *opened.value();
+    for (int i = 0; i < greetings; ++i)
+        MIRA_CHECK(completed(
+            service, service.receive({{i % 2 ? d.chat : d.other, "hello" + std::to_string(i)},
+                                      "greeting-only-" + std::string(512, 'z'),
+                                      {}},
+                                     wait_limit())));
+    MIRA_CHECK(decision.recorded().empty());
+    MIRA_CHECK(completed(service, service.receive(d.first, wait_limit())));
+    MIRA_CHECK(wait_logged(d, "MiraTaskAgentSettled"));
+    MIRA_CHECK(reached(decision, 3));
+    MIRA_CHECK(service.close(wait_limit()));
+    MIRA_CHECK(samples == 2 && reported);
+    const auto decisions = decision.recorded();
+    MIRA_CHECK(decisions.size() == 3 &&
+               request_text(decisions.back()).find("both samples checked") != std::string::npos);
+    for (auto &request : decisions) {
+        auto text = request_text(request);
+        MIRA_CHECK(text.find("greeting-only-") == std::string::npos &&
+                   text.find(std::string(500, 'x')) == std::string::npos);
+    }
+    auto text = request_text(task.recorded().back());
+    MIRA_CHECK(text.find("stock:23") != std::string::npos &&
+               text.find("stock:42") != std::string::npos);
+    return 0;
+}
+// Consecutive occurrences retain the plan revision. A previous delivery must not
+// suppress the next occurrence, or allow the first to be resent after reopen.
+int recurring_delivery() {
+    PublicDeployment d;
+    JsonValue plan;
+    MIRA_CHECK(register_goal(d, plan, false, true) == 0);
+    auto &decision = *d.script.decision;
+    auto &outward = *d.script.outward;
+    decision.continuation = [](const ModelRequest &) { return text_response("reviewed"); };
+    std::vector<std::string> sent;
+    d.config.channel.send = [&](const HostRoute &, std::string_view body, const OperationContext &,
+                                const PublicationHandoff &handoff) {
+        if (!handoff())
+            return DeliveryState::NotSent;
+        sent.emplace_back(body);
+        return DeliveryState::Delivered;
+    };
+    const auto first = *plan.find("due_at_unix_nanos")->as_integer();
+    const auto publish = [&](std::int64_t at, std::string content) {
+        return bound(
+            plan, "publish_external",
+            {{"destination", "room"}, {"content", content}, {"occurrence_at_unix_nanos", at}});
+    };
+    outward.script.push_back(publish(first, "first"));
+    outward.script.push_back(publish(first + 1000000, "not an occurrence"));
+    outward.script.push_back(publish(first, "repeat"));
+    outward.script.push_back(publish(first + 1500000000, "second"));
+    outward.script.push_back(text_response("review"));
+    auto opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened && reached(decision, 5));
+    MIRA_CHECK(completed(*opened.value(), opened.value()->receive(d.second, wait_limit())));
+    MIRA_CHECK(opened.value()->close(wait_limit()));
+    MIRA_CHECK((sent == std::vector<std::string>{"first", "second"}));
+    outward.script.push_back(publish(first, "replayed"));
+    outward.script.push_back(text_response("noted"));
+    opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened &&
+               completed(*opened.value(),
+                         opened.value()->receive({{d.other, "third"}, "check", {}}, wait_limit())));
+    MIRA_CHECK(opened.value()->close(wait_limit()));
+    MIRA_CHECK(sent.size() == 2);
+    const auto requests = outward.recorded();
+    MIRA_CHECK(receipt(requests.back()) && receipt(requests.back())->failed);
+    return 0;
+}
+} // namespace
+int main() {
+    MIRA_CHECK(direct_replies() == 0);
+    MIRA_CHECK(parent_child() == 0);
+    MIRA_CHECK(cancel_delegation() == 0);
+    MIRA_CHECK(resume_goal(false) == 0);
+    MIRA_CHECK(resume_goal(true) == 0);
+    MIRA_CHECK(reconcile_delivery() == 0);
+    MIRA_CHECK(recurring_delivery() == 0);
+    MIRA_CHECK(change_at_handoff(false) == 0);
+    MIRA_CHECK(change_at_handoff(true) == 0);
+    return 0;
+}

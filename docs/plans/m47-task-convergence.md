@@ -1,9 +1,9 @@
 # M47：任务推进收敛
 
-> 状态：In Progress
+> 状态：Completed
 > 负责人：Mira Maintainers
 > 所属计划：[Mira 实施总计划](mira-implementation-plan.md)
-> 前置：B02 已完成；内部任务推进不等待 B03。B03 已完成 Mira 受控联验，B04 尚未验收
+> 前置：B02、B03 已完成；本批 B04 已通过 Mira 受控验收
 > 更新日期：2026-12-21
 
 ## 目标
@@ -58,7 +58,7 @@ M47-02o 依据 G-02、S05、[DEC-132](../decisions/DEC-132-calendar-goal-plans.m
 > 撤销了到期预建、启动回调和专用续派。以下涉及旧派发的测试仅为历史证据，不抵扣决策建任务或约定通知的验收。
 
 - [x] `M47-01` 移除没有 Mira 生产调用方的事后承诺分类器、轮询器和恢复宿主；保留明确安排的记录与到期派发数据面。
-- [ ] `M47-02` In Progress：当下与到期工作共用真实任务执行，验证准备失败结算、真实目标、原操作效果和交付。旧 `TurnEngine` 的五个切片撤销进度认定，不在该路径上续做。[M46-05 §28](m46-conversation-capability.md) 已清除该装配及其专测，不恢复旧专用循环。
+- [x] `M47-02` Completed：当下与到期工作共用真实任务执行，验证准备失败结算、真实目标、原操作效果和交付。旧 `TurnEngine` 的五个切片撤销进度认定，不在该路径上续做。[M46-05 §28](m46-conversation-capability.md) 已清除该装配及其专测，不恢复旧专用循环。
   - `M47-02a` Superseded：按 DEC-303，在已登记且配置启动的任务上统一处理拒绝、异常和取消。验证原绑定、无假完成、迟到失败不覆盖已推进任务。只覆盖实时 Runtime 启动交接，不用测试回调代替正式角色、目标验证或重开查证。
   - [x] `M47-02b` Completed：普通验证按原动作号生效；即时及到期恢复共用一份待核动作，覆盖只写开始、已完成未验证、结果未知和明确拒绝。
   - [x] `M47-02c` Completed：共用批次执行、逐项停止、插话与回执处理，按原提案号关联子工作授权、派发和核验。
@@ -74,7 +74,12 @@ M47-02o 依据 G-02、S05、[DEC-132](../decisions/DEC-132-calendar-goal-plans.m
   - [x] `M47-02m` Completed：由决策角色按指定时区、星期和当地时分建立周约，按原规则跨偏移变化推进。
   - [x] `M47-02n` Completed：决策角色用原工具改期或撤销周约下一期，不改变后续当地星期和时刻。
   - [x] `M47-02o` Completed：规则耗尽后按原计划续排，不重复通知或恢复已撤期次。
+  - [x] `M47-02p` 在途任务随目标改撤；渠道交接核对目标，是否另行通知独立记录。
+  - [x] `M47-02q` 自主目标登记、查询、重开复核与显式续办。
+  - [x] `M47-02r` 原交付查证、补登记和不重发。周期计划按原期次区别交付。
 - [x] `M47-03` Completed（组件）：区分“已领取”和“已进入父模型请求”；请求审计失败保留 `claimed=true, used_for_judgment=false`，不把结果升级为完成凭据。
+  - [x] `M47-03a` 正式任务派遣一层子工作、收齐、判断及续接。
+- [x] `M47-04` 角色协作及 B04 受控验收复核。跨批记忆验收留 B05。
 
 ## 决策与冻结回答
 
@@ -91,17 +96,17 @@ M47-02o 依据 G-02、S05、[DEC-132](../decisions/DEC-132-calendar-goal-plans.m
 
 - [x] 源码、CMake 和安装文档不再提供事后 classifier/poller/recovery-host 入口。
 - [x] M47-01 删除时验证明确安排记录与到期数据面仍可构建并通过相应用例。
-- [x] [M46 §2.16](m46-conversation-capability.md) 已从正式入口验证对外角色通知决策角色、决策角色创建任务、任务结算及重开召回。[该用例](../../tests/m48/m46_managed_service_test.cpp#L156)使用脚本 `done`，不证明已执行约定中的工作。
+- [x] [M46 §2.16](m46-conversation-capability.md) 已从正式入口验证对外角色通知决策角色、决策角色创建任务、任务结算及重开召回。[该用例](../../tests/m48/m46_managed_service_test.cpp#L110)使用脚本 `done`，不证明已执行约定中的工作。
 - [x] M47-03 已验证[父子组件](../../tests/m34/m34_subagent_test.cpp)的结果交接和请求审计失败。`used_for_judgment` 不证明语义采纳。
-- [x] [M47-02i](../../tests/m48/m46_managed_service_test.cpp#L394)：一次约定从空部署建约、无新输入到期，决策选择 `create_task`。与即时任务对照，已核对模拟器动作、基础工具回执、原操作核验和任务结算。
-- [x] [M47-02j](../../tests/m48/m46_managed_service_test.cpp#L521)：一次到期工作经任务消息、显式发布、回执转告和决策查询，对照送达后记录履行与明确未发送后保留待履行。只验受控渠道、正常运行和单一约定。
-- [x] [M47-02k](../../tests/m48/m46_managed_service_test.cpp#L677)：固定间隔计划经正常重开，三次通知、两次任务完成，第二期不建任务，无重复投递，第四期仍待到期。
-- [x] [M47-02l](../../tests/m48/m46_managed_service_test.cpp#L816)：固定间隔计划在首期到期前改期或撤销本期，正常重开后旧时刻不通知，第二、三期仍按原节奏安排。
-- [x] [M47-02m](../../tests/m48/m46_managed_service_test.cpp#L877)：决策建周约，按持久化规则跨偏移变化推进；离线重开只补未通知期，覆盖耗尽保留计划并暂停。
-- [x] [M47-02n](../../tests/m48/m46_managed_service_test.cpp#L877)：决策从列表取当前期次，推迟或撤销本周后下周仍按原当地时间到期；[提前与末期](../../tests/m48/m48_sqlite_commitment_service_test.cpp#L287)不重复登记。
-- [x] [M47-02o](../../tests/m48/m46_managed_service_test.cpp#L987)：已耗尽的周约从旧表截止时刻续排，正常重开只补未通知期；[撤销末期](../../tests/m48/m46_managed_service_test.cpp#L1068)不复活该期。
-- [ ] M47-02：Mira Maintainers 依[实施顺序 S04、S05](../design/implementation-sequence.md)补验在途操作变更与撤销、自主目标续办与检索、交付中断后按原操作查证及不重发。一次约定正常关闭后读取记录不能代替故障恢复。
-- [ ] B04：由 Mira Maintainers 在[正式任务运行时](../../src/model/task_agent_runtime.cpp#L257)验证派遣、结果判断、取消及收尾。独立的 [start_parent](../../src/model/subagent.cpp#L259) 不是正式接线。按[实施顺序 §2–3](../design/implementation-sequence.md)核对其余退出条件后再关闭 M47。
+- [x] [M47-02i](../../tests/m48/m46_managed_service_test.cpp#L348)：一次约定从空部署建约、无新输入到期，决策选择 `create_task`。与即时任务对照，已核对模拟器动作、基础工具回执、原操作核验和任务结算。
+- [x] [M47-02j](../../tests/m48/m46_managed_service_test.cpp#L475)：一次到期工作经任务消息、显式发布、回执转告和决策查询，对照送达后记录履行与明确未发送后保留待履行。只验受控渠道、正常运行和单一约定。
+- [x] [M47-02k](../../tests/m48/m46_managed_service_test.cpp#L631)：固定间隔计划经正常重开，三次通知、两次任务完成，第二期不建任务，无重复投递，第四期仍待到期。
+- [x] [M47-02l](../../tests/m48/m46_managed_service_test.cpp#L770)：固定间隔计划在首期到期前改期或撤销本期，正常重开后旧时刻不通知，第二、三期仍按原节奏安排。
+- [x] [M47-02m](../../tests/m48/m46_managed_service_test.cpp#L831)：决策建周约，按持久化规则跨偏移变化推进；离线重开只补未通知期，覆盖耗尽保留计划并暂停。
+- [x] [M47-02n](../../tests/m48/m46_managed_service_test.cpp#L831)：决策从列表取当前期次，推迟或撤销本周后下周仍按原当地时间到期；[提前与末期](../../tests/m48/m48_sqlite_commitment_service_test.cpp#L287)不重复登记。
+- [x] [M47-02o](../../tests/m48/m46_managed_service_test.cpp#L941)：已耗尽的周约从旧表截止时刻续排，正常重开只补未通知期；[撤销末期](../../tests/m48/m46_managed_service_test.cpp#L1022)不复活该期。
+- [x] M47-02p–r：验证[交接前后改撤](../../tests/m48/m47_managed_tasks_test.cpp#L291)、[无来信续办](../../tests/m48/m47_managed_tasks_test.cpp#L178)、[未明查证](../../tests/m48/m47_managed_tasks_test.cpp#L237)及[相邻期次交付](../../tests/m48/m47_managed_tasks_test.cpp#L429)。
+- [x] M47-03a、04：在[正式任务](../../src/model/task_agent_runtime.cpp#L473)验证派遣、领取、判断及取消收尾。按[实施顺序 §2–3](../design/implementation-sequence.md)通过 B04 的 S01、S05、S06；S04、S07 目标来源及 S08 仍需与 B05 合验。
 
 ## 实施记录
 
@@ -203,21 +208,21 @@ M47-02o 依据 G-02、S05、[DEC-132](../decisions/DEC-132-calendar-goal-plans.m
 
 ## M47-02i · 即时与到期任务执行对照（2026-12-21）
 
-- 基准 `27ff961`。按 [DEC-303](../decisions/DEC-303-task-convergence.md) 和 [DEC-325](../decisions/DEC-325-role-messages-and-continuity.md)，本次只补入口联验，不改生产代码。[正式接线](../../src/model/task_agent_runtime.cpp#L148)已复用任务准入、环境循环和基础工具，不需要额外的到期执行器。
-- [三个场景](../../tests/m48/m46_managed_service_test.cpp#L394)各只调用一次 `receive`。即时执行和一次到期执行都模拟点击导出，再读 `report.csv`。核对建约与通知 ID、到期时间、`create_task` 与读取及结算的任务 ID、动作回执与核验的原动作 ID。回读新报表且脚本确认效果时，目标满足并完成；回读旧报表且脚本给出 `done` 和 `effect_confirmed=false` 时，任务失败，无成功核验，不重复点击。
+- 基准 `27ff961`。按 [DEC-303](../decisions/DEC-303-task-convergence.md) 和 [DEC-325](../decisions/DEC-325-role-messages-and-continuity.md)，本次只补入口联验，不改生产代码。[正式接线](../../src/model/task_agent_runtime.cpp#L331)已复用任务准入、环境循环和基础工具，不需要额外的到期执行器。
+- [三个场景](../../tests/m48/m46_managed_service_test.cpp#L348)各只调用一次 `receive`。即时执行和一次到期执行都模拟点击导出，再读 `report.csv`。核对建约与通知 ID、到期时间、`create_task` 与读取及结算的任务 ID、动作回执与核验的原动作 ID。回读新报表且脚本确认效果时，目标满足并完成；回读旧报表且脚本给出 `done` 和 `effect_confirmed=false` 时，任务失败，无成功核验，不重复点击。
 - Linux Debug，脚本模型、模拟器、受控文件快照、SQLite 和文件事件库。加强断言时曾从事件顶层读取 `VerificationResult` 字段而失败，改读 `detail` 后，`cmake --build build/debug --target mira_m46_managed_service_test -j8` 通过，`ctest --test-dir build/debug -R '^mira_m46_managed_service_test$' --repeat until-fail:3 --output-on-failure` 连续三次通过。`ctest --test-dir build/debug -L '^m4[678]$' -j4 --timeout 100 --output-on-failure` 命中 M46/M48 共 12 项，12/12 通过。架构（16 条存量、无新增）、平台边界、文档、变更 C++ 文件格式及 `git diff --check` 通过。
 - 此处只验工具结果进入判断及判断后的执行语义，不证明真实模型识别旧文件或真实应用成功导出。Mira Maintainers 按上述退出条件补验交付、约定结算和周期任务，真实平台留 B07/B08。M47-02 和 B04 保持进行中。
 
 ## M47-02j · 一次约定的报表交付和结算（2026-12-21）
 
-- 基准 `be1c5a8`。依 [DEC-325](../decisions/DEC-325-role-messages-and-continuity.md)、[DEC-326](../decisions/DEC-326-commitment-tools-core-seam.md)，只补[正式入口联验](../../tests/m48/m46_managed_service_test.cpp#L521)和[脚本模型按请求续答](../../tests/support/subagent_test_support.hpp#L98)，不改生产代码。两组从空部署分别 `receive` 一次，唯一变量是渠道结果。到期后决策选择建任务，任务模拟点击导出并 `read`，把核对的行发给对外角色。对外角色显式发布到 `room` 并将结果发给决策。没有宿主派发、代发消息或代结算。
+- 基准 `be1c5a8`。依 [DEC-325](../decisions/DEC-325-role-messages-and-continuity.md)、[DEC-326](../decisions/DEC-326-commitment-tools-core-seam.md)，只补[正式入口联验](../../tests/m48/m46_managed_service_test.cpp#L475)和[脚本模型按请求续答](../../tests/support/subagent_test_support.hpp#L98)，不改生产代码。两组从空部署分别 `receive` 一次，唯一变量是渠道结果。到期后决策选择建任务，任务模拟点击导出并 `read`，把核对的行发给对外角色。对外角色显式发布到 `room` 并将结果发给决策。没有宿主派发、代发消息或代结算。
 - 两组各尝试发布一次，核对任务 ID、`MiraTaskAgentSettled` 为 `Completed` 且无结算错误，决策查询时原约定仍为 `pending`。`Delivered`：通知与对外历史中操作号匹配，脚本调用 `commitment_fulfill`，SQLite 记录 `Fulfilled`、revision 加一，证据号与工具回执一致。`NotSent`：脚本收到明确未发送消息后不结算，历史只有来信，约定仍 `Pending`、revision 不变、无结算凭据。区别来自角色判断，不是新增框架规则。
 - Linux Debug、受控快照与渠道、模拟器、SQLite 和文件事件库。`cmake --build build/debug -j8` 通过，`ctest --test-dir build/debug -R '^mira_m46_managed_service_test$' --repeat until-fail:3 --output-on-failure` 连续三次通过。`ctest --test-dir build/debug -j4 --timeout 100 --output-on-failure` 全量 223/223 通过（50.80 秒）。架构检查（16 条存量、无新增）、平台边界、文档、变更 C++ 文件格式以及 `git diff --check` 通过。
 - 关闭后只读回持久记录，不证明故障恢复、渠道结果未知时的处理或真实模型的判断质量。Mira Maintainers 按上述退出条件补验多期与恢复，B07/B08 在真实模型和平台可用时复验。M47-02、B04 仍进行中。
 
 ## M47-02k · 固定间隔约定跨重开逐期处理（2026-12-21）
 
-- [服务联验](../../tests/m48/m46_managed_service_test.cpp#L677)只调用一次 `receive`。决策脚本创建间隔 1500 ms 的计划，第一期调用 `create_task` 刷新仪表盘，任务完成后正常关闭并重开同一部署。第二期不建任务，第三期再次创建任务。期间无新来信、无宿主派发或直接写库。未修改生产代码。
+- [服务联验](../../tests/m48/m46_managed_service_test.cpp#L631)只调用一次 `receive`。决策脚本创建间隔 1500 ms 的计划，第一期调用 `create_task` 刷新仪表盘，任务完成后正常关闭并重开同一部署。第二期不建任务，第三期再次创建任务。期间无新来信、无宿主派发或直接写库。未修改生产代码。
 - 核对决策输入中的计划 ID 和三个到期时间；角色日志共四个不同的投递 ID（一次对外转决策、三次到期），模拟器累计点击两次，两个不同任务 ID 分别与完成事件一致。SQLite 中一项活动计划、三条同版本期次记录，无旧路径直接派发，下一到期点为第四期。记录期次不能证明当期履约。
 - `cmake --build build/debug -j8` 通过；`ctest --test-dir build/debug -R '^mira_m46_managed_service_test$' --repeat until-fail:3 --output-on-failure` 连续三次通过；`ctest --test-dir build/debug -j4 --timeout 100 --output-on-failure` 全量 223/223 通过（51.04 秒）。架构检查（16 条存量、无新增）、平台边界、文档、变更 C++ 文件格式和 `git diff --check` 通过。
 - 范围：Linux Debug、脚本模型、模拟器、SQLite 与文件事件库。正常重开不替代异常中断、单期改撤或当地时间周约验证。Mira Maintainers 按 S04、S05 另验，真实模型与平台待 B07/B08。M47-02、B04 尚未关闭。
@@ -225,16 +230,16 @@ M47-02o 依据 G-02、S05、[DEC-132](../decisions/DEC-132-calendar-goal-plans.m
 ## M47-02l · 固定间隔约定的单期改撤（2026-12-21）
 
 - 基准 `6c6020e`。[决策工具](../../src/model/agent_role_runtime.cpp#L365)沿用 `commitment_adjust`；[单期事务](../../src/storage/sqlite_goal_occurrence.cpp#L412)按版本及当前时刻定位。目标库 1.14 在原计划上保留改期前的时刻，不另建约定或调度器。见 [DEC-326](../decisions/DEC-326-commitment-tools-core-seam.md)。
-- [服务联验](../../tests/m48/m46_managed_service_test.cpp#L816)每例仅一次 `receive`。对外角色通知决策，决策建约后从回执取期次，首期推迟 500 ms 或撤销。首期前关闭并重开，无新来信。设原首期为 T，间隔 1500 ms：改期只在 T+500、T+1500 ms 两个到期点通知，撤销只在 T+1500 ms 通知。决策输入和期次记录一致，两例均无任务，唯一活动计划下一期均为 T+3000 ms。
+- [服务联验](../../tests/m48/m46_managed_service_test.cpp#L770)每例仅一次 `receive`。对外角色通知决策，决策建约后从回执取期次，首期推迟 500 ms 或撤销。首期前关闭并重开，无新来信。设原首期为 T，间隔 1500 ms：改期只在 T+500、T+1500 ms 两个到期点通知，撤销只在 T+1500 ms 通知。决策输入和期次记录一致，两例均无任务，唯一活动计划下一期均为 T+3000 ms。
 - [状态层用例](../../tests/m48/m48_sqlite_commitment_service_test.cpp#L199)核对提前、再次推迟、改名、旧版本或旧时刻不能误改、拒绝跨期、改后撤销、证据与整项显式重设。
 - `cmake --build build/debug -j8` 通过；`ctest --test-dir build/debug -R '^mira_m(46_managed_service|48_sqlite_commitment_service)_test$' --repeat until-fail:3 --output-on-failure` 两项各连续三次通过。`ctest --test-dir build/debug -j4 --timeout 100 --output-on-failure` 全量 223/223 通过（51.68 秒）。架构检查（16 条存量、无新增）、平台边界、文档、增量 C++ 格式和 `git diff --check` 通过。
 - 范围：Linux Debug、脚本模型、模拟器、SQLite 正常重开。不支持跨期重排；未验证在途操作改撤、已产生的外部效果、异常中断和当地时间周约。Mira Maintainers 按 B04 的 S04、S05 补验，真实模型与平台待 B07/B08。M47-02、B04 尚未关闭。
 
 ## M47-02m · 指定时区的当地时间周约（2026-12-21）
 
-- 基准 `1a6f786`。按 [DEC-326](../decisions/DEC-326-commitment-tools-core-seam.md)，[宿主配置](../../include/mira/managed_conversation.hpp#L108)只提供具名偏移快照。[决策工具](../../src/model/agent_role_runtime_commitments.cpp#L113)把星期和时分交给[原计划存储](../../src/storage/sqlite_commitment_service.cpp#L240)，无新工具、调度器或数据库表。
-- [建约与跨周计算](../../tests/m48/m46_managed_service_test.cpp#L877)：空部署一次 `open + receive`，对外角色唤醒决策。未知时区、混用固定间隔均失败；按每周一当地 09:15 建约，回执与列表一致且仅一项。关闭后不再提供时区表，重开同库，用显式查询截止时间逐期核对到期及登记。模拟偏移 −05 → −04 → −05，UTC 为 14:15 → 13:15 → 14:15，相隔 167、169 小时。覆盖耗尽后不再到期。不是连续运行三周。
-- [无来信重开](../../tests/m48/m46_managed_service_test.cpp#L987)：预置日历计划和第一期已处理记录，第二期跨偏移变化且已到期。`open` 后只向决策角色补发第二期，查询显示 `calendar_paused`；两期历史均无任务派发。没有把预置记录当作第一期实际通知。
+- 基准 `1a6f786`。按 [DEC-326](../decisions/DEC-326-commitment-tools-core-seam.md)，[宿主配置](../../include/mira/managed_conversation.hpp#L108)只提供具名偏移快照。[决策工具](../../src/model/agent_role_runtime_commitments.cpp#L113)把星期和时分交给[原计划存储](../../src/storage/sqlite_commitment_service.cpp#L275)，无新工具、调度器或数据库表。
+- [建约与跨周计算](../../tests/m48/m46_managed_service_test.cpp#L831)：空部署一次 `open + receive`，对外角色唤醒决策。未知时区、混用固定间隔均失败；按每周一当地 09:15 建约，回执与列表一致且仅一项。关闭后不再提供时区表，重开同库，用显式查询截止时间逐期核对到期及登记。模拟偏移 −05 → −04 → −05，UTC 为 14:15 → 13:15 → 14:15，相隔 167、169 小时。覆盖耗尽后不再到期。不是连续运行三周。
+- [无来信重开](../../tests/m48/m46_managed_service_test.cpp#L941)：预置日历计划和第一期已处理记录，第二期跨偏移变化且已到期。`open` 后只向决策角色补发第二期，查询显示 `calendar_paused`；两期历史均无任务派发。没有把预置记录当作第一期实际通知。
 - [状态层验证](../../tests/m48/m48_sqlite_commitment_service_test.cpp#L259)：省略首次下界从当前时间算，超过候选点 1 ns 选下周，覆盖内无首期不建约。跳过不存在的时刻与回拨仅取较早时刻见[原日历测试](../../tests/m30/m30_goal_store_test.cpp#L633)。
 - `cmake --build build/debug -j8` 通过；`ctest --test-dir build/debug -j4 --timeout 100 --output-on-failure` 全量 223/223 通过（53.72 秒）。另单独运行 `build/debug/tests/mira_m46_managed_service_test` 三次、`mira_m48_sqlite_commitment_service_test` 用 CTest `--repeat until-fail:3` 三次，均通过。API 时区示例以服务测试编译参数执行 `-fsyntax-only` 通过；架构检查（16 条存量、无新增）、平台边界、文档、增量 C++ 格式与 `git diff --check` 通过。
 - 范围：Linux Debug、脚本模型、模拟时区数据与 SQLite。Mira Maintainers 按 B04 的 S04、S05 补验周约单期改撤、续供、在途操作和异常中断；真实模型、平台时区数据与 Mirage 接入待 B07/B08。M47-02、B04 尚未关闭。
@@ -242,19 +247,35 @@ M47-02o 依据 G-02、S05、[DEC-132](../decisions/DEC-132-calendar-goal-plans.m
 ## M47-02n · 周约单期改期和撤销（2026-12-21）
 
 - 基准 `253c901`。决策沿用 [commitment_adjust](../../src/model/agent_role_runtime.cpp#L365)。[单期事务](../../src/storage/sqlite_goal_occurrence.cpp#L412)与[重开读取](../../src/storage/sqlite_goal_plan_query.cpp#L85)共用改期规则。下期始终从本期原定时刻计算，不新增表、宿主接口或调度器。见 [DEC-326](../decisions/DEC-326-commitment-tools-core-seam.md)。
-- [入口与重开验证](../../tests/m48/m46_managed_service_test.cpp#L877)：每例一次 `open + receive`，对外角色唤醒决策，建每周一当地 09:15 的周约。从列表取期次，分别不变、推迟至周二或撤销本期。关闭并移除宿主规则后重开存储，用显式截止时刻查询到期并登记。改撤后原周一均不到期；后两期均为当地周一 09:15（UTC 13:15、14:15）。仅有一个计划，历史分别为 3、3、2 条，撤销不算通知。
+- [入口与重开验证](../../tests/m48/m46_managed_service_test.cpp#L831)：每例一次 `open + receive`，对外角色唤醒决策，建每周一当地 09:15 的周约。从列表取期次，分别不变、推迟至周二或撤销本期。关闭并移除宿主规则后重开存储，用显式截止时刻查询到期并登记。改撤后原周一均不到期；后两期均为当地周一 09:15（UTC 13:15、14:15）。仅有一个计划，历史分别为 3、3、2 条，撤销不算通知。
 - [状态层验证](../../tests/m48/m48_sqlite_commitment_service_test.cpp#L287)：提前到周日后原周一不再到期。原下期相隔 167 小时，不可改到该点；快照起点之前和结束时刻均不可用。末期改到覆盖结束前 1 ms 后撤销，原计划暂停，不增加通知记录。
 - `cmake --build build/debug -j8` 通过；`ctest --test-dir build/debug -R '^mira_m(46_managed_service|48_sqlite_commitment_service)_test$' --repeat until-fail:3 --output-on-failure` 两项各连续三次通过。`ctest --test-dir build/debug -j4 --timeout 100 --output-on-failure` 全量 223/223 通过（50.54 秒）。架构检查（16 条存量、无新增）、平台边界、文档、增量 C++ 格式及 `git diff --check` 通过。
 - 范围：Linux Debug、脚本模型、模拟时区与 SQLite 正常重开，未实际跨周等待。Mira Maintainers 按 B04 的 S04、S05 补验规则续供、在途改撤、自主目标续办和交付中断；真实模型、平台时区与 Mirage 待 B07/B08。M47-02、B04 尚未关闭。
 
 ## M47-02o · 周约规则续供（2026-12-21）
 
-- 基准 `f49fde1`。按 [DEC-326](../decisions/DEC-326-commitment-tools-core-seam.md)，[Mira 排程](../../src/model/agent_role_runtime_commitments.cpp#L295)使用 `open` 时提供的同名快照，通过[原计划换版](../../src/storage/sqlite_commitment_service.cpp#L315)续接。无新工具、宿主接口、表或定时器。
-- [离线重开](../../tests/m48/m46_managed_service_test.cpp#L987)：首期已登记，第二期恰在旧表截止时刻。提供新表后不调用 `receive`，只唤醒决策一次；再次重开不新增请求。两条历史仍属同一个计划，分别在 UTC 14:00 和 13:00，均为当地周一 09:00。
-- [撤销末期](../../tests/m48/m46_managed_service_test.cpp#L1068)：新表不抢先替换仍有下期的计划。决策从列表取版本 1，撤销本期后得到续表版本 3；移除宿主快照重读，原计划下期为下周一当地 09:00，历史为空。
+- 基准 `f49fde1`。按 [DEC-326](../decisions/DEC-326-commitment-tools-core-seam.md)，[Mira 排程](../../src/model/agent_role_runtime_commitments.cpp#L418)使用 `open` 时提供的同名快照，通过[原计划换版](../../src/storage/sqlite_commitment_service.cpp#L371)续接。无新工具、宿主接口、表或定时器。
+- [离线重开](../../tests/m48/m46_managed_service_test.cpp#L941)：首期已登记，第二期恰在旧表截止时刻。提供新表后不调用 `receive`，只唤醒决策一次；再次重开不新增请求。两条历史仍属同一个计划，分别在 UTC 14:00 和 13:00，均为当地周一 09:00。
+- [撤销末期](../../tests/m48/m46_managed_service_test.cpp#L1022)：新表不抢先替换仍有下期的计划。决策从列表取版本 1，撤销本期后得到续表版本 3；移除宿主快照重读，原计划下期为下周一当地 09:00，历史为空。
 - [日历验证](../../tests/m48/m48_sqlite_commitment_service_test.cpp#L340)：同版本可延长覆盖。当地 09:00 在交界前后各出现一次，下一次选中下周的 09:00。交界前覆盖少 1 ms、偏移冲突、延长后仍无下期均不续表。
 - `cmake --build build/debug -j8` 通过。`ctest --test-dir build/debug -R '^mira_m(46_managed_service|48_sqlite_commitment_service)_test$' --repeat until-fail:3 --output-on-failure` 两项各连续三次通过；`ctest --test-dir build/debug -j4 --timeout 100 --output-on-failure` 全量 223/223 通过（49.74 秒）。架构检查（16 条存量、无新增）、平台边界、文档、增量 C++ 格式与 `git diff --check` 通过。
 - 范围：Linux Debug、脚本模型、模拟时区和 SQLite 正常重开。未实际跨周等待，不覆盖热更新或异常断电。Mira Maintainers 按 B04 的 S04、S05 补验在途改撤、自主目标续办及交付中断；真实模型和平台时区数据待 B07/B08 接入后实测。M47-02、B04 尚未关闭。
+
+## M47-02p–r、03a 与 04 · B04 验收（2026-12-21）
+
+基准 `0ea9a78`。按 [DEC-303](../decisions/DEC-303-task-convergence.md)、[DEC-326](../decisions/DEC-326-commitment-tools-core-seam.md) 与 [G-01–05](../design/product-requirements.md)，从 `open + receive` 验证。模型为脚本，渠道为受控适配器，任务使用模拟器和原工具；真实 SQLite 和事件日志。没有新增宿主入口、父循环或调度器。
+
+| 场景 | 可复核证据和观察 |
+| --- | --- |
+| S01 角色协作 | [两路来信](../../tests/m48/m47_managed_tasks_test.cpp#L337)共 12 次问候，决策请求 0 次。决策发起任务后，对外角色读两次库存并直返原任务。任务模型实际收到两个值；决策收到进展，没有复制问候或两次工具长输出。 |
+| S05 约定和自主意向 | [相同答复](../../tests/m48/m46_managed_service_test.cpp#L4)不触发话术建约。一次、间隔、周约见上述 02i–o。[自主目标](../../tests/m48/m47_managed_tasks_test.cpp#L178)在没有新来信时重开，决策获知原任务并显式续办；[恢复](../../src/model/task_agent_runtime.cpp#L93)取回指令、约束、子结果及原操作依据，正常与领取后中断两种路径均只执行一次模拟输入。 |
+| S05 改撤和交付 | [渠道交接前调整](../../tests/m48/m47_managed_tasks_test.cpp#L291)旧内容发送 0 次，已交接后撤销保留 1 次；分别核对不通知、通知的决定。[相邻两期](../../tests/m48/m47_managed_tasks_test.cpp#L429)同版本分别交付一次，无效期次、重复和重开重发均未新增交付。 |
+| S06 子工作 | [父执行](../../tests/m48/m47_managed_tasks_test.cpp#L39)按派遣、子结算、领取、进入判断请求、父结算排序，核对请求正文。[撤销](../../tests/m48/m47_managed_tasks_test.cpp#L138)后迟到结果不进入判断，子工作先收齐，父为 Cancelled。领取后请求审计失败由[组件用例](../../tests/m34/m34_subagent_test.cpp#L91)注入，正式服务另验领取后中断续接。 |
+| S04 的交付部分 | [交付准备后中断](../../tests/m48/m47_managed_tasks_test.cpp#L237)，在原操作号上共查证 3 次，从未决到送达；再重开累计发送 1 次，补登记和记忆回执存在。确认履行由决策工具完成，不是渠道自动结算。 |
+
+- 环境：Linux x86_64，GCC 13.3.0、CMake 3.28.3、Debug。`cmake --build build/debug -j8` 成功。`ctest --test-dir build/debug -R '^mira_m47_managed_tasks_test$' --repeat until-fail:3 --timeout 60 --output-on-failure` 连续三次通过；`ctest --test-dir build/debug -j4 --timeout 100 --output-on-failure` 全量 224/224 通过（52.41 秒）。
+- 门禁：`python3 tools/check_architecture.py .`（16 条存量、无新增）、`python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .`、`git clang-format --diff HEAD -- src tests`、`git diff --check` 均通过。
+- 限制：中断由关闭后恢复日志前缀模拟，不是真实断电。去重仅适用于显式绑定的最终交付；未验证多期同时在途时更换整个计划版本。Mira Maintainers 在 B05 接齐记忆来源和清理后合验 S04、S07 目标部分及 S08；B07 以同一候选版本复验全服务及多期交错，B08 在 Mirage 接入后核对真实模型、时区和渠道。未将这些计为已验。
 
 ## 验证记录（历史）
 

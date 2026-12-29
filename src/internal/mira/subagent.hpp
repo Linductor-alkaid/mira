@@ -1,5 +1,6 @@
 #pragma once
 
+#include <mira/basic_tools.hpp>
 #include <mira/conversation_loop.hpp>
 
 #include <chrono>
@@ -83,7 +84,7 @@ using SubagentToolSearch = std::function<Result<std::vector<ToolId>>(
 // Each factory invocation transfers an exclusive provider to one child.
 // Shared transports/registries remain the host's thread-safety responsibility.
 struct SubagentResources final {
-    std::unique_ptr<IModelProvider> provider;
+    std::shared_ptr<IModelProvider> provider;
     std::shared_ptr<BuiltinToolRegistry> tools;
     std::shared_ptr<IArtifactSource> artifacts;
     // Optional explicit supply, e.g. a host-rendered M24 snapshot baseline.
@@ -158,6 +159,14 @@ class SubagentCoordinator final {
 
   private:
     friend class TaskAgentRuntime;
+    friend class AgentLoop;
+    [[nodiscard]] Result<void> attach(std::weak_ptr<const OperationId> claim,
+                                      const AgentModel &model, BuiltinToolRegistry &registry,
+                                      const BasicToolAdapter &basic,
+                                      std::shared_ptr<BuiltinToolRegistry> tools);
+    [[nodiscard]] Result<std::vector<std::string>>
+    collect(const AgentLoopSpec &spec, const OperationContext &context, bool wait);
+    [[nodiscard]] Result<void> judged(std::size_t count);
     [[nodiscard]] Result<void> receive(std::string message);
     struct State;
     std::shared_ptr<State> state_;

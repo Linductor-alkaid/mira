@@ -93,6 +93,8 @@ AgentRoleRuntime::AgentRoleRuntime(kairo::Executor &executor, RuntimeId runtime_
     outward_settled_ = std::move(loop_config.outward_settled);
     external_publisher_ = std::move(loop_config.external_publisher);
     context_retrieval_budget_ = loop_config.context_retrieval_budget;
+    prior_tasks_ = std::move(config.prior_tasks);
+    deliveries_ = std::move(config.deliveries);
     time_zones_ = std::move(config.time_zones);
     if (config.commitments)
         commitments_ = config.commitments(principal);
@@ -107,6 +109,7 @@ Result<void> AgentRoleRuntime::initialize() { return restore_role_histories(); }
 void AgentRoleRuntime::resume_schedules() {
     // Restored timers may wake either role immediately. Bind services first.
     restore_scheduled_messages();
+    review_goals();
     restore_commitment_due_schedule();
 }
 
@@ -225,9 +228,13 @@ AgentRoleRuntime::role_tools(AgentRole role, const std::shared_ptr<TaskAgentRunt
         publish.wire_name = "publish_external";
         publish.description =
             "Publish to a destination. Specify source and channel to distinguish matching "
-            "destinations. Ordinary model text is not sent.";
+            "destinations. For a goal's final delivery supply commitment_id and revision; "
+            "for a recurring plan copy the notified due time to occurrence_at_unix_nanos. "
+            "Do not resend an unresolved operation. Ordinary model text is not sent.";
         publish.has_side_effects = true;
         publish.parameters_schema = JsonSchema{parse_json(R"({"type":"object","properties":{
+            "commitment_id":{"type":"string","minLength":1},"revision":{"type":"integer","minimum":1},
+            "occurrence_at_unix_nanos":{"type":"integer"},
             "destination":{"type":"string","minLength":1},
             "source":{"type":"string","minLength":1},
             "channel":{"type":"string","minLength":1},
@@ -248,6 +255,10 @@ AgentRoleRuntime::role_tools(AgentRole role, const std::shared_ptr<TaskAgentRunt
                     request.source = *source->as_string();
                 if (const auto *channel = args.find("channel"))
                     request.channel = *channel->as_string();
+                auto goal = goal_version(args, caller);
+                if (!goal)
+                    return goal.error();
+                request.goal = std::move(goal).value();
                 return external_publisher_(request, caller);
             });
         if (!published)
@@ -320,7 +331,7 @@ AgentRoleRuntime::role_tools(AgentRole role, const std::shared_ptr<TaskAgentRunt
         BuiltinToolSpec list;
         list.wire_name = "commitment_list";
         list.description =
-            "List Mira's currently known commitments. Reading does not decide whether to act.";
+            "List Mira's commitments and autonomous goals. Reading does not decide whether to act.";
         list.has_side_effects = false;
         list.parameters_schema = JsonSchema{parse_json(
             R"({"type":"object","properties":{},"additionalProperties":false})")
@@ -335,7 +346,8 @@ AgentRoleRuntime::role_tools(AgentRole role, const std::shared_ptr<TaskAgentRunt
         BuiltinToolSpec create;
         create.wire_name = "commitment_create";
         create.description =
-            "Schedule decision review, not a task. Set due_at_unix_nanos for one occurrence or "
+            "Save an unscheduled personal goal with autonomous=true, or schedule decision review. "
+            "Set due_at_unix_nanos for one occurrence or "
             "add interval_ms for fixed repetition. For weekly local time use time_zone, weekday "
             "(Monday=1), local_hour and local_minute instead. Optional due_at_unix_nanos then "
             "sets the earliest start (default now). Available zones:";
@@ -345,6 +357,7 @@ AgentRoleRuntime::role_tools(AgentRole role, const std::shared_ptr<TaskAgentRunt
             create.description += " " + zone.first;
         create.has_side_effects = true;
         create.parameters_schema = JsonSchema{parse_json(R"({"type":"object","properties":{
+            "autonomous":{"type":"boolean"},
             "title":{"type":"string","minLength":1},
             "due_at_unix_nanos":{"type":"integer","minimum":1},
             "time_zone":{"type":"string","minLength":1},
@@ -367,11 +380,12 @@ AgentRoleRuntime::role_tools(AgentRole role, const std::shared_ptr<TaskAgentRunt
             "Adjust the whole commitment. For only the next fixed-interval or weekly occurrence, "
             "copy its current due time to occurrence_at_unix_nanos. Set due_at_unix_nanos to "
             "null to skip it, or a future time before the following occurrence and within "
-            "calendar coverage for weekly plans.";
+            "calendar coverage for weekly plans. notify records intent only; it does not send.";
         adjust.has_side_effects = true;
         adjust.parameters_schema = JsonSchema{parse_json(R"({"type":"object","properties":{
             "id":{"type":"string","minLength":1},
             "revision":{"type":"integer","minimum":1},
+            "notify":{"type":"boolean"},
             "title":{"type":"string","minLength":1},
             "occurrence_at_unix_nanos":{"type":"integer","minimum":1},
             "due_at_unix_nanos":{"type":["integer","null"]},
@@ -393,18 +407,19 @@ AgentRoleRuntime::role_tools(AgentRole role, const std::shared_ptr<TaskAgentRunt
             settle.has_side_effects = true;
             settle.parameters_schema = JsonSchema{parse_json(R"({"type":"object","properties":{
                 "id":{"type":"string","minLength":1},
-                "revision":{"type":"integer","minimum":1}},
+                "revision":{"type":"integer","minimum":1}, "notify":{"type":"boolean"}},
                 "required":["id","revision"],"additionalProperties":false})")
-                                                         .value()};
+                                                      .value()};
             return registry->register_tool(
                 std::move(settle), [this, state](const JsonValue &args,
                                                 const OperationContext &caller) {
                     return settle_commitment(args, state, caller);
                 });
         };
-        auto cancelled = register_settlement(
-            "commitment_cancel", "Cancel the whole commitment, including all future occurrences.",
-            CommitmentLifecycleState::Cancelled);
+        auto cancelled = register_settlement("commitment_cancel",
+                                             "Cancel the whole commitment, including future "
+                                             "occurrences. notify records intent only.",
+                                             CommitmentLifecycleState::Cancelled);
         if (!cancelled)
             return cancelled.error();
         auto fulfilled = register_settlement("commitment_fulfill", "Record one commitment as fulfilled.",
@@ -415,9 +430,18 @@ AgentRoleRuntime::role_tools(AgentRole role, const std::shared_ptr<TaskAgentRunt
     if (tasks && role == AgentRole::Decision) {
         BuiltinToolSpec spec;
         spec.wire_name = "create_task";
-        spec.description = "Start a new independent task. Returns its task_id, not its outcome.";
+        spec.description =
+            "Start a task. For an existing goal supply commitment_id and its current revision. "
+            "For a recurring plan copy the notified due time to occurrence_at_unix_nanos. "
+            "To continue a goal's prior work supply resume_task_id instead of goal and "
+            "constraints. "
+            "Returns its task_id, not its outcome.";
         spec.has_side_effects = true;
         JsonValue::Object properties{
+            {"occurrence_at_unix_nanos", JsonValue::Object{{"type", "integer"}}},
+            {"resume_task_id", JsonValue::Object{{"type", "string"}, {"minLength", 1}}},
+            {"commitment_id", JsonValue::Object{{"type", "string"}, {"minLength", 1}}},
+            {"revision", JsonValue::Object{{"type", "integer"}, {"minimum", 1}}},
             {"goal", JsonValue::Object{{"type", "string"}, {"minLength", 1}}},
             {"constraints", JsonValue::Object{{"type", "array"},
                                               {"items", JsonValue::Object{{"type", "string"}}}}}};
@@ -426,14 +450,18 @@ AgentRoleRuntime::role_tools(AgentRole role, const std::shared_ptr<TaskAgentRunt
             spec.description += " Optional model sets the initial task model; default: " +
                                 tasks->config_.models->current().key;
         }
-        spec.parameters_schema =
-            JsonSchema{JsonValue::Object{{"type", "object"},
-                                         {"properties", std::move(properties)},
-                                         {"required", JsonValue::Array{"goal"}},
-                                         {"additionalProperties", false}}};
+        spec.parameters_schema = JsonSchema{JsonValue::Object{{"type", "object"},
+                                                              {"properties", std::move(properties)},
+                                                              {"required", JsonValue::Array{}},
+                                                              {"additionalProperties", false}}};
         auto added = registry->register_tool(
-            std::move(spec), [tasks](const JsonValue &args, const OperationContext &caller) {
-                return tasks->create_task(args, caller);
+            std::move(spec),
+            [this, tasks](const JsonValue &args,
+                          const OperationContext &caller) -> Result<JsonValue> {
+                auto goal = goal_version(args, caller);
+                if (!goal)
+                    return goal.error();
+                return tasks->create_task(args, caller, std::move(goal).value());
             });
         if (!added)
             return added.error();
@@ -500,14 +528,15 @@ AgentRoleRuntime::send_message(AgentRole sender, std::string recipient, std::str
     const auto id = message_id.value_or(EventId::generate().to_string());
     if (id.empty())
         return role_error(ErrorCode::InvalidArgument, "message id is required");
+    JsonValue::Object envelope{{"sender", agent_role_name(sender)}, {"content", content}};
+    if (sender == AgentRole::Task)
+        envelope.emplace_back("sender_task_id", caller.task.to_string());
     PendingMessage message{id,
                            sender,
                            target_task ? target_task->to_string() : agent_role_name(target_role),
                            target_task,
-                           input_reference
-                               ? std::move(content)
-                               : to_json_string(JsonValue{JsonValue::Object{
-                                     {"sender", agent_role_name(sender)}, {"content", content}}}),
+                           input_reference ? std::move(content)
+                                           : to_json_string(JsonValue{std::move(envelope)}),
                            due,
                            std::move(source),
                            input_reference};

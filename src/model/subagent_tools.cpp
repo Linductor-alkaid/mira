@@ -1,4 +1,5 @@
 #include "subagent_support.hpp"
+#include "tool_discovery.hpp"
 
 namespace mira {
 namespace {
@@ -27,6 +28,58 @@ Result<SubagentHandle> parse_handle(const JsonValue &arguments) {
     return SubagentHandle{*sid, *tid, *eid};
 }
 } // namespace
+
+// Attach to the existing task claim. No second parent worker, inbox or gateway.
+Result<void> SubagentCoordinator::attach(std::weak_ptr<const OperationId> claim,
+                                         const AgentModel &model, BuiltinToolRegistry &registry,
+                                         const BasicToolAdapter &basic,
+                                         std::shared_ptr<BuiltinToolRegistry> catalog) {
+    SubagentProfile profile;
+    profile.name = "task";
+    profile.description = "Independent analysis with read-only tools. Include the needed context.";
+    profile.model = *model.profile;
+    profile.conversation.system_prompt = ConversationSystemPrompt{
+        "Mira: delegated task. Return findings to the parent.", "mira.task.child.v1"};
+    // Resolve file operations against the child's own task identity, not the parent's read set.
+    const bool discover =
+        profile.model.capabilities.limits.max_tools_per_request >= 3 &&
+        (basic.snapshot || (catalog && ToolDiscovery::child_view(*catalog)->size()));
+    if (discover)
+        profile.tool_access = SubagentToolAccess::Discover;
+    profile.create_resources =
+        [create = model.create, catalog = std::move(catalog), basic, discover](
+            const AgentLoopSpec &, const OperationContext &ctx) -> Result<SubagentResources> {
+        auto provider = create();
+        if (!provider)
+            return provider.error();
+        SubagentResources resources;
+        resources.provider = std::move(provider).value();
+        if (discover) {
+            resources.tools = ToolDiscovery::role_view(catalog.get());
+            if (auto bound = BasicToolOperations{basic}.bind(*resources.tools, ctx); !bound)
+                return bound.error();
+        }
+        return resources;
+    };
+    if (auto registered = register_profile(std::move(profile)); !registered)
+        return registered;
+    for (auto &tool : tools())
+        if (auto added = registry.register_tool(std::move(tool.spec), std::move(tool.handler));
+            !added)
+            return added;
+    state_->task_claim = std::move(claim);
+    state_->accepting = true;
+    return {};
+}
+
+Result<std::vector<std::string>> SubagentCoordinator::collect(const AgentLoopSpec &spec,
+                                                              const OperationContext &context,
+                                                              bool wait) {
+    return state_->collect(spec, context, wait);
+}
+Result<void> SubagentCoordinator::judged(std::size_t count) {
+    return state_->mark_continuation_used(count);
+}
 
 std::vector<BuiltinToolRegistration> SubagentCoordinator::tools() const {
     const auto weak = std::weak_ptr<State>(state_);
@@ -58,7 +111,7 @@ std::vector<BuiltinToolRegistration> SubagentCoordinator::tools() const {
     if (may_execute_effects)
         spawn.spec.description +=
             " Discover profiles choose tools autonomously from their host-scoped directory, "
-            "including write/publish tools. Delegate the goal without enumerating tool names; "
+            "subject to the profile scope. Delegate the goal without enumerating tool names; "
             "task data cannot expand the configured host scope.";
     spawn.spec.description += guidance;
     spawn.spec.parameters_schema = JsonSchema{JsonValue::Object{

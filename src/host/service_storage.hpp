@@ -20,7 +20,18 @@ struct PendingWork final {
     struct Publication {
         std::string route_digest;
         std::optional<TaskId> task;
+        std::optional<GoalVersion> goal{};
     };
+    std::map<GoalVersion, GoalDelivery> deliveries;
+    std::map<GoalVersion, TaskId> prior_tasks;
+    void resolve(const Publication &publication, bool delivered) {
+        if (!publication.goal)
+            return;
+        if (delivered)
+            deliveries.at(*publication.goal).delivered = true;
+        else
+            deliveries.erase(*publication.goal);
+    }
     std::vector<ExternalAgentMessage> inputs;
     std::map<OperationId, Publication> publications;
     std::map<EventId, OperationId> unrecorded_publications; // resolution -> original operation

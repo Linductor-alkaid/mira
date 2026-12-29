@@ -34,6 +34,7 @@ JsonValue commitment_json(const CommitmentSnapshot &commitment) {
                              {"revision", static_cast<std::int64_t>(commitment.revision)},
                              {"state", commitment_state_name(commitment.state)},
                              {"title", commitment.title},
+                             {"autonomous", commitment.autonomous},
                              {"recurring", commitment.recurring}};
     if (commitment.calendar) {
         const auto &rule = *commitment.calendar;
@@ -127,6 +128,8 @@ Result<JsonValue> AgentRoleRuntime::create_commitment(const JsonValue &args,
             return role_error(ErrorCode::InvalidArgument, "interval_ms must be an integer");
         interval = std::chrono::milliseconds{*repeat->as_integer()};
     }
+    const bool autonomous =
+        args.find("autonomous") && args.find("autonomous")->as_boolean() == true;
     const auto *zone = args.find("time_zone");
     const auto *day = args.find("weekday");
     const auto *hour = args.find("local_hour");
@@ -148,11 +151,12 @@ Result<JsonValue> AgentRoleRuntime::create_commitment(const JsonValue &args,
         calendar = rule->second;
         calendar->weekdays = static_cast<std::uint8_t>(1U << (weekday - 1));
         calendar->local_time_of_day = std::chrono::minutes{h * 60 + m};
-    } else if (!at) {
+    } else if (!at && !autonomous) {
         return role_error(ErrorCode::InvalidArgument, "commitment due time is required");
     }
-    return commitment_result(commitments_->create(
-        *title->as_string(), at, interval, EventId::generate(), context, std::move(calendar)));
+    return commitment_result(commitments_->create(*title->as_string(), at, interval,
+                                                  EventId::generate(), context, std::move(calendar),
+                                                  autonomous));
 }
 
 Result<JsonValue> AgentRoleRuntime::adjust_commitment(const JsonValue &args,
@@ -191,7 +195,8 @@ Result<JsonValue> AgentRoleRuntime::adjust_commitment(const JsonValue &args,
             return parsed.error();
         adjustment.expires_at = parsed.value();
     }
-    return commitment_result(commitments_->adjust(adjustment, EventId::generate(), context));
+    return changed_goal(commitments_->adjust(adjustment, EventId::generate(), context), args,
+                        context);
 }
 
 Result<JsonValue> AgentRoleRuntime::settle_commitment(const JsonValue &args,
@@ -205,8 +210,126 @@ Result<JsonValue> AgentRoleRuntime::settle_commitment(const JsonValue &args,
     auto revision = required_revision(args);
     if (!revision)
         return revision.error();
-    return commitment_result(commitments_->settle(*id->as_string(), revision.value(), state,
-                                                  EventId::generate(), context));
+    return changed_goal(commitments_->settle(*id->as_string(), revision.value(), state,
+                                             EventId::generate(), context),
+                        args, context);
+}
+
+void GoalVersion::append_to(JsonValue::Object &fields) const {
+    fields.emplace_back("commitment_id", id);
+    fields.emplace_back("revision", static_cast<std::int64_t>(revision));
+    if (occurrence)
+        fields.emplace_back("occurrence_at_unix_nanos", *occurrence);
+}
+
+std::optional<GoalVersion> GoalVersion::parse(const JsonValue &args) {
+    const auto *id = args.find("commitment_id");
+    auto revision = required_revision(args);
+    if (!id || !id->as_string() || !revision)
+        return {};
+    GoalVersion version{*id->as_string(), revision.value()};
+    if (const auto *at = args.find("occurrence_at_unix_nanos")) {
+        version.occurrence = at->as_integer();
+        if (!version.occurrence)
+            return {};
+    }
+    return version;
+}
+
+Result<std::optional<GoalVersion>>
+AgentRoleRuntime::goal_version(const JsonValue &args, const OperationContext &context) const {
+    if (!args.find("commitment_id") && !args.find("revision") &&
+        !args.find("occurrence_at_unix_nanos"))
+        return std::optional<GoalVersion>{};
+    auto version = GoalVersion::parse(args);
+    if (!commitments_ || !version)
+        return role_error(ErrorCode::InvalidArgument, "supply commitment_id and revision together");
+    auto current = commitments_->current(*version, context);
+    if (!current)
+        return current.error();
+    if (!current.value())
+        return role_error(ErrorCode::InvalidState, "review current goal version and occurrence");
+    return version;
+}
+
+Result<JsonValue> AgentRoleRuntime::changed_goal(Result<CommitmentMutationReceipt> change,
+                                                 const JsonValue &args,
+                                                 const OperationContext &context) {
+    if (!change)
+        return change.error();
+    const auto &goal = change.value().commitment;
+    const auto revision = required_revision(args).value();
+    if (auto tasks = task_runtime_.lock())
+        tasks->withdraw({goal.id, revision});
+    const auto *notify = args.find("notify");
+    auto recorded =
+        append_event("MiraGoalNotificationDecision",
+                     JsonValue::Object{{"commitment_id", goal.id},
+                                       {"previous_revision", static_cast<std::int64_t>(revision)},
+                                       {"evidence", change.value().evidence.to_string()},
+                                       {"notify", notify ? *notify : JsonValue{}}},
+                     context);
+    auto result = commitment_result(std::move(change));
+    if (!recorded)
+        return recorded.error();
+    return result;
+}
+
+void AgentRoleRuntime::review_goals() {
+    if (!commitments_)
+        return;
+    auto listed = commitments_->list({});
+    if (!listed) {
+        (void)append_event("MiraGoalReviewFailed",
+                           JsonValue::Object{{"reason", listed.error().safe_message}}, {});
+        return;
+    }
+    std::map<GoalVersion, const CommitmentSnapshot *> pending;
+    for (const auto &goal : listed.value()) {
+        if (goal.state != CommitmentLifecycleState::Pending ||
+            (goal.expires_at && *goal.expires_at <= Timestamp::now().wall))
+            continue;
+        GoalVersion key{goal.id, goal.revision};
+        if (goal.autonomous)
+            pending.emplace(key, &goal);
+        auto include_work = [&](const auto &records) {
+            for (auto it = records.lower_bound(key);
+                 it != records.end() && it->first.id == goal.id &&
+                 it->first.revision == goal.revision;
+                 ++it)
+                pending.emplace(it->first, &goal);
+        };
+        include_work(prior_tasks_);
+        include_work(deliveries_);
+    }
+    for (const auto &[version, goal] : pending) {
+        auto found = deliveries_.find(version);
+        auto prior = prior_tasks_.find(version);
+        JsonValue::Object review{{"goal", commitment_json(*goal)}};
+        if (version.occurrence)
+            review.emplace_back("occurrence_at_unix_nanos", *version.occurrence);
+        if (prior != prior_tasks_.end())
+            review.emplace_back("prior_task_id", prior->second.to_string());
+        std::optional<std::string> id;
+        if (found != deliveries_.end()) {
+            const auto &delivery = found->second;
+            review.emplace_back("operation_id", delivery.operation.to_string());
+            review.emplace_back("delivery", delivery.delivered ? "delivered" : "unresolved");
+            id = "delivery:" + delivery.operation.to_string() +
+                 (delivery.delivered ? ":delivered" : ":unresolved");
+        }
+        if (auto sent =
+                send_message(AgentRole::Decision, "decision",
+                             "Review pending goal: " + to_json_string(JsonValue{std::move(review)}),
+                             {}, {}, task_runtime_.lock(), id);
+            !sent)
+            (void)append_event("MiraGoalReviewFailed",
+                               JsonValue::Object{{"commitment_id", version.id},
+                                                 {"reason", sent.error().safe_message}},
+                               {});
+    }
+    deliveries_.clear();
+    prior_tasks_.clear();
 }
 
 void AgentRoleRuntime::restore_commitment_due_schedule() {

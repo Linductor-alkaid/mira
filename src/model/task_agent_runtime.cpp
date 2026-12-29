@@ -1,5 +1,8 @@
+#include <mira/action_journal_internal.hpp>
+#include <mira/agent_role_runtime.hpp>
 #include <mira/content_markers.hpp>
 #include <mira/runtime.hpp>
+#include <mira/subagent.hpp>
 #include <mira/task_agent_runtime.hpp>
 #include <mira/tool_executor.hpp>
 
@@ -7,6 +10,7 @@
 #include <kairo/executor.hpp>
 
 #include <optional>
+#include <set>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -43,6 +47,175 @@ class TaskInputLease final : public IActionDispatchLease {
     std::uint64_t epoch_;
 };
 
+// Only durable goals need a handoff. Store instructions once, separate from the
+// event journal; later attempts reference their predecessor rather than copying it.
+Result<void> bind_work(const TaskAgentRuntimeConfig &config, RuntimeId runtime,
+                       const GoalVersion &goal, const AgentLoopSpec &spec,
+                       std::optional<TaskId> prior) {
+    JsonValue::Object binding{{"session", spec.session_id.to_string()}};
+    goal.append_to(binding);
+    if (prior)
+        binding.emplace_back("prior", prior->to_string());
+    else {
+        JsonValue::Array constraints;
+        for (const auto &constraint : spec.constraints)
+            constraints.emplace_back(constraint);
+        auto body = to_json_string(
+            JsonValue::Object{{"goal", spec.goal}, {"constraints", std::move(constraints)}});
+        ArtifactWriteSpec write;
+        write.media_type = "application/json";
+        write.encoding = ArtifactEncoding::Utf8;
+        write.sensitivity = Sensitivity::Sensitive;
+        write.content_schema = {1, 0};
+        auto writer = config.artifacts->begin(write);
+        if (!writer)
+            return writer.error();
+        if (auto written = writer.value().write(body.data(), body.size()); !written)
+            return written.error();
+        auto original = config.artifacts->commit(writer.value());
+        if (!original)
+            return original.error();
+        binding.emplace_back("instructions", json_artifact_reference(original.value()));
+    }
+    auto stored = config.events->append(
+        {EventId::generate(),
+         runtime,
+         agent_role_session(runtime),
+         spec.task_id,
+         {"MiraGoalTaskStarted", to_json_string(JsonValue{std::move(binding)}),
+          EventClass::Critical}});
+    if (!stored)
+        return stored.error();
+    return {};
+}
+
+// Read the original execution's evidence, never dispatch an old action or tool call.
+Result<void> restore_work(const TaskAgentRuntimeConfig &config, RuntimeId runtime,
+                          const GoalVersion &goal, TaskId prior, TaskSpec &spec,
+                          std::vector<std::string> &evidence) {
+    const auto invalid =
+        make_task_agent_error(ErrorCode::DataLoss, "goal task evidence missing or inconsistent");
+    std::vector<std::pair<TaskId, SessionId>> attempts;
+    std::set<TaskId> seen;
+    for (;;) {
+        if (!seen.insert(prior).second)
+            return invalid;
+        EventSliceQuery lookup;
+        lookup.session_id = agent_role_session(runtime);
+        lookup.task_id = prior;
+        lookup.event_type = "MiraGoalTaskStarted";
+        auto saved = config.events->read_slice(lookup);
+        while (saved && saved.value().events.empty() && saved.value().has_more) {
+            lookup.after_sequence = saved.value().scanned_through;
+            lookup.through_sequence = saved.value().snapshot_through;
+            saved = config.events->read_slice(lookup);
+        }
+        if (!saved)
+            return saved.error();
+        if (saved.value().events.empty() || saved.value().events.front().runtime_id != runtime)
+            return invalid;
+        auto data = parse_json(saved.value().events.front().payload.data);
+        if (!data)
+            return invalid;
+        const auto &binding = data.value();
+        const auto *session = binding.find("session");
+        if (GoalVersion::parse(binding) != goal || !session || !session->as_string())
+            return invalid;
+        auto sid = SessionId::parse(*session->as_string());
+        if (!sid)
+            return invalid;
+        attempts.emplace_back(prior, *sid);
+        if (const auto *parent = binding.find("prior")) {
+            auto previous =
+                parent->as_string() ? TaskId::parse(*parent->as_string()) : std::nullopt;
+            if (!previous)
+                return invalid;
+            prior = *previous;
+            continue;
+        }
+        const auto *ref = binding.find("instructions");
+        const auto descriptor = ref ? sensitive_json_artifact(*ref) : std::nullopt;
+        if (!descriptor)
+            return invalid;
+        auto reader = config.artifacts->open(*descriptor);
+        if (!reader)
+            return reader.error();
+        const auto &bytes = reader.value().bytes();
+        auto body = parse_json({reinterpret_cast<const char *>(bytes.data()), bytes.size()});
+        const auto *title = body ? body.value().find("goal") : nullptr,
+                   *constraints = body ? body.value().find("constraints") : nullptr;
+        if (!title || !title->as_string() || !constraints || !constraints->as_array())
+            return invalid;
+        spec.goal = *title->as_string();
+        for (const auto &item : *constraints->as_array()) {
+            if (!item.as_string())
+                return invalid;
+            spec.user_constraints.push_back(*item.as_string());
+        }
+        break;
+    }
+    for (auto it = attempts.rbegin(); it != attempts.rend(); ++it) {
+        EventQuery query{it->second, {}, 128};
+        for (;;) {
+            auto page = config.events->read(query);
+            if (!page)
+                return page.error();
+            for (const auto &event : page.value().events) {
+                if (event.runtime_id != runtime || event.task_id != it->first)
+                    continue;
+                const auto &type = event.payload.type;
+                JsonValue::Object item{{"prior_task_id", it->first.to_string()}, {"kind", type}};
+                if (type == "ActionDispatchStarted" || type == "ActionReceipt" ||
+                    type == "ActionExecutionUncertain") {
+                    auto action = journal_internal::parse(event.payload.data);
+                    if (!action)
+                        return invalid;
+                    item.emplace_back("action_id", action->action_id.to_string());
+                    if (type == "ActionReceipt")
+                        item.emplace_back("status", action->suffix);
+                } else if (type == "VerificationResult" || type == "ToolExecuted" ||
+                           type == "MiraTaskAgentSettled") {
+                    auto data = parse_json(event.payload.data);
+                    if (!data)
+                        return invalid;
+                    auto *detail = data.value().find("detail");
+                    item.emplace_back("receipt", detail ? *detail : data.value());
+                } else if (type == "SubagentSettled") {
+                    auto data = parse_json(event.payload.data);
+                    if (!data)
+                        return invalid;
+                    const auto &record = data.value();
+                    auto *status = record.find("status");
+                    if (!status || *status != JsonValue{"Answered"})
+                        continue;
+                    auto *id = record.find("artifact_id"), *digest = record.find("artifact_digest"),
+                         *size = record.find("artifact_bytes");
+                    if (!id || !digest || !size)
+                        return invalid;
+                    auto ref = sensitive_json_artifact(
+                        JsonValue::Object{{"id", *id}, {"digest", *digest}, {"bytes", *size}});
+                    if (!ref)
+                        return invalid;
+                    ref->media_type = "text/plain; charset=utf-8";
+                    auto answer = config.artifacts->open(*ref);
+                    if (!answer)
+                        return answer.error();
+                    const auto &bytes = answer.value().bytes();
+                    item.emplace_back(
+                        "answer",
+                        std::string(reinterpret_cast<const char *>(bytes.data()), bytes.size()));
+                } else
+                    continue;
+                evidence.push_back(to_json_string(JsonValue{std::move(item)}));
+            }
+            if (!page.value().has_more || page.value().events.empty())
+                break;
+            query.after_sequence = page.value().events.back().session_sequence;
+        }
+    }
+    return {};
+}
+
 class TaskWorker final : public kairo::IBlockingIoWorker {
   public:
     TaskWorker(std::function<void(kairo::StopToken)> run, std::function<void()> wakeup)
@@ -60,10 +233,12 @@ class TaskWorker final : public kairo::IBlockingIoWorker {
 
 struct TaskAgentRuntime::TaskExecution final {
     TaskSnapshot task;
+    std::optional<GoalVersion> goal;
     AgentLoopSpec spec;
     std::vector<ContextItem> recalled;
     OperationContext context;
     std::shared_ptr<AgentLoop> loop;
+    std::shared_ptr<SubagentCoordinator> children;
     std::atomic<bool> cancelled{false};
     std::atomic<bool> settled{false};
     std::optional<kairo::WorkerHandle> worker;
@@ -146,12 +321,44 @@ TaskAgentRuntime::task_tools(TaskId task_id, const std::shared_ptr<AgentModels> 
     return tools;
 }
 
+void TaskAgentRuntime::withdraw(const GoalVersion &goal) {
+    const std::lock_guard lock(mutex_);
+    for (const auto &[id, work] : tasks_)
+        if (work->goal && work->goal->id == goal.id && work->goal->revision == goal.revision)
+            work->cancelled.store(true, std::memory_order_release);
+}
+
 Result<JsonValue> TaskAgentRuntime::create_task(const JsonValue &arguments,
-                                                const OperationContext &decision) {
-    TaskSpec spec{*arguments.find("goal")->as_string(), {}, decision.operation};
-    if (const auto *constraints = arguments.find("constraints"))
-        for (const auto &item : *constraints->as_array())
-            spec.user_constraints.push_back(*item.as_string());
+                                                const OperationContext &decision,
+                                                std::optional<GoalVersion> goal) {
+    TaskSpec spec{{}, {}, decision.operation};
+    std::optional<TaskId> prior;
+    std::vector<std::string> evidence;
+    if (const auto *resume = arguments.find("resume_task_id")) {
+        prior = TaskId::parse(*resume->as_string());
+        if (!goal || !prior || !config_.artifacts || arguments.find("goal") ||
+            arguments.find("constraints"))
+            return make_task_agent_error(ErrorCode::InvalidArgument,
+                                         "resume requires a goal version and original task id, not "
+                                         "replacement instructions");
+        {
+            const std::lock_guard lock(mutex_);
+            const auto it = tasks_.find(*prior);
+            if (it != tasks_.end() && !it->second->settled.load())
+                return make_task_agent_error(ErrorCode::InvalidState, "original task still active");
+        }
+        auto restored = restore_work(config_, runtime_id_, *goal, *prior, spec, evidence);
+        if (!restored)
+            return restored.error();
+    } else {
+        const auto *title = arguments.find("goal");
+        if (!title || !title->as_string())
+            return make_task_agent_error(ErrorCode::InvalidArgument, "task goal required");
+        spec.goal = *title->as_string();
+        if (const auto *constraints = arguments.find("constraints"))
+            for (const auto &item : *constraints->as_array())
+                spec.user_constraints.push_back(*item.as_string());
+    }
     {
         std::lock_guard lock(mutex_);
         if (closed_)
@@ -187,14 +394,17 @@ Result<JsonValue> TaskAgentRuntime::create_task(const JsonValue &arguments,
         return reject(make_task_agent_error(ErrorCode::InvalidState, "task admission not applied"));
     const auto *model = arguments.find("model");
     if (auto started = start(*admitted.value().task, decision,
-                             model ? *model->as_string() : std::string_view{});
+                             model ? *model->as_string() : std::string_view{}, std::move(goal),
+                             prior, std::move(evidence));
         !started)
         return reject(started.error());
     return JsonValue{JsonValue::Object{{"task_id", id.to_string()}}};
 }
 
 Result<void> TaskAgentRuntime::start(const TaskSnapshot &task, const OperationContext &decision,
-                                     std::string_view model) {
+                                     std::string_view model, std::optional<GoalVersion> goal,
+                                     std::optional<TaskId> prior,
+                                     std::vector<std::string> evidence) {
     if (decision.cancelled_or_expired(Timestamp::now()))
         return make_task_agent_error(decision.cancelled() ? ErrorCode::Cancelled
                                                           : ErrorCode::DeadlineExceeded,
@@ -240,6 +450,7 @@ Result<void> TaskAgentRuntime::start(const TaskSnapshot &task, const OperationCo
     };
 
     auto execution = std::make_shared<TaskExecution>();
+    execution->goal = std::move(goal);
     execution->task = task;
     execution->task.state = TaskState::Observing;
     execution->spec.task_id = task.id;
@@ -256,6 +467,23 @@ Result<void> TaskAgentRuntime::start(const TaskSnapshot &task, const OperationCo
     execution->context = admission;
     execution->loop = std::make_shared<AgentLoop>(environment.value(), *gateway_);
     execution->loop->set_event_store(config_.events, runtime_id_, task.session_id);
+    if (config_.artifacts) {
+        execution->children = std::make_shared<SubagentCoordinator>(executor_, task, config_.events,
+                                                                    config_.artifacts, runtime_id_);
+        if (auto attached = execution->children->attach(
+                claim_result.value().active, execution->spec.models->current(), *tools.value(),
+                config_.basic_tools, config_.tools);
+            !attached)
+            return settle_start_failure(attached.error());
+        execution->loop->set_children(execution->children);
+        execution->loop->set_prior_work(std::move(evidence));
+        if (execution->goal) {
+            auto recorded =
+                bind_work(config_, runtime_id_, *execution->goal, execution->spec, prior);
+            if (!recorded)
+                return settle_start_failure(recorded.error());
+        }
+    }
     execution->loop->set_tool_registry(std::move(tools.value()));
     execution->loop->set_action_dispatcher(std::make_shared<JournaledActionDispatcher>(
         runtime_id_, task.session_id, config_.events,
@@ -362,9 +590,10 @@ void TaskAgentRuntime::run_task(const std::shared_ptr<TaskExecution> &execution,
     }
     auto context = execution->context;
     const auto inherited = context.cancellation_requested;
-    context.cancellation_requested = [execution, stop, inherited] {
-        return execution->cancelled.load(std::memory_order_acquire) || stop.stop_requested() ||
-               (inherited && inherited());
+    context.cancellation_requested = [weak = std::weak_ptr{execution}, stop, inherited] {
+        const auto active = weak.lock();
+        return !active || active->cancelled.load(std::memory_order_acquire) ||
+               stop.stop_requested() || (inherited && inherited());
     };
     Result<AgentLoopResult> result{make_task_agent_error(ErrorCode::Internal,
                                                          "task AgentLoop did not produce a result")};
@@ -391,6 +620,15 @@ void TaskAgentRuntime::run_task(const std::shared_ptr<TaskExecution> &execution,
                                        std::string("task AgentLoop raised: ") + exception.what());
     } catch (...) {
         result = make_task_agent_error(ErrorCode::Internal, "task AgentLoop raised an exception");
+    }
+    if (execution->children) {
+        // Caller close can time out while a provider cooperates, but the parent cannot settle
+        // early.
+        auto drained = execution->children->close();
+        while (!drained && drained.error().code == ErrorCode::DeadlineExceeded)
+            drained = execution->children->close();
+        if (!drained)
+            result = drained.error();
     }
     (void)settle_task(execution, std::move(result));
     {
@@ -469,11 +707,12 @@ Result<void> TaskAgentRuntime::project_task_phases(
 Result<void> TaskAgentRuntime::settle_task(const std::shared_ptr<TaskExecution> &execution,
                                            Result<AgentLoopResult> result) {
     Result<void> settled;
-    if (execution->context.cancelled()) {
+    const bool withdrawn = execution->context.cancelled();
+    const bool cancelled = withdrawn || execution->cancelled.load(std::memory_order_acquire);
+    if (withdrawn) {
         // Runtime already withdrew this claim. Record the loop's exit without
         // replaying phases or settling a task that may now have another owner.
-    } else if (execution->cancelled.load(std::memory_order_acquire) ||
-               (result && result.value().outcome == LoopOutcome::Cancelled)) {
+    } else if (cancelled || (result && result.value().outcome == LoopOutcome::Cancelled)) {
         auto command = runtime_.cancel_task(execution->task.id);
         if (!command)
             settled = command.error();
@@ -504,15 +743,26 @@ Result<void> TaskAgentRuntime::settle_task(const std::shared_ptr<TaskExecution> 
             settled = *completion.value().error;
     }
 
-    execution->settled.store(true, std::memory_order_release);
+    {
+        const std::lock_guard lock(mutex_);
+        execution->settled.store(true, std::memory_order_release);
+        execution->loop.reset();
+        execution->children.reset();
+        execution->spec.models.reset();
+        execution->recalled.clear();
+    }
     execution->lifecycle_cv.notify_all();
-    JsonValue::Object detail{{"schema_version", 1},
-                             {"task_id", execution->task.id.to_string()},
-                             {"outcome", result ? loop_outcome_name(result.value().outcome)
-                                                 : "error"},
-                             {"steps", result ? static_cast<std::int64_t>(result.value().steps.size()) : 0},
-                             {"recoveries", result ? static_cast<std::int64_t>(result.value().recoveries) : 0},
-                             {"repairs", result ? static_cast<std::int64_t>(result.value().repairs) : 0}};
+    JsonValue::Object detail{
+        {"schema_version", 1},
+        {"task_id", execution->task.id.to_string()},
+        {"outcome", cancelled ? loop_outcome_name(LoopOutcome::Cancelled)
+                    : result  ? loop_outcome_name(result.value().outcome)
+                              : "error"},
+        {"steps", result ? static_cast<std::int64_t>(result.value().steps.size()) : 0},
+        {"recoveries", result ? static_cast<std::int64_t>(result.value().recoveries) : 0},
+        {"repairs", result ? static_cast<std::int64_t>(result.value().repairs) : 0}};
+    if (execution->goal)
+        execution->goal->append_to(detail);
     // Record can read this task after the creating role's turn has left its window.
     if (!matches_content_marker(execution->spec.goal, default_forbidden_content_markers()))
         detail.emplace_back("goal", execution->spec.goal);
@@ -544,7 +794,7 @@ Result<void> TaskAgentRuntime::settle_task(const std::shared_ptr<TaskExecution> 
 }
 
 Result<void> TaskAgentRuntime::receive(TaskId recipient, std::string message) {
-    std::shared_ptr<TaskExecution> target;
+    std::shared_ptr<AgentLoop> target;
     {
         const std::lock_guard lock(mutex_);
         if (closed_)
@@ -552,11 +802,12 @@ Result<void> TaskAgentRuntime::receive(TaskId recipient, std::string message) {
         const auto found = tasks_.find(recipient);
         if (found == tasks_.end())
             return make_task_agent_error(ErrorCode::NotFound, "recipient task not found");
-        target = found->second;
+        if (found->second->settled.load(std::memory_order_acquire))
+            return make_task_agent_error(ErrorCode::InvalidState,
+                                         "task no longer accepts messages");
+        target = found->second->loop;
     }
-    if (target->settled.load(std::memory_order_acquire))
-        return make_task_agent_error(ErrorCode::InvalidState, "task no longer accepts messages");
-    return target->loop->enqueue_user_message(std::move(message));
+    return target->enqueue_user_message(std::move(message));
 }
 
 Result<void> TaskAgentRuntime::close(std::chrono::milliseconds timeout) {

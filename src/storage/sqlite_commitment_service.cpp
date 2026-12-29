@@ -60,6 +60,7 @@ CommitmentSnapshot snapshot(const GoalRecord &record) {
     result.state = lifecycle_state(record.state);
     if (!record.definition)
         return result;
+    result.autonomous = record.definition->kind == GoalKind::Task;
     result.title = record.definition->title;
     if (record.definition->due_at)
         result.due_at = to_wall_time(*record.definition->due_at);
@@ -101,7 +102,7 @@ Result<GoalRecord> read_commitment(SqliteGoalStore &store, const GoalKey &key) {
         return read.error();
     if (!read.value())
         return commitment_error(ErrorCode::NotFound, "commitment was not found");
-    if (!read.value()->definition || read.value()->definition->kind != GoalKind::Commitment)
+    if (!read.value()->definition)
         return commitment_error(ErrorCode::InvalidState, "goal is not a commitment");
     return std::move(*read.value());
 }
@@ -122,12 +123,11 @@ SqliteCommitmentService::list(const OperationContext &context) const {
     std::vector<CommitmentSnapshot> result;
     std::optional<Id128> after;
     for (;;) {
-        auto page = store_.list({owner_, std::nullopt, 128, after, GoalKind::Commitment});
+        auto page = store_.list({owner_, std::nullopt, 128, after, std::nullopt});
         if (!page)
             return page.error();
         for (const auto &record : page.value().records) {
-            if (record.state != GoalState::Erased && record.definition &&
-                record.definition->kind == GoalKind::Commitment)
+            if (record.state != GoalState::Erased && record.definition)
                 result.push_back(snapshot(record));
         }
         if (!page.value().next)
@@ -150,6 +150,41 @@ SqliteCommitmentService::list(const OperationContext &context) const {
         after = plans.value().next;
     }
     return result;
+}
+
+Result<bool> SqliteCommitmentService::current(const GoalVersion &version,
+                                              const OperationContext &context) const {
+    if (auto checked = check_context(context); !checked)
+        return checked.error();
+    auto key = key_for(owner_, version.id);
+    if (!key)
+        return key.error();
+    const auto now = to_goal_time(Timestamp::now().wall);
+    if (!version.id.starts_with(plan_prefix)) {
+        auto record = read_commitment(store_, key.value());
+        if (!record)
+            return record.error();
+        const auto &goal = record.value();
+        return !version.occurrence && goal.revision == version.revision &&
+               goal.state == GoalState::Pending &&
+               (!goal.definition->expires_at || *goal.definition->expires_at > now);
+    }
+    if (!version.occurrence)
+        return false;
+    const WallTimePoint at{std::chrono::nanoseconds{*version.occurrence}};
+    const auto due = to_goal_time(at);
+    if (due > now || to_wall_time(due) != at)
+        return false;
+    auto occurrence = store_.read_occurrence({key.value(), version.revision, due});
+    if (!occurrence)
+        return occurrence.error();
+    auto plan = store_.read_plan(key.value());
+    if (!plan)
+        return plan.error();
+    // The due message is persisted just before the plan advances.
+    return plan.value() && plan.value()->state == RecurringPlanState::Active &&
+           plan.value()->revision == version.revision &&
+           (occurrence.value().has_value() || plan.value()->next_at == due);
 }
 
 Result<std::vector<CommitmentSnapshot>>
@@ -240,11 +275,22 @@ Result<CommitmentMutationReceipt>
 SqliteCommitmentService::create(std::string title, std::optional<WallTimePoint> due_at,
                                 std::optional<std::chrono::milliseconds> interval, EventId evidence,
                                 const OperationContext &context,
-                                std::optional<GoalCalendarRule> calendar) {
+                                std::optional<GoalCalendarRule> calendar, bool autonomous) {
     if (auto checked = check_context(context); !checked)
         return checked.error();
     const auto wall = Timestamp::now().wall;
     const auto now = to_goal_time(wall);
+    if (autonomous) {
+        if (calendar || due_at || interval)
+            return commitment_error(ErrorCode::InvalidArgument,
+                                    "autonomous goals have no schedule");
+        auto goal =
+            store_.create({owner_, Id128::generate()}, {GoalKind::Task, std::move(title), evidence,
+                                                        now, std::nullopt, std::nullopt});
+        if (!goal)
+            return goal.error();
+        return CommitmentMutationReceipt{snapshot(goal.value()), evidence};
+    }
     if ((!calendar && !due_at) || (calendar && interval))
         return commitment_error(ErrorCode::InvalidArgument, "invalid commitment schedule");
     // An inclusive calendar lower bound must never round back to an earlier occurrence.
@@ -336,6 +382,8 @@ SqliteCommitmentService::adjust(const CommitmentAdjustment &adjustment, EventId 
         return commitment_error(ErrorCode::InvalidState, "only pending commitments can be adjusted");
 
     GoalDefinition replacement = *current.value().definition;
+    if (replacement.kind == GoalKind::Task && adjustment.due_at)
+        return commitment_error(ErrorCode::InvalidArgument, "autonomous goals have no schedule");
     replacement.title = adjustment.title.value_or(replacement.title);
     if (adjustment.due_at)
         replacement.due_at = adjustment.due_at->has_value()
