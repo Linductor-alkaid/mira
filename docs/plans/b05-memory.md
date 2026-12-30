@@ -31,6 +31,7 @@
 | B05-05e | Completed | 对外角色检查点不另存按受理号读取的工具分页；重开按原边界恢复，已忘的页只保留无正文占位 |
 | B05-05f | Completed | 对外角色检查点不另存 `publish_external` 正文；重开按操作号恢复有效原件，不改变交付结算 |
 | B05-05g | Completed | 角色检查点不另存召回正文；主动保留项按原范围核对当前记录，恢复不续期，已忘不再入模 |
+| B05-05h | Completed | 不重启时，已结算的主动检索回执不再携带旧正文；不影响本轮工具续推、有效保留项与对话前文 |
 | B05-06 | Completed | 以 SQLite 主库/WAL/SHM/journal 的实际文件字节触顶，低重要性优先自动清至 70%；保护范围和旧非 FULL auto-vacuum 阻塞均可观察（S09 部分） |
 | B05-07 | In Progress | 正式服务重跑五个场景，对照所有来源和残余路径，补齐证据 |
 | B05-07a | Completed | 非空消息批次先切换上下文再检索，同批消息共同进入模型请求，不改变空批次工具续轮 |
@@ -447,9 +448,9 @@ git diff --check
 
 2026-12-21，基线 `41d7a5f` 加本项变更。Linux x86_64、GCC 13.3、CMake 3.28.3、Debug，隔离目录、受控模型、正式 `open + receive`、文件事件库与 SQLite。受控脚本按[稳定记录标识](../../tests/m48/m46_social_memory_recall_test.cpp#L44)构造 `context_retain` 调用，验证保留与恢复行为，不代表真实模型已能自主发现自动召回项的标识。
 
-- 改前复现：[主动查询并保留](../../tests/m48/m46_social_memory_recall_test.cpp#L191)后关闭，手动清扫确认删除一条，重开用无关消息唤起，完整模型请求仍含仅记忆记录中出现的 `violet713`。旧工作集和主动查询回执各有一份正文。
-- [检查点](../../src/model/agent_role_runtime_context.cpp#L549)跳过来自记忆库的候选，主动保留项只持有原范围、记录号和必要的来信引用；[主动查询回执](../../src/model/agent_role_runtime_context.cpp#L42)保留工具配对和命中标识。每个[新消息批次](../../src/model/agent_role_runtime_context.cpp#L83)复用记忆检索核对保留项，不使用可读过期行的审计 `get()`，也不重放原查询。
-- [普通记录](../../tests/m48/m46_social_memory_recall_test.cpp#L202)核对当轮可读，重开后未再次匹配仍有有效保留项，续期时间未改变。分别模拟到期未扫、到期已扫；再次重开的完整请求没有旧正文，仍有命中标识，逐笔检查角色检查点均无该正文。
+- 改前复现：[主动查询并保留](../../tests/m48/m46_social_memory_recall_test.cpp#L195)后关闭，手动清扫确认删除一条，重开用无关消息唤起，完整模型请求仍含仅记忆记录中出现的 `violet713`。旧工作集和主动查询回执各有一份正文。
+- [检查点](../../src/model/agent_role_runtime_context.cpp#L553)跳过来自记忆库的候选，主动保留项只持有原范围、记录号和必要的来信引用；[主动查询回执](../../src/model/agent_role_runtime_context.cpp#L42)保留工具配对和命中标识。每个[新消息批次](../../src/model/agent_role_runtime_context.cpp#L83)复用记忆检索核对保留项，不使用可读过期行的审计 `get()`，也不重放原查询。
+- [普通记录](../../tests/m48/m46_social_memory_recall_test.cpp#L213)核对当轮可读，重开后未再次匹配仍有有效保留项，续期时间未改变。分别模拟到期未扫、到期已扫；再次重开的完整请求没有旧正文，仍有命中标识，逐笔检查角色检查点均无该正文。
 - [社会属性](../../tests/m48/m46_social_memory_recall_test.cpp#L131)核对保留的 `cobalt` 在其他来源的无关输入下仍可用。写入同对象同字段的新断言后，旧记录不再作为当前值恢复；无关消息也不自动召回新值。沿用[先选当前断言、再核对记录号](../../src/storage/sqlite_memory_store.cpp#L1921)的顺序。
 
 ```sh
@@ -463,6 +464,26 @@ git diff --check
 结果：Debug 全量构建通过；`mira_m46_social_memory_recall_test` 单独复验通过，完整 CTest **221/221** 通过（55.89 秒）。架构检查无新增违规（存量基线 16 项），文档及差异检查通过。
 
 - [ ] 不迁移旧实验日志，未启用周期清扫。自动清扫前由 Mira Maintainers 核对在线前文（包括当轮工具回执）、其他工具及模型另行复述、未选记来信、未结补记和回看与清扫的竞争。尚无代表性大工作集，逐条核对成本待具备负载后测量；真实模型和渠道由 Mira Maintainers 在 B08 隔离部署复验。B05-07 联合验收仍为 **0/5**。
+
+#### B05-05h · 连续运行时不从已结算的检索回执读回过期正文
+
+2026-12-21，基线 `55f59f1` 加本项变更。Linux x86_64、GCC 13.3、CMake 3.28.3、Debug，受控模型、隔离目录、文件事件库、SQLite 与正式 `open + receive`。
+
+- 改前复现：只打开一次服务，[连续三次来信](../../tests/m48/m46_social_memory_recall_test.cpp#L195)。第一轮查询并保留，第二轮无关输入仍能使用有效记忆。等待续期后的完整 3 秒寿命过去，第三轮完整请求仍含仅记忆中出现的 `violet713`。服务独占 SQLite，在线场景等自然到期，不在运行时改库或手动清扫。
+- 原因：05g 在检查点副本上去掉回执正文，但[下一次运行](../../src/model/agent_role_runtime.cpp#L932)仍直接使用角色的在线历史。[结算时](../../src/model/agent_role_runtime_context.cpp#L546)对在线历史复用同一处理，再复制检查点；结算前只处理副本，不新增检索或定时器。
+- [逐次核对五份模型请求](../../tests/m48/m46_social_memory_recall_test.cpp#L257)：首次输入无正文；检索后和保留后两次工具续推均能读取正文。随后两次来信的旧回执只含同一命中标识。有效保留项仍入模，过期后完整请求不再含该正文，首条来信 `opening753` 仍在。保留重开未扫与重开已扫两组对照。
+
+```sh
+cmake --build build/debug -j 10
+ctest --test-dir build/debug -j 4 --output-on-failure
+python3 tools/check_architecture.py
+python3 tools/check_docs.py .
+git diff --check
+```
+
+结果：Debug 全量构建通过，CTest **221/221** 通过（58.21 秒），其中 `mira_m46_social_memory_recall_test` 通过（4.82 秒）。架构检查无新增违规（历史基线 16 项），文档和差异检查通过。
+
+- [ ] 仅验证受控对外角色跨运行的主动检索回执，不代表运行中途即时撤回已交给模型的内容。Mira Maintainers 在启用周期清扫前仍须核对在线来信、已读分页、外发参数、其他工具及模型复述、未选记来信、未结补记和回看与清扫竞争。真实模型和渠道待 B08 隔离部署复验。B05-07 联合验收仍为 **0/5**。
 
 ### B05-06 · 容量管理与低重要性记忆清理（Completed）
 

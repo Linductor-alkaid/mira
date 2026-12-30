@@ -167,7 +167,9 @@ int social_memory_is_recalled_in_the_external_turn() {
     return 0;
 }
 
-int retained_memory_after_reopen(bool sweep) {
+enum class RecallLifecycle { Online, Reopen, ReopenAfterSweep };
+
+int retained_memory(RecallLifecycle mode) {
     PublicDeployment d;
     MemoryMutation add;
     add.id = MutationId::generate();
@@ -176,9 +178,11 @@ int retained_memory_after_reopen(bool sweep) {
     record.id = MemoryId::generate();
     record.scope = add.scope;
     record.statement = "inventory violet713";
-    record.recorded_at = std::chrono::system_clock::now() - 1h;
+    const bool online = mode == RecallLifecycle::Online;
+    constexpr auto lifetime = 3s;
+    record.recorded_at = std::chrono::system_clock::now() - (online ? 0h : 1h);
     record.validity.valid_from = record.recorded_at;
-    record.expires_at = record.recorded_at + 24h;
+    record.expires_at = record.recorded_at + (online ? lifetime : 24h);
     record.provenance = add.evidence = {EventId::generate()};
     record.verification = MemoryVerification::Verified;
     record.confidence = 0.9F;
@@ -191,12 +195,19 @@ int retained_memory_after_reopen(bool sweep) {
     outward.script = {commitment_tool_call("context_recall", R"({"query":"inventory"})"),
                       retain(record.id), text_response("ack"), text_response("ok"),
                       text_response("done")};
+    std::unique_ptr<ManagedConversation> service;
     const auto turn = [&](std::string key) {
-        auto opened = ManagedConversation::open(d.config);
-        MIRA_CHECK(opened);
-        const InboundMessage msg{{d.chat, key}, "unrelated", {}};
-        MIRA_CHECK(completed(*opened.value(), opened.value()->receive(msg, wait_limit())));
-        MIRA_CHECK(opened.value()->close(wait_limit()).value().state == CloseState::Closed);
+        if (!service) {
+            auto opened = ManagedConversation::open(d.config);
+            MIRA_CHECK(opened);
+            service = std::move(opened).value();
+        }
+        const InboundMessage msg{{d.chat, key}, key == "a" ? "opening753" : "unrelated", {}};
+        MIRA_CHECK(completed(*service, service->receive(msg, wait_limit())));
+        if (!online) {
+            MIRA_CHECK(service->close(wait_limit()).value().state == CloseState::Closed);
+            service.reset();
+        }
         return 0;
     };
     MIRA_CHECK(turn("a") == 0);
@@ -218,16 +229,22 @@ int retained_memory_after_reopen(bool sweep) {
         return sqlite3_close(db) == SQLITE_OK && ok;
     };
     const auto key = "'" + record.id.to_string() + "'";
-    MIRA_CHECK(sql("UPDATE memory_recall_renewals SET last_recalled=(SELECT recorded_at FROM "
-                   "memory_records WHERE id=record_id) WHERE record_id=" +
-                   key));
+    if (!online)
+        MIRA_CHECK(sql("UPDATE memory_recall_renewals SET last_recalled=(SELECT recorded_at FROM "
+                       "memory_records WHERE id=record_id) WHERE record_id=" +
+                       key));
     MIRA_CHECK(turn("b") == 0);
     MIRA_CHECK(request_text(outward.recorded().back()).find("violet713") != std::string::npos);
-    MIRA_CHECK(sql("DELETE FROM memory_recall_renewals WHERE last_recalled=(SELECT recorded_at "
-                   "FROM memory_records WHERE id=record_id) AND record_id=" +
-                   key));
-    MIRA_CHECK(sql("UPDATE memory_records SET expires_at=recorded_at+1 WHERE id=" + key));
-    if (sweep) {
+    if (online) {
+        // The running service owns SQLite exclusively. Let the renewed record expire naturally.
+        std::this_thread::sleep_for(lifetime);
+    } else {
+        MIRA_CHECK(sql("DELETE FROM memory_recall_renewals WHERE last_recalled=(SELECT recorded_at "
+                       "FROM memory_records WHERE id=record_id) AND record_id=" +
+                       key));
+        MIRA_CHECK(sql("UPDATE memory_records SET expires_at=recorded_at+1 WHERE id=" + key));
+    }
+    if (mode == RecallLifecycle::ReopenAfterSweep) {
         auto storage = ServiceStorage::open(d.config);
         MIRA_CHECK(storage);
         auto swept = storage.value().memory->sweep({});
@@ -235,23 +252,42 @@ int retained_memory_after_reopen(bool sweep) {
         MIRA_CHECK(storage.value().close());
     }
     MIRA_CHECK(turn("c") == 0);
+    if (service)
+        MIRA_CHECK(service->close(wait_limit()).value().state == CloseState::Closed);
     const auto final_requests = outward.recorded();
+    MIRA_CHECK(final_requests.size() == 5);
     const auto after = encoded(final_requests.back());
+    MIRA_CHECK(after.find("opening753") != std::string::npos);
     MIRA_CHECK(after.find("violet713") == std::string::npos);
-    bool receipt_kept = false;
-    for (const auto &item : final_requests.back().input) {
-        for (const auto &part : item.content) {
-            const auto *result = std::get_if<ToolResultPart>(&part);
-            const auto *hits = result ? result->result.find("recalled") : nullptr;
-            if (!hits)
-                continue;
-            MIRA_CHECK(!result->failed && hits->as_array() && hits->as_array()->size() == 1);
-            const auto &hit = hits->as_array()->front();
-            MIRA_CHECK(hit.find("context_id") && !hit.find("text"));
-            receipt_kept = true;
+    // A mid-run retain also saves a checkpoint. The live tool feedback must
+    // still carry the text until settlement, then keep only the same hit ID.
+    const JsonValue *first_id = nullptr;
+    for (std::size_t i = 1; i < final_requests.size(); ++i) {
+        bool receipt_kept = false;
+        for (const auto &item : final_requests[i].input) {
+            for (const auto &part : item.content) {
+                const auto *result = std::get_if<ToolResultPart>(&part);
+                const auto *hits = result ? result->result.find("recalled") : nullptr;
+                if (!hits)
+                    continue;
+                MIRA_CHECK(!result->failed && hits->as_array() && hits->as_array()->size() == 1);
+                const auto &hit = hits->as_array()->front();
+                const auto *id = hit.find("context_id");
+                MIRA_CHECK(!receipt_kept && id && id->as_string());
+                if (!first_id)
+                    first_id = id;
+                MIRA_CHECK(*id == *first_id);
+                const auto *text = hit.find("text");
+                if (i < requests.size())
+                    MIRA_CHECK(text && text->as_string() &&
+                               text->as_string()->find("violet713") != std::string::npos);
+                else
+                    MIRA_CHECK(!text);
+                receipt_kept = true;
+            }
         }
+        MIRA_CHECK(receipt_kept);
     }
-    MIRA_CHECK(receipt_kept);
     auto storage = ServiceStorage::open(d.config);
     MIRA_CHECK(storage);
     auto &store = storage.value();
@@ -272,6 +308,7 @@ int retained_memory_after_reopen(bool sweep) {
 
 int main() {
     MIRA_CHECK(social_memory_is_recalled_in_the_external_turn() == 0);
-    MIRA_CHECK(retained_memory_after_reopen(true) == 0);
-    return retained_memory_after_reopen(false);
+    MIRA_CHECK(retained_memory(RecallLifecycle::Online) == 0);
+    MIRA_CHECK(retained_memory(RecallLifecycle::ReopenAfterSweep) == 0);
+    return retained_memory(RecallLifecycle::Reopen);
 }

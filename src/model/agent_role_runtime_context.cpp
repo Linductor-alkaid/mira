@@ -38,8 +38,8 @@ std::string context_item_text(const ContextItem &item) {
     return text;
 }
 
-// The live turn already saw the text. A historical tool receipt is not a memory store.
-void checkpoint_recall_results(std::vector<ModelInputItem> &history) {
+// A historical tool receipt is not a memory store.
+void compact_recall_results(std::vector<ModelInputItem> &history) {
     std::set<std::string_view> queries;
     for (auto &item : history) {
         for (auto &part : item.content) {
@@ -543,6 +543,10 @@ Result<void> AgentRoleRuntime::persist_role_checkpoint(AgentRole role, bool sett
             return {};
     }
 
+    // Only settlement ends the live tool exchange. Earlier checkpoints must
+    // compact their copy without hiding a result from the next model call.
+    if (settling_turn)
+        compact_recall_results(active->history);
     const auto task = active->spec.task_id;
     std::vector<ModelInputItem> history(
         active->history.begin() + static_cast<std::ptrdiff_t>(release), active->history.end());
@@ -564,7 +568,8 @@ Result<void> AgentRoleRuntime::persist_role_checkpoint(AgentRole role, bool sett
         if (auto stripped = outward_inbox::checkpoint_inputs(history); !stripped)
             return stripped.error();
     }
-    checkpoint_recall_results(history);
+    if (!settling_turn)
+        compact_recall_results(history);
     JsonValue::Array items;
     for (const auto &item : context_items)
         items.emplace_back(context_item_to_json(item));
