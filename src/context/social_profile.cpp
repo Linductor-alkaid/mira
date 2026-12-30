@@ -317,10 +317,19 @@ Result<void> validate_query(const MemoryQuery &query) {
             MemoryDomainCode::InvalidRecord,
             "reporter grouping requires a relationship query with current recording knowledge");
     if (!query.social_attribute_field && !query.social_relationship_predicate) {
+        const bool textual_social =
+            !query.text.empty() && query.scopes.size() == 1 &&
+            query.scopes.front().kind == MemoryScopeKind::SocialObject &&
+            query.query_embedding.values.empty() &&
+            (!query.kinds || std::ranges::all_of(*query.kinds, is_social_assertion));
         if (std::ranges::any_of(query.scopes,
-                                [](const auto &scope) { return is_social_scope(scope.kind); }))
-            return make_memory_error(MemoryDomainCode::ScopeDenied,
-                                     "social recall needs an exact field or predicate");
+                                [](const auto &scope) { return is_social_scope(scope.kind); })) {
+            if (!textual_social)
+                return make_memory_error(
+                    MemoryDomainCode::ScopeDenied,
+                    "social recall needs an exact field, predicate, or text query");
+            return {};
+        }
         return {};
     }
     const bool relationship = query.social_relationship_predicate.has_value();

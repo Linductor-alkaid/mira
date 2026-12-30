@@ -259,29 +259,40 @@ Result<MemoryRecord> MemoryAgentService::revise_self(const MemoryScope &scope, s
 }
 
 Result<std::vector<ContextItem>>
-MemoryAgentService::recall_agent_context(const PrincipalContext &principal,
-                                         std::string text) const {
-    MemoryQuery query;
-    query.scopes = {{MemoryScopeKind::Agent, "mira", principal.tenant_id.to_string()}};
-    query.text = std::move(text);
-    query.max_sensitivity = Sensitivity::Sensitive;
-    auto hits = state_->memory->query(query);
-    if (!hits)
-        return hits.error();
+MemoryAgentService::recall_agent_context(const PrincipalContext &principal, std::string text,
+                                         std::span<const MemoryScope> additional_scopes) const {
+    std::vector<MemoryScope> scopes;
+    scopes.push_back({MemoryScopeKind::Agent, "mira", principal.tenant_id.to_string()});
+    for (const auto &scope : additional_scopes)
+        if (std::ranges::find(scopes, scope) == scopes.end())
+            scopes.push_back(scope);
+
     std::vector<ContextItem> items;
-    for (const auto &record : hits.value().records) {
-        if (!in_scopes(record, query.scopes) || record.status != MemoryStatus::Active ||
-            record.sensitivity == Sensitivity::Secret || is_self_memory(record))
-            continue;
-        RecallBlock block;
-        block.count = 1;
-        block.lines = std::string{kRecallSeparator} + recall_line(record, query.scopes, {});
-        block.has_preferences = record.kind == MemoryKind::Preference;
-        block.provenance = record.provenance;
-        block.sensitivity = record.sensitivity;
-        auto item = memory_block(std::move(block), record.id.to_string(), std::nullopt);
-        item.sequence = items.size();
-        items.push_back(std::move(item));
+    for (const auto &scope : scopes) {
+        MemoryQuery query;
+        query.scopes = {scope};
+        query.text = text;
+        query.max_sensitivity = Sensitivity::Sensitive;
+        if (scope.kind == MemoryScopeKind::SocialObject)
+            query.kinds = std::vector<MemoryKind>{MemoryKind::SocialAttribute,
+                                                  MemoryKind::SocialRelationship};
+        auto hits = state_->memory->query(query);
+        if (!hits)
+            return hits.error();
+        for (const auto &record : hits.value().records) {
+            if (!in_scopes(record, query.scopes) || record.status != MemoryStatus::Active ||
+                record.sensitivity == Sensitivity::Secret || is_self_memory(record))
+                continue;
+            RecallBlock block;
+            block.count = 1;
+            block.lines = std::string{kRecallSeparator} + recall_line(record, query.scopes, {});
+            block.has_preferences = record.kind == MemoryKind::Preference;
+            block.provenance = record.provenance;
+            block.sensitivity = record.sensitivity;
+            auto item = memory_block(std::move(block), record.id.to_string(), std::nullopt);
+            item.sequence = items.size();
+            items.push_back(std::move(item));
+        }
     }
     return items;
 }

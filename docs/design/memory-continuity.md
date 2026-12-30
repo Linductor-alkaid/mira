@@ -1,6 +1,6 @@
 # Mira 记忆、历史与未结工作
 
-> 状态：Accepted · 版本：1.12 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Accepted · 版本：1.13 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
 > 范围：[M42-04](../plans/m42-target-architecture.md) · 依据：[产品基线 §2–4](product-requirements.md)、[状态所有权](target-architecture.md)、[收件](host-intake.md)、[执行交接](task-handoff.md) · 决策：[DEC-298](../decisions/DEC-298-memory-continuity.md)
 
@@ -11,6 +11,8 @@
 [B05-02a](../plans/b05-memory.md) 已删除从认证主体构造偏好的旧路径。部署者发言和其他发言遵循相同的社会对象归属要求，不把认证身份当作发言证据或 Mira 自我。
 
 [B05-02b-3](../plans/b05-memory.md) 在窗口整理时，把对外角色实际取出的来信按部署、渠道和认证来源解析为稳定的社会对象，与该条内容一起交给记忆智能体。不拆分对话；预览仍是预览。对象绑定只说明哪个账号发言，不证明内容为真或与其他账号同属一人。选记见下文，角色召回另验。
+
+[B05-03](../plans/b05-memory.md) 的角色召回也只发生在统一 `open + receive` 的实际入模路径：对外角色以受理事件为索引，请宿主返回已认证的社会对象 scope；Core 将该 scope 与 Mira 的 Agent scope 一起交给统一记忆服务。社会对象 scope 只检索社会属性和关系记录，未绑定或无法验证的来源不产生社会召回。当前消息仍按时间顺序进入对外角色的连续 history，历史和召回结果共同装配，不为社会对象创建独立对话。Mira 自我和当前目标沿用各自的权威来源，不在宿主复制一份。
 
 ## 1. 从现有代码能确认什么
 

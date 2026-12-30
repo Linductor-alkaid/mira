@@ -90,6 +90,7 @@ AgentRoleRuntime::AgentRoleRuntime(kairo::Executor &executor, RuntimeId runtime_
     tools_ = std::move(loop_config.tools);
     context_retriever_ = std::move(loop_config.context_retriever);
     read_input_ = std::move(loop_config.read_input);
+    external_memory_scopes_ = std::move(loop_config.external_memory_scopes);
     outward_settled_ = std::move(loop_config.outward_settled);
     external_publisher_ = std::move(loop_config.external_publisher);
     context_retrieval_budget_ = loop_config.context_retrieval_budget;
@@ -847,12 +848,26 @@ void AgentRoleRuntime::restore_scheduled_messages() {
 }
 
 void AgentRoleRuntime::refresh_message_context(AgentRole role, const std::string &content,
-                                               const OperationContext &caller) {
+                                               const OperationContext &caller,
+                                               std::optional<EventId> external_input) {
     begin_role_context_generation(role);
     auto query = message_body(content);
     if (query.empty())
         return;
-    if (auto refreshed = refresh_role_context(role, std::move(query), caller, true); !refreshed)
+    std::vector<MemoryScope> additional_scopes;
+    if (role == AgentRole::Outward && external_input && external_memory_scopes_) {
+        auto resolved = external_memory_scopes_(*external_input);
+        if (!resolved) {
+            (void)append_event(
+                "MiraAgentContextSocialScopeDegraded",
+                JsonValue::Object{{"reason", resolved.error().safe_message}}, caller);
+        } else {
+            additional_scopes = std::move(resolved).value();
+        }
+    }
+    if (auto refreshed =
+            refresh_role_context(role, std::move(query), caller, true, additional_scopes);
+        !refreshed)
         (void)append_event("MiraAgentContextRetrievalDegraded",
                            JsonValue::Object{{"role", agent_role_name(role)},
                                              {"reason", refreshed.error().safe_message}},
@@ -895,7 +910,7 @@ Result<std::uint64_t> AgentRoleRuntime::receive(AgentRole role, std::string inpu
             auto display = outward_inbox::preview(id, raw.value(), note);
             if (!display)
                 return display.error();
-            refresh_message_context(role, display.value(), {});
+            refresh_message_context(role, display.value(), {}, id);
             return loop_support::Inbox::Original{std::move(display).value(),
                                                  digest_string(raw.value())};
         };

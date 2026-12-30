@@ -114,7 +114,7 @@ inline ModelResponse create_task_call(std::string goal = "Review the release") {
                                              OperationId::generate().to_string());
 }
 
-ModelResponse commitment_tool_call(std::string wire_name, std::string arguments,
+[[maybe_unused]] ModelResponse commitment_tool_call(std::string wire_name, std::string arguments,
                                    std::string call_id = OperationId::generate().to_string()) {
     return mira::testing::tool_call_response(tool_spec(std::move(wire_name)), std::move(arguments),
                                              std::move(call_id));

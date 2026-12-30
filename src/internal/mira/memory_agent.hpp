@@ -307,7 +307,8 @@ class MemoryAgentService final {
                                                    std::uint64_t revision, EventId decision);
     // Read the same Agent scope that Record writes, without running another model turn.
     [[nodiscard]] Result<std::vector<ContextItem>>
-    recall_agent_context(const PrincipalContext &principal, std::string text) const;
+    recall_agent_context(const PrincipalContext &principal, std::string text,
+                         std::span<const MemoryScope> additional_scopes = {}) const;
 
     // Opt-in semantic prior for Recall queries (DEC-111): before initialize(),
     // the host may inject an embedding producer. Recall then embeds the query

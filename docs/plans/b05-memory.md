@@ -21,7 +21,7 @@
 | B05-02b-2a | Completed | 删除宿主人格配置、送审、批处理中的人格候选和网关注入，保留决策修订与通用模型生命周期 |
 | B05-02b-3 | Completed | 在关闭的记忆窗口按已受理外来消息解析发言对象；验证同源重开、异源隔离、引用与伪造正文、长文预览，写入见 02b-4 |
 | B05-02b-4 | Completed | 记忆智能体在关闭窗口自主选记社会属性、偏好和有向关系，区分本人陈述、转述和行为推断，沿用同一页的持久化选记与补记（S07 部分） |
-| B05-03 | Planned | 一次实际入模保留多条来信的相关召回，统一目标、人格、社会对象与前文（S02/S07） |
+| B05-03 | Completed | 唯一 `open + receive` 入口在对外角色实际处理外部消息时，统一召回 Mira 自我、Agent 记忆、当前目标、已认证社会对象记忆，并保留连续对话前文（S02/S07） |
 | B05-04 | Planned | 时态事实不回退；合格检索按请求与版本续期，到期未扫不可读（S07） |
 | B05-05 | Planned | 周期遗忘与同源副本清理，独立提醒保留，重开不复活（S07/S08） |
 | B05-06 | Planned | 完整性不依赖评分，按文件字节触顶、低分优先清至 70% 并复测（S09） |
@@ -236,5 +236,18 @@ git diff HEAD --check
 
 首次编译发现局部名称遮蔽 `MemoryRecord::id`，已更名。最终相关目标重建，**27/27** 通过（20.57 秒）。架构无新增违规，文档和差异检查通过。仅补充 S07 证据，联合验收仍为 **0/5**。
 
-- [ ] 本次只核对同一整理页内的多次交互，不证明推断正确，也不证明能取回更早窗口的证据。Mira Maintainers 在 B05-03 核对跨窗口证据和各角色的社会召回；时态更新、遗忘和字节预算仍分别归 B05-04/05/06。
+- [ ] 本次只核对同一整理页内的多次交互，不证明推断正确，也不证明能取回更早窗口的证据。B05-03 已核对对外角色的实际社会召回；跨窗口证据、时态更新、遗忘和字节预算仍分别归后续工作项验证。
 - [ ] 未跑全量和真实模型。Mira Maintainers 在 B07 候选版执行全量回归，B08 具备隔离的 Mirage、真实渠道和模型后验证实际归属与整理质量。
+
+### B05-03 · 对外实际入模的统一记忆召回
+
+2026-12-21，基线 `7301084` 加本项变更。Linux x86_64、GCC 13.3、CMake 3.28.3、Debug，使用受控模型、隔离部署目录、正式 `open + receive`、文件事件库、工件库与 SQLite。
+
+- [对外角色上下文刷新](../../src/model/agent_role_runtime.cpp#L850)只在外部输入已经进入对外角色收件流程后，使用受理事件 ID 请求宿主解析社会对象 scope；解析依据是受理原件中的 `source/channel/input_id` 与已绑定账号，不从正文、显示名或模型输出猜测身份。无法解析时记录降级事件，不伪造社会记忆范围。
+- [统一召回](../../src/context/memory_agent_jobs.cpp#L262)仍由 `MemoryAgentService::recall_agent_context` 完成：默认召回 Mira 的 `Agent/mira` scope，并在本次外部消息有已认证对象时追加其 `SocialObject` scope；社会 scope 只允许社会属性和社会关系记录。Mira 自我仍由[角色上下文装配](../../src/model/agent_role_runtime_context.cpp#L429)直接使用当前版本；决策角色的目标仍由同一刷新路径查询权威约定服务。
+- [连续对话前文](../../src/model/agent_role_runtime_context.cpp#L79)保持在对外角色自己的 history 中，并与本次召回的记忆去重后共同进入模型请求；不按社会对象拆分会话，不新增宿主历史库或第二条对话入口。正在运行的角色 loop 不会因新消息召回而清空当前上下文世代，消息仍按既有队列进入同一 loop。
+- [正式服务回归](../../tests/m48/m46_social_memory_recall_test.cpp#L8)在唯一 `open + receive` 入口写入当前对象的 `cobalt` 属性与无关对象的 `quartz` 属性，发送已绑定账号的外部消息，核对实际对外模型请求包含当前对象记忆和当前消息，不包含无关对象记忆。
+
+验证：`mira_m46_social_memory_recall_test`、`mira_m46_managed_service_test`、`mira_m48_role_integration_test`、`mira_m48_role_memory_recording_test`、`mira_m30_scope_binding_test`、`mira_m30_social_profile_test` 共 6 个目标通过；`check_docs.py` 和 `git diff --check` 通过。架构检查在拆出新增回归文件后通过；新增文件不突破现有测试文件行数预算。
+
+本项未声称跨社会对象合并身份、真实 Mirage 渠道归属、跨窗口变化查询、时态覆盖、遗忘或容量清理已完成；这些仍由 B05-04 至 B05-07 验证。

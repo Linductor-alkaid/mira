@@ -63,7 +63,7 @@ Result<std::vector<ModelInputItem>> history_from_json(const JsonValue &value) {
 void AgentRoleRuntime::begin_role_context_generation(AgentRole role) {
     std::lock_guard lock(mutex_);
     auto *active = active_role(role);
-    if (!active || closed_)
+    if (!active || closed_ || active->loop)
         return;
     ++active->context_generation;
     active->context_removed.clear();
@@ -77,7 +77,8 @@ void AgentRoleRuntime::begin_role_context_generation(AgentRole role) {
 }
 
 Result<std::vector<ContextItemId>> AgentRoleRuntime::refresh_role_context(
-    AgentRole role, std::string query, const OperationContext &context, bool new_message) {
+    AgentRole role, std::string query, const OperationContext &context, bool new_message,
+    std::span<const MemoryScope> additional_scopes) {
     std::set<ContextItemId> retained;
     std::shared_ptr<MemoryAgentService> memory;
     PrincipalContext principal;
@@ -109,7 +110,8 @@ Result<std::vector<ContextItemId>> AgentRoleRuntime::refresh_role_context(
     context_query.text = bounded_summary(query);
     std::vector<ContextItem> candidates;
     if (memory) {
-        auto recalled = memory->recall_agent_context(principal, context_query.text);
+        auto recalled =
+            memory->recall_agent_context(principal, context_query.text, additional_scopes);
         if (!recalled)
             return recalled.error();
         candidates = std::move(recalled).value();

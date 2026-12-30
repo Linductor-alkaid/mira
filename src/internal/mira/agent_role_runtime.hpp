@@ -77,6 +77,10 @@ struct AgentRoleLoopConfig final {
     ExternalPublisher external_publisher;
     // Both preview and explicit reading resolve the same acceptance in this deployment.
     std::function<Result<std::string>(EventId)> read_input;
+    // Resolve the authenticated external input to the social-memory scope(s)
+    // already established by the host. Core receives scopes, never route names
+    // or social-directory identities.
+    std::function<Result<std::vector<MemoryScope>>(EventId)> external_memory_scopes;
 };
 
 struct GoalDelivery final {
@@ -205,7 +209,8 @@ class AgentRoleRuntime final : public std::enable_shared_from_this<AgentRoleRunt
     [[nodiscard]] Result<JsonValue> ignore_outward_input(const JsonValue &args,
                                                          const OperationContext &context);
     void refresh_message_context(AgentRole role, const std::string &content,
-                                 const OperationContext &caller);
+                                 const OperationContext &caller,
+                                 std::optional<EventId> external_input = {});
     [[nodiscard]] Result<std::shared_ptr<BuiltinToolRegistry>>
     role_tools(AgentRole role, const std::shared_ptr<TaskAgentRuntime> &tasks);
     [[nodiscard]] Result<ModelContextSnapshot> role_context(const ModelRequest &request,
@@ -216,7 +221,8 @@ class AgentRoleRuntime final : public std::enable_shared_from_this<AgentRoleRunt
         AgentRole role, const ConversationLoopResult &result, std::size_t recorded_end,
         const OperationContext &context);
     [[nodiscard]] Result<std::vector<ContextItemId>> refresh_role_context(
-        AgentRole role, std::string query, const OperationContext &context, bool new_message);
+        AgentRole role, std::string query, const OperationContext &context, bool new_message,
+        std::span<const MemoryScope> additional_scopes = {});
     [[nodiscard]] Result<JsonValue> recall_role_context(AgentRole role, std::string query,
                                                         const OperationContext &context);
     [[nodiscard]] Result<JsonValue> retain_role_context(AgentRole role, std::string item_id,
@@ -305,6 +311,7 @@ class AgentRoleRuntime final : public std::enable_shared_from_this<AgentRoleRunt
     std::function<Result<void>(const std::vector<EventId> &)> outward_settled_;
     ExternalPublisher external_publisher_;
     std::function<Result<std::string>(EventId)> read_input_;
+    std::function<Result<std::vector<MemoryScope>>(EventId)> external_memory_scopes_;
     RetrievalBudget context_retrieval_budget_{};
     std::map<GoalVersion, GoalDelivery> deliveries_;
     std::map<GoalVersion, TaskId> prior_tasks_;

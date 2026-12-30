@@ -1,6 +1,7 @@
 #include "service_storage.hpp"
 
 #include <mira/memory_consolidation.hpp>
+#include <mira/social_profile.hpp>
 #include <mira/sqlite_commitment_service.hpp>
 
 #include <algorithm>
@@ -79,6 +80,43 @@ std::string_view original_text(const ArtifactReader &reader) {
     return {reinterpret_cast<const char *>(bytes.data()), bytes.size()};
 }
 
+Result<std::optional<SocialObjectKey>> resolve_external_social_object(
+    const FileEventStore &log, const FileArtifactStore &store,
+    const SqliteSocialDirectory &directory, RuntimeId runtime, EventId id) {
+    auto original = find_original(log, store, runtime, id);
+    if (!original)
+        return original.error();
+    if (!original.value())
+        return std::optional<SocialObjectKey>{};
+
+    const auto raw = original_text(*original.value());
+    auto message = parse_json(raw, {.max_document_bytes = raw.size(), .max_string_bytes = raw.size()});
+    if (!message)
+        return message.error();
+    const auto *input = message.value().find("input");
+    const auto *source = input ? input->find("source") : nullptr;
+    const auto *channel = input ? input->find("channel") : nullptr;
+    const auto *input_id = input ? input->find("input_id") : nullptr;
+    if (!source || !source->is_string() || !channel || !channel->is_string() ||
+        !input_id || !input_id->is_string())
+        return service_error(ErrorCode::DataLoss, "missing external message source");
+
+    const InputReference reference{{*source->as_string(), *channel->as_string(), {}},
+                                   *input_id->as_string()};
+    if (acceptance_id(runtime, reference) != id)
+        return service_error(ErrorCode::DataLoss, "external message receipt mismatch");
+    const auto account_seed =
+        to_json_string(JsonValue::Array{*channel->as_string(), *source->as_string()});
+    const auto account_id = context_asset_id_from_seed(account_seed);
+    auto binding = directory.resolve_account(
+        {TenantId{runtime.value}, runtime.value}, {"mira.intake", account_id.value});
+    if (!binding)
+        return binding.error();
+    if (!binding.value())
+        return std::optional<SocialObjectKey>{};
+    return std::optional{binding.value()->object};
+}
+
 ExternalAgentMessage stored_input(EventId id, const ArtifactDescriptor &original) {
     ExternalAgentMessage message;
     message.input_id = id.to_string();
@@ -150,6 +188,19 @@ AgentRoleRuntimeConfig ServiceStorage::role_config() const {
         if (!original.value())
             return service_error(ErrorCode::NotFound, "external input not found");
         return std::string(original_text(*original.value()));
+    };
+    config.loop.external_memory_scopes =
+        [log = events, store = artifacts, directory = social, runtime = runtime_id](EventId id)
+        -> Result<std::vector<MemoryScope>> {
+        auto object = resolve_external_social_object(*log, *store, *directory, runtime, id);
+        if (!object)
+            return object.error();
+        if (!object.value())
+            return std::vector<MemoryScope>{};
+        auto scope = social_object_scope(*object.value());
+        if (!scope)
+            return scope.error();
+        return std::vector<MemoryScope>{scope.value()};
     };
     return config;
 }

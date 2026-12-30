@@ -1,5 +1,8 @@
 #include "managed_fixture.hpp"
 
+#include <mira/memory_consolidation.hpp>
+#include <mira/social_profile.hpp>
+
 namespace {
 int decision_schedules_commitments() {
     for (const auto kind : {"none", "once", "repeat"}) {
