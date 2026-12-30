@@ -13,6 +13,9 @@ namespace {
 constexpr auto accepted_type = "MiraExternalInputAccepted";
 constexpr auto forgotten_input = "mira.input.forgotten";
 
+Result<std::pair<ArtifactRef, std::string>> publication_original(const FileArtifactStore &store,
+                                                                 const JsonValue &prepared);
+
 bool complete(const InputReference &input) {
     return !input.input_id.empty() && !input.route.source.empty() && !input.route.channel.empty() &&
            !input.route.destination.empty();
@@ -350,6 +353,23 @@ AgentRoleRuntimeConfig ServiceStorage::role_config() const {
         if (!original.value())
             return service_error(ErrorCode::NotFound, "external input not found");
         return std::string(original_text(*original.value()));
+    };
+    config.loop.read_publication =
+        [log = events, store = artifacts](OperationId operation) -> Result<std::string> {
+        auto prior = log->find(EventId{operation.value});
+        if (!prior)
+            return prior.error();
+        if (!prior.value()) // Rejected before a route was selected.
+            return service_error(ErrorCode::NotFound, "publication was not prepared");
+        auto prepared = parse_json(prior.value()->payload.data);
+        const auto *id = prepared ? prepared.value().find("operation_id") : nullptr;
+        if (prior.value()->payload.type != "MiraExternalPublicationPrepared" || !id ||
+            *id != JsonValue{operation.to_string()})
+            return service_error(ErrorCode::DataLoss, "invalid publication preparation");
+        auto original = publication_original(*store, prepared.value());
+        if (!original)
+            return original.error();
+        return std::move(original).value().second;
     };
     config.loop.external_memory_scopes =
         [log = events, store = artifacts, directory = social, runtime = runtime_id](EventId id)

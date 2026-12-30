@@ -60,6 +60,22 @@ bool logged(const std::filesystem::path &log, std::string_view type, std::uintma
 auto journal(const PublicDeployment &d) {
     return d.config.data_directory / d.config.agent_id.to_string() / "events/events.log";
 }
+
+// Simulate interruption by restoring the durable journal prefix. No service owns it here.
+inline bool interrupt_after(const PublicDeployment &d, std::string_view type) {
+    std::ifstream events(journal(d), std::ios::binary);
+    for (std::string line; std::getline(events, line);)
+        if (line.find(type) != std::string::npos) {
+            auto end = events.tellg();
+            events.close();
+            if (end <= 0)
+                return false;
+            std::filesystem::resize_file(journal(d), static_cast<std::uintmax_t>(end));
+            return true;
+        }
+    return false;
+}
+
 inline bool wait_logged(const PublicDeployment &d, std::string_view type,
                         std::uintmax_t offset = 0) {
     auto until = wait_limit().deadline;

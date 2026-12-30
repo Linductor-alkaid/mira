@@ -4,20 +4,6 @@
 
 namespace {
 ModelResponse done() { return text_response(R"({"action":"done","reason":"checked"})"); }
-// Simulate interruption by restoring the durable journal prefix. No service owns it here.
-bool interrupt_after(const PublicDeployment &d, std::string_view type) {
-    std::ifstream events(journal(d), std::ios::binary);
-    for (std::string line; std::getline(events, line);)
-        if (line.find(type) != std::string::npos) {
-            auto end = events.tellg();
-            events.close();
-            if (end <= 0)
-                return false;
-            std::filesystem::resize_file(journal(d), static_cast<std::uintmax_t>(end));
-            return true;
-        }
-    return false;
-}
 int parent_child() {
     PublicDeployment d;
     d.script.outward->script = {send_message_call("decision", "delegate"), text_response("noted")};
@@ -553,12 +539,7 @@ int remember_direct_delivery() {
                bob.value().entries.front().find("private-reply") != std::string::npos);
     MIRA_CHECK(opened.value()->close(wait_limit()));
     MIRA_CHECK(!operation.is_nil());
-    // Role checkpoints retain tool arguments for continuity. Delivery events do not.
-    std::ifstream events(journal(d), std::ios::binary);
-    for (std::string line; std::getline(events, line);)
-        if (line.find("private-reply") != std::string::npos)
-            MIRA_CHECK(line.find("MiraAgentRoleCheckpoint") != std::string::npos);
-    events.close();
+    MIRA_CHECK(!logged(journal(d), "private-reply"));
 
     // The memory write survived, its acknowledgement did not.
     MIRA_CHECK(interrupt_after(d, "ToolExecuted"));
@@ -592,6 +573,21 @@ int remember_direct_delivery() {
                bob.value().entries.front().find(operation.to_string()) != std::string::npos);
     MIRA_CHECK(opened.value()->close(wait_limit()));
     MIRA_CHECK(operation != previous && sends == 2 && lookups == 0);
+    // Keep the second checkpoint intact across forgetting and a new outward wake.
+    MIRA_CHECK(expire_publication(d, operation) == 0);
+    opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened &&
+               completed(*opened.value(),
+                         opened.value()->receive({{d.chat, "3"}, "review", {}}, wait_limit())));
+    MIRA_CHECK(opened.value()->close(wait_limit()) && sends == 2 && lookups == 0);
+    const auto requests = d.script.outward->recorded();
+    MIRA_CHECK(requests.size() == 5);
+    const auto &review = requests.back();
+    MIRA_CHECK(to_json_string(model_request_to_json(review)).find("private-reply") ==
+               std::string::npos);
+    const auto *result = receipt(review);
+    MIRA_CHECK(result && !result->failed && result->result.find("operation_id") &&
+               *result->result.find("operation_id") == JsonValue{operation.to_string()});
     return 0;
 }
 

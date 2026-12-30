@@ -29,6 +29,7 @@
 | B05-05c | Completed | 定时回看仍向模型展示来信，回看注入事件只留可核对的凭据，不另存展示正文 |
 | B05-05d | Completed | 对外角色检查点只引用来信；重开保留有效前文，不恢复已忘的普通或回看展示 |
 | B05-05e | Completed | 对外角色检查点不另存按受理号读取的工具分页；重开按原边界恢复，已忘的页只保留无正文占位 |
+| B05-05f | Completed | 对外角色检查点不另存 `publish_external` 正文；重开按操作号恢复有效原件，不改变交付结算 |
 | B05-06 | Completed | 以 SQLite 主库/WAL/SHM/journal 的实际文件字节触顶，低重要性优先自动清至 70%；保护范围和旧非 FULL auto-vacuum 阻塞均可观察（S09 部分） |
 | B05-07 | In Progress | 正式服务重跑五个场景，对照所有来源和残余路径，补齐证据 |
 | B05-07a | Completed | 非空消息批次先切换上下文再检索，同批消息共同进入模型请求，不改变空批次工具续轮 |
@@ -418,7 +419,28 @@ git diff --check
 
 结果：Debug 全量构建通过，CTest **221/221** 通过（56.23 秒），包括占位再次重开。架构检查无新增违规（历史基线 16 项），文档和差异空白检查通过。
 
-- [ ] 本项不迁移旧实验日志，不启用周期清扫。启用前由 Mira Maintainers 核对外发工具参数等其他副本、召回候选、在线前文、未选记来信、未结补记和回看与清扫的竞争。受控模型不代替真实渠道与模型，由 Mira Maintainers 在 B08 隔离部署复验。B05-07 联合验收仍为 **0/5**。
+- [ ] 本项不迁移旧实验日志，不启用周期清扫。外发正文见 B05-05f；其余副本与清扫竞争仍待核对。受控模型不代替真实渠道与模型，由 Mira Maintainers 在 B08 隔离部署复验。B05-07 联合验收仍为 **0/5**。
+
+#### B05-05f · 对外角色检查点不另存外发正文
+
+2026-12-21，基线 `78e35c3` 加本项变更。Linux x86_64、GCC 13.3、CMake 3.28.3、Debug，隔离目录、受控模型和渠道、真实日志、原件库及 SQLite。
+
+- 改前两项回归均失败：[对外检查点](../../tests/m48/m46_outward_inbox_test.cpp#L113)仍含 `private-body`，[正式服务日志](../../tests/m48/m47_managed_tasks_test.cpp#L542)仍含 `private-reply`。
+- [检查点写入与恢复](../../src/model/outward_inbox.cpp#L147)仅替换 `publish_external` 调用的正文并重算历史摘要。用[本次尝试的操作号](../../src/model/conversation_loop.cpp#L862)定位[准备记录和原件](../../src/host/service_intake.cpp#L357)，不解析错误文字、不调用发布工具。
+- [九次调用](../../tests/m48/m46_outward_inbox_test.cpp#L12)覆盖路由歧义、路由缺失、许可拒绝与异常、送达、明确未发及交付未明。重投原件再用新输入唤起，逐笔比较重开前后的调用号、参数与摘要：未准备的两次正文为空，有原件的七次保持原样。发送仍为五次，未明仍为失败回执。
+- [正式服务](../../tests/m48/m47_managed_tasks_test.cpp#L510)保留断点补记与同文独立再发的验证，第二次不截断检查点。[手动清扫](../../tests/m48/m47_managed_tasks_test.cpp#L205)后重开并用新消息唤起，实际模型请求不再含旧正文，仍有第二次成功回执及操作号，累计发送两次、渠道查证零次。
+
+```sh
+cmake --build build/debug -j 10
+ctest --test-dir build/debug -j 4 --output-on-failure
+python3 tools/check_architecture.py
+python3 tools/check_docs.py .
+git diff --check
+```
+
+结果：Debug 全量构建通过，CTest **221/221** 通过（55.71 秒）。架构检查无新增违规（历史基线 16 项），文档和差异空白检查通过。
+
+- [ ] 本项不迁移旧实验日志，不启用周期清扫。启用前由 Mira Maintainers 核对其他工具、召回候选、在线前文、未选记来信、未结补记和回看与清扫的竞争。真实模型与渠道由 Mira Maintainers 在 B08 隔离部署复验。B05-07 联合验收仍为 **0/5**。
 
 ### B05-06 · 容量管理与低重要性记忆清理（Completed）
 

@@ -90,6 +90,7 @@ AgentRoleRuntime::AgentRoleRuntime(kairo::Executor &executor, RuntimeId runtime_
     tools_ = std::move(loop_config.tools);
     context_retriever_ = std::move(loop_config.context_retriever);
     read_input_ = std::move(loop_config.read_input);
+    read_publication_ = std::move(loop_config.read_publication);
     external_memory_scopes_ = std::move(loop_config.external_memory_scopes);
     outward_settled_ = std::move(loop_config.outward_settled);
     external_publisher_ = std::move(loop_config.external_publisher);

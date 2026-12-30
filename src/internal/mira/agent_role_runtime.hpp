@@ -77,6 +77,8 @@ struct AgentRoleLoopConfig final {
     ExternalPublisher external_publisher;
     // Both preview and explicit reading resolve the same acceptance in this deployment.
     std::function<Result<std::string>(EventId)> read_input;
+    // Restore the outward call echo, not a new send or a delivery lookup.
+    std::function<Result<std::string>(OperationId)> read_publication;
     // Resolve the authenticated external input to the social-memory scope(s)
     // already established by the host. Core receives scopes, never route names
     // or social-directory identities.
@@ -311,6 +313,7 @@ class AgentRoleRuntime final : public std::enable_shared_from_this<AgentRoleRunt
     std::function<Result<void>(const std::vector<EventId> &)> outward_settled_;
     ExternalPublisher external_publisher_;
     std::function<Result<std::string>(EventId)> read_input_;
+    std::function<Result<std::string>(OperationId)> read_publication_;
     std::function<Result<std::vector<MemoryScope>>(EventId)> external_memory_scopes_;
     RetrievalBudget context_retrieval_budget_{};
     std::map<GoalVersion, GoalDelivery> deliveries_;

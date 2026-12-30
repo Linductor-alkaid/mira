@@ -858,7 +858,13 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
                         return;
                     if (!thinking_replay)
                         history.push_back(make_tool_call_item(proposal));
-                    history.push_back(make_tool_result_item(*receipt));
+                    auto echo = make_tool_result_item(*receipt);
+                    // Failed publications have no success payload. Keep this attempt's key
+                    // for checkpoint recovery; the wire error still carries only the summary.
+                    if (receipt->failed && proposal.wire_name == "publish_external")
+                        std::get<ToolResultPart>(echo.content.front()).result =
+                            JsonValue::Object{{"operation_id", proposal.operation_id.to_string()}};
+                    history.push_back(std::move(echo));
                 });
             emit(spec, "AssistantSpeech",
                  assistant_speech_payload(record.turn, assistant_text(outcome.response),

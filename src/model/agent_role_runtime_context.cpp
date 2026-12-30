@@ -592,7 +592,8 @@ Result<void> AgentRoleRuntime::restore_role_histories() {
         if (!restored_history)
             return restored_history.error();
         if (active->spec.role == AgentRole::Outward && read_input_) {
-            auto restored = outward_inbox::checkpoint_inputs(restored_history.value(), read_input_);
+            auto restored = outward_inbox::checkpoint_inputs(restored_history.value(), read_input_,
+                                                             read_publication_);
             if (!restored)
                 return restored.error();
         }

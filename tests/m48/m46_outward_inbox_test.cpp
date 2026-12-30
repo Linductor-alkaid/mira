@@ -37,10 +37,11 @@ int explicit_channel_publication() {
             "publish_external",
             R"({"source":"second","channel":"mail","destination":"room","content":"private-body"})"),
         publish_external_call("private-target", "not sent"),
-        publish_external_call("private-target", "uncertain"),
+        publish_external_call("private-target", "uncertain-body"),
         publish_external_call("private-target", "unknown"),
         publish_external_call("private-target", "throws"),
-        text_response("not a publication")};
+        text_response("not a publication"),
+        text_response("reviewed")};
     std::vector<OperationId> sent;
     bool matched = true;
     for (bool restart : {false, true}) {
@@ -70,7 +71,7 @@ int explicit_channel_publication() {
             matched &= route == config.routes.back();
             if (content == "not sent")
                 return DeliveryState::NotSent;
-            if (content == "uncertain")
+            if (content == "uncertain-body")
                 return DeliveryState::Uncertain;
             if (content == "unknown")
                 return DeliveryState::Unknown;
@@ -91,8 +92,14 @@ int explicit_channel_publication() {
         const auto receipt =
             storage.receive(config, runtime, input, {std::chrono::steady_clock::now() + 5s, {}});
         MIRA_CHECK(receipt.acceptance && !receipt.reason);
-        MIRA_CHECK(
-            wait_for_events(*storage.events, storage.runtime_id, "MiraAgentRoleCheckpoint", 1));
+        if (restart) {
+            const auto review =
+                storage.receive(config, runtime, {{config.routes.front(), "2"}, "review", {}},
+                                {std::chrono::steady_clock::now() + 5s, {}});
+            MIRA_CHECK(review.acceptance && !review.reason);
+        }
+        MIRA_CHECK(wait_for_events(*storage.events, storage.runtime_id, "MiraAgentRoleCheckpoint",
+                                   restart ? 2 : 1));
         MIRA_CHECK(runtime.close_agent_role_runtime(3s));
         MIRA_CHECK(runtime.finish_shutdown().clean);
         MIRA_CHECK(matched && sent.size() == 5);
@@ -103,6 +110,12 @@ int explicit_channel_publication() {
         std::size_t executions = 0;
         for (const auto &event : page.value().events) {
             const auto &data = event.payload.data;
+            if (event.payload.type == "MiraAgentRoleCheckpoint") {
+                MIRA_CHECK(data.find("private-body") == std::string::npos);
+                MIRA_CHECK(data.find("unknown route") == std::string::npos);
+                MIRA_CHECK(data.find("authorization throws") == std::string::npos);
+                MIRA_CHECK(data.find("uncertain-body") == std::string::npos);
+            }
             if (event.payload.type == "ToolExecuted") {
                 if (executions >= 4) {
                     MIRA_CHECK(executions < 9 &&
@@ -122,7 +135,29 @@ int explicit_channel_publication() {
         MIRA_CHECK(executions == 9);
     }
     const auto requests = script.outward->recorded();
-    MIRA_CHECK(requests.size() == 10);
+    MIRA_CHECK(requests.size() == 11);
+    const auto calls = [](const ModelRequest &request) {
+        std::vector<ToolCallPart> result;
+        for (const auto &item : request.input)
+            for (const auto &part : item.content)
+                if (const auto *call = std::get_if<ToolCallPart>(&part))
+                    result.push_back(*call);
+        return result;
+    };
+    const auto live = calls(requests[9]), restored = calls(requests.back());
+    MIRA_CHECK(live.size() == 9 && restored.size() == live.size());
+    for (std::size_t i = 0; i < live.size(); ++i) {
+        auto expected = live[i].arguments;
+        if (i < 2) // No route was selected, so there was no preparation or original.
+            expected.set("content", nullptr);
+        MIRA_CHECK(restored[i].provider_call_id == live[i].provider_call_id &&
+                   restored[i].arguments == expected &&
+                   restored[i].arguments_digest == digest_string(to_json_string(expected)));
+    }
+    MIRA_CHECK(last_result(requests[9]) && last_result(requests.back()) &&
+               last_result(requests.back())->failed &&
+               last_result(requests.back())->safe_error_summary ==
+                   last_result(requests[9])->safe_error_summary);
     const std::vector<std::string> failures{
         "ambiguous", "not found",          "not authorized",     "authorization failed", "",
         "not sent",  "ExecutionUncertain", "ExecutionUncertain", "ExecutionUncertain"};

@@ -6,6 +6,7 @@
 #include <mira/text_segmentation.hpp>
 
 #include <algorithm>
+#include <map>
 #include <set>
 
 namespace mira {
@@ -105,9 +106,10 @@ void group_by_source(ModelInputItem &batch) {
 
 } // namespace
 
-Result<void>
-outward_inbox::checkpoint_inputs(std::vector<ModelInputItem> &history,
-                                 const std::function<Result<std::string>(EventId)> &read_input) {
+Result<void> outward_inbox::checkpoint_inputs(
+    std::vector<ModelInputItem> &history,
+    const std::function<Result<std::string>(EventId)> &read_input,
+    const std::function<Result<std::string>(OperationId)> &read_publication) {
     const auto update = [&](JsonValue &entry, bool grouped) -> Result<bool> {
         const auto field = grouped ? "preview" : "content";
         if (!read_input) {
@@ -142,16 +144,41 @@ outward_inbox::checkpoint_inputs(std::vector<ModelInputItem> &history,
         return true;
     };
 
+    const auto set_body = [](ToolCallPart &call, JsonValue body) {
+        call.arguments.set("content", std::move(body));
+        call.arguments_digest = digest_string(to_json_string(call.arguments));
+    };
     // One assistant item may contain several calls before their separate results.
+    std::map<std::string_view, ToolCallPart *> publications;
     std::set<std::string_view> pages;
     for (auto &item : history) {
         for (auto &part : item.content) {
-            if (const auto *call = std::get_if<ToolCallPart>(&part)) {
+            if (auto *call = std::get_if<ToolCallPart>(&part)) {
+                if (call->wire_name == "publish_external" && call->arguments.find("content")) {
+                    if (read_publication)
+                        publications.emplace(call->provider_call_id.value, call);
+                    else
+                        set_body(*call, nullptr);
+                }
                 if (call->wire_name == "context_recall" && call->arguments.find("input_reference"))
                     pages.insert(call->provider_call_id.value);
                 continue;
             }
             if (auto *result = std::get_if<ToolResultPart>(&part)) {
+                if (auto call = publications.extract(result->provider_call_id.value);
+                    !call.empty()) {
+                    const auto *id = result->result.find("operation_id");
+                    const auto op =
+                        id && id->as_string() ? OperationId::parse(*id->as_string()) : std::nullopt;
+                    if (!op)
+                        return input_error(ErrorCode::DataLoss, "missing publication operation");
+                    auto body = read_publication(*op);
+                    if (body)
+                        set_body(*call.mapped(), std::move(body).value());
+                    else if (body.error().code != ErrorCode::NotFound)
+                        return body.error();
+                    continue;
+                }
                 if (!pages.erase(result->provider_call_id.value) || result->failed ||
                     result->result.find("forgotten"))
                     continue;
