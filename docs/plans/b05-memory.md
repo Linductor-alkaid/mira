@@ -22,7 +22,7 @@
 | B05-02b-3 | Completed | 在关闭的记忆窗口按已受理外来消息解析发言对象；验证同源重开、异源隔离、引用与伪造正文、长文预览，写入见 02b-4 |
 | B05-02b-4 | Completed | 记忆智能体在关闭窗口自主选记社会属性、偏好和有向关系，区分本人陈述、转述和行为推断，沿用同一页的持久化选记与补记（S07 部分） |
 | B05-03 | Completed | 唯一 `open + receive` 入口在对外角色实际处理外部消息时，统一召回 Mira 自我、Agent 记忆、当前目标、已认证社会对象记忆，并保留连续对话前文（S02/S07） |
-| B05-04 | Planned | 时态事实不回退；合格检索按请求与版本续期，到期未扫不可读（S07） |
+| B05-04 | Completed | 时态事实不回退；合格检索按请求与版本续期，到期未扫不可读（S07） |
 | B05-05 | Planned | 周期遗忘与同源副本清理，独立提醒保留，重开不复活（S07/S08） |
 | B05-06 | Planned | 完整性不依赖评分，按文件字节触顶、低分优先清至 70% 并复测（S09） |
 | B05-07 | Planned | 正式服务重跑五个场景，对照所有来源和残余路径，补齐证据 |
@@ -250,4 +250,25 @@ git diff HEAD --check
 
 验证：`mira_m46_social_memory_recall_test`、`mira_m46_managed_service_test`、`mira_m48_role_integration_test`、`mira_m48_role_memory_recording_test`、`mira_m30_scope_binding_test`、`mira_m30_social_profile_test` 共 6 个目标通过；`check_docs.py` 和 `git diff --check` 通过。架构检查在拆出新增回归文件后通过；新增文件不突破现有测试文件行数预算。
 
-本项未声称跨社会对象合并身份、真实 Mirage 渠道归属、跨窗口变化查询、时态覆盖、遗忘或容量清理已完成；这些仍由 B05-04 至 B05-07 验证。
+本项未声称跨社会对象合并身份、真实 Mirage 渠道归属、跨窗口变化查询、遗忘或容量清理已完成；这些仍由 B05-05 至 B05-07 验证。
+
+### B05-04 · 时态事实不回退与合格检索续期
+
+2026-12-21，基线 `27ef993` 加本项变更。Linux x86_64、GCC 13.3、CMake 3.28.3、Debug，使用隔离目录与 SQLite；本项只实现存储层语义，不进入 B05-05 的周期遗忘与同源副本清理。
+
+- [记录版本绑定的续期表](../../src/storage/sqlite_memory_store.cpp#L69)以 `(record_id, version)` 保存最后一次合格检索时间。版本更新、状态改变、记录删除或历史版本删除时由 SQLite 触发器清除对应续期，避免新版本继承旧版本的命中时间。
+- [有效期限计算](../../src/storage/sqlite_memory_store.cpp#L86)使用“原始记录寿命”从 `recorded_at` 平移到最后一次合格检索时间；没有续期时仍按原始 `recorded_at` 过期。普通查询只对最终返回的记录续期，未因 `max_results`、token budget 或其他筛选返回的候选不续期；只读诊断模式不写续期。
+- `find_current_claim`、`lookup_world_fact`、普通查询、双时态查询的存活判断以及 `sweep()` 共用有效期限逻辑。普通当前召回仍只返回活动的当前版本，Superseded 旧事实只在有权限的历史查询中出现，不能回退为当前事实。
+- [新增回归测试](../../tests/m48/m48_memory_recall_renewal_test.cpp#L1)覆盖：召回后续期、未召回自然过期、结果上限不续期未返回候选、`sweep()` 不误删已续期记录。
+
+验证命令：
+
+```sh
+cmake --build build/debug -j 10
+ctest --test-dir build/debug -R 'mira_(m4_|m48_)' --output-on-failure
+python3 tools/check_architecture.py
+python3 tools/check_docs.py .
+git diff HEAD --check
+```
+
+以上验证在本项收尾时执行；B05-05、B05-06、B05-07 未在本项中推进。

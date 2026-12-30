@@ -41,7 +41,7 @@ using storage::Transaction;
     return error;
 }
 
-constexpr SchemaVersion kMemoryStoreSchema{1, 14};
+constexpr SchemaVersion kMemoryStoreSchema{1, 15};
 constexpr const char *kStoreKind = "memory";
 constexpr const char *kSocialFieldIndex =
     "CREATE INDEX IF NOT EXISTS memory_records_by_social_field"
@@ -65,6 +65,31 @@ constexpr const char *kWorldPropertyIndex =
     " ON memory_records(scope_key, json_extract(document, '$.world_property.entity'),"
     " json_extract(document, '$.world_property.property'), valid_from DESC, recorded_at DESC, id)"
     " WHERE scope_kind IN ('world-environment','world-application');";
+constexpr const char *kMemoryRecallRenewalSchema =
+    "CREATE TABLE IF NOT EXISTS memory_recall_renewals("
+    " record_id TEXT NOT NULL,"
+    " version INTEGER NOT NULL,"
+    " last_recalled INTEGER NOT NULL,"
+    " PRIMARY KEY(record_id, version));"
+    "CREATE TRIGGER IF NOT EXISTS memory_recall_renewals_on_record_update"
+    " AFTER UPDATE OF version, status ON memory_records BEGIN"
+    " DELETE FROM memory_recall_renewals WHERE record_id = OLD.id"
+    " AND (version = OLD.version OR NEW.status <> 'active'); END;"
+    "CREATE TRIGGER IF NOT EXISTS memory_recall_renewals_on_record_delete"
+    " AFTER DELETE ON memory_records BEGIN"
+    " DELETE FROM memory_recall_renewals WHERE record_id = OLD.id; END;"
+    "CREATE TRIGGER IF NOT EXISTS memory_recall_renewals_on_version_delete"
+    " AFTER DELETE ON memory_versions BEGIN"
+    " DELETE FROM memory_recall_renewals WHERE record_id = OLD.record_id"
+    " AND version = OLD.version; END;";
+
+[[nodiscard]] std::string effective_expiry_sql(std::string_view table) {
+    const std::string prefix(table);
+    return "(COALESCE((SELECT last_recalled FROM memory_recall_renewals rr WHERE"
+           " rr.record_id = " + prefix + ".id AND rr.version = " + prefix + ".version), " +
+           prefix + ".recorded_at) + " + prefix + ".expires_at - " + prefix + ".recorded_at)";
+}
+
 constexpr const char *kRecoveryLessonKeySql =
     "json_extract(CASE WHEN json_valid(statement) THEN statement END, '$.workflow_id',"
     " '$.ir_digest', '$.failure.workflow_id', '$.failure.step_id', '$.failure.step_kind',"
@@ -397,6 +422,13 @@ enum class LegacyAddState { Missing, Recorded, Owned };
     return {};
 }
 
+// Schema 1.14 -> 1.15: a successful memory recall renews the record's
+// original retention lifetime. The renewal is keyed by record version so a
+// replacement cannot inherit the predecessor's recall history.
+[[nodiscard]] Result<void> migrate_memory_schema_1_14_to_1_15(sqlite3 *db) {
+    return storage::exec_sql(db, kMemoryRecallRenewalSchema);
+}
+
 [[nodiscard]] int sensitivity_rank(Sensitivity sensitivity) {
     switch (sensitivity) {
     case Sensitivity::Public:
@@ -532,6 +564,62 @@ class SqliteMemoryStore::Impl final {
                                "memory store is open in read-only diagnostic mode");
         }
         return Result<void>{};
+    }
+
+    [[nodiscard]] Result<void> renew_recalled(sqlite3 *db,
+                                              const std::vector<MemoryRecord> &records) const {
+        if (read_only_ || records.empty())
+            return {};
+        Transaction transaction(db);
+        if (!transaction.valid())
+            return store_error(ErrorCode::Unavailable, "memory recall renewal transaction unavailable");
+        Statement renewal(
+            db, "INSERT INTO memory_recall_renewals(record_id, version, last_recalled)"
+                " VALUES(?1, ?2, ?3) ON CONFLICT(record_id, version) DO UPDATE SET"
+                " last_recalled = max(last_recalled, excluded.last_recalled)");
+        if (!renewal.valid())
+            return store_error(ErrorCode::Internal, "memory recall renewal failed to prepare");
+        const auto recalled_at = wall_nanos(std::chrono::system_clock::now());
+        for (const auto &record : records) {
+            if (!record.expires_at.has_value())
+                continue;
+            const auto recorded_at = wall_nanos(record.recorded_at);
+            const auto expires_at = wall_nanos(*record.expires_at);
+            if (expires_at <= recorded_at || record.version == 0)
+                continue;
+            const auto id = record.id.to_string();
+            sqlite3_bind_text(renewal.get(), 1, id.c_str(), -1, storage::transient_copy());
+            sqlite3_bind_int64(renewal.get(), 2, static_cast<std::int64_t>(record.version));
+            sqlite3_bind_int64(renewal.get(), 3, recalled_at);
+            if (sqlite3_step(renewal.get()) != SQLITE_DONE)
+                return store_error(ErrorCode::Internal, "memory recall renewal failed");
+            renewal.reset();
+        }
+        if (auto committed = transaction.commit(); !committed)
+            return committed.error();
+        return {};
+    }
+
+    [[nodiscard]] Result<bool> recall_is_live(sqlite3 *db, const MemoryRecord &record,
+                                              std::int64_t now) const {
+        if (record.status != MemoryStatus::Active || !record.expires_at.has_value())
+            return record.status == MemoryStatus::Active;
+        const auto recorded_at = wall_nanos(record.recorded_at);
+        const auto expires_at = wall_nanos(*record.expires_at);
+        std::int64_t last_recalled = recorded_at;
+        Statement renewal(db, "SELECT last_recalled FROM memory_recall_renewals"
+                             " WHERE record_id = ?1 AND version = ?2");
+        if (!renewal.valid())
+            return store_error(ErrorCode::Internal, "memory recall renewal lookup failed to prepare");
+        const auto id = record.id.to_string();
+        sqlite3_bind_text(renewal.get(), 1, id.c_str(), -1, storage::transient_copy());
+        sqlite3_bind_int64(renewal.get(), 2, static_cast<std::int64_t>(record.version));
+        const auto step = sqlite3_step(renewal.get());
+        if (step == SQLITE_ROW)
+            last_recalled = sqlite3_column_int64(renewal.get(), 0);
+        else if (step != SQLITE_DONE)
+            return store_error(ErrorCode::Internal, "memory recall renewal lookup failed");
+        return last_recalled + (expires_at - recorded_at) > now;
     }
 
     template <class Validate, class Current>
@@ -1341,12 +1429,13 @@ class SqliteMemoryStore::Impl final {
         const auto key = scope_key_of(scope);
         if (auto hold = check_no_hold(db, key); !hold)
             return hold.error();
-        Statement scan(
-            db, "SELECT id, scope_key, kind, statement, recorded_at, confidence, verification,"
-                " sensitivity_rank, status, evidence, valid_from, document FROM memory_records"
-                " WHERE scope_key = ?1 AND kind = ?2 AND status = 'active' AND recorded_at <= ?3"
-                " AND valid_from <= ?3 AND (valid_until IS NULL OR valid_until > ?3)"
-                " AND (expires_at IS NULL OR expires_at > ?3)");
+        const std::string scan_sql =
+            "SELECT id, scope_key, kind, statement, recorded_at, confidence, verification,"
+            " sensitivity_rank, status, evidence, valid_from, document FROM memory_records"
+            " WHERE scope_key = ?1 AND kind = ?2 AND status = 'active' AND recorded_at <= ?3"
+            " AND valid_from <= ?3 AND (valid_until IS NULL OR valid_until > ?3)"
+            " AND (expires_at IS NULL OR " + effective_expiry_sql("memory_records") + " > ?3)";
+        Statement scan(db, scan_sql.c_str());
         if (!scan.valid())
             return store_error(ErrorCode::Internal, "current claim lookup failed to prepare");
         const auto kind_name = memory_kind_name(kind);
@@ -1390,13 +1479,15 @@ class SqliteMemoryStore::Impl final {
             return held.error();
         const auto now = std::chrono::system_clock::now();
         const auto valid_at = wall_nanos(request.as_of_valid.value_or(now));
-        Statement latest(
-            db, "SELECT id,valid_from,recorded_at,valid_until FROM memory_records"
-                " WHERE scope_key=?1 AND scope_kind IN ('world-environment','world-application')"
-                " AND json_extract(document, '$.world_property.entity')=?2"
-                " AND json_extract(document, '$.world_property.property')=?3"
-                " AND valid_from<=?4 AND recorded_at<=?5 AND expires_at>?6"
-                " ORDER BY valid_from DESC, recorded_at DESC, id LIMIT 2");
+        const std::string latest_sql =
+            "SELECT id,valid_from,recorded_at,valid_until FROM memory_records"
+            " WHERE scope_key=?1 AND scope_kind IN ('world-environment','world-application')"
+            " AND json_extract(document, '$.world_property.entity')=?2"
+            " AND json_extract(document, '$.world_property.property')=?3"
+            " AND valid_from<=?4 AND recorded_at<=?5 AND " +
+            effective_expiry_sql("memory_records") + ">?6"
+            " ORDER BY valid_from DESC, recorded_at DESC, id LIMIT 2";
+        Statement latest(db, latest_sql.c_str());
         if (!latest.valid())
             return store_error(ErrorCode::Internal, "world fact lookup failed to prepare");
         const auto entity = request.property.entity.to_string();
@@ -1457,6 +1548,7 @@ class SqliteMemoryStore::Impl final {
             }
         }
         const std::int64_t now = wall_nanos(std::chrono::system_clock::now());
+        const auto current_expiry = effective_expiry_sql("memory_records");
         const bool bitemporal =
             request.as_of_recorded.has_value() || request.as_of_valid.has_value();
         const bool relationship = request.social_relationship_predicate.has_value();
@@ -1491,7 +1583,7 @@ class SqliteMemoryStore::Impl final {
             sql += ")";
         }
         if (!bitemporal) {
-            sql += " AND status = 'active' AND (expires_at IS NULL OR expires_at > ?)";
+            sql += " AND status = 'active' AND (expires_at IS NULL OR " + current_expiry + " > ?)";
         }
         if (request.record_id) {
             sql += " AND id = ?";
@@ -1704,9 +1796,10 @@ class SqliteMemoryStore::Impl final {
                         resolved_row.sensitivity_rank_value =
                             sensitivity_rank(version_record.sensitivity);
                         resolved_row.decoded = std::move(version_record);
-                        if (resolved_row.decoded.status == MemoryStatus::Active &&
-                            (!resolved_row.decoded.expires_at.has_value() ||
-                             wall_nanos(*resolved_row.decoded.expires_at) > now)) {
+                        const auto live = recall_is_live(db, resolved_row.decoded, now);
+                        if (!live)
+                            return live.error();
+                        if (live.value()) {
                             resolved.push_back(std::move(resolved_row));
                             matched = true;
                         }
@@ -1759,6 +1852,8 @@ class SqliteMemoryStore::Impl final {
                 if (result.records.size() == request.max_results)
                     break;
             }
+            if (auto renewed = renew_recalled(db, result.records); !renewed)
+                return renewed.error();
             return result;
         }
         // Claim-key filter: only records about the requested subject take
@@ -2205,6 +2300,8 @@ class SqliteMemoryStore::Impl final {
                 }
             }
         }
+        if (auto renewed = renew_recalled(db, result.records); !renewed)
+            return renewed.error();
         return result;
     }
 
@@ -2761,8 +2858,11 @@ class SqliteMemoryStore::Impl final {
         // Retention expiry: physical purge through the erasure path semantics.
         {
             std::vector<std::string> expired;
-            Statement query(db, "SELECT id FROM memory_records WHERE scope_key = ?1"
-                                " AND expires_at IS NOT NULL AND expires_at <= ?2");
+            const std::string expiry_sql =
+                "SELECT id FROM memory_records WHERE scope_key = ?1"
+                " AND expires_at IS NOT NULL AND " +
+                effective_expiry_sql("memory_records") + " <= ?2";
+            Statement query(db, expiry_sql.c_str());
             if (!query.valid()) {
                 return store_error(ErrorCode::Internal, "expiry scan failed to prepare");
             }
@@ -2928,12 +3028,14 @@ class SqliteMemoryStore::Impl final {
         // Phase 1: expired records across every scope.
         {
             std::vector<Candidate> expired;
+            const std::string expiry_sql =
+                "SELECT id, scope_key FROM memory_records WHERE expires_at IS NOT NULL"
+                " AND " + effective_expiry_sql("memory_records") + " <= ?1"
+                " AND scope_key NOT IN (SELECT scope_key FROM"
+                " memory_scope_holds UNION ALL SELECT scope_key FROM"
+                " memory_pending_guarded_erasures) ORDER BY expires_at LIMIT ?2";
             const auto scanned =
-                collect("SELECT id, scope_key FROM memory_records WHERE expires_at IS NOT NULL"
-                        " AND expires_at <= ?1 AND scope_key NOT IN (SELECT scope_key FROM"
-                        " memory_scope_holds UNION ALL SELECT scope_key FROM"
-                        " memory_pending_guarded_erasures) ORDER BY expires_at LIMIT ?2",
-                        now, options.max_records, expired);
+                collect(expiry_sql.c_str(), now, options.max_records, expired);
             if (!scanned) {
                 return scanned.error();
             }
@@ -3072,7 +3174,8 @@ Result<std::unique_ptr<SqliteMemoryStore>> SqliteMemoryStore::open(kairo::Execut
         std::string(kSchemaDdl) + kSocialFieldIndex + kSocialRelationshipIndexes +
         kSocialEnvironmentIndex + kWorldPropertyIndex + storage::record_erasure::schema +
         storage::scope_erasure::schema + recovery_lesson_index_sql() +
-        storage::memory_usage::schema + storage::memory_usage::importance_schema;
+        storage::memory_usage::schema + storage::memory_usage::importance_schema +
+        kMemoryRecallRenewalSchema;
     auto opened = storage::open_reference_store(
         db_options,
         {kStoreKind, kMemoryStoreSchema, schema_ddl.c_str(), store_error,
@@ -3118,6 +3221,12 @@ Result<std::unique_ptr<SqliteMemoryStore>> SqliteMemoryStore::open(kairo::Execut
              }
              if (previous.minor < 9) {
                  auto migrated = migrate_memory_schema_1_8_to_1_9(db);
+                 if (!migrated) {
+                     return migrated.error();
+                 }
+             }
+             if (previous.minor < 15) {
+                 auto migrated = migrate_memory_schema_1_14_to_1_15(db);
                  if (!migrated) {
                      return migrated.error();
                  }
@@ -3168,14 +3277,29 @@ SqliteMemoryStore::find_current_claim(const MemoryScope &scope, MemoryKind kind,
                                       std::string_view claim_key,
                                       std::chrono::steady_clock::time_point deadline) const {
     return impl_->run<std::optional<MemoryRecord>>(
-        [scope, kind, key = std::string(claim_key), deadline](sqlite3 *db) {
-            return Impl::find_current_claim(db, scope, kind, key, deadline);
+        [this, scope, kind, key = std::string(claim_key), deadline](sqlite3 *db)
+            -> Result<std::optional<MemoryRecord>> {
+            auto result = Impl::find_current_claim(db, scope, kind, key, deadline);
+            if (!result || !result.value())
+                return result;
+            const std::vector<MemoryRecord> records{*result.value()};
+            if (auto renewed = impl_->renew_recalled(db, records); !renewed)
+                return renewed.error();
+            return result;
         });
 }
 
 Result<WorldFactLookup> SqliteMemoryStore::lookup_world_fact(const WorldFactQuery &query) const {
     return impl_->run<WorldFactLookup>(
-        [query](sqlite3 *db) { return Impl::lookup_world_fact(db, query); });
+        [this, query](sqlite3 *db) -> Result<WorldFactLookup> {
+            auto result = Impl::lookup_world_fact(db, query);
+            if (!result || !result.value().record)
+                return result;
+            const std::vector<MemoryRecord> records{*result.value().record};
+            if (auto renewed = impl_->renew_recalled(db, records); !renewed)
+                return renewed.error();
+            return result;
+        });
 }
 
 Result<std::optional<MemoryRecord>> SqliteMemoryStore::get(MemoryId record,
