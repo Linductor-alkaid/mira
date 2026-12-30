@@ -49,6 +49,12 @@ Result<ServiceStorage> ServiceStorage::open(const ServiceConfig &config) {
         SqliteMemoryStore::open(config.executor, std::move(memory_options), artifacts.get());
     if (!memory)
         return memory.error();
+    std::shared_ptr<SqliteMemoryStore> store = std::move(memory).value();
+    SqliteSocialDirectoryOptions social_options;
+    social_options.path = root / "social.db";
+    auto social = SqliteSocialDirectory::open(config.executor, std::move(social_options), store);
+    if (!social)
+        return social.error();
     // The log is indexed in memory. Bound its bytes, not the number of events.
     auto events = std::make_shared<FileEventStore>(root / "events", 0, config.memory_bytes);
     // flush also recovers the log and rejects a read-only recovery result.
@@ -62,22 +68,14 @@ Result<ServiceStorage> ServiceStorage::open(const ServiceConfig &config) {
     principal.identity_version = 1;
     return ServiceStorage{RuntimeId{config.agent_id}, std::move(principal),
                           std::move(goals).value(),   std::move(artifacts),
-                          std::move(memory).value(),  std::move(events)};
+                          std::move(store),           std::move(events),
+                          std::move(social).value()};
 }
 
 TaskAgentRuntimeConfig ServiceStorage::task_config() const {
     TaskAgentRuntimeConfig config;
     config.events = events;
     config.artifacts = artifacts;
-    return config;
-}
-
-MemoryAgentRuntimeConfig ServiceStorage::memory_config() const {
-    MemoryAgentRuntimeConfig config;
-    config.events = events;
-    config.memory = memory;
-    config.service.artifacts = artifacts;
-    config.service.durable_record_pages = true;
     return config;
 }
 
@@ -89,12 +87,15 @@ Result<void> ServiceStorage::close() {
         return {};
     if (auto flushed = events->flush(Durability::ProcessCrash); !flushed)
         return flushed.error();
+    if (auto closed = social->close(); !closed)
+        return closed.error();
     if (auto closed = memory->close(); !closed)
         return closed.error();
     if (auto closed = goals->close(); !closed)
         return closed.error();
     // StoreChannel::close drains the worker; the stores own the SQLite handles.
     events.reset();
+    social.reset();
     memory.reset();
     artifacts.reset();
     goals.reset();

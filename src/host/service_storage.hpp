@@ -4,6 +4,7 @@
 #include <mira/runtime.hpp>
 #include <mira/sqlite_goal_store.hpp>
 #include <mira/sqlite_memory_store.hpp>
+#include <mira/sqlite_social_directory.hpp>
 
 #include <map>
 #include <mutex>
@@ -70,6 +71,7 @@ struct ServiceStorage final {
     std::shared_ptr<FileArtifactStore> artifacts;
     std::shared_ptr<SqliteMemoryStore> memory;
     std::shared_ptr<FileEventStore> events;
+    std::shared_ptr<SqliteSocialDirectory> social;
     std::unique_ptr<std::timed_mutex> intake = std::make_unique<std::timed_mutex>();
 
     std::shared_ptr<PublicationOrder> order = std::make_shared<PublicationOrder>();

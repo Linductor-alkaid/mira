@@ -357,7 +357,12 @@ JsonValue model_event_time(const EventEnvelope &event) {
     return text;
 }
 
-JsonValue model_event_data(const EventEnvelope &event) {
+JsonValue model_event_data(const MemoryAgentInput &input, const EventEnvelope &event) {
+    if (auto it = input.speech.find(event.event_id); it != input.speech.end()) {
+        auto message = it->second.message;
+        message.set("speaker", it->second.speaker.object.to_string());
+        return message;
+    }
     auto data = parse_json(event.payload.data);
     if (!data)
         return JsonValue{event.payload.data};
@@ -419,7 +424,7 @@ MemoryAgentProcessor make_model_memory_agent(kairo::Executor &executor,
             events.emplace_back(JsonValue::Object{{"index", static_cast<std::int64_t>(i)},
                                                   {"event_time_utc", model_event_time(input.events[i])},
                                                   {"type", input.events[i].payload.type},
-                                                  {"data", model_event_data(input.events[i])}});
+                                                  {"data", model_event_data(input, input.events[i])}});
         for (const auto &experience : input.experiences) {
             const auto event = std::find_if(
                 input.events.begin(), input.events.end(), [&](const EventEnvelope &candidate) {

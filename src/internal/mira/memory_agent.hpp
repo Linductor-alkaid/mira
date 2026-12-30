@@ -7,10 +7,12 @@
 #include <mira/memory_work.hpp>
 #include <mira/model_context_admission.hpp>
 #include <mira/security.hpp>
+#include <mira/social_identity.hpp>
 
 #include <chrono>
 #include <functional>
 #include <future>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -170,6 +172,12 @@ struct MemoryAgentInput final {
     std::vector<BehaviorExperienceEntry> experiences;
     std::vector<ModelInputItem> history;
     std::vector<std::string> user_constraints;
+    // Bound to the event cited by the model, never to the last sender in a batch.
+    struct Speech {
+        SocialObjectKey speaker;
+        JsonValue message;
+    };
+    std::map<EventId, Speech> speech{};
 };
 // Runs on the service's managed I/O worker, with cooperative cancellation.
 // Output is only a proposal. No direct storage/role/authority capabilities.
@@ -267,6 +275,8 @@ struct MemoryAgentConfig final {
     // Recover Record page progress per work and exact write scope. Requires
     // an indexed, ProcessCrash-capable event store and one owner per work.
     bool durable_record_pages = false;
+    std::function<Result<std::optional<MemoryAgentInput::Speech>>(const EventEnvelope &)>
+        resolve_speech{};
 };
 
 // DEC-101: host owner, not a perpetual child of the frontend run. Stores and

@@ -21,6 +21,7 @@ struct DeploymentScript final {
     SubagentProbeProvider tasks{profile, task};
     std::string memory_reply;
     std::function<void()> episode_proposed;
+    std::function<void(const JsonValue &)> memory_event;
     std::atomic<int> created{}, inferred{}, memory_calls{};
 };
 
@@ -61,6 +62,8 @@ class DeploymentProvider final : public IModelProvider {
                 if (!events || !events->as_array())
                     continue;
                 for (const auto &event : *events->as_array()) {
+                    if (script_.memory_event)
+                        script_.memory_event(event);
                     const auto *type = event.find("type");
                     const auto *data = event.find("data");
                     if (!type || *type != JsonValue{"MiraTaskAgentSettled"} || !data ||

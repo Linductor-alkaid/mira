@@ -154,6 +154,58 @@ AgentRoleRuntimeConfig ServiceStorage::role_config() const {
     return config;
 }
 
+MemoryAgentRuntimeConfig ServiceStorage::memory_config() const {
+    MemoryAgentRuntimeConfig config;
+    config.events = events;
+    config.memory = memory;
+    config.service.artifacts = artifacts;
+    config.service.durable_record_pages = true;
+    config.service.resolve_speech =
+        [log = events, directory = social, runtime = runtime_id](
+            const EventEnvelope &event) -> Result<std::optional<MemoryAgentInput::Speech>> {
+        const auto data = parse_json(event.payload.data);
+        const auto *detail = data ? data.value().find("detail") : nullptr;
+        if (!detail)
+            return service_error(ErrorCode::DataLoss, "missing role message detail");
+        const auto *digest = detail->find("original_digest");
+        if (!digest) // Internal role messages have no accepted original, even if they quote one.
+            return std::optional<MemoryAgentInput::Speech>{};
+        const auto *text = detail->find("text");
+        if (!text || !text->is_string())
+            return service_error(ErrorCode::DataLoss, "missing external message");
+        auto message = parse_json(*text->as_string());
+        const auto *input = message ? message.value().find("input") : nullptr;
+        const auto *source = input ? input->find("source") : nullptr;
+        const auto *channel = input ? input->find("channel") : nullptr;
+        const auto *id = input ? input->find("input_id") : nullptr;
+        if (!source || !source->is_string() || !channel || !channel->is_string() || !id ||
+            !id->is_string())
+            return service_error(ErrorCode::DataLoss, "missing external message source");
+        // Verify the account against the intake receipt without reloading a long original.
+        const auto receipt = acceptance_id(
+            runtime, {{*source->as_string(), *channel->as_string(), {}}, *id->as_string()});
+        const auto accepted = log->find(receipt);
+        if (!accepted)
+            return accepted.error();
+        if (!accepted.value())
+            return service_error(ErrorCode::DataLoss, "missing external message receipt");
+        auto original = intake_reference(*accepted.value(), runtime);
+        if (!original || *digest != JsonValue{original.value().digest.to_string()})
+            return service_error(ErrorCode::DataLoss, "external message receipt mismatch");
+        const auto key = to_json_string(JsonValue::Array{*channel, *source});
+        if (const auto *received = detail->find("received_at_ns"))
+            message.value().set("received_at_ns", *received);
+        auto binding = directory->observe_account(
+            {TenantId{runtime.value}, runtime.value},
+            {"mira.intake", context_asset_id_from_seed(key).value}, receipt);
+        if (!binding)
+            return binding.error();
+        return std::optional{
+            MemoryAgentInput::Speech{binding.value().object, std::move(message).value()}};
+    };
+    return config;
+}
+
 Result<PendingWork> ServiceStorage::pending_work() {
     PendingWork work;
     const std::lock_guard lock(*intake);

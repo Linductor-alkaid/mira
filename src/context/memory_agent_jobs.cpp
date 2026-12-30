@@ -797,6 +797,19 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
             return error(ErrorCode::SafetyRejected, "memory source contains forbidden content");
     MemoryAgentProposal proposal;
     if (processor) {
+        if (config.resolve_speech) {
+            for (const auto &event : input.events) {
+                if (event.payload.type != "RoleMessageInjected")
+                    continue;
+                if (auto ready = interrupted(); !ready)
+                    return ready.error();
+                auto speech = config.resolve_speech(event);
+                if (!speech)
+                    return speech.error();
+                if (speech.value())
+                    input.speech.emplace(event.event_id, std::move(*speech.value()));
+            }
+        }
         auto proposed = processor(input, context);
         if (!proposed)
             return proposed.error();
