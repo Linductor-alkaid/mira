@@ -1,6 +1,7 @@
-#include "context_text.hpp"
+#include "context_support.hpp"
 #include "memory_agent_support.hpp"
 
+#include <mira/commitment_service.hpp>
 #include <mira/context_retrieval.hpp>
 
 #include <algorithm>
@@ -108,6 +109,43 @@ class ProposedMemories final : public IConsolidationModel {
     }
 };
 } // namespace
+
+ContextItemId goal_context_id(const CommitmentSnapshot &goal) {
+    return ContextItemId{context_asset_id_from_seed("mira.memory.goal|" + goal.id).value};
+}
+
+std::vector<ContextItem> recall_goal_context(std::span<const CommitmentSnapshot> goals,
+                                             std::string_view query,
+                                             const std::set<ContextItemId> &retained) {
+    const auto tokens = context_support::tokenize(query);
+    const std::set<std::string> terms(tokens.begin(), tokens.end());
+    const auto now = Timestamp::now().wall;
+    std::vector<ContextItem> items;
+    for (const auto &goal : goals) {
+        if (goal.state == CommitmentLifecycleState::Erased ||
+            (goal.state == CommitmentLifecycleState::Pending && goal.expires_at &&
+             *goal.expires_at <= now))
+            continue;
+        const auto id = goal_context_id(goal);
+        if (!retained.contains(id) && query.find(goal.id) == std::string_view::npos &&
+            !std::ranges::any_of(context_support::tokenize(goal.title),
+                                 [&](const auto &word) { return terms.contains(word); }))
+            continue;
+        // Review and due messages can already carry this exact snapshot. A
+        // newer revision or a different occurrence must still be visible.
+        const auto snapshot = to_json_string(commitment_json(goal));
+        if (query.find(snapshot) != std::string_view::npos)
+            continue;
+        ContextItem item;
+        item.id = id;
+        item.kind = ContextItemKind::RetrievedMemory;
+        item.authority = ContextAuthority::RetrievedMemory;
+        item.content.emplace_back(
+            TextPart{"[recalled goal snapshot] " + snapshot, Sensitivity::Sensitive});
+        items.push_back(std::move(item));
+    }
+    return items;
+}
 
 Result<std::vector<ContextItem>>
 MemoryAgentService::recall_agent_context(const PrincipalContext &principal,

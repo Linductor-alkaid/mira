@@ -67,14 +67,18 @@ void AgentRoleRuntime::begin_role_context_generation(AgentRole role) {
         return;
     ++active->context_generation;
     active->context_removed.clear();
+    for (const auto &id : active->goal_items)
+        active->context_items.erase(id);
+    active->goal_items.clear();
     std::erase_if(active->context_items, [&](const auto &entry) {
         return entry.second.kind == ContextItemKind::RetrievedMemory &&
                !active->context_retained.contains(entry.first);
     });
 }
 
-Result<std::vector<ContextItemId>> AgentRoleRuntime::refresh_role_context(AgentRole role,
-                                                                          std::string query) {
+Result<std::vector<ContextItemId>> AgentRoleRuntime::refresh_role_context(
+    AgentRole role, std::string query, const OperationContext &context, bool new_message) {
+    std::set<ContextItemId> retained;
     std::shared_ptr<MemoryAgentService> memory;
     PrincipalContext principal;
     if (query.empty())
@@ -93,6 +97,8 @@ Result<std::vector<ContextItemId>> AgentRoleRuntime::refresh_role_context(AgentR
             return std::vector<ContextItemId>{};
         if (memory)
             principal = *memory_principal_;
+        if (new_message && role == AgentRole::Decision)
+            retained = active->context_retained;
         history = active->history;
         removed = active->context_removed;
         generation = active->context_generation;
@@ -107,6 +113,18 @@ Result<std::vector<ContextItemId>> AgentRoleRuntime::refresh_role_context(AgentR
         if (!recalled)
             return recalled.error();
         candidates = std::move(recalled).value();
+    }
+    std::set<ContextItemId> goals;
+    if (memory && role == AgentRole::Decision && commitments_) {
+        auto listed = commitments_->list(context);
+        if (!listed)
+            return listed.error();
+        auto matches = recall_goal_context(listed.value(), context_query.text, retained);
+        for (auto &item : matches) {
+            goals.insert(item.id);
+            item.sequence = candidates.size();
+            candidates.push_back(std::move(item));
+        }
     }
     if (context_retriever_) {
         auto retrieved = context_retriever_->retrieve(context_query, context_retrieval_budget_);
@@ -157,6 +175,8 @@ Result<std::vector<ContextItemId>> AgentRoleRuntime::refresh_role_context(AgentR
             if (active->context_retained.contains(item.id))
                 item.priority = ContextPriority::High;
             const auto id = item.id;
+            if (goals.contains(id))
+                active->goal_items.insert(id);
             active->context_items.insert_or_assign(id, std::move(item));
             ids.push_back(id);
         }
@@ -171,7 +191,7 @@ Result<JsonValue> AgentRoleRuntime::recall_role_context(AgentRole role, std::str
     if (context.cancelled_or_expired(Timestamp::now()))
         return role_error(context.cancelled() ? ErrorCode::Cancelled : ErrorCode::DeadlineExceeded,
                           "context recall was interrupted");
-    auto ids = refresh_role_context(role, std::move(query));
+    auto ids = refresh_role_context(role, std::move(query), context, false);
     if (!ids)
         return ids.error();
     JsonValue::Array recalled;
@@ -405,7 +425,9 @@ Result<void> AgentRoleRuntime::persist_role_checkpoint(AgentRole role, bool sett
     const auto task = active->spec.task_id;
     const std::vector<ModelInputItem> history(
         active->history.begin() + static_cast<std::ptrdiff_t>(release), active->history.end());
-    const auto context_items = active->context_items;
+    auto context_items = active->context_items;
+    for (const auto &id : active->goal_items)
+        context_items.erase(id);
     const auto context_removed = active->context_removed;
     const auto context_retained = active->context_retained;
     const auto context_generation = active->context_generation;

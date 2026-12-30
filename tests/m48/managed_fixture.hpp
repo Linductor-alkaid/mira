@@ -20,6 +20,15 @@ struct PublicDeployment final {
     }
 };
 
+// Recalled context may follow the native tool exchange in the model request.
+const ToolResultPart *receipt(const ModelRequest &request) {
+    for (auto it = request.input.rbegin(); it != request.input.rend(); ++it)
+        for (auto &part : it->content)
+            if (const auto *r = std::get_if<ToolResultPart>(&part))
+                return r;
+    return nullptr;
+}
+
 bool completed(ManagedConversation &service, const IntakeReceipt &receipt) {
     if (!receipt.acceptance || receipt.reason)
         return false;

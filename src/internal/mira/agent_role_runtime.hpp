@@ -184,6 +184,8 @@ class AgentRoleRuntime final : public std::enable_shared_from_this<AgentRoleRunt
         std::map<ContextItemId, ContextItem> context_items;
         std::map<ContextItemId, std::uint64_t> context_removed;
         std::set<ContextItemId> context_retained;
+        // Goal projections last one generation. Only retained IDs survive checkpoints.
+        std::set<ContextItemId> goal_items;
         std::uint64_t context_generation = 0;
         std::optional<MemoryWorkId> memory_work_id;
     };
@@ -213,8 +215,8 @@ class AgentRoleRuntime final : public std::enable_shared_from_this<AgentRoleRunt
     [[nodiscard]] Result<void> release_role_history_window(
         AgentRole role, const ConversationLoopResult &result, std::size_t recorded_end,
         const OperationContext &context);
-    [[nodiscard]] Result<std::vector<ContextItemId>> refresh_role_context(AgentRole role,
-                                                                           std::string query);
+    [[nodiscard]] Result<std::vector<ContextItemId>> refresh_role_context(
+        AgentRole role, std::string query, const OperationContext &context, bool new_message);
     [[nodiscard]] Result<JsonValue> recall_role_context(AgentRole role, std::string query,
                                                         const OperationContext &context);
     [[nodiscard]] Result<JsonValue> retain_role_context(AgentRole role, std::string item_id,

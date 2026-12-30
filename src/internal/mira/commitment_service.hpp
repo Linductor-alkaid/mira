@@ -48,6 +48,8 @@ struct CommitmentSnapshot final {
     bool autonomous = false;
 };
 
+[[nodiscard]] JsonValue commitment_json(const CommitmentSnapshot &commitment);
+
 struct CommitmentAdjustment final {
     std::string id;
     std::uint64_t expected_revision = 0;

@@ -29,6 +29,8 @@ const char *commitment_state_name(CommitmentLifecycleState state) noexcept {
     return "unknown";
 }
 
+} // namespace
+
 JsonValue commitment_json(const CommitmentSnapshot &commitment) {
     JsonValue::Object object{{"id", commitment.id},
                              {"revision", static_cast<std::int64_t>(commitment.revision)},
@@ -67,6 +69,7 @@ JsonValue commitment_json(const CommitmentSnapshot &commitment) {
     return JsonValue{std::move(object)};
 }
 
+namespace {
 Result<std::uint64_t> required_revision(const JsonValue &args) {
     const auto *revision = args.find("revision");
     if (!revision || !revision->as_integer() || *revision->as_integer() <= 0)
@@ -104,6 +107,12 @@ Result<JsonValue> AgentRoleRuntime::list_commitments(const OperationContext &con
 Result<JsonValue> AgentRoleRuntime::commitment_result(Result<CommitmentMutationReceipt> result) {
     if (!result)
         return result.error();
+    // The tool receipt supersedes any recalled snapshot in this turn. A retained
+    // reference will resolve against the owner again on the next association.
+    {
+        const std::lock_guard lock(mutex_);
+        decision_active_.context_items.erase(goal_context_id(result.value().commitment));
+    }
     // A last-occurrence skip can exhaust the snapshot. Return the current revision.
     resume_calendar(result.value().commitment);
     restore_commitment_due_schedule();

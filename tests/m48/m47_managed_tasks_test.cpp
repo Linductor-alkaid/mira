@@ -70,13 +70,6 @@ bool reached(SubagentProbe &probe, size_t n) {
     std::unique_lock lock(probe.mutex);
     return probe.cv.wait_for(lock, 5s, [&] { return probe.requests.size() >= n; });
 }
-const ToolResultPart *receipt(const ModelRequest &request) {
-    for (auto it = request.input.rbegin(); it != request.input.rend(); ++it)
-        for (auto &part : it->content)
-            if (const auto *r = std::get_if<ToolResultPart>(&part))
-                return r;
-    return nullptr;
-}
 int register_goal(PublicDeployment &d, JsonValue &goal, bool autonomous, bool recurring = false) {
     auto &decision = *d.script.decision;
     decision.resolve_tool_names = true;
@@ -617,8 +610,113 @@ int resume_selected_memory() {
     }
     return 0;
 }
+int recall_goal(bool autonomous) {
+    PublicDeployment d;
+    JsonValue original;
+    MIRA_CHECK(register_goal(d, original, autonomous) == 0);
+    auto &outward = *d.script.outward;
+    auto &decision = *d.script.decision;
+    const auto recall = commitment_tool_call("context_recall", R"({"query":"INVENTORY"})");
+    if (!autonomous) {
+        outward.script.push_back(recall);
+        outward.script.push_back(send_message_call("decision", "Check inventory please"));
+        outward.script.push_back(text_response("noted"));
+    }
+    decision.script.push_back(recall);
+    decision.continuation = [](const ModelRequest &request) {
+        auto *last = receipt(request);
+        const auto *items = last ? last->result.find("recalled") : nullptr;
+        if (items && items->as_array() && items->as_array()->size() == 1) {
+            const auto *id = items->as_array()->front().find("context_id");
+            if (id)
+                return commitment_tool_call("context_retain",
+                                            to_json_string(JsonValue::Object{{"context_id", *id}}));
+        }
+        return text_response("noted");
+    };
+    auto opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened);
+    if (!autonomous)
+        MIRA_CHECK(completed(*opened.value(), opened.value()->receive(d.second, wait_limit())));
+    MIRA_CHECK(reached(decision, 6));
+    MIRA_CHECK(opened.value()->close(wait_limit()));
+    const auto first = decision.recorded();
+    const auto initial = "[recalled goal snapshot] " + to_json_string(original);
+    if (!autonomous) {
+        const auto external = outward.recorded();
+        MIRA_CHECK(external.size() >= 4 && receipt(external[3]) &&
+                   receipt(external[3])->result.find("recalled") &&
+                   *receipt(external[3])->result.find("recalled") == JsonValue{JsonValue::Array{}});
+        MIRA_CHECK(request_text(first[3]).find(initial) != std::string::npos);
+    } else {
+        MIRA_CHECK(request_text(first[3]).find("Review pending goal:") != std::string::npos);
+        MIRA_CHECK(request_text(first[3]).find(initial) == std::string::npos);
+    }
+    const auto *hit = receipt(first[4]);
+    MIRA_CHECK(hit && hit->result.find("recalled") && hit->result.find("recalled")->as_array());
+    const auto &items = *hit->result.find("recalled")->as_array();
+    MIRA_CHECK(items.size() == 1 && items.front().find("text") &&
+               *items.front().find("text") == JsonValue{initial});
+    MIRA_CHECK(receipt(first[5]) && !receipt(first[5])->failed);
+
+    // Change the owner while the service is closed. Replaying the retained text
+    // instead of resolving the reference would now give the wrong title and revision.
+    JsonValue changed;
+    {
+        auto storage = ServiceStorage::open(d.config);
+        MIRA_CHECK(storage);
+        auto owner = SqliteCommitmentService::for_deployment(*storage.value().goals)(
+            storage.value().principal);
+        CommitmentAdjustment edit;
+        edit.id = *original.find("id")->as_string();
+        edit.expected_revision = 1;
+        edit.title = "核对仓库";
+        auto result = owner->adjust(edit, EventId::generate(), {});
+        MIRA_CHECK(result && result.value().commitment.revision == 2);
+        changed = commitment_json(result.value().commitment);
+        MemoryQuery query;
+        query.scopes = {{MemoryScopeKind::Agent, "mira", d.config.agent_id.to_string()}};
+        auto rows = storage.value().memory->query(query);
+        MIRA_CHECK(rows && rows.value().records.empty());
+        MIRA_CHECK(storage.value().close());
+    }
+    decision.continuation = {};
+    decision.script.resize(6);
+    decision.script.push_back(commitment_tool_call("context_recall", R"({"query":"inventory"})"));
+    decision.script.push_back(bound(changed, "commitment_cancel", {{"notify", false}}));
+    decision.script.push_back(commitment_tool_call("context_recall", R"({"query":"查看仓库"})"));
+    decision.script.push_back(text_response("checked"));
+    if (!autonomous) {
+        outward.script.push_back(send_message_call("decision", "anything else?"));
+        outward.script.push_back(text_response("noted"));
+    }
+    opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened);
+    if (!autonomous)
+        MIRA_CHECK(completed(*opened.value(), opened.value()->receive({{d.chat, "3"}, "hello", {}},
+                                                                     wait_limit())));
+    MIRA_CHECK(reached(decision, 10));
+    MIRA_CHECK(opened.value()->close(wait_limit()));
+    const auto after = decision.recorded();
+    const auto current = "[recalled goal snapshot] " + to_json_string(changed);
+    MIRA_CHECK(request_text(after[6]).find(initial) == std::string::npos);
+    MIRA_CHECK((request_text(after[6]).find(current) != std::string::npos) == !autonomous);
+    MIRA_CHECK(receipt(after[7]) && receipt(after[7])->result.find("recalled") &&
+               *receipt(after[7])->result.find("recalled") == JsonValue{JsonValue::Array{}});
+    MIRA_CHECK(request_text(after[8]).find(current) == std::string::npos);
+    auto *cancelled = receipt(after[8]);
+    MIRA_CHECK(cancelled && !cancelled->failed && cancelled->result.find("commitment"));
+    const auto &terminal = *cancelled->result.find("commitment");
+    MIRA_CHECK(terminal.find("state") && *terminal.find("state") == JsonValue{"cancelled"});
+    MIRA_CHECK(request_text(after[9]).find("[recalled goal snapshot] " + to_json_string(terminal)) !=
+               std::string::npos);
+    MIRA_CHECK(!logged(journal(d), "MiraGoalTaskStarted") && d.script.memory_calls == 0);
+    return 0;
+}
 } // namespace
 int main() {
+    MIRA_CHECK(recall_goal(false) == 0);
+    MIRA_CHECK(recall_goal(true) == 0);
     MIRA_CHECK(resume_selected_memory() == 0);
     MIRA_CHECK(direct_replies() == 0);
     MIRA_CHECK(parent_child() == 0);

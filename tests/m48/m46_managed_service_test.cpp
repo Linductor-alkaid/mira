@@ -538,8 +538,8 @@ int due_report_delivery(DeliveryState channel_state) {
         text_response("scheduled"), create_task_call(job), text_response("started"),
         commitment_tool_call("commitment_list", "{}")};
     decision.continuation = [](const ModelRequest &request) {
-        const auto *receipt = std::get_if<ToolResultPart>(&request.input.back().content.back());
-        const auto *items = receipt ? receipt->result.find("commitments") : nullptr;
+        const auto *last = receipt(request);
+        const auto *items = last ? last->result.find("commitments") : nullptr;
         if (items && items->as_array() && items->as_array()->size() == 1 &&
             request_text(request).find("report delivered: ") != std::string::npos) {
             const auto &item = items->as_array()->front();
@@ -606,7 +606,7 @@ int due_report_delivery(DeliveryState channel_state) {
     const auto start = notice.find("Commitment due notification");
     MIRA_CHECK(start != std::string::npos &&
                notice.find(goal_record.key.id.to_string(), start) != std::string::npos);
-    const auto *list = std::get_if<ToolResultPart>(&choices[5].input.back().content.back());
+    const auto *list = receipt(choices[5]);
     const auto *items = list ? list->result.find("commitments") : nullptr;
     MIRA_CHECK(items && items->as_array() && items->as_array()->size() == 1);
     const auto &pending = items->as_array()->front();
@@ -722,8 +722,7 @@ int recurring_task_after_reopen() {
     // Neither the skipped occurrence nor replaying the first on open may add a task.
     std::set<std::string> started;
     for (const auto request : {3u, 6u}) {
-        const auto *result =
-            std::get_if<ToolResultPart>(&choices[request].input.back().content.back());
+        const auto *result = receipt(choices[request]);
         const auto *id = result ? result->result.find("task_id") : nullptr;
         MIRA_CHECK(id && id->as_string() && started.insert(*id->as_string()).second);
     }
@@ -979,11 +978,14 @@ int weekly_due_on_open(bool extend) {
     const auto requests = decision.recorded();
     MIRA_CHECK(requests.size() == 2 && d.script.task->recorded().empty() &&
                d.script.outward->recorded().empty());
-    const auto *result = std::get_if<ToolResultPart>(&requests.back().input.back().content.back());
+    const auto *result = receipt(requests.back());
     const auto *list = result ? result->result.find("commitments") : nullptr;
     MIRA_CHECK(list && list->as_array() && list->as_array()->size() == 1);
     const auto *paused = list->as_array()->front().find("calendar_paused");
     MIRA_CHECK(paused && *paused == JsonValue{true});
+    // The notification describes the elapsed occurrence, not the now-paused plan.
+    const auto current = "[recalled goal snapshot] " + to_json_string(list->as_array()->front());
+    MIRA_CHECK(request_text(requests.front()).find(current) != std::string::npos);
     if (extend) {
         auto reopened = ManagedConversation::open(d.config);
         MIRA_CHECK(reopened &&

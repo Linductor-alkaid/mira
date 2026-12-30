@@ -13,6 +13,7 @@
 #include <future>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -24,6 +25,13 @@ class Executor;
 namespace mira {
 class IUserInputSink;
 class IConversationContextIndex;
+struct CommitmentSnapshot;
+
+// Read-only projections of the deployment's goals, never ordinary Record candidates.
+[[nodiscard]] ContextItemId goal_context_id(const CommitmentSnapshot &goal);
+[[nodiscard]] std::vector<ContextItem>
+recall_goal_context(std::span<const CommitmentSnapshot> goals, std::string_view query,
+                    const std::set<ContextItemId> &retained);
 
 // Stable internal scope mapping, domain-separated by tenant and identity.
 [[nodiscard]] MemoryScope memory_user_scope(const PrincipalContext &principal);

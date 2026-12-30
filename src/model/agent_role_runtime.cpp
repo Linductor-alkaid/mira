@@ -834,7 +834,7 @@ void AgentRoleRuntime::refresh_message_context(AgentRole role, const std::string
     auto query = message_body(content);
     if (query.empty())
         return;
-    if (auto refreshed = refresh_role_context(role, std::move(query)); !refreshed)
+    if (auto refreshed = refresh_role_context(role, std::move(query), caller, true); !refreshed)
         (void)append_event("MiraAgentContextRetrievalDegraded",
                            JsonValue::Object{{"role", agent_role_name(role)},
                                              {"reason", refreshed.error().safe_message}},
