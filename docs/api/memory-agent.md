@@ -177,9 +177,10 @@ foreground=true 的操作可以通过 continuation_source 自动回流有界状�
 等待必须运行在受管 I/O worker，不能把长等待塞到有限任务池。非 foreground 的后台
 提取不会拖住父任务终态。
 
-## 汇总六类写入结果
+## 汇总批处理写入结果
 
-授权宿主可用 `mira/memory_recording_report.hpp` 在完成各所有者的操作后汇总回执。
+内部 `memory_recording_report.hpp` 汇总事件、社会、世界、目标和技能五类回执。产品仍有六类记忆；
+[Mira 自我记忆](model-agent-loop.md#mira-自我记忆)由决策智能体修订，不经过批处理或宿主审批。
 
 ```cpp
 MemoryRecordingReport recording;
@@ -191,21 +192,20 @@ for (const auto &attempt : recording.attempts()) {
 }
 ```
 
-`attempts()` 按收集顺序提供六类入口结果，`totals(system)` 按类别汇总候选处置。
+`attempts()` 按收集顺序提供各入口结果，`totals(system)` 按类别汇总候选处置。
 `counts` 区分实际生效 `applied`、无变更
 `unchanged`、待审批、拒绝、未解析及截断。`replayed` 是已经解释为无变更或待审批的
-幂等重放子集。人格建议的待审回执计为待审批。事件入口还保留 Record 的 `more_pending`。
-入口报错保留 `ErrorCode` 和原错误的 `retryable` 标记，供宿主一起查看已完成的其他结果。
-类型化回执中的证据、具体记录和版本仍由原入口提供。`memory_result` 与宿主接口共用
+幂等重放子集。事件入口还保留 Record 的 `more_pending`。
+入口报错保留 `ErrorCode` 和原错误的 `retryable` 标记，供调用方一起查看已完成的其他结果。
+类型化回执中的证据、具体记录和版本仍由原入口提供。`memory_result` 沿用
 Record 的计数语义，发布在 `recording_counts`。见 [DEC-178](../decisions/DEC-178-memory-recording-receipts.md)。
 
-### 按批处理六类候选
+### 按批处理候选
 
-`mira/memory_recording_batch.hpp` 为宿主提供已归类候选的处理入口。安装包消费者链接
-`Mira::core`、`Mira::state_store` 和 `Mira::workflow`。宿主在交互结算及输入对账后提供
-Record 的当前工作和范围，其他类提供各自的证据定位及当前授权。包含 Record 的批次运行在
-宿主已有的 Executor 阻塞 worker 上，以便提取处理器使用有限任务池。下例在该 worker
-内部处理一个 Record 和一组已索引消息的画像候选。
+`memory_recording_batch.hpp` 是内部辅助代码，不是安装包接口或正式服务的独立入口。
+调用方提供 Record 的工作标识和范围，其他类提供各自的证据定位及当前授权。包含 Record 的批次
+运行在 Executor 阻塞 worker 上，以便提取处理器使用有限任务池。下例处理一个 Record 和一组
+已索引消息的画像候选。
 
 ```cpp
 MemoryRecordingOwners owners{*events};
@@ -213,18 +213,18 @@ owners.event_memory = &memory_agent;
 owners.social = directory.get();
 owners.authorize_social = authorize_indexed_message;
 const std::array<MemoryRecordingCandidate, 2> candidates{
-    EventRecordingCandidate{session_scope, kMaxRecordPagesPerJob},
+    EventRecordingCandidate{work_id, session_scope, kMaxRecordPagesPerJob},
     SocialAttributeRecordingCandidate{environment, message, validated_attributes},
 };
 const auto batch = record_memory_batch(owners, candidates, operation);
 ```
 
 同一批次复用当前会话及操作，也保留 Record 的可选版本约束。社交授权回调按具体环境和
-消息检查宿主的当前权限；宿主维持所有者及授权依赖直到结果返回。批次上限为 32 个条目，
+消息检查当前权限；调用方维持所有者及授权依赖直到结果返回。批次上限为 32 个条目，
 超限直接返回 `ResourceExhausted`。`outcomes` 按原顺序保留已处理条目的类型化回执或
 错误，`report` 提供同顺序汇总。某条出现错误时仍可处理后续条目。操作取消或到期时停止
 发出后续写入，`interruption` 说明原因，`outcomes.size()` 指向第一个尚未处理的位置。
-候选的证据校验、幂等和待处理状态沿各所有者契约。默认触发及重启续办归 M30-38。
+候选的证据校验、幂等和待处理状态沿各所有者契约。
 见 [DEC-179](../decisions/DEC-179-memory-recording-batches.md)。
 
 ## 修订、删除与关闭

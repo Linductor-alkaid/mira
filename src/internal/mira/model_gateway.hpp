@@ -1,6 +1,5 @@
 #pragma once
 
-#include <mira/agent_persona.hpp>
 #include <mira/event_store.hpp>
 #include <mira/model_budget.hpp>
 #include <mira/model_context_admission.hpp>
@@ -34,7 +33,6 @@ struct InferOptions final {
     bool capture_raw_response = false;
     ModelPreviewSink preview_sink{};
     ModelThinkingPreviewSink thinking_preview_sink{};
-    bool replace_default_conversation_system_with_persona = false;
     bool include_current_time = false;
 };
 
@@ -147,9 +145,6 @@ class ModelGateway final {
     // Configure before infer(). A bounded host callback, with no I/O or reentry.
     [[nodiscard]] bool has_memory_use_sink() const noexcept { return bool(memory_use_sink_); }
     void set_memory_use_sink(std::function<Result<void>(const MemoryUseReceipt &)> sink);
-    // Configure before infer(). Supplies only from current authenticated
-    // task bindings and an already loaded host-owned catalog.
-    void set_persona_supplier(AgentPersonaSupplier supplier);
 
     [[nodiscard]] Result<ModelCallOutcome> infer(const ModelRequest &request,
                                                  const OperationContext &context,
@@ -179,7 +174,6 @@ class ModelGateway final {
     SessionId session_;
     ModelContextSupplier context_supplier_;
     std::function<Result<void>(const MemoryUseReceipt &)> memory_use_sink_;
-    AgentPersonaSupplier persona_supplier_;
 };
 
 } // namespace mira

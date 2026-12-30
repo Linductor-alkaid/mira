@@ -1,6 +1,5 @@
 #pragma once
 
-#include <mira/agent_persona_suggestion.hpp>
 #include <mira/memory_agent.hpp>
 #include <mira/sqlite_goal_store.hpp>
 #include <mira/sqlite_social_directory.hpp>
@@ -13,7 +12,7 @@
 
 namespace mira {
 
-enum class MemoryRecordingSystem : std::uint8_t { Persona, Event, Social, World, Goal, Skill };
+enum class MemoryRecordingSystem : std::uint8_t { Event, Social, World, Goal, Skill };
 
 struct MemoryRecordingAttempt final {
     MemoryRecordingSystem system;
@@ -23,19 +22,10 @@ struct MemoryRecordingAttempt final {
     bool retryable = false; // The owner marked the error retryable.
 };
 
-// Host-side collection of settled owner results. One attempt per collection,
+// Internal collection of settled owner results. One attempt per collection,
 // in call order, so a failed attempt cannot erase preceding receipts.
 class MemoryRecordingReport final {
   public:
-    void collect(const Result<AgentPersonaSuggestionReceipt> &result) {
-        add(MemoryRecordingSystem::Persona, result, [](const auto &receipt) {
-            MemoryRecordingCounts counts;
-            counts.pending_approval = 1;
-            counts.replayed = receipt.idempotent_replay;
-            return counts;
-        });
-    }
-
     void collect(const Result<MemoryAgentResult> &result) {
         if (result && result.value().mode != MemoryAgentMode::Record) {
             attempts_.push_back(

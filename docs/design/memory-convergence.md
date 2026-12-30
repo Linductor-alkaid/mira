@@ -1,6 +1,6 @@
 # 记忆收敛：什么可以再想起，什么必须继续做
 
-> 状态：Accepted · 版本：1.2 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Accepted · 版本：1.3 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
 > 工作项：[M43-04](../plans/m43-convergence-plan.md) · 决策：[DEC-304](../decisions/DEC-304-memory-convergence.md)
 >
@@ -11,7 +11,7 @@
 不靠搜索“好”。这三件事可以共享来源，不能共用一个“本轮完成”标志。确认撤掉的是重复的历史装配和恢复调度，
 不是判断这三件事所需的证据。
 
-**实施进度**：[M48-05](../plans/m48-agent-architecture.md) 已接通事件来源、已结束阶段的后台整理与评分、补记和跨角色召回；[M46 §2.16](../plans/m46-conversation-capability.md) 已验证正式服务重开召回。[时间扫描](../api/managed-conversation.md)默认关闭，窗口和扫描间隔均为正才启用，不等于遗忘清扫。[B05-02a](../plans/b05-memory.md) 已撤 Mira 的部署者专属偏好链，未迁移旧记录，未改 Mirage。[B05-02b-2](memory-continuity.md#2-一条消息可以留下几件事m-01m-02) 由决策智能体修订自我，普通交谈和到期决策共读当前版，不恢复宿主人格配置链。下文 §1–3 是旧版审计和当时的裁撤规划，§4–5 的六类记忆、时态、遗忘及容量治理仍须按 B05 验收。
+**实施进度**：[M48-05](../plans/m48-agent-architecture.md) 已接通事件来源、已结束阶段的后台整理与评分、补记和跨角色召回；[M46 §2.16](../plans/m46-conversation-capability.md) 已验证正式服务重开召回。[时间扫描](../api/managed-conversation.md)默认关闭，窗口和扫描间隔均为正才启用，不等于遗忘清扫。[B05-02a](../plans/b05-memory.md) 已撤 Mira 的部署者专属偏好链，未迁移旧记录，未改 Mirage。[B05-02b-2](memory-continuity.md#2-一条消息可以留下几件事m-01m-02) 由决策智能体修订自我，普通交谈和到期决策共读当前版。[B05-02b-2a](../plans/b05-memory.md) 已删除宿主人格配置、送审及模型注入。下文 §1–3 是旧版审计和当时的裁撤规划，§4–5 的六类记忆、时态、遗忘及容量治理仍须按 B05 验收。
 
 ## 1. 静态事实：两个入口实际装了什么
 
@@ -32,7 +32,7 @@
 
 | 六类内容 | 当前能看到的读写与边界 | 新版保留的责任（已确认目标，不是现状） |
 | --- | --- | --- |
-| 人格与自我 | 可选绑定 290–311、414（`99fea7e6:src/host/managed_conversation_open.cpp:290`）给普通与到期网关同一提供者；[目录 44–73](../../src/model/agent_persona.cpp#L44)核对当前修订 | 两处使用同一自我；当前配置不等于人格变化史，也不能由发言人偏好改写 |
+| 人格与自我 | 可选绑定 290–311、414（`99fea7e6:src/host/managed_conversation_open.cpp:290`）给普通与到期网关同一提供者；旧目录（`99fea7e6:src/model/agent_persona.cpp:44–73`）核对当前修订 | 两处使用同一自我；当前配置不等于人格变化史，也不能由发言人偏好改写 |
 | 经历 | [确定性整理 42–75、202–218](../../src/context/memory_consolidation.cpp#L42)用结算事件生成 `conversation answered` 或任务完成候选 | 普通事项由记忆角色选记，实际社会效果必记；用操作结果核对对象、目的和结果 |
 | 社会对象 | 工具选择 520–530、533–560（`99fea7e6:src/host/managed_conversation.cpp:520`）把两种偏好选择都交给当前发言人的 `speaker.retain`；[目录 900–932](../../src/storage/sqlite_social_directory.cpp#L900)按账号找对象并复查绑定 | 部署者参与交谈时也是社会对象；保留认证、对象映射、关系与证据归属，不另建 User 画像 |
 | 世界知识 | [事实写入约束 111–142](../../src/context/world_fact.cpp#L111)及[按实体属性查询 1384–1434](../../src/storage/sqlite_memory_store.cpp#L1384)已有时态检查；自动召回不等于调用这条精确查询 | 复用状态与条件证据；有向图及转移执行留 M43-06，不能从命中推定眼前状态 |
@@ -87,7 +87,7 @@
 
 ### D. 使用回执、删除回执和文件预算各自只覆盖了一部分
 
-- **续期。** [网关 544–567](../../src/model/model_gateway.cpp#L544)按入选记录和响应状态生成回执，入口 998–1029（`99fea7e6:src/host/managed_conversation.cpp:998`）暂存后写回。
+- **续期。** [网关 410–437](../../src/model/model_gateway.cpp#L410)按入选记录和响应状态生成回执，入口 998–1029（`99fea7e6:src/host/managed_conversation.cpp:998`）暂存后写回。
   [使用表 56–61、96–101](../../src/storage/sqlite_memory_usage.hpp#L56)更新次数和 `last_used`；[写入 1044–1054](../../src/storage/sqlite_memory_store.cpp#L1044)缺省按记录时间给期限，
   [查询 1487](../../src/storage/sqlite_memory_store.cpp#L1487)和[清扫 2925–2928](../../src/storage/sqlite_memory_store.cpp#L2925)看 `expires_at`。
   **推断：** 已返回但被裁掉的命中会漏计；只改生成回执的位置也不会自动改变上述到期判断。世界事实的业务有效期不能随遗忘续期一起延长。

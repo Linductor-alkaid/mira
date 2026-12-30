@@ -5,51 +5,20 @@
 > `model_sse.hpp`、`model_dialect.hpp`、`model_transport.hpp`、`model_upload.hpp`、
 > `embedding_provider.hpp`、
 > `model_tool.hpp`、`model_digest.hpp`、`model_replay.hpp`、`mira/agent_loop.hpp`、
-> `mira/conversation_loop.hpp`、`mira/action_dispatcher.hpp`、`mira/agent_persona.hpp`、
-> `mira/agent_persona_suggestion.hpp`
+> `mira/conversation_loop.hpp`、`mira/action_dispatcher.hpp`
 
 模型层采用 API-first 设计：Core 依赖显式 HTTP 模型方言（OpenAI / Anthropic Messages），不依赖任何供应商
 SDK；凭据经 `SecretRef`/`ISecretResolver` 解析，绝不进入事件或源码
 （[DEC-007](../decisions/DEC-007-llm-api-protocol-strategy.md)）。
 
-## 宿主管理的人格（DEC-120）
+## Mira 自我记忆
 
-宿主验证并提交持久配置后，调用 `AgentPersonaCatalog::activate(key, revision)` 加载
-生效人格。key 由租户和稳定 Agent ID 组成。版本为正整数，指令上限 8 KiB；目录默认
-可存 64 个生效配置，宿主可在构造时指定容量。重复加载当前相同版本和正文幂等，当前
-版本对应不同正文会拒绝。回滚使用宿主恢复的已提交版本。每次更换或撤销都使上一次
-激活的快照永久失效。
+只有决策智能体通过内部工具 `revise_self` 提交 Mira 自己的完整描述 `description` 和当前版本
+`revision`（首次为 0）。写入成功后，对外智能体和决策智能体在下一次推理时从记忆上下文读取
+同一版本；没有修订就没有默认人格。外来发言不会直接改写自我。
 
-配置 `ModelGateway::set_persona_supplier` 后，宿主从已认证的 Task/Session/epoch
-绑定取得 key，再从目录读快照。探针绑定本次授权和任务归属的版本，替换或撤销后
-旧探针始终返回 false。供应器和探针均只做有界内存读取。空绑定表示该任务有意使用
-原始请求。对已绑定身份，生效版本
-缺失、探针失效、供应失败或上下文预算不足都会阻止发送。
-
-Gateway 按完整请求预算准入人格的 Internal System 项。当前人格接管 `ConversationLoop`
-默认 System 提示；显式宿主 `system_prompt` 在前，随后是人格。未绑定人格时使用原请求。
-原有工具与用户、历史角色保持原权限。每次 infer 使用同一激活版本，使用本地组装并
-清除旧的远端续接状态。失效后停止转发新的预览，迟到完成只保留诊断和用量。已经发出
-的请求及已经传给 UI 的预览由其外部生命周期管理。审计记录版本与提示摘要。
-
-文件宿主可以将已定位的配置流交给 `read_agent_persona_config`，再用本地租户和返回的
-Agent ID 在目录激活版本。配置格式见[命令行记忆宿主](durable-memory-host.md#运行命令行记忆宿主)。
-
-### 从用户消息提交人格建议
-
-宿主可在 Executor 作业中用 `submit_agent_persona_suggestion` 提交已有用户原文的摘录。
-供应器按原任务的 `OperationContext` 关联当前授权的 Agent、人格版本与来源访问探针。
-
-```cpp
-const AgentPersonaSuggestionSource source{runtime_id, message.session_sequence, message.event_id};
-auto receipt = submit_agent_persona_suggestion(*events, source, exact_quote, quote_offset,
-                                               operation, bind_persona_for_review, stage_pending);
-```
-
-`quote_offset` 是原文 UTF-8 字节偏移，唯一摘录可省略。接收器得到稳定建议 ID、基准
-版本和摘要，以及来源引用和摘录。宿主接收器按 ID 保存待审数据并返回一致的回执，审查
-时复核来源、权限和基准版本。维护者通过已有配置提交和加载流程更新生效人格。
-见 [DEC-167](../decisions/DEC-167-evidenced-agent-persona-suggestions.md)。
+这不是宿主配置接口。网关不拼接人格 System 指令，也不按人格版本拦截模型结果。旧配置和
+待审摘录不导入记忆。见 [DEC-298](../decisions/DEC-298-memory-continuity.md)。
 
 ## 每请求工具选择（DEC-097）
 
@@ -706,7 +675,7 @@ loop.set_history_transformer(compact_history);  // 可选
 
 内置 System 提示由 Mira 自行决定接下哪些请求。接下目标后，只要工作可以推进，就继续行动、
 复核工具结果并在重复动作前检查其是否已生效。拒绝新请求、完成已接目标或遇到具体阻塞时
-使用纯文本终答。绑定人格或显式宿主 System
+使用纯文本终答。显式宿主 System
 提示可以提供相应通道的终答约定，见 [DEC-168](../decisions/DEC-168-continuous-host-tool-and-persona-controls.md)。
 
 Harness 不向请求设置累计或逐轮配额，不指定生成长度。网关按 profile 的实际输出容量为

@@ -2,12 +2,12 @@
 
 > 状态：Accepted · 日期：2026-12-21 · 负责人：Mira Maintainers
 >
-> 冻结里程碑：[M42-04](../plans/m42-target-architecture.md) · 替代/被替代：无
+> 冻结里程碑：[M42-04](../plans/m42-target-architecture.md) · 替代：[DEC-120](DEC-120-agent-persona-admission.md)、[DEC-167](DEC-167-evidenced-agent-persona-suggestions.md)（B05-02b-2a）
 
 ## 背景与问题
 
 [现有补记](DEC-335-remove-interaction-memory-path.md)受输入窗口约束，
-[使用回执](../../src/model/model_gateway.cpp#L544)受入模及响应结果约束。两者都不能直接作为
+[使用回执](../../src/model/model_gateway.cpp#L410)受入模及响应结果约束。两者都不能直接作为
 [产品基线](../design/product-requirements.md)中的补记和续期标准。一句话可以同时是偏好和约定的来源，
 而二者的完整性、保留期和写入权并不相同。
 
@@ -54,3 +54,10 @@
 复用部署记忆库的同一记录和版本链，不另建人格库。决策动作留来源，写入成功才替换共享的当前快照。对外与决策在下一次推理时取该快照，不打断在途推理。它是记忆数据，不是系统指令；不沿用普通偏好的 180 天默认期限。没有修订时不填充默认人格。
 
 不恢复 [DEC-120](DEC-120-agent-persona-admission.md) 的宿主指令目录和 [DEC-167](DEC-167-evidenced-agent-persona-suggestions.md) 的发言摘录送审链：二者解决宿主配置问题，不是 Mira 自己的决定。完整替换要求决策角色保留仍然适用的内容，框架不从文本猜测冲突或增量。版本查询与同源清理另验，见 [B05](../plans/b05-memory.md)。
+
+## B05-02b-2a：撤销旧人格接线（2026-12-21）
+
+维护者确认不保留旧路径。由本决策取代 [DEC-120](DEC-120-agent-persona-admission.md) 与
+[DEC-167](DEC-167-evidenced-agent-persona-suggestions.md)。删除宿主人格目录、配置读取、原话摘录送审、
+批处理人格候选和网关 System 注入，不留开关，也不把旧配置或旧建议导入自我记忆。自我修订只走
+`revise_self`，角色继续通过记忆上下文读取。通用 System 提示、任务取消和上下文有效性检查不受影响。

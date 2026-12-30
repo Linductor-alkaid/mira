@@ -18,6 +18,7 @@
 | B05-02b | In Progress | 核对并接通六类记忆各自的来源，目标不复制可变状态（S02/S07）；已完成来源核对、当前目标读取和自我修订，其他接线与变化查询待验 |
 | B05-02b-1 | Completed | 决策角色按关联或主动检索 B04 当前目标，改变和重开后从同一来源读取，不从召回建约或派发 |
 | B05-02b-2 | Completed | 决策智能体修订 Mira 自我，普通交谈、重开后的到期决策读取同一版本，外来偏好不自动改写人格（S07 部分） |
+| B05-02b-2a | Completed | 删除宿主人格配置、送审、批处理中的人格候选和网关注入，保留决策修订与通用模型生命周期 |
 | B05-03 | Planned | 一次实际入模保留多条来信的相关召回，统一目标、人格、社会对象与前文（S02/S07） |
 | B05-04 | Planned | 时态事实不回退；合格检索按请求与版本续期，到期未扫不可读（S07） |
 | B05-05 | Planned | 周期遗忘与同源副本清理，独立提醒保留，重开不复活（S07/S08） |
@@ -106,7 +107,7 @@ git diff --check
 
 | M-01 类别 | 可核实的来源和接线 | 待验或缺口 |
 | --- | --- | --- |
-| 人格与自我 | 02b-2 从决策角色的明确修订写入部署记忆，交谈和到期决策共读；未绑定旧[宿主指令目录](../../src/model/agent_persona.cpp#L44) | 已核对库内历史版本，面向智能体的变化查询、旧工具参数清理另验 |
+| 人格与自我 | 02b-2 从决策角色的明确修订写入部署记忆，交谈和到期决策共读；02b-2a 删除旧宿主目录、送审和网关注入 | 已核对库内历史版本，面向智能体的变化查询、旧工具参数清理另验 |
 | 经历 | 01a 已核对真实交付结果，01b 核对带出处的普通选记续写 | 不能据此推断各角色的内部决定、消息与行动结果都已完整可查 |
 | 社会对象 | [对象目录](../../src/storage/sqlite_social_directory.cpp#L900)按环境和账号解析对象，属性、关系各有自己的范围；正式普通选记未提供这些绑定 | 待核对真实发言对象、跨渠道证据和归属；记忆角色直接写断言的条件待维护者确认 |
 | 世界知识 | 环境、应用事实至少需要观察依据；[事实验证组件](../../src/runtime/verified_fact.cpp)不等于普通选记已经获得任务验证证据 | 待验任务观察与状态转移的写入及召回；图上导航归 B06 |
@@ -159,3 +160,30 @@ git diff --check
 
 - [ ] 受控模型明确给出修订，不证明真实模型能正确区分自身和他人的偏好。Mira Maintainers 在 B05-02b 继续核对社会对象来源、其余种类和变化查询；B05-03 验证多消息及候选容量竞争下的实际入模，B05-05 核对旧工具参数等同源副本清理。
 - [ ] 本轮未做全量、真实渠道或物理断电验证。Mira Maintainers 在 B07 候选版跑全量和持久化故障回归，在 B08 具备隔离的 Mirage 与真实模型后验证行为。
+
+### B05-02b-2a · 删除旧宿主人格路径
+
+2026-12-21，基线 `22a6f84` 加本项变更，Linux x86_64、GCC 13.3、CMake 3.28.3、Debug、警告视为错误。受控模型和隔离目录。依据 [DEC-298](../decisions/DEC-298-memory-continuity.md)。
+
+- 删除 `22a6f84:src/model/agent_persona.cpp` 和 `agent_persona_suggestion.cpp`、对应内部头、构建注册和专用测试。旧配置、版本目录和发言摘录送审不保留兼容入口，不导入自我记忆。
+- [网关](../../src/model/model_gateway.cpp#L119)不再改写请求或发布人格选择事件。[预览](../../src/model/model_gateway.cpp#L312)直接沿用调用选项，[响应](../../src/model/model_gateway.cpp#L393)仍检查取消、期限、上下文和任务世代。[正式服务回归](../../tests/m48/m47_managed_tasks_test.cpp#L613)核对 `revise_self` 的版本冲突、交谈与重开到期决策共读，描述作为记忆而非 System 指令出现。
+- [批处理](../../src/internal/mira/memory_recording_batch.hpp#L59)和[报告](../../src/internal/mira/memory_recording_report.hpp#L14)不再接收人格候选与回执。其余五类仍可批处理；产品仍有六类记忆。[中断测试](../../tests/m30/m30_recording_batch_test.cpp#L192)改用已有社会授权回调触发取消，核对已处理前缀、未调用后续项及到期不启动。
+
+```sh
+cmake -S . -B build/debug
+pattern='m48_|m47_|m46_|memory_agent|conversation_loop|m3_(gateway|supervisor|agent_loop|thinking_preview|conversation_system_prompt|continuous_conversation|tool_loop)|m30_(recording_batch|world_fact|recall_groups)|m7_tool_runtime_skill|context_admission|recording_report'
+targets=$(ctest --test-dir build/debug -N | grep -E "$pattern" | awk '{print "tests/CMakeFiles/"$NF".dir/all"}')
+make -C build/debug -j 10 -f CMakeFiles/Makefile2 $targets
+ctest --test-dir build/debug -j 4 -R "$pattern" --output-on-failure
+! rg 'agent_persona|AgentPersona|PersonaRecording|ModelPersonaSelected|set_persona_supplier|bind_persona|stage_persona|with_persona|persona_valid|agent-persona|m30_persona' src include tests CMakeLists.txt
+! ctest --test-dir build/debug -N | grep m30_persona
+! ar t build/debug/libmira_core.a | grep agent_persona
+python3 tools/check_architecture.py
+python3 tools/check_docs.py .
+git diff HEAD --check
+```
+
+结果：相关目标重建，**29/29** 通过（19.31 秒）。旧符号、测试注册和核心库旧对象均未检出。架构无新增违规，文档链接、围栏和差异空白检查通过。此项清理不增加联合验收场景，仍为 **0/5**。
+
+- [ ] B05-02b 其余来源及变化查询待验。社会对象归属、记忆智能体是否可直接写社会断言仍待核对与确认，未在本项实施。
+- [ ] 本轮未跑全量或真实宿主。Mira Maintainers 在 B07 候选版执行全量回归，B08 具备隔离的 Mirage 与真实模型后验证实际行为。

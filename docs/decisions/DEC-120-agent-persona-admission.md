@@ -1,6 +1,7 @@
 # DEC-120：宿主管理的人格版本与模型请求准入
 
-> 状态：Accepted
+> 状态：Superseded
+> 2026-12-21：[DEC-298](DEC-298-memory-continuity.md) 取代本决策，[B05-02b-2a](../plans/b05-memory.md) 已删除实现。以下仅为历史记录。
 > 日期：2026-11-20
 > 负责人：Mira Maintainers
 > 冻结里程碑：M30

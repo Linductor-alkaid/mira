@@ -522,7 +522,6 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
     std::size_t protected_items = 0;
     auto infer_options = config_.inference;
     infer_options.include_current_time = true;
-    infer_options.replace_default_conversation_system_with_persona = !config_.system_prompt;
 
     const auto retain_turn = [&](ConversationTurnRecord record, bool) {
         emit(spec, "ConversationTurnRecorded",

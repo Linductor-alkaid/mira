@@ -1,6 +1,7 @@
 # DEC-168：连续会话的宿主工具选择与人格提示
 
 > 状态：Accepted
+> 2026-12-21：[DEC-298](DEC-298-memory-continuity.md) 撤销下文的人格绑定与提示拼接，不改变工具选择和显式 System 提示。
 > 日期：2026-11-26
 > 负责人：Mira Maintainers
 > 依据：[DEC-056](DEC-056-continuous-conversation-loop.md)、[DEC-120](DEC-120-agent-persona-admission.md)、mira-bridge 宿主反馈

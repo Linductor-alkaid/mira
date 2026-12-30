@@ -8,7 +8,6 @@
 #include <exception>
 #include <future>
 #include <iostream>
-#include <map>
 
 namespace {
 using namespace mira;
@@ -80,18 +79,14 @@ int routes_a_mixed_batch_without_bypassing_owners() {
     auto operation = memory_context(work.work);
     auto loop = conversation.make_loop(ConversationLoopConfig{}, false);
     loop.set_event_store(fixture.events, fixture.runtime, operation.session);
-    MIRA_CHECK(loop.enqueue_user_message("Use a concise tone"));
+    MIRA_CHECK(loop.enqueue_user_message("Please check the draft and send a weekly summary"));
     const auto response = loop.run(conversation.spec_, operation);
     MIRA_CHECK(response && response.value().outcome == ConversationOutcome::Answered);
     EventSliceQuery query;
     query.session_id = operation.session;
-    query.event_type = "UserMessageInjected";
-    const auto user = fixture.events->read_slice(query);
     query.event_type = "ConversationSettled";
     const auto settlement = fixture.events->read_slice(query);
-    MIRA_CHECK(user && user.value().events.size() == 1 && settlement &&
-               settlement.value().events.size() == 1);
-    const auto &user_event = user.value().events.front();
+    MIRA_CHECK(settlement && settlement.value().events.size() == 1);
     const auto &settled = settlement.value().events.front();
 
     const SocialEnvironmentKey room{fixture.principal.tenant_id, Id128::generate()};
@@ -137,23 +132,7 @@ int routes_a_mixed_batch_without_bypassing_owners() {
         memory_config);
     MIRA_CHECK(fixture.service->bind(work));
     MIRA_CHECK(fixture.service->retire(work.work.task_id));
-    AgentPersonaCatalog catalog;
-    const AgentPersonaKey persona_key{fixture.principal.tenant_id, Id128::generate()};
-    MIRA_CHECK(catalog.activate(persona_key, {1, "Speak clearly."}));
-    std::map<Id128, AgentPersonaSuggestion> review_queue;
     MemoryRecordingOwners owners{*fixture.events};
-    owners.bind_persona =
-        [&](const OperationContext &context) -> Result<std::optional<AgentPersonaBinding>> {
-        if (context.task != operation.task || context.session != operation.session)
-            return std::optional<AgentPersonaBinding>{};
-        return std::optional{
-            AgentPersonaBinding{catalog.read(persona_key).value(), [] { return true; }}};
-    };
-    owners.stage_persona = [&](const AgentPersonaSuggestion &suggestion,
-                               const OperationContext &) -> Result<AgentPersonaSuggestionReceipt> {
-        const auto added = review_queue.emplace(suggestion.id, suggestion).second;
-        return AgentPersonaSuggestionReceipt{suggestion.id, !added};
-    };
     owners.event_memory = fixture.service.get();
     owners.social = social.value().get();
     bool allow_social = true;
@@ -170,10 +149,7 @@ int routes_a_mixed_batch_without_bypassing_owners() {
     const auto due =
         std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now()) +
         1h;
-    const std::array<MemoryRecordingCandidate, 8> candidates{
-        PersonaRecordingCandidate{
-            {fixture.runtime, user_event.session_sequence, user_event.event_id},
-            "Use a concise tone"},
+    const std::array<MemoryRecordingCandidate, 7> candidates{
         SocialAttributeRecordingCandidate{room, message.value().message, {{"team", "invented"}}},
         EventRecordingCandidate{work.work_id, work.scopes.front(), 8},
         SocialAttributeRecordingCandidate{room, message.value().message, {{"team", "Backend"}}},
@@ -190,27 +166,24 @@ int routes_a_mixed_batch_without_bypassing_owners() {
     MIRA_CHECK(result && !result.value().interruption &&
                result.value().outcomes.size() == candidates.size());
     const auto attempts = result.value().report.attempts();
-    MIRA_CHECK(attempts[0].counts.pending_approval == 1 && review_queue.size() == 1);
-    MIRA_CHECK(attempts[1].error == ErrorCode::InvalidArgument && !attempts[2].error &&
-               attempts[2].counts.applied == 1);
-    MIRA_CHECK(attempts[3].counts.applied == 1 && attempts[4].counts.applied == 1);
-    MIRA_CHECK(attempts[5].counts.applied == 1 &&
-               attempts[6].error == ErrorCode::UnsupportedCapability &&
-               attempts[7].counts.applied == 1);
+    MIRA_CHECK(attempts[0].error == ErrorCode::InvalidArgument && !attempts[1].error &&
+               attempts[1].counts.applied == 1);
+    MIRA_CHECK(attempts[2].counts.applied == 1 && attempts[3].counts.applied == 1);
+    MIRA_CHECK(attempts[4].counts.applied == 1 &&
+               attempts[5].error == ErrorCode::UnsupportedCapability &&
+               attempts[6].counts.applied == 1);
     const auto &raw_goal =
-        std::get<Result<std::vector<GoalCreationReceipt>>>(result.value().outcomes[5]);
+        std::get<Result<std::vector<GoalCreationReceipt>>>(result.value().outcomes[4]);
     MIRA_CHECK(raw_goal && raw_goal.value().size() == 1);
-    MIRA_CHECK(catalog.read(persona_key).value().revision().version == 1);
 
     allow_social = false;
     const auto repeated = run(candidates);
     MIRA_CHECK(repeated && repeated.value().outcomes.size() == candidates.size());
     const auto retry = repeated.value().report.attempts();
-    MIRA_CHECK(retry[0].counts.replayed == 1 && review_queue.size() == 1);
-    MIRA_CHECK(retry[2].counts.applied == 0 && retry[3].error == ErrorCode::PermissionDenied);
-    MIRA_CHECK(retry[5].counts.replayed == 1 && retry[7].counts.replayed == 1);
+    MIRA_CHECK(retry[1].counts.applied == 0 && retry[2].error == ErrorCode::PermissionDenied);
+    MIRA_CHECK(retry[4].counts.replayed == 1 && retry[6].counts.replayed == 1);
     const auto &replayed_goal =
-        std::get<Result<std::vector<GoalCreationReceipt>>>(repeated.value().outcomes[5]);
+        std::get<Result<std::vector<GoalCreationReceipt>>>(repeated.value().outcomes[4]);
     MIRA_CHECK(replayed_goal &&
                replayed_goal.value().front().record.key == raw_goal.value().front().record.key);
     return 0;
@@ -221,34 +194,36 @@ int interruption_preserves_the_processed_prefix() {
     auto operation = memory_context(fixture.binding().work);
     MemoryRecordingOwners owners{*fixture.events};
     bool cancelled = false;
-    int persona_calls = 0;
-    owners.bind_persona = [&](const auto &) -> Result<std::optional<AgentPersonaBinding>> {
-        ++persona_calls;
+    SqliteSocialDirectoryOptions options;
+    options.path = fixture.root / "social.db";
+    auto social = SqliteSocialDirectory::open(fixture.executor, options, fixture.memory);
+    MIRA_CHECK(social);
+    owners.social = social.value().get();
+    int checks = 0;
+    owners.authorize_social = [&](const auto &, const auto &, const auto &) {
+        ++checks;
         cancelled = true;
-        return std::optional<AgentPersonaBinding>{};
-    };
-    owners.stage_persona = [](const auto &, const auto &) -> Result<AgentPersonaSuggestionReceipt> {
-        Error error;
-        error.code = ErrorCode::InvalidState;
-        return error;
+        return false;
     };
     operation.cancellation_requested = [&] { return cancelled; };
-    const MemoryRecordingCandidate persona =
-        PersonaRecordingCandidate{{fixture.runtime, 1, EventId::generate()}, "A short note"};
+    const MemoryRecordingCandidate attribute =
+        SocialAttributeRecordingCandidate{{fixture.principal.tenant_id, Id128::generate()},
+                                          {operation.session, 1, EventId::generate()},
+                                          {{"team", "Backend"}}};
     const auto run = [&](std::span<const MemoryRecordingCandidate> input) {
         return fixture.executor
             .submit_auto([&] { return record_memory_batch(owners, input, operation); })
             .get();
     };
-    const std::vector oversized(kMaxMemoryRecordingBatchSize + 1, persona);
+    const std::vector oversized(kMaxMemoryRecordingBatchSize + 1, attribute);
     const auto over_limit = run(oversized);
     MIRA_CHECK(!over_limit && over_limit.error().code == ErrorCode::ResourceExhausted &&
-               persona_calls == 0);
-    const std::array<MemoryRecordingCandidate, 3> candidates{EventRecordingCandidate{}, persona,
-                                                             persona};
+               checks == 0);
+    const std::array<MemoryRecordingCandidate, 3> candidates{EventRecordingCandidate{}, attribute,
+                                                             attribute};
     const auto interrupted = run(candidates);
     MIRA_CHECK(interrupted && interrupted.value().interruption == ErrorCode::Cancelled &&
-               interrupted.value().outcomes.size() == 2 && persona_calls == 1);
+               interrupted.value().outcomes.size() == 2 && checks == 1);
     const auto attempts = interrupted.value().report.attempts();
     MIRA_CHECK(attempts[0].error == ErrorCode::UnsupportedCapability &&
                attempts[1].error == ErrorCode::PermissionDenied);
@@ -256,7 +231,7 @@ int interruption_preserves_the_processed_prefix() {
     operation.deadline = operation.started_at.monotonic;
     const auto expired = run(candidates);
     MIRA_CHECK(expired && expired.value().interruption == ErrorCode::DeadlineExceeded &&
-               expired.value().outcomes.empty() && persona_calls == 1);
+               expired.value().outcomes.empty() && checks == 1);
     return 0;
 }
 

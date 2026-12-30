@@ -17,12 +17,6 @@
 
 namespace mira {
 
-struct PersonaRecordingCandidate final {
-    AgentPersonaSuggestionSource source;
-    std::string quote;
-    std::optional<std::size_t> quote_offset{};
-};
-
 struct EventRecordingCandidate final {
     MemoryWorkId work_id;
     MemoryScope write_scope;
@@ -63,15 +57,13 @@ struct SkillHintRecordingCandidate final {
 };
 
 using MemoryRecordingCandidate =
-    std::variant<PersonaRecordingCandidate, EventRecordingCandidate,
-                 SocialAttributeRecordingCandidate, SocialRelationshipRecordingCandidate,
-                 WorldFactRecordingCandidate, GoalRecordingCandidate,
-                 RecurringPlanRecordingCandidate, SkillHintRecordingCandidate>;
+    std::variant<EventRecordingCandidate, SocialAttributeRecordingCandidate,
+                 SocialRelationshipRecordingCandidate, WorldFactRecordingCandidate,
+                 GoalRecordingCandidate, RecurringPlanRecordingCandidate,
+                 SkillHintRecordingCandidate>;
 
 struct MemoryRecordingOwners final {
     const IEventStore &events;
-    AgentPersonaSupplier bind_persona{};
-    AgentPersonaSuggestionSink stage_persona{};
     MemoryAgentService *event_memory = nullptr;
     SqliteSocialDirectory *social = nullptr;
     std::function<bool(const SocialEnvironmentKey &, const SocialMessageLocator &,
@@ -87,10 +79,9 @@ struct MemoryRecordingOwners final {
 };
 
 using MemoryRecordingOutcome =
-    std::variant<Result<AgentPersonaSuggestionReceipt>, Result<MemoryAgentResult>,
-                 Result<SocialMessageAttributeReport>, Result<SocialMessageRelationshipReport>,
-                 Result<ConsolidationReport>, Result<std::vector<GoalCreationReceipt>>,
-                 Result<RecurringPlanCreationReceipt>,
+    std::variant<Result<MemoryAgentResult>, Result<SocialMessageAttributeReport>,
+                 Result<SocialMessageRelationshipReport>, Result<ConsolidationReport>,
+                 Result<std::vector<GoalCreationReceipt>>, Result<RecurringPlanCreationReceipt>,
                  Result<WorkflowRuntime::SkillHintRecordReport>>;
 
 struct MemoryRecordingBatchResult final {
@@ -118,14 +109,6 @@ struct Recorder final {
 
     static Error missing_owner() {
         return batch_error(ErrorCode::UnsupportedCapability, "memory recording owner unavailable");
-    }
-
-    Result<AgentPersonaSuggestionReceipt> operator()(const PersonaRecordingCandidate &row) const {
-        if (!owners.bind_persona || !owners.stage_persona)
-            return missing_owner();
-        return submit_agent_persona_suggestion(owners.events, row.source, row.quote,
-                                               row.quote_offset, operation, owners.bind_persona,
-                                               owners.stage_persona);
     }
 
     Result<MemoryAgentResult> operator()(const EventRecordingCandidate &row) const {
@@ -204,7 +187,7 @@ struct Recorder final {
 
 } // namespace memory_recording_detail
 
-// Host-only, called from an Executor-managed operation for one authorized work.
+// Internal helper, called from an Executor-managed operation for one authorized work.
 // Use a blocking worker for Event batches: a Record processor may use the finite pool.
 // The caller owns dependencies through the last result and keeps destination
 // access current during each owner operation.

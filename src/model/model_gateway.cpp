@@ -1,8 +1,6 @@
 #include <mira/model_digest.hpp>
 #include <mira/model_gateway.hpp>
 
-#include "loop_support.hpp"
-
 #include <kairo/executor.hpp>
 
 #include <algorithm>
@@ -50,45 +48,6 @@ namespace {
     return result;
 }
 
-[[nodiscard]] bool persona_current(const AgentPersonaBinding &binding) noexcept {
-    try {
-        return binding.snapshot.current() && binding.current && binding.current();
-    } catch (...) {
-        return false;
-    }
-}
-
-[[nodiscard]] ModelRequest with_persona(const ModelRequest &request,
-                                        const AgentPersonaSnapshot &persona,
-                                        bool replace_conversation_default) {
-    auto rendered = request;
-    if (replace_conversation_default && !rendered.input.empty() &&
-        rendered.input.front().role == ModelRole::System &&
-        loop_support::is_conversation_system(rendered.input.front().provenance.source)) {
-        rendered.input.erase(rendered.input.begin());
-        rendered.prompt_provenance.system_template_digest = {};
-    }
-    const auto &revision = persona.revision();
-    ModelInputItem instruction;
-    instruction.role = ModelRole::System;
-    instruction.authority = Sensitivity::Internal;
-    instruction.provenance.source = "mira.agent-persona.v1";
-    instruction.content.emplace_back(TextPart{revision.instructions, Sensitivity::Internal});
-    const auto position =
-        std::find_if(rendered.input.begin(), rendered.input.end(), [](const ModelInputItem &item) {
-            return item.role != ModelRole::System && item.role != ModelRole::Developer;
-        });
-    rendered.input.insert(position, std::move(instruction));
-    rendered.prompt_provenance.system_template_digest = canonical_json_digest(JsonValue::Object{
-        {"base", rendered.prompt_provenance.system_template_digest.to_string()},
-        {"tenant", persona.key().tenant.to_string()},
-        {"agent", persona.key().agent.to_string()},
-        {"version", revision.version},
-        {"instructions_digest", digest_string(revision.instructions).to_string()}});
-    rendered.continuation.reset();
-    return rendered;
-}
-
 } // namespace
 
 ModelGateway::ModelGateway(kairo::Executor &executor, ModelRouter router,
@@ -127,10 +86,6 @@ void ModelGateway::set_memory_use_sink(std::function<Result<void>(const MemoryUs
     memory_use_sink_ = std::move(sink);
 }
 
-void ModelGateway::set_persona_supplier(AgentPersonaSupplier supplier) {
-    persona_supplier_ = std::move(supplier);
-}
-
 CircuitState ModelGateway::circuit_state(const ModelProfileId &profile) const {
     const std::lock_guard lock(circuit_mutex_);
     const auto found = circuits_.find(profile);
@@ -161,52 +116,16 @@ void ModelGateway::emit(const ModelRequest &request, std::string type, JsonValue
     (void)events_->append(append);
 }
 
-Result<ModelCallOutcome> ModelGateway::infer(const ModelRequest &original_request,
+Result<ModelCallOutcome> ModelGateway::infer(const ModelRequest &request,
                                              const OperationContext &context,
                                              const InferOptions &options) {
-    if (auto valid = validate_model_request(original_request); !valid) {
+    if (auto valid = validate_model_request(request); !valid) {
         return valid.error();
     }
-    if (admission_ != nullptr &&
-        !admission_->admit(original_request.task_id, original_request.task_epoch)) {
+    if (admission_ != nullptr && !admission_->admit(request.task_id, request.task_epoch)) {
         return make_model_error(ModelDomainCode::ModelCancelled,
-                                "request task epoch is not admitted", false,
-                                original_request.operation_id);
+                                "request task epoch is not admitted", false, request.operation_id);
     }
-
-    std::optional<AgentPersonaBinding> persona;
-    std::optional<ModelRequest> rendered_request;
-    if (persona_supplier_) {
-        if (context.task != original_request.task_id ||
-            context.task_epoch != original_request.task_epoch || context.session.is_nil())
-            return make_context_error(ContextDomainCode::InvalidItem,
-                                      "persona requires a bound task context");
-        if (context.cancelled_or_expired(Timestamp::now()))
-            return make_model_error(ModelDomainCode::ModelCancelled,
-                                    "persona request was interrupted", false,
-                                    original_request.operation_id);
-        try {
-            auto bound = persona_supplier_(context);
-            if (!bound)
-                return bound.error();
-            persona = std::move(bound).value();
-        } catch (...) {
-            return make_context_error(ContextDomainCode::InvalidItem,
-                                      "persona supplier raised an exception");
-        }
-        if (persona) {
-            if (!persona_current(*persona))
-                return make_context_error(ContextDomainCode::StaleBuild,
-                                          "persona binding is no longer current");
-            rendered_request =
-                with_persona(original_request, persona->snapshot,
-                             options.replace_default_conversation_system_with_persona);
-            if (auto valid = validate_model_request(*rendered_request); !valid)
-                return valid.error();
-        }
-    }
-    const auto &request = rendered_request ? *rendered_request : original_request;
-    const auto persona_valid = [&]() { return !persona || persona_current(*persona); };
 
     ModelContextSnapshot snapshot;
     try {
@@ -231,13 +150,12 @@ Result<ModelCallOutcome> ModelGateway::infer(const ModelRequest &original_reques
         try {
             return snapshot.refreshable && snapshot.refreshable() &&
                    !context.cancelled_or_expired(Timestamp::now()) &&
-                   (!admission_ || admission_->admit(request.task_id, request.task_epoch)) &&
-                   persona_valid();
+                   (!admission_ || admission_->admit(request.task_id, request.task_epoch));
         } catch (...) {
             return false;
         }
     };
-    if (!context_current() || !persona_valid()) {
+    if (!context_current()) {
         if (context_refreshable()) {
             ModelCallOutcome stale;
             stale.attempts = 0;
@@ -248,13 +166,6 @@ Result<ModelCallOutcome> ModelGateway::infer(const ModelRequest &original_reques
         } else
             return make_context_error(ContextDomainCode::StaleBuild,
                                       "context snapshot is no longer current");
-    }
-    if (persona) {
-        emit(request, "ModelPersonaSelected",
-             JsonValue::Object{{"version", persona->snapshot.revision().version},
-                               {"system_template_digest",
-                                request.prompt_provenance.system_template_digest.to_string()}},
-             EventClass::Diagnostic);
     }
 
     RouteQuery query;
@@ -340,7 +251,6 @@ Result<ModelCallOutcome> ModelGateway::infer(const ModelRequest &original_reques
     std::uint32_t total_attempts = 0;
     for (std::uint32_t attempt = 1;; ++attempt) {
         if (!context_current() || context.cancelled_or_expired(Timestamp::now()) ||
-            !persona_valid() ||
             (admission_ && !admission_->admit(request.task_id, request.task_epoch))) {
             if (context_refreshable()) {
                 outcome.admitted = false;
@@ -402,22 +312,6 @@ Result<ModelCallOutcome> ModelGateway::infer(const ModelRequest &original_reques
         provider_options.preview_sink = options.preview_sink;
         provider_options.thinking_preview_sink = options.thinking_preview_sink;
         provider_options.capture_raw_response = options.capture_raw_response;
-        if (persona && options.preview_sink) {
-            provider_options.preview_sink = [binding = *persona, sink = options.preview_sink](
-                                                const ModelRequestId &id,
-                                                const UnvalidatedModelPreview &preview) {
-                if (persona_current(binding))
-                    sink(id, preview);
-            };
-        }
-        if (persona && options.thinking_preview_sink) {
-            provider_options.thinking_preview_sink =
-                [binding = *persona, sink = options.thinking_preview_sink](
-                    const ModelRequestId &id, const UnvalidatedModelThinkingPreview &preview) {
-                    if (persona_current(binding))
-                        sink(id, preview);
-                };
-        }
         std::optional<std::uint64_t> circuit_attempt;
         {
             const std::lock_guard lock(circuit_mutex_);
@@ -435,9 +329,9 @@ Result<ModelCallOutcome> ModelGateway::infer(const ModelRequest &original_reques
         bool dispatched = false;
         bool threw = false;
         auto response = [&]() -> Result<ModelResponse> {
-            if (!persona_valid() || context.cancelled_or_expired(Timestamp::now()))
+            if (context.cancelled_or_expired(Timestamp::now()))
                 return make_model_error(ModelDomainCode::ModelCancelled,
-                                        "persona binding expired before dispatch", false,
+                                        "model request interrupted before dispatch", false,
                                         request.operation_id);
             outcome.attempts = ++total_attempts;
             try {
@@ -500,21 +394,12 @@ Result<ModelCallOutcome> ModelGateway::infer(const ModelRequest &original_reques
                 !cancelled && !context.cancelled_or_expired(Timestamp::now()) &&
                 context_current() &&
                 (admission_ == nullptr || admission_->admit(request.task_id, request.task_epoch));
-            const bool current_persona = persona_valid();
-            if (!current_work || !current_persona) {
+            if (!current_work) {
                 // The response settles as a late diagnostic; no decision or
                 // action follows from it.
                 outcome.admitted = false;
-                outcome.context_refreshable = current_persona && context_refreshable();
+                outcome.context_refreshable = context_refreshable();
                 outcome.rejection_reason = "task epoch or lifecycle rejected the completion";
-                if (!current_persona) {
-                    outcome.rejection_reason = "persona binding rejected the completion";
-                    outcome.response.output.clear();
-                    outcome.response.continuation.reset();
-                    outcome.response.protected_raw_response.reset();
-                    outcome.parse = {};
-                    outcome.tool_proposals.reset();
-                }
             }
             JsonValue::Object response_audit{
                 {"attempts", static_cast<std::int64_t>(outcome.attempts)},

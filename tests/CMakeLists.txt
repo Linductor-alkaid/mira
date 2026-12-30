@@ -1002,7 +1002,6 @@ add_test(NAME mira_m30_world_memory_kill_matrix
 set_tests_properties(mira_m30_world_memory_kill_matrix PROPERTIES LABELS "contract;m30;replay" TIMEOUT 90)
 mira_add_test(mira_m30_navigation_world_test m30/m30_navigation_world_test.cpp "contract;m30")
 target_link_libraries(mira_m30_navigation_world_test PRIVATE Mira::workflow Mira::state_store)
-mira_add_test(mira_m30_persona_test m30/m30_persona_test.cpp "contract;m30")
 
 
 
