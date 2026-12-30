@@ -229,6 +229,41 @@ int resume_goal(bool interrupted) {
             .size() == 1);
     return 0;
 }
+bool memory_sql(const PublicDeployment &d, const char *statement) {
+    const auto path = d.config.data_directory / d.config.agent_id.to_string() / "memory.db";
+    sqlite3 *db = nullptr;
+    const bool ok = sqlite3_open(path.string().c_str(), &db) == SQLITE_OK &&
+                    sqlite3_exec(db, statement, nullptr, nullptr, nullptr) == SQLITE_OK;
+    return sqlite3_close(db) == SQLITE_OK && ok;
+}
+int expire_publication(const PublicDeployment &d, OperationId operation) {
+    const auto sql = "UPDATE memory_records SET expires_at = recorded_at + 1 WHERE id = '" +
+                     operation.to_string() + "'";
+    MIRA_CHECK(memory_sql(d, sql.c_str()));
+    auto storage = ServiceStorage::open(d.config);
+    MIRA_CHECK(storage);
+    auto &store = storage.value();
+    const auto prior = store.events->find(EventId{operation.value});
+    MIRA_CHECK(prior && prior.value());
+    const auto prepared = parse_json(prior.value()->payload.data);
+    MIRA_CHECK(prepared && prepared.value().find("body"));
+    const auto ref = sensitive_json_artifact(*prepared.value().find("body"));
+    MIRA_CHECK(ref);
+    const auto swept = store.memory->sweep({});
+    MIRA_CHECK(swept && swept.value().expired_records_purged == 1);
+    const auto state = store.artifacts->inspect_commit(*ref);
+    MIRA_CHECK(state && state.value() == FileArtifactCommitState::Erased);
+    const auto work = store.pending_work();
+    MIRA_CHECK(work && work.value().publications.empty() &&
+               work.value().unrecorded_publications.empty());
+    if (auto goal = GoalVersion::parse(prepared.value())) {
+        const auto &deliveries = work.value().deliveries;
+        MIRA_CHECK(deliveries.contains(*goal) && deliveries.at(*goal).delivered &&
+                   deliveries.at(*goal).operation == operation);
+    }
+    MIRA_CHECK(store.close());
+    return 0;
+}
 int reconcile_delivery() {
     PublicDeployment d;
     JsonValue goal;
@@ -278,7 +313,10 @@ int reconcile_delivery() {
     MIRA_CHECK(receipt(requests[5]) && !receipt(requests[5])->failed);
     MIRA_CHECK(logged(journal(d), "MiraExternalPublicationResolved") &&
                logged(journal(d), "MiraExternalPublicationRemembered"));
+    MIRA_CHECK(expire_publication(d, operation) == 0);
     opened = ManagedConversation::open(d.config);
+    if (!opened)
+        std::cerr << opened.error().safe_message << '\n';
     MIRA_CHECK(opened && opened.value()->close(wait_limit()));
     MIRA_CHECK(sends == 1 && checks == 3 && decision.recorded().size() == 6);
     return 0;
@@ -465,11 +503,50 @@ int recurring_delivery() {
     return 0;
 }
 
+int check_publication_original(const PublicDeployment &d, OperationId operation) {
+    auto storage = ServiceStorage::open(d.config);
+    MIRA_CHECK(storage);
+    const MemoryScope scope{MemoryScopeKind::Agent, "mira", d.config.agent_id.to_string()};
+    auto stored = storage.value().memory->get(MemoryId{operation.value}, scope);
+    MIRA_CHECK(stored && stored.value() && stored.value()->version == 1 &&
+               stored.value()->evidence);
+    const auto &ref = *stored.value()->evidence;
+    auto raw = storage.value().artifacts->open({ref.id,
+                                                ref.digest,
+                                                ref.byte_size,
+                                                ref.media_type,
+                                                ArtifactEncoding::Utf8,
+                                                ref.sensitivity,
+                                                {1, 0}});
+    MIRA_CHECK(raw);
+    const auto &bytes = raw.value().bytes();
+    auto original = parse_json({reinterpret_cast<const char *>(bytes.data()), bytes.size()});
+    const JsonValue expected{JsonValue::Object{{"operation_id", operation.to_string()},
+                                               {"source", d.other.source},
+                                               {"channel", d.other.channel},
+                                               {"destination", d.other.destination},
+                                               {"content", "private-reply"}}};
+    MIRA_CHECK(original && original.value() == expected);
+
+    // An accidental loss has no tombstone and must not look like an empty history.
+    const auto digest = ref.digest.to_string();
+    const auto file = d.config.data_directory / d.config.agent_id.to_string() / "artifacts" /
+                      "objects" / digest.substr(0, 2) / digest.substr(2, 2) / digest;
+    const auto hidden = file.string() + ".hidden";
+    std::filesystem::rename(file, hidden);
+    const auto missing = storage.value().history(d.config, d.other, "", wait_limit());
+    std::filesystem::rename(hidden, file);
+    MIRA_CHECK(!missing && missing.error().code == ErrorCode::DataLoss);
+    return 0;
+}
+
 // An incoming message is not the address of the action the outward agent chooses.
 int remember_direct_delivery() {
     PublicDeployment d;
     d.script.outward->script = {publish_external_call("other", "private-reply"),
-                                text_response("not a publication")};
+                                text_response("not a publication"),
+                                publish_external_call("other", "private-reply"),
+                                text_response("published again")};
     OperationId operation;
     int sends = 0, lookups = 0;
     d.config.channel.send = [&](const HostRoute &route, std::string_view body,
@@ -510,38 +587,34 @@ int remember_direct_delivery() {
     MIRA_CHECK(opened && logged(journal(d), "MiraExternalPublicationRemembered"));
     MIRA_CHECK(opened.value()->close(wait_limit()));
     MIRA_CHECK(sends == 1 && lookups == 0 && d.script.inferred == 2);
-    auto storage = ServiceStorage::open(d.config);
-    MIRA_CHECK(storage);
-    const MemoryScope scope{MemoryScopeKind::Agent, "mira", d.config.agent_id.to_string()};
-    auto stored = storage.value().memory->get(MemoryId{operation.value}, scope);
-    MIRA_CHECK(stored && stored.value() && stored.value()->version == 1 &&
-               stored.value()->evidence);
-    const auto &ref = *stored.value()->evidence;
-    auto raw = storage.value().artifacts->open({ref.id,
-                                                ref.digest,
-                                                ref.byte_size,
-                                                ref.media_type,
-                                                ArtifactEncoding::Utf8,
-                                                ref.sensitivity,
-                                                {1, 0}});
-    MIRA_CHECK(raw);
-    const auto &bytes = raw.value().bytes();
-    auto original = parse_json({reinterpret_cast<const char *>(bytes.data()), bytes.size()});
-    const JsonValue expected{JsonValue::Object{{"source", d.other.source},
-                                               {"channel", d.other.channel},
-                                               {"destination", d.other.destination},
-                                               {"content", "private-reply"}}};
-    MIRA_CHECK(original && original.value() == expected);
+    MIRA_CHECK(check_publication_original(d, operation) == 0);
+    MIRA_CHECK(expire_publication(d, operation) == 0);
+    opened = ManagedConversation::open(d.config);
+    if (!opened)
+        std::cerr << opened.error().safe_message << '\n';
+    MIRA_CHECK(opened);
+    bob = opened.value()->history(d.other, "", wait_limit());
+    alice = opened.value()->history(d.chat, "", wait_limit());
+    MIRA_CHECK(bob && bob.value().entries.empty());
+    MIRA_CHECK(alice && alice.value().entries.size() == 1 &&
+               alice.value().entries.front().find(d.first.text) != std::string::npos);
+    auto closed = opened.value()->close(wait_limit());
+    MIRA_CHECK(closed && closed.value().pending_effects.empty());
+    MIRA_CHECK(sends == 1 && lookups == 0 && d.script.inferred == 2);
+
+    // A new action with the same destination and text is not a replay.
+    const auto previous = operation;
+    opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened &&
+               completed(*opened.value(), opened.value()->receive(d.second, wait_limit())));
+    bob = opened.value()->history(d.other, "", wait_limit());
+    MIRA_CHECK(bob && bob.value().entries.size() == 1 &&
+               bob.value().entries.front().find(operation.to_string()) != std::string::npos);
+    MIRA_CHECK(opened.value()->close(wait_limit()));
+    MIRA_CHECK(operation != previous && sends == 2 && lookups == 0);
     return 0;
 }
 
-bool memory_sql(const PublicDeployment &d, const char *statement) {
-    const auto path = d.config.data_directory / d.config.agent_id.to_string() / "memory.db";
-    sqlite3 *db = nullptr;
-    const bool ok = sqlite3_open(path.string().c_str(), &db) == SQLITE_OK &&
-                    sqlite3_exec(db, statement, nullptr, nullptr, nullptr) == SQLITE_OK;
-    return sqlite3_close(db) == SQLITE_OK && ok;
-}
 int social_window() {
     PublicDeployment d;
     d.script.outward->script = {text_response("noted"), text_response("noted"),

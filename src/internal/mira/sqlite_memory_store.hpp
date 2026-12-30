@@ -6,12 +6,12 @@
 #include <mira/state_store.hpp>
 #include <mira/world_fact.hpp>
 
+#include <functional>
 #include <memory>
 #include <span>
 
 namespace mira {
 
-class IEventStore;
 struct MemoryUseReceipt;
 
 // ---------------------------------------------------------------------------
@@ -89,6 +89,8 @@ struct SqliteMemoryStoreOptions final {
     // Headroom kept below the 70% reclamation target for purge/WAL
     // checkpoint work and the next admitted mutation.
     std::uint64_t capacity_reserve_bytes = 64 * 1024;
+    // The journal owner knows which orphaned events carry forgettable content.
+    std::function<Result<std::size_t>(std::span<const EventId>)> erase_event_payloads;
 
     [[nodiscard]] Result<void> validate() const;
 };
@@ -125,7 +127,7 @@ class SqliteMemoryStore final : public IMemory,
   public:
     [[nodiscard]] static Result<std::unique_ptr<SqliteMemoryStore>>
     open(kairo::Executor &executor, SqliteMemoryStoreOptions options,
-         IArtifactStore *artifacts = nullptr, IEventStore *events = nullptr);
+         IArtifactStore *artifacts = nullptr);
     ~SqliteMemoryStore() override;
 
     SqliteMemoryStore(const SqliteMemoryStore &) = delete;

@@ -4,7 +4,6 @@
 #include "sqlite_memory_usage.hpp"
 #include "sqlite_store_open.hpp"
 #include <mira/embedding_math.hpp>
-#include <mira/event_store.hpp>
 #include <mira/memory_agent.hpp>
 #include <mira/social_profile.hpp>
 #include <mira/sqlite_memory_store.hpp>
@@ -563,11 +562,11 @@ Result<void> SqliteMemoryStoreOptions::validate() const {
 class SqliteMemoryStore::Impl final {
   public:
     Impl(SqliteMemoryStoreOptions options, StoreDiagnostics diagnostics, DatabaseHandle database,
-         std::unique_ptr<StoreChannel> channel, IArtifactStore *artifacts, IEventStore *events,
+         std::unique_ptr<StoreChannel> channel, IArtifactStore *artifacts,
          std::unique_ptr<storage::MemoryCapacityVfs> capacity)
         : options_(std::move(options)), diagnostics_(std::move(diagnostics)),
           capacity_(std::move(capacity)), database_(std::move(database)),
-          channel_(std::move(channel)), artifacts_(artifacts), events_(events),
+          channel_(std::move(channel)), artifacts_(artifacts),
           weights_(options_.weights) {}
 
     template <class T, class Op>
@@ -2923,7 +2922,7 @@ class SqliteMemoryStore::Impl final {
     // Pending rows make that boundary durable: a failed redaction is visible
     // and retried by the next compaction/sweep instead of being lost.
     [[nodiscard]] Result<void> drain_event_payload_erasures(sqlite3 *db) {
-        if (events_ == nullptr)
+        if (!options_.erase_event_payloads)
             return {};
         const auto queued = pending_event_payload_erasures(db);
         if (!queued)
@@ -2944,8 +2943,7 @@ class SqliteMemoryStore::Impl final {
             return remove_event_payload_erasures(
                 db, std::span<const EventId>(queued.value().data(), queued.value().size()));
 
-        const auto redacted = events_->erase_payloads(
-            std::span<const EventId>(orphaned.data(), orphaned.size()));
+        const auto redacted = options_.erase_event_payloads(orphaned);
         if (!redacted) {
             return store_error(redacted.error().code,
                                "event payload cleanup pending: " + redacted.error().safe_message);
@@ -3040,7 +3038,7 @@ class SqliteMemoryStore::Impl final {
         if (erased.value().status == ErasureStatus::Complete) {
             PurgeOutcome outcome;
             outcome.purged = true;
-            if (events_ != nullptr && !source_events.value().empty()) {
+            if (options_.erase_event_payloads && !source_events.value().empty()) {
                 for (const auto &event : source_events.value()) {
                     const auto referenced = event_is_still_referenced(db, event);
                     if (!referenced) {
@@ -3550,7 +3548,6 @@ class SqliteMemoryStore::Impl final {
     DatabaseHandle database_;
     std::unique_ptr<StoreChannel> channel_;
     IArtifactStore *artifacts_ = nullptr;
-    IEventStore *events_ = nullptr;
     RetrievalWeights weights_{};
     std::atomic<bool> read_only_{false};
 };
@@ -3559,8 +3556,7 @@ SqliteMemoryStore::SqliteMemoryStore(std::unique_ptr<Impl> impl) : impl_(std::mo
 
 Result<std::unique_ptr<SqliteMemoryStore>> SqliteMemoryStore::open(kairo::Executor &executor,
                                                                    SqliteMemoryStoreOptions options,
-                                                                   IArtifactStore *artifacts,
-                                                                   IEventStore *events) {
+                                                                   IArtifactStore *artifacts) {
     const auto valid = options.validate();
     if (!valid) {
         return valid.error();
@@ -3666,7 +3662,7 @@ Result<std::unique_ptr<SqliteMemoryStore>> SqliteMemoryStore::open(kairo::Execut
     const bool read_only = options.read_only_diagnostic ||
                            diagnostics.disposition == StoreSchemaDisposition::ReadOnlyDiagnostic;
     auto impl = std::make_unique<Impl>(std::move(options), diagnostics, std::move(handle),
-                                       std::move(channel), artifacts, events, std::move(capacity));
+                                       std::move(channel), artifacts, std::move(capacity));
     impl->read_only_.store(read_only);
     return std::unique_ptr<SqliteMemoryStore>(new SqliteMemoryStore(std::move(impl)));
 }

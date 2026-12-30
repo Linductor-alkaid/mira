@@ -163,6 +163,24 @@ std::optional<PublicationResult> resolved_publication(const EventPayload &payloa
 }
 } // namespace
 
+Result<std::size_t> erase_memory_payloads(FileEventStore &events, std::span<const EventId> ids) {
+    std::vector<EventId> content;
+    for (auto id : ids) {
+        auto event = events.find(id);
+        if (!event)
+            return event.error();
+        if (!event.value())
+            continue;
+        // Publication text lives in the erased artifact. These receipts contain
+        // only metadata needed by pending_work() to avoid repeating the effect.
+        const auto &payload = event.value()->payload;
+        if (payload.type != "MiraExternalPublicationPrepared" &&
+            payload.type != "MiraExternalPublicationRemembered" && !resolved_publication(payload))
+            content.push_back(id);
+    }
+    return events.erase_payloads(content);
+}
+
 Result<ArtifactDescriptor> store_original(FileArtifactStore &store, std::string_view body) {
     ArtifactWriteSpec spec;
     spec.media_type = "application/json";
@@ -483,6 +501,15 @@ Result<std::pair<ArtifactRef, std::string>> publication_original(const FileArtif
     if (!ref)
         return service_error(ErrorCode::DataLoss, "missing publication original");
     auto raw = read_json(store, *ref);
+    if (!raw && raw.error().code == ErrorCode::NotFound) {
+        // Only an explicit erasure is a normal gap in history. Missing files
+        // without a tombstone are data loss, not evidence of forgetting.
+        auto state = store.inspect_commit(*ref);
+        if (!state)
+            return state.error();
+        if (state.value() != FileArtifactCommitState::Erased)
+            return service_error(ErrorCode::DataLoss, "missing publication original");
+    }
     if (!raw)
         return raw.error();
     const auto text = [&](const char *key) {
@@ -492,7 +519,10 @@ Result<std::pair<ArtifactRef, std::string>> publication_original(const FileArtif
     const auto *source = text("source"), *channel = text("channel"),
                *destination = text("destination"), *content = text("content");
     const auto *route = prepared.find("route_digest"), *digest = prepared.find("content_digest");
-    if (!source || !channel || !destination || !content || !route || !digest ||
+    const auto *operation = prepared.find("operation_id");
+    const auto *original = raw.value().find("operation_id");
+    if (!source || !channel || !destination || !content || !route || !digest || !operation ||
+        !original || *operation != *original ||
         *route != JsonValue{route_digest({*source, *channel, *destination})} ||
         *digest != JsonValue{digest_string(*content).to_string()})
         return service_error(ErrorCode::DataLoss,
@@ -694,6 +724,8 @@ Result<HistoryPage> ServiceStorage::history(const ServiceConfig &config, const H
                 if (!bound || *bound != JsonValue{target})
                     continue;
                 auto original = publication_original(*artifacts, prepared.value());
+                if (!original && original.error().code == ErrorCode::NotFound)
+                    continue; // Erased publication. Its receipt still settles the operation.
                 if (!original)
                     return original.error();
                 result.entries.push_back(

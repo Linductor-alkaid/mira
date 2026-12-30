@@ -47,14 +47,15 @@ Result<ServiceStorage> ServiceStorage::open(const ServiceConfig &config) {
         return ready.error();
     // Recover the event log before opening memory: retention owns the lifetime
     // of provenance payloads and needs the same event store during a sweep.
-    // The memory store only borrows this pointer; ServiceStorage destroys it
-    // after memory has closed.
     auto events = std::make_shared<FileEventStore>(root / "events", 0, config.memory_bytes);
     // flush also recovers the log and rejects a read-only recovery result.
     if (auto ready = events->flush(Durability::ProcessCrash); !ready)
         return ready.error();
-    auto memory = SqliteMemoryStore::open(config.executor, std::move(memory_options),
-                                          artifacts.get(), events.get());
+    memory_options.erase_event_payloads = [events](std::span<const EventId> ids) {
+        return erase_memory_payloads(*events, ids);
+    };
+    auto memory =
+        SqliteMemoryStore::open(config.executor, std::move(memory_options), artifacts.get());
     if (!memory)
         return memory.error();
     std::shared_ptr<SqliteMemoryStore> store = std::move(memory).value();
@@ -213,7 +214,9 @@ ExternalPublisher channel_publisher(const ServiceConfig &config, const ServiceSt
             return previous.error();
         if (previous.value())
             return service_error(ErrorCode::ExecutionUncertain, "publication already attempted");
-        const JsonValue original{JsonValue::Object{{"source", target->source},
+        // Equal texts sent separately must not share an erasure tombstone.
+        const JsonValue original{JsonValue::Object{{"operation_id", context.operation.to_string()},
+                                                   {"source", target->source},
                                                    {"channel", target->channel},
                                                    {"destination", target->destination},
                                                    {"content", request.content}}};
