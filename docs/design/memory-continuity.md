@@ -1,6 +1,6 @@
 # Mira 记忆、历史与未结工作
 
-> 状态：Accepted · 版本：1.13 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Accepted · 版本：1.14 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
 > 范围：[M42-04](../plans/m42-target-architecture.md) · 依据：[产品基线 §2–4](product-requirements.md)、[状态所有权](target-architecture.md)、[收件](host-intake.md)、[执行交接](task-handoff.md) · 决策：[DEC-298](../decisions/DEC-298-memory-continuity.md)
 
@@ -219,6 +219,8 @@
 3. 用可控时间对比候选、检索返回、入模和观察者查看；跨停机和结算边界。再测迟到更正、未来生效、冲突与新值失效。
 4. 固定 Mira 状态而改变发言者语气，另测情绪缺失、评分中断。触顶时核对淘汰顺序及文件复测，覆盖保护资料超标、
    删除不释放文件和反复关闭重开。不能仅靠单库测试证明历史已清。
+
+2026-12-21 首轮受控复验已执行上述验证范围中的可运行部分：`mira_m46_social_memory_recall_test`、`mira_m30_conversation_index_test`、`mira_m48_role_memory_recording_test`、`mira_m30_social_erasure_recovery_test`、`mira_m48_role_memory_time_window_test`、`mira_m30_world_fact_test` 和 `mira_m31_memory_capacity_test` 通过；`mira_m47_managed_tasks_test` 在 `tests/m48/m47_managed_tasks_test.cpp:820`、`:962` 失败。因补记/重开路径仍失败，且擦除、时态、容量本轮仍含组件级而非全服务证据，B05-07 联合验收不通过，不能把本轮结果写成五场景完成。
 
 本组不冻结表结构、旧数据迁移、文件清单与预算数、评分权重、缺项过渡或维护周期。真实渠道查证、存量数据
 来源可追溯性及文件回收能力仍未知；由 Mira Maintainers 在对应实施方案获准前核实。未确认前不删旧设施。

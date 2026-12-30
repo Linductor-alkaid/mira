@@ -25,7 +25,7 @@
 | B05-04 | Completed | 时态事实不回退；合格检索按请求与版本续期，到期未扫不可读（S07） |
 | B05-05 | Completed | 固定周期清理主记录、版本/索引、evidence artifact，并在最后一个 memory provenance 引用消失后清理事件 payload；事件身份与顺序元数据保留（S07/S08） |
 | B05-06 | Completed | 以 SQLite 主库/WAL/SHM/journal 的实际文件字节触顶，低重要性优先自动清至 70%；保护范围和旧非 FULL auto-vacuum 阻塞均可观察（S09 部分） |
-| B05-07 | Planned | 正式服务重跑五个场景，对照所有来源和残余路径，补齐证据 |
+| B05-07 | In Progress | 正式服务重跑五个场景，对照所有来源和残余路径，补齐证据 |
 
 **退出条件**：[S02、S04、S07、S08、S09](../design/implementation-sequence.md) 全部从唯一入口通过受控联合验收。组件测试不折算场景完成数。整理与业务等待的解耦方式、统一字节预算的具体文件范围待维护者确认，不由首项代决。
 
@@ -306,3 +306,30 @@ git diff HEAD --check
 验证命令与结果：`cmake --build build/debug -j 10` 通过；`ctest --test-dir build/debug -R 'mira_m31_memory_capacity_test' --output-on-failure` 通过；`python3 tools/check_architecture.py`、`python3 tools/check_docs.py .` 和 `git diff HEAD --check` 通过。补跑 `mira_(m4_|m30_|m31_|m48_)` 共 55 项时 54 项通过，`mira_m48_agent_architecture_test` 在 `tests/m48/m48_agent_architecture_test.cpp:821`、`:1022` 失败；该测试和失败位置不涉及本项修改文件，未将其作为 B05-06 的容量验收证据，也未在本项中扩展为新的修复任务。
 
 B05-06 的容量测试是 S09 的组件证据，不等同于 B05-07 的正式服务联合验收；ArtifactStore/EventStore 的全局配额、真实 Mirage 部署、物理掉电和仓外副本清理仍未在本项中验证。
+
+
+### B05-07 · 首轮受控联合复验（In Progress）
+
+2026-12-21，基线 `3bfd9be`，Linux x86_64、GCC 13.3、CMake Debug、隔离测试数据。首轮只做受控验证，不接入 Mirage，不把组件测试冒充唯一 `open + receive` 的完整服务验收。
+
+执行命令：
+
+```sh
+cmake --build build/debug -j 10
+ctest --test-dir build/debug --output-on-failure -R \
+  'mira_(m46_social_memory_recall_test|m30_conversation_index_test|m47_managed_tasks_test|m48_role_memory_recording_test|m30_social_erasure_recovery_test|m48_role_memory_time_window_test|m30_world_fact_test|m31_memory_capacity_test)$'
+```
+
+首轮结果如下：
+
+| 场景 | 入口/证据 | 结果 | 限制或阻塞 |
+| --- | --- | --- | --- |
+| 历史与统一召回 | `mira_m46_social_memory_recall_test`、`mira_m30_conversation_index_test` | 通过（2/2） | 已证明受控 `open + receive` 的社会召回和索引语义；尚未证明跨五场景的完整来源对照 |
+| 补记与重开 | `mira_m48_role_memory_recording_test`、`mira_m47_managed_tasks_test` | 1 通过、1 失败 | `mira_m47_managed_tasks_test` 在 `tests/m48/m47_managed_tasks_test.cpp:820` 的当前自我版本召回断言及 `:962` 的共享自我记忆断言失败；未将失败隐藏或改判为通过 |
+| 擦除恢复 | `mira_m30_social_erasure_recovery_test` | 通过（1/1） | 这是存储/恢复路径测试，尚非完整 `open + receive` 服务联合证据 |
+| 时态事实与时间窗口 | `mira_m48_role_memory_time_window_test`、`mira_m30_world_fact_test` | 通过（2/2） | 尚未在正式服务中覆盖停机跨窗、迟到更正和全部来源对照 |
+| 容量回收 | `mira_m31_memory_capacity_test` | 通过（1/1） | 仅证明 SQLite memory store；ArtifactStore、EventStore、目录和全局文件系统配额仍未纳入联合验收 |
+
+本轮 8 项中 7 项通过、1 项失败。由于补记与重开场景失败，且擦除、时态和容量仍含组件级证据，B05-07 联合验收仍为 **0/5**。失败尚未证明是 B05-06 容量回收导致，当前只记录为待归属缺口，不在本项中扩大为修复任务。
+
+验证状态：构建通过；上述受控测试 **7/8** 通过；B05-07 未完成。`mira_m47_managed_tasks_test` 失败需在下一独立任务中先完成归因，再决定修复或调整验收范围。真实 Mirage、真实渠道、物理掉电和仓外副本清理仍未执行。
