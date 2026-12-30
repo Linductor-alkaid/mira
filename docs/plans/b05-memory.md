@@ -23,7 +23,7 @@
 | B05-02b-4 | Completed | 记忆智能体在关闭窗口自主选记社会属性、偏好和有向关系，区分本人陈述、转述和行为推断，沿用同一页的持久化选记与补记（S07 部分） |
 | B05-03 | Completed | 唯一 `open + receive` 入口在对外角色实际处理外部消息时，统一召回 Mira 自我、Agent 记忆、当前目标、已认证社会对象记忆，并保留连续对话前文（S02/S07） |
 | B05-04 | Completed | 时态事实不回退；合格检索按请求与版本续期，到期未扫不可读（S07） |
-| B05-05 | In Progress | 已完成主记录、版本/索引、evidence artifact 的周期清理和写入屏障；事件库正文没有单条载荷删除接口，仍有明确设计缺口（S07/S08） |
+| B05-05 | Completed | 固定周期清理主记录、版本/索引、evidence artifact，并在最后一个 memory provenance 引用消失后清理事件 payload；事件身份与顺序元数据保留（S07/S08） |
 | B05-06 | Planned | 完整性不依赖评分，按文件字节触顶、低分优先清至 70% 并复测（S09） |
 | B05-07 | Planned | 正式服务重跑五个场景，对照所有来源和残余路径，补齐证据 |
 
@@ -274,7 +274,7 @@ git diff HEAD --check
 以上验证在本项收尾时执行；B05-06、B05-07 未在本项中推进。
 
 
-### B05-05 · 周期遗忘与同源副本清理（已实现部分）
+### B05-05 · 周期遗忘与同源副本清理（Completed）
 
 2026-12-21，基线 `16b9012` 加本项变更。Linux x86_64、GCC 13.3、CMake 3.28.3、Debug，使用隔离目录与 SQLite/FileArtifactStore。
 
@@ -283,7 +283,9 @@ git diff HEAD --check
 - [selection 恢复](../../src/context/memory_agent_selection.cpp#L235)复用同一 `consolidate_bound` 路径，因此过期项会被拒绝而有效项仍可继续；selection 只有在所有可处理项完成后才结清，证据缺失仍保持 pending，不把失败伪装成已清理。
 - [projection 恢复](../../src/context/memory_agent_artifacts.cpp#L90)只恢复压缩历史 artifact 的登记，不将其作为 memory record 重新写回或绕过 memory store 的有效期判断；当前没有证据表明该 projection artifact 会被普通 memory recall 直接重新注入。
 - 独立目标、承诺和提醒由 goal/commitment store 持有，不属于 `IMemory::sweep()` 的候选；自然遗忘不会删除它们。
+- [事件库接线](../../src/host/service_storage.cpp#L52)先恢复 `FileEventStore`，再把同一实例传给 `SqliteMemoryStore`。记录删除与事件文件重写不是跨存储单事务：SQLite 事务提交前只写入 `memory_pending_event_payload_erasures`，提交后才清理事件正文；失败返回可见错误并保留待处理行，下一次 `compact()`/`sweep()` 重试。这样不会在 SQLite 回滚后误删事件正文，也不会静默报告已清理。
+- [事件 payload 清理](../../src/storage/event_store.cpp#L750)只清除不再被任何 live memory record 引用的 `payload.data`；事件 ID、运行/会话 ID、序号、类型、分类和时间等元数据保留，事件仍可定位和恢复，但正文不再可读。FileEventStore 重启后仍恢复为已清理状态；同一事件被多个 memory record 引用时，最后一个记录清除后才进入清理队列。
 
-本项明确未覆盖：事件库没有单条事件载荷删除接口，因此事件正文的物理自然清理仍是已知设计缺口；仓外复制品也不在 Mira 可控清理范围内。过期 memory record 在查询路径即时不可见，artifact 与主记录的清理依赖周期 sweep。
+本项已覆盖事件正文的受控自然清理。仓外复制品、备份和已经被其他系统复制的内容仍不在 Mira 可控清理范围内；本项不承诺安全物理覆写。过期 memory record 在查询路径即时不可见，artifact、主记录和事件 payload 的物理回收由固定周期 sweep 完成。
 
-验证：`mira_m4_consolidation_test`、`mira_m4_retention_sweep_test` 直接通过；相关 `m4/m30/m46/m47/m48` 回归集中 57/59 通过，2 个既有集成测试在本轮环境中失败于与本项无关的自我记忆/上下文移除断言，未据此宣称联合验收通过。`check_architecture.py`、`check_docs.py` 和 `git diff --check` 待本项提交前执行。B05-06、B05-07 未在本项中推进。
+验证：`mira_m4_consolidation_test`、`mira_m4_retention_sweep_test` 直接通过；新增测试核对事件元数据保留、FileEventStore 重启恢复、同源多记录延迟清理、失败重试语义以及 SQLite memory/event-store 接线。Debug 全量构建已通过；`check_architecture.py`、`check_docs.py` 和 `git diff --check` 均已通过。B05-06、B05-07 未在本项中推进。联合宿主验收仍留给 B05-07。

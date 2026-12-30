@@ -13,6 +13,7 @@
 #include <set>
 #include <sstream>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace mira {
 namespace {
@@ -271,6 +272,11 @@ class MemoryEventStore::Impl final {
     }
 };
 
+Result<std::size_t> IEventStore::erase_payloads(std::span<const EventId>) {
+    return error(ErrorCode::UnsupportedCapability,
+                 "event store does not support payload erasure");
+}
+
 Result<EventSlicePage> IEventStore::read_slice(const EventSliceQuery &) const {
     return error(ErrorCode::UnsupportedCapability, "event store does not support indexed reads");
 }
@@ -392,6 +398,46 @@ MemoryEventStore::append_batch(std::span<const AppendRequest> requests) {
         receipts.push_back(std::move(receipt).value());
     }
     return receipts;
+}
+
+Result<std::size_t> MemoryEventStore::erase_payloads(std::span<const EventId> ids) {
+    return redact_payloads(ids);
+}
+
+std::vector<EventEnvelope> MemoryEventStore::snapshot() const {
+    std::lock_guard lock(impl_->mutex);
+    return impl_->events;
+}
+
+Result<std::size_t> MemoryEventStore::redact_payloads(std::span<const EventId> ids) {
+    std::unordered_set<EventId, StrongIdHash<EventId>> targets;
+    targets.reserve(ids.size());
+    for (const auto id : ids) {
+        if (id.is_nil())
+            return error(ErrorCode::InvalidArgument, "event ID must not be nil");
+        targets.insert(id);
+    }
+    if (targets.empty())
+        return std::size_t{0};
+
+    std::lock_guard lock(impl_->mutex);
+    std::size_t redacted = 0;
+    for (auto &event : impl_->events) {
+        if (!targets.contains(event.event_id) || event.payload.data.empty())
+            continue;
+        AppendRequest request;
+        request.event_id = event.event_id;
+        request.runtime_id = event.runtime_id;
+        request.session_id = event.session_id;
+        request.task_id = event.task_id;
+        request.cause = event.cause_control_sequence;
+        request.payload = event.payload;
+        request.payload.data.clear();
+        event.payload.data.clear();
+        event.integrity = digest_string(canonical(request));
+        ++redacted;
+    }
+    return redacted;
 }
 
 Result<EventPage> MemoryEventStore::read(const EventQuery &query) const {
@@ -697,6 +743,111 @@ Result<AppendReceipt> FileEventStore::append(const AppendRequest &request) {
     } catch (const std::bad_alloc &) {
         return index_failed();
     }
+}
+
+Result<std::size_t> FileEventStore::erase_payloads(std::span<const EventId> ids) {
+    if (ids.empty())
+        return std::size_t{0};
+    if (auto loaded = ensure_loaded(); !loaded)
+        return loaded.error();
+
+    std::unordered_set<EventId, StrongIdHash<EventId>> targets;
+    targets.reserve(ids.size());
+    for (const auto id : ids) {
+        if (id.is_nil())
+            return error(ErrorCode::InvalidArgument, "event ID must not be nil");
+        targets.insert(id);
+    }
+
+    std::lock_guard lock(impl_->mutex);
+    if (impl_->read_only)
+        return error(ErrorCode::DataLoss, "event store is read-only after recovery");
+
+    auto events = impl_->memory.snapshot();
+    std::size_t redacted = 0;
+    for (auto &event : events) {
+        if (!targets.contains(event.event_id) || event.payload.data.empty())
+            continue;
+        AppendRequest request;
+        request.event_id = event.event_id;
+        request.runtime_id = event.runtime_id;
+        request.session_id = event.session_id;
+        request.task_id = event.task_id;
+        request.cause = event.cause_control_sequence;
+        request.payload = event.payload;
+        request.payload.data.clear();
+        event.payload.data.clear();
+        event.integrity = digest_string(canonical(request));
+        ++redacted;
+    }
+    if (redacted == 0)
+        return std::size_t{0};
+
+    const auto temporary = impl_->root / "events.log.redact";
+    std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+    if (!output)
+        return error(ErrorCode::Unavailable, "event redaction log cannot be opened", true);
+    output << event_log_wire::header << '\n' << event_log_wire::records << '\n';
+    for (const auto &event : events) {
+        AppendRequest request;
+        request.event_id = event.event_id;
+        request.runtime_id = event.runtime_id;
+        request.session_id = event.session_id;
+        request.task_id = event.task_id;
+        request.cause = event.cause_control_sequence;
+        request.payload = event.payload;
+        const event_log_wire::Record record{request, event.session_sequence, event.task_sequence,
+                                            event.integrity, event.timestamp, true};
+        output << event_log_wire::encode(record) << '\n';
+    }
+    output.flush();
+    output.close();
+    if (!output)
+        return error(ErrorCode::Unavailable, "event redaction log write failed", true);
+
+    // POSIX rename replaces the destination atomically; Windows generally
+    // rejects an existing destination. Try the atomic replacement first, then
+    // use a restore-on-failure fallback without deleting the old log first.
+    std::error_code publish_error;
+    std::filesystem::rename(temporary, impl_->log_path, publish_error);
+    if (publish_error) {
+        const auto backup = impl_->root / "events.log.redact.old";
+        std::error_code backup_cleanup;
+        std::filesystem::remove(backup, backup_cleanup);
+        std::error_code move_old;
+        std::filesystem::rename(impl_->log_path, backup, move_old);
+        if (move_old) {
+            std::error_code cleanup_error;
+            std::filesystem::remove(temporary, cleanup_error);
+            return error(ErrorCode::Unavailable, "event redaction log publish failed", true);
+        }
+        std::error_code move_new;
+        std::filesystem::rename(temporary, impl_->log_path, move_new);
+        if (move_new) {
+            std::error_code restore_error;
+            std::filesystem::rename(backup, impl_->log_path, restore_error);
+            std::error_code cleanup_error;
+            std::filesystem::remove(temporary, cleanup_error);
+            return error(ErrorCode::Unavailable, "event redaction log publish failed", true);
+        }
+        std::error_code cleanup_error;
+        std::filesystem::remove(backup, cleanup_error);
+    }
+
+    const auto applied = impl_->memory.redact_payloads(ids);
+    if (!applied || applied.value() != redacted) {
+        impl_->read_only = true;
+        impl_->recovery_status = RecoveryStatus::DataLoss;
+        impl_->recovery_diagnostic = "event redaction index update failed";
+        return error(ErrorCode::DataLoss, "event redaction index update failed");
+    }
+    for (const auto &event : events) {
+        if (targets.contains(event.event_id))
+            impl_->integrity_by_id[event.event_id] = event.integrity;
+    }
+    impl_->v2 = true;
+    impl_->needs_separator = false;
+    return redacted;
 }
 
 Result<std::vector<AppendReceipt>>

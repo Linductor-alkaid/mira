@@ -45,8 +45,16 @@ Result<ServiceStorage> ServiceStorage::open(const ServiceConfig &config) {
     auto artifacts = std::make_shared<FileArtifactStore>(root / "artifacts");
     if (auto ready = artifacts->recover_for_write(); !ready)
         return ready.error();
-    auto memory =
-        SqliteMemoryStore::open(config.executor, std::move(memory_options), artifacts.get());
+    // Recover the event log before opening memory: retention owns the lifetime
+    // of provenance payloads and needs the same event store during a sweep.
+    // The memory store only borrows this pointer; ServiceStorage destroys it
+    // after memory has closed.
+    auto events = std::make_shared<FileEventStore>(root / "events", 0, config.memory_bytes);
+    // flush also recovers the log and rejects a read-only recovery result.
+    if (auto ready = events->flush(Durability::ProcessCrash); !ready)
+        return ready.error();
+    auto memory = SqliteMemoryStore::open(config.executor, std::move(memory_options),
+                                          artifacts.get(), events.get());
     if (!memory)
         return memory.error();
     std::shared_ptr<SqliteMemoryStore> store = std::move(memory).value();
@@ -55,11 +63,6 @@ Result<ServiceStorage> ServiceStorage::open(const ServiceConfig &config) {
     auto social = SqliteSocialDirectory::open(config.executor, std::move(social_options), store);
     if (!social)
         return social.error();
-    // The log is indexed in memory. Bound its bytes, not the number of events.
-    auto events = std::make_shared<FileEventStore>(root / "events", 0, config.memory_bytes);
-    // flush also recovers the log and rejects a read-only recovery result.
-    if (auto ready = events->flush(Durability::ProcessCrash); !ready)
-        return ready.error();
 
     // These are storage scopes, not a route, authenticated person or grant.
     PrincipalContext principal;

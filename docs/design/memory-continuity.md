@@ -184,7 +184,7 @@
 
 ### B05-05 实现约束
 
-自然遗忘既是读取规则也是写入屏障：`consolidate_bound` 在生成 mutation 前拒绝已过期候选，因此迟到事件、持久 selection 和重开恢复不能复活记录。固定周期 `sweep()` 通过既有记录擦除路径同时清理主记录、版本/索引和 evidence artifact；失败回滚并保留下一轮重试。独立目标、承诺和提醒不在 memory sweep 的删除集合中。事件库当前没有单条事件载荷删除接口，事件正文的自然清理仍未覆盖；仓外副本同样未知。
+自然遗忘既是读取规则也是写入屏障：`consolidate_bound` 在生成 mutation 前拒绝已过期候选，因此迟到事件、持久 selection 和重开恢复不能复活记录。固定周期 `sweep()` 通过既有记录擦除路径同时清理主记录、版本/索引和 evidence artifact；失败回滚并保留下一轮重试。独立目标、承诺和提醒不在 memory sweep 的删除集合中。对事件库，memory store 先在同一 SQLite 事务中登记待清理的 provenance EventId，事务提交后才调用 `IEventStore::erase_payloads()`；只有没有任何 live memory record 引用的事件才清除 `payload.data`，事件身份、顺序和诊断元数据保留。文件重写失败会保留待处理记录并返回可见错误，后续固定周期重试，不把两个存储假装成一个原子事务。仓外副本、备份和其他系统已复制的内容仍未知且不在 Mira 控制范围内。
 
 ## 6. 容量不足时先忘什么（M-06、M-07）
 

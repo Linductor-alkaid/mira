@@ -1,6 +1,7 @@
 #include "../support/test.hpp"
 
 #include <mira/artifact_store.hpp>
+#include <mira/event_store.hpp>
 #include <mira/memory_contracts.hpp>
 #include <mira/sqlite_memory_store.hpp>
 
@@ -106,13 +107,14 @@ std::filesystem::path temp_dir() {
 
 struct Fixture final {
     Fixture(std::string name, IArtifactStore *artifacts = nullptr,
-            std::chrono::seconds purge_horizon = std::chrono::seconds(0))
-        : name_(std::move(name)) {
+            std::chrono::seconds purge_horizon = std::chrono::seconds(0),
+            std::shared_ptr<IEventStore> events = nullptr)
+        : events_(std::move(events)), name_(std::move(name)) {
         executor_.initialize(kairo::ExecutorConfig{});
         SqliteMemoryStoreOptions options;
         options.path = temp_dir() / (name_ + ".db");
         options.purge_horizon = purge_horizon;
-        auto opened = SqliteMemoryStore::open(executor_, options, artifacts);
+        auto opened = SqliteMemoryStore::open(executor_, options, artifacts, events_.get());
         store = std::move(opened).value();
     }
     ~Fixture() {
@@ -122,9 +124,147 @@ struct Fixture final {
         (void)executor_.shutdown(true);
     }
     kairo::Executor executor_;
+    std::shared_ptr<IEventStore> events_;
     std::unique_ptr<SqliteMemoryStore> store;
     std::string name_;
 };
+
+[[nodiscard]] std::shared_ptr<FileEventStore> event_store(const std::string &name) {
+    auto store = std::make_shared<FileEventStore>(temp_dir() / (name + "-events"));
+    auto ready = store->flush(Durability::ProcessCrash);
+    if (!ready)
+        return {};
+    return store;
+}
+
+class FailingPayloadEraseEventStore final : public IEventStore {
+  public:
+    explicit FailingPayloadEraseEventStore(std::shared_ptr<FileEventStore> inner)
+        : inner_(std::move(inner)) {}
+
+    Result<AppendReceipt> append(const AppendRequest &request) override {
+        return inner_->append(request);
+    }
+    Result<std::vector<AppendReceipt>>
+    append_batch(std::span<const AppendRequest> requests) override {
+        return inner_->append_batch(requests);
+    }
+    Result<EventPage> read(const EventQuery &query) const override { return inner_->read(query); }
+    Result<std::size_t> erase_payloads(std::span<const EventId>) override {
+        Error failure;
+        failure.code = ErrorCode::Unavailable;
+        failure.domain = "mira.m4.test";
+        failure.safe_message = "injected event payload cleanup failure";
+        failure.retryable = true;
+        return failure;
+    }
+    Result<StoreRecoveryReport> recover(const RecoveryOptions &options) override {
+        return inner_->recover(options);
+    }
+    Result<void> flush(Durability durability) override { return inner_->flush(durability); }
+
+  private:
+    std::shared_ptr<FileEventStore> inner_;
+};
+
+[[nodiscard]] AppendRequest event_request(const EventId &id) {
+    AppendRequest request;
+    request.event_id = id;
+    request.runtime_id = RuntimeId::generate();
+    request.session_id = SessionId::generate();
+    request.payload = EventPayload{"ExternalObservation", "opaque event body", EventClass::State};
+    request.required = Durability::ProcessCrash;
+    return request;
+}
+
+// The event identity and routing metadata survive natural forgetting, while
+// the opaque event body is removed only after its last memory reference is gone.
+int sweep_redacts_orphaned_event_payload_after_commit() {
+    auto events = event_store("payload-redaction");
+    MIRA_CHECK(events != nullptr);
+    Fixture fixture("payload-redaction", nullptr, std::chrono::seconds(0), events);
+    const auto scope = env_scope("device-redaction");
+    const auto stale = expired_record(scope, "temporary screen observation");
+    const auto appended = events->append(event_request(stale.provenance.front()));
+    MIRA_CHECK(appended.has_value());
+    MIRA_CHECK(fixture.store->apply(add_mutation(stale)).has_value());
+
+    auto swept = fixture.store->sweep(MemorySweepOptions{});
+    MIRA_CHECK(swept.has_value());
+    MIRA_CHECK(swept.value().expired_records_purged == 1);
+    auto retained = events->find(stale.provenance.front());
+    MIRA_CHECK(retained.has_value() && retained.value().has_value());
+    MIRA_CHECK(retained.value()->payload.type == "ExternalObservation");
+    MIRA_CHECK(retained.value()->payload.data.empty());
+    MIRA_CHECK(retained.value()->event_id == appended.value().event_id);
+    MIRA_CHECK(!retained.value()->session_id.is_nil());
+    MIRA_CHECK(retained.value()->session_sequence == appended.value().session_sequence);
+
+    // Reopen the file-backed log: redaction must be durable, not only an
+    // in-memory index change.
+    const auto root = events->root();
+    events.reset();
+    FileEventStore reopened(root);
+    MIRA_CHECK(reopened.flush(Durability::ProcessCrash).has_value());
+    auto recovered = reopened.find(stale.provenance.front());
+    MIRA_CHECK(recovered.has_value() && recovered.value().has_value());
+    MIRA_CHECK(recovered.value()->payload.data.empty());
+    return 0;
+}
+
+// SQLite deletion commits before event redaction. A redaction failure is
+// returned to the caller, leaves the pending queue durable, and is retried
+// on the next sweep rather than being reported as successful.
+int sweep_retries_failed_event_payload_cleanup() {
+    auto inner = event_store("payload-failure");
+    MIRA_CHECK(inner != nullptr);
+    auto failing = std::make_shared<FailingPayloadEraseEventStore>(inner);
+    Fixture fixture("payload-failure", nullptr, std::chrono::seconds(0), failing);
+    const auto scope = env_scope("device-failure");
+    const auto stale = expired_record(scope, "temporary observation with failed cleanup");
+    MIRA_CHECK(inner->append(event_request(stale.provenance.front())).has_value());
+    MIRA_CHECK(fixture.store->apply(add_mutation(stale)).has_value());
+
+    auto first = fixture.store->sweep(MemorySweepOptions{});
+    MIRA_CHECK(!first.has_value());
+    auto gone = fixture.store->get(stale.id, scope);
+    MIRA_CHECK(gone.has_value() && !gone.value().has_value());
+    auto pending = fixture.store->sweep(MemorySweepOptions{});
+    MIRA_CHECK(!pending.has_value());
+    auto retained = inner->find(stale.provenance.front());
+    MIRA_CHECK(retained.has_value() && retained.value().has_value());
+    MIRA_CHECK(retained.value()->payload.data == "opaque event body");
+    return 0;
+}
+
+// Sharing one provenance event across records delays payload removal until
+// the final live memory reference is physically purged.
+int compact_redacts_only_after_last_provenance_reference() {
+    auto events = event_store("payload-shared");
+    MIRA_CHECK(events != nullptr);
+    Fixture fixture("payload-shared", nullptr, std::chrono::seconds(0), events);
+    const auto first_scope = env_scope("device-shared-a");
+    const auto second_scope = env_scope("device-shared-b");
+    const auto first = expired_record(first_scope, "shared temporary observation");
+    auto second = expired_record(second_scope, "shared temporary observation copy");
+    second.provenance = first.provenance;
+    MIRA_CHECK(events->append(event_request(first.provenance.front())).has_value());
+    MIRA_CHECK(fixture.store->apply(add_mutation(first)).has_value());
+    MIRA_CHECK(fixture.store->apply(add_mutation(second)).has_value());
+
+    auto first_compaction = fixture.store->compact(first_scope);
+    MIRA_CHECK(first_compaction.has_value());
+    auto still_live = events->find(first.provenance.front());
+    MIRA_CHECK(still_live.has_value() && still_live.value().has_value());
+    MIRA_CHECK(still_live.value()->payload.data == "opaque event body");
+
+    auto second_compaction = fixture.store->compact(second_scope);
+    MIRA_CHECK(second_compaction.has_value());
+    auto redacted = events->find(first.provenance.front());
+    MIRA_CHECK(redacted.has_value() && redacted.value().has_value());
+    MIRA_CHECK(redacted.value()->payload.data.empty());
+    return 0;
+}
 
 // The gap: a cross-scope pass reclaims what compact(scope) cannot reach.
 int sweep_reclaims_expired_records_across_scopes() {
@@ -485,6 +625,9 @@ int sweep_rejects_an_empty_pass() {
 
 int main() {
     int failures = 0;
+    failures += sweep_redacts_orphaned_event_payload_after_commit();
+    failures += compact_redacts_only_after_last_provenance_reference();
+    failures += sweep_retries_failed_event_payload_cleanup();
     failures += sweep_reclaims_expired_records_across_scopes();
     failures += sweep_is_bounded_and_resumable();
     failures += sweep_prunes_versions_beyond_the_keep_window();

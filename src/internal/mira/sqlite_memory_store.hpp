@@ -11,6 +11,7 @@
 
 namespace mira {
 
+class IEventStore;
 struct MemoryUseReceipt;
 
 // ---------------------------------------------------------------------------
@@ -122,7 +123,7 @@ class SqliteMemoryStore final : public IMemory,
   public:
     [[nodiscard]] static Result<std::unique_ptr<SqliteMemoryStore>>
     open(kairo::Executor &executor, SqliteMemoryStoreOptions options,
-         IArtifactStore *artifacts = nullptr);
+         IArtifactStore *artifacts = nullptr, IEventStore *events = nullptr);
     ~SqliteMemoryStore() override;
 
     SqliteMemoryStore(const SqliteMemoryStore &) = delete;

@@ -92,9 +92,9 @@
   [查询 1487](../../src/storage/sqlite_memory_store.cpp#L1487)和[清扫 2925–2928](../../src/storage/sqlite_memory_store.cpp#L2925)看 `expires_at`。
   **推断：** 已返回但被裁掉的命中会漏计；只改生成回执的位置也不会自动改变上述到期判断。世界事实的业务有效期不能随遗忘续期一起延长。
 - **遗忘。** [单项 459–496](../../src/context/memory_agent_forget.cpp#L459)及[范围 210–267](../../src/context/memory_agent_scope_forget.cpp#L210)有准备与完成记录，后者可清会话索引；
-  [索引 1037–1072](../../src/storage/sqlite_conversation_index.cpp#L1037)按范围封锁、删除分段。[附件可擦 515](../../src/storage/artifact_store.cpp#L515)，
-  但 [IEventStore 156–166](../../src/internal/mira/event_store.hpp#L156)未提供单项载荷擦除，§1 的正文仍有另一条读取路径。
-  **推断：** 禁止重建某个范围不等于事件正文已清；也不能拿整个会话封锁来代替一次自然遗忘。
+  [索引 1037–1072](../../src/storage/sqlite_conversation_index.cpp#L1037)按范围封锁、删除分段。[附件可擦 515](../../src/storage/artifact_store.cpp#L515)。
+  `IEventStore::erase_payloads()` 现在清除最后一个 live memory provenance 不再引用的事件正文，同时保留事件身份、顺序、类型和路由元数据。SQLite 删除与文件重写不做伪原子化：先提交待处理行，再清理文件；失败可见并重试。
+  **边界：** 事件元数据仍可用于定位和顺序恢复，但自然遗忘后不能从事件库恢复被清理的正文；仓外副本、备份和其他系统复制品仍不受 Mira 控制。
 - **容量。** [事件默认 196](../../src/internal/mira/event_store.hpp#L196)为 100,000 条，[追加 629–652](../../src/storage/event_store.cpp#L629)可按条拒绝；
   [索引默认 19–26](../../src/internal/mira/sqlite_conversation_index.hpp#L19)为 128 会话、4096 分段，[写入 607–626](../../src/storage/sqlite_conversation_index.cpp#L607)检查累计数量。
   [工作和作业各 64](../../src/internal/mira/memory_agent.hpp#L275)则不同：[下一次准入 50–71](../decisions/DEC-335-remove-interaction-memory-path.md)会释放合格绑定，失败等情况保留。
@@ -126,7 +126,7 @@ Mira Maintainers 在实施前列出所有可还原副本及计量文件，和 Mi
 
 ### B05-05 结论
 
-本阶段只把已有记忆存储、整理和工件擦除路径接成同一自然遗忘闭环，不引入第二套定时器或恢复库。过期记录在召回时即时不可见，固定周期清理负责回收主记录及 evidence artifact；整理和 selection 恢复在写入前再次核对期限，阻止旧来源复活。压缩 projection 仅是历史工件登记，不是可绕过记忆有效期的第二份记忆记录。事件正文逐条物理清理和仓外副本处理仍是未知/未覆盖项，留待后续设计确认。
+本阶段只把已有记忆存储、整理和工件擦除路径接成同一自然遗忘闭环，不引入第二套定时器或恢复库。过期记录在召回时即时不可见，固定周期清理负责回收主记录、版本/索引、evidence artifact 及不再被任何 live memory record 引用的事件 payload；整理和 selection 恢复在写入前再次核对期限，阻止旧来源复活。压缩 projection 仅是历史工件登记，不是可绕过记忆有效期的第二份记忆记录。事件身份和必要诊断元数据保留，SQLite 与文件日志之间通过持久待清理队列表达非原子边界；仓外副本、备份和安全物理覆写仍是未覆盖项。
 
 ## 4. 替代顺序与失败边界
 

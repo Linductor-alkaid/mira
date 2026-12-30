@@ -146,6 +146,12 @@ class IEventStore {
     virtual Result<AppendReceipt> append(const AppendRequest &) = 0;
     virtual Result<std::vector<AppendReceipt>> append_batch(std::span<const AppendRequest>) = 0;
     virtual Result<EventPage> read(const EventQuery &) const = 0;
+    // Removes only the opaque payload bytes for the selected events while
+    // retaining event identity, ordering, and routing metadata. The operation
+    // is idempotent; an empty or already-redacted payload is not counted.
+    // Stores that cannot rewrite their durable representation report
+    // UnsupportedCapability instead of pretending the source was erased.
+    virtual Result<std::size_t> erase_payloads(std::span<const EventId>);
     // Optional indexed read. Older adapters report UnsupportedCapability.
     virtual Result<EventSlicePage> read_slice(const EventSliceQuery &) const;
     virtual Result<EventSourcePage> read_sources(const EventSourceQuery &) const;
@@ -163,6 +169,7 @@ class MemoryEventStore final : public IEventStore {
     Result<AppendReceipt> append(const AppendRequest &) override;
     Result<std::vector<AppendReceipt>> append_batch(std::span<const AppendRequest>) override;
     Result<EventPage> read(const EventQuery &) const override;
+    Result<std::size_t> erase_payloads(std::span<const EventId>) override;
     Result<EventSlicePage> read_slice(const EventSliceQuery &) const override;
     Result<EventSourcePage> read_sources(const EventSourceQuery &) const override;
     Result<StoreRecoveryReport> recover(const RecoveryOptions &) override;
@@ -172,6 +179,8 @@ class MemoryEventStore final : public IEventStore {
 
   private:
     friend class FileEventStore;
+    [[nodiscard]] std::vector<EventEnvelope> snapshot() const;
+    Result<std::size_t> redact_payloads(std::span<const EventId>);
     Result<AppendReceipt> append_stamped(const AppendRequest &, Timestamp, EventTimestampOrigin);
     class Impl;
     std::unique_ptr<Impl> impl_;
@@ -189,6 +198,7 @@ class FileEventStore final : public IEventStore {
     Result<AppendReceipt> append(const AppendRequest &) override;
     Result<std::vector<AppendReceipt>> append_batch(std::span<const AppendRequest>) override;
     Result<EventPage> read(const EventQuery &) const override;
+    Result<std::size_t> erase_payloads(std::span<const EventId>) override;
     Result<EventSlicePage> read_slice(const EventSliceQuery &) const override;
     Result<EventSourcePage> read_sources(const EventSourceQuery &) const override;
     Result<StoreRecoveryReport> recover(const RecoveryOptions &) override;
