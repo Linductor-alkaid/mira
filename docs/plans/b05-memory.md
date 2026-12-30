@@ -308,7 +308,7 @@ git diff HEAD --check
 B05-06 的容量测试是 S09 的组件证据，不等同于 B05-07 的正式服务联合验收；ArtifactStore/EventStore 的全局配额、真实 Mirage 部署、物理掉电和仓外副本清理仍未在本项中验证。
 
 
-### B05-07 · 首轮受控联合复验（In Progress）
+### B05-07 · 受控联合复验（In Progress）
 
 2026-12-21，基线 `3bfd9be`，Linux x86_64、GCC 13.3、CMake Debug、隔离测试数据。首轮只做受控验证，不接入 Mirage，不把组件测试冒充唯一 `open + receive` 的完整服务验收。
 
@@ -325,11 +325,11 @@ ctest --test-dir build/debug --output-on-failure -R \
 | 场景 | 入口/证据 | 结果 | 限制或阻塞 |
 | --- | --- | --- | --- |
 | 历史与统一召回 | `mira_m46_social_memory_recall_test`、`mira_m30_conversation_index_test` | 通过（2/2） | 已证明受控 `open + receive` 的社会召回和索引语义；尚未证明跨五场景的完整来源对照 |
-| 补记与重开 | `mira_m48_role_memory_recording_test`、`mira_m47_managed_tasks_test` | 1 通过、1 失败 | `mira_m47_managed_tasks_test` 在 `tests/m48/m47_managed_tasks_test.cpp:820` 的当前自我版本召回断言及 `:962` 的共享自我记忆断言失败；未将失败隐藏或改判为通过 |
+| 补记与重开 | `mira_m48_role_memory_recording_test`、`mira_m47_managed_tasks_test` | 通过（2/2，修复后重跑） | 首轮失败根因是运行中的角色 loop 阻止上下文代际更新，排队消息继续使用旧代际；现已延迟到下一个模型 turn boundary 应用待处理代际，两个断言恢复通过 |
 | 擦除恢复 | `mira_m30_social_erasure_recovery_test` | 通过（1/1） | 这是存储/恢复路径测试，尚非完整 `open + receive` 服务联合证据 |
 | 时态事实与时间窗口 | `mira_m48_role_memory_time_window_test`、`mira_m30_world_fact_test` | 通过（2/2） | 尚未在正式服务中覆盖停机跨窗、迟到更正和全部来源对照 |
 | 容量回收 | `mira_m31_memory_capacity_test` | 通过（1/1） | 仅证明 SQLite memory store；ArtifactStore、EventStore、目录和全局文件系统配额仍未纳入联合验收 |
 
-本轮 8 项中 7 项通过、1 项失败。由于补记与重开场景失败，且擦除、时态和容量仍含组件级证据，B05-07 联合验收仍为 **0/5**。失败尚未证明是 B05-06 容量回收导致，当前只记录为待归属缺口，不在本项中扩大为修复任务。
+首轮失败已在本项内完成独立归因和修复。原因是外部消息在角色已有运行中的 `ConversationLoop` 时进入，`refresh_message_context()` 请求新的上下文代际，但旧实现因 loop 正在运行直接返回，未保留待处理切换；排队消息随后执行时没有在新 turn 前清理旧候选，导致当前 Mira 自我记忆未进入最后一次请求。修复为记录 `context_generation_pending`，并在排队消息进入下一模型 turn boundary 时清理旧候选、递增代际并重新装配。该机制不改变消息入队、持久化确认或 reminder 语义。
 
-验证状态：构建通过；上述受控测试 **7/8** 通过；B05-07 未完成。`mira_m47_managed_tasks_test` 失败需在下一独立任务中先完成归因，再决定修复或调整验收范围。真实 Mirage、真实渠道、物理掉电和仓外副本清理仍未执行。
+修复后上述受控测试 **8/8** 通过，B05-07 联合验收仍为 **0/5**：擦除、时态和容量仍含组件级而非完整服务证据。真实 Mirage、真实渠道、真实模型、物理掉电和仓外副本清理仍未执行，不能把本轮结果写成五场景完成。

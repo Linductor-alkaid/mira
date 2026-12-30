@@ -948,6 +948,7 @@ Result<std::uint64_t> AgentRoleRuntime::receive(AgentRole role, std::string inpu
     auto config = conversation_;
     config.system_prompt = ConversationSystemPrompt{"Mira: " + agent_role_name(role) + " agent.",
                                                     "mira." + agent_role_name(role) + ".system.v1"};
+    config.turn_boundary = [this, role] { apply_pending_role_context_generation(role); };
     auto loop = std::make_unique<ConversationLoop>(*gateway_, std::move(config), &active.history);
     loop->set_event_store(events_, runtime_id_, event_session_);
     loop->set_tool_registry(std::move(tools.value()));

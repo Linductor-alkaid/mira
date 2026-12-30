@@ -556,6 +556,15 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
             // Reading consumes the queued reference. Retry only from durable storage on reopen.
             return loop_support::assembled(drained.error());
         auto &injections = drained.value();
+        if (!injections.empty() && config_.turn_boundary) {
+            try {
+                config_.turn_boundary();
+            } catch (...) {
+                return loop_support::assembled(
+                    conversation_error(ErrorCode::Internal,
+                                       "conversation turn boundary callback failed"));
+            }
+        }
         const auto record_inputs = [&] {
             for (auto &[summary, acknowledge] : injections) {
                 EventId recorded;

@@ -220,7 +220,7 @@
 4. 固定 Mira 状态而改变发言者语气，另测情绪缺失、评分中断。触顶时核对淘汰顺序及文件复测，覆盖保护资料超标、
    删除不释放文件和反复关闭重开。不能仅靠单库测试证明历史已清。
 
-2026-12-21 首轮受控复验已执行上述验证范围中的可运行部分：`mira_m46_social_memory_recall_test`、`mira_m30_conversation_index_test`、`mira_m48_role_memory_recording_test`、`mira_m30_social_erasure_recovery_test`、`mira_m48_role_memory_time_window_test`、`mira_m30_world_fact_test` 和 `mira_m31_memory_capacity_test` 通过；`mira_m47_managed_tasks_test` 在 `tests/m48/m47_managed_tasks_test.cpp:820`、`:962` 失败。因补记/重开路径仍失败，且擦除、时态、容量本轮仍含组件级而非全服务证据，B05-07 联合验收不通过，不能把本轮结果写成五场景完成。
+2026-12-21 首轮受控复验发现 `mira_m47_managed_tasks_test` 在 `tests/m48/m47_managed_tasks_test.cpp:820`、`:962` 失败。归因确认：角色已有运行中的 `ConversationLoop` 时，新的外部消息请求上下文代际切换被直接丢弃，排队消息因此继续使用旧上下文代际。现由 `AgentRoleRuntime` 记录待处理代际，并在 `ConversationLoop` 的下一模型 turn boundary 应用切换，清理旧候选后重新装配上下文；修复后 `mira_m47_managed_tasks_test` 与其余七项受控测试均通过。该修复只调整 turn-scoped context 的切换时机，不改变消息入队、持久化确认或 reminder 语义。擦除、时态、容量本轮仍含组件级而非全服务证据，B05-07 联合验收不通过，不能把本轮结果写成五场景完成。
 
 本组不冻结表结构、旧数据迁移、文件清单与预算数、评分权重、缺项过渡或维护周期。真实渠道查证、存量数据
 来源可追溯性及文件回收能力仍未知；由 Mira Maintainers 在对应实施方案获准前核实。未确认前不删旧设施。
