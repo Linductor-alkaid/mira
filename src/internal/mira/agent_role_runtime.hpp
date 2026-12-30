@@ -232,6 +232,7 @@ class AgentRoleRuntime final : public std::enable_shared_from_this<AgentRoleRunt
     [[nodiscard]] Result<JsonValue> settle_commitment(const JsonValue &args,
                                                       CommitmentLifecycleState state,
                                                       const OperationContext &context);
+    [[nodiscard]] Result<JsonValue> revise_self(const JsonValue &args, const OperationContext &context);
     [[nodiscard]] Result<void> restore_role_histories();
     struct RoleMemoryPrefix {
         SessionSequence latest = 0;
@@ -315,6 +316,7 @@ class AgentRoleRuntime final : public std::enable_shared_from_this<AgentRoleRunt
     std::chrono::milliseconds memory_time_scan_interval_{};
     std::optional<PrincipalContext> memory_principal_;
     MemoryScope memory_scope_{};
+    std::optional<MemoryRecord> current_self_; // Shared projection, never part of role checkpoints.
     bool closed_ = false;
 };
 

@@ -147,6 +147,44 @@ std::vector<ContextItem> recall_goal_context(std::span<const CommitmentSnapshot>
     return items;
 }
 
+Result<std::optional<MemoryRecord>> MemoryAgentService::current_self(const MemoryScope &scope) const {
+    auto current = state_->memory->get(self_memory_id(scope), scope);
+    if (!current)
+        return current.error();
+    if (!current.value() || current.value()->status != MemoryStatus::Active)
+        return std::optional<MemoryRecord>{};
+    if (!is_self_memory(*current.value()))
+        return error(ErrorCode::DataLoss, "invalid self memory");
+    return current;
+}
+
+Result<MemoryRecord> MemoryAgentService::revise_self(const MemoryScope &scope, std::string description,
+                                                     std::uint64_t revision, EventId decision) {
+    MemoryMutation change;
+    change.id = MutationId{decision.value};
+    change.scope = scope;
+    change.evidence = {decision};
+    auto &record = change.proposed;
+    record.id = self_memory_id(scope);
+    record.scope = scope;
+    record.kind = MemoryKind::Preference;
+    record.statement = std::move(description);
+    record.provenance = change.evidence;
+    record.verification = MemoryVerification::Observed;
+    record.sensitivity = Sensitivity::Sensitive;
+    record.recorded_at = record.validity.valid_from = Timestamp::now().wall;
+    if (revision) {
+        change.type = MemoryMutationType::Update;
+        change.target = record.id;
+        change.expected_version = revision;
+    }
+    auto saved = state_->memory->apply(change);
+    if (!saved)
+        return saved.error();
+    record.version = saved.value().new_version;
+    return std::move(record);
+}
+
 Result<std::vector<ContextItem>>
 MemoryAgentService::recall_agent_context(const PrincipalContext &principal,
                                          std::string text) const {
@@ -160,7 +198,7 @@ MemoryAgentService::recall_agent_context(const PrincipalContext &principal,
     std::vector<ContextItem> items;
     for (const auto &record : hits.value().records) {
         if (!in_scopes(record, query.scopes) || record.status != MemoryStatus::Active ||
-            record.sensitivity == Sensitivity::Secret)
+            record.sensitivity == Sensitivity::Secret || is_self_memory(record))
             continue;
         RecallBlock block;
         block.count = 1;

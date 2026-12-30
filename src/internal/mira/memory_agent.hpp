@@ -285,6 +285,9 @@ class MemoryAgentService final {
     // Rebuild durable scope erasure barriers before admission. Erased scopes
     // cannot be rebound/re-extracted, including after process restart.
     [[nodiscard]] Result<void> initialize();
+    [[nodiscard]] Result<std::optional<MemoryRecord>> current_self(const MemoryScope &scope) const;
+    [[nodiscard]] Result<MemoryRecord> revise_self(const MemoryScope &scope, std::string description,
+                                                   std::uint64_t revision, EventId decision);
     // Read the same Agent scope that Record writes, without running another model turn.
     [[nodiscard]] Result<std::vector<ContextItem>>
     recall_agent_context(const PrincipalContext &principal, std::string text) const;

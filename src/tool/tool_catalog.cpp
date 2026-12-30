@@ -22,6 +22,7 @@ bool ExternalToolNames::insert(std::string_view name) {
                                                     "context_recall",
                                                     "context_remove",
                                                     "context_retain",
+                                                    "revise_self",
                                                     "list_models",
                                                     "select_model",
                                                     "create_task",

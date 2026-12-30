@@ -83,6 +83,9 @@ Result<void> AgentRoleRuntime::bind_memory_agent_service(
         return memory_role_error(ErrorCode::InvalidArgument, "memory agent principal is incomplete");
 
     const MemoryScope scope{MemoryScopeKind::Agent, "mira", principal.tenant_id.to_string()};
+    auto self = memory_agent->current_self(scope);
+    if (!self)
+        return self.error();
     {
         std::lock_guard lock(mutex_);
         if (closed_)
@@ -125,6 +128,7 @@ Result<void> AgentRoleRuntime::bind_memory_agent_service(
         memory_agent_ = std::move(memory_agent);
         memory_principal_ = std::move(principal);
         memory_scope_ = scope;
+        current_self_ = std::move(self).value();
         outward_active_.memory_work_id = outward_work.value();
         decision_active_.memory_work_id = decision_work.value();
     }

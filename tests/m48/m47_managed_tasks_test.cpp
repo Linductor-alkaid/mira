@@ -610,6 +610,108 @@ int resume_selected_memory() {
     }
     return 0;
 }
+int shared_self_memory() {
+    PublicDeployment d;
+    auto &outward = *d.script.outward;
+    auto &decision = *d.script.decision;
+    decision.resolve_tool_names = true;
+    const MemoryScope scope{MemoryScopeKind::Agent, "mira", d.config.agent_id.to_string()};
+    const auto id = self_memory_id(scope).to_string();
+    outward.script = {send_message_call("decision", "Alice likes spicy food"),
+                      text_response("noted"),
+                      commitment_tool_call("context_recall", R"({"query":"jasmine"})"),
+                      context_remove_call(id),
+                      commitment_tool_call("context_retain",
+                                           to_json_string(JsonValue::Object{{"context_id", id}})),
+                      context_remove_call(id),
+                      text_response("done"),
+                      text_response("hello")};
+    decision.script = {
+        commitment_tool_call("revise_self", R"({"revision":0,"description":"I prefer mint"})"),
+        commitment_tool_call("revise_self", R"({"revision":1,"description":"I prefer jasmine"})"),
+        commitment_tool_call("revise_self", R"({"revision":1,"description":"stale"})"),
+        text_response("noted"), text_response("reviewed")};
+    auto opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened);
+    auto &service = *opened.value();
+    MIRA_CHECK(completed(service,
+                         service.receive({{d.chat, "1"}, "I like spicy food", {}}, wait_limit())));
+    MIRA_CHECK(reached(decision, 4));
+    MIRA_CHECK(completed(service, service.receive({{d.other, "2"}, "jasmine", {}}, wait_limit())));
+    MIRA_CHECK(completed(service, service.receive(d.second, wait_limit())));
+    MIRA_CHECK(service.close(wait_limit()));
+    const auto external = outward.recorded();
+    const auto choices = decision.recorded();
+    MIRA_CHECK(external.size() == 8 && choices.size() == 4);
+    const auto can_revise = [](const ModelRequest &request) {
+        return std::ranges::any_of(request.tools, [](const auto &tool) {
+            return tool.wire_name == "revise_self" && tool.has_side_effects;
+        });
+    };
+    MIRA_CHECK(!can_revise(external.front()) && can_revise(choices.front()));
+    MIRA_CHECK(request_text(choices.front()).find("[Mira self]") == std::string::npos);
+    MIRA_CHECK(request_text(choices[1]).find("I prefer mint") != std::string::npos);
+    const auto current =
+        "[Mira self] " + to_json_string(JsonValue::Object{{"context_id", id},
+                                                          {"revision", 2},
+                                                          {"description", "I prefer jasmine"}});
+    const auto has_current = [&](const ModelRequest &request) {
+        const auto text = request_text(request);
+        return text.find(current) != std::string::npos &&
+               text.find("I prefer mint") == std::string::npos &&
+               text.find("I prefer jasmine") == text.rfind("I prefer jasmine") &&
+               std::ranges::any_of(request.input, [&](const auto &item) {
+                   return item.role == ModelRole::User &&
+                          std::ranges::any_of(item.content, [&](const auto &part) {
+                              auto *value = std::get_if<TextPart>(&part);
+                              return value && value->text == current;
+                          });
+               });
+    };
+    MIRA_CHECK(has_current(choices[2]) && has_current(choices[3]));
+    MIRA_CHECK(receipt(choices[3]) && receipt(choices[3])->failed);
+    MIRA_CHECK(has_current(external[2]) && has_current(external[3]));
+    MIRA_CHECK(receipt(external[3]) && receipt(external[3])->result.find("recalled") &&
+               *receipt(external[3])->result.find("recalled") == JsonValue{JsonValue::Array{}});
+    MIRA_CHECK(request_text(external[4]).find("[Mira self]") == std::string::npos);
+    MIRA_CHECK(has_current(external[5]) && receipt(external[5]) && !receipt(external[5])->failed);
+    MIRA_CHECK(request_text(external[6]).find("[Mira self]") == std::string::npos);
+    MIRA_CHECK(has_current(external[7]));
+    {
+        auto storage = ServiceStorage::open(d.config);
+        MIRA_CHECK(storage);
+        auto &store = storage.value();
+        auto row = store.memory->get(self_memory_id(scope), scope);
+        MIRA_CHECK(row && row.value() && row.value()->version == 2 && !row.value()->expires_at &&
+                   row.value()->statement == "I prefer jasmine" &&
+                   row.value()->provenance.size() == 1);
+        MIRA_CHECK(logged(journal(d), row.value()->provenance.front().to_string()));
+        MemoryQuery history;
+        history.scopes = {scope};
+        history.max_sensitivity = Sensitivity::Sensitive;
+        history.as_of_valid = row.value()->validity.valid_from - 1us;
+        auto previous = store.memory->query(history);
+        MIRA_CHECK(previous && previous.value().records.size() == 1 &&
+                   previous.value().records.front().statement == "I prefer mint");
+        const GoalOwner owner{store.principal.tenant_id, store.principal.user_id};
+        const auto now =
+            std::chrono::time_point_cast<std::chrono::milliseconds>(Timestamp::now().wall);
+        MIRA_CHECK(store.goals->create({owner, Id128::generate()},
+                                       {GoalKind::Commitment, "order tea", EventId::generate(),
+                                        now - 1h, now - 1min, now + 1h}));
+        MIRA_CHECK(store.close());
+    }
+    opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened && reached(decision, 5));
+    MIRA_CHECK(opened.value()->close(wait_limit()));
+    const auto resumed = decision.recorded();
+    MIRA_CHECK(resumed.size() == 5 && has_current(resumed.back()));
+    MIRA_CHECK(request_text(resumed.back()).find("Commitment due notification") !=
+               std::string::npos);
+    MIRA_CHECK(outward.recorded().size() == 8 && d.script.memory_calls == 0);
+    return 0;
+}
+
 int recall_goal(bool autonomous) {
     PublicDeployment d;
     JsonValue original;
@@ -715,6 +817,7 @@ int recall_goal(bool autonomous) {
 }
 } // namespace
 int main() {
+    MIRA_CHECK(shared_self_memory() == 0);
     MIRA_CHECK(recall_goal(false) == 0);
     MIRA_CHECK(recall_goal(true) == 0);
     MIRA_CHECK(resume_selected_memory() == 0);

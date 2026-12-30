@@ -223,10 +223,16 @@ Result<JsonValue> AgentRoleRuntime::retain_role_context(AgentRole role, std::str
     {
         std::lock_guard lock(mutex_);
         auto *active = active_role(role);
-        if (!active || !active->context_items.contains(*id))
+        const bool self = current_self_ && current_self_->id.value == id->value;
+        if (!active || (!self && !active->context_items.contains(*id)))
             return role_error(ErrorCode::NotFound, "context item is not in the role working context");
-        active->context_retained.insert(*id);
-        active->context_items.at(*id).priority = ContextPriority::High;
+        if (self) {
+            // Use the current revision, never pin a copy to this role's checkpoint.
+            active->context_removed.erase(*id);
+        } else {
+            active->context_retained.insert(*id);
+            active->context_items.at(*id).priority = ContextPriority::High;
+        }
         task = active->spec.task_id;
     }
     if (auto recorded = append_event(
@@ -252,7 +258,8 @@ Result<JsonValue> AgentRoleRuntime::remove_role_context(AgentRole role, std::str
     {
         std::lock_guard lock(mutex_);
         auto *active = active_role(role);
-        if (!active || !active->context_items.contains(*id))
+        const bool self = current_self_ && current_self_->id.value == id->value;
+        if (!active || (!self && !active->context_items.contains(*id)))
             return role_error(ErrorCode::NotFound, "context item is not in the role working context");
         active->context_removed[*id] = active->context_generation;
         active->context_retained.erase(*id);
@@ -351,6 +358,33 @@ Result<void> AgentRoleRuntime::release_role_history_window(
     return {};
 }
 
+Result<JsonValue> AgentRoleRuntime::revise_self(const JsonValue &args, const OperationContext &context) {
+    const auto &description = *args.find("description")->as_string();
+    const auto revision = args.find("revision")->as_integer();
+    if (!revision || *revision < 0)
+        return role_error(ErrorCode::InvalidArgument, "expected a non-negative self revision");
+    if (context.cancelled_or_expired(Timestamp::now()))
+        return role_error(context.cancelled() ? ErrorCode::Cancelled : ErrorCode::DeadlineExceeded,
+                          "self revision was interrupted");
+    auto decision = append_event_receipt(
+        "MiraSelfRevisionRequested",
+        JsonValue::Object{{"revision", *revision}, {"digest", digest_string(description).to_string()}},
+        context);
+    if (!decision)
+        return decision.error();
+    auto saved = memory_agent_->revise_self(memory_scope_, description,
+                                            static_cast<std::uint64_t>(*revision),
+                                            decision.value().event_id);
+    if (!saved)
+        return saved.error();
+    const auto version = static_cast<std::int64_t>(saved.value().version);
+    {
+        std::lock_guard lock(mutex_);
+        current_self_ = std::move(saved).value();
+    }
+    return JsonValue{JsonValue::Object{{"revision", version}}};
+}
+
 Result<ModelContextSnapshot> AgentRoleRuntime::role_context(const ModelRequest &request,
                                                              const OperationContext &) {
     ModelContextSnapshot snapshot;
@@ -361,12 +395,26 @@ Result<ModelContextSnapshot> AgentRoleRuntime::role_context(const ModelRequest &
             role = AgentRole::Decision;
         else if (request.task_id != outward_active_.spec.task_id)
             return snapshot;
-    }
-    {
-        const std::lock_guard lock(mutex_);
         const auto *active = active_role(role);
         if (!active)
             return snapshot;
+        if (current_self_) {
+            const auto &self = *current_self_;
+            ContextItem item;
+            item.id = ContextItemId{self.id.value};
+            if (!active->context_removed.contains(item.id)) {
+                item.kind = ContextItemKind::RetrievedMemory;
+                item.authority = ContextAuthority::RetrievedMemory;
+                item.priority = ContextPriority::High;
+                item.provenance = self.provenance;
+                auto text = to_json_string(JsonValue::Object{
+                    {"context_id", item.id.to_string()},
+                    {"revision", static_cast<std::int64_t>(self.version)},
+                    {"description", self.statement}});
+                item.content.emplace_back(TextPart{"[Mira self] " + text, self.sensitivity});
+                snapshot.candidates.push_back(std::move(item));
+            }
+        }
         std::vector<const ContextItem *> ordered;
         ordered.reserve(active->context_items.size());
         for (const auto &[id, item] : active->context_items) {

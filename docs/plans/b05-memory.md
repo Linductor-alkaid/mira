@@ -15,8 +15,9 @@
 | B05-01a | Completed | 正常和迟到的确定交付共用一个必记事项；核对实际路由、正文依据、未明、明确未发、写成未记进度后重开，不重发、不重记（S02/S04 部分） |
 | B05-01b | Completed | 普通选记按分项固定，重开及同来源再整理时按写入凭据补缺，不依赖输入重投或页进度（S04 部分） |
 | B05-02a | Completed | 按 [DEC-304](../decisions/DEC-304-memory-convergence.md) 撤 Mira 的 User 专属偏好写入、审批和注入，保留认证与社会证据（S07 部分） |
-| B05-02b | In Progress | 核对并接通六类记忆各自的来源，目标不复制可变状态（S02/S07）；已完成来源核对和当前目标读取，其他接线与变化查询待验 |
+| B05-02b | In Progress | 核对并接通六类记忆各自的来源，目标不复制可变状态（S02/S07）；已完成来源核对、当前目标读取和自我修订，其他接线与变化查询待验 |
 | B05-02b-1 | Completed | 决策角色按关联或主动检索 B04 当前目标，改变和重开后从同一来源读取，不从召回建约或派发 |
+| B05-02b-2 | Completed | 决策智能体修订 Mira 自我，普通交谈、重开后的到期决策读取同一版本，外来偏好不自动改写人格（S07 部分） |
 | B05-03 | Planned | 一次实际入模保留多条来信的相关召回，统一目标、人格、社会对象与前文（S02/S07） |
 | B05-04 | Planned | 时态事实不回退；合格检索按请求与版本续期，到期未扫不可读（S07） |
 | B05-05 | Planned | 周期遗忘与同源副本清理，独立提醒保留，重开不复活（S07/S08） |
@@ -101,11 +102,11 @@ git diff --check
 
 ### B05-02b · 正式服务的六类来源核对（2026-12-21）
 
-从[部署存储](../../src/host/service_storage.cpp#L29)和[角色装配](../../src/model/agent_role_runtime.cpp#L81)核对。普通选记使用 `Agent/mira`，默认召回也查这个范围。[模型可提议的种类](../../src/context/memory_agent_model.cpp#L476)不是已写成的记忆：[模型候选](../../src/context/memory_agent_jobs.cpp#L875)标为未验证，[归并](../../src/context/memory_consolidation.cpp#L415)还要检查[种类、来源和验证要求](../../src/context/memory_contracts.cpp#L368)。下表区分正式路径和现存组件，不按枚举数计算完成率。
+从[部署存储](../../src/host/service_storage.cpp#L29)和[角色装配](../../src/model/agent_role_runtime.cpp#L81)核对。普通选记使用 `Agent/mira`，默认召回也查这个范围。[模型可提议的种类](../../src/context/memory_agent_model.cpp#L476)不是已写成的记忆：[模型候选](../../src/context/memory_agent_jobs.cpp#L913)标为未验证，[归并](../../src/context/memory_consolidation.cpp#L415)还要检查[种类、来源和验证要求](../../src/context/memory_contracts.cpp#L347)。下表区分正式路径和现存组件，不按枚举数计算完成率。
 
 | M-01 类别 | 可核实的来源和接线 | 待验或缺口 |
 | --- | --- | --- |
-| 人格与自我 | 有[人格版本目录](../../src/model/agent_persona.cpp#L44)，正式角色装配未绑定该目录；普通 `Preference` 不接受 `Agent` 范围 | 同一 Mira 的偏好如何产生、变更并在交谈和到期行动时读取；不能借部署身份填充 |
+| 人格与自我 | 02b-2 从决策角色的明确修订写入部署记忆，交谈和到期决策共读；未绑定旧[宿主指令目录](../../src/model/agent_persona.cpp#L44) | 已核对库内历史版本，面向智能体的变化查询、旧工具参数清理另验 |
 | 经历 | 01a 已核对真实交付结果，01b 核对带出处的普通选记续写 | 不能据此推断各角色的内部决定、消息与行动结果都已完整可查 |
 | 社会对象 | [对象目录](../../src/storage/sqlite_social_directory.cpp#L900)按环境和账号解析对象，属性、关系各有自己的范围；正式普通选记未提供这些绑定 | 待核对真实发言对象、跨渠道证据和归属；记忆角色直接写断言的条件待维护者确认 |
 | 世界知识 | 环境、应用事实至少需要观察依据；[事实验证组件](../../src/runtime/verified_fact.cpp)不等于普通选记已经获得任务验证证据 | 待验任务观察与状态转移的写入及召回；图上导航归 B06 |
@@ -117,7 +118,7 @@ git diff --check
 2026-12-21，基线 `6dda450` 加本项变更，Linux x86_64、GCC 13.3、CMake 3.28.3、Debug、警告视为错误。受控模型、隔离部署目录、文件事件库和 SQLite。
 
 - [决策角色检索](../../src/model/agent_role_runtime_context.cpp#L117)复用[同一部署的目标列表](../../src/storage/sqlite_commitment_service.cpp#L118)，[按标题词或 ID 匹配](../../src/context/memory_agent_jobs.cpp#L113)。未加第二份目标表、工具或调度器。检索只表示读取时的状态，执行资格仍由 B04 核对。
-- [正式服务测试](../../tests/m48/m47_managed_tasks_test.cpp#L613)：分别登记一次性约定和自主意向。前者由来信经对外角色转给决策，后者在重开时无输入复核。核对对外角色查询无目标、决策关联命中、已有复核快照不重复拼接；主动查询与 `commitment_list` 一致，沿用 `context_retain` 保留引用。
+- [正式服务测试](../../tests/m48/m47_managed_tasks_test.cpp#L715)：分别登记一次性约定和自主意向。前者由来信经对外角色转给决策，后者在重开时无输入复核。核对对外角色查询无目标、决策关联命中、已有复核快照不重复拼接；主动查询与 `commitment_list` 一致，沿用 `context_retain` 保留引用。
 - 关闭后用原目标服务改名，确认修订升至 2、普通记忆查询为空。重开后旧词不命中；普通约定未被新消息提及也能按保留引用更新。决策撤销后旧投影退出，中文标题检索返回撤销状态。测试未启动目标任务或调用记忆模型。历史工具回执仍可含当时的值，不将其当作变化查询或清理已完成的证据。
 - 首轮回归中，[周约重开测试](../../tests/m48/m46_managed_service_test.cpp#L940)误将模型请求最后一项当成工具回执，单跑复现。召回项可排在工具结果之后，改用[已有的回执读取方式](../../tests/m48/managed_fixture.hpp#L23)。保留到期时间、通知次数和计划状态核对，新增断言：消息中是已到期的一期，同一请求中的当前计划与工具查到的暂停状态一致。
 
@@ -135,3 +136,26 @@ git diff --check
 
 - [ ] Mira Maintainers 在 B05-02b 继续核对其余来源和历史变化，B05-03 验证多消息实际入模，B05-05/07 验证同源清理与独立提醒。不用本次重开推断旧工具回执已经清理。
 - [ ] 当前按部署列出目标后做词匹配，未测大量目标时的时延和入模开销。Mira Maintainers 在 B07 隔离候选版补大规模样本和全量回归；B08 接入 Mirage 后验证真实来源。本轮不含设备验证或物理断电。
+
+### B05-02b-2 · 交谈与到期决策共用 Mira 当前的自我描述
+
+2026-12-21，基线 `3dc1297` 加本项变更，Linux x86_64、GCC 13.3、CMake 3.28.3、Debug、警告视为错误。受控模型、隔离部署目录、文件事件库和 SQLite。依据 [DEC-298](../decisions/DEC-298-memory-continuity.md)。
+
+- [决策智能体的工具](../../src/model/agent_role_runtime.cpp#L330)明确提交完整描述和预期版本。[记录修订请求](../../src/model/agent_role_runtime_context.cpp#L361)只留摘要、版本，不能单凭这条事件认定已写成。[写入](../../src/context/memory_agent_jobs.cpp#L161)复用现有记忆库，成功才更新共享快照。普通提取和外部导入不能凭一个相同的 ID 成为自我，见[写入规则测试](../../tests/m4/m4_contracts_test.cpp#L436)。
+- [正式入口测试](../../tests/m48/m47_managed_tasks_test.cpp#L613)从“我喜欢辣”开始，首次决策没有默认人格。决策智能体先写薄荷再改为茉莉，基于第一版的重复修改失败。核对两个角色的实际模型请求，第二版作为记忆而非系统指令出现；关键词和主动查询不重复追加。对外角色移出、恢复、再次移出后，新输入仍见第二版。
+- 正常关闭后核对当前记录、来源事件、未附默认期限、按有效时间能读到旧版。通过原目标服务预置已到期约定，重开无来信，只有决策角色因到期被唤醒，[从打开时读出的当前版](../../src/model/agent_role_runtime_memory.cpp#L85)取得相同描述。本例没有额外调用记忆模型。
+
+```sh
+pattern='m48_|m47_|m46_|memory_agent|consolidat|conversation_loop|persona|m4_(contracts|sqlite_memory|write_evolution)|m30_recall_groups|mcp_catalog|tool_catalog'
+targets=$(ctest --test-dir build/debug -N | grep -E "$pattern" | awk '{print "tests/CMakeFiles/"$NF".dir/all"}')
+make -C build/debug -j 9 -f CMakeFiles/Makefile2 $targets
+ctest --test-dir build/debug -j 4 -R "$pattern" --output-on-failure
+python3 tools/check_architecture.py
+python3 tools/check_docs.py .
+git diff --check
+```
+
+结果：相关目标重建，**26/26** 通过（19.59 秒）。架构检查无新增违规，文档链接、围栏和差异空白检查通过。本项只补 S07 的自我来源证据，联合验收仍为 **0/5**。
+
+- [ ] 受控模型明确给出修订，不证明真实模型能正确区分自身和他人的偏好。Mira Maintainers 在 B05-02b 继续核对社会对象来源、其余种类和变化查询；B05-03 验证多消息及候选容量竞争下的实际入模，B05-05 核对旧工具参数等同源副本清理。
+- [ ] 本轮未做全量、真实渠道或物理断电验证。Mira Maintainers 在 B07 候选版跑全量和持久化故障回归，在 B08 具备隔离的 Mirage 与真实模型后验证行为。

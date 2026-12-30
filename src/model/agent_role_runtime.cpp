@@ -327,6 +327,24 @@ AgentRoleRuntime::role_tools(AgentRole role, const std::shared_ptr<TaskAgentRunt
         if (!removed)
             return removed.error();
     }
+    if (memory_agent_ && role == AgentRole::Decision) {
+        BuiltinToolSpec revise;
+        revise.wire_name = "revise_self";
+        revise.description =
+            "Replace Mira's own personality and preferences, not anyone else's. Give the complete "
+            "description and current revision (0 for the first).";
+        revise.has_side_effects = true;
+        revise.parameters_schema = JsonSchema{parse_json(R"({"type":"object","properties":{
+            "description":{"type":"string","minLength":1,"maxLength":8192},
+            "revision":{"type":"integer","minimum":0}},
+            "required":["description","revision"],"additionalProperties":false})").value()};
+        auto added = registry->register_tool(
+            std::move(revise), [this](const JsonValue &args, const OperationContext &caller) {
+                return revise_self(args, caller);
+            });
+        if (!added)
+            return added.error();
+    }
     if (commitments_ && role == AgentRole::Decision) {
         BuiltinToolSpec list;
         list.wire_name = "commitment_list";

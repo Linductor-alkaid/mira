@@ -257,6 +257,10 @@ struct MemoryRecord final {
     [[nodiscard]] Result<void> validate_social_assertion() const;
 };
 
+// One versioned self-description per Mira deployment (DEC-298).
+[[nodiscard]] MemoryId self_memory_id(const MemoryScope &scope);
+[[nodiscard]] bool is_self_memory(const MemoryRecord &record);
+
 // Write-time gate for the per-kind policy: the verification floor and the
 // scope allowlist (design Context/Memory §6.2). A record that carries a
 // source namespace is governed by the import contract instead (design

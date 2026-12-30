@@ -1,4 +1,5 @@
 #include <mira/memory_contracts.hpp>
+#include <mira/context_retrieval.hpp>
 #include <mira/skill_environment.hpp>
 
 #include "social_profile_codec.hpp"
@@ -338,33 +339,11 @@ namespace {
 
 constexpr std::chrono::seconds kDay{86'400};
 
-// The per-kind policy table. One entry per MemoryKind, in declaration order.
-//
-// The values follow the memory layers of design §5 and the reference
-// implementation's actual scope use:
-//
-// - Preference is scoped context, not a profile of the authenticated
-//   deployer. Social attributes have their own subject and evidence.
-// - EnvironmentFact and ApplicationFact are the semantic facts of an
-//   environment and an application. An environment fact is short-lived (a
-//   screen layout outlives neither a day nor a rebuild) and must be observed
-//   before it may be filed; an application fact is stable but still needs an
-//   observation behind it.
-// - Episode is the episodic layer (§5): a verified run outcome. It is a
-//   canonical structured record, so it is recalled by identifier and keyword,
-//   not by embedding similarity.
-// - Procedure, RecoveryLesson and SkillHint are the procedural layer (§5):
-//   versioned operating knowledge owned by the agent or a task skill. A
-//   published procedure is registry-derived rather than run-verified, so its
-//   floor is Unverified; a recovery lesson is distilled from a verified
-//   failure and requires that verification.
-//
-// The Exact and Lexical legs are eligible for every kind: the
-// conflict-detection pipeline (exact terms inside the proposed kind) and the
-// failure-signature retrieval both depend on them, and withholding them
-// would silently degrade conflict detection rather than retrieval quality.
-// The Semantic leg is the one a kind withholds: a canonical structured
-// record is not reachable by embedding similarity.
+// One entry per kind, in enum order. These are defaults: self-revision is
+// an explicit decision, not ordinary scoped Preference or a social attribute.
+// Facts need observations; verified outcomes and canonical structured records
+// are retrieved by ID and keywords, not embedding similarity. Exact and lexical
+// lookup also support conflict detection and recovery-signature matching.
 const std::array<MemoryKindPolicy, 9> &kind_policy_table() {
     static const std::array<MemoryKindPolicy, 9> table = {{
         MemoryKindPolicy{
@@ -436,9 +415,27 @@ const MemoryKindPolicy &memory_kind_policy(MemoryKind kind) {
     return table[index];
 }
 
+MemoryId self_memory_id(const MemoryScope &scope) {
+    return MemoryId{context_asset_id_from_seed("mira.self|" + scope.tenant_id.value_or("")).value};
+}
+
+bool is_self_memory(const MemoryRecord &record) {
+    return record.kind == MemoryKind::Preference && record.scope.kind == MemoryScopeKind::Agent &&
+           record.scope.subject_id == "mira" && record.scope.tenant_id &&
+           record.id == self_memory_id(record.scope) && !record.source_namespace &&
+           record.verification == MemoryVerification::Observed && record.provenance.size() == 1 &&
+           !record.provenance.front().is_nil();
+}
+
 Result<void> check_memory_kind_policy(const MemoryRecord &record,
                                       bool allow_unverified_session_facts) {
     const auto &policy = memory_kind_policy(record.kind);
+    // Only a recorded self-revision belongs here, never an extracted speaker preference.
+    if (record.kind == MemoryKind::Preference && record.scope.kind == MemoryScopeKind::Agent) {
+        if (is_self_memory(record))
+            return {};
+        return memory_error(MemoryDomainCode::ScopeDenied, "expected Mira's self-revision");
+    }
     // Import authority (§19) cannot create a deployer profile (DEC-304).
     const bool deployer_preference = record.kind == MemoryKind::Preference &&
                                      record.scope.kind == MemoryScopeKind::User;

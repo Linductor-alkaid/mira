@@ -433,6 +433,14 @@ int memory_kind_policy_table_and_gate() {
     preference.confidence = 0.8F;
     MIRA_CHECK(!check_memory_kind_policy(preference));
 
+    auto inferred = preference;
+    inferred.scope = {MemoryScopeKind::Agent, "mira", TenantId::generate().to_string()};
+    inferred.id = self_memory_id(inferred.scope);
+    MIRA_CHECK(!check_memory_kind_policy(inferred));
+    inferred.source_namespace = "speaker-import";
+    inferred.verification = MemoryVerification::Observed;
+    MIRA_CHECK(!check_memory_kind_policy(inferred));
+
     MemoryRecord summary = preference;
     summary.kind = MemoryKind::Episode;
     MIRA_CHECK(!check_memory_kind_policy(summary)); // User is not an episode scope.

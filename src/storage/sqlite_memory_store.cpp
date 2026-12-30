@@ -1051,7 +1051,8 @@ class SqliteMemoryStore::Impl final {
         // a claim that states no expiry of its own expires with its kind's
         // TTL (design Context/Memory §6.2). An unstamped recording time has
         // no meaningful base, so the write clock is used instead.
-        if (!proposed.expires_at.has_value() && mutation.type != MemoryMutationType::Tombstone) {
+        if (!proposed.expires_at && mutation.type != MemoryMutationType::Tombstone &&
+            !is_self_memory(proposed)) {
             auto base = proposed.recorded_at;
             if (base.time_since_epoch().count() <= 0) {
                 base = std::chrono::system_clock::now();

@@ -1,6 +1,6 @@
 # 记忆收敛：什么可以再想起，什么必须继续做
 
-> 状态：Accepted · 版本：1.1 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Accepted · 版本：1.2 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
 > 工作项：[M43-04](../plans/m43-convergence-plan.md) · 决策：[DEC-304](../decisions/DEC-304-memory-convergence.md)
 >
@@ -11,7 +11,7 @@
 不靠搜索“好”。这三件事可以共享来源，不能共用一个“本轮完成”标志。确认撤掉的是重复的历史装配和恢复调度，
 不是判断这三件事所需的证据。
 
-**实施进度**：[M48-05](../plans/m48-agent-architecture.md) 已接通事件来源、已结束阶段的后台整理与评分、补记和跨角色召回；[M46 §2.16](../plans/m46-conversation-capability.md) 已验证正式服务重开召回。[时间扫描](../api/managed-conversation.md)默认关闭，窗口和扫描间隔均为正才启用，不等于遗忘清扫。[B05-02a](../plans/b05-memory.md) 已撤 Mira 的部署者专属偏好链，未迁移旧记录，未改 Mirage。下文 §1–3 是旧版审计和当时的裁撤规划，§4–5 的六类记忆、时态、遗忘及容量治理仍须按 B05 验收。
+**实施进度**：[M48-05](../plans/m48-agent-architecture.md) 已接通事件来源、已结束阶段的后台整理与评分、补记和跨角色召回；[M46 §2.16](../plans/m46-conversation-capability.md) 已验证正式服务重开召回。[时间扫描](../api/managed-conversation.md)默认关闭，窗口和扫描间隔均为正才启用，不等于遗忘清扫。[B05-02a](../plans/b05-memory.md) 已撤 Mira 的部署者专属偏好链，未迁移旧记录，未改 Mirage。[B05-02b-2](memory-continuity.md#2-一条消息可以留下几件事m-01m-02) 由决策智能体修订自我，普通交谈和到期决策共读当前版，不恢复宿主人格配置链。下文 §1–3 是旧版审计和当时的裁撤规划，§4–5 的六类记忆、时态、遗忘及容量治理仍须按 B05 验收。
 
 ## 1. 静态事实：两个入口实际装了什么
 
