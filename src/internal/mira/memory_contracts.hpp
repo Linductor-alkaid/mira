@@ -633,6 +633,9 @@ class IMemory {
     // scope, for audit and retention work.
     [[nodiscard]] virtual Result<std::optional<MemoryRecord>>
     get(MemoryId record, const MemoryScope &scope) const = 0;
+    // A selected item may have updated an incumbent rather than inserted its proposed id.
+    [[nodiscard]] virtual Result<std::optional<MemoryMutationResult>>
+    mutation_receipt(MutationId, const MemoryScope &) const;
     // Idempotent by mutation id; optimistic version conflicts return
     // VersionConflict instead of silently overwriting.
     [[nodiscard]] virtual Result<MemoryMutationResult> apply(const MemoryMutation &mutation) = 0;

@@ -8,6 +8,15 @@
 
 namespace mira {
 
+Result<std::optional<MemoryMutationResult>> IMemory::mutation_receipt(MutationId,
+                                                                      const MemoryScope &) const {
+    Error error;
+    error.code = ErrorCode::UnsupportedCapability;
+    error.domain = "mira.memory";
+    error.safe_message = "memory mutation receipts are unavailable";
+    return error;
+}
+
 Result<std::optional<MemoryRecord>>
 IMemory::find_current_claim(const MemoryScope &, MemoryKind, std::string_view,
                             std::chrono::steady_clock::time_point) const {

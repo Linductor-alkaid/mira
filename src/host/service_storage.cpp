@@ -76,6 +76,7 @@ MemoryAgentRuntimeConfig ServiceStorage::memory_config() const {
     MemoryAgentRuntimeConfig config;
     config.events = events;
     config.memory = memory;
+    config.service.artifacts = artifacts;
     config.service.durable_record_pages = true;
     return config;
 }

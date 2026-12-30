@@ -109,6 +109,20 @@ std::string candidate_disposition_name(CandidateDisposition disposition) {
     return "Unknown";
 }
 
+std::optional<CandidateDisposition>
+ConsolidationPolicy::content_rejection(const MemoryRecord &record, bool untrusted) const {
+    const auto carries = [&](const std::vector<std::string> &markers) {
+        return context_text::carries_marker(record.statement, markers) ||
+               (record.claim && (context_text::carries_marker(record.claim->subject, markers) ||
+                                 context_text::carries_marker(record.claim->value, markers)));
+    };
+    if (carries(forbidden_markers))
+        return CandidateDisposition::RejectedForbidden;
+    if (untrusted && carries(injection_markers))
+        return CandidateDisposition::RejectedInjection;
+    return {};
+}
+
 Result<void> ConsolidationPolicy::validate() const {
     if (max_candidates_per_run == 0) {
         return make_memory_error(MemoryDomainCode::InvalidMutation,
@@ -239,6 +253,15 @@ Result<ConsolidationReport> MemoryConsolidator::consolidate(IMemory &memory,
                                                             std::span<const EventEnvelope> events,
                                                             const MemoryScope &scope,
                                                             const Timestamp &now) const {
+    auto candidates = collect(events, scope, now);
+    if (!candidates)
+        return candidates.error();
+    return consolidate_candidates(memory, std::move(candidates).value(), scope, now);
+}
+
+Result<std::vector<MemoryCandidate>>
+MemoryConsolidator::collect(std::span<const EventEnvelope> events, const MemoryScope &scope,
+                            const Timestamp &now) const {
     const auto valid_policy = policy_.validate();
     if (!valid_policy) {
         return valid_policy.error();
@@ -260,6 +283,7 @@ Result<ConsolidationReport> MemoryConsolidator::consolidate(IMemory &memory,
         // Model proposals are untrusted: strip any HumanConfirmed claim and
         // mark them model-assisted so the policy applies stricter checks.
         for (auto &proposal : model_->propose(events, scope)) {
+            proposal.selection_id.reset();
             proposal.model_assisted = true;
             if (proposal.proposed.verification == MemoryVerification::HumanConfirmed ||
                 !policy_.allow_model_import_exemption)
@@ -269,7 +293,7 @@ Result<ConsolidationReport> MemoryConsolidator::consolidate(IMemory &memory,
             candidates.push_back(std::move(proposal));
         }
     }
-    return consolidate_candidates(memory, std::move(candidates), scope, now);
+    return candidates;
 }
 
 Result<ConsolidationReport>
@@ -322,8 +346,9 @@ MemoryConsolidator::consolidate_candidates(IMemory &memory, std::vector<MemoryCa
         ConsolidationEntry entry;
         entry.key = key;
         entry.kind = proposed.kind;
-        entry.mutation =
-            candidate.immutable_add_id ? *candidate.immutable_add_id : MutationId::generate();
+        entry.mutation = candidate.immutable_add_id ? *candidate.immutable_add_id
+                         : candidate.selection_id   ? *candidate.selection_id
+                                                    : MutationId::generate();
 
         if (std::ranges::any_of(proposed.provenance, [](EventId event) { return event.is_nil(); })) {
             entry.disposition = CandidateDisposition::RejectedInvalid;
@@ -352,13 +377,9 @@ MemoryConsolidator::consolidate_candidates(IMemory &memory, std::vector<MemoryCa
         }
 
         // 1. Forbidden content never persists.
-        const auto carries_marker = [&](const std::vector<std::string> &markers) {
-            return context_text::carries_marker(proposed.statement, markers) ||
-                   (proposed.claim &&
-                    (context_text::carries_marker(proposed.claim->subject, markers) ||
-                     context_text::carries_marker(proposed.claim->value, markers)));
-        };
-        if (carries_marker(policy_.forbidden_markers)) {
+        const auto rejection =
+            policy_.content_rejection(proposed, candidate.model_assisted || immutable);
+        if (rejection == CandidateDisposition::RejectedForbidden) {
             entry.disposition = CandidateDisposition::RejectedForbidden;
             entry.reason_code = "forbidden-content-marker";
             report.entries.push_back(std::move(entry));
@@ -373,7 +394,7 @@ MemoryConsolidator::consolidate_candidates(IMemory &memory, std::vector<MemoryCa
             report.entries.push_back(std::move(entry));
             continue;
         }
-        if ((candidate.model_assisted || immutable) && carries_marker(policy_.injection_markers)) {
+        if (rejection == CandidateDisposition::RejectedInjection) {
             entry.disposition = CandidateDisposition::RejectedInjection;
             entry.reason_code = "instruction-shaped-model-text";
             report.entries.push_back(std::move(entry));

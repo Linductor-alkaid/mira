@@ -134,6 +134,8 @@ class SqliteMemoryStore final : public IMemory,
                        std::chrono::steady_clock::time_point deadline) const override;
     [[nodiscard]] Result<std::optional<MemoryRecord>> get(MemoryId record,
                                                           const MemoryScope &scope) const override;
+    [[nodiscard]] Result<std::optional<MemoryMutationResult>>
+    mutation_receipt(MutationId, const MemoryScope &) const override;
     [[nodiscard]] Result<MemoryMutationResult> apply(const MemoryMutation &mutation) override;
     [[nodiscard]] Result<MemoryMutationResult>
     apply_add_with_legacy_identity(const MemoryMutation &mutation,

@@ -539,8 +539,87 @@ int remember_direct_delivery() {
     MIRA_CHECK(original && original.value() == expected);
     return 0;
 }
+
+int resume_selected_memory() {
+    PublicDeployment d;
+    const auto sql = [&](const char *statement) {
+        const auto path = d.config.data_directory / d.config.agent_id.to_string() / "memory.db";
+        sqlite3 *db = nullptr;
+        const bool ok = sqlite3_open(path.string().c_str(), &db) == SQLITE_OK &&
+                        sqlite3_exec(db, statement, nullptr, nullptr, nullptr) == SQLITE_OK;
+        return sqlite3_close(db) == SQLITE_OK && ok;
+    };
+    {
+        auto storage = ServiceStorage::open(d.config);
+        MIRA_CHECK(storage && storage.value().close());
+    }
+    MIRA_CHECK(sql("CREATE TRIGGER fail_second BEFORE INSERT ON memory_records "
+                   "WHEN NEW.statement='cobaltsecond' BEGIN SELECT RAISE(ABORT,'test'); END;"));
+    d.config.memory_time_window = 1ms;
+    d.config.memory_time_scan_interval = 50ms;
+    d.script.outward->script = {text_response("noted")};
+    d.script.memory_reply = R"({"memories":[
+        {"kind":"episode","text":"cobaltfirst","subject":"","value":"","citations":[0],"importance":{"uniqueness":0.9,"mira_relevance":0.8}},
+        {"kind":"episode","text":"cobaltsecond","subject":"","value":"","citations":[0],"importance":{"uniqueness":0.7,"mira_relevance":0.5}}]})";
+    auto opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened &&
+               completed(*opened.value(), opened.value()->receive(d.first, wait_limit())));
+    MIRA_CHECK(wait_logged(d, "MiraAgentRoleMemoryTimeWindowFailed"));
+    MIRA_CHECK(opened.value()->close(wait_limit()));
+    MIRA_CHECK(d.script.memory_calls == 1 && logged(journal(d), "mira.memory-agent.selected.v1"));
+    MIRA_CHECK(!logged(journal(d), "cobalt") && !logged(journal(d), "selection-settled.v1"));
+    MemoryQuery query;
+    query.scopes = {{MemoryScopeKind::Agent, "mira", d.config.agent_id.to_string()}};
+    query.exact_terms = {"cobalt"};
+    MemoryRecord first;
+    {
+        auto storage = ServiceStorage::open(d.config);
+        MIRA_CHECK(storage);
+        auto rows = storage.value().memory->query(query);
+        MIRA_CHECK(rows && rows.value().records.size() == 1);
+        first = rows.value().records.front();
+        MIRA_CHECK(first.statement == "cobaltfirst" && first.version == 1);
+        auto receipt =
+            storage.value().memory->mutation_receipt(MutationId{first.id.value}, first.scope);
+        MIRA_CHECK(receipt && receipt.value() && receipt.value()->record == first.id &&
+                   receipt.value()->new_version == first.version);
+        auto other = first.scope;
+        other.subject_id = "other";
+        MIRA_CHECK(!storage.value().memory->mutation_receipt(MutationId{first.id.value}, other));
+        MIRA_CHECK(storage.value().close());
+    }
+    // No fresh input, timer tick or new proposal is needed to finish this page.
+    MIRA_CHECK(sql("DROP TRIGGER fail_second"));
+    d.config.memory_time_window = 0ms;
+    d.config.memory_time_scan_interval = 0ms;
+    d.script.memory_reply = R"({"memories":[]})";
+    const auto calls = d.script.inferred.load();
+    for (int i = 0; i < 2; ++i) {
+        opened = ManagedConversation::open(d.config);
+        MIRA_CHECK(opened && logged(journal(d), "mira.memory-agent.selection-settled.v1"));
+        MIRA_CHECK(opened.value()->close(wait_limit()));
+    }
+    MIRA_CHECK(d.script.inferred == calls && d.script.memory_calls == 1);
+    auto storage = ServiceStorage::open(d.config);
+    MIRA_CHECK(storage);
+    auto rows = storage.value().memory->query(query);
+    MIRA_CHECK(rows && rows.value().records.size() == 2);
+    MIRA_CHECK(std::ranges::find(rows.value().records, first.id, &MemoryRecord::id) !=
+               rows.value().records.end());
+    for (const auto &row : rows.value().records) {
+        MIRA_CHECK(row.version == 1 && row.provenance == first.provenance &&
+                   !row.provenance.empty());
+        if (row.id != first.id)
+            MIRA_CHECK(row.statement == "cobaltsecond" && row.importance > 0.59F &&
+                       row.importance < 0.61F);
+        else
+            MIRA_CHECK(row.statement == first.statement && row.recorded_at == first.recorded_at);
+    }
+    return 0;
+}
 } // namespace
 int main() {
+    MIRA_CHECK(resume_selected_memory() == 0);
     MIRA_CHECK(direct_replies() == 0);
     MIRA_CHECK(parent_child() == 0);
     MIRA_CHECK(cancel_delegation() == 0);

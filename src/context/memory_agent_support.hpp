@@ -5,6 +5,7 @@
 
 #include <kairo/executor.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <map>
@@ -40,6 +41,14 @@ inline bool request_current(const MemoryWorkBinding &binding) noexcept {
                                              const MemoryAgentInput &input, std::size_t bytes);
 [[nodiscard]] std::optional<MemoryAgentRecordRejectReason>
 record_candidate_rejection(const MemoryAgentMemory &proposal, std::size_t event_count);
+inline bool record_page_needs_retry(const ConsolidationReport &report) {
+    return report.candidates_truncated != 0 || !report.pending_approval.empty() ||
+           std::ranges::any_of(report.entries, [](const ConsolidationEntry &entry) {
+               return entry.reason_code == "conflict-retrieval-unavailable" ||
+                      entry.reason_code == "store-rejected-mutation";
+           });
+}
+
 class Worker final : public kairo::IBlockingIoWorker {
   public:
     explicit Worker(std::function<void(kairo::StopToken)> run) : run_(std::move(run)) {}
@@ -230,12 +239,24 @@ struct MemoryAgentService::State final : std::enable_shared_from_this<State> {
                                     const MemoryAgentResult *result = nullptr);
     [[nodiscard]] Result<Work::RecordCursor> read_record_cursor(SessionId partition) const;
     [[nodiscard]] Result<void> restore_record_cursor(Job &);
-    [[nodiscard]] Result<void> save_source_cursors(const Job &);
+    [[nodiscard]] Result<void> refresh_after_record(Job &);
+    using Positions = std::map<SessionId, Work::RecordCursor>;
+    [[nodiscard]] Positions record_positions(const Job &, Work::RecordCursor) const;
+    [[nodiscard]] Result<void> save_source_cursors(const Positions &);
+    // Open selections are recovered from the existing control partition (commit_mutex).
+    std::map<ArtifactId, ArtifactDescriptor> selections;
+    [[nodiscard]] Result<void> restore_selection(const EventEnvelope &);
+    [[nodiscard]] Result<void> resume_selections(Job *job = nullptr);
+    [[nodiscard]] Result<ArtifactId> save_selection(std::vector<MemoryCandidate> &,
+                                                    std::span<const EventEnvelope>,
+                                                    const MemoryScope &, const Positions &,
+                                                    const Timestamp &);
+    [[nodiscard]] Result<void> finish_selection(ArtifactId);
     [[nodiscard]] Result<void> save_record_snapshot(const Job &, SessionSequence snapshot);
     [[nodiscard]] Result<void> save_record_cursor(const Job &, const Work::RecordCursor &,
                                                   const MemoryAgentResult &);
     [[nodiscard]] bool current(const Job &job) const; // mutex held
-    void invalidate(Work &work);                      // mutex held
+    void invalidate(Work &work, const Job *except = nullptr); // mutex held
     [[nodiscard]] Result<MemoryAgentHandle> submit(MemoryAgentRequest request,
                                                    OperationContext context);
     [[nodiscard]] Result<std::optional<MemoryAgentHandle>> submit(

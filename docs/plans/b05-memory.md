@@ -13,7 +13,7 @@
 | 编号 | 状态 | 结果与验收 |
 | --- | --- | --- |
 | B05-01a | Completed | 正常和迟到的确定交付共用一个必记事项；核对实际路由、正文依据、未明、明确未发、写成未记进度后重开，不重发、不重记（S02/S04 部分） |
-| B05-01b | Planned | 普通选记分项固定，已写一项或缺证时重开只续未完成事项，独立于输入去重和页进度（S04） |
+| B05-01b | Completed | 普通选记按分项固定，重开及同来源再整理时按写入凭据补缺，不依赖输入重投或页进度（S04 部分） |
 | B05-02 | Planned | 六类记忆按各自来源写入；部署者不另存 User 偏好，目标不复制可变状态（S02/S07） |
 | B05-03 | Planned | 一次实际入模保留多条来信的相关召回，统一目标、人格、社会对象与前文（S02/S07） |
 | B05-04 | Planned | 时态事实不回退；合格检索按请求与版本续期，到期未扫不可读（S07） |
@@ -47,3 +47,29 @@ git diff --check
 ```
 
 结果：目标全部重建通过，相关回归 **17/17** 通过（19.48 秒）；架构检查无新增违规，文档链接、代码围栏和差异空白检查通过。未跑全量测试。
+
+### B05-01b · 普通选记中断后按分项续写
+
+2026-12-21，基线 `6a86d56` 加本项变更，Linux x86_64、GCC 13.3、CMake 3.28.3、Debug。受控模型、隔离目录、真实文件事件库、工件库和 SQLite。
+
+- [持久 Record](../../src/context/memory_agent_jobs.cpp#L865) 按 [DEC-331 §24](../decisions/DEC-331-memory-consolidation-lifecycle.md) 在首次写入前固定分项。[续写](../../src/context/memory_agent_selection.cpp#L140)通过原 SQLite 变更凭据跳过已写项，不用页进度推断是否写成。无变更的重复项不另造写入凭据，同批未结时可再次按原策略判重。
+- [正式入口](../../tests/m48/m47_managed_tasks_test.cpp#L543)：模型一次选出两项，SQLite 触发器拒绝第二项。确认第一项及凭据已写、跨范围查询被拒，登记日志不含选记正文。去掉触发器、关闭时间扫描且不投新输入，连续两次重开。两项均为版本 1，首项身份和时间未变，第二项保留原评分和来源，模型调用未增加。
+- [多来源整理](../../tests/m48/m48_memory_multi_source_recording_test.cpp#L126)：首项写成后截断，重建日志时暂缺任务来源。双来源项不可见，独立的第三项照常写入。分别验证角色游标已前进后重开、运行中再次整理；恢复任务来源后补齐双引用，不重新选记。禁存标记未进工件，正常结清后工件不可读。
+
+```sh
+pattern='consolidat|skill_hint|m46|m47|m48|conversation_loop|memory_agent|recording_batch|write_evolution|sqlite_memory|record_erasure'
+cmake --build build/debug -j 8 --target $(ctest --test-dir build/debug -N | grep -E "$pattern" | awk '{print $NF}')
+ctest --test-dir build/debug -j 4 -R "$pattern" --output-on-failure
+ctest --test-dir build/debug -R 'm47_managed_tasks|m48_memory_multi_source_recording' --output-on-failure --repeat until-fail:3
+python3 tools/check_architecture.py
+python3 tools/check_docs.py .
+git diff --check
+```
+
+结果：目标全部重建通过，相关回归 **24/24** 通过（19.43 秒），两项重点测试各连续通过 3 次（共 18.66 秒）。架构检查无新增违规，文档链接、围栏与差异空白检查通过。
+
+本项仅提供 S04 部分证据，联合验收仍为 **0/5**。以下由 Mira Maintainers 补验：
+
+- [ ] 本轮未推进输入去重时钟。B05-07 将交付、安排、普通分项合并，跨去重期限无输入重开验证。
+- [ ] 正常结清不覆盖工件写成未登记、结清已登记未删除两个中断点。B05-05 在同源遗忘时核验残余副本；本次沿用已有评分，缺评分仍可记全待 B05-06 验证。
+- [ ] 本轮只对相关目标注入逻辑故障，未跑全量、真实部署或物理断电。B07 候选版本跑全量，真实环境与断电验证需隔离部署及可控断电设备，不以本轮重开测试代替。

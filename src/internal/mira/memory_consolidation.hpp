@@ -42,6 +42,8 @@ struct MemoryCandidate final {
     // A skill observation or confirmed publication with a durable retry identity. Add is
     // immutable so a replay cannot merge it with another source or replace it.
     std::optional<MutationId> immutable_add_id = std::nullopt;
+    // Fixed by Record, not by the model. Normal conflict and merge rules still apply.
+    std::optional<MutationId> selection_id = std::nullopt;
 };
 
 // Optional model-assisted extractor. Implementations call external models on
@@ -83,6 +85,8 @@ struct ConsolidationPolicy final {
     bool allow_duplicate_evidence_updates = true;
 
     [[nodiscard]] Result<void> validate() const;
+    [[nodiscard]] std::optional<CandidateDisposition> content_rejection(const MemoryRecord &record,
+                                                                        bool untrusted) const;
 };
 
 struct ConsolidationEntry final {
@@ -137,6 +141,11 @@ class MemoryConsolidator final {
                                                           std::span<const EventEnvelope> events,
                                                           const MemoryScope &scope,
                                                           const Timestamp &now) const;
+
+    // Durable Record freezes this exact set before allowing the first mutation.
+    [[nodiscard]] Result<std::vector<MemoryCandidate>>
+    collect(std::span<const EventEnvelope> events, const MemoryScope &scope,
+            const Timestamp &now) const;
 
     // Runs the exact same policy pipeline over pre-extracted candidates — no
     // event extraction and no model hook: candidate provenance and content

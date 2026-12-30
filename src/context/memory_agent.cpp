@@ -106,6 +106,7 @@ Result<void> MemoryAgentService::initialize() {
     s.record_forget_holds.clear();
     s.scope_forgets.clear();
     s.projections.clear();
+    s.selections.clear();
     s.preference_entries.clear();
     EventQuery query{memory_agent_support::control_partition(), std::nullopt, 256};
     std::set<std::string> conversation_erasure;
@@ -115,6 +116,8 @@ Result<void> MemoryAgentService::initialize() {
             return page.error();
         for (const auto &event : page.value().events) {
             query.after_sequence = event.session_sequence;
+            if (auto restored = s.restore_selection(event); !restored)
+                return restored;
             auto preference = s.restore_preference(event);
             if (!preference)
                 return preference.error();
@@ -185,6 +188,8 @@ Result<void> MemoryAgentService::initialize() {
     }
     if (auto cleaned = s.clean_preference_bodies(); !cleaned)
         return cleaned;
+    if (auto resumed = s.resume_selections(); !resumed)
+        return resumed;
     s.initialized = true;
     return {};
 }
@@ -243,7 +248,7 @@ Result<void> MemoryAgentService::bind_work(MemoryWorkBinding binding,
     return {};
 }
 
-void MemoryAgentService::State::invalidate(Work &work) {
+void MemoryAgentService::State::invalidate(Work &work, const Job *except) {
     ++work.revision;
     work.candidates.clear();
     work.memory_candidates.clear();
@@ -252,7 +257,7 @@ void MemoryAgentService::State::invalidate(Work &work) {
     work.captured.clear();
     for (const auto &[id, job] : jobs) {
         (void)id;
-        if (!job->done && job->request.work_id == work.binding.work_id)
+        if (job.get() != except && !job->done && job->request.work_id == work.binding.work_id)
             job->cancelled.store(true);
     }
 }

@@ -933,6 +933,50 @@ class SqliteMemoryStore::Impl final {
         return sync_derived_rows(db, indexed, version);
     }
 
+    static Result<std::optional<MemoryMutationResult>>
+    mutation_receipt(sqlite3 *db, const std::string &mutation_id, const std::string &scope_key) {
+        Statement replay(db, "SELECT scope_key, applied_type, record_id, result_version"
+                             " FROM memory_mutations WHERE mutation_id = ?1");
+        if (!replay.valid()) {
+            return store_error(ErrorCode::Internal, "mutation replay failed to prepare");
+        }
+        sqlite3_bind_text(replay.get(), 1, mutation_id.c_str(), -1, storage::transient_copy());
+        const int step = sqlite3_step(replay.get());
+        if (step == SQLITE_ROW) {
+            // The ledger is keyed by mutation id alone. Honouring a replay
+            // whose entry was written in another scope would hand that
+            // scope's record id and version to the caller, so a mutation
+            // id is only replayable from the scope it was applied in. A
+            // ledger row without a scope (a pre-migration entry that
+            // could not be attributed) is refused as well.
+            const auto *scope_text =
+                reinterpret_cast<const char *>(sqlite3_column_text(replay.get(), 0));
+            const std::string replay_scope = scope_text != nullptr ? scope_text : "";
+            if (replay_scope != scope_key) {
+                return make_memory_error(MemoryDomainCode::ScopeDenied,
+                                         "mutation id belongs to another scope");
+            }
+            MemoryMutationResult result;
+            const auto *type_text =
+                reinterpret_cast<const char *>(sqlite3_column_text(replay.get(), 1));
+            result.applied =
+                type_text != nullptr && memory_mutation_type_from(type_text).has_value()
+                    ? *memory_mutation_type_from(type_text)
+                    : MemoryMutationType::Noop;
+            const auto *record_text =
+                reinterpret_cast<const char *>(sqlite3_column_text(replay.get(), 2));
+            if (auto parsed = MemoryId::parse(record_text != nullptr ? record_text : ""); parsed) {
+                result.record = *parsed;
+            }
+            result.new_version = static_cast<std::uint64_t>(sqlite3_column_int64(replay.get(), 3));
+            result.idempotent_replay = true;
+            return std::optional{result};
+        }
+        if (step != SQLITE_DONE)
+            return store_error(ErrorCode::Internal, "mutation replay failed");
+        return std::optional<MemoryMutationResult>{};
+    }
+
     [[nodiscard]] Result<MemoryMutationResult> apply(sqlite3 *db, const MemoryMutation &mutation,
                                                      const LegacyMemoryAdd *legacy = nullptr) {
         const auto writable = check_writable();
@@ -959,49 +1003,11 @@ class SqliteMemoryStore::Impl final {
             return hold.error();
         }
         const std::string mutation_id = mutation.id.to_string();
-        {
-            Statement replay(db, "SELECT scope_key, applied_type, record_id, result_version"
-                                 " FROM memory_mutations WHERE mutation_id = ?1");
-            if (!replay.valid()) {
-                return store_error(ErrorCode::Internal, "mutation replay failed to prepare");
-            }
-            sqlite3_bind_text(replay.get(), 1, mutation_id.c_str(), -1, storage::transient_copy());
-            const int step = sqlite3_step(replay.get());
-            if (step == SQLITE_ROW) {
-                // The ledger is keyed by mutation id alone. Honouring a replay
-                // whose entry was written in another scope would hand that
-                // scope's record id and version to the caller, so a mutation
-                // id is only replayable from the scope it was applied in. A
-                // ledger row without a scope (a pre-migration entry that
-                // could not be attributed) is refused as well.
-                const auto *scope_text =
-                    reinterpret_cast<const char *>(sqlite3_column_text(replay.get(), 0));
-                const std::string replay_scope = scope_text != nullptr ? scope_text : "";
-                if (replay_scope != scope_key) {
-                    return make_memory_error(MemoryDomainCode::ScopeDenied,
-                                             "mutation id belongs to another scope");
-                }
-                MemoryMutationResult result;
-                const auto *type_text =
-                    reinterpret_cast<const char *>(sqlite3_column_text(replay.get(), 1));
-                result.applied =
-                    type_text != nullptr && memory_mutation_type_from(type_text).has_value()
-                        ? *memory_mutation_type_from(type_text)
-                        : MemoryMutationType::Noop;
-                const auto *record_text =
-                    reinterpret_cast<const char *>(sqlite3_column_text(replay.get(), 2));
-                if (auto parsed = MemoryId::parse(record_text != nullptr ? record_text : "");
-                    parsed) {
-                    result.record = *parsed;
-                }
-                result.new_version =
-                    static_cast<std::uint64_t>(sqlite3_column_int64(replay.get(), 3));
-                result.idempotent_replay = true;
-                return result; // read-only; the transaction rolls back
-            }
-            if (step != SQLITE_DONE)
-                return store_error(ErrorCode::Internal, "mutation replay failed");
-        }
+        auto replay = mutation_receipt(db, mutation_id, scope_key);
+        if (!replay)
+            return replay.error();
+        if (replay.value())
+            return *replay.value();
 
         if (mutation.type == MemoryMutationType::Add ||
             mutation.type == MemoryMutationType::Supersede ||
@@ -3176,6 +3182,17 @@ Result<std::optional<MemoryRecord>> SqliteMemoryStore::get(MemoryId record,
     return impl_->run<std::optional<MemoryRecord>>(
         [record, scope](sqlite3 *db) -> Result<std::optional<MemoryRecord>> {
             return Impl::read_scoped_record(db, record, scope);
+        });
+}
+
+Result<std::optional<MemoryMutationResult>>
+SqliteMemoryStore::mutation_receipt(MutationId id, const MemoryScope &scope) const {
+    return impl_->run<std::optional<MemoryMutationResult>>(
+        [id, scope](sqlite3 *db) -> Result<std::optional<MemoryMutationResult>> {
+            const auto key = scope_key_of(scope);
+            if (auto held = Impl::check_scope_holds(db, scope, key); !held)
+                return held.error();
+            return Impl::mutation_receipt(db, id.to_string(), key);
         });
 }
 

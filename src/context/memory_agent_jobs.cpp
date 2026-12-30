@@ -101,14 +101,6 @@ bool group_uses_embedding(const MemoryRecallGroup &group) {
         return std::find(legs.begin(), legs.end(), MemoryRetrievalLeg::Semantic) != legs.end();
     });
 }
-bool record_page_needs_retry(const ConsolidationReport &report) {
-    return report.candidates_truncated != 0 || !report.pending_approval.empty() ||
-           std::ranges::any_of(report.entries, [](const ConsolidationEntry &entry) {
-               return entry.reason_code == "conflict-retrieval-unavailable" ||
-                      entry.reason_code == "store-rejected-mutation";
-           });
-}
-
 class ProposedMemories final : public IConsolidationModel {
   public:
     std::vector<MemoryCandidate> candidates;
@@ -414,6 +406,22 @@ void MemoryAgentService::State::run(const std::shared_ptr<Job> &job, kairo::Stop
         job->promise.set_value(std::move(outcome));
     }
     cv.notify_all();
+}
+
+// Initial writes and resumed writes change the same shared knowledge.
+Result<void> MemoryAgentService::State::refresh_after_record(Job &job) {
+    const std::lock_guard lock(mutex);
+    for (auto &[id, dependent] : works) {
+        (void)id;
+        const auto &scopes = dependent.binding.scopes;
+        if (std::ranges::find(scopes, *job.request.write_scope) != scopes.end())
+            invalidate(dependent, &job);
+    }
+    auto *work = find_work(job.request.work_id);
+    if (!work)
+        return error(ErrorCode::DataLoss, "memory work disappeared during recording");
+    job.revision = work->revision;
+    return {};
 }
 
 Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_ptr<Job> &job,
@@ -857,39 +865,31 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
         }
         auto policy = config.consolidation;
         policy.allow_model_import_exemption = false;
-        auto report = MemoryConsolidator{policy, processor ? &model : nullptr}.consolidate(
-            *memory, input.events, *job->request.write_scope, Timestamp::now());
+        const auto now = Timestamp::now();
+        const auto &scope = *job->request.write_scope;
+        const MemoryConsolidator consolidator{policy, processor ? &model : nullptr};
+        auto candidates = consolidator.collect(input.events, scope, now);
+        if (!candidates)
+            return candidates.error();
+        const Work::RecordCursor cursor{result.through_event_sequence, pending_record_snapshot};
+        std::optional<ArtifactId> selection;
+        if (config.durable_record_pages && !model.candidates.empty()) {
+            auto saved = save_selection(candidates.value(), input.events, scope,
+                                        record_positions(*job, cursor), now);
+            if (!saved)
+                return saved.error();
+            selection = saved.value();
+        }
+        auto report =
+            consolidator.consolidate_candidates(*memory, std::move(candidates).value(), scope, now);
         if (!report)
             return report.error();
         result.consolidation = std::move(report).value();
-        // A successful write changes shared knowledge even when this caller
-        // is a terminal task. Invalidate all dependent request snapshots.
-        {
-            const std::lock_guard lock(mutex);
-            for (auto &[id, dependent] : works) {
-                (void)id;
-                if (std::find(dependent.binding.scopes.begin(), dependent.binding.scopes.end(),
-                              *job->request.write_scope) == dependent.binding.scopes.end())
-                    continue;
-                ++dependent.revision;
-                dependent.candidates.clear();
-                dependent.memory_candidates.clear();
-                dependent.prefix.clear();
-                dependent.compacted.clear();
-                dependent.captured.clear();
-                for (const auto &[other_id, other] : jobs)
-                    if (other_id != job->id && !other->done &&
-                        other->request.work_id == dependent.binding.work_id)
-                        other->cancelled.store(true);
-            }
-            if (auto *work = find_work(job->request.work_id); work != nullptr)
-                job->revision = work->revision;
-            else
-                return error(ErrorCode::DataLoss, "memory work disappeared during recording");
-            result.revision = job->revision;
-        }
+        if (auto refreshed = refresh_after_record(*job); !refreshed)
+            return refreshed.error();
+        result.revision = job->revision;
         if (config.durable_record_pages) {
-            if (record_page_needs_retry(result.consolidation)) {
+            if (memory_agent_support::record_page_needs_retry(result.consolidation)) {
                 if (job->request.record_through)
                     return error(ErrorCode::Unavailable, "closed memory prefix needs retry");
                 job->record_blocked = true;
@@ -898,13 +898,15 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
                 return result;
             }
             if (!job->binding.source_ranges.empty()) {
-                if (auto saved = save_source_cursors(*job); !saved)
+                if (auto saved = save_source_cursors(record_positions(*job, cursor)); !saved)
                     return saved.error();
             } else if (result.through_event_sequence > job->after_sequence) {
-                const Work::RecordCursor cursor{result.through_event_sequence,
-                                                pending_record_snapshot};
                 if (auto saved = save_record_cursor(*job, cursor, result); !saved)
                     return saved.error();
+            }
+            if (selection) {
+                if (auto finished = finish_selection(*selection); !finished)
+                    return finished.error();
             }
         }
     }

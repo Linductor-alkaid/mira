@@ -126,21 +126,37 @@ MemoryAgentService::State::read_record_cursor(SessionId partition) const {
     return Work::RecordCursor{*through, *snapshot == 0 ? std::nullopt : snapshot};
 }
 
-Result<void> MemoryAgentService::State::save_source_cursors(const Job &job) {
-    // A combined page can end at unrelated sequence numbers in each partition.
-    for (const auto &source : job.binding.source_ranges) {
-        const auto partition = receipt_partition(job.binding.principal, *source.task_id,
-                                                 source.session_id, *job.request.write_scope);
+MemoryAgentService::State::Positions
+MemoryAgentService::State::record_positions(const Job &job, Work::RecordCursor single) const {
+    const auto partition = [&](TaskId task, SessionId session) {
+        return receipt_partition(job.binding.principal, task, session, *job.request.write_scope);
+    };
+    Positions positions;
+    if (job.binding.source_ranges.empty()) {
+        const auto &work = job.binding.work;
+        positions.emplace(partition(work.task_id, work.session_id), single);
+    } else {
+        for (const auto &source : job.binding.source_ranges) {
+            const auto through = job.source_record_cursors.at(job.source_cursor_key(source));
+            positions.emplace(partition(*source.task_id, source.session_id),
+                              Work::RecordCursor{through, std::nullopt});
+        }
+    }
+    return positions;
+}
+
+Result<void> MemoryAgentService::State::save_source_cursors(const Positions &positions) {
+    for (const auto &[partition, cursor] : positions) {
         auto previous = read_record_cursor(partition);
         if (!previous)
             return previous.error();
-        const auto through = job.source_record_cursors.at(job.source_cursor_key(source));
-        if (through <= previous.value().through)
+        if (cursor.through <= previous.value().through)
             continue;
-        auto saved = append_record_checkpoint(*events, runtime, partition, kRecordPage, through,
-                                              {{"after", std::to_string(previous.value().through)},
-                                               {"through", std::to_string(through)},
-                                               {"snapshot", "0"}});
+        auto saved =
+            append_record_checkpoint(*events, runtime, partition, kRecordPage, cursor.through,
+                                     {{"after", std::to_string(previous.value().through)},
+                                      {"through", std::to_string(cursor.through)},
+                                      {"snapshot", std::to_string(cursor.snapshot.value_or(0))}});
         if (!saved)
             return saved.error();
     }
@@ -148,6 +164,9 @@ Result<void> MemoryAgentService::State::save_source_cursors(const Job &job) {
 }
 
 Result<void> MemoryAgentService::State::restore_record_cursor(Job &job) {
+    const std::lock_guard serialize(commit_mutex);
+    if (auto resumed = resume_selections(&job); !resumed)
+        return resumed;
     if (!job.binding.source_ranges.empty()) {
         for (const auto &source : job.binding.source_ranges) {
             const auto partition = receipt_partition(job.binding.principal, *source.task_id,
