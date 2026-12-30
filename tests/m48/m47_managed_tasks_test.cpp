@@ -1116,9 +1116,23 @@ int expire_incoming(bool revisit) {
         storage.value().events->read({agent_role_session(storage.value().runtime_id), {}, 4096});
     MIRA_CHECK(page);
     std::vector<bool> removed;
-    for (const auto &event : page.value().events)
+    int reminders = 0;
+    for (const auto &event : page.value().events) {
         if (event.payload.type == "RoleMessageInjected")
             removed.push_back(event.payload.data.empty());
+        if (event.payload.type == "MiraAgentReminderInjected") {
+            ++reminders;
+            auto data = parse_json(event.payload.data);
+            const auto *detail = data ? data.value().find("detail") : nullptr;
+            MIRA_CHECK(detail && !detail->find("text"));
+            MIRA_CHECK(detail->find("input_reference") &&
+                       *detail->find("input_reference") ==
+                           JsonValue{received.acceptance->to_string()});
+            MIRA_CHECK(detail->find("original_digest") &&
+                       *detail->find("original_digest") == JsonValue{digest});
+        }
+    }
+    MIRA_CHECK(reminders == (revisit ? 1 : 0));
     MIRA_CHECK((removed == std::vector<bool>{true, false}));
     auto pending = storage.value().pending_work();
     MIRA_CHECK(pending && pending.value().inputs.empty());

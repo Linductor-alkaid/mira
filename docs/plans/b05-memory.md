@@ -26,6 +26,7 @@
 | B05-05 | In Progress | 已验证已结清交付及选记来信清扫后重开；正式服务周期触发与其余同源副本清理待验（S07/S08） |
 | B05-05a | Completed | 已结清的交付经历经清扫后，原件擦除、历史不再展示，重开不重发、不重新补记 |
 | B05-05b | Completed | 已结清来信的普通选记遗忘后，清理原件和注入正文，重开与同件重投不重办 |
+| B05-05c | Completed | 定时回看仍向模型展示来信，回看注入事件只留可核对的凭据，不另存展示正文 |
 | B05-06 | Completed | 以 SQLite 主库/WAL/SHM/journal 的实际文件字节触顶，低重要性优先自动清至 70%；保护范围和旧非 FULL auto-vacuum 阻塞均可观察（S09 部分） |
 | B05-07 | In Progress | 正式服务重跑五个场景，对照所有来源和残余路径，补齐证据 |
 | B05-07a | Completed | 非空消息批次先切换上下文再检索，同批消息共同进入模型请求，不改变空批次工具续轮 |
@@ -357,6 +358,25 @@ git diff --check
 结果：Debug 全量构建通过，CTest **221/221** 通过（58.04 秒），包括 `mira_m47_managed_tasks_test`、`mira_m48_role_integration_test` 和 `mira_m4_retention_sweep_test`。架构检查无新增违规，文档和差异空白检查通过。
 
 - [ ] 本项仅验证已选记来信与已登记回看，未启用周期清扫。Mira Maintainers 在启用前继续核对未选记来信的保留依据、检查点、工具与回看展示副本、未结补记和在线登记回看与清扫的竞争，以及容量触发条件。真实 Mirage 和模型留到 B08 隔离部署；本项不模拟物理掉电。B05-07 联合验收仍为 **0/5**。
+
+#### B05-05c · 回看注入事件不另存来信正文
+
+2026-12-21，基线 `465b029` 加本项变更。Linux x86_64、GCC 13.3、CMake 3.28.3、Debug，隔离目录、受控模型、真实日志与 SQLite。
+
+- [清扫后检查](../../tests/m48/m47_managed_tasks_test.cpp#L1118)：沿用 05b 的 `open + receive` 场景。改前回看已送达，第二次清扫已擦原件，但 `MiraAgentReminderInjected.detail.text` 仍含预览，新增断言失败。改后核对回看事件只有一条、无 `text`，受理号和原件摘要与首次受理一致；不安排回看的对照组没有该事件。
+- [收件箱](../../src/model/loop_support.hpp#L340)只改写回看事件的记录内容，不改变模型输入、首次来信选记或定时器。[回看测试](../../tests/m48/m46_outward_inbox_test.cpp#L623)覆盖长文预览、备注、按号读全文，以及推理时关闭后再次展示短文、只结清一次。
+
+```sh
+cmake --build build/debug -j 10
+ctest --test-dir build/debug -j 4 --output-on-failure
+python3 tools/check_architecture.py
+python3 tools/check_docs.py .
+git diff --check
+```
+
+结果：Debug 全量构建通过，CTest **221/221** 通过（55.64 秒），包括 `mira_m47_managed_tasks_test` 与 `mira_m46_outward_inbox_test`。架构检查无新增违规，文档和差异空白检查通过。
+
+- [ ] 本项不迁移旧实验日志，也不证明所有可恢复副本已清除。Mira Maintainers 在启用周期清扫前须核对[角色检查点](../../src/model/agent_role_runtime_context.cpp#L512)与工具记录、未选记来信、未结补记及在线登记回看的竞争。真实渠道与模型待 B08 隔离部署验证；B05-07 联合验收仍为 **0/5**。
 
 ### B05-06 · 容量管理与低重要性记忆清理（Completed）
 

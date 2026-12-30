@@ -337,7 +337,11 @@ inline Result<std::vector<Inbox::Injection>> Inbox::drain(std::size_t limit) {
         summary.set("bytes", part.text.size());
         summary.set("digest", digest_string(part.text).to_string());
         summary.set("received_at_ns", wall_nanos(part.context_times.front().time));
-        summary.set("text", part.text);
+        // A revisit displays the original again, but is not a second source of its text.
+        if (read.acknowledge_reminder && original_id)
+            summary.set("input_reference", original_id->to_string());
+        else
+            summary.set("text", part.text);
         injections.push_back({std::move(part), original_id, std::move(summary),
                               std::move(read.acknowledge_reminder)});
     }
