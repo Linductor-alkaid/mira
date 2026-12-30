@@ -175,7 +175,9 @@ Result<void> outward_inbox::checkpoint_inputs(
                     auto body = read_publication(*op);
                     if (body)
                         set_body(*call.mapped(), std::move(body).value());
-                    else if (body.error().code != ErrorCode::NotFound)
+                    else if (body.error().code == ErrorCode::NotFound)
+                        set_body(*call.mapped(), nullptr);
+                    else
                         return body.error();
                     continue;
                 }

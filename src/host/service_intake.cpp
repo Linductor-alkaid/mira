@@ -354,6 +354,14 @@ AgentRoleRuntimeConfig ServiceStorage::role_config() const {
             return service_error(ErrorCode::NotFound, "external input not found");
         return std::string(original_text(*original.value()));
     };
+    config.loop.originals_may_have_changed = [store = artifacts,
+                                              seen = artifacts->erasure_count()]() mutable {
+        const auto count = store->erasure_count();
+        if (count == seen)
+            return false;
+        seen = count;
+        return true;
+    };
     config.loop.read_publication =
         [log = events, store = artifacts](OperationId operation) -> Result<std::string> {
         auto prior = log->find(EventId{operation.value});

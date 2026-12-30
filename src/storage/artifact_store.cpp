@@ -563,6 +563,11 @@ Result<ErasureReceipt> FileArtifactStore::erase(const ArtifactErasureRequest &re
     return ErasureReceipt{request.id, true, true};
 }
 
+std::size_t FileArtifactStore::erasure_count() const {
+    const std::lock_guard lock(impl_->mutex);
+    return impl_->tombstones.size();
+}
+
 Result<FileArtifactCommitState>
 FileArtifactStore::inspect_commit(const ArtifactDescriptor &descriptor,
                                   std::string *erasure_reason) const {

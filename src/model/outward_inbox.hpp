@@ -9,7 +9,8 @@ class ModelGateway;
 namespace outward_inbox {
 [[nodiscard]] Result<std::string> preview(EventId id, std::string_view raw,
                                           std::optional<std::string_view> reminder = {});
-// Strip bodies from the checkpoint copy; supply original readers to restore them.
+// Strip bodies from a checkpoint copy, or supply original readers to restore a
+// checkpoint or refresh settled live history after erasure.
 [[nodiscard]] Result<void>
 checkpoint_inputs(std::vector<ModelInputItem> &history,
                   const std::function<Result<std::string>(EventId)> &read_input = {},

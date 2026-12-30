@@ -91,6 +91,7 @@ AgentRoleRuntime::AgentRoleRuntime(kairo::Executor &executor, RuntimeId runtime_
     context_retriever_ = std::move(loop_config.context_retriever);
     read_input_ = std::move(loop_config.read_input);
     read_publication_ = std::move(loop_config.read_publication);
+    originals_may_have_changed_ = std::move(loop_config.originals_may_have_changed);
     external_memory_scopes_ = std::move(loop_config.external_memory_scopes);
     outward_settled_ = std::move(loop_config.outward_settled);
     external_publisher_ = std::move(loop_config.external_publisher);
@@ -997,7 +998,17 @@ void AgentRoleRuntime::run_turn(ActiveRoleLoop &active, kairo::StopToken stop) {
         lock.unlock();
         Result<ConversationLoopResult> result{role_error(ErrorCode::Internal, "role loop failed")};
         try {
-            result = active.loop->run(spec, context);
+            // Refresh only settled history, outside the admission lock and never
+            // between a tool call and its continuation in this run.
+            Result<void> refreshed;
+            if (spec.role == AgentRole::Outward && originals_may_have_changed_ &&
+                originals_may_have_changed_())
+                refreshed = outward_inbox::checkpoint_inputs(active.history, read_input_,
+                                                             read_publication_);
+            if (!refreshed)
+                result = refreshed.error();
+            else
+                result = active.loop->run(spec, context);
         } catch (...) {
             result = role_error(ErrorCode::Internal, "role conversation raised an exception");
         }

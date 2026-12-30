@@ -158,6 +158,8 @@ class FileArtifactStore final : public IArtifactStore {
     // When requested, read the reason from the existing erasure receipt.
     [[nodiscard]] Result<FileArtifactCommitState>
     inspect_commit(const ArtifactDescriptor &, std::string *erasure_reason = nullptr) const;
+    // Monotonic within this recovered store; no directory scan.
+    [[nodiscard]] std::size_t erasure_count() const;
     [[nodiscard]] Result<FileArtifactCapacity> directory_capacity() const;
 
   private:

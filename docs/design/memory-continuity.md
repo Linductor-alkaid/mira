@@ -198,15 +198,17 @@
 
 [B05-05e](../decisions/DEC-298-memory-continuity.md) 对外角色通过 `context_recall(input_reference)` 读过的页也从原件恢复。[检查点处理](../../src/model/outward_inbox.cpp#L109)按调用号配对，只清空成功读取结果的 `content`，保留起点 `offset_bytes` 和下一页起点 `next_offset_bytes`（末页读到原件末尾）。重开不执行工具，不按新模型的上下文大小重新分页。原件已忘时，工具结果只显示 `{"forgotten":true}`，不把过去的成功改为失败；原件异常丢失或分页范围越界仍报错。
 
-[B05-05f](../decisions/DEC-298-memory-continuity.md) 对外角色的 `publish_external` 调用在检查点中保留目标、约定和回执，仅将 `content` 设为 `null`。成功回执已有操作号；[失败或未明时](../../src/model/conversation_loop.cpp#L862)，历史结果也记本次尝试的操作号，模型协议仍按失败返回错误摘要。重开先用工具调用号配对，再用操作号[读取准备记录和原件](../../src/host/service_intake.cpp#L357)。没有准备记录或原件已擦除时保留空正文；准备记录与原件不符或文件意外丢失时报错。历史参数每次替换正文后重算自身摘要，不改原始执行凭据。恢复前文不向渠道发请求，不重新判断交付状态。
+[B05-05f](../decisions/DEC-298-memory-continuity.md) 对外角色的 `publish_external` 调用在检查点中保留目标、约定和回执，仅将 `content` 设为 `null`。成功回执已有操作号；[失败或未明时](../../src/model/conversation_loop.cpp#L862)，历史结果也记本次尝试的操作号，模型协议仍按失败返回错误摘要。重开先用工具调用号配对，再用操作号[读取准备记录和原件](../../src/host/service_intake.cpp#L365)。没有准备记录或原件已擦除时保留空正文；准备记录与原件不符或文件意外丢失时报错。历史参数每次替换正文后重算自身摘要，不改原始执行凭据。恢复前文不向渠道发请求，不重新判断交付状态。
 
 [B05-05g](../decisions/DEC-298-memory-continuity.md) 对外和决策角色的[检查点](../../src/model/agent_role_runtime_context.cpp#L553)不写记忆库召回的候选正文。`context_retain` 只保存上下文标识、记录号、原范围和社会属性对应的来信号。`context_recall(query)` 的当轮回执仍含正文，写入检查点时按工具调用号[只保留命中标识](../../src/model/agent_role_runtime_context.cpp#L42)，不改变成败。目标仍从约定服务读取，自我仍取当前修订。
 
 [新消息批次开始时](../../src/model/agent_role_runtime_context.cpp#L83)，先移出上批记忆投影，再按保留引用从原范围取当前记录，不重跑关键词，不调用记忆模型。沿用同一套[有效期与社会属性筛选](../../src/storage/sqlite_memory_store.cpp#L1921)：社会属性先比较同一对象的同字段、来源和报告者，再核对记录号，避免只读旧记录时误作当前值。已到期、已清扫或不再是当前断言时解除保留；读取失败时报告检索降级，保留引用待下批再查，不回填旧正文。恢复不续期，新消息或主动查询命中照常续期。
 
-[B05-05h](../decisions/DEC-298-memory-continuity.md) 在[角色运行结算](../../src/model/agent_role_runtime.cpp#L1052)时，将在线历史中已完成的 `context_recall(query)` [回执也缩为命中标识](../../src/model/agent_role_runtime_context.cpp#L546)。工具调用期间保存的检查点只处理副本，避免下一次推理看不到刚取回的正文。结算后的普通来信和回答继续保留；下轮仍可通过有效保留项或新检索使用记忆，不依靠历史工具回执延长可见期。
+[B05-05h](../decisions/DEC-298-memory-continuity.md) 在[角色运行结算](../../src/model/agent_role_runtime.cpp#L1066)时，将在线历史中已完成的 `context_recall(query)` [回执也缩为命中标识](../../src/model/agent_role_runtime_context.cpp#L546)。工具调用期间保存的检查点只处理副本，避免下一次推理看不到刚取回的正文。结算后的普通来信和回答继续保留；下轮仍可通过有效保留项或新检索使用记忆，不依靠历史工具回执延长可见期。
 
-上述处理不迁移旧日志，不清理在线来信展示、已读分页、外发参数、其他工具结果或模型回答中另行引用的内容。尚未测量重开读取及大量保留项逐条核对的成本。
+[B05-05i](../decisions/DEC-298-memory-continuity.md) 对外角色在[下一次运行开始前](../../src/model/agent_role_runtime.cpp#L1000)检查[工件库的擦除标记数](../../src/storage/artifact_store.cpp#L566)。数量不变就沿用在线前文。数量增加时，在角色锁外按 05d–05f 的规则重新核对历史中的原件；外发原件已忘时须[显式清空在线调用正文](../../src/model/outward_inbox.cpp#L175)，因为在线副本不像检查点那样预先去掉了正文。核对失败则当前运行报告错误，尚未取出的来信仍待处理。核对不调用模型或渠道，也不打断一次运行内部的工具续推。
+
+上述处理不迁移旧日志，不按文本匹配清除其他工具结果或模型回答中的独立复述。其他工件的擦除也可能触发核对；尚未测量大历史下重开、擦除后核对原件及大量保留项逐条核对的成本。
 
 ## 6. 容量不足时先忘什么（M-06、M-07）
 

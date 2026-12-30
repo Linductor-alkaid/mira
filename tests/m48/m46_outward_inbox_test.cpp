@@ -863,9 +863,115 @@ int revisit_input(bool restart) {
     }
     return 0;
 }
+
+int forget_live_originals(bool invalid_erasure) {
+    Deployment deployment;
+    auto &config = deployment.config;
+    DeploymentScript script;
+    auto &probe = *script.outward;
+    probe.resolve_tool_names = probe.blocked = true;
+    config.environment = std::make_shared<adapters::simulator::SimulatorEnvironment>();
+    config.models = {scripted_entry("main", script)};
+    config.routes = {{"first", "chat", "room"}};
+    config.channel.authorized = [](const HostRoute &, HostAccess) { return true; };
+    std::vector<OperationId> sent;
+    config.channel.send = [&](const HostRoute &, std::string_view, const OperationContext &ctx,
+                              const PublicationHandoff &handoff) {
+        if (!handoff())
+            return DeliveryState::NotSent;
+        sent.push_back(ctx.operation);
+        return DeliveryState::Delivered;
+    };
+    auto opened = ServiceStorage::open(config);
+    MIRA_CHECK(opened);
+    auto &storage = opened.value();
+    auto agents = ServiceAgents::assemble(config, storage);
+    MiraRuntime runtime(config.executor, storage.runtime_id);
+    MIRA_CHECK(runtime.initialize(config.environment, 3s, storage.principal));
+    MIRA_CHECK(agents && std::move(agents).value().configure(runtime));
+    const auto submit = [&](std::string id, std::string body) {
+        return storage.receive(config, runtime, {{config.routes.front(), id}, std::move(body), {}},
+                               {std::chrono::steady_clock::now() + 5s, {}});
+    };
+    const auto settled = [&](int n) {
+        return wait_for_events(*storage.events, storage.runtime_id, "MiraAgentRoleCheckpoint", n);
+    };
+    std::string body = "preview713";
+    body.resize(5000, 'a');
+    const auto first = submit("1", body + "page942");
+    MIRA_CHECK(first.acceptance && probe.wait_entered());
+    {
+        std::lock_guard lock(probe.mutex);
+        const auto read = to_json_string(JsonValue::Object{
+            {"input_reference", first.acceptance->to_string()}, {"offset_bytes", 5000}});
+        probe.script = {commitment_tool_call("context_recall", read),
+                        publish_external_call("room", "outbound381"), text_response("noted620"),
+                        text_response("continued"), text_response("done")};
+    }
+    probe.release();
+    MIRA_CHECK(settled(1) && sent.size() == 1);
+    if (invalid_erasure) {
+        // A wrong erasure reason is data loss, not permission to reuse the old copy.
+        auto accepted = storage.events->find(EventId{*first.acceptance});
+        MIRA_CHECK(accepted && accepted.value());
+        auto data = parse_json(accepted.value()->payload.data);
+        auto ref = data ? sensitive_json_artifact(data.value()) : std::nullopt;
+        MIRA_CHECK(ref && storage.artifacts->erase({ref->id, "unrelated"}));
+        auto next = submit("2", "pending");
+        MIRA_CHECK(!next.reason && next.acceptance && settled(2));
+        auto closed = runtime.close_agent_role_runtime(3s);
+        MIRA_CHECK(!closed && closed.error().code == ErrorCode::DataLoss);
+        auto pending = storage.pending_work();
+        MIRA_CHECK(pending && pending.value().inputs.size() == 1 &&
+                   pending.value().inputs.front().input_id == next.acceptance->to_string());
+        MIRA_CHECK(probe.recorded().size() == 3 && !runtime.finish_shutdown().clean);
+        return 0;
+    }
+    const auto events = storage.events->read({agent_role_session(storage.runtime_id), {}, 4096});
+    MIRA_CHECK(events);
+    std::vector<EventId> injected;
+    for (const auto &event : events.value().events)
+        if (event.payload.type == "RoleMessageInjected")
+            injected.push_back(event.event_id);
+    MIRA_CHECK(injected.size() == 1);
+
+    // Erase independently while the same role still owns its working history.
+    const auto erased = erase_memory_payloads(*storage.events, *storage.artifacts, injected);
+    MIRA_CHECK(erased && erased.value() == injected);
+    MIRA_CHECK(!submit("2", "survivor857").reason && settled(2));
+    ErasureRequest erase;
+    erase.record = MemoryId{sent.front().value};
+    erase.reason = "retention";
+    const auto removed = storage.memory->erase(erase);
+    MIRA_CHECK(removed && removed.value().counts.artifacts_erased == 1);
+    MIRA_CHECK(!submit("3", "follow up").reason && settled(3));
+    MIRA_CHECK(runtime.close_agent_role_runtime(3s) && runtime.finish_shutdown().clean);
+    const auto requests = probe.recorded();
+    MIRA_CHECK(requests.size() == 5 && sent.size() == 1);
+    const auto full = [&](std::size_t i) {
+        return to_json_string(model_request_to_json(requests[i]));
+    };
+    const auto before = full(2), middle = full(3), after = full(4);
+    MIRA_CHECK(before.find("preview713") != std::string::npos &&
+               before.find("page942") != std::string::npos &&
+               before.find("outbound381") != std::string::npos);
+    MIRA_CHECK(middle.find("preview713") == std::string::npos &&
+               middle.find("page942") == std::string::npos &&
+               middle.find("forgotten") != std::string::npos &&
+               middle.find("outbound381") != std::string::npos);
+    MIRA_CHECK(after.find("preview713") == std::string::npos &&
+               after.find("page942") == std::string::npos &&
+               after.find("outbound381") == std::string::npos &&
+               after.find("survivor857") != std::string::npos &&
+               after.find("noted620") != std::string::npos &&
+               after.find(sent.front().to_string()) != std::string::npos);
+    return 0;
+}
 } // namespace
 
 int main() {
+    MIRA_CHECK(forget_live_originals(false) == 0);
+    MIRA_CHECK(forget_live_originals(true) == 0);
     MIRA_CHECK(explicit_channel_publication() == 0);
     MIRA_CHECK(reconcile_channel_publications() == 0);
     MIRA_CHECK(resume_publication_memory() == 0);
