@@ -138,6 +138,13 @@ struct MemoryAgentMemory final {
     MemoryAgentNote note;
     std::optional<MemoryClaim> claim{};
     MemoryImportanceAssessment importance{};
+    struct Social {
+        std::string field;
+        SocialAttributeSource source;
+        std::string about;
+        std::string to; // Empty for attributes; both endpoints refer to cited speakers.
+    };
+    std::optional<Social> social{};
 };
 enum class MemoryAgentRecordRejectReason : std::uint8_t {
     UnknownKind,

@@ -28,7 +28,8 @@ struct MemoryUseReceipt;
 // (DEC-125), {1,5} adds structured world facts (DEC-127), and {1,6} adds
 // the skill environment scope (DEC-139). {1,7} permits an earlier message as
 // supplementary provenance on an inferred social relationship (DEC-161).
-[[nodiscard]] constexpr SchemaVersion memory_schema_current() noexcept { return {1, 7}; }
+// {1,8} distinguishes third-party reports and retains cited social evidence (DEC-298).
+[[nodiscard]] constexpr SchemaVersion memory_schema_current() noexcept { return {1, 8}; }
 
 enum class MemoryScopeKind : std::uint8_t {
     Task,
@@ -193,7 +194,7 @@ struct ValidityInterval final {
     friend bool operator==(const ValidityInterval &, const ValidityInterval &) = default;
 };
 
-enum class SocialAttributeSource : std::uint8_t { SelfReported, UserConfirmed, Inferred };
+enum class SocialAttributeSource : std::uint8_t { SelfReported, UserConfirmed, Inferred, Reported };
 
 struct SocialAttribute final {
     std::string field;
@@ -244,8 +245,8 @@ struct MemoryRecord final {
     // Store-side optimistic-concurrency version; backends set it on read and
     // check it on Update/Supersede/Tombstone mutations.
     std::uint64_t version = 1;
-    // DEC-124/161. The first provenance event identifies the assertion. An
-    // inferred relationship can also retain a second event for its referent.
+    // The first event identifies the assertion. Further citations support its
+    // attribution, relationship endpoints or inferred content (DEC-298).
     std::optional<SocialAttribute> social_attribute;
     std::optional<SocialRelationship> social_relationship;
     std::optional<WorldProperty> world_property;

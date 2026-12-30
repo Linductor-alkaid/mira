@@ -1,6 +1,8 @@
 #include "context_support.hpp"
 #include "memory_agent_support.hpp"
 
+#include <mira/social_profile.hpp>
+
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -127,6 +129,9 @@ Result<void> memory_agent_support::validate_proposal(const MemoryAgentProposal &
     };
     for (const auto &memory : proposal.memories) {
         bytes += memory.note.text.size();
+        if (memory.social)
+            bytes += memory.social->field.size() + memory.social->about.size() +
+                     memory.social->to.size();
         if (memory.claim)
             bytes += memory.claim->subject.size() + memory.claim->value.size();
     }
@@ -155,7 +160,8 @@ memory_agent_support::record_candidate_rejection(const MemoryAgentMemory &propos
         return Reason::UnknownKind;
     if (proposal.note.text.empty())
         return Reason::InvalidNote;
-    if (proposal.claim && !proposal.claim->valid())
+    if (is_social_assertion(proposal.kind) != proposal.social.has_value() ||
+        (proposal.claim && (proposal.social || !proposal.claim->valid())))
         return Reason::InvalidClaim;
     const auto &citations = proposal.note.citations;
     if (citations.empty() || citations.size() > 128 ||
@@ -248,8 +254,26 @@ Result<MemoryAgentProposal> parse_proposal(const JsonValue &json, std::size_t ev
                             uniqueness.value(), relevance.value(), emotion.value()};
                         MemoryAgentMemory memory{*parsed, std::move(note).value(),
                                                  std::move(claim), std::move(assessment)};
-                        rejection =
-                            memory_agent_support::record_candidate_rejection(memory, event_count);
+                        if (const auto *social = value.find("social")) {
+                            const auto *field_name = social->find("field");
+                            const auto *about = social->find("about");
+                            const auto *to = social->find("to");
+                            const auto *source = social->find("source");
+                            const auto origin =
+                                source && source->is_string()
+                                    ? social_attribute_source_from(*source->as_string())
+                                    : std::nullopt;
+                            if (origin && field_name && field_name->is_string() && about &&
+                                about->is_string() && to && to->is_string())
+                                memory.social = MemoryAgentMemory::Social{
+                                    *field_name->as_string(), *origin, *about->as_string(),
+                                    *to->as_string()};
+                            else
+                                rejection = Reason::InvalidClaim;
+                        }
+                        if (!rejection)
+                            rejection = memory_agent_support::record_candidate_rejection(
+                                memory, event_count);
                         if (!rejection)
                             proposal.memories.push_back(std::move(memory));
                     }
@@ -302,8 +326,13 @@ JsonSchema proposal_schema(MemoryAgentMode mode, const AgentModels *selectable) 
                                                                {"mira_emotional_state", number}}},
                               {"required", JsonValue::Array{"uniqueness", "mira_relevance"}}});
     }
-    JsonValue::Object fields{
-        {record ? "memories" : "summary", array_schema(object_schema(std::move(note)))}};
+    auto item = object_schema(std::move(note));
+    if (record)
+        item.find("properties")
+            ->set("social",
+                  object_schema(
+                      {{"field", string}, {"source", string}, {"about", string}, {"to", string}}));
+    JsonValue::Object fields{{record ? "memories" : "summary", array_schema(std::move(item))}};
     if (selectable)
         fields.emplace_back("next_model", selectable->model_schema(true));
     return {object_schema(std::move(fields))};
@@ -313,7 +342,7 @@ std::string_view proposal_schema_id(MemoryAgentMode mode) {
     if (mode == MemoryAgentMode::Recall)
         return "6d6972612d6d656d2d70726f702d7631";
     if (mode == MemoryAgentMode::Record)
-        return "6d6972612d6d656d2d70726f702d7635";
+        return "6d6972612d6d656d2d70726f702d7637";
     return "6d6972612d6d656d2d70726f702d7633";
 }
 
@@ -467,11 +496,21 @@ MemoryAgentProcessor make_model_memory_agent(kairo::Executor &executor,
         const bool selectable =
             input.mode == MemoryAgentMode::Record && config.models && config.models->selectable();
         if (input.mode == MemoryAgentMode::Record) {
-            instructions += " Use preference only for a stated preference. For a claim with a "
+            instructions += " For a non-social claim with a "
                             "clear entity and property, put both in subject (for example, "
                             "'office.network_name') and put the asserted property value in value. "
                             "Reuse the same subject for alternate phrasings or values. Use empty "
                             "strings for both fields when no stable claim is supported.";
+            if (!input.speech.empty())
+                instructions +=
+                    " For social-attribute (including preferences) or social-relationship,"
+                    " leave subject/value empty. Add social:{field,source,about,to}."
+                    " field is a stable lowercase key or predicate. Copy about and to"
+                    " from cited speaker IDs (to empty for attributes). Cite the main"
+                    " speech first. For self-reported quote that speaker verbatim;"
+                    " for a self-reported attribute cite only that message. Use"
+                    " reported for another's account, inferred for tentative conclusions"
+                    " from behavior. Cite all supporting events.";
             instructions += " For every memory, provide importance with uniqueness and "
                             "mira_relevance in [0,1]. Optionally provide "
                             "mira_emotional_state in [0,1], but only for Mira's own emotional "
@@ -480,11 +519,11 @@ MemoryAgentProcessor make_model_memory_agent(kairo::Executor &executor,
                             "not zero and are renormalized by the runtime.";
             instructions += " Valid kind names:";
             for (const auto kind :
-                 {MemoryKind::Preference, MemoryKind::EnvironmentFact, MemoryKind::ApplicationFact,
-                  MemoryKind::Episode, MemoryKind::Procedure, MemoryKind::RecoveryLesson,
-                  MemoryKind::SkillHint, MemoryKind::SocialAttribute,
-                  MemoryKind::SocialRelationship})
+                 {MemoryKind::EnvironmentFact, MemoryKind::ApplicationFact, MemoryKind::Episode,
+                  MemoryKind::Procedure, MemoryKind::RecoveryLesson, MemoryKind::SkillHint})
                 instructions += " " + memory_kind_name(kind);
+            if (!input.speech.empty())
+                instructions += " social-attribute social-relationship";
             if (selectable)
                 instructions +=
                     " Set next_model for later memory work, or empty to keep current: " +
@@ -495,7 +534,7 @@ MemoryAgentProcessor make_model_memory_agent(kairo::Executor &executor,
         system.role = ModelRole::System;
         system.authority = Sensitivity::Internal;
         system.provenance.source = input.mode == MemoryAgentMode::Record
-                                       ? "mira.memory-agent.system.v3"
+                                       ? "mira.memory-agent.system.v4"
                                        : "mira.memory-agent.system.v2";
         const auto system_source = system.provenance.source;
         system.content.emplace_back(context_support::make_text_part(std::move(instructions)));
@@ -506,7 +545,7 @@ MemoryAgentProcessor make_model_memory_agent(kairo::Executor &executor,
         request.input = {std::move(system), std::move(user)};
         context_support::attach_output_contract(
             request, proposal_schema(input.mode, selectable ? config.models.get() : nullptr),
-            selectable ? "6d6972612d6d656d2d70726f702d7636" : proposal_schema_id(input.mode),
+            selectable ? "6d6972612d6d656d2d70726f702d7638" : proposal_schema_id(input.mode),
             system_source);
         auto result = infer_memory_json(executor, config, std::move(request), parent);
         if (!result)

@@ -282,6 +282,24 @@ Record 提议可带 `subject` 和 `value`。前者标识陈述所指的主体和
 处理器可通过 `MemoryAgentMemory::claim` 提供同样的信息。同一作用域和类别中的同值陈述
 合并证据，原句继续用于显示和词法召回。
 
+[B05-02b-4](../plans/b05-memory.md) 在同一 Record 页支持 `social-attribute`（含偏好）和
+`social-relationship`（有向关系）。两者的 `subject`、`value` 留空，另给出 `social`。
+例如，若第 4 条事件是乙谈及甲，第 1 条是甲的发言，且 `about` 使用甲在第 1 条的
+`data.speaker` 原值，以下表示乙对甲的转述（示例中 ID 为占位符）：
+
+```json
+{"kind":"social-attribute","subject":"","value":"","text":"甲喜欢猫。",
+ "social":{"field":"cats","source":"reported","about":"<甲的 speaker>","to":""},
+ "citations":[4,1],"importance":{"uniqueness":0.7,"mira_relevance":0.5}}
+```
+
+`field` 为属性键或关系谓词，`about` 为主体，关系的 `to` 为另一端，属性的 `to` 为空。
+两端都须能从所引发言解析，首条引用确定发言人。`self-reported` 要求主体本人原话，
+自述属性只引这条消息；`reported` 另记报告者；`inferred` 可引用多条行为证据。后两者
+未核实。模型不能提交人工确认或指定写入范围。运行时从已绑定发言构造社会记录，与
+普通选记共用一页和写入凭据。没有本页证据时不凭名字建档，不另启逐条推理或审批。
+见 [DEC-298](../decisions/DEC-298-memory-continuity.md)。
+
 记忆智能体可将经历整理为 `episode`。Record 将当前事件页的有效引用转换为事件 ID，
 按 `Unverified` 保存摘要；Recall 返回的摘要行以 `[unverified]` 开头。引用只能说明摘要
 来自哪些事件，不能确认其内容。运行时从完成事件直接提取的 `Observed` 记录保持不变。
@@ -298,7 +316,7 @@ Record 提议可带 `subject` 和 `value`。前者标识陈述所指的主体和
 `deterministic_record_only` 识别这一模式。它覆盖已有确定性事件规则，自然语言抽取可由
 内置或宿主自定义的处理器提供。见 [DEC-169](../decisions/DEC-169-memory-agent-structured-proposal-output.md)。
 
-MemoryAgentService 强制关闭 allow_model_import_exemption：即便提案携带 namespace，
+MemoryAgentService 强制关闭 allow_model_import_exemption：即便普通模型提案携带 namespace，
 也先降到 Unverified 并检查 kind floor/scope。旧 ConsolidationPolicy 调用默认维持
 DEC-059 的 namespaced import/promotion 行为，但命名空间也不能写入 `User` 偏好。该开关只给可信宿主配置，模型不能
 更改；不将使用频率、引用存在或模型自评当成事实验证。

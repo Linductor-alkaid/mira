@@ -15,18 +15,19 @@
 | B05-01a | Completed | 正常和迟到的确定交付共用一个必记事项；核对实际路由、正文依据、未明、明确未发、写成未记进度后重开，不重发、不重记（S02/S04 部分） |
 | B05-01b | Completed | 普通选记按分项固定，重开及同来源再整理时按写入凭据补缺，不依赖输入重投或页进度（S04 部分） |
 | B05-02a | Completed | 按 [DEC-304](../decisions/DEC-304-memory-convergence.md) 撤 Mira 的 User 专属偏好写入、审批和注入，保留认证与社会证据（S07 部分） |
-| B05-02b | In Progress | 核对并接通六类记忆各自的来源，目标不复制可变状态（S02/S07）；已完成来源核对、当前目标读取、自我修订和来信归属，其他接线与变化查询待验 |
+| B05-02b | In Progress | 核对并接通六类记忆各自的来源，目标不复制可变状态（S02/S07）；已完成来源核对、当前目标读取、自我修订、来信归属和社会选记，其他接线与变化查询待验 |
 | B05-02b-1 | Completed | 决策角色按关联或主动检索 B04 当前目标，改变和重开后从同一来源读取，不从召回建约或派发 |
 | B05-02b-2 | Completed | 决策智能体修订 Mira 自我，普通交谈、重开后的到期决策读取同一版本，外来偏好不自动改写人格（S07 部分） |
 | B05-02b-2a | Completed | 删除宿主人格配置、送审、批处理中的人格候选和网关注入，保留决策修订与通用模型生命周期 |
-| B05-02b-3 | Completed | 在关闭的记忆窗口按已受理外来消息解析发言对象；验证同源重开、异源隔离、引用与伪造正文、长文预览，不授予断言写入权 |
+| B05-02b-3 | Completed | 在关闭的记忆窗口按已受理外来消息解析发言对象；验证同源重开、异源隔离、引用与伪造正文、长文预览，写入见 02b-4 |
+| B05-02b-4 | Completed | 记忆智能体在关闭窗口自主选记社会属性、偏好和有向关系，区分本人陈述、转述和行为推断，沿用同一页的持久化选记与补记（S07 部分） |
 | B05-03 | Planned | 一次实际入模保留多条来信的相关召回，统一目标、人格、社会对象与前文（S02/S07） |
 | B05-04 | Planned | 时态事实不回退；合格检索按请求与版本续期，到期未扫不可读（S07） |
 | B05-05 | Planned | 周期遗忘与同源副本清理，独立提醒保留，重开不复活（S07/S08） |
 | B05-06 | Planned | 完整性不依赖评分，按文件字节触顶、低分优先清至 70% 并复测（S09） |
 | B05-07 | Planned | 正式服务重跑五个场景，对照所有来源和残余路径，补齐证据 |
 
-**退出条件**：[S02、S04、S07、S08、S09](../design/implementation-sequence.md) 全部从唯一入口通过受控联合验收。组件测试不折算场景完成数。记忆智能体直接写社会断言的条件、整理与业务等待的解耦方式、统一字节预算的具体文件范围待维护者确认，不由首项代决。
+**退出条件**：[S02、S04、S07、S08、S09](../design/implementation-sequence.md) 全部从唯一入口通过受控联合验收。组件测试不折算场景完成数。整理与业务等待的解耦方式、统一字节预算的具体文件范围待维护者确认，不由首项代决。
 
 ## 实施与验证记录
 
@@ -34,8 +35,8 @@
 
 ### B05-01a · 交付经历
 
-- [正式入口](../../tests/m48/m47_managed_tasks_test.cpp#L467)：Alice 来信，工具明确发给 Bob。关闭前已见记忆完成标记，两条路线分别只见自己的内容。保留 SQLite 写入、将日志截断至 `ToolExecuted` 后重开，确认发送共 1 次、查证 0 次、推理共 2 次，记忆仍是版本 1，引用的原件含 Bob 的完整路由及正文。
-- [逐笔核对](../../tests/m48/m46_outward_inbox_test.cpp#L145)：直接送达、直接未发、同正文两次即时查明、未明和交接后中断共 6 笔。先有 4 项，后两项分别查明才补齐。核对每项的准备事件、结果事件、记忆时间、原件和状态；正常轮没有请求记忆模型。另验[约定交付迟到](../../tests/m48/m47_managed_tasks_test.cpp#L230)只查原操作。
+- [正式入口](../../tests/m48/m47_managed_tasks_test.cpp#L469)：Alice 来信，工具明确发给 Bob。关闭前已见记忆完成标记，两条路线分别只见自己的内容。保留 SQLite 写入、将日志截断至 `ToolExecuted` 后重开，确认发送共 1 次、查证 0 次、推理共 2 次，记忆仍是版本 1，引用的原件含 Bob 的完整路由及正文。
+- [逐笔核对](../../tests/m48/m46_outward_inbox_test.cpp#L145)：直接送达、直接未发、同正文两次即时查明、未明和交接后中断共 6 笔。先有 4 项，后两项分别查明才补齐。核对每项的准备事件、结果事件、记忆时间、原件和状态；正常轮没有请求记忆模型。另验[约定交付迟到](../../tests/m48/m47_managed_tasks_test.cpp#L232)只查原操作。
 - [写入中断](../../tests/m48/m46_outward_inbox_test.cpp#L327)：查明时关闭记忆库，未写成功不结清；恢复写入后再次模拟完成标记丢失，重开只补标记。召回摘要未带正文；已结清经历标记遗忘后不复活。
 - 首次回归暴露原断言只统计迟到回执，改为逐笔对照。另核实角色检查点仍包含工具参数，不能由交付事件脱敏推出整个日志无正文。B05-05 要覆盖这份副本。
 - 截取已关闭日志的前缀不等于物理断电试验。未覆盖真实渠道、跨输入去重期补记、普通选记及同源清理。本项只补 S02/S04 的部分证据，五场景联合验收仍为 **0/5**。
@@ -57,8 +58,8 @@ git diff --check
 
 2026-12-21，基线 `6a86d56` 加本项变更，Linux x86_64、GCC 13.3、CMake 3.28.3、Debug。受控模型、隔离目录、真实文件事件库、工件库和 SQLite。
 
-- [持久 Record](../../src/context/memory_agent_jobs.cpp#L911) 按 [DEC-331 §24](../decisions/DEC-331-memory-consolidation-lifecycle.md) 在首次写入前固定分项。[续写](../../src/context/memory_agent_selection.cpp#L140)通过原 SQLite 变更凭据跳过已写项，不用页进度推断是否写成。无变更的重复项不另造写入凭据，同批未结时可再次按原策略判重。
-- [正式入口](../../tests/m48/m47_managed_tasks_test.cpp#L536)：模型一次选出两项，SQLite 触发器拒绝第二项。确认第一项及凭据已写、跨范围查询被拒，登记日志不含选记正文。去掉触发器、关闭时间扫描且不投新输入，连续两次重开。两项均为版本 1，首项身份和时间未变，第二项保留原评分和来源，模型调用未增加。
+- [持久 Record](../../src/context/memory_agent_jobs.cpp#L1043) 按 [DEC-331 §24](../decisions/DEC-331-memory-consolidation-lifecycle.md) 在首次写入前固定分项。[续写](../../src/context/memory_agent_selection.cpp#L140)通过原 SQLite 变更凭据跳过已写项，不用页进度推断是否写成。无变更的重复项不另造写入凭据，同批未结时可再次按原策略判重。
+- [正式入口](../../tests/m48/m47_managed_tasks_test.cpp#L683)：模型一次选出两项，SQLite 触发器拒绝第二项。确认第一项及凭据已写、跨范围查询被拒，登记日志不含选记正文。去掉触发器、关闭时间扫描且不投新输入，连续两次重开。两项均为版本 1，首项身份和时间未变，第二项保留原评分和来源，模型调用未增加。
 - [多来源整理](../../tests/m48/m48_memory_multi_source_recording_test.cpp#L126)：首项写成后截断，重建日志时暂缺任务来源。双来源项不可见，独立的第三项照常写入。分别验证角色游标已前进后重开、运行中再次整理；恢复任务来源后补齐双引用，不重新选记。禁存标记未进工件，正常结清后工件不可读。
 
 ```sh
@@ -83,7 +84,7 @@ git diff --check
 
 2026-12-21，基线 `70417f6` 加本项变更，Linux x86_64、GCC 13.3、CMake 3.28.3、Debug，测试开启、警告视为错误，未启用 sanitizer。使用受控模型、模拟环境、隔离目录、文件工件库和 SQLite。
 
-- [正式角色绑定](../../src/model/agent_role_runtime_memory.cpp#L85)与[直接召回](../../src/context/memory_agent_jobs.cpp#L151)使用租户内的 `Agent/mira`。旧部署者路径存在于内部组件，不等于正式消息曾双写。删除独立偏好解读、提议、审批、重要性确认、提案工件与恢复，以及按认证主体无条件注入的选项。无旧库兼容或数据改属。
+- [正式角色绑定](../../src/model/agent_role_runtime_memory.cpp#L85)与[直接召回](../../src/context/memory_agent_jobs.cpp#L265)使用租户内的 `Agent/mira`。旧部署者路径存在于内部组件，不等于正式消息曾双写。删除独立偏好解读、提议、审批、重要性确认、提案工件与恢复，以及按认证主体无条件注入的选项。无旧库兼容或数据改属。
 - [装配工件库的回归](../../tests/m30/m30_recall_groups_test.cpp#L125)：内部服务仅列启动、查询和取消工具；直接写 `User + Preference` 即使标作人工确认也返回 `ScopeDenied`。普通偏好不匹配查询时不注入，匹配时区分当前会话和其他获准范围。
 - [普通事实](../../tests/m4/m4_consolidation_test.cpp#L243)和[版本化事实](../../tests/contract/verified_fact_test.cpp#L422)不再按认证身份变成偏好。[工作上下文提升](../../tests/m23/m23_promotion_test.cpp#L290)带命名空间时也只拒绝该组合，同批普通决定仍可写入。通用擦除、社会对象目录、原句取证及世界事实重要性信号保留。
 - [Workflow 的 `UserModel`](../../src/workflow/workflow_learning.cpp#L56) 仍是旧的种类分类名，映射本身不构造部署者档案，不把它算作六类接线完成。
@@ -100,17 +101,17 @@ git diff --check
 
 结果：相关目标全部重建，**33/33** 通过（19.84 秒）。架构检查无新增违规，文档链接、围栏和差异空白检查通过。
 
-本项只提供 S07 部分证据，五场景联合验收仍为 **0/5**。Mira Maintainers 在 B05-02b 核对六类来源及目标状态所有者，记忆角色能否直接写社会断言待维护者确认。B05-07 在正式服务验证身份与召回。此次只重建相关目标，未跑全量或真实部署；B07 对候选版跑全量，B08 在隔离的 Mirage 环境验证真实来源。旧库不在验证范围。
+本项只提供 S07 部分证据，五场景联合验收仍为 **0/5**。Mira Maintainers 在 B05-02b 核对六类来源及目标状态所有者，记忆角色直接写社会断言已由 02b-4 确认。B05-07 在正式服务验证身份与召回。此次只重建相关目标，未跑全量或真实部署；B07 对候选版跑全量，B08 在隔离的 Mirage 环境验证真实来源。旧库不在验证范围。
 
 ### B05-02b · 正式服务的六类来源核对（2026-12-21）
 
-从[部署存储](../../src/host/service_storage.cpp#L29)和[角色装配](../../src/model/agent_role_runtime.cpp#L81)核对。普通选记使用 `Agent/mira`，默认召回也查这个范围。[模型可提议的种类](../../src/context/memory_agent_model.cpp#L481)不是已写成的记忆：[模型候选](../../src/context/memory_agent_jobs.cpp#L926)标为未验证，[归并](../../src/context/memory_consolidation.cpp#L415)还要检查[种类、来源和验证要求](../../src/context/memory_contracts.cpp#L347)。下表区分正式路径和现存组件，不按枚举数计算完成率。
+从[部署存储](../../src/host/service_storage.cpp#L29)和[角色装配](../../src/model/agent_role_runtime.cpp#L81)核对。普通选记使用 `Agent/mira`，默认召回也查这个范围。[模型可提议的种类](../../src/context/memory_agent_model.cpp#L519)不是已写成的记忆：[普通模型候选](../../src/context/memory_agent_jobs.cpp#L1015)标为未验证，[归并](../../src/context/memory_consolidation.cpp#L423)还要检查[种类、来源和验证要求](../../src/context/memory_contracts.cpp#L347)。下表区分正式路径和现存组件，不按枚举数计算完成率。
 
 | M-01 类别 | 可核实的来源和接线 | 待验或缺口 |
 | --- | --- | --- |
 | 人格与自我 | 02b-2 从决策角色的明确修订写入部署记忆，交谈和到期决策共读；02b-2a 删除旧宿主目录、送审和网关注入 | 已核对库内历史版本，面向智能体的变化查询、旧工具参数清理另验 |
 | 经历 | 01a 已核对真实交付结果，01b 核对带出处的普通选记续写 | 不能据此推断各角色的内部决定、消息与行动结果都已完整可查 |
-| 社会对象 | [对象目录](../../src/storage/sqlite_social_directory.cpp#L900)按环境和账号解析对象，02b-3 将发言对象按事件交给记忆智能体 | 待验跨渠道同人证据及属性、关系的写入和召回；记忆角色直接写断言的条件待维护者确认 |
+| 社会对象 | [对象目录](../../src/storage/sqlite_social_directory.cpp#L900)按环境和账号解析对象，02b-3 将发言对象按事件交给记忆智能体 | 02b-4 接入选记；待验跨渠道同人证据和社会召回 |
 | 世界知识 | 环境、应用事实至少需要观察依据；[事实验证组件](../../src/runtime/verified_fact.cpp)不等于普通选记已经获得任务验证证据 | 待验任务观察与状态转移的写入及召回；图上导航归 B06 |
 | 目标 | [正式装配](../../src/host/service_intake.cpp#L144)提供 B04 同一目标服务，02b-1 从中检索自主意向与约定 | 已区分到期通知和暂停计划；历史变化查询、同源遗忘后独立提醒仍需核对 |
 | 技能 | `Procedure` 允许未验证的 Agent 方法；`RecoveryLesson` 需验证，`SkillHint` 至少需观察且不接受 Agent 范围 | 待验方法、提示及教训的各自来源与入模；[Workflow 提示](../../src/workflow/workflow_skill_hint.cpp)不是可执行工具 |
@@ -119,8 +120,8 @@ git diff --check
 
 2026-12-21，基线 `6dda450` 加本项变更，Linux x86_64、GCC 13.3、CMake 3.28.3、Debug、警告视为错误。受控模型、隔离部署目录、文件事件库和 SQLite。
 
-- [决策角色检索](../../src/model/agent_role_runtime_context.cpp#L117)复用[同一部署的目标列表](../../src/storage/sqlite_commitment_service.cpp#L118)，[按标题词或 ID 匹配](../../src/context/memory_agent_jobs.cpp#L113)。未加第二份目标表、工具或调度器。检索只表示读取时的状态，执行资格仍由 B04 核对。
-- [正式服务测试](../../tests/m48/m47_managed_tasks_test.cpp#L715)：分别登记一次性约定和自主意向。前者由来信经对外角色转给决策，后者在重开时无输入复核。核对对外角色查询无目标、决策关联命中、已有复核快照不重复拼接；主动查询与 `commitment_list` 一致，沿用 `context_retain` 保留引用。
+- [决策角色检索](../../src/model/agent_role_runtime_context.cpp#L117)复用[同一部署的目标列表](../../src/storage/sqlite_commitment_service.cpp#L118)，[按标题词或 ID 匹配](../../src/context/memory_agent_jobs.cpp#L190)。未加第二份目标表、工具或调度器。检索只表示读取时的状态，执行资格仍由 B04 核对。
+- [正式服务测试](../../tests/m48/m47_managed_tasks_test.cpp#L856)：分别登记一次性约定和自主意向。前者由来信经对外角色转给决策，后者在重开时无输入复核。核对对外角色查询无目标、决策关联命中、已有复核快照不重复拼接；主动查询与 `commitment_list` 一致，沿用 `context_retain` 保留引用。
 - 关闭后用原目标服务改名，确认修订升至 2、普通记忆查询为空。重开后旧词不命中；普通约定未被新消息提及也能按保留引用更新。决策撤销后旧投影退出，中文标题检索返回撤销状态。测试未启动目标任务或调用记忆模型。历史工具回执仍可含当时的值，不将其当作变化查询或清理已完成的证据。
 - 首轮回归中，[周约重开测试](../../tests/m48/m46_managed_service_test.cpp#L1033)误将模型请求最后一项当成工具回执，单跑复现。召回项可排在工具结果之后，改用[已有的回执读取方式](../../tests/m48/managed_fixture.hpp#L23)。保留到期时间、通知次数和计划状态核对，新增断言：消息中是已到期的一期，同一请求中的当前计划与工具查到的暂停状态一致。
 
@@ -143,8 +144,8 @@ git diff --check
 
 2026-12-21，基线 `3dc1297` 加本项变更，Linux x86_64、GCC 13.3、CMake 3.28.3、Debug、警告视为错误。受控模型、隔离部署目录、文件事件库和 SQLite。依据 [DEC-298](../decisions/DEC-298-memory-continuity.md)。
 
-- [决策智能体的工具](../../src/model/agent_role_runtime.cpp#L330)明确提交完整描述和预期版本。[记录修订请求](../../src/model/agent_role_runtime_context.cpp#L361)只留摘要、版本，不能单凭这条事件认定已写成。[写入](../../src/context/memory_agent_jobs.cpp#L161)复用现有记忆库，成功才更新共享快照。普通提取和外部导入不能凭一个相同的 ID 成为自我，见[写入规则测试](../../tests/m4/m4_contracts_test.cpp#L436)。
-- [正式入口测试](../../tests/m48/m47_managed_tasks_test.cpp#L613)从“我喜欢辣”开始，首次决策没有默认人格。决策智能体先写薄荷再改为茉莉，基于第一版的重复修改失败。核对两个角色的实际模型请求，第二版作为记忆而非系统指令出现；关键词和主动查询不重复追加。对外角色移出、恢复、再次移出后，新输入仍见第二版。
+- [决策智能体的工具](../../src/model/agent_role_runtime.cpp#L330)明确提交完整描述和预期版本。[记录修订请求](../../src/model/agent_role_runtime_context.cpp#L361)只留摘要、版本，不能单凭这条事件认定已写成。[写入](../../src/context/memory_agent_jobs.cpp#L234)复用现有记忆库，成功才更新共享快照。普通提取和外部导入不能凭一个相同的 ID 成为自我，见[写入规则测试](../../tests/m4/m4_contracts_test.cpp#L436)。
+- [正式入口测试](../../tests/m48/m47_managed_tasks_test.cpp#L754)从“我喜欢辣”开始，首次决策没有默认人格。决策智能体先写薄荷再改为茉莉，基于第一版的重复修改失败。核对两个角色的实际模型请求，第二版作为记忆而非系统指令出现；关键词和主动查询不重复追加。对外角色移出、恢复、再次移出后，新输入仍见第二版。
 - 正常关闭后核对当前记录、来源事件、未附默认期限、按有效时间能读到旧版。通过原目标服务预置已到期约定，重开无来信，只有决策角色因到期被唤醒，[从打开时读出的当前版](../../src/model/agent_role_runtime_memory.cpp#L85)取得相同描述。本例没有额外调用记忆模型。
 
 ```sh
@@ -167,7 +168,7 @@ git diff --check
 2026-12-21，基线 `22a6f84` 加本项变更，Linux x86_64、GCC 13.3、CMake 3.28.3、Debug、警告视为错误。受控模型和隔离目录。依据 [DEC-298](../decisions/DEC-298-memory-continuity.md)。
 
 - 删除 `22a6f84:src/model/agent_persona.cpp` 和 `agent_persona_suggestion.cpp`、对应内部头、构建注册和专用测试。旧配置、版本目录和发言摘录送审不保留兼容入口，不导入自我记忆。
-- [网关](../../src/model/model_gateway.cpp#L119)不再改写请求或发布人格选择事件。[预览](../../src/model/model_gateway.cpp#L312)直接沿用调用选项，[响应](../../src/model/model_gateway.cpp#L393)仍检查取消、期限、上下文和任务世代。[正式服务回归](../../tests/m48/m47_managed_tasks_test.cpp#L613)核对 `revise_self` 的版本冲突、交谈与重开到期决策共读，描述作为记忆而非 System 指令出现。
+- [网关](../../src/model/model_gateway.cpp#L119)不再改写请求或发布人格选择事件。[预览](../../src/model/model_gateway.cpp#L312)直接沿用调用选项，[响应](../../src/model/model_gateway.cpp#L393)仍检查取消、期限、上下文和任务世代。[正式服务回归](../../tests/m48/m47_managed_tasks_test.cpp#L754)核对 `revise_self` 的版本冲突、交谈与重开到期决策共读，描述作为记忆而非 System 指令出现。
 - [批处理](../../src/internal/mira/memory_recording_batch.hpp#L59)和[报告](../../src/internal/mira/memory_recording_report.hpp#L14)不再接收人格候选与回执。其余五类仍可批处理；产品仍有六类记忆。[中断测试](../../tests/m30/m30_recording_batch_test.cpp#L192)改用已有社会授权回调触发取消，核对已处理前缀、未调用后续项及到期不启动。
 
 ```sh
@@ -186,7 +187,7 @@ git diff HEAD --check
 
 结果：相关目标重建，**29/29** 通过（19.31 秒）。旧符号、测试注册和核心库旧对象均未检出。架构无新增违规，文档链接、围栏和差异空白检查通过。此项清理不增加联合验收场景，仍为 **0/5**。
 
-- [ ] B05-02b 其余来源及变化查询待验。社会对象归属、记忆智能体是否可直接写社会断言仍待核对与确认，未在本项实施。
+- [ ] B05-02b 其余来源及变化查询待验。社会对象归属、直接写社会断言分别见后续 02b-3、02b-4。
 - [ ] 本轮未跑全量或真实宿主。Mira Maintainers 在 B07 候选版执行全量回归，B08 具备隔离的 Mirage 与真实模型后验证实际行为。
 
 ### B05-02b-3 · 记忆窗口内逐条确定发言对象
@@ -194,7 +195,7 @@ git diff HEAD --check
 2026-12-21，基线 `cbf6dcc` 加本项变更。Linux x86_64、GCC 13.3、CMake 3.28.3、Debug、警告视为错误。隔离部署目录、受控模型、正式 `open + receive`、文件事件库与 SQLite。
 
 - [部署存储](../../src/host/service_storage.cpp#L52)将现有账号目录 `social.db` 与同一 `memory.db` 配对，复用 Kairo 管理，先关目录再关记忆库。不把发言另存一份，不启动旧社会推理链。
-- [窗口整理](../../src/context/memory_agent_jobs.cpp#L800)只在原 Record 页处理取件事件。[核对来源](../../src/host/service_intake.cpp#L163)按认证来源、渠道与输入号定位受理事件，核对原件摘要，按账号解析稳定对象。[入模数据](../../src/context/memory_agent_model.cpp#L360)按被引用事件给出 `speaker`、内容、来信信息和预览标记；内部消息不带这项归属。没有为每条消息调用模型。
+- [窗口整理](../../src/context/memory_agent_jobs.cpp#L873)只在原 Record 页处理取件事件。[核对来源](../../src/host/service_intake.cpp#L163)按认证来源、渠道与输入号定位受理事件，核对原件摘要，按账号解析稳定对象。[入模数据](../../src/context/memory_agent_model.cpp#L390)按被引用事件给出 `speaker`、内容、来信信息和预览标记；内部消息不带这项归属。没有为每条消息调用模型。
 - [正式入口测试](../../tests/m48/m46_managed_service_test.cpp#L110)核对四条来信：Bob 引用 Alice 且正文伪装为 Alice，仍归 Bob；同名不同渠道未合并；重开后重投不新增发言，同渠道更换目的地仍属 Alice。5000 字节长文保留 512 字节预览，内部传话不算外部发言。再打开目录确认对象存在，重放原取件复用对象；在测试副本里换成已有另一条受理记录的来源，摘要不符返回 `DataLoss`。
 
 ```sh
@@ -210,6 +211,30 @@ git diff HEAD --check
 
 首次编译发现目录配对要求共享所有权，改为与服务共用同一记忆库实例。最终相关回归 **23/23** 通过（20.62 秒），架构无新增违规，文档和差异检查通过。仅补充 S07 证据，联合验收仍为 **0/5**。
 
-- [ ] 此处只证明发言归属。跨渠道同人、社会属性与关系写入及后续召回未验。记忆智能体能否依据本人原话直接选记，待维护者确认。
+- [ ] 此处只证明发言归属。跨渠道同人、社会属性与关系写入及后续召回未验。直接选记的决策见后续 02b-4。
 - [ ] 目录仍用[现有容量限制](../../src/internal/mira/sqlite_social_directory.hpp#L162)，目录失败会阻止该页完成。Mira Maintainers 在 B05-05/06 核对遗忘后的绑定、来源清理和文件字节预算，不把目录当作已纳入统一计量。
 - [ ] 未跑全量与真实宿主。Mira Maintainers 在 B07 对候选版跑全量，B08 在隔离的 Mirage 与真实渠道上核实认证来源能否代表具体发言账号。
+
+### B05-02b-4 · 记忆智能体直接选记社会属性、偏好与关系
+
+2026-12-21，基线 `d20a573` 加本项变更。Linux x86_64、GCC 13.3、CMake 3.28.3、Debug、警告视为错误。受控模型、隔离部署目录、正式 `open + receive`、文件事件库、工件库与 SQLite。
+
+- 按 [DEC-298](../decisions/DEC-298-memory-continuity.md)，在[原有 Record 请求](../../src/context/memory_agent_model.cpp#L504)中选择社会记忆。[归属与证据](../../src/context/memory_agent_jobs.cpp#L105)来自引用中的发言绑定，本人原话只证明说过，转述保留报告者，转述与推断均未核实。[记录格式](../../src/context/social_profile.cpp#L172)支持多条不同证据。没有单条来信推理、额外审批或新宿主入口。
+- [普通与社会分项](../../src/context/memory_agent_jobs.cpp#L1036)在固定一页前分别绑定到 Mira、具体对象或有向关系。[首次写入](../../src/context/memory_consolidation.cpp#L310)和[补记](../../src/context/memory_agent_selection.cpp#L207)共用同一归并逻辑，补记先查凭据，未写项核对原始引用。
+- [正式入口回归](../../tests/m48/m47_managed_tasks_test.cpp#L545)：甲、乙、甲三条来信关窗前未触发整理。关窗后一次提议同时包含普通经历、甲自述饮食偏好、乙转述甲喜欢猫、从甲两条消息推断摄影兴趣、从三条消息推断乙到甲的合作关系。核对归属、来源顺序、重要性、验证状态，错引、伪造对象或原话、冒充人工确认的分项未写入。首次只拒绝关系插入；重开前改为只准插入关系，关闭时间扫描且不投新输入。补齐并结清，首项和关系均为版本 1，模型调用仍为一次。
+
+```sh
+cmake -S . -B build/debug
+pattern='m48_|m47_|m46_|memory_agent|conversation_loop|m30_(social|recording_batch|recall_groups)|recording_report|m4_(consolidation|sqlite_memory|memory_retrieval|contracts)'
+targets=$(ctest --test-dir build/debug -N | grep -E "$pattern" | awk '{print "tests/CMakeFiles/"$NF".dir/all"}')
+make -C build/debug -j 10 -f CMakeFiles/Makefile2 $targets
+ctest --test-dir build/debug -j 4 -R "$pattern" --output-on-failure
+python3 tools/check_architecture.py
+python3 tools/check_docs.py .
+git diff HEAD --check
+```
+
+首次编译发现局部名称遮蔽 `MemoryRecord::id`，已更名。最终相关目标重建，**27/27** 通过（20.57 秒）。架构无新增违规，文档和差异检查通过。仅补充 S07 证据，联合验收仍为 **0/5**。
+
+- [ ] 本次只核对同一整理页内的多次交互，不证明推断正确，也不证明能取回更早窗口的证据。Mira Maintainers 在 B05-03 核对跨窗口证据和各角色的社会召回；时态更新、遗忘和字节预算仍分别归 B05-04/05/06。
+- [ ] 未跑全量和真实模型。Mira Maintainers 在 B07 候选版执行全量回归，B08 具备隔离的 Mirage、真实渠道和模型后验证实际归属与整理质量。

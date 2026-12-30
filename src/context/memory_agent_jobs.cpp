@@ -3,6 +3,7 @@
 
 #include <mira/commitment_service.hpp>
 #include <mira/context_retrieval.hpp>
+#include <mira/social_profile.hpp>
 
 #include <algorithm>
 #include <iterator>
@@ -100,6 +101,78 @@ bool group_uses_embedding(const MemoryRecallGroup &group) {
         return std::find(legs.begin(), legs.end(), MemoryRetrievalLeg::Semantic) != legs.end();
     });
 }
+// A model selects speakers; only the cited intake bindings supply object keys.
+std::optional<MemoryCandidate> social_candidate(const MemoryAgentMemory &choice,
+                                                const MemoryAgentInput &input,
+                                                const MemoryScope &owner, const Timestamp &now) {
+    using Source = SocialAttributeSource;
+    const auto &social = *choice.social;
+    const auto &primary = input.events[choice.note.citations.front()];
+    const auto first = input.speech.find(primary.event_id);
+    if (first == input.speech.end() || social.source == Source::UserConfirmed)
+        return {};
+    const auto &reporter = first->second.speaker;
+    if (owner.kind != MemoryScopeKind::Agent || owner.subject_id != "mira" ||
+        owner.tenant_id != reporter.environment.tenant.to_string())
+        return {};
+    std::optional<SocialObjectKey> about, to;
+    std::vector<EventId> evidence;
+    for (auto index : choice.note.citations) {
+        const auto event = input.events[index].event_id;
+        if (std::ranges::find(evidence, event) != evidence.end())
+            continue;
+        evidence.push_back(event);
+        auto speech = input.speech.find(event);
+        if (speech == input.speech.end())
+            continue;
+        const auto &key = speech->second.speaker;
+        if (key.environment != reporter.environment)
+            return {};
+        if (key.object.to_string() == social.about)
+            about = key;
+        if (key.object.to_string() == social.to)
+            to = key;
+    }
+    const bool relationship = choice.kind == MemoryKind::SocialRelationship;
+    if (!about || (relationship ? !to : !social.to.empty()))
+        return {};
+    const auto &message = first->second.message;
+    if (social.source == Source::SelfReported) {
+        const auto *text = message.find("content");
+        if (*about != reporter || !text || !text->is_string() ||
+            text->as_string()->find(choice.note.text) == std::string::npos)
+            return {};
+    } else if (social.source == Source::Reported && *about == reporter) {
+        return {};
+    }
+    auto at = primary.timestamp.wall;
+    if (const auto *received = message.find("received_at_ns"); received && received->is_integer())
+        at = WallTimePoint{std::chrono::nanoseconds{*received->as_integer()}};
+    using Duration = std::chrono::system_clock::duration;
+    const ValidityInterval validity{std::chrono::time_point_cast<Duration>(at), {}};
+    const auto recorded = std::chrono::time_point_cast<Duration>(now.wall);
+    auto built =
+        relationship
+            ? make_social_relationship({*about, *to}, {social.field, social.source},
+                                       choice.note.text, primary.event_id, validity, recorded)
+            : make_social_attribute(*about, {social.field, social.source}, choice.note.text,
+                                    primary.event_id, validity, recorded);
+    if (!built)
+        return {};
+    MemoryCandidate candidate;
+    candidate.proposed = std::move(built).value();
+    auto &record = candidate.proposed;
+    record.provenance = std::move(evidence);
+    record.importance = choice.importance.aggregate();
+    if (social.source == Source::Reported)
+        record.labels.emplace_back(std::string(kSocialReporterLabelPrefix) +
+                                   reporter.object.to_string());
+    if (!record.validate())
+        return {};
+    candidate.evidence = record.provenance;
+    return candidate;
+}
+
 class ProposedMemories final : public IConsolidationModel {
   public:
     std::vector<MemoryCandidate> candidates;
@@ -904,7 +977,10 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
                                          proposal.record_rejections};
         auto extracted_rejection = proposal.record_rejections.begin();
         std::size_t row = 0;
+        const auto now = Timestamp::now();
+        const auto &scope = *job->request.write_scope;
         ProposedMemories model;
+        std::vector<MemoryCandidate> social;
         for (const auto &memory_proposal : proposal.memories) {
             while (extracted_rejection != proposal.record_rejections.end() &&
                    extracted_rejection->row == row) {
@@ -916,6 +992,19 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
                     memory_proposal, input.events.size())) {
                 ++result.rejected_record_rows;
                 page.rejected.push_back({source_row, *rejection});
+                continue;
+            }
+            if (memory_proposal.social) {
+                auto grounded = social_candidate(memory_proposal, input, scope, now);
+                if (!grounded || std::ranges::any_of(social, [&](const auto &prior) {
+                        return prior.proposed.id == grounded->proposed.id;
+                    })) {
+                    ++result.rejected_record_rows;
+                    page.rejected.push_back(
+                        {source_row, MemoryAgentRecordRejectReason::InvalidClaim});
+                } else {
+                    social.push_back(std::move(*grounded));
+                }
                 continue;
             }
             MemoryCandidate candidate;
@@ -938,23 +1027,25 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
         }
         auto policy = config.consolidation;
         policy.allow_model_import_exemption = false;
-        const auto now = Timestamp::now();
-        const auto &scope = *job->request.write_scope;
         const MemoryConsolidator consolidator{policy, processor ? &model : nullptr};
         auto candidates = consolidator.collect(input.events, scope, now);
         if (!candidates)
             return candidates.error();
         const Work::RecordCursor cursor{result.through_event_sequence, pending_record_snapshot};
         std::optional<ArtifactId> selection;
-        if (config.durable_record_pages && !model.candidates.empty()) {
-            auto saved = save_selection(candidates.value(), input.events, scope,
-                                        record_positions(*job, cursor), now);
+        // Bind each destination before freezing the page. Generic proposals never supply a scope.
+        auto &items = candidates.value();
+        for (auto &item : items)
+            item.proposed.scope = scope;
+        const bool has_selection = !model.candidates.empty() || !social.empty();
+        std::ranges::move(social, std::back_inserter(items));
+        if (config.durable_record_pages && has_selection) {
+            auto saved = save_selection(items, input.events, record_positions(*job, cursor), now);
             if (!saved)
                 return saved.error();
             selection = saved.value();
         }
-        auto report =
-            consolidator.consolidate_candidates(*memory, std::move(candidates).value(), scope, now);
+        auto report = consolidator.consolidate_bound(*memory, std::move(items), now);
         if (!report)
             return report.error();
         result.consolidation = std::move(report).value();

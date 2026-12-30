@@ -1,5 +1,7 @@
 #include "managed_fixture.hpp"
 
+#include <mira/social_profile.hpp>
+
 namespace {
 auto journal(const PublicDeployment &d) {
     return d.config.data_directory / d.config.agent_id.to_string() / "events/events.log";
@@ -533,21 +535,160 @@ int remember_direct_delivery() {
     return 0;
 }
 
+bool memory_sql(const PublicDeployment &d, const char *statement) {
+    const auto path = d.config.data_directory / d.config.agent_id.to_string() / "memory.db";
+    sqlite3 *db = nullptr;
+    const bool ok = sqlite3_open(path.string().c_str(), &db) == SQLITE_OK &&
+                    sqlite3_exec(db, statement, nullptr, nullptr, nullptr) == SQLITE_OK;
+    return sqlite3_close(db) == SQLITE_OK && ok;
+}
+int social_window() {
+    PublicDeployment d;
+    d.script.outward->script = {text_response("noted"), text_response("noted"),
+                                text_response("noted")};
+    const std::string preference = "我不喜欢吃辣。";
+    const std::string hearsay = "Alice 很喜欢猫。";
+    const std::string connection = "Bob may collaborate with Alice";
+    // Close the three turns together, independent of scheduler timing.
+    auto opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened);
+    for (const auto &message :
+         std::vector<InboundMessage>{{{d.chat, "1"}, preference + "能推荐摄影镜头吗？", {}},
+                                     {{d.other, "1"}, hearsay + "我们在一起拍摄。", {}},
+                                     {{d.chat, "2"}, "能推荐一台相机吗？", {}}})
+        MIRA_CHECK(completed(*opened.value(), opened.value()->receive(message, wait_limit())));
+    MIRA_CHECK(opened.value()->close(wait_limit()) && d.script.memory_calls == 0);
+    MIRA_CHECK(memory_sql(
+        d, "CREATE TRIGGER fail_relation BEFORE INSERT ON memory_records "
+           "WHEN NEW.kind='social-relationship' BEGIN SELECT RAISE(ABORT,'test'); END;"));
+    d.script.record_page = [&](const JsonValue::Array &events) -> JsonValue {
+        JsonValue::Array rows, citations, speakers;
+        for (const auto &event : events) {
+            const auto *speaker = event.find("data")->find("speaker");
+            if (!speaker)
+                continue;
+            citations.push_back(*event.find("index"));
+            speakers.push_back(*speaker);
+        }
+        if (citations.size() != 3 || speakers[0] != speakers[2] || speakers[0] == speakers[1])
+            return JsonValue::Object{{"memories", rows}};
+        const auto &alice = speakers[0];
+        const auto &bob = speakers[1];
+        const auto &a = citations[0], &b = citations[1], &c = citations[2];
+        const auto add = [&](std::string text, JsonValue::Array evidence, std::string field,
+                             std::string source, JsonValue about, JsonValue to = "") {
+            JsonValue row = JsonValue::Object{
+                {"text", text},
+                {"subject", ""},
+                {"value", ""},
+                {"citations", evidence},
+                {"importance", JsonValue::Object{{"uniqueness", 0.9}, {"mira_relevance", 0.7}}}};
+            if (field.empty()) {
+                row.set("kind", "episode");
+            } else {
+                row.set("kind", to == JsonValue{""} ? "social-attribute" : "social-relationship");
+                row.set("social",
+                        JsonValue::Object{
+                            {"field", field}, {"source", source}, {"about", about}, {"to", to}});
+            }
+            rows.push_back(std::move(row));
+        };
+        add(preference, {a}, "food", "self-reported", alice);
+        add("photographymarker", {a, c}, "", "", "");
+        add(hearsay, {b, a}, "cats", "reported", alice);
+        add("可能喜欢摄影", {c, a}, "interest", "inferred", alice);
+        add(connection, {b, c, a}, "collaborates", "inferred", bob, alice);
+        // Neither a guessed identity nor a quote from a different person can be self-report.
+        add(preference, {a}, "forged", "self-reported", bob);
+        add(hearsay, {b, a}, "forged", "self-reported", alice);
+        add("made up", {a}, "forged", "self-reported", alice);
+        add(preference, {a}, "forged", "user-confirmed", alice);
+        add("unknown", {a}, "forged", "inferred", "Alice");
+        return JsonValue::Object{{"memories", std::move(rows)}};
+    };
+    d.config.memory_time_window = 1ms;
+    d.config.memory_time_scan_interval = 50ms;
+    opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened && wait_logged(d, "MiraAgentRoleMemoryTimeWindowFailed"));
+    MIRA_CHECK(opened.value()->close(wait_limit()));
+    MIRA_CHECK(d.script.memory_calls == 1 && logged(journal(d), "mira.memory-agent.selected.v1") &&
+               !logged(journal(d), "selection-settled.v1"));
+    // On restart only the missing relationship may be inserted.
+    MIRA_CHECK(memory_sql(
+        d, "DROP TRIGGER fail_relation;"
+           "CREATE TRIGGER only_relation BEFORE INSERT ON memory_records "
+           "WHEN NEW.kind!='social-relationship' BEGIN SELECT RAISE(ABORT,'test'); END;"));
+    d.config.memory_time_window = d.config.memory_time_scan_interval = 0ms;
+    d.script.record_page = {};
+    opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened && logged(journal(d), "mira.memory-agent.selection-settled.v1"));
+    MIRA_CHECK(opened.value()->close(wait_limit()) && d.script.memory_calls == 1);
+
+    auto storage = ServiceStorage::open(d.config);
+    MIRA_CHECK(storage);
+    auto &store = storage.value();
+    const auto page = store.events->read({agent_role_session(store.runtime_id), {}, 4096});
+    MIRA_CHECK(page);
+    std::vector<EventId> ids;
+    std::vector<SocialObjectKey> speakers;
+    for (const auto &event : page.value().events) {
+        if (event.payload.type != "RoleMessageInjected")
+            continue;
+        const auto bound = store.memory_config().service.resolve_speech(event);
+        MIRA_CHECK(bound && bound.value());
+        ids.push_back(event.event_id);
+        speakers.push_back(bound.value()->speaker);
+    }
+    MIRA_CHECK(ids.size() == 3);
+    MemoryQuery query;
+    query.scopes = {{MemoryScopeKind::Agent, "mira", d.config.agent_id.to_string()}};
+    query.exact_terms = {"photographymarker"};
+    const auto episode = store.memory->query(query);
+    MIRA_CHECK(episode && episode.value().records.size() == 1);
+    query.exact_terms.clear();
+    query.scopes = {social_object_scope(speakers[0]).value()};
+    const auto attribute = [&](std::string field) {
+        query.social_attribute_field = field;
+        return store.memory->query(query).value().records;
+    };
+    using Source = SocialAttributeSource;
+    const auto food = attribute("food"), cats = attribute("cats"), interest = attribute("interest");
+    MIRA_CHECK(food.size() == 1 && food[0].statement == preference && food[0].version == 1 &&
+               food[0].verification == MemoryVerification::Observed &&
+               food[0].social_attribute->source == Source::SelfReported &&
+               food[0].provenance == std::vector{ids[0]});
+    MIRA_CHECK(cats.size() == 1 && cats[0].statement == hearsay &&
+               cats[0].social_attribute->source == Source::Reported &&
+               cats[0].verification == MemoryVerification::Unverified &&
+               social_relationship_reporter(cats[0]) == speakers[1].object.to_string() &&
+               (cats[0].provenance == std::vector{ids[1], ids[0]}));
+    MIRA_CHECK(interest.size() == 1 && interest[0].importance > 0.79F &&
+               interest[0].importance < 0.81F &&
+               interest[0].social_attribute->source == Source::Inferred &&
+               interest[0].verification == MemoryVerification::Unverified &&
+               (interest[0].provenance == std::vector{ids[2], ids[0]}));
+    MIRA_CHECK(attribute("forged").empty());
+    query.scopes = {social_object_scope(speakers[1]).value()};
+    MIRA_CHECK(attribute("cats").empty() && attribute("forged").empty());
+    query.social_attribute_field.reset();
+    query.social_relationship_predicate = "collaborates";
+    query.scopes = {social_relationship_scope({speakers[1], speakers[0]}).value()};
+    const auto edge = store.memory->query(query).value().records;
+    MIRA_CHECK(edge.size() == 1 && edge[0].statement == connection && edge[0].version == 1 &&
+               edge[0].social_relationship->source == Source::Inferred &&
+               edge[0].verification == MemoryVerification::Unverified &&
+               (edge[0].provenance == std::vector{ids[1], ids[2], ids[0]}));
+    return 0;
+}
 int resume_selected_memory() {
     PublicDeployment d;
-    const auto sql = [&](const char *statement) {
-        const auto path = d.config.data_directory / d.config.agent_id.to_string() / "memory.db";
-        sqlite3 *db = nullptr;
-        const bool ok = sqlite3_open(path.string().c_str(), &db) == SQLITE_OK &&
-                        sqlite3_exec(db, statement, nullptr, nullptr, nullptr) == SQLITE_OK;
-        return sqlite3_close(db) == SQLITE_OK && ok;
-    };
     {
         auto storage = ServiceStorage::open(d.config);
         MIRA_CHECK(storage && storage.value().close());
     }
-    MIRA_CHECK(sql("CREATE TRIGGER fail_second BEFORE INSERT ON memory_records "
-                   "WHEN NEW.statement='cobaltsecond' BEGIN SELECT RAISE(ABORT,'test'); END;"));
+    MIRA_CHECK(
+        memory_sql(d, "CREATE TRIGGER fail_second BEFORE INSERT ON memory_records "
+                      "WHEN NEW.statement='cobaltsecond' BEGIN SELECT RAISE(ABORT,'test'); END;"));
     d.config.memory_time_window = 1ms;
     d.config.memory_time_scan_interval = 50ms;
     d.script.outward->script = {text_response("noted")};
@@ -582,7 +723,7 @@ int resume_selected_memory() {
         MIRA_CHECK(storage.value().close());
     }
     // No fresh input, timer tick or new proposal is needed to finish this page.
-    MIRA_CHECK(sql("DROP TRIGGER fail_second"));
+    MIRA_CHECK(memory_sql(d, "DROP TRIGGER fail_second"));
     d.config.memory_time_window = 0ms;
     d.config.memory_time_scan_interval = 0ms;
     d.script.memory_reply = R"({"memories":[]})";
@@ -817,6 +958,7 @@ int recall_goal(bool autonomous) {
 }
 } // namespace
 int main() {
+    MIRA_CHECK(social_window() == 0);
     MIRA_CHECK(shared_self_memory() == 0);
     MIRA_CHECK(recall_goal(false) == 0);
     MIRA_CHECK(recall_goal(true) == 0);

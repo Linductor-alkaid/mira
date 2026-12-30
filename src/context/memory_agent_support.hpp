@@ -200,8 +200,7 @@ struct MemoryAgentService::State final : std::enable_shared_from_this<State> {
     [[nodiscard]] Result<void> resume_selections(Job *job = nullptr);
     [[nodiscard]] Result<ArtifactId> save_selection(std::vector<MemoryCandidate> &,
                                                     std::span<const EventEnvelope>,
-                                                    const MemoryScope &, const Positions &,
-                                                    const Timestamp &);
+                                                    const Positions &, const Timestamp &);
     [[nodiscard]] Result<void> finish_selection(ArtifactId);
     [[nodiscard]] Result<void> save_record_snapshot(const Job &, SessionSequence snapshot);
     [[nodiscard]] Result<void> save_record_cursor(const Job &, const Work::RecordCursor &,

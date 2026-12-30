@@ -53,7 +53,6 @@ Result<bool> evidence_present(IEventStore &events, const JsonValue &source, Even
 
 Result<ArtifactId> MemoryAgentService::State::save_selection(std::vector<MemoryCandidate> &items,
                                                              std::span<const EventEnvelope> input,
-                                                             const MemoryScope &scope,
                                                              const Positions &positions,
                                                              const Timestamp &now) {
     if (!config.artifacts)
@@ -65,9 +64,9 @@ Result<ArtifactId> MemoryAgentService::State::save_selection(std::vector<MemoryC
         auto &record = item.proposed;
         // A rejected body must not survive even in the temporary artifact. The
         // normal pass still reports this rejection to the caller.
-        if (config.consolidation.content_rejection(record, item.model_assisted))
+        if (config.consolidation.content_rejection(record, item.model_assisted ||
+                                                               is_social_assertion(record.kind)))
             continue;
-        record.scope = scope;
         if (item.model_assisted) {
             record.recorded_at =
                 std::chrono::time_point_cast<std::chrono::system_clock::duration>(now.wall);
@@ -216,7 +215,8 @@ Result<void> MemoryAgentService::State::resume_selections(Job *job) {
                 const auto *source = sources->find(event.to_string());
                 // A published deterministic fact may itself attest a prior event
                 // outside this page. Every model citation must be in the page.
-                if (!source && !item.model_assisted && event != item.evidence.front())
+                if (!source && !item.model_assisted && !is_social_assertion(item.proposed.kind) &&
+                    event != item.evidence.front())
                     continue;
                 if (!source)
                     return invalid_selection();
@@ -232,8 +232,8 @@ Result<void> MemoryAgentService::State::resume_selections(Job *job) {
                 pending = true;
                 continue;
             }
-            auto result = consolidator.consolidate_candidates(*memory, {std::move(item)}, scope,
-                                                              Timestamp::now());
+            auto result =
+                consolidator.consolidate_bound(*memory, {std::move(item)}, Timestamp::now());
             if (!result)
                 return result.error();
             if (job && result.value().recording_counts().applied != 0) {

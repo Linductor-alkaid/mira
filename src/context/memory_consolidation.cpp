@@ -301,6 +301,14 @@ MemoryConsolidator::collect(std::span<const EventEnvelope> events, const MemoryS
 Result<ConsolidationReport>
 MemoryConsolidator::consolidate_candidates(IMemory &memory, std::vector<MemoryCandidate> candidates,
                                            const MemoryScope &scope, const Timestamp &now) const {
+    for (auto &candidate : candidates)
+        candidate.proposed.scope = scope;
+    return consolidate_bound(memory, std::move(candidates), now);
+}
+
+Result<ConsolidationReport>
+MemoryConsolidator::consolidate_bound(IMemory &memory, std::vector<MemoryCandidate> candidates,
+                                      const Timestamp &now) const {
     const auto valid_policy = policy_.validate();
     if (!valid_policy) {
         return valid_policy.error();
@@ -315,6 +323,7 @@ MemoryConsolidator::consolidate_candidates(IMemory &memory, std::vector<MemoryCa
 
     for (auto &candidate : candidates) {
         MemoryRecord proposed = std::move(candidate.proposed);
+        const auto &scope = proposed.scope;
         // Normalize both representations at the one shared admission point.
         // Some producers historically placed only the first source in the
         // record while retaining the full set in candidate.evidence; the
@@ -332,7 +341,6 @@ MemoryConsolidator::consolidate_candidates(IMemory &memory, std::vector<MemoryCa
         const bool immutable = social || world || candidate.immutable_add_id.has_value();
         if (candidate.model_assisted && !policy_.allow_model_import_exemption)
             proposed.verification = MemoryVerification::Unverified;
-        proposed.scope = scope;
         if (proposed.recorded_at.time_since_epoch().count() == 0) {
             proposed.recorded_at =
                 std::chrono::time_point_cast<std::chrono::system_clock::duration>(now.wall);

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <set>
 #include <utility>
 
 namespace mira {
@@ -21,6 +22,7 @@ struct SourcePolicy final {
 constexpr std::array kSources = {
     SourcePolicy{Source::SelfReported, "self-reported", Verification::Observed},
     SourcePolicy{Source::UserConfirmed, "user-confirmed", Verification::HumanConfirmed},
+    SourcePolicy{Source::Reported, "reported", Verification::Unverified},
     SourcePolicy{Source::Inferred, "inferred", Verification::Unverified},
 };
 
@@ -167,14 +169,21 @@ Result<void> MemoryRecord::validate_social_assertion() const {
         field = social_relationship->predicate;
         policy = source_policy(social_relationship->source);
     }
-    const bool has_referent = kind == MemoryKind::SocialRelationship && social_relationship &&
-                              social_relationship->source == Source::Inferred &&
-                              schema_version.minor >= 7 && provenance.size() == 2 &&
-                              !provenance.back().is_nil() &&
-                              provenance.back() != provenance.front();
-    if (policy == nullptr || !is_social_attribute_field(field) ||
-        verification != policy->verification || (provenance.size() != 1 && !has_referent) ||
-        provenance.front().is_nil() ||
+    if (!policy || !is_social_attribute_field(field) || verification != policy->verification ||
+        provenance.empty() || (policy->source == Source::Reported && schema_version.minor < 8))
+        return make_memory_error(MemoryDomainCode::InvalidRecord, "invalid social assertion");
+    if (provenance.size() > 1) {
+        const bool relationship = kind == MemoryKind::SocialRelationship;
+        const bool multi = schema_version.minor >= 8
+                               ? policy->source != Source::UserConfirmed &&
+                                     (relationship || policy->source != Source::SelfReported)
+                               : schema_version.minor == 7 && relationship &&
+                                     policy->source == Source::Inferred && provenance.size() == 2;
+        if (!multi ||
+            std::set<EventId>(provenance.begin(), provenance.end()).size() != provenance.size())
+            return make_memory_error(MemoryDomainCode::InvalidRecord, "invalid social evidence");
+    }
+    if (std::ranges::any_of(provenance, [](EventId event) { return event.is_nil(); }) ||
         id != assertion_id(kind, scope, field, *policy, provenance.front()) || source_namespace ||
         supersedes || alternative_of || status == MemoryStatus::Superseded ||
         sensitivity != Sensitivity::Sensitive || recorded_at.time_since_epoch().count() <= 0 ||

@@ -147,6 +147,11 @@ class MemoryConsolidator final {
     consolidate_candidates(IMemory &memory, std::vector<MemoryCandidate> candidates,
                            const MemoryScope &scope, const Timestamp &now) const;
 
+    // Record has already bound each destination before freezing its mixed-scope page.
+    [[nodiscard]] Result<ConsolidationReport>
+    consolidate_bound(IMemory &memory, std::vector<MemoryCandidate> candidates,
+                      const Timestamp &now) const;
+
     // Applies a previously pending mutation after explicit approval. The
     // mutation is unchanged from the report; approvals never rewrite content.
     [[nodiscard]] static Result<MemoryMutationResult> apply_pending(IMemory &memory,

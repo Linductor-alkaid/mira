@@ -96,6 +96,11 @@ M36 补齐两个 Loop 共用的 Gateway 最终准入，以及宿主记忆服务�
   [DEC-161](../decisions/DEC-161-social-relationship-reference-evidence.md)。
   宿主按 `skill_environment_scope` 生成的范围擦除，见
   [DEC-139](../decisions/DEC-139-environment-scoped-skill-memory.md)。
+- Memory **记录** schema 1.8 增加社会来源 `reported`（他人转述），与 `inferred` 一样
+  保持 `Unverified`；`self-reported` 的 `Observed` 表示观察到本人发言。首条来源事件
+  参与断言身份，转述、推断和有向关系可另附不重复的证据事件。未改变 SQLite 表结构。
+  见[记忆智能体的 Record 提案](memory-agent.md#模型候选策略与兼容性)和
+  [DEC-298](../decisions/DEC-298-memory-continuity.md)。
 - 保留期清扫（设计 §16.4）：`IMemoryRetentionSweep::sweep(MemorySweepOptions)` 是存储
   所有者的跨 scope 入口，独立于每个方法都绑定 scope 的 `IMemory`。
   `MemorySweepOptions{max_records, max_versions, deadline}` 给出这一趟的上限；一趟在

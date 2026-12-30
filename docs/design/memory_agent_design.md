@@ -6,7 +6,7 @@
 > **[B05-02a](../plans/b05-memory.md)**：部署者认证不再派生偏好，未增加宿主接口。旧协调层历史见 [DEC-335](../decisions/DEC-335-remove-interaction-memory-path.md)，当前接线见[记忆代理 API](../api/memory-agent.md)。
 
 > 状态：Active
-> 版本：1.4
+> 版本：1.5
 > 更新日期：2026-12-21
 > 负责人：Mira Maintainers
 > 决策：[DEC-101](../decisions/DEC-101-memory-agent-context-admission.md)、
@@ -269,4 +269,4 @@ continuation_source 返回有界状态报告；父 Loop 拟结束时在自身受
 
 部署者认证只说明谁在使用设备，不能替代当前发言者证据。外部偏好按可信来源、对象和原句归属，
 由 Mira 自主决定是否保留和使用；既不维护单独的部署者画像，也不写成 Mira 自己的人格。
-[B05](../plans/b05-memory.md) 保留社会对象目录和取证，尚未确认记忆角色直接写社会断言的条件。
+[B05-02b-4](../plans/b05-memory.md) 允许记忆角色直接选记社会断言。本人陈述、他人转述与推断按[记忆连续性 §2](memory-continuity.md)分别保留来源与不确定性。

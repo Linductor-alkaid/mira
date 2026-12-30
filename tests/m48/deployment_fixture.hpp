@@ -22,6 +22,7 @@ struct DeploymentScript final {
     std::string memory_reply;
     std::function<void()> episode_proposed;
     std::function<void(const JsonValue &)> memory_event;
+    std::function<JsonValue(const JsonValue::Array &)> record_page;
     std::atomic<int> created{}, inferred{}, memory_calls{};
 };
 
@@ -61,6 +62,8 @@ class DeploymentProvider final : public IModelProvider {
                 const auto *events = payload ? payload.value().find("events") : nullptr;
                 if (!events || !events->as_array())
                     continue;
+                if (script_.record_page)
+                    return reply(to_json_string(script_.record_page(*events->as_array())));
                 for (const auto &event : *events->as_array()) {
                     if (script_.memory_event)
                         script_.memory_event(event);
