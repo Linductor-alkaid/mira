@@ -57,4 +57,27 @@ bool logged(const std::filesystem::path &log, std::string_view type, std::uintma
     return false;
 }
 
+auto journal(const PublicDeployment &d) {
+    return d.config.data_directory / d.config.agent_id.to_string() / "events/events.log";
+}
+inline bool wait_logged(const PublicDeployment &d, std::string_view type,
+                        std::uintmax_t offset = 0) {
+    auto until = wait_limit().deadline;
+    do {
+        if (logged(journal(d), type, offset))
+            return true;
+        std::this_thread::sleep_for(10ms);
+    } while (std::chrono::steady_clock::now() < until);
+    return false;
+}
+
+inline bool in_order(const PublicDeployment &d, std::initializer_list<std::string_view> types) {
+    std::ifstream events(journal(d), std::ios::binary);
+    auto next = types.begin();
+    for (std::string line; std::getline(events, line);)
+        if (line.find(*next) != std::string::npos && ++next == types.end())
+            return true;
+    return false;
+}
+
 } // namespace

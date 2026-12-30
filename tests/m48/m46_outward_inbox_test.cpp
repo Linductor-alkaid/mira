@@ -540,6 +540,7 @@ int choose_inputs(bool overflow) {
         if (event.payload.type == "MiraAgentRoleCheckpoint") {
             MIRA_CHECK(event.payload.data.find("short-") == std::string::npos);
             MIRA_CHECK(event.payload.data.find("prior-batch") == std::string::npos);
+            MIRA_CHECK(event.payload.data.find("end-marker") == std::string::npos);
         }
     auto agents = ServiceAgents::assemble(config, storage);
     MiraRuntime runtime(config.executor, storage.runtime_id);
@@ -575,7 +576,9 @@ int pages_after_reopen() {
     const auto split = script.profile.capabilities.limits.max_context_tokens / 4 - 1;
     const auto body = std::string(split, 'p') + "末尾";
     std::string reference;
-    for (int restart : {0, 1}) {
+    for (int restart : {0, 1, 2}) {
+        if (restart == 2) // A different page size must not change what was already read.
+            script.profile.capabilities.limits.max_context_tokens *= 2;
         auto opened = ServiceStorage::open(config);
         MIRA_CHECK(opened);
         auto &storage = opened.value();
@@ -583,7 +586,7 @@ int pages_after_reopen() {
         MiraRuntime runtime(config.executor, storage.runtime_id);
         MIRA_CHECK(runtime.initialize(config.environment, 3s, storage.principal));
         MIRA_CHECK(agents && std::move(agents).value().configure(runtime));
-        if (restart) {
+        if (restart == 1) {
             const auto page = [&](std::size_t offset) {
                 return commitment_tool_call("context_recall", to_json_string(JsonValue::Object{
                                                                   {"input_reference", reference},
@@ -604,9 +607,18 @@ int pages_after_reopen() {
                                    restart + 1));
         MIRA_CHECK(runtime.close_agent_role_runtime(3s));
         MIRA_CHECK(runtime.finish_shutdown().clean);
+        if (restart == 2) {
+            auto log = storage.events->read({agent_role_session(storage.runtime_id), {}, 4096});
+            MIRA_CHECK(log);
+            for (const auto &event : log.value().events)
+                if (event.payload.type == "MiraAgentRoleCheckpoint") {
+                    MIRA_CHECK(event.payload.data.find(std::string(48, 'p')) == std::string::npos);
+                    MIRA_CHECK(event.payload.data.find("末尾") == std::string::npos);
+                }
+        }
     }
     const auto requests = script.outward->recorded();
-    MIRA_CHECK(requests.size() == 4 &&
+    MIRA_CHECK(requests.size() == 5 &&
                request_text(requests[1]).find(reference) != std::string::npos);
     const auto *first = last_result(requests[2]);
     const auto *last = last_result(requests[3]);
@@ -618,6 +630,16 @@ int pages_after_reopen() {
     MIRA_CHECK(*first->result.find("content")->as_string() +
                    *last->result.find("content")->as_string() ==
                body);
+    std::vector<const ToolResultPart *> restored;
+    for (const auto &item : requests[4].input)
+        for (const auto &part : item.content)
+            if (const auto *result = std::get_if<ToolResultPart>(&part))
+                restored.push_back(result);
+    MIRA_CHECK(restored.size() == 2);
+    MIRA_CHECK(restored[0]->provider_call_id.value == first->provider_call_id.value &&
+               restored[0]->result == first->result);
+    MIRA_CHECK(restored[1]->provider_call_id.value == last->provider_call_id.value &&
+               restored[1]->result == last->result);
     return 0;
 }
 

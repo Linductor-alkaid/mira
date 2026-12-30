@@ -3,27 +3,7 @@
 #include <mira/social_profile.hpp>
 
 namespace {
-auto journal(const PublicDeployment &d) {
-    return d.config.data_directory / d.config.agent_id.to_string() / "events/events.log";
-}
-bool wait_logged(const PublicDeployment &d, std::string_view type, std::uintmax_t offset = 0) {
-    auto until = wait_limit().deadline;
-    do {
-        if (logged(journal(d), type, offset))
-            return true;
-        std::this_thread::sleep_for(10ms);
-    } while (std::chrono::steady_clock::now() < until);
-    return false;
-}
 ModelResponse done() { return text_response(R"({"action":"done","reason":"checked"})"); }
-bool in_order(const PublicDeployment &d, std::initializer_list<std::string_view> types) {
-    std::ifstream events(journal(d), std::ios::binary);
-    auto next = types.begin();
-    for (std::string line; std::getline(events, line);)
-        if (line.find(*next) != std::string::npos && ++next == types.end())
-            return true;
-    return false;
-}
 // Simulate interruption by restoring the durable journal prefix. No service owns it here.
 bool interrupt_after(const PublicDeployment &d, std::string_view type) {
     std::ifstream events(journal(d), std::ios::binary);
@@ -1051,6 +1031,10 @@ int expire_incoming(bool revisit) {
         {
             std::lock_guard lock(probe.mutex);
             probe.script.insert(probe.script.begin(), commitment_tool_call("send_message", args));
+            probe.script.push_back(commitment_tool_call(
+                "context_recall", to_json_string(JsonValue::Object{
+                                      {"input_reference", received.acceptance->to_string()},
+                                      {"offset_bytes", 5000}})));
             probe.script.push_back(text_response("revisited"));
         }
         probe.release();
@@ -1100,13 +1084,17 @@ int expire_incoming(bool revisit) {
     MIRA_CHECK(swept && swept.value().expired_records_purged == 1);
     if (revisit) {
         MIRA_CHECK(storage.value().artifacts->open(*ref) && storage.value().close());
+        const auto before = std::filesystem::file_size(journal(d));
         opened = ManagedConversation::open(d.config);
-        MIRA_CHECK(opened && wait_logged(d, "MiraAgentMessageDelivered"));
+        MIRA_CHECK(opened && wait_logged(d, "MiraAgentRoleCheckpoint", before));
         MIRA_CHECK(opened.value()->close(wait_limit()));
         const auto requests = d.script.outward->recorded();
-        MIRA_CHECK(requests.size() == 4 &&
-                   request_text(requests.back()).find(received.acceptance->to_string()) !=
-                       std::string::npos);
+        MIRA_CHECK(requests.size() == 5);
+        MIRA_CHECK(request_text(requests[3]).find(received.acceptance->to_string()) !=
+                   std::string::npos);
+        const auto *read = receipt(requests.back());
+        MIRA_CHECK(read && !read->failed && read->result.find("content") &&
+                   *read->result.find("content") == JsonValue{first.text.substr(5000)});
         storage = ServiceStorage::open(d.config);
         MIRA_CHECK(storage);
         auto retry = storage.value().memory->sweep({});
@@ -1119,7 +1107,8 @@ int expire_incoming(bool revisit) {
     int reminders = 0;
     for (const auto &event : page.value().events) {
         if (event.payload.type == "MiraAgentRoleCheckpoint")
-            MIRA_CHECK(event.payload.data.find(std::string(48, 'a')) == std::string::npos);
+            MIRA_CHECK(event.payload.data.find(std::string(48, 'a')) == std::string::npos &&
+                       event.payload.data.find("old-tail") == std::string::npos);
         if (event.payload.type == "RoleMessageInjected")
             removed.push_back(event.payload.data.empty());
         if (event.payload.type == "MiraAgentReminderInjected") {
@@ -1171,7 +1160,16 @@ int expire_incoming(bool revisit) {
     MIRA_CHECK(d.script.inferred == calls);
     MIRA_CHECK(completed(service, service.receive(d.second, wait_limit())));
     MIRA_CHECK(service.close(wait_limit()));
-    const auto next = request_text(d.script.outward->recorded().back());
+    const auto requests = d.script.outward->recorded();
+    if (revisit) {
+        const auto *read = receipt(requests.back());
+        const JsonValue forgotten = JsonValue::Object{{"forgotten", true}};
+        MIRA_CHECK(read && !read->failed && read->result == forgotten);
+        // The next checkpoint must not try to read the placeholder as a new page.
+        opened = ManagedConversation::open(d.config);
+        MIRA_CHECK(opened && opened.value()->close(wait_limit()));
+    }
+    const auto next = request_text(requests.back());
     MIRA_CHECK(next.find("correction") != next.npos && next.find("old-tag") == next.npos);
     MIRA_CHECK(next.find(std::string(512, 'a')) != std::string::npos);
     return 0;

@@ -6,6 +6,7 @@
 #include <mira/text_segmentation.hpp>
 
 #include <algorithm>
+#include <set>
 
 namespace mira {
 namespace {
@@ -126,15 +127,43 @@ outward_inbox::checkpoint_inputs(std::vector<ModelInputItem> &history,
         auto original = decode(*id, raw.value());
         if (!original)
             return original.error();
-        entry.set(field, std::string(display_body(*original.value().find("content")->as_string(),
-                                                  grouped)));
+        const std::string_view body = *original.value().find("content")->as_string();
+        if (const auto *offset = entry.find("offset_bytes")) {
+            // A previously read page follows its original boundaries, not today's model limits.
+            const auto *next = entry.find("next_offset_bytes");
+            const auto start = offset->as_integer().value_or(-1);
+            const auto end = next ? next->as_integer().value_or(-1) : std::ssize(body);
+            if (start < 0 || end <= start || end > std::ssize(body))
+                return input_error(ErrorCode::DataLoss, "invalid checkpoint input page");
+            entry.set(field, std::string(body.data() + start, body.data() + end));
+        } else {
+            entry.set(field, std::string(display_body(body, grouped)));
+        }
         return true;
     };
 
+    // One assistant item may contain several calls before their separate results.
+    std::set<std::string_view> pages;
     for (auto &item : history) {
-        if (item.provenance.source != "mira.role.message.v1")
-            continue;
         for (auto &part : item.content) {
+            if (const auto *call = std::get_if<ToolCallPart>(&part)) {
+                if (call->wire_name == "context_recall" && call->arguments.find("input_reference"))
+                    pages.insert(call->provider_call_id.value);
+                continue;
+            }
+            if (auto *result = std::get_if<ToolResultPart>(&part)) {
+                if (!pages.erase(result->provider_call_id.value) || result->failed ||
+                    result->result.find("forgotten"))
+                    continue;
+                auto keep = update(result->result, false);
+                if (!keep)
+                    return keep.error();
+                if (!keep.value())
+                    result->result = JsonValue::Object{{"forgotten", true}};
+                continue;
+            }
+            if (item.provenance.source != "mira.role.message.v1")
+                continue;
             auto &text = std::get<TextPart>(part).text;
             auto parsed = parse_json(text);
             if (!parsed || !source_of(parsed.value()))

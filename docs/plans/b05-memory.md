@@ -28,6 +28,7 @@
 | B05-05b | Completed | 已结清来信的普通选记遗忘后，清理原件和注入正文，重开与同件重投不重办 |
 | B05-05c | Completed | 定时回看仍向模型展示来信，回看注入事件只留可核对的凭据，不另存展示正文 |
 | B05-05d | Completed | 对外角色检查点只引用来信；重开保留有效前文，不恢复已忘的普通或回看展示 |
+| B05-05e | Completed | 对外角色检查点不另存按受理号读取的工具分页；重开按原边界恢复，已忘的页只保留无正文占位 |
 | B05-06 | Completed | 以 SQLite 主库/WAL/SHM/journal 的实际文件字节触顶，低重要性优先自动清至 70%；保护范围和旧非 FULL auto-vacuum 阻塞均可观察（S09 部分） |
 | B05-07 | In Progress | 正式服务重跑五个场景，对照所有来源和残余路径，补齐证据 |
 | B05-07a | Completed | 非空消息批次先切换上下文再检索，同批消息共同进入模型请求，不改变空批次工具续轮 |
@@ -40,8 +41,8 @@
 
 ### B05-01a · 交付经历
 
-- [正式入口](../../tests/m48/m47_managed_tasks_test.cpp#L544)：Alice 来信，工具明确发给 Bob。关闭前已见记忆完成标记，两条路线分别只见自己的内容。保留 SQLite 写入、将日志截断至 `ToolExecuted` 后重开，确认发送共 1 次、查证 0 次、推理共 2 次，记忆仍是版本 1，引用的原件含 Bob 的完整路由及正文。
-- [逐笔核对](../../tests/m48/m46_outward_inbox_test.cpp#L145)：直接送达、直接未发、同正文两次即时查明、未明和交接后中断共 6 笔。先有 4 项，后两项分别查明才补齐。核对每项的准备事件、结果事件、记忆时间、原件和状态；正常轮没有请求记忆模型。另验[约定交付迟到](../../tests/m48/m47_managed_tasks_test.cpp#L267)只查原操作。
+- [正式入口](../../tests/m48/m47_managed_tasks_test.cpp#L524)：Alice 来信，工具明确发给 Bob。关闭前已见记忆完成标记，两条路线分别只见自己的内容。保留 SQLite 写入、将日志截断至 `ToolExecuted` 后重开，确认发送共 1 次、查证 0 次、推理共 2 次，记忆仍是版本 1，引用的原件含 Bob 的完整路由及正文。
+- [逐笔核对](../../tests/m48/m46_outward_inbox_test.cpp#L145)：直接送达、直接未发、同正文两次即时查明、未明和交接后中断共 6 笔。先有 4 项，后两项分别查明才补齐。核对每项的准备事件、结果事件、记忆时间、原件和状态；正常轮没有请求记忆模型。另验[约定交付迟到](../../tests/m48/m47_managed_tasks_test.cpp#L247)只查原操作。
 - [写入中断](../../tests/m48/m46_outward_inbox_test.cpp#L327)：查明时关闭记忆库，未写成功不结清；恢复写入后再次模拟完成标记丢失，重开只补标记。召回摘要未带正文；已结清经历标记遗忘后不复活。
 - 首次回归暴露原断言只统计迟到回执，改为逐笔对照。另核实角色检查点仍包含工具参数，不能由交付事件脱敏推出整个日志无正文。B05-05 要覆盖这份副本。
 - 截取已关闭日志的前缀不等于物理断电试验。未覆盖真实渠道、跨输入去重期补记、普通选记及同源清理。本项只补 S02/S04 的部分证据，五场景联合验收仍为 **0/5**。
@@ -64,7 +65,7 @@ git diff --check
 2026-12-21，基线 `6a86d56` 加本项变更，Linux x86_64、GCC 13.3、CMake 3.28.3、Debug。受控模型、隔离目录、真实文件事件库、工件库和 SQLite。
 
 - [持久 Record](../../src/context/memory_agent_jobs.cpp#L1043) 按 [DEC-331 §24](../decisions/DEC-331-memory-consolidation-lifecycle.md) 在首次写入前固定分项。[续写](../../src/context/memory_agent_selection.cpp#L140)通过原 SQLite 变更凭据跳过已写项，不用页进度推断是否写成。无变更的重复项不另造写入凭据，同批未结时可再次按原策略判重。
-- [正式入口](../../tests/m48/m47_managed_tasks_test.cpp#L756)：模型一次选出两项，SQLite 触发器拒绝第二项。确认第一项及凭据已写、跨范围查询被拒，登记日志不含选记正文。去掉触发器、关闭时间扫描且不投新输入，连续两次重开。两项均为版本 1，首项身份和时间未变，第二项保留原评分和来源，模型调用未增加。
+- [正式入口](../../tests/m48/m47_managed_tasks_test.cpp#L736)：模型一次选出两项，SQLite 触发器拒绝第二项。确认第一项及凭据已写、跨范围查询被拒，登记日志不含选记正文。去掉触发器、关闭时间扫描且不投新输入，连续两次重开。两项均为版本 1，首项身份和时间未变，第二项保留原评分和来源，模型调用未增加。
 - [多来源整理](../../tests/m48/m48_memory_multi_source_recording_test.cpp#L126)：首项写成后截断，重建日志时暂缺任务来源。双来源项不可见，独立的第三项照常写入。分别验证角色游标已前进后重开、运行中再次整理；恢复任务来源后补齐双引用，不重新选记。禁存标记未进工件，正常结清后工件不可读。
 
 ```sh
@@ -126,7 +127,7 @@ git diff --check
 2026-12-21，基线 `6dda450` 加本项变更，Linux x86_64、GCC 13.3、CMake 3.28.3、Debug、警告视为错误。受控模型、隔离部署目录、文件事件库和 SQLite。
 
 - [决策角色检索](../../src/model/agent_role_runtime_context.cpp#L121)复用[同一部署的目标列表](../../src/storage/sqlite_commitment_service.cpp#L118)，[按标题词或 ID 匹配](../../src/context/memory_agent_jobs.cpp#L190)。未加第二份目标表、工具或调度器。检索只表示读取时的状态，执行资格仍由 B04 核对。
-- [正式服务测试](../../tests/m48/m47_managed_tasks_test.cpp#L929)：分别登记一次性约定和自主意向。前者由来信经对外角色转给决策，后者在重开时无输入复核。核对对外角色查询无目标、决策关联命中、已有复核快照不重复拼接；主动查询与 `commitment_list` 一致，沿用 `context_retain` 保留引用。
+- [正式服务测试](../../tests/m48/m47_managed_tasks_test.cpp#L909)：分别登记一次性约定和自主意向。前者由来信经对外角色转给决策，后者在重开时无输入复核。核对对外角色查询无目标、决策关联命中、已有复核快照不重复拼接；主动查询与 `commitment_list` 一致，沿用 `context_retain` 保留引用。
 - 关闭后用原目标服务改名，确认修订升至 2、普通记忆查询为空。重开后旧词不命中；普通约定未被新消息提及也能按保留引用更新。决策撤销后旧投影退出，中文标题检索返回撤销状态。测试未启动目标任务或调用记忆模型。历史工具回执仍可含当时的值，不将其当作变化查询或清理已完成的证据。
 - 首轮回归中，[周约重开测试](../../tests/m48/m46_managed_service_test.cpp#L1033)误将模型请求最后一项当成工具回执，单跑复现。召回项可排在工具结果之后，改用[已有的回执读取方式](../../tests/m48/managed_fixture.hpp#L23)。保留到期时间、通知次数和计划状态核对，新增断言：消息中是已到期的一期，同一请求中的当前计划与工具查到的暂停状态一致。
 
@@ -150,7 +151,7 @@ git diff --check
 2026-12-21，基线 `3dc1297` 加本项变更，Linux x86_64、GCC 13.3、CMake 3.28.3、Debug、警告视为错误。受控模型、隔离部署目录、文件事件库和 SQLite。依据 [DEC-298](../decisions/DEC-298-memory-continuity.md)。
 
 - [决策智能体的工具](../../src/model/agent_role_runtime.cpp#L330)明确提交完整描述和预期版本。[记录修订请求](../../src/model/agent_role_runtime_context.cpp#L372)只留摘要、版本，不能单凭这条事件认定已写成。[写入](../../src/context/memory_agent_jobs.cpp#L234)复用现有记忆库，成功才更新共享快照。普通提取和外部导入不能凭一个相同的 ID 成为自我，见[写入规则测试](../../tests/m4/m4_contracts_test.cpp#L436)。
-- [正式入口测试](../../tests/m48/m47_managed_tasks_test.cpp#L827)从“我喜欢辣”开始，首次决策没有默认人格。决策智能体先写薄荷再改为茉莉，基于第一版的重复修改失败。核对两个角色的实际模型请求，第二版作为记忆而非系统指令出现；关键词和主动查询不重复追加。对外角色移出、恢复、再次移出后，新输入仍见第二版。
+- [正式入口测试](../../tests/m48/m47_managed_tasks_test.cpp#L807)从“我喜欢辣”开始，首次决策没有默认人格。决策智能体先写薄荷再改为茉莉，基于第一版的重复修改失败。核对两个角色的实际模型请求，第二版作为记忆而非系统指令出现；关键词和主动查询不重复追加。对外角色移出、恢复、再次移出后，新输入仍见第二版。
 - 正常关闭后核对当前记录、来源事件、未附默认期限、按有效时间能读到旧版。通过原目标服务预置已到期约定，重开无来信，只有决策角色因到期被唤醒，[从打开时读出的当前版](../../src/model/agent_role_runtime_memory.cpp#L85)取得相同描述。本例没有额外调用记忆模型。
 
 ```sh
@@ -173,7 +174,7 @@ git diff --check
 2026-12-21，基线 `22a6f84` 加本项变更，Linux x86_64、GCC 13.3、CMake 3.28.3、Debug、警告视为错误。受控模型和隔离目录。依据 [DEC-298](../decisions/DEC-298-memory-continuity.md)。
 
 - 删除 `22a6f84:src/model/agent_persona.cpp` 和 `agent_persona_suggestion.cpp`、对应内部头、构建注册和专用测试。旧配置、版本目录和发言摘录送审不保留兼容入口，不导入自我记忆。
-- [网关](../../src/model/model_gateway.cpp#L119)不再改写请求或发布人格选择事件。[预览](../../src/model/model_gateway.cpp#L312)直接沿用调用选项，[响应](../../src/model/model_gateway.cpp#L393)仍检查取消、期限、上下文和任务世代。[正式服务回归](../../tests/m48/m47_managed_tasks_test.cpp#L827)核对 `revise_self` 的版本冲突、交谈与重开到期决策共读，描述作为记忆而非 System 指令出现。
+- [网关](../../src/model/model_gateway.cpp#L119)不再改写请求或发布人格选择事件。[预览](../../src/model/model_gateway.cpp#L312)直接沿用调用选项，[响应](../../src/model/model_gateway.cpp#L393)仍检查取消、期限、上下文和任务世代。[正式服务回归](../../tests/m48/m47_managed_tasks_test.cpp#L807)核对 `revise_self` 的版本冲突、交谈与重开到期决策共读，描述作为记忆而非 System 指令出现。
 - [批处理](../../src/internal/mira/memory_recording_batch.hpp#L59)和[报告](../../src/internal/mira/memory_recording_report.hpp#L14)不再接收人格候选与回执。其余五类仍可批处理；产品仍有六类记忆。[中断测试](../../tests/m30/m30_recording_batch_test.cpp#L192)改用已有社会授权回调触发取消，核对已处理前缀、未调用后续项及到期不启动。
 
 ```sh
@@ -226,7 +227,7 @@ git diff HEAD --check
 
 - 按 [DEC-298](../decisions/DEC-298-memory-continuity.md)，在[原有 Record 请求](../../src/context/memory_agent_model.cpp#L504)中选择社会记忆。[归属与证据](../../src/context/memory_agent_jobs.cpp#L105)来自引用中的发言绑定，本人原话只证明说过，转述保留报告者，转述与推断均未核实。[记录格式](../../src/context/social_profile.cpp#L172)支持多条不同证据。没有单条来信推理、额外审批或新宿主入口。
 - [普通与社会分项](../../src/context/memory_agent_jobs.cpp#L1036)在固定一页前分别绑定到 Mira、具体对象或有向关系。[首次写入](../../src/context/memory_consolidation.cpp#L310)和[补记](../../src/context/memory_agent_selection.cpp#L207)共用同一归并逻辑，补记先查凭据，未写项核对原始引用。
-- [正式入口回归](../../tests/m48/m47_managed_tasks_test.cpp#L618)：甲、乙、甲三条来信关窗前未触发整理。关窗后一次提议同时包含普通经历、甲自述饮食偏好、乙转述甲喜欢猫、从甲两条消息推断摄影兴趣、从三条消息推断乙到甲的合作关系。核对归属、来源顺序、重要性、验证状态，错引、伪造对象或原话、冒充人工确认的分项未写入。首次只拒绝关系插入；重开前改为只准插入关系，关闭时间扫描且不投新输入。补齐并结清，首项和关系均为版本 1，模型调用仍为一次。
+- [正式入口回归](../../tests/m48/m47_managed_tasks_test.cpp#L598)：甲、乙、甲三条来信关窗前未触发整理。关窗后一次提议同时包含普通经历、甲自述饮食偏好、乙转述甲喜欢猫、从甲两条消息推断摄影兴趣、从三条消息推断乙到甲的合作关系。核对归属、来源顺序、重要性、验证状态，错引、伪造对象或原话、冒充人工确认的分项未写入。首次只拒绝关系插入；重开前改为只准插入关系，关闭时间扫描且不投新输入。补齐并结清，首项和关系均为版本 1，模型调用仍为一次。
 
 ```sh
 cmake -S . -B build/debug
@@ -322,10 +323,10 @@ git diff HEAD --check
 
 2026-12-21，基线 `715b4e2` 加本项变更。Linux x86_64、GCC 13.3、CMake 3.28.3、Debug；隔离目录、受控模型和渠道，使用正式 `open + receive`、文件日志、工件库和 SQLite。
 
-- [复现](../../tests/m48/m47_managed_tasks_test.cpp#L239)：完成真实工具调用并关闭服务，只将该交付经历的 SQLite 有效期缩至 1 纳秒，再手动调用正式存储的 `sweep()`。改前原件已擦除，但重开报 `invalid publication preparation`：清扫清空了重建交付状态所需的准备和结果事件。
+- [复现](../../tests/m48/m47_managed_tasks_test.cpp#L219)：完成真实工具调用并关闭服务，只将该交付经历的 SQLite 有效期缩至 1 纳秒，再手动调用正式存储的 `sweep()`。改前原件已擦除，但重开报 `invalid publication preparation`：清扫清空了重建交付状态所需的准备和结果事件。
 - [清理](../../src/host/service_intake.cpp#L284)：复用[原清理队列](../../src/storage/sqlite_memory_store.cpp#L2924)，由服务识别不含正文的交付凭据；不改变通用事件库的擦除语义。[外发原件](../../src/host/service_storage.cpp#L218)纳入操作号，避免两个相同内容的操作共用一份工件和擦除标记。旧实验目录不兼容。
-- [直接送达](../../tests/m48/m47_managed_tasks_test.cpp#L544)：手动清扫一条经历，核对原件擦除标记。重开后 Bob 的已发历史为空，Alice 原来信仍在；发送仍为 1 次、查证 0 次、推理 2 次，无未结交付或补记。新动作可以再次发布相同正文，历史只见新操作。另验[原件意外缺失](../../tests/m48/m47_managed_tasks_test.cpp#L506)时历史报 `DataLoss`，不假装遗忘。
-- [迟到查证](../../tests/m48/m47_managed_tasks_test.cpp#L267)：原约定的已交付状态与操作号仍可恢复；清扫重开后发送仍为 1 次、查证仍为 3 次、决策请求仍为 6 次。
+- [直接送达](../../tests/m48/m47_managed_tasks_test.cpp#L524)：手动清扫一条经历，核对原件擦除标记。重开后 Bob 的已发历史为空，Alice 原来信仍在；发送仍为 1 次、查证 0 次、推理 2 次，无未结交付或补记。新动作可以再次发布相同正文，历史只见新操作。另验[原件意外缺失](../../tests/m48/m47_managed_tasks_test.cpp#L486)时历史报 `DataLoss`，不假装遗忘。
+- [迟到查证](../../tests/m48/m47_managed_tasks_test.cpp#L247)：原约定的已交付状态与操作号仍可恢复；清扫重开后发送仍为 1 次、查证仍为 3 次、决策请求仍为 6 次。
 
 ```sh
 cmake --build build/debug -j 10
@@ -343,7 +344,7 @@ git diff --check
 
 2026-12-21，基线 `37b805c` 加本项变更。Linux x86_64、GCC 13.3、CMake 3.28.3、Debug，隔离目录、模拟环境、受控模型，真实文件日志、工件和 SQLite。
 
-- [复现与对照](../../tests/m48/m47_managed_tasks_test.cpp#L1032)：`open + receive` 分别接收 Alice 和 Bob 的同号长文，前 5000 字节相同。重开让时间窗口关闭，记忆智能体只选第一件。关闭服务后把该记忆期限缩至 1 纳秒，手动调用正式存储的 `sweep()`。改前清空了注入事件却留下原件，重建待办报 `invalid role input record`。
+- [复现与对照](../../tests/m48/m47_managed_tasks_test.cpp#L1012)：`open + receive` 分别接收 Alice 和 Bob 的同号长文，前 5000 字节相同。重开让时间窗口关闭，记忆智能体只选第一件。关闭服务后把该记忆期限缩至 1 纳秒，手动调用正式存储的 `sweep()`。改前清空了注入事件却留下原件，重建待办报 `invalid role input record`。
 - [来源核对](../../src/host/service_intake.cpp#L200)复用选记时的受理号及原件摘要，不靠预览匹配。[清扫](../../src/host/service_intake.cpp#L284)先擦原件，再清注入正文。保留不含正文的受理凭据；[重建待办](../../src/host/service_intake.cpp#L395)只把指定原因的擦除视为正常遗忘。首轮回归发现其他原因擦除误改了待办丢件的错误码；修正为[原有的 NotFound](../../tests/m48/m48_role_integration_test.cpp#L456)。另测意外移走文件，历史报 `DataLoss`。
 - [重投](../../src/host/service_intake.cpp#L541)：核对原件文件已删除、首次注入已清空、待交接为空；重开后 Alice 的历史为空，受理及进度查询报 `NotFound`，Bob 的全文和进度仍可查。原消息重投复用受理号，不恢复历史、不增加推理；改正文尾部、目的地或引用分别报 `AlreadyExists`。
 - [定时回看](../../src/host/service_intake.cpp#L241)：由既有 `send_message` 安排回看。第一次清扫删除记忆记录，但保留待回看的原件。[原队列](../../src/storage/sqlite_memory_store.cpp#L2924)只移除清理已完成的项。重开待提醒送达，第二次清扫无需再删记忆记录即可清掉原件和首次注入。未新增提醒台账、定时器或宿主清扫入口。
@@ -364,8 +365,8 @@ git diff --check
 
 2026-12-21，基线 `465b029` 加本项变更。Linux x86_64、GCC 13.3、CMake 3.28.3、Debug，隔离目录、受控模型、真实日志与 SQLite。
 
-- [清扫后检查](../../tests/m48/m47_managed_tasks_test.cpp#L1118)：沿用 05b 的 `open + receive` 场景。改前回看已送达，第二次清扫已擦原件，但 `MiraAgentReminderInjected.detail.text` 仍含预览，新增断言失败。改后核对回看事件只有一条、无 `text`，受理号和原件摘要与首次受理一致；不安排回看的对照组没有该事件。
-- [收件箱](../../src/model/loop_support.hpp#L340)只改写回看事件的记录内容，不改变模型输入、首次来信选记或定时器。[回看测试](../../tests/m48/m46_outward_inbox_test.cpp#L656)覆盖长文预览、备注、按号读全文，以及推理时关闭后再次展示短文、只结清一次。
+- [清扫后检查](../../tests/m48/m47_managed_tasks_test.cpp#L1108)：沿用 05b 的 `open + receive` 场景。改前回看已送达，第二次清扫已擦原件，但 `MiraAgentReminderInjected.detail.text` 仍含预览，新增断言失败。改后核对回看事件只有一条、无 `text`，受理号和原件摘要与首次受理一致；不安排回看的对照组没有该事件。
+- [收件箱](../../src/model/loop_support.hpp#L340)只改写回看事件的记录内容，不改变模型输入、首次来信选记或定时器。[回看测试](../../tests/m48/m46_outward_inbox_test.cpp#L678)覆盖长文预览、备注、按号读全文，以及推理时关闭后再次展示短文、只结清一次。
 
 ```sh
 cmake --build build/debug -j 10
@@ -383,7 +384,7 @@ git diff --check
 
 2026-12-21，基线 `00d9381` 加本项变更。Linux x86_64、GCC 13.3、CMake 3.28.3、Debug，隔离目录、受控模型、真实日志、原件库及 SQLite。
 
-- [正式入口回归](../../tests/m48/m47_managed_tasks_test.cpp#L1032)：改前先送达定时回看，再清扫原件并重开，收到新来信后模型请求仍含已忘预览的标记，新增断言失败。改后检查历次检查点不保存展示正文；同件重投不增加推理；再收新来信时，模型能看到新内容和另一封有效来信的 512 字节预览，不再看到已忘标记。
+- [正式入口回归](../../tests/m48/m47_managed_tasks_test.cpp#L1012)：改前先送达定时回看，再清扫原件并重开，收到新来信后模型请求仍含已忘预览的标记，新增断言失败。改后检查历次检查点不保存展示正文；同件重投不增加推理；再收新来信时，模型能看到新内容和另一封有效来信的 512 字节预览，不再看到已忘标记。
 - [保存](../../src/model/agent_role_runtime_context.cpp#L497)只改历史快照；[恢复](../../src/model/agent_role_runtime_context.cpp#L595)只读最新检查点引用的原件。[收件箱](../../src/model/outward_inbox.cpp#L108)按原有展示形式填回内容，不重新入队，不增加清扫索引。
 - [普通批次和分组](../../tests/m48/m46_outward_inbox_test.cpp#L431)：分别排入 3 封和 12 封来信，忽略单条或同源条目，原件仍在。检查点不留短文或分组概览；重开再收件，对比前后实际模型请求，保留的消息展示逐条一致、顺序不变，已忽略的受理号不重新出现。
 
@@ -398,6 +399,26 @@ git diff --check
 结果：Debug 全量构建通过，CTest **221/221** 通过（56.32 秒）。架构检查无新增违规（历史基线 16 项），文档与差异空白检查通过。
 
 - [ ] 本项仅处理对外角色历史的来信展示，不迁移旧实验日志。Mira Maintainers 在启用周期清扫前须核对工具参数及结果、召回候选、在线前文、未选记来信、未结补记和回看登记与清扫的竞争。未做启动性能基准，待有代表性历史负载时测量重开读取成本。真实渠道和模型由 Mira Maintainers 在 B08 隔离部署验证。B05-07 联合验收仍为 **0/5**。
+
+#### B05-05e · 按受理号读过的来信分页不另存正文
+
+2026-12-21，基线 `ded11a7` 加本项变更。Linux x86_64、GCC 13.3、CMake 3.28.3、Debug，隔离目录、受控模型、真实日志、原件库及 SQLite。
+
+- [普通和分组来信](../../tests/m48/m46_outward_inbox_test.cpp#L431)：改前按号读全文后，检查点中仍可找到预览没有的 `end-marker`。[定时回看](../../tests/m48/m47_managed_tasks_test.cpp#L1012)从偏移 5000 读尾页，清扫原件后，检查点中也仍有 `old-tail`。两项新增断言均在改前失败。
+- [对外角色检查点](../../src/model/outward_inbox.cpp#L109)按工具调用号识别按受理号读取的成功结果，不改调用参数和摘要。[两页恢复](../../tests/m48/m46_outward_inbox_test.cpp#L567)在中文字符前分页，读完将模型上下文上限加倍再重开，对比实际模型请求中的两页结果与调用号；检查历次检查点无两页正文。
+- [正式入口](../../tests/m48/m47_managed_tasks_test.cpp#L1086)等待回看轮写完检查点再关闭，核对当轮确实读到尾页。手动清扫后重开，同件重投不增加推理；新输入唤起对外角色时，上一轮读取仍为成功，结果只含 `forgotten` 标记，另一封有效来信仍可见。写回占位后再次重开。
+
+```sh
+cmake --build build/debug -j 10
+ctest --test-dir build/debug -j 4 --output-on-failure
+python3 tools/check_architecture.py
+python3 tools/check_docs.py .
+git diff --check
+```
+
+结果：Debug 全量构建通过，CTest **221/221** 通过（56.23 秒），包括占位再次重开。架构检查无新增违规（历史基线 16 项），文档和差异空白检查通过。
+
+- [ ] 本项不迁移旧实验日志，不启用周期清扫。启用前由 Mira Maintainers 核对外发工具参数等其他副本、召回候选、在线前文、未选记来信、未结补记和回看与清扫的竞争。受控模型不代替真实渠道与模型，由 Mira Maintainers 在 B08 隔离部署复验。B05-07 联合验收仍为 **0/5**。
 
 ### B05-06 · 容量管理与低重要性记忆清理（Completed）
 
