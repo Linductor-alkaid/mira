@@ -558,8 +558,9 @@ class SqliteMemoryStore::Impl final {
                     capacity_->reset_rejection();
                 }
                 auto result = op(db);
-                if (!result && capacity_ && capacity_->rejected())
+                if (!result && capacity_ && capacity_->rejected()) {
                     return storage::memory_capacity_error();
+                }
                 return result;
             },
             timeout);
@@ -1089,10 +1090,6 @@ class SqliteMemoryStore::Impl final {
             return result;
         }
         const std::string scope_key = scope_key_of(mutation.scope);
-        Transaction transaction(db);
-        if (!transaction.valid()) {
-            return store_error(ErrorCode::Internal, "mutation transaction rejected");
-        }
         const auto hold = check_scope_holds(db, mutation.scope, scope_key);
         if (!hold) {
             return hold.error();
@@ -1103,6 +1100,22 @@ class SqliteMemoryStore::Impl final {
             return replay.error();
         if (replay.value())
             return *replay.value();
+
+        // Capacity cleanup is an internal memory operation. It runs before
+        // admitting a new mutation so a full store first tries to forget low
+        // importance records instead of exposing a host-side cleanup route.
+        if (capacity_) {
+            const auto reclaimed = reclaim_capacity(db);
+            if (!reclaimed)
+                return reclaimed.error();
+            if (reclaimed.value().triggered && reclaimed.value().blocked)
+                return storage::memory_capacity_error();
+        }
+
+        Transaction transaction(db);
+        if (!transaction.valid()) {
+            return store_error(ErrorCode::Internal, "mutation transaction rejected");
+        }
 
         if (mutation.type == MemoryMutationType::Add ||
             mutation.type == MemoryMutationType::Supersede ||
@@ -1130,11 +1143,11 @@ class SqliteMemoryStore::Impl final {
             const auto current = capacity_->snapshot();
             if (!current)
                 return current.error();
-            if (current.value().file_bytes >=
-                options_.max_storage_bytes - options_.capacity_reserve_bytes)
-                return storage::memory_capacity_error();
-            capacity_->set_operation_limit(options_.max_storage_bytes -
-                                           options_.capacity_reserve_bytes);
+            // The configured budget is the hard file-byte limit. The reserve
+            // is used for admission/reclamation policy, not as a second hard
+            // limit that would reject writes before the store reaches its
+            // actual budget.
+            capacity_->set_operation_limit(options_.max_storage_bytes);
         }
         if (reserve_legacy) {
             if (auto reserved = reserve_legacy_add(db, *legacy, scope_key); !reserved)
@@ -3022,6 +3035,139 @@ class SqliteMemoryStore::Impl final {
         return PurgeOutcome{};
     }
 
+    struct CapacityReclamationResult final {
+        bool triggered = false;
+        bool blocked = false;
+        std::size_t records_purged = 0;
+        std::uint64_t before_bytes = 0;
+        std::uint64_t after_bytes = 0;
+        std::uint64_t target_bytes = 0;
+    };
+
+    // Reclaim the exclusively-owned memory database when the admission
+    // watermark is reached. The order is the memory-agent's persisted
+    // importance, then age; missing/corrupt values are treated as neutral
+    // rather than as cheap-to-forget data. Each batch uses the same purge
+    // path as natural erasure, then checkpoints WAL and re-measures all four files.
+    // No event count or row count is used as a capacity substitute.
+    [[nodiscard]] Result<CapacityReclamationResult> reclaim_capacity(sqlite3 *db) {
+        CapacityReclamationResult result;
+        if (!capacity_)
+            return result;
+
+        const auto initial = capacity_->snapshot();
+        if (!initial)
+            return initial.error();
+        result.before_bytes = initial.value().file_bytes;
+        result.after_bytes = result.before_bytes;
+        result.target_bytes = options_.max_storage_bytes * 7 / 10;
+        // Keep the configured reserve available for the purge transaction,
+        // WAL checkpoint, and the next admitted write. The resulting cleanup
+        // target is still 70% of the hard file-byte budget.
+        const auto reclamation_watermark =
+            result.target_bytes > options_.capacity_reserve_bytes
+                ? result.target_bytes - options_.capacity_reserve_bytes
+                : 0;
+        if (result.before_bytes < reclamation_watermark)
+            return result;
+        result.triggered = true;
+
+        // Existing databases created without FULL auto-vacuum cannot return
+        // deleted pages without a temporary second database. Do not delete
+        // useful memories merely to discover that the file cannot shrink;
+        // report the capacity block and leave the records intact. New
+        // capacity-bounded stores select FULL auto-vacuum at open.
+        {
+            Statement vacuum_mode(db, "PRAGMA auto_vacuum");
+            if (!vacuum_mode.valid() || sqlite3_step(vacuum_mode.get()) != SQLITE_ROW)
+                return store_error(ErrorCode::Internal, "capacity vacuum mode lookup failed");
+            if (sqlite3_column_int(vacuum_mode.get(), 0) != 1) {
+                result.blocked = true;
+                return result;
+            }
+        }
+
+        // Reclamation may need the reserved headroom for SQLite's journal and
+        // WAL checkpoint. It still cannot grow beyond the configured hard limit.
+        capacity_->reset_rejection();
+        capacity_->set_operation_limit(options_.max_storage_bytes);
+
+        for (;;) {
+            std::vector<std::string> candidates;
+            {
+            Statement query(
+                db,
+                "SELECT id FROM memory_records WHERE status = 'active'"
+                " AND scope_key NOT IN (SELECT scope_key FROM memory_scope_holds"
+                " UNION ALL SELECT scope_key FROM memory_pending_guarded_erasures)"
+                " ORDER BY CASE WHEN importance BETWEEN 0.0 AND 1.0"
+                " THEN importance ELSE 0.5 END ASC, recorded_at ASC, id ASC LIMIT 1");
+                if (!query.valid())
+                return store_error(ErrorCode::Internal,
+                                   "capacity candidate scan failed to prepare");
+                int step = sqlite3_step(query.get());
+                while (step == SQLITE_ROW) {
+                    const auto *id =
+                    reinterpret_cast<const char *>(sqlite3_column_text(query.get(), 0));
+                    if (id != nullptr)
+                        candidates.emplace_back(id);
+                    step = sqlite3_step(query.get());
+                }
+                if (step != SQLITE_DONE)
+                    return store_error(ErrorCode::Internal, "capacity candidate scan failed");
+            }
+            if (candidates.empty()) {
+                result.blocked = result.after_bytes > result.target_bytes;
+                return result;
+            }
+
+            Transaction transaction(db);
+            if (!transaction.valid())
+                return store_error(ErrorCode::Internal,
+                                   "capacity reclamation transaction rejected");
+            bool failed = false;
+            for (const auto &id : candidates) {
+                const auto purged = purge_record(db, id, true, "capacity-reclamation");
+                if (!purged)
+                    return purged.error();
+                if (!purged.value().purged) {
+                    failed = true;
+                    break;
+                }
+                ++result.records_purged;
+            }
+            const auto committed = transaction.commit();
+            if (!committed)
+                return committed.error();
+            if (auto drained = drain_event_payload_erasures(db); !drained)
+                return drained.error();
+            if (failed) {
+                result.blocked = true;
+                const auto current = capacity_->snapshot();
+                if (!current)
+                    return current.error();
+                result.after_bytes = current.value().file_bytes;
+                return result;
+            }
+
+            // Deleting rows creates free pages; checkpointing WAL makes the
+            // post-commit file accounting observable and lets FULL auto-vacuum
+            // return those pages without a second database-sized temporary file.
+            capacity_->reset_rejection();
+            capacity_->set_operation_limit(options_.max_storage_bytes);
+            if (auto checkpoint = storage::exec_sql(
+                    db, "PRAGMA wal_checkpoint(TRUNCATE);");
+                !checkpoint)
+                return checkpoint.error();
+            const auto current = capacity_->snapshot();
+            if (!current)
+                return current.error();
+            result.after_bytes = current.value().file_bytes;
+            if (result.after_bytes <= result.target_bytes)
+                return result;
+        }
+    }
+
     [[nodiscard]] Result<MemoryCompactionResult> compact(sqlite3 *db, const MemoryScope &scope) {
         const auto writable = check_writable();
         if (!writable) {
@@ -3135,6 +3281,22 @@ class SqliteMemoryStore::Impl final {
         }
         if (auto drained = drain_event_payload_erasures(db); !drained)
             return drained.error();
+        if (capacity_) {
+            const auto reclaimed = reclaim_capacity(db);
+            if (!reclaimed)
+                return reclaimed.error();
+            if (reclaimed.value().triggered) {
+                result.capacity_reclamation_triggered = true;
+                result.capacity_reclamation_blocked = reclaimed.value().blocked;
+                result.capacity_records_purged = reclaimed.value().records_purged;
+                result.capacity_before_bytes = reclaimed.value().before_bytes;
+                result.capacity_after_bytes = reclaimed.value().after_bytes;
+                result.capacity_target_bytes = reclaimed.value().target_bytes;
+                if (reclaimed.value().blocked)
+                    result.note =
+                        "capacity cleanup blocked: no safe low-importance records remain";
+            }
+        }
         result.scopes_swept = 1;
         if (result.erasures_failed > 0) {
             result.note =
@@ -3309,6 +3471,22 @@ class SqliteMemoryStore::Impl final {
         }
         if (auto drained = drain_event_payload_erasures(db); !drained)
             return drained.error();
+        if (capacity_) {
+            const auto reclaimed = reclaim_capacity(db);
+            if (!reclaimed)
+                return reclaimed.error();
+            if (reclaimed.value().triggered) {
+                result.capacity_reclamation_triggered = true;
+                result.capacity_reclamation_blocked = reclaimed.value().blocked;
+                result.capacity_records_purged = reclaimed.value().records_purged;
+                result.capacity_before_bytes = reclaimed.value().before_bytes;
+                result.capacity_after_bytes = reclaimed.value().after_bytes;
+                result.capacity_target_bytes = reclaimed.value().target_bytes;
+                if (reclaimed.value().blocked)
+                    result.note =
+                        "capacity cleanup blocked: no safe low-importance records remain";
+            }
+        }
         result.scopes_swept = scopes.size();
         if (deadline_hit) {
             result.more_pending = true;

@@ -156,7 +156,8 @@ Result<sqlite3 *> open_database(const DbOpenOptions &options) {
     const char *probe =
         options.mode == DbOpenMode::ReadWrite
             ? (options.exclusive_owner ? "PRAGMA locking_mode=EXCLUSIVE;PRAGMA temp_store=MEMORY;"
-                                         "PRAGMA mmap_size=0;PRAGMA journal_mode=WAL;"
+                                         "PRAGMA mmap_size=0;PRAGMA auto_vacuum=FULL;"
+                                         "PRAGMA journal_mode=WAL;"
                                        : "PRAGMA journal_mode=WAL;")
             : "PRAGMA query_only=ON;";
     char *probe_error = nullptr;

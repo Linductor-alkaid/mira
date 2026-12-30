@@ -11,7 +11,7 @@
 不靠搜索“好”。这三件事可以共享来源，不能共用一个“本轮完成”标志。确认撤掉的是重复的历史装配和恢复调度，
 不是判断这三件事所需的证据。
 
-**实施进度**：[M48-05](../plans/m48-agent-architecture.md) 已接通事件来源、已结束阶段的后台整理与评分、补记和跨角色召回；[M46 §2.16](../plans/m46-conversation-capability.md) 已验证正式服务重开召回。[时间扫描](../api/managed-conversation.md)默认关闭，窗口和扫描间隔均为正才启用，不等于遗忘清扫。[B05-02a](../plans/b05-memory.md) 已撤 Mira 的部署者专属偏好链，未迁移旧记录，未改 Mirage。[B05-02b-2](memory-continuity.md#2-一条消息可以留下几件事m-01m-02) 由决策智能体修订自我，普通交谈和到期决策共读当前版。[B05-02b-2a](../plans/b05-memory.md) 已删除宿主人格配置、送审及模型注入。下文 §1–3 是旧版审计和当时的裁撤规划，§4–5 的六类记忆、时态、遗忘及容量治理仍须按 B05 验收。
+**实施进度**：[M48-05](../plans/m48-agent-architecture.md) 已接通事件来源、已结束阶段的后台整理与评分、补记和跨角色召回；[M46 §2.16](../plans/m46-conversation-capability.md) 已验证正式服务重开召回。[时间扫描](../api/managed-conversation.md)默认关闭，窗口和扫描间隔均为正才启用，不等于遗忘清扫。[B05-02a](../plans/b05-memory.md) 已撤 Mira 的部署者专属偏好链，未迁移旧记录，未改 Mirage。[B05-02b-2](memory-continuity.md#2-一条消息可以留下几件事m-01m-02) 由决策智能体修订自我，普通交谈和到期决策共读当前版。[B05-02b-2a](../plans/b05-memory.md) 已删除宿主人格配置、送审及模型注入。[B05-05](../plans/b05-memory.md) 已完成自然遗忘及同源事件载荷清理；[B05-06](../plans/b05-memory.md) 已完成 SQLite memory store 的文件字节预算、低重要性优先回收和阻塞结果。下文 §1–3 是旧版审计和当时的裁撤规划，§4–5 的联合服务验收、全局配额和其余边界仍须按 B05-07 验证。
 
 ## 1. 静态事实：两个入口实际装了什么
 
@@ -99,9 +99,10 @@
   [索引默认 19–26](../../src/internal/mira/sqlite_conversation_index.hpp#L19)为 128 会话、4096 分段，[写入 607–626](../../src/storage/sqlite_conversation_index.cpp#L607)检查累计数量。
   [工作和作业各 64](../../src/internal/mira/memory_agent.hpp#L275)则不同：[下一次准入 50–71](../decisions/DEC-335-remove-interaction-memory-path.md)会释放合格绑定，失败等情况保留。
   这是在用资源限制，不是只能记 64 件事；未结工作长期占槽仍有挤占风险。
-- **字节。** §1 打开 `memory.db` 仅指定路径；[预算默认零 87](../../src/internal/mira/sqlite_memory_store.hpp#L87)，[打开 3056](../../src/storage/sqlite_memory_store.cpp#L3056)非零才创建
-  [主库及三个伴随文件的计量 254–271](../../src/storage/memory_capacity_vfs.cpp#L254)。旧版重要性写入针对世界事实和偏好；B05-02a 后只保留[世界事实的验证信号](../../src/storage/sqlite_memory_store.cpp#L3346)。
-  **推断：** 即使打开该预算，也未覆盖其他历史文件；现有过期清扫和分值字段均不能证明全局低分优先清至 70%。
+- **字节。** §1 打开 `memory.db` 仅指定路径；[预算默认零 87](../../src/internal/mira/sqlite_memory_store.hpp#L87)，非零时创建
+  [容量 VFS](../../src/storage/memory_capacity_vfs.cpp#L254)，并以主库、WAL、SHM、rollback journal 四类文件的实际长度求和。
+  B05-06 已在 `apply()` 内自动按重要性升序回收并复测到预算 70%；新建受限库使用 `auto_vacuum=FULL`，旧非 FULL 库
+  明确阻塞而不盲删。**边界：** 这仍不是 ArtifactStore、EventStore、目录或文件系统全局配额；完整服务联合验收和全局边界仍待 B05-07。
 
 ## 3. 裁撤规划与影响（M43 确认，实施进度见 B05）
 

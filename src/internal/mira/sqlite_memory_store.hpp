@@ -86,6 +86,8 @@ struct SqliteMemoryStoreOptions final {
     // unbounded behavior. Does not include artifacts, events or filesystem
     // block/directory overhead. Existing oversized files fail open unchanged.
     std::uint64_t max_storage_bytes = 0;
+    // Headroom kept below the 70% reclamation target for purge/WAL
+    // checkpoint work and the next admitted mutation.
     std::uint64_t capacity_reserve_bytes = 64 * 1024;
 
     [[nodiscard]] Result<void> validate() const;

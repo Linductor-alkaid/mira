@@ -550,6 +550,15 @@ struct MemoryCompactionResult final {
     // visible, never a silent skip; the record stays whole and the next
     // pass retries it.
     std::size_t erasures_failed = 0;
+    // Capacity reclamation is driven by the measured SQLite file bytes, not
+    // by record counts. These fields make a triggered cleanup and a blocked
+    // cleanup visible to the caller.
+    bool capacity_reclamation_triggered = false;
+    bool capacity_reclamation_blocked = false;
+    std::size_t capacity_records_purged = 0;
+    std::uint64_t capacity_before_bytes = 0;
+    std::uint64_t capacity_after_bytes = 0;
+    std::uint64_t capacity_target_bytes = 0;
     // Distinct scopes this sweep acted on.
     std::size_t scopes_swept = 0;
     // A bounded pass stopped at its bound and more work remains: the
