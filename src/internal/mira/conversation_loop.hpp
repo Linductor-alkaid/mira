@@ -113,6 +113,9 @@ struct ConversationLoopResult final {
     // it is not a second copy of the durable conversation state.
     std::vector<ModelInputItem> last_request_history{};
 
+    // Only this run's durable outward tool receipts. The event log owns recovery.
+    std::vector<EventId> publication_receipts{};
+
     // Durable ConversationSettled append, when the configured store confirms it.
     // Consumers must still validate outcome and linked answer evidence.
     std::optional<AppendReceipt> settlement_receipt{};

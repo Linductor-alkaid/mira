@@ -1,7 +1,6 @@
 #include "service_storage.hpp"
 
 #include <kairo/executor.hpp>
-#include <mira/behavior_experience.hpp>
 #include <mira/sqlite_commitment_service.hpp>
 #include <mira/tool_catalog.hpp>
 
@@ -158,57 +157,7 @@ Result<void> reconcile_publications(const ServiceConfig &config, const ServiceSt
         if (!recorded)
             return recorded.error();
         work.resolve(publication, state == DeliveryState::Delivered);
-        work.unrecorded_publications.emplace(recorded.value().event_id, operation);
-    }
-    return {};
-}
-
-// A late result can arrive after the last role settlement, or without one at all.
-// Store the confirmed outcome, not a reconstruction of the original message.
-Result<void> remember_publications(const ServiceStorage &storage, const PendingWork &work) {
-    for (const auto &[resolution, operation] : work.unrecorded_publications) {
-        auto found = storage.events->find(resolution);
-        if (!found)
-            return found.error();
-        if (!found.value() || found.value()->payload.type != "MiraExternalPublicationResolved")
-            return service_error(ErrorCode::DataLoss, "missing publication resolution");
-        const auto &event = *found.value();
-        auto experience = project_behavior_experience({&event, 1});
-        if (!experience)
-            return experience.error();
-
-        // The SQLite mutation receipt survives a stop between apply and acknowledgement.
-        MemoryMutation mutation;
-        mutation.id = MutationId{operation.value};
-        mutation.scope = {MemoryScopeKind::Agent, "mira", storage.principal.tenant_id.to_string()};
-        auto &record = mutation.proposed;
-        record.id = MemoryId{operation.value};
-        record.kind = MemoryKind::Episode;
-        record.scope = mutation.scope;
-        record.statement =
-            experience.value().front().summary + " (operation " + operation.to_string() + ")";
-        record.recorded_at =
-            std::chrono::time_point_cast<std::chrono::system_clock::duration>(event.timestamp.wall);
-        record.validity.valid_from = record.recorded_at;
-        record.verification = MemoryVerification::Verified;
-        record.confidence = 1.0F;
-        record.provenance = {EventId{operation.value}, resolution};
-        mutation.evidence = record.provenance;
-        auto applied = storage.memory->apply(mutation);
-        if (!applied)
-            return applied.error();
-        if (applied.value().record != record.id ||
-            applied.value().applied != MemoryMutationType::Add)
-            return service_error(ErrorCode::DataLoss, "publication memory receipt mismatch");
-        const JsonValue detail{JsonValue::Object{{"resolution_event_id", resolution.to_string()}}};
-        auto noted = storage.events->append(
-            {EventId::generate(),
-             storage.runtime_id,
-             event.session_id,
-             event.task_id,
-             {"MiraExternalPublicationRemembered", to_json_string(detail), EventClass::Critical}});
-        if (!noted)
-            return noted.error();
+        work.unrecorded_publications.insert(recorded.value().event_id);
     }
     return {};
 }
@@ -259,7 +208,11 @@ ExternalPublisher channel_publisher(const ServiceConfig &config, const ServiceSt
             return previous.error();
         if (previous.value())
             return service_error(ErrorCode::ExecutionUncertain, "publication already attempted");
-        auto body = store_original(*store, to_json_string(JsonValue{request.content}));
+        const JsonValue original{JsonValue::Object{{"source", target->source},
+                                                   {"channel", target->channel},
+                                                   {"destination", target->destination},
+                                                   {"content", request.content}}};
+        auto body = store_original(*store, to_json_string(original));
         if (!body)
             return body.error();
         JsonValue::Object fields{{"operation_id", context.operation.to_string()},
@@ -436,8 +389,10 @@ Result<ServiceAgents> ServiceAgents::assemble(const ServiceConfig &config,
         return work.error();
     if (auto checked = reconcile_publications(config, storage, work.value()); !checked)
         return checked.error();
-    if (auto remembered = remember_publications(storage, work.value()); !remembered)
-        return remembered.error();
+    if (auto saved = remember_publications(*storage.events, *storage.artifacts, *storage.memory,
+                                           work.value().unrecorded_publications);
+        !saved)
+        return saved.error();
     ServiceAgents agents{storage.role_config(), storage.task_config(), storage.memory_config(),
                          std::move(work.value().inputs)};
     for (const auto &[name, zone] : config.time_zones) {
@@ -477,7 +432,9 @@ Result<ServiceAgents> ServiceAgents::assemble(const ServiceConfig &config,
                 order->active_sources.insert(std::move(entry.mapped()));
         };
     }
-    loop.outward_settled = [order = storage.order, changed = config.changed] {
+    loop.outward_settled = [order = storage.order, changed = config.changed, log = storage.events,
+                            store = storage.artifacts, memory = storage.memory](
+                               const std::vector<EventId> &receipts) -> Result<void> {
         {
             const std::lock_guard guard(order->mutex);
             order->active_sources.clear();
@@ -487,6 +444,7 @@ Result<ServiceAgents> ServiceAgents::assemble(const ServiceConfig &config,
                 changed();
             } catch (...) { /* Hints never invalidate settlement. */
             }
+        return remember_publications(*log, *store, *memory, receipts);
     };
     loop.decision = std::move(decision).value();
     agents.tasks.models = std::move(task).value();

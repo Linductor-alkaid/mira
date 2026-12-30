@@ -93,6 +93,11 @@ class ManagedConversation::Service final : public ManagedConversation {
         auto pending = storage_.pending_work();
         if (!pending)
             return pending.error();
+        if (auto saved =
+                remember_publications(*storage_.events, *storage_.artifacts, *storage_.memory,
+                                      pending.value().unrecorded_publications);
+            !saved)
+            return saved.error();
         CloseReport report{CloseState::Closed, pending.value().inputs.size(), {}};
         for (const auto &[operation, publication] : pending.value().publications)
             report.pending_effects.push_back(operation);

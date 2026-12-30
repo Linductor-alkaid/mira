@@ -1,5 +1,6 @@
 #include "service_storage.hpp"
 
+#include <mira/memory_consolidation.hpp>
 #include <mira/sqlite_commitment_service.hpp>
 
 #include <algorithm>
@@ -86,13 +87,17 @@ ExternalAgentMessage stored_input(EventId id, const ArtifactDescriptor &original
 }
 
 // The loop records immediate results; only a later lookup has its own receipt.
-std::optional<OperationId> resolved_publication(const EventPayload &payload,
-                                                bool delivered_only = false) {
+struct PublicationResult {
+    OperationId operation;
+    bool delivered;
+};
+std::optional<PublicationResult> resolved_publication(const EventPayload &payload) {
     if (payload.type != "ToolExecuted" && payload.type != "MiraExternalPublicationResolved")
         return {};
     const auto data = parse_json(payload.data);
     if (!data)
         return {};
+    bool delivered = false;
     const auto *detail = &data.value();
     if (payload.type == "ToolExecuted") {
         const auto *role = detail->find("agent_role");
@@ -103,17 +108,20 @@ std::optional<OperationId> resolved_publication(const EventPayload &payload,
         const auto *failed = detail->find("failed");
         const auto *uncertain = detail->find("execution_uncertain");
         if (!name || *name != JsonValue{"publish_external"} || !failed || !failed->is_boolean() ||
-            (delivered_only && failed->as_boolean() != false) ||
             (uncertain && uncertain->as_boolean() != false))
             return {};
+        delivered = !*failed->as_boolean();
     } else {
         const auto *state = detail->find("state");
-        if (!state || (*state != JsonValue{"delivered"} &&
-                       (delivered_only || *state != JsonValue{"not_sent"})))
+        if (!state || (*state != JsonValue{"delivered"} && *state != JsonValue{"not_sent"}))
             return {};
+        delivered = *state == JsonValue{"delivered"};
     }
     const auto *id = detail->find("operation_id");
-    return id && id->as_string() ? OperationId::parse(*id->as_string()) : std::nullopt;
+    const auto op = id && id->as_string() ? OperationId::parse(*id->as_string()) : std::nullopt;
+    if (!op)
+        return {};
+    return PublicationResult{*op, delivered};
 }
 } // namespace
 
@@ -214,25 +222,21 @@ Result<PendingWork> ServiceStorage::pending_work() {
                 if (!receipt || !work.unrecorded_publications.erase(*receipt))
                     return service_error(ErrorCode::DataLoss, "invalid publication memory receipt");
             } else if (event.runtime_id == runtime_id &&
-                       type == "MiraExternalPublicationResolved") {
-                const auto operation = resolved_publication(event.payload);
+                       (type == "MiraExternalPublicationResolved" ||
+                        (type == "ToolExecuted" && !work.publications.empty()))) {
+                const auto outcome = resolved_publication(event.payload);
                 const auto prepared =
-                    operation ? work.publications.find(*operation) : work.publications.end();
-                if (prepared == work.publications.end() || prepared->second.task != event.task_id)
+                    outcome ? work.publications.find(outcome->operation) : work.publications.end();
+                if (prepared == work.publications.end()) {
+                    if (type == "ToolExecuted")
+                        continue; // unrelated tool, unprepared rejection or uncertain effect
                     return service_error(ErrorCode::DataLoss, "unmatched publication resolution");
-                work.unrecorded_publications.emplace(event.event_id, *operation);
-                work.resolve(prepared->second,
-                             resolved_publication(event.payload, true).has_value());
-                work.publications.erase(prepared);
-            } else if (!work.publications.empty() && event.runtime_id == runtime_id) {
-                if (auto resolved = resolved_publication(event.payload)) {
-                    auto prepared = work.publications.find(*resolved);
-                    if (prepared != work.publications.end()) {
-                        work.resolve(prepared->second,
-                                     resolved_publication(event.payload, true).has_value());
-                        work.publications.erase(prepared);
-                    }
                 }
+                if (prepared->second.task != event.task_id)
+                    return service_error(ErrorCode::DataLoss, "publication task mismatch");
+                work.unrecorded_publications.insert(event.event_id);
+                work.resolve(prepared->second, outcome->delivered);
+                work.publications.erase(prepared);
             }
         }
         query.after_sequence = page.value().scanned_through;
@@ -368,12 +372,100 @@ Result<JsonValue> read_json(const FileArtifactStore &artifacts, const ArtifactDe
     return parse_json(raw, {.max_document_bytes = raw.size(), .max_string_bytes = raw.size()});
 }
 
+// History and memory must refer to the actual target, even after its route is removed.
+Result<std::pair<ArtifactRef, std::string>> publication_original(const FileArtifactStore &store,
+                                                                 const JsonValue &prepared) {
+    const auto *body = prepared.find("body");
+    auto ref = body ? sensitive_json_artifact(*body) : std::nullopt;
+    if (!ref)
+        return service_error(ErrorCode::DataLoss, "missing publication original");
+    auto raw = read_json(store, *ref);
+    if (!raw)
+        return raw.error();
+    const auto text = [&](const char *key) {
+        const auto *field = raw.value().find(key);
+        return field ? field->as_string() : nullptr;
+    };
+    const auto *source = text("source"), *channel = text("channel"),
+               *destination = text("destination"), *content = text("content");
+    const auto *route = prepared.find("route_digest"), *digest = prepared.find("content_digest");
+    if (!source || !channel || !destination || !content || !route || !digest ||
+        *route != JsonValue{route_digest({*source, *channel, *destination})} ||
+        *digest != JsonValue{digest_string(*content).to_string()})
+        return service_error(ErrorCode::DataLoss,
+                             "publication original does not match preparation");
+    return std::pair{
+        ArtifactRef{ref->id, ref->digest, ref->byte_size, ref->media_type, ref->sensitivity},
+        *content};
+}
+
 bool matches(const JsonValue &message, const HostRoute &route) {
     const auto *input = message.find("input");
     const auto *id = input ? input->find("input_id") : nullptr;
     return id && id->as_string() && *input == reference({route, *id->as_string()});
 }
 } // namespace
+
+Result<void> remember_publication(FileEventStore &events, const FileArtifactStore &artifacts,
+                                  IMemory &memory, EventId receipt) {
+    const auto found = events.find(receipt);
+    if (!found)
+        return found.error();
+    if (!found.value())
+        return service_error(ErrorCode::DataLoss, "missing publication result");
+    const auto &event = *found.value();
+    const auto outcome = resolved_publication(event.payload);
+    if (!outcome)
+        return {}; // An uncertain tool result is not a delivery fact.
+    const auto operation = outcome->operation;
+    const EventId source{operation.value};
+    const auto prior = events.find(source);
+    if (!prior)
+        return prior.error();
+    if (!prior.value() && !outcome->delivered && event.payload.type == "ToolExecuted")
+        return {}; // Tool rejected before an actual route was selected.
+    if (!prior.value() || prior.value()->payload.type != "MiraExternalPublicationPrepared" ||
+        prior.value()->runtime_id != event.runtime_id || prior.value()->task_id != event.task_id ||
+        prior.value()->session_id != event.session_id ||
+        prior.value()->session_sequence >= event.session_sequence)
+        return service_error(ErrorCode::DataLoss, "unmatched publication evidence");
+    const auto prepared = parse_json(prior.value()->payload.data);
+    if (!prepared)
+        return prepared.error();
+    auto original = publication_original(artifacts, prepared.value());
+    if (!original)
+        return original.error();
+
+    MemoryCandidate item;
+    item.immutable_add_id = MutationId{operation.value};
+    item.evidence = {source, receipt};
+    auto &record = item.proposed;
+    record.id = MemoryId{operation.value};
+    record.kind = MemoryKind::Episode;
+    record.statement = std::string("publish_external confirmed: ") +
+                       (outcome->delivered ? "delivered" : "not_sent") + " (operation " +
+                       operation.to_string() + ")";
+    record.evidence = original.value().first;
+    record.verification = MemoryVerification::Verified;
+    record.confidence = 1.0F;
+    const MemoryScope scope{MemoryScopeKind::Agent, "mira", event.runtime_id.to_string()};
+    auto report =
+        MemoryConsolidator{}.consolidate_candidates(memory, {item}, scope, event.timestamp);
+    if (!report)
+        return report.error();
+    if (report.value().count_of(CandidateDisposition::Applied) != 1)
+        return service_error(ErrorCode::Unavailable, "publication memory write incomplete");
+    const JsonValue detail{JsonValue::Object{{"resolution_event_id", receipt.to_string()}}};
+    auto noted = events.append(
+        {EventId::generate(),
+         event.runtime_id,
+         event.session_id,
+         event.task_id,
+         {"MiraExternalPublicationRemembered", to_json_string(detail), EventClass::Critical}});
+    if (!noted)
+        return noted.error();
+    return {};
+}
 
 Result<std::vector<WorkView>> ServiceStorage::progress(const ServiceConfig &config,
                                                        const HostRoute &route, Id128 acceptance,
@@ -485,8 +577,9 @@ Result<HistoryPage> ServiceStorage::history(const ServiceConfig &config, const H
                     return service_error(ErrorCode::DataLoss, "missing input body");
                 result.entries.push_back(to_json_string(JsonValue::Object{
                     {"acceptance", entry.event_id.to_string()}, {"content", *content}}));
-            } else if (auto operation = resolved_publication(entry.payload, true)) {
-                auto prior = events->find(EventId{operation->value});
+            } else if (auto outcome = resolved_publication(entry.payload);
+                       outcome && outcome->delivered) {
+                auto prior = events->find(EventId{outcome->operation.value});
                 if (!prior)
                     return prior.error();
                 if (!prior.value() ||
@@ -497,15 +590,12 @@ Result<HistoryPage> ServiceStorage::history(const ServiceConfig &config, const H
                 const auto *bound = prepared ? prepared.value().find("route_digest") : nullptr;
                 if (!bound || *bound != JsonValue{target})
                     continue;
-                const auto *body = prepared.value().find("body");
-                auto ref = body ? sensitive_json_artifact(*body) : std::nullopt;
-                if (!ref)
-                    return service_error(ErrorCode::DataLoss, "missing publication body");
-                auto content = read_json(*artifacts, *ref);
-                if (!content)
-                    return content.error();
-                result.entries.push_back(to_json_string(JsonValue::Object{
-                    {"operation", operation->to_string()}, {"content", content.value()}}));
+                auto original = publication_original(*artifacts, prepared.value());
+                if (!original)
+                    return original.error();
+                result.entries.push_back(
+                    to_json_string(JsonValue::Object{{"operation", outcome->operation.to_string()},
+                                                     {"content", original.value().second}}));
             } else
                 continue;
             if (result.entries.size() == 64 &&

@@ -34,8 +34,24 @@ struct PendingWork final {
     }
     std::vector<ExternalAgentMessage> inputs;
     std::map<OperationId, Publication> publications;
-    std::map<EventId, OperationId> unrecorded_publications; // resolution -> original operation
+    std::set<EventId> unrecorded_publications; // definite tool or lookup receipts
 };
+
+[[nodiscard]] Result<void> remember_publication(FileEventStore &, const FileArtifactStore &,
+                                                IMemory &, EventId receipt);
+
+// A failed write must not hold up unrelated receipts. The journal keeps each missing ack.
+[[nodiscard]] Result<void> remember_publications(FileEventStore &events,
+                                                 const FileArtifactStore &artifacts,
+                                                 IMemory &memory, const auto &receipts) {
+    Result<void> result;
+    for (auto receipt : receipts) {
+        auto saved = remember_publication(events, artifacts, memory, receipt);
+        if (!saved && result)
+            result = saved.error();
+    }
+    return result;
+}
 
 // Volatile index of accepted originals not yet shown. Rebuilt from pending_work
 // on open. Never hold this mutex across storage, platform or model calls.

@@ -820,7 +820,13 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
             auto executed = batch.execute(
                 context, record.summary, driver.inbox,
                 [&](const char *type, JsonValue detail) {
-                    emit(spec, type, std::move(detail), EventClass::State);
+                    const auto *wire = detail.find("wire_name");
+                    const bool publication = spec.role == AgentRole::Outward &&
+                                             std::string_view{type} == "ToolExecuted" && wire &&
+                                             *wire == JsonValue{"publish_external"};
+                    auto logged = emit(spec, type, std::move(detail), EventClass::State);
+                    if (publication && logged)
+                        result.publication_receipts.push_back(logged->event_id);
                 },
                 [&](const ToolProposal &proposal, const ToolExecutionRecord *receipt,
                     bool skipped) {

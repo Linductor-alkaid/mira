@@ -332,16 +332,23 @@ MemoryConsolidator::consolidate_candidates(IMemory &memory, std::vector<MemoryCa
             continue;
         }
 
-        if (candidate.immutable_add_id &&
-            (candidate.immutable_add_id->is_nil() || proposed.kind != MemoryKind::SkillHint ||
-             candidate.model_assisted || proposed.source_namespace ||
-             proposed.verification != MemoryVerification::Observed ||
-             candidate.evidence.size() != 1 || candidate.evidence != proposed.provenance ||
-             candidate.evidence.front().is_nil())) {
-            entry.disposition = CandidateDisposition::RejectedInvalid;
-            entry.reason_code = "invalid-immutable-skill-hint";
-            report.entries.push_back(std::move(entry));
-            continue;
+        if (candidate.immutable_add_id) {
+            const auto id = *candidate.immutable_add_id;
+            const bool skill = proposed.kind == MemoryKind::SkillHint &&
+                               proposed.verification == MemoryVerification::Observed &&
+                               candidate.evidence.size() == 1;
+            const bool publication = proposed.kind == MemoryKind::Episode &&
+                                     proposed.verification == MemoryVerification::Verified &&
+                                     proposed.evidence && candidate.evidence.size() == 2 &&
+                                     candidate.evidence.front().value == id.value &&
+                                     proposed.id.value == id.value;
+            if (id.is_nil() || candidate.model_assisted || proposed.source_namespace ||
+                (!skill && !publication)) {
+                entry.disposition = CandidateDisposition::RejectedInvalid;
+                entry.reason_code = "invalid-immutable-source";
+                report.entries.push_back(std::move(entry));
+                continue;
+            }
         }
 
         // 1. Forbidden content never persists.
@@ -684,6 +691,14 @@ MemoryConsolidator::consolidate_candidates(IMemory &memory, std::vector<MemoryCa
             continue;
         }
         auto applied = memory.apply(mutation);
+        if (candidate.immutable_add_id && proposed.kind == MemoryKind::Episode) {
+            if (!applied)
+                return applied.error();
+            if (applied.value().record != proposed.id ||
+                applied.value().applied != MemoryMutationType::Add)
+                return make_memory_error(MemoryDomainCode::InvalidMutation,
+                                         "immutable add receipt mismatch");
+        }
         if (!applied) {
             entry.disposition = CandidateDisposition::RejectedConflict;
             entry.reason_code = "store-rejected-mutation";

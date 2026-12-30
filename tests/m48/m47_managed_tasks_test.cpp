@@ -469,6 +469,76 @@ int recurring_delivery() {
     MIRA_CHECK(receipt(requests.back()) && receipt(requests.back())->failed);
     return 0;
 }
+
+// An incoming message is not the address of the action the outward agent chooses.
+int remember_direct_delivery() {
+    PublicDeployment d;
+    d.script.outward->script = {publish_external_call("other", "private-reply"),
+                                text_response("not a publication")};
+    OperationId operation;
+    int sends = 0, lookups = 0;
+    d.config.channel.send = [&](const HostRoute &route, std::string_view body,
+                                const OperationContext &ctx, const PublicationHandoff &handoff) {
+        ++sends;
+        if (route != d.other || body != "private-reply" || !handoff())
+            return DeliveryState::NotSent;
+        operation = ctx.operation;
+        return DeliveryState::Delivered;
+    };
+    d.config.channel.lookup = [&](const HostRoute &, OperationId, const HostWait &) {
+        ++lookups;
+        return DeliveryState::Unknown;
+    };
+    auto opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened &&
+               completed(*opened.value(), opened.value()->receive(d.first, wait_limit())));
+    MIRA_CHECK(wait_logged(d, "MiraExternalPublicationRemembered"));
+    auto alice = opened.value()->history(d.chat, "", wait_limit());
+    auto bob = opened.value()->history(d.other, "", wait_limit());
+    MIRA_CHECK(alice && alice.value().entries.size() == 1 &&
+               alice.value().entries.front().find(d.first.text) != std::string::npos);
+    MIRA_CHECK(bob && bob.value().entries.size() == 1 &&
+               bob.value().entries.front().find("private-reply") != std::string::npos);
+    MIRA_CHECK(opened.value()->close(wait_limit()));
+    MIRA_CHECK(!operation.is_nil());
+    // Role checkpoints retain tool arguments for continuity. Delivery events do not.
+    std::ifstream events(journal(d), std::ios::binary);
+    for (std::string line; std::getline(events, line);)
+        if (line.find("private-reply") != std::string::npos)
+            MIRA_CHECK(line.find("MiraAgentRoleCheckpoint") != std::string::npos);
+    events.close();
+
+    // The memory write survived, its acknowledgement did not.
+    MIRA_CHECK(interrupt_after(d, "ToolExecuted"));
+    MIRA_CHECK(!logged(journal(d), "MiraExternalPublicationRemembered"));
+    opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened && logged(journal(d), "MiraExternalPublicationRemembered"));
+    MIRA_CHECK(opened.value()->close(wait_limit()));
+    MIRA_CHECK(sends == 1 && lookups == 0 && d.script.inferred == 2);
+    auto storage = ServiceStorage::open(d.config);
+    MIRA_CHECK(storage);
+    const MemoryScope scope{MemoryScopeKind::Agent, "mira", d.config.agent_id.to_string()};
+    auto stored = storage.value().memory->get(MemoryId{operation.value}, scope);
+    MIRA_CHECK(stored && stored.value() && stored.value()->version == 1 &&
+               stored.value()->evidence);
+    const auto &ref = *stored.value()->evidence;
+    auto raw = storage.value().artifacts->open({ref.id,
+                                                ref.digest,
+                                                ref.byte_size,
+                                                ref.media_type,
+                                                ArtifactEncoding::Utf8,
+                                                ref.sensitivity,
+                                                {1, 0}});
+    MIRA_CHECK(raw);
+    const auto &bytes = raw.value().bytes();
+    auto original = parse_json({reinterpret_cast<const char *>(bytes.data()), bytes.size()});
+    const JsonValue expected{JsonValue::Object{{"source", d.other.source},
+                                               {"channel", d.other.channel},
+                                               {"destination", d.other.destination},
+                                               {"content", "private-reply"}}};
+    MIRA_CHECK(original && original.value() == expected);
+    return 0;
+}
 } // namespace
 int main() {
     MIRA_CHECK(direct_replies() == 0);
@@ -476,6 +546,7 @@ int main() {
     MIRA_CHECK(cancel_delegation() == 0);
     MIRA_CHECK(resume_goal(false) == 0);
     MIRA_CHECK(resume_goal(true) == 0);
+    MIRA_CHECK(remember_direct_delivery() == 0);
     MIRA_CHECK(reconcile_delivery() == 0);
     MIRA_CHECK(recurring_delivery() == 0);
     MIRA_CHECK(change_at_handoff(false) == 0);

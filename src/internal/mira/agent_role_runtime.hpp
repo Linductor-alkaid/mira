@@ -71,9 +71,9 @@ struct AgentRoleLoopConfig final {
     // chooses an explicit policy; this is not a forgetting or capacity timer.
     std::chrono::milliseconds memory_time_window{};
     std::chrono::milliseconds memory_time_scan_interval{};
-    // Optional until the deployment has a validated outward capability. When
-    // present, only the Outward role receives the publish_external tool.
-    std::function<void()> outward_settled{};
+    // Clear the active sources and record the outward run's publication receipts.
+    std::function<Result<void>(const std::vector<EventId> &)> outward_settled{};
+    // Only the Outward role receives the configured publish_external tool.
     ExternalPublisher external_publisher;
     // Both preview and explicit reading resolve the same acceptance in this deployment.
     std::function<Result<std::string>(EventId)> read_input;
@@ -299,7 +299,7 @@ class AgentRoleRuntime final : public std::enable_shared_from_this<AgentRoleRunt
     std::weak_ptr<TaskAgentRuntime> task_runtime_;
     std::optional<Error> restore_error_;
     std::shared_ptr<IContextRetriever> context_retriever_;
-    std::function<void()> outward_settled_;
+    std::function<Result<void>(const std::vector<EventId> &)> outward_settled_;
     ExternalPublisher external_publisher_;
     std::function<Result<std::string>(EventId)> read_input_;
     RetrievalBudget context_retrieval_budget_{};

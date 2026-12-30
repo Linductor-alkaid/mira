@@ -1013,8 +1013,15 @@ void AgentRoleRuntime::run_turn(ActiveRoleLoop &active, kairo::StopToken stop) {
             recorded =
                 role_error(ErrorCode::Internal, "role settlement recording raised an exception");
         }
-        if (recorded && spec.role == AgentRole::Outward && outward_settled_)
-            outward_settled_();
+        if (recorded && spec.role == AgentRole::Outward && outward_settled_) {
+            const std::vector<EventId> empty;
+            auto saved = outward_settled_(result ? result.value().publication_receipts : empty);
+            if (!saved)
+                (void)append_event(
+                    "MiraAgentRoleMemoryRecordFailed",
+                    JsonValue::Object{{"role", "outward"}, {"reason", saved.error().safe_message}},
+                    context, spec.task_id);
+        }
         Result<void> memory_recorded;
         if (recorded && !stop.stop_requested() && result &&
             result.value().outcome != ConversationOutcome::Cancelled &&

@@ -1,6 +1,6 @@
 # Mira 记忆、历史与未结工作
 
-> 状态：Accepted · 版本：1.5 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Accepted · 版本：1.6 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
 > 范围：[M42-04](../plans/m42-target-architecture.md) · 依据：[产品基线 §2–4](product-requirements.md)、[状态所有权](target-architecture.md)、[收件](host-intake.md)、[执行交接](task-handoff.md) · 决策：[DEC-298](../decisions/DEC-298-memory-continuity.md)
 
@@ -67,9 +67,11 @@
 
 ## 3. 已送达但没有补完，重开做什么（I-04、G-02、M-02）
 
-**已接线的部分（[M46-04m](../plans/m46-conversation-capability.md)）**：重开查明的外发结果可能晚于上次整理，也可能根本没有对应的工具结算。[部署装配](../../src/host/service_storage.cpp)以准备记录和查证回执为依据，按原操作号把确认结果写成一项可检索的 `Episode`。查明时间不冒充送达时间。写入成功才在原日志追加 `MiraExternalPublicationRemembered`，引用查证事件。若中断在两次写入之间，下次装配沿用同一操作号命中[记忆写入凭据](../../src/storage/sqlite_memory_store.cpp)，只补日志。已结清的事项不因记忆被遗忘而重新打开。
+**已接线的部分（[B05-01a](../plans/b05-memory.md)）**：对外角色结算时，Mira 取本轮 `publish_external` 的 `ToolExecuted`；重开查明的结果取 `MiraExternalPublicationResolved`。两者都按原操作匹配准备事件，核对实际目标和正文摘要，再经[同一归并路径](../../src/host/service_intake.cpp)写成一项可检索的经历。已送达和明确未发分开记录，只有已送达进入已说历史。未明仍待查，没有选定目标的工具拒绝不构成交付。必记不等窗口整理或模型选记，记录时间取结果事件时间，不推断真实送达时刻。
 
-该项记录只证明操作结果，不包含收件人、正文或承诺，也不更改已经生成的历史摘要。下文是完整目标，不是本次联验范围。
+记忆与历史共用包含实际来源、渠道、目的地和正文的敏感原件。经历摘要只含状态和操作号，来源是准备和结果两项事件；若涉及约定，版本仍在准备记录中。不会用最后一封来信代替实际收件人，也不从交付推断已经履约。角色工作历史的检查点仍可能保存工具参数，其同源清理待 B05-05。
+
+写入成功才追加 `MiraExternalPublicationRemembered`，引用结果事件。记忆失败不改交付结果，关闭或重开从同一日志找缺项；若中断在两次写入之间，沿用原操作号命中[记忆写入凭据](../../src/storage/sqlite_memory_store.cpp)，只补完成标记，不再查证或发送。已结清事项不因记忆被遗忘而重新打开。下文是完整目标，不是本次联验范围。
 
 这里以“决定安排，且以答复送达为登记条件”为例。不是所有发言都产生承诺，也不是所有目标都等送达。
 自主意向可直接登记。**让未结工作能由原事实找回，不靠事后成功入队。**
