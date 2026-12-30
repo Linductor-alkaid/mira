@@ -1029,8 +1029,136 @@ int recall_goal(bool autonomous) {
     MIRA_CHECK(!logged(journal(d), "MiraGoalTaskStarted") && d.script.memory_calls == 0);
     return 0;
 }
+int expire_incoming(bool revisit) {
+    PublicDeployment d;
+    const HostRoute elsewhere{d.chat.source, d.chat.channel, "elsewhere"};
+    d.config.routes.push_back(elsewhere);
+    d.script.outward->blocked = revisit;
+    d.script.outward->script = {text_response("noted"), text_response("noted")};
+    const std::string prefix(5000, 'a');
+    const InboundMessage first{{d.chat, "1"}, prefix + "old-tail", {}};
+    const InboundMessage other{{d.other, "1"}, prefix + "live-tail", {}};
+    auto opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened);
+    const auto received = opened.value()->receive(first, wait_limit());
+    if (revisit) {
+        auto &probe = *d.script.outward;
+        MIRA_CHECK(received.acceptance && probe.wait_entered());
+        auto args = to_json_string(
+            JsonValue::Object{{"recipient", "self"},
+                              {"input_reference", received.acceptance->to_string()},
+                              {"send_at_unix_nanos", wall_nanos(Timestamp::now().wall + 2s)}});
+        {
+            std::lock_guard lock(probe.mutex);
+            probe.script.insert(probe.script.begin(), commitment_tool_call("send_message", args));
+            probe.script.push_back(text_response("revisited"));
+        }
+        probe.release();
+    }
+    MIRA_CHECK(completed(*opened.value(), received));
+    const auto live = opened.value()->receive(other, wait_limit());
+    MIRA_CHECK(completed(*opened.value(), live));
+    MIRA_CHECK(opened.value()->close(wait_limit()));
+
+    d.script.record_page = [](const JsonValue::Array &events) -> JsonValue {
+        for (const auto &event : events) {
+            if (!event.find("data")->find("speaker"))
+                continue;
+            JsonValue episode = JsonValue::Object{
+                {"kind", "episode"},
+                {"text", "ambermarker"},
+                {"subject", ""},
+                {"value", ""},
+                {"citations", JsonValue::Array{*event.find("index")}},
+                {"importance", JsonValue::Object{{"uniqueness", 0.9}, {"mira_relevance", 0.8}}}};
+            return JsonValue::Object{{"memories", JsonValue::Array{episode}}};
+        }
+        return JsonValue::Object{{"memories", JsonValue::Array{}}};
+    };
+    d.config.memory_time_window = 1ms;
+    d.config.memory_time_scan_interval = 50ms;
+    opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened && wait_logged(d, "MiraAgentRoleMemoryTimeWindowRecorded"));
+    MIRA_CHECK(opened.value()->close(wait_limit()) && d.script.memory_calls == 1);
+    d.config.memory_time_window = d.config.memory_time_scan_interval = 0ms;
+    MIRA_CHECK(memory_sql(d, "UPDATE memory_records SET expires_at=recorded_at+1 "
+                             "WHERE statement='ambermarker'"));
+    auto storage = ServiceStorage::open(d.config);
+    MIRA_CHECK(storage);
+    const auto accepted = storage.value().events->find(EventId{*received.acceptance});
+    MIRA_CHECK(accepted && accepted.value());
+    const auto ref = sensitive_json_artifact(parse_json(accepted.value()->payload.data).value());
+    MIRA_CHECK(ref);
+    const auto digest = ref->digest.to_string();
+    const auto file = journal(d).parent_path().parent_path() / "artifacts" / "objects" /
+                      digest.substr(0, 2) / digest.substr(2, 2) / digest;
+    std::filesystem::rename(file, file.string() + ".hidden");
+    const auto missing = storage.value().history(d.config, d.chat, "", wait_limit());
+    std::filesystem::rename(file.string() + ".hidden", file);
+    MIRA_CHECK(!missing && missing.error().code == ErrorCode::DataLoss);
+    const auto swept = storage.value().memory->sweep({});
+    MIRA_CHECK(swept && swept.value().expired_records_purged == 1);
+    if (revisit) {
+        MIRA_CHECK(storage.value().artifacts->open(*ref) && storage.value().close());
+        opened = ManagedConversation::open(d.config);
+        MIRA_CHECK(opened && wait_logged(d, "MiraAgentMessageDelivered"));
+        MIRA_CHECK(opened.value()->close(wait_limit()));
+        const auto requests = d.script.outward->recorded();
+        MIRA_CHECK(requests.size() == 4 &&
+                   request_text(requests.back()).find(received.acceptance->to_string()) !=
+                       std::string::npos);
+        storage = ServiceStorage::open(d.config);
+        MIRA_CHECK(storage);
+        auto retry = storage.value().memory->sweep({});
+        MIRA_CHECK(retry && retry.value().expired_records_purged == 0);
+    }
+    const auto page =
+        storage.value().events->read({agent_role_session(storage.value().runtime_id), {}, 4096});
+    MIRA_CHECK(page);
+    std::vector<bool> removed;
+    for (const auto &event : page.value().events)
+        if (event.payload.type == "RoleMessageInjected")
+            removed.push_back(event.payload.data.empty());
+    MIRA_CHECK((removed == std::vector<bool>{true, false}));
+    auto pending = storage.value().pending_work();
+    MIRA_CHECK(pending && pending.value().inputs.empty());
+    MIRA_CHECK(!std::filesystem::exists(file));
+    MIRA_CHECK(storage.value().artifacts->inspect_commit(*ref).value() ==
+               FileArtifactCommitState::Erased);
+    MIRA_CHECK(storage.value().close());
+
+    const auto calls = d.script.inferred.load();
+    opened = ManagedConversation::open(d.config);
+    MIRA_CHECK(opened);
+    auto &service = *opened.value();
+    const auto history = service.history(d.chat, "", wait_limit());
+    const auto kept = service.history(d.other, "", wait_limit());
+    MIRA_CHECK(history && history.value().entries.empty());
+    MIRA_CHECK(kept && kept.value().entries.size() == 1 &&
+               kept.value().entries[0].find("live-tail") != std::string::npos &&
+               completed(service, live));
+    const auto inspected = service.inspect(first.input, wait_limit());
+    const auto progress = service.progress(d.chat, *received.acceptance, wait_limit());
+    MIRA_CHECK(!inspected && inspected.error().code == ErrorCode::NotFound);
+    MIRA_CHECK(!progress && progress.error().code == ErrorCode::NotFound);
+    const auto duplicate = service.receive(first, wait_limit());
+    MIRA_CHECK(duplicate.state == IntakeState::Accepted &&
+               duplicate.acceptance == received.acceptance);
+    for (const auto &conflict : {InboundMessage{first.input, prefix + "new-tail", {}},
+                                 InboundMessage{{elsewhere, "1"}, first.text, {}},
+                                 InboundMessage{first.input, first.text, other.input}}) {
+        const auto changed = service.receive(conflict, wait_limit());
+        MIRA_CHECK(changed.state == IntakeState::Rejected && changed.reason &&
+                   changed.reason->code == ErrorCode::AlreadyExists);
+    }
+    MIRA_CHECK(service.history(d.chat, "", wait_limit()).value().entries.empty());
+    MIRA_CHECK(service.close(wait_limit()) && d.script.inferred == calls);
+    return 0;
+}
 } // namespace
 int main() {
+    MIRA_CHECK(expire_incoming(false) == 0);
+    MIRA_CHECK(expire_incoming(true) == 0);
     MIRA_CHECK(social_window() == 0);
     MIRA_CHECK(shared_self_memory() == 0);
     MIRA_CHECK(recall_goal(false) == 0);

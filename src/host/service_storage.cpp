@@ -51,8 +51,8 @@ Result<ServiceStorage> ServiceStorage::open(const ServiceConfig &config) {
     // flush also recovers the log and rejects a read-only recovery result.
     if (auto ready = events->flush(Durability::ProcessCrash); !ready)
         return ready.error();
-    memory_options.erase_event_payloads = [events](std::span<const EventId> ids) {
-        return erase_memory_payloads(*events, ids);
+    memory_options.erase_event_payloads = [events, artifacts](std::span<const EventId> ids) {
+        return erase_memory_payloads(*events, *artifacts, ids);
     };
     auto memory =
         SqliteMemoryStore::open(config.executor, std::move(memory_options), artifacts.get());

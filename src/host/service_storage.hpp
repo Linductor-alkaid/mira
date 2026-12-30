@@ -38,7 +38,8 @@ struct PendingWork final {
     std::set<EventId> unrecorded_publications; // definite tool or lookup receipts
 };
 
-[[nodiscard]] Result<std::size_t> erase_memory_payloads(FileEventStore &, std::span<const EventId>);
+[[nodiscard]] Result<std::vector<EventId>> erase_memory_payloads(FileEventStore &, FileArtifactStore &,
+                                                                 std::span<const EventId>);
 [[nodiscard]] Result<void> remember_publication(FileEventStore &, const FileArtifactStore &,
                                                 IMemory &, EventId receipt);
 

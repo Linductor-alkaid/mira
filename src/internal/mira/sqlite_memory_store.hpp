@@ -9,6 +9,7 @@
 #include <functional>
 #include <memory>
 #include <span>
+#include <vector>
 
 namespace mira {
 
@@ -90,7 +91,8 @@ struct SqliteMemoryStoreOptions final {
     // checkpoint work and the next admitted mutation.
     std::uint64_t capacity_reserve_bytes = 64 * 1024;
     // The journal owner knows which orphaned events carry forgettable content.
-    std::function<Result<std::size_t>(std::span<const EventId>)> erase_event_payloads;
+    // Return completed IDs only. Sources still needed for pending work stay queued.
+    std::function<Result<std::vector<EventId>>(std::span<const EventId>)> erase_event_payloads;
 
     [[nodiscard]] Result<void> validate() const;
 };

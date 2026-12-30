@@ -564,14 +564,29 @@ Result<ErasureReceipt> FileArtifactStore::erase(const ArtifactErasureRequest &re
 }
 
 Result<FileArtifactCommitState>
-FileArtifactStore::inspect_commit(const ArtifactDescriptor &descriptor) const {
+FileArtifactStore::inspect_commit(const ArtifactDescriptor &descriptor,
+                                  std::string *erasure_reason) const {
     if (descriptor.id.is_nil() || id_from_digest(descriptor.digest) != descriptor.id)
         return error(ErrorCode::InvalidArgument, "invalid artifact commit identity");
     if (auto loaded = impl_->ensure_loaded(); !loaded)
         return loaded.error();
     const std::lock_guard lock(impl_->mutex);
-    if (impl_->tombstones.contains(descriptor.id))
+    if (impl_->tombstones.contains(descriptor.id)) {
+        if (erasure_reason) {
+            std::ifstream marker(impl_->root / "tombstones" /
+                                 (descriptor.id.to_string() + ".json"));
+            std::string line;
+            std::getline(marker, line);
+            auto data = parse_json(line);
+            const auto *id = data ? data.value().find("artifact_id") : nullptr;
+            const auto *reason = data ? data.value().find("reason") : nullptr;
+            if (!id || *id != JsonValue{descriptor.id.to_string()} || !reason ||
+                !reason->is_string())
+                return error(ErrorCode::DataLoss, "invalid artifact erasure receipt");
+            *erasure_reason = *reason->as_string();
+        }
         return FileArtifactCommitState::Erased;
+    }
     const auto known = impl_->descriptors.find(descriptor.id);
     if (known != impl_->descriptors.end()) {
         if (!same_descriptor(known->second, descriptor))

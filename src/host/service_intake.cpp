@@ -11,6 +11,7 @@
 namespace mira {
 namespace {
 constexpr auto accepted_type = "MiraExternalInputAccepted";
+constexpr auto forgotten_input = "mira.input.forgotten";
 
 bool complete(const InputReference &input) {
     return !input.input_id.empty() && !input.route.source.empty() && !input.route.channel.empty() &&
@@ -57,19 +58,46 @@ Result<void> check_route_access(const ServiceConfig &config, RuntimeId runtime,
     return {};
 }
 
-// No acceptance event is different from an accepted input whose original cannot be read.
-Result<std::optional<ArtifactReader>> find_original(const FileEventStore &log,
-                                                    const FileArtifactStore &store,
-                                                    RuntimeId runtime, EventId id) {
+// Only an intentional erasure is a normal gap in history. A missing file or
+// an unrelated tombstone must not turn a lost pending input into a settled one.
+Result<ArtifactReader> open_original(const FileArtifactStore &store, const ArtifactDescriptor &ref,
+                                     std::string_view expected_erasure) {
+    auto reader = store.open(ref);
+    if (!reader && reader.error().code == ErrorCode::NotFound) {
+        std::string reason;
+        auto state = store.inspect_commit(ref, expected_erasure.empty() ? nullptr : &reason);
+        if (!state)
+            return state.error();
+        if (state.value() != FileArtifactCommitState::Erased || reason != expected_erasure)
+            return service_error(ErrorCode::DataLoss, "missing message original");
+    }
+    return reader;
+}
+
+Result<std::optional<ArtifactDescriptor>> find_receipt(const FileEventStore &log, RuntimeId runtime,
+                                                       EventId id) {
     auto event = log.find(id);
     if (!event)
         return event.error();
     if (!event.value())
-        return std::optional<ArtifactReader>{};
+        return std::optional<ArtifactDescriptor>{};
     auto ref = intake_reference(*event.value(), runtime);
     if (!ref)
         return ref.error();
-    auto reader = store.open(ref.value());
+    return std::optional{ref.value()};
+}
+
+Result<std::optional<ArtifactReader>> find_original(const FileEventStore &log,
+                                                    const FileArtifactStore &store,
+                                                    RuntimeId runtime, EventId id) {
+    auto ref = find_receipt(log, runtime, id);
+    if (!ref)
+        return ref.error();
+    if (!ref.value())
+        return std::optional<ArtifactReader>{};
+    auto reader = open_original(store, *ref.value(), forgotten_input);
+    if (!reader && reader.error().code == ErrorCode::NotFound)
+        return std::optional<ArtifactReader>{};
     if (!reader)
         return reader.error();
     return std::optional{std::move(reader).value()};
@@ -161,24 +189,140 @@ std::optional<PublicationResult> resolved_publication(const EventPayload &payloa
         return {};
     return PublicationResult{*op, delivered};
 }
+
+struct InjectedInput {
+    EventId receipt;
+    ArtifactDescriptor original;
+    std::string account;
+    JsonValue message;
+};
+
+Result<std::optional<InjectedInput>> injected_input(const FileEventStore &log, RuntimeId runtime,
+                                                    const EventEnvelope &event) {
+    const auto data = parse_json(event.payload.data);
+    const auto *detail = data ? data.value().find("detail") : nullptr;
+    if (!detail)
+        return service_error(ErrorCode::DataLoss, "missing role message detail");
+    const auto *digest = detail->find("original_digest");
+    if (!digest) // Internal role messages have no accepted original, even if they quote one.
+        return std::optional<InjectedInput>{};
+    const auto *text = detail->find("text");
+    if (!text || !text->is_string())
+        return service_error(ErrorCode::DataLoss, "missing external message");
+    auto message = parse_json(*text->as_string());
+    const auto *input = message ? message.value().find("input") : nullptr;
+    const auto *source = input ? input->find("source") : nullptr;
+    const auto *channel = input ? input->find("channel") : nullptr;
+    const auto *id = input ? input->find("input_id") : nullptr;
+    if (!source || !source->is_string() || !channel || !channel->is_string() || !id ||
+        !id->is_string())
+        return service_error(ErrorCode::DataLoss, "missing external message source");
+    // Verify the account against the intake receipt without reloading a long original.
+    const auto receipt = acceptance_id(
+        runtime, {{*source->as_string(), *channel->as_string(), {}}, *id->as_string()});
+    const auto accepted = find_receipt(log, runtime, receipt);
+    if (!accepted)
+        return accepted.error();
+    if (!accepted.value())
+        return service_error(ErrorCode::DataLoss, "missing external message receipt");
+    const auto *reference = message.value().find("input_reference");
+    if (!reference || *reference != JsonValue{receipt.to_string()} ||
+        *digest != JsonValue{accepted.value()->digest.to_string()})
+        return service_error(ErrorCode::DataLoss, "external message receipt mismatch");
+    const auto key = to_json_string(JsonValue::Array{*channel, *source});
+    if (const auto *received = detail->find("received_at_ns"))
+        message.value().set("received_at_ns", *received);
+    return std::optional{
+        InjectedInput{receipt, *accepted.value(), key, std::move(message).value()}};
+}
+
+// A scheduled revisit borrows the accepted original until delivery, not just
+// until the turn that scheduled it leaves the working context.
+Result<std::set<EventId>> pending_revisits(const FileEventStore &events, RuntimeId runtime) {
+    std::map<std::string, EventId> reminders;
+    EventSliceQuery query;
+    query.session_id = agent_role_session(runtime);
+    query.byte_limit = EventSliceQuery::max_byte_limit;
+    // Read only scheduling and delivery postings, both at the same log cutoff.
+    for (const auto type : {"MiraAgentMessageScheduled", "MiraAgentMessageDelivered"}) {
+        query.event_type = type;
+        query.after_sequence = 0;
+        for (;;) {
+            auto page = events.read_slice(query);
+            if (!page)
+                return page.error();
+            query.through_sequence = page.value().snapshot_through;
+            for (const auto &event : page.value().events) {
+                const auto data = parse_json(event.payload.data);
+                const auto *id = data ? data.value().find("message_id") : nullptr;
+                if (!id || !id->is_string())
+                    continue;
+                if (event.payload.type == "MiraAgentMessageDelivered") {
+                    reminders.erase(*id->as_string());
+                    continue;
+                }
+                const auto *ref = data.value().find("input_reference");
+                if (ref && ref->is_string()) {
+                    if (auto receipt = EventId::parse(*ref->as_string()))
+                        reminders.emplace(*id->as_string(), *receipt);
+                }
+            }
+            if (!page.value().has_more)
+                break;
+            query.after_sequence = page.value().scanned_through;
+        }
+        if (reminders.empty())
+            break;
+    }
+    std::set<EventId> inputs;
+    for (const auto &[id, receipt] : reminders)
+        inputs.insert(receipt);
+    return inputs;
+}
 } // namespace
 
-Result<std::size_t> erase_memory_payloads(FileEventStore &events, std::span<const EventId> ids) {
-    std::vector<EventId> content;
+Result<std::vector<EventId>> erase_memory_payloads(FileEventStore &events,
+                                                   FileArtifactStore &artifacts,
+                                                   std::span<const EventId> ids) {
+    std::vector<EventId> content, completed;
+    std::optional<std::set<EventId>> revisits;
     for (auto id : ids) {
         auto event = events.find(id);
         if (!event)
             return event.error();
-        if (!event.value())
+        if (!event.value() || event.value()->payload.data.empty()) {
+            completed.push_back(id);
             continue;
-        // Publication text lives in the erased artifact. These receipts contain
-        // only metadata needed by pending_work() to avoid repeating the effect.
+        }
         const auto &payload = event.value()->payload;
-        if (payload.type != "MiraExternalPublicationPrepared" &&
+        if (payload.type == "RoleMessageInjected") {
+            const auto runtime = event.value()->runtime_id;
+            auto input = injected_input(events, runtime, *event.value());
+            if (!input)
+                return input.error();
+            if (input.value()) {
+                if (!revisits) {
+                    auto pending = pending_revisits(events, runtime);
+                    if (!pending)
+                        return pending.error();
+                    revisits = std::move(pending).value();
+                }
+                if (revisits->contains(input.value()->receipt))
+                    continue;
+                auto erased = artifacts.erase({input.value()->original.id, forgotten_input});
+                if (!erased)
+                    return erased.error();
+            }
+        }
+        // Preserve the text-free receipts used to reconstruct pending work.
+        if (payload.type != accepted_type && payload.type != "MiraExternalPublicationPrepared" &&
             payload.type != "MiraExternalPublicationRemembered" && !resolved_publication(payload))
             content.push_back(id);
+        completed.push_back(id);
     }
-    return events.erase_payloads(content);
+    if (auto cleared = events.erase_payloads(content); !cleared)
+        return cleared.error();
+    return completed;
 }
 
 Result<ArtifactDescriptor> store_original(FileArtifactStore &store, std::string_view body) {
@@ -232,45 +376,18 @@ MemoryAgentRuntimeConfig ServiceStorage::memory_config() const {
     config.service.resolve_speech =
         [log = events, directory = social, runtime = runtime_id](
             const EventEnvelope &event) -> Result<std::optional<MemoryAgentInput::Speech>> {
-        const auto data = parse_json(event.payload.data);
-        const auto *detail = data ? data.value().find("detail") : nullptr;
-        if (!detail)
-            return service_error(ErrorCode::DataLoss, "missing role message detail");
-        const auto *digest = detail->find("original_digest");
-        if (!digest) // Internal role messages have no accepted original, even if they quote one.
+        auto input = injected_input(*log, runtime, event);
+        if (!input)
+            return input.error();
+        if (!input.value())
             return std::optional<MemoryAgentInput::Speech>{};
-        const auto *text = detail->find("text");
-        if (!text || !text->is_string())
-            return service_error(ErrorCode::DataLoss, "missing external message");
-        auto message = parse_json(*text->as_string());
-        const auto *input = message ? message.value().find("input") : nullptr;
-        const auto *source = input ? input->find("source") : nullptr;
-        const auto *channel = input ? input->find("channel") : nullptr;
-        const auto *id = input ? input->find("input_id") : nullptr;
-        if (!source || !source->is_string() || !channel || !channel->is_string() || !id ||
-            !id->is_string())
-            return service_error(ErrorCode::DataLoss, "missing external message source");
-        // Verify the account against the intake receipt without reloading a long original.
-        const auto receipt = acceptance_id(
-            runtime, {{*source->as_string(), *channel->as_string(), {}}, *id->as_string()});
-        const auto accepted = log->find(receipt);
-        if (!accepted)
-            return accepted.error();
-        if (!accepted.value())
-            return service_error(ErrorCode::DataLoss, "missing external message receipt");
-        auto original = intake_reference(*accepted.value(), runtime);
-        if (!original || *digest != JsonValue{original.value().digest.to_string()})
-            return service_error(ErrorCode::DataLoss, "external message receipt mismatch");
-        const auto key = to_json_string(JsonValue::Array{*channel, *source});
-        if (const auto *received = detail->find("received_at_ns"))
-            message.value().set("received_at_ns", *received);
+        auto &[receipt, original, key, message] = *input.value();
         auto binding = directory->observe_account(
             {TenantId{runtime.value}, runtime.value},
             {"mira.intake", context_asset_id_from_seed(key).value}, receipt);
         if (!binding)
             return binding.error();
-        return std::optional{
-            MemoryAgentInput::Speech{binding.value().object, std::move(message).value()}};
+        return std::optional{MemoryAgentInput::Speech{binding.value().object, std::move(message)}};
     };
     return config;
 }
@@ -301,7 +418,7 @@ Result<PendingWork> ServiceStorage::pending_work() {
                 pending.emplace(ref.value().digest.to_string(),
                                 PendingInput{event.session_sequence, event.event_id, ref.value()});
             } else if (!pending.empty() && type == "RoleMessageInjected" &&
-                       event.runtime_id == runtime_id) {
+                       !event.payload.data.empty() && event.runtime_id == runtime_id) {
                 const auto data = parse_json(event.payload.data);
                 const auto *role = data ? data.value().find("agent_role") : nullptr;
                 const auto *detail = data ? data.value().find("detail") : nullptr;
@@ -371,9 +488,12 @@ Result<PendingWork> ServiceStorage::pending_work() {
         ordered.push_back(&input);
     std::ranges::sort(ordered, {}, &PendingInput::order);
     for (const auto *input : ordered) {
-        auto state = artifacts->inspect_commit(input->original);
+        std::string reason;
+        auto state = artifacts->inspect_commit(input->original, &reason);
         if (!state)
             return state.error();
+        if (state.value() == FileArtifactCommitState::Erased && reason == forgotten_input)
+            continue; // The original was forgotten along with its injection.
         if (state.value() != FileArtifactCommitState::Committed)
             return service_error(ErrorCode::NotFound, "pending input original is missing");
         work.inputs.push_back(stored_input(input->id, input->original));
@@ -443,12 +563,16 @@ IntakeReceipt ServiceStorage::receive(const ServiceConfig &config, MiraRuntime &
         return reject(service_error(ErrorCode::DeadlineExceeded, "intake wait expired"));
     if (!events)
         return reject(service_error(ErrorCode::InvalidState, "service storage is closed"));
-    auto previous = find_original(*events, *artifacts, runtime_id, id);
+    auto previous = find_receipt(*events, runtime_id, id);
     if (!previous)
         return reject(previous.error(), IntakeState::WriteUncertain);
     IntakeReceipt receipt{input, IntakeState::Accepted, id.value, {}};
     if (previous.value()) {
-        if (original_text(*previous.value()) != body)
+        auto reader = open_original(*artifacts, *previous.value(), forgotten_input);
+        if (!reader && reader.error().code != ErrorCode::NotFound)
+            return reject(reader.error(), IntakeState::WriteUncertain);
+        if (reader ? original_text(reader.value()) != body
+                   : previous.value()->digest != digest_string(body))
             return reject(service_error(ErrorCode::AlreadyExists, "input ID has another original"));
         return receipt;
     }
@@ -485,8 +609,9 @@ IntakeReceipt ServiceStorage::receive(const ServiceConfig &config, MiraRuntime &
     return receipt;
 }
 namespace {
-Result<JsonValue> read_json(const FileArtifactStore &artifacts, const ArtifactDescriptor &ref) {
-    auto reader = artifacts.open(ref);
+Result<JsonValue> read_json(const FileArtifactStore &artifacts, const ArtifactDescriptor &ref,
+                            std::string_view expected_erasure) {
+    auto reader = open_original(artifacts, ref, expected_erasure);
     if (!reader)
         return reader.error();
     auto raw = original_text(reader.value());
@@ -500,16 +625,7 @@ Result<std::pair<ArtifactRef, std::string>> publication_original(const FileArtif
     auto ref = body ? sensitive_json_artifact(*body) : std::nullopt;
     if (!ref)
         return service_error(ErrorCode::DataLoss, "missing publication original");
-    auto raw = read_json(store, *ref);
-    if (!raw && raw.error().code == ErrorCode::NotFound) {
-        // Only an explicit erasure is a normal gap in history. Missing files
-        // without a tombstone are data loss, not evidence of forgetting.
-        auto state = store.inspect_commit(*ref);
-        if (!state)
-            return state.error();
-        if (state.value() != FileArtifactCommitState::Erased)
-            return service_error(ErrorCode::DataLoss, "missing publication original");
-    }
+    auto raw = read_json(store, *ref, {});
     if (!raw)
         return raw.error();
     const auto text = [&](const char *key) {
@@ -615,7 +731,7 @@ Result<std::vector<WorkView>> ServiceStorage::progress(const ServiceConfig &conf
     auto ref = intake_reference(*event.value(), runtime_id);
     if (!ref)
         return ref.error();
-    auto raw = read_json(*artifacts, ref.value());
+    auto raw = read_json(*artifacts, ref.value(), forgotten_input);
     if (!raw)
         return raw.error();
     if (!matches(raw.value(), route))
@@ -700,7 +816,9 @@ Result<HistoryPage> ServiceStorage::history(const ServiceConfig &config, const H
                 auto ref = intake_reference(entry, runtime_id);
                 if (!ref)
                     return ref.error();
-                auto message = read_json(*artifacts, ref.value());
+                auto message = read_json(*artifacts, ref.value(), forgotten_input);
+                if (!message && message.error().code == ErrorCode::NotFound)
+                    continue;
                 if (!message)
                     return message.error();
                 if (!matches(message.value(), route))

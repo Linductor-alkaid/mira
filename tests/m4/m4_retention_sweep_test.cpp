@@ -115,8 +115,11 @@ struct Fixture final {
         options.path = temp_dir() / (name_ + ".db");
         options.purge_horizon = purge_horizon;
         if (events_)
-            options.erase_event_payloads = [log = events_](std::span<const EventId> ids) {
-                return log->erase_payloads(ids);
+            options.erase_event_payloads = [log = events_](std::span<const EventId> ids)
+                -> Result<std::vector<EventId>> {
+                if (auto erased = log->erase_payloads(ids); !erased)
+                    return erased.error();
+                return std::vector<EventId>{ids.begin(), ids.end()};
             };
         auto opened = SqliteMemoryStore::open(executor_, options, artifacts);
         store = std::move(opened).value();

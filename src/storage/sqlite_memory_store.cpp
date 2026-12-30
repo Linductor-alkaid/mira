@@ -2948,8 +2948,7 @@ class SqliteMemoryStore::Impl final {
             return store_error(redacted.error().code,
                                "event payload cleanup pending: " + redacted.error().safe_message);
         }
-        return remove_event_payload_erasures(
-            db, std::span<const EventId>(orphaned.data(), orphaned.size()));
+        return remove_event_payload_erasures(db, redacted.value());
     }
 
     [[nodiscard]] Result<std::vector<EventId>> provenance_events(sqlite3 *db,

@@ -2,7 +2,7 @@
 
 > 状态：Active · 版本：1.0.0 开发契约 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
-> 工作项：[M46-04、M46-05](../plans/m46-conversation-capability.md)、[M47-02m、02o](../plans/m47-task-convergence.md) · 依据：[DEC-301](../decisions/DEC-301-conversation-cutover.md)、[DEC-321](../decisions/DEC-321-real-service-dependencies.md)
+> 工作项：[B05-05b](../plans/b05-memory.md)、[M46-04、M46-05](../plans/m46-conversation-capability.md)、[M47-02m、02o](../plans/m47-task-convergence.md) · 依据：[DEC-301](../decisions/DEC-301-conversation-cutover.md)、[DEC-321](../decisions/DEC-321-real-service-dependencies.md)
 
 [`ManagedConversation::open`](../../src/host/host_service.cpp) 装配同一部署的存储、记忆、任务与对外/决策角色。`receive` 只负责收件。**只有显式工具行动能产生渠道输出；收到普通模型正文时没有默认收件人。** 以下是[公开接口](../../include/mira/managed_conversation.hpp)的开发契约，验证范围见 [M46 §2.16](../plans/m46-conversation-capability.md)。只使用隔离目录，不迁移旧数据，不回退到独立循环。
 
@@ -93,8 +93,10 @@ config.memory   = {"notes", true, {"worker"}};
 `inspect(InputReference, HostWait)` 使用原路由和输入 ID，不需要重发正文。当前路由须有 `HostAccess::Inspect`，仅有收件权限不够。查询不唤醒智能体。
 
 - `Accepted` 返回原受理号，只证明这条输入已受理。不校验调用方记得的正文，不重现上次交接错误，也不表示已处理。
-- `NotFound` 表示当前没有匹配的受理依据，包括目的地不符。不能据此认定原提交已经结束或可以重投。
+- `NotFound` 表示当前没有匹配的受理依据，包括目的地不符或原件已按记忆规则清除。不能据此认定原提交已经结束或可以重投。
 - `WriteUncertain` 表示记录或原件无法核实，附原因但不给受理号。无权、等待取消或超时等属于查询错误，不是拒收。
+
+**来信清理后。** 已结清来信的原件被明确遗忘后，`history` 跳过该件，`inspect` 和 `progress` 返回 `NotFound`。用原 ID 重投完全相同的消息仍返回原 `acceptance`，不恢复正文、不再唤醒角色；改正文、目的地或引用会被拒绝。意外丢件不作遗忘处理，`receive` 和 `inspect` 返回 `WriteUncertain`。以上指[清扫已执行](../design/memory-continuity.md)后的行为，当前未启用周期清扫。
 
 ## 显式对外发布与查证（M46-04k 至 04m）
 

@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace mira {
@@ -154,7 +155,9 @@ class FileArtifactStore final : public IArtifactStore {
     // Get the stable descriptor before commit and inspect its outcome after
     // restart. Neither call adopts or removes an unindexed object.
     [[nodiscard]] Result<ArtifactDescriptor> planned_descriptor(const ArtifactWriter &) const;
-    [[nodiscard]] Result<FileArtifactCommitState> inspect_commit(const ArtifactDescriptor &) const;
+    // When requested, read the reason from the existing erasure receipt.
+    [[nodiscard]] Result<FileArtifactCommitState>
+    inspect_commit(const ArtifactDescriptor &, std::string *erasure_reason = nullptr) const;
     [[nodiscard]] Result<FileArtifactCapacity> directory_capacity() const;
 
   private:
