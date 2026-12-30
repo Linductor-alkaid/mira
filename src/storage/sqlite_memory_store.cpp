@@ -3376,35 +3376,6 @@ SqliteMemoryStore::record_world_importance(const VerifiedWorldImportanceWrite &r
     return WorldImportanceReceipt{saved.value()};
 }
 
-Result<PreferenceImportanceReceipt>
-SqliteMemoryStore::record_preference_importance(const PreferenceImportanceWrite &request,
-                                                const OperationContext &operation,
-                                                const std::function<bool()> &current) {
-    if (request.scope.kind != MemoryScopeKind::User || request.record.is_nil() ||
-        !storage::memory_usage::valid_version(request.version) || request.input_source.is_nil() ||
-        !(request.value >= 0.0 && request.value <= 1.0) || !operation.deadline || !current)
-        return store_error(ErrorCode::InvalidArgument,
-                           "invalid preference importance confirmation");
-    const auto saved = impl_->record_importance(
-        request.scope, request.record, request.version, {request.value, {}, request.input_source},
-        operation,
-        [](const MemoryRecord &record) -> Result<void> {
-            if (record.kind != MemoryKind::Preference)
-                return make_memory_error(MemoryDomainCode::ScopeDenied,
-                                         "memory importance target is unavailable");
-            return {};
-        },
-        [current](WallTimePoint) -> Result<void> {
-            if (!current())
-                return store_error(ErrorCode::PermissionDenied,
-                                   "preference importance authorization expired");
-            return {};
-        });
-    if (!saved)
-        return saved.error();
-    return PreferenceImportanceReceipt{saved.value()};
-}
-
 Result<std::optional<MemoryValueSignals>>
 SqliteMemoryStore::memory_value(const MemoryScope &scope, MemoryId record,
                                 std::uint64_t version) const {

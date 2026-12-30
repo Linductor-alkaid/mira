@@ -196,7 +196,7 @@ int transcript_and_request_shape() {
 
     const auto &request = provider.last_request();
     MIRA_CHECK(request.input.size() == 2);
-    MIRA_CHECK(request.input[0].provenance.source == "mira.memory.extraction.system.v1");
+    MIRA_CHECK(request.input[0].provenance.source == "mira.memory.extraction.system.v2");
     MIRA_CHECK(request.input[1].provenance.source == "mira.memory.extraction.transcript.v1");
     MIRA_CHECK(request.output_contract.mode == OutputMode::StrictJsonSchema);
     MIRA_CHECK(request.generation.max_output_tokens == 2'048);

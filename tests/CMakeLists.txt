@@ -959,7 +959,7 @@ target_link_libraries(mira_m48_sqlite_commitment_service_test PRIVATE Mira::sqli
 
 # M30 / DEC-107: principal scopes and automatic interaction memory work.
 foreach(mira_m30_case scope_binding recall_groups event_slices conversation_index conversation_index_lexical social_directory social_profile social_relationship social_erasure_recovery social_inference
-                     preference_approval preference_security preference_recovery preference_lifecycle record_erasure world_fact goal_store goal_occurrence_store goal_fulfillment recurring_commitment)
+                     record_erasure world_fact goal_store goal_occurrence_store goal_fulfillment recurring_commitment)
     mira_add_test(mira_m30_${mira_m30_case}_test m30/m30_${mira_m30_case}_test.cpp "contract;m30")
     target_link_libraries(mira_m30_${mira_m30_case}_test PRIVATE Mira::state_store)
 endforeach()

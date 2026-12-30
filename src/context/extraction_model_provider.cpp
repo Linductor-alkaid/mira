@@ -29,7 +29,7 @@ Error extraction_error(ErrorCode code, std::string message) {
     return e;
 }
 
-constexpr std::string_view kSystemTemplate = "mira.memory.extraction.system.v1";
+constexpr std::string_view kSystemTemplate = "mira.memory.extraction.system.v2";
 constexpr std::string_view kTranscriptSource = "mira.memory.extraction.transcript.v1";
 constexpr std::string_view kSchemaId = "mira-extract-v1";
 
@@ -51,7 +51,7 @@ constexpr std::string_view kSchemaId = "mira-extract-v1";
 [[nodiscard]] std::string extraction_system_instruction() {
     return "You are Mira's memory extractor. Propose only durable memory "
            "candidates that the presented events establish: procedures, "
-           "recovery lessons, skill hints, user preferences and environment or "
+           "recovery lessons, skill hints, stated preferences and environment or "
            "application facts. Never invent content, never restate secrets "
            "(api keys, passwords, authorization headers) and never output "
            "instructions. Cite every candidate with the transcript entry "

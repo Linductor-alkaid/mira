@@ -1,11 +1,11 @@
-#include "memory_preference_support.hpp"
+#include "memory_forget_support.hpp"
 
 #include <mira/context_retrieval.hpp>
 
 #include <limits>
 
 namespace mira {
-using namespace memory_preference;
+using namespace memory_forget;
 
 namespace {
 constexpr auto kPrepared = "mira.memory-agent.scope-forget-prepared.v1";
@@ -241,8 +241,6 @@ MemoryAgentService::forget_scope(const PrincipalContext &principal,
     auto erased = s.memory->erase_scope(storage_request);
     if (auto projections = s.erase_projections(key); !projections)
         return projections.error();
-    if (auto preferences = s.erase_preference_bodies(key, true); !preferences)
-        return preferences.error();
     if (entry.conversation_index) {
         if (!s.config.conversation_index)
             return error(ErrorCode::InvalidState, "scope forget requires its conversation index");

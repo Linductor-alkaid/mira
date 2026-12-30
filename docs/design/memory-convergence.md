@@ -1,6 +1,6 @@
 # 记忆收敛：什么可以再想起，什么必须继续做
 
-> 状态：Accepted · 版本：1.0 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Accepted · 版本：1.1 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
 > 工作项：[M43-04](../plans/m43-convergence-plan.md) · 决策：[DEC-304](../decisions/DEC-304-memory-convergence.md)
 >
@@ -11,7 +11,7 @@
 不靠搜索“好”。这三件事可以共享来源，不能共用一个“本轮完成”标志。确认撤掉的是重复的历史装配和恢复调度，
 不是判断这三件事所需的证据。
 
-**实施进度**：[M48-05](../plans/m48-agent-architecture.md) 已接通事件来源、已结束阶段的后台整理与评分、补记和跨角色召回；[M46 §2.16](../plans/m46-conversation-capability.md) 已验证正式服务重开召回。[时间扫描](../api/managed-conversation.md)默认关闭，窗口和扫描间隔均为正才启用，不等于遗忘清扫。下文 §1 是旧版审计，§4–5 的六类记忆、时态、遗忘及容量治理仍须按 B05 验收。
+**实施进度**：[M48-05](../plans/m48-agent-architecture.md) 已接通事件来源、已结束阶段的后台整理与评分、补记和跨角色召回；[M46 §2.16](../plans/m46-conversation-capability.md) 已验证正式服务重开召回。[时间扫描](../api/managed-conversation.md)默认关闭，窗口和扫描间隔均为正才启用，不等于遗忘清扫。[B05-02a](../plans/b05-memory.md) 已撤 Mira 的部署者专属偏好链，未迁移旧记录，未改 Mirage。下文 §1–3 是旧版审计和当时的裁撤规划，§4–5 的六类记忆、时态、遗忘及容量治理仍须按 B05 验收。
 
 ## 1. 静态事实：两个入口实际装了什么
 
@@ -43,8 +43,8 @@
 
 ### A. 偏好有两条身份路径，但两个工具名不是分界
 
-[旧偏好意图 77、191–214、302–310](../../src/context/memory_preference.cpp#L77)从认证主体构造 User 范围，按键值、版本提出变更。
-[旧提议工具 8–11](../../src/context/memory_preference_tool.cpp#L8)是 `memory_propose_preference`，要求人工评审；[提议存储 42–84](../../src/context/memory_preference_storage.cpp#L42)读取独立证据。
+旧偏好意图（`99fea7e6:src/context/memory_preference.cpp:77,191–214,302–310`）从认证主体构造 User 范围，按键值、版本提出变更。
+旧提议工具（`99fea7e6:src/context/memory_preference_tool.cpp:8–11`）是 `memory_propose_preference`，要求人工评审；提议存储（`99fea7e6:src/context/memory_preference_storage.cpp:42–84`）读取独立证据。
 完整入口的 `retain_preference` 选择当前说话人的陈述 68–113（`99fea7e6:src/host/dialog_social.hpp:68`），
 和 `retain_social_preference` 分别复用[解析与原句核对 289–330](../decisions/DEC-335-remove-interaction-memory-path.md)，此处限回复风格与语言。
 写入 233–244（`99fea7e6:src/host/dialog_social.hpp:233`）分别记录本人陈述与推断，不是两个身份。**推断：** 按 `preference` 名字整组删除会丢掉已接线的发言人证据。
@@ -100,10 +100,10 @@
   [工作和作业各 64](../../src/internal/mira/memory_agent.hpp#L275)则不同：[下一次准入 50–71](../decisions/DEC-335-remove-interaction-memory-path.md)会释放合格绑定，失败等情况保留。
   这是在用资源限制，不是只能记 64 件事；未结工作长期占槽仍有挤占风险。
 - **字节。** §1 打开 `memory.db` 仅指定路径；[预算默认零 87](../../src/internal/mira/sqlite_memory_store.hpp#L87)，[打开 3056](../../src/storage/sqlite_memory_store.cpp#L3056)非零才创建
-  [主库及三个伴随文件的计量 254–271](../../src/storage/memory_capacity_vfs.cpp#L254)。[已有重要性写入 3327、3361](../../src/storage/sqlite_memory_store.cpp#L3327)针对世界事实和偏好。
+  [主库及三个伴随文件的计量 254–271](../../src/storage/memory_capacity_vfs.cpp#L254)。旧版重要性写入针对世界事实和偏好；B05-02a 后只保留[世界事实的验证信号](../../src/storage/sqlite_memory_store.cpp#L3346)。
   **推断：** 即使打开该预算，也未覆盖其他历史文件；现有过期清扫和分值字段均不能证明全局低分优先清至 70%。
 
-## 3. 裁撤规划与影响（已确认，未授权实施）
+## 3. 裁撤规划与影响（M43 确认，实施进度见 B05）
 
 按上文证据分组，选取 Mira 31 个实现单元共 **17,533 物理行**，含空行与注释。完整清单与复算见[计划验证脚本](../plans/m43-convergence-plan.md)。
 这是受评议文件的规模，不是可删行数或全库覆盖率。前组已计入口、账本与目标等只引用；同组共用文件只计一次。

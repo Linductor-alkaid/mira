@@ -185,8 +185,7 @@ M36 补齐两个 Loop 共用的 Gateway 最终准入，以及宿主记忆服务�
 - **已确认重要性**（SQLite schema 1.12 起）：`memory_value(scope, record, version)` 在同一
   读快照返回可选的确认值及其来源、使用次数与最近使用时间。确认值为空表示缺少证据支持的
   评估，数值 `0` 是有效确认。世界事实使用[验证事件入口](durable-memory-host.md#确认世界事实的重要性)
-  的 `EventId`，schema 1.13 另支持[显式偏好意图](memory-agent.md#显式确认偏好重要性)的
-  `ControlIngressId`。交互宿主使用协调层的[当前工作授权读取](memory-agent.md#模型实际使用的记忆版本)。
+  的 `EventId`。不再从部署者的输入确认偏好重要性。
 - **存储范围擦除**（SQLite schema 1.14）：`erase_scope()` 为已授权 User 或 Session 范围
   持久登记操作、关闭待擦除范围并返回可重放的原计数。见
   [整范围擦除回执](durable-memory-host.md#整范围擦除回执)。
@@ -387,15 +386,15 @@ Verified Event 到 Memory candidate 的确定性管道：
 
 - `MemoryConsolidator::consolidate(store, events, scope, now)` 产出
   `ConsolidationReport`（`CandidateDisposition` 含重复 no-op、禁止内容与注入拒绝、
-  需人工审批的 Preference 类目）；`ConsolidationPolicy` / `IConsolidationModel` 控制
+  按策略可选的待审批候选）；`ConsolidationPolicy` / `IConsolidationModel` 控制
   可选的模型辅助路径，但模型文本不能绕过 policy、scope 与 authority 校验。
 - `MemoryConsolidator::consolidate_candidates(store, candidates, scope, now)`（M23）：
   对预先抽取的候选执行与 `consolidate()` 相同的策略管线（不做事件抽取、不挂模型
   钩子，候选 provenance 由调用方负责）；重复判定要求已存副本验证等级 ≥ 提案等级，
   杜绝验证等级降级。`consolidate()` 即"抽取 + 模型增强 + 本入口"，管线体只有一份。
-- `ConsolidationPolicy::require_explicit_approval`（默认 false）可将包括
-  HumanCorrection 在内的所有修改保留为 pending；重复 no-op 不写入。DEC-109 的
-  偏好提案强制启用，批准仍通过 `apply_pending` 提交原 mutation，不另建写入路径。
+- `ConsolidationPolicy::approval_required_kinds` 默认为空，可指定需要审批的种类；
+  `HumanCorrection` 不走此门。已验证事实不再按 `User` 范围自动生成偏好。
+  直接写入和带来源命名空间的候选同样不能写入 `User` 偏好，见 [DEC-304](../decisions/DEC-304-memory-convergence.md)。
 - 冲突检测与处置（设计 §13.5，DEC-115 修订）：冲突检索用 `MemoryQuery::claim_key`
   按归一化主语收窄（有界 64 条），Core 侧自己复核主语是否相等，不信任后端的过滤。
   同主语命中集按 `memory_same_claim` 分类处置：
@@ -703,7 +702,7 @@ Working State Plane 进入长期 Memory 的唯一受控通道：快照中具有�
 快照与 Curator 永不直接写 Memory；晋升是宿主显式操作（典型时点：任务终态边界），
 不是 curation 的自动副作用：
 
-- 冻结 section→kind 映射：`constraints`→`Preference`（默认落入人工审批门）、
+- 冻结 section→kind 映射：`constraints`→`Preference`（不允许写入 `User` 范围）、
   `decisions`→`ApplicationFact`、`verified_facts`→`EnvironmentFact`、
   `failed_attempts`→`RecoveryLesson`；任务导向 section（`active_tasks`/
   `next_actions`/`open_issues`）与 `important_refs` 不晋升——投影函数读不到

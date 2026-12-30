@@ -6,8 +6,8 @@
 //     and evaluation order, per-run cap in frozen section order,
 //     deterministic record ids (SHA-256 seed anchors hold cross-process),
 //     never-promoted task sections, invalid policy/snapshot all-or-nothing.
-//   W4-G2 discipline — forbidden/injection markers, the Preference approval
-//     gate with apply_pending, same-key Supersede, store rejection,
+//   W4-G2 discipline — forbidden/injection markers, no deployer preferences
+//     via a source namespace, same-key Supersede, store rejection,
 //     consolidate()/consolidate_candidates() disposition-matrix parity.
 //   W4-G3 idempotency / no-downgrade — repeated promotion duplicate-noops,
 //     stored Observed/Verified/HumanConfirmed copies are never superseded by
@@ -284,18 +284,31 @@ int invalid_policy_and_snapshot_rejected() {
 }
 
 // ---------------------------------------------------------------------------
-// W4-G2: Preference waits for human approval; apply_pending lands it
+// W4-G2: Working-context provenance is not a deployer preference profile
 // ---------------------------------------------------------------------------
 
-int promotion_routes_preference_through_approval() {
+int promotion_does_not_create_deployer_preferences() {
     WorkingContextSnapshot snapshot = m23_snapshot(11);
     snapshot.constraints.push_back(m23_item("deploy only on tuesdays", 111, 0.9));
     snapshot.decisions.push_back(m23_item("batch provider after rate limit incident", 112, 0.85));
 
     FaithfulMemory memory;
     MemoryConsolidator consolidator;
+    FaithfulMemory deployer;
+    const auto rejected = promote_working_context_to_memory(
+        consolidator, deployer, snapshot, m23_user_scope("user-77"), m23_fixed_now());
+    MIRA_CHECK(rejected && rejected.value().consolidation.entries.size() == 2);
+    const auto &constraint = rejected.value().consolidation.entries.front();
+    MIRA_CHECK(constraint.kind == MemoryKind::Preference &&
+               constraint.disposition == CandidateDisposition::RejectedInvalid &&
+               constraint.reason_code == "kind-policy");
+    MIRA_CHECK(rejected.value().consolidation.entries.back().disposition ==
+               CandidateDisposition::Applied);
+    for (const auto &record : deployer.records())
+        MIRA_CHECK(record.kind != MemoryKind::Preference);
+
     const auto promotion = promote_working_context_to_memory(
-        consolidator, memory, snapshot, m23_user_scope("user-77"), m23_fixed_now());
+        consolidator, memory, snapshot, m23_env_scope("env-42"), m23_fixed_now());
     MIRA_CHECK(promotion.has_value());
     const ConsolidationReport &report = promotion.value().consolidation;
     MIRA_CHECK(report.candidates_examined == 2);
@@ -951,8 +964,8 @@ int main() {
         {"projection_drops_low_confidence_and_caps", projection_drops_low_confidence_and_caps},
         {"promotion_record_ids_deterministic", promotion_record_ids_deterministic},
         {"invalid_policy_and_snapshot_rejected", invalid_policy_and_snapshot_rejected},
-        {"promotion_routes_preference_through_approval",
-         promotion_routes_preference_through_approval},
+        {"promotion_does_not_create_deployer_preferences",
+         promotion_does_not_create_deployer_preferences},
         {"promotion_rejects_forbidden_and_injection_content",
          promotion_rejects_forbidden_and_injection_content},
         {"promotion_supersedes_conflict_and_reports_store_rejection",

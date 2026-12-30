@@ -43,7 +43,6 @@ int main() {
                              "memory_start",
                              "memory_result",
                              "memory_cancel",
-                             "memory_propose_preference",
                              "decide_follow_up",
                              "deliver_follow_up",
                              "retain_preference",

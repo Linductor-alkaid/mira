@@ -74,7 +74,7 @@ int resumes_scope_erasure_with_the_original_receipt() {
         store = SqliteMemoryStore::open(fixture.executor, options, &artifacts);
         return static_cast<bool>(store);
     };
-    const auto scope = memory_user_scope(fixture.principal);
+    const auto scope = memory_session_scope(fixture.principal, SessionId::generate());
     const auto other = memory_session_scope(fixture.principal, SessionId::generate());
     auto first = add(scope, "answer.style=brief");
     auto second = add(scope, "timezone=UTC");
@@ -205,7 +205,7 @@ int erases_only_the_bound_version_and_recovers_the_receipt() {
         store = SqliteMemoryStore::open(fixture.executor, options, &artifacts);
         return static_cast<bool>(store);
     };
-    const auto scope = memory_user_scope(fixture.principal);
+    const auto scope = memory_session_scope(fixture.principal, SessionId::generate());
     const auto other = memory_session_scope(fixture.principal, SessionId::generate());
     auto added = add(scope, "answer.style=brief");
     auto writer = artifacts.begin(ArtifactWriteSpec{});
@@ -316,7 +316,7 @@ int durable_usage_is_deduplicated_and_follows_the_source() {
     options.path = fixture.root / "usage.db";
     auto store = SqliteMemoryStore::open(fixture.executor, options);
     MIRA_CHECK(store);
-    const auto scope = memory_user_scope(fixture.principal);
+    const auto scope = memory_session_scope(fixture.principal, SessionId::generate());
     const auto other = memory_session_scope(fixture.principal, SessionId::generate());
     const auto added = add(scope, "locale=en");
     const auto anchor = add(scope, "timezone=UTC");
@@ -401,7 +401,7 @@ int durable_usage_is_deduplicated_and_follows_the_source() {
 
 int value_access_rechecks_authorization() {
     MemoryAgentFixture fixture;
-    const auto scope = memory_user_scope(fixture.principal);
+    const auto scope = memory_session_scope(fixture.principal, SessionId::generate());
     const auto mutation = add(scope, "answer.style=concise");
     const auto added = fixture.memory->apply(mutation);
     MIRA_CHECK(added);

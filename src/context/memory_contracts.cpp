@@ -343,10 +343,8 @@ constexpr std::chrono::seconds kDay{86'400};
 // The values follow the memory layers of design §5 and the reference
 // implementation's actual scope use:
 //
-// - Preference is the semantic layer of a user profile (§5): it outlives a
-//   session, so it may live in a user scope and carries the longest default
-//   lifetime. A stated preference is its own evidence, so its verification
-//   floor is Unverified.
+// - Preference is scoped context, not a profile of the authenticated
+//   deployer. Social attributes have their own subject and evidence.
 // - EnvironmentFact and ApplicationFact are the semantic facts of an
 //   environment and an application. An environment fact is short-lived (a
 //   screen layout outlives neither a day nor a rebuild) and must be observed
@@ -373,8 +371,7 @@ const std::array<MemoryKindPolicy, 9> &kind_policy_table() {
             MemoryKind::Preference,
             180 * kDay,
             MemoryVerification::Unverified,
-            {MemoryScopeKind::User, MemoryScopeKind::Session, MemoryScopeKind::Environment,
-             MemoryScopeKind::Application},
+            {MemoryScopeKind::Session, MemoryScopeKind::Environment, MemoryScopeKind::Application},
             {MemoryRetrievalLeg::Exact, MemoryRetrievalLeg::Lexical, MemoryRetrievalLeg::Semantic}},
         MemoryKindPolicy{
             MemoryKind::EnvironmentFact,
@@ -442,11 +439,10 @@ const MemoryKindPolicy &memory_kind_policy(MemoryKind kind) {
 Result<void> check_memory_kind_policy(const MemoryRecord &record,
                                       bool allow_unverified_session_facts) {
     const auto &policy = memory_kind_policy(record.kind);
-    // Namespaced content carries its own authority contract: the import
-    // path caps it below HumanConfirmed and its provenance is the namespace
-    // itself (design Context/Memory §19). The per-kind gate binds Mira's
-    // own claims, so it does not apply to namespaced records.
-    if (record.source_namespace.has_value()) {
+    // Import authority (§19) cannot create a deployer profile (DEC-304).
+    const bool deployer_preference = record.kind == MemoryKind::Preference &&
+                                     record.scope.kind == MemoryScopeKind::User;
+    if (record.source_namespace.has_value() && !deployer_preference) {
         return Result<void>{};
     }
     if (record.kind == MemoryKind::Episode && record.verification == MemoryVerification::Unverified &&

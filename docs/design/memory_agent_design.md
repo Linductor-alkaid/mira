@@ -3,14 +3,16 @@
 > **M48-06 修订（2026-12-21）**：下文的会话接管命令、专属状态及向任务、子执行和恢复传播的约定已废止。
 > 以 [DEC-324](../decisions/DEC-324-internal-role-handoff-boundary.md) 和[运行生命周期 §3](runtime-lifecycle.md)为准：工具让出共享资源，部署者不接管智能体。
 
+> **[B05-02a](../plans/b05-memory.md)**：部署者认证不再派生偏好，未增加宿主接口。旧协调层历史见 [DEC-335](../decisions/DEC-335-remove-interaction-memory-path.md)，当前接线见[记忆代理 API](../api/memory-agent.md)。
+
 > 状态：Active
-> 版本：1.3
-> 更新日期：2026-12-09
+> 版本：1.4
+> 更新日期：2026-12-21
 > 负责人：Mira Maintainers
 > 决策：[DEC-101](../decisions/DEC-101-memory-agent-context-admission.md)、
 > [DEC-107](../decisions/DEC-107-interaction-memory-lifecycle.md)、
 > [DEC-108](../decisions/DEC-108-native-role-memory-recall.md)、
-> [DEC-109](../decisions/DEC-109-memory-preference-approval.md)
+> [DEC-304](../decisions/DEC-304-memory-convergence.md)
 > 实施：[M36](../plans/m36-memory-agent-context-integration.md)、
 > [M30](../plans/m30-long-term-memory-integration.md)
 
@@ -45,7 +47,7 @@ Application 映射有独立摘要域，但不会自动加入。路由提交后 s
 权限仍须 service.revoke 管理。外部 owner 必须让 Runtime 活到服务全部收敛之后。
 
 首次工作结算关闭请求投影并提出 Session scope 的 Record。只有既有已验证事件才
-能产生确定性事实，模型候选仍为 Unverified，偏好仍需审批。未送达输入禁止该触发，
+能产生确定性事实，模型候选仍为 Unverified。未送达输入禁止该触发，
 旧 job 尚未退出时可显式返回容量错误，不无限重试。完成作业由协调层的有限维护
 调用 reap 回收，服务仍持有和消费其 future；每工作最新回执可按当前主体鉴权查询。
 记忆错误不回滚已提交路由/投递或结算；受保护候选不可用时，Gateway 可明确拒绝
@@ -145,7 +147,7 @@ SQLite 所有者在一个事务内以当前范围与版本复核回执，保留�
 
 Record 从该 Session 的 EventStore 有界读取增量，只消费所属 Task 的事件。模型只返回
 带事件索引引用的 statement/kind。服务填充 provenance、scope 和 Unverified 等字段，
-通过既有 MemoryConsolidator 提交；Preference 可能待审批，事实类验证不足会拒绝。
+通过既有 MemoryConsolidator 提交；可按种类配置审批，默认不审批，事实类验证不足会拒绝。
 状态明确区分 accepted、pending、completed、failed 和待审批，不虚报“已记住”。
 
 同页候选独立核对来源引用和声明。校验失败记录原行号和原因，有效行继续交给写入管线。
@@ -191,9 +193,8 @@ scope 接收新知识所需的世代/来源水位协议尚未交付，需由 M30
 该后续工作由 M30-09 跟踪。服务本身不把 memory scope 删除等同于原始 EventStore
 历史删除；跨存储的隐私删除仍走原有治理路径，不能声称本 API 已擦除所有事实源。
 
-`forget_record` 复用 owner 的提交序列，先在控制分区登记操作与派生引用，再擦除提案正文、
-失效压缩及在途记忆结果，最后按版本擦除原记录。偏好提案按记录 ID 匹配，压缩工件按精确
-范围清理。待处理范围保持隔离。服务重开补做派生清理，当前获准的宿主使用同一操作 ID
+`forget_record` 复用 owner 的提交序列，先在控制分区登记操作与派生引用，再失效压缩及在途记忆结果，
+最后按版本擦除原记录。压缩工件按精确范围清理。待处理范围保持隔离。服务重开补做派生清理，当前获准的宿主使用同一操作 ID
 续办，存储回执及控制结算均确认后恢复该范围的记忆工作。见
 [DEC-182](../decisions/DEC-182-host-record-forget-intent.md)。
 宿主用 `record_forget_status` 查询同一操作的控制投影，能区分准备未确认、待联合结算、
@@ -218,51 +219,11 @@ User 或 Session 范围和指定类型内检查当前 ID。SQLite 跳过失效�
 两个不同 ID 命中即返回歧义。解析结果只有 ID 和版本，宿主在后续提交时复用两者进行
 版本校验。见 [DEC-183](../decisions/DEC-183-exact-memory-intent-target.md)。
 
-协调层在路由时绑定原输入 ingress ID 与摘要，队列接纳后开放 `prepare_memory_intent`。
-准备返回偏好提案和评价信号。记忆服务为当前输入暂存偏好提案 ID、意图、陈述摘要及首次
-解析出的目标版本。首次提交在记忆服务的提交序列中核对这些字段，然后进行版本校验和审批。
-新输入使旧准备失效，已登记的提案通过持久摘要验证重试。见
-[DEC-197](../decisions/DEC-197-prepared-preference-evidence.md)。
-回答风格和交流语言的单句第一人称自述使用同一准备路径。协调层按句中对象选择稳定键，按原文提取值，
-生成 `Remember` 提案。同键的不同值继续走显式纠正。见
-[DEC-199](../decisions/DEC-199-first-person-preference-evidence.md)。
-对于回复指代，协调层核对原输入的任务、会话和归属，以及恢复账本的送达状态（如已启用）。记忆服务用
-原 ingress 派生的提案 ID 和提案正文内的来源摘要验证已应用回执，按回执中的记录版本准备纠正。
-来源摘要随敏感正文保留和擦除。
-见 [DEC-198](../decisions/DEC-198-reply-referenced-preference-correction.md)。
-「刚才的偏好」可以引用同一工作世代中紧邻的已接纳输入。协调层在当前输入入队时固定上一条
-输入的 ID 和 ingress，准备时重查输入账本，再沿用已应用回执和当前版本的核对。工作切换及
-未确认接纳的前序输入使相邻引用失效。见 [DEC-200](../decisions/DEC-200-adjacent-preference-reference.md)。
-引用原话时，协调层在同一工作世代的最近八条前序输入中按正文摘要寻找唯一匹配，再复核原 ingress。
-明确回复可消解重复原话的歧义，也需同时核对引文。相邻引用与原话匹配使用同一窗口，工作结束时清理。
-见 [DEC-201](../decisions/DEC-201-quoted-preference-reference.md)。
-
-偏好值短语引用使用同一窗口的已接纳来源 ID。记忆服务读取现行授权范围内已应用提案的正文，
-用连续词元匹配偏好值，并核对来源和目标版本。临时窗口仍只保留 ID 和摘要。
-见 [DEC-203](../decisions/DEC-203-preference-phrase-reference.md)。
-
-发言者自述同一偏好的前后变化时，协调层从当前输入取出旧值和新值。记忆服务在首次准备中
-用完整旧值核对当前 User 记录，同时绑定记录 ID 和版本。此路径沿既有证据和审批契约。
-见 [DEC-204](../decisions/DEC-204-first-person-preference-change.md)。
-
-宿主可为未被内置解析器识别的输入提交类型化偏好解释，指定回答风格或交流语言及原文字节
-区间。协调层按当前 ingress 的摘要核对原文，取出新值和可选旧值，沿既有记忆服务的精确
-范围、版本和审批流程准备提案。解释方负责语义判断，记忆服务负责证据和版本校验。
-见 [DEC-207](../decisions/DEC-207-evidenced-preference-interpretation.md)。
-
-宿主选择模型回退时，以隔离的 Memory Agent Gateway 解释一条已接纳发言。派发前复核
-来源与当前授权，模型请求将正文标记为敏感并禁用工具与远端存储。返回后将唯一引句转成
-字节区间，再在当前工作中准备提案。见 [DEC-208](../decisions/DEC-208-model-preference-interpretation.md)。
-
 表达遗忘的消息仍然参与普通会话，
 Mira 自行决定是否继续使用某条信息。记忆衰退和保留交给自动机制。宿主擦除由独立控制调用
 启动，已登记操作重开后可按原指纹续办。见
 [DEC-184](../decisions/DEC-184-evidenced-preference-input-intents.md) 与
 [DEC-195](../decisions/DEC-195-autonomous-memory-and-data-erasure.md)。
-显式偏好重要性在当前输入帧记录首次解析出的精确版本和评估值。提交校验该帧的原请求，
-在有资格管理当前范围时提交独立的价值信号。源输入标识与世界事实的验证事件分别编码，
-版本替换和遗忘沿 SQLite 所有者的擦除事务清除信号。见
-[DEC-189](../decisions/DEC-189-explicit-preference-importance.md)。
 
 ## 6. 插话、任务结束与接管
 
@@ -297,8 +258,6 @@ continuation_source 返回有界状态报告；父 Loop 拟结束时在自身受
 
 验证入口是 M36 测试与 memory_agent_host_consumer：两个工作、协调层路由与纠正、
 最终请求准入、真实 SQLite、独立记忆模型循环、引用造假、取消/超时/拒绝/接管/关闭。
-宿主示例还覆盖当前发言经模型准备偏好提案、单独审批、跨工作以对话对象的可选参考召回，
-以及正常会话 Gateway 对已装载记录版本的持久使用计数。
 计数入账可绑定仍然有效的工作和范围，存储提交前再次核对授权。见
 [DEC-209](../decisions/DEC-209-authorized-memory-use-recording.md)。
 协调层的价值读取沿用同一工作授权，限定于当前召回白名单下的精确版本。SQLite 在同一
@@ -306,30 +265,8 @@ continuation_source 返回有界状态报告；父 Loop 拟结束时在自身受
 均不能读取价值信号。见 [DEC-210](../decisions/DEC-210-authorized-memory-value-reading.md)。
 目标平台、真实模型语义质量、长期资源增长与同 scope 删除后重新接纳仍需后续验证。
 
-## Mira 的自主偏好写入（DEC-266）
+## 偏好归属（DEC-304）
 
-Mira 自主决定是否保留和使用当前发言中的偏好。[DEC-266](../decisions/DEC-266-autonomous-agent-decisions.md)
-定义选择和正常结算的触发。按 [DEC-267](../decisions/DEC-267-admit-host-dialog-preference-evidence.md)，
-外部偏好归入从受信消息信源解析出的发言者社交画像。普通对话用精确对象和字段召回，
-Gateway 只把它作为可选上下文。Mira 按当前社交情境、自身目标和承诺决定如何回应。
-既有 User 记录继续支持数据管理，自动召回不会将它们分派给社交对象。
-
-## 兼容宿主管理接口的显式确认边界（DEC-109）
-
-已认证的宿主可以经协调层提交显式偏好意图。记住拒绝替换已有不同值，纠正须与当前
-记录和版本一致。显式意图复核绑定范围和管理授权；同值提案保留原有出处及版本。已有
-DEC-109 决定接口负责审批。见 [DEC-180](../decisions/DEC-180-explicit-preference-intent.md)。
-
-主代理通过 memory_propose_preference 提出 key=value，不获得 MemoryRecord 写入或
-确认权限。服务强制将包括纠正的 candidate 留在既有 consolidation 的审批门后，冻结
-mutation/previous/version；待确认内容用 Sensitive Artifact 保存，元数据在控制事件面
-登记。宿主用当前认证主体及 mira.memory.manage grant 预览并按 digest 决定。
-
-批准按 intent → apply_pending → completion 推进；后端 mutation 幂等保证未结算重试
-不会再次修改记录。前置版本检查不允许把用户确认迁移到新的冲突目标；追加错误、
-弱 ack、未知 apply 结果都会封锁管理面，重建后由当前权限显式续办。该协议不新增写入
-后端，不替代 ActionJournal，也不将模型提案升级为 HumanConfirmed。
-
-scope 删除屏障同时覆盖新提案 Artifact；拒绝/外部失效清理正文，超过确认/来源有效期
-只返回元数据。保存的 mutation 不用于请求注入，只有批准后的 IMemory 查询结果才是
-P4 候选，继续经过 DEC-108 的带框块与 Layer 0。承诺、新世代与全局回收仍属后续计划。
+部署者认证只说明谁在使用设备，不能替代当前发言者证据。外部偏好按可信来源、对象和原句归属，
+由 Mira 自主决定是否保留和使用；既不维护单独的部署者画像，也不写成 Mira 自己的人格。
+[B05](../plans/b05-memory.md) 保留社会对象目录和取证，尚未确认记忆角色直接写社会断言的条件。

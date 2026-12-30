@@ -1,12 +1,14 @@
 # Mira 记忆、历史与未结工作
 
-> 状态：Accepted · 版本：1.7 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
+> 状态：Accepted · 版本：1.8 · 更新日期：2026-12-21 · 负责人：Mira Maintainers
 >
 > 范围：[M42-04](../plans/m42-target-architecture.md) · 依据：[产品基线 §2–4](product-requirements.md)、[状态所有权](target-architecture.md)、[收件](host-intake.md)、[执行交接](task-handoff.md) · 决策：[DEC-298](../decisions/DEC-298-memory-continuity.md)
 
 甲说：“我喜欢清淡，下周一提醒我订餐。”Mira 决定记住偏好，接下提醒，并已回复“好”。
 如果此时断电，重开后要能分别回答：**甲收到过什么？周一还要做什么？现在还能想起什么？**
 如果之后只擦除偏好，提醒仍要生效，但不能从原话、摘要或未完成的记忆工作中找回口味。
+
+[B05-02a](../plans/b05-memory.md) 已删除从认证主体构造偏好的旧路径。部署者发言和其他发言遵循相同的社会对象归属要求，不把认证身份当作发言证据或 Mira 自我。社会记忆的正式接线仍待验证。
 
 ## 1. 从现有代码能确认什么
 
@@ -20,7 +22,7 @@
 | [补记发现](../decisions/DEC-335-remove-interaction-memory-path.md)从输入账本枚举，在第 382、410 行跳过过期记录；[续办](../decisions/DEC-335-remove-interaction-memory-path.md)也明确拒绝过期来源 | 只取消扫描时的过滤，仍不能在去重期外续办 |
 | [整理写入](../../src/context/memory_agent_jobs.cpp#L670)在[保存页游标](../../src/context/memory_agent_jobs.cpp#L698)之前；[恢复](../../src/context/memory_agent_record.cpp#L129)读出已处理位置和快照 | 旧位置不能证明目标未写；页处理完也不能单独证明某一事项齐全 |
 | [模型网关](../../src/model/model_gateway.cpp#L544)按入选记录、响应状态与准入结果形成使用回执；对话路径（`99fea7e6:src/host/managed_conversation.cpp:998`）先缓存，再于执行后记录 | 该回执无法覆盖检索已返回、但因上下文预算未入模的命中 |
-| [偏好意图](../../src/context/memory_preference.cpp#L77)取 `memory_user_scope`；[社会属性](../../src/context/social_profile.cpp#L191)按对象、字段、来源建立断言 | 两种身份并不天然等价，不能从旧 `User` 反推发言对象 |
+| 旧偏好意图（`99fea7e6:src/context/memory_preference.cpp:77`）取 `memory_user_scope`；[社会属性](../../src/context/social_profile.cpp#L191)按对象、字段、来源建立断言 | 两种身份并不天然等价，不能从旧 `User` 反推发言对象 |
 | [组合恢复](../plans/m47-task-convergence.md#M47-01)分别启动补记、技能提示和世界事实轮询；[外层装配](../plans/m47-task-convergence.md#M47-01)还启动承诺发现 | 有不同的核验规则，不等于每种都要由宿主启动独立轮询 |
 | [擦除记录](../../src/storage/sqlite_memory_record_erasure.hpp#L85)区分待处理和完成；[容量统计](../../src/storage/memory_capacity_vfs.cpp#L254)覆盖主库及三个伴随文件 | 单库回执不能证明同源原文已清完；该库的字节数也不必然等于全部长期记忆的占用 |
 

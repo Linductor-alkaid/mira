@@ -8,8 +8,6 @@
 
 namespace mira::storage::memory_usage {
 
-inline constexpr std::string_view kImportanceIngressPrefix = "input:";
-
 // DEC-187. The records table is the owner even when erased by retention or
 // a social cascade. Triggers keep every deletion path in the same transaction.
 inline constexpr const char *schema =
@@ -141,13 +139,7 @@ read_importance(sqlite3 *db, const std::string &id, std::uint64_t version) {
     const auto *text = reinterpret_cast<const char *>(sqlite3_column_text(stmt.get(), 1));
     if (!text || !(value >= 0.0 && value <= 1.0))
         return channel_error("memory importance row is invalid", ErrorCode::DataLoss);
-    const std::string_view source(text);
-    if (source.starts_with(kImportanceIngressPrefix)) {
-        const auto ingress =
-            ControlIngressId::parse(source.substr(kImportanceIngressPrefix.size()));
-        if (ingress && !ingress->is_nil())
-            return std::optional{ConfirmedMemoryImportance{value, {}, ingress}};
-    } else if (const auto evidence = EventId::parse(source); evidence && !evidence->is_nil()) {
+    if (const auto evidence = EventId::parse(text); evidence && !evidence->is_nil()) {
         return std::optional{ConfirmedMemoryImportance{value, *evidence}};
     }
     return channel_error("memory importance source is invalid", ErrorCode::DataLoss);
@@ -157,9 +149,7 @@ read_importance(sqlite3 *db, const std::string &id, std::uint64_t version) {
 [[nodiscard]] inline Result<bool> save_importance(sqlite3 *db, const std::string &id,
                                                   std::uint64_t version,
                                                   const ConfirmedMemoryImportance &confirmation) {
-    const auto text = confirmation.input_source ? std::string(kImportanceIngressPrefix) +
-                                                      confirmation.input_source->to_string()
-                                                : confirmation.evidence.to_string();
+    const auto text = confirmation.evidence.to_string();
     Statement stmt(db,
                    "INSERT INTO memory_confirmed_importance(record_id, version, value, evidence)"
                    " VALUES(?1, ?2, ?3, ?4) ON CONFLICT(record_id) DO NOTHING");
@@ -178,8 +168,7 @@ read_importance(sqlite3 *db, const std::string &id, std::uint64_t version) {
     if (!existing.value())
         return channel_error("memory importance version is inconsistent", ErrorCode::DataLoss);
     if (existing.value()->value != confirmation.value ||
-        existing.value()->evidence != confirmation.evidence ||
-        existing.value()->input_source != confirmation.input_source)
+        existing.value()->evidence != confirmation.evidence)
         return channel_error("memory importance already confirmed", ErrorCode::AlreadyExists);
     return true;
 }

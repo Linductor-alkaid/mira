@@ -14,7 +14,8 @@
 | --- | --- | --- |
 | B05-01a | Completed | 正常和迟到的确定交付共用一个必记事项；核对实际路由、正文依据、未明、明确未发、写成未记进度后重开，不重发、不重记（S02/S04 部分） |
 | B05-01b | Completed | 普通选记按分项固定，重开及同来源再整理时按写入凭据补缺，不依赖输入重投或页进度（S04 部分） |
-| B05-02 | Planned | 六类记忆按各自来源写入；部署者不另存 User 偏好，目标不复制可变状态（S02/S07） |
+| B05-02a | Completed | 按 [DEC-304](../decisions/DEC-304-memory-convergence.md) 撤 Mira 的 User 专属偏好写入、审批和注入，保留认证与社会证据（S07 部分） |
+| B05-02b | Planned | 核对并接通六类记忆各自的来源，目标不复制可变状态（S02/S07） |
 | B05-03 | Planned | 一次实际入模保留多条来信的相关召回，统一目标、人格、社会对象与前文（S02/S07） |
 | B05-04 | Planned | 时态事实不回退；合格检索按请求与版本续期，到期未扫不可读（S07） |
 | B05-05 | Planned | 周期遗忘与同源副本清理，独立提醒保留，重开不复活（S07/S08） |
@@ -73,3 +74,26 @@ git diff --check
 - [ ] 本轮未推进输入去重时钟。B05-07 将交付、安排、普通分项合并，跨去重期限无输入重开验证。
 - [ ] 正常结清不覆盖工件写成未登记、结清已登记未删除两个中断点。B05-05 在同源遗忘时核验残余副本；本次沿用已有评分，缺评分仍可记全待 B05-06 验证。
 - [ ] 本轮只对相关目标注入逻辑故障，未跑全量、真实部署或物理断电。B07 候选版本跑全量，真实环境与断电验证需隔离部署及可控断电设备，不以本轮重开测试代替。
+
+### B05-02a · 撤销部署者专属偏好链
+
+2026-12-21，基线 `70417f6` 加本项变更，Linux x86_64、GCC 13.3、CMake 3.28.3、Debug，测试开启、警告视为错误，未启用 sanitizer。使用受控模型、模拟环境、隔离目录、文件工件库和 SQLite。
+
+- [正式角色绑定](../../src/model/agent_role_runtime_memory.cpp#L85)与[直接召回](../../src/context/memory_agent_jobs.cpp#L116)使用租户内的 `Agent/mira`。旧部署者路径存在于内部组件，不等于正式消息曾双写。删除独立偏好解读、提议、审批、重要性确认、提案工件与恢复，以及按认证主体无条件注入的选项。无旧库兼容或数据改属。
+- [装配工件库的回归](../../tests/m30/m30_recall_groups_test.cpp#L125)：内部服务仅列启动、查询和取消工具；直接写 `User + Preference` 即使标作人工确认也返回 `ScopeDenied`。普通偏好不匹配查询时不注入，匹配时区分当前会话和其他获准范围。
+- [普通事实](../../tests/m4/m4_consolidation_test.cpp#L243)和[版本化事实](../../tests/contract/verified_fact_test.cpp#L422)不再按认证身份变成偏好。[工作上下文提升](../../tests/m23/m23_promotion_test.cpp#L290)带命名空间时也只拒绝该组合，同批普通决定仍可写入。通用擦除、社会对象目录、原句取证及世界事实重要性信号保留。
+- [Workflow 的 `UserModel`](../../src/workflow/workflow_learning.cpp#L56) 仍是旧的种类分类名，映射本身不构造部署者档案，不把它算作六类接线完成。
+
+```sh
+pattern='m4_(consolidation|contracts|sqlite_memory|extraction|write_evolution)|verified_fact|m23_promotion|m30_(scope_binding|recall_groups|record_erasure|social_|world_fact)|m36_memory_agent|m48_memory_|m48_role_memory|m4_memory_|m31_memory_capacity|m4_retention_sweep|m47_managed_tasks|m46_managed_service|mcp_catalog'
+targets=$(ctest --test-dir build/debug -N | grep -E "$pattern" | awk '{print "tests/CMakeFiles/"$NF".dir/all"}')
+make -C build/debug -j 10 -f CMakeFiles/Makefile2 $targets
+ctest --test-dir build/debug -j 4 -R "$pattern" --output-on-failure
+python3 tools/check_architecture.py
+python3 tools/check_docs.py .
+git diff --check
+```
+
+结果：相关目标全部重建，**33/33** 通过（19.84 秒）。架构检查无新增违规，文档链接、围栏和差异空白检查通过。
+
+本项只提供 S07 部分证据，五场景联合验收仍为 **0/5**。Mira Maintainers 在 B05-02b 核对六类来源及目标状态所有者，记忆角色能否直接写社会断言待维护者确认。B05-07 在正式服务验证身份与召回。此次只重建相关目标，未跑全量或真实部署；B07 对候选版跑全量，B08 在隔离的 Mirage 环境验证真实来源。旧库不在验证范围。

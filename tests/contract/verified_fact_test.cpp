@@ -422,13 +422,10 @@ int memory_scope_expiry_approval_and_replay_boundaries() {
     Fixture user;
     user.scope = MemoryScope{MemoryScopeKind::User, "user-fixture", "tenant-a"};
     MIRA_CHECK(user.publisher().publish(user.claim, user.context));
-    Memory approvals;
-    // DEC-115: the default pipeline writes user-stated preferences directly
-    // at their source trust level; kind approval is a policy opt-in (see
-    // m4_consolidation's policy-armed case).
-    auto pending = consolidator.consolidate(approvals, user.events(), user.scope, Timestamp::now());
-    MIRA_CHECK(pending && pending.value().count_of(CandidateDisposition::Applied) == 1);
-    MIRA_CHECK(approvals.writes == 1);
+    Memory deployer;
+    auto ignored = consolidator.consolidate(deployer, user.events(), user.scope, Timestamp::now());
+    MIRA_CHECK(ignored && ignored.value().candidates_examined == 0);
+    MIRA_CHECK(deployer.writes == 0 && deployer.queries == 0);
     auto legacy = events.back();
     legacy.payload = {"TaskFactVerified",
                       to_json_string(JsonValue::Object{{"key", "legacy"}, {"value", "fixture"}}),

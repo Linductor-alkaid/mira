@@ -57,11 +57,7 @@ class IConsolidationModel {
 };
 
 struct ConsolidationPolicy final {
-    // Kinds requiring explicit approval before IMemory.apply(). DEC-115
-    // removed the kind default: user-stated preferences, promotion
-    // constraints and agent-recorded preferences write automatically at
-    // their source trust level, while the DEC-109 propose/decide API keeps
-    // its own mandatory approval. Hosts may re-arm any kind here.
+    // No kind requires approval by default (DEC-115).
     std::vector<MemoryKind> approval_required_kinds = {};
     // Nonempty ASCII case-insensitive substrings forbidden in long-term memory.
     std::vector<std::string> forbidden_markers = default_forbidden_content_markers();
@@ -76,13 +72,8 @@ struct ConsolidationPolicy final {
     // memory agents force false: model text cannot mint an import exemption
     // or claim verification above Unverified, even with a namespace tag.
     bool allow_model_import_exemption = true;
-    // A proposal-only owner can require approval even for HumanCorrection.
-    // Duplicate no-ops remain read-only; the default preserves old callers.
-    bool require_explicit_approval = false;
     // DEC-170: admit evidence-backed Unverified EnvironmentFact/ApplicationFact in Session.
     bool allow_unverified_session_facts = false;
-    // Read-only duplicate handling during explicit intent review.
-    bool allow_duplicate_evidence_updates = true;
 
     [[nodiscard]] Result<void> validate() const;
     [[nodiscard]] std::optional<CandidateDisposition> content_rejection(const MemoryRecord &record,

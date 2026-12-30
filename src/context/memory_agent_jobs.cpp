@@ -47,13 +47,11 @@ struct RecallBlock final {
 };
 
 std::string recall_line(const MemoryRecord &record, std::span<const MemoryScope> scopes,
-                        const MemoryScope &user, const MemoryScope &session) {
+                        const MemoryScope &session) {
     if (record.kind != MemoryKind::Preference)
         return std::string(verification_prefix(record)) + record.statement;
     const char *applies_to = "authorized-scope";
-    if (record.scope == user)
-        applies_to = "current-user";
-    else if (record.scope == session)
+    if (record.scope == session)
         applies_to = "current-session";
     const auto slot = std::ranges::find(scopes, record.scope) - scopes.begin();
     return to_json_string(JsonValue::Object{
@@ -128,7 +126,7 @@ MemoryAgentService::recall_agent_context(const PrincipalContext &principal,
             continue;
         RecallBlock block;
         block.count = 1;
-        block.lines = std::string{kRecallSeparator} + recall_line(record, query.scopes, {}, {});
+        block.lines = std::string{kRecallSeparator} + recall_line(record, query.scopes, {});
         block.has_preferences = record.kind == MemoryKind::Preference;
         block.provenance = record.provenance;
         block.sensitivity = record.sensitivity;
@@ -460,12 +458,11 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
     const MemoryRecallGroup default_group{{}, config.max_records, config.max_result_bytes};
     const auto groups = grouped ? std::span<const MemoryRecallGroup>{config.recall_groups}
                                 : std::span<const MemoryRecallGroup>{&default_group, 1};
-    const auto query_records = [&](const std::string &text, bool initial,
+    const auto query_records = [&](const std::string &text,
                                    const auto &consume) -> Result<void> {
         if (auto valid = interrupted(); !valid)
             return valid.error();
         MemoryQuery query;
-        const auto user = memory_user_scope(job->binding.principal);
         query.max_sensitivity = Sensitivity::Sensitive;
         query.deadline = std::min(config.timeout, std::chrono::milliseconds{250});
         // DEC-112 wiring: the work's label prefilter narrows the recall
@@ -488,10 +485,6 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
             if (auto valid = interrupted(); !valid)
                 return valid.error();
             const auto &group = groups[index];
-            if (group.current_user_preferences &&
-                (!initial || std::find(job->binding.scopes.begin(), job->binding.scopes.end(),
-                                       user) == job->binding.scopes.end()))
-                continue;
             if (grouped) {
                 query.deadline = std::chrono::duration_cast<std::chrono::milliseconds>(
                     cutoff - std::chrono::steady_clock::now());
@@ -501,8 +494,8 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
                 }
                 query.kinds = group.kinds;
             }
-            query.scopes = group.current_user_preferences ? std::vector{user} : job->binding.scopes;
-            query.text = group.current_user_preferences ? std::string{} : text;
+            query.scopes = job->binding.scopes;
+            query.text = text;
             query.max_results = group.max_records;
             query.token_budget = group.max_bytes / 4;
             query.query_embedding = group_uses_embedding(group) ? embedding : MemoryEmbedding{};
@@ -511,21 +504,13 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
                 return queried.error();
             if (queried.value().records.size() > group.max_records)
                 return error(ErrorCode::ResourceExhausted, "memory store exceeded result capacity");
-            for (const auto &record : queried.value().records) {
+            auto &records = queried.value().records;
+            for (const auto &record : records) {
                 if (!in_scopes(record, query.scopes) || !in_group(record, group) ||
                     record.status != MemoryStatus::Active ||
                     record.sensitivity == Sensitivity::Secret)
                     return error(ErrorCode::PermissionDenied,
                                  "memory store returned unauthorized data");
-            }
-            // Automatic preferences reach the processor without a lexical match.
-            // Check the full page's ACL first, then admit only human evidence.
-            auto &records = queried.value().records;
-            if (group.current_user_preferences)
-                std::erase_if(records, [](const auto &record) {
-                    return record.verification != MemoryVerification::HumanConfirmed;
-                });
-            for (const auto &record : records) {
                 if (record.expires_at)
                     cache_until = std::min(cache_until, *record.expires_at);
                 if (record.validity.valid_until)
@@ -539,7 +524,7 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
     };
     if (input.mode == MemoryAgentMode::Recall) {
         auto recalled = query_records(
-            job->request.query.empty() ? input.work.goal : job->request.query, true,
+            job->request.query.empty() ? input.work.goal : job->request.query,
             [&](std::vector<MemoryRecord> records) {
                 input.records.insert(input.records.end(), std::make_move_iterator(records.begin()),
                                      std::make_move_iterator(records.end()));
@@ -751,7 +736,6 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
     if (input.mode == MemoryAgentMode::Recall) {
         std::vector<RecallBlock> selected(groups.size());
         std::set<MemoryId> seen;
-        const auto user = memory_user_scope(job->binding.principal);
         const auto session = memory_session_scope(job->binding.principal, input.work.session_id);
         const auto admit = [&](const std::vector<MemoryRecord> &records, bool filter) {
             for (const auto &record : records) {
@@ -765,7 +749,7 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
                 auto &block = selected[index];
                 if (block.count >= group->max_records || seen.contains(record.id))
                     continue;
-                const auto line = recall_line(record, job->binding.scopes, user, session);
+                const auto line = recall_line(record, job->binding.scopes, session);
                 const bool has_preferences =
                     block.has_preferences || record.kind == MemoryKind::Preference;
                 const auto size = kRecallHeaderMaxBytes + block.lines.size() +
@@ -794,7 +778,7 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
         admit(input.records, true);
         for (const auto &query : proposal.queries) {
             auto extra =
-                query_records(query, false, [&](const auto &records) { admit(records, false); });
+                query_records(query, [&](const auto &records) { admit(records, false); });
             if (!extra)
                 return extra.error();
         }

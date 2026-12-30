@@ -3,6 +3,7 @@
 > **历史资料（0.1，2026-12-21 由 M44-05 收窄宿主接口）**：以下装配、头文件和命令行不再是宿主接口。新开发契约见[唯一宿主服务](managed-conversation.md)，B01 不启动服务。
 
 > 状态：Superseded
+> [B05-02a](../plans/b05-memory.md) 已删除 Mira 内部的 User 偏好提案与工件，本文旧例不可使用。
 > `a636079` 中的 `GoalDispatchPoller`、协调派发与专用恢复已由 [M48-03](../plans/m48-agent-architecture.md) 删除，不能按下文装配。
 > 下文涉及 `start_task`、`start_continuation` 失败后由宿主接管的历史约定已撤，见 [DEC-303](../decisions/DEC-303-task-convergence.md)。
 > 更新日期：2026-12-21

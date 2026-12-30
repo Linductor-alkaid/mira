@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <charconv>
 
-namespace mira::memory_preference {
+namespace mira::memory_forget {
 using memory_agent_support::error;
 inline const std::string *field(const JsonValue &json, const char *name) {
     const auto *value = json.find(name);
@@ -26,9 +26,6 @@ template <typename Id> Id identity(std::string_view domain, MutationId request) 
     std::array<std::uint8_t, 16> bytes{};
     std::copy_n(digest.bytes.begin(), bytes.size(), bytes.begin());
     return Id{Id128{bytes}};
-}
-inline Sha256Digest preference_source_digest(ControlIngressId source) {
-    return digest_string("mira.interaction.memory-source.v1/" + source.to_string());
 }
 inline Result<void> check_operation(const OperationContext &operation) {
     if (operation.cancelled())
@@ -87,14 +84,4 @@ inline bool owner(const PrincipalContext &left, const PrincipalContext &right) {
     return left.tenant_id == right.tenant_id && left.user_id == right.user_id &&
            left.identity_version == right.identity_version;
 }
-inline bool closed(PreferenceProposalState state) {
-    return state == PreferenceProposalState::Rejected || state == PreferenceProposalState::Stale ||
-           state == PreferenceProposalState::Erased;
-}
-inline JsonValue result_json(const MemoryMutationResult &result) {
-    return JsonValue::Object{{"type", memory_mutation_type_name(result.applied)},
-                             {"record", result.record.to_string()},
-                             {"version", std::to_string(result.new_version)},
-                             {"replayed", result.idempotent_replay}};
-}
-} // namespace mira::memory_preference
+} // namespace mira::memory_forget

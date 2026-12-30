@@ -7,26 +7,6 @@ namespace {
 using namespace mira;
 using namespace mira::testing;
 
-bool approve_preference(IMemory &memory, const MemoryScope &scope, std::string statement) {
-    MemoryCandidate candidate;
-    candidate.proposed.id = MemoryId::generate();
-    candidate.proposed.kind = MemoryKind::Preference;
-    candidate.proposed.scope = scope;
-    candidate.proposed.statement = std::move(statement);
-    candidate.proposed.provenance = {EventId::generate()};
-    candidate.evidence = candidate.proposed.provenance;
-    candidate.proposed.verification = MemoryVerification::HumanConfirmed;
-    candidate.proposed.confidence = 1.F;
-    const auto proposed =
-        MemoryConsolidator{}.consolidate_candidates(memory, {candidate}, scope, Timestamp::now());
-    if (!proposed)
-        return false;
-    if (proposed.value().pending_approval.size() == 1)
-        return static_cast<bool>(
-            MemoryConsolidator::apply_pending(memory, proposed.value().pending_approval.front()));
-    return proposed.value().count_of(CandidateDisposition::Applied) == 1;
-}
-
 bool seed(IMemory &store, const MemoryScope &scope, MemoryKind kind, std::string statement) {
     MemoryCandidate candidate;
     candidate.proposed.id = MemoryId::generate();
@@ -125,7 +105,6 @@ int invalid_group_layouts_fail_before_work() {
     for (auto groups : std::vector<std::vector<MemoryRecallGroup>>{
              {{{}, 1, 64}},
              {{{MemoryKind::Episode}, 0, 64}},
-             {{{MemoryKind::Episode}, 1, 64, true}},
              {{{MemoryKind::Episode}, 1, 63}},
              {{{MemoryKind::Episode}, 1, 64}, {{MemoryKind::Episode}, 1, 64}},
              {{{static_cast<MemoryKind>(255)}, 1, 64}},
@@ -142,37 +121,41 @@ int invalid_group_layouts_fail_before_work() {
     return 0;
 }
 
-int automatic_preferences_require_current_user_confirmation() {
+int deployer_identity_does_not_supply_preferences() {
     MemoryAgentFixture fixture;
     MemoryAgentConfig config;
-    config.recall_groups = {{{MemoryKind::Preference}, 4, 4096, true}};
-    std::vector<std::string> seen;
-    fixture.start(
-        [&](const MemoryAgentInput &input,
-            const OperationContext &) -> Result<MemoryAgentProposal> {
-            for (const auto &record : input.records)
-                seen.push_back(record.statement);
-            return MemoryAgentProposal{};
-        },
-        config);
-    auto binding = fixture.binding("unrelated");
-    auto other = binding.principal;
-    other.user_id = UserId::generate();
+    config.recall_groups = {{{MemoryKind::Preference}, 4, 4096}};
+    fixture.start({}, config);
+    // The fixture installs an artifact store. It must not add an approval tool.
+    const auto tools = fixture.service->tools();
+    MIRA_CHECK(tools.size() == 3 && tools[0].spec.wire_name == "memory_start" &&
+               tools[1].spec.wire_name == "memory_result" &&
+               tools[2].spec.wire_name == "memory_cancel");
+    auto binding = fixture.binding("volume");
     const auto user = memory_user_scope(binding.principal);
-    binding.scopes = {user, memory_user_scope(other)};
+    binding.scopes.push_back(user);
     MIRA_CHECK(fixture.service->bind(binding));
-    MIRA_CHECK(seed(*fixture.memory, user, MemoryKind::Preference, "volume=verified"));
-    MIRA_CHECK(approve_preference(*fixture.memory, binding.scopes.back(), "volume=foreign"));
-    MIRA_CHECK(approve_preference(*fixture.memory, user, "style=approved"));
+    MemoryMutation mutation;
+    mutation.id = MutationId::generate();
+    mutation.scope = user;
+    mutation.proposed.scope = user;
+    mutation.proposed.id = MemoryId::generate();
+    mutation.proposed.kind = MemoryKind::Preference;
+    mutation.proposed.statement = "volume=deployer";
+    mutation.proposed.provenance = {EventId::generate()};
+    mutation.evidence = mutation.proposed.provenance;
+    mutation.proposed.verification = MemoryVerification::HumanConfirmed;
+    const auto denied = fixture.memory->apply(mutation);
+    MIRA_CHECK(!denied &&
+               denied.error().domain_code == static_cast<int>(MemoryDomainCode::ScopeDenied));
+    MIRA_CHECK(seed(*fixture.memory, binding.scopes.front(), MemoryKind::Preference, "tone=quiet"));
     MemoryAgentRequest request;
     request.work_id = binding.work_id;
     const auto job = fixture.service->submit(request, memory_context(binding.work));
     MIRA_CHECK(job && job.value().result.wait_for(3s) == std::future_status::ready);
     const auto &result = job.value().result.get();
-    MIRA_CHECK(result && result.value().candidates.size() == 1);
-    MIRA_CHECK(seen == std::vector<std::string>{"style=approved"});
-    MIRA_CHECK(result.value().memory_candidates.size() == 1 &&
-               result.value().memory_candidates.front().records.size() == 1);
+    MIRA_CHECK(result && result.value().candidates.empty() &&
+               result.value().memory_candidates.empty());
     return 0;
 }
 
@@ -181,17 +164,13 @@ int tagged_preferences_distinguish_authorized_scopes() {
     fixture.start();
     auto binding = fixture.binding("volume");
     const auto session = binding.scopes.front();
-    const auto user = memory_user_scope(binding.principal);
-    auto other = binding.principal;
-    other.user_id = UserId::generate();
-    const auto authorized = memory_user_scope(other);
-    binding.scopes = {user, session, authorized};
+    const auto authorized = memory_application_scope(binding.principal, "test.app");
+    binding.scopes = {session, authorized};
     MIRA_CHECK(fixture.service->bind(binding));
     auto &store = *fixture.memory;
     const std::string quoted = "volume=\"normal\"\nonly during a demo";
-    MIRA_CHECK(seed(store, user, MemoryKind::Preference, quoted));
-    MIRA_CHECK(seed(store, session, MemoryKind::Preference, "volume=35 in this session"));
-    MIRA_CHECK(seed(store, authorized, MemoryKind::Preference, "volume=40 for another user"));
+    MIRA_CHECK(seed(store, session, MemoryKind::Preference, quoted));
+    MIRA_CHECK(seed(store, authorized, MemoryKind::Preference, "volume=40 for this app"));
     MemoryAgentRequest request;
     request.work_id = binding.work_id;
     const auto job = fixture.service->submit(request, memory_context(binding.work));
@@ -199,19 +178,18 @@ int tagged_preferences_distinguish_authorized_scopes() {
     const auto &result = job.value().result.get();
     MIRA_CHECK(result && result.value().candidates.size() == 1);
     const auto &block = std::get<TextPart>(result.value().candidates.front().content.front()).text;
-    MIRA_CHECK(block.starts_with("[recalled memory v1|count=3]"));
-    MIRA_CHECK(block.find(R"("applies_to":"current-user","scope":"user","scope_slot":0)") !=
+    MIRA_CHECK(block.starts_with("[recalled memory v1|count=2]"));
+    MIRA_CHECK(block.find("current-user") == std::string::npos);
+    MIRA_CHECK(block.find(R"("applies_to":"current-session","scope":"session","scope_slot":0)") !=
                std::string::npos);
-    MIRA_CHECK(block.find(R"("applies_to":"current-session","scope":"session","scope_slot":1)") !=
-               std::string::npos);
-    MIRA_CHECK(block.find(R"("applies_to":"authorized-scope","scope":"user","scope_slot":2)") !=
+    MIRA_CHECK(block.find(R"("applies_to":"authorized-scope","scope":"application","scope_slot":1)") !=
                std::string::npos);
     constexpr std::string_view escaped_statement =
         R"("verification":"verified","statement":"volume=\"normal\"\nonly during a demo")";
     MIRA_CHECK(block.find(escaped_statement) != std::string::npos);
     MIRA_CHECK(block.find(quoted) == std::string::npos);
     MIRA_CHECK(block.find(binding.principal.tenant_id.to_string()) == std::string::npos);
-    MIRA_CHECK(block.find(other.user_id.to_string()) == std::string::npos);
+    MIRA_CHECK(block.find(binding.principal.user_id.to_string()) == std::string::npos);
     MIRA_CHECK(block.find(authorized.subject_id) == std::string::npos);
     return 0;
 }
@@ -248,7 +226,7 @@ int an_oversized_preference_leaves_other_memories_available() {
 int main() {
     if (auto result = recall_groups_keep_independent_limits_and_scope(); result != 0)
         return result;
-    if (auto result = automatic_preferences_require_current_user_confirmation(); result != 0)
+    if (auto result = deployer_identity_does_not_supply_preferences(); result != 0)
         return result;
     if (auto result = tagged_preferences_distinguish_authorized_scopes(); result != 0)
         return result;

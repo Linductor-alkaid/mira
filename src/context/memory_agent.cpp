@@ -58,9 +58,6 @@ Result<void> MemoryAgentService::State::validate() const {
         config.timeout.count() <= 0 || config.timeout > std::chrono::minutes(10) ||
         config.cache_ttl.count() <= 0 || config.cache_ttl > std::chrono::minutes(10) ||
         config.max_projection_artifacts == 0 || config.max_projection_artifacts > 4096 ||
-        config.max_preference_proposals == 0 || config.max_preference_proposals > 4096 ||
-        config.preference_proposal_ttl <= std::chrono::seconds(0) ||
-        config.preference_proposal_ttl > std::chrono::hours(24 * 30) ||
         !config.consolidation.validate())
         return error(ErrorCode::InvalidArgument, "invalid memory agent configuration");
     std::set<MemoryKind> kinds;
@@ -71,9 +68,6 @@ Result<void> MemoryAgentService::State::validate() const {
             group.max_records > remaining_records || group.max_bytes < 64 ||
             group.max_bytes > remaining_bytes)
             return error(ErrorCode::InvalidArgument, "invalid memory recall group limits");
-        if (group.current_user_preferences &&
-            (group.kinds.size() != 1 || group.kinds.front() != MemoryKind::Preference))
-            return error(ErrorCode::InvalidArgument, "current user recall requires preferences");
         for (const auto kind : group.kinds) {
             if (memory_kind_policy(kind).kind != kind || !kinds.insert(kind).second)
                 return error(ErrorCode::InvalidArgument, "invalid or repeated recall group kind");
@@ -107,7 +101,6 @@ Result<void> MemoryAgentService::initialize() {
     s.scope_forgets.clear();
     s.projections.clear();
     s.selections.clear();
-    s.preference_entries.clear();
     EventQuery query{memory_agent_support::control_partition(), std::nullopt, 256};
     std::set<std::string> conversation_erasure;
     do {
@@ -118,11 +111,6 @@ Result<void> MemoryAgentService::initialize() {
             query.after_sequence = event.session_sequence;
             if (auto restored = s.restore_selection(event); !restored)
                 return restored;
-            auto preference = s.restore_preference(event);
-            if (!preference)
-                return preference.error();
-            if (preference.value())
-                continue;
             auto forgotten = s.restore_record_forget(event);
             if (!forgotten)
                 return forgotten.error();
@@ -158,8 +146,6 @@ Result<void> MemoryAgentService::initialize() {
             s.blocked_scopes.insert(*key->as_string());
             if (auto erased = s.erase_projections(*key->as_string()); !erased)
                 return erased;
-            if (auto erased = s.erase_preference_bodies(*key->as_string(), true); !erased)
-                return erased;
             if (s.blocked_scopes.size() > s.config.max_works * 16)
                 return error(ErrorCode::ResourceExhausted,
                              "memory erasure barrier capacity exceeded");
@@ -183,11 +169,7 @@ Result<void> MemoryAgentService::initialize() {
     for (const auto &scope : s.blocked_scopes) {
         if (auto erased = s.erase_projections(scope); !erased)
             return erased;
-        if (auto erased = s.erase_preference_bodies(scope, true); !erased)
-            return erased;
     }
-    if (auto cleaned = s.clean_preference_bodies(); !cleaned)
-        return cleaned;
     if (auto resumed = s.resume_selections(); !resumed)
         return resumed;
     s.initialized = true;
@@ -344,8 +326,6 @@ Result<void> MemoryAgentService::invalidate_scope(const MemoryScope &scope) {
     if (s.record_forget_holds.contains(key))
         return make_memory_error(MemoryDomainCode::ErasurePending,
                                  "scope has a pending record forget");
-    if (auto invalidated = s.invalidate_preference_proposals(scope); !invalidated)
-        return invalidated;
     const std::lock_guard lock(s.mutex);
     for (auto &[id, work] : s.works) {
         (void)id;
@@ -394,9 +374,6 @@ Result<ErasureResult> MemoryAgentService::erase_scope(const MemoryScope &scope) 
         conversation_erasure =
             s.config.conversation_index->erase_scope(memory_erasure_scope_digest(scope));
     if (auto erased = s.erase_projections(memory_agent_support::scope_key(scope)); !erased)
-        return erased.error();
-    if (auto erased = s.erase_preference_bodies(memory_agent_support::scope_key(scope), true);
-        !erased)
         return erased.error();
     ErasureRequest request;
     request.scope = scope;

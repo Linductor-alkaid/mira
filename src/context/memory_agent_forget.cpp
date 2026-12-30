@@ -1,9 +1,9 @@
-#include "memory_preference_support.hpp"
+#include "memory_forget_support.hpp"
 
 #include <limits>
 
 namespace mira {
-using namespace memory_preference;
+using namespace memory_forget;
 namespace {
 constexpr auto kPrepared = "mira.memory-agent.record-forget-prepared.v1";
 constexpr auto kCompleted = "mira.memory-agent.record-forget-completed.v1";
@@ -43,20 +43,6 @@ bool MemoryAgentService::State::record_forget_held(const MemoryWorkBinding &bind
            });
 }
 
-Result<void> MemoryAgentService::State::clean_record_forget(const RecordForget &entry) {
-    for (const auto &id : entry.preferences) {
-        const auto found = preference_entries.find(id);
-        if (found == preference_entries.end() ||
-            memory_agent_support::scope_key(found->second.proposal.scope) != entry.scope)
-            return error(ErrorCode::DataLoss, "memory forget preference reference is invalid");
-        found->second.proposal.state = PreferenceProposalState::Erased;
-    }
-    for (const auto &id : entry.preferences)
-        if (auto erased = clean_preference_body(preference_entries.at(id)); !erased)
-            return erased;
-    return erase_projections(entry.scope);
-}
-
 Result<bool> MemoryAgentService::State::restore_record_forget(const EventEnvelope &event) {
     if (event.payload.type != kPrepared && event.payload.type != kCompleted)
         return false;
@@ -77,28 +63,17 @@ Result<bool> MemoryAgentService::State::restore_record_forget(const EventEnvelop
             return malformed();
         found->second.complete = true;
         found->second.target_changed = *changed->as_boolean();
-        found->second.preferences.clear();
         return true;
     }
     const auto *scope = field(json.value(), "scope_digest");
     const auto *fingerprint = field(json.value(), "identity");
     const auto hash = fingerprint ? digest_from_hex(*fingerprint) : std::nullopt;
-    const auto *preferences = json.value().find("preferences");
-    if (!scope || !digest_from_hex(*scope) || !hash || !preferences || !preferences->is_array() ||
-        preferences->as_array()->size() > config.max_preference_proposals ||
-        record_forgets.contains(*id) || scope_forgets.contains(*id) ||
-        record_forget_holds.contains(*scope) || scope_forget_owns(*scope))
+    if (!scope || !digest_from_hex(*scope) || !hash || record_forgets.contains(*id) ||
+        scope_forgets.contains(*id) || record_forget_holds.contains(*scope) || scope_forget_owns(*scope))
         return malformed();
-    RecordForget entry{*scope, *hash, {}, true};
-    for (const auto &value : *preferences->as_array()) {
-        const auto proposal =
-            value.is_string() ? MutationId::parse(*value.as_string()) : std::nullopt;
-        if (!proposal || proposal->is_nil())
-            return malformed();
-        entry.preferences.push_back(*proposal);
-    }
+    RecordForget entry{*scope, *hash, true};
     record_forget_holds.emplace(entry.scope, *id);
-    if (auto cleaned = clean_record_forget(entry); !cleaned)
+    if (auto cleaned = erase_projections(entry.scope); !cleaned)
         return cleaned.error();
     record_forgets.emplace(*id, std::move(entry));
     return true;
@@ -130,8 +105,7 @@ MemoryAgentService::State::record_intent_binding(const PrincipalContext &princip
 
 Result<std::optional<MemoryIntentTarget>> MemoryAgentService::State::find_intent_target(
     const PrincipalContext &principal, const MemoryWorkBinding &binding, const MemoryScope &scope,
-    MemoryKind kind, std::string_view claim_key, const OperationContext &operation,
-    std::string_view expected_value) const {
+    MemoryKind kind, std::string_view claim_key, const OperationContext &operation) const {
     if (record_forget_holds.contains(memory_agent_support::scope_key(scope)))
         return make_memory_error(MemoryDomainCode::ErasurePending,
                                  "memory scope is awaiting record forget");
@@ -151,9 +125,6 @@ Result<std::optional<MemoryIntentTarget>> MemoryAgentService::State::find_intent
     if (record.scope != scope || record.kind != kind || record.id.is_nil() || record.version == 0 ||
         record.status != MemoryStatus::Active || claim.key != claim_key)
         return error(ErrorCode::DataLoss, "memory backend returned an invalid intent target");
-    if (!expected_value.empty() && claim.value != memory_normalize_claim_key(expected_value))
-        return make_memory_error(MemoryDomainCode::VersionConflict,
-                                 "reported previous preference does not match the current value");
     return std::optional{MemoryIntentTarget{record.id, record.version}};
 }
 
@@ -181,38 +152,6 @@ MemoryAgentService::resolve_memory_target(const PrincipalContext &principal,
                                 operation);
 } catch (...) {
     return error(ErrorCode::Unavailable, "memory target lookup failed");
-}
-
-Result<PreferenceImportanceReceipt>
-MemoryAgentService::confirm_preference_importance(const PrincipalContext &principal,
-                                                  const PreferenceImportanceIntent &request,
-                                                  const OperationContext &operation) try {
-    if (!operation.deadline || request.input_source.is_nil() || request.record.is_nil() ||
-        request.version == 0 || !(request.value >= 0.0 && request.value <= 1.0))
-        return error(ErrorCode::InvalidArgument,
-                     "preference importance requires an exact input and target");
-    auto &s = *state_;
-    const std::lock_guard lifecycle(s.close_mutex);
-    const std::lock_guard serialize(s.commit_mutex);
-    if (auto active = check_operation(operation); !active)
-        return active.error();
-    const auto scope = memory_user_scope(principal);
-    const auto binding = s.record_intent_binding(principal, scope, operation);
-    if (!binding)
-        return binding.error();
-    if (binding.value().input_source != request.input_source)
-        return error(ErrorCode::PermissionDenied, "preference importance input was replaced");
-    if (s.record_forget_holds.contains(memory_agent_support::scope_key(scope)))
-        return make_memory_error(MemoryDomainCode::ErasurePending,
-                                 "memory scope is awaiting record forget");
-    const auto current = [&] {
-        return manage(principal, scope) && memory_agent_support::request_current(binding.value());
-    };
-    return s.memory->record_preference_importance(
-        {scope, request.record, request.version, request.value, request.input_source}, operation,
-        current);
-} catch (...) {
-    return error(ErrorCode::Unavailable, "preference importance confirmation failed");
 }
 
 const MemoryWorkBinding *MemoryAgentService::State::authorized_value_work(
@@ -392,8 +331,6 @@ MemoryAgentService::forget_record(const PrincipalContext &principal,
     if (!s.memory->supports_record_erasure())
         return error(ErrorCode::UnsupportedCapability,
                      "memory backend cannot erase an exact record");
-    if (scope.kind == MemoryScopeKind::User && s.preference_fence)
-        return *s.preference_fence;
 
     const MemoryRecordErasureRequest storage_request{request.operation, scope, request.record,
                                                      request.expected_version};
@@ -415,31 +352,12 @@ MemoryAgentService::forget_record(const PrincipalContext &principal,
         if (record.value()->version != request.expected_version)
             return target_changed();
 
-        State::RecordForget entry{key, fingerprint, {}};
-        for (const auto &[id, candidate] : s.preference_entries) {
-            if (candidate.proposal.scope != scope)
-                continue;
-            if (auto active = check_operation(operation); !active)
-                return active.error();
-            if (closed(candidate.proposal.state)) {
-                if (auto cleaned = s.clean_preference_body(candidate); !cleaned)
-                    return cleaned.error();
-                continue;
-            }
-            const auto proposal = s.read_preference(candidate, true);
-            if (!proposal)
-                return proposal.error();
-            const auto &value = proposal.value();
-            if ((value.previous && value.previous->id == request.record) ||
-                (value.mutation && value.mutation->proposed.id == request.record) ||
-                (value.applied && value.applied->record == request.record))
-                entry.preferences.push_back(id);
-        }
         if (auto active = check_operation(operation); !active)
             return active.error();
         if (!current())
             return denied();
-        found = s.record_forgets.emplace(request.operation, std::move(entry)).first;
+        found = s.record_forgets.emplace(request.operation, State::RecordForget{key, fingerprint})
+                    .first;
         const std::lock_guard lock(s.mutex);
         s.record_forget_holds.emplace(key, request.operation);
         for (auto &[id, work] : s.works) {
@@ -451,13 +369,8 @@ MemoryAgentService::forget_record(const PrincipalContext &principal,
 
     auto &entry = found->second;
     if (!entry.durable) {
-        JsonValue::Array preferences;
-        for (const auto &id : entry.preferences)
-            preferences.emplace_back(id.to_string());
         if (auto saved = append_forget(*s.events, s.runtime, request.operation, kPrepared,
-                                       {{"scope_digest", key},
-                                        {"identity", fingerprint.to_string()},
-                                        {"preferences", std::move(preferences)}});
+                                       {{"scope_digest", key}, {"identity", fingerprint.to_string()}});
             !saved)
             return saved.error();
         entry.durable = true;
@@ -466,7 +379,7 @@ MemoryAgentService::forget_record(const PrincipalContext &principal,
         return active.error();
     if (!current())
         return denied();
-    if (auto cleaned = s.clean_record_forget(entry); !cleaned)
+    if (auto cleaned = s.erase_projections(entry.scope); !cleaned)
         return cleaned.error();
     if (auto active = check_operation(operation); !active)
         return active.error();
@@ -486,7 +399,6 @@ MemoryAgentService::forget_record(const PrincipalContext &principal,
         return saved.error();
     entry.complete = true;
     entry.target_changed = changed;
-    entry.preferences.clear();
     const std::lock_guard lock(s.mutex);
     s.record_forget_holds.erase(key);
     if (changed)

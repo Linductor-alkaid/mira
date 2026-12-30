@@ -6,13 +6,13 @@
 > 契约：[DEC-101](../decisions/DEC-101-memory-agent-context-admission.md)、
 > [DEC-107](../decisions/DEC-107-interaction-memory-lifecycle.md)、
 > [DEC-108](../decisions/DEC-108-native-role-memory-recall.md)、
-> [DEC-109](../decisions/DEC-109-memory-preference-approval.md)、
+> [DEC-304](../decisions/DEC-304-memory-convergence.md)、
 > [DEC-119](../decisions/DEC-119-six-memory-systems.md)
 > 设计：[记忆代理](../design/memory_agent_design.md)
 
 ## 受管角色接线
 
-[M46-04c](../plans/m46-conversation-capability.md) 从[唯一服务的模型目录](managed-conversation.md)按 `ServiceConfig.memory` 装配 `MemoryAgentModelConfig.models`。由 Gateway 按当前选择为每次推理获取新实例；取消和截止时间仍通过 `OperationContext` 传递。记忆请求保持独立工作身份、严格 JSON 和空工具集。公开服务仍未开放。
+[M46-04c](../plans/m46-conversation-capability.md) 从[唯一服务的模型目录](managed-conversation.md)按 `ServiceConfig.memory` 装配 `MemoryAgentModelConfig.models`。由 Gateway 按当前选择为每次推理获取新实例；取消和截止时间仍通过 `OperationContext` 传递。记忆请求保持独立工作身份、严格 JSON 和空工具集。宿主通过 [ManagedConversation](managed-conversation.md) 接入，不另开记忆服务。
 
 只有启用自主选模且有多个候选时，`Record` 整理提案才包含必填的 `next_model`：返回候选键表示下一次记忆推理改用该模型，空字符串表示保持。提案通过解析后才记录选择。固定模型、召回和压缩请求不要求此字段，不增加选模调用。
 
@@ -58,7 +58,7 @@ Recall 的 query 只在绑定 scope 中检索，返回类型化候选，实际�
 按原始说话人展开为原生 User/Assistant 消息，永不 System/Developer。
 
 `Preference` 在同一召回框中作为 `use=advisory` 的 JSON 行出现。作用域、绑定内槽位和
-验证等级随正文一起呈现，原文中的引号和换行经过转义。`current-user` 和 `current-session`
+验证等级随正文一起呈现，原文中的引号和换行经过转义。`current-session`
 限于与工作绑定实际相同的范围，其他获准范围标记为 `authorized-scope`。包含偏好的框还会
 说明这类信息可供 Mira 根据自身目标、已接下的承诺和当前任务权衡。字节额度计入这些说明
 和转义后的内容，超过额度的偏好候选报告降级。见
@@ -125,10 +125,9 @@ config.recall_groups = {
 };
 ```
 
-仅含 `MemoryKind::Preference` 的组可设置 `current_user_preferences = true`。首轮查询在绑定中
-明确获准的当前 User scope 内读取活跃偏好，无需输入词命中。核对整页作用域后，只有 `HumanConfirmed` 记录能进入处理器、候选和使用回执。该组使用原来的数量、字节、标签和
-敏感度边界，Gateway 继续按 DEC-185 将偏好作为可选参考准入。模型追加查询跳过该组。其他组和
-未启用此选项的宿主沿用关键词与相关性召回。
+偏好和其他组一样按查询内容检索，不再按认证身份整组注入。内部 `MemoryAgentService::tools()`
+只有 `memory_start`、`memory_result`、`memory_cancel`，配置工件库不再增加提议工具。
+这些不是宿主入口；正式接入见[唯一宿主服务](managed-conversation.md)。
 
 Record 必须显式 write_scope，来源从 EventStore 读取，不接受模型伪造的事件正文。
 `record_page_limit` 默认 1，最大为 `kMaxRecordPagesPerJob`。协调层在结算后使用上限 8。
@@ -301,7 +300,7 @@ Record 提议可带 `subject` 和 `value`。前者标识陈述所指的主体和
 
 MemoryAgentService 强制关闭 allow_model_import_exemption：即便提案携带 namespace，
 也先降到 Unverified 并检查 kind floor/scope。旧 ConsolidationPolicy 调用默认维持
-DEC-059 的 namespaced import/promotion 兼容行为。该开关只给可信宿主配置，模型不能
+DEC-059 的 namespaced import/promotion 行为，但命名空间也不能写入 `User` 偏好。该开关只给可信宿主配置，模型不能
 更改；不将使用频率、引用存在或模型自评当成事实验证。
 
 默认 token 估算不是精确 provider count。Linux fixture 之外的平台、模型质量和长期性能
@@ -309,7 +308,7 @@ DEC-059 的 namespaced import/promotion 兼容行为。该开关只给可信宿�
 
 ## M30 输入帧与内部 scope
 
-> **历史资料（已删除）**：本节及其后续 M30 偏好、意图、宿主擦除和结算段落记录旧版
+> **历史资料（已删除）**：[B05-02a](../plans/b05-memory.md) 已删除内部偏好提议、审批和重要性确认接口。本节及其后续 M30 偏好、意图、宿主擦除和结算段落记录旧版
 > `InteractionCoordinator` 记忆装配契约。该路径已由
 > [DEC-335](../decisions/DEC-335-remove-interaction-memory-path.md) 删除；新代码不得调用
 > `set_memory_service`、`memory_status`、`prepare_memory_intent`、`submit_forget_intent` 或相关

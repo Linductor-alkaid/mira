@@ -240,17 +240,23 @@ int custom_markers_and_candidate_keys_use_ascii_folding() {
     return 0;
 }
 
-int preference_writes_automatically_and_policy_keeps_approval() {
+int verified_facts_do_not_create_deployer_preferences() {
     Fixture fixture;
-    const auto scope = user_scope();
+    const auto scope = scope_of("display");
     const auto task = TaskId::generate();
     const auto session = SessionId::generate();
 
     std::vector<EventEnvelope> preference{fact_event(task, session, "preference", "dark mode", 1)};
     MemoryConsolidator consolidator;
 
-    // DEC-115: the default policy writes user-stated preferences
-    // automatically — at the deterministic extractor's Verified trust level.
+    auto ignored = consolidator.consolidate(*fixture.store, preference, user_scope(), Timestamp::now());
+    MIRA_CHECK(ignored && ignored.value().candidates_examined == 0);
+    MemoryQuery deployer;
+    deployer.scopes = {user_scope()};
+    const auto records = fixture.store->query(deployer);
+    MIRA_CHECK(records && records.value().records.empty());
+
+    // Generic consolidation and optional approval still work for a device fact.
     auto applied_directly =
         consolidator.consolidate(*fixture.store, preference, scope, Timestamp::now());
     MIRA_CHECK(applied_directly.has_value());
@@ -264,7 +270,7 @@ int preference_writes_automatically_and_policy_keeps_approval() {
     // Re-arming the kind keeps the explicit-approval machinery intact for
     // hosts that want it.
     ConsolidationPolicy armed;
-    armed.approval_required_kinds = {MemoryKind::Preference};
+    armed.approval_required_kinds = {MemoryKind::EnvironmentFact};
     MemoryConsolidator gated_consolidator(armed);
     std::vector<EventEnvelope> second{fact_event(task, session, "preference", "light mode", 2)};
     auto gated = gated_consolidator.consolidate(*fixture.store, second, scope, Timestamp::now());
@@ -365,7 +371,7 @@ int main() {
     failures += verified_fact_becomes_memory_and_supersedes_on_change();
     failures += forbidden_and_injection_content_rejected();
     failures += custom_markers_and_candidate_keys_use_ascii_folding();
-    failures += preference_writes_automatically_and_policy_keeps_approval();
+    failures += verified_facts_do_not_create_deployer_preferences();
     failures += completed_loop_becomes_episode();
     failures += wrapped_settlements_keep_independent_event_identity();
     std::filesystem::remove_all(temp_dir());

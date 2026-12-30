@@ -289,7 +289,7 @@ using namespace mira;
 [[nodiscard]] MemoryRecord valid_record() {
     MemoryRecord record;
     record.id = MemoryId::generate();
-    record.scope = MemoryScope{MemoryScopeKind::User, "user-1", std::nullopt};
+    record.scope = MemoryScope{MemoryScopeKind::Session, "session-1", std::nullopt};
     record.kind = MemoryKind::Preference;
     record.statement = "prefers dark mode";
     record.provenance = {EventId::generate()};
@@ -422,7 +422,7 @@ int memory_kind_policy_table_and_gate() {
     MIRA_CHECK(memory_verification_rank(MemoryVerification::Verified) <
                memory_verification_rank(MemoryVerification::HumanConfirmed));
 
-    // A compliant claim passes the gate.
+    // Authentication alone is not a preference subject.
     MemoryRecord preference;
     preference.id = MemoryId::generate();
     preference.scope = MemoryScope{MemoryScopeKind::User, "user-1", std::nullopt};
@@ -431,11 +431,13 @@ int memory_kind_policy_table_and_gate() {
     preference.provenance = {EventId::generate()};
     preference.verification = MemoryVerification::Unverified;
     preference.confidence = 0.8F;
-    MIRA_CHECK(check_memory_kind_policy(preference).has_value());
+    MIRA_CHECK(!check_memory_kind_policy(preference));
 
     MemoryRecord summary = preference;
     summary.kind = MemoryKind::Episode;
     MIRA_CHECK(!check_memory_kind_policy(summary)); // User is not an episode scope.
+    preference.scope = MemoryScope{MemoryScopeKind::Application, "app", std::nullopt};
+    MIRA_CHECK(check_memory_kind_policy(preference));
     summary.scope = MemoryScope{MemoryScopeKind::Agent, "mira", std::nullopt};
     MIRA_CHECK(check_memory_kind_policy(summary));
     summary.provenance.clear();

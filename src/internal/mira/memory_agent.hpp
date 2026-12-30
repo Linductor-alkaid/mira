@@ -36,44 +36,6 @@ class IConversationContextIndex;
 enum class MemoryAgentMode : std::uint8_t { Recall, Record, Compress };
 inline constexpr std::size_t kMaxRecordPagesPerJob = 8;
 
-enum class PreferenceProposalState : std::uint8_t {
-    Pending,
-    Approving,
-    Applied,
-    NoChange,
-    Rejected,
-    Stale,
-    Erased,
-    Expired
-};
-struct PreferenceProposalRequest final {
-    MutationId id;
-    std::string statement;
-    std::optional<MemoryId> target;
-    std::optional<std::uint64_t> expected_version;
-};
-enum class PreferenceIntent : std::uint8_t { Remember, Correct };
-struct PreferenceIntentRequest final {
-    PreferenceIntent intent = PreferenceIntent::Remember;
-    PreferenceProposalRequest proposal;
-    // Dialogue source for an exact prepared request. Trusted structured requests may omit it.
-    std::optional<ControlIngressId> input_source = std::nullopt;
-};
-
-enum class InterpretedPreferenceField : std::uint8_t { AnswerStyle, ConversationLanguage };
-
-struct PreferenceEvidenceSpan final {
-    std::size_t byte_offset = 0;
-    std::size_t byte_count = 0;
-};
-
-// Spans refer to the accepted input, in UTF-8 bytes. A previous value requests a correction.
-struct InterpretedPreference final {
-    InterpretedPreferenceField field = InterpretedPreferenceField::AnswerStyle;
-    PreferenceEvidenceSpan value;
-    std::optional<PreferenceEvidenceSpan> previous_value;
-};
-
 struct MemoryForgetRequest final {
     OperationId operation;
     MemoryScopeKind scope = MemoryScopeKind::User;
@@ -98,7 +60,6 @@ struct MemoryScopeForgetRequest final {
 
 struct MemoryScopeForgetReceipt final {
     MemoryScopeErasureReceipt storage;
-    // Returned receipts acknowledge both projection and preference artifact cleanup.
     // True when a bound Session conversation index was also erased.
     bool conversation_index_erased = false;
 };
@@ -119,26 +80,6 @@ struct MemoryIntentTarget final {
     MemoryId record;
     std::uint64_t version = 0;
 };
-struct PreferenceImportanceIntent final {
-    ControlIngressId input_source;
-    MemoryId record;
-    std::uint64_t version = 0;
-    double value = 0.0;
-    friend bool operator==(const PreferenceImportanceIntent &,
-                           const PreferenceImportanceIntent &) = default;
-};
-struct PreferenceProposal final {
-    MutationId id;
-    Sha256Digest digest;
-    MemoryScope scope;
-    PreferenceProposalState state = PreferenceProposalState::Pending;
-    WallTimePoint expires_at;
-    std::string statement;
-    std::optional<MemoryRecord> previous;
-    std::optional<MemoryMutation> mutation;
-    std::optional<MemoryMutationResult> applied;
-};
-
 struct MemoryWorkBinding final {
     // Independent owner identity for memory maintenance. It is not a business TaskId.
     MemoryWorkId work_id = MemoryWorkId::generate();
@@ -293,9 +234,6 @@ struct MemoryRecallGroup final {
     std::vector<MemoryKind> kinds;
     std::size_t max_records = 0;
     std::size_t max_bytes = 0; // Includes the framed context item.
-    // For a Preference-only group, load current User preferences on the initial
-    // query without requiring a lexical match with the current task.
-    bool current_user_preferences = false;
 };
 
 struct MemoryAgentConfig final {
@@ -313,8 +251,6 @@ struct MemoryAgentConfig final {
     std::shared_ptr<IArtifactStore> artifacts;
     std::size_t max_projection_artifacts = 512;
     ConsolidationPolicy consolidation;
-    std::size_t max_preference_proposals = 256;
-    std::chrono::seconds preference_proposal_ttl{std::chrono::hours(24)};
     // Empty preserves the existing unfiltered recall. Nonempty groups run in
     // order within the same work scopes. Their limits must fit the job limits.
     std::vector<MemoryRecallGroup> recall_groups;
@@ -388,22 +324,6 @@ class MemoryAgentService final {
     [[nodiscard]] Result<MemoryRecordErasureReceipt>
     forget_record(const PrincipalContext &, const MemoryForgetRequest &, const OperationContext &);
 
-    // DEC-109: finite synchronous I/O; invoke via the injected Executor and
-    // consume the result. Propose is bound to an active work; preview/decide
-    // require a current mira.memory.manage grant and an exact owner/digest.
-    // No model tool can approve. Approval authorizes storage, not a claim of
-    // HumanConfirmed truth; all writes use consolidation/apply_pending.
-    [[nodiscard]] Result<PreferenceProposal> propose_preference(PreferenceProposalRequest,
-                                                                const OperationContext &);
-    [[nodiscard]] Result<PreferenceProposal> propose_preference_intent(const PrincipalContext &,
-                                                                       PreferenceIntentRequest,
-                                                                       const OperationContext &);
-    [[nodiscard]] Result<PreferenceProposal>
-    preference_proposal(const PrincipalContext &, MutationId, const OperationContext &) const;
-    [[nodiscard]] Result<PreferenceProposal> decide_preference(const PrincipalContext &, MutationId,
-                                                               Sha256Digest, ConfirmationDecision,
-                                                               const OperationContext &);
-
     [[nodiscard]] Result<MemoryAgentHandle> submit(MemoryAgentRequest request,
                                                    OperationContext context);
     // The role watermark applies only to its own partition. Delivered tasks
@@ -446,22 +366,12 @@ class MemoryAgentService final {
     [[nodiscard]] Result<std::optional<MemoryValueSignals>>
     read_memory_value(const PrincipalContext &, const MemoryScope &, MemoryId, std::uint64_t,
                       const OperationContext &, const std::function<bool()> &) const;
-    [[nodiscard]] Result<std::optional<InterpretedPreference>>
-    interpret_preference(const PrincipalContext &, ControlIngressId, std::string_view,
-                         const OperationContext &, const MemoryAgentModelConfig &) const;
-    [[nodiscard]] Result<PreferenceIntentRequest> prepare_preference_intent(
-        const PrincipalContext &, PreferenceIntent, std::string statement, ControlIngressId,
-        const OperationContext &, const std::vector<ControlIngressId> &reference_sources,
-        std::string_view reference_phrase, std::string_view reported_previous_value) const;
     [[nodiscard]] Result<MemoryRecordForgetState>
     record_forget_status(const PrincipalContext &, const MemoryForgetRequest &,
                          const OperationContext &) const;
     [[nodiscard]] Result<MemoryScopeForgetStatus>
     scope_forget_status(const PrincipalContext &, const MemoryScopeForgetRequest &,
                         const OperationContext &) const;
-    [[nodiscard]] Result<PreferenceImportanceReceipt>
-    confirm_preference_importance(const PrincipalContext &, const PreferenceImportanceIntent &,
-                                  const OperationContext &);
     struct State;
     std::shared_ptr<State> state_;
 };

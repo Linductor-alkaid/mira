@@ -193,13 +193,15 @@ MemoryConsolidator::extract_deterministic(std::span<const EventEnvelope> events,
         }
         const auto legacy = versioned ? std::nullopt : parse_verified_fact(event);
         if (published || legacy) {
+            // Authentication identifies the deployer, not the subject of a social claim.
+            if (scope.kind == MemoryScopeKind::User)
+                continue;
             MemoryRecord record;
             record.id = MemoryId::generate();
             record.scope = scope;
             record.kind = scope.kind == MemoryScopeKind::Application
                               ? MemoryKind::ApplicationFact
-                              : (scope.kind == MemoryScopeKind::User ? MemoryKind::Preference
-                                                                     : MemoryKind::EnvironmentFact);
+                              : MemoryKind::EnvironmentFact;
             record.statement = published ? published->claim.key + "=" + published->claim.value
                                          : legacy->first + "=" + legacy->second;
             record.validity.valid_from =
@@ -502,8 +504,7 @@ MemoryConsolidator::consolidate_candidates(IMemory &memory, std::vector<MemoryCa
                 known_evidence.insert(event.to_string());
             }
             for (const auto &event : candidate_evidence) {
-                if (policy_.allow_duplicate_evidence_updates &&
-                    known_evidence.insert(event.to_string()).second) {
+                if (known_evidence.insert(event.to_string()).second) {
                     fresh_evidence.push_back(event);
                 }
             }
@@ -596,12 +597,10 @@ MemoryConsolidator::consolidate_candidates(IMemory &memory, std::vector<MemoryCa
 
         // Alternative family / fresh key: supersede is earned only by era
         // succession — a strictly later fact era at sufficient verification
-        // from an authoritative source (VerifiedEvent, an approved
-        // HumanCorrection, or a write behind require_explicit_approval).
+        // from an authoritative source (VerifiedEvent or HumanCorrection).
         // Everything else coexists as a preserved alternative; model text
         // never supersedes an authoritative claim (DEC-114/DEC-115).
-        const bool approval_backed = candidate.reason == MutationReasonCode::HumanCorrection ||
-                                     policy_.require_explicit_approval;
+        const bool approval_backed = candidate.reason == MutationReasonCode::HumanCorrection;
         const bool era_succession =
             era_head.has_value() &&
             (candidate.reason == MutationReasonCode::VerifiedEvent || approval_backed) &&
@@ -648,8 +647,7 @@ MemoryConsolidator::consolidate_candidates(IMemory &memory, std::vector<MemoryCa
             std::find(policy_.approval_required_kinds.begin(),
                       policy_.approval_required_kinds.end(),
                       proposed.kind) != policy_.approval_required_kinds.end();
-        if (policy_.require_explicit_approval ||
-            (needs_approval && candidate.reason != MutationReasonCode::HumanCorrection)) {
+        if (needs_approval && candidate.reason != MutationReasonCode::HumanCorrection) {
             MemoryMutation mutation;
             mutation.id = entry.mutation;
             mutation.scope = scope;
