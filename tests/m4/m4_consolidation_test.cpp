@@ -297,6 +297,40 @@ int verified_facts_do_not_create_deployer_preferences() {
     return 0;
 }
 
+int expired_candidates_cannot_be_recreated_after_forgetting() {
+    Fixture fixture;
+    const auto scope = scope_of("device-expired-candidate");
+    MemoryRecord stale;
+    stale.id = MemoryId::generate();
+    stale.scope = scope;
+    stale.kind = MemoryKind::Episode;
+    stale.statement = "old task result";
+    stale.recorded_at = std::chrono::system_clock::now() - std::chrono::hours(2);
+    stale.validity.valid_from = stale.recorded_at;
+    stale.expires_at = std::chrono::system_clock::now() - std::chrono::hours(1);
+    stale.provenance = {EventId::generate()};
+    stale.verification = MemoryVerification::Observed;
+    stale.confidence = 0.6F;
+
+    MemoryCandidate candidate;
+    candidate.proposed = stale;
+    candidate.evidence = stale.provenance;
+    candidate.selection_id = MutationId{stale.id.value};
+    candidate.reason = MutationReasonCode::Consolidation;
+
+    const auto report = MemoryConsolidator{}.consolidate_bound(
+        *fixture.store, {std::move(candidate)}, Timestamp::now());
+    MIRA_CHECK(report && report.value().entries.size() == 1);
+    MIRA_CHECK(report.value().entries.front().disposition == CandidateDisposition::RejectedInvalid);
+    MIRA_CHECK(report.value().entries.front().reason_code == "natural-expiry");
+
+    MemoryQuery query;
+    query.scopes = {scope};
+    const auto visible = fixture.store->query(query);
+    MIRA_CHECK(visible && visible.value().records.empty());
+    return 0;
+}
+
 int completed_loop_becomes_episode() {
     Fixture fixture;
     const auto scope = scope_of("device-42");
@@ -372,6 +406,7 @@ int main() {
     failures += forbidden_and_injection_content_rejected();
     failures += custom_markers_and_candidate_keys_use_ascii_folding();
     failures += verified_facts_do_not_create_deployer_preferences();
+    failures += expired_candidates_cannot_be_recreated_after_forgetting();
     failures += completed_loop_becomes_episode();
     failures += wrapped_settlements_keep_independent_event_identity();
     std::filesystem::remove_all(temp_dir());

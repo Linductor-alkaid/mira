@@ -23,7 +23,7 @@
 | B05-02b-4 | Completed | 记忆智能体在关闭窗口自主选记社会属性、偏好和有向关系，区分本人陈述、转述和行为推断，沿用同一页的持久化选记与补记（S07 部分） |
 | B05-03 | Completed | 唯一 `open + receive` 入口在对外角色实际处理外部消息时，统一召回 Mira 自我、Agent 记忆、当前目标、已认证社会对象记忆，并保留连续对话前文（S02/S07） |
 | B05-04 | Completed | 时态事实不回退；合格检索按请求与版本续期，到期未扫不可读（S07） |
-| B05-05 | Planned | 周期遗忘与同源副本清理，独立提醒保留，重开不复活（S07/S08） |
+| B05-05 | In Progress | 已完成主记录、版本/索引、evidence artifact 的周期清理和写入屏障；事件库正文没有单条载荷删除接口，仍有明确设计缺口（S07/S08） |
 | B05-06 | Planned | 完整性不依赖评分，按文件字节触顶、低分优先清至 70% 并复测（S09） |
 | B05-07 | Planned | 正式服务重跑五个场景，对照所有来源和残余路径，补齐证据 |
 
@@ -271,4 +271,19 @@ python3 tools/check_docs.py .
 git diff HEAD --check
 ```
 
-以上验证在本项收尾时执行；B05-05、B05-06、B05-07 未在本项中推进。
+以上验证在本项收尾时执行；B05-06、B05-07 未在本项中推进。
+
+
+### B05-05 · 周期遗忘与同源副本清理（已实现部分）
+
+2026-12-21，基线 `16b9012` 加本项变更。Linux x86_64、GCC 13.3、CMake 3.28.3、Debug，使用隔离目录与 SQLite/FileArtifactStore。
+
+- [自然遗忘清理](../../src/storage/sqlite_memory_store.cpp#L3028)按固定周期扫描有效期已到的 `memory_records`，通过既有 `erase_locked` 路径删除主记录、版本、索引和同源 evidence artifact；清理失败由 savepoint 回滚并计数，下一轮可重试。
+- [自然遗忘写入屏障](../../src/context/memory_consolidation.cpp#L359)在冲突检查和 mutation 生成前核对显式 `expires_at` 或该记忆类型的默认期限。迟到事件、持久 selection 和重开恢复中的过期候选返回 `natural-expiry`，不能重新创建已遗忘记录；Mira 自我记忆按其独立生命周期处理。
+- [selection 恢复](../../src/context/memory_agent_selection.cpp#L235)复用同一 `consolidate_bound` 路径，因此过期项会被拒绝而有效项仍可继续；selection 只有在所有可处理项完成后才结清，证据缺失仍保持 pending，不把失败伪装成已清理。
+- [projection 恢复](../../src/context/memory_agent_artifacts.cpp#L90)只恢复压缩历史 artifact 的登记，不将其作为 memory record 重新写回或绕过 memory store 的有效期判断；当前没有证据表明该 projection artifact 会被普通 memory recall 直接重新注入。
+- 独立目标、承诺和提醒由 goal/commitment store 持有，不属于 `IMemory::sweep()` 的候选；自然遗忘不会删除它们。
+
+本项明确未覆盖：事件库没有单条事件载荷删除接口，因此事件正文的物理自然清理仍是已知设计缺口；仓外复制品也不在 Mira 可控清理范围内。过期 memory record 在查询路径即时不可见，artifact 与主记录的清理依赖周期 sweep。
+
+验证：`mira_m4_consolidation_test`、`mira_m4_retention_sweep_test` 直接通过；相关 `m4/m30/m46/m47/m48` 回归集中 57/59 通过，2 个既有集成测试在本轮环境中失败于与本项无关的自我记忆/上下文移除断言，未据此宣称联合验收通过。`check_architecture.py`、`check_docs.py` 和 `git diff --check` 待本项提交前执行。B05-06、B05-07 未在本项中推进。

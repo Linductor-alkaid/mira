@@ -321,6 +321,30 @@ class RetentionFailures final : public IArtifactStore {
     return value;
 }
 
+int sweep_removes_expired_evidence_artifacts_with_the_record() {
+    MemoryArtifactStore artifacts;
+    Fixture fixture("artifact-cleanup", &artifacts);
+    const auto scope = env_scope("device-artifact");
+    const auto stale = with_artifact(artifacts, scope, "expired evidence");
+    MIRA_CHECK(stale.evidence.has_value());
+    const auto evidence = *stale.evidence;
+    ArtifactDescriptor descriptor;
+    descriptor.id = evidence.id;
+    descriptor.digest = evidence.digest;
+    descriptor.byte_size = evidence.byte_size;
+    descriptor.media_type = evidence.media_type;
+    descriptor.sensitivity = evidence.sensitivity;
+    MIRA_CHECK(fixture.store->apply(add_mutation(stale)).has_value());
+    MIRA_CHECK(artifacts.open(descriptor));
+
+    const auto swept = fixture.store->sweep(MemorySweepOptions{});
+    MIRA_CHECK(swept && swept.value().expired_records_purged == 1 &&
+               swept.value().erasures_failed == 0);
+    MIRA_CHECK(!artifacts.open(descriptor));
+    MIRA_CHECK(!fixture.store->get(stale.id, scope).value().has_value());
+    return 0;
+}
+
 // A scope held for a pending privacy erasure belongs to that erasure: the
 // sweep neither touches it nor releases its hold.
 int sweep_leaves_held_scopes_alone() {
@@ -465,6 +489,7 @@ int main() {
     failures += sweep_is_bounded_and_resumable();
     failures += sweep_prunes_versions_beyond_the_keep_window();
     failures += sweep_purges_stale_tombstones_past_the_horizon();
+    failures += sweep_removes_expired_evidence_artifacts_with_the_record();
     failures += sweep_leaves_held_scopes_alone();
     failures += failed_retention_erasure_is_rolled_back_and_counted();
     failures += compaction_does_not_release_a_privacy_hold();

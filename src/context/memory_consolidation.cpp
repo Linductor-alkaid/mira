@@ -359,6 +359,24 @@ MemoryConsolidator::consolidate_bound(IMemory &memory, std::vector<MemoryCandida
         entry.mutation = candidate.immutable_add_id ? *candidate.immutable_add_id
                          : candidate.selection_id   ? *candidate.selection_id
                                                     : MutationId::generate();
+        // Natural forgetting is a write barrier as well as a retrieval rule.
+        // A durable selection or a late event may outlive the recall window;
+        // do not let that old candidate recreate a record after its lifetime
+        // has ended. The store supplies the default TTL when it applies a
+        // mutation, so calculate the same effective expiry here before any
+        // conflict lookup or mutation is produced.
+        if (!is_self_memory(proposed)) {
+            std::optional<std::chrono::system_clock::time_point> effective_expiry =
+                proposed.expires_at;
+            if (!effective_expiry)
+                effective_expiry = memory_default_expiry(proposed.kind, proposed.recorded_at);
+            if (effective_expiry && *effective_expiry <= now.wall) {
+                entry.disposition = CandidateDisposition::RejectedInvalid;
+                entry.reason_code = "natural-expiry";
+                report.entries.push_back(std::move(entry));
+                continue;
+            }
+        }
 
         if (std::ranges::any_of(proposed.provenance, [](EventId event) { return event.is_nil(); })) {
             entry.disposition = CandidateDisposition::RejectedInvalid;
