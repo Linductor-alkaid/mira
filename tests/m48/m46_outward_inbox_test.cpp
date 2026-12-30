@@ -442,6 +442,7 @@ int choose_inputs(bool overflow) {
     script.outward->blocked = true;
     const std::string body = std::string(511, 'a') + "中文" + std::string(3900, 'b') + "end-marker";
     std::vector<std::string> ids;
+    std::vector<std::string> expected;
     {
         auto opened = ServiceStorage::open(config);
         MIRA_CHECK(opened);
@@ -512,6 +513,11 @@ int choose_inputs(bool overflow) {
             MIRA_CHECK((remaining.find(ids[n]) == std::string::npos) == ignored);
         }
         MIRA_CHECK(remaining.find("prior-batch") != std::string::npos);
+        for (const auto &item : requests[3].input)
+            if (item.provenance.source == "mira.role.message.v1")
+                for (const auto &part : item.content)
+                    expected.push_back(std::get<TextPart>(part).text);
+        MIRA_CHECK(expected.size() > 1);
         MIRA_CHECK(!submit(15, "new-same-source").reason);
         MIRA_CHECK(
             wait_for_events(*storage.events, storage.runtime_id, "MiraAgentRoleCheckpoint", 3));
@@ -527,6 +533,33 @@ int choose_inputs(bool overflow) {
     auto read = reopened.value().role_config().loop.read_input;
     auto ignored = read(*EventId::parse(ids.front()));
     MIRA_CHECK(ignored && ignored.value().find("short-1;") != std::string::npos);
+    auto &storage = reopened.value();
+    auto page = storage.events->read({agent_role_session(storage.runtime_id), {}, 4096});
+    MIRA_CHECK(page);
+    for (const auto &event : page.value().events)
+        if (event.payload.type == "MiraAgentRoleCheckpoint") {
+            MIRA_CHECK(event.payload.data.find("short-") == std::string::npos);
+            MIRA_CHECK(event.payload.data.find("prior-batch") == std::string::npos);
+        }
+    auto agents = ServiceAgents::assemble(config, storage);
+    MiraRuntime runtime(config.executor, storage.runtime_id);
+    MIRA_CHECK(agents && runtime.initialize(config.environment, 3s, storage.principal));
+    MIRA_CHECK(std::move(agents).value().configure(runtime));
+    auto next = storage.receive(config, runtime, {{config.routes.front(), "18"}, "continue", {}},
+                                {std::chrono::steady_clock::now() + 5s, {}});
+    MIRA_CHECK(next.acceptance && !next.reason);
+    MIRA_CHECK(wait_for_events(*storage.events, storage.runtime_id, "MiraAgentRoleCheckpoint", 4));
+    MIRA_CHECK(runtime.close_agent_role_runtime(3s) && runtime.finish_shutdown().clean);
+    const auto requests = script.outward->recorded();
+    MIRA_CHECK(requests.size() == 6);
+    const auto restored = request_text(requests.back());
+    MIRA_CHECK(restored.find(ids.front()) == std::string::npos);
+    std::size_t offset = 0;
+    for (const auto &part : expected) {
+        const auto found = restored.find(part, offset);
+        MIRA_CHECK(found != std::string::npos);
+        offset = found + part.size();
+    }
     return 0;
 }
 

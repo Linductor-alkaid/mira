@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "continuous_conversation_support.hpp"
+#include "outward_inbox.hpp"
 
 namespace mira {
 namespace {
@@ -35,12 +36,6 @@ std::string context_item_text(const ContextItem &item) {
             text += value->text;
         }
     return text;
-}
-
-JsonValue history_json(const std::vector<ModelInputItem> &source) {
-    ModelRequest request;
-    request.input = source;
-    return *model_request_to_json(request).find("input");
 }
 
 Result<std::vector<ModelInputItem>> history_from_json(const JsonValue &value) {
@@ -484,7 +479,7 @@ Result<void> AgentRoleRuntime::persist_role_checkpoint(AgentRole role, bool sett
     }
 
     const auto task = active->spec.task_id;
-    const std::vector<ModelInputItem> history(
+    std::vector<ModelInputItem> history(
         active->history.begin() + static_cast<std::ptrdiff_t>(release), active->history.end());
     auto context_items = active->context_items;
     for (const auto &id : active->goal_items)
@@ -498,6 +493,10 @@ Result<void> AgentRoleRuntime::persist_role_checkpoint(AgentRole role, bool sett
     if (!release)
         lock.unlock();
 
+    if (role == AgentRole::Outward && read_input_) {
+        if (auto stripped = outward_inbox::checkpoint_inputs(history); !stripped)
+            return stripped.error();
+    }
     JsonValue::Array items;
     for (const auto &[id, item] : context_items)
         items.emplace_back(context_item_to_json(item));
@@ -511,7 +510,7 @@ Result<void> AgentRoleRuntime::persist_role_checkpoint(AgentRole role, bool sett
     auto saved = append_event(
         "MiraAgentRoleCheckpoint",
         JsonValue::Object{{"role", agent_role_name(role)},
-                          {"history", history_json(history)},
+                          {"history", continuous_support::input_json(history)},
                           {"history_offset", static_cast<std::int64_t>(history_offset)},
                           {"context_items", JsonValue{std::move(items)}},
                           {"context_removed", JsonValue{std::move(removed)}},
@@ -592,6 +591,11 @@ Result<void> AgentRoleRuntime::restore_role_histories() {
         auto restored_history = history_from_json(*history);
         if (!restored_history)
             return restored_history.error();
+        if (active->spec.role == AgentRole::Outward && read_input_) {
+            auto restored = outward_inbox::checkpoint_inputs(restored_history.value(), read_input_);
+            if (!restored)
+                return restored.error();
+        }
         active->history = std::move(restored_history).value();
         if (const auto *offset = payload.find("history_offset"); offset && offset->as_integer())
             active->history_offset = static_cast<std::size_t>(*offset->as_integer());

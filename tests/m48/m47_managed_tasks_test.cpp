@@ -1036,7 +1036,7 @@ int expire_incoming(bool revisit) {
     d.script.outward->blocked = revisit;
     d.script.outward->script = {text_response("noted"), text_response("noted")};
     const std::string prefix(5000, 'a');
-    const InboundMessage first{{d.chat, "1"}, prefix + "old-tail", {}};
+    const InboundMessage first{{d.chat, "1"}, (revisit ? "old-tag" : "") + prefix + "old-tail", {}};
     const InboundMessage other{{d.other, "1"}, prefix + "live-tail", {}};
     auto opened = ManagedConversation::open(d.config);
     MIRA_CHECK(opened);
@@ -1118,6 +1118,8 @@ int expire_incoming(bool revisit) {
     std::vector<bool> removed;
     int reminders = 0;
     for (const auto &event : page.value().events) {
+        if (event.payload.type == "MiraAgentRoleCheckpoint")
+            MIRA_CHECK(event.payload.data.find(std::string(48, 'a')) == std::string::npos);
         if (event.payload.type == "RoleMessageInjected")
             removed.push_back(event.payload.data.empty());
         if (event.payload.type == "MiraAgentReminderInjected") {
@@ -1166,7 +1168,12 @@ int expire_incoming(bool revisit) {
                    changed.reason->code == ErrorCode::AlreadyExists);
     }
     MIRA_CHECK(service.history(d.chat, "", wait_limit()).value().entries.empty());
-    MIRA_CHECK(service.close(wait_limit()) && d.script.inferred == calls);
+    MIRA_CHECK(d.script.inferred == calls);
+    MIRA_CHECK(completed(service, service.receive(d.second, wait_limit())));
+    MIRA_CHECK(service.close(wait_limit()));
+    const auto next = request_text(d.script.outward->recorded().back());
+    MIRA_CHECK(next.find("correction") != next.npos && next.find("old-tag") == next.npos);
+    MIRA_CHECK(next.find(std::string(512, 'a')) != std::string::npos);
     return 0;
 }
 } // namespace

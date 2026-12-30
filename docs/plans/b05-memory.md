@@ -27,6 +27,7 @@
 | B05-05a | Completed | 已结清的交付经历经清扫后，原件擦除、历史不再展示，重开不重发、不重新补记 |
 | B05-05b | Completed | 已结清来信的普通选记遗忘后，清理原件和注入正文，重开与同件重投不重办 |
 | B05-05c | Completed | 定时回看仍向模型展示来信，回看注入事件只留可核对的凭据，不另存展示正文 |
+| B05-05d | Completed | 对外角色检查点只引用来信；重开保留有效前文，不恢复已忘的普通或回看展示 |
 | B05-06 | Completed | 以 SQLite 主库/WAL/SHM/journal 的实际文件字节触顶，低重要性优先自动清至 70%；保护范围和旧非 FULL auto-vacuum 阻塞均可观察（S09 部分） |
 | B05-07 | In Progress | 正式服务重跑五个场景，对照所有来源和残余路径，补齐证据 |
 | B05-07a | Completed | 非空消息批次先切换上下文再检索，同批消息共同进入模型请求，不改变空批次工具续轮 |
@@ -364,7 +365,7 @@ git diff --check
 2026-12-21，基线 `465b029` 加本项变更。Linux x86_64、GCC 13.3、CMake 3.28.3、Debug，隔离目录、受控模型、真实日志与 SQLite。
 
 - [清扫后检查](../../tests/m48/m47_managed_tasks_test.cpp#L1118)：沿用 05b 的 `open + receive` 场景。改前回看已送达，第二次清扫已擦原件，但 `MiraAgentReminderInjected.detail.text` 仍含预览，新增断言失败。改后核对回看事件只有一条、无 `text`，受理号和原件摘要与首次受理一致；不安排回看的对照组没有该事件。
-- [收件箱](../../src/model/loop_support.hpp#L340)只改写回看事件的记录内容，不改变模型输入、首次来信选记或定时器。[回看测试](../../tests/m48/m46_outward_inbox_test.cpp#L623)覆盖长文预览、备注、按号读全文，以及推理时关闭后再次展示短文、只结清一次。
+- [收件箱](../../src/model/loop_support.hpp#L340)只改写回看事件的记录内容，不改变模型输入、首次来信选记或定时器。[回看测试](../../tests/m48/m46_outward_inbox_test.cpp#L656)覆盖长文预览、备注、按号读全文，以及推理时关闭后再次展示短文、只结清一次。
 
 ```sh
 cmake --build build/debug -j 10
@@ -377,6 +378,26 @@ git diff --check
 结果：Debug 全量构建通过，CTest **221/221** 通过（55.64 秒），包括 `mira_m47_managed_tasks_test` 与 `mira_m46_outward_inbox_test`。架构检查无新增违规，文档和差异空白检查通过。
 
 - [ ] 本项不迁移旧实验日志，也不证明所有可恢复副本已清除。Mira Maintainers 在启用周期清扫前须核对[角色检查点](../../src/model/agent_role_runtime_context.cpp#L512)与工具记录、未选记来信、未结补记及在线登记回看的竞争。真实渠道与模型待 B08 隔离部署验证；B05-07 联合验收仍为 **0/5**。
+
+#### B05-05d · 对外角色检查点不再保存来信展示正文
+
+2026-12-21，基线 `00d9381` 加本项变更。Linux x86_64、GCC 13.3、CMake 3.28.3、Debug，隔离目录、受控模型、真实日志、原件库及 SQLite。
+
+- [正式入口回归](../../tests/m48/m47_managed_tasks_test.cpp#L1032)：改前先送达定时回看，再清扫原件并重开，收到新来信后模型请求仍含已忘预览的标记，新增断言失败。改后检查历次检查点不保存展示正文；同件重投不增加推理；再收新来信时，模型能看到新内容和另一封有效来信的 512 字节预览，不再看到已忘标记。
+- [保存](../../src/model/agent_role_runtime_context.cpp#L497)只改历史快照；[恢复](../../src/model/agent_role_runtime_context.cpp#L595)只读最新检查点引用的原件。[收件箱](../../src/model/outward_inbox.cpp#L108)按原有展示形式填回内容，不重新入队，不增加清扫索引。
+- [普通批次和分组](../../tests/m48/m46_outward_inbox_test.cpp#L431)：分别排入 3 封和 12 封来信，忽略单条或同源条目，原件仍在。检查点不留短文或分组概览；重开再收件，对比前后实际模型请求，保留的消息展示逐条一致、顺序不变，已忽略的受理号不重新出现。
+
+```sh
+cmake --build build/debug -j 10
+ctest --test-dir build/debug -j 4 --output-on-failure
+python3 tools/check_architecture.py
+python3 tools/check_docs.py .
+git diff --check
+```
+
+结果：Debug 全量构建通过，CTest **221/221** 通过（56.32 秒）。架构检查无新增违规（历史基线 16 项），文档与差异空白检查通过。
+
+- [ ] 本项仅处理对外角色历史的来信展示，不迁移旧实验日志。Mira Maintainers 在启用周期清扫前须核对工具参数及结果、召回候选、在线前文、未选记来信、未结补记和回看登记与清扫的竞争。未做启动性能基准，待有代表性历史负载时测量重开读取成本。真实渠道和模型由 Mira Maintainers 在 B08 隔离部署验证。B05-07 联合验收仍为 **0/5**。
 
 ### B05-06 · 容量管理与低重要性记忆清理（Completed）
 
