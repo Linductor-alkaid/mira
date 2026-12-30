@@ -21,11 +21,12 @@
 | B05-02b-2a | Completed | 删除宿主人格配置、送审、批处理中的人格候选和网关注入，保留决策修订与通用模型生命周期 |
 | B05-02b-3 | Completed | 在关闭的记忆窗口按已受理外来消息解析发言对象；验证同源重开、异源隔离、引用与伪造正文、长文预览，写入见 02b-4 |
 | B05-02b-4 | Completed | 记忆智能体在关闭窗口自主选记社会属性、偏好和有向关系，区分本人陈述、转述和行为推断，沿用同一页的持久化选记与补记（S07 部分） |
-| B05-03 | Completed | 唯一 `open + receive` 入口在对外角色实际处理外部消息时，统一召回 Mira 自我、Agent 记忆、当前目标、已认证社会对象记忆，并保留连续对话前文（S02/S07） |
+| B05-03 | In Progress | 统一召回和连续前文（S02/S07）；复核发现社会属性与来信同文，原测试无法区分来源，重新打开社会记忆入模验证 |
 | B05-04 | Completed | 时态事实不回退；合格检索按请求与版本续期，到期未扫不可读（S07） |
 | B05-05 | Completed | 固定周期清理主记录、版本/索引、evidence artifact，并在最后一个 memory provenance 引用消失后清理事件 payload；事件身份与顺序元数据保留（S07/S08） |
 | B05-06 | Completed | 以 SQLite 主库/WAL/SHM/journal 的实际文件字节触顶，低重要性优先自动清至 70%；保护范围和旧非 FULL auto-vacuum 阻塞均可观察（S09 部分） |
 | B05-07 | In Progress | 正式服务重跑五个场景，对照所有来源和残余路径，补齐证据 |
+| B05-07a | Completed | 非空消息批次先切换上下文再检索，同批消息共同进入模型请求，不改变空批次工具续轮 |
 
 **退出条件**：[S02、S04、S07、S08、S09](../design/implementation-sequence.md) 全部从唯一入口通过受控联合验收。组件测试不折算场景完成数。整理与业务等待的解耦方式、统一字节预算的具体文件范围待维护者确认，不由首项代决。
 
@@ -120,7 +121,7 @@ git diff --check
 
 2026-12-21，基线 `6dda450` 加本项变更，Linux x86_64、GCC 13.3、CMake 3.28.3、Debug、警告视为错误。受控模型、隔离部署目录、文件事件库和 SQLite。
 
-- [决策角色检索](../../src/model/agent_role_runtime_context.cpp#L117)复用[同一部署的目标列表](../../src/storage/sqlite_commitment_service.cpp#L118)，[按标题词或 ID 匹配](../../src/context/memory_agent_jobs.cpp#L190)。未加第二份目标表、工具或调度器。检索只表示读取时的状态，执行资格仍由 B04 核对。
+- [决策角色检索](../../src/model/agent_role_runtime_context.cpp#L121)复用[同一部署的目标列表](../../src/storage/sqlite_commitment_service.cpp#L118)，[按标题词或 ID 匹配](../../src/context/memory_agent_jobs.cpp#L190)。未加第二份目标表、工具或调度器。检索只表示读取时的状态，执行资格仍由 B04 核对。
 - [正式服务测试](../../tests/m48/m47_managed_tasks_test.cpp#L856)：分别登记一次性约定和自主意向。前者由来信经对外角色转给决策，后者在重开时无输入复核。核对对外角色查询无目标、决策关联命中、已有复核快照不重复拼接；主动查询与 `commitment_list` 一致，沿用 `context_retain` 保留引用。
 - 关闭后用原目标服务改名，确认修订升至 2、普通记忆查询为空。重开后旧词不命中；普通约定未被新消息提及也能按保留引用更新。决策撤销后旧投影退出，中文标题检索返回撤销状态。测试未启动目标任务或调用记忆模型。历史工具回执仍可含当时的值，不将其当作变化查询或清理已完成的证据。
 - 首轮回归中，[周约重开测试](../../tests/m48/m46_managed_service_test.cpp#L1033)误将模型请求最后一项当成工具回执，单跑复现。召回项可排在工具结果之后，改用[已有的回执读取方式](../../tests/m48/managed_fixture.hpp#L23)。保留到期时间、通知次数和计划状态核对，新增断言：消息中是已到期的一期，同一请求中的当前计划与工具查到的暂停状态一致。
@@ -144,7 +145,7 @@ git diff --check
 
 2026-12-21，基线 `3dc1297` 加本项变更，Linux x86_64、GCC 13.3、CMake 3.28.3、Debug、警告视为错误。受控模型、隔离部署目录、文件事件库和 SQLite。依据 [DEC-298](../decisions/DEC-298-memory-continuity.md)。
 
-- [决策智能体的工具](../../src/model/agent_role_runtime.cpp#L330)明确提交完整描述和预期版本。[记录修订请求](../../src/model/agent_role_runtime_context.cpp#L361)只留摘要、版本，不能单凭这条事件认定已写成。[写入](../../src/context/memory_agent_jobs.cpp#L234)复用现有记忆库，成功才更新共享快照。普通提取和外部导入不能凭一个相同的 ID 成为自我，见[写入规则测试](../../tests/m4/m4_contracts_test.cpp#L436)。
+- [决策智能体的工具](../../src/model/agent_role_runtime.cpp#L330)明确提交完整描述和预期版本。[记录修订请求](../../src/model/agent_role_runtime_context.cpp#L372)只留摘要、版本，不能单凭这条事件认定已写成。[写入](../../src/context/memory_agent_jobs.cpp#L234)复用现有记忆库，成功才更新共享快照。普通提取和外部导入不能凭一个相同的 ID 成为自我，见[写入规则测试](../../tests/m4/m4_contracts_test.cpp#L436)。
 - [正式入口测试](../../tests/m48/m47_managed_tasks_test.cpp#L754)从“我喜欢辣”开始，首次决策没有默认人格。决策智能体先写薄荷再改为茉莉，基于第一版的重复修改失败。核对两个角色的实际模型请求，第二版作为记忆而非系统指令出现；关键词和主动查询不重复追加。对外角色移出、恢复、再次移出后，新输入仍见第二版。
 - 正常关闭后核对当前记录、来源事件、未附默认期限、按有效时间能读到旧版。通过原目标服务预置已到期约定，重开无来信，只有决策角色因到期被唤醒，[从打开时读出的当前版](../../src/model/agent_role_runtime_memory.cpp#L85)取得相同描述。本例没有额外调用记忆模型。
 
@@ -236,7 +237,7 @@ git diff HEAD --check
 
 首次编译发现局部名称遮蔽 `MemoryRecord::id`，已更名。最终相关目标重建，**27/27** 通过（20.57 秒）。架构无新增违规，文档和差异检查通过。仅补充 S07 证据，联合验收仍为 **0/5**。
 
-- [ ] 本次只核对同一整理页内的多次交互，不证明推断正确，也不证明能取回更早窗口的证据。B05-03 已核对对外角色的实际社会召回；跨窗口证据、时态更新、遗忘和字节预算仍分别归后续工作项验证。
+- [ ] 本次只核对同一整理页内的多次交互，不证明推断正确，也不证明能取回更早窗口的证据。B05-03 仍需证明社会属性实际入模；跨窗口证据、时态更新、遗忘和字节预算仍分别归后续工作项验证。
 - [ ] 未跑全量和真实模型。Mira Maintainers 在 B07 候选版执行全量回归，B08 具备隔离的 Mirage、真实渠道和模型后验证实际归属与整理质量。
 
 ### B05-03 · 对外实际入模的统一记忆召回
@@ -244,9 +245,9 @@ git diff HEAD --check
 2026-12-21，基线 `7301084` 加本项变更。Linux x86_64、GCC 13.3、CMake 3.28.3、Debug，使用受控模型、隔离部署目录、正式 `open + receive`、文件事件库、工件库与 SQLite。
 
 - [对外角色上下文刷新](../../src/model/agent_role_runtime.cpp#L850)只在外部输入已经进入对外角色收件流程后，使用受理事件 ID 请求宿主解析社会对象 scope；解析依据是受理原件中的 `source/channel/input_id` 与已绑定账号，不从正文、显示名或模型输出猜测身份。无法解析时记录降级事件，不伪造社会记忆范围。
-- [统一召回](../../src/context/memory_agent_jobs.cpp#L262)仍由 `MemoryAgentService::recall_agent_context` 完成：默认召回 Mira 的 `Agent/mira` scope，并在本次外部消息有已认证对象时追加其 `SocialObject` scope；社会 scope 只允许社会属性和社会关系记录。Mira 自我仍由[角色上下文装配](../../src/model/agent_role_runtime_context.cpp#L429)直接使用当前版本；决策角色的目标仍由同一刷新路径查询权威约定服务。
+- [统一召回](../../src/context/memory_agent_jobs.cpp#L262)仍由 `MemoryAgentService::recall_agent_context` 完成：默认召回 Mira 的 `Agent/mira` scope，并在本次外部消息有已认证对象时追加其 `SocialObject` scope；社会 scope 只允许社会属性和社会关系记录。Mira 自我仍由[角色上下文装配](../../src/model/agent_role_runtime_context.cpp#L403)直接使用当前版本；决策角色的目标仍由同一刷新路径查询权威约定服务。
 - [连续对话前文](../../src/model/agent_role_runtime_context.cpp#L79)保持在对外角色自己的 history 中，并与本次召回的记忆去重后共同进入模型请求；不按社会对象拆分会话，不新增宿主历史库或第二条对话入口。正在运行的角色 loop 不会因新消息召回而清空当前上下文世代，消息仍按既有队列进入同一 loop。
-- [正式服务回归](../../tests/m48/m46_social_memory_recall_test.cpp#L8)在唯一 `open + receive` 入口写入当前对象的 `cobalt` 属性与无关对象的 `quartz` 属性，发送已绑定账号的外部消息，核对实际对外模型请求包含当前对象记忆和当前消息，不包含无关对象记忆。
+- [正式服务回归](../../tests/m48/m46_social_memory_recall_test.cpp#L8)在唯一 `open + receive` 入口写入当前对象的 `cobalt` 属性与无关对象的 `quartz` 属性，发送已绑定账号的外部消息，原断言检查请求包含 `cobalt`、不含 `quartz`。复核发现 `cobalt` 同时是来信正文，故保留原测试记录但撤回“当前对象记忆已入模”的结论，待独立复验。
 
 验证：`mira_m46_social_memory_recall_test`、`mira_m46_managed_service_test`、`mira_m48_role_integration_test`、`mira_m48_role_memory_recording_test`、`mira_m30_scope_binding_test`、`mira_m30_social_profile_test` 共 6 个目标通过；`check_docs.py` 和 `git diff --check` 通过。架构检查在拆出新增回归文件后通过；新增文件不突破现有测试文件行数预算。
 
@@ -324,12 +325,36 @@ ctest --test-dir build/debug --output-on-failure -R \
 
 | 场景 | 入口/证据 | 结果 | 限制或阻塞 |
 | --- | --- | --- | --- |
-| 历史与统一召回 | `mira_m46_social_memory_recall_test`、`mira_m30_conversation_index_test` | 通过（2/2） | 已证明受控 `open + receive` 的社会召回和索引语义；尚未证明跨五场景的完整来源对照 |
-| 补记与重开 | `mira_m48_role_memory_recording_test`、`mira_m47_managed_tasks_test` | 通过（2/2，修复后重跑） | 首轮失败根因是运行中的角色 loop 阻止上下文代际更新，排队消息继续使用旧代际；现已延迟到下一个模型 turn boundary 应用待处理代际，两个断言恢复通过 |
+| 历史与统一召回 | `mira_m46_social_memory_recall_test`、`mira_m30_conversation_index_test` | 通过（2/2） | 索引与入口测试通过，但社会召回来源无法区分，见 B05-03 |
+| 补记与重开 | `mira_m48_role_memory_recording_test`、`mira_m47_managed_tasks_test` | 通过（2/2，修复后重跑） | 首轮失败根因是运行中的角色 loop 阻止上下文代际更新，排队消息继续使用旧代际；初修后两个断言恢复通过，后续顺序修正见 B05-07a |
 | 擦除恢复 | `mira_m30_social_erasure_recovery_test` | 通过（1/1） | 这是存储/恢复路径测试，尚非完整 `open + receive` 服务联合证据 |
 | 时态事实与时间窗口 | `mira_m48_role_memory_time_window_test`、`mira_m30_world_fact_test` | 通过（2/2） | 尚未在正式服务中覆盖停机跨窗、迟到更正和全部来源对照 |
 | 容量回收 | `mira_m31_memory_capacity_test` | 通过（1/1） | 仅证明 SQLite memory store；ArtifactStore、EventStore、目录和全局文件系统配额仍未纳入联合验收 |
 
-首轮失败已在本项内完成独立归因和修复。原因是外部消息在角色已有运行中的 `ConversationLoop` 时进入，`refresh_message_context()` 请求新的上下文代际，但旧实现因 loop 正在运行直接返回，未保留待处理切换；排队消息随后执行时没有在新 turn 前清理旧候选，导致当前 Mira 自我记忆未进入最后一次请求。修复为记录 `context_generation_pending`，并在排队消息进入下一模型 turn boundary 时清理旧候选、递增代际并重新装配。该机制不改变消息入队、持久化确认或 reminder 语义。
+首轮修复 `6894b35` 延迟了代际切换，但没有一起延迟检索。自我记忆由装配时单独读取，因而该测试通过不能证明普通召回的候选仍然存在。后续全量回归暴露的三项失败见 B05-07a。
 
 修复后上述受控测试 **8/8** 通过，B05-07 联合验收仍为 **0/5**：擦除、时态和容量仍含组件级而非完整服务证据。真实 Mirage、真实渠道、真实模型、物理掉电和仓外副本清理仍未执行，不能把本轮结果写成五场景完成。
+
+### B05-07a · 修正排队消息的记忆召回顺序
+
+2026-12-21，基线 `6894b35`，Linux x86_64、GCC 13.3、CMake Debug，隔离数据、受控模型。基线全量 218/221；重开后查明的交付经历、任务记忆和连续对话的环境事实均在模型请求中缺失。
+
+- 原因：内联消息在入队前检索，持久原件在读取预览时检索，随后才切换代际，把刚召回的候选一起删掉。
+- [收件箱](../../src/model/loop_support.hpp#L307)将原件 ID 与实际消息一起交给[本轮请求](../../src/model/conversation_loop.cpp#L554)。[角色](../../src/model/agent_role_runtime.cpp#L936)在非空批次上切换一次，再逐条检索；删除待切换标志和重复清理分支。不改原件确认、提醒优先级和连续历史归属。
+- [排队回归](../../tests/m48/m48_agent_architecture_test.cpp#L909)阻塞第一轮模型输出，再排入两条消息。释放前只有首次检索；下一轮不带上批临时候选，两条新消息各自召回的不同事实均只出现一次。保留原有历史、显式移除与后续重召回断言。
+
+复验命令：
+
+```sh
+cmake --build build/debug -j 10
+ctest --test-dir build/debug -R '^mira_m48_agent_architecture_test$' --repeat until-fail:5 --output-on-failure
+ctest --test-dir build/debug -j 4 -R 'm46|m47|m48|conversation_loop' --output-on-failure
+ctest --test-dir build/debug -j 4 --output-on-failure
+python3 tools/check_architecture.py
+python3 tools/check_docs.py .
+git diff --check
+```
+
+验证结果：Debug 构建通过，角色架构测试连续 **5/5**，相关目标 **15/15**，全量 **221/221**（56.10 秒）。原三个失败目标 `mira_m46_outward_inbox_test`、`mira_m46_managed_service_test`、`mira_m48_agent_architecture_test` 和上轮自我记忆 `mira_m47_managed_tasks_test` 均通过。架构、文档、差异检查通过。
+
+- [ ] B05-07 联合验收仍为 **0/5**。本项只修正批次顺序，不证明各类检索器都能命中。Mira Maintainers 在 B05-03 用不同于输入的社会属性值对照实际模型请求；真实模型和渠道留待 B08 隔离部署具备后验证。

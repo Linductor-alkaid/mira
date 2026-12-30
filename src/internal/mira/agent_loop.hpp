@@ -120,6 +120,7 @@ class Inbox final {
   public:
     enum class Mode { Correction, Notification };
     struct Original {
+        EventId id;
         std::string display;
         Sha256Digest digest;
     };
@@ -129,6 +130,8 @@ class Inbox final {
         AcknowledgeReminder acknowledge_reminder;
     };
     struct Injection {
+        TextPart part;
+        std::optional<EventId> original_id;
         JsonValue summary;
         AcknowledgeReminder acknowledge_reminder;
     };
@@ -141,8 +144,7 @@ class Inbox final {
         std::lock_guard lock(mutex);
         return !messages.empty();
     }
-    [[nodiscard]] Result<std::vector<Injection>> drain(std::vector<TextPart> &instructions,
-                                                       std::size_t limit);
+    [[nodiscard]] Result<std::vector<Injection>> drain(std::size_t limit);
 
   private:
     const Mode mode_;

@@ -850,7 +850,6 @@ void AgentRoleRuntime::restore_scheduled_messages() {
 void AgentRoleRuntime::refresh_message_context(AgentRole role, const std::string &content,
                                                const OperationContext &caller,
                                                std::optional<EventId> external_input) {
-    begin_role_context_generation(role);
     auto query = message_body(content);
     if (query.empty())
         return;
@@ -879,18 +878,16 @@ Result<std::uint64_t> AgentRoleRuntime::receive(AgentRole role, std::string inpu
                                                 std::shared_ptr<TaskAgentRuntime> tasks,
                                                 std::uint64_t stored_bytes,
                                                 std::optional<EventId> revisit) {
-    {
-        const std::lock_guard lock(mutex_);
-        const auto *active = active_role(role);
-        if (!active || closed_ || active->stopping)
-            return role_error(ErrorCode::InvalidState, "role is stopping or closed");
-        if (active->failure)
-            return *active->failure;
-        if (caller.cancelled_or_expired(Timestamp::now()))
-            return role_error(caller.cancelled() ? ErrorCode::Cancelled
-                                                 : ErrorCode::DeadlineExceeded,
-                              "sender interrupted before message admission");
-    }
+    std::lock_guard lock(mutex_);
+    auto *target = active_role(role);
+    if (!target || closed_ || target->stopping)
+        return role_error(ErrorCode::InvalidState, "role is stopping or closed");
+    auto &active = *target;
+    if (active.failure)
+        return *active.failure;
+    if (caller.cancelled_or_expired(Timestamp::now()))
+        return role_error(caller.cancelled() ? ErrorCode::Cancelled : ErrorCode::DeadlineExceeded,
+                          "sender interrupted before message admission");
     loop_support::Inbox::OriginalReader read;
     const auto bytes = stored_bytes ? stored_bytes : content.size();
     if (stored_bytes || revisit) {
@@ -902,7 +899,7 @@ Result<std::uint64_t> AgentRoleRuntime::receive(AgentRole role, std::string inpu
             note = std::move(content);
             read.acknowledge_reminder = [this, input_id] { return record_delivery(input_id, {}); };
         }
-        read.load = [this, role, id = *id,
+        read.load = [this, id = *id,
                      note = std::move(note)]() -> Result<loop_support::Inbox::Original> {
             auto raw = read_input_(id);
             if (!raw)
@@ -910,22 +907,10 @@ Result<std::uint64_t> AgentRoleRuntime::receive(AgentRole role, std::string inpu
             auto display = outward_inbox::preview(id, raw.value(), note);
             if (!display)
                 return display.error();
-            refresh_message_context(role, display.value(), {}, id);
-            return loop_support::Inbox::Original{std::move(display).value(),
+            return loop_support::Inbox::Original{id, std::move(display).value(),
                                                  digest_string(raw.value())};
         };
-    } else {
-        refresh_message_context(role, content, caller);
     }
-    std::lock_guard lock(mutex_);
-    auto &active = role == AgentRole::Outward ? outward_active_ : decision_active_;
-    if (closed_ || active.stopping)
-        return role_error(ErrorCode::InvalidState, "role is stopping or closed");
-    if (active.failure)
-        return *active.failure;
-    if (caller.cancelled_or_expired(Timestamp::now()))
-        return role_error(caller.cancelled() ? ErrorCode::Cancelled : ErrorCode::DeadlineExceeded,
-                          "sender interrupted before message admission");
     // This is an attempt, not an acceptance: either the queue or Kairo may refuse it.
     if (auto logged =
             append_event("MiraAgentRoleMessageOffered",
@@ -948,7 +933,12 @@ Result<std::uint64_t> AgentRoleRuntime::receive(AgentRole role, std::string inpu
     auto config = conversation_;
     config.system_prompt = ConversationSystemPrompt{"Mira: " + agent_role_name(role) + " agent.",
                                                     "mira." + agent_role_name(role) + ".system.v1"};
-    config.turn_boundary = [this, role] { apply_pending_role_context_generation(role); };
+    config.turn_boundary = [this, role](std::span<const loop_support::Inbox::Injection> batch,
+                                        const OperationContext &context) {
+        begin_role_context_generation(role);
+        for (const auto &message : batch)
+            refresh_message_context(role, message.part.text, context, message.original_id);
+    };
     auto loop = std::make_unique<ConversationLoop>(*gateway_, std::move(config), &active.history);
     loop->set_event_store(events_, runtime_id_, event_session_);
     loop->set_tool_registry(std::move(tools.value()));

@@ -561,11 +561,13 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
     };
     const auto prepare = [&](LoopStepRecord &record) -> Result<ModelRequest> {
         record.step = result.steps.size() + 1;
-        auto drained = driver.inbox.drain(user_instructions, config_.max_pending_user_messages);
+        auto drained = driver.inbox.drain(config_.max_pending_user_messages);
         if (!drained)
             return drained.error();
-        for (auto &entry : drained.value())
+        for (auto &entry : drained.value()) {
+            user_instructions.push_back(std::move(entry.part));
             emit(spec, "UserMessageInjected", std::move(entry.summary), EventClass::State);
+        }
         auto observed = observe_once(
             spec, context, pending ? ObservationMode::Verification : ObservationMode::Full);
         if (!observed) {

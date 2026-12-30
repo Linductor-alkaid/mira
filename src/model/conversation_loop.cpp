@@ -551,14 +551,14 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
         record.turn = result.total_turns;
         // The queued user messages are drained at the turn boundary and stay
         // in context for the rest of the run (M28/DEC-068 §4.4).
-        auto drained = driver.inbox.drain(user_instructions, config_.max_pending_user_messages);
+        auto drained = driver.inbox.drain(config_.max_pending_user_messages);
         if (!drained)
             // Reading consumes the queued reference. Retry only from durable storage on reopen.
             return loop_support::assembled(drained.error());
         auto &injections = drained.value();
         if (!injections.empty() && config_.turn_boundary) {
             try {
-                config_.turn_boundary();
+                config_.turn_boundary(injections, context);
             } catch (...) {
                 return loop_support::assembled(
                     conversation_error(ErrorCode::Internal,
@@ -566,13 +566,15 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
             }
         }
         const auto record_inputs = [&] {
-            for (auto &[summary, acknowledge] : injections) {
+            for (auto &entry : injections) {
+                auto &summary = entry.summary;
+                auto &acknowledge = entry.acknowledge_reminder;
                 EventId recorded;
                 // A reminder must not appear as another incoming message in the log.
                 const auto type = acknowledge        ? "MiraAgentReminderInjected"
                                   : working_history_ ? "RoleMessageInjected"
                                                      : "UserMessageInjected";
-                if (working_history_ && summary.find("original_digest"))
+                if (working_history_ && entry.original_id)
                     summary.set("run", context.operation.to_string());
                 const auto *digest = !acknowledge && config_.input_injected
                                          ? summary.find("original_digest")
@@ -593,23 +595,25 @@ Result<ConversationLoopResult> ConversationLoop::run(const AgentLoopSpec &spec,
         };
         const bool managed_batch = working_history_ && spec.role == AgentRole::Outward &&
                                    std::ranges::any_of(injections, [](const auto &entry) {
-                                       return entry.summary.find("original_digest");
+                                       return entry.original_id.has_value();
                                    });
         if (!managed_batch)
             record_inputs();
         if (injection_failure)
             return *injection_failure;
 
-        if (working_history_ && !user_instructions.empty()) {
+        if (working_history_ && !injections.empty()) {
             ModelInputItem messages;
             messages.role = ModelRole::User;
             messages.authority = Sensitivity::Internal;
             messages.provenance.source = "mira.role.message.v1";
-            for (auto &message : user_instructions)
-                messages.content.emplace_back(std::move(message));
-            user_instructions.clear();
+            for (auto &entry : injections)
+                messages.content.emplace_back(std::move(entry.part));
             history.push_back(std::move(messages));
             ++protected_items;
+        } else {
+            for (auto &entry : injections)
+                user_instructions.push_back(std::move(entry.part));
         }
 
         if (continuation_source_) {

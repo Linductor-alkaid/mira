@@ -65,30 +65,6 @@ void AgentRoleRuntime::begin_role_context_generation(AgentRole role) {
     auto *active = active_role(role);
     if (!active || closed_)
         return;
-    if (active->loop) {
-        // The message is queued into the current loop. Defer the generation
-        // change until that queued message reaches the next turn boundary so
-        // an earlier turn cannot observe a context item resurrected early.
-        active->context_generation_pending = true;
-        return;
-    }
-    ++active->context_generation;
-    active->context_removed.clear();
-    for (const auto &id : active->goal_items)
-        active->context_items.erase(id);
-    active->goal_items.clear();
-    std::erase_if(active->context_items, [&](const auto &entry) {
-        return entry.second.kind == ContextItemKind::RetrievedMemory &&
-               !active->context_retained.contains(entry.first);
-    });
-}
-
-void AgentRoleRuntime::apply_pending_role_context_generation(AgentRole role) {
-    std::lock_guard lock(mutex_);
-    auto *active = active_role(role);
-    if (!active || closed_ || !active->context_generation_pending)
-        return;
-    active->context_generation_pending = false;
     ++active->context_generation;
     active->context_removed.clear();
     for (const auto &id : active->goal_items)

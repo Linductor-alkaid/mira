@@ -191,7 +191,6 @@ class AgentRoleRuntime final : public std::enable_shared_from_this<AgentRoleRunt
         // Goal projections last one generation. Only retained IDs survive checkpoints.
         std::set<ContextItemId> goal_items;
         std::uint64_t context_generation = 0;
-        bool context_generation_pending = false;
         std::optional<MemoryWorkId> memory_work_id;
     };
 
@@ -260,7 +259,6 @@ class AgentRoleRuntime final : public std::enable_shared_from_this<AgentRoleRunt
     [[nodiscard]] Result<void> persist_role_checkpoint(AgentRole role, bool settling_turn = false,
                                                        std::size_t recorded_end = 0);
     void begin_role_context_generation(AgentRole role);
-    void apply_pending_role_context_generation(AgentRole role);
     [[nodiscard]] ActiveRoleLoop *active_role(AgentRole role) noexcept;
     [[nodiscard]] const ActiveRoleLoop *active_role(AgentRole role) const noexcept;
     [[nodiscard]] Result<void>

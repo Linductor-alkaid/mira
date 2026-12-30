@@ -304,8 +304,7 @@ struct ToolBatch final {
     return {};
 }
 
-inline Result<std::vector<Inbox::Injection>> Inbox::drain(std::vector<TextPart> &user_instructions,
-                                                          std::size_t limit) {
+inline Result<std::vector<Inbox::Injection>> Inbox::drain(std::size_t limit) {
     std::deque<Message> drained;
     {
         std::lock_guard lock(mutex);
@@ -322,13 +321,16 @@ inline Result<std::vector<Inbox::Injection>> Inbox::drain(std::vector<TextPart> 
     }
     // Do I/O off the inbox lock. A failed read must not mark an earlier
     // member of this batch as injected before any of it can be submitted.
-    std::vector<Injection> summaries;
+    std::vector<Injection> injections;
+    injections.reserve(drained.size());
     for (auto &[part, read] : drained) {
         JsonValue summary{JsonValue::Object{}};
+        std::optional<EventId> original_id;
         if (read.load) {
             auto original = read.load();
             if (!original)
                 return original.error();
+            original_id = original.value().id;
             part.text = std::move(original.value().display);
             summary.set("original_digest", original.value().digest.to_string());
         }
@@ -336,13 +338,10 @@ inline Result<std::vector<Inbox::Injection>> Inbox::drain(std::vector<TextPart> 
         summary.set("digest", digest_string(part.text).to_string());
         summary.set("received_at_ns", wall_nanos(part.context_times.front().time));
         summary.set("text", part.text);
-        summaries.push_back({std::move(summary), std::move(read.acknowledge_reminder)});
+        injections.push_back({std::move(part), original_id, std::move(summary),
+                              std::move(read.acknowledge_reminder)});
     }
-    for (auto &entry : drained) {
-        auto &message = entry.part;
-        user_instructions.push_back(std::move(message));
-    }
-    return summaries;
+    return injections;
 }
 
 // Appends one loop event envelope shared by both loop implementations:

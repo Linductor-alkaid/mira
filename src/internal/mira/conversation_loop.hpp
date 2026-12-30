@@ -12,6 +12,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -53,10 +54,9 @@ struct ConversationLoopConfig final {
     std::optional<ConversationSystemPrompt> system_prompt{};
     // Called only after the original's injection is durable, never for a reminder.
     std::function<void(const std::string &)> input_injected{};
-    // Called at the next model-turn boundary when one or more queued user
-    // messages are drained. It lets a role update turn-scoped context without
-    // changing admission or durable input acknowledgement semantics.
-    std::function<void()> turn_boundary{};
+    // Only the batch actually read for this turn, before it joins working history.
+    std::function<void(std::span<const loop_support::Inbox::Injection>, const OperationContext &)>
+        turn_boundary{};
 };
 
 enum class ConversationOutcome : std::uint8_t {

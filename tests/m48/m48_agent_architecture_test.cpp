@@ -1,5 +1,7 @@
 #include "role_fixture.hpp"
 
+#include <atomic>
+
 namespace {
 class StaticContextRetriever final : public IContextRetriever {
   public:
@@ -905,6 +907,16 @@ int close_rejects_new_external_input() {
 }
 
 int queued_role_events_match_the_messages_seen_by_the_model() {
+    struct BatchRetriever final : IContextRetriever {
+        std::atomic<std::uint64_t> calls{0};
+        Result<ContextRetrievalResult> retrieve(const ContextQuery &query,
+                                                const RetrievalBudget &) override {
+            ContextRetrievalResult result;
+            result.candidates.push_back(context_candidate("fact:" + query.text, ++calls));
+            return result;
+        }
+    };
+    auto retriever = std::make_shared<BatchRetriever>();
     std::vector<std::string> injected;
     RoleFixture fixture;
     fixture.roles_log->on_append = [&](const AppendRequest &request) {
@@ -913,17 +925,24 @@ int queued_role_events_match_the_messages_seen_by_the_model() {
     };
     fixture.outward->blocked = true;
     fixture.outward->script = {text_response("first answer"), text_response("batch answer")};
-    MIRA_CHECK(fixture.configure());
+    MIRA_CHECK(fixture.configure(false, {}, retriever));
     MIRA_CHECK(fixture.runtime->accept_external_agent_message({"first", "start"}));
     MIRA_CHECK(fixture.outward->wait_entered());
     MIRA_CHECK(fixture.runtime->accept_external_agent_message({"second", "second message"}));
     MIRA_CHECK(fixture.runtime->accept_external_agent_message({"third", "第三条"}));
+    const auto calls_before_release = retriever->calls.load();
     fixture.outward->release();
     MIRA_CHECK(fixture.roles_log->wait("MiraAgentRoleLoopSettled", 2));
     MIRA_CHECK(fixture.runtime->close_agent_role_runtime(3s));
 
     const auto requests = fixture.outward->recorded();
     MIRA_CHECK(requests.size() == 2 && injected.size() == 3);
+    MIRA_CHECK(calls_before_release == 1 && retriever->calls == 3);
+    MIRA_CHECK(occurrences(request_text(requests.front()), "fact:start") == 1);
+    const auto batch = request_text(requests.back());
+    MIRA_CHECK(occurrences(batch, "fact:start") == 0);
+    MIRA_CHECK(occurrences(batch, "fact:second message") == 1);
+    MIRA_CHECK(occurrences(batch, "fact:第三条") == 1);
     std::vector<std::string> messages;
     for (const auto &item : requests.back().input)
         if (item.provenance.source == "mira.role.message.v1")
