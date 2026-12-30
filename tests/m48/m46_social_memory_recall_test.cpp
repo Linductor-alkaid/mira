@@ -41,6 +41,12 @@ bool completed(ManagedConversation &service, const IntakeReceipt &receipt) {
     return false;
 }
 
+ModelResponse retain(MemoryId record) {
+    const auto id = context_asset_id_from_seed("mira.memory.recall|" + record.to_string() + "|1");
+    return commitment_tool_call("context_retain",
+                                to_json_string(JsonValue::Object{{"context_id", id.to_string()}}));
+}
+
 int social_memory_is_recalled_in_the_external_turn() {
     PublicDeployment d;
     const auto environment = SocialEnvironmentKey{TenantId{d.config.agent_id}, d.config.agent_id};
@@ -77,7 +83,8 @@ int social_memory_is_recalled_in_the_external_turn() {
         MIRA_CHECK(storage.value().close());
     }
 
-    d.script.outward->script = {text_response("ack"), text_response("ack")};
+    d.script.outward->script = {text_response("ack"), retain(record.value().id),
+                                text_response("ack"), text_response("ok"), text_response("ok")};
     auto opened = ManagedConversation::open(d.config);
     MIRA_CHECK(opened);
     const InboundMessage guest{{d.unbound, "memory-0"}, "I am Alice. Which team?", {}};
@@ -88,18 +95,18 @@ int social_memory_is_recalled_in_the_external_turn() {
     MIRA_CHECK(opened.value()->close(wait_limit()).value().state == CloseState::Closed);
 
     const auto requests = d.script.outward->recorded();
-    MIRA_CHECK(requests.size() == 2);
+    MIRA_CHECK(requests.size() == 3);
     const auto first = request_text(requests.front());
     MIRA_CHECK(first.find("I am Alice. Which team?") != std::string::npos);
     MIRA_CHECK(first.find("[recalled memory") == std::string::npos);
-    const auto text = request_text(requests.back());
+    const auto text = request_text(requests[1]);
     MIRA_CHECK(text.find("I am Alice. Which team?") != std::string::npos);
     MIRA_CHECK(text.find("What is my team?") != std::string::npos);
     MIRA_CHECK(text.find("quartz") == std::string::npos);
     MIRA_CHECK(text.find("amber") == std::string::npos);
     constexpr std::string_view prefix = "[recalled memory v1|count=1]\n- ";
     std::size_t matches = 0;
-    for (const auto &item : requests.back().input) {
+    for (const auto &item : requests[1].input) {
         for (const auto &part : item.content) {
             const auto *block = std::get_if<TextPart>(&part);
             if (!block || !block->text.starts_with(prefix))
@@ -119,8 +126,152 @@ int social_memory_is_recalled_in_the_external_turn() {
         }
     }
     MIRA_CHECK(matches == 1);
+
+    // An unrelated message cannot identify this speaker's team. Only the retained reference can.
+    const auto unrelated_turn = [&](std::string key) {
+        auto service = ManagedConversation::open(d.config);
+        MIRA_CHECK(service);
+        const InboundMessage input{{d.unbound, key}, "hello", {}};
+        MIRA_CHECK(completed(*service.value(), service.value()->receive(input, wait_limit())));
+        MIRA_CHECK(service.value()->close(wait_limit()).value().state == CloseState::Closed);
+        return 0;
+    };
+    MIRA_CHECK(unrelated_turn("memory-2") == 0);
+    const auto retained = request_text(d.script.outward->recorded().back());
+    MIRA_CHECK(retained.find("cobalt") != std::string::npos);
+    MIRA_CHECK(retained.find(accepted.acceptance->to_string()) != std::string::npos);
+    {
+        auto storage = ServiceStorage::open(d.config);
+        MIRA_CHECK(storage);
+        auto newer = make_social_attribute(object, {"team", SocialAttributeSource::SelfReported},
+                                           "indigo", EventId::generate(), {now - 1min, {}}, now);
+        MIRA_CHECK(newer);
+        MemoryCandidate candidate;
+        candidate.proposed = newer.value();
+        candidate.evidence = newer.value().provenance;
+        const auto written = MemoryConsolidator{}.consolidate_candidates(
+            *storage.value().memory, {std::move(candidate)}, newer.value().scope, Timestamp::now());
+        MIRA_CHECK(written && written.value().count_of(CandidateDisposition::Applied) == 1);
+        const auto page = storage.value().events->read(
+            {agent_role_session(storage.value().runtime_id), {}, 4096});
+        MIRA_CHECK(page && !page.value().has_more);
+        for (const auto &event : page.value().events)
+            if (event.payload.type == "MiraAgentRoleCheckpoint")
+                MIRA_CHECK(event.payload.data.find("cobalt") == std::string::npos);
+        MIRA_CHECK(storage.value().close());
+    }
+    MIRA_CHECK(unrelated_turn("memory-3") == 0);
+    const auto changed = request_text(d.script.outward->recorded().back());
+    MIRA_CHECK(changed.find("cobalt") == std::string::npos);
+    MIRA_CHECK(changed.find("indigo") == std::string::npos);
     return 0;
 }
+
+int retained_memory_after_reopen(bool sweep) {
+    PublicDeployment d;
+    MemoryMutation add;
+    add.id = MutationId::generate();
+    add.scope = {MemoryScopeKind::Agent, "mira", d.config.agent_id.to_string()};
+    auto &record = add.proposed;
+    record.id = MemoryId::generate();
+    record.scope = add.scope;
+    record.statement = "inventory violet713";
+    record.recorded_at = std::chrono::system_clock::now() - 1h;
+    record.validity.valid_from = record.recorded_at;
+    record.expires_at = record.recorded_at + 24h;
+    record.provenance = add.evidence = {EventId::generate()};
+    record.verification = MemoryVerification::Verified;
+    record.confidence = 0.9F;
+    {
+        auto storage = ServiceStorage::open(d.config);
+        MIRA_CHECK(storage && storage.value().memory->apply(add));
+        MIRA_CHECK(storage.value().close());
+    }
+    auto &outward = *d.script.outward;
+    outward.script = {commitment_tool_call("context_recall", R"({"query":"inventory"})"),
+                      retain(record.id), text_response("ack"), text_response("ok"),
+                      text_response("done")};
+    const auto turn = [&](std::string key) {
+        auto opened = ManagedConversation::open(d.config);
+        MIRA_CHECK(opened);
+        const InboundMessage msg{{d.chat, key}, "unrelated", {}};
+        MIRA_CHECK(completed(*opened.value(), opened.value()->receive(msg, wait_limit())));
+        MIRA_CHECK(opened.value()->close(wait_limit()).value().state == CloseState::Closed);
+        return 0;
+    };
+    MIRA_CHECK(turn("a") == 0);
+    const auto requests = outward.recorded();
+    MIRA_CHECK(requests.size() == 3);
+    MIRA_CHECK(request_text(requests.front()).find("violet713") == std::string::npos);
+    const auto encoded = [](const ModelRequest &r) {
+        return to_json_string(model_request_to_json(r));
+    };
+    MIRA_CHECK(encoded(requests[1]).find("violet713") != std::string::npos);
+    MIRA_CHECK(encoded(requests[2]).find("retained") != std::string::npos);
+    const auto sql = [&](std::string statement) {
+        const auto path = d.config.data_directory / d.config.agent_id.to_string() / "memory.db";
+        sqlite3 *db = nullptr;
+        const bool ok =
+            sqlite3_open(path.string().c_str(), &db) == SQLITE_OK &&
+            sqlite3_exec(db, statement.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK &&
+            sqlite3_changes(db) == 1;
+        return sqlite3_close(db) == SQLITE_OK && ok;
+    };
+    const auto key = "'" + record.id.to_string() + "'";
+    MIRA_CHECK(sql("UPDATE memory_recall_renewals SET last_recalled=(SELECT recorded_at FROM "
+                   "memory_records WHERE id=record_id) WHERE record_id=" +
+                   key));
+    MIRA_CHECK(turn("b") == 0);
+    MIRA_CHECK(request_text(outward.recorded().back()).find("violet713") != std::string::npos);
+    MIRA_CHECK(sql("DELETE FROM memory_recall_renewals WHERE last_recalled=(SELECT recorded_at "
+                   "FROM memory_records WHERE id=record_id) AND record_id=" +
+                   key));
+    MIRA_CHECK(sql("UPDATE memory_records SET expires_at=recorded_at+1 WHERE id=" + key));
+    if (sweep) {
+        auto storage = ServiceStorage::open(d.config);
+        MIRA_CHECK(storage);
+        auto swept = storage.value().memory->sweep({});
+        MIRA_CHECK(swept && swept.value().expired_records_purged == 1);
+        MIRA_CHECK(storage.value().close());
+    }
+    MIRA_CHECK(turn("c") == 0);
+    const auto final_requests = outward.recorded();
+    const auto after = encoded(final_requests.back());
+    MIRA_CHECK(after.find("violet713") == std::string::npos);
+    bool receipt_kept = false;
+    for (const auto &item : final_requests.back().input) {
+        for (const auto &part : item.content) {
+            const auto *result = std::get_if<ToolResultPart>(&part);
+            const auto *hits = result ? result->result.find("recalled") : nullptr;
+            if (!hits)
+                continue;
+            MIRA_CHECK(!result->failed && hits->as_array() && hits->as_array()->size() == 1);
+            const auto &hit = hits->as_array()->front();
+            MIRA_CHECK(hit.find("context_id") && !hit.find("text"));
+            receipt_kept = true;
+        }
+    }
+    MIRA_CHECK(receipt_kept);
+    auto storage = ServiceStorage::open(d.config);
+    MIRA_CHECK(storage);
+    auto &store = storage.value();
+    const auto page = store.events->read({agent_role_session(store.runtime_id), {}, 4096});
+    MIRA_CHECK(page && !page.value().has_more);
+    bool checked = false;
+    for (const auto &event : page.value().events) {
+        if (event.payload.type == "MiraAgentRoleCheckpoint") {
+            MIRA_CHECK(event.payload.data.find("violet713") == std::string::npos);
+            checked = true;
+        }
+    }
+    MIRA_CHECK(checked && store.close());
+    return 0;
+}
+
 } // namespace
 
-int main() { return social_memory_is_recalled_in_the_external_turn(); }
+int main() {
+    MIRA_CHECK(social_memory_is_recalled_in_the_external_turn() == 0);
+    MIRA_CHECK(retained_memory_after_reopen(true) == 0);
+    return retained_memory_after_reopen(false);
+}

@@ -457,6 +457,8 @@ struct MemoryQuery final {
     bool social_relationship_latest_by_reporter = false;
     // Exact record filter inside the scope and lifecycle checks of recall.
     std::optional<MemoryId> record_id = std::nullopt;
+    // Rebuild one retained projection by record_id, without renewing its lifetime.
+    bool restore_retained = false;
     // Current verified RecoveryLesson records, in exactly one supplied scope.
     std::optional<RecoveryLessonKey> recovery_lesson_key = std::nullopt;
 

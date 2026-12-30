@@ -318,7 +318,7 @@ Result<void> validate_query(const MemoryQuery &query) {
             "reporter grouping requires a relationship query with current recording knowledge");
     if (!query.social_attribute_field && !query.social_relationship_predicate) {
         const bool textual_social =
-            !query.text.empty() && query.scopes.size() == 1 &&
+            (!query.text.empty() || query.restore_retained) && query.scopes.size() == 1 &&
             is_social_object_scope(query.scopes.front()) && !query.as_of_valid &&
             !query.as_of_recorded && query.query_embedding.values.empty() &&
             (!query.kinds || std::ranges::all_of(*query.kinds, is_social_assertion));

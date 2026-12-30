@@ -38,6 +38,31 @@ std::string context_item_text(const ContextItem &item) {
     return text;
 }
 
+// The live turn already saw the text. A historical tool receipt is not a memory store.
+void checkpoint_recall_results(std::vector<ModelInputItem> &history) {
+    std::set<std::string_view> queries;
+    for (auto &item : history) {
+        for (auto &part : item.content) {
+            if (const auto *call = std::get_if<ToolCallPart>(&part)) {
+                if (call->wire_name == "context_recall" && call->arguments.find("query"))
+                    queries.insert(call->provider_call_id.value);
+                continue;
+            }
+            auto *result = std::get_if<ToolResultPart>(&part);
+            if (!result || !queries.erase(result->provider_call_id.value) || result->failed)
+                continue;
+            const auto *hits = result->result.find("recalled");
+            if (!hits || !hits->as_array())
+                continue;
+            JsonValue::Array ids;
+            for (const auto &hit : *hits->as_array())
+                if (const auto *id = hit.find("context_id"))
+                    ids.emplace_back(JsonValue::Object{{"context_id", *id}});
+            result->result.set("recalled", std::move(ids));
+        }
+    }
+}
+
 Result<std::vector<ModelInputItem>> history_from_json(const JsonValue &value) {
     ModelRequest envelope;
     envelope.contract_version = SchemaVersion{2, 0};
@@ -55,8 +80,9 @@ Result<std::vector<ModelInputItem>> history_from_json(const JsonValue &value) {
 
 } // namespace
 
-void AgentRoleRuntime::begin_role_context_generation(AgentRole role) {
-    std::lock_guard lock(mutex_);
+void AgentRoleRuntime::begin_role_context_generation(AgentRole role,
+                                                     const OperationContext &context) {
+    std::unique_lock lock(mutex_);
     auto *active = active_role(role);
     if (!active || closed_)
         return;
@@ -65,10 +91,42 @@ void AgentRoleRuntime::begin_role_context_generation(AgentRole role) {
     for (const auto &id : active->goal_items)
         active->context_items.erase(id);
     active->goal_items.clear();
+    for (const auto &[id, ref] : active->memory_items)
+        active->context_items.erase(id);
+    std::erase_if(active->memory_items, [&](const auto &entry) {
+        return !active->context_retained.contains(entry.first);
+    });
     std::erase_if(active->context_items, [&](const auto &entry) {
         return entry.second.kind == ContextItemKind::RetrievedMemory &&
                !active->context_retained.contains(entry.first);
     });
+    if (!memory_agent_ || active->memory_items.empty())
+        return;
+    const auto memory = memory_agent_;
+    const auto principal = *memory_principal_;
+    const auto retained = active->memory_items;
+    lock.unlock();
+    for (const auto &[id, ref] : retained) {
+        if (context.cancelled_or_expired(Timestamp::now()))
+            return;
+        auto hits = memory->recall_agent_context(principal, {}, {}, {}, &ref);
+        if (!hits) {
+            (void)append_event("MiraAgentContextRetrievalDegraded",
+                               JsonValue::Object{{"role", agent_role_name(role)},
+                                                 {"reason", hits.error().safe_message}},
+                               context);
+            continue;
+        }
+        const std::lock_guard guard(mutex_);
+        if (hits.value().empty()) {
+            active->context_retained.erase(id);
+            active->memory_items.erase(id);
+        } else {
+            auto &item = hits.value().front().item;
+            item.priority = ContextPriority::High;
+            active->context_items.insert_or_assign(id, std::move(item));
+        }
+    }
 }
 
 Result<std::vector<ContextItemId>> AgentRoleRuntime::refresh_role_context(
@@ -104,6 +162,7 @@ Result<std::vector<ContextItemId>> AgentRoleRuntime::refresh_role_context(
     context_query.session = event_session_;
     context_query.text = bounded_summary(query);
     std::vector<ContextItem> candidates;
+    std::map<ContextItemId, AgentMemoryReference> references;
     if (memory) {
         std::vector<MemoryScope> additional_scopes;
         if (role == AgentRole::Outward && external_input && external_memory_scopes_) {
@@ -120,7 +179,10 @@ Result<std::vector<ContextItemId>> AgentRoleRuntime::refresh_role_context(
                                                       additional_scopes, external_input);
         if (!recalled)
             return recalled.error();
-        candidates = std::move(recalled).value();
+        for (auto &hit : recalled.value()) {
+            references.emplace(hit.item.id, std::move(hit.reference));
+            candidates.push_back(std::move(hit.item));
+        }
     }
     std::set<ContextItemId> goals;
     if (memory && role == AgentRole::Decision && commitments_) {
@@ -183,6 +245,8 @@ Result<std::vector<ContextItemId>> AgentRoleRuntime::refresh_role_context(
             if (active->context_retained.contains(item.id))
                 item.priority = ContextPriority::High;
             const auto id = item.id;
+            if (auto ref = references.find(id); ref != references.end())
+                active->memory_items.insert_or_assign(id, std::move(ref->second));
             if (goals.contains(id))
                 active->goal_items.insert(id);
             active->context_items.insert_or_assign(id, std::move(item));
@@ -271,6 +335,7 @@ Result<JsonValue> AgentRoleRuntime::remove_role_context(AgentRole role, std::str
             return role_error(ErrorCode::NotFound, "context item is not in the role working context");
         active->context_removed[*id] = active->context_generation;
         active->context_retained.erase(*id);
+        active->memory_items.erase(*id);
         active->context_items.erase(*id);
         task = active->spec.task_id;
     }
@@ -481,9 +546,11 @@ Result<void> AgentRoleRuntime::persist_role_checkpoint(AgentRole role, bool sett
     const auto task = active->spec.task_id;
     std::vector<ModelInputItem> history(
         active->history.begin() + static_cast<std::ptrdiff_t>(release), active->history.end());
-    auto context_items = active->context_items;
-    for (const auto &id : active->goal_items)
-        context_items.erase(id);
+    std::vector<ContextItem> context_items;
+    for (const auto &[id, item] : active->context_items)
+        if (!active->goal_items.contains(id) && !active->memory_items.contains(id))
+            context_items.push_back(item);
+    const auto memory_items = active->memory_items;
     const auto context_removed = active->context_removed;
     const auto context_retained = active->context_retained;
     const auto context_generation = active->context_generation;
@@ -497,16 +564,29 @@ Result<void> AgentRoleRuntime::persist_role_checkpoint(AgentRole role, bool sett
         if (auto stripped = outward_inbox::checkpoint_inputs(history); !stripped)
             return stripped.error();
     }
+    checkpoint_recall_results(history);
     JsonValue::Array items;
-    for (const auto &[id, item] : context_items)
+    for (const auto &item : context_items)
         items.emplace_back(context_item_to_json(item));
     JsonValue::Array removed;
     for (const auto &[id, generation] : context_removed)
         removed.emplace_back(JsonValue::Object{{"context_id", id.to_string()},
                                                {"generation", static_cast<std::int64_t>(generation)}});
     JsonValue::Array retained;
-    for (const auto &id : context_retained)
-        retained.emplace_back(id.to_string());
+    for (const auto &id : context_retained) {
+        const auto found = memory_items.find(id);
+        if (found == memory_items.end()) {
+            retained.emplace_back(id.to_string());
+            continue;
+        }
+        const auto &ref = found->second;
+        JsonValue entry = JsonValue::Object{{"context_id", id.to_string()},
+                                            {"record", ref.record.to_string()},
+                                            {"scope", memory_scope_to_json(ref.scope)}};
+        if (ref.input)
+            entry.set("input_reference", ref.input->to_string());
+        retained.push_back(std::move(entry));
+    }
     auto saved = append_event(
         "MiraAgentRoleCheckpoint",
         JsonValue::Object{{"role", agent_role_name(role)},
@@ -620,11 +700,30 @@ Result<void> AgentRoleRuntime::restore_role_histories() {
         }
         if (retained && retained->is_array()) {
             for (const auto &entry : *retained->as_array()) {
-                if (!entry.as_string())
+                if (entry.as_string()) {
+                    if (auto id = ContextItemId::parse(*entry.as_string()))
+                        active->context_retained.insert(*id);
                     continue;
-                const auto parsed = ContextItemId::parse(*entry.as_string());
-                if (parsed)
-                    active->context_retained.insert(*parsed);
+                }
+                const auto *key = entry.find("context_id");
+                const auto *record = entry.find("record");
+                const auto *scope = entry.find("scope");
+                auto id = key && key->as_string() ? ContextItemId::parse(*key->as_string())
+                                                  : std::nullopt;
+                auto source = record && record->as_string() ? MemoryId::parse(*record->as_string())
+                                                            : std::nullopt;
+                if (!id || !source || !scope)
+                    return role_error(ErrorCode::DataLoss, "invalid retained memory reference");
+                auto owner = memory_scope_from_json(*scope);
+                if (!owner)
+                    return owner.error();
+                AgentMemoryReference ref{*source, std::move(owner).value(), {}};
+                if (const auto *input = entry.find("input_reference")) {
+                    if (!input->as_string() || !(ref.input = EventId::parse(*input->as_string())))
+                        return role_error(ErrorCode::DataLoss, "invalid retained input reference");
+                }
+                active->memory_items.emplace(*id, std::move(ref));
+                active->context_retained.insert(*id);
             }
         }
         if (generation && generation->as_integer())

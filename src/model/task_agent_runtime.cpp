@@ -603,7 +603,9 @@ void TaskAgentRuntime::run_task(const std::shared_ptr<TaskExecution> &execution,
                 auto items = memory->recall_agent_context(*principal, execution->spec.goal);
                 if (items) {
                     const std::lock_guard lock(mutex_);
-                    execution->recalled = std::move(items).value();
+                    execution->recalled.clear();
+                    for (auto &hit : items.value())
+                        execution->recalled.push_back(std::move(hit.item));
                 } else {
                     (void)config_.events->append(
                         {EventId::generate(),

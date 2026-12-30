@@ -515,7 +515,7 @@ void filter_social_attributes(std::vector<Row> &rows, std::string_view text, std
         const Time time{wall_nanos(record.validity.valid_from), row.recorded_at};
         return latest.try_emplace(key, time).first->second != time ||
                (record.validity.valid_until && wall_nanos(*record.validity.valid_until) <= now) ||
-               (!matches(attribute.field) && !matches(row.statement));
+               (!text.empty() && !matches(attribute.field) && !matches(row.statement));
     });
 }
 
@@ -1601,9 +1601,10 @@ class SqliteMemoryStore::Impl final {
             request.as_of_recorded.has_value() || request.as_of_valid.has_value();
         const bool relationship = request.social_relationship_predicate.has_value();
         const bool structured_social = relationship || request.social_attribute_field.has_value();
-        const bool social_text = !request.text.empty() &&
-                                 request.scopes.front().kind == MemoryScopeKind::SocialObject;
-        const bool social = structured_social || social_text;
+        const bool current_attributes =
+            (!request.text.empty() || request.restore_retained) &&
+            request.scopes.front().kind == MemoryScopeKind::SocialObject;
+        const bool social = structured_social || current_attributes;
         const bool filter_current_validity =
             structured_social && !(bitemporal && request.social_relationship_latest_by_reporter);
         const bool recovery = request.recovery_lesson_key.has_value();
@@ -1636,7 +1637,9 @@ class SqliteMemoryStore::Impl final {
         if (!bitemporal) {
             sql += " AND status = 'active' AND (expires_at IS NULL OR " + current_expiry + " > ?)";
         }
-        if (request.record_id) {
+        // For a retained social assertion, choose the current reports before filtering by id.
+        const bool by_id = request.record_id && !(current_attributes && request.restore_retained);
+        if (by_id) {
             sql += " AND id = ?";
         }
         if (kind_filter) {
@@ -1672,7 +1675,7 @@ class SqliteMemoryStore::Impl final {
         if (filter_current_validity || recovery)
             sql += " AND recorded_at <= ? AND valid_from <= ?"
                    " AND (valid_until IS NULL OR valid_until > ?)";
-        if (social_text)
+        if (current_attributes)
             sql += " AND kind='social-attribute' AND recorded_at <= ? AND valid_from <= ?"
                    " ORDER BY valid_from DESC, recorded_at DESC, id LIMIT 4096";
         else
@@ -1703,7 +1706,7 @@ class SqliteMemoryStore::Impl final {
             sqlite3_bind_int64(universe.get(), next_param, now);
             ++next_param;
         }
-        if (request.record_id) {
+        if (by_id) {
             const auto id = request.record_id->to_string();
             sqlite3_bind_text(universe.get(), next_param++, id.c_str(), -1,
                               storage::transient_copy());
@@ -1742,7 +1745,7 @@ class SqliteMemoryStore::Impl final {
             sqlite3_bind_int64(universe.get(), next_param++, valid_at);
             sqlite3_bind_int64(universe.get(), next_param, valid_at);
         }
-        if (social_text) {
+        if (current_attributes) {
             sqlite3_bind_int64(universe.get(), next_param++, now);
             sqlite3_bind_int64(universe.get(), next_param, now);
         }
@@ -1915,9 +1918,18 @@ class SqliteMemoryStore::Impl final {
                 return renewed.error();
             return result;
         }
-        if (social_text)
+        if (current_attributes)
             filter_social_attributes(candidates, request.text, now);
-        const bool use_fts = !social_text && !request.text.empty();
+        if (request.restore_retained) {
+            std::erase_if(candidates, [&](const Row &row) {
+                const auto &record = row.decoded;
+                return record.id != *request.record_id ||
+                       wall_nanos(record.validity.valid_from) > now ||
+                       (record.validity.valid_until &&
+                        wall_nanos(*record.validity.valid_until) <= now);
+            });
+        }
+        const bool use_fts = !current_attributes && !request.text.empty();
 
         // Claim-key filter: only records about the requested subject take
         // part. The filter is hard and runs before the ranking legs, so the
@@ -2363,8 +2375,10 @@ class SqliteMemoryStore::Impl final {
                 }
             }
         }
-        if (auto renewed = renew_recalled(db, result.records); !renewed)
-            return renewed.error();
+        if (!request.restore_retained) {
+            if (auto renewed = renew_recalled(db, result.records); !renewed)
+                return renewed.error();
+        }
         return result;
     }
 

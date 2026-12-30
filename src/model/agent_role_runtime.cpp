@@ -925,7 +925,7 @@ Result<std::uint64_t> AgentRoleRuntime::receive(AgentRole role, std::string inpu
                                                     "mira." + agent_role_name(role) + ".system.v1"};
     config.turn_boundary = [this, role](std::span<const loop_support::Inbox::Injection> batch,
                                         const OperationContext &context) {
-        begin_role_context_generation(role);
+        begin_role_context_generation(role, context);
         for (const auto &message : batch)
             refresh_message_context(role, message.part.text, context, message.original_id);
     };

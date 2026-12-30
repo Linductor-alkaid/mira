@@ -273,21 +273,35 @@ Result<MemoryRecord> MemoryAgentService::revise_self(const MemoryScope &scope, s
     return std::move(record);
 }
 
-Result<std::vector<ContextItem>>
+Result<std::vector<AgentMemoryHit>>
 MemoryAgentService::recall_agent_context(const PrincipalContext &principal, std::string text,
                                          std::span<const MemoryScope> additional_scopes,
-                                         std::optional<EventId> external_input) const {
-    std::vector<MemoryScope> scopes;
-    scopes.push_back({MemoryScopeKind::Agent, "mira", principal.tenant_id.to_string()});
-    for (const auto &scope : additional_scopes)
-        if (std::ranges::find(scopes, scope) == scopes.end())
-            scopes.push_back(scope);
+                                         std::optional<EventId> external_input,
+                                         const AgentMemoryReference *retained) const {
+    const MemoryScope agent{MemoryScopeKind::Agent, "mira", principal.tenant_id.to_string()};
+    std::vector<MemoryScope> scopes{agent};
+    if (retained) {
+        if (retained->scope != agent && (retained->scope.kind != MemoryScopeKind::SocialObject ||
+                                         retained->scope.tenant_id != agent.tenant_id))
+            return make_memory_error(MemoryDomainCode::ScopeDenied,
+                                     "invalid retained memory scope");
+        scopes.front() = retained->scope;
+        external_input = retained->input;
+    } else {
+        for (const auto &scope : additional_scopes)
+            if (std::ranges::find(scopes, scope) == scopes.end())
+                scopes.push_back(scope);
+    }
 
-    std::vector<ContextItem> items;
+    std::vector<AgentMemoryHit> items;
     for (const auto &scope : scopes) {
         MemoryQuery query;
         query.scopes = {scope};
         query.text = text;
+        if (retained) {
+            query.record_id = retained->record;
+            query.restore_retained = true;
+        }
         query.max_sensitivity = Sensitivity::Sensitive;
         if (scope.kind == MemoryScopeKind::SocialObject)
             query.kinds = std::vector<MemoryKind>{MemoryKind::SocialAttribute};
@@ -307,7 +321,9 @@ MemoryAgentService::recall_agent_context(const PrincipalContext &principal, std:
             block.sensitivity = record.sensitivity;
             auto item = memory_block(std::move(block), record.id.to_string(), std::nullopt);
             item.sequence = items.size();
-            items.push_back(std::move(item));
+            items.push_back(
+                {std::move(item),
+                 {record.id, scope, record.social_attribute ? external_input : std::nullopt}});
         }
     }
     return items;

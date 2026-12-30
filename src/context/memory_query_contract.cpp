@@ -58,6 +58,11 @@ Result<void> MemoryQuery::validate() const {
     if (record_id && record_id->is_nil()) {
         return make_memory_error(MemoryDomainCode::InvalidRecord, "record filter must be non-nil");
     }
+    if (restore_retained &&
+        (!record_id || scopes.size() != 1 || !text.empty() || as_of_valid || as_of_recorded ||
+         social_attribute_field || social_relationship_predicate || recovery_lesson_key))
+        return make_memory_error(MemoryDomainCode::InvalidRecord,
+                                 "retained context needs one current record in its original scope");
     if (recovery_lesson_key) {
         if (scopes.size() != 1 || as_of_recorded || as_of_valid || social_attribute_field ||
             social_relationship_predicate)

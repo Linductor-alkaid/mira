@@ -30,6 +30,7 @@
 | B05-05d | Completed | 对外角色检查点只引用来信；重开保留有效前文，不恢复已忘的普通或回看展示 |
 | B05-05e | Completed | 对外角色检查点不另存按受理号读取的工具分页；重开按原边界恢复，已忘的页只保留无正文占位 |
 | B05-05f | Completed | 对外角色检查点不另存 `publish_external` 正文；重开按操作号恢复有效原件，不改变交付结算 |
+| B05-05g | Completed | 角色检查点不另存召回正文；主动保留项按原范围核对当前记录，恢复不续期，已忘不再入模 |
 | B05-06 | Completed | 以 SQLite 主库/WAL/SHM/journal 的实际文件字节触顶，低重要性优先自动清至 70%；保护范围和旧非 FULL auto-vacuum 阻塞均可观察（S09 部分） |
 | B05-07 | In Progress | 正式服务重跑五个场景，对照所有来源和残余路径，补齐证据 |
 | B05-07a | Completed | 非空消息批次先切换上下文再检索，同批消息共同进入模型请求，不改变空批次工具续轮 |
@@ -253,7 +254,7 @@ git diff HEAD --check
 - [对外角色上下文刷新](../../src/model/agent_role_runtime_context.cpp#L113)只在外部输入已经进入对外角色收件流程后，使用受理事件 ID 请求宿主解析社会对象 scope；解析依据是受理原件中的 `source/channel/input_id` 与已绑定账号，不从正文、显示名或模型输出猜测身份。无法解析时记录降级事件，不伪造社会记忆范围。
 - [统一召回](../../src/context/memory_agent_jobs.cpp#L277)仍由 `MemoryAgentService::recall_agent_context` 完成：默认召回 Mira 的 `Agent/mira` scope，并在本次外部消息有已认证对象时追加其 `SocialObject` scope；原查询同时列出社会属性和社会关系，但没有按端点和谓词查关系，本次将来信检索明确为当前属性。Mira 自我仍由[角色上下文装配](../../src/model/agent_role_runtime_context.cpp#L414)直接使用当前版本；决策角色的目标仍由同一刷新路径查询权威约定服务。
 - [连续对话前文](../../src/model/agent_role_runtime_context.cpp#L79)保持在对外角色自己的 history 中，并与本次召回的记忆去重后共同进入模型请求；不按社会对象拆分会话，不新增宿主历史库或第二条对话入口。正在运行的角色 loop 不会因新消息召回而清空当前上下文世代，消息仍按既有队列进入同一 loop。
-- [正式服务回归](../../tests/m48/m46_social_memory_recall_test.cpp#L44)在测试库预置当前对象的 `cobalt` 属性与无关对象的 `quartz` 属性，再从唯一 `open + receive` 入口发送已绑定账号的外部消息，原断言检查请求包含 `cobalt`、不含 `quartz`。复核发现 `cobalt` 同时是来信正文，故保留原测试记录但撤回“当前对象记忆已入模”的结论，复验见下。
+- [正式服务回归](../../tests/m48/m46_social_memory_recall_test.cpp#L50)在测试库预置当前对象的 `cobalt` 属性与无关对象的 `quartz` 属性，再从唯一 `open + receive` 入口发送已绑定账号的外部消息，原断言检查请求包含 `cobalt`、不含 `quartz`。复核发现 `cobalt` 同时是来信正文，故保留原测试记录但撤回“当前对象记忆已入模”的结论，复验见下。
 
 验证：`mira_m46_social_memory_recall_test`、`mira_m46_managed_service_test`、`mira_m48_role_integration_test`、`mira_m48_role_memory_recording_test`、`mira_m30_scope_binding_test`、`mira_m30_social_profile_test` 共 6 个目标通过；`check_docs.py` 和 `git diff --check` 通过。架构检查在拆出新增回归文件后通过；新增文件不突破现有测试文件行数预算。
 
@@ -264,7 +265,7 @@ git diff HEAD --check
 2026-12-21，基线 `e83c72e`，Linux x86_64、GCC 13.3、CMake Debug、隔离部署与受控模型。只把问题换成不含答案的 `What is my team?` 并要求出现召回块，原实现即失败（0/1）。原因是社会断言不进入 `memory_fts`，但原文本查询只从该索引取词法命中。
 
 - [单对象词法筛选](../../src/storage/sqlite_memory_store.cpp#L497)在已有候选范围内先按生效、记录时间解析各来源，再匹配字段或陈述，复用现有排序、装包、续期和未命中行为，不增索引。[召回块](../../src/context/memory_agent_jobs.cpp#L53)保留证据类型和对应来信引用。决策见 [DEC-298](../decisions/DEC-298-memory-continuity.md)。
-- [正式入口](../../tests/m48/m46_social_memory_recall_test.cpp#L44)预置三条自述，关闭再重开。未绑定账号自称 Alice 未取回画像；绑定账号提问后仍保留两条来信，独立记忆块恰好一条，字段 `team`、值 `cobalt`、来源 `self-reported`、引用等于受理 ID。没有迟录的旧值 `amber` 或其他对象的 `quartz`。
+- [正式入口](../../tests/m48/m46_social_memory_recall_test.cpp#L50)预置三条自述，关闭再重开。未绑定账号自称 Alice 未取回画像；绑定账号提问后仍保留两条来信，独立记忆块恰好一条，字段 `team`、值 `cobalt`、来源 `self-reported`、引用等于受理 ID。没有迟录的旧值 `amber` 或其他对象的 `quartz`。
 - [存储对照](../../tests/m30/m30_social_profile_test.cpp#L81)覆盖同值不同来源、同一时刻并列证据、敏感度和未来断言；[更正对照](../../tests/m30/m30_social_profile_test.cpp#L142)覆盖中文匹配、不同报告者、旧值独有词不复活和最新有效区间结束不回退。
 
 ```sh
@@ -441,6 +442,27 @@ git diff --check
 结果：Debug 全量构建通过，CTest **221/221** 通过（55.71 秒）。架构检查无新增违规（历史基线 16 项），文档和差异空白检查通过。
 
 - [ ] 本项不迁移旧实验日志，不启用周期清扫。启用前由 Mira Maintainers 核对其他工具、召回候选、在线前文、未选记来信、未结补记和回看与清扫的竞争。真实模型与渠道由 Mira Maintainers 在 B08 隔离部署复验。B05-07 联合验收仍为 **0/5**。
+
+#### B05-05g · 记忆候选与主动检索回执不在角色检查点另存正文
+
+2026-12-21，基线 `41d7a5f` 加本项变更。Linux x86_64、GCC 13.3、CMake 3.28.3、Debug，隔离目录、受控模型、正式 `open + receive`、文件事件库与 SQLite。受控脚本按[稳定记录标识](../../tests/m48/m46_social_memory_recall_test.cpp#L44)构造 `context_retain` 调用，验证保留与恢复行为，不代表真实模型已能自主发现自动召回项的标识。
+
+- 改前复现：[主动查询并保留](../../tests/m48/m46_social_memory_recall_test.cpp#L191)后关闭，手动清扫确认删除一条，重开用无关消息唤起，完整模型请求仍含仅记忆记录中出现的 `violet713`。旧工作集和主动查询回执各有一份正文。
+- [检查点](../../src/model/agent_role_runtime_context.cpp#L549)跳过来自记忆库的候选，主动保留项只持有原范围、记录号和必要的来信引用；[主动查询回执](../../src/model/agent_role_runtime_context.cpp#L42)保留工具配对和命中标识。每个[新消息批次](../../src/model/agent_role_runtime_context.cpp#L83)复用记忆检索核对保留项，不使用可读过期行的审计 `get()`，也不重放原查询。
+- [普通记录](../../tests/m48/m46_social_memory_recall_test.cpp#L202)核对当轮可读，重开后未再次匹配仍有有效保留项，续期时间未改变。分别模拟到期未扫、到期已扫；再次重开的完整请求没有旧正文，仍有命中标识，逐笔检查角色检查点均无该正文。
+- [社会属性](../../tests/m48/m46_social_memory_recall_test.cpp#L131)核对保留的 `cobalt` 在其他来源的无关输入下仍可用。写入同对象同字段的新断言后，旧记录不再作为当前值恢复；无关消息也不自动召回新值。沿用[先选当前断言、再核对记录号](../../src/storage/sqlite_memory_store.cpp#L1921)的顺序。
+
+```sh
+cmake --build build/debug -j 10
+ctest --test-dir build/debug -j 4 --output-on-failure
+python3 tools/check_architecture.py
+python3 tools/check_docs.py .
+git diff --check
+```
+
+结果：Debug 全量构建通过；`mira_m46_social_memory_recall_test` 单独复验通过，完整 CTest **221/221** 通过（55.89 秒）。架构检查无新增违规（存量基线 16 项），文档及差异检查通过。
+
+- [ ] 不迁移旧实验日志，未启用周期清扫。自动清扫前由 Mira Maintainers 核对在线前文（包括当轮工具回执）、其他工具及模型另行复述、未选记来信、未结补记和回看与清扫的竞争。尚无代表性大工作集，逐条核对成本待具备负载后测量；真实模型和渠道由 Mira Maintainers 在 B08 隔离部署复验。B05-07 联合验收仍为 **0/5**。
 
 ### B05-06 · 容量管理与低重要性记忆清理（Completed）
 
