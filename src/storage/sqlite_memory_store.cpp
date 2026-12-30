@@ -23,6 +23,7 @@
 #include <map>
 #include <set>
 #include <string_view>
+#include <tuple>
 #include <utility>
 
 namespace mira {
@@ -489,6 +490,34 @@ struct Row final {
     decoded.importance = value.importance;
     decoded.decoded = std::move(value);
     return decoded;
+}
+
+// Social assertions stay out of memory_fts. Within one bound object, resolve
+// each source before matching, so a word unique to an old value cannot revive it.
+void filter_social_attributes(std::vector<Row> &rows, std::string_view text, std::int64_t now) {
+    std::set<std::string> terms;
+    for (auto &unit : segment_lexically(text, LexicalUnits::CoarseUnits))
+        terms.insert(std::move(unit.text));
+    const auto matches = [&](std::string_view value) {
+        return std::ranges::any_of(segment_lexically(value, LexicalUnits::CoarseUnits),
+                                   [&](const auto &unit) { return terms.contains(unit.text); });
+    };
+    using Key = std::tuple<std::string, SocialAttributeSource, std::string>;
+    using Time = std::pair<std::int64_t, std::int64_t>;
+    std::map<Key, Time> latest;
+    // SQL orders by effective time then recording time. Keep tied reports.
+    std::erase_if(rows, [&](const Row &row) {
+        const auto &record = row.decoded;
+        if (!record.social_attribute)
+            return true;
+        const auto &attribute = *record.social_attribute;
+        const Key key{attribute.field, attribute.source,
+                      std::string(social_relationship_reporter(record))};
+        const Time time{wall_nanos(record.validity.valid_from), row.recorded_at};
+        return latest.try_emplace(key, time).first->second != time ||
+               (record.validity.valid_until && wall_nanos(*record.validity.valid_until) <= now) ||
+               (!matches(attribute.field) && !matches(row.statement));
+    });
 }
 
 } // namespace
@@ -1572,11 +1601,14 @@ class SqliteMemoryStore::Impl final {
         const bool bitemporal =
             request.as_of_recorded.has_value() || request.as_of_valid.has_value();
         const bool relationship = request.social_relationship_predicate.has_value();
-        const bool social = relationship || request.social_attribute_field.has_value();
+        const bool structured_social = relationship || request.social_attribute_field.has_value();
+        const bool social_text = !request.text.empty() &&
+                                 request.scopes.front().kind == MemoryScopeKind::SocialObject;
+        const bool social = structured_social || social_text;
         const bool filter_current_validity =
-            social && !(bitemporal && request.social_relationship_latest_by_reporter);
+            structured_social && !(bitemporal && request.social_relationship_latest_by_reporter);
         const bool recovery = request.recovery_lesson_key.has_value();
-        const bool kind_filter = request.kinds.has_value() && !social;
+        const bool kind_filter = request.kinds.has_value() && !structured_social;
 
         const auto direction = request.social_relationship_direction;
         const bool outgoing = direction && *direction != SocialRelationshipDirection::Incoming;
@@ -1625,7 +1657,7 @@ class SqliteMemoryStore::Impl final {
             }
             sql += "))";
         }
-        if (social) {
+        if (structured_social) {
             sql += relationship
                        ? " AND kind = 'social-relationship'"
                          " AND json_extract(document, '$.social_relationship.predicate') = ?"
@@ -1641,8 +1673,12 @@ class SqliteMemoryStore::Impl final {
         if (filter_current_validity || recovery)
             sql += " AND recorded_at <= ? AND valid_from <= ?"
                    " AND (valid_until IS NULL OR valid_until > ?)";
-        sql += social || recovery ? " ORDER BY recorded_at DESC, id LIMIT 4096"
-                                  : " ORDER BY recorded_at DESC LIMIT 4096";
+        if (social_text)
+            sql += " AND kind='social-attribute' AND recorded_at <= ? AND valid_from <= ?"
+                   " ORDER BY valid_from DESC, recorded_at DESC, id LIMIT 4096";
+        else
+            sql += social || recovery ? " ORDER BY recorded_at DESC, id LIMIT 4096"
+                                      : " ORDER BY recorded_at DESC LIMIT 4096";
         Statement universe(db, sql.c_str());
         if (!universe.valid()) {
             return store_error(ErrorCode::Internal, "memory query failed to prepare");
@@ -1688,7 +1724,7 @@ class SqliteMemoryStore::Impl final {
                 ++next_param;
             }
         }
-        if (social) {
+        if (structured_social) {
             const auto &predicate = relationship ? *request.social_relationship_predicate
                                                  : *request.social_attribute_field;
             sqlite3_bind_text(universe.get(), next_param++, predicate.c_str(), -1,
@@ -1706,6 +1742,10 @@ class SqliteMemoryStore::Impl final {
             sqlite3_bind_int64(universe.get(), next_param++, recorded_at);
             sqlite3_bind_int64(universe.get(), next_param++, valid_at);
             sqlite3_bind_int64(universe.get(), next_param, valid_at);
+        }
+        if (social_text) {
+            sqlite3_bind_int64(universe.get(), next_param++, now);
+            sqlite3_bind_int64(universe.get(), next_param, now);
         }
         std::vector<Row> candidates;
         int step = sqlite3_step(universe.get());
@@ -1876,6 +1916,10 @@ class SqliteMemoryStore::Impl final {
                 return renewed.error();
             return result;
         }
+        if (social_text)
+            filter_social_attributes(candidates, request.text, now);
+        const bool use_fts = !social_text && !request.text.empty();
+
         // Claim-key filter: only records about the requested subject take
         // part. The filter is hard and runs before the ranking legs, so the
         // conflict retrieval of design Context/Memory §13.5 sees every
@@ -1895,7 +1939,7 @@ class SqliteMemoryStore::Impl final {
         // One bound JSON array avoids a placeholder per candidate (up to 4096)
         // and is expanded by the bundled SQLite's built-in json_each table.
         std::string eligible_json;
-        if (!request.text.empty() || !request.query_embedding.values.empty()) {
+        if (use_fts || !request.query_embedding.values.empty()) {
             JsonValue::Array eligible_ids;
             eligible_ids.reserve(candidates.size());
             for (const auto &row : candidates) {
@@ -1924,7 +1968,7 @@ class SqliteMemoryStore::Impl final {
 
         // FTS leg: ranked match restricted to the scope universe (DEC-147).
         std::map<std::string, double> fts_rank;
-        const auto match = storage::fts_match_expression(request.text);
+        const auto match = use_fts ? storage::fts_match_expression(request.text) : storage::FtsMatch{};
         if (!match.expression.empty() && std::chrono::steady_clock::now() < deadline_point) {
             Statement fts(db, "SELECT record_id, rank FROM memory_fts WHERE memory_fts MATCH ?1"
                               " AND record_id IN (SELECT value FROM json_each(?2))"
@@ -2095,7 +2139,7 @@ class SqliteMemoryStore::Impl final {
         // the kind-filtered set is the answer, ordered by the remaining
         // signals (design Context/Memory §6.2).
         const bool ranking_attempted =
-            !request.text.empty() || !request.exact_terms.empty() ||
+            use_fts || !request.exact_terms.empty() ||
             (!request.query_embedding.values.empty() && !semantic_withheld);
         std::set<std::string> seen_statements;
         // Reciprocal-rank fusion (DEC-112): ranks over the FTS and cosine

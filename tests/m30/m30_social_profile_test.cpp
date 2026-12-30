@@ -78,6 +78,24 @@ int source_independence_and_temporal_recall() {
 
     MemoryQuery query;
     query.scopes = {record.scope};
+    // Textual recall is about current attributes. Keep tied assertions and
+    // independent sources even when their statements are identical.
+    query.text = "Which ROLE?";
+    auto recalled = fixture.memory->query(query);
+    MIRA_CHECK(
+        recalled && recalled.value().records.size() == 4 && includes(recalled.value(), record) &&
+        includes(recalled.value(), confirmed.value()) &&
+        includes(recalled.value(), inferred.value()) && includes(recalled.value(), extra.value()));
+    query.text = "Intern Coordinator";
+    MIRA_CHECK(fixture.memory->query(query).value().records.empty());
+    query.text = "Developer";
+    recalled = fixture.memory->query(query);
+    MIRA_CHECK(recalled && recalled.value().records.size() == 1 &&
+               includes(recalled.value(), extra.value()));
+    query.max_sensitivity = Sensitivity::Internal;
+    MIRA_CHECK(fixture.memory->query(query).value().records.empty());
+    query.max_sensitivity.reset();
+    query.text.clear();
     query.social_attribute_field = "role";
     const auto matching = fixture.memory->query(query);
     MIRA_CHECK(matching && matching.value().records.size() == 4);
@@ -118,6 +136,44 @@ int source_independence_and_temporal_recall() {
     MIRA_CHECK(fixture.memory->query(query).value().records.size() == 3);
     replay = write(fixture, record);
     MIRA_CHECK(replay && replay.value().count_of(CandidateDisposition::RejectedConflict) == 1);
+    return 0;
+}
+
+int corrections_are_resolved_before_word_matching() {
+    MemoryAgentFixture fixture;
+    const SocialObjectKey object{{fixture.principal.tenant_id, Id128::generate()},
+                                 Id128::generate()};
+    const auto now = std::chrono::system_clock::now();
+    const auto report = [&](std::string reporter, std::string statement,
+                            ValidityInterval interval) {
+        auto value = make_social_attribute(object, {"city", Source::Reported}, std::move(statement),
+                                           EventId::generate(), interval, now);
+        value.value().labels.emplace_back(std::string{kSocialReporterLabelPrefix} + reporter);
+        return std::move(value).value();
+    };
+    const auto first = Id128::generate().to_string();
+    const auto old = report(first, "住在上海", {now - 3h, {}});
+    const auto current = report(first, "搬到北京", {now - 2h, {}});
+    const auto other = report(Id128::generate().to_string(), "住在广州", {now - 3h, {}});
+    for (const auto *value : {&old, &current, &other}) {
+        auto written = write(fixture, *value);
+        MIRA_CHECK(written && written.value().count_of(CandidateDisposition::Applied) == 1);
+    }
+    MemoryQuery query;
+    query.scopes = {current.scope};
+    query.text = "上海";
+    MIRA_CHECK(fixture.memory->query(query).value().records.empty());
+    query.text = "北京的天气";
+    auto result = fixture.memory->query(query);
+    MIRA_CHECK(result && result.value().records.size() == 1 && includes(result.value(), current));
+    query.text = "city";
+    result = fixture.memory->query(query);
+    MIRA_CHECK(result && result.value().records.size() == 2 && includes(result.value(), current) &&
+               includes(result.value(), other));
+    const auto ended = report(first, "短居杭州", {now - 1h, now - 1min});
+    MIRA_CHECK(write(fixture, ended).value().count_of(CandidateDisposition::Applied) == 1);
+    result = fixture.memory->query(query);
+    MIRA_CHECK(result && result.value().records.size() == 1 && includes(result.value(), other));
     return 0;
 }
 
@@ -204,6 +260,8 @@ int scoped_host_only_access_and_durable_erasure() {
 
 int main() {
     if (const int result = source_independence_and_temporal_recall(); result != 0)
+        return result;
+    if (const int result = corrections_are_resolved_before_word_matching(); result != 0)
         return result;
     return scoped_host_only_access_and_durable_erasure();
 }

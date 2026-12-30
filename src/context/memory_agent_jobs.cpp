@@ -49,7 +49,22 @@ struct RecallBlock final {
 };
 
 std::string recall_line(const MemoryRecord &record, std::span<const MemoryScope> scopes,
-                        const MemoryScope &session) {
+                        const MemoryScope &session, std::optional<EventId> external_input = {}) {
+    if (record.social_attribute) {
+        const auto &attribute = *record.social_attribute;
+        JsonValue line = JsonValue::Object{
+            {"kind", "social-attribute"},
+            {"field", attribute.field},
+            {"statement", record.statement},
+            {"source", std::string(social_attribute_source_name(attribute.source))},
+            {"verification", memory_verification_name(record.verification)},
+        };
+        if (external_input)
+            line.set("input_reference", external_input->to_string());
+        if (attribute.source == SocialAttributeSource::Reported)
+            line.set("reported_by", std::string(social_relationship_reporter(record)));
+        return to_json_string(line);
+    }
     if (record.kind != MemoryKind::Preference)
         return std::string(verification_prefix(record)) + record.statement;
     const char *applies_to = "authorized-scope";
@@ -260,7 +275,8 @@ Result<MemoryRecord> MemoryAgentService::revise_self(const MemoryScope &scope, s
 
 Result<std::vector<ContextItem>>
 MemoryAgentService::recall_agent_context(const PrincipalContext &principal, std::string text,
-                                         std::span<const MemoryScope> additional_scopes) const {
+                                         std::span<const MemoryScope> additional_scopes,
+                                         std::optional<EventId> external_input) const {
     std::vector<MemoryScope> scopes;
     scopes.push_back({MemoryScopeKind::Agent, "mira", principal.tenant_id.to_string()});
     for (const auto &scope : additional_scopes)
@@ -274,8 +290,7 @@ MemoryAgentService::recall_agent_context(const PrincipalContext &principal, std:
         query.text = text;
         query.max_sensitivity = Sensitivity::Sensitive;
         if (scope.kind == MemoryScopeKind::SocialObject)
-            query.kinds = std::vector<MemoryKind>{MemoryKind::SocialAttribute,
-                                                  MemoryKind::SocialRelationship};
+            query.kinds = std::vector<MemoryKind>{MemoryKind::SocialAttribute};
         auto hits = state_->memory->query(query);
         if (!hits)
             return hits.error();
@@ -285,7 +300,8 @@ MemoryAgentService::recall_agent_context(const PrincipalContext &principal, std:
                 continue;
             RecallBlock block;
             block.count = 1;
-            block.lines = std::string{kRecallSeparator} + recall_line(record, query.scopes, {});
+            block.lines = std::string{kRecallSeparator} +
+                          recall_line(record, query.scopes, {}, external_input);
             block.has_preferences = record.kind == MemoryKind::Preference;
             block.provenance = record.provenance;
             block.sensitivity = record.sensitivity;

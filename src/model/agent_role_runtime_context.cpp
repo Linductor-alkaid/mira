@@ -78,7 +78,7 @@ void AgentRoleRuntime::begin_role_context_generation(AgentRole role) {
 
 Result<std::vector<ContextItemId>> AgentRoleRuntime::refresh_role_context(
     AgentRole role, std::string query, const OperationContext &context, bool new_message,
-    std::span<const MemoryScope> additional_scopes) {
+    std::optional<EventId> external_input) {
     std::set<ContextItemId> retained;
     std::shared_ptr<MemoryAgentService> memory;
     PrincipalContext principal;
@@ -110,8 +110,19 @@ Result<std::vector<ContextItemId>> AgentRoleRuntime::refresh_role_context(
     context_query.text = bounded_summary(query);
     std::vector<ContextItem> candidates;
     if (memory) {
-        auto recalled =
-            memory->recall_agent_context(principal, context_query.text, additional_scopes);
+        std::vector<MemoryScope> additional_scopes;
+        if (role == AgentRole::Outward && external_input && external_memory_scopes_) {
+            auto resolved = external_memory_scopes_(*external_input);
+            if (!resolved) {
+                (void)append_event(
+                    "MiraAgentContextSocialScopeDegraded",
+                    JsonValue::Object{{"reason", resolved.error().safe_message}}, context);
+            } else {
+                additional_scopes = std::move(resolved).value();
+            }
+        }
+        auto recalled = memory->recall_agent_context(principal, context_query.text,
+                                                      additional_scopes, external_input);
         if (!recalled)
             return recalled.error();
         candidates = std::move(recalled).value();

@@ -169,6 +169,11 @@ M36 补齐两个 Loop 共用的 Gateway 最终准入，以及宿主记忆服务�
 - **社交画像字段**（SQLite schema 1.4，新增部分索引）：`MemoryQuery::social_attribute_field`
   在单个授权 `SocialObject` scope 内按字段、有效时点和记录时点过滤，保留各条断言的
   独立来源。使用方式见[宿主接入](durable-memory-host.md#社交画像字段)。
+- **来信的当前画像**：[B05-03](../plans/b05-memory.md) 对单个已绑定 `SocialObject` 使用
+  `text` 查询当前 `SocialAttribute`，不带向量、历史时点或精确字段。画像不进通用 FTS5；
+  在该对象的候选内按字段、来源类型、报告者取最新生效、最新记录的断言，时间并列者保留。
+  字段或陈述与来信共享任一 `CoarseUnits` 单元才参与排序；无匹配返回空，不遍历关系。
+  例如 `What is my team?` 可命中字段 `team`，无需来信包含陈述 `cobalt`。
 - **社交关系断言**（SQLite schema 1.5，新增关系及端点索引）：
   `MemoryQuery::social_relationship_predicate` 在一个已授权的有向关系 scope 内按谓词与
   时点过滤。对象擦除会清理两端关系，端点处于待擦除时关系访问封闭。

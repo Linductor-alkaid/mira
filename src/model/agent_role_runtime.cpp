@@ -853,19 +853,8 @@ void AgentRoleRuntime::refresh_message_context(AgentRole role, const std::string
     auto query = message_body(content);
     if (query.empty())
         return;
-    std::vector<MemoryScope> additional_scopes;
-    if (role == AgentRole::Outward && external_input && external_memory_scopes_) {
-        auto resolved = external_memory_scopes_(*external_input);
-        if (!resolved) {
-            (void)append_event(
-                "MiraAgentContextSocialScopeDegraded",
-                JsonValue::Object{{"reason", resolved.error().safe_message}}, caller);
-        } else {
-            additional_scopes = std::move(resolved).value();
-        }
-    }
     if (auto refreshed =
-            refresh_role_context(role, std::move(query), caller, true, additional_scopes);
+            refresh_role_context(role, std::move(query), caller, true, external_input);
         !refreshed)
         (void)append_event("MiraAgentContextRetrievalDegraded",
                            JsonValue::Object{{"role", agent_role_name(role)},

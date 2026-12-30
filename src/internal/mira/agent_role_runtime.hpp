@@ -222,7 +222,7 @@ class AgentRoleRuntime final : public std::enable_shared_from_this<AgentRoleRunt
         const OperationContext &context);
     [[nodiscard]] Result<std::vector<ContextItemId>> refresh_role_context(
         AgentRole role, std::string query, const OperationContext &context, bool new_message,
-        std::span<const MemoryScope> additional_scopes = {});
+        std::optional<EventId> external_input = {});
     [[nodiscard]] Result<JsonValue> recall_role_context(AgentRole role, std::string query,
                                                         const OperationContext &context);
     [[nodiscard]] Result<JsonValue> retain_role_context(AgentRole role, std::string item_id,

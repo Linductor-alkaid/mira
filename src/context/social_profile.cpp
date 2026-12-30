@@ -319,8 +319,8 @@ Result<void> validate_query(const MemoryQuery &query) {
     if (!query.social_attribute_field && !query.social_relationship_predicate) {
         const bool textual_social =
             !query.text.empty() && query.scopes.size() == 1 &&
-            query.scopes.front().kind == MemoryScopeKind::SocialObject &&
-            query.query_embedding.values.empty() &&
+            is_social_object_scope(query.scopes.front()) && !query.as_of_valid &&
+            !query.as_of_recorded && query.query_embedding.values.empty() &&
             (!query.kinds || std::ranges::all_of(*query.kinds, is_social_assertion));
         if (std::ranges::any_of(query.scopes,
                                 [](const auto &scope) { return is_social_scope(scope.kind); })) {
