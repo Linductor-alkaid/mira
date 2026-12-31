@@ -304,18 +304,48 @@ Result<void> decode_assertion(const JsonValue &json, MemoryRecord &record) {
 
 Result<void> validate_query(const MemoryQuery &query) {
     const auto direction = query.social_relationship_direction;
-    if (direction && (!query.social_relationship_predicate || query.record_id ||
-                      query.as_of_recorded || query.as_of_valid ||
+    if (query.social_read != SocialReadMode::Recall) {
+        if (query.record_id || query.restore_retained || query.as_of_recorded ||
+            query.as_of_valid || query.labels || query.recovery_lesson_key)
+            return make_memory_error(MemoryDomainCode::InvalidRecord, "invalid social read mode");
+        if (query.social_read == SocialReadMode::History) {
+            if (direction || query.social_relationship_latest_by_reporter ||
+                (!query.social_attribute_field && !query.social_relationship_predicate))
+                return make_memory_error(MemoryDomainCode::ScopeDenied,
+                                         "history needs an exact field or predicate");
+        } else if (query.social_read != SocialReadMode::Context) {
+            return make_memory_error(MemoryDomainCode::InvalidRecord, "unknown social read mode");
+        } else if (!direction) {
+            if (query.scopes.size() != 1 || !is_social_object_scope(query.scopes.front()) ||
+                !query.text.empty() || query.social_attribute_field ||
+                query.social_relationship_predicate ||
+                query.social_relationship_latest_by_reporter || query.claim_key ||
+                !query.query_embedding.values.empty() || !query.exact_terms.empty() || query.kinds)
+                return make_memory_error(MemoryDomainCode::ScopeDenied,
+                                         "expected one social object");
+            return {};
+        }
+    }
+    if (direction && (query.social_attribute_field || query.record_id || query.as_of_recorded ||
+                      query.as_of_valid || query.scopes.size() != 1 ||
+                      !is_social_object_scope(query.scopes.front()) ||
                       (*direction != SocialRelationshipDirection::Outgoing &&
                        *direction != SocialRelationshipDirection::Incoming &&
-                       *direction != SocialRelationshipDirection::Either)))
+                       *direction != SocialRelationshipDirection::Either) ||
+                      !query.text.empty() || !query.exact_terms.empty() || query.claim_key ||
+                      !query.query_embedding.values.empty() ||
+                      (query.kinds && (query.kinds->size() != 1 ||
+                                       query.kinds->front() != MemoryKind::SocialRelationship))))
         return make_memory_error(MemoryDomainCode::InvalidRecord,
-                                 "neighbor recall needs a predicate and current object scope");
+                                 "neighbor recall needs one current social object scope");
     if (query.social_relationship_latest_by_reporter &&
-        (!query.social_relationship_predicate || query.record_id || query.as_of_recorded))
+        ((!direction && !query.social_relationship_predicate) || query.record_id ||
+         query.as_of_recorded))
         return make_memory_error(
             MemoryDomainCode::InvalidRecord,
-            "reporter grouping requires a relationship query with current recording knowledge");
+            "reporter grouping requires a current directed relationship query");
+    if (direction)
+        return {};
     if (!query.social_attribute_field && !query.social_relationship_predicate) {
         const bool textual_social =
             (!query.text.empty() || query.restore_retained) && query.scopes.size() == 1 &&

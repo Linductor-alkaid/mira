@@ -28,8 +28,7 @@ class SettlementTailEventStore final : public IEventStore {
     Result<AppendReceipt> append(const AppendRequest &request) override {
         auto result = delegate_->append(request);
         if (result && request.payload.type == "MiraAgentRoleLoopSettled" &&
-            ++settlement_count_ == tail_after_settlement_ &&
-            !tail_appended_.exchange(true)) {
+            ++settlement_count_ == tail_after_settlement_) {
             AppendRequest tail = request;
             tail.event_id = EventId::generate();
             tail.payload = {"MiraTestEventAfterSettlement", "{}", EventClass::State};
@@ -56,7 +55,6 @@ class SettlementTailEventStore final : public IEventStore {
     }
     Result<void> flush(Durability durability) override { return delegate_->flush(durability); }
 
-    std::atomic_bool tail_appended_{false};
     std::atomic_size_t settlement_count_{0};
     static constexpr std::size_t tail_after_settlement_ = 130;
 
@@ -388,22 +386,21 @@ int role_settlement_is_recorded_by_the_runtime_memory_agent() {
             {"memory-e2e-" + std::to_string(index), "remember turn " + std::to_string(index)}));
         MIRA_CHECK(events->wait("MiraAgentRoleLoopSettled", index + 1));
     }
+    // The delegate notifies on settlement before the wrapper appends the
+    // synthetic tail. Wait for the actual append and read pages under their lock.
+    MIRA_CHECK(events->wait("MiraTestEventAfterSettlement"));
     {
         std::unique_lock lock(processor_mutex);
         MIRA_CHECK(processor_cv.wait_for(lock, 3s, [&] { return processor_called; }));
+        MIRA_CHECK(!recorded_pages.empty());
+        bool saw_settlement = false;
+        for (const auto &page : recorded_pages)
+            for (const auto &event : page) {
+                saw_settlement = saw_settlement || event.payload.type == "MiraAgentRoleLoopSettled";
+                MIRA_CHECK(event.payload.type != "MiraTestEventAfterSettlement");
+            }
+        MIRA_CHECK(saw_settlement);
     }
-
-    MIRA_CHECK(!recorded_pages.empty());
-    bool saw_settlement = false;
-    bool saw_tail = false;
-    for (const auto &page : recorded_pages)
-        for (const auto &event : page) {
-            saw_settlement = saw_settlement || event.payload.type == "MiraAgentRoleLoopSettled";
-            saw_tail = saw_tail || event.payload.type == "MiraTestEventAfterSettlement";
-        }
-    MIRA_CHECK(saw_settlement);
-    MIRA_CHECK(event_store->tail_appended_.load());
-    MIRA_CHECK(!saw_tail);
     MIRA_CHECK(events->wait("MiraAgentRoleHistoryWindowReleased"));
 
     MIRA_CHECK(events->wait("mira.memory-agent.completed.v1"));

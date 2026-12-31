@@ -16,6 +16,40 @@
 namespace mira {
 namespace {
 
+// No pixels, input values, application names or model prose cross this boundary.
+std::optional<JsonValue> task_snapshot(const Observation &obs, SessionId session) {
+    if (obs.session_id != session || obs.id.is_nil() || !obs.screen ||
+        obs.quality.overall != ComponentQuality::Good || obs.quality.screen_missing ||
+        obs.screen->quality != ComponentQuality::Good || obs.screen->provenance.source.empty() ||
+        obs.screen->environment_epoch != obs.environment_epoch ||
+        (obs.foreground && obs.foreground->value.sensitive))
+        return {};
+    const auto &frame = obs.screen->value;
+    if (frame.frame_id.is_nil() || frame.display_id.is_nil() || !frame.width_pixels ||
+        !frame.height_pixels)
+        return {};
+    JsonValue state =
+        JsonValue::Object{{"observation_id", obs.id.to_string()},
+                          {"frame_id", frame.frame_id.to_string()},
+                          {"display_id", frame.display_id.to_string()},
+                          {"environment_epoch", obs.environment_epoch},
+                          {"provider", digest_string(obs.screen->provenance.source).to_string()},
+                          {"width", static_cast<std::int64_t>(frame.width_pixels)},
+                          {"height", static_cast<std::int64_t>(frame.height_pixels)}};
+    if (obs.foreground && obs.foreground->quality == ComponentQuality::Good &&
+        obs.foreground->environment_epoch == obs.environment_epoch &&
+        !obs.foreground->provenance.source.empty() && !obs.foreground->value.package_name.empty()) {
+        const auto &app = obs.foreground->value;
+        state.set("aligned", !obs.quality.components_skewed &&
+                                 obs.atomicity != ObservationAtomicity::NonAtomic);
+        state.set("application", digest_string(app.package_name).to_string());
+        state.set("state", digest_string(to_json_string(
+                                             JsonValue::Array{app.package_name, app.activity_name}))
+                               .to_string());
+    }
+    return state;
+}
+
 [[nodiscard]] std::string format_coordinate(double value) {
     char buffer[32];
     const int length = std::snprintf(buffer, sizeof(buffer), "%.4f", value);
@@ -218,6 +252,7 @@ Result<Observation> AgentLoop::observe_once(const AgentLoopSpec &spec,
     const auto capabilities = environment_->capabilities();
     if (!capabilities.screen_capture && capabilities.perception_sources)
         return perception::observe_scene(*environment_, request, observe_context);
+    request.optional.foreground = spec.role == AgentRole::Task && capabilities.foreground_app;
     if (mode == ObservationMode::Full) {
         request.required.screen = true;
     } else if (mode == ObservationMode::Verification) {
@@ -544,6 +579,9 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
         ActionId id;
         std::size_t step_index;
         std::string feedback;
+        std::string action;
+        std::optional<JsonValue> before;
+        Timestamp completed_at;
     };
     std::optional<PendingInput> pending;
     auto findings = std::move(prior_work_);
@@ -704,6 +742,9 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
         // or interrupted inference leaves it pending for the next decision.
         if (driver.inbox.pending())
             return Advance::Refresh;
+        std::optional<JsonValue> evidence;
+        if (spec.role == AgentRole::Task && action == "done")
+            evidence = task_snapshot(observation, spec.session_id);
         if (pending) {
             const auto *confirmed = decision.value.find("effect_confirmed");
             if (!confirmed || !confirmed->as_boolean().value_or(false)) {
@@ -719,14 +760,29 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
                                    {"effect_confirmed", true},
                                    {"verdict", action == "done" ? "satisfied" : "not-satisfied"}},
                  EventClass::State);
+            if (evidence && pending->before &&
+                observation.screen->capture.normalized_begin.monotonic >=
+                    pending->completed_at.monotonic) {
+                evidence->set("before", std::move(*pending->before));
+                evidence->set("action", pending->action);
+                evidence->set("action_id", pending->id.to_string());
+            }
             pending.reset();
             if (spec.role == AgentRole::Task)
                 emit(spec, "TaskStageSettled", JsonValue::Object{{"phase", "verification"}},
                      EventClass::State);
         }
 
+        const auto note_decision = [&] {
+            if (spec.role == AgentRole::Task)
+                emit(spec, "TaskDecision",
+                     JsonValue::Object{{"action", action}, {"step", record.step}},
+                     EventClass::State);
+        };
+
         // --- Act ---------------------------------------------------------
         if (action == "fail") {
+            note_decision();
             result.outcome = LoopOutcome::Failed;
             result.safe_summary =
                 "model declared failure: " +
@@ -746,9 +802,13 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
             if (unjudged || driver.inbox.pending())
                 return Advance::Next;
             record.phase = StepPhase::Verified;
+            note_decision();
             record.action_summary = "done";
             record.verified = true;
             result.outcome = LoopOutcome::Completed;
+            if (evidence && repairing)
+                evidence->set("schema_repaired", true);
+            result.task_evidence = std::move(evidence);
             result.safe_summary = "task agent judged the goal met";
             return Advance::Stop;
         }
@@ -782,6 +842,7 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
         }
         if (driver.inbox.pending())
             return Advance::Refresh;
+        note_decision();
         auto receipt = action_dispatcher_->dispatch(*environment_, std::move(sequence).value(),
                                                     action_context, observation.environment_epoch);
         if (!receipt) {
@@ -805,12 +866,18 @@ Result<AgentLoopResult> AgentLoop::run(const AgentLoopSpec &spec, const Operatio
             if (const auto *value = decision.value.find(key))
                 previous.emplace_back(key, *value);
         pending =
-            PendingInput{input.action_id, result.steps.size(),
+            PendingInput{input.action_id,
+                         result.steps.size(),
                          std::string("Previous input (") +
                              (input.status == ExecutionStatus::Unknown ? "unknown" : "completed") +
                              "): " + to_json_string(std::move(previous)) +
                              "\nSet effect_confirmed for that input from the new observation, "
-                             "independently of whether the goal is met."};
+                             "independently of whether the goal is met.",
+                         action,
+                         spec.role == AgentRole::Task && input.status == ExecutionStatus::Completed
+                             ? task_snapshot(observation, spec.session_id)
+                             : std::nullopt,
+                         Timestamp::now()};
         return Advance::Next;
     };
     driver.drive<LoopStepRecord>(result, prepare, recover, apply,

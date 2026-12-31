@@ -1,8 +1,8 @@
 # Mira Context 与 Memory 架构设计
 
 > 状态：Active  
-> 版本：0.10
-> 更新日期：2026-12-21
+> 版本：0.14
+> 更新日期：2026-12-31
 > 上位设计：[Mira Runtime 设计](mira_runtime_design.md)  
 > 上下文智能扩展：长会话语义压缩方向（Retrieve/Rerank/Consolidate/Compress 与
 > Hot/Warm/Cold 生命周期）由 [Context Intelligence 设计](context_intelligence_design.md)
@@ -534,6 +534,8 @@ ContextManager 按以下分区构建：
 | `>= hard` | 重建最小上下文、减少 Memory、缩减视觉载荷 |
 | 最小集合仍超限 | 拒绝或路由到显式配置的大 context model |
 
+[B05-03](../plans/b05-memory.md) 明确 P4 的 `sequence` 表示调用方提供的排名，数值小的优先。同名次沿用输入顺序。触发硬水位时从已选 P4 的末位开始移除，跳过最低集合。其他分区仍按各自的时间和水位策略处理。角色如何合并同批召回见[记忆连续性](memory-continuity.md)。
+
 模型路由是策略决策，不能自动把敏感数据发送给另一个未授权 Provider。
 
 ## 10. Context 构建算法
@@ -1052,6 +1054,10 @@ SQLite 使用单 writer 策略和 bounded request channel；读取可以使用�
 启用 [DEC-116](../decisions/DEC-116-bounded-sqlite-memory-files.md) 的文件总量准入时，
 SQLite Memory 库由单一 Store 独占，禁止另开只读连接。数据库、WAL、SHM 和回滚日志在
 打开和迁移时共用硬限额。常规变异为清理保留容量，已有幂等台账先于容量检查读取。
+触顶或实际拒写后先截断 WAL 复测，超过目标才按有效到期、可清墓碑、可比较的低分项依次回收。
+每次提交与检查点后重新测量，至不高于硬限额的 70%。不可比较、无可清项或文件未缩小即报告阻塞。
+[B05-06e](../plans/b05-memory.md#b05-06e) 将部分评分的当前记录作为续评依据。按记录号分页读取，模型调用在存储通道外执行。回写事务核对原记录与到期续期，更新 `memory_records` 的文档与标量，以及 `memory_versions` 对应版本的文档。保留事实版本、时间、命中续期和幂等凭据，复用检查点预留与文件硬限额。受管服务在回收结束后、重试写入前发布四文件测量。
+评分版本与缺项规则见[记忆连续性 §6](memory-continuity.md)和[记录格式](../api/context-memory.md)。
 
 `memory_mutations` 是幂等台账，主键为 `mutation_id`；每个条目同时记录写入时所属的
 scope（`scope_key`）。重放只在该 scope 内被承认：条目 scope 与调用方声明的 scope 不一致
@@ -1087,6 +1093,8 @@ claim key 不是存储列，而是查询时按 statement 现算的过滤条件�
   的调用方。迁移在写入前完成，不产生半迁移状态。
 
 ### 16.4 保留期清扫（Retention sweep）
+
+[B05-05o](../plans/b05-memory.md#b05-05o) 将 SQLite 记忆库升级到 1.16。可写打开时在版本迁移事务中创建 `memory_input_withdrawals`，旧库初始为空，不补造历史撤回。仅受管部署按自述的选记凭据登记单项撤回。表内保存注入事件号和操作号，跨库清理完成后移除对应行。此期间，发布时先核对待处理事件，之后由清空的事件载荷阻止旧内容回写。该表与普通到期回收的待清除事件分开，避免把仍可继续整理的来源当作已撤回。详见[决策](../decisions/DEC-298-memory-continuity.md)。
 
 `IMemory::compact(scope)` 只清扫一个 scope：宿主必须先知道要回收哪个 scope，才谈得上回收。
 没有跨 scope 的入口，宿主就只能回收「它已经知道的」——而 TTL 到期、墓碑过期、版本历史增长

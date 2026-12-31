@@ -254,8 +254,8 @@ Result<std::unique_ptr<MemoryCapacityVfs>>
 MemoryCapacityVfs::create(const SqliteMemoryStoreOptions &options) {
     auto impl = std::make_unique<Impl>();
     impl->limit = options.max_storage_bytes;
-    impl->operation_limit = impl->limit;
     impl->reserve = options.capacity_reserve_bytes;
+    impl->operation_limit = impl->limit;
     impl->base = sqlite3_vfs_find(nullptr);
     if (!impl->base || impl->base->mxPathname <= 0 || impl->base->mxPathname > 1024 * 1024)
         return memory_capacity_error();
@@ -296,8 +296,11 @@ void MemoryCapacityVfs::reset_rejection() {
     impl_->rejection = false;
     impl_->operation_limit = impl_->limit;
 }
-void MemoryCapacityVfs::set_operation_limit(std::uint64_t bytes) {
-    impl_->operation_limit = std::min(bytes, impl_->limit);
+void MemoryCapacityVfs::reserve_for_checkpoint(std::uint64_t growth) {
+    // The reserve is part of the budget. No operation, including startup
+    // and cleanup, can lift admission above the four-file hard limit.
+    const auto headroom = std::max(growth, impl_->reserve);
+    impl_->operation_limit = impl_->limit - std::min(headroom, impl_->limit);
 }
 bool MemoryCapacityVfs::rejected() const { return impl_->rejection; }
 } // namespace mira::storage

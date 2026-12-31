@@ -115,8 +115,16 @@ struct Fixture final {
         options.path = temp_dir() / (name_ + ".db");
         options.purge_horizon = purge_horizon;
         if (events_)
-            options.erase_event_payloads = [log = events_](std::span<const EventId> ids)
+            options.erase_event_payloads = [this, log = events_](std::span<const EventId> ids,
+                                                                const MemoryEventCleanup &cleanup)
                 -> Result<std::vector<EventId>> {
+                const auto &stop = cleanup.operation.cancellation_requested;
+                redaction_started = true;
+                if (stop && stop()) {
+                    Error error;
+                    error.code = ErrorCode::Cancelled;
+                    return error;
+                }
                 if (auto erased = log->erase_payloads(ids); !erased)
                     return erased.error();
                 return std::vector<EventId>{ids.begin(), ids.end()};
@@ -134,6 +142,7 @@ struct Fixture final {
     std::shared_ptr<IEventStore> events_;
     std::unique_ptr<SqliteMemoryStore> store;
     std::string name_;
+    bool redaction_started = false;
 };
 
 [[nodiscard]] std::shared_ptr<FileEventStore> event_store(const std::string &name) {
@@ -196,9 +205,14 @@ int sweep_redacts_orphaned_event_payload_after_commit() {
     MIRA_CHECK(appended.has_value());
     MIRA_CHECK(fixture.store->apply(add_mutation(stale)).has_value());
 
+    MemorySweepOptions options;
+    options.cancellation_requested = [&] { return fixture.redaction_started; };
+    auto stopped = fixture.store->sweep(options);
+    MIRA_CHECK(!stopped && stopped.error().code == ErrorCode::Cancelled);
+    auto pending = events->find(stale.provenance.front());
+    MIRA_CHECK(pending && pending.value() && !pending.value()->payload.data.empty());
     auto swept = fixture.store->sweep(MemorySweepOptions{});
-    MIRA_CHECK(swept.has_value());
-    MIRA_CHECK(swept.value().expired_records_purged == 1);
+    MIRA_CHECK(swept && swept.value().expired_records_purged == 0);
     auto retained = events->find(stale.provenance.front());
     MIRA_CHECK(retained.has_value() && retained.value().has_value());
     MIRA_CHECK(retained.value()->payload.type == "ExternalObservation");
@@ -244,9 +258,9 @@ int sweep_retries_failed_event_payload_cleanup() {
     return 0;
 }
 
-// Sharing one provenance event across records delays payload removal until
-// the final live memory reference is physically purged.
-int compact_redacts_only_after_last_provenance_reference() {
+// Expired records do not keep a provenance event alive. Once the first
+// expired record is purged, no active memory record protects the source.
+int compact_redacts_after_all_active_references_are_gone() {
     auto events = event_store("payload-shared");
     MIRA_CHECK(events != nullptr);
     Fixture fixture("payload-shared", nullptr, std::chrono::seconds(0), events);
@@ -261,9 +275,9 @@ int compact_redacts_only_after_last_provenance_reference() {
 
     auto first_compaction = fixture.store->compact(first_scope);
     MIRA_CHECK(first_compaction.has_value());
-    auto still_live = events->find(first.provenance.front());
-    MIRA_CHECK(still_live.has_value() && still_live.value().has_value());
-    MIRA_CHECK(still_live.value()->payload.data == "opaque event body");
+    auto redacted_after_first = events->find(first.provenance.front());
+    MIRA_CHECK(redacted_after_first.has_value() && redacted_after_first.value().has_value());
+    MIRA_CHECK(redacted_after_first.value()->payload.data.empty());
 
     auto second_compaction = fixture.store->compact(second_scope);
     MIRA_CHECK(second_compaction.has_value());
@@ -322,6 +336,15 @@ int sweep_is_bounded_and_resumable() {
 
     MemorySweepOptions options;
     options.max_records = 2;
+    int checks = 0;
+    options.cancellation_requested = [&] { return ++checks >= 3; };
+    const auto cancelled = fixture.store->sweep(options);
+    MIRA_CHECK(!cancelled && cancelled.error().code == ErrorCode::Cancelled);
+    options.cancellation_requested = {};
+    options.deadline = std::chrono::milliseconds::zero();
+    const auto expired = fixture.store->sweep(options);
+    MIRA_CHECK(expired && expired.value().more_pending && !expired.value().expired_records_purged);
+    options.deadline = std::chrono::seconds(30);
     auto first = fixture.store->sweep(options);
     MIRA_CHECK(first.has_value());
     MIRA_CHECK(first.value().expired_records_purged == 2);
@@ -633,7 +656,7 @@ int sweep_rejects_an_empty_pass() {
 int main() {
     int failures = 0;
     failures += sweep_redacts_orphaned_event_payload_after_commit();
-    failures += compact_redacts_only_after_last_provenance_reference();
+    failures += compact_redacts_after_all_active_references_are_gone();
     failures += sweep_retries_failed_event_payload_cleanup();
     failures += sweep_reclaims_expired_records_across_scopes();
     failures += sweep_is_bounded_and_resumable();

@@ -714,14 +714,14 @@ Result<PreparedModelContext> StandardContextManager::prepare(const ContextReques
     }
 
     if (utilization() >= limits->hard_watermark) {
-        while (utilization() >= limits->hard_watermark) {
-            const auto victim = oldest_selected([](const ItemEval &eval) {
-                return partition_index(eval.item.kind) == ContextPartition::P4Memory;
-            });
-            if (victim == std::nullopt) {
-                break;
-            }
-            auto &eval = evals[*victim];
+        // P4 uses caller rank, not chronology. Undo selection from the
+        // tail, including the caller's stable tie order for equal ranks.
+        for (auto it = selection_order.rbegin();
+             it != selection_order.rend() && utilization() >= limits->hard_watermark; ++it) {
+            auto &eval = evals[*it];
+            if (!eval.selected || eval.minimum ||
+                partition_index(eval.item.kind) != ContextPartition::P4Memory)
+                continue;
             eval.selected = false;
             eval.reason = kReasonWatermarkHardMemory;
             running -= eval.tokens + assembly_increment(eval, *counter_);

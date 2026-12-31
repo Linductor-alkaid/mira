@@ -105,7 +105,7 @@ M47-02o 依据 G-02、S05、[DEC-132](../decisions/DEC-132-calendar-goal-plans.m
 - [x] [M47-02m](../../tests/m48/m46_managed_service_test.cpp#L831)：决策建周约，按持久化规则跨偏移变化推进；离线重开只补未通知期，覆盖耗尽保留计划并暂停。
 - [x] [M47-02n](../../tests/m48/m46_managed_service_test.cpp#L831)：决策从列表取当前期次，推迟或撤销本周后下周仍按原当地时间到期；[提前与末期](../../tests/m48/m48_sqlite_commitment_service_test.cpp#L287)不重复登记。
 - [x] [M47-02o](../../tests/m48/m46_managed_service_test.cpp#L941)：已耗尽的周约从旧表截止时刻续排，正常重开只补未通知期；[撤销末期](../../tests/m48/m46_managed_service_test.cpp#L1022)不复活该期。
-- [x] M47-02p–r：验证[交接前后改撤](../../tests/m48/m47_managed_tasks_test.cpp#L291)、[无来信续办](../../tests/m48/m47_managed_tasks_test.cpp#L178)、[未明查证](../../tests/m48/m47_managed_tasks_test.cpp#L237)及[相邻期次交付](../../tests/m48/m47_managed_tasks_test.cpp#L429)。
+- [x] M47-02p–r：验证[交接前后改撤](../../tests/m48/m47_managed_tasks_test.cpp#L394)、[无来信续办](../../tests/m48/m47_managed_tasks_test.cpp#L202)、[未明查证](../../tests/m48/m47_managed_tasks_test.cpp#L337)及[相邻期次交付](../../tests/m48/m47_managed_tasks_test.cpp#L532)。
 - [x] M47-03a、04：在[正式任务](../../src/model/task_agent_runtime.cpp#L473)验证派遣、领取、判断及取消收尾。按[实施顺序 §2–3](../design/implementation-sequence.md)通过 B04 的 S01、S05、S06；S04、S07 目标来源及 S08 仍需与 B05 合验。
 
 ## 实施记录
@@ -267,11 +267,11 @@ M47-02o 依据 G-02、S05、[DEC-132](../decisions/DEC-132-calendar-goal-plans.m
 
 | 场景 | 可复核证据和观察 |
 | --- | --- |
-| S01 角色协作 | [两路来信](../../tests/m48/m47_managed_tasks_test.cpp#L337)共 12 次问候，决策请求 0 次。决策发起任务后，对外角色读两次库存并直返原任务。任务模型实际收到两个值；决策收到进展，没有复制问候或两次工具长输出。 |
-| S05 约定和自主意向 | [相同答复](../../tests/m48/m46_managed_service_test.cpp#L4)不触发话术建约。一次、间隔、周约见上述 02i–o。[自主目标](../../tests/m48/m47_managed_tasks_test.cpp#L178)在没有新来信时重开，决策获知原任务并显式续办；[恢复](../../src/model/task_agent_runtime.cpp#L93)取回指令、约束、子结果及原操作依据，正常与领取后中断两种路径均只执行一次模拟输入。 |
-| S05 改撤和交付 | [渠道交接前调整](../../tests/m48/m47_managed_tasks_test.cpp#L291)旧内容发送 0 次，已交接后撤销保留 1 次；分别核对不通知、通知的决定。[相邻两期](../../tests/m48/m47_managed_tasks_test.cpp#L429)同版本分别交付一次，无效期次、重复和重开重发均未新增交付。 |
-| S06 子工作 | [父执行](../../tests/m48/m47_managed_tasks_test.cpp#L39)按派遣、子结算、领取、进入判断请求、父结算排序，核对请求正文。[撤销](../../tests/m48/m47_managed_tasks_test.cpp#L138)后迟到结果不进入判断，子工作先收齐，父为 Cancelled。领取后请求审计失败由[组件用例](../../tests/m34/m34_subagent_test.cpp#L91)注入，正式服务另验领取后中断续接。 |
-| S04 的交付部分 | [交付准备后中断](../../tests/m48/m47_managed_tasks_test.cpp#L237)，在原操作号上共查证 3 次，从未决到送达；再重开累计发送 1 次，补登记和记忆回执存在。确认履行由决策工具完成，不是渠道自动结算。 |
+| S01 角色协作 | [两路来信](../../tests/m48/m47_managed_tasks_test.cpp#L440)共 12 次问候，决策请求 0 次。决策发起任务后，对外角色读两次库存并直返原任务。任务模型实际收到两个值；决策收到进展，没有复制问候或两次工具长输出。 |
+| S05 约定和自主意向 | [相同答复](../../tests/m48/m46_managed_service_test.cpp#L4)不触发话术建约。一次、间隔、周约见上述 02i–o。[自主目标](../../tests/m48/m47_managed_tasks_test.cpp#L202)在没有新来信时重开，决策获知原任务并显式续办；[恢复](../../src/model/task_agent_runtime.cpp#L93)取回指令、约束、子结果及原操作依据，正常与领取后中断两种路径均只执行一次模拟输入。 |
+| S05 改撤和交付 | [渠道交接前调整](../../tests/m48/m47_managed_tasks_test.cpp#L394)旧内容发送 0 次，已交接后撤销保留 1 次；分别核对不通知、通知的决定。[相邻两期](../../tests/m48/m47_managed_tasks_test.cpp#L532)同版本分别交付一次，无效期次、重复和重开重发均未新增交付。 |
+| S06 子工作 | [父执行](../../tests/m48/m47_managed_tasks_test.cpp#L39)按派遣、子结算、领取、进入判断请求、父结算排序，核对请求正文。[撤销](../../tests/m48/m47_managed_tasks_test.cpp#L162)后迟到结果不进入判断，子工作先收齐，父为 Cancelled。领取后请求审计失败由[组件用例](../../tests/m34/m34_subagent_test.cpp#L91)注入，正式服务另验领取后中断续接。 |
+| S04 的交付部分 | [交付准备后中断](../../tests/m48/m47_managed_tasks_test.cpp#L337)，在原操作号上共查证 3 次，从未决到送达；再重开累计发送 1 次，补登记和记忆回执存在。确认履行由决策工具完成，不是渠道自动结算。 |
 
 - 环境：Linux x86_64，GCC 13.3.0、CMake 3.28.3、Debug。`cmake --build build/debug -j8` 成功。`ctest --test-dir build/debug -R '^mira_m47_managed_tasks_test$' --repeat until-fail:3 --timeout 60 --output-on-failure` 连续三次通过；`ctest --test-dir build/debug -j4 --timeout 100 --output-on-failure` 全量 224/224 通过（52.41 秒）。
 - 门禁：`python3 tools/check_architecture.py .`（16 条存量、无新增）、`python3 tools/check_platform_boundary.py .`、`python3 tools/check_docs.py .`、`git clang-format --diff HEAD -- src tests`、`git diff --check` 均通过。

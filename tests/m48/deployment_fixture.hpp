@@ -21,6 +21,7 @@ struct DeploymentScript final {
     SubagentProbeProvider tasks{profile, task};
     std::string memory_reply;
     std::function<void()> episode_proposed;
+    std::function<void(const OperationContext &)> score_attempt;
     std::function<void(const JsonValue &)> memory_event;
     std::function<JsonValue(const JsonValue::Array &)> record_page;
     std::atomic<int> created{}, inferred{}, memory_calls{};
@@ -44,6 +45,9 @@ class DeploymentProvider final : public IModelProvider {
         if (!request.tools.empty() || request.output_contract.mode != OutputMode::StrictJsonSchema)
             return make_model_error(ModelDomainCode::CapabilityMismatch, "bad memory request");
         ++script_.memory_calls;
+        if (script_.score_attempt && request.input.front().provenance.source ==
+                                         "mira.memory-agent.system.score.v1")
+            script_.score_attempt(context);
         const auto reply = [&](std::string text) {
             auto response = text_response(std::move(text));
             response.request_id = request.request_id;

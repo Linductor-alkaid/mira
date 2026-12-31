@@ -10,9 +10,6 @@
 
 namespace mira {
 namespace {
-constexpr auto accepted_type = "MiraExternalInputAccepted";
-constexpr auto forgotten_input = "mira.input.forgotten";
-
 Result<std::pair<ArtifactRef, std::string>> publication_original(const FileArtifactStore &store,
                                                                  const JsonValue &prepared);
 
@@ -36,6 +33,8 @@ EventId acceptance_id(RuntimeId runtime, const InputReference &input) {
     return EventId{context_asset_id_from_seed(key).value};
 }
 
+} // namespace
+
 Result<ArtifactDescriptor> intake_reference(const EventEnvelope &event, RuntimeId runtime) {
     const auto data = parse_json(event.payload.data);
     const auto ref = data ? sensitive_json_artifact(data.value()) : std::nullopt;
@@ -44,6 +43,7 @@ Result<ArtifactDescriptor> intake_reference(const EventEnvelope &event, RuntimeI
     return *ref;
 }
 
+namespace {
 Result<void> check_route_access(const ServiceConfig &config, RuntimeId runtime,
                                 const HostRoute &route, HostAccess access, const HostWait &wait) {
     if (std::chrono::steady_clock::now() >= wait.deadline)
@@ -155,11 +155,8 @@ ExternalAgentMessage stored_input(EventId id, const ArtifactDescriptor &original
     return message;
 }
 
-// The loop records immediate results; only a later lookup has its own receipt.
-struct PublicationResult {
-    OperationId operation;
-    bool delivered;
-};
+} // namespace
+
 std::optional<PublicationResult> resolved_publication(const EventPayload &payload) {
     if (payload.type != "ToolExecuted" && payload.type != "MiraExternalPublicationResolved")
         return {};
@@ -192,13 +189,6 @@ std::optional<PublicationResult> resolved_publication(const EventPayload &payloa
         return {};
     return PublicationResult{*op, delivered};
 }
-
-struct InjectedInput {
-    EventId receipt;
-    ArtifactDescriptor original;
-    std::string account;
-    JsonValue message;
-};
 
 Result<std::optional<InjectedInput>> injected_input(const FileEventStore &log, RuntimeId runtime,
                                                     const EventEnvelope &event) {
@@ -239,95 +229,6 @@ Result<std::optional<InjectedInput>> injected_input(const FileEventStore &log, R
         InjectedInput{receipt, *accepted.value(), key, std::move(message).value()}};
 }
 
-// A scheduled revisit borrows the accepted original until delivery, not just
-// until the turn that scheduled it leaves the working context.
-Result<std::set<EventId>> pending_revisits(const FileEventStore &events, RuntimeId runtime) {
-    std::map<std::string, EventId> reminders;
-    EventSliceQuery query;
-    query.session_id = agent_role_session(runtime);
-    query.byte_limit = EventSliceQuery::max_byte_limit;
-    // Read only scheduling and delivery postings, both at the same log cutoff.
-    for (const auto type : {"MiraAgentMessageScheduled", "MiraAgentMessageDelivered"}) {
-        query.event_type = type;
-        query.after_sequence = 0;
-        for (;;) {
-            auto page = events.read_slice(query);
-            if (!page)
-                return page.error();
-            query.through_sequence = page.value().snapshot_through;
-            for (const auto &event : page.value().events) {
-                const auto data = parse_json(event.payload.data);
-                const auto *id = data ? data.value().find("message_id") : nullptr;
-                if (!id || !id->is_string())
-                    continue;
-                if (event.payload.type == "MiraAgentMessageDelivered") {
-                    reminders.erase(*id->as_string());
-                    continue;
-                }
-                const auto *ref = data.value().find("input_reference");
-                if (ref && ref->is_string()) {
-                    if (auto receipt = EventId::parse(*ref->as_string()))
-                        reminders.emplace(*id->as_string(), *receipt);
-                }
-            }
-            if (!page.value().has_more)
-                break;
-            query.after_sequence = page.value().scanned_through;
-        }
-        if (reminders.empty())
-            break;
-    }
-    std::set<EventId> inputs;
-    for (const auto &[id, receipt] : reminders)
-        inputs.insert(receipt);
-    return inputs;
-}
-} // namespace
-
-Result<std::vector<EventId>> erase_memory_payloads(FileEventStore &events,
-                                                   FileArtifactStore &artifacts,
-                                                   std::span<const EventId> ids) {
-    std::vector<EventId> content, completed;
-    std::optional<std::set<EventId>> revisits;
-    for (auto id : ids) {
-        auto event = events.find(id);
-        if (!event)
-            return event.error();
-        if (!event.value() || event.value()->payload.data.empty()) {
-            completed.push_back(id);
-            continue;
-        }
-        const auto &payload = event.value()->payload;
-        if (payload.type == "RoleMessageInjected") {
-            const auto runtime = event.value()->runtime_id;
-            auto input = injected_input(events, runtime, *event.value());
-            if (!input)
-                return input.error();
-            if (input.value()) {
-                if (!revisits) {
-                    auto pending = pending_revisits(events, runtime);
-                    if (!pending)
-                        return pending.error();
-                    revisits = std::move(pending).value();
-                }
-                if (revisits->contains(input.value()->receipt))
-                    continue;
-                auto erased = artifacts.erase({input.value()->original.id, forgotten_input});
-                if (!erased)
-                    return erased.error();
-            }
-        }
-        // Preserve the text-free receipts used to reconstruct pending work.
-        if (payload.type != accepted_type && payload.type != "MiraExternalPublicationPrepared" &&
-            payload.type != "MiraExternalPublicationRemembered" && !resolved_publication(payload))
-            content.push_back(id);
-        completed.push_back(id);
-    }
-    if (auto cleared = events.erase_payloads(content); !cleared)
-        return cleared.error();
-    return completed;
-}
-
 Result<ArtifactDescriptor> store_original(FileArtifactStore &store, std::string_view body) {
     ArtifactWriteSpec spec;
     spec.media_type = "application/json";
@@ -344,6 +245,7 @@ Result<ArtifactDescriptor> store_original(FileArtifactStore &store, std::string_
 
 AgentRoleRuntimeConfig ServiceStorage::role_config() const {
     AgentRoleRuntimeConfig config(events);
+    config.loop.revisit_fence = revisit_fence;
     config.commitments = SqliteCommitmentService::for_deployment(*goals);
     config.loop.read_input = [log = events, store = artifacts,
                               runtime = runtime_id](EventId id) -> Result<std::string> {
@@ -401,6 +303,19 @@ MemoryAgentRuntimeConfig ServiceStorage::memory_config() const {
     config.memory = memory;
     config.service.artifacts = artifacts;
     config.service.durable_record_pages = true;
+    config.service.score_store = memory;
+    config.service.plan_selection = [store = artifacts](const ArtifactWriter &writer) {
+        return store->planned_descriptor(writer);
+    };
+    config.service.selection_exists =
+        [store = artifacts](const ArtifactDescriptor &ref) -> Result<bool> {
+        auto state = store->inspect_commit(ref);
+        if (!state)
+            return state.error();
+        if (state.value() == FileArtifactCommitState::UnindexedObject)
+            return service_error(ErrorCode::DataLoss, "unindexed selection artifact");
+        return state.value() != FileArtifactCommitState::Missing;
+    };
     config.service.resolve_speech =
         [log = events, directory = social, runtime = runtime_id](
             const EventEnvelope &event) -> Result<std::optional<MemoryAgentInput::Speech>> {

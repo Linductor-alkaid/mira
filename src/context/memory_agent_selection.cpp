@@ -5,6 +5,8 @@
 namespace mira {
 using memory_agent_support::error;
 namespace {
+constexpr auto preparing = "mira.memory-agent.selection-prepared.v1";
+constexpr auto cleaned = "mira.memory-agent.selection-cleaned.v1";
 constexpr auto selected = "mira.memory-agent.selected.v1";
 constexpr auto settled = "mira.memory-agent.selection-settled.v1";
 
@@ -30,7 +32,8 @@ Result<void> register_selection(IEventStore &events, RuntimeId runtime, const ch
 
 // Event numbers are local to a session. The integrity digest also binds the original
 // runtime, task, event id, type and payload. Never substitute another event at that slot.
-Result<bool> evidence_present(IEventStore &events, const JsonValue &source, EventId id) {
+enum class Evidence { Present, Missing, Cleared };
+Result<Evidence> evidence_present(IEventStore &events, const JsonValue &source, EventId id) {
     const auto *session = source.find("session");
     const auto *sequence = source.find("sequence");
     const auto *digest = source.find("digest");
@@ -44,10 +47,16 @@ Result<bool> evidence_present(IEventStore &events, const JsonValue &source, Even
     if (!page)
         return page.error();
     if (page.value().events.empty())
-        return false;
+        return Evidence::Missing;
     const auto &event = page.value().events.front();
-    return event.session_id == *parsed && event.session_sequence == at && event.event_id == id &&
-           event.integrity.to_string() == *digest->as_string();
+    if (event.session_id != *parsed || event.session_sequence != at || event.event_id != id)
+        return Evidence::Missing;
+    // Redaction keeps the envelope and clears only the payload. A missing
+    // event or a different nonempty digest must still hold this selection.
+    if (event.payload.type == "RoleMessageInjected" && event.payload.data.empty())
+        return Evidence::Cleared;
+    return event.integrity.to_string() == *digest->as_string() ? Evidence::Present
+                                                              : Evidence::Missing;
 }
 } // namespace
 
@@ -91,6 +100,7 @@ Result<ArtifactId> MemoryAgentService::State::save_selection(std::vector<MemoryC
                                             {"through", cursor.through},
                                             {"snapshot", cursor.snapshot.value_or(0)}});
     const auto body = to_json_string(JsonValue::Object{
+        {"attempt", OperationId::generate().to_string()},
         {"items", std::move(rows)}, {"sources", std::move(sources)}, {"ends", std::move(ends)}});
     ArtifactWriteSpec spec;
     spec.media_type = "application/json";
@@ -102,9 +112,20 @@ Result<ArtifactId> MemoryAgentService::State::save_selection(std::vector<MemoryC
         return writer.error();
     if (auto written = writer.value().write(body.data(), body.size()); !written)
         return written.error();
+    std::optional<ArtifactDescriptor> expected;
+    if (config.plan_selection) {
+        auto planned = config.plan_selection(writer.value());
+        if (!planned)
+            return planned.error();
+        expected = planned.value();
+        if (auto saved = register_selection(*events, runtime, preparing, *expected); !saved)
+            return saved.error();
+    }
     auto ref = config.artifacts->commit(writer.value());
     if (!ref)
         return ref.error();
+    if (expected && json_artifact_reference(*expected) != json_artifact_reference(ref.value()))
+        return invalid_selection();
     if (auto saved = register_selection(*events, runtime, selected, ref.value()); !saved)
         return saved.error();
     selections.emplace(ref.value().id, ref.value());
@@ -113,23 +134,75 @@ Result<ArtifactId> MemoryAgentService::State::save_selection(std::vector<MemoryC
 
 Result<void> MemoryAgentService::State::restore_selection(const EventEnvelope &event) {
     const auto &type = event.payload.type;
-    if (event.runtime_id != runtime || (type != selected && type != settled))
+    if (event.runtime_id != runtime ||
+        (type != selected && type != settled && type != preparing && type != cleaned))
         return {};
     const auto body = parse_json(event.payload.data);
     auto ref = body ? sensitive_json_artifact(body.value()) : std::nullopt;
     if (!ref)
         return invalid_selection();
-    if (type == selected)
-        selections.emplace(ref->id, *ref);
-    else
-        selections.erase(ref->id);
+    const auto id = ref->id;
+    const auto matches = [&](const ArtifactDescriptor &known) {
+        return known.digest == ref->digest && known.byte_size == ref->byte_size;
+    };
+    const auto pending = selection_cleanup.find(id);
+    if (pending != selection_cleanup.end() && !matches(pending->second.ref))
+        return invalid_selection();
+    if (type == selected) {
+        selection_cleanup.erase(id);
+        selections.emplace(id, *ref);
+    } else if (type == settled) {
+        const auto entry = selections.find(id);
+        if (entry == selections.end() || !matches(entry->second))
+            return invalid_selection();
+        selections.erase(entry);
+        if (config.plan_selection)
+            selection_cleanup[id] = {*ref, true};
+    } else if (type == preparing) {
+        if (selections.contains(id))
+            return invalid_selection();
+        selection_cleanup[id] = {*ref, false};
+    } else {
+        selection_cleanup.erase(id);
+    }
+    return {};
+}
+
+Result<void> MemoryAgentService::State::clean_selections() {
+    // Only after the whole log has been read can a prepare without a
+    // corresponding selection be distinguished from recoverable work.
+    while (!selection_cleanup.empty()) {
+        const auto &[id, pending] = *selection_cleanup.begin();
+        if (!config.artifacts || !config.selection_exists || selections.contains(id))
+            return invalid_selection();
+        const auto exists = config.selection_exists(pending.ref);
+        if (!exists)
+            return exists.error();
+        if (!exists.value() && pending.committed)
+            return invalid_selection();
+        if (exists.value()) {
+            auto erased = config.artifacts->erase({id, "memory-selection-settled"});
+            if (!erased)
+                return erased.error();
+            if (!erased.value().payload_erased || !erased.value().tombstone_written)
+                return error(ErrorCode::DataLoss, "selection cleanup incomplete");
+        }
+        if (auto saved = register_selection(*events, runtime, cleaned, pending.ref); !saved)
+            return saved;
+        selection_cleanup.erase(selection_cleanup.begin());
+    }
     return {};
 }
 
 Result<void> MemoryAgentService::State::finish_selection(ArtifactId id) {
-    if (auto saved = register_selection(*events, runtime, settled, selections.at(id)); !saved)
+    const auto ref = selections.at(id);
+    if (auto saved = register_selection(*events, runtime, settled, ref); !saved)
         return saved;
     selections.erase(id);
+    if (config.plan_selection) {
+        selection_cleanup[id] = {ref, true};
+        return clean_selections();
+    }
     auto erased = config.artifacts->erase({id, "memory-selection-settled"});
     if (!erased || !erased.value().payload_erased)
         return error(ErrorCode::DataLoss, "settled memory selection cleanup failed");
@@ -137,6 +210,8 @@ Result<void> MemoryAgentService::State::finish_selection(ArtifactId id) {
 }
 
 Result<void> MemoryAgentService::State::resume_selections(Job *job) {
+    if (auto result = clean_selections(); !result)
+        return result;
     if (selections.empty())
         return {};
     if (!config.artifacts)
@@ -210,7 +285,7 @@ Result<void> MemoryAgentService::State::resume_selections(Job *job) {
                 return receipt.error();
             if (receipt.value())
                 continue;
-            bool complete = true;
+            bool complete = true, cleared = false;
             for (auto event : item.evidence) {
                 const auto *source = sources->find(event.to_string());
                 // A published deterministic fact may itself attest a prior event
@@ -223,11 +298,15 @@ Result<void> MemoryAgentService::State::resume_selections(Job *job) {
                 auto present = evidence_present(*events, *source, event);
                 if (!present)
                     return present.error();
-                if (!present.value()) {
-                    complete = false;
+                if (present.value() == Evidence::Cleared) {
+                    cleared = true;
                     break;
                 }
+                if (present.value() == Evidence::Missing)
+                    complete = false;
             }
+            if (cleared)
+                continue;
             if (!complete) {
                 pending = true;
                 continue;

@@ -62,6 +62,8 @@ struct AgentLoopResult final {
     std::string safe_summary;
     std::uint64_t recoveries = 0;
     std::uint64_t repairs = 0;
+    // Native, minimized observation evidence. Only a committed task may publish it.
+    std::optional<JsonValue> task_evidence{};
 };
 
 struct AgentLoopConfig final {

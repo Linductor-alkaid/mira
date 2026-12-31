@@ -433,11 +433,12 @@ Mirage/Miracle 接入已经完成。
 ### M48-05 记忆重要性评分切片（2026-12-21）
 
 记忆模型的 Record 契约现在要求每条候选提供 `importance.uniqueness` 与
-`importance.mira_relevance`，并允许提供 `importance.mira_emotional_state`。三者都使用
-`[0,1]`，情绪分量明确指向经历当时 Mira 自己的状态，不读取外部说话人的语气或文本情绪。
-Runtime 以 0.4/0.4/0.2 的权重聚合已提供的分量；缺失分量从分母中移除而不是当作零，
-所以当前尚未实现的 Mira 情绪状态不会把已记录的独有性和相关度压低。该聚合结果写入
-已有 `MemoryRecord.importance`，仍只作为容量取舍/检索先验，不改变真实性、权限或期限判断。
+`importance.mira_relevance`，两者都使用 `[0,1]`。原先预留的
+`importance.mira_emotional_state` 已移除：产品定义中的情绪维度指 Mira 自己在经历当时的
+状态，但当前没有该状态的真实生产来源，因此模型不得从外部说话人的语气或文本自行推断，
+也不得以零或中性值伪造。待自维持状态系统实际接线后，是否恢复这一维度需重新审查。
+Runtime 以 0.4/0.4 的权重聚合已提供的两个分量，结果写入已有 `MemoryRecord.importance`，
+仍只作为容量取舍/检索先验，不改变真实性、权限或期限判断。
 
 模型输出校验拒绝缺少独有性或 Mira 相关度、越界或非数值的评分；没有真实模型处理器的
 确定性候选保留默认中性值。`mira_m36_memory_agent_model_test` 覆盖真实模型输出、持久化聚合值、

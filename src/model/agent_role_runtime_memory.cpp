@@ -381,7 +381,31 @@ Result<AgentRoleRuntime::RoleMemoryPrefix> AgentRoleRuntime::find_role_memory_pr
 Result<void> AgentRoleRuntime::scan_memory_time_window(const OperationContext &context) {
     if (context.cancelled_or_expired(Timestamp::now()))
         return memory_role_error(ErrorCode::Cancelled, "memory time-window scan was cancelled");
-    if (memory_time_window_ <= std::chrono::milliseconds::zero())
+
+    // Closed task prefixes are maintained by the same MemoryAgentService. A
+    // retry only resumes Record; it never wakes or recreates the task agent.
+    // Keep this maintenance pass independent of the optional role history
+    // window: task memory must still retry when role-prefix recording is off.
+    if (memory_agent_) {
+        auto retried = memory_agent_->retry_pending_records(context);
+        if (!retried && retried.error().code != ErrorCode::Cancelled &&
+            retried.error().code != ErrorCode::DeadlineExceeded)
+            (void)append_event(
+                "MiraTaskMemoryRecordRetryFailed",
+                JsonValue::Object{{"reason", retried.error().safe_message}}, context);
+    }
+
+    // Score maintenance shares the same stop/drain boundary even when role
+    // windows are disabled. A failed score never prevents normal recording.
+    if (memory_agent_) {
+        auto scored = memory_agent_->retry_pending_scores(context);
+        if (!scored && scored.error().code != ErrorCode::Cancelled)
+            (void)append_event("MiraMemoryScoreRetryFailed",
+                               JsonValue::Object{{"code", static_cast<int>(scored.error().code)}},
+                               context);
+    }
+
+    if (memory_time_window_.count() <= 0 || memory_time_scan_interval_.count() <= 0)
         return {};
 
     const auto cutoff = Timestamp::now().wall - memory_time_window_;
@@ -432,13 +456,14 @@ Result<void> AgentRoleRuntime::scan_memory_time_window(const OperationContext &c
 }
 
 Result<void> AgentRoleRuntime::start_memory_time_window_scan() {
-    if (memory_time_window_ <= std::chrono::milliseconds::zero() ||
-        memory_time_scan_interval_ <= std::chrono::milliseconds::zero())
-        return {};
-
+    // Closed task records need maintenance even when role history scans are off.
+    // Share this timer and its stop/drain path with the optional role scan.
+    const auto interval = memory_time_scan_interval_.count() > 0
+                              ? memory_time_scan_interval_
+                              : std::chrono::milliseconds{1000};
     const auto timeout = std::chrono::milliseconds{30'000};
     auto timer = memory_recording_detail::PeriodicRecoveryTimer::start(
-        executor_, memory_time_scan_interval_, timeout, "mira.memory_time_window",
+        executor_, interval, timeout, "mira.memory_time_window",
         [this](const OperationContext &context) {
             if (auto scanned = scan_memory_time_window(context); !scanned)
                 (void)append_event(

@@ -242,6 +242,9 @@ struct TaskAgentRuntime::TaskExecution final {
     std::atomic<bool> cancelled{false};
     std::atomic<bool> settled{false};
     std::optional<kairo::WorkerHandle> worker;
+    std::shared_ptr<MemoryAgentService> memory_agent;
+    std::optional<MemoryWorkId> memory_work_id;
+    std::optional<MemoryScope> memory_scope;
     std::condition_variable lifecycle_cv;
     bool worker_start_finished = false;
     std::thread::id worker_id;
@@ -432,23 +435,6 @@ Result<void> TaskAgentRuntime::start(const TaskSnapshot &task, const OperationCo
     if (!claim_result)
         return claim_result.error();
     bool claim_committed = true;
-    const auto settle_start_failure = [&](Error reason) -> Result<void> {
-        if (!claim_committed)
-            return reason;
-        auto command = reason.code == ErrorCode::Cancelled
-                           ? runtime_.cancel_task(task.id)
-                           : runtime_.complete_task(task.id, {TaskState::Failed, reason});
-        if (!command)
-            return command.error();
-        auto outcome = command.value().outcome(std::chrono::seconds(5));
-        if (!outcome)
-            return outcome.error();
-        if (outcome.value().error && outcome.value().status == SettlementStatus::Failed)
-            return *outcome.value().error;
-        claim_committed = false;
-        return reason;
-    };
-
     auto execution = std::make_shared<TaskExecution>();
     execution->goal = std::move(goal);
     execution->task = task;
@@ -465,6 +451,29 @@ Result<void> TaskAgentRuntime::start(const TaskSnapshot &task, const OperationCo
         return active.expired();
     };
     execution->context = admission;
+    const auto settle_start_failure = [&](Error reason) -> Result<void> {
+        if (execution->memory_agent && execution->memory_work_id) {
+            (void)execution->memory_agent->revoke(task.id);
+            (void)execution->memory_agent->release_work(task.id);
+            execution->memory_work_id.reset();
+            execution->memory_scope.reset();
+        }
+        if (!claim_committed)
+            return reason;
+        auto command = reason.code == ErrorCode::Cancelled
+                           ? runtime_.cancel_task(task.id)
+                           : runtime_.complete_task(task.id, {TaskState::Failed, reason});
+        if (!command)
+            return command.error();
+        auto outcome = command.value().outcome(std::chrono::seconds(5));
+        if (!outcome)
+            return outcome.error();
+        if (outcome.value().error && outcome.value().status == SettlementStatus::Failed)
+            return *outcome.value().error;
+        claim_committed = false;
+        return reason;
+    };
+
     execution->loop = std::make_shared<AgentLoop>(environment.value(), *gateway_);
     execution->loop->set_event_store(config_.events, runtime_id_, task.session_id);
     if (config_.artifacts) {
@@ -499,6 +508,29 @@ Result<void> TaskAgentRuntime::start(const TaskSnapshot &task, const OperationCo
             return std::unique_ptr<IActionDispatchLease>(
                 std::make_unique<TaskInputLease>(std::move(reservation), id, epoch));
         }));
+
+    if (config_.memory_agent && config_.memory_principal) {
+        MemoryWorkBinding binding;
+        binding.principal = *config_.memory_principal;
+        binding.work = execution->spec;
+        binding.scopes = task_memory_scopes(binding.principal, task.id);
+        binding.request_current = [this] {
+            std::lock_guard guard(mutex_);
+            return !closed_;
+        };
+        if (auto bound = config_.memory_agent->bind(std::move(binding)); !bound)
+            return settle_start_failure(bound.error());
+        auto work_id = config_.memory_agent->work_id_for(task.id);
+        if (!work_id) {
+            (void)config_.memory_agent->revoke(task.id);
+            (void)config_.memory_agent->release_work(task.id);
+            return settle_start_failure(work_id.error());
+        }
+        execution->memory_agent = config_.memory_agent;
+        execution->memory_work_id = work_id.value();
+        execution->memory_scope = MemoryScope{MemoryScopeKind::Task, task.id.to_string(),
+                                              config_.memory_principal->tenant_id.to_string()};
+    }
 
     std::optional<Error> registration_failure;
     {
@@ -600,7 +632,8 @@ void TaskAgentRuntime::run_task(const std::shared_ptr<TaskExecution> &execution,
     try {
         if (auto memory = runtime_.memory_agent_owner()) {
             if (const auto principal = runtime_.deployment_principal()) {
-                auto items = memory->recall_agent_context(*principal, execution->spec.goal);
+                auto items = memory->recall_agent_context(
+                    *principal, execution->spec.goal, task_memory_scopes(*principal, execution->spec.task_id));
                 if (items) {
                     const std::lock_guard lock(mutex_);
                     execution->recalled.clear();
@@ -711,6 +744,7 @@ Result<void> TaskAgentRuntime::settle_task(const std::shared_ptr<TaskExecution> 
     Result<void> settled;
     const bool withdrawn = execution->context.cancelled();
     const bool cancelled = withdrawn || execution->cancelled.load(std::memory_order_acquire);
+    bool committed = false;
     if (withdrawn) {
         // Runtime already withdrew this claim. Record the loop's exit without
         // replaying phases or settling a task that may now have another owner.
@@ -743,6 +777,8 @@ Result<void> TaskAgentRuntime::settle_task(const std::shared_ptr<TaskExecution> 
             settled = completion.error();
         else if (completion.value().error && completion.value().status == SettlementStatus::Failed)
             settled = *completion.value().error;
+        else
+            committed = completion.value().status == SettlementStatus::Applied;
     }
 
     {
@@ -763,6 +799,11 @@ Result<void> TaskAgentRuntime::settle_task(const std::shared_ptr<TaskExecution> 
         {"steps", result ? static_cast<std::int64_t>(result.value().steps.size()) : 0},
         {"recoveries", result ? static_cast<std::int64_t>(result.value().recoveries) : 0},
         {"repairs", result ? static_cast<std::int64_t>(result.value().repairs) : 0}};
+    if (committed && result && result.value().outcome == LoopOutcome::Completed &&
+        result.value().task_evidence) {
+        detail.emplace_back("task_epoch", execution->spec.task_epoch);
+        detail.emplace_back("task_evidence", *result.value().task_evidence);
+    }
     if (execution->goal)
         execution->goal->append_to(detail);
     // Record can read this task after the creating role's turn has left its window.
@@ -786,11 +827,68 @@ Result<void> TaskAgentRuntime::settle_task(const std::shared_ptr<TaskExecution> 
     append.task_id = execution->task.id;
     append.payload = EventPayload{"MiraTaskAgentSettled", to_json_string(JsonValue{std::move(detail)}),
                                   EventClass::State};
+    AppendReceipt settlement_receipt;
     try {
-        if (!config_.events || !config_.events->append(append))
-            return make_task_agent_error(ErrorCode::DataLoss, "task settlement event could not be stored");
+        if (!config_.events)
+            return make_task_agent_error(ErrorCode::DataLoss,
+                                         "task settlement event store is unavailable");
+        auto stored = config_.events->append(append);
+        if (!stored)
+            return make_task_agent_error(ErrorCode::DataLoss,
+                                         "task settlement event could not be stored");
+        settlement_receipt = stored.value();
     } catch (...) {
-        return make_task_agent_error(ErrorCode::DataLoss, "task settlement event store raised an exception");
+        return make_task_agent_error(ErrorCode::DataLoss,
+                                     "task settlement event store raised an exception");
+    }
+
+    // The task is now closed. Hand its complete event prefix to the one
+    // runtime-owned MemoryAgentService. A Record failure is memory maintenance
+    // failure, not a reason to reactivate or re-fail the already settled task:
+    // the retired binding remains owned by Mira and the maintenance path retries
+    // the same closed prefix later. TaskAgentRuntime never writes MemoryRecord
+    // directly and never creates a second retry loop.
+    if (execution->memory_agent && execution->memory_work_id && execution->memory_scope) {
+        auto memory = execution->memory_agent;
+        const auto append_memory_deferred = [&](std::string reason) {
+            (void)config_.events->append(
+                {EventId::generate(), runtime_id_, execution->spec.session_id,
+                 execution->spec.task_id,
+                 {"MiraTaskMemoryRecordDeferred",
+                  to_json_string(JsonValue::Object{
+                      {"task_id", execution->task.id.to_string()},
+                      {"through", std::to_string(settlement_receipt.session_sequence)},
+                      {"reason", std::move(reason)}}),
+                  EventClass::State}});
+        };
+
+        // Publish the retry watermark only after the initial writer has finished.
+        // Otherwise a timer tick between retirement and submit can race this writer.
+        auto retired = memory->retire(execution->task.id);
+        if (!retired) {
+            // The business task is already terminal. Memory maintenance failure
+            // is recorded for the owner but must not turn a completed task into
+            // a second failure or reactivate its Task Agent.
+            append_memory_deferred(retired.error().safe_message);
+        } else {
+            auto record_context = make_control_context();
+            record_context.session = execution->spec.session_id;
+            record_context.task = execution->spec.task_id;
+            record_context.task_epoch = execution->spec.task_epoch;
+            auto recorded = memory->record_closed_prefix(
+                *execution->memory_work_id, *execution->memory_scope,
+                settlement_receipt.session_sequence, std::move(record_context), {});
+            auto released = recorded ? memory->release_work(execution->task.id)
+                                     : Result<void>{recorded.error()};
+            if (!released) {
+                auto pending = memory->retire(execution->task.id, settlement_receipt.session_sequence);
+                append_memory_deferred(pending ? released.error().safe_message
+                                               : pending.error().safe_message);
+            }
+        }
+        execution->memory_work_id.reset();
+        execution->memory_scope.reset();
+        execution->memory_agent.reset();
     }
     return settled;
 }

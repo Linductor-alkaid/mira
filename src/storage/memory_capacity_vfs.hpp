@@ -12,7 +12,7 @@ class MemoryCapacityVfs final {
     const char *name() const;
     Result<SqliteMemoryCapacitySnapshot> snapshot() const;
     void reset_rejection();
-    void set_operation_limit(std::uint64_t);
+    void reserve_for_checkpoint(std::uint64_t);
     bool rejected() const;
 
   private:

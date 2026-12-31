@@ -527,6 +527,81 @@ int failing_operations_report_without_poisoning() {
     return 0;
 }
 
+
+int shutdown_timeout_does_not_wait_unboundedly() {
+    kairo::Executor exec;
+    MIRA_CHECK(exec.initialize(kairo::ExecutorConfig{}));
+    {
+        SupervisorConfig config;
+        config.critical_drain_timeout = std::chrono::milliseconds(30);
+        ContextMemorySupervisor supervisor(exec, config);
+        std::atomic<bool> entered{false};
+        std::atomic<bool> release{false};
+
+        auto scheduled = supervisor.submit<int>(
+            "bounded-shutdown-test", SupervisedOpClass::Critical,
+            [&](SupervisorToken) -> Result<int> {
+                entered.store(true, std::memory_order_release);
+                while (!release.load(std::memory_order_acquire))
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                return 7;
+            });
+        while (!entered.load(std::memory_order_acquire))
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+
+        const auto started = std::chrono::steady_clock::now();
+        const auto report = supervisor.begin_shutdown();
+        const auto elapsed = std::chrono::steady_clock::now() - started;
+        MIRA_CHECK(!report.critical_drain_complete);
+        MIRA_CHECK(elapsed < std::chrono::milliseconds(250));
+        MIRA_CHECK(report.note.find("critical drain timed out") != std::string::npos);
+
+        // The public shutdown is bounded, while destruction still owns the
+        // admitted operation. Release it before the supervisor leaves scope;
+        // the destructor then drains and consumes the executor future safely.
+        release.store(true, std::memory_order_release);
+        auto result = scheduled.get();
+        MIRA_CHECK(result.has_value() && result.value() == 7);
+    }
+    MIRA_CHECK(exec.shutdown(true) == kairo::ShutdownResult::Completed);
+    return 0;
+}
+
+int global_sweep_respects_owner_deadline_and_stop() {
+    struct Sweep final : IMemoryRetentionSweep {
+        std::promise<void> entered;
+        std::promise<void> release;
+        Result<MemoryCompactionResult> sweep(MemorySweepOptions options) override {
+            entered.set_value();
+            release.get_future().wait_for(std::chrono::seconds(3));
+            if (options.cancellation_requested && options.cancellation_requested()) {
+                Error error;
+                error.code = ErrorCode::Cancelled;
+                return error;
+            }
+            return MemoryCompactionResult{};
+        }
+    } sweep;
+    kairo::Executor exec;
+    MIRA_CHECK(exec.initialize(kairo::ExecutorConfig{}));
+    {
+        ContextMemorySupervisor supervisor(exec);
+        auto future = supervisor.schedule_global_retention_sweep(sweep, {});
+        const auto ready = sweep.entered.get_future().wait_for(std::chrono::seconds(2));
+        const auto now = std::chrono::steady_clock::now();
+        const auto first = supervisor.begin_shutdown(now);
+        const auto elapsed = std::chrono::steady_clock::now() - now;
+        sweep.release.set_value();
+        const auto result = future.get();
+        MIRA_CHECK(ready == std::future_status::ready);
+        MIRA_CHECK(!first.critical_drain_complete && elapsed < std::chrono::milliseconds(250));
+        MIRA_CHECK(!result && result.error().code == ErrorCode::Cancelled);
+        MIRA_CHECK(supervisor.begin_shutdown().critical_drain_complete);
+    }
+    MIRA_CHECK(exec.shutdown(true) == kairo::ShutdownResult::Completed);
+    return 0;
+}
+
 int checkpoint_scheduling_routes_through_supervisor() {
     kairo::Executor exec;
     MIRA_CHECK(exec.initialize(kairo::ExecutorConfig{}));
@@ -572,6 +647,8 @@ int main() {
     failures += deferrable_cancelled_critical_settles_at_shutdown();
     failures += failing_operations_report_without_poisoning();
     failures += checkpoint_scheduling_routes_through_supervisor();
+    failures += shutdown_timeout_does_not_wait_unboundedly();
+    failures += global_sweep_respects_owner_deadline_and_stop();
     failures += memory_plane_events_are_named_and_sanitized();
     failures += embedding_repair_reports_the_projection_state();
     return failures == 0 ? 0 : 1;

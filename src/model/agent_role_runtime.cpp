@@ -90,6 +90,7 @@ AgentRoleRuntime::AgentRoleRuntime(kairo::Executor &executor, RuntimeId runtime_
     tools_ = std::move(loop_config.tools);
     context_retriever_ = std::move(loop_config.context_retriever);
     read_input_ = std::move(loop_config.read_input);
+    revisit_fence_ = std::move(loop_config.revisit_fence);
     read_publication_ = std::move(loop_config.read_publication);
     originals_may_have_changed_ = std::move(loop_config.originals_may_have_changed);
     external_memory_scopes_ = std::move(loop_config.external_memory_scopes);
@@ -211,8 +212,6 @@ AgentRoleRuntime::role_tools(AgentRole role, const std::shared_ptr<TaskAgentRunt
                 if (!revisit || recipient != "self" || !send_at)
                     return role_error(ErrorCode::InvalidArgument,
                                       "input_reference needs self and send_at_unix_nanos");
-                if (auto original = read_input_(*revisit); !original)
-                    return original.error();
             }
             auto sent = send_message(role, recipient, content ? *content->as_string() : "", send_at,
                                      caller, tasks, {}, {}, revisit);
@@ -329,6 +328,10 @@ AgentRoleRuntime::role_tools(AgentRole role, const std::shared_ptr<TaskAgentRunt
             });
         if (!removed)
             return removed.error();
+    }
+    if (memory_agent_) {
+        if (auto added = register_history_tools(*registry, role); !added)
+            return added.error();
     }
     if (memory_agent_ && role == AgentRole::Decision) {
         BuiltinToolSpec revise;
@@ -562,6 +565,17 @@ AgentRoleRuntime::send_message(AgentRole sender, std::string recipient, std::str
                            std::move(source),
                            input_reference};
     {
+        std::unique_lock<std::mutex> registration;
+        if (input_reference) {
+            if (revisit_fence_) {
+                registration = std::unique_lock(revisit_fence_->mutex);
+                ++revisit_fence_->revision;
+            }
+            if (!read_input_)
+                return role_error(ErrorCode::InvalidState, "missing input reader");
+            if (auto original = read_input_(*input_reference); !original)
+                return original.error();
+        }
         const std::lock_guard lock(mutex_);
         if (closed_)
             return role_error(ErrorCode::InvalidState, "agent role runtime is closed");

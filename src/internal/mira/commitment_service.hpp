@@ -85,6 +85,15 @@ class ICommitmentService {
     [[nodiscard]] virtual Result<std::vector<CommitmentSnapshot>>
     list(const OperationContext &) const = 0;
 
+    // Read-only, owner-bound archive. Historical rows cannot authorize work.
+    [[nodiscard]] virtual Result<JsonValue>
+    history(std::string_view, const OperationContext &, std::string_view = {}) const {
+        Error error;
+        error.code = ErrorCode::UnsupportedCapability;
+        error.safe_message = "goal history is unavailable";
+        return error;
+    }
+
     // Check a bound task or final delivery, including the original recurring occurrence.
     [[nodiscard]] virtual Result<bool> current(const GoalVersion &,
                                                const OperationContext &) const = 0;

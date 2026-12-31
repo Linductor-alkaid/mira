@@ -1,6 +1,7 @@
 #include "service_storage.hpp"
 
 #include <kairo/executor.hpp>
+#include <mira/context_retrieval.hpp>
 #include <mira/sqlite_commitment_service.hpp>
 #include <mira/tool_catalog.hpp>
 
@@ -51,8 +52,49 @@ Result<ServiceStorage> ServiceStorage::open(const ServiceConfig &config) {
     // flush also recovers the log and rejects a read-only recovery result.
     if (auto ready = events->flush(Durability::ProcessCrash); !ready)
         return ready.error();
-    memory_options.erase_event_payloads = [events, artifacts](std::span<const EventId> ids) {
-        return erase_memory_payloads(*events, *artifacts, ids);
+    memory_options.capacity_report =
+        [events, runtime = RuntimeId{config.agent_id}](const SqliteMemoryCapacitySnapshot &files,
+                                                       std::size_t purged,
+                                                       std::string_view reason) -> Result<void> {
+        const auto partition = context_asset_id_from_seed("mira.memory.capacity.v1");
+        const auto bytes = [](std::uint64_t n) { return static_cast<std::int64_t>(n); };
+        const auto data =
+            to_json_string(JsonValue::Object{{"database", bytes(files.database_bytes)},
+                                             {"wal", bytes(files.wal_bytes)},
+                                             {"shm", bytes(files.shm_bytes)},
+                                             {"journal", bytes(files.journal_bytes)},
+                                             {"bytes", bytes(files.file_bytes)},
+                                             {"peak", bytes(files.peak_admitted_file_bytes)},
+                                             {"limit", bytes(files.limit_bytes)},
+                                             {"target", bytes(files.limit_bytes * 7 / 10)},
+                                             {"purged", purged},
+                                             {"blocked", !reason.empty()},
+                                             {"reason", std::string(reason)}});
+        auto receipt =
+            events->append({EventId::generate(),
+                            runtime,
+                            SessionId{partition.value},
+                            {},
+                            {"MiraMemoryCapacityMeasured", data, EventClass::Diagnostic}});
+        if (!receipt)
+            return receipt.error();
+        return {};
+    };
+    auto fence = std::make_shared<InputRevisitFence>();
+    memory_options.erase_event_payloads =
+        [events, artifacts, fence](std::span<const EventId> ids, const MemoryEventCleanup &cleanup) {
+            return erase_memory_payloads(*events, *artifacts, ids, *fence, cleanup);
+        };
+    memory_options.can_reclaim = [events](MemoryId record, std::span<const EventId> sources,
+                                          const std::function<bool()> &stop) {
+        return publication_reclaimable(*events, record, sources, stop);
+    };
+    memory_options.withdrawal_sources =
+        [events, runtime = RuntimeId{config.agent_id}](const MemoryRecord &record) {
+            return withdrawal_sources(*events, runtime, record);
+        };
+    memory_options.validate_source = [events, artifacts](EventId id) {
+        return validate_memory_source(*events, *artifacts, id);
     };
     auto memory =
         SqliteMemoryStore::open(config.executor, std::move(memory_options), artifacts.get());
@@ -73,7 +115,7 @@ Result<ServiceStorage> ServiceStorage::open(const ServiceConfig &config) {
     return ServiceStorage{RuntimeId{config.agent_id}, std::move(principal),
                           std::move(goals).value(),   std::move(artifacts),
                           std::move(store),           std::move(events),
-                          std::move(social).value()};
+                          std::move(social).value(), std::move(fence)};
 }
 
 TaskAgentRuntimeConfig ServiceStorage::task_config() const {

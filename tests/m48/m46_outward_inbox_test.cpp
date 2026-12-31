@@ -936,8 +936,20 @@ int forget_live_originals(bool invalid_erasure) {
     MIRA_CHECK(injected.size() == 1);
 
     // Erase independently while the same role still owns its working history.
-    const auto erased = erase_memory_payloads(*storage.events, *storage.artifacts, injected);
-    MIRA_CHECK(erased && erased.value() == injected);
+    const auto source = storage.events->find(injected.front());
+    MIRA_CHECK(source && source.value());
+    const auto &event = *source.value();
+    MIRA_CHECK(storage.events->append(
+        {EventId::generate(),
+         storage.runtime_id,
+         event.session_id,
+         event.task_id,
+         {"mira.memory-agent.completed.v1",
+          to_json_string(JsonValue::Object{
+              {"mode", 1}, {"through_sequence", std::to_string(event.session_sequence)}}),
+          EventClass::State}}));
+    auto erased = storage.memory->expire_input(event.event_id, EventId{*first.acceptance}, make_control_context());
+    MIRA_CHECK(erased && erased.value());
     MIRA_CHECK(!submit("2", "survivor857").reason && settled(2));
     ErasureRequest erase;
     erase.record = MemoryId{sent.front().value};

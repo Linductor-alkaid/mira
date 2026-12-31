@@ -54,6 +54,13 @@ struct ExternalPublicationRequest final {
 using ExternalPublisher = std::function<Result<JsonValue>(
     const ExternalPublicationRequest &, const OperationContext &)>;
 
+// A deployment serializes the final input tombstone with durable revisit
+// registration. Only a scan not overtaken by a registration may commit.
+struct InputRevisitFence final {
+    std::mutex mutex;
+    std::uint64_t revision = 0;
+};
+
 struct AgentRoleLoopConfig final {
     std::shared_ptr<AgentModels> outward, decision;
     std::shared_ptr<IArtifactSource> gateway_artifacts;
@@ -77,6 +84,7 @@ struct AgentRoleLoopConfig final {
     ExternalPublisher external_publisher;
     // Both preview and explicit reading resolve the same acceptance in this deployment.
     std::function<Result<std::string>(EventId)> read_input;
+    std::shared_ptr<InputRevisitFence> revisit_fence;
     // Restore the outward call echo, not a new send or a delivery lookup.
     std::function<Result<std::string>(OperationId)> read_publication;
     // Polled by the outward worker only, before starting a new run.
@@ -190,6 +198,9 @@ class AgentRoleRuntime final : public std::enable_shared_from_this<AgentRoleRunt
         bool stopping = false;
         std::optional<Error> failure;
         std::map<ContextItemId, ContextItem> context_items;
+        // Tie-break local retrieval ranks by first hit in this message batch.
+        // Rebuilt on the next batch, never part of the durable checkpoint.
+        std::map<ContextItemId, std::size_t> context_arrival;
         std::map<ContextItemId, AgentMemoryReference> memory_items;
         std::map<ContextItemId, std::uint64_t> context_removed;
         std::set<ContextItemId> context_retained;
@@ -243,6 +254,7 @@ class AgentRoleRuntime final : public std::enable_shared_from_this<AgentRoleRunt
     [[nodiscard]] Result<JsonValue> settle_commitment(const JsonValue &args,
                                                       CommitmentLifecycleState state,
                                                       const OperationContext &context);
+    [[nodiscard]] Result<void> register_history_tools(BuiltinToolRegistry &registry, AgentRole role);
     [[nodiscard]] Result<JsonValue> revise_self(const JsonValue &args, const OperationContext &context);
     [[nodiscard]] Result<void> restore_role_histories();
     struct RoleMemoryPrefix {
@@ -316,6 +328,7 @@ class AgentRoleRuntime final : public std::enable_shared_from_this<AgentRoleRunt
     std::function<Result<void>(const std::vector<EventId> &)> outward_settled_;
     ExternalPublisher external_publisher_;
     std::function<Result<std::string>(EventId)> read_input_;
+    std::shared_ptr<InputRevisitFence> revisit_fence_;
     std::function<Result<std::string>(OperationId)> read_publication_;
     std::function<bool()> originals_may_have_changed_;
     std::function<Result<std::vector<MemoryScope>>(EventId)> external_memory_scopes_;

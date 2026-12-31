@@ -1,6 +1,7 @@
 #include <mira/sqlite_commitment_service.hpp>
 #include <mira/environment.hpp>
 
+#include <charconv>
 #include <chrono>
 #include <utility>
 
@@ -149,6 +150,96 @@ SqliteCommitmentService::list(const OperationContext &context) const {
             break;
         after = plans.value().next;
     }
+    return result;
+}
+
+Result<JsonValue> SqliteCommitmentService::history(std::string_view id,
+                                                   const OperationContext &context,
+                                                   std::string_view cursor) const {
+    if (auto checked = check_context(context); !checked)
+        return checked.error();
+    auto key = key_for(owner_, id);
+    if (!key)
+        return key.error();
+    JsonValue::Array entries;
+    constexpr std::size_t limit = 8;
+    std::string next;
+    std::uint64_t revision = 0;
+    std::uint64_t boundary = 0;
+    const bool recurring = id.starts_with(plan_prefix);
+    const auto separator = cursor.find(':');
+    const auto positive = [](std::string_view value, auto &number) {
+        const auto end = value.data() + value.size();
+        const auto parsed = std::from_chars(value.data(), end, number);
+        return parsed.ec == std::errc{} && parsed.ptr == end && number > 0;
+    };
+    if (!cursor.empty() && (recurring != (separator != std::string_view::npos) ||
+                            !positive(cursor.substr(0, separator), boundary)))
+        return commitment_error(ErrorCode::InvalidArgument, "invalid history cursor");
+    if (recurring) {
+        GoalOccurrenceHistoryQuery query{key.value(), limit};
+        if (!cursor.empty()) {
+            std::int64_t millis = 0;
+            if (!positive(cursor.substr(separator + 1), millis))
+                return commitment_error(ErrorCode::InvalidArgument, "invalid occurrence cursor");
+            query.after = GoalOccurrenceKey{key.value(), boundary,
+                                            GoalTime{std::chrono::milliseconds{millis}}};
+        }
+        auto page = store_.list_occurrence_history(query);
+        if (!page)
+            return page.error();
+        auto plan = store_.read_plan(key.value());
+        if (!plan)
+            return plan.error();
+        if (!plan.value() || !plan.value()->definition)
+            return commitment_error(ErrorCode::NotFound, "plan history unavailable");
+        revision = plan.value()->revision;
+        if (const auto &after = page.value().next)
+            next = std::to_string(after->plan_revision) + ":" +
+                   std::to_string(after->scheduled_at.time_since_epoch().count());
+        for (const auto &entry : page.value().records)
+            entries.emplace_back(JsonValue::Object{
+                {"plan_revision", entry.key.plan_revision},
+                {"scheduled_at_unix_nanos", wall_nanos(to_wall_time(entry.key.scheduled_at))},
+                {"recorded", entry.recorded.has_value()},
+                {"dispatch_prepared", entry.dispatch.has_value()}});
+    } else {
+        auto past = store_.correction_history(key.value());
+        if (!past)
+            return past.error();
+        auto live = read_commitment(store_, key.value());
+        if (!live)
+            return live.error();
+        revision = live.value().revision;
+        std::uint64_t oldest = 0;
+        for (auto it = past.value().rbegin(); it != past.value().rend(); ++it) {
+            if (boundary && it->revision >= boundary)
+                continue;
+            if (entries.size() == limit) {
+                next = std::to_string(oldest);
+                break;
+            }
+            oldest = it->revision;
+            const auto &old = it->definition;
+            JsonValue row = JsonValue::Object{{"revision", it->revision},
+                                              {"title", old.title},
+                                              {"source_event", old.source_event.to_string()}};
+            if (old.due_at)
+                row.set("due_at_unix_nanos", wall_nanos(to_wall_time(*old.due_at)));
+            if (old.expires_at)
+                row.set("expires_at_unix_nanos", wall_nanos(to_wall_time(*old.expires_at)));
+            entries.push_back(std::move(row));
+        }
+    }
+    if (auto checked = check_context(context); !checked)
+        return checked.error();
+    JsonValue result = JsonValue::Object{{"historical", true},
+                                         {"goal_id", std::string{id}},
+                                         {"current_revision", revision},
+                                         {"more", !next.empty()},
+                                         {"entries", std::move(entries)}};
+    if (!next.empty())
+        result.set("next_cursor", std::move(next));
     return result;
 }
 

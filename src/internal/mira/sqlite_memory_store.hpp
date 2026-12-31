@@ -49,6 +49,18 @@ enum class RetrievalFusion : std::uint8_t {
     ReciprocalRank,
 };
 
+// Borrowed only during cleanup on the SQLite owner. The host may check
+// sibling events without submitting a nested call to the same owner.
+struct MemoryEventCleanup final {
+    const OperationContext &operation;
+    std::function<Result<bool>(EventId)> referenced;
+    // The unselected-input pass may only invalidate this accepted input.
+    std::optional<EventId> expected_receipt;
+    bool withdrawn = false;
+};
+
+struct SqliteMemoryCapacitySnapshot;
+
 // Tuning knobs for the reference backend. Ranking weights are documented
 // defaults, not a frozen contract (design Context/Memory §14.2).
 struct SqliteMemoryStoreOptions final {
@@ -87,12 +99,23 @@ struct SqliteMemoryStoreOptions final {
     // unbounded behavior. Does not include artifacts, events or filesystem
     // block/directory overhead. Existing oversized files fail open unchanged.
     std::uint64_t max_storage_bytes = 0;
-    // Headroom kept below the 70% reclamation target for purge/WAL
-    // checkpoint work and the next admitted mutation.
+    // Minimum headroom within the hard limit for cleanup and WAL checkpoints.
     std::uint64_t capacity_reserve_bytes = 64 * 1024;
     // The journal owner knows which orphaned events carry forgettable content.
     // Return completed IDs only. Sources still needed for pending work stay queued.
-    std::function<Result<std::vector<EventId>>(std::span<const EventId>)> erase_event_payloads;
+    // Poll the supplied stop probe during nested event scans, before rewriting files.
+    std::function<Result<std::vector<EventId>>(std::span<const EventId>,
+                                               const MemoryEventCleanup &)> erase_event_payloads;
+    // Automatic reclamation may need to defer while an external receipt is pending.
+    std::function<Result<bool>(MemoryId, std::span<const EventId>, const std::function<bool()> &)>
+        can_reclaim;
+    // Managed intake can authenticate the injections behind a self-report.
+    std::function<Result<std::vector<EventId>>(const MemoryRecord &)> withdrawal_sources;
+    // Validate new evidence at publication, after mutation replay checks.
+    std::function<Result<void>(EventId)> validate_source;
+    // Report the measured checkpoint before the triggering mutation retries.
+    std::function<Result<void>(const SqliteMemoryCapacitySnapshot &, std::size_t,
+                               std::string_view)> capacity_report{};
 
     [[nodiscard]] Result<void> validate() const;
 };
@@ -105,8 +128,9 @@ struct SqliteMemoryCapacitySnapshot final {
     std::uint64_t shm_bytes = 0;
     std::uint64_t journal_bytes = 0;
     std::uint64_t file_bytes = 0;
-    // Process-local high watermark of admitted file lengths, including a
-    // reservation whose underlying I/O may fail. Not physical block usage.
+    // Process-local high watermark of all admitted file lengths, including
+    // startup, cleanup and WAL checkpoints.
+    // Not physical block usage.
     std::uint64_t peak_admitted_file_bytes = 0;
 };
 
@@ -125,6 +149,7 @@ struct SqliteMemoryCapacitySnapshot final {
 class SqliteMemoryStore final : public IMemory,
                                 public IMemoryEmbeddingIndex,
                                 public IMemoryRetentionSweep,
+                                public IMemoryScoreStore,
                                 public IWorldImportanceStore {
   public:
     [[nodiscard]] static Result<std::unique_ptr<SqliteMemoryStore>>
@@ -135,6 +160,11 @@ class SqliteMemoryStore final : public IMemory,
     SqliteMemoryStore(const SqliteMemoryStore &) = delete;
     SqliteMemoryStore &operator=(const SqliteMemoryStore &) = delete;
 
+    [[nodiscard]] Result<MemoryScorePage>
+    pending_scores(RuntimeId, MemoryId after, const OperationContext &) const override;
+    [[nodiscard]] Result<bool> finish_score(const MemoryRecord &original,
+                                             const MemoryImportanceAssessment &completed,
+                                             const OperationContext &) override;
     [[nodiscard]] Result<MemoryQueryResult> query(const MemoryQuery &query) const override;
     [[nodiscard]] Result<std::optional<MemoryRecord>>
     find_current_claim(const MemoryScope &, MemoryKind, std::string_view,
@@ -215,6 +245,9 @@ class SqliteMemoryStore final : public IMemory,
     void set_worker_paused(bool paused);
     Result<void> close() noexcept;
     [[nodiscard]] Result<SqliteMemoryCapacitySnapshot> capacity_snapshot() const;
+    // Serialize a host-selected expiry with provenance publication.
+    [[nodiscard]] Result<bool> expire_input(EventId injection, EventId receipt,
+                                            const OperationContext &);
 
   private:
     [[nodiscard]] Result<std::optional<MemoryValueSignals>>

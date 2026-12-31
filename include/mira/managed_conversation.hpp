@@ -136,6 +136,13 @@ struct ServiceConfig final {
     // Both positive to record settled prefixes by age as well as by context length.
     std::chrono::milliseconds memory_time_window{};
     std::chrono::milliseconds memory_time_scan_interval{};
+    // The managed service owns one Executor-backed retention pass. A zero value
+    // disables only the periodic trigger (explicit sweeps remain available).
+    std::chrono::milliseconds memory_retention_scan_interval{std::chrono::hours(1)};
+    // Originals of accepted messages that were not selected into active memory
+    // are retained for this long after their accepted event. Pending work and
+    // active provenance override this age.
+    std::chrono::milliseconds unrecorded_input_retention{std::chrono::hours(24 * 30)};
     // Named offset rules for new and exhausted local schedules. Mira owns scheduling.
     std::map<std::string, TimeZoneSnapshot> time_zones{};
 };

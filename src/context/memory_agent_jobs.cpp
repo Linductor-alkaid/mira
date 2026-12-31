@@ -1,5 +1,8 @@
 #include "context_support.hpp"
+#include "memory_agent_enrichment.hpp"
+#include "memory_agent_recall.hpp"
 #include "memory_agent_support.hpp"
+#include "memory_agent_task.hpp"
 
 #include <mira/commitment_service.hpp>
 #include <mira/context_retrieval.hpp>
@@ -14,112 +17,22 @@
 namespace mira {
 using memory_agent_support::error;
 using memory_agent_support::history_json;
-namespace {
-// Recall facts merge into one framed user-role block (DEC-108): bare
-// statements as individual user messages read as live user speech, and
-// per-record speaker labels would only re-spend tokens. Verbatim conversation
-// replay never goes through here — that path expands speaker-tagged turns
-// into native roles via `context_items_from_candidate`.
-constexpr std::string_view kRecallHeader = "[recalled memory v1|count=";
-constexpr std::string_view kRecallSeparator = "\n- ";
-constexpr std::string_view kPreferenceAdvisory =
-    "\nUse recorded preferences as optional context. They describe their attributed subject. "
-    "Choose how to act based on your own goals, values, circumstances, and commitments.";
 constexpr const char *kMemoryAuditPrefix = "mira.memory-agent.";
-// The group cap is at most 64 records, so the count and closing bracket use
-// at most three bytes.
-constexpr std::size_t kRecallHeaderMaxBytes = kRecallHeader.size() + 3;
+namespace {
+using memory_agent_detail::group_uses_embedding;
+using memory_agent_detail::in_group;
+using memory_agent_detail::in_scopes;
+using memory_agent_detail::kPreferenceAdvisory;
+using memory_agent_detail::kRecallHeaderMaxBytes;
+using memory_agent_detail::kRecallSeparator;
+using memory_agent_detail::memory_block;
+using memory_agent_detail::recall_line;
+using memory_agent_detail::RecallBlock;
 
-std::string_view verification_prefix(const MemoryRecord &record) {
-    if (record.verification == MemoryVerification::Unverified &&
-        (record.kind == MemoryKind::Episode || record.kind == MemoryKind::EnvironmentFact ||
-         record.kind == MemoryKind::ApplicationFact))
-        return "[unverified] ";
-    return {};
-}
-
-struct RecallBlock final {
-    std::string lines;
-    std::vector<ContextTextTime> context_times;
-    std::vector<EventId> provenance;
-    std::vector<MemoryUseReference> records;
-    std::size_t count = 0;
-    Sensitivity sensitivity = Sensitivity::Public;
-    bool has_preferences = false;
-};
-
-std::string recall_line(const MemoryRecord &record, std::span<const MemoryScope> scopes,
-                        const MemoryScope &session, std::optional<EventId> external_input = {}) {
-    if (record.social_attribute) {
-        const auto &attribute = *record.social_attribute;
-        JsonValue line = JsonValue::Object{
-            {"kind", "social-attribute"},
-            {"field", attribute.field},
-            {"statement", record.statement},
-            {"source", std::string(social_attribute_source_name(attribute.source))},
-            {"verification", memory_verification_name(record.verification)},
-        };
-        if (external_input)
-            line.set("input_reference", external_input->to_string());
-        if (attribute.source == SocialAttributeSource::Reported)
-            line.set("reported_by", std::string(social_relationship_reporter(record)));
-        return to_json_string(line);
-    }
-    if (record.kind != MemoryKind::Preference)
-        return std::string(verification_prefix(record)) + record.statement;
-    const char *applies_to = "authorized-scope";
-    if (record.scope == session)
-        applies_to = "current-session";
-    const auto slot = std::ranges::find(scopes, record.scope) - scopes.begin();
-    return to_json_string(JsonValue::Object{
-        {"kind", "preference"},
-        {"use", "advisory"},
-        {"applies_to", applies_to},
-        {"scope", memory_scope_kind_name(record.scope.kind)},
-        {"scope_slot", static_cast<std::size_t>(slot)},
-        {"verification", memory_verification_name(record.verification)},
-        {"statement", record.statement},
-    });
-}
-
-ContextItem memory_block(RecallBlock block, const std::string &source_id,
-                         std::optional<std::size_t> group_index) {
-    ContextItem item;
-    auto seed = "mira.memory.recall|" + source_id + "|" + std::to_string(block.count);
-    if (group_index)
-        seed += "|" + std::to_string(*group_index);
-    item.id = ContextItemId{context_asset_id_from_seed(seed).value};
-    item.kind = ContextItemKind::RetrievedMemory;
-    item.authority = ContextAuthority::RetrievedMemory;
-    item.sequence = group_index.value_or(0);
-    std::string text = std::string{kRecallHeader} + std::to_string(block.count) + "]";
-    if (block.has_preferences)
-        text += kPreferenceAdvisory;
-    for (auto &stamp : block.context_times)
-        stamp.offset += text.size();
-    text += block.lines;
-    item.provenance = std::move(block.provenance);
-    item.content.emplace_back(
-        TextPart{std::move(text), block.sensitivity, std::move(block.context_times)});
-    return item;
-}
-bool in_scopes(const MemoryRecord &record, const std::vector<MemoryScope> &scopes) {
-    return std::find(scopes.begin(), scopes.end(), record.scope) != scopes.end();
-}
-bool in_group(const MemoryRecord &record, const MemoryRecallGroup &group) {
-    return group.kinds.empty() ||
-           std::find(group.kinds.begin(), group.kinds.end(), record.kind) != group.kinds.end();
-}
-bool group_uses_embedding(const MemoryRecallGroup &group) {
-    return std::all_of(group.kinds.begin(), group.kinds.end(), [](MemoryKind kind) {
-        const auto &legs = memory_kind_policy(kind).retrieval_legs;
-        return std::find(legs.begin(), legs.end(), MemoryRetrievalLeg::Semantic) != legs.end();
-    });
-}
-// A model selects speakers; only the cited intake bindings supply object keys.
 std::optional<MemoryCandidate> social_candidate(const MemoryAgentMemory &choice,
                                                 const MemoryAgentInput &input,
-                                                const MemoryScope &owner, const Timestamp &now) {
+                                                const MemoryScope &owner, const Timestamp &now,
+                                                std::span<const MemoryRecord> prior_edges) {
     using Source = SocialAttributeSource;
     const auto &social = *choice.social;
     const auto &primary = input.events[choice.note.citations.front()];
@@ -127,6 +40,8 @@ std::optional<MemoryCandidate> social_candidate(const MemoryAgentMemory &choice,
     if (first == input.speech.end() || social.source == Source::UserConfirmed)
         return {};
     const auto &reporter = first->second.speaker;
+    const auto &message = first->second.message;
+    const auto at = memory_agent_detail::speech_time(message, primary);
     if (owner.kind != MemoryScopeKind::Agent || owner.subject_id != "mira" ||
         owner.tenant_id != reporter.environment.tenant.to_string())
         return {};
@@ -149,9 +64,26 @@ std::optional<MemoryCandidate> social_candidate(const MemoryAgentMemory &choice,
             to = key;
     }
     const bool relationship = choice.kind == MemoryKind::SocialRelationship;
+    std::optional<MemoryId> prior_edge;
+    if (relationship && (!about || !to)) {
+        // Only the same direction and predicate may reuse a prior peer. The
+        // caller cannot turn an unrelated remembered identity into a witness.
+        for (const auto &edge : prior_edges) {
+            const auto pair = social_relationship_endpoints(edge.scope);
+            if (!pair || (pair->from != reporter && pair->to != reporter) ||
+                pair->from.object.to_string() != social.about ||
+                pair->to.object.to_string() != social.to || !edge.social_relationship ||
+                edge.social_relationship->predicate != social.field ||
+                edge.validity.valid_from > at)
+                continue;
+            about = pair->from;
+            to = pair->to;
+            prior_edge = edge.id;
+            break;
+        }
+    }
     if (!about || (relationship ? !to : !social.to.empty()))
         return {};
-    const auto &message = first->second.message;
     if (social.source == Source::SelfReported) {
         const auto *text = message.find("content");
         if (*about != reporter || !text || !text->is_string() ||
@@ -160,9 +92,6 @@ std::optional<MemoryCandidate> social_candidate(const MemoryAgentMemory &choice,
     } else if (social.source == Source::Reported && *about == reporter) {
         return {};
     }
-    auto at = primary.timestamp.wall;
-    if (const auto *received = message.find("received_at_ns"); received && received->is_integer())
-        at = WallTimePoint{std::chrono::nanoseconds{*received->as_integer()}};
     using Duration = std::chrono::system_clock::duration;
     const ValidityInterval validity{std::chrono::time_point_cast<Duration>(at), {}};
     const auto recorded = std::chrono::time_point_cast<Duration>(now.wall);
@@ -178,7 +107,10 @@ std::optional<MemoryCandidate> social_candidate(const MemoryAgentMemory &choice,
     candidate.proposed = std::move(built).value();
     auto &record = candidate.proposed;
     record.provenance = std::move(evidence);
+    record.importance_assessment = choice.importance;
     record.importance = choice.importance.aggregate();
+    if (prior_edge)
+        record.labels.push_back("prior-edge:" + prior_edge->to_string());
     if (social.source == Source::Reported)
         record.labels.emplace_back(std::string(kSocialReporterLabelPrefix) +
                                    reporter.object.to_string());
@@ -273,64 +205,8 @@ Result<MemoryRecord> MemoryAgentService::revise_self(const MemoryScope &scope, s
     return std::move(record);
 }
 
-Result<std::vector<AgentMemoryHit>>
-MemoryAgentService::recall_agent_context(const PrincipalContext &principal, std::string text,
-                                         std::span<const MemoryScope> additional_scopes,
-                                         std::optional<EventId> external_input,
-                                         const AgentMemoryReference *retained) const {
-    const MemoryScope agent{MemoryScopeKind::Agent, "mira", principal.tenant_id.to_string()};
-    std::vector<MemoryScope> scopes{agent};
-    if (retained) {
-        if (retained->scope != agent && (retained->scope.kind != MemoryScopeKind::SocialObject ||
-                                         retained->scope.tenant_id != agent.tenant_id))
-            return make_memory_error(MemoryDomainCode::ScopeDenied,
-                                     "invalid retained memory scope");
-        scopes.front() = retained->scope;
-        external_input = retained->input;
-    } else {
-        for (const auto &scope : additional_scopes)
-            if (std::ranges::find(scopes, scope) == scopes.end())
-                scopes.push_back(scope);
-    }
-
-    std::vector<AgentMemoryHit> items;
-    for (const auto &scope : scopes) {
-        MemoryQuery query;
-        query.scopes = {scope};
-        query.text = text;
-        if (retained) {
-            query.record_id = retained->record;
-            query.restore_retained = true;
-        }
-        query.max_sensitivity = Sensitivity::Sensitive;
-        if (scope.kind == MemoryScopeKind::SocialObject)
-            query.kinds = std::vector<MemoryKind>{MemoryKind::SocialAttribute};
-        auto hits = state_->memory->query(query);
-        if (!hits)
-            return hits.error();
-        for (const auto &record : hits.value().records) {
-            if (!in_scopes(record, query.scopes) || record.status != MemoryStatus::Active ||
-                record.sensitivity == Sensitivity::Secret || is_self_memory(record))
-                continue;
-            RecallBlock block;
-            block.count = 1;
-            block.lines = std::string{kRecallSeparator} +
-                          recall_line(record, query.scopes, {}, external_input);
-            block.has_preferences = record.kind == MemoryKind::Preference;
-            block.provenance = record.provenance;
-            block.sensitivity = record.sensitivity;
-            auto item = memory_block(std::move(block), record.id.to_string(), std::nullopt);
-            item.sequence = items.size();
-            items.push_back(
-                {std::move(item),
-                 {record.id, scope, record.social_attribute ? external_input : std::nullopt}});
-        }
-    }
-    return items;
-}
-
 Result<void> MemoryAgentService::State::emit(const Job &job, const char *type,
-                                             const MemoryAgentResult *result) {
+                                             const MemoryAgentResult *result, const Error *failure) {
     JsonValue::Object detail{{"operation", job.id.to_string()},
                              {"revision", std::to_string(job.revision)},
                              {"mode", static_cast<std::int64_t>(job.request.mode)},
@@ -343,6 +219,7 @@ Result<void> MemoryAgentService::State::emit(const Job &job, const char *type,
                             static_cast<std::int64_t>(result->compressed_items));
         detail.emplace_back("through_sequence", std::to_string(result->through_event_sequence));
         if (result->mode == MemoryAgentMode::Record) {
+            detail.emplace_back("importance_pending", result->degraded);
             detail.emplace_back("deterministic_record_only", result->deterministic_record_only);
             detail.emplace_back("rejected_model_rows",
                                 static_cast<std::int64_t>(result->rejected_record_rows));
@@ -362,7 +239,12 @@ Result<void> MemoryAgentService::State::emit(const Job &job, const char *type,
     append.event_id = EventId::generate();
     append.runtime_id = runtime;
     append.session_id = job.binding.work.session_id;
-    append.task_id = job.binding.work.task_id;
+    if (job.score_job) {
+        detail = {{"operation", job.id.to_string()}, {"count", job.scores_saved}};
+        if (failure)
+            detail.emplace_back("code", static_cast<int>(failure->code));
+    } else
+        append.task_id = job.binding.work.task_id;
     append.payload = {type, to_json_string(JsonValue{std::move(detail)}), EventClass::Diagnostic};
     // Durability of normal projection diagnostics is not a source guarantee.
     // Erasure barriers have a separate mandatory ProcessCrash ack.
@@ -512,7 +394,12 @@ Result<std::optional<MemoryAgentHandle>> MemoryAgentService::State::submit(
         job->context.deadline = deadline;
     if (auto logged = emit(*job, "mira.memory-agent.started.v1"); !logged)
         return logged.error();
-    jobs.emplace(job->id, job);
+    if (auto started = start(job); !started)
+        return started.error();
+    return std::optional{MemoryAgentHandle{job->id, job->future}};
+}
+
+Result<void> MemoryAgentService::State::start(const std::shared_ptr<Job> &job) {
     kairo::BlockingWorkerSpec worker;
     worker.name = "mira-memory-" + job->id.to_string();
     worker.config.thread_name = worker.name;
@@ -523,6 +410,7 @@ Result<std::optional<MemoryAgentHandle>> MemoryAgentService::State::submit(
             if (auto work = pending.lock(); state && work)
                 state->run(work, stop);
         });
+    jobs.emplace(job->id, job);
     try {
         job->worker = executor.start_worker(std::move(worker));
     } catch (...) {
@@ -532,7 +420,7 @@ Result<std::optional<MemoryAgentHandle>> MemoryAgentService::State::submit(
         jobs.erase(job->id);
         return error(ErrorCode::ResourceExhausted, "Executor rejected memory worker");
     }
-    return std::optional{MemoryAgentHandle{job->id, job->future}};
+    return {};
 }
 
 void MemoryAgentService::State::run(const std::shared_ptr<Job> &job, kairo::StopToken stop) {
@@ -547,43 +435,55 @@ void MemoryAgentService::State::run(const std::shared_ptr<Job> &job, kairo::Stop
     };
     Result<MemoryAgentResult> outcome = error(ErrorCode::Internal, "memory job failed");
     try {
-        Result<void> restored;
-        if (config.durable_record_pages && job->request.mode == MemoryAgentMode::Record &&
-            !context.cancelled_or_expired(Timestamp::now()))
-            restored = restore_record_cursor(*job);
-        outcome = restored ? execute(job, context) : Result<MemoryAgentResult>{restored.error()};
-        for (std::size_t pages = 1;
-             pages < job->request.record_page_limit && outcome && outcome.value().more_pending &&
-             (job->record_snapshot || job->record_through) && !job->record_blocked;
-             ++pages) {
-            auto next = execute(job, context);
-            if (!next) {
-                outcome = next.error();
-                break;
+        if (job->score_job) {
+            outcome = score_page(*job, context);
+        } else {
+            Result<void> restored;
+            if (config.durable_record_pages && job->request.mode == MemoryAgentMode::Record &&
+                !context.cancelled_or_expired(Timestamp::now()))
+                restored = restore_record_cursor(*job);
+            outcome = restored ? execute(job, context) : Result<MemoryAgentResult>{restored.error()};
+            for (std::size_t pages = 1;
+                 pages < job->request.record_page_limit && outcome && outcome.value().more_pending &&
+                 (job->record_snapshot || job->record_through) && !job->record_blocked;
+                 ++pages) {
+                auto next = execute(job, context);
+                if (!next) {
+                    outcome = next.error();
+                    break;
+                }
+                auto &combined = outcome.value();
+                auto &page = next.value();
+                combined.revision = page.revision;
+                combined.through_event_sequence = page.through_event_sequence;
+                combined.more_pending = page.more_pending;
+                combined.degraded = combined.degraded || page.degraded;
+                combined.rejected_record_rows += page.rejected_record_rows;
+                std::ranges::move(page.record_pages, std::back_inserter(combined.record_pages));
+                auto &report = combined.consolidation;
+                report.candidates_examined += page.consolidation.candidates_examined;
+                report.candidates_truncated += page.consolidation.candidates_truncated;
+                std::ranges::move(page.consolidation.entries, std::back_inserter(report.entries));
+                std::ranges::move(page.consolidation.pending_approval,
+                                  std::back_inserter(report.pending_approval));
             }
-            auto &combined = outcome.value();
-            auto &page = next.value();
-            combined.revision = page.revision;
-            combined.through_event_sequence = page.through_event_sequence;
-            combined.more_pending = page.more_pending;
-            combined.degraded = combined.degraded || page.degraded;
-            combined.rejected_record_rows += page.rejected_record_rows;
-            std::ranges::move(page.record_pages, std::back_inserter(combined.record_pages));
-            auto &report = combined.consolidation;
-            report.candidates_examined += page.consolidation.candidates_examined;
-            report.candidates_truncated += page.consolidation.candidates_truncated;
-            std::ranges::move(page.consolidation.entries, std::back_inserter(report.entries));
-            std::ranges::move(page.consolidation.pending_approval,
-                              std::back_inserter(report.pending_approval));
         }
     } catch (...) {
         outcome = error(ErrorCode::Internal, "memory job raised an exception");
     }
     {
         const std::lock_guard lock(mutex);
-        if (auto logged = emit(
-                *job, outcome ? "mira.memory-agent.completed.v1" : "mira.memory-agent.failed.v1",
-                outcome ? &outcome.value() : nullptr);
+        const char *type = outcome ? "mira.memory-agent.completed.v1" : "mira.memory-agent.failed.v1";
+        if (job->score_job) {
+            using namespace std::chrono_literals;
+            score_failures = outcome ? 0 : std::min(score_failures + 1, 7U);
+            const auto delay = outcome ? 1s : std::min(300s, 5s * (1 << (score_failures - 1)));
+            next_score_pass = std::chrono::steady_clock::now() + delay;
+            job->score_rows.clear();
+            type = outcome ? "MiraMemoryScoresCompleted" : "MiraMemoryScoreRetryFailed";
+        }
+        if (auto logged = emit(*job, type, outcome ? &outcome.value() : nullptr,
+                               outcome ? nullptr : &outcome.error());
             !logged) {
             audit_error = logged.error();
             if (auto *work = find_work(job->request.work_id); work != nullptr)
@@ -711,6 +611,75 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
             result.degraded |= queried.value().quality.degraded ||
                                (grouped && std::chrono::steady_clock::now() >= cutoff);
             consume(std::move(records));
+
+            // A known social object also carries directed relationship context.
+            // The ordinary scope query cannot see relationship records because
+            // each edge has its own SocialRelationship scope. Use the existing
+            // neighbor query contract instead of making the model spell out a
+            // predicate, and keep only the latest report per pair/reporter.
+            const bool relationship_group =
+                group.kinds.empty() ||
+                std::ranges::find(group.kinds, MemoryKind::SocialRelationship) !=
+                    group.kinds.end();
+            if (relationship_group) {
+                for (const auto &scope : job->binding.scopes) {
+                    if (scope.kind != MemoryScopeKind::SocialObject)
+                        continue;
+                    auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        cutoff - std::chrono::steady_clock::now());
+                    if (remaining.count() <= 0) {
+                        result.degraded = true;
+                        break;
+                    }
+                    MemoryQuery neighbor;
+                    neighbor.scopes = {scope};
+                    neighbor.max_sensitivity = Sensitivity::Sensitive;
+                    neighbor.deadline = remaining;
+                    neighbor.max_results = group.max_records;
+                    neighbor.token_budget = group.max_bytes / 4;
+                    neighbor.social_relationship_direction =
+                        SocialRelationshipDirection::Either;
+                    neighbor.social_relationship_latest_by_reporter = true;
+                    neighbor.kinds = std::vector<MemoryKind>{MemoryKind::SocialRelationship};
+                    if (!job->binding.labels.empty())
+                        neighbor.labels = job->binding.labels;
+                    auto related = memory->query(neighbor);
+                    if (!related)
+                        return related.error();
+                    if (related.value().records.size() > group.max_records)
+                        return error(ErrorCode::ResourceExhausted,
+                                     "memory store exceeded relationship result capacity");
+                    for (const auto &record : related.value().records) {
+                        bool authorized = in_scopes(record, neighbor.scopes);
+                        if (!authorized && record.kind == MemoryKind::SocialRelationship) {
+                            const auto endpoints = social_relationship_endpoints(record.scope);
+                            if (endpoints) {
+                                for (const auto &anchor : neighbor.scopes) {
+                                    const auto from_scope = social_object_scope(endpoints->from);
+                                    const auto to_scope = social_object_scope(endpoints->to);
+                                    if ((from_scope && from_scope.value() == anchor) ||
+                                        (to_scope && to_scope.value() == anchor)) {
+                                        authorized = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if (!authorized || !in_group(record, group) ||
+                            record.kind != MemoryKind::SocialRelationship ||
+                            record.status != MemoryStatus::Active ||
+                            record.sensitivity == Sensitivity::Secret)
+                            return error(ErrorCode::PermissionDenied,
+                                         "memory store returned unauthorized relationship data");
+                        if (record.expires_at)
+                            cache_until = std::min(cache_until, *record.expires_at);
+                        if (record.validity.valid_until)
+                            cache_until = std::min(cache_until, *record.validity.valid_until);
+                    }
+                    result.degraded |= related.value().quality.degraded;
+                    consume(std::move(related.value().records));
+                }
+            }
         }
         return interrupted();
     };
@@ -912,10 +881,11 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
                                          config.consolidation.forbidden_markers))
             return error(ErrorCode::SafetyRejected, "memory source contains forbidden content");
     MemoryAgentProposal proposal;
+    std::vector<MemoryRecord> prior_edges;
     if (processor) {
         if (config.resolve_speech) {
             for (const auto &event : input.events) {
-                if (event.payload.type != "RoleMessageInjected")
+                if (event.payload.type != "RoleMessageInjected" || event.payload.data.empty())
                     continue;
                 if (auto ready = interrupted(); !ready)
                     return ready.error();
@@ -925,6 +895,13 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
                 if (speech.value())
                     input.speech.emplace(event.event_id, std::move(*speech.value()));
             }
+        }
+        if (input.mode == MemoryAgentMode::Record && !input.speech.empty()) {
+            if (auto supplied = memory_agent_detail::supply_prior_assertions(
+                    *memory, input, *job->request.write_scope,
+                    config.max_source_bytes - source_bytes, context, prior_edges);
+                !supplied)
+                return supplied.error();
         }
         auto proposed = processor(input, context);
         if (!proposed)
@@ -1038,7 +1015,7 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
                 continue;
             }
             if (memory_proposal.social) {
-                auto grounded = social_candidate(memory_proposal, input, scope, now);
+                auto grounded = social_candidate(memory_proposal, input, scope, now, prior_edges);
                 if (!grounded || std::ranges::any_of(social, [&](const auto &prior) {
                         return prior.proposed.id == grounded->proposed.id;
                     })) {
@@ -1057,6 +1034,7 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
             candidate.proposed.claim = memory_proposal.claim;
             candidate.proposed.verification = MemoryVerification::Unverified;
             candidate.proposed.confidence = 0.5F;
+            candidate.proposed.importance_assessment = memory_proposal.importance;
             candidate.proposed.importance = memory_proposal.importance.aggregate();
             candidate.model_assisted = true;
             for (const auto citation : memory_proposal.note.citations)
@@ -1080,8 +1058,16 @@ Result<MemoryAgentResult> MemoryAgentService::State::execute(const std::shared_p
         auto &items = candidates.value();
         for (auto &item : items)
             item.proposed.scope = scope;
-        const bool has_selection = !model.candidates.empty() || !social.empty();
+        const auto initial_size = items.size();
+        memory_agent_detail::bind_task_knowledge(job->binding, runtime, scope, input.events, items);
+        memory_agent_detail::bind_episodes(job->binding, runtime, scope, input, items);
+        const bool has_selection =
+            !model.candidates.empty() || !social.empty() || items.size() != initial_size;
         std::ranges::move(social, std::back_inserter(items));
+        result.degraded = std::ranges::any_of(items, [](const auto &item) {
+            const auto &score = item.proposed.importance_assessment;
+            return score && !score->complete();
+        });
         if (config.durable_record_pages && has_selection) {
             auto saved = save_selection(items, input.events, record_positions(*job, cursor), now);
             if (!saved)

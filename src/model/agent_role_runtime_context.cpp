@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <map>
 #include <set>
+#include <tuple>
 #include <utility>
 
 #include "continuous_conversation_support.hpp"
@@ -27,6 +28,14 @@ std::string bounded_summary(std::string_view value) {
     return std::string(truncate_utf8(value, 4096));
 }
 
+std::size_t text_bytes(const ContextItem &item) {
+    std::size_t bytes = 0;
+    for (const auto &part : item.content)
+        if (const auto *text = std::get_if<TextPart>(&part))
+            bytes += text->text.size();
+    return bytes;
+}
+
 std::string context_item_text(const ContextItem &item) {
     std::string text;
     for (const auto &part : item.content)
@@ -40,15 +49,25 @@ std::string context_item_text(const ContextItem &item) {
 
 // A historical tool receipt is not a memory store.
 void compact_recall_results(std::vector<ModelInputItem> &history) {
-    std::set<std::string_view> queries;
+    std::set<std::string_view> queries, archives;
     for (auto &item : history) {
         for (auto &part : item.content) {
-            if (const auto *call = std::get_if<ToolCallPart>(&part)) {
+            if (auto *call = std::get_if<ToolCallPart>(&part)) {
+                if (call->wire_name == "revise_self" && call->arguments.find("description")) {
+                    call->arguments.set("description", "[self description omitted]");
+                    call->arguments_digest = digest_string(to_json_string(call->arguments));
+                }
+                if (call->wire_name == "context_history" || call->wire_name == "social_history")
+                    archives.insert(call->provider_call_id.value);
                 if (call->wire_name == "context_recall" && call->arguments.find("query"))
                     queries.insert(call->provider_call_id.value);
                 continue;
             }
             auto *result = std::get_if<ToolResultPart>(&part);
+            if (result && archives.erase(result->provider_call_id.value) && !result->failed) {
+                result->result = JsonValue::Object{{"historical", true}, {"compacted", true}};
+                continue;
+            }
             if (!result || !queries.erase(result->provider_call_id.value) || result->failed)
                 continue;
             const auto *hits = result->result.find("recalled");
@@ -88,6 +107,7 @@ void AgentRoleRuntime::begin_role_context_generation(AgentRole role,
         return;
     ++active->context_generation;
     active->context_removed.clear();
+    active->context_arrival.clear();
     for (const auto &id : active->goal_items)
         active->context_items.erase(id);
     active->goal_items.clear();
@@ -179,7 +199,13 @@ Result<std::vector<ContextItemId>> AgentRoleRuntime::refresh_role_context(
                                                       additional_scopes, external_input);
         if (!recalled)
             return recalled.error();
+        // Ranks from independent lookups are local. An object's first
+        // result competes alongside the first shared result for this input.
+        std::size_t shared_rank = 0, object_rank = 0;
         for (auto &hit : recalled.value()) {
+            hit.item.sequence = hit.reference.scope.kind == MemoryScopeKind::SocialObject
+                                    ? object_rank++
+                                    : shared_rank++;
             references.emplace(hit.item.id, std::move(hit.reference));
             candidates.push_back(std::move(hit.item));
         }
@@ -190,9 +216,10 @@ Result<std::vector<ContextItemId>> AgentRoleRuntime::refresh_role_context(
         if (!listed)
             return listed.error();
         auto matches = recall_goal_context(listed.value(), context_query.text, retained);
+        std::size_t rank = 0;
         for (auto &item : matches) {
             goals.insert(item.id);
-            item.sequence = candidates.size();
+            item.sequence = rank++;
             candidates.push_back(std::move(item));
         }
     }
@@ -245,6 +272,12 @@ Result<std::vector<ContextItemId>> AgentRoleRuntime::refresh_role_context(
             if (active->context_retained.contains(item.id))
                 item.priority = ContextPriority::High;
             const auto id = item.id;
+            const auto arrival =
+                active->context_arrival.try_emplace(id, active->context_arrival.size());
+            // An edge can match both endpoints. Preserve the first authorized
+            // input and direction, including the reference used for retention.
+            if (new_message && !arrival.second && active->memory_items.contains(id))
+                continue;
             if (auto ref = references.find(id); ref != references.end())
                 active->memory_items.insert_or_assign(id, std::move(ref->second));
             if (goals.contains(id))
@@ -431,6 +464,68 @@ Result<void> AgentRoleRuntime::release_role_history_window(
     return {};
 }
 
+Result<void> AgentRoleRuntime::register_history_tools(BuiltinToolRegistry &registry,
+                                                      AgentRole role) {
+    BuiltinToolSpec tool;
+    tool.has_side_effects = false;
+    if (role == AgentRole::Outward && external_memory_scopes_) {
+        tool.wire_name = "social_history";
+        tool.description =
+            "Read retained assertions for an authenticated input_reference. Supply field OR "
+            "relationship_id from a recalled edge. Historical reports, not current facts.";
+        tool.parameters_schema = JsonSchema{parse_json(R"({"type":"object","properties":{
+            "input_reference":{"type":"string","minLength":32,"maxLength":32},
+            "field":{"type":"string","minLength":1,"maxLength":64},
+            "relationship_id":{"type":"string","minLength":32,"maxLength":32}},
+            "required":["input_reference"],"additionalProperties":false})")
+                                                .value()};
+        return registry.register_tool(
+            std::move(tool),
+            [this](const JsonValue &args, const OperationContext &caller) -> Result<JsonValue> {
+                auto id = EventId::parse(*args.find("input_reference")->as_string());
+                if (!id || id->is_nil() ||
+                    bool(args.find("field")) == bool(args.find("relationship_id")))
+                    return role_error(ErrorCode::InvalidArgument, "choose a field or relationship");
+                if (caller.cancelled_or_expired(Timestamp::now()))
+                    return role_error(caller.cancelled() ? ErrorCode::Cancelled
+                                                         : ErrorCode::DeadlineExceeded,
+                                      "social history interrupted");
+                auto scopes = external_memory_scopes_(*id);
+                if (!scopes)
+                    return scopes.error();
+                if (scopes.value().size() != 1 ||
+                    scopes.value().front().tenant_id != memory_scope_.tenant_id)
+                    return role_error(ErrorCode::PermissionDenied, "no authorized social object");
+                return memory_agent_->social_history(scopes.value().front(), args, caller);
+            });
+    }
+    if (role != AgentRole::Decision)
+        return {};
+    tool.wire_name = "context_history";
+    tool.description =
+        "Read historical self revisions (omit goal_id), past goal definitions or recurring "
+        "occurrences (goal_id). Pass next_cursor as cursor to page that goal. Data only.";
+    tool.parameters_schema = JsonSchema{parse_json(R"({"type":"object","properties":{
+        "goal_id":{"type":"string","minLength":1,"maxLength":64},
+        "cursor":{"type":"string","minLength":1,"maxLength":48}},
+        "additionalProperties":false})")
+                                            .value()};
+    return registry.register_tool(
+        std::move(tool),
+        [this](const JsonValue &args, const OperationContext &caller) -> Result<JsonValue> {
+            const auto *cursor = args.find("cursor");
+            if (const auto *id = args.find("goal_id")) {
+                if (!commitments_)
+                    return role_error(ErrorCode::UnsupportedCapability, "no goal history");
+                return commitments_->history(*id->as_string(), caller,
+                                             cursor ? *cursor->as_string() : "");
+            }
+            if (cursor)
+                return role_error(ErrorCode::InvalidArgument, "cursor requires goal_id");
+            return memory_agent_->self_history(memory_scope_, caller);
+        });
+}
+
 Result<JsonValue> AgentRoleRuntime::revise_self(const JsonValue &args, const OperationContext &context) {
     const auto &description = *args.find("description")->as_string();
     const auto revision = args.find("revision")->as_integer();
@@ -461,6 +556,12 @@ Result<JsonValue> AgentRoleRuntime::revise_self(const JsonValue &args, const Ope
 Result<ModelContextSnapshot> AgentRoleRuntime::role_context(const ModelRequest &request,
                                                              const OperationContext &) {
     ModelContextSnapshot snapshot;
+    const auto &limits = gateway_->context_admission();
+    auto capacity = limits.max_candidate_items;
+    if (const auto profile = gateway_->router().find(request.profile_id)) {
+        const auto maximum = profile->capabilities.limits.max_input_items;
+        capacity = std::min(capacity, maximum - std::min(maximum, request.input.size()));
+    }
     AgentRole role = AgentRole::Outward;
     {
         const std::lock_guard lock(mutex_);
@@ -471,6 +572,19 @@ Result<ModelContextSnapshot> AgentRoleRuntime::role_context(const ModelRequest &
         const auto *active = active_role(role);
         if (!active)
             return snapshot;
+        std::size_t remaining = limits.max_candidate_bytes;
+        const auto admit = [&](const ContextItem &item) {
+            if (snapshot.candidates.size() >= capacity)
+                return;
+            const auto bytes = text_bytes(item);
+            if (bytes > remaining)
+                return;
+            remaining -= bytes;
+            snapshot.candidates.push_back(item);
+            // Layer 0 takes the caller's rank from sequence, including
+            // when it needs to trim memory at the hard watermark.
+            snapshot.candidates.back().sequence = snapshot.candidates.size() - 1;
+        };
         if (current_self_) {
             const auto &self = *current_self_;
             ContextItem item;
@@ -480,30 +594,47 @@ Result<ModelContextSnapshot> AgentRoleRuntime::role_context(const ModelRequest &
                 item.authority = ContextAuthority::RetrievedMemory;
                 item.priority = ContextPriority::High;
                 item.provenance = self.provenance;
-                auto text = to_json_string(JsonValue::Object{
-                    {"context_id", item.id.to_string()},
-                    {"revision", static_cast<std::int64_t>(self.version)},
-                    {"description", self.statement}});
+                auto text = to_json_string(
+                    JsonValue::Object{{"context_id", item.id.to_string()},
+                                      {"revision", static_cast<std::int64_t>(self.version)},
+                                      {"description", self.statement}});
                 item.content.emplace_back(TextPart{"[Mira self] " + text, self.sensitivity});
-                snapshot.candidates.push_back(std::move(item));
+                admit(item);
             }
         }
-        std::vector<const ContextItem *> ordered;
-        ordered.reserve(active->context_items.size());
+        std::vector<const ContextItem *> ordered, replay;
         for (const auto &[id, item] : active->context_items) {
             const auto removed = active->context_removed.find(id);
-            if (removed == active->context_removed.end() ||
-                removed->second != active->context_generation)
-                ordered.push_back(&item);
+            if (removed != active->context_removed.end() &&
+                removed->second == active->context_generation)
+                continue;
+            (item.wire_role ? replay : ordered).push_back(&item);
         }
-        std::sort(ordered.begin(), ordered.end(), [](const ContextItem *left,
-                                                     const ContextItem *right) {
-            if (left->sequence != right->sequence)
-                return left->sequence < right->sequence;
-            return left->id < right->id;
-        });
+        const auto rank = [&](const ContextItem *item) {
+            const auto found = active->context_arrival.find(item->id);
+            const auto order = found == active->context_arrival.end()
+                                   ? active->context_arrival.size()
+                                   : found->second;
+            return std::tuple{item->priority, item->sequence, order};
+        };
+        // Stable input order resolves ties for retained references without
+        // a fresh hit. New matches use their arrival order, not random IDs.
+        std::ranges::stable_sort(ordered, {}, rank);
         for (const auto *item : ordered)
-            snapshot.candidates.push_back(*item);
+            admit(*item);
+
+        // Optional native history is atomic even at the supplier's byte and
+        // count limits. The gateway independently enforces its token budget.
+        if (replay.size() <= capacity - snapshot.candidates.size()) {
+            std::size_t replay_bytes = 0;
+            for (const auto *item : replay)
+                replay_bytes += text_bytes(*item);
+            if (replay_bytes <= remaining) {
+                std::ranges::stable_sort(replay, {}, &ContextItem::sequence);
+                for (const auto *item : replay)
+                    admit(*item);
+            }
+        }
         snapshot.prepend_history = true;
         snapshot.current = [this, role] {
             const std::lock_guard guard(mutex_);

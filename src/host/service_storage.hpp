@@ -9,6 +9,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <chrono>
 
 namespace mira {
 
@@ -38,8 +39,36 @@ struct PendingWork final {
     std::set<EventId> unrecorded_publications; // definite tool or lookup receipts
 };
 
-[[nodiscard]] Result<std::vector<EventId>> erase_memory_payloads(FileEventStore &, FileArtifactStore &,
-                                                                 std::span<const EventId>);
+inline constexpr auto accepted_type = "MiraExternalInputAccepted";
+inline constexpr auto forgotten_input = "mira.input.forgotten";
+
+// The loop records immediate results; only a later lookup has its own receipt.
+struct PublicationResult {
+    OperationId operation;
+    bool delivered;
+};
+[[nodiscard]] std::optional<PublicationResult> resolved_publication(const EventPayload &);
+struct InjectedInput {
+    EventId receipt;
+    ArtifactDescriptor original;
+    std::string account;
+    JsonValue message;
+};
+
+[[nodiscard]] Result<ArtifactDescriptor> intake_reference(const EventEnvelope &, RuntimeId);
+[[nodiscard]] Result<std::optional<InjectedInput>> injected_input(const FileEventStore &, RuntimeId,
+                                                                const EventEnvelope &);
+[[nodiscard]] Result<std::vector<EventId>> erase_memory_payloads(FileEventStore &,
+                                                                 FileArtifactStore &,
+                                                                 std::span<const EventId>,
+                                                                 InputRevisitFence &,
+                                                                 const MemoryEventCleanup &);
+[[nodiscard]] Result<bool> publication_reclaimable(const FileEventStore &, MemoryId,
+                                                    std::span<const EventId>,
+                                                    const std::function<bool()> &);
+[[nodiscard]] Result<std::vector<EventId>> withdrawal_sources(FileEventStore &, RuntimeId,
+                                                               const MemoryRecord &);
+[[nodiscard]] Result<void> validate_memory_source(FileEventStore &, FileArtifactStore &, EventId);
 [[nodiscard]] Result<void> remember_publication(FileEventStore &, const FileArtifactStore &,
                                                 IMemory &, EventId receipt);
 
@@ -74,6 +103,7 @@ struct ServiceStorage final {
     std::shared_ptr<SqliteMemoryStore> memory;
     std::shared_ptr<FileEventStore> events;
     std::shared_ptr<SqliteSocialDirectory> social;
+    std::shared_ptr<InputRevisitFence> revisit_fence;
     std::unique_ptr<std::timed_mutex> intake = std::make_unique<std::timed_mutex>();
 
     std::shared_ptr<PublicationOrder> order = std::make_shared<PublicationOrder>();
@@ -86,6 +116,13 @@ struct ServiceStorage final {
     [[nodiscard]] TaskAgentRuntimeConfig task_config() const;
     [[nodiscard]] MemoryAgentRuntimeConfig memory_config() const;
     [[nodiscard]] Result<PendingWork> pending_work();
+    // Erases only completed, unselected intake originals past the configured
+    // natural-retention age. It never creates a second queue or memory store.
+    // The timer owns the optional rotation cursor and drains before storage closes.
+    [[nodiscard]] Result<std::size_t>
+    expire_unselected_inputs(std::chrono::milliseconds retention,
+                             const OperationContext &operation = {},
+                             SessionSequence *after = nullptr);
     [[nodiscard]] IntakeReceipt receive(const ServiceConfig &config, MiraRuntime &runtime,
                                         const InboundMessage &message, const HostWait &wait);
     [[nodiscard]] Result<IntakeReceipt>

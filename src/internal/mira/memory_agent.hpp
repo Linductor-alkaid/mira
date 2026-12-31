@@ -47,6 +47,17 @@ recall_goal_context(std::span<const CommitmentSnapshot> goals, std::string_view 
                     const std::set<ContextItemId> &retained);
 
 // Stable internal scope mapping, domain-separated by tenant and identity.
+// Task-only partitions are never inferred from model arguments or user text.
+[[nodiscard]] inline std::vector<MemoryScope> task_memory_scopes(const PrincipalContext &principal,
+                                                                  TaskId task) {
+    const auto tenant = principal.tenant_id.to_string();
+    return {{MemoryScopeKind::Task, task.to_string(), tenant},
+            {MemoryScopeKind::TaskSkill, "mira.task", tenant},
+            {MemoryScopeKind::Environment, "mira.task", tenant},
+            {MemoryScopeKind::Application, "mira.task", tenant},
+            {MemoryScopeKind::Agent, "mira", tenant}};
+}
+
 [[nodiscard]] MemoryScope memory_user_scope(const PrincipalContext &principal);
 [[nodiscard]] MemoryScope memory_session_scope(const PrincipalContext &principal,
                                                SessionId session);
@@ -130,18 +141,6 @@ struct MemoryAgentNote final {
     std::string text;
     // Index into source events (Record) or captured prefix items (Compress).
     std::vector<std::size_t> citations;
-};
-
-// Scores supplied by the memory agent while a record is formed. The emotional
-// component is Mira's own state at the time of the experience, never the
-// speaker's tone or the emotion inferred from external content. Missing
-// components are omitted from the aggregate rather than treated as zero.
-struct MemoryImportanceAssessment final {
-    std::optional<float> uniqueness;
-    std::optional<float> mira_relevance;
-    std::optional<float> mira_emotional_state;
-
-    [[nodiscard]] float aggregate() const;
 };
 
 struct MemoryAgentMemory final {
@@ -293,8 +292,14 @@ struct MemoryAgentConfig final {
     // Recover Record page progress per work and exact write scope. Requires
     // an indexed, ProcessCrash-capable event store and one owner per work.
     bool durable_record_pages = false;
+    // Managed stores can bind a temporary selection before commit and
+    // distinguish an interrupted write from a missing committed object.
+    std::function<Result<ArtifactDescriptor>(const ArtifactWriter &)> plan_selection{};
+    std::function<Result<bool>(const ArtifactDescriptor &)> selection_exists{};
     std::function<Result<std::optional<MemoryAgentInput::Speech>>(const EventEnvelope &)>
         resolve_speech{};
+    std::shared_ptr<IMemoryScoreStore> score_store{};
+    std::optional<MemoryAgentModelConfig> score_model{};
 };
 
 // DEC-101: host owner, not a perpetual child of the frontend run. Stores and
@@ -314,6 +319,10 @@ class MemoryAgentService final {
     // cannot be rebound/re-extracted, including after process restart.
     [[nodiscard]] Result<void> initialize();
     [[nodiscard]] Result<std::optional<MemoryRecord>> current_self(const MemoryScope &scope) const;
+    [[nodiscard]] Result<JsonValue> social_history(const MemoryScope &anchor, const JsonValue &args,
+                                                   const OperationContext &context) const;
+    [[nodiscard]] Result<JsonValue> self_history(const MemoryScope &scope,
+                                                 const OperationContext &context) const;
     [[nodiscard]] Result<MemoryRecord> revise_self(const MemoryScope &scope, std::string description,
                                                    std::uint64_t revision, EventId decision);
     // Read the same Agent scope that Record writes, without running another model turn.
@@ -340,7 +349,11 @@ class MemoryAgentService final {
     [[nodiscard]] Result<void> revise(TaskId task, std::uint64_t task_epoch,
                                       std::uint64_t environment_epoch);
     // Terminal: request projection closes; Record remains explicitly allowed.
-    [[nodiscard]] Result<void> retire(TaskId task);
+    // When record_through is supplied, the closed prefix remains owned by the
+    // service until Record succeeds; maintenance can retry it without waking
+    // the business agent again.
+    [[nodiscard]] Result<void> retire(TaskId task,
+                                      std::optional<SessionSequence> record_through = {});
     // Revocation: closes every mode including Record.
     [[nodiscard]] Result<void> revoke(TaskId task);
     // Permanently relinquish a retired/revoked binding once its work has
@@ -378,6 +391,11 @@ class MemoryAgentService final {
     [[nodiscard]] Result<void> cancel(OperationId operation);
     // External-owner maintenance: consume settled futures and join/release
     // their worker handles. A caller's shared_future remains usable.
+    // Retry retired closed prefixes through this same service. A successful
+    // retry releases the memory work; a failed retry keeps it bound. This is
+    // memory maintenance only and never reactivates the owning agent/task.
+    [[nodiscard]] Result<std::size_t> retry_pending_records(OperationContext context);
+    [[nodiscard]] Result<std::size_t> retry_pending_scores(const OperationContext &context);
     [[nodiscard]] Result<std::size_t> reap();
     [[nodiscard]] Result<void> close(std::chrono::milliseconds timeout = std::chrono::seconds(5));
 

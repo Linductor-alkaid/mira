@@ -72,6 +72,7 @@ struct MemoryAgentService::State final : std::enable_shared_from_this<State> {
         bool active = true;
         bool revoked = false;
         bool input_pending = false;
+        bool record_retrying = false;
         std::vector<ContextItem> candidates;
         std::vector<MemoryUseCandidate> memory_candidates;
         std::chrono::system_clock::time_point cache_until{};
@@ -88,6 +89,9 @@ struct MemoryAgentService::State final : std::enable_shared_from_this<State> {
         std::optional<SessionSequence> record_snapshot;
         std::optional<SessionSequence> record_through;
         bool record_blocked = false;
+        bool score_job = false;
+        std::vector<MemoryRecord> score_rows;
+        std::size_t scores_saved = 0;
         OperationContext context;
         std::atomic<bool> cancelled{false};
         bool done = false;
@@ -126,6 +130,10 @@ struct MemoryAgentService::State final : std::enable_shared_from_this<State> {
     // Serializes version checks with mutation/erase; never held across models.
     std::mutex commit_mutex;
     std::mutex close_mutex;
+    // Accessed only under mutex. Provider calls run outside both service locks.
+    MemoryId score_after{};
+    std::chrono::steady_clock::time_point next_score_pass{};
+    unsigned score_failures = 0;
     std::condition_variable cv;
     // MemoryWorkId is the primary owner identity. TaskId lookups are a
     // compatibility seam for business lifecycle APIs and scan this single
@@ -187,7 +195,8 @@ struct MemoryAgentService::State final : std::enable_shared_from_this<State> {
     [[nodiscard]] Result<void> validate() const;
     [[nodiscard]] Result<void> validate_binding(const MemoryWorkBinding &) const;
     [[nodiscard]] Result<void> emit(const Job &job, const char *type,
-                                    const MemoryAgentResult *result = nullptr);
+                                    const MemoryAgentResult *result = nullptr,
+                                    const Error *failure = nullptr);
     [[nodiscard]] Result<Work::RecordCursor> read_record_cursor(SessionId partition) const;
     [[nodiscard]] Result<void> restore_record_cursor(Job &);
     [[nodiscard]] Result<void> refresh_after_record(Job &);
@@ -196,6 +205,12 @@ struct MemoryAgentService::State final : std::enable_shared_from_this<State> {
     [[nodiscard]] Result<void> save_source_cursors(const Positions &);
     // Open selections are recovered from the existing control partition (commit_mutex).
     std::map<ArtifactId, ArtifactDescriptor> selections;
+    struct SelectionCleanup {
+        ArtifactDescriptor ref;
+        bool committed;
+    };
+    std::map<ArtifactId, SelectionCleanup> selection_cleanup;
+    [[nodiscard]] Result<void> clean_selections();
     [[nodiscard]] Result<void> restore_selection(const EventEnvelope &);
     [[nodiscard]] Result<void> resume_selections(Job *job = nullptr);
     [[nodiscard]] Result<ArtifactId> save_selection(std::vector<MemoryCandidate> &,
@@ -212,6 +227,11 @@ struct MemoryAgentService::State final : std::enable_shared_from_this<State> {
     [[nodiscard]] Result<std::optional<MemoryAgentHandle>> submit(
         MemoryAgentRequest request, OperationContext context,
         std::optional<std::span<const MemoryWorkSourceRange>> closed_prefix);
+    [[nodiscard]] Result<void> start(const std::shared_ptr<Job> &job);
+    [[nodiscard]] Result<std::size_t> reap(bool scores_only);
+    void cancel_scores(const MemoryScope &scope); // mutex held
+    [[nodiscard]] bool score_held(const MemoryScope &scope) const;
+    [[nodiscard]] Result<MemoryAgentResult> score_page(Job &, const OperationContext &);
     void run(const std::shared_ptr<Job> &job, kairo::StopToken stop);
     [[nodiscard]] Result<MemoryAgentResult> execute(const std::shared_ptr<Job> &job,
                                                     const OperationContext &context);

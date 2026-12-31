@@ -6,6 +6,7 @@
 #include <mira/agent_loop.hpp>
 #include <mira/artifact_store.hpp>
 #include <mira/model_gateway.hpp>
+#include <mira/memory_agent.hpp>
 
 #include <kairo/stop_token.hpp>
 
@@ -43,6 +44,10 @@ struct TaskAgentRuntimeConfig final {
     BasicToolAdapter basic_tools{};
     std::shared_ptr<IEventStore> events;
     std::shared_ptr<IArtifactStore> artifacts;
+    // The single runtime-owned MemoryAgentService records the closed task prefix
+    // into the task scope. Optional keeps standalone task-runtime tests usable.
+    std::shared_ptr<MemoryAgentService> memory_agent;
+    std::optional<PrincipalContext> memory_principal;
 };
 
 // Mira-owned task-role coordinator. It is the only boundary that turns an

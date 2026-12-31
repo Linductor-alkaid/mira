@@ -6,7 +6,67 @@ namespace {
 using namespace mira;
 using namespace mira::testing;
 
-int missing_mira_emotion_is_renormalized() {
+int score_only_retry_is_bounded_and_cannot_reselect() {
+    MemoryAgentFixture fixture;
+    auto profile = std::make_shared<ModelProfile>(
+        make_profile(ProtocolDialect::OpenAIResponsesV1, "https://memory.test"));
+    const auto selection = text_response(R"({"memories":[
+        {"kind":"episode","text":"first row","subject":"","value":"","citations":[0],
+         "importance":{"uniqueness":0.8}},
+        {"kind":"episode","text":"second row","subject":"","value":"","citations":[0]},
+        {"kind":"episode","text":"already scored","subject":"","value":"","citations":[0],
+         "importance":{"uniqueness":0,"mira_relevance":0}}]})");
+    auto provider = std::make_shared<RecordingProvider>(
+        profile, std::vector{
+            selection,
+            text_response(R"({"scores":[{"row":1,"uniqueness":1,"mira_relevance":1},
+                                         {"row":0,"uniqueness":0,"mira_relevance":0.4}]})"),
+            selection,
+            text_response(R"({"scores":[{"row":1,"uniqueness":1,"mira_relevance":1},
+                                         {"row":1,"uniqueness":0,"mira_relevance":0}]})"),
+            selection, text_response("unavailable"),
+            text_response(R"({"memories":[{"kind":"episode","text":"bad","subject":"","value":"",
+                "citations":[0],"importance":{"uniqueness":1.1,"mira_relevance":0}}]})"),
+            text_response(R"({"memories":[{"kind":"episode","text":"bad","subject":"","value":"",
+                "citations":[0],"importance":{"uniqueness":1,"mira_relevance":0,
+                "mira_emotional_state":0.9}}]})")});
+    MemoryAgentModelConfig config;
+    config.models = std::make_shared<AgentModels>(
+        profile, [provider]() -> std::shared_ptr<IModelProvider> { return provider; });
+    const auto process = make_model_memory_agent(fixture.executor, config);
+    MemoryAgentInput input;
+    input.mode = MemoryAgentMode::Record;
+    input.work = fixture.binding().work;
+    input.events.resize(1);
+    input.events.front().payload = {"test_user_message", "source-only"};
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        auto result = process(input, memory_context(input.work));
+        MIRA_CHECK(result && result.value().memories.size() == 3);
+        const auto &rows = result.value().memories;
+        MIRA_CHECK(rows[0].note.text == "first row" && rows[0].importance.uniqueness == 0.8F);
+        MIRA_CHECK(rows[1].note.text == "second row" && rows[1].note.citations.size() == 1 &&
+                   rows[1].note.citations.front() == 0);
+        MIRA_CHECK(rows[2].importance.complete() && rows[2].importance.aggregate() == 0);
+        if (attempt == 0) {
+            MIRA_CHECK(rows[0].importance.aggregate() == 0.6F &&
+                       rows[1].importance.aggregate() == 1);
+        } else {
+            MIRA_CHECK(!rows[0].importance.complete() && !rows[1].importance.complete());
+        }
+    }
+    const auto retry = provider->request_text(1);
+    MIRA_CHECK(retry.find("first row") != std::string::npos &&
+               retry.find("already scored") == std::string::npos &&
+               retry.find("source-only") == std::string::npos);
+    for (int i = 0; i < 2; ++i) {
+        const auto invalid = process(input, memory_context(input.work));
+        MIRA_CHECK(!invalid && invalid.error().code == ErrorCode::InvalidModelOutput);
+    }
+    MIRA_CHECK(provider->requests().size() == 8);
+    return 0;
+}
+
+int available_importance_dimensions_are_averaged() {
     MemoryImportanceAssessment assessment;
     assessment.uniqueness = 0.9F;
     assessment.mira_relevance = 0.3F;
@@ -27,8 +87,7 @@ int real_memory_loop_runs_with_isolated_identity_and_validates_citations() {
                 R"({"summary":[{"text":"volume must remain below 30","citations":[0]}]})"),
             text_response(R"({"memories":[{"kind":"preference","text":"Prefer a brief reply",
                              "subject":"tone","value":"brief","citations":[0,1,0],
-                             "importance":{"uniqueness":0.8,"mira_relevance":0.7,
-                                           "mira_emotional_state":0.9}},
+                             "importance":{"uniqueness":0.8,"mira_relevance":0.7}},
                              {"kind":"invented_kind","text":"bad","subject":"","value":"",
                               "citations":[0],"importance":{"uniqueness":0.5,"mira_relevance":0.5}},
                              {"kind":"episode","text":"bad","subject":"","value":"","citations":[2],
@@ -98,13 +157,20 @@ int real_memory_loop_runs_with_isolated_identity_and_validates_citations() {
     claim_query.scopes = binding.scopes;
     claim_query.claim_key = "tone";
     const auto stored = fixture.memory->query(claim_query);
-    MIRA_CHECK(stored && stored.value().records.size() == 1 &&
-               memory_claim_key(stored.value().records.front()).value == "brief" &&
-               stored.value().records.front().provenance.size() == 2 &&
-               stored.value().records.front().provenance[0] == source_id &&
-               stored.value().records.front().provenance[1] == second_source_id &&
-               stored.value().records.front().importance > 0.78F &&
-               stored.value().records.front().importance < 0.82F);
+    MIRA_CHECK(stored && stored.value().records.size() == 1);
+    if (stored && stored.value().records.size() == 1) {
+        const auto &record = stored.value().records.front();
+        MIRA_CHECK(memory_claim_key(record).value == "brief");
+        MIRA_CHECK(record.provenance.size() == 2);
+        if (record.provenance.size() == 2) {
+            MIRA_CHECK(record.provenance[0] == source_id);
+            MIRA_CHECK(record.provenance[1] == second_source_id);
+        }
+        // Only uniqueness and Mira relevance are currently real inputs.
+        // 0.8 and 0.7 are therefore averaged to 0.75; no inferred
+        // emotional-state component may affect the persisted score.
+        MIRA_CHECK(record.importance > 0.74F && record.importance < 0.76F);
+    }
     request.mode = MemoryAgentMode::Recall;
     request.write_scope.reset();
     request.query = "one-sentence";
@@ -122,7 +188,7 @@ int real_memory_loop_runs_with_isolated_identity_and_validates_citations() {
                prompt.find(binding.work.task_id.to_string()) == std::string::npos);
     MIRA_CHECK(prompt.find("Please be brief") != std::string::npos &&
                prompt.find("Valid kind names:") != std::string::npos &&
-               prompt.find("mira_emotional_state") != std::string::npos &&
+               prompt.find("mira_emotional_state") == std::string::npos &&
                prompt.find(digest) == std::string::npos &&
                prompt.find(source_id.to_string()) == std::string::npos);
     MemoryAgentInput input;
@@ -297,9 +363,89 @@ int inflight_correction_refreshes_both_loops_without_old_actions() {
     }
     return 0;
 }
+int maintenance_respects_erasure_deadline_and_worker_failures() {
+    struct Pending final : IMemoryScoreStore {
+        MemoryRecord row;
+        int commits{};
+        Result<MemoryScorePage> pending_scores(RuntimeId, MemoryId,
+                                               const OperationContext &) const override {
+            return MemoryScorePage{{row}, {}};
+        }
+        Result<bool> finish_score(const MemoryRecord &, const MemoryImportanceAssessment &,
+                                  const OperationContext &) override {
+            ++commits;
+            return true;
+        }
+    };
+    enum class Mode { Erase, Deadline, Exception, Rejection };
+    for (auto mode : {Mode::Erase, Mode::Deadline, Mode::Exception, Mode::Rejection}) {
+        MemoryAgentFixture fixture;
+        const auto binding = fixture.binding();
+        auto store = std::make_shared<Pending>();
+        store->row.scope = binding.scopes.front();
+        store->row.statement = "pending";
+        store->row.importance_assessment.emplace();
+        auto profile = std::make_shared<ModelProfile>(
+            make_profile(ProtocolDialect::OpenAIResponsesV1, "https://memory.test"));
+        auto provider = std::make_shared<RecordingProvider>(
+            profile, std::vector{text_response(
+                         R"({"scores":[{"row":0,"uniqueness":1,"mira_relevance":1}]})")});
+        MemoryAgentConfig config;
+        config.score_store = store;
+        config.score_model.emplace().models = std::make_shared<AgentModels>(
+            profile, [provider]() -> std::shared_ptr<IModelProvider> { return provider; });
+        fixture.start({}, config);
+        MIRA_CHECK(fixture.service->bind(binding));
+        auto context = memory_context(binding.work);
+        if (mode == Mode::Rejection) {
+            MIRA_CHECK(fixture.memory->close());
+            (void)fixture.executor.shutdown(true);
+            const auto rejected = fixture.service->retry_pending_scores(context);
+            MIRA_CHECK(!rejected && rejected.error().code == ErrorCode::ResourceExhausted);
+            MIRA_CHECK(fixture.service->close(0ms));
+            continue;
+        }
+        if (mode == Mode::Deadline)
+            context.deadline = std::chrono::steady_clock::now() + 200ms;
+        auto gate = std::make_shared<std::promise<void>>();
+        auto entered = gate->get_future();
+        auto release = std::make_shared<std::promise<void>>();
+        provider->on_after_response(0, [gate, release, mode] {
+            gate->set_value();
+            if (mode == Mode::Exception)
+                throw std::runtime_error("private model failure");
+            (void)release->get_future().wait_for(3s);
+        });
+        MIRA_CHECK(fixture.service->retry_pending_scores(context).value() == 1);
+        MIRA_CHECK(entered.wait_for(3s) == std::future_status::ready);
+        if (mode == Mode::Erase) {
+            MIRA_CHECK(fixture.service->retry_pending_scores(context).value() == 0);
+            MIRA_CHECK(fixture.service->erase_scope(store->row.scope));
+        }
+        if (mode == Mode::Deadline)
+            std::this_thread::sleep_until(*context.deadline + 5ms);
+        release->set_value();
+        const auto until = std::chrono::steady_clock::now() + 3s;
+        while (fixture.service->reap().value() == 0 && std::chrono::steady_clock::now() < until)
+            std::this_thread::sleep_for(5ms);
+        const auto failed =
+            fixture.events->read_sources({"MiraMemoryScoreRetryFailed", fixture.runtime});
+        MIRA_CHECK(failed && failed.value().sources.size() == 1);
+        MIRA_CHECK(fixture.service->retry_pending_scores(memory_context(binding.work)).value() ==
+                   0);
+        MIRA_CHECK(fixture.service->close() && store->commits == 0);
+        MIRA_CHECK(provider->requests().size() == 1);
+    }
+    return 0;
+}
+
 } // namespace
 int main() {
-    if (missing_mira_emotion_is_renormalized())
+    if (maintenance_respects_erasure_deadline_and_worker_failures())
+        return 1;
+    if (score_only_retry_is_bounded_and_cannot_reselect())
+        return 1;
+    if (available_importance_dimensions_are_averaged())
         return 1;
     if (real_memory_loop_runs_with_isolated_identity_and_validates_citations())
         return 1;

@@ -301,6 +301,31 @@ using namespace mira;
 int memory_record_validation_guards_trust_rules() {
     MIRA_CHECK(valid_record().validate().has_value());
 
+    auto assessed = valid_record();
+    assessed.importance_assessment = MemoryImportanceAssessment{0.8F, 0.4F};
+    MIRA_CHECK(!assessed.validate()); // The scalar must agree with both inputs.
+    assessed.importance = assessed.importance_assessment->aggregate();
+    MIRA_CHECK(assessed.validate());
+    auto document = memory_record_to_json(assessed);
+    auto decoded = memory_record_from_json(document);
+    MIRA_CHECK(decoded && decoded.value().importance_assessment &&
+               decoded.value().importance == 0.6F);
+    document.find("importance_assessment")->set("version", 2);
+    MIRA_CHECK(!memory_record_from_json(document));
+    assessed.importance_assessment->uniqueness = -1.0F;
+    MIRA_CHECK(!assessed.validate());
+    assessed.importance_assessment->uniqueness.reset();
+    assessed.importance = 0.5F;
+    document = memory_record_to_json(assessed);
+    MIRA_CHECK(!document.find("importance") && memory_record_from_json(document));
+    document.set("importance", 0.5);
+    MIRA_CHECK(!memory_record_from_json(document));
+    auto legacy = memory_record_to_json(valid_record());
+    legacy.find("schema_version")->set("minor", 8);
+    auto previous = memory_record_from_json(legacy);
+    MIRA_CHECK(previous && !previous.value().importance_assessment &&
+               previous.value().importance == 0.5F);
+
     MemoryRecord secret = valid_record();
     secret.sensitivity = Sensitivity::Secret;
     MIRA_CHECK(!secret.validate().has_value());

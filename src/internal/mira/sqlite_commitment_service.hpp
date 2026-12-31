@@ -24,6 +24,10 @@ class SqliteCommitmentService final : public ICommitmentService {
     [[nodiscard]] Result<std::vector<CommitmentSnapshot>>
     list(const OperationContext &) const override;
 
+    [[nodiscard]] Result<JsonValue>
+    history(std::string_view id, const OperationContext &,
+            std::string_view cursor = {}) const override;
+
     [[nodiscard]] Result<bool> current(const GoalVersion &,
                                        const OperationContext &) const override;
 

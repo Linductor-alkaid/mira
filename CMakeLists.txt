@@ -135,6 +135,10 @@ add_library(mira_core
     src/context/memory_embedding.cpp
     src/context/memory_agent.cpp
     src/context/memory_agent_jobs.cpp
+    src/context/memory_agent_recall.cpp
+    src/context/memory_agent_task.cpp
+    src/context/memory_agent_social.cpp
+    src/context/memory_agent_episodes.cpp
     src/context/memory_agent_record.cpp
     src/context/memory_agent_selection.cpp
     src/context/memory_agent_forget.cpp
@@ -316,6 +320,7 @@ add_library(mira_memory_host
     src/host/host_service.cpp
     src/host/service_storage.cpp
     src/host/service_intake.cpp
+    src/host/service_retention.cpp
 )
 add_library(Mira::memory_host ALIAS mira_memory_host)
 target_link_libraries(mira_memory_host PUBLIC Mira::workflow Mira::state_store PRIVATE kairo::kairo)

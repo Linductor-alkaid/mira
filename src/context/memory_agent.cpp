@@ -58,7 +58,8 @@ Result<void> MemoryAgentService::State::validate() const {
         config.timeout.count() <= 0 || config.timeout > std::chrono::minutes(10) ||
         config.cache_ttl.count() <= 0 || config.cache_ttl > std::chrono::minutes(10) ||
         config.max_projection_artifacts == 0 || config.max_projection_artifacts > 4096 ||
-        !config.consolidation.validate())
+        static_cast<bool>(config.plan_selection) != static_cast<bool>(config.selection_exists) ||
+        (config.plan_selection && !config.artifacts) || !config.consolidation.validate())
         return error(ErrorCode::InvalidArgument, "invalid memory agent configuration");
     std::set<MemoryKind> kinds;
     std::size_t remaining_records = config.max_records;
@@ -101,6 +102,7 @@ Result<void> MemoryAgentService::initialize() {
     s.scope_forgets.clear();
     s.projections.clear();
     s.selections.clear();
+    s.selection_cleanup.clear();
     EventQuery query{memory_agent_support::control_partition(), std::nullopt, 256};
     std::set<std::string> conversation_erasure;
     do {
@@ -259,7 +261,10 @@ Result<void> MemoryAgentService::revise(TaskId task, std::uint64_t epoch,
     return {};
 }
 
-Result<void> MemoryAgentService::retire(TaskId task) { return retire_at(task, {}); }
+Result<void> MemoryAgentService::retire(TaskId task,
+                                      std::optional<SessionSequence> record_through) {
+    return retire_at(task, record_through);
+}
 
 Result<void> MemoryAgentService::retire_at(TaskId task,
                                            std::optional<SessionSequence> record_through) {
@@ -392,6 +397,7 @@ Result<void> MemoryAgentService::State::block_scope(const MemoryScope &scope) {
     if (!blocked_scopes.contains(key) && blocked_scopes.size() >= config.max_works * 16)
         return error(ErrorCode::ResourceExhausted, "memory erasure barrier capacity exceeded");
     blocked_scopes.insert(key);
+    cancel_scores(scope);
     for (auto &[id, work] : works) {
         (void)id;
         if (owns_scope(work.binding, scope)) {
@@ -473,8 +479,92 @@ Result<void> MemoryAgentService::cancel(OperationId id) {
     return {};
 }
 
-Result<std::size_t> MemoryAgentService::reap() {
-    auto &s = *state_;
+Result<std::size_t> MemoryAgentService::retry_pending_records(OperationContext context) {
+    struct Pending final {
+        TaskId task;
+        MemoryWorkId work_id;
+        MemoryScope scope;
+        SessionSequence through;
+        AgentLoopSpec owner;
+    };
+
+    std::vector<Pending> pending;
+    {
+        auto &s = *state_;
+        const std::lock_guard serialize(s.commit_mutex);
+        const std::lock_guard lock(s.mutex);
+        if (s.closing)
+            return error(ErrorCode::InvalidState, "memory agent is closing");
+        for (auto &[work_id, work] : s.works) {
+            if (work.active || work.revoked || !work.record_through || work.binding.scopes.empty())
+                continue;
+            if (work.record_retrying)
+                continue;
+            const bool busy = std::any_of(s.jobs.begin(), s.jobs.end(),
+                                          [&](const auto &entry) {
+                                              return !entry.second->done &&
+                                                     entry.second->request.work_id == work_id;
+                                          });
+            if (busy)
+                continue;
+            work.record_retrying = true;
+            pending.push_back(Pending{work.binding.work.task_id, work_id,
+                                      work.binding.scopes.front(), *work.record_through,
+                                      work.binding.work});
+        }
+    }
+
+    std::size_t completed = 0;
+    std::optional<Error> first_failure;
+    for (const auto &entry : pending) {
+        if (context.cancelled_or_expired(Timestamp::now())) {
+            Error cancelled = context.cancelled()
+                                  ? error(ErrorCode::Cancelled, "memory record retry cancelled")
+                                  : error(ErrorCode::DeadlineExceeded,
+                                          "memory record retry deadline exceeded");
+            cancelled.retryable = true;
+            first_failure = std::move(cancelled);
+            break;
+        }
+        auto record_context = context;
+        record_context.session = entry.owner.session_id;
+        record_context.task = entry.owner.task_id;
+        record_context.task_epoch = entry.owner.task_epoch;
+        auto recorded = record_closed_prefix(entry.work_id, entry.scope, entry.through,
+                                             std::move(record_context), {});
+        if (recorded) {
+            auto released = release_work(entry.task);
+            if (released)
+                ++completed;
+            else if (!first_failure)
+                first_failure = released.error();
+        } else if (!first_failure) {
+            first_failure = recorded.error();
+        }
+    }
+
+    // Clear the in-memory overlap guard for every selected item, including
+    // items not reached after cancellation/deadline. The guard is not durable
+    // state: a failed or interrupted pass must remain eligible for a later
+    // maintenance pass.
+    {
+        auto &s = *state_;
+        const std::lock_guard lock(s.mutex);
+        for (const auto &entry : pending) {
+            if (auto *work = s.find_work(entry.task); work != nullptr &&
+                work->binding.work_id == entry.work_id)
+                work->record_retrying = false;
+        }
+    }
+    if (first_failure)
+        return *first_failure;
+    return completed;
+}
+
+Result<std::size_t> MemoryAgentService::reap() { return state_->reap(false); }
+
+Result<std::size_t> MemoryAgentService::State::reap(bool scores_only) {
+    auto &s = *this;
     const std::lock_guard serialize(s.close_mutex);
     std::vector<std::shared_ptr<State::Job>> done;
     {
@@ -483,7 +573,7 @@ Result<std::size_t> MemoryAgentService::reap() {
             (void)id;
             if (job->worker_id == std::this_thread::get_id())
                 return error(ErrorCode::InvalidState, "memory reap requires an external owner");
-            if (job->done)
+            if (job->done && (!scores_only || job->score_job))
                 done.push_back(job);
         }
     }

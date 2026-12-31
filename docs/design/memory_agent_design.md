@@ -6,8 +6,8 @@
 > **[B05-02a](../plans/b05-memory.md)**：部署者认证不再派生偏好，未增加宿主接口。旧协调层历史见 [DEC-335](../decisions/DEC-335-remove-interaction-memory-path.md)，当前接线见[记忆代理 API](../api/memory-agent.md)。
 
 > 状态：Active
-> 版本：1.5
-> 更新日期：2026-12-21
+> 版本：1.9
+> 更新日期：2026-12-31
 > 负责人：Mira Maintainers
 > 决策：[DEC-101](../decisions/DEC-101-memory-agent-context-admission.md)、
 > [DEC-107](../decisions/DEC-107-interaction-memory-lifecycle.md)、
@@ -22,6 +22,10 @@
 生命周期、工作归属和权限 owner。InteractionCoordinator 裁决路由，MemoryConsolidator
 裁决写入，StandardContextManager 裁决本次请求装载。记忆模型没有任意数据库写入、
 System/Developer 编辑、设备动作、scope 扩张或授权提升能力。
+
+[B05-06c](../plans/b05-memory.md#b05-06c) 在既有 Record 作业内补评。首次模型返回后，仅为缺分事项合并发起一次无工具请求，沿用同一取消条件和期限。原页补评不调用存储，存储回收也不反向发起推理。原始选记与补评结果一起进入既有选记工件和变更凭据。恢复只续写已选事项。详见[模型契约](../api/memory-agent.md)与[容量顺序](memory-continuity.md)。
+
+[B05-06e](../plans/b05-memory.md#b05-06e) 复用角色记忆维护周期，在已结算任务补记之后、可选历史时间窗口之前检查持久化的缺分项。遇到正在提交的选记或遗忘时让出本轮。受管的续评作业与 Record 共用 kairo worker 准入、期限、取消、完成事件和回收路径，不绑定或唤醒原任务。模型调用期间不持有提交锁。范围封锁与单项遗忘取消同范围的在途页，未提交的其他行留待后续扫描。限额与退避见[续评契约](../api/memory-agent.md#长期缺分续评)。
 
 本增量复用 M34 的 worker/continuation 模式，而不延长父任务拥有的 child 生命周期。
 MemoryAgentService 的 owner 是宿主，因此任务结算后仍可显式提出记忆候选；它不唤醒
@@ -185,6 +189,10 @@ erase_scope 是可信宿主控制 API，与提交共享 commit mutex：先失效
 不会报告删除完成；重建服务读取控制分区，再执行未清的投影删除。屏障保留而不带正文。
 恢复不调用模型、不重新执行动作。已删除来源不得由摘要猜测重建。
 
+[B05-05p](../plans/b05-memory.md#b05-05p) 区分已清空的来信注入与暂时缺失的来源。前者必须与选记登记的会话、序号和事件号一致，恢复时放弃引用它的候选。后者继续待补。独立候选仍按各自变更凭据处理，整页结算后清理选记工件。
+
+[B05-05q](../plans/b05-memory.md#b05-05q) 在受管部署写入前登记 `mira.memory-agent.selection-prepared.v1`，正式选记仍由 `mira.memory-agent.selected.v1` 确认。恢复先扫描完整控制分区，只有准备凭据的临时工件和已结清的工件都要核对清理。确认后写 `mira.memory-agent.selection-cleaned.v1`，重开不再删除。各次尝试在工件内带独立编号，重试不复用已擦除的内容地址。
+
 本阶段对删除采用保守策略：受影响工作封闭，已删除 scope 不再允许 bind。重新在同一
 scope 接收新知识所需的世代/来源水位协议尚未交付，需由 M30/M31 后续冻结；不得偷偷
 清掉屏障来恢复可用性。scope 外的既有写入/擦除者必须先调用 invalidate_scope；完全
@@ -270,3 +278,9 @@ continuation_source 返回有界状态报告；父 Loop 拟结束时在自身受
 部署者认证只说明谁在使用设备，不能替代当前发言者证据。外部偏好按可信来源、对象和原句归属，
 由 Mira 自主决定是否保留和使用；既不维护单独的部署者画像，也不写成 Mira 自己的人格。
 [B05-02b-4](../plans/b05-memory.md) 允许记忆角色直接选记社会断言。本人陈述、他人转述与推断按[记忆连续性 §2](memory-continuity.md)分别保留来源与不确定性。
+
+## 跨窗口整理与原生经历（DEC-298）
+
+[B05-02b-8、9](../plans/b05-memory.md) 沿用同一 Record 页和补记凭据。推理前按已认证发言人有界读取既有属性和相邻关系，用于理解变化。旧断言不占用本页引用序号。写入前按原关系核对缺席端、方向和谓词。查历史、恢复保留项及整理上下文均不触发续期。对外角色的 [`social_history`](../api/memory-agent.md) 只读保留的断言。
+
+同页的决策、工具和行动经历由原工作事件生成，独立于模型是否选记。每条只记录相应阶段看到的结果，保留原事件号，不复制工具参数、内部消息正文和模型理由。任务结算与角色窗口沿用各自的整理时机，重开时按原选择补缺。

@@ -1,7 +1,7 @@
 # 记忆代理与完整请求准入
 
 > 状态：Active
-> 更新日期：2026-12-21
+> 更新日期：2026-12-31
 > 头文件：`mira/memory_agent.hpp`、`mira/model_context_admission.hpp`
 > 契约：[DEC-101](../decisions/DEC-101-memory-agent-context-admission.md)、
 > [DEC-107](../decisions/DEC-107-interaction-memory-lifecycle.md)、
@@ -63,6 +63,45 @@ Recall 的 query 只在绑定 scope 中检索，返回类型化候选，实际�
 说明这类信息可供 Mira 根据自身目标、已接下的承诺和当前任务权衡。字节额度计入这些说明
 和转义后的内容，超过额度的偏好候选报告降级。见
 [DEC-185](../decisions/DEC-185-advisory-preference-recall.md)。
+
+### 清扫期间的来源检查
+
+受管服务对引用来信注入的新增或修改，在存储写入时再次核对来源。注入已清空或原件已遗忘时返回 `PermissionDenied`。迟到的整理结果不能改用新记录号重写。新证据使用自己的来源，已提交变更沿用幂等回执。回看和多次注入的保留条件见[记忆连续性](../design/memory-continuity.md)。
+
+受管部署对选记的自述属性执行已授权的单项擦除时，同源选记经历和可重建索引一起失效。原件清理未完成时返回 `Pending`，重试使用原操作号。存储回执只覆盖该存储及关联来信清理。持久选记在恢复时跳过已清空的来信注入，页结清后才删除选记工件。受管装配成对提供 `plan_selection` 和 `selection_exists`，用于核对工件预登记及删除中断。缺少其中一项时初始化返回 `InvalidArgument`。不新增聊天命令，不给社会偏好设置默认期限。见[清理顺序](../design/memory-continuity.md#自述偏好与独立提醒的清理顺序)。
+
+### 同批消息的统一召回
+
+[B05-03](../plans/b05-memory.md) 在对外和决策角色处理非空消息批次时生效。每条消息独立匹配共享记忆。对外角色使用该条来信的认证对象，决策角色查询目标所有者。相同上下文 ID 在同批合并，社会记忆沿用首次命中的 `input_reference`。同一关系从两端命中时，`direction` 相对于该引用解释。
+
+角色先放入当前自我，随后按优先级、来源内名次和本批首次命中顺序排列候选。`context_retain` 提高优先级，保留引用不能跳过有效性检查或请求容量限制。`context_remove` 在当前批次继续有效。角色构造快照时服从网关的 `max_candidate_items` 和 `max_candidate_bytes`（默认 64 项和 64 KiB 文本），同时给原始请求保留模型的 `max_input_items` 位置。超出文本余量时跳过该项，继续考察较小候选。
+
+例如，先后收到甲的“组别”和乙的“城市”，两人各有一个共享记忆命中和一个属性命中。普通候选依次考虑甲的共享命中、甲的属性、乙的共享命中、乙的属性，然后再考虑下一名。必要前文、工具和新输入仍参与完整请求计费。实际入模以 provider 收到的请求为准。按 `request_id` 核对 `ModelContextAdmitted.detail.selection_digest` 与 `prompt_provenance.context_selection_digest`。事件的 `dropped_items` 统计完整请求准入时的裁剪，不含构造候选快照前已排除的项。
+
+### 任务证据与只读历史
+
+[B05-02b](../plans/b05-memory.md) 的任务 Record 默认仍写原任务。运行时额外绑定同租户的固定环境、应用、任务技能和 Mira 范围。只有[符合条件的结算证据](../design/memory-continuity.md)才能派生观察、动作提示与结构修复教训。模型可提议 `procedure`，须引用合格结算才可跨任务使用。受管角色按单条候选召回事实和技能时使用转义的 JSON 行，分组 Recall 继续沿用原字节预算和格式。单条候选含种类、验证等级、陈述和可用来源事件。`historical-observation-recheck` 要求重新确认现状，`advisory-only` 仅供参考。
+
+决策角色可调用 `context_history`。以下示例中的 ID 取自当前目标服务返回值。
+
+| 参数示例 | 返回的 `entries` |
+| --- | --- |
+| `{}` | 自我旧版从新到旧，最多八项，含版本、描述、来源和有效时间。检查 `incomplete` 识别截断或缺版 |
+| `{"goal_id":"<目标 ID>"}` | 更正前的定义从新到旧，含版本、标题、来源及已有的到期和失效时间 |
+| `{"goal_id":"plan:<计划 ID>"}` | 按计划版本和预定时间升序列出期次，区分已记录和已准备派发 |
+
+响应含 `historical=true`、`current_revision`，时间以 Unix 纳秒表示。目标查询每页至多八项；有 `next_cursor` 时，把它作为 `cursor` 连同原 `goal_id` 继续查询。查询不授权派发、修改或恢复，结算后的回执不含条目正文。
+
+### 对外角色查询社会变化
+
+仅在已接通来信对象解析的对外角色提供只读 `social_history`。`input_reference` 取已认证来信的受理事件号。以下尖括号内容替换为对应的 32 位十六进制 ID。`field` 和 `relationship_id` 必选且只选一个。
+
+| 参数示例 | 可查范围 |
+| --- | --- |
+| `{"input_reference":"<受理事件号>","field":"team"}` | 发言对象同一字段的历史断言，保留不同来源与报告者 |
+| `{"input_reference":"<受理事件号>","relationship_id":"<当前关系记录号>"}` | 从当前关系召回行取 ID，复核该对象是端点后，只查相同方向、对象对和谓词 |
+
+模型不能指定租户、范围或任意另一端。无绑定、过时或不相邻的关系号不能用于查询。关系复核受当前相邻关系页限制（至多 32 项）。返回 `historical=true`，`entries` 按生效时间从新到旧至多八项，可包括最新断言和已结束的说法。每项含陈述、来源、验证等级、生效及记录时间、来源事件号，有结束时间时一并返回。截断或检索降级时 `incomplete=true`。无结果不证明从未发生。查询不续期，检查点和结算后的成功回执只保留 `historical` 与 `compacted` 标记。
 
 ### 模型实际使用的记忆版本
 
@@ -269,9 +308,17 @@ out-of-service mutation 必须先 invalidate_scope；ArtifactStore 不能对未�
 
 ## 模型候选策略与兼容性
 
-`make_model_memory_agent` 以独立任务身份经 Gateway 发起单次无工具请求。Recall、Record
+`make_model_memory_agent` 以独立任务身份经 Gateway 发起无工具请求。Recall、Record
 和 Compress 使用各自的 strict JSON schema，所选模型 profile 需要声明该能力。Record 按
 当前事件页的局部序号引用来源，未知 kind 和无效引用的候选逐项丢弃，结果和诊断报告数量。
+
+[B05-06c](../plans/b05-memory.md#b05-06c) 的内置 Record 模型应提供 `importance.uniqueness` 和
+`importance.mira_relevance`，范围均为 `[0,1]`。两项等权，情绪分量尚未接入。提供非法值或额外
+分量会违反响应契约。缺字段时保留已选事项，整页最多追加一次无工具补评，仅提交缺分事项的
+页内编号、种类与选记文本。返回的 `scores[]` 只能按 `row` 补齐缺项，重复或越界编号使整批补评分失效。
+补评失败仍未齐分的事项沿用原来源和原期限，Record 结果标记 `degraded`，完成事件记录
+`importance_pending`。取消与作业期限仍约束提交。重开不会因缺分重新选记。
+见[记录格式](context-memory.md)与 [DEC-298](../decisions/DEC-298-memory-continuity.md)。
 
 内置 Record 请求的 `events[]` 中，每条事件的 `event_time_utc` 是事件库追加时的 UTC 时间，
 例如 `2026-12-21T00:00:00.123Z`。恢复时使用原时间，缺少时间则为 `null`。`experiences[]`
@@ -294,11 +341,15 @@ Record 提议可带 `subject` 和 `value`。前者标识陈述所指的主体和
 ```
 
 `field` 为属性键或关系谓词，`about` 为主体，关系的 `to` 为另一端，属性的 `to` 为空。
-两端都须能从所引发言解析，首条引用确定发言人。`self-reported` 要求主体本人原话，
+首条引用确定发言人，新关系的两端须从所引发言解析。`self-reported` 要求主体本人原话，
 自述属性只引这条消息；`reported` 另记报告者；`inferred` 可引用多条行为证据。后两者
 未核实。模型不能提交人工确认或指定写入范围。运行时从已绑定发言构造社会记录，与
 普通选记共用一页和写入凭据。没有本页证据时不凭名字建档，不另启逐条推理或审批。
 见 [DEC-298](../decisions/DEC-298-memory-continuity.md)。
+
+[B05-02b-8](../plans/b05-memory.md) 在已绑定的发言中可附 `data.prior_assertions`，供对照先前属性和有向关系。若发言人是既有关系的一端，更新该关系时可原样沿用其中的 `from`、`to` 和 `predicate` 作为 `about`、`to` 和 `field`。`citations` 仍须引用本页新发言，旧断言没有本页事件序号，不能据此更换另一端或新增谓词。
+
+[B05-02b-9](../plans/b05-memory.md) 的原生 `episode` 由运行时从原工作事件派生，按事件号去重，保留 `Observed`、事件时间和来源。同一动作的 `platform receipt completed` 和 `effect unconfirmed` 可以同时出现。前者记录平台回执，后者说明没有获得效果确认。平台明确拒绝记为 `platform receipt rejected`，执行结果未明记为 `uncertain`。内部消息只记交接方向，工具只记名称、操作号、结果状态和可用的建任务号。`publish_external` 沿用独立的交付凭据。
 
 记忆智能体可将经历整理为 `episode`。Record 将当前事件页的有效引用转换为事件 ID，
 按 `Unverified` 保存摘要；Recall 返回的摘要行以 `[unverified]` 开头。引用只能说明摘要
@@ -637,3 +688,11 @@ const auto receipt = executor.submit_auto([&] {
 和重放标记。提交或控制回执失败时用同一 `forget_id` 核对，重开后由当前授权宿主续办。
 原始事件和会话发言索引保留各自的删除入口。见
 [DEC-182](../decisions/DEC-182-host-record-forget-intent.md)。
+
+## 长期缺分续评
+
+[B05-06e](../plans/b05-memory.md#b05-06e) 在受管部署复用记忆模型和存储。`MemoryAgentService::retry_pending_scores` 的返回值是本轮获准提交的条数。成功入队后仍可能取消、超时或提交失败。没有配置评分存储或模型时返回 0。业务侧无须手动触发。
+
+- 使用角色维护间隔，未配置正值时每秒检查。两次扫描至少相隔一秒，跳过最近三秒内更新的记录。一次按 ID 检查至多 128 条，提交至多 8 条且选记文本合计不超过 32 KiB。同一服务最多一个续评作业在途。
+- 复用 Record 的无工具 `scores[]` 契约和记忆作业上限。每页只请求一次。有效结果按行提交，其他行保持待评。作业失败后依次等待 5、10、20 秒并继续翻倍，最多 300 秒。成功后恢复通常间隔。重开重置游标和等待时间。
+- `MiraMemoryScoresCompleted` 和 `MiraMemoryScoreRetryFailed` 的作业结果只带操作号、实际提交数和失败时的错误码。准入失败仅报错误码。关闭协作取消并回收作业。未提交的缺分记录仍可在重开后续评。

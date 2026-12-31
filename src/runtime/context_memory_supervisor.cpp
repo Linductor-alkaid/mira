@@ -2,9 +2,10 @@
 
 #include <mira/json.hpp>
 
+#include <algorithm>
+#include <condition_variable>
 #include <mutex>
 #include <stdexcept>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -200,6 +201,7 @@ class ContextMemorySupervisor::Impl final {
                     thunk(token, settle);
                     std::lock_guard lock(mutex_);
                     --in_flight_;
+                    condition_.notify_all();
                 });
             std::lock_guard lock(mutex_);
             futures_.push_back(std::move(future));
@@ -226,51 +228,74 @@ class ContextMemorySupervisor::Impl final {
                      {"ineligible", static_cast<std::int64_t>(report.ineligible)}});
     }
 
-    SupervisorShutdownReport begin_shutdown() {
+    SupervisorShutdownReport begin_shutdown(std::chrono::steady_clock::time_point deadline) {
+        return shutdown_until(
+            std::min(deadline, std::chrono::steady_clock::now() + config_.critical_drain_timeout));
+    }
+
+    // Destruction is the last owner boundary. Unlike the public shutdown path,
+    // it must not release this object while an Executor task can still call
+    // back into it, so it drains without a deadline.
+    void drain_for_destruction() noexcept {
+        {
+            std::lock_guard lock(mutex_);
+            closing_ = true;
+        }
+        deferrable_stop_->store(true, std::memory_order_release);
+        std::unique_lock lock(mutex_);
+        condition_.wait(lock, [this] { return in_flight_ == 0; });
+        auto pending = std::move(futures_);
+        futures_.clear();
+        lock.unlock();
+        consume_futures(std::move(pending));
+    }
+
+  private:
+    SupervisorShutdownReport shutdown_until(std::chrono::steady_clock::time_point deadline) {
         SupervisorShutdownReport report;
         {
             std::lock_guard lock(mutex_);
             closing_ = true;
         }
         deferrable_stop_->store(true, std::memory_order_release);
-        // Wait for admitted work to settle, bounded by the drain timeout.
-        const auto deadline = std::chrono::steady_clock::now() + config_.critical_drain_timeout;
-        while (std::chrono::steady_clock::now() < deadline) {
-            {
-                std::lock_guard lock(mutex_);
-                prune_ready_futures_locked();
-                if (in_flight_ == 0) {
-                    break;
-                }
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        }
-        // Consume the retained executor futures; thunks never throw.
         std::vector<std::future<void>> pending;
         {
-            std::lock_guard lock(mutex_);
-            pending = std::move(futures_);
-            futures_.clear();
-        }
-        for (auto &future : pending) {
-            if (future.valid()) {
-                future.wait();
+            std::unique_lock lock(mutex_);
+            condition_.wait_until(lock, deadline, [this] { return in_flight_ == 0; });
+            if (in_flight_ == 0) {
+                pending = std::move(futures_);
+                futures_.clear();
             }
-        }
-        {
-            std::lock_guard lock(mutex_);
+            prune_ready_futures_locked();
+            report.critical_drain_complete = in_flight_ == 0;
             report.critical_settled = stats_.completed;
             report.critical_failed = stats_.failed;
             report.deferrable_cancelled = stats_.cancelled;
-            report.critical_drain_complete = in_flight_ == 0;
             if (!report.critical_drain_complete) {
                 report.note = "critical drain timed out; " + std::to_string(in_flight_) +
                               " operations still in flight";
             }
         }
+        if (report.critical_drain_complete)
+            consume_futures(std::move(pending));
         return report;
     }
 
+    void consume_futures(std::vector<std::future<void>> pending) noexcept {
+        for (auto &future : pending) {
+            if (!future.valid())
+                continue;
+            try {
+                future.get();
+            } catch (...) {
+                // The supervised thunk converts operation failures into its
+                // Result. This is only an Executor-level failure; it must not
+                // escape shutdown or leave a future unconsumed.
+            }
+        }
+    }
+
+  public:
     [[nodiscard]] bool closed() const {
         std::lock_guard lock(mutex_);
         return closing_;
@@ -332,6 +357,7 @@ class ContextMemorySupervisor::Impl final {
         std::make_shared<std::atomic<bool>>(false);
     std::vector<std::future<void>> futures_;
     SupervisorStats stats_;
+    std::condition_variable condition_;
 };
 
 ContextMemorySupervisor::ContextMemorySupervisor(kairo::Executor &executor, SupervisorConfig config,
@@ -344,7 +370,7 @@ ContextMemorySupervisor::ContextMemorySupervisor(kairo::Executor &executor, Supe
     impl_ = std::make_unique<Impl>(executor, config, event_sink, runtime_id, session_id);
 }
 
-ContextMemorySupervisor::~ContextMemorySupervisor() { (void)impl_->begin_shutdown(); }
+ContextMemorySupervisor::~ContextMemorySupervisor() { impl_->drain_for_destruction(); }
 
 Result<void> ContextMemorySupervisor::submit_erased(
     const std::string &label, SupervisedOpClass op_class, const std::string &outcome_event,
@@ -502,12 +528,16 @@ ContextMemorySupervisor::schedule_global_retention_sweep(IMemoryRetentionSweep &
                                                          MemorySweepOptions options) {
     return submit<MemoryCompactionResult>(
         "global_retention_sweep", SupervisedOpClass::Deferrable,
-        [&sweep, options](SupervisorToken token) {
+        [&sweep, options = std::move(options)](SupervisorToken token) mutable {
             if (token.stop_requested()) {
                 return Result<MemoryCompactionResult>(
                     supervisor_error(ErrorCode::Cancelled, "global retention sweep cancelled"));
             }
-            return sweep.sweep(options);
+            options.cancellation_requested = [token,
+                                              caller = std::move(options.cancellation_requested)] {
+                return token.stop_requested() || (caller && caller());
+            };
+            return sweep.sweep(std::move(options));
         });
 }
 
@@ -541,7 +571,12 @@ ContextMemorySupervisor::schedule_embedding_repair(MemoryEmbeddingIndexer &index
 }
 
 SupervisorShutdownReport ContextMemorySupervisor::begin_shutdown() {
-    return impl_->begin_shutdown();
+    return begin_shutdown(std::chrono::steady_clock::time_point::max());
+}
+
+SupervisorShutdownReport ContextMemorySupervisor::begin_shutdown(
+    std::chrono::steady_clock::time_point deadline) {
+    return impl_->begin_shutdown(deadline);
 }
 
 bool ContextMemorySupervisor::closed() const { return impl_->closed(); }

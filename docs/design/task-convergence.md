@@ -57,7 +57,7 @@
 
 **M47-02i 即时与到期共用任务执行。** [入口对照用例](../../tests/m48/m46_managed_service_test.cpp#L348)从空部署收件。决策角色可当场或在一次约定到期后调用 `create_task`。任务在模拟输入后调用 `read`，返回的文件内容和待核动作同时进入下一次判断。[任务循环](../../src/model/agent_loop.cpp#L714)按原动作号记录核验；模型若明确否认原动作生效，`done` 不能使任务完成。脚本提供判断，框架不解读报表内容，也不据此自动发布或核销约定。
 
-**M47-02j 报表做好、报表送达、约定履行分别取证。** [入口联验](../../tests/m48/m46_managed_service_test.cpp#L475)中，决策给任务的目标是导出、核对并把结果交给对外角色。任务通过 [send_message](../../src/model/task_agent_runtime.cpp#L283) 交接，不用任务终态触发发布。对外角色选择 `publish_external`，再用同一个消息工具告知决策角色[渠道结果](../../src/host/service_storage.cpp#L329)。只有确认送达的内容进入[对外历史](../../src/host/service_intake.cpp#L451)。
+**M47-02j 报表做好、报表送达、约定履行分别取证。** [入口联验](../../tests/m48/m46_managed_service_test.cpp#L475)中，决策给任务的目标是导出、核对并把结果交给对外角色。任务通过 [send_message](../../src/model/task_agent_runtime.cpp#L283) 交接，不用任务终态触发发布。对外角色选择 `publish_external`，再用同一个消息工具告知决策角色[渠道结果](../../src/host/service_storage.cpp#L329)。只有确认送达的内容进入[对外历史](../../src/host/service_intake.cpp#L734)。
 
 两种结果下，决策角色查询到的原约定都仍是待履行。测试脚本在收到送达操作号后，使用原约定 ID 和当前 revision 调用 `commitment_fulfill`；明确未发送则保留待履行。[结算证据号](../../src/model/agent_role_runtime_commitments.cpp#L208)记录的是决策，并非渠道操作号。是否通知、何时履行由角色选择，框架不从任务终态或回执自动核销，也不校验模型的履约判断是否正确。
 
@@ -93,7 +93,7 @@
 
 **M47-02q 主动目标与续办。** 决策以 `commitment_create({title, autonomous:true})` 在[同一目标库](../../src/storage/sqlite_commitment_service.cpp#L275)登记无到期时间的 Task，用 `commitment_list` 查询。重开时[通知决策复核](../../src/model/agent_role_runtime_commitments.cpp#L278)未结自主目标和有执行或交付依据的待履行约定；不是重开即执行。决策要续办时，用 `create_task` 携带原目标版本和 `resume_task_id`，不再填写新指令。原执行须不再活动。[续办](../../src/model/task_agent_runtime.cpp#L93)沿前驱取回原目标、约束、操作号、回执、核验和子结果，交给新执行在新观察下判断。不会把原有动作当成待执行指令，也不会将未明效果推断为成功。
 
-**M47-02r 交付查证。** 非周期目标按标识和版本识别一次最终交付，周期计划还要区分原期次。[重建](../../src/host/service_intake.cpp#L149)只读取已有准备、工具结果与查证事件。已送达或仍不确定时，同一交付重试不再调用发送；明确未发送才释放。缺回执时[按原操作号查询并补记](../../src/host/service_storage.cpp#L129)，通知决策的是查证状态，不是自动履行。该保证不扩展到未绑定发布、不同版本或任意外部工具。
+**M47-02r 交付查证。** 非周期目标按标识和版本识别一次最终交付，周期计划还要区分原期次。[重建](../../src/host/service_intake.cpp#L337)只读取已有准备、工具结果与查证事件。已送达或仍不确定时，同一交付重试不再调用发送；明确未发送才释放。缺回执时[按原操作号查询并补记](../../src/host/service_storage.cpp#L129)，通知决策的是查证状态，不是自动履行。该保证不扩展到未绑定发布、不同版本或任意外部工具。
 
 **M47-03a 正式任务本身就是父执行。** [任务运行时](../../src/model/task_agent_runtime.cpp#L473)把[子工作工具](../../src/model/subagent_tools.cpp#L33)装在当前任务上，不调用 `start_parent` 再开一个父执行。子工作用任务模型的独立实例、委托信息与只读工具，不能递归派遣。[父循环](../../src/model/agent_loop.cpp#L597)将已收结果作为工作证据加入判断请求。若 `done` 时还有新结果，须再次判断；[父结算前](../../src/model/task_agent_runtime.cpp#L627)收齐子工作。任务智能体依据观察判断效果与目标，不注入额外验收模型。任务向对外角色发消息时携带 `sender_task_id`，对外角色可用原 `send_message` 直接回复，不必由决策转发。
 

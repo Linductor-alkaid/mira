@@ -2,6 +2,7 @@
 #include <mira/context_retrieval.hpp>
 #include <mira/skill_environment.hpp>
 
+#include "memory_importance_codec.hpp"
 #include "social_profile_codec.hpp"
 #include "world_fact_codec.hpp"
 
@@ -584,8 +585,8 @@ Result<void> MemoryRecord::validate() const {
                                 "label entries must be within (0, 64] bytes");
         }
     }
-    if (!(importance >= 0.0F && importance <= 1.0F) || std::isnan(importance)) {
-        return memory_error(MemoryDomainCode::InvalidRecord, "importance must be within [0,1]");
+    if (!(importance >= 0.0F && importance <= 1.0F) || !importance_detail::consistent(*this)) {
+        return memory_error(MemoryDomainCode::InvalidRecord, "memory importance is invalid or inconsistent");
     }
     // Secrets never enter long-term memory (design Context/Memory §13.2).
     if (sensitivity == Sensitivity::Secret) {
@@ -918,7 +919,7 @@ JsonValue memory_record_to_json(const MemoryRecord &record) {
         }
         object.emplace_back("labels", JsonValue(std::move(labels)));
     }
-    object.emplace_back("importance", static_cast<double>(record.importance));
+    importance_detail::encode(record, object);
     object.emplace_back("version", static_cast<std::int64_t>(record.version));
     return JsonValue(std::move(object));
 }
@@ -1053,15 +1054,8 @@ Result<MemoryRecord> memory_record_from_json(const JsonValue &json) {
                                 "memory record labels exceed the bound");
         }
     }
-    const auto *importance = json.find("importance");
-    if (importance != nullptr && importance->is_number()) {
-        const double value = importance->as_number().value();
-        // Out-of-range metadata degrades to the neutral default instead of
-        // failing the whole record (same policy as confidence above).
-        if (value >= 0.0 && value <= 1.0 && std::isfinite(value)) {
-            record.importance = static_cast<float>(value);
-        }
-    }
+    if (auto decoded = importance_detail::decode(json, record); !decoded)
+        return decoded.error();
     const auto *version = json.find("version");
     if (version != nullptr && version->is_integer() && version->as_integer().value() > 0) {
         record.version = static_cast<std::uint64_t>(version->as_integer().value());

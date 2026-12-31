@@ -93,6 +93,14 @@ Result<void> MiraRuntime::configure_task_agent_runtime(TaskAgentRuntimeConfig co
         return make_error(ErrorCode::AlreadyExists, "task agent runtime is already configured");
     }
     try {
+        // Memory is configured first by the managed service. Pass the same
+        // owner into task execution; task recording must not create a second
+        // memory service or a task-local maintenance path.
+        if (impl_->memory_agent) {
+            config.memory_agent = impl_->memory_agent;
+            if (const auto principal = deployment_principal())
+                config.memory_principal = *principal;
+        }
         impl_->task_agents = std::make_shared<TaskAgentRuntime>(
             *this, impl_->executor, impl_->runtime_id, std::move(config));
         if (impl_->agent_roles) {
@@ -184,6 +192,8 @@ Result<void> MiraRuntime::configure_memory_agent_service(MemoryAgentRuntimeConfi
             if (config.processor)
                 return make_error(ErrorCode::InvalidArgument,
                                   "memory processor already configured");
+            if (config.service.score_store)
+                config.service.score_model = *config.model;
             config.processor = make_model_memory_agent(impl_->executor, std::move(*config.model));
         }
         auto service = std::make_shared<MemoryAgentService>(

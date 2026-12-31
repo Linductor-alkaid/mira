@@ -201,6 +201,8 @@ class ContextMemorySupervisor final {
     // Executes the §17.2 shutdown order once; subsequent submissions are
     // rejected. Does not close stores or the Executor (host-owned).
     SupervisorShutdownReport begin_shutdown();
+    // Stop admission and request cancellation even if the caller cannot wait.
+    SupervisorShutdownReport begin_shutdown(std::chrono::steady_clock::time_point deadline);
 
     [[nodiscard]] bool closed() const;
     [[nodiscard]] SupervisorStats stats() const;

@@ -360,6 +360,7 @@ MemoryAgentService::forget_record(const PrincipalContext &principal,
                     .first;
         const std::lock_guard lock(s.mutex);
         s.record_forget_holds.emplace(key, request.operation);
+        s.cancel_scores(scope);
         for (auto &[id, work] : s.works) {
             (void)id;
             if (std::ranges::find(work.binding.scopes, scope) != work.binding.scopes.end())

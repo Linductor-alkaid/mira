@@ -178,6 +178,7 @@ int migration_and_version_stamp_roll_back_together() {
         MIRA_CHECK(db.exec("DROP TRIGGER memory_importance_on_update"));
         MIRA_CHECK(db.exec("DROP TRIGGER memory_importance_on_delete"));
         MIRA_CHECK(db.exec("DROP TABLE memory_confirmed_importance"));
+        MIRA_CHECK(db.exec("DROP TABLE memory_input_withdrawals"));
         MIRA_CHECK(db.version("1.0"));
     }
     auto readonly = fixture.open(true, path, true);
@@ -224,7 +225,8 @@ int migration_and_version_stamp_roll_back_together() {
     Database db(path);
     // The chained migration stamps the reader's
     // current store schema version, not an intermediate step.
-    MIRA_CHECK(db.text(kVersion) == "1.15");
+    MIRA_CHECK(db.text(kVersion) == "1.16");
+    MIRA_CHECK(db.text("SELECT count(*) FROM memory_input_withdrawals") == "0");
     MIRA_CHECK(db.text("SELECT count(*) FROM sqlite_schema WHERE "
                        "name IN ('memory_scope_erasure_ops', 'memory_pending_guarded_erasures')") ==
                "2");
@@ -268,7 +270,7 @@ int migration_preserves_world_importance_evidence() {
     const auto migrated = fixture.open(true, path);
     MIRA_CHECK(migrated && migrated.value().disposition == StoreSchemaDisposition::Migrated);
     Database db(path);
-    MIRA_CHECK(db.text(kVersion) == "1.15");
+    MIRA_CHECK(db.text(kVersion) == "1.16");
     MIRA_CHECK(db.text("SELECT evidence FROM memory_confirmed_importance") ==
                "0123456789abcdef0123456789abcdef");
     MIRA_CHECK(db.text("SELECT value FROM memory_confirmed_importance") == "0.5");

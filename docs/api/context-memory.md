@@ -101,6 +101,12 @@ M36 补齐两个 Loop 共用的 Gateway 最终准入，以及宿主记忆服务�
   参与断言身份，转述、推断和有向关系可另附不重复的证据事件。未改变 SQLite 表结构。
   见[记忆智能体的 Record 提案](memory-agent.md#模型候选策略与兼容性)和
   [DEC-298](../decisions/DEC-298-memory-continuity.md)。
+- Memory 记录 schema 1.9 为模型选记增加 `importance_assessment`。版本 1 保存已知的 `uniqueness` 和
+  `mira_relevance`，只有两项都在 `[0,1]` 内才写入数值 `importance`。缺分仍能读取，内存和 SQL 列的
+  0.5 仅供检索。旧记录和原生记录沿用原标量。SQLite 表版本维持 1.16。
+  [容量回收](../decisions/DEC-116-bounded-sqlite-memory-files.md)检查记录文档与列值，缺分时暂停按分删除。
+  回收受阻时，`apply()` 返回 `ResourceExhausted`，附原因、四文件占用、目标与相差字节数。
+- 受管存储内部的 `IMemoryScoreStore` 按运行实例和记录号分页。`pending_scores` 只读取未齐分且仍有效的本地选记，空页也要采用返回游标，空 ID 表示下轮从头扫描。`finish_score` 只允许补缺，返回 `true` 表示提交，`false` 表示已齐分、版本或来源变动、过期或消失等无需提交的情况。冲突分量、范围受限、取消、超时和存储失败返回错误。续评不算召回命中。见[续评契约](memory-agent.md#长期缺分续评)。
 - 保留期清扫（设计 §16.4）：`IMemoryRetentionSweep::sweep(MemorySweepOptions)` 是存储
   所有者的跨 scope 入口，独立于每个方法都绑定 scope 的 `IMemory`。
   `MemorySweepOptions{max_records, max_versions, deadline}` 给出这一趟的上限；一趟在

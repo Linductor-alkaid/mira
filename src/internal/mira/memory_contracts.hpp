@@ -29,7 +29,8 @@ struct MemoryUseReceipt;
 // the skill environment scope (DEC-139). {1,7} permits an earlier message as
 // supplementary provenance on an inferred social relationship (DEC-161).
 // {1,8} distinguishes third-party reports and retains cited social evidence (DEC-298).
-[[nodiscard]] constexpr SchemaVersion memory_schema_current() noexcept { return {1, 8}; }
+// {1,9} preserves Record scoring inputs and pending assessments (DEC-298).
+[[nodiscard]] constexpr SchemaVersion memory_schema_current() noexcept { return {1, 9}; }
 
 enum class MemoryScopeKind : std::uint8_t {
     Task,
@@ -212,6 +213,22 @@ struct WorldProperty final {
     friend bool operator==(const WorldProperty &, const WorldProperty &) = default;
 };
 
+// Scores supplied by the memory agent while a record is formed. Only
+// dimensions with a real, currently available input may be submitted. Mira's
+// emotional state is intentionally absent until that state is implemented and
+// wired into the memory workflow; the model must not infer or invent it.
+struct MemoryImportanceAssessment final {
+    std::optional<float> uniqueness;
+    std::optional<float> mira_relevance;
+
+    [[nodiscard]] bool complete() const { return uniqueness && mira_relevance; }
+    // V1 normalizes the two available, equally weighted dimensions.
+    // Pending assessments have only a neutral retrieval prior.
+    [[nodiscard]] float aggregate() const {
+        return complete() ? (*uniqueness + *mira_relevance) / 2.0F : 0.5F;
+    }
+};
+
 struct MemoryRecord final {
     MemoryId id;
     MemoryScope scope;
@@ -241,6 +258,8 @@ struct MemoryRecord final {
     // instructions; importance is a retrieval prior, not an authority signal.
     std::vector<std::string> labels;
     float importance = 0.5F;
+    // Absent on native or legacy records with a scalar prior.
+    std::optional<MemoryImportanceAssessment> importance_assessment;
     SchemaVersion schema_version = memory_schema_current();
     // Store-side optimistic-concurrency version; backends set it on read and
     // check it on Update/Supersede/Tombstone mutations.
@@ -406,6 +425,10 @@ struct RecoveryLessonKey final {
 
 enum class SocialRelationshipDirection : std::uint8_t { Outgoing, Incoming, Either };
 
+// Context and History inspect retained social assertions without renewing them.
+// Context reads current attributes or neighbors, History requires an exact key.
+enum class SocialReadMode { Recall, Context, History };
+
 struct MemoryQuery final {
     // Mandatory ACL allowlist of exact scopes. A structured neighbor lookup
     // instead authorizes edges incident to the one supplied SocialObject scope.
@@ -449,12 +472,14 @@ struct MemoryQuery final {
     std::optional<std::string> social_attribute_field;
     // Exact predicate in one authorized, directed SocialRelationship scope.
     std::optional<std::string> social_relationship_predicate;
-    // With a predicate, authorize current edges incident to one SocialObject.
+    // Authorize current edges incident to one SocialObject. A predicate narrows
+    // the edge type; omitting it recalls all predicates for neighbor context.
     std::optional<SocialRelationshipDirection> social_relationship_direction = std::nullopt;
-    // Keep the latest eligible report per pair and reporting account. Exact pairs
-    // also support as_of_valid using current recording knowledge. Hosts attest
+    // Keep the latest report per directed pair, predicate and reporting account.
+    // Exact pairs also support as_of_valid using current recording knowledge. Hosts attest
     // the reported-by label on write.
     bool social_relationship_latest_by_reporter = false;
+    SocialReadMode social_read = SocialReadMode::Recall;
     // Exact record filter inside the scope and lifecycle checks of recall.
     std::optional<MemoryId> record_id = std::nullopt;
     // Rebuild one retained projection by record_id, without renewing its lifetime.
@@ -580,6 +605,8 @@ struct MemorySweepOptions final {
     // Soft deadline for the pass; the pass stops early and reports
     // more_pending.
     std::chrono::milliseconds deadline{30'000};
+    // The probe must remain valid until the store has finished the pass.
+    std::function<bool()> cancellation_requested{};
 
     [[nodiscard]] Result<void> validate() const;
 };
@@ -607,6 +634,23 @@ struct ConfirmedMemoryImportance final {
 struct MemoryValueSignals final {
     MemoryUsage usage;
     std::optional<ConfirmedMemoryImportance> importance;
+};
+
+// Restricted to the managed memory owner. Reading a score page does not
+// count as recall. A stale or erased target never authorizes a new record.
+struct MemoryScorePage final {
+    std::vector<MemoryRecord> records;
+    MemoryId after{}; // Last examined ID, nil starts a new pass.
+};
+
+class IMemoryScoreStore {
+  public:
+    virtual ~IMemoryScoreStore() = default;
+    [[nodiscard]] virtual Result<MemoryScorePage>
+    pending_scores(RuntimeId runtime, MemoryId after, const OperationContext &context) const = 0;
+    [[nodiscard]] virtual Result<bool>
+    finish_score(const MemoryRecord &original, const MemoryImportanceAssessment &completed,
+                 const OperationContext &context) = 0;
 };
 
 // Durable long-term memory surface. Mirroring ICheckpointStore, operations

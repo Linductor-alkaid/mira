@@ -88,6 +88,48 @@ int reads_and_merges_explicit_source_ranges() {
     return 0;
 }
 
+int failed_closed_record_remains_for_internal_retry() {
+    MemoryAgentFixture fixture;
+    std::size_t attempts = 0;
+    fixture.start([&](const MemoryAgentInput &input,
+                      const OperationContext &) -> Result<MemoryAgentProposal> {
+        if (input.mode != MemoryAgentMode::Record)
+            return MemoryAgentProposal{};
+        ++attempts;
+        if (attempts == 1)
+            return make_memory_error(MemoryDomainCode::IndexDegraded,
+                                     "record processor temporarily unavailable");
+        MemoryAgentProposal proposal;
+        proposal.memories = {{MemoryKind::Episode, {"retryable task record", {0}}}};
+        return proposal;
+    });
+
+    auto binding = fixture.binding("retry closed task record");
+    MIRA_CHECK(fixture.service->bind(binding));
+    MIRA_CHECK(append_event(fixture, binding.work.session_id, binding.work.task_id,
+                            "completed task evidence"));
+    MIRA_CHECK(fixture.service->retire(binding.work.task_id, 1));
+
+    const auto first = fixture.service->record_closed_prefix(
+        binding.work_id, binding.scopes.front(), 1, memory_context(binding.work), {});
+    MIRA_CHECK(!first);
+    MIRA_CHECK(attempts == 1);
+    MIRA_CHECK(fixture.service->work_id_for(binding.work.task_id));
+
+    const auto retried = fixture.service->retry_pending_records(memory_context(binding.work));
+    MIRA_CHECK(retried && retried.value() == 1);
+    MIRA_CHECK(attempts == 2);
+    const auto released = fixture.service->work_id_for(binding.work.task_id);
+    MIRA_CHECK(!released && released.error().code == ErrorCode::NotFound);
+
+    MemoryQuery query;
+    query.scopes = binding.scopes;
+    query.text = "retryable task record";
+    const auto records = fixture.memory->query(query);
+    MIRA_CHECK(records && records.value().records.size() == 1);
+    return 0;
+}
+
 int recorded_role_prefix_still_drains_unread_handoffs() {
     MemoryAgentFixture fixture;
     std::vector<std::string> received;
@@ -249,7 +291,7 @@ int resume_only_items_with_all_sources(bool reopen) {
 
 int main() {
     if (resume_only_items_with_all_sources(true) || resume_only_items_with_all_sources(false) ||
-        reads_and_merges_explicit_source_ranges())
+        reads_and_merges_explicit_source_ranges() || failed_closed_record_remains_for_internal_retry())
         return 1;
     return recorded_role_prefix_still_drains_unread_handoffs();
 }

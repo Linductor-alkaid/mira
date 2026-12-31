@@ -62,7 +62,10 @@ int social_memory_is_recalled_in_the_external_turn() {
     const auto other =
         make_social_attribute(unrelated, {"team", SocialAttributeSource::SelfReported}, "quartz",
                               EventId::generate(), {now - 1h, {}}, now);
-    MIRA_CHECK(record && older && other);
+    const auto relationship = make_social_relationship(
+        {object, unrelated}, {"mentors", SocialAttributeSource::Inferred},
+        "Alice mentors Bob", EventId::generate(), {now - 1h, {}}, now - 20min);
+    MIRA_CHECK(record && older && other && relationship);
 
     {
         auto storage = ServiceStorage::open(d.config);
@@ -72,7 +75,8 @@ int social_memory_is_recalled_in_the_external_turn() {
         MIRA_CHECK(storage.value().social->activate(object, {1, {"Alice"}}));
         MIRA_CHECK(storage.value().social->observe_account(
             environment, {"mira.intake", account.value}, source, object));
-        for (const auto *value : {&record.value(), &older.value(), &other.value()}) {
+        for (const auto *value : {&record.value(), &older.value(), &other.value(),
+                                  &relationship.value()}) {
             MemoryCandidate candidate;
             candidate.proposed = *value;
             candidate.evidence = value->provenance;
@@ -103,17 +107,28 @@ int social_memory_is_recalled_in_the_external_turn() {
     MIRA_CHECK(text.find("I am Alice. Which team?") != std::string::npos);
     MIRA_CHECK(text.find("What is my team?") != std::string::npos);
     MIRA_CHECK(text.find("quartz") == std::string::npos);
+    MIRA_CHECK(text.find("Alice mentors Bob") != std::string::npos);
     MIRA_CHECK(text.find("amber") == std::string::npos);
     constexpr std::string_view prefix = "[recalled memory v1|count=1]\n- ";
-    std::size_t matches = 0;
+    std::size_t matches = 0, edges = 0;
     for (const auto &item : requests[1].input) {
         for (const auto &part : item.content) {
             const auto *block = std::get_if<TextPart>(&part);
             if (!block || !block->text.starts_with(prefix))
                 continue;
             auto line = parse_json(block->text.substr(prefix.size()));
-            MIRA_CHECK(line);
+            if (!line)
+                continue;
             const auto &attribute = line.value();
+            if (const auto *predicate = attribute.find("predicate")) {
+                MIRA_CHECK(*predicate == JsonValue{"mentors"} && attribute.find("direction") &&
+                           *attribute.find("direction") == JsonValue{"outgoing"});
+                MIRA_CHECK(attribute.find("relationship_id") &&
+                           *attribute.find("relationship_id") ==
+                               JsonValue{relationship.value().id.to_string()});
+                ++edges;
+                continue;
+            }
             MIRA_CHECK(attribute.find("field") && *attribute.find("field") == JsonValue{"team"});
             MIRA_CHECK(attribute.find("statement") &&
                        *attribute.find("statement") == JsonValue{"cobalt"});
@@ -125,7 +140,7 @@ int social_memory_is_recalled_in_the_external_turn() {
             ++matches;
         }
     }
-    MIRA_CHECK(matches == 1);
+    MIRA_CHECK(matches == 1 && edges == 1);
 
     // An unrelated message cannot identify this speaker's team. Only the retained reference can.
     const auto unrelated_turn = [&](std::string key) {

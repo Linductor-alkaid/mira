@@ -224,6 +224,21 @@ int pinned_items_survive_hard_watermark() {
         }
     }
     MIRA_CHECK(hard_memory_drop);
+    // P4 uses ascending retrieval ranks, not event times. Under equal costs
+    // the surviving records must be a non-empty prefix, even after hard trim.
+    std::size_t survived = 0;
+    bool dropped = false;
+    for (const auto &audit : prepared.value().item_audit) {
+        if (audit.kind != ContextItemKind::RetrievedMemory)
+            continue;
+        if (audit.disposition == ContextItemDisposition::Dropped) {
+            dropped = true;
+        } else {
+            MIRA_CHECK(!dropped);
+            ++survived;
+        }
+    }
+    MIRA_CHECK(survived > 0);
     MIRA_CHECK(prepared.value().budget.utilization < 1.0);
     if (prepared.value().budget.watermark == ContextWatermark::Hard) {
         MIRA_CHECK(prepared.value().budget.utilization >= 0.95);
